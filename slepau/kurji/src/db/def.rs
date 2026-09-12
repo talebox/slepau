@@ -1261,10 +1261,17 @@ impl DB {
 	///
 	/// **S3 made the second lane:** bytes a live record still names are no
 	/// longer automatically the store's to keep. When the index holds them
-	/// but [`DB::evictable`] says the pool can answer for every holder, the
-	/// fanout copy is a cache entry and this takes it — a read re-materializes
-	/// it ([`blobs::materialize`]), and [`blobs::verify`] won't call the
-	/// absence a loss. A pool-less box is exactly what it always was.
+	/// but [`DB::evictable`] says the pool can restore every holder's
+	/// manifest whole, the fanout copy is a cache entry and this takes it —
+	/// a read re-materializes it ([`blobs::materialize`]), and
+	/// [`blobs::verify`] won't call the absence a loss. A pool-less box is
+	/// exactly what it always was.
+	///
+	/// **Cost, and it is per call:** one pass over every record for this one
+	/// hash, and asking restorability rather than a stat opens and parses
+	/// each holder's manifest and stats the chunks it names. A delete of a
+	/// shared blob is therefore O(records × chunks); [`blobs::verify`]'s
+	/// boot pass still pays the walk once for the whole missing set.
 	pub fn release_blob(
 		&self,
 		b3: &super::meta::BlobHash,
@@ -1281,19 +1288,23 @@ impl DB {
 	}
 
 	/// May the store's copies of `b3s` go? Answers the subset whose bytes
-	/// **every** record names a sealed address this box's pool still has:
-	/// each of them can re-materialize it ([`blobs::materialize`]), so the
-	/// fanout's copy is a cache entry — evictable — and its absence is not
-	/// a loss ([`blobs::verify`]). A hash no record names is never in the
-	/// answer: nothing here is the store's to judge.
+	/// **every** record names a sealed manifest this box's pool can restore
+	/// **whole** ([`Pool::can_restore`]: the manifest opens and every chunk
+	/// it names is in the store): each of them can re-materialize it
+	/// ([`blobs::materialize`]), so the fanout's copy is a cache entry —
+	/// evictable — and its absence is not a loss ([`blobs::verify`]). A
+	/// hash no record names is never in the answer: nothing here is the
+	/// store's to judge.
 	///
 	/// One walk over the records, whichever way the batch is asked, so the
-	/// boot verify after a wipe pays for one pass and not one per hash.
-	/// Every holder, not the index's one row: history's twins each carry
-	/// their own address, and a twin that can't answer makes this copy its
-	/// durable home. A pool-less box never evicts, and a walk that can't
-	/// read every record answers `none` — the same rule [`blobs::verify`]
-	/// walks under — so a partial read never authorizes a deletion.
+	/// boot verify after a wipe pays for one pass and not one per hash; one
+	/// holder's answer is not a stat but the manifest's open, parse and
+	/// chunk stats ([`Pool::can_restore`]). Every holder, not the index's
+	/// one row: history's twins each carry their own address, and a twin
+	/// that can't answer makes this copy its durable home. A pool-less box
+	/// never evicts, and a walk that can't read every record answers `none`
+	/// — the same rule [`blobs::verify`] walks under — so a partial read
+	/// never authorizes a deletion.
 	pub fn evictable(
 		&self,
 		b3s: &[super::meta::BlobHash],
@@ -1314,7 +1325,7 @@ impl DB {
 			};
 			seen.insert(b3);
 			let address = media.meta.pool();
-			if !address.is_some_and(|a| pool.store().has(&a)) {
+			if !address.is_some_and(|a| pool.can_restore(blobs::POOL_DATASET, &a)) {
 				condemned.insert(b3);
 			}
 		}) {
@@ -3843,6 +3854,96 @@ mod test {
 		assert!(
 			db.evictable(std::slice::from_ref(&b3), None).is_empty(),
 			"a pool-less box never calls the store's copy evictable"
+		);
+	}
+
+	/// **F9's red cell.** The manifest is on disk and one of its chunks is
+	/// not — a torn import, or a rotted chunk. `evictable` used to ask
+	/// whether the manifest's file existed, so a delete took the store's
+	/// only copy and the next read failed in [`blobs::materialize`]. The
+	/// delete keeps it, the read serves it, and with the store copy gone a
+	/// torn manifest is not promised as a [`blobs::Fare::Restore`].
+	#[test]
+	fn a_torn_manifest_does_not_authorize_eviction() {
+		test_env::init();
+		let mut db = DB::default();
+		let dir = test_env::TmpDir::new("kurji", "evict_torn");
+		let pool = Pool::open_at(
+			dir.join("pool"),
+			&dir.join("keys/family.k"),
+			&dir.join("keys/node.k"),
+		)
+		.unwrap();
+		// Past `CHUNK_MAX`, so the cut is two chunks at the very least —
+		// there is always one to tear away.
+		let data: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+		let b3 = FileMeta::from(&data).b3().unwrap();
+		let spool = dir.join("spool.part");
+		std::fs::write(&spool, &data).unwrap();
+		let (address, _) = blobs::seal_spool(&pool, &spool).unwrap();
+		// The store copy, the only one left once a chunk is torn away.
+		let store_path = blobs::path(&b3);
+		std::fs::create_dir_all(store_path.parent().unwrap()).unwrap();
+		std::fs::write(&store_path, &data).unwrap();
+		let mut media = test_media(1, &data);
+		media.meta.set_pool(address);
+		let id = db.add(media, "alice".into()).rlock().id;
+
+		let chunk = pool
+			.store()
+			.addresses()
+			.unwrap()
+			.into_iter()
+			.find(|a| a != &address)
+			.expect("a chunked original has a chunk");
+		std::fs::remove_file(pool.store().path_of(&chunk)).unwrap();
+
+		assert!(
+			db.evictable(std::slice::from_ref(&b3), Some(&pool))
+				.is_empty(),
+			"a manifest whose chunks are gone is not a restore"
+		);
+		assert_eq!(
+			db.release_blob(&b3, Some(&pool)),
+			Ok(false),
+			"the store's copy is the last one; a stat must not condemn it"
+		);
+		assert!(
+			store_path.exists(),
+			"the bytes the read needs are still here"
+		);
+
+		fn ask<'a>(
+			local: &'a Path,
+			b3: &'a BlobHash,
+			address: pool::seal::Address,
+			pool: &'a Pool,
+			id: MediaId,
+		) -> blobs::Ask<'a> {
+			blobs::Ask {
+				local,
+				b3: Some(b3),
+				address: Some(address),
+				pool: Some(pool),
+				doc: None,
+				me: None,
+				down: None,
+				id,
+				query: None,
+			}
+		}
+
+		// The read still serves from the copy the delete kept…
+		assert_eq!(
+			blobs::fare(&ask(&store_path, &b3, address, &pool, id)),
+			blobs::Fare::Here(store_path.clone())
+		);
+		// …and with it gone, a torn pool is an honest absence, not
+		// `Restore`: a read that promised it would fail in `materialize`.
+		std::fs::remove_file(&store_path).unwrap();
+		assert_eq!(
+			blobs::fare(&ask(&store_path, &b3, address, &pool, id)),
+			blobs::Fare::Missing
 		);
 	}
 

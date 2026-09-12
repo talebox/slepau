@@ -933,7 +933,8 @@ impl DrillReport {
 	/// files restored, bytes, datasets, —.
 	///
 	/// The `talebox` bin writes these the moment a drill returns
-	/// (`src/main.rs`), the way the `release_update` row is written, and
+	/// (`src/main.rs`), the way the `release_update` row is written — the
+	/// *one* writer (the `pool` shim has no vreji and says so instead), and
 	/// `vreji::pulse` reads the first column back: it is what answers "is
 	/// the yearly restore drill due?". A record is evidence, not a notice —
 	/// that is why it belongs in the log.

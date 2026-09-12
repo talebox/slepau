@@ -460,8 +460,8 @@ pub struct ReleaseHealthyArgs {
 /// Returns the report when the command was a drill — the one exit whose
 /// *completion* the box records (`node_drill`), so the watcher can answer
 /// "when was the estate last rehearsed?". The `talebox` bin writes the
-/// record; `pool`'s shim ignores the return value, having no log of its
-/// own.
+/// record; `pool`'s shim can't reach a log (`pool` never sees `common`) and
+/// says so after a drill, pointing at `talebox drill`.
 pub fn run(cmd: Cmd) -> PoolResult<Option<DrillReport>> {
 	let drilled = match cmd {
 		Cmd::Seal(args) => {

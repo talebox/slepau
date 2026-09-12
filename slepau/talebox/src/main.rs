@@ -125,13 +125,7 @@ fn main() {
 			// The exit hatch works on this box's own pool, not the cwd's.
 			first_boot::node_env();
 			match pool::cli::run(cmd) {
-				// A drill that finished is the one thing the exit hatch leaves in
-				// the box's log, and it is a fact about the box rather than the
-				// kit: the watcher's "restore drill due" row measures its year
-				// against this record (`vreji::pulse`), the way `release_update`
-				// records a flip.
-				Ok(Some(report)) => common::vreji::log_node_now("node_drill", report.vreji()),
-				Ok(None) => {},
+				Ok(drilled) => record_drill(drilled.map(|report| report.vreji())),
 				Err(err) => {
 					eprintln!("{err}");
 					std::process::exit(1);
@@ -220,5 +214,47 @@ fn main() {
 				.unwrap()
 				.block_on(serve::run());
 		},
+	}
+}
+
+/// The one thing the exit hatch leaves in the box's log: a drill that
+/// finished is a fact about the box rather than the kit, and the watcher's
+/// "restore drill due" row measures its year against this record
+/// (`vreji::pulse`), the way `release_update` records a flip. The values
+/// are [`pool::exit::DrillReport::vreji`]'s five columns.
+///
+/// **This is the one writer.** `pool`'s own shim can't write it — `pool`
+/// never sees `common` (the graph runs `common` → `pool`, so the other edge
+/// would be a cycle) — and that shim says so after a drill rather than
+/// leaving no evidence silently. So a drill through either binary writes at
+/// most one row, and through `talebox` exactly one.
+fn record_drill(drilled: Option<[u64; 5]>) {
+	if let Some(values) = drilled {
+		common::vreji::log_node_now("node_drill", values);
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// F8: a finished drill is exactly one `node_drill` row, carrying the
+	/// report's own columns, and a command that wasn't a drill writes none.
+	/// A lane (not this cell) would assert the same through the `pool`
+	/// binary once it could reach vreji.
+	#[test]
+	fn a_finished_drill_leaves_exactly_one_row() {
+		common::test_env::log_db();
+		let since = common::test_env::log_db_since();
+		record_drill(Some([7, 8, 9, 10, 11]));
+		let rows = common::test_env::node_logged_since("node_drill", since);
+		assert_eq!(rows, vec![[7, 8, 9, 10, 11]], "one drill, one row");
+
+		record_drill(None);
+		assert_eq!(
+			common::test_env::node_logged_since("node_drill", since).len(),
+			1,
+			"nothing else the exit hatch does writes a drill row"
+		);
 	}
 }

@@ -50,6 +50,10 @@ impl Store {
 		self.root.join(&hex[0..2]).join(&hex[2..4]).join(&hex)
 	}
 
+	/// Is there a blob file at this address? A stat, and only a stat: a
+	/// manifest whose chunks are gone answers `true` here and can't restore,
+	/// so a caller about to rely on one asks
+	/// [`Pool::can_restore`](crate::Pool::can_restore) instead.
 	pub fn has(&self, address: &Address) -> bool { self.path_of(address).is_file() }
 
 	pub fn size_of(&self, address: &Address) -> Option<u64> {

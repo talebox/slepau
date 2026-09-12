@@ -374,8 +374,9 @@ static NEXT_TEMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 pub enum Fare {
 	/// The store has them — today's path, unchanged.
 	Here(PathBuf),
-	/// This box's pool holds the sealed manifest: [`materialize`] these
-	/// bytes into the store (the path), then serve them.
+	/// This box's pool can restore the sealed manifest **whole** —
+	/// [`materialize`] these bytes into the store (the path), then serve
+	/// them.
 	Restore(PathBuf, Address),
 	/// A member box the record names can serve them: a 307 to `to`.
 	Elsewhere { node: String, to: String },
@@ -410,21 +411,27 @@ pub struct Ask<'a> {
 ///
 /// The order is the promise: **the store first** (a local copy always
 /// answers, pool or no pool); then **this box's pool**, when the record
-/// names a sealed manifest and the pool still holds it — a placement
-/// target reassembling what it was placed; then **a holder the record
-/// names**, through [`Doc::first_serving_holder`] — never this box, never
-/// a blind holder, never a peer the wire calls down, and never a box with
-/// no address to dial. Nobody left is [`Fare::Missing`], and the read
-/// answers exactly what it answered before there was a bytes half.
+/// names a sealed manifest the pool can still restore whole — the manifest
+/// opens and its chunks are here ([`Pool::can_restore`]), not just a stat
+/// of the manifest — a placement target reassembling what it was placed;
+/// then **a holder the record names**, through
+/// [`Doc::first_serving_holder`] — never this box, never a blind holder,
+/// never a peer the wire calls down, and never a box with no address to
+/// dial. Nobody left is [`Fare::Missing`], and the read answers exactly
+/// what it answered before there was a bytes half.
 ///
-/// Sync and cheap (two stats at worst): the caller asks once per request,
-/// and `Restore` is the only arm with work behind it.
+/// Sync: the store arm is one stat, the pool arm opens and parses the
+/// manifest and stats its chunks — the same restorability question a delete
+/// must answer before it takes the store's last copy, asked here so a torn
+/// manifest falls through to a holder instead of promising a restore that
+/// can't finish. The caller asks once per request, and `Restore` is the
+/// only arm with work behind it.
 pub fn fare(ask: &Ask) -> Fare {
 	if ask.local.exists() {
 		return Fare::Here(ask.local.to_path_buf());
 	}
 	if let (Some(b3), Some(address), Some(pool)) = (ask.b3, ask.address, ask.pool)
-		&& pool.store().has(&address)
+		&& pool.can_restore(POOL_DATASET, &address)
 	{
 		return Fare::Restore(path(b3), address);
 	}
@@ -470,8 +477,8 @@ pub fn holder(ask: &Ask) -> Option<(String, String)> {
 /// missing, and they come back through the ordinary door — a re-upload of
 /// the same content heals the blob under the record it already has
 /// (`ends::media_post`'s heal path), and a read re-materializes a sealed
-/// original from the pool when this box holds its manifest
-/// ([`materialize`]). What this pass buys is knowing:
+/// original from the pool when this box's pool can restore its manifest
+/// whole ([`materialize`]). What this pass buys is knowing:
 /// a line per hash, and a `media_missing` vreji row (blobs checked,
 /// missing, seconds, —, —) so the count is visible over time.
 ///

@@ -1432,6 +1432,24 @@ impl Pool {
 		self.manifest_at(&signed.head.dataset, &signed.head.manifest)
 	}
 
+	/// Can [`Pool::restore_file_reader`] answer for this `(dataset,
+	/// manifest)` **now**? The manifest opens and parses and every chunk it
+	/// names is in the store — the walk `expand_marks` makes for marks, asked
+	/// as the restore's own promise.
+	///
+	/// A caller about to delete the only other copy of the bytes needs this
+	/// and not [`Store::has`]: a stat of the manifest says nothing about the
+	/// chunks behind it, so a torn import or a rotted chunk is a green stat
+	/// over a read that cannot finish. Chunks are statted, not re-hashed —
+	/// corruption *under* an address is scrub's to find; what this rules out
+	/// is the manifest with holes behind it.
+	pub fn can_restore(&self, dataset: &str, manifest: &Address) -> bool {
+		match self.manifest_at(dataset, manifest) {
+			Ok(parsed) => parsed.chunks.iter().all(|chunk| self.store.has(chunk)),
+			Err(_) => false,
+		}
+	}
+
 	/// The manifest a `(dataset, address)` names, sealed under that
 	/// dataset's key ([`Pool::seal_for`]), parsed and checked against
 	/// [`MANIFEST_FORMAT`].

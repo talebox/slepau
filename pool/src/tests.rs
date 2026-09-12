@@ -1441,6 +1441,37 @@ fn a_registered_mark_keeps_a_blob_no_head_reaches() {
 	assert!(result.marked >= marked.len());
 }
 
+/// **F9's pool half.** `can_restore` asks for the manifest *and* its
+/// chunks, not the manifest's file: a torn import leaves one without the
+/// other, and a caller that takes the stat for a restore deletes the last
+/// copy of the bytes (kurji's eviction is that caller).
+#[test]
+fn can_restore_needs_the_chunks_not_just_the_manifest() {
+	let (pool, _dir) = pool("can_restore");
+	// Past `CHUNK_MAX`, so the cut is two chunks at the very least.
+	let data = dbish(8_000, 41);
+	assert!(data.len() > chunker::CHUNK_MAX, "a two-chunk fixture");
+	let (manifest, _) = pool
+		.seal_file("kurji", data.as_slice(), &Budget::unlimited())
+		.unwrap();
+	assert!(pool.can_restore("kurji", &manifest), "sealed whole");
+
+	// A torn import: the manifest landed, one chunk didn't.
+	let chunk = pool
+		.store()
+		.addresses()
+		.unwrap()
+		.into_iter()
+		.find(|a| a != &manifest)
+		.expect("a chunk");
+	fs::remove_file(pool.store().path_of(&chunk)).unwrap();
+	assert!(
+		pool.store().has(&manifest),
+		"the manifest is still a green stat"
+	);
+	assert!(!pool.can_restore("kurji", &manifest), "…and not a restore");
+}
+
 /// **A mark source that won't read freezes the sweep** — a partial mark
 /// set must never authorize a deletion, exactly like an owner manifest
 /// that won't read.

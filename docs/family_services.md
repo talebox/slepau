@@ -8,8 +8,9 @@
 > **tavla** (five ops + tombstones, derived node keys, registered relay),
 > **lanli** (five registers + tombstones, vectors stay local, registered
 > relay), **kurji** (records half: pure fold, derived ids, registered
-> relay; the bytes half's S0+S1 landed — originals sealed into the pool,
-> the address on the record; reads/307s/retirement owed) and **samn** (writer-only:
+> relay; the bytes half's S0–S2 built — originals sealed into the pool,
+> the address on the record, reads materializing from the pool or
+> answering a one-hop 307; the S3 retirement owed) and **samn** (writer-only:
 > fact vocabulary + LWW fold, the carrier holds and serves nothing, the
 > schedule file is the fold's view). One section per
 > service: today's shape, the fact vocabulary, the merge rule, what

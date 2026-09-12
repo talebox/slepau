@@ -623,7 +623,8 @@ served with connect info, and `directory::tests` gives each question its
 own address). **Run status, 2026-09-12:** `test fed` was green through M1
 and both directory checks, then stopped by hand at the address-moves
 check's setup assertion (`south heard north's reach card`); the
-move/restore legs and the later walkthroughs are owed a full run.
+move/restore legs and the later walkthroughs are owed a full run, and the
+dated `docs/matrix.md` row lands with that run.
 `test matrix` (25/25), `agent guards` and `agent nginx` are green for
 this touch. `docs/testing.md` gets the directory row;
 `docs/promises.toml` gains the W8 covers; `docs/family.md`'s status line

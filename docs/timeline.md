@@ -196,16 +196,15 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   the work above read for quality, 2026-09-11 — the admission predicate
   copied into eight relays, restored marks seeded by auth only, the seal
   lane's corpus-sized `marks()`, the fold's order rule repeated in all
-  eight services. Q1–Q8 landed 2026-09-12; Q11 (doc claims the code
-  doesn't hold) and Q12 (the warm-cache warning gate) are answered, Q10's
+  eight services. Q1–Q8 landed 2026-09-12. Q11 (doc claims the code
+  doesn't hold) and Q12 (the warm-cache warning gate) are answered; Q10's
   directory door cost is paid (an in-memory index and the per-IP governor;
-  the three oversized files still split on next touch), and Q9's rename
-  residue is down to the `placement doc` sentences, the
-  `Result<_, String>` burn-down and the app's laxer invite parser — the
-  `TALEBOX_NODE` sweep landed with F7.
-- **The gaps that still cost real money:** the client's residue (F7),
-  kurji's bytes half, and the deletions with their promise
-  restatement. The engine and discovery are live and matrix-proven;
+  the three oversized files still split on next touch); Q9 is closed but
+  for the `Result<_, String>` burn-down — the `TALEBOX_NODE` sweep, the
+  `placement doc` sentences and the app's laxer invite parser all landed
+  with F7 and Q9.
+- **The gaps that still cost real money:** kurji's bytes half's S3
+  retirement, and the deletions with their promise restatement. The engine and discovery are live and matrix-proven;
   everything else is disciplined work the docs already specify.
 
 ---

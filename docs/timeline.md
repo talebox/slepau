@@ -189,8 +189,9 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   a delete evicting a pool-backed store copy); its `fold_over` and a
   disk-pressure trim are owed.
 - **Still open from before this plan** (owned by their own ledgers):
-  the robustness review's named residuals (the voice audit has no owner;
-  the webview lanes are planned in `docs/app_testing.md`; the cross-box
+  the robustness review's named residuals (the webview pixels lane is
+  planned in `docs/app_testing.md`; the voice audit landed with seven
+  named violations; the cross-box
   revocation leg waits on a lane run), `promises.toml`'s pendings
   (notably 16's phone-join leg), the kernel-mount and dock-birth
   checklist, and the per-area `TO_FIX.md` ledgers. Phases 0–4 of
@@ -303,12 +304,14 @@ and desktop within promise 16's budget; kurji's placards and views land;
 trash, history, recovery and revocation each have a road a day-to-day user
 reaches; the voice audit done; no dead ends. **Landed so far
 (2026-09-12):** the restore-drill notification (`1d2c0341`), the safety
-screen's test (`web/common/utils/verdict.js` + its cells), and promise
-9's takeout shape cell against a real door (`tests/it/takeout.rs`).
-**Still owed:** the webview lanes
-(`docs/app_testing.md` lanes 2–3), the voice audit (no owner),
-promise 17's cross-box revocation leg, and the Android device pass the
-campsite provides. **Detail:**
+screen's test (`web/common/utils/verdict.js` + its cells), promise 9's
+takeout shape cell against a real door (`tests/it/takeout.rs`), the
+webview seam lane (`web/e2e/webview.test.js`), and the voice audit
+(`docs/voice_audit_2026-09-12.md`) with its ceremony/prompt fixes.
+**Still owed:** Lane 3's pixels (`docs/app_testing.md`), the audit's
+seven named violations and the `family.tale` report line the exit tale
+dictates (`pool/src/exit.rs`), promise 17's cross-box revocation leg,
+and the Android device pass the campsite provides. **Detail:**
 `docs/robustness_2026-09-06.md`, `docs/kurji_planner.md`,
 `docs/dacru.md`, `docs/talebox_plan.md`, the `TO_FIX.md` ledgers.
 

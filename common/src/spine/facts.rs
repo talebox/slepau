@@ -40,6 +40,12 @@
 //! each adopted entry with the local clock in [`OpEntry::time`] — that is
 //! the log's own bookkeeping, and no [`Fold`] implementation sees it.
 //!
+//! **An append's known set and the entries it writes are one transaction.**
+//! Both adopters ([`Spine::apply_facts`] and [`Spine::union_facts_with`])
+//! read what the log holds from the write transaction itself, so two appends
+//! racing on the same fact cannot both see it missing and both land it — one
+//! fact, one entry, one mark.
+//!
 //! **The committing box signs, and the receiving node verifies.** A proof
 //! says *which node committed this fact*, not that the node was allowed
 //! to: enrollment is the receiving face's check against the record in
@@ -521,49 +527,50 @@ impl<S: Fold> Spine<S> {
 	/// with [`Spine::sign_facts_with`].
 	fn signs(&self) -> bool { self.facts_key.mlock().is_some() }
 
-	/// **Adopts foreign facts.** Every `(author, op_id)` this log does not
-	/// already hold is appended as its author's entry, in the order given —
-	/// FIFO, so an author's run is not torn — in one durable transaction.
-	/// Answers how many were new; a set already held appends nothing and is
-	/// a no-op.
+	/// **The append half [`Spine::apply_facts`] and
+	/// [`Spine::union_facts_with`] share**: the known set is read from `txn`
+	/// itself — never from a snapshot taken before it — every fact the log
+	/// doesn't already hold is appended as its author's entry, at the next
+	/// seqs and in the order given, and the next seq lands in `CONFIG` in the
+	/// same transaction. Answers the fresh facts and the seq after the last
+	/// of them, or `None` when nothing is new.
 	///
-	/// Every incoming fact is admitted first ([`Spine::admit`]), so a
-	/// forged or unsigned cargo (the latter only on a signing spine)
-	/// appends nothing. The rows are not touched: this is the repair-free
-	/// append, and [`Spine::union_facts_with`] is the union receiver's
-	/// one-transaction twin.
-	pub fn apply_facts(&self, facts: &[Fact<S::Op>]) -> Result<usize, String> {
-		if facts.is_empty() {
-			return Ok(0);
-		}
-		for fact in facts {
-			self.admit(fact)?;
-		}
-		let known: std::collections::BTreeSet<(String, String)> = self
-			.facts()
-			.into_iter()
-			.map(|fact| (fact.author, S::op_id(&fact.op)))
-			.collect();
-		let mut fresh = Vec::new();
+	/// **Nothing is committed here.** A caller that got `Some` adds its own
+	/// half (the rows) and commits; a caller that got `None` drops the
+	/// transaction and aborts it, so the log stands exactly where it was.
+	/// The in-memory [`Spine::oplog_end`] is the caller's to raise too, and
+	/// only after the commit lands.
+	fn append_facts_txn(
+		&self,
+		txn: &WriteTransaction,
+		facts: &[Fact<S::Op>],
+	) -> Result<Option<(Vec<Fact<S::Op>>, u64)>, String> {
+		let err = |e: &dyn std::fmt::Display| e.to_string();
+		// The known set read from the writing transaction itself, so a
+		// concurrent append cannot slip between the check and the insert.
+		let known: std::collections::BTreeSet<(String, String)> =
+			Self::oplog_since_txn(txn, 0, usize::MAX)?
+				.into_iter()
+				.map(|entry| (entry.actor, S::op_id(&entry.op)))
+				.collect();
+		let mut fresh: Vec<Fact<S::Op>> = Vec::new();
 		let mut seen = std::collections::BTreeSet::new();
 		for fact in facts {
 			let id = (fact.author.clone(), S::op_id(&fact.op));
 			if known.contains(&id) || !seen.insert(id) {
 				continue;
 			}
-			fresh.push(fact);
+			fresh.push(fact.clone());
 		}
 		if fresh.is_empty() {
-			return Ok(0);
+			return Ok(None);
 		}
-		let err = |e: &dyn std::fmt::Display| e.to_string();
-		let txn = self.db.begin_write().map_err(|e| err(&e))?;
+		let mut seq = self.next_seq.load(std::sync::atomic::Ordering::Relaxed);
 		{
 			let mut oplog = txn.open_table(OPLOG).map_err(|e| err(&e))?;
 			// The local clock and the local seq: bookkeeping, never fold
 			// input. One time per batch, as every commit has.
 			let time = get_secs();
-			let mut seq = self.next_seq.load(std::sync::atomic::Ordering::Relaxed);
 			for fact in &fresh {
 				let entry = OpEntry {
 					seq,
@@ -582,11 +589,52 @@ impl<S: Fold> Spine<S> {
 			config
 				.insert(K_NEXT_SEQ, json(&seq)?.as_slice())
 				.map_err(|e| err(&e))?;
-			self
-				.next_seq
-				.store(seq, std::sync::atomic::Ordering::Relaxed);
 		}
+		Ok(Some((fresh, seq)))
+	}
+
+	/// **Adopts foreign facts.** Every `(author, op_id)` this log does not
+	/// already hold is appended as its author's entry, in the order given —
+	/// FIFO, so an author's run is not torn — in one durable transaction.
+	/// Answers how many were new; a set already held appends nothing and is
+	/// a no-op.
+	///
+	/// **The check and the insert are one transaction**
+	/// ([`Spine::append_facts_txn`]): the known set is read from the write
+	/// transaction itself, so an append that lands concurrently cannot slip
+	/// between them and put the same fact in the log twice.
+	///
+	/// Every incoming fact is admitted first ([`Spine::admit`]), so a
+	/// forged or unsigned cargo (the latter only on a signing spine)
+	/// appends nothing. The rows are not touched: this is the repair-free
+	/// append, and [`Spine::union_facts_with`] is the union receiver's
+	/// one-transaction twin.
+	pub fn apply_facts(&self, facts: &[Fact<S::Op>]) -> Result<usize, String> {
+		if facts.is_empty() {
+			return Ok(0);
+		}
+		for fact in facts {
+			self.admit(fact)?;
+		}
+		let err = |e: &dyn std::fmt::Display| e.to_string();
+		#[cfg(test)]
+		at_the_write_edge();
+		let txn = self.db.begin_write().map_err(|e| err(&e))?;
+		let (fresh, seq) = match self.append_facts_txn(&txn, facts)? {
+			Some(landed) => landed,
+			None => {
+				// Dropping an uncommitted redb transaction aborts it: the
+				// log stands exactly where it was.
+				drop(txn);
+				return Ok(0);
+			},
+		};
 		txn.commit().map_err(|e| err(&e))?;
+		// Only now, when the seqs are on disk, does the in-memory counter
+		// admit they exist.
+		self
+			.next_seq
+			.store(seq, std::sync::atomic::Ordering::Relaxed);
 		Ok(fresh.len())
 	}
 
@@ -595,11 +643,12 @@ impl<S: Fold> Spine<S> {
 	/// how to turn a fold into rows.
 	///
 	/// Where [`Spine::apply_facts`] stops at the log, this does the whole
-	/// adoption at once: the fresh facts land, the canonical set is read
-	/// from the *same* write transaction (so it includes what just landed),
-	/// `rows_for` builds the row diff against the pre-write state, and
-	/// `S::apply_rows` writes it — all before the commit. A crash can no
-	/// longer leave rows behind the log, which boot trusts.
+	/// adoption at once: the append half ([`Spine::append_facts_txn`])
+	/// lands the fresh facts, the canonical set is read from the *same* write
+	/// transaction (so it includes what just landed), `rows_for` builds the
+	/// row diff against the pre-write state, and `S::apply_rows` writes it —
+	/// all before the commit. A crash can no longer leave rows behind the
+	/// log, which boot trusts.
 	///
 	/// `rows_for` gets the transaction (so it can read the pre-write rows
 	/// and, through [`Spine::oplog_since_txn`], the log as this transaction
@@ -630,54 +679,18 @@ impl<S: Fold> Spine<S> {
 		for fact in facts {
 			self.admit(fact)?;
 		}
+		#[cfg(test)]
+		at_the_write_edge();
 		let txn = self.db.begin_write().map_err(|e| err(&e))?;
-		// The known set read from the writing transaction itself, so a
-		// concurrent append cannot slip between the check and the insert.
-		let known: std::collections::BTreeSet<(String, String)> =
-			Self::oplog_since_txn(&txn, 0, usize::MAX)?
-				.into_iter()
-				.map(|entry| (entry.actor, S::op_id(&entry.op)))
-				.collect();
-		let mut fresh: Vec<Fact<S::Op>> = Vec::new();
-		let mut seen = std::collections::BTreeSet::new();
-		for fact in facts {
-			let id = (fact.author.clone(), S::op_id(&fact.op));
-			if known.contains(&id) || !seen.insert(id) {
-				continue;
-			}
-			fresh.push(fact.clone());
-		}
-		if fresh.is_empty() {
-			// Dropping an uncommitted redb transaction aborts it: the log
-			// stands exactly where it was.
-			drop(txn);
-			return Ok((0, self.fold()));
-		}
-		let seq;
-		{
-			let mut oplog = txn.open_table(OPLOG).map_err(|e| err(&e))?;
-			let time = get_secs();
-			let mut next = self.next_seq.load(std::sync::atomic::Ordering::Relaxed);
-			for fact in &fresh {
-				let entry = OpEntry {
-					seq: next,
-					time,
-					actor: fact.author.clone(),
-					op: fact.op.clone(),
-					proof: fact.proof.clone(),
-				};
-				oplog
-					.insert(next, json(&entry)?.as_slice())
-					.map_err(|e| err(&e))?;
-				next += 1;
-			}
-			seq = next;
-			drop(oplog);
-			let mut config = txn.open_table(CONFIG).map_err(|e| err(&e))?;
-			config
-				.insert(K_NEXT_SEQ, json(&seq)?.as_slice())
-				.map_err(|e| err(&e))?;
-		}
+		let (fresh, seq) = match self.append_facts_txn(&txn, facts)? {
+			Some(landed) => landed,
+			None => {
+				// Dropping an uncommitted redb transaction aborts it: the
+				// log stands exactly where it was.
+				drop(txn);
+				return Ok((0, self.fold()));
+			},
+		};
 		// The canonical set, read from this transaction: it is the state
 		// the rows are about to be made to match.
 		let data = match self.fold_write_txn(&txn) {
@@ -734,6 +747,30 @@ impl<S: Fold> Spine<S> {
 			.collect();
 		keyed.sort_by(|a, b| a.0.cmp(&b.0));
 		keyed.into_iter().map(|(_, fact)| fact).collect()
+	}
+}
+
+// **The test-only view of the append's write edge**: `apply_facts` and
+// `union_facts_with` run it after every proof is admitted and just before
+// `begin_write` — the seam where a concurrent append lands, between the
+// known-set check and the insert.
+//
+// A test arms it with a one-shot closure: the append it wants in that
+// window. Both the call and the closure live under `#[cfg(test)]`, so
+// production has no seam and pays nothing.
+#[cfg(test)]
+thread_local! {
+	static WRITE_EDGE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+		std::cell::RefCell::new(None);
+}
+
+/// Runs the closure a test armed at [`WRITE_EDGE`], if any. The closure is
+/// taken before it runs, so the append it performs cannot re-enter this.
+#[cfg(test)]
+fn at_the_write_edge() {
+	let landing = WRITE_EDGE.with(|edge| edge.borrow_mut().take());
+	if let Some(landing) = landing {
+		landing();
 	}
 }
 
@@ -985,6 +1022,72 @@ mod tests {
 		assert_eq!(again, 0, "a fact already held is not appended twice");
 		assert_eq!(b.oplog_end(), end, "the log did not move");
 		assert_eq!(refolded, folded, "and nothing changed");
+	}
+
+	/// Arms [`WRITE_EDGE`] with the append a second caller would commit at
+	/// the write edge: one `apply_facts` of `fact`, through a shared handle.
+	fn arm_write_edge(spine: &std::rc::Rc<ToySpine>, fact: Fact<ToyOp>) {
+		let other = std::rc::Rc::clone(spine);
+		WRITE_EDGE.with(|edge| {
+			*edge.borrow_mut() = Some(Box::new(move || {
+				assert_eq!(
+					other.apply_facts(&[fact]).unwrap(),
+					1,
+					"the edge append is the one that lands"
+				);
+			}));
+		});
+	}
+
+	/// **The known set is read inside the append's own write transaction.**
+	/// The probe is the append a concurrent writer would commit at the write
+	/// edge — after a check taken before the transaction would have read the
+	/// log, before the transaction opens — and the fact must still land once:
+	/// one entry, one mark. With the check outside the transaction this cell
+	/// is red: the edge append is invisible to it, and the same fact is
+	/// appended a second time.
+	#[test]
+	fn the_known_set_is_read_inside_the_write_transaction() {
+		let dir = tmp("write_edge_apply");
+		let spine = std::rc::Rc::new(spine_at(&dir));
+		let fact = put("anna", 1, "once");
+		arm_write_edge(&spine, fact.clone());
+
+		assert_eq!(
+			spine.apply_facts(std::slice::from_ref(&fact)).unwrap(),
+			0,
+			"the fact landed at the edge; this append has nothing new"
+		);
+		assert_eq!(spine.marks().get("anna"), 1, "one fact, one mark");
+		assert_eq!(spine.oplog_end(), 2, "the log took exactly one entry");
+		// Not the witness: `facts()` dedupes by `(author, op_id)`, so two
+		// entries for one fact would still answer one fact.
+		assert_eq!(spine.facts().len(), 1);
+	}
+
+	/// The same edge, through [`Spine::union_facts_with`]: its check already
+	/// ran inside its write transaction, and it stays that way under the
+	/// shared append half — the edge append lands, the union's own copy of
+	/// the fact does not.
+	#[test]
+	fn the_union_appenders_known_set_is_read_at_the_same_edge() {
+		let dir = tmp("write_edge_union");
+		let spine = std::rc::Rc::new(spine_at(&dir));
+		let fact = put("anna", 1, "once");
+		arm_write_edge(&spine, fact.clone());
+
+		let (landed, _) = spine
+			.union_facts_with(
+				std::slice::from_ref(&fact),
+				|_, _, _| Ok(ToyRows::default()),
+			)
+			.unwrap();
+		assert_eq!(
+			landed, 0,
+			"the fact landed at the edge; the union adds none"
+		);
+		assert_eq!(spine.marks().get("anna"), 1, "one fact, one mark");
+		assert_eq!(spine.oplog_end(), 2, "the log took exactly one entry");
 	}
 
 	#[test]

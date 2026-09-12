@@ -391,7 +391,27 @@ where
 	/// The capable path: the base-aware fold is the checkpoint's Data — the
 	/// only shape that carries whatever ordering keys the fold over it needs
 	/// — and [`Spine::install_base`] lands it before the trim.
+	///
+	/// **It asks the honest base reader before it folds**
+	/// (docs/code_review_2026-09-11.md, Q6): a base row that is there and won't
+	/// read is not "no base", and `fold_with_seq` cannot refuse — it would fold
+	/// the log without the prefix a trim already dropped, and this checkpoint
+	/// would install that fold as the next base. [`Spine::base`]'s `Err` is
+	/// this path's `Err`, at the price of one extra parse of the base row on a
+	/// due checkpoint.
+	///
+	/// **This path holds one `S::Data` resident and then its JSON row**
+	/// ([`Spine::install_base`]'s serialization): a fold over a base is a
+	/// `Data` in and a `Data` out ([`Fold::fold_over`]), and the base format
+	/// is one row on purpose. That runs when a checkpoint is **due**, not on
+	/// every seal, and the capable set in this tree is auth alone (no other
+	/// production schema overrides `fold_over`), whose Data is the roster,
+	/// the knobs and the fold's ordering witness — an accounts-sized set,
+	/// not the corpus this lane's RAM rule is about (docs/ram.md, S4;
+	/// docs/code_review_2026-09-11.md, Q4). A schema whose Data *is* a
+	/// corpus that grows a `fold_over` owes a streaming base install.
 	fn checkpoint_folded(&mut self, now: u64, path: PathBuf) -> Result<Checkpoint, String> {
+		self.spine.base()?;
 		let (data, seq) = self.spine.fold_with_seq()?;
 		if S::fold_over(&data, &[]).is_none() {
 			// The schema's answer depends on the data: it refuses the real
@@ -542,7 +562,11 @@ where
 		}
 		let newest = self.spine.checkpoints().last().copied();
 		if S::fold_over(&S::Data::default(), &[]).is_some() {
-			if let (Some((seq, data)), Some(cp)) = (self.spine.base(), newest) {
+			// The base row is asked, not assumed: an unreadable one is not
+			// "no base" (Q6), and re-spooling a fold past it would seal a head
+			// whose base cannot be folded. `?` refuses this seal.
+			let base = self.spine.base()?;
+			if let (Some((seq, data)), Some(cp)) = (base, newest) {
 				if seq == cp.seq {
 					let path = self.spool_path();
 					self.write_spool_data(&path, &data)?;
@@ -730,7 +754,7 @@ mod tests {
 	use pool::{Budget, Pool};
 
 	use super::{
-		super::{tally::*, toy::*},
+		super::{BASE, K_BASE, tally::*, toy::*},
 		*,
 	};
 	use crate::{spine::facts::FactKey, test_env::TmpDir, utils::get_secs};
@@ -985,6 +1009,49 @@ mod tests {
 			6,
 			"and the base still folds the whole tally"
 		);
+	}
+
+	/// **A checkpoint refuses over a base row that won't read**
+	/// (docs/code_review_2026-09-11.md, Q6). `fold_with_seq` cannot tell
+	/// "no base" from "an unreadable one" — it would fold the trimmed log
+	/// without its prefix — and `install_base` would then make that fold the
+	/// next base. The lane asks [`Spine::base`] first and refuses.
+	#[test]
+	fn a_checkpoint_refuses_over_an_unreadable_base() {
+		let dir = TmpDir::new("common_spine_seal", "base_unreadable");
+		let spine = Arc::new(Spine::<Tally>::open(&dir.join("spine.redb")).unwrap());
+		spine.import(&TallyData::default()).unwrap();
+		let now = get_secs();
+		for key in ["a", "b"] {
+			add(&spine, key, 1);
+		}
+		let mut sealer = Sealer::new(spine.clone());
+		sealer.checkpoint(now).unwrap();
+		assert_eq!(spine.checkpoints().len(), 1);
+		assert!(matches!(spine.base(), Ok(Some(_))), "the base is readable");
+
+		// The row is there and won't parse.
+		let txn = spine.db.begin_write().unwrap();
+		{
+			let mut table = txn.open_table(BASE).unwrap();
+			table.insert(K_BASE, b"not a base row".as_slice()).unwrap();
+		}
+		txn.commit().unwrap();
+
+		// A fresh Sealer — no cached base — asks before it folds…
+		let mut sealer = Sealer::new(spine.clone());
+		let err = sealer
+			.envelope_reader(now)
+			.err()
+			.expect("an unreadable base refuses the seal");
+		assert!(err.contains("base row"), "the refusal says why: {err}");
+
+		// …and the shutdown path goes straight to `checkpoint`, which asks
+		// too before `fold_with_seq` can lose the prefix.
+		add(&spine, "c", 1);
+		let err = sealer.checkpoint_if_dirty(now).unwrap_err();
+		assert!(err.contains("base row"), "the refusal says why: {err}");
+		assert_eq!(spine.checkpoints().len(), 1, "no checkpoint was recorded");
 	}
 
 	/// A clean shutdown's checkpoint is the next boot's base — no new

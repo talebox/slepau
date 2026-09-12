@@ -396,20 +396,59 @@ impl<S: Schema> Spine<S> {
 		Ok(config_get_txn(&txn, K_NEXT_SEQ).unwrap_or(1))
 	}
 
-	/// **The newest base, if one has been installed**: the fold at the cut of
-	/// a checkpoint a capable seal lane took ([`Spine::install_base`]). `None`
-	/// is no base at all, and then a trim drops nothing — the whole log is
-	/// still needed to fold it.
-	pub fn base(&self) -> Option<(u64, S::Data)> {
-		let txn = self.db.begin_read().ok()?;
-		self.base_of_read(&txn)
+	/// **The newest base, or the honest reason there is none**: `Ok(Some(_))`
+	/// is the fold at the cut of a checkpoint a capable seal lane took
+	/// ([`Spine::install_base`]); `Ok(None)` is **no base at all** — a trim
+	/// drops nothing then, because the whole log is still what folds it;
+	/// `Err` is a base row that is **there and this build cannot read it**,
+	/// and that is not the same answer. A trimmed log folded as if no base
+	/// existed loses its prefix, and a checkpoint over that fold would
+	/// install the loss as the next base (docs/code_review_2026-09-11.md,
+	/// Q6). A caller that can refuse, refuses — the seal lane does before
+	/// it cuts ([`seal::Sealer::checkpoint`]); the read-side fold, which
+	/// cannot, falls back loudly ([`Spine::base_of_read`]).
+	pub fn base(&self) -> Result<Option<(u64, S::Data)>, String> {
+		let txn = self.db.begin_read().map_err(|e| e.to_string())?;
+		self.base_row_of_read(&txn)
 	}
 
+	/// [`Spine::base`] off a caller's snapshot: the table and row are absent
+	/// (`Ok(None)` — a spine nothing has checkpointed, including the table a
+	/// write transaction creates on first touch) or they are there and won't
+	/// read (`Err`, naming which). The three silent `.ok()?`s this replaces
+	/// were Q6's bug.
+	fn base_row_of_read(
+		&self,
+		txn: &ReadTransaction,
+	) -> Result<Option<(u64, S::Data)>, String> {
+		let err = |e: &dyn std::fmt::Display| e.to_string();
+		let table = match txn.open_table(BASE) {
+			Ok(table) => table,
+			Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
+			Err(e) => return Err(format!("The base table won't open: {}", err(&e))),
+		};
+		let Some(row) = table.get(K_BASE).map_err(|e| err(&e))? else {
+			return Ok(None);
+		};
+		let row: BaseRow<S::Data> = serde_json::from_slice(row.value())
+			.map_err(|e| format!("The base row won't parse: {e}"))?;
+		Ok(Some((row.seq, row.data)))
+	}
+
+	/// [`Spine::base`] for the fold, whose `Option` shape leaves it no way to
+	/// refuse: an unreadable base row is logged and answered as absent, and
+	/// the caller folds what it has. Callers that **can** refuse ask
+	/// [`Spine::base`] before folding — the seal lane asks before it cuts or
+	/// re-spools a checkpoint, so the prefix-less fold is never installed as
+	/// the next base (`docs/code_review_2026-09-11.md`, Q6).
 	fn base_of_read(&self, txn: &ReadTransaction) -> Option<(u64, S::Data)> {
-		let table = txn.open_table(BASE).ok()?;
-		let row = table.get(K_BASE).ok()??;
-		let row: BaseRow<S::Data> = serde_json::from_slice(row.value()).ok()?;
-		Some((row.seq, row.data))
+		match self.base_row_of_read(txn) {
+			Ok(base) => base,
+			Err(e) => {
+				error!("A base row is there and won't read ({e}); folding without it.");
+				None
+			},
+		}
 	}
 
 	fn base_of_write(txn: &WriteTransaction) -> Option<(u64, S::Data)> {
@@ -778,6 +817,32 @@ impl<S: Schema> Spine<S> {
 		out
 	}
 
+	/// **The streaming walk over the whole op-log**, in key order: one entry
+	/// in flight, handed to `visit` as it is read — where [`Spine::marks`]
+	/// and [`Spine::seed_marks`] count authors, so the seal lane's every-seal
+	/// `marks()` never materializes the corpus (docs/ram.md's rule,
+	/// `best_practices.md` §6; docs/code_review_2026-09-11.md, Q4).
+	///
+	/// [`Spine::oplog_read`]'s twin, minus the output `Vec`: a spine that
+	/// never journaled has nothing to say, and an entry that won't parse
+	/// stops the walk with the reason, having handed over every entry before
+	/// it.
+	fn oplog_for_each(&self, mut visit: impl FnMut(OpEntry<S::Op>)) -> Result<(), String> {
+		let err = |e: &dyn std::fmt::Display| e.to_string();
+		let txn = self.db.begin_read().map_err(|e| err(&e))?;
+		let table = match txn.open_table(OPLOG) {
+			Ok(v) => v,
+			// A spine that never journaled has nothing to say
+			Err(redb::TableError::TableDoesNotExist(_)) => return Ok(()),
+			Err(e) => return Err(err(&e)),
+		};
+		for row in table.range::<u64>(..).map_err(|e| err(&e))? {
+			let (_, v) = row.map_err(|e| err(&e))?;
+			visit(serde_json::from_slice(v.value()).map_err(|e| err(&e))?);
+		}
+		Ok(())
+	}
+
 	/// **The gate: drops each author's facts below `keep_from` *and* below
 	/// the live floor, and nothing else** (docs/family_cutover.md §5,
 	/// docs/replication.md, "Author marks").
@@ -906,14 +971,20 @@ impl<S: Schema> Spine<S> {
 	/// entries of an author here are the first `n` on any replica that holds
 	/// them, union shipping an author's run intact. A trim drops a *prefix*
 	/// of each author's run and those counts ride [`Spine::dropped_marks`],
-	/// so the number only ever rises. One walk of the log, no `Fold` bound:
-	/// every spine that seals carries marks, folded schemas and the
-	/// services still on their way there alike.
+	/// so the number only ever rises. **One streaming walk of the log**
+	/// ([`Spine::oplog_for_each`]), no `Fold` bound: every spine that seals
+	/// carries marks, folded schemas and the services still on their way
+	/// there alike. One entry in flight and one count per author are all
+	/// that is resident, so the seal lane's every-seal call never
+	/// materializes the corpus (docs/ram.md's rule, `best_practices.md` §6;
+	/// docs/code_review_2026-09-11.md, Q4).
 	pub fn marks(&self) -> Marks {
 		let mut marks = self.dropped_marks();
-		for entry in self.oplog_since(0, usize::MAX) {
+		if let Err(e) = self.oplog_for_each(|entry| {
 			let next = marks.get(&entry.actor) + 1;
 			marks.raise(&entry.actor, next);
+		}) {
+			error!("The spine couldn't read its op-log for marks: {e}");
 		}
 		marks
 	}
@@ -929,11 +1000,17 @@ impl<S: Schema> Spine<S> {
 	/// A head that is silent about an author says nothing about them
 	/// ([`Marks`]' own rule), and a mark already at or above the head's
 	/// moves nothing.
+	///
+	/// The log is counted by one streaming walk ([`Spine::oplog_for_each`]),
+	/// so the corpus is never collected to seed from it. A log that can't be
+	/// read part-way is an `Err`, not a partial count: seeds raise a dropped
+	/// mark by `head − have` saturating, and a `have` short of the truth
+	/// would advertise coverage this box does not hold.
 	pub fn seed_marks(&self, marks: &Marks) -> Result<(), String> {
 		let mut counts: BTreeMap<String, u64> = BTreeMap::new();
-		for entry in self.oplog_since(0, usize::MAX) {
+		self.oplog_for_each(|entry| {
 			*counts.entry(entry.actor).or_insert(0) += 1;
-		}
+		})?;
 		let mut dropped = self.dropped_marks();
 		let mut moved = false;
 		for (author, mark) in marks.iter() {
@@ -1394,6 +1471,38 @@ mod tests {
 			.collect()
 	}
 
+	/// **Marks are counted by a streaming walk** (docs/code_review_2026-09-11.md,
+	/// Q4): [`Spine::oplog_for_each`] hands every entry over exactly once, in
+	/// seq order — the coverage [`Spine::marks`] counts on, with no collected
+	/// `Vec` of the corpus in the path the seal lane wakes to. (What a cell
+	/// can't witness cheaply is the absence of that allocation; the walk's
+	/// one-entry-at-a-time shape is the structural answer, and this pins its
+	/// order and counts.)
+	#[test]
+	fn the_marks_walk_hands_every_entry_over_once_in_seq_order() {
+		let dir = tmp("marks_walk");
+		let spine = spine_at(&dir);
+		spine.import(&ToyData::default()).unwrap();
+		for (author, id) in [("anna", 1u64), ("john", 2), ("anna", 3)] {
+			spine.commit(put(id, "x"), vec![op(id, "x")], author, true);
+		}
+
+		let mut seen: Vec<(u64, String)> = Vec::new();
+		spine
+			.oplog_for_each(|entry| seen.push((entry.seq, entry.actor)))
+			.unwrap();
+		assert_eq!(seen, vec![
+			(1, "anna".to_string()),
+			(2, "john".to_string()),
+			(3, "anna".to_string()),
+		]);
+
+		// …and the walk's counts are the marks: one per entry, per author.
+		let marks = spine.marks();
+		assert_eq!(marks.get("anna"), 2);
+		assert_eq!(marks.get("john"), 1);
+	}
+
 	/// **A trim with no base drops nothing.** The base is what makes a drop
 	/// safe: the fold would otherwise lose the facts behind the cut, and
 	/// every reader built on it — a row diff, a restore — would regress. So
@@ -1473,6 +1582,48 @@ mod tests {
 			spine.fold().counts.values().sum::<i64>(),
 			3,
 			"base + the surviving op is still the whole tally"
+		);
+	}
+
+	/// **An unreadable base is not "no base"** (docs/code_review_2026-09-11.md,
+	/// Q6). [`Spine::base`] answers `Ok(None)` only when nothing was ever
+	/// checkpointed; a row that is there and won't parse is an `Err`, so a
+	/// caller with a trimmed log cannot fold it as prefix-less — and the seal
+	/// lane refuses to cut a checkpoint from that fold
+	/// (`spine::seal::tests::a_checkpoint_refuses_over_an_unreadable_base`).
+	#[test]
+	fn an_unreadable_base_is_not_no_base() {
+		let dir = tmp("base_honest");
+		let spine = Spine::<Tally>::open(&dir.join("spine.redb")).unwrap();
+		spine.import(&TallyData::default()).unwrap();
+
+		// Never checkpointed: the one answer `None` is allowed to mean.
+		assert!(matches!(spine.base(), Ok(None)), "no base is Ok(None)");
+
+		// A base a capable lane installed, read back at its cut.
+		spine.install_base(1, &TallyData::default()).unwrap();
+		assert!(
+			matches!(spine.base(), Ok(Some((1, _)))),
+			"an installed base reads back"
+		);
+
+		// Corruption: the row is there. The answer must not fall back into
+		// "never checkpointed" — that is how a trimmed log folds without its
+		// prefix and how the wrong fold gets installed as the next base.
+		let txn = spine.db.begin_write().unwrap();
+		{
+			let mut table = txn.open_table(BASE).unwrap();
+			table
+				.insert(K_BASE, b"{ this is not a base row".as_slice())
+				.unwrap();
+		}
+		txn.commit().unwrap();
+		let err = spine
+			.base()
+			.expect_err("a base row that won't read is an error");
+		assert!(
+			err.contains("base row"),
+			"the refusal names what won't read: {err}"
 		);
 	}
 

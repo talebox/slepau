@@ -63,13 +63,6 @@ pub const CAP_LANLI_READ: &str = "lanli:read";
 /// interim service token reads as carrying both caps.
 pub const CAP_LANLI_FILE: &str = "lanli:file";
 
-/// The claim naming a member's **home** node. See [`UserClaims::home`].
-///
-/// A claim and not a column, for the same reason `caps` is one: `claims` is
-/// an open `BTreeMap`, and a federation that grows a field per fact grows a
-/// migration per fact.
-pub const CLAIM_HOME: &str = "home";
-
 /// Is this one proquint, and therefore a legal node name?
 ///
 /// The closed half of the ID grammar: a node's name is the first quint of
@@ -77,17 +70,6 @@ pub const CLAIM_HOME: &str = "home";
 /// that isn't a quint would mint IDs no front door can route back to a
 /// node.
 pub fn is_node_name(v: &str) -> bool { u16::from_quint(v).is_ok() }
-
-/// Reads a `home` claim value into a node name, or nothing.
-///
-/// Site and user claims are hand-edited JSON in auth's admin, so this is as
-/// forgiving as [`caps_parse`] about *shape* and not at all forgiving about
-/// *content*: a value that isn't one proquint contributes nothing rather
-/// than riding into a token, because a token carrying an unroutable prefix
-/// is a member whose writes land nowhere with no error anybody sees.
-pub fn home_parse(v: &Value) -> Option<String> {
-	v.as_str().filter(|v| is_node_name(v)).map(|v| v.to_owned())
-}
 
 /// Reads a `caps` claim value into a set.
 ///
@@ -170,28 +152,6 @@ pub struct UserClaims {
 	#[serde(skip_serializing_if = "BTreeSet::is_empty")]
 	pub caps: BTreeSet<String>,
 
-	/// **Home** — the node whose prefix this member's fresh IDs carry, and
-	/// where their journals replay by default.
-	///
-	/// Home is the serializer that validates at replay, not the birthplace
-	/// of the ID. A phone with no signal still mints its own IDs, offline,
-	/// out of its own journal; home is what the node it eventually reaches
-	/// checks them against when it writes them down. Read that the other way
-	/// round — "ask home for an ID" — and offline-first stops working the
-	/// second the WAN does, which is precisely the week a family is at a
-	/// campsite.
-	///
-	/// Empty is absent, and absent is chapter 2 exactly: a federation of one
-	/// has no ambiguity about whose prefix anything carries, so no DB written
-	/// before this existed needs touching. Skipped on the way out and
-	/// defaulted on the way in like `role`/`caps` — which matters
-	/// more than it looks, because the DB is written pretty in debug and
-	/// compact in release (`style.md`, "Debug vs Release Serialization"), and
-	/// a field that is *absent* under both is a field the two builds cannot
-	/// disagree about.
-	#[serde(skip_serializing_if = "String::is_empty")]
-	pub home: String,
-
 	/// **The assistant's tools, for this person** — within the box's own
 	/// ceiling (`assistant.tools`, docs/auth_super.md §10): tavla allows a
 	/// tool only when box **and** person do.
@@ -266,17 +226,6 @@ impl UserClaims {
 	/// and `lanli:read` (media's librarian): both are the box's business, not
 	/// the roster's.
 	pub fn can(&self, cap: &str) -> bool { self.role.is_super() || self.caps.contains(cap) }
-
-	/// **Which prefix does this user mint under?** The one read path other
-	/// slepau use; [`crate::db::DBAuth::user_home`] is the same answer asked
-	/// of the DB instead of a token.
-	///
-	/// `None` means nobody has said, which every caller must treat as
-	/// "everything here is local" — the same way `common::fenced` treats a
-	/// box with no record.
-	pub fn home_node(&self) -> Option<&str> {
-		Some(self.home.as_str()).filter(|v| !v.is_empty())
-	}
 }
 
 /// The argon2 auth hashes *with*, wherever it makes a new one — a

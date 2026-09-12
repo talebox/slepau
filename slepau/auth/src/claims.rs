@@ -161,12 +161,9 @@ pub fn shape(name: &str, v: &Value) -> Result<(), String> {
 			v.is_string() || v.as_array().is_some_and(|a| a.iter().all(Value::is_string)),
 		),
 		Kind::Node => {
-			// Checked at the write and not at login: a value that isn't a node
-			// name is silently dropped on the way into a token
-			// ([`crate::home_parse`]), so an admin who fat-fingers it would
-			// otherwise see a saved claim, a green tick, and a member who mints
-			// nothing routable — with the refusal arriving days later at
-			// somebody else's front door.
+			// Checked at the write and not at login: the value is one
+			// proquint, and an admin who fat-fingers it gets the sentence
+			// here instead of a saved claim with a green tick over it.
 			let said = v.as_str().unwrap_or_default();
 			return if crate::is_node_name(said) {
 				Ok(())

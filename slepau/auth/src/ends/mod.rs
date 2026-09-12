@@ -4,12 +4,12 @@ use std::{
 };
 
 use auth::{
-	CLAIM_HOME, UserClaims, caps_parse, claim_shape,
+	UserClaims, caps_parse, claim_shape,
 	db::{
 		DBAuth,
 		invite::{InviteId, InvitePeek, InviteRedeem},
 	},
-	home_parse, token_max_age,
+	token_max_age,
 	user::{Push, Role, User},
 };
 use axum::{
@@ -140,22 +140,13 @@ pub fn mint_with(
 
 	// 'role' is decided by the login, never copied; 'caps' is unioned below
 	// instead of the user's map silently replacing the box's, because a
-	// household-wide grant and a personal one are both grants; 'home' is
-	// layered below, so a bad value can never reach a token.
-	fn copied(k: &str) -> bool { k != "role" && k != "caps" && k != CLAIM_HOME }
+	// household-wide grant and a personal one are both grants.
+	fn copied(k: &str) -> bool { k != "role" && k != "caps" }
 
 	let mut caps: BTreeSet<String> = Default::default();
-	let mut home: Option<String> = None;
 	let mut add = |source: &BTreeMap<String, Value>| {
 		if let Some(v) = source.get("caps") {
 			caps.extend(caps_parse(v));
-		}
-		// Layered, not unioned: a member has one home. The box's is the
-		// household default and the member's own wins, which is the same
-		// precedence `DBAuth::user_home` applies — and a value that isn't a
-		// node name is dropped rather than allowed to shadow a good one.
-		if let Some(v) = source.get(CLAIM_HOME).and_then(home_parse) {
-			home = Some(v);
 		}
 		source.iter().filter(|(k, _)| copied(k)).for_each(|(k, v)| {
 			// The edit doors refuse a value that wouldn't read back; a row older
@@ -184,29 +175,6 @@ pub fn mint_with(
 	}
 	if !caps.is_empty() {
 		claims.add_additional("caps", json!(caps)).unwrap();
-	}
-	// `home` rides the token, and that is the deliberate part.
-	//
-	// Every other slepau has to answer "which prefix does this member mint
-	// under?" on the *write* path. A round trip to auth there would make
-	// auth a hard dependency of writing — which is exactly what the campsite
-	// Pi, and both households during a WAN drop, do not have. The record's
-	// key verifies a token offline; home has to be answerable offline too, or
-	// offline-first only works for reads.
-	//
-	// The cost is named rather than hidden: a claim in a token is a claim
-	// you can't revoke until TTL, so a member whose home moves keeps minting
-	// under the old prefix for at most `TOKEN_MAX_AGE_CAP`. That is survivable
-	// precisely because home is not authority — `common::fenced` refuses the
-	// write if the node doesn't hold the pen, and the *doc* decides that, per
-	// request, with no TTL. Revoking the member (`revoked_at`) closes the
-	// window immediately when it matters.
-	//
-	// And nowhere else: no node key, no tier, no addresses, no epoch. Those
-	// are facts about boxes, they live in the doc, and a token is the wrong
-	// place to cache anything a signature already decides.
-	if let Some(home) = home {
-		claims.add_additional(CLAIM_HOME, home).unwrap();
 	}
 
 	let at = get_secs();
@@ -1122,56 +1090,6 @@ mod tests {
 		)
 		.await;
 		assert_eq!(res.status(), StatusCode::OK);
-	}
-
-	#[tokio::test]
-	async fn home_rides_the_token_and_absent_is_chapter_two() {
-		let _unrevoked = crate::test_env::unrevoked_guard();
-		let db = household();
-
-		// Absent: the claim simply isn't in the token, which is what every
-		// token minted before `home` existed looks like.
-		let cookie = login_as(&db, "grandma", "grandma's pass").await;
-		let who = body_json(
-			call(
-				&db,
-				build("GET", "/user")
-					.header("Cookie", &cookie)
-					.body(Body::empty())
-					.unwrap(),
-			)
-			.await,
-		)
-		.await;
-		assert_eq!(who["home"], Value::Null, "a federation of one says nothing");
-
-		// Granted: it reaches the token, and reads back off it.
-		db.wlock()
-			.mod_user("john12", "grandma", UserSet {
-				claims: Some([("home".into(), json!("lusab"))].into()),
-				..Default::default()
-			})
-			.unwrap();
-
-		let cookie = login_as(&db, "grandma", "grandma's pass").await;
-		let who = body_json(
-			call(
-				&db,
-				build("GET", "/user")
-					.header("Cookie", &cookie)
-					.body(Body::empty())
-					.unwrap(),
-			)
-			.await,
-		)
-		.await;
-		assert_eq!(who["home"], json!("lusab"));
-
-		// And the typed read path other slepau use agrees with the wire
-		// shape, which is the only thing that makes it a read path.
-		let claims: UserClaims = serde_json::from_value(who).unwrap();
-		assert_eq!(claims.home_node(), Some("lusab"));
-		assert_eq!(UserClaims::default().home_node(), None);
 	}
 
 	/// **A row written before the door existed can't brick the box.**

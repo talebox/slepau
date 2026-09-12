@@ -11,7 +11,7 @@ use super::{
 	*,
 };
 use crate::{
-	CAP_STATUS_READ, CLAIM_HOME, test_env,
+	CAP_STATUS_READ, test_env,
 	user::{Push, UserSet},
 };
 
@@ -543,84 +543,6 @@ fn settings_are_the_boxs_and_reach_every_login() {
 	let (_, max_age) = db.login("grandma", "grandma's pass").unwrap();
 	assert_eq!(max_age, 60, "the box says how long a login lasts");
 	assert_eq!(db.settings().claims.get("media_limit"), Some(&json!(1000)));
-}
-
-// ── the `home` claim ─────────────────────────────────────────────────
-
-#[test]
-fn home_round_trips_and_absent_is_chapter_two() {
-	let mut db = household();
-
-	// Absent: exactly what it was before `home` existed.
-	assert_eq!(db.user_home("grandma"), None);
-	assert!(
-		!serde_json::to_string(&db).unwrap().contains(CLAIM_HOME),
-		"and a DB with no home in it writes no home out"
-	);
-
-	db.mod_user("john12", "grandma", UserSet {
-		claims: Some([(CLAIM_HOME.into(), json!("lusab"))].into()),
-		..Default::default()
-	})
-	.unwrap();
-	assert_eq!(db.user_home("grandma").as_deref(), Some("lusab"));
-
-	// Through the DB's own serialization, both ways.
-	let text = serde_json::to_string(&db).unwrap();
-	let db: DBAuth = serde_json::from_str(&text).unwrap();
-	assert_eq!(
-		db.user_home("grandma").as_deref(),
-		Some("lusab"),
-		"a home survives a restart"
-	);
-}
-
-#[test]
-fn a_box_wide_home_is_a_default_the_member_overrides() {
-	let _knobs = test_env::knobs_guard();
-	let mut db = household();
-	db.set_settings("john12", 60, [(CLAIM_HOME.into(), json!("lusab"))].into())
-		.unwrap();
-	assert_eq!(
-		db.user_home("grandma").as_deref(),
-		Some("lusab"),
-		"the household's default reaches a member with no home of their own"
-	);
-
-	db.mod_user("john12", "grandma", UserSet {
-		claims: Some([(CLAIM_HOME.into(), json!("tusaf"))].into()),
-		..Default::default()
-	})
-	.unwrap();
-	assert_eq!(
-		db.user_home("grandma").as_deref(),
-		Some("tusaf"),
-		"and their own wins"
-	);
-}
-
-#[test]
-fn a_home_that_isnt_a_node_name_is_refused_at_the_write() {
-	let _knobs = test_env::knobs_guard();
-	let mut db = household();
-	let set = |v: serde_json::Value| UserSet {
-		claims: Some([(CLAIM_HOME.into(), v)].into()),
-		..Default::default()
-	};
-
-	for bad in [json!("north"), json!("lusab-babab"), json!(""), json!(7)] {
-		assert!(
-			db.mod_user("john12", "grandma", set(bad.clone())).is_err(),
-			"'{bad}' is not one proquint"
-		);
-	}
-	assert_eq!(db.user_home("grandma"), None, "and none of them stuck");
-
-	// The box claims meet the same refusal.
-	assert!(
-		db.set_settings("john12", 60, [(CLAIM_HOME.into(), json!("nowhere"))].into())
-			.is_err()
-	);
 }
 
 /// **A claim that wouldn't read back is refused where it is written.**
@@ -1396,7 +1318,7 @@ fn a_pre_role_db_folds_into_the_one_map() {
 	assert_eq!(db.users.get("grandma").unwrap().rlock().role, Role::Member);
 	// The site's max_age and claims became the box settings.
 	assert_eq!(db.max_age, 3600);
-	assert_eq!(db.user_home("grandma").as_deref(), Some("lusab"));
+	assert_eq!(db.claims.get("home"), Some(&json!("lusab")));
 
 	// Nothing else came along.
 	assert_eq!(grandma_fresh_fields(&db), (0, 0, 0));

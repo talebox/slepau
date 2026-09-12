@@ -416,31 +416,6 @@ impl DBAuth {
 		out
 	}
 
-	/// **Which node's prefix do this member's fresh ids carry?**
-	///
-	/// The DB-side twin of [`crate::UserClaims::home_node`], which is the
-	/// same answer read off a token. Box claim first, the member's own on
-	/// top — the exact layering [`crate::ends`]'s `mint` does, so what this
-	/// says and what a token carries can never disagree.
-	///
-	/// `None` is the honest answer for a federation of one, and every caller
-	/// has to treat it as "local": home names where IDs are *validated at
-	/// replay*, not where they are made, so a member with no home mints
-	/// exactly as they did in chapter 2.
-	pub fn user_home(&self, user: &str) -> Option<String> {
-		let mut home = None;
-		let mut layer = |claims: &BTreeMap<String, Value>| {
-			if let Some(v) = claims.get(crate::CLAIM_HOME).and_then(crate::home_parse) {
-				home = Some(v);
-			}
-		};
-		layer(&self.claims);
-		if let Some(user) = self.users.get(user) {
-			layer(&user.rlock().claims);
-		}
-		home
-	}
-
 	pub fn user_photo(&self, user: &str) -> Result<String, DbError> {
 		self
 			.users

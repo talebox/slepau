@@ -358,4 +358,50 @@ mod tests {
 		let raw = pasetors::public::sign(&signer.secret, &claims, None, None).unwrap();
 		assert!(resolve(&raw, Some(&doc)).unwrap().is_none());
 	}
+
+	/// **`home` is ordinary data now.** C4 deleted the homing claim, so a
+	/// `home` key on a member is copied into the token like any other
+	/// additional claim — no layering, no parse, no reader: the wire carries
+	/// it, and the shape every slepau reads comes back with nothing home in
+	/// it.
+	#[test]
+	fn a_home_claim_rides_a_token_as_ordinary_data() {
+		test_env::init();
+		let _unrevoked = test_env::unrevoked_guard();
+		let (seed_a, seed_b) = ([3u8; 32], [7u8; 32]);
+		let doc = doc_of(public(seed_a), public(seed_b), 1);
+		let signer = Signer::from_doc(&doc, seed_a).expect("north is in the record");
+
+		let mut user = User::new("sara", "sara's pass").unwrap();
+		user
+			.claims
+			.insert("home".into(), serde_json::json!("lusab"));
+
+		let minted = ends::mint_with(
+			&user,
+			&Default::default(),
+			Role::Member,
+			3600,
+			Some(&signer),
+		)
+		.expect("north is in the record");
+		let (claims, trusted) = resolve(&minted.token, Some(&doc))
+			.expect("a good session")
+			.expect("sara's");
+
+		// It rides as an ordinary claim — no `home` arm in `mint_with` put
+		// it there.
+		assert_eq!(
+			trusted.payload_claims().unwrap().get_claim("home"),
+			Some(&serde_json::json!("lusab")),
+			"an ordinary additional claim"
+		);
+		// And there is no home to read out of the shape every slepau acts on:
+		// it is dropped by `UserClaims`, and its absence is not a refusal.
+		let read = serde_json::to_value(&claims).unwrap();
+		assert!(
+			read.get("home").is_none(),
+			"nothing home-shaped survives the read: {read}"
+		);
+	}
 }

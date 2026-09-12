@@ -475,7 +475,7 @@ fn the_channel_moves_and_the_node_updates_itself() {
 		"kurji's spine is on disk"
 	);
 	let pool = open_pool(&dir);
-	for dataset in ["auth", "chunk", "media"] {
+	for dataset in ["auth", "chunk", "kurji"] {
 		assert!(
 			pool.latest_head(dataset).unwrap().is_some(),
 			"'{dataset}' was sealed before the exec"

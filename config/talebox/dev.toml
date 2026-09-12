@@ -24,16 +24,17 @@ CHUNK_DB_PATH=".tmp/node/chunk.db.json"
 CHUNK_CACHE_PATH=".tmp/node/chunk.cache.json"
 CHUNK_DB_BACKUP_FOLDER=".tmp/node/chunk_back"
 
-# kurji (`media` until the K5 rename). The *names* carry the new prefix;
-# the *values* still say `media`, and must: `pool_dataset` is derived from
-# DB_PATH's filename, so a renamed path would orphan every sealed head an
-# existing box holds and boot it on a fresh, empty spine.
+# kurji, once `media`. The dataset and the DB, cache and backup names
+# moved with the service: the clean-install rule means no box in the field
+# holds heads under the old name to orphan (docs/persistence.md, the
+# naming note). The two serving folders keep their names — they are not
+# the dataset.
 KURJI_SOCKET="0.0.0.0:4003"
 KURJI_URL="http://localhost:4003"
-KURJI_POOL_DATASET="media"
-KURJI_DB_PATH=".tmp/node/media.db.json"
-KURJI_CACHE_PATH=".tmp/node/media.cache.json"
-KURJI_DB_BACKUP_FOLDER=".tmp/node/media_back"
+KURJI_POOL_DATASET="kurji"
+KURJI_DB_PATH=".tmp/node/kurji.db.json"
+KURJI_CACHE_PATH=".tmp/node/kurji.cache.json"
+KURJI_DB_BACKUP_FOLDER=".tmp/node/kurji_back"
 KURJI_MEDIA_FOLDER=".tmp/node/media"
 KURJI_CACHE_FOLDER=".tmp/node/media_cache"
 

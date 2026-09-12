@@ -11,26 +11,26 @@
 > samn's and vreji's 2-hourly upkeep. Kept as the laws and the record of
 > why.
 >
-> **A naming note (2026-09-08).** `media` was renamed `kurji`
-> (`docs/kurji.md` seam 5). The doors took the new name cleanly —
-> `/kurji/*` and nothing else, no alias — and the **data at rest did
-> not**: `KURJI_DB_PATH` still reads `node/media.db.json`, and the folders
-> are still `node/media` / `node/media_cache`. That asymmetry is the
-> deliberate part. `common::utils::pool_dataset` takes a box's pool
-> dataset name from the DB file's *filename*, so a renamed file boots a
-> fresh empty spine and orphans every sealed head the box already holds —
-> a blank gallery. A rename that loses the records is not a rename. The
-> env var *names* move (`MEDIA_DB_PATH` → `KURJI_DB_PATH`); their path
-> *values* do not, and `slepau/talebox/tests/it/config_audit.rs` pins it
-> so nobody "fixes" it later.
+> **A naming note (2026-09-11).** `media` was renamed `kurji` — the
+> service and its doors on 2026-09-08 (`docs/kurji.md` seam 5), its pool
+> dataset and data-at-rest names on 2026-09-11. The delay was the point:
+> `common::utils::pool_dataset` took a box's dataset name from the DB
+> file's *filename*, so renaming the file would have booted a fresh empty
+> spine and orphaned every sealed head the box already held — a blank
+> gallery. D4 then named the dataset outright (`POOL_DATASET`, checked
+> against the derivation by `common::conf`), which made the file name
+> movable, and the clean-install rule made the move safe: no box in the
+> field carries heads under `media`, and `.tmp/` is wiped between runs.
+> So `KURJI_DB_PATH` reads `node/kurji.db.json`, `KURJI_CACHE_PATH` and
+> `KURJI_DB_BACKUP_FOLDER` follow, the pool dataset is `kurji`, and
+> `slepau/talebox/tests/it/config_audit.rs` pins it.
 >
-> The throwaway lanes are the one honest exception: `scripts/stack.nu`
-> derives `DB_PATH` from the service name, so a stack, e2e, drill or fed
-> box really does carry a `kurji` dataset. Those homes are wiped at the
-> start of every run, so there is no head there to orphan.
->
-> Renaming real data at rest is its own migration seam — one that has to
-> move the dataset with the file — and nobody has asked for it.
+> Two things deliberately keep their names: the serving folders
+> (`node/media`, `node/media_cache`, `MEDIA_FOLDER`/`CACHE_FOLDER`) and
+> the vreji rows (`media_*`). They name a body of work, not a dataset.
+> `common::conf::DATASET_ALIASES` still reads the retired spelling, so a
+> head or a peer that says `media` resolves to kurji rather than becoming
+> a channel this box doesn't have.
 
 How anything in Slepau that holds data across a restart should behave — the
 laws, the stores, the budgets, and the migration out of what we have now.

@@ -112,10 +112,11 @@ fn the_shipped_one_binary_config_gives_every_service_its_own_files() {
 	// snapshots inside the one POOL_FOLDER
 	assert_eq!(carried("auth", &env).pool_dataset, "auth");
 	assert_eq!(carried("chunk", &env).pool_dataset, "chunk");
-	// …and the data-at-rest rule, pinned: the service renamed, its dataset
-	// did not. A box that started sealing under `media` has to keep reading
-	// the heads it wrote (docs/kurji.md seam 5).
-	assert_eq!(carried("kurji", &env).pool_dataset, "media");
+	// …and kurji's too, since the dataset rename of 2026-09-11: the file
+	// and the dataset moved together under the clean-install rule (no box in
+	// the field holds heads under `media` to orphan; docs/persistence.md
+	// keeps the naming record).
+	assert_eq!(carried("kurji", &env).pool_dataset, "kurji");
 	// tavla's `Conf` has no DB_PATH for the derivation to read, so this
 	// name is the whole fix: unsaid, it answered `db` and would share the
 	// one POOL_FOLDER with any other fallback (docs/family_services.md,
@@ -126,9 +127,8 @@ fn the_shipped_one_binary_config_gives_every_service_its_own_files() {
 	// `DB_PATH`'s filename, which put identity for the most durable data a
 	// box holds on the spelling of a file first boot renames to `.imported`
 	// and never opens again — rename it and the box orphans every head it
-	// ever sealed. The media→kurji rename already paid that once, which is
-	// why `KURJI_DB_PATH` still had to point at a `media.db.json`
-	// *forever*. Now the two facts are two strings, and only this one is
+	// ever sealed. Naming it outright is what let `KURJI_DB_PATH` move to
+	// `kurji.db.json`; the two facts are two strings, and only this one is
 	// load-bearing.
 	for service in ["AUTH", "CHUNK", "KURJI", "TAVLA"] {
 		assert!(

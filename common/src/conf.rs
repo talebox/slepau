@@ -66,34 +66,31 @@ pub const SERVICES: [&str; 10] = [
 /// `db/spine.rs` into the pool.
 ///
 /// The list a ceremony screen offers to pick from: a box that has never
-/// sealed its gallery still has `media` to give the pen to, and a picker
+/// sealed its gallery still has `kurji` to give the pen to, and a picker
 /// built only from the heads on this disk would offer the future nothing.
 /// Alphabetical, so the option list is stable between two answers. A name
 /// is bare — which box holds a dataset's pen is the record's `write`, never
 /// something the name says.
 ///
-/// **These are dataset names, not service names** — which is why `kurji`
-/// appears here as `media`. The rename stopped at the code on purpose (see
-/// [`DATASET_ALIASES`]): the data at rest is still `media`, and a picker that
-/// offered `kurji` would be offering a pen on a dataset no box holds.
+/// **These are dataset names, not service names.** Each is its service's
+/// own name since the dataset rename of 2026-09-11; [`DATASET_ALIASES`]
+/// is the read-side mapping that still knows the one that wasn't.
 /// A name is here exactly when some slepau runs
 /// [`crate::init::backup::spine_backup_service`] over a `db/spine.rs` and
 /// seals under it.
-pub const SEALS: [&str; 4] = ["auth", "chunk", "media", "zarci"];
+pub const SEALS: [&str; 4] = ["auth", "chunk", "kurji", "zarci"];
 
 /// A dataset whose name isn't its service's, as `(dataset, service)`.
 ///
-/// One entry, and it is the whole reason this exists. `kurji` was called
-/// `media` until `docs/kurji.md`'s seam 5, and that rename deliberately
-/// stopped at the code: a pool dataset takes its name from `DB_PATH`'s
-/// *filename*, every box in the field points that at `…/media.db.json`, and
-/// renaming the file would orphan every head already sealed under the old
-/// name. So the data at rest is still `media`, and this says whose it is.
+/// `media` is kurji's retired name (`docs/kurji.md` seam 5; the dataset
+/// rename landed 2026-09-11). New boxes seal under `kurji`; this mapping
+/// stays so a head, a record or a peer still saying the old spelling
+/// resolves to kurji instead of becoming a channel this box doesn't have.
 pub const DATASET_ALIASES: [(&str, &str); 1] = [("media", "kurji")];
 
 /// Which slepau a dataset belongs to — its name, or an alias of it.
 ///
-/// Dataset names are bare (`chunk`, `media`), so the name itself is the
+/// Dataset names are bare (`chunk`, `kurji`), so the name itself is the
 /// answer; the trailing `/`-segment is read too, so a name still carrying
 /// the old `<node>/<service>` spelling resolves rather than becoming a
 /// channel this box is missing. `None` is a name no slepau answers for,
@@ -464,16 +461,16 @@ mod tests {
 		assert!(!std::ptr::eq(Conf::of("auth"), Conf::of("chunk")));
 	}
 
-	/// **`POOL_DATASET`'s default is byte-for-byte the old derivation**, for
+	/// **`POOL_DATASET`'s default is exactly the filename derivation**, for
 	/// every path a real deployment points a service at.
 	///
-	/// This is the whole compatibility story of D4. The dataset used to be
-	/// nothing but [`pool_dataset`] over `DB_PATH`, so naming it explicitly
-	/// is only safe while the two agree exactly; the day they don't, a box
-	/// that upgrades starts sealing under a dataset with no history and
-	/// orphans every head it ever wrote. So the shipped configs and
-	/// `first_boot::default_config` now say the name outright — and the
-	/// value they say is the one below.
+	/// The shipped configs and `first_boot::default_config` say the name
+	/// outright (D4), because identity for the most durable data a box holds
+	/// must not hang off the spelling of a file. They only stay honest while
+	/// the explicit value agrees with what [`pool_dataset`] would have
+	/// answered, which is what this pins: file and dataset moved together
+	/// for kurji on 2026-09-11, and the default still follows the filename
+	/// everywhere else.
 	#[test]
 	fn the_dataset_default_is_exactly_the_filename_derivation() {
 		let derived = |service: &'static str, db_path: &'static str| {
@@ -487,9 +484,9 @@ mod tests {
 			// point a released box at…
 			("auth", "node/auth.db.json", "auth"),
 			("chunk", "node/chunk.db.json", "chunk"),
-			("kurji", "node/media.db.json", "media"),
+			("kurji", "node/kurji.db.json", "kurji"),
 			// …the dev lanes, one binary and per-service…
-			("kurji", ".tmp/node/media.db.json", "media"),
+			("kurji", ".tmp/node/kurji.db.json", "kurji"),
 			("chunk", ".tmp/chunk.db.json", "chunk"),
 			("zarci", ".tmp/zarci.db.json", "zarci"),
 			// …and the two shapes the derivation itself is about: a generic
@@ -509,15 +506,17 @@ mod tests {
 	#[test]
 	fn a_named_dataset_beats_the_filename() {
 		// The point of naming it: `DB_PATH` can move without the box losing
-		// its heads. kurji's file is called `media.db.json` for exactly this
-		// reason, and this is what lets that stop being true.
+		// its heads. The clean install moved kurji's file to `kurji.db.json`
+		// and its dataset to `kurji` together; what the name in
+		// `POOL_DATASET` buys is that the durable one is the dataset, whatever
+		// the file is called.
 		let conf = Conf::resolve_from("kurji", |name| match name {
-			"KURJI_DB_PATH" => Some("node/kurji.db.json".to_owned()),
-			"KURJI_POOL_DATASET" => Some("media".to_owned()),
+			"KURJI_DB_PATH" => Some("node/moved.db.json".to_owned()),
+			"KURJI_POOL_DATASET" => Some("kurji".to_owned()),
 			_ => None,
 		});
-		assert_eq!(conf.db_path, "node/kurji.db.json");
-		assert_eq!(conf.pool_dataset, "media");
+		assert_eq!(conf.db_path, "node/moved.db.json");
+		assert_eq!(conf.pool_dataset, "kurji");
 	}
 
 	#[test]

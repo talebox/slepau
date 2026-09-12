@@ -130,19 +130,27 @@ Status:
   (`MEDIA_DB_PATH` → `KURJI_DB_PATH`, `MEDIA_MEDIA_FOLDER` →
   `KURJI_MEDIA_FOLDER`).
 
-  **The values did not move.** `KURJI_DB_PATH` still points at
-  `node/media.db.json`, and the folders are still `node/media` and
+  **The values did not move then.** `KURJI_DB_PATH` still pointed at
+  `node/media.db.json`, and the folders were still `node/media` and
   `node/media_cache`, on purpose: `common::utils::pool_dataset` derives a
   box's pool dataset name from the DB file's *filename*, so renaming the
   file would boot a fresh empty spine and orphan every sealed head the box
   already has — a blank gallery, which is data loss, not a rename. Same
   reason `MEDIA_FOLDER`/`CACHE_FOLDER` keep their base names and the vreji
   rows stay `media_*`; `slepau/talebox/tests/it/config_audit.rs` pins it.
-  The throwaway lanes are the exception, honestly: `scripts/stack.nu`
+  The throwaway lanes were the exception, honestly: `scripts/stack.nu`
   derives `DB_PATH` from the service name, so a stack/e2e/drill/fed box
-  really does carry a `kurji` dataset — and its home is wiped at the start
+  really did carry a `kurji` dataset — and its home is wiped at the start
   of every run, so there is nothing there to orphan. Moving real data at
-  rest is its own migration seam, and nobody has asked for it.
+  rest was its own migration seam, and nobody had asked for it.
+  *(Superseded 2026-09-11, below.)*
+- **2026-09-11** — the dataset follows the service. `POOL_DATASET` is
+  `kurji`, and `KURJI_DB_PATH`/`KURJI_CACHE_PATH`/`KURJI_DB_BACKUP_FOLDER`
+  are `kurji.*`; D4 named the dataset outright, so the file name was free
+  to move, and the clean-install rule means there are no heads under
+  `media` to orphan. The serving folders and the vreji rows keep their
+  names, and `DATASET_ALIASES` still reads the retired spelling.
+  `slepau/talebox/tests/it/config_audit.rs` pins the dataset as `kurji`.
 
 - **2026-09-09** — the hardening pass (`docs/kurji_hardening.md`). Nothing
   the planner *decides* moved; what moved is where the deciding happens and

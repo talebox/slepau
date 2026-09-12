@@ -327,9 +327,8 @@ shape a fold wants: `MediaAdd`, `OwnerAdd/Del`, `MediaDel`, `CounterSet`,
 `op_id`/counter; `DB::apply` is the order-dependent reader. Originals are
 local files (`MEDIA_FOLDER/blobs/ab/cd/<hex>`), not pool blobs; the
 socket writes nothing; every mutation is an HTTP door with a member token
-or the librarian's `X-For` hand. `POOL_DATASET=media` (the rename's
-deliberate at-rest name); today one kurji box owns the anchor
-(`docs/anchor.md`).
+or the librarian's `X-For` hand. `POOL_DATASET=kurji`; today one kurji box
+owns the anchor (`docs/anchor.md`).
 
 **Vocabulary.** The existing ops **are** the vocabulary — no new names
 invented. Each gains `counter` and `op_id` beside its body (the `Stamped`
@@ -388,7 +387,10 @@ revives; tree mv/rm converge; re-materializing is idempotent. Matrix cell
 is a floor-B cell (a record whose bytes live only at the other box opens
 through a 307). **Retires:** the "one kurji owns the anchor" posture and
 the `fence_writes` mount (`slepau/kurji/src/serve.rs`) — kept only if a
-family names one writer; the prefix-era `media` dataset name.
+family names one writer; the prefix-era `media` dataset name — **retired
+2026-09-11**: the configs, first boot, `SEALS` and the shipped docs say
+`kurji`, and the clean-install rule freed the data-at-rest names too
+(`DATASET_ALIASES` still reads the old spelling).
 
 **Built 2026-09-11 (wave 3, records half).** `db/spine.rs` carries every
 op as `Stamped` with derived (blake3) op ids, `db/fold.rs` is the pure

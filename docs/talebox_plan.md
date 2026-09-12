@@ -12,7 +12,12 @@
 > `prefix/service` owned by the node its prefix names. [The
 > family](family.md) made names **bare** and ownership the record's
 > `write`, and the clean strip refuses a `<prefix>/<service>` name
-> (`docs/family_cutover.md` C0.2). The sections below stay as written.
+> (`docs/family_cutover.md` C0.2). The record's own tables moved with it:
+> `[nodes.x]` is `[boxes.x]` with `key`, `at`, `share`, `root`, `blind`,
+> `mobile` and `pin = ["dataset"]`, `[policy.default]` is
+> `[dataset_defaults]`, and `copies`/`spread`/`keep` are `blobs`/`facts`/
+> `history` (`docs/doc_format.toml`; the full mapping is family.md's "What
+> each old field became"). The sections below stay as written.
 
 Where slepau is going: from one box behind nginx to a small federation of
 family-owned nodes — without consensus protocols, external databases, or

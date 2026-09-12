@@ -1104,22 +1104,27 @@ both in `slepau/lanli/src/pass.rs`:
      look. Nobody has asked for a rewrite pass over stored bodies, and
      a redirect would be the second spelling this bullet refuses — so
      it stays a casualty, written down.
-   - **The data at rest did not rename.** `KURJI_DB_PATH` still reads
-     `node/media.db.json`; the folders are still `node/media` and
-     `node/media_cache`; `MEDIA_FOLDER`/`CACHE_FOLDER` keep their base
-     names; the vreji rows stay `media_*`. `common::utils::pool_dataset`
-     derives a box's pool dataset name from the DB file's *filename*, so
-     changing the value would boot a fresh empty spine on every existing
-     box and orphan every sealed head it holds — a blank gallery. Names
-     change; values do not, and a test pins it
-     (`slepau/talebox/tests/it/config_audit.rs`). Moving data at rest is
-     its own migration seam (`docs/persistence.md`), and nobody has asked
-     for it.
+   - **The data at rest moved later, under the clean-install rule
+     (2026-09-11).** For a while `KURJI_DB_PATH` still read
+     `node/media.db.json`, because `common::utils::pool_dataset` derived
+     a box's pool dataset name from the DB file's *filename*, and
+     changing the value would have booted a fresh empty spine on every
+     existing box and orphaned every sealed head it holds — a blank
+     gallery. D4 named the dataset outright (`POOL_DATASET`), which freed
+     the file name, and the clean install — no box in the field, `.tmp/`
+     wiped between runs — let the values follow: `KURJI_DB_PATH` reads
+     `node/kurji.db.json`, `KURJI_CACHE_PATH` and
+     `KURJI_DB_BACKUP_FOLDER` follow, and the pool dataset is `kurji`.
+     The serving folders (`node/media`, `node/media_cache`,
+     `MEDIA_FOLDER`/`CACHE_FOLDER`) keep their names and the vreji rows
+     stay `media_*`; they name the body of work, not the dataset.
+     `slepau/talebox/tests/it/config_audit.rs` pins the dataset, and
+     `common::conf::DATASET_ALIASES` still reads the retired spelling.
 
-     The throwaway lanes are the honest exception: `scripts/stack.nu`
-     derives `DB_PATH` from the service name, so stack/e2e/drill/fed
-     boxes really do carry a `kurji` dataset. Their homes are wiped at
-     the start of every run, so there is nothing to orphan.
+     The throwaway lanes (stack, e2e, drill, fed) already derived
+     `DB_PATH` from the service name, so they carried a `kurji` dataset
+     before this; every lane carries it now, and those homes are wiped at
+     the start of every run either way.
 6. **Profiles — built 2026-09-08.** Rhythm evidence
    (`slepau/lanli/src/rhythm.rs`) + the device profile placard
    (`GET /devices`); the person profile (`POST`/`GET`/`DELETE

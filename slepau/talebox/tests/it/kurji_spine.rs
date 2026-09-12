@@ -25,7 +25,7 @@ fn a_savefile_boots_into_the_spine_and_the_second_boot_never_reads_it() {
 	let id = kurji::db::MediaId::from(42u64).to_quint();
 	fs::write(spawn.path(&format!("media/{id}")), b"hello spine").unwrap();
 	fs::write(
-		spawn.path("media.db.json"),
+		spawn.path("kurji.db.json"),
 		json!({
 			"media": [{ "id": id, "name": "hello.txt" }],
 			"by_owner": { "john12": [&id] },
@@ -52,15 +52,15 @@ fn a_savefile_boots_into_the_spine_and_the_second_boot_never_reads_it() {
 		"redb is the truth now, and the marker rode the import"
 	);
 	assert!(
-		box_.file("media.db.json.imported").is_file(),
+		box_.file("kurji.db.json.imported").is_file(),
 		"the savefile was set aside, not deleted — the pre-transplant original survives"
 	);
 
 	// Both savefile-shaped files go away entirely. If the second boot
 	// re-imported (or still read either at all), the record would be gone
 	// with them.
-	fs::remove_file(box_.file("media.db.json")).ok();
-	fs::remove_file(box_.file("media.db.json.imported")).unwrap();
+	fs::remove_file(box_.file("kurji.db.json")).ok();
+	fs::remove_file(box_.file("kurji.db.json.imported")).unwrap();
 
 	let mut box_ = Spawn::again(&box_).start();
 	// The reboot minted fresh PASETO keys, so sign in again
@@ -98,7 +98,7 @@ fn an_old_tier_field_folds_and_the_gallery_stays_the_same() {
 	.unwrap();
 	fs::write(spawn.path(&format!("media/{kept_id}")), b"off the counter").unwrap();
 	fs::write(
-		spawn.path("media.db.json"),
+		spawn.path("kurji.db.json"),
 		json!({
 			"media": [
 				{

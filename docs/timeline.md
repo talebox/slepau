@@ -184,14 +184,18 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   lane checks/catalog/statuses, G8's day-one work, and the camping trip.
 - **The services folded (waves 1–4, 2026-09-11):** vreji, zarci, the knobs,
   progra, tavla, lanli, kurji's records and samn's writer-only log are live
-  (`docs/family_services.md`); kurji's bytes half landed S0+S1 (originals
-  sealed into the pool, the address on the record) with reads/307s and the
-  fanout's retirement owed.
+  (`docs/family_services.md`); kurji's bytes half is S0–S3 (originals
+  sealed into the pool, reads materializing or answering a one-hop 307,
+  a delete evicting a pool-backed store copy); its `fold_over` and a
+  disk-pressure trim are owed.
 - **Still open from before this plan** (owned by their own ledgers):
-  `docs/robustness_2026-09-06.md`'s findings and §5 decisions,
-  `promises.toml` pendings (notably 16, notifications), the library-ingest
-  and kurji-view work, `dacru`'s remaining phases, and the per-area
-  `TO_FIX.md` ledgers.
+  the robustness review's named residuals (the voice audit has no owner;
+  the webview lanes are planned in `docs/app_testing.md`; the cross-box
+  revocation leg waits on a lane run), `promises.toml`'s pendings
+  (notably 16's restore-drill row), the kernel-mount and dock-birth
+  checklist, and the per-area `TO_FIX.md` ledgers. Phases 0–4 of
+  `docs/robustness_2026-09-06.md`, the kurji views/hardening waves and
+  `dacru`'s M4 are built.
 - **The family range has a code review (`docs/code_review_2026-09-11.md`):**
   the work above read for quality, 2026-09-11 — the admission predicate
   copied into eight relays, restored marks seeded by auth only, the seal
@@ -204,21 +208,22 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   `placement doc` sentences and the app's laxer invite parser all landed
   with F7 and Q9.
 - **A second review (`docs/code_review_2026-09-12.md`) came back with no
-  highs:** the mediums are `media_get`'s size (549 lines, past the §5
-  witness) and two status lines since caught up; the lows are the eighth
-  hand-built per-IP governor, one new `Result<_, String>`, W8's owed
-  matrix row and a stale test count.
+  highs:** F3 (`media_get`: one `MediaGet` extractor, the S2 arms out)
+  and F4 (ten doors, one `governor` builder in `common`) closed
+  2026-09-12 (`512178e1`, `5a494bb2`); still open are one new
+  `Result<_, String>` in `blobs::materialize` and W8's owed `test fed`
+  matrix row.
 - **C4's deletions landed 2026-09-12:** prefix routing, `foreign()` and
   page 307s are gone (`/x/{id}` resolves locally; a blob's holder is the
   only 307), and the home claim went down to its `node` claim kind, its
   picker and its config row — promises 11/2/6 restated (`c9129b9b`,
   `18ad25b4`, `0fed6d34`). One-writer `stage`/`demote` stay, per
   `replication.md` step 7.
-- **The gaps that still cost real money:** kurji's S3 (the undo's bytes
-  question is `fare`'s now; the eviction and a kurji `fold_over` are
-  owed — `fold_over` needs a compact base or a streaming install in
-  `common/src/spine`), `media_get`'s split, G3's offer set, and the
-  day-one robustness work (G8) the camping trip needs. The engine and discovery are live and matrix-proven;
+- **The gaps that still cost real money:** kurji's `fold_over` (the
+  snapshot road is built; the ordering witness is the work) and its
+  disk-pressure trim, G3's offer set, and the day-one robustness work
+  (G8's slices: the restore-drill notification, the safety screen's
+  proof, the Takeout shape cell, the webview lanes, the voice audit). The engine and discovery are live and matrix-proven;
   everything else is disciplined work the docs already specify.
 
 ---

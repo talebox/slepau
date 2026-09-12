@@ -667,9 +667,12 @@ loses what this covers; this doc's status line flips. *Gate*: `test fed`
   only with no record in force), which makes the W6 lane cell green. **The
   residual is named, not hidden:** a box that *did* trim with a proven
   floor still cannot serve a later joiner the prefix, and its own fold
-  reads the live log only — the fix is the snapshot road (fold from the
-  checkpoint's base; bootstrap a joiner from a head, restoring the head's
-  marks), named here for W8 and not built.
+  reads the live log only — the fix is the snapshot road, which
+  **landed 2026-09-11** (`572234b4`: `Fold::fold_over`, the durable
+  one-row `BASE`, the `Sealer` installing it before the trim,
+  `a_trim_without_a_base_drops_nothing`, matrix `trim_keeps_the_fold`).
+  The residual is kurji's own missing `fold_over`, so a kurji log is
+  never trimmed — a named disk cost.
 - **`family_client.md`'s `family_name` had no producer** when this was
   written, and W2's listing needs it. **Resolved 2026-09-11:** F0 landed
   `client::record::family_name`, and W2's index and `doc show` consume it;

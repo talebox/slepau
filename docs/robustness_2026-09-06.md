@@ -1,6 +1,7 @@
 # Robustness 2026-09-06 — the whole-stack review, distilled for the next agent
 
-> **Status: review 2026-09-06; Phases 1 and 2 landed 2026-09-07** (§4's tables
+> **Status: review 2026-09-06; Phases 0–4 and §6's suite repairs
+> landed 2026-09-07** (§4's tables
 > mark each row, §3's entries carry their commit and test). Produced 2026-09-06 at
 > commit `e887d5d3` by eight parallel deep-dives (pool, client, dacru,
 > federation/wire/spine, auth+chunk+socket loop, kurji, the small services,

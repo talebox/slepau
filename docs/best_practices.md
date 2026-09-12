@@ -97,8 +97,9 @@ is listed with an owner and a count that only falls.
 
 - A function over ~150 lines needs a reason to grow; past ~300, split
   before you add. Witnesses: `client::conn::session` (536 lines, 11
-  parameters), `kurji::ends::media_get` (469), `lanli::pass::judge_pass`
-  (335).
+  parameters), `kurji::ends::media_get` (520 — one `MediaGet` extractor
+  since 2026-09-12; the planner ladder is the rest),
+  `lanli::pass::judge_pass` (335).
 - More than five or six parameters is a struct — `session` again.
 - A behavior-carrying file past ~1,500 lines splits by seam the next
   time you touch it; don't rewrite for size alone. The largest are

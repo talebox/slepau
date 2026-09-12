@@ -10,7 +10,8 @@
 > relay), **kurji** (records half: pure fold, derived ids, registered
 > relay; the bytes half's S0–S2 built — originals sealed into the pool,
 > the address on the record, reads materializing from the pool or
-> answering a one-hop 307; the S3 retirement owed) and **samn** (writer-only:
+> answering a one-hop 307; the disk-pressure trim and kurji's
+> `fold_over` owed) and **samn** (writer-only:
 > fact vocabulary + LWW fold, the carrier holds and serves nothing, the
 > schedule file is the fold's view). One section per
 > service: today's shape, the fact vocabulary, the merge rule, what
@@ -396,25 +397,23 @@ holder, never a peer the wire calls down, and the request's query intact.
 `ends::media_get` acts on it before the ladder, so a `Restore` is what
 lets the planner read a real source instead of queueing a build that must
 fail; a still-missing original at the open answers the holder or stays
-the honest 404 it always was. **S3 partly built 2026-09-12**
-(`f2f17506`): `canon::undo` now asks `blobs::fare` — the store, this
-box's pool or a holder the record names all let the re-link land, and
-only `Missing` refuses. **Still owed (S3):** the retirement that makes
-the fanout a cache rather than the durable home. `release_blob` and
-`orphan_sweep` delete only bytes no record holds (`by_hash`), so S2
-strands nobody — a pool-marked record can re-materialize — but nothing
-evicts a copy a live record still names (`blobs::verify` would call it
-lost), and `Fold::fold_over` for the kurji schema is not written, so
-`DB::trim_oplog` runs and drops nothing. Exactness from a materialized
-base is the reason it stopped there: the fold's order is
-`(counter, author, op_id)` with per-author counters, so a late joiner's
-counter 1 sorts below an old author's — a base needs a per-register
-witness roughly the size of the log it would trim, and
-`Sealer::checkpoint_folded` would then hold the corpus-sized `Data` at
-every checkpoint. A clean run needs a compact base format or a
-streaming base install in `common/src/spine`, and a restore path that
-installs the head's `Data` as the base (`adopt_with_marks` →
-`Spine::import` installs none today).
+the honest 404 it always was. **S3 built 2026-09-12 but for the
+trim** (`f2f17506`, `5a494bb2`): `canon::undo` asks `blobs::fare` — the
+store, this box's pool or a holder the record names all let the re-link
+land, and only `Missing` refuses — and `release_blob(b3, pool)` may
+evict a store copy a live record names when every record that names it
+carries a pool address the store still has (`DB::evictable`);
+`blobs::verify` asks the pool once for the whole missing set, so a
+deliberately evicted copy is a cache miss, not a loss. **Still owed:**
+nothing evicts under disk pressure — a live record's copy is
+reconsidered only when a delete or claim-GC runs `release_blob` — and
+`Fold::fold_over` for the kurji schema is not written, so
+`DB::trim_oplog` runs and drops nothing. The snapshot road that trim
+needs is built (`572234b4`); kurji's own ordering witness is the work,
+and a restored spine still installs no base
+(`adopt_with_marks` → `Spine::import`), so a capable checkpoint after
+a pool-head restore would fold only post-restore facts until that
+`common/src/spine` seam is closed.
 
 **The other direction waits too** (2026-09-12, the drill). An upload's
 answer comes only after the seal, and `have`/`tree` queue behind the same
@@ -480,9 +479,9 @@ seal into its sync fan and claims the manifest before the acks
 `Pool::expand_marks` keep marked manifests and their chunks through SWEEP and
 `pool::exit`; `Doc::first_serving_holder` is the one spelling of "who can
 serve this". **S2 built 2026-09-12** (reads materialize-or-307; see the
-bytes-half paragraph above); **S3 partly built:** the undo's bytes
-question is `fare`'s now, the eviction of a store copy and `fold_over`
-are owed.
+bytes-half paragraph above); **S3 built but for the trim:** the undo
+asks `fare`, a delete may evict a pool-backed copy and `verify` spares
+it; `fold_over` and a disk-pressure trim are owed.
 
 ## samn — the antenna keeps its pen
 

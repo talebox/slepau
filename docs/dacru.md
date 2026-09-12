@@ -9,9 +9,10 @@
 > (`docs/kurji.md` seam 4, first half): the mount contract is now four
 > doors — `.by-id/`, `hosts/`, `chunks/`, `kurji/` — the `tree/` door
 > retired into the root itself, and the facet rooms moved under `kurji/`
-> (§The mount contract). **Not built:** M4, the daemon — `dacru mount`
-> stays in the foreground — seam 4's second half (real views rendering
-> under `kurji/`, not just the counter's flat top level), and the facet
+> (§The mount contract). **Built since:** M4, the daemon, and seam
+> 4's second half (the `kurji/` views tier) landed 2026-09-07 —
+> `dacru/src/main.rs` dispatches `Cmd::Daemon` and `dacru/src/kurji.rs`
+> renders the views. **Not built:** the facet
 > room's verbs (§The facet room; lanli's seam 6, asks #2–#4 in
 > `docs/lanli.md`). **The restructure** (dedup, robustness, performance —
 > audited 2026-09-09) landed 2026-09-10; its named residuals are in

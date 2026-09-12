@@ -74,14 +74,14 @@ POCKET_DIR="node/pocket"
 
 TALEBOX_WEB_SOCKET="0.0.0.0:4000"
 # The front door's URL as other boxes reach it (`https://north.example`, or a
-# comma-separated few) — written into this box's placement doc entry at
+# comma-separated few) — written into this box's record entry at
 # founding, so peers have a road to dial. Unset, the bound socket above names
 # it when it names a host (`0.0.0.0` names none); empty means none, a box
 # behind NAT that dials out. A founded box signs a later address in with
 # `talebox doc sign --file`.
 # TALEBOX_ADDR="https://north.example"
 
-# How long a joining box polls for the placement doc before giving up, in
+# How long a joining box polls for the record before giving up, in
 # seconds. The wait is a human one — an admin has to click Approve on the root
 # box — so the default is generous. Giving up is not destructive: `join.pending`
 # stays on disk and the next run resumes polling without burning a second

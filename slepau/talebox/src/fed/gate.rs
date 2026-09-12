@@ -186,7 +186,7 @@ impl Node {
 			// A federation of zero has no readers to go first and no owner to
 			// go last. Chapter 2's behaviour, which is "just update".
 			return Wave::go(format!(
-				"This box isn't in a placement doc, so there is no wave: taking {}.",
+				"This box isn't in a record, so there is no wave: taking {}.",
 				release.version
 			));
 		};

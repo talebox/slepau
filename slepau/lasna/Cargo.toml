@@ -15,7 +15,7 @@ env_logger.workspace = true
 socket2 = "0.6"
 
 # The device leg's TLS (`src/tls.rs`). RFC 7250 raw public keys keyed by
-# the placement doc — no root store, so no `webpki-roots` here: WebPKI is a
+# the record — no root store, so no `webpki-roots` here: WebPKI is a
 # guest-door concern and must not creep onto this plane.
 tokio-rustls.workspace = true
 # `Fed` / `SignedDoc` read `<pool>/fed/doc.json`, and `K_NODE` is read with
@@ -35,6 +35,6 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-# Tests mint node keys and sign placement docs; the crate itself never
+# Tests mint node keys and sign records; the crate itself never
 # touches an Ed25519 primitive directly.
 ed25519-dalek.workspace = true

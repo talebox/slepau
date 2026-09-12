@@ -1,4 +1,4 @@
-//! **`talebox doc`** — read the placement doc, sign the next one, hand it
+//! **`talebox doc`** — read the record, sign the next one, hand it
 //! to the peers.
 //!
 //! ```text
@@ -545,7 +545,7 @@ fn init(args: InitArgs) -> PoolResult<()> {
 		crate::first_boot::my_addrs(),
 	)? {
 		Bootstrapped::Already { node, epoch } => Err(PoolError::Refused(format!(
-			"This box already has a placement doc at epoch {epoch}{}. `doc init` \
+			"This box already has a record at epoch {epoch}{}. `doc init` \
 			 writes the first one and refuses to overwrite a federation \u{2014} \
 			 overwriting one is how a node forgets its peers.\n\
 			 To change the doc, edit it and sign it:\n  \
@@ -728,7 +728,7 @@ fn sign(args: SignArgs) -> PoolResult<()> {
 			Some(doc) => (**doc).clone(),
 			None => {
 				return Err(PoolError::NotFound(format!(
-					"No placement doc in force at {:?}, so there is nothing to \
+					"No record in force at {:?}, so there is nothing to \
 					 re-sign. `talebox doc init` writes the first one; `doc sign \
 					 --file <doc.toml>` signs one you wrote.",
 					fed.dir()
@@ -811,10 +811,10 @@ impl fmt::Display for SignReport {
 		match self.was {
 			Some(was) => writeln!(
 				f,
-				"signed the placement doc \u{2014} epoch {was} \u{2192} {}",
+				"signed the record \u{2014} epoch {was} \u{2192} {}",
 				self.epoch
 			)?,
-			None => writeln!(f, "signed the placement doc \u{2014} epoch {}", self.epoch)?,
+			None => writeln!(f, "signed the record \u{2014} epoch {}", self.epoch)?,
 		}
 		writeln!(
 			f,
@@ -998,7 +998,7 @@ fn push(args: PushArgs) -> PoolResult<()> {
 	let fed = Fed::open(pool.root(), root)?;
 	let (Some(doc), Some(signed)) = (fed.doc(), fed.signed()?) else {
 		return Err(PoolError::NotFound(format!(
-			"No placement doc in force at {:?} \u{2014} there is nothing to push. \
+			"No record in force at {:?} \u{2014} there is nothing to push. \
 			 `talebox doc show` says what this box is.",
 			fed.dir()
 		)));
@@ -1105,7 +1105,7 @@ impl fmt::Display for PushReport {
 	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
 		writeln!(
 			f,
-			"push placement doc \u{2014} epoch {}, sig {}\u{2026}",
+			"push record \u{2014} epoch {}, sig {}\u{2026}",
 			self.epoch,
 			&hex::encode(self.sig)[..8]
 		)?;
@@ -1244,7 +1244,7 @@ pub fn checkout(args: CheckoutArgs) -> PoolResult<CheckoutReport> {
 	let fed = Fed::open(pool.root(), root)?;
 	let Some(doc) = fed.doc() else {
 		return Err(PoolError::NotFound(format!(
-			"No placement doc in force at {:?}, so there is no pen to move. `talebox \
+			"No record in force at {:?}, so there is no pen to move. `talebox \
 			 doc show` says what this box is.",
 			fed.dir()
 		)));
@@ -1297,7 +1297,7 @@ pub fn checkout(args: CheckoutArgs) -> PoolResult<CheckoutReport> {
 	let seen = fed.seen_epoch();
 	if seen != base {
 		return Err(PoolError::Refused(format!(
-			"The placement doc moved to epoch {seen} while this checkout was being \
+			"The record moved to epoch {seen} while this checkout was being \
 			 planned (it started from epoch {base}). Nothing was signed \u{2014} run it \
 			 again from the doc in force."
 		)));
@@ -1715,7 +1715,7 @@ impl fmt::Display for Raced<'_> {
 	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
 		writeln!(
 			f,
-			"Refused: '{}' was not moved to {} \u{2014} the placement doc moved under \
+			"Refused: '{}' was not moved to {} \u{2014} the record moved under \
 			 this checkout.",
 			self.dataset, self.to
 		)?;

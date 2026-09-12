@@ -64,7 +64,7 @@ pub struct Seen {
 /// Everything the node-level wire task shares: the doc, this box's key, the
 /// heads it accepts into, and the two fanout channels.
 pub struct Node {
-	/// The placement doc in force, and the fence beside it. An `Arc` because
+	/// The record in force, and the fence beside it. An `Arc` because
 	/// [`common::node::Plane`] holds it too: the front door's routing, every
 	/// service's [`common::fenced::Fence`] and this wire must all read the
 	/// same doc, or a flip is in force in one place and not another.
@@ -274,14 +274,14 @@ impl Node {
 			Ok(Some(doc)) => doc,
 			Ok(None) => return,
 			Err(err) => {
-				error!("[fed] The placement doc on disk no longer verifies: {err}");
+				error!("[fed] The record on disk no longer verifies: {err}");
 				return;
 			},
 		};
 		self.enroll(&doc);
 		if was.as_ref().map(|was| was.epoch) != Some(doc.epoch) {
 			info!(
-				"[fed] The placement doc on disk moved to epoch {} (we held {}); applying it \
+				"[fed] The record on disk moved to epoch {} (we held {}); applying it \
 				 as a delivery.",
 				doc.epoch,
 				was.as_ref().map(|w| w.epoch).unwrap_or(0)
@@ -625,7 +625,7 @@ impl Node {
 				// `Fed::accept` already applied it (the `on_accept` hook runs
 				// `enroll`), so from here it is only the flip's aftermath.
 				info!(
-					"[fed] {from} delivered placement doc epoch {} (we held {previous}); \
+					"[fed] {from} delivered record epoch {} (we held {previous}); \
 					 {} node(s) enrolled.",
 					doc.epoch,
 					doc.boxes.len()
@@ -640,7 +640,7 @@ impl Node {
 			Err(err) => {
 				let epoch = signed.epoch().unwrap_or(0);
 				vreji::fed::log_epoch(from, epoch, previous, false);
-				warn!("[fed] Refused {from}'s placement doc (epoch {epoch}): {err}");
+				warn!("[fed] Refused {from}'s record (epoch {epoch}): {err}");
 				false
 			},
 		}

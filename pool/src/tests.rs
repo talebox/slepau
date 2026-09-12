@@ -1352,7 +1352,7 @@ fn a_fresh_head_lets_the_sweep_run() {
 
 /// **The boot-order fence (TO_FIX #6).** gc marks only from heads that
 /// verify against the currently-enrolled set, which resets to `[own key]`
-/// at boot — so "apply the placement doc before the first gc" used to be an
+/// at boot — so "apply the record before the first gc" used to be an
 /// ordering `talebox` boot upheld and nothing enforced. Now the pool does:
 /// a doc on disk that nobody applied gates every deletion.
 #[test]
@@ -1364,7 +1364,7 @@ fn gc_will_not_sweep_under_an_unapplied_placement_doc() {
 	let orphan = pool.put_sealed(b"referenced by nobody").unwrap();
 	age_out(&pool, &orphan, 2 * SECS_IN_DAY);
 
-	// A placement doc lands on disk. Writing and parsing it is
+	// A record lands on disk. Writing and parsing it is
 	// `common::federation`'s business; the fence only cares that it exists
 	// and that nobody has applied it to this handle yet.
 	fs::create_dir_all(pool.fed_dir()).unwrap();
@@ -1588,7 +1588,7 @@ fn retention_parses() {
 	});
 	assert_eq!(Retention::default().to_string(), "90d,12m");
 	// Multi-byte last characters included: this parses a config field and a
-	// placement doc, so "12µ" is a refusal, never a char-boundary panic.
+	// record, so "12µ" is a refusal, never a char-boundary panic.
 	for bad in ["", "90", "90x", "d", "0d,0m", "-1d", "12µ", "90д"] {
 		assert!(
 			matches!(bad.parse::<Retention>(), Err(PoolError::Format(_))),
@@ -2287,7 +2287,7 @@ fn a_stage_still_publishes_what_it_does_own() {
 /// **A stage never claims ownership.** There is no code path from "I
 /// accepted a staged write" to "I am the owner", and none from "I hold
 /// the owner's head" to it either. `owns` only ever changes when a human
-/// or a placement doc says so, through [`crate::head::Heads::stage`].
+/// or a record says so, through [`crate::head::Heads::stage`].
 #[test]
 fn a_stage_never_claims_ownership() {
 	let (pool, _dir) = pool("stage_ownership");

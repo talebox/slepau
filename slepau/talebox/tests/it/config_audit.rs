@@ -685,7 +685,7 @@ fn the_front_doors_routing_table_comes_from_the_table() {
 	}
 
 	// The node's own routes — the wire and the universal link. These have no
-	// slepau behind them: the placement doc decides where they go, which is
+	// slepau behind them: the record decides where they go, which is
 	// why nginx proxies them here instead of rendering the rule twice.
 	for (key, name) in [
 		("fed_stream", "FED_STREAM"),
@@ -715,7 +715,7 @@ fn the_front_doors_routing_table_comes_from_the_table() {
 /// **Both doors answer the node's own routes identically.**
 ///
 /// `/fed/stream`, `/x/` and the four node-plane paths are decided from the
-/// placement doc, which is runtime state — an nginx lane cannot render any
+/// record, which is runtime state — an nginx lane cannot render any
 /// of those rules, so it proxies them to the binary's own door and decides
 /// nothing. If a lane ever stopped doing that, a federated box behind nginx
 /// would answer a peer's knock with a 404, its universal links would 404,

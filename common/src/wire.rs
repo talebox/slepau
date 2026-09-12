@@ -2,7 +2,7 @@
 //! messages and nothing else.
 //!
 //! ```text
-//! Doc     a newer placement doc      → verify, persist, fence
+//! Doc     a newer record      → verify, persist, fence
 //! Beacon  epoch + build + liveness   → peer-down, safety screen, release gate
 //! Head    a dataset head update      → the same high-water refusals as local
 //! Ping    a ResourceMessage fanout   → applied locally, never re-forwarded
@@ -32,7 +32,7 @@
 //!
 //! There is no WebPKI on this plane. Each side sends a [`Hello`] carrying a
 //! random challenge and answers the other's with a [`Proof`] signed by its
-//! node key; [`verify_proof`] refuses any key the placement doc doesn't
+//! node key; [`verify_proof`] refuses any key the record doesn't
 //! enroll. The challenge is domain-separated ([`WIRE_DOMAIN`]) exactly as
 //! [`pool::head::Head::signing_payload`] and
 //! [`crate::federation::SignedDoc::signing_payload`] are, so a signature
@@ -69,7 +69,7 @@ use crate::{
 
 /// The ceiling on one encoded message.
 ///
-/// Four kibibytes holds a placement doc for a family-sized federation, a
+/// Four kibibytes holds a record for a family-sized federation, a
 /// signed head, a beacon, or a ping, with room to spare — and holds nothing
 /// else, which is the point. See the module docs.
 pub const WIRE_MAX_BYTES: usize = 4096;
@@ -456,7 +456,7 @@ pub fn verify_proof(ours: &Hello, proof: &Proof, doc: &Doc) -> PoolResult<Peer> 
 	}
 	let Some((name, entry)) = doc.node_by_key(&proof.node_pk) else {
 		return Err(PoolError::Refused(format!(
-			"Node key {} isn't enrolled in this federation's placement doc, so there \
+			"Node key {} isn't enrolled in this federation's record, so there \
 			 is nothing to check its proof against. Run the join ceremony and sign a \
 			 doc that has it.",
 			hex::encode(proof.node_pk)

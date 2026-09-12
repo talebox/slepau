@@ -1,4 +1,4 @@
-//! **The device leg's TLS.** The placement doc is the certificate authority.
+//! **The device leg's TLS.** The record is the certificate authority.
 //!
 //! `:7000` used to be plaintext with a shared secret on the first line: it
 //! authenticated, it encrypted nothing, and WireGuard was the documented
@@ -265,7 +265,7 @@ pub fn node_key_from_spki(spki: &[u8]) -> Option<[u8; 32]> {
 // ── the verifier: the doc is the CA ────────────────────────────────────
 
 /// **The whole trust decision**, shared by both ends: is the key this peer
-/// presented one the placement doc enrolls?
+/// presented one the record enrolls?
 ///
 /// Returns the peer's name in the doc — one quint, the prefix of every ID it
 /// mints — so the connection can be logged as a box rather than as an IP.
@@ -620,11 +620,11 @@ impl Tls {
 			Ok(Some(docs)) => docs,
 			Ok(None) => {
 				return unfederated(format!(
-					"No placement doc at {:?}, so there are no node keys to key TLS with.",
+					"No record at {:?}, so there are no node keys to key TLS with.",
 					pool_root.join(FED_DIR).join(DOC_FILE)
 				));
 			},
-			Err(err) => return unfederated(format!("Placement doc unusable: {err}.")),
+			Err(err) => return unfederated(format!("Record unusable: {err}.")),
 		};
 
 		let provider = Arc::new(ring::default_provider());
@@ -641,7 +641,7 @@ impl Tls {
 			.and_then(|d| d.node_by_key(&key.public()).map(|(n, _)| n.to_string()))
 		else {
 			return unfederated(format!(
-				"This box's node key {} isn't enrolled in the placement doc it holds.",
+				"This box's node key {} isn't enrolled in the record it holds.",
 				hex::encode(key.public())
 			));
 		};
@@ -679,7 +679,7 @@ impl Tls {
 
 		info!(
 			"Device leg speaks TLS ({TLS_ENV}={}), keyed by node {name} ({}). Peers must \
-			 be enrolled in the placement doc; LASNA_SECRET still authenticates the \
+			 be enrolled in the record; LASNA_SECRET still authenticates the \
 			 handshake line inside it.",
 			mode.as_str(),
 			hex::encode(key.public())

@@ -20,7 +20,7 @@ tower_governor.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-# The placement doc's body (`common::federation`): TOML because a human
+# The record's body (`common::federation`): TOML because a human
 # signs it and a human should be able to read what they signed.
 toml.workspace = true
 # Node keys, root keys and signatures, as hex in JSON envelopes — the same

@@ -2,7 +2,7 @@
 //!
 //! These run the real thing: two pools in two temp folders, two front doors
 //! ([`crate::web::routes`], so the blob rows are reached through the very
-//! decision table a browser hits), one placement doc naming both, and a
+//! decision table a browser hits), one record naming both, and a
 //! [`pool::Placer`] going out over HTTP between them. What is *not* faked
 //! here is the part that matters — a claim really does make the receiving
 //! node fetch the bytes, re-derive the address and refuse them if it

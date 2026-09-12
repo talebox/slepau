@@ -160,7 +160,7 @@ fn a_kit_and_a_passphrase_rebuild_the_estate_on_blank_hardware() {
 	// and the service DBs all live in the folder that was carried.
 	let rebuilt = Spawn::new("recovery", "rebuilt")
 		// Booted the way `docs/talebox_recovery.md` step 3 says to: "re-run
-		// talebox". The gate is *on*, which is what re-signs a placement doc —
+		// talebox". The gate is *on*, which is what re-signs a record —
 		// a recovered box is not fresh (it has a pool), so it goes straight to
 		// `AlreadySetup`, and the escrow the kit restored is found rather than
 		// re-sealed. Booting with the gate off would skip the one step that
@@ -198,7 +198,7 @@ fn a_kit_and_a_passphrase_rebuild_the_estate_on_blank_hardware() {
 	assert_eq!(
 		epoch,
 		Some(1),
-		"a rebuilt box signs its own placement doc rather than inheriting a \
+		"a rebuilt box signs its own record rather than inheriting a \
 		 federation it is no longer part of. The kit carries no `pool/fed/`, so \
 		 this has to come from the boot itself:\n{}",
 		rebuilt.output()

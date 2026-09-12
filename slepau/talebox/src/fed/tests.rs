@@ -4,7 +4,7 @@
 //! the hop guard, the high-water diff — without a socket. These pin the
 //! **transport around them**, which is the half that can be right in a unit
 //! test and wrong on a wire: two real nodes, a real websocket, a real
-//! placement doc each verifies against, and the failures the plan names by
+//! record each verifies against, and the failures the plan names by
 //! hand.
 //!
 //! Every socket test builds two whole nodes on disk under `.tmp/`, because
@@ -2391,7 +2391,7 @@ fn a_head_carrying_news_rides_the_wire_like_any_other() {
 ///
 /// This is the *degradation* half of step 4, kept because it is the half
 /// that must never rot. Since [`crate::canon`] the drain plans against the
-/// newest head the dataset's owner signed; this box has no placement doc on
+/// newest head the dataset's owner signed; this box has no record on
 /// its plane and no pool of its own, so canon comes back empty and the plan
 /// is exactly what it was before there was one: a held write whose base is
 /// *something* lands as a conflict copy. That is the safe direction, and the

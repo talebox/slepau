@@ -109,7 +109,7 @@
 //! `<pool>/demote/<owner>/`.
 //!
 //! The other half — **canon** — arrived: `talebox::canon` builds a
-//! [`CanonSnapshot`] out of the newest head the placement doc's owner
+//! [`CanonSnapshot`] out of the newest head the record's owner
 //! signed, reassembled through the pool's own recovery path, and each
 //! user's drain reads it through [`CanonSnapshot::of`]. When any of that is
 //! missing — no doc, no owner, no head, a blob this box doesn't hold — it

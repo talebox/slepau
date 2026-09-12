@@ -453,7 +453,7 @@ pub fn absorb_watermark(signed: &SignedWatermark) -> bool {
 /// The file half of [`absorb_watermark`], after the signature: is this
 /// newer than the copy at `carry`, and what in its table advances the
 /// file at `revoked`. Split from the trust half so the ordering rule can
-/// be pinned without a placement doc in the process.
+/// be pinned without a record in the process.
 ///
 /// Newer means **a higher counter**, nothing else. The carry is the last
 /// handout this box verified *and folded*; the file's own counter takes

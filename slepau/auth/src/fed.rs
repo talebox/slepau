@@ -823,7 +823,7 @@ impl Ceremony {
 				Refused::new(
 					"the flip",
 					format!(
-						"The placement doc moved to epoch {seen} while this flip was being \
+						"The record moved to epoch {seen} while this flip was being \
 						 planned (it started from epoch {base}). Nothing was signed."
 					),
 				)
@@ -1284,7 +1284,7 @@ impl Ceremony {
 			return DocView {
 				root: hex::encode(fed.root()),
 				holds_root: self.holds_root(),
-				why: "This box knows its family's root key, but no placement doc has \
+				why: "This box knows its family's root key, but no record has \
 				      ever arrived. Everything lives here for now, and that works fine."
 					.into(),
 				..Default::default()

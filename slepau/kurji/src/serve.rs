@@ -733,7 +733,7 @@ mod test {
 		)
 	}
 
-	/// A box that held a placement doc and can't read one now
+	/// A box that held a record and can't read one now
 	/// ([`Fed::closed`]): it refuses every write and serves every read.
 	///
 	/// The other fenced posture — the pen moved to a peer — needs a signed

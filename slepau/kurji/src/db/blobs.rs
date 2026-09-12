@@ -234,7 +234,7 @@ pub fn stage(src: &Path, b3: &BlobHash) -> std::io::Result<PathBuf> {
 /// The pool dataset kurji's originals seal under — the name every shipped
 /// config declares (`POOL_DATASET="kurji"`). Said here once, because
 /// [`seal_spool`] and [`claim_sealed`] must agree with each other and with
-/// what a placement doc's dataset entry names.
+/// what a record's dataset entry names.
 pub const POOL_DATASET: &str = "kurji";
 
 /// Seals a finished spool into the pool and answers its manifest address.

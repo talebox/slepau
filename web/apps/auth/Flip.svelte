@@ -62,7 +62,7 @@
 			.then((v) => v.json())
 			.then((v) => {
 				notifications.add(
-					`${v.dataset} is ${v.to}'s now — placement document epoch ${v.epoch}.`,
+					`${v.dataset} is ${v.to}'s now — record epoch ${v.epoch}.`,
 				);
 				plan = undefined;
 				attest = "";

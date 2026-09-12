@@ -37,7 +37,7 @@ export const actions = {
 	set_settings: (group, values) =>
 		fetchJson(`/auth/settings`, { method: "PUT", body: { group, values } }),
 
-	// The four ceremonies. Every write below signs the placement doc at
+	// The four ceremonies. Every write below signs the record at
 	// epoch+1 with the family root key — the click *is* the signature.
 	get_fed: () => fetchE(`/auth/fed`),
 	get_node_invites: () => fetchE(`/auth/fed/invites`),

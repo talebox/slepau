@@ -141,7 +141,7 @@ impl Verdict {
 /// stays a function of its arguments and the tests can enumerate the
 /// whole space.
 pub struct Ask<'a> {
-	/// The placement doc in force. `None` is a box that never joined a
+	/// The record in force. `None` is a box that never joined a
 	/// federation, and it fences nothing.
 	pub doc: Option<&'a Doc>,
 	pub dataset: &'a str,

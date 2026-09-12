@@ -297,7 +297,7 @@ async fn run(
 		let Some(doc) = fed.doc() else {
 			say(
 				&mut said,
-				"no placement doc yet \u{2014} a federation of zero has nothing to heal.",
+				"no record yet \u{2014} a federation of zero has nothing to heal.",
 			);
 			continue;
 		};

@@ -62,7 +62,7 @@ pub(crate) mod default_ports {
 use default_ports::DEFAULT_PORTS;
 
 /// Run the gate. Returns `Ok(())` when the box is ready to boot — keys
-/// present, pool open, the front door announced, and either a placement doc
+/// present, pool open, the front door announced, and either a record
 /// in force or a recovery kit sealed.
 ///
 /// Returns `Err` only for a failure that means boot is impossible (a key
@@ -281,7 +281,7 @@ fn resume_join(data_dir: &Path, pool: &Pool) -> PoolResult<()> {
 	let pending = Pending::read(data_dir)?;
 	let root = join::decode_root(&pending.root)?;
 	if let Some(at) = pending.door() {
-		println!("Waiting for the placement doc from {at} …");
+		println!("Waiting for the record from {at} …");
 		return wait_at_the_door(at, &root, pool, data_dir);
 	}
 	let invite = Invite {
@@ -355,7 +355,7 @@ fn wait_at_the_door(
 	match join::wait_for_doc(addr, root, pool, data_dir, &mut dot)? {
 		Waited::Enrolled(v) => {
 			println!();
-			println!("Placement doc: received (epoch {}).", v.epoch);
+			println!("Record: received (epoch {}).", v.epoch);
 			println!(
 				"  This box is '{}', tier {}, household '{}'.",
 				v.name, v.tier, v.household
@@ -557,7 +557,7 @@ fn default_config(data: &Path) {
 	// with no keys/ folder still finds them.
 	set("K_FAMILY", data.join("family.k").display().to_string());
 	set("K_NODE", data.join("node.k").display().to_string());
-	// The family root, which signs the placement doc. Same treatment, same
+	// The family root, which signs the record. Same treatment, same
 	// folder: it is a secret of this box like any other, and the recovery
 	// ceremony below can only escrow what it can find.
 	set("K_ROOT", data.join("root.k").display().to_string());
@@ -609,11 +609,11 @@ fn ensure_doc(pool: &Pool, household: &str, addrs: Vec<String>) -> PoolResult<()
 	let public = PathBuf::from(env_or("K_ROOT_PUB", K_ROOT_PUB.as_str()));
 	match crate::doc::bootstrap(pool, household, &secret, &public, addrs)? {
 		Bootstrapped::Already { epoch, .. } => {
-			println!("Placement doc: found (epoch {epoch})");
+			println!("Record: found (epoch {epoch})");
 		},
 		Bootstrapped::Written(doc) => {
 			println!(
-				"Placement doc: signed, epoch {} — this box is '{}', household '{}'",
+				"Record: signed, epoch {} — this box is '{}', household '{}'",
 				doc.epoch, doc.node, doc.household
 			);
 			// The road the second box takes to this one. A doc with no

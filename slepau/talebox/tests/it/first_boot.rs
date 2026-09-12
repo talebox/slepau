@@ -227,7 +227,7 @@ fn a_founding_human_is_asked_where_the_box_lives() {
 	own.say("1");
 	own.wait_for_line("Where does this box live?", node::CEREMONY);
 	own.say("");
-	own.wait_for_line("Placement doc: signed, epoch 1", node::CEREMONY);
+	own.wait_for_line("Record: signed, epoch 1", node::CEREMONY);
 	let doc = founding_doc(&own);
 	let name = doc.boxes.keys().next().expect("one founding box").clone();
 	assert_eq!(
@@ -247,7 +247,7 @@ fn a_founding_human_is_asked_where_the_box_lives() {
 	named.say("1");
 	named.wait_for_line("Where does this box live?", node::CEREMONY);
 	named.say("north");
-	named.wait_for_line("Placement doc: signed, epoch 1", node::CEREMONY);
+	named.wait_for_line("Record: signed, epoch 1", node::CEREMONY);
 	assert_eq!(
 		founding_doc(&named)
 			.boxes

@@ -6,7 +6,7 @@
 //! This module is the hop those four types take between two boxes, and the
 //! loop that decides to take it. Two endpoints, both of them the *node's*
 //! rather than a slepau's, because *which* box holds a dataset's pen is a
-//! runtime question the placement doc answers — which is the very question
+//! runtime question the record answers — which is the very question
 //! that made the sender a carrier:
 //!
 //! ```text

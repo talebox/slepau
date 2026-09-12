@@ -224,7 +224,7 @@ pub enum GcSkipped {
 		head_age_secs: Option<u64>,
 		grace_secs: u64,
 	},
-	/// The boot-order fence: a placement doc sits on disk
+	/// The boot-order fence: a record sits on disk
 	/// ([`crate::FED_DOC_FILE`]) and nothing has applied it to this handle
 	/// yet ([`crate::Pool::enroll`]). A peer's head this box hasn't been
 	/// told to believe would hold the sweep anyway ([`Self::UnbelievableHead`]);
@@ -265,7 +265,7 @@ impl fmt::Display for GcSkipped {
 			},
 			Self::DocUnapplied => write!(
 				f,
-				"skipped, the placement doc hasn't been applied yet — heads its \
+				"skipped, the record hasn't been applied yet — heads its \
 				 peers signed would read as strangers', so nothing is deleted until \
 				 it is"
 			),

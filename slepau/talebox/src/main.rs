@@ -6,7 +6,7 @@
 //! ```text
 //! talebox                       # serve: every carried slepau, one process
 //! talebox --version             # what this build is, and it rides the heads
-//! talebox doc show              # the placement doc this box is running on
+//! talebox doc show              # the record this box is running on
 //! talebox status --json         # is my replica current?
 //! talebox checkout D --to N     # move a dataset's pen, or refuse to
 //! talebox spine auth ls         # a stopped box's tables, inspected
@@ -41,7 +41,7 @@ struct Cli {
 enum Cmd {
 	/// Serve. The default, spelled out for a systemd unit that prefers it.
 	Serve,
-	/// The placement doc — show it, sign the next one, push it to the peers.
+	/// The record — show it, sign the next one, push it to the peers.
 	/// Federation's control surface, and the only thing that mints an epoch.
 	#[command(subcommand)]
 	Doc(doc::DocCmd),

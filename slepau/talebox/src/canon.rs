@@ -73,7 +73,7 @@ use pool::{Pool, PoolError};
 pub fn of(dataset: &str) -> CanonSnapshot {
 	let (Some(doc), Some(pool)) = (common::node::doc(), common::init::pool()) else {
 		debug!(
-			"[canon] No placement doc or no pool here, so nothing can say who holds \
+			"[canon] No record or no pool here, so nothing can say who holds \
 			 '{dataset}' or what they hold. Plans forecast a visible copy."
 		);
 		return CanonSnapshot::default();

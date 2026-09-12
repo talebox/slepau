@@ -191,7 +191,7 @@
 			</div>
 		{/if}
 
-		<!-- The ceremonies. Each one rewrites the placement doc and signs
+		<!-- The ceremonies. Each one rewrites the record and signs
 		     the next epoch. -->
 		<details class="slice" open={!!waiting}>
 			<summary>

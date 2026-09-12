@@ -2,7 +2,7 @@
 //! `config/routes.toml` alone: which file, which page, which service — and
 //! the machinery that answers it, the dist and the loopback proxy.
 //!
-//! No line in this file knows a placement doc exists. That is the whole
+//! No line in this file knows a record exists. That is the whole
 //! split: `routing.rs` is generated at build time and could be rendered
 //! into an nginx config, so it is rendered into one ([`scripts/nginx.nu`]);
 //! [`super::plane`] is the part that cannot be, because it decides on state

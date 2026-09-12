@@ -282,7 +282,7 @@ impl Plane {
 		let Some(doc) = self.doc() else {
 			return Err(refuse(
 				StatusCode::FORBIDDEN,
-				"This box has no placement doc, so there is nobody it can recognise. \
+				"This box has no record, so there is nobody it can recognise. \
 				 The doc is the CA on this plane.",
 			));
 		};
@@ -346,7 +346,7 @@ fn refuse(status: StatusCode, why: &str) -> Response {
 /// The two endpoints that are pure node-plane RPCs.
 ///
 /// `GET <BLOB>{address}` is deliberately **not** here: it is the one blob
-/// route whose answer the placement doc decides (this box's copy, or a 307
+/// route whose answer the record decides (this box's copy, or a 307
 /// to a member-tier holder), so it belongs in the front door's decision
 /// table beside every other doc-decided route rather than in a handler that
 /// would have to reimplement it. See [`crate::web::route`].

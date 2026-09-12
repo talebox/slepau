@@ -412,7 +412,7 @@ fn dialed_link(ws: WebSocketStream<Stream>) -> Link {
 ///
 /// Each side sends a [`Hello`] with a fresh challenge, then answers the
 /// other's with a [`Proof`] signed by its node key. [`verify_proof`] checks
-/// that signature **against the placement doc** — there is no WebPKI here,
+/// that signature **against the record** — there is no WebPKI here,
 /// the doc is the CA, and an Ed25519 signature that verifies perfectly is
 /// still refused unless the key it verified under is enrolled. Enrollment
 /// is the only way onto this plane, which is what makes signing a doc the
@@ -615,7 +615,7 @@ pub fn routes(node: Option<Arc<Node>>) -> Router {
 
 async fn accept(node: Arc<Node>, who: SocketAddr, socket: WebSocket) {
 	let Some(doc) = node.doc() else {
-		info!("[fed] {who} knocked, but this box has no placement doc to check it against.");
+		info!("[fed] {who} knocked, but this box has no record to check it against.");
 		return;
 	};
 	let mut link = axum_link(socket);
@@ -932,7 +932,7 @@ pub fn spawn(
 			node.fed.seen_epoch()
 		),
 		None => info!(
-			"[fed] No placement doc naming this box yet \u{2014} a federation of zero, \
+			"[fed] No record naming this box yet \u{2014} a federation of zero, \
 			 which is exactly one node's worth of behaviour."
 		),
 	}

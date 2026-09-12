@@ -18,7 +18,7 @@
 //!   heads/<dataset>/high.json        the seq high-water (+ the epoch byte)
 //!   heads/release_<channel>/         a release channel, like any other dataset
 //!   heal.json                        blobs seen short, and since when
-//!   enrolled.json                    every node a placement doc ever enrolled here
+//!   enrolled.json                    every node a record ever enrolled here
 //! <K_FAMILY>                         32 raw bytes, the symmetric sealing key
 //! <K_NODE>                           32 raw bytes, the Ed25519 node key
 //! <K_RELEASE_PUB>                    32 raw bytes, the release root's public half
@@ -142,7 +142,7 @@ lazy_static! {
 	/// The node's Ed25519 signing key, minted at pool open. Heads sign with
 	/// this and never with the root key.
 	pub static ref K_NODE: String = env::var("K_NODE").unwrap_or_else(|_| "keys/node.k".into());
-	/// The **family root's** Ed25519 secret — what signs the placement doc
+	/// The **family root's** Ed25519 secret — what signs the record
 	/// (`common::federation`). Minted at first boot on the founding node and
 	/// escrowed with everything else; it never travels, and a node that
 	/// doesn't hold it simply can't sign a doc, which is the whole point.
@@ -673,7 +673,7 @@ pub struct Pool {
 	/// write-once rule — one service registers the records it holds, and a
 	/// second registration is a caller bug, not a hand-over.
 	mark_source: OnceLock<Arc<dyn MarkSource>>,
-	/// Whether a placement doc has been applied to this handle — any
+	/// Whether a record has been applied to this handle — any
 	/// [`Pool::enroll`] since open. The boot-order fence [`Pool::gc`] reads:
 	/// see there for why a doc on disk that nobody applied gates the sweep.
 	placement_applied: AtomicBool,
@@ -683,7 +683,7 @@ pub struct Pool {
 	sweep_seam: Option<Box<dyn Fn(&Address) + Send + Sync>>,
 }
 
-/// The placement doc's filename under [`Pool::fed_dir`]. The doc is
+/// The record's filename under [`Pool::fed_dir`]. The doc is
 /// `common::federation`'s to write and parse (`DOC_FILE` there is this
 /// constant's twin — keep them equal); the pool knows only that its
 /// existence means "somebody must [`Pool::enroll`] before gc may delete".
@@ -876,7 +876,7 @@ impl Pool {
 		self.heads.bind_owners(keys, overrides);
 	}
 
-	/// `<pool>/fed/` — where the placement doc and the doc-epoch fence live,
+	/// `<pool>/fed/` — where the record and the doc-epoch fence live,
 	/// beside the high-waters they are the control-plane twin of. The
 	/// directory is `pool`'s to name and `common::federation`'s to fill:
 	/// `pool` has no business parsing a doc, and the doc has no business
@@ -1360,7 +1360,7 @@ impl Pool {
 	/// second copy of it would be a second, quieter answer to "are these the
 	/// bytes the head points at". The only thing that moves is *whose*
 	/// signature has to cover the head — which for canon is the node the
-	/// placement doc says holds the pen, and never this box. Release heads
+	/// record says holds the pen, and never this box. Release heads
 	/// are the exception: carrier-verified, because their authority is the
 	/// root-signed document inside.
 	pub fn restore_head_by(
@@ -1891,7 +1891,7 @@ impl Pool {
 		// The boot-order fence. Marking believes heads against the keys in
 		// force plus every key ever enrolled here ([`head::ENROLLED_FILE`]);
 		// before that record existed the set reset to `[own key]` at boot,
-		// and a sweep before the placement doc was applied read every peer's
+		// and a sweep before the record was applied read every peer's
 		// head as a stranger's and reaped what those heads still reach. Such
 		// a head holds every deletion today (POOL-5), so this fence is belt
 		// and braces — a pool whose record was lost still deletes nothing,

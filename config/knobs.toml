@@ -190,7 +190,7 @@ group = "assistant"
 title = "Its name"
 kind = "text"
 default = "Lyra"
-sentence = "What the assistant calls itself. It learns the box's name from the placement document, not from here."
+sentence = "What the assistant calls itself. It learns the box's name from the record, not from here."
 
 [[knob]]
 name = "assistant.house_rules"

@@ -71,7 +71,7 @@ const STOPPED_TOOL_NOTE: &str = "[Stopped before this finished.]";
 /// What the assistant knows about itself, built for this turn.
 ///
 /// Three things it can't be born knowing: what it is called
-/// (`assistant.name`), which box it woke up on (the placement doc's own
+/// (`assistant.name`), which box it woke up on (the record's own
 /// name for us — never a name baked in here), and what this household wants
 /// of it (`assistant.house_rules`). Read per turn, so a keeper renaming it
 /// on a phone is answered by the next one.
@@ -83,7 +83,7 @@ fn system_prompt() -> String {
 	)
 }
 
-/// This box's name in the placement doc. `None` on a box in no federation
+/// This box's name in the record. `None` on a box in no federation
 /// — every dev binary, every test — and then the prompt simply doesn't name
 /// a house, rather than making one up.
 fn box_name() -> Option<String> {
@@ -1900,7 +1900,7 @@ mod tests {
 		);
 		assert!(
 			p.contains("losab_barub") && !p.contains("Tarak"),
-			"and it runs on the box the placement doc names, not one baked in"
+			"and it runs on the box the record names, not one baked in"
 		);
 		// Appended, never a replacement — the Tools section stays true as
 		// tools are turned on and off.

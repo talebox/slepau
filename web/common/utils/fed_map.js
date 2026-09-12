@@ -2,7 +2,7 @@
  * The federation, solved (docs/ui/federation.md, "The one visualization").
  *
  * `FedMap.svelte` draws what this returns and owns nothing else. There is
- * exactly one renderer, because the placement doc *is* the state and an epoch
+ * exactly one renderer, because the record *is* the state and an epoch
  * is a transition — so every ceremony's picture is this same map with a
  * different doc in it. Nothing is hardcoded, including the number of boxes.
  *

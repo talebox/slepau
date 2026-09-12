@@ -18,7 +18,7 @@ use crate::{
 	store::{DirLock, mkdir, read_dir, remove_ok, sweep_partials_in, write_atomic},
 };
 
-/// `<pool>/enrolled.json` — every node key a placement doc ever enrolled
+/// `<pool>/enrolled.json` — every node key a record ever enrolled
 /// here, kept on top of whatever doc is in force. What a head *on disk* is
 /// believed against ([`Heads::believed`]).
 ///
@@ -369,7 +369,7 @@ pub struct Head {
 	/// a non-zero one is refused until it means something.
 	///
 	/// Not to be confused with the *doc* epoch (`common::federation`), which
-	/// is a `u64` fencing counter for the placement doc. Two epochs, two
+	/// is a `u64` fencing counter for the record. Two epochs, two
 	/// jobs: this one re-keys, that one fences. The names are kept apart on
 	/// purpose — the field still serializes as `epoch`, because the byte was
 	/// reserved in chapter 2 and a rename is not a format change.
@@ -684,7 +684,7 @@ pub struct LiveMarks {
 	pub complete: bool,
 }
 
-/// What the placement doc says about ownership, as plain data — `pool`
+/// What the record says about ownership, as plain data — `pool`
 /// cannot see a `Doc` (the dependency points the other way), so the doc
 /// hands these maps down at enroll time ([`Heads::bind_owners`]).
 #[derive(Default)]
@@ -700,7 +700,7 @@ struct Owners {
 /// `<pool>/heads/<dataset>/` — one file per retained head plus `high.json`.
 ///
 /// `enrolled` is the set of keys a head is *accepted* under. Single-node
-/// that is the pool's own; the placement doc (`common::federation`) widens
+/// that is the pool's own; the record (`common::federation`) widens
 /// it to every enrolled node. A head already on disk is believed against
 /// that set plus everyone a doc ever enrolled here (`ever`), because history
 /// a node wrote while enrolled stands after the doc drops it.
@@ -769,7 +769,7 @@ impl Heads {
 	/// Puts this box in shared-stage mode for head purposes: from here on it
 	/// signs heads only for the datasets in `owns`.
 	///
-	/// Called with what the placement doc says this node owns, on every doc
+	/// Called with what the record says this node owns, on every doc
 	/// delivery, exactly as [`Heads::enroll`] is — so a pen arriving back is
 	/// a doc receipt like any other and needs no restart.
 	pub fn stage(&self, owns: impl IntoIterator<Item = String>) {
@@ -871,7 +871,7 @@ impl Heads {
 		let bad = |why: String| {
 			PoolError::Format(format!(
 				"{path:?}: {why}. This file lists every node whose heads your pool \
-				 believes \u{2014} put it back, or delete it and apply your placement doc \
+				 believes \u{2014} put it back, or delete it and apply your record \
 				 again."
 			))
 		};
@@ -922,12 +922,12 @@ impl Heads {
 		if let Err(e) = written {
 			warn!(
 				"Couldn't write down the nodes this pool believes: {e}. They are believed \
-				 for now; the next placement doc tries again."
+				 for now; the next record tries again."
 			);
 		}
 	}
 
-	/// Teaches this store who owns which dataset, from the placement doc:
+	/// Teaches this store who owns which dataset, from the record:
 	/// node-name → key, plus the dataset → owner-name exceptions. Called
 	/// with what the doc says, on every doc delivery, exactly as
 	/// [`Heads::enroll`] is.
@@ -994,7 +994,7 @@ impl Heads {
 	/// There is no `<prefix>/<service>` spelling: ownership is the doc's
 	/// `write`, bound through [`Heads::bind_owners`], never something a name
 	/// says. `pool` deliberately doesn't check that the name is a proquint:
-	/// that a node name is a quint is the placement doc's business
+	/// that a node name is a quint is the record's business
 	/// (`common::federation`), not the store's.
 	pub fn check_name(dataset: &str) -> PoolResult<()> {
 		let ok = (1..=32).contains(&dataset.len())

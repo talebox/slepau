@@ -2,7 +2,7 @@
 //!
 //! Everything here is real except the slepau: a real [`Pool`] with real
 //! sealed blobs, real heads signed by two different node keys, a real
-//! placement doc, and [`read`] walking head → manifest → chunks → plaintext
+//! record, and [`read`] walking head → manifest → chunks → plaintext
 //! exactly as recovery does. What stands in for a service is a [`Reader`],
 //! because *which* bytes a slepau turns into which versions is that
 //! slepau's own suite (`chunk::canon`), and what is under test here is which

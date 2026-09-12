@@ -210,7 +210,7 @@ fn dataset_segment(v: &str) -> String {
 ///   dataset — so only a box holding the pen, whose own key signed every
 ///   head under the old name, could do it at all. A replica's heads are a
 ///   peer's history and re-signing them is claiming authorship;
-/// - the placement doc, which names datasets in `[datasets.*]`, in every
+/// - the record, which names datasets in `[datasets.*]`, in every
 ///   `pin`, and as the `write` that binds their owner. A rename that
 ///   skipped it would leave pins pinning nothing and peers replicating a
 ///   name this box no longer writes. That is an epoch, i.e.

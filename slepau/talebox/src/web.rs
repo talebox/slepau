@@ -37,7 +37,7 @@
 //! ## The runtime doc layer
 //!
 //! Everything above the last four rows is the *build-time* table. The last
-//! four are the placement doc ([`common::federation`]), which is runtime
+//! four are the record ([`common::federation`]), which is runtime
 //! state and so cannot be rendered into an nginx config — which is why the
 //! nginx lanes proxy `/fed/stream`, `/pool/` and `/x/` straight here and
 //! decide nothing themselves. **One routing rule, total**: read the first
@@ -363,7 +363,7 @@ enum Route {
 		permanent: bool,
 		to: String,
 	},
-	/// `307` to the node the placement doc says owns this id.
+	/// `307` to the node the record says owns this id.
 	///
 	/// `307` rather than `302` because it preserves the method and the body:
 	/// a POST to a foreign resource has to arrive at the owner as a POST, or

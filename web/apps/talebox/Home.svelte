@@ -78,7 +78,7 @@
 	 * published one: `{version, running, href?, name?}`. In-app only. */
 	let update = undefined;
 	/**
-	 * The placement doc, plus the people and waiting counts it carries.
+	 * The record, plus the people and waiting counts it carries.
 	 * Member-tier: the doc itself is public at `/fed/doc`, and belonging to
 	 * the family means getting to know its shape. What stays the admin's is
 	 * per-caller inside the payload — `waiting` answers 0 for a member — and

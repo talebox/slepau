@@ -63,7 +63,7 @@
 //! need — *whose* writes are in the tail.
 //!
 //! The plan is against the truth, not against a shrug: canon is
-//! `talebox::canon`, built from the newest head the placement doc's owner
+//! `talebox::canon`, built from the newest head the record's owner
 //! signed and reassembled through the pool's own recovery path, so a run
 //! the owner will take cleanly is forecast as a fast-forward instead of as
 //! the conflict copy every run used to be. Where that can't be read — no

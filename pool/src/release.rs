@@ -156,7 +156,7 @@ const PUT_TRIES: usize = 32;
 /// | Key | Signs | Held by |
 /// |---|---|---|
 /// | `K_RELEASE` | release channel heads (`talebox-release-v1`) | the publisher |
-/// | `K_ROOT` | the family's placement doc (`talebox-doc-v1`) | the family's root node |
+/// | `K_ROOT` | the family's record (`talebox-doc-v1`) | the family's root node |
 ///
 /// The domain strings keep them apart even if a box somehow held both: a
 /// release signature can never verify as a doc. A family node needs only
@@ -208,7 +208,7 @@ impl RootKey {
 		Ok(read_key::<32>(secret)?.map(Self::from_bytes))
 	}
 
-	/// Signs an arbitrary domain-separated payload. The placement doc is the
+	/// Signs an arbitrary domain-separated payload. The record is the
 	/// second thing a root key signs; `common::federation` builds the bytes,
 	/// this puts a signature on them, and neither knows the other's format.
 	pub fn sign_bytes(&self, payload: &[u8]) -> [u8; 64] { self.0.sign(payload).to_bytes() }

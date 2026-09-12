@@ -169,7 +169,7 @@ commands                     # every command this gives you, with descriptions
 commands nginx               # …filtered; `help <command>` has the parameters
 
 # The whole dev box in one command: founds the box (mints the family root and
-# signs the epoch-1 placement doc — a box with no record refuses to mint a
+# signs the epoch-1 record — a box with no record refuses to mint a
 # session, so `dev doc` runs first), renders nginx, starts `yarn watch`,
 # spawns auth+chunk+kurji+vreji+tavla+lanli in the background, then nginx on
 # :8000. No sudo, no /etc/hosts — `*.localhost` is loopback.
@@ -342,8 +342,8 @@ follows it. Match this voice:
 - **"You"/"your", not "this box"/"this node".** The user is a person, not a federated peer. `An admin needs to approve you.`, not `...approve this node.`
 - **No crypto/HTTP jargon verbs.** Not `Polling`, `Posting join`, `pinned`. Use `Waiting for`, `Sending`, `saved`.
 - **Short imperatives for prompts.** `Passphrase:` / `Type 'got it' to continue:` / `Invite:` — label or verb, nothing more. A password prompt echoes nothing (`first_boot::ask_hidden`) and asks twice.
-- **One line for status, not a paragraph.** `Placement doc: signed, epoch 1 — ...` over a narration. Drop internal details (key paths, ports, escrow head ids, bit counts) unless the human must act on them.
-- **Domain terms stay where the user meets them.** "Recovery kit", "placement doc", "household" are vocabulary the UI uses too; "exit hatch", "pool's heads" are not.
+- **One line for status, not a paragraph.** `Record: signed, epoch 1 — ...` over a narration. Drop internal details (key paths, ports, escrow head ids, bit counts) unless the human must act on them.
+- **Domain terms stay where the user meets them.** "Recovery kit", "household" and "the record" are vocabulary the UI uses too; "exit hatch", "pool's heads" are not. ("Placement doc" was the old name for the record and is retired — `docs/family.md`.)
 - **Emphasis by capitalization, not length.** `Write it on 2 papers... so... TWICE.` — not a six-line preamble.
 - **The ceremony (passphrase, recovery) is the one thing that must not be skimmed.** Cut noise around it, not the ceremony itself.
 
@@ -427,7 +427,7 @@ plausibly break. Most edits never need anything past the second row.
 
 **Do not run the fed lanes (`test fed`, `test fed --m1`, `fed up`, `test
 e2e`, `test app`) unless the change is actually about federation, the wire,
-placement docs, cross-box routing, or the shell's offline seams.** They boot
+records, cross-box routing, or the shell's offline seams.** They boot
 several real boxes with their own nginx and pools, take many minutes, hold
 ports, and leave state in `.tmp/`. They are the last gate before a release,
 not a feedback loop.

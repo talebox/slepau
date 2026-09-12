@@ -2,7 +2,7 @@
 
 # The suites. `test e2e` is real nginx + real services on the stack lane,
 # driven by a headless node client (web/e2e/*.test.js). `test fed` is the
-# two-node lane: two `talebox` boxes, two households, one placement doc.
+# two-node lane: two `talebox` boxes, two households, one record.
 # See docs/testing.md.
 
 use env.nu *
@@ -576,7 +576,7 @@ def fed_pending [name: string, why: string]: nothing -> int {
 	0
 }
 
-# Two `talebox` boxes in two households on one placement doc — plus, for
+# Two `talebox` boxes in two households on one record — plus, for
 # walkthrough 5, a third in a glovebox — M1's acceptance and the plan's five
 # failure walkthroughs run against them. Brings the lane up, asserts, always
 # tears it down, and exits non-zero on any failure.

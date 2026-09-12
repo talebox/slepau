@@ -215,7 +215,7 @@ fn a_wire_proof_can_never_verify_as_a_head_or_a_doc() {
 		"a handshake signature is not a durability record"
 	);
 
-	// …and offered as a placement doc.
+	// …and offered as a record.
 	let forged = SignedDoc {
 		doc: doc.to_toml().unwrap(),
 		root: proof.node_pk,

@@ -245,7 +245,7 @@ fn a_box_that_joins_after_boot_is_not_fenced_out_of_its_own_dataset() {
 	let (mut doc, north, south) = two_nodes();
 	let dataset = "chunk";
 	// A box booting before it belongs to anything: a pool, a node key, and
-	// no placement doc — so no name either.
+	// no record — so no name either.
 	let fed = Arc::new(Fed::open(&dir, root().public()).unwrap().as_node(key(1)));
 	let fence = Fence::of(fed.clone(), dataset);
 	assert_eq!(fence.me(), "", "nothing has told it who it is yet");

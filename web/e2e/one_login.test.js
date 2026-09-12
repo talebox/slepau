@@ -25,7 +25,7 @@ const PASS = "helena-pass-1"
 
 /**
  * `/x/` is proxied to the node's own door ([web].port), not to a slepau: the
- * placement doc decides where an id resolves, and runtime state can't be
+ * record decides where an id resolves, and runtime state can't be
  * rendered into an nginx config. `stack up` only spawns that door in the
  * one-binary lane, so on the default lane the proxy has nobody to talk to.
  */

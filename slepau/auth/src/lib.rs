@@ -273,7 +273,7 @@ impl UserClaims {
 	///
 	/// `None` means nobody has said, which every caller must treat as
 	/// "everything here is local" — the same way `common::fenced` treats a
-	/// box with no placement doc.
+	/// box with no record.
 	pub fn home_node(&self) -> Option<&str> {
 		Some(self.home.as_str()).filter(|v| !v.is_empty())
 	}

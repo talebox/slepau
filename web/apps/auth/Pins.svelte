@@ -94,7 +94,7 @@
 			.then((v) => v.json())
 			.then((plan) => {
 				notifications.add(
-					`${name}'s pins saved — placement document epoch ${plan.epoch}.`,
+					`${name}'s pins saved — record epoch ${plan.epoch}.`,
 				);
 				return refresh();
 			})

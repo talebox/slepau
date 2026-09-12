@@ -4,7 +4,7 @@
 //! safe to hop through an untrusted pocket, stored on whatever device is
 //! moving and handed over wherever it lands:
 //!
-//! - **registers** (D5): the placement doc, the newest signed head per
+//! - **registers** (D5): the record, the newest signed head per
 //!   dataset, auth's signed revocation watermark. All signed + monotonic
 //!   + high-watered, so a stale or malicious carrier can *delay* them,
 //!   never rewind them — the verification lives at the receiving node

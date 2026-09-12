@@ -334,7 +334,7 @@ pub fn part_of(path: &Path) -> PathBuf {
 ///   thousands of touches never queue behind a head write;
 /// - the **binary's folder** — a flip and the boot state
 ///   ([`crate::release::Updater`]);
-/// - **`fed/`** — the placement doc's room, by `common::federation`.
+/// - **`fed/`** — the record's room, by `common::federation`.
 ///
 /// Per open file description means a second `open` in the *same* process
 /// blocks too, so a locked method never calls another locked one.

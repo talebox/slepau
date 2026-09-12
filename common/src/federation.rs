@@ -1199,7 +1199,7 @@ impl Fed {
 		read_key32(path)?.ok_or_else(|| {
 			PoolError::NotFound(format!(
 				"{path:?} \u{2014} this box has no federation root key, so it can't tell \
-				 its family's placement doc from a stranger's. It is written at first \
+				 its family's record from a stranger's. It is written at first \
 				 boot, carried in the recovery kit, and handed over by the join ceremony."
 			))
 		})
@@ -1310,7 +1310,7 @@ impl Fed {
 		let seen = self.seen_epoch();
 		if seen != base && self.signed()?.as_ref() != Some(signed) {
 			return Err(PoolError::Refused(format!(
-				"The placement doc moved to epoch {seen} while this change was being \
+				"The record moved to epoch {seen} while this change was being \
 				 made (it started from epoch {base}). Start again from the doc in force."
 			)));
 		}
@@ -1353,13 +1353,13 @@ impl Fed {
 			},
 			Succession::Loses => {
 				return Err(PoolError::Refused(format!(
-					"Two different placement docs at epoch {seen}, and the one in force \
+					"Two different records at epoch {seen}, and the one in force \
 					 wins the tiebreak \u{2014} kept ours."
 				)));
 			},
 			Succession::Same => return Ok(Arc::new(doc)),
 			Succession::Fork => log::warn!(
-				"Two different placement docs at epoch {seen} \u{2014} a fork. Taking the \
+				"Two different records at epoch {seen} \u{2014} a fork. Taking the \
 				 one that wins the tiebreak and dropping ours."
 			),
 			Succession::Newer => {},

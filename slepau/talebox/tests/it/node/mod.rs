@@ -835,7 +835,7 @@ pub fn founded(what: &str, test: &str, env: &[(&str, &str)]) -> Node {
 	box_.wait_for_line("Where does this box live?", CEREMONY);
 	box_.say("");
 	// The doc at epoch 1 is what every federation assertion is a diff against.
-	box_.wait_for_line("Placement doc: signed, epoch 1", CEREMONY);
+	box_.wait_for_line("Record: signed, epoch 1", CEREMONY);
 	// The box's first admin — the account every suite signs in with. Minted
 	// here, at the terminal, so `/register` never answers on a founded box.
 	box_.wait_for_line("User:", CEREMONY);

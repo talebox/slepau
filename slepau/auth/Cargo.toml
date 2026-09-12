@@ -13,7 +13,7 @@ common.workspace = true
 # name (`crate::device`), so it needs the same `secret`/`journal` types the
 # phone signs with. `proto` only — no websocket client comes with it.
 client.workspace = true
-# The placement doc lives beside the pool (`<pool>/fed/`), and the root key
+# The record lives beside the pool (`<pool>/fed/`), and the root key
 # that signs it is `pool`'s. auth's admin is the *other* face of
 # `talebox doc sign` — same mechanism, a button instead of a shell.
 pool.workspace = true

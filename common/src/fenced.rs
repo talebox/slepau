@@ -30,7 +30,7 @@
 //! replica; refusing reads would turn a routing change into an outage, and
 //! serving a slightly stale read is the whole reason a replica exists.
 //!
-//! **A federation of zero fences nothing.** A box with no placement doc is
+//! **A federation of zero fences nothing.** A box with no record is
 //! chapter 2, byte for byte — the guard is a lookup that returns `Ok`
 //! before it looks at anything else.
 //!
@@ -101,7 +101,7 @@ pub struct Fenced {
 	/// Where to reach it, in the doc's order.
 	pub addrs: Vec<String>,
 	/// Why, when there is no owner to name: the box booted fenced because
-	/// its placement doc can't be read ([`Fed::closed`]). Empty otherwise —
+	/// its record can't be read ([`Fed::closed`]). Empty otherwise —
 	/// and absent from the JSON then, so what the app reads for a pen move
 	/// is the shape it always was.
 	#[serde(default, skip_serializing_if = "String::is_empty")]

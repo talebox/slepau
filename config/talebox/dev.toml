@@ -119,7 +119,7 @@ DB_PATH_LOG=".tmp/node/vreji_db"
 # `build node` bakes it in and this keeps working unchanged.
 TALEBOX_WEB_SOCKET="0.0.0.0:4000"
 # The front door's URL as other boxes reach it (`https://north.example`, or a
-# comma-separated few) — written into this box's placement doc entry at
+# comma-separated few) — written into this box's record entry at
 # founding, so peers have a road to dial. Unset, the bound socket above names
 # it when it names a host (`0.0.0.0` names none); empty means none, a box
 # behind NAT that dials out. A founded box signs a later address in with

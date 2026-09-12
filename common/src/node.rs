@@ -589,7 +589,7 @@ impl Plane {
 
 	pub fn fed(&self) -> Option<&Arc<Fed>> { self.fed.as_ref() }
 
-	/// **The placement doc in force**, or `None` on a box that is in no
+	/// **The record in force**, or `None` on a box that is in no
 	/// federation *or* has joined one and not been handed a doc yet.
 	///
 	/// Both of those are one answer on purpose. A caller reaching through
@@ -851,7 +851,7 @@ pub fn fence(conf: &Conf) -> Fence {
 	}
 }
 
-/// The placement doc this process runs on — the free-function twin of
+/// The record this process runs on — the free-function twin of
 /// [`fence`], for the callers that want the doc itself rather than one
 /// dataset's decision off it.
 ///

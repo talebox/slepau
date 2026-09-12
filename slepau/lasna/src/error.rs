@@ -83,12 +83,12 @@ impl fmt::Display for Error {
 			Error::TlsUnavailable(why) => write!(
 				f,
 				"LASNA_TLS=require, but this box can't key TLS: {why} Enroll it in the \
-				 placement doc, or drop back to LASNA_TLS=auto"
+				 record, or drop back to LASNA_TLS=auto"
 			),
 			Error::TlsRequired => write!(
 				f,
 				"Peer opened the device leg in plaintext and LASNA_TLS=require; it needs \
-				 a node key enrolled in this federation's placement doc"
+				 a node key enrolled in this federation's record"
 			),
 			Error::TlsUnexpected => write!(
 				f,

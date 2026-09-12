@@ -124,7 +124,7 @@ fn first_boot_signs_an_epoch_one_doc_naming_this_box_root() {
 	// And the human met the name, because it is the prefix of every id
 	// this box will ever mint.
 	assert!(
-		printed.contains("Placement doc: signed, epoch 1"),
+		printed.contains("Record: signed, epoch 1"),
 		"first boot says what it wrote:\n{printed}"
 	);
 	assert!(
@@ -149,7 +149,7 @@ fn a_second_boot_keeps_the_doc_it_already_signed() {
 		"the doc is not re-signed on every boot:\n{printed}"
 	);
 	assert!(
-		printed.contains("Placement doc: found (epoch 1"),
+		printed.contains("Record: found (epoch 1"),
 		"and it says so:\n{printed}"
 	);
 }

@@ -28,7 +28,7 @@
 //! | [`union`] | entry union: a carrier's journal, offered to the pen that owns it |
 //! | [`directory`] | the family directory: `/f/<key>`, the record this box holds |
 //! | [`canon`] | what the owner holds, read off the newest head it signed |
-//! | [`doc`] | the placement doc's CLI — show, sign, push, checkout |
+//! | [`doc`] | the record's CLI — show, sign, push, checkout |
 //! | [`first_boot`] | the terminal ceremony that turns a binary into a box |
 //! | [`heal`] | the pool's maintenance pass |
 //! | [`release`] | the release lane this box serves to its peers |

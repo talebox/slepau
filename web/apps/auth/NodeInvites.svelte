@@ -241,7 +241,7 @@
 			<p>This click <b>is</b> the signature. It will:</p>
 			<ul>
 				<li>
-					write <code>{approving.name}</code> into the placement document
+					write <code>{approving.name}</code> into the record
 					as a <b>{approving.grant.tier}</b> in household
 					<code>{approving.grant.household}</code>;
 				</li>

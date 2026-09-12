@@ -5,7 +5,7 @@ license = "MIT"
 version.workspace = true
 edition.workspace = true
 
-# A client, forever: owns no datasets, never in the placement doc. Reads
+# A client, forever: owns no datasets, never in the record. Reads
 # come from `client::cache`, writes (M2) from `client::journal` — anything
 # the client core can't express, dacru must not do. Not a slepau (nothing
 # behind nginx here), so it lives beside `client/` and `pool/`, not under

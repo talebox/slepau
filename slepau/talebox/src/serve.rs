@@ -229,7 +229,7 @@ pub async fn run() {
 			match common::init::pool().filter(|pool| Fed::held_a_doc(pool.root())) {
 				Some(pool) => {
 					let why = format!(
-						"Your placement doc can't be read ({err}). Nobody can log in until \
+						"Your record can't be read ({err}). Nobody can log in until \
 						 it's fixed \u{2014} copy fed/doc.json from another box in your family \
 						 into the pool, then restart."
 					);

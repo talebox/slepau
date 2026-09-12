@@ -1,7 +1,7 @@
 //! **chunk's DB, read back out of a sealed snapshot as canon.**
 //!
 //! The other half of `talebox::canon`: that module finds the newest head
-//! the placement doc's owner signed and reassembles the plaintext behind it
+//! the record's owner signed and reassembles the plaintext behind it
 //! (head → manifest → chunks → plaintext, the recovery path, reused); this
 //! turns those bytes into the two answers [`client::demote::plan`] wants —
 //! *what version does the owner hold for this resource*, and *has its pen

@@ -152,7 +152,7 @@ public = { "/page/" = "chunk" }
 
 # ── what the *node* answers, not a slepau ──
 #
-# Both of these are decided from the placement doc, which is runtime state:
+# Both of these are decided from the record, which is runtime state:
 # they cannot be rendered into an nginx config, so an nginx lane proxies
 # them to the binary's own door ([web].port) and the door decides. That is
 # the whole point of "one routing rule, total" — the lanes stay dumb TLS
@@ -187,7 +187,7 @@ x_local = "/page/"
 # over HTTP, by address, and verifies every one of them against that address
 # before it stores them. Node-key authenticated (`common::blob`) — the doc is
 # the CA here too — and the node's own, not a slepau's, for the same reason
-# the wire is: which box holds a blob is a runtime question the placement doc
+# the wire is: which box holds a blob is a runtime question the record
 # answers, so an nginx lane proxies and decides nothing.
 
 # `<blob><address>` — the raw ciphertext of a blob this box holds. The
@@ -218,7 +218,7 @@ claim = "/pool/claim"
 #
 # The node's route and not a slepau's, even though the entries land in a
 # slepau's DB. *Which* box holds a dataset's pen is a runtime question the
-# placement doc answers — the very question that makes a carrier a carrier
+# record answers — the very question that makes a carrier a carrier
 # — so the box that answers has to be the one reading the doc, and an nginx
 # lane proxies and decides nothing.
 union = "/pool/union/"

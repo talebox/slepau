@@ -274,7 +274,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// gone.
 	let db = Arc::new(RwLock::new(db::spine::boot(conf)));
 
-	// The placement doc beside the pool, and the root key that can sign the
+	// The record beside the pool, and the root key that can sign the
 	// next one. Always present, even on a box that has never joined a
 	// federation: `Ceremony::view` explains itself, so the admin screens get
 	// a reason instead of a 404.

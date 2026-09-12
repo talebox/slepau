@@ -2,7 +2,7 @@
 	/**
 	 * The one federation picture (docs/ui/federation.md).
 	 *
-	 * The placement doc is the state and an epoch is a transition, so there is
+	 * The record is the state and an epoch is a transition, so there is
 	 * exactly one visualization — a map of the doc — and every ceremony is that
 	 * same map morphing from epoch N to epoch N+1. Not a family of diagrams:
 	 * one renderer plus a diff mode.

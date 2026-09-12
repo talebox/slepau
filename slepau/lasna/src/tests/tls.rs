@@ -251,7 +251,7 @@ async fn a_box_with_no_doc_keeps_chapter_twos_tunnel() {
 	// told to insist on TLS must not come up without it.
 	let err = open_tls(TlsMode::Require, &dir).unwrap_err();
 	assert!(matches!(err, Error::TlsUnavailable(_)), "{err}");
-	assert!(err.to_string().contains("placement doc"), "{err}");
+	assert!(err.to_string().contains("No record at"), "{err}");
 }
 
 /// A device that joins the federation while lasna is running: the leg
@@ -349,7 +349,9 @@ async fn require_refuses_a_plaintext_peer_by_name() {
 	let err = tls.accept(accepted.await.unwrap()).await.unwrap_err();
 	assert!(matches!(err, Error::TlsRequired), "{err}");
 	assert!(
-		err.to_string().contains("placement doc"),
+		err
+			.to_string()
+			.contains("enrolled in this federation's record"),
 		"the refusal points at the fix: {err}"
 	);
 }

@@ -99,7 +99,7 @@ export def talebox_path []: nothing -> string {
 	$exe
 }
 
-# Found the box: the placement doc every login needs.
+# Found the box: the record every login needs.
 #
 # Sessions are box-key-signed and verified against the record in force — a
 # box with no record names no key, and auth refuses to mint at all
@@ -151,7 +151,7 @@ export def "dev doc" [] {
 	let addr = $"http://talebox.localhost:((route_ports 'dev').nginx)"
 
 	for pool in $missing {
-		print $"[dev] founding this box — no placement doc at ($pool)"
+		print $"[dev] founding this box — no record at ($pool)"
 		let flags = [
 			doc init
 			--household $env.POOL_HOUSEHOLD

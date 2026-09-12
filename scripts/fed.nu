@@ -2,7 +2,7 @@
 
 # **Two boxes, one family — and a Pi in the glovebox.** The `fed` lane:
 # `talebox` binaries with separate pools, separate DBs, separate node keys and
-# different households, joined into one placement doc by the real ceremony.
+# different households, joined into one record by the real ceremony.
 #
 #   fed up                 # -> north on :8140, south on :8160
 #   fed up --pi            # …and the campsite Pi on :4180, its own front door

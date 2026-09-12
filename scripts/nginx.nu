@@ -280,7 +280,7 @@ def front_host [ctx: record]: nothing -> string {
 	}
 
 	# The node's own routes: what the talebox binary answers for itself, on
-	# [web].port. Both are decided from the placement doc — runtime state, so
+	# [web].port. Both are decided from the record — runtime state, so
 	# there is nothing to render — which is why the lane proxies instead of
 	# duplicating the rule. A box running no node 502s here, like any proxy.
 	let node_up = $"http://127.0.0.1:($ctx.routes.web.port + $ctx.offset)"

@@ -38,7 +38,7 @@ pub type ResourceSender = broadcast::Sender<ResourceMessage>;
 /// revocation wherever [`ResourceMessage::close_for_users`] can't reach.
 pub const PING_EVERY: Duration = Duration::from_secs(20);
 
-/// The resource a node broadcasts under when a placement doc it just
+/// The resource a node broadcasts under when a record it just
 /// accepted moved a dataset's pen on or off this box.
 ///
 /// Suffixed with the dataset (`fed/owner/lusab/chunk`) so a client can see

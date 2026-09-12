@@ -103,7 +103,7 @@ impl DocSource {
 					doc.boxes.len()
 				),
 				Ok(None) => warn!(
-					"{:?} is gone; no placement doc is in force, so no peer can be \
+					"{:?} is gone; no record is in force, so no peer can be \
 					 checked against one.",
 					self.path
 				),

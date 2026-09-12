@@ -178,7 +178,7 @@ pub(crate) fn pool_head_bytes(
 			return None;
 		},
 		Err(err) => {
-			error!("Couldn't read '{dataset}''s heads: {err}");
+			error!("Couldn't read '{dataset}'s heads: {err}");
 			return None;
 		},
 	};
@@ -196,7 +196,7 @@ pub(crate) fn pool_head_bytes(
 /// not "nothing to recover from", and never an empty default.
 fn refuse_torn(dataset: &str, seq: u64, err: &dyn std::fmt::Display) -> ! {
 	let message = format!(
-		"Pool dataset '{dataset}''s head at seq {seq} verified but doesn't parse: {err}. \
+		"Pool dataset '{dataset}'s head at seq {seq} verified but doesn't parse: {err}. \
 		 Refusing to boot: starting empty here would overwrite that snapshot within \
 		 the hour. Have a look at that head, or point this node at another pool."
 	);

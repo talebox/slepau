@@ -150,3 +150,127 @@ impl<'de> Deserialize<'de> for DB {
 		Ok(Self::from(DBData::deserialize(deserializer)?))
 	}
 }
+
+#[cfg(test)]
+mod tests {
+	use std::collections::BTreeMap;
+
+	use smuni::rules::DateSource;
+
+	use super::*;
+	use crate::{db::b3, profile::ProfileNote};
+
+	/// A few table shapes — empty, facts alone, every table populated — so the
+	/// identity is held over contents, not just over the field list. An empty
+	/// map never exercises a `skip_serializing_if`; an entry in each table
+	/// does.
+	fn shapes() -> Vec<DBData> {
+		let mut facts = BTreeMap::new();
+		facts.insert(b3("aa"), Facts {
+			kind: "image".into(),
+			date: 1_700_000_000,
+			source: DateSource::Exif,
+			labels: ["home", "trip"].into_iter().map(str::to_string).collect(),
+			name: "lake.jpg".into(),
+			entry: "photos/lake.jpg".into(),
+			media: "babab_dabab".into(),
+			size: 4096,
+			pixels: 12_000_000,
+			mtime: 1_700_000_000_000_000_000,
+			owners: ["anna"].into_iter().map(str::to_string).collect(),
+			rules: vec!["exif".into()],
+			..Default::default()
+		});
+		// The sparse other half: every optional field left off the wire.
+		facts.insert(b3("bb"), Facts {
+			kind: "text".into(),
+			name: "notes.txt".into(),
+			..Default::default()
+		});
+
+		let mut judgments = BTreeMap::new();
+		judgments.insert(b3("aa"), Judgment {
+			model: "clip".into(),
+			output: serde_json::json!({"labels": ["home"]}),
+			tokens: 3,
+			when: 5,
+		});
+		let mut vectors = BTreeMap::new();
+		vectors.insert("clip-v1".into(), VecIndex {
+			dim: 512,
+			..Default::default()
+		});
+		let mut leases = BTreeMap::new();
+		leases.insert(b3("aa"), Lease {
+			max: 4096,
+			head: "for a".into(),
+			..Default::default()
+		});
+		let mut told = BTreeMap::new();
+		told.insert("t1".into(), Told {
+			id: "t1".into(),
+			b3s: vec![b3("aa")],
+			text: "that's the lake".into(),
+			by: "anna".into(),
+			when: 7,
+			..Default::default()
+		});
+		let mut judged = BTreeMap::new();
+		judged.insert("j1".into(), Judged {
+			key: "k".into(),
+			members: 2,
+			when: 9,
+			..Default::default()
+		});
+		let mut answers = BTreeMap::new();
+		answers.insert("g1".into(), GroupAnswer {
+			text: "these are ours".into(),
+			by: "anna".into(),
+			when: 9,
+			..Default::default()
+		});
+		let mut profile = BTreeMap::new();
+		profile.insert("p1".into(), ProfileNote {
+			id: "p1".into(),
+			text: "call me Anna".into(),
+			by: "anna".into(),
+			when: 11,
+		});
+
+		vec![
+			DBData::default(),
+			DBData {
+				facts: facts.clone(),
+				..Default::default()
+			},
+			DBData {
+				facts,
+				judgments,
+				vectors,
+				leases,
+				told,
+				judged,
+				answers,
+				profile,
+			},
+		]
+	}
+
+	/// **The claim on [`DBDataRef`], held as bytes**: whatever the tables
+	/// hold, serializing the DB through the borrowed view writes exactly what
+	/// serializing the owned [`DBData`] writes. A field added to one and
+	/// forgotten in the other is a red cell here, not a silently missing key
+	/// in a savefile.
+	#[test]
+	fn the_ref_writes_the_same_bytes_as_the_owned_copy() {
+		for (nth, shape) in shapes().into_iter().enumerate() {
+			let db = DB::from(shape);
+			let through_ref = serde_json::to_vec(&db).expect("a DB serializes");
+			let owned = serde_json::to_vec(&DBData::from(&db)).expect("its twin serializes");
+			assert_eq!(
+				through_ref, owned,
+				"shape {nth}: DBDataRef and DBData must write the same bytes"
+			);
+		}
+	}
+}

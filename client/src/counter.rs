@@ -42,6 +42,7 @@ pub const PAGE: usize = 100;
 /// How many pages one listing will walk before it calls the counter
 /// hostile. 100k records is far past a household's counter, and a door
 /// that pages forever must not become a mount that lists forever.
+#[cfg(feature = "conn")]
 const MAX_PAGES: usize = 1_000;
 
 /// What a record's bytes are — kurji's own `meta`.
@@ -215,6 +216,7 @@ fn kind_from_name(name: &str) -> Option<&'static str> {
 /// The rows stay **unread** here on purpose: a page parsed whole is only
 /// as readable as its worst row, and one row nobody can read must never
 /// cost a person the other ninety-nine ([`read_page`]).
+#[cfg(any(feature = "conn", test))]
 #[derive(Debug, Default, Deserialize)]
 struct Paged {
 	#[serde(default)]
@@ -225,6 +227,7 @@ struct Paged {
 	reason: Option<String>,
 }
 
+#[cfg(any(feature = "conn", test))]
 fn complete_default() -> bool { true }
 
 /// A view's own layout — presentation, not a place
@@ -328,6 +331,7 @@ pub struct Listing {
 
 /// Which resource one page rides — the root listing's own, or a named
 /// view's. Pure, so the choice is pinned without a server.
+#[cfg(any(feature = "conn", test))]
 fn page_resource(view: Option<&str>) -> String {
 	match view {
 		Some(id) => format!("views/{id}/paged"),
@@ -364,6 +368,7 @@ pub fn disposition(name: &str) -> String {
 /// is the outer `Err` (come back later); the rest is the node's final no.
 /// The same carve-out `crate::canon::classify` makes, for the same
 /// reason: a stale token is a login away, not a lost photo.
+#[cfg(any(feature = "conn", test))]
 fn classify(status: u16, text: &str) -> Result<Reply, String> {
 	if (200..300).contains(&status) {
 		let record: Record = serde_json::from_str(text)
@@ -381,6 +386,7 @@ fn classify(status: u16, text: &str) -> Result<Reply, String> {
 	}))
 }
 
+#[cfg(any(feature = "conn", test))]
 fn garbled<E>(_: E) -> String { "the counter's answer didn't make sense".into() }
 
 /// The views list, read **one row at a time** — pure, so the tolerance is
@@ -392,6 +398,7 @@ fn garbled<E>(_: E) -> String { "the counter's answer didn't make sense".into() 
 /// at a mount is `EIO` for every one of them. So a row that won't parse
 /// is dropped with one line in the log and the rest of the list stands.
 /// Only an answer that isn't a list at all is an error.
+#[cfg(any(feature = "conn", test))]
 fn read_views(answer: &str) -> Result<Vec<ViewMeta>, String> {
 	let rows: Vec<serde_json::Value> = serde_json::from_str(answer).map_err(garbled)?;
 	Ok(
@@ -410,6 +417,7 @@ fn read_views(answer: &str) -> Result<Vec<ViewMeta>, String> {
 
 /// One page, read: the rows that made sense of it, where the next ask
 /// resumes, and how many rows the counter sent that nobody could read.
+#[cfg(any(feature = "conn", test))]
 #[derive(Debug)]
 struct PageRows {
 	records: Vec<Record>,
@@ -441,6 +449,7 @@ struct PageRows {
 ///   the count and the rows can't disagree.
 /// - **An answer that isn't a page is still an error.** Only rows
 ///   degrade.
+#[cfg(any(feature = "conn", test))]
 fn read_page(answer: &str, after: Option<&str>) -> Result<PageRows, String> {
 	let page: Paged = serde_json::from_str(answer).map_err(garbled)?;
 	let id_of = |row: &serde_json::Value| -> Option<String> {
@@ -502,6 +511,7 @@ fn read_page(answer: &str, after: Option<&str>) -> Result<PageRows, String> {
 /// false` with a reason is the same shape a meaning filter lanli
 /// couldn't resolve already answers with, and the mount already puts it
 /// on the view's `.status`.
+#[cfg(any(feature = "conn", test))]
 fn honest(
 	records: Vec<Record>,
 	complete: bool,
@@ -530,6 +540,7 @@ fn honest(
 
 /// The body of one page ask — pure, so the shape is pinned without a
 /// server. `after` resumes past a page's last row.
+#[cfg(any(feature = "conn", test))]
 fn page_query(after: Option<&str>, limit: usize) -> String {
 	match after {
 		Some(id) => {
@@ -955,6 +966,22 @@ mod tests {
 		);
 		assert_eq!(read.dropped, 2);
 		assert_eq!(read.after.as_deref(), Some("kolab_domur"));
+
+		// The door's honesty half rides the page read whole: the root's
+		// absent half defaults complete, a view's own "no" comes through
+		// untouched
+		assert!(read.complete && read.reason.is_none());
+		let unresolved = read_page(
+			r#"{"data":[],"complete":false,
+			    "reason":"lanli isn't configured on this box"}"#,
+			None,
+		)
+		.expect("a page is a page");
+		assert!(!unresolved.complete);
+		assert_eq!(
+			unresolved.reason.as_deref(),
+			Some("lanli isn't configured on this box")
+		);
 
 		// The cursor is the *door's* last row, even when that row is the
 		// one nobody could read: a drop never moves where the next page

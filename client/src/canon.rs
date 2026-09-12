@@ -14,6 +14,7 @@
 //! collision, the root contract) — surface it, drop the op, converge on
 //! the node's truth.
 
+#[cfg(any(feature = "conn", test))]
 use serde::Deserialize;
 
 /// Where the doors are on a monolithic node, like `crate::batch`'s.
@@ -49,6 +50,7 @@ pub fn link_body(parent: &str, name: &str, blake3: &str, mtime: u64) -> String {
 		.to_string()
 }
 
+#[cfg(any(feature = "conn", test))]
 #[derive(Deserialize)]
 struct Done {
 	id: String,
@@ -60,6 +62,7 @@ struct Done {
 /// are the outer `Err`: the caller keeps the op queued and asks again
 /// later. Same carve-out as `conn::Posted::from_http`: a stale token is a
 /// login away, not a lost mv.
+#[cfg(any(feature = "conn", test))]
 fn classify(status: u16, text: &str) -> Result<Reply, String> {
 	if (200..300).contains(&status) {
 		let done: Done = serde_json::from_str(text)

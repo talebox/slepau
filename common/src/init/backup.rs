@@ -374,7 +374,7 @@ fn publish_high_water(conf: &Conf, pool: Option<&'static Pool>, dataset: &str) {
 			info!("Pool dataset '{dataset}' is at seq {}.", high.seq);
 			conf.publish_sealed(high.seq, secs);
 		},
-		Err(err) => error!("Couldn't read '{dataset}''s high-water: {err}"),
+		Err(err) => error!("Couldn't read '{dataset}'s high-water: {err}"),
 	}
 }
 
@@ -568,7 +568,7 @@ where
 	let plain = match sealer.envelope_reader(get_secs()) {
 		Ok(v) => v,
 		Err(e) => {
-			error!("Couldn't build '{dataset}''s seal envelope: {e}");
+			error!("Couldn't build '{dataset}'s seal envelope: {e}");
 			return None;
 		},
 	};

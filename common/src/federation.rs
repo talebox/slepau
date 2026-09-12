@@ -253,6 +253,13 @@ impl Tier {
 #[serde(default)]
 pub struct DatasetPolicy {
 	/// How widely the dataset's facts replicate, counted in households.
+	///
+	/// **Parsed, checked and printed; not yet obeyed at the offers.** A
+	/// record's `facts` width passes [`Doc::check`] (a `writer` width needs
+	/// exactly one named writer) and `doc show`/`doc diff` spell it back,
+	/// but the live receiver offers facts among every live member whatever
+	/// it says — more copies than promised, never fewer. Narrowing the
+	/// offer set to the count is G3 (`docs/family_cutover.md` §9).
 	pub facts: Width,
 	/// How widely the dataset's bytes are placed, counted in households.
 	pub blobs: Width,

@@ -131,7 +131,7 @@ fn refuse(dataset: &str, seq: u64, err: &seal::HeadError) -> ! {
 			 within the hour. Upgrade this node, or point it at another pool."
 		),
 		seal::HeadError::Parse(why) => format!(
-			"Pool dataset '{dataset}''s head at seq {seq} verified but doesn't fold: \
+			"Pool dataset '{dataset}'s head at seq {seq} verified but doesn't fold: \
 			 {why}. Refusing to boot: starting empty here would overwrite that \
 			 snapshot within the hour. Have a look at that head, or point this node \
 			 at another pool."

@@ -214,15 +214,18 @@ pub fn export_json(path: &Path) -> Result<serde_json::Value, String> {
 	common::spine::export_json::<PrograSchema>(path)
 }
 
-/// [`Spine::union_facts_with`]'s rows half: the fold's row diff, off the
-/// transaction's own tables.
+/// [`Spine::union_facts_with`]'s rows half: the fold re-materialized onto
+/// the transaction's own tables.
 ///
-/// **Only ids the fold holds are touched; nothing is ever deleted.** The
-/// fold only speaks for repos a fact built (an open, with pushes on top),
-/// so a row a savefile import carried in — or one whose facts a trim took
-/// out of the log — survives exactly as it stands. That is the
-/// conservative rule (`docs/family_services.md`, progra), and with no
-/// delete door it is also all the diff there is.
+/// **Every repo the fold holds is re-put; nothing is ever deleted.** That is
+/// every id in `data.repos` — not only the ids this cargo's facts touched —
+/// so each adoption rewrites the whole register, and an upsert never moves a
+/// row the incoming facts already agree with. The fold only speaks for repos
+/// a fact built (an open, with pushes on top), so a row a savefile import
+/// carried in — or one whose facts a trim took out of the log — survives
+/// exactly as it stands. That is the conservative rule
+/// (`docs/family_services.md`, progra): with no delete door, the whole-fold
+/// put is also all the diff there is.
 fn rows_for(
 	_txn: &WriteTransaction,
 	_fresh: &[Fact<Stamped>],

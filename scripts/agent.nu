@@ -64,6 +64,11 @@ def ok_when [label: string, run: closure] {
 # `cargo check` — the workspace, or one package. Prints `check OK (what)`
 # when it passes; failures keep their full detail. `--warnings` shows the
 # full cargo output, warnings included.
+#
+# **Warnings are only as fresh as the compile**: cargo re-emits none for a
+# crate it does not rebuild, so a `--warnings` run over a warm cache is
+# silent whatever the code says (review Q11). Touch the file, or
+# `cargo clean -p <pkg>`, when the warnings themselves are the question.
 export def "agent check" [package?: string, --warnings] {
 	agent_env
 	let pkg = if ($package | is-empty) { ["--workspace"] } else { ["-p" $package] }

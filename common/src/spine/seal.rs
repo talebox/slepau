@@ -442,7 +442,7 @@ where
 		}
 		for (author, mark) in &trimmed.withheld {
 			info!(
-				"Keeping '{author}''s facts below the checkpoint: no live seal \
+				"Keeping '{author}'s facts below the checkpoint: no live seal \
 				 covers mark {mark} yet."
 			);
 		}

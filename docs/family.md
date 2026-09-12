@@ -5,7 +5,9 @@ everything. This is the design of record for the half of the federation
 chapter that was called ownership and routing: both are replaced by
 replication and one signed file.
 
-> **Status: agreed design, not built** (2026-09-10). It supersedes
+> **Status: built in waves, 2026-09-10 → 2026-09-12.** The record, the
+> merge engine and the cutover (C0–C4), discovery (W1–W8) and the client
+> (F0–F7) landed; `docs/timeline.md` §2 names what remains. It supersedes
 > `docs/talebox_federation.md` on owners, prefixes, pens and routing; the
 > wire, the pool, entry union, the join ceremony and the recovery kit
 > survive as they are. `docs/replication.md` is the engine this record

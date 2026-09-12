@@ -4,16 +4,14 @@ How the record (`docs/family.md`, spec `docs/doc_format.toml`) and the
 engine (`docs/replication.md`) get into the code: one serial bootstrap,
 then waves of agents with disjoint write sets.
 
-> **Status: Waves 0–3 landed (2026-09-11); the deletions are still to
-> come.** Wave 0 put the record's vocabulary in code (`c7ff2fd4`), Wave 1
+> **Status: Waves 0–3 landed 2026-09-11; the live receiver (C1/C2) and
+> the deletions (C4) landed 2026-09-12** — `docs/family_cutover.md`'s
+> wave map carries the run status and `test fed --m1` was green through
+> the receiver and both directory checks. Wave 0 put the record's
+> vocabulary in code (`c7ff2fd4`), Wave 1
 > moved each subsystem onto the new fields, Wave 2 proved the fold pure
 > (`5af0f19e`), Wave 3 landed chunk's and auth's folds with their matrix
-> cells (`459c9f2f`, `08228638`). Each wave's gates were run green at its
-> seam, workspace `agent test` and `test matrix` included. What is **not**
-> wired yet is the live union receiver on both services — the folds and
-> their cells are real, but the running node-to-node hop still carries
-> client entries — so the deletions below wait on that splice, not on
-> this set.
+> cells (`459c9f2f`, `08228638`).
 >
 > **Superseded on 2026-09-11:** the "Old records keep reading" rule under
 > Rules of engagement — for pre-`family.md` spellings only. The cutover is

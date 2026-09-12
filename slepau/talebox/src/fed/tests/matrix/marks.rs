@@ -9,16 +9,17 @@
 //! [`Sealer`] — mark the fold, seal the head, prove the floor, cut the
 //! checkpoint, drop only what is proven.
 //!
-//! The model spine is [`Notes`], the engine spike's fold, because what this
-//! cell proves is the gate, not a service's rows.
+//! The model spine is [`Tally`], the base-capable schema: the cell proves
+//! the gate, and a gate that cannot fold its own base would have to keep
+//! every fact (an incapable schema's cost is pinned in the common unit).
 
 use std::sync::Arc;
 
 use common::{
 	spine::{
 		Fact, Spine,
-		notes::{NoteOp, Notes, NotesData},
 		seal::Sealer,
+		tally::{Tally, TallyData, TallyOp},
 	},
 	utils::get_secs,
 };
@@ -26,14 +27,16 @@ use pool::head::{Applied, Marks};
 
 use super::*;
 
-/// One fact for the model note, named by its `op` — `Notes::op_id`'s word.
-fn note(author: &str, op: &str, value: &str) -> Fact<NoteOp> {
-	Fact::new(author, NoteOp {
-		op: op.into(),
-		id: "n".into(),
-		value: value.into(),
-		base: None,
+/// One fact for the model tally, named by [`Tally::op_id`].
+fn tally(author: &str, key: &str, by: i64) -> Fact<TallyOp> {
+	Fact::new(author, TallyOp::Add {
+		key: key.into(),
+		by,
 	})
+}
+
+fn held(fact: &Fact<TallyOp>) -> Held {
+	Held::new(fact.author.clone(), Tally::op_id(&fact.op))
 }
 
 /// **Marks gate the trim.** A holds three of anna's facts and one of john's;
@@ -72,17 +75,17 @@ async fn marks_gate_the_trim() {
 	b.open(&signed);
 	a.open(&signed);
 
-	let sa = Arc::new(Spine::<Notes>::open(&a.dir.join("notes.spine.redb")).unwrap());
-	let sb = Arc::new(Spine::<Notes>::open(&b.dir.join("notes.spine.redb")).unwrap());
-	sa.import(&NotesData::default()).unwrap();
-	sb.import(&NotesData::default()).unwrap();
-	let anna1 = note("anna", "babab_babab", "one");
-	let anna2 = note("anna", "kajad_babab", "two");
-	let anna3 = note("anna", "lusab_babad", "three");
-	let john = note("john", "najad_babab", "john's");
-	sa.apply_facts(&[anna1.clone(), anna2, anna3, john])
+	let sa = Arc::new(Spine::<Tally>::open(&a.dir.join("notes.spine.redb")).unwrap());
+	let sb = Arc::new(Spine::<Tally>::open(&b.dir.join("notes.spine.redb")).unwrap());
+	sa.import(&TallyData::default()).unwrap();
+	sb.import(&TallyData::default()).unwrap();
+	let anna1 = tally("anna", "one", 1);
+	let anna2 = tally("anna", "two", 2);
+	let anna3 = tally("anna", "three", 3);
+	let john = tally("john", "john's", 4);
+	sa.apply_facts(&[anna1.clone(), anna2.clone(), anna3.clone(), john.clone()])
 		.unwrap();
-	sb.apply_facts(&[anna1]).unwrap();
+	sb.apply_facts(&[anna1.clone()]).unwrap();
 
 	// B seals what it holds; A takes the head and believes it.
 	let b_head = b.head_saying("notes", 1, Applied::default().with_marks(sb.marks()));
@@ -106,17 +109,14 @@ async fn marks_gate_the_trim() {
 	assert_eq!(live.floor.get("anna"), 1);
 	assert_eq!(live.floor.get("john"), 0, "silence is not a claim");
 
-	// The seal lane's own cut, with that floor.
+	// The seal lane's own cut, with that floor: the base it installs is
+	// what makes the drop safe.
 	let mut sealer = Sealer::new(sa.clone());
 	sealer.set_floor(Some(live.floor.clone()));
 	let cp = sealer.checkpoint(get_secs()).expect("a checkpoint");
 	assert_eq!(
 		sa.held(),
-		vec![
-			Held::new("anna", "kajad_babab"),
-			Held::new("anna", "lusab_babad"),
-			Held::new("john", "najad_babab"),
-		],
+		vec![held(&anna2), held(&anna3), held(&john)],
 		"anna #1 went; anna #2/#3 and john's stayed"
 	);
 
@@ -161,8 +161,8 @@ async fn marks_gate_the_trim() {
 		("john".to_string(), 1)
 	]);
 
-	// No peers at all: the checkpoint gate alone applies, and what the
-	// checkpoint covers goes.
+	// No peers at all: the checkpoint gate alone applies, and what the base
+	// covers goes.
 	let trimmed = sa.oplog_trim_marks(cp.seq, None);
 	assert_eq!(trimmed.dropped, 3);
 	assert!(trimmed.withheld.is_empty());
@@ -171,5 +171,11 @@ async fn marks_gate_the_trim() {
 		sa.marks().get("anna"),
 		3,
 		"the marks ledger survives the log"
+	);
+	// …and the fold is still the whole tally, base and all.
+	assert_eq!(
+		sa.fold().counts.values().sum::<i64>(),
+		10,
+		"base + tail is the fold of every fact"
 	);
 }

@@ -64,6 +64,7 @@ pub mod config;
 pub mod facts;
 pub mod notes;
 pub mod seal;
+pub mod tally;
 #[cfg(test)]
 pub(crate) mod toy;
 
@@ -75,10 +76,18 @@ pub use facts::{Fact, FactKey, Fold, Proof};
 const CONFIG: TableDefinition<&str, &[u8]> = TableDefinition::new("config");
 /// `seq → OpEntry` (JSON) — the op-log.
 const OPLOG: TableDefinition<u64, &[u8]> = TableDefinition::new("oplog");
+/// One row: the newest checkpoint's fold, at the cut it was taken at — the
+/// durable base a trim behind that cut may drop facts against
+/// ([`Spine::install_base`], [`Spine::fold_txn`]). Written only by a seal
+/// lane whose schema folds over a base ([`Fold::fold_over`]), so a schema
+/// that cannot fold keeps its facts instead of losing them.
+const BASE: TableDefinition<&str, &[u8]> = TableDefinition::new("base");
 
 const K_INITIALIZED: &str = "initialized";
 const K_NEXT_SEQ: &str = "oplog_next_seq";
 const K_CHECKPOINTS: &str = "checkpoints";
+/// The [`BASE`] table's one row.
+const K_BASE: &str = "base";
 /// Per-author counts of facts a trim has taken out of the log — the base
 /// [`Spine::marks`] adds the log's own count to, so a mark does not fall
 /// when the front of the log goes (docs/family_cutover.md §5).
@@ -224,6 +233,15 @@ pub struct Checkpoint {
 	/// so ops with `seq >= seq` happened after it.
 	pub seq: u64,
 	pub time: u64,
+}
+
+/// The [`BASE`] table's one row: the cut and the whole fold at it. The Data
+/// is the schema's own savefile shape — for a schema whose fold leaves
+/// ordering keys the roster carries no room for, those ride here too.
+#[derive(Serialize, Deserialize)]
+struct BaseRow<D> {
+	seq: u64,
+	data: D,
 }
 
 /// What [`Spine::oplog_trim_marks`] did: how many entries went, and which
@@ -376,6 +394,51 @@ impl<S: Schema> Spine<S> {
 		let txn = self.db.begin_read().map_err(|e| e.to_string())?;
 		S::export_writer(&txn, out)?;
 		Ok(config_get_txn(&txn, K_NEXT_SEQ).unwrap_or(1))
+	}
+
+	/// **The newest base, if one has been installed**: the fold at the cut of
+	/// a checkpoint a capable seal lane took ([`Spine::install_base`]). `None`
+	/// is no base at all, and then a trim drops nothing — the whole log is
+	/// still needed to fold it.
+	pub fn base(&self) -> Option<(u64, S::Data)> {
+		let txn = self.db.begin_read().ok()?;
+		self.base_of_read(&txn)
+	}
+
+	fn base_of_read(&self, txn: &ReadTransaction) -> Option<(u64, S::Data)> {
+		let table = txn.open_table(BASE).ok()?;
+		let row = table.get(K_BASE).ok()??;
+		let row: BaseRow<S::Data> = serde_json::from_slice(row.value()).ok()?;
+		Some((row.seq, row.data))
+	}
+
+	fn base_of_write(txn: &WriteTransaction) -> Option<(u64, S::Data)> {
+		// Opening a table in a write transaction creates it when absent;
+		// an empty base table is exactly "no base", so that is the right
+		// shape for a spine that never checkpointed through a capable schema.
+		let table = txn.open_table(BASE).ok()?;
+		let row = table.get(K_BASE).ok()??;
+		let row: BaseRow<S::Data> = serde_json::from_slice(row.value()).ok()?;
+		Some((row.seq, row.data))
+	}
+
+	/// **Installs the base a checkpoint was cut at**, durably and before the
+	/// trim behind it may drop a fact. A crash between the two leaves
+	/// untrimmed facts — a visible disk cost — never a trimmed log whose
+	/// fold is missing its prefix.
+	pub fn install_base(&self, seq: u64, data: &S::Data) -> Result<(), String> {
+		let err = |e: &dyn std::fmt::Display| e.to_string();
+		let row = BaseRow { seq, data };
+		let bytes = json(&row)?;
+		let mut txn = self.db.begin_write().map_err(|e| err(&e))?;
+		txn.set_durability(Durability::Immediate).ok();
+		{
+			let mut table = txn.open_table(BASE).map_err(|e| err(&e))?;
+			table
+				.insert(K_BASE, bytes.as_slice())
+				.map_err(|e| err(&e))?;
+		}
+		txn.commit().map_err(|e| err(&e))
 	}
 
 	/// The write-through: one transaction of row changes plus their ops.
@@ -600,6 +663,30 @@ impl<S: Schema> Spine<S> {
 		Ok(out)
 	}
 
+	/// [`Spine::oplog_since_txn`] against a caller's *read* transaction —
+	/// what [`Spine::fold_txn`] folds and what a checkpoint's fold and its
+	/// seq are read off together.
+	pub fn oplog_since_read(
+		txn: &ReadTransaction,
+		after: u64,
+		limit: usize,
+	) -> Result<Vec<OpEntry<S::Op>>, String> {
+		let err = |e: &dyn std::fmt::Display| e.to_string();
+		let mut out = Vec::new();
+		let table = txn.open_table(OPLOG).map_err(|e| err(&e))?;
+		for row in table
+			.range(after.saturating_add(1)..)
+			.map_err(|e| err(&e))?
+		{
+			let (_, v) = row.map_err(|e| err(&e))?;
+			out.push(serde_json::from_slice(v.value()).map_err(|e| err(&e))?);
+			if out.len() >= limit {
+				break;
+			}
+		}
+		Ok(out)
+	}
+
 	/// The window: entries with `from_secs <= time < to_secs`, oldest
 	/// first, up to `limit`. Times are nondecreasing in seq (one clock,
 	/// appended under one lock), so this is one range walk.
@@ -698,12 +785,19 @@ impl<S: Schema> Spine<S> {
 	/// One walk counts each author's ordinal — the position of every entry
 	/// in that author's run, including the ordinals earlier trims dropped, so
 	/// the count matches [`Spine::marks`] and a floor can be compared to it.
-	/// An entry goes when `seq < keep_from` **and** the floor either is
-	/// `None` (no wire, no peers: the checkpoint gate alone applies) or names
-	/// the author at or above the entry's ordinal. An author the floor does
-	/// not name is withheld entirely — a peer that says nothing about them
-	/// may still be owed their facts. Wall time is not a reason to drop
+	/// An entry goes when `seq < keep_from` **and** a base covers it (the
+	/// newest [`BASE`] was cut at or after its seq) **and** the floor either
+	/// is `None` (no wire, no peers: the checkpoint gate alone applies) or
+	/// names the author at or above the entry's ordinal. An author the floor
+	/// does not name is withheld entirely — a peer that says nothing about
+	/// them may still be owed their facts. Wall time is not a reason to drop
 	/// truth.
+	///
+	/// **With no base, nothing goes.** A checkpoint whose schema cannot fold
+	/// over a base keeps every fact, however clean the floor: the fold would
+	/// otherwise lose its prefix and every reader built on it (the rows, a
+	/// union's row diff, a restore) would regress. The disk cost is visible
+	/// and honest; a trimmed log that cannot fold is silent loss.
 	///
 	/// The dropped counts land in [`K_MARKS_DROPPED`] in the same transaction
 	/// as the removal, so [`Spine::marks`] rises monotonically across trims
@@ -722,6 +816,12 @@ impl<S: Schema> Spine<S> {
 	) -> Result<Trimmed, String> {
 		let err = |e: &dyn std::fmt::Display| e.to_string();
 		let txn = self.db.begin_write().map_err(|e| err(&e))?;
+		// The base is what makes a drop safe: an entry below the base's cut
+		// is inside the fold that cut covers. Nothing below `cap` may go.
+		let cap = match Self::base_of_write(&txn) {
+			Some((seq, _)) => keep_from.min(seq),
+			None => 0,
+		};
 		let dropped;
 		let withheld: Vec<(String, u64)>;
 		let mut base;
@@ -747,13 +847,14 @@ impl<S: Schema> Spine<S> {
 				let count = counts.entry(entry.actor.clone()).or_insert(0);
 				*count += 1;
 				let ordinal = opened.get(&entry.actor) + *count;
-				let drop = match floor {
-					None => true,
-					Some(floor) => {
-						let mark = floor.get(&entry.actor);
-						mark > 0 && ordinal <= mark
-					},
-				};
+				let drop = seq < cap
+					&& match floor {
+						None => true,
+						Some(floor) => {
+							let mark = floor.get(&entry.actor);
+							mark > 0 && ordinal <= mark
+						},
+					};
 				if drop {
 					base.raise(&entry.actor, ordinal);
 					doomed.push(seq);
@@ -815,6 +916,40 @@ impl<S: Schema> Spine<S> {
 			marks.raise(&entry.actor, next);
 		}
 		marks
+	}
+
+	/// **Seeds the dropped ledger from a restored head's marks.** A boot off
+	/// a pool head inherits the head's coverage claim: it names facts the
+	/// head's fold (or its import) already covers and this log never
+	/// counted. Each author's dropped mark is raised to `head mark − the
+	/// log's own count`, saturating, so [`Spine::marks`] reports at least
+	/// what the head did — a mark only ever rises — and the next seal is not
+	/// refused as a rewind against a high-water this box already published.
+	///
+	/// A head that is silent about an author says nothing about them
+	/// ([`Marks`]' own rule), and a mark already at or above the head's
+	/// moves nothing.
+	pub fn seed_marks(&self, marks: &Marks) -> Result<(), String> {
+		let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+		for entry in self.oplog_since(0, usize::MAX) {
+			*counts.entry(entry.actor).or_insert(0) += 1;
+		}
+		let mut dropped = self.dropped_marks();
+		let mut moved = false;
+		for (author, mark) in marks.iter() {
+			let have = counts.get(author).copied().unwrap_or(0);
+			moved |= dropped.raise(author, mark.saturating_sub(have));
+		}
+		if !moved {
+			return Ok(());
+		}
+		let err = |e: &dyn std::fmt::Display| e.to_string();
+		let mut txn = self.db.begin_write().map_err(|e| err(&e))?;
+		txn.set_durability(Durability::Immediate).ok();
+		config_put_txn(&txn, K_MARKS_DROPPED, &dropped)?;
+		txn.commit().map_err(|e| err(&e))?;
+		*self.dropped.mlock() = dropped;
+		Ok(())
 	}
 
 	// ── checkpoints — the seal lane's base ─────────────────────────────────
@@ -994,7 +1129,7 @@ pub fn set_aside_savefile(db_path: &str) {
 mod tests {
 	use serde_json::json as j;
 
-	use super::{toy::*, *};
+	use super::{tally::*, toy::*, *};
 	use crate::test_env::TmpDir;
 
 	fn tmp(test: &str) -> TmpDir { TmpDir::new("common_spine", test) }
@@ -1160,37 +1295,42 @@ mod tests {
 		);
 	}
 
-	/// The log's rows as `"<actor> <id>"`, in seq order — enough to see which
-	/// facts survived a trim.
-	fn names(spine: &Spine<Toy>) -> Vec<String> {
-		spine
-			.oplog_since(0, usize::MAX)
-			.iter()
-			.map(|entry| match &entry.op {
-				ToyOp::Put { id, .. } => format!("{} {id}", entry.actor),
-				ToyOp::Del { id } => format!("{} del {id}", entry.actor),
-			})
-			.collect()
-	}
-
 	/// **Marks gate the trim** (`docs/family_cutover.md` §5): A holds three of
 	/// anna's facts and one of john's, B holds only anna's first, so A's floor
 	/// from B's head is `{anna: 1, john: silent}` — after a checkpoint anna #1
 	/// goes, anna #2/#3 and john's stay, and A's marks still name all four.
 	/// A peer with no believable head withholds everything; no peers at all
-	/// (`None`) lets the checkpoint gate drop everything behind the cut.
+	/// (`None`) lets the checkpoint gate drop everything the base covers
+	/// behind the cut. The schema is [`Tally`], the model that folds over its
+	/// base; [`Toy`] cannot, and a trim with no base drops nothing
+	/// (`a_trim_without_a_base_drops_nothing`).
 	#[test]
 	fn marks_gate_the_trim() {
 		let dir = tmp("marks_gate");
-		let a = spine_at(&dir);
-		a.import(&data(&[])).unwrap();
-		for (author, id) in [("anna", 1u64), ("anna", 2), ("anna", 3), ("john", 4)] {
-			let text = format!("{author} {id}");
-			a.commit(put(id, &text), vec![op(id, &text)], author, true);
+		let a = Spine::<Tally>::open(&dir.join("a.redb")).unwrap();
+		a.import(&TallyData::default()).unwrap();
+		for (author, by) in [("anna", 1i64), ("anna", 2), ("anna", 3), ("john", 4)] {
+			a.commit(
+				TallyRows::default(),
+				vec![TallyOp::Add {
+					key: format!("{author}{by}"),
+					by,
+				}],
+				author,
+				true,
+			);
 		}
-		let b = Spine::<Toy>::open(&dir.join("b.redb")).unwrap();
-		b.import(&data(&[])).unwrap();
-		b.commit(put(1, "anna 1"), vec![op(1, "anna 1")], "anna", true);
+		let b = Spine::<Tally>::open(&dir.join("b.redb")).unwrap();
+		b.import(&TallyData::default()).unwrap();
+		b.commit(
+			TallyRows::default(),
+			vec![TallyOp::Add {
+				key: "anna1".into(),
+				by: 1,
+			}],
+			"anna",
+			true,
+		);
 
 		// B's head carries `b.marks()`: one anna fact, and no john at all.
 		let floor = b.marks();
@@ -1198,6 +1338,10 @@ mod tests {
 		assert_eq!(floor.get("john"), 0, "silence is not a claim");
 
 		let cp = a.checkpoint_at(5, get_secs()).unwrap();
+		// What makes a drop safe: the base the checkpoint is the cut of. The
+		// seal lane installs it first; here by hand, so the gate's own answer
+		// stays legible.
+		a.install_base(cp.seq, &a.fold()).unwrap();
 		let trimmed = a.oplog_trim_marks(cp.seq, Some(&floor));
 		assert_eq!(trimmed.dropped, 1, "only anna #1 goes");
 		assert_eq!(
@@ -1205,7 +1349,7 @@ mod tests {
 			vec![("anna".to_string(), 3), ("john".to_string(), 1)],
 			"what the floor does not cover yet stays"
 		);
-		assert_eq!(names(&a), vec!["anna 2", "anna 3", "john 4"]);
+		assert_eq!(authors(&a), vec!["anna", "anna", "john"]);
 		assert_eq!(a.marks().get("anna"), 3, "the dropped count is remembered");
 		assert_eq!(a.marks().get("john"), 1);
 
@@ -1217,26 +1361,119 @@ mod tests {
 			("anna".to_string(), 3),
 			("john".to_string(), 1)
 		]);
-		assert_eq!(
-			names(&a),
-			vec!["anna 2", "anna 3", "john 4"],
-			"nothing moved"
-		);
+		assert_eq!(authors(&a), vec!["anna", "anna", "john"], "nothing moved");
 
-		// No peers at all: the checkpoint gate alone applies, and the whole
-		// log behind the cut goes.
+		// No peers at all: the checkpoint gate alone applies, and everything
+		// the base covers behind the cut goes.
 		let trimmed = a.oplog_trim_marks(cp.seq, None);
 		assert_eq!(trimmed.dropped, 3);
 		assert!(trimmed.withheld.is_empty());
-		assert!(names(&a).is_empty(), "nothing is left behind the cut");
+		assert!(authors(&a).is_empty(), "nothing is left behind the cut");
 		assert_eq!(a.marks().get("anna"), 3, "marks survive the log");
 		assert_eq!(a.marks().get("john"), 1);
+		assert_eq!(
+			a.fold().counts.get("anna1"),
+			Some(&1),
+			"the fold still is the whole"
+		);
 
 		// And the ledger is durable: a reopen still names every fact.
 		drop(a);
-		let a = spine_at(&dir);
+		let a = Spine::<Tally>::open(&dir.join("a.redb")).unwrap();
 		assert_eq!(a.marks().get("anna"), 3);
 		assert_eq!(a.marks().get("john"), 1);
+	}
+
+	/// The log's surviving authors, in seq order — enough to see which facts
+	/// stayed behind a trim.
+	fn authors(spine: &Spine<Tally>) -> Vec<String> {
+		spine
+			.oplog_since(0, usize::MAX)
+			.iter()
+			.map(|entry| entry.actor.clone())
+			.collect()
+	}
+
+	/// **A trim with no base drops nothing.** The base is what makes a drop
+	/// safe: the fold would otherwise lose the facts behind the cut, and
+	/// every reader built on it — a row diff, a restore — would regress. So
+	/// the gate withholds every author the cut would have taken, floor or no
+	/// floor, and the cost stays on disk where it can be seen.
+	#[test]
+	fn a_trim_without_a_base_drops_nothing() {
+		let dir = tmp("trim_no_base");
+		let spine = Spine::<Tally>::open(&dir.join("spine.redb")).unwrap();
+		spine.import(&TallyData::default()).unwrap();
+		for (author, key) in [("anna", "a"), ("anna", "b"), ("john", "c")] {
+			spine.commit(
+				TallyRows::default(),
+				vec![TallyOp::Add {
+					key: key.into(),
+					by: 1,
+				}],
+				author,
+				true,
+			);
+		}
+		let trimmed = spine.oplog_trim_marks(4, None);
+		assert_eq!(trimmed.dropped, 0, "no base covers the cut");
+		assert_eq!(trimmed.withheld, vec![
+			("anna".to_string(), 2),
+			("john".to_string(), 1)
+		]);
+		assert_eq!(authors(&spine), vec!["anna", "anna", "john"]);
+
+		// A live floor moves nothing either: the gate is closed below the
+		// base, whatever the peers say.
+		let trimmed = spine.oplog_trim_marks(4, Some(&Marks::default()));
+		assert_eq!(trimmed.dropped, 0);
+		assert_eq!(authors(&spine).len(), 3);
+	}
+
+	/// **A base caps the trim at its cut.** `keep_from` may say five, but a
+	/// fact above the newest base is not inside the fold the base holds —
+	/// dropping it would trim past what the base covers.
+	#[test]
+	fn a_base_caps_the_trim() {
+		let dir = tmp("trim_cap");
+		let spine = Spine::<Tally>::open(&dir.join("spine.redb")).unwrap();
+		spine.import(&TallyData::default()).unwrap();
+		for (author, key) in [("anna", "a"), ("anna", "b")] {
+			spine.commit(
+				TallyRows::default(),
+				vec![TallyOp::Add {
+					key: key.into(),
+					by: 1,
+				}],
+				author,
+				true,
+			);
+		}
+		// The base at seq 3 covers ops 1 and 2; op 3 lands above it.
+		let base = spine.fold();
+		spine.install_base(3, &base).unwrap();
+		spine.commit(
+			TallyRows::default(),
+			vec![TallyOp::Add {
+				key: "c".into(),
+				by: 1,
+			}],
+			"anna",
+			true,
+		);
+		let trimmed = spine.oplog_trim_marks(5, None);
+		assert_eq!(trimmed.dropped, 2, "only what the base covers goes");
+		assert_eq!(
+			authors(&spine),
+			vec!["anna"],
+			"the fact above the cut stays"
+		);
+		assert_eq!(spine.marks().get("anna"), 3, "the drop is remembered");
+		assert_eq!(
+			spine.fold().counts.values().sum::<i64>(),
+			3,
+			"base + the surviving op is still the whole tally"
+		);
 	}
 
 	/// The service's policy keys ride the core's config table — written,

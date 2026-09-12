@@ -101,6 +101,17 @@ on arrival order, wall time, or local history.**
 | kurji (records + blobs) | records are facts, bytes are blobs. Ingest stays idempotent by hash, so a re-delivery is a no-op |
 | samn (hardware) | `write = "ridif"`, `facts = "writer"`, `blobs = "writer"` — the antenna's word is local by policy |
 
+**The fold has a base.** A replica that has sealed holds a checkpoint
+whose `Data` *is* the fold of everything a trim has dropped, so state is
+`fold(prefix)` carried forward, never re-derived from whatever history GC
+happened to keep. `Fold::fold_over(base, tail) -> Option<Data>` is that
+second half of the purity contract; `None` is a schema honestly saying it
+cannot fold over a base, and such a schema is simply never trimmed (it
+keeps its facts — a disk cost, never a wrong fold). Auth's rows carry the
+ordering witness its seeded fold rests on, and
+`fold_over_is_the_fold_of_prefix_and_tail` splits a fact universe both
+ways and asserts the two folds agree.
+
 **The clock rule:** no wall clock ever decides a merge. Versions are
 per-author counters; a tie is broken by the author's name, which is derived
 from its key and therefore stable. Wall time is for humans and logs only.

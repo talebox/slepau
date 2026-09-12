@@ -66,7 +66,7 @@ use pool::head::Marks;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
-use super::{Checkpoint, OpEntry, Schema, Spine};
+use super::{Checkpoint, Fold, OpEntry, Schema, Spine};
 use crate::utils::SECS_IN_DAY;
 
 /// The envelope's format marker — every head this build reads carries one,
@@ -233,7 +233,16 @@ const OPS_PAGE: usize = 2_000;
 /// The seal lane's stateful half: the newest checkpoint's Data, spooled
 /// once and reused by every seal until the next checkpoint replaces it —
 /// a seal between checkpoints serializes only the ops.
-pub struct Sealer<S: Schema> {
+///
+/// **The schema must fold over a base** ([`Fold`], audited by the
+/// compiler) and be able to name an empty one (`S::Data: Default`), which
+/// is the cheap capability probe: a schema that refuses
+/// `fold_over(&default, &[])` keeps the streaming, fact-keeping path
+/// ([`Sealer::checkpoint`]) rather than install a base it cannot fold.
+pub struct Sealer<S: Fold>
+where
+	S::Data: Default,
+{
 	spine: Arc<Spine<S>>,
 	/// The newest checkpoint and the **file** holding its serialized Data
 	/// (docs/ram.md, S2).
@@ -268,7 +277,10 @@ pub struct Sealer<S: Schema> {
 /// so a stopped box isn't holding a corpus-sized plaintext export it
 /// will never read again. A crash leaves one behind, which costs disk
 /// until the next boot's first seal overwrites it and nothing else.
-impl<S: Schema> Drop for Sealer<S> {
+impl<S: Fold> Drop for Sealer<S>
+where
+	S::Data: Default,
+{
 	fn drop(&mut self) {
 		if let Some((_, path)) = &self.base {
 			fs::remove_file(path).ok();
@@ -276,7 +288,10 @@ impl<S: Schema> Drop for Sealer<S> {
 	}
 }
 
-impl<S: Schema> Sealer<S> {
+impl<S: Fold> Sealer<S>
+where
+	S::Data: Default,
+{
 	pub fn new(spine: Arc<Spine<S>>) -> Self {
 		Self {
 			spine,
@@ -346,14 +361,48 @@ impl<S: Schema> Sealer<S> {
 		CHECKPOINT_OPS.max(self.spine.core_rows() / CHECKPOINT_ROW_SHARE)
 	}
 
-	/// Cuts a checkpoint now: re-export Data straight to the spool, record
-	/// the bookkeeping, keep the spool for the seals between here and the
-	/// next one — then trim the log behind it through the one gate
+	/// Cuts a checkpoint now: the fold at this seq becomes the **base**, both
+	/// spooled beside the spine and installed durably, the bookkeeping is
+	/// recorded, and the log behind the cut is trimmed through the one gate
 	/// ([`Spine::oplog_trim_marks`]) with the floor the lane set. A withheld
 	/// trim is logged, never an error.
+	///
+	/// **The base goes down before the trim**, so a crash between the two
+	/// leaves untrimmed facts — a visible disk cost — never a log that has
+	/// lost the prefix of its own fold.
+	///
+	/// **A schema that does not fold over a base keeps the streaming path**:
+	/// the spool is the rows export, no base is installed, and the gate
+	/// behind it drops nothing (the cap is zero). Capability is probed on the
+	/// empty Data first — an O(1) question — so an incapable schema never
+	/// pays for a corpus-sized fold it cannot use; the real Data is probed
+	/// again before a base is installed.
 	pub fn checkpoint(&mut self, now: u64) -> Result<Checkpoint, String> {
 		let path = self.spool_path();
+		if S::fold_over(&S::Data::default(), &[]).is_some() {
+			return self.checkpoint_folded(now, path);
+		}
 		let seq = self.write_spool(&path)?;
+		let cp = self.spine.checkpoint_at(seq, now)?;
+		self.base = Some((cp, path));
+		Ok(cp)
+	}
+
+	/// The capable path: the base-aware fold is the checkpoint's Data — the
+	/// only shape that carries whatever ordering keys the fold over it needs
+	/// — and [`Spine::install_base`] lands it before the trim.
+	fn checkpoint_folded(&mut self, now: u64, path: PathBuf) -> Result<Checkpoint, String> {
+		let (data, seq) = self.spine.fold_with_seq()?;
+		if S::fold_over(&data, &[]).is_none() {
+			// The schema's answer depends on the data: it refuses the real
+			// base, so it keeps the rows path rather than a base it can't fold.
+			let seq = self.write_spool(&path)?;
+			let cp = self.spine.checkpoint_at(seq, now)?;
+			self.base = Some((cp, path));
+			return Ok(cp);
+		}
+		self.write_spool_data(&path, &data)?;
+		self.spine.install_base(seq, &data)?;
 		let cp = self.spine.checkpoint_at(seq, now)?;
 		self.trim(cp.seq);
 		self.base = Some((cp, path));
@@ -412,6 +461,16 @@ impl<S: Schema> Sealer<S> {
 		Ok(seq)
 	}
 
+	/// The checkpoint's Data into the spool, atomically — the capable path's
+	/// twin of [`Sealer::write_spool`], where the Data is the base-aware fold
+	/// the caller already holds and cannot be re-derived from the rows.
+	fn write_spool_data(&self, path: &Path, data: &S::Data) -> Result<(), String> {
+		crate::init::write_atomic_with(path, |out| {
+			serde_json::to_writer(out, data).map_err(std::io::Error::other)
+		})
+		.map_err(|e| format!("Spooling the checkpoint to {path:?}: {e}"))
+	}
+
 	/// The clean-shutdown checkpoint: only when something happened since
 	/// the newest one — a restart cycle with nothing to say records
 	/// nothing.
@@ -466,16 +525,34 @@ impl<S: Schema> Sealer<S> {
 		.map_err(|e| e.to_string())
 	}
 
-	/// The first seal after a boot has no spool it may believe in. A clean
-	/// shutdown checkpointed last, so the tables *are* the state at that
-	/// seq and a re-export re-creates it — no new checkpoint recorded. Ops
-	/// after the newest checkpoint (a crash, or no checkpoint at all) mean
-	/// its Data went down with the process: cut a fresh one.
+	/// The first seal after a boot has no spool it may believe in.
+	///
+	/// **A capable schema re-spools its durable base when the newest
+	/// checkpoint names its cut** — the base is where the fold's ordering
+	/// keys live, and the rows never carry them, so re-exporting would seal a
+	/// base that cannot fold. Anything else (no base, a base whose cut the
+	/// checkpoint list doesn't name, a crash's stray ops) cuts a fresh one.
+	///
+	/// **An incapable schema** re-exports the rows when a clean shutdown
+	/// left the log exactly at the newest checkpoint, and otherwise cuts a
+	/// fresh one; both are the path this lane always had.
 	fn ensure_base(&mut self, now: u64) -> Result<(), String> {
 		if self.base.is_some() {
 			return Ok(());
 		}
-		if let Some(cp) = self.spine.checkpoints().last().copied() {
+		let newest = self.spine.checkpoints().last().copied();
+		if S::fold_over(&S::Data::default(), &[]).is_some() {
+			if let (Some((seq, data)), Some(cp)) = (self.spine.base(), newest) {
+				if seq == cp.seq {
+					let path = self.spool_path();
+					self.write_spool_data(&path, &data)?;
+					self.base = Some((cp, path));
+					return Ok(());
+				}
+			}
+			return self.checkpoint(now).map(|_| ());
+		}
+		if let Some(cp) = newest {
 			// The cheap gate first: seqs only grow, so a log already past
 			// the newest checkpoint cannot re-export into it — that is a
 			// crash's stray ops and it needs a fresh cut, not a corpus-sized
@@ -652,7 +729,10 @@ mod tests {
 
 	use pool::{Budget, Pool};
 
-	use super::{super::toy::*, *};
+	use super::{
+		super::{tally::*, toy::*},
+		*,
+	};
 	use crate::{spine::facts::FactKey, test_env::TmpDir, utils::get_secs};
 
 	fn setup(test: &str) -> (TmpDir, Arc<Spine<Toy>>) {
@@ -711,7 +791,21 @@ mod tests {
 			.collect()
 	}
 
-	fn seqs(spine: &Spine<Toy>) -> Vec<u64> {
+	/// One `Tally` op in its own commit — the base-capable schema's [`put`].
+	fn add(spine: &Spine<Tally>, key: &str, by: i64) {
+		let seqs = spine.commit(
+			TallyRows::default(),
+			vec![TallyOp::Add {
+				key: key.into(),
+				by,
+			}],
+			"",
+			true,
+		);
+		assert_eq!(seqs.len(), 1);
+	}
+
+	fn tally_seqs(spine: &Spine<Tally>) -> Vec<u64> {
 		spine
 			.oplog_since(0, usize::MAX)
 			.iter()
@@ -848,38 +942,48 @@ mod tests {
 
 	/// **The checkpoint's trim is the base it just cut** (C3). With no floor
 	/// — no wire, no peers — the lane's one gate drops every op the
-	/// checkpoint covers; the seq counter and the marks ledger never rewind.
+	/// checkpoint's base covers; the seq counter and the marks ledger never
+	/// rewind. [`Tally`] is the base-capable model: an incapable schema
+	/// (like [`Toy`]) installs no base and keeps every fact instead.
 	#[test]
 	fn a_checkpoint_trims_to_the_base_it_just_cut() {
-		let (_dir, spine) = setup("trim");
+		let dir = TmpDir::new("common_spine_seal", "trim");
+		let spine = Arc::new(Spine::<Tally>::open(&dir.join("spine.redb")).unwrap());
+		spine.import(&TallyData::default()).unwrap();
 		let now = get_secs();
 		let mut sealer = Sealer::new(spine.clone());
-		put(&spine, 1, "a");
-		put(&spine, 2, "b");
-		put(&spine, 3, "c");
+		for key in ["a", "b", "c"] {
+			add(&spine, key, 1);
+		}
 		sealer.checkpoint(now).unwrap(); // cut at seq 4
 		assert!(
-			seqs(&spine).is_empty(),
+			tally_seqs(&spine).is_empty(),
 			"the base covers every op behind it"
 		);
 
-		put(&spine, 4, "d");
-		put(&spine, 5, "e");
+		for key in ["d", "e"] {
+			add(&spine, key, 1);
+		}
 		sealer.checkpoint(now).unwrap(); // cut at seq 6
 		assert!(
-			seqs(&spine).is_empty(),
+			tally_seqs(&spine).is_empty(),
 			"and the next cut takes the run behind it too"
 		);
 
-		put(&spine, 6, "f");
+		add(&spine, "f", 1);
 		sealer.checkpoint(now).unwrap(); // cut at seq 7
-		assert!(seqs(&spine).is_empty());
+		assert!(tally_seqs(&spine).is_empty());
 		assert_eq!(spine.checkpoints().len(), 3);
 		assert_eq!(spine.oplog_end(), 7, "the seq counter never rewinds");
 		assert_eq!(
 			spine.marks().get(""),
 			6,
 			"the dropped counts are remembered: six ops landed"
+		);
+		assert_eq!(
+			spine.fold().counts.values().sum::<i64>(),
+			6,
+			"and the base still folds the whole tally"
 		);
 	}
 

@@ -209,8 +209,8 @@ mod tests {
 	use crate::{
 		db::{
 			data::DBAuthData,
-			invite::{InviteSet, NodeGrant},
-			node::{JoinRequest, NodeInviteSet},
+			invite::{Claim, InviteSet, NodeGrant},
+			node::{Join, JoinRequest, NodeInviteSet},
 			spine::{Op, adopt},
 		},
 		ends, test_env,
@@ -693,5 +693,90 @@ mod tests {
 			.map(|fact| fact.op.counter)
 			.max();
 		assert_eq!(top, Some(2), "the new fact mints above every seen one");
+	}
+
+	/// **A trimmed spine still folds the roster** — the snapshot road
+	/// (`docs/family_cutover.md` §5; the W6 residual named in
+	/// `docs/matrix.md`). The founder's facts are imported, a checkpoint cut
+	/// with a floor that proves them, and the log behind it trimmed; then a
+	/// fresh claim arrives from another box. The union receiver's row diff is
+	/// built from the *fold*, and the fold is base + tail — so the admin is
+	/// still in `users`, the booking is still in `joins`, and the whole
+	/// equals the fold of every fact.
+	#[test]
+	fn a_trimmed_spine_still_folds_the_roster() {
+		let (_dir, mut a) = box_at("trim_fold");
+		a.new_user("john12", "john12", Role::Super).unwrap();
+		let member = a
+			.new_invite("john12", InviteSet {
+				user: "nina".into(),
+				..Default::default()
+			})
+			.unwrap();
+		let spine = a.spine().unwrap();
+		let founder = spine.facts();
+		assert_eq!(founder.len(), 2, "a user and an invite");
+
+		// The seal lane's own order: everything the floor proves, the base
+		// covers first.
+		let mut sealer = common::spine::seal::Sealer::new(spine.clone());
+		sealer.set_floor(Some(spine.marks()));
+		sealer.checkpoint(get_secs()).expect("a checkpoint");
+		assert!(
+			spine.facts().is_empty(),
+			"the founder's facts are gone from the log"
+		);
+
+		// A box claims the node link: one fresh fact, minted after the base.
+		let invite = a.invites[&member.id].clone();
+		let pk = [9u8; 32];
+		let join = Join {
+			id: member.id,
+			name: "box_south".into(),
+			node_pk: pk,
+			addrs: vec!["http://south.trim.test".into()],
+			household: "south".into(),
+			grant: NodeGrant {
+				tier: Tier::Member,
+				household: "south".into(),
+				..Default::default()
+			},
+			issuer: "john12".into(),
+			at: 99,
+		};
+		let mut claimed = invite;
+		claimed.claim = Some(Claim {
+			by: hex::encode(pk),
+			at: 99,
+			declined: false,
+		});
+		let claim = Fact::new(
+			"south",
+			Stamped::new(1, Op::InviteClaim {
+				invite: Box::new(claimed),
+				user: None,
+				join: Some(Box::new(join)),
+			}),
+		);
+		assert_eq!(a.absorb(&[claim.clone()]).unwrap(), 1);
+
+		// The receiver's row diff came off the whole fold, not the tail.
+		assert!(
+			a.users.contains_key("john12"),
+			"the founder survives the trim"
+		);
+		let joins = a.get_joins("john12").unwrap();
+		assert_eq!(joins.len(), 1, "and the booking the claim made is there");
+		assert_eq!(joins[0].id, member.id);
+
+		// And the fold is the fold of every fact, one pass.
+		let mut all = founder;
+		all.push(claim);
+		all.sort_by_key(|fact| (fact.author.clone(), AuthSchema::op_id(&fact.op)));
+		assert_eq!(
+			serde_json::to_value(spine.fold()).unwrap(),
+			serde_json::to_value(AuthSchema::fold(&all)).unwrap(),
+			"base + tail is the fold of the whole"
+		);
 	}
 }

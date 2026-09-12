@@ -833,11 +833,18 @@ fixed around:
   record in force**; a member box with nothing live gets an empty floor and
   the trim withholds every author. The lane cell
   `tests/it/join_ceremony.rs::a_join_posted_at_south_is_approved_at_north`
-  is un-ignored and green (passed 2026-09-11, 26.8 s). **Residual, named:**
-  a box that trims with a *proven* floor still cannot hand a later joiner
-  the prefix, and its own refold reads the live log only — the snapshot
-  road (fold from the checkpoint base; bootstrap a joiner from a head and
-  restore the head's marks) is W8's, not built.
+  is un-ignored and green (passed 2026-09-11, 26.8 s). **The snapshot road
+  landed the same day:** the checkpoint's `Data` is the fold's base
+  (`Spine::BASE`, installed before the trim), `Fold::fold_over` folds a
+  surviving tail onto it, a schema without one is never trimmed, auth's
+  seeded fold carries its ordering witness, and a restored spine seeds its
+  marks from the head (auth's restore wired). Cells: `trim_keeps_the_fold` (matrix),
+  `a_trimmed_spine_still_folds_the_roster`,
+  `the_fold_after_a_trim_is_the_fold_of_the_whole`,
+  `a_restored_spine_reports_the_heads_marks`, `a_base_caps_the_trim`,
+  `a_trim_without_a_base_drops_nothing`. **Residual, named:** kurji's
+  schema has no `fold_over` yet, so its media-history trim withholds —
+  its disk cost, owed to the bytes wave.
 - **A restricted reserved key.** Marks ride under `~marks`; author names
   are `[a-z0-9_]` (or empty) everywhere one is minted, so no real author
   collides. A service that hand-rolls an `Intake::applied()` with an actor

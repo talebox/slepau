@@ -229,12 +229,14 @@ pub async fn backup_service<T: Serialize>(
 /// settles, and a quiet day still gets the seal where the 24 h checkpoint
 /// policy runs), and a clean shutdown cuts one free checkpoint so the
 /// next boot starts from a fresh base.
-pub async fn spine_backup_service<S: crate::spine::Schema>(
+pub async fn spine_backup_service<S: crate::spine::Fold>(
 	conf: &'static Conf,
 	cache: LockedAtomic<Cache>,
 	spine: std::sync::Arc<crate::spine::Spine<S>>,
 	mut shutdown_rx: watch::Receiver<()>,
-) {
+) where
+	S::Data: Default,
+{
 	let dataset = conf.pool_dataset.clone();
 	let pool = super::pool();
 	publish_high_water(conf, pool, &dataset);
@@ -540,12 +542,15 @@ fn live_floor_with(
 /// [`seal`]'s spine-shaped twin: the bytes are checkpoint + ops-since
 /// ([`crate::spine::seal::Sealer::envelope_reader`]) instead of the whole
 /// DB.
-async fn seal_spine<S: crate::spine::Schema>(
+async fn seal_spine<S: crate::spine::Fold>(
 	conf: &Conf,
 	pool: Option<&'static Pool>,
 	dataset: &str,
 	sealer: &mut crate::spine::seal::Sealer<S>,
-) -> Option<Paused> {
+) -> Option<Paused>
+where
+	S::Data: Default,
+{
 	let pool = pool?;
 	// A seal with nothing to say costs nothing (docs/ram.md, S1). Asked
 	// before the envelope, because building it is the expensive half.
@@ -1308,6 +1313,11 @@ mod tests {
 			None,
 			"no record, no floor to prove: the checkpoint gate alone"
 		);
+		// The seal lane installs the checkpoint's base before its trim; a
+		// drop outside a base is not safe, whatever the gate is asked.
+		spine
+			.install_base(spine.oplog_end(), &spine.fold())
+			.unwrap();
 		let trimmed = spine.oplog_trim_marks(spine.oplog_end(), None);
 		assert_eq!(
 			trimmed.dropped, 2,

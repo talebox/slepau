@@ -65,10 +65,12 @@ use std::path::Path;
 
 use client::union::Held;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use log::error;
 use pool::{PoolError, PoolResult, seal::read_key32};
+use redb::{ReadTransaction, ReadableDatabase, WriteTransaction};
 use serde::{Deserialize, Serialize};
 
-use super::{CONFIG, K_NEXT_SEQ, OPLOG, OpEntry, Schema, Spine, json};
+use super::{CONFIG, K_NEXT_SEQ, OPLOG, OpEntry, Schema, Spine, config_get_txn, json};
 use crate::utils::{MutexRecover, get_secs};
 
 /// What a fact's signature covers, prefixed to every payload so these
@@ -228,11 +230,11 @@ impl<O> Fact<O> {
 
 /// **What a schema teaches the fact lane.**
 ///
-/// Separate from [`Schema`] on purpose: the four services whose fields this
-/// build carries (chunk, auth, kurji, zarci) have not grown a pure fold
-/// yet, and a `Schema` method with a default that lies would be worse than
-/// a missing bound. Wave 3 implements this for the services whose datasets
-/// replicate.
+/// Separate from [`Schema`] on purpose: a `Schema` method with a default
+/// that lies would be worse than a missing bound. Every sealing service's
+/// schema in this tree implements it; [`Fold::fold_over`] is the separate,
+/// optional step from *a* fold to *a fold that can start from a checkpoint's
+/// base* — the one a trim behind that base needs.
 pub trait Fold: Schema {
 	/// The op's stable name under its author. `(author, op_id)` is what
 	/// idempotence keys on, so two facts a schema considers different must
@@ -251,6 +253,21 @@ pub trait Fold: Schema {
 	/// `(base, op)`) re-sorts its own copy; the result must be a function of
 	/// the *set*, and nothing else.
 	fn fold(facts: &[Fact<Self::Op>]) -> Self::Data;
+
+	/// **The fold from a base**: `base` is the fold of a log prefix, `tail`
+	/// the facts after it — any order, but the spine hands the canonical
+	/// `(author, op_id)` one — and the answer is the fold of the whole log.
+	///
+	/// `None` — the default — is a refusal, never a lie: this schema cannot
+	/// fold a tail over a base summary, so the engine must keep every fact
+	/// ([`Spine::oplog_trim_marks`] drops nothing without a base). A schema
+	/// that answers `Some` owes the property: for every split,
+	/// `fold(p ∪ t) == fold_over(fold(p), t)`. The schema's own property test
+	/// is the gate; a summary too thin to fold over will show up as a red
+	/// cell, not as a quietly wrong replica.
+	fn fold_over(_base: &Self::Data, _tail: &[Fact<Self::Op>]) -> Option<Self::Data> {
+		None
+	}
 }
 
 impl<S: Fold> Spine<S> {
@@ -324,10 +341,64 @@ impl<S: Fold> Spine<S> {
 	/// **The state this spine's facts fold to** — the fold, pure, over the
 	/// canonical order `(author, op_id)`.
 	///
-	/// This is the whole replicated-read answer: the same fact set on any
-	/// box folds to the same `Data`, whatever order the facts arrived in and
-	/// whenever they got here.
-	pub fn fold(&self) -> S::Data { S::fold(&self.canonical()) }
+	/// **The base is the fold's prefix.** When a checkpoint installed one
+	/// ([`Spine::install_base`]), this folds the base with the ops since its
+	/// cut, so a trimmed front is still the whole state; without one it
+	/// folds the whole (untrimmed) log. The two agree wherever a trim has
+	/// happened, because a trim only ever drops inside a base.
+	pub fn fold(&self) -> S::Data {
+		let read = || -> Result<S::Data, String> {
+			let txn = self.db.begin_read().map_err(|e| e.to_string())?;
+			if let Some(data) = self.fold_txn(&txn) {
+				return Ok(data);
+			}
+			Ok(S::fold(&Self::canonical_of(Self::oplog_since_read(
+				&txn,
+				0,
+				usize::MAX,
+			)?)))
+		};
+		read().unwrap_or_else(|e| {
+			error!("The spine couldn't fold its log: {e}");
+			S::fold(&self.canonical())
+		})
+	}
+
+	/// **The fold off one caller read snapshot**: the newest base at its
+	/// cut, plus the ops since — through [`Fold::fold_over`]. `None` is no
+	/// base, or a schema that refuses one; a caller then folds the whole log
+	/// (which no trim has touched, because a trim without a base drops
+	/// nothing).
+	pub fn fold_txn(&self, txn: &ReadTransaction) -> Option<S::Data> {
+		let (seq, base) = self.base_of_read(txn)?;
+		let tail = Self::oplog_since_read(txn, seq.saturating_sub(1), usize::MAX).ok()?;
+		S::fold_over(&base, &Self::canonical_of(tail))
+	}
+
+	/// [`Spine::fold`] plus the seq it was taken at, off one read snapshot —
+	/// what a checkpoint needs so the base it installs is the fold of
+	/// exactly the prefix below that seq, and the ops at or after it ride as
+	/// the delta ([`Sealer`](super::seal::Sealer)).
+	pub fn fold_with_seq(&self) -> Result<(S::Data, u64), String> {
+		let txn = self.db.begin_read().map_err(|e| e.to_string())?;
+		let data = match self.fold_txn(&txn) {
+			Some(data) => data,
+			None => S::fold(&Self::canonical_of(Self::oplog_since_read(
+				&txn,
+				0,
+				usize::MAX,
+			)?)),
+		};
+		Ok((data, config_get_txn(&txn, K_NEXT_SEQ).unwrap_or(1)))
+	}
+
+	/// [`Spine::fold_txn`] against a caller's write transaction, so a union
+	/// folds the base with the facts its own transaction just appended.
+	fn fold_write_txn(&self, txn: &WriteTransaction) -> Option<S::Data> {
+		let (seq, base) = Self::base_of_write(txn)?;
+		let tail = Self::oplog_since_txn(txn, seq.saturating_sub(1), usize::MAX).ok()?;
+		S::fold_over(&base, &Self::canonical_of(tail))
+	}
 
 	/// **Whether this fact may enter the log.** A proof must verify against
 	/// the fact's own author and op; a spine with a signer installed
@@ -516,8 +587,14 @@ impl<S: Fold> Spine<S> {
 		}
 		// The canonical set, read from this transaction: it is the state
 		// the rows are about to be made to match.
-		let canonical = Self::canonical_of(Self::oplog_since_txn(&txn, 0, usize::MAX)?);
-		let data = S::fold(&canonical);
+		let data = match self.fold_write_txn(&txn) {
+			Some(data) => data,
+			None => S::fold(&Self::canonical_of(Self::oplog_since_txn(
+				&txn,
+				0,
+				usize::MAX,
+			)?)),
+		};
 		let rows = rows_for(&txn, &fresh, &data)?;
 		S::apply_rows(&txn, &rows)?;
 		txn.commit().map_err(|e| err(&e))?;
@@ -571,7 +648,10 @@ impl<S: Fold> Spine<S> {
 mod tests {
 	use super::*;
 	use crate::{
-		spine::toy::{Toy, ToyData, ToyOp, ToyRows},
+		spine::{
+			tally::{Tally, TallyData, TallyOp},
+			toy::{Toy, ToyData, ToyOp, ToyRows},
+		},
 		test_env::TmpDir,
 	};
 
@@ -955,5 +1035,51 @@ mod tests {
 			.unwrap();
 		assert_eq!(again, 0, "a fact already held is not appended twice");
 		assert_eq!(refolded, data, "and the fold didn't move");
+	}
+
+	fn tally(author: &str, key: &str, by: i64) -> Fact<TallyOp> {
+		Fact::new(author, TallyOp::Add {
+			key: key.into(),
+			by,
+		})
+	}
+
+	/// **The fold does not end at the trim.** A checkpoint's base is the
+	/// fold's prefix, kept durably; after the front of the log goes,
+	/// [`Spine::fold`] folds the base with the ops since and answers what the
+	/// whole log would have. Before the base existed, the same trim left a
+	/// fold of the tail alone — the founder's roster gone from every reader.
+	#[test]
+	fn the_fold_after_a_trim_is_the_fold_of_the_whole() {
+		let dir = tmp("base_fold");
+		let spine = Spine::<Tally>::open(&dir.join("spine.redb")).unwrap();
+		spine.import(&TallyData::default()).unwrap();
+		let prefix = vec![
+			tally("anna", "a", 2),
+			tally("john", "b", 1),
+			tally("anna", "b", 3),
+		];
+		let tail = vec![tally("john", "a", 5), tally("anna", "a", -1)];
+		for fact in &prefix {
+			spine.apply_facts(std::slice::from_ref(fact)).unwrap();
+		}
+		// A capable seal lane's order: the fold at the cut, installed, then the
+		// trim behind it.
+		let base = spine.fold();
+		spine.install_base(spine.oplog_end(), &base).unwrap();
+		let trimmed = spine.oplog_trim_marks(spine.oplog_end(), None);
+		assert_eq!(trimmed.dropped, 3, "the fixture must actually trim");
+		assert!(spine.facts().is_empty(), "the prefix is gone from the log");
+
+		for fact in &tail {
+			spine.apply_facts(std::slice::from_ref(fact)).unwrap();
+		}
+		let mut all: Vec<Fact<TallyOp>> = prefix.into_iter().chain(tail).collect();
+		all.sort_by_key(|fact| (fact.author.clone(), Tally::op_id(&fact.op)));
+		assert_eq!(
+			spine.fold(),
+			Tally::fold(&all),
+			"base + tail is the fold of the whole"
+		);
 	}
 }

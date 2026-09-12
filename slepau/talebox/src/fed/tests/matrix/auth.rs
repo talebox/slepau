@@ -30,9 +30,10 @@ use ::auth::{
 use client::union::{Cargo, Carried, Offer, wanted};
 use common::{
 	federation::{BoxEntry, Doc, Tier},
-	spine::Fact,
+	spine::{Fact, seal::Sealer},
 	utils::LockRecover,
 };
+use pool::head::Applied;
 
 use super::*;
 
@@ -191,6 +192,130 @@ fn invite_any_box() {
 	let before = roster(&b);
 	assert_eq!(b.absorb(&facts).unwrap(), 0);
 	assert_eq!(roster(&b), before);
+}
+
+/// **The trim keeps the fold** (W6's residual; `docs/family_cutover.md`
+/// §5, the snapshot road). Two in-process boxes and real `Heads`: A founds
+/// the household and B learns and seals its facts, A checkpoints with B's
+/// floor — dropping the founder from A's log — and then A adopts the claim
+/// B made after. The admin is still in A's roster, the booking answers,
+/// and A's fold is the fold of every fact.
+#[tokio::test(start_paused = true)]
+async fn trim_keeps_the_fold() {
+	let (mut a, mut b) = (Box_::new("trim_a"), Box_::new("trim_b"));
+	// A member-writable auth dataset, so B's own seal is a head A may believe.
+	let signed = {
+		let seats = vec![
+			Seat {
+				box_: &a,
+				household: "north",
+				addr: Some("http://north.trim.test"),
+				root: true,
+			},
+			Seat {
+				box_: &b,
+				household: "south",
+				addr: None,
+				root: false,
+			},
+		];
+		let mut doc: Doc = mesh(&seats, 1).parse().unwrap();
+		doc.datasets.insert("auth".into(), DatasetEntry {
+			write: Some(Write::Member),
+			..Default::default()
+		});
+		SignedDoc::sign(&RootKey::from_bytes(ROOT), &doc).unwrap()
+	};
+	b.open(&signed);
+	a.open(&signed);
+
+	// The two boxes' auth spines, each in its own home.
+	let mut db_a = DBAuth::default();
+	adopt(
+		&mut db_a,
+		AuthSpine::open(&a.dir.join("auth.spine.redb")).unwrap(),
+	);
+	let mut db_b = DBAuth::default();
+	adopt(
+		&mut db_b,
+		AuthSpine::open(&b.dir.join("auth.spine.redb")).unwrap(),
+	);
+	let sa = db_a.spine().unwrap();
+	let sb = db_b.spine().unwrap();
+
+	// North founds: an admin, and a link south can redeem.
+	db_a.new_user("john12", "john12", Role::Super).unwrap();
+	let node = db_a
+		.new_node_invite("john12", NodeInviteSet {
+			grant: NodeGrant {
+				tier: Tier::Member,
+				household: "south".into(),
+				..Default::default()
+			},
+			max_age: 0,
+		})
+		.unwrap();
+
+	// South learns the founder's facts and seals them; north believes the head.
+	let facts = union(&sa, &sb);
+	db_b.absorb(&facts).unwrap();
+	let b_head = b.head_saying("auth", 1, Applied::default().with_marks(sb.marks()));
+	a.node
+		.as_ref()
+		.unwrap()
+		.heads
+		.accept(&b_head)
+		.expect("B's seal lands on A");
+	let live = a
+		.node
+		.as_ref()
+		.unwrap()
+		.heads
+		.live_marks("auth", &[b.node_pk])
+		.unwrap();
+	assert!(live.complete, "B's head is believable");
+
+	// The checkpoint: the base covers the founder, the floor proves them, the
+	// log behind the cut goes.
+	let mut sealer = Sealer::new(sa.clone());
+	sealer.set_floor(Some(live.floor));
+	sealer
+		.checkpoint(common::utils::get_secs())
+		.expect("a checkpoint");
+	assert!(
+		sa.held().is_empty(),
+		"the founder's facts are gone from north's log"
+	);
+
+	// South redeems after the trim; north adopts the claim it never held.
+	db_b
+		.redeem_node_invite(JoinRequest {
+			secret: node.secret.clone(),
+			node_pk: hex::encode([11u8; 32]),
+			household: "south".into(),
+			..Default::default()
+		})
+		.expect("the box that learned the link redeems it");
+	let claim = union(&sb, &sa);
+	assert!(!claim.is_empty(), "the redemption is fresh to north");
+	assert_eq!(db_a.absorb(&claim).unwrap(), claim.len());
+
+	// North's roster survived the trim, its booking answers, and both boxes
+	// fold the same whole.
+	assert!(
+		db_a.users.contains_key("john12"),
+		"the founder is still in north's roster"
+	);
+	assert_eq!(
+		db_a.get_joins("john12").unwrap().len(),
+		1,
+		"the booking south made answers at north"
+	);
+	assert_eq!(
+		serde_json::to_value(sa.fold()).unwrap(),
+		serde_json::to_value(sb.fold()).unwrap(),
+		"one fold, two boxes, one of them trimmed"
+	);
 }
 
 /// **One roster, two boxes, one fold.** A person created at north, unioned

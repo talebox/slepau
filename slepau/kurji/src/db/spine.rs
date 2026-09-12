@@ -2389,8 +2389,9 @@ mod test {
 		);
 	}
 
-	/// Retention: the window trims from the front, the cursor's meaning
-	/// survives — a follower never sees a seq reused.
+	/// Retention: the window's boundary is a seq, and until kurji folds over a
+	/// base the gate withholds instead of dropping — the cursor's meaning
+	/// survives either way, and a follower never sees a seq reused.
 	#[test]
 	fn the_log_trims_its_window_and_the_seq_survives() {
 		test_env::init();
@@ -2411,17 +2412,23 @@ mod test {
 		);
 
 		// Everything is older than a cutoff from the future: the time window
-		// becomes a seq boundary and the one gate drops the two behind it.
+		// becomes a seq boundary. Kurji's schema has no base-capable fold yet,
+		// so the one gate drops nothing and withholds every author — a schema
+		// that cannot fold over a base keeps its facts, a named disk cost
+		// (`docs/family_cutover.md` §5; the bytes wave owns kurji's base).
 		let keep_from = spine.oplog_keep_from(get_secs() + 100);
-		assert_eq!(spine.oplog_trim_marks(keep_from, None).dropped, 2);
-		assert!(spine.oplog_since(0, usize::MAX).is_empty());
+		let trimmed = spine.oplog_trim_marks(keep_from, None);
+		assert_eq!(trimmed.dropped, 0, "no base: the window withholds");
+		assert_eq!(spine.oplog_since(0, usize::MAX).len(), 2, "nothing went");
+		assert!(!trimmed.withheld.is_empty(), "and it names what it kept");
 
-		// The counter survived the trim: the next entry continues the line
+		// The counter still continues the line: the log never reuses a seq,
+		// trimmed or not.
 		db.add(test_media(3, &vec![3u8]), "alice".into());
 		let tail = db.spine().unwrap().oplog_since(0, usize::MAX);
-		assert_eq!(tail.len(), 1);
-		assert_eq!(tail[0].seq, 3, "a trimmed log never reuses a seq");
-		// …and a cursor past the trim still tails correctly
+		assert_eq!(tail.len(), 3);
+		assert_eq!(tail.last().unwrap().seq, 3, "the line continues at 3");
+		// …and a cursor at the live end still tails correctly
 		assert!(db.spine().unwrap().oplog_since(3, usize::MAX).is_empty());
 	}
 

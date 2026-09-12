@@ -7,7 +7,10 @@ use std::{
 
 /// Common data management functionality for the Slepau, initialization, backups etc...
 use log::{error, info};
-use pool::{Pool, PoolError, head::SignedHead};
+use pool::{
+	Pool, PoolError,
+	head::{Marks, SignedHead},
+};
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
@@ -141,7 +144,7 @@ pub(crate) fn read_db<T: DeserializeOwned>(db_path: &str) -> Option<T> {
 ///
 /// On a head that verified and still doesn't parse — [`refuse_torn`].
 fn pool_head<T: DeserializeOwned>(pool: &Pool, dataset: &str) -> Option<T> {
-	let (seq, plain) = pool_head_bytes(pool, dataset)?;
+	let (seq, plain, _) = pool_head_bytes(pool, dataset)?;
 	match serde_json::from_slice(&plain) {
 		Ok(v) => {
 			info!("Recovered '{dataset}' from the pool head at seq {seq}.");
@@ -156,10 +159,18 @@ fn pool_head<T: DeserializeOwned>(pool: &Pool, dataset: &str) -> Option<T> {
 /// ([`init`]'s plain one and [`crate::spine::boot::ladder`]'s
 /// envelope-aware one).
 ///
+/// The head's marks ride along: a boot off this head inherits its coverage
+/// claim ([`crate::spine::Spine::seed_marks`]), so a restored box's next
+/// seal cannot be refused as a rewind against what the head already
+/// advertised.
+///
 /// # Panics
 ///
 /// On [`PoolError::FromTheFuture`] — see [`refuse_the_future`].
-pub(crate) fn pool_head_bytes(pool: &Pool, dataset: &str) -> Option<(u64, Vec<u8>)> {
+pub(crate) fn pool_head_bytes(
+	pool: &Pool,
+	dataset: &str,
+) -> Option<(u64, Vec<u8>, Marks)> {
 	let head: SignedHead = match pool.latest_head(dataset) {
 		Ok(Some(v)) => v,
 		Ok(None) => {
@@ -172,7 +183,7 @@ pub(crate) fn pool_head_bytes(pool: &Pool, dataset: &str) -> Option<(u64, Vec<u8
 		},
 	};
 	match pool.restore_head(&head) {
-		Ok(v) => Some((head.head.seq, v)),
+		Ok(v) => Some((head.head.seq, v, head.head.applied.marks().clone())),
 		Err(err @ PoolError::FromTheFuture { .. }) => refuse_the_future(dataset, &err),
 		Err(err) => {
 			error!("Couldn't restore '{dataset}' seq {}: {err}", head.head.seq);

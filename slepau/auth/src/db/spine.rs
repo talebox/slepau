@@ -53,6 +53,7 @@ use common::{
 	utils::LockRecover,
 };
 use log::info;
+use pool::head::Marks;
 use redb::{ReadTransaction, ReadableTableMetadata, TableDefinition, WriteTransaction};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -63,7 +64,7 @@ use super::{
 	invite::{Claim, Invite, InviteId, InviteKind},
 	node::Join,
 };
-use crate::user::User;
+use crate::user::{Device, Session, User};
 
 /// auth's spine: the generic core carrying [`AuthSchema`].
 pub type Spine = common::spine::Spine<AuthSchema>;
@@ -198,6 +199,215 @@ pub struct AuthData {
 	pub roster: DBAuthData,
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub knobs: Vec<KnobRow>,
+	/// The ordering keys a fold over this Data needs — see [`Witness`]. The
+	/// rows never carry it ([`AuthSchema::import`]/[`AuthSchema::export`]
+	/// ignore it), so a savefile and an old head keep their exact spelling;
+	/// the seal lane's base does, because only the base folds over itself.
+	#[serde(default, skip_serializing_if = "Witness::is_empty")]
+	pub witness: Witness,
+}
+
+/// **What a base-aware fold needs and the roster cannot carry**: the
+/// ordering keys behind every decision `fold_auth` makes. A base is the
+/// fold of a prefix, and a tail folded over it must land exactly where the
+/// whole log's walk would — which facts won each per-field race, which
+/// raised the revocation watermark and when, whether a link's newest word
+/// was a record or a tombstone, who claimed first.
+///
+/// It is a summary, not a second log: per user the newest writer of each
+/// field (with the record it carried), the watermark-raise step function,
+/// and the aliveness orders; per invite the newest link order and every
+/// claimant's min/latest with their values; the closed ids; the settings
+/// and knob orders. The property test
+/// (`fold_over_is_the_fold_of_prefix_and_tail`) is the gate.
+#[derive(Serialize, Deserialize, Default, Clone, Debug)]
+#[serde(default)]
+pub struct Witness {
+	users: BTreeMap<String, UserWitness>,
+	invites: BTreeMap<u32, InviteWitness>,
+	closed: BTreeSet<u32>,
+	settings: Option<Order>,
+	knobs: BTreeMap<String, Order>,
+}
+
+impl Witness {
+	fn is_empty(&self) -> bool {
+		self.users.is_empty()
+			&& self.invites.is_empty()
+			&& self.closed.is_empty()
+			&& self.settings.is_none()
+			&& self.knobs.is_empty()
+	}
+}
+
+/// One person's ordering keys, whole enough to fold a tail over.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+struct UserWitness {
+	/// The record the base's facts left — kept for a departed name too, so
+	/// a later reclaim folds over the same fields. `revoked_at` here is the
+	/// max-merged watermark; the fields below are the winners' values.
+	record: User,
+	newest_record: Option<Order>,
+	newest_tombstone: Option<Order>,
+	deleted_at: Option<u64>,
+	/// The newest fact of each [`Fields`] group, with the record it carried:
+	/// a tail fact's field write resolves against the winner of that field.
+	groups: BTreeMap<Fields, GroupWriter>,
+	/// Every raise of the revocation watermark, in order — the step
+	/// function a tail fact's own raise is judged against. Each carries the
+	/// sessions and devices its clear wrote.
+	raises: Vec<RaiseEvent>,
+}
+
+impl Default for UserWitness {
+	fn default() -> Self {
+		Self {
+			record: User::blank(""),
+			newest_record: None,
+			newest_tombstone: None,
+			deleted_at: None,
+			groups: BTreeMap::new(),
+			raises: Vec::new(),
+		}
+	}
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+struct GroupWriter {
+	order: Order,
+	record: User,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+struct RaiseEvent {
+	order: Order,
+	value: u64,
+	sessions: Vec<Session>,
+	devices: Vec<Device>,
+}
+
+/// One invite's ordering keys: the newest word about the link itself, and
+/// per claimant the earliest and latest claim (the earliest claimant wins,
+/// their latest word is the value).
+#[derive(Serialize, Deserialize, Default, Clone, Debug)]
+#[serde(default)]
+struct InviteWitness {
+	/// `(order, the invite it carried)` — `None` is a tombstone, a delete or
+	/// a prune.
+	newest: Option<(Order, Option<Box<Invite>>)>,
+	claims: BTreeMap<String, ClaimWitness>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+struct ClaimWitness {
+	first: Order,
+	latest: Order,
+	claim: Claim,
+	join: Option<Box<Join>>,
+}
+
+/// The fields one fact writes of a person — the fields its op kind owns. A field
+/// a fact does not own is left at whatever a lower-key fact said, and
+/// `revoked_at` is owned by nobody: it is max-merged from every fact, so a
+/// revocation can only ever grow.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Fields {
+	/// Every field: a creation, a reclaim, or the record an invite redeemed.
+	All,
+	/// The admin door's fields — `UserSet`'s four.
+	Mod,
+	/// A member editing their own whitelisted claims.
+	Claims,
+	Pass,
+	Sessions,
+	Devices,
+	/// A revocation clears tokens and devices, and raises the watermark.
+	Revoke,
+}
+
+/// One field of a record, as the fold resolves them one by one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Field {
+	Pass,
+	Active,
+	Role,
+	Claims,
+	Sessions,
+	Devices,
+}
+
+/// The fields one op kind writes, or `None` for an op that touches no
+/// person.
+fn fields_of(op: &Op) -> Option<(&User, Fields)> {
+	Some(match op {
+		Op::UserNew { user } | Op::NameReclaim { user } => (user, Fields::All),
+		Op::InviteClaim {
+			user: Some(user), ..
+		} => (user, Fields::All),
+		Op::UserMod { user } => (user, Fields::Mod),
+		Op::UserSelfMod { user } => (user, Fields::Claims),
+		Op::PassReset { user } => (user, Fields::Pass),
+		Op::SessionNew { user } => (user, Fields::Sessions),
+		Op::Revoke { user } => (user, Fields::Revoke),
+		Op::DeviceEnroll { user } => (user, Fields::Devices),
+		_ => return None,
+	})
+}
+
+/// Whether a group's write covers one field — `absorb_fields`'s table,
+/// stated once so the fold and its witness cannot disagree.
+fn owns(group: Fields, field: Field) -> bool {
+	match field {
+		Field::Pass => matches!(group, Fields::All | Fields::Mod | Fields::Pass),
+		Field::Active | Field::Role => matches!(group, Fields::All | Fields::Mod),
+		Field::Claims => matches!(group, Fields::All | Fields::Mod | Fields::Claims),
+		Field::Sessions | Field::Devices => matches!(
+			group,
+			Fields::All | Fields::Sessions | Fields::Devices | Fields::Revoke
+		),
+	}
+}
+
+/// One field from a carried record onto the record being rebuilt.
+fn copy_field(acc: &mut User, field: Field, carried: &User) {
+	match field {
+		Field::Pass => acc.set_pass_hash(carried.pass_hash()),
+		Field::Active => acc.active = carried.active,
+		Field::Role => acc.role = carried.role,
+		Field::Claims => acc.claims = carried.claims.clone(),
+		Field::Sessions => acc.sessions = carried.sessions.clone(),
+		Field::Devices => acc.devices = carried.devices.clone(),
+	}
+}
+
+/// One fact's place in the order two replicas fold in: its counter, its
+/// author, and its id — the doc's `(counter, author)` with the id as the
+/// final tie-break (two boxes can mint the same counter for the same
+/// author).
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+struct Order {
+	counter: u64,
+	author: String,
+	op: String,
+}
+
+impl Order {
+	/// A base row whose witness predates this shape: everything real beats it.
+	fn zero() -> Self {
+		Self {
+			counter: 0,
+			author: String::new(),
+			op: String::new(),
+		}
+	}
+}
+
+fn order(fact: &Fact<Stamped>) -> Order {
+	Order {
+		counter: fact.op.counter,
+		author: fact.author.clone(),
+		op: AuthSchema::op_id(&fact.op),
+	}
 }
 
 /// The roster half into a DB; the knob rows are the spine's to materialize
@@ -363,9 +573,7 @@ impl Stamped {
 				scope: Scope::Box { .. },
 				..
 			} => false,
-			Op::KnobSet { name, .. } | Op::KnobUnset { name, .. } => !common::knobs::schema()
-				.of(name)
-				.is_some_and(|knob| knob.kind.is_secret()),
+			Op::KnobSet { name, .. } | Op::KnobUnset { name, .. } => !secret(name),
 			_ => true,
 		}
 	}
@@ -380,6 +588,11 @@ impl Stamped {
 /// (`UserMod` writes the admin's fields, `SessionNew` the sessions, a
 /// `Revoke` the watermark), the fold applies exactly those fields, last
 /// writer per field by `(counter, author, op_id)`.
+///
+/// **[`Fold::fold_over`] is exact**: the Data carries a [`Witness`] of the
+/// ordering keys a tail needs, the property test is the gate, and the seal
+/// lane only installs a base it can fold (a checkpoint's trim drops facts
+/// only inside one).
 impl Fold for AuthSchema {
 	/// A fact is named by its canonical bytes, hashed — stable across every
 	/// replica, and distinct per fact even when two boxes mint the same
@@ -392,114 +605,141 @@ impl Fold for AuthSchema {
 	}
 
 	fn fold(facts: &[Fact<Stamped>]) -> AuthData {
-		AuthData {
-			roster: fold_auth(facts),
-			knobs: fold_knobs(facts),
+		fold_seeded(&AuthData::default(), facts)
+	}
+
+	fn fold_over(base: &AuthData, tail: &[Fact<Stamped>]) -> Option<AuthData> {
+		Some(fold_seeded(base, tail))
+	}
+}
+
+/// The per-user half of a base, and what a tail folds onto it.
+impl UserWitness {
+	/// One record fact onto the summary: max-merge the watermark, and keep
+	/// the newest fact of its group — [`absorb_fields`]'s table, with the
+	/// carried record kept whole so fields resolve one by one later.
+	fn absorb(&mut self, order: Order, op: &Op) {
+		let Some((carried, group)) = fields_of(op) else {
+			return;
+		};
+		self.record.revoked_at = self.record.revoked_at.max(carried.revoked_at);
+		let newer = self
+			.groups
+			.get(&group)
+			.is_none_or(|held| order > held.order);
+		if newer {
+			self.groups.insert(group, GroupWriter {
+				order,
+				record: carried.clone(),
+			});
 		}
 	}
-}
 
-/// What one fact writes of a person — the fields its op kind owns. A field
-/// a fact does not own is left at whatever a lower-key fact said, and
-/// `revoked_at` is owned by nobody: it is max-merged from every fact, so a
-/// revocation can only ever grow.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Fields {
-	/// Every field: a creation, a reclaim, or the record an invite redeemed.
-	All,
-	/// The admin door's fields — `UserSet`'s four.
-	Mod,
-	/// A member editing their own whitelisted claims.
-	Claims,
-	Pass,
-	Sessions,
-	Devices,
-	/// A revocation clears tokens and devices, and raises the watermark.
-	Revoke,
-}
-
-/// The fields one op kind writes, or `None` for an op that touches no
-/// person.
-fn fields_of(op: &Op) -> Option<(&User, Fields)> {
-	Some(match op {
-		Op::UserNew { user } | Op::NameReclaim { user } => (user, Fields::All),
-		Op::InviteClaim {
-			user: Some(user), ..
-		} => (user, Fields::All),
-		Op::UserMod { user } => (user, Fields::Mod),
-		Op::UserSelfMod { user } => (user, Fields::Claims),
-		Op::PassReset { user } => (user, Fields::Pass),
-		Op::SessionNew { user } => (user, Fields::Sessions),
-		Op::Revoke { user } => (user, Fields::Revoke),
-		Op::DeviceEnroll { user } => (user, Fields::Devices),
-		_ => return None,
-	})
-}
-
-/// One fact's place in the order two replicas fold in: its counter, its
-/// author, and its id — the doc's `(counter, author)` with the id as the
-/// final tie-break (two boxes can mint the same counter for the same
-/// author).
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct Order {
-	counter: u64,
-	author: String,
-	op: String,
-}
-
-fn order(fact: &Fact<Stamped>) -> Order {
-	Order {
-		counter: fact.op.counter,
-		author: fact.author.clone(),
-		op: AuthSchema::op_id(&fact.op),
+	/// Folds one person's tail facts in, in `(counter, author, op_id)`
+	/// order — the summary's half of the merged walk.
+	fn merge_tail(&mut self, tail: &[(Order, &Fact<Stamped>)]) {
+		// The base's raise step function, walked alongside: at any tail
+		// order the running watermark is the last base raise below it, then
+		// the tail's own.
+		let mut cursor = 0usize;
+		let mut running = 0u64;
+		let mut raised: Vec<RaiseEvent> = Vec::new();
+		for (order, fact) in tail {
+			while let Some(event) = self.raises.get(cursor) {
+				if event.order >= *order {
+					break;
+				}
+				running = running.max(event.value);
+				cursor += 1;
+			}
+			match &fact.op.op {
+				Op::UserDel { at, .. } => {
+					self.deleted_at = Some(self.deleted_at.map_or(*at, |v| v.max(*at)));
+					if self.newest_tombstone.as_ref().is_none_or(|t| order > t) {
+						self.newest_tombstone = Some(order.clone());
+					}
+				},
+				op => {
+					if self.newest_record.as_ref().is_none_or(|n| order > n) {
+						self.newest_record = Some(order.clone());
+					}
+					self.absorb(order.clone(), op);
+					if let Some((carried, _)) = fields_of(op) {
+						if carried.revoked_at > running {
+							running = carried.revoked_at;
+							raised.push(RaiseEvent {
+								order: order.clone(),
+								value: carried.revoked_at,
+								sessions: carried.sessions.clone(),
+								devices: carried.devices.clone(),
+							});
+						}
+					}
+				},
+			}
+		}
+		// A base raise is active in the merged walk unless a tail fact before
+		// it already carried as much: that tail fact raised the running max
+		// past the base's step, so the step never happens.
+		let mut active: Vec<RaiseEvent> = self
+			.raises
+			.iter()
+			.filter(|event| {
+				!tail.iter().any(|(order, fact)| {
+					order < &event.order
+						&& fields_of(&fact.op.op)
+							.is_some_and(|(carried, _)| carried.revoked_at >= event.value)
+				})
+			})
+			.cloned()
+			.collect();
+		active.extend(raised);
+		active.sort_by(|a, b| a.order.cmp(&b.order));
+		self.raises = active;
 	}
-}
 
-/// Copies the fields `op` owns onto a record being rebuilt, and max-merges
-/// the revocation watermark the record it carried also said.
-///
-/// **A fact that raises the watermark also clears the tokens and devices**,
-/// whatever kind it is: `User::revoke` clears both, so the record a
-/// revoking `UserMod`/`PassReset`/`Revoke` carries is the post-state —
-/// landing it means landing the clears too. A later fact that writes those
-/// fields (a fresh session, a re-enrolled device) still wins them on order,
-/// which is exactly the re-enrolment a revocation costs its member.
-fn absorb_fields(acc: &mut User, op: &Op) {
-	let Some((carried, fields)) = fields_of(op) else {
-		return;
-	};
-	let revoked = carried.revoked_at > acc.revoked_at;
-	acc.revoked_at = acc.revoked_at.max(carried.revoked_at);
-	match fields {
-		Fields::All => {
-			acc.set_pass_hash(carried.pass_hash());
-			acc.active = carried.active;
-			acc.role = carried.role;
-			acc.claims = carried.claims.clone();
-			acc.sessions = carried.sessions.clone();
-			acc.devices = carried.devices.clone();
-		},
-		Fields::Mod => {
-			acc.set_pass_hash(&carried.pass_hash());
-			acc.active = carried.active;
-			acc.role = carried.role;
-			acc.claims = carried.claims.clone();
-		},
-		Fields::Claims => acc.claims = carried.claims.clone(),
-		Fields::Pass => acc.set_pass_hash(&carried.pass_hash()),
-		Fields::Sessions => acc.sessions = carried.sessions.clone(),
-		Fields::Devices => acc.devices = carried.devices.clone(),
-		Fields::Revoke => {
-			acc.sessions = carried.sessions.clone();
-			acc.devices = carried.devices.clone();
-		},
+	/// The newest group writer of one field, if any.
+	fn best(&self, field: Field) -> Option<&GroupWriter> {
+		self
+			.groups
+			.iter()
+			.filter(|(group, _)| owns(**group, field))
+			.map(|(_, writer)| writer)
+			.max_by(|a, b| a.order.cmp(&b.order))
 	}
-	if revoked {
-		// The record that raised the watermark also shows the clears, and
-		// the fold must land them — a revoked phone is not a phone anyone
-		// may ring.
-		acc.sessions = carried.sessions.clone();
-		acc.devices = carried.devices.clone();
+
+	/// The record this summary folds to: per field, the value carried by the
+	/// highest-order writer — a group fact, or a watermark raise (which
+	/// clears sessions and devices whatever kind it is).
+	fn resolve(&self, name: &str) -> User {
+		let mut record = User::blank(name);
+		record.revoked_at = self.record.revoked_at;
+		for field in [Field::Pass, Field::Active, Field::Role, Field::Claims] {
+			if let Some(writer) = self.best(field) {
+				copy_field(&mut record, field, &writer.record);
+			}
+		}
+		for field in [Field::Sessions, Field::Devices] {
+			let group = self.best(field);
+			let event = self.raises.last();
+			let raised = match (group, event) {
+				(Some(writer), Some(event)) => event.order > writer.order,
+				(None, Some(_)) => true,
+				_ => false,
+			};
+			if raised {
+				if let Some(event) = event {
+					if field == Field::Sessions {
+						record.sessions = event.sessions.clone();
+					} else {
+						record.devices = event.devices.clone();
+					}
+				}
+			} else if let Some(writer) = group {
+				copy_field(&mut record, field, &writer.record);
+			}
+		}
+		record
 	}
 }
 
@@ -516,14 +756,40 @@ fn absorb_fields(acc: &mut User, op: &Op) {
 /// already-signed-in) claimant is still the earliest, so no later claimant
 /// can win, and a re-post earns a sentence rather than a booking.
 ///
-/// The per-user fields are assembled by walking the person's facts in
-/// `(counter, author, op_id)` order and letting each fact write the fields
-/// its kind owns.
+/// The per-user fields are the winners of their per-field races — the same
+/// state a walk in `(counter, author, op_id)` order leaves, stated so a
+/// base can hold it.
 pub fn fold_auth(facts: &[Fact<Stamped>]) -> DBAuthData {
+	fold_seeded(&AuthData::default(), facts).roster
+}
+
+/// [`fold_auth`] seeded with a base: the witness is the ordering keys of
+/// everything the base folded, and the answer carries the witness a later
+/// tail needs. The property test is the gate on exactness.
+pub fn fold_seeded(base: &AuthData, facts: &[Fact<Stamped>]) -> AuthData {
+	let (roster, mut witness) = fold_roster(&base.roster, &base.witness, facts);
+	let (knobs, orders) = fold_knob_rows(&base.knobs, &base.witness.knobs, facts);
+	witness.knobs = orders;
+	AuthData {
+		roster,
+		knobs,
+		witness,
+	}
+}
+
+/// The roster half of [`fold_seeded`], witness included.
+fn fold_roster(
+	base: &DBAuthData,
+	witness: &Witness,
+	facts: &[Fact<Stamped>],
+) -> (DBAuthData, Witness) {
 	let mut data = DBAuthData::empty();
+	data.max_age = base.max_age;
+	data.claims = base.claims.clone();
+	data.departed = base.departed.clone();
 
 	// ── people ──
-	let mut people: BTreeMap<&str, Vec<(Order, &Fact<Stamped>)>> = BTreeMap::new();
+	let mut tail: BTreeMap<&str, Vec<(Order, &Fact<Stamped>)>> = BTreeMap::new();
 	for fact in facts {
 		let name = match &fact.op.op {
 			// A tombstone touches the person without carrying a record.
@@ -531,83 +797,96 @@ pub fn fold_auth(facts: &[Fact<Stamped>]) -> DBAuthData {
 			op => fields_of(op).map(|(user, _)| user.user.as_str()),
 		};
 		if let Some(name) = name {
-			people.entry(name).or_default().push((order(fact), fact));
+			tail.entry(name).or_default().push((order(fact), fact));
 		}
 	}
-	let mut users: Vec<User> = Vec::new();
-	for (name, mut group) in people {
-		group.sort_by(|a, b| a.0.cmp(&b.0));
-		let mut acc = User::blank(name);
-		let mut newest: Option<Order> = None;
-		let mut newest_tombstone: Option<Order> = None;
-		let mut deleted_at: Option<u64> = None;
-		for (order, fact) in group {
-			match &fact.op.op {
-				Op::UserDel { at, .. } => {
-					deleted_at = Some(deleted_at.map_or(*at, |v| v.max(*at)));
-					if newest_tombstone.as_ref().is_none_or(|t| order > *t) {
-						newest_tombstone = Some(order);
-					}
-				},
-				op => {
-					if newest.as_ref().is_none_or(|n| order > *n) {
-						newest = Some(order);
-					}
-					absorb_fields(&mut acc, op);
-				},
-			}
+	let mut names: BTreeSet<String> = witness.users.keys().cloned().collect();
+	names.extend(base.users.iter().map(|user| user.user.clone()));
+	names.extend(base.departed.keys().cloned());
+	names.extend(tail.keys().map(|name| (*name).to_owned()));
+
+	let mut users: BTreeMap<String, UserWitness> = BTreeMap::new();
+	let mut kept: Vec<User> = Vec::new();
+	for name in names {
+		let mut person = witness.users.get(&name).cloned().unwrap_or_default();
+		if person.record.user.is_empty() {
+			// A base whose witness predates this shape: stand the roster
+			// row up as the record, with no ordering keys to offer.
+			person.record = base
+				.users
+				.iter()
+				.find(|user| user.user == name)
+				.cloned()
+				.unwrap_or_else(|| User::blank(&name));
 		}
-		let alive = match (&newest, &newest_tombstone) {
+		if let Some(mut said) = tail.remove(name.as_str()) {
+			// `merge_tail` is a walk, not a max: it needs the order the full
+			// fold's walk would use.
+			said.sort_by(|a, b| a.0.cmp(&b.0));
+			person.merge_tail(&said);
+		}
+		let alive = match (&person.newest_record, &person.newest_tombstone) {
 			(Some(record), Some(tombstone)) => record > tombstone,
 			(Some(_), None) => true,
 			_ => false,
 		};
 		if alive {
-			users.push(acc);
-		} else if let Some(at) = deleted_at {
-			data.departed.insert(name.to_owned(), at);
+			kept.push(person.resolve(&name));
+			data.departed.remove(&name);
+		} else if let Some(at) = person.deleted_at {
+			data.departed.insert(name.clone(), at);
 		}
+		users.insert(name, person);
 	}
-	data.users = users;
+	data.users = kept;
 
 	// ── invites ──
 	// The link's own life: insert, tombstone, prune — newest fact wins per
 	// id. A claim is *not* a tombstone (W6): the pending fact stays, and the
 	// claim is what changed.
-	let mut links: BTreeMap<u32, Vec<(Order, Option<&Invite>)>> = BTreeMap::new();
-	// The claims, per link. Grouped by claimant; the earliest claimant wins
-	// by `(counter, author, op)`, and that claimant's newest fact is the
-	// value — a box re-claiming with a newer address updates itself, never
-	// loses to itself.
-	let mut claims: BTreeMap<u32, Vec<(Order, &Fact<Stamped>)>> = BTreeMap::new();
-	// Closed registers: a `JoinDel` is the decline and the after-approval
-	// cleanup, and the link is spent either way.
-	let mut closed: BTreeSet<u32> = BTreeSet::new();
+	let mut links = witness.invites.clone();
+	let mut closed = witness.closed.clone();
 	for fact in facts {
 		let order = order(fact);
 		match &fact.op.op {
 			Op::InviteNew { invite } | Op::NodeInviteNew { invite } => {
-				links
-					.entry(invite.id.inner())
-					.or_default()
-					.push((order, Some(invite)));
+				link(&mut links, invite.id.inner(), order, Some(invite.clone()));
 			},
 			Op::InviteDel { id } | Op::NodeInviteDel { id } => {
-				links.entry(id.inner()).or_default().push((order, None));
+				link(&mut links, id.inner(), order, None);
 			},
 			Op::InvitePrune { ids } => {
 				for id in ids {
-					links
-						.entry(id.inner())
-						.or_default()
-						.push((order.clone(), None));
+					link(&mut links, id.inner(), order.clone(), None);
 				}
 			},
-			Op::InviteClaim { invite, .. } => {
-				claims
-					.entry(invite.id.inner())
-					.or_default()
-					.push((order, fact));
+			Op::InviteClaim { invite, join, .. } => {
+				// Grouped by claimant; the earliest claimant wins by
+				// `(counter, author, op)`, and that claimant's newest fact is
+				// the value — a box re-claiming with a newer address updates
+				// itself, never loses to itself.
+				let Some(claim) = &invite.claim else { continue };
+				let held = links.entry(invite.id.inner()).or_default();
+				match held.claims.get_mut(claim.by.as_str()) {
+					Some(said) => {
+						if order < said.first {
+							said.first = order.clone();
+						}
+						if order > said.latest {
+							said.latest = order.clone();
+							said.claim = claim.clone();
+							said.join = join.clone();
+						}
+					},
+					None => {
+						held.claims.insert(claim.by.clone(), ClaimWitness {
+							first: order.clone(),
+							latest: order,
+							claim: claim.clone(),
+							join: join.clone(),
+						});
+					},
+				}
 			},
 			Op::JoinDel { id } => {
 				closed.insert(id.inner());
@@ -617,68 +896,28 @@ pub fn fold_auth(facts: &[Fact<Stamped>]) -> DBAuthData {
 	}
 	// One winner per link: the earliest claimant, with that claimant's
 	// newest word.
-	struct Claimed<'a> {
-		first: Order,
-		latest: Order,
-		invite: &'a Invite,
-		join: Option<&'a Join>,
-	}
-	let mut winners: BTreeMap<u32, Claimed> = BTreeMap::new();
-	for (id, said) in &claims {
-		let mut groups: BTreeMap<&str, Claimed> = BTreeMap::new();
-		for (order, fact) in said {
-			let Op::InviteClaim { invite, join, .. } = &fact.op.op else {
-				continue;
-			};
-			let Some(claim) = &invite.claim else { continue };
-			match groups.get_mut(claim.by.as_str()) {
-				Some(held) => {
-					if *order < held.first {
-						held.first = order.clone();
-					}
-					if *order > held.latest {
-						held.latest = order.clone();
-						held.invite = invite;
-						held.join = join.as_deref();
-					}
-				},
-				None => {
-					groups.insert(&claim.by, Claimed {
-						first: order.clone(),
-						latest: order.clone(),
-						invite,
-						join: join.as_deref(),
-					});
-				},
-			}
-		}
-		if let Some(winner) = groups.into_values().min_by(|a, b| a.first.cmp(&b.first)) {
-			winners.insert(*id, winner);
-		}
-	}
-	for (id, mut said) in links {
-		said.sort_by(|a, b| a.0.cmp(&b.0));
-		if let Some((_, Some(invite))) = said.last() {
-			let mut row = (*invite).clone();
-			if let Some(winner) = winners.get(&id) {
-				let mut claim = winner.invite.claim.clone().unwrap_or_default();
-				claim.declined = closed.contains(&id);
+	for (id, held) in &links {
+		if let Some((_, Some(invite))) = &held.newest {
+			let mut row = (**invite).clone();
+			if let Some((_, winner)) = winner(&held.claims) {
+				let mut claim = winner.claim.clone();
+				claim.declined = closed.contains(id);
 				row.claim = Some(claim);
 			}
 			data.invites.push(row);
 		}
 	}
-
-	// ── joins ──
 	// The winning claim's booking, unless the register was closed. Nothing
 	// else is a join: a claim names the link, so a second claimant's booking
 	// loses with it.
-	for (id, winner) in winners {
-		if closed.contains(&id) {
+	for (id, held) in &links {
+		if closed.contains(id) {
 			continue;
 		}
-		if let Some(join) = winner.join {
-			data.joins.push(join.clone());
+		if let Some((_, winner)) = winner(&held.claims) {
+			if let Some(join) = &winner.join {
+				data.joins.push((**join).clone());
+			}
 		}
 	}
 
@@ -686,21 +925,47 @@ pub fn fold_auth(facts: &[Fact<Stamped>]) -> DBAuthData {
 	// LWW by the same order. Policy is per-box (`knobs.json`) since the
 	// settings store moved; the fold still resolves the facts so a log
 	// replayed through it is the writer's state.
-	let mut settings: Option<(Order, &Op)> = None;
+	let mut settings = witness.settings.clone();
 	for fact in facts {
-		if let op @ Op::SettingsSet { .. } = &fact.op.op {
+		if let Op::SettingsSet { max_age, claims } = &fact.op.op {
 			let order = order(fact);
-			if settings.as_ref().is_none_or(|(o, _)| order > *o) {
-				settings = Some((order, op));
+			if settings.as_ref().is_none_or(|held| order > *held) {
+				settings = Some(order);
+				data.max_age = *max_age;
+				data.claims = claims.clone();
 			}
 		}
 	}
-	if let Some((_, Op::SettingsSet { max_age, claims })) = settings {
-		data.max_age = *max_age;
-		data.claims = claims.clone();
-	}
+	(data, Witness {
+		users,
+		invites: links,
+		closed,
+		settings,
+		knobs: BTreeMap::new(),
+	})
+}
 
-	data
+/// The newest word about one link: a record (`Some`) or a tombstone
+/// (`None`), whichever order is later.
+fn link(
+	links: &mut BTreeMap<u32, InviteWitness>,
+	id: u32,
+	order: Order,
+	invite: Option<Box<Invite>>,
+) {
+	let held = links.entry(id).or_default();
+	if held.newest.as_ref().is_none_or(|(o, _)| order > *o) {
+		held.newest = Some((order, invite));
+	}
+}
+
+/// The earliest claimant of one link — the winner, whose latest word is the
+/// value.
+fn winner(claims: &BTreeMap<String, ClaimWitness>) -> Option<(&str, &ClaimWitness)> {
+	claims
+		.iter()
+		.min_by(|a, b| a.1.first.cmp(&b.1.first))
+		.map(|(by, said)| (by.as_str(), said))
 }
 
 /// **The knob fold**: one register per `(scope, name)`, the newest fact by
@@ -713,17 +978,30 @@ pub fn fold_auth(facts: &[Fact<Stamped>]) -> DBAuthData {
 /// every box, so the one value that must never leave its box never becomes a
 /// register — not even from a hand-built op.
 pub fn fold_knobs(facts: &[Fact<Stamped>]) -> Vec<KnobRow> {
+	fold_knob_rows(&[], &BTreeMap::new(), facts).0
+}
+
+/// [`fold_knobs`] seeded with a base's rows and their ordering keys.
+fn fold_knob_rows(
+	base: &[KnobRow],
+	orders: &BTreeMap<String, Order>,
+	facts: &[Fact<Stamped>],
+) -> (Vec<KnobRow>, BTreeMap<String, Order>) {
 	let mut registers: BTreeMap<(Scope, String), (Order, Option<Value>)> = BTreeMap::new();
+	for row in base {
+		let order = orders.get(&row.key()).cloned().unwrap_or_else(Order::zero);
+		registers.insert(
+			(row.scope.clone(), row.name.clone()),
+			(order, row.value.clone()),
+		);
+	}
 	for fact in facts {
 		let (scope, name, value) = match &fact.op.op {
 			Op::KnobSet { scope, name, value } => (scope, name, Some(value.clone())),
 			Op::KnobUnset { scope, name } => (scope, name, None),
 			_ => continue,
 		};
-		if common::knobs::schema()
-			.of(name)
-			.is_some_and(|knob| knob.kind.is_secret())
-		{
+		if secret(name) {
 			continue;
 		}
 		let order = order(fact);
@@ -734,10 +1012,33 @@ pub fn fold_knobs(facts: &[Fact<Stamped>]) -> Vec<KnobRow> {
 			*held = (order, value);
 		}
 	}
-	registers
+	let orders = registers
+		.iter()
+		.map(|((scope, name), (order, _))| {
+			(
+				KnobRow {
+					scope: scope.clone(),
+					name: name.clone(),
+					value: None,
+				}
+				.key(),
+				order.clone(),
+			)
+		})
+		.collect();
+	let rows = registers
 		.into_iter()
 		.map(|((scope, name), (_, value))| KnobRow { scope, name, value })
-		.collect()
+		.collect();
+	(rows, orders)
+}
+
+/// Whether a knob is a secret — the one value that may never fold into a
+/// register, whatever scope claims it.
+fn secret(name: &str) -> bool {
+	common::knobs::schema()
+		.of(name)
+		.is_some_and(|knob| knob.kind.is_secret())
 }
 
 /// **The facts this box offers a peer** — its whole log minus the rows that
@@ -805,10 +1106,7 @@ impl DBAuth {
 	/// the file directly while scope reaches the page; this is the write both
 	/// paths will share.
 	pub fn turn_knob(&self, keeper: &str, scope: Scope, name: &str, value: Option<Value>) {
-		if common::knobs::schema()
-			.of(name)
-			.is_some_and(|knob| knob.kind.is_secret())
-		{
+		if secret(name) {
 			return;
 		}
 		let row = KnobRow {
@@ -1092,6 +1390,7 @@ impl Schema for AuthSchema {
 		Ok(AuthData {
 			roster: data,
 			knobs,
+			witness: Default::default(),
 		})
 	}
 
@@ -1174,8 +1473,8 @@ pub fn boot(conf: &'static Conf) -> DBAuth {
 	if spine.initialized() {
 		load(spine)
 	} else {
-		let (mut db, knobs) = ladder(conf);
-		adopt_data(&mut db, spine, knobs);
+		let (mut db, knobs, marks) = ladder(conf);
+		adopt_data(&mut db, spine, knobs, marks);
 		// The savefile is imported and verified — set it aside rather than
 		// delete it, so the pre-transplant original survives verbatim.
 		common::spine::set_aside_savefile(&conf.db_path);
@@ -1203,7 +1502,9 @@ pub fn load(spine: Spine) -> DBAuth {
 /// First boot: whatever the ladder found — a real savefile, a pool head,
 /// or an empty world — goes into the spine in one transaction, counts
 /// verified before the commit, and the savefile is never read again.
-pub fn adopt(db: &mut DBAuth, spine: Spine) { adopt_data(db, spine, Vec::new()); }
+pub fn adopt(db: &mut DBAuth, spine: Spine) {
+	adopt_data(db, spine, Vec::new(), Marks::default());
+}
 
 /// [`adopt`] with the knob registers a pool head's checkpoint carried: they
 /// ride into the spine's table with the roster, so a restored box's family
@@ -1217,10 +1518,17 @@ pub fn adopt(db: &mut DBAuth, spine: Spine) { adopt_data(db, spine, Vec::new());
 /// receiver ran. Every row the savefile carried gets the fact it should
 /// always have had; a box that wrote its roster at a door has had those
 /// facts all along.
-fn adopt_data(db: &mut DBAuth, spine: Spine, knobs: Vec<KnobRow>) {
+///
+/// **The head's marks are the last step.** A pool head advertises how far
+/// each author was covered when it was sealed; the facts this import mints
+/// are a fresh count, often lower than the head's. Seeding the difference
+/// ([`Spine::seed_marks`]) keeps [`Spine::marks`] at least where the head
+/// left it, so this box's own next seal is not refused as a rewind.
+fn adopt_data(db: &mut DBAuth, spine: Spine, knobs: Vec<KnobRow>, marks: Marks) {
 	let data = AuthData {
 		roster: DBAuthData::from(&*db),
 		knobs,
+		witness: Default::default(),
 	};
 	spine
 		.import(&data)
@@ -1234,6 +1542,12 @@ fn adopt_data(db: &mut DBAuth, spine: Spine, knobs: Vec<KnobRow>) {
 	db.spine = Some(Arc::new(spine));
 	for (actor, ops) in import_ops(&data.roster) {
 		db.commit(Rows::default(), ops, &actor);
+	}
+	if !marks.is_empty() {
+		let spine = db.spine().expect("just attached the spine");
+		spine
+			.seed_marks(&marks)
+			.unwrap_or_else(|e| panic!("Couldn't seed the restored marks: {e}"));
 	}
 }
 
@@ -1316,9 +1630,11 @@ fn import_ops(roster: &DBAuthData) -> Vec<(String, Vec<Op>)> {
 /// op that rode past the checkpoint is newer by construction, so it
 /// supersedes a checkpoint register of the same key and no counter needs to
 /// be carried on the row (`docs/family_cutover.md`, the recovery ladder).
-fn ladder(conf: &'static Conf) -> (DBAuth, Vec<KnobRow>) {
-	let (data, ops) = common::spine::boot::ladder::<AuthSchema>(conf);
-	let AuthData { roster, mut knobs } = data;
+fn ladder(conf: &'static Conf) -> (DBAuth, Vec<KnobRow>, Marks) {
+	let (data, ops, marks) = common::spine::boot::ladder_with_marks::<AuthSchema>(conf);
+	let AuthData {
+		roster, mut knobs, ..
+	} = data;
 	let mut db = DBAuth::from(roster);
 	for entry in &ops {
 		db.apply(&entry.op.op);
@@ -1328,7 +1644,7 @@ fn ladder(conf: &'static Conf) -> (DBAuth, Vec<KnobRow>) {
 		.map(|entry| Fact::new(entry.actor.clone(), entry.op.clone()))
 		.collect();
 	merge_knobs(&mut knobs, &tail);
-	(db, knobs)
+	(db, knobs, marks)
 }
 
 /// The checkpoint's knob rows with the ops-since folded over them: a key the
@@ -2337,6 +2653,7 @@ mod tests {
 				name: "models.big".into(),
 				value: Some(json!("http://attic")),
 			}],
+			witness: Default::default(),
 		};
 		let value = serde_json::to_value(&data).unwrap();
 		assert!(
@@ -2355,5 +2672,244 @@ mod tests {
 		// …and this build's blob round-trips whole.
 		let back: AuthData = serde_json::from_value(value).unwrap();
 		assert_eq!(back.knobs, data.knobs);
+	}
+
+	// ── the fold over a base ─────────────────────────────────────────────
+
+	/// A deterministic little generator — enough entropy to lay facts from
+	/// several authors over each other, no dependency.
+	struct Rng(u64);
+
+	impl Rng {
+		fn next(&mut self) -> u64 {
+			self.0 ^= self.0 << 13;
+			self.0 ^= self.0 >> 7;
+			self.0 ^= self.0 << 17;
+			self.0
+		}
+	}
+
+	/// A record with every field a fact can carry, drawn small so equal
+	/// counters and equal watermarks really happen.
+	fn fuzz_user(name: &str, r: u64) -> User {
+		let mut user = User::new(name, "fuzz pass").unwrap();
+		user.active = r % 3 != 0;
+		user.role = match (r >> 4) % 3 {
+			0 => Role::Member,
+			1 => Role::Admin,
+			_ => Role::Super,
+		};
+		user.claims.insert("birthday".into(), json!(r % 97));
+		user.revoked_at = (r >> 6) % 4 * 100;
+		if r % 2 == 0 {
+			user.sessions.push(Session {
+				at: r % 900,
+				exp: r % 900 + 10,
+				ip: "10.0.0.1".into(),
+				device: "Fuzz".into(),
+			});
+		}
+		if r % 5 == 0 {
+			user.devices.push(Device {
+				key: "ab".repeat(32),
+				at: r % 500,
+				seen: r % 700,
+				push: None,
+			});
+		}
+		user
+	}
+
+	fn fuzz_invite(id: u32, r: u64) -> Invite {
+		Invite {
+			id: InviteId::from(id),
+			secret: "$argon2id$fuzz".into(),
+			kind: if r % 3 == 0 {
+				InviteKind::Node
+			} else {
+				InviteKind::Enroll
+			},
+			user: "nina".into(),
+			claims: Default::default(),
+			node: NodeGrant::default(),
+			issuer: "anna".into(),
+			created: r % 100,
+			expires: r % 100 + 50,
+			claim: None,
+		}
+	}
+
+	fn fuzz_join(id: InviteId, r: u64) -> Join {
+		Join {
+			id,
+			name: format!("box{}", r % 9),
+			node_pk: [r as u8; 32],
+			addrs: Vec::new(),
+			household: "fuzz".into(),
+			grant: NodeGrant::default(),
+			issuer: "anna".into(),
+			at: r % 1000,
+		}
+	}
+
+	/// A mixed fact universe: every roster kind, tombstones and reclaims,
+	/// invites minted, claimed and closed, settings and knobs (a secret
+	/// included), with repeated counters and watermarks on purpose.
+	fn fuzz_facts(seed: u64) -> Vec<Fact<Stamped>> {
+		let names = ["anna", "john", "sara", "kim", "nina", "omar"];
+		let mut rng = Rng(seed | 1);
+		let mut facts = Vec::new();
+		let mut next_invite = 1u32;
+		for _ in 0..320 {
+			let r = rng.next();
+			let author = names[(r % 6) as usize];
+			let counter = (r >> 8) % 25 + 1;
+			let subject = names[((r >> 16) % 6) as usize];
+			let op = match (r >> 24) % 15 {
+				0 => Op::UserNew {
+					user: Box::new(fuzz_user(subject, r)),
+				},
+				1 => Op::UserMod {
+					user: Box::new(fuzz_user(subject, r)),
+				},
+				2 => Op::UserSelfMod {
+					user: Box::new(fuzz_user(subject, r)),
+				},
+				3 => Op::PassReset {
+					user: Box::new(fuzz_user(subject, r)),
+				},
+				4 => Op::SessionNew {
+					user: Box::new(fuzz_user(subject, r)),
+				},
+				5 => Op::Revoke {
+					user: Box::new(fuzz_user(subject, r)),
+				},
+				6 => Op::DeviceEnroll {
+					user: Box::new(fuzz_user(subject, r)),
+				},
+				7 => Op::UserDel {
+					user: subject.into(),
+					at: r % 1000,
+				},
+				8 => Op::NameReclaim {
+					user: Box::new(fuzz_user(subject, r)),
+				},
+				9 => {
+					let id = next_invite % 40 + 1;
+					next_invite += 1;
+					Op::InviteNew {
+						invite: Box::new(fuzz_invite(id, r)),
+					}
+				},
+				10 | 11 => {
+					let id = next_invite % 40 + 1;
+					next_invite += 1;
+					let mut invite = fuzz_invite(id, r);
+					invite.claim = Some(Claim {
+						by: names[((r >> 32) % 6) as usize].into(),
+						at: r % 100,
+						declined: false,
+					});
+					if (r >> 40) % 2 == 0 {
+						Op::InviteClaim {
+							invite: Box::new(invite),
+							user: Some(Box::new(fuzz_user(subject, r))),
+							join: None,
+						}
+					} else {
+						Op::InviteClaim {
+							invite: Box::new(invite),
+							user: None,
+							join: Some(Box::new(fuzz_join(InviteId::from(id), r))),
+						}
+					}
+				},
+				12 => Op::InviteDel {
+					id: InviteId::from(next_invite % 40 + 1),
+				},
+				13 => Op::JoinDel {
+					id: InviteId::from(next_invite % 40 + 1),
+				},
+				_ => Op::SettingsSet {
+					max_age: (r % 5000) as usize,
+					claims: Default::default(),
+				},
+			};
+			facts.push(Fact::new(author, Stamped::new(counter, op)));
+		}
+		// Knobs: a family set, an unset, and a secret that must never fold.
+		facts.push(fact(
+			"anna",
+			1,
+			knob(Scope::Family, "models.big", Some("x")),
+		));
+		facts.push(fact("john", 2, knob(Scope::Family, "models.big", None)));
+		facts.push(fact(
+			"sara",
+			3,
+			knob(Scope::Family, "models.transcriber_key", Some("sk")),
+		));
+		facts.push(fact(
+			"kim",
+			4,
+			knob(Scope::Family, "assistant.name", Some("Ada")),
+		));
+		facts
+	}
+	/// The property test's whole fact universe, deduped and canonical — what
+	/// the spine would hand a fold.
+	fn fuzz_universe() -> Vec<Fact<Stamped>> {
+		let mut facts: Vec<Fact<Stamped>> = Vec::new();
+		let mut seen = std::collections::BTreeSet::new();
+		for seed in [1u64, 7, 31, 99, 20260911] {
+			for fact in fuzz_facts(seed) {
+				if seen.insert((fact.author.clone(), AuthSchema::op_id(&fact.op))) {
+					facts.push(fact);
+				}
+			}
+		}
+		facts.sort_by_key(|fact| (fact.author.clone(), AuthSchema::op_id(&fact.op)));
+		facts
+	}
+
+	/// **The fold over a base is the fold of the whole** — fuzzed. For every
+	/// split of a mixed universe, folding the prefix and then the tail over
+	/// it lands the same state (witness included, so the next split composes)
+	/// as folding the set in one pass. This is the gate the seal lane's trim
+	/// rests on: a trim drops facts only inside a base this property proves
+	/// exact.
+	#[test]
+	fn fold_over_is_the_fold_of_prefix_and_tail() {
+		let facts = fuzz_universe();
+		assert!(facts.len() > 300, "the universe must be worth splitting");
+		let whole = serde_json::to_value(AuthSchema::fold(&facts)).unwrap();
+
+		for split in [
+			facts.len() / 5,
+			facts.len() / 3,
+			facts.len() / 2,
+			facts.len() * 4 / 5,
+		] {
+			let (prefix, tail) = facts.split_at(split);
+			let base = AuthSchema::fold(prefix);
+			let over =
+				AuthSchema::fold_over(&base, tail).expect("auth folds over its own base");
+			assert_eq!(
+				serde_json::to_value(&over).unwrap(),
+				whole,
+				"split {split}: fold_over(fold(prefix), tail) != fold(all)"
+			);
+
+			// …and the witness composes: the same tail split in two, folded
+			// one half at a time.
+			let (more, rest) = tail.split_at(tail.len() / 2);
+			let two = AuthSchema::fold_over(&base, more).unwrap();
+			let three = AuthSchema::fold_over(&two, rest).unwrap();
+			assert_eq!(
+				serde_json::to_value(&three).unwrap(),
+				whole,
+				"split {split}: chained fold-overs drift"
+			);
+		}
 	}
 }

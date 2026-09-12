@@ -395,23 +395,26 @@ The caller maps live names → keys through `common::node::doc()`.
 **The gate.** Replace `oplog_trim(cutoff_secs)` with:
 
 ```rust
-/// Drops each author's facts below `keep_from` **and** below the live
-/// floor, nothing else. `floor: None` = no record in force: the
-/// checkpoint gate alone applies. A member box is always `Some`, and an
-/// empty floor is a member whose proof is missing — silence withholds.
-/// Wall time is not a reason to drop truth.
+/// Drops each author's facts below `keep_from`, the newest installed
+/// base, and the live floor — nothing else. `floor: None` = no record in
+/// force; a member box is always `Some`, and an empty floor withholds.
+/// With no base nothing drops. Wall time is not a reason to drop truth.
 pub fn oplog_trim_marks(&self, keep_from: u64, floor: Option<&Marks>)
     -> Trimmed;
 
 pub struct Trimmed { pub dropped: usize, pub withheld: Vec<(String, u64)> }
 ```
 
-One walk counts each author's ordinal; an entry drops iff `seq <
-keep_from` and (`floor` is `None` or `ordinal <= floor.get(author)`). An
-author the floor does not name is withheld entirely. `checkpoint_at`
-stops dropping seqs itself; the seal lane calls
-`oplog_trim_marks(cp.seq, floor)` after it — one trim, one gate; kurji's
-`DB::trim_oplog` (`db/def.rs:2362`) becomes the same call.
+One walk counts each author's ordinal; an entry drops iff a **base**
+installed at or after its seq covers it, `seq < min(keep_from, base.seq)`,
+and (`floor` is `None` or `ordinal <= floor.get(author)`). An author the
+floor does not name is withheld entirely; **with no base nothing drops**
+(every author withheld, `dropped: 0`) — a schema that cannot fold over its
+base keeps its facts, a visible disk cost and never silent corruption.
+`checkpoint_at` stops dropping seqs itself; the seal lane installs the
+base and then calls `oplog_trim_marks(cp.seq, floor)` — one trim, one
+gate; kurji's `DB::trim_oplog` (`db/def.rs:2415`) becomes the same call
+(and withholds until kurji's schema grows a `fold_over`).
 
 **When the gate withholds.** `Trimmed::withheld` lists
 `(author, mark_needed)`; the seal lane logs one `info!` per author, and
@@ -422,10 +425,17 @@ trim is the system working.
 **Tests.** Common unit: A holds three anna facts and one john fact, B
 holds only anna #1; A's floor from B's head is `{anna:1, john:silent}`,
 so after a checkpoint anna #1 goes and anna #2/#3 and john's stay; a peer
-with no head withholds all; only a box with **no record in force**
-trims to the checkpoint (`None`). Matrix `marks_gate_the_trim` runs the
-same over two in-process boxes with real `Heads`. Gate: `agent test
-common`, `agent test pool`, `agent test kurji`, `test matrix`.
+with no head withholds all; with no base nothing drops at all
+(`a_trim_without_a_base_drops_nothing`), and a base caps the cut
+(`a_base_caps_the_trim`). The fold after a trim is the fold of the whole
+(`the_fold_after_a_trim_is_the_fold_of_the_whole`), a trimmed auth spine
+still folds its roster (`a_trimmed_spine_still_folds_the_roster`), auth's
+seeded fold is exact against the whole (`fold_over_is_the_fold_of_prefix_and_tail`),
+a restored spine reports the head's marks
+(`a_restored_spine_reports_the_heads_marks`), and the matrix cell
+`trim_keeps_the_fold` runs it over two in-process boxes with real
+`Heads`. Gate: `agent test common`, `agent test pool`, `agent test
+auth`, `test matrix`.
 
 **Corrected 2026-09-11 (W6's live leg).** The first spelling read a
 member box with nothing live as `None` too — "no wire, no peers" — so a
@@ -440,6 +450,26 @@ every author withheld, nothing dropped
 (`common::init::backup::tests::a_member_with_no_live_floor_keeps_its_facts`).
 The cost is deliberate and named: a single-box family keeps its log
 until a live peer's seal covers it.
+
+**The base (2026-09-11, the snapshot road).** Even a proving floor is not
+enough to drop truth the box itself may still fold: `union_facts_with`
+reads the live log, and auth's row write replaces the roster with that
+fold — so a trim in front of a box's own refold blanks what the trim
+covered. The checkpoint's `Data` is now the fold's base, kept durably (one
+row, newest only, in the spine's `BASE` table), and `Fold::fold_over(base,
+tail) -> Option<Data>` folds the surviving tail onto it (`None` is a
+schema's honest "I cannot", which no one must paper over). The seal lane
+probes, cuts the spool and records the base **before** the trim, so a
+crash between leaves untrimmed facts, never an unfolded base. Auth's
+`fold_over` is exact against the whole log by construction (its `AuthData`
+carries the ordering witness the seeded fold rests on; the fuzz cell
+splits prefix/tail both ways). kurji, with no `fold_over` yet, trims
+nothing — its disk cost is the named burn-down.
+
+A restored spine also seeds its dropped-marks ledger from the restored
+head (`Spine::seed_marks`), so a pool-head restore no longer regresses the
+marks it will seal under; auth's restore is wired, and the other services
+ride the same helper as their boot lanes move.
 
 ## 6. C4 — the deletions (hooks now)
 

@@ -12,7 +12,7 @@
 //! empty default ([`ladder`]'s `# Panics`).
 
 use log::{error, info};
-use pool::Pool;
+use pool::{Pool, head::Marks};
 
 use super::{OpEntry, Schema, seal};
 use crate::{conf::Conf, init};
@@ -35,11 +35,30 @@ pub fn ladder<S: Schema>(conf: &'static Conf) -> (S::Data, Vec<OpEntry<S::Op>>)
 where
 	S::Data: Default,
 {
-	ladder_at::<S>(&conf.db_path, init::pool(), &conf.pool_dataset)
+	let (data, ops, _) = ladder_with_marks::<S>(conf);
+	(data, ops)
+}
+
+/// [`ladder`] with the head's [`Marks`]: a box restored off a pool head
+/// inherits the coverage that head advertised, so
+/// [`crate::spine::Spine::seed_marks`] can hand it to the spine before the
+/// box's own next seal — a mark only ever rises, and a restored box that
+/// forgot one would be refused as a rewind.
+///
+/// A savefile or an empty world carries no marks: those rungs never had a
+/// head's claim to inherit.
+pub fn ladder_with_marks<S: Schema>(
+	conf: &'static Conf,
+) -> (S::Data, Vec<OpEntry<S::Op>>, Marks)
+where
+	S::Data: Default,
+{
+	ladder_at_with_marks::<S>(&conf.db_path, init::pool(), &conf.pool_dataset)
 }
 
 /// [`ladder`] with its paths spelled out, so the order is testable
 /// without a process-wide environment.
+#[cfg(test)]
 fn ladder_at<S: Schema>(
 	db_path: &str,
 	pool: Option<&Pool>,
@@ -48,25 +67,39 @@ fn ladder_at<S: Schema>(
 where
 	S::Data: Default,
 {
+	let (data, ops, _) = ladder_at_with_marks::<S>(db_path, pool, dataset);
+	(data, ops)
+}
+
+/// [`ladder_at`] plus the head's marks — the shared body of both doors.
+fn ladder_at_with_marks<S: Schema>(
+	db_path: &str,
+	pool: Option<&Pool>,
+	dataset: &str,
+) -> (S::Data, Vec<OpEntry<S::Op>>, Marks)
+where
+	S::Data: Default,
+{
 	if let Some(data) = init::read_db::<S::Data>(db_path) {
 		info!("Read {db_path}");
-		return (data, Vec::new());
+		return (data, Vec::new(), Marks::default());
 	}
 	if let Some(found) = pool.and_then(|pool| pool_head::<S>(pool, dataset)) {
 		return found;
 	}
 	info!("Reading {db_path} failed, initializing empty DB");
-	(S::Data::default(), Vec::new())
+	(S::Data::default(), Vec::new(), Marks::default())
 }
 
 /// The dataset's highest verified head: Data folded, the ops-since handed
-/// back for the caller to replay. `None` is **no head** — a head that is
-/// there and can't be folded never comes back as `None`, see [`refuse`].
+/// back for the caller to replay, and the marks it carried. `None` is **no
+/// head** — a head that is there and can't be folded never comes back as
+/// `None`, see [`refuse`].
 fn pool_head<S: Schema>(
 	pool: &Pool,
 	dataset: &str,
-) -> Option<(S::Data, Vec<OpEntry<S::Op>>)> {
-	let (seq, plain) = init::pool_head_bytes(pool, dataset)?;
+) -> Option<(S::Data, Vec<OpEntry<S::Op>>, Marks)> {
+	let (seq, plain, marks) = init::pool_head_bytes(pool, dataset)?;
 	match seal::fold_pool_head::<S>(&plain) {
 		Ok((data, ops, _)) => {
 			info!(
@@ -74,7 +107,7 @@ fn pool_head<S: Schema>(
 				 replay).",
 				ops.len()
 			);
-			Some((data, ops))
+			Some((data, ops, marks))
 		},
 		Err(err) => refuse(dataset, seq, &err),
 	}
@@ -107,7 +140,7 @@ fn refuse(dataset: &str, seq: u64, err: &seal::HeadError) -> ! {
 mod tests {
 	use std::{fs, path::Path, sync::Arc};
 
-	use pool::Budget;
+	use pool::{Budget, head::Applied};
 
 	use super::{super::toy::*, *};
 	use crate::{
@@ -294,5 +327,58 @@ mod tests {
 		let torn = br#"{"spine_seal":1,"checkpoint_seq":1,"data":{"notes":"no"},"ops":[]}"#;
 		pool.snapshot("toy", torn, &Budget::default()).unwrap();
 		run(&dir, Some(&pool));
+	}
+
+	/// **A restored spine reports the head's marks.** A head carries how far
+	/// its writer had covered each author; a box that boots off it inherits
+	/// that claim ([`Spine::seed_marks`]), so its own next seal cannot be
+	/// refused as a rewind — even though the facts the head covered were
+	/// never in its log.
+	#[test]
+	fn a_restored_spine_reports_the_heads_marks() {
+		let dir = tmp_dir("marks_restore");
+		let spine = Arc::new(Spine::<Toy>::open(&dir.join("spine.redb")).unwrap());
+		spine.import(&ToyData::default()).unwrap();
+		put(&spine, 1, "a");
+		put(&spine, 2, "b");
+		let mut sealer = Sealer::new(spine.clone());
+		sealer.checkpoint(get_secs()).unwrap();
+		let marks = spine.marks();
+		assert_eq!(marks.get(""), 2);
+
+		// The head a seal lane mints: the checkpoint's envelope, its marks.
+		let pool = tmp_pool(&dir);
+		pool
+			.snapshot_with(
+				"toy",
+				&sealer.envelope(get_secs()).unwrap(),
+				&Budget::default(),
+				Applied::default().with_marks(marks.clone()),
+			)
+			.unwrap();
+
+		// A fresh box boots off it: the ladder hands the head's marks
+		// through, the import mints its own facts, and the seed keeps the
+		// head's claim at the top.
+		let (data, ops, head_marks) = ladder_at_with_marks::<Toy>(
+			dir.join("fresh.db.json").to_str().unwrap(),
+			Some(&pool),
+			"toy",
+		);
+		assert_eq!(head_marks, marks, "the ladder carried the head's marks");
+		assert!(ops.is_empty(), "the checkpoint covered every op");
+		let fresh = Spine::<Toy>::open(&dir.join("fresh.redb")).unwrap();
+		fresh.import(&data).unwrap();
+		assert_eq!(fresh.marks(), Marks::default(), "a fresh import is bare");
+		fresh.seed_marks(&head_marks).unwrap();
+		assert_eq!(
+			fresh.marks().get(""),
+			2,
+			"the restored spine names the head's coverage"
+		);
+
+		// A silent head never rewinds it.
+		fresh.seed_marks(&Marks::default()).unwrap();
+		assert_eq!(fresh.marks().get(""), 2);
 	}
 }

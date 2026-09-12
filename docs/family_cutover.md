@@ -5,7 +5,9 @@
 > list, the fact envelope, the live receiver, the one-writer mailbox,
 > marks→GC, then the deletions. C0 (the strip), C1 (the envelope and the
 > one-transaction union), C2 (the two-lane receiver, chunk's and auth's
-> adapters) and C3 (marks on every seal, the live floor gating the trim)
+> adapters) and C3 (marks on every seal, the live floor gating the trim;
+> **the floor's silence rule corrected 2026-09-11** — a member box with no
+> provable floor withholds, see §5)
 > are committed (`e9b4f5fd`, `c9398232`, `675984ab`, `e953ec17`) with
 > their cells in `test matrix`. C4 still waits on `test fed`/`test e2e`/
 > `test app` and the promise restatement; nothing there is built.
@@ -394,8 +396,10 @@ The caller maps live names → keys through `common::node::doc()`.
 
 ```rust
 /// Drops each author's facts below `keep_from` **and** below the live
-/// floor, nothing else. `floor: None` = no wire, no peers: the checkpoint
-/// gate alone applies. Wall time is not a reason to drop truth.
+/// floor, nothing else. `floor: None` = no record in force: the
+/// checkpoint gate alone applies. A member box is always `Some`, and an
+/// empty floor is a member whose proof is missing — silence withholds.
+/// Wall time is not a reason to drop truth.
 pub fn oplog_trim_marks(&self, keep_from: u64, floor: Option<&Marks>)
     -> Trimmed;
 
@@ -418,10 +422,24 @@ trim is the system working.
 **Tests.** Common unit: A holds three anna facts and one john fact, B
 holds only anna #1; A's floor from B's head is `{anna:1, john:silent}`,
 so after a checkpoint anna #1 goes and anna #2/#3 and john's stay; a peer
-with no head withholds all; no peers (`None`) trims to the checkpoint.
-Matrix `marks_gate_the_trim` runs the same over two in-process boxes with
-real `Heads`. Gate: `agent test common`, `agent test pool`, `agent test
-kurji`, `test matrix`.
+with no head withholds all; only a box with **no record in force**
+trims to the checkpoint (`None`). Matrix `marks_gate_the_trim` runs the
+same over two in-process boxes with real `Heads`. Gate: `agent test
+common`, `agent test pool`, `agent test kurji`, `test matrix`.
+
+**Corrected 2026-09-11 (W6's live leg).** The first spelling read a
+member box with nothing live as `None` too — "no wire, no peers" — so a
+founding box's very first seal dropped its whole log: the imported
+roster included, leaving its own union receiver to rebuild a blank
+founder and a joiner nothing to fold. The rule is now the one
+`docs/replication.md` already states: the union of *live* marks is the
+oldest thing anyone still needs, and zero live heads is not a claim of
+zero. `live_floor` answers `None` only for a box with no record in
+force; every member box gets a floor, and an unprovable one is empty —
+every author withheld, nothing dropped
+(`common::init::backup::tests::a_member_with_no_live_floor_keeps_its_facts`).
+The cost is deliberate and named: a single-box family keeps its log
+until a live peer's seal covers it.
 
 ## 6. C4 — the deletions (hooks now)
 

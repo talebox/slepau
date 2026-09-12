@@ -144,13 +144,16 @@ per commit — household RPO ≈ 0 — while total pool bytes go *down*.
 - **Checkpoint when** `ops_since_checkpoint > 10_000` OR
   `24 h elapsed && at least 1 op` — plus one free checkpoint on clean
   shutdown, so every clean restart is a fresh base.
-- **Trim behind the checkpoint and the live floor.** The seal lane cuts a
-  checkpoint and then drops each author's entries below both it and the
-  lowest mark any live peer's head advertises — the union of live marks is
-  the oldest thing anyone still needs. With no wire or no live peer the
-  checkpoint alone decides; a live peer with no believable head withholds
-  that author's trim and the seal lane logs it. Wall time never drops
-  truth.
+- **Trim behind the checkpoint and a proven live floor.** The seal lane
+  cuts a checkpoint and then drops each author's entries below both it and
+  the lowest mark any live peer's head advertises — the union of live marks
+  is the oldest thing anyone still needs. A member box whose floor cannot
+  be proven — nothing live published yet, no believable head, an unreadable
+  head — gets an **empty** floor and keeps every fact: silence is not a
+  claim of zero, and a later joiner or a refold may still be owed it. Only
+  a box with no record in force trims to the checkpoint alone. The price is
+  named: a one-box family's log grows until a live peer's seal covers it.
+  Wall time never drops truth.
 - One heuristic, one trim rule derived from it, no independent timers. The
   2-hour backup ritual retires; "the timer" becomes the checkpoint policy,
   which is data-driven.

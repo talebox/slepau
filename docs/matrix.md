@@ -824,6 +824,20 @@ fixed around:
   seal lane reads its floor off the peers' real heads. Restore from a pool
   head still discards the head's marks, and a legacy savefile's pre-log rows
   are still factless: those remain gaps, owned by the per-service folds.
+- **W6's live leg — FIXED 2026-09-11 (the floor's silence rule).** The
+  first C3 spelling read "no wire, no peers" as *no proof needed*, so a
+  member box's first seal dropped its whole log — the founder's imported
+  roster included. Its own union receiver then rebuilt a blank founder
+  (403 on the admin cookie) and a joiner had nothing to fold. The floor
+  now follows `docs/replication.md`'s own GC sentence: `None` only with **no
+  record in force**; a member box with nothing live gets an empty floor and
+  the trim withholds every author. The lane cell
+  `tests/it/join_ceremony.rs::a_join_posted_at_south_is_approved_at_north`
+  is un-ignored and green (passed 2026-09-11, 26.8 s). **Residual, named:**
+  a box that trims with a *proven* floor still cannot hand a later joiner
+  the prefix, and its own refold reads the live log only — the snapshot
+  road (fold from the checkpoint base; bootstrap a joiner from a head and
+  restore the head's marks) is W8's, not built.
 - **A restricted reserved key.** Marks ride under `~marks`; author names
   are `[a-z0-9_]` (or empty) everywhere one is minted, so no real author
   collides. A service that hand-rolls an `Intake::applied()` with an actor

@@ -472,28 +472,51 @@ async fn seal<T: Serialize>(
 /// Live names are mapped through the record in force
 /// ([`crate::node::doc`]) and the node's own liveness
 /// ([`crate::node::Plane::live_peers`]); this box's key is left out.
+/// The two are read here and handed to [`live_floor_with`], which carries
+/// the whole decision — so the rule is testable without a wire or a plane.
 ///
-/// - `None` is **no wire, no peers**: no record, no node, or no live peer
-///   the record names — the checkpoint gate alone applies.
-/// - `Some(floor)` is the proof [`pool::head::Heads::live_marks`] built.
-///   An unprovable floor — a live peer with no believable head, or heads that won't
-///   read — comes back as an **empty** floor instead, which withholds
-///   every author: silence is not a claim of zero, so nothing may be
-///   dropped for a peer that hasn't sealed yet.
+/// **Silence withholds.** Only a box with no record in force may let the
+/// checkpoint gate apply alone (`None`). A member box (`Some(doc)`) whose
+/// floor cannot be proven — no liveness published at all, every live name
+/// filtering down to this box, a live peer with no believable head, or
+/// heads that won't read — gets an **empty** floor instead: withhold every
+/// author, drop nothing. The union of the marks live heads advertise is
+/// the oldest fact anyone still needs; zero live heads is not a claim of
+/// zero (`docs/replication.md`, "Author marks").
 fn live_floor(pool: &Pool, dataset: &str) -> Option<Marks> {
-	let doc = crate::node::doc()?;
-	let plane = crate::node::Plane::current()?;
-	// `None` is "nothing has published liveness yet", not "every peer is
-	// down": a box that cannot say who is live cannot prove a floor.
-	let live = plane.live_peers()?;
+	let doc = crate::node::doc();
+	let live = crate::node::Plane::current().and_then(|plane| plane.live_peers());
+	live_floor_with(doc.as_deref(), live.as_deref(), pool, dataset)
+}
+
+/// [`live_floor`]'s decision, with the record and the live set handed in.
+///
+/// - `doc: None` — no record in force, a federation of zero: `None`, the
+///   checkpoint gate alone.
+/// - `doc: Some` — a member box. No live set, no live name the record maps
+///   to another box, or an incomplete/unreadable [`pool::head::Heads::live_marks`]
+///   answer all land on `Some(Marks::default())`, which withholds every
+///   author: nothing may be dropped for a peer that hasn't sealed yet.
+fn live_floor_with(
+	doc: Option<&Doc>,
+	live: Option<&BTreeSet<String>>,
+	pool: &Pool,
+	dataset: &str,
+) -> Option<Marks> {
+	let doc = doc?;
 	let mine = pool.node_public();
 	let keys: Vec<[u8; 32]> = live
-		.iter()
+		.into_iter()
+		.flatten()
 		.filter_map(|name| doc.node(name).map(|entry| entry.key))
 		.filter(|key| key != &mine)
 		.collect();
 	if keys.is_empty() {
-		return None;
+		// No live peer this record names — and nothing published at all is
+		// the same fact. Silence is not a claim of zero: withhold every
+		// author rather than let the checkpoint gate drop what a peer may
+		// still be owed.
+		return Some(Marks::default());
 	}
 	match pool.heads().live_marks(dataset, &keys) {
 		Ok(marks) if marks.complete => Some(marks.floor),
@@ -896,6 +919,11 @@ mod tests {
 	use super::*;
 	use crate::{
 		federation::{BoxEntry, DatasetEntry},
+		spine::{
+			Spine,
+			seal::Sealer,
+			toy::{Toy, ToyData, ToyOp, ToyRows},
+		},
 		test_env::TmpDir,
 	};
 
@@ -1175,5 +1203,122 @@ mod tests {
 			"a freeze is not a skip"
 		);
 		assert_eq!(node_logged_since("pool_gc", since).len(), 3);
+	}
+
+	/// One fact for `actor`, durable — the shape a founder's roster and a
+	/// later box's claim land in.
+	fn commit(spine: &Spine<Toy>, actor: &str, id: u64, text: &str) {
+		let mut rows = ToyRows::default();
+		rows.put.push((id, text.into()));
+		let seqs = spine.commit(
+			rows,
+			vec![ToyOp::Put {
+				id,
+				text: text.into(),
+			}],
+			actor,
+			true,
+		);
+		assert_eq!(seqs.len(), 1, "one op, one seq");
+	}
+
+	/// **Silence withholds** (`docs/replication.md`, "Author marks"): a
+	/// member box may never read no live peer as a claim of zero. `None`
+	/// (or an empty live set, the same fact) means the floor's proof is
+	/// absent, so the answer is an **empty** floor that withholds every
+	/// author — not `None`, which would let the checkpoint gate drop the
+	/// founder's own facts at the very first seal.
+	///
+	/// The failure this pins: with `None` the founder's first seal trimmed
+	/// its roster facts, the union lane had nothing left to hand a joiner,
+	/// and the next fold rebuilt a blank founder (403 on the admin cookie).
+	#[test]
+	fn a_member_with_no_live_floor_keeps_its_facts() {
+		let dir = tmp_dir("member_no_live_floor");
+		let pool = Pool::open_at(
+			dir.join("pool"),
+			&dir.join("keys/family.k"),
+			&dir.join("keys/node.k"),
+		)
+		.unwrap();
+		let spine = Arc::new(Spine::<Toy>::open(&dir.join("toy.redb")).expect("a spine"));
+		spine.import(&ToyData::default()).unwrap();
+		// A founder's two facts and a later box's one, under two authors.
+		commit(&spine, "north", 1, "roster");
+		commit(&spine, "north", 2, "invite");
+		commit(&spine, "south", 3, "claim");
+
+		let north = Doc::node_name(&[1u8; 32]);
+		let doc = Doc::bootstrap_at(&north, [1u8; 32], "north", vec![]);
+		let nobody = BTreeSet::new();
+		for live in [None, Some(&nobody)] {
+			let floor = live_floor_with(Some(&doc), live, &pool, "toy")
+				.expect("a member box always gets a floor");
+			assert!(
+				floor.is_empty(),
+				"no live peer is not a claim of zero: silence withholds"
+			);
+		}
+
+		// The behavior, not just the Option: the seal lane's checkpoint
+		// with this floor drops nothing and names every author withheld.
+		let floor = live_floor_with(Some(&doc), None, &pool, "toy").unwrap();
+		let mut sealer = Sealer::new(spine.clone());
+		sealer.set_floor(Some(floor.clone()));
+		let cp = sealer.checkpoint(get_secs()).expect("a checkpoint");
+		assert_eq!(
+			spine.oplog_since(0, usize::MAX).len(),
+			3,
+			"a member box's first seal keeps the founder's facts"
+		);
+		let trimmed = spine.oplog_trim_marks(cp.seq, Some(&floor));
+		assert_eq!(trimmed.dropped, 0, "an empty floor drops nothing");
+		let mut withheld: Vec<&str> =
+			trimmed.withheld.iter().map(|(a, _)| a.as_str()).collect();
+		withheld.sort_unstable();
+		assert_eq!(
+			withheld,
+			vec!["north", "south"],
+			"every author is withheld: a peer's silence covers nobody"
+		);
+		assert_eq!(spine.marks().get("north"), 2, "the facts are still counted");
+		assert_eq!(spine.marks().get("south"), 1);
+	}
+
+	/// **A box with no record in force still trims to the checkpoint.**
+	/// There is no family whose peers could be owed anything, so `None`
+	/// applies exactly as it always did — the design change is only about
+	/// member boxes, and the federation of zero keeps its cheap log.
+	#[test]
+	fn no_record_still_trims_to_the_checkpoint() {
+		let dir = tmp_dir("no_record_trim");
+		let pool = Pool::open_at(
+			dir.join("pool"),
+			&dir.join("keys/family.k"),
+			&dir.join("keys/node.k"),
+		)
+		.unwrap();
+		let spine = Spine::<Toy>::open(&dir.join("toy.redb")).expect("a spine");
+		spine.import(&ToyData::default()).unwrap();
+		commit(&spine, "north", 1, "a");
+		commit(&spine, "north", 2, "b");
+
+		assert_eq!(
+			live_floor_with(None, None, &pool, "toy"),
+			None,
+			"no record, no floor to prove: the checkpoint gate alone"
+		);
+		let trimmed = spine.oplog_trim_marks(spine.oplog_end(), None);
+		assert_eq!(
+			trimmed.dropped, 2,
+			"the checkpoint alone drops what it covers"
+		);
+		assert!(trimmed.withheld.is_empty());
+		assert!(spine.oplog_since(0, usize::MAX).is_empty());
+		assert_eq!(
+			spine.marks().get("north"),
+			2,
+			"the marks ledger remembers what the trim dropped"
+		);
 	}
 }

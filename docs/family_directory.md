@@ -3,11 +3,12 @@
 > **Status: W1 (the endpoint), W2 (listing and the publisher), W3 (the
 > reach card type), W4 (cards ride, peers cache, dials repair, directory
 > carry), W5 (the three-field invite and the no-address road) and W6 (the
-> pending-invite fold) built 2026-09-11; W7–W8 not.** W6's live leg is
-> blocked and named: a first seal trims the facts behind its checkpoint
-> when no peer has published liveness, so a later joiner cannot receive the
-> founder's roster over the union lane. The in-process fold is proven
-> (`invite_any_box`); the lane test is `#[ignore]`d with that reason. It
+> pending-invite fold) built 2026-09-11; W7–W8 not.** W6's live leg now
+> runs: the live floor's silence rule was corrected — a member box with
+> nothing live **withholds** the trim (`docs/family_cutover.md` §5), so a
+> founding box keeps the facts a joiner asks for, and
+> `tests/it/join_ceremony.rs::a_join_posted_at_south_is_approved_at_north`
+> is un-ignored and green. The in-process fold is `invite_any_box`. It
 > owns the row `docs/timeline.md` §5 gives it — `/f/<key>`, listing, reach
 > cards, address-less invites, relays, multi-family — and G6's finish line
 > (camping items 1, 2 and 9). The design of record is `docs/family.md`
@@ -77,8 +78,8 @@
   books the join — no burn, no id on the wire; a second key is refused
   because the secret names someone. The claim rides the union, and the
   founder's import is facts too, so a roster folds at any box. The live
-  leg's lane is still blocked — the seal trims the facts a joiner would
-  need; see the findings.
+  leg's lane ran once the floor's silence rule was corrected (a member box
+  with nothing live withholds the trim; see the findings).
 - lasna: `readme.md`'s device mode plus the relay's `:7001`; the table's
   `[slepau.lasna] relay = { device = 7000, client = 7001 }` is server
   flavor only. The relay registers a box's tunnel; nothing yet turns that
@@ -570,13 +571,13 @@ first-boot import minting the facts its rows never had. *Tests*:
 `a_second_claim_for_one_secret_loses_by_its_counter_and_author`,
 `redeeming_the_same_secret_and_key_twice_books_one_join`,
 `a_withdrawn_invite_is_a_tombstone_and_a_re_mint_is_a_new_id`,
-`an_imported_savefile_folds_from_its_own_log`; matrix cell `invite_any_box`
+`an_imported_savefile_folds_from_its_own_log`); matrix cell `invite_any_box`
 (`matrix/auth.rs`); `tests/it/join_ceremony.rs` gained
 `a_join_posted_at_south_is_approved_at_north`, **`#[ignore]`d pending C3's
-trim**: with no declared live peer the seal drops the facts behind the
-checkpoint, and the union lane reads the live log only, so the founder's
-roster never reaches a joiner (W8's `test fed` cell runs the test once the
-trim keeps what a joiner needs). *Write set*: the auth files above,
+trim** — the live leg was blocked because a first seal with no live floor
+dropped the facts a joiner needs; the floor fix landed 2026-09-11 (a
+member box with nothing live withholds, `docs/family_cutover.md` §5) and
+the cell runs un-ignored. *Write set*: the auth files above,
 `slepau/talebox/src/fed/join.rs`, `slepau/talebox/src/first_boot.rs` and
 their tests, `slepau/talebox/tests/it/join_ceremony.rs`,
 `slepau/talebox/src/fed/tests/matrix/auth.rs`, `docs/promises.toml`.
@@ -630,16 +631,17 @@ seam — federation, the wire, cross-box routing), `test matrix`,
   it — blanking the admin who had just minted the link. W6 gives every
   imported row its fact (`spine.rs::import_ops`, pinned by
   `an_imported_savefile_folds_from_its_own_log`).
-- **C3's trim still drops what a later joiner needs, and that is not
-  auth's to fix.** With no peer having published liveness, `live_floor` is
-  `None` and the seal trims every fact behind the checkpoint
-  (`docs/family_cutover.md` §5, deliberately: "no peers trims to the
-  checkpoint"). The union lane offers `Spine::facts()`, which reads the
-  live log only — so a box that has sealed once can never hand a later
-  joiner the roster, and a newly joined box folds a blank founder. This is
-  W6's live leg's block; the fix is a `common`/C3 decision (serve the
-  facts a checkpoint covers, or withhold the trim while a joiner could
-  ask) and is named for W8, not built here.
+- **C3's trim and the joiner — half fixed 2026-09-11, half named.** The
+  first spelling read a member box with nothing live as "no peers" and let
+  its first seal drop every fact behind the checkpoint, so the union lane
+  had nothing to hand a joiner and the box's own receiver rebuilt a blank
+  founder. The floor now withholds on silence (`live_floor` answers `None`
+  only with no record in force), which makes the W6 lane cell green. **The
+  residual is named, not hidden:** a box that *did* trim with a proven
+  floor still cannot serve a later joiner the prefix, and its own fold
+  reads the live log only — the fix is the snapshot road (fold from the
+  checkpoint's base; bootstrap a joiner from a head, restoring the head's
+  marks), named here for W8 and not built.
 - **`family_client.md`'s `family_name` had no producer** when this was
   written, and W2's listing needs it. **Resolved 2026-09-11:** F0 landed
   `client::record::family_name`, and W2's index and `doc show` consume it;
@@ -671,9 +673,8 @@ seam — federation, the wire, cross-box routing), `test matrix`,
   should be ignored is deliberately open — wall clocks are the reason
   (`docs/replication.md`, Honesty).
 - **W6's live leg** was expected to wait on the cutover receiver; the
-  receiver landed (C2), but the leg is blocked one layer down, by C3: a
-  first seal with no declared live peer trims the facts behind its
-  checkpoint, and the union lane reads the live log only. Until that gate
-  changes, the any-box property is an in-process matrix fact
-  (`invite_any_box`) and an `#[ignore]`d lane test; W5's no-address road
-  still works against the boxes the record names.
+  receiver landed (C2), but the leg was blocked one layer down, by C3's
+  floor rule. Fixed 2026-09-11: a member box with nothing live withholds,
+  and the lane cell runs. The snapshot road (a sealed box handing a
+  joiner its prefix from the checkpoint base, or the joiner bootstrapping
+  from a head) remains the named work for trims with a *proven* floor.

@@ -645,24 +645,21 @@ fn a_declined_join_stops_the_joiner_instead_of_polling_forever() {
 /// the link and holds the pen — sees the booking arrive over the wire and
 /// signs it.
 ///
-/// **Pending, by the plan's own words** ("printed pending until the live
-/// receiver"). Two lane facts keep this from being provable today, both
-/// named in `docs/family_directory.md`'s W6 note:
+/// **Why this is provable now.** The live leg was blocked by C3's trim: a
+/// founding member box with no live peer had `live_floor` answer `None`,
+/// and `None` let the checkpoint gate drop every fact behind the first
+/// seal — the founder's imported roster included. The union lane
+/// (`Spine::facts`) reads the live log, so north had nothing left to hand
+/// a joiner and its own union receiver rebuilt a blank founder. The floor
+/// now follows `docs/replication.md`'s own GC rule — the union of the
+/// marks advertised by *live* heads, and zero live heads means keep: a
+/// member box whose proof is missing gets an **empty** floor that
+/// withholds every author (`docs/family_cutover.md` §5), so the founder's
+/// facts survive until a live peer's seal genuinely covers them.
 ///
-/// - a first boot's roster is import-time rows, now also facts (W6), but
-/// - C3's seal trims the facts behind its checkpoint when no peer has
-///   published liveness (`floor: None`, docs/family_cutover.md §5), so
-///   north's founder fact is gone before a joiner could ask for it and
-///   north's own union receiver rebuilds a blank founder.
-///
-/// The in-process half is proven: matrix cell `invite_any_box`, and auth's
-/// union cells. W8's `test fed` is the cell that runs this when the trim
-/// gate keeps what a joiner needs; `--ignored` runs it by hand meanwhile.
+/// The in-process half remains matrix cell `invite_any_box` and auth's
+/// union cells; this is the lane that proves the live leg.
 #[test]
-#[ignore = "W6's live leg: a box's first seal trims the facts behind its checkpoint \
-            with no live floor, so a later joiner cannot receive the founder's \
-            roster and the root box cannot list the booking. Re-run once \
-            C3's trim keeps what a joiner needs; see docs/family_directory.md."]
 fn a_join_posted_at_south_is_approved_at_north() {
 	// Three boxes, two unions and a beacon cadence: the honest clock here is
 	// minutes, not the one-hop 30s `CEREMONY`.

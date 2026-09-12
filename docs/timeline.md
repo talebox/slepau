@@ -158,8 +158,9 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   verifies and projects the signed record and renders the family name;
   `client::family` holds `families/<hex root>/…`, boots from a directory
   or a cached record with the rollback/fork fence, and answers the pure
-  dial plan (seed, then card, then relay). `client::conn` still speaks to
-  one configured address — F2–F4 retire it.
+  dial plan (seed, then card, then relay). `client::conn` now walks that
+  plan itself — F2 split it, F3 gave it the key-first dial and failover,
+  F4 the per-box renewal walk — so a phone keeps working while boxes move.
 - **Stripped by C0 (landed 2026-09-11):** the compatibility surfaces
   waves 0–3 carried for **pre-`family.md`** data — the record's
   old-spelling mirror and its tests, the in-band marks key inside
@@ -171,8 +172,8 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   (`Heads::bind_owners` → `entitled`). **The current-format readers
   stay** — they are the compatibility floor named in the clean-install
   rule.
-- **Unbuilt, in the order the plans name:** the client cut (F4/F6–F7:
-  per-family session storage, multi-family config and chrome, the residue
+- **Unbuilt, in the order the plans name:** the client cut (F6–F7:
+  multi-family config and chrome, the residue
   and promise reconciliation), the
   deletions (C4: prefix routing/`foreign()`/page 307s/`CLAIM_HOME`, with
   promises 2/6/11/17 restated — gated on `test fed`/`test e2e`/`test app`),
@@ -187,8 +188,8 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   `promises.toml` pendings (notably 16, notifications), the library-ingest
   and kurji-view work, `dacru`'s remaining phases, and the per-area
   `TO_FIX.md` ledgers.
-- **The gaps that still cost real money:** the client's remaining cut
-  (F4/F6–F7), kurji's bytes half, and the deletions with their promise
+- **The gaps that still cost real money:** the client's remaining chrome
+  (F6–F7), kurji's bytes half, and the deletions with their promise
   restatement. The engine and discovery are live and matrix-proven;
   everything else is disciplined work the docs already specify.
 

@@ -71,19 +71,27 @@ use super::*;
 /// test`; the happy paths finish in milliseconds.
 const PATIENCE: Duration = Duration::from_secs(20);
 
-/// The scratch folder the session fixture's keys and record live in. One
-/// path, made once per process by [`session_fed`].
+/// The scratch folder the session fixture's keys and record live in — *this
+/// process's own*, made once per process by [`session_fed`].
+///
+/// [`common::test_env::process_dir`], not a fixed `.tmp/` path, because
+/// `cargo nextest` gives every test its own process: under one path, each
+/// process's `session_fed` emptied the folder while the others were mid-
+/// read, which is 13 red cells the first time this suite met nextest.
 fn fixture_dir() -> &'static std::path::Path {
-	std::path::Path::new(concat!(
-		env!("CARGO_MANIFEST_DIR"),
-		"/../../.tmp/test_talebox_conn_keys"
-	))
+	static DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
+	DIR.get_or_init(|| common::test_env::process_dir("test_talebox_conn_keys"))
 }
 
 /// The seed of the box whose sessions this process's doors verify — fixed,
 /// like `auth::test_env`'s, so a fixture can rebuild the signer without
 /// carrying it around. Nothing here needs an unpredictable key.
 const NODE_SEED: [u8; 32] = [0x42; 32];
+
+/// The seed of the record's *second* box — where a session can be minted
+/// without ever standing on this process's own box, so a cell can hand it
+/// to a door that is not the one it came from.
+const OTHER_SEED: [u8; 32] = [0x43; 32];
 
 /// The seed of the fixture family root: fixed, so a cell can mint a record
 /// (`a_record`) and the signer's record agree without passing a key around.
@@ -113,17 +121,22 @@ pub(crate) fn box_name(seed: [u8; 32]) -> String {
 }
 
 /// **The record this process's box-signed sessions verify against**, minted
-/// once and handed to the one plane.
+/// once and handed to the one plane. It names two boxes — this process's
+/// ([`NODE_SEED`]) and [`OTHER_SEED`]'s — so a token minted under either
+/// key verifies at any door here: the client's half of `replication.md`'s
+/// "Sessions work at any box". The fixture lays the production spelling of
+/// a record in force down beside it (`root.pub` + `pool/fed/doc.json`, the
+/// [`Fed::sign`] write), while the doors read it through the plane.
 ///
-/// It rides the *plane*, not a `fed/doc.json` the disk reader stumbles on,
-/// and that is load-bearing in this binary: [`auth::session::doc_in_force`]
+/// That route is load-bearing in this binary: [`auth::session::doc_in_force`]
 /// falls back to a disk reader that reads `POOL_FOLDER` and `K_ROOT_PUB`
 /// through process-wide `lazy_static`s, and any fed test that receives a doc
 /// calls `common::init::pool()` on the way and latches `POOL_FOLDER` to the
 /// dev/default path before a fixture can point it at its own. The plane's
-/// doc is read first, so it is immune to that race. (`docs/family_client.md`,
-/// “What retires from `conn`”: [`token`] and `conn_blind::expired_token`
-/// become box-signed fixtures; F4 notes the doors need a record in force.)
+/// doc is read first, so it is immune to that race — the same call `lanli`'s
+/// `test_env` makes, for the same reason. (`docs/family_client.md`, "What
+/// retires from `conn`": [`token`] and `conn_blind::expired_token` become
+/// box-signed fixtures; F4 notes the doors need a record in force.)
 pub(crate) fn session_fed() -> Arc<Fed> {
 	static FED: OnceLock<Arc<Fed>> = OnceLock::new();
 	FED
@@ -137,14 +150,23 @@ pub(crate) fn session_fed() -> Arc<Fed> {
 			fs::write(dir.join("root.pub"), root.public()).unwrap();
 			let node_pk = WireKey::from_bytes(NODE_SEED).public();
 			let fed = Fed::open(&dir.join("pool"), root.public()).unwrap();
-			fed
-				.sign(
-					&root,
-					&Doc::bootstrap_at(&Doc::node_name(&node_pk), node_pk, "test", vec![
-						"http://test.local:4000".into(),
-					]),
-				)
-				.unwrap();
+			let mut doc = Doc::bootstrap_at(&Doc::node_name(&node_pk), node_pk, "test", vec![
+				"http://test.local:4000".into(),
+			]);
+			// The second box, so "minted at one, read at another" has a box
+			// to name: one record, two keys, either one verifies.
+			let other_pk = WireKey::from_bytes(OTHER_SEED).public();
+			doc.boxes.insert(Doc::node_name(&other_pk), BoxEntry {
+				key: other_pk,
+				household: "test".into(),
+				share: 1,
+				at: vec!["http://test.local:4001".into()],
+				root: false,
+				blind: false,
+				mobile: false,
+				pin: vec![],
+			});
+			fed.sign(&root, &doc).unwrap();
 			Arc::new(fed)
 		})
 		.clone()
@@ -210,8 +232,23 @@ pub(crate) fn signer() -> auth::session::Signer {
 /// record, `aud` = `talebox`, signed with the node key every door's record
 /// enrolls.
 pub(crate) fn token(user: &str) -> String {
-	use pasetors::claims::Claims;
 	let signer = signer();
+	session_signed(&signer, user)
+}
+
+/// **A real session minted at the record's second box**: same shape, but
+/// `iss` = [`OTHER_SEED`]'s name — a token whose holder has never stood on
+/// this process's box, for the door that reads it anyway.
+pub(crate) fn token_from_other(user: &str) -> String {
+	let public = WireKey::from_bytes(OTHER_SEED).public();
+	let signer = auth::session::Signer::from_seed(Doc::node_name(&public), OTHER_SEED)
+		.expect("a fixed 32-byte seed is a valid Ed25519 secret");
+	session_signed(&signer, user)
+}
+
+/// The wire shape both session fixtures mint.
+fn session_signed(signer: &auth::session::Signer, user: &str) -> String {
+	use pasetors::claims::Claims;
 	let mut claims = Claims::new().unwrap();
 	claims.issuer(&signer.name).unwrap();
 	claims.audience(auth::session::AUDIENCE).unwrap();
@@ -1345,4 +1382,54 @@ async fn a_journal_queued_at_one_box_drains_at_the_next() {
 		"and what had already landed stayed there"
 	);
 	stopped(&handle, &mut rx).await;
+}
+
+// ── F4: a session at any box ─────────────────────────────────────────────
+
+/// **A session minted at one box is read at another.** The record in force
+/// ([`session_fed`]'s, whose `root.pub` + `fed/doc.json` the fixture lays
+/// down) names two boxes; the device's session is minted under the *second*
+/// box's key — `iss` = that box — and offered at a door that is not where
+/// it was minted. The door's auth middleware resolves `iss` against the
+/// record, finds the key, and lets the client in: which door answered is no
+/// part of who the client is (`docs/replication.md`, "Identity under
+/// replication"; the client's half of "Sessions work at any box").
+#[tokio::test]
+async fn a_session_minted_at_one_box_is_read_at_another() {
+	let tmp = TmpDir::new("conn_any_box");
+	let door_a = door(
+		Fence::solo("kilim", "chunk"),
+		Arc::new(RwLock::new(ChunkDB::default())),
+	)
+	.await;
+	let door_b = door(
+		Fence::solo("kilim", "chunk"),
+		Arc::new(RwLock::new(ChunkDB::default())),
+	)
+	.await;
+	// One session, minted at the record's second box.
+	let tok = token_from_other("john");
+
+	// Offered at B: the client comes Online and its note lands there.
+	let journal_b = tmp.0.join("journal_b");
+	let (handle_b, mut rx_b) = core_with_token(&door_b.node, &journal_b, Some(tok.clone()));
+	online(&handle_b, &mut rx_b).await;
+	let id = client::proto::mint_op();
+	handle_b.write(&format!("chunks/{id}/value"), "# Minted over there\n", None);
+	let (_, outcome, landed) = acked(&mut rx_b, 1).await.remove(0);
+	assert_eq!(outcome, Outcome::Created);
+	assert_eq!(landed.as_deref(), Some(id.as_str()));
+	assert!(
+		value_at(&door_b.db, &id).is_some(),
+		"B read the session and took the write"
+	);
+	assert!(value_at(&door_a.db, &id).is_none(), "A never heard of it");
+	stopped(&handle_b, &mut rx_b).await;
+
+	// …and the very same token is at home at A too: both doors stand on the
+	// one record in force, so neither one is *the* box of this session.
+	let journal_a = tmp.0.join("journal_a");
+	let (handle_a, mut rx_a) = core_with_token(&door_a.node, &journal_a, Some(tok));
+	online(&handle_a, &mut rx_a).await;
+	stopped(&handle_a, &mut rx_a).await;
 }

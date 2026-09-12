@@ -407,7 +407,8 @@ covers = [
 	"slepau/talebox/src/fed/tests/reach.rs:a_card_whose_only_road_is_its_relay_is_dialed_when_the_seed_is_empty",
 	"slepau/talebox/src/fed/tests/reach.rs:the_relay_word_is_the_boxes_name_in_front_of_the_base",
 	"client/src/family/tests.rs:a_card_whose_only_road_is_its_relay_is_dialed_when_the_seed_is_empty",
+	"slepau/talebox/src/fed/tests/conn_driver.rs:a_session_minted_at_one_box_is_read_at_another",
 ]
 pending = [
-	"the rest of the road is unbuilt: F4–F7's session storage, multi-family config and residue reconciliation have no cells here yet; W8's `test fed` checks would close the walk — a bare key and no cookie at both real doors, and a new epoch reaching a real directory. The any-box live leg is covered now (the join cell was un-ignored 2026-09-11).",
+	"the rest of the road is unbuilt: F6–F7's multi-family config and residue reconciliation have no cells here yet; W8's `test fed` checks would close the walk — a bare key and no cookie at both real doors, and a new epoch reaching a real directory. The any-box live legs are covered now (the join cell was un-ignored 2026-09-11; the session cell landed with F4).",
 ]

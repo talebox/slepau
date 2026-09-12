@@ -7,12 +7,14 @@
 //! [`read_answer`]'s idle deadline, so a door that accepts and never
 //! answers is an error the caller can act on (DACRU-2, P7).
 //!
-//! **One-shots obey the dial plan.** Every helper here tries the
+//! **One-shots obey the dial plan.** Every one-shot helper here tries the
 //! connection's current target first and steps to the next box on a
 //! *transport* failure only — an HTTP answer, 2xx or 500, is the box's word
 //! and never causes a hop. Uploads are the exception by design: the drain
 //! hands [`Uploader::post`] the box it is standing on, so a photo goes
-//! exactly where the session is.
+//! exactly where the session is. [`post_raw_at`] is the renewal walk's
+//! one-box ask: the walk does its own stepping — a refusal included
+//! (`docs/family_client.md`, "Sessions") — so the helper itself never hops.
 
 use std::{future::Future, path::PathBuf, pin::Pin, time::Duration};
 
@@ -376,6 +378,29 @@ pub async fn post_raw_with(
 	body: &[u8],
 ) -> Result<(u16, String), String> {
 	send_raw(cfg, "POST", endpoint, token, content_type, headers, body).await
+}
+
+/// **[`post_raw`] at one named target**: one request, one door, no plan.
+/// The renewal's walk asks each box in turn, and the signed request it
+/// carries must name the box it actually reaches — a helper that hopped on
+/// its own would put one box's host on another box's wire.
+pub(super) async fn post_raw_at(
+	target: &Target,
+	endpoint: &str,
+	token: Option<&str>,
+	content_type: &str,
+	body: &[u8],
+) -> Result<(u16, String), String> {
+	send_body_at(
+		target,
+		"POST",
+		endpoint,
+		token,
+		content_type,
+		&[],
+		Body::Bytes(body),
+	)
+	.await
 }
 
 /// [`post_raw_with`] with the verb spelled out. Everything the ingest side

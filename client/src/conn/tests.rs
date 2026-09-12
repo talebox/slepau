@@ -11,6 +11,7 @@ use std::{
 	time::Duration,
 };
 
+use ed25519_dalek::{Signer, SigningKey};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use tokio::{
@@ -37,9 +38,11 @@ use super::{
 use crate::{
 	MutexRecover,
 	envelope::MintRequest,
+	family::{Boot, BootOrigin, FamilyCell, store::Store},
 	journal::{Entry, Journal, Outcome, now_secs},
 	pocket::{Bundle, Pocket},
 	proto::{self, MessageType, SocketMessage, remint_resource},
+	record::SignedRecord,
 	secret,
 	test_env::TmpDir,
 	union::{Cargo, Landings, Offer},
@@ -1846,6 +1849,196 @@ async fn a_renewal_the_door_refuses_leaves_the_old_session_and_says_so() {
 		"the door's own reason: {}",
 		heard[0].1
 	);
+}
+
+// ── the renewal's walk (F4) ───────────────────────────────────────────
+
+/// The sentence a box without auth's pen answers with — `common::fenced`'s
+/// `Display`, naming the family's single auth writer. A record whose `auth`
+/// names one writer makes every other box refuse to mint, and this is the
+/// refusal `auth::refresh` hands back verbatim.
+const FENCED: &str =
+	"'auth' is owned by 'anna' now; this node serves reads of it and refuses writes";
+
+/// One loopback `/auth/refresh` door: parses each posted [`MintRequest`]
+/// (a real box would verify it), keeps them for the asserts, and answers
+/// what `reply` says. `None` from `reply` is a wire that never answered.
+async fn renew_door(
+	reply: impl Fn(&MintRequest) -> Option<(u16, String)> + Send + 'static,
+) -> (String, Arc<std::sync::Mutex<Vec<MintRequest>>>) {
+	let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+	let at = format!("http://{}", listener.local_addr().unwrap());
+	let asks = Arc::new(std::sync::Mutex::new(Vec::new()));
+	let seen = asks.clone();
+	tokio::spawn(async move {
+		while let Ok((mut stream, _)) = listener.accept().await {
+			let Some(body) = posted(&mut stream).await else {
+				continue;
+			};
+			let Ok(request) = serde_json::from_slice::<MintRequest>(&body) else {
+				continue;
+			};
+			seen.mlock().push(request.clone());
+			let Some((status, body)) = reply(&request) else {
+				continue;
+			};
+			let answer = format!(
+				"HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n\
+				 content-length: {}\r\nconnection: close\r\n\r\n{body}",
+				body.len()
+			);
+			stream.write_all(answer.as_bytes()).await.ok();
+			stream.shutdown().await.ok();
+		}
+	});
+	(at, asks)
+}
+
+/// The body of one POST, once its head and its whole content-length have
+/// arrived; `None` for a connection that hung up first.
+async fn posted(stream: &mut tokio::net::TcpStream) -> Option<Vec<u8>> {
+	let mut raw = Vec::new();
+	let mut chunk = [0u8; 4096];
+	loop {
+		if let Some(at) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+			let head = String::from_utf8_lossy(&raw[..at]).to_ascii_lowercase();
+			let len: usize = head
+				.lines()
+				.find_map(|l| l.strip_prefix("content-length:"))
+				.and_then(|v| v.trim().parse().ok())?;
+			if raw.len() >= at + 4 + len {
+				return Some(raw[at + 4..at + 4 + len].to_vec());
+			}
+		}
+		let n = stream.read(&mut chunk).await.ok()?;
+		if n == 0 {
+			return None;
+		}
+		raw.extend_from_slice(&chunk[..n]);
+	}
+}
+
+/// A door that mints: seals `token` to the asking device, the way
+/// `auth`'s refresh answers.
+fn mints(
+	token: &'static str,
+) -> impl Fn(&MintRequest) -> Option<(u16, String)> + Send + 'static {
+	move |request| {
+		let envelope = Envelope::seal(
+			&request.id,
+			&request.device,
+			"token",
+			token.as_bytes(),
+			request.until_secs,
+		)
+		.expect("a device key to seal to");
+		Some((200, serde_json::to_string(&envelope).unwrap()))
+	}
+}
+
+/// A client family cell whose record names `boxes` — `(name, at)` pairs,
+/// in the BTreeMap order the plan walks — signed for real, the way F3's
+/// dial cells build theirs.
+fn two_box_cell(tmp: &TmpDir, boxes: &[(&str, &str)]) -> Arc<FamilyCell> {
+	fn pen() -> SigningKey { SigningKey::from_bytes(&rand::random()) }
+	fn key_of(pen: &SigningKey) -> [u8; 32] { pen.verifying_key().to_bytes() }
+	let root = pen();
+	let keys: Vec<SigningKey> = boxes.iter().map(|_| pen()).collect();
+	let mut body = format!(
+		"format = 1\nepoch = 1\nroot = \"ed25519:{}\"\n",
+		hex::encode(key_of(&root))
+	);
+	for ((name, at), key) in boxes.iter().zip(&keys) {
+		body.push_str(&format!(
+			"\n[boxes.{name}]\nkey = \"ed25519:{}\"\nat = [\"{at}\"]\nroot = false\n\
+			 blind = false\nmobile = false\n",
+			hex::encode(key_of(key))
+		));
+	}
+	let mut payload = b"talebox-doc-v1".to_vec();
+	payload.extend_from_slice(&(body.len() as u32).to_le_bytes());
+	payload.extend_from_slice(body.as_bytes());
+	let signed = SignedRecord {
+		doc: body,
+		root: key_of(&root),
+		sig: root.sign(&payload).to_bytes(),
+	};
+	let record = signed.verify(&key_of(&root)).unwrap();
+	let store = Store::open(&**tmp).unwrap();
+	FamilyCell::from_boot(store, Boot {
+		signed,
+		record,
+		origin: BootOrigin::Source("test".into()),
+		behind: Vec::new(),
+	})
+}
+
+/// A config over `family` standing on `target` — the answering box, first
+/// in the plan wherever the memory would have put it.
+fn family_cfg(family: Arc<FamilyCell>, target: Target) -> Config {
+	Config {
+		target,
+		stream: "/chunk/stream".into(),
+		brotli: false,
+		primary: true,
+		pocket: None,
+		family: Some(family),
+		connector: None,
+	}
+}
+
+/// **The renewal asks the answering box and steps past a refusal** — the
+/// single-writer family: the box in hand serves `auth` reads and refuses
+/// to mint, naming the writer; the walk lands on the writer and mints
+/// there, each box asked exactly once. `last_good` says the writer, and it
+/// is still asked second: the box in hand is what gets asked, never a
+/// remembered address. The request each door sees names that door.
+#[tokio::test]
+async fn a_fenced_renewal_steps_to_the_writer_without_spinning() {
+	let dir = TmpDir::new("client_conn", "renew_writer");
+	let (mint_at, mint_asks) = renew_door(mints("fresh.token")).await;
+	let (fenced_at, fenced_asks) = renew_door(|_| Some((401, FENCED.to_string()))).await;
+	let family = two_box_cell(&dir, &[("anna", &mint_at), ("zoe", &fenced_at)]);
+	let (anna, zoe) = (
+		Target::parse(&mint_at).unwrap(),
+		Target::parse(&fenced_at).unwrap(),
+	);
+	family.answered(&anna);
+	let cfg = family_cfg(family, zoe.clone());
+	let key = DeviceKey::mint();
+
+	assert_eq!(
+		refresh(&cfg, &key, "john").await.as_deref(),
+		Ok("fresh.token"),
+		"the writer minted it"
+	);
+	let fenced = fenced_asks.mlock();
+	let minted = mint_asks.mlock();
+	assert_eq!(fenced.len(), 1, "the answering box asked once; no spin");
+	assert_eq!(minted.len(), 1, "the writer asked once");
+	assert_eq!(
+		fenced[0].host, zoe.host,
+		"the request named the box it reached"
+	);
+	assert_eq!(minted[0].host, anna.host, "…and the next its own");
+	assert!(fenced[0].verified() && minted[0].verified());
+}
+
+/// **No box can mint: the walk ends.** The box in hand is a dead wire — a
+/// hop like any other — and the next door refuses by name; each target is
+/// tried once, and the last door's sentence is the reason that comes back.
+#[tokio::test]
+async fn a_renewal_no_box_answers_ends_with_the_last_doors_reason() {
+	let dir = TmpDir::new("client_conn", "renew_all_refused");
+	let (fenced_at, fenced_asks) = renew_door(|_| Some((401, FENCED.to_string()))).await;
+	let dead = Target::parse("http://127.0.0.1:1").unwrap();
+	let family = two_box_cell(&dir, &[("anna", &fenced_at), ("zoe", "http://127.0.0.1:1")]);
+	let cfg = family_cfg(family, dead);
+	let key = DeviceKey::mint();
+
+	let err = refresh(&cfg, &key, "john").await.unwrap_err();
+	assert!(err.contains("owned by 'anna' now"), "{err}");
+	assert_eq!(fenced_asks.mlock().len(), 1, "asked once; no spin");
 }
 
 /// The JSON GET's two shapes of not-here: the node's own 404, and

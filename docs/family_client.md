@@ -409,7 +409,8 @@ missed five compile-forced fixture sites — `client/src/conn/tests.rs`,
 — and dacru's token leaf stays legacy until F7; both are noted so F7
 sweeps them.)
 
-**F4 — sessions.** The client asks the answering box for renewal and
+**F4 — sessions (built 2026-09-11).** The client asks the answering box
+for renewal and
 falls through to the next on failure; `MintRequest.host` is the target's
 host; fixtures mint box-signed tokens — which means the driver's two
 doors need a record in force (`K_ROOT_PUB` + a `fed/doc.json`), so the
@@ -419,6 +420,20 @@ and offered to B — the client's half of `replication.md`'s "Sessions
 work at any box"). A family that names a single auth writer gets a named
 refusal and the client steps to that box; the wave asserts it does not
 spin.
+
+*As built:* `renew::refresh` walks the dial plan — the current target
+first, one `refresh_at` per target (`conn/http.rs::post_raw_at`), a
+transport failure or a non-200 stepping on, the last door's reason
+surfaced when nobody answers; each request is built per target so
+`host` is that box's host. Cells:
+`a_fenced_renewal_steps_to_the_writer_without_spinning` and
+`a_renewal_no_box_answers_ends_with_the_last_doors_reason` in
+`client/src/conn/tests.rs` (behind the `conn` feature), and the driver
+cell above. The driver's record reaches the doors **by bytes on disk**
+(`root.pub` + `pool/fed/doc.json` laid down by `session_fed`, read
+through the process plane) rather than by pointing `K_ROOT_PUB` at the
+fixture — the disk reader's `lazy_static`s latch once per test binary and
+other fed tests get there first.
 
 **F5 (built 2026-09-11) — the app boots key-first.** `core.rs` (~1,900 lines, touched, so
 §5 applies) splits into `core/mod.rs`, `core/family.rs` (store, boot,

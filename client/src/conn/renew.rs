@@ -1,13 +1,20 @@
 //! Renewing at the answering box: the same signed mint-request a pocket
 //! carries, asked at the door instead — and the memory that keeps a mount
 //! from asking on every connect.
+//!
+//! **The walk is the dial plan's**: the box the session is standing on is
+//! asked first, and a transport failure or a refusal steps to the next
+//! target, each box asked once. A family that names a single auth writer
+//! refuses at every box but that one by name, so the walk lands there
+//! instead of asking a door that may not mint. Every ask is signed for the
+//! box it reaches ([`MintRequest::host`]), never for a remembered address.
 
 use std::{path::Path, sync::Arc, time::Duration};
 
 use log::{debug, warn};
 use tokio::{sync::mpsc, time::Instant};
 
-use super::{Config, http::post_raw};
+use super::{Config, Target, http::post_raw_at};
 use crate::{
 	envelope::{Envelope, MintRequest},
 	journal::{Journal, now_secs},
@@ -48,21 +55,44 @@ pub fn due(token: &str, now: u64) -> bool {
 		.is_some_and(|c| c.exp.saturating_sub(now) < refresh_ahead(c.life()))
 }
 
-/// **Asks the answering box for a fresh session** (D7 without the pocket):
-/// `user`'s, signed by this device, answered with an envelope only this
-/// device can open. The token in hand isn't sent — the box knows this key
-/// from a login, and that is what vouches — so this works exactly as well
-/// the morning after a cliff as the evening before it.
+/// **Asks the answering box for a fresh session, then walks the plan**
+/// (D7 without the pocket): `user`'s, signed by this device, answered with
+/// an envelope only this device can open. The token in hand isn't sent —
+/// the box knows this key from a login, and that is what vouches — so this
+/// works exactly as well the morning after a cliff as the evening before
+/// it.
 ///
-/// `Err` is the door's reason in a person's words, or the wire's. The
-/// next-box fall-through is F4's (`docs/family_client.md`'s retire row 5);
-/// here the request goes to the box the session answered at.
+/// The current target — the box the session is standing on, never a
+/// remembered one — answers first. A transport failure or an HTTP refusal
+/// steps to the next dial-plan target, each box asked at most once and
+/// with a request built for *that* box, so `host` names the door the ask
+/// actually reached. A family that names one auth writer refuses elsewhere
+/// by name and this walk lands on the writer. `Err` is the last door's
+/// reason in a person's words, or the wire's.
 pub async fn refresh(
 	cfg: &Config,
 	key: &DeviceKey,
 	user: &str,
 ) -> Result<String, String> {
-	let host = cfg.target.host.clone();
+	let mut last = None;
+	for target in cfg.targets(&[]) {
+		match refresh_at(&target, key, user).await {
+			Ok(fresh) => return Ok(fresh),
+			Err(reason) => last = Some(reason),
+		}
+	}
+	Err(last.unwrap_or_else(|| "There's no box in this family to ask.".into()))
+}
+
+/// One ask at one door: the request is signed for this target, so the box
+/// that answers is the box the request named. A non-200 is the box's word
+/// — the caller decides whether it steps on.
+async fn refresh_at(
+	target: &Target,
+	key: &DeviceKey,
+	user: &str,
+) -> Result<String, String> {
+	let host = target.host.clone();
 	let now = now_secs();
 	let request = MintRequest::new(
 		user,
@@ -73,7 +103,7 @@ pub async fn refresh(
 	);
 	let body = serde_json::to_vec(&request).map_err(|err| err.to_string())?;
 	let (status, answer) =
-		post_raw(cfg, REFRESH_POST, None, "application/json", &body).await?;
+		post_raw_at(target, REFRESH_POST, None, "application/json", &body).await?;
 	if status != 200 {
 		let reason = answer.trim();
 		return Err(if reason.is_empty() {

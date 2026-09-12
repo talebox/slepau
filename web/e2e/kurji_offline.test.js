@@ -26,20 +26,28 @@ const BIN = process.env.E2E_CORE_BIN
 const DEAD = "http://127.0.0.1:1"
 
 /**
- * The lane's key-first env, when it hands one over: `TALEBOX_ROOT` plus a
- * record file (`TALEBOX_RECORD`), which `test.nu` exports. A case that asks
- * for `DEAD` is asking for an unreachable box on purpose, so it keeps the
- * address road: the keys are overridden to `undefined`, which `spawn`
- * drops from the child's environment.
+ * The lane's key-first env: `TALEBOX_ROOT` plus a record file
+ * (`TALEBOX_RECORD`), which `test.nu` exports. A case that asks for `DEAD`
+ * is asking for an unreachable box on purpose — it gets the same family and
+ * root with the lane's dead-addressed record (`E2E_DEAD_RECORD`), so it
+ * boots key-first, spools beside the family's own journal, and reports an
+ * honest offline instead of the retired address road's `<data>/spool`.
  */
-const family_env = (node) => {
-	const keys = ["TALEBOX_ROOT", "TALEBOX_RECORD", "TALEBOX_DIRECTORY"]
-	const out = {}
-	for (const key of keys) out[key] = node === DEAD ? undefined : process.env[key]
-	return out
-}
+const family_env = (node) => ({
+	TALEBOX_ROOT: process.env.TALEBOX_ROOT,
+	TALEBOX_RECORD:
+		node === DEAD ? process.env.E2E_DEAD_RECORD : process.env.TALEBOX_RECORD,
+	TALEBOX_DIRECTORY: "0",
+})
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+/**
+ * A family's own leaves, key-first: the journal, the spool and the caches
+ * all live under the root's hex (docs/family_client.md, "What a client
+ * stores"). The address road's `<data>/spool` is F7's residue.
+ */
+const family_dir = (data) => join(data, "families", process.env.TALEBOX_ROOT)
 
 /** Every core we've started, so a failing test can't leave one holding stdio */
 const running = new Set()
@@ -221,11 +229,11 @@ test("an airplane-mode photo lands home, and the retry makes no duplicate", asyn
 	assert.deepEqual(p.resources, [queued.resource])
 
 	// The bytes are beside the journal, not inside it
-	const spool = join(data, "spool")
+	const spool = join(family_dir(data), "spool")
 	const spooled = readdirSync(spool).filter((n) => !n.endsWith(".try"))
 	assert.equal(spooled.length, 1, `one spooled photo: ${spooled}`)
 	assert.equal(statSync(join(spool, spooled[0])).size, bytes.length)
-	const journal = statSync(join(data, "journal")).size
+	const journal = statSync(join(family_dir(data), "journal")).size
 	assert.ok(journal < 1024, `the journal only carries a reference: ${journal} bytes`)
 
 	// 2. kill -9 mid-queue: the photo is a real file and so is the entry

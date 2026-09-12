@@ -161,6 +161,10 @@ export def "test e2e" [--release, --one-binary] {
 		# the boot from asking a real directory.
 		TALEBOX_ROOT: $stack.root
 		TALEBOX_RECORD: $stack.record
+		# The same family with its box at a dead address: the suite's
+		# "nobody home" halves are key-first too, so they queue under the
+		# family's own journal and drain to the real record on reunion.
+		E2E_DEAD_RECORD: $stack.dead_record
 		TALEBOX_DIRECTORY: "0"
 	}
 

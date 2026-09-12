@@ -33,6 +33,59 @@ export def lanes []: nothing -> record {
 	}
 }
 
+# **A second signed record: the same family, its one box at a dead address.**
+#
+# The key-first client boots from a record, not an address (F3/F5; the bare
+# `TALEBOX_NODE` road is F7's residue), so a suite that wants "nobody home"
+# has to hand it a record whose box is unreachable — and only the root key
+# can sign one. Signed in a scratch copy of `fed/`, so the stack's own
+# record in force is never touched.
+def stack_dead_record [
+	t: string
+	root: string
+	profile: string
+	node: string
+]: nothing -> string {
+	let exe = $"($root)/target/($profile)/talebox"
+	let scratch = $"($t)/deadpool"
+	rm -rf $scratch
+	mkdir $"($scratch)/fed"
+	# The scratch pool starts with **no record in force**, so `Fed::sign` cuts
+	# the dead record at epoch 1 — the same epoch the live record is on, and
+	# the live one is then re-signed to epoch 2 below. That ordering is the
+	# point: a cached dead record must be *older* than the live one, or the
+	# family cell's rollback fence would rightly keep the dead box at reunion
+	# and the suite would prove nothing. (`Fed::sign` bumps past whatever is
+	# in force, so copying the live record here would land both on epoch 2.)
+	let body = (open $"($t)/pool/fed/doc.json" | get doc | str replace --all $node "http://127.0.0.1:1")
+	$body | save --force $"($t)/dead.doc.toml"
+	let args = [
+		doc sign --file $"($t)/dead.doc.toml"
+		--pool $scratch
+		--k-family $"($t)/family.k"
+		--k-node $"($t)/node.k"
+		--k-root $"($t)/root.k"
+		--k-root-pub $"($t)/root.pub"
+	]
+	let r = (^$exe ...$args | complete)
+	if $r.exit_code != 0 {
+		error make {msg: $"`talebox doc sign --file` (the dead record) failed \(($r.exit_code)\):\n($r.stdout)($r.stderr)"}
+	}
+	# …and the live record moves one epoch ahead of it, so a client that
+	# cached the dead one moves forward at reunion instead of holding still.
+	let grew = (^$exe doc sign
+		--pool $"($t)/pool"
+		--k-family $"($t)/family.k"
+		--k-node $"($t)/node.k"
+		--k-root $"($t)/root.k"
+		--k-root-pub $"($t)/root.pub"
+		| complete)
+	if $grew.exit_code != 0 {
+		error make {msg: $"`talebox doc sign` (the live record) failed \(($grew.exit_code)\):\n($grew.stdout)($grew.stderr)"}
+	}
+	$"($scratch)/fed/doc.json"
+}
+
 # The lanes the stack's family lives on — see `stack_family`.
 #
 # The stack's door, the one address its epoch-1 record names: the same
@@ -105,6 +158,12 @@ def stack_keys [t: string]: nothing -> record {
 		K_SECRET: $"($t)/secret.k"
 		K_FAMILY: $"($t)/family.k"
 		K_NODE: $"($t)/node.k"
+		# Sessions are box-key-signed against the record in force, and every
+		# service verifies against the root public half — a lane that signed
+		# its own record but handed the services no root refused every
+		# session (and auth panicked minting the first).
+		K_ROOT: $"($t)/root.k"
+		K_ROOT_PUB: $"($t)/root.pub"
 		REVOKED_PATH: $"($t)/revoked.json"
 		REVOKED_CARRY_PATH: $"($t)/revoked.carry.json"
 		DEVICES_PATH: $"($t)/devices.json"
@@ -126,6 +185,13 @@ def one_env [name: string, port: int, t: string, keys: record]: nothing -> recor
 		DB_BACKUP_FOLDER: $"($t)/($name)_back"
 		DB_PATH_LOG: $"($t)/vreji_($name)"
 		RATE_LIMIT_FACTOR: "1000"
+		# The per-service stack must seal and read the record in *its own*
+		# pool: sessions are box-key-signed against the record in force, and
+		# without this the caller's ambient `POOL_FOLDER` (the dev shell's
+		# `.tmp/pool`) leaks in — the lane's auth then verifies against the
+		# dev family and the stack's own record goes unread.
+		POOL_FOLDER: $"($t)/pool"
+		POOL_HOUSEHOLD: "stack"
 	}
 }
 
@@ -363,7 +429,7 @@ export def fed_session [door: string, user: string, pass: string]: nothing -> st
 }
 
 # Brings up nginx + the services in the background and returns
-# `{node, root, record, ws, dir, ports, profile, names}`. Wipes the previous
+# `{node, root, record, dead_record, ws, dir, ports, profile, names}`. Wipes the previous
 # stack's data: a fresh db every time is the point. `root`/`record` are the
 # stack's family — the key-first env a client boots from.
 #
@@ -427,7 +493,10 @@ export def "stack up" [
 	# and never from an address (docs/family_client.md, F5).
 	let node = (stack_node $ports)
 	let family = (stack_family $t $root $profile $node)
-	print $"[(($label))] family ready \(root ($family.root | str substring 0..8)…, record ($family.record))"
+	# A key-first client with nobody home: the same family, its box moved to a
+	# dead address (the core suite's offline halves).
+	let dead_record = (stack_dead_record $t $root $profile $node)
+	print $"[(($label))] family ready \(root ($family.root | str substring 0..8)…, record ($family.record))\(, dead record ($dead_record))…"
 
 	# Leftovers from an interrupted run would hold our ports — the weather
 	# shim's too, which a previous `--weather` run may hold.
@@ -505,6 +574,7 @@ export def "stack up" [
 		node: $node
 		root: $family.root
 		record: $family.record
+		dead_record: $dead_record
 		ws: $"ws://chunk.localhost:($ports.nginx)"
 		dir: $t
 		ports: $ports

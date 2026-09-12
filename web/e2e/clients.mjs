@@ -267,13 +267,16 @@ export class Core {
 		this.events = []
 		this.waiters = []
 		running.add(this)
-		// Key first only for the lane's own door: a core pointed anywhere
-		// else (`DEAD`, or a `Gate` that speaks for the stack) is asking
-		// for the address road, so the family env is dropped for it.
+		// Key first for the lane's own door, and for `DEAD` — the same family
+		// with its box at the lane's dead address, so an offline core queues
+		// under the family's own journal and reconnects by reading the live
+		// record. Any other address (a `Gate` that speaks for the stack) is
+		// asking for the address road: the family env is dropped for it.
 		const env = { ...process.env }
-		if (node !== BASE)
+		if (node !== BASE && node !== DEAD)
 			for (const key of ["TALEBOX_ROOT", "TALEBOX_RECORD", "TALEBOX_DIRECTORY"])
 				delete env[key]
+		if (node === DEAD) env.TALEBOX_RECORD = process.env.E2E_DEAD_RECORD
 		this.proc = spawn(CORE_BIN, [], {
 			env: {
 				...env,

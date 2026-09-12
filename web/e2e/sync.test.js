@@ -44,22 +44,13 @@ let laptop
 
 /**
  * A core with the lane's key-first env in place, when there is one:
- * `clients.mjs`'s `Core` spreads `process.env`, so the root and the record
- * file only have to be in it for the spawn. `DEAD` is an address-road case
- * (an unreachable box on purpose), so it runs with the family env removed;
- * F5 folds this into `clients.mjs` once `test.nu` exports
- * `TALEBOX_ROOT`/`TALEBOX_RECORD`.
+ * `clients.mjs`'s `Core` spreads `process.env` and swaps the record for the
+ * lane's dead-addressed one when the node is `DEAD`, so the offline half
+ * queues under the family's own journal and the reunion half is a forward
+ * step to the live record. The wrapper stays for the call sites' spelling.
  */
 function core_at(data, node) {
-	const keys = ["TALEBOX_ROOT", "TALEBOX_RECORD", "TALEBOX_DIRECTORY"]
-	const saved = keys.map((key) => [key, process.env[key]])
-	if (node === DEAD) for (const key of keys) delete process.env[key]
-	const core = new Core(data, node)
-	for (const [key, value] of saved) {
-		if (value === undefined) delete process.env[key]
-		else process.env[key] = value
-	}
-	return core
+	return new Core(data, node)
 }
 
 before(async () => {

@@ -294,13 +294,14 @@ test("the owner going away shows up, and coming back needs no reload", async (t)
 	assert.equal(await at_home(second), undefined)
 
 	// The box comes back on the same address. Nobody reloads anything: the
-	// reconnect backoff starts at 10s (client/src/conn.rs), so this waits
-	// well past it rather than racing it.
+	// reconnect backoff caps at 60s (client/src/conn), so a 60s budget can
+	// expire one attempt short of the cap — give it the cap plus a full
+	// extra attempt rather than racing the scheduler.
 	core.forget()
 	await gate.heal()
 	await core.waitFor(
 		(e) => e.event === "acked" && e.id === second,
-		60000,
+		120000,
 		"the queue to drain by itself"
 	)
 	const recovered = await core.waitFor(

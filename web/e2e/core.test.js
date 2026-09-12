@@ -29,18 +29,19 @@ const BIN = process.env.E2E_CORE_BIN
 const DEAD = "http://127.0.0.1:1"
 
 /**
- * The lane's key-first env, when it hands one over: `TALEBOX_ROOT` plus a
- * record file (`TALEBOX_RECORD`), which `test.nu` exports. A case that asks
- * for `DEAD` is asking for an unreachable box on purpose, so it keeps the
- * address road: the keys are overridden to `undefined`, which `spawn`
- * drops from the child's environment.
+ * The lane's key-first env: `TALEBOX_ROOT` plus a record file
+ * (`TALEBOX_RECORD`), which `test.nu` exports. A case that asks for `DEAD`
+ * is asking for an unreachable box on purpose — it gets the same family and
+ * root with the lane's dead-addressed record (`E2E_DEAD_RECORD`), so it
+ * boots key-first, queues under the family's own journal, and reports an
+ * honest offline instead of the retired address road's `<data>/journal`.
  */
-const family_env = (node) => {
-	const keys = ["TALEBOX_ROOT", "TALEBOX_RECORD", "TALEBOX_DIRECTORY"]
-	const out = {}
-	for (const key of keys) out[key] = node === DEAD ? undefined : process.env[key]
-	return out
-}
+const family_env = (node) => ({
+	TALEBOX_ROOT: process.env.TALEBOX_ROOT,
+	TALEBOX_RECORD:
+		node === DEAD ? process.env.E2E_DEAD_RECORD : process.env.TALEBOX_RECORD,
+	TALEBOX_DIRECTORY: "0",
+})
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 

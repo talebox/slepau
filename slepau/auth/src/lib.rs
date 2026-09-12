@@ -5,7 +5,6 @@ extern crate self as auth;
 
 use std::collections::BTreeSet;
 
-use common::proquint::Quintable;
 use pasetors::claims::Claims;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -62,14 +61,6 @@ pub const CAP_LANLI_READ: &str = "lanli:read";
 /// have, and logs it as the librarian's own hand (`lanli_file`). The
 /// interim service token reads as carrying both caps.
 pub const CAP_LANLI_FILE: &str = "lanli:file";
-
-/// Is this one proquint, and therefore a legal node name?
-///
-/// The closed half of the ID grammar: a node's name is the first quint of
-/// every ID it mints (`common::federation::Doc::node_name`), so anything
-/// that isn't a quint would mint IDs no front door can route back to a
-/// node.
-pub fn is_node_name(v: &str) -> bool { u16::from_quint(v).is_ok() }
 
 /// Reads a `caps` claim value into a set.
 ///

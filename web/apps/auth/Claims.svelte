@@ -4,9 +4,9 @@
 	 *
 	 * One editor, in all four places a claim is drawn: a person's record, the
 	 * household's defaults, an invite (twice) and the member's own room. It
-	 * used to be three, and they had drifted — only `Users.svelte` ever grew
-	 * the `home` picker, and the other two were still a key box, a value box
-	 * and an "Add" that asked a human to know JSON.
+	 * used to be three, and they had drifted — only one of them ever grew a
+	 * real control, and the others were still a key box, a value box and an
+	 * "Add" that asked a human to know JSON.
 	 *
 	 * **Nothing here knows a claim by name.** `claims_shape` — the flattened
 	 * `config/claims.toml`, riding the answers these screens already fetch —
@@ -16,9 +16,9 @@
 	 * has no control because it has no meaning.
 	 *
 	 * The record's map only gains a key where a control was *turned*: every
-	 * control starts in its resting state — `stays local`, `no limit`, every
-	 * tool on, every grant off — and `×` puts it back. That is what keeps a
-	 * person's claims empty until somebody meant something.
+	 * control starts in its resting state — `no limit`, every tool on, every
+	 * grant off — and `×` puts it back. That is what keeps a person's claims
+	 * empty until somebody meant something.
 	 *
 	 * The pure half — decode, the resting rule, the sentence — is
 	 * `claims.js`, so `node --test` can run what a person reads.
@@ -59,8 +59,6 @@
 	export let household = false;
 	/** Look, don't touch: the member's own room, and an invite already minted. */
 	export let readonly = false;
-	/** `DocView.nodes`, for the one control that picks a box. */
-	export let nodes = [];
 	/**
 	 * The box's own list, per claim — `{ tools: [...] }`. A tool the box has
 	 * turned off is off here too (tavla asks box ∩ person), so it draws
@@ -99,21 +97,6 @@
 		dispatch("change", claims);
 		nonce++;
 	}
-
-	// ── the node picker ───────────────────────────────────────────────────
-	/** An `<optgroup>` per household, in the order the doc listed the boxes. */
-	$: houses = (nodes ?? []).reduce((acc, n) => {
-		const g = acc.find((g) => g.household === n.household);
-		if (g) g.items.push(n);
-		else acc.push({ household: n.household, items: [n] });
-		return acc;
-	}, []);
-	/**
-	 * A name the doc no longer lists is still this member's home — dropping
-	 * it from the list would rewrite it behind the admin's back.
-	 */
-	const orphan = (v, nodes) =>
-		v && !(nodes ?? []).some((n) => n.name === v) ? v : "";
 
 	// ── sizes ─────────────────────────────────────────────────────────────
 	// `Size` is bound to, not dispatched from, so a local per claim holds what
@@ -191,33 +174,6 @@
 			<div class="row">
 				<code>{decode("text", value) || claim.resting || "not set"}</code>
 			</div>
-		{:else if claim.kind === "node"}
-			<select
-				class="border"
-				disabled={readonly}
-				value={decode("node", value) ?? ""}
-				on:change={(e) =>
-					e.target.value ? put(claim.name, e.target.value) : drop(claim.name)}
-			>
-				<option value="">{claim.resting}</option>
-				{#each houses as house (house.household)}
-					<optgroup label={house.household}>
-						{#each house.items as node (node.name)}
-							<option value={node.name}
-								>{node.name}{node.is_me ? " — this box" : ""}</option
-							>
-						{/each}
-					</optgroup>
-				{/each}
-				{#if orphan(decode("node", value), nodes)}
-					<option value={decode("node", value)}
-						>{decode("node", value)}</option
-					>
-				{/if}
-			</select>
-			{#if !(nodes ?? []).length && !readonly}
-				<p class="hint">One box, so everything stays local.</p>
-			{/if}
 		{:else if claim.kind === "bytes"}
 			{#if readonly}
 				<div class="row">
@@ -355,8 +311,5 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-	}
-	select {
-		min-width: 12em;
 	}
 </style>

@@ -39,19 +39,6 @@
 	 * already asks twice.
 	 */
 	let shape = [];
-	/** The doc's boxes, for the one control that picks one. */
-	let nodes = [];
-	// Once for the whole page, not once per user, for the same 2/s reason. A
-	// box on its own, or a refusal, leaves the list empty and every home
-	// stays local — which is the truth on a box with no family.
-	actions
-		.get_fed()
-		.then((v) => v.json())
-		.then((v) => {
-			if (!v?.federated || !v.nodes?.length) return;
-			nodes = v.nodes;
-		})
-		.catch(() => {});
 
 	/**
 	 * What this member gets, as a sentence — never a count (§11). Reactive so
@@ -423,7 +410,6 @@
 						</p>
 						<Claims
 							{shape}
-							{nodes}
 							bind:claims={user.claims}
 							whose={user.user}
 						/>

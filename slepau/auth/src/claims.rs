@@ -5,13 +5,13 @@
 //! which knew four claims and described them as JSON because JSON is what the
 //! screen asked a human to type; the same editor lived three times (the
 //! household's defaults, a person's record, an invite — twice) and had
-//! drifted, so only one of them ever grew the `home` picker.
+//! drifted, so only one of them ever grew a real control.
 //!
 //! **Every claim the box reads is in the table and has its own control; there
 //! is no key box, no value box and no "Add."** A person's page shows every
-//! control in its resting state — `stays local`, `no limit`, every tool on,
-//! every grant off — and the record's map only gains a key where a control
-//! was turned. A claim nobody reads has no control because it has no meaning.
+//! control in its resting state — `no limit`, every tool on, every grant off
+//! — and the record's map only gains a key where a control was turned. A
+//! claim nobody reads has no control because it has no meaning.
 //!
 //! The map stays open for **services**, not for keyboards: a service that
 //! reads a new claim adds it here with a sentence and a control, and that is
@@ -31,15 +31,11 @@ const CLAIMS_TOML: &str = include_str!("../../../config/claims.toml");
 /// What kind of control a claim is.
 ///
 /// Deliberately not [`common::knobs::Kind`]: the two tables answer different
-/// questions and one of these has no settings equivalent (`node`), while most
-/// of the settings kinds have no claim that wants them. Sharing the enum
-/// would make every future kind of one a kind of the other.
+/// questions, and most of the settings kinds have no claim that wants them.
+/// Sharing the enum would make every future kind of one a kind of the other.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
-	/// A node picker: an `<optgroup>` per household, first option *stays
-	/// local*. One proquint, or nothing.
-	Node,
 	/// A size, shown pretty and stored as the `u64` the reader wants.
 	Bytes,
 	/// A toggle per option. **Empty means all of them** where the thing
@@ -85,8 +81,8 @@ pub struct Claim {
 	pub title: String,
 	pub kind: Kind,
 	pub who: Who,
-	/// The word a control shows when nobody has turned it — `stays local`,
-	/// `no limit`. Not a default value: an untouched claim is *absent* from
+	/// The word a control shows when nobody has turned it — `no limit`,
+	/// `none`. Not a default value: an untouched claim is *absent* from
 	/// the record, which is what keeps a person's map empty until somebody
 	/// meant something.
 	#[serde(default)]
@@ -160,21 +156,6 @@ pub fn shape(name: &str, v: &Value) -> Result<(), String> {
 			"a list of names",
 			v.is_string() || v.as_array().is_some_and(|a| a.iter().all(Value::is_string)),
 		),
-		Kind::Node => {
-			// Checked at the write and not at login: the value is one
-			// proquint, and an admin who fat-fingers it gets the sentence
-			// here instead of a saved claim with a green tick over it.
-			let said = v.as_str().unwrap_or_default();
-			return if crate::is_node_name(said) {
-				Ok(())
-			} else {
-				Err(format!(
-					"'{name}' is a node name \u{2014} one proquint like 'lusab', which \
-					 becomes the first quint of every id this member mints. '{said}' \
-					 isn't one."
-				))
-			};
-		},
 	};
 	if ok {
 		Ok(())

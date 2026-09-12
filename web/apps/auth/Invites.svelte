@@ -34,15 +34,6 @@
 	$: shape = slice?.claims_shape ?? [];
 	/** Just the grants, for the one dialog whose whole body is grants. */
 	$: grants = shape.filter((c) => c.name === "caps");
-	/** The doc's boxes, for the one control that picks one. */
-	let nodes = [];
-	actions
-		.get_fed()
-		.then((v) => v.json())
-		.then((v) => {
-			if (v?.federated && v.nodes?.length) nodes = v.nodes;
-		})
-		.catch(() => {});
 
 	function refresh() {
 		return actions
@@ -144,7 +135,7 @@
 					Everything starts where the household left it. Turn one and
 					they carry it from the first sign-in.
 				</p>
-				<Claims {shape} {nodes} bind:claims />
+				<Claims {shape} bind:claims />
 			</div>
 		{/if}
 

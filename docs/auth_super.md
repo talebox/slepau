@@ -426,18 +426,17 @@ transcriber, guest pages for chunk.
 
 The same editor lives three times (`Settings.svelte`, `Users.svelte`,
 `Invites.svelte` twice as "Capabilities") and has drifted: only `Users`
-got the `home` select. Becomes **one `Claims.svelte`**, rendered from
+got a picker for one of them. Becomes **one `Claims.svelte`**, rendered from
 **`config/claims.toml`** — `claim_shape` (`auth/src/lib.rs:115-147`)
 lifted into a table both sides read: name, kind, sentence, who sets it,
 `options` where there's a fixed set. **Every claim the box reads is in the
 table and has its own control; there is no key box, no value box, no
 "Add".** A person's page simply shows every control, each in its resting
-state — `stays local`, `no limit`, every tool on, every grant off — and
+state — `no limit`, every tool on, every grant off — and
 the record's map only gains a key where a control was turned.
 
 | claim | control | who turns it |
 |---|---|---|
-| `home` | a node picker: `<select>`, an `<optgroup>` per household, first option `stays local` — `Users.svelte:464-481` has it; the household page gets the same | admin / super |
 | `media_limit` | `Size.svelte`, `Duration.svelte`'s sibling: `no limit · 1 GB · 5 GB · 20 GB · 100 GB` and a box that takes `12gb`; shown with `bytes_to_pretty`, stored as the u64 kurji reads (`kurji/src/ends.rs:1008`) | admin / super |
 | `tools` — **new** | the assistant's tools, one toggle each, **within the box's ceiling** (`assistant.tools`, §10): a tool the box has off shows disabled, `off for the whole box`. Absent means the box's list; the first toggle off writes the explicit list — the same *empty means all* the box's own knob has. tavla's `allowed()` (`tools/mod.rs:145-151`) reads it as a second filter: box ∩ person. `execute` is never here (§10: `assistant.shell`, and a super's turn). **A person's, never a household default** (`everyone = false` in the table): the box's knob is the one tools list on the settings page — two lists of the same thirteen toggles on one screen is how a keeper turns the wrong one. | admin / super, per person |
 | `caps` | one toggle per known grant, with its sentence — `status:read` *sees the safety screen*, `lanli:read` *reads the librarian's facts*, `lanli:file` *files as the librarian* (`auth/src/lib.rs:32-56`). A service account's bread and butter; on a person they're rare and the section says so. **A person's too** (`everyone = false`): a grant handed to everyone — including whoever is invited next — is a door left open, not a default. | admin / super, per person |
@@ -473,7 +472,7 @@ The rest of the control:
   `web_search`; the service account's `Capabilities` box becomes the same
   grants toggles.
 - **Account shows the member theirs, read-only**: `You have 5 GB of media
-  (1.2 used) · your home box is lusab · your assistant has no web search.`
+  (1.2 used) · your assistant has no web search.`
   Today the limit is only visible as `∞`/a number in kurji's header
   (`web/apps/kurji/Index.svelte:122`).
 - **One list of tools, two files that name it**: `assistant.tools`'s

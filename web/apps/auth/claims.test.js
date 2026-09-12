@@ -22,15 +22,6 @@ import {
 	toggle,
 } from "./claims.js";
 
-const HOME = {
-	name: "home",
-	title: "Home box",
-	kind: "node",
-	who: "admin",
-	resting: "stays local",
-	sentence: "The box this member's new ids belong to.",
-	options: [],
-};
 const LIMIT = {
 	name: "media_limit",
 	title: "Room for photos and video",
@@ -78,7 +69,7 @@ const PHOTO = {
 	sentence: "Their face, set on their own Account.",
 	options: [],
 };
-const SHAPE = [HOME, LIMIT, TOOLS, CAPS, PHOTO];
+const SHAPE = [LIMIT, TOOLS, CAPS, PHOTO];
 
 const GB = 2 ** 30;
 const size = (n) => `${Math.round(n / GB)} GB`;
@@ -86,8 +77,8 @@ const size = (n) => `${Math.round(n / GB)} GB`;
 test("a value reads the same out of both wire shapes", () => {
 	// `UserView` JSON-encodes every claim into a string; an invite and the
 	// household's defaults carry the real thing.
-	assert.equal(decode("node", '"lusab"'), "lusab");
-	assert.equal(decode("node", "lusab"), "lusab");
+	assert.equal(decode("text", '"babab_dabab"'), "babab_dabab");
+	assert.equal(decode("text", "babab_dabab"), "babab_dabab");
 	assert.equal(decode("bytes", "5368709120"), 5 * GB);
 	assert.equal(decode("bytes", 5 * GB), 5 * GB);
 	assert.deepEqual(decode("set_of", '["weather"]'), ["weather"]);
@@ -137,7 +128,7 @@ test("a control says where its value came from", () => {
 	const defaults = { media_limit: 5 * GB };
 	assert.equal(origin("media_limit", { media_limit: 2 * GB }, defaults), "set");
 	assert.equal(origin("media_limit", {}, defaults), "everyone");
-	assert.equal(origin("home", {}, defaults), "resting");
+	assert.equal(origin("tools", {}, defaults), "resting");
 	// …and what the record actually gets is its own, else the household's.
 	assert.equal(effective("media_limit", {}, defaults), 5 * GB);
 	assert.equal(effective("media_limit", { media_limit: 0 }, defaults), 0);
@@ -145,16 +136,16 @@ test("a control says where its value came from", () => {
 
 test("the summary is a sentence, never a count", () => {
 	// In the table's order, which is the order every screen draws the
-	// controls in — §11's own example says the same three things starting
-	// from the size, and `config/claims.toml` starts from `home`.
+	// controls in — §11's own example says the same things starting from
+	// the size, and `config/claims.toml` starts from `media_limit`.
 	const claims = {
 		media_limit: 5 * GB,
-		home: "lusab",
+		caps: ["status:read"],
 		tools: ["weather", "gen_image"],
 	};
 	assert.equal(
 		summary(SHAPE, claims, { bytes: size }),
-		"home lusab · 5 GB of media · no web search"
+		"5 GB of media · no web search · status:read"
 	);
 });
 
@@ -166,16 +157,20 @@ test("nobody's claims say so in words", () => {
 test("the household's show through a person's", () => {
 	const defaults = { media_limit: 5 * GB };
 	assert.equal(
-		summary(SHAPE, { home: "lusab" }, { bytes: size, defaults }),
-		"home lusab · 5 GB of media"
+		summary(SHAPE, { caps: ["status:read"] }, { bytes: size, defaults }),
+		"5 GB of media · status:read"
 	);
 });
 
 test("a member reads theirs in the second person", () => {
-	const claims = { media_limit: 5 * GB, home: "lusab", tools: ["weather"] };
+	const claims = {
+		media_limit: 5 * GB,
+		caps: ["status:read"],
+		tools: ["weather"],
+	};
 	assert.equal(
 		summary(SHAPE, claims, { bytes: size, you: true }),
-		"Your home box is lusab · you have 5 GB of media · no web search, no gen image."
+		"You have 5 GB of media · no web search, no gen image · you hold status:read."
 	);
 });
 
@@ -184,30 +179,31 @@ test("a photo is not an allowance, so it isn't in the sentence", () => {
 });
 
 test("a claim the table never heard of is named, not hidden", () => {
-	assert.deepEqual(strangers(SHAPE, { groups: ["founder"], home: "lusab" }), [
-		"groups",
-	]);
+	assert.deepEqual(
+		strangers(SHAPE, { groups: ["founder"], media_limit: 5 * GB }),
+		["groups"]
+	);
 	assert.equal(summary(SHAPE, { groups: ["founder"] }, { bytes: size }), "groups");
 });
 
-test("the household page offers home and the media room, not a second tools list", () => {
+test("the household page offers the media room, not a second tools list", () => {
 	// The box's own knob (`assistant.tools`) is the one tools list on the
 	// settings page, and a grant is given to somebody — both stay a person's.
 	assert.deepEqual(
 		for_everyone(SHAPE, {}).map((c) => c.name),
-		["home", "media_limit"],
+		["media_limit"],
 	);
 });
 
 test("a leftover household default is still drawn, so it can be taken off", () => {
 	assert.deepEqual(
 		for_everyone(SHAPE, { tools: ["weather"] }).map((c) => c.name),
-		["home", "media_limit", "tools"],
+		["media_limit", "tools"],
 	);
 	// …and gone is gone: × it off and the control leaves with it.
 	assert.deepEqual(
 		for_everyone(SHAPE, {}).map((c) => c.name),
-		["home", "media_limit"],
+		["media_limit"],
 	);
 });
 

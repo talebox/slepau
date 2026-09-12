@@ -1,5 +1,5 @@
-//! The claims table: that it holds, and that the four shapes it knows are
-//! the four shapes the doors used to know by hand.
+//! The claims table: that it holds, and that the shapes it knows are the
+//! shapes the doors used to know by hand.
 
 use serde_json::json;
 
@@ -36,8 +36,8 @@ fn the_claims_table_is_whole() {
 	}
 }
 
-/// **The four the doors used to know by hand**, still known — the table is a
-/// lift, not a rewrite, so nothing a box already saved stops reading.
+/// **The shapes the doors used to know by hand**, still known — the table is
+/// a lift, not a rewrite, so nothing a box already saved stops reading.
 #[test]
 fn the_shapes_the_doors_always_knew_are_the_shapes_the_table_says() {
 	assert!(shape("media_limit", &json!(5_000_000_000u64)).is_ok());
@@ -50,10 +50,6 @@ fn the_shapes_the_doors_always_knew_are_the_shapes_the_table_says() {
 		"one is a list of one"
 	);
 	assert!(shape("caps", &json!(7)).is_err());
-
-	assert!(shape("home", &json!("lusab")).is_ok());
-	let why = shape("home", &json!("nowhere")).unwrap_err();
-	assert!(why.contains("proquint"), "{why}");
 
 	assert!(shape("photo", &json!("data:image/png;base64,…")).is_ok());
 	assert!(shape("photo", &json!(5)).is_err());
@@ -94,7 +90,7 @@ fn tools_is_a_list_of_names_and_empty_means_the_boxs_list() {
 /// person's — set on their record or their invite, never a household default:
 /// the box's own knob (`assistant.tools`) is the one tools list a keeper
 /// turns, and a grant handed to everyone — including whoever is invited
-/// next — is a door left open, not a default. `home` and the media room stay
+/// next — is a door left open, not a default. The media room stays
 /// everyone's to set.
 #[test]
 fn tools_and_grants_are_a_persons_never_a_household_default() {
@@ -105,7 +101,7 @@ fn tools_and_grants_are_a_persons_never_a_household_default() {
 			"{name} is set on a person, not on the household"
 		);
 	}
-	for name in ["home", "media_limit"] {
+	for name in ["media_limit"] {
 		assert!(
 			table.of(name).unwrap().everyone,
 			"{name} is a household default"
@@ -126,7 +122,7 @@ fn the_boxs_own_names_are_reserved_and_no_screen_draws_them() {
 			"{name} must not be a control on any screen"
 		);
 	}
-	for name in ["home", "media_limit", "tools", "caps", "photo", "birthday"] {
+	for name in ["media_limit", "tools", "caps", "photo", "birthday"] {
 		assert!(!reserved(name), "{name} is somebody's to set");
 	}
 	// …and a name the table has never heard of is nobody's business but the
@@ -140,7 +136,7 @@ fn the_boxs_own_names_are_reserved_and_no_screen_draws_them() {
 #[test]
 fn a_claim_the_table_never_heard_of_is_still_shown_to_be_removed() {
 	let held = [
-		("home".to_string(), json!("lusab")),
+		("media_limit".to_string(), json!(5_000_000_000u64)),
 		("tavla_voice".to_string(), json!({ "pitch": "low" })),
 	]
 	.into();

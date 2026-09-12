@@ -495,9 +495,9 @@ pub async fn user_sessions(
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, DbError> {
 	// The claims table rides along, so a member's own room can say what they
-	// are allowed — *you have 5 GB of media, your home box is lusab* — in the
-	// same words an admin's screen uses, without a door of its own
-	// (docs/auth_super.md, §11). Read-only there: this is a receipt.
+	// are allowed — *you have 5 GB of media* — in the same words an admin's
+	// screen uses, without a door of its own (docs/auth_super.md, §11).
+	// Read-only there: this is a receipt.
 	Ok(Json(auth::claims::WithClaims::of(
 		db.rlock().user_sessions(&user_claims.user)?,
 	)))

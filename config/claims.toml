@@ -3,8 +3,8 @@
 #
 # **Every claim here has its own control; nothing is typed.** There is no key
 # box, no value box and no "Add": a person's page shows every control in its
-# resting state — `stays local`, `no limit`, every tool on, every grant off —
-# and the record's map only gains a key where a control was turned.
+# resting state — `no limit`, every tool on, every grant off — and the
+# record's map only gains a key where a control was turned.
 #
 # The map stays open for *services*, not for keyboards (`auth::UserClaims`'s
 # `claims` is a `BTreeMap` on purpose): a service that reads a new claim adds
@@ -20,7 +20,7 @@
 #           claim that is silently overwritten at the next login
 #
 # `kind` is a control, once, the same vocabulary `config/knobs.toml` uses:
-# `text`, `bytes`, `set_of`, plus `node` for the one that picks a box.
+# `text`, `bytes`, `set_of`.
 #
 # `empty` says what an **empty** `set_of` means, and the two answers are why
 # `tools` and `caps` are two claims and not one: a tool defaults to *yes* and
@@ -36,16 +36,6 @@
 # box already holds is still drawn there, so it can be taken off.
 
 # ── what an admin gives a person ────────────────────────────────────────────
-
-[[claim]]
-name = "home"
-title = "Home box"
-kind = "node"
-who = "admin"
-resting = "stays local"
-# "a member's", not "this member's": the same sentence shows on the household
-# page, where it is about everyone.
-sentence = "The box a member's new ids belong to — not where they are made. Their phone still writes offline and invents its own ids; home is who checks them when they finally arrive."
 
 [[claim]]
 name = "media_limit"

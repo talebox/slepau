@@ -173,9 +173,9 @@ export const said = (v) => {
 /**
  * **The summary is a sentence, never a count** (§11).
  *
- * `5 GB of media · home lusab · no web search`, over what this record
- * *actually gets* — its own claims layered on the household's, because the
- * question a row answers is what this person has, not what somebody typed.
+ * `5 GB of media · no web search`, over what this record *actually gets* —
+ * its own claims layered on the household's, because the question a row
+ * answers is what this person has, not what somebody typed.
  * Only the claims an admin turns are in it: a photo is not an allowance, and
  * a birthday has its own strip.
  *
@@ -208,11 +208,6 @@ function says(claim, value, { bytes, you }) {
 			return you
 				? `you have ${bytes(n)} of ${noun(claim.name)}`
 				: `${bytes(n)} of ${noun(claim.name)}`;
-		}
-		case "node": {
-			const v = decode("node", value);
-			if (!v) return "";
-			return you ? `your ${claim.name} box is ${v}` : `${claim.name} ${v}`;
 		}
 		case "set_of": {
 			const on = chosen(claim, value);

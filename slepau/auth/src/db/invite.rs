@@ -155,7 +155,7 @@ pub struct Invite {
 	/// the invitee choose; `Reset` always names its user.
 	#[serde(default)]
 	pub user: String,
-	/// Claims — `caps` and `home` included — the redeemed user starts with.
+	/// Claims — `caps` and `tools` included — the redeemed user starts with.
 	#[serde(default)]
 	pub claims: BTreeMap<String, Value>,
 	/// What a box invite offers. Skipped when it is the default, so a

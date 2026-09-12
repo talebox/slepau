@@ -10,10 +10,12 @@
 //! **Nothing is stored.** The last verdict lives in this task's memory and
 //! nowhere else — `docs/notifications.md` opens with why a stored
 //! notification is a derivation frozen at write time, and the moment the
-//! world moves it lies. This module adds no key to the log either: the one
-//! record the whole feature writes is the pusher's `node_wake`, *that* we
-//! poked, which is the box's own business. What the verdict was is the
-//! screen's, and the screen derives it.
+//! world moves it lies. This module stores nothing and writes no key: the
+//! two records the feature touches are facts about the box, not notices —
+//! the pusher's `node_wake` (*that* we poked) and the exit hatch's
+//! `node_drill` ([`NODE_DRILL`], *when* the estate was last rehearsed),
+//! which this module only reads. What the verdict was is the screen's, and
+//! the screen derives it.
 //!
 //! ## A transition is an edge, not a level
 //!
@@ -31,6 +33,20 @@
 //! the one failure a notification feature cannot afford. The screen still
 //! says red, and every device re-reads it on open.
 //!
+//! ## The drill arm
+//!
+//! The yearly restore drill is told the same way, one arm over. A finished
+//! drill leaves one `node_drill` record ([`NODE_DRILL`]), and a box whose
+//! newest one is older than [`DRILL_INTERVAL_SECS`] — or that has none at
+//! all — is *due*; [`Watch::observe_drill`] tells it once and never again
+//! while it holds. The drill that clears it arms the next year.
+//!
+//! **A due state a box comes up in waits out the same settling period a red
+//! does.** A boot is not an edge: a box that comes up due and stays due is
+//! told once [`BOOT_PATIENCE_SECS`] later, so a crash loop with a year-old
+//! drill does not become a phone that buzzes every restart. A drill that
+//! comes due while the box is running is told at once.
+//!
 //! ## The clock is a parameter
 //!
 //! [`Clock`] is the wall plus whatever has been added to it: zero in every
@@ -41,6 +57,7 @@
 
 use std::{
 	future::Future,
+	path::Path,
 	sync::{
 		Arc,
 		atomic::{AtomicU64, Ordering},
@@ -52,18 +69,38 @@ use common::{
 	node::Plane,
 	push::{self, Audience},
 	socket::ResourceMessage,
-	sonnerie::log_dir,
+	sonnerie::{log_dir, open_at},
 	utils::{SECS_IN_DAY, get_secs},
 };
 use log::{debug, info};
 use tokio::sync::watch;
 
-use crate::safety::{self, State};
+use crate::{
+	fed,
+	safety::{self, State},
+};
 
 /// The resource a screen re-requests its verdict on.
 ///
 /// Unaddressed on purpose — see [`ping`].
 pub const SAFETY: &str = "safety";
+
+/// The record a finished drill leaves in the box's log — the evidence the
+/// drill arm measures.
+///
+/// Written by the `talebox` bin's exit-hatch dispatch (`report.vreji()`,
+/// `src/main.rs`), and read here. Declared on the reader's side like
+/// `safety::POOL_SEAL` and friends: the writers are two crates away, and
+/// one spelling here is the half this module can pin.
+pub const NODE_DRILL: &str = "node_drill";
+
+/// How long a drill's record is good for: a year.
+///
+/// The cadence is the promise, not this module's taste —
+/// `docs/talebox_plan.md`'s attention table has the row as "restore drill
+/// due, retention, yearly", and [`pool::exit::drill`] documents itself as
+/// the yearly rehearsal.
+const DRILL_INTERVAL_SECS: u64 = SECS_IN_DAY * 365;
 
 /// How long an amber is given to clear itself before it is worth a phone.
 ///
@@ -109,9 +146,9 @@ impl Clock {
 
 /// **The last verdict, and whether anybody has been told about it.**
 ///
-/// Three fields is the whole state machine: what we last saw, when that run
-/// of it began, and whether it has already cost somebody a buzz. In memory,
-/// never on disk — a restart starts a fresh baseline, which is the
+/// What we last saw, when that run of it began, whether it has already cost
+/// somebody a buzz, and whether we *booted* into it — once per arm. In
+/// memory, never on disk — a restart starts a fresh baseline, which is the
 /// module doc's point about boots.
 #[derive(Debug, Default)]
 pub struct Watch {
@@ -129,6 +166,20 @@ pub struct Watch {
 	/// eventually ring, because a disk that degraded while the box was off
 	/// is exactly the red nobody would otherwise ever hear about.
 	booted_into: bool,
+	/// The drill arm's verdict: is the yearly rehearsal due?
+	///
+	/// A second arm rather than a fourth [`State`]: safety's ladder is
+	/// green/amber/red, and "restore drill due" is not a safety state — it
+	/// is evidence about the estate, not danger to it.
+	drill: Option<bool>,
+	/// When this run of the drill verdict began — the clock the settling
+	/// period is measured against.
+	drill_since: u64,
+	/// Has this run of *due* already cost a buzz? The drill arm's `told`.
+	drill_told: bool,
+	/// Did we boot into this due, rather than watch it arrive? The drill
+	/// arm's `booted_into`.
+	drill_booted: bool,
 }
 
 impl Watch {
@@ -165,20 +216,78 @@ impl Watch {
 		self.told |= worth_telling;
 		worth_telling
 	}
+
+	/// **The drill arm, beside the amber one.**
+	///
+	/// *Due* is an edge: a box that becomes due while the watcher is running
+	/// is worth one phone at once, and holding it is worth none. A box that
+	/// comes up already due gets [`BOOT_PATIENCE_SECS`] first, the same
+	/// settling period a red gets — a boot is not news, and a crash loop
+	/// with a year-old drill must not buzz every restart. A drill clears the
+	/// arm; the next due date is a new edge.
+	pub fn observe_drill(&mut self, due: bool, now: u64) -> bool {
+		let baseline = self.drill.is_none();
+		if self.drill != Some(due) {
+			self.drill = Some(due);
+			self.drill_since = now;
+			self.drill_told = false;
+			self.drill_booted = baseline;
+		}
+		if !due || self.drill_told {
+			return false;
+		}
+		let held = now.saturating_sub(self.drill_since);
+		let worth_telling = !self.drill_booted || held >= BOOT_PATIENCE_SECS;
+		self.drill_told |= worth_telling;
+		worth_telling
+	}
 }
 
-/// The verdict, off the box's own log. `None` is a log we couldn't read,
-/// which is a tick to skip rather than a state to react to: reacting to it
-/// would mean a misconfigured `DB_PATH_LOG` reading as "everything's fine".
-fn verdict(now: u64) -> Option<State> {
+/// What one tick found worth a phone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum News {
+	/// The safety screen moved somewhere worth telling.
+	Safety(State),
+	/// The yearly restore drill is due.
+	Drill,
+}
+
+/// The tick's evidence, off the box's own log: the safety screen's verdict,
+/// and whether the drill is due beside it. `None` is a log we couldn't
+/// read, which is a tick to skip rather than a state to react to: reacting
+/// to it would mean a misconfigured `DB_PATH_LOG` reading as "everything's
+/// fine".
+fn verdict(now: u64) -> Option<(State, bool)> {
 	let log = log_dir()?;
 	match safety::screen(&log, now) {
-		Ok(s) => Some(s.state),
+		Ok(s) => {
+			let due = drill_due(&log, now)?;
+			Some((s.state, due))
+		},
 		Err(err) => {
 			debug!("The watcher couldn't read the log: {err:?}");
 			None
 		},
 	}
+}
+
+/// **Is the yearly restore drill due?**
+///
+/// The newest [`NODE_DRILL`] record, or `true` when there is none: a box
+/// that has never drilled has no evidence of a restore, which is exactly
+/// the state this row exists to end. `None` is a log we couldn't read, like
+/// [`verdict`]'s — a tick to skip, never a silent "not due".
+fn drill_due(log: &Path, now: u64) -> Option<bool> {
+	let db = open_at(log)
+		.map_err(|err| debug!("The watcher couldn't open the log for the drill row: {err:?}"))
+		.ok()?;
+	let Some((at, v)) = fed::newest_node(&db, NODE_DRILL) else {
+		return Some(true);
+	};
+	// The row's first column is when the drill finished; a record that
+	// didn't carry a when falls back to the log's own stamp for it.
+	let when = if v[0] == 0 { at } else { v[0] };
+	Some(now.saturating_sub(when) >= DRILL_INTERVAL_SECS)
 }
 
 /// The nudge a screen that is already open hears, built here so its shape
@@ -218,8 +327,11 @@ fn nudge_screens() {
 
 /// Both halves of telling somebody: the phone in a pocket, and the screen
 /// already open on the kitchen tablet.
-fn alert(state: State) {
-	info!("Safety went {state:?} — letting the admins know.");
+fn alert(news: News) {
+	match news {
+		News::Safety(state) => info!("Safety went {state:?} — letting the admins know."),
+		News::Drill => info!("The yearly restore drill is due — letting the admins know."),
+	}
 	push::wake(Audience::Supers);
 	nudge_screens();
 }
@@ -256,15 +368,18 @@ async fn run<V, F, A>(
 	mut alert: A,
 ) where
 	V: Fn(u64) -> F,
-	F: Future<Output = Option<State>>,
-	A: FnMut(State),
+	F: Future<Output = Option<(State, bool)>>,
+	A: FnMut(News),
 {
 	let mut watch = Watch::default();
 	loop {
 		let now = clock.now();
-		if let Some(state) = verdict(now).await {
+		if let Some((state, drill_due)) = verdict(now).await {
 			if watch.observe(state, now) {
-				alert(state);
+				alert(News::Safety(state));
+			}
+			if watch.observe_drill(drill_due, now) {
+				alert(News::Drill);
 			}
 		}
 		tokio::select! {
@@ -281,12 +396,39 @@ mod tests {
 		atomic::{AtomicUsize, Ordering::SeqCst},
 	};
 
-	use common::{utils::MutexRecover, wire::WireHandle};
+	use common::{test_env::TmpDir, utils::MutexRecover, wire::WireHandle};
+	use sonnerie::{CreateTx, record};
 	use tokio::sync::broadcast;
 
 	use super::*;
 
 	const NOW: u64 = 1_000_000;
+
+	/// A fresh sonnerie DB in a scratch dir of its own — the same guard the
+	/// safety tests keep theirs with.
+	fn test_db() -> TmpDir {
+		let dir = TmpDir::new("vreji_pulse", "db");
+		std::fs::write(dir.join("main"), "").unwrap();
+		dir
+	}
+
+	fn time(secs: u64) -> chrono::NaiveDateTime {
+		chrono::DateTime::from_timestamp(secs as i64, 0)
+			.unwrap()
+			.naive_utc()
+	}
+
+	/// One `node_drill` row, as the `talebox` bin's dispatch writes it.
+	fn write_drill(dir: &Path, at: u64, v: [u64; 5]) {
+		let mut t = CreateTx::new(dir).unwrap();
+		t.add_record(
+			NODE_DRILL,
+			time(at),
+			record(v[0]).add(v[1]).add(v[2]).add(v[3]).add(v[4]),
+		)
+		.unwrap();
+		t.commit().unwrap();
+	}
 
 	/// The plain edge: a box that was fine and isn't any more.
 	#[test]
@@ -383,10 +525,93 @@ mod tests {
 		);
 	}
 
+	/// Never drilled is due: no evidence of a restore is the state the row
+	/// exists to end.
+	#[test]
+	fn a_box_that_has_never_drilled_is_due() {
+		let dir = test_db();
+		let clock = Clock::new();
+		assert_eq!(
+			drill_due(&dir, clock.now()),
+			Some(true),
+			"no drill record has to read as due, not as fine"
+		);
+	}
+
+	/// A fresh drill is the evidence, and the year starts now.
+	#[test]
+	fn a_box_that_drilled_just_now_is_not_due() {
+		let dir = test_db();
+		let clock = Clock::new();
+		write_drill(&dir, clock.now(), [clock.now(), 4, 40_000, 2, 0]);
+		assert_eq!(drill_due(&dir, clock.now()), Some(false));
+	}
+
+	/// A year is the promise, and the clock is what lets a test watch it
+	/// pass without sleeping.
+	#[test]
+	fn a_drill_older_than_the_year_is_due_again() {
+		let dir = test_db();
+		let clock = Clock::new();
+		write_drill(&dir, clock.now(), [clock.now(), 4, 40_000, 2, 0]);
+
+		clock.advance(DRILL_INTERVAL_SECS - 1);
+		assert_eq!(
+			drill_due(&dir, clock.now()),
+			Some(false),
+			"a second short of the year is still evidence"
+		);
+		clock.advance(1);
+		assert_eq!(
+			drill_due(&dir, clock.now()),
+			Some(true),
+			"the yearly rehearsal, not a taste for shorter"
+		);
+	}
+
+	/// A box that comes up due waits out the settling period — a boot is not
+	/// an edge, and a crash loop must not buzz.
+	#[test]
+	fn a_due_drill_a_box_comes_up_in_waits_out_the_settling_period() {
+		let mut w = Watch::default();
+		assert!(!w.observe_drill(true, NOW), "coming up due is not news");
+		assert!(
+			!w.observe_drill(true, NOW + BOOT_PATIENCE_SECS - 1),
+			"a box still settling rings nobody"
+		);
+		assert!(
+			w.observe_drill(true, NOW + BOOT_PATIENCE_SECS),
+			"a due that holds past the settling period is a real due"
+		);
+		assert!(
+			!w.observe_drill(true, NOW + SECS_IN_DAY * 30),
+			"and holding it still costs exactly one buzz"
+		);
+	}
+
+	/// A drill that comes due while the box runs is the edge the arm is for:
+	/// told once, held quiet, and the next drill arms the next due date.
+	#[test]
+	fn a_drill_that_comes_due_while_the_box_runs_is_told_once() {
+		let mut w = Watch::default();
+		assert!(!w.observe_drill(false, NOW), "evidence in force is quiet");
+		assert!(w.observe_drill(true, NOW + 60), "coming due is an edge");
+		assert!(
+			!w.observe_drill(true, NOW + 120),
+			"holding due tells nobody a second time"
+		);
+		assert!(!w.observe_drill(false, NOW + 180), "the drill is quiet");
+		assert!(
+			w.observe_drill(true, NOW + 240),
+			"the next due date is a new edge"
+		);
+	}
+
 	/// What the task does, driven end to end: a fake verdict the test
 	/// flips, and a counter where the buzz would be.
 	struct Rig {
 		state: Arc<Mutex<State>>,
+		drill: Arc<Mutex<bool>>,
 		told: Arc<AtomicUsize>,
 		clock: Clock,
 		stop: watch::Sender<()>,
@@ -395,18 +620,20 @@ mod tests {
 	impl Rig {
 		fn start(state: State) -> Self {
 			let state = Arc::new(Mutex::new(state));
+			let drill = Arc::new(Mutex::new(false));
 			let told = Arc::new(AtomicUsize::new(0));
 			let clock = Clock::new();
 			let (stop, shutdown) = watch::channel(());
-			let (s, t) = (state.clone(), told.clone());
+			let (s, d, t) = (state.clone(), drill.clone(), told.clone());
 			tokio::spawn(run(
 				clock.clone(),
 				shutdown,
 				move |_| {
-					let s = s.clone();
+					let (s, d) = (s.clone(), d.clone());
 					async move {
 						let state = *s.mlock();
-						Some(state)
+						let drill = *d.mlock();
+						Some((state, drill))
 					}
 				},
 				move |_| {
@@ -415,6 +642,7 @@ mod tests {
 			));
 			Self {
 				state,
+				drill,
 				told,
 				clock,
 				stop,
@@ -422,6 +650,10 @@ mod tests {
 		}
 
 		fn turn(&self, state: State) { *self.state.mlock() = state; }
+
+		/// Move the drill verdict the way a finished drill — or a year
+		/// passing — would.
+		fn turn_drill(&self, due: bool) { *self.drill.mlock() = due; }
 
 		/// A few ticks of the watcher's cadence. Under a paused clock this
 		/// is instant — nothing here waits five real minutes for anything.
@@ -473,6 +705,22 @@ mod tests {
 		rig.clock.advance(SECS_IN_DAY * 10);
 		rig.ticks(2).await;
 		assert_eq!(rig.told(), 1, "once, not once a tick");
+	}
+
+	/// The drill arm through the task: a box that comes due is worth one
+	/// phone, and staying due is worth none.
+	#[tokio::test(start_paused = true)]
+	async fn a_drill_that_comes_due_tells_the_admins_once() {
+		let rig = Rig::start(State::Green);
+		rig.ticks(1).await;
+		assert_eq!(rig.told(), 0, "a box whose drill is current says nothing");
+
+		rig.turn_drill(true);
+		rig.ticks(2).await;
+		assert_eq!(rig.told(), 1, "coming due is worth exactly one buzz");
+
+		rig.ticks(20).await;
+		assert_eq!(rig.told(), 1, "and holding due is worth none");
 	}
 
 	/// A screen that is open hears the same edge on the socket it is

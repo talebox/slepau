@@ -124,9 +124,18 @@ fn main() {
 		Some(Cmd::Pool(cmd)) => {
 			// The exit hatch works on this box's own pool, not the cwd's.
 			first_boot::node_env();
-			if let Err(err) = pool::cli::run(cmd) {
-				eprintln!("{err}");
-				std::process::exit(1);
+			match pool::cli::run(cmd) {
+				// A drill that finished is the one thing the exit hatch leaves in
+				// the box's log, and it is a fact about the box rather than the
+				// kit: the watcher's "restore drill due" row measures its year
+				// against this record (`vreji::pulse`), the way `release_update`
+				// records a flip.
+				Ok(Some(report)) => common::vreji::log_node_now("node_drill", report.vreji()),
+				Ok(None) => {},
+				Err(err) => {
+					eprintln!("{err}");
+					std::process::exit(1);
+				},
 			}
 		},
 		None | Some(Cmd::Serve) => {

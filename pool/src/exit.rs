@@ -923,6 +923,29 @@ pub struct DrillReport {
 	pub files: usize,
 	pub bytes: u64,
 	pub sample: usize,
+	/// When the drill finished, UNIX seconds — the first column of the
+	/// `node_drill` row (see [`DrillReport::vreji`]).
+	pub secs: u64,
+}
+
+impl DrillReport {
+	/// The five `u64` columns of the `node_drill` record: when it finished,
+	/// files restored, bytes, datasets, —.
+	///
+	/// The `talebox` bin writes these the moment a drill returns
+	/// (`src/main.rs`), the way the `release_update` row is written, and
+	/// `vreji::pulse` reads the first column back: it is what answers "is
+	/// the yearly restore drill due?". A record is evidence, not a notice —
+	/// that is why it belongs in the log.
+	pub fn vreji(&self) -> [u64; 5] {
+		[
+			self.secs,
+			self.files as u64,
+			self.bytes,
+			self.datasets.len() as u64,
+			0,
+		]
+	}
 }
 
 /// Where a drill rehearses when nobody says: beside the kit, named for the
@@ -1008,6 +1031,7 @@ pub fn drill(opts: &DrillOptions) -> PoolResult<DrillReport> {
 		} else {
 			opts.sample
 		},
+		secs: now_secs(),
 	})
 }
 

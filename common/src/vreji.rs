@@ -435,6 +435,7 @@ pub fn log_boot(service: &str, port: u16) {
 /// | `pool_gc_frozen` | unbelievable owner heads (every deletion held), —, —, —, — |
 /// | `release_update` | version from, version to, when, —, — |
 /// | `release_rollback` | version from, version to, failed starts, grace window, when |
+/// | `node_drill` | when, files, bytes, datasets, — (written by the bin after a restore drill) |
 /// | `<service>_boot` | build, port, —, —, — |
 /// | `node_disk` | free bytes, total bytes, pool bytes, —, — |
 /// | `fed_fence` | who owns it now, doc epoch that moved it, writes refused, —, — |

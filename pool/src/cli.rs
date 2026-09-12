@@ -31,8 +31,8 @@ use crate::{
 	PoolResult,
 	escrow::{DICEWARE_WORDS, ESCROW_FILE, Escrow, Kdf, Secrets, escrow_seal_with},
 	exit::{
-		DrillOptions, ExportOptions, ImportOptions, drill, export, human_bytes, import,
-		parse_as_of, verify,
+		DrillOptions, DrillReport, ExportOptions, ImportOptions, drill, export, human_bytes,
+		import, parse_as_of, verify,
 	},
 	release::{
 		Channel, Kind, NewArtifact, PublishOptions, RootKey, STABLE, Updater, Want,
@@ -456,8 +456,14 @@ pub struct ReleaseHealthyArgs {
 }
 
 /// Runs one subcommand, printing its report.
-pub fn run(cmd: Cmd) -> PoolResult<()> {
-	match cmd {
+///
+/// Returns the report when the command was a drill — the one exit whose
+/// *completion* the box records (`node_drill`), so the watcher can answer
+/// "when was the estate last rehearsed?". The `talebox` bin writes the
+/// record; `pool`'s shim ignores the return value, having no log of its
+/// own.
+pub fn run(cmd: Cmd) -> PoolResult<Option<DrillReport>> {
+	let drilled = match cmd {
 		Cmd::Seal(args) => {
 			let pool = args.pool.open()?;
 			let (head, stats) = if args.path.is_dir() {
@@ -483,6 +489,7 @@ pub fn run(cmd: Cmd) -> PoolResult<()> {
 				human_bytes(stats.sealed_bytes),
 				human_bytes(stats.plain_bytes)
 			);
+			None
 		},
 		Cmd::Export(args) => {
 			let report = export(&args.pool.open()?, &ExportOptions {
@@ -492,6 +499,7 @@ pub fn run(cmd: Cmd) -> PoolResult<()> {
 				decrypt: args.decrypt,
 			})?;
 			println!("{report}");
+			None
 		},
 		Cmd::Verify(args) => {
 			let report = verify(&args.path)?;
@@ -502,6 +510,7 @@ pub fn run(cmd: Cmd) -> PoolResult<()> {
 					args.path
 				)));
 			}
+			None
 		},
 		Cmd::Import(args) => {
 			let report = import(&args.pool.open()?, &ImportOptions {
@@ -510,6 +519,7 @@ pub fn run(cmd: Cmd) -> PoolResult<()> {
 				release_pub: None,
 			})?;
 			println!("{report}");
+			None
 		},
 		Cmd::Drill(args) => {
 			let report = drill(&DrillOptions {
@@ -520,11 +530,18 @@ pub fn run(cmd: Cmd) -> PoolResult<()> {
 				sample: args.sample,
 			})?;
 			println!("{report}");
+			Some(report)
 		},
-		Cmd::Escrow(cmd) => escrow(cmd)?,
-		Cmd::Release(cmd) => release(cmd)?,
-	}
-	Ok(())
+		Cmd::Escrow(cmd) => {
+			escrow(cmd)?;
+			None
+		},
+		Cmd::Release(cmd) => {
+			release(cmd)?;
+			None
+		},
+	};
+	Ok(drilled)
 }
 
 fn escrow(cmd: EscrowCmd) -> PoolResult<()> {

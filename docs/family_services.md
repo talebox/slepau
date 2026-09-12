@@ -384,10 +384,24 @@ pool's placer on a blocking hop before the ack (amber on shortfall,
 never a failed upload); a registered `MarkSource` (`kurji::serve`'s
 `Originals`) keeps the addresses — manifests and their chunks — through
 `Pool::gc` and export, so a photo survives a sweep no head reaches. The
-fanout stays the serving cache for now. **Still owed (S2/S3):** the read
-paths materialize from the pool or answer a 307 to a holder — the one
-cross-box redirect `docs/family.md` keeps — and the retirement that
-makes the fanout a cache rather than the durable home.
+fanout stays the serving cache for now.
+
+**S2 built 2026-09-12.** The read path asks one question —
+`db::blobs::fare` — the store first, then this box's own pool
+(`Pool::restore_file_reader` reassembled into the store through
+`blobs::materialize`, the record's b3 checked on the way in), then a 307
+to the first serving holder the record names — never self, never a blind
+holder, never a peer the wire calls down, and the request's query intact.
+`ends::media_get` acts on it before the ladder, so a `Restore` is what
+lets the planner read a real source instead of queueing a build that must
+fail; a still-missing original at the open answers the holder or stays
+the honest 404 it always was. **Still owed (S3):** the retirement that
+makes the fanout a cache rather than the durable home. `release_blob`
+and `orphan_sweep` delete only bytes no record holds (`by_hash`), so S2
+strands nobody — a pool-marked record can re-materialize — but nothing
+evicts a copy a live record still names, and `canon::undo`'s
+stat-and-refuse reads only the local store. Both wait on the
+undo/`fold_over` wave.
 
 **Tests.** In `slepau/kurji/src/db/`: two in-process spines, records
 minted for the same b3 on both boxes fold to one row; concurrent patches
@@ -401,9 +415,19 @@ the pool's mark cells (`a_registered_mark_keeps_a_blob_no_head_reaches`,
 `a_mark_source_that_errs_freezes_the_sweep`,
 `a_marked_manifest_keeps_its_chunks`, `seal_file_streams_a_file_and_a_reseal_writes_no_new_chunks`),
 the export cell `an_export_carries_the_bytes_a_mark_source_registers`,
-and `the_first_serving_holder_skips_self_the_down_and_the_blind`; the
-floor-B cell (a record whose bytes live only at the other box opens
-through a 307) is owed with S2. **Retires:** the "one kurji owns the anchor" posture and
+and `the_first_serving_holder_skips_self_the_down_and_the_blind`. **S2's
+cells:** `db::blobs::test::the_bytes_decision_is_the_store_then_the_pool_then_a_holder`
+(the whole order, on a real pool and a real record),
+`materialize_refuses_a_pool_answer_that_isnt_the_name`,
+`ends::tests::an_original_the_store_lost_materializes_from_the_pool`
+(the door reassembles and serves, byte for byte),
+`an_original_nobody_can_serve_is_still_the_honest_404`, and the two-box
+cell
+`tests/it/kurji_bytes::a_record_whose_bytes_live_only_at_the_other_box_opens_through_a_307`
+(two real boxes, one record, a `share = 0` south: the 307's URL is
+asserted and then followed to the bytes at north). That last cell is the
+closest the `it` harness can run honestly — the true floor-B lane is
+`test fed`, where real nginx sits in front. **Retires:** the "one kurji owns the anchor" posture and
 the `fence_writes` mount (`slepau/kurji/src/serve.rs`) — kept only if a
 family names one writer; the prefix-era `media` dataset name — **retired
 2026-09-11**: the configs, first boot, `SEALS` and the shipped docs say
@@ -429,11 +453,12 @@ address, deterministic under the family key; `FileMeta.pool` and
 `MediaPatch.pool` carry it (additive serde); the batch door folds the
 seal into its sync fan and claims the manifest before the acks
 (`blobs::seal_spool`/`claim_sealed`). `pool::MarkSource` +
-`expand_marks` keep marked manifests and their chunks through SWEEP and
+`Pool::expand_marks` keep marked manifests and their chunks through SWEEP and
 `pool::exit`; `Doc::first_serving_holder` is the one spelling of "who can
-serve this". **S2/S3 outstanding:** reads materialize-or-307, the fanout
-becomes a cache, and the retirement of `release_blob`/`orphan_sweep`'s
-authority over originals.
+serve this". **S2 built 2026-09-12** (reads materialize-or-307; see the
+bytes-half paragraph above); **S3 outstanding:** the fanout becomes a
+cache and `release_blob`/`orphan_sweep`'s authority over originals
+retires.
 
 ## samn — the antenna keeps its pen
 

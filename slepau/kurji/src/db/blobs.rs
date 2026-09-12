@@ -7,9 +7,12 @@
 //! planner rebuilds those at will and their names hash the *request*, not
 //! the content.
 
-use std::path::{Path, PathBuf};
+use std::{
+	collections::BTreeSet,
+	path::{Path, PathBuf},
+};
 
-use common::init::backup;
+use common::{federation::Doc, init::backup};
 use kurji::MEDIA_FOLDER;
 use pool::{Budget, Pool, SealStats, seal::Address};
 
@@ -277,6 +280,180 @@ pub fn claim_sealed(pool: &Pool, manifest: Address) {
 	}
 }
 
+/// Reassembles a sealed original from the pool into the store, answering
+/// the path it landed at.
+///
+/// The pool's own restore path does the reassembly and the checks that go
+/// with it ([`Pool::restore_file_reader`]: the manifest's format, every
+/// chunk's address as it arrives); what this adds is the landing. The bytes
+/// stream to a `.part` beside their home, hashed on the way in — a pool
+/// that answered with something other than the record's b3 is refused, not
+/// named ([`land_hashed`]) — fsynced, then renamed write-once. A concurrent
+/// materialize of the same bytes loses the rename and drops its temp: the
+/// store's name is what matters, not who wrote it.
+///
+/// **A read of the pool, not a second seal.** Nothing here encrypts or
+/// writes a chunk: the bytes were sealed under [`POOL_DATASET`] when the
+/// record was born, and this is the other end of that one door.
+pub fn materialize(
+	pool: &Pool,
+	b3: &BlobHash,
+	manifest: Address,
+) -> Result<PathBuf, String> {
+	let dest = path(b3);
+	if dest.exists() {
+		return Ok(dest);
+	}
+	let mut reader = pool
+		.restore_file_reader(POOL_DATASET, &manifest)
+		.map_err(|e| format!("Couldn't read {manifest} from the pool: {e}"))?;
+	if let Some(parent) = dest.parent() {
+		std::fs::create_dir_all(parent)
+			.map_err(|e| format!("Couldn't make room in the store: {e}"))?;
+	}
+	// Unique per process and call, so two reads of one missing original
+	// never truncate each other's spool; `.part` and old, the boot sweep
+	// collects a crash's leftovers.
+	let temp = dest.with_extension(format!(
+		"{}.{}.part",
+		std::process::id(),
+		NEXT_TEMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+	));
+	let restore = (|| -> std::io::Result<BlobHash> {
+		use std::io::{Read, Write};
+		let mut file = std::fs::File::create(&temp)?;
+		let mut hasher = blake3::Hasher::new();
+		let mut buf = [0u8; 64 * 1024];
+		loop {
+			let read = reader.read(&mut buf)?;
+			if read == 0 {
+				break;
+			}
+			hasher.update(&buf[..read]);
+			file.write_all(&buf[..read])?;
+		}
+		// The record points at the name this is about to take; the bytes
+		// have to be on the disk before the rename is.
+		file.sync_all()?;
+		Ok(hasher.finalize().into())
+	})();
+	let actual = match restore {
+		Ok(actual) => actual,
+		Err(e) => {
+			std::fs::remove_file(&temp).ok();
+			return Err(format!("Couldn't restore {manifest} into the store: {e}"));
+		},
+	};
+	if &actual != b3 {
+		std::fs::remove_file(&temp).ok();
+		return Err(format!(
+			"The pool answered {manifest} with {} instead of {} — refusing it.",
+			actual.hex(),
+			b3.hex()
+		));
+	}
+	match land_hashed(&temp, b3, &actual) {
+		Ok(landed) => {
+			// Somebody landed the same bytes between the stat and the
+			// rename: ours is the extra, and the store is write-once.
+			if let Some(temp) = landed.temp {
+				std::fs::remove_file(temp).ok();
+			}
+			Ok(landed.dest)
+		},
+		Err(e) => Err(e),
+	}
+}
+
+/// The call counter behind [`materialize`]'s temp names.
+static NEXT_TEMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// What one read of an original should do about its bytes, in the order the
+/// read tries: this box's store, this box's pool, a holder the record names.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Fare {
+	/// The store has them — today's path, unchanged.
+	Here(PathBuf),
+	/// This box's pool holds the sealed manifest: [`materialize`] these
+	/// bytes into the store (the path), then serve them.
+	Restore(PathBuf, Address),
+	/// A member box the record names can serve them: a 307 to `to`.
+	Elsewhere { node: String, to: String },
+	/// Nobody this box can name has them: the honest absence.
+	Missing,
+}
+
+/// The question [`fare`] answers: one original read's record facts, this
+/// box's own pool, and the record in force — everything the bytes decision
+/// needs, and nothing it doesn't.
+pub struct Ask<'a> {
+	/// Where the record says the original lives on this box.
+	pub local: &'a Path,
+	/// The content's full blake3, when the record knows it.
+	pub b3: Option<&'a BlobHash>,
+	/// The sealed original's manifest address, when the bytes half reached
+	/// this record.
+	pub address: Option<Address>,
+	/// This box's own pool — `None` on a box that carries no bytes half.
+	pub pool: Option<&'a Pool>,
+	/// The record in force, this box's name in it, and the peers the wire
+	/// last saw quiet.
+	pub doc: Option<&'a Doc>,
+	pub me: Option<&'a str>,
+	pub down: Option<&'a BTreeSet<String>>,
+	/// The record's id and the request's query — what a 307 names.
+	pub id: MediaId,
+	pub query: Option<&'a str>,
+}
+
+/// The bytes half's one decision, asked where a read can still act on it.
+///
+/// The order is the promise: **the store first** (a local copy always
+/// answers, pool or no pool); then **this box's pool**, when the record
+/// names a sealed manifest and the pool still holds it — a placement
+/// target reassembling what it was placed; then **a holder the record
+/// names**, through [`Doc::first_serving_holder`] — never this box, never
+/// a blind holder, never a peer the wire calls down, and never a box with
+/// no address to dial. Nobody left is [`Fare::Missing`], and the read
+/// answers exactly what it answered before there was a bytes half.
+///
+/// Sync and cheap (two stats at worst): the caller asks once per request,
+/// and `Restore` is the only arm with work behind it.
+pub fn fare(ask: &Ask) -> Fare {
+	if ask.local.exists() {
+		return Fare::Here(ask.local.to_path_buf());
+	}
+	if let (Some(b3), Some(address), Some(pool)) = (ask.b3, ask.address, ask.pool)
+		&& pool.store().has(&address)
+	{
+		return Fare::Restore(path(b3), address);
+	}
+	match holder(ask) {
+		Some((node, to)) => Fare::Elsewhere { node, to },
+		None => Fare::Missing,
+	}
+}
+
+/// The one cross-box redirect the family keeps, spelled for a media read:
+/// the first serving holder of `address` in the record, and the URL a 307
+/// names — this box's own `/kurji/{id}` path, the request's query intact,
+/// so the answer at the holder is the answer that was asked for.
+///
+/// [`Doc::first_serving_holder`] is the whole rule (self, the down and the
+/// blind are its skips); this function is only its spelling for kurji: the
+/// dataset is [`POOL_DATASET`], and the path is the front door's.
+pub fn holder(ask: &Ask) -> Option<(String, String)> {
+	let (doc, address) = (ask.doc?, ask.address?);
+	let (node, base) =
+		doc.first_serving_holder(&address, POOL_DATASET, ask.me, ask.down)?;
+	let id = ask.id.to_quint();
+	let to = match ask.query.filter(|q| !q.is_empty()) {
+		Some(query) => format!("{base}/kurji/{id}?{query}"),
+		None => format!("{base}/kurji/{id}"),
+	};
+	Some((node, to))
+}
+
 /// The store's own answer about what it holds: every one of these known
 /// blobs statted, the missing ones handed back.
 ///
@@ -289,7 +466,9 @@ pub fn claim_sealed(pool: &Pool, manifest: Address) {
 /// **The records stay.** A record is the person's; the bytes are what went
 /// missing, and they come back through the ordinary door — a re-upload of
 /// the same content heals the blob under the record it already has
-/// (`ends::media_post`'s heal path). What this pass buys is knowing:
+/// (`ends::media_post`'s heal path), and a read re-materializes a sealed
+/// original from the pool when this box holds its manifest
+/// ([`materialize`]). What this pass buys is knowing:
 /// a line per hash, and a `media_missing` vreji row (blobs checked,
 /// missing, seconds, —, —) so the count is visible over time.
 ///
@@ -632,5 +811,129 @@ mod test {
 			"the caller removes the source, after the record flips"
 		);
 		std::fs::remove_file(&src).unwrap();
+	}
+
+	/// One decision, four answers: here, the pool, a holder, nobody. The
+	/// fixture is a real pool (the manifest must actually be in the store
+	/// for `Restore`), a real doc with one member peer, and nothing else
+	/// pretending to be a source of bytes.
+	#[test]
+	fn the_bytes_decision_is_the_store_then_the_pool_then_a_holder() {
+		use common::federation::BoxEntry;
+		use pool::Width;
+
+		test_env::init();
+		let dir = test_env::TmpDir::new("kurji", "bytes_fare");
+		let pool = Pool::open_at(
+			dir.join("pool"),
+			&dir.join("keys/family.k"),
+			&dir.join("keys/node.k"),
+		)
+		.unwrap();
+		let data = b"one original, and where it can be served from";
+		let b3 = b3_of(data);
+		let spool = temp("fare", data);
+		let (sealed, _) = seal_spool(&pool, &spool).unwrap();
+		let other = Address::of(b"an address this pool has never seen");
+
+		let me_pk = [1u8; 32];
+		let peer_pk = [2u8; 32];
+		let me = Doc::node_name(&me_pk);
+		let peer = Doc::node_name(&peer_pk);
+		let mut doc = Doc::bootstrap(&me, me_pk, "north");
+		// Both boxes are holders, so the answer can't dodge the question
+		// by simply not ranking the peer.
+		doc.dataset_defaults.blobs = Width::Count(2);
+		doc.boxes.insert(peer.clone(), BoxEntry {
+			key: peer_pk,
+			household: "south".into(),
+			share: 1,
+			at: vec!["https://south.example".into()],
+			root: false,
+			blind: false,
+			mobile: false,
+			pin: vec![],
+		});
+
+		let id = MediaId::from(7u64);
+		let local = path(&b3);
+		let ask = |address: Option<Address>| Ask {
+			local: &local,
+			b3: Some(&b3),
+			address,
+			pool: Some(&pool),
+			doc: Some(&doc),
+			me: Some(&me),
+			down: None,
+			id,
+			query: Some("raw=true"),
+		};
+
+		// 1. The store's copy: local wins, and the pool isn't even asked.
+		std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+		std::fs::write(&local, data).unwrap();
+		assert_eq!(
+			fare(&ask(Some(other))),
+			Fare::Here(local.clone()),
+			"a local copy answers before any other question is asked"
+		);
+
+		// 2. Gone from the store, sealed in the pool: reassemble here.
+		std::fs::remove_file(&local).unwrap();
+		assert_eq!(
+			fare(&ask(Some(sealed))),
+			Fare::Restore(local.clone(), sealed)
+		);
+		assert_eq!(materialize(&pool, &b3, sealed).unwrap(), local);
+		assert_eq!(std::fs::read(&local).unwrap(), data, "the pool's bytes");
+		assert_eq!(fare(&ask(Some(sealed))), Fare::Here(local.clone()));
+
+		// 3. Neither here nor in the pool, but the record names a serving
+		//    holder: the 307 names the box and the family path.
+		std::fs::remove_file(&local).unwrap();
+		assert_eq!(fare(&ask(Some(other))), Fare::Elsewhere {
+			node: peer.clone(),
+			to: format!("https://south.example/kurji/{id}?raw=true"),
+		});
+
+		// 4. Nobody the record can point at: the honest absence.
+		assert_eq!(fare(&ask(None)), Fare::Missing);
+		let no_doc = Ask {
+			doc: None,
+			..ask(Some(other))
+		};
+		assert_eq!(
+			fare(&no_doc),
+			Fare::Missing,
+			"no record, no 307 — an unfederated box answers as it always did"
+		);
+	}
+
+	/// The name on the file must be what's inside it. A manifest that
+	/// reassembles to something other than the record's b3 is refused, and
+	/// nothing lands under the name.
+	#[test]
+	fn materialize_refuses_a_pool_answer_that_isnt_the_name() {
+		test_env::init();
+		let dir = test_env::TmpDir::new("kurji", "materialize_mismatch");
+		let pool = Pool::open_at(
+			dir.join("pool"),
+			&dir.join("keys/family.k"),
+			&dir.join("keys/node.k"),
+		)
+		.unwrap();
+		let sealed_data = b"what the pool really sealed";
+		let (sealed, _) = seal_spool(&pool, &temp("materialize_wrong", sealed_data)).unwrap();
+		let promised = b3_of(b"what the record says it is");
+
+		let why = materialize(&pool, &promised, sealed).unwrap_err();
+		assert!(
+			why.contains(&promised.hex()),
+			"the refusal names the b3 it wanted: {why}"
+		);
+		assert!(
+			!path(&promised).exists(),
+			"a pool answer that isn't the name never lands under it"
+		);
 	}
 }

@@ -56,6 +56,7 @@ mod fed_boot;
 mod first_boot;
 mod ingest;
 mod join_ceremony;
+mod kurji_bytes;
 mod kurji_spine;
 mod lanli;
 mod mount_facets;

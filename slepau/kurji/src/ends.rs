@@ -1,10 +1,13 @@
-use std::ops::Bound::{Excluded, Included, Unbounded};
+use std::{
+	ops::Bound::{Excluded, Included, Unbounded},
+	path::PathBuf,
+};
 
 use auth::UserClaims;
 use axum::{
 	Extension, Json,
 	body::Body,
-	extract::{Path, Query, State},
+	extract::{OriginalUri, Path, Query, State},
 	http::{HeaderMap, HeaderValue, header},
 	response::{IntoResponse, Response},
 };
@@ -19,7 +22,7 @@ use futures::future::join_all;
 use hyper::StatusCode;
 use kurji::{CACHE_FOLDER, MEDIA_FOLDER, MEDIA_XACCEL};
 use log::info;
-use pool::Pool;
+use pool::{Pool, seal::Address};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio_util::io::ReaderStream;
@@ -48,13 +51,24 @@ pub struct MediaQuery {
 	version: Version,
 }
 
+/// The record's original, as the bytes half needs it: where it lives here,
+/// and the two names that can answer for it elsewhere — the content's b3
+/// and the sealed manifest's address.
+struct Original {
+	path: PathBuf,
+	b3: Option<BlobHash>,
+	address: Option<Address>,
+}
+
 pub async fn media_get(
 	Path(id): Path<MediaId>,
 	range: Option<TypedHeader<headers::Range>>,
 	ip: ClientIp,
 	request_headers: HeaderMap,
 	Query(query): Query<MediaQuery>,
+	OriginalUri(uri): OriginalUri,
 	State(db): State<LockedAtomic<DB>>,
+	State(pool): State<Option<&'static Pool>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, Response> {
 	let path;
@@ -74,6 +88,63 @@ pub async fn media_get(
 			)
 				.into_response(),
 		);
+	}
+
+	// The bytes half's record facts, read once: where the original lives
+	// here, and the two names that can answer for it elsewhere — the
+	// content's b3 and the sealed manifest's address.
+	let original = {
+		let db = db.rlock();
+		db.get(id).map(|media| {
+			let media = media.rlock();
+			Original {
+				path: media.original_path(),
+				b3: media.meta.b3(),
+				address: media.meta.pool(),
+			}
+		})
+	};
+	// The record in force and the peers the wire last saw quiet — the same
+	// three the front door's placement reads, off the same process plane.
+	let plane = common::node::Plane::current();
+	let doc = plane.and_then(|p| p.doc());
+	let me = plane.and_then(|p| p.fed()).and_then(|fed| fed.me());
+	let down = plane.and_then(|p| p.live_peers());
+	let ask = original.as_ref().map(|original| blobs::Ask {
+		local: &original.path,
+		b3: original.b3.as_ref(),
+		address: original.address,
+		pool,
+		doc: doc.as_deref(),
+		me: me.as_deref(),
+		down: down.as_deref(),
+		id,
+		query: uri.query(),
+	});
+
+	// **The bytes half, before the ladder.** If this box's store hasn't got
+	// the original and the pool can produce it, bring it home first — so
+	// the planner below reads a real source rather than queueing a build
+	// that must fail for want of one. `fare` stats once; that stat is the
+	// price of a read that keeps its promise on a box the bytes were placed
+	// on, and it is all a `Here` pays.
+	if let Some(blobs::Fare::Restore(_, address)) = ask.as_ref().map(blobs::fare)
+		&& let (Some(pool), Some(original)) = (pool, original.as_ref())
+		&& let Some(b3) = original.b3
+	{
+		let restored =
+			tokio::task::spawn_blocking(move || blobs::materialize(pool, &b3, address)).await;
+		match restored {
+			Ok(Ok(path)) => log::info!(
+				"Materialized {} from the pool into '{}'.",
+				b3.hex(),
+				path.to_string_lossy()
+			),
+			Ok(Err(e)) => {
+				log::warn!("Couldn't materialize {} from the pool: {e}", b3.hex())
+			},
+			Err(e) => log::warn!("Couldn't materialize {} from the pool: {e}", b3.hex()),
+		}
 	}
 
 	// `type=auto`: the format is the client's to choose, from what we can
@@ -314,6 +385,27 @@ pub async fn media_get(
 		.filter(|_| !negotiated && upgrade_eta.is_none())
 		// A URI we can't put in a header means we stream it, not that we fail
 		.and_then(|uri| HeaderValue::from_str(&uri).ok());
+
+	// **The bytes half's last fork.** The file the ladder resolved isn't
+	// here, and it is the original the record names — the one missing path
+	// another box can answer for. A missing *artifact* keeps today's 404:
+	// a 307 names a record, and a cache file is not one.
+	if let (Some(ask), Some(original)) = (&ask, &original)
+		&& path.as_path() == ask.local
+		&& !path.exists()
+		&& let Some((node, to)) = blobs::holder(ask)
+	{
+		log::debug!(
+			"{} isn't on this box; {node} holds it — 307.",
+			original
+				.b3
+				.map(|b3| b3.hex())
+				.unwrap_or_else(|| id.to_quint())
+		);
+		return Ok(
+			(StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, to)]).into_response(),
+		);
+	}
 
 	// An offload the row can type needs nothing from the file at all — not
 	// the open, not the fstat, not the 64 bytes this used to read back just
@@ -1484,11 +1576,13 @@ mod tests {
 		id
 	}
 
-	async fn get(
+	async fn get_with(
 		db: &LockedAtomic<DB>,
+		pool: Option<&'static Pool>,
 		id: MediaId,
 		as_user: &str,
 		query: MediaQuery,
+		uri: &str,
 	) -> Response {
 		media_get(
 			Path(id),
@@ -1496,12 +1590,23 @@ mod tests {
 			test_ip(),
 			HeaderMap::new(),
 			Query(query),
+			OriginalUri(uri.parse().expect("a request uri")),
 			State(db.clone()),
+			State(pool),
 			Extension(user(as_user)),
 		)
 		.await
 		.map(IntoResponse::into_response)
 		.unwrap_or_else(|e| e)
+	}
+
+	async fn get(
+		db: &LockedAtomic<DB>,
+		id: MediaId,
+		as_user: &str,
+		query: MediaQuery,
+	) -> Response {
+		get_with(db, None, id, as_user, query, "/kurji/1").await
 	}
 
 	fn version(v: &str) -> MediaQuery {
@@ -1569,6 +1674,101 @@ mod tests {
 		.await;
 		assert!(deleted.is_ok(), "bob's delete is answered");
 		assert!(!blob.exists(), "nobody holds them now");
+	}
+
+	/// **S2's materialize arm, at the door.** The record names a sealed
+	/// original and this box's store hasn't got it — a wiped folder, a
+	/// restore half-run — but the pool still holds the manifest: the read
+	/// reassembles it through the pool's own restore path and serves it,
+	/// byte for byte.
+	#[tokio::test]
+	async fn an_original_the_store_lost_materializes_from_the_pool() {
+		crate::test_env::init();
+		crate::test_env::log_db();
+		let dir = crate::test_env::TmpDir::new("kurji", "materialize_read");
+		let pool: &'static Pool = Box::leak(Box::new(
+			Pool::open_at(
+				dir.join("pool"),
+				&dir.join("keys/family.k"),
+				&dir.join("keys/node.k"),
+			)
+			.unwrap(),
+		));
+		let data: Vec<u8> = vec![9, 8, 7, 6, 5, 4];
+		let b3 = FileMeta::from(&data).b3().unwrap();
+		// Sealed first, so the manifest is the record's by the time it exists
+		let spool = std::path::Path::new(MEDIA_FOLDER.as_str()).join("pool_spool.part");
+		fs::write(&spool, &data).unwrap();
+		let (address, _) = blobs::seal_spool(pool, &spool).unwrap();
+		fs::remove_file(&spool).unwrap();
+
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let mut meta = FileMeta::from(&data);
+		meta._type = "image/png".into();
+		meta.set_pool(address);
+		let media = db.wlock().add(
+			Media {
+				id: 81u64.into(),
+				meta,
+				..Default::default()
+			},
+			"alice".into(),
+		);
+		let id = media.rlock().id;
+		// The store's copy never landed, or a wipe took it: the door has the
+		// pool, and only the pool.
+		assert!(!blobs::path(&b3).exists());
+
+		let r = get_with(
+			&db,
+			Some(pool),
+			id,
+			"alice",
+			MediaQuery {
+				raw: Some("true".into()),
+				..Default::default()
+			},
+			&format!("/kurji/{id}?raw=true"),
+		)
+		.await;
+		assert_eq!(r.status(), StatusCode::OK);
+		let body = axum::body::to_bytes(r.into_body(), usize::MAX)
+			.await
+			.unwrap();
+		assert_eq!(&body[..], &data[..], "the pool's bytes, byte for byte");
+		assert!(
+			blobs::path(&b3).exists(),
+			"and the store holds them now — the next read is today's path"
+		);
+		let leaf = blobs::path(&b3);
+		assert!(
+			!std::fs::read_dir(leaf.parent().unwrap())
+				.unwrap()
+				.any(|e| { e.unwrap().file_name().to_string_lossy().ends_with(".part") }),
+			"the restore's temp was renamed, not left beside the blob"
+		);
+	}
+
+	/// The absent case stays what it always was: no local bytes, no pool
+	/// manifest, no record that can serve — a 404 with the open's own
+	/// sentence, and no `Location`.
+	#[tokio::test]
+	async fn an_original_nobody_can_serve_is_still_the_honest_404() {
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let id = seed(&db, 82, false);
+		let path = db.rlock().original_path(id);
+		fs::remove_file(&path).unwrap();
+
+		let r = get(&db, id, "alice", MediaQuery {
+			raw: Some("true".into()),
+			..Default::default()
+		})
+		.await;
+		assert_eq!(r.status(), StatusCode::NOT_FOUND);
+		assert!(
+			r.headers().get(header::LOCATION).is_none(),
+			"no 307 to nobody"
+		);
 	}
 
 	/// MEDIA-1b: bytes land while the store already holds them (another
@@ -1726,7 +1926,9 @@ mod tests {
 			test_ip(),
 			HeaderMap::new(),
 			Query(Default::default()),
+			OriginalUri("/kurji/1".parse().unwrap()),
 			State(db.clone()),
+			State(None),
 			Extension(user("bytes_reader")),
 		)
 		.await
@@ -2147,7 +2349,9 @@ mod tests {
 					test_ip(),
 					HeaderMap::new(),
 					Query(Default::default()),
+					OriginalUri("/kurji/1".parse().unwrap()),
 					State(db),
+					State(None),
 					Extension(user("alice")),
 				)
 				.await

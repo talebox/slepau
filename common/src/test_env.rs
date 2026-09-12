@@ -9,8 +9,15 @@
 //! of it (auth, chunk, kurji, samn, vreji, and this crate), six folders,
 //! and six chances to get the path or the ordering wrong. Five of them
 //! were also wrong about `../..`, and one wrote outside the repo.
+//!
+//! Scratch has two sizes here — [`TmpDir`] for one test, [`process_dir`]
+//! for one *test process* — because `cargo nextest` runs every test in its
+//! own process (docs/testing.md): a folder keyed by binary name alone is
+//! then shared by a hundred live processes, each wiping it on the way in.
 
 use std::{
+	collections::BTreeMap,
+	ffi::OsStr,
 	fs,
 	net::TcpListener,
 	path::{Path, PathBuf},
@@ -22,24 +29,29 @@ use std::{
 
 use crate::{utils::MutexRecover, vreji::RecordValues};
 
-/// Where the workspace's test logs live — **one folder per test binary**,
-/// under the repo's `.tmp/`.
-///
-/// `CARGO_MANIFEST_DIR` is *this* crate's at compile time, so the base is
-/// the repo's `.tmp/` no matter which crate calls [`log_db`] — the trap
-/// each copy fell into by counting `..` from its own manifest.
+/// The repo's gitignored scratch root, `<repo>/.tmp/` — [`LOG_BASE`], every
+/// [`TmpDir::new_disk`] folder and every [`process_dir`] hang off it.
+/// `CARGO_MANIFEST_DIR` is *this* crate's at compile time, so the path is
+/// the repo's no matter which crate calls.
+const TMP_BASE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../.tmp");
+
+/// Where the workspace's test logs live — **one folder per test binary and
+/// process**, under the repo's [`TMP_BASE`].
 pub const LOG_BASE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../.tmp/test_log");
 
-/// [`LOG_BASE`] plus this binary's own name — because [`log_db`] *empties*
-/// the folder once per process, and the folder used to be shared.
+/// [`LOG_BASE`] plus this binary's own name and this process's token —
+/// because [`log_db`] *empties* the folder once per process, and the folder
+/// used to be shared by everything wearing the same name.
 ///
-/// chunk, auth, tavla, vreji and common all call [`log_db`], cargo runs
+/// chunk, auth, tavla, vreji and common all call [`log_db`]; cargo runs
 /// their binaries back to back but a human (or CI, or a parallel agent)
-/// runs several at once, and then two processes wipe each other's records
-/// mid-run. The symptom is whatever the racing binary happened to be
+/// runs several at once — and under `cargo nextest` *one binary* is many
+/// processes at once. Two processes sharing a folder wipe each other's
+/// records mid-run. The symptom is whatever the racing test happened to be
 /// asserting — ten `vreji::ends` failures from a change that touched two
-/// unrelated files, green on a re-run — which is the same shape as
-/// kurji's fixture race and just as expensive to chase.
+/// unrelated files, green on a re-run — which is the same shape as kurji's
+/// fixture race and just as expensive to chase. [`process_dir`] puts the
+/// process in the key and sweeps the folders of the processes that died.
 ///
 /// The exe's file name, not `CARGO_PKG_NAME`: that macro would expand to
 /// `common` for every caller, since this code is compiled once, here.
@@ -50,7 +62,7 @@ fn log_dir() -> &'static Path {
 			.ok()
 			.and_then(|exe| exe.file_name().map(|n| n.to_string_lossy().into_owned()))
 			.unwrap_or_else(|| "unknown".into());
-		Path::new(LOG_BASE).join(who)
+		process_dir(&format!("test_log/{who}"))
 	})
 }
 
@@ -179,11 +191,7 @@ impl TmpDir {
 	/// crate's at compile time, so the path is the repo's `.tmp/` no matter
 	/// which crate calls — the same trick [`LOG_BASE`] uses.
 	pub fn new_disk(prefix: &str, test: &str) -> Self {
-		Self::at(
-			PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.tmp")),
-			prefix,
-			test,
-		)
+		Self::at(PathBuf::from(TMP_BASE), prefix, test)
 	}
 
 	/// The folder, for the call sites that read better named than deref'd.
@@ -222,6 +230,99 @@ impl Drop for TmpDir {
 		}
 		fs::remove_dir_all(&self.0).ok();
 	}
+}
+
+/// `.tmp/<tag>/<pid>-<start>/`: a scratch folder that belongs to *this test
+/// process alone*.
+///
+/// [`TmpDir`] splits tests *within* a process; this splits the processes
+/// themselves. The difference only shows when one test binary runs as many
+/// processes at once — `cargo nextest` does, one test per process, hundreds
+/// in flight — and then a folder keyed by the binary's name or a fixed path
+/// like `.tmp/test_auth_keys` has every copy wiping every other copy's state
+/// mid-test: auth's suite failed nearly in its entirety the first time it
+/// ran under nextest, each process's `init` deleting the keys out from under
+/// the rest. Under plain `cargo test` there is one process and the folder
+/// behaves exactly as before.
+///
+/// The token is the pid *and* the process's start time, because a pid is
+/// reused: the sweep that reclaims the folders of runs that died (or were
+/// killed, or timed out) must not take a live process's folder for a dead
+/// predecessor wearing the same number. A folder whose pid has no `/proc`
+/// entry, or whose start time differs, is dead by definition; on a machine
+/// without `/proc` there is no sweep at all — better a leftover folder than
+/// a live one deleted.
+///
+/// The first call for a tag wipes and creates; later calls hand the same
+/// path back, so a `Once` around it is optional. Nothing removes the folder
+/// on a clean exit either — the lazy statics and the log write to it after
+/// the last test returns — and the next run's sweep is what reclaims it.
+/// That leaves a failed run's folder on disk until the *next* run of the
+/// same tag, which is the post-mortem window the old fixed folder gave too.
+pub fn process_dir(tag: &str) -> PathBuf {
+	static DIRS: Mutex<BTreeMap<String, PathBuf>> = Mutex::new(BTreeMap::new());
+	let mut dirs = DIRS.mlock();
+	if let Some(dir) = dirs.get(tag) {
+		return dir.clone();
+	}
+	let base = Path::new(TMP_BASE).join(tag);
+	let dir = base.join(process_token());
+	sweep(&base, &dir);
+	fs::remove_dir_all(&dir).ok();
+	fs::create_dir_all(&dir)
+		.unwrap_or_else(|err| panic!("can't make {}: {err}", dir.display()));
+	dirs.insert(tag.to_owned(), dir.clone());
+	dir
+}
+
+/// `<pid>-<start>`, this process's identity in a [`process_dir`] name.
+fn process_token() -> String {
+	let pid = std::process::id();
+	format!("{pid}-{}", start_time(pid).unwrap_or(0))
+}
+
+/// The process's start time, in clock ticks since boot, from
+/// `/proc/<pid>/stat` — the one field that tells two lives of the same pid
+/// apart. `None` when there is no such process (or no `/proc`).
+fn start_time(pid: u32) -> Option<u64> {
+	let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+	// The command name sits in parentheses and may itself hold spaces and
+	// parentheses, so the fields start after the *last* `)`; `starttime` is
+	// field 22, the 20th of what follows.
+	let rest = stat.rsplit_once(')')?.1;
+	rest.split_whitespace().nth(19)?.parse().ok()
+}
+
+/// Removes the folders under `base` whose process is gone — keeping ours and
+/// every live one.
+fn sweep(base: &Path, ours: &Path) {
+	if !Path::new("/proc").is_dir() {
+		return;
+	}
+	let Ok(entries) = fs::read_dir(base) else {
+		return;
+	};
+	for entry in entries.flatten() {
+		let path = entry.path();
+		if path == ours {
+			continue;
+		}
+		let Some((pid, start)) = name_token(&entry.file_name()) else {
+			continue;
+		};
+		if start_time(pid).is_none_or(|now| now != start) {
+			fs::remove_dir_all(&path)
+				.or_else(|_| fs::remove_file(&path))
+				.ok();
+		}
+	}
+}
+
+/// `"<pid>-<start>"` back out of a folder name, or `None` for anything else
+/// that found its way into the base.
+fn name_token(name: &OsStr) -> Option<(u32, u64)> {
+	let (pid, start) = name.to_str()?.split_once('-')?;
+	Some((pid.parse().ok()?, start.parse().ok()?))
 }
 
 /// A port nothing is listening on **and that no other test process holds**.
@@ -268,8 +369,14 @@ pub fn free_port() -> u16 {
 const PORT_BASE: u16 = 15000;
 /// One past the last port that can be leased.
 const PORT_END: u16 = 32768;
-/// How many ports one lease holds at a time.
-const PORT_BLOCK: u16 = 512;
+/// How many ports one lease holds at a time — a batch size, not a ceiling.
+///
+/// Small enough that a runner which gives every *test* a process (nextest)
+/// can't run out: a process uses a handful of ports (a box and its sidecars),
+/// and a 512-port block left only 34 blocks for the ~384 tests a 384-core box
+/// can have in flight at once. A process that needs more grows; one that
+/// needs one wastes 31 numbers, which the range has to spare.
+const PORT_BLOCK: u16 = 32;
 
 /// The blocks one test process holds, and where the cursor is.
 struct PortLease {
@@ -442,5 +549,95 @@ mod tests {
 			}
 		}
 		panic!("the child exited without naming a port")
+	}
+
+	/// The child half of [`a_live_processs_dir_survives_the_sweep`]: makes its
+	/// own [`super::process_dir`] under the shared tag, prints it, and holds it
+	/// until the parent closes stdin. Inert in an ordinary run.
+	#[test]
+	fn a_child_keeps_its_process_dir() {
+		if std::env::var("TALEBOX_DIR_CHILD").is_err() {
+			return;
+		}
+		println!("DIR={}", super::process_dir("process_dir_probe").display());
+		std::io::stdout().flush().unwrap();
+		let mut byte = [0u8; 1];
+		let _ = std::io::stdin().read(&mut byte);
+	}
+
+	/// **Two processes, one tag**: the live one's folder survives the other's
+	/// sweep, and a dead pid's folder does not.
+	///
+	/// The stale folder is named for a real, just-exited process with a start
+	/// time that was never its own — exactly what a reused pid looks like — so
+	/// the sweep has to consult `/proc` rather than trust the number.
+	#[test]
+	fn a_live_processs_dir_survives_the_sweep() {
+		if std::env::var("TALEBOX_DIR_CHILD").is_ok() {
+			// The child under a runner that runs every test in its own
+			// process must not spawn itself.
+			return;
+		}
+		let mut child = Command::new(std::env::current_exe().unwrap())
+			.args([
+				"--exact",
+				"test_env::tests::a_child_keeps_its_process_dir",
+				"--nocapture",
+			])
+			.env("TALEBOX_DIR_CHILD", "1")
+			.stdin(Stdio::piped())
+			.stdout(Stdio::piped())
+			.stderr(Stdio::null())
+			.spawn()
+			.expect("a child test process");
+		let theirs = dir_of(&mut child);
+		let base = theirs.parent().expect("a base under .tmp").to_path_buf();
+
+		let mut dead = Command::new(std::env::current_exe().unwrap())
+			.args(["--list", "--exact", "no::such::test"])
+			.stdout(Stdio::null())
+			.stderr(Stdio::null())
+			.spawn()
+			.expect("a short-lived child");
+		let dead_pid = dead.id();
+		dead.wait().expect("the short-lived child");
+		let stale = base.join(format!("{dead_pid}-0"));
+		std::fs::create_dir_all(&stale).unwrap();
+
+		// Our own first call is what sweeps the base.
+		let ours = super::process_dir("process_dir_probe");
+		assert_ne!(ours, theirs, "one tag, one folder per process");
+		assert!(ours.is_dir());
+		assert!(theirs.is_dir(), "the live child's folder was swept");
+		assert!(!stale.exists(), "the dead pid's folder was kept");
+
+		drop(child.stdin.take());
+		child.wait().ok();
+	}
+
+	/// A tag is one folder for the whole process: a second call hands the same
+	/// path back instead of wiping what the first call's caller put there.
+	#[test]
+	fn a_process_dir_is_stable_within_a_process() {
+		let first = super::process_dir("process_dir_stable");
+		std::fs::write(first.join("kept"), "x").unwrap();
+		let second = super::process_dir("process_dir_stable");
+		assert_eq!(first, second);
+		assert!(
+			second.join("kept").is_file(),
+			"the second call wiped the folder"
+		);
+	}
+
+	/// The folder the child announced, once it has announced it.
+	fn dir_of(child: &mut Child) -> std::path::PathBuf {
+		let out = child.stdout.take().expect("the child's stdout");
+		for line in BufReader::new(out).lines() {
+			let line = line.expect("a line from the child");
+			if let Some(raw) = line.strip_prefix("DIR=") {
+				return std::path::PathBuf::from(raw);
+			}
+		}
+		panic!("the child exited without naming its folder")
 	}
 }

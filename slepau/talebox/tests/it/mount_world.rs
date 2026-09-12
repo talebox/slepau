@@ -583,7 +583,12 @@ fn a_mount_with_no_session_says_so_and_picks_up_a_login() {
 	let data = scratch.join("dacru");
 	owner_births(&box_, &cookie, "# Ferry\n\nsix o'clock\n");
 
-	// Mounted before signing in — which `dacru mount` supports on purpose
+	// Mounted before signing in — which `dacru mount` supports on purpose.
+	// The token poll is the shipped 15s; dialed to a quarter second here,
+	// on this process alone (nextest gives each test its own), and the
+	// default is pinned in `dacru::sync`.
+	// FIXME: Audit that the environment access only happens in single-threaded code.
+	unsafe { std::env::set_var("DACRU_TOKEN_POLL_MS", "250") };
 	let mount = Mount::up(&box_, None, &data);
 	assert!(
 		until(PATIENCE, || paths::signed_out(&data).exists()),
@@ -600,13 +605,13 @@ fn a_mount_with_no_session_says_so_and_picks_up_a_login() {
 	);
 
 	// `dacru login <user>` in another terminal writes the token file; the
-	// mount is watching it (TOKEN_POLL, 15s), so this is the wait a person
-	// would really have.
+	// mount is watching it (TOKEN_POLL — dialed to 250ms for this suite,
+	// shipped 15s), so this is the wait a person would really have.
 	FileToken::new(paths::token(&data))
 		.set(&token)
 		.expect("the login writes the token");
 	assert!(
-		until(Duration::from_secs(90), || !paths::signed_out(&data)
+		until(Duration::from_secs(5), || !paths::signed_out(&data)
 			.exists()),
 		"the mount never picked up the login"
 	);

@@ -770,7 +770,7 @@ impl KurjiRoom {
 	/// held and refreshed behind the answer, or — never held — asked for
 	/// now, bounded.
 	fn listing(&mut self) -> Result<(), i32> {
-		let rung = room::rung(self.fresh, room::FRESH);
+		let rung = room::rung(self.fresh, room::freshness());
 		if rung == room::Rung::Serve {
 			return Ok(());
 		}
@@ -1106,7 +1106,7 @@ impl KurjiRoom {
 	/// content itself (`ensure_view_content`) is fetched lazily, the
 	/// first time a syscall actually descends into one.
 	fn refresh_views(&mut self) -> Result<(), i32> {
-		let rung = room::rung(self.views_fresh, room::FRESH);
+		let rung = room::rung(self.views_fresh, room::freshness());
 		if rung == room::Rung::Serve {
 			return Ok(());
 		}
@@ -1222,7 +1222,7 @@ impl KurjiRoom {
 			return Ok(());
 		};
 		let fresh = self.views.get(&id).and_then(|e| e.fresh);
-		let rung = room::rung(fresh, room::FRESH);
+		let rung = room::rung(fresh, room::freshness());
 		if rung == room::Rung::Serve {
 			return Ok(());
 		}

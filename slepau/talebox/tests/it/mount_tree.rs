@@ -16,8 +16,8 @@
 //!   tree agree exactly.
 //! - **two machines, one edit**: two rooms over two data dirs, one node.
 //!   A `mv`s; B's next readdir sees it within the room's freshness bound
-//!   (10s — the honest mechanism), and `forget()` (the nudge a resource
-//!   ping will ride) sees it at once.
+//!   (dialed to a second here; the shipped ten is pinned in dacru), and
+//!   `forget()` (the nudge a resource ping will ride) sees it at once.
 
 use std::{
 	collections::BTreeMap,
@@ -36,9 +36,10 @@ use crate::{
 };
 
 /// The freshness bound the two-machine gate asserts against: the room's
-/// own TTL plus wire slack. If `dacru::canon::FRESH` grows, this fails —
-/// which is the point.
-const SEEN_WITHIN: Duration = Duration::from_secs(15);
+/// own TTL plus wire slack. The room is built with `DACRU_FRESH_MS=1000`,
+/// so if that env read stops working this catches the shipped ten-second
+/// default — which is the point.
+const SEEN_WITHIN: Duration = Duration::from_secs(3);
 
 /// A tree room the way `dacru mount` builds one: the door, the token, its
 /// own journal + spool + blob cache under `data`.
@@ -256,7 +257,7 @@ fn the_mv_torture_ends_where_a_straight_replay_says() {
 	// rows didn't rewrite — their server ids are untouched and the rename
 	// itself costs one wire call, however many children there are
 	t.mkdir("wide");
-	for i in 0..120 {
+	for i in 0..24 {
 		t.mkdir(&format!("wide/d_{i:03}"));
 	}
 	let wide = ino_of(&mut t.room, "wide");
@@ -275,13 +276,13 @@ fn the_mv_torture_ends_where_a_straight_replay_says() {
 			)
 		})
 		.collect();
-	assert_eq!(before.len(), 120);
+	assert_eq!(before.len(), 24);
 	let calls = t.room.wire_calls();
 	t.mv("wide", "wider");
 	t.room.drain();
 	assert!(
 		t.room.wire_calls() - calls <= 2,
-		"a 120-child rename is one row, not a rewrite: {} calls",
+		"a 24-child rename is one row, not a rewrite: {} calls",
 		t.room.wire_calls() - calls
 	);
 	let wider = ino_of(&mut t.room, "wider");
@@ -392,6 +393,11 @@ fn two_machines_see_one_edit() {
 	let box_ = Spawn::new("mount_tree", "two").start();
 	let cookie = node::super_cookie(&box_);
 	box_.waits_up();
+	// The room's listing TTL is the shipped ten seconds — too long to wait
+	// out here. nextest gives each test a process of its own, so this knob
+	// stays this test's; the shipped default is pinned in `dacru::room`.
+	// FIXME: Audit that the environment access only happens in single-threaded code.
+	unsafe { std::env::set_var("DACRU_FRESH_MS", "1000") };
 	let scratch = TmpDir::new("mount_tree", "two");
 	let mut a = room_at(&box_, &cookie, &scratch.join("machine_a"));
 	let mut b = room_at(&box_, &cookie, &scratch.join("machine_b"));
@@ -434,7 +440,7 @@ fn two_machines_see_one_edit() {
 			break t0.elapsed();
 		}
 		assert!(
-			t0.elapsed() < Duration::from_secs(30),
+			t0.elapsed() < Duration::from_secs(5),
 			"B never saw the rename; it still lists {names:?}"
 		);
 		std::thread::sleep(Duration::from_millis(500));

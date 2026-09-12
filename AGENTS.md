@@ -213,10 +213,16 @@ ends with a one-line verdict — `check OK (what)`, `test OK (scope)`,
 never a question mark. Pass `--warnings` to `agent check`/`agent test` only
 when the task is actually about warnings:
 
+`agent test` (and `test unit`) run `cargo nextest`, not `cargo test` — one
+process per test, a hang named then killed at 180 s (`.config/nextest.toml`,
+docs/testing.md), then the doctests nextest doesn't run. Install it once:
+`curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C ~/.cargo/bin`.
+For a 10 s leash on a suspected wedge, prefix `NEXTEST_PROFILE=probe`.
+
 ```sh
 nu -c 'source scripts/source.nu; agent check'                       # cargo check --workspace
 nu -c 'source scripts/source.nu; agent check kurji'                 # …one package
-nu -c 'source scripts/source.nu; agent test'                        # cargo test --workspace
+nu -c 'source scripts/source.nu; agent test'                        # nextest, one process per test
 nu -c 'source scripts/source.nu; agent test common'                 # …one package
 nu -c 'source scripts/source.nu; agent test talebox first_boot::'   # …one module
 nu -c 'source scripts/source.nu; agent fmt'                         # cargo fmt --check
@@ -398,7 +404,9 @@ Before considering a change done:
 
 1. `cargo check -p <affected-service>` (or whole workspace) compiles cleanly.
 2. `cargo fmt --check` passes.
-3. Run relevant tests if the touched crate has them (`cargo test -p <crate>`).
+3. Run relevant tests if the touched crate has them (`agent test <crate>`, or
+   `cargo test -p <crate>` for one test — plain cargo runs the suite in one
+   process, which is how auth's suite deadlocks at default threads).
 4. For web changes, nothing — the user's `dev up` watch is already building
    them; they'll mention any errors. Only build (`agent web`) if asked.
 5. For routing changes, `nginx check` passes (`nginx -t` on every flavor).
@@ -410,10 +418,10 @@ plausibly break. Most edits never need anything past the second row.
 
 | | cost | what it is |
 |---|---|---|
-| `cargo test -p <crate>` (lib) | seconds | in-tree unit tests; where most assertions live |
-| `cargo test -p talebox --test it <module>::` | seconds | one suite of the integration binary — it spawns real processes |
-| `cargo test -p talebox` | ~45 s | the whole suite, overlapped: one binary, so libtest runs them together |
-| `cargo test --workspace` | ~1.5 min | everything above, serialized by cargo |
+| `agent test <crate>` (lib) | seconds | in-tree unit tests; where most assertions live |
+| `agent test talebox <module>::` | seconds | one suite of the integration binary — it spawns real processes |
+| `agent test talebox` | ~50 s | the whole package: 499 tests, one process each, overlapped |
+| `agent test` | ~1–2 min | everything above, every test binary overlapped by nextest |
 | `test matrix` | ~11 s | docs/matrix.md's floor A: in-process nodes under paused time, plus the real client core against real chunk doors |
 | **`test fed` / `test e2e` / `test app`** | **many minutes** | full lanes: real boxes behind rendered nginx, real pools, the headless shell |
 
@@ -424,7 +432,7 @@ several real boxes with their own nginx and pools, take many minutes, hold
 ports, and leave state in `.tmp/`. They are the last gate before a release,
 not a feedback loop.
 
-For changes *inside* one slepau, `cargo test -p <crate>` plus the
+For changes *inside* one slepau, `agent test <crate>` plus the
 `tests/it` module that covers the behaviour is the honest gate.
 If you believe a fed lane is needed, say why first — and prefer
 `test fed --m1`, which stops after M1's acceptance and skips the five

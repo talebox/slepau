@@ -215,7 +215,7 @@ impl HostsRoom {
 			},
 			Some(dir_id) => {
 				let fetch = Fetch::Listing { dir_id };
-				match room::freshen(&mut self.errands, since, room::FRESH, fetch) {
+				match room::freshen(&mut self.errands, since, room::freshness(), fetch) {
 					Freshening::Held | Freshening::Serve => {},
 					Freshening::Learn(landed) => self.learn(ino, landed)?,
 					Freshening::Cold(errno) => return Err(errno),
@@ -263,7 +263,7 @@ impl HostsRoom {
 		}
 		let parent = self.known.get(&ino).ok_or(libc::ENOENT)?.parent;
 		let since = self.dirs.get(&parent).map(|l| l.fresh);
-		if room::rung(since, room::FRESH) == room::Rung::Refresh
+		if room::rung(since, room::freshness()) == room::Rung::Refresh
 			&& let Ok(Some(dir_id)) = self.id_of_dir(parent)
 			&& let Some(landed) = self.errands.glance(Fetch::Listing { dir_id })
 		{

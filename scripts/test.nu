@@ -73,12 +73,30 @@ def node_tests [files: list<string>, suite_env: record]: nothing -> int {
 	0
 }
 
-# `cargo test -p <package>`.
+# `cargo nextest run -p <package>`, then the doctests nextest deliberately
+# doesn't run. One process per test, a hang killed and named on
+# `.config/nextest.toml`'s clock (docs/testing.md).
 export def "test unit" [package: string] {
 	load_env_dev
 	no_incremental
+	require_nextest
 
-	cargo test --package $package
+	run_unit [-p $package] []
+}
+
+# The one shape the unit command runs in: nextest first, its transcript kept
+# (a dev typed this), doctests after — only when no filter was given, since
+# a doctest carries no module path for one to match.
+def run_unit [pkg: list<string>, wanted: list<string>] {
+	cap_tokio_workers
+	let run = (do { cargo nextest run ...$pkg --no-fail-fast ...$wanted } out+err>| complete)
+	if ($run.stdout | is-not-empty) { print --no-newline $run.stdout }
+	if $run.exit_code != 0 { exit $run.exit_code }
+	if ($wanted | is-empty) {
+		let docs = (do { cargo test ...$pkg --doc --quiet ...$wanted } out+err>| complete)
+		if ($docs.stdout | is-not-empty) { print --no-newline $docs.stdout }
+		if $docs.exit_code != 0 { exit $docs.exit_code }
+	}
 }
 
 # `cargo bench -p <package>`.
@@ -104,6 +122,7 @@ export def "test matrix" [
 ] {
 	load_env_dev
 	no_incremental
+	cap_tokio_workers
 
 	if ($cell | is-not-empty) {
 		error make {msg: $"floor B isn't built yet — no cell '($cell)' to run; the catalog and its build order are in docs/matrix.md"}

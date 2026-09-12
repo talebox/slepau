@@ -170,19 +170,26 @@ fn the_old_laptop_reads_back_and_a_crawler_earns_metadata_only() {
 	assert_eq!(room.open(lease.ino, true), Err(libc::EROFS));
 }
 
-/// The gate's second sentence: a 100k-file dir journaled straight through
-/// the ingest door (the shape is what's under test — no bytes needed),
-/// then listed through the room within a generous bound and a *counted*
-/// number of wire calls — that's the honest assertion.
+/// The gate's second sentence, at suite scale: a 15k-file dir journaled
+/// straight through the ingest door (the shape is what's under test — no
+/// bytes needed), then listed through the room within a generous bound and
+/// a *counted* number of wire calls — that's the honest assertion.
+///
+/// 15k, not 100k: the push is the test's cost (the listing is under a
+/// second) and it is linear-plus-quadratic in N — every entry is its own
+/// signed fact, and the spine re-reads its log per commit. The page-size
+/// property is what the name is for, and 15k is two pages of 10k, which
+/// proves exactly the same thing (docs/testing.md). The lookup below also
+/// pins a floor: `f_012345` has to exist, so N must stay above 12,345.
 #[test]
-fn a_100k_file_dir_lists_with_a_dozen_calls() {
+fn a_15k_file_dir_lists_in_a_few_calls() {
 	let box_ = Spawn::new("mount_hosts", "wide").start();
 	let cookie = node::super_cookie(&box_);
 	let scratch = TmpDir::new("mount_hosts", "wide_cache");
 	let token = node::token_of(&cookie);
 	let cfg = door_config(&box_);
 
-	const N: usize = 100_000;
+	const N: usize = 15_000;
 	let entries: Vec<batch::TreeEntry> = (0..N)
 		.map(|i| batch::TreeEntry {
 			path: format!("wide/f_{i:06}"),
@@ -217,8 +224,8 @@ fn a_100k_file_dir_lists_with_a_dozen_calls() {
 	assert_eq!(rows.len(), N);
 	let calls = room.wire_calls() - before;
 	assert!(
-		calls <= 12,
-		"a 100k dir is pages, not chatter: {calls} calls"
+		calls <= N as u64 / 10_000 + 2,
+		"a {N}-row dir is pages, not chatter: {calls} calls"
 	);
 	assert!(
 		took < Duration::from_secs(30),

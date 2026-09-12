@@ -217,9 +217,11 @@ fn home_fixture(root: &Path) -> Home {
 		files.insert(rel.into(), bytes);
 	};
 
-	// A few hundred files with known content, nested a few levels deep
-	for d in 0..10 {
-		for f in 0..30 {
+	// A few dozen files with known content, nested a few levels deep: the
+	// shape is what the numbers pin, and every file is a durable write to
+	// the node, so the count is the test's own cost.
+	for d in 0..5 {
+		for f in 0..10 {
 			keep(
 				&format!("docs/d{d}/note_{f:02}.txt"),
 				format!("dir {d}, note {f} — its own bytes\n")
@@ -654,7 +656,12 @@ fn a_kill_9_mid_send_resumes_to_a_whole_store() {
 	let scratch = TmpDir::new("ingest", "kill_home");
 	let root = scratch.join("home");
 	fs::create_dir_all(&root).unwrap();
-	let files = bulk_fixture(&root, 1200);
+	// 100 files, not thousands: the property under test — a kill leaves no
+	// half-landed blob and a resume lands the rest exactly once — does not
+	// sharpen with N, and every blob is a durable write to the node. At
+	// 1200 this single test was 95 s of the suite's wall, and 300 was still
+	// ~40 s on a busy box.
+	let files = bulk_fixture(&root, 100);
 	let root = root.canonicalize().unwrap();
 	let data = scratch.join("dacru");
 	sign_in(&data, &box_, &cookie);
@@ -664,7 +671,7 @@ fn a_kill_9_mid_send_resumes_to_a_whole_store() {
 	let mut dacru = dacru_at(&data, &root);
 	poll(RUN, Duration::from_millis(5), || {
 		dacru.assert_alive();
-		(store_blobs(&box_).len() >= 60).then_some(())
+		(store_blobs(&box_).len() >= 25).then_some(())
 	})
 	.expect("blobs should start landing");
 	let out = dacru.kill9();

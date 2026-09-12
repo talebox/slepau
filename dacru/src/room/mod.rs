@@ -264,6 +264,19 @@ impl Listing {
 /// manager stat-ing a big listing from turning into wire chatter.
 pub const FRESH: Duration = Duration::from_secs(10);
 
+/// The freshness bound in force: [`FRESH`], unless `DACRU_FRESH_MS` names a
+/// positive count of milliseconds. That env var is a test's knob, never a
+/// mount's setting — a suite that needs to wait out the bound shouldn't wait
+/// out the shipped ten seconds. Read per call, so setting it before a room is
+/// built is what takes effect.
+pub fn freshness() -> Duration {
+	std::env::var("DACRU_FRESH_MS")
+		.ok()
+		.and_then(|v| v.parse().ok())
+		.filter(|ms| *ms > 0)
+		.map_or(FRESH, Duration::from_millis)
+}
+
 /// Bytes of dropped files a room holds in memory at once, across open
 /// write buffers — one file may take it all. Past it a file is `EFBIG`, a
 /// write that would spend it `ENOSPC`: the bound that makes `truncate -s
@@ -893,6 +906,15 @@ mod tests {
 		assert_eq!(rung(None, FRESH), Rung::Wait, "never held");
 		assert_eq!(rung(Some(Instant::now()), FRESH), Rung::Serve);
 		assert_eq!(rung(Some(soft_stale(FRESH)), FRESH), Rung::Refresh);
+	}
+
+	/// The shipped freshness is what an unset env gives — the knob is a test's,
+	/// not a mount's, and this pins the ten seconds a room really serves for
+	/// when nobody dialed it down.
+	#[test]
+	fn the_shipped_freshness_is_what_an_unset_env_gives() {
+		assert!(std::env::var("DACRU_FRESH_MS").is_err());
+		assert_eq!(freshness(), FRESH);
 	}
 
 	/// A page is a slice of what's held, and the last page is short — no

@@ -15,6 +15,7 @@ use build.nu *
 def --env agent_env [] {
 	load_env_dev
 	no_incremental
+	cap_tokio_workers
 	$env.CARGO_TERM_COLOR = "never"
 	$env.CARGO_TERM_PROGRESS_WHEN = "never"
 	$env.NO_COLOR = "1"
@@ -75,25 +76,66 @@ export def "agent check" [package?: string, --warnings] {
 	}
 }
 
-# `cargo test` — the workspace, or one package, or one module of it:
+# `cargo nextest` — the workspace, or one package, or one module of it:
 # `agent test`, `agent test common`, `agent test talebox first_boot::`.
-# Per-test lines and warnings are dropped; failures keep their full detail.
-# Ends `test OK (scope)` — the filter the run actually used, so a transcript
-# of several runs can tell them apart. `--warnings` shows the full cargo
-# output, warnings included.
+# One process per test (docs/testing.md): a suite cannot share a process's
+# state by accident, and a deadlocked test is killed and named on
+# `.config/nextest.toml`'s clock instead of holding the run. Compile errors
+# come through the JSON filter; nextest's own transcript is kept for
+# failures. The doctests nextest doesn't run are run after — workspace and
+# package scopes only, since a filter that names a module has no doctests
+# to find. Ends `test OK (scope)` — the filter the run actually used, so a
+# transcript of several runs can tell them apart. `--warnings` shows the
+# full cargo output, warnings included.
 export def "agent test" [package?: string, filter?: string, --warnings] {
 	agent_env
+	require_nextest
 	let pkg = if ($package | is-empty) { ["--workspace"] } else { ["-p" $package] }
 	let wanted = if ($filter | is-empty) { [] } else { [$filter] }
 	let scope = if ($package | is-empty) { "workspace" } else if ($filter | is-empty) { $package } else { $"($package) ($filter)" }
 	if $warnings {
-		ok_when $"test OK \(($scope)\)" { cargo test ...$pkg --quiet ...$wanted -- --color never }
+		let build = (do { cargo test ...$pkg --no-run } out+err>| complete)
+		if ($build.stdout | is-not-empty) { print --no-newline $build.stdout }
+		if $build.exit_code != 0 { exit $build.exit_code }
+		let run = (do { cargo nextest run ...$pkg --no-fail-fast ...$wanted } out+err>| complete)
+		if ($run.stdout | is-not-empty) { print --no-newline $run.stdout }
+		if $run.exit_code != 0 { exit $run.exit_code }
+		doctests $pkg $wanted
+		print $"test OK \(($scope)\)"
 	} else {
-		cargo_errors [
-			test ...$pkg --quiet --message-format json ...$wanted -- --color never
-		]
+		# Compile first, through the JSON filter: nextest's own build output
+		# is cargo's prose, and a compile error should read like one.
+		cargo_errors [test ...$pkg --no-run --quiet --message-format json]
+		# One line before the long, captured run: a nextest pass prints
+		# nothing until it ends, and silence over a real suite reads as a
+		# wedge.
+		print $"testing ($scope)…"
+		quiet_run { cargo nextest run ...$pkg --no-fail-fast ...$wanted }
+		doctests $pkg $wanted
 		print $"test OK \(($scope)\)"
 	}
+}
+
+# Runs a captured command for its exit code, keeping the transcript for
+# failures only: nothing on success — the caller prints the one verdict
+# line — and on failure the output minus bare `warning` lines, then the
+# command's own code. The same promise `cargo_errors` keeps for the build,
+# one level up (nextest's output is not JSON).
+def quiet_run [run: closure] {
+	let r = (do $run out+err>| complete)
+	if $r.exit_code != 0 {
+		let kept = ($r.stdout | lines | where {|line| $line !~ '^\s*warning' } | str join "\n" | str trim)
+		if ($kept | is-not-empty) { print $kept }
+		exit $r.exit_code
+	}
+}
+
+# The doctests, which nextest deliberately does not run — a red one should
+# not wait for a human to remember the second command. Skipped when a filter
+# names a module: doctests carry no module path for one to match.
+def doctests [pkg: list<string>, wanted: list<string>] {
+	if ($wanted | is-not-empty) { return }
+	quiet_run { cargo test ...$pkg --doc --quiet }
 }
 
 # `cargo fmt --check` — prints the offending diffs and `fmt OK` when

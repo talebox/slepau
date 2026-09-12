@@ -1,0 +1,47 @@
+# cargo-nextest is the Rust test runner (docs/testing.md): every test in its
+# own process, on a clock. Both halves are the point.
+#
+# One process per test is what stops a suite sharing state by accident — the
+# keys in auth's bootstrap, the log database — and it is also what makes a
+# hang cost the hung test instead of the run.
+#
+# The clock is the other half: a deadlocked test is *named and killed* at
+# 180 s, where libtest would hold the suite — and the port block it leases,
+# and the agent waiting on it — until a human notices.
+
+[profile.default]
+# 128, not "num-cpus": a nextest worker holds a pipe or two per running
+# test, and this box's soft fd limit is 1024 — at 384 threads the parent
+# hits EMFILE long before it runs out of CPU. The heavy tests here wait on
+# real time, not cores, so the cap costs the wall clock almost nothing.
+test-threads = 128
+# 60 s is "slow" and the summary lists the slow ones; three periods is the
+# kill. The slowest honest tests are ~10–15 s (the firehose cell and the
+# 15k-dir listing in `tests/it`), so real work has room and a wedge does
+# not.
+slow-timeout = { period = "60s", terminate-after = 3 }
+# Name the slow ones even when they pass: that list is the profile.
+final-status-level = "slow"
+# One red test must not hide the other reds — a run should give an agent the
+# whole bill, not the first line of it.
+fail-fast = false
+
+# The matrix cells (`fed::tests::matrix`) are in-process, CPU-bound
+# simulations: run 128 of them next to 128 real-process tests and the
+# firehose cell alone took longer than the whole rest of the suite. Four
+# at a time leaves them the machine they assume and keeps the
+# process-orchestration suites wide.
+[test-groups]
+matrix = { max-threads = 4 }
+
+[[profile.default.overrides]]
+filter = 'test(fed::tests::matrix::)'
+test-group = 'matrix'
+
+# The leash investigations run on: anything still alive after 10 s is killed
+# and named, so a wedge (or a lock nobody releases) shows up in seconds
+# instead of silently eating the run. `NEXTEST_PROFILE=probe` (or
+# `--profile probe`) turns it on; the default profile above is the honest
+# budget, since real tests here legitimately take longer than 10 s.
+[profile.probe]
+slow-timeout = { period = "10s", terminate-after = 1 }

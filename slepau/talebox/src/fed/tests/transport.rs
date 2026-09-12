@@ -114,7 +114,7 @@ async fn a_fresh_dial_replaces_the_link_the_peer_went_quiet_on() {
 	until("the first link to be wired", || na.links.holds(&b.name)).await;
 	// The half-open router: `b`'s kernel keeps taking `a`'s beacons and `b`
 	// itself is never heard from again.
-	time::sleep(Duration::from_secs(STALE_SECS + 1)).await;
+	time::sleep(Duration::from_secs(stale_secs() + 1)).await;
 
 	// `b` comes back and dials afresh. It holds no link to `a`, so from its
 	// side the first one is gone — whatever `a`'s socket says.
@@ -166,7 +166,7 @@ async fn a_second_dial_beside_a_link_that_is_talking_is_still_refused() {
 	// Well past two beacon intervals since the link was *wired*, but not
 	// since `b` was last heard: the link is talking, so a second connection
 	// is the duplicate the dial rule exists to prevent.
-	time::sleep(Duration::from_secs(STALE_SECS - 5)).await;
+	time::sleep(Duration::from_secs(stale_secs() - 5)).await;
 
 	let second = wired(&na, &nb).await;
 	let (mut b2, a2_out) = (second.b, second.a_out);
@@ -196,7 +196,7 @@ async fn a_dialed_socket_wears_keepalive_and_a_user_timeout() {
 	assert!(sock.keepalive().unwrap(), "keepalive is on");
 	assert_eq!(
 		sock.tcp_keepalive_time().unwrap(),
-		Duration::from_secs(BEACON_SECS),
+		Duration::from_secs(beacon_secs()),
 		"probes start after one beacon interval of silence"
 	);
 	#[cfg(target_os = "linux")]

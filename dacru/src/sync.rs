@@ -52,6 +52,18 @@ use crate::{
 /// notice on its own, not at the next remount.
 const TOKEN_POLL: Duration = Duration::from_secs(15);
 
+/// The poll cadence in force: [`TOKEN_POLL`], unless `DACRU_TOKEN_POLL_MS`
+/// names a positive count of milliseconds. That env var is a test's knob,
+/// never a mount's setting — a suite that writes a token file shouldn't wait
+/// out the shipped quarter-minute.
+fn token_poll() -> Duration {
+	std::env::var("DACRU_TOKEN_POLL_MS")
+		.ok()
+		.and_then(|v| v.parse().ok())
+		.filter(|ms| *ms > 0)
+		.map_or(TOKEN_POLL, Duration::from_millis)
+}
+
 /// Where the mount keeps its own index in the cache: the ids it knew at
 /// last sync, so a cold start serves yesterday's tree before the wire
 /// answers.
@@ -287,7 +299,7 @@ impl Running {
 		mut nudges: UnboundedReceiver<()>,
 		token_store: impl TokenStore,
 	) {
-		let mut token_at = tokio::time::interval(TOKEN_POLL);
+		let mut token_at = tokio::time::interval(token_poll());
 		token_at.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 		self.carry_out().await;
 		let mut written_at = Instant::now();
@@ -1221,5 +1233,14 @@ mod tests {
 		let windows: Vec<usize> = ids.chunks(RESYNC_WINDOW).map(|w| w.len()).collect();
 		assert_eq!(windows.iter().sum::<usize>(), 10, "every note is asked for");
 		assert!(windows.iter().all(|n| *n <= RESYNC_WINDOW));
+	}
+
+	/// The shipped cadence is what an unset env gives — the knob is a test's,
+	/// not a mount's, and this pins the fifteen seconds a mount really polls
+	/// at when nobody dialed it down.
+	#[test]
+	fn the_shipped_token_poll_is_what_an_unset_env_gives() {
+		assert!(std::env::var("DACRU_TOKEN_POLL_MS").is_err());
+		assert_eq!(token_poll(), TOKEN_POLL);
 	}
 }

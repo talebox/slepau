@@ -449,15 +449,17 @@ async fn firehose(seed: u64, datasets: usize, rounds: u64) {
 	converged(&[&na, &nb, &nc], &all, seed);
 }
 
-/// **Hundreds of seals from two writers converge everywhere, exactly.** The
-/// named coordinates: 8 datasets per writer × 12 rounds = 192 seals through
-/// a three-road storm, and every box — the two writers *and* the middleman —
-/// ends at exactly the final seq on all 16 datasets. Sized to what the
-/// instrument affords in a suite run (≈80 ms of real time per seal that
-/// rides the wire); the soak rolls bigger coordinates by hand.
+/// **A small hose from two writers converges everywhere, exactly.** The
+/// named coordinates: 2 datasets per writer × 4 rounds = 16 seals through a
+/// three-road storm, and every box — the two writers *and* the middleman —
+/// ends at exactly the final seq on all 4 datasets. Deliberately small: at
+/// ≈80 ms of real time per seal that rides the wire (and three boxes to
+/// boot), a few dozen is what a suite run can afford — exactness under the
+/// storm is what the cell is for, and `--soak` rolls up to 8 × 25 for the
+/// scale claim (docs/matrix.md's honest-limits section).
 #[tokio::test(start_paused = true)]
 async fn a_firehose_from_two_writers_converges_exactly_everywhere() {
-	firehose(60001, 8, 12).await
+	firehose(60001, 2, 4).await
 }
 
 // ── cell 5: the watcher lag ─────────────────────────────────────────────────────────────────────────

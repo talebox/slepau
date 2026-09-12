@@ -10,16 +10,27 @@ test the **logic** as pure functions, pin the **wire format** as data, and
 reserve full-stack runs for the few things only they can prove (nginx
 config, auth cookies). No test frameworks beyond what's built in:
 
-- **Rust**: `cargo test` (libtest), no new dev-dependencies.
+- **Rust**: `cargo nextest` over the libtest binaries (one process per
+  test), plus `cargo test --doc` for the doctests nextest doesn't run. No
+  test frameworks and no new dev-dependencies — nextest is a runner.
 - **Web**: `node --test` + `node:assert` (Node ≥ 22.18 strips TS types
   natively). No Vitest/Jest, no DOM emulation.
 
 ## Commands
 
 ```sh
-# Rust — needs the dev env (REGEX_* are compile-time env! vars)
-nu -c 'source scripts/source.nu; test unit common'   # cargo test -p common
-nu -c 'source scripts/source.nu; test unit chunk'    # cargo test -p chunk
+# Rust — nextest + doctests, one process per test, a wedge killed at
+# 180 s (.config/nextest.toml). Install once:
+#   curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C ~/.cargo/bin
+nu -c 'source scripts/source.nu; test unit common'   # nextest -p common, + --doc
+nu -c 'source scripts/source.nu; test unit chunk'
+
+# …agent-quiet: compile errors and failure transcripts only, then a verdict
+nu -c 'source scripts/source.nu; agent test common'
+nu -c 'source scripts/source.nu; agent test talebox first_boot::'
+
+# …with a 10 s leash: the way to find what wedges without waiting minutes
+NEXTEST_PROFILE=probe nu -c 'source scripts/source.nu; agent test talebox'
 
 # Web — from web/, zero setup (unit tests only, see below for e2e)
 yarn test                                          # node --test "common/**/*.test.js"
@@ -31,11 +42,12 @@ nu -c 'source scripts/source.nu; load_env_dev; cargo test -p common generate_js_
 # under .tmp/e2e), runs web/e2e/*.test.js, tears everything down
 nu -c 'source scripts/source.nu; test e2e'            # add --release to test release builds
 
-# The one binary, for real: 204 tests that boot actual talebox processes,
-# drive ceremonies over a pty, and read real sockets. ~50s, one binary
-# (measured 2026-09-11, the whole `cargo test -p talebox`).
-nu -c 'source scripts/source.nu; load_env_dev; cargo test -p talebox'
-nu -c 'source scripts/source.nu; load_env_dev; cargo test -p talebox --test it revocation::'
+# The one binary, for real: 209 tests that boot actual talebox processes,
+# drive ceremonies over a pty, and read real sockets — `agent test talebox`
+# runs the whole package (499 tests including the lib) in ~50 s on the dev
+# box (measured 2026-09-12, nextest; docs/testing.md, the runner).
+nu -c 'source scripts/source.nu; agent test talebox'
+nu -c 'source scripts/source.nu; agent test talebox revocation::'
 
 # The matrix (docs/matrix.md): floor A in-process cells + the real client
 # core against real chunk doors, ~11 s; --soak N rolls floor C.
@@ -95,7 +107,7 @@ nu -c 'source scripts/source.nu; fed down'
 | End-to-end (media offline) | Acceptance item 8: airplane-mode photo spooled beside the journal, drained over the real `POST /media/media` on reconnect, ambiguous retry deduped by `by_hash`; a second photo is a second photo | `web/e2e/media_offline.test.js` | ✅ 2 tests |
 | One binary (`talebox`) | The release artifact booted for real: every carried service on its own port, the embedded dist, a SIGTERM that saves *and* seals, a head from the future refusing the whole node, a missing config prefix refusing to boot; plus the shipped config audited for collisions and the exit hatch through the bin | `slepau/talebox/tests/it/{one_binary,config_audit,cli}.rs`, and `test e2e --one-binary` runs the identical e2e suite against one process | ✅ 11 tests |
 | Release lane + self-update | `GET /release/{latest,apk,artifact/…}` (headers, HEAD, both 404s); the channel moving → stage → promote → save/seal → re-exec; three failed starts → rollback to the kept build + the `release_rollback` record. Driven through the real bin against a throwaway pool and root key | `slepau/talebox/tests/it/release.rs`, `pool/src/tests_release.rs` | ✅ 3 process-level + `pool`'s own |
-| The box, end to end (`tests/it`) | Every `talebox` integration suite in **one** binary (`tests/it/main.rs`, one module per subject): first boot, the join ceremony over a pty, revocation reaching live sockets, recovery from a kit, the exit hatch, the release lane, the config and route audits. Real processes, real ports, no mocks | `slepau/talebox/tests/it/` | ✅ 204 tests in ~50 s (measured 2026-09-11) |
+| The box, end to end (`tests/it`) | Every `talebox` integration suite in **one** binary (`tests/it/main.rs`, one module per subject): first boot, the join ceremony over a pty, revocation reaching live sockets, recovery from a kit, the exit hatch, the release lane, the config and route audits. Real processes, real ports, no mocks | `slepau/talebox/tests/it/` | ✅ 209 tests; one process each under nextest, the whole `talebox` package ≈50 s (2026-09-12) |
 | Two nodes (`test fed`) | The federation as two processes: the join ceremony driven through the real CLI, one connection per pair, a doc signed at north fencing south, heads propagating and a wound-back node carried forward again, and `/x/{id}` resolving at both rendered nginx doors | `scripts/fed.nu` + `test fed` in `scripts/test.nu` | ✅ 10 checks — and two named gaps, below |
 | The matrix (floor A) | Synthetic scenarios over topology × membership × weather × ops, in-process under paused time with invariants at quiescence: the two-root fork, the poison pill, the epoch chasm, the firehose, the roaming journal, the lagging watcher — catalog, floors and findings in `docs/matrix.md` | `slepau/talebox/src/fed/tests/{matrix,conn_driver}.rs`; the blind hunts in `fed/tests/{blind,conn_blind}.rs`, `blob/tests/blind.rs`, `tests/it/anchor_blind_*.rs` | ✅ `test matrix`; every finding so far fixed red-first |
 | The drill (`test drill`) | A library moving in, unattended: a generated corpus (nested folders by year, a size ladder from a note to a 24 MB video, byte-identical duplicates, a `node_modules` for the skip ladder, two symlinks, one unreadable) or a real one via `--from`, through `dacru ingest`/`watch --once`/`takeout` against one `talebox` box. Judged, not narrated — the manifest, the receipt and the node's own have-protocol have to agree, and an empty walk is a failure rather than a pass; a re-run makes zero calls to the blob door, measured at nginx's log; a `kill -9` mid-send converges with nothing lost and nothing extra; the scrub is clean and the screen shows only the one-household amber, which is the strongest thing a pool of one can be | `scripts/drill.nu` + `test drill` in `scripts/test.nu` | ✅ 11 checks — 2,112 files / 301.7MB in ~58 s, verified to 13,849 files / 2.0GB |
@@ -122,6 +134,48 @@ let broadcast = rx.try_recv().unwrap();                           // assert fan-
 - `UserClaims { user: "john".into(), ..Default::default() }` and
   `ClientIp(IpAddr::V4(Ipv4Addr::LOCALHOST))` (`common::client_ip`) build the
   endpoint context.
+
+### The Rust runner: one process per test
+
+`test unit <pkg>` and `agent test [<pkg> [<filter>]]` run `cargo nextest`,
+not `cargo test` (install once:
+`curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C ~/.cargo/bin`).
+Nextest gives every test its own process, and that is not a detail:
+
+- **No shared process state.** A suite may not lean on a `Once`, a
+  `lazy_static` or a fixed `.tmp/` path being the same across tests.
+  Per-*test* scratch is `common::test_env::TmpDir`; per-*process* scratch —
+  a bootstrap the lazy statics still read after the last test returns — is
+  `common::test_env::process_dir(tag)`, which keys the folder by pid + that
+  process's start time and sweeps the folders of dead processes on the way
+  in. Auth's `test_env` and the conn driver's session fixture are the two
+  that need it; the first time auth's suite met nextest it was 184 tests of
+  key-not-found.
+- **A hang is named, then killed.** `.config/nextest.toml`: a test still
+  running at 60 s is reported slow, and three periods (180 s) is the kill —
+  the deadlock guard libtest does not have. `NEXTEST_PROFILE=probe` runs the
+  same suite with a 10 s leash, so a wedge shows up in seconds.
+- **Doctests are separate.** Nextest deliberately does not run them, so the
+  wrappers run `cargo test --doc` after a clean nextest pass (skipped when a
+  module filter was given — doctests carry no module path).
+- **The cargo build lock is not held while tests run.** Cargo holds it for
+  the whole of `cargo test`, which is why one wedged `cargo test` on this
+  box makes every other agent's cargo command sit on `Blocking waiting for
+  file lock`; nextest builds, releases the lock, and runs the binaries
+  itself.
+
+### Known red: lanli's second sweep
+
+`tests/it/lanli.rs::the_look_remembers_and_answers_in_your_words`
+asserts, at `lanli.rs:934`, that a later sweep re-reads nothing
+(`last_pass.look_calls == 0`). Under `cargo nextest` — one process per
+test — it reproducibly observes `1`, and the librarian's stub upstream
+really was asked once more. It passes under one-process `cargo test`,
+which is why it was green until the runner changed; the suspicion is a
+sweep that starts between the first `look` and its cache write, so the
+next pass doesn't see the entry yet. **The promise is right and the test
+is right to be red until that window is closed** — found 2026-09-11,
+unfixed.
 
 ### Web unit tests
 

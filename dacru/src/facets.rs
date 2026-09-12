@@ -269,14 +269,14 @@ impl FacetRooms {
 					rooms.push((room_name(&f.facet), ino));
 				}
 				self.rooms = rooms;
-				self.rooms_fresh = Some((Instant::now(), room::FRESH));
+				self.rooms_fresh = Some((Instant::now(), room::freshness()));
 			},
 			// Still asking. A cold mount reads that as "no rooms for now" —
 			// the root must list fast — and looks again, behind the answer,
 			// once this holds; a held answer just stays
 			Ask::Wait => {
 				if cold {
-					self.rooms_fresh = Some((Instant::now(), room::FRESH));
+					self.rooms_fresh = Some((Instant::now(), room::freshness()));
 				}
 			},
 			Ask::Failed(why) => {
@@ -345,7 +345,7 @@ impl FacetRooms {
 	/// ([`room::rung`]): fresh, or held and refreshed behind the answer,
 	/// or — never held — asked for now, bounded.
 	fn listing(&mut self, ino: u64) -> Result<&Listing, i32> {
-		let rung = room::rung(self.dirs.get(&ino).map(|l| l.fresh), room::FRESH);
+		let rung = room::rung(self.dirs.get(&ino).map(|l| l.fresh), room::freshness());
 		if rung != room::Rung::Serve {
 			let path = {
 				let k = self.known.get(&ino).ok_or(libc::ENOENT)?;

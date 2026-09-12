@@ -155,7 +155,9 @@ impl Ports {
 /// test cadences `ARGON2_LIGHT`/`TALEBOX_JOIN_POLL_MS` are knobs on the
 /// *shipped* loops, not alternative code paths — harmless to a suite that
 /// never joins or seals escrow. The release suite passes unchanged on top
-/// of them.
+/// of them. `TOKIO_WORKER_THREADS` is not in the shipped config at all: it
+/// is the test lane's cap on a runtime that would otherwise size itself to
+/// the machine (see the table's comment on it).
 ///
 /// `TALEBOX_FIRST_BOOT` defaults to "0" because every consumer skips the
 /// gate; [`Spawn::start`] overrides it when a ceremony is the point.
@@ -219,11 +221,21 @@ pub fn env_for(dir: &Path, ports: &Ports) -> Vec<(String, String)> {
 		("TALEBOX_WEB_DIST", p("dist")),
 		("TALEBOX_FIRST_BOOT", "0".to_owned()),
 		("RATE_LIMIT_FACTOR", "1000".to_owned()),
-		// The two test cadences. Both are knobs on the *shipped* loop, not
-		// alternative code paths — see `pool::escrow::argon2_light` and
-		// `talebox::first_boot::join_poll_interval` for why each exists.
+		// The test cadences. Each is a knob on the *shipped* loop, not an
+		// alternative code path — see `pool::escrow::argon2_light`,
+		// `first_boot::join_poll_interval` and `fed::transport::beacon_secs`
+		// for why each exists. The beacon is the widest: at the shipped 20 s
+		// a two-box convergence is tens of seconds of real waiting.
 		("ARGON2_LIGHT", "1".to_owned()),
 		("TALEBOX_JOIN_POLL_MS", "200".to_owned()),
+		("TALEBOX_BEACON_SECS", "2".to_owned()),
+		// One box needs four workers to overlap its few real-time waits.
+		// Left unset, tokio sizes every runtime to the whole machine, and a
+		// test lane starts a hundred boxes: 384 workers each is how a suite
+		// spends its wall clock switching between threads. The one binary's
+		// `main` builds its runtime without an explicit count, which is what
+		// makes this env var the lever (`serve.rs`'s `new_multi_thread`).
+		("TOKIO_WORKER_THREADS", "4".to_owned()),
 	]
 	.into_iter()
 	.map(|(key, value)| (key.to_owned(), value))

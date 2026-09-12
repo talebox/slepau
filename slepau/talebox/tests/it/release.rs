@@ -94,7 +94,31 @@ fn open_pool(dir: &Path) -> pool::Pool {
 fn node_command(dir: &Path, ports: &Ports) -> Command {
 	let mut cmd = node_command_at(Path::new(env!("CARGO_BIN_EXE_talebox")), dir, ports);
 	cmd.env("TALEBOX_BINARY", dir.join("talebox"));
+	no_core_dumps(&mut cmd);
 	cmd
+}
+
+/// Zeroes the child's core limit.
+///
+/// The promote tests crash the node on purpose (`POOL_FLIP_CRASH_AFTER`)
+/// and this box is `ulimit -c unlimited` with systemd-coredump: dumping the
+/// 276 MB debug binary's core takes ~25 s, which `wait_for_exit` then spent
+/// waiting for a process that had already died. A crash the test asked for
+/// is not a crash anyone post-mortems.
+fn no_core_dumps(cmd: &mut Command) {
+	use std::os::unix::process::CommandExt;
+	// SAFETY: pre_exec runs between fork and exec, so only async-signal-safe
+	// calls belong here; `setrlimit` is one.
+	unsafe {
+		cmd.pre_exec(|| {
+			let none = libc::rlimit {
+				rlim_cur: 0,
+				rlim_max: 0,
+			};
+			libc::setrlimit(libc::RLIMIT_CORE, &none);
+			Ok(())
+		});
+	}
 }
 
 /// [`node_command`] with the program spelled out and **no**
@@ -756,6 +780,7 @@ fn supervisor_only_boot(dir: &Path, extra: &[(&str, &str)]) -> Output {
 	for (key, value) in extra {
 		cmd.env(key, value);
 	}
+	no_core_dumps(&mut cmd);
 	cmd.output().expect("talebox to run")
 }
 

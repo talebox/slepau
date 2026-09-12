@@ -51,11 +51,17 @@ static KNOBS: Mutex<()> = Mutex::new(());
 ///
 /// The folder has to outlive every test in the process — the `lazy_static`s
 /// above read it whenever they are first touched — so there is no scope to
-/// hang a drop guard on. Instead it sits at a *fixed* path in the repo's
-/// `.tmp/` (the documented scratch area, gitignored) and is emptied here:
-/// one folder reused by every run, on disk rather than in tmpfs, instead of
-/// a `/tmp/auth-test-keys-<pid>` per run that nothing ever reclaimed. A
-/// failed run's keys are still there afterwards to be looked at.
+/// hang a drop guard on. Instead it is a *process* folder in the repo's
+/// `.tmp/` (the documented scratch area, gitignored): one per test process,
+/// swept by [`common::test_env::process_dir`] once the process that owned it
+/// is gone.
+///
+/// One per *process*, not one fixed path, because `cargo nextest` gives
+/// every test its own process (docs/testing.md): under a fixed
+/// `.tmp/test_auth_keys` each process's `init` emptied the folder while the
+/// others were mid-test — the suite was 184 tests of key-not-found until
+/// this moved. A failed run's keys survive until the next run of this suite
+/// sweeps them, which is after a human has had their look.
 pub fn init() {
 	ONCE.call_once(|| {
 		use pasetors::{
@@ -63,12 +69,7 @@ pub fn init() {
 			version4::V4,
 		};
 
-		let dir = std::path::Path::new(concat!(
-			env!("CARGO_MANIFEST_DIR"),
-			"/../../.tmp/test_auth_keys"
-		));
-		std::fs::remove_dir_all(dir).ok();
-		std::fs::create_dir_all(dir).unwrap();
+		let dir = common::test_env::process_dir("test_auth_keys");
 
 		let kp = AsymmetricKeyPair::<V4>::generate().unwrap();
 		let public = dir.join("public.k");

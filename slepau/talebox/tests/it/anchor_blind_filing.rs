@@ -404,7 +404,15 @@ fn read_http_request(s: &mut TcpStream) -> Option<(String, String)> {
 /// Blocks until the stub has seen no new request for two seconds — a
 /// pass's dribble has landed — and answers how many judgments it holds.
 /// Gives up at [`WAIT`].
-fn settled(stub: &Stub) -> usize {
+fn settled(stub: &Stub) -> usize { settled_with(stub, Duration::from_secs(2)) }
+
+/// [`settled`] with the quiet window in the caller's hands: the cells
+/// that drive their own sweeps at a one-second cadence pass ~600 ms.
+/// The stub answers in-process and `judge_pass`/`look_pass` carry no
+/// pacing sleeps, so a pass's calls land within milliseconds of one
+/// another — the short window cannot miss one. A stabilizer, never an
+/// assertion.
+fn settled_with(stub: &Stub, window: Duration) -> usize {
 	let start = std::time::Instant::now();
 	let mut last = stub.count();
 	let mut quiet = std::time::Instant::now();
@@ -415,7 +423,7 @@ fn settled(stub: &Stub) -> usize {
 			last = now;
 			quiet = std::time::Instant::now();
 		}
-		if quiet.elapsed() >= Duration::from_secs(2) || start.elapsed() >= WAIT {
+		if quiet.elapsed() >= window || start.elapsed() >= WAIT {
 			return stub.judged();
 		}
 	}
@@ -1171,14 +1179,14 @@ fn judgments_stop_exactly_at_the_budget() {
 
 	let stub = stub_upstream(file_judgment());
 	let mut env = judging(&stub, 2);
-	env.push(("SWEEP_SECS", "3".into()));
+	env.push(("SWEEP_SECS", "1".into()));
 	let l = librarian(&box_, &env);
 	wait_uniques(&l, &cookie, 12);
 	wait_pass(&l, &cookie);
 
 	// Watch the meter through several passes.
 	let mut passes: Vec<(u64, u64, u64)> = Vec::new(); // (when, calls, hits)
-	let deadline = std::time::Instant::now() + Duration::from_secs(10);
+	let deadline = std::time::Instant::now() + Duration::from_secs(3);
 	while std::time::Instant::now() < deadline {
 		let pass = last_pass(&l, &cookie);
 		let row = (
@@ -1215,7 +1223,7 @@ fn judgments_stop_exactly_at_the_budget() {
 
 	// The wire: one request per group, never more — four dirs, their two
 	// parents at most.
-	let judged = settled(&stub);
+	let judged = settled_with(&stub, Duration::from_millis(600));
 	assert!(
 		(4..=6).contains(&judged),
 		"one request per group (docs/lanli.md, Judgment): four dirs and at most two parents; \
@@ -1275,14 +1283,14 @@ fn a_second_identical_sweep_spends_zero_tokens() {
 /// docs/lanli.md, "Judgment": the input is "the group's summary, canonical
 /// text, sampled deterministically to `LISTING_CAP`" — names, types,
 /// sizes, dates, evidence; never contents. And "groups are few where files
-/// are many": 240 files in four dirs is a handful of calls, never 240.
+/// are many": 60 files in four dirs is a handful of calls, never 60.
 #[test]
 fn the_model_sees_listings_never_contents_and_never_every_file() {
 	let box_ = Spawn::new("blind_filing", "funnel").start();
 	let cookie = node::super_cookie(&box_);
 
 	let mut corpus = ambiguous_corpus(3, 10);
-	for i in 0..210 {
+	for i in 0..30 {
 		corpus.push(file(
 			&format!("bigdir/f{i:03}.bin"),
 			&format!("{SENTINEL} big {i}"),
@@ -1294,11 +1302,11 @@ fn the_model_sees_listings_never_contents_and_never_every_file() {
 	let stub = stub_upstream(file_judgment());
 	let mut env = judging(&stub, 64);
 	// Below the default: the cap is a knob, the household's word
-	env.push(("LISTING_CAP", "150".into()));
+	env.push(("LISTING_CAP", "20".into()));
 	let l = librarian(&box_, &env);
-	wait_uniques(&l, &cookie, 240);
+	wait_uniques(&l, &cookie, 60);
 	wait_pass(&l, &cookie);
-	settled(&stub);
+	settled_with(&stub, Duration::from_millis(600));
 
 	let calls = stub.calls();
 	assert!(
@@ -1308,7 +1316,7 @@ fn the_model_sees_listings_never_contents_and_never_every_file() {
 	);
 	assert!(
 		calls.len() <= 6,
-		"240 files in 4 dirs (plus the two parents that nest them) is a handful of judgments — \
+		"60 files in 4 dirs (plus the two parents that nest them) is a handful of judgments — \
 		 groups are few where files are many (docs/lanli.md); the stub saw {}",
 		calls.len()
 	);
@@ -1325,14 +1333,14 @@ fn the_model_sees_listings_never_contents_and_never_every_file() {
 		);
 	}
 
-	// The 210-file dir's own listing (the one naming its members).
+	// The 30-file dir's own listing (the one naming its members).
 	let big = calls
 		.iter()
 		.find(|(_, b)| b.contains("f000.bin"))
 		.map(|(_, b)| b.clone())
 		.unwrap_or_else(|| {
 			panic!(
-				"the 210-file dir is a group and must be judged under a budget of 64; bodies:\n{:?}",
+				"the 30-file dir is a group and must be judged under a budget of 64; bodies:\n{:?}",
 				calls
 					.iter()
 					.map(|(_, b)| &b[..b.len().min(300)])
@@ -1344,13 +1352,13 @@ fn the_model_sees_listings_never_contents_and_never_every_file() {
 		"the listing samples deterministically — f005.bin belongs in it:\n{big}"
 	);
 	assert!(
-		big.contains("f149.bin"),
-		"the sample runs to the cap — the 150th name is still in:\n{big}"
+		big.contains("f019.bin"),
+		"the sample runs to the cap — the 20th name is still in:\n{big}"
 	);
 	assert!(
-		!big.contains("f150.bin"),
-		"the listing is capped at LISTING_CAP (150, set here — the knob is the household's \
-		 word): entry 151 must not be in the prompt:\n{big}"
+		!big.contains("f020.bin"),
+		"the listing is capped at LISTING_CAP (20, set here — the knob is the household's \
+		 word): entry 21 must not be in the prompt:\n{big}"
 	);
 }
 
@@ -1779,12 +1787,12 @@ fn a_nudge_re_reads_the_group_as_it_stands_and_the_cache_prices_it() {
 
 	let stub = stub_upstream(file_judgment());
 	let mut env = judging(&stub, 64);
-	env.push(("SWEEP_SECS", "3".into()));
+	env.push(("SWEEP_SECS", "1".into()));
 	let l = librarian(&box_, &env);
 	wait_uniques(&l, &cookie, 30);
 	let ok = node::until(WAIT, || stub.chats().iter().any(|b| b.contains("aa.dat")));
 	assert!(ok, "misc-a is judged (positive control)\n{}", llog(&l));
-	let asked = settled(&stub);
+	let asked = settled_with(&stub, Duration::from_millis(600));
 
 	// One more file: under the growth rule, the standing judgment covers
 	// it — sweeps spend nothing (the rule's own cell pins this too).
@@ -1824,7 +1832,7 @@ fn a_nudge_re_reads_the_group_as_it_stands_and_the_cache_prices_it() {
 		"the re-read sees the group as it stands — the newcomer is in the listing:\n{:?}",
 		heads(&rejudged, 1200)
 	);
-	let spent = settled(&stub);
+	let spent = settled_with(&stub, Duration::from_millis(600));
 
 	// Nudged again with nothing changed: the cache is by input — free.
 	ws_nudge(
@@ -1832,7 +1840,7 @@ fn a_nudge_re_reads_the_group_as_it_stands_and_the_cache_prices_it() {
 		&cookie,
 		Some(j!({ "path": "hosts/oldbox/disk/misc-a" })),
 	);
-	wait_more_sweeps(&l, &cookie, 2);
+	wait_more_sweeps(&l, &cookie, 1);
 	assert_eq!(
 		stub.judged(),
 		spent,
@@ -1855,12 +1863,12 @@ fn a_new_file_in_a_judged_directory_spends_nothing() {
 
 	let stub = stub_upstream(file_judgment());
 	let mut env = judging(&stub, 64);
-	env.push(("SWEEP_SECS", "3".into()));
+	env.push(("SWEEP_SECS", "1".into()));
 	let l = librarian(&box_, &env);
 	wait_uniques(&l, &cookie, 30);
 	let ok = node::until(WAIT, || stub.chats().iter().any(|b| b.contains("aa.dat")));
 	assert!(ok, "misc-a is judged (positive control)\n{}", llog(&l));
-	let spent = settled(&stub);
+	let spent = settled_with(&stub, Duration::from_millis(600));
 
 	// One more file: covered by the standing judgment, nothing spent.
 	ingest(&box_, &cookie, "oldbox", &[file(

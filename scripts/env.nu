@@ -68,3 +68,27 @@ export def --env load_env_dev [] {
 export def --env no_incremental [] {
 	$env.CARGO_INCREMENTAL = "0"
 }
+
+# Tokio sizes a multi-thread runtime to the whole machine unless somebody
+# says otherwise, and a test lane starts hundreds of boxes: at 384 cores
+# that is 384 workers apiece, and the suite spends its wall clock switching
+# between tens of thousands of threads. Four is what one box needs to
+# overlap its few real-time waits. `TOKIO_WORKER_THREADS` is the env var
+# tokio reads when nobody called `.worker_threads` — which is the one
+# binary's `main` and every it-suite runtime that doesn't pick a number.
+export def --env cap_tokio_workers [] {
+	$env.TOKIO_WORKER_THREADS = "4"
+}
+
+# cargo-nextest, or a sentence a reader can act on. It is the runner for
+# Rust tests now (`test unit`, `agent test`; docs/testing.md): one process
+# per test, and a hang dies on `.config/nextest.toml`'s clock. Fail here,
+# at the top of the wrapper, rather than half a run later on a bare "command
+# not found".
+export def require_nextest [] {
+	if (which cargo-nextest | is-empty) {
+		error make {
+			msg: "cargo-nextest isn't installed — `curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C ~/.cargo/bin` (docs/testing.md)"
+		}
+	}
+}

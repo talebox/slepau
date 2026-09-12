@@ -58,7 +58,46 @@ use super::node::{Node, inbound};
 /// The beacon cadence — the same twenty seconds the socket layer already
 /// pings on, so a proxy that would drop an idle connection sees traffic on
 /// both planes at the same rate and there is one number to reason about.
+///
+/// This is the *shipped* answer; the running node asks [`beacon_secs`].
 pub const BEACON_SECS: u64 = 20;
+
+/// The beacon cadence this node runs at — [`BEACON_SECS`], or the test
+/// lane's `TALEBOX_BEACON_SECS`.
+///
+/// A two-box convergence a suite watches is a handful of beacons at the
+/// shipped 20 s and a couple of seconds at the lane's 2 s. The *ratios* are
+/// the semantics — [`stale_secs`] is two beacons, [`scan_secs`] one — so the
+/// knob scales the three together, the same shape as `TALEBOX_JOIN_POLL_MS`
+/// (`fed::join::poll_interval`): a cadence on the shipped loop, not another
+/// code path. Unset, zero and garbage all answer the shipped number.
+pub(super) fn beacon_secs() -> u64 {
+	std::env::var("TALEBOX_BEACON_SECS")
+		.ok()
+		.and_then(|v| v.parse().ok())
+		.filter(|s| *s > 0)
+		.unwrap_or(BEACON_SECS)
+}
+
+/// How long a link may go without a frame before a fresh dial from the same
+/// peer replaces it instead of being refused as a duplicate: two beacon
+/// intervals (the old `STALE_SECS` constant, now scaled with the cadence).
+///
+/// A peer dials only while it holds no link to us, so a second connection is
+/// one of two things: the dial rule's rare simultaneous pair — both ends
+/// fresh, both beaconing — or the peer coming back from a link that died
+/// quietly on our side. Two beacon intervals tell them apart: the first has
+/// heard a beacon inside one, and a link silent for two is the one whose
+/// fresh dial "one per pair" was refusing.
+pub(super) fn stale_secs() -> u64 { beacon_secs() * 2 }
+
+/// How often the supervisor re-reads the doc for peers to dial — one beacon
+/// (the old `SCAN_SECS` constant).
+///
+/// A doc arrives by wire or by `talebox doc sign` in another process, and
+/// either way a node that only noticed at restart would be a node whose
+/// federation membership needs a reboot.
+pub(super) fn scan_secs() -> u64 { beacon_secs() }
 
 /// How long a handshake may take before the connection is dropped.
 ///
@@ -82,24 +121,6 @@ pub(super) const CONNECT_SECS: u64 = 15;
 /// cheaper than any wait longer than this.
 pub(super) const WRITE_SECS: u64 = 30;
 
-/// How long a link may go without a frame before a fresh dial from the same
-/// peer replaces it instead of being refused as a duplicate.
-///
-/// A peer dials only while it holds no link to us, so a second connection is
-/// one of two things: the dial rule's rare simultaneous pair — both ends
-/// fresh, both beaconing — or the peer coming back from a link that died
-/// quietly on our side. Two beacon intervals tell them apart: the first has
-/// heard a beacon inside one, and a link silent for two is the one whose
-/// fresh dial "one per pair" was refusing.
-pub(super) const STALE_SECS: u64 = BEACON_SECS * 2;
-
-/// How often the supervisor re-reads the doc for peers to dial.
-///
-/// A doc arrives by wire or by `talebox doc sign` in another process, and
-/// either way a node that only noticed at restart would be a node whose
-/// federation membership needs a reboot.
-pub(super) const SCAN_SECS: u64 = BEACON_SECS;
-
 /// Beacon ticks between *idle* gossip sweeps — an empty spool still asks
 /// auth's pen for freshness (the revocation watermark, mostly) every five
 /// minutes or so, which is what bounds how long a revoked token outlives
@@ -111,7 +132,7 @@ pub(super) const GOSSIP_IDLE_TICKS: u64 = 15;
 /// This answers "is this pair already wired?" — and, since FED-6, "is that
 /// wire alive?": a slot remembers when its session last heard the peer, and
 /// a fresh, authenticated connection arriving beside a slot that has been
-/// silent past [`STALE_SECS`] takes it over rather than being refused. The
+/// silent past [`stale_secs`] takes it over rather than being refused. The
 /// registry still owns no socket. Taking a slot over drops the old
 /// session's [`watch`] sender, and the session ends itself on that; and a
 /// session leaving only forgets a claim that is still its own, so the one
@@ -153,14 +174,14 @@ impl Held {
 impl Links {
 	/// Claims the slot for `peer`: `None` if a live connection holds it.
 	///
-	/// A connection silent past [`STALE_SECS`] is not live. It is told to
+	/// A connection silent past [`stale_secs`] is not live. It is told to
 	/// close, and the claim says so (`replaced`), so the log can tell a
 	/// takeover from a first wiring.
 	pub(super) fn claim(&self, peer: &str) -> Option<Held> {
 		let mut slots = self.slots.wlock();
 		let replaced = match slots.get(peer) {
 			None => false,
-			Some(slot) if slot.heard.elapsed() >= Duration::from_secs(STALE_SECS) => true,
+			Some(slot) if slot.heard.elapsed() >= Duration::from_secs(stale_secs()) => true,
 			Some(_) => return None,
 		};
 		let serial = self.serial.fetch_add(1, Ordering::Relaxed) + 1;
@@ -750,7 +771,7 @@ pub(super) async fn connect(addr: &str) -> Result<(Stream, bool, String, u16), S
 ///
 /// Keepalive probes after one beacon interval of quiet, every five seconds,
 /// three times — a NAT that forgets an idle mapping hears from us first, and
-/// a peer that vanished without a FIN is found inside [`STALE_SECS`]. And,
+/// a peer that vanished without a FIN is found inside [`stale_secs`]. And,
 /// where the kernel offers it, a user timeout of [`WRITE_SECS`]: bytes the
 /// peer never acknowledges close the socket then, instead of after TCP's
 /// quarter of an hour of retransmissions — which is the wedge FED-6 names,
@@ -762,7 +783,7 @@ pub(super) async fn connect(addr: &str) -> Result<(Stream, bool, String, u16), S
 pub(super) fn tune(tcp: &TcpStream) -> std::io::Result<()> {
 	let sock = socket2::SockRef::from(tcp);
 	let keepalive = socket2::TcpKeepalive::new()
-		.with_time(Duration::from_secs(BEACON_SECS))
+		.with_time(Duration::from_secs(beacon_secs()))
 		.with_interval(Duration::from_secs(5));
 	#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 	let keepalive = keepalive.with_retries(3);
@@ -929,7 +950,7 @@ pub fn spawn(
 /// take a returning owner what was held for it.
 async fn beacons(node: Arc<Node>, blob: Option<Arc<crate::blob::Plane>>) {
 	let mut shutdown = node.shutdown.clone();
-	let mut tick = time::interval(Duration::from_secs(BEACON_SECS));
+	let mut tick = time::interval(Duration::from_secs(beacon_secs()));
 	let mut ticks: u64 = 0;
 	tick.tick().await;
 	loop {
@@ -983,7 +1004,7 @@ async fn beacons(node: Arc<Node>, blob: Option<Arc<crate::blob::Plane>>) {
 async fn supervisor(node: Arc<Node>) {
 	let mut shutdown = node.shutdown.clone();
 	let mut dialing: BTreeSet<String> = BTreeSet::new();
-	let mut tick = time::interval(Duration::from_secs(SCAN_SECS));
+	let mut tick = time::interval(Duration::from_secs(scan_secs()));
 	loop {
 		tokio::select! {
 			_ = shutdown.changed() => return,

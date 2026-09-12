@@ -465,7 +465,7 @@ impl TreeRoom {
 			return Err(libc::ENOTDIR);
 		}
 		let since = self.fresh.get(&ino).copied();
-		if room::rung(since, room::FRESH) == room::Rung::Serve {
+		if room::rung(since, room::freshness()) == room::Rung::Serve {
 			return Ok(());
 		}
 		if self.pending_in.contains_key(&ino) {
@@ -480,14 +480,14 @@ impl TreeRoom {
 			return Ok(());
 		};
 		let fetch = Fetch::Listing { dir_id };
-		match room::freshen(&mut self.errands, since, room::FRESH, fetch) {
+		match room::freshen(&mut self.errands, since, room::freshness(), fetch) {
 			Freshening::Held | Freshening::Serve => Ok(()),
 			Freshening::Learn(landed) => self.learn(ino, landed),
 			// Still coming, or the wire failed: what's here answers if
 			// anything is, and stays soft-stale so nobody waits again
 			Freshening::Cold(errno) => match self.kids.get(&ino) {
 				Some(_) => {
-					self.fresh.insert(ino, room::soft_stale(room::FRESH));
+					self.fresh.insert(ino, room::soft_stale(room::freshness()));
 					Ok(())
 				},
 				None => Err(errno),
@@ -545,7 +545,9 @@ impl TreeRoom {
 			return self.meta_of(ino).ok_or(libc::ENOENT);
 		}
 		let parent = self.nodes.get(&ino).ok_or(libc::ENOENT)?.parent;
-		if room::rung(self.fresh.get(&parent).copied(), room::FRESH) == room::Rung::Refresh {
+		if room::rung(self.fresh.get(&parent).copied(), room::freshness())
+			== room::Rung::Refresh
+		{
 			self.listing(parent).ok();
 		}
 		self.meta_of(ino).ok_or(libc::ENOENT)

@@ -30,7 +30,7 @@ use client::{
 	secret::TokenStore,
 };
 use log::{info, warn};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Runtime};
 
 use super::{Shell, paths};
@@ -63,6 +63,27 @@ pub struct FamilyEntry {
 	pub active: bool,
 }
 
+/// The invite blob's one spelling, `{root, secret?, at?}` — a mirror of the
+/// CLI's `Invite` (`slepau/talebox/src/fed/join.rs`, the source of truth for
+/// this shape). The app is its own cargo workspace, so the rule is mirrored
+/// rather than shared: `deny_unknown_fields` is what refuses the old
+/// five-field spelling by name, exactly as it does at a box's door.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Invite {
+	/// Required in the blob; optional here only so a paste that lost it keeps
+	/// the sentence that names the missing key.
+	root: Option<String>,
+	/// A joining *box's* one-time credential. A client logs in with its own
+	/// account, so the app carries it no further — but it stays one of the
+	/// blob's three names (G5's `secret?`).
+	#[allow(dead_code)]
+	secret: Option<String>,
+	/// At most one road to knock on first.
+	#[serde(default)]
+	at: Option<String>,
+}
+
 /// What a human typed on the first-run screen: the family key in hex, or
 /// the invite blob `{root, secret?, at?}`.
 #[derive(Debug, PartialEq, Eq)]
@@ -82,21 +103,18 @@ impl Spec {
 			return Err("A family key (64 hex digits) or the invite an admin sent you.".into());
 		}
 		if text.starts_with('{') {
-			let invite: serde_json::Value = serde_json::from_str(text)
+			let invite: Invite = serde_json::from_str(text)
 				.map_err(|err| format!("That invite didn't read: {err}"))?;
-			let root = invite.get("root").and_then(|v| v.as_str()).ok_or_else(|| {
+			let root = invite.root.as_deref().ok_or_else(|| {
 				"That invite carries no root key — copy the blob from the admin's screen."
 					.to_owned()
 			})?;
 			let root = parse_root(root).ok_or_else(|| {
 				"That invite's root isn't a 64-hex-digit family key.".to_owned()
 			})?;
-			// `secret` is a joining *box's* one-time credential; a client
-			// logs in with its own account, so the app carries it no
-			// further. It stays optional in the blob (G5's `secret?`).
 			let at = invite
-				.get("at")
-				.and_then(|v| v.as_str())
+				.at
+				.as_deref()
 				.map(str::trim)
 				.filter(|v| !v.is_empty())
 				.map(str::to_owned);
@@ -410,6 +428,19 @@ mod tests {
 		// actually needed, never at the paste
 		let spec = Spec::parse(&format!(r#"{{"root":"{KEY}","secret":"x"}}"#)).unwrap();
 		assert_eq!(spec.at, None);
+	}
+
+	#[test]
+	fn an_invite_with_a_stray_field_is_refused_by_name() {
+		// One blob, one spelling: the old five-field invitation is not
+		// half-read with its address dropped. The CLI refuses it by name
+		// (`Invite`'s `deny_unknown_fields`, `slepau/talebox/src/fed/join.rs`),
+		// and the app's parser is the same rule.
+		let old = format!(
+			r#"{{"addr":"http://north.example:4000","root":"{KEY}","id":"babab_dabab","secret":"x","tier":"member"}}"#
+		);
+		let err = Spec::parse(&old).expect_err("a stray field is not the invite");
+		assert!(err.contains("addr"), "the stray field is named: {err}");
 	}
 
 	#[test]

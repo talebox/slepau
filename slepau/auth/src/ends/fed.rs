@@ -353,7 +353,7 @@ pub async fn post_flip(
 	let plan = ceremony.flip(&v.dataset, &v.to, v.dead, v.dry_run).await?;
 	if plan.signed {
 		info!(
-			"'{}' flipped {} \u{2192} {} by {}{} \u{2014} placement doc epoch {}; {}",
+			"'{}' flipped {} \u{2192} {} by {}{} \u{2014} record epoch {}; {}",
 			plan.dataset,
 			plan.from,
 			plan.to,
@@ -379,7 +379,7 @@ pub async fn post_handover(
 	let plan = ceremony.handover(&v.to, v.keep_signing, v.dry_run)?;
 	if plan.signed {
 		info!(
-			"'{}' may sign the placement doc from epoch {} on, set by {}{} \u{2014} the root \
+			"'{}' may sign the record from epoch {} on, set by {}{} \u{2014} the root \
 			 secret itself was not sent",
 			plan.to,
 			plan.epoch,
@@ -409,7 +409,7 @@ pub async fn put_pins(
 	let plan = ceremony.set_pins(&node, v.pins, v.dry_run)?;
 	if plan.signed {
 		info!(
-			"'{node}' now pins {count} dataset(s), set by {} \u{2014} placement doc epoch \
+			"'{node}' now pins {count} dataset(s), set by {} \u{2014} record epoch \
 			 {}",
 			user_claims.user, plan.epoch
 		);

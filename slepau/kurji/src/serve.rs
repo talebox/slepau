@@ -748,7 +748,7 @@ mod test {
 			"north/media",
 		)
 	}
-	const WHY: &str = "Your placement doc won't read.";
+	const WHY: &str = "Your record won't read.";
 
 	/// A request the way nginx hands one over — `x-real-ip` included, so a
 	/// door that reads the caller's address answers rather than 500ing,

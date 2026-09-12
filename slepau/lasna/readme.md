@@ -85,12 +85,20 @@ lasna has no `config/lasna/*.toml`; it reads plain environment variables.
 | Variable | Modes | Meaning |
 |---|---|---|
 | `LASNA_MODE` | all | `server`, `device:<host>` or `none`/unset (idle). A bare `<host>` still works but warns. |
+| `LASNA_RELAY_URL` | device | The relay's public base (e.g. `https://relay.example`). The device's own URL is its `DEVICE_ID` in front of the base's host — `https://losab.relay.example` — and that is the word its reach card (`talebox-reach-v1`) carries. |
 | `LASNA_SECRET` | server, device | Shared secret, same value on both ends. **Required** — lasna exits with an error without it, because an open `:7000` lets anyone claim a device's subdomain or steal a pending session. |
 | `LASNA_TLS` | server, device | `off`, `auto` (default) or `require`. See below. |
 | `POOL_FOLDER`, `K_ROOT_PUB`, `K_NODE` | server, device | Where `auto`/`require` look for the placement doc and this box's node key. Same defaults as everywhere else (`pool`, `keys/root.pub`, `keys/node.k`). |
 | `DEVICE_ID` | device | This device's proquint (e.g. `lasob`). Required; no default. |
 | `LOCAL_ADDR` | device | Where sessions are forwarded, default `127.0.0.1:80`. |
 | `SOCKET`, `URL` | server | Status API, as in every slepau. |
+
+**Someone must be dialable.** Replication removes homing, not NAT: a box
+with no road of its own is reached through the relay, so its composed
+public URL is what belongs in the record's `at` (that one is
+`TALEBOX_ADDR`'s, at founding) and in the box's reach card when the record
+has no address for it. Without a relay or some other door on one end,
+nothing on the family plane can find the box.
 
 `LASNA_TLS`, following `TALEBOX_UPDATE` / `TALEBOX_WEB`'s convention:
 

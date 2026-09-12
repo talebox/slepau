@@ -145,13 +145,15 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   `AuthRelay`, a one-writer dataset keeps the mailbox — and the beacon
   tick sweeps facts; sealed heads carry per-author marks and the live
   floor gates every trim (`oplog_trim_marks`), with a matrix cell for it.
-- **Discovery landed (W1–W4):** every box answers `GET /f/<root>` with its
+- **Discovery landed (W1–W7):** every box answers `GET /f/<root>` with its
   signed record and accepts a successor by the one `Succession` rule;
   listing is opt-in and the publisher puts each epoch at
   `TALEBOX_DIRECTORY_PUBLISH`; reach cards (`talebox-reach-v1`) ride
   beacons, cache per box key, and repair a dead seed as addresses to dial;
   the directory carries cards at `/f/{key}/at`; a moved address costs no
-  epoch (matrix `address_moves`).
+  epoch (matrix `address_moves`); invites are `{root, secret, at?}` and
+  fold as pending facts (W5/W6, the live join cell green); and a box with
+  no road of its own composes its relay into the card (W7).
 - **The client's key-first half landed (F0/F1):** `client::record`
   verifies and projects the signed record and renders the family name;
   `client::family` holds `families/<hex root>/…`, boots from a directory
@@ -169,13 +171,13 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   (`Heads::bind_owners` → `entitled`). **The current-format readers
   stay** — they are the compatibility floor named in the clean-install
   rule.
-- **Unbuilt, in the order the plans name:** the client cut (F2–F7: the
-  `conn` split, key-first dial/failover, per-box sessions, the app's
-  `--bundled` boot), invites `{root, secret, at?}` and relays (W5–W7), the
+- **Unbuilt, in the order the plans name:** the client cut (F4/F6–F7:
+  per-family session storage, multi-family config and chrome, the residue
+  and promise reconciliation), the
   deletions (C4: prefix routing/`foreign()`/page 307s/`CLAIM_HOME`, with
   promises 2/6/11/17 restated — gated on `test fed`/`test e2e`/`test app`),
-  kurji's bytes half (originals into the pool, the replica 307), G8's
-  day-one work, and the camping trip. Multi-family config rides F6.
+  kurji's bytes half (originals into the pool, the replica 307), W8's
+  lane checks/catalog/statuses, G8's day-one work, and the camping trip.
 - **The services folded (waves 1–4, 2026-09-11):** vreji, zarci, the knobs,
   progra, tavla, lanli, kurji's records and samn's writer-only log are live
   (`docs/family_services.md`); only kurji's bytes half is stopped by

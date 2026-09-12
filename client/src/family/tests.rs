@@ -712,7 +712,7 @@ fn the_seed_is_dialed_before_the_card_and_a_dead_seed_yields_to_it() {
 }
 
 #[test]
-fn a_blind_a_mobile_or_an_address_less_box_is_not_dialed() {
+fn a_blind_or_a_mobile_box_is_not_dialed() {
 	for flag in ["blind", "mobile"] {
 		let pen = a_pen();
 		let north = a_pen();
@@ -725,15 +725,37 @@ fn a_blind_a_mobile_or_an_address_less_box_is_not_dialed() {
 			"a {flag} box"
 		);
 	}
+}
 
-	// A box with no `at` is skipped too, card or no card.
-	let pen = a_pen();
-	let north = a_pen();
-	let record = sign(&a_body(&pen, 1, &[("north", &north, &[])]), &pen)
-		.verify(&key_of(&pen))
+#[test]
+fn a_card_whose_only_road_is_its_relay_is_dialed_when_the_seed_is_empty() {
+	// North's record entry is the NAT'd shape — no address to seed with —
+	// and its card carries no address either: the relay is the only road.
+	let f = one_box_at("relay_only", &[]);
+	let north_key = key_of(&f.north);
+	let mut cache = ReachCache::open(f.store.reach_path(&f.root), &f.record);
+	assert!(
+		roads(&f.record, &cache, &north_key, &[]).is_empty(),
+		"no card is still no road"
+	);
+
+	cache
+		.accept(
+			a_card_with(&f.north, &[], "https://relay.example", 9),
+			&f.record,
+		)
 		.unwrap();
-	let cache = ReachCache::open(std::env::temp_dir().join("no-reach.json"), &record);
-	assert!(roads(&record, &cache, &key_of(&north), &[]).is_empty());
+	assert_eq!(roads(&f.record, &cache, &north_key, &[]), vec![
+		"https://relay.example"
+	]);
+
+	// A road already tried this cycle is not offered again.
+	assert!(
+		roads(&f.record, &cache, &north_key, &[
+			"https://relay.example".to_string()
+		])
+		.is_empty()
+	);
 }
 
 // ── the store's layout and its write rule ───────────────────────────────

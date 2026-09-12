@@ -402,8 +402,12 @@ covers = [
 	"slepau/auth/src/db/tests.rs:a_node_invite_books_one_join_under_concurrency",
 	"slepau/auth/src/db/spine.rs:an_imported_savefile_folds_from_its_own_log",
 	"slepau/talebox/src/fed/tests/matrix/auth.rs:invite_any_box",
+	"slepau/talebox/tests/it/join_ceremony.rs:a_join_posted_at_south_is_approved_at_north",
+	"slepau/lasna/src/device.rs:the_public_relay_url_is_composed_from_the_device_id_and_the_base",
+	"slepau/talebox/src/fed/tests/reach.rs:a_card_whose_only_road_is_its_relay_is_dialed_when_the_seed_is_empty",
+	"slepau/talebox/src/fed/tests/reach.rs:the_relay_word_is_the_boxes_name_in_front_of_the_base",
+	"client/src/family/tests.rs:a_card_whose_only_road_is_its_relay_is_dialed_when_the_seed_is_empty",
 ]
 pending = [
-	"the rest of the road is unbuilt: the client's key-first boot and the app's first-run parser (F4–F5, whose covers F7 reconciles) have no cells here yet; W8's `test fed` cell would close the walk — a bare key and no cookie at both real doors, and a new epoch reaching a real directory.",
-	"the any-box invite fold is built and proven in-process (`invite_any_box`), but its live leg cannot pass because C3's first seal trims the facts behind its checkpoint when no peer has published liveness, and the union lane reads the live log only — so a later joiner never receives the founder's roster. `join_ceremony.rs::a_join_posted_at_south_is_approved_at_north` is the ignored cell; once the trim gate keeps what a joiner needs, W8's `test fed` runs it.",
+	"the rest of the road is unbuilt: F4–F7's session storage, multi-family config and residue reconciliation have no cells here yet; W8's `test fed` checks would close the walk — a bare key and no cookie at both real doors, and a new epoch reaching a real directory. The any-box live leg is covered now (the join cell was un-ignored 2026-09-11).",
 ]

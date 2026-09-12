@@ -481,11 +481,13 @@ impl FamilyCell {
 	}
 
 	/// **The dial plan**: `last_good` first, then every box's roads in the
-	/// record's own BTreeMap order. Blind, mobile and address-less boxes are
-	/// skipped by [`reach::roads`]; an `at` that doesn't parse is skipped,
-	/// never fatal; and a box's cached reach card is offered only once every
-	/// one of its seeds is in `failed` — the seed-then-card rule, applied to
-	/// targets (`docs/family_client.md`, "Dialing and failover").
+	/// record's own BTreeMap order. Blind and mobile boxes are skipped by
+	/// [`reach::roads`]; an address-less box is still offered the roads its
+	/// card carries — the relay-only case W7 names — and an `at` that doesn't
+	/// parse is skipped, never fatal; a box's cached reach card is offered
+	/// only once every one of its seeds is in `failed` — the seed-then-card
+	/// rule, applied to targets (`docs/family_client.md`, "Dialing and
+	/// failover").
 	pub fn plan(&self, failed: &[String]) -> Vec<Target> {
 		let inner = self.mlock();
 		let mut out = Vec::new();

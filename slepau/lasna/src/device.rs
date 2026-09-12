@@ -5,7 +5,7 @@
 //! read, so on a federated box everything below this line is already inside
 //! TLS keyed by doc-enrolled node keys.
 
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{env, net::SocketAddr, sync::Arc, time::Duration};
 
 use common::utils::LockRecover;
 use log::{error, info, trace, warn};
@@ -25,6 +25,35 @@ use crate::{
 	secret,
 	tls::Tls,
 };
+
+/// The public base this device's relay answers at — `LASNA_RELAY_URL`, the
+/// relay's own door (e.g. `https://relay.example`). A getter, not a global:
+/// the box's node reads the same name when it composes its reach card, and
+/// two readers of one environment should not need two caches. `None` when
+/// the box has no public base.
+pub fn relay_base() -> Option<String> {
+	env::var("LASNA_RELAY_URL")
+		.ok()
+		.map(|base| base.trim().to_owned())
+		.filter(|base| !base.is_empty())
+}
+
+/// The URL the world reaches **this device** at through its relay, composed
+/// from the device id and the public base: `https://losab.relay.example`
+/// from `losab` and `https://relay.example`.
+///
+/// The id becomes the base's first host label because that is where the
+/// relay reads it from (`client::decode_device_id_from_subdomain`; Nginx
+/// serves every proquint device host to the relay). Scheme, port and any
+/// path ride along untouched. `None` for a base that isn't
+/// `scheme://host...`: a card should carry a road, never a guess.
+pub fn public_relay_url(device_id: DeviceId, base: &str) -> Option<String> {
+	let (scheme, rest) = base.split_once("://")?;
+	if scheme.is_empty() || rest.is_empty() || rest.starts_with('/') {
+		return None;
+	}
+	Some(format!("{scheme}://{device_id}.{rest}"))
+}
 
 pub async fn accept_device_connections(
 	addr: &str,
@@ -174,6 +203,19 @@ pub async fn run_device_client(
 	control_stream.flush().await?;
 	info!("Registered {}", tls.describe());
 
+	// Where the relay makes this device public, when the unit gave it a
+	// base: the very composition the box's own reach card carries (`DEVICE_ID`
+	// is the box's name). Read per call, never captured at boot.
+	if let Some(base) = relay_base() {
+		match public_relay_url(device_id, &base) {
+			Some(url) => info!("Reachable through the relay at {url}"),
+			None => warn!(
+				"LASNA_RELAY_URL '{base}' isn't a base URL, so this device has no \
+				 public relay address"
+			),
+		}
+	}
+
 	// One bounded line at a time — the same byte-at-a-time, capped read the
 	// handshake gets. The server is the authenticated peer here, but
 	// authenticated shouldn't mean "may grow our buffer without bound", and
@@ -224,5 +266,31 @@ pub async fn run_device_client(
 			}
 			_ = shutdown.changed() => {return Ok(());}
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// **The relay word's shape.** The relay picks a device by the first host
+	/// label of the request it forwards (`decode_device_id_from_subdomain`),
+	/// so the public URL is the device's id in front of the base's host —
+	/// scheme, port and path ride along. A base that isn't `scheme://host...`
+	/// composes nothing: a card carries a road, never a guess.
+	#[test]
+	fn the_public_relay_url_is_composed_from_the_device_id_and_the_base() {
+		let id: DeviceId = DeviceId::from_quint("losab").unwrap();
+		assert_eq!(
+			public_relay_url(id, "https://relay.example").as_deref(),
+			Some("https://losab.relay.example")
+		);
+		assert_eq!(
+			public_relay_url(id, "http://relay.example:8080/base").as_deref(),
+			Some("http://losab.relay.example:8080/base")
+		);
+		assert_eq!(public_relay_url(id, "relay.example"), None);
+		assert_eq!(public_relay_url(id, "https:///relay.example"), None);
+		assert_eq!(public_relay_url(id, "https://"), None);
 	}
 }

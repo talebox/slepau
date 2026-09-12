@@ -174,14 +174,18 @@ silent.
 The dial plan is a pure function of the record plus the reach cache:
 
 - **Targets.** For each box in the record (BTreeMap order), skip blind
-  boxes and boxes with no `at`; each `at` entry in order becomes a
-  `Target { tls, host, port, base }`. `last_good` — the target that
+  and mobile boxes; each `at` entry in order becomes a
+  `Target { tls, host, port, base }`. An `at`-less box is still offered
+  the roads its cached card carries — the relay-only case W7 names, where
+  every seed is vacuously spent. `last_good` — the target that
   answered most recently, kept in the family cell — is tried first, so
   the normal case is still one hop.
 - **Reach cards.** A box's own signed card (the directory plan's
   `client/src/reach.rs`: `key`, `at`, `relay`, `secs`) is cached only for
   a key the record names, and consulted **only when every seed target for
-  that box has failed** — addresses to dial, never URLs to fetch.
+  that box has failed** — addresses to dial, never URLs to fetch. A box
+  with no seeds qualifies by definition, so its card (a relay, W7) is its
+  road.
 - **Failure memory.** Each target gets its own failure window, so one
   dead seed does not re-cost the ladder every cycle; when everything has
   failed, the loop falls back to today's overall backoff (10 s, ×1.3, cap

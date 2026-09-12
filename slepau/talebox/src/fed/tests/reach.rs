@@ -255,6 +255,87 @@ async fn a_dead_seed_yields_to_the_card() {
 	task.abort();
 }
 
+/// **A card whose only road is its relay is dialed when the seed is
+/// empty.** North's record entry is the NAT'd shape — no address at all —
+/// and its own card is the whole plan: the seed list is empty, the card's
+/// `at` is empty too, and the relay is the only road left. South is the
+/// record's one dialable box (a record nobody can dial is refused at
+/// signing time, "someone must be dialable"), and the dialer it runs forms
+/// the wire over north's relay.
+#[tokio::test(start_paused = true)]
+async fn a_card_whose_only_road_is_its_relay_is_dialed_when_the_seed_is_empty() {
+	let seed = 20260911u64;
+	let (mut a, mut b) = (Box_::new("reach_relay_a"), Box_::new("reach_relay_b"));
+	const RELAY: &str = "https://relay.north.example";
+
+	let e1 = {
+		let mut doc = Doc {
+			epoch: 1,
+			..Doc::bootstrap(&a.name, a.node_pk, "north")
+		};
+		// North is the NAT'd household: nothing in the record to dial, and
+		// its own word is the only road between the two. South carries the
+		// record's one address; it is not the box under test.
+		doc
+			.boxes
+			.insert(a.name.clone(), entry(a.node_pk, "north", &[], true));
+		doc.boxes.insert(
+			b.name.clone(),
+			entry(
+				b.node_pk,
+				"south",
+				&["http://south.weather.test".into()],
+				false,
+			),
+		);
+		SignedDoc::sign(&RootKey::from_bytes(ROOT), &doc).unwrap()
+	};
+	let (na, nb) = (a.open(&e1), b.open(&e1));
+	na.set_reach(vec![], RELAY.into());
+
+	let beacon = na.beacon();
+	assert!(beacon.reach.is_some(), "north carries its own card");
+	nb.heard(&a.name, &beacon);
+	let held = nb.reach_of(&a.name).expect("south cached the card");
+	assert!(
+		nb.doc().unwrap().node(&a.name).unwrap().at.is_empty(),
+		"the record's seed for north is empty"
+	);
+	assert!(held.card.at.is_empty(), "and the card carries no address");
+	assert_eq!(dial_roads(&[], Some(&held)), vec![RELAY.to_string()]);
+
+	// A dialer handed any address outside this atlas panics, so the wire can
+	// only form by dialing the relay.
+	nb.set_connector(weather_roads(BTreeMap::from([(
+		RELAY.to_string(),
+		Road::to(&na, clear_road(seed)),
+	)])));
+	let task = tokio::spawn(dialer(nb.clone(), a.name.clone()));
+	until_seeded(seed, "the relay road to carry the wire", || {
+		na.links.holds(&b.name) && nb.links.holds(&a.name)
+	})
+	.await;
+	task.abort();
+}
+
+/// **The node's half of the relay word.** `lasna`'s test pins the
+/// composition (`the_public_relay_url_is_composed_from_the_device_id_and_the_base`);
+/// this is the same rule as the card's signer spells it — the box's own
+/// name in front of the base's host. The failure it catches is the two
+/// spellings drifting while each side's own test stays green.
+#[test]
+fn the_relay_word_is_the_boxes_name_in_front_of_the_base() {
+	assert_eq!(
+		public_relay_url("losab", "https://relay.example").as_deref(),
+		Some("https://losab.relay.example")
+	);
+	assert_eq!(
+		public_relay_url("losab", "http://relay.example:8080/base").as_deref(),
+		Some("http://losab.relay.example:8080/base")
+	);
+	assert_eq!(public_relay_url("losab", "relay.example"), None);
+}
+
 /// **The card is never the thing `fit` drops.** A legal card is bounded at
 /// 1 KiB by `ReachCard::check`, so the head map is what shrinks — a beacon
 /// without its heads is late, a beacon without its card is a box nobody can

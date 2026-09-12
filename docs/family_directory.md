@@ -3,7 +3,8 @@
 > **Status: W1 (the endpoint), W2 (listing and the publisher), W3 (the
 > reach card type), W4 (cards ride, peers cache, dials repair, directory
 > carry), W5 (the three-field invite and the no-address road) and W6 (the
-> pending-invite fold) built 2026-09-11; W7–W8 not.** W6's live leg now
+> pending-invite fold) and W7 (the relay word) built 2026-09-11; W8
+> not.** W6's live leg now
 > runs: the live floor's silence rule was corrected — a member box with
 > nothing live **withholds** the trim (`docs/family_cutover.md` §5), so a
 > founding box keeps the facts a joiner asks for, and
@@ -82,8 +83,9 @@
   with nothing live withholds the trim; see the findings).
 - lasna: `readme.md`'s device mode plus the relay's `:7001`; the table's
   `[slepau.lasna] relay = { device = 7000, client = 7001 }` is server
-  flavor only. The relay registers a box's tunnel; nothing yet turns that
-  into an address a peer can dial.
+  flavor only. The relay registers a box's tunnel, and since W7 the box
+  composes its own public base — `<node name>.<LASNA_RELAY_URL host>` —
+  and puts it on its reach card, so a peer or phone dials it.
 - `docs/family_client.md` (landed while this was written): the client's
   `RecordSource::Directory` does `GET <base>/f/<hex root>`, the
   first-contact repair asks *the answering box* for the same path, the
@@ -314,11 +316,10 @@ lands mid-retry is what the next look sends.
   `Op::InviteClaim`, first-claim-wins in `fold_auth`, `JoinRequest.id`
   gone, the decline signal keyed by the box's own key, and the import
   turned into facts (`an_imported_savefile_folds_from_its_own_log`). The
-  live leg is named pending: C3's seal trims the facts behind its
-  checkpoint when no peer has published liveness, so the lane test
-  (`a_join_posted_at_south_is_approved_at_north`) is `#[ignore]`d until
-  the trim keeps what a joiner needs — the matrix proves the fold
-  in-process meanwhile.
+  live leg landed 2026-09-11 with the floor's silence rule: a member box
+  with nothing live withholds, so the lane test
+  (`a_join_posted_at_south_is_approved_at_north`) runs un-ignored; the
+  matrix still proves the fold in-process.
 
 ### Relays
 
@@ -326,13 +327,15 @@ lands mid-retry is what the next look sends.
   (`LASNA_MODE=device:<relay-host>`, `DEVICE_ID` = its derived name,
   `LOCAL_ADDR` = its own door); the relay serves it on the wildcard device
   host (`slepau/lasna/src/server.rs`; `relay = { device, client }` in the
-  table). What this plan adds is the last inch: `LASNA_RELAY_URL` is the
-  box's public relay base, and it goes in the card's `relay` — the box's
-  own word, no epoch. For the **record** to point at a NAT'd family the
-  same URL belongs in `at` at founding (`TALEBOX_ADDR`), and
-  `Doc::check`'s one-dialable-box rule is why: *"Someone must be
-  dialable."* Replication removes homing, not NAT. No new relay protocol,
-  and no relay-side state beyond what lasna keeps today.
+  table). **Built (W7, 2026-09-11):** `LASNA_RELAY_URL` is the box's
+  public relay base, lasna composes it with the device id (`relay_base`,
+  `public_relay_url`), `Node::beacon` puts that on the card's `relay`,
+  and the dial road takes a card whose only road is its relay. For the
+  **record** to point at a NAT'd family the same URL belongs in `at` at
+  founding (`TALEBOX_ADDR`), and `Doc::check`'s one-dialable-box rule is
+  why: *"Someone must be dialable."* Replication removes homing, not NAT.
+  No new relay protocol, and no relay-side state beyond what lasna keeps
+  today.
 
 ### Multi-family — the server-side prerequisites
 
@@ -397,11 +400,11 @@ parallel only where the write sets say their files don't touch;
 |---|---|---|---|
 | W1 (built 2026-09-11) | serial | the endpoint, the fence spelled once, the routing rows | `agent fmt`, `agent check`, `agent test common`, `agent test talebox directory::`, `agent nginx` |
 | W2 (built 2026-09-11) | after W1 and F0 | listing + the publisher | `agent fmt`, `agent check`, `agent test common`, `agent test talebox` |
-| W3 | parallel with W1/W2 (files don't touch) | the reach card type | `agent fmt`, `agent check`, `agent test client`, `agent test common` |
-| W4 | after W1+W3; two owners, disjoint files | cards on beacons, the cache, dial repair, directory carry | `agent fmt`, `agent check`, `agent test common`, `agent test talebox fed::`, `test matrix`, `test fed --m1` |
+| W3 (built 2026-09-11) | parallel with W1/W2 (files don't touch) | the reach card type | `agent fmt`, `agent check`, `agent test client`, `agent test common` |
+| W4 (built 2026-09-11) | after W1+W3; two owners, disjoint files | cards on beacons, the cache, dial repair, directory carry | `agent fmt`, `agent check`, `agent test common`, `agent test talebox fed::`, `test matrix`, `test fed --m1` |
 | W5 (built 2026-09-11) | parallel with W4 (files don't touch) | the three-field blob + the no-address road | `agent fmt`, `agent check`, `agent test talebox`, `agent test auth`, `yarn test` in `web/` |
-| W6 (built 2026-09-11) | after W5; waits on the cutover receiver | pending invites, any box | `agent test auth`, `agent test talebox`, `test matrix`; live leg `test fed` when the receiver lands (blocked by C3's trim — see W6's note) |
-| W7 | parallel with W5/W6 | the relay word | `agent fmt`, `agent check`, `agent test lasna`, `agent test talebox` |
+| W6 (built 2026-09-11; live leg landed on the floor fix — see W6's note) | after W5; waits on the cutover receiver | pending invites, any box | `agent test auth`, `agent test talebox`, `test matrix`; live leg `tests/it/join_ceremony.rs::a_join_posted_at_south_is_approved_at_north` |
+| W7 (built 2026-09-11) | parallel with W5/W6 | the relay word | `agent fmt`, `agent check`, `agent test lasna`, `agent test talebox`, `test matrix` |
 | W8 | last | the lane checks, catalog, promises, statuses | `agent fmt`, `agent check`, `test matrix`, `test fed` |
 
 **W1 — the directory answers (built 2026-09-11).**
@@ -582,15 +585,22 @@ the cell runs un-ignored. *Write set*: the auth files above,
 their tests, `slepau/talebox/tests/it/join_ceremony.rs`,
 `slepau/talebox/src/fed/tests/matrix/auth.rs`, `docs/promises.toml`.
 
-**W7 — the relay word.** `slepau/lasna/src/device.rs` exposes the public
-base it was started with; `Node::beacon` composes `relay` from
-`LASNA_RELAY_URL`; `slepau/lasna/readme.md` and the honesty line
-(*"Someone must be dialable"*) land beside the table row that already
-names the relay. *Tests*:
-`the_public_relay_url_is_composed_from_the_device_id_and_the_base`,
-`a_card_whose_only_road_is_its_relay_is_dialed_when_the_seed_is_empty`.
+**W7 — the relay word (built 2026-09-11).** `slepau/lasna/src/device.rs`
+exposes the public base it was started with (`relay_base`) and composes
+the public URL from the device id (`public_relay_url`); `Node::beacon`
+composes the card's `relay` the same way; `slepau/lasna/readme.md` and the
+honesty line (*"Someone must be dialable"*) landed beside the table row
+that already names the relay. The client leg landed too: a card whose
+only road is its relay is offered when the record's `at` is empty
+(`client/src/family/reach.rs`); blind and mobile boxes are still refused.
+*Tests*: `the_public_relay_url_is_composed_from_the_device_id_and_the_base`
+(lasna), `a_card_whose_only_road_is_its_relay_is_dialed_when_the_seed_is_empty`
+(box side: `slepau/talebox/src/fed/tests/reach.rs`; client side:
+`client/src/family/tests.rs`), and
+`the_relay_word_is_the_boxes_name_in_front_of_the_base`.
 *Write set*: `slepau/lasna/src/device.rs`, `slepau/lasna/readme.md`,
 `slepau/talebox/src/fed/node.rs`, `slepau/talebox/src/fed/tests/reach.rs`,
+`client/src/family/reach.rs`, `client/src/family/tests.rs`,
 `docs/promises.toml`.
 
 **W8 — the lane, the catalog, the statuses.** `test fed` grows, inside

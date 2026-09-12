@@ -139,6 +139,22 @@ pub struct Node {
 	pub(super) started: u64,
 }
 
+/// `scheme://losab.host...` — the device's own label in front of the base's
+/// host, which is where the relay looks for it. `None` when `base` is not a
+/// URL with a host.
+///
+/// The rule is `lasna`'s (`device::public_relay_url`); a box's card is signed
+/// in this crate and `lasna` is a daemon with no library to call, so it is
+/// spelled here too. The two must say the same words, and lasna's own test
+/// is the pin.
+pub(super) fn public_relay_url(name: &str, base: &str) -> Option<String> {
+	let (scheme, rest) = base.split_once("://")?;
+	if scheme.is_empty() || rest.is_empty() || rest.starts_with('/') {
+		return None;
+	}
+	Some(format!("{scheme}://{name}.{rest}"))
+}
+
 impl Node {
 	/// Opens the wire's state beside a pool.
 	///
@@ -422,15 +438,27 @@ impl Node {
 			.collect()
 	}
 
-	/// The relay base this box's card carries, `LASNA_RELAY_URL` — empty on
-	/// every box that doesn't run one. W7 owns exposing lasna's public base;
-	/// this side only puts the word on the card.
+	/// The relay word this box's card carries: the public base
+	/// (`LASNA_RELAY_URL`) with this box's own name in front of its host —
+	/// `https://losab.relay.example` from `losab` and
+	/// `https://relay.example` — because the relay reads the device from the
+	/// Host subdomain (`lasna`'s `decode_device_id_from_subdomain`).
+	///
+	/// The device leg owns the rule and its test pins the shape; the crate
+	/// boundary between that daemon and this node is why it is spelled twice
+	/// (see [`public_relay_url`]). Empty on a box with no base, and on a base
+	/// that isn't `scheme://host...` — a card carries a road, never a guess.
 	fn relay_word(&self) -> String {
 		#[cfg(test)]
 		if let Some((_, relay)) = self.reach_override.rlock().clone() {
 			return relay;
 		}
-		std::env::var("LASNA_RELAY_URL").unwrap_or_default()
+		let base = std::env::var("LASNA_RELAY_URL").unwrap_or_default();
+		let base = base.trim();
+		if base.is_empty() {
+			return String::new();
+		}
+		public_relay_url(&Doc::node_name(&self.key.public()), base).unwrap_or_default()
 	}
 
 	/// This box's relay, when it has one: a road a peer may dial, counted by

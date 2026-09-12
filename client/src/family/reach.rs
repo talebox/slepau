@@ -18,8 +18,10 @@
 //!
 //! [`roads`] is the pure half the dialer reads: the record's `at` entries in
 //! order, then — only once every one of them has already failed this cycle —
-//! the cached card's addresses, then its relay. F3's live loop is what
-//! actually dials.
+//! the cached card's addresses, then its relay. A record entry with no `at`
+//! at all has every seed spent by definition, so a card is its only road —
+//! the NAT'd household W7's relay fills. F3's live loop is what actually
+//! dials.
 
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
@@ -108,9 +110,12 @@ impl ReachCache {
 /// The record's `at` entries come first, minus whatever `failed` says was
 /// already tried. The cached card's addresses — and then its relay — are
 /// offered **only when every seed is in `failed`**, because a card is the
-/// fallback, never the first word. Blind and mobile boxes, and boxes the
-/// record gives no road at all, yield nothing (the dial plan's own skips).
-/// Keys the record doesn't name yield nothing, card or no card.
+/// fallback, never the first word. A record entry with no `at` at all has
+/// every seed spent by definition, so its card is the only road there is:
+/// the NAT'd household's shape, and the one a relay-only card fills
+/// (`docs/family.md`, "Reach cards"). Blind and mobile boxes yield nothing
+/// (the dial plan's own skips). Keys the record doesn't name yield nothing,
+/// card or no card.
 pub fn roads(
 	record: &Record,
 	cache: &ReachCache,
@@ -120,7 +125,7 @@ pub fn roads(
 	let Some(view) = record.boxes.values().find(|view| view.key == *key) else {
 		return Vec::new();
 	};
-	if view.blind || view.mobile || view.at.is_empty() {
+	if view.blind || view.mobile {
 		return Vec::new();
 	}
 	let tried = |road: &String| failed.iter().any(|failed| failed == road);

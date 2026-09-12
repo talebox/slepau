@@ -195,6 +195,11 @@ scope = "service"
 about = "the shared secret both tunnel ends put on the handshake line"
 
 [[name]]
+name = "LASNA_RELAY_URL"
+scope = "service"
+about = "the box's public relay base; its card relays <box name>.<this host>"
+
+[[name]]
 name = "DEVICE_ID"
 scope = "service"
 about = "lasna's device-mode id, which is the subdomain it registers under"

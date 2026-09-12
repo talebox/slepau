@@ -137,10 +137,19 @@ def quiet_run [run: closure] {
 
 # The doctests, which nextest deliberately does not run — a red one should
 # not wait for a human to remember the second command. Skipped when a filter
-# names a module: doctests carry no module path for one to match.
+# names a module: doctests carry no module path for one to match, and skipped
+# for a package with no library target (`lasna` is a bare binary): cargo
+# refuses the whole command there rather than answering zero doctests, which
+# is not a red test.
 def doctests [pkg: list<string>, wanted: list<string>] {
 	if ($wanted | is-not-empty) { return }
-	quiet_run { cargo test ...$pkg --doc --quiet }
+	let r = (do { cargo test ...$pkg --doc --quiet } out+err>| complete)
+	if $r.exit_code == 0 { return }
+	let why = (($r | get -o stdout | default "") + ($r | get -o stderr | default ""))
+	if ($why | str contains "no library targets found") { return }
+	let kept = ($why | lines | where {|line| $line !~ '^\s*warning' } | str join "\n" | str trim)
+	if ($kept | is-not-empty) { print $kept }
+	exit $r.exit_code
 }
 
 # `cargo fmt --check` — prints the offending diffs and `fmt OK` when

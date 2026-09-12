@@ -1085,6 +1085,7 @@ impl DB {
 				name: Some(m.name.clone()),
 				shared: Some(m.shared),
 				taken: Some(old),
+				pool: None,
 			};
 			let op = Op::MediaPatch {
 				id,
@@ -1094,6 +1095,7 @@ impl DB {
 				// carries, so a replay lands the same date without
 				// re-deriving
 				taken: (new != old).then_some(new),
+				pool: None,
 			};
 			(op, undo, old, new)
 		};
@@ -4357,7 +4359,8 @@ mod test {
 		let (served, meta) = db.standin_path(&want).expect("the built rung stands in");
 		assert_eq!(served, path);
 		assert_eq!(
-			meta._type, "image/webp",
+			meta._type.as_ref(),
+			"image/webp",
 			"the rung's own row types it, so no door has to open the file"
 		);
 		let count = db
@@ -5058,14 +5061,14 @@ mod test {
 		assert_eq!((path, is_final), (original.clone(), false));
 		// …and the original's own row rides along, so the X-Accel offload
 		// never opens the file to guess its type (P15)
-		assert_eq!(meta.map(|m| m._type), Some("image/png".to_string()));
+		assert_eq!(meta.map(|m| m._type), Some("image/png".into()));
 		assert_eq!(db.tasks_len(), queued, "public traffic queues nothing");
 
 		// A specific version that isn't built: the original, same rule
 		let key = VersionString::from("type=image/webp");
 		let (path, is_final, meta) = db.public_version_path(id, &key).unwrap();
 		assert_eq!((path, is_final), (original.clone(), false));
-		assert_eq!(meta.map(|m| m._type), Some("image/png".to_string()));
+		assert_eq!(meta.map(|m| m._type), Some("image/png".into()));
 		assert_eq!(db.tasks_len(), queued);
 
 		// Once the artifact exists (the owner previewed it, or the upload
@@ -5161,7 +5164,7 @@ mod test {
 		assert!(!is_final, "a stand-in is never the last word");
 		assert_eq!(
 			meta.map(|m| m._type),
-			Some("image/webp".to_string()),
+			Some("image/webp".into()),
 			"the rung's own row types it — no reopen, no sniff"
 		);
 

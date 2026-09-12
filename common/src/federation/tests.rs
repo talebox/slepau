@@ -494,6 +494,72 @@ fn a_blind_holder_holds_but_never_serves() {
 	assert_eq!(doc.members().len(), 2, "root implies member");
 }
 
+/// **The one 307 target, chosen by the record.** A caller must never be
+/// redirected to itself, to a box that stopped beaconing, or to a blind
+/// holder — this is [`Doc::serving_holders`] plus those three refusals.
+#[test]
+fn the_first_serving_holder_skips_self_the_down_and_the_blind() {
+	let (mut doc, north, south) = two_households();
+	doc.boxes.get_mut(&north).unwrap().at = vec!["https://north.example".into()];
+	doc.boxes.get_mut(&south).unwrap().at = vec!["https://south.example/".into()];
+	// A blind cousin is a real holder for durability and no door at all.
+	let cousin = Doc::node_name(&key(4));
+	let mut blind = node(key(4), "cousin", Tier::Blind);
+	blind.at = vec!["https://cousin.example".into()];
+	doc.boxes.insert(cousin.clone(), blind);
+	doc.dataset_defaults.blobs = Width::Count(3);
+
+	for byte in 0..32u8 {
+		let addr = address(byte);
+		let (first, at) = doc
+			.first_serving_holder(&addr, "chunk", None, None)
+			.expect("two member-tier holders with roads");
+		assert_ne!(first, cousin, "a 307 must never land on a blind holder");
+		assert!(first == north || first == south, "a member with a road");
+		assert!(at.starts_with("https://"), "a dialable base: {at}");
+		assert!(!at.ends_with('/'), "the trailing slash is trimmed: {at}");
+
+		// Ourselves: the same address, asked from that box, goes to the other.
+		let (other, _) = doc
+			.first_serving_holder(&addr, "chunk", Some(&first), None)
+			.expect("the other member is still a door");
+		assert_ne!(other, first, "self is never a 307 target");
+
+		// A down box is skipped, whichever one `first` turned out to be.
+		let down: std::collections::BTreeSet<String> = [first.clone()].into();
+		let (second, _) = doc
+			.first_serving_holder(&addr, "chunk", None, Some(&down))
+			.expect("the other member is still a door");
+		assert_eq!(second, other, "the down holder is skipped, not fatal");
+
+		// Everything skipped at once: no road left, and no invented one.
+		let down: std::collections::BTreeSet<String> = [other.clone()].into();
+		assert_eq!(
+			doc.first_serving_holder(&addr, "chunk", Some(&first), Some(&down)),
+			None,
+			"self and the down box are the whole serving set"
+		);
+	}
+
+	// A holder with no address is no more a door than a stopped one.
+	doc.boxes.get_mut(&south).unwrap().at.clear();
+	let addr = address(1);
+	assert!(
+		doc
+			.serving_holders(&addr, "chunk")
+			.iter()
+			.any(|(n, _)| *n == south),
+		"south is still a serving holder, it just lists no road"
+	);
+	assert_eq!(
+		doc
+			.first_serving_holder(&addr, "chunk", None, None)
+			.map(|(n, _)| n),
+		Some(north.clone()),
+		"the roadless serving holder is skipped, not fatal"
+	);
+}
+
 /// `everywhere` means one holder per household; `writer` means the box the
 /// dataset's `write` names, and nobody else.
 #[test]

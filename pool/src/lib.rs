@@ -517,6 +517,30 @@ impl Placer for NoWire {
 	fn holds(&self, _address: &Address, _node: &Node) -> PoolResult<bool> { Ok(false) }
 }
 
+/// Blobs a caller keeps alive that no head reaches.
+///
+/// A pool's marks come from heads: every manifest a signed head names, and
+/// every chunk in it. A service can hold live originals outside that
+/// shape — kurji seals each upload with [`Pool::seal_file`] and names the
+/// manifest on its own record, with no head anywhere — and without a
+/// source those bytes look unreachable to [`Pool::gc`] and absent to
+/// [`exit::export`]. This is the seam that says "mine; keep them".
+///
+/// A mark is a **sealed manifest's address**, and expansion is the pool's
+/// ([`Pool::expand_marks`]): the manifest and every chunk it names. An
+/// error is a *partial* mark set, and no caller may delete on one —
+/// [`Pool::gc`] freezes the sweep exactly as it does for an owner
+/// manifest that won't read.
+///
+/// One per pool ([`Pool::set_mark_source`]), beside the wire: two sources
+/// over one store is two answers to "what must not be swept", and the
+/// pool cannot union opinions it was never taught to weigh.
+pub trait MarkSource: Send + Sync {
+	/// Every sealed manifest this source holds. Called from the sweep and
+	/// from export, never from the request path.
+	fn marks(&self) -> PoolResult<Vec<Address>>;
+}
+
 /// Where a blob actually ended up, and how far short of the policy that is.
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
 pub struct Durability {
@@ -643,6 +667,12 @@ pub struct Pool {
 	/// Write-once: two wires over one pool is two answers to "who holds a
 	/// copy", and a second `set_placer` is a caller bug, not a hand-over.
 	placer: OnceLock<Arc<dyn Placer>>,
+	/// The live blobs no head reaches ([`MarkSource`]). Unset is exactly
+	/// the world before the trait existed: heads are the only marks. A
+	/// [`OnceLock`] beside `placer`, for the same reason and with the same
+	/// write-once rule — one service registers the records it holds, and a
+	/// second registration is a caller bug, not a hand-over.
+	mark_source: OnceLock<Arc<dyn MarkSource>>,
 	/// Whether a placement doc has been applied to this handle — any
 	/// [`Pool::enroll`] since open. The boot-order fence [`Pool::gc`] reads:
 	/// see there for why a doc on disk that nobody applied gates the sweep.
@@ -747,6 +777,7 @@ impl Pool {
 			retired: RwLock::new(retired),
 			node,
 			placer: OnceLock::new(),
+			mark_source: OnceLock::new(),
 			placement_applied: AtomicBool::new(false),
 			#[cfg(test)]
 			sweep_seam: None,
@@ -796,6 +827,18 @@ impl Pool {
 			log::warn!(
 				"This pool already has a placer; keeping the first. Two wires over \
 				 one pool is two answers to who holds a copy."
+			);
+		}
+	}
+
+	/// Gives the pool its [`MarkSource`], at boot time — the records a
+	/// service holds whose bytes no head reaches. See the trait for why
+	/// write-once and `&self`.
+	pub fn set_mark_source(&self, source: Arc<dyn MarkSource>) {
+		if self.mark_source.set(source).is_err() {
+			log::warn!(
+				"This pool already has a mark source; keeping the first. Two sources \
+				 over one store is two answers to what must not be swept."
 			);
 		}
 	}
@@ -1170,17 +1213,35 @@ impl Pool {
 		)
 	}
 
+	/// One original, sealed: the same cut → seal → manifest path every
+	/// snapshot takes, answering the manifest's address instead of a head.
+	///
+	/// **For bytes a service holds outside the head shape.** Kurji seals
+	/// every upload here — the manifest address then rides its record — so
+	/// there is no signed head to name the file and no sequence to take.
+	/// The address is the family key's, not the b3's: a re-delivery of the
+	/// same plaintext lands on the same manifest and writes no new chunks,
+	/// so ingest keeps its hash idempotence and the pool's dedup at once.
+	pub fn seal_file(
+		&self,
+		dataset: &str,
+		reader: impl Read,
+		budget: &Budget,
+	) -> PoolResult<(Address, SealStats)> {
+		self.seal_chunks(dataset, chunker::cut_stream(reader), budget)
+	}
+
 	/// The one seal loop, fed by either path: borrowed slices from
 	/// [`chunker::cut`] or owned chunks off [`chunker::cut_stream`], never
-	/// more than one of the latter in memory at a time.
-	fn snapshot_chunks<C: AsRef<[u8]>>(
+	/// more than one of the latter in memory at a time. Answers the sealed
+	/// manifest's address; [`Pool::snapshot_chunks`] wraps a head around it
+	/// and [`Pool::seal_file`] hands it straight out.
+	fn seal_chunks<C: AsRef<[u8]>>(
 		&self,
 		dataset: &str,
 		chunks: impl Iterator<Item = PoolResult<C>>,
 		budget: &Budget,
-		applied: Applied,
-		want_seq: Option<u64>,
-	) -> PoolResult<(SignedHead, SealStats)> {
+	) -> PoolResult<(Address, SealStats)> {
 		Heads::check_name(dataset)?;
 		let mut stats = SealStats {
 			started_secs: now_secs(),
@@ -1244,10 +1305,23 @@ impl Pool {
 					.map_err(|e| PoolError::Format(format!("manifest: {e}")))?,
 			)?,
 		)?;
+		Ok((manifest, stats))
+	}
 
-		// Everything slow happened above; the sequence is taken, the head
-		// signed and accepted inside one critical section, so a concurrent
-		// writer can never sign the same seq and silently replace this head.
+	/// The same seal, wrapped in a signed head — the snapshot path's half,
+	/// on top of [`Pool::seal_chunks`]. Everything slow happens first; the
+	/// sequence is taken, the head signed and accepted inside one critical
+	/// section, so a concurrent writer can never sign the same seq and
+	/// silently replace this head.
+	fn snapshot_chunks<C: AsRef<[u8]>>(
+		&self,
+		dataset: &str,
+		chunks: impl Iterator<Item = PoolResult<C>>,
+		budget: &Budget,
+		applied: Applied,
+		want_seq: Option<u64>,
+	) -> PoolResult<(SignedHead, SealStats)> {
+		let (manifest, stats) = self.seal_chunks(dataset, chunks, budget)?;
 		let signed = self.heads.accept_next(dataset, want_seq, |seq| {
 			self.node.sign(Head {
 				format: HEAD_FORMAT,
@@ -1327,13 +1401,26 @@ impl Pool {
 		} else {
 			signed.verify(node)?;
 		}
-		let manifest = self.manifest_of(signed)?;
+		self.restore_file_reader(&signed.head.dataset, &signed.head.manifest)
+	}
+
+	/// A sealed file's bytes, named by its manifest's address — what a
+	/// caller holds when there is no head to verify (kurji's originals,
+	/// [`Pool::seal_file`]'s other end). [`Pool::restore_head_reader_by`] is
+	/// this after the signature check, so a head's bytes and a file's go
+	/// through exactly one reassembly, format checks and all.
+	pub fn restore_file_reader(
+		&self,
+		dataset: &str,
+		manifest: &Address,
+	) -> PoolResult<RestoreReader<'_>> {
+		let parsed = self.manifest_at(dataset, manifest)?;
 		Ok(RestoreReader {
 			pool: self,
-			dataset: signed.head.dataset.clone(),
-			manifest: signed.head.manifest,
-			len: manifest.len,
-			chunks: manifest.chunks.into_iter(),
+			dataset: dataset.to_string(),
+			manifest: *manifest,
+			len: parsed.len,
+			chunks: parsed.chunks.into_iter(),
 			buf: vec![],
 			at: 0,
 			total: 0,
@@ -1342,8 +1429,21 @@ impl Pool {
 
 	/// The manifest a head points at. Export's mark-and-pack starts here.
 	pub fn manifest_of(&self, signed: &SignedHead) -> PoolResult<Manifest> {
-		let bytes = self.get_sealed_in(&signed.head.dataset, &signed.head.manifest)?;
-		let manifest: Manifest = serde_json::from_slice(&bytes)
+		self.manifest_at(&signed.head.dataset, &signed.head.manifest)
+	}
+
+	/// The manifest a `(dataset, address)` names, sealed under that
+	/// dataset's key ([`Pool::seal_for`]), parsed and checked against
+	/// [`MANIFEST_FORMAT`].
+	fn manifest_at(&self, dataset: &str, manifest: &Address) -> PoolResult<Manifest> {
+		let bytes = self.get_sealed_in(dataset, manifest)?;
+		Self::parse_manifest(&bytes)
+	}
+
+	/// [`MANIFEST_FORMAT`]'s one parse — every reader of a manifest goes
+	/// through here, so a newer layout is refused in one voice.
+	fn parse_manifest(bytes: &[u8]) -> PoolResult<Manifest> {
+		let manifest: Manifest = serde_json::from_slice(bytes)
 			.map_err(|e| PoolError::Format(format!("manifest: {e}")))?;
 		if manifest.format > MANIFEST_FORMAT {
 			return Err(PoolError::FromTheFuture {
@@ -1353,6 +1453,35 @@ impl Pool {
 			});
 		}
 		Ok(manifest)
+	}
+
+	/// Everything a registered [`MarkSource`] names, expanded: each mark's
+	/// manifest and every chunk in it, deduped and sorted.
+	///
+	/// A mark is a family-key-sealed manifest exactly like a snapshot's
+	/// ([`Pool::seal_file`] writes them), so the retired keys are tried
+	/// too and a mark from before a key swap still expands. An address that
+	/// isn't a manifest is an error, not an empty answer: this set decides
+	/// what may be deleted, and a partial one must never do that.
+	fn expand_marks(&self, addrs: Vec<Address>) -> PoolResult<Vec<Address>> {
+		let mut out: BTreeSet<Address> = BTreeSet::new();
+		for address in addrs {
+			let manifest = Self::parse_manifest(&self.get_sealed(&address)?)?;
+			out.insert(address);
+			out.extend(manifest.chunks);
+		}
+		Ok(out.into_iter().collect())
+	}
+
+	/// [`Pool::expand_marks`] over the registered [`MarkSource`].
+	/// `Ok(None)` when no source is registered — which is exactly the pool
+	/// as it was before the trait existed. An `Err` is a partial mark set,
+	/// and no caller may delete on one.
+	fn marked_blobs(&self) -> PoolResult<Option<Vec<Address>>> {
+		let Some(source) = self.mark_source.get() else {
+			return Ok(None);
+		};
+		self.expand_marks(source.marks()?).map(Some)
 	}
 
 	/// Every blob a head reaches: its manifest and every chunk in it. What GC
@@ -1533,6 +1662,18 @@ impl Pool {
 					},
 				}
 			}
+		}
+		// The registered [`MarkSource`]'s live blobs ride the reachable set
+		// too, or scrub would call every original "missing" and heal would
+		// never carry one's chunks. Lenient like the heads above: a source
+		// that won't read is counted and named, never a wedge.
+		match self.marked_blobs() {
+			Ok(Some(addrs)) => seen.extend(addrs),
+			Ok(None) => {},
+			Err(e) => {
+				warn!("Skipping the registered mark source: {e}");
+				skipped += 1;
+			},
 		}
 		let mut out: Vec<Address> = seen.into_iter().collect();
 		out.sort();
@@ -1902,8 +2043,24 @@ impl Pool {
 				None => marked.extend(self.blobs_of(&signed)?),
 			}
 		}
+		// A registered [`MarkSource`]'s blobs are live originals no head
+		// reaches, and they are marks like any other. A source that won't
+		// read is a partial mark set and must never authorize a sweep — the
+		// same rule as an owner manifest that won't read, said as a skip so
+		// the report can name it.
+		match self.marked_blobs() {
+			Ok(Some(addrs)) => marked.extend(addrs),
+			Ok(None) => {},
+			Err(why) => {
+				if result.skipped.is_none() {
+					result.skipped = Some(GcSkipped::Marks {
+						why: why.to_string(),
+					});
+				}
+			},
+		}
 		result.marked = marked.len();
-		if gated {
+		if gated || result.skipped.is_some() {
 			return Ok(result);
 		}
 

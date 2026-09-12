@@ -19,6 +19,7 @@ use futures::future::join_all;
 use hyper::StatusCode;
 use kurji::{CACHE_FOLDER, MEDIA_FOLDER, MEDIA_XACCEL};
 use log::info;
+use pool::Pool;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio_util::io::ReaderStream;
@@ -386,7 +387,7 @@ pub async fn media_get(
 		let sniffed = infer::get(&buf).map(|_type| _type.mime_type());
 		let _type = row_meta
 			.as_ref()
-			.map(|meta| meta._type.as_str())
+			.map(|meta| meta._type.as_ref())
 			.filter(|_type| !_type.is_empty())
 			.or(sniffed)
 			.unwrap_or("text/plain");
@@ -1075,6 +1076,7 @@ impl Drop for TempGuard {
 pub async fn media_post(
 	State(db): State<LockedAtomic<DB>>,
 	State(tx_resource): State<ResourceSender>,
+	State(pool): State<Option<&'static Pool>>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 	headers: HeaderMap,
@@ -1208,6 +1210,29 @@ pub async fn media_post(
 	};
 	let b3 = BlobHash::from(hash);
 
+	// The bytes half, on the drop path too: the spool is fsynced and whole,
+	// so it seals into the pool before the record decides what it is. A
+	// re-delivery seals to the same manifest address and writes no new
+	// chunks; a join below keeps the existing record's address. The seal
+	// only reads — `blobs::land` still owns the rename.
+	let sealed = match pool {
+		Some(pool) => {
+			let temp = temp_path.clone();
+			match tokio::task::spawn_blocking(move || blobs::seal_spool(pool, &temp)).await {
+				Ok(Ok((address, _stats))) => Some(address),
+				Ok(Err(e)) => {
+					log::warn!("Couldn't seal {} into the pool: {e}", b3.hex());
+					None
+				},
+				Err(e) => {
+					log::warn!("Couldn't seal {} into the pool: {e}", b3.hex());
+					None
+				},
+			}
+		},
+		None => None,
+	};
+
 	// Dedup: identical content already stored? Reuse it, adding this user
 	// as an owner. The look-up and the join are two guards apart, and the
 	// record can leave in between — its last owner deleting it (MEDIA-1b):
@@ -1315,6 +1340,11 @@ pub async fn media_post(
 	// under it. ffprobe blocks, keep it off the runtime.
 	let own = landed.own().to_path_buf();
 	let mut meta = FileMeta::from_path_parts(&own, Some(b3), Some(size));
+	// The address the record will carry; the join branch above returned
+	// before this point, so this record is fresh and the address is its own.
+	if let Some(address) = sealed {
+		meta.set_pool(address);
+	}
 	{
 		let mime = meta._type.clone();
 		let exif = meta.exif.clone();
@@ -1371,6 +1401,17 @@ pub async fn media_post(
 	// The add rode the batch lane — durable before the 200 says so
 	db.rlock().persist_barrier();
 	crate::serve::conf().notify_saved();
+
+	// A freshly recorded original is claimed before the ack: one blocking
+	// hop, amber on a shortfall, never a failed upload
+	// ([`blobs::claim_sealed`]).
+	if let (Some(address), Some(pool)) = (sealed, pool) {
+		if let Err(e) =
+			tokio::task::spawn_blocking(move || blobs::claim_sealed(pool, address)).await
+		{
+			log::warn!("The claim hop went down: {e}");
+		}
+	}
 
 	// Notify
 	tx_resource
@@ -1642,6 +1683,7 @@ mod tests {
 		let posted = media_post(
 			State(db.clone()),
 			State(tx_resource),
+			State(None),
 			Extension(user("alice")),
 			test_ip(),
 			HeaderMap::new(),
@@ -1718,6 +1760,7 @@ mod tests {
 		let posted = media_post(
 			State(db.clone()),
 			State(tx_resource),
+			State(None),
 			// Not "alice": the test log is one folder for the whole binary,
 			// and her upload tests count bytes by user
 			Extension(user("blob_lander")),
@@ -1784,6 +1827,7 @@ mod tests {
 		let uploading = tokio::spawn(media_post(
 			State(db.clone()),
 			State(tx_resource),
+			State(None),
 			Extension(user("aborter")),
 			test_ip(),
 			HeaderMap::new(),
@@ -1836,6 +1880,7 @@ mod tests {
 			media_post(
 				State(db.clone()),
 				State(tx_resource.clone()),
+				State(None),
 				Extension(user("healer")),
 				test_ip(),
 				HeaderMap::new(),
@@ -2295,6 +2340,7 @@ mod tests {
 		let posted = media_post(
 			State(db.clone()),
 			State(tx),
+			State(None),
 			Extension(user("public")),
 			test_ip(),
 			HeaderMap::new(),

@@ -1037,7 +1037,11 @@ mod test {
 		std::fs::write(&path, tiff_with_taken("2019:07:04 12:30:00")).unwrap();
 
 		let meta = FileMeta::from_path(&path);
-		assert_eq!(meta._type, "image/tiff", "the sniffer reads the container");
+		assert_eq!(
+			meta._type.as_ref(),
+			"image/tiff",
+			"the sniffer reads the container"
+		);
 		assert!(meta.exif.is_some(), "the exif reader reads it too");
 
 		let probe = probe_path(&path, &meta._type, meta.exif.as_deref()).unwrap();
@@ -1062,7 +1066,11 @@ mod test {
 		std::fs::write(&path, bytes).unwrap();
 
 		let mut meta = FileMeta::from_path(&path);
-		assert_eq!(meta._type, "image/tiff", "the sniffer still reads it");
+		assert_eq!(
+			meta._type.as_ref(),
+			"image/tiff",
+			"the sniffer still reads it"
+		);
 		assert!(meta.exif.is_none(), "no blob retained past the cap");
 
 		let exif = meta
@@ -1096,7 +1104,11 @@ mod test {
 			let path = dir.join(name);
 			std::fs::write(&path, bytes).unwrap();
 			let meta = FileMeta::from_path(&path);
-			assert_eq!(meta._type, mime, "{name}: the sniffer names the container");
+			assert_eq!(
+				meta._type.as_ref(),
+				mime,
+				"{name}: the sniffer names the container"
+			);
 			assert!(meta.exif.is_some(), "{name}: the exif reader reads it");
 			let probe = probe_path(&path, &meta._type, meta.exif.as_deref()).unwrap();
 			assert_eq!(probe.kind, SourceKind::Raw, "{name}");
@@ -1115,7 +1127,7 @@ mod test {
 		let path = dir.join("shot.dng");
 		std::fs::write(&path, super::super::tiff::tests::dng_bytes()).unwrap();
 		let meta = FileMeta::from_path(&path);
-		assert_eq!(meta._type, "image/tiff", "the sniffer sees a tiff");
+		assert_eq!(meta._type.as_ref(), "image/tiff", "the sniffer sees a tiff");
 		let probe = probe_path(&path, &meta._type, None).unwrap();
 		assert_eq!(probe.kind, SourceKind::Raw);
 		assert_eq!(probe.dims(), Some((5344, 3516)));

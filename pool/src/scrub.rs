@@ -209,7 +209,7 @@ pub struct GcResult {
 	pub skipped: Option<GcSkipped>,
 }
 
-/// Why a GC pass deleted nothing. Three gates, one behaviour: marking
+/// Why a GC pass deleted nothing. Four gates, one behaviour: marking
 /// still runs, deletion waits.
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
 pub enum GcSkipped {
@@ -240,6 +240,12 @@ pub enum GcSkipped {
 		seq: u64,
 		why: String,
 	},
+	/// The registered [`crate::MarkSource`] couldn't be read, so the mark
+	/// set is partial and deletion would be guesswork. Live originals no
+	/// head reaches live behind it (kurji's uploads): a source that won't
+	/// read holds the sweep exactly as an unreadable owner manifest does,
+	/// and says so instead of silently forgetting the bytes.
+	Marks { why: String },
 }
 
 impl fmt::Display for GcSkipped {
@@ -267,6 +273,12 @@ impl fmt::Display for GcSkipped {
 				f,
 				"skipped, can't believe heads/{dataset}/{seq:020}.json ({why}) — \
 				 nothing is deleted until it's put right or taken away"
+			),
+			Self::Marks { why } => write!(
+				f,
+				"skipped, the registered mark source couldn't be read ({why}) — \
+				 its live originals can't be marked, so nothing is deleted until it \
+				 can"
 			),
 		}
 	}

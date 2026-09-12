@@ -9,7 +9,9 @@
 
 use std::path::{Path, PathBuf};
 
+use common::init::backup;
 use kurji::MEDIA_FOLDER;
+use pool::{Budget, Pool, SealStats, seal::Address};
 
 use super::{MediaId, meta::BlobHash};
 
@@ -226,6 +228,55 @@ pub fn stage(src: &Path, b3: &BlobHash) -> std::io::Result<PathBuf> {
 	Ok(dest)
 }
 
+/// The pool dataset kurji's originals seal under — the name every shipped
+/// config declares (`POOL_DATASET="kurji"`). Said here once, because
+/// [`seal_spool`] and [`claim_sealed`] must agree with each other and with
+/// what a placement doc's dataset entry names.
+pub const POOL_DATASET: &str = "kurji";
+
+/// Seals a finished spool into the pool and answers its manifest address.
+///
+/// The spool is only *read*: the caller still owns the temp, and its
+/// `land_hashed`/`settle` is what moves it into the store. A re-delivery
+/// of the same bytes seals to the same manifest address and writes no new
+/// chunks ([`Pool::seal_file`]'s dedup), which is what lets ingest keep
+/// its hash idempotence.
+pub fn seal_spool(pool: &Pool, temp: &Path) -> Result<(Address, SealStats), String> {
+	let file = std::fs::File::open(temp)
+		.map_err(|e| format!("Couldn't open the spool to seal it: {e}"))?;
+	pool
+		.seal_file(POOL_DATASET, file, &Budget::unlimited())
+		.map_err(|e| format!("Couldn't seal the spool ({e})"))
+}
+
+/// Claims a freshly sealed original's manifest against the placement
+/// policy — [`backup::placement`]'s per-dataset rules, the same call a
+/// snapshot's head makes ([`common::init::backup`]).
+///
+/// Amber on shortfall, never an error the door answers with: durability is
+/// a state — a household that hasn't joined yet is not a failed upload —
+/// and the heal pass keeps trying. The chunks are not claimed one by one:
+/// the mark source keeps the manifest and its chunks reachable
+/// ([`crate::serve::Originals`]), and heal carries them from there.
+pub fn claim_sealed(pool: &Pool, manifest: Address) {
+	let (policy, nodes) = backup::placement(pool, POOL_DATASET);
+	match pool.ensure_durable(&manifest, &policy, &nodes) {
+		Ok(durable) => {
+			let Some(short) = durable.shortfall else {
+				return;
+			};
+			log::info!(
+				"Sealed original {manifest} has {} of {} copies across {} household(s) \
+				 — the heal pass will keep trying.",
+				short.have,
+				short.wanted,
+				durable.households
+			);
+		},
+		Err(err) => log::error!("Couldn't claim {manifest}: {err}"),
+	}
+}
+
 /// The store's own answer about what it holds: every one of these known
 /// blobs statted, the missing ones handed back.
 ///
@@ -327,6 +378,45 @@ mod test {
 		assert!(!temp_path.exists());
 		assert_eq!(std::fs::read(&dest).unwrap(), data);
 		assert!(!settle(&landed).unwrap(), "a fresh land settles as a no-op");
+	}
+
+	/// **The bytes half's idempotence.** Sealing the same finished spool
+	/// twice lands on the same manifest address and writes — and encrypts —
+	/// no new chunk, which is what lets a re-delivery keep the promise that
+	/// two ingests of one photo make one record, and the pool's dedup at
+	/// once. The seal reads; the spool is still the door's to land.
+	#[test]
+	fn re_ingesting_the_same_bytes_seals_nothing_new() {
+		test_env::init();
+		let dir = test_env::TmpDir::new("kurji", "seal_reseal");
+		let pool = Pool::open_at(
+			dir.join("pool"),
+			&dir.join("keys/family.k"),
+			&dir.join("keys/node.k"),
+		)
+		.unwrap();
+		// 300 kB is more than one CHUNK_MAX cut whatever the content does.
+		let data = vec![7u8; 300_000];
+		let spool = temp("reseal", &data);
+
+		let (first, stats) = seal_spool(&pool, &spool).unwrap();
+		assert!(stats.chunks > 1, "a chunked original");
+		assert_eq!(
+			stats.new_chunks, stats.chunks,
+			"a first seal writes them all"
+		);
+		let encrypted = pool.chunks_encrypted();
+		assert_eq!(encrypted, stats.chunks as u64);
+		assert!(spool.exists(), "the seal must not consume the spool");
+
+		let (again, second) = seal_spool(&pool, &spool).unwrap();
+		assert_eq!(again, first, "the same bytes seal to the same manifest");
+		assert_eq!(second.new_chunks, 0, "a re-seal writes no new chunks");
+		assert_eq!(
+			pool.chunks_encrypted(),
+			encrypted,
+			"…and encrypts nothing anew"
+		);
 	}
 
 	/// MEDIA-1b's window, at the store: the bytes landed as known (the

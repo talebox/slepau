@@ -586,6 +586,43 @@ impl Doc {
 			.collect()
 	}
 
+	/// The first member-tier holder of `address` that isn't `me`, isn't in
+	/// `down`, and lists somewhere to dial — the one 307 target, the
+	/// [`Doc`]'s spelling of it. The candidates are [`Self::serving_holders`]
+	/// and never [`Self::holders_of`]: durability counts every holder,
+	/// serving counts keys. A holder with no address is no more a door than
+	/// a stopped one, and it is skipped rather than fatal — one NAT'd member
+	/// must not hide every road behind it.
+	///
+	/// Answers `(node, base_url)`, the URL's trailing slash trimmed so a
+	/// caller can append a path without doubling it.
+	pub fn first_serving_holder(
+		&self,
+		address: &Address,
+		dataset: &str,
+		me: Option<&str>,
+		down: Option<&BTreeSet<String>>,
+	) -> Option<(String, String)> {
+		for (node, entry) in self.serving_holders(address, dataset) {
+			// Ourselves: we already know we haven't got it, and a 307 to this
+			// very box is a loop the browser follows twenty times before
+			// giving up.
+			if Some(node) == me {
+				continue;
+			}
+			// A redirect into a hole is worse than an honest 404, and a box
+			// that stopped beaconing is a hole until it says otherwise.
+			if down.is_some_and(|down| down.contains(node)) {
+				continue;
+			}
+			let Some(addr) = entry.at.first() else {
+				continue;
+			};
+			return Some((node.to_owned(), addr.trim_end_matches('/').to_owned()));
+		}
+		None
+	}
+
 	/// Every box that holds the family key: root implies member, and a
 	/// member is simply not blind.
 	pub fn members(&self) -> Vec<(&str, &BoxEntry)> {

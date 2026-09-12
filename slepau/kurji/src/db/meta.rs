@@ -2,6 +2,7 @@ use std::{io, path::PathBuf};
 
 use base64::Engine as _;
 use common::proquint::Proquint;
+use pool::seal::Address;
 use serde::{Deserialize, Serialize};
 
 use super::probe::Probe;
@@ -124,10 +125,25 @@ pub struct FileMeta {
 	/// flat files and fills it in.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	b3: Option<BlobHash>,
+	/// The sealed original in the pool: the manifest address
+	/// [`pool::Pool::seal_file`] answered when the bytes were ingested.
+	/// Additive — records born before the bytes half load as `None`, and an
+	/// ingest that couldn't reach the pool still lands its record.
+	///
+	/// b3 stays the identity and the dedup key; this is *where* the bytes
+	/// are (`pool::Pool::restore_file_reader` reads them), and the address
+	/// a [`pool::MarkSource`] answers with so GC and export keep them.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pool: Option<Box<Address>>,
 	pub size: u64,
-	/// Mime type
+	/// Mime type.
+	///
+	/// **`Box<str>` and not `String`** (docs/ram.md, K4): the type is set
+	/// once, at birth, and never grown — so the capacity word is dead
+	/// weight, and dropping it pays for `pool`'s pointer. Same one
+	/// allocation, 8 B less per record, same JSON on the wire.
 	#[serde(rename = "type")]
-	pub _type: String,
+	pub _type: Box<str>,
 
 	/// Probed facts (dimensions, codecs, duration, ...), see `db::probe`.
 	/// None on legacy media until the sweep or a conversion fills it in.
@@ -157,6 +173,7 @@ impl From<&Vec<u8>> for FileMeta {
 			_type: mime_type.into(),
 			probe: None,
 			exif: extra,
+			pool: None,
 		}
 	}
 }
@@ -164,6 +181,12 @@ impl From<&Vec<u8>> for FileMeta {
 impl FileMeta {
 	pub fn hash(&self) -> Proquint<u64> { self.hash }
 	pub fn b3(&self) -> Option<BlobHash> { self.b3 }
+	/// The sealed original's manifest address in the pool, once an ingest
+	/// sealed it. See the field.
+	pub fn pool(&self) -> Option<Address> { self.pool.as_deref().copied() }
+	/// Learns the pool address (the ingest's write, and the fold's replay).
+	/// The newest statement wins, like every other per-field register here.
+	pub fn set_pool(&mut self, address: Address) { self.pool = Some(Box::new(address)); }
 	/// Learns the full hash (the migration's write); the legacy short hash
 	/// follows from it, so the two can't disagree.
 	pub fn set_b3(&mut self, b3: BlobHash) {
@@ -194,6 +217,7 @@ impl FileMeta {
 			_type: mime_type.into(),
 			probe: None,
 			exif: extra,
+			pool: None,
 		}
 	}
 }

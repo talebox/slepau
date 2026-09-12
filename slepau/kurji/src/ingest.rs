@@ -36,6 +36,7 @@ use common::{
 };
 use hyper::StatusCode;
 use kurji::MEDIA_FOLDER;
+use pool::{Pool, seal::Address};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
@@ -177,6 +178,10 @@ fn owns_bytes(db: &DB, b3: &BlobHash, user: &str) -> bool {
 /// yet; `None` reads straight off the store. `size` is the door's own byte
 /// count where it streamed the bytes itself, which saves the meta pass a
 /// stat; `None` where it didn't and the stat is the only way to know.
+/// `pool` is the sealed original's manifest address, when this door sealed
+/// one ([`store::seal_spool`]); it rides a *fresh* record's meta and is
+/// ignored on a dedup join — the bytes are the existing record's, and its
+/// address, if it has one, stays.
 /// Answers `None` when the bytes are on record, and the sentence to
 /// refuse with otherwise.
 async fn record_landed(
@@ -187,6 +192,7 @@ async fn record_landed(
 	filename: String,
 	landing: &Option<store::Landed>,
 	size: Option<u64>,
+	pool: Option<Address>,
 	measured: bool,
 ) -> Result<Option<&'static str>, (StatusCode, String)> {
 	let dest = store::path(&b3);
@@ -262,8 +268,11 @@ async fn record_landed(
 			|| match meta {
 				// The store has them — this door's own land, settled, or a
 				// blob that was already here: on record from now on
-				Some(meta) if held => match db.id_for_hash(&b3) {
+				Some(mut meta) if held => match db.id_for_hash(&b3) {
 					Ok(id) => {
+						if let Some(address) = pool {
+							meta.set_pool(address);
+						}
 						db.add(
 							Media {
 								id,
@@ -324,9 +333,14 @@ struct Spool {
 /// one at a time a thousand small parts cost a thousand of those waits
 /// end to end — seconds, on a home ingest of 10k files. A handful in
 /// flight lets the device coalesce them and answer in near the time of
-/// one. Small on purpose: this runs on the blocking pool, beside every
-/// conversion, and past a handful the disk is the queue anyway.
-const SYNC_FAN: usize = 8;
+/// one. Since the bytes half ([`store::seal_spool`]) each job also carries
+/// the pool's own per-chunk and per-manifest fsyncs — roughly four more
+/// per small original — so the fan's width is what keeps a few hundred
+/// files from turning one request into minutes. Measured on the it-suite's
+/// home fixture (302 files, one request): 8 in flight → 55–67 s, 32 → 48 s,
+/// 64 → 35.5 s. It stays bounded: this runs on the blocking pool, beside
+/// every conversion, and the device is still the queue at 64.
+const SYNC_FAN: usize = 64;
 
 /// One temp made durable: reopened here and closed again, so a batch of a
 /// thousand parts never holds a thousand descriptors.
@@ -356,10 +370,17 @@ fn sync_temp(temp: &std::path::Path) -> Result<(), String> {
 /// honest are untouched: a blob's bytes are on the disk before any name
 /// points at them, and a name is handed out next to the record that
 /// claims it, so a run that dies mid-batch keeps what it finished.
+///
+/// **The bytes half.** Each spool is also sealed into the pool before its
+/// record is born ([`store::seal_spool`]), and the manifest address rides
+/// that record; what this call sealed is claimed before the acks
+/// ([`store::claim_sealed`]). A re-delivery seals to the same manifest
+/// and writes nothing new.
 pub async fn blobs(
 	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 	State(tx_resource): State<ResourceSender>,
+	State(pool): State<Option<&'static Pool>>,
 	ip: ClientIp,
 	headers: axum::http::HeaderMap,
 	mut multipart: Multipart,
@@ -493,11 +514,21 @@ pub async fn blobs(
 	// syncs go out [`SYNC_FAN`] at a time and the disk answers them the way
 	// it wants to. All of them before any name is handed out: no name in
 	// the store points at a blob whose bytes aren't on the disk.
+	//
+	// **The seal rides the same fan** (the bytes half). A synced spool is
+	// sealed into the pool by the worker that synced it, so the per-chunk
+	// and per-manifest fsyncs the pool owes overlap with every other
+	// worker's instead of landing serially on the request path — a home
+	// ingest of hundreds of files used to spend minutes here, one pool
+	// fsync at a time. The address is still ready before phase 3 names
+	// anything, which is the order the record depends on; a part whose
+	// seal fails is `None` and records without one, exactly as before.
 	let mut synced: Vec<Option<String>> = vec![None; pending.len()];
-	let jobs: Vec<(usize, std::path::PathBuf)> = pending
+	let mut sealed: Vec<Option<Address>> = vec![None; pending.len()];
+	let jobs: Vec<(usize, std::path::PathBuf, String)> = pending
 		.iter()
 		.enumerate()
-		.filter_map(|(i, p)| p.spool.as_ref().map(|s| (i, s.path.clone())))
+		.filter_map(|(i, p)| p.spool.as_ref().map(|s| (i, s.path.clone(), p.b3.hex())))
 		.collect();
 	if !jobs.is_empty() {
 		let per = jobs.len().div_ceil(jobs.len().min(SYNC_FAN));
@@ -508,7 +539,22 @@ pub async fn blobs(
 				tokio::task::spawn_blocking(move || {
 					chunk
 						.into_iter()
-						.map(|(i, temp)| (i, sync_temp(&temp).err()))
+						.map(|(i, temp, hex)| {
+							let failed = sync_temp(&temp).err();
+							let address = if failed.is_none() {
+								match pool.map(|pool| store::seal_spool(pool, &temp)) {
+									Some(Ok((address, _stats))) => Some(address),
+									Some(Err(e)) => {
+										log::warn!("Couldn't seal {hex} into the pool: {e}");
+										None
+									},
+									None => None,
+								}
+							} else {
+								None
+							};
+							(i, failed, address)
+						})
 						.collect::<Vec<_>>()
 				})
 			})
@@ -520,8 +566,9 @@ pub async fn blobs(
 					format!("Sync error: {e}"),
 				)
 			})?;
-			for (i, failed) in done {
+			for (i, failed, address) in done {
 				synced[i] = failed;
+				sealed[i] = address;
 			}
 		}
 	}
@@ -531,7 +578,8 @@ pub async fn blobs(
 	// dacru kill -9 again) keeps every part that got both, which is what
 	// the next run's have-protocol reads. A rename is cheap — what made
 	// this loop wait for the disk was the sync, and that already happened.
-	for (mut p, failed) in pending.into_iter().zip(synced) {
+	let mut sealed_manifests: Vec<Address> = vec![];
+	for ((mut p, failed), address) in pending.into_iter().zip(synced).zip(sealed) {
 		if let Some(why) = failed {
 			// Never made it to the disk; the guard takes the spool with it
 			refused.push(Refused {
@@ -540,6 +588,9 @@ pub async fn blobs(
 			});
 			continue;
 		}
+		// The seal already happened, in the fan above: the address rides a
+		// fresh record, and only a part this call records is claimed later.
+		let fresh = address.is_some() && db.rlock().id_by_hash(&p.b3).is_none();
 		if let Some(s) = &mut p.spool {
 			// This door's land: write-once, off the runtime, and handed the
 			// hash the write loop measured instead of reading the file back
@@ -586,6 +637,7 @@ pub async fn blobs(
 			p.filename,
 			&p.landing,
 			size,
+			address,
 			p.spool.is_some(),
 		)
 		.await?;
@@ -601,7 +653,27 @@ pub async fn blobs(
 			});
 			continue;
 		}
+		if fresh && let Some(address) = address {
+			sealed_manifests.push(address);
+		}
 		landed.push(p.b3.hex());
+	}
+
+	// Claim what this call sealed — one blocking hop before the acks, so a
+	// shortfall is amber and never a failed upload ([`store::claim_sealed`]).
+	if !sealed_manifests.is_empty()
+		&& let Some(pool) = pool
+	{
+		let manifests = sealed_manifests;
+		if let Err(e) = tokio::task::spawn_blocking(move || {
+			for manifest in manifests {
+				store::claim_sealed(pool, manifest);
+			}
+		})
+		.await
+		{
+			log::warn!("The claim hop went down: {e}");
+		}
 	}
 
 	// The batch lane's promise: thousands of parts, one round of fsyncs and
@@ -729,6 +801,7 @@ pub async fn blob_slice(
 	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 	State(tx_resource): State<ResourceSender>,
+	State(pool): State<Option<&'static Pool>>,
 	ip: ClientIp,
 	Path(hash): Path<String>,
 	Query(slice): Query<SliceIn>,
@@ -785,6 +858,7 @@ pub async fn blob_slice(
 			b3,
 			String::new(),
 			&None,
+			None,
 			None,
 			false,
 		)
@@ -920,6 +994,29 @@ pub async fn blob_slice(
 	// the batch door hands over what it measured: a blob crosses here in
 	// slices, over separate requests, and no hasher survives between them.
 	// It is also the rare path — one read per big blob, not per file.
+	//
+	// Sealed first, for the same reason: the spool is fsynced and whole, and
+	// the manifest address must ride the record this request is about to
+	// birth. A re-delivery seals to the same manifest and writes nothing
+	// new; `store::land` below still owns the rename.
+	let fresh = db.rlock().id_by_hash(&b3).is_none();
+	let sealed = match pool {
+		Some(pool) => {
+			let temp = part.clone();
+			match tokio::task::spawn_blocking(move || store::seal_spool(pool, &temp)).await {
+				Ok(Ok((address, _stats))) => Some(address),
+				Ok(Err(e)) => {
+					log::warn!("Couldn't seal {} into the pool: {e}", b3.hex());
+					None
+				},
+				Err(e) => {
+					log::warn!("Couldn't seal {} into the pool: {e}", b3.hex());
+					None
+				},
+			}
+		},
+		None => None,
+	};
 	let landing = {
 		let part = part.clone();
 		tokio::task::spawn_blocking(move || store::land(&part, &b3))
@@ -950,6 +1047,7 @@ pub async fn blob_slice(
 		String::new(),
 		&landing,
 		None,
+		sealed,
 		true,
 	)
 	.await?;
@@ -959,7 +1057,18 @@ pub async fn blob_slice(
 	}
 
 	// The lane's promise, like the batch door's: durable before the answer
-	// says "landed" — and the same one-row log and nudge, for one blob
+	// says "landed" — and the same one-row log and nudge, for one blob. A
+	// freshly recorded original is claimed before that answer.
+	if fresh
+		&& let Some(address) = sealed
+		&& let Some(pool) = pool
+	{
+		if let Err(e) =
+			tokio::task::spawn_blocking(move || store::claim_sealed(pool, address)).await
+		{
+			log::warn!("The claim hop went down: {e}");
+		}
+	}
 	db.rlock().persist_barrier();
 	crate::serve::conf().notify_saved();
 	log_actor_id_bytes("media_ingest_blob", ip.0, &user_claims.user, 1, slice.size);
@@ -1203,6 +1312,7 @@ pub async fn tree(
 mod tests {
 	use std::{
 		fs,
+		io::Read,
 		net::{IpAddr, Ipv4Addr},
 		sync::{Arc, RwLock},
 	};
@@ -1289,6 +1399,22 @@ mod tests {
 
 	fn resource_tx() -> ResourceSender { tokio::sync::broadcast::channel(8).0 }
 
+	/// A real pool in a scratch folder, leaked to the `'static` handle the
+	/// router state carries — the same shape production hands a door. The
+	/// guard is leaked too: it removes the folder on drop, and the pool has
+	/// to outlive this test's own awaits.
+	fn pool_for(state: &str) -> &'static Pool {
+		let dir = Box::leak(Box::new(crate::test_env::TmpDir::new("kurji_pool", state)));
+		Box::leak(Box::new(
+			Pool::open_at(
+				dir.join("pool"),
+				&dir.join("keys/family.k"),
+				&dir.join("keys/node.k"),
+			)
+			.unwrap(),
+		))
+	}
+
 	async fn post_blobs(
 		db: &LockedAtomic<DB>,
 		as_user: &str,
@@ -1298,6 +1424,7 @@ mod tests {
 			State(db.clone()),
 			Extension(user(as_user)),
 			State(resource_tx()),
+			State(None),
 			test_ip(),
 			axum::http::HeaderMap::new(),
 			multipart_of(parts).await,
@@ -1339,6 +1466,7 @@ mod tests {
 			State(db.clone()),
 			Extension(user(as_user)),
 			State(resource_tx()),
+			State(None),
 			test_ip(),
 			Path(hash.to_string()),
 			Query(SliceIn { size, offset }),
@@ -1438,6 +1566,7 @@ mod tests {
 			State(db.clone()),
 			Extension(user("public")),
 			State(resource_tx()),
+			State(None),
 			test_ip(),
 			axum::http::HeaderMap::new(),
 			multipart_of(&[]).await,
@@ -1965,6 +2094,7 @@ mod tests {
 			State(db.clone()),
 			Extension(user("keeper")),
 			State(resource_tx()),
+			State(None),
 			test_ip(),
 			axum::http::HeaderMap::new(),
 			Multipart::from_request(req, &()).await.unwrap(),
@@ -2103,6 +2233,7 @@ mod tests {
 			b3,
 			String::new(),
 			&None,
+			None,
 			None,
 			false,
 		)
@@ -2396,6 +2527,51 @@ mod tests {
 		);
 	}
 
+	/// **The address rides the record** (docs/family_services.md, "The bytes
+	/// half"): with a real pool behind the door, an ingest seals the original
+	/// and the record carries the sealed manifest's address — the handle GC's
+	/// marks and a later restore both need. The b3 stays the identity; this is
+	/// only where the bytes are.
+	#[tokio::test]
+	async fn an_ingested_record_carries_its_pools_address() {
+		let db = new_db();
+		let pool = pool_for("carries_address");
+		let data = b"pool: the original, sealed".as_slice();
+		let hash = hex_of(data);
+		let out = blobs(
+			State(db.clone()),
+			Extension(user("ingester")),
+			State(resource_tx()),
+			State(Some(pool)),
+			test_ip(),
+			axum::http::HeaderMap::new(),
+			multipart_of(&[(&hash, Some("original.bin"), data)]).await,
+		)
+		.await
+		.map(|Json(v)| v)
+		.expect("the batch should be answered");
+		assert_eq!(out.landed, vec![hash.clone()]);
+
+		let b3: BlobHash = hash.parse().unwrap();
+		let media = db.rlock().get_by_hash(&b3).expect("on record");
+		let address = media
+			.rlock()
+			.meta
+			.pool()
+			.expect("the record carries the manifest's address");
+		assert!(
+			pool.store().has(&address),
+			"the sealed manifest is in the pool"
+		);
+		// …and the address reads back to the exact bytes that landed.
+		let mut reader = pool
+			.restore_file_reader(store::POOL_DATASET, &address)
+			.unwrap();
+		let mut back = Vec::new();
+		reader.read_to_end(&mut back).unwrap();
+		assert_eq!(back, data);
+	}
+
 	/// `docs/kurji.md`'s seam 1, item 1: "kurji keeps records for
 	/// everything the pool holds, not just gallery kinds" — already true,
 	/// pinned rather than built. Neither door has ever gated by kind: a
@@ -2453,6 +2629,7 @@ mod tests {
 			let posted = crate::ends::media_post(
 				State(db.clone()),
 				State(tx.clone()),
+				State(None),
 				Extension(user("uploader")),
 				test_ip(),
 				headers,
@@ -2486,6 +2663,7 @@ mod tests {
 			crate::ends::media_post(
 				State(db.clone()),
 				State(tx.clone()),
+				State(None),
 				Extension(user("keeper")),
 				test_ip(),
 				axum::http::HeaderMap::new(),

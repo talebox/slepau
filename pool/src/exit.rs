@@ -332,6 +332,10 @@ pub struct ExportReport {
 	pub bytes_written: u64,
 	/// Whether escrow object #0 rode along.
 	pub escrow: bool,
+	/// Live blobs the registered [`crate::MarkSource`] names that no head
+	/// reaches (kurji's originals), packed in this run. A kit that left
+	/// without them would restore records whose bytes are nowhere.
+	pub marks: usize,
 	/// Set when the pool *holds* an escrow object that couldn't be read.
 	/// Distinct from "none" on purpose: telling that human to run
 	/// `escrow seal` would invalidate the card in their safe.
@@ -398,6 +402,26 @@ pub fn export(pool: &Pool, opts: &ExportOptions) -> PoolResult<ExportReport> {
 		}
 		write_head(out, &signed)?;
 		report.datasets.push(entry);
+	}
+
+	// The live originals no head reaches: a registered [`crate::MarkSource`]
+	// names them ([`Pool::marked_blobs`]), and they ride every kit — a
+	// recovery that restored the records without these would miss the
+	// photos the records are about. Their manifests and every chunk are
+	// packed, because a manifest with nothing behind it restores nothing.
+	if let Some(marks) = pool.marked_blobs()? {
+		for address in marks {
+			// `get` re-hashes, so nothing corrupt is ever packed
+			let bytes = pool.store().get(&address)?;
+			report.marks += 1;
+			if store.has(&address) {
+				report.blobs_present += 1;
+			} else {
+				store.put(&bytes)?;
+				report.blobs_written += 1;
+				report.bytes_written += bytes.len() as u64;
+			}
+		}
 	}
 
 	// Object #0 rides along in the clear: it is armoured by its own
@@ -1141,7 +1165,14 @@ impl fmt::Display for ExportReport {
 				"  {dataset:<12} skipped \u{2014} no head at that instant"
 			)?;
 		}
-		if self.datasets.is_empty() && self.skipped.is_empty() {
+		if self.marks > 0 {
+			writeln!(
+				f,
+				"  {:<12} {} blob(s) no head reaches",
+				"marks", self.marks
+			)?;
+		}
+		if self.datasets.is_empty() && self.skipped.is_empty() && self.marks == 0 {
 			writeln!(f, "  (nothing to export)")?;
 		}
 		match self.kind {

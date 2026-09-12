@@ -148,7 +148,7 @@ pub fn do_convert(
 			// And never for a strict ask: that one wants the format, not the
 			// lightest bytes (`Version::strict`).
 			let displayable = matches!(
-				meta._type.as_str(),
+				meta._type.as_ref(),
 				"image/jpeg" | "image/png" | "image/webp" | "image/gif"
 			);
 			if displayable && !v.strict && !v.has_transform() && meta_out.size >= meta.size {
@@ -1467,7 +1467,7 @@ mod test {
 		let (_, meta_out, path) = converted.expect("extraction failed");
 		// The intermediate is cleaned up, whatever it was
 		assert!(!dir.join("out.part.png").exists());
-		assert_eq!(meta_out._type, "image/webp");
+		assert_eq!(meta_out._type.as_ref(), "image/webp");
 		dims_of(&path)
 	}
 
@@ -1509,7 +1509,7 @@ mod test {
 			VersionReference::default(),
 		);
 		let (_, meta_out, path) = converted.expect("conversion failed");
-		assert_eq!(meta_out._type, "image/webp");
+		assert_eq!(meta_out._type.as_ref(), "image/webp");
 		let bytes = std::fs::read(&path).unwrap();
 		// The RIFF fourcc must be lossy VP8. The `image` crate's encoder only
 		// writes VP8L (lossless), which made photo "previews" *bigger* than
@@ -1609,7 +1609,7 @@ mod test {
 			VersionReference::default(),
 		);
 		let (_, meta_out, path) = converted.expect("waveform failed");
-		assert_eq!(meta_out._type, "image/webp");
+		assert_eq!(meta_out._type.as_ref(), "image/webp");
 		assert_eq!(dims_of(&path), (500, 200));
 	}
 
@@ -1666,7 +1666,7 @@ mod test {
 			VersionReference::default(),
 		)
 		.expect("cover art failed");
-		assert_eq!(meta_out._type, "image/webp");
+		assert_eq!(meta_out._type.as_ref(), "image/webp");
 		// The cover's own aspect, never upscaled: the bound is a ceiling
 		assert_eq!(dims_of(&path), (64, 32));
 		assert!(
@@ -1722,8 +1722,8 @@ mod test {
 			1,
 		);
 		let (_, out, path) = converted.expect("a jpeg poster");
-		assert_eq!(out._type, "image/jpeg", "{out:?}");
-		assert_eq!(FileMeta::from_path(&path)._type, "image/jpeg");
+		assert_eq!(out._type.as_ref(), "image/jpeg", "{out:?}");
+		assert_eq!(FileMeta::from_path(&path)._type.as_ref(), "image/jpeg");
 	}
 
 	#[test]

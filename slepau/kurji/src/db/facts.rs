@@ -88,7 +88,7 @@ impl DB {
 				b3,
 				id: m.id,
 				name: m.name.clone(),
-				_type: m.meta._type.clone(),
+				_type: m.meta._type.to_string(),
 				size: m.meta.size,
 				created: m.created,
 				probe: m.meta.probe.as_deref().cloned(),

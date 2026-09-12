@@ -27,6 +27,7 @@ use common::{
 	utils::{LockRecover, LockedAtomic},
 };
 use hyper::StatusCode;
+use pool::{MarkSource, Pool, PoolError, PoolResult, seal::Address};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tower_http::timeout::TimeoutLayer;
 
@@ -71,6 +72,11 @@ pub struct AppState {
 	pub db: LockedAtomic<db::DB>,
 	/// The fanout a door's ping rides out on (`common::socket`).
 	pub resource_tx: ResourceSender,
+	/// The pool this node seals into, when it has one. A door that seals a
+	/// finished upload ([`crate::db::blobs::seal_spool`]) asks for it here;
+	/// `None` is a box that serves but does not seal — kurji's bytes half
+	/// is additive, and an upload still lands in its own store.
+	pub pool: Option<&'static Pool>,
 	/// Where a door asks for the conversion it needs right now;
 	/// [`db::task::conversion_service`] drains the other end.
 	pub task_tx: mpsc::Sender<db::task::Task>,
@@ -91,6 +97,7 @@ impl AppState {
 		Self {
 			db,
 			resource_tx,
+			pool: None,
 			task_tx: mpsc::channel(1).0,
 			shutdown_rx: watch::channel(()).1,
 		}
@@ -166,6 +173,30 @@ pub fn router(state: AppState, fence: Fence) -> Router {
 		.with_state(state)
 }
 
+/// **The records' addresses, as the pool's marks.** Every sealed original
+/// an ingest recorded — a [`pool::MarkSource`], so GC keeps those bytes and
+/// an export carries them. Kurji's records live in the DB, the manifests
+/// live in the pool, and this is the one place the two meet.
+///
+/// A walk that can't read every record is an `Err`, never a short answer:
+/// the pool freezes the sweep on one, because an incomplete mark set must
+/// never authorize a deletion.
+struct Originals(LockedAtomic<db::DB>);
+
+impl MarkSource for Originals {
+	fn marks(&self) -> PoolResult<Vec<Address>> {
+		let db = self.0.rlock();
+		let mut out = std::collections::BTreeSet::new();
+		db.for_each_record(|media| {
+			if let Some(address) = media.meta.pool() {
+				out.insert(address);
+			}
+		})
+		.map_err(|e| PoolError::Format(format!("kurji's records: {e}")))?;
+		Ok(out.into_iter().collect())
+	}
+}
+
 pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	let conf = conf();
 	// Which converters this box has decides which source kinds are convertible at
@@ -206,6 +237,12 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 			SERVICE,
 			Arc::new(relay::Relay::new(db.clone(), resource_tx.clone())),
 		);
+	}
+	// The live originals no head reaches: GC and export must know about
+	// them ([`Originals`]). Registered once, beside the relay, and only on
+	// a box that has a pool at all.
+	if let Some(pool) = common::init::pool() {
+		pool.set_mark_source(Arc::new(Originals(db.clone())));
 	}
 	// Handed out once, the way the conversion service takes `task_wake`:
 	// the serving doors mark a record here after their guards drop, and
@@ -289,6 +326,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		AppState {
 			db: db.clone(),
 			resource_tx: resource_tx.clone(),
+			pool: common::init::pool(),
 			task_tx,
 			shutdown_rx: shutdown_rx.clone(),
 		},

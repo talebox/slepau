@@ -81,6 +81,11 @@ pub enum Op {
 			deserialize_with = "de_outcome"
 		)]
 		taken: Option<Option<Taken>>,
+		/// The sealed original's manifest address, when a door learned one
+		/// after the record was born. Additive: rows from before the bytes
+		/// half load as untouched.
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		pool: Option<pool::seal::Address>,
 	},
 	/// One referrer's full statement (`DB::set_claims` semantics: what it
 	/// no longer says is dropped; orphans that lose their last reason to
@@ -211,6 +216,7 @@ impl DB {
 				name,
 				shared,
 				taken,
+				pool,
 			} => {
 				let Some(media) = self.get(*id) else { return };
 				let old_taken = {
@@ -220,6 +226,9 @@ impl DB {
 					}
 					if let Some(v) = shared {
 						m.shared = *v;
+					}
+					if let Some(v) = pool {
+						m.meta.set_pool(*v);
 					}
 					let old = m.taken;
 					if let Some(new) = taken {

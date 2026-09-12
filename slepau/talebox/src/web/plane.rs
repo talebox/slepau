@@ -149,7 +149,8 @@ pub(super) fn blob(
 }
 
 /// The first member-tier holder of `address` that isn't us, isn't down, and
-/// lists somewhere to dial — the one 307 target.
+/// lists somewhere to dial — the one 307 target. [`Doc::first_serving_holder`]
+/// is the rule; this is only its spelling as a [`Route`].
 ///
 /// The candidates are [`Doc::serving_holders`] and never `holders_of`:
 /// durability counts every holder, serving counts keys. A holder with no
@@ -162,27 +163,12 @@ pub(super) fn holder_of(
 	placement: Placement,
 	path: &str,
 ) -> Option<Route> {
-	for (node, entry) in doc.serving_holders(address, dataset) {
-		// Ourselves: we already know we haven't got it, and a 307 to this very
-		// box is a loop the browser follows twenty times before giving up.
-		if Some(node) == placement.me {
-			continue;
-		}
-		// The same fallback the rest of the door keeps: a redirect into a hole
-		// is worse than an honest 404, and a box that stopped beaconing is a
-		// hole until it says otherwise.
-		if placement.down.is_some_and(|down| down.contains(node)) {
-			continue;
-		}
-		let Some(addr) = entry.at.first() else {
-			continue;
-		};
-		return Some(Route::Holder {
-			node: node.to_owned(),
-			to: format!("{}{path}", addr.trim_end_matches('/')),
-		});
-	}
-	None
+	let (node, to) =
+		doc.first_serving_holder(address, dataset, placement.me, placement.down)?;
+	Some(Route::Holder {
+		node,
+		to: format!("{to}{path}"),
+	})
 }
 
 /// `?dataset=<name>` — which dataset's policy decides this blob's holders.

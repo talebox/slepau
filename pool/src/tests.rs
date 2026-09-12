@@ -1,12 +1,14 @@
 use std::{
 	fs,
+	io::Read,
 	path::{Path, PathBuf},
+	sync::Arc,
 	time::{Duration, SystemTime},
 };
 
 use crate::{
-	Budget, FED_DOC_FILE, Node, Policy, Pool, PoolError, SECS_IN_DAY, Width, canon,
-	chunker,
+	Budget, FED_DOC_FILE, Node, Policy, Pool, PoolError, PoolResult, SECS_IN_DAY, Width,
+	canon, chunker,
 	head::{
 		APPLIED_MAX_BYTES, Applied, HEAD_FORMAT, Head, HighWater, Marks, NodeKey, Pen,
 		SignedHead,
@@ -1388,6 +1390,156 @@ fn gc_will_not_sweep_under_an_unapplied_placement_doc() {
 	for address in pool.blobs_of(&head).unwrap() {
 		assert!(pool.store().has(&address), "{address} was reachable");
 	}
+}
+
+/// A [`crate::MarkSource`] that answers whatever a test hands it.
+pub struct FakeMarks(pub Vec<Address>);
+
+impl crate::MarkSource for FakeMarks {
+	fn marks(&self) -> PoolResult<Vec<Address>> { Ok(self.0.clone()) }
+}
+
+/// …and one whose walk fails, the way a spine that won't read does.
+struct BrokenMarks;
+
+impl crate::MarkSource for BrokenMarks {
+	fn marks(&self) -> PoolResult<Vec<Address>> {
+		Err(PoolError::Io("the records won't read".into()))
+	}
+}
+
+/// **A registered mark keeps a live original no head reaches.** Kurji
+/// seals uploads with [`Pool::seal_file`] and names the manifest on its
+/// record, never on a head; without the source, gc sees an old orphan.
+#[test]
+fn a_registered_mark_keeps_a_blob_no_head_reaches() {
+	let (pool, _dir) = pool("marks_keep");
+	// A fresh head, so the freshness gate lets the sweep run at all
+	pool
+		.snapshot("chunk", &dbish(1_000, 91), &Budget::unlimited())
+		.unwrap();
+
+	let plain = dbish(30_000, 92);
+	let (manifest, stats) = pool
+		.seal_file("kurji", plain.as_slice(), &Budget::unlimited())
+		.unwrap();
+	assert!(stats.new_chunks > 0);
+	let marked = pool.expand_marks(vec![manifest]).unwrap();
+	assert!(marked.len() > 1, "a chunked original, not one blob");
+	// Old enough that only the mark can save them
+	for address in &marked {
+		age_out(&pool, address, 2 * SECS_IN_DAY);
+	}
+
+	pool.set_mark_source(Arc::new(FakeMarks(vec![manifest])));
+	let result = pool.gc(&Policy::default(), SECS_IN_DAY).unwrap();
+	assert_eq!(result.skipped, None);
+	assert_eq!(result.swept, 0);
+	for address in &marked {
+		assert!(pool.store().has(address), "{address} was marked");
+	}
+	assert!(result.marked >= marked.len());
+}
+
+/// **A mark source that won't read freezes the sweep** — a partial mark
+/// set must never authorize a deletion, exactly like an owner manifest
+/// that won't read.
+#[test]
+fn a_mark_source_that_errs_freezes_the_sweep() {
+	let (pool, _dir) = pool("marks_err");
+	pool
+		.snapshot("chunk", &dbish(1_000, 93), &Budget::unlimited())
+		.unwrap();
+	let orphan = pool.put_sealed(b"referenced by nobody").unwrap();
+	age_out(&pool, &orphan, 2 * SECS_IN_DAY);
+	pool.set_mark_source(Arc::new(BrokenMarks));
+
+	let result = pool.gc(&Policy::default(), SECS_IN_DAY).unwrap();
+	let skipped = result.skipped.expect("a partial mark set gates the sweep");
+	assert!(matches!(skipped, GcSkipped::Marks { .. }), "{skipped:?}");
+	assert!(skipped.to_string().contains("mark source"), "{skipped}");
+	assert_eq!(result.swept, 0);
+	assert!(result.marked > 0, "the heads' marks still ran");
+	assert!(pool.store().has(&orphan), "nothing was deleted");
+}
+
+/// **A mark is a manifest, and keeping it keeps its chunks.** The gc that
+/// expands the mark must leave the manifest *and* every chunk it names.
+#[test]
+fn a_marked_manifest_keeps_its_chunks() {
+	let (pool, _dir) = pool("marks_chunks");
+	pool
+		.snapshot("chunk", &dbish(500, 94), &Budget::unlimited())
+		.unwrap();
+	let plain = dbish(50_000, 95);
+	let (manifest, _) = pool
+		.seal_file("kurji", plain.as_slice(), &Budget::unlimited())
+		.unwrap();
+	let chunks = pool.manifest_at("kurji", &manifest).unwrap().chunks;
+	assert!(chunks.len() > 1, "the fixture has to cut more than once");
+	for address in chunks.iter().chain(std::iter::once(&manifest)) {
+		age_out(&pool, address, 2 * SECS_IN_DAY);
+	}
+	pool.set_mark_source(Arc::new(FakeMarks(vec![manifest])));
+
+	let result = pool.gc(&Policy::default(), SECS_IN_DAY).unwrap();
+	assert_eq!(result.skipped, None);
+	assert_eq!(result.swept, 0, "a mark expands to its chunks");
+	for chunk in &chunks {
+		assert!(pool.store().has(chunk), "chunk {chunk} survived the sweep");
+	}
+	assert!(pool.store().has(&manifest));
+}
+
+/// **`seal_file` is the snapshot seal without a head.** A file streams in
+/// and back out; a re-seal of the same bytes lands on the same manifest
+/// and writes — and encrypts — nothing new (the same ask-before-encrypting
+/// guarantee a snapshot re-seal gets, docs/ram.md S3).
+#[test]
+fn seal_file_streams_a_file_and_a_reseal_writes_no_new_chunks() {
+	let (pool, dir) = pool("seal_file");
+	let plain = dbish(30_000, 96);
+	let path = dir.join("original.bin");
+	fs::write(&path, &plain).unwrap();
+
+	let (manifest, first) = pool
+		.seal_file(
+			"kurji",
+			fs::File::open(&path).unwrap(),
+			&Budget::unlimited(),
+		)
+		.unwrap();
+	assert!(first.chunks > 1, "a chunked original");
+	assert_eq!(
+		first.new_chunks, first.chunks,
+		"a first seal writes them all"
+	);
+	assert_eq!(first.plain_bytes, plain.len() as u64);
+	let encrypted = pool.chunks_encrypted();
+
+	// The stream reassembles to the same bytes — no head required.
+	let mut reader = pool.restore_file_reader("kurji", &manifest).unwrap();
+	assert_eq!(reader.len(), plain.len() as u64);
+	let mut back = Vec::new();
+	reader.read_to_end(&mut back).unwrap();
+	assert_eq!(back, plain);
+
+	// A re-delivery: same address, nothing new written, nothing new sealed.
+	let (again, second) = pool
+		.seal_file(
+			"kurji",
+			fs::File::open(&path).unwrap(),
+			&Budget::unlimited(),
+		)
+		.unwrap();
+	assert_eq!(again, manifest, "the same bytes seal to the same address");
+	assert_eq!(second.chunks, first.chunks);
+	assert_eq!(second.new_chunks, 0, "a re-seal writes no new chunks");
+	assert_eq!(
+		pool.chunks_encrypted(),
+		encrypted,
+		"…and encrypts nothing anew"
+	);
 }
 
 /// **A dedup hit is a touch.** `Store::put` on content already held

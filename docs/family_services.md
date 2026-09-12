@@ -8,7 +8,8 @@
 > **tavla** (five ops + tombstones, derived node keys, registered relay),
 > **lanli** (five registers + tombstones, vectors stay local, registered
 > relay), **kurji** (records half: pure fold, derived ids, registered
-> relay; the bytes half stopped and named) and **samn** (writer-only:
+> relay; the bytes half's S0+S1 landed — originals sealed into the pool,
+> the address on the record; reads/307s/retirement owed) and **samn** (writer-only:
 > fact vocabulary + LWW fold, the carrier holds and serves nothing, the
 > schedule file is the fold's view). One section per
 > service: today's shape, the fact vocabulary, the merge rule, what
@@ -374,20 +375,35 @@ the tree.
 
 **The bytes half.** "Records are facts, bytes are blobs" comes true only
 when kurji's originals enter the pool; the blob plane already places,
-heals, scrubs, claims and 307s (`slepau/talebox/src/blob.rs`). The slice
-moves the fanout behind the pool's addresses (or registers each landed
-blob with the pool) and keeps ingest's hash idempotence; a replica that
-folds a fact before holding the bytes answers a 307 to a holder — the one
-cross-box redirect family.md keeps. The larger half; it may land as its
-own slice.
+heals, scrubs, claims and 307s (`slepau/talebox/src/blob.rs`). **S0+S1
+built 2026-09-11:** every original is sealed as a chunked,
+manifest-addressed blob on the fsynced spool before its record commits
+(`Pool::seal_file`, the address on `FileMeta.pool` and in
+`MediaPatch.pool`); the ingesting box claims the manifest through the
+pool's placer on a blocking hop before the ack (amber on shortfall,
+never a failed upload); a registered `MarkSource` (`kurji::serve`'s
+`Originals`) keeps the addresses — manifests and their chunks — through
+`Pool::gc` and export, so a photo survives a sweep no head reaches. The
+fanout stays the serving cache for now. **Still owed (S2/S3):** the read
+paths materialize from the pool or answer a 307 to a holder — the one
+cross-box redirect `docs/family.md` keeps — and the retirement that
+makes the fanout a cache rather than the durable home.
 
 **Tests.** In `slepau/kurji/src/db/`: two in-process spines, records
 minted for the same b3 on both boxes fold to one row; concurrent patches
 pick the same winner; a tombstone beats an older set and a newer re-add
 revives; tree mv/rm converge; re-materializing is idempotent. Matrix cell
-`fed/tests/matrix/kurji.rs` for the records half; the blobs half's gate
-is a floor-B cell (a record whose bytes live only at the other box opens
-through a 307). **Retires:** the "one kurji owns the anchor" posture and
+`fed/tests/matrix/kurji.rs` for the records half; the blobs half's gates
+are the cells `an_ingested_record_carries_its_pools_address` (a real
+pool behind the door: the address is in the record, in the store, and
+restores byte-for-byte), `re_ingesting_the_same_bytes_seals_nothing_new`,
+the pool's mark cells (`a_registered_mark_keeps_a_blob_no_head_reaches`,
+`a_mark_source_that_errs_freezes_the_sweep`,
+`a_marked_manifest_keeps_its_chunks`, `seal_file_streams_a_file_and_a_reseal_writes_no_new_chunks`),
+the export cell `an_export_carries_the_bytes_a_mark_source_registers`,
+and `the_first_serving_holder_skips_self_the_down_and_the_blind`; the
+floor-B cell (a record whose bytes live only at the other box opens
+through a 307) is owed with S2. **Retires:** the "one kurji owns the anchor" posture and
 the `fence_writes` mount (`slepau/kurji/src/serve.rs`) — kept only if a
 family names one writer; the prefix-era `media` dataset name — **retired
 2026-09-11**: the configs, first boot, `SEALS` and the shipped docs say
@@ -406,6 +422,18 @@ the bytes half (originals into the pool, the replica 307) — its owners are
 this slice; the matrix records cell is named for the wave that owns
 `fed/tests/matrix/kurji.rs`. The R6 sentence above was stale: `VersionString`
 is already forgiving (`db/version.rs`), so no red-first cell was owed.
+
+**Built 2026-09-11 (bytes half, S0+S1).** `Pool::seal_file` (streaming,
+chunk-at-a-time) seals each original's fsynced spool to a manifest
+address, deterministic under the family key; `FileMeta.pool` and
+`MediaPatch.pool` carry it (additive serde); the batch door folds the
+seal into its sync fan and claims the manifest before the acks
+(`blobs::seal_spool`/`claim_sealed`). `pool::MarkSource` +
+`expand_marks` keep marked manifests and their chunks through SWEEP and
+`pool::exit`; `Doc::first_serving_holder` is the one spelling of "who can
+serve this". **S2/S3 outstanding:** reads materialize-or-307, the fanout
+becomes a cache, and the retirement of `release_blob`/`orphan_sweep`'s
+authority over originals.
 
 ## samn — the antenna keeps its pen
 

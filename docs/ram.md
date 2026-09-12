@@ -324,12 +324,15 @@ gate for boot time.
 
 **K4. `Media` gets a size pin.** `probe`, `exif`, `arrival` move behind
 `Box` (`Option<Box<T>>` — 8 B when absent instead of inline structs);
-a `cfg(test)` assertion pins `size_of::<Media>()` (target ≤ 200 B) so
+a `cfg(test)` assertion pins `size_of::<Media>()` (kept at 216 B) so
 the next inline field is a conscious decision. Versions maps stay: an
 empty std `HashMap` allocates nothing.
 *Saves:* measured after the transients die — the 7.9 KB/record observation
 is mostly K-f churn + arena retention, and K-e's real share emerges only
 once the noise is gone.
+*Amended 2026-09-11 (kurji's bytes half, S1):* the record's pool address
+is `Option<Box<Address>>` and `_type` became `Box<str>` to pay for it —
+`Media` lands exactly at the 216 B pin with the JSON byte-identical.
 
 **K5. The mirror becomes a cache — committed, ordered.** Direction
 committed: redb is the record of authority; `media` becomes a bounded

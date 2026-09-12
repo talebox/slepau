@@ -187,7 +187,7 @@ pub fn normalize(meta: &FileMeta, request: &Version) -> Result<Version, DbError>
 	canonicalize(&mut v);
 
 	// Container/format equality with the source
-	if v._type.as_deref() == Some(meta._type.as_str()) {
+	if v._type.as_deref() == Some(meta._type.as_ref()) {
 		v._type = None;
 	}
 	// `strict` qualifies the type: with none asked (or the source's own,
@@ -768,7 +768,7 @@ fn artifact_satisfies(
 		return false;
 	}
 	// Format/container: unconstrained means "the source's format"
-	if ameta._type != eff._type.as_deref().unwrap_or(src._type.as_str()) {
+	if ameta._type.as_ref() != eff._type.as_deref().unwrap_or(src._type.as_ref()) {
 		return false;
 	}
 	if let Some(max) = &eff.max {
@@ -878,7 +878,7 @@ pub fn standin(
 	{
 		return None;
 	}
-	let target = effective._type.as_deref().unwrap_or(meta._type.as_str());
+	let target = effective._type.as_deref().unwrap_or(meta._type.as_ref());
 	let family = target.split('/').next().unwrap_or_default();
 	let mut best: Option<(u64, &VersionString)> = None;
 	for (key, info) in versions {
@@ -899,7 +899,7 @@ pub fn standin(
 		}
 		// A strict ask wants the format, today included: nothing of another
 		// type stands in for it
-		if effective.strict && info.meta._type != target {
+		if effective.strict && info.meta._type.as_ref() != target {
 			continue;
 		}
 		// Never *bigger* than asked: a stand-in that outweighs the answer on
@@ -925,7 +925,7 @@ pub fn standin(
 	(!effective.has_transform()
 		&& !effective.strict
 		&& family == "image"
-		&& WEB_SAFE_RASTERS.contains(&meta._type.as_str())
+		&& WEB_SAFE_RASTERS.contains(&meta._type.as_ref())
 		&& meta.size <= STANDIN_WIRE_CAP
 		&& effective
 			.max

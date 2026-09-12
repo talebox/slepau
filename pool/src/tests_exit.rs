@@ -251,6 +251,41 @@ fn re_exporting_an_unchanged_pool_appends_nothing() {
 	assert_eq!(report.heads.len(), 2);
 }
 
+/// **A kit carries the live blobs no head reaches.** A registered mark
+/// source's manifests and every chunk of them ride the export, or a
+/// restore of the records finds their bytes nowhere.
+#[test]
+fn an_export_carries_the_bytes_a_mark_source_registers() {
+	let (pool, dir) = pool("marks_export");
+	pool
+		.snapshot("chunk", &dbish(1_000, 98), &Budget::unlimited())
+		.unwrap();
+	let plain = dbish(30_000, 99);
+	let (manifest, _) = pool
+		.seal_file("kurji", plain.as_slice(), &Budget::unlimited())
+		.unwrap();
+	let marked = pool.expand_marks(vec![manifest]).unwrap();
+	assert!(marked.len() > 1, "a manifest and its chunks");
+	pool.set_mark_source(std::sync::Arc::new(crate::tests::FakeMarks(vec![manifest])));
+
+	let kit = dir.join("family.tale");
+	let report = export(&pool, &ExportOptions {
+		out: kit.clone(),
+		..Default::default()
+	})
+	.unwrap();
+	assert_eq!(report.marks, marked.len(), "every mark packed");
+	assert!(verify(&kit).unwrap().ok);
+
+	// …and the archive really holds every address, manifest and chunks both.
+	let index = Index::read(&kit.join(INDEX_FILE)).unwrap();
+	let held: std::collections::HashSet<Address> =
+		index.blobs.iter().map(|blob| blob.address).collect();
+	for address in &marked {
+		assert!(held.contains(address), "{address} wasn't packed");
+	}
+}
+
 #[test]
 fn a_flipped_byte_in_an_archive_is_named() {
 	let (pool, dir) = pool("flipped");

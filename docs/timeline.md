@@ -179,12 +179,14 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   lanes once at the cutover's deletion seam), the
   deletions (C4: prefix routing/`foreign()`/page 307s/`CLAIM_HOME`, with
   promises 2/6/11/17 restated — gated on `test fed`/`test e2e`/`test app`),
-  kurji's bytes half (originals into the pool, the replica 307), W8's
+  kurji's bytes reads/307s (S0+S1 landed: originals sealed into the pool,
+  the address on the record), W8's
   lane checks/catalog/statuses, G8's day-one work, and the camping trip.
 - **The services folded (waves 1–4, 2026-09-11):** vreji, zarci, the knobs,
   progra, tavla, lanli, kurji's records and samn's writer-only log are live
-  (`docs/family_services.md`); only kurji's bytes half remains (originals
-  into the pool, the replica 307).
+  (`docs/family_services.md`); kurji's bytes half landed S0+S1 (originals
+  sealed into the pool, the address on the record) with reads/307s and the
+  fanout's retirement owed.
 - **Still open from before this plan** (owned by their own ledgers):
   `docs/robustness_2026-09-06.md`'s findings and §5 decisions,
   `promises.toml` pendings (notably 16, notifications), the library-ingest

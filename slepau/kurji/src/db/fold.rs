@@ -150,6 +150,7 @@ fn records(unique: &[(&Fact<Stamped>, Order)], data: &mut DBData) {
 					name,
 					shared,
 					taken,
+					pool,
 					..
 				} => {
 					if let Some(media) = &mut held {
@@ -158,6 +159,9 @@ fn records(unique: &[(&Fact<Stamped>, Order)], data: &mut DBData) {
 						}
 						if let Some(shared) = shared {
 							media.shared = *shared;
+						}
+						if let Some(address) = pool {
+							media.meta.set_pool(*address);
 						}
 						if let Some(taken) = taken {
 							media.taken = *taken;
@@ -408,6 +412,7 @@ mod tests {
 			name: name.map(str::to_string),
 			shared: None,
 			taken: None,
+			pool: None,
 		})
 	}
 
@@ -619,10 +624,46 @@ mod tests {
 				name: None,
 				shared: Some(true),
 				taken: Some(Some(told)),
+				pool: None,
 			}),
 		]);
 		assert_eq!(folded.media[0].taken, Some(told));
 		assert!(folded.media[0].shared);
+	}
+
+	/// **A patch can carry the pool address a record learned later.** The
+	/// per-field register applies it (newest wins), and an absent one —
+	/// every row from before the bytes half — leaves the record untouched.
+	#[test]
+	fn a_patches_pool_address_rides_the_fold() {
+		let address = pool::seal::Address::of(b"a sealed original's manifest");
+		let later = pool::seal::Address::of(b"the same original, re-sealed");
+		let folded = fold_kurji(&[
+			added("anna", 1, 7, "anna", "original"),
+			fact("anna", 2, Op::MediaPatch {
+				id: 7.into(),
+				name: None,
+				shared: None,
+				taken: None,
+				pool: Some(address),
+			}),
+			fact("bob", 3, Op::MediaPatch {
+				id: 7.into(),
+				name: None,
+				shared: None,
+				taken: None,
+				pool: Some(later),
+			}),
+			// A patch that says nothing about the pool leaves it where the
+			// newest statement put it.
+			patch("carol", 4, 7, Some("renamed")),
+		]);
+		assert_eq!(folded.media[0].meta.pool(), Some(later));
+		assert_eq!(folded.media[0].name, "renamed");
+
+		// And a record whose patches never name one stays pool-less.
+		let folded = fold_kurji(&[added("anna", 1, 7, "anna", "original")]);
+		assert_eq!(folded.media[0].meta.pool(), None);
 	}
 
 	/// A fact's name is stable across the wire: the sender names it from its

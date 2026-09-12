@@ -1,6 +1,7 @@
 use std::{
 	collections::{HashMap, VecDeque},
 	path::PathBuf,
+	sync::Arc,
 	time::Instant,
 };
 
@@ -13,6 +14,7 @@ use schedule::Schedule;
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
+use self::spine::{Op, Rows, Stamped};
 use crate::radio::{CommandMessage, RadioSyncType};
 
 const HQADDRESS: u16 = 0x9797u16;
@@ -31,6 +33,8 @@ pub struct NodeUiData {
 }
 
 pub mod schedule;
+pub mod spine;
+pub mod union;
 
 #[derive(Serialize, Deserialize, Default, Debug)]
 #[serde(default)]
@@ -39,21 +43,16 @@ pub struct DB {
 	pub addresses: BiMap<NodeId, NodeAddress>,
 	pub node_ui_data: HashMap<NodeId, NodeUiData>,
 
-	/// The schedule is policy, not data: it lives in its own plain-text
-	/// file next to the DB blob ([`DB::load_schedule`] wires it up at
-	/// boot), never inside it.
+	/// The schedule's whole text — a register in the log, whose *view* is
+	/// `schedule.txt` next to the spine ([`DB::restate_schedule`]). The old
+	/// blob carried it inline once; nothing reads that spelling any more.
 	#[serde(skip)]
 	pub schedule_raw: String,
 	#[serde(skip)]
 	pub schedule: Schedule,
-	/// Where [`DB::set_schedule`] writes; `None` writes nowhere (tests).
+	/// Where [`DB::restate_schedule`] writes; `None` writes nowhere (tests).
 	#[serde(skip)]
 	schedule_path: Option<PathBuf>,
-	/// Old blobs persisted the schedule inline (policy-in-data). Still
-	/// read — never written back — so [`DB::load_schedule`] can heal it
-	/// into the file once; the next blob save drops the key.
-	#[serde(rename = "schedule_raw", skip_serializing)]
-	legacy_schedule_raw: String,
 
 	/// Instant (used to measure now - last), a fast way of checking elapsed time
 	/// Last Message (u64) unix system time in nanoseconds
@@ -93,9 +92,71 @@ pub struct DB {
 
 	#[serde(skip)]
 	pub response_callbacks: VecDeque<(u8, oneshot::Sender<Response>)>,
+
+	/// The spine (`docs/family_services.md`, "samn — the antenna keeps its
+	/// pen"): the writer's fact log, redb as the truth on disk. `None` is a
+	/// DB that lives in memory only — the unit tests' default, and exactly
+	/// what a blob-era DB was.
+	#[serde(skip)]
+	spine: Option<Arc<spine::Spine>>,
+	/// Whether this box is the dataset's writer: the writer folds and
+	/// serves, a carrier holds facts and serves none of them
+	/// ([`DB::absorb_facts`]).
+	#[serde(skip)]
+	writer: bool,
+	/// The box name this box's facts are authored under — its node name,
+	/// set at boot. Empty on a keyless box (tests).
+	#[serde(skip)]
+	author: String,
 }
 
 impl DB {
+	/// The spine, once [`spine::boot`] attached it — what the seal lane
+	/// rides.
+	pub fn spine(&self) -> Option<Arc<spine::Spine>> { self.spine.clone() }
+
+	/// Is this box the dataset's writer — the one that folds?
+	pub fn is_writer(&self) -> bool { self.writer }
+
+	/// Installs the spine this box writes through and the standing it serves
+	/// under: the writer folds and serves, a carrier holds facts and serves
+	/// none of them. What [`spine::boot`] ends on, and what the tests build
+	/// their boxes with.
+	pub(crate) fn attach(
+		&mut self,
+		spine: Arc<spine::Spine>,
+		writer: bool,
+		author: impl Into<String>,
+	) {
+		self.spine = Some(spine);
+		self.writer = writer;
+		self.author = author.into();
+	}
+
+	/// The write-through: one durable transaction of row changes plus the
+	/// facts that moved them, stamped with this box's own counters
+	/// ([`common::spine::Spine::next_counter`] — one above every fact of
+	/// this author the log holds).
+	///
+	/// A no-op without a spine (the unit tests' DB) and on a carrier, which
+	/// mints nothing: samn's facts are the writer's word alone.
+	fn commit(&self, rows: Rows, ops: Vec<Op>) {
+		if !self.writer {
+			return;
+		}
+		let Some(spine) = &self.spine else { return };
+		let mut counter = spine.next_counter(&self.author);
+		let stamped: Vec<Stamped> = ops
+			.into_iter()
+			.map(|op| {
+				let fact = Stamped::new(counter, op);
+				counter += 1;
+				fact
+			})
+			.collect();
+		spine.commit(rows, stamped, &self.author, true);
+	}
+
 	pub fn maybe_queue_update(&mut self, id_node_db: u32) -> bool {
 		// Queue an update if node hasn't reported for > 3 * heartbeat_interval.
 		// and there's 0 messages queued.
@@ -259,12 +320,39 @@ impl DB {
 			};
 
 			self.addresses.insert(id, new_address);
+			// The writer's word, written down: the address is a fact before
+			// any radio uses it, so a writer flip replays the same number.
+			self.commit(
+				Rows {
+					addresses_put: vec![(id, new_address)],
+					..Default::default()
+				},
+				vec![Op::AddressIssued {
+					id,
+					address: new_address,
+					radio: if is_nrf {
+						spine::Radio::Nrf24
+					} else {
+						spine::Radio::Cc1101
+					},
+				}],
+			);
 
 			new_address
 		}
 	}
 	pub fn set_ui_data(&mut self, node_id: NodeId, ui_data: NodeUiData) {
-		self.node_ui_data.insert(node_id, ui_data);
+		self.node_ui_data.insert(node_id, ui_data.clone());
+		self.commit(
+			Rows {
+				ui_put: vec![(node_id, ui_data.clone())],
+				..Default::default()
+			},
+			vec![Op::NodeNamed {
+				id: node_id,
+				name: ui_data.name.clone(),
+			}],
+		);
 	}
 }
 

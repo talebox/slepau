@@ -21,7 +21,7 @@ use axum::{
 use common::{
 	Cache,
 	conf::Conf,
-	init::{backup::backup_service, init, save_db},
+	init::backup::spine_backup_service,
 	node::Slepau,
 	socket::{ResourceMessage, ResourceSender, SocketOpts},
 	sonnerie::{maintenance_service, retention::Sweep},
@@ -113,15 +113,15 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		lazy_static::initialize(&KP);
 	}
 
-	// Read cache
+	// The old `cache.json`, read once so the seal loop can seed its config
+	// row from it on the first boot after an upgrade (docs/ram.md, D5).
+	// Nothing writes it here any more.
 	let cache = Arc::new(RwLock::new(Cache::init(conf)));
-	// DB Init
-	let mut db = init::<db::DB>(conf).await;
-	// info!("{db:?}");
-	// The schedule is policy, not data: it lives in schedule.txt next to
-	// the blob (and an old blob's inline copy heals into it once)
-	db.load_schedule(db::schedule::schedule_file(conf));
-	let db = Arc::new(RwLock::new(db));
+	// The spine (docs/family_services.md, "samn — the antenna keeps its
+	// pen"): redb is the truth once it exists, and there is no savefile
+	// ladder under it — first boot is empty, and nodes appear when they
+	// check in. The schedule file boot restates is the fold's view.
+	let db = Arc::new(RwLock::new(db::spine::boot(conf)));
 
 	let (resource_tx, _resource_rx) = broadcast::channel::<ResourceMessage>(16);
 	let (radio_tx, radio_rx) = mpsc::channel(30);
@@ -133,11 +133,14 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		shutdown_rx: shutdown_rx.clone(),
 	});
 
-	// Backup service
-	let backup = tokio::spawn(backup_service(
+	// The seal lane: checkpoint + ops-since into the pool, debounced on
+	// `notify_saved`. No two-hourly plaintext dump — the spine is
+	// write-through, so the only snapshot is the writer's own sealed head.
+	let spine = db.rlock().spine().expect("boot attached the spine");
+	let backup = tokio::spawn(spine_backup_service(
 		conf,
-		cache.clone(),
-		db.clone(),
+		cache,
+		spine,
 		shutdown_rx.clone(),
 	));
 	// The readings' retention (docs/persistence.md): a year raw, then
@@ -154,9 +157,11 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		conf,
 		app,
 		vec![backup, compact, radio],
-		Box::new(move || {
-			save_db(conf, &db, true);
-			cache.rlock().save(conf);
+		Box::new(|| {
+			// Nothing to do on the way out: every accepted write was already
+			// committed durably, the tick's mark is a spine config row
+			// (docs/ram.md, D5) and the seal loop cuts its free checkpoint
+			// and seals last.
 		}),
 	)
 	.await

@@ -1,14 +1,16 @@
 # The services — one fold each
 
-> **Status: waves 1–3 built (2026-09-11); wave 4 (samn) not started.**
+> **Status: waves 1–4 built (2026-09-11); samn (writer-only) landed.**
 > **vreji** (fold, adapter, tests — registration deliberately not called,
 > per its policy section), **zarci** (fold, one-transaction materialize,
 > registered relay), **knobs** (family/box scopes with structural
 > withholding), **progra** (derived ids, named losers, registered relay),
 > **tavla** (five ops + tombstones, derived node keys, registered relay),
 > **lanli** (five registers + tombstones, vectors stay local, registered
-> relay) and **kurji** (records half: pure fold, derived ids, registered
-> relay; the bytes half stopped and named). One section per
+> relay), **kurji** (records half: pure fold, derived ids, registered
+> relay; the bytes half stopped and named) and **samn** (writer-only:
+> fact vocabulary + LWW fold, the carrier holds and serves nothing, the
+> schedule file is the fold's view). One section per
 > service: today's shape, the fact vocabulary, the merge rule, what
 > materializes, what a first boot rebuilds, the tests that hold it, and
 > what retires. It serves
@@ -447,6 +449,21 @@ two-hourly snapshot retires behind the writer's spine, but the pen, the
 fence and the refusal stay — G3's "a single-writer dataset still has
 one."
 
+**Built 2026-09-11 (wave 4, writer-only).** `db/spine.rs` carries the three
+ops as `Stamped` facts with blake3 op ids, `fold_samn` is the pure
+`(counter, author, op_id)` LWW fold, rows materialize in one transaction
+and the schedule register restates `schedule.txt` through its fsynced
+tmp-then-rename. `db/union.rs` splits the faces: the writer adopts, folds
+and materializes; a carrier keeps every fact in its log and folds none of
+them, so it can hand the writer a fact and serves nothing as its own
+state. The socket and radio write paths journal their words; first boot is
+empty and the old blob/savefile ladder is deleted. Tests: the carrier
+fold-nothing and writer-fold cells, a writer flip replaying the same
+addresses and schedule, a re-delivery no-op. **Not built here** (by the
+plan's own line): samn registers no `Intake`, so a *carried entry* at a
+non-writer door is still cutover's mailbox to wire; no matrix cell (one
+writer is the point, and the mailbox is cutover's cell).
+
 ## progra — repos are registers
 
 **Today.** One savefile (`PROGRA_DB_PATH`), repos keyed by random
@@ -569,7 +586,7 @@ orchestrator commits each slice.
 | **1** | vreji, zarci, knobs, progra | `slepau/vreji/src/**`; `slepau/zarci/src/**`; `common/src/knobs.rs` + `slepau/auth/src/knobs.rs` + `slepau/auth/src/db/spine.rs`; `slepau/progra/src/**` | `agent test vreji`, `agent test zarci`, `agent test auth`, `agent test progra`; `agent check --warnings`; `agent fmt` |
 | **2** | tavla, lanli | `slepau/tavla/src/**`; `slepau/lanli/src/**` | `agent test tavla`, `agent test lanli`; then workspace `agent test` |
 | **3** | kurji — records, then blobs | `slepau/kurji/src/**` (the blobs half may touch `slepau/talebox/src/blob.rs` — one owner, named) | `agent test kurji`, `test matrix` (records cell), a floor-B cell for the 307 |
-| **4** | samn — writer-only | `slepau/samn/src/**` (a `samn-common/` touch is a submodule bump: stop and report) | `agent test samn` |
+| **4** | samn — writer-only **(built 2026-09-11)** | `slepau/samn/src/**` (plus the crate manifest's `redb`/`blake3`/`pool`; a `samn-common/` touch is a submodule bump: stop and report) | `agent test samn` |
 
 The order is `docs/timeline.md` §4's: easy series first, then tavla, then
 kurji's records + blobs, then samn's writer-only. progra sits in wave 1

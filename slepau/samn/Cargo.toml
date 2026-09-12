@@ -31,3 +31,14 @@ futures.workspace = true
 embedded-hal = "1.0.0"
 bimap = { version = "0.6.3", features = ["serde"] }
 sonnerie.workspace = true
+# The spine (docs/family_services.md, "samn — the antenna keeps its pen"):
+# redb is the writer's fact log, the addresses and names are its rows, and
+# the schedule's file is restated from the fold.
+redb.workspace = true
+# A fact's name is its canonical bytes hashed (`Fold::op_id`), the address
+# family every other content key in the tree speaks.
+blake3.workspace = true
+# The node key's path (`pool::K_NODE`, which `db::spine::boot` signs facts
+# with) — the same dependency chunk's and zarci's spines have, for the same
+# one line.
+pool.workspace = true

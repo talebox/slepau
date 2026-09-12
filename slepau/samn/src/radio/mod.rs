@@ -165,8 +165,8 @@ pub async fn radio_service(
 							let known = db.addresses.contains_left(&node_id);
 							let node_addr = db.issue_address(node_id, is_nrf);
 							if !known {
-								// A fresh pairing is precious blob content: poke the seal
-								// loop (interim rule until samn gets a spine)
+								// A fresh pairing is a fact now — address, row and op in
+								// one commit; wake the debounced seal so the pool follows.
 								crate::serve::conf().notify_saved();
 							}
 							node_addr

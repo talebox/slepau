@@ -174,15 +174,19 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   `--bundled` boot), invites `{root, secret, at?}` and relays (W5–W7), the
   deletions (C4: prefix routing/`foreign()`/page 307s/`CLAIM_HOME`, with
   promises 2/6/11/17 restated — gated on `test fed`/`test e2e`/`test app`),
-  every other service's fold (`docs/family_services.md`'s waves), G8's
+  kurji's bytes half (originals into the pool, the replica 307), G8's
   day-one work, and the camping trip. Multi-family config rides F6.
+- **The services folded (waves 1–4, 2026-09-11):** vreji, zarci, the knobs,
+  progra, tavla, lanli, kurji's records and samn's writer-only log are live
+  (`docs/family_services.md`); only kurji's bytes half is stopped by
+  design.
 - **Still open from before this plan** (owned by their own ledgers):
   `docs/robustness_2026-09-06.md`'s findings and §5 decisions,
   `promises.toml` pendings (notably 16, notifications), the library-ingest
   and kurji-view work, `dacru`'s remaining phases, and the per-area
   `TO_FIX.md` ledgers.
-- **The gaps that still cost real money:** the client's key-first cut
-  (F2–F5), the per-service folds, and the deletions with their promise
+- **The gaps that still cost real money:** the client's remaining cut
+  (F4/F6–F7), kurji's bytes half, and the deletions with their promise
   restatement. The engine and discovery are live and matrix-proven;
   everything else is disciplined work the docs already specify.
 
@@ -292,7 +296,8 @@ status lines flipped and `promises.toml` reconciled in the same commits.
    items 1, 2, 4, 9.
 3. **The services.** One slice per service against the settled envelope,
    batched in parallel waves; easy series first (vreji, zarci, knobs),
-   then tavla, then kurji's records + blobs, then samn's writer-only.
+   then tavla, then kurji's records + blobs, then samn's writer-only
+   (waves 1–4 all landed 2026-09-11; kurji's bytes half remains).
 4. **The app and the islands** on top of 2 and 3.
 5. **The deletions + promise restatement** — only now, with the
    replacement live, and gated on `test fed`, `test e2e`, `test app`.

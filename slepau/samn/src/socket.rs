@@ -70,16 +70,16 @@ fn dispatch(
 				.and_then(|v| serde_json::from_str::<NodeUiData>(&v).ok())
 			{
 				db.wlock().set_ui_data(node_id.inner(), ui_data);
-				// Precious blob content: poke the seal loop (interim rule
-				// until samn gets a spine)
+				// The fact and its row are durable already; this wakes the
+				// debounced seal so the pool follows in seconds.
 				conf().notify_saved();
 				return Ok(None);
 			}
 		}
 	} else if piece == Some("schedule") {
 		if let Some(schedule_raw) = m.value.clone() {
-			// set_schedule writes schedule.txt itself; the notify covers the
-			// debounced pool seal (interim rule until samn gets a spine)
+			// set_schedule journals the fact and writes schedule.txt itself;
+			// the notify wakes the debounced seal so the pool follows.
 			db.wlock().set_schedule(schedule_raw);
 			conf().notify_saved();
 		}

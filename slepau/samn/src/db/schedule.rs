@@ -17,7 +17,10 @@ use samn_common::node::{Actuator, Command, Limb, LimbType, NodeId};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
-use super::DB;
+use super::{
+	DB,
+	spine::{Op, Rows},
+};
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct EventTime {
@@ -242,49 +245,54 @@ impl From<&str> for Schedule {
 	}
 }
 
-/// The schedule's own file, next to the DB blob. Plain text because the
-/// schedule IS a human-editable DSL — with the box stopped, editing this
-/// file directly is the sanctioned knob (persistence.md law 4).
+/// The schedule's view: a plain-text file next to the spine, written by
+/// [`DB::restate_schedule`] from the fold's register. Plain text because
+/// the schedule IS a human-editable DSL — but the register in the log is
+/// the truth, and a boot restates the file from it.
 pub fn schedule_file(conf: &Conf) -> PathBuf {
 	Path::new(&conf.db_path).with_file_name("schedule.txt")
 }
 
 impl DB {
-	/// Boot: reads the schedule from its file. Missing file = empty
-	/// schedule, no complaint.
-	///
-	/// Old blobs carried the schedule inline; if this one did and the file
-	/// isn't there yet, write it out once so nobody's schedule is lost on
-	/// the way over. The next blob save drops the inline copy, so the heal
-	/// happens exactly once.
-	pub fn load_schedule(&mut self, path: PathBuf) {
-		let legacy = std::mem::take(&mut self.legacy_schedule_raw);
-		let file = fs::read_to_string(&path).ok();
+	/// Boot: remembers where the file is and restates it from the fold. A
+	/// missing file with an empty register stays missing; any other
+	/// difference is written by [`DB::save_schedule`].
+	pub fn restate_schedule(&mut self, path: PathBuf) {
 		self.schedule_path = Some(path);
-		match file {
-			Some(raw) => {
-				self.schedule = raw.as_str().into();
-				self.schedule_raw = raw;
-			},
-			None if !legacy.is_empty() => self.set_schedule(legacy),
-			None => {},
-		}
-	}
-
-	/// Parses the raw text and writes it straight to the schedule file: an
-	/// edit is an acked user action, so it's durable before the reply.
-	pub fn set_schedule(&mut self, schedule_raw: String) {
-		self.schedule = schedule_raw.as_str().into();
-		self.schedule_raw = schedule_raw;
 		self.save_schedule();
 	}
 
-	/// tmp-then-rename so a crash mid-write can't truncate it, fsynced
-	/// because it's small and precious.
-	fn save_schedule(&self) {
+	/// Parses the raw text, journals it as a fact, then writes the file: an
+	/// edit is a fact first and a file second, so a crash between the two
+	/// is repaired by the next [`DB::restate_schedule`].
+	pub fn set_schedule(&mut self, schedule_raw: String) {
+		self.schedule = schedule_raw.as_str().into();
+		self.schedule_raw = schedule_raw.clone();
+		self.commit(
+			Rows {
+				schedule: Some(schedule_raw.clone()),
+				..Default::default()
+			},
+			vec![Op::ScheduleSet { raw: schedule_raw }],
+		);
+		self.save_schedule();
+	}
+
+	/// The file's one writer: tmp-then-rename so a crash mid-write can't
+	/// truncate it, fsynced because it's small and precious — and **only
+	/// where the bytes differ**, so a re-delivery, a repair pass and a boot
+	/// all cost nothing when the file already says what the fold says.
+	pub(super) fn save_schedule(&self) {
 		let Some(path) = &self.schedule_path else {
 			return;
 		};
+		let existing = fs::read_to_string(path).ok();
+		if existing.as_deref() == Some(self.schedule_raw.as_str()) {
+			return;
+		}
+		if self.schedule_raw.is_empty() && existing.is_none() {
+			return;
+		}
 		let tmp = path.with_extension("txt.tmp");
 		let write = || -> std::io::Result<()> {
 			let mut file = fs::File::create(&tmp)?;
@@ -409,43 +417,28 @@ mod tests {
 		);
 	}
 	#[test]
-	fn schedule_lives_in_its_own_file() {
+	fn the_schedule_is_a_fact_and_the_file_is_its_view() {
 		let dir = common::test_env::TmpDir::new("samn_schedule", "own_file");
 		let path = dir.join("schedule.txt");
 		let raw = "at 9am for hizig_dujig set light on";
 
-		// An edit lands in the file right away
+		// An empty register writes no file…
 		let mut db = DB::default();
-		db.load_schedule(path.clone());
-		assert!(db.schedule.events.is_empty(), "no file, empty schedule");
+		db.restate_schedule(path.clone());
+		assert!(db.schedule.events.is_empty(), "no facts, empty schedule");
+		assert!(!path.is_file(), "nothing to say, nothing written");
+
+		// …an edit lands in the file right away…
 		db.set_schedule(raw.into());
 		assert_eq!(fs::read_to_string(&path).unwrap(), raw);
 
-		// A fresh boot reads it back
+		// …and a boot restates the file from the register it read back.
+		db.set_schedule("at 8pm for sonoh_giguk set light on".into());
 		let mut db = DB::default();
-		db.load_schedule(path.clone());
-		assert_eq!(db.schedule_raw, raw);
-		assert_eq!(db.schedule.events.len(), 1);
-
-		// An old blob still carrying the schedule inline defers to an
-		// existing file…
-		let legacy_blob = r#"{"schedule_raw":"at 8pm for sonoh_giguk set light on"}"#;
-		let mut db: DB = serde_json::from_str(legacy_blob).unwrap();
-		db.load_schedule(path.clone());
-		assert_eq!(db.schedule_raw, raw, "the file wins over the old blob");
-		assert!(
-			!serde_json::to_string(&db).unwrap().contains("schedule"),
-			"the blob never carries the schedule again"
-		);
-
-		// …but with no file yet, the old blob's schedule heals into one
-		fs::remove_file(&path).unwrap();
-		let mut db: DB = serde_json::from_str(legacy_blob).unwrap();
-		db.load_schedule(path.clone());
-		assert_eq!(
-			fs::read_to_string(&path).unwrap(),
-			"at 8pm for sonoh_giguk set light on"
-		);
+		db.schedule_raw = raw.into();
+		db.schedule = raw.into();
+		db.restate_schedule(path.clone());
+		assert_eq!(fs::read_to_string(&path).unwrap(), raw);
 		assert_eq!(db.schedule.events.len(), 1);
 	}
 

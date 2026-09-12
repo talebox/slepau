@@ -33,7 +33,7 @@ use crate::{
 	config::{AppConfig, auth_cookie},
 	conversation::{
 		ConversationTree, get_or_create_conversation, is_u32_proquint, load_conversation,
-		new_metrics, proquint::hash_str_to_proquint, save_conversation,
+		new_metrics, proquint::hash_str_to_proquint, save_conversation, spine::Writer,
 	},
 	engine::{
 		context::ToolContext,
@@ -196,6 +196,10 @@ struct TurnState {
 	/// (`crate::turns`).
 	turn: Arc<Turn>,
 	turns: Arc<Turns>,
+	/// The box's local writer (`serve::AppState`), carried whole so a save
+	/// commits through the spine the service boot opened — the state's, not
+	/// a process-wide one.
+	writer: Option<Writer>,
 	/// The turn has been recorded and taken off the registry. Every exit
 	/// path goes through `finish` once; this is the guard.
 	closed: bool,
@@ -234,7 +238,7 @@ impl TurnState {
 
 	fn write(&mut self) {
 		self.tree.set_head(self.current_node_idx);
-		if let Err(e) = save_conversation(&self.user, &mut self.tree) {
+		if let Err(e) = save_conversation(self.writer.as_ref(), &self.user, &mut self.tree) {
 			log::warn!("failed to save conversation {}: {}", self.tree.id, e);
 		}
 	}
@@ -424,6 +428,7 @@ pub async fn chat_endpoint(
 		auth_cookie: auth_cookie(&headers),
 		turn,
 		turns: app.turns.clone(),
+		writer: app.writer.clone(),
 		closed: false,
 	};
 
@@ -1943,6 +1948,7 @@ mod tests {
 			auth_cookie: None,
 			turn,
 			turns: turns.clone(),
+			writer: None,
 			closed: false,
 		}
 	}
@@ -1951,7 +1957,7 @@ mod tests {
 	async fn a_dropped_or_panicked_loop_frees_its_conversation() {
 		let turns = Turns::new();
 		let (user, id) = ("drop_tester", "babab_dabab");
-		crate::conversation::delete_conversation(user, id).ok();
+		crate::conversation::delete_conversation(None, user, id).ok();
 
 		// Dropped: the loop's future went away without finishing.
 		let state = scaffold(&turns, user, id);

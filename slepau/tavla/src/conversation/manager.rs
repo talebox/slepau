@@ -37,9 +37,10 @@ fn user_dir(user: &str) -> PathBuf {
 ///
 /// **The local write is a fact** (`docs/family_services.md`, tavla): every
 /// node the log doesn't hold yet and every register that moved is committed
-/// through [`spine::commit`], and the file is then rendered from what the log
-/// folds to — the very bytes a replica materializes, so every box reads the
-/// same file. Without a spine (tests, the CLI) the file is the live tree's,
+/// through [`spine::commit`] on the `writer` the caller was handed, and the
+/// file is then rendered from what the log folds to — the very bytes a
+/// replica materializes, so every box reads the same file. Without a writer
+/// (tests, the CLI, a box with no node key) the file is the live tree's,
 /// exactly as it always was.
 ///
 /// Whole or not at all (`write_atomic`: tmp, fsync, rename), so a crash
@@ -47,7 +48,11 @@ fn user_dir(user: &str) -> PathBuf {
 /// that is there but won't parse is refused, `InvalidData` — it is
 /// somebody's conversation and the only copy, whatever this tree
 /// believes it is.
-pub fn save_conversation(user: &str, tree: &mut ConversationTree) -> std::io::Result<()> {
+pub fn save_conversation(
+	writer: Option<&spine::Writer>,
+	user: &str,
+	tree: &mut ConversationTree,
+) -> std::io::Result<()> {
 	let dir = user_dir(user);
 	if !dir.exists() {
 		fs::create_dir_all(&dir)?;
@@ -62,13 +67,13 @@ pub fn save_conversation(user: &str, tree: &mut ConversationTree) -> std::io::Re
 		));
 	}
 
-	match spine::local() {
-		Some((spine, box_name)) => {
+	match writer {
+		Some(writer) => {
 			// The write lock is the relay's too: an adoption and a save can
 			// never interleave their fold-and-write, so the file a race leaves
 			// behind is never the older fold's.
-			let guard = spine.wlock();
-			let folded = match spine::commit(user, &box_name, tree, &guard) {
+			let guard = writer.spine.wlock();
+			let folded = match spine::commit(user, &writer.box_name, tree, &guard) {
 				Ok((_, folded)) => folded,
 				Err(why) => {
 					log::warn!(
@@ -147,7 +152,11 @@ pub fn list_conversations(user: &str) -> Vec<ConversationTree> {
 /// Remove a conversation for good. Its generated images are kurji's
 /// records and follow kurji's own rules (the registry is restated, so
 /// their claim lapses); the transcript itself is gone.
-pub fn delete_conversation(user: &str, id: &str) -> std::io::Result<()> {
+pub fn delete_conversation(
+	writer: Option<&spine::Writer>,
+	user: &str,
+	id: &str,
+) -> std::io::Result<()> {
 	if id.is_empty() || id.contains(['/', '\\', '.']) {
 		return Err(std::io::Error::new(
 			std::io::ErrorKind::InvalidInput,
@@ -165,8 +174,8 @@ pub fn delete_conversation(user: &str, id: &str) -> std::io::Result<()> {
 	// The deletion is a word for the log before it is a missing file, so a
 	// replica folds the conversation away too; a box with no writer simply
 	// removes its own copy.
-	if let Some((spine, _)) = spine::local() {
-		let guard = spine.wlock();
+	if let Some(writer) = writer {
+		let guard = writer.spine.wlock();
 		let counter = guard.next_counter(user);
 		let op = Stamped::new(counter, Op::ConversationDeleted {
 			conversation: id.to_string(),

@@ -73,6 +73,8 @@ fn state(config: AppConfig) -> AppState {
 		// The sender is kept by the caller in production; here nothing
 		// shuts anything down, and no test drives the socket loop.
 		shutdown_rx: watch::channel(()).1,
+		// No node key in a test process: saves stay file-only here.
+		writer: None,
 	}
 }
 
@@ -341,7 +343,7 @@ fn whole_answer(text: &str) -> Bytes {
 
 fn fresh_id(n: u32) -> String {
 	let id = conversation::u32_to_proquint(n);
-	conversation::delete_conversation(USER, &id).ok();
+	conversation::delete_conversation(None, USER, &id).ok();
 	id
 }
 

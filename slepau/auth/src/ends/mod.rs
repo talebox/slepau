@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+	collections::{BTreeMap, BTreeSet},
+	sync::Arc,
+};
 
 use auth::{
 	CLAIM_HOME, UserClaims, caps_parse, claim_shape,
@@ -27,6 +30,8 @@ use pasetors::claims::Claims;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
+use crate::session::Record;
 
 pub mod admin;
 pub mod desk;
@@ -85,19 +90,21 @@ impl Minted {
 /// do *not* take one — a device's refresh ([`crate::refresh`]), a redeemed
 /// link — mint a plain member session whatever the record says.
 ///
-/// **Who signs is the box's business, not the caller's**: this asks for
-/// the box's own key ([`crate::session::Signer::open`]) and signs with it.
-/// A box with no record in force has no key and refuses to mint — the
-/// refusal comes back as the door's own [`DbError::Refused`] sentence, not
-/// an unwind, because first boot signs the record before any login. See
-/// [`mint_with`] for the same call with the signer pinned.
+/// **Who signs is the box's business, not the caller's**: this asks the
+/// [`Record`] the door was handed for the box's own key
+/// ([`crate::session::Signer::open`]) and signs with it. A box with no
+/// record in force has no key and refuses to mint — the refusal comes back
+/// as the door's own [`DbError::Refused`] sentence, not an unwind, because
+/// first boot signs the record before any login. See [`mint_with`] for the
+/// same call with the signer pinned.
 pub(crate) fn mint(
+	record: &Record,
 	user: &User,
 	box_claims: &BTreeMap<String, Value>,
 	role: Role,
 	max_age: usize,
 ) -> Result<Minted, DbError> {
-	let signer = crate::session::Signer::open();
+	let signer = crate::session::Signer::open(record);
 	mint_with(user, box_claims, role, max_age, signer.as_ref())
 }
 
@@ -238,6 +245,7 @@ pub async fn login(
 	TypedHeader(host): TypedHeader<headers::Host>,
 	agent: Option<TypedHeader<headers::UserAgent>>,
 	State(db): State<LockedAtomic<DBAuth>>,
+	State(record): State<Arc<Record>>,
 	ip: ClientIp,
 	Json(body): Json<AuthBody>,
 ) -> Result<impl IntoResponse, DbError> {
@@ -249,7 +257,7 @@ pub async fn login(
 	db.login(&user, &pass)
 		.and_then(|(user, max_age)| {
 			// One name, one password — the record says what you are.
-			let minted = mint(&user, &db.claims, user.role, max_age)?;
+			let minted = mint(&record, &user, &db.claims, user.role, max_age)?;
 			// So auth's admin can list — and revoke — what we just handed out.
 			db.record_session(
 				&user.user,
@@ -283,10 +291,11 @@ pub async fn login(
 /// a key answers for.
 pub async fn refresh(
 	State(db): State<LockedAtomic<DBAuth>>,
+	State(record): State<Arc<Record>>,
 	ip: ClientIp,
 	Json(request): Json<client::envelope::MintRequest>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
-	match crate::refresh::answer(&db, &request, &ip.0.to_string()) {
+	match crate::refresh::answer(&db, &record, &request, &ip.0.to_string()) {
 		Ok(envelope) => {
 			log_actor("auth_refresh", ip.0, &request.user);
 			Ok(Json(envelope))
@@ -342,6 +351,7 @@ pub async fn invite_redeem(
 	TypedHeader(host): TypedHeader<headers::Host>,
 	agent: Option<TypedHeader<headers::UserAgent>>,
 	State(db): State<LockedAtomic<DBAuth>>,
+	State(record): State<Arc<Record>>,
 	ip: ClientIp,
 	Json(body): Json<InviteRedeem>,
 ) -> Result<impl IntoResponse, DbError> {
@@ -357,7 +367,7 @@ pub async fn invite_redeem(
 			// A member session, whichever record the link landed on: an
 			// enrollment mints a member anyway, and a reset link is a link —
 			// standing is a password's to say (see [`mint`]).
-			let minted = mint(&user, &db.claims, Role::Member, max_age)?;
+			let minted = mint(&record, &user, &db.claims, Role::Member, max_age)?;
 			db.record_session(
 				&user.user,
 				minted.at,

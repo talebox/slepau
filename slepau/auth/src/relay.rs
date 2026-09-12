@@ -411,9 +411,11 @@ mod tests {
 		// process's test record is the CA: `ends::mint` signs with the box
 		// key that record names, and `resolve` reads the same record.
 		let doc = test_env::doc().expect("the test process's record");
+		let record = crate::session::Record::open();
 		let user = db_b.rlock().users.get("sara").unwrap().rlock().clone();
-		let minted = crate::ends::mint(&user, &Default::default(), Role::Member, 3600)
-			.expect("the test process's record is in force");
+		let minted =
+			crate::ends::mint(&record, &user, &Default::default(), Role::Member, 3600)
+				.expect("the test process's record is in force");
 		assert!(
 			crate::session::resolve(&minted.token, Some(doc.as_ref()))
 				.unwrap()

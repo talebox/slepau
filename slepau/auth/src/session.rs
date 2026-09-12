@@ -64,13 +64,13 @@ pub struct Signer {
 }
 
 impl Signer {
-	/// The box's own signer, if this process carries a plane with a record
-	/// in force and a node key on disk.
+	/// The box's own signer, from the [`Record`] this process holds and a
+	/// node key on disk.
 	///
 	/// `None` is a box before it has a record (or a dev binary with no
 	/// plane): it signs nothing, and [`crate::ends::mint`] refuses.
-	pub fn open() -> Option<Self> {
-		let doc = doc_in_force()?;
+	pub fn open(record: &Record) -> Option<Self> {
+		let doc = record.in_force()?;
 		let seed = pool::seal::read_key32(Path::new(pool::K_NODE.as_str())).ok()??;
 		Self::from_doc(&doc, seed)
 	}
@@ -105,52 +105,77 @@ impl Signer {
 	}
 }
 
-/// **The record in force on this process**, if it has one.
+/// **This process's read of the record in force**: the plane's live `Fed`
+/// when there is one, else a standalone reader of the record beside the
+/// pool.
 ///
-/// In the one binary this is the plane's `Fed` — the box's live record,
-/// epoch bumps noticed immediately. A standalone service has no plane, so
-/// it reads the same record the way any long-lived reader does
+/// A handle, not a process global. The boot that opens the pool builds one
+/// ([`Record::open`], `auth::serve::build`) and hands it to whoever
+/// resolves or signs sessions — auth's [`AppState`](crate::serve::AppState)
+/// and the refresh minter — so a test installs its own reader by building
+/// state, and nothing has to be set process-wide first.
+///
+/// In the one binary the plane's `Fed` answers first — the box's live
+/// record, epoch bumps noticed immediately. A standalone service has no
+/// plane, so it reads the same record the way any long-lived reader does
 /// ([`DocSource`]): `<pool>/fed/doc.json`, verified against `K_ROOT_PUB`,
 /// re-read when the file moves. That is what lets a service in a process of
 /// its own verify a box-signed session at all; without a doc on disk the
 /// box is the federation of zero it always was, and nobody's session
 /// verifies.
-pub fn doc_in_force() -> Option<Arc<Doc>> {
-	if let Some(doc) = plane_doc() {
-		return Some(doc);
-	}
-	disk_doc()
+pub struct Record {
+	/// The standalone half, opened once here because [`DocSource`] is the
+	/// long-lived, re-reading handle — every read is then one `stat`, not a
+	/// parse. `None` when this process has no root key or no record yet.
+	source: Option<DocSource>,
 }
 
-fn plane_doc() -> Option<Arc<Doc>> { common::node::Plane::current()?.fed()?.doc() }
-
-/// The standalone reader's copy, opened once per process because
-/// [`DocSource`] is the long-lived, re-reading handle — every resolve is
-/// then one `stat`, not a parse.
-fn disk_doc() -> Option<Arc<Doc>> {
-	use std::sync::OnceLock;
-	static SOURCE: OnceLock<Option<DocSource>> = OnceLock::new();
-	let source = SOURCE.get_or_init(|| {
+impl Record {
+	/// Opens the standalone reader from this process's own paths,
+	/// `K_ROOT_PUB` and `POOL_FOLDER` — what `auth::serve::build` calls,
+	/// once, before its doors exist.
+	///
+	/// No root key on this box means no reader — and that is the guard that
+	/// keeps a test process from opening (and minting) a pool it never meant
+	/// to touch. A record that is there and doesn't verify is warned about
+	/// and reads as no record until it does; the plane, when this process
+	/// has one, is consulted first anyway.
+	pub fn open() -> Self {
 		let root_pub = Path::new(pool::K_ROOT_PUB.as_str());
-		// No root key on this box means no record to read — and this is the
-		// guard that keeps a test process from opening (and minting) a pool
-		// it never meant to touch.
 		if !root_pub.is_file() {
-			return None;
+			return Self { source: None };
 		}
 		let pool_root = Path::new(common::utils::POOL_FOLDER.as_str());
 		match DocSource::open(pool_root, root_pub) {
-			Ok(source) => source,
+			Ok(source) => Self { source },
 			Err(err) => {
 				log::warn!(
 					"The record beside {pool_root:?} doesn't read ({err}); no session \
 					 verifies until it does."
 				);
-				None
+				Self { source: None }
 			},
 		}
-	});
-	source.as_ref().and_then(DocSource::doc)
+	}
+
+	/// The record in force: the plane's when this process has one, else the
+	/// file read standalone.
+	pub fn in_force(&self) -> Option<Arc<Doc>> {
+		plane_doc().or_else(|| self.source.as_ref().and_then(DocSource::doc))
+	}
+}
+
+fn plane_doc() -> Option<Arc<Doc>> { common::node::Plane::current()?.fed()?.doc() }
+
+/// **The record in force, for a caller with no handle to hold** — the
+/// shared [`validate::authenticate`](crate::validate::authenticate)
+/// middleware, which every slepau mounts and none of them builds state
+/// for. The plane is asked first, exactly as a [`Record`] does, so the one
+/// binary pays nothing; only a process with no plane builds the standalone
+/// reader, and it builds one per call — there is no cache to install and
+/// none to go stale.
+pub fn doc_in_force() -> Option<Arc<Doc>> {
+	plane_doc().or_else(|| Record::open().in_force())
 }
 
 /// **Who a cookie says on a box that knows `doc`** — the one read path.

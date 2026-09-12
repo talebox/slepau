@@ -114,7 +114,9 @@ pub async fn patch_conversation(
 		)
 			.into_response();
 	}
-	if let Err(e) = conversation::save_conversation(&user.user, &mut tree) {
+	if let Err(e) =
+		conversation::save_conversation(app.writer.as_ref(), &user.user, &mut tree)
+	{
 		log::warn!("failed to save conversation {id}: {e}");
 		return (StatusCode::INTERNAL_SERVER_ERROR, "Couldn't save that.").into_response();
 	}
@@ -145,7 +147,7 @@ pub async fn delete_conversation(
 				.into_response();
 		}
 	}
-	match conversation::delete_conversation(&user.user, &id) {
+	match conversation::delete_conversation(app.writer.as_ref(), &user.user, &id) {
 		Ok(()) => StatusCode::OK.into_response(),
 		Err(e) if e.kind() == std::io::ErrorKind::NotFound => not_found(),
 		Err(e) => {

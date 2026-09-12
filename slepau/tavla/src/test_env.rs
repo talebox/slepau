@@ -7,9 +7,13 @@
 //! mints both the way `auth::test_env` does — auth's is `pub(crate)`, so a
 //! neighbouring crate restates it here.
 //!
-//! One scratch dir per test process, at a fixed path under the repo's
-//! `.tmp/` (gitignored): the node key, the root key and the signed record
-//! at `<dir>/pool/fed/doc.json`.
+//! One scratch dir per test process, under the repo's `.tmp/` (gitignored)
+//! and keyed by pid (`common::test_env::process_dir`, docs/testing.md): the
+//! node key, the root key and the signed record at
+//! `<dir>/pool/fed/doc.json`. A fixed path was a race — 128 nextest
+//! processes all `remove_dir_all`-ing and rebuilding the same tree, and the
+//! loser signed its epoch-1 record over another's `.part` (the 184-tests-of-
+//! key-not-found lesson, auth's `test_env`).
 //!
 //! **The record rides the plane, not the disk reader.** `common::knobs`
 //! latches `common::utils::POOL_FOLDER` to its default the moment any test
@@ -39,22 +43,17 @@ pub const NODE_SEED: [u8; 32] = [0x42; 32];
 
 static ONCE: Once = Once::new();
 
-/// Writes the node key, the root key and the signed one-box record, installs
-/// the record on the process's plane, and pins
-/// [`auth::session::doc_in_force`] to it.
+/// Writes the node key, the root key and the signed one-box record, and
+/// installs the record on the process's plane.
 ///
-/// Must run before the first cookie-bearing request: `doc_in_force`'s disk
-/// fallback is a `OnceLock`, and a thread that got there first would cache
-/// "no record" for the rest of the process (the plane is read first either
-/// way).
+/// Must run before the first cookie-bearing request: [`auth::session::doc_in_force`]
+/// reads `Plane::current()` first, and this is the only install in this test
+/// binary. There is no cached reader left to race — `doc_in_force` opens a
+/// fresh one per call — but the plane has to be there before the first
+/// cookie is offered.
 pub fn init() {
 	ONCE.call_once(|| {
-		let dir = std::path::Path::new(concat!(
-			env!("CARGO_MANIFEST_DIR"),
-			"/../../.tmp/test_tavla_keys"
-		));
-		std::fs::remove_dir_all(dir).ok();
-		std::fs::create_dir_all(dir).unwrap();
+		let dir = common::test_env::process_dir("test_tavla_keys");
 
 		// The box's own half: the node key every session is signed with and
 		// the record that names it. The `Fed` sign is the production write.

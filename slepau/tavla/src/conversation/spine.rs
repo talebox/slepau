@@ -50,7 +50,7 @@ use std::{
 	collections::{BTreeMap, BTreeSet},
 	fs,
 	path::{Path, PathBuf},
-	sync::{Arc, OnceLock, RwLock},
+	sync::{Arc, RwLock},
 };
 
 use common::{
@@ -543,26 +543,23 @@ pub fn materialize_all(folded: &Folded, dir: &Path) -> Result<usize, String> {
 pub fn path() -> PathBuf { crate::config::data_dir().join("tavla.spine.redb") }
 
 /// **The box's local writer**: the spine every save commits through, and
-/// the name its answers are authored under. Installed once at boot, and only
-/// when the box has a node key — a keyless spine is the tests' shape, and a
-/// box with no identity cannot author the assistant's half of a transcript.
-/// The handle is the *same* one the union relay holds, so a save and an
-/// adoption can never interleave their fold-and-write.
-static LOCAL: OnceLock<(LockedAtomic<Arc<Spine>>, String)> = OnceLock::new();
-
-/// Makes `spine` the log local writes commit through, and names the box
-/// [`commit`] authors its answers under ([`Doc::node_name`] of the key that
-/// signs its facts). A no-op when a writer is already installed.
-pub fn install(spine: LockedAtomic<Arc<Spine>>, box_name: String) {
-	LOCAL.set((spine, box_name)).ok();
-}
-
-/// The local writer, when this box has one — what `save_conversation` and
-/// `delete_conversation` take the write lock through before they write.
-pub(crate) fn local() -> Option<(LockedAtomic<Arc<Spine>>, String)> {
-	LOCAL
-		.get()
-		.map(|(spine, name)| (spine.clone(), name.clone()))
+/// the name its answers are authored under. Built by the boot that opens
+/// the spine, and only when the box has a node key — a keyless spine is the
+/// tests' shape, and a box with no identity cannot author the assistant's
+/// half of a transcript.
+///
+/// A handle, not a process global: it rides the service's typed state
+/// ([`crate::serve::AppState`]) and is passed to every save, so a test can
+/// install its own writer by building state. The spine is the *same* handle
+/// the union relay holds, so a save and an adoption can never interleave
+/// their fold-and-write.
+#[derive(Clone)]
+pub struct Writer {
+	/// The lock the save and the relay both take.
+	pub spine: LockedAtomic<Arc<Spine>>,
+	/// What [`commit`] authors the assistant's nodes under
+	/// ([`Doc::node_name`] of the key that signs its facts).
+	pub box_name: String,
 }
 
 /// **The local writer's half**: every node the log doesn't hold yet, and the
@@ -748,22 +745,24 @@ fn open_signed(path: &Path) -> (Spine, Option<String>) {
 /// [`open_signed`] at a caller's path — the tests' shape.
 pub fn boot_at(path: &Path) -> Spine { open_signed(path).0 }
 
-/// [`open_signed`] at the box's own path: installs the local writer when the
+/// [`open_signed`] at the box's own path: builds the local writer when the
 /// box has a key, then runs the repair pass — every conversation the log
 /// holds is materialized where it is missing or stale. Answers the one lock
-/// handle both the local writer and the union relay hold.
-pub fn boot() -> LockedAtomic<Arc<Spine>> {
+/// handle both the local writer and the union relay hold, and the writer
+/// itself for whoever owns saves.
+pub fn boot() -> (LockedAtomic<Arc<Spine>>, Option<Writer>) {
 	let (spine, name) = open_signed(&path());
 	let spine: LockedAtomic<Arc<Spine>> = Arc::new(RwLock::new(Arc::new(spine)));
-	if let Some(name) = name {
-		install(spine.clone(), name);
-	}
+	let writer = name.map(|box_name| Writer {
+		spine: spine.clone(),
+		box_name,
+	});
 	match materialize_all(&spine.rlock().fold(), &crate::config::data_dir()) {
 		Ok(0) => {},
 		Ok(n) => info!("Materialized {n} transcript file(s) from the spine."),
 		Err(why) => log::warn!("Couldn't repair the transcript files from the spine: {why}"),
 	}
-	spine
+	(spine, writer)
 }
 
 #[cfg(test)]

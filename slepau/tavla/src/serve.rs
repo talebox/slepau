@@ -53,8 +53,8 @@ pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
 
 /// Shared handler state: the config, the one pooled HTTP client
 /// (connection pooling only works when reused), the turns running right
-/// now, the fanout the stream's pings ride, and the shutdown the socket
-/// loop watches.
+/// now, the fanout the stream's pings ride, the shutdown the socket
+/// loop watches, and the box's local writer when it has one.
 ///
 /// Boot-time singletons only. Who is asking ([`auth::UserClaims`]) stays
 /// a request extension — that is what extensions are for.
@@ -65,6 +65,10 @@ pub struct AppState {
 	pub turns: Arc<Turns>,
 	pub resource_tx: ResourceSender,
 	pub shutdown_rx: watch::Receiver<()>,
+	/// The spine the boot handed back, and the name it authors answers
+	/// under — `None` on a box with no node key (the tests' shape). Every
+	/// save takes it from here; nothing looks one up.
+	pub writer: Option<spine::Writer>,
 }
 
 pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
@@ -91,10 +95,10 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	common::push::subscribe(resource_tx.clone());
 	// tavla's spine (`docs/family_services.md`, tavla): the fact log the
 	// transcripts fold from. Boot opens it, signs with the box key when there
-	// is one (which also installs it as the log every local save commits
-	// through), and repairs the markdown files the log already speaks for —
-	// the files are the fold's view, never its input.
-	let spine = spine::boot();
+	// is one (which also builds the writer every local save commits through),
+	// and repairs the markdown files the log already speaks for — the files
+	// are the fold's view, never its input.
+	let (spine, writer) = spine::boot();
 	// The old `cache.json`, read once so the seal loop can seed its config
 	// row from it on the first boot after an upgrade (docs/ram.md, D5).
 	// Nothing writes it here any more.
@@ -129,6 +133,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		turns: Turns::new(),
 		resource_tx,
 		shutdown_rx: shutdown_rx.clone(),
+		writer,
 	};
 
 	// The reference registry's keeper: states what conversations reference

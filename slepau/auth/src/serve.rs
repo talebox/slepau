@@ -29,7 +29,7 @@ use tokio::sync::watch;
 use tower_governor::{GovernorLayer, governor::GovernorConfigBuilder};
 use tower_http::timeout::TimeoutLayer;
 
-use crate::{db, ends, fed::Ceremony, relay, validate::KP};
+use crate::{db, ends, fed::Ceremony, relay, session::Record, validate::KP};
 
 pub const SERVICE: &str = "auth";
 pub const GREETING: &str = "\
@@ -47,11 +47,17 @@ pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
 
 /// **Every boot-time singleton auth's doors read**, in one handle.
 ///
-/// Two of them, and both are fields rather than `Extension` layers for the
-/// reason the lane exists: a layer nobody installed is a 500 at the door,
-/// found by whoever knocked; a field nobody filled in doesn't compile.
-/// `FromRef` is what keeps that from costing anything at the call sites —
-/// a handler that wants the DB still asks for the DB, not for the state.
+/// Three of them, and each is a field rather than an `Extension` layer for
+/// the reason the lane exists: a layer nobody installed is a 500 at the
+/// door, found by whoever knocked; a field nobody filled in doesn't
+/// compile. `FromRef` is what keeps that from costing anything at the call
+/// sites — a handler that wants the DB still asks for the DB, not for the
+/// state.
+///
+/// The record is the session path's CA ([`Record`]): the boot that opens
+/// the pool builds it once and every resolve and mint takes it, so a test
+/// installs its own by building state rather than racing a process-wide
+/// reader.
 ///
 /// What deliberately stays an extension: [`UserClaims`](crate::UserClaims)
 /// and the `TrustedToken` beside it. Those are per-request values, which is
@@ -65,18 +71,23 @@ pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
 pub struct AppState {
 	pub db: LockedAtomic<db::DBAuth>,
 	pub ceremony: Arc<Ceremony>,
+	pub record: Arc<Record>,
 }
 
 #[cfg(test)]
 impl AppState {
 	/// The state a test builds when the roster is the half it cares about:
-	/// this box's DB, and a [`Ceremony`] with no federation behind it —
-	/// which is exactly what [`Ceremony::open`] hands a box with no pool,
-	/// so the doors answer a test the way they answer that box.
+	/// this box's DB, a [`Ceremony`] with no federation behind it — which is
+	/// exactly what [`Ceremony::open`] hands a box with no pool, so the doors
+	/// answer a test the way they answer that box — and its own record
+	/// reader, built from the paths this test process set (or none, where the
+	/// process has no root key). No process-wide reader is installed or
+	/// read.
 	pub(crate) fn of(db: LockedAtomic<db::DBAuth>) -> Self {
 		Self {
 			db,
 			ceremony: Arc::new(Ceremony::unfederated()),
+			record: Arc::new(Record::open()),
 		}
 	}
 }
@@ -331,12 +342,16 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	}
 
 	// Mint-requests off pockets land here — where this box holds auth's pen,
-	// they come back as sessions sealed to the asking device (D7).
-	crate::refresh::register(db.clone());
+	// they come back as sessions sealed to the asking device (D7). The record
+	// reader is the boot's, handed on so the minter reads the same CA the
+	// doors do.
+	let record = Arc::new(Record::open());
+	crate::refresh::register(db.clone(), record.clone());
 
 	let app = router(AppState {
 		db: db.clone(),
 		ceremony,
+		record,
 	});
 
 	// The seal lane: checkpoint + ops-since into the pool, debounced on
@@ -482,6 +497,7 @@ mod tests {
 		router(AppState {
 			db: db.clone(),
 			ceremony: ceremony.clone(),
+			record: Arc::new(Record::open()),
 		})
 		.oneshot(req.body(Body::empty()).unwrap())
 		.await

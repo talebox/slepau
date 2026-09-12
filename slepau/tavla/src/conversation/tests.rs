@@ -1,3 +1,7 @@
+use std::sync::Arc;
+
+use common::utils::LockRecover;
+
 use super::*;
 use crate::{
 	conversation::{
@@ -441,9 +445,9 @@ fn test_persistence_with_metrics() {
 	tree.add_node(None, m1.clone());
 
 	// 2. Save: each one is a new version
-	save_conversation("tester", &mut tree).expect("Save failed");
+	save_conversation(None, "tester", &mut tree).expect("Save failed");
 	assert_eq!(tree.metrics.seq, 1);
-	save_conversation("tester", &mut tree).expect("Save failed");
+	save_conversation(None, "tester", &mut tree).expect("Save failed");
 	assert_eq!(tree.metrics.seq, 2);
 
 	// 3. Load via manager
@@ -477,7 +481,7 @@ fn test_get_or_create_conversation_matching() {
 	let m_user = make_msg(Role::User, Some(init_msg));
 	tree.add_node(None, m_user);
 
-	save_conversation("tester", &mut tree).unwrap();
+	save_conversation(None, "tester", &mut tree).unwrap();
 
 	// Call again - should load the same tree
 	let tree2 = get_or_create_conversation("tester", ip, init_msg, None);
@@ -581,7 +585,7 @@ fn a_save_lands_whole_and_leaves_no_tmp() {
 	let mut tree =
 		ConversationTree::new("babab_dabab".to_string(), ClientMetrics::default());
 	tree.add_node(None, make_msg(Role::User, Some("hello")));
-	save_conversation("atomic_tester", &mut tree).unwrap();
+	save_conversation(None, "atomic_tester", &mut tree).unwrap();
 	assert!(path.exists());
 	let mut tmp = path.clone().into_os_string();
 	tmp.push(".tmp");
@@ -591,6 +595,41 @@ fn a_save_lands_whole_and_leaves_no_tmp() {
 	);
 	let loaded = load_conversation("atomic_tester", "babab_dabab").unwrap();
 	assert_eq!(loaded.nodes[0].message.content.as_deref(), Some("hello"));
+}
+
+/// **The writer is the state's, and a test can install its own.** No
+/// process-wide install: a [`spine::Writer`] over a spine of this test's own
+/// is passed to the save, the user's message lands as a fact under their
+/// name, and the file is still the save's own bytes. A save with `None`
+/// (every other test here) is the file-only shape.
+#[test]
+fn a_writer_passed_to_the_save_makes_it_a_fact() {
+	let (user, id) = ("writer_tester", "babab_dabab");
+	let path = user_file(user, id);
+	let spine_dir = path.parent().unwrap();
+	let spine: common::utils::LockedAtomic<Arc<spine::Spine>> =
+		Arc::new(std::sync::RwLock::new(Arc::new(spine::boot_at(
+			&spine_dir.join(format!("{id}.spine.redb")),
+		))));
+	let writer = spine::Writer {
+		spine: spine.clone(),
+		box_name: "box".into(),
+	};
+
+	let mut tree = ConversationTree::new(id.to_string(), ClientMetrics::default());
+	let idx = tree.add_node(None, make_msg(Role::User, Some("hello")));
+	tree.set_head(Some(idx));
+	save_conversation(Some(&writer), user, &mut tree).unwrap();
+
+	assert!(path.exists());
+	let facts = spine.rlock().facts();
+	assert_eq!(facts.len(), 2, "the message and the head it moved");
+	assert_eq!(facts[0].author, user, "the person says their own words");
+	assert_eq!(facts[0].op.counter, 1);
+	assert!(
+		matches!(facts[1].op.op, spine::Op::HeadMoved { .. }),
+		"the moved head is a register"
+	);
 }
 
 #[test]
@@ -609,7 +648,7 @@ fn a_torn_transcript_is_never_written_over() {
 	// sentence, and the bytes on disk are the same bytes after.
 	let mut tree = ConversationTree::new(id.to_string(), ClientMetrics::default());
 	tree.add_node(None, make_msg(Role::User, Some("hello")));
-	let err = save_conversation(user, &mut tree).unwrap_err();
+	let err = save_conversation(None, user, &mut tree).unwrap_err();
 	assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
 	assert!(err.to_string().contains("damaged"), "{err}");
 	assert_eq!(std::fs::read_to_string(&path).unwrap(), torn);

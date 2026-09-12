@@ -161,7 +161,11 @@ fn app(db: LockedAtomic<DBAuth>, ceremony: Arc<Ceremony>) -> Router {
 		)))
 		.merge(super::public_routes())
 		.layer(axum::middleware::from_fn(auth::validate::authenticate))
-		.with_state(AppState { db, ceremony })
+		.with_state(AppState {
+			db,
+			ceremony,
+			record: Arc::new(auth::session::Record::open()),
+		})
 }
 
 pub(crate) fn build(method: &str, uri: &str) -> axum::http::request::Builder {
@@ -206,6 +210,7 @@ pub(crate) async fn login_as(
 		.with_state(AppState {
 			db: db.clone(),
 			ceremony: ceremony.clone(),
+			record: Arc::new(auth::session::Record::open()),
 		});
 	let res = router
 		.oneshot(

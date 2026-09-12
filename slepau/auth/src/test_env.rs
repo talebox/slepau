@@ -108,10 +108,10 @@ pub fn init() {
 		unsafe { std::env::set_var("K_ROOT_PUB", &root_pub) };
 		// FIXME: Audit that the environment access only happens in single-threaded code.
 		unsafe { std::env::set_var("POOL_FOLDER", &pool_root) };
-		// Read the record once, here and not from whichever test happens to
-		// resolve first: the reader is a `OnceLock`, and a thread that got
-		// there before the paths were set would leave it reading nothing for
-		// the rest of the process.
+		// Resolve the record here, before any test runs, so a path that didn't
+		// take fails in the fixture instead of in whichever test happens to
+		// read the record first. The reader is per-call, so this asserts the
+		// paths above, not a cache someone else primed.
 		assert!(
 			crate::session::doc_in_force().is_some(),
 			"the test record has to be the one `session::resolve` reads"
@@ -141,7 +141,8 @@ pub fn init() {
 fn node_public() -> [u8; 32] { common::wire::WireKey::from_bytes(NODE_SEED).public() }
 
 /// The box's own signer: the same key [`Signer::open`](crate::session::Signer::open)
-/// builds from `K_NODE` and the record [`init`] installed.
+/// builds from `K_NODE` and the record [`init`] installed — the two things a
+/// [`Record`](crate::session::Record) reads.
 ///
 /// Fixtures that go through a door get it for free (`ends::mint`); the ones
 /// that shape claims by hand sign with it directly, then [`doc`] is what

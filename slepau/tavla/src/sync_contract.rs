@@ -118,6 +118,8 @@ async fn rig(bodies: Bodies, gate: Arc<Semaphore>) -> AppState {
 		// Nothing here shuts anything down, and no test drives the socket
 		// loop — the receiver is the state's, not this rig's.
 		shutdown_rx: tokio::sync::watch::channel(()).1,
+		// No node key in a test process: saves stay file-only here.
+		writer: None,
 	}
 }
 
@@ -293,7 +295,7 @@ fn drain(rx: &mut broadcast::Receiver<ResourceMessage>) { while rx.try_recv().is
 async fn a_scripted_turn_reads_whole_at_every_point() {
 	let mut ping_rx = pings();
 	let id = conversation::u32_to_proquint(0x5EED_0001);
-	conversation::delete_conversation(USER, &id).ok();
+	conversation::delete_conversation(None, USER, &id).ok();
 
 	// Three POSTs will reach the upstream: the tool round, the answer
 	// round, and the second turn (the one that gets stopped).
@@ -486,7 +488,7 @@ async fn a_plain_openai_client_still_streams_sse_on_the_post() {
 	// `[DONE]`. No caught_up, no named events, nothing else.
 	let _keep_sender_alive = pings();
 	let id = conversation::u32_to_proquint(0x5EED_0002);
-	conversation::delete_conversation(USER, &id).ok();
+	conversation::delete_conversation(None, USER, &id).ok();
 
 	let (tx, rx) = mpsc::unbounded_channel::<Bytes>();
 	let bodies: Bodies = Arc::new(Mutex::new(VecDeque::from([rx])));

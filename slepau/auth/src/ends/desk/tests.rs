@@ -28,7 +28,11 @@ fn app(db: LockedAtomic<DBAuth>, ceremony: Arc<Ceremony>) -> Router {
 				.layer(axum::middleware::from_fn(auth::validate::flow::only_admins)),
 		)
 		.layer(axum::middleware::from_fn(auth::validate::authenticate))
-		.with_state(AppState { db, ceremony })
+		.with_state(AppState {
+			db,
+			ceremony,
+			record: Arc::new(auth::session::Record::open()),
+		})
 }
 
 async fn knock(

@@ -192,6 +192,13 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   `promises.toml` pendings (notably 16, notifications), the library-ingest
   and kurji-view work, `dacru`'s remaining phases, and the per-area
   `TO_FIX.md` ledgers.
+- **The family range has a code review (`docs/code_review_2026-09-11.md`):**
+  the work above read for quality, 2026-09-11 — the admission predicate
+  copied into eight relays, restored marks seeded by auth only, the seal
+  lane's corpus-sized `marks()`, the fold's order rule repeated in all
+  eight services. Q1–Q8 landed 2026-09-12; Q9–Q12 (the rename's residue,
+  size and door cost, doc claims the code doesn't hold, a warning gate
+  blind on a warm cache) are open.
 - **The gaps that still cost real money:** the client's residue (F7),
   kurji's bytes half, and the deletions with their promise
   restatement. The engine and discovery are live and matrix-proven;

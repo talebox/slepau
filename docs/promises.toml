@@ -172,11 +172,9 @@ covers = [
 	"dacru/src/takeout/mod.rs:a_takeout_lands_every_photo_with_its_album_and_its_date",
 	"dacru/src/takeout/mod.rs:a_second_run_over_the_same_tree_is_one_have_and_nothing_more",
 	"dacru/src/takeout/mod.rs:a_re_run_that_forgot_everything_makes_no_second_record",
+	"slepau/talebox/tests/it/takeout.rs:a_takeout_landed_at_the_real_door_files_its_album_a_told_date_and_joins_by_hash",
 	"scripts/drill.nu",
 	"scripts/test.nu",
-]
-pending = [
-	"the Takeout importer's *carry* now runs against a real node (`test drill`'s takeout leg: real media, real have/blobs/tree, and the node asked afterwards whether it holds every photo). What no lane asserts against the real door is the *shape* it files \u2014 `arrival.path`, the told rung and the `by_hash` join are still the scripted fake's promises, because nothing reads a landed record's fields back over HTTP. A `talebox` `it` cell calling `takeout::run` against a real node and then reading the record would close it; the module is already shaped as a library for exactly that.",
 ]
 
 [[promise]]
@@ -281,10 +279,10 @@ covers = [
 	"slepau/vreji/src/pulse.rs:an_amber_that_sits_three_days_reaches_the_admins",
 	"slepau/vreji/src/pulse.rs:the_verdict_a_box_boots_with_is_a_baseline_not_an_edge",
 	"slepau/vreji/src/pulse.rs:a_screen_that_is_open_hears_the_safety_ping",
+	"web/apps/vreji/verdict.test.js",
 	"scripts/test.nu:test fed",
 ]
 pending = [
-	"the screen itself: `web/apps/*` renders the safety view and has no test. Partly unblocked now that `web/package.json` runs `apps/**/*.test.js`.",
 	"'amber 3+ days, or any red' notifying root admins: the watcher exists now (`slepau/vreji/src/pulse.rs`) and its clock is a parameter, so both legs \u2014 the edge into red, and an amber that has held three days \u2014 are asserted on a clock a test moves without sleeping. What no test yet drives is the join to the phone: the cells stand a counter where `push::wake(@admins)` goes, so 'the watcher really calls the pusher' rests on reading one line. Closing it needs an `it` cell that drives a real box's verdict to red, which would use the per-box `PUSH_PATH` the notify suite already sets.",
 ]
 
@@ -305,6 +303,13 @@ covers = [
 	"slepau/talebox/tests/it/notify.rs:a_booking_wakes_the_admins_and_approving_empties_the_view",
 	"slepau/talebox/tests/it/notify.rs:a_share_wakes_the_person_it_names",
 	"slepau/vreji/src/pulse.rs:a_transition_tells_the_admins_once_and_holding_tells_them_no_more",
+	"slepau/vreji/src/pulse.rs:a_box_that_has_never_drilled_is_due",
+	"slepau/vreji/src/pulse.rs:a_box_that_drilled_just_now_is_not_due",
+	"slepau/vreji/src/pulse.rs:a_drill_older_than_the_year_is_due_again",
+	"slepau/vreji/src/pulse.rs:a_due_drill_a_box_comes_up_in_waits_out_the_settling_period",
+	"slepau/vreji/src/pulse.rs:a_drill_that_comes_due_while_the_box_runs_is_told_once",
+	"slepau/vreji/src/pulse.rs:a_drill_that_comes_due_tells_the_admins_once",
+	"common/src/push.rs:a_registry_written_after_the_last_read_is_seen_at_once",
 	"app/src-tauri/src/notify.rs:the_shell_paths_are_the_islands_own",
 	"app/src-tauri/src/notify.rs:an_informational_row_is_said_once_per_thing",
 	"app/src-tauri/src/notify.rs:an_answerable_row_keeps_no_seen_state",
@@ -324,7 +329,7 @@ covers = [
 	"app/src-tauri/src/notify.rs:only_a_platform_with_a_voice_speaks_off_its_own_pings",
 ]
 pending = [
-	"the 'restore drill due' row has its clock and no evidence to read: `pool::exit::drill` writes nothing to the log, so there is no last-drill record to be a year old, and nothing the watcher could compare. It needs one `node_drill` line at the end of the drill plus an arm beside the amber one \u2014 the same shape, not new machinery.",
+	"the 'restore drill due' row landed 2026-09-12: the bin writes `node_drill` after a drill, `pulse` reads its newest row, and the interval is a year. Its clock is tested in-process; what no lane drives is a real box coming up due with a `PUSH_PATH` and taking the wake — a box that comes up due waits out the boot settling period, so the notify suite would wait ~15 minutes for it.",
 	"the Android half is code and not yet proof: there is no NDK on the build box, so the Kotlin (`gen/android/.../{Doorbell,Wake,Notices}.kt`), the UnifiedPush connector and the JNI door in `wake::android` compile nowhere in CI. What *is* asserted is everything above that door \u2014 the address store, the enrolment body's `push` and its `null` withdrawal, the budget a doorbell runs, and the JSON the door hands back. What is not: that a registration against a real distributor answers, that a wake with the app killed outlives the connector's ten-second lock, and that a tap on a cold start reaches the note rather than the app. Needs Phase 9's device pass; the checklist is on `app/TO_FIX.md`.",
 	"iOS: UnifiedPush has no floor on that platform, so the phone half there is APNs or nothing. Named in the design and not built; nothing on the node changes when it is, because a registration already carries its `kind` uninterpreted.",
 ]

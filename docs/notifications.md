@@ -1,10 +1,10 @@
 # Notifications — the ping crosses the edge
 
 Status: **built, 2026-09-07** — the transport, the resolver, the two
-admin wakes, the desktop's stay-up and its attention budget. What is not
-built is named at the foot (§Honest residue) and in promise 16's
-`pending`: the restore-drill row, which waits on a record rather than a
-clock, and iOS. How the family hears about the few
+admin wakes, the desktop's stay-up and its attention budget; the
+restore-drill row followed 2026-09-12. What is not built is named at the
+foot (§Honest residue) and in promise 16's `pending`: the Android device
+pass and iOS. How the family hears about the few
 things worth hearing — on the desktop, on the phone, and eventually
 through a pocket — without the node storing a single notification.
 This is promise 16's transport ("the carrier learns when, never what")
@@ -105,19 +105,19 @@ screen per arrival, and a strip is not a bubble. Nothing here carries
 lanli's stream; its pings stay unaddressed cache nudges, and the
 pusher rightly ignores them.
 
-Two rows deliberately quiet in v1:
+One row deliberately quiet in v1:
 
 - **Update available** gets no push: the desktop checks on `Online` and
   a slow ticker (it stays up now — see the client half), the phone
   checks on whatever wake it next gets, and the home island's strip is
   already the truth. A release is never urgent enough to spend a wake
   on.
-- **Restore drill due** turned out to wait on a *record*, not a clock.
-  The clock landed with the watcher (`pulse::Clock`), and "amber 3+ days"
-  landed with it — but `pool::exit::drill` writes nothing to the log, so
-  there is no last-drill to be a year old and nothing to compare. One
-  `node_drill` line at the end of the drill makes this a second arm beside
-  the amber one rather than new machinery.
+
+**Restore drill due** landed 2026-09-12: the bin writes the
+`node_drill` row at the end of a drill, `pulse` reads its newest
+column-0 stamp, and a box that is due (never drilled, or a year silent)
+tells the admins once beside the amber arm — a box that comes up due
+waits out the same settling period a red does.
 
 ## The node half
 
@@ -373,8 +373,8 @@ no counts of bytes.
 - **The endpoint host learns timing** — one POST per debounce window
   per event burst. A family hosting its own distributor keeps even
   that at home; the payload is empty either way.
-- **"Amber 3+ days" landed with the clock**; the restore drill did not,
-  because it was waiting on a record and not on time (above).
+- **"Amber 3+ days" and the restore drill landed with the clock**; the
+  drill needed a record first (`node_drill`, 2026-09-12).
 - **A federated household can poke one endpoint twice.** A `Ping` carries
   `users`, so a peer's ping wakes local registrations — which is right,
   and is what makes a write at north reach a phone registered at south.

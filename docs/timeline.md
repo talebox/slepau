@@ -290,15 +290,26 @@ multi-family as a list of keys. **Finish:** acceptance items 1, 2 and 9.
 only cross-box redirect left; blind stays ciphertext-only; prefix routing,
 `foreign()`, page 307s, `common::stage`, `client::demote` and
 `common::fenced` for multi-writer datasets are deleted with promises 2, 6,
-11 and 17 restated in the same commits. **Finish:** the deletions wave's
-lanes green. **Detail:** `docs/family_cutover.md`, `docs/promises.toml`.
+11 and 17 restated in the same commits. **Landed 2026-09-12** (routing
+and the home claim; one-writer `stage`/`demote` stay, per
+`replication.md` step 7): `c9129b9b`, `18ad25b4`, `0fed6d34`, promises
+restated in `574b2263`. **Finish:** the deletions wave's lanes green —
+`test e2e` and `test app` are; a full `test fed` run is owed.
+**Detail:** `docs/family_cutover.md`, `docs/promises.toml`.
 
 ### G8 — Day one is seamless
 The robustness findings closed or explicitly *ugly-but-fine*; the library
 ingests through any door unattended; notifications arrive on Android, web
 and desktop within promise 16's budget; kurji's placards and views land;
 trash, history, recovery and revocation each have a road a day-to-day user
-reaches; the voice audit done; no dead ends. **Detail:**
+reaches; the voice audit done; no dead ends. **Landed so far
+(2026-09-12):** the restore-drill notification (`f2f17506`-era pulse with
+`node_drill`), the safety screen's test (`web/apps/vreji/verdict.js` +
+its cells), and promise 9's takeout shape cell against a real door
+(`tests/it/takeout.rs`). **Still owed:** the webview lanes
+(`docs/app_testing.md` lanes 2–3), the voice audit (no owner),
+promise 17's cross-box revocation leg, and the Android device pass the
+campsite provides. **Detail:**
 `docs/robustness_2026-09-06.md`, `docs/kurji_planner.md`,
 `docs/dacru.md`, `docs/talebox_plan.md`, the `TO_FIX.md` ledgers.
 

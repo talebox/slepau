@@ -279,7 +279,7 @@ covers = [
 	"slepau/vreji/src/pulse.rs:an_amber_that_sits_three_days_reaches_the_admins",
 	"slepau/vreji/src/pulse.rs:the_verdict_a_box_boots_with_is_a_baseline_not_an_edge",
 	"slepau/vreji/src/pulse.rs:a_screen_that_is_open_hears_the_safety_ping",
-	"web/apps/vreji/verdict.test.js",
+	"web/common/utils/verdict.test.js",
 	"scripts/test.nu:test fed",
 ]
 pending = [

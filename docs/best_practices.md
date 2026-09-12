@@ -40,12 +40,13 @@ can't. Most edits stop at the first two rows.
   commands, and a **pre-push hook** chaining them is the standing
   recommendation. It is what "every gate runs on every push" actually
   means here.
-- **A warning is not noise.** `agent check --warnings` prints nothing on
-  a clean tree; plain `agent check` hides them, which is exactly why the
-  rule exists. A finished migration's leftovers — unused imports,
-  orphaned helpers — are the classic residue: delete them in the commit
-  that finishes the migration. Fix a warning or `#[allow]` it with the
-  reason on the line above; never `#[allow]` bare.
+- **A warning is not noise.** `agent check --warnings` on a clean tree
+  shows cargo's own transcript and `check OK`, nothing else; plain
+  `agent check` hides warnings, which is exactly why the rule exists. A
+  finished migration's leftovers — unused imports, orphaned helpers — are
+  the classic residue: delete them in the commit that finishes the
+  migration. Fix a warning or `#[allow]` it with the reason on the line
+  above; never `#[allow]` bare.
 
 ## 2. One spelling per seam
 
@@ -189,7 +190,7 @@ re-litigates it:
 
 ## 10. Before you call it done
 
-- [ ] `agent fmt` clean, and `agent check --warnings` prints nothing.
+- [ ] `agent fmt` prints `fmt OK`, and `agent check --warnings` shows no warnings.
 - [ ] The touched crate's tests green; `agent guards` clean; `agent nginx`
       when routing changed; `test matrix` when the engine did.
 - [ ] Any spelling you migrated is deleted, or burn-downed with an owner.

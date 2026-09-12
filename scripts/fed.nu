@@ -75,6 +75,7 @@ use stack.nu [
 ]
 use weather.nu [weather_spawn, weather_stop, weather_read, weather_set, weather_ports]
 use build.nu [cargo_profile]
+use lease.nu *
 
 # Where the lane lives unless told otherwise — the three fed lanes share one
 # home in the lane registry (stack.nu's `lanes`).
@@ -82,7 +83,36 @@ export def fed_dir []: nothing -> string { $env.PWD | path join (lanes).fed_nort
 
 # The lane's home, expanded — every command takes `--dir` and defaults it
 # here, once (docs/dedup_2026-08-30.md 3.3).
-export def fed_t [dir: any]: nothing -> string {
+#
+# The default is a *live lease* first — a run whose shift moved it to
+# `.tmp/fed/<shift>` — then the registry home. `fed up` itself uses
+# `fed_base`: it must not adopt a standing lane's home as its new base.
+#
+# `--env`: the resolved home's lease carries the shift, so every caller
+# that then reads `fed_ports` (`fed status`, `fed box up`, `fed link up`, …)
+# sees the same numbers the lane was raised on. A home with no lease marker
+# leaves the caller's shift alone.
+export def --env fed_t [dir: any]: nothing -> string {
+	let t = if ($dir | is-not-empty) {
+		lease_resolve $dir
+	} else {
+		let live = (lane_leases | where {|l| ($l | get -o suite) == "fed" and $l.live })
+		if ($live | is-empty) { fed_dir } else {
+			$live | sort-by started | last | get home | path expand
+		}
+	}
+	let marker = $"($t)/lease.json"
+	if ($marker | path exists) {
+		let m = (try { open $marker } catch { null })
+		let shift = $m | get -o shift
+		if $shift != null { $env.TALEBOX_LANE_SHIFT = ($shift | into string) }
+	}
+	$t
+}
+
+# Where a *new* fed run lives unless told otherwise: the registry's home,
+# never a live lease's (which is a lane already standing).
+export def fed_base [dir: any]: nothing -> string {
 	$dir | default (fed_dir) | path expand
 }
 
@@ -546,7 +576,12 @@ export def "fed up" [
 	load_env_dev
 
 	let root = $env.PWD
-	let t = (fed_t $dir)
+	let base = (fed_base $dir)
+	# A shift of our own, or the one an outer suite already holds. Set before
+	# any port is read, so all three boxes' lanes move together.
+	let lease = (lane_lease "fed" $base ($FED_BOXES | each {|b| fed_lane $b }) --weather=$weather)
+	$env.TALEBOX_LANE_SHIFT = ($lease.shift | into string)
+	let t = ($lease.home | path expand)
 	let cargo = (cargo_profile $release)
 	let profile = $cargo.profile
 	let bins = (["--bin" "talebox" "--bin" "gen_key"] | append (if $weather { ["--bin" "tcima"] } else { [] }))
@@ -564,8 +599,11 @@ export def "fed up" [
 
 	rm -rf $t
 	# `fed join` lays out the rest; this one is needed before it, because
-	# `gen_key` writes the family's PASETO keyring into it.
+	# `gen_key` writes the family's PASETO keyring into it. The lease marker
+	# lands before anything that can fail, so a bring-up that dies half-way
+	# still releases its shift from the lane's own home.
 	mkdir $"($t)/keys"
+	lease_mark $t $lease
 	for box in $FED_BOXES {
 		let home = (fed_home $t $box)
 		fed_nginx_render $t $box
@@ -686,6 +724,7 @@ export def "fed down" [--dir: string] {
 	}
 	weather_stop $"($t)/weather"
 	sleep 300ms
+	lane_release $t
 }
 
 # What's up on the lane, from the pid files and the routing table's ports.

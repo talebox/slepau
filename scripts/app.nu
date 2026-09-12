@@ -240,9 +240,9 @@ export def "app stack" [
 		}
 	}
 
-	stack down
+	stack down --dir $stack.dir
 	if $code != 0 {
-		print $"Stack run failed, logs in (stack_dir)/logs/"
+		print $"Stack run failed, logs in ($stack.dir)/logs/"
 		error make {msg: "stack run failed"}
 	}
 }

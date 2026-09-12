@@ -9,6 +9,7 @@
 use env.nu *
 use nginx.nu *
 use build.nu *
+use lease.nu *
 use weather.nu [weather_spawn, weather_stop, weather_ports]
 
 # Every lane the repo can raise: the lane home a suite passes as `--dir`
@@ -385,7 +386,13 @@ export def "stack up" [
 	build web
 
 	let root = $env.PWD
-	let t = ($dir | default (stack_dir) | path expand)
+	let base = ($dir | default (stack_dir) | path expand)
+	# A shift of our own, or the one an outer suite already holds. Set before
+	# anything derives a port, so every reader below — the env tables, the
+	# nginx render, the weather twins — moves together.
+	let lease = (lane_lease $label $base ["stack"] --weather=$weather)
+	$env.TALEBOX_LANE_SHIFT = ($lease.shift | into string)
+	let t = ($lease.home | path expand)
 	let ports = (stack_ports)
 	let cargo = (cargo_profile $release)
 	let profile = $cargo.profile
@@ -402,8 +409,12 @@ export def "stack up" [
 	cargo build ...$cargo.args ...$svc_bins --bin gen_key ...$doc_bin ...$weather_bins
 
 	# The renderer owns the directory and wipes what it writes into, which is
-	# also how the stack's data is wiped — so it goes first.
+	# also how the stack's data is wiped — so it goes first. The lease marker
+	# lands before anything that can fail, so a bring-up that dies half-way
+	# still releases its shift from the lane's own home.
 	rm -rf $t
+	mkdir $t
+	lease_mark $t $lease
 	nginx render stack --out $t --web $"($root)/web/dist" --media-dir $"($t)/media" --media-cache-dir $"($t)/media_cache" --quiet
 	mkdir ...($STACK_SERVICES | each {|n| $"($t)/vreji_($n)" }) $"($t)/vreji_node" $"($t)/media" $"($t)/media_cache"
 
@@ -506,24 +517,37 @@ export def "stack up" [
 # The door goes dark: nginx stops, the services stay warm. What a phone
 # leaving wifi sees (connection refused) — the airplane-mode step of the
 # app lane (docs/app_testing.md).
+# Where a stack lives. The base is the registry's home; a *leased* run's
+# home may be a shift subdirectory beside it (lease.nu's `lease_home`), so
+# every command that takes `--dir` resolves through here: explicit dir
+# first, then the newest live `stack` lease, then the base.
+def stack_home [dir: any]: nothing -> string {
+	if ($dir | is-not-empty) { return (lease_resolve $dir) }
+	let live = (lane_leases | where {|l| ($l | get -o suite) == "stack" and $l.live })
+	if ($live | is-empty) { return (stack_dir) }
+	($live | sort-by started | last | get home | path expand)
+}
+
 export def "stack pause-door" [--dir: string] {
-	let t = ($dir | default (stack_dir) | path expand)
+	let t = (stack_home $dir)
 	kill_pidfile $"($t)/logs/nginx.pid"
 }
 
 # …and the door returns.
 export def "stack resume-door" [--dir: string] {
-	let t = ($dir | default (stack_dir) | path expand)
+	let t = (stack_home $dir)
 	nginx start $t
 }
 
 # Tears a stack down. Best-effort: SIGINT propagates to the process group, so
-# the pids are often already gone by the time we look.
+# the pids are often already gone by the time we look. Releases the lane's
+# lease, so the ports are free the moment `down` returns.
 export def "stack down" [--dir: string] {
-	let t = ($dir | default (stack_dir) | path expand)
+	let t = (stack_home $dir)
 	print "[stack] cleaning up…"
 	for name in ($STACK_SERVICES | append [talebox nginx]) {
 		kill_pidfile ($t | path join $"logs/($name).pid")
 	}
 	weather_stop $"($t)/weather"
+	lane_release $t
 }

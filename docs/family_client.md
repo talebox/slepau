@@ -318,7 +318,8 @@ format, and `client::hosts` (a different `hosts`). The cutover wave owns
 ## The waves
 
 Gates are `scripts/agent.nu`'s wrappers; each wave also ends on
-`agent fmt` and `agent check --warnings` (clean — it prints nothing).
+`agent fmt` and `agent check --warnings` (a clean run ends `fmt OK` and
+`check OK`).
 One agent per wave; the write set is the whole of it; a file listed in
 one wave is not edited by another wave at the same time.
 

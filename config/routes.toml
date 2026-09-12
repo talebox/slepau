@@ -234,6 +234,11 @@ union = "/pool/union/"
 directory = "/f/"
 
 # Port offsets and nginx ports per lane.
+#
+# A test suite leases a *shift* on top of these offsets (scripts/lease.nu):
+# `TALEBOX_LANE_SHIFT` moves every port in the lane family together, so two
+# agents can run the same suite on one machine. The table's relative layout
+# is still the only thing that knows the shape; the lease only moves it.
 [lanes.dev]
 offset = 0
 nginx = 8000

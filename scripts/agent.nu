@@ -47,39 +47,60 @@ def cargo_errors [args: list<string>] {
 	if $run.exit_code != 0 { exit $run.exit_code }
 }
 
-# `cargo check` — the workspace, or one package. Silent when clean;
-# `--warnings` shows the full cargo output, warnings included.
+# The line every `agent *` command ends on, and the rule in front of it:
+# success is stated (`check OK`), failure is the command's own transcript
+# and code — never an `OK` after something that didn't. The external runs
+# through `complete` so its exit code is read directly; a plain external
+# call in a nu script does not update `$env.LAST_EXIT_CODE` (0.115), so it
+# cannot answer that question.
+def ok_when [label: string, run: closure] {
+	let r = (do $run out+err>| complete)
+	if ($r.stdout | is-not-empty) { print --no-newline $r.stdout }
+	if $r.exit_code != 0 { exit $r.exit_code }
+	print $label
+}
+
+# `cargo check` — the workspace, or one package. Prints `check OK (what)`
+# when it passes; failures keep their full detail. `--warnings` shows the
+# full cargo output, warnings included.
 export def "agent check" [package?: string, --warnings] {
 	agent_env
 	let pkg = if ($package | is-empty) { ["--workspace"] } else { ["-p" $package] }
+	let what = if ($package | is-empty) { "workspace" } else { $package }
 	if $warnings {
-		cargo check ...$pkg
+		ok_when $"check OK \(($what)\)" { cargo check ...$pkg }
 	} else {
 		cargo_errors [check ...$pkg --quiet --message-format json]
+		print $"check OK \(($what)\)"
 	}
 }
 
 # `cargo test` — the workspace, or one package, or one module of it:
 # `agent test`, `agent test common`, `agent test talebox first_boot::`.
 # Per-test lines and warnings are dropped; failures keep their full detail.
-# `--warnings` shows the full cargo output, warnings included.
+# Ends `test OK (scope)` — the filter the run actually used, so a transcript
+# of several runs can tell them apart. `--warnings` shows the full cargo
+# output, warnings included.
 export def "agent test" [package?: string, filter?: string, --warnings] {
 	agent_env
 	let pkg = if ($package | is-empty) { ["--workspace"] } else { ["-p" $package] }
-	let filter = if ($filter | is-empty) { [] } else { [$filter] }
+	let wanted = if ($filter | is-empty) { [] } else { [$filter] }
+	let scope = if ($package | is-empty) { "workspace" } else if ($filter | is-empty) { $package } else { $"($package) ($filter)" }
 	if $warnings {
-		cargo test ...$pkg --quiet ...$filter -- --color never
+		ok_when $"test OK \(($scope)\)" { cargo test ...$pkg --quiet ...$wanted -- --color never }
 	} else {
 		cargo_errors [
-			test ...$pkg --quiet --message-format json ...$filter -- --color never
+			test ...$pkg --quiet --message-format json ...$wanted -- --color never
 		]
+		print $"test OK \(($scope)\)"
 	}
 }
 
-# `cargo fmt --check` — prints the offending diffs, changes nothing.
+# `cargo fmt --check` — prints the offending diffs and `fmt OK` when
+# clean; changes nothing.
 export def "agent fmt" [] {
 	agent_env
-	cargo fmt --check
+	ok_when "fmt OK" { cargo fmt --check }
 }
 
 # The production web bundles (`build web`): skip-if-newer, into `web/dist`.
@@ -89,12 +110,14 @@ export def "agent fmt" [] {
 export def "agent web" [] {
 	agent_env
 	build web
+	print "web OK"
 }
 
 # `nginx -t` on every rendered flavor (`nginx check`).
 export def "agent nginx" [] {
 	agent_env
 	nginx check
+	print "nginx OK"
 }
 
 # Every guard recovers (AGENTS.md; `common::utils::LockRecover`).
@@ -107,7 +130,7 @@ export def "agent nginx" [] {
 # it wanted 54 `#[allow]`s (docs/ram.md, G2).
 #
 # Two escape hatches, each demanding a reason: `// raw guard: …` above one
-# site, `//! raw guards: …` for a whole file. Clean prints nothing.
+# site, `//! raw guards: …` for a whole file. Ends `guards OK` when clean.
 export def "agent guards" [] {
-	python3 scripts/gates/guard_scan.py .
+	ok_when "guards OK" { python3 scripts/gates/guard_scan.py . }
 }

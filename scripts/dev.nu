@@ -13,6 +13,7 @@
 use env.nu *
 use nginx.nu *
 use stack.nu [spawn_service, pid_alive, pid_of, kill_pidfile, free_ports, assert_spawned, tail_logs, lanes, fed_req]
+use lease.nu *
 use build.nu *
 
 # Where the dev lane keeps its pids and logs — the lane registry's row
@@ -341,10 +342,12 @@ export def "dev logs" [name?: string] {
 
 # The pid files a lane writes. `--all` is every lane in the registry
 # (stack.nu's `lanes`, docs/dedup_2026-08-30.md 1.2) plus every rendered
-# nginx prefix — never a hand-kept list, which is how `.tmp/app_e2e` got lost.
+# nginx prefix and every leased run's home (lease.nu) — never a hand-kept
+# list, which is how `.tmp/app_e2e` got lost.
 def pidfiles [all: bool]: nothing -> list<string> {
 	let globs = if $all {
 		(lanes | values | get run | each {|d| $"($d)/*.pid" })
+		| append (lane_leases | where live | get home | each {|h| $"($h)/**/*.pid" })
 		| append ".tmp/nginx/*/logs/*.pid"
 	} else {
 		[$"((lanes).dev.run)/*.pid" ".tmp/nginx/dev/logs/*.pid"]
@@ -352,12 +355,16 @@ def pidfiles [all: bool]: nothing -> list<string> {
 	$globs | each {|g| glob $g } | flatten
 }
 
-# Every port config/routes.toml names, in any lane it names.
+# Every port config/routes.toml names, in any lane it names — plus every
+# port a live lease holds, so `--all` can see (and free) a shifted lane.
 def all_ports []: nothing -> list<int> {
-	((load_routes).lanes | columns)
+	let table = ((load_routes).lanes | columns)
 	| each {|lane| route_ports $lane | values }
 	| flatten
-	| uniq
+	let leased = (lane_leases | where live | each {|l|
+		$l.lanes | each {|ln| route_ports $ln --shift $l.shift | values } | flatten
+	} | flatten)
+	$table | append $leased | uniq
 }
 
 # Is anything bound to this port? `fuser` exits non-zero when nothing is.
@@ -380,11 +387,45 @@ export def "dev down" [--all, --force] {
 		rm -f $pidfile
 	}
 	if $all { free_ports (all_ports) --signal $signal } else { sleep 300ms }
+	if $all {
+		# The kills above are the ground truth; the leases go with them, so
+		# the ports are claimable the moment this returns.
+		for l in (lane_leases) {
+			lane_release ($l.home | path expand)
+			lane_forget $l
+		}
+	}
 	print "[dev] stopped"
 }
 
+# The rows a leased run contributes to `dev status --all`: its pid files,
+# its suite's label, and the port the routing table says each name answers
+# on — a fed box's path (`north/logs/talebox.pid`) says which lane it runs.
+def leased_procs []: nothing -> list<record> {
+	lane_leases | where live | each {|l|
+		glob $"($l.home)/**/*.pid" | each {|f|
+			let name = ($f | path basename | str replace ".pid" "")
+			let rel = ($f | path relative-to $l.home | path split)
+			# A shift-0 home's recursive glob also sees the runs *under* it
+			# (`.tmp/fed/1000/...`); those belong to that run's own lease. A
+			# lane's pid files are at most three deep (`box/logs/x.pid`).
+			if ($rel | length) > 3 { null } else {
+				let key = if $name == "talebox" { "web" } else { $name }
+				let port = if ($rel | length) >= 3 {
+					let box = ($rel | get (($rel | length) - 3))
+					(route_ports $"fed_($box)" --shift $l.shift | get -o $key)
+				} else {
+					(route_ports $l.lane --shift $l.shift | get -o $key)
+				}
+				{lane: $l.suite, name: $name, pid: (pid_of $f), up: (pid_alive $f), port: $port}
+			}
+		} | compact
+	} | flatten
+}
+
 # What's running, from the pid files and the routing table's ports. `--all`
-# covers every lane, and adds any port answering that no pid file explains.
+# covers every lane — the registry's and every live lease's — and adds any
+# port answering that no pid file explains.
 export def "dev status" [--all]: nothing -> table {
 	let known_lanes = if $all { lanes } else { {dev: (lanes).dev} }
 	let procs = ($known_lanes | transpose lane info | each {|it|
@@ -404,7 +445,7 @@ export def "dev status" [--all]: nothing -> table {
 		{lane: $lane, name: "nginx", pid: (pid_of $f), up: (pid_alive $f), port: ((route_ports (if $lane in $route_lanes { $lane } else { "dev" })).nginx)}
 	})
 
-	let known = ($procs | append $nginxes)
+	let known = ($procs | append $nginxes | append (leased_procs))
 	if not $all { return $known }
 
 	let seen = ($known | where up | get port | compact)

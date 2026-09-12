@@ -151,6 +151,17 @@ on 8000, `docker` +500, `stack` +120 with nginx on 8123) and is rendered by
 disposable prefix directory. No nginx config is hand-edited or rewritten in
 place; `nginx check` renders every flavor and runs `nginx -t` on it.
 
+**Suites lease a shift, so parallel agents can run the same lane.**
+`stack up`/`fed up` take an exclusive *shift* (`scripts/lease.nu`) before they
+derive a port: shift 0 keeps the familiar doors, the next run moves the whole
+lane family by +1000 (step 200, up to +4800), and its home moves to
+`.tmp/<lane>/<shift>` so nothing shares a db, pool or pid file. The shift is
+exported as `TALEBOX_LANE_SHIFT` and read by `lane_offset`/`route_ports`/
+`nginx render`, so every consumer follows without knowing. `dev status --all`
+lists leased runs; `dev down --all` kills them and releases their shifts.
+A stale lease (dead shell, no live lane pid files) is reclaimed automatically;
+`TALEBOX_LANE_SHIFT=<n>` pins one deliberately.
+
 ```nu
 # Bring scripts into scope (do this in every new terminal)
 source scripts/source.nu
@@ -196,8 +207,10 @@ agent's `sh`), wrap commands like this:
 
 **Agents: use the `agent *` commands** — they load the env themselves and
 keep output plain (no color, no progress bars) and small: warnings are
-dropped, compile errors and full failure details are kept. A clean `agent
-check` prints nothing. Pass `--warnings` to `agent check`/`agent test` only
+dropped, compile errors and full failure details are kept. Every wrapper
+ends with a one-line verdict — `check OK (what)`, `test OK (scope)`,
+`fmt OK`, `web OK`, `nginx OK`, `guards OK` — so a quiet transcript is
+never a question mark. Pass `--warnings` to `agent check`/`agent test` only
 when the task is actually about warnings:
 
 ```sh

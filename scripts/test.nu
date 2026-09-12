@@ -159,7 +159,7 @@ export def "test e2e" [--release, --one-binary] {
 			web/e2e/inbox.test.js
 			web/e2e/one_login.test.js
 		] $e2e_env
-	} {|| stack down --dir (e2e_dir) } --logs $"($stack.dir)/logs/"
+	} {|| stack down --dir $stack.dir } --logs $"($stack.dir)/logs/"
 }
 
 # The app shell, headless, over the real stack: web/e2e/shell.test.js drives
@@ -210,7 +210,7 @@ export def "test app" [--release] {
 		# shell.test.js leaves the door standing \(its `after` restores nginx\),
 		# and the weather file starts from clear skies on the same stack.
 		node_tests [web/e2e/shell.test.js web/e2e/shell_weather.test.js] $e2e_env
-	} {|| stack down --dir (app_e2e_dir) } --logs $"($stack.dir)/logs/"
+	} {|| stack down --dir $stack.dir } --logs $"($stack.dir)/logs/"
 }
 
 # ── the drill: a library moves in ──────────────────────────────────────
@@ -270,12 +270,14 @@ export def "test drill" [
 	let dacru = $"($env.PWD)/target/($cargo.profile)/dacru"
 
 	let corpus = (drill_corpus (drill_corpus_dir) --gb $gb --from $from)
-	let t = ($env.PWD | path join (drill_dir))
 	# The scrub knob rides the environment into the spawned box — the one
 	# thing this lane changes about how the node runs, and it says so below.
 	let stack = (with-env {POOL_SCRUB_EVERY_SECS: $DRILL_SCRUB_SECS} {
-		stack up --dir $t --release=$release --one-binary --label "drill" --seed $"($DRILL_USER):($DRILL_PASS)"
+		stack up --dir ($env.PWD | path join (drill_dir)) --release=$release --one-binary --label "drill" --seed $"($DRILL_USER):($DRILL_PASS)"
 	})
+	# The leased home, not the registry base: the corpus lives outside it
+	# (`drill_corpus_dir`), dacru's data inside.
+	let t = ($stack.dir | path expand)
 	let node = $stack.node
 	let data = $"($t)/dacru"
 	mkdir $data

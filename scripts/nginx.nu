@@ -15,17 +15,31 @@ export def load_routes []: nothing -> record {
 }
 
 # A lane's port offset (`dev` = 0, `docker` = +500, `stack` = +120).
-export def lane_offset [lane: string = "dev"]: nothing -> int {
+#
+# `--shift` (or `TALEBOX_LANE_SHIFT`, set by a lane lease — scripts/lease.nu)
+# moves the whole lane family at once, so two suites can run side by side on
+# one machine. Zero everywhere a human types a command.
+export def lane_offset [lane: string = "dev", --shift: int]: nothing -> int {
 	let lanes = (load_routes).lanes
-	if $lane in $lanes { ($lanes | get $lane).offset } else { 0 }
+	let base = if $lane in $lanes { ($lanes | get $lane).offset } else { 0 }
+	$base + ($shift | default (lane_shift))
 }
 
-# Every port for a lane: `{auth: 4121, chunk: 4122, …, web: 4120, nginx: 8123}`.
-export def route_ports [lane: string = "dev"]: nothing -> record {
+# The run's shift: `TALEBOX_LANE_SHIFT` as a number, 0 when unset.
+export def lane_shift []: nothing -> int {
+	$env | get -o TALEBOX_LANE_SHIFT | default "0" | into int
+}
+
+# Every port for a lane: `{auth: 4121, chunk: 4122, …, web: 4120, nginx: 8123}`,
+# shifted when `--shift` (or the lease's env var) says so.
+export def route_ports [lane: string = "dev", --shift: int]: nothing -> record {
 	let r = load_routes
 	let lanes = $r.lanes
-	let off = (lane_offset $lane)
-	let nginx = if $lane in $lanes { ($lanes | get $lane | get -o nginx | default 80) } else { 80 }
+	let shift = ($shift | default (lane_shift))
+	let off = (lane_offset $lane --shift $shift)
+	let nginx = if $lane in $lanes {
+		(($lanes | get $lane | get -o nginx | default 80) + $shift)
+	} else { 80 }
 	$r.slepau
 	| transpose name svc
 	| reduce -f {web: ($r.web.port + $off), nginx: $nginx} {|it, acc|
@@ -479,7 +493,7 @@ export def "nginx render" [
 		routes: $routes
 		offset: $offset
 		web: $web_root
-		listen: ($listen | default $base.listen)
+		listen: ($listen | default ($base.listen + (lane_shift)))
 		ipv6: $base.ipv6
 		ssl: $base.ssl
 		access_log: $base.access_log

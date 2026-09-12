@@ -1,17 +1,22 @@
 # The app, end to end — headless seams and real pixels
 
-Status: **the headless lanes are green** — `app_headless`
+Status: **lanes 1 and 2 are green** — `app_headless`
 (`app/src-tauri/src/bin/headless.rs`, feature `headless`), the `test app`
 lane in `scripts/test.nu` (with `stack pause-door` / `stack resume-door` as
-the airplane-mode primitive), `web/e2e/shell.test.js` (12/12), and its
-weather cousin `shell_weather.test.js` (9/9, `docs/net_testing.md`). Both
-lanes boot **key first**: `stack up` mints the stack's family (root key +
-signed record) and `test app` exports `TALEBOX_ROOT`/`TALEBOX_RECORD`; no URL
-is handed to the shell, and the weathered shell takes the shim's road as the
-invite's `at` before any scenario runs. **Lane 2 (the webview seam, pixels)
-is still a plan.** The rest of this doc is the handoff as written: a next
-agent should be able to build each remaining lane from here without
-re-deriving the design.
+the airplane-mode primitive): `web/e2e/shell.test.js` (12/12), its weather
+cousin `shell_weather.test.js` (9/9, `docs/net_testing.md`), and
+`web/e2e/webview.test.js` (3/3) — the real `bridge.js`, chunk `store.js` and
+`SocketDB` over the same bin, which is what lets a member-facing claim
+("the note is in my list") be asserted where the member looks. Every lane
+boots **key first**: `stack up` mints the stack's family (root key + signed
+record) and `test app` exports `TALEBOX_ROOT`/`TALEBOX_RECORD`; no URL is
+handed to the shell, and the weathered shell takes the shim's road as the
+invite's `at` before any scenario runs. **Lane 3 — pixels — is still a
+plan**, and the *webview engine* differences (the asset protocol,
+`tauri://localhost` storage, wry's `pushState`) stay outside every lane:
+only `app run --bundled` on a real device can speak to them. The rest of
+this doc is the handoff as written: a next agent should be able to build
+lane 3 from here without re-deriving the design.
 
 ## Why
 
@@ -31,12 +36,16 @@ injectable `make_socket`. Every layer has a headless double **except the
 app shell** — `app/src-tauri`'s `core/`, `commands.rs`, `http.rs`,
 `protocol.rs` — which is exactly where all four bugs live.
 
-Two lanes fix that, in order:
+Three lanes fix that, in order:
 
 1. **Headless seams** — the shell driven like `client_headless`, over the
    real stack, with airplane mode as a scenario step. Catches logic-at-the-
    seams bugs (all four above).
-2. **Pixels** — described user flows through a real rendered UI, asserting
+2. **The webview seam** — the *real* `bridge.js`, `SocketDB` and chunk
+   `store.js` on top of that same bin, in Node. Catches "the core is right
+   but the member's screen is wrong": the store's own values, its offline
+   overlays, its honesty store.
+3. **Pixels** — described user flows through a real rendered UI, asserting
    layout facts and capturing screenshots at every checkpoint, across
    screen sizes. Catches "gears grayed out", "pill covers the close
    button" — facts no headless lane can see.
@@ -195,29 +204,56 @@ here, not from scratch:
   modified, value (10-line/200-char preview), access?, staged?}` — the
   overlay synthesizes `{id, modified, value}`, which the Views page eats.
 
-## Lane 2 — the webview seam, `web/e2e/webview.test.js`
+## Lane 2 — the webview seam, `web/e2e/webview.test.js` **(built)**
 
 Same stack, same `app_headless` — now with the **real webview JS** on top,
-in Node:
+in Node. `test app` runs it after lane 1, over the same stack and the same
+door (one teardown for the whole lane):
 
-- Load the real `bridge.js` exactly as `app/src/bridge.test.js` does
+    node --test --import ./web/e2e/aliases.mjs web/e2e/webview.test.js
+
+- The real `bridge.js` is loaded exactly as `app/src/bridge.test.js` does
   (`new Function(readFileSync(...))`, fake globals) — but instead of
-  canned `invoke` answers, **proxy `__TAURI__.core.invoke` and
-  `event.listen` over `app_headless`'s stdio**. `listen("talebox://socket")`
-  subscribes to the bin's stdout events; `invoke("socket_send")` writes a
-  line.
+  canned `invoke` answers, **`__TAURI__.core.invoke` and `event.listen`
+  are proxied over `app_headless`'s stdio**. `event.listen("talebox://socket")`
+  receives the bin's `{"event":"socket",…}` stdout lines as Tauri
+  payloads; `invoke("socket_send")` writes a
+  `{"cmd":"socket_send",…}` line. Tagged stdout lines are command
+  replies, untagged ones are events.
 - On top of that, real `SocketDB` (`web/common/stores/socket.ts` — already
   Node-safe, injectable `make_socket`) and the real chunk `store.js`.
+  `@stores/bridge.ts` is imported *after* `bridge.js` has run, so its
+  `make_socket` is the bridge's.
 
-Now "create a note offline" is asserted where the member looks: the
-store's views actually contain the row.
+Three tests, one walkthrough:
 
-**Known cost:** `store.js` imports Parcel aliases (`@stores/…`, `@utils/…`)
-which Node can't resolve (docs/testing.md, "Web unit tests"). Fix once
-with a tiny Node resolve hook (`node --import ./web/e2e/aliases.mjs`)
-mapping the aliases from `web/package.json`'s `alias` table to
-`web/common/`. Keep it in `web/e2e/` — the unit-test convention
-(dependency-free modules) stays as it is.
+1. **online** — `actions.chunks.new` mints a note through the store, the
+   node acks it, the store's `views/notes` lists it, and an independent
+   client sees it at `/chunk/chunks/<id>`;
+2. **door dark** — the store's own `pending$` says `offline`, `new`
+   journals a second note, and the store's `views/notes` carries it as a
+   preview row within `SocketDB`'s 15 s, not as a blank list;
+3. **door returns** — `pending$` reports the drain (count 0, online,
+   dated), the store re-asks its views and still holds the note, and the
+   node's truth is asked again by an independent client (Node's *own*
+   `fetch`: the bridge patched the global one, and a request the core
+   carried would not be a second pair of eyes).
+
+`web/e2e/aliases.mjs` is the tiny Node resolve hook this section used to
+promise (`node --import`): it maps `web/package.json`'s alias table into
+`web/common/`, roots project-absolute imports (`/common/utils/utils`) at
+`web/`, and gives extensionless imports an extension (`.ts`, then `.js`,
+`.mjs`) — plus one shim for `svelte/store`, whose `Writable` type
+`notifications.ts` imports in a value position that Node's type stripping
+keeps and the runtime can't link. It lives in `web/e2e/`; the unit-test
+convention (dependency-free modules) stays as it is.
+
+**What lane 2 still cannot see** (kept named, not papered over): everything
+webview-engine-specific — the `asset://`/`tauri://` asset protocol, storage
+under `tauri://localhost`, `pushState` under wry, the Android WebView's
+quirks. Node is not a browser: lane 2 proves the *seam logic* through real
+platform-independent code, and lane 3 / `app run --bundled` owns the
+engine.
 
 ## Lane 3 — pixels: described user flows, screenshots, screen sizes
 
@@ -307,7 +343,7 @@ browser is enough to start).
 | 2 | `app_headless` bin | ~300 lines, mirrors `client_headless` |
 | 3 | `test app` lane + nginx pause/resume primitive | scripts only |
 | 4 | `shell.test.js` scenarios 1–5 (red first) | the real work; **fix the bugs against them** |
-| 5 | alias resolve hook + `webview.test.js` | medium |
+| 5 | alias resolve hook + `webview.test.js` | **built** — `web/e2e/{aliases.mjs,webview.test.js}`, 3/3 inside `test app` |
 | 6 | ws-to-stdio shim + Playwright + flows 1–4 | medium |
 | 7 | flows 5–6, size matrix, artifact upload | incremental |
 

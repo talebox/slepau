@@ -64,10 +64,15 @@ def run_suite [
 # One `node --test` invocation per file, in the given order, on purpose: the
 # *first* register on a fresh db bootstraps the super admin + Default site,
 # and auth's rate limiter is per-ip for the whole run. `node --test <glob>`
-# would sort the files and run them concurrently.
-def node_tests [files: list<string>, suite_env: record]: nothing -> int {
+# would sort the files and run them concurrently. `--flags` are extra
+# `node` arguments for one file (e.g. the webview lane's resolve hook).
+def node_tests [
+	files: list<string>
+	suite_env: record
+	--flags: list<string> = []
+]: nothing -> int {
 	for f in $files {
-		with-env $suite_env { ^node --test $f }
+		with-env $suite_env { ^node --test ...$flags $f }
 		sleep 1sec
 	}
 	0
@@ -191,7 +196,9 @@ export def "test e2e" [--release, --one-binary] {
 # scenario step, not a mock). See docs/app_testing.md. Then shell_weather.test.js
 # runs the same shell behind the tcima shim (`stack up --weather`) for what a
 # signal can't express: a slow, silent or flapping door (docs/net_testing.md,
-# instrument 2, step 5).
+# instrument 2, step 5). Lane 2 (web/e2e/webview.test.js) puts the *real*
+# bridge.js, store.js and SocketDB on the same bin: the member's own views,
+# offline creates and the drain home.
 export def "test app" [--release] {
 	load_env_dev
 	no_incremental
@@ -233,6 +240,10 @@ export def "test app" [--release] {
 		# shell.test.js leaves the door standing \(its `after` restores nginx\),
 		# and the weather file starts from clear skies on the same stack.
 		node_tests [web/e2e/shell.test.js web/e2e/shell_weather.test.js] $e2e_env
+		# Lane 2, on the same stack and door: the real bridge and the real
+		# stores over a fresh app_headless. Node can't resolve the bundles'
+		# aliases (`@stores/…`) without the hook (web/e2e/aliases.mjs).
+		node_tests [web/e2e/webview.test.js] $e2e_env --flags ["--import" "./web/e2e/aliases.mjs"]
 	} {|| stack down --dir $stack.dir } --logs $"($stack.dir)/logs/"
 }
 

@@ -54,8 +54,9 @@ nu -c 'source scripts/source.nu; agent test talebox revocation::'
 nu -c 'source scripts/source.nu; test matrix'
 
 # The shell minus the webview (app_headless) against the stack, with the
-# door going dark and back mid-scenario, then the same shell behind the
-# weather shim (docs/app_testing.md, docs/net_testing.md).
+# door going dark and back mid-scenario; then the real bridge.js + chunk
+# store.js on top of that same bin (lane 2, Node); then the shell behind
+# the weather shim (docs/app_testing.md, docs/net_testing.md).
 nu -c 'source scripts/source.nu; test app'
 
 # The drill (docs/timeline.md, the camping trip's kit item): a library moves
@@ -111,7 +112,7 @@ nu -c 'source scripts/source.nu; fed down'
 | Two nodes (`test fed`) | The federation as two processes: the join ceremony driven through the real CLI, one connection per pair, a doc signed at north fencing south, the directory answering a bare key and carrying a new epoch between boxes, heads propagating and a wound-back node carried forward again, `/x/{id}` resolving at both rendered nginx doors, and a box whose record address moves still dialing through its card | `scripts/fed.nu` + `test fed` in `scripts/test.nu` | ⏳ **2026-09-12: green through M1 and both directory checks, then stopped by hand** at the address-moves setup assertion — the move/restore legs and the walkthroughs are owed a full run. Last complete green 2026-09-11: M1 + five walkthroughs, 55 checks |
 | The matrix (floor A) | Synthetic scenarios over topology × membership × weather × ops, in-process under paused time with invariants at quiescence: the two-root fork, the poison pill, the epoch chasm, the firehose, the roaming journal, the lagging watcher — catalog, floors and findings in `docs/matrix.md` | `slepau/talebox/src/fed/tests/{matrix,conn_driver}.rs`; the blind hunts in `fed/tests/{blind,conn_blind}.rs`, `blob/tests/blind.rs`, `tests/it/anchor_blind_*.rs` | ✅ `test matrix`; every finding so far fixed red-first |
 | The drill (`test drill`) | A library moving in, unattended: a generated corpus (nested folders by year, a size ladder from a note to a 24 MB video, byte-identical duplicates, a `node_modules` for the skip ladder, two symlinks, one unreadable) or a real one via `--from`, through `dacru ingest`/`watch --once`/`takeout` against one `talebox` box. Judged, not narrated — the manifest, the receipt and the node's own have-protocol have to agree, and an empty walk is a failure rather than a pass; a re-run makes zero calls to the blob door, measured at nginx's log; a `kill -9` mid-send converges with nothing lost and nothing extra; the scrub is clean and the screen shows only the one-household amber, which is the strongest thing a pool of one can be | `scripts/drill.nu` + `test drill` in `scripts/test.nu` | ✅ 11 checks — 2,112 files / 301.8MB in 5m50s on 2026-09-12 (the library alone 4m10s, most of it sealing originals into the pool; the pre-bytes-half run was ~58 s). Verified to 13,849 files / 2.0GB |
-| The shell (`test app`) | `app_headless` — the real `core.rs`/`commands.rs`/`http.rs` with no webview — over the real stack: offline creates and deletes, cached views and bytes, the drain order on reunion, with the door stopped and restarted mid-scenario; then the same shell behind the `tcima` shim (slow / silent / flapping) | `web/e2e/shell.test.js`, `web/e2e/shell_weather.test.js`, `app/src-tauri/src/bin/headless.rs` | ✅ lane 1 of `docs/app_testing.md`; lanes 2–3 (webview seam, pixels) not built |
+| The shell (`test app`) | `app_headless` — the real `core.rs`/`commands.rs`/`http.rs` with no webview — over the real stack: offline creates and deletes, cached views and bytes, the drain order on reunion, with the door stopped and restarted mid-scenario. Lane 2 puts the app's own JS on that bin: the real `bridge.js` proxied over its stdio, real `SocketDB` and chunk `store.js`, asserting the member's list holds an offline create and drains home. Then the same shell behind the `tcima` shim (slow / silent / flapping) | `web/e2e/shell.test.js`, `web/e2e/webview.test.js` (+ `web/e2e/aliases.mjs`, the Node alias hook), `web/e2e/shell_weather.test.js`, `app/src-tauri/src/bin/headless.rs` | ✅ lanes 1–2 of `docs/app_testing.md` (12/12, 3/3; weather 9/9); lane 3 (pixels) not built |
 
 ## Conventions
 
@@ -494,13 +495,15 @@ The promotion convention, in the order a failure walks it:
   `vreji::log_node_now` because an `exec` doesn't flush the queued log
   writer. Any *other* record still in that queue when a node re-execs is
   lost, and nothing tests for it — the queue is deliberately best-effort.
-- The Tauri shell (`app/`) has no automated *webview* run: the webview
-  matrix (WebKitGTK, Android System WebView) is a manual tax, and the
-  Android lane needs an SDK/NDK the harness doesn't have. Its *own* seams
-  (`socket_send` → cache fallback, the offline overlays, the front door)
-  are driven headless by `test app` (`web/e2e/shell.test.js` over
-  `app_headless`); what is still by hand is pixels and the real webview —
-  lanes 2–3 of `docs/app_testing.md`.
+- The Tauri shell (`app/`) has no automated *webview-engine* run: the
+  webview matrix (WebKitGTK, Android System WebView) is a manual tax, and
+  the Android lane needs an SDK/NDK the harness doesn't have. Its *seams*
+  are driven headless by `test app`: `web/e2e/shell.test.js` over
+  `app_headless` (lane 1), and `web/e2e/webview.test.js`, which puts the
+  real `bridge.js`/`SocketDB`/`store.js` on that same bin (lane 2, Node —
+  no browser, no wry). What is still by hand is pixels, and the engine
+  facts a browser can't have: the asset protocol, `tauri://localhost`
+  storage, `pushState` under wry — lane 3 of `docs/app_testing.md`.
 - `client`'s `conn` loop now has the fake transport it was waiting for: a
   test-only connector seam (`Config::connector`, the same shape as
   `fed::Node`'s) hands the session a websocket over an in-memory pipe,

@@ -203,8 +203,22 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   for the `Result<_, String>` burn-down — the `TALEBOX_NODE` sweep, the
   `placement doc` sentences and the app's laxer invite parser all landed
   with F7 and Q9.
-- **The gaps that still cost real money:** kurji's bytes half's S3
-  retirement, and the deletions with their promise restatement. The engine and discovery are live and matrix-proven;
+- **A second review (`docs/code_review_2026-09-12.md`) came back with no
+  highs:** the mediums are `media_get`'s size (549 lines, past the §5
+  witness) and two status lines since caught up; the lows are the eighth
+  hand-built per-IP governor, one new `Result<_, String>`, W8's owed
+  matrix row and a stale test count.
+- **C4's deletions landed 2026-09-12:** prefix routing, `foreign()` and
+  page 307s are gone (`/x/{id}` resolves locally; a blob's holder is the
+  only 307), and the home claim went down to its `node` claim kind, its
+  picker and its config row — promises 11/2/6 restated (`c9129b9b`,
+  `18ad25b4`, `0fed6d34`). One-writer `stage`/`demote` stay, per
+  `replication.md` step 7.
+- **The gaps that still cost real money:** kurji's S3 (the undo's bytes
+  question is `fare`'s now; the eviction and a kurji `fold_over` are
+  owed — `fold_over` needs a compact base or a streaming install in
+  `common/src/spine`), `media_get`'s split, G3's offer set, and the
+  day-one robustness work (G8) the camping trip needs. The engine and discovery are live and matrix-proven;
   everything else is disciplined work the docs already specify.
 
 ---

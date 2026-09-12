@@ -47,6 +47,8 @@ covers = [
 	"slepau/kurji/src/ends.rs:deleting_one_tenant_of_a_blob_keeps_the_bytes_for_the_other",
 	"slepau/kurji/src/ingest.rs:two_ingests_of_one_photo_make_one_record",
 	"slepau/chunk/src/db/tests.rs:a_fast_forward_checks_its_base_where_it_applies",
+	"slepau/chunk/src/db/spine.rs:adopting_facts_materializes_the_fold_whatever_the_order",
+	"slepau/talebox/src/fed/tests/matrix/chunk.rs:a_partitioned_pair_converges_to_one_state_and_one_conflict_copy",
 	"client/src/canon.rs:a_transient_4xx_keeps_the_op_queued",
 	"dacru/src/canon.rs:a_401_mid_drain_keeps_the_birth_and_its_spool",
 	"dacru/src/canon.rs:a_rewrite_the_journal_refuses_leaves_the_old_version_alone",
@@ -135,6 +137,7 @@ covers = [
 	"client/src/journal/tests.rs:a_note_the_owner_never_heard_of_is_re_homed_in_the_log_it_drains_from",
 	"client/src/journal/tests.rs:a_runs_drafts_leave_the_queue_when_its_head_drains",
 	"client/src/demote/tests.rs:forty_edits_to_one_note_make_one_conflict_copy",
+	"slepau/chunk/src/db/fold.rs:a_base_matching_edit_applies_and_a_concurrent_one_becomes_a_copy",
 	"web/e2e/core.test.js:a stale base comes back as a copy beside the original",
 	"web/e2e/inbox.test.js",
 ]

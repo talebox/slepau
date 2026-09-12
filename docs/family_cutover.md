@@ -54,7 +54,9 @@ verify}` (`service.rs:35-54`) keeps the pair — so only `K_PRIVATE`
 | C1 | serial, 1 agent | the fact envelope and the atomic union (`common` only) | `agent test common` |
 | C2 | parallel, 3 slices | the live receiver: node hop, chunk adapter, auth adapter; the lane split | `agent test chunk`, `agent test auth`, `agent test talebox union::`, `test matrix`, then `test fed --m1` |
 | C3 | serial, 1 agent | marks on every seal; `oplog_trim_marks` and the live floor | `agent test common`, `agent test pool`, `agent test kurji`, `test matrix` |
-| C4 | serial, later | deletions (foreign/307, prefix routing) + promise restatement | `test fed`, `test e2e`, `test app` |
+| C4 | serial, later | deletions (foreign/307, prefix routing, the home claim) + promise restatement | `test fed`, `test e2e`, `test app` |
+
+**C4 run status, 2026-09-12.** Items 1–2 landed: `foreign()`, `Placement::owner_of`/`Owned`, `Route::Owner` and the home claim (down to its `node` claim kind, its picker and its `config/claims.toml` row) are gone — `c9129b9b`, `18ad25b4`, `0fed6d34`. `/x/{id}` resolves locally, a foreign id 404s at the door, blob 307s stay. Item 3 stands as written (one writer keeps `stage`/`demote`/`fenced`). Item 4's promise 11 restatement and the 2/6 adds are in. `test e2e` is green on the merged tree; `test fed` and `test app` are owed a full run.
 
 C1 depends on C0 (the envelope must not grow defaults the clean cut
 exists to remove). `family_client.md`'s F-waves must not start before C0
@@ -475,9 +477,11 @@ chunk, kurji, progra and zarci take their head's marks through
 ## 6. C4 — the deletions (hooks now)
 
 After C2 is green on `test fed --m1`. Serial, one owner per file, gated
-on `test fed`, `test e2e`, `test app` — once.
+on `test fed`, `test e2e`, `test app` — once. **Items 1–2 built
+2026-09-12** (see the wave map's run status); item 3 stands; item 4's
+promise 11 and the 2/6 adds landed with them.
 
-1. **Prefix routing, `foreign()`, page 307s.** Delete
+1. **Prefix routing, `foreign()`, page 307s.** **Built 2026-09-12.** Delete
    `web/plane.rs::foreign` (`:208`), `Placement::owner_of` and `enum
    Owned` (`:56-108`), `Route::Owner` (`web.rs:363`) and its serve arm
    (`web.rs:~300`), and `route()`'s `foreign` call (`:426`). `/x/{id}`
@@ -489,7 +493,9 @@ on `test fed`, `test e2e`, `test app` — once.
    `a_universal_link_to_a_foreign_id_goes_to_its_owner`; rewrite the
    no-address/blind-owner cells over local resolution and re-aim
    `tests_dialed.rs`'s foreign rows at `Route::Proxy | Route::Resolve`.
-2. **The homing claim.** `CLAIM_HOME` (`auth/lib.rs:69`), `home_parse`,
+2. **The homing claim.** **Built 2026-09-12**, down to the `node` claim
+   kind, `is_node_name`, `Claims.svelte`'s picker and the `home` row in
+   `config/claims.toml` (`18ad25b4`, `0fed6d34`). `CLAIM_HOME` (`auth/lib.rs:69`), `home_parse`,
    `UserClaims::home`, `DBAuth::user_home`, `mint_with`'s home claim
    (`ends/mod.rs:126-137,186-188`) — the last consumer of a prefix.
 3. **`stage`/`demote`/`fenced` stay for one writer.** `replication.md`

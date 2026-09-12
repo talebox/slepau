@@ -364,7 +364,7 @@ fn wait_at_the_door(
 			// sealed to this box, the moment it first beacons the pen. Said
 			// here so nobody goes looking for a file to copy.
 			if v.tier != "blind" {
-				println!("  Family key: arrives over the wire, sealed to this box.");
+				println!("  Family key: it arrives on its own, just for this box.");
 			}
 			Ok(())
 		},

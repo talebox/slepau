@@ -26,10 +26,10 @@ use talebox::{VERSION, doc, first_boot, serve, settings, spine, status, update};
 #[command(
 	name = "talebox",
 	version = VERSION,
-	about = "The Talebox node \u{2014} every slepau in one process",
+	about = "The Talebox node \u{2014} every service in one process",
 	long_about = "Run with no subcommand to serve: auth, chunk, kurji and vreji \
 	              on their own ports, plus the embedded web dist.\n\
-	              The subcommands are the exit hatch (see `talebox export --help`); \
+	              The subcommands get your data out (see `talebox export --help`); \
 	              `verify` needs no keys at all."
 )]
 struct Cli {
@@ -41,8 +41,8 @@ struct Cli {
 enum Cmd {
 	/// Serve. The default, spelled out for a systemd unit that prefers it.
 	Serve,
-	/// The record — show it, sign the next one, push it to the peers.
-	/// Federation's control surface, and the only thing that mints an epoch.
+	/// The record — show it, sign the next one, hand it to the other boxes.
+	/// The household's story, and the only thing that makes a new epoch.
 	#[command(subcommand)]
 	Doc(doc::DocCmd),
 	/// Is my replica current? The merged `fed/*` view: peers, their epochs,
@@ -61,8 +61,8 @@ enum Cmd {
 	/// Two spellings because a human relocating the family's notes reaches
 	/// for the verb, and a human reading the ceremony reaches for the noun.
 	Checkout(doc::CheckoutArgs),
-	/// export / verify / import / drill / seal / escrow — `pool::cli`,
-	/// mounted, so there is one implementation and one wording.
+	/// export / verify / import / drill / seal / escrow — the same commands
+	/// the `pool` binary runs, so there is one implementation and one wording.
 	#[command(flatten)]
 	Pool(pool::cli::Cmd),
 }
@@ -201,10 +201,10 @@ fn main() {
 			print!(
 				"\
 					Hi, I'm Talebox 📦 {VERSION}!\n\
-	I'm every slepau this node runs, in one process — and the front door too.\n\
+	I'm every service in one process — and the front door too.\n\
 	\n\
 	Same ports, same config; the browser talks to me directly.\n\
-	`talebox --help` for the exit hatch.\n\
+	`talebox --help` to get your data out.\n\
 	\n\
 	"
 			);

@@ -100,7 +100,7 @@ impl RootArgs {
 
 #[derive(Args, Clone, Debug, Default)]
 pub struct PoolArgs {
-	/// Where blobs and heads live (default: $POOL_FOLDER, else ./pool).
+	/// Where the box's storage lives (default: $POOL_FOLDER, else ./pool).
 	#[arg(long, value_name = "DIR")]
 	pub pool: Option<PathBuf>,
 	#[command(flatten)]
@@ -122,16 +122,16 @@ pub enum Cmd {
 	/// Seal a file or a folder into the pool as one snapshot. The manual
 	/// trigger; the node's backup service is the automatic one.
 	Seal(SealArgs),
-	/// Pack heads and blobs into a sealed archive — or, with --decrypt,
+	/// Pack your things into a sealed archive — or, with --decrypt,
 	/// into ordinary files.
 	Export(ExportArgs),
 	/// Check an archive. Offline, and needs no keys at all.
 	Verify(VerifyArgs),
-	/// The same code backwards: land an archive's blobs and heads here.
+	/// The same code backwards: land an archive's things here.
 	Import(ImportArgs),
 	/// The yearly rehearsal: restore a kit for real, print what came back.
 	Drill(DrillArgs),
-	/// Escrow object #0 — the family's keys under a generated passphrase.
+	/// The recovery kit — the family's keys under a generated passphrase.
 	#[command(subcommand)]
 	Escrow(EscrowCmd),
 	/// The release channel — publish, inspect, stage, promote, roll back.
@@ -210,12 +210,12 @@ pub struct DrillArgs {
 
 #[derive(Subcommand, Clone, Debug)]
 pub enum EscrowCmd {
-	/// Seal the keyring under a freshly generated passphrase, store it as
-	/// pool object #0, and print the passphrase once. Write it down.
+	/// Seal your keys under a freshly generated passphrase and print it
+	/// once. Write it down.
 	Seal(EscrowSealArgs),
-	/// Open an escrow object and write the keys back into a folder.
+	/// Open a recovery kit and write the keys back into a folder.
 	Open(EscrowOpenArgs),
-	/// Say what an escrow object holds and what it will cost to open. No
+	/// Say what a recovery kit holds and what it will cost to open. No
 	/// passphrase needed — the envelope is public by design.
 	Show(EscrowShowArgs),
 }
@@ -588,7 +588,7 @@ fn escrow(cmd: EscrowCmd) -> PoolResult<()> {
 			// claim a cost that stalls or OOMs this box.
 			escrow.kdf.check_cost()?;
 			let passphrase = read_passphrase(args.passphrase_file.as_deref())?;
-			eprintln!("Deriving the key. This is meant to take about a second.");
+			eprintln!("Opening the kit. This is meant to take about a second.");
 			let secrets = escrow.open(&passphrase)?;
 			let written = if args.force {
 				secrets.overwrite_into(&args.out)?
@@ -599,8 +599,8 @@ fn escrow(cmd: EscrowCmd) -> PoolResult<()> {
 				println!("  restored {path:?}");
 			}
 			println!(
-				"\n{} secret(s) back in {:?}, owner-readable only. The node can boot\n\
-				 on these; `import` will now accept the kit's heads.",
+				"\n{} secret(s) back in {:?} — only you can read them.\n\
+				 Your box can boot on them; `import` will bring the kit's data back.",
 				secrets.len(),
 				args.out
 			);

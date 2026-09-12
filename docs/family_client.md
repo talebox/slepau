@@ -1,8 +1,9 @@
 # The client and the app — a key, and any box
 
 > **Status: F0 (the record a client can hold), F1 (the store and the
-> boot ladder), F2 (the `conn` split), F3 (target-first dialing) and F5 (the
-> app boots key-first) built 2026-09-11; F4, F6 and F7 not.** It owns the row
+> boot ladder), F2 (the `conn` split), F3 (target-first dialing), F4
+> (the renewal walk), F5 (the app boots key-first) and F6 (multi-family
+> and the chrome) built 2026-09-11; F7 not.** It owns the row
 > `docs/timeline.md` §5 gives it: the client core (`client/`) and the app
 > (`app/`) — key-first boot, the record cache, dialing and failover,
 > sessions, and what retires from `conn`. `docs/family.md` and
@@ -466,6 +467,24 @@ spoken name on the machine's status surface; `origin.js` and the account
 page's wording; islands keep working with no routing change. If a
 scenario lands, `test app` covers switching and the isolation of two
 families' queues; otherwise the unit tests plus `app check`.
+
+*As built:* `Shell::families()` reads the store's index in display order
+with the running root marked, and `family_switch(root)` is the same boot
+ladder as `family_set` from the key alone (offline by the cached record);
+the bridge (`app/src/bridge.js`, `web/common/stores/bridge.ts`) grows
+`family()`/`families()`/`switch_family(root)`. The identity card
+(`web/common/comps/Identity.svelte`) holds the list and switcher — a tap
+switches and does a full page load to `/app`, so every island re-mounts
+against the new family's journal, token and caches; a refusal is the
+core's sentence and the card is never a dead end. The spoken name (from
+`FamilyInfo.name`, never a config string) rides the one status surface:
+home's frame word (`Gears`) and every island's parked-gear title/aria
+(`Machine`). `origin.js` asks `bridge.family()` and caches the family's
+`at`; Account says "Home is `<name>` · `<box>`" and "Change family". No
+routing, `seam.js`, island or nginx change. Two-family queue isolation
+stays an end-to-end gap (the app lane mints one family), and
+`shell_weather.test.js`'s dead `TALEBOX_NODE` is F7's lane decision to
+make.
 
 **F7 — the residue and the promises.** Every line in the retire table's
 residue row; `promises.toml`'s promise 1 loses "home" and gains the

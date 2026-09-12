@@ -47,7 +47,7 @@
 	import { cover$, leaving$, leaving_dark$, arriving$, raised, UP, DOWN } from "@stores/cover";
 	import { CALM } from "@utils/calm";
 	import { HOME, SIZES } from "@stores/registry";
-	import { in_app, pending$ } from "@stores/bridge";
+	import { in_app, pending$, family_info } from "@stores/bridge";
 	import { socket_status$ } from "@stores/socket";
 	import { signed_out$ } from "@stores/user";
 	import { honesty_status } from "@utils/honesty";
@@ -55,6 +55,14 @@
 
 	$: entry = $island$ ?? HOME;
 	$: home = entry.name === HOME.name;
+
+	/**
+	 * The family this screen belongs to, by its spoken name — the record's
+	 * (`FamilyInfo.name`), never a URL. One read at boot, because a switch is
+	 * a full page load and the shell is mounted once: `Gears`'s frame says it
+	 * on home, `Machine`'s parked gear everywhere else.
+	 */
+	let family = null;
 
 	/**
 	 * Home's entrance, on **every** arrival — first page load included. A
@@ -266,6 +274,10 @@
 	$: bloom = still ? 0 : 200;
 
 	onMount(() => {
+		family_info().then(
+			(v) => (family = v?.name ?? null),
+			() => {}
+		);
 		const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
 		still = mq.matches;
 		const on_mq = (e) => (still = e.matches);
@@ -304,6 +316,7 @@
 		variant="hero"
 		sizes={SIZES}
 		safety={safety === "ok" ? null : safety}
+		word={family ?? "Talebox"}
 		entrance={arrivals}
 		from={handoff}
 		hold={!!$cover$}
@@ -334,11 +347,12 @@
      — just catching a dive); everywhere else it is the chrome and the launcher,
      and every pose change between them. It owns its transitions; the shell
      owns the wish. -->
-<Machine
+	<Machine
 	{entry}
 	{open}
 	{home}
 	{safety}
+	{family}
 	berth={$berth$}
 	side={machine_side}
 	sizes={SIZES}

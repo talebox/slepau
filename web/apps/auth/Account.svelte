@@ -31,11 +31,12 @@
 	 * (docs/ui/chrome.md, "Relocations").
 	 *
 	 * The **system strip** at the bottom is the device's row of the same page:
-	 * where home is (always the node's door — `share_origin`), and, inside the
-	 * app, the build you run, a "Check for updates" that shares the home
-	 * strip's comparison (`@utils/updates`), and "Change instance" — a real
-	 * page load out to the shell's screen (`/#change-node`), the one place
-	 * that can re-point the app. Sign out (this device) lives here too.
+	 * which family home is (its spoken name, and the box carrying it —
+	 * `family_get`), and, inside the app, the build you run, a "Check for
+	 * updates" that shares the home strip's comparison (`@utils/updates`),
+	 * and "Change family" — a real page load out to the shell's screen
+	 * (`/#change-node`), the one place that can add or move a family. Sign out
+	 * (this device) lives here too.
 	 */
 	import { user_claims, user_promise, user_assert_logged_in } from "@stores/user";
 	import { standing } from "@utils/standing";
@@ -47,7 +48,7 @@
 	import UserImg from "@comps/UserImg.svelte";
 	import { login, logout, second_to_pretty } from "@utils/utils";
 	import { ua_pretty } from "@utils/ua";
-	import { in_app, app_info } from "@stores/bridge";
+	import { in_app, app_info, family_info } from "@stores/bridge";
 	import { share_origin } from "@utils/origin";
 	import { app_href } from "@stores/registry";
 	import { check_update, linux_desktop, pacman_snippet } from "@utils/updates";
@@ -155,19 +156,33 @@
 	}
 
 	// ── your system ──
-	// Home is always the *node's* door — what this page phones home to. In a
-	// browser that's the page origin; in the app it's the configured node
-	// (`share_origin`, cached off the bridge), never the webview's
-	// tauri.localhost. The cache fills async at boot, so re-read it once the
-	// bridge has certainly answered.
+	// Home is the family's: its spoken name and the box it stands on, both out
+	// of the record the shell booted (`family_get`) — never an address typed
+	// anywhere. In a browser there is no family, so home is the page's own
+	// origin, which is all a link can promise there. The bridge answers async
+	// at boot, so re-read what it cached once it has.
 	let home = share_origin();
+	/** The family this shell is in; undefined in a browser or an older shell. */
+	let family;
+	/** The box the record put the core on — the host, for reading. */
+	let box = "";
 	/** `{version, target}` in-app; stays undefined in a browser or an older shell. */
 	let info;
-	if (in_app)
+	if (in_app) {
+		family_info().then((v) => {
+			family = v;
+			if (v?.at) {
+				try {
+					box = new URL(v.at).host;
+				} catch {}
+			}
+			home = share_origin();
+		});
 		app_info().then((v) => {
 			info = v;
 			home = share_origin();
 		});
+	}
 
 	let checking = false;
 	/** The button's last answer: `null` = couldn't ask, else `check_update`'s. */
@@ -325,12 +340,17 @@
 		<section class="strip fc">
 			<h2>Your system</h2>
 			<div class="row">
-				<span>Home is <code class="origin">{home}</code></span>
+				<span>
+					Home is <code class="origin">{family?.name ?? home}</code>
+					{#if family?.name && box}
+						<span class="hint">· <code>{box}</code></span>
+					{/if}
+				</span>
 				{#if in_app}
 					<!-- A real page load out of the SPA: the shell's own screen is
-					     the one place that can re-point the app (#change-node,
-					     app/src/shell.js). Journals are per node — nothing is lost. -->
-					<a class="btn" href="/#change-node">Change instance</a>
+					     the one place that can add or move a family (#change-node,
+					     app/src/shell.js). Journals are per family — nothing is lost. -->
+					<a class="btn" href="/#change-node">Change family</a>
 				{/if}
 			</div>
 			{#if in_app && info}
@@ -516,7 +536,8 @@
 	.session span {
 		color: var(--text-muted);
 	}
-	/* the node's door, undressed like `.name` so the row reads as one line */
+	/* the family's name (or, in a browser, the page origin), undressed like
+	   `.name` so the row reads as one line */
 	.origin {
 		padding: 0;
 		background: none;

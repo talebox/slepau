@@ -24,6 +24,8 @@
 
 	/** "ring" or "train" — the curve has no rim word */
 	export let pose = "ring";
+	/** the word the frame carries — "Talebox", or the family's spoken name */
+	export let word = "Talebox";
 	/** the solver's answer for that pose */
 	export let sol;
 	/** `{D, y0, slides}`, the loop the train's words ride. Null on the ring. */
@@ -67,7 +69,7 @@
 		<!-- centring rides a tspan inside the textPath (see TEXT_DY) -->
 		<text font-size={sol.font} class="rim-name" class:etched={etch}>
 			<textPath href="#rim-top" startOffset="50%"
-				><tspan dy={TEXT_DY}>Talebox</tspan></textPath
+				><tspan dy={TEXT_DY}>{word}</tspan></textPath
 			>
 		</text>
 		<text font-size={sol.font} class="rim-sub" class:etched={etch}>
@@ -95,7 +97,7 @@
 					transform="rotate({k ? 90 : -90} {sol.rim.x[k]} {conveyor.y0 + dy})"
 					x={sol.rim.x[k]}
 					y={conveyor.y0 + dy + b * sol.rim.font * cut - (k ? 0.2 : 0)}
-					>{k ? "your story" : "Talebox"}</text
+					>{k ? "your story" : word}</text
 				>
 			{/each}
 		</Conveyor>

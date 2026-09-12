@@ -14,7 +14,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Runtime, State};
 
 use crate::{
-	core::{self, FamilyInfo, Pending, Shell},
+	core::{self, FamilyEntry, FamilyInfo, Pending, Shell},
 	http::{self, HttpReply, HttpRequest, NO_FAMILY},
 };
 
@@ -36,6 +36,26 @@ pub async fn family_set<R: Runtime>(
 	let shell = shell.inner().clone();
 	info!("Setting the shell's family from what was pasted.");
 	shell.set_family(&app, &spec).await
+}
+
+/// What this install holds: one row per family, display order, the running
+/// one marked — the identity card's switcher reads it.
+#[tauri::command]
+pub fn families(shell: State<'_, Arc<Shell>>) -> Vec<FamilyEntry> { shell.families() }
+
+/// Moves to another family this install already holds. The same boot ladder
+/// as `family_set`, from the key alone: the cached record is the road, so a
+/// switch works offline. A failure leaves the old family running as if we
+/// were never asked.
+#[tauri::command]
+pub async fn family_switch<R: Runtime>(
+	app: AppHandle<R>,
+	shell: State<'_, Arc<Shell>>,
+	root: String,
+) -> Result<FamilyInfo, String> {
+	let shell = shell.inner().clone();
+	info!("Switching to another family this shell holds.");
+	shell.set_family(&app, &root).await
 }
 
 /// Forgets the token. Called by the shell's own sign-out button; a

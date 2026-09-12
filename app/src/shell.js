@@ -13,8 +13,10 @@
  *
  * Never an address. `family_set` takes the 64-hex root key or
  * `{root, secret?, at?}` and boots the family's record from it; an invite's
- * `at` is the first box dialed. Multi-family list and switch are F6's; this
- * screen only ever holds one.
+ * `at` is the first box dialed. The families already held are listed in the
+ * chrome's identity card (`web/common/comps/Identity.svelte`), which is also
+ * the switch; this screen is the *add* door behind `#change-node`, and it
+ * only ever holds the one family being set.
  *
  * Two behaviours worth knowing:
  *   - a family set *and* signed in, opened at `/` -> straight to the shell.

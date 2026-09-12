@@ -352,6 +352,7 @@ Two decisions worth knowing:
 | Command | Answers with |
 |---|---|
 | `family_get` / `family_set(spec)` | the active family (root, spoken name, first box, token) / boot a key or invite |
+| `families` / `family_switch(root)` | what this install holds, with the running one marked / boot another held family |
 | `logout` | clears the token; the journal stays for a re-login drain |
 | `socket_send(text, stream?)` | nothing; replies arrive as `talebox://socket`. `stream` defaults to `/chunk/stream` |
 | `write(resource, value, base?)` | queues a journal entry |
@@ -693,10 +694,11 @@ from the browser.
   (or `TALEBOX_ROOT`/`TALEBOX_RECORD`). A camera scan is the same string
   through the platform scanner — a device-pass item, named as a gap, not
   faked on the desktop.
-- **Share links until F6.** `web/common/utils/origin.js` still asks the
-  retired `node_get`; in-app share links fall back to the webview origin
-  until F6 points it at the family's `at`/`last_good`. The bridge itself
-  (`bridge.js`) already reads `family_get`.
+- **Share links** work again (F6): `web/common/utils/origin.js` asks the
+  bridge's `family()` and caches the family's `at` (`last_good` first), so
+  in-app share links and invite snippets name the box, not the webview
+  origin. `origin.js` still *exports* `node_origin` because
+  `InviteLink.svelte` imports it — a spelling F7 sweeps.
 - **iOS.** No lane at all: there is no Mac in this repo, so the scripts don't
   pretend to have one. `tauri.conf.json`'s `bundle.iOS` and
   `src-tauri/Info.ios.plist` (`NSAllowsLocalNetworking`, for a node at

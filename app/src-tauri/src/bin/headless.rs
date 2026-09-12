@@ -71,6 +71,12 @@ enum Cmd {
 		spec: String,
 	},
 	FamilyGet {},
+	/// Every family this install holds, the running one marked
+	Families {},
+	/// A move to a family already held, by its root key in hex
+	FamilySwitch {
+		root: String,
+	},
 	Pending {
 		#[serde(default)]
 		tag: Option<String>,
@@ -266,6 +272,11 @@ async fn dispatch(cmd: Cmd, handle: AppHandle<MockRuntime>, shell: Arc<Shell>) {
 			Err(reason) => out(json!({"event": "family", "error": reason})),
 		},
 		Cmd::FamilyGet {} => out(json!({"event": "family", "family": shell.family_info()})),
+		Cmd::Families {} => out(json!({"event": "families", "families": shell.families()})),
+		Cmd::FamilySwitch { root } => match shell.set_family(&handle, &root).await {
+			Ok(info) => out(json!({"event": "family", "family": info})),
+			Err(reason) => out(json!({"event": "family", "error": reason})),
+		},
 		Cmd::Pending { tag } => {
 			let p = shell.pending();
 			let mut v = serde_json::to_value(&p).unwrap_or_default();

@@ -25,6 +25,29 @@ export interface PendingState {
 	synced_at?: number
 }
 
+/**
+ * The family the shell is in (`core/family.rs`'s `FamilyInfo`). All four
+ * fields are null/absent on a fresh install; `signed_in` is only "do we hold
+ * a token", and a box is the one that answers whether it still works.
+ */
+export interface FamilyInfo {
+	/** The root public key in hex — the canonical ID */
+	root?: string | null
+	/** The spoken name, `losab_badub` — a display string only */
+	name?: string | null
+	/** The base of the box the core is standing on (or will dial first) */
+	at?: string | null
+	signed_in: boolean
+}
+
+/** One row of `families()`: what a switch takes, what a person reads. */
+export interface FamilyEntry {
+	/** The root public key in hex — what `switch_family` hands back */
+	root: string
+	name: string
+	active: boolean
+}
+
 export interface TaleboxBridge {
 	version: 1
 	/** WebSocket-shaped object over Tauri IPC, for SocketDB's make_socket */
@@ -41,6 +64,12 @@ export interface TaleboxBridge {
 	 * simply stays quiet without it.
 	 */
 	app_info?(): Promise<{ version: string; target: string }>
+	/** The family the shell is in, or a fresh install's empty answer. */
+	family?(): Promise<FamilyInfo>
+	/** Every family this install holds, display order, running one marked. */
+	families?(): Promise<FamilyEntry[]>
+	/** Moves to a family already held, by its root public key in hex. */
+	switch_family?(root: string): Promise<FamilyInfo>
 }
 
 const KINDS = ["ok", "offline", "syncing", "signed_out"]
@@ -135,3 +164,26 @@ export const app_info = (): Promise<
 	bridge?.app_info
 		? bridge.app_info().catch(() => undefined)
 		: Promise.resolve(undefined)
+
+/**
+ * The family the shell is in, or `undefined` in a browser / older shell.
+ * One read per caller at boot is enough: a switch is a full page load (the
+ * identity card lands on `/app`), so nothing here has to stay live.
+ */
+export const family_info = (): Promise<FamilyInfo | undefined> =>
+	bridge?.family ? bridge.family().catch(() => undefined) : Promise.resolve(undefined)
+
+/**
+ * Every family this install holds, display order, the running one marked.
+ * Empty in a browser and under a shell older than families — which is what
+ * keeps the identity card's switcher away where it means nothing.
+ */
+export const families = (): Promise<FamilyEntry[]> =>
+	bridge?.families ? bridge.families().catch(() => []) : Promise.resolve([])
+
+/**
+ * Moves to a family this install already holds. Resolves with the booted
+ * family; a refusal arrives as the core's own sentence, verbatim.
+ */
+export const switch_family = (root: string): Promise<FamilyInfo | undefined> =>
+	bridge?.switch_family ? bridge.switch_family(root) : Promise.resolve(undefined)

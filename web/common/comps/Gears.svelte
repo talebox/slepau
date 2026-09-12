@@ -204,6 +204,13 @@
 	 */
 	export let safety = null;
 	/**
+	 * The word cut into the frame — "Talebox" by default, the active family's
+	 * spoken name (`losab_badub`) when the shell passes one, so home's machine
+	 * says which family it belongs to (docs/family_client.md, F6). Only the two
+	 * poses that carry a word — ring and train — draw it; the curve never has.
+	 */
+	export let word = "Talebox";
+	/**
 	 * The frame's word, etched: an inverted bevel by geometry, never a filter.
 	 *
 	 * Off by default. It is a real cut — three copies riding three arcs — and it
@@ -1062,7 +1069,7 @@
 						</g>
 					{/each}
 					{#if variant === "hero"}
-						<Rim pose="train" {sol} {conveyor} {etch} {cut} />
+						<Rim pose="train" {sol} {conveyor} {etch} {cut} {word} />
 					{/if}
 					<!-- over each rack and its word, under the gears. stroke="none"
 					     matters — the svg's default stroke inherits to every child,
@@ -1100,7 +1107,7 @@
 						<Grain d={sol.grain} />
 					</g>
 					{#if variant === "hero"}
-						<Rim pose="ring" {sol} {etch} {cut} />
+						<Rim pose="ring" {sol} {etch} {cut} {word} />
 					{/if}
 				</Frame>
 			</g>

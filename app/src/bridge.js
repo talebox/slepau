@@ -14,6 +14,10 @@
  *   - `pending()` / `on_pending(cb)` -> the journal's state, for the
  *     offline-honesty widget and the grey checks.
  *
+ * …and the family seam — `family()`, `families()`, `switch_family(root)` —
+ * where `origin.js` and the identity card's switcher read and move between
+ * the families this install holds.
+ *
  * ---------------------------------------------------------------------------
  * Text, not binary, on the socket
  * ---------------------------------------------------------------------------
@@ -622,6 +626,14 @@
 		},
 		fetch: bridge_fetch,
 		pending: () => invoke("pending").catch(() => last_pending),
+		// What this install holds: the family the core is standing in, the
+		// list the identity card's switcher shows, and the quiet sibling of
+		// `family_set` that moves between them. A switch is the same boot
+		// ladder as a first run, from the key alone — the cached record is
+		// the road, so it works with nothing answering.
+		family: () => invoke("family_get"),
+		families: () => invoke("families"),
+		switch_family: (root) => invoke("family_switch", { root }),
 		// What build is running and for which machine — the home island's
 		// update strip compares this against the node's `/release/latest`.
 		app_info: () =>

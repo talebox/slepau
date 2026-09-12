@@ -289,6 +289,10 @@ reconnect loop stops until the sign-in, or until the page wakes into
 a session restored elsewhere. If a fact needs telling, it turns, jams
 or tints the machine; if it needs *reading*, it arrives as a card.
 
+The family's spoken name is part of identity, so it rides the one status
+surface (F6, 2026-09-11): home's frame word and each island's parked-gear
+title — never a second pill or badge.
+
 ### The tick contract — decided, and wired
 
 - **Sources.** Local saves/actions, and remote members' changes

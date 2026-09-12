@@ -128,6 +128,13 @@
 	export let frame_href = null;
 	/** the household, on the serration: "ok" | "warn" | "bad" */
 	export let safety = "ok";
+	/**
+	 * The family this screen belongs to, by its spoken name (`losab_badub`) —
+	 * null in a plain browser, and on a shell older than families. The machine
+	 * is the one status surface (docs/ui/chrome.md), so the name rides it: the
+	 * parked gear's hover title, with the island's own name beside it.
+	 */
+	export let family = null;
 	/** the shell is standing in home — the machine is dormant, its only job here
 	 * is to catch a gear clicked in the hero and dive it to another island. */
 	export let home = false;
@@ -1775,6 +1782,7 @@
 				class:plated
 				href={traveler.href}
 				style="--h:calc(var(--hue) + {traveler.hue});opacity:var(--lead-op, 1)"
+				title={family ? `${traveler.label} — ${family}` : traveler.label}
 				bind:this={lead_el}
 				on:click={on_lead}
 			>
@@ -1875,7 +1883,7 @@
 		<button
 			class="corner"
 			type="button"
-			aria-label="Open the launcher"
+			aria-label={family ? `Open the launcher — ${family}` : "Open the launcher"}
 			on:click={() => dispatch("open")}
 		></button>
 	{/if}

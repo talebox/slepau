@@ -10,6 +10,9 @@ import {
 	pending_default,
 	make_socket,
 	fetch as bridge_fetch,
+	family_info,
+	families,
+	switch_family,
 } from "./bridge.ts"
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -24,6 +27,15 @@ test("without a bridge nothing is in-app, nothing is pending", () => {
 	unsub()
 	assert.deepEqual(latest, { count: 0, resources: [], state: "ok" })
 	assert.deepEqual(get(pending$), pending_default())
+})
+
+test("a browser holds no family, and no switch to make", async () => {
+	// The identity card's family section hangs off the list being non-empty;
+	// in a browser it must stay away, and `origin.js` must fall back to the
+	// page's own origin rather than a box it could never reach.
+	assert.equal(await family_info(), undefined)
+	assert.deepEqual(await families(), [])
+	assert.equal(await switch_family("aa"), undefined)
 })
 
 test("a bridge's one-shot state, then its updates, reach the store", async () => {

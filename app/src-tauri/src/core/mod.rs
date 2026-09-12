@@ -43,7 +43,7 @@ use crate::{blob_cache::BlobCache, http::ShellUploader};
 mod family;
 mod paths;
 
-pub use family::FamilyInfo;
+pub use family::{FamilyEntry, FamilyInfo};
 
 /// chunk's socket path on the node, and its brotli-binary replies. This
 /// is the core's own stream: the journal drains over it, and it is the

@@ -53,6 +53,16 @@ pub struct FamilyInfo {
 	pub signed_in: bool,
 }
 
+/// One row of the identity card's family list: what a switch hands back (the
+/// canonical root in hex), what a person reads (the spoken name), and which
+/// one is running.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct FamilyEntry {
+	pub root: String,
+	pub name: String,
+	pub active: bool,
+}
+
 /// What a human typed on the first-run screen: the family key in hex, or
 /// the invite blob `{root, secret?, at?}`.
 #[derive(Debug, PartialEq, Eq)]
@@ -110,6 +120,23 @@ pub(crate) fn parse_root(text: &str) -> Option<[u8; 32]> {
 		*byte = u8::from_str_radix(text.get(i * 2..i * 2 + 2)?, 16).ok()?;
 	}
 	Some(out)
+}
+
+/// The index in its display order, the running family marked. A free function
+/// so a test can hand it a store; [`Shell::families`] supplies the live one.
+pub(crate) fn family_entries(
+	store: &Store,
+	active: Option<[u8; 32]>,
+) -> Vec<FamilyEntry> {
+	store
+		.families()
+		.into_iter()
+		.map(|entry| FamilyEntry {
+			active: active == Some(entry.root),
+			root: hex(&entry.root),
+			name: entry.name,
+		})
+		.collect()
 }
 
 /// The root key in hex — `FamilyInfo.root`'s spelling.
@@ -232,6 +259,13 @@ impl Shell {
 			at: self.target().map(|target| target.base),
 			signed_in: self.token().get().is_some(),
 		}
+	}
+
+	/// What this install holds, display order — the switcher's list. The
+	/// marked row is the shell's active family (the cell's root, or the key
+	/// we hold with no road yet), not necessarily the index's newest stamp.
+	pub fn families(&self) -> Vec<FamilyEntry> {
+		family_entries(&self.store, self.active_root())
 	}
 
 	/// The active cell, when a family booted.
@@ -392,6 +426,34 @@ mod tests {
 		assert!(err.contains("64-hex-digit"), "{err}");
 		// And a torn blob is a torn blob
 		assert!(Spec::parse(r#"{"root":"#).is_err());
+	}
+
+	#[test]
+	fn the_list_is_the_index_in_display_order_with_the_running_family_marked() {
+		let dir =
+			std::env::temp_dir().join(format!("talebox_family_list_{}", std::process::id()));
+		std::fs::remove_dir_all(&dir).ok();
+		let store = Store::open(&dir).unwrap();
+		let a = parse_root(KEY).unwrap();
+		let b = parse_root(&"ab".repeat(32)).unwrap();
+		store.switch(&a).unwrap();
+		store.switch(&b).unwrap();
+
+		let entries = family_entries(&store, Some(b));
+		assert_eq!(entries.len(), 2, "one row per family held");
+		assert_eq!(entries[0].root, KEY, "the root comes back in hex");
+		assert_eq!(
+			entries[0].name,
+			family_name(&a),
+			"the spoken name is the record's"
+		);
+		assert!(!entries[0].active, "the family not run is not marked");
+		assert!(entries[1].active, "the shell's family is the marked one");
+
+		// A fresh install holds nothing, and a key with no boot has no row yet.
+		let empty = Store::open(dir.join("empty")).unwrap();
+		assert!(family_entries(&empty, None).is_empty());
+		std::fs::remove_dir_all(&dir).ok();
 	}
 
 	#[test]

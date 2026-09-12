@@ -154,13 +154,15 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   epoch (matrix `address_moves`); invites are `{root, secret, at?}` and
   fold as pending facts (W5/W6, the live join cell green); and a box with
   no road of its own composes its relay into the card (W7).
-- **The client's key-first half landed (F0/F1):** `client::record`
+- **The client landed (F0–F6, 2026-09-11):** `client::record`
   verifies and projects the signed record and renders the family name;
   `client::family` holds `families/<hex root>/…`, boots from a directory
   or a cached record with the rollback/fork fence, and answers the pure
   dial plan (seed, then card, then relay). `client::conn` now walks that
   plan itself — F2 split it, F3 gave it the key-first dial and failover,
-  F4 the per-box renewal walk — so a phone keeps working while boxes move.
+  F4 the per-box renewal walk — and the app boots key-first (F5) with a
+  family list, a switcher and the spoken name on the status surface (F6).
+  Only F7's residue and promise reconciliation remain.
 - **Stripped by C0 (landed 2026-09-11):** the compatibility surfaces
   waves 0–3 carried for **pre-`family.md`** data — the record's
   old-spelling mirror and its tests, the in-band marks key inside
@@ -172,24 +174,24 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   (`Heads::bind_owners` → `entitled`). **The current-format readers
   stay** — they are the compatibility floor named in the clean-install
   rule.
-- **Unbuilt, in the order the plans name:** the client cut (F6–F7:
-  multi-family config and chrome, the residue
-  and promise reconciliation), the
+- **Unbuilt, in the order the plans name:** the client's residue (F7:
+  the last old spellings, the promise reconciliation, and the three real
+  lanes once at the cutover's deletion seam), the
   deletions (C4: prefix routing/`foreign()`/page 307s/`CLAIM_HOME`, with
   promises 2/6/11/17 restated — gated on `test fed`/`test e2e`/`test app`),
   kurji's bytes half (originals into the pool, the replica 307), W8's
   lane checks/catalog/statuses, G8's day-one work, and the camping trip.
 - **The services folded (waves 1–4, 2026-09-11):** vreji, zarci, the knobs,
   progra, tavla, lanli, kurji's records and samn's writer-only log are live
-  (`docs/family_services.md`); only kurji's bytes half is stopped by
-  design.
+  (`docs/family_services.md`); only kurji's bytes half remains (originals
+  into the pool, the replica 307).
 - **Still open from before this plan** (owned by their own ledgers):
   `docs/robustness_2026-09-06.md`'s findings and §5 decisions,
   `promises.toml` pendings (notably 16, notifications), the library-ingest
   and kurji-view work, `dacru`'s remaining phases, and the per-area
   `TO_FIX.md` ledgers.
-- **The gaps that still cost real money:** the client's remaining chrome
-  (F6–F7), kurji's bytes half, and the deletions with their promise
+- **The gaps that still cost real money:** the client's residue (F7),
+  kurji's bytes half, and the deletions with their promise
   restatement. The engine and discovery are live and matrix-proven;
   everything else is disciplined work the docs already specify.
 

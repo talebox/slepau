@@ -73,6 +73,14 @@ globalThis.__TAURI__ = {
 			// What the bridge caches as the family's box origin
 			if (cmd === "family_get")
 				return Promise.resolve({ at: "http://node.example:8000/" })
+			// What the identity card's switcher reads and does
+			if (cmd === "families")
+				return Promise.resolve([
+					{ root: "aa", name: "losab_badub", active: true },
+					{ root: "bb", name: "zifab_rovid", active: false },
+				])
+			if (cmd === "family_switch")
+				return Promise.resolve({ root: args.root, name: "zifab_rovid", signed_in: false })
 			return Promise.resolve(undefined)
 		},
 	},
@@ -98,6 +106,24 @@ test("the bridge is what stores/bridge.ts expects", () => {
 	assert.equal(bridge?.version, 1)
 	for (const seam of ["make_socket", "fetch", "pending", "on_pending"])
 		assert.equal(typeof bridge[seam], "function", seam)
+	for (const seam of ["family", "families", "switch_family"])
+		assert.equal(typeof bridge[seam], "function", seam)
+})
+
+test("the family seams reach the core: read, list, switch", async () => {
+	calls.length = 0
+	assert.equal((await bridge.family()).at, "http://node.example:8000/")
+	assert.deepEqual(await bridge.families(), [
+		{ root: "aa", name: "losab_badub", active: true },
+		{ root: "bb", name: "zifab_rovid", active: false },
+	])
+	// A switch is by key — never an index, never an address
+	assert.equal((await bridge.switch_family("bb")).name, "zifab_rovid")
+	assert.deepEqual(calls, [
+		["family_get", undefined],
+		["families", undefined],
+		["family_switch", { root: "bb" }],
+	])
 })
 
 test("chunk's stream is carried: it reaches the core, and hears it", async () => {

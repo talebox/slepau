@@ -33,7 +33,7 @@ use common::{
 	error::Error,
 	node::{Intake, Plane},
 	socket::{ResourceMessage, ResourceSender},
-	spine::Fact,
+	spine::{Fact, admit_fact, cargo_json},
 	utils::{LockRecover, LockedAtomic},
 };
 use log::error;
@@ -118,12 +118,17 @@ impl Relay {
 /// **May this fact enter tavla's log?** The two checks that need the record,
 /// plus the schema's own shape: the ids must be path components (they name
 /// files), and a message's key must be the one its fact derives — the
-/// content-derived spelling every honest writer shares. A proof must verify
-/// over the fact's own `(author, op)`, and the node that signed must be
-/// enrolled in the record in force. An unsigned fact is left to the spine's
-/// own admission — a keyless test spine takes it, a signing spine refuses
-/// it — because whether this log signs is a property of the log.
-fn admit(fact: &Fact<Stamped>) -> Result<(), Error> {
+/// content-derived spelling every honest writer shares. The proof and
+/// enrollment checks are [`common::spine::admit_fact`], the one home for
+/// them, so tavla's answer cannot drift from the other seven lanes'.
+///
+/// An unsigned fact is left to the spine's own admission — a keyless test
+/// spine takes it, a signing spine refuses it — because whether this log
+/// signs is a property of the log.
+fn admit(
+	fact: &Fact<Stamped>,
+	doc: Option<&common::federation::Doc>,
+) -> Result<(), Error> {
 	let op = &fact.op.op;
 	for (what, value) in [("conversation", op.conversation()), ("user", op.user())] {
 		if !spine::path_component(value) {
@@ -148,21 +153,7 @@ fn admit(fact: &Fact<Stamped>) -> Result<(), Error> {
 			)));
 		}
 	}
-	let Some(proof) = &fact.proof else {
-		return Ok(());
-	};
-	proof
-		.verify(&fact.author, &fact.op)
-		.map_err(Error::invalid)?;
-	let enrolled = Plane::current()
-		.and_then(|plane| plane.doc())
-		.is_some_and(|doc| doc.node_by_key(&proof.node).is_some());
-	if !enrolled {
-		return Err(Error::refused(
-			"A fact's proof names a box this record doesn't enroll.",
-		));
-	}
-	Ok(())
+	admit_fact(fact, doc)
 }
 
 impl Intake for Relay {
@@ -174,10 +165,12 @@ impl Intake for Relay {
 	/// **Not a shape tavla has.** A carried entry is a client journal's
 	/// write; tavla's writes arrive through its HTTP door and its sockets.
 	/// A mailbox-lane cargo for this dataset is a carrier that read the lane
-	/// wrong, and it is refused with the sentence that says so.
+	/// wrong, and the shape is not tavla's and no record makes it so —
+	/// `Invalid`, not `Refused`: this will refuse identically on every round
+	/// (`Intake::take`'s own split).
 	fn take(&self, from: &str, user: &str, entry: &Entry) -> Result<Took, Error> {
 		let _ = entry;
-		Err(Error::refused(format!(
+		Err(Error::invalid(format!(
 			"{from} carried {user}'s write to tavla, but tavla folds facts — it \
 			 takes no carried entries."
 		)))
@@ -192,13 +185,7 @@ impl Intake for Relay {
 	/// rather than riding half-formed: the caller keeps every one it already
 	/// had and asks again next tick.
 	fn facts_cargo(&self, want: &[Held]) -> Option<Vec<serde_json::Value>> {
-		self
-			.spine
-			.rlock()
-			.cargo(want)
-			.into_iter()
-			.map(|fact| serde_json::to_value(fact).ok())
-			.collect()
+		cargo_json(self.spine.rlock().cargo(want))
 	}
 
 	/// **Parse, verify, adopt, fold, materialize** — the receiver's one call
@@ -207,14 +194,16 @@ impl Intake for Relay {
 		if facts.is_empty() {
 			return Ok(0);
 		}
-		// Parse and admit the whole cargo before a single entry is written:
-		// a malformed or forged fact refuses the cargo, not just itself.
+		// Parse and admit the whole cargo before a single entry is written: a
+		// malformed or forged fact refuses the cargo, not just itself. The
+		// record in force is asked once, for the whole cargo.
+		let doc = Plane::current().and_then(|plane| plane.doc());
 		let mut cargo = Vec::with_capacity(facts.len());
 		for value in facts {
 			let fact: Fact<Stamped> = serde_json::from_value(value.clone()).map_err(|err| {
 				Error::invalid(format!("A fact for tavla's spine didn't parse: {err}"))
 			})?;
-			admit(&fact)?;
+			admit(&fact, doc.as_deref())?;
 			cargo.push(fact);
 		}
 		self.absorb_facts(&cargo).map_err(Error::invalid)

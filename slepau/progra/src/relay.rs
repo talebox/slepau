@@ -21,7 +21,7 @@ use client::{
 use common::{
 	node::{Intake, Plane},
 	socket::{ResourceMessage, ResourceSender},
-	spine::Fact,
+	spine::{Fact, admit_fact, cargo_json},
 	utils::{LockRecover, LockedAtomic},
 };
 
@@ -56,7 +56,9 @@ impl Intake for Relay {
 	/// **Not a shape progra has.** A carried entry is a client journal's
 	/// write; progra's doors are HTTP, and its bundle pushes are facts. A
 	/// mailbox-lane cargo for this dataset would have to be something this
-	/// box cannot name, so it is refused with the sentence that says so.
+	/// box cannot name, and no record makes that nameable — `Invalid`, not
+	/// `Refused`: this will refuse identically on every round
+	/// (`Intake::take`'s own split).
 	fn take(
 		&self,
 		from: &str,
@@ -64,7 +66,7 @@ impl Intake for Relay {
 		entry: &Entry,
 	) -> Result<Took, common::error::Error> {
 		let _ = entry;
-		Err(common::error::Error::refused(format!(
+		Err(common::error::Error::invalid(format!(
 			"{from} carried {user}'s write to progra, but progra folds facts — it \
 			 takes no carried entries."
 		)))
@@ -81,11 +83,7 @@ impl Intake for Relay {
 	/// had and asks again next tick.
 	fn facts_cargo(&self, want: &[Held]) -> Option<Vec<serde_json::Value>> {
 		let spine = self.db.rlock().spine()?;
-		spine
-			.cargo(want)
-			.into_iter()
-			.map(|fact| serde_json::to_value(fact).ok())
-			.collect()
+		cargo_json(spine.cargo(want))
 	}
 
 	/// **Parse, verify, adopt, fold, materialize** — the receiver's one call
@@ -98,7 +96,12 @@ impl Intake for Relay {
 			return Ok(0);
 		}
 		// Parse and verify the whole cargo before a single row is written: a
-		// malformed or forged fact refuses the cargo, not just itself.
+		// malformed or forged fact refuses the cargo, not just itself. The
+		// record in force is asked once, for the whole cargo: enrollment is
+		// the record's question, and only a record can answer it — a box with
+		// no doc in force, or no plane at all, cannot say who may sign, and
+		// guessing yes is the one answer that would take a stranger's fact.
+		let doc = Plane::current().and_then(|plane| plane.doc());
 		let mut cargo = Vec::with_capacity(facts.len());
 		for value in facts {
 			let fact: Fact<Stamped> = serde_json::from_value(value.clone()).map_err(|err| {
@@ -106,26 +109,7 @@ impl Intake for Relay {
 					"A fact for progra's spine didn't parse: {err}"
 				))
 			})?;
-			if let Some(proof) = &fact.proof {
-				// The proof covers the fact's own author and op; a carrier
-				// that relabelled either one is refused here, before the
-				// spine hears of it.
-				proof
-					.verify(&fact.author, &fact.op)
-					.map_err(common::error::Error::invalid)?;
-				// Enrollment is the record's question, and only a record can
-				// answer it: a box with no doc in force — or no plane at all
-				// — cannot say who may sign, and guessing yes is the one
-				// answer that would take a stranger's fact.
-				let enrolled = Plane::current()
-					.and_then(|plane| plane.doc())
-					.is_some_and(|doc| doc.node_by_key(&proof.node).is_some());
-				if !enrolled {
-					return Err(common::error::Error::refused(
-						"A fact's proof names a box this record doesn't enroll.",
-					));
-				}
-			}
+			admit_fact(&fact, doc.as_deref())?;
 			cargo.push(fact);
 		}
 

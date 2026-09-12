@@ -118,7 +118,8 @@ pub fn answer(
 		return Err("that member is deactivated".into());
 	}
 	// A plain member session: standing is a password's to say.
-	let minted = ends::mint(&user, &db.claims, Role::Member, db.max_age);
+	let minted = ends::mint(&user, &db.claims, Role::Member, db.max_age)
+		.map_err(|why| why.to_string())?;
 	if !revoke::accepts(&user.user, &ends::rfc3339(minted.at)) {
 		return Err("that member is revoked".into());
 	}

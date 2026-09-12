@@ -120,5 +120,6 @@ pub fn token(user: &str) -> String {
 		3600,
 		Some(&signer),
 	)
+	.expect("this process's record names its key")
 	.token
 }

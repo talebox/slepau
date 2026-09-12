@@ -58,6 +58,11 @@ def stack_dead_record [
 	# and the suite would prove nothing. (`Fed::sign` bumps past whatever is
 	# in force, so copying the live record here would land both on epoch 2.)
 	let body = (open $"($t)/pool/fed/doc.json" | get doc | str replace --all $node "http://127.0.0.1:1")
+	# If the spelling ever drifts, the "nobody home" record would still name
+	# the live box and the offline halves would pass for the wrong reason.
+	if not ($body | str contains "http://127.0.0.1:1") {
+		error make {msg: $"the dead record never replaced '($node)' — the doc spelling drifted"}
+	}
 	$body | save --force $"($t)/dead.doc.toml"
 	let args = [
 		doc sign --file $"($t)/dead.doc.toml"

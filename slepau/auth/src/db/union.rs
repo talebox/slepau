@@ -21,7 +21,7 @@
 use std::collections::BTreeSet;
 
 use client::union::Held;
-use common::spine::{Fact, Fold};
+use common::spine::{Fact, Fold, cargo_json};
 
 use super::{
 	DBAuth,
@@ -102,19 +102,16 @@ impl DBAuth {
 	/// The facts `want` names, as the JSON `Fact<Stamped>` values the hop
 	/// carries — read through the same [`union_facts`] the offer was, so a
 	/// want can never name a row the offer withheld, and a cargo can never
-	/// carry one even if a caller handed this an offer that did.
+	/// carry one even if a caller handed this an offer that did. The JSON
+	/// step is [`common::spine::cargo_json`], the one shape every service's
+	/// cargo takes: a fact that doesn't serialize drops the whole answer for
+	/// this round rather than riding half-formed.
 	pub fn union_cargo(&self, want: &[Held]) -> Option<Vec<serde_json::Value>> {
 		let spine = self.spine()?;
 		let wanted: BTreeSet<Held> = want.iter().cloned().collect();
-		Some(
-			union_facts(&spine)
-				.into_iter()
-				.filter(|fact| {
-					wanted.contains(&Held::new(fact.author.clone(), AuthSchema::op_id(&fact.op)))
-				})
-				.map(|fact| serde_json::to_value(fact).expect("a fact is JSON"))
-				.collect(),
-		)
+		cargo_json(union_facts(&spine).into_iter().filter(|fact| {
+			wanted.contains(&Held::new(fact.author.clone(), AuthSchema::op_id(&fact.op)))
+		}))
 	}
 
 	/// **The in-memory half of a fold**: everything the fold speaks for is
@@ -314,7 +311,8 @@ mod tests {
 		// key that record names, and `resolve` reads the same record.
 		let doc = test_env::doc().expect("the test process's record");
 		let user = b.users.get("sara").unwrap().rlock().clone();
-		let minted = ends::mint(&user, &Default::default(), Role::Member, 3600);
+		let minted = ends::mint(&user, &Default::default(), Role::Member, 3600)
+			.expect("the test process's record is in force");
 		assert!(
 			crate::session::resolve(&minted.token, Some(doc.as_ref()))
 				.unwrap()

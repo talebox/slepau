@@ -41,7 +41,7 @@ use client::{
 use common::{
 	error::Error,
 	node::{Intake, Plane},
-	spine::Fact,
+	spine::{Fact, admit_fact, cargo_json},
 	utils::{LockRecover, LockedAtomic},
 };
 use log::error;
@@ -109,32 +109,6 @@ impl Relay {
 	}
 }
 
-/// **May this fact enter vreji's log?** The two checks that need the record:
-/// the proof must verify over the fact's own `(author, op)`, and the node
-/// that signed must be enrolled in the record in force. An unsigned fact is
-/// left to the spine's own admission — a keyless test spine takes it, a
-/// signing spine refuses it — because whether this log signs is a property
-/// of the log.
-fn admit(fact: &Fact<Stamped>) -> Result<(), Error> {
-	let Some(proof) = &fact.proof else {
-		return Ok(());
-	};
-	proof
-		.verify(&fact.author, &fact.op)
-		.map_err(Error::invalid)?;
-	let enrolled = Plane::current()
-		.and_then(|plane| plane.doc())
-		.is_some_and(|doc| doc.node_by_key(&proof.node).is_some());
-	if !enrolled {
-		return Err(Error::refused(format!(
-			"The fact from '{}' is signed by a node this box's record doesn't name, \
-			 so this box won't write it down.",
-			fact.author
-		)));
-	}
-	Ok(())
-}
-
 impl Intake for Relay {
 	/// **False, on purpose.** This is the mailbox lane's dedupe question;
 	/// vreji's log is a fold lane, its offer is answered out of
@@ -144,10 +118,12 @@ impl Intake for Relay {
 
 	/// **The polite no.** A fold lane has no pen for a carried entry: a
 	/// record is a fact, and a `Cargo<Entry>` for this dataset is a carrier
-	/// that read the lane wrong. Nothing is changed, and the carrier keeps
-	/// the entry like every refusal.
+	/// that read the lane wrong. The carrier keeps the entry, but the shape
+	/// is not vreji's and no record makes it so — `Invalid`, not `Refused`:
+	/// this will refuse identically on every round (`Intake::take`'s own
+	/// split).
 	fn take(&self, _from: &str, _user: &str, _entry: &Entry) -> Result<Took, Error> {
-		Err(Error::refused(
+		Err(Error::invalid(
 			"Vreji's records arrive as facts, not as relayed entries — there is \
 			 nothing here to take one into.",
 		))
@@ -160,15 +136,7 @@ impl Intake for Relay {
 	/// rides — built by [`common::spine::Spine::cargo`], so a proof can't be
 	/// dropped on one path and kept on another.
 	fn facts_cargo(&self, want: &[Held]) -> Option<Vec<serde_json::Value>> {
-		Some(
-			self
-				.spine
-				.rlock()
-				.cargo(want)
-				.into_iter()
-				.map(|fact| serde_json::to_value(fact).expect("a fact is JSON"))
-				.collect(),
-		)
+		cargo_json(self.spine.rlock().cargo(want))
 	}
 
 	/// **Parse, verify, adopt, fold, materialize — one cargo, all or
@@ -179,6 +147,13 @@ impl Intake for Relay {
 		if facts.is_empty() {
 			return Ok(0);
 		}
+		// One record for the whole cargo, and one home for the question:
+		// `admit_fact` verifies each proof over its own `(author, op)` and
+		// checks the signer against the record in force. An unsigned fact is
+		// left to the spine's own admission — a keyless test spine takes it,
+		// a signing spine refuses it — because whether this log signs is a
+		// property of the log.
+		let doc = Plane::current().and_then(|plane| plane.doc());
 		let mut cargo = Vec::with_capacity(facts.len());
 		for value in facts {
 			let fact: Fact<Stamped> = serde_json::from_value(value.clone()).map_err(|err| {
@@ -186,7 +161,7 @@ impl Intake for Relay {
 					"A fact in this cargo doesn't read as vreji's: {err}"
 				))
 			})?;
-			admit(&fact)?;
+			admit_fact(&fact, doc.as_deref())?;
 			cargo.push(fact);
 		}
 		self.absorb_facts(&cargo).map_err(Error::invalid)

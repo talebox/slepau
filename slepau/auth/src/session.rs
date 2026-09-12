@@ -275,7 +275,8 @@ mod tests {
 			Role::Member,
 			3600,
 			Some(&signer),
-		);
+		)
+		.expect("north is in the record");
 		let (claims, _) = resolve(&minted.token, Some(&doc))
 			.expect("a good session")
 			.expect("sara's");
@@ -298,11 +299,21 @@ mod tests {
 	/// family: it refuses to mint rather than fall back to a key no record
 	/// names.
 	#[test]
-	#[should_panic(expected = "no record refuses to mint")]
 	fn a_box_with_no_record_refuses_to_mint() {
 		test_env::init();
 		let user = User::new("sara", "sara's pass").unwrap();
-		ends::mint_with(&user, &Default::default(), Role::Member, 3600, None);
+		let refusal = ends::mint_with(&user, &Default::default(), Role::Member, 3600, None)
+			.err()
+			.expect("a box with no record refuses to mint");
+		assert_eq!(
+			refusal,
+			common::utils::DbError::Refused(
+				"There is no record in force on this box, so there is nothing to \
+				 sign you in with."
+					.into()
+			),
+			"the refusal is the door's sentence, not a panic"
+		);
 	}
 
 	/// A token signed for *another* purpose — here, the same box key but no

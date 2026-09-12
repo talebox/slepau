@@ -65,13 +65,17 @@ use std::path::Path;
 
 use client::union::Held;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
-use log::error;
+use log::{error, warn};
 use pool::{PoolError, PoolResult, seal::read_key32};
 use redb::{ReadTransaction, ReadableDatabase, WriteTransaction};
 use serde::{Deserialize, Serialize};
 
 use super::{CONFIG, K_NEXT_SEQ, OPLOG, OpEntry, Schema, Spine, config_get_txn, json};
-use crate::utils::{MutexRecover, get_secs};
+use crate::{
+	error::Error,
+	federation::Doc,
+	utils::{MutexRecover, get_secs},
+};
 
 /// What a fact's signature covers, prefixed to every payload so these
 /// bytes can never verify as a head, a doc, a release, a blob request or a
@@ -228,6 +232,74 @@ impl<O> Fact<O> {
 	}
 }
 
+/// **The admission question every fact lane asks, in one place**: may this
+/// fact enter the log?
+///
+/// Two checks, and both need the record: the proof must verify over the
+/// fact's own `(author, op)` — a carrier that relabelled either one is
+/// refused before the spine hears of it — and the node that signed must be
+/// enrolled in the record in force. An unsigned fact is left to the spine's
+/// own admission (`Spine::admit`): a keyless test spine takes one, a
+/// signing spine refuses it, because whether this log signs is a property
+/// of the log.
+///
+/// `doc` is the record in force, **passed rather than found** — the face
+/// that holds it (`Intake::adopt_facts`) is the one that knows which record
+/// the write will land under. `None` — no record, or no plane to ask —
+/// refuses every proof: guessing yes is the one answer that would take a
+/// stranger's fact.
+///
+/// The refusal is [`Error::invalid`] for a proof that doesn't verify (the
+/// bytes are wrong, and no round changes that) and [`Error::refused`] for
+/// an unenrolled signer (the record could name it next epoch). That split
+/// is the one `common/src/node.rs` says a carrier may branch on; it is
+/// decided here, once, so eight relays cannot each decide it differently.
+pub fn admit_fact<O: Serialize>(fact: &Fact<O>, doc: Option<&Doc>) -> Result<(), Error> {
+	let Some(proof) = &fact.proof else {
+		return Ok(());
+	};
+	proof
+		.verify(&fact.author, &fact.op)
+		.map_err(Error::invalid)?;
+	if !doc.is_some_and(|doc| doc.node_by_key(&proof.node).is_some()) {
+		return Err(Error::refused(format!(
+			"The fact from '{}' is signed by a node this box's record doesn't name, \
+			 so this box won't write it down.",
+			fact.author
+		)));
+	}
+	Ok(())
+}
+
+/// **The carriage half's one JSON shape**: a whole cargo as the wire's
+/// values, or none of it.
+///
+/// One fact that doesn't serialize drops the whole answer — the caller
+/// keeps every fact it already holds and asks again on the next tick —
+/// because half a cargo would land half a log. It is a drop with a line in
+/// the log, never an `expect`: a fact is ordinary JSON by construction, but
+/// a door that unwinds on one odd op would take down the union ride this
+/// box carries, and a panic buys nothing `None` does not.
+pub fn cargo_json<O: Serialize>(
+	facts: impl IntoIterator<Item = Fact<O>>,
+) -> Option<Vec<serde_json::Value>> {
+	let mut cargo = Vec::new();
+	for fact in facts {
+		match serde_json::to_value(&fact) {
+			Ok(value) => cargo.push(value),
+			Err(err) => {
+				warn!(
+					"Dropping a whole cargo: a fact from '{}' doesn't serialize as \
+					 JSON: {err}",
+					fact.author
+				);
+				return None;
+			},
+		}
+	}
+	Some(cargo)
+}
+
 /// **What a schema teaches the fact lane.**
 ///
 /// Separate from [`Schema`] on purpose: a `Schema` method with a default
@@ -283,20 +355,25 @@ impl<S: Fold> Spine<S> {
 		Self::facts_of(self.oplog_since(0, usize::MAX))
 	}
 
-	/// [`Spine::facts`] from entries already in hand — the one place the
-	/// entry shape becomes the fact shape, so a proof can't be dropped on
-	/// one path and kept on another.
+	/// One entry as the fact shape — the one place the shape is built, so a
+	/// proof can't be dropped on one path and kept on another.
+	fn fact_of(entry: OpEntry<S::Op>) -> Fact<S::Op> {
+		Fact {
+			author: entry.actor,
+			op: entry.op,
+			proof: entry.proof,
+		}
+	}
+
+	/// [`Spine::facts`] from entries already in hand, deduped by
+	/// `(author, op_id)` — the first entry in log order wins.
 	fn facts_of(entries: Vec<OpEntry<S::Op>>) -> Vec<Fact<S::Op>> {
 		let mut seen = std::collections::BTreeSet::new();
 		entries
 			.into_iter()
 			.filter_map(|entry| {
 				let id = (entry.actor.clone(), S::op_id(&entry.op));
-				seen.insert(id).then(|| Fact {
-					author: entry.actor,
-					op: entry.op,
-					proof: entry.proof,
-				})
+				seen.insert(id).then(|| Self::fact_of(entry))
 			})
 			.collect()
 	}
@@ -315,26 +392,42 @@ impl<S: Fold> Spine<S> {
 		self.fact(author, op_id).is_some()
 	}
 
-	/// One fact by its union name, if this log holds it. What a carrier
-	/// looks up while building a `Cargo` from a `Want`.
+	/// One fact by its union name, if this log holds it — [`Spine::cargo`]
+	/// with one want. The bulk form walks the log once for its whole list.
 	pub fn fact(&self, author: &str, op_id: &str) -> Option<Fact<S::Op>> {
-		self
-			.oplog_since(0, usize::MAX)
-			.into_iter()
-			.find(|entry| entry.actor == author && S::op_id(&entry.op) == op_id)
-			.map(|entry| Fact {
-				author: entry.actor,
-				op: entry.op,
-				proof: entry.proof,
-			})
+		self.cargo(&[Held::new(author, op_id)]).pop()
 	}
 
 	/// The facts `want` names, in `want`'s order — the `Cargo` half, built
 	/// the way [`client::journal::Journal::cargo`] builds the client's.
+	///
+	/// **The log is walked once, whatever the want count.** Every entry is
+	/// named once up front, and the entries a want names are keyed by
+	/// `(author, op_id)`, so a `Cargo` of up to
+	/// [`UNION_MAX`](client::union::UNION_MAX) wants pays one pass, not one
+	/// per want. A name this log doesn't hold is dropped; a name it holds
+	/// twice answers with the first entry — the one [`Spine::facts`] keeps.
 	pub fn cargo(&self, want: &[Held]) -> Vec<Fact<S::Op>> {
+		if want.is_empty() {
+			return Vec::new();
+		}
+		let named: std::collections::HashSet<(&str, &str)> = want
+			.iter()
+			.map(|held| (held.user.as_str(), held.op.as_str()))
+			.collect();
+		let mut by_name: std::collections::HashMap<Held, Fact<S::Op>> =
+			std::collections::HashMap::new();
+		for entry in self.oplog_since(0, usize::MAX) {
+			let op_id = S::op_id(&entry.op);
+			if named.contains(&(entry.actor.as_str(), op_id.as_str())) {
+				by_name
+					.entry(Held::new(entry.actor.clone(), op_id))
+					.or_insert_with(|| Self::fact_of(entry));
+			}
+		}
 		want
 			.iter()
-			.filter_map(|held| self.fact(&held.user, &held.op))
+			.filter_map(|held| by_name.get(held).cloned())
 			.collect()
 	}
 
@@ -648,6 +741,7 @@ impl<S: Fold> Spine<S> {
 mod tests {
 	use super::*;
 	use crate::{
+		error::Kind,
 		spine::{
 			tally::{Tally, TallyData, TallyOp},
 			toy::{Toy, ToyData, ToyOp, ToyRows},
@@ -681,6 +775,54 @@ mod tests {
 		}
 	}
 
+	thread_local! {
+		/// How many times [`CountingToy::op_id`] ran on this thread — the
+		/// log walk, made countable (Q3's cost witness).
+		static OP_IDS: std::cell::Cell<usize> = std::cell::Cell::new(0);
+	}
+
+	/// [`Toy`] with `op_id` counted, so a cell can tell one walk of the log
+	/// from one walk per want. Test-only: a production schema is uncounted.
+	struct CountingToy;
+
+	impl Fold for CountingToy {
+		fn op_id(op: &ToyOp) -> String {
+			OP_IDS.with(|calls| calls.set(calls.get() + 1));
+			Toy::op_id(op)
+		}
+
+		fn fold(facts: &[Fact<ToyOp>]) -> ToyData { Toy::fold(facts) }
+	}
+
+	impl Schema for CountingToy {
+		const SERVICE: &'static str = "counting_toy";
+		type Data = ToyData;
+		type Op = ToyOp;
+		type Rows = ToyRows;
+
+		fn rows_empty(rows: &ToyRows) -> bool { Toy::rows_empty(rows) }
+
+		fn apply_rows(txn: &WriteTransaction, rows: &ToyRows) -> Result<(), String> {
+			Toy::apply_rows(txn, rows)
+		}
+
+		fn import(txn: &WriteTransaction, data: &ToyData) -> Result<(), String> {
+			Toy::import(txn, data)
+		}
+
+		fn export(txn: &ReadTransaction) -> Result<ToyData, String> { Toy::export(txn) }
+
+		fn tables() -> &'static [&'static str] { Toy::tables() }
+
+		fn table_len(txn: &ReadTransaction, name: &str) -> Result<u64, String> {
+			Toy::table_len(txn, name)
+		}
+
+		fn cat(txn: &ReadTransaction, id: &str) -> Result<Option<serde_json::Value>, String> {
+			Toy::cat(txn, id)
+		}
+	}
+
 	#[test]
 	fn facts_come_back_as_the_union_names_them() {
 		let dir = tmp("names");
@@ -710,6 +852,103 @@ mod tests {
 		// The names are what a union want is answered by.
 		assert!(spine.has_fact("anna", &Toy::op_id(&facts[0].op)));
 		assert!(!spine.has_fact("john", &Toy::op_id(&facts[0].op)));
+	}
+
+	/// **The cargo contract** (Q3): `want` order, unknown names dropped,
+	/// `(author, op_id)` the identity. The one-pass shape must answer exactly
+	/// as the per-want lookup did.
+	#[test]
+	fn a_cargo_answers_in_want_order_and_drops_names_the_log_does_not_hold() {
+		let dir = tmp("cargo_contract");
+		let spine = spine_at(&dir);
+		let ops = [
+			("anna", ToyOp::Put {
+				id: 1,
+				text: "one".into(),
+			}),
+			("john", ToyOp::Put {
+				id: 2,
+				text: "two".into(),
+			}),
+			("anna", ToyOp::Put {
+				id: 3,
+				text: "three".into(),
+			}),
+		];
+		for (author, op) in &ops {
+			spine.commit(Default::default(), vec![op.clone()], author, true);
+		}
+		// John holds an op with anna's id too: the name is the pair, so the
+		// same op under two authors is two facts.
+		spine.commit(Default::default(), vec![ops[0].1.clone()], "john", true);
+
+		let name = |i: usize| Held::new(ops[i].0, Toy::op_id(&ops[i].1));
+		let asked = vec![
+			name(2),
+			Held::new("nobody", "babab_dabab"),
+			name(0),
+			name(1),
+			name(0),
+		];
+		let cargo = spine.cargo(&asked);
+		let got: Vec<(String, ToyOp)> = cargo
+			.iter()
+			.map(|fact| (fact.author.clone(), fact.op.clone()))
+			.collect();
+		assert_eq!(got, vec![
+			("anna".into(), ops[2].1.clone()),
+			("anna".into(), ops[0].1.clone()),
+			("john".into(), ops[1].1.clone()),
+			("anna".into(), ops[0].1.clone()),
+		]);
+
+		// `(author, op_id)` is the identity: john's copy is john's fact,
+		// never anna's, and `fact`/`has_fact` agree with the bulk answer.
+		let johns = Held::new("john", Toy::op_id(&ops[0].1));
+		assert_eq!(spine.fact(&johns.user, &johns.op).unwrap().author, "john");
+		let annas = Held::new("anna", Toy::op_id(&ops[0].1));
+		assert_eq!(spine.fact(&annas.user, &annas.op).unwrap().author, "anna");
+		assert!(spine.fact("nobody", "babab_dabab").is_none());
+		assert!(!spine.has_fact("nobody", "babab_dabab"));
+	}
+
+	/// **One walk, not one per want** (Q3). `op_id` runs once per log entry
+	/// per walk, so its count is a witness for the walk itself: the old
+	/// `cargo` called `fact` per want and each `fact` walked the whole log
+	/// (here `rows × wants` calls), where one pass stays under two walks.
+	#[test]
+	fn a_cargo_walks_the_log_once_however_many_names_it_wants() {
+		let dir = tmp("one_walk");
+		let spine = Spine::<CountingToy>::open(&dir.join("spine.redb")).unwrap();
+		spine.import(&Default::default()).unwrap();
+		let ops: Vec<ToyOp> = (0..16)
+			.map(|i| ToyOp::Put {
+				id: i,
+				text: format!("note {i}"),
+			})
+			.collect();
+		for op in &ops {
+			spine.commit(Default::default(), vec![op.clone()], "anna", true);
+		}
+
+		// The last three, so a per-want walk is at its longest: each `fact`
+		// would rescan almost the whole log.
+		let want: Vec<Held> = [13usize, 14, 15]
+			.iter()
+			.map(|i| Held::new("anna", Toy::op_id(&ops[*i])))
+			.collect();
+		OP_IDS.with(|calls| calls.set(0));
+		let cargo = spine.cargo(&want);
+		let calls = OP_IDS.with(|calls| calls.get());
+		assert_eq!(cargo.len(), want.len(), "every want is answered");
+		assert!(
+			calls <= 2 * ops.len(),
+			"cargo named entries {calls} times for {} entries and {} wants; one \
+			 walk may not multiply by the want count (the per-want shape cost {})",
+			ops.len(),
+			want.len(),
+			ops.len() * want.len()
+		);
 	}
 
 	#[test]
@@ -817,6 +1056,43 @@ mod tests {
 		let mut bad = proof;
 		bad.sig[0] ^= 1;
 		assert!(bad.verify("anna", &op).is_err());
+	}
+
+	/// **The admission helper is the one home for the proof question**: a
+	/// forged proof is `Invalid` whatever record is in force; a good proof
+	/// with no record — or with a record that names another key — is
+	/// `Refused`, because the next epoch could name the signer; and a record
+	/// that does name the signer admits the fact.
+	#[test]
+	fn forged_and_mis_enrolled_proofs_refuse_with_the_kind_they_earn() {
+		let op = ToyOp::Put {
+			id: 1,
+			text: "a".into(),
+		};
+		let signing = key(7);
+		let signed = Fact::new("anna", op.clone())
+			.with_proof(Proof::sign(&signing, "anna", &op).unwrap());
+
+		// No record at all: nobody can say the signer may write, so refuse.
+		let err = admit_fact(&signed, None).unwrap_err();
+		assert_eq!(err.kind(), Kind::Refused, "{err}");
+		// A record in force that names a different key: same answer.
+		let stranger = Doc::bootstrap("north", key(9).public(), "camp");
+		let err = admit_fact(&signed, Some(&stranger)).unwrap_err();
+		assert_eq!(err.kind(), Kind::Refused, "{err}");
+		// The record that names the signer admits the fact.
+		let doc = Doc::bootstrap("north", signing.public(), "camp");
+		admit_fact(&signed, Some(&doc)).unwrap();
+
+		// A proof that covers another author is malformed bytes: `Invalid`,
+		// and no record could change that.
+		let forged = Fact::new("anna", op.clone())
+			.with_proof(Proof::sign(&signing, "john", &op).unwrap());
+		let err = admit_fact(&forged, Some(&doc)).unwrap_err();
+		assert_eq!(err.kind(), Kind::Invalid, "{err}");
+
+		// An unsigned fact is the spine's admission to make, not this one's.
+		admit_fact(&Fact::new("anna", op), None).unwrap();
 	}
 
 	/// **The log carries the proof across a reboot.** A signed commit's

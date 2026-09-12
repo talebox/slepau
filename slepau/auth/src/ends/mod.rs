@@ -87,37 +87,43 @@ impl Minted {
 ///
 /// **Who signs is the box's business, not the caller's**: this asks for
 /// the box's own key ([`crate::session::Signer::open`]) and signs with it.
-/// A box with no record in force has no key and refuses to mint — first
-/// boot signs the record before any login. See [`mint_with`] for the same
-/// call with the signer pinned.
+/// A box with no record in force has no key and refuses to mint — the
+/// refusal comes back as the door's own [`DbError::Refused`] sentence, not
+/// an unwind, because first boot signs the record before any login. See
+/// [`mint_with`] for the same call with the signer pinned.
 pub(crate) fn mint(
 	user: &User,
 	box_claims: &BTreeMap<String, Value>,
 	role: Role,
 	max_age: usize,
-) -> Minted {
+) -> Result<Minted, DbError> {
 	let signer = crate::session::Signer::open();
 	mint_with(user, box_claims, role, max_age, signer.as_ref())
 }
 
 /// [`mint`] with the signing box pinned — what the tests and the matrix
-/// cell call. `None` is a box with no record in force: it refuses, because
-/// a session signed by a key no record names would be nobody's.
+/// cell call. `None` is a box with no record in force: it refuses with the
+/// door's sentence ([`DbError::Refused`]), because a session signed by a
+/// key no record names would be nobody's.
 pub fn mint_with(
 	user: &User,
 	box_claims: &BTreeMap<String, Value>,
 	role: Role,
 	max_age: usize,
 	signer: Option<&crate::session::Signer>,
-) -> Minted {
+) -> Result<Minted, DbError> {
 	// The record is the CA: without one there is no key to sign with, and a
 	// session no box can verify is not a session. First boot signs the
 	// record before any login, so `None` here is a box that never joined a
-	// family — it refuses loudly rather than mint something nothing names.
-	let signer = signer.expect(
-		"A box with no record refuses to mint a login session — first boot signs \
-		 the record before any login.",
-	);
+	// family — it refuses in the door's own voice rather than mint something
+	// nothing names.
+	let Some(signer) = signer else {
+		return Err(DbError::Refused(
+			"There is no record in force on this box, so there is nothing to \
+			 sign you in with."
+				.into(),
+		));
+	};
 	// The box says how long, the cap says how long at most.
 	let max_age = token_max_age(max_age);
 	// Create token
@@ -211,12 +217,12 @@ pub fn mint_with(
 		panic!("Couldn't sign a login session as '{}': {why}", signer.name)
 	});
 
-	Minted {
+	Ok(Minted {
 		token: pub_token,
 		at,
 		exp,
 		max_age,
-	}
+	})
 }
 
 /// What the browser said it was, for the session record — how "your
@@ -241,9 +247,9 @@ pub async fn login(
 	let host = hostname_normalize(host.hostname()).to_owned();
 
 	db.login(&user, &pass)
-		.map(|(user, max_age)| {
+		.and_then(|(user, max_age)| {
 			// One name, one password — the record says what you are.
-			let minted = mint(&user, &db.claims, user.role, max_age);
+			let minted = mint(&user, &db.claims, user.role, max_age)?;
 			// So auth's admin can list — and revoke — what we just handed out.
 			db.record_session(
 				&user.user,
@@ -255,7 +261,7 @@ pub async fn login(
 			auth::serve::conf().notify_saved();
 
 			log_actor("auth_login", ip.0, &user.user);
-			[(header::SET_COOKIE, minted.cookie(&host))]
+			Ok([(header::SET_COOKIE, minted.cookie(&host))])
 		})
 		.inspect_err(|err| {
 			error!("Failed login for '{}': {:?}.", &user, &err);
@@ -347,11 +353,11 @@ pub async fn invite_redeem(
 	let redeemed = db.redeem_invite(body.id, &body.secret, &body.user, &body.pass);
 
 	redeemed
-		.map(|(user, max_age)| {
+		.and_then(|(user, max_age)| {
 			// A member session, whichever record the link landed on: an
 			// enrollment mints a member anyway, and a reset link is a link —
 			// standing is a password's to say (see [`mint`]).
-			let minted = mint(&user, &db.claims, Role::Member, max_age);
+			let minted = mint(&user, &db.claims, Role::Member, max_age)?;
 			db.record_session(
 				&user.user,
 				minted.at,
@@ -363,7 +369,7 @@ pub async fn invite_redeem(
 
 			info!("Invite '{}' redeemed by '{}'.", body.id, &user.user);
 			log_actor("auth_invite_redeem", ip.0, &user.user);
-			[(header::SET_COOKIE, minted.cookie(&host))]
+			Ok([(header::SET_COOKIE, minted.cookie(&host))])
 		})
 		.inspect_err(|err| {
 			error!("Failed invite redeem '{}': {err:?}.", body.id);
@@ -694,6 +700,44 @@ mod tests {
 			.await
 			.unwrap();
 		serde_json::from_slice(&bytes).unwrap()
+	}
+
+	/// **A box with no readable record refuses at the door, not at the
+	/// unwinder.** A missing record is an environmental state, and every
+	/// login path — `/login` here, invite redemption and refresh through
+	/// the same `mint` — has a sentence for it. The record is removed under
+	/// this test's own process (`fed/doc.json`, which [`crate::session`]'s
+	/// `DocSource` re-reads per decision), then put back for anything that
+	/// shares the process.
+	#[tokio::test]
+	async fn a_box_with_no_readable_record_refuses_at_the_login_door() {
+		let db = household();
+		let pool = std::env::var("POOL_FOLDER").expect("test_env::init sets it");
+		let doc = std::path::Path::new(&pool).join("fed").join("doc.json");
+		let bytes = std::fs::read(&doc).expect("the record test_env::init signed");
+		std::fs::remove_file(&doc).expect("the record goes missing");
+
+		let res = call(
+			&db,
+			build("POST", "/login")
+				.body(Body::from(
+					json!({ "user": "grandma", "pass": "grandma's pass" }).to_string(),
+				))
+				.unwrap(),
+		)
+		.await;
+
+		std::fs::write(&doc, &bytes).expect("the record comes back");
+		assert_eq!(res.status(), StatusCode::FORBIDDEN, "no record, no session");
+		let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+			.await
+			.unwrap();
+		assert_eq!(
+			String::from_utf8(body.to_vec()).unwrap(),
+			"There is no record in force on this box, so there is nothing to \
+			 sign you in with.",
+			"the door's own sentence, not a panic"
+		);
 	}
 
 	#[tokio::test]

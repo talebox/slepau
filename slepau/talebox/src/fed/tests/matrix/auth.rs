@@ -349,7 +349,8 @@ fn a_roster_folds_identically_on_both_boxes_and_a_revocation_travels() {
 	let doc = two_box_doc(pk_north, pk_south);
 	let north = Signer::from_doc(&doc, seed_north).expect("north is in the record");
 	let minted =
-		ends::mint_with(&sara, &Default::default(), Role::Member, 3600, Some(&north));
+		ends::mint_with(&sara, &Default::default(), Role::Member, 3600, Some(&north))
+			.expect("north is in the record");
 	assert_eq!(
 		session::resolve(&minted.token, Some(&doc))
 			.unwrap()

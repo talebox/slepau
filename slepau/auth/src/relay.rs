@@ -32,7 +32,7 @@ use common::{
 	error::Error,
 	node::{Intake, Plane},
 	socket::ResourceMessage,
-	spine::facts::Fact,
+	spine::{Fact, admit_fact},
 	utils::{LockRecover, LockedAtomic},
 };
 
@@ -83,33 +83,6 @@ impl AuthRelay {
 	}
 }
 
-/// **May this fact enter auth's log?** The two checks that need the record:
-/// the proof must verify over the fact's own `(author, op)`, and the node
-/// that signed must be enrolled in the record in force.
-///
-/// An unsigned fact is left to the spine's own admission — a keyless test
-/// spine takes it, a signing spine refuses it — because whether this log
-/// signs is a property of the log, not of this face.
-fn admit(fact: &Fact<Stamped>) -> Result<(), Error> {
-	let Some(proof) = &fact.proof else {
-		return Ok(());
-	};
-	proof
-		.verify(&fact.author, &fact.op)
-		.map_err(Error::invalid)?;
-	let enrolled = Plane::current()
-		.and_then(|plane| plane.doc())
-		.is_some_and(|doc| doc.node_by_key(&proof.node).is_some());
-	if !enrolled {
-		return Err(Error::refused(format!(
-			"The fact from '{}' is signed by a node this box's record doesn't name, \
-			 so this box won't write it down.",
-			fact.author
-		)));
-	}
-	Ok(())
-}
-
 impl Intake for AuthRelay {
 	/// **False, on purpose.** This is the mailbox lane's dedupe question, and
 	/// auth is a fold lane: the offer is answered out of
@@ -119,10 +92,11 @@ impl Intake for AuthRelay {
 
 	/// **The polite no.** A fold lane has no pen for a carried entry: auth's
 	/// writes are facts, and a `Cargo<Entry>` for its dataset is a carrier
-	/// that read the lane wrong. Nothing is changed, and the carrier keeps
-	/// the entry like every refusal.
+	/// that read the lane wrong. The carrier keeps the entry, but the shape is
+	/// not auth's and no record makes it so — `Invalid`, not `Refused`: this
+	/// will refuse identically on every round (`Intake::take`'s own split).
 	fn take(&self, _from: &str, _user: &str, _entry: &Entry) -> Result<Took, Error> {
-		Err(Error::refused(
+		Err(Error::invalid(
 			"Auth's writes arrive as facts, not as relayed entries — this box has \
 			 nothing here to take one into.",
 		))
@@ -156,6 +130,13 @@ impl Intake for AuthRelay {
 		if facts.is_empty() {
 			return Ok(0);
 		}
+		// One record for the whole cargo, and one home for the question:
+		// `admit_fact` verifies each proof over its own `(author, op)` and
+		// checks the signer against the record in force. An unsigned fact is
+		// left to the spine's own admission — a keyless test spine takes it,
+		// a signing spine refuses it — because whether this log signs is a
+		// property of the log, not of this face.
+		let doc = Plane::current().and_then(|plane| plane.doc());
 		let mut parsed: Vec<Fact<Stamped>> = Vec::with_capacity(facts.len());
 		for value in facts {
 			let fact: Fact<Stamped> = serde_json::from_value(value.clone()).map_err(|err| {
@@ -163,7 +144,7 @@ impl Intake for AuthRelay {
 					"A fact in this cargo doesn't read as auth's: {err}"
 				))
 			})?;
-			admit(&fact)?;
+			admit_fact(&fact, doc.as_deref())?;
 			parsed.push(fact);
 		}
 
@@ -431,7 +412,8 @@ mod tests {
 		// key that record names, and `resolve` reads the same record.
 		let doc = test_env::doc().expect("the test process's record");
 		let user = db_b.rlock().users.get("sara").unwrap().rlock().clone();
-		let minted = crate::ends::mint(&user, &Default::default(), Role::Member, 3600);
+		let minted = crate::ends::mint(&user, &Default::default(), Role::Member, 3600)
+			.expect("the test process's record is in force");
 		assert!(
 			crate::session::resolve(&minted.token, Some(doc.as_ref()))
 				.unwrap()

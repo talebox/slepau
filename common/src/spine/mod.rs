@@ -69,7 +69,7 @@ pub mod tally;
 pub(crate) mod toy;
 
 pub use boot::ladder;
-pub use facts::{Fact, FactKey, Fold, Proof};
+pub use facts::{Fact, FactKey, Fold, Proof, admit_fact, cargo_json};
 
 /// The scalars: the `initialized` marker, the op-log's next seq, the
 /// checkpoint list, plus the service's own policy keys.

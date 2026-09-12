@@ -31,39 +31,32 @@
 //! | `/page/…` | proxied to chunk, nothing stripped — the guest face |
 //! | `/fed/stream` | the federation wire ([`crate::fed`]) — the *node's* websocket, not a slepau's |
 //! | `/pool/blob/{address}` | the ciphertext if this box holds it, else `307` to a **member** holder |
-//! | any path holding a **foreign** id | `307` to the node the doc says owns it |
-//! | `/x/{id}` | the universal link: `307` to the owner, else each local kind's public face is asked in turn — chunk's `/page/{id}`, then kurji's `/kurji/{id}` — and the first that answers is the page |
+//! | `/x/{id}` | the universal link: each local kind's public face is asked in turn — chunk's `/page/{id}`, then kurji's `/kurji/{id}` — and the first that answers is the page |
 //!
 //! ## The runtime doc layer
 //!
-//! Everything above the last four rows is the *build-time* table. The last
-//! four are the record ([`common::federation`]), which is runtime
+//! Everything above the last three rows is the *build-time* table. The last
+//! three are the record ([`common::federation`]), which is runtime
 //! state and so cannot be rendered into an nginx config — which is why the
 //! nginx lanes proxy `/fed/stream`, `/pool/` and `/x/` straight here and
-//! decide nothing themselves. **One routing rule, total**: read the first
-//! quint of any id in the path, and if the doc names another node, that
-//! node's address is where the request goes.
+//! decide nothing themselves. The record's only routing job on this door is
+//! blob placement: where a blob's bytes are served from, because a blob is
+//! *placed* by rendezvous over the doc rather than addressed by a prefix.
+//! Every id — a peer's as much as this box's own — resolves from the replica
+//! this box holds: `/x/` asks each local kind in turn, and an ordinary path
+//! goes to the service that mounts it. A foreign id resolves here or is an
+//! honest 404; the blob's 307 to a member holder is the only redirect to
+//! another box the door still sends.
 //!
-//! Two properties that rule has to keep, because both are load-bearing:
-//!
-//! - **An unknown prefix is local, never a refusal.** A federation of zero
-//!   has no doc, every rule below is skipped, and the door behaves
-//!   byte-for-byte as it did before there was a doc at all.
-//! - **An owner that is down falls back to local.** A 307 to a box nobody
-//!   can reach is worse than serving the replica this box holds; writes are
-//!   fenced by `common::fenced` against the doc, not by the front door, so
-//!   a read served here can't be mistaken for authority.
-//!
-//! The redirect is `307` and not `302` on purpose: 307 preserves the method
-//! and the body, so a POST to a foreign resource arrives at the owner as a
-//! POST. A 302 would quietly turn a write into a read.
+//! That 307 is `307` and not `302` on purpose: 307 preserves the method and
+//! the body, so the request arrives at the holder as it was sent, and a
+//! bytes-pull can't be quietly turned into something else.
 //!
 //! ## Blobs, and the tier that may serve them
 //!
 //! A blob is not owned by a prefix — it is *placed* by rendezvous over the
-//! doc, so the rule above does not reach it and [`blob`] is its own row.
-//! Two refusals live there and are pinned by tests rather than described
-//! by comments:
+//! doc, which is why [`blob`] is its own row. Two refusals live there and
+//! are pinned by tests rather than described by comments:
 //!
 //! - **A 307 never lands on a blind holder.** The redirect set is
 //!   [`Doc::serving_holders`], never `holders_of`: durability placement
@@ -102,10 +95,10 @@
 //! | file | what lives there |
 //! |---|---|
 //! | [`door`] | the build-time table: `routing.rs`, the dist, the pages, the loopback proxy — everything `config/routes.toml` alone decides |
-//! | [`plane`] | the runtime doc layer: blob placement, foreign ids, `/x/{id}`, the blind holder's refusal |
+//! | [`plane`] | the runtime doc layer: blob placement and the holder it 307s to |
 //! | [`resolve`] | the one decision that takes a socket: which local slepau holds a universal link's id, asked face by face |
 //!
-//! [`route`] is the seam, and it is the whole of it: five doc-layer rules,
+//! [`route`] is the seam, and it is the whole of it: the doc layer's rules,
 //! then [`door::table`] — except a local `/x/`, which it hands back as
 //! [`Route::Resolve`] for [`serve`] to finish by asking. The line between
 //! the first two files is the line `routing.rs` already draws — what can
@@ -146,8 +139,8 @@ use tokio::{sync::watch, task::JoinHandle};
 /// the routing and serves the dist off disk itself.
 ///
 /// `node` is the federation, or `None` for a box that isn't in one. It is
-/// the door's whole runtime layer: `/fed/stream`, and the doc every foreign
-/// id is read against. `blob` is the pool's side of the same layer — the
+/// the door's whole runtime layer: `/fed/stream`, and the doc a blob's
+/// holders are read from. `blob` is the pool's side of the same layer — the
 /// store this box can answer a blob request off, and the key it signs its
 /// own requests with ([`crate::blob`]).
 pub async fn spawn(
@@ -324,12 +317,6 @@ async fn serve(
 			.await
 		},
 		Route::Redirect { permanent, to } => redirect(permanent, &to, req.uri().query()),
-		Route::Owner { node, to } => {
-			// Which box answered is the fact a family debugging a slow evening
-			// needs, and a bare 307 in an access log doesn't carry it.
-			log::debug!("[talebox] {path} belongs to {node}; sending it there.");
-			elsewhere(&to, req.uri().query())
-		},
 		Route::Holder { node, to } => {
 			log::debug!("[talebox] {path} isn't here; {node} holds it and can read it.");
 			elsewhere(&to, req.uri().query())
@@ -363,22 +350,11 @@ enum Route {
 		permanent: bool,
 		to: String,
 	},
-	/// `307` to the node the record says owns this id.
-	///
-	/// `307` rather than `302` because it preserves the method and the body:
-	/// a POST to a foreign resource has to arrive at the owner as a POST, or
-	/// the redirect quietly turns a write into a read. `node` is carried for
-	/// the log line and the tests — "which box" is the useful half of this
-	/// decision, and the url is only where that box happens to live today.
-	Owner {
-		node: String,
-		to: String,
-	},
 	/// `307` to a **member-tier** holder of a blob this box doesn't have.
 	///
-	/// A different fact from [`Route::Owner`], and kept a different variant
-	/// for it: an owner answers for the ids its name prefixes, a holder holds
-	/// a copy of one address. The redirect set is [`Doc::serving_holders`] and
+	/// The only route on this door that points a client at another box: a
+	/// blob is placed, not owned, so an address picks a holder where a prefix
+	/// would pick a node. The redirect set is [`Doc::serving_holders`] and
 	/// never `holders_of` — see the module docs.
 	Holder {
 		node: String,
@@ -387,10 +363,11 @@ enum Route {
 	/// A blob this box holds. [`crate::blob`] answers it off the store, to
 	/// an enrolled peer and to nobody else.
 	Blob(Address),
-	/// A universal link this box answers: `/x/{id}` with nothing in the doc
-	/// sending it elsewhere. *Which* slepau holds the id is asked at
-	/// request time ([`resolve`]) — the one decision on this door that
-	/// takes a socket, so the table stops here and [`serve`] finishes it.
+	/// A universal link this box answers: `/x/{id}`, resolved against the
+	/// replica this box holds like every other id. *Which* slepau holds the
+	/// id is asked at request time ([`resolve`]) — the one decision on this
+	/// door that takes a socket, so the table stops here and [`serve`]
+	/// finishes it.
 	Resolve(String),
 	/// `403`, with the reason in the body. The one thing that says no on
 	/// purpose rather than for want of a route.
@@ -400,21 +377,21 @@ enum Route {
 
 /// The whole decision: the runtime doc layer, then the build-time table.
 ///
-/// Five rules ride on top of [`table`], in this order, and no other part
+/// Four rules ride on top of [`table`], in this order, and no other part
 /// of the door knows the doc exists:
 ///
 /// 1. `/web/` is never federated. Assets are byte-identical everywhere and
 ///    a hashed filename must never be mistaken for an id.
 /// 2. `[front].blob` is placement, not ownership: a blob lands where
-///    rendezvous put it, so rule 3 does not reach it. See [`blob`].
-/// 3. A **foreign id anywhere in the path** → `307` to its owner. One rule
-///    covers a page and an api call alike, which is what "the ID is the
-///    route" means.
-/// 4. `/x/{id}` this box can answer → [`Route::Resolve`]: which slepau
+///    rendezvous put it, and this box either serves the bytes or 307s to a
+///    member holder. See [`blob`].
+/// 3. `/x/{id}` this box can answer → [`Route::Resolve`]: which slepau
 ///    holds the id is asked at request time ([`resolve`]), each kind's
 ///    public face in turn through the very routes everything else takes,
-///    so a universal link never has a second path to keep honest.
-/// 5. A blind-tier box proxies nothing. Last, so it fires on whatever the
+///    so a universal link never has a second path to keep honest. A
+///    peer-minted id resolves here like any other — the record's prefix no
+///    longer routes.
+/// 4. A blind-tier box proxies nothing. Last, so it fires on whatever the
 ///    rules above decided rather than on a path pattern somebody has to
 ///    remember to extend.
 ///
@@ -431,9 +408,6 @@ fn route(
 		return table(path, method);
 	}
 	if let Some(route) = blob(path, query, placement) {
-		return route;
-	}
-	if let Some(route) = foreign(path, placement) {
 		return route;
 	}
 	let decided = if let Some(id) = path.strip_prefix(routing::X) {

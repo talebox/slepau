@@ -287,42 +287,6 @@ fn with_no_doc_an_id_that_looks_foreign_is_still_local() {
 }
 
 #[test]
-fn a_foreign_prefix_goes_to_its_owner_with_a_307() {
-	let f = Fixture::new();
-	let id = f.theirs("dabab");
-	// A page …
-	assert_eq!(f.get(&format!("/chunk/app/{id}")), Route::Owner {
-		node: f.peer.clone(),
-		to: format!("https://south.example:4000/chunk/app/{id}")
-	});
-	// … and an api call. One rule, not two.
-	assert_eq!(f.get(&format!("/chunk/chunks/{id}")), Route::Owner {
-		node: f.peer.clone(),
-		to: format!("https://south.example:4000/chunk/chunks/{id}")
-	});
-}
-
-#[test]
-fn the_first_id_in_the_path_decides_not_the_last() {
-	// A chunk of theirs that references a photo of ours: the resource
-	// being asked for is the chunk, so the chunk's owner answers.
-	let f = Fixture::new();
-	let (theirs, mine) = (f.theirs("dabab"), f.mine("kabab"));
-	assert!(matches!(
-		f.get(&format!("/chunk/chunks/{theirs}/kurji/{mine}")),
-		Route::Owner { .. }
-	));
-	// …and the mirror image stays here.
-	assert!(matches!(
-		f.get(&format!("/chunk/chunks/{mine}/kurji/{theirs}")),
-		Route::Proxy { .. }
-	));
-}
-
-/// **An unknown prefix is local, never a refusal.** Chapter 2's ids have
-/// no node prefix at all and still have to open; so does an id from a
-/// node this box's doc hasn't heard of yet.
-#[test]
 fn an_unknown_prefix_is_local() {
 	let f = Fixture::new();
 	let stranger = Doc::node_name(&[9u8; 32]);
@@ -370,67 +334,58 @@ fn the_dist_is_never_federated() {
 fn a_universal_link_resolves_locally() {
 	let f = Fixture::new();
 	let id = f.mine("dabab");
-	// Ours: nothing in the doc sends it away, so it is asked of the kinds
-	// here (`resolve`) — the one decision `route` hands back unfinished.
+	// Every id, this box's or a peer's, is asked of the local kinds
+	// (`resolve`) — the one decision `route` hands back unfinished.
 	assert_eq!(f.get(&format!("/x/{id}")), Route::Resolve(id.clone()));
+	let theirs = f.theirs("dabab");
+	assert_eq!(f.get(&format!("/x/{theirs}")), Route::Resolve(theirs));
 	// …and on a box with no federation at all, which is where most of
 	// them will be pasted.
 	assert_eq!(get("/x/babab-dabab"), Route::Resolve("babab-dabab".into()));
 }
 
+/// **The record's prefix no longer routes.** A peer's id is resolved from
+/// the replica this box holds, exactly like one of ours: `/x/` asks the
+/// local kinds, and an ordinary path goes to the service that mounts it.
+/// An owner that is down is a hole for a *blob's* 307 (see the Blobs
+/// section below), but it never changes where an id resolves.
 #[test]
-fn a_universal_link_to_a_foreign_id_goes_to_its_owner() {
-	let f = Fixture::new();
-	let id = f.theirs("dabab");
-	assert_eq!(f.get(&format!("/x/{id}")), Route::Owner {
-		node: f.peer.clone(),
-		to: format!("https://south.example:4000/x/{id}")
-	});
-}
-
-/// **A 307 into a hole is worse than a replica.** The owner is down, so
-/// the door serves what this box holds; the read is honest and a *write*
-/// is still refused by `common::fenced` against the same doc, so this
-/// can't be mistaken for authority moving.
-#[test]
-fn a_universal_link_falls_back_to_the_replica_while_the_owner_is_down() {
+fn a_peers_id_resolves_here_while_its_owner_is_down() {
 	let mut f = Fixture::new();
 	let id = f.theirs("dabab");
 	f.down.insert(f.peer.clone());
 	assert_eq!(f.get(&format!("/x/{id}")), Route::Resolve(id.clone()));
-	// The same fallback for an ordinary path, because it is the same rule.
 	assert_eq!(f.get(&format!("/chunk/chunks/{id}")), Route::Proxy {
 		service: "chunk",
 		path: format!("/chunks/{id}")
 	});
 }
 
-/// An owner the doc gives no address for cannot be redirected to — it is
-/// the NAT'd household that dials out. Local, not a 502.
+/// An address in the record is where a blob's 307 can point; it decides
+/// nothing about an id. A peer the record gives no address for resolves
+/// locally, exactly like one that lists a door.
 #[test]
-fn an_owner_with_no_address_is_served_from_here() {
+fn a_peers_id_is_local_even_with_no_address_in_the_record() {
 	let mut f = Fixture::new();
 	f.doc.boxes.get_mut(&f.peer).unwrap().at.clear();
 	let id = f.theirs("dabab");
 	assert!(matches!(f.get(&format!("/x/{id}")), Route::Resolve(_)));
-	// The same for an ordinary path: `foreign()` points at a box only when
-	// the record can dial it.
 	assert_eq!(f.get(&format!("/chunk/chunks/{id}")), Route::Proxy {
 		service: "chunk",
 		path: format!("/chunks/{id}")
 	});
 }
 
-/// **A blind owner is not a door either.** It holds ciphertext and no key,
-/// so a 307 to it is a caller stranded at a box whose every plaintext
-/// answer is a refusal — the same no-road answer an address-less owner
-/// gets. Its ids stay local.
+/// A peer's tier is about what it can *read*, never about where its ids
+/// resolve. A blind peer holds ciphertext and no key — a 307 to it would
+/// strand a caller — but this door no longer sends an id anywhere, so its
+/// ids are local like anyone's and the tier changes nothing.
 #[test]
-fn a_blind_owner_is_never_a_door() {
+fn a_blind_peers_id_is_local_too() {
 	let mut f = Fixture::new();
 	let id = f.theirs("dabab");
 	f.doc.boxes.get_mut(&f.peer).unwrap().blind = true;
-	// An api call and a page: one rule, not two.
+	// An api call and a page: one answer, both local.
 	assert_eq!(f.get(&format!("/chunk/chunks/{id}")), Route::Proxy {
 		service: "chunk",
 		path: format!("/chunks/{id}")
@@ -439,13 +394,13 @@ fn a_blind_owner_is_never_a_door() {
 		permanent: false,
 		to: format!("/app/chunk/{id}")
 	});
-	// …and the door is shut because of the tier, not a fixture that forgot
-	// an address: clearing `blind` puts the 307 back.
+	// …and a member peer answers the very same way: the tier decides how a
+	// copy is *read*, never where an id is resolved.
 	f.doc.boxes.get_mut(&f.peer).unwrap().blind = false;
-	assert!(matches!(
-		f.get(&format!("/chunk/chunks/{id}")),
-		Route::Owner { .. }
-	));
+	assert_eq!(f.get(&format!("/chunk/chunks/{id}")), Route::Proxy {
+		service: "chunk",
+		path: format!("/chunks/{id}")
+	});
 }
 
 #[test]
@@ -470,8 +425,7 @@ fn the_wire_is_not_in_the_fallback_table() {
 }
 
 /// The rewrite target has to be a route the table actually carries, or a
-/// local `/x/` is a 404 and the scheme is a lie on every box but the
-/// owner's.
+/// local `/x/` is a 404 and the scheme is a lie.
 #[test]
 fn the_universal_links_local_target_is_a_route_that_exists() {
 	assert!(
@@ -850,9 +804,9 @@ fn something_that_isnt_an_address_under_the_blob_prefix_is_a_404() {
 	}
 }
 
-/// An address is 64 hex characters and no dash, so the one routing rule
-/// — first id in the path wins — has nothing to say about it. Pinned
-/// because the two rules run one after the other and the order matters.
+/// An address is 64 hex characters and no dash, so it can never be
+/// mistaken for an id. Pinned because the blob row runs before the table
+/// and the order matters.
 #[test]
 fn a_blob_address_is_never_read_as_an_id() {
 	let mut f = Blobs::new();

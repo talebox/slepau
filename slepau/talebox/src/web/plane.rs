@@ -1,14 +1,15 @@
-//! **The runtime doc layer.** The four rows of [`super`]'s table that a
-//! generated nginx config could never hold: a blob's placement, a foreign
-//! id's owner, `/x/{id}`, and a blind holder's refusal.
+//! **The runtime doc layer.** The row of [`super`]'s table that a
+//! generated nginx config could never hold: a blob's placement, and the
+//! **member** holder a client is sent to when this box hasn't got the bytes.
 //!
 //! All of it reads one value — [`Placement`], bound once per request — and
 //! all of it is a pure function of that value, which is why the whole layer
-//! is unit-tested with no socket and no pool. Three properties every rule
-//! here keeps, all load-bearing and all pinned by tests next door:
-//! **an unknown prefix is local, never a refusal**, **an owner the record
-//! cannot dial falls back to local**, and **an owner that is down falls
-//! back to local**.
+//! is unit-tested with no socket and no pool. The properties every rule
+//! here keeps, all load-bearing and all pinned by tests next door: **a
+//! 307 only ever targets a holder that can unseal the bytes** (member-tier,
+//! never blind), and **a holder with no road — no address, or down — is
+//! skipped rather than fatal**, so one NAT'd box cannot hide every other
+//! copy.
 
 use std::collections::BTreeSet;
 
@@ -25,11 +26,11 @@ use super::{Route, door::routing};
 #[derive(Clone, Copy, Default)]
 pub(super) struct Placement<'a> {
 	pub(super) doc: Option<&'a Doc>,
-	/// This box's name in the doc — one quint, and the prefix of every id it
-	/// mints. Without it there is no such thing as a *foreign* id.
+	/// This box's name in the doc — the holder a 307 never targets, because
+	/// a box that hasn't got the bytes cannot fetch them for you.
 	pub(super) me: Option<&'a str>,
 	/// Peers silent past `vreji::fed::PEER_DOWN_SECS`. A 307 to one of them
-	/// is a redirect into a hole, so the door serves what it holds instead.
+	/// is a redirect into a hole, so the door skips it.
 	pub(super) down: Option<&'a BTreeSet<String>>,
 	/// Does this box have a blob's bytes? `None` is a box with no pool
 	/// plane, which answers no to every address — the same shape
@@ -43,84 +44,14 @@ pub(super) struct Placement<'a> {
 	pub(super) blind: bool,
 }
 
-/// What one path segment turned out to be.
-///
-/// [`Owned::Unknown`] and [`Owned::Here`] are deliberately different
-/// answers even though both keep the request local: `Unknown` means "not an
-/// id, keep reading the path", `Here` means "this is the resource being
-/// asked for and it is ours". Collapsing them would let a *reference*
-/// deeper in the path hijack the route — `/chunk/chunks/<ours>/kurji/
-/// <theirs>` is a chunk of ours that embeds a photo of theirs, and it must
-/// not become a chunk read sent to the wrong household.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum Owned<'a> {
-	Unknown,
-	Here,
-	Elsewhere { node: &'a str, addr: &'a str },
-}
-
-impl Placement<'_> {
-	/// Whose is this id, and can they answer for it right now?
-	///
-	/// Five different situations all come out as [`Owned::Here`], on purpose:
-	/// our own prefix, an owner the doc gives no address for, a **blind**
-	/// owner (ciphertext and no key — a 307 to it strands the caller), an
-	/// owner that stopped beaconing, and — through [`Owned::Unknown`] at the
-	/// call site — a prefix no doc knows. **An unknown prefix is never a
-	/// refusal**: chapter 2's ids have no node prefix at all and still have
-	/// to open.
-	///
-	/// **A box is a door iff the record can dial it**: an address to point at
-	/// and a tier that answers plaintext. [`Doc::check`] demands at least one
-	/// such box in every record, using the same predicate.
-	fn owner_of<'a>(&'a self, id: &'a str) -> Owned<'a> {
-		let Some(doc) = self.doc else {
-			return Owned::Unknown;
-		};
-		// `<quint>-<rest>`: a segment with no dash is not an id, and the quint
-		// half is the node name by construction (`Doc::node_name`).
-		let Some((prefix, rest)) = id.split_once('-') else {
-			return Owned::Unknown;
-		};
-		if rest.is_empty() {
-			return Owned::Unknown;
-		}
-		// The first quint is a box's name, and only a box the record carries
-		// can answer for an id. A name no record knows is not a refusal:
-		// chapter 2's ids have no node prefix at all and still have to open.
-		if doc.node(prefix).is_none() {
-			return Owned::Unknown;
-		}
-		let owner = prefix;
-		if Some(owner) == self.me {
-			return Owned::Here;
-		}
-		if self.down.is_some_and(|down| down.contains(owner)) {
-			return Owned::Here;
-		}
-		let door = doc
-			.node(owner)
-			.filter(|entry| entry.serves() && !entry.at.is_empty())
-			.and_then(|entry| entry.at.first());
-		match door {
-			Some(addr) => Owned::Elsewhere {
-				node: owner,
-				addr: addr.trim_end_matches('/'),
-			},
-			None => Owned::Here,
-		}
-	}
-}
-
 /// **The blob plane's row.** `[front].blob` + an address: the bytes if this
 /// box has them, otherwise a `307` to a node that has them *and can read
 /// them*.
 ///
 /// A blob is not owned by a prefix. It is placed by weighted rendezvous
-/// over the doc ([`pool::rendezvous`]), so the one routing rule — first id
-/// in the path wins — has nothing to say about it, and this runs before it
-/// for the same reason `/web/` does: an address is 64 hex characters and
-/// must never be read as an id.
+/// over the doc ([`pool::rendezvous`]), so no id in the path decides it,
+/// and this runs before the table for the same reason `/web/` does: an
+/// address is 64 hex characters and must never be read as an id.
 ///
 /// The redirect set is [`Doc::serving_holders`], **never** `holders_of`.
 /// Durability placement counts every holder, including blind-tier boxes
@@ -183,30 +114,4 @@ pub(super) fn dataset(query: Option<&str>) -> &str {
 		.split('&')
 		.find_map(|pair| pair.strip_prefix("dataset="))
 		.unwrap_or_default()
-}
-
-/// **The one routing rule.** The first path segment that is an id the doc
-/// says another node owns sends the whole request there, path and query
-/// intact.
-///
-/// The *first* rather than the last: `/chunk/chunks/tuvok-babab/kurji/
-/// kilim-dabab` is a chunk of tuvok's that happens to reference a photo of
-/// kilim's, and the resource being asked for is the chunk. Taking the last
-/// would send a chunk read to the wrong household — which is why the scan
-/// stops at the first id the doc *resolves*, ours included, and not at the
-/// first one that happens to be foreign.
-pub(super) fn foreign(path: &str, placement: Placement) -> Option<Route> {
-	for segment in path.split('/') {
-		match placement.owner_of(segment) {
-			Owned::Unknown => continue,
-			Owned::Here => return None,
-			Owned::Elsewhere { node, addr } => {
-				return Some(Route::Owner {
-					node: node.to_owned(),
-					to: format!("{addr}{path}"),
-				});
-			},
-		}
-	}
-	None
 }

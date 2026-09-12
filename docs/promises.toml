@@ -201,9 +201,8 @@ covers = [
 
 [[promise]]
 n = 11
-says = "one install, one login, every slepau — and one URL scheme that resolves at any node"
+says = "one install, one login, every slepau — and one URL scheme that resolves from replicated indexes at any box, with blob 307s the only redirect"
 covers = [
-	"slepau/talebox/src/web/tests.rs:a_universal_link_to_a_foreign_id_goes_to_its_owner",
 	"slepau/talebox/src/web/tests_dialed.rs",
 	"app/src/bridge.test.js",
 	"web/e2e/one_login.test.js",

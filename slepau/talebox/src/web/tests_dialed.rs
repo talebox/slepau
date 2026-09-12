@@ -12,7 +12,10 @@
 //!
 //! The nginx half of the same registry is `tests/route_audit.rs`.
 
+use std::collections::BTreeSet;
+
 use axum::http::Method;
+use common::federation::{BoxEntry, Doc};
 
 use super::*;
 
@@ -182,6 +185,48 @@ fn a_dialed_slepau_path_arrives_at_the_slepau_as_the_path_it_mounted() {
 			),
 		}
 	}
+}
+
+/// **The record's prefix no longer routes a dialed path away.** Before the
+/// prefix rule was deleted, the first id in any path that named another box
+/// was a `307` to that box, and every dialed row carrying an id went to the
+/// owner's door. A federated door now answers them locally: a slepau path
+/// proxies to the slepau that mounted it, and `/x/` is a local resolve.
+#[test]
+fn an_id_in_a_dialed_path_is_never_sent_to_another_box() {
+	// A record that really carries `babab` — the id prefix the registry's
+	// id-bearing rows use — as a peer with a door to dial.
+	let (me, theirs) = (Doc::node_name(&[1u8; 32]), "babab");
+	let mut doc = Doc::bootstrap(&me, [1u8; 32], "north");
+	doc.boxes.insert(theirs.into(), BoxEntry {
+		key: [2u8; 32],
+		household: "south".into(),
+		share: 1,
+		at: vec!["https://south.example:4000".into()],
+		root: false,
+		blind: false,
+		mobile: false,
+		pin: vec![],
+	});
+	let down = BTreeSet::new();
+	let placement = Placement {
+		doc: Some(&doc),
+		me: Some(&me),
+		down: Some(&down),
+		..Default::default()
+	};
+	let decided = |path: &str| route(path, None, &Method::GET, placement);
+	// `/auth/fed/joins/babab-dabab`: a slepau path whose one id names the
+	// peer. It proxies to auth, prefix stripped, as it always did.
+	assert_eq!(decided("/auth/fed/joins/babab-dabab"), Route::Proxy {
+		service: "auth",
+		path: "/fed/joins/babab-dabab".into()
+	});
+	// `/x/babab-dabab`: the universal link is resolved from local indexes.
+	assert_eq!(
+		decided("/x/babab-dabab"),
+		Route::Resolve("babab-dabab".into())
+	);
 }
 
 /// The one that would have failed on the in-progress join ceremony: the

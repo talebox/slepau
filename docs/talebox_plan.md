@@ -709,11 +709,13 @@ unseen.
 
 ### Universal links — one scheme, any node
 
-`/x/tuvok-babab-dabab` resolves at any node — 307 to the owner or served
-from a local replica. One URL scheme for every resource in every slepau;
-apps render each other's ids inline through one shared resolver
-component (media in chunks, chunks in tavla). The visible payoff of "the
-ID is the route."
+`/x/tuvok-babab-dabab` resolves at any node — served from the local
+replica of the indexes, or an honest 404 where no replica has it. The
+record's prefix no longer routes, and a blob 307 to a member holder is
+the only redirect the door still sends. One URL scheme for every
+resource in every slepau; apps render each other's ids inline through
+one shared resolver component (media in chunks, chunks in tavla). The
+visible payoff of "the ID is the route."
 
 ### Names — the doc is the CA
 

@@ -251,9 +251,9 @@ impl Node {
 
 	pub fn doc(&self) -> Option<Arc<Doc>> { self.fed.doc() }
 
-	/// Peers that have missed [`PEER_DOWN_SECS`] of beacons. The front door
-	/// reads this to decide whether a foreign id is worth a 307 or whether
-	/// it should serve what this box holds instead.
+	/// Peers that have missed [`PEER_DOWN_SECS`] of beacons. Blob
+	/// placement and the union's fanout read this to skip a peer the wire
+	/// calls down — a 307 never points at one, and no cargo is sent to one.
 	pub fn down(&self) -> Arc<BTreeSet<String>> { self.down.rlock().clone() }
 
 	/// **The doc on disk, re-read** — what the beacon loop does every tick,

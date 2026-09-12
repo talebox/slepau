@@ -206,7 +206,7 @@ pub async fn run() {
 	// reads `Plane::current()`), so a plane installed afterwards would be a
 	// plane nobody joined — a cross-node ping would arrive and find no
 	// channel to land on. It is also before the door, which mounts
-	// `/fed/stream` and reads the doc for every foreign id.
+	// `/fed/stream` and reads the doc for blob placement and `/x/`.
 	//
 	// `None` is a box that isn't in a federation, and every rule downstream
 	// of it is skipped — which is byte-for-byte chapter 2's behaviour.

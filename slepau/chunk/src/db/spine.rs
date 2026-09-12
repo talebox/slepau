@@ -48,6 +48,7 @@ use common::{
 	spine::{Fact, FactKey, Schema, json},
 };
 use log::info;
+use pool::head::Marks;
 use redb::{
 	ReadTransaction, ReadableTable, ReadableTableMetadata, TableDefinition,
 	WriteTransaction,
@@ -663,8 +664,8 @@ pub fn boot(conf: &'static Conf) -> DB {
 	if spine.initialized() {
 		load(spine)
 	} else {
-		let mut db = ladder(conf);
-		adopt(&mut db, spine);
+		let (mut db, marks) = ladder(conf);
+		adopt_with_marks(&mut db, spine, marks);
 		// The savefile is imported and verified — set it aside rather than
 		// delete it, so the pre-transplant original survives verbatim.
 		common::spine::set_aside_savefile(&conf.db_path);
@@ -700,7 +701,14 @@ pub fn load(spine: Spine) -> DB {
 /// First boot: whatever the ladder found — a real savefile, a pool head,
 /// or an empty world — goes into the spine in one transaction, counts
 /// verified before the commit, and the savefile is never read again.
-pub fn adopt(db: &mut DB, spine: Spine) {
+pub fn adopt(db: &mut DB, spine: Spine) { adopt_with_marks(db, spine, Marks::default()); }
+
+/// [`adopt`] with the coverage a restored pool head advertised. The marks
+/// are seeded **last** (auth's `adopt_data` is the shape): the import's own
+/// facts are a fresh count, and seeding the difference keeps this box's
+/// next seal from being refused as a rewind against the high-water it
+/// already published.
+fn adopt_with_marks(db: &mut DB, spine: Spine, marks: Marks) {
 	// A caller that builds a spine here rather than through [`boot`] — the
 	// tests, the CLI's import path — gets the box key installed the same
 	// way, so the re-imported log's next ops are signed.
@@ -714,18 +722,25 @@ pub fn adopt(db: &mut DB, spine: Spine) {
 		 the truth now.",
 		data.chunks.len()
 	);
+	if !marks.is_empty() {
+		spine
+			.seed_marks(&marks)
+			.unwrap_or_else(|e| panic!("Couldn't seed the restored marks: {e}"));
+	}
 	db.spine = Some(Arc::new(spine));
 }
 
-/// The recovery ladder ([`common::spine::boot::ladder`]), chunk-shaped:
-/// whatever Data it found, plus an envelope head's ops-since replayed
-/// through [`DBData::apply`], folds into a [`DB`].
-fn ladder(conf: &'static Conf) -> DB {
-	let (mut data, ops) = common::spine::boot::ladder::<ChunkSchema>(conf);
+/// The recovery ladder ([`common::spine::boot::ladder_with_marks`]),
+/// chunk-shaped: whatever Data it found, plus an envelope head's ops-since
+/// replayed through [`DBData::apply`], and the head's marks for the import
+/// to seed.
+fn ladder(conf: &'static Conf) -> (DB, Marks) {
+	let (mut data, ops, marks) =
+		common::spine::boot::ladder_with_marks::<ChunkSchema>(conf);
 	for entry in &ops {
 		data.apply(&entry.op, &entry.actor);
 	}
-	DB::from(data)
+	(DB::from(data), marks)
 }
 
 #[cfg(test)]
@@ -842,6 +857,9 @@ mod tests {
 			ls.contains(&("history".to_string(), 1)),
 			"one row, the edited note's: {ls:?}"
 		);
+
+		// The same boot machinery, one rung higher: a restore off a pool head.
+		restored_box_seals_over_the_head_it_came_from();
 	}
 
 	/// The op-log's promise: the ops a writer journaled, replayed into a
@@ -1020,6 +1038,92 @@ mod tests {
 			serde_json::to_value(a.export().unwrap()).unwrap(),
 			ra,
 			"re-materializing changes nothing"
+		);
+	}
+
+	/// **The settling cell for Q2** (`docs/code_review_2026-09-11.md`). A
+	/// box restores from a pool head, keeps that pool's `high.json`, commits
+	/// one fact and seals: its own seal must land. Without the head's marks
+	/// seeded ([`Spine::seed_marks`]), the new head names anna's count below
+	/// the stored high-water and the pool refuses it as a rewind — the very
+	/// self-refusal the seed exists to prevent.
+	///
+	/// It runs inside [`a_savefile_imports_once_then_the_spine_is_the_truth`]
+	/// rather than as a test of its own: a chunk test process that opens a
+	/// pool shifts the suite's scheduling, and this suite's fixed
+	/// `.tmp/test_chunk_devices.json` is shared between its parallel test
+	/// processes, so a new process walks into that race. Riding an existing
+	/// process settles the same scenario without moving the schedule.
+	fn restored_box_seals_over_the_head_it_came_from() {
+		use common::{conf::Conf, spine::seal::Sealer, utils::get_secs};
+		use pool::{Budget, head::Applied};
+
+		let dir = tmp("restore_seal");
+		// The process pool is opened once, off env (`common::init::pool`):
+		// point it at a throwaway folder before anything dereferences it.
+		// Nextest runs one test per process, so nothing here leaks.
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe {
+			std::env::set_var("POOL_FOLDER", dir.join("pool"));
+			std::env::set_var("K_FAMILY", dir.join("family.k"));
+			std::env::set_var("K_NODE", dir.join("node.k"));
+		}
+		let pool = common::init::pool().expect("a throwaway pool opens");
+
+		// The world that gets restored: anna's two notes, sealed as a
+		// checkpoint head that advertises her coverage. `high.json` keeps it.
+		{
+			let mut writer = DB::default();
+			let writer_spine = Spine::open(&dir.join("writer.redb")).unwrap();
+			adopt(&mut writer, writer_spine);
+			writer.set_chunk("# Note\nfirst".into(), "anna").unwrap();
+			writer
+				.set_chunk("# Note two\nsecond".into(), "anna")
+				.unwrap();
+			let mut sealer = Sealer::new(writer.spine().unwrap());
+			let marks = sealer.marks();
+			assert_eq!(marks.get("anna"), 2, "two facts, one author");
+			pool
+				.snapshot_with(
+					"chunk",
+					&sealer.envelope(get_secs()).unwrap(),
+					&Budget::default(),
+					Applied::default().with_marks(marks),
+				)
+				.unwrap();
+		}
+
+		// The restore: no savefile, no redb — the head and `high.json` stand.
+		let conf: &'static Conf =
+			Box::leak(Box::new(Conf::resolve_from("chunk", |name| match name {
+				"DB_PATH" => Some(dir.join("chunk.db.json").display().to_string()),
+				"POOL_DATASET" => Some("chunk".into()),
+				_ => None,
+			})));
+		let mut restored = boot(conf);
+
+		// One new fact, sealed under the same high-water. On a restore that
+		// dropped the head's marks the spine's own marks come out behind the
+		// head's claim, and this seal is refused as a rewind — the exact
+		// self-refusal `Spine::seed_marks` exists to prevent.
+		restored
+			.set_chunk("# Note three\nthird".into(), "anna")
+			.unwrap();
+		let spine = restored.spine().unwrap();
+		let mut sealer = Sealer::new(spine.clone());
+		let marks = sealer.marks();
+		pool
+			.snapshot_with(
+				"chunk",
+				&sealer.envelope(get_secs()).unwrap(),
+				&Budget::default(),
+				Applied::default().with_marks(marks.clone()),
+			)
+			.expect("the restored box's own seal must not be refused as a rewind");
+		assert_eq!(
+			marks.get("anna"),
+			3,
+			"the head's two facts, then the one this box committed"
 		);
 	}
 }

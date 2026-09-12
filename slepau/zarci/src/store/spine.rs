@@ -38,6 +38,7 @@ use common::{
 	utils::get_secs,
 };
 use log::info;
+use pool::head::Marks;
 use redb::{
 	ReadTransaction, ReadableTable, ReadableTableMetadata, TableDefinition,
 	WriteTransaction,
@@ -443,8 +444,8 @@ pub fn boot(conf: &'static Conf) -> Store {
 	if spine.initialized() {
 		load(spine)
 	} else {
-		let mut store = ladder(conf);
-		adopt(&mut store, spine);
+		let (mut store, marks) = ladder(conf);
+		adopt_with_marks(&mut store, spine, marks);
 		// The savefile is imported and verified — set it aside rather than
 		// delete it, so the pre-transplant original survives verbatim.
 		common::spine::set_aside_savefile(&conf.db_path);
@@ -473,6 +474,15 @@ pub fn load(spine: Spine) -> Store {
 /// or an empty world — goes into the spine in one transaction, counts
 /// verified before the commit, and the savefile is never read again.
 pub fn adopt(store: &mut Store, spine: Spine) {
+	adopt_with_marks(store, spine, Marks::default());
+}
+
+/// [`adopt`] with the coverage a restored pool head advertised. The marks
+/// are seeded **last** (auth's `adopt_data` is the shape): the import's own
+/// facts are a fresh count, and seeding the difference keeps this box's
+/// next seal from being refused as a rewind against the high-water it
+/// already published.
+fn adopt_with_marks(store: &mut Store, spine: Spine, marks: Marks) {
 	// A caller that builds a spine here rather than through [`boot`] — the
 	// tests, the CLI's import path — gets the box key installed the same
 	// way, so the log's next ops are signed.
@@ -485,19 +495,26 @@ pub fn adopt(store: &mut Store, spine: Spine) {
 		 the truth now.",
 		store.events.len()
 	);
+	if !marks.is_empty() {
+		spine
+			.seed_marks(&marks)
+			.unwrap_or_else(|e| panic!("Couldn't seed the restored marks: {e}"));
+	}
 	store.spine = Some(Arc::new(spine));
 }
 
-/// The recovery ladder ([`common::spine::boot::ladder`]), zarci-shaped:
-/// whatever Data it found folds into a [`Store`], an envelope head's
-/// ops-since replay through [`Store::apply`], and the stock refolds.
-fn ladder(conf: &'static Conf) -> Store {
-	let (mut store, ops) = common::spine::boot::ladder::<ZarciSchema>(conf);
+/// The recovery ladder ([`common::spine::boot::ladder_with_marks`]),
+/// zarci-shaped: whatever Data it found folds into a [`Store`], an envelope
+/// head's ops-since replay through [`Store::apply`], the stock refolds, and
+/// the head's marks ride back for the import to seed.
+fn ladder(conf: &'static Conf) -> (Store, Marks) {
+	let (mut store, ops, marks) =
+		common::spine::boot::ladder_with_marks::<ZarciSchema>(conf);
 	for entry in &ops {
 		store.apply(&entry.op);
 	}
 	fold_stock(&mut store);
-	store
+	(store, marks)
 }
 
 /// The boot fold: `stock` and the named shortfall from the events. Total —
@@ -660,5 +677,79 @@ mod tests {
 		let (landed, data) = adopt_facts(&spine, &[signed(unsigned, &key())]).unwrap();
 		assert_eq!(landed, 1, "the same op, signed by the spine's key, adopts");
 		assert!(data.get_product(id).is_some(), "and the fold sees it");
+	}
+
+	/// **The settling cell for Q2** (`docs/code_review_2026-09-11.md`): a box
+	/// restores from a pool head, keeps that pool's `high.json`, commits one
+	/// fact and seals — its own seal must land, not be refused as a rewind
+	/// against the marks the head already advertised ([`Spine::seed_marks`],
+	/// the step auth's `adopt_data` takes).
+	#[test]
+	fn a_restored_box_seals_over_the_head_it_came_from() {
+		use common::{conf::Conf, spine::seal::Sealer};
+		use pool::{Budget, head::Applied};
+
+		let dir = tmp("zarci_spine", "restore_seal");
+		// The process pool is opened once, off env (`common::init::pool`):
+		// point it at a throwaway folder before anything dereferences it.
+		// Nextest runs one test per process, so nothing here leaks.
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe {
+			std::env::set_var("POOL_FOLDER", dir.join("pool"));
+			std::env::set_var("K_FAMILY", dir.join("family.k"));
+			std::env::set_var("K_NODE", dir.join("node.k"));
+		}
+		let pool = common::init::pool().expect("a throwaway pool opens");
+
+		// The world that gets restored: two anna facts, sealed with her marks.
+		{
+			let mut writer = Store::default();
+			adopt(&mut writer, Spine::open(&dir.join("writer.redb")).unwrap());
+			writer.set_product(product(42), "anna");
+			writer
+				.push((EventType::Stocked, [(55, 4)]).into(), "anna")
+				.unwrap();
+			let mut sealer = Sealer::new(writer.spine().unwrap());
+			let marks = sealer.marks();
+			assert_eq!(marks.get("anna"), 2, "one product, one event");
+			pool
+				.snapshot_with(
+					"zarci",
+					&sealer.envelope(common::utils::get_secs()).unwrap(),
+					&Budget::default(),
+					Applied::default().with_marks(marks),
+				)
+				.unwrap();
+		}
+
+		// The restore: no savefile, no redb — the head and `high.json` stand.
+		let conf: &'static Conf =
+			Box::leak(Box::new(Conf::resolve_from("zarci", |name| match name {
+				"DB_PATH" => Some(dir.join("zarci.db.json").display().to_string()),
+				"POOL_DATASET" => Some("zarci".into()),
+				_ => None,
+			})));
+		let mut restored = boot(conf);
+
+		// One new fact, sealed under the same high-water: accepted, not a rewind.
+		restored
+			.push((EventType::Order { order_id: 2 }, [(55, 1)]).into(), "anna")
+			.unwrap();
+		let spine = restored.spine().unwrap();
+		let mut sealer = Sealer::new(spine.clone());
+		let marks = sealer.marks();
+		pool
+			.snapshot_with(
+				"zarci",
+				&sealer.envelope(common::utils::get_secs()).unwrap(),
+				&Budget::default(),
+				Applied::default().with_marks(marks.clone()),
+			)
+			.expect("the restored box's own seal must not be refused as a rewind");
+		assert_eq!(
+			marks.get("anna"),
+			3,
+			"the head's two facts, then the one this box committed"
+		);
 	}
 }

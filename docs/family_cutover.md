@@ -468,8 +468,9 @@ nothing — its disk cost is the named burn-down.
 
 A restored spine also seeds its dropped-marks ledger from the restored
 head (`Spine::seed_marks`), so a pool-head restore no longer regresses the
-marks it will seal under; auth's restore is wired, and the other services
-ride the same helper as their boot lanes move.
+marks it will seal under; every spine service's restore is wired — auth,
+chunk, kurji, progra and zarci take their head's marks through
+`ladder_with_marks` and seed them (the review's Q2, fixed 2026-09-11).
 
 ## 6. C4 — the deletions (hooks now)
 

@@ -41,6 +41,7 @@ use common::{
 };
 use kurji::MEDIA_FOLDER;
 use log::{error, info};
+use pool::head::Marks;
 use redb::{
 	ReadTransaction, ReadableTable, ReadableTableMetadata, TableDefinition,
 	WriteTransaction,
@@ -839,8 +840,9 @@ pub fn boot(conf: &'static Conf) -> DB {
 		return load(spine);
 	}
 	// First boot: the recovery ladder, once
-	// ([`common::spine::boot::ladder`]).
-	let (data, ops) = common::spine::boot::ladder::<KurjiSchema>(conf);
+	// ([`common::spine::boot::ladder_with_marks`]), the head's marks
+	// seeded on the way in.
+	let (data, ops, marks) = common::spine::boot::ladder_with_marks::<KurjiSchema>(conf);
 	let db = if ops.is_empty() {
 		// **Straight in** (docs/ram.md, D1). A savefile, a legacy backup
 		// or an empty world is already `DBData`, which is already the
@@ -855,6 +857,15 @@ pub fn boot(conf: &'static Conf) -> DB {
 		// them on every record every load, and now on every record read
 		// back afterwards. The count-verified import is untouched.
 		import(&data, &spine);
+		// The head's marks are the last step (auth's `adopt_data` is the
+		// shape): the import's own facts are a fresh count, and seeding
+		// the difference keeps this box's next seal from being refused as
+		// a rewind against the high-water it already published.
+		if !marks.is_empty() {
+			spine
+				.seed_marks(&marks)
+				.unwrap_or_else(|e| panic!("Couldn't seed the restored marks: {e}"));
+		}
 		load(spine)
 	} else {
 		// A pool head with ops since its checkpoint. The ops are a
@@ -866,7 +877,7 @@ pub fn boot(conf: &'static Conf) -> DB {
 		for entry in &ops {
 			db.apply(&entry.op.op);
 		}
-		adopt(&mut db, spine);
+		adopt_with_marks(&mut db, spine, marks);
 		db
 	};
 	// The savefile is imported and verified — set it aside rather than
@@ -1312,9 +1323,21 @@ fn sign_facts(spine: &Spine) {
 /// The savefile rung doesn't come through here any more (docs/ram.md,
 /// D1): its `DBData` goes straight to [`import`], with no `DB` in
 /// between to convert back out of.
-pub fn adopt(db: &mut DB, spine: Spine) {
+pub fn adopt(db: &mut DB, spine: Spine) { adopt_with_marks(db, spine, Marks::default()); }
+
+/// [`adopt`] with the coverage a restored pool head advertised. The marks
+/// are seeded **last** (auth's `adopt_data` is the shape): the import's own
+/// facts are a fresh count, and seeding the difference keeps this box's
+/// next seal from being refused as a rewind against the high-water it
+/// already published.
+fn adopt_with_marks(db: &mut DB, spine: Spine, marks: Marks) {
 	sign_facts(&spine);
 	import(&DBData::from(&*db), &spine);
+	if !marks.is_empty() {
+		spine
+			.seed_marks(&marks)
+			.unwrap_or_else(|e| panic!("Couldn't seed the restored marks: {e}"));
+	}
 	db.attach_spine(spine);
 }
 
@@ -2706,6 +2729,114 @@ mod test {
 			 / {stat_loaded:?} loaded, readdir(100): {readdir_live:?} live / \
 			 {readdir_loaded:?} loaded",
 			dirs * files / 1000
+		);
+	}
+
+	/// **The settling cell for Q2** (`docs/code_review_2026-09-11.md`): a box
+	/// restores from a pool head, keeps that pool's `high.json`, commits one
+	/// fact and seals — its own seal must land, not be refused as a rewind
+	/// against the marks the head already advertised ([`Spine::seed_marks`],
+	/// the step auth's `adopt_data` takes).
+	///
+	/// The work rides a child process: `common::init::pool` is a process-wide
+	/// `OnceLock` reading process-wide env, and under this suite's single
+	/// thread an earlier test (the knobs ones) may have frozen it at the dev
+	/// pool. A fresh process is the only place the env can point at a
+	/// throwaway pool — the same reason `the_kill_storm_child_runs_forever`
+	/// has a parent. The child is `#[ignore]`d so it only ever runs here.
+	#[test]
+	fn a_restored_box_seals_over_the_head_it_came_from() {
+		let dir = tmp("restore_seal");
+		let exe = std::env::current_exe().unwrap();
+		let out = std::process::Command::new(exe)
+			.args([
+				"db::spine::test::the_settling_child_seals_over_the_restored_head",
+				"--ignored",
+				"--exact",
+				"--nocapture",
+			])
+			.env("KURJI_RESTORE_DIR", &*dir)
+			.output()
+			.unwrap();
+		assert!(
+			out.status.success(),
+			"the settling child failed ({:?}):\n{}\n{}",
+			out.status,
+			String::from_utf8_lossy(&out.stdout),
+			String::from_utf8_lossy(&out.stderr)
+		);
+	}
+
+	/// The child half of [`a_restored_box_seals_over_the_head_it_came_from`]
+	/// — see its doc for why this is a sidecar. `KURJI_RESTORE_DIR` is the
+	/// parent's scratch; without it there is nothing to run and this is a
+	/// no-op.
+	#[test]
+	#[ignore]
+	fn the_settling_child_seals_over_the_restored_head() {
+		let Some(dir) = std::env::var_os("KURJI_RESTORE_DIR") else {
+			return;
+		};
+		let dir = std::path::PathBuf::from(dir);
+		use common::{conf::Conf, spine::seal::Sealer};
+		use pool::{Budget, head::Applied};
+
+		// This process runs one test (`--exact`): point every path at the
+		// parent's scratch before the first dereference.
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe {
+			std::env::set_var("MEDIA_FOLDER", &dir);
+			std::env::set_var("POOL_FOLDER", dir.join("pool"));
+			std::env::set_var("K_FAMILY", dir.join("family.k"));
+			std::env::set_var("K_NODE", dir.join("node.k"));
+		}
+		let pool = common::init::pool().expect("a throwaway pool opens");
+
+		// The world that gets restored: two anna uploads, sealed with her marks.
+		{
+			let mut writer = DB::default();
+			adopt(&mut writer, Spine::open(&dir.join("writer.redb")).unwrap());
+			writer.add(test_media(1, &vec![1, 9]), "anna".into());
+			writer.add(test_media(2, &vec![2, 9]), "anna".into());
+			let mut sealer = Sealer::new(writer.spine().unwrap());
+			let marks = sealer.marks();
+			assert_eq!(marks.get("anna"), 2, "two uploads, one author");
+			pool
+				.snapshot_with(
+					"kurji",
+					&sealer.envelope(get_secs()).unwrap(),
+					&Budget::default(),
+					Applied::default().with_marks(marks),
+				)
+				.unwrap();
+		}
+
+		// The restore: no savefile, no redb — the head and `high.json` stand.
+		let conf: &'static Conf =
+			Box::leak(Box::new(Conf::resolve_from("kurji", |name| match name {
+				"DB_PATH" => Some(dir.join("kurji.db.json").display().to_string()),
+				"POOL_DATASET" => Some("kurji".into()),
+				_ => None,
+			})));
+		let mut restored = boot(conf);
+
+		// One new fact, sealed under the same high-water: accepted, not a rewind.
+		restored.add(test_media(3, &vec![3, 9]), "anna".into());
+		let spine = restored.spine().unwrap();
+		let mut sealer = Sealer::new(spine.clone());
+		let marks = sealer.marks();
+		pool
+			.snapshot_with(
+				"kurji",
+				&sealer.envelope(get_secs()).unwrap(),
+				&Budget::default(),
+				Applied::default().with_marks(marks.clone()),
+			)
+			.expect("the restored box's own seal must not be refused as a rewind");
+		assert_eq!(
+			marks.get("anna"),
+			3,
+			"the head's two facts, then the one this box committed"
 		);
 	}
 }

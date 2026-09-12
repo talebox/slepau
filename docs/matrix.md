@@ -822,8 +822,9 @@ fixed around:
   withholds every author it cannot prove), dropped counts ride
   `oplog_marks_dropped` so `Spine::marks` never falls across a trim, and the
   seal lane reads its floor off the peers' real heads. Restore from a pool
-  head still discards the head's marks, and a legacy savefile's pre-log rows
-  are still factless: those remain gaps, owned by the per-service folds.
+  head seeds the head's marks now (every spine service: chunk, auth, kurji,
+  progra, zarci), so a restored box's next seal is not refused as its own
+  rewind; a legacy savefile's pre-log rows remain the named gap.
 - **W6's live leg — FIXED 2026-09-11 (the floor's silence rule).** The
   first C3 spelling read "no wire, no peers" as *no proof needed*, so a
   member box's first seal dropped its whole log — the founder's imported
@@ -838,13 +839,21 @@ fixed around:
   (`Spine::BASE`, installed before the trim), `Fold::fold_over` folds a
   surviving tail onto it, a schema without one is never trimmed, auth's
   seeded fold carries its ordering witness, and a restored spine seeds its
-  marks from the head (auth's restore wired). Cells: `trim_keeps_the_fold` (matrix),
+  marks from the head (all five spine services wired). Cells: `trim_keeps_the_fold` (matrix),
   `a_trimmed_spine_still_folds_the_roster`,
   `the_fold_after_a_trim_is_the_fold_of_the_whole`,
   `a_restored_spine_reports_the_heads_marks`, `a_base_caps_the_trim`,
   `a_trim_without_a_base_drops_nothing`. **Residual, named:** kurji's
   schema has no `fold_over` yet, so its media-history trim withholds —
   its disk cost, owed to the bytes wave.
+- **A restored box sealed below its own head — FIXED 2026-09-11 (the
+  review's Q2).** Only auth seeded `Spine::seed_marks` from a restored
+  head's marks; chunk, kurji, progra and zarci dropped them, so their first
+  new fact made the box's own seal refuse as a rewind (`Head for '…' marks
+  anna at 1, below the 2 this box has already seen`). Every spine service
+  now takes its head's marks through `ladder_with_marks` and seeds them;
+  red-first cells (`a_restored_box_seals_over_the_head_it_came_from`) pin
+  it per service, auth the green control, and common pins the ladder half.
 - **A restricted reserved key.** Marks ride under `~marks`; author names
   are `[a-z0-9_]` (or empty) everywhere one is minted, so no real author
   collides. A service that hand-rolls an `Intake::applied()` with an actor

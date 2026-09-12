@@ -32,6 +32,7 @@ use common::{
 	spine::{Fact, FactKey, Schema, json},
 };
 use log::info;
+use pool::head::Marks;
 use redb::{ReadTransaction, ReadableTableMetadata, TableDefinition, WriteTransaction};
 use serde::{Deserialize, Serialize};
 
@@ -290,8 +291,8 @@ pub fn boot(conf: &'static Conf) -> DB {
 	if spine.initialized() {
 		load(spine)
 	} else {
-		let mut db = ladder(conf);
-		adopt(&mut db, spine);
+		let (mut db, marks) = ladder(conf);
+		adopt_with_marks(&mut db, spine, marks);
 		// The savefile is imported and verified — set it aside rather than
 		// delete it, so the pre-transplant original survives verbatim.
 		common::spine::set_aside_savefile(&conf.db_path);
@@ -317,7 +318,14 @@ pub fn load(spine: Spine) -> DB {
 /// First boot: whatever the ladder found — a real savefile, a pool head,
 /// or an empty world — goes into the spine in one transaction, counts
 /// verified before the commit, and the savefile is never read again.
-pub fn adopt(db: &mut DB, spine: Spine) {
+pub fn adopt(db: &mut DB, spine: Spine) { adopt_with_marks(db, spine, Marks::default()); }
+
+/// [`adopt`] with the coverage a restored pool head advertised. The marks
+/// are seeded **last** (auth's `adopt_data` is the shape): the import's own
+/// facts are a fresh count, and seeding the difference keeps this box's
+/// next seal from being refused as a rewind against the high-water it
+/// already published.
+fn adopt_with_marks(db: &mut DB, spine: Spine, marks: Marks) {
 	// A caller that builds a spine here rather than through [`boot`] — the
 	// tests, the CLI's import path — gets the box key installed the same
 	// way, so the log's next ops are signed.
@@ -330,19 +338,24 @@ pub fn adopt(db: &mut DB, spine: Spine) {
 		 truth now.",
 		db.repos.len()
 	);
+	if !marks.is_empty() {
+		spine
+			.seed_marks(&marks)
+			.unwrap_or_else(|e| panic!("Couldn't seed the restored marks: {e}"));
+	}
 	db.spine = Some(Arc::new(spine));
 }
 
-/// The recovery ladder ([`common::spine::boot::ladder`]), progra-shaped:
-/// whatever Data it found, plus an envelope head's ops-since replayed
-/// through [`DB::apply`] — the same per-fact walk the fold runs, one entry
-/// at a time.
-fn ladder(conf: &'static Conf) -> DB {
-	let (mut db, ops) = common::spine::boot::ladder::<PrograSchema>(conf);
+/// The recovery ladder ([`common::spine::boot::ladder_with_marks`]),
+/// progra-shaped: whatever Data it found, plus an envelope head's ops-since
+/// replayed through [`DB::apply`] — the same per-fact walk the fold runs,
+/// one entry at a time — and the head's marks for the import to seed.
+fn ladder(conf: &'static Conf) -> (DB, Marks) {
+	let (mut db, ops, marks) = common::spine::boot::ladder_with_marks::<PrograSchema>(conf);
 	for entry in &ops {
 		db.apply(&entry.op, &entry.actor);
 	}
-	db
+	(db, marks)
 }
 
 #[cfg(test)]
@@ -445,5 +458,77 @@ mod tests {
 		let (landed, data) = adopt_facts(&spine, &[signed(unsigned, &key())]).unwrap();
 		assert_eq!(landed, 1, "the same op, signed by the spine's key, adopts");
 		assert_eq!(data.get(id).unwrap().bundle.as_deref(), Some("b3-a"));
+	}
+
+	/// **The settling cell for Q2** (`docs/code_review_2026-09-11.md`): a box
+	/// restores from a pool head, keeps that pool's `high.json`, commits one
+	/// fact and seals — its own seal must land, not be refused as a rewind
+	/// against the marks the head already advertised ([`Spine::seed_marks`],
+	/// the step auth's `adopt_data` takes).
+	#[test]
+	fn a_restored_box_seals_over_the_head_it_came_from() {
+		use common::{conf::Conf, spine::seal::Sealer, utils::get_secs};
+		use pool::{Budget, head::Applied};
+
+		let dir = tmp("progra_spine", "restore_seal");
+		// The process pool is opened once, off env (`common::init::pool`):
+		// point it at a throwaway folder before anything dereferences it.
+		// Nextest runs one test per process, so nothing here leaks.
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe {
+			std::env::set_var("POOL_FOLDER", dir.join("pool"));
+			std::env::set_var("K_FAMILY", dir.join("family.k"));
+			std::env::set_var("K_NODE", dir.join("node.k"));
+		}
+		let pool = common::init::pool().expect("a throwaway pool opens");
+
+		// The world that gets restored: two anna facts, sealed with her marks.
+		{
+			let mut writer = DB::default();
+			adopt(&mut writer, Spine::open(&dir.join("writer.redb")).unwrap());
+			let (id, _) = writer.create_or_match("anna", "notes", None).unwrap();
+			writer
+				.set_bundle(id, Default::default(), "b3-one", "media_one", "anna")
+				.unwrap();
+			let mut sealer = Sealer::new(writer.spine().unwrap());
+			let marks = sealer.marks();
+			assert_eq!(marks.get("anna"), 2, "one open, one push");
+			pool
+				.snapshot_with(
+					"progra",
+					&sealer.envelope(get_secs()).unwrap(),
+					&Budget::default(),
+					Applied::default().with_marks(marks),
+				)
+				.unwrap();
+		}
+
+		// The restore: no savefile, no redb — the head and `high.json` stand.
+		let conf: &'static Conf =
+			Box::leak(Box::new(Conf::resolve_from("progra", |name| match name {
+				"DB_PATH" => Some(dir.join("progra.db.json").display().to_string()),
+				"POOL_DATASET" => Some("progra".into()),
+				_ => None,
+			})));
+		let mut restored = boot(conf);
+
+		// One new fact, sealed under the same high-water: accepted, not a rewind.
+		restored.create_or_match("anna", "second", None).unwrap();
+		let spine = restored.spine().unwrap();
+		let mut sealer = Sealer::new(spine.clone());
+		let marks = sealer.marks();
+		pool
+			.snapshot_with(
+				"progra",
+				&sealer.envelope(get_secs()).unwrap(),
+				&Budget::default(),
+				Applied::default().with_marks(marks.clone()),
+			)
+			.expect("the restored box's own seal must not be refused as a rewind");
+		assert_eq!(
+			marks.get("anna"),
+			3,
+			"the head's two facts, then the one this box committed"
+		);
 	}
 }

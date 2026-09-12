@@ -2912,4 +2912,84 @@ mod tests {
 			);
 		}
 	}
+
+	/// **The control cell for Q2** (`docs/code_review_2026-09-11.md`): a box
+	/// restores from a pool head, keeps that pool's `high.json`, commits one
+	/// fact and seals. Auth seeds the head's marks in `adopt_data`, so its
+	/// seal lands where the other services' did not — the asymmetry the
+	/// review named, pinned.
+	#[test]
+	fn a_restored_box_seals_over_the_head_it_came_from() {
+		use common::spine::seal::Sealer;
+		use pool::{Budget, Pool, head::Applied};
+
+		let dir = tmp("restore_seal");
+		let pool =
+			Pool::open_at(dir.join("pool"), &dir.join("family.k"), &dir.join("node.k"))
+				.unwrap();
+
+		// The world that gets restored: two users, sealed with the empty
+		// actor's marks (`new_user`'s author).
+		{
+			let mut writer = DBAuth::default();
+			adopt(&mut writer, Spine::open(&dir.join("writer.redb")).unwrap());
+			writer.new_user("john12", "john12", Role::Super).unwrap();
+			writer
+				.new_user("grandma", "grandma's pass", Role::Member)
+				.unwrap();
+			let mut sealer = Sealer::new(writer.spine().unwrap());
+			let marks = sealer.marks();
+			assert_eq!(marks.get(""), 2, "two users, one author");
+			pool
+				.snapshot_with(
+					"auth",
+					&sealer.envelope(get_secs()).unwrap(),
+					&Budget::default(),
+					Applied::default().with_marks(marks),
+				)
+				.unwrap();
+		}
+
+		// The restore, the shape the ladder takes: the head's fold, then the
+		// marks the head carried — the seed step under test.
+		let head = pool
+			.latest_head("auth")
+			.unwrap()
+			.expect("the head just sealed");
+		let plain = pool.restore_head(&head).unwrap();
+		let (data, ops, _) =
+			common::spine::seal::fold_pool_head::<AuthSchema>(&plain).unwrap();
+		let marks = head.head.applied.marks().clone();
+		let mut restored = DBAuth::from(data.roster);
+		for entry in &ops {
+			restored.apply(&entry.op.op);
+		}
+		adopt_data(
+			&mut restored,
+			Spine::open(&dir.join("auth.spine.redb")).unwrap(),
+			data.knobs,
+			marks,
+		);
+
+		// One new fact, sealed under the same high-water: accepted, not a rewind.
+		restored
+			.new_user("nina", "nina's pass", Role::Member)
+			.unwrap();
+		let spine = restored.spine().unwrap();
+		let mut sealer = Sealer::new(spine.clone());
+		let marks = sealer.marks();
+		pool
+			.snapshot_with(
+				"auth",
+				&sealer.envelope(get_secs()).unwrap(),
+				&Budget::default(),
+				Applied::default().with_marks(marks.clone()),
+			)
+			.expect("the restored box's own seal must not be refused as a rewind");
+		assert_eq!(
+			marks.get(""),
+			3,
+			"the head's two users, then the one this box committed"
+		);
+	}
 }

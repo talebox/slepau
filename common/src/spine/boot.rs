@@ -21,6 +21,11 @@ use crate::{conf::Conf, init};
 /// -> default. Returns the folded Data plus any ops-since from an envelope
 /// head for the service to replay.
 ///
+/// **A restore path must not use this spelling**: it drops the head's
+/// [`Marks`], and the box whose first fact follows a restore would have
+/// its own next seal refused as a rewind. Every service boot takes
+/// [`ladder_with_marks`] and seeds through [`crate::spine::Spine::seed_marks`].
+///
 /// # Panics
 ///
 /// On a pool head this build cannot fold: one sealed by a newer build
@@ -380,5 +385,61 @@ mod tests {
 		// A silent head never rewinds it.
 		fresh.seed_marks(&Marks::default()).unwrap();
 		assert_eq!(fresh.marks().get(""), 2);
+	}
+
+	/// **A restored box can seal over the head it came from** — the shared
+	/// half of Q2 (`docs/code_review_2026-09-11.md`). The full settling shape
+	/// at the engine level: a head with marks, a fresh spine importing its
+	/// fold, the head's marks seeded ([`Spine::seed_marks`]), one new fact,
+	/// and a seal under the same pool's `high.json` — accepted, not refused
+	/// as a rewind. The service boots' mark plumbing is pinned beside their
+	/// own restore paths.
+	#[test]
+	fn a_restored_box_seals_over_the_head_it_came_from() {
+		let dir = tmp_dir("restore_seal");
+		let spine = Arc::new(Spine::<Toy>::open(&dir.join("writer.redb")).unwrap());
+		spine.import(&ToyData::default()).unwrap();
+		put(&spine, 1, "a");
+		put(&spine, 2, "b");
+		let pool = tmp_pool(&dir);
+
+		// The writer's seal: a checkpoint envelope plus the marks it covers.
+		let mut sealer = Sealer::new(spine.clone());
+		let marks = sealer.marks();
+		assert_eq!(marks.get(""), 2, "two facts, one author");
+		pool
+			.snapshot_with(
+				"toy",
+				&sealer.envelope(get_secs()).unwrap(),
+				&Budget::default(),
+				Applied::default().with_marks(marks.clone()),
+			)
+			.unwrap();
+
+		// The restore: ladder, import, seed, then one fact of its own.
+		let (data, ops, head_marks) = ladder_at_with_marks::<Toy>(
+			dir.join("fresh.db.json").to_str().unwrap(),
+			Some(&pool),
+			"toy",
+		);
+		assert_eq!(head_marks, marks, "the ladder carried the head's marks");
+		assert!(ops.is_empty(), "the checkpoint covered every op");
+		let fresh = Arc::new(Spine::<Toy>::open(&dir.join("fresh.redb")).unwrap());
+		fresh.import(&data).unwrap();
+		fresh.seed_marks(&head_marks).unwrap();
+		put(&fresh, 3, "c");
+
+		// Its own seal, under the high-water the head already moved: accepted.
+		let mut sealer = Sealer::new(fresh.clone());
+		let marks = sealer.marks();
+		assert_eq!(marks.get(""), 3, "the head's two, then this box's one");
+		pool
+			.snapshot_with(
+				"toy",
+				&sealer.envelope(get_secs()).unwrap(),
+				&Budget::default(),
+				Applied::default().with_marks(marks),
+			)
+			.expect("the restored box's own seal must not be refused as a rewind");
 	}
 }

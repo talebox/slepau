@@ -4,8 +4,9 @@
 # one on its own. Nothing is written outside `.tmp/`, no sudo (nginx on
 # :8000), no `/etc/hosts` (`*.localhost` is loopback by RFC 6761).
 #
-#   dev up                 # web watch + nginx + auth + chunk + kurji
+#   dev up                 # web watch + nginx + the default slepau
 #   dev up auth chunk      # just these, behind nginx
+#   dev doc                # found the box (record + root key); `dev up` runs it
 #   dev claim <user>       # the first account on a box with none (fresh .tmp)
 #   dev logs / dev status / dev down
 
@@ -82,6 +83,90 @@ def media_converters []: nothing -> record {
 	}
 }
 
+# The `talebox` binary the founding ceremony runs through. The dev lane's
+# own build (`target/debug/talebox`, what `dev up --node` and `dev node`
+# run), not `build node`'s `out/bin_node/talebox`: a shipped release can
+# predate the record format, and a stale `doc init` writes a record this
+# tree then refuses — while a signed record is never re-signed. Built when
+# missing; cargo alone is enough (docs/ram.md, T2).
+export def talebox_path []: nothing -> string {
+	let exe = ($env.PWD | path join "target/debug/talebox")
+	if not ($exe | path exists) {
+		print "[dev] building the talebox binary for the founding ceremony…"
+		cargo build --bin talebox
+	}
+	$exe
+}
+
+# Found the box: the placement doc every login needs.
+#
+# Sessions are box-key-signed and verified against the record in force — a
+# box with no record names no key, and auth refuses to mint at all
+# (`slepau/auth/src/session.rs`, `ends::mint`). `dev up` and `dev service`
+# call this before anything serves.
+#
+# Both of the lane's pools get one — the per-service `POOL_FOLDER` and the
+# one binary's `.tmp/node/pool` (config/talebox/dev.toml): one box, two data
+# dirs, one family. `doc init` mints the root pair if there isn't one and
+# signs epoch 1, naming this box at the dev front door.
+#
+# Idempotent by refusal, not overwrite: a record that exists is left exactly
+# as it is. Re-signing on every boot would bump the epoch and fence every
+# peer and every session — first boot's `Bootstrapped::Already` is the same
+# promise.
+export def "dev doc" [] {
+	load_env_dev
+
+	# The box's keys, whichever pool — one root signs, one family key seals,
+	# one node key names this box. Named outright: `DocArgs::resolve` would
+	# otherwise fall through the env and `node/` to a data-dir default, and a
+	# ceremony that signed with the wrong key would be worse than a refusal.
+	let keys = {
+		family: ($env | get -o K_FAMILY | default ($env.PWD | path join "keys/family.k"))
+		node: ($env | get -o K_NODE | default ($env.PWD | path join "keys/node.k"))
+		root: ($env | get -o K_ROOT | default ($env.PWD | path join "keys/root.k"))
+		root_pub: ($env | get -o K_ROOT_PUB | default ($env.PWD | path join "keys/root.pub"))
+	}
+
+	# The per-service pool, then the one binary's — read from its own config
+	# rather than re-spelled here.
+	let node_pool = (open config/talebox/dev.toml | get POOL_FOLDER)
+	let pools = ([$env.POOL_FOLDER ($env.PWD | path join $node_pool)] | uniq)
+	let missing = ($pools | where {|p| not ($"($p)/fed/doc.json" | path exists) })
+
+	if ($missing | is-empty) {
+		# A record with no public half to check it against serves nobody:
+		# auth's reader won't open without it (`session::disk_doc`), so every
+		# mint fails while `doc show` has nothing to blame. Say it here.
+		if not ($keys.root_pub | path exists) {
+			error make {msg: $"Placement records exist, but the root public half they verify against is missing at ($keys.root_pub). A box with no root key can't check a session — restore it, or remove the records deliberately."}
+		}
+		return
+	}
+
+	let exe = (talebox_path)
+	# The one address the record may name: the node lanes bind `0.0.0.0`,
+	# which names no host (`first_boot::my_addrs`), and a record needs a road.
+	let addr = $"http://talebox.localhost:((route_ports 'dev').nginx)"
+
+	for pool in $missing {
+		print $"[dev] founding this box — no placement doc at ($pool)"
+		let flags = [
+			doc init
+			--household $env.POOL_HOUSEHOLD
+			--pool $pool
+			--k-family $keys.family
+			--k-node $keys.node
+			--k-root $keys.root
+			--k-root-pub $keys.root_pub
+		]
+		let r = (with-env {TALEBOX_ADDR: $addr} { ^$exe ...$flags | complete })
+		if $r.exit_code != 0 {
+			error make {msg: $"`talebox doc init` failed \(($r.exit_code)\):\n($r.stdout)($r.stderr)"}
+		}
+	}
+}
+
 # Brings the whole dev stack up in the background and returns.
 export def "dev up" [
 	...services: string # which slepau to start (default: DEFAULT_SERVICES above)
@@ -91,6 +176,12 @@ export def "dev up" [
 	--port: int # nginx port (default: routes.toml's lanes.dev.nginx)
 ] {
 	load_env_dev
+
+	# Sessions are box-key-signed against the record in force, and a box with
+	# no record refuses to mint (`slepau/auth/src/session.rs`) — so the record
+	# goes down before any service opens. Idempotent, and quiet when it's
+	# already there.
+	dev doc
 
 	let root = $env.PWD
 	let run = (dev_run_dir)
@@ -137,8 +228,12 @@ export def "dev up" [
 			print $"[dev] ($name) already running"
 			continue
 		}
+		# The one binary's own first-boot gate is skipped, the stack lane's
+		# shape (`node_env`): the record is already founded above, and a
+		# backgrounded gate has no TTY for the account/escrow ceremony. The
+		# first account is `dev claim`.
 		let svc_env = if $name == "talebox" {
-			(dev_env "talebox" | merge (open config/talebox/dev.toml))
+			(dev_env "talebox" | merge (open config/talebox/dev.toml) | merge {TALEBOX_FIRST_BOOT: "0"})
 		} else {
 			(dev_env $name)
 		}
@@ -361,6 +456,9 @@ export def "dev web" [script: string] {
 # loaded if it has one.
 export def "dev service" [name: string, --release] {
 	load_env_dev
+	# The record a login needs, same as `dev up` — a single service is still a
+	# box that must be founded before it can mint a session.
+	dev doc
 	let conf = $"config/($name)/dev.toml"
 	if ($conf | path exists) { open $conf | load-env }
 
@@ -376,7 +474,15 @@ export def "dev service" [name: string, --release] {
 #   dev node --features samn,zarci   # the two behind cargo features
 export def "dev node" [--release, --features: string = ""] {
 	load_env_dev
+	# Founding first: `dev doc` loads the shared env itself, before the node's
+	# own config lands on top of it (and overwrites `POOL_FOLDER`).
+	dev doc
 	open "config/talebox/dev.toml" | load-env
+
+	# Same skipped gate as `dev up --node` — the two share `.tmp/node`, so
+	# whether the ceremony ran would depend on which one you used first. The
+	# dev lane's account path is `dev claim`.
+	$env.TALEBOX_FIRST_BOOT = "0"
 
 	# The binary serves `web/dist` on :4000 (nginx serves `dist_watch` on
 	# :8000); ensure the prod build is fresh.

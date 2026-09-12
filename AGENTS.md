@@ -157,11 +157,15 @@ source scripts/source.nu
 commands                     # every command this gives you, with descriptions
 commands nginx               # …filtered; `help <command>` has the parameters
 
-# The whole dev box in one command: renders nginx, starts `yarn watch`,
-# spawns auth+chunk+kurji+vreji+tavla in the background, then nginx on :8000.
-# No sudo, no /etc/hosts — `*.localhost` is loopback.
+# The whole dev box in one command: founds the box (mints the family root and
+# signs the epoch-1 placement doc — a box with no record refuses to mint a
+# session, so `dev doc` runs first), renders nginx, starts `yarn watch`,
+# spawns auth+chunk+kurji+vreji+tavla+lanli in the background, then nginx on
+# :8000. No sudo, no /etc/hosts — `*.localhost` is loopback.
 dev up                       # -> http://talebox.localhost:8000
 dev up auth chunk            # just these; --node for the one binary
+dev doc                      # the founding on its own; quiet when the record exists
+dev claim <user>             # the first account on a freshly founded box
 dev logs                     # tail .tmp/run/*.log
 dev status                   # what's up, from the pid files (--all: every lane)
 dev down                     # tears down exactly what `dev up` started

@@ -30,8 +30,8 @@
 # | `K_ROOT` / `K_ROOT_PUB` | shared | the root key **signs the doc**; a doc signed under another root is a stranger's |
 # | `K_SECRET`/`K_PUBLIC` | shared | the service-token pair only; sessions are box-signed (`talebox-session-v1`, `iss = <box>`) and verified against the record in force |
 # | `K_NODE` | **per node** | the node key **signs heads** and proves the box on the wire; two nodes sharing one are one node with two addresses, and `Doc::check` refuses the doc outright |
-# | `POOL_HOUSEHOLD` | **per node** | the unit `spread` counts — same household and `copies:2 × households` can never be satisfied |
-# | `TALEBOX_STAGE` | **the Pi's alone** | shared-stage mode is one box's local posture, not a `caps` the doc grants; on a household it would set `Pen::Stage` and stop it sealing its own notes |
+# | `POOL_HOUSEHOLD` | **per node** | the unit a number on `facts`/`blobs` counts — two boxes under one roof are one fire, so `blobs = 2` over one household can never be satisfied |
+# | `TALEBOX_STAGE` | **the Pi's alone** | shared-stage mode is one box's local posture, not a field the record grants; on a household it would set `Pen::Stage` and stop it sealing its own notes |
 # | `REVOKED_PATH` / `DEVICES_PATH` / `PUSH_PATH` / `POCKET_DIR` | **per node** | auth's projections and the gossip spool — what a *box* knows about devices and revocations. Shared, the file would carry what the wire is supposed to, and the lane would pass with the gossip broken; at the `keys/` defaults it also overwrites the dev lane's own registry |
 #
 # Getting that table wrong is the one bug this lane can't detect for you, so
@@ -46,16 +46,16 @@
 #    naming north (root tier).
 # 2. `talebox doc init --household south` on south's pool, then the same on the
 #    Pi's with `--household campsite`, **all under the same root key**. Each
-#    mints its own node key and signs its own epoch-1 doc. The step exists to
-#    get each `node_pk` out of the tool that owns it; the docs it writes are
+#    mints its own box key and signs its own epoch-1 doc. The step exists to
+#    get each box `key` out of the tool that owns it; the docs it writes are
 #    replaced two steps later. The Pi is here even though nothing starts it —
 #    a key written down in this file is a node that cannot prove itself on the
 #    wire the day something asks it to.
 # 3. `talebox doc show --body` on each — the signed TOML, which is the thing
 #    you redirect, edit, and hand back to `doc sign --file`.
-# 4. The edit: one body naming all three nodes, north keeping `addrs` and the
-#    Pi having none, so `fed::should_dial` sends the address-less side out and
-#    exactly one connection exists per pair.
+# 4. The edit: one body naming all three boxes, north and south keeping their
+#    `at` and the Pi having none, so `fed::should_dial` sends the address-less
+#    side out and exactly one connection exists per pair.
 # 5. `talebox doc sign --file join.toml` on north → epoch 2.
 # 6. `talebox doc push` on north, then the delivery it names: copy north's
 #    `fed/doc.json` into the others' `fed/`. `push` has no wire to hand a doc
@@ -188,10 +188,7 @@ export def fed_flags [t: string, node: string]: nothing -> list<string> {
 # `node_env`, because it is the same binary carrying the same routers; what
 # this adds is the half of the table at the top of this file that differs per
 # node.
-#
-# `name` is the box's one quint in the doc, known only after the ceremony has
-# run — see `CHUNK_POOL_DATASET` below for the one thing it buys.
-export def fed_env [t: string, node: string, name?: string]: nothing -> record {
+export def fed_env [t: string, node: string]: nothing -> record {
 	let root = $env.PWD
 	let home = (fed_home $t $node)
 	let ports = (fed_ports $node)
@@ -243,22 +240,21 @@ export def fed_env [t: string, node: string, name?: string]: nothing -> record {
 	# every lane (docs/dedup_2026-08-30.md, item 1.1). This box's DB_PATH_LOG
 	# above stays: the node's vreji folder is per-box, not per-service.
 	$e = ($e | merge (node_service_env $home $ports))
-	# **chunk's pen has a prefix here, and a chapter-2 box's does not.**
+	# **Every box seals chunk's history into the bare `chunk` dataset; the pen
+	# is the record's explicit line, not a prefix.**
 	#
-	# Ownership follows the prefix (`common::federation::Doc::owner_of`): the
-	# bare `chunk` a chapter-2 pool seals into is owned by nobody, every box
-	# may write it, and `talebox doc checkout` refuses it with "there is no pen
-	# to move". So the failure walkthroughs would have nothing to flip. The
-	# plan's open question — *when* does a chapter-2 pool's datasets adopt the
-	# prefix — is answered provisionally with "at first join" and no migration
-	# does it yet, so the lane does it in the environment, which is exactly the
-	# knob a real migration would end up turning.
+	# Ownership follows `[datasets.chunk] write` (`common::federation::
+	# Doc::owner_of`), and the join body below names north — so north is the
+	# box that folds chunk's writes and `talebox doc checkout chunk` is the
+	# ceremony that moves the pen. Nothing per-box is spelled here: a dataset
+	# name is bare only now (`Heads::check_name` refuses the slash), and the
+	# Pi's chunk writes are foreign by construction, which is the posture
+	# walkthrough 5's stage legs assert.
 	#
-	# Only chunk. `auth` is the one deliberately global unprefixed dataset and
-	# must stay that way, or a box would fence itself out of its own logins.
-	if ($name | is-not-empty) {
-		$e = ($e | merge {CHUNK_POOL_DATASET: $"($name)/chunk"})
-	}
+	# Only chunk is named: `auth` is the one deliberately global dataset and
+	# stays on its own default, or a box would fence itself out of its own
+	# logins.
+	$e = ($e | merge {CHUNK_POOL_DATASET: "chunk"})
 	$e
 }
 
@@ -267,11 +263,11 @@ export def fed_env [t: string, node: string, name?: string]: nothing -> record {
 # Not `stack.nu`'s `spawn_service`, which truncates: the walkthroughs stop and
 # start boxes on purpose, and a log that begins again on every boot throws
 # away the line that says why the box came back different. One box, one story.
-def fed_spawn [t: string, node: string, name: string, --profile: string = "debug"] {
+def fed_spawn [t: string, node: string, --profile: string = "debug"] {
 	let home = (fed_home $t $node)
 	let exe = (fed_exe $profile)
 	mkdir $"($home)/logs"
-	with-env (fed_env $t $node $name) {
+	with-env (fed_env $t $node) {
 		^sh -c $"nohup '($exe)' >> '($home)/logs/talebox.log' 2>&1 & echo \$! > '($home)/logs/talebox.pid'"
 	}
 }
@@ -340,23 +336,31 @@ export def fed_epoch [t: string, node: string, --profile: string = "debug"]: not
 	$line | parse -r 'epoch\s+(?<n>\d+)' | get -o 0.n | default "0" | into int
 }
 
-# The one node this box calls itself in the doc — one quint, and the first
+# The one box this body calls itself in the record — one quint, and the first
 # quint of every id it mints.
-def fed_name [body: record]: nothing -> string { $body.nodes | columns | first }
+def fed_name [body: record]: nothing -> string { $body.boxes | columns | first }
 
-# The node key `doc init` minted for this box, hex, out of the tool that owns
-# it. Never invented here: a made-up key is a node that cannot prove itself on
-# the wire the day something asks it to.
-def fed_node_pk [body: record]: nothing -> string {
-	$body.nodes | get (fed_name $body) | get node_pk
+# The box key `doc init` minted for this box, `"ed25519:"` and hex, out of the
+# tool that owns it. Never invented here: a made-up key is a box that cannot
+# prove itself on the wire the day something asks it to.
+def fed_box_key [body: record]: nothing -> string {
+	$body.boxes | get (fed_name $body) | get key
 }
 
-# The join: one signed body naming both boxes.
+# The dataset walkthrough 3 writes on both sides of a dropped link: one per
+# household, each named `parted_<quint>` and each named as its own `write` by
+# the join body, so neither box touches the other's while they can't hear
+# each other. Exported because scripts/test.nu builds the same names.
+export const FED_PARTED = "parted"
+
+# The join: one signed body naming both households and the Pi.
 #
-# North keeps an address and south has none, which is not a detail — it is
-# what `fed::should_dial` reads. A peer with no `addrs` cannot be dialed, a
-# node with no `addrs` of its own dials everyone, so south dials north and
-# north only ever accepts. One connection per pair, decided by the doc.
+# North and south keep an address each, and the Pi has none: `at` is what
+# `fed::should_dial` reads, and its tiebreak still leaves exactly one dial per
+# pair (asserted in M1). South needs an address for a second reason the wire
+# doesn't care about: the blob plane is HTTP, so a `Placer` at north pushes its
+# claim to *this* address. The Pi is `mobile`, so it lists no `at` — it dials
+# out, like a client.
 def fed_join_body [
 	north: record
 	south: record
@@ -366,6 +370,7 @@ def fed_join_body [
 ]: nothing -> string {
 	let n = (fed_name $north)
 	let s = (fed_name $south)
+	let p = (fed_name $pi)
 	# `epoch` is required to be non-zero by `Doc::check` and is then
 	# overwritten by `Fed::sign` with `seen + 1`; `format` is stamped by the
 	# same call, so it is deliberately not written here (this file would
@@ -374,50 +379,61 @@ def fed_join_body [
 		"# The join, epoch 2: two boxes, two households, one family."
 		"epoch = 1"
 		""
-		$"[nodes.($n)]"
-		$"addrs = [\"($addr)\"]"
-		$"node_pk = \"($north.nodes | get $n | get node_pk)\""
-		$"household = \"($north.nodes | get $n | get household)\""
-		'caps = ["member", "root"]'
-		"weight = 1"
+		"[dataset_defaults]"
+		"# Said out loud rather than left implicit: facts everywhere, bytes on"
+		"# two households, any member may write, ninety daily seals then twelve"
+		"# monthly. Two households exist precisely so `blobs = 2` can be"
+		"# satisfied. The Pi is a third household and deliberately doesn't help:"
+		"# it is `mobile`, and a mobile box is never counted."
+		'facts = "everywhere"'
+		"blobs = 2"
+		'write = "member"'
+		'history = "90d,12m"'
 		""
-		$"[nodes.($s)]"
-		# Both boxes list one, and `fed::should_dial`'s `me < peer` tiebreak
-		# still leaves exactly one dial per pair (asserted in M1). South needs
-		# an address anyway for a reason the wire doesn't care about: the blob
-		# plane is HTTP, so a `Placer` at north pushes its claim to *this*
-		# address. With `addrs = []` south is a household the pool can never
-		# place a copy in, and `copies = 2` below could never be satisfied.
-		$"addrs = [\"($south_addr)\"]"
-		$"node_pk = \"($south.nodes | get $s | get node_pk)\""
-		$"household = \"($south.nodes | get $s | get household)\""
-		'caps = ["member"]'
-		"weight = 1"
+		$"[boxes.($n)]"
+		$"key = \"(fed_box_key $north)\""
+		$"household = \"($north.boxes | get $n | get household)\""
+		"share = 1"
+		$"at = [\"($addr)\"]"
+		"root = true"
 		""
-		$"[nodes.((fed_name $pi))]"
+		$"[boxes.($s)]"
+		$"key = \"(fed_box_key $south)\""
+		$"household = \"($south.boxes | get $s | get household)\""
+		"share = 1"
+		$"at = [\"($south_addr)\"]"
+		""
+		$"[boxes.($p)]"
 		"# The camping-trip Pi (docs/talebox_plan.md, walkthrough 5). A real box"
 		"# with a real minted key, in a third household, that nothing starts until"
 		"# somebody drives to a campsite (`fed pi up`). Mobile, and so with no"
 		"# address anybody could dial even at home — it dials out, like a client."
 		"# Two properties ride on that pair and no two addressed boxes can show"
-		"# them: an owner the doc gives no address for is served from a replica"
-		"# rather than 307'd at a box nobody can reach, and a `mobile` node is"
+		"# them: an owner the record gives no address for is served from a replica"
+		"# rather than 307'd at a box nobody can reach, and a `mobile` box is"
 		"# excluded from `placement_nodes()` entirely — pins hold, never count — so"
-		"# `copies` below still means the two real households and not three."
-		"# The name is derived from the key below, like every node's: `Doc::check`"
-		"# refuses a doc that names a key off its key."
-		"addrs = []"
-		$"node_pk = \"(fed_node_pk $pi)\""
+		"# `blobs = 2` still means the two real households and not three."
+		"# The name is derived from the key below, like every box's: `Doc::check`"
+		"# refuses a record that names a key off its key."
+		$"key = \"(fed_box_key $pi)\""
 		$"household = \"($FED_PI_BOX)\""
-		'caps = ["member", "mobile"]'
-		"weight = 1"
+		"share = 0"
+		"at = []"
+		"mobile = true"
 		""
-		"[policy.default]"
-		"# Two households exist precisely so this can be satisfied. The Pi is a"
-		"# third household and deliberately doesn't help: it is driving away."
-		"copies = 2"
-		'spread = "households"'
-		'keep = "90d,12m"'
+		"[datasets.chunk]"
+		"# The pen. Chunk's dataset is bare and the record names exactly one"
+		"# writer, so `doc checkout` has a line to move and a write at any other"
+		"# box is fenced — or staged — exactly as the failure walkthroughs assert."
+		$"write = \"($n)\""
+		""
+		$"[datasets.($FED_PARTED)_($n)]"
+		"# One writer per side, so walkthrough 3's households can each write"
+		"# their own history while they can't hear each other."
+		$"write = \"($n)\""
+		""
+		$"[datasets.($FED_PARTED)_($s)]"
+		$"write = \"($s)\""
 		""
 	] | str join "\n"
 }
@@ -432,7 +448,7 @@ export def "fed join" [
 	let t = (fed_t $dir)
 	# With `--weather` the doc advertises the shim's twins: the peers then
 	# *only* know each other through the shim, which is the one-line
-	# interposition docs/net_testing.md counts on — the doc's `addrs` is the
+	# interposition docs/net_testing.md counts on — the doc's `at` is the
 	# only route south has to north.
 	let w = (fed_weather_ports)
 	let addr = if $weather {
@@ -450,12 +466,25 @@ export def "fed join" [
 	mkdir $"($t)/keys" $"($t)/ceremony" ...($FED_BOXES | each {|b| fed_home $t $b })
 
 	# 1 + 2 — each box writes its own epoch-1 doc, under one root key. Three
-	# boxes and not two: the Pi's node key has to come out of the tool that owns
+	# boxes and not two: the Pi's box key has to come out of the tool that owns
 	# it as well, even though nothing starts its process until walkthrough 5.
-	# The alternative — a key written down in this file — is a node that cannot
+	# The alternative — a key written down in this file — is a box that cannot
 	# prove itself on the wire the day the lane asks it to.
+	#
+	# `doc init` refuses a box that knows no address of its own
+	# (`first_boot::my_addrs`, and the dev config's `TALEBOX_WEB_SOCKET` is a
+	# wildcard, which names no host). Each box founds itself at its own door;
+	# the join then replaces north's and south's with the shim's twins when the
+	# lane asked for weather.
 	for box in $FED_BOXES {
-		fed_cli $profile doc init ...(fed_flags $t $box) "--household" $box | ignore
+		let door = if $box == $FED_PI_BOX {
+			$"http://127.0.0.1:((fed_ports $box).web)"
+		} else {
+			$"http://127.0.0.1:((fed_ports $box).nginx)"
+		}
+		with-env {TALEBOX_ADDR: $door} {
+			fed_cli $profile doc init ...(fed_flags $t $box) "--household" $box | ignore
+		}
 	}
 	# 3 — the signed bodies, out of the tool that owns them.
 	let north = (fed_body $t north --profile $profile)
@@ -566,14 +595,10 @@ export def "fed up" [
 	}
 
 	for box in $started {
-		# The campsite's chunk carries *home's* pen, not a prefix of its own:
-		# the campers bring north's notes (docs/talebox_plan.md, walkthrough 5
-		# — "a shared stage + pinned holder"), so a write at its door is a
-		# write to a dataset it doesn't own, which is the whole posture the
-		# stage legs assert. Its own prefix would make every write local and
-		# the fence unreachable.
-		let pen = if $box == $FED_PI_BOX { $doc.north } else { $doc | get $box }
-		fed_spawn $t $box $pen --profile $profile
+		# Every box's chunk writes the bare `chunk` dataset; the join body names
+		# north, so the campsite's writes are foreign — staged on a stage, fenced
+		# otherwise — exactly as walkthrough 5's legs assert.
+		fed_spawn $t $box --profile $profile
 		fed_nginx_start $t $box
 	}
 	print $"[($label)] ($started | length) boxes spawned, checking liveness…"
@@ -811,12 +836,11 @@ export def fed_high [t: string, node: string, dataset: string]: nothing -> int {
 	try { open $path | get -o seq | default 0 | into int } catch { 0 }
 }
 
-# Seals a file into one box's pool — a real head, signed by that box's node
+# Seals a file into one box's pool — a real head, signed by that box's box
 # key, which is the thing the wire then carries.
 export def fed_seal [t: string, node: string, dataset: string, text: string, --profile: string = "debug"] {
-	# `<quint>/chunk` is a legal dataset name and an illegal file name.
-	let stem = ($dataset | str replace --all "/" "_")
-	let path = $"($t)/ceremony/($stem)-(random chars --length 6).txt"
+	# A dataset name is bare (`Heads::check_name`), so it is a legal file name.
+	let path = $"($t)/ceremony/($dataset)-(random chars --length 6).txt"
 	$text | save --force $path
 	let k = (fed_keys $t)
 	fed_cli $profile seal "--dataset" $dataset "--pool" $"(fed_home $t $node)/pool" "--k-family" $k.K_FAMILY "--k-node" $"(fed_home $t $node)/node.k" $path | ignore
@@ -922,9 +946,9 @@ export def "fed box up" [box: string, --dir: string] {
 	if $state == null {
 		error make {msg: $"No lane at ($t) — `fed up` first."}
 	}
-	# The campsite stages *north's* pen — see the note in `fed up`.
-	let pen = if $box == $FED_PI_BOX { $state.nodes.north.name } else { $state.nodes | get $box | get name }
-	fed_spawn $t $box $pen --profile $state.profile
+	# The campsite has no pen of its own: its chunk writes the same bare
+	# `chunk` every box does, and the record names north there.
+	fed_spawn $t $box --profile $state.profile
 	if not (fed_until --within 60sec --every 500ms { fed_alive $box }) {
 		error make {msg: $"($box) never came back on :((fed_ports $box).web), see (fed_home $t $box)/logs/talebox.log"}
 	}
@@ -971,7 +995,7 @@ export def "fed link up" [box: string, --dir: string] {
 }
 
 # The link's weather — *up but bad*, where `fed link down` is only *gone*.
-# Wants a lane raised with `fed up --weather`; the doc's addrs point at the
+# Wants a lane raised with `fed up --weather`; the record's `at` points at the
 # shim there, so turning this dial degrades both planes (wire + blob) of
 # one inter-household path at once, exactly as a bad uplink would.
 #
@@ -1037,63 +1061,62 @@ export def fed_checkout [
 	{ok: ($r.exit_code == 0), out: $"($r.stdout)($r.stderr)"}
 }
 
-# Who the doc in force at `node` says owns `dataset`. The exception table
-# first and the prefix rule after it — read back through `doc show`, the
-# surface a human uses, so a box whose report lies fails here.
+# Who the record in force at `node` says owns `dataset`: its effective
+# `write`, read back through `doc show --body` — the surface a human signs — so
+# a box whose record says something else fails here. `member` and `root` name
+# nobody in particular; only a single box name is a pen.
 export def fed_owner [t: string, node: string, dataset: string, --profile: string = "debug"]: nothing -> string {
 	let body = (fed_body $t $node --profile $profile)
-	let exception = ($body | get -o datasets | default {} | get -o $dataset | get -o owner)
-	if ($exception | is-not-empty) { return $exception }
-	# No exception: ownership follows the prefix, and a name with no prefix is
-	# owned by nobody in particular.
-	let prefix = (if ($dataset | str contains "/") { $dataset | split row "/" | first } else { "" })
-	if ($prefix | is-not-empty) and ($prefix in ($body.nodes | columns)) { $prefix } else { "" }
+	let write = ($body | get -o datasets | default {} | get -o $dataset | default {} | get -o write)
+	if (($write | describe) == "string") and ($write not-in [member root]) { return $write }
+	if (($write | describe) == "list") and (($write | length) == 1) { return ($write | get 0) }
+	""
 }
 
 # ── pinning a dataset onto a box ──────────────────────────────────
 
-# What the doc in force at `node` says the node `of` pins: `[{dataset, closure}]`.
+# What the record in force at `node` says the box `of` pins: a list of bare
+# dataset names (`BoxEntry.pin`; the closure is implied and never travels).
 export def fed_pins [t: string, node: string, of: string, --profile: string = "debug"]: nothing -> list {
 	fed_body $t $node --profile $profile
-	| get -o nodes | default {}
+	| get -o boxes | default {}
 	| get -o $of | default {}
 	| get -o pin | default []
 }
 
-# **Pins a dataset onto a node: one `pin = […]` line, signed.**
+# **Pins a dataset onto a box: one `pin = […]` line, signed.**
 #
 # There is no `talebox doc pin`. `DocCmd` (slepau/talebox/src/doc.rs) is
-# show/init/sign/push/checkout, and `NodeEntry.pin` is an ordinary field of the
+# show/init/sign/push/checkout, and `BoxEntry.pin` is an ordinary field of the
 # body — so a human writes this with `doc show --body`, one line, `doc sign
 # --file`, and so does the lane. `fed_checkout` is the counterexample and the
 # contrast worth keeping: moving a *pen* got a verb because it can split a
 # brain; adding a copy cannot.
 #
 # A line-level edit of the body's own text rather than a re-serialization of
-# the parsed record, because the walkthroughs leave `[datasets.*]` exception
-# lines behind and a round-trip through `to toml` is a chance to reorder or
-# drop one. The insert goes right under the node's table header, which is
-# valid wherever that table's other keys sit.
+# the parsed record, because the walkthroughs leave `[datasets.*]` lines
+# behind and a round-trip through `to toml` is a chance to reorder or drop
+# one. The insert goes right under the box's table header, which is valid
+# wherever that table's other keys sit.
 export def fed_pin [
 	t: string
 	node: string # the box the ceremony is run on — it needs the root key
-	on: string # the node taking the pin, by its quint
+	on: string # the box taking the pin, by its quint
 	dataset: string
-	--closure # follow references out of the dataset (chunks → their media)
 	--profile: string = "debug"
 ]: nothing -> record {
 	let body = (fed_cli $profile doc show "--body" ...(fed_flags $t $node))
-	let header = $"[nodes.($on)]"
+	let header = $"[boxes.($on)]"
 	if not ($body | str contains $header) {
-		error make {msg: $"The doc in force at ($node) has no ($header) to pin onto."}
+		error make {msg: $"The record in force at ($node) has no ($header) to pin onto."}
 	}
 	# Refused off the *parsed* body, not its text: the body prints every
-	# node's `pin`, `[]` when empty, so "contains a pin line" stopped meaning
+	# box's `pin`, `[]` when empty, so "contains a pin line" stopped meaning
 	# "already pinned" the day it started doing that.
 	if ((fed_pins $t $node $on --profile $profile) | is-not-empty) {
-		error make {msg: $"($on) is already pinned in the doc at ($node); amending a pin isn't what this writes."}
+		error make {msg: $"($on) is already pinned in the record at ($node); amending a pin isn't what this writes."}
 	}
-	let line = $"pin = [{ dataset = \"($dataset)\", closure = ($closure) }]"
+	let line = $"pin = [\"($dataset)\"]"
 	# Replace the empty `pin = []` inside `on`'s own table — a second `pin`
 	# key in one table is a TOML error — and only fall back to inserting under
 	# the header for an older body that never printed one.
@@ -1127,7 +1150,7 @@ export def fed_pin [
 # `box` holds of what `owner` holds.
 #
 # Named for what walkthrough 5 needs and honest about what it can see. Nothing
-# in the tree *reads* `NodeEntry.pin`: `heal::Plan::of` skips a `mobile` box by
+# in the tree *reads* `BoxEntry.pin`: `heal::Plan::of` skips a `mobile` box by
 # name (*pins hold, never count*), and no planner walks a dataset's references
 # out to the media they embed. So there is no closure progress to read, and a
 # manifest is a sealed blob a script could not walk anyway.

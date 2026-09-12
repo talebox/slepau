@@ -227,14 +227,15 @@ pub fn env_for(dir: &Path, ports: &Ports) -> Vec<(String, String)> {
 		("CHUNK_DB_PATH", p("chunk.db.json")),
 		("CHUNK_CACHE_PATH", p("chunk.cache.json")),
 		("CHUNK_DB_BACKUP_FOLDER", p("chunk_back")),
-		// kurji's names carry its own prefix; the values keep the `media`
-		// spelling the shipped config keeps, because a pool dataset is
-		// named after `DB_PATH`'s file (docs/kurji.md seam 5).
+		// kurji's names carry its own prefix, and its values carry the
+		// `kurji` spelling the shipped config carries (docs/kurji.md seam 5;
+		// the dataset rename of 2026-09-11). The two serving folders keep
+		// their `media` names; they are not the dataset.
 		("KURJI_SOCKET", s(ports.kurji)),
-		("KURJI_POOL_DATASET", "media".to_owned()),
-		("KURJI_DB_PATH", p("media.db.json")),
-		("KURJI_CACHE_PATH", p("media.cache.json")),
-		("KURJI_DB_BACKUP_FOLDER", p("media_back")),
+		("KURJI_POOL_DATASET", "kurji".to_owned()),
+		("KURJI_DB_PATH", p("kurji.db.json")),
+		("KURJI_CACHE_PATH", p("kurji.cache.json")),
+		("KURJI_DB_BACKUP_FOLDER", p("kurji_back")),
 		("KURJI_MEDIA_FOLDER", p("media")),
 		("KURJI_CACHE_FOLDER", p("media_cache")),
 		("TAVLA_SOCKET", s(ports.tavla)),

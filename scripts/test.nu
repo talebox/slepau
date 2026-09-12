@@ -17,21 +17,21 @@ use build.nu [cargo_profile]
 def e2e_dir [] { (lanes).e2e.home }
 def app_e2e_dir [] { (lanes).app_e2e.home }
 
-# The dataset the head assertions seal into. Bare (not `<node>/chunk`) so it
-# is nobody's by prefix: what is under test here is the wire's high-water
-# comparison, not the ownership rule — that one is `web.rs`'s, and assertion
-# 6 below drives it.
+# The dataset the head assertions seal into. Bare, with no `[datasets.*]`
+# line, so it has no pen: what is under test here is the wire's high-water
+# comparison, not the one-writer rule — walkthrough 1 below drives that.
 const FED_DATASET = "fed_probe"
 
-# The dataset the walkthroughs move a *pen* on: chunk's own, which the lane
-# gives a node prefix (see `fed_env`). Ownership follows the prefix, so this
+# The dataset the walkthroughs move a *pen* on: chunk's own. The join body
+# (fed.nu's `fed_join_body`) names north in `[datasets.chunk] write`, so this
 # is the one dataset in the lane that has a pen to move at all.
 const FED_PEN = "chunk"
 
-# The dataset walkthrough 3 writes on both sides of a dropped link. Its own
-# name, per box, because the whole point is that neither box touches the
-# other's while they can't see each other.
-const FED_PARTED = "parted"
+# The datasets walkthrough 3 writes on both sides of a dropped link: one per
+# household, `parted_<quint>`, each named as its own `write` by the join body,
+# because the whole point is that neither box touches the other's while they
+# can't see each other. The name (fed.nu's `FED_PARTED`) is imported by
+# `use fed.nu *`; this file builds the per-side names from the quints.
 
 # Walkthrough 2's session. The first user registered on an empty box becomes
 # its super admin, which is the one login this lane can arrange without a
@@ -417,7 +417,7 @@ def drill_legs [
 
 	# ── the pool and the screen ─────────────────────────────────────────
 	#
-	# One box is one household, and `copies: 2` across households is
+	# One box is one household, and `blobs = 2` across households is
 	# unsatisfiable there — the shortfall amber the screen carries is a
 	# *state, never an error* (`slepau/vreji/src/safety.rs`, and
 	# `backup::durability` says the same). So the drill asks for the
@@ -663,10 +663,10 @@ export def "test fed" [
 		# An id minted at north, asked of south, is a 307 to north's address.
 		# The same id asked of north is north's own and is served here. And an
 		# id belonging to the *Pi* is served at north too — it is `mobile` and
-		# lists no `addrs`, and a 307 to a box nobody can dial is worse than a
-		# replica. Both real boxes carry an address now (the blob plane needs
-		# one to push a claim to), so the Pi is what keeps that third rule
-		# honest; its name comes off the lane, derived from its minted key.
+		# lists no `at`, and a 307 to a box nobody can dial is worse than a
+		# replica. North and south both carry an address now (the blob plane
+		# needs one to push a claim to), so the Pi is what keeps that third
+		# rule honest; its name comes off the lane, derived from its minted key.
 		let northern = $"($north.name)-babab"
 		let southern = $"(($lane.nodes | get $FED_PI_BOX | get name))-babab"
 		# `fed_req` never follows the redirect — the whole point is which door
@@ -689,10 +689,9 @@ export def "test fed" [
 			print ""
 			print "  · walkthroughs 1-5 skipped \(--m1\)"
 		} else {
-			# The dataset the walkthroughs move a pen on — chunk's own, prefixed
-			# per box by `fed_env`, because ownership follows the prefix and a
-			# bare name has no pen to move.
-			let pen = $"($north.name)/($FED_PEN)"
+			# The dataset the walkthroughs move a pen on: chunk's own, bare, and
+			# the record's `[datasets.chunk] write` line is what gives it a pen.
+			let pen = $FED_PEN
 			$bad = $bad + (fed_walk_1 $lane $pen)
 			$bad = $bad + (fed_walk_3 $lane)
 			# 2 takes north down and 4 needs it down, in that order, so north
@@ -726,7 +725,7 @@ def fed_holds [t: string, node: string, address: string]: nothing -> bool {
 }
 
 # What `to` is missing of what `from` holds. Empty is the whole of M2: two
-# households, `copies = 2`, so neither box may hold a blob the other doesn't.
+# households, `blobs = 2`, so neither box may hold a blob the other doesn't.
 # Asked rather than counted, because two equal counts can still be two
 # disjoint pools — which is exactly the state this lane was in before the
 # seal learned to rank over the doc.
@@ -817,9 +816,12 @@ def fed_walk_1 [lane: record, pen: string]: nothing -> int {
 	let read = (fed_read $north.door)
 	$bad = $bad + (fed_check "…and still serves reads, because it still holds the replica"
 		($read.status != 409) $"($read.status)")
-	let standby = (fed_write $south.door)
-	$bad = $bad + (fed_check "the standby takes the write instead"
-		($standby.status != 409) $"($standby.status) at south")
+	# Since every box's chunk is the same bare `chunk` record, south's door
+	# accepts only once the new record has reached it — so this waits for the
+	# wire exactly as the fence above did, rather than snapshotting a race.
+	let standby = (fed_until --within (wire_round) { (fed_write $south.door).status != 409 })
+	$bad = $bad + (fed_check "the standby takes the write instead" $standby
+		$"((fed_write $south.door).status) at south")
 
 	let told = (fed_until --within (wire_round) {
 		(fed_owner $t south $pen --profile $lane.profile) == $south.name
@@ -828,8 +830,9 @@ def fed_walk_1 [lane: record, pen: string]: nothing -> int {
 		$"south says '($pen)' is ((fed_owner $t south $pen --profile $lane.profile))'s")
 
 	# And back, so the lane ends where it started. Run at south for the same
-	# reason the outbound leg ran at north — south is the box losing the pen
-	# now, and it has no address for north to have dialed it at.
+	# reason the outbound leg ran at north: south is the box losing the pen
+	# now, and when the old owner is this box, accepting the record here is
+	# the delivery — no peer to dial, no partition to survive.
 	let back = (fed_checkout $t south $pen $north.name --profile $lane.profile)
 	let restored = (fed_until --within (wire_round) { (fed_write $north.door).status != 409 })
 	$bad = $bad + (fed_check "the pen returns, and the original owner writes again"
@@ -837,9 +840,9 @@ def fed_walk_1 [lane: record, pen: string]: nothing -> int {
 		$"'($pen)' back with ((fed_owner $t north $pen --profile $lane.profile))")
 
 	# **M2's acceptance sentence**: a blob sealed at north appears at south
-	# per policy, without a human. `[policy.default]` in the join body asks
-	# for `copies = 2` across `spread = "households"`, and the two boxes are
-	# two households — so every blob either side seals belongs on both.
+	# per policy, without a human. `[dataset_defaults]` in the join body asks
+	# for `blobs = 2` counted in households, and the two boxes are two
+	# households — so every blob either side seals belongs on both.
 	#
 	# Nobody copies it over the wire: the seal's `ensure_durable` ranks the
 	# manifest over the doc's `placement_nodes()`, finds it short, and the
@@ -848,12 +851,12 @@ def fed_walk_1 [lane: record, pen: string]: nothing -> int {
 	# address before it writes them. `heal.rs` runs the same census on a
 	# cadence for anything the seal missed — the lane turns both down to
 	# seconds (`TALEBOX_HEAL_*` in fed.nu) so a pass lands inside a test.
-	let spread = (fed_until --within (wire_round) {
+	let replicated = (fed_until --within (wire_round) {
 		(fed_missing $t north south | is-empty)
 	})
 	let short = (fed_missing $t north south)
 	$bad = $bad + (fed_check "every blob sealed at north is at south too, with no human"
-		$spread
+		$replicated
 		$"north (fed_blobs $t north), south (fed_blobs $t south) blob\(s\); ($short | length) still only at north")
 
 	# And the other direction, which is what proves it is the *policy* doing
@@ -867,13 +870,14 @@ def fed_walk_1 [lane: record, pen: string]: nothing -> int {
 }
 
 # **3. The inter-household link drops.** Authorship untouched — each side
-# writes its own prefixes on its own LAN. No split brain, only staleness.
+# writes a dataset only its own `write` names, on its own LAN. No split
+# brain, only staleness.
 def fed_walk_3 [lane: record]: nothing -> int {
 	let t = $lane.dir
 	let north = $lane.nodes.north
 	let south = $lane.nodes.south
-	let mine = $"($north.name)/($FED_PARTED)"
-	let theirs = $"($south.name)/($FED_PARTED)"
+	let mine = $"($FED_PARTED)_($north.name)"
+	let theirs = $"($FED_PARTED)_($south.name)"
 	print ""
 	print "[fed] walkthrough 3 — the inter-household link drops:"
 	mut bad = 0
@@ -888,7 +892,7 @@ def fed_walk_3 [lane: record]: nothing -> int {
 
 	fed_seal $t north $mine "north, while parted" --profile $lane.profile
 	fed_seal $t south $theirs "south, while parted" --profile $lane.profile
-	$bad = $bad + (fed_check "authorship is untouched: each side writes its own prefixes"
+	$bad = $bad + (fed_check "authorship is untouched: each side writes its own dataset"
 		((fed_high $t north $mine) == 1 and (fed_high $t south $theirs) == 1)
 		$"($mine) at ((fed_high $t north $mine)), ($theirs) at ((fed_high $t south $theirs))")
 
@@ -1063,7 +1067,7 @@ def fed_walk_5 [lane: record, pen: string]: nothing -> int {
 	# ── before: the Pi is a box on the family's LAN ────────────────
 	#
 	# Enrolled since epoch 2 with a key `doc init` minted for it (fed.nu's `fed
-	# join`); only the process starts here. It has no `addrs`, so it dials both
+	# join`); only the process starts here. It has no `at`, so it dials both
 	# households and neither dials it, and its door is the node binary's own — a
 	# Pi in a glovebox is the box config/routes.toml means when it says a family
 	# node needs no nginx.
@@ -1077,18 +1081,18 @@ def fed_walk_5 [lane: record, pen: string]: nothing -> int {
 
 	# ── the pin: a placement line, and nothing else ───────────────
 	#
-	# `NodeEntry.pin` and emphatically not a `[datasets.*]` owner line. That
+	# `BoxEntry.pin` and emphatically not a `[datasets.*]` write line. That
 	# distinction is the whole of "no ceremony": `fed::pens_moved` compares
 	# `Doc::owner_of` before and after, so a pin moves nothing there — no box is
 	# fenced, no box demotes, no socket is dropped. Written as an ownership
 	# exception instead it would hand north's history to a box that is about to
 	# drive away, which is the one thing a pin must never be able to do.
 	let demotions = ($FED_BOXES | each {|b| fed_log_count $t $b "has lost the pen" } | math sum)
-	let pinned = (fed_pin $t north $pi.name $pen --closure --profile $lane.profile)
+	let pinned = (fed_pin $t north $pi.name $pen --profile $lane.profile)
 	let pins = (fed_pins $t north $pi.name --profile $lane.profile)
-	let pinned_names = ($pins | each {|p| $p.dataset } | str join ", ")
-	$bad = $bad + (fed_check "the pin is one placement line on the Pi's node entry"
-		($pinned.ok and ($pins | any {|p| $p.dataset == $pen and $p.closure }))
+	let pinned_names = ($pins | str join ", ")
+	$bad = $bad + (fed_check "the pin is one placement line on the Pi's box entry"
+		($pinned.ok and ($pins | any {|p| $p == $pen }))
 		$"($pi.name) pins ($pins | length): ($pinned_names)")
 
 	# …and it travels like any other doc, which is what makes it *placement* and
@@ -1106,7 +1110,7 @@ def fed_walk_5 [lane: record, pen: string]: nothing -> int {
 
 	$bad = $bad + (fed_pending "a pin lands without spending an epoch"
 		"there is no pin verb. `DocCmd` in slepau/talebox/src/doc.rs is
-      show/init/sign/push/checkout, so the only way to write a `NodeEntry.pin`
+      show/init/sign/push/checkout, so the only way to write a `BoxEntry.pin`
       is `doc sign --file`, and `Fed::sign` is the one thing that bumps an
       epoch — the lane spends one and asserts what a pin must *not* do instead.
       Re-signing at the same epoch is not the fix: a peer only accepts a doc
@@ -1116,7 +1120,7 @@ def fed_walk_5 [lane: record, pen: string]: nothing -> int {
 
 	let closure = (fed_pin_closure $t $FED_PI_BOX north)
 	$bad = $bad + (fed_pending "the Pi's pin closure completes before the car leaves"
-		$"nothing in the tree *reads* `NodeEntry.pin`. `heal::Plan::of` skips a
+		$"nothing in the tree *reads* `BoxEntry.pin`. `heal::Plan::of` skips a
       `mobile` box by name \(*pins hold, never count* — asserted below\), and no
       planner walks a dataset's references out to the media they embed, so
       there is no closure to complete and no progress to report. The Pi holds
@@ -1127,7 +1131,7 @@ def fed_walk_5 [lane: record, pen: string]: nothing -> int {
       sealed blob nothing here can walk.")
 
 	# **Pins hold, never count.** `Doc::placement_nodes` filters `is_mobile`, so
-	# the campsite is a third household that can never satisfy a copy: `copies =
+	# the campsite is a third household that can never satisfy a copy: `blobs =
 	# 2` still means north and south. Asked of the report a human reads before
 	# signing, and of the Pi's own log — `heal::Plan::of` refuses to run a census
 	# from a box whose copies don't count, because one that did would read the
@@ -1178,7 +1182,7 @@ def fed_walk_5 [lane: record, pen: string]: nothing -> int {
 	#
 	# The phone's token is minted before the car leaves, at home, which is the
 	# only place it can be. Both households' doors then go: the Pi lists no
-	# `addrs`, so it is the side that dials, and it dials whichever box has one —
+	# `at`, so it is the side that dials, and it dials whichever box has one —
 	# dropping one door would leave it talking to the other.
 	let session = (fed_session $north.door $FED_USER $FED_PASS)
 	for box in $FED_NODES { fed link down $box --dir $t }
@@ -1201,7 +1205,7 @@ def fed_walk_5 [lane: record, pen: string]: nothing -> int {
 		--json {user: $FED_USER, pass: $FED_PASS})
 	$bad = $bad + (fed_check "…and the campsite mints nothing: there is no auth to reach"
 		($fresh.status != 200) $"($fresh.status) at the Pi's door")
-	# The Pi lists no `addrs`, so `web.rs` resolves one of its ids here instead of
+	# The Pi lists no `at`, so `web.rs` resolves one of its ids here instead of
 	# 307ing it at a box nobody can dial. A *northern* id is still a 307 for the
 	# first two minutes of any partition — see the pending below.
 	$bad = $bad + (fed_check "…and serves the campsite's own ids while home is dark"
@@ -1314,11 +1318,11 @@ def fed_walk_5 [lane: record, pen: string]: nothing -> int {
 		($cabin and $fenced and ($refusal.body | str contains $pi.name))
 		$"the Pi ((fed_write $pi.door).status), home ($refusal.status) ($refusal.body)")
 
-	# …and back again, while still connected. `plan_move`'s `returning` branch
-	# deletes the exception rather than writing a second one, so a doc that has
-	# been checked out and back reads exactly like one that never moved. The
-	# epoch is read at the Pi — the box that signed it — so this asserts the
-	# ceremony's cost and not the wire's latency; north's side is `$restored`.
+	# …and back again, while still connected. `plan_move` always writes the
+	# `write` line — there is no "return" spelling that deletes it — so a record
+	# that has been checked out and back carries the same line it started from,
+	# re-signed at a new epoch. The epoch is read at the Pi — the box that signed
+	# it — so this asserts the ceremony's cost and not the wire's latency; north's side is `$restored`.
 	let back = (fed_checkout $t $FED_PI_BOX $pen $north.name --profile $lane.profile)
 	let restored = (fed_until --within (wire_round) { (fed_write $north.door).status != 409 })
 	let still_pinned = ((fed_pins $t north $pi.name --profile $lane.profile) | is-not-empty)

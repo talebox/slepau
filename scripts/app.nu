@@ -18,11 +18,6 @@ use nginx.nu *
 use stack.nu *
 use build.nu *
 
-# The dev stack behind nginx (front-door layout: /chunk/stream, /auth/login).
-# The port is the dev lane's, off config/routes.toml — never a second literal
-# (docs/dedup_2026-08-30.md 2.13).
-def dev_node []: nothing -> string { $"http://localhost:((route_ports 'dev').nginx)" }
-
 
 # `cp` with a content check: only writes when the destination is missing or
 # differs. Returns true when it copied. Mirrors `build.rs`'s `copy_shell` — a

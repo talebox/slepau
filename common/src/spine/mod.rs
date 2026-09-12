@@ -403,7 +403,7 @@ impl<S: Schema> Spine<S> {
 	/// `Err` is a base row that is **there and this build cannot read it**,
 	/// and that is not the same answer. A trimmed log folded as if no base
 	/// existed loses its prefix, and a checkpoint over that fold would
-	/// install the loss as the next base (docs/code_review_2026-09-11.md,
+	/// install the loss as the next base (the 2026-09-11 review,
 	/// Q6). A caller that can refuse, refuses — the seal lane does before
 	/// it cuts ([`seal::Sealer::checkpoint`]); the read-side fold, which
 	/// cannot, falls back loudly ([`Spine::base_of_read`]).
@@ -440,7 +440,7 @@ impl<S: Schema> Spine<S> {
 	/// the caller folds what it has. Callers that **can** refuse ask
 	/// [`Spine::base`] before folding — the seal lane asks before it cuts or
 	/// re-spools a checkpoint, so the prefix-less fold is never installed as
-	/// the next base (`docs/code_review_2026-09-11.md`, Q6).
+	/// the next base (`the 2026-09-11 review`, Q6).
 	fn base_of_read(&self, txn: &ReadTransaction) -> Option<(u64, S::Data)> {
 		match self.base_row_of_read(txn) {
 			Ok(base) => base,
@@ -821,7 +821,7 @@ impl<S: Schema> Spine<S> {
 	/// in flight, handed to `visit` as it is read — where [`Spine::marks`]
 	/// and [`Spine::seed_marks`] count authors, so the seal lane's every-seal
 	/// `marks()` never materializes the corpus (docs/ram.md's rule,
-	/// `best_practices.md` §6; docs/code_review_2026-09-11.md, Q4).
+	/// `best_practices.md` §6; the 2026-09-11 review, Q4).
 	///
 	/// [`Spine::oplog_read`]'s twin, minus the output `Vec`: a spine that
 	/// never journaled has nothing to say, and an entry that won't parse
@@ -977,7 +977,7 @@ impl<S: Schema> Spine<S> {
 	/// there alike. One entry in flight and one count per author are all
 	/// that is resident, so the seal lane's every-seal call never
 	/// materializes the corpus (docs/ram.md's rule, `best_practices.md` §6;
-	/// docs/code_review_2026-09-11.md, Q4).
+	/// the 2026-09-11 review, Q4).
 	pub fn marks(&self) -> Marks {
 		let mut marks = self.dropped_marks();
 		if let Err(e) = self.oplog_for_each(|entry| {
@@ -1471,7 +1471,7 @@ mod tests {
 			.collect()
 	}
 
-	/// **Marks are counted by a streaming walk** (docs/code_review_2026-09-11.md,
+	/// **Marks are counted by a streaming walk** (the 2026-09-11 review,
 	/// Q4): [`Spine::oplog_for_each`] hands every entry over exactly once, in
 	/// seq order — the coverage [`Spine::marks`] counts on, with no collected
 	/// `Vec` of the corpus in the path the seal lane wakes to. (What a cell
@@ -1585,7 +1585,7 @@ mod tests {
 		);
 	}
 
-	/// **An unreadable base is not "no base"** (docs/code_review_2026-09-11.md,
+	/// **An unreadable base is not "no base"** (the 2026-09-11 review,
 	/// Q6). [`Spine::base`] answers `Ok(None)` only when nothing was ever
 	/// checkpointed; a row that is there and won't parse is an `Err`, so a
 	/// caller with a trimmed log cannot fold it as prefix-less — and the seal

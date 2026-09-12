@@ -463,7 +463,7 @@ mod tests {
 		assert_eq!(data.get(id).unwrap().bundle.as_deref(), Some("b3-a"));
 	}
 
-	/// **The settling cell for Q2** (`docs/code_review_2026-09-11.md`): a box
+	/// **The settling cell for Q2** (`the 2026-09-11 review`): a box
 	/// restores from a pool head, keeps that pool's `high.json`, commits one
 	/// fact and seals — its own seal must land, not be refused as a rewind
 	/// against the marks the head already advertised ([`Spine::seed_marks`],

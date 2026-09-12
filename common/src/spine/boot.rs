@@ -388,7 +388,7 @@ mod tests {
 	}
 
 	/// **A restored box can seal over the head it came from** — the shared
-	/// half of Q2 (`docs/code_review_2026-09-11.md`). The full settling shape
+	/// half of Q2 (`the 2026-09-11 review`). The full settling shape
 	/// at the engine level: a head with marks, a fresh spine importing its
 	/// fold, the head's marks seeded ([`Spine::seed_marks`]), one new fact,
 	/// and a seal under the same pool's `high.json` — accepted, not refused

@@ -197,23 +197,25 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   checklist, and the per-area `TO_FIX.md` ledgers. Phases 0–4 of
   `docs/robustness_2026-09-06.md`, the kurji views/hardening waves and
   `dacru`'s M4 are built.
-- **The family range has a code review (`docs/code_review_2026-09-11.md`):**
-  the work above read for quality, 2026-09-11 — the admission predicate
-  copied into eight relays, restored marks seeded by auth only, the seal
-  lane's corpus-sized `marks()`, the fold's order rule repeated in all
-  eight services. Q1–Q8 landed 2026-09-12. Q11 (doc claims the code
-  doesn't hold) and Q12 (the warm-cache warning gate) are answered; Q10's
-  directory door cost is paid (an in-memory index and the per-IP governor;
-  the three oversized files still split on next touch); Q9 is closed but
-  for the `Result<_, String>` burn-down — the `TALEBOX_NODE` sweep, the
-  `placement doc` sentences and the app's laxer invite parser all landed
-  with F7 and Q9.
-- **A second review (`docs/code_review_2026-09-12.md`) came back with no
-  highs:** F3 (`media_get`: one `MediaGet` extractor, the S2 arms out)
-  and F4 (ten doors, one `governor` builder in `common`) closed
-  2026-09-12 (`512178e1`, `5a494bb2`); still open are one new
-  `Result<_, String>` in `blobs::materialize` and W8's owed `test fed`
-  matrix row.
+- **The family range has two committed reviews.** The 2026-09-11 pass
+  (its ledger retired; the Q1–Q12 findings are closed or restated here)
+  read the admission predicate copied into eight relays, restored marks
+  seeded by auth only, the seal lane's corpus-sized `marks()`, the fold's
+  order rule repeated in all eight services. Q1–Q8 landed 2026-09-12;
+  Q11 (doc claims the code doesn't hold) and Q12 (the warm-cache warning
+  gate) are answered; Q10's directory door cost is paid (an in-memory
+  index and the per-IP governor; the three oversized files still split on
+  next touch); Q9 is closed but for the `Result<_, String>` burn-down.
+- **`docs/code_review_2026-09-12.md` (pass 1) came back with no highs:**
+  F3 (`media_get`: one `MediaGet` extractor, the S2 arms out) and F4 (ten
+  doors, one `governor` builder in `common`) closed 2026-09-12
+  (`512178e1`, `5a494bb2`). **`docs/code_review_2026-09-12b.md` (pass 2)
+  found 5 medium/7 low;** all code findings are fixed — the drill's second
+  spelling and eviction asking `Pool::can_restore` (`2796e140`), one
+  verdict module, a lock diet, an all-twin undo and one log open
+  (`33ce3647`, `93614a12`). Still open: one `Result<_, String>` in
+  `blobs::materialize`, W8's owed `test fed` matrix row, and the audit's
+  seven named sentences.
 - **C4's deletions landed 2026-09-12:** prefix routing, `foreign()` and
   page 307s are gone (`/x/{id}` resolves locally; a blob's holder is the
   only 307), and the home claim went down to its `node` claim kind, its

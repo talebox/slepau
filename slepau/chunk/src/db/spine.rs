@@ -1041,7 +1041,7 @@ mod tests {
 		);
 	}
 
-	/// **The settling cell for Q2** (`docs/code_review_2026-09-11.md`). A
+	/// **The settling cell for Q2** (`the 2026-09-11 review`). A
 	/// box restores from a pool head, keeps that pool's `high.json`, commits
 	/// one fact and seals: its own seal must land. Without the head's marks
 	/// seeded ([`Spine::seed_marks`]), the new head names anna's count below

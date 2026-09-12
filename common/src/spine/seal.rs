@@ -393,7 +393,7 @@ where
 	/// — and [`Spine::install_base`] lands it before the trim.
 	///
 	/// **It asks the honest base reader before it folds**
-	/// (docs/code_review_2026-09-11.md, Q6): a base row that is there and won't
+	/// (the 2026-09-11 review, Q6): a base row that is there and won't
 	/// read is not "no base", and `fold_with_seq` cannot refuse — it would fold
 	/// the log without the prefix a trim already dropped, and this checkpoint
 	/// would install that fold as the next base. [`Spine::base`]'s `Err` is
@@ -408,7 +408,7 @@ where
 	/// production schema overrides `fold_over`), whose Data is the roster,
 	/// the knobs and the fold's ordering witness — an accounts-sized set,
 	/// not the corpus this lane's RAM rule is about (docs/ram.md, S4;
-	/// docs/code_review_2026-09-11.md, Q4). A schema whose Data *is* a
+	/// the 2026-09-11 review, Q4). A schema whose Data *is* a
 	/// corpus that grows a `fold_over` owes a streaming base install.
 	fn checkpoint_folded(&mut self, now: u64, path: PathBuf) -> Result<Checkpoint, String> {
 		self.spine.base()?;
@@ -1012,7 +1012,7 @@ mod tests {
 	}
 
 	/// **A checkpoint refuses over a base row that won't read**
-	/// (docs/code_review_2026-09-11.md, Q6). `fold_with_seq` cannot tell
+	/// (the 2026-09-11 review, Q6). `fold_with_seq` cannot tell
 	/// "no base" from "an unreadable one" — it would fold the trimmed log
 	/// without its prefix — and `install_base` would then make that fold the
 	/// next base. The lane asks [`Spine::base`] first and refuses.

@@ -690,8 +690,8 @@ mod test {
 	///
 	/// (The window is the *floor*, not the guarantee: last-owner delete
 	/// releases bytes immediately, and what keeps that honest is the undo
-	/// door's own stat-and-refuse — `canon::undo`, "its bytes aren't here
-	/// anymore".)
+	/// door's own reachability check — `canon::undo` through `blobs::fare`,
+	/// where only bytes nobody can answer for refuse.)
 	#[test]
 	fn the_gc_grace_covers_the_history_window() {
 		const DEF: &str = include_str!("def.rs");

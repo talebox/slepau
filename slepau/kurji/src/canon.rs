@@ -47,7 +47,7 @@ use hyper::StatusCode;
 use serde::{Deserialize, Serialize};
 
 use crate::db::{
-	DB, blobs as store,
+	DB, MediaId, blobs as store,
 	meta::BlobHash,
 	oplog::{Op, OpEntry},
 	tree::{EntryId, EntryKind, Stat, Tree},
@@ -419,11 +419,14 @@ fn invert(
 			if tree.stat(*id).is_some() {
 				return Err(moved_since(*id));
 			}
-			// The re-link points at bytes the store still holds — the door
-			// checked before rehearsing (`undo`): the blob GC's grace
+			// The re-link points at bytes a read can still produce — the
+			// door checked before rehearsing (`undo`), with the same
+			// question a read asks (`blobs::fare`): the store, this box's
+			// pool (a read re-materializes from it), or a holder the record
+			// names. Only `Missing` refuses. GC's grace
 			// (`def::orphan_sweep`, `MEDIA_HISTORY_WINDOW_SECS`) is ≥ the
-			// history window, so within it only a delete can have taken
-			// them, and the door refuses those.
+			// history window, so a sweep can't have taken them; a
+			// last-owner delete can, and is what the check catches.
 			tree.restore(entry.clone(), *parent, name)
 		},
 		Op::TreeUpsert { .. } => {
@@ -431,6 +434,44 @@ fn invert(
 		},
 		_ => Err("That kind of change doesn't undo.".into()),
 	}
+}
+
+/// **Can a read still produce these bytes?** The same decision a read
+/// makes ([`blobs::fare`]): the store first, then this box's pool (the
+/// record's sealed manifest, which a read re-materializes), then a holder
+/// the record names. `false` is [`blobs::Fare::Missing`] — nobody this box
+/// can name has them — the one answer a re-link must not paper over
+/// (docs/anchor.md: a name never returns at nothing).
+///
+/// A tree entry whose blob has no record has nothing but the store to
+/// answer for it; the id below only ever feeds a holder URL, and a missing
+/// address already ruled that out.
+fn bytes_reachable(db: &DB, pool: Option<&'static pool::Pool>, b3: &BlobHash) -> bool {
+	use common::node::Plane;
+	let path = store::path(b3);
+	let (id, address) = db
+		.get_by_hash(b3)
+		.map(|held| {
+			let media = held.rlock();
+			(media.id, media.meta.pool())
+		})
+		.unwrap_or((MediaId::from(0u64), None));
+	let plane = Plane::current();
+	let doc = plane.and_then(|p| p.doc());
+	let me = plane.and_then(|p| p.fed()).and_then(|fed| fed.me());
+	let down = plane.and_then(|p| p.live_peers());
+	let ask = store::Ask {
+		local: &path,
+		b3: Some(b3),
+		address,
+		pool,
+		doc: doc.as_deref(),
+		me: me.as_deref(),
+		down: down.as_deref(),
+		id,
+		query: None,
+	};
+	store::fare(&ask) != store::Fare::Missing
 }
 
 /// `POST /tree/undo` `{seq}` / `{seqs: […]}` — puts journaled changes
@@ -441,6 +482,7 @@ pub async fn undo(
 	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 	State(tx_resource): State<ResourceSender>,
+	State(pool): State<Option<&'static pool::Pool>>,
 	Json(body): Json<UndoIn>,
 ) -> Result<Json<Undone>, (StatusCode, String)> {
 	logged_in(&user_claims)?;
@@ -535,20 +577,22 @@ pub async fn undo(
 		// The anchor's other invariant (docs/anchor.md): a record's tree
 		// names return only with its bytes. A last-owner delete unfiles its
 		// record's `tree/` names as journaled removals (`DB::unfile`) — and
-		// takes the bytes; putting such a name back before they're here
-		// again would be a name at nothing, through the delete door.
-		// Refused until they're back (a re-upload does it).
+		// takes the bytes; putting such a name back before a read could
+		// produce them again would be a name at nothing, through the delete
+		// door. The question is a read's own ([`blobs::fare`]): the store,
+		// this box's pool (a read re-materializes), or a holder the record
+		// names. `Missing` refuses; a re-upload heals it.
 		for e in &entries {
 			if let Op::TreeRm {
 				entry: Some(entry), ..
 			} = &e.op.op
 				&& let Some(b3) = entry.blob
-				&& !store::path(&b3).exists()
+				&& !bytes_reachable(&db, pool, &b3)
 			{
 				return Err((
 					StatusCode::CONFLICT,
 					format!(
-						"Change {}: its bytes aren't here anymore — bring the file back first.",
+						"Change {}: its bytes aren't anywhere I can reach — bring the file back first.",
 						e.seq
 					),
 				));
@@ -715,6 +759,25 @@ mod tests {
 			State(db.clone()),
 			Extension(user(as_user)),
 			State(resource_tx()),
+			State(None),
+			Json(serde_json::from_value(body).unwrap()),
+		)
+		.await
+		.map(|Json(d)| d)
+	}
+
+	async fn undo_call_pooled(
+		db: &LockedAtomic<DB>,
+		pool: &'static pool::Pool,
+		as_user: &str,
+		body: Value,
+	) -> Result<Undone, (StatusCode, String)> {
+		undo(
+			test_ip(),
+			State(db.clone()),
+			Extension(user(as_user)),
+			State(resource_tx()),
+			State(Some(pool)),
 			Json(serde_json::from_value(body).unwrap()),
 		)
 		.await
@@ -1271,6 +1334,73 @@ mod tests {
 			db.rlock().tree().stat(file).and_then(|e| e.blob),
 			Some(b3),
 			"the name is back, on the same bytes"
+		);
+	}
+
+	/// **The pool answers where the store's copy went.** S2 gave a record
+	/// two more ways to answer for its bytes — this box's sealed manifest,
+	/// a holder — and S3 retires the fanout as the truth: the undo's
+	/// re-link asks the question a read asks ([`blobs::fare`]), so a copy
+	/// the store lost but the pool holds is not a name at nothing.
+	#[tokio::test]
+	async fn an_undo_relinks_when_the_pool_holds_what_the_store_lost() {
+		let (db, dir) = spined("undo_pool");
+		let pool: &'static pool::Pool = Box::leak(Box::new(
+			pool::Pool::open_at(
+				dir.join("pool"),
+				&dir.join("keys/family.k"),
+				&dir.join("keys/node.k"),
+			)
+			.unwrap(),
+		));
+		let data: Vec<u8> = vec![4, 2, 0, 2, 6];
+		let b3 = BlobHash::from(blake3::hash(&data));
+		// The spool is sealed the way a batch door seals one (S1)…
+		let spool = std::path::Path::new(kurji::MEDIA_FOLDER.as_str()).join("undo_pool.part");
+		fs::write(&spool, &data).unwrap();
+		let (address, _) = store::seal_spool(pool, &spool).unwrap();
+		fs::remove_file(&spool).unwrap();
+
+		// …the bytes land in the store (the ingest did), and a record
+		// carries their b3 and the sealed address.
+		assert_eq!(land(&data), b3);
+		{
+			let mut db = db.wlock();
+			let mut meta = crate::db::meta::FileMeta::from(&data);
+			meta.set_b3(b3);
+			meta.set_pool(address);
+			db.add(
+				Media {
+					id: 1u64.into(),
+					meta,
+					..Default::default()
+				},
+				"anna".into(),
+			);
+		}
+		let linked = call_done(
+			&db,
+			"anna",
+			"link",
+			json!({"parent": "", "name": "p.jpg", "blake3": b3}),
+		)
+		.await
+		.unwrap();
+		let removed = call_done(&db, "anna", "rm", json!({"id": "p.jpg"}))
+			.await
+			.unwrap();
+
+		// The store's copy goes; the pool's manifest stays, and a read can
+		// reassemble from it — so the name is not at nothing.
+		fs::remove_file(store::path(&b3)).unwrap();
+		assert!(!store::path(&b3).exists());
+		undo_call_pooled(&db, pool, "anna", json!({"seq": removed.seqs[0]}))
+			.await
+			.expect("the pool can answer");
+		assert_eq!(
+			db.rlock().tree().stat(linked.id).and_then(|e| e.blob),
+			Some(b3),
+			"the name is back on bytes a read can produce"
 		);
 	}
 

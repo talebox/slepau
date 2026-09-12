@@ -2727,9 +2727,10 @@ pub struct Orphans {
 /// GC's grace ≥ the history window, so *this sweep* never takes bytes a
 /// within-window undo could still want; and, trivially, no in-flight
 /// land (seconds old) is ever raced. Not the whole guard: a last-owner
-/// delete releases bytes immediately, and what refuses an undo that
-/// would name bytes nobody has anymore is `canon::undo`'s stat-and-refuse. `hosts/` names hold no bytes (they are provenance, as the
-/// delete door already says), and a `tree/` name comes with a record
+/// delete releases bytes immediately, and what refuses an undo that would
+/// name bytes nobody can answer for is `canon::undo`'s reachability
+/// check (`blobs::fare`). `hosts/` names hold no bytes (they are provenance,
+/// as the delete door already says), and a `tree/` name comes with a record
 /// (`ingest::have` asks for bytes again until one exists). An empty index
 /// is not a sweep, it's a lost spine: everything is counted, nothing is
 /// removed. Leaf `.part`s (a `stage` copy that crashed) go with this

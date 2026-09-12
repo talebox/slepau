@@ -47,8 +47,8 @@ lazy_static! {
 	///
 	/// A floor, not a guarantee: a last-owner delete releases its bytes at
 	/// once, window or no window. The actual guard is the undo door's own
-	/// stat-and-refuse (`canon::undo` — "its bytes aren't here anymore —
-	/// bring the file back first").
+	/// reachability check (`canon::undo`, through `blobs::fare`): a re-link
+	/// holds unless nobody this box can name has the bytes.
 	pub static ref MEDIA_HISTORY_WINDOW_SECS: u64 = var("HISTORY_WINDOW_SECS")
 		.and_then(|v| v.trim().parse().ok())
 		.unwrap_or(90 * 24 * 60 * 60);

@@ -1304,6 +1304,7 @@ mod tests {
 			Extension(user("anna")),
 			State(db.clone()),
 			State(tx),
+			State(None),
 		)
 		.await;
 		assert!(deleted.is_ok());

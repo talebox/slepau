@@ -455,7 +455,10 @@ pub fn holder(ask: &Ask) -> Option<(String, String)> {
 }
 
 /// The store's own answer about what it holds: every one of these known
-/// blobs statted, the missing ones handed back.
+/// blobs statted, the lost ones handed back — except the ones every holder
+/// can re-materialize from the pool, which are deliberately absent, not
+/// lost (S3's eviction makes the fanout a cache; [`super::DB::evictable`]
+/// answers for them).
 ///
 /// The direction nothing else looks in. The orphan sweep walks
 /// store → index (bytes no record holds); this walks index → store — a
@@ -472,22 +475,39 @@ pub fn holder(ask: &Ask) -> Option<(String, String)> {
 /// a line per hash, and a `media_missing` vreji row (blobs checked,
 /// missing, seconds, —, —) so the count is visible over time.
 ///
+/// The pool question is asked **once, with the whole missing set**
+/// (`pool_backed`), so a store that lost many blobs pays one walk over the
+/// records rather than one per hash.
+///
 /// One stat per known blob, so it belongs beside the boot sweeps and
 /// nowhere near a request — `serve.rs` calls it there, right after
 /// `orphan_sweep`, which walks the same ground in the other direction.
-pub fn verify<'a>(hashes: impl Iterator<Item = &'a BlobHash>) -> Vec<BlobHash> {
+pub fn verify<'a>(
+	hashes: impl Iterator<Item = &'a BlobHash>,
+	// Answers which of the missing blobs every holder can re-materialize
+	// (a subset of the slice; empty means none). Called at most once.
+	pool_backed: impl FnOnce(&[BlobHash]) -> std::collections::HashSet<BlobHash>,
+) -> Vec<BlobHash> {
 	let started = std::time::Instant::now();
 	let mut checked = 0u64;
 	let mut missing = Vec::new();
 	for b3 in hashes {
 		checked += 1;
 		if !path(b3).exists() {
-			log::error!(
-				"Blob {} is on record and not in the store — a re-upload of it heals the record.",
-				b3.hex()
-			);
 			missing.push(*b3);
 		}
+	}
+	let mut evicted = 0u64;
+	if !missing.is_empty() {
+		let backed = pool_backed(&missing);
+		evicted = missing.iter().filter(|b3| backed.contains(b3)).count() as u64;
+		missing.retain(|b3| !backed.contains(b3));
+	}
+	for b3 in &missing {
+		log::error!(
+			"Blob {} is on record and not in the store — a re-upload of it heals the record.",
+			b3.hex()
+		);
 	}
 	common::vreji::log_node("media_missing", [
 		checked,
@@ -496,6 +516,12 @@ pub fn verify<'a>(hashes: impl Iterator<Item = &'a BlobHash>) -> Vec<BlobHash> {
 		0,
 		0,
 	]);
+	if evicted > 0 {
+		log::info!(
+			"{evicted} of {checked} recorded blob(s) aren't in the store — the pool has \
+			 them, and their records re-materialize on the next read."
+		);
+	}
 	if !missing.is_empty() {
 		log::error!(
 			"{} of {checked} recorded blob(s) aren't in the store; \
@@ -663,11 +689,11 @@ mod test {
 		let never = b3_of(b"verify: never landed here");
 
 		assert!(
-			verify([&here].into_iter()).is_empty(),
+			verify([&here].into_iter(), |_| Default::default()).is_empty(),
 			"a blob that's there is nothing to say"
 		);
 		assert_eq!(
-			verify([&here, &gone, &never].into_iter()),
+			verify([&here, &gone, &never].into_iter(), |_| Default::default()),
 			vec![gone, never],
 			"the missing ones, in the order they were asked about"
 		);
@@ -676,6 +702,32 @@ mod test {
 		assert!(
 			rows.iter().any(|r| r[0] == 3 && r[1] == 2),
 			"the pass says how many it checked and how many were gone: {rows:?}"
+		);
+	}
+
+	/// S3's eviction, at the pass that must not call it a loss: a missing
+	/// copy the pool can bring back is a deliberate absence — a cache miss
+	/// on the fanout — and only the genuinely lost one is handed back.
+	#[test]
+	fn verify_spares_a_copy_the_pool_can_bring_back() {
+		test_env::init();
+		let gone_data = b"verify: deliberately evicted to the pool";
+		let gone = b3_of(gone_data);
+		let landed = land(&temp("verify_evicted", gone_data), &gone).unwrap();
+		std::fs::remove_file(&landed.dest).unwrap();
+
+		assert_eq!(
+			verify([&gone].into_iter(), |_| Default::default()),
+			vec![gone],
+			"without a pool answer the absence is what it always was"
+		);
+		assert!(
+			verify([&gone].into_iter(), |missing| missing
+				.iter()
+				.copied()
+				.collect())
+			.is_empty(),
+			"the pool can re-materialize it: not lost"
 		);
 	}
 

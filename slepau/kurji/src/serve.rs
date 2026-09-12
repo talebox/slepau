@@ -303,8 +303,14 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 				// The other direction (the plan's D2): blobs the records hold
 				// that the store has lost. The records stay — a re-upload
 				// heals them, and the pass names each one so a person can
-				// tell whether the bytes are gone or just moved.
-				db::blobs::verify(scan_db.rlock().hashes());
+				// tell whether the bytes are gone or just moved. A copy
+				// every holder can re-materialize is deliberately absent
+				// (S3's eviction): a cache miss, not a loss.
+				{
+					let db = scan_db.rlock();
+					let pool = common::init::pool();
+					db::blobs::verify(db.hashes(), |missing| db.evictable(missing, pool));
+				}
 				// The op-log keeps its window (MEDIA_HISTORY_WINDOW_SECS)
 				scan_db.rlock().trim_oplog();
 			})

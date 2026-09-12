@@ -7,8 +7,8 @@ use auth::UserClaims;
 use axum::{
 	Extension, Json,
 	body::Body,
-	extract::{OriginalUri, Path, Query, State},
-	http::{HeaderMap, HeaderValue, header},
+	extract::{FromRef, FromRequestParts, OriginalUri, Path, Query, State},
+	http::{HeaderMap, HeaderValue, Uri, header, request::Parts},
 	response::{IntoResponse, Response},
 };
 use axum_extra::{TypedHeader, headers};
@@ -60,17 +60,85 @@ struct Original {
 	address: Option<Address>,
 }
 
-pub async fn media_get(
-	Path(id): Path<MediaId>,
+/// One media GET, gathered: the record's id and the request's own bits, plus
+/// the two handles the bytes half reaches for. The handler is the planner
+/// ladder; this is its plumbing, and folding the pair in keeps the door under
+/// the size bar (`docs/best_practices.md` §5) — the same shift as `Original`,
+/// one step earlier.
+pub struct MediaGet {
+	id: MediaId,
 	range: Option<TypedHeader<headers::Range>>,
 	ip: ClientIp,
 	request_headers: HeaderMap,
-	Query(query): Query<MediaQuery>,
-	OriginalUri(uri): OriginalUri,
-	State(db): State<LockedAtomic<DB>>,
-	State(pool): State<Option<&'static Pool>>,
-	Extension(user_claims): Extension<UserClaims>,
-) -> Result<impl IntoResponse, Response> {
+	query: MediaQuery,
+	uri: Uri,
+	user_claims: UserClaims,
+	db: LockedAtomic<DB>,
+	pool: Option<&'static Pool>,
+}
+
+impl<S> FromRequestParts<S> for MediaGet
+where
+	S: Send + Sync,
+	LockedAtomic<DB>: FromRef<S>,
+	Option<&'static Pool>: FromRef<S>,
+{
+	type Rejection = Response;
+
+	async fn from_request_parts(
+		parts: &mut Parts,
+		state: &S,
+	) -> Result<Self, Self::Rejection> {
+		// Each field's own extractor, in the old parameter list's order,
+		// each rejection rendered the way that list rendered it.
+		async fn part<T, S>(parts: &mut Parts, state: &S) -> Result<T, Response>
+		where
+			T: FromRequestParts<S>,
+		{
+			T::from_request_parts(parts, state)
+				.await
+				.map_err(IntoResponse::into_response)
+		}
+		let Path(id) = part::<Path<MediaId>, S>(parts, state).await?;
+		let range = part::<Option<TypedHeader<headers::Range>>, S>(parts, state).await?;
+		let ip = part::<ClientIp, S>(parts, state).await?;
+		let request_headers = part::<HeaderMap, S>(parts, state).await?;
+		let Query(query) = part::<Query<MediaQuery>, S>(parts, state).await?;
+		let OriginalUri(uri) = part::<OriginalUri, S>(parts, state).await?;
+		let Extension(user_claims) = part::<Extension<UserClaims>, S>(parts, state).await?;
+		// The two handles come straight off the state instead of through
+		// `State`'s extractor: asking for a `'static` reference through it
+		// from a hand-rolled `FromRequestParts` trips this toolchain's
+		// RPITIT capture check (E0478), and `FromRef` is what `State`
+		// itself calls — the same value, one layer down.
+		let db = LockedAtomic::<DB>::from_ref(state);
+		let pool = Option::<&'static Pool>::from_ref(state);
+		Ok(Self {
+			id,
+			range,
+			ip,
+			request_headers,
+			query,
+			uri,
+			user_claims,
+			db,
+			pool,
+		})
+	}
+}
+
+pub async fn media_get(get: MediaGet) -> Result<impl IntoResponse, Response> {
+	let MediaGet {
+		id,
+		range,
+		ip,
+		request_headers,
+		query,
+		uri,
+		user_claims,
+		db,
+		pool,
+	} = get;
 	let path;
 	let mut version = query.version;
 	let wants_raw = query.raw.as_deref() == Some("true");
@@ -125,27 +193,8 @@ pub async fn media_get(
 	// **The bytes half, before the ladder.** If this box's store hasn't got
 	// the original and the pool can produce it, bring it home first — so
 	// the planner below reads a real source rather than queueing a build
-	// that must fail for want of one. `fare` stats once; that stat is the
-	// price of a read that keeps its promise on a box the bytes were placed
-	// on, and it is all a `Here` pays.
-	if let Some(blobs::Fare::Restore(_, address)) = ask.as_ref().map(blobs::fare)
-		&& let (Some(pool), Some(original)) = (pool, original.as_ref())
-		&& let Some(b3) = original.b3
-	{
-		let restored =
-			tokio::task::spawn_blocking(move || blobs::materialize(pool, &b3, address)).await;
-		match restored {
-			Ok(Ok(path)) => log::info!(
-				"Materialized {} from the pool into '{}'.",
-				b3.hex(),
-				path.to_string_lossy()
-			),
-			Ok(Err(e)) => {
-				log::warn!("Couldn't materialize {} from the pool: {e}", b3.hex())
-			},
-			Err(e) => log::warn!("Couldn't materialize {} from the pool: {e}", b3.hex()),
-		}
-	}
+	// that must fail for want of one.
+	restore_from_pool(ask.as_ref(), pool).await;
 
 	// `type=auto`: the format is the client's to choose, from what we can
 	// actually encode. Resolved *here*, before anything is keyed on it, so the
@@ -390,21 +439,10 @@ pub async fn media_get(
 	// here, and it is the original the record names — the one missing path
 	// another box can answer for. A missing *artifact* keeps today's 404:
 	// a 307 names a record, and a cache file is not one.
-	if let (Some(ask), Some(original)) = (&ask, &original)
-		&& path.as_path() == ask.local
-		&& !path.exists()
-		&& let Some((node, to)) = blobs::holder(ask)
+	if let Some(ask) = ask.as_ref()
+		&& let Some(redirect) = holder_redirect(ask, &path)
 	{
-		log::debug!(
-			"{} isn't on this box; {node} holds it — 307.",
-			original
-				.b3
-				.map(|b3| b3.hex())
-				.unwrap_or_else(|| id.to_quint())
-		);
-		return Ok(
-			(StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, to)]).into_response(),
-		);
+		return Ok(redirect);
 	}
 
 	// An offload the row can type needs nothing from the file at all — not
@@ -610,6 +648,60 @@ pub async fn media_get(
 	}
 }
 
+/// **The bytes half, before the ladder.** If this box's store hasn't got
+/// the original and the pool can produce it, bring it home first — so the
+/// planner below reads a real source rather than queueing a build that must
+/// fail for want of one. `fare` stats once; that stat is the price of a
+/// read that keeps its promise on a box the bytes were placed on, and it is
+/// all a `Here` pays.
+///
+/// Nothing here answers: bytes the pool can't produce are the ladder's
+/// business, and [`holder_redirect`] or the honest 404 says so.
+async fn restore_from_pool(ask: Option<&blobs::Ask<'_>>, pool: Option<&'static Pool>) {
+	let Some(ask) = ask else { return };
+	let blobs::Fare::Restore(_, address) = blobs::fare(ask) else {
+		return;
+	};
+	let (Some(pool), Some(b3)) = (pool, ask.b3.copied()) else {
+		return;
+	};
+	let restored =
+		tokio::task::spawn_blocking(move || blobs::materialize(pool, &b3, address)).await;
+	match restored {
+		Ok(Ok(path)) => log::info!(
+			"Materialized {} from the pool into '{}'.",
+			b3.hex(),
+			path.to_string_lossy()
+		),
+		Ok(Err(e)) => log::warn!("Couldn't materialize {} from the pool: {e}", b3.hex()),
+		Err(e) => log::warn!("Couldn't materialize {} from the pool: {e}", b3.hex()),
+	}
+}
+
+/// **The bytes half's last fork.** The file the ladder resolved isn't here,
+/// and it is the original the record names — the one missing path another
+/// box can answer for. A missing *artifact* keeps today's 404: a 307 names a
+/// record, and a cache file is not one.
+///
+/// Answers the redirect when a holder the record names can serve it — the
+/// first serving holder, this box's own `/kurji/{id}` path and the request's
+/// query intact ([`blobs::holder`]), so the answer at the holder is the
+/// answer that was asked for.
+fn holder_redirect(ask: &blobs::Ask<'_>, path: &std::path::Path) -> Option<Response> {
+	if path != ask.local || path.exists() {
+		return None;
+	}
+	let (node, to) = blobs::holder(ask)?;
+	log::debug!(
+		"{} isn't on this box; {node} holds it — 307.",
+		ask
+			.b3
+			.map(|b3| b3.hex())
+			.unwrap_or_else(|| ask.id.to_quint())
+	);
+	Some((StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, to)]).into_response())
+}
+
 /// The internal nginx URI for a resolved file, when `MEDIA_XACCEL` says to use
 /// one.
 ///
@@ -710,10 +802,13 @@ pub struct MediaDeleted {
 /// original — unless another record still holds those bytes (a twin from
 /// before dedup checked under the lock, a legacy file that hashed to known
 /// bytes, a record born since the delete), in which case the blob is
-/// theirs now and stays. Answers whether the original went.
+/// theirs now and stays — unless every record holding it can
+/// re-materialize it from the pool, and then the fanout copy goes too
+/// (S3's eviction, [`DB::evictable`]). Answers whether the original went.
 async fn remove_media_files(
 	db: &LockedAtomic<DB>,
 	media: &Media,
+	pool: Option<&'static Pool>,
 ) -> Result<bool, DbError> {
 	let cache = std::path::Path::new(CACHE_FOLDER.as_str());
 	let removes = media
@@ -728,9 +823,11 @@ async fn remove_media_files(
 
 	// The original: under the guard, so the tenant check and the unlink
 	// are one step (MEDIA-1b) — `DB::release_blob`. A record from before
-	// the store has a flat file of its own, nobody's to share.
+	// the store has a flat file of its own, nobody's to share. A blob a
+	// surviving twin still names goes too when the pool can answer for
+	// every holder (S3's eviction); it re-materializes on the next read.
 	let original = match media.meta.b3() {
-		Some(b3) => db.rlock().release_blob(&b3),
+		Some(b3) => db.rlock().release_blob(&b3, pool),
 		None => std::fs::remove_file(media.original_path())
 			.map(|_| true)
 			.map_err(|_| DbError::from("File not found")),
@@ -746,6 +843,7 @@ pub async fn media_delete(
 	Extension(user_claims): Extension<UserClaims>,
 	State(db): State<LockedAtomic<DB>>,
 	State(tx_resource): State<ResourceSender>,
+	State(pool): State<Option<&'static Pool>>,
 ) -> Result<impl IntoResponse, DbError> {
 	// `del_named`, not `del`: the names under `tree/` come off inside the
 	// same guarded mutation now, on the same commit as the record (the
@@ -788,7 +886,7 @@ pub async fn media_delete(
 		// record's own commit above
 		Some(media) => {
 			let media = Media::from(media);
-			remove_media_files(&db, &media).await?;
+			remove_media_files(&db, &media, pool).await?;
 			Ok(Json(MediaDeleted {
 				media,
 				removed: true,
@@ -899,6 +997,7 @@ pub async fn claims_post(
 	ip: ClientIp,
 	headers: HeaderMap,
 	State(db): State<LockedAtomic<DB>>,
+	State(pool): State<Option<&'static Pool>>,
 	Json(body): Json<ClaimsIn>,
 ) -> Result<impl IntoResponse, DbError> {
 	if auth::service::from_headers(&headers).as_deref() != Some(service.as_str()) {
@@ -929,7 +1028,7 @@ pub async fn claims_post(
 	for media in &removed {
 		let media = Media::from(media.clone());
 		log_actor_id("media_claim_gc", ip.0, &service, media.id.inner());
-		remove_media_files(&db, &media).await.ok();
+		remove_media_files(&db, &media, pool).await.ok();
 	}
 
 	Ok(Json(serde_json::json!({ "removed": removed.len() })))
@@ -1584,17 +1683,17 @@ mod tests {
 		query: MediaQuery,
 		uri: &str,
 	) -> Response {
-		media_get(
-			Path(id),
-			None,
-			test_ip(),
-			HeaderMap::new(),
-			Query(query),
-			OriginalUri(uri.parse().expect("a request uri")),
-			State(db.clone()),
-			State(pool),
-			Extension(user(as_user)),
-		)
+		media_get(MediaGet {
+			id,
+			range: None,
+			ip: test_ip(),
+			request_headers: HeaderMap::new(),
+			query,
+			uri: uri.parse().expect("a request uri"),
+			user_claims: user(as_user),
+			db: db.clone(),
+			pool,
+		})
 		.await
 		.map(IntoResponse::into_response)
 		.unwrap_or_else(|e| e)
@@ -1647,6 +1746,7 @@ mod tests {
 			Extension(user("alice")),
 			State(db.clone()),
 			State(tx.clone()),
+			State(None),
 		)
 		.await;
 		assert!(deleted.is_ok(), "alice's delete is answered");
@@ -1670,6 +1770,7 @@ mod tests {
 			Extension(user("bob")),
 			State(db.clone()),
 			State(tx),
+			State(None),
 		)
 		.await;
 		assert!(deleted.is_ok(), "bob's delete is answered");
@@ -1797,6 +1898,7 @@ mod tests {
 			Extension(user("alice")),
 			State(db.clone()),
 			State(tx),
+			State(None),
 		)
 		.await;
 		assert!(deleted.is_ok());
@@ -1920,17 +2022,17 @@ mod tests {
 		assert_eq!(r.status(), StatusCode::OK);
 
 		// …and a range moved its slice, not the file.
-		let r = media_get(
-			Path(id),
-			Some(TypedHeader(headers::Range::bytes(1..3).unwrap())),
-			test_ip(),
-			HeaderMap::new(),
-			Query(Default::default()),
-			OriginalUri("/kurji/1".parse().unwrap()),
-			State(db.clone()),
-			State(None),
-			Extension(user("bytes_reader")),
-		)
+		let r = media_get(MediaGet {
+			id,
+			range: Some(TypedHeader(headers::Range::bytes(1..3).unwrap())),
+			ip: test_ip(),
+			request_headers: HeaderMap::new(),
+			query: MediaQuery::default(),
+			uri: "/kurji/1".parse().unwrap(),
+			user_claims: user("bytes_reader"),
+			db: db.clone(),
+			pool: None,
+		})
 		.await
 		.map(IntoResponse::into_response)
 		.unwrap_or_else(|e| e);
@@ -2343,17 +2445,17 @@ mod tests {
 		let get_range = |range: headers::Range| {
 			let db = db.clone();
 			async move {
-				media_get(
-					Path(id),
-					Some(TypedHeader(range)),
-					test_ip(),
-					HeaderMap::new(),
-					Query(Default::default()),
-					OriginalUri("/kurji/1".parse().unwrap()),
-					State(db),
-					State(None),
-					Extension(user("alice")),
-				)
+				media_get(MediaGet {
+					id,
+					range: Some(TypedHeader(range)),
+					ip: test_ip(),
+					request_headers: HeaderMap::new(),
+					query: MediaQuery::default(),
+					uri: "/kurji/1".parse().unwrap(),
+					user_claims: user("alice"),
+					db,
+					pool: None,
+				})
 				.await
 				.map(IntoResponse::into_response)
 				.unwrap_or_else(|e| e)

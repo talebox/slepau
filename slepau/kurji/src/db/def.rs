@@ -11,6 +11,7 @@ use common::{
 };
 use kurji::{CACHE_FOLDER, MEDIA_FOLDER, MEDIA_HISTORY_WINDOW_SECS, MEDIA_LEGACY_OWNER};
 use log::info;
+use pool::Pool;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -1246,23 +1247,84 @@ impl DB {
 	pub fn hashes(&self) -> impl Iterator<Item = &super::meta::BlobHash> {
 		self.by_hash.keys()
 	}
-	/// Unlinks a blob the index no longer holds — the delete's last step,
-	/// after [`DB::del`] took the last tenant off. The check and the unlink
-	/// are one critical section: call it under the guard (a read guard is
-	/// enough — [`DB::add`] and [`DB::add_owner`] need the write lock, so
-	/// no record for these bytes can be born, or joined, between the look
-	/// and the unlink). MEDIA-1b's ledger: the door used to look under one
-	/// guard and unlink after an await, and a record born in that gap
-	/// pointed at nothing; now that record's door settles its temp under
-	/// the same guard ([`blobs::settle`]), so the two orders are the only
-	/// two. Answers whether the file went.
-	pub fn release_blob(&self, b3: &super::meta::BlobHash) -> Result<bool, DbError> {
-		if self.by_hash.contains_key(b3) {
+	/// Unlinks a blob the index no longer holds, or one every holder can
+	/// re-materialize from the pool — the delete's last step, after
+	/// [`DB::del`] took the last tenant off. The check and the unlink are
+	/// one critical section: call it under the guard (a read guard is
+	/// enough — [`DB::add`] and [`DB::add_owner`] need the write lock, so no
+	/// record for these bytes can be born, or joined, between the look and
+	/// the unlink). MEDIA-1b's ledger: the door used to look under one guard
+	/// and unlink after an await, and a record born in that gap pointed at
+	/// nothing; now that record's door settles its temp under the same guard
+	/// ([`blobs::settle`]), so the two orders are the only two. Answers
+	/// whether the file went.
+	///
+	/// **S3 made the second lane:** bytes a live record still names are no
+	/// longer automatically the store's to keep. When the index holds them
+	/// but [`DB::evictable`] says the pool can answer for every holder, the
+	/// fanout copy is a cache entry and this takes it — a read re-materializes
+	/// it ([`blobs::materialize`]), and [`blobs::verify`] won't call the
+	/// absence a loss. A pool-less box is exactly what it always was.
+	pub fn release_blob(
+		&self,
+		b3: &super::meta::BlobHash,
+		pool: Option<&Pool>,
+	) -> Result<bool, DbError> {
+		if self.by_hash.contains_key(b3)
+			&& !self.evictable(std::slice::from_ref(b3), pool).contains(b3)
+		{
 			return Ok(false);
 		}
 		std::fs::remove_file(blobs::path(b3))
 			.map(|_| true)
 			.map_err(|_| DbError::from("File not found"))
+	}
+
+	/// May the store's copies of `b3s` go? Answers the subset whose bytes
+	/// **every** record names a sealed address this box's pool still has:
+	/// each of them can re-materialize it ([`blobs::materialize`]), so the
+	/// fanout's copy is a cache entry — evictable — and its absence is not
+	/// a loss ([`blobs::verify`]). A hash no record names is never in the
+	/// answer: nothing here is the store's to judge.
+	///
+	/// One walk over the records, whichever way the batch is asked, so the
+	/// boot verify after a wipe pays for one pass and not one per hash.
+	/// Every holder, not the index's one row: history's twins each carry
+	/// their own address, and a twin that can't answer makes this copy its
+	/// durable home. A pool-less box never evicts, and a walk that can't
+	/// read every record answers `none` — the same rule [`blobs::verify`]
+	/// walks under — so a partial read never authorizes a deletion.
+	pub fn evictable(
+		&self,
+		b3s: &[super::meta::BlobHash],
+		pool: Option<&Pool>,
+	) -> HashSet<super::meta::BlobHash> {
+		let Some(pool) = pool else {
+			return Default::default();
+		};
+		let candidates: HashSet<super::meta::BlobHash> = b3s.iter().copied().collect();
+		if candidates.is_empty() {
+			return candidates;
+		}
+		let mut seen: HashSet<super::meta::BlobHash> = Default::default();
+		let mut condemned: HashSet<super::meta::BlobHash> = Default::default();
+		if let Err(e) = self.for_each_record(|media| {
+			let Some(b3) = media.meta.b3().filter(|b3| candidates.contains(b3)) else {
+				return;
+			};
+			seen.insert(b3);
+			let address = media.meta.pool();
+			if !address.is_some_and(|a| pool.store().has(&a)) {
+				condemned.insert(b3);
+			}
+		}) {
+			log::error!(
+				"Couldn't look for the holders of the candidate blobs ({e}) — the store's \
+				 copies stay."
+			);
+			return Default::default();
+		}
+		seen.difference(&condemned).copied().collect()
 	}
 	/// Takes a record's pending conversions off the queue — with an answer
 	/// for anyone waiting on one (MEDIA-5): the door turns it into a 410,
@@ -1999,8 +2061,10 @@ impl DB {
 		let media_del = Op::MediaDel { id };
 		self.apply(&media_del);
 		// The names point at bytes, not records: they come off only when no
-		// record holds those bytes anymore — the same test `release_blob`
-		// makes before it unlinks the file.
+		// record holds those bytes anymore. That is the tenant test, not
+		// `release_blob`'s store-eviction half: a pool-backed copy may
+		// leave the store under a live record, but a tree name is the
+		// record's and follows it.
 		let unfiled = match b3 {
 			Some(b3) if !self.by_hash.contains_key(&b3) => self.unfile(&b3),
 			_ => Vec::new(),
@@ -3665,6 +3729,8 @@ mod test {
 
 	/// MEDIA-1b's unlink: the tenant check and the file's removal are one
 	/// step under the guard. Held bytes stay whoever asks; unheld ones go.
+	/// This is the pool-less lane; a held blob every holder can
+	/// re-materialize is the cache lane below (S3).
 	#[test]
 	fn a_blob_is_released_only_when_no_record_holds_it() {
 		test_env::init();
@@ -3676,14 +3742,107 @@ mod test {
 		std::fs::write(&path, &data).unwrap();
 		let id = db.add(test_media(1, &data), "alice".into()).rlock().id;
 
-		assert_eq!(db.release_blob(&b3), Ok(false), "held: nothing moves");
+		assert_eq!(db.release_blob(&b3, None), Ok(false), "held: nothing moves");
 		assert!(path.exists());
 		assert!(matches!(db.del(id, "alice"), Ok(Some(_))));
-		assert_eq!(db.release_blob(&b3), Ok(true), "the last tenant left");
+		assert_eq!(db.release_blob(&b3, None), Ok(true), "the last tenant left");
 		assert!(!path.exists());
 		assert!(
-			db.release_blob(&b3).is_err(),
+			db.release_blob(&b3, None).is_err(),
 			"nothing there to release is said, not hidden"
+		);
+	}
+
+	/// **S3's eviction.** A blob every holder can re-materialize — each
+	/// record naming a sealed address the pool still has — may leave the
+	/// store while a live record names it, because that record can bring it
+	/// back ([`blobs::materialize`]). One twin that can't name an address
+	/// keeps the store's copy: it is that record's durable home. The
+	/// verifying pass reads the deliberate absence as a cache miss, not a
+	/// loss.
+	#[test]
+	fn a_pool_backed_blob_can_be_evicted_while_a_live_record_names_it() {
+		test_env::init();
+		let mut db = DB::default();
+		let dir = test_env::TmpDir::new("kurji", "evict");
+		let pool = Pool::open_at(
+			dir.join("pool"),
+			&dir.join("keys/family.k"),
+			&dir.join("keys/node.k"),
+		)
+		.unwrap();
+		let data = vec![97u8, 98, 99];
+		let b3 = FileMeta::from(&data).b3().unwrap();
+		// A real seal, so the pool question is answered by the same store
+		// check `fare` asks before a restore.
+		let spool = dir.join("spool.part");
+		std::fs::write(&spool, &data).unwrap();
+		let (address, _) = blobs::seal_spool(&pool, &spool).unwrap();
+		let store_path = blobs::path(&b3);
+		std::fs::create_dir_all(store_path.parent().unwrap()).unwrap();
+		std::fs::write(&store_path, &data).unwrap();
+
+		// The first record sealed its bytes; the second is history's twin,
+		// replayed, and hasn't learned the address yet.
+		let mut first = test_media(1, &data);
+		first.meta.set_pool(address);
+		let a = db.add(first, "alice".into()).rlock().id;
+		db.apply(&Op::MediaAdd {
+			media: Box::new(test_media(2, &data)),
+			owner: "bob".into(),
+		});
+		let b = MediaId::from(2u64);
+
+		assert!(
+			db.evictable(std::slice::from_ref(&b3), Some(&pool))
+				.is_empty(),
+			"one pool-less twin makes the store's copy its durable home"
+		);
+		assert_eq!(
+			db.release_blob(&b3, Some(&pool)),
+			Ok(false),
+			"held: nothing moves while a holder can't answer for the bytes"
+		);
+		assert!(store_path.exists());
+
+		// The deleting owner's record goes; the twin still names the bytes,
+		// and it is the one the store now answers for.
+		assert!(matches!(db.del(a, "alice"), Ok(Some(_))));
+		assert!(
+			db.get_by_hash(&b3).map(|m| m.rlock().id) == Some(b),
+			"the twin holds the bytes now"
+		);
+
+		// The twin learns the address the way the wire can teach one
+		// (`MediaPatch.pool`), and now the pool answers for every holder.
+		db.apply(&Op::MediaPatch {
+			id: b,
+			name: None,
+			shared: None,
+			taken: None,
+			pool: Some(address),
+		});
+		assert!(
+			db.evictable(std::slice::from_ref(&b3), Some(&pool))
+				.contains(&b3)
+		);
+		assert_eq!(
+			db.release_blob(&b3, Some(&pool)),
+			Ok(true),
+			"every holder can re-materialize: the cache copy may go"
+		);
+		assert!(!store_path.exists());
+		assert!(
+			db.get_by_hash(&b3).map(|m| m.rlock().id) == Some(b),
+			"the live record stayed — this is a cache, not a delete"
+		);
+		assert!(
+			blobs::verify(db.hashes(), |missing| db.evictable(missing, Some(&pool))).is_empty(),
+			"the verifying pass doesn't call the deliberate absence lost"
+		);
+		assert!(
+			db.evictable(std::slice::from_ref(&b3), None).is_empty(),
+			"a pool-less box never calls the store's copy evictable"
 		);
 	}
 

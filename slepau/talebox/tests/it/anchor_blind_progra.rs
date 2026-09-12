@@ -1126,14 +1126,24 @@ fn dacru_bin() -> PathBuf {
 	bin
 }
 
-/// `dacru login <user> --node <door> --data <dir>`, password over stdin.
+/// The key-first invite `--family` reads: the box's root public key (32
+/// raw bytes at `root.pub`) hex-encoded, and its door, so a fresh data dir
+/// with no cached record and no `TALEBOX_DIRECTORY` boots the record from
+/// the box itself.
+fn family_invite(node: &Node) -> String {
+	let root = std::fs::read(node.file("root.pub")).expect("the box's root.pub");
+	serde_json::json!({ "root": hex::encode(root), "at": node.door() }).to_string()
+}
+
+/// `dacru login <user> --family <invite> --data <dir>`, password over stdin.
 fn dacru_login(node: &Node, data: &Path, user: &str, pass: &str) {
+	let family = family_invite(node);
 	let mut child = Command::new(dacru_bin())
 		.args([
 			"login",
 			user,
-			"--node",
-			&node.door(),
+			"--family",
+			&family,
 			"--data",
 			data.to_str().unwrap(),
 		])

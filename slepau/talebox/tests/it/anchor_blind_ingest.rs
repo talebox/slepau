@@ -165,16 +165,25 @@ fn run_dacru(data: &Path, args: &[&str], stdin: Option<&str>) -> (bool, String) 
 	(out.status.success(), text)
 }
 
+/// The key-first invite `--family` reads: the box's root public key (32
+/// raw bytes at `root.pub`) hex-encoded, and its door, so a fresh data dir
+/// with no cached record and no `TALEBOX_DIRECTORY` boots the record from
+/// the box itself.
+fn family_invite(box_: &Node) -> String {
+	let root = std::fs::read(box_.file("root.pub")).expect("the box's root.pub");
+	serde_json::json!({ "root": hex::encode(root), "at": box_.door() }).to_string()
+}
+
 /// A dacru data dir signed in to `box_`'s front door as its super admin.
 fn dacru_login(box_: &Node) -> PathBuf {
 	let data = box_.file("dacru");
 	std::fs::create_dir_all(&data).unwrap();
-	let door = box_.door();
+	let family = family_invite(box_);
 	// The super pair, once (docs/dedup_2026-08-30.md 2.21): the name as the
 	// argument, the password down the pipe.
 	let (ok, out) = run_dacru(
 		&data,
-		&["login", node::SUPER.0, "--node", &door],
+		&["login", node::SUPER.0, "--family", &family],
 		Some(&format!("{}\n", node::SUPER.1)),
 	);
 	assert!(ok, "dacru login:\n{out}");

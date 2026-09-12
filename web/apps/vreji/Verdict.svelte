@@ -28,8 +28,7 @@
 	import Lanes from "@comps/paint/Lanes.svelte";
 	import Spark from "@comps/paint/Spark.svelte";
 	import { room$, history$, toggle_history, mark_time, SPACE_CAP } from "./store";
-
-	const tone = { green: "", amber: "warn", red: "bad" };
+	import { checklist_of, disk_row, dot_of, line_of } from "./verdict";
 
 	/** Marks cap here; "more" reveals the rest. */
 	const MARK_CAP = 6;
@@ -38,12 +37,13 @@
 	$: safety = $room$.data?.verdict;
 	$: hist = $history$.data;
 
-	// Per-check tones, by id. Checks the seal/scrub lines don't already
-	// show fold behind "the numbers"; when all of them pass, the fold's one
-	// line can honestly say so.
-	$: check = Object.fromEntries((safety?.checks ?? []).map((c) => [c.id, c.state]));
-	$: rest = (safety?.checks ?? []).filter((c) => c.id !== "seal" && c.id !== "scrub");
-	$: rest_pass = rest.length > 0 && rest.every((c) => c.state === "green");
+	// The copy is `verdict.js`'s, where `node --test` holds it. Per-check
+	// tones, by id. Checks the seal/scrub lines don't already show fold
+	// behind "the numbers"; when all of them pass, the fold's one line can
+	// honestly say so.
+	$: line = line_of(safety);
+	$: checks = checklist_of(safety);
+	$: disk = disk_row(safety?.disk);
 
 	/** "Your tale is 12 GB, +300 MB this month." */
 	$: growth_sentence = (g) =>
@@ -78,9 +78,9 @@
 		     a hollow dot says so without claiming amber, and there is no room
 		     to link to. -->
 		<p class="line verdict">
-			<span class="dot hollow" />
-			<span class="text headline">Can't tell whether your data is safe.</span>
-			<span class="detail muted">The log isn't answering.</span>
+			<span class="dot {line.dot}" />
+			<span class="text headline">{line.headline}</span>
+			<span class="detail muted">{line.detail}</span>
 		</p>
 	{:else}
 		<details
@@ -88,11 +88,11 @@
 			on:toggle={(e) => toggle_history(e.currentTarget.open)}
 		>
 			<summary class="line verdict">
-				<span class="dot {tone[safety.state]}" />
-				<span class="text headline">{safety.headline}</span>
-				{#if safety.seal}
+				<span class="dot {line.dot}" />
+				<span class="text headline">{line.headline}</span>
+				{#if line.seal}
 					<span class="detail muted">
-						backed up <PassedSince epoch_seconds={safety.seal.at} /> ago
+						backed up <PassedSince epoch_seconds={line.seal.at} /> ago
 					</span>
 				{:else}
 					<span class="detail muted">never backed up</span>
@@ -101,7 +101,7 @@
 
 			<div class="drawer">
 				<div class="drawer-col">
-					{#each safety.reasons as reason}
+					{#each line.reasons as reason}
 						<p class="reason">{reason}</p>
 					{/each}
 
@@ -110,7 +110,7 @@
 					     it (yet), and an invented green would be worse than none. -->
 					<div class="checks">
 						<p class="check">
-							<span class="dot {tone[check.seal]}" />
+							<span class="dot {dot_of(checks.states.seal)}" />
 							{#if safety.seal}
 								<span
 									>backed up <PassedSince epoch_seconds={safety.seal.at} /> ago</span
@@ -126,7 +126,7 @@
 							{/if}
 						</p>
 						<p class="check">
-							<span class="dot {tone[check.scrub]}" />
+							<span class="dot {dot_of(checks.states.scrub)}" />
 							{#if safety.scrub}
 								{#if safety.scrub.corrupt > 0}
 									<span>{plural(safety.scrub.corrupt, "file")} damaged</span>
@@ -147,14 +147,13 @@
 								<span>never checked for damage</span>
 							{/if}
 						</p>
-						{#if safety.disk}
+						{#if disk}
 							<p class="check">
 								<span class="dot none" />
-								<span>{bytes_to_pretty(safety.disk.free_bytes)} free</span>
+								<span>{bytes_to_pretty(disk.free)} free</span>
 								<span class="muted"
-									>of {bytes_to_pretty(safety.disk.total_bytes)}{#if safety.disk.pool_bytes != null},
-										backups take {bytes_to_pretty(safety.disk.pool_bytes) ??
-											"0 B"}{/if}</span
+									>of {bytes_to_pretty(disk.total)}{#if disk.backups != null},
+										backups take {bytes_to_pretty(disk.backups) ?? "0 B"}{/if}</span
 								>
 							</p>
 						{/if}
@@ -167,9 +166,11 @@
 					     summary line said it first. -->
 					<details class="numbers">
 						<summary>
-							{#if rest_pass}
+							{#if checks.rest_pass}
 								<span class="dot" />
-								{rest.length === 1 ? "1 more check passes" : `${rest.length} more checks pass`}
+								{checks.rest.length === 1
+									? "1 more check passes"
+									: `${checks.rest.length} more checks pass`}
 								<span class="muted">· the numbers</span>
 							{:else}
 								<span class="muted">the numbers</span>
@@ -191,14 +192,11 @@
 
 							<dt>Disk</dt>
 							<dd>
-								{#if safety.disk}
-									{bytes_to_pretty(safety.disk.free_bytes)} free of {bytes_to_pretty(
-										safety.disk.total_bytes,
-									)}
-									{#if safety.disk.pool_bytes != null}
+								{#if disk}
+									{bytes_to_pretty(disk.free)} free of {bytes_to_pretty(disk.total)}
+									{#if disk.backups != null}
 										<small
-											>backups take {bytes_to_pretty(safety.disk.pool_bytes) ??
-												"0 B"}</small
+											>backups take {bytes_to_pretty(disk.backups) ?? "0 B"}</small
 										>
 									{/if}
 								{:else}

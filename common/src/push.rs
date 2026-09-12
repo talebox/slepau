@@ -26,7 +26,9 @@
 //!
 //! `keys/push.json` is auth's publication, beside `devices.json` and
 //! `revoked.json` — the pattern every slepau already reads with an mtime
-//! cache, stale by at most a second. auth is the only service that knows
+//! cache: stat on every ask, parse only when the mtime moved, so a write
+//! is seen by the next read even inside one second. auth is the only
+//! service that knows
 //! roles, so `admin` rides along on the row and `@admins`
 //! ([`Audience::Admins`]) is a filter rather than a question one service
 //! has to ask another.
@@ -128,9 +130,8 @@ pub enum Audience {
 
 #[derive(Default)]
 struct Cache {
-	/// Second we last stat'd the file. At most once a second, which bounds
-	/// how stale a pusher can be at one second.
-	checked: u64,
+	/// The file's mtime the rows were read at; the stat runs on every ask,
+	/// the parse only when it moved.
 	mtime: Option<SystemTime>,
 	rows: Vec<Registration>,
 }
@@ -141,9 +142,7 @@ lazy_static! {
 	static ref LAST_WOKE: Mutex<HashMap<String, u64>> = Default::default();
 }
 
-fn reload(cache: &mut Cache, path: &str, now: u64) {
-	cache.checked = now;
-
+fn reload(cache: &mut Cache, path: &str) {
 	let mtime = fs::metadata(path).and_then(|m| m.modified()).ok();
 	if mtime == cache.mtime {
 		return;
@@ -169,17 +168,15 @@ fn reload(cache: &mut Cache, path: &str, now: u64) {
 	}
 }
 
-/// Every registration this box knows about, off the mtime cache.
+/// Every registration this box knows about.
+///
+/// The stat is cheap and runs on every ask, so a `push.json` written after
+/// the last call is seen by the next one — the same second included, which
+/// is what a phone enrolled and woken in one tick needs. Only the parse
+/// waits for the mtime to move.
 pub fn registrations() -> Vec<Registration> {
-	let now = get_secs();
-	{
-		let cache = CACHE.rlock();
-		if cache.checked == now {
-			return cache.rows.clone();
-		}
-	}
 	let mut cache = CACHE.wlock();
-	reload(&mut cache, PUSH_PATH.as_str(), now);
+	reload(&mut cache, PUSH_PATH.as_str());
 	cache.rows.clone()
 }
 
@@ -435,7 +432,7 @@ mod tests {
 		let dir = TmpDir::new("push", "absent");
 		let path = dir.path().join("push.json");
 		let mut cache = Cache::default();
-		reload(&mut cache, &path.to_string_lossy(), 1);
+		reload(&mut cache, &path.to_string_lossy());
 		assert!(cache.rows.is_empty());
 		assert!(pick(&cache.rows, &Audience::Admins).is_empty());
 	}
@@ -449,13 +446,36 @@ mod tests {
 		let path = write_registry(&dir, &[row("anna", "admin", "https://up.example/anna")]);
 
 		let mut cache = Cache::default();
-		reload(&mut cache, &path, 1);
+		reload(&mut cache, &path);
 		assert_eq!(cache.rows.len(), 1);
 
 		fs::write(&path, b"[{\"user\": \"an").unwrap();
-		reload(&mut cache, &path, 2);
+		reload(&mut cache, &path);
 		assert_eq!(cache.rows.len(), 1, "the last good registry still stands");
 		assert_eq!(cache.rows[0].user, "anna");
+	}
+
+	/// **A registry written after the last read is seen at once** — the same
+	/// second included. Auth writes `push.json` and may poke the node in the
+	/// same tick; a cache keyed on the wall-clock second hid that enrolment
+	/// until the next second (the restore-drill wake found this the hard
+	/// way).
+	#[test]
+	fn a_registry_written_after_the_last_read_is_seen_at_once() {
+		let dir = TmpDir::new("push", "same_second");
+		let path = write_registry(&dir, &[row("anna", "admin", "https://up.example/anna")]);
+		unsafe { std::env::set_var("PUSH_PATH", &path) };
+		assert_eq!(registrations().len(), 1);
+
+		write_registry(&dir, &[
+			row("anna", "admin", "https://up.example/anna"),
+			row("john", "member", "https://up.example/john"),
+		]);
+		assert_eq!(
+			registrations().len(),
+			2,
+			"the second row lands without waiting for the clock"
+		);
 	}
 
 	#[test]

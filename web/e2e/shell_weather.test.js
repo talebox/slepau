@@ -29,6 +29,11 @@ import { weather_both, weather_clear, weather_set } from "./weather.mjs"
 /** The weathered door: the same nginx, behind the shim */
 const BASE = process.env.E2E_WEATHER_BASE
 const BIN = process.env.E2E_APP_BIN
+// The lane's family root. The record names the *direct* door, so the weather
+// shell boots key-first from the root and takes the shim's road as the
+// invite's `at` (docs/family_client.md — the invite's road is the first road
+// even when the record names others).
+const ROOT = process.env.TALEBOX_ROOT
 // The lane seeds the box's first (super) user; the shell signs in as them.
 const USER = process.env.E2E_USER || "ada"
 const PASS = process.env.E2E_PASS || "ada-pass-1"
@@ -53,19 +58,24 @@ const running = new Set()
  * nothing). Trimmed to the moves this walkthrough makes.
  */
 class Shell {
-	constructor(data, node) {
+	constructor(data) {
 		this.events = []
 		this.waiters = []
 		this.tags = 0
 		this.ids = 0
 		running.add(this)
+		// Key first: `TALEBOX_NODE` is gone (F5), and the lane's record names
+		// the *direct* door — so the shell boots from the record, then
+		// `family_set` re-stands it on the shim's road (the invite's `at`)
+		// before any scenario runs.
+		const env = {
+			...process.env,
+			TALEBOX_DATA: data,
+			LOG_LEVEL: process.env.LOG_LEVEL || "info",
+		}
+		delete env.TALEBOX_NODE
 		this.proc = spawn(BIN, [], {
-			env: {
-				...process.env,
-				TALEBOX_NODE: node,
-				TALEBOX_DATA: data,
-				LOG_LEVEL: process.env.LOG_LEVEL || "info",
-			},
+			env,
 			stdio: ["pipe", "pipe", "pipe"],
 		})
 		this.stderr = ""
@@ -112,6 +122,19 @@ class Shell {
 			)
 			this.waiters.push({ pred, resolve, timer, since })
 		})
+	}
+	/**
+	 * Takes the invite the way the first-run screen does: the family root plus
+	 * one road (`at`). The lane's record names the direct door, so the
+	 * weathered shell is re-stood on the shim's road here.
+	 */
+	family_set(at) {
+		const reply = this.waitFor(
+			(e) => e.event === "family" && e.family && e.family.at === at,
+			{ ms: 30000, what: `the family to boot at ${at}` }
+		)
+		this.send({ cmd: "family_set", spec: JSON.stringify({ root: ROOT, at }) })
+		return reply
 	}
 	/** The bridge's `fetch`: answers `{status, headers, body…}` or `{error}` */
 	http(request, ms = 30000) {
@@ -205,6 +228,7 @@ const note_of = (id) => `# At the edge of the yard\n\n${id}, written mid-flap\n`
 before(async () => {
 	assert.ok(BIN, "E2E_APP_BIN must point at the app_headless binary")
 	assert.ok(BASE, "E2E_WEATHER_BASE must point at the weathered door")
+	assert.ok(ROOT, "TALEBOX_ROOT must name the lane's family")
 	dir = mkdtempSync(join(tmpdir(), "talebox-weather-"))
 
 	// Clear skies before anything breathes — and proof the dial answers
@@ -225,8 +249,12 @@ before(async () => {
 	media_id = posted.json.id
 	assert.ok(media_id, `the photo has an id: ${posted.text}`)
 
-	shell = new Shell(join(dir, "phone"), BASE)
+	shell = new Shell(join(dir, "phone"))
 	await shell.waitFor((e) => e.event === "ready", { what: "ready" })
+	// Key first — and standing on the shim's road: the invite's `at` becomes
+	// the family's first target. Without this the shell dials the record's
+	// direct, clear door and no scenario below rehearses any weather.
+	await shell.family_set(BASE)
 })
 
 after(async () => {

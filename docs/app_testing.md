@@ -1,17 +1,17 @@
 # The app, end to end — headless seams and real pixels
 
-Status: **lane 1 built** — `app_headless` (`app/src-tauri/src/bin/headless.rs`,
-feature `headless`), the `test app` lane in `scripts/test.nu` (with
-`stack pause-door` / `stack resume-door` as the airplane-mode primitive),
-`web/e2e/shell.test.js`, and its weather cousin `shell_weather.test.js`
-(`docs/net_testing.md`). The lane boots **key first**: `stack up` mints the
-stack's family (root key + signed record) and `test app` exports
-`TALEBOX_ROOT`/`TALEBOX_RECORD`; no URL is handed to the shell. **Lanes 2
-and 3 (the webview seam, pixels) are still plans.** `shell_weather.test.js`
-still spawns with `TALEBOX_NODE`, which the app no longer reads — its
-switch to a key-first env is a plan gap, named rather than papered over.
-The rest of this doc is the handoff as written: a next agent should be able
-to build each remaining lane from here without re-deriving the design.
+Status: **the headless lanes are green** — `app_headless`
+(`app/src-tauri/src/bin/headless.rs`, feature `headless`), the `test app`
+lane in `scripts/test.nu` (with `stack pause-door` / `stack resume-door` as
+the airplane-mode primitive), `web/e2e/shell.test.js` (12/12), and its
+weather cousin `shell_weather.test.js` (9/9, `docs/net_testing.md`). Both
+lanes boot **key first**: `stack up` mints the stack's family (root key +
+signed record) and `test app` exports `TALEBOX_ROOT`/`TALEBOX_RECORD`; no URL
+is handed to the shell, and the weathered shell takes the shim's road as the
+invite's `at` before any scenario runs. **Lane 2 (the webview seam, pixels)
+is still a plan.** The rest of this doc is the handoff as written: a next
+agent should be able to build each remaining lane from here without
+re-deriving the design.
 
 ## Why
 

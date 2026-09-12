@@ -2,9 +2,13 @@
 
 > **Status: W1 (the endpoint), W2 (listing and the publisher), W3 (the
 > reach card type), W4 (cards ride, peers cache, dials repair, directory
-> carry), W5 (the three-field invite and the no-address road) and W6 (the
-> pending-invite fold) and W7 (the relay word) built 2026-09-11; W8
-> not.** W6's live leg now
+> carry), W5 (the three-field invite and the no-address road), W6 (the
+> pending-invite fold) and W7 (the relay word) built 2026-09-11; W8 built
+> 2026-09-12.** The index pages an in-memory shelf behind the tree's
+> per-IP governor, and the lane checks exist. The 2026-09-12 `test fed`
+> run was green through M1 and both directory checks, then stopped by hand
+> at the address-moves check's setup assertion: its move/restore legs and
+> the rest of that lane remain owed a full run. W6's live leg now
 > runs: the live floor's silence rule was corrected — a member box with
 > nothing live **withholds** the trim (`docs/family_cutover.md` §5), so a
 > founding box keeps the facts a joiner asks for, and
@@ -155,14 +159,12 @@ tests below; the listing and the publisher are W2's — made 2026-09-11.
   routes off (the `TALEBOX_WEB=0` convention); capped at
   `TALEBOX_DIRECTORY_MAX` families (default 10 000, ~64 MiB worst case) —
   a public write endpoint is a disk-fill surface, and the cap answers
-  `507` rather than evicting a listed family silently. **No per-IP
-  governor**: the plan asks for one, but `tower-governor` is not in
-  `talebox`'s dependencies and no wave's write set has touched
-  `Cargo.toml`, so W2 dropped the claim in the same commit it next edited
-  this paragraph (W1's note asked for exactly that). The cap, the 4 KiB
-  body ceiling and TLS in front are the bounds an operator has today; a
-  later wave that touches the manifest can add the governor without
-  changing this endpoint.
+  `507` rather than evicting a listed family silently. **Every `/f/`
+  route sits behind the tree's per-IP governor** (W8, 2026-09-12): one
+  cell every 2 s, a burst of 5, keyed by
+  `common::client_ip::ClientIpKey` — the strict tier chunk and auth answer
+  with, and `RATE_LIMIT_FACTOR` lifts it for the lanes. The cap, the
+  4 KiB body ceiling and TLS in front remain the disk-fill bounds.
 - **Errors carry kinds** (`common::error::Error`), with two deliberate,
   written-down exceptions: a miss is a literal `404` (whether a public
   record exists is not a secret), and a losing PUT's body is the held
@@ -373,11 +375,11 @@ concurrently with F0/F1 — the three share `client/src/lib.rs` and the
 
 | item | proof |
 |---|---|
-| camping 1, key only | `test fed`'s `a key alone gets the record with no cookie` (a plain `GET /f/<root>` at both doors); client half: F1/F3/F5 cells + the trip |
-| camping 2, any box + stale refused/repaired | existing `test fed` M1 (both doors, `/x/`) and `south refuses to roll back…`; new lane check `the address moves with no new epoch`; F3's `a_stale_record_is_refused_and_repaired_on_contact` |
-| camping 9, homecoming | new lane check `a new epoch reaches the directory` (publisher); walkthrough 1 (blobs heal); new `tests/it/fed_boot.rs::a_boot_leaves_the_epoch_alone` |
+| camping 1, key only | `test fed`'s `a key alone gets the record with no cookie` (a plain `GET /f/<root>` at both doors) — **built and green 2026-09-12**; client half: F1/F3/F5 cells + the trip |
+| camping 2, any box + stale refused/repaired | existing `test fed` M1 (both doors, `/x/`) and `south refuses to roll back…`; lane check `the address moves with no new epoch` (W8, 2026-09-12 — setup assertion green, move/restore legs owed a full run); F3's `a_stale_record_is_refused_and_repaired_on_contact` |
+| camping 9, homecoming | lane check `a new epoch reaches the directory` (publisher) — **built and green 2026-09-12**; walkthrough 1 (blobs heal); `tests/it/fed_boot.rs::a_boot_leaves_the_epoch_alone` (green) |
 | family.md 1 — key only, survives an address change | the camping rows above |
-| family.md 2 — card, no new epoch, peers keep dialing | floor A cell `address_moves` (W4, built) + `fed/tests/reach.rs`; lane check `the address moves with no new epoch` (W8) |
+| family.md 2 — card, no new epoch, peers keep dialing | floor A cell `address_moves` (W4, built) + `fed/tests/reach.rs`; lane check `the address moves with no new epoch` (W8, built 2026-09-12; full lane run owed) |
 | family.md 3 — a week-old directory record refused and repaired | `directory::tests`' 409-with-held-record; F3's driver cell; `fed_boot`'s no-resign |
 | family.md 4 — one box fences the other within a beacon | already built and green (`test fed` M1 assertion 2) |
 | family.md 7 — `doc show` prints the family and the last sign | already built (`doc.rs`'s `ShowReport`/`last_sign`, `tests/it/doc.rs`); W2 added the spoken name and the listing line (`show_prints_the_spoken_name_and_the_listing_toggle`) |
@@ -405,7 +407,7 @@ parallel only where the write sets say their files don't touch;
 | W5 (built 2026-09-11) | parallel with W4 (files don't touch) | the three-field blob + the no-address road | `agent fmt`, `agent check`, `agent test talebox`, `agent test auth`, `yarn test` in `web/` |
 | W6 (built 2026-09-11; live leg landed on the floor fix — see W6's note) | after W5; waits on the cutover receiver | pending invites, any box | `agent test auth`, `agent test talebox`, `test matrix`; live leg `tests/it/join_ceremony.rs::a_join_posted_at_south_is_approved_at_north` |
 | W7 (built 2026-09-11) | parallel with W5/W6 | the relay word | `agent fmt`, `agent check`, `agent test lasna`, `agent test talebox`, `test matrix` |
-| W8 | last | the lane checks, catalog, promises, statuses | `agent fmt`, `agent check`, `test matrix`, `test fed` |
+| W8 (built 2026-09-12; the full `test fed` run owed) | last | the lane checks, the index shelf, the governor, catalog, promises, statuses | `agent fmt`, `agent check`, `agent test talebox directory::`, `agent test talebox fed_boot::`, `test matrix`, `test fed` |
 
 **W1 — the directory answers (built 2026-09-11).**
 `common/src/federation.rs` gained `Succession` and
@@ -424,12 +426,13 @@ directory. Routing:
 `scripts/nginx.nu`, the `node_route` block in `build.rs`, a row in
 `tests/dialed.toml` (which also grew `routing::DIRECTORY` in
 `src/web/tests_dialed.rs`, the registry's node-door half).
-*Not built, named:* the per-IP governor the endpoint paragraph asks for —
+*Not built, named:* the per-IP governor the endpoint paragraph asked for —
 `tower-governor` is not in `talebox`'s dependencies and W1's write set
-does not touch `slepau/talebox/Cargo.toml`; the family cap (`507`) is in.
-W2, which already owns this file, takes the governor or drops the claim
-the same commit it next edits the paragraph — **done 2026-09-11: dropped**,
-see the endpoint paragraph. *Tests*:
+did not touch `slepau/talebox/Cargo.toml`; the family cap (`507`) was in.
+W2, which already owned this file, took the governor or dropped the claim
+the same commit it next edited the paragraph — **done 2026-09-11:
+dropped** — and **W8 built it 2026-09-12**, see the endpoint paragraph.
+*Tests*:
 `a_record_one_epoch_ahead_succeeds_and_one_behind_is_stale`,
 `at_one_epoch_the_lower_digest_wins_and_an_identical_body_is_free`,
 `a_record_is_accepted_only_under_the_key_in_the_path`,
@@ -454,11 +457,15 @@ are exactly what `format` 1 wrote before the field existed, and `format`
 stays 1), `NewDoc`, and `docs/doc_format.toml`'s field paragraph; `doc show`
 gains the spoken name (`client::record::family_name`, F0's bytes, consumed
 here and never re-derived) and the listing line. The index in
-`directory.rs`: `Directory::index` walks the store, keeps only records whose
-body says `listing = true`, answers `{families, next}` sorted by key with
+`directory.rs`: `Directory::index` keeps only records whose body says
+`listing = true`, answers `{families, next}` sorted by key with
 `?after=<hex root>` as the cursor and `INDEX_PAGE` = 100 per page, taking
 the name from `client::record::family_name`; an unlisted family is not even
-named, and `GET /f/<key>` still answers it. The publisher task
+named, and `GET /f/<key>` still answers it. (W2 walked the store per
+request; W8, 2026-09-12, replaced the walk with `Shelf` — a compact map
+seeded once by `Directory::open` and kept current by every accepted PUT,
+so a page is a `BTreeMap` range and never the corpus, and `admit`'s cap
+counts the same map.) The publisher task
 (`TALEBOX_DIRECTORY_PUBLISH`, comma-separated base URLs, unset = no
 publishing): `publish_loop` looks at `fed/doc.json` every `PUBLISH_EVERY`,
 PUTs the bytes to every configured base that hasn't acked that digest,
@@ -603,19 +610,29 @@ only road is its relay is offered when the record's `at` is empty
 `client/src/family/reach.rs`, `client/src/family/tests.rs`,
 `docs/promises.toml`.
 
-**W8 — the lane, the catalog, the statuses.** `test fed` grows, inside
-its M1 acceptance block, `a key alone gets the record with no cookie`,
-`the address moves with no new epoch` (re-sign the doc with a dead seed
-for one box; the wire must form anyway from the card) and `a new epoch
-reaches the directory`; `tests/it/fed_boot.rs` gains
-`a_boot_leaves_the_epoch_alone`. `docs/matrix.md` gets the floor A row and
-its finding entry either way; `docs/testing.md` gets the directory row;
-`docs/promises.toml` closes; `docs/family.md`'s status line and
-Acceptance 1–4/7 state what is actually true; `docs/timeline.md` §2 loses
-what this covers; this doc's status line flips. *Gate*: `test fed` (its
-seam — federation, the wire, cross-box routing), `test matrix`,
-`agent check`, `agent fmt`. *Write set*: `scripts/fed.nu`,
-`scripts/test.nu`, `slepau/talebox/tests/it/fed_boot.rs`,
+**W8 — the lane, the catalog, the statuses (built 2026-09-12).** `test
+fed` grows `a key alone gets the record with no cookie`, `the address
+moves with no new epoch` (re-sign the doc with a dead seed for one box;
+the wire must form anyway from the card) and `a new epoch reaches the
+directory`; `tests/it/fed_boot.rs` gains `a_boot_leaves_the_epoch_alone`.
+The door's two costs are paid here too: `Directory::index` pages an
+in-memory `Shelf` (seeded at open, kept by every accepted PUT) instead of
+`read_dir`-and-parse per request, and every `/f/` route wears the per-IP
+governor (`tower_governor` joins `talebox`'s manifest; the router is
+served with connect info, and `directory::tests` gives each question its
+own address). **Run status, 2026-09-12:** `test fed` was green through M1
+and both directory checks, then stopped by hand at the address-moves
+check's setup assertion (`south heard north's reach card`); the
+move/restore legs and the later walkthroughs are owed a full run.
+`test matrix` (25/25), `agent guards` and `agent nginx` are green for
+this touch. `docs/testing.md` gets the directory row;
+`docs/promises.toml` gains the W8 covers; `docs/family.md`'s status line
+and Acceptance 1–4/7 state what is actually true; `docs/timeline.md` §2
+loses what this covers; this doc's status line flips. *Gate*: `test fed`
+(the one owed), `test matrix`, `agent check`, `agent fmt`. *Write set*:
+`scripts/fed.nu`, `scripts/test.nu`,
+`slepau/talebox/src/directory.rs` (the `Shelf` and the governor),
+`slepau/talebox/Cargo.toml`, `slepau/talebox/tests/it/fed_boot.rs`,
 `docs/testing.md`, `docs/matrix.md`, `docs/promises.toml`,
 `docs/family.md`, `docs/timeline.md`, `docs/family_directory.md`.
 

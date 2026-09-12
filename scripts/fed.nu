@@ -257,7 +257,19 @@ export def fed_env [t: string, node: string]: nothing -> record {
 		TALEBOX_HEAL_SECS: "10"
 		TALEBOX_HEAL_MISSING_SECS: "0"
 	}
-	# **The campsite Pi is the one box a human elected as a shared stage**
+	# **The other household's door is this box's directory**
+	# (`docs/family_directory.md`, "Publication is a task"): every box
+	# answers `/f/`, so a two-box family is two phone books and each
+	# publishes the record in force to the other — once at boot and after
+	# every accepted epoch, over the rendered door a client would use. The
+	# Pi, which only a campsite starts, publishes to north like the
+	# household it visits; its own door is nobody's phone book until a
+	# family asks it.
+	let elsewhere = if $node == "north" { "south" } else { "north" }
+	$e = ($e | merge {
+		TALEBOX_DIRECTORY_PUBLISH: $"http://127.0.0.1:((fed_ports $elsewhere).nginx)"
+	})
+	# The campsite Pi is the one box a human elected as a shared stage
 	# (`common::stage::STAGE_VAR`). Deliberately not the two households: a doc
 	# delivery would then give them `pool::head::Pen::Stage`, and a box that may
 	# only sign heads for what it owns while it *is* the owner of nothing yet
@@ -408,6 +420,11 @@ def fed_join_body [
 	[
 		"# The join, epoch 2: two boxes, two households, one family."
 		"epoch = 1"
+		""
+		"# The lane's family opts into discovery: the index is one of the"
+		"# surfaces `test fed` checks, and a record that says nothing is"
+		"# invisible there by design (`docs/family_directory.md`)."
+		"listing = true"
 		""
 		"[dataset_defaults]"
 		"# Said out loud rather than left implicit: facts everywhere, bytes on"

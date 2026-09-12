@@ -423,7 +423,13 @@ covers = [
 	"slepau/talebox/src/fed/tests/conn_driver.rs:a_dead_seed_yields_to_the_boxes_own_reach_card",
 	"slepau/talebox/src/fed/tests/conn_driver.rs:a_journal_queued_at_one_box_drains_at_the_next",
 	"slepau/talebox/src/fed/tests/conn_driver.rs:a_session_minted_at_one_box_is_read_at_another",
+	"slepau/talebox/src/directory.rs:the_index_is_a_map_and_survives_a_reopen",
+	"slepau/talebox/src/directory.rs:one_address_cannot_flood_the_directory",
+	"slepau/talebox/tests/it/fed_boot.rs:a_boot_leaves_the_epoch_alone",
+	"scripts/test.nu:a key alone gets the record with no cookie",
+	"scripts/test.nu:a new epoch reaches the directory",
+	"scripts/test.nu:the address moves with no new epoch",
 ]
 pending = [
-	"the rest of the road is unbuilt: W8's `test fed` checks would close the walk — a bare key and no cookie at both real doors, and a new epoch reaching a real directory. F6/F7's multi-family config and the residue are reconciled (`app/src/bridge.test.js`; the client ladder and the driver's key-alone boot in `covers`), and the any-box live legs are covered now (the join cell was un-ignored 2026-09-11; the session cell landed with F4).",
+	"the full `test fed` run: the 2026-09-12 run went green through M1 and both directory checks and then stopped by hand at the address-moves setup assertion, so the move/restore legs and the walkthroughs have not run together. Nothing is unbuilt; one lane run would close it before the release.",
 ]

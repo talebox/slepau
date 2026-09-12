@@ -80,3 +80,35 @@ fn a_doc_that_cant_be_read_boots_the_box_fenced_not_solo() {
 	);
 	box_.shut_down();
 }
+
+/// **A boot is not a signature.** The fence is the root's to move, and a box
+/// that re-signed its own record on every start would move the family's epoch
+/// without anybody deciding anything — every restart one epoch newer, every
+/// partition a fork, and `docs/family.md`'s "the record in force" a thing the
+/// process rewrites whenever it feels like it. Boot reads the record; signing
+/// is a ceremony. A founded box is restarted twice, and the fence file and the
+/// bytes must come back exactly as the founding left them.
+#[test]
+fn a_boot_leaves_the_epoch_alone() {
+	let mut box_ = node::founded("fed_boot", "boot_epoch", &[]);
+	assert_eq!(box_.epoch(), Some(1), "the founding signs epoch 1");
+	let doc = box_.file("pool/fed/doc.json");
+	let whole = fs::read(&doc).unwrap();
+	box_.shut_down();
+
+	for round in 2..=3 {
+		let mut box_ = Spawn::again(&box_).start();
+		box_.waits_up();
+		assert_eq!(
+			box_.epoch(),
+			Some(1),
+			"boot {round} moved the fence without a signature"
+		);
+		assert_eq!(
+			fs::read(&doc).unwrap(),
+			whole,
+			"boot {round} rewrote the record; the bytes are the family's"
+		);
+		box_.shut_down();
+	}
+}

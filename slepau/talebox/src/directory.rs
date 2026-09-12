@@ -68,11 +68,14 @@
 //! the routes off (`TALEBOX_WEB=0`'s convention), and `TALEBOX_DIRECTORY_MAX`
 //! caps the families held (default [`MAX_FAMILIES`]) — a public write
 //! endpoint is a disk-fill surface, and the cap answers `507` rather than
-//! silently evicting a listed family. There is still **no per-IP governor**
-//! (the plan asks for one; `tower-governor` is not in this crate's
-//! dependencies and no write set has touched `Cargo.toml`), so the cap, the
-//! 4 KiB body ceiling and TLS-in-front are the only bounds on a stranger's
-//! PUT.
+//! silently evicting a listed family. Every route sits behind the per-IP
+//! governor the other doors wear: **one cell every 2 s, a burst of 5**
+//! (`common::utils::rate_limit`, keyed by `common::client_ip::ClientIpKey`).
+//! That is chunk's and auth's strict tier, chosen because it is the shape of
+//! this traffic — a phone touches the record, the cards and one page on first
+//! contact, a publisher PUTs once an epoch, and nothing a stranger does here
+//! is supposed to be scripted — while the cap, the 4 KiB body ceiling and
+//! TLS-in-front stay the disk-fill bounds.
 //!
 //! ## Listing is opt-in, and the record goes out on its own
 //!
@@ -84,6 +87,17 @@
 //! it always did. The index is the store's own shelf: a record this box
 //! answers only because it is *in force* here (the own-root fallback above)
 //! has not been accepted by a directory, so it is not listed.
+//!
+//! **The page is a map, not a walk.** One compact entry per record on the
+//! shelf lives in memory ([`Shelf`], 56 bytes a family — under a megabyte at
+//! [`MAX_FAMILIES`]), seeded once from the folder (by [`Directory::open`] at
+//! boot, by [`Directory::at`]'s first use in a test) and kept current by
+//! every accepted PUT, which is the only write here. A page is a `BTreeMap`
+//! range from `?after=`, so the work is the page and never the corpus, and
+//! the same map is what the family cap counts (`docs/ram.md`;
+//! `docs/best_practices.md` §6). The directory is the folder's one writer: a
+//! record copied in behind its back is seen at the next seed, not by a
+//! running box.
 //!
 //! `TALEBOX_DIRECTORY_PUBLISH` (comma-separated base URLs; unset = no
 //! publishing) starts [`spawn_publisher`]: a task that PUTs the record in
@@ -110,6 +124,7 @@
 use std::{
 	collections::{BTreeMap, BTreeSet},
 	fmt, fs, io,
+	ops::Bound,
 	path::{Path, PathBuf},
 	sync::{Arc, Mutex},
 	time::Duration,
@@ -125,16 +140,18 @@ use axum::{
 };
 use client::record::family_name;
 use common::{
+	client_ip::ClientIpKey,
 	error::Error,
 	federation::{Fed, SignedDoc, Succession},
 	reach::SignedReach,
-	utils::MutexRecover,
+	utils::{MutexRecover, rate_limit},
 	wire::{Backoff, WIRE_MAX_BYTES},
 };
 use log::{info, warn};
 use pool::{PoolResult, store::part_of};
 use serde::{Deserialize, Serialize};
 use tokio::{sync::watch, task::JoinHandle, time};
+use tower_governor::{GovernorLayer, governor::GovernorConfigBuilder};
 
 /// The default cap on families held, unless `TALEBOX_DIRECTORY_MAX` says
 /// otherwise. ~64 MiB of worst-case records, and a number a deployment can
@@ -229,7 +246,8 @@ impl IntoResponse for Denied {
 	}
 }
 
-/// The store: one folder of public records, one fence, one cap.
+/// The store: one folder of public records, one fence, one cap, and the
+/// compact index a listing page is cut from.
 pub struct Directory {
 	/// Where `<hex>.json` and its `.part` twin rest.
 	folder: PathBuf,
@@ -238,8 +256,35 @@ pub struct Directory {
 	/// The fence's critical section. A PUT is read-held → decide → write,
 	/// and two publications at one epoch racing across that seam would let
 	/// the tiebreak's loser land last; [`Fed::accept`] takes a lock for the
-	/// same reason.
+	/// same reason. The shelf lock is only ever taken under this one, never
+	/// the other way around.
 	write: Mutex<()>,
+	/// The listing index — see [`Shelf`]. Its own lock, because a page reads
+	/// it without the fence's critical section.
+	shelf: Mutex<Shelf>,
+}
+
+/// **One compact entry per record on the shelf** — what a listing page and
+/// the family cap read, so neither walks the folder any more (`docs/ram.md`:
+/// the truth on disk, a compact index in RAM). Seeded once by [`Directory::seed`]
+/// and kept current by [`Directory::remember`] on every accepted PUT.
+struct Shelf {
+	/// Every family the store holds, listed or not: the cap counts them all,
+	/// and [`Directory::index`] filters on `listing`.
+	families: BTreeMap<[u8; 32], Family>,
+	/// Whether the folder has been read into the map yet. One walk per
+	/// process, and a failed walk stays unseeded so the next reader retries.
+	seeded: bool,
+}
+
+/// What one family's newest held record said: the fence, when this directory
+/// took it, and whether it asked to be listed. The name is not stored —
+/// `family_name` derives it from the key at the page edge, one page at a
+/// time.
+struct Family {
+	listing: bool,
+	epoch: u64,
+	updated: u64,
 }
 
 impl Directory {
@@ -265,16 +310,29 @@ impl Directory {
 			.and_then(|v| v.parse().ok())
 			.filter(|v| *v > 0)
 			.unwrap_or(MAX_FAMILIES);
-		Some(Self::at(folder, max))
+		let dir = Self::at(folder, max);
+		// Seed once, here, so the first page a stranger asks for is a page
+		// and not a walk of the shelf. A failure is a warning and a retry:
+		// `index` seeds again and answers the error where a caller can hear
+		// it.
+		if let Err(err) = dir.ensure_seeded() {
+			warn!("[directory] The shelf didn't seed: {err}");
+		}
+		Some(dir)
 	}
 
 	/// The store, given rather than read from the environment — what the
-	/// tests build, and what [`Directory::open`] delegates to.
+	/// tests build, and what [`Directory::open`] delegates to. Seeded lazily:
+	/// the first reader (or writer) walks the folder once.
 	pub fn at(folder: impl Into<PathBuf>, max: usize) -> Arc<Self> {
 		Arc::new(Self {
 			folder: folder.into(),
 			max,
 			write: Mutex::new(()),
+			shelf: Mutex::new(Shelf {
+				families: BTreeMap::new(),
+				seeded: false,
+			}),
 		})
 	}
 
@@ -346,6 +404,9 @@ impl Directory {
 				// The new record is the family's membership: cards of boxes it
 				// dropped are no longer carried here.
 				self.prune_cards(key, signed);
+				// …and the index follows the store, so the next page answers
+				// this epoch without touching the folder.
+				self.remember(key, signed);
 				Ok(Put::Accepted)
 			},
 		}
@@ -443,24 +504,58 @@ impl Directory {
 	///
 	/// The store is the authority, not the record in force: an entry's
 	/// `updated` is when *this directory* last accepted a record, and a box
-	/// answering only for its own root has accepted nothing. A file whose
-	/// envelope names a different root than its own name is not a family this
-	/// store can answer for, so it is skipped with a warning rather than
-	/// listed under bytes it does not verify under.
+	/// answering only for its own root has accepted nothing. The map is the
+	/// authority for the page — [`Shelf`] was seeded from the folder once and
+	/// every accepted PUT since has kept it current — so this costs the page
+	/// and not the corpus (`docs/ram.md`).
 	pub fn index(&self, after: Option<&[u8; 32]>) -> Result<Listing, Error> {
+		let mut shelf = self.shelf.mlock();
+		self.seed(&mut shelf)?;
+		let start = match after {
+			Some(key) => Bound::Excluded(*key),
+			None => Bound::Unbounded,
+		};
+		let mut families: Vec<FamilyEntry> = shelf
+			.families
+			.range((start, Bound::Unbounded))
+			.filter(|(_, family)| family.listing)
+			// One past the page: a cursor is only honest when there is more.
+			.take(INDEX_PAGE + 1)
+			.map(|(key, family)| FamilyEntry {
+				key: hex_of(key),
+				name: family_name(key),
+				epoch: family.epoch,
+				updated: family.updated,
+			})
+			.collect();
+		let more = families.len() > INDEX_PAGE;
+		families.truncate(INDEX_PAGE);
+		Ok(Listing {
+			next: more
+				.then(|| families.last().map(|family| family.key.clone()))
+				.flatten(),
+			families,
+		})
+	}
+
+	/// **One walk, once.** Reads the folder into the shelf: every record this
+	/// box holds, listed or not, as the compact entry the page and the cap
+	/// read. Idempotent, and a folder that isn't there is an empty shelf — the
+	/// same absent-store answer a listing gave before it was an index.
+	fn seed(&self, shelf: &mut Shelf) -> Result<(), Error> {
+		if shelf.seeded {
+			return Ok(());
+		}
 		let entries = match fs::read_dir(&self.folder) {
 			Ok(entries) => entries,
 			Err(err) if err.kind() == io::ErrorKind::NotFound => {
-				return Ok(Listing {
-					families: vec![],
-					next: None,
-				});
+				shelf.seeded = true;
+				return Ok(());
 			},
 			Err(err) => {
 				return Err(Error::internal(format!("{:?}: {err}", self.folder)));
 			},
 		};
-		let mut families = vec![];
 		for entry in entries.flatten() {
 			let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
 				continue;
@@ -472,83 +567,101 @@ impl Directory {
 			if hex::decode_to_slice(&name[..64], &mut key).is_err() {
 				continue;
 			}
-			if after.is_some_and(|after| key <= *after) {
-				continue;
-			}
-			let signed = match self.stored(&key)? {
-				Some(signed) => signed,
-				None => continue,
-			};
-			if signed.root != key {
+			let updated = updated_secs(&entry.path());
+			let signed = self.stored(&key)?;
+			if signed.as_ref().is_some_and(|signed| signed.root != key) {
+				// Not a family this store can answer for — but it is still a
+				// name on the shelf, so the cap counts it and the page does
+				// not list it, exactly as the walk this replaced decided.
 				warn!(
 					"[directory] {} is filed under a key its envelope doesn't name; \
 					 not listing it",
 					self.path_of(&key).display()
 				);
+				shelf.families.entry(key).or_insert(Family {
+					listing: false,
+					epoch: 0,
+					updated,
+				});
 				continue;
 			}
-			let doc = match signed.parse() {
-				Ok(doc) => doc,
-				Err(err) => {
-					warn!(
-						"[directory] {} didn't parse: {err}; not listing it",
-						self.path_of(&key).display()
-					);
-					continue;
+			let family = match signed {
+				Some(signed) => match signed.parse() {
+					Ok(doc) => Family {
+						listing: doc.listing,
+						epoch: doc.epoch,
+						updated,
+					},
+					Err(err) => {
+						warn!(
+							"[directory] {} didn't parse: {err}; not listing it",
+							self.path_of(&key).display()
+						);
+						Family {
+							listing: false,
+							epoch: signed.epoch().unwrap_or(0),
+							updated,
+						}
+					},
+				},
+				// `stored` already warned about the unreadable file it read as
+				// absent; it is a name on the shelf all the same.
+				None => Family {
+					listing: false,
+					epoch: 0,
+					updated,
 				},
 			};
-			if !doc.listing {
-				continue;
-			}
-			families.push(FamilyEntry {
-				key: name[..64].to_owned(),
-				name: family_name(&key),
-				epoch: doc.epoch,
-				updated: updated_secs(&self.path_of(&key)),
-			});
+			// `or_insert`: a PUT that landed while this walk ran already has
+			// the newer answer in the map, and the walk must not undo it.
+			shelf.families.entry(key).or_insert(family);
 		}
-		families.sort_by(|a, b| a.key.cmp(&b.key));
-		// One past the page: a cursor is only honest when there is more.
-		let more = families.len() > INDEX_PAGE;
-		families.truncate(INDEX_PAGE);
-		Ok(Listing {
-			next: more
-				.then(|| families.last().map(|family| family.key.clone()))
-				.flatten(),
-			families,
-		})
+		shelf.seeded = true;
+		Ok(())
+	}
+
+	/// Seeds under the shelf's own lock — what [`Directory::open`] calls at
+	/// boot and what a page retries after a failed seed.
+	fn ensure_seeded(&self) -> Result<(), Error> {
+		let mut shelf = self.shelf.mlock();
+		self.seed(&mut shelf)
+	}
+
+	/// The index follows the store: an accepted record is remembered here, so
+	/// the next page answers the new epoch without touching the folder.
+	fn remember(&self, key: &[u8; 32], signed: &SignedDoc) {
+		let updated = pool::now_secs();
+		let family = match signed.parse() {
+			Ok(doc) => Family {
+				listing: doc.listing,
+				epoch: doc.epoch,
+				updated,
+			},
+			// A body that verified but won't parse is not listable; it keeps
+			// its name on the shelf for the cap.
+			Err(_) => Family {
+				listing: false,
+				epoch: signed.epoch().unwrap_or(0),
+				updated,
+			},
+		};
+		self.shelf.mlock().families.insert(*key, family);
 	}
 
 	/// May a new family be taken? The box's own root is never a stranger,
 	/// however full the shelf is; a family already in the store is a
-	/// rewrite, not a new name.
+	/// rewrite, not a new name. The count is the shelf's own, so this is a
+	/// map length and not a walk.
 	fn admit(&self, key: &[u8; 32], fed: Option<&Fed>) -> Result<(), Denied> {
 		if self.path_of(key).is_file() || fed.is_some_and(|fed| fed.root() == key) {
 			return Ok(());
 		}
-		let held = self.families().map_err(Denied::Bad)?;
-		if held >= self.max {
+		let mut shelf = self.shelf.mlock();
+		self.seed(&mut shelf).map_err(Denied::Bad)?;
+		if shelf.families.len() >= self.max {
 			return Err(Denied::Full { max: self.max });
 		}
 		Ok(())
-	}
-
-	/// The records on the shelf, by name. `.part` files and anything else
-	/// this box didn't write are not families.
-	fn families(&self) -> Result<usize, Error> {
-		let entries = match fs::read_dir(&self.folder) {
-			Ok(entries) => entries,
-			Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(0),
-			Err(err) => {
-				return Err(Error::internal(format!("{:?}: {err}", self.folder)));
-			},
-		};
-		Ok(
-			entries
-				.filter_map(Result::ok)
-				.filter(|entry| entry.file_name().to_str().is_some_and(is_hex_json))
-				.count(),
-		)
 	}
 
 	/// What the store holds for `key`, parsed so a corrupt file is a loud
@@ -740,6 +853,18 @@ pub fn routes(dir: Option<Arc<Directory>>, fed: Option<Arc<Fed>>) -> Router {
 	let Some(dir) = dir else {
 		return Router::new();
 	};
+	// The tier every door in the tree answers a stranger with: one cell
+	// every 2 s, a burst of 5. `RATE_LIMIT_FACTOR` lifts it for the lanes
+	// (`common::utils::rate_limit`).
+	let (period, burst) = rate_limit(2, 5);
+	let governor = Arc::new(
+		GovernorConfigBuilder::default()
+			.key_extractor(ClientIpKey)
+			.per_millisecond(period)
+			.burst_size(burst)
+			.finish()
+			.unwrap(),
+	);
 	let put_dir = dir.clone();
 	let put_fed = fed.clone();
 	let at_dir = dir.clone();
@@ -787,6 +912,11 @@ pub fn routes(dir: Option<Arc<Directory>>, fed: Option<Arc<Fed>>) -> Router {
 		// Refused before the handler ever sees a byte: a stranger must not
 		// stream, and neither a record nor a card approaches 4 KiB.
 		.layer(DefaultBodyLimit::max(WIRE_MAX_BYTES))
+		// …and one client address gets one cell every two seconds here. The
+		// governor is outermost, so a flood is a map lookup and never a body;
+		// `common::client_ip` resolves who is asking, not the caller's own
+		// `X-Forwarded-For`.
+		.layer(GovernorLayer::new(governor))
 }
 
 /// `GET /f/?after=<hex>` — the cursor is the previous page's `next`, and a
@@ -1190,6 +1320,17 @@ mod tests {
 
 	fn root_path() -> String { at_key(&hex_of(&root().public())) }
 
+	/// A client address no other question in this suite shares. The governor
+	/// is real here — [`routes`] mounts the shipped layer — and a suite that
+	/// asked two hundred questions from one address would spend its assertions
+	/// on `429`s. The governor's own test holds an address still on purpose.
+	fn fresh_ip() -> String {
+		use std::sync::atomic::{AtomicU32, Ordering};
+		static NEXT: AtomicU32 = AtomicU32::new(0x0a00_0000);
+		let n = NEXT.fetch_add(1, Ordering::Relaxed);
+		format!("10.{}.{}.{}", (n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff)
+	}
+
 	async fn answer(res: Response) -> (StatusCode, String) {
 		let status = res.status();
 		let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
@@ -1199,9 +1340,21 @@ mod tests {
 	}
 
 	async fn get(router: &Router, path: &str) -> (StatusCode, String) {
+		get_as(router, path, &fresh_ip()).await
+	}
+
+	/// [`get`] from a named address: the governor keys on it, so the one test
+	/// that means to fill a bucket holds it still.
+	async fn get_as(router: &Router, path: &str, ip: &str) -> (StatusCode, String) {
 		let res = router
 			.clone()
-			.oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+			.oneshot(
+				Request::builder()
+					.uri(path)
+					.header("x-real-ip", ip)
+					.body(Body::empty())
+					.unwrap(),
+			)
 			.await
 			.unwrap();
 		answer(res).await
@@ -1215,6 +1368,7 @@ mod tests {
 					.method(Method::PUT)
 					.uri(path)
 					.header(header::CONTENT_TYPE, "application/json")
+					.header("x-real-ip", fresh_ip())
 					.body(Body::from(body.to_owned()))
 					.unwrap(),
 			)
@@ -1415,7 +1569,14 @@ mod tests {
 		let addr = listener.local_addr().unwrap();
 		let door = routes(Some(dir), None);
 		let task = tokio::spawn(async move {
-			axum::serve(listener, door).await.unwrap();
+			axum::serve(
+				listener,
+				// Connect info, because the governor is real here too and a
+				// publisher's request carries no `X-Real-IP` of its own.
+				door.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+			)
+			.await
+			.unwrap();
 		});
 		(format!("http://{addr}"), task)
 	}
@@ -1449,7 +1610,12 @@ mod tests {
 			},
 		));
 		let task = tokio::spawn(async move {
-			axum::serve(listener, door).await.unwrap();
+			axum::serve(
+				listener,
+				door.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+			)
+			.await
+			.unwrap();
 		});
 		(format!("http://{addr}"), count, task)
 	}
@@ -2060,5 +2226,63 @@ mod tests {
 			!dir.card_path(&root().public(), &south.public()).exists(),
 			"south's card is gone"
 		);
+	}
+
+	/// **The index is kept, not walked.** A page answers the map: an accepted
+	/// epoch shows up without the folder being read again, and a store reopened
+	/// over the same folder seeds once and knows what is on the shelf.
+	#[tokio::test]
+	async fn the_index_is_a_map_and_survives_a_reopen() {
+		let (tmp, dir) = scratch("index_kept");
+		let router = routes(Some(dir), None);
+		assert_eq!(
+			put(&router, &root_path(), &body_of(&listed(1))).await.0,
+			StatusCode::OK
+		);
+		let (_, body) = get(&router, &at_key("")).await;
+		let page: Listing = serde_json::from_str(&body).unwrap();
+		assert_eq!(page.families.len(), 1);
+		assert_eq!(page.families[0].epoch, 1);
+
+		// The next epoch is listed without a walk: the map followed the PUT.
+		assert_eq!(
+			put(&router, &root_path(), &body_of(&listed(2))).await.0,
+			StatusCode::OK
+		);
+		let (_, body) = get(&router, &at_key("")).await;
+		let page: Listing = serde_json::from_str(&body).unwrap();
+		assert_eq!(page.families.len(), 1);
+		assert_eq!(page.families[0].epoch, 2, "the index follows the store");
+
+		// A fresh store over the same folder — the boot seed — answers the
+		// same page with nothing put through it.
+		let reopened = Directory::at(tmp.join("directory"), MAX_FAMILIES);
+		let page = reopened.index(None).unwrap();
+		assert_eq!(page.families.len(), 1);
+		assert_eq!(page.families[0].epoch, 2);
+		assert_eq!(page.families[0].key, hex_of(&root().public()));
+		assert_eq!(
+			page.families[0].name,
+			client::record::family_name(&root().public())
+		);
+	}
+
+	/// **One address, one bucket.** The door carries the shipped tier: a burst
+	/// gets through and the next call from the same address is a `429`, while
+	/// another address starts fresh.
+	#[tokio::test]
+	async fn one_address_cannot_flood_the_directory() {
+		let (_tmp, dir) = scratch("governor");
+		let router = routes(Some(dir), None);
+		let (_, burst) = rate_limit(2, 5);
+		for i in 0..burst {
+			let (status, body) = get_as(&router, &at_key(""), "10.9.9.9").await;
+			assert_ne!(status, StatusCode::TOO_MANY_REQUESTS, "call {i}: {body}");
+		}
+		let (status, _) = get_as(&router, &at_key(""), "10.9.9.9").await;
+		assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+		// Another address is another bucket.
+		let (status, _) = get_as(&router, &at_key(""), "10.9.9.10").await;
+		assert_ne!(status, StatusCode::TOO_MANY_REQUESTS);
 	}
 }

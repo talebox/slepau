@@ -647,7 +647,45 @@ export def "test fed" [
 		$bad = $bad + (fed_check "a doc signed at north fences south" $fenced
 			$"epoch ($was) → ((fed_epoch $t south --profile $lane.profile)) at south")
 
-		# ── 3. heads propagate, and a wound-back node is carried ──────
+		# ── 3. the directory: a key, and the epoch on its own ────────
+		#
+		# `docs/family_directory.md`'s camping item 1: a caller holding only
+		# the root key — no cookie, no session, no prior contact — gets the
+		# record from either door. Both boxes answer their own root from the
+		# record in force, byte for byte.
+		let root = ((fed_body $t north --profile $lane.profile | get root) | str replace "ed25519:" "")
+		let want = $was + 1
+		let bare = ($FED_NODES | all {|box|
+			let node = ($lane.nodes | get $box)
+			let got = (fed_req $"($node.door)/f/($root)")
+			let mine = (open $"($t)/($box)/pool/fed/doc.json")
+			($got.status == 200) and (($got.body | from json) == $mine)
+		})
+		$bad = $bad + (fed_check "a key alone gets the record with no cookie" $bare
+			$"GET /f/($root | str substring 0..7)… at north's and south's doors, no session")
+
+		# …and an *indexed* row is proof a directory accepted a record, not
+		# just answered its own root: the own-record fallback is never listed
+		# (`docs/family_directory.md`, "Listing is opt-in"), so a row at
+		# north's newly signed epoch means north's publisher PUT it and south's
+		# store took it. Then south signs the record it now holds — the lane
+		# shares the root key on purpose — and the other directory has a
+		# publisher's bytes newer than its own record to accept, so both
+		# directions are a check and not a promise.
+		let reached_south = (fed_until --within (wire_round) {
+			let page = (fed_req $"($lane.nodes.south.door)/f/" | get body | from json)
+			($page.families | any {|f| $f.key == $root and $f.epoch >= $want })
+		})
+		fed_cli $lane.profile doc sign ...(fed_flags $t south) | ignore
+		let want_south = (fed_epoch $t south --profile $lane.profile)
+		let reached_north = (fed_until --within (wire_round) {
+			let page = (fed_req $"($lane.nodes.north.door)/f/" | get body | from json)
+			($page.families | any {|f| $f.key == $root and $f.epoch >= $want_south })
+		})
+		$bad = $bad + (fed_check "a new epoch reaches the directory" ($reached_south and $reached_north)
+			$"south's index at epoch >= ($want) \(signed at north\), north's at >= ($want_south) \(signed at south\)")
+
+		# ── 4. heads propagate, and a wound-back node is carried ──────
 		#
 		# Two seals at north, so south has to arrive at 2 rather than replay
 		# 1 — the wire offers `latest`, never a history.
@@ -679,7 +717,7 @@ export def "test fed" [
 			print "  · rollback checks skipped: no head to roll back"
 		}
 
-		# ── 6. `/x/{id}` resolves at both doors ───────────────────────
+		# ── 5. `/x/{id}` resolves at both doors ───────────────────────
 		#
 		# Through the *rendered* nginx of each lane, not the binary's socket:
 		# `[front].x` is a proxy the renderer writes and the door decides, and
@@ -706,6 +744,74 @@ export def "test fed" [
 		let addrless = (fed_req $"($north.door)/x/($southern)")
 		$bad = $bad + (fed_check "an owner with no address is served here"
 			($addrless.status != 307) $"($addrless.status) for the Pi's ($southern)")
+
+		# ── 6. the address moves, and no epoch carries it ────────────────
+		#
+		# family.md acceptance 2, the server half: a box whose record address
+		# changes is still dialed, because its own reach card is the road. The
+		# lane plants a *dead* seed for one box in the record, waits for the
+		# dead epoch to land, restarts the dialer alone, and the wire must come
+		# back. `should_dial` gives the dialing duty to the box whose name sorts
+		# lower (`fed::transport`), so the dead seed goes on the other one — the
+		# box the dialer must reach — and the mover never dials: after the
+		# restart the card is the one road left.
+		#
+		# The record is put back afterwards, so the walkthroughs below meet a
+		# healthy one.
+		let north_dials = (($lane.nodes.north.name) < ($lane.nodes.south.name))
+		let mover = (if $north_dials { "south" } else { "north" })
+		let dialer = (if $north_dials { "north" } else { "south" })
+		let mover_name = ($lane.nodes | get $mover | get name)
+		let dialer_name = ($lane.nodes | get $dialer | get name)
+		let mover_key = ((fed_body $t $mover --profile $lane.profile | get boxes | get $mover_name | get key) | str replace "ed25519:" "")
+		# The card riding the wire right now, on the dialer's disk.
+		let heard = (fed_until --within (wire_round) {
+			$"($t)/($dialer)/pool/fed/reach/($mover_key).json" | path exists
+		})
+		$bad = $bad + (fed_check $"($dialer) heard ($mover)'s reach card" $heard
+			$"($dialer) holds a card for ($mover_name), whose record seed is about to die")
+
+		let dead_file = $"($t)/ceremony/address-dead.toml"
+		let live = (fed_body $t $dialer --profile $lane.profile)
+		let live_at = ($live | get boxes | get $mover_name | get at)
+		let dead = ($live | merge {boxes: ($live.boxes | merge {($mover_name): ($live.boxes | get $mover_name | update at ["http://127.0.0.1:1"])})})
+		$dead | to toml | save --force $dead_file
+		fed_cli $lane.profile doc sign "--file" $dead_file ...(fed_flags $t $dialer) | ignore
+		let dead_epoch = (fed_epoch $t $dialer --profile $lane.profile)
+		let delivered = (fed_until --within (wire_round) {
+			(fed_epoch $t $mover --profile $lane.profile) >= $dead_epoch
+		})
+		# Only the dialer re-dials: restart it, and the wire must come back
+		# through the card, because the record's seed for the mover is dead.
+		# The pause is load-bearing: both logs still hold the beacons from
+		# before the restart, so a fresh one — within a 20s beacon — only
+		# means "the wire is up" once those are older than that.
+		if $delivered {
+			fed box down $dialer --dir $t
+			fed box up $dialer --dir $t
+			sleep 30sec
+		}
+		let reformed = ($delivered and (fed_until --within (wire_round) {
+			let out = (fed_peer $t $dialer $mover_name --profile $lane.profile)
+			let home = (fed_peer $t $mover $dialer_name --profile $lane.profile)
+			($out != null and $out.silent_secs < 25) and ($home != null and $home.silent_secs < 25)
+		}))
+		$bad = $bad + (fed_check "the address moves with no new epoch" $reformed
+			$"($mover) seed dead at epoch ($dead_epoch); the wire re-formed through ($dialer)'s card")
+
+		# Put the real address back — the same body at the next epoch, so
+		# nothing below meets the dead seed. `doc sign` reads the record in
+		# force, not a stale copy, so the edit starts from what is there now.
+		let back = (fed_body $t $dialer --profile $lane.profile)
+		let back_body = ($back | merge {boxes: ($back.boxes | merge {($mover_name): ($back.boxes | get $mover_name | update at $live_at)})})
+		let back_file = $"($t)/ceremony/address-back.toml"
+		$back_body | to toml | save --force $back_file
+		fed_cli $lane.profile doc sign "--file" $back_file ...(fed_flags $t $dialer) | ignore
+		let restored = (fed_until --within (wire_round) {
+			(fed_epoch $t $mover --profile $lane.profile) > $dead_epoch
+		})
+		$bad = $bad + (fed_check "the record is put back after the move" $restored
+			$"epoch ((fed_epoch $t $mover --profile $lane.profile)) at ($mover)")
 
 		# `if`, never `return`: a `return` inside this `try` returns from `test
 		# fed` itself, skipping the teardown below and leaving two boxes and two

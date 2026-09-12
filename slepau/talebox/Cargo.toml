@@ -60,6 +60,10 @@ client.workspace = true
 axum.workspace = true
 tokio.workspace = true
 tower-http.workspace = true
+# The directory's per-IP governor — the same layer, keyed by the same
+# `common::client_ip::ClientIpKey`, that chunk's and auth's doors already
+# carry (`slepau/talebox/src/directory.rs`).
+tower_governor.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 clap.workspace = true

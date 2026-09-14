@@ -462,3 +462,67 @@ What is still deliberately not built: setting the gate from the CLI.
 `pool release publish` always publishes ungated; a gated publish is
 `PublishOptions.gate`, library-only, until a publisher actually asks
 for the wave.
+
+## The seed — a node carries its release
+
+A node binary downloaded from a Run page runs on a computer with no
+pool, no channel and no key, so its own Run page had nothing to offer
+(`'stable' has never been published to`). The fix is a **seed**: a
+portable, root-signed bundle of the release's artifacts, appended to the
+node binary at build time and served from the running file itself when
+the box has no channel of its own. The seed is the family's release,
+in the binary's pocket.
+
+**The container** (`pool::release::seed`, little-endian throughout):
+
+```text
+[seed]
+  magic   "TBS1"
+  pub     [32]     the release root's public half
+  sig     [64]     over `payload` (the release document *and* the table)
+  len     u64      payload length
+  payload bytes    JSON: {"release": <SignedRelease>, "files": [
+                     {"kind", "target", "name", "offset", "len"} ]}
+  files   bytes    concatenated, offsets relative to the container's
+                   first byte (the magic), so `parse` slices directly
+[trailer]          u64 seed_len, then magic "TBS1SEED" — the last 16 bytes
+```
+
+**No node artifacts.** A node binary cannot contain its own final digest,
+and the build that is running answers for itself. The carried document is
+the release with its `node` rows removed — the same version, notes and
+non-node artifacts, root-signed. The trailer makes the seed findable in
+any executable that has one; a bare binary simply has no trailer.
+
+**Building it.** `pool release seed --channel … --version … --artifact
+kind:target:path … --out <file>` seals the given files into the real pool
+exactly as `publish` would — pool sealing is deterministic, so the later
+publish dedups against them and the document's addresses are the real
+ones — then signs the node-less release at the channel's next sequence.
+`build node --seed <file>` appends `[seed][trailer]` after the linker's
+output; `--seed ''` is the bare build. `release publish` now builds the
+non-node artifacts first, assembles the seed, builds every node with it,
+and publishes the lot, so the head names seeded nodes.
+
+**Serving it.** `slepau/talebox/src/release.rs` serves the pool channel
+when there is one; with no head — or no pool or key at all — it parses
+the seed out of `std::env::current_exe`, checks the root signature and
+each artifact's `blake3` before a byte leaves, and answers `/release/latest`,
+`/release/apk`, `/release/artifact/{kind}/{target}` and `/release/arch/{file}`
+from the carried bytes. Nothing is imported and nothing is written: the
+carried path is a read of the binary itself, and a box that later takes a
+real channel prefers the pool with no state to migrate.
+
+**The self row.** The carried document has no `node` row, so the Run page
+adds one of its own: `GET /release/self` streams the running executable
+(seed and all), and `Run.svelte` shows it as *this box's build* whenever
+the document carries no node artifacts. That is what makes the seed
+recursive — a node downloaded from a carried page carries the same seed
+and answers the same page — and it is why the row is host-target only and
+not root-signed: it is the file the answer is coming from, digest and all,
+not a published one.
+
+The seed's size is the release's size minus its nodes: `dacru`, the APK
+and the desktop bundle when the publish built them, nothing when it
+built none. A publish that carries no seed (`--no-seed`) produces exactly
+the artifact this document described before this section existed.

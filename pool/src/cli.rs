@@ -36,7 +36,7 @@ use crate::{
 	},
 	release::{
 		Channel, Kind, NewArtifact, PublishOptions, RootKey, STABLE, Updater, Want,
-		host_target, root_public, version_cmp,
+		host_target, root_public, seed, version_cmp,
 	},
 	tree,
 };
@@ -264,6 +264,10 @@ pub enum ReleaseCmd {
 	/// Seal built artifacts into the pool and root-sign a channel head.
 	/// This is the command a maintainer runs; it needs the release secret.
 	Publish(ReleasePublishArgs),
+	/// Seal the release's non-node artifacts and sign a node-less document
+	/// into a seed for `build node --seed` to append. Seals blobs, writes
+	/// no head — `release publish` lands that.
+	Seed(ReleaseSeedArgs),
 	/// What a channel points at, and what it pointed at before.
 	Show(ReleaseShowArgs),
 	/// Would this version publish? The same refusal `publish` gives, before
@@ -318,6 +322,31 @@ pub struct ReleasePublishArgs {
 	/// The head format the shipped build writes (default: this build's).
 	#[arg(long, default_value_t = crate::head::HEAD_FORMAT, value_name = "N")]
 	pub pool_format: u32,
+}
+
+#[derive(Args, Clone, Debug)]
+pub struct ReleaseSeedArgs {
+	#[command(flatten)]
+	pub pool: PoolArgs,
+	#[command(flatten)]
+	pub root: RootArgs,
+	/// The channel the document names — where the publish will land it.
+	#[arg(long, default_value = STABLE, value_name = "NAME")]
+	pub channel: String,
+	/// The version this release ships.
+	#[arg(long, value_name = "VERSION")]
+	pub version: String,
+	/// A built file, as `<kind>:<target>:<path>`. Repeatable. Kinds are
+	/// dacru, desktop, apk and arch — a seed cannot carry a node, which
+	/// cannot contain its own final digest.
+	#[arg(long = "artifact", value_name = "KIND:TARGET:PATH")]
+	pub artifacts: Vec<String>,
+	/// What changed, for the human reading `release show` in a year.
+	#[arg(long, default_value = "", value_name = "TEXT")]
+	pub notes: String,
+	/// Where to write the seed. `build node --seed <file>` appends it.
+	#[arg(long, value_name = "FILE")]
+	pub out: PathBuf,
 }
 
 #[derive(Args, Clone, Debug)]
@@ -638,6 +667,37 @@ fn release(cmd: ReleaseCmd) -> PoolResult<()> {
 				 can run\n  what they have and never ship themselves a new one.",
 				hex::encode(key.public()),
 				args.root.secret()
+			);
+		},
+		ReleaseCmd::Seed(args) => {
+			let artifacts = args
+				.artifacts
+				.iter()
+				.map(|spec| NewArtifact::parse(spec))
+				.collect::<PoolResult<Vec<_>>>()?;
+			// Before a key is minted or a pool opened: a node here is a
+			// mistake, not something to seal.
+			seed::check_no_node(&artifacts)?;
+			let pool = args.pool.open()?;
+			let key = args.root.load_or_mint()?;
+			let container = seed::build(
+				&pool,
+				&key,
+				&args.channel,
+				&args.version,
+				&artifacts,
+				&args.notes,
+			)?;
+			fs::write(&args.out, &container)
+				.map_err(|e| PoolError::Io(format!("{:?}: {e}", args.out)))?;
+			println!(
+				"Seeded '{}' {} \u{2014} {} artifact(s), {} \u{2014} {:?}; no head was \
+				 written (publish lands one).",
+				args.channel,
+				args.version,
+				artifacts.len(),
+				human_bytes(container.len() as u64),
+				args.out
 			);
 		},
 		ReleaseCmd::Show(args) => {

@@ -99,6 +99,8 @@ use crate::{
 	store::{DirLock, mkdir, persist, remove_ok, write_atomic},
 };
 
+pub mod seed;
+
 /// Release-document layout version. A document from a newer publisher is
 /// refused, never guessed at.
 pub const RELEASE_FORMAT: u32 = 1;
@@ -221,6 +223,16 @@ impl RootKey {
 			sig,
 		}
 	}
+}
+
+/// Verifies a raw root signature over arbitrary bytes — the reader of
+/// [`RootKey::sign_bytes`], for a payload that is not a [`Release`] (the
+/// seed's document-and-table, `release::seed`). `false`, not an error: the
+/// caller owns what the bytes were.
+pub fn verify_bytes(root: &[u8; 32], payload: &[u8], sig: &[u8; 64]) -> bool {
+	VerifyingKey::from_bytes(root)
+		.map(|key| key.verify(payload, &Signature::from_bytes(sig)).is_ok())
+		.unwrap_or(false)
 }
 
 /// The 32 public bytes a node verifies releases with.
@@ -932,6 +944,43 @@ impl<'a> Channel<'a> {
 		Ok(out)
 	}
 
+	/// The sequence the next publish on this channel lands at: one past the
+	/// highest head **file**, believable or not.
+	///
+	/// A channel's sequences are first-writer-wins, and a head file occupies
+	/// its number even when no release can be read out of it — a stranger's
+	/// carrier head, a torn document. [`Pool::snapshot_at`] hands out
+	/// exactly `max_seq_on_disk + 1` for a channel (`Heads::accept_next`),
+	/// so a publish climbs over spam instead of taking the seat below it.
+	/// [`Channel::publish`] and [`seed::build`] both sign at this number, so
+	/// a seed and the publish that follows agree on the sequence even with
+	/// junk in the channel.
+	///
+	/// The top of the space is the one refusal: nothing can land above
+	/// `u64::MAX`, and only deleting the head file that sits there fixes it.
+	pub fn next_seq(&self) -> PoolResult<u64> {
+		let heads = self.pool.heads().all_checked(&self.dataset)?;
+		let highest = heads
+			.believed
+			.iter()
+			.map(|signed| signed.head.seq)
+			.chain(heads.unbelievable.iter().map(|(seq, _)| *seq))
+			.max()
+			.unwrap_or(0);
+		highest.checked_add(1).ok_or_else(|| self.at_the_top())
+	}
+
+	/// The channel is at the top of the sequence space, so there is no next
+	/// free seat. Only a human deleting the head file there fixes it.
+	fn at_the_top(&self) -> PoolError {
+		PoolError::Refused(format!(
+			"'{}' has a head at sequence {}, the last one there is \u{2014} nothing can \
+			 be published above it. Delete that head file and publish again.",
+			self.name,
+			u64::MAX
+		))
+	}
+
 	/// Seals the built files into the pool and root-signs a channel head.
 	pub fn publish(&self, key: &RootKey, opts: &PublishOptions) -> PoolResult<Published> {
 		self.needs_root(key)?;
@@ -968,6 +1017,10 @@ impl<'a> Channel<'a> {
 				)));
 			}
 		}
+		// The sequence this publish lands at, walked and refused up front:
+		// sealing is the expensive half of a publish, and a full channel
+		// must not spend it only to be turned away.
+		let seq = self.next_seq()?;
 
 		let mut artifacts = vec![];
 		let mut new_blobs = 0usize;
@@ -994,9 +1047,8 @@ impl<'a> Channel<'a> {
 				.collect()
 		};
 
-		let above = current.as_ref().map_or(0, |c| c.release.seq);
 		let replaced = current.map(|c| c.release.version);
-		self.sign_and_put(key, above, replaced, new_blobs, dropped, |seq| Release {
+		self.sign_and_put(key, seq, replaced, new_blobs, dropped, |seq| Release {
 			format: RELEASE_FORMAT,
 			channel: self.name.clone(),
 			seq,
@@ -1056,7 +1108,7 @@ impl<'a> Channel<'a> {
 
 		self.sign_and_put(
 			key,
-			current.seq,
+			self.next_seq()?,
 			Some(current.version.clone()),
 			// Nothing is sealed: a rollback re-signs the artifacts a past
 			// release already put in the pool, byte for byte
@@ -1085,36 +1137,22 @@ impl<'a> Channel<'a> {
 	/// it, and land the head at exactly that sequence — or re-sign at the
 	/// next free one and try again, bounded.
 	///
-	/// `above` is the newest *believable* release's sequence; a stranger's
-	/// carrier head above it is spam to publish past, never a mark to obey.
-	/// [`Pool::snapshot_at`] refuses before anything lands, so a race — a
-	/// concurrent publish, carrier spam — can never leave a durable head
-	/// whose document signs a different sequence.
+	/// `seq` is the first sequence to try, straight from
+	/// [`Channel::next_seq`]. [`Pool::snapshot_at`] refuses before anything
+	/// lands, so a race — a concurrent publish, carrier spam — can never
+	/// leave a durable head whose document signs a different sequence.
 	fn sign_and_put(
 		&self,
 		key: &RootKey,
-		above: u64,
+		seq: u64,
 		replaced: Option<String>,
 		new_blobs: usize,
 		dropped: Vec<String>,
 		make: impl Fn(u64) -> Release,
 	) -> PoolResult<Published> {
 		self.needs_root(key)?;
-		let full = || {
-			PoolError::Refused(format!(
-				"'{}' has a head at sequence {}, the last one there is \u{2014} nothing \
-				 can be published above it. Delete that head file and publish again.",
-				self.name,
-				u64::MAX
-			))
-		};
-		// A head at the very top of the sequence space leaves no "next free"
-		// to hand out — said here, clearly, before any sealing is wasted.
-		let heads = self.pool.heads().all(&self.dataset)?;
-		if heads.last().is_some_and(|s| s.head.seq == u64::MAX) {
-			return Err(full());
-		}
-		let mut seq = above + 1;
+		let full = || self.at_the_top();
+		let mut seq = seq;
 		for _ in 0..PUT_TRIES {
 			let signed = key.sign(make(seq));
 			let plain = signed.to_json()?;
@@ -1272,7 +1310,11 @@ impl<'a> Channel<'a> {
 		Ok(plain)
 	}
 
-	fn seal_artifact(&self, new: &NewArtifact) -> PoolResult<(Artifact, bool)> {
+	/// One file, sealed whole: the document's row for it and whether the pool
+	/// hadn't seen that blob before. [`Channel::publish`] counts the fresh
+	/// ones; [`Channel::seal_artifacts`] is the list, and [`seed::build`]
+	/// uses it.
+	pub fn seal_artifact(&self, new: &NewArtifact) -> PoolResult<(Artifact, bool)> {
 		let plain =
 			fs::read(&new.path).map_err(|e| PoolError::Io(format!("{:?}: {e}", new.path)))?;
 		if plain.is_empty() {
@@ -1307,6 +1349,17 @@ impl<'a> Channel<'a> {
 			},
 			fresh,
 		))
+	}
+
+	/// The whole list, every file sealed the way [`Channel::publish`] seals
+	/// it — one spelling, [`Channel::seal_artifact`] per file — for a caller
+	/// that doesn't need the fresh-blob count ([`seed::build`]).
+	pub fn seal_artifacts(&self, opts: &[NewArtifact]) -> PoolResult<Vec<Artifact>> {
+		let mut artifacts = Vec::with_capacity(opts.len());
+		for new in opts {
+			artifacts.push(self.seal_artifact(new)?.0);
+		}
+		Ok(artifacts)
 	}
 }
 

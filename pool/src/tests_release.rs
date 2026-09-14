@@ -8,6 +8,7 @@ use std::{
 
 use crate::{
 	Budget, Policy, Pool, PoolError, PoolResult, SECS_IN_DAY,
+	cli::{self, Cmd, KeyArgs, PoolArgs, ReleaseCmd, ReleaseSeedArgs, RootArgs},
 	escrow::{DICEWARE_WORDS, Kdf, Secrets, escrow_seal_with},
 	exit::{ExportOptions, ImportOptions, export, import, verify},
 	head::{HEAD_FORMAT, Head, NodeKey, SignedHead},
@@ -15,7 +16,8 @@ use crate::{
 	release::{
 		BOOT_GRACE_SECS, BOOT_TRIES, BootPolicy, Boots, CANARY, Carried, Channel, Kind,
 		NewArtifact, PublishOptions, RELEASE_FORMAT, Release, RootKey, STABLE, SignedRelease,
-		Updater, Verdict, Want, host_target, is_channel_dataset, root_public, version_cmp,
+		Updater, Verdict, Want, host_target, is_channel_dataset, root_public, seed,
+		version_cmp,
 	},
 	seal::{Address, write_key},
 	tests::{TmpDir, age_out},
@@ -2239,4 +2241,253 @@ fn a_supervisor_that_names_itself_poisons_the_build_that_works() {
 		!boots.is_poisoned("0.2.0"),
 		"while the build that cannot run is never named at all"
 	);
+}
+
+// ── the seed ───────────────────────────────────────────────────────────
+
+/// One dacru artifact for this machine, sealed into the pool and signed
+/// into a seed. The tests below only need a seed to take apart.
+fn seeded_dacru(pool: &Pool, key: &RootKey, dir: &Path) -> Vec<u8> {
+	let path = built(dir, "dacru", &program(101, 40_000));
+	seed::build(
+		pool,
+		key,
+		STABLE,
+		"0.9.0",
+		&[NewArtifact {
+			kind: Kind::Dacru,
+			target: host_target(),
+			path,
+			name: None,
+		}],
+		"a seeded build",
+	)
+	.unwrap()
+}
+
+/// A seed is the release document with its node rows removed, the files
+/// themselves, and nothing else — and the publish that follows names the
+/// same sequence and the same addresses, junk in the channel or not.
+#[test]
+fn a_seed_round_trips_and_the_document_is_the_publishs_minus_nodes() {
+	let (pool, dir) = pool("seed_round_trip");
+	let key = root(&dir);
+	let channel = Channel::open(&pool, key.public(), STABLE).unwrap();
+
+	// A real release, then a stranger's carrier head far above it: junk a
+	// publish has to climb over, and a seed has to agree with.
+	publish_one(&channel, &key, &dir, "0.1.0", &program(99, 20_000)).unwrap();
+	let real = pool.latest_head(channel.dataset()).unwrap().unwrap();
+	let stranger = NodeKey::load_or_mint(&dir.join("keys/stranger.k")).unwrap();
+	pool
+		.heads()
+		.accept(&stranger.sign(Head {
+			seq: 1 << 40,
+			manifest: Address::of(b"a manifest nobody has"),
+			..real.head.clone()
+		}))
+		.unwrap();
+
+	let files = vec![
+		NewArtifact {
+			kind: Kind::Dacru,
+			target: host_target(),
+			path: built(&dir, "dacru", &program(101, 40_000)),
+			name: None,
+		},
+		NewArtifact {
+			kind: Kind::Apk,
+			target: "android".into(),
+			path: built(&dir, "talebox.apk", &program(103, 25_000)),
+			name: None,
+		},
+		NewArtifact {
+			kind: Kind::Arch,
+			target: "any".into(),
+			path: built(&dir, "talebox.db", &program(105, 3_000)),
+			name: Some("talebox.db".into()),
+		},
+	];
+
+	let bytes =
+		seed::build(&pool, &key, STABLE, "0.9.0", &files, "a seeded build").unwrap();
+	let seed = seed::parse(&bytes).unwrap();
+	seed.verify_files().unwrap();
+	assert_eq!(seed.root(), key.public());
+	assert_eq!(seed.signed().verify(&key.public()), Ok(()));
+	assert_eq!(seed.release().version, "0.9.0");
+	assert_eq!(seed.release().seq, (1 << 40) + 1);
+	assert_eq!(seed.release().pool_format, HEAD_FORMAT);
+	assert_eq!(seed.release().notes, "a seeded build");
+	assert!(
+		seed
+			.release()
+			.artifacts
+			.iter()
+			.all(|a| a.kind != Kind::Node)
+	);
+	assert!(seed.file(&Kind::Node, &host_target()).is_none());
+	assert_eq!(seed.files().len(), 3);
+	let carried = seed.file(&Kind::Dacru, &host_target()).unwrap();
+	assert_eq!(seed.bytes_of(carried), program(101, 40_000));
+	assert_eq!(seed.arch("talebox.db").map(|f| f.len), Some(3_000));
+
+	// The publish that follows: same sequence, same notes, the seed's
+	// addresses (only the freshly built node is a new blob) plus the node.
+	let mut all = files.clone();
+	all.push(NewArtifact {
+		kind: Kind::Node,
+		target: host_target(),
+		path: built(&dir, "talebox", &program(107, 60_000)),
+		name: Some("talebox".into()),
+	});
+	let published = channel
+		.publish(&key, &PublishOptions {
+			version: "0.9.0".into(),
+			artifacts: all,
+			notes: "a seeded build".into(),
+			..Default::default()
+		})
+		.unwrap();
+	assert_eq!(
+		published.seq,
+		seed.release().seq,
+		"the seed names the publish's sequence"
+	);
+	assert_eq!(
+		published.new_blobs, 1,
+		"the seed's blobs are the publish's blobs"
+	);
+
+	let head = channel.latest().unwrap().unwrap();
+	assert_eq!(head.release.version, seed.release().version);
+	assert_eq!(head.release.notes, seed.release().notes);
+	assert_eq!(
+		head.release.artifacts.len(),
+		seed.release().artifacts.len() + 1
+	);
+	assert!(head.release.artifacts.iter().any(|a| a.kind == Kind::Node));
+	for carried in seed.files() {
+		let same = head
+			.release
+			.pick(&carried.artifact.kind, &carried.artifact.target)
+			.expect("the publish carries the seed's file");
+		assert_eq!(same.address, carried.artifact.address);
+		assert_eq!(same.digest, carried.artifact.digest);
+		assert_eq!(same.bytes, carried.artifact.bytes);
+		assert_eq!(same.name, carried.artifact.name);
+	}
+}
+
+#[test]
+fn a_seed_refuses_a_flipped_payload_byte() {
+	let (pool, dir) = pool("seed_flip_payload");
+	let key = root(&dir);
+	let bytes = seeded_dacru(&pool, &key, &dir);
+
+	// Flip the version string inside the payload: the JSON still parses, so
+	// the refusal is the payload signature's and not serde's.
+	let at = bytes.windows(5).position(|w| w == &b"0.9.0"[..]).unwrap();
+	let mut flipped = bytes.clone();
+	flipped[at] = b'1';
+	let err = seed::parse(&flipped).unwrap_err();
+	assert!(matches!(err, PoolError::Signature(_)), "{err}");
+	assert!(err.to_string().contains("payload"), "{err}");
+
+	// A byte of the signature itself is the same refusal.
+	let mut flipped = bytes.clone();
+	flipped[40] ^= 1;
+	assert!(matches!(
+		seed::parse(&flipped).unwrap_err(),
+		PoolError::Signature(_)
+	));
+}
+
+#[test]
+fn a_seed_refuses_a_flipped_file_byte() {
+	let (pool, dir) = pool("seed_flip_file");
+	let key = root(&dir);
+	let bytes = seeded_dacru(&pool, &key, &dir);
+	let seed = seed::parse(&bytes).unwrap();
+	seed.verify_files().unwrap();
+
+	// The container and both signatures are untouched; it is the carried
+	// bytes that no longer hash to the digest the document names.
+	let at = seed.file(&Kind::Dacru, &host_target()).unwrap().offset as usize;
+	let mut flipped = bytes.clone();
+	flipped[at] ^= 1;
+	let parsed = seed::parse(&flipped).unwrap();
+	let err = parsed.verify_files().unwrap_err();
+	assert!(err.to_string().contains("dacru"), "names the file: {err}");
+}
+
+#[test]
+fn a_seed_refuses_a_node_artifact() {
+	let (pool, dir) = pool("seed_node");
+	let key = root(&dir);
+	let node = built(&dir, "talebox", &program(109, 30_000));
+	let err = seed::build(
+		&pool,
+		&key,
+		STABLE,
+		"0.9.0",
+		&[NewArtifact {
+			kind: Kind::Node,
+			target: host_target(),
+			path: node.clone(),
+			name: Some("talebox".into()),
+		}],
+		"",
+	)
+	.unwrap_err();
+	assert!(err.to_string().contains("own final digest"), "{err}");
+
+	// The command line says the same sentence, before it opens a pool or
+	// mints a key: there is no seed file after the refusal.
+	let cli = cli::run(Cmd::Release(ReleaseCmd::Seed(ReleaseSeedArgs {
+		pool: PoolArgs {
+			pool: Some(dir.join("pool")),
+			keys: KeyArgs::default(),
+		},
+		root: RootArgs::default(),
+		channel: STABLE.into(),
+		version: "0.9.0".into(),
+		artifacts: vec![format!("node:{}:{}", host_target(), node.display())],
+		notes: String::new(),
+		out: dir.join("seed.bin"),
+	})));
+	assert_eq!(cli.unwrap_err().to_string(), err.to_string());
+	assert!(!dir.join("seed.bin").exists());
+}
+
+#[test]
+fn a_trailer_is_how_a_seed_is_found_and_a_cut_one_is_refused() {
+	let (pool, dir) = pool("seed_tail");
+	let key = root(&dir);
+	let bytes = seeded_dacru(&pool, &key, &dir);
+
+	// A bare binary simply has no trailer.
+	let bare = built(&dir, "bare", &program(111, 30_000));
+	assert!(seed::from_tail(&bare).unwrap().is_none());
+
+	// Appended after the linker's output, the seed is found from the tail
+	// and the bytes in front of it are untouched.
+	let node = built(&dir, "node", &program(113, 50_000));
+	seed::append_to(&node, &bytes).unwrap();
+	let whole = fs::read(&node).unwrap();
+	assert_eq!(whole[..50_000], program(113, 50_000)[..]);
+	let found = seed::from_tail(&node).unwrap().expect("a seed");
+	assert_eq!(found.release().version, "0.9.0");
+	found.verify_files().unwrap();
+
+	// A cut container is refused, not read as a smaller seed…
+	let cut = &bytes[..bytes.len() - 100];
+	assert!(seed::parse(cut).is_err());
+	// …and so is a trailer claiming more than the file holds.
+	let mut liar = vec![0u8; 16];
+	liar[..8].copy_from_slice(&1_000_000u64.to_le_bytes());
+	liar[8..].copy_from_slice(seed::TRAILER_MAGIC);
+	let truncated = dir.join("truncated");
+	fs::write(&truncated, &liar).unwrap();
+	assert!(seed::from_tail(&truncated).is_err());
 }

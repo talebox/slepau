@@ -28,8 +28,11 @@ embed-web = []
 # `src/serve.rs`'s table for why each is optional rather than carried.
 samn = ["dep:samn"]
 zarci = ["dep:zarci"]
-# The librarian and the code shelf: family-optional until they've earned
-# always-carried (lanli wants an inference URL, progra wants pushers).
+# The librarian and the code shelf. Cargo keeps them off by default so the
+# feature-off arms still have a build, but the front door routes `/lanli/*`
+# and `/progra/*` and the web UI dials them — so `build node` (what
+# `release publish` seals) and the dev lanes carry them: scripts/build.nu's
+# `NODE_FEATURES`, the one spelling. `--features ''` is the bare build.
 lanli = ["dep:lanli"]
 progra = ["dep:progra"]
 

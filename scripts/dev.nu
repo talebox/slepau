@@ -175,6 +175,7 @@ export def "dev up" [
 	--release
 	--no-web # don't start `yarn watch`
 	--port: int # nginx port (default: routes.toml's lanes.dev.nginx)
+	--features: string = $NODE_FEATURES # cargo features for --node; the front-routed pair rides by default
 ] {
 	load_env_dev
 
@@ -219,10 +220,14 @@ export def "dev up" [
 	}
 
 	# Built, then spawned — a background `cargo run` hides its compile
-	# errors in a log file nobody reads.
-	print $"[dev] building ($names | str join ', ')…"
+	# errors in a log file nobody reads. `--features` only ever applies to
+	# the one binary: the per-service lanes build separate packages, whose
+	# cargo features these are not.
+	let feats = if $node and $features != "" { [--features $features] } else { [] }
+	let carrying = if ($feats | is-empty) { "" } else { $" \(features ($features))" }
+	print $"[dev] building ($names | str join ', ')($carrying)…"
 	let bins = ($names | each {|n| [--bin $n] } | flatten)
-	cargo build ...$cargo.args ...$bins
+	cargo build ...$cargo.args ...$bins ...$feats
 
 	for name in $names {
 		if (pid_alive $"($run)/($name).pid") {
@@ -512,8 +517,10 @@ export def "dev service" [name: string, --release] {
 # the ports nginx already proxies to, plus the web dist on :4000. Its data
 # lives under .tmp/node, so the two lanes can't fight over a file.
 #
-#   dev node --features samn,zarci   # the two behind cargo features
-export def "dev node" [--release, --features: string = ""] {
+#   dev node                          # NODE_FEATURES ride by default (front-routed)
+#   dev node --features samn,zarci    # add the radio and the store
+#   dev node --features ''            # the bare build, for a feature-off check
+export def "dev node" [--release, --features: string = $NODE_FEATURES] {
 	load_env_dev
 	# Founding first: `dev doc` loads the shared env itself, before the node's
 	# own config lands on top of it (and overwrites `POOL_FOLDER`).

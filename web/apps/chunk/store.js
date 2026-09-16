@@ -22,6 +22,25 @@ class ChunkDB extends SocketDB {
 		// and SocketDB uses the real WebSocket exactly as before.
 		super("/chunk/stream", make_socket)
 	}
+
+	/**
+	 * **A read of a note answers with the queued patch laid over the view**
+	 * (`view_with_patch`): an editor that opens a note whose edit is still
+	 * waiting for a socket opens on that edit, not on the words the box last
+	 * sent — which is what a save made from a stale read would silently
+	 * replace, coalescing onto the same resource (`docs/offline.md`).
+	 *
+	 * Nothing queued, or nothing held to fold it over: the view is handed over
+	 * exactly as it was.
+	 */
+	subscribeTo(resource, opts) {
+		const sub = super.subscribeTo(resource, opts)
+		const id = view_id(resource)
+		const held = id ? this.subs[resource] : undefined
+		if (held) held.set(view_with_patch(get(held), queued_patch(this.messages, id)))
+		return sub
+	}
+
 	/**
 	 * Request update for view subscribers with at least 1 listener
 	 */
@@ -88,6 +107,85 @@ class ChunkDB extends SocketDB {
 }
 
 export const db = new ChunkDB()
+
+/**
+ * The note id a **view** read names: `chunks/<id>`, the editor's read — and
+ * nothing below it. A value, a patch, a diff and a list all name something
+ * else, and are answered as themselves.
+ */
+export const view_id = (resource) => {
+	const m = /^chunks\/([^/]+)$/.exec(String(resource ?? ""))
+	return m ? m[1] : undefined
+}
+
+/** JSON, or nothing — a half-written message is not a reason to throw */
+const parsed = (text) => {
+	try {
+		return JSON.parse(text)
+	} catch {
+		return undefined
+	}
+}
+
+/**
+ * **The patch this page still has queued for a note**, if any: a save that
+ * hasn't gone out because the socket is down (`SocketDB.messages`), newest
+ * last — and the newest is the member's latest intent, the one a drain
+ * coalesces onto (`client/src/journal.rs::Log::push_at`).
+ */
+export const queued_patch = (messages, id) => {
+	for (let i = messages?.length - 1; i >= 0; i--) {
+		const m = parsed(messages[i]?.text)
+		if (m?.resource !== CHUNK.patch(id)) continue
+		const fields = parsed(m.value)
+		if (fields && typeof fields === "object") return fields
+	}
+	return undefined
+}
+
+const same_parents = (a, b) =>
+	Array.isArray(a) && a.length === b.length && b.every((v, i) => v === a[i])
+
+/**
+ * **A queued patch is what the editor reopens on** (`docs/offline.md`).
+ *
+ * A note's edit queues as a **patch** at `chunks/<id>/patch` while the editor
+ * reads a **view** at `chunks/<id>`. Offline, the view is answered from what
+ * the page holds while the queue holds the edit — so a read that answered
+ * with the view alone would open the editor on pre-edit words, and a save
+ * from there coalesces onto the same resource (`Log::push_at`, newest wins)
+ * and silently replaces the queued edit. Folding the patch's fields over the
+ * view's — title, body and parents — is what makes the reopen honest.
+ *
+ * **The base stays the node's.** `value_hash` names the *version of record* —
+ * what the next save is measured against — and the patch has not landed: a
+ * hash of the patched text would name a version no note ever had, and every
+ * save made from this view would be refused, or land as a phantom conflict
+ * copy. Nothing else on the view is touched either: the id, the counts, the
+ * ref, the shares and every prop nobody edited are the box's.
+ *
+ * A patch names all three fields, but they are optional on the wire: a field
+ * it doesn't carry is the view's. And when there is nothing to fold, the
+ * view itself comes back — a note with no queued patch is untouched.
+ */
+export const view_with_patch = (view, patch) => {
+	if (!view || typeof view !== "object" || !patch) return view
+	const props = { ...(view.props ?? {}) }
+	let folded = false
+	if (typeof patch.title === "string" && props.title !== patch.title) {
+		props.title = patch.title
+		folded = true
+	}
+	if (Array.isArray(patch.parents) && !same_parents(props.parents, patch.parents)) {
+		props.parents = [...patch.parents]
+		folded = true
+	}
+	const body = typeof patch.body === "string" && view.body !== patch.body
+	if (!folded && !body) return view
+	const out = { ...view, props }
+	if (body) out.body = patch.body
+	return out
+}
 
 /**
  * Conflict copies, watched app-wide — so a copy landing while you work

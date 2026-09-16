@@ -439,6 +439,13 @@ impl Shell {
 	/// creates prepended to the notes list, queued deletes filtered out of
 	/// every view — because the node's lists can't know either yet
 	/// (docs/offline.md).
+	///
+	/// **A note's view gets its queued patch laid over it**, for the same
+	/// reason: the editor reads `chunks/<id>` and the queue holds
+	/// `chunks/<id>/patch`, so answering with the node's pre-edit fields would
+	/// open the editor on stale words — and a save from there coalesces onto
+	/// the same patch and replaces the queued edit (docs/offline.md, "A queued
+	/// patch is what the editor reopens on").
 	pub fn cached(&self, resource: &str) -> Option<String> {
 		if resource == "views/notes" {
 			return self.cached_notes();
@@ -447,7 +454,27 @@ impl Shell {
 		if resource.starts_with("views/") {
 			return raw.map(|v| self.without_deleted(&v));
 		}
-		raw
+		match (view_id(resource), raw) {
+			(Some(id), Some(view)) => Some(self.with_queued_patch(id, &view)),
+			(_, raw) => raw,
+		}
+	}
+
+	/// A note's view with the patch the journal still holds for it folded over
+	/// the fields — title, body, parents. Everything else stays the node's
+	/// word, **`value_hash` most of all**: that names the version of record a
+	/// save is measured against, and the patch has not landed (see
+	/// [`fold_patch`]).
+	fn with_queued_patch(&self, id: &str, view: &str) -> String {
+		let resource = format!("chunks/{id}/patch");
+		if !self.live.mlock().resources.contains(&resource) {
+			return view.to_owned();
+		}
+		let patch = self.cache.mlock().get(&resource).map(str::to_owned);
+		match patch.as_deref().and_then(|p| fold_patch(view, p)) {
+			Some(folded) => folded,
+			None => view.to_owned(),
+		}
 	}
 
 	/// The cached notes list with queued creates on top and queued deletes
@@ -1351,7 +1378,8 @@ async fn resync_walk(shell: &Arc<Shell>) -> Vec<crate::notify::Item> {
 		// …but never over a pending write: what the member typed offline
 		// stays what they see, and the node's version lands after the drain.
 		// Only a whole-value write is pending *here*: a queued patch's words
-		// live at `chunks/<id>/patch`, which this walk never touches.
+		// live at `chunks/<id>/patch`, which this walk never touches — and a
+		// read folds them back over this view (`Shell::cached`).
 		let value = format!("chunks/{}/value", row.id);
 		if !is_pending(&value)
 			&& let Ok(Some(v)) = handle.request(&value, None).await
@@ -1370,6 +1398,64 @@ async fn resync_walk(shell: &Arc<Shell>) -> Vec<crate::notify::Item> {
 
 /// A view row's id, wherever the row shape keeps it.
 fn row_id(row: &serde_json::Value) -> Option<&str> { row.get("id")?.as_str() }
+
+/// The id a **view** read names: `chunks/<id>`, and nothing below it — not a
+/// value, not a patch, not a diff, not a list.
+fn view_id(resource: &str) -> Option<&str> {
+	let id = resource.strip_prefix("chunks/")?;
+	if id.is_empty() || id.contains('/') {
+		return None;
+	}
+	Some(id)
+}
+
+/// A view with a **queued patch**'s fields folded over it — the read an
+/// editor gets offline, where the queue holds what was typed and the mirror
+/// holds what the node last said (`docs/offline.md`).
+///
+/// Title, body and parents are the patch's — **when it carries them**: a
+/// patch's fields are all optional, and a field it doesn't name is left as
+/// the node has it. Everything else is the node's, and **`value_hash` is not
+/// a field a patch touches**: it names the *version of record*, which is what
+/// the next save is measured against. Hashing the patched text instead would
+/// hand the node a version no note ever had, and every save made from this
+/// view would be refused — or land as a phantom conflict copy.
+///
+/// `None` when there is nothing to fold: bytes that aren't JSON objects, or
+/// a patch that names no field at all.
+fn fold_patch(view: &str, patch: &str) -> Option<String> {
+	let mut out: serde_json::Value = serde_json::from_str(view).ok()?;
+	let patch: serde_json::Value = serde_json::from_str(patch).ok()?;
+	let fields = patch.as_object()?;
+	let body = fields.get("body").and_then(|b| b.as_str());
+	let title = fields.get("title").and_then(|t| t.as_str());
+	let parents = fields.get("parents").filter(|p| p.is_array());
+	if body.is_none() && title.is_none() && parents.is_none() {
+		return None;
+	}
+
+	let view = out.as_object_mut()?;
+	if let Some(body) = body {
+		view.insert("body".into(), serde_json::json!(body));
+	}
+	// A view's title and parents are two of its props, so those are edited
+	// where they live — the rest of the map (the ref, the shares, whatever
+	// else the node extracted) is left exactly as it was.
+	let props = view.entry("props").or_insert_with(|| serde_json::json!({}));
+	if !props.is_object() {
+		*props = serde_json::json!({});
+	}
+	let props = props.as_object_mut()?;
+	if let Some(title) = title {
+		props.insert("title".into(), serde_json::json!(title));
+	}
+	if let Some(parents) = parents {
+		props.insert("parents".into(), parents.clone());
+	}
+
+	// `value_hash` is not among them, on purpose: it is the version of record.
+	serde_json::to_string(&out).ok()
+}
 
 /// The fields a **patch** carries — `{title?, body?, parents?, base}`
 /// (`slepau/chunk/src/db/dbchunk.rs`), the one shape an editor's save and a
@@ -1835,6 +1921,94 @@ mod tests {
 		let rows: Vec<serde_json::Value> =
 			serde_json::from_str(&shell.cached("views/notes").unwrap()).unwrap();
 		assert_eq!(rows.len(), 2, "both queued patches synthesize rows");
+	}
+
+	/// **A queued patch is what the editor reopens on.** Offline, a view read is
+	/// answered from the mirror; the queue holds the edit at
+	/// `chunks/<id>/patch`, a resource the read never touches — so the editor
+	/// would open on the node's pre-edit fields, and a save from there
+	/// coalesces onto the same patch (`client/src/journal.rs::Log::push_at`,
+	/// newest wins) and silently replaces the queued edit. A read of
+	/// `chunks/<id>` folds the patch's fields over the view's instead
+	/// (`docs/offline.md`).
+	///
+	/// **The base stays the node's `value_hash`** — the version of record, which
+	/// is what the next save is measured against. Hashing the patched text would
+	/// name a version no note ever had: a refusal, or a phantom conflict copy,
+	/// on every offline reopen.
+	#[test]
+	fn a_queued_patch_is_what_a_note_view_read_answers_with() {
+		let shell = shell("patch_overlay");
+		let id = "niloj_muruz";
+		let view_of = |id: &str| {
+			format!(
+				r#"{{"id":"{id}","modified":7,"props":{{"title":"THINGS TO DO","ref":"things-to-do","parents":["babab_dabab"]}},"body":"- contact paper\n","value_hash":"8811"}}"#
+			)
+		};
+		let view = view_of(id);
+		shell.cache_set(&format!("chunks/{id}"), &view);
+
+		// Nothing queued: the node's own view, byte for byte
+		assert_eq!(
+			shell.cached(&format!("chunks/{id}")).as_deref(),
+			Some(view.as_str())
+		);
+
+		// The member typed offline, and the queue holds it: the fields an editor
+		// opens on now, and the base it opens them at — a patch's `base` names the
+		// version it was edited from, which is the node's `value_hash`
+		let patch = format!(
+			r#"{{"title":"THINGS TO DO!","body":"- contact paper\n- milk\n","parents":["babab_dabab","kajad_dokot"],"base":"8811"}}"#
+		);
+		shell.cache_set(&format!("chunks/{id}/patch"), &patch);
+		shell.set_queue(1, vec![format!("chunks/{id}/patch")]);
+
+		let read: serde_json::Value =
+			serde_json::from_str(&shell.cached(&format!("chunks/{id}")).unwrap()).unwrap();
+		assert_eq!(read["props"]["title"], "THINGS TO DO!");
+		assert_eq!(read["body"], "- contact paper\n- milk\n");
+		assert_eq!(
+			read["props"]["parents"],
+			serde_json::json!(["babab_dabab", "kajad_dokot"])
+		);
+		// What the node sent that a patch doesn't name is the node's still
+		assert_eq!(read["props"]["ref"], "things-to-do");
+		assert_eq!(read["modified"], 7);
+		// **The node's version of record, not a hash of the patched text**
+		assert_eq!(read["value_hash"], "8811");
+
+		// …so a save made from what was read is exactly what is queued: the fields
+		// the editor holds, and the base they were read at
+		assert_eq!(resave(&read), patch, "nothing is lost by coalescing");
+
+		// A note with no queued patch is untouched
+		let other = view_of("kajad_dokot");
+		shell.cache_set("chunks/kajad_dokot", &other);
+		assert_eq!(
+			shell.cached("chunks/kajad_dokot").as_deref(),
+			Some(other.as_str())
+		);
+
+		// …and neither is one whose patch has *left* the queue: what landed is the
+		// node's from then on, through the ordinary ack → refresh path
+		shell.set_queue(0, vec![]);
+		assert_eq!(
+			shell.cached(&format!("chunks/{id}")).as_deref(),
+			Some(view.as_str())
+		);
+	}
+
+	/// `pages/fields.js::patch_of`'s shape: every field the editor holds, in the
+	/// order a save sends them, then the base when the view names one.
+	fn resave(view: &serde_json::Value) -> String {
+		let field = |v: &serde_json::Value| serde_json::to_string(v).unwrap();
+		format!(
+			r#"{{"title":{},"body":{},"parents":{},"base":{}}}"#,
+			field(&view["props"]["title"]),
+			field(&view["body"]),
+			field(&view["props"]["parents"]),
+			field(&view["value_hash"]),
+		)
 	}
 
 	#[test]

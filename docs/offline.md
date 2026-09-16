@@ -44,13 +44,21 @@ Rules the walk keeps:
 - **A pending write is never clobbered.** A whole value the journal still
   covers keeps the member's bytes; the box's version lands after the
   drain, through the ordinary ack → refresh path.
-- **A queued patch is not laid over the view this walk refreshes.** The
-  walk asks the box for `chunks/<id>`, and a queued edit lives at
-  `chunks/<id>/patch` — a resource the walk never touches. On a cold
-  offline reopen an editor reads the node's pre-edit fields while the
-  queue holds the edit, and a save made from there coalesces onto the same
-  patch and replaces it. Creates have no such gap (`docs/notes.md`
-  §Known residuals). Named, not half-built.
+- **A queued patch is what the editor reopens on.** The walk asks the box
+  for `chunks/<id>`, and a queued edit lives at `chunks/<id>/patch` — a
+  resource the walk never touches, so one note is answered by two reads. A
+  read of `chunks/<id>` therefore lays the queued patch's fields over the
+  cached view's — title, body and parents — and **the base stays the
+  node's**: `value_hash` names the version of record, and the patch has not
+  landed. A hash of the patched text would name a version no note ever had,
+  and every save made from that editor would be refused, or land as a
+  phantom conflict copy. Folded, the editor opens on what was typed, and a
+  save made from it is the patch's own fields against the same base — it
+  coalesces onto the resource and loses nothing (`client/src/journal.rs`,
+  `Log::push_at`). Both field clients fold where they answer a cached read:
+  the app's core (`Shell::cached`, `app/src-tauri/src/core/mod.rs`) and the
+  web (`view_with_patch`, `web/apps/chunk/store.js`). Creates have no such
+  gap.
 - **A pending create is never "dead".** An id the box's list doesn't know
   is only removed if the journal isn't carrying it.
 - Notes are text; a household's worth is megabytes. The mirror has no cap.

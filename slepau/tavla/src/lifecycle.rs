@@ -22,7 +22,7 @@ use axum::{
 	Extension, Json, Router,
 	body::{Body, Bytes, to_bytes},
 	extract::{Path as AxumPath, State},
-	http::{HeaderMap, Request, StatusCode, header},
+	http::{HeaderMap, Request, StatusCode, Uri, header},
 	response::{IntoResponse, Response},
 	routing::{get, post},
 };
@@ -534,7 +534,13 @@ async fn a_turns_own_thinking_goes_back_upstream() {
 		.iter()
 		.find(|m| m.get("tool_calls").is_some())
 		.expect("the call it made is in the prompt");
-	assert_eq!(call["reasoning_content"], "I should tell the librarian");
+	// The step's own thinking, verbatim — *and* the box's aside about the
+	// tools it reached for: the aside is part of the step on every device
+	// (`view::project`) and in the tree, so it is part of what goes back.
+	assert_eq!(
+		call["reasoning_content"],
+		"I should tell the librarian\n[Using tools: tell_librarian]\n\n"
+	);
 	assert_eq!(
 		messages
 			.iter()
@@ -593,14 +599,18 @@ async fn a_client_that_hangs_up_mid_answer_still_gets_it_saved() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_attachment_reaches_the_model_and_the_transcript_keeps_it() {
 	const PIC: &str = "hobab_dabab_kizuz_bogab";
-	const PIXELS: &[u8] = b"\x89PNG\r\n\x1a\nfake pixels";
+	const PIXELS: &[u8] = b"\xFF\xD8\xFFpixels";
 
-	// A stand-in kurji: one picture, served to whoever holds a token.
-	async fn picture(AxumPath(id): AxumPath<String>) -> Response {
+	// A stand-in kurji: one picture, served to whoever holds a token — the
+	// type on the `HEAD` and the bytes on the rung a model reads.
+	async fn picture(uri: Uri, AxumPath(id): AxumPath<String>) -> Response {
 		if id != PIC {
 			return (StatusCode::NOT_FOUND, "no such record").into_response();
 		}
-		([(header::CONTENT_TYPE, "image/png")], PIXELS).into_response()
+		if uri.query() == Some("type=image/jpeg&max=1000_2&strict=1") {
+			return ([(header::CONTENT_TYPE, "image/jpeg")], PIXELS).into_response();
+		}
+		[(header::CONTENT_TYPE, "image/jpeg")].into_response()
 	}
 
 	let _keep_sender_alive = pings();
@@ -649,7 +659,7 @@ async fn an_attachment_reaches_the_model_and_the_transcript_keeps_it() {
 		parts[1]["image_url"]["url"]
 			.as_str()
 			.unwrap()
-			.starts_with("data:image/png;base64,"),
+			.starts_with("data:image/jpeg;base64,"),
 		"the bytes, inlined: {body}"
 	);
 

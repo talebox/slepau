@@ -96,7 +96,7 @@ impl ConversationTree {
 		if let Some(pid) = parent_id {
 			if pid < self.nodes.len() {
 				for &child_idx in &self.nodes[pid].children {
-					if messages_match(&self.nodes[child_idx].message, &message) {
+					if same_node(&self.nodes[child_idx].message, &message) {
 						return child_idx;
 					}
 				}
@@ -104,7 +104,7 @@ impl ConversationTree {
 		} else {
 			// Check roots
 			for (idx, node) in self.nodes.iter().enumerate() {
-				if node.parent_id.is_none() && messages_match(&node.message, &message) {
+				if node.parent_id.is_none() && same_node(&node.message, &message) {
 					return idx;
 				}
 			}
@@ -432,6 +432,27 @@ impl ConversationTree {
 	}
 }
 
+/// Two messages are one node when they are the same *message*: the same
+/// words, the same files, the same calls — and, when the one being added
+/// brought thinking of its own, the same thinking.
+///
+/// Thinking is compared only on the side that has some. A client replaying
+/// its history sends none (`proxy::chat_endpoint` zeroes it at the door), and
+/// demanding it there would make every replay a new branch. But an answer the
+/// reasoned its way to twice, from two different thoughts, is two answers: a
+/// retry would otherwise fold the new one onto the old and leave every device
+/// showing thinking that was thrown away.
+fn same_node(existing: &Message, incoming: &Message) -> bool {
+	if !messages_match(existing, incoming) {
+		return false;
+	}
+	match incoming.reasoning_content.as_deref() {
+		None | Some("") => true,
+		Some(thinking) => existing.reasoning_content.as_deref() == Some(thinking),
+	}
+}
+
+/// The message-shaped half of identity: what a client can echo back.
 pub fn messages_match(a: &Message, b: &Message) -> bool {
 	if a.role != b.role {
 		return false;

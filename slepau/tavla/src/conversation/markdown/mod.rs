@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use common::proquint::Quintable;
 
 use super::tree::{ClientMetrics, ConversationNode, ConversationTree};
-use crate::types::{Attachment, FunctionCall, Message, Role, ToolCall};
+use crate::types::{Attachment, FunctionCall, Message, Role, ToolCall, media_id};
 
 #[cfg(test)]
 mod tests;
@@ -51,10 +51,6 @@ mod tests;
 /// sent upstream for history (`proxy::inject_params`). A message that carries
 /// files trails `[File: name /kurji/<id>]` clauses — the same footprint
 /// `claims.rs` reads to keep the bytes in kurji from being collected.
-///
-/// An assistant message that thought first leads with a `[Thinking: …]`
-/// clause — part of the transcript, kept here and on every device, and never
-/// sent upstream for history (`proxy::inject_params`).
 pub fn to_markdown(tree: &ConversationTree) -> String {
 	let mut out = String::new();
 
@@ -418,9 +414,10 @@ fn one_file_clause(s: &str) -> Option<(&str, Attachment)> {
 	let (name, used) = scan_clause(body, ' ')?;
 	let url = body[used..].strip_suffix(']')?;
 	// Only a record we could have: a media id, spelled the way the registry
-	// and the claims reconciler spell it.
+	// and the claims reconciler spell it (`types::media_id`, the one
+	// spelling this box writes, fetches and claims).
 	let id = url.strip_prefix("/kurji/")?;
-	if u64::from_quint(id).is_err() {
+	if !media_id(id) {
 		return None;
 	}
 	Some((&s[..start], Attachment {

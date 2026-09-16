@@ -114,6 +114,19 @@ it costs animation, never the message.
   to stay a token-exact continuation of what the engine already holds, and
   history goes without any — the prompt carries thinking only for steps
   after the last user message.
+- **Files are references, and the prompt is the only place bytes land**
+  (`src/attachments.rs`): a message carries `attachments` — media ids in
+  kurji — the transcript shows them as chips and thumbnails, the file keeps
+  a `[File: <name> /kurji/<id>]` clause, and `src/claims.rs` reads that
+  clause so GC keeps the bytes. A turn asks kurji what each record *is* (a
+  `HEAD`: the type and the size, never the name the uploader gave it) and
+  then hands the model what it can take: a picture at the rung a vision
+  model reads (JPEG, ~1000px — never the original, which history would
+  re-send every turn) when `models.vision` is on, a text file's own words,
+  and a name with its route for anything else (a pdf, a zip, a movie).
+  Bounds: 8 files per message, 4 MiB per picture, 64 KiB per text file and
+  256 KiB of words per prompt; past them the file is named, not inlined, and
+  a fetch that fails is a sentence in the prompt rather than a failed turn.
 
 Inside the Talebox app the shell's core carries `/tavla/stream` beside
 chunk's and kurji's (`app/readme.md`), read-only with its own cache, so

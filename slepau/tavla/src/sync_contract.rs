@@ -460,9 +460,9 @@ async fn a_scripted_turn_reads_whole_at_every_point() {
 	);
 	assert_eq!(
 		reasoning_of(&messages[1]),
-		Some("they keep the dates"),
+		Some("they keep the dates\n[Using tools: tell_librarian]\n\n"),
 		"the thinking the device watched is in the tree now — nothing to keep \
-		 on the side\n{v}"
+		 on the side, the aside included\n{v}"
 	);
 	assert_eq!(messages[1]["parts"][0]["kind"], "reasoning");
 	assert_eq!(

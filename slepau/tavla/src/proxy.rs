@@ -194,8 +194,10 @@ struct TurnState {
 	auth_cookie: Option<String>,
 	/// What this turn's attachments resolved to, by media id — the tool loop
 	/// asks upstream once per round, and the same picture shouldn't cross the
-	/// wire again (`crate::attachments`).
-	media: crate::attachments::Cache,
+	/// wire again (`crate::attachments`). Behind an `Arc` because the resolve
+	/// is awaited beside `finish`: a Stop has to interrupt a slow kurji, and
+	/// a plain `&self` borrow would make that a borrow error.
+	media: Arc<crate::attachments::Cache>,
 	/// Where everything this turn says goes: the pending message every
 	/// view fetch reads, and the live frames for a plain client
 	/// (`crate::turns`).
@@ -290,19 +292,25 @@ impl TurnState {
 		self.turn.end();
 	}
 
+	/// The way to this turn's files: where kurji is, whose token asks for
+	/// them, what the model can read, and what this turn already resolved.
+	/// Owned (`crate::attachments::Resolver`), so a body can be built while
+	/// the turn is still stoppable.
+	fn resolver(&self) -> attachments::Resolver {
+		attachments::Resolver {
+			client: self.client.clone(),
+			kurji: self.config.kurji_url.clone(),
+			cookie: self.auth_cookie.clone(),
+			cache: self.media.clone(),
+			sees_images: self.config.sees_images(),
+		}
+	}
+
 	/// The request as upstream reads it — the tree's messages, with this
 	/// turn's attachments resolved (`crate::attachments`). The prompt is the
 	/// only place bytes from kurji ever land; the tree keeps references.
-	async fn upstream_body(&self) -> serde_json::Value {
-		attachments::Resolver {
-			client: &self.client,
-			kurji: self.config.kurji_url.as_deref(),
-			cookie: self.auth_cookie.as_deref(),
-			cache: &self.media,
-			sees_images: self.config.sees_images(),
-		}
-		.body(&self.request)
-		.await
+	async fn upstream_body(&self, request: &ChatRequest) -> serde_json::Value {
+		self.resolver().body(request).await
 	}
 
 	/// Stream a proxy-generated note to the client *and* record it as this turn's
@@ -459,7 +467,7 @@ pub async fn chat_endpoint(
 		who: crate::tools::Asker::of(&user_claims),
 		ip: ip.0,
 		auth_cookie: auth_cookie(&headers),
-		media: Default::default(),
+		media: Arc::new(Default::default()),
 		turn,
 		turns: app.turns.clone(),
 		writer: app.writer.clone(),
@@ -672,9 +680,14 @@ fn inject_params(
 	));
 
 	request.messages = std::iter::once(system_msg)
-		.chain(full_history.into_iter().map(|mut m| {
+		.chain(full_history.into_iter().filter_map(|mut m| {
 			m.reasoning_content = None;
-			m
+			// A step that only thought — Stop pressed before it said anything,
+			// a turn that went quiet — is a node the transcript shows
+			// (`view::project`) and a message no backend takes: an assistant
+			// turn with neither words nor a call. The thinking stays in the
+			// tree either way.
+			(!is_silent(&m)).then_some(m)
 		}))
 		.collect();
 
@@ -697,6 +710,16 @@ fn inject_params(
 	if request.tools.is_none() {
 		request.tools = Some(get_tool_definitions(who));
 	}
+}
+
+/// An assistant message with nothing in it at all: no words, no call, no
+/// file. Worth a node (the thinking is the whole of it) and worth nothing to
+/// a model, which refuses such a turn outright.
+fn is_silent(m: &Message) -> bool {
+	m.role == Role::Assistant
+		&& m.content.as_deref().is_none_or(str::is_empty)
+		&& m.tool_calls.is_none()
+		&& m.attachments.is_empty()
 }
 
 /// Settle the reasoning effort this turn runs at, write it on the
@@ -865,7 +888,17 @@ async fn run_stream_loop(mut state: TurnState) {
 	};
 
 	for iteration in 1..=state.max_iterations() {
-		let body = state.upstream_body().await;
+		// Resolving a past's files reads kurji, and a Stop has to interrupt
+		// that too: a wedged media box must not hold a turn nobody can end.
+		let resolver = state.resolver();
+		let request = state.request.clone();
+		let body = tokio::select! {
+			body = resolver.body(&request) => body,
+			_ = turn.cancelled() => {
+				state.finish(None, None);
+				return;
+			},
+		};
 		let response = tokio::select! {
 			r = post_upstream(&state.client, &url, &body) => match r {
 				Ok(res) => res,
@@ -1065,6 +1098,11 @@ async fn process_upstream_stream(
 			{
 				let msg = format!("\n[Using tools: {}]\n\n", names.join(", "));
 				turn.note_thinking(&msg);
+				// …and into the thinking the tree will keep: the aside is part
+				// of the step on every device, saved as well as live, or a
+				// device that watched the turn watches it vanish when the
+				// answer settles.
+				reasoning_accum.push_str(&msg);
 				tool_names_sent = true;
 			}
 		}
@@ -1200,8 +1238,8 @@ async fn run_non_stream_loop(
 		if state.turn.is_cancelled() {
 			return Err("Stopped".to_string());
 		}
-		let response =
-			post_upstream(&state.client, &url, &state.upstream_body().await).await?;
+		let body = state.upstream_body(&state.request.clone()).await;
+		let response = post_upstream(&state.client, &url, &body).await?;
 		let (mut resp, tool_calls) = process_non_stream_response(response).await?;
 
 		match tool_calls {
@@ -1343,6 +1381,12 @@ async fn execute_tool_batch(
 	// instead of a re-render that diverges at the start of this turn. The tree
 	// copy is the transcript's (`view::project`), and it is the only place the
 	// thinking of a finished turn is kept.
+	//
+	// The thinking is the one the stream accumulated, the box's own
+	// `[Using tools: …]` aside included: it is part of the step on every
+	// device, so it is part of the step here. That costs a handful of tokens
+	// the model didn't generate at the tail of this step — right before the
+	// call the aside is about — not a re-render of the turn.
 	let asst_msg =
 		Message::assistant_tool_calls(content, calls.to_vec()).with_reasoning(reasoning);
 	let asst_node_id = state
@@ -1659,6 +1703,54 @@ mod tests {
 		assert_eq!(
 			tree.nodes[3].message.reasoning_content.as_deref(),
 			Some("the results say so")
+		);
+	}
+
+	/// A step that only thought is a node and not a message: the transcript
+	/// shows the thinking, and the prompt drops the empty assistant turn a
+	/// backend would refuse outright (or render as noise, if it is lenient).
+	#[test]
+	fn a_step_that_only_thought_is_never_a_bare_assistant_turn() {
+		let mut tree = ConversationTree::new("quiet_test".to_string(), Default::default());
+		let n1 = tree.add_node(None, Message::user("think about it"));
+		// Stop, mid-thought: the node is a thought and nothing else.
+		tree.add_node(
+			Some(n1),
+			Message::assistant(None).with_reasoning(Some("hmm".into())),
+		);
+
+		let head = tree.head_idx();
+		let mut request = ChatRequest {
+			messages: vec![Message::user("hello?")],
+			tools: None,
+			conversation: Some(tree.id.clone()),
+			anchor: None,
+			detach: false,
+			extra: serde_json::Map::new(),
+		};
+		let who = crate::tools::Asker {
+			keeper: false,
+			tools: Default::default(),
+		};
+		inject_params(&mut request, &tree, head, &who, None);
+
+		let sent = serde_json::to_value(&request.messages).unwrap();
+		assert!(
+			!sent.as_array().unwrap().iter().any(|m| {
+				m["role"] == "assistant"
+					&& m["content"].is_null()
+					&& m.get("tool_calls").is_none()
+			}),
+			"a bare assistant turn is a prompt nothing takes: {sent}"
+		);
+		assert_eq!(sent.as_array().unwrap().len(), 2, "system + the question");
+
+		// The tree kept it: the reason to drop it from the prompt is that it
+		// is already said everywhere else.
+		assert_eq!(tree.nodes.len(), 2);
+		assert_eq!(
+			tree.nodes[1].message.reasoning_content.as_deref(),
+			Some("hmm")
 		);
 	}
 
@@ -2098,7 +2190,7 @@ mod tests {
 			who: Default::default(),
 			ip: IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
 			auth_cookie: None,
-			media: Default::default(),
+			media: Arc::new(Default::default()),
 			turn,
 			turns: turns.clone(),
 			writer: None,

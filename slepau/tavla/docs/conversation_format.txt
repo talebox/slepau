@@ -16,6 +16,7 @@ assistant [1705340015 <node_key>]: [Thinking: a cat, then another\] bigger] [Too
 tool      [1705340020 <node_key> <id_proquint_u16>]: [Image Generated]
 tool      [1705340021 <node_key> <id_proquint_u16>]: [Image Generated]
 assistant [1705340025 <node_key>]: Here is your cat.
+user      [1705340030 <node_key>]: what is this? [File: lake.jpg /kurji/<id_proquint_u64>]
 
 ## Branch 1 (after <node_key> `assistant: Hi there.`)
 user      [1705340030 <node_key>]: Actually, a dog.
@@ -32,6 +33,13 @@ assistant [1705340040 <node_key>]: Sure, here is a dog.
   Thinking is part of the transcript — every device shows it — and is never
   sent upstream as history; only the turn in flight carries its own steps'
   thinking back (`proxy::execute_tool_batch`).
+- A message that carries files *trails* `[File: <name> /kurji/<id>]`, one clause
+  per file, in order. The name is escaped like the thinking's plus the space
+  that ends it; the route is the one `claims.rs` re-derives a conversation's
+  media references from, and the one a device renders with. Only the prompt
+  ever holds the bytes: a turn resolves each reference against kurji
+  (`attachments.rs`), and the tree keeps the reference — a file clause is a
+  claim on the record, so GC leaves the bytes alone.
 - `from` and `to` are strings + first user message they determine the conversation id
   - Ex `from: <ip> + <useragent>` and `to: localhost`, the heuristic for these values should be easily configurable
 - If configured system message is different from the last seen system message in the tree then the new system message should be inserted right before the new incoming user message

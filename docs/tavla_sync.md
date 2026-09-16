@@ -47,7 +47,12 @@ This contract keeps one discipline. State-based, everywhere.
   possibly still unfinished), plus its `node`. A device renders it exactly
   like a message. There is no event vocabulary on the wire to the UI, and
   no field a message has that `pending` doesn't.
-  the wire to the UI.
+- **A message's files are references**: `attachments` is a list of
+  `{id, name, url, image}` — a media record in kurji, a name for the chip,
+  the route it is served at, and whether the *name* says picture (the
+  thumbnail's hint, nothing more; what the model is handed is decided by
+  the record's own type, `slepau/tavla/src/attachments.rs`). The bytes never
+  ride a view, a save or a fact.
 - The box never shows the same node twice: if the finishing save has
   already landed in `messages`, that fetch answers `pending: null`.
   Deduplication is the box's job, never a device's.
@@ -119,7 +124,9 @@ Two rules make that safe:
   the model said, not the ones it thought).
 - **Upstream, thinking stops at the turn.** A step's own thinking goes back
   with it — the tool loop has to stay a token-exact continuation of what the
-  engine already holds — and history goes without any: the prompt carries
+  engine already holds, and the box's own `[Using tools: …]` aside is part
+  of that step (it is part of it on every device too, so the live view and
+  the saved one agree) — and history goes without any: the prompt carries
   thinking only for steps after the last user message, which is exactly the
   turn in flight (`proxy::inject_params`, `proxy::execute_tool_batch`). A
   backend that refuses `reasoning_content` in history, and one that wants its

@@ -74,6 +74,39 @@ fn file(name: &str, id: &str) -> crate::types::Attachment {
 	}
 }
 
+/// An answer the model reasoned its way to twice, from two different
+/// thoughts, is two answers — the second must not fold onto the first, or
+/// every device keeps showing thinking that was thrown away.
+#[test]
+fn the_same_words_from_a_different_thought_are_a_different_answer() {
+	let mut tree = ConversationTree::new("thinking_test".to_string(), mock_metrics());
+	let ask = tree.add_node(None, make_msg(Role::User, Some("is it worth it?")));
+	let said = Message::assistant(Some("Yes.".to_string()));
+
+	let first = tree.add_node(
+		Some(ask),
+		said.clone().with_reasoning(Some("one way".into())),
+	);
+	let second = tree.add_node(
+		Some(ask),
+		said.clone().with_reasoning(Some("another".into())),
+	);
+	assert_ne!(first, second, "two thoughts, two branches");
+
+	// The same answer from the same thought is the same node, as ever.
+	assert_eq!(
+		tree.add_node(
+			Some(ask),
+			said.clone().with_reasoning(Some("one way".into()))
+		),
+		first
+	);
+	// …and a client replaying its history sends no thinking at all
+	// (`proxy::chat_endpoint` zeroes it at the door), which must still land on
+	// the node it came from rather than branching every turn.
+	assert_eq!(tree.add_node(Some(ask), said), first);
+}
+
 #[test]
 fn markdown_roundtrip() {
 	let tree = build_sample_tree();

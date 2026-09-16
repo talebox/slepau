@@ -89,12 +89,56 @@ pub struct FunctionCall {
 /// (`crate::attachments`).
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct Attachment {
-	/// The media record's proquint id.
+	/// The media record's proquint id, as [`media_id`] spells it.
 	pub id: String,
-	/// What the file was called when it was attached. Also where its type is
-	/// read from: the tree keeps no mime, and the name is what the uploader
-	/// said it was.
+	/// What the file was called when it was attached — a label for the
+	/// transcript and the prompt. **Not where its type is read from**: the tree
+	/// keeps no mime, and a name is the uploader's word, so what a file *is*
+	/// comes from the box that holds it ([`crate::attachments`]).
 	pub name: String,
+}
+
+/// Whether `raw` names a media record, spelled the way this box spells them:
+/// a canonical proquint of a u64 — lowercase letters in groups of five, `_`
+/// between them, exactly the spelling `crate::claims` finds in a saved file.
+///
+/// Canonical on purpose. `u64::from_quint` also takes `-` as a separator, and
+/// an id spelled that way fetches fine but is invisible to the registry that
+/// keeps the bytes alive — GC bait. One spelling, checked at one door.
+pub fn media_id(raw: &str) -> bool {
+	let groups: Vec<&str> = raw.split('_').collect();
+	groups.len() == 4
+		&& groups
+			.iter()
+			.all(|g| g.len() == 5 && g.bytes().all(is_quint_letter))
+		&& u64::from_quint(raw).is_ok()
+}
+
+/// The 20 letters a proquint is written in (`REGEX_PROQUINT`'s class).
+fn is_quint_letter(b: u8) -> bool {
+	matches!(
+		b,
+		b'a'
+			| b'i'
+			| b'o'
+			| b'u'
+			| b'b'
+			| b'd'
+			| b'f'
+			| b'g'
+			| b'h'
+			| b'j'
+			| b'k'
+			| b'l'
+			| b'm'
+			| b'n'
+			| b'p'
+			| b'r'
+			| b's'
+			| b't'
+			| b'v'
+			| b'z'
+	)
 }
 
 impl Attachment {
@@ -102,8 +146,8 @@ impl Attachment {
 	/// registry claims.
 	pub fn url(&self) -> String { format!("/kurji/{}", self.id) }
 
-	/// The file's lowercased extension, the one thing we know about its type.
-	pub fn extension(&self) -> String {
+	/// The file's lowercased extension.
+	fn extension(&self) -> String {
 		self
 			.name
 			.rsplit_once('.')
@@ -111,57 +155,14 @@ impl Attachment {
 			.unwrap_or_default()
 	}
 
-	/// A picture a vision model could be handed.
+	/// Whether the *name* says picture — a hint for the transcript's thumbnail
+	/// and the prompt's `!`, never a decision: whether a model is handed bytes
+	/// is kurji's word about the record, not the uploader's about the name.
 	pub fn is_image(&self) -> bool {
 		matches!(
 			self.extension().as_str(),
 			"png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "tif" | "tiff" | "avif" | "heic"
 		)
-	}
-
-	/// A file whose bytes are words: read it and inline it, no vision needed.
-	pub fn is_text(&self) -> bool {
-		matches!(
-			self.extension().as_str(),
-			"txt"
-				| "md"
-				| "markdown"
-				| "csv"
-				| "tsv"
-				| "json"
-				| "toml"
-				| "yaml"
-				| "yml"
-				| "log"
-				| "rs"
-				| "py"
-				| "js"
-				| "ts"
-				| "sh"
-				| "nu"
-				| "html"
-				| "css"
-				| "xml"
-				| "svelte"
-				| "sql"
-				| "ini"
-				| "cfg"
-		)
-	}
-
-	/// The `data:` URL prefix a part has to carry, from the name alone.
-	pub fn mime(&self) -> &'static str {
-		match self.extension().as_str() {
-			"png" => "image/png",
-			"jpg" | "jpeg" => "image/jpeg",
-			"webp" => "image/webp",
-			"gif" => "image/gif",
-			"bmp" => "image/bmp",
-			"tif" | "tiff" => "image/tiff",
-			"avif" => "image/avif",
-			"heic" => "image/heic",
-			_ => "image/png",
-		}
 	}
 }
 
@@ -258,18 +259,14 @@ impl<'de> Deserialize<'de> for Message {
 							let url = match image_url {
 								ImageUrl::Object { url } | ImageUrl::Url(url) => url,
 							};
+							// A part names a record, and nothing else: no foreign URL is
+							// fetched, and inline base64 has nowhere to land. The id is
+							// validated below with every other one, so both spellings of
+							// "attach this file" get the same sentence.
 							let id = url
 								.strip_prefix("/kurji/")
 								.or_else(|| url.strip_prefix("/media/"))
-								.filter(|id| u64::from_quint(id).is_ok())
-								.ok_or_else(|| {
-									D::Error::custom(
-										"image parts have to name a record this box \
-										 keeps: upload the file to /kurji/ first, \
-										 then send its id as `attachments` (or as \
-										 an image_url of /kurji/<id>).",
-									)
-								})?;
+								.unwrap_or(&url);
 							files.push(Attachment {
 								id: id.to_string(),
 								name: id.to_string(),
@@ -281,6 +278,19 @@ impl<'de> Deserialize<'de> for Message {
 			},
 		};
 		attachments.extend(wire.attachments);
+		for file in &attachments {
+			if !media_id(&file.id) {
+				return Err(D::Error::custom(
+					"a message's files have to be records this box keeps: upload the \
+					 file to /kurji/ first, then send its id as `attachments` (or as \
+					 an image_url of /kurji/<id>).",
+				));
+			}
+		}
+		// One file is one file: the same id twice (a part *and* a field, or
+		// twice over) would be fetched and inlined twice.
+		let mut seen = std::collections::HashSet::new();
+		attachments.retain(|f| seen.insert(f.id.clone()));
 
 		Ok(Message {
 			role: wire.role,
@@ -543,15 +553,73 @@ mod tests {
 		}))
 		.unwrap();
 		assert_eq!(m.attachments[0].name, "cat.png");
-		assert!(m.attachments[0].is_image());
-		assert!(!m.attachments[0].is_text());
+		assert!(m.attachments[0].is_image(), "the name says picture");
 		assert!(
-			Attachment {
-				id: "x".into(),
+			!Attachment {
+				id: "hobab_dabab_kizuz_bogab".into(),
 				name: "notes.md".into()
 			}
-			.is_text()
+			.is_image(),
+			"a name is a hint, and this one says words"
 		);
+	}
+
+	/// The door takes one spelling of "this record", and it is the one the
+	/// claims registry can read back out of a saved file.
+	#[test]
+	fn a_file_has_to_name_a_record_we_spell_our_way() {
+		let ask = |files: serde_json::Value| {
+			serde_json::from_value::<Message>(serde_json::json!({
+				"role": "user", "content": "see attached", "attachments": files,
+			}))
+		};
+		let one = |id: &str| serde_json::json!([{ "id": id, "name": "cat.png" }]);
+
+		assert!(ask(one("hobab_dabab_kizuz_bogab")).is_ok());
+		for bad in [
+			// A dashed spelling fetches fine and is invisible to the registry,
+			// which reads `_`: the bytes would be GC bait.
+			"hobab-dabab-kizuz-bogab",
+			// Nothing but a media id — no path, no scheme, no short id.
+			"../../stats",
+			"https://example.com/cat.png",
+			"babab",
+		] {
+			let err = ask(one(bad)).expect_err("refused at the door");
+			assert!(
+				err.to_string().contains("upload the file"),
+				"{bad} should be told where files come from: {err}"
+			);
+		}
+
+		// The same file twice is one attachment: it would otherwise be fetched
+		// and inlined twice.
+		let m = ask(serde_json::json!([
+			{ "id": "hobab_dabab_kizuz_bogab", "name": "cat.png" },
+			{ "id": "hobab_dabab_kizuz_bogab", "name": "cat copy.png" },
+		]))
+		.unwrap();
+		assert_eq!(m.attachments.len(), 1);
+	}
+
+	/// An `image_url` part is a picture the client is *saying* is one — the
+	/// record's own type is what decides (kurji's word, `attachments.rs`).
+	#[test]
+	fn a_parts_array_and_the_attachments_field_are_one_list() {
+		let m: Message = serde_json::from_value(serde_json::json!({
+			"role": "user",
+			"content": [
+				{ "type": "image_url",
+					"image_url": { "url": "/kurji/hobab_dabab_kizuz_bogab" } },
+			],
+			"attachments": [{ "id": "hobab_dabab_kizuz_bogab", "name": "cat.png" }],
+		}))
+		.unwrap();
+		assert!(
+			m.content.is_none(),
+			"a message with only a file says nothing"
+		);
+		assert_eq!(m.attachments.len(), 1, "one file, named once");
 	}
 
 	#[test]

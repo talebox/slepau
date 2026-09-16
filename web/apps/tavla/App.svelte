@@ -1,15 +1,20 @@
 <script>
-	import { onMount } from "svelte"
+	import { onDestroy, onMount } from "svelte"
 	import Takeover from "@comps/Takeover.svelte"
+	import PassedSince from "@comps/PassedSince.svelte"
 	import {
 		messages, busy, error, send, stop, new_chat, switch_chat, delete_chat, rename_chat,
-		conversations, current_id, sidebar_open,
+		conversations, current_id, sidebar_open, transcript, user_settings,
 		thinking, thinking_changed, set_thinking,
 		attachments, uploading, attach, unattach,
+		search_chats, copy_export,
 	} from "./store.js"
 	import { autoscroll } from "./lib/autoscroll.js"
 	import { autogrow } from "./lib/autogrow.js"
 	import { touch } from "./lib/env.js"
+	import { clean, latest, step, split } from "./lib/search.js"
+	import { href as export_href, file_name } from "./lib/export_md.js"
+	import { absolute, iso } from "./lib/time.js"
 	import UserMessage from "./UserMessage.svelte"
 	import AssistantMessage from "./AssistantMessage.svelte"
 	import FileChips from "./FileChips.svelte"
@@ -109,6 +114,87 @@
 		return c.title || "New chat"
 	}
 
+	/** What the box answers as, for the empty state (`models.big_name`,
+	 *  `assistant.name` behind it). Until the view lands it is the model. */
+	$: model = $user_settings?.model || "the model"
+
+	// ── Search (docs/tavla.md §3) ───────────────────────────────────────
+	// The input sits at the top of the drawer and its answers *replace* the
+	// list while there is a query in it: one list, one place to look, nothing
+	// to close afterwards. The finding is the box's (`search` on the socket);
+	// this side owns the query, the ticket, and where the cursor stands
+	// (lib/search.js, tested bare).
+	const SEARCH_DEBOUNCE = 120
+
+	let query = ""
+	/** The rows the box answered with, and the query they answer. */
+	let hits = []
+	let asked = ""
+	let search_failed = false
+	/** Which row Enter opens: the top hit until the arrows move. */
+	let cursor = 0
+	const tickets = latest()
+	let search_timer = null
+
+	/** A query in the box means results: the list is the answers now. */
+	$: searching = clean(query) !== ""
+	/** The answer on screen is the answer to *this* query — so an empty list
+	 *  is "nothing matches" and not "not back yet". */
+	$: answered = searching && asked === clean(query)
+
+	function on_search_input(e) {
+		// The box's own text, whatever order Svelte runs the binding and this
+		// handler in; assigning it here keeps both halves honest.
+		query = e?.currentTarget?.value ?? query
+		clearTimeout(search_timer)
+		// A ticket per keystroke: an answer for a query already typed past is
+		// nobody's business when it lands.
+		const ticket = tickets.take()
+		const q = clean(query)
+		if (!q) {
+			clear_search()
+			return
+		}
+		search_timer = setTimeout(() => ask(q, ticket), SEARCH_DEBOUNCE)
+	}
+
+	async function ask(q, ticket) {
+		const answer = await search_chats(q)
+		if (!tickets.current(ticket)) return
+		hits = answer.hits
+		asked = q
+		search_failed = !answer.ok
+		cursor = 0
+	}
+
+	/** Leave the search state: the empty input, the list as it was. */
+	function clear_search() {
+		clearTimeout(search_timer)
+		tickets.take()
+		query = ""
+		hits = []
+		asked = ""
+		search_failed = false
+		cursor = 0
+	}
+
+	function search_key(e) {
+		if (e.key === "Escape") {
+			e.preventDefault()
+			clear_search()
+			return
+		}
+		if (!searching || !hits.length) return
+		if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+			e.preventDefault()
+			cursor = step(cursor, hits.length, e.key === "ArrowDown" ? 1 : -1)
+		} else if (e.key === "Enter") {
+			// Enter opens the top hit, or the one the arrows are standing on.
+			e.preventDefault()
+			open((hits[cursor] ?? hits[0]).id)
+		}
+	}
+
 	/** Newest first, under the day it was last touched. */
 	function group_by_day(list) {
 		const now = new Date()
@@ -132,14 +218,56 @@
 	$: groups = group_by_day($conversations)
 
 	function open(id) {
+		clear_search()
 		switch_chat(id)
 		if (narrow) sidebar_open.set(false)
 	}
 
 	function start_new() {
+		clear_search()
 		new_chat()
 		if (narrow) sidebar_open.set(false)
 	}
+
+	// ── The header: the room's name, and the ⋯ ────────────────────────
+	/** The header titles the room (`docs/tavla.md` §9, P4): the name a person
+	 *  gave it, else the first thing asked in it. */
+	$: room = $transcript?.title || "New chat"
+
+	/** A chat exists once its first send saves — before that there is no
+	 *  transcript to leave. */
+	$: exportable = !!$current_id && ($transcript?.seq ?? 0) > 0
+
+	let menu_open = false
+	/** The copy item's quiet confirmation: "" | "copied" | "failed". */
+	let copy_state = ""
+	let copy_timer = null
+	let menu_el
+
+	function close_menu() {
+		menu_open = false
+	}
+
+	/** A click anywhere else puts the menu away. */
+	function on_window_click(e) {
+		if (menu_open && menu_el && !menu_el.contains(e.target)) close_menu()
+	}
+
+	/** …and so does Escape, from wherever the focus is. */
+	function on_window_keydown(e) {
+		if (menu_open && e.key === "Escape") close_menu()
+	}
+
+	async function copy_md() {
+		clearTimeout(copy_timer)
+		copy_state = (await copy_export($current_id)) ? "copied" : "failed"
+		copy_timer = setTimeout(() => (copy_state = ""), 1600)
+	}
+
+	onDestroy(() => {
+		clearTimeout(search_timer)
+		clearTimeout(copy_timer)
+	})
 
 	/** The row being renamed, and the name as typed. */
 	let renaming = null
@@ -195,6 +323,11 @@
 	})()
 </script>
 
+<!-- A click anywhere but the menu puts it away, and so does Escape, wherever
+     focus is. Svelte wants this at the top level, so it stands before the app
+     rather than inside it. -->
+<svelte:window on:click={on_window_click} on:keydown={on_window_keydown} />
+
 <!-- `tavla` is the style scope: index.scss nests everything under it, so
      the sheet can ride along into the shell without touching the chrome. -->
 <main
@@ -213,60 +346,112 @@
 		     must not wear them (there is no gear in front of it to dodge). -->
 		<aside class="sidebar" class:serration-pad={!narrow} class:drawer={narrow}>
 			<div class="sidebar-top" class:notch-clear={!narrow}>
-				<button class="new-chat-btn" on:click={start_new}>+ New chat</button>
-				{#if narrow}
-					<button class="conv-act close" on:click={() => sidebar_open.set(false)} title="Close">✕</button>
-				{/if}
+				<!-- Search first, the new chat under it: the input is the one
+				     thing a hand reaches for without looking, and it stays put
+				     while its answers replace the list below. -->
+				<input
+					class="conv-search"
+					type="search"
+					placeholder="Search chats"
+					aria-label="Search chats"
+					enterkeyhint="search"
+					autocomplete="off"
+					bind:value={query}
+					on:input={on_search_input}
+					on:keydown={search_key}
+				/>
+				<div class="sidebar-new">
+					<button class="new-chat-btn" on:click={start_new}>+ New chat</button>
+					{#if narrow}
+						<button class="conv-act close" on:click={() => sidebar_open.set(false)} title="Close">✕</button>
+					{/if}
+				</div>
 			</div>
 			<nav class="conv-list">
-				{#if !$conversations.length}
-					<p class="conv-empty">Nothing yet. Ask something.</p>
-				{/if}
-				{#each groups as g (g.label)}
-					<h3 class="conv-group">{g.label}</h3>
-					{#each g.items as conv (conv.id)}
+				{#if searching}
+					{#each hits as hit, i (hit.id)}
+						{@const t = split(hit.title, asked)}
+						{@const s = split(hit.snippet, asked)}
 						<div
 							class="conv-item"
+							class:active={hit.id === $current_id}
+							class:cursor={i === cursor}
 							role="button"
 							tabindex="0"
-							class:active={conv.id === $current_id}
-							class:confirming={confirming === conv.id}
-							on:click={() => open(conv.id)}
-							on:keydown={(e) => e.key === "Enter" && open(conv.id)}
+							title={hit.title}
+							on:click={() => open(hit.id)}
+							on:keydown={(e) => e.key === "Enter" && open(hit.id)}
 						>
-							{#if conv.running}
-								<span class="conv-spinner" />
-							{/if}
-							{#if renaming === conv.id}
-								<input
-									class="conv-rename"
-									bind:value={rename_text}
-									use:select_all
-									maxlength="80"
-									placeholder={conv_title(conv)}
-									on:keydown={rename_key}
-									on:blur={finish_rename}
-									on:click|stopPropagation
-								/>
-							{:else if confirming === conv.id}
-								<span class="conv-title">Delete this chat?</span>
-								<button class="conv-act yes" on:click|stopPropagation={() => confirm_delete(conv.id)}>Delete</button>
-								<button class="conv-act" on:click|stopPropagation={() => (confirming = null)}>Keep</button>
-							{:else}
-								<span class="conv-title">{conv_title(conv)}</span>
-								<span class="conv-acts">
-									<button
-										class="conv-act"
-										title={conv.running ? "Still answering" : "Rename"}
-										disabled={conv.running}
-										on:click|stopPropagation={() => start_rename(conv)}
-									>✎</button>
-									<button class="conv-act" title="Delete" on:click|stopPropagation={() => ask_delete(conv)}>✕</button>
-								</span>
+							<span class="conv-text">
+								<span class="conv-title">{t.before}{#if t.hit}<b>{t.hit}</b>{/if}{t.after}</span>
+								{#if hit.snippet}<span class="conv-snippet">{s.before}{#if s.hit}<b>{s.hit}</b>{/if}{s.after}</span>{/if}
+							</span>
+							{#if hit.at}
+								<time class="conv-at" datetime={iso(hit.at)} title={absolute(hit.at)}>
+									<PassedSince epoch_seconds={hit.at} /> ago
+								</time>
 							{/if}
 						</div>
+					{:else}
+						<!-- Nothing while the answer is still coming: an empty
+						     list is not the same sentence as "nothing matches". -->
+						{#if answered && !search_failed}
+							<p class="conv-empty">Nothing matches.</p>
+						{/if}
 					{/each}
-				{/each}
+					{#if answered && search_failed}
+						<p class="conv-empty">Couldn't search just now.</p>
+					{/if}
+				{:else}
+					{#if !$conversations.length}
+						<p class="conv-empty">Nothing yet. Ask something.</p>
+					{/if}
+					{#each groups as g (g.label)}
+						<h3 class="conv-group">{g.label}</h3>
+						{#each g.items as conv (conv.id)}
+							<div
+								class="conv-item"
+								role="button"
+								tabindex="0"
+								class:active={conv.id === $current_id}
+								class:confirming={confirming === conv.id}
+								on:click={() => open(conv.id)}
+								on:keydown={(e) => e.key === "Enter" && open(conv.id)}
+							>
+								{#if conv.running}
+									<span class="conv-spinner" />
+								{/if}
+								{#if renaming === conv.id}
+									<input
+										class="conv-rename"
+										bind:value={rename_text}
+										use:select_all
+										maxlength="80"
+										placeholder={conv_title(conv)}
+										on:keydown={rename_key}
+										on:blur={finish_rename}
+										on:click|stopPropagation
+									/>
+								{:else if confirming === conv.id}
+									<span class="conv-title">Delete this chat?</span>
+									<button class="conv-act yes" on:click|stopPropagation={() => confirm_delete(conv.id)}>Delete</button>
+									<button class="conv-act" on:click|stopPropagation={() => (confirming = null)}>Keep</button>
+								{:else}
+									<span class="conv-title">{conv_title(conv)}</span>
+									<span class="conv-acts">
+										<button
+											class="conv-act"
+											title={conv.running ? "Still answering" : "Rename"}
+											disabled={conv.running}
+											on:click|stopPropagation={() => start_rename(conv)}
+										>✎</button>
+										<button class="conv-act" title="Delete" on:click|stopPropagation={() => ask_delete(conv)}>✕</button>
+									</span>
+								{/if}
+							</div>
+						{/each}
+					{/each}
+				{/if}
 			</nav>
 		</aside>
 	{/if}
@@ -275,7 +460,7 @@
 		<header class="serration-pad">
 			<div class="header-left notch-clear">
 				<button class="ghost icon" on:click={() => sidebar_open.set(!$sidebar_open)} title="Chats">☰</button>
-				<h1>Tavla</h1>
+				<h1 title={room}>{room}</h1>
 			</div>
 			<div class="header-right">
 				<select
@@ -292,6 +477,38 @@
 					<option value="high">Thinking: High</option>
 					<option value="max">Thinking: Max</option>
 				</select>
+				{#if exportable}
+					<!-- The transcript leaving the page: the file itself, and the
+					     same bytes on the clipboard. Quiet until the header is
+					     hovered — and standing there on a touch screen, which has no
+					     hover to reveal it with. -->
+					<div class="conv-menu" bind:this={menu_el}>
+						<button
+							class="ghost icon menu-btn"
+							title="This chat"
+							aria-haspopup="menu"
+							aria-expanded={menu_open}
+							on:click={() => (menu_open = !menu_open)}
+						>⋯</button>
+						{#if menu_open}
+							<div class="menu" role="menu">
+								<a
+									class="menu-item"
+									role="menuitem"
+									href={export_href($current_id)}
+									download={file_name(room)}
+									on:click={close_menu}
+								>Download .md</a>
+								<button class="menu-item" role="menuitem" on:click={copy_md}>
+									Copy .md{#if copy_state === "copied"}<span class="tick"> ✓</span>{/if}
+								</button>
+								{#if copy_state === "failed"}
+									<p class="menu-note">Couldn't copy, select it by hand.</p>
+								{/if}
+							</div>
+						{/if}
+					</div>
+				{/if}
 			</div>
 		</header>
 
@@ -305,7 +522,10 @@
 		<section class="log" use:autoscroll={{ busy: $busy, id: $current_id }}>
 			{#if !$messages.length}
 				<div class="empty">
-					<h2>Ask anything</h2>
+					<!-- The model is named, not described: what the household calls
+					     it (`models.big_name`, `assistant.name` behind it — the box
+					     answers both in the `user` view, `docs/tavla.md` §0). -->
+					<h2>Ask {model} anything</h2>
 					<p>The model can search the web, run commands, generate images &amp; charts, check the weather…</p>
 				</div>
 			{/if}
@@ -358,3 +578,168 @@
 		</footer>
 	</div>
 </main>
+
+<!-- The drawer's search and the header's ⋯: scoped here, so the rules load with
+     the island and touch nothing else in the shell. Everything else in the app
+     is `index.scss`'s, under `main.tavla`. -->
+<style>
+	/* ── The header titles the room ──────────────────────────────────── */
+	main.tavla .chat-area header .header-left {
+		flex: 1;
+		min-width: 0;
+	}
+
+	/* A long name is one line that ends in an ellipsis, not a header that
+	   grows or wraps (the whole name is the h1's own `title`). */
+	main.tavla .chat-area header h1 {
+		min-width: 0;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	/* ── Search: the input on top, the new chat under it ─────────────── */
+	main.tavla .sidebar .sidebar-top {
+		flex-direction: column;
+		align-items: stretch;
+		gap: 0.3rem;
+	}
+
+	main.tavla .sidebar .sidebar-new {
+		display: flex;
+		align-items: center;
+		gap: 0.3rem;
+	}
+
+	main.tavla .sidebar .conv-search {
+		width: 100%;
+		box-sizing: border-box;
+		margin: 0;
+		padding: 0.35rem 0.55rem;
+		font: inherit;
+		font-size: 0.85rem;
+		color: inherit;
+		background: var(--background-body, #202b38);
+		border: 1px solid var(--border, #526980);
+		border-radius: 0.4rem;
+		outline: none;
+	}
+
+	main.tavla .sidebar .conv-search:focus {
+		border-color: #d0a34c;
+	}
+
+	/* A result row is a title over an excerpt, with the time beside them. */
+	main.tavla .sidebar .conv-text {
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 0.05rem;
+	}
+
+	main.tavla .sidebar .conv-text .conv-title {
+		flex: 0 0 auto;
+	}
+
+	main.tavla .sidebar .conv-snippet {
+		font-size: 0.75rem;
+		opacity: 0.6;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	main.tavla .sidebar .conv-at {
+		flex-shrink: 0;
+		align-self: flex-start;
+		font-size: 0.7rem;
+		opacity: 0.5;
+	}
+
+	/* The match, wherever it is in the row. */
+	main.tavla .sidebar .conv-item b {
+		font-weight: 600;
+		color: #d0a34c;
+	}
+
+	/* Where the arrows stand; the top hit until they move. */
+	main.tavla .sidebar .conv-item.cursor {
+		opacity: 1;
+		background: var(--background-body, #202b38);
+	}
+
+	/* ── The header's ⋯ and its menu ─────────────────────────────────── */
+	main.tavla .chat-area header .conv-menu {
+		position: relative;
+		display: flex;
+	}
+
+	/* Quiet until the header is hovered or something in it has focus — a touch
+	   screen has no hover, so it stands there instead. */
+	main.tavla .chat-area header .menu-btn {
+		opacity: 0;
+		transition: opacity 0.15s ease;
+	}
+
+	main.tavla .chat-area header:hover .menu-btn,
+	main.tavla .chat-area header:focus-within .menu-btn,
+	main.tavla .chat-area header .menu-btn[aria-expanded="true"] {
+		opacity: 0.8;
+	}
+
+	@media (hover: none) {
+		main.tavla .chat-area header .menu-btn {
+			opacity: 0.8;
+		}
+	}
+
+	main.tavla .chat-area header .menu {
+		position: absolute;
+		top: calc(100% + 0.3rem);
+		right: 0;
+		z-index: 50;
+		display: flex;
+		flex-direction: column;
+		min-width: 9.5rem;
+		padding: 0.25rem;
+		background: var(--background-alt, #1a242f);
+		border: 1px solid var(--border, #526980);
+		border-radius: 0.4rem;
+		box-shadow: 0 0.4rem 1rem rgba(0, 0, 0, 0.35);
+	}
+
+	main.tavla .chat-area header .menu-item {
+		display: block;
+		width: 100%;
+		box-sizing: border-box;
+		margin: 0;
+		padding: 0.4rem 0.6rem;
+		font: inherit;
+		font-size: 0.85rem;
+		text-align: left;
+		color: inherit;
+		text-decoration: none;
+		background: none;
+		border: none;
+		border-radius: 0.25rem;
+		cursor: pointer;
+		opacity: 0.85;
+	}
+
+	main.tavla .chat-area header .menu-item:hover {
+		opacity: 1;
+		background: var(--background-body, #202b38);
+	}
+
+	main.tavla .chat-area header .tick {
+		color: #d0a34c;
+	}
+
+	main.tavla .chat-area header .menu-note {
+		max-width: 13rem;
+		margin: 0.2rem 0.4rem 0.3rem;
+		font-size: 0.72rem;
+		opacity: 0.6;
+	}
+</style>

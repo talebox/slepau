@@ -1,8 +1,10 @@
 <script>
 	import { tick } from "svelte"
+	import PassedSince from "@comps/PassedSince.svelte"
 	import { busy, edit_user, delete_message } from "./store.js"
 	import { autogrow } from "./lib/autogrow.js"
 	import { touch } from "./lib/env.js"
+	import { absolute, iso } from "./lib/time.js"
 	import FileChips from "./FileChips.svelte"
 
 	export let msg
@@ -80,4 +82,35 @@
 			>✕</button>
 		</div>
 	{/if}
+
+	<!-- When it was said (`at`), on hover: the box's own stamp for the node
+	     the view keyed this message by (`docs/tavla.md` §9, P4). -->
+	{#if msg.at}
+		<time class="at" datetime={iso(msg.at)} title={absolute(msg.at)}>
+			<PassedSince epoch_seconds={msg.at} /> ago
+		</time>
+	{/if}
 </article>
+
+<style>
+	/* The stamp is quiet: always in the DOM — so nothing jumps when it fades in
+	   — and it arrives with the hover that already brings the action row. */
+	.at {
+		align-self: flex-end;
+		opacity: 0;
+		transition: opacity 0.15s ease;
+		font-size: 0.72rem;
+		white-space: nowrap;
+	}
+
+	article:hover .at,
+	article:focus-within .at {
+		opacity: 0.5;
+	}
+
+	@media (hover: none) {
+		.at {
+			opacity: 0.5;
+		}
+	}
+</style>

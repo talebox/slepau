@@ -1,5 +1,6 @@
 <script>
 	import { onDestroy } from "svelte"
+	import PassedSince from "@comps/PassedSince.svelte"
 	import { busy, retry, delete_message } from "./store.js"
 	import { has_running_tool } from "./lib/parts.js"
 	import { render_md_blocks } from "./lib/markdown.js"
@@ -7,6 +8,7 @@
 	import { inline_charts } from "./lib/inline_charts.js"
 	import { export_images } from "./lib/export_images.js"
 	import { copy_code } from "./lib/copy_code.js"
+	import { absolute, iso } from "./lib/time.js"
 	import FileChips from "./FileChips.svelte"
 
 	export let msg
@@ -280,4 +282,36 @@
 			>✕</button>
 		</div>
 	{/if}
+
+	<!-- When it was said (`at`), on hover — the node's own stamp, off the box
+	     (`docs/tavla.md` §9, P4). A turn still running carries the moment it
+	     started; the save dates the message it settles into. -->
+	{#if msg.at}
+		<time class="at" datetime={iso(msg.at)} title={absolute(msg.at)}>
+			<PassedSince epoch_seconds={msg.at} /> ago
+		</time>
+	{/if}
 </article>
+
+<style>
+	/* The stamp is quiet: always in the DOM — so nothing jumps when it fades in
+	   — and it arrives with the hover that already brings the action row. */
+	.at {
+		align-self: flex-start;
+		opacity: 0;
+		transition: opacity 0.15s ease;
+		font-size: 0.72rem;
+		white-space: nowrap;
+	}
+
+	article:hover .at,
+	article:focus-within .at {
+		opacity: 0.5;
+	}
+
+	@media (hover: none) {
+		.at {
+			opacity: 0.5;
+		}
+	}
+</style>

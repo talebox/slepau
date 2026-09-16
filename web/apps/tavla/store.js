@@ -143,6 +143,52 @@ export const messages = derived(
 	},
 )
 
+// ── Search ────────────────────────────────────────────────────────────
+/**
+ * The member's own chats holding `query` (`docs/tavla.md` §3): an **ask** on
+ * the socket — a value in, at most twenty rows back — and not a subscription.
+ * Nothing is held: an answer belongs to the query that asked for it, and the
+ * drawer drops a stale one by ticket (`lib/search.js`).
+ *
+ * Resolves `{ ok, hits }`; a box that refused or a socket that never answered
+ * is `{ ok: false }` with nothing to show, never a rejection the caller has to
+ * catch around every keystroke.
+ */
+export async function search_chats(query) {
+	try {
+		const [rows] = await socket.send_promise({
+			resource: "search",
+			value: JSON.stringify({ q: query }),
+		})
+		return { ok: true, hits: Array.isArray(rows) ? rows : [] }
+	} catch (error) {
+		return { ok: false, error, hits: [] }
+	}
+}
+
+// ── Export (the transcript, as markdown) ───────────────────────────────
+/** The markdown the box renders for this conversation — the same bytes the
+ *  file holds (`GET /conversations/<id>/export`, `docs/tavla.md` §2). */
+export async function export_md(id) {
+	const answer = await fetchE(`/tavla/conversations/${id}/export`)
+	return answer.text()
+}
+
+/**
+ * The same bytes on the clipboard. Resolves whether they got there: a browser
+ * that refuses the clipboard (no permission, no gesture) is a false, not an
+ * exception every caller has to catch.
+ */
+export async function copy_export(id) {
+	try {
+		await navigator.clipboard.writeText(await export_md(id))
+		return true
+	} catch (e) {
+		console.error("couldn't copy the transcript:", e)
+		return false
+	}
+}
+
 // ── Errors (tavla's toast: a bubble at the log's end) ─────────────────
 const errors = writable(new Map())
 
@@ -158,7 +204,10 @@ function set_in(store, id, value) {
 export const error = derived([errors, current_id], ([$errors, $id]) => ($id ? $errors.get($id) ?? null : null))
 
 function fail(id, e) {
-	const text = e?.message || String(e)
+	// `fetchE` rejects with "<status> <body>": the table is the box's business,
+	// the sentence is the person's (docs/tavla.md §8 — no HTTP jargon on a
+	// screen). A body that is already a sentence is left exactly as it is.
+	const text = (e?.message || String(e)).replace(/^\d{3}\s+/, "")
 	if (id) set_in(errors, id, text)
 	else console.error(text)
 }

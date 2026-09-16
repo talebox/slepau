@@ -32,7 +32,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use common::utils::MutexRecover;
+use common::utils::{MutexRecover, get_secs};
 use futures::Stream;
 use tokio::sync::{broadcast, watch};
 
@@ -184,6 +184,11 @@ impl Turn {
 					role: ViewRole::Assistant,
 					content: String::new(),
 					node,
+					// When the answer started. The finishing save dates the
+					// message by the node it settles on, the way the key is
+					// rekeyed there too — the turn's own stamp is the honest one
+					// while it streams.
+					at: get_secs(),
 					parts: Vec::new(),
 					attachments: Vec::new(),
 				},
@@ -549,12 +554,16 @@ mod tests {
 			.start("anna", "babab_babab", Some("babad".into()), "bafab".into())
 			.unwrap();
 
-		// Fresh: an empty assistant message with the minted node. (No `parts`
-		// key while there are none — the field is skipped when empty.)
+		// Fresh: an empty assistant message with the minted node and the moment
+		// the answer started. (No `parts` key while there are none — the field
+		// is skipped when empty.) The stamp is a placeholder the way the key
+		// is: the finishing save dates the message by the node it settles on.
 		let p = serde_json::to_value(turn.pending()).unwrap();
+		let at = p["at"].as_u64().expect("a pending carries when it started");
+		assert!(at > 0);
 		assert_eq!(
 			p,
-			json!({ "role": "assistant", "content": "", "node": "bafab" })
+			json!({ "role": "assistant", "content": "", "node": "bafab", "at": at })
 		);
 
 		turn.delta(&json!({}), Some("Let me look. "), Some("hmm"));
@@ -596,6 +605,7 @@ mod tests {
 		let v = serde_json::to_value(turn.pending()).unwrap();
 		assert_eq!(v["role"], "assistant");
 		assert_eq!(v["node"], "bafab");
+		assert_eq!(v["at"].as_u64(), Some(at), "the turn's own stamp stands");
 		assert!(v.get("thinking").is_none());
 		assert_eq!(v["parts"][0]["kind"], "reasoning");
 		assert_eq!(v["parts"][1]["kind"], "text");

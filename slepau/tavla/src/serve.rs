@@ -232,6 +232,10 @@ fn member_routes(prefix: &str) -> Router<AppState> {
 				.layer::<_, std::convert::Infallible>(required()),
 		)
 		.route(
+			&format!("{prefix}/conversations/{{id}}/export"),
+			get(ends::export_conversation).layer::<_, std::convert::Infallible>(required()),
+		)
+		.route(
 			&format!("{prefix}/conversations/{{id}}/turn"),
 			delete(ends::stop_turn).layer::<_, std::convert::Infallible>(required()),
 		)

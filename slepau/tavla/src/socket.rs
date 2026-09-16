@@ -11,7 +11,12 @@
 //!   carries the rest, message-shaped. A well-formed id nobody saved yet is
 //!   the empty transcript, not an error — a chat exists once its first send
 //!   saves.
-//! - `user` → `{ effort }`, the default new chats start at.
+//! - `user` → `{ effort, model }` — the default new chats start at, and the
+//!   name the box answers as (the empty state greets with it; the web never
+//!   reads a knob).
+//! - `search` → the member's own chats holding a query: an **ask**
+//!   (`docs/tavla.md` §3) — `{"q": "…"}` in, `[{id, title, snippet, at}]`
+//!   back, at most [`view::SEARCH_LIMIT`] rows.
 //!
 //! Everything on the wire to devices is a view or a bare ping, sent
 //! through [`ping`] and scoped to the one user it concerns: every save
@@ -31,9 +36,11 @@ use axum::{
 	extract::{ConnectInfo, State, WebSocketUpgrade},
 	response::Response,
 };
-use common::socket::{
-	ResourceMessage, ResourceSender, SocketMessage, SocketOpts, upgrade_socket,
+use common::{
+	knobs,
+	socket::{ResourceMessage, ResourceSender, SocketMessage, SocketOpts, upgrade_socket},
 };
+use serde::{Deserialize, Serialize};
 
 use crate::{
 	conversation::{
@@ -131,10 +138,59 @@ pub fn dispatch(
 		return Ok(Some((&transcript).into()));
 	}
 	if resource == "user" {
-		return Ok(Some((&settings::load(user).view()).into()));
+		return Ok(Some((&user_view(user)).into()));
+	}
+	if resource == "search" {
+		// An ask: a value in, a value back. A value that isn't one is an
+		// empty query — nothing to look for, nothing to say.
+		let ask: Ask = m
+			.value
+			.as_deref()
+			.and_then(|v| serde_json::from_str(v).ok())
+			.unwrap_or_default();
+		let rows = view::search(user, &ask.q);
+		return Ok(Some((&rows).into()));
 	}
 
 	Err(format!("Resource '{resource}' not recognized"))
+}
+
+/// What `search` takes on the wire: the query. `{"q": "…"}` — a missing or
+/// unreadable value is the empty query, which finds nothing.
+#[derive(Debug, Default, Deserialize)]
+struct Ask {
+	#[serde(default)]
+	q: String,
+}
+
+/// The `user` view: the defaults new chats start at, and the name the box
+/// answers as.
+#[derive(Debug, Serialize)]
+struct UserView {
+	effort: String,
+	/// `models.big_name`, and `assistant.name` behind it (`docs/tavla.md`
+	/// §0) — the empty state names the model with this, so the web never has
+	/// to know a knob key, let alone an address.
+	model: String,
+}
+
+fn user_view(user: &str) -> UserView {
+	UserView {
+		effort: settings::load(user).view().effort,
+		model: model_name(),
+	}
+}
+
+/// What the box answers as: what the household calls its model, and behind
+/// it what the assistant calls itself. Read now rather than at boot, so a
+/// super who renames either from a phone is heard on the next view.
+fn model_name() -> String {
+	let named = knobs::text("models.big_name");
+	if named.is_empty() {
+		knobs::text("assistant.name")
+	} else {
+		named
+	}
 }
 
 #[cfg(test)]
@@ -146,6 +202,15 @@ mod tests {
 	fn msg(resource: &str) -> SocketMessage {
 		SocketMessage {
 			resource: resource.into(),
+			..Default::default()
+		}
+	}
+
+	/// The wire's ask: `{resource: "search", value: "{\"q\": …}"}`.
+	fn ask(q: &str) -> SocketMessage {
+		SocketMessage {
+			resource: "search".into(),
+			value: Some(serde_json::json!({ "q": q }).to_string()),
 			..Default::default()
 		}
 	}
@@ -198,5 +263,71 @@ mod tests {
 		assert!(!valid_id("a/b"));
 		assert!(!valid_id(".."));
 		assert!(!valid_id("settings.json"));
+	}
+
+	/// The empty state names the model with what the `user` view carries —
+	/// never a knob key, never an address (`docs/tavla.md` §0).
+	#[test]
+	fn the_user_view_names_the_model() {
+		let turns = Turns::new();
+		let r = dispatch(msg("user"), &turns, "anna").unwrap().unwrap();
+		let model = value_json(&r)["model"]
+			.as_str()
+			.expect("the view names the model")
+			.to_string();
+		assert!(!model.is_empty(), "a name, not an address");
+		assert!(!model.contains("://"), "never a URL");
+		assert!(
+			model == knobs::text("models.big_name") || model == knobs::text("assistant.name"),
+			"models.big_name, assistant.name behind it — got {model}"
+		);
+	}
+
+	/// Search is the member's own files: another member's chats are not there
+	/// to find, whichever spelling of the query is asked.
+	#[test]
+	fn search_finds_the_members_own_words_and_nobody_elses() {
+		let (mine, theirs) = ("socket_search_tester", "socket_search_other");
+		let id = crate::conversation::u32_to_proquint(0x5EA4C0DE);
+		let mut tree = ConversationTree::new(id.clone(), Default::default());
+		tree.add_node(None, crate::types::Message::user("the lake photo please"));
+		crate::conversation::save_conversation(None, mine, &mut tree).unwrap();
+		let mut other = ConversationTree::new(id.clone(), Default::default());
+		other.add_node(None, crate::types::Message::user("the lake photo please"));
+		crate::conversation::save_conversation(None, theirs, &mut other).unwrap();
+
+		let turns = Turns::new();
+		let r = dispatch(ask("LAKE"), &turns, mine).unwrap().unwrap();
+		let rows = value_json(&r);
+		assert_eq!(
+			rows.as_array().map(Vec::len),
+			Some(1),
+			"one chat, mine: {rows}"
+		);
+		assert_eq!(rows[0]["id"], serde_json::json!(id));
+		assert!(rows[0]["snippet"].as_str().unwrap().contains("lake"));
+		assert!(rows[0]["at"].is_u64());
+
+		// Theirs is theirs: the same words under another name are nowhere.
+		let r = dispatch(ask("lake"), &turns, theirs).unwrap().unwrap();
+		assert_eq!(value_json(&r).as_array().map(Vec::len), Some(1));
+		let r = dispatch(ask("lake"), &turns, "nobody_with_files")
+			.unwrap()
+			.unwrap();
+		assert_eq!(value_json(&r), serde_json::json!([]));
+
+		// Nothing to look for is nothing found — and never an error.
+		for q in ["", "   "] {
+			let r = dispatch(ask(q), &turns, mine).unwrap().unwrap();
+			assert_eq!(value_json(&r), serde_json::json!([]), "{q:?}");
+		}
+		// A value that isn't an ask at all reads as the empty query.
+		let r = dispatch(msg("search"), &turns, mine).unwrap().unwrap();
+		assert_eq!(value_json(&r), serde_json::json!([]));
+
+		for user in [mine, theirs] {
+			std::fs::remove_dir_all(crate::config::data_dir().join("conversations").join(user))
+				.ok();
+		}
 	}
 }

@@ -16,7 +16,7 @@
 
 use serde::Serialize;
 
-use super::tree::ConversationTree;
+use super::{list_conversations, tree::ConversationTree};
 use crate::types::{Role, truncate_preview};
 
 /// How many characters of the first message make the sidebar title.
@@ -72,6 +72,10 @@ pub struct ViewMessage {
 	/// Key of the last tree node in this message: the anchor a fork names,
 	/// and what `drop` takes to remove the message.
 	pub node: String,
+	/// When the message was said — Unix seconds, the node's own stamp. The
+	/// same node the key names, so the two agree; a chat shows it on hover
+	/// (`docs/tavla.md` §9, P4).
+	pub at: u64,
 	#[serde(skip_serializing_if = "Vec::is_empty")]
 	pub parts: Vec<Part>,
 	/// Files the message carried — the user's uploads, as media references.
@@ -228,6 +232,7 @@ pub fn project(tree: &ConversationTree, upto: Option<&str>) -> Vec<ViewMessage> 
 					role: ViewRole::User,
 					content: msg.content.clone().unwrap_or_default(),
 					node: node.key.clone(),
+					at: node.timestamp,
 					parts: Vec::new(),
 					attachments: msg.attachments.iter().map(AttachmentView::of).collect(),
 				});
@@ -237,6 +242,7 @@ pub fn project(tree: &ConversationTree, upto: Option<&str>) -> Vec<ViewMessage> 
 					role: ViewRole::Assistant,
 					content: String::new(),
 					node: node.key.clone(),
+					at: node.timestamp,
 					parts: Vec::new(),
 					attachments: Vec::new(),
 				});
@@ -281,6 +287,7 @@ pub fn project(tree: &ConversationTree, upto: Option<&str>) -> Vec<ViewMessage> 
 					}
 				}
 				a.node = node.key.clone();
+				a.at = node.timestamp;
 				// The box attaches nothing to its own words, but a fork or a
 				// foreign writer could: dropping them here would be the view
 				// lying about what the message said.
@@ -299,6 +306,7 @@ pub fn project(tree: &ConversationTree, upto: Option<&str>) -> Vec<ViewMessage> 
 						t.done = true;
 					}
 					a.node = node.key.clone();
+					a.at = node.timestamp;
 				}
 			},
 		}
@@ -352,6 +360,152 @@ pub fn summary(tree: &ConversationTree, running: bool) -> Summary {
 		effort: tree.metrics.effort.clone(),
 		running,
 	}
+}
+
+/// One row of `search` (`docs/tavla.md` §3): the conversation, its title, the
+/// excerpt the match sits in, and when that was said — Unix seconds.
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+pub struct Hit {
+	pub id: String,
+	pub title: String,
+	/// A one-line excerpt around the first match — empty when only the title
+	/// matched, because the title is the excerpt then. A device picks the
+	/// match back out of whichever of the two it shows.
+	pub snippet: String,
+	pub at: u64,
+}
+
+/// How many rows a search answers with: a screenful (`docs/tavla.md` §3).
+pub const SEARCH_LIMIT: usize = 20;
+
+/// How much of a message a row shows on either side of the match.
+const SNIPPET_BEFORE: usize = 30;
+const SNIPPET_AFTER: usize = 110;
+
+/// The member's own conversations that hold `q`, newest first, at most
+/// [`SEARCH_LIMIT`] rows.
+///
+/// Plain substring, case-folded both sides — the house's taste
+/// (`slepau/kurji/src/socket.rs` folds the same way) — over the title and
+/// over the words on the visible path. Thinking is not searched and neither
+/// are tool results: copy and search see the words the model *said*
+/// (`docs/tavla_sync.md`, Thinking). Indexed retrieval — lanli's embedding
+/// space, `docs/anchor.md`'s "tavla retrieval" — is the seam this leaves
+/// open.
+///
+/// Every path in here is the caller's own directory: a member searching
+/// reaches `conversations/<member>/` and nothing beside it.
+pub fn search(user: &str, q: &str) -> Vec<Hit> {
+	let q = q.trim();
+	if q.is_empty() {
+		return Vec::new();
+	}
+	list_conversations(user)
+		.iter()
+		.filter_map(|tree| hit(tree, q))
+		.take(SEARCH_LIMIT)
+		.collect()
+}
+
+/// One conversation's row, or `None` when `q` is nowhere in it.
+fn hit(tree: &ConversationTree, q: &str) -> Option<Hit> {
+	let title = title(tree);
+	let matched = visible_path(tree, None)
+		.into_iter()
+		.map(|i| &tree.nodes[i])
+		.find(|node| {
+			matches!(node.message.role, Role::User | Role::Assistant)
+				&& node
+					.message
+					.content
+					.as_deref()
+					.is_some_and(|c| find_fold(c, q).is_some())
+		});
+	let snippet = matched
+		.and_then(|node| node.message.content.as_deref())
+		.map(|c| excerpt(c, q))
+		.unwrap_or_default();
+	// A name a person gave the room is a match on its own — the sidebar
+	// names things so they can be found again.
+	if snippet.is_empty() && find_fold(&title, q).is_none() {
+		return None;
+	}
+	Some(Hit {
+		id: tree.id.clone(),
+		title,
+		snippet,
+		// When the matched message was said; a title-only match is dated by
+		// the conversation's own last word.
+		at: matched.map_or(tree.metrics.last_seen, |node| node.timestamp),
+	})
+}
+
+/// A search excerpt: one line, [`SNIPPET_BEFORE`] characters of run-up and
+/// [`SNIPPET_AFTER`] after the first match, `…` where it was cut.
+fn excerpt(content: &str, q: &str) -> String {
+	let flat = content.replace('\n', " ");
+	let Some((start, end)) = find_fold(&flat, q) else {
+		return truncate_preview(&flat, SNIPPET_AFTER);
+	};
+	let head = floor_boundary(&flat, start.saturating_sub(SNIPPET_BEFORE));
+	let tail = ceil_boundary(&flat, end + SNIPPET_AFTER);
+	format!(
+		"{}{}{}",
+		if head > 0 { "…" } else { "" },
+		flat[head..tail].trim(),
+		if tail < flat.len() { "…" } else { "" }
+	)
+}
+
+/// A string as search compares it: per-char lowercase, so every byte of the
+/// fold belongs to exactly one char of the original and a match can be cut
+/// back out of the text a person reads.
+fn fold(s: &str) -> String { s.chars().flat_map(char::to_lowercase).collect() }
+
+/// Where `q` sits in `text`, case-folded; `None` when it isn't there. The
+/// span comes back in `text`'s own bytes, so it can frame a snippet.
+fn find_fold(text: &str, q: &str) -> Option<(usize, usize)> {
+	let needle = fold(q);
+	if needle.is_empty() {
+		return None;
+	}
+	let hay = fold(text);
+	let at = hay.find(&needle)?;
+	let ends = at + needle.len();
+	// Walk the original and its fold together — one step per char — so the
+	// folded span lands back on the text the row will show.
+	let mut folded = 0usize;
+	let mut start = None;
+	let mut end = text.len();
+	for (i, c) in text.char_indices() {
+		if folded >= ends {
+			end = i;
+			break;
+		}
+		if start.is_none() && folded >= at {
+			start = Some(i);
+		}
+		folded += c.to_lowercase().map(char::len_utf8).sum::<usize>();
+	}
+	Some((start?, end))
+}
+
+/// The largest char boundary at or before `at`.
+fn floor_boundary(s: &str, at: usize) -> usize {
+	let mut i = at.min(s.len());
+	while !s.is_char_boundary(i) {
+		i -= 1;
+	}
+	i
+}
+
+/// The smallest char boundary at or after `at`.
+fn ceil_boundary(s: &str, at: usize) -> usize {
+	let mut i = at.min(s.len());
+	while !s.is_char_boundary(i) {
+		i += 1;
+	}
+	i
 }
 
 #[cfg(test)]
@@ -429,6 +583,7 @@ mod tests {
 			role: ViewRole::Assistant,
 			content: text.to_string(),
 			node: node.to_string(),
+			at: 0,
 			parts: vec![Part::Text {
 				text: text.to_string(),
 				full: text.to_string(),
@@ -626,5 +781,102 @@ mod tests {
 		assert_eq!(msgs[0].content, "thanks");
 		assert_eq!(msgs[1].content, "Bye");
 		assert_eq!(t.nodes.iter().filter(|n| n.parent_id.is_none()).count(), 2);
+	}
+
+	// ── Search: the words a person said, folded (docs/tavla.md §3) ────────
+
+	#[test]
+	fn a_search_finds_the_words_said_whatever_the_case() {
+		let t = tree();
+		let row = hit(&t, "LAKE").expect("the first question says lake");
+		assert_eq!(row.id, "view_test");
+		assert_eq!(row.title, "find the lake photo please");
+		assert!(row.snippet.contains("lake photo"), "{}", row.snippet);
+		assert_eq!(row.at, t.nodes[0].timestamp, "dated by the node it matched");
+
+		// The answer's own words are searched the same way, and the excerpt
+		// comes from the node the match is in.
+		let row = hit(&t, "found").expect("the answer says Found");
+		assert!(row.snippet.contains("Found it"), "{}", row.snippet);
+		assert_eq!(row.at, t.nodes[3].timestamp);
+
+		assert!(hit(&t, "zeppelin").is_none(), "nothing said that");
+	}
+
+	#[test]
+	fn a_search_reads_the_visible_path_and_never_the_thinking() {
+		let mut t = tree();
+		// A branch the head left behind: still in the tree, not in the chat.
+		t.add_node(
+			Some(3),
+			Message::assistant(Some("the zeppelin was a branch".into())),
+		);
+		// The head is the thread the chat shows; the branch stays in the tree.
+		t.set_head(Some(5));
+		assert!(
+			hit(&t, "zeppelin").is_none(),
+			"a branch off the head is not what the conversation says"
+		);
+
+		// Thinking is a part of the transcript, not a word the model said.
+		let mut t = tree();
+		let u = t.add_node(None, Message::user("another thread"));
+		t.add_node(
+			Some(u),
+			Message::assistant(Some("yes".into()))
+				.with_reasoning(Some("consider the zeppelin".into())),
+		);
+		assert!(hit(&t, "zeppelin").is_none(), "search sees what was said");
+
+		// A tool result is a machine's words, not the model's.
+		assert!(
+			hit(&tree(), "[1]").is_none(),
+			"tool results are not searched"
+		);
+	}
+
+	#[test]
+	fn a_search_matches_the_name_a_person_gave_the_room() {
+		let mut t = tree();
+		t.metrics.title = Some("Groceries".into());
+		t.metrics.last_seen = 42;
+		let row = hit(&t, "grocer").expect("the title is the room's name");
+		assert_eq!(row.title, "Groceries");
+		assert_eq!(row.snippet, "", "the title is the excerpt then");
+		assert_eq!(row.at, 42, "a title-only match is dated by the last word");
+	}
+
+	#[test]
+	fn an_excerpt_frames_the_match_on_one_line() {
+		let content = format!(
+			"{}\nthe lake photo is in there, somewhere {}",
+			"x".repeat(80),
+			"y".repeat(120)
+		);
+		let out = excerpt(&content, "LAKE");
+		assert!(!out.contains('\n'), "a row is one line: {out}");
+		assert!(out.contains("the lake photo"), "{out}");
+		assert!(out.starts_with('…') && out.ends_with('…'), "{out}");
+
+		// A match near the start keeps its head; one near the end keeps its tail.
+		let out = excerpt("the lake photo\nand more", "lake");
+		assert_eq!(out, "the lake photo and more");
+		let out = excerpt(&format!("lake {}", "y".repeat(200)), "lake");
+		assert!(out.starts_with("lake ") && out.ends_with('…'), "{out}");
+	}
+
+	/// The fold is per char, so a match can be cut back out of the original —
+	/// including a char whose lowercase is a different length ('İ' folds to
+	/// two chars, one of them combining).
+	#[test]
+	fn a_match_is_found_on_a_char_boundary_whatever_the_script() {
+		let (start, end) = find_fold("İstanbul", "stan").expect("stan is in İstanbul");
+		assert_eq!(&"İstanbul"[start..end], "stan");
+
+		let (start, end) = find_fold("un café très fort", "CAFÉ").expect("folded");
+		assert_eq!(&"un café très fort"[start..end], "café");
+
+		assert!(find_fold("un café", "").is_none(), "nothing to look for");
+		assert!(find_fold("", "café").is_none());
 	}
 }

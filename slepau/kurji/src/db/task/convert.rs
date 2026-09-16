@@ -276,6 +276,12 @@ fn transcode(
 		SourceKind::Audio => {
 			transcode_audio(meta, v, path_in, path_part, path_out, _ref, threads)
 		},
+		// A document's words: the registry's text reader, and nothing between
+		// it and the artifact — there are no pixels here to crop, size or
+		// encode, so no `raster_pass`
+		SourceKind::Document if plan::targets_text(v) => {
+			extract_text(meta, path_in, path_part, path_out, _ref)
+		},
 		// Everything else is a still: whoever can open it writes an intermediate
 		// raster, and one shared pass crops, resizes and encodes it
 		other => match extract::opener(other, &meta._type) {
@@ -597,6 +603,62 @@ fn extract_command(
 }
 
 fn strip_ext(path: &Path) -> PathBuf { path.with_extension("") }
+
+/// One text reader call, and the artifact *is* what it writes: `pdftotext`
+/// reads the whole document, one form feed (poppler's own page marker)
+/// between pages — which is also what lets a reader count how far it got and
+/// say so (`tavla`'s "pages 1-8 of 40").
+///
+/// No intermediate and no `raster_pass`, deliberately: every *picture* build
+/// ends there because one place must decide size, crop and format, and words
+/// have none of those to decide.
+fn extract_text(
+	meta: &FileMeta,
+	path_in: &Path,
+	path_part: &Path,
+	path_out: &Path,
+	_ref: VersionReference,
+) -> Converted {
+	let Some(tool_name) = extract::text_opener(SourceKind::Document) else {
+		return Err((
+			_ref,
+			format!("No way to read '{}' as text on this server.", meta._type).into(),
+		));
+	};
+	// A stale `.part` from a crashed task is not an input, and the tool gets
+	// a file that isn't there rather than one it has to decide about
+	std::fs::remove_file(path_part).ok();
+	let command = text_command(tool_name, path_in, path_part);
+	info!("Reading {_ref} from '{}' with {tool_name}", meta._type);
+	run_tool(command, tool_name, path_part, &_ref, tool::THUMBNAIL)?;
+	finish_text(path_part, path_out, _ref)
+}
+
+/// How every text reader is driven: `-enc UTF-8` whatever the host's locale
+/// is, the document in, the artifact out. The default page break stays in —
+/// it is poppler's own page marker, and the page count a reader gets out of
+/// the text is the whole reason to keep it.
+fn text_command(
+	tool_name: &str,
+	path_in: &Path,
+	path_part: &Path,
+) -> std::process::Command {
+	let mut command = tool::niced(tool_name);
+	command.args(["-enc", "UTF-8"]).arg(path_in).arg(path_part);
+	command
+}
+
+/// [`finish`], for words: `infer` names a file by its magic and text has
+/// none, so the artifact keeps the type the request asked for. The probe is
+/// [`Probe::unreadable`]'s shape exactly — no pixels, no duration, every
+/// pass marked done — which is also what keeps the boot sweep from coming
+/// back for a text artifact at every boot.
+fn finish_text(path_part: &Path, path_out: &Path, _ref: VersionReference) -> Converted {
+	let (_ref, mut meta_out, path) =
+		finish(path_part, path_out, _ref, false, Some(Probe::unreadable()))?;
+	meta_out._type = extract::TYPE_TEXT.into();
+	Ok((_ref, meta_out, path))
+}
 
 /// The path as the tool must see it: anchored at the cwd, no `.` in front.
 fn absolute(path: &Path) -> PathBuf {
@@ -1553,6 +1615,123 @@ mod test {
 		assert_eq!(
 			extracted_dims(&pdf, "type=image/webp&max=250_2", "pdftoppm"),
 			(250, 125)
+		);
+	}
+
+	/// How the text reader is driven, whatever this box has installed: the
+	/// document in, the artifact out, UTF-8 whatever the locale says, and the
+	/// page break the reader puts between pages left in — that form feed is
+	/// how far a reader got, and the whole reason a trimmed read can say so.
+	#[test]
+	fn the_text_reader_is_driven_at_the_whole_document() {
+		let args = text_command(
+			"pdftotext",
+			Path::new("/in/doc.pdf"),
+			Path::new("/out/x.part"),
+		)
+		.get_args()
+		.map(|a| a.to_string_lossy().to_string())
+		.collect::<Vec<_>>()
+		.join(" ");
+		// (`nice -n 10` may be in front of all of it — the harness's wrapper,
+		// see `tool::niced`)
+		assert!(
+			args.ends_with("-enc UTF-8 /in/doc.pdf /out/x.part"),
+			"{args}"
+		);
+		// No page flags, deliberately: a text version is the whole document
+		// (`plan::targets_text`), and poppler's own breaks are what split it
+		for flag in ["-f", "-l", "-nopgbrk"] {
+			assert!(!args.contains(flag), "{args}");
+		}
+	}
+
+	/// The smallest pdf that actually *reads*: two 200×100pt pages with a line
+	/// of words each. No xref table (poppler reconstructs one, which keeps the
+	/// fixture legible), and the streams' `/Length`s are computed rather than
+	/// counted by hand — a wrong one is exactly the kind of quiet difference
+	/// between two poppler versions a test shouldn't rest on.
+	fn text_pdf() -> String {
+		let streams = [
+			"BT /F1 12 Tf 10 50 Td (the lake trip was 2019) Tj ET",
+			"BT /F1 12 Tf 10 50 Td (and page two) Tj ET",
+		];
+		let mut pdf = String::from("%PDF-1.4\n");
+		pdf.push_str("1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n");
+		pdf.push_str("2 0 obj<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>endobj\n");
+		for (i, _) in streams.iter().enumerate() {
+			pdf.push_str(&format!(
+				"{} 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Contents {} 0 R/Resources<</Font<</F1 7 0 R>>>>>>endobj\n",
+				3 + i,
+				5 + i
+			));
+		}
+		for (i, stream) in streams.iter().enumerate() {
+			pdf.push_str(&format!(
+				"{} 0 obj<</Length {}>>stream\n{stream}\nendstream\nendobj\n",
+				5 + i,
+				stream.len() + 1
+			));
+		}
+		pdf.push_str("7 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\n");
+		pdf.push_str("trailer<</Root 1 0 R>>\n");
+		pdf
+	}
+
+	/// Runs the text reader for real, all the way to a finished artifact.
+	fn extracted_text(source: &Path) -> (String, FileMeta) {
+		let dir = source.parent().unwrap();
+		let meta = FileMeta::from_path(&source.to_path_buf());
+		let converted = extract_text(
+			&meta,
+			source,
+			&dir.join("out.part"),
+			&dir.join("out"),
+			VersionReference::default(),
+		);
+		let (_, meta_out, path) = converted.expect("reading failed");
+		(std::fs::read_to_string(path).unwrap(), meta_out)
+	}
+
+	/// A document's words, end to end: the text the reader wrote *is* the
+	/// artifact, its own type is the one the request named (nothing can sniff
+	/// words), and the page breaks are still in it — one form feed a page is
+	/// what lets a reader count how far it got.
+	#[test]
+	fn a_pdf_with_a_text_layer_comes_out_as_words() {
+		if !extract::available("pdftotext") {
+			return;
+		}
+		let dir = temp_dir("pdftext");
+		let pdf = dir.join("doc.pdf");
+		std::fs::write(&pdf, text_pdf()).unwrap();
+		let (text, meta_out) = extracted_text(&pdf);
+		assert_eq!(meta_out._type.as_ref(), extract::TYPE_TEXT);
+		assert!(text.contains("the lake trip was 2019"), "{text:?}");
+		assert!(text.contains("and page two"), "{text:?}");
+		assert_eq!(
+			text.matches('\u{c}').count(),
+			2,
+			"one break a page: {text:?}"
+		);
+		// Words have no pixels to describe, and the artifact's probe says so
+		// without pretending the file was unreadable
+		let probe = meta_out
+			.probe
+			.expect("a text artifact still describes itself");
+		assert_eq!(probe.dims(), None);
+		assert!(probe.date_read && probe.tags_read && probe.phash_read);
+
+		// A document with no text layer reads as nothing at all — the page
+		// breaks and not one word, which is exactly how a scan is told from a
+		// document
+		let scanned = dir.join("scan.pdf");
+		std::fs::write(&scanned, MINIMAL_PDF).unwrap();
+		let (text, _) = extracted_text(&scanned);
+		assert_eq!(
+			text.matches(char::is_whitespace).count(),
+			text.len(),
+			"a page with no words yields only its break: {text:?}"
 		);
 	}
 

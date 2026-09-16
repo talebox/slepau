@@ -28,6 +28,7 @@ const TOOLS: &[&str] = &[
 	"ffprobe",
 	"pdfinfo",
 	"pdftoppm",
+	"pdftotext",
 	"mutool",
 	"rsvg-convert",
 	"resvg",
@@ -111,6 +112,16 @@ fn candidates(kind: SourceKind, mime: &str) -> &'static [&'static str] {
 	}
 }
 
+/// The tools that can turn a document into *words*, best first — the same
+/// registry question as [`candidates`], asked about text instead of pages.
+///
+/// A different binary for a different answer: `pdftoppm` draws a page,
+/// `pdftotext` reads the whole document and writes its words, one form feed
+/// (poppler's own page marker) between pages. `None` is the usual `Invalid`
+/// at plan time, so a box without poppler degrades with a sentence rather
+/// than a broken conversion.
+const TEXT_TOOLS: &[&str] = &["pdftotext"];
+
 /// Which converter opens `kind`, given the source's mime.
 ///
 /// This is the whole registry: a pdf page, a waveform, an svg render and a
@@ -144,6 +155,21 @@ pub fn fallback(kind: SourceKind, mime: &str, failed: &str) -> Option<&'static s
 		.skip(1)
 		.find(|t| available(t))
 }
+
+/// Who reads `kind`'s words, when the request asked for text instead of a
+/// picture. The counterpart of [`opener`]: one table per shape of answer,
+/// and only a document has words to read today.
+pub fn text_opener(kind: SourceKind) -> Option<&'static str> {
+	match kind {
+		SourceKind::Document => TEXT_TOOLS.iter().copied().find(|t| available(t)),
+		_ => None,
+	}
+}
+
+/// Can this box read `kind` as text at all? The planner's capability check
+/// for `type=text/plain` — the same rule as [`supports`]: no reader is a
+/// 400 that starts working the moment the binary is installed.
+pub fn supports_text(kind: SourceKind) -> bool { text_opener(kind).is_some() }
 
 /// Can this box convert `kind` at all? The planner's capability check.
 pub fn supports(kind: SourceKind, mime: &str) -> bool {
@@ -196,6 +222,16 @@ pub fn raster_format(mime: &str) -> Option<ImageFormat> {
 
 /// `type=auto`: let the client's `Accept` pick the output format.
 pub const TYPE_AUTO: &str = "auto";
+
+/// The one text a document's words can be written as.
+///
+/// An allowlist of one, for [`raster_format`]'s reason: poppler writes plain
+/// text and nothing else, so a key that said `text/markdown` would lie about
+/// the artifact behind it.
+pub const TYPE_TEXT: &str = "text/plain";
+
+/// Is this a target a document's words can be served as?
+pub fn is_text(mime: &str) -> bool { mime == TYPE_TEXT }
 
 /// What `type=auto` may resolve to, best first.
 ///
@@ -409,6 +445,33 @@ mod test {
 			);
 		}
 		assert_eq!(opener(SourceKind::Unknown, "application/zip"), Opener::None);
+	}
+
+	/// The text half of the registry: the same question as [`opener`], and
+	/// the same rule — a box without the binary answers `None`, and the
+	/// planner turns that into a sentence.
+	#[test]
+	fn words_have_their_own_reader() {
+		assert_eq!(
+			text_opener(SourceKind::Document),
+			available("pdftotext").then_some("pdftotext")
+		);
+		assert_eq!(supports_text(SourceKind::Document), available("pdftotext"));
+		// Nothing else has words to read: a picture is a picture, and a video's
+		// frames are the picture path's business
+		for kind in [
+			SourceKind::Raster,
+			SourceKind::Raw,
+			SourceKind::Vector,
+			SourceKind::Video,
+			SourceKind::Audio,
+			SourceKind::Unknown,
+		] {
+			assert_eq!(text_opener(kind), None, "{kind:?} has no words to read");
+		}
+		// One text target, and it is the plain one: poppler writes nothing else
+		assert!(is_text(TYPE_TEXT));
+		assert!(!is_text("text/markdown"));
 	}
 
 	#[test]

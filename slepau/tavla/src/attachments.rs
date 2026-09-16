@@ -8,7 +8,8 @@
 //!
 //! **What a file is, kurji says.** A name is the uploader's word, and an
 //! `image_url` part has no name at all, so the box that holds the bytes is
-//! asked (a `HEAD`: the type and the size, no body), and its answer decides:
+//! asked (a `HEAD`: the type, the size, a document's page count — no body),
+//! and its answer decides:
 //!
 //! - **A picture, when the model can see it** (`models.vision`): the rung a
 //!   vision model reads is asked for — JPEG, bounded, `strict` so a WebP is
@@ -20,7 +21,13 @@
 //! - **Words**: a text file is fetched as it was uploaded and inlined, so a
 //!   model with no eyes can still read a note, a log, or a csv. Bytes that
 //!   aren't UTF-8 are not words, and are named instead.
-//! - **Anything else** (a pdf, a zip, a movie): named, with its route. The
+//! - **A document** (a pdf): its *words* — read out of it by the box
+//!   (`type=text/plain`, poppler's `pdftotext`), bounded by the turn's word
+//!   budget and cut at a page, with the pages that rode said in the prompt
+//!   (`pages 1-8 of 40`). A scan has no words to read, so it becomes its
+//!   first pages as pictures — the same `models.vision` gate every picture
+//!   meets — and a file neither path opens is named.
+//! - **Anything else** (a zip, a movie): named, with its route. The
 //!   model is told what it wasn't handed rather than sent something the
 //!   backend would refuse the whole request over.
 //!
@@ -58,6 +65,26 @@ pub const MAX_TEXT_TOTAL: usize = 256 * 1024;
 /// that fit is what a message is allowed to spend.
 pub const MAX_FILES: usize = 8;
 
+/// The most pages of one document that ride a prompt as pictures. A scan is
+/// read the way a person flips through one: its beginning, bounded — and a
+/// document is *one* file, so [`MAX_FILES`] doesn't bound these.
+pub const MAX_PAGES: usize = 8;
+
+/// The least text a page of a document has to carry before the extraction is
+/// the document's words at all.
+///
+/// A scanned page yields nothing, a page number, or a stamp — under twenty
+/// characters. A page of a document yields a line of writing or more. The
+/// floor sits between the two, and the two mistakes are not symmetrical: a
+/// scan read as words is a model answering about a document it never opened,
+/// while a thin document looked at as pictures at least shows what is on it.
+const WORDS_PER_PAGE: usize = 24;
+
+/// poppler's page marker: `pdftotext` writes a form feed after every page of
+/// a document. It is what makes a head of a document's text a whole number of
+/// pages, and how a reader knows which pages it kept.
+const PAGE_BREAK: u8 = 0x0c;
+
 /// How long one file has to answer. A turn waits for all of them at once, and
 /// none of them for longer than this: a wedged kurji is a sentence in the
 /// prompt, not a turn nobody can stop.
@@ -71,16 +98,51 @@ const PICTURE_QUERY: &str = "type=image/jpeg&max=1000_2&strict=1";
 /// The original bytes, for a file whose words are wanted as they were written.
 const ORIGINAL_QUERY: &str = "raw=true";
 
+/// A document's words — the whole thing, as the box's reader wrote it. A pdf
+/// has no viewing default of its own (browsers render one natively), so this
+/// is the only version of it this module ever asks for.
+///
+/// `text/plain` is the one text kurji writes a document's words as
+/// (`extract::TYPE_TEXT`), which is why the ask needs no reader named on it.
+const DOCUMENT_QUERY: &str = "type=text/plain";
+
+/// The header kurji rides every answer for a document with: how many pages it
+/// has, off the record's own probe.
+///
+/// A box without `pdfinfo` sends none, and is still read and looked at — the
+/// sentence about pages then says which ones without the "of N".
+const DOC_PAGES: &str = "x-doc-pages";
+
 /// What one attachment turned out to be, once kurji was asked.
 pub enum Resolved {
 	/// A picture a vision model reads: bytes bounded, and the type kurji
 	/// served them as — its word, not a filename's.
 	Picture { mime: String, bytes: Arc<Vec<u8>> },
+	/// A document's own pages, for a document the words don't describe (a
+	/// scan): the first [`MAX_PAGES`] of them, and how long the document is
+	/// when the box counted — the sentence `pages 1-8 of 40` comes from the
+	/// pair.
+	Pages {
+		mime: String,
+		pages: Vec<Arc<Vec<u8>>>,
+		total: Option<u32>,
+	},
 	/// Words: a text file's own bytes.
 	Words(Arc<Vec<u8>>),
-	/// Nothing this box hands a model — a document, a movie, a picture nobody
-	/// can see, or a fetch that failed. `why` is the note the model gets
-	/// beside the link, empty when the link is all there is to say.
+	/// A document's words, as the box read them out.
+	Document {
+		text: Arc<Vec<u8>>,
+		/// How many pages the document has, when the box counted them
+		/// (the `x-doc-pages` header, off its own probe).
+		total: Option<u32>,
+		/// Did the read itself stop short of the document's end? Then what
+		/// is here is its first pages however the budget trims below.
+		more: bool,
+	},
+	/// Nothing this box hands a model — an archive, a movie, a picture nobody
+	/// can see, a document whose words didn't come, or a fetch that failed.
+	/// `why` is the note the model gets beside the link, empty when the link
+	/// is all there is to say.
 	Named { why: String },
 }
 
@@ -196,10 +258,22 @@ impl Resolver {
 			let done = by_id[file.id.as_str()];
 			match &**done {
 				Resolved::Picture { mime, bytes } => {
-					images.push(json!({
-						"type": "image_url",
-						"image_url": { "url": data_url(mime, bytes) },
-					}));
+					images.push(image_part(mime, bytes));
+				},
+				// A scan: the model is told which pages these are — and which
+				// ones it isn't getting — before it looks at them
+				Resolved::Pages { mime, pages, total } => {
+					note(
+						&mut text,
+						&format!(
+							"[{} — {}]",
+							file.name,
+							pages_note(pages.len() as u32, *total)
+						),
+					);
+					for page in pages {
+						images.push(image_part(mime, page));
+					}
 				},
 				Resolved::Words(bytes) if bytes.len() <= *budget => {
 					*budget -= bytes.len();
@@ -208,6 +282,37 @@ impl Resolver {
 						file.name,
 						String::from_utf8_lossy(bytes)
 					));
+				},
+				// A document's words: as many whole pages as the turn's budget
+				// holds, and the pages that rode said in the prompt
+				Resolved::Document {
+					text: words,
+					total,
+					more,
+				} => {
+					let room = (*budget).min(words.len());
+					match head_of(words, room) {
+						Some(head) => {
+							*budget -= head.len();
+							let kept = pages_kept(head);
+							// The model has the document's own first pages only when
+							// nothing was left behind — what the box's read stopped at,
+							// or what the budget just cut
+							let name = if *more || head.len() < words.len() {
+								format!("{} — {}", file.name, pages_note(kept, *total))
+							} else {
+								file.name.clone()
+							};
+							text.push_str(&format!("\n\n[{name}]\n{}", String::from_utf8_lossy(head)));
+						},
+						// Not even one page fits what is left of the turn's
+						// words: the link is the honest answer, as it is for a
+						// text file past the budget
+						None => note(
+							&mut text,
+							&format!("{} (too long to read here)", link(file)),
+						),
+					}
 				},
 				// Past the turn's own allowance for words: named, and the
 				// budget stays where it was for the files behind it.
@@ -249,7 +354,8 @@ impl Resolver {
 	}
 
 	/// The look itself: ask what the record is, then fetch what a model can
-	/// take of it — nothing at all for a document.
+	/// take of it — words for a note, a picture for a picture, and a
+	/// document's own shape for a document.
 	async fn look(&self, file: &Attachment) -> Resolved {
 		// The door checked this on the way in, but a hand-edited file (or a
 		// fact from a box we don't trust) can say anything, and this is where
@@ -260,7 +366,7 @@ impl Resolver {
 				why: "couldn't be read".to_string(),
 			};
 		}
-		let (mime, size) = match self.head(&file.id).await {
+		let (mime, size, pages) = match self.head(&file.id).await {
 			Ok(v) => v,
 			Err(why) => return gone(file, why),
 		};
@@ -272,9 +378,14 @@ impl Resolver {
 			}
 			return self.picture(file).await;
 		}
+		// A document: the box reads its words where it has any, and its pages
+		// where it hasn't — the two halves of the path a pdf takes
+		if is_document(&mime) {
+			return self.document(file, pages).await;
+		}
 		if !is_words(&mime) {
-			// A document, an archive, a movie: nothing this box turns into
-			// something a model reads. Say so, and where it is.
+			// An archive, a movie: nothing this box turns into something a
+			// model reads. Say so, and where it is.
 			return Resolved::Named { why: String::new() };
 		}
 		if size.is_some_and(|n| n > MAX_TEXT_BYTES as u64) {
@@ -285,6 +396,99 @@ impl Resolver {
 		self.words(file).await
 	}
 
+	/// A pdf, as the model can take it: its words when the box reads any out
+	/// of it, its first pages when it doesn't and the model can see, and its
+	/// name when neither path opens it.
+	///
+	/// Which of the two a document is, is *read*, not guessed: a born-digital
+	/// pdf yields its text, a scan yields a page number at best (see
+	/// [`has_words`]).
+	async fn document(&self, file: &Attachment, total: Option<u32>) -> Resolved {
+		let words = match self.text(file).await {
+			Ok(words) => Some(words),
+			Err(why) => {
+				// A box with no reader, or a fetch that failed: the pictures
+				// below are still worth a look, so this is not the end
+				log::warn!("the words of {} didn't come: {why}", file.id);
+				None
+			},
+		};
+		if let Some((text, more)) =
+			words.filter(|(text, _)| has_words(text, total, self.sees_images))
+		{
+			return Resolved::Document {
+				text: Arc::new(text),
+				total,
+				more,
+			};
+		}
+		// Nothing worth reading: a scan, whose pages are pictures with a page
+		// number on them — or a box with no reader at all. A model that can't
+		// see doesn't pay for a look it can't use.
+		if !self.sees_images {
+			return Resolved::Named { why: String::new() };
+		}
+		self.pages(file, total).await
+	}
+
+	/// A document's words, as the box read them out: whole pages, and whether
+	/// there is more of the document than came back.
+	async fn text(&self, file: &Attachment) -> Result<(Vec<u8>, bool), String> {
+		let url = self.at(&file.id, DOCUMENT_QUERY)?;
+		match self.get(url, MAX_TEXT_BYTES, true).await? {
+			(_, Body::Read(text)) => Ok((whole_pages(text), false)),
+			// The box's answer was longer than this one will hold: what fits
+			// is still the document's *first pages*, cut at a page break so
+			// what the model reads ends where a page ended
+			(_, Body::TooBig { head, .. }) => Ok((whole_pages(head), true)),
+		}
+	}
+
+	/// A scan's pages, as pictures — the first [`MAX_PAGES`] of them, and
+	/// never past the document's own end when the box counted it.
+	async fn pages(&self, file: &Attachment, total: Option<u32>) -> Resolved {
+		let count = total.map_or(MAX_PAGES as u32, |total| total.min(MAX_PAGES as u32));
+		let mut mime = String::new();
+		let mut pages: Vec<Arc<Vec<u8>>> = Vec::new();
+		for page in 0..count {
+			match self.page(file, page).await {
+				Ok((served, bytes)) => {
+					mime = served;
+					pages.push(Arc::new(bytes));
+				},
+				// Past the end of a document nobody counted, or a page that
+				// wouldn't build: the pages already here are its beginning,
+				// and that is what the model gets
+				Err(why) => {
+					log::warn!("page {} of {}: {why}", page + 1, file.id);
+					break;
+				},
+			}
+		}
+		if pages.is_empty() {
+			return gone(file, "no page of it could be read".to_string());
+		}
+		Resolved::Pages { mime, pages, total }
+	}
+
+	/// One page of a document, at the rung a vision model reads — the same ask
+	/// a picture gets, plus which page.
+	async fn page(
+		&self,
+		file: &Attachment,
+		page: u32,
+	) -> Result<(String, Vec<u8>), String> {
+		let url = self.at(&file.id, &format!("{PICTURE_QUERY}&page={page}"))?;
+		match self.get(url, MAX_IMAGE_BYTES, false).await? {
+			(mime, Body::Read(bytes)) if mime.starts_with("image/") => Ok((mime, bytes)),
+			(mime, Body::Read(_)) => Err(format!("kurji served '{mime}' for a page")),
+			(_, Body::TooBig { size, .. }) => Err(match size {
+				Some(size) => format!("{}, too big to send", format_size(size as usize)),
+				None => "too big to send".to_string(),
+			}),
+		}
+	}
+
 	/// A picture, at the rung a vision model reads. The original is never
 	/// sent: a screen-sized JPEG is what the model can use, and what keeps a
 	/// conversation's pictures from riding every turn of it at full weight.
@@ -293,7 +497,7 @@ impl Resolver {
 			Ok(url) => url,
 			Err(why) => return gone(file, why),
 		};
-		match self.get(url, MAX_IMAGE_BYTES).await {
+		match self.get(url, MAX_IMAGE_BYTES, false).await {
 			Ok((mime, Body::Read(bytes))) if mime.starts_with("image/") => Resolved::Picture {
 				mime,
 				bytes: Arc::new(bytes),
@@ -301,7 +505,7 @@ impl Resolver {
 			Ok((mime, Body::Read(_))) => {
 				gone(file, format!("kurji served '{mime}' for a picture"))
 			},
-			Ok((_, Body::TooBig(size))) => Resolved::Named {
+			Ok((_, Body::TooBig { size, .. })) => Resolved::Named {
 				why: match size {
 					Some(size) => format!("{}, too big to send", format_size(size as usize)),
 					None => "too big to send".to_string(),
@@ -319,14 +523,14 @@ impl Resolver {
 			Ok(url) => url,
 			Err(why) => return gone(file, why),
 		};
-		match self.get(url, MAX_TEXT_BYTES).await {
+		match self.get(url, MAX_TEXT_BYTES, false).await {
 			Ok((_, Body::Read(bytes))) if std::str::from_utf8(&bytes).is_ok() => {
 				Resolved::Words(Arc::new(bytes))
 			},
 			Ok((_, Body::Read(_))) => Resolved::Named {
 				why: "not words this box reads".to_string(),
 			},
-			Ok((_, Body::TooBig(_))) => Resolved::Named {
+			Ok((_, Body::TooBig { .. })) => Resolved::Named {
 				why: "too long to read here".to_string(),
 			},
 			Err(why) => gone(file, why),
@@ -348,18 +552,30 @@ impl Resolver {
 		Ok(url)
 	}
 
-	/// What kurji says the record is: the type it would serve, and how big
-	/// the original is when it says. A `HEAD`, so nothing is fetched to find
-	/// out.
-	async fn head(&self, id: &str) -> Result<(String, Option<u64>), String> {
+	/// What kurji says the record is: the type it would serve, how big the
+	/// original is when it says, and — for a document — how many pages it has
+	/// (`x-doc-pages`, off its own probe). A `HEAD`, so nothing is fetched to
+	/// find out.
+	async fn head(&self, id: &str) -> Result<(String, Option<u64>, Option<u32>), String> {
 		let url = self.at(id, "")?;
 		let res = self.send(reqwest::Method::HEAD, url).await?;
-		Ok((served_type(&res), said_length(&res)))
+		Ok((served_type(&res), said_length(&res), doc_pages(&res)))
 	}
 
 	/// One file's bytes, bounded: the type kurji served them as, and the body
 	/// — or that there is more of it than [`Resolver`] is willing to hold.
-	async fn get(&self, url: reqwest::Url, cap: usize) -> Result<(String, Body), String> {
+	///
+	/// `keep_head` is for a reader that can use a long body's beginning: past
+	/// the cap, the bytes that fit come back as [`Body::TooBig`]'s `head`
+	/// instead of being dropped, and the caller decides what they are (a
+	/// document's first pages are worth more than its name; half a picture is
+	/// nothing at all).
+	async fn get(
+		&self,
+		url: reqwest::Url,
+		cap: usize,
+		keep_head: bool,
+	) -> Result<(String, Body), String> {
 		let res = self.send(reqwest::Method::GET, url).await?;
 		let mime = served_type(&res);
 		// `MEDIA_XACCEL` hands the bytes to nginx, and this box talks to
@@ -369,15 +585,29 @@ impl Resolver {
 			return Err("media is offloaded to nginx, and tavla reads it directly".to_string());
 		}
 		let said = said_length(&res);
-		if said.is_some_and(|n| n > cap as u64) {
-			return Ok((mime, Body::TooBig(said)));
+		if said.is_some_and(|n| n > cap as u64) && !keep_head {
+			return Ok((mime, Body::TooBig {
+				head: Vec::new(),
+				size: said,
+			}));
 		}
 		let mut bytes = Vec::new();
 		let mut stream = res.bytes_stream();
 		while let Some(chunk) = stream.next().await {
 			let chunk = chunk.map_err(|e| e.to_string())?;
 			if bytes.len() + chunk.len() > cap {
-				return Ok((mime, Body::TooBig(said)));
+				// The head is what fits of this chunk, not nothing: a body
+				// arrives in whatever pieces the wire and the server chose,
+				// and one piece past the cap must not throw the answer away
+				if keep_head {
+					bytes.extend_from_slice(&chunk[..cap - bytes.len()]);
+				} else {
+					bytes.clear();
+				}
+				return Ok((mime, Body::TooBig {
+					head: bytes,
+					size: said,
+				}));
 			}
 			bytes.extend_from_slice(&chunk);
 		}
@@ -439,11 +669,26 @@ fn said_length(res: &reqwest::Response) -> Option<u64> {
 		.and_then(|v| v.parse().ok())
 }
 
+/// How many pages kurji says a document has, off the header that rides every
+/// answer for one. `None` for anything that isn't a document, and for a
+/// document no probe counted — a box without `pdfinfo` still reads and
+/// renders one, it just can't say how long it was.
+fn doc_pages(res: &reqwest::Response) -> Option<u32> {
+	res
+		.headers()
+		.get(DOC_PAGES)
+		.and_then(|v| v.to_str().ok())
+		.and_then(|v| v.parse().ok())
+}
+
 /// What came back for one file: the bytes, or — with the length when kurji
-/// said it — that they are more than this box will hold.
+/// said it — that there are more of them than this box will hold.
+///
+/// `head` carries the beginning of a long body for the callers that asked to
+/// keep one ([`Resolver::get`]), and is empty for the ones that didn't.
 enum Body {
 	Read(Vec<u8>),
-	TooBig(Option<u64>),
+	TooBig { head: Vec<u8>, size: Option<u64> },
 }
 
 /// The bytes didn't come: the model hears the file's name and that it
@@ -464,6 +709,93 @@ fn gone(file: &Attachment, why: String) -> Resolved {
 /// doesn't.
 fn is_words(mime: &str) -> bool {
 	mime.starts_with("text/") || mime == "application/json"
+}
+
+/// Is this a document the box can read — and look at?
+///
+/// A pdf, because that is the one kind kurji calls a document: `pdftoppm`
+/// renders its pages, `pdftotext` reads them, and its records carry the page
+/// count. The list lives there, not here (`SourceKind::Document`); this is
+/// the line that follows it the day the registry grows a second kind.
+fn is_document(mime: &str) -> bool { mime == "application/pdf" }
+
+/// Is an extraction the document's *words*, or a scan's residue?
+///
+/// A scan's page yields nothing at all, a page number, or a stamp — under
+/// twenty characters. A page of a document yields a line of writing. The
+/// floor sits between the two, and it only decides anything for a model that
+/// can see: one that cannot is handed whatever words there are, however thin
+/// — a stamp beats a bare link, which is all the other path would have left
+/// it. For a model that *can* see, the two mistakes are not symmetrical: a
+/// scan read as words is a model answering about a document it never opened,
+/// while a thin document shown as pictures at least shows what is on it.
+fn has_words(text: &[u8], pages: Option<u32>, sees: bool) -> bool {
+	// A page break is whitespace too, so this counts the *marks* a page left:
+	// one word a page will not do
+	let marks = text.iter().filter(|b| !b.is_ascii_whitespace()).count();
+	if !sees {
+		return marks > 0;
+	}
+	marks >= WORDS_PER_PAGE * pages.unwrap_or(1).max(1) as usize
+}
+
+/// A document's text, cut back to its last whole page.
+///
+/// The reader writes a form feed after every page, so a body that stops
+/// anywhere else stopped *inside* a page — and half a page is a sentence the
+/// model can't place. Text with no page break at all is one page (or a reader
+/// that writes none), and is taken whole.
+fn whole_pages(text: Vec<u8>) -> Vec<u8> {
+	match text.iter().rposition(|b| *b == PAGE_BREAK) {
+		Some(last) if last + 1 < text.len() => text[..=last].to_vec(),
+		_ => text,
+	}
+}
+
+/// The head of a document's words that fits `room`, cut at a page break.
+///
+/// `None` when not even one whole page fits: a page is the smallest unit of a
+/// document, and the callers name the file rather than hand over a fragment.
+fn head_of(text: &[u8], room: usize) -> Option<&[u8]> {
+	if text.len() <= room {
+		return Some(text);
+	}
+	let cut = text.get(..room)?.iter().rposition(|b| *b == PAGE_BREAK)?;
+	text.get(..=cut)
+}
+
+/// How many pages a document's text covers: one form feed a page, which is
+/// how `pdftotext` writes it and what the reader's own count is worth.
+fn pages_kept(text: &[u8]) -> u32 {
+	text.iter().filter(|b| **b == PAGE_BREAK).count() as u32
+}
+
+/// Which pages of a document came, in the words the model reads: `pages 1-8
+/// of 40` when the document holds more, `pages 1-8` when nobody counted it,
+/// and `page 1 of 40` when one page is the whole of it.
+///
+/// The total is the box's own (the page count that rides its answers), and
+/// the sentence is the one a person hears back too: "I've read pages 1-8 of
+/// the 40".
+fn pages_note(kept: u32, total: Option<u32>) -> String {
+	let kept = kept.max(1);
+	let range = if kept == 1 {
+		"page 1".to_string()
+	} else {
+		format!("pages 1-{kept}")
+	};
+	match total.filter(|total| *total > kept) {
+		Some(total) => format!("{range} of {total}"),
+		None => range,
+	}
+}
+
+/// One picture, as the part every OpenAI-compatible vision endpoint takes.
+fn image_part(mime: &str, bytes: &[u8]) -> Value {
+	json!({
+		"type": "image_url",
+		"image_url": { "url": data_url(mime, bytes) },
+	})
 }
 
 /// The model-facing name of one file: markdown, so a model that cannot see it
@@ -515,10 +847,57 @@ mod tests {
 
 	const PIC: &str = "hobab_dabab_kizuz_bogab";
 	const DOC: &str = "hobab_dabab_kizuz_bodab";
+	const SCAN: &str = "hobab_dabab_kizuz_bodam";
+	const TINY_SCAN: &str = "hobab_dabab_kizuz_bodap";
+	const LONG: &str = "hobab_dabab_kizuz_bodat";
 	const NOTE_ID: &str = "hobab_dabab_kizuz_bofab";
 	const BIG_ID: &str = "hobab_dabab_kizuz_bogag";
 	const CHUNKED_ID: &str = "hobab_dabab_kizuz_bogam";
 	const GONE_ID: &str = "hobab_dabab_kizuz_bogaz";
+
+	/// The pages of the mock's text pdf, a line each: the pages a trimmed read
+	/// names are the pages a test can look for.
+	const DOC_TEXT: [&str; 4] = [
+		"the lake trip was 2019 and we stayed a week",
+		"the second page says something else entirely",
+		"page three is the one with the numbers on it",
+		"the last page is the one that signs it off",
+	];
+	/// How many pages the mock's scans claim — the second is longer than
+	/// [`MAX_PAGES`], the third shorter, which is the whole difference between
+	/// `pages 1-8 of 40` and `pages 1-3`.
+	const SCAN_PAGES: u32 = 40;
+	const TINY_PAGES: u32 = 3;
+	const LONG_PAGES: u32 = 3;
+
+	/// A pdf's text, as poppler writes it: every page's words, then a form
+	/// feed — the page marker a trimmed read counts.
+	fn extraction() -> Vec<u8> {
+		let mut text = String::new();
+		for page in DOC_TEXT {
+			text.push_str(page);
+			text.push('\n');
+			text.push(PAGE_BREAK as char);
+		}
+		text.into_bytes()
+	}
+
+	/// A scan: one page break a page and not one word — what the reader makes of
+	/// a document that is pictures.
+	fn no_words(pages: u32) -> Vec<u8> { vec![PAGE_BREAK; pages as usize] }
+
+	/// A document whose words are longer than this box reads in one go: three
+	/// pages of 30 KB, so the fetch's own cap lands inside the third.
+	fn long_extraction() -> Vec<u8> {
+		let mut text = String::new();
+		for page in 1..=LONG_PAGES {
+			text.push_str(&format!("page {page} begins "));
+			text.push_str(&"x".repeat(30_000));
+			text.push('\n');
+			text.push(PAGE_BREAK as char);
+		}
+		text.into_bytes()
+	}
 
 	/// Every request the mock was asked for, as `(method, query)`.
 	#[derive(Default)]
@@ -544,10 +923,22 @@ mod tests {
 				.filter(|(_, q)| q == query)
 				.count()
 		}
+
+		/// How many requests carried a query *starting* with this — a
+		/// document's pages are one ask a page.
+		fn matching(&self, prefix: &str) -> usize {
+			self
+				.0
+				.lock()
+				.unwrap()
+				.iter()
+				.filter(|(_, q)| q.starts_with(prefix))
+				.count()
+		}
 	}
 
-	/// A stand-in kurji: one picture, one pdf-ish blob, one note, one record
-	/// too long to read, and a head that answers without a body.
+	/// A stand-in kurji: one picture, the documents, one note, one record too
+	/// long to read, and a head that answers without a body.
 	async fn media(
 		State(asked): State<Arc<Asked>>,
 		method: Method,
@@ -561,14 +952,13 @@ mod tests {
 				([(header::CONTENT_TYPE, "image/jpeg")], JPEG).into_response()
 			},
 			PIC => [(header::CONTENT_TYPE, "image/png")].into_response(),
+			DOC => document(DOC_TEXT.len() as u32, extraction(), query),
+			SCAN => document(SCAN_PAGES, no_words(SCAN_PAGES), query),
+			TINY_SCAN => document(TINY_PAGES, no_words(TINY_PAGES), query),
+			LONG => document(LONG_PAGES, long_extraction(), query),
 			NOTE_ID => {
 				([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], NOTE).into_response()
 			},
-			DOC => (
-				[(header::CONTENT_TYPE, "application/pdf")],
-				b"%PDF-1.4".as_slice(),
-			)
-				.into_response(),
 			// Kurji answers a HEAD with the record's real length; the body here
 			// is short because nobody may read it.
 			BIG_ID => {
@@ -592,6 +982,39 @@ mod tests {
 					.into_response()
 			},
 			_ => (StatusCode::NOT_FOUND, "no such record").into_response(),
+		}
+	}
+
+	/// One document, as kurji answers for one: the record itself (its type, and
+	/// the page count that rides every answer for it), the text version (its
+	/// words), and a page render (that page's picture — past the end, the
+	/// honest 400).
+	fn document(pages: u32, text: Vec<u8>, query: &str) -> Response {
+		if query.is_empty() {
+			let mut res = (
+				[(header::CONTENT_TYPE, "application/pdf")],
+				b"%PDF-1.4".as_slice(),
+			)
+				.into_response();
+			res
+				.headers_mut()
+				.insert("x-doc-pages", HeaderValue::from(pages));
+			return res;
+		}
+		if query == DOCUMENT_QUERY {
+			return ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text)
+				.into_response();
+		}
+		let page = query
+			.strip_prefix(PICTURE_QUERY)
+			.and_then(|rest| rest.strip_prefix("&page="))
+			.and_then(|page| page.parse::<u32>().ok());
+		match page {
+			Some(page) if page < pages => {
+				([(header::CONTENT_TYPE, "image/jpeg")], JPEG).into_response()
+			},
+			Some(_) => (StatusCode::BAD_REQUEST, "Page past the end.").into_response(),
+			None => (StatusCode::NOT_FOUND, "no such version").into_response(),
 		}
 	}
 
@@ -735,19 +1158,188 @@ mod tests {
 		assert_eq!(asked.with(ORIGINAL_QUERY), 0);
 	}
 
+	/// A pdf is *read*: the box's own extraction rides the prompt, page breaks
+	/// and all — and a model with no eyes gets it just the same, because words
+	/// are words.
 	#[tokio::test]
-	async fn a_document_the_box_cannot_read_is_named() {
-		let (r, asked) = ready(true).await;
+	async fn a_document_is_read_for_its_words() {
+		let (r, asked) = ready(false).await;
 		let body = r
 			.body(&request("summarize it", vec![file("report.pdf", DOC)]))
 			.await;
 
 		let content = body["messages"][0]["content"].as_str().unwrap();
+		assert!(content.contains("[report.pdf]"), "{content}");
+		assert!(content.contains(DOC_TEXT[0]), "{content}");
+		assert!(content.contains(DOC_TEXT[3]), "{content}");
 		assert!(
-			content.contains(&format!("[report.pdf](/kurji/{DOC})")),
-			"the model is told where it is, not handed something it can't read: {content}"
+			!content.contains("pages"),
+			"nothing was left out: {content}"
 		);
-		assert_eq!(asked.with(ORIGINAL_QUERY), 0, "a pdf is not fetched");
+		assert_eq!(asked.with(DOCUMENT_QUERY), 1, "one read of the document");
+		assert_eq!(
+			asked.with(ORIGINAL_QUERY),
+			0,
+			"the pdf itself is never fetched"
+		);
+	}
+
+	/// A document longer than the turn's words: whole pages ride, and the model
+	/// is told which ones — the sentence the person hears back too.
+	#[tokio::test]
+	async fn a_document_past_the_word_budget_is_trimmed_at_a_page() {
+		let (r, _asked) = ready(false).await;
+		let message =
+			Message::user("read this").with_attachments(vec![file("report.pdf", DOC)]);
+		// Room for the first two pages and their breaks, not for a third
+		let mut budget = DOC_TEXT[0].len() + DOC_TEXT[1].len() + 4;
+		let (text, images) = r.parts(&message, &mut budget).await;
+		assert!(images.is_empty(), "a document with words rides as words");
+		assert!(text.contains("pages 1-2 of 4"), "{text}");
+		assert!(
+			text.contains(DOC_TEXT[0]) && text.contains(DOC_TEXT[1]),
+			"{text}"
+		);
+		assert!(!text.contains(DOC_TEXT[2]), "{text}");
+		assert!(
+			budget < DOC_TEXT[0].len(),
+			"what rode came out of the budget"
+		);
+	}
+
+	/// A document whose own words outrun what this box reads in one go still
+	/// rides as its first pages — the head is cut at a page, and the pages it
+	/// is are said.
+	#[tokio::test]
+	async fn a_long_document_rides_as_the_pages_that_fit() {
+		let (r, asked) = ready(false).await;
+		let body = r
+			.body(&request("summarize it", vec![file("book.pdf", LONG)]))
+			.await;
+
+		let content = body["messages"][0]["content"].as_str().unwrap();
+		assert!(content.contains("pages 1-2 of 3"), "{content}");
+		assert!(content.contains("page 1 begins"), "{content}");
+		assert!(!content.contains("page 3 begins"), "{content}");
+		assert_eq!(asked.with(DOCUMENT_QUERY), 1, "read once, however long");
+	}
+
+	/// A scan has no words to read, so it becomes its first pages as pictures —
+	/// and only a model that can see pays for them.
+	#[tokio::test]
+	async fn a_scan_becomes_pages_when_the_model_can_see() {
+		let (r, asked) = ready(true).await;
+		let body = r
+			.body(&request("what does it say?", vec![file("scan.pdf", SCAN)]))
+			.await;
+
+		let parts = body["messages"][0]["content"]
+			.as_array()
+			.expect("a parts array");
+		assert_eq!(parts[0]["type"], "text");
+		let said = parts[0]["text"].as_str().unwrap();
+		assert!(said.contains("pages 1-8 of 40"), "{said}");
+		let images = parts[1..]
+			.iter()
+			.filter(|part| part["type"] == "image_url")
+			.count();
+		assert_eq!(images, MAX_PAGES, "the first pages of it, bounded");
+		assert_eq!(
+			asked.matching(&format!("{PICTURE_QUERY}&page=")),
+			MAX_PAGES,
+			"one ask a page, and none past the cap"
+		);
+	}
+
+	/// A scan with fewer pages than the cap: every page comes, so the sentence
+	/// claims no head — and nothing is asked for past the end.
+	#[tokio::test]
+	async fn a_short_scan_is_the_whole_of_it() {
+		let (r, asked) = ready(true).await;
+		let body = r
+			.body(&request("read it", vec![file("card.pdf", TINY_SCAN)]))
+			.await;
+
+		let parts = body["messages"][0]["content"].as_array().unwrap();
+		let said = parts[0]["text"].as_str().unwrap();
+		assert!(said.contains("pages 1-3"), "{said}");
+		assert!(!said.contains(" of "), "all of it came: {said}");
+		assert_eq!(
+			asked.matching(&format!("{PICTURE_QUERY}&page=")),
+			TINY_PAGES as usize
+		);
+	}
+
+	/// The same scan with a model that can't see: a link it can quote, and not
+	/// one byte fetched to look at.
+	#[tokio::test]
+	async fn a_scan_nobody_can_see_is_a_link() {
+		let (r, asked) = ready(false).await;
+		let body = r
+			.body(&request("read it", vec![file("scan.pdf", SCAN)]))
+			.await;
+
+		let content = body["messages"][0]["content"].as_str().unwrap();
+		assert!(
+			content.contains(&format!("[scan.pdf](/kurji/{SCAN})")),
+			"{content}"
+		);
+		assert_eq!(asked.matching(&format!("{PICTURE_QUERY}&page=")), 0);
+	}
+
+	/// The trimmers and the sentence, on their own: a page is the smallest unit
+	/// of a document, and what the model is told about is what it got.
+	#[test]
+	fn a_documents_words_are_cut_at_a_page() {
+		// A head that stops mid-page is cut back to the break
+		let text = extraction();
+		let cut = whole_pages(text[..text.len() - 4].to_vec());
+		assert_eq!(cut.len(), extraction().len() - DOC_TEXT[3].len() - 2);
+		assert_eq!(pages_kept(&cut), 3);
+		// …and one that ends where a page ended is left alone
+		assert_eq!(whole_pages(text.clone()), text);
+
+		// Room for exactly two pages, and the break that ends the second
+		let two = DOC_TEXT[0].len() + DOC_TEXT[1].len() + 4;
+		let head = head_of(&text, two).unwrap();
+		assert_eq!(pages_kept(head), 2);
+		assert_eq!(head.len(), two);
+		// Room for less than a page: nothing, so the caller names the file
+		assert_eq!(head_of(&text, 3), None);
+		// Everything fits, and is taken whole
+		assert_eq!(head_of(&text, text.len()), Some(&text[..]));
+
+		assert_eq!(pages_note(8, Some(40)), "pages 1-8 of 40");
+		assert_eq!(pages_note(8, None), "pages 1-8");
+		assert_eq!(pages_note(3, Some(3)), "pages 1-3");
+		assert_eq!(pages_note(1, Some(9)), "page 1 of 9");
+	}
+
+	/// A scan's residue is not the document's words: a page number or a stamp
+	/// is under a line of writing, and a model that can see is better served by
+	/// the pages themselves. A model that can't see takes whatever there is.
+	#[test]
+	fn a_scans_residue_is_not_words() {
+		let scan = no_words(40);
+		assert!(!has_words(&scan, Some(40), true));
+		assert!(
+			!has_words(&scan, Some(40), false),
+			"nothing at all, either way"
+		);
+
+		let stamped = b"CONFIDENTIAL\x0cCONFIDENTIAL\x0c".to_vec();
+		assert!(!has_words(&stamped, Some(2), true));
+		assert!(
+			has_words(&stamped, Some(2), false),
+			"thin beats a bare link"
+		);
+
+		let words = extraction();
+		assert!(has_words(&words, Some(4), true));
+		assert!(has_words(&words, Some(4), false));
+		// Nobody counted the pages: a page's worth of words is the floor
+		assert!(has_words(&words, None, true));
+		assert!(!has_words(b"CONFIDENTIAL".to_vec().as_slice(), None, true));
 	}
 
 	#[tokio::test]
@@ -874,9 +1466,11 @@ mod tests {
 		let cache = Arc::new(Cache::default());
 		let r = resolver(&reqwest::Client::new(), &cache, &base, false);
 		let url = r.at(CHUNKED_ID, ORIGINAL_QUERY).unwrap();
-		match r.get(url, NOTE.len() - 1).await.unwrap().1 {
+		match r.get(url, NOTE.len() - 1, false).await.unwrap().1 {
 			Body::Read(bytes) => panic!("{} bytes got through the cap", bytes.len()),
-			Body::TooBig(_) => {},
+			Body::TooBig { head, .. } => {
+				assert!(head.is_empty(), "a caller that asked for none")
+			},
 		}
 	}
 }

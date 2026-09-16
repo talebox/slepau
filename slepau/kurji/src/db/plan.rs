@@ -109,6 +109,17 @@ fn targets_image(v: &Version) -> bool {
 	v._type.as_deref().map_or(false, |t| t.starts_with("image"))
 }
 
+/// Does this request ask for a document's *words*?
+///
+/// One target, [`extract::TYPE_TEXT`], and it is the reason a document has
+/// two shapes instead of one: a page is a picture, a text version is the
+/// whole document as poppler reads it. The gate drops `page` and `max` for
+/// it — words have no pixels and no page to pick — so the two never fork
+/// each other's key space.
+pub fn targets_text(v: &Version) -> bool {
+	v._type.as_deref().map_or(false, extract::is_text)
+}
+
 /// Seconds between storyboard tiles: ~`SPRITE_COLS`² of them, whatever the
 /// media's length.
 ///
@@ -357,6 +368,19 @@ fn gate(v: &mut Version, kind: SourceKind, targets_image: bool) {
 			v.ss = None;
 			v.fps = None;
 		},
+		// A document's words: no page to choose and no pixels for a bound to
+		// bound — the reader writes the whole document, whatever it measures
+		SourceKind::Document if targets_text(v) => {
+			strip_video(v);
+			strip_audio(v);
+			strip_time(v);
+			v.crop = None;
+			// Both are meaningless here rather than unsatisfiable, so they
+			// are dropped and not refused: `max=500_2` on words would only
+			// fork a key that means one thing
+			v.page = None;
+			v.max = None;
+		},
 		// A page image: which page, and how big to render it. Cropping is left out
 		// on purpose — crop coordinates would mean different things at different
 		// render sizes.
@@ -592,6 +616,9 @@ fn build(meta: &FileMeta, mut v: Version) -> Plan {
 			}
 			Plan::Transcode(v)
 		},
+		// A document's words: the reader writes text, not a raster, so nothing
+		// an image build does (crop, size, encode) has anything to act on
+		SourceKind::Document if targets_text(&v) => extract_to_text(meta, v),
 		// Everything an external extractor opens produces exactly one thing: a
 		// raster. Which is why an unconstrained request still names one.
 		SourceKind::Raw | SourceKind::Vector | SourceKind::Document => {
@@ -684,6 +711,24 @@ fn extract_to_image(meta: &FileMeta, mut v: Version) -> Plan {
 		return Plan::Invalid(format!("Can't turn '{}' into '{target}'.", meta._type).into());
 	}
 	v._type = Some(target);
+	Plan::Transcode(v)
+}
+
+/// A document's words, as one artifact: the reader's own text, and nothing
+/// between it and the cache file.
+///
+/// The gate has already dropped `page` and `max` (a text version is the
+/// whole document, and words have no pixels), so the only thing this fills
+/// in is the target — which is also the capability the plan rests on: no
+/// reader on this box is an `Invalid`, never a recorded error, exactly like
+/// a missing page renderer.
+fn extract_to_text(meta: &FileMeta, mut v: Version) -> Plan {
+	if !extract::supports_text(SourceKind::Document) {
+		return Plan::Invalid(
+			format!("No way to read '{}' as text on this server.", meta._type).into(),
+		);
+	}
+	v._type = Some(extract::TYPE_TEXT.into());
 	Plan::Transcode(v)
 }
 
@@ -2280,6 +2325,16 @@ mod test {
 		}
 	}
 
+	/// The same fork, for the text reader: `pdftotext` is its own binary, so a
+	/// box can render pages and still have no way to read words.
+	fn text_here(plan: Plan) -> Version {
+		match (plan, extract::supports_text(SourceKind::Document)) {
+			(Plan::Transcode(v), true) => v,
+			(Plan::Invalid(_), false) => Version::default(),
+			(other, reader) => panic!("{other:?} with a text reader available = {reader}"),
+		}
+	}
+
 	#[test]
 	fn documents_render_pages_as_images() {
 		let m = document_meta(10);
@@ -2305,6 +2360,39 @@ mod test {
 		}
 		// Bare `/kurji/{id}` still serves the pdf itself — browsers render those
 		assert!(plan(&m, &Version::default(), &Default::default()).is_original());
+	}
+
+	#[test]
+	fn a_document_can_be_asked_for_its_words() {
+		let m = document_meta(40);
+		let v = text_here(plan(&m, &request("type=text/plain"), &Default::default()));
+		if !v.is_empty() {
+			assert_eq!(v._type.as_deref(), Some(extract::TYPE_TEXT));
+		}
+		// Words have no page to pick and no pixels for a bound to bound, so
+		// neither rides the key: the two requests mean one thing
+		let plain = norm(&m, "type=text/plain");
+		assert_eq!(norm(&m, "type=text/plain&page=3&max=500_2"), plain);
+		// …which also holds before anything has been probed
+		let mut legacy = FileMeta::default();
+		legacy._type = "application/pdf".into();
+		assert_eq!(
+			normalize(&legacy, &norm(&legacy, "type=text/plain&max=500_2")).unwrap(),
+			norm(&legacy, "type=text/plain")
+		);
+		// A page render is not an answer to a text request, however big it is
+		let mut versions: HashMap<VersionString, VersionInfo> = Default::default();
+		versions.insert(
+			VersionString::from("max=1000_2&type=image/webp"),
+			raster_artifact("image/webp", 1000, 1000),
+		);
+		assert!(
+			!matches!(
+				plan(&m, &request("type=text/plain"), &versions),
+				Plan::ServeExisting(_)
+			),
+			"a picture of a page is not the page's words"
+		);
 	}
 
 	#[test]

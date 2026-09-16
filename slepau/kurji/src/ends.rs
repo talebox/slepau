@@ -43,6 +43,17 @@ const X_ACCEL_REDIRECT: &str = "x-accel-redirect";
 /// in place instead of keeping the small rung until the next visit.
 const X_UPGRADE_ETA: &str = "x-upgrade-eta";
 
+/// How many pages the record's document has — `pdfinfo`'s count, off the
+/// record's own probe.
+///
+/// It rides every response for a document because a reader that bounds how
+/// much it takes has no other honest way to say which pages it left behind:
+/// `tavla`'s attachments read the first pages of a pdf and tell the model
+/// "pages 1-8 of 40". Absent for anything that isn't a measured document,
+/// and for a document no probe could count — a box without `pdfinfo`
+/// renders and reads fine, it just can't say how long the thing was.
+const X_DOC_PAGES: &str = "x-doc-pages";
+
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct MediaQuery {
@@ -160,17 +171,25 @@ pub async fn media_get(get: MediaGet) -> Result<impl IntoResponse, Response> {
 
 	// The bytes half's record facts, read once: where the original lives
 	// here, and the two names that can answer for it elsewhere — the
-	// content's b3 and the sealed manifest's address.
-	let original = {
+	// content's b3 and the sealed manifest's address — plus the document's
+	// own page count, which is a fact about the record and not about any one
+	// version of it (the header below).
+	let (original, pages) = {
 		let db = db.rlock();
-		db.get(id).map(|media| {
-			let media = media.rlock();
-			Original {
-				path: media.original_path(),
-				b3: media.meta.b3(),
-				address: media.meta.pool(),
-			}
-		})
+		match db.get(id) {
+			Some(media) => {
+				let media = media.rlock();
+				(
+					Some(Original {
+						path: media.original_path(),
+						b3: media.meta.b3(),
+						address: media.meta.pool(),
+					}),
+					media.meta.probe.as_ref().and_then(|p| p.pages),
+				)
+			},
+			None => (None, None),
+		}
 	};
 	// The record in force and the peers the wire last saw quiet — the same
 	// three the front door's placement reads, off the same process plane.
@@ -392,6 +411,12 @@ pub async fn media_get(get: MediaGet) -> Result<impl IntoResponse, Response> {
 	};
 
 	let mut headers = HeaderMap::new();
+	// The document's own length, on every response for one: a reader bounding
+	// how much it takes says which pages it read from this, and no page of a
+	// pdf can say it (a page-3 image belongs to the same 40-page document).
+	if let Some(pages) = pages {
+		headers.insert(X_DOC_PAGES, HeaderValue::from(pages));
+	}
 	// Version URLs are content-hashed, so a resolved artifact can be pinned
 	// forever (`immutable` also skips revalidation on back/forward). A
 	// fallback-while-building must not be cached at all — `no-store`,
@@ -1713,6 +1738,39 @@ mod tests {
 			raw: None,
 			version: VersionString::from(v).to_version().unwrap(),
 		}
+	}
+
+	/// A document's own length rides every response for it.
+	///
+	/// A reader that bounds how much it takes has no other honest way to say
+	/// which pages it left behind — `tavla`'s attachments read the first pages
+	/// of a pdf and tell the model "pages 1-8 of 40" — and no single page of
+	/// a pdf can answer it. A record nothing counted says nothing.
+	#[tokio::test]
+	async fn a_documents_length_rides_its_responses() {
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let id = seed(&db, 3, false);
+		{
+			let media = db.rlock().get(id).unwrap();
+			let mut media = media.wlock();
+			media.meta._type = "application/pdf".into();
+			media.meta.probe = Some(Box::new(probe::Probe {
+				kind: probe::SourceKind::Document,
+				pages: Some(40),
+				..Default::default()
+			}));
+		}
+		let res = get(&db, id, "alice", version("")).await;
+		assert_eq!(res.status(), StatusCode::OK);
+		assert_eq!(res.headers()[X_DOC_PAGES], "40");
+
+		let plain = seed(&db, 4, false);
+		let res = get(&db, plain, "alice", version("")).await;
+		assert_eq!(res.status(), StatusCode::OK);
+		assert!(
+			!res.headers().contains_key(X_DOC_PAGES),
+			"nothing counted it"
+		);
 	}
 
 	/// MEDIA-1 at the door: two records hold one blob (a journal from

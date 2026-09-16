@@ -104,8 +104,8 @@ fixed layer and a *sibling* of `#island` — containment only reaches
 descendants, so that is the whole answer to the seam. Two things were
 not obvious until it was on screen:
 
-- **The machine is above the island in every pose — until home's sheet
-  actually covers it.** On home the machine is the ground: the strips
+- **The machine is above the island in every pose but home — and home's
+  island rides over it.** On home the machine is the ground: the strips
   are a sheet that scrolling pulls up *over* it — the sheet moves, the
   machine never does, and the scroll ends with the machine covered
   rather than with the strips read through a set of turning gears.
@@ -114,23 +114,25 @@ not obvious until it was on screen:
   gears behind an island cannot be tapped unless the island goes
   transparent to the pointer, and an island transparent to the pointer
   hands every wheel and swipe over the machine to a layer with nothing
-  to scroll. The answer is that the layers only invert **while the
-  sheet is up**: the home island writes `body.sheet-up` at one pixel of
-  overlap (`Home.svelte`), where a z-order swap has nothing to show. At
-  rest the machine sits above like every other pose — gears catch their
-  own taps, everything else falls through `#chrome` into the island's
-  scroller (so scrolling anywhere on home scrolls home; a wheel or drag
-  that begins on a gear's own anchor is forwarded by hand), and
-  everything that plays at rest — the entrance, the handoff glide, the
-  dive — plays over the sheet unchanged.
+  to scroll. Both halves are answered by moving the *scroll*, not the
+  layers: home scrolls the **document** (every other pose keeps the
+  body's `overflow: hidden`), so a wheel or a swipe over a gear is the
+  page's own gesture — a gear is a fixed layer *of the scrolling
+  document*, and a fixed layer is in the chain. The island is
+  `pointer-events: none` with the sheet opting back in, so the band
+  above the sheet is the machine's: a tap there is a gear's, as it is
+  at rest.
 
-  What makes the inversion survivable is that it is only the *hero*
-  that drops behind. `#chrome` gives up its `z-index` while the sheet
-  is up (`shell.scss`), so its parts land in the root stacking context
-  at the z each asked for — the island at 1, the machine's own layer at
-  3 (11 raised), the shell's cover at 12. A crossing is still hidden,
-  and a dive can't start here: a sheet over the gears is a sheet over
-  their taps.
+  What keeps the layering honest is that `#chrome` has **no box of its
+  own** on home — `position: static` *and* `z-index: auto`, since a flex
+  item answers even from static — because a `fixed` (or `sticky`) host,
+  z or no z, is a stacking context, and one that closed its children in
+  would put the hero and the dive's disc on the same side of the sheet.
+  Box-less, each part lands in the root at the z it asked for and pins
+  itself — the hero's box is the one that still says `fixed` — so a
+  crossing is hidden, a dive from any gear the sheet hasn't reached
+  covers it on the way, and the machine's own flight plays over the
+  sheet it crosses (`Gears.svelte`, `.above`).
 - **`pointer-events` is the discipline that makes an overlaying machine
   survivable.** The layer is `none`; its links and buttons are `auto`.
   Without that the serration's invisible box eats the island's top
@@ -410,8 +412,7 @@ island draws can rise above `#chrome` on its own. It says so instead:
 mount `@comps/Takeover.svelte` inside the block that renders the
 surface, which holds a count in `takeovers$` (`@stores/chrome`) for
 exactly its own lifetime; `Shell.svelte` turns that into `body.takeover`
-and `shell.scss` trades the layers — the same mechanism home already
-uses for `body.sheet-up`.
+and `shell.scss` trades the layers.
 
 The z-order is the whole gate, so nothing checks the machine's pose: the
 parked layer (3) goes under the island (4), while the launcher's veil

@@ -983,7 +983,12 @@
 	}
 </script>
 
-<div class="gears-box" bind:clientWidth={box_w} bind:clientHeight={box_h}>
+<div
+	class="gears-box"
+	class:above={!!ent || !!fly}
+	bind:clientWidth={box_w}
+	bind:clientHeight={box_h}
+>
 	<svg
 		class="gears"
 		class:safe={!!safety}
@@ -1226,6 +1231,14 @@
 	.gears-box {
 		position: absolute;
 		inset: 0;
+	}
+	/* …and above the island's sheet *while the machine is moving* — an entrance,
+	   a handed-over glide. The sheet is what covers the machine at rest (the
+	   shell's island is z 1), and a gear crossing its edge mid-flight would be
+	   sliced by it. Under the machine's raised layer (3), so a dive's disc, the
+	   search and the cover all stay in front. */
+	.gears-box.above {
+		z-index: 2;
 	}
 	/* …and the svg fills that. An `<svg>` is a *replaced* element, which is
 	   fussier than it looks: `display: flex` throws its own sizing away, and

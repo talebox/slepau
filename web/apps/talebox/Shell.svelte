@@ -301,12 +301,12 @@
 
 {#if home}
 	<!-- Home is the machine: the hero fills this layer, the island's strips
-	     begin underneath it (`--machine-h`, shared by both), and scrolling
-	     pulls them up *over* it — the island flips the layers the moment its
-	     sheet actually overlaps (`body.sheet-up`, `shell.scss`), so at rest
-	     everything below plays over the sheet unchanged. `dive` turns the
-	     gears into handoffs — a click flies the gear to `Machine`, which grows
-	     it to cover the screen and swaps the island behind it.
+	     begin underneath it (`--machine-h`, shared by both), and the page
+	     scrolls them up *over* it — the island rides above this layer, so a
+	     strip covers a gear the sheet has reached, and the gears the band still
+	     shows keep their taps (shell.scss). `dive` turns the gears into
+	     handoffs — a click flies the gear to `Machine`, which grows it to
+	     cover the screen and swaps the island behind it.
 
 	     `hold` is the other half of the slab: this hero is *built* during the
 	     swap, so left to itself it would start gliding on the frame the browser

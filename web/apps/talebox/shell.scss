@@ -20,8 +20,9 @@ body {
 	flex-direction: column;
 	min-height: 100dvh;
 	height: 100%;
-	// The machine stays; the island scrolls inside itself (see below). A page
-	// that also scrolled would drag it off the top.
+	// The machine stays; an island scrolls inside itself (see below). A page
+	// that also scrolled would drag it off the top — except on home, where
+	// the page *is* the scroller and the machine is fixed above it.
 	overflow: hidden;
 }
 
@@ -70,38 +71,50 @@ body {
 // the island's strips are a sheet underneath that scrolls up *over* it — the
 // sheet moves, the machine never does (see `Home.svelte`).
 //
-// The layer only inverts while the sheet is actually up. `body.sheet-up` is
-// written by the home island at one pixel of overlap — where a z-order swap
-// has nothing to show — so at rest the machine sits above the island exactly
-// like every other pose, and everything that plays at rest (the entrance, the
-// handoff glide, the dive) plays over the sheet unchanged. Hit-testing at rest
-// is also the pre-sheet contract: gears catch their own taps, everything else
-// falls through #chrome (pointer-events: none) into the island's scroller —
-// which is how scrolling anywhere on home scrolls home.
+// Home is the one pose where the **document** scrolls. That is the whole of
+// the gesture: the gears are a fixed layer *of the scrolling page*, so a wheel
+// or a swipe over one is an ordinary page scroll — same momentum, same
+// keyboard, no forwarder, and nothing anywhere has to know where the sheet is.
 //
-// Inverted, `z-index: auto` doesn't hide the machine's own stage: #chrome
-// stops being a stacking context, so each part lands in the root at the z it
-// asked for — the hero (no z) drops behind the island's 1, while `.mach-layer`
-// (3, 11 raised), the shell's cover (12) and the honesty widget (2,
-// `Shell.svelte`) stay above it. A crossing is still hidden; a dive can't
-// start here, because a sheet over the gears is a sheet over their taps.
+// The island rides above the *hero* — its 1 against the hero's no-z — and
+// #chrome has no box of its own on home (`position: static`), so the machine's
+// own layers land in the root at the z each asked for: the hero behind the
+// island's 1, `.mach-layer` (3, 11 raised), the search (10) and the cover (12)
+// in front of it. So the sheet draws over the gears, a dive's disc draws over
+// the sheet, and a crossing is still hidden. Pinning is each part's own
+// business — the hero by the rule below, everything else is `fixed` already —
+// because a `fixed` (or `sticky`) host is a stacking context, and one that
+// closed its children in would put the gears and the disc on the same side of
+// the sheet.
 //
-// The island stops painting its own ground either way — <body> paints the same
-// one — so the machine shows through the sheet's see-through top.
+// …and the island is transparent to the pointer, because the band above the
+// sheet is the machine's: a gear takes its own tap there (the `:is(a, button)`
+// rule up in #chrome), and the sheet is the one child that opts back in.
 body[data-island="talebox"] {
+	overflow-y: auto;
+	overscroll-behavior-y: contain;
 	#chrome {
+		position: static;
+		// …and no z, which a flex item answers even from `static`: one is
+		// enough to make a stacking context of it and trap everything inside —
+		// the hero *and* the disc, back on the wrong side of the sheet.
+		z-index: auto;
+	}
+	// the hero's box, and the machine's height on the page
+	#chrome .gears-box {
+		position: fixed;
+		inset: 0 0 auto 0;
 		height: var(--machine-h);
 	}
 	#island {
+		// the sheet's height, not the viewport's leftover: the document scrolls it
+		flex: none;
+		z-index: 1;
 		background: none;
+		pointer-events: none;
 	}
-	&.sheet-up {
-		#chrome {
-			z-index: auto;
-		}
-		#island {
-			z-index: 1;
-		}
+	#island .sheet {
+		pointer-events: auto;
 	}
 }
 

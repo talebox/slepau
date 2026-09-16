@@ -44,8 +44,9 @@ nu -c 'source scripts/source.nu; test e2e'            # add --release to test re
 
 # The one binary, for real: 212 tests that boot actual talebox processes,
 # drive ceremonies over a pty, and read real sockets — `agent test talebox`
-# runs the whole package (499 tests including the lib) in ~50 s on the dev
-# box (measured 2026-09-12, nextest; docs/testing.md, the runner).
+# runs the whole package (503 tests including the lib), ~50 s on the dev
+# box under the old 128-thread profile and quicker now that it is one worker
+# per core (measured 2026-09-12, nextest; docs/testing.md, the runner).
 nu -c 'source scripts/source.nu; agent test talebox'
 nu -c 'source scripts/source.nu; agent test talebox revocation::'
 
@@ -65,7 +66,9 @@ nu -c 'source scripts/source.nu; test app'
 # ingest/watch/takeout against one talebox box, then judged: every file
 # either carried or written down, the node asked whether it holds them, a
 # re-run moving no bytes, kill -9 mid-send converging, the scrub clean and
-# the screen as green as a pool of one can be. ~90 s at the default corpus.
+# the screen as green as a pool of one can be. Minutes at the default corpus
+# (the drill row below has the last measured run); the scrub cadence the
+# screen waits on is 10 s, not the 45 s it was.
 nu -c 'source scripts/source.nu; test drill'
 nu -c 'source scripts/source.nu; test drill --gb 2'          # 13,849 files, 2.0GB, ~3 min
 nu -c 'source scripts/source.nu; test drill --from ~/Pictures'
@@ -101,18 +104,18 @@ nu -c 'source scripts/source.nu; fed down'
 | Probe → UI contract | Kind fallback, area-bound `srcset` widths (mirrors `plan::target_dims`), sprite geometry (mirrors `plan::sprite_interval`) | `web/common/utils/media.test.js` | ✅ 5 tests |
 | Embedded media keys | The chunk markdown substitution asks for keys kurji *pre-warms* (same substitution exists in Rust and JS) | `chunk/src/format.rs` tests | ✅ |
 | End-to-end (stack) | `test e2e` (`scripts/test.nu`) on top of `scripts/stack.nu`: temp ports/keys/savefiles + real nginx (`nginx render stack`, the shipped front-door layout) + headless Node client (built-in `WebSocket`/`fetch`, cookie jar that respects `Domain`); the lane hands the client the family's root and record (and a lane-signed dead-addressed record for the offline halves — key-first has no address road), and readiness waits one door per service, not just the page | `web/e2e/stack.test.js` | ✅ 5 tests; the whole lane green 2026-09-12 (all seven suites, after C4) |
-| End-to-end (client core) | The Tuesday test without a phone: offline capture → drain on reunion, kill -9 mid-queue, stale-base conflict copy, op replay | `web/e2e/core.test.js` | ✅ 4 tests |
+| End-to-end (client core) | The Tuesday test without a phone: offline capture → drain on reunion, kill -9 mid-queue, stale-base conflict copy | `web/e2e/core.test.js` | ✅ 3 tests; the op-replay case was a raw-websocket copy of chunk's dispatch and is gone (2026-09-16) — the property is `chunk/src/socket.rs`'s |
 | Public read tier (chunk) | `share: public` reads **by id and only by id** — no listing, no search, no writes, over HTTP (`/page/{id}`, `/chunks/{id}`) *and* over a logged-out socket, which must answer exactly what HTTP does; and every `/page` answer (not-found too) is a CSP sandbox — `sandbox allow-scripts`: origin null, no cookie, no popups (CHUNK-5, 2026-09-07) | `chunk/src/db/tests.rs`, `chunk/src/ends.rs` (`every_page_is_a_sandbox_and_the_html_still_renders`), `chunk/src/socket.rs` tests | ✅ |
 | Public tier (kurji) | A shared link serves originals + already-built artifacts and **schedules nothing**: an unshared id refuses, a failed version still refuses, a transform query builds no work | `kurji/src/db/def.rs`, `kurji/src/ends.rs` tests | ✅ |
 | Safety screen | State/headline/reasons off real vreji records — seal age, scrub, GC, the one-household amber, the disk row when the pool folder isn't there yet — and the `status:read` gate (capless refused, status account and super served, an admin refused) | `vreji/src/safety.rs` tests | ✅ 11 tests |
-| End-to-end (media offline) | Acceptance item 8: airplane-mode photo spooled beside the journal, drained over the real `POST /media/media` on reconnect, ambiguous retry deduped by `by_hash`; a second photo is a second photo | `web/e2e/media_offline.test.js` | ✅ 2 tests |
+| End-to-end (media offline) | Acceptance item 8: airplane-mode photo spooled beside the journal, drained over the real `POST /media/media` on reconnect, ambiguous retry deduped by `by_hash`; a second photo is a second photo | `web/e2e/kurji_offline.test.js` | ✅ 2 tests |
 | One binary (`talebox`) | The release artifact booted for real: every carried service on its own port, the embedded dist, a SIGTERM that saves *and* seals, a head from the future refusing the whole node, a missing config prefix refusing to boot; plus the shipped config audited for collisions and the exit hatch through the bin | `slepau/talebox/tests/it/{one_binary,config_audit,cli}.rs`, and `test e2e --one-binary` runs the identical e2e suite against one process | ✅ 11 tests |
 | Release lane + self-update | `GET /release/{latest,apk,artifact/…}` (headers, HEAD, both 404s); the channel moving → stage → promote → save/seal → re-exec; three failed starts → rollback to the kept build + the `release_rollback` record. Driven through the real bin against a throwaway pool and root key | `slepau/talebox/tests/it/release.rs`, `pool/src/tests_release.rs` | ✅ 3 process-level + `pool`'s own |
 | The box, end to end (`tests/it`) | Every `talebox` integration suite in **one** binary (`tests/it/main.rs`, one module per subject): first boot, the join ceremony over a pty, revocation reaching live sockets, recovery from a kit, the exit hatch, the release lane, the config and route audits. Real processes, real ports, no mocks | `slepau/talebox/tests/it/` | ✅ 212 tests; one process each under nextest, the whole `talebox` package ≈50 s (2026-09-12) |
 | Two nodes (`test fed`) | The federation as two processes: the join ceremony driven through the real CLI, one connection per pair, a doc signed at north fencing south, the directory answering a bare key and carrying a new epoch between boxes, heads propagating and a wound-back node carried forward again, `/x/{id}` resolving at both rendered nginx doors, and a box whose record address moves still dialing through its card | `scripts/fed.nu` + `test fed` in `scripts/test.nu` | ⏳ **2026-09-12: green through M1 and both directory checks, then stopped by hand** at the address-moves setup assertion — the move/restore legs and the walkthroughs are owed a full run. Last complete green 2026-09-11: M1 + five walkthroughs, 55 checks |
 | The matrix (floor A) | Synthetic scenarios over topology × membership × weather × ops, in-process under paused time with invariants at quiescence: the two-root fork, the poison pill, the epoch chasm, the firehose, the roaming journal, the lagging watcher — catalog, floors and findings in `docs/matrix.md` | `slepau/talebox/src/fed/tests/{matrix,conn_driver}.rs`; the blind hunts in `fed/tests/{blind,conn_blind}.rs`, `blob/tests/blind.rs`, `tests/it/anchor_blind_*.rs` | ✅ `test matrix`; every finding so far fixed red-first |
 | The drill (`test drill`) | A library moving in, unattended: a generated corpus (nested folders by year, a size ladder from a note to a 24 MB video, byte-identical duplicates, a `node_modules` for the skip ladder, two symlinks, one unreadable) or a real one via `--from`, through `dacru ingest`/`watch --once`/`takeout` against one `talebox` box. Judged, not narrated — the manifest, the receipt and the node's own have-protocol have to agree, and an empty walk is a failure rather than a pass; a re-run makes zero calls to the blob door, measured at nginx's log; a `kill -9` mid-send converges with nothing lost and nothing extra; the scrub is clean and the screen shows only the one-household amber, which is the strongest thing a pool of one can be | `scripts/drill.nu` + `test drill` in `scripts/test.nu` | ✅ 11 checks — 2,112 files / 301.8MB in 5m50s on 2026-09-12 (the library alone 4m10s, most of it sealing originals into the pool; the pre-bytes-half run was ~58 s). Verified to 13,849 files / 2.0GB |
-| The shell (`test app`) | `app_headless` — the real `core.rs`/`commands.rs`/`http.rs` with no webview — over the real stack: offline creates and deletes, cached views and bytes, the drain order on reunion, with the door stopped and restarted mid-scenario. Lane 2 puts the app's own JS on that bin: the real `bridge.js` proxied over its stdio, real `SocketDB` and chunk `store.js`, asserting the member's list holds an offline create and drains home. Then the same shell behind the `tcima` shim (slow / silent / flapping) | `web/e2e/shell.test.js`, `web/e2e/webview.test.js` (+ `web/e2e/aliases.mjs`, the Node alias hook), `web/e2e/shell_weather.test.js`, `app/src-tauri/src/bin/headless.rs` | ✅ lanes 1–2 of `docs/app_testing.md` (12/12, 3/3; weather 9/9); lane 3 (pixels) not built |
+| The shell (`test app`) | `app_headless` — the real `core.rs`/`commands.rs`/`http.rs` with no webview — over the real stack: offline creates and deletes, cached views and bytes, the drain order on reunion, with the door stopped and restarted mid-scenario. Lane 2 puts the app's own JS on that bin: the real `bridge.js` proxied over its stdio, real `SocketDB` and chunk `store.js`, asserting the member's list holds an offline create and drains home. Then the same shell behind the `tcima` shim (slow / silent / flapping) | `web/e2e/shell.test.js`, `web/e2e/webview.test.js` (+ `web/e2e/aliases.mjs`, the Node alias hook), `web/e2e/shell_weather.test.js`, `app/src-tauri/src/bin/headless.rs` | ✅ lanes 1–2 of `docs/app_testing.md` (12/12, 3/3; weather 7/7); lane 3 (pixels) not built |
 
 ## Conventions
 
@@ -166,6 +169,22 @@ Nextest gives every test its own process, and that is not a detail:
   box makes every other agent's cargo command sit on `Blocking waiting for
   file lock`; nextest builds, releases the lock, and runs the binaries
   itself.
+- **One worker per core, capped at 128.** `.config/nextest.toml` used to say
+  a flat 128, which oversubscribed the 14-core dev box ninefold. Measured
+  2026-09-16, the same suite ran **136 s with 20 failures** at 128 threads and
+  **63 s with 1** at 14 — over-parallelism buys CPU-starved polls that read
+  as flakes, not wall clock (an in-memory test that takes 0.19 s alone took
+  23.7 s, and one `it` cell took 124 s and failed). `test-threads =
+  "num-cpus"` with every test in a `capped` group (`max-threads = 128`) is
+  `min(num-cpus, 128)`: nextest's `test-threads` has no arithmetic, and a
+  group is the only place it takes a max. That cap is also what keeps a
+  384-core box inside the 1024 soft fd limit.
+- **`-p <crate>` can silently skip tests.** A feature-gated module is only
+  compiled when something in the *build* turns the feature on, and one
+  package's build does not see the other members: `client`'s `conn` half (71
+  tests, the websocket and its deadlines) is `#[cfg(feature = "conn")]`, so
+  `agent test client` runs 212 of that crate's 283 tests where a
+  `--workspace` run runs them all.
 
 ### Known red: lanli's second sweep
 
@@ -267,10 +286,12 @@ out on stdout, logs on stderr:
   alternating with 4 vowels (`aiou`, 2 bits), `cvcvc` per quint, two quints
   joined by `_`. Get the alphabet wrong and chunk answers
   `'…' is not a ChunkId`, which is the server being right.
-- The op-replay case drives the raw websocket rather than the core: a core
-  that retries correctly can't be made to fail ambiguously on demand, and
-  the property under test (same op twice → `created` then `duplicate`, same
-  id, applied once) is a property of the wire.
+- The op-replay case **was** here and is gone (2026-09-16): it drove the raw
+  websocket rather than the core, so it could only restate chunk's dispatch.
+  The property (same op twice → `created` then `duplicate`, same id, applied
+  once) is pinned in-process at
+  `slepau/chunk/src/socket.rs:a_replayed_op_applies_once`, and the real-door
+  retry is `kurji_offline.test.js`'s.
 - Filter socket replies by `id`: an edit also broadcasts, so an inbox count
   is not a reply count.
 
@@ -485,7 +506,7 @@ The promotion convention, in the order a failure walks it:
 - **kurji is in the e2e harness but has no e2e suite of its own.**
   `stack up` starts it (port 4123, nginx `/kurji/`) because acceptance item 8
   needs a real `by_hash` on the other end of a real POST — so what is
-  covered is the *upload drain*, from `media_offline.test.js`, and nothing
+  covered is the *upload drain*, from `kurji_offline.test.js`, and nothing
   else kurji serves. samn and zarci aren't started at all.
 - The one-binary lane runs the *same* e2e suite, not a different one
   (`test e2e --one-binary`): it proves the packaging, not new behavior.

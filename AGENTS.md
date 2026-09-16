@@ -420,8 +420,8 @@ plausibly break. Most edits never need anything past the second row.
 |---|---|---|
 | `agent test <crate>` (lib) | seconds | in-tree unit tests; where most assertions live |
 | `agent test talebox <module>::` | seconds | one suite of the integration binary — it spawns real processes |
-| `agent test talebox` | ~50 s | the whole package: 499 tests, one process each, overlapped |
-| `agent test` | ~1–2 min | everything above, every test binary overlapped by nextest |
+| `agent test talebox` | under a minute | the whole package: 503 tests, one process each, overlapped |
+| `agent test` | ~1 min | everything above, every test binary overlapped by nextest |
 | `test matrix` | ~11 s | docs/matrix.md's floor A: in-process nodes under paused time, plus the real client core against real chunk doors |
 | **`test fed` / `test e2e` / `test app`** | **many minutes** | full lanes: real boxes behind rendered nginx, real pools, the headless shell |
 
@@ -433,7 +433,9 @@ ports, and leave state in `.tmp/`. They are the last gate before a release,
 not a feedback loop.
 
 For changes *inside* one slepau, `agent test <crate>` plus the
-`tests/it` module that covers the behaviour is the honest gate.
+`tests/it` module that covers the behaviour is the honest gate. (`client` is
+the exception: its `conn` half is feature-gated and a `-p client` run skips
+it — use the workspace.)
 If you believe a fed lane is needed, say why first — and prefer
 `test fed --m1`, which stops after M1's acceptance and skips the five
 walkthroughs.

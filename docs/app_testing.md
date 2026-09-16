@@ -4,7 +4,7 @@ Status: **lanes 1 and 2 are green** — `app_headless`
 (`app/src-tauri/src/bin/headless.rs`, feature `headless`), the `test app`
 lane in `scripts/test.nu` (with `stack pause-door` / `stack resume-door` as
 the airplane-mode primitive): `web/e2e/shell.test.js` (12/12), its weather
-cousin `shell_weather.test.js` (9/9, `docs/net_testing.md`), and
+cousin `shell_weather.test.js` (7/7, `docs/net_testing.md`), and
 `web/e2e/webview.test.js` (3/3) — the real `bridge.js`, chunk `store.js` and
 `SocketDB` over the same bin, which is what lets a member-facing claim
 ("the note is in my list") be asserted where the member looks. Every lane

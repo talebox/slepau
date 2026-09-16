@@ -33,9 +33,9 @@ use crate::{
 	attachments,
 	config::auth_cookie,
 	conversation::{
-		self, ConversationTree, get_or_create_conversation, is_u32_proquint,
-		load_conversation, new_metrics, proquint::hash_str_to_proquint, save_conversation,
-		spine,
+		self, ConversationNode, ConversationTree, get_or_create_conversation,
+		is_u32_proquint, load_conversation, new_metrics, proquint::hash_str_to_proquint,
+		save_conversation, spine,
 	},
 	ends,
 	engine::{
@@ -663,12 +663,20 @@ pub async fn chat_endpoint(
 	// conversation's, so two people in a room share it. The turn's pending
 	// message carries a node key minted free in the tree — nothing else adds
 	// nodes while a turn runs, so it is the very key the turn's first saved
-	// node will get.
+	// node will get — and the name the box's answers are signed with, which
+	// is what `pending` says as its speaker (`Writer::box_name`).
 	let anchor = current_node_idx.map(|i| tree.nodes[i].key.clone());
-	let turn = match app
-		.turns
-		.start(&user_claims.user, &tree.id, anchor, tree.mint_key())
-	{
+	let box_name = app
+		.writer
+		.as_ref()
+		.map_or(String::new(), |writer| writer.box_name.clone());
+	let turn = match app.turns.start(
+		&user_claims.user,
+		&tree.id,
+		anchor,
+		tree.mint_key(),
+		&box_name,
+	) {
 		Ok(turn) => turn,
 		Err(_) => {
 			// Somebody is answering. **A one-to-one still says so** — the
@@ -848,6 +856,14 @@ fn sync_conversation_tree(
 
 	for msg in &request.messages[cursor..] {
 		let new_id = tree.add_node(current_node_idx, msg.clone());
+		// **A person says their own words** (`docs/tavla.md` §0): the asker's
+		// name goes on their messages here, so a box with no log still writes
+		// a file that names the speaker, and the prompt below reads it. A
+		// client's replayed assistant frames are the box's, and read as the
+		// box (`ConversationNode::author`).
+		if msg.role == Role::User {
+			tree.nodes[new_id].author = user.to_string();
+		}
 		current_node_idx = Some(new_id);
 	}
 
@@ -909,7 +925,17 @@ fn dial_url(model: &str) -> Option<String> {
 }
 
 /// The prompt for this turn: our system message, then the conversation as
-/// the tree holds it.
+/// the tree holds it — **with the speaker prefixed onto what each person said**
+/// (`docs/tavla.md` §0).
+///
+/// Everybody in a room arrives as the `user` role, so without a name a group
+/// is a wall of unattributed text: the model cannot tell Anna's words from
+/// John's, or know whose `@` it was addressed by. The shape is `<name>: words`,
+/// the spelling a transcript has — and it is the same in a one-to-one, on
+/// purpose: one rule, so a conversation's prompt does not change shape the
+/// day a second person joins the room. The box's own turns need no prefix
+/// (the role already says who is speaking) and get none, which is also what
+/// keeps the tool loop's own steps byte-exact (`docs/tavla_sync.md`, Thinking).
 ///
 /// **Reasoning stops at the turn.** The tree keeps thinking — the transcript
 /// shows it on every device (`view::project`), and the markdown file carries
@@ -927,12 +953,17 @@ fn inject_params(
 	who: &crate::tools::Asker,
 	context_update: Option<String>,
 ) {
-	// Re-construct history from tree to ensure consistency
-	let full_history = if let Some(idx) = current_node_idx {
-		tree.get_history(idx)
-	} else {
-		Vec::new()
-	};
+	// Re-construct history from tree to ensure consistency. The *nodes*, not
+	// their messages: the speaker rides the node.
+	let history: Vec<&ConversationNode> = current_node_idx
+		.map(|idx| {
+			tree
+				.path_to(idx)
+				.into_iter()
+				.map(|i| &tree.nodes[i])
+				.collect()
+		})
+		.unwrap_or_default();
 
 	let system_msg = Message::system(format!(
 		"You are a helpful assistant with access to tools.{}",
@@ -940,14 +971,28 @@ fn inject_params(
 	));
 
 	request.messages = std::iter::once(system_msg)
-		.chain(full_history.into_iter().filter_map(|mut m| {
+		.chain(history.into_iter().filter_map(|node| {
+			let mut m = node.message.clone();
 			m.reasoning_content = None;
 			// A step that only thought — Stop pressed before it said anything,
 			// a turn that went quiet — is a node the transcript shows
 			// (`view::project`) and a message no backend takes: an assistant
 			// turn with neither words nor a call. The thinking stays in the
 			// tree either way.
-			(!is_silent(&m)).then_some(m)
+			if is_silent(&m) {
+				return None;
+			}
+			// The speaker, prefixed (`docs/tavla.md` §0). Only a person's
+			// message: the box's turns are the `assistant` role and need no
+			// name, and an authorless line (a file from before authors, a tree
+			// nobody has saved) has no name to prefix.
+			if m.role == Role::User
+				&& !node.author.is_empty()
+				&& let Some(content) = m.content.as_deref().filter(|c| !c.is_empty())
+			{
+				m.content = Some(format!("{}: {content}", node.author));
+			}
+			Some(m)
 		}))
 		.collect();
 
@@ -2205,6 +2250,46 @@ mod tests {
 		);
 	}
 
+	/// **The speaker rides the prompt** (`docs/tavla.md` §0): everyone in a room
+	/// arrives as the `user` role, so the name on the content is what tells them
+	/// apart — for the people reading a group *and* for the model. The box's own
+	/// turns carry none (the role says who is speaking), and a line nobody
+	/// signed is left as it was written.
+	#[test]
+	fn the_prompt_names_who_spoke() {
+		let mut tree = ConversationTree::new("said_prompt".to_string(), Default::default());
+		let u1 = tree.add_node(None, Message::user("who is there?"));
+		tree.nodes[u1].author = "anna".to_string();
+		let a1 = tree.add_node(Some(u1), Message::assistant(Some("me.".into())));
+		tree.nodes[a1].author = "box".to_string();
+		let u2 = tree.add_node(Some(a1), Message::user("and now?"));
+		tree.nodes[u2].author = "john".to_string();
+
+		let mut request = request_with(serde_json::json!({}));
+		let who = crate::tools::Asker {
+			keeper: false,
+			tools: Default::default(),
+		};
+		inject_params(&mut request, &tree, Some(u2), &who, None);
+
+		let sent = serde_json::to_value(&request.messages).unwrap();
+		assert_eq!(sent[0]["role"], "system");
+		assert_eq!(sent[1]["content"], "anna: who is there?");
+		assert_eq!(
+			sent[2]["content"], "me.",
+			"the box's own turn needs no name: {sent}"
+		);
+		assert_eq!(sent[3]["content"], "john: and now?");
+
+		// A line nobody signed — a file from before authors, a tree no save has
+		// touched — is what it was, never a bare `: `.
+		let mut bare = ConversationTree::new("unsaid_prompt".to_string(), Default::default());
+		let u = bare.add_node(None, Message::user("hello"));
+		let mut request = request_with(serde_json::json!({}));
+		inject_params(&mut request, &bare, Some(u), &who, None);
+		assert_eq!(request.messages[1].content.as_deref(), Some("hello"));
+	}
+
 	#[test]
 	fn test_tool_call_accumulator_merges_deltas() {
 		let mut acc = ToolCallAccumulator::default();
@@ -2817,7 +2902,9 @@ mod tests {
 		let mut tree = ConversationTree::new(id.to_string(), Default::default());
 		let idx = tree.add_node(None, Message::user("hi"));
 		let anchor = Some(tree.nodes[idx].key.clone());
-		let turn = turns.start(user, id, anchor, tree.mint_key()).unwrap();
+		let turn = turns
+			.start(user, id, anchor, tree.mint_key(), "box")
+			.unwrap();
 		TurnState {
 			app: AppState {
 				turns: turns.clone(),

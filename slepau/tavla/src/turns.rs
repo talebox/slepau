@@ -41,10 +41,10 @@ use tokio::sync::{broadcast, watch};
 use crate::{
 	conversation::{
 		spine::Writer,
-		view::{Part, Pending, ToolView, ViewMessage, ViewRole},
+		view::{Part, Pending, ToolView, ViewMessage, ViewRole, speaker_name},
 	},
 	socket,
-	types::ToolCall,
+	types::{Role, ToolCall},
 };
 
 /// Mid-turn pings ride `conversations/<id>` at most this often — the
@@ -190,11 +190,17 @@ impl Turn {
 	/// Nothing depends on them matching — the ghost dies by `seq`, and the
 	/// view answers `pending: null` the moment the save lands
 	/// (`docs/tavla_sync.md`).
+	///
+	/// `author` is the name the box's answers are signed with
+	/// (`Writer::box_name`), so `pending` says who is speaking exactly as the
+	/// saved answer will (`docs/tavla.md` §0); it is empty on a box with no
+	/// log, whose answers read as the box by role.
 	fn new(
 		user: &str,
 		conversation: &str,
 		anchor: Option<String>,
 		node: String,
+		author: &str,
 	) -> Arc<Self> {
 		Arc::new(Self {
 			user: user.to_string(),
@@ -203,6 +209,9 @@ impl Turn {
 			pending: Mutex::new(PendingState {
 				msg: ViewMessage {
 					role: ViewRole::Assistant,
+					author: author.to_string(),
+					// The display name is read at every fetch ([`Turn::pending`]).
+					name: String::new(),
 					content: String::new(),
 					node,
 					// When the answer started. The finishing save dates the
@@ -228,7 +237,15 @@ impl Turn {
 	pub fn idle(&self) -> Duration { self.progress.mlock().elapsed() }
 
 	/// The turn as the transcript view shows it (`Transcript::pending`).
-	pub fn pending(&self) -> Pending { self.pending.mlock().msg.clone() }
+	///
+	/// The display name is read **now** rather than when the turn started, the
+	/// way the `user` view reads the model's name: a super who renames it from
+	/// a phone is heard by the next fetch.
+	pub fn pending(&self) -> Pending {
+		let mut msg = self.pending.mlock().msg.clone();
+		msg.name = speaker_name(Role::Assistant, &msg.author);
+		msg
+	}
 
 	/// One SSE frame to whoever holds the POST body, if anyone does.
 	fn frame(&self, data: &serde_json::Value) {
@@ -451,20 +468,22 @@ impl Turns {
 	/// Register a turn for `conversation`, or hand back the one already
 	/// running there. `user` rides the turn (whose tools, whose media, whose
 	/// answer this is); the pen is the conversation's. `node` is the key its
-	/// `pending` will carry.
+	/// `pending` will carry, and `author` the name the box's answers are
+	/// signed with — its `pending`'s speaker (`docs/tavla.md` §0).
 	pub fn start(
 		&self,
 		user: &str,
 		conversation: &str,
 		anchor: Option<String>,
 		node: String,
+		author: &str,
 	) -> Result<Arc<Turn>, Arc<Turn>> {
 		let mut map = self.inner.mlock();
 		let key = conversation.to_string();
 		if let Some(running) = map.get(&key) {
 			return Err(running.clone());
 		}
-		let turn = Turn::new(user, conversation, anchor, node);
+		let turn = Turn::new(user, conversation, anchor, node, author);
 		map.insert(key, turn.clone());
 		Ok(turn)
 	}
@@ -596,19 +615,40 @@ mod tests {
 	async fn pending_grows_message_shaped() {
 		let turns = Turns::new();
 		let turn = turns
-			.start("anna", "babab_babab", Some("babad".into()), "bafab".into())
+			.start(
+				"anna",
+				"babab_babab",
+				Some("babad".into()),
+				"bafab".into(),
+				"box",
+			)
 			.unwrap();
 
-		// Fresh: an empty assistant message with the minted node and the moment
-		// the answer started. (No `parts` key while there are none — the field
-		// is skipped when empty.) The stamp is a placeholder the way the key
-		// is: the finishing save dates the message by the node it settles on.
+		// Fresh: an empty assistant message with the minted node, the moment the
+		// answer started, and the name the box's answers are signed with — with
+		// the assistant's own display name on `name`, read at every fetch. (No
+		// `parts` key while there are none — the field is skipped when empty.)
+		// The stamp is a placeholder the way the key is: the finishing save
+		// dates the message by the node it settles on.
 		let p = serde_json::to_value(turn.pending()).unwrap();
 		let at = p["at"].as_u64().expect("a pending carries when it started");
 		assert!(at > 0);
+		let mut keys: Vec<String> =
+			p.as_object().expect("an object").keys().cloned().collect();
+		keys.sort();
 		assert_eq!(
-			p,
-			json!({ "role": "assistant", "content": "", "node": "bafab", "at": at })
+			keys,
+			["at", "author", "content", "name", "node", "role"],
+			"pending is message-shaped: {p}"
+		);
+		assert_eq!(p["role"], "assistant");
+		assert_eq!(p["content"], "");
+		assert_eq!(p["node"], "bafab");
+		assert_eq!(p["author"], "box", "the name the box's answers carry");
+		assert_eq!(
+			p["name"],
+			crate::conversation::view::assistant_name(),
+			"and the name a device shows for it"
 		);
 
 		turn.delta(&json!({}), Some("Let me look. "), Some("hmm"));
@@ -660,7 +700,9 @@ mod tests {
 	#[tokio::test]
 	async fn a_plain_client_gets_frames_then_done_and_no_replay() {
 		let turns = Turns::new();
-		let turn = turns.start("anna", "babab", None, "bafab".into()).unwrap();
+		let turn = turns
+			.start("anna", "babab", None, "bafab".into(), "box")
+			.unwrap();
 
 		// Subscribed before the first token — the POST's own timeline.
 		let mut live = Box::pin(turn.follow());
@@ -709,12 +751,14 @@ mod tests {
 	#[tokio::test]
 	async fn one_turn_per_conversation_and_finish_is_exact() {
 		let turns = Turns::new();
-		let first = turns.start("anna", "babab", None, "bafab".into()).unwrap();
-		let again = turns.start("anna", "babab", None, "bafab".into());
+		let first = turns
+			.start("anna", "babab", None, "bafab".into(), "box")
+			.unwrap();
+		let again = turns.start("anna", "babab", None, "bafab".into(), "box");
 		assert!(Arc::ptr_eq(again.as_ref().err().unwrap(), &first));
 		// Another person, same conversation: the room shares the pen, so their
 		// ask meets the running turn rather than starting a second one.
-		let other = turns.start("bo", "babab", None, "bafab".into());
+		let other = turns.start("bo", "babab", None, "bafab".into(), "box");
 		assert!(Arc::ptr_eq(other.as_ref().err().unwrap(), &first));
 		assert_eq!(first.user, "anna", "the turn still runs for whoever asked");
 		assert!(turns.is_running("babab"));
@@ -722,7 +766,9 @@ mod tests {
 		turns.finish(&first);
 		assert!(!turns.is_running("babab"));
 		// Finishing a turn that was already replaced leaves the successor.
-		let second = turns.start("bo", "babab", None, "bafab".into()).unwrap();
+		let second = turns
+			.start("bo", "babab", None, "bafab".into(), "box")
+			.unwrap();
 		turns.finish(&first);
 		assert!(turns.get("babab").is_some_and(|t| Arc::ptr_eq(&t, &second)));
 	}
@@ -730,7 +776,9 @@ mod tests {
 	#[tokio::test]
 	async fn cancel_and_finished_wake_their_waiters() {
 		let turns = Turns::new();
-		let turn = turns.start("anna", "babab", None, "bafab".into()).unwrap();
+		let turn = turns
+			.start("anna", "babab", None, "bafab".into(), "box")
+			.unwrap();
 		assert!(!turn.is_cancelled());
 		let t2 = turn.clone();
 		let waiter = tokio::spawn(async move { t2.cancelled().await });

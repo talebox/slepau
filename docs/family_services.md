@@ -364,6 +364,19 @@ built):** the doors and their membership checks, `Turns` keyed by
 conversation, and `relay.rs`'s ping, which still pings `op.user()` — for a
 room that is the owner, not the members (see below).
 
+**Who said it** (`docs/tavla.md` §0/§9 step 3). A node carries its author —
+the envelope's, the fact's — beside its message, and the markdown line
+carries it too: `role [stamp key speaker]: …` (a tool result's call id
+follows the speaker). Additive again, and the reading is stated rather than
+guessed: a line with no speaker is the conversation's owner when a person
+said it and the box when the answer did, which is what every pre-room file
+means. The view names the box by the assistant's own name (`models.big_name`,
+`assistant.name` behind it), so no device reads a knob. The sidebar's
+`unread` is the member's `Seen` against the head path, authors and all, and
+`last` is the newest message on it — the log's word wherever the log holds
+the conversation, and the file's where there is no log, because the watermark
+never reaches a copy.
+
 **What a save does to a log a message just landed in** (`docs/tavla.md` §4).
 A save hangs its new nodes under **the newest node the log holds**, so an
 answer never buries a message that landed while the box was working, and a

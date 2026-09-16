@@ -303,6 +303,11 @@ pub async fn post_message(
 	}
 	let message = crate::types::Message::user(body.text).with_attachments(files);
 	let idx = tree.add_node(tree.head_idx(), message);
+	// **Who said it** (`docs/tavla.md` §0): the door's own person. A save
+	// through a log re-authors the node from the fact; a box with no log (the
+	// CLI, a test) writes this straight into the file, and the room still
+	// reads who spoke.
+	tree.nodes[idx].author = user.user.clone();
 	tree.set_head(Some(idx));
 	if let Err(e) =
 		conversation::save_conversation(app.writer.as_ref(), &user.user, &mut tree)
@@ -556,11 +561,14 @@ mod tests {
 		}
 	}
 
-	/// Save one conversation for `user`, and answer its id.
+	/// Save one conversation for `user`, and answer its id. The message is
+	/// theirs, the way a door writes it (`ConversationNode::author`), so the
+	/// file this lands is the shape the box really writes.
 	fn saved(user: &str, text: &str) -> String {
 		let id = crate::conversation::u32_to_proquint(0xE470_0000 | text.len() as u32);
 		let mut tree = ConversationTree::new(id.clone(), ClientMetrics::default());
-		tree.add_node(None, Message::user(text));
+		let idx = tree.add_node(None, Message::user(text));
+		tree.nodes[idx].author = user.to_string();
 		crate::conversation::save_conversation(None, user, &mut tree).unwrap();
 		id
 	}
@@ -937,6 +945,7 @@ mod tests {
 				},
 				&state.turns,
 				who,
+				state.writer.as_ref(),
 			)
 			.expect("the view answers")
 			.expect("with a value");

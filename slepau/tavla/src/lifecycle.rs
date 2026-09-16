@@ -364,7 +364,9 @@ fn headers() -> HeaderMap {
 	h
 }
 
-/// The transcript view, as `/tavla/stream` answers it.
+/// The transcript view, as `/tavla/stream` answers it. No log: the transcript
+/// itself is the file's (`docs/tavla.md` §3), and the doors this file drives
+/// have their own writer where one matters.
 fn fetch(turns: &Arc<Turns>, id: &str) -> Value {
 	let m = socket::dispatch(
 		SocketMessage {
@@ -373,10 +375,38 @@ fn fetch(turns: &Arc<Turns>, id: &str) -> Value {
 		},
 		turns,
 		USER,
+		None,
 	)
 	.expect("the transcript view answers")
 	.expect("with a value");
 	serde_json::from_str(m.value.as_deref().unwrap()).unwrap()
+}
+
+/// The sidebar view, as `/tavla/stream` answers it, over `app`'s own log when
+/// it has one — the room and the member's watermark live there (§3, §5).
+fn sidebar(app: &AppState, user: &str) -> Value {
+	let m = socket::dispatch(
+		SocketMessage {
+			resource: "conversations".into(),
+			..Default::default()
+		},
+		&app.turns,
+		user,
+		app.writer.as_ref(),
+	)
+	.expect("the sidebar view answers")
+	.expect("with a value");
+	serde_json::from_str(m.value.as_deref().unwrap()).unwrap()
+}
+
+/// This member's row in the sidebar, wherever it is.
+fn row(v: &Value, id: &str) -> Value {
+	v.as_array()
+		.expect("rows")
+		.iter()
+		.find(|r| r["id"] == serde_json::json!(id))
+		.unwrap_or_else(|| panic!("no row for {id}: {v}"))
+		.clone()
 }
 
 /// Poll until the conversation is free, or say what it was doing.
@@ -528,18 +558,20 @@ async fn thinking_a_client_sends_never_reaches_the_model() {
 	);
 	// The messages as they were said, and nothing else: an exact `json!`
 	// comparison leaves no room for a `reasoning_content` key to ride along.
+	// The speaker is prefixed onto what a person said (`docs/tavla.md` §0),
+	// and only onto that: the box's own turns carry no name.
 	assert_eq!(
 		messages[1],
-		json!({ "role": "user", "content": "what's the weather?" })
+		json!({ "role": "user", "content": format!("{USER}: what's the weather?") })
 	);
 	assert_eq!(
 		messages[2],
 		json!({ "role": "assistant", "content": "It's sunny." }),
-		"the client's thinking is not on its way back:\n{body}"
+		"the client's thinking is not on its way back, and the box needs no name:\n{body}"
 	);
 	assert_eq!(
 		messages[3],
-		json!({ "role": "user", "content": "and tomorrow?" })
+		json!({ "role": "user", "content": format!("{USER}: and tomorrow?") })
 	);
 	assert!(
 		messages
@@ -724,13 +756,14 @@ async fn an_attachment_reaches_the_model_and_the_transcript_keeps_it() {
 	.await;
 	assert_eq!(res.status(), StatusCode::ACCEPTED);
 
-	// The model is handed the picture itself, after the words.
+	// The model is handed the picture itself, after the words — and the words
+	// are prefixed with the speaker they came from (`docs/tavla.md` §0).
 	let body = seen.recv().await.expect("the upstream was dialled");
 	let parts = body["messages"][1]["content"]
 		.as_array()
 		.unwrap_or_else(|| panic!("a parts array for a message with a picture: {body}"));
 	assert_eq!(parts[0]["type"], "text");
-	assert_eq!(parts[0]["text"], "what is this?");
+	assert_eq!(parts[0]["text"], format!("{USER}: what is this?"));
 	assert_eq!(parts[1]["type"], "image_url");
 	assert!(
 		parts[1]["image_url"]["url"]
@@ -768,8 +801,12 @@ async fn an_attachment_reaches_the_model_and_the_transcript_keeps_it() {
 #[tokio::test]
 async fn a_turn_silent_past_the_ttl_is_reaped() {
 	let turns = Turns::new();
-	let stale = turns.start(USER, "babab", None, "bafab".into()).unwrap();
-	let fresh = turns.start(USER, "dabab", None, "bafab".into()).unwrap();
+	let stale = turns
+		.start(USER, "babab", None, "bafab".into(), "box")
+		.unwrap();
+	let fresh = turns
+		.start(USER, "dabab", None, "bafab".into(), "box")
+		.unwrap();
 	tokio::time::sleep(Duration::from_millis(30)).await;
 	fresh.note("still here");
 
@@ -785,7 +822,11 @@ async fn a_turn_silent_past_the_ttl_is_reaped() {
 	// touches nothing.
 	assert!(!turns.finish(&stale));
 	// And the conversation takes a new turn.
-	assert!(turns.start(USER, "babab", None, "bafab".into()).is_ok());
+	assert!(
+		turns
+			.start(USER, "babab", None, "bafab".into(), "box")
+			.is_ok()
+	);
 }
 
 #[tokio::test(start_paused = true)]
@@ -798,7 +839,10 @@ async fn stop_frees_a_turn_that_wont_finish() {
 	let mut tree = conversation::ConversationTree::new(id.clone(), Default::default());
 	tree.add_node(None, Message::user("still there?"));
 	conversation::save_conversation(None, USER, &mut tree).unwrap();
-	let turn = app.turns.start(USER, &id, None, "bafab".into()).unwrap();
+	let turn = app
+		.turns
+		.start(USER, &id, None, "bafab".into(), "box")
+		.unwrap();
 
 	let res = ends::stop_turn(
 		State(app.clone()),
@@ -975,6 +1019,116 @@ async fn a_rooms_head_is_the_newest_message() {
 	tokio::time::sleep(Duration::from_millis(50)).await;
 	assert!(!app.turns.is_running(&id));
 	assert_eq!(said(&fetch(&app.turns, &id)).len(), 4);
+}
+
+/// **The sidebar's three new fields** (`docs/tavla.md` §3), end to end: the
+/// room's people, the member's own dot, and the newest message — through the
+/// plain door and the fold, with the watermark the `/seen` door writes
+/// (§5).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sidebar_row_carries_the_room_the_dot_and_the_last_word() {
+	let _keep_sender_alive = pings();
+	let (app, _dir) = logged(AppConfig::default(), "sidebar_row");
+	let id = fresh_id(0x21FE_000C);
+	room(&app, &id, "good morning");
+
+	// Her own first word: nobody has marked anything, and her own line is not
+	// news to her (`docs/tavla.md` §5).
+	let mine = row(&sidebar(&app, USER), &id);
+	assert_eq!(
+		mine["members"],
+		json!([USER, ROOMMATE]),
+		"the room's people, in the canonical order"
+	);
+	assert_eq!(mine["unread"], json!(false), "her own words never unread");
+	assert_eq!(mine["last"]["author"], json!(USER));
+	assert_eq!(mine["last"]["name"], json!(USER));
+	assert_eq!(mine["last"]["preview"], json!("good morning"));
+	assert!(mine["last"]["at"].is_u64(), "a row dates its last word");
+
+	// The roommate speaks through the plain door: the row turns unread for
+	// her, shows who said the last thing, and stays quiet for the one who
+	// said it.
+	let res = ends::post_message(
+		State(app.clone()),
+		Extension(claims_of(ROOMMATE)),
+		AxumPath(id.clone()),
+		Json(ends::MessageBody {
+			text: "the news is good".into(),
+			attachments: Vec::new(),
+			client_id: None,
+		}),
+	)
+	.await;
+	assert_eq!(res.status(), StatusCode::ACCEPTED);
+
+	let theirs = row(&sidebar(&app, USER), &id);
+	assert_eq!(theirs["unread"], json!(true), "somebody else spoke");
+	assert_eq!(theirs["last"]["author"], json!(ROOMMATE));
+	assert_eq!(theirs["last"]["name"], json!(ROOMMATE));
+	assert_eq!(theirs["last"]["preview"], json!("the news is good"));
+
+	// The same head in every copy: the bytes are one file, written once per
+	// member (`docs/tavla.md` §1), so a mark made off one is a mark on all.
+	let head = fetch(&app.turns, &id)["head"]
+		.as_str()
+		.expect("a head")
+		.to_string();
+	let mark = |who: &str, node: &str| {
+		let state = app.clone();
+		let id = id.clone();
+		let who = claims_of(who);
+		let node = node.to_string();
+		async move {
+			ends::post_seen(
+				State(state),
+				Extension(who),
+				AxumPath(id),
+				Json(ends::SeenBody { node }),
+			)
+			.await
+			.status()
+		}
+	};
+
+	// The roommate read up to her own line; her own words, wherever they were
+	// typed, are never news to her — but they are news to the room (§5).
+	assert_eq!(mark(ROOMMATE, &head).await, StatusCode::OK);
+	assert_eq!(row(&sidebar(&app, ROOMMATE), &id)["unread"], json!(false));
+	let res = ends::post_message(
+		State(app.clone()),
+		Extension(claims_of(ROOMMATE)),
+		AxumPath(id.clone()),
+		Json(ends::MessageBody {
+			text: "and again".into(),
+			attachments: Vec::new(),
+			client_id: None,
+		}),
+	)
+	.await;
+	assert_eq!(res.status(), StatusCode::ACCEPTED);
+	assert_eq!(
+		row(&sidebar(&app, ROOMMATE), &id)["unread"],
+		json!(false),
+		"her own words are not news to her, wherever they were typed"
+	);
+	assert_eq!(
+		row(&sidebar(&app, USER), &id)["unread"],
+		json!(true),
+		"and they are to everybody else"
+	);
+
+	// And marking read clears the dot: the watermark is the member's own.
+	let head = fetch(&app.turns, &id)["head"]
+		.as_str()
+		.expect("a head")
+		.to_string();
+	assert_eq!(mark(USER, &head).await, StatusCode::OK);
+	assert_eq!(
+		row(&sidebar(&app, USER), &id)["unread"],
+		json!(false),
+		"read clears the dot"
+	);
 }
 
 /// **The pen is the conversation's** (`docs/tavla.md` §4): while the box is

@@ -455,6 +455,11 @@ fn owned_from(group: &[&Fact<Stamped>]) -> Owned {
 			key: node.clone(),
 			parent_id: None,
 			children: Vec::new(),
+			// **The fact's author is who said it** (`docs/tavla.md` §0): a
+			// person's username, or the box that answered. The fact is where
+			// authorship lives; the node carries it from here so a view and a
+			// file read who spoke without walking the log.
+			author: fact.author.clone(),
 			message: message.clone(),
 			timestamp: *at,
 		});
@@ -777,6 +782,7 @@ fn bring_in(
 			key: node.key.clone(),
 			parent_id: parent,
 			children: Vec::new(),
+			author: node.author.clone(),
 			message: node.message.clone(),
 			timestamp: node.timestamp,
 		});
@@ -794,7 +800,7 @@ fn bring_in(
 pub struct Unseen {
 	/// The node the message landed at.
 	pub node: String,
-	/// Who said it — the fact's author, which the folded tree does not carry.
+	/// Who said it — the node's author, which the fold takes off the fact.
 	pub member: String,
 	/// What they said.
 	pub message: Message,
@@ -809,9 +815,9 @@ pub struct Unseen {
 /// somebody dropped around it while the box was answering — says nothing at
 /// all: a stale anchor is not a licence to answer the whole transcript.
 ///
-/// Authorship is the fact's, and the fold keeps messages rather than authors,
-/// so the log is walked once — and only where somebody is actually waiting.
-/// `None` for a conversation the log does not hold.
+/// Authorship is the node's, carried off the facts ([`ConversationNode::author`]),
+/// so the waiting messages read straight out of the tree. `None` for a
+/// conversation the log does not hold.
 pub fn waiting_after(
 	spine: &Spine,
 	conversation: &str,
@@ -831,36 +837,16 @@ pub fn waiting_after(
 		},
 		None => 0,
 	};
-	let above: Vec<&ConversationNode> = path[start..]
+	let waiting = path[start..]
 		.iter()
 		.map(|&idx| &owned.tree.nodes[idx])
 		.filter(|node| node.message.role == Role::User)
-		.collect();
-	if above.is_empty() {
-		return Some((room, Vec::new()));
-	}
-	let mut authors: BTreeMap<String, String> = BTreeMap::new();
-	for fact in spine.facts() {
-		if let Op::MessageAdded {
-			conversation: id,
-			node,
-			..
-		} = &fact.op.op
-			&& id == conversation
-		{
-			authors.insert(node.clone(), fact.author.clone());
-		}
-	}
-	let waiting = above
-		.into_iter()
-		.rev()
-		.filter_map(|node| {
-			authors.get(&node.key).map(|member| Unseen {
-				node: node.key.clone(),
-				member: member.clone(),
-				message: node.message.clone(),
-			})
+		.map(|node| Unseen {
+			node: node.key.clone(),
+			member: node.author.clone(),
+			message: node.message.clone(),
 		})
+		.rev()
 		.collect();
 	Some((room, waiting))
 }
@@ -957,6 +943,10 @@ pub fn commit(
 				at: tree.nodes[idx].timestamp,
 			}));
 		tree.nodes[idx].key = key.clone();
+		// The live tree says who said it too, so a save that writes it without
+		// a log — or a commit that never landed — leaves a file that does
+		// (`ConversationNode::author`).
+		tree.nodes[idx].author = author.to_string();
 		remap.insert(old_key, key);
 		landed += 1;
 	}
@@ -2176,5 +2166,16 @@ mod tests {
 		let (_, gone) = waiting_after(&spine, "conv", Some("babad_babad")).unwrap();
 		assert!(gone.is_empty());
 		assert!(waiting_after(&spine, "elsewhere", None).is_none());
+
+		// And the node carries it too (`ConversationNode::author`): the fold puts
+		// the fact's author on the message, so a view, a file and a prompt read
+		// who spoke without walking the log.
+		let folded = spine.fold();
+		let owned = folded.conversations.get("conv").expect("the conversation");
+		let idx = owned
+			.tree
+			.node_by_key(&second)
+			.expect("the node the fact landed at");
+		assert_eq!(owned.tree.nodes[idx].author, "bob");
 	}
 }

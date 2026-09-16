@@ -109,7 +109,9 @@ fn the_same_words_from_a_different_thought_are_a_different_answer() {
 
 #[test]
 fn markdown_roundtrip() {
-	let tree = build_sample_tree();
+	let mut tree = build_sample_tree();
+	// The speaker rides the line and comes back with it (`docs/tavla.md` §0).
+	tree.nodes[0].author = "anna".to_string();
 	let md = to_markdown(&tree);
 	let parsed = from_markdown(&md).expect("parse markdown");
 	assert_eq!(tree.id, parsed.id);
@@ -119,7 +121,91 @@ fn markdown_roundtrip() {
 	for (a, b) in tree.nodes.iter().zip(parsed.nodes.iter()) {
 		assert_eq!(a.message.role, b.message.role);
 		assert_eq!(a.message.content, b.message.content);
+		assert_eq!(a.author, b.author);
 	}
+}
+
+/// **A line from before authors** (`docs/tavla.md` §0): the file says nothing
+/// about who spoke. A person's line reads as the conversation's owner — this
+/// copy's member, which is who a pre-room file belongs to — and an answer's
+/// reads as the box, which the view names without an author to compare to.
+#[test]
+fn a_line_from_before_authors_reads_as_the_owner_and_the_box() {
+	let user = "pre_author_tester";
+	let id = super::u32_to_proquint(0x0A47_0001);
+	let mut tree = ConversationTree::new(id.clone(), mock_metrics());
+	let u = tree.add_node(None, make_msg(Role::User, Some("hello")));
+	tree.add_node(Some(u), make_msg(Role::Assistant, Some("hi")));
+	super::save_conversation(None, user, &mut tree).expect("the file lands");
+
+	let loaded = super::load_conversation(user, &id).expect("the file loads");
+	assert_eq!(
+		loaded.nodes[0].author, user,
+		"a person's unattributed line is the owner's"
+	);
+	assert_eq!(
+		loaded.nodes[1].author, "",
+		"an answer's is nobody's to name — the role makes it the box's"
+	);
+	assert_eq!(
+		loaded.nodes[1].message.content.as_deref(),
+		Some("hi"),
+		"and the reading is the file's otherwise"
+	);
+
+	// A file that says who spoke keeps saying it, member and all.
+	let mut said = ConversationTree::new(id.clone(), mock_metrics());
+	let s = said.add_node(None, make_msg(Role::User, Some("hello")));
+	for node in &mut said.nodes {
+		node.author = if node.id == s {
+			"anna".into()
+		} else {
+			"lyra".into()
+		};
+	}
+	super::save_conversation(None, user, &mut said).expect("the file lands");
+	let loaded = super::load_conversation(user, &id).expect("the file loads");
+	assert_eq!(loaded.nodes[0].author, "anna");
+
+	std::fs::remove_dir_all(crate::config::data_dir().join("conversations").join(user))
+		.ok();
+}
+
+/// Dropping a message replays what followed onto a branch; the replay says
+/// who said it, not who dropped it (`ConversationNode::author`) — a room's
+/// transcript cannot start attributing one person's words to another.
+#[test]
+fn a_replayed_tail_keeps_who_said_it() {
+	let mut tree = ConversationTree::new("drop_author".to_string(), mock_metrics());
+	let u1 = tree.add_node(None, make_msg(Role::User, Some("first")));
+	let a1 = tree.add_node(Some(u1), make_msg(Role::Assistant, Some("answer")));
+	let u2 = tree.add_node(Some(a1), make_msg(Role::User, Some("second")));
+	let a2 = tree.add_node(Some(u2), make_msg(Role::Assistant, Some("more")));
+	tree.nodes[u1].author = "anna".to_string();
+	tree.nodes[a1].author = "box".to_string();
+	tree.nodes[u2].author = "john".to_string();
+	tree.nodes[a2].author = "box".to_string();
+	tree.set_head(Some(a2));
+
+	// Anna's first question goes; John's line and the answer below it are
+	// replayed onto a fresh branch under nothing at all.
+	assert!(tree.drop_message(&tree.nodes[u1].key.clone()));
+	let head = tree.head_idx().expect("a head");
+	let path = tree.path_to(head);
+	let texts: Vec<(&str, &str)> = path
+		.iter()
+		.map(|&i| {
+			(
+				tree.nodes[i].message.content.as_deref().unwrap_or_default(),
+				tree.nodes[i].author.as_str(),
+			)
+		})
+		.collect();
+	assert_eq!(
+		texts,
+		[("second", "john"), ("more", "box")],
+		"the tail keeps its speakers through the replay"
+	);
 }
 
 fn make_msg(role: Role, content: Option<&str>) -> Message {

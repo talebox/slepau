@@ -276,17 +276,29 @@ pub fn open_conversation(
 /// (`conversation::spine`): the spine is the truth and this is where the
 /// view is read. A pre-`family.md` `.json` beside it is not a fallback —
 /// those savefiles are deleted, not read.
+///
+/// **A line from before authors** (`docs/tavla.md` §0, `ConversationNode`):
+/// the file says nothing about who spoke. A person's line reads as the
+/// conversation's owner — this very copy's member, which is who a pre-room
+/// file belongs to — and an answer reads as the box, which
+/// [`super::view::speaker_name`] names without an author to compare to.
 pub fn load_conversation(user: &str, id: &str) -> std::io::Result<ConversationTree> {
 	let conv_dir = user_dir(user);
 	let md_path = conv_dir.join(format!("{}.md", id));
 
 	let md_content = fs::read_to_string(&md_path)?;
-	from_markdown(&md_content).ok_or_else(|| {
+	let mut tree = from_markdown(&md_content).ok_or_else(|| {
 		std::io::Error::new(
 			std::io::ErrorKind::InvalidData,
 			"Conversation file doesn't parse",
 		)
-	})
+	})?;
+	for node in &mut tree.nodes {
+		if node.author.is_empty() && node.message.role == crate::types::Role::User {
+			node.author = user.to_string();
+		}
+	}
+	Ok(tree)
 }
 
 /// Generate the "from" string from IP and user agent.

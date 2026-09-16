@@ -149,6 +149,19 @@ today's row is `{id, title, updated, created, effort, running}`:
 `author`/`name`, and `pending` keeps its contract (§`docs/tavla_sync.md`:
 message-shaped, thinking included, never shown twice).
 
+A room nobody has said anything in yet has `last: null` — there is no newest
+message to name. `unread` is the member's own and comes off the log with
+`members`: a box with no log has no watermark to read, and answers a room it
+holds anything in as unread, which is the safe direction and no lie about
+what it cannot know.
+
+The prompt reads the same attribution: a person's message goes upstream with
+their name prefixed onto its content (`Anna: …`), because everyone in a room
+arrives as the `user` role and a chat template's `name` field is not to be
+trusted. One spelling, in a one-to-one as in a group — so growing a room
+never changes the shape of a prompt the box has cached — and the box's own
+turns carry none: their role already says who is speaking.
+
 **Search** is the one new read: an `Ask` on the socket — a value in (`q`) and
 a value back (`[{id, title, snippet, at}]`, ~20 rows). Today it is a
 substring over the member's own files under `conversations/<member>/`;

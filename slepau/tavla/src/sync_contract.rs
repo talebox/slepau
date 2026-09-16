@@ -200,6 +200,7 @@ fn fetch(turns: &Arc<Turns>, id: &str) -> Value {
 		},
 		turns,
 		USER,
+		None,
 	)
 	.expect("the transcript view answers")
 	.expect("with a value");
@@ -241,6 +242,14 @@ fn check(v: &Value, last_seq: &mut u64) {
 			"a message has a role\n{m}"
 		);
 		assert!(m["content"].is_string(), "a message has content\n{m}");
+		// **Every message says who said it** (`docs/tavla.md` §0) — the fact's
+		// author, and a display name for it — so a room is never a wall of
+		// unattributed text.
+		assert!(m["author"].is_string(), "a message has an author\n{m}");
+		assert!(
+			m["name"].as_str().is_some_and(|n| !n.is_empty()),
+			"a message has a display name\n{m}"
+		);
 		// Thinking is a part (it is in the tree and the file); a `thinking`
 		// field was the old device-side copy and is not coming back.
 		assert!(m.get("thinking").is_none(), "no thinking field\n{m}");
@@ -253,6 +262,10 @@ fn check(v: &Value, last_seq: &mut u64) {
 			"pending is message-shaped\n{pending}"
 		);
 		assert!(pending["content"].is_string());
+		assert!(
+			pending["name"].as_str().is_some_and(|n| !n.is_empty()),
+			"pending names its speaker too\n{pending}"
+		);
 		nodes.push(pending["node"].as_str().expect("pending has a node"));
 	}
 	let unique: std::collections::HashSet<&&str> = nodes.iter().collect();

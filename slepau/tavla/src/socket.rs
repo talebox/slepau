@@ -3,8 +3,11 @@
 //!
 //! The views, every one scoped to whose token is asking:
 //!
-//! - `conversations` → `[ { id, title, updated, created, effort, running } ]`,
-//!   newest first — the sidebar (its spinners are the `running` flags).
+//! - `conversations` → `[ { id, title, updated, created, effort, running,
+//!   members, unread, last } ]`, newest first — the sidebar (its spinners are
+//!   the `running` flags, `members` the room's people, `unread` the member's
+//!   own dot, and `last` the newest message's speaker and preview;
+//!   `docs/tavla.md` §3).
 //! - `conversations/<id>` → the transcript (`conversation::view::Transcript`):
 //!   `{ seq, messages, pending, … }`, complete at any instant. While a turn
 //!   runs, `messages` stop at the node it continues from and `pending`
@@ -37,7 +40,6 @@ use axum::{
 	response::Response,
 };
 use common::{
-	knobs,
 	socket::{ResourceMessage, ResourceSender, SocketMessage, SocketOpts, upgrade_socket},
 	utils::LockRecover,
 };
@@ -45,7 +47,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
 	conversation::{
-		ConversationTree, is_u32_proquint, list_conversations, load_conversation, view,
+		ConversationTree, is_u32_proquint, list_conversations, load_conversation, spine, view,
 	},
 	serve::AppState,
 	settings,
@@ -115,6 +117,7 @@ pub async fn websocket_handler(
 	let opts = socket_opts(&user);
 	let dispatch_user = user.user.clone();
 	let turns = app.turns.clone();
+	let writer = app.writer.clone();
 	upgrade_socket(
 		ws,
 		user.user,
@@ -122,7 +125,7 @@ pub async fn websocket_handler(
 		app.resource_tx.clone(),
 		app.shutdown_rx.clone(),
 		opts,
-		move |m, _ctx| dispatch(m, &turns, &dispatch_user),
+		move |m, _ctx| dispatch(m, &turns, &dispatch_user, writer.as_ref()),
 	)
 }
 
@@ -132,17 +135,34 @@ pub fn valid_id(id: &str) -> bool {
 }
 
 /// Resource dispatch: turns a request into a reply, or an error reason.
+///
+/// `writer` is the box's log, when it has one
+/// ([`crate::serve::AppState::writer`]): the sidebar's room and the member's
+/// own watermark live there and nowhere else (`docs/tavla.md` §1/§5), so a
+/// fetch that shows a dot has to be able to ask it.
 pub fn dispatch(
 	m: SocketMessage,
 	turns: &Arc<Turns>,
 	user: &str,
+	writer: Option<&spine::Writer>,
 ) -> Result<Option<SocketMessage>, String> {
 	let resource = m.resource.as_str();
 
 	if resource == "conversations" {
+		// **The log's word, where there is one.** The conversations are
+		// listed off the member's own files — a box with no log still has
+		// those — and each row is answered from the fold when it holds the
+		// conversation, because the room and the member's watermark are
+		// facts, not file lines (`view::summary`).
+		let folded = writer.map(|writer| writer.spine.rlock().fold());
 		let rows: Vec<view::Summary> = list_conversations(user)
 			.iter()
-			.map(|t| view::summary(t, turns.is_running(&t.id)))
+			.map(|t| {
+				let held = folded
+					.as_ref()
+					.and_then(|folded| folded.conversations.get(&t.id));
+				view::summary(t, turns.is_running(&t.id), user, held)
+			})
 			.collect();
 		return Ok(Some((&rows).into()));
 	}
@@ -220,34 +240,34 @@ struct UserView {
 	effort: String,
 	/// `models.big_name`, and `assistant.name` behind it (`docs/tavla.md`
 	/// §0) — the empty state names the model with this, so the web never has
-	/// to know a knob key, let alone an address.
+	/// to know a knob key, let alone an address. The same name a message
+	/// carries when the box is the one speaking (`view::speaker_name`).
 	model: String,
 }
 
 fn user_view(user: &str) -> UserView {
 	UserView {
 		effort: settings::load(user).view().effort,
-		model: model_name(),
-	}
-}
-
-/// What the box answers as: what the household calls its model, and behind
-/// it what the assistant calls itself. Read now rather than at boot, so a
-/// super who renames either from a phone is heard on the next view.
-fn model_name() -> String {
-	let named = knobs::text("models.big_name");
-	if named.is_empty() {
-		knobs::text("assistant.name")
-	} else {
-		named
+		model: view::assistant_name(),
 	}
 }
 
 #[cfg(test)]
 mod tests {
+	use common::knobs;
 	use serde_json::Value;
 
 	use super::*;
+
+	/// A dispatch with no log behind it — the CLI's shape, and the tests' that
+	/// ask about views which do not need one.
+	fn ask_none(
+		m: SocketMessage,
+		turns: &Arc<Turns>,
+		user: &str,
+	) -> Result<Option<SocketMessage>, String> {
+		dispatch(m, turns, user, None)
+	}
 
 	fn msg(resource: &str) -> SocketMessage {
 		SocketMessage {
@@ -272,18 +292,18 @@ mod tests {
 	#[test]
 	fn user_answers_and_unknown_is_refused() {
 		let turns = Turns::new();
-		let r = dispatch(msg("user"), &turns, "anna").unwrap().unwrap();
+		let r = ask_none(msg("user"), &turns, "anna").unwrap().unwrap();
 		assert!(value_json(&r)["effort"].is_string());
 
-		assert!(dispatch(msg("nope"), &turns, "anna").is_err());
+		assert!(ask_none(msg("nope"), &turns, "anna").is_err());
 		assert!(
-			dispatch(msg("turns"), &turns, "anna").is_err(),
+			ask_none(msg("turns"), &turns, "anna").is_err(),
 			"the turns resource is gone"
 		);
-		assert!(dispatch(msg("turns/babab_dabab"), &turns, "anna").is_err());
-		assert!(dispatch(msg("conversations/../x"), &turns, "anna").is_err());
+		assert!(ask_none(msg("turns/babab_dabab"), &turns, "anna").is_err());
+		assert!(ask_none(msg("conversations/../x"), &turns, "anna").is_err());
 		// Well-formed shape, invalid proquint letters: still a refusal.
-		assert!(dispatch(msg("conversations/zzzzz_zzzzz"), &turns, "anna").is_err());
+		assert!(ask_none(msg("conversations/zzzzz_zzzzz"), &turns, "anna").is_err());
 	}
 
 	#[test]
@@ -292,7 +312,7 @@ mod tests {
 		// asking about the id it just minted gets an empty view, no error.
 		let turns = Turns::new();
 		let id = crate::conversation::u32_to_proquint(0xF01D_C0DE);
-		let r = dispatch(
+		let r = ask_none(
 			msg(&format!("conversations/{id}")),
 			&turns,
 			"nobody_with_files",
@@ -320,7 +340,7 @@ mod tests {
 	#[test]
 	fn the_user_view_names_the_model() {
 		let turns = Turns::new();
-		let r = dispatch(msg("user"), &turns, "anna").unwrap().unwrap();
+		let r = ask_none(msg("user"), &turns, "anna").unwrap().unwrap();
 		let model = value_json(&r)["model"]
 			.as_str()
 			.expect("the view names the model")
@@ -347,7 +367,7 @@ mod tests {
 		crate::conversation::save_conversation(None, theirs, &mut other).unwrap();
 
 		let turns = Turns::new();
-		let r = dispatch(ask("LAKE"), &turns, mine).unwrap().unwrap();
+		let r = ask_none(ask("LAKE"), &turns, mine).unwrap().unwrap();
 		let rows = value_json(&r);
 		assert_eq!(
 			rows.as_array().map(Vec::len),
@@ -359,20 +379,20 @@ mod tests {
 		assert!(rows[0]["at"].is_u64());
 
 		// Theirs is theirs: the same words under another name are nowhere.
-		let r = dispatch(ask("lake"), &turns, theirs).unwrap().unwrap();
+		let r = ask_none(ask("lake"), &turns, theirs).unwrap().unwrap();
 		assert_eq!(value_json(&r).as_array().map(Vec::len), Some(1));
-		let r = dispatch(ask("lake"), &turns, "nobody_with_files")
+		let r = ask_none(ask("lake"), &turns, "nobody_with_files")
 			.unwrap()
 			.unwrap();
 		assert_eq!(value_json(&r), serde_json::json!([]));
 
 		// Nothing to look for is nothing found — and never an error.
 		for q in ["", "   "] {
-			let r = dispatch(ask(q), &turns, mine).unwrap().unwrap();
+			let r = ask_none(ask(q), &turns, mine).unwrap().unwrap();
 			assert_eq!(value_json(&r), serde_json::json!([]), "{q:?}");
 		}
 		// A value that isn't an ask at all reads as the empty query.
-		let r = dispatch(msg("search"), &turns, mine).unwrap().unwrap();
+		let r = ask_none(msg("search"), &turns, mine).unwrap().unwrap();
 		assert_eq!(value_json(&r), serde_json::json!([]));
 
 		for user in [mine, theirs] {

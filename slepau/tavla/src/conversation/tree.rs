@@ -113,6 +113,18 @@ pub struct ConversationNode {
 	pub key: String,
 	pub parent_id: Option<usize>,
 	pub children: Vec<usize>,
+	/// **Who said it** (`docs/tavla.md` §0): the fact's author — a person's
+	/// username, or the box's own name for the assistant's words. It rides
+	/// the node so a room reads who said what without the log, and the file
+	/// carries it ([`super::markdown::to_markdown`]) so the file does too.
+	///
+	/// Empty is the honest "nobody said": a line from before authors (every
+	/// pre-room file) reads as the conversation's owner for a person and as
+	/// the box for an answer ([`super::manager::load_conversation`]), and a
+	/// node a door has just added is filled in by the save
+	/// ([`super::spine::commit`]).
+	#[serde(default)]
+	pub author: String,
 	pub message: Message,
 	pub timestamp: u64,
 }
@@ -183,6 +195,9 @@ impl ConversationTree {
 			key,
 			parent_id,
 			children: Vec::new(),
+			// A door says who spoke ([`ConversationNode::author`]); a tree
+			// built by hand says nothing, which reads as §1's special case.
+			author: String::new(),
 			message: message.clone(),
 			timestamp: now,
 		};
@@ -482,12 +497,17 @@ impl ConversationTree {
 			.unwrap_or(path.len());
 
 		let mut parent = start.checked_sub(1).map(|p| path[p]);
-		let tail: Vec<Message> = path[end..]
+		let tail: Vec<(Message, String)> = path[end..]
 			.iter()
-			.map(|&i| self.nodes[i].message.clone())
+			.map(|&i| (self.nodes[i].message.clone(), self.nodes[i].author.clone()))
 			.collect();
-		for msg in tail {
-			parent = Some(self.add_node(parent, msg));
+		for (msg, author) in tail {
+			let idx = self.add_node(parent, msg);
+			// The replay says who said it, not who dropped it: a message by
+			// somebody else keeps its author when a member drops the line
+			// above it ([`ConversationNode::author`]).
+			self.nodes[idx].author = author;
+			parent = Some(idx);
 		}
 		self.set_head(parent);
 		true

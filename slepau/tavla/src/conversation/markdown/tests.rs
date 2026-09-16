@@ -1062,3 +1062,85 @@ fn the_rooms_lines_round_trip_and_absence_reads_as_the_special_case() {
 	);
 	assert!(room.assistant);
 }
+
+// ==========================================================================
+// The speaker on the line (docs/tavla.md §0)
+// ==========================================================================
+
+/// **A line says who said it** — the token after the node key, before a tool
+/// result's call id — so a room's file reads who spoke without the log. A
+/// file written before authors carries none, and still parses: the line is
+/// what it always was.
+#[test]
+fn a_line_carries_the_speaker() {
+	let mut tree = ConversationTree::new("said".to_string(), make_metrics());
+	let u = add_node_with_timestamp(
+		&mut tree,
+		None,
+		make_msg(Role::User, Some("who is there?")),
+		1705340000,
+	);
+	let call =
+		Message::assistant_tool_calls(None, vec![make_tool_call("bafoj", "search", "{}")]);
+	let a = add_node_with_timestamp(&mut tree, Some(u), call, 1705340005);
+	let t = add_node_with_timestamp(
+		&mut tree,
+		Some(a),
+		Message::tool("bafoj", "search", "nothing".to_string()),
+		1705340010,
+	);
+	tree.nodes[u].author = "anna".to_string();
+	tree.nodes[a].author = "lyra".to_string();
+	tree.nodes[t].author = "lyra".to_string();
+
+	let md = to_markdown(&tree);
+	let key = |i: usize| tree.nodes[i].key.as_str();
+	assert!(
+		md.contains(&format!("[1705340000 {} anna]: who is there?", key(u))),
+		"{md}"
+	);
+	assert!(
+		md.contains(&format!("[1705340005 {} lyra]: [Tool Call:", key(a))),
+		"{md}"
+	);
+	assert!(
+		md.contains(&format!("[1705340010 {} lyra bafoj]: nothing", key(t))),
+		"a tool result keeps its call id, after the speaker: {md}"
+	);
+
+	// And back: the speakers are the file's, the call id is still the call's.
+	let parsed = from_markdown(&md).expect("should parse");
+	assert_eq!(parsed.nodes[0].author, "anna");
+	assert_eq!(parsed.nodes[1].author, "lyra");
+	assert_eq!(parsed.nodes[2].author, "lyra");
+	assert_eq!(
+		parsed.nodes[2].message.tool_call_id.as_deref(),
+		Some("bafoj")
+	);
+
+	// An authorless line is still a line: no speaker written, none read.
+	let mut solo = ConversationTree::new("unsaid".to_string(), make_metrics());
+	add_node_with_timestamp(
+		&mut solo,
+		None,
+		make_msg(Role::User, Some("hello")),
+		1705340000,
+	);
+	let md = to_markdown(&solo);
+	assert!(
+		md.contains(&format!("[1705340000 {}]: hello", solo.nodes[0].key)),
+		"the line is what it always was: {md}"
+	);
+	let parsed = from_markdown(&md).expect("should parse");
+	assert_eq!(parsed.nodes[0].author, "");
+
+	// Both old spellings still read (a key and nothing else, a tool's call id
+	// and nothing else).
+	let parsed = parse_message_line("user      [1705340000 babab]: hi").unwrap();
+	assert_eq!(parsed.key.as_deref(), Some("babab"));
+	assert_eq!(parsed.author, "");
+	let parsed = parse_message_line("tool      [1705340000 bafoj]: [1]").unwrap();
+	assert_eq!(parsed.key, None);
+	assert_eq!(parsed.author, "");
+	assert_eq!(parsed.message.tool_call_id.as_deref(), Some("bafoj"));
+}

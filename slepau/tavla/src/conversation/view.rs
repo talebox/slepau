@@ -14,13 +14,52 @@
 //! other: it lives in the tree, so it is in `messages` once a turn settles,
 //! and no device has to keep a copy of what it watched.
 
+use common::knobs;
 use serde::Serialize;
 
-use super::{list_conversations, tree::ConversationTree};
+use super::{list_conversations, spine::Owned, tree::ConversationTree};
 use crate::types::{Role, truncate_preview};
 
 /// How many characters of the first message make the sidebar title.
 const TITLE_CHARS: usize = 50;
+
+/// How many characters of the newest message a sidebar row shows — one line,
+/// a glance, not the message (`docs/tavla.md` §3).
+const PREVIEW_CHARS: usize = 80;
+
+/// **What the box answers as** (`docs/tavla.md` §0): what the household calls
+/// its model, and behind it what the assistant calls itself — `models.big_name`,
+/// never `models.big`, never a URL, and never a knob key the web would have to
+/// know. Read now rather than at boot, so a super who renames either from a
+/// phone is heard on the next view.
+pub fn assistant_name() -> String {
+	let named = knobs::text("models.big_name");
+	if named.is_empty() {
+		knobs::text("assistant.name")
+	} else {
+		named
+	}
+}
+
+/// **A speaker's display name** (`docs/tavla.md` §0): the author as it is for
+/// a person's words, and the assistant's own name for the box's.
+///
+/// The role is what says which: everybody in a room is a `user` and only the
+/// box is the `assistant`, so an answer — by this box or by another the
+/// household runs — is one voice to the people reading it, whichever name
+/// signed the fact.
+pub fn speaker_name(role: Role, author: &str) -> String {
+	named(&assistant_name(), role, author)
+}
+
+/// [`speaker_name`] with the assistant's name already in hand: a transcript
+/// names every message with one read of the knob.
+fn named(assistant: &str, role: Role, author: &str) -> String {
+	match role {
+		Role::User => author.to_string(),
+		_ => assistant.to_string(),
+	}
+}
 
 #[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -66,6 +105,14 @@ pub enum Part {
 #[derive(Debug, Serialize, Clone, PartialEq, Eq)]
 pub struct ViewMessage {
 	pub role: ViewRole,
+	/// **Who said it** (`docs/tavla.md` §0): the fact's author — a username, or
+	/// the box's own name for an answer. Empty when nobody said (a file from
+	/// before authors, an answer whose box a file never named).
+	pub author: String,
+	/// A display name for that author: the username as it is, or the
+	/// assistant's own name when the words are the box's
+	/// ([`speaker_name`]). What a device shows — it never reads a knob.
+	pub name: String,
 	/// All the text of the message. For an assistant turn, the text parts
 	/// concatenated — what copy takes and what a follow-up echoes.
 	pub content: String,
@@ -131,7 +178,7 @@ pub struct Transcript {
 	pub pending: Option<Pending>,
 }
 
-/// One row of `conversations`, the sidebar.
+/// One row of `conversations`, the sidebar (`docs/tavla.md` §3).
 #[derive(Debug, Serialize, Clone)]
 pub struct Summary {
 	pub id: String,
@@ -141,6 +188,27 @@ pub struct Summary {
 	pub created: u64,
 	pub effort: Option<String>,
 	pub running: bool,
+	/// The room's people, in the canonical order — what the UI draws its
+	/// avatars and chips from.
+	pub members: Vec<String>,
+	/// **The member's own dot** (`docs/tavla.md` §5, [`unread`]) — never
+	/// anybody else's, and never a device's cache.
+	pub unread: bool,
+	/// The newest message on the head path, or `null` when the room has
+	/// nothing said in it yet.
+	pub last: Option<Last>,
+}
+
+/// The newest message, as a row shows it (`docs/tavla.md` §3): who said it,
+/// and one line of what they said. The sidebar's second line — and what a
+/// device composes a notification sentence from locally (§6): the carrier
+/// still learns nothing.
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+pub struct Last {
+	pub author: String,
+	pub name: String,
+	pub preview: String,
+	pub at: u64,
 }
 
 /// The path the conversation currently reads along: root to head, cut after
@@ -212,6 +280,8 @@ pub fn title(tree: &ConversationTree) -> String {
 pub fn project(tree: &ConversationTree, upto: Option<&str>) -> Vec<ViewMessage> {
 	let mut out: Vec<ViewMessage> = Vec::new();
 	let mut current: Option<ViewMessage> = None;
+	// One read of the knob for the whole transcript.
+	let assistant = assistant_name();
 
 	let flush = |current: &mut Option<ViewMessage>, out: &mut Vec<ViewMessage>| {
 		if let Some(m) = current.take()
@@ -230,6 +300,8 @@ pub fn project(tree: &ConversationTree, upto: Option<&str>) -> Vec<ViewMessage> 
 				flush(&mut current, &mut out);
 				out.push(ViewMessage {
 					role: ViewRole::User,
+					author: node.author.clone(),
+					name: named(&assistant, msg.role, &node.author),
 					content: msg.content.clone().unwrap_or_default(),
 					node: node.key.clone(),
 					at: node.timestamp,
@@ -240,6 +312,8 @@ pub fn project(tree: &ConversationTree, upto: Option<&str>) -> Vec<ViewMessage> 
 			Role::Assistant => {
 				let a = current.get_or_insert_with(|| ViewMessage {
 					role: ViewRole::Assistant,
+					author: node.author.clone(),
+					name: named(&assistant, msg.role, &node.author),
 					content: String::new(),
 					node: node.key.clone(),
 					at: node.timestamp,
@@ -288,6 +362,8 @@ pub fn project(tree: &ConversationTree, upto: Option<&str>) -> Vec<ViewMessage> 
 				}
 				a.node = node.key.clone();
 				a.at = node.timestamp;
+				a.author = node.author.clone();
+				a.name = named(&assistant, msg.role, &node.author);
 				// The box attaches nothing to its own words, but a fork or a
 				// foreign writer could: dropping them here would be the view
 				// lying about what the message said.
@@ -307,6 +383,8 @@ pub fn project(tree: &ConversationTree, upto: Option<&str>) -> Vec<ViewMessage> 
 					}
 					a.node = node.key.clone();
 					a.at = node.timestamp;
+					a.author = node.author.clone();
+					a.name = named(&assistant, msg.role, &node.author);
 				}
 			},
 		}
@@ -351,7 +429,103 @@ pub fn transcript(
 	}
 }
 
-pub fn summary(tree: &ConversationTree, running: bool) -> Summary {
+/// **The member's dot** (`docs/tavla.md` §5): the rule, in one place.
+///
+/// A row is unread when the head path holds a message **after** the member's
+/// watermark whose author is not them — their own messages never make a room
+/// unread, wherever they were typed (the same message sent from a phone is
+/// the same message at the laptop), and a message the box wrote is not theirs
+/// either, so an answer that landed while they were away is exactly what the
+/// dot is for (`Lyra finished in Groceries.`, §6). Or when the watermark is
+/// **not on the head path at all** — someone dropped or edited around it —
+/// because the safe direction is always *more* unread, never less. A member
+/// who has marked nothing yet holds the same ground as one whose mark fell
+/// off: everything is new to them.
+///
+/// `seen` is the watermark the **fold** holds ([`Owned::seen_of`]), never a
+/// file's — a watermark is nobody else's business and never reaches a copy
+/// (`docs/family_services.md`, tavla). A room with no messages is not unread:
+/// there is nothing to have missed.
+pub fn unread(tree: &ConversationTree, seen: Option<&str>, member: &str) -> bool {
+	let Some(head) = tree.head_idx() else {
+		return false;
+	};
+	let path = tree.path_to(head);
+	// Where the watermark sits on the path; off it, everything counts.
+	let start = match seen {
+		Some(mark) => path
+			.iter()
+			.position(|&i| tree.nodes[i].key == mark)
+			.map_or(0, |pos| pos + 1),
+		None => 0,
+	};
+	path[start..]
+		.iter()
+		.any(|&i| tree.nodes[i].author != member)
+}
+
+/// The newest message on the head path, as a row shows it: the last node the
+/// room reads that is a *message* — a person's line or an answer (tool
+/// results are parts of the answer above them, and a system node is nobody's
+/// words).
+///
+/// A message with no words previews its first file's name, the way the title
+/// does; one that only thought previews nothing. Both are honest: a sidebar
+/// row is a person's words, never a log line.
+fn last_message(tree: &ConversationTree, assistant: &str) -> Option<Last> {
+	let head = tree.head_idx()?;
+	let node = tree
+		.path_to(head)
+		.into_iter()
+		.rev()
+		.map(|i| &tree.nodes[i])
+		.find(|node| matches!(node.message.role, Role::User | Role::Assistant))?;
+	let said = node
+		.message
+		.content
+		.as_deref()
+		.map(str::trim)
+		.filter(|c| !c.is_empty())
+		.map(|c| truncate_preview(c, PREVIEW_CHARS))
+		.or_else(|| {
+			node
+				.message
+				.attachments
+				.first()
+				.map(|file| truncate_preview(file.name.trim(), PREVIEW_CHARS))
+		})
+		.unwrap_or_default();
+	Some(Last {
+		author: node.author.clone(),
+		name: named(assistant, node.message.role, &node.author),
+		preview: said,
+		at: node.timestamp,
+	})
+}
+
+/// **One row of the sidebar**, from the log's word when this box has one.
+///
+/// `tree` is the member's own copy of the conversation — the file, which is
+/// how the member's conversations are listed at all. `held` is what the log
+/// folds that conversation to ([`Owned`]), and it is the better answer
+/// wherever it is there: it carries the room (a `MembersSet` the file has not
+/// written yet) and **the member's watermark**, which never reaches a file.
+///
+/// Where the log says nothing there is no watermark anywhere, and §5's own
+/// reading of a member who has marked nothing applies: a room this box holds
+/// anything in reads unread — the safe direction, and no lie about what it
+/// cannot know. On a box with no log at all, and on a file from before the
+/// spine (a conversation no fact speaks for), that dot is one nobody can
+/// clear: there is nowhere to write the watermark to. The named residue, and
+/// the price of never hiding a message.
+pub fn summary(
+	tree: &ConversationTree,
+	running: bool,
+	member: &str,
+	held: Option<&Owned>,
+) -> Summary {
+	let tree = held.map_or(tree, |owned| &owned.tree);
+	let room = held.map_or_else(|| tree.metrics.room(member), |owned| owned.room.clone());
 	Summary {
 		id: tree.id.clone(),
 		title: title(tree),
@@ -359,6 +533,9 @@ pub fn summary(tree: &ConversationTree, running: bool) -> Summary {
 		created: tree.metrics.first_seen,
 		effort: tree.metrics.effort.clone(),
 		running,
+		members: room.members.into_iter().collect(),
+		unread: unread(tree, held.and_then(|owned| owned.seen_of(member)), member),
+		last: last_message(tree, &assistant_name()),
 	}
 }
 
@@ -512,7 +689,7 @@ fn ceil_boundary(s: &str, at: usize) -> usize {
 mod tests {
 	use super::*;
 	use crate::{
-		conversation::ClientMetrics,
+		conversation::{ClientMetrics, Room, spine::Owned},
 		types::{FunctionCall, Message, ToolCall},
 	};
 
@@ -581,6 +758,8 @@ mod tests {
 	fn pending(node: &str, text: &str) -> Pending {
 		ViewMessage {
 			role: ViewRole::Assistant,
+			author: "box".into(),
+			name: assistant_name(),
 			content: text.to_string(),
 			node: node.to_string(),
 			at: 0,
@@ -591,6 +770,182 @@ mod tests {
 			}],
 			attachments: Vec::new(),
 		}
+	}
+
+	/// The same conversation with speakers on it, the way a room's file has
+	/// them (`ConversationNode::author`).
+	fn spoken(mut t: ConversationTree) -> ConversationTree {
+		for node in &mut t.nodes {
+			node.author = match node.message.role {
+				Role::User => "anna".to_string(),
+				_ => "box".to_string(),
+			};
+		}
+		t
+	}
+
+	/// What the log folds a conversation to — its tree, its room, and the
+	/// members' watermarks (`spine::Owned`), for the sidebar's tests.
+	fn owned(tree: &ConversationTree, members: &[&str], seen: &[(&str, &str)]) -> Owned {
+		let names: Vec<String> = members.iter().map(|m| m.to_string()).collect();
+		Owned {
+			user: members[0].to_string(),
+			tree: tree.clone(),
+			room: Room {
+				members: Room::canonical(&names),
+				assistant: true,
+			},
+			folders: names.iter().cloned().collect(),
+			seen: seen
+				.iter()
+				.map(|(who, key)| (who.to_string(), key.to_string()))
+				.collect(),
+		}
+	}
+
+	fn file(name: &str) -> crate::types::Attachment {
+		crate::types::Attachment {
+			id: "hobab_dabab_kizuz_bogab".into(),
+			name: name.into(),
+		}
+	}
+
+	/// **A message says who said it** (`docs/tavla.md` §0). Without it a room
+	/// is a wall of unattributed text — for the people reading it and for the
+	/// model.
+	#[test]
+	fn a_message_names_its_speaker() {
+		let t = spoken(tree());
+		let msgs = project(&t, None);
+		assert_eq!(msgs[0].author, "anna");
+		assert_eq!(msgs[0].name, "anna", "a person is their username");
+		let a = &msgs[1];
+		assert_eq!(a.author, "box", "the fact's author for an answer");
+		assert_eq!(
+			a.name,
+			assistant_name(),
+			"the box shows as the assistant, whichever name signed it"
+		);
+		assert!(!a.name.is_empty(), "a name, never a knob key");
+		assert!(!a.name.contains("://"), "and never an address");
+
+		// A file from before authors says nothing, and still names the box:
+		// the role is what makes an answer the assistant's.
+		let bare = project(&tree(), None);
+		assert_eq!(bare[0].author, "", "nobody signed this line");
+		assert_eq!(bare[1].name, assistant_name());
+	}
+
+	/// **The member's dot** (`docs/tavla.md` §5), all of its cases: after the
+	/// watermark counts, your own words never do, and a watermark off the path
+	/// is unread in the safe direction.
+	#[test]
+	fn the_dot_is_computed_from_the_members_own_watermark() {
+		let t = spoken(tree());
+		let key = |i: usize| t.nodes[i].key.as_str();
+		// user, assistant(tool call), tool, assistant, user, assistant.
+		let head = key(5);
+
+		assert!(
+			unread(&t, None, "anna"),
+			"nothing marked: everything is new"
+		);
+		assert!(unread(&t, Some(key(4)), "anna"), "the box spoke after it");
+		assert!(
+			unread(&t, Some("zzzzz"), "anna"),
+			"a mark the room no longer reads is more unread, never less"
+		);
+		assert!(!unread(&t, Some(head), "anna"), "marked at the head");
+
+		// Your own message, from wherever it was typed, is never news to you
+		// (§5) — and is news to everybody else.
+		let mut mine = ConversationTree::new("view_mine".into(), ClientMetrics::default());
+		let first = mine.add_node(None, Message::user("one"));
+		mine.add_node(Some(first), Message::user("two"));
+		let mine = spoken(mine);
+		assert!(!unread(&mine, Some(key(0)), "anna"), "her own second line");
+		assert!(unread(&mine, Some(key(0)), "bo"), "but not to the room");
+	}
+
+	/// **The newest word** a row previews: the newest message on the head path —
+	/// a tool result is part of the answer above it — and a message with no
+	/// words previews its file, the way the title does.
+	#[test]
+	fn the_newest_word_is_the_newest_message() {
+		// A conversation that ends in tool traffic: the assistant's call is the
+		// newest message, and it said nothing.
+		let mut t = ConversationTree::new("view_last".into(), ClientMetrics::default());
+		let u = t.add_node(
+			None,
+			Message::user("look").with_attachments(vec![file("cat.png")]),
+		);
+		let a = t.add_node(
+			Some(u),
+			Message::assistant_tool_calls(None, vec![call("jarob", "find_photos")]),
+		);
+		t.add_node(Some(a), Message::tool("jarob", "find_photos", "[1]".into()));
+		let t = spoken(t);
+		let last = last_message(&t, &assistant_name()).expect("a message");
+		assert_eq!(last.author, "box", "not the tool result it is folded into");
+		assert_eq!(last.preview, "", "it said nothing, and the row says so");
+
+		// The same conversation with the user's message at the head: a message
+		// with no words is its file.
+		let mut t = ConversationTree::new("view_last_file".into(), ClientMetrics::default());
+		t.add_node(
+			None,
+			Message::user("").with_attachments(vec![file("cat.png")]),
+		);
+		let last = last_message(&spoken(t), &assistant_name()).expect("a message");
+		assert_eq!(last.preview, "cat.png");
+		assert_eq!(last.author, "anna");
+	}
+
+	/// **A row of the sidebar** (`docs/tavla.md` §3): the room's people, the
+	/// member's own dot, and the newest message — three things a file does not
+	/// hold all of, so the log's word wins where it is there.
+	#[test]
+	fn a_row_carries_members_the_dot_and_the_newest_word() {
+		let t = spoken(tree());
+		let head = t.nodes.last().unwrap().key.clone();
+
+		// The file alone: §1's special case for the room, nobody's watermark
+		// anywhere — which reads unread, the safe direction.
+		let row = summary(&t, false, "anna", None);
+		assert_eq!(row.members, ["anna"]);
+		assert!(row.unread);
+		assert_eq!(row.id, "view_test");
+		assert_eq!(row.title, "find the lake photo please");
+		assert!(!row.running);
+
+		// And with the log behind it: both members, the reader's own mark.
+		let held = owned(&t, &["anna", "bo"], &[("anna", &head)]);
+		let row = summary(&t, true, "anna", Some(&held));
+		assert_eq!(row.members, ["anna", "bo"]);
+		assert!(!row.unread, "marked at the head: nothing after it");
+		assert!(row.running);
+		let last = row.last.expect("the newest message");
+		assert_eq!(last.author, "box");
+		assert_eq!(last.name, assistant_name());
+		assert_eq!(last.preview, "Bye", "one line of what was said");
+		assert_eq!(last.at, t.nodes[5].timestamp);
+
+		// Bo has not read it, and the row says so.
+		assert!(summary(&t, false, "bo", Some(&held)).unread);
+	}
+
+	/// A room with nothing in it: `last` is `null` — there is no newest
+	/// message — and it is never unread, because there is nothing to miss.
+	#[test]
+	fn an_empty_room_has_no_last_and_is_never_unread() {
+		let t = ConversationTree::new("view_empty".into(), ClientMetrics::default());
+		let held = owned(&t, &["anna"], &[("anna", "zzzzz")]);
+		let row = summary(&t, false, "anna", Some(&held));
+		assert!(row.last.is_none());
+		assert!(!row.unread, "an empty room is not a missed one");
+		assert_eq!(row.members, ["anna"]);
+		let v = serde_json::to_value(&row).unwrap();
+		assert!(v["last"].is_null(), "the row says null, not nothing: {v}");
 	}
 
 	#[test]

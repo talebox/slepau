@@ -29,24 +29,32 @@ mod tests;
 /// seq: 12
 ///
 /// ## Main
-/// user      [1705340000 babab]: Hello world\nThis is a multiline message escaped to one line.
-/// assistant [1705340005 babad]: Hi there.
+/// user      [1705340000 babab anna]: Hello world\nThis is a multiline message escaped to one line.
+/// assistant [1705340005 babad lyra]: Hi there.
 /// |-> Branch 1
-/// user      [1705340010 babaf]: Generate a cat.
-/// assistant [1705340015 babag]: [Thinking: a cat, then another] [Tool Call: gen_image (id:bafoj) params:{"prompt":"cat"}]
-/// tool      [1705340020 babah bafoj]: cat.png
-/// assistant [1705340025 babaj]: Here is your cat.
-/// user      [1705340030 babak]: what is this? [File: cat.png /kurji/hobab_dabab_kizuz_bogab]
+/// user      [1705340010 babaf anna]: Generate a cat.
+/// assistant [1705340015 babag lyra]: [Thinking: a cat, then another] [Tool Call: gen_image (id:bafoj) params:{"prompt":"cat"}]
+/// tool      [1705340020 babah lyra bafoj]: cat.png
+/// assistant [1705340025 babaj lyra]: Here is your cat.
+/// user      [1705340030 babak anna]: what is this? [File: cat.png /kurji/hobab_dabab_kizuz_bogab]
 ///
 /// ## Branch 1 (after babad `assistant: Hi there.`)
-/// user      [1705340030 babak]: Actually, a dog.
-/// assistant [1705340032 babal]: Sure, here is a dog.
+/// user      [1705340030 babak anna]: Actually, a dog.
+/// assistant [1705340032 babal lyra]: Sure, here is a dog.
 /// ```
 ///
 /// The token after the timestamp is the node key: a stable id branches link to
 /// and clients anchor on. Tool results carry the key *and* the id of the call
 /// they answer. Files written before keys existed (`[timestamp]`, and
 /// `[timestamp tool_id]` for tool results) still parse; keys are minted on load.
+///
+/// **The token after the key is the speaker** (`docs/tavla.md` §0): the fact's
+/// author — a person's username, or the box's own name for the assistant's
+/// words. A file written before authors exist carries none, and reads as the
+/// conversation's owner (a person's line) or the box (an answer) —
+/// [`super::manager::load_conversation`] resolves the one, the view names the
+/// other. Not escaped: a username is `[a-z0-9_]` and a box name is a proquint.
+///
 ///
 /// `members` and `assistant` are the room (`docs/tavla.md` §1): the people the
 /// transcript lives with, in the canonical order, and whether the box is one
@@ -287,8 +295,12 @@ fn format_message(
 ) -> String {
 	let msg = &node.message;
 	let role = &msg.role;
-	// Timestamp + stable node key; tool results append the call id they answer.
-	let ts = format!("{} {}", node.timestamp, node.key);
+	// Timestamp + stable node key, then the speaker; tool results append the
+	// call id they answer before it.
+	let ts = match node.author.is_empty() {
+		true => format!("{} {}", node.timestamp, node.key),
+		false => format!("{} {} {}", node.timestamp, node.key, node.author),
+	};
 	// Thinking leads the payload: the model thought, then said or called.
 	let thinking = thinking_clause(msg.reasoning_content.as_deref());
 	// Files trail it: what the message carried, named for the record it
@@ -769,10 +781,19 @@ fn add_parsed_node(
 	parent_id: Option<usize>,
 	node: ParsedNode,
 ) -> usize {
-	add_keyed_node(tree, parent_id, node.message, node.timestamp, node.key)
+	add_keyed_node(
+		tree,
+		parent_id,
+		node.message,
+		node.timestamp,
+		node.key,
+		node.author,
+	)
 }
 
-/// Timestamped insert without a key of its own (one is minted).
+/// Timestamped insert without a key of its own (one is minted) and without a
+/// speaker — the tests' shape, and the shape of every file from before
+/// authors.
 #[cfg(test)]
 fn add_node_with_timestamp(
 	tree: &mut ConversationTree,
@@ -780,7 +801,7 @@ fn add_node_with_timestamp(
 	message: Message,
 	timestamp: u64,
 ) -> usize {
-	add_keyed_node(tree, parent_id, message, timestamp, None)
+	add_keyed_node(tree, parent_id, message, timestamp, None, String::new())
 }
 
 fn add_keyed_node(
@@ -789,6 +810,7 @@ fn add_keyed_node(
 	message: Message,
 	timestamp: u64,
 	key: Option<String>,
+	author: String,
 ) -> usize {
 	// Check for existing identical child to prevent spurious branching
 	if let Some(pid) = parent_id {
@@ -819,6 +841,7 @@ fn add_keyed_node(
 		key,
 		parent_id,
 		children: Vec::new(),
+		author,
 		message,
 		timestamp,
 	};
@@ -874,6 +897,9 @@ struct ParsedNode {
 	timestamp: u64,
 	/// Stable key read from the file; `None` for files written before keys.
 	key: Option<String>,
+	/// The speaker read from the file; empty for files written before authors
+	/// (`ConversationNode::author`).
+	author: String,
 }
 
 fn parse_branch_messages(lines: &[&str]) -> Vec<ParsedNode> {
@@ -901,8 +927,9 @@ fn parse_branch_messages(lines: &[&str]) -> Vec<ParsedNode> {
 }
 
 fn parse_message_line(line: &str) -> Option<ParsedNode> {
-	// Format:  "role      [timestamp key]: content"
-	// Tool:    "role      [timestamp key tool_id]: content"
+	// Format:  "role      [timestamp key author]: content"
+	// Tool:    "role      [timestamp key author tool_id]: content"
+	// Pre-author: "role   [timestamp key]: content" (and the tool forms below)
 	// Legacy:  "role      [timestamp]: content" / "role [timestamp tool_id]: content"
 
 	let bracket_start = line.find('[')?;
@@ -916,13 +943,30 @@ fn parse_message_line(line: &str) -> Option<ParsedNode> {
 
 	let fields: Vec<&str> = bracket_content.split_whitespace().collect();
 	let timestamp: u64 = fields.first()?.parse().ok()?;
-	let (key, tool_call_id) = match (role, fields.len()) {
+	// The author sits right after the key, so the two old two-field spellings
+	// (a key and nothing else, a tool's call id and nothing else) still read
+	// as what they are: a file written before there was a speaker to name.
+	let (key, author, tool_call_id) = match (role, fields.len()) {
+		(Role::Tool, 4) => (
+			Some(fields[1].to_string()),
+			Some(fields[2].to_string()),
+			Some(fields[3].to_string()),
+		),
 		// Tool results predate node keys with a two-field form, so the middle
 		// field is only a key when the call id follows it.
-		(Role::Tool, 3) => (Some(fields[1].to_string()), Some(fields[2].to_string())),
-		(Role::Tool, 2) => (None, Some(fields[1].to_string())),
-		(_, n) if n >= 2 => (Some(fields[1].to_string()), None),
-		_ => (None, None),
+		(Role::Tool, 3) => (
+			Some(fields[1].to_string()),
+			None,
+			Some(fields[2].to_string()),
+		),
+		(Role::Tool, 2) => (None, None, Some(fields[1].to_string())),
+		(_, n) if n >= 3 => (
+			Some(fields[1].to_string()),
+			Some(fields[2].to_string()),
+			None,
+		),
+		(_, 2) => (Some(fields[1].to_string()), None, None),
+		_ => (None, None, None),
 	};
 
 	let (reasoning, content) = if role == Role::Assistant {
@@ -969,6 +1013,7 @@ fn parse_message_line(line: &str) -> Option<ParsedNode> {
 		message,
 		timestamp,
 		key,
+		author: author.unwrap_or_default(),
 	})
 }
 

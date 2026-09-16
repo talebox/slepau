@@ -210,6 +210,15 @@ struct TurnState {
 	/// The turn has been recorded and taken off the registry. Every exit
 	/// path goes through `finish` once; this is the guard.
 	closed: bool,
+	/// What this box counted the prompt to be ([`estimated_tokens`]), taken at
+	/// the door and kept only so the turn's log can put the model's own count
+	/// beside it.
+	estimated_prompt: u64,
+	/// What the model said the prompt was worth (`usage.prompt_tokens`), when
+	/// the backend reports it. The last reading wins: the turn's final
+	/// round-trip is its fullest prompt. `None` on a backend that says
+	/// nothing, which is not a failure — the wall never waited on this.
+	prompt_tokens: Option<u64>,
 }
 
 impl TurnState {
@@ -282,6 +291,19 @@ impl TurnState {
 				self.tree.id,
 				format_duration(self.start_time.elapsed().as_millis())
 			);
+			// The model's own count of the prompt, beside this box's estimate of
+			// the very same body — the one check on whether the wall's number is
+			// honest (`crate::proxy::prompt_tokens`). A turn that ran tools read
+			// more than the door counted; that is the log saying so, not a
+			// disagreement.
+			if let Some(tokens) = self.prompt_tokens {
+				log::info!(
+					"conversation {}: the model read {} prompt tokens (the door counted {})",
+					self.tree.id,
+					tokens,
+					self.estimated_prompt
+				);
+			}
 		} else {
 			log::warn!(
 				"conversation {}: the turn was let go before it finished; its last \
@@ -410,6 +432,50 @@ pub async fn chat_endpoint(
 	// says otherwise — applied here so every device runs the same prompt.
 	resolve_effort(&mut request, &mut tree, &user_claims.user);
 
+	// Compute situational context: only inject if changed since last time.
+	let time_ctx = current_time_context();
+	let context_update = if tree.metrics.last_context.as_deref() != Some(time_ctx.as_str())
+	{
+		Some(time_ctx.clone())
+	} else {
+		None
+	};
+	let context_changed = context_update.is_some();
+
+	// Inject system prompt + tool specs. The prompt is built *before* the pen
+	// is taken and before anything is saved: the wall below is asked about
+	// this very body, and a refusal has nothing of its own to take back.
+	inject_params(
+		&mut request,
+		&tree,
+		current_node_idx,
+		&crate::tools::Asker::of(&user_claims),
+		context_update,
+	);
+
+	// Track what we injected so we can diff next turn.
+	if context_changed {
+		tree.metrics.last_context = Some(time_ctx);
+	}
+
+	// The context guard (docs/tavla.md §9 P5, §8), at the door: a chat past
+	// `assistant.context` is refused with one sentence and nothing else — no
+	// pen taken, no file written, no byte upstream — and is invisible in every
+	// other case. A turn refused mid-answer would leave a half-written message
+	// on every device and a model holding tokens nobody asked it for; a
+	// refusal here leaves no trace of a turn that never happened.
+	let counted = estimated_tokens(&request);
+	let limit = crate::config::context_limit();
+	if full(&request, counted, limit) {
+		log::info!(
+			"conversation {} is full (~{} tokens of {}); refusing the turn",
+			tree.id,
+			counted,
+			limit
+		);
+		return full_response(limit);
+	}
+
 	// One turn per conversation: a second device asking while the first is
 	// still being answered waits, or stops it. Nothing was saved yet, so a
 	// refusal leaves no trace. The turn's pending message carries a node
@@ -430,30 +496,6 @@ pub async fn chat_endpoint(
 		},
 	};
 
-	// Compute situational context: only inject if changed since last time.
-	let time_ctx = current_time_context();
-	let context_update = if tree.metrics.last_context.as_deref() != Some(time_ctx.as_str())
-	{
-		Some(time_ctx.clone())
-	} else {
-		None
-	};
-	let context_changed = context_update.is_some();
-
-	// Inject system prompt + tool specs
-	inject_params(
-		&mut request,
-		&tree,
-		current_node_idx,
-		&crate::tools::Asker::of(&user_claims),
-		context_update,
-	);
-
-	// Track what we injected so we can diff next turn.
-	if context_changed {
-		tree.metrics.last_context = Some(time_ctx);
-	}
-
 	let mut state = TurnState {
 		client: app.client.clone(),
 		// The address in force when the turn starts, not one read at boot.
@@ -472,6 +514,8 @@ pub async fn chat_endpoint(
 		turns: app.turns.clone(),
 		writer: app.writer.clone(),
 		closed: false,
+		estimated_prompt: counted,
+		prompt_tokens: None,
 	};
 
 	// The turn is on the record before the first token: the user's message
@@ -774,6 +818,168 @@ fn resolve_effort(request: &mut ChatRequest, tree: &mut ConversationTree, user: 
 }
 
 // ============================================================================
+// The context guard
+// ============================================================================
+
+/// English prose tokenizes at roughly four bytes a token, and that is what
+/// most of a conversation is.
+const PROSE_BYTES_PER_TOKEN: u64 = 4;
+
+/// Dense text — JSON, a tool's answer, the tool schemas — is nearer three.
+const DENSE_BYTES_PER_TOKEN: u64 = 3;
+
+/// What a chat template spends on one message before its own words: the role
+/// header, the separators, the turn's markers.
+const MESSAGE_TOKENS: u64 = 8;
+
+/// What one attached file is charged, before kurji is asked what it is: about
+/// what a picture costs a vision model at the rung `crate::attachments` asks
+/// for, and the only thing a count taken at the door can say about a file.
+///
+/// The half it cannot see is named here rather than left to be discovered: the
+/// *bytes* a text file inlines (capped per file and per prompt in
+/// `crate::attachments`) are not in this count, because nothing at the door
+/// may fetch them. A conversation built out of big text attachments is what
+/// this wall can miss; those caps are what bound it.
+const ATTACHMENT_TOKENS: u64 = 2048;
+
+/// `s`'s length in tokens, at `per_token` bytes a token — rounded **up**,
+/// because the model reads a part of a token as a token, and the wall would
+/// rather be a token early than a token late.
+///
+/// **A non-ASCII character costs a whole token whatever its byte length.** A
+/// script that isn't English spends about a token a character — three bytes of
+/// CJK, four of an emoji — so counting it whole is the safe direction, and
+/// counting it at the byte ratio would miss two thirds of it.
+fn tokens_at(s: &str, per_token: u64) -> u64 {
+	let wide = s.chars().filter(|c| !c.is_ascii()).count() as u64;
+	(s.len() as u64).div_ceil(per_token) + wide
+}
+
+/// A person's words, the assistant's, the system prompt: English, four bytes
+/// a token.
+fn said_tokens(s: &str) -> u64 { tokens_at(s, PROSE_BYTES_PER_TOKEN) }
+
+/// The same count for JSON — tool arguments, a tool's answer, the schemas —
+/// which is dense enough to tokenize nearer three bytes a token.
+fn dense_tokens(s: &str) -> u64 { tokens_at(s, DENSE_BYTES_PER_TOKEN) }
+
+/// What this box counts the prompt to be — the wall's own number, taken here
+/// rather than asked of the model.
+///
+/// **What it measures**: every text part the model will actually read — the
+/// system prompt, each message's words and tool traffic, the names of the
+/// files on it, the tool schemas — at the ratios above, plus a fixed overhead
+/// per message and per file, because the scaffolding between them costs tokens
+/// too.
+///
+/// **Why it errs high.** An overcount costs a chat a sentence a little early;
+/// an undercount hands the model more than it can read and ends the turn in an
+/// upstream refusal nobody can act on. So non-Latin text is charged a token a
+/// character, every message and every file pays its overhead, and a file is
+/// charged a picture's worth before anybody knows what it is.
+fn estimated_tokens(request: &ChatRequest) -> u64 {
+	let mut tokens = MESSAGE_TOKENS * request.messages.len() as u64;
+	for message in &request.messages {
+		if let Some(content) = &message.content {
+			tokens += if message.role == Role::Tool {
+				dense_tokens(content)
+			} else {
+				said_tokens(content)
+			};
+		}
+		if let Some(name) = &message.name {
+			tokens += said_tokens(name);
+		}
+		if let Some(calls) = &message.tool_calls {
+			for call in calls {
+				tokens +=
+					said_tokens(&call.function.name) + dense_tokens(&call.function.arguments);
+			}
+		}
+		for file in &message.attachments {
+			tokens += ATTACHMENT_TOKENS + said_tokens(&file.name);
+		}
+	}
+	// The tool schemas ride every request, unchanged, and are the one part of
+	// the prompt a person never sees.
+	if let Some(tools) = &request.tools
+		&& let Ok(schemas) = serde_json::to_string(tools)
+	{
+		tokens += dense_tokens(&schemas);
+	}
+	tokens
+}
+
+/// **The wall.** `counted` is [`estimated_tokens`] of the prompt about to go
+/// upstream, `limit` is `assistant.context`; `true` means refuse the turn.
+///
+/// Three ways to say no, and each one is a promise the sentence rests on:
+///
+/// * **no wall** — a limit of zero, which is how the knob says "no wall";
+/// * **nothing to drop** — the sentence offers "start a new one, or drop older
+///   messages", so the chat has to hold an older message for that to be
+///   advice. A first question is never refused, however heavy it is: a huge
+///   paste is the composer's and the attachments' business, not the wall's;
+/// * **under the limit** — the ordinary case, and the invisible one. A chat
+///   under the wall looks exactly like a chat with no wall at all: no counter,
+///   no warning, nothing said until it is actually full.
+///
+/// The check is at the door, and only there: a turn's own tool batch can still
+/// grow the prompt past the wall mid-answer, and refusing *then* would be the
+/// mid-turn death this shape exists to avoid. The tool result cap
+/// (`crate::types::TOOL_RESULT_MAX`) is what bounds that growth; past it, the
+/// model's own refusal is what a person sees.
+fn full(request: &ChatRequest, counted: u64, limit: u64) -> bool {
+	limit > 0
+		&& counted > limit
+		&& request
+			.messages
+			.iter()
+			.filter(|m| m.role == Role::User)
+			.count()
+			> 1
+}
+
+/// What a person reads at the wall, and all they read (docs/tavla.md, §8).
+fn full_sentence(limit: u64) -> String {
+	// Thousands, because the number is a scale and not a measurement — and a
+	// limit under a thousand is said whole, since `0k` is not a number anybody
+	// set.
+	let said = if limit >= 1_000 {
+		format!("{}k", limit / 1_000)
+	} else {
+		limit.to_string()
+	};
+	format!("This chat is full ({said} tokens). Start a new one, or drop older messages.")
+}
+
+/// The refusal itself: one status, one sentence, nothing else.
+///
+/// `413` is this box's word for "more than I will take" (the OpenAI
+/// passthrough's body cap, kurji's), and the sentence is a plain text body
+/// because a device renders a refused POST as `<status> <body>`
+/// (`web/apps/tavla/store.js`) — an envelope around it would be read aloud
+/// instead of the words.
+fn full_response(limit: u64) -> Response {
+	(StatusCode::PAYLOAD_TOO_LARGE, full_sentence(limit)).into_response()
+}
+
+/// The upstream's own count of the prompt it just read
+/// (`usage.prompt_tokens`), off the `usage` block a backend reports for a
+/// prompt — the last frame of a stream, or the whole reply.
+///
+/// **Read, never trusted**: the wall's number is [`estimated_tokens`]'s, which
+/// exists before anything is dialled and needs no backend to answer a
+/// question. This one is the model's word on the same body, and a finished
+/// turn logs the two side by side (`TurnState::finish`) so a keeper can see
+/// whether the box's own count has drifted. A backend that says nothing costs
+/// nothing.
+fn prompt_tokens(usage: &serde_json::Value) -> Option<u64> {
+	usage.get("prompt_tokens")?.as_u64()
+}
+
+// ============================================================================
 // Upstream Communication
 // ============================================================================
 
@@ -913,7 +1119,7 @@ async fn run_stream_loop(mut state: TurnState) {
 			},
 		};
 
-		match process_upstream_stream(&turn, response).await {
+		match process_upstream_stream(&turn, response, &mut state.prompt_tokens).await {
 			StreamOutcome::Content { content, reasoning } if content.is_empty() => {
 				// Nothing came back as deltas: an upstream that ignored `stream`,
 				// or a model with nothing to say. Silence would look like a turn
@@ -1041,6 +1247,9 @@ enum LineAction {
 async fn process_upstream_stream(
 	turn: &Turn,
 	response: reqwest::Response,
+	// Where the upstream's own prompt count lands, when the backend reports
+	// one ([`prompt_tokens`], the reading rule).
+	usage: &mut Option<u64>,
 ) -> StreamOutcome {
 	let mut stream = response.bytes_stream();
 	let mut buf = String::new();
@@ -1088,6 +1297,11 @@ async fn process_upstream_stream(
 			);
 
 			if let LineAction::Forward(data, content, thinking) = action {
+				// The upstream's own count of the prompt it just read rides the
+				// final frame, which has no choices and is otherwise dropped.
+				if let Some(tokens) = data.get("usage").and_then(prompt_tokens) {
+					*usage = Some(tokens);
+				}
 				turn.delta(&data, content.as_deref(), thinking.as_deref());
 			}
 
@@ -1118,6 +1332,9 @@ async fn process_upstream_stream(
 			&mut has_tool_calls,
 		);
 		if let LineAction::Forward(data, content, thinking) = action {
+			if let Some(tokens) = data.get("usage").and_then(prompt_tokens) {
+				*usage = Some(tokens);
+			}
 			turn.delta(&data, content.as_deref(), thinking.as_deref());
 		}
 	}
@@ -1241,6 +1458,14 @@ async fn run_non_stream_loop(
 		let body = state.upstream_body(&state.request.clone()).await;
 		let response = post_upstream(&state.client, &url, &body).await?;
 		let (mut resp, tool_calls) = process_non_stream_response(response).await?;
+
+		// The same count the streaming half reads, off the whole reply's own
+		// `usage` block (it lands in `extra`: the wire type keeps the tail it
+		// doesn't model). Overwritten each round, so the turn's fullest body is
+		// the one the log reports.
+		if let Some(tokens) = resp.extra.get("usage").and_then(prompt_tokens) {
+			state.prompt_tokens = Some(tokens);
+		}
 
 		match tool_calls {
 			None => {
@@ -1600,6 +1825,7 @@ fn format_duration(ms: u128) -> String {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::types::Attachment;
 
 	fn delta(
 		index: u64,
@@ -2171,6 +2397,158 @@ mod tests {
 		assert_eq!(format_duration(90_000), "1.5 min");
 	}
 
+	/// A request with nothing but its messages — what the wall is asked about.
+	fn asked(messages: Vec<Message>) -> ChatRequest {
+		ChatRequest {
+			messages,
+			..request_with(serde_json::json!({}))
+		}
+	}
+
+	/// **The count is the prompt's, and it errs high.** Both directions of a
+	/// wrong number are invisible until the wall: too low and the model is
+	/// handed more than it can read, too high and a chat is refused early.
+	/// English is what it is calibrated on; everything else is charged up.
+	#[test]
+	fn the_wall_counts_the_prompt_and_errs_high() {
+		// Four bytes a token for prose, plus what a chat template spends on the
+		// message itself.
+		let prose = asked(vec![Message::user("x".repeat(400))]);
+		assert_eq!(estimated_tokens(&prose), 100 + MESSAGE_TOKENS);
+
+		// A script that isn't English is charged a token a character: ten CJK
+		// characters are ~ten tokens to a tokenizer, and their thirty bytes
+		// would have been called seven.
+		let wide = asked(vec![Message::user("日".repeat(10))]);
+		assert!(
+			estimated_tokens(&wide) >= 10 + MESSAGE_TOKENS,
+			"a non-Latin character costs at least a token, whatever its bytes"
+		);
+
+		// A file is charged a picture's worth before kurji is asked what it is
+		// — and its name besides, which is in the prompt.
+		let without = estimated_tokens(&asked(vec![Message::user("look")]));
+		let with_file = asked(vec![Message::user("look").with_attachments(vec![
+			Attachment {
+				id: "babab_babab".to_string(),
+				name: "cat.jpg".to_string(),
+			},
+		])]);
+		assert!(estimated_tokens(&with_file) >= without + ATTACHMENT_TOKENS);
+
+		// Tool traffic is JSON, the densest thing in a prompt, and the schemas
+		// ride every request whether or not a tool is ever called.
+		let mut with_tools = asked(vec![Message::user("hi")]);
+		let bare = estimated_tokens(&with_tools);
+		with_tools.tools = Some(vec![serde_json::json!({
+			"type": "function",
+			"function": { "name": "weather", "description": "x".repeat(200) },
+		})]);
+		assert!(
+			estimated_tokens(&with_tools) > bare,
+			"the schemas count too"
+		);
+	}
+
+	/// **Nothing is refused until the wall is real.** A first question is never
+	/// turned away, a chat with nothing older to drop is never told to drop
+	/// something, and zero means no wall at all — the three promises the refusal
+	/// sentence is built on.
+	#[test]
+	fn the_wall_needs_something_to_drop_and_a_limit() {
+		let limit = 2_000;
+		let heavy = "x".repeat(40_000); // ~10k tokens, five times the wall
+
+		// One question, however heavy: "drop older messages" has to be advice
+		// the chat can take. (A huge paste is the composer's and the
+		// attachments' business.)
+		let first = asked(vec![Message::user(heavy.clone())]);
+		let counted = estimated_tokens(&first);
+		assert!(counted > limit, "the count is over the wall");
+		assert!(
+			!full(&first, counted, limit),
+			"a first question is never full"
+		);
+
+		// A second question: now there is an older message to start over from.
+		let second = asked(vec![
+			Message::user("hello"),
+			Message::assistant(Some("hi".to_string())),
+			Message::user(heavy),
+		]);
+		assert!(full(&second, estimated_tokens(&second), limit));
+
+		// Under the wall, nothing is ever said — the invisible case.
+		let small = asked(vec![
+			Message::user("hello"),
+			Message::assistant(Some("hi".to_string())),
+			Message::user("how are you?"),
+		]);
+		let counted = estimated_tokens(&small);
+		assert!(!full(&small, counted, limit));
+
+		// Zero is no wall, whoever is chatting.
+		assert!(!full(&second, estimated_tokens(&second), 0));
+
+		// And the wall is *past*, not *at*: a chat exactly on its limit runs.
+		let edge = asked(vec![
+			Message::user("x".repeat(8)),
+			Message::user("y".repeat(8)),
+		]);
+		let counted = estimated_tokens(&edge);
+		assert!(
+			!full(&edge, counted, counted),
+			"the limit itself is not past it"
+		);
+	}
+
+	/// The refusal is §8's sentence with this box's own limit in it, and the
+	/// sentence is the whole body: a device renders a refused POST as `<status>
+	/// <body>`, so an envelope around it would be read out loud instead of the
+	/// words.
+	#[tokio::test]
+	async fn the_refusal_is_one_sentence_and_nothing_else() {
+		assert_eq!(
+			full_sentence(150_000),
+			"This chat is full (150k tokens). Start a new one, or drop older messages."
+		);
+		// The knob's real value, whatever a keeper set it to.
+		assert_eq!(
+			full_sentence(32_768),
+			"This chat is full (32k tokens). Start a new one, or drop older messages."
+		);
+		// A limit under a thousand is said whole: `0k` is not a wall anybody set.
+		assert!(full_sentence(500).starts_with("This chat is full (500 tokens)."));
+
+		let response = full_response(150_000);
+		assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+		let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+			.await
+			.unwrap();
+		assert!(
+			body.as_ref() == full_sentence(150_000).as_bytes(),
+			"the sentence is the whole body"
+		);
+	}
+
+	/// The model's own count is read where it appears — and its absence is not a
+	/// failure: the wall never waited on it.
+	#[test]
+	fn the_models_own_prompt_count_is_read_when_it_is_there() {
+		let frame = serde_json::json!({
+			"choices": [],
+			"usage": { "prompt_tokens": 1234, "completion_tokens": 7, "total_tokens": 1241 },
+		});
+		assert_eq!(frame.get("usage").and_then(prompt_tokens), Some(1234));
+
+		// A delta frame carries none, and a backend that reports only totals
+		// says nothing this box can use.
+		let delta = serde_json::json!({ "choices": [{ "delta": { "content": "hi" } }] });
+		assert_eq!(delta.get("usage").and_then(prompt_tokens), None);
+		let totals = serde_json::json!({ "usage": { "total_tokens": 3 } });
+		assert_eq!(totals.get("usage").and_then(prompt_tokens), None);
+	}
+
 	/// A turn's loop state the way `chat_endpoint` builds one, over a tree
 	/// with one user message — enough to be dropped.
 	fn scaffold(turns: &Arc<Turns>, user: &str, id: &str) -> TurnState {
@@ -2195,6 +2573,8 @@ mod tests {
 			turns: turns.clone(),
 			writer: None,
 			closed: false,
+			estimated_prompt: 0,
+			prompt_tokens: None,
 		}
 	}
 

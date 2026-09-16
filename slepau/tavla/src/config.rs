@@ -141,6 +141,16 @@ pub fn model_sees_images() -> bool { knobs::flag("models.vision") }
 /// Which engines the web search asks — `assistant.search_engines`.
 pub fn search_engines() -> Vec<String> { knobs::list("assistant.search_engines") }
 
+/// How full a chat may get before the turn is refused — `assistant.context`,
+/// in tokens, asked **now** like every other setting: a keeper who pastes
+/// their model's own window in Settings is obeyed by the next turn.
+///
+/// Zero means no wall, and that is the one reading of `0` this knob can have:
+/// a box must never refuse a turn over a limit it was not given. The wall's
+/// sentence says the number in thousands (`proxy::full_sentence`), so a limit
+/// under a thousand is the one case it says whole.
+pub fn context_limit() -> u64 { knobs::count("assistant.context") }
+
 #[derive(Debug, Clone)]
 pub struct AppConfig {
 	/// A model address pinned for **this process**, and empty everywhere but
@@ -362,6 +372,13 @@ mod tests {
 		assert_eq!(
 			schema.of("models.images").unwrap().default,
 			serde_json::json!("")
+		);
+		// The context guard's wall is a setting too, and 150k tokens is the
+		// table's answer — the sentence a person reads at the wall says it back
+		// (`proxy::full_sentence`).
+		assert_eq!(
+			schema.of("assistant.context").unwrap().default,
+			serde_json::json!(150_000)
 		);
 	}
 }

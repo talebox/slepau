@@ -209,6 +209,14 @@ default = ""
 sentence = "Added to what the assistant already knows about itself. Say what this household wants, not how the tools work — that part stays true on its own as the tools change."
 
 [[knob]]
+name = "assistant.context"
+group = "assistant"
+title = "A chat may hold"
+kind = "count"
+default = 150000
+sentence = "How full a chat may get, in tokens, before the assistant refuses the turn and says so. Set it to what your model can read at once; zero means no wall."
+
+[[knob]]
 name = "assistant.tools"
 group = "assistant"
 title = "Tools it may use"

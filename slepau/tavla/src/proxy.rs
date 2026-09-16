@@ -990,7 +990,14 @@ pub(crate) fn wire_sentence(e: &reqwest::Error) -> String {
 	if e.is_connect() {
 		"Couldn't reach the model.".to_string()
 	} else if e.is_timeout() {
-		"The model went quiet, so I stopped waiting.".to_string()
+		// A queued request and a hung model look the same from here — no bytes
+		// for the idle deadline — and the box has no concurrency gate to tell
+		// them apart (`docs/tavla.md` §9 P9). So the sentence says what is true
+		// in both cases and names the likely one, instead of blaming a model
+		// that may never have been given the request.
+		"Five minutes with no answer, so I stopped waiting. The model may have \
+			 been busy with another chat — try again."
+			.to_string()
 	} else {
 		"Lost the connection to the model.".to_string()
 	}

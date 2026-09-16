@@ -838,9 +838,9 @@ mod tests {
 	use super::*;
 	use crate::{sync_contract::serve_router, types::ChatRequest};
 
-	/// The original bytes of the mock's picture, and what its rung serves:
-	/// different on purpose, so a test can tell which one was asked for.
-	const PNG: &[u8] = b"\x89PNG\r\n\x1a\nfake pixels";
+	/// What the mock's picture rung serves, and what a text record says: kept
+	/// different from the original's own bytes so a test can tell which one was
+	/// asked for.
 	const JPEG: &[u8] = b"\xFF\xD8\xFFrung pixels";
 	const NOTE: &[u8] = b"the lake trip was 2019";
 	const HUGE: u64 = 900 * 1024 * 1024;
@@ -1390,10 +1390,12 @@ mod tests {
 		let files: Vec<Attachment> = (0..MAX_FILES + 2)
 			.map(|_| file("log.txt", NOTE_ID))
 			.collect();
+		// A budget nothing can exhaust: this cell is about the file cap.
+		let mut budget = MAX_TEXT_TOTAL;
 		let (text, _) = r
 			.parts(
 				&Message::user("read all").with_attachments(files),
-				&mut MAX_TEXT_TOTAL,
+				&mut budget,
 			)
 			.await;
 		assert!(

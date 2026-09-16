@@ -783,7 +783,7 @@ async fn an_upstream_that_never_answers_ends_the_turn_with_a_sentence() {
 	let v = view_when(&app, &id, answered).await;
 	let said = v["messages"][1]["content"].as_str().unwrap();
 	assert!(
-		said.contains("went quiet"),
+		said.contains("Five minutes"),
 		"the device sees a sentence: {said:?}"
 	);
 }
@@ -802,6 +802,6 @@ async fn an_upstream_that_goes_silent_mid_answer_keeps_the_partial() {
 	let v = view_when(&app, &id, answered).await;
 	let said = v["messages"][1]["content"].as_str().unwrap();
 	assert!(said.starts_with("42 is"), "what was said is kept: {said:?}");
-	assert!(said.contains("went quiet"), "{said:?}");
+	assert!(said.contains("Five minutes"), "{said:?}");
 	drop(tx);
 }

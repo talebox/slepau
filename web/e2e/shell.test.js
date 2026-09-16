@@ -23,7 +23,7 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
-import { CookieJar, read, req, login, quint } from "./clients.mjs"
+import { CookieJar, read, req, login, quint, note } from "./clients.mjs"
 import { door_dark, door_returns, door_stalled, door_wakes } from "./door.mjs"
 
 const BIN = process.env.E2E_APP_BIN
@@ -221,8 +221,12 @@ let media_id
 // B is created offline and drains home.
 const idA = quint()
 const idB = quint()
-const noteA = "# At home\n\nwritten online\n"
-const noteB = "# On the train\n\nwritten with the door dark\n"
+// A `clients.mjs` note: v2 bytes — line 1 is the title, and the block at
+// the tail carries the claim (`docs/notes.md`). The shell's whole-value
+// door is the one `store.js` used to take for a create; the field patch is
+// the webview lane's to drive.
+const noteA = note(idA, "At home", "written online\n")
+const noteB = note(idB, "On the train", "written with the door dark\n")
 
 before(async () => {
 	assert.ok(BIN, "E2E_APP_BIN must point at the app_headless binary")
@@ -390,7 +394,11 @@ test("door dark: an offline create still shows in views/notes", async () => {
 	)
 	const fresh = notes.find((row) => row.id === idB)
 	assert.ok(fresh, `views/notes carries the offline create: ${JSON.stringify(notes)}`)
-	assert.match(fresh.value, /On the train/, "with a preview row")
+	assert.match(
+		String(fresh.body ?? fresh.value),
+		/On the train/,
+		"with a preview row"
+	)
 	assert.ok(
 		notes.some((row) => row.id === idA),
 		"the mirrored note is still there"
@@ -502,7 +510,9 @@ test("the door returns: journal drains, then deletes, then the mirror", async ()
 	assert.notEqual(gone.status, 200, `the node lost ${idA}: ${gone.text}`)
 	const kept = await read(await req(jar, `/chunk/chunks/${idB}`))
 	assert.equal(kept.status, 200, `the node holds ${idB}: ${kept.text}`)
-	assert.equal(kept.json.value, noteB)
+	assert.match(kept.json.value, /^# On the train$/m)
+	assert.match(kept.json.value, /written with the door dark/)
+	assert.match(kept.json.value, new RegExp(`^id: ${idB}$`, "m"))
 
 	// The resync walked the mirror: views/notes is re-cached with the node's
 	// own row for the landed create, and without the deleted one
@@ -601,7 +611,7 @@ test("the signal returns: a write drains without anyone doing anything", async (
 	await door_wakes()
 	const idC = quint()
 	const created = await shell.request(`chunks/${idC}/value`, {
-		value: "# Back in range\n",
+		value: note(idC, "Back in range"),
 	})
 	assert.equal(created.type, "Ok", JSON.stringify(created))
 	await shell.waitFor(

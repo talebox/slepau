@@ -1,5 +1,5 @@
 import { Marked } from "marked"
-import { REGEX_ACCESS, REGEX_CHUNK, REGEX_IMAGE, REGEX_MEDIA, REGEX_TITLE, REGEX_VIDEO } from "./regex.js";
+import { REGEX_CHUNK, REGEX_IMAGE, REGEX_MEDIA, REGEX_VIDEO } from "./regex.js";
 
 const escape_html = (s) =>
 	s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c])
@@ -8,7 +8,7 @@ const escape_html = (s) =>
 // own instance, so tavla's `marked` (chat text, sanitized) and this one (a
 // note, trusted as written) never share settings. Raw HTML passes through
 // untouched — the same policy the CommonMark renderer before it had, and what
-// the media embeds in `valueTransform` rely on. Mirrored by
+// the media embeds in `bodyTransform` rely on. Mirrored by
 // `chunk/src/format.rs` (pulldown-cmark, tables on); both render the same
 // markdown, so they have to agree.
 const md = new Marked({
@@ -29,15 +29,16 @@ export function mdToHtml(value) {
 	if (!value) return null;
 	return md.parse(value)
 }
-export function valueTransform(value) {
-	// The newline goes back: the regex eats it, and without it the next line
-	// rode along in the heading (an access line right under the title never
-	// got stripped). The server's tidier writes `# $1\n` too.
-	value = value.replace(REGEX_TITLE, (m, p1, p2) => `# ${p1}\n`);
+export function bodyTransform(value) {
+	// **A body, so there is no line 1 and no block in it** (`docs/notes.md`).
+	// The tidier used to rewrite the heading and strip `share:` lines, back
+	// when the whole value was what got rendered; under v2 the caller renders
+	// the field the view carries (`body`), so a `# ` line deeper in a note is
+	// an ordinary markdown heading and a `share:`-shaped line is prose. The
+	// Rust twin dropped the same two substitutions (`chunk/src/format.rs`).
 	value = value.replace(/\[ \]/g, '&#x2610;');
 	value = value.replace(/\[x\]/g, '&#x2612;');
 	value = value.replace(/\[check\]/g, '&#x2713;');
-	value = value.replace(REGEX_ACCESS, "");
 
 	// Media keys here are *kurji's ladder values and defaults*,
 	// verbatim. Bounds are quantized up (`480x` → `500x`), so off-ladder numbers
@@ -77,8 +78,15 @@ export function valueTransform(value) {
 	return value;
 }
 
-export function chunkValueToHtml(value) {
-	value = valueTransform(value)
+/**
+ * **A note's body, as HTML.** The title and the tail block are fields, not
+ * prose, and neither is in a body: a card, a page and the editor's preview
+ * all render this and none of them ever holds the block (`docs/notes.md`,
+ * "Views carry the fields"). The mirror of `format::value_to_html`, which
+ * takes a whole value and extracts — this side is handed the body.
+ */
+export function bodyToHtml(body) {
+	let value = bodyTransform(body ?? "")
 
 	value = value.replace(REGEX_CHUNK, (m, id) => `(/chunk/page/${id})`);
 	return mdToHtml(value);

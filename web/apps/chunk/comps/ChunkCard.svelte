@@ -3,7 +3,7 @@
 	import "./Chunk.css";
 	import { getContext, onDestroy } from "svelte";
 	import { navigate } from "routing";
-	import { chunkValueToHtml } from "@utils/formatting";
+	import { bodyToHtml } from "@utils/formatting";
 	import { passed_since_pretty, stringToColour } from "@utils/utils";
 
 	import UserPhotos from "./UserPhotos.svelte";
@@ -49,8 +49,20 @@
 	class:conflict={conflict_of}
 	class:staged
 >
-	{#if chunk?.value}
-		{@html chunkValueToHtml(chunk.value)}
+	<!-- The title came in with the excerpt before v2, because line 1 *was*
+	     the value's first line. It is a field now (`props.title`), and a body
+	     excerpt starts below it, so a card says it out loud. A Notes row
+	     carries no props, and a body with no title above it is honest. -->
+	{#if chunk?.props?.title}
+		<h1 class="title">{chunk.props.title}</h1>
+	{/if}
+	<!-- The body a card shows is a field: `body` is the view's own excerpt
+	     (`value_short` is a body excerpt now), and a row synthesized from a
+	     cached write carries `value` for the same reason. Either way it is a
+	     body — line 1 is the title and the block is metadata, and neither is
+	     in a card's hands (`docs/notes.md`). -->
+	{#if chunk?.body || chunk?.value}
+		{@html bodyToHtml(chunk.body ?? chunk.value)}
 	{/if}
 
 	<slot />

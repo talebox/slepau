@@ -1,6 +1,6 @@
 <script>
 	import "./Chunk.css";
-	import { chunkValueToHtml } from "@utils/formatting";
+	import { bodyToHtml } from "@utils/formatting";
 	import { db } from "../store";
 
 	export let id = undefined;
@@ -14,7 +14,9 @@
 	// $: console.log(chunk)
 </script>
 
-{#if chunk?.value}
-	{@html chunkValueToHtml(chunk.value)}
+<!-- The editor's view carries the whole `body` and no `value` at all: a
+     field client renders what the view has (`docs/notes.md`). -->
+{#if chunk?.body}
+	{@html bodyToHtml(chunk.body)}
 	<slot {chunk} />
 {/if}

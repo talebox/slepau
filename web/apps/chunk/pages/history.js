@@ -15,6 +15,11 @@
  * two listings, live), `GET /chunk/history/{id}/{n}` for one step's text and
  * `POST /chunk/history/{id}/{n}` to restore it. dacru speaks the same verbs
  * on the CLI (`dacru/src/history.rs`).
+ *
+ * No `title_of` lives here any more: a title is a *field* — the row's
+ * `title`, or the view's `props.title` — and a note's text is nobody's here
+ * to read (`docs/notes.md`). What the page diffs is text, and a diff is a
+ * repair tool that shows the whole truth, block included.
  */
 
 /** Steps back kept per note — history.rs `KEEP` */
@@ -42,12 +47,6 @@ export const name_of = (row) => String(row?.title ?? "").trim() || String(row?.i
 export const quoted = (row) => {
 	const title = String(row?.title ?? "").trim()
 	return title ? `"${title}"` : String(row?.id ?? "")
-}
-
-/** A title off a note's text — its first `# ` line — or nothing */
-export const title_of = (text) => {
-	const m = String(text ?? "").match(/^[ \t]*#[ \t]+(.+?)[ \t]*$/m)
-	return m ? m[1].trim() : undefined
 }
 
 // ── the history page ───────────────────────────────────────────────────

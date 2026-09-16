@@ -4,9 +4,14 @@
  *
  * A copy is a real note carrying `conflict_of: <original>`, built by
  * chunk's `conflict_value` out of the write that lost the race — the
- * writer's text verbatim, with line 1 rewritten to carry the op id and
- * the original as a parent, and the marker appended. Nothing here merges
- * anything, ever; it decides which whole text stands.
+ * writer's fields, with line 1's words wearing the op id and the original
+ * named as a parent in the block. Nothing here merges anything, ever; it
+ * decides which fields stand.
+ *
+ * **Fields, never text** (`docs/notes.md`): what goes back onto the
+ * original is a *patch* — title, body, the base it was read from — and the
+ * server splices it into the note that is there, so the block (`id:`,
+ * `conflict_of:`, shares, unknown props) is never in this file's hands.
  *
  * The inbox groups by original because that is the shape trouble actually
  * arrives in. A base that goes stale stays stale until something puts it
@@ -15,7 +20,7 @@
  * asking fourteen times is not an inbox, it is the same question again.
  */
 
-/** The marker chunk appends, and the line the inbox keys off */
+/** The prop chunk writes onto a copy, and the field the inbox keys off */
 export const CONFLICT_OF = "conflict_of"
 
 /** Which original a copy forked from, wherever the server put it */
@@ -60,12 +65,13 @@ const QUINT = "[bdfghjklmnprstvz][aiou][bdfghjklmnprstvz][aiou][bdfghjklmnprstvz
 const OP_SUFFIX = new RegExp(`\\s*\\(${QUINT}_${QUINT}\\)\\s*$`)
 
 /**
- * A copy's title without the bookkeeping chunk added: `# Trip (lujip_ziziv)
- * -> niloj_muruz` is a copy of a note the writer was calling "Trip".
+ * A copy's title without the bookkeeping chunk added: `# Trip (lujip_ziziv)`
+ * is a copy of a note the writer was calling "Trip".
  *
  * The op id is what tells two copies of one note apart, so it earns its
  * place on the copy — but it is not a word anybody typed, and the inbox is
- * where you read what you wrote.
+ * where you read what you wrote. The argument is the *field* the view
+ * carries (`props.title`), never a line read out of a text.
  */
 export const copy_title = (title) => {
 	const said = String(title ?? "").trim()
@@ -73,59 +79,31 @@ export const copy_title = (title) => {
 }
 
 /**
- * **The text that puts a copy back on its original.** Line 1 is the
- * original's, whole — it carries where the note lives and what it is
- * called, and neither of those is what the copy forked over. Everything
- * below is the copy's, minus the marker.
+ * **The patch that puts a copy back on its original** (`docs/notes.md`,
+ * "Writes are field-shaped"). The copy's body is somebody's writing, and
+ * keeping it is keeping what they wrote; a title the writer changed comes
+ * with it, and where the two agree the patch names no title at all, so the
+ * original's line 1 stands untouched.
  *
- * The one thing the copy's line 1 does carry is a title the writer may
- * have typed themselves, so when the two differ, theirs wins the words
- * while the original keeps its parents. A copy is somebody's writing; the
- * point of keeping it is to keep what they wrote.
+ * What the patch cannot do is what the text splice used to: lose a field.
+ * The original's parents, its shares, its claim and every prop nobody
+ * edited are *its* block, and the server keeps them — which is also why the
+ * copy's `conflict_of:` marker never lands on the original.
  *
- * `undefined` when there is nothing to put back — an empty copy, or a
- * copy we hold no original for, both of which are questions for a human
- * rather than a write to send.
+ * `base` is the `value_hash` the original was read at: an edit that names
+ * no version is an overwrite, and the server refuses it as one. `undefined`
+ * when there is nothing to put back — no body read, or no base to write
+ * against, both of which are questions for a human rather than a write to
+ * send.
  */
-export const keep_value = (copy_value, original_value) => {
-	if (typeof copy_value !== "string" || !copy_value.length) return undefined
-	if (typeof original_value !== "string" || !original_value.length) return undefined
-	const copy = split_first_line(copy_value)
-	const original = split_first_line(original_value)
-	const body = copy.rest
-		.split("\n")
-		.filter((line) => !line.startsWith(`${CONFLICT_OF}:`))
-		.join("\n")
-	return `${line_one(copy.first, original.first)}\n${body}`
-}
-
-/** `[line 1, everything after it]` — a value with no newline is all line 1 */
-const split_first_line = (value) => {
-	const cut = value.indexOf("\n")
-	return cut < 0
-		? { first: value, rest: "" }
-		: { first: value.slice(0, cut), rest: value.slice(cut + 1) }
-}
-
-/**
- * The original's line 1, wearing the copy's title when the writer changed
- * it. Parents and arrow are the original's either way: where a note sits
- * in somebody's tree is not what a conflict was about.
- */
-const line_one = (copy_first, original_first) => {
-	const copied = title_part(copy_first)
-	const kept = title_part(original_first)
-	if (!copied.title || !kept.title || copy_title(copied.title) === kept.title) {
-		return original_first
-	}
-	return `# ${copy_title(copied.title)}${kept.tail}`
-}
-
-/** A heading split into its words and whatever `-> parents` followed */
-const title_part = (first) => {
-	const m = /^#\s+(.*?)\s*([-=]?>\s*.*)?$/.exec(String(first ?? ""))
-	if (!m) return { title: "", tail: "" }
-	return { title: m[1].trim(), tail: m[2] ? ` ${m[2].trim()}` : "" }
+export const keep_patch = (copy_view, original_view) => {
+	const body = copy_view?.body
+	if (typeof body !== "string") return undefined
+	const base = original_view?.value_hash
+	if (typeof base !== "string" || !base) return undefined
+	const said = copy_title(copy_view?.props?.title)
+	const had = String(original_view?.props?.title ?? "").trim()
+	return said && had && said !== had ? { title: said, body, base } : { body, base }
 }
 
 /** How the card counts itself: `14 copies`, `1 copy` */

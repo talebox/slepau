@@ -32,6 +32,7 @@ import {
 	read,
 	register,
 	req,
+	note,
 } from "./clients.mjs"
 
 const USER = "gustav"
@@ -71,7 +72,7 @@ test("a conflict copy is named, listed, and stays listed until a human clears it
 
 	// The note exists and both sides know it
 	const id = quint()
-	const original = `# Groceries\n\nmilk\n`
+	const original = note(id, "Groceries", "milk\n")
 	core.send({ cmd: "write", resource: `chunks/${id}/value`, value: original })
 	assert.equal(
 		(await core.waitFor((e) => e.event === "acked", 20000, "the create")).outcome,
@@ -79,13 +80,13 @@ test("a conflict copy is named, listed, and stays listed until a human clears it
 	)
 
 	// Meanwhile someone edited it at home
-	const home = `# Groceries\n\nmilk, eggs\n`
+	const home = note(id, "Groceries", "milk, eggs\n")
 	const edited = await read(await putJson(jar, "/chunk/chunks", { id, value: home }))
 	assert.equal(edited.status, 200, `home edit: ${edited.text}`)
 
 	// The offline edit was made against the version before that
 	core.forget()
-	const mine = `# Groceries\n\nmilk, bread\n`
+	const mine = note(id, "Groceries", "milk, bread\n")
 	core.send({
 		cmd: "write",
 		resource: `chunks/${id}/value`,
@@ -104,14 +105,17 @@ test("a conflict copy is named, listed, and stays listed until a human clears it
 	const copy = await read(await req(jar, `/chunk/chunks/${copy_id}`))
 	assert.equal(copy.status, 200, `copy: ${copy.text}`)
 	assert.match(copy.json.value, /milk, bread/)
+	assert.match(copy.json.value, new RegExp(`^parents: ${id}$`, "m"))
 	assert.match(copy.json.value, new RegExp(`^conflict_of: ${id}$`, "m"))
+	assert.match(copy.json.value, new RegExp(`^id: ${copy_id}$`, "m"), "and names itself")
 	// …and the original is untouched: nothing merged, nothing lost
 	assert.equal((await read(await req(jar, `/chunk/chunks/${id}`))).json.value, home)
 
 	// 2. Named after the write that lost the race, so two copies of one note
 	// are told apart by a human reading the title. The plan writes the shape
-	// `Groceries (babab-dabab)`; a minted op id joins its quints with `_`, so
-	// assert the op the client actually minted.
+	// `Groceries (babab_dabab)`; a minted op id joins its quints with `_`, so
+	// assert the op the client actually minted. Under v2 this is `props.title`
+	// — line 1's words with the op — and the original is a *block* line.
 	assert.ok(acked.op, "the ack names the write that lost the race")
 	const listed = await inbox(s)
 	const entry = listed.find((v) => v.id === copy_id)

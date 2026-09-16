@@ -1,0 +1,439 @@
+<script>
+	/**
+	 * **The field editor** (`docs/notes.md`, "The touch editor"): a title
+	 * input, parent chips, a plain body. `Edit.svelte` mounts it in place of
+	 * the raw textarea unless a setting says otherwise.
+	 *
+	 * It never assembles a value. A save sends the fields it holds and the
+	 * base they were read at (`pages/fields.js`), and the server splices them
+	 * into the note that is there — so nothing the editor hides (the claim,
+	 * the marker, the shares, props it has never heard of) can be lost by
+	 * saving. A field edit queues like any other op, so this works offline
+	 * too, and it is assembled on drain.
+	 */
+	import { CHUNK } from "@stores/resources/chunk.ts";
+	import { onDestroy } from "svelte";
+	import { actions, db } from "../store";
+	import { debounce, debounce_clear } from "@utils/timeout";
+	import notifications from "@stores/notifications";
+	import { setStatus } from "@stores/status";
+	import {
+		candidates,
+		descendants_of,
+		fields_of,
+		patch_of,
+		same_fields,
+		titles_of,
+	} from "../pages/fields.js";
+
+	/** The note this editor is over */
+	export let id;
+	/**
+	 * The fields a create opens on, before the box has answered for the note
+	 * (`store.js`'s `actions.chunks.new`). `undefined` for a note that is
+	 * already here: its fields come from the view.
+	 */
+	export let seed = undefined;
+
+	/** The view — the fields, and the `value_hash` a save is measured against */
+	$: view$ = id ? db.subscribeTo(CHUNK.note(id)) : undefined;
+	$: view = view$ ? $view$ : undefined;
+	// The view is the one read this page *needs*: the sub may have been
+	// created by the raw editor's heal machinery (request-on false), so ask
+	// for it by name — fire-and-forget, exactly like `ChunkDetails`.
+	$: if (id) db.maybe_request_update(CHUNK.note(id));
+
+	/** `views/notes`: the picker's first list — cached, so it works offline */
+	const notes$ = db.subscribeTo(CHUNK.view_notes, { init: [] });
+	/** The graph around this note: what hangs off it, for "around me" */
+	$: around$ = id ? db.subscribeTo(CHUNK.view_graph(id)) : undefined;
+	$: around = id ? descendants_of($around$) : [];
+
+	/** The fields as the editor holds them — its own state, not the view's */
+	let fields = seed ?? { title: "", body: "", parents: [] };
+	/** What the server last confirmed: what a save is compared against */
+	let saved = fields;
+	/** The version those fields were read at — the base a patch carries */
+	let base = undefined;
+	/** The version the box has already shown us, so an echo isn't a move */
+	let opened = undefined;
+	/** Has the writer typed into this note? An echo must not eat their words */
+	let typed = !!seed;
+
+	// A view arriving opens the editor on it. It never takes words nobody has
+	// saved (`typed` is cleared by a save, not by a view): while the writer
+	// is in the middle of a sentence, what the box has to say is a *base* —
+	// the version their next save is measured against, and the reason a save
+	// that raced somebody else becomes a conflict copy instead of an
+	// overwrite.
+	$: if (view) {
+		const hash = view.value_hash;
+		if (!typed) {
+			if (hash !== opened) {
+				opened = hash;
+				base = hash;
+				fields = fields_of(view);
+				saved = fields;
+			}
+		} else if (!base && hash) {
+			// A create the box has just answered for: the writer's words stay
+			// and the version is the base their next save needed.
+			opened = hash;
+			base = hash;
+		}
+	}
+
+	// ── the picker: what may become a parent ───────────────────────────────
+	/** Titles we already know, by id, from everything that has gone by */
+	$: titles = titles_of([...$notes$, ...around, ...hits]);
+	let picking = false;
+	let query = "";
+	/** The search's answer while typing — the one source that knows the words */
+	let hits = [];
+	const tickets = { n: 0 };
+	const SEARCH_KEY = "field-search";
+	const SETTLE_MS = 250;
+
+	$: options = candidates({
+		notes: $notes$,
+		around,
+		hits,
+		query,
+		self: id,
+		exclude: fields.parents,
+		cap: 8,
+	});
+
+	/**
+	 * Search while typing, through the same door the chrome's overlay uses
+	 * (`actions.chunks.search`, `POST /chunk/search`). Settled like that
+	 * overlay's too: chunk answers one request every two seconds per address,
+	 * and a keystroke is not a question.
+	 */
+	function ask(term) {
+		debounce(
+			() => {
+				const q = String(term ?? "").trim();
+				const ticket = ++tickets.n;
+				if (!q) {
+					hits = [];
+					return;
+				}
+				actions.chunks.search(q).then(
+					(rows) => {
+						if (ticket !== tickets.n) return;
+						hits = Array.isArray(rows) ? rows : [];
+					},
+					() => {
+						// A refused search is not an empty world: the notes
+						// already held are still candidates (a box with no
+						// index, or no box at all).
+						if (ticket === tickets.n) hits = [];
+					},
+				);
+			},
+			SETTLE_MS,
+			SEARCH_KEY,
+		);
+	}
+	onDestroy(() => debounce_clear(SEARCH_KEY));
+
+	const add_parent = (option) => {
+		if (!option?.id || fields.parents.includes(option.id)) return;
+		fields = { ...fields, parents: [...fields.parents, option.id] };
+		query = "";
+		hits = [];
+		picking = false;
+		touched();
+	};
+	const drop_parent = (parent) => {
+		fields = { ...fields, parents: fields.parents.filter((p) => p !== parent) };
+		touched();
+	};
+
+	// ── the save ───────────────────────────────────────────────────────────
+	/** Is there anything the server hasn't been told? */
+	const dirty = () => !same_fields(fields, saved);
+	/** A save the box gave up on, or refused, is retried at most once */
+	let retried = false;
+
+	const refuse = (reason) =>
+		notifications.addError({
+			id: "fields",
+			value: `Not saved — ${reason ?? "the box said no"}`,
+		});
+
+	/**
+	 * One save: the fields the editor holds, against the base they were read
+	 * at. The reply is the ordinary write path's — an `Ok`, or a sentence
+	 * from the server — and the base is what makes a save that raced another
+	 * writer a conflict copy instead of a silent overwrite.
+	 */
+	function save(on_success) {
+		if (!id || !dirty()) return on_success?.();
+		const sent = fields;
+		const patch = patch_of(sent, base);
+		setStatus(
+			db.send_promise({ resource: CHUNK.patch(id), value: JSON.stringify(patch) }),
+		).then(
+			() => {
+				retried = false;
+				saved = sent;
+				typed = false;
+				setStatus(Promise.resolve("Saved"));
+				on_success?.();
+			},
+			([reason]) => {
+				// A save with no base against a note that *is* here is refused
+				// (`Patch::apply`), and the one way that happens to a fresh
+				// editor is our own create landing between the keystroke and
+				// this save. One re-read decides: if the fields that come back
+				// are the ones we sent, nothing has moved and the write is
+				// ours to make; if they aren't, the server's sentence stands
+				// and nothing is overwritten.
+				if (retried || !/base/i.test(String(reason ?? ""))) return refuse(reason);
+				retried = true;
+				base = undefined;
+				db.send_promise({ resource: CHUNK.note(id) }).then(
+					([v]) => {
+						if (typeof v?.value_hash === "string" && same_fields(fields_of(v), sent)) {
+							base = v.value_hash;
+							return save(on_success);
+						}
+						refuse(reason);
+					},
+					() => refuse(reason),
+				);
+			},
+		);
+	}
+
+	/**
+	 * Autosave, debounced like the raw editor's: a keystroke is not a write,
+	 * half a second of them is. `retried` resets with each new intent — the
+	 * one retry belongs to one race, not to the session.
+	 */
+	const AUTOSAVE_MS = 500;
+	function touched() {
+		typed = true;
+		retried = false;
+		debounce(() => save(), AUTOSAVE_MS, `fields:${id}`);
+	}
+	onDestroy(() => debounce_clear(`fields:${id}`));
+
+	/** Save now: a close, a route change, the last word before leaving */
+	export function flush(on_success) {
+		debounce_clear(`fields:${id}`);
+		save(on_success);
+	}
+
+	/** Put the caret where the question is, when the picker opens */
+	const focus = (node) => {
+		node.focus();
+		return {};
+	};
+</script>
+
+<div class="fields">
+	<input
+		class="title"
+		type="text"
+		placeholder="Title"
+		spellcheck="false"
+		value={fields.title}
+		on:input={(e) => {
+			fields = { ...fields, title: e.target.value };
+			touched();
+		}}
+	/>
+
+	<div class="chips">
+		{#each fields.parents as parent (parent)}
+			<span class="chip">
+				<span class="chip-name">{titles.get(parent) ?? parent}</span>
+				<button
+					class="chip-x"
+					title="Take this parent off"
+					on:click={() => drop_parent(parent)}>×</button
+				>
+			</span>
+		{/each}
+		{#if picking}
+			<span class="picker">
+				<input
+					class="find"
+					type="text"
+					placeholder="Find a note…"
+					autocomplete="off"
+					spellcheck="false"
+					use:focus
+					bind:value={query}
+					on:input={(e) => ask(e.target.value)}
+					on:blur={() => (picking = false)}
+				/>
+				<span class="menu">
+					{#each options as option (option.id)}
+						<button
+							class="option"
+							on:mousedown|preventDefault={() => add_parent(option)}
+						>
+							{option.title ?? option.id}
+						</button>
+					{:else}
+						<span class="none">No note by that name</span>
+					{/each}
+				</span>
+			</span>
+		{:else}
+			<button
+				class="chip add"
+				title="Put this note under another"
+				on:click={() => (picking = true)}>+ parent</button
+			>
+		{/if}
+	</div>
+
+	<textarea
+		class="body"
+		placeholder="Write it down…"
+		spellcheck="false"
+		value={fields.body}
+		on:input={(e) => {
+			fields = { ...fields, body: e.target.value };
+			touched();
+		}}
+	/>
+</div>
+
+<style>
+	.fields {
+		display: flex;
+		flex-direction: column;
+		gap: 0.6em;
+		padding: 1em;
+		height: 100%;
+		box-sizing: border-box;
+	}
+	.title {
+		font-size: 1.4em;
+		font-weight: bold;
+		background: var(--background-alt);
+		color: var(--text-bright);
+		border: 1px solid var(--border);
+		border-radius: 0.5em;
+		padding: 0.5em 0.7em;
+		width: 100%;
+		box-sizing: border-box;
+	}
+	.body {
+		flex-grow: 1;
+		min-height: 40vh;
+		resize: none;
+		background: var(--background-alt);
+		color: var(--text-main);
+		border: 1px solid var(--border);
+		border-radius: 0.5em;
+		padding: 0.7em;
+		font-family: inherit;
+		font-size: 1em;
+		line-height: 1.5;
+		width: 100%;
+		box-sizing: border-box;
+	}
+	.title:focus,
+	.body:focus,
+	.find:focus {
+		outline: none;
+		border-color: var(--border);
+	}
+	.chips {
+		display: flex;
+		flex-flow: row wrap;
+		gap: 0.4em;
+		align-items: center;
+	}
+	.chip {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.35em;
+		padding: 0.25em 0.5em;
+		border-radius: 1em;
+		background: var(--background-alt);
+		border: 1px solid var(--border);
+		font-size: 0.85em;
+		max-width: 14em;
+	}
+	.chip-name {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.chip-x,
+	.chip.add {
+		background: none;
+		border: none;
+		color: inherit;
+		cursor: pointer;
+		opacity: 0.7;
+		padding: 0 0.1em;
+		font-size: 1em;
+	}
+	.chip.add {
+		opacity: 0.6;
+		padding: 0.25em 0.6em;
+		border: 1px dashed var(--border);
+		border-radius: 1em;
+	}
+	.chip-x:hover,
+	.chip.add:hover {
+		opacity: 1;
+	}
+	/* The picker floats over the body: it is a question asked of the chip row,
+	   not a section of the note. */
+	.picker {
+		position: relative;
+		display: inline-flex;
+	}
+	.find {
+		background: var(--background);
+		color: var(--text-main);
+		border: 1px solid var(--border);
+		border-radius: 1em;
+		padding: 0.3em 0.7em;
+		font-size: 0.85em;
+		width: 12em;
+	}
+	.menu {
+		position: absolute;
+		top: 100%;
+		left: 0;
+		margin-top: 0.3em;
+		z-index: 5;
+		display: flex;
+		flex-direction: column;
+		min-width: 14em;
+		max-height: 40vh;
+		overflow-y: auto;
+		background: var(--background);
+		border: 1px solid var(--border);
+		border-radius: 0.5em;
+		box-shadow: 0 6px 24px #0006;
+	}
+	.option {
+		text-align: left;
+		background: none;
+		border: none;
+		color: inherit;
+		padding: 0.5em 0.7em;
+		cursor: pointer;
+		font-size: 0.9em;
+	}
+	.option:hover {
+		background: var(--background-alt);
+	}
+	.none {
+		padding: 0.5em 0.7em;
+		font-size: 0.85em;
+		opacity: 0.6;
+	}
+</style>

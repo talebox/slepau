@@ -12,16 +12,15 @@ import {
 	spot_label,
 } from "./refs.js"
 
-test("a note's title is its first line, hashes stripped, kept short", () => {
-	assert.equal(title_of("# Trip plan\nday one…"), "Trip plan")
-	assert.equal(title_of("## Deeper heading"), "Deeper heading")
-	assert.equal(title_of("no heading at all\nsecond line"), "no heading at all")
+test("a note's title is the `props.title` field of its view, kept short", () => {
+	assert.equal(title_of({ props: { title: "Trip plan", body: "x" } }), "Trip plan")
+	// A view that isn't a note — a draft, or a resource another service owns
+	assert.equal(title_of({ props: {} }), null)
 	// Nothing to call it is null, not an empty string the UI would quote
-	assert.equal(title_of(""), null)
-	assert.equal(title_of("#  \n"), null)
+	assert.equal(title_of({ props: { title: "  " } }), null)
 	assert.equal(title_of(undefined), null)
 	// A title can't grow a dialog: capped, with an honest ellipsis
-	const long = title_of("# " + "long ".repeat(20))
+	const long = title_of({ props: { title: "long ".repeat(20) } })
 	assert.ok(long.length <= 40)
 	assert.ok(long.endsWith("…"))
 })

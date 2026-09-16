@@ -31,8 +31,10 @@
 
 	const on_remove = () =>
 		actions.chunks.del(selected).then(() => (selected = undefined));
+	// A new note under this one: a *field* create (`store.js`), so where it
+	// hangs is `parents` — the same edge the `-> id` in a line 1 used to spell.
 	const on_add = () => {
-		actions.chunks.new(`# New Chunk${id ? ` -> ${id}` : ""}\n\n`);
+		actions.chunks.new({ title: "New Chunk", parents: id ? [id] : [] });
 	};
 	const on_click = (node) => {
 		if (!node) return;

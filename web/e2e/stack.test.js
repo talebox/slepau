@@ -2,9 +2,10 @@ import { test, before } from "node:test"
 import assert from "node:assert/strict"
 import { brotliDecompressSync } from "node:zlib"
 import { applyDiff } from "../common/utils/diff.js"
-// The one import from the shared module: the super's credentials, so the
-// later files' invites are minted by the same account this file registers.
-import { ADMIN } from "./clients.mjs"
+// The two imports from the shared module: the super's credentials, so the
+// later files' invites are minted by the same account this file registers,
+// and the v2 note shape every whole value here is written in.
+import { ADMIN, note, quint } from "./clients.mjs"
 
 // The stack behind these is the *front door* nginx renders from
 // config/routes.toml (scripts/nginx.nu, `stack` flavor) — the same shape the
@@ -228,11 +229,15 @@ test("chunk create, access scoping, share and live diff over the socket", async 
 		b.close()
 	})
 
-	// Alice creates a note over HTTP PUT
+	// Alice creates a note over HTTP PUT. The value names its own id: every
+	// stored note does now (`docs/notes.md`), and a value that names nobody is
+	// refused with a sentence rather than born under a guess.
+	const id = quint()
+	const first = note(id, "Secret Note", "body one")
 	const put = await req(alice, "/chunk/chunks", {
 		method: "PUT",
 		headers: { "content-type": "application/json" },
-		body: JSON.stringify({ value: "# Secret Note\n\nbody one" }),
+		body: JSON.stringify({ value: first }),
 	})
 	assert.equal(put.status, 200, `put: ${await put.text()}`)
 
@@ -240,24 +245,26 @@ test("chunk create, access scoping, share and live diff over the socket", async 
 	await a.waitFor((m) => m.resource === "chunks", 3000, "'chunks' ping")
 	await b.nothingFor((m) => m.resource === "chunks", 500, "'chunks' ping")
 
-	// Find the note's id in her notes view
+	// The note is in her notes view, and its title is a *field* on the view
 	const notes = await a.request({ resource: "views/notes" })
 	const list = JSON.parse(notes.value)
-	const note = list.find((n) => JSON.stringify(n).includes("Secret Note"))
-	assert.ok(note, `note not in views/notes: ${notes.value}`)
-	const id = note.id
-	assert.ok(id, `note has no id: ${JSON.stringify(note)}`)
+	assert.ok(
+		list.some((n) => n.id === id),
+		`note not in views/notes: ${notes.value}`
+	)
+	const view = JSON.parse((await a.request({ resource: `chunks/${id}` })).value)
+	assert.equal(view.props.title, "Secret Note")
 
-	// The value is the full chunk text (title + share header + body)
+	// The value is the full chunk text, verbatim
 	const val = await a.request({ resource: `chunks/${id}/value` })
-	assert.equal(JSON.parse(val.value), "# Secret Note\n\nbody one")
+	assert.equal(JSON.parse(val.value), first)
 
 	// Bob has no access; to him it doesn't exist
 	const denied = await b.request({ resource: `chunks/${id}/value` })
 	assert.equal(denied.type, "Err", `expected Err, got: ${JSON.stringify(denied)}`)
 
 	// Edit over the socket: Ok reply + view broadcast, but no diff echo
-	const edited = "# Secret Note\n\nbody one\n\nmore"
+	const edited = note(id, "Secret Note", "body one\n\nmore")
 	const edit = await a.request({
 		resource: `chunks/${id}/value`,
 		value: edited,
@@ -275,28 +282,27 @@ test("chunk create, access scoping, share and live diff over the socket", async 
 	// and PUTs drain that, so let the bucket refill before this PUT)
 	await sleep(1500)
 	b.forget()
+	const shared = note(id, "Secret Note", "body one\n\nmore", "share: bob w")
 	const share = await req(alice, "/chunk/chunks", {
 		method: "PUT",
 		headers: { "content-type": "application/json" },
-		body: JSON.stringify({
-			id,
-			value: "# Secret Note\nshare: bob w\n\nbody one\n\nmore",
-		}),
+		body: JSON.stringify({ id, value: shared }),
 	})
 	assert.equal(share.status, 200, `share: ${await share.text()}`)
 	await b.waitFor((m) => m.resource === "chunks", 3000, "'chunks' ping after share")
 
-	// Bob sees the note now
+	// Bob sees the note now — bob is no stranger to a note's text (a `b`
+	// reader has it in full), and the list is where his access shows
 	const b_notes = await b.request({ resource: "views/notes" })
-	assert.ok(b_notes.value.includes("Secret Note"), b_notes.value)
+	assert.ok(b_notes.value.includes(id), b_notes.value)
 
 	// Bob edits; alice heals her copy with the live diff broadcast,
 	// applied by the same JS the web app uses
-	const shared = "# Secret Note\nshare: bob w\n\nbody one\n\nmore"
+	const bob_wrote = note(id, "Secret Note", "body one\n\nmore\n\nbob was here", "share: bob w")
 	a.forget()
 	const b_edit = await b.request({
 		resource: `chunks/${id}/value`,
-		value: `${shared}\n\nbob was here`,
+		value: bob_wrote,
 	})
 	assert.equal(b_edit.type, "Ok", `bob edit: ${JSON.stringify(b_edit)}`)
 	const diff_msg = await a.waitFor(
@@ -305,5 +311,5 @@ test("chunk create, access scoping, share and live diff over the socket", async 
 		"diff broadcast"
 	)
 	const [healed] = applyDiff(shared, JSON.parse(diff_msg.value))
-	assert.equal(healed, `${shared}\n\nbob was here`)
+	assert.equal(healed, bob_wrote)
 })

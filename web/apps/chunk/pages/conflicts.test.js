@@ -1,6 +1,6 @@
 /**
  * The conflicts inbox's logic: copies gather by the note they forked
- * from, and one goes back onto that note whole.
+ * from, and one goes back onto that note as a *field patch*.
  *
  * The shapes here are the ones a real box produced — fourteen copies of
  * one shared to-do list in twenty-seven seconds, made while somebody
@@ -14,15 +14,27 @@ import {
 	copy_title,
 	group_copies,
 	group_line,
-	keep_value,
+	keep_patch,
 	made_at,
 	original_of,
 } from "./conflicts.js"
 
-const body = "\nBATHROOM 1\n\n- contact paper\n\nshare: rubend w\n"
-const original = `# THINGS TO DO BEFORE GIGI & DIEGO ARRIVE${body}`
-const copy = (title, op) =>
-	`# ${title} (${op}) -> niloj_muruz${body}${CONFLICT_OF}: niloj_muruz\n`
+/**
+ * A copy as a view has it — the Edit shape, which is the full body and the
+ * `value_hash` a write is measured against (`docs/notes.md`, "Writes are
+ * field-shaped"). Nothing here is a whole text: the fields are what the web
+ * is handed, and the server assembles.
+ */
+const copy_view = (title, body, base = "11") => ({
+	props: { title, conflict_of: "niloj_muruz" },
+	body,
+	value_hash: base,
+})
+const original_view = (title, body) => ({
+	props: { title, parents: ["lusab_babad"] },
+	body,
+	value_hash: "22",
+})
 
 test("copies gather under the note they forked from, newest first", () => {
 	const groups = group_copies([
@@ -69,37 +81,46 @@ test("a copy's title reads as the words somebody typed", () => {
 	assert.equal(copy_title(undefined), "")
 })
 
-test("keeping a copy puts its words on the original, marker gone", () => {
-	const kept = keep_value(copy("THINGS TO DO BEFORE GIGI & DIEGO ARRIVE", "lujip_ziziv"), original)
-	assert.equal(
-		kept,
-		original,
-		"same heading on both sides: the original's line 1 stands, and the body comes back byte for byte",
+test("keeping a copy sends its fields, with the base the original was read at", () => {
+	const kept = keep_patch(
+		copy_view("THINGS TO DO BEFORE GIGI & DIEGO ARRIVE (lujip_ziziv)", "BATHROOM 1\n"),
+		original_view("THINGS TO DO BEFORE GIGI & DIEGO ARRIVE", "BATHROOM 1\n"),
 	)
-	assert.ok(!kept.includes(CONFLICT_OF), "the marker never goes onto the original")
+	assert.deepEqual(
+		kept,
+		{ body: "BATHROOM 1\n", base: "22" },
+		"same title on both sides: the patch names no title, so the original's line 1 stands",
+	)
+	assert.equal(
+		JSON.stringify(kept).includes(CONFLICT_OF),
+		false,
+		"the marker is the copy's block, and a patch never carries a block",
+	)
 })
 
 test("a title the writer typed themselves comes with the copy", () => {
-	const kept = keep_value(copy("Things before Gigi&Diego", "nahis_maful"), original)
-	assert.equal(kept, `# Things before Gigi&Diego${body}`)
+	const kept = keep_patch(
+		copy_view("Things before Gigi&Diego (nahis_maful)", "one\n"),
+		original_view("THINGS TO DO BEFORE GIGI & DIEGO ARRIVE", "BATHROOM 1\n"),
+	)
+	assert.deepEqual(kept, { title: "Things before Gigi&Diego", body: "one\n", base: "22" })
 })
 
-test("the original's parents survive the writer's new title", () => {
-	const kept = keep_value(
-		`# Renamed (nahis_maful) -> niloj_muruz\nbody\n${CONFLICT_OF}: niloj_muruz\n`,
-		"# Old -> lusab_babad, fasib_gonad\nbody\n",
-	)
-	assert.equal(
-		kept,
-		"# Renamed -> lusab_babad, fasib_gonad\nbody\n",
-		"where a note lives is not what the conflict was about",
-	)
+test("the original's parents and props survive the writer's new title", () => {
+	// Not an assertion about the patch — it names neither, which is the point:
+	// `parents:` is a block line, the patch says nothing about the block, and
+	// the server keeps every line the editor never held.
+	const kept = keep_patch(copy_view("Renamed (nahis_maful)", "body\n"), original_view("Old", "body\n"))
+	assert.deepEqual(Object.keys(kept).sort(), ["base", "body", "title"])
 })
 
 test("nothing to put back is no write at all", () => {
-	assert.equal(keep_value("", original), undefined)
-	assert.equal(keep_value(copy("Trip", "lujip_ziziv"), ""), undefined)
-	assert.equal(keep_value(undefined, undefined), undefined)
+	assert.equal(keep_patch(undefined, original_view("T", "body")), undefined)
+	assert.equal(keep_patch(copy_view("T", undefined), original_view("T", "body")), undefined)
+	// No base: an edit that names no version is an overwrite, and the server
+	// refuses one — so the inbox asks a human instead of sending it
+	assert.equal(keep_patch(copy_view("T", "body"), { props: {}, body: "body" }), undefined)
+	assert.equal(keep_patch(copy_view("T", "body"), undefined), undefined)
 })
 
 test("the card counts and names itself", () => {

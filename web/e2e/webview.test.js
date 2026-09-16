@@ -46,8 +46,12 @@ const SOCKET_TIMEOUT = 15000
 /** Node's own fetch, saved before the bridge patches the global out from under it */
 const node_fetch = globalThis.fetch.bind(globalThis)
 
-const noteA = "# At home\n\nmade through the real store\n"
-const noteB = "# On the train\n\nmade with the door dark\n"
+// A create is a *field* write now (`docs/notes.md`): the store mints an id,
+// the fields ride a patch, and the box assembles the note — claim and all —
+// where the bytes are. So what is asserted of the node is the fields it
+// assembled, never a text this harness typed.
+const noteA = { title: "At home", body: "made through the real store\n", parents: [] }
+const noteB = { title: "On the train", body: "made with the door dark\n", parents: [] }
 
 /** Every shell we've started, so a failing test can't leave one holding stdio */
 const running = new Set()
@@ -386,7 +390,9 @@ test("online: a note the real store makes lands in its views", async () => {
 
 	const at_node = await read(await node_req(`/chunk/chunks/${id}`))
 	assert.equal(at_node.status, 200, `the node holds ${id}: ${at_node.text}`)
-	assert.equal(at_node.json.value, noteA)
+	assert.match(at_node.json.value, /^# At home$/m)
+	assert.match(at_node.json.value, /made through the real store/)
+	assert.match(at_node.json.value, new RegExp(`^id: ${id}$`, "m"), "and names itself")
 	online_id = id
 })
 
@@ -417,7 +423,11 @@ test("door dark: a note the real store makes is in its views, without a hang", a
 		`the view answered in ${elapsed}ms — the UI gives up at ${SOCKET_TIMEOUT}`
 	)
 	const row = rows.find((r) => r.id === id)
-	assert.match(String(row.value), /On the train/, "with a preview row")
+	assert.match(
+		String(row.body ?? row.value),
+		/On the train/,
+		"with a preview row"
+	)
 	assert.ok(
 		rows.some((r) => r.id === online_id),
 		"the online note is still listed beside it"
@@ -453,10 +463,12 @@ test("the door returns: the queue drains, and the node holds the note", async ()
 		"views/notes to re-read with the landed note"
 	)
 
-	// The node's truth, independently asked: the queued words really landed
+	// The node's truth, independently asked: the queued fields really landed
 	const kept = await read(await node_req(`/chunk/chunks/${offline_id}`))
 	assert.equal(kept.status, 200, `the node holds ${offline_id}: ${kept.text}`)
-	assert.equal(kept.json.value, noteB)
+	assert.match(kept.json.value, /^# On the train$/m)
+	assert.match(kept.json.value, /made with the door dark/)
+	assert.match(kept.json.value, new RegExp(`^id: ${offline_id}$`, "m"))
 })
 
 after(async () => {

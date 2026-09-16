@@ -1,0 +1,131 @@
+/**
+ * The touch editor's logic, minus the pixels (`docs/notes.md`, "The touch
+ * editor"): what an editor opens on, what a save sends, and which notes the
+ * parent picker may offer.
+ *
+ * **Nothing here assembles a note.** A save is the fields the editor holds —
+ * title, body, parents — plus the base they were read at, and the server
+ * splices them into the note that is there. That is the whole reason the
+ * editor can hide a block: `id:`, `conflict_of:`, the shares and every prop
+ * nobody edited are the server's to keep, because the editor never had them.
+ */
+
+/** The parents a view carries, as a list of ids (`props.parents`) */
+export const parents_of = (view) =>
+	Array.isArray(view?.props?.parents)
+		? view.props.parents.filter((v) => typeof v === "string" && v)
+		: []
+
+/** The fields a view carries, as an editor holds them. */
+export const fields_of = (view) => ({
+	title: String(view?.props?.title ?? ""),
+	body: typeof view?.body === "string" ? view.body : "",
+	parents: parents_of(view),
+})
+
+/** Are these the same fields, in the same order? (Parents are text order.) */
+export const same_fields = (a, b) =>
+	!!a &&
+	!!b &&
+	a.title === b.title &&
+	a.body === b.body &&
+	a.parents.length === b.parents.length &&
+	a.parents.every((v, i) => v === b.parents[i])
+
+/**
+ * The patch a save sends: **every field the editor holds**, plus the base
+ * when it has one.
+ *
+ * All three and never a delta, and that is not laziness: a queued run of
+ * saves coalesces on the resource alone (`client/src/journal.rs`,
+ * `Log::push_at` — newest value wins), so a patch naming only what changed
+ * would drop the field an earlier save named. The base is what makes the
+ * write an *edit*: without one it is a create (`slepau/chunk`'s `Patch`),
+ * which is exactly right for a note the box has not answered for yet.
+ */
+export const patch_of = (fields, base) => {
+	const patch = {
+		title: fields.title,
+		body: fields.body,
+		parents: [...fields.parents],
+	}
+	if (typeof base === "string" && base) patch.base = base
+	return patch
+}
+
+/** A parent chip's words: the id, and the title when some row has told us one */
+export const chip_label = (id, titles) => ({ id, title: titles?.get(id) ?? undefined })
+
+/**
+ * What a row is called. The title is a **field** (`props.title`) and is never
+ * derived here — a Notes row carries no props, so what stands in is the
+ * opening of the body excerpt it does carry, one line of it, or the id; a
+ * proquint is a name a person can read back.
+ */
+export const row_title = (row) => {
+	const title = String(row?.props?.title ?? "").trim()
+	if (title) return title
+	const body = String(row?.body ?? row?.value ?? "").trim()
+	const line = body.split("\n")[0].trim()
+	return line ? line.slice(0, 60) : String(row?.id ?? "")
+}
+
+/** Does a row answer what was typed? Ids answer too — they're names here. */
+const matches = (row, q) =>
+	!q || row_title(row).toLowerCase().includes(q) || String(row.id).includes(q)
+
+/**
+ * **The parents the picker offers**, in the order the design names them
+ * (`docs/notes.md`, "The touch editor"): the search's answer first while
+ * something is typed (it is the one list that knows what was asked), then
+ * `views/notes` — cached, so this works offline — then the graph's "around
+ * me". Self and the parents already standing are never offered, ids are
+ * offered once, and the list is bounded: a picker that can grow past a screen
+ * is a list, and a list is what the picker exists to replace.
+ */
+export const candidates = ({
+	notes = [],
+	around = [],
+	hits = [],
+	query = "",
+	exclude = [],
+	self = undefined,
+	cap = 8,
+} = {}) => {
+	const seen = new Set([self, ...exclude].filter(Boolean))
+	const q = String(query ?? "").trim().toLowerCase()
+	const out = []
+	for (const row of [...(q ? hits : []), ...notes, ...around]) {
+		const id = row?.id
+		if (!id || seen.has(id) || !matches(row, q)) continue
+		seen.add(id)
+		out.push({ id, title: row_title(row) })
+	}
+	return out.slice(0, cap)
+}
+
+/**
+ * Every note's children, from the graph of one note — `views/graph/<id>` is
+ * `[the note, [child, [grandchildren…]]]` (`Graph.svelte`), and "around me"
+ * is what hangs off this one.
+ */
+export const descendants_of = (view, cap = 24) => {
+	const out = []
+	const walk = (nodes) => {
+		for (const entry of Array.isArray(nodes) ? nodes : []) {
+			const [node, children] = Array.isArray(entry) ? entry : [entry, []]
+			if (out.length >= cap) return
+			if (node?.id) out.push(node)
+			walk(children)
+		}
+	}
+	walk(Array.isArray(view) ? view[1] : undefined)
+	return out
+}
+
+/** Titles we already know, by id, from whatever rows have gone by */
+export const titles_of = (rows) => {
+	const map = new Map()
+	for (const row of rows ?? []) if (row?.id) map.set(row.id, row_title(row))
+	return map
+}

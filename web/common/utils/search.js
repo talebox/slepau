@@ -6,7 +6,9 @@
  * `search.test.js` can hold it without a DOM.
  *
  * A **source** is one island's answer to a query — `{ name, label, search }`,
- * where `search(query)` resolves to raw hits `{ id, title }`. The registry
+ * where `search(query)` resolves to raw hits `{ id, title }` — the title a
+ * field the source holds (`props.title`), never a line read out of a note's
+ * text (`docs/notes.md`: the web never parses a value). The registry
  * declares which islands have one (`search: label`, `@stores/registry`);
  * `@stores/islands` loads each lazily through the island's `island.js` seam.
  * Nothing here knows how a source finds things — chunk greps values on the
@@ -18,14 +20,6 @@
  * node — a 307 to the owner, or served here — so a hit keeps working when
  * the resource's home is another box. */
 export const x_href = (id) => `/x/${id}`
-
-/** A note's first line, `#`s stripped — the title when nothing extracted one.
- * Kept short: a result row is one line. `null` for nothing to call it. */
-export function first_line(value, cap = 60) {
-	const line = (value ?? "").split("\n", 1)[0].replace(/^#+\s*/, "").trim()
-	if (!line) return null
-	return line.length > cap ? line.slice(0, cap - 1).trimEnd() + "…" : line
-}
 
 /** The two scopes: the island you're standing on, or everything. */
 export const HERE = "here"

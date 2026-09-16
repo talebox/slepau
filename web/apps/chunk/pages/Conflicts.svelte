@@ -16,19 +16,20 @@
 	 * column throughout, and what changed rather than what it all says.
 	 */
 	import { slide } from "svelte/transition";
+	import { CHUNK } from "@stores/resources/chunk.ts"
 	import { actions, conflicts$, db, editing_id$ } from "../store";
 	import PassedSince from "@comps/PassedSince.svelte";
 	import Confirm from "@comps/Confirm.svelte";
 	import Receipts from "../comps/Receipts.svelte";
 	import notifications from "@stores/notifications";
 	import { setStatus } from "@stores/status";
-	import { change_line, fold_diff, line_diff, title_of } from "./history.js";
+	import { change_line, fold_diff, line_diff } from "./history.js";
 	import {
 		copies_line,
 		copy_title,
 		group_copies,
 		group_line,
-		keep_value,
+		keep_patch,
 	} from "./conflicts.js";
 
 	/** Which note's card is open */
@@ -37,8 +38,13 @@
 	let open_copy = undefined;
 	/** The decision waiting on a yes */
 	let asking = undefined;
-	/** Values fetched to show a diff, by chunk id */
+	/** Values fetched to show a diff, by chunk id — the *whole text*, on
+	 * purpose: a diff is a repair tool and shows the block too. */
 	let values = {};
+	/** The views fetched for the same ids — the *fields*: the note's name, and
+	 * what a keep writes with. A view has no text and a value has no fields,
+	 * so the page holds both and neither stands in for the other. */
+	let views = {};
 	/** A card mid-write, so its buttons can't be pressed twice */
 	let working = undefined;
 
@@ -48,7 +54,10 @@
 		open_group = open_group === group.key ? undefined : group.key;
 		open_copy = undefined;
 		// The note itself, once — it names the card and every diff under it
-		if (open_group) value_of(group.original);
+		if (open_group) {
+			value_of(group.original);
+			view_of(group.original);
+		}
 	}
 
 	/**
@@ -59,9 +68,27 @@
 	function value_of(id) {
 		if (!id) return Promise.resolve(undefined);
 		if (values[id] !== undefined) return Promise.resolve(values[id]);
-		return db.send_promise({ resource: `chunks/${id}/value` }).then(
+		return db.send_promise({ resource: CHUNK.value(id) }).then(
 			([v]) => {
 				values = { ...values, [id]: v };
+				return v;
+			},
+			() => undefined,
+		);
+	}
+
+	/**
+	 * The note as a *field client* sees it, once: `props.title`, the whole
+	 * `body`, and the `value_hash` a patch is measured against. This is the
+	 * only read `keep` needs — it never assembles a value, and the block it
+	 * never held is the server's to keep (`docs/notes.md`).
+	 */
+	function view_of(id) {
+		if (!id) return Promise.resolve(undefined);
+		if (views[id] !== undefined) return Promise.resolve(views[id]);
+		return db.send_promise({ resource: CHUNK.note(id) }).then(
+			([v]) => {
+				views = { ...views, [id]: v };
 				return v;
 			},
 			() => undefined,
@@ -73,29 +100,35 @@
 		if (open_copy) {
 			value_of(copy.id);
 			value_of(group.original);
+			view_of(copy.id);
+			view_of(group.original);
 		}
 	}
 
 	/**
-	 * **The verb the inbox was missing.** One copy's words go back onto the
-	 * note, through the ordinary edit door — a new version, never a rewrite
-	 * — and the pile that came with it goes to the trash, where Undo can
-	 * still reach all of it.
+	 * **The verb the inbox was missing.** One copy's fields go back onto the
+	 * note as a patch — a new version through the ordinary edit door, never a
+	 * rewrite — and the pile that came with it goes to the trash, where Undo
+	 * can still reach all of it.
+	 *
+	 * The patch names the base it was read at (`value_hash`), so a keep races
+	 * exactly like any other edit: if the note moved since, the keep is a
+	 * conflict copy of its own rather than a silent overwrite.
 	 */
 	function keep(group, copy) {
 		working = group.key;
-		Promise.all([value_of(copy.id), value_of(group.original)])
-			.then(([copy_value, original_value]) => {
-				const value = keep_value(copy_value, original_value);
-				if (!value) {
+		Promise.all([view_of(copy.id), view_of(group.original)])
+			.then(([copy_view, original_view]) => {
+				const patch = keep_patch(copy_view, original_view);
+				if (!patch) {
 					return Promise.reject(
 						"Couldn't read both versions — open the copy and copy its text out.",
 					);
 				}
 				return setStatus(
 					db.send_promise({
-						resource: `chunks/${group.original}/value`,
-						value,
+						resource: CHUNK.patch(group.original),
+						value: JSON.stringify(patch),
 					}),
 				).then(() => discard(group));
 			})
@@ -130,12 +163,12 @@
 	}
 
 	/**
-	 * What the card calls the note. The note's own heading once we've read
-	 * it — but the copies carry one too, and that one costs no round trip,
+	 * What the card calls the note. The note's own title once we've read its
+	 * view — but the copies carry one too, and that one costs no round trip,
 	 * so a card is never nameless while it waits.
 	 */
 	const card_name = (group) =>
-		title_of(values[group.original]) ||
+		views[group.original]?.props?.title ||
 		copy_title(group.newest?.props?.title) ||
 		group.original ||
 		"a note";

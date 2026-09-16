@@ -8,7 +8,7 @@ import { setStatus } from "@stores/status"
 import { report } from "@stores/chrome"
 import { SocketDB } from "@stores/socket"
 import { CHUNK } from "@stores/resources/chunk.ts"
-import { make_socket, in_app } from "@stores/bridge"
+import { make_socket } from "@stores/bridge"
 import notifications from "@stores/notifications"
 import media from "@stores/media"
 import { SECONDS } from "/common/utils/utils"
@@ -188,34 +188,45 @@ export const actions = {
 		// `quiet`: a POST because it carries a body, but a *read* — nothing was
 		// saved, so the chrome's gear must not visit on every search.
 		search: (term) => setStatus(fetchJson("/chunk/search", { body: term, quiet: true, headers: { 'content-type': "text/plain" } }).then((v) => v.json())),
-		new: (value) => {
-			value = value ?? "# New Chunk\n\n"
-			// In the app a create is a journaled socket write under a
-			// client-minted id — the same road an edit takes — so airplane mode
-			// makes a note instead of an error (docs/offline.md). The node's
-			// list can't know the note until the queue drains, so it opens in
-			// the editor right away. The browser keeps the HTTP door: its
-			// socket path doesn't journal.
-			if (in_app) {
-				const id = mint_id()
-				return setStatus(
-					report(
-						db.send_promise({ resource: CHUNK.value(id), value })
-					).then(
-						() => {
-							editing_id$.set(id)
-							db.maybe_request_views()
-							return id
-						},
-						([e]) => Promise.reject(e ?? "Couldn't save the new note")
-					)
-				)
-			}
+		/**
+		 * **A create is a field patch** (`docs/notes.md`, "Writes are
+		 * field-shaped"): a freshly minted id in the path, the fields in the
+		 * value, and no base — which is exactly how chunk knows a birth
+		 * (`dbchunk::Patch::apply`). The box assembles the note, so the claim,
+		 * the block's ordering and everything nobody typed are written where
+		 * the bytes are, never here.
+		 *
+		 * Both doors speak it. In the app this is a journaled socket write under
+		 * the client-minted id — an airplane-mode note is a note
+		 * (`docs/offline.md`) — and the browser takes the same write, because
+		 * the HTTP door's create is a whole value and the web does not assemble
+		 * those.
+		 *
+		 * The set of notes can't know the note until it lands, so the fields the
+		 * create was made with ride `draft$`: the editor opens on them right
+		 * away, and the view replaces them when the box answers.
+		 */
+		new: ({ title = "New Chunk", body = "", parents = [] } = {}) => {
+			const id = mint_id()
+			draft$.set({ id, fields: { title, body, parents } })
 			return setStatus(
-				fetchJson("/chunk/chunks", {
-					body: { value },
-					method: "PUT",
-				})
+				report(
+					db.send_promise({
+						resource: CHUNK.patch(id),
+						value: JSON.stringify({ title, body, parents }),
+					}),
+				).then(
+					() => {
+						editing_id$.set(id)
+						db.maybe_request_views()
+						return id
+					},
+					([e]) => {
+						// Nothing was made, so there is nothing to open
+						draft$.set(undefined)
+						return Promise.reject(e ?? "Couldn't make the note")
+					},
+				)
 			)
 		},
 	},
@@ -285,6 +296,14 @@ export const user_data = new UserData();
 
 export const editing_id$ = writable()
 
+/**
+ * The fields a create opened on, `{id, fields}`, until the box answers with
+ * the note's view (`actions.chunks.new`, `comps/FieldEditor.svelte`). It is
+ * what makes "the create opens in the editor immediately" true without the
+ * web assembling a value: a field client opens on *fields*, which it has.
+ */
+export const draft$ = writable(undefined)
+
 export const store = {
 	local_settings$: (() => {
 		const _default = {
@@ -299,6 +318,13 @@ export const store = {
 			// what every install uses. Kept here, not on the token, because
 			// "where is this device" is a device-local question.
 			location: [25.70627, -80.1999],
+			// **The raw textarea, for power users.** The editor is the field one
+			// by default (`pages/Edit.svelte`, `docs/notes.md`): a title, parent
+			// chips and a body, saved as a patch. The textarea is the whole note
+			// with its block, and writing it is writing a value — the mount's
+			// own kind of edit, offered here because a laptop is not a phone.
+			// Toggled in place, like the other view knobs.
+			raw_editor: false,
 		}
 		function get_settings() {
 			try {

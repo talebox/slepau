@@ -48,6 +48,20 @@ export const quint = () =>
 export const hash = (value) => fnv1a(value).toString()
 
 /**
+ * **A v2 note, in bytes** (`docs/notes.md`): line 1 is the title, and the
+ * block at the tail carries the claim every stored note makes plus whatever
+ * else the caller needs (`share: nina r`, a parent…). These lanes hand the
+ * core whole values on purpose — the mount, the raw editor and every diff
+ * are text clients, and a value that names no id is refused now
+ * (`dbchunk::claim_error`), so this is the shape they type.
+ */
+export const note = (id, title, body = "", ...props) => {
+	const rest = String(body).replace(/\n+$/, "")
+	const tail = [`id: ${id}`, ...props].map((line) => `${line}\n`).join("")
+	return rest ? `# ${title}\n\n${rest}\n\n${tail}` : `# ${title}\n\n${tail}`
+}
+
+/**
  * A body can only be read once, and an assertion message is built
  * eagerly — so read it once, up front, and assert on that.
  */

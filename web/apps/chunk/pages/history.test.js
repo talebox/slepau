@@ -15,7 +15,6 @@ import {
 	restore_path,
 	name_of,
 	quoted,
-	title_of,
 	step_line,
 	changer,
 	newer_of,
@@ -77,9 +76,6 @@ test("a row is named by its title, else by the id you restore it by", () => {
 	assert.equal(name_of({ id: "x", title: "  " }), "x", "a blank title is no title")
 	assert.equal(quoted(trash[0]), '"Trip"')
 	assert.equal(quoted(trash[1]), "lusab_babad", "an id needs no quotes")
-	assert.equal(title_of("# Packing list\ntent"), "Packing list")
-	assert.equal(title_of("tent\n## not a title"), undefined)
-	assert.equal(title_of(undefined), undefined)
 })
 
 test("a step reads as the note before someone's edit — yours, or the deleter's", () => {

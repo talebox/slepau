@@ -1,35 +1,37 @@
 <script context="module">
-	import { fetchE } from "@utils/network";
+	import { db } from "../store";
+	import { CHUNK } from "@stores/resources/chunk.ts";
 
 	/**
 	 * One ask per note per minute, shared by every card of it on the page.
 	 *
 	 * The live preview re-injects the whole note on every keystroke, which
-	 * re-mounts every card in it — and chunk's door answers one request
-	 * every two seconds per address (`common::utils::rate_limit`), so cards
-	 * that asked again each time would be refused by the fifth. A refusal
-	 * isn't kept: the next card asks again, since access may have been
-	 * granted since. HTTP and not the socket, because a refused resource
-	 * must be a plain link and nothing else — the socket's `Err` paints the
-	 * page's status, which a broken link in a note must never do.
+	 * re-mounts every card in it. The ask is the note's *view* over the
+	 * socket (`chunks/<id>`) — the fields `props.title` and `body`, never a
+	 * text to parse (`docs/notes.md`) — and the shared promise is what keeps
+	 * a keystroke from asking again: the card that mounts second re-uses the
+	 * answer the first one is still waiting on.
+	 *
+	 * A note that isn't ours to see answers `Err`, and `undefined` is the
+	 * card's whole story for it: `Resolve` falls back to the plain link the
+	 * words came in on. Never a hole, and never a spinner forever.
 	 */
 	const KEEP_MS = 60_000;
 	const notes = new Map();
 	export function note_of(id, now = Date.now()) {
 		const kept = notes.get(id);
 		if (kept && now - kept.at < KEEP_MS) return kept.promise;
-		const promise = fetchE(`/chunk/chunks/${id}`).then((r) => r.json());
+		const promise = db
+			.send_promise({ resource: CHUNK.note(id) })
+			.then(([view]) => view)
+			.catch(() => undefined);
 		notes.set(id, { at: now, promise });
-		promise.catch(() => {
-			if (notes.get(id)?.promise === promise) notes.delete(id);
-		});
 		return promise;
 	}
 </script>
 
 <script>
 	import { createEventDispatcher } from "svelte";
-	import { title_of } from "../pages/history.js";
 	import { excerpt_of } from "./inline_note.js";
 
 	/**
@@ -44,12 +46,9 @@
 	const dispatch = createEventDispatcher();
 
 	let note;
-	note_of(id).then(
-		(v) => ((note = v), dispatch("ready")),
-		() => dispatch("fallback"),
-	);
-	$: title = title_of(note?.value) ?? caption ?? text ?? id;
-	$: excerpt = excerpt_of(note?.value);
+	note_of(id).then((v) => (v ? ((note = v), dispatch("ready")) : dispatch("fallback")));
+	$: title = note?.props?.title || caption || text || id;
+	$: excerpt = excerpt_of(note?.body);
 </script>
 
 {#if note}

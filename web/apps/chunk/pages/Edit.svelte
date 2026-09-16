@@ -5,11 +5,12 @@
 		db,
 		local_settings$,
 		editing_id$,
+		draft$,
 		is_phone$,
 		actions,
 	} from "../store";
 	import notifications from "/common/stores/notifications";
-	import { mdToHtml, valueTransform } from "@utils/formatting";
+	import { bodyToHtml, bodyTransform, mdToHtml } from "@utils/formatting";
 	import { diagrams } from "@utils/diagrams";
 	import { resolve_links } from "@utils/resolve";
 	import Resolve from "@comps/Resolve.svelte";
@@ -27,6 +28,7 @@
 	import { share_origin } from "@utils/origin";
 	import { after_rejection } from "./autosave";
 	import ChunkDetails from "../comps/ChunkDetails.svelte";
+	import FieldEditor from "../comps/FieldEditor.svelte";
 	import Emojis from "@comps/Emojis.svelte";
 	import TableHtml from "../comps/TableHTML.svelte";
 	import { get } from "svelte/store";
@@ -44,6 +46,29 @@
 
 	$: _id = id || $editing_id$;
 
+	/**
+	 * **Which editor** (`docs/notes.md`, "The touch editor"). The field
+	 * editor is the one the web and the app get: a title, parent chips and a
+	 * plain body, saved as a *patch* — nothing it hides can be lost, because
+	 * it never assembles a value. The raw textarea stays for power users, and
+	 * the mount remains the one place a human sees the whole note with its
+	 * block (`docs/dacru.md`). A device-local knob, like the other view
+	 * settings here — toggled in place, on this button.
+	 */
+	$: raw = !!$local_settings$?.raw_editor;
+
+	/**
+	 * A create opens on the fields it was made with (`store.js`'s
+	 * `actions.chunks.new`), until the box answers with the note's view. The
+	 * id is what ties them: another note's draft is not this editor's seed.
+	 */
+	$: draft = $draft$?.id === _id ? $draft$ : undefined;
+	$: seed = draft?.fields;
+
+	/** The fields the field editor holds (bound back for the preview) */
+	let fields = undefined;
+	/** The field editor itself — a close asks it to flush */
+	let field_editor;
 	// Clear editor when opening new view
 	$: if (_id && editor) editor.value = "";
 
@@ -124,33 +149,42 @@
 	// Update preview if enabled
 	$: showing_preview = $local_settings$.wants_preview || !$is_phone$;
 
-	// Reset preview_value based on value.
-	$: preview_value = value;
-
-	// Apply diffs on preview_value as they come in
-	// $: {
-	// 	if (diff && preview_value) {
-	// 		const [right, _s] = applyDiff(preview_value, diff, [0,0]);
-	// 		preview_value = right;
-	// 	}
-	// }
+	// The whole text the raw editor holds is what the raw preview renders;
+	// the field editor's preview comes from the fields above.
 
 	let preview_html;
-	// Update preview_html based on preview_value
+	let preview_title;
+	// **The preview is fields in field mode**: the title it holds, rendered as
+	// the page's heading, and its body through the same renderer the public
+	// page uses. In raw mode it is the whole text the textarea holds — line 1
+	// and the block included, which is the honest picture of a text editor
+	// whose file *is* the interface.
 	$: {
-		if (preview_value && (id || showing_preview)) {
-			let v = valueTransform(preview_value);
-
-			// The editor's own door, wherever the app is served — a bare `/edit/`
-			// only ever existed at the root, and the root 404s it
-			v = v.replace(REGEX_CHUNK, (m, id) => `(${at(`/edit/${id}`)})`);
-			preview_html = mdToHtml(v);
+		if (id || showing_preview) {
+			if (raw) {
+				preview_title = undefined;
+				const v = value ? bodyTransform(value) : undefined;
+				preview_html =
+					v && mdToHtml(v.replace(REGEX_CHUNK, (m, cid) => `(${at(`/edit/${cid}`)})`));
+			} else {
+				preview_title = fields?.title ?? seed?.title;
+				preview_html = bodyToHtml(fields?.body ?? seed?.body ?? "");
+			}
 		}
 	}
 
 	// This function is called by close to save hastly.
+	/**
+	 * **Save now, whichever editor is open.** The raw textarea's pending save
+	 * is set by its own debounce (`update_value_debounce`); the field editor
+	 * keeps its own and is asked to flush. Called before anything that moves
+	 * the page — a close, a route change — because the timer belongs to the
+	 * note it was typed into.
+	 */
+	let raw_save_now = undefined;
 	let update_value_hastly = (on_success) => {
-		on_success?.();
+		if (!raw && field_editor) return field_editor.flush(on_success);
+		raw_save_now ? raw_save_now(on_success) : on_success?.();
 	};
 	function close() {
 		if (all_off()) {
@@ -333,7 +367,7 @@
 			500,
 			id,
 		);
-		update_value_hastly = (on_success) => {
+		raw_save_now = (on_success) => {
 			// Clear the debounce
 			debounce_clear(id);
 			// Then update with the value
@@ -613,7 +647,7 @@
 	}}
 />
 
-{#if value}
+{#if value || view || seed}
 	<!-- The editor is the screen while it is open, so the machine takes a berth
 	     (docs/ui/chrome.md) instead of sitting on the first line you type. It
 	     does *not* go away: this is where the autosave lands, and the tick that
@@ -637,28 +671,32 @@
 		}}
 	>
 		<div class="edit">
-			<textarea
-				class="textarea"
-				spellcheck="false"
-				autocapitalize="off"
-				autocorrect="off"
-				on:keydown={keydown}
-				on:keypress={keypress}
-				on:paste={paste}
-				bind:this={editor}
-				on:input={(e) => {
-					update_value_debounce(e.target.value);
-				}}
-				on:keypress={check_caret}
-				on:mousedown={check_caret}
-				on:touchstart={check_caret}
-				on:input={check_caret}
-				on:paste={check_caret}
-				on:cut={check_caret}
-				on:mousemove={check_caret}
-				on:select={check_caret}
-				on:selectstart={check_caret}
-			/>
+			{#if raw}
+				<textarea
+					class="textarea"
+					spellcheck="false"
+					autocapitalize="off"
+					autocorrect="off"
+					on:keydown={keydown}
+					on:keypress={keypress}
+					on:paste={paste}
+					bind:this={editor}
+					on:input={(e) => {
+						update_value_debounce(e.target.value);
+					}}
+					on:keypress={check_caret}
+					on:mousedown={check_caret}
+					on:touchstart={check_caret}
+					on:input={check_caret}
+					on:paste={check_caret}
+					on:cut={check_caret}
+					on:mousemove={check_caret}
+					on:select={check_caret}
+					on:selectstart={check_caret}
+				/>
+			{:else}
+				<FieldEditor bind:this={field_editor} id={_id} {seed} bind:fields />
+			{/if}
 			{#if $local_settings$?.showing_details}
 				<div class="details">
 					<ChunkDetails id={_id} />
@@ -666,7 +704,7 @@
 			{/if}
 
 			<div class="side-actions">
-				{#if showTableButton}
+				{#if raw && showTableButton}
 					<button class="action icon" title="Edit Table" on:click={copy_id}>
 						<svg fill="currentColor" viewBox="0 0 16 16">
 							<path
@@ -675,22 +713,55 @@
 						</svg>
 					</button>
 				{/if}
+				<!-- The two editors, one switch: the field editor is the door the
+				     web and the app get, and the raw textarea is the power door
+				     (`docs/notes.md`). Device-local, like the other view knobs. -->
 				<button
 					class="action icon"
-					title="Insert Emoji"
-					on:click={() => {
-						showing_emojis = !showing_emojis;
-					}}
+					title={raw ? "The field editor" : "Raw text — the whole note, block and all"}
+					on:click={() => ($local_settings$.raw_editor = !raw)}
 				>
 					<svg fill="currentColor" viewBox="0 0 16 16">
 						<path
-							d="M8 15A7 7 0 1 1 8 1a7 7 0 0 1 0 14zm0 1A8 8 0 1 0 8 0a8 8 0 0 0 0 16z"
-						/>
-						<path
-							d="M4.285 9.567a.5.5 0 0 1 .683.183A3.498 3.498 0 0 0 8 11.5a3.498 3.498 0 0 0 3.032-1.75.5.5 0 1 1 .866.5A4.498 4.498 0 0 1 8 12.5a4.498 4.498 0 0 1-3.898-2.25.5.5 0 0 1 .183-.683zM7 6.5C7 7.328 6.552 8 6 8s-1-.672-1-1.5S5.448 5 6 5s1 .672 1 1.5zm4 0c0 .828-.448 1.5-1 1.5s-1-.672-1-1.5S9.448 5 10 5s1 .672 1 1.5z"
+							d="M5.854 4.854a.5.5 0 1 0-.708-.708l-3.5 3.5a.5.5 0 0 0 0 .708l3.5 3.5a.5.5 0 0 0 .708-.708L2.707 8l3.147-3.146zm4.292 0a.5.5 0 0 1 .708-.708l3.5 3.5a.5.5 0 0 1 0 .708l-3.5 3.5a.5.5 0 0 1-.708-.708L13.293 8l-3.147-3.146z"
 						/>
 					</svg>
 				</button>
+				{#if raw}
+					<button
+						class="action icon"
+						title="Insert Emoji"
+						on:click={() => {
+							showing_emojis = !showing_emojis;
+						}}
+					>
+						<svg fill="currentColor" viewBox="0 0 16 16">
+							<path
+								d="M8 15A7 7 0 1 1 8 1a7 7 0 0 1 0 14zm0 1A8 8 0 1 0 8 0a8 8 0 0 0 0 16z"
+							/>
+							<path
+								d="M4.285 9.567a.5.5 0 0 1 .683.183A3.498 3.498 0 0 0 8 11.5a3.498 3.498 0 0 0 3.032-1.75.5.5 0 1 1 .866.5A4.498 4.498 0 0 1 8 12.5a4.498 4.498 0 0 1-3.898-2.25.5.5 0 0 1 .183-.683zM7 6.5C7 7.328 6.552 8 6 8s-1-.672-1-1.5S5.448 5 6 5s1 .672 1 1.5zm4 0c0 .828-.448 1.5-1 1.5s-1-.672-1-1.5S9.448 5 10 5s1 .672 1 1.5z"
+							/>
+						</svg>
+					</button>
+					<button
+						class="action icon"
+						title="Insert media"
+						on:click={() => {
+							media_selected = [];
+							showing_media = !showing_media;
+						}}
+					>
+						<svg fill="currentColor" viewBox="0 0 16 16">
+							<path
+								d="M8 15A7 7 0 1 1 8 1a7 7 0 0 1 0 14m0 1A8 8 0 1 0 8 0a8 8 0 0 0 0 16"
+							/>
+							<path
+								d="M10 8a2 2 0 1 1-4 0 2 2 0 0 1 4 0M8 4a4 4 0 0 0-4 4 .5.5 0 0 1-1 0 5 5 0 0 1 5-5 .5.5 0 0 1 0 1m4.5 3.5a.5.5 0 0 1 .5.5 5 5 0 0 1-5 5 .5.5 0 0 1 0-1 4 4 0 0 0 4-4 .5.5 0 0 1 .5-.5"
+							/>
+						</svg>
+					</button>
+				{/if}
 				<button
 					class="action icon"
 					title="Toggle Details"
@@ -705,20 +776,6 @@
 						<path
 							d="M2 2a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V2zm10-1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1z"
 						/>
-					</svg>
-				</button>
-
-				<button
-					class="action icon"
-					title="Insert media"
-					on:click={() => {
-						media_selected = [];
-						showing_media = !showing_media;
-					}}
-				>
-					<svg fill="currentColor" viewBox="0 0 16 16">
-						<path d="M8 15A7 7 0 1 1 8 1a7 7 0 0 1 0 14m0 1A8 8 0 1 0 8 0a8 8 0 0 0 0 16"/>
-						<path d="M10 8a2 2 0 1 1-4 0 2 2 0 0 1 4 0M8 4a4 4 0 0 0-4 4 .5.5 0 0 1-1 0 5 5 0 0 1 5-5 .5.5 0 0 1 0 1m4.5 3.5a.5.5 0 0 1 .5.5 5 5 0 0 1-5 5 .5.5 0 0 1 0-1 4 4 0 0 0 4-4 .5.5 0 0 1 .5-.5"/>
 					</svg>
 				</button>
 				<button class="action icon" title="History" on:click={open_history}>
@@ -748,6 +805,9 @@
 		<div class="preview-c" class:showing_preview>
 			<div class="preview">
 				<div class="page" use:diagrams use:resolve_links={Resolve}>
+					<!-- The heading in field mode is the title *field* — line 1's words,
+					     set as prose rather than re-parsed out of the body. -->
+					{#if preview_title}<h1>{preview_title}</h1>{/if}
 					{@html preview_html}
 				</div>
 			</div>

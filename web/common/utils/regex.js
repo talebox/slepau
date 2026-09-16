@@ -1,9 +1,14 @@
 // The shared regexes (config/regex.toml, baked in by Parcel), in their own
 // dependency-free module so the note renderer is testable in Node.
 // `utils.js` re-exports them; import from either.
+//
+// `TITLE`, `ACCESS` and `PROPERTY` are deliberately absent: they are the note
+// grammar's own regions, read by `common/src/note.rs` and its dacru twin and
+// by `chunk/src/format.rs`, and **nothing in JS parses a note's text**
+// (`docs/notes.md`, "One grammar, Rust twice, and nothing in JS"). A baked
+// pattern here would be a twin to drift from — what the web renders is the
+// `body` a view carries, and what it edits is fields.
 
-export const REGEX_TITLE = new RegExp(process.env.REGEX_TITLE)
-export const REGEX_ACCESS = new RegExp(process.env.REGEX_ACCESS, "im")
 export const REGEX_IMAGE = new RegExp(
 	`\\(image\\/(${process.env.REGEX_PROQUINT})\\)`,
 	"g"

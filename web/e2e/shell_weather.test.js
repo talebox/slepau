@@ -24,7 +24,7 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
-import { CookieJar, SocketClient, read, req, login, quint, sleep } from "./clients.mjs"
+import { CookieJar, SocketClient, read, req, login, quint, sleep, note } from "./clients.mjs"
 import { weather_both, weather_clear, weather_set } from "./weather.mjs"
 
 /** The weathered door: the same nginx, behind the shim */
@@ -220,9 +220,10 @@ let media_id
 const idA = quint()
 const idB = quint()
 const flock = [quint(), quint(), quint()]
-const noteA = "# At home\n\nwritten under clear skies\n"
-const noteB = "# In the elevator\n\nwritten while the door was silent\n"
-const note_of = (id) => `# At the edge of the yard\n\n${id}, written mid-flap\n`
+// v2 bytes (`clients.mjs`): line 1 is the title, the claim rides the tail
+const noteA = note(idA, "At home", "written under clear skies\n")
+const noteB = note(idB, "In the elevator", "written while the door was silent\n")
+const note_of = (id) => note(id, "At the edge of the yard", `${id}, written mid-flap\n`)
 
 before(async () => {
 	assert.ok(BIN, "E2E_APP_BIN must point at the app_headless binary")
@@ -429,7 +430,9 @@ test("the sky clears: the queued create drains home", async () => {
 	// The node's truth, asked through the direct door
 	const kept = await read(await req(jar, `/chunk/chunks/${idB}`))
 	assert.equal(kept.status, 200, `the node holds ${idB}: ${kept.text}`)
-	assert.equal(kept.json.value, noteB)
+	assert.match(kept.json.value, /^# In the elevator$/m)
+	assert.match(kept.json.value, /written while the door was silent/)
+	assert.match(kept.json.value, new RegExp(`^id: ${idB}$`, "m"))
 })
 
 // ── act three: flap ───────────────────────────────────────────────────
@@ -492,7 +495,11 @@ test("flapping door: a burst of creates lands exactly once each", async () => {
 	for (const id of flock) {
 		const kept = await read(await req(jar, `/chunk/chunks/${id}`))
 		assert.equal(kept.status, 200, `the node holds ${id}: ${kept.text}`)
-		assert.equal(kept.json.value, note_of(id), "the note, not a re-queued mangle")
+		assert.equal(
+			kept.json.value,
+			note_of(id),
+			"the note, not a re-queued mangle"
+		)
 	}
 	const eyes = await new SocketClient(CHUNK_STREAM, jar).opened
 	try {

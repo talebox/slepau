@@ -14,10 +14,11 @@ import { mkdtempSync, rmSync, readFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
-// This file predates clients.mjs and keeps its own helpers; the one thing it
-// shares is the super's credentials, so carla's invite is minted by the
-// account stack.test.js registered.
-import { ADMIN } from "./clients.mjs"
+// This file predates clients.mjs and keeps its own helpers; the two things it
+// shares are the super's credentials — carla's invite is minted by the account
+// stack.test.js registered — and the v2 note shape every value here is
+// written in.
+import { ADMIN, note } from "./clients.mjs"
 
 // The stack behind these is the *front door* nginx renders from
 // config/routes.toml (scripts/nginx.nu, `stack` flavor) — the same shape the
@@ -226,7 +227,7 @@ after(async () => {
 test("offline capture: queue with nobody home, drain on reunion", async (t) => {
 	const data = join(dir, "reunion")
 	const id = quint()
-	const note = "# On the train\n\nwritten in airplane mode\n"
+	const note_ = note(id, "On the train", "written in airplane mode\n")
 
 	// 1. Airplane mode: the node is unreachable, the write lands anyway
 	let core = new Core(data, DEAD)
@@ -238,7 +239,7 @@ test("offline capture: queue with nobody home, drain on reunion", async (t) => {
 		8000,
 		"an honest offline"
 	)
-	core.send({ cmd: "write", resource: `chunks/${id}/value`, value: note })
+	core.send({ cmd: "write", resource: `chunks/${id}/value`, value: note_ })
 	// The queue is pushed, not polled (`queued` is only the command being
 	// accepted; the journal push happens in the core)
 	const p = await core.waitFor(
@@ -280,7 +281,7 @@ test("offline capture: queue with nobody home, drain on reunion", async (t) => {
 	// 3. The note is at home, for a browser to read
 	const got = await read(await req(`/chunk/chunks/${id}`))
 	assert.equal(got.status, 200, `chunk get: ${got.text}`)
-	assert.equal(got.json.value, note)
+	assert.equal(got.json.value, note_, "the words, verbatim")
 })
 
 test("a kill mid-queue loses nothing and doubles nothing", async (t) => {
@@ -293,7 +294,7 @@ test("a kill mid-queue loses nothing and doubles nothing", async (t) => {
 		core.send({
 			cmd: "write",
 			resource: `chunks/${id}/value`,
-			value: `# Note ${id}\n`,
+			value: note(id, `Note ${id}`),
 		})
 	}
 	await core.waitFor(
@@ -336,7 +337,7 @@ test("a stale base comes back as a copy beside the original", async (t) => {
 	assert.ok((await core.waitFor((e) => e.event === "login", 15000)).ok)
 
 	// The note exists and both sides know it
-	const original = "# Shared\n\nthe original\n"
+	const original = note(id, "Shared", "the original\n")
 	core.send({ cmd: "write", resource: `chunks/${id}/value`, value: original })
 	assert.equal(
 		(await core.waitFor((e) => e.event === "acked", 15000, "the create")).outcome,
@@ -344,9 +345,8 @@ test("a stale base comes back as a copy beside the original", async (t) => {
 	)
 
 	// Meanwhile someone edited it at home
-	const home = await read(
-		await putJson("/chunk/chunks", { id, value: "# Shared\n\nedited at home\n" })
-	)
+	const home_value = note(id, "Shared", "edited at home\n")
+	const home = await read(await putJson("/chunk/chunks", { id, value: home_value }))
 	assert.equal(home.status, 200, `home edit: ${home.text}`)
 
 	// The offline edit was made against the version before that
@@ -360,7 +360,7 @@ test("a stale base comes back as a copy beside the original", async (t) => {
 	core.send({
 		cmd: "write",
 		resource: `chunks/${id}/value`,
-		value: "# Shared\n\nwritten on the train\n",
+		value: note(id, "Shared", "written on the train\n"),
 		base: fnv1a(original),
 	})
 	const acked = await core.waitFor(
@@ -374,13 +374,21 @@ test("a stale base comes back as a copy beside the original", async (t) => {
 
 	// The original is untouched — nothing merged, nothing lost
 	const got = await read(await req(`/chunk/chunks/${id}`))
-	assert.equal(got.json?.value, "# Shared\n\nedited at home\n", got.text)
+	assert.equal(got.json?.value, home_value, got.text)
 
-	// The copy is beside it, marked, and a child of the original
+	// The copy is beside it: the words that lost, marked, and a child of the
+	// original — under v2 the edge and the marker are *block* lines, and the
+	// copy names itself (`conflict_value`).
 	const copy = await read(await req(`/chunk/chunks/${acked.conflict_id}`))
 	assert.equal(copy.status, 200, `copy: ${copy.text}`)
 	const copy_value = copy.json.value
 	assert.match(copy_value, /written on the train/)
-	assert.match(copy_value, new RegExp(`^# Shared \\(\\w+\\) -> ${id}$`, "m"))
+	assert.match(copy_value, new RegExp(`^# Shared \\(\\w+\\)$`, "m"))
+	assert.match(copy_value, new RegExp(`^parents: ${id}$`, "m"))
 	assert.match(copy_value, new RegExp(`^conflict_of: ${id}$`, "m"))
+	assert.match(
+		copy_value,
+		new RegExp(`^id: ${acked.conflict_id}$`, "m"),
+		"the copy claims its own id, not the original's"
+	)
 })

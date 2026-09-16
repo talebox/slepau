@@ -9,6 +9,11 @@ import media from "../../common/stores/media"
 import { setStatus } from "../../common/stores/status"
 import { title_of } from "./refs"
 import { ping_effects } from "./resource_ping"
+// The one thing kurji asks a note: its name. A title is a field on chunk's
+// view, so this is chunk's socket and chunk's store — deliberately the same
+// object chunk's island uses, not a second connection to the same stream
+// (`web/apps/chunk/store.js`).
+import { db as chunk_db } from "../chunk/store"
 import { empty_membership } from "./views"
 import { cached, load_places, load_snapshot, prime } from "./snapshot"
 
@@ -260,12 +265,20 @@ export const actions = {
 		 * (`GET /kurji/kurji/{id}/spots`): `{spots: [{host, dirs, name, entry}]}`. */
 		spots_of: (id) => fetchE(`/kurji/kurji/${id}/spots`).then((v) => v.json()),
 		/** A note's name, for "Used by" and the delete ask — `null` when the
-		 * note isn't yours to see (or the door isn't reachable from here). */
+		 * note isn't yours to see (or the door isn't reachable from here).
+		 *
+		 * The title is a *field* on the note's view (`props.title`), and the
+		 * view is the chunk service's, so the ask goes over **chunk's socket**
+		 * — the store's own `db`, imported rather than dialed again: one page,
+		 * one `SocketDB` per stream. A second socket on `/chunk/stream` would
+		 * be a second id space on one channel (`app/src/bridge.js`, CARRIED),
+		 * and two sockets numbering their requests from 1 answer each other's.
+		 * The HTTP door hands out the note's *record* — text, with no fields
+		 * on it — which is exactly what this must not parse (`docs/notes.md`). */
 		note_title: (id) =>
-			fetchE(`/chunk/chunks/${id}`)
-				.then((v) => v.json())
-				.then((v) => title_of(v.value))
-				.catch(() => null),
+			chunk_db
+				.send_promise({ resource: `chunks/${id}` })
+				.then(([view]) => title_of(view), () => null),
 		remove_many: (v_array) =>
 			batch_upload(
 				v_array,

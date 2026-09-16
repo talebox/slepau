@@ -32,6 +32,7 @@ import {
 	read,
 	register,
 	req,
+	note,
 } from "./clients.mjs"
 
 const USER = "frida"
@@ -151,7 +152,7 @@ test("a queued write never reads as a synced write", async (t) => {
 		8000,
 		"an honest offline"
 	)
-	core.send({ cmd: "write", resource: `chunks/${id}/value`, value: `# Queued\n` })
+	core.send({ cmd: "write", resource: `chunks/${id}/value`, value: note(id, "Queued") })
 	const queued = await core.waitFor(
 		(e) => e.event === "pending" && e.count === 1,
 		8000,
@@ -188,7 +189,7 @@ test("a queued write never reads as a synced write", async (t) => {
 test("a stale token is a question for a human, and answering it needs no reload", async (t) => {
 	const data = join(dir, "signed-out")
 	const id = quint()
-	const note = `# Signed out\n\nwritten anyway ${Date.now()}\n`
+	const value = note(id, "Signed out", `written anyway ${Date.now()}\n`)
 
 	const core = new Core(data, BASE)
 	t.after(() => core.stop())
@@ -203,7 +204,7 @@ test("a stale token is a question for a human, and answering it needs no reload"
 		8000,
 		"the core to say it is signed out"
 	)
-	core.send({ cmd: "write", resource: `chunks/${id}/value`, value: note })
+	core.send({ cmd: "write", resource: `chunks/${id}/value`, value })
 	const stuck = await core.waitFor(
 		(e) => e.event === "pending" && e.count === 1 && e.state === "signed_out",
 		8000,
@@ -238,7 +239,7 @@ test("a stale token is a question for a human, and answering it needs no reload"
 	)
 	// Only now may it say home — and now it is true
 	assert.equal(claims_synced(widget(drained)), true, JSON.stringify(widget(drained)))
-	assert.equal(await at_home(id), note)
+	assert.equal(await at_home(id), value)
 })
 
 test("the owner going away shows up, and coming back needs no reload", async (t) => {
@@ -253,7 +254,7 @@ test("the owner going away shows up, and coming back needs no reload", async (t)
 
 	// Reachable: one write, drained, and the widget is telling the truth
 	const first = quint()
-	const one = `# Before\n\n${Date.now()}\n`
+	const one = note(first, "Before", `${Date.now()}\n`)
 	core.send({ cmd: "write", resource: `chunks/${first}/value`, value: one })
 	await core.waitFor(
 		(e) => e.event === "acked" && e.outcome === "created",
@@ -282,7 +283,7 @@ test("the owner going away shows up, and coming back needs no reload", async (t)
 
 	// Authorship carries on, and the widget says where the writes are
 	const second = quint()
-	const two = `# During\n\n${Date.now()}\n`
+	const two = note(second, "During", `${Date.now()}\n`)
 	core.send({ cmd: "write", resource: `chunks/${second}/value`, value: two })
 	const waiting = await core.waitFor(
 		(e) => e.event === "pending" && e.count === 1,

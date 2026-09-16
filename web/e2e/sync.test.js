@@ -28,6 +28,7 @@ import {
 	read,
 	register,
 	req,
+	note,
 } from "./clients.mjs"
 
 const USER = "dana"
@@ -75,7 +76,8 @@ test("a note written in airplane mode reaches a second device", async (t) => {
 
 	const data = join(dir, "airplane")
 	const id = quint()
-	const note = `# On the train\n\nwritten in airplane mode ${Date.now()}\n`
+	const stamped = `written in airplane mode ${Date.now()}`
+	const value = note(id, "On the train", `${stamped}\n`)
 
 	let core = core_at(data, DEAD)
 	await core.ready()
@@ -84,7 +86,7 @@ test("a note written in airplane mode reaches a second device", async (t) => {
 		8000,
 		"an honest offline"
 	)
-	core.send({ cmd: "write", resource: `chunks/${id}/value`, value: note })
+	core.send({ cmd: "write", resource: `chunks/${id}/value`, value })
 	await core.waitFor(
 		(e) => e.event === "pending" && e.count === 1,
 		8000,
@@ -120,7 +122,7 @@ test("a note written in airplane mode reaches a second device", async (t) => {
 		notes.some((n) => n.id === id),
 		`the note is not in B's list: ${JSON.stringify(notes)}`
 	)
-	assert.equal(await b.ask(`chunks/${id}/value`), note)
+	assert.equal(await b.ask(`chunks/${id}/value`), value)
 })
 
 test("a second device sees the first one's edit without asking for it", async (t) => {
@@ -133,7 +135,8 @@ test("a second device sees the first one's edit without asking for it", async (t
 	await core.signIn(USER, PASS)
 
 	const id = quint()
-	const first = `# Shopping\n\nmilk ${Date.now()}\n`
+	const stamp = Date.now()
+	const first = note(id, "Shopping", `milk ${stamp}\n`)
 	core.send({ cmd: "write", resource: `chunks/${id}/value`, value: first })
 	assert.equal(
 		(await core.waitFor((e) => e.event === "acked", 20000, "the create")).outcome,
@@ -150,7 +153,7 @@ test("a second device sees the first one's edit without asking for it", async (t
 	// Both sides forget: an ack matched against history would be the create's
 	b.forget()
 	core.forget()
-	const second = `${first}eggs\n`
+	const second = note(id, "Shopping", `milk ${stamp}\neggs\n`)
 	core.send({
 		cmd: "write",
 		resource: `chunks/${id}/value`,
@@ -181,7 +184,7 @@ test("a share carries the note to a second account", async (t) => {
 
 	const id = quint()
 	const marker = `dinner at eight ${Date.now()}`
-	const mine = `# Plans\n\n${marker}\n`
+	const mine = note(id, "Plans", `${marker}\n`)
 	core.send({ cmd: "write", resource: `chunks/${id}/value`, value: mine })
 	assert.equal(
 		(await core.waitFor((e) => e.event === "acked", 20000, "the create")).outcome,
@@ -196,7 +199,7 @@ test("a share carries the note to a second account", async (t) => {
 
 	c.forget()
 	core.forget()
-	const shared = `# Plans\nshare: ${OTHER} r\n\n${marker}\n`
+	const shared = note(id, "Plans", `${marker}\n`, `share: ${OTHER} r`)
 	core.send({
 		cmd: "write",
 		resource: `chunks/${id}/value`,

@@ -18,6 +18,7 @@ import {
 	read,
 	register,
 	req,
+	note,
 } from "./clients.mjs"
 
 const USER = "helena"
@@ -48,12 +49,16 @@ before(async () => {
 	token = jar.token()
 })
 
-/** A note of our own to ask the doors about */
-const write_note = async (s, value) => {
+/** A note of our own to ask the doors about — v2 bytes, its claim and all */
+const write_note = async (s, title, body) => {
 	const id = quint()
 	// A journaled write with a client-minted id and no base is a create, so
 	// the id is known here without hunting for it in a view
-	const r = await s.request({ resource: `chunks/${id}/value`, value, op: quint() })
+	const r = await s.request({
+		resource: `chunks/${id}/value`,
+		value: note(id, title, body),
+		op: quint(),
+	})
 	assert.notEqual(r.type, "Err", `create: ${r.value}`)
 	assert.equal(JSON.parse(r.value).outcome, "created")
 	return id
@@ -70,7 +75,7 @@ test("one login is honoured by auth, chunk and kurji at the same door", async (t
 	t.after(() => s.close())
 	assert.equal((await s.ask("user")).user, USER)
 	// …and over its http door, on the same cookie
-	const id = await write_note(s, `# Helena's note\n\none login ${Date.now()}\n`)
+	const id = await write_note(s, "Helena's note", `one login ${Date.now()}\n`)
 	const got = await read(await req(jar, `/chunk/chunks/${id}`))
 	assert.equal(got.status, 200, `chunk: ${got.text}`)
 
@@ -103,7 +108,7 @@ test(
 		const s = await new SocketClient("/chunk/stream", jar).opened
 		t.after(() => s.close())
 		const title = `Universal ${Date.now()}`
-		const id = await write_note(s, `# ${title}\n\nresolved by id alone\n`)
+		const id = await write_note(s, title, "resolved by id alone\n")
 
 		// No second login, no api path, no service name: the id *is* the route
 		const page = await read(await req(jar, `/x/${id}`))

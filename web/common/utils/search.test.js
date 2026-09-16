@@ -12,7 +12,6 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import {
 	x_href,
-	first_line,
 	HERE,
 	ALL,
 	has_here,
@@ -46,14 +45,6 @@ test("a hit is a universal link, never an island's private route", () => {
 test("a hit with nothing to call it shows its id", () => {
 	assert.equal(hit("kurji", { id: "fufuf_gugug" }).title, "fufuf_gugug")
 	assert.equal(hit("kurji", { id: "fufuf_gugug", title: "" }).title, "fufuf_gugug")
-})
-
-test("a note's first line is its name, hashes stripped, kept to one row", () => {
-	assert.equal(first_line("# The house\n\nbody"), "The house")
-	assert.equal(first_line("   \n# late"), null)
-	assert.equal(first_line(""), null)
-	assert.equal(first_line(undefined), null)
-	assert.equal(first_line("x".repeat(80), 10), "xxxxxxxxx…")
 })
 
 test("the overlay opens scoped to the island when it can be searched", () => {

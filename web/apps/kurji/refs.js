@@ -21,14 +21,16 @@ import { attic_path } from "./attic.js"
 export const NAME_CAP = 4
 
 /**
- * A note's name: its value's first line, `#`s stripped — and kept short,
- * so four of them can never grow a dialog. `null` when there's nothing
- * to call it.
+ * A note's name: the `props.title` **field** of the note's view — the title
+ * is what the server read off line 1, and no line is read here
+ * (`docs/notes.md`, "One grammar, Rust twice, and nothing in JS"). `null`
+ * when the view has no title to give, and kept short, so four of them can
+ * never grow a dialog.
  */
-export function title_of(value, cap = 40) {
-	const line = (value ?? "").split("\n", 1)[0].replace(/^#+\s*/, "").trim()
-	if (!line) return null
-	return line.length > cap ? line.slice(0, cap - 1).trimEnd() + "…" : line
+export function title_of(view, cap = 40) {
+	const title = String(view?.props?.title ?? "").trim()
+	if (!title) return null
+	return title.length > cap ? title.slice(0, cap - 1).trimEnd() + "…" : title
 }
 
 /** Distinct sources, order kept — a note that claims twice is one voice. */

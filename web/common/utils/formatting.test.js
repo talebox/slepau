@@ -14,10 +14,10 @@ const toml = readFileSync(new URL("../../../config/regex.toml", import.meta.url)
 // which quietly matches nothing this suite feeds it.
 for (const [, name, value] of toml.matchAll(/^(\w+) = ['"](.*)['"]$/gm))
 	process.env[`REGEX_${name}`] ??= value
-for (const name of ["TITLE", "ACCESS", "PROQUINT"])
+for (const name of ["PROQUINT"])
 	if (!process.env[`REGEX_${name}`]) throw new Error(`config/regex.toml: no ${name}`)
 
-const { chunkValueToHtml, mdToHtml, valueTransform } = await import("./formatting.js")
+const { bodyToHtml, bodyTransform, mdToHtml } = await import("./formatting.js")
 
 test("a GitHub-style table renders as a table", () => {
 	const html = mdToHtml("| Name | Age |\n| --- | ---: |\n| Ann | 3 |\n")
@@ -38,32 +38,42 @@ test("a mermaid fence is left for the client to draw, escaped", () => {
 })
 
 test("raw html passes through, as it always has", () => {
-	// The media embeds in `valueTransform` are html; the renderer must keep
+	// The media embeds in `bodyTransform` are html; the renderer must keep
 	// carrying it. Not a loosening — the CommonMark renderer before did too.
 	assert.ok(mdToHtml("a <b>bold</b> line\n").includes("<b>bold</b>"))
-	const img = chunkValueToHtml("(image/babab_babab_babab_babab)")
+	const img = bodyToHtml("(image/babab_babab_babab_babab)")
 	assert.ok(img.includes("<img"), img)
 	assert.ok(img.includes("/kurji/kurji/babab_babab_babab_babab?max=1000x"), img)
-	const video = chunkValueToHtml("(video/babab_babab_babab_babab)")
+	const video = bodyToHtml("(video/babab_babab_babab_babab)")
 	assert.equal(video.match(/<source/g).length, 1, video)
 })
 
-test("every note transform still lands", () => {
-	const note = [
-		"# Trip -> losab_barub",
-		"share: john read",
+/**
+ * **What lands is the body.** Line 1 is the title and the block is metadata:
+ * both are fields a view carries and neither is prose, so neither is here to
+ * be tidied away — the caller hands this a body (`docs/notes.md`).
+ */
+test("every body transform still lands", () => {
+	const body = [
 		"- [ ] pack",
 		"- [x] book",
 		"see (chunk/lusab_balib) and (media/babab_babab_babab_babab)",
 		"",
+		"sock, then",
+		"deadline: friday",
+		"",
 	].join("\n")
-	const html = chunkValueToHtml(note)
-	assert.ok(html.includes("<h1>Trip</h1>"), html)
-	assert.ok(!html.includes("share:"), html)
+	const html = bodyToHtml(body)
 	assert.ok(html.includes("&#x2610; pack"), html)
 	assert.ok(html.includes("&#x2612; book"), html)
 	assert.ok(html.includes("(/chunk/page/lusab_balib)"), html)
 	assert.ok(html.includes("(/kurji/kurji/babab_babab_babab_babab)"), html)
+	// A prop-shaped line is prose in a body: v2's block is a region of the
+	// *value*, and a body has no regions — the server's truer rule was the
+	// blank line above it, which only the value can see.
+	assert.ok(html.includes("deadline: friday"), html)
+	// `# ` deeper in a note is an ordinary markdown heading, not a title
+	assert.ok(bodyToHtml("## Second\n").includes("<h2>Second</h2>"))
 	// The editor's own rewrite happens on the transformed text, before parsing
-	assert.ok(valueTransform(note).includes("(chunk/lusab_balib)"))
+	assert.ok(bodyTransform(body).includes("(chunk/lusab_balib)"))
 })

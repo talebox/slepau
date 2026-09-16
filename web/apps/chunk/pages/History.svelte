@@ -33,7 +33,6 @@
 		rekeyed,
 		same_step,
 		step_line,
-		title_of,
 	} from "./history.js";
 
 	export let id;
@@ -94,7 +93,11 @@
 	const trash$ = db.subscribeTo("views/trash");
 	$: deleted = Array.isArray($trash$) && $trash$.some((r) => r?.id === id);
 
-	$: name = title_of(live) ?? steps?.[0]?.title;
+	// The note's own title is a field the view carries, never line 1 read out
+	// of a text (`docs/notes.md`). The listing is the fallback: its step 0 is
+	// the version *before* the newest write, so it can trail a rename.
+	$: view$ = id ? db.subscribeTo(`chunks/${id}`) : undefined;
+	$: name = (view$ && $view$?.props?.title) || steps?.[0]?.title;
 
 	/**
 	 * One step's text, once — `GET /chunk/history/{id}/{n}`. Kept only if

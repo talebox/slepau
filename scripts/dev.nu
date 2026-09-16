@@ -54,13 +54,26 @@ def node_dirs [] {
 	mkdir .tmp/node .tmp/node/vreji_db .tmp/node/media .tmp/node/media_cache
 }
 
-# The runtime env for one service in the dev lane: the shared config, then
-# the service's own `config/<name>/dev.toml` on top if it has one.
+# The runtime env for one service in the dev lane: the shared config, the
+# service's own `config/<name>/dev.toml` on top, then the box's other knob
+# aliases (the one binary's file read last, so it wins a tie) for whatever this
+# env says nothing about — its own word is never overruled.
+#
+# A knob resolves out of the process's own env, and this lane is one process per
+# service: the model urls live in tavla's and lanli's files, so auth — which
+# answers the settings page — drew `default` over an address tavla was dialling.
+# Only the aliases `config/knobs.toml` declares are read, so plumbing never
+# rides along.
 export def dev_env [name: string]: nothing -> record {
-	mut e = (open config/dev.toml)
 	let per = $"config/($name)/dev.toml"
+	mut e = (open config/dev.toml)
 	if ($per | path exists) { $e = ($e | merge (open $per)) }
-	$e
+	let aliases = (open config/knobs.toml | get knob | each {|k| $k | get -o env | default [] })
+	let spoken = ($aliases | where {|as| $as | any {|a| not ($e | get -o $a | is-empty) } } | flatten)
+	glob config/*/dev.toml | append config/talebox/dev.toml
+	| each {|f| open $f | transpose k v } | flatten
+	| where {|r| (($aliases | flatten) | any {|a| $a == $r.k }) and $r.k not-in $spoken }
+	| reduce -f $e {|r, acc| $acc | upsert $r.k $r.v }
 }
 
 # Optional converters `kurji` picks up from PATH at boot. Printed on start
@@ -498,19 +511,15 @@ export def "dev web" [script: string] {
 	dexit
 }
 
-# One slepau, in the foreground, for focused work on it. Its own config is
-# loaded if it has one.
+# One slepau, in the foreground, for focused work on it, on the same env
+# `dev up` would have given it.
 export def "dev service" [name: string, --release] {
 	load_env_dev
 	# The record a login needs, same as `dev up` — a single service is still a
 	# box that must be founded before it can mint a session.
 	dev doc
-	let conf = $"config/($name)/dev.toml"
-	if ($conf | path exists) { open $conf | load-env }
-
-	mut args = [--bin $name]
-	if $release { $args = ($args | prepend "--release") }
-	cargo run ...$args
+	let args = if $release { [--release --bin $name] } else { [--bin $name] }
+	with-env (dev_env $name) { cargo run ...$args }
 }
 
 # The one binary in the foreground: every carried slepau in one process, on

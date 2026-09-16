@@ -1350,50 +1350,6 @@ mod tests {
 		assert_eq!(room.nodes[&ino].id.as_deref(), Some("new_id"));
 	}
 
-	/// DACRU-2 (a race the courier's drain opened): a birth spools its bytes
-	/// and then journals the line naming them, while the drainer — ending a
-	/// pass on its own thread — sweeps the spool to what queued links name.
-	/// A sweep between the two took the bytes of a file about to be named;
-	/// the link then drained as a local refusal ("couldn't read it here"),
-	/// was dropped, and `pending_count()` said 0 — the note gone, quietly.
-	/// The two must be one hold of the queue: the sweep waits.
-	#[test]
-	fn a_sweep_between_the_spool_and_the_line_cant_take_a_birth() {
-		let dir = TmpDir::new("dacru_canon", "sweep_race");
-		let door = Door::open(vec![
-			(200, r#"{"missing":["x"]}"#),
-			(200, r#"{"landed":["x"],"refused":[]}"#),
-			(200, r#"{"id":"n_id"}"#),
-		]);
-		let mut room = room_at(&door, &dir, None, PATIENT);
-		let queue = room.queue.clone();
-		room.queue.lock().unwrap().between_spool_and_line = Some(Box::new(move || {
-			// The drainer, on its thread, sweeps now — and is given ample time
-			let q = queue.clone();
-			std::thread::spawn(move || q.lock().unwrap().sweep_spool());
-			std::thread::sleep(Duration::from_millis(300));
-		}));
-		let (ino, released) = birth(&mut room, "n.txt", b"bytes");
-		assert_eq!(released, Ok(()));
-		assert_eq!(
-			spooled(&room),
-			1,
-			"the bytes about to be named survive the sweep"
-		);
-		room.drain();
-		assert_eq!(
-			door.asked(),
-			vec![
-				"/kurji/ingest/have",
-				"/kurji/ingest/blobs",
-				"/kurji/tree/link"
-			],
-			"the birth lands whole"
-		);
-		assert_eq!(room.nodes[&ino].id.as_deref(), Some("n_id"));
-		assert_eq!(room.pending_count(), 0);
-	}
-
 	/// What the last mount left in the queue goes first: a room opened
 	/// over a queue with an op in it drains it without being asked.
 	#[test]

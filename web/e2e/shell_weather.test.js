@@ -12,9 +12,10 @@
  * --weather`); the direct door stays clear for a second pair of eyes.
  *
  * One walkthrough, in order: sign in and prime online under clear skies;
- * storm — reads answer before the UI gives up; silent — the mirror answers
- * and a create queues; the sky clears — the swallowed write drains home;
- * flap — a burst of creates mid-flap lands at the node exactly once each.
+ * storm — reads answer before the UI gives up; silent — a create's frame
+ * is swallowed and still queues; the sky clears — the swallowed write
+ * drains home; flap — a burst of creates mid-flap lands at the node
+ * exactly once each.
  */
 import { test, before, after } from "node:test"
 import assert from "node:assert/strict"
@@ -370,46 +371,16 @@ test("storm: seen photo bytes serve in API time", async () => {
 // ── act two: silent, at the shim ──────────────────────────────────────
 //
 // The half-open router: the shim accepts and reads, delivers nothing,
-// never closes. Unlike SIGSTOP (shell.test.js), *new* TCP connects still
-// complete — so a reconnect looks like progress and isn't. The bug family
-// is *stall vs offline*: a shell that needs a refused port to notice never
-// notices this.
-
-test("silent door: a notes read answers from the mirror before the UI gives up", async () => {
-	await weather_both("silent")
-	const t0 = Date.now()
-	const reply = await shell.request("views/notes", { ms: 90000 })
-	const elapsed = Date.now() - t0
-	const notes = rows_of(reply)
-	assert.ok(
-		elapsed < SOCKET_TIMEOUT,
-		`the list answered in ${elapsed}ms — the UI gives up at ${SOCKET_TIMEOUT}`
-	)
-	assert.ok(
-		notes.some((row) => row.id === idA),
-		`the mirror still answers: ${JSON.stringify(notes)}`
-	)
-})
-
-test("silent door: a media view answers from the mirror before the UI gives up", async () => {
-	const t0 = Date.now()
-	const reply = await shell.request("views/all", {
-		stream: KURJI_STREAM,
-		ms: 90000,
-	})
-	const elapsed = Date.now() - t0
-	const all = rows_of(reply)
-	assert.ok(
-		elapsed < SOCKET_TIMEOUT,
-		`the media view answered in ${elapsed}ms — the UI gives up at ${SOCKET_TIMEOUT}`
-	)
-	assert.ok(
-		all.some((row) => row.id === media_id),
-		`the last-known list still shows the photo: ${JSON.stringify(all)}`
-	)
-})
+// never closes. Reads through this silence are shell.test.js's claim
+// (it owns the stalled door — a real SIGSTOP) and aren't restated here;
+// what only the shim shows is a *write* meeting it: the frame is read
+// and gone, not parked in a frozen kernel for a SIGCONT, so the queue
+// is the only thing that can save it. The bug family is *stall vs
+// offline*: a shell that needs a refused port to notice never notices
+// this.
 
 test("silent door: a create is durably queued, not swallowed", async () => {
+	await weather_both("silent")
 	const mark = shell.mark()
 	const t0 = Date.now()
 	const created = await shell.request(`chunks/${idB}/value`, {

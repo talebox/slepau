@@ -42,7 +42,7 @@ use std::{
 	fs,
 	io::{self, Write},
 	path::PathBuf,
-	time::Duration,
+	time::{Duration, Instant},
 };
 
 pub use client::proto::Sealed;
@@ -72,6 +72,27 @@ const BACKUP_EVERY_SECS: u64 = SECS_IN_HOUR * 2;
 /// single snapshot, short enough that "the write is sealed" arrives while
 /// the person who made it is still looking at the screen.
 pub const SEAL_DEBOUNCE_SECS: u64 = 5;
+
+/// The debounce the loop actually runs on.
+///
+/// **A test knob, and nothing else.** `TALEBOX_SEAL_DEBOUNCE_MS` moves it:
+/// a suite that watches a burst of saves collapse into one seal shortens it
+/// rather than sit out the shipped five seconds to prove it — and twice
+/// over, since what it is watching for is a second seal *not* arriving.
+/// Unset, this is [`SEAL_DEBOUNCE_SECS`], which is every box that ships: no
+/// config may name it (`slepau/talebox/tests/it/config_audit.rs`) and
+/// `docs/testing.md`'s rule is that a cadence lives on the shipped loop,
+/// never on a second one. Read where the deadline is set, not cached in a
+/// static, so a test that sets it in-process is running on it.
+pub fn seal_debounce() -> Duration {
+	std::env::var("TALEBOX_SEAL_DEBOUNCE_MS")
+		.ok()
+		.and_then(|v| v.parse::<u64>().ok())
+		.filter(|ms| *ms > 0)
+		.map(Duration::from_millis)
+		.unwrap_or(Duration::from_secs(SEAL_DEBOUNCE_SECS))
+}
+
 /// How soon a budget-paused seal picks up again. The pause exists to keep
 /// the box answering HTTP, not to slow the work down.
 const SEAL_RESUME_SECS: u64 = 5;
@@ -153,8 +174,11 @@ pub async fn backup_service<T: Serialize>(
 	let mut last_scrub = get_secs();
 	let mut next_gc = get_secs() + GC_EVERY_SECS;
 	// A seal that is owed but not yet due: the debounce, and the resume
-	// after a budget ran out
-	let mut seal_at: Option<u64> = None;
+	// after a budget ran out. An `Instant`, where the schedule above is
+	// whole seconds, because the debounce is a knob a test sets in
+	// milliseconds ([`seal_debounce`]) — the one deadline of the four
+	// that has to survive a sub-second clock.
+	let mut seal_at: Option<Instant> = None;
 
 	// **S1's skip is the spine lane's, not this one's** (docs/ram.md).
 	// `spine_backup_service` can prove a seal has nothing to say —
@@ -179,12 +203,12 @@ pub async fn backup_service<T: Serialize>(
 			// The loop's own save must not schedule another seal, or the
 			// two would chase each other every five seconds forever
 			super::save_db_quiet(conf, &db, false);
-			seal_at = Some(now);
+			seal_at = Some(Instant::now());
 		}
-		if seal_at.is_some_and(|at| now >= at) {
+		if seal_at.is_some_and(|at| at <= Instant::now()) {
 			seal_at = match seal(conf, pool, &dataset, &db).await {
 				// The budget ran out: pick up where we left off, soon
-				Some(Paused) => Some(get_secs() + SEAL_RESUME_SECS),
+				Some(Paused) => Some(Instant::now() + Duration::from_secs(SEAL_RESUME_SECS)),
 				_ => None,
 			};
 		}
@@ -199,17 +223,22 @@ pub async fn backup_service<T: Serialize>(
 
 		let wake = [next_backup, last_scrub + scrub_every(), next_gc]
 			.into_iter()
-			.chain(seal_at)
 			.min()
 			.unwrap_or(next_backup);
+		// The seal's deadline joins the wait here rather than in `wake`: the
+		// three above are whole seconds off the wall clock, and it is not
 		let wait = Duration::from_secs(wake.saturating_sub(get_secs()));
+		let wait = match seal_at {
+			Some(at) => wait.min(at.saturating_duration_since(Instant::now())),
+			None => wait,
+		};
 		tokio::select! {
 			_ = time::sleep(wait) => {},
 			// The debounce. Every save pushes the seal out again, so a
 			// burst is one snapshot; the 2-hourly tick is what bounds a
 			// stream of saves that never settles.
 			_ = conf.saved() => {
-				seal_at = Some(get_secs() + SEAL_DEBOUNCE_SECS);
+				seal_at = Some(Instant::now() + seal_debounce());
 			},
 			_ = shutdown_rx.changed() => break,
 		}
@@ -257,7 +286,7 @@ pub async fn spine_backup_service<S: crate::spine::Fold>(
 	// See [`backup_service`]: the interval is a knob, asked every pass.
 	let mut last_scrub = get_secs();
 	let mut next_gc = get_secs() + GC_EVERY_SECS;
-	let mut seal_at: Option<u64> = None;
+	let mut seal_at: Option<Instant> = None;
 
 	loop {
 		let now = get_secs();
@@ -266,7 +295,7 @@ pub async fn spine_backup_service<S: crate::spine::Fold>(
 		if now >= next_tick {
 			last_backup = now;
 			note_backup(&config, now);
-			seal_at = Some(now);
+			seal_at = Some(Instant::now());
 		}
 		// **A due fold schedules a seal** (docs/ram.md, S4), instead of
 		// waiting out the 2-hourly tick. The debounce covers everything a
@@ -276,12 +305,12 @@ pub async fn spine_backup_service<S: crate::spine::Fold>(
 		// notifying, so the next boot would replay a log that outgrew its
 		// own checkpoint.
 		if seal_at.is_none() && sealer.checkpoint_due(now) {
-			seal_at = Some(now);
+			seal_at = Some(Instant::now());
 		}
-		if seal_at.is_some_and(|at| now >= at) {
+		if seal_at.is_some_and(|at| at <= Instant::now()) {
 			seal_at = match seal_spine(conf, pool, &dataset, &mut sealer).await {
 				// The budget ran out: pick up where we left off, soon
-				Some(Paused) => Some(get_secs() + SEAL_RESUME_SECS),
+				Some(Paused) => Some(Instant::now() + Duration::from_secs(SEAL_RESUME_SECS)),
 				_ => None,
 			};
 		}
@@ -296,16 +325,20 @@ pub async fn spine_backup_service<S: crate::spine::Fold>(
 
 		let wake = [next_tick, last_scrub + scrub_every(), next_gc]
 			.into_iter()
-			.chain(seal_at)
 			.min()
 			.unwrap_or(next_tick);
+		// See [`backup_service`]: the seal's deadline is not whole seconds
 		let wait = Duration::from_secs(wake.saturating_sub(get_secs()));
+		let wait = match seal_at {
+			Some(at) => wait.min(at.saturating_duration_since(Instant::now())),
+			None => wait,
+		};
 		tokio::select! {
 			_ = time::sleep(wait) => {},
 			// The debounce: every save pushes the seal out again, so a burst
 			// is one seal; the tick above bounds a stream that never settles.
 			_ = conf.saved() => {
-				seal_at = Some(get_secs() + SEAL_DEBOUNCE_SECS);
+				seal_at = Some(Instant::now() + seal_debounce());
 			},
 			_ = shutdown_rx.changed() => break,
 		}

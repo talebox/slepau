@@ -555,8 +555,7 @@ pre-`family.md` spelling the clean-install rule deletes). *Tests*:
 `the_invite_the_admin_screen_writes_is_three_fields` (replacing the
 five-field assertion),
 `an_invite_with_no_address_asks_a_directory_then_the_records_boxes`,
-`a_join_with_no_address_resumes_from_its_pending_file`,
-`an_invite_without_an_address_joins_through_a_directory_this_box_serves`
+`a_join_with_no_address_resumes_from_its_pending_file`
 (`tests/it/join_ceremony.rs`, real process). *Write set*:
 `slepau/talebox/src/fed/join.rs`, `slepau/talebox/src/fed/join/tests.rs`,
 `slepau/talebox/src/first_boot.rs`, `slepau/talebox/src/first_boot/tests.rs`,

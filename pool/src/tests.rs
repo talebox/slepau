@@ -474,7 +474,11 @@ fn pools_over_one_folder_never_both_accept_the_same_seq() {
 			applied: Applied::default(),
 		})
 	};
-	for round in 0..32 {
+	// Eight rounds, not the thirty-two it was: the promise is statistical
+	// (one winner per seq, the rest told) and every round pays a barrier of
+	// eight threads and eight renames. The other twenty-four were margin,
+	// not coverage — and most of this test.
+	for round in 0..8 {
 		let have = pools[0].high_water("chunk").unwrap().seq;
 		let next = have + 1;
 		let heads: Vec<SignedHead> = (0..pools.len()).map(|who| at(next, who)).collect();

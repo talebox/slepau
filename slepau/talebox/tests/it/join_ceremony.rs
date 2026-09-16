@@ -170,6 +170,21 @@ fn a_pasted_invite_and_one_click_enrol_a_second_box() {
 
 	// It booked a request and nothing more: redeeming enrols nothing.
 	south.wait_for_line("needs to approve", CEREMONY);
+	// The paste carried no id: the three fields are `{root, secret, at?}` (W5),
+	// so the root box found the link by its secret and the booking comes back
+	// keyed under the link's real id, never the absent one — which is what the
+	// click below approves by.
+	let waiting = joins(&north, &cookie);
+	assert_eq!(
+		waiting.len(),
+		1,
+		"the bare secret booked the join: {waiting:?}"
+	);
+	assert!(
+		waiting[0]["id"].as_str().is_some_and(|id| !id.is_empty()),
+		"the booking is keyed under the link's real id, never the absent one: \
+		 {waiting:?}"
+	);
 	assert_eq!(
 		north.epoch(),
 		Some(1),
@@ -322,111 +337,16 @@ fn the_household_is_the_joiners_own_word_not_the_invites() {
 	);
 }
 
-/// **The record's invite is three fields, and a box that pasted one joins.**
-/// `{root, secret, at?}` has no id, so the root box finds the link by its
-/// secret; the booking's id comes back in the join reply, which is what lets
-/// the live wait tell a decline from an admin who hasn't clicked. This is the
-/// shape `docs/family.md` names, end to end.
-#[test]
-fn a_three_field_invite_joins_without_an_id() {
-	let north = north("spec_blob");
-	let cookie = admin_cookie(&north);
-	let mint = mint(&north, &cookie, "member", "south");
-	let link = j!({
-		"root": mint["root"],
-		"secret": mint["secret"],
-		"at": mint["addrs"][0],
-	})
-	.to_string();
-
-	let mut south = joiner("spec_blob_joiner", &link, &[]);
-	south.wait_for_line("needs to approve", CEREMONY);
-	let waiting = joins(&north, &cookie);
-	assert_eq!(
-		waiting.len(),
-		1,
-		"the bare secret booked the join: {waiting:?}"
-	);
-	assert!(
-		waiting[0]["id"].as_str().is_some_and(|id| !id.is_empty()),
-		"the booking is keyed under the link's real id, never the absent one: {waiting:?}"
-	);
-	let approved = approve(&north, &cookie);
-	assert_eq!(approved["tier"], "member");
-	assert!(
-		until(CEREMONY, || south.epoch() == Some(2)),
-		"a joiner with no id still takes the record by polling /fed/doc:\n{}",
-		south.output()
-	);
-	assert!(!south.file("join.pending").is_file());
-}
-
-/// **An address-less invite with no directory says so honestly.** `at?` is
-/// optional, and with no directory answering there is nowhere to ask yet:
-/// the sentence is `family_client.md`'s, the pending file keeps the secret
-/// (so a later run resumes the search instead of asking for the paste a
-/// second time), and nothing is booked at the box.
-#[test]
-fn an_invite_without_an_address_and_no_directory_books_nothing() {
-	let north = north("no_addr_invite");
-	let cookie = admin_cookie(&north);
-	let mint = mint(&north, &cookie, "member", "south");
-	// The record's invite, minus the optional address.
-	let link = j!({"root": mint["root"], "secret": mint["secret"]}).to_string();
-
-	let mut south = joiner("no_addr_joiner", &link, &[("TALEBOX_DIRECTORY", "0")]);
-	let (ok, out) = south.wait_out();
-	assert!(
-		!ok,
-		"there is nowhere to post, so this box must not pretend to join:\n{out}"
-	);
-	assert!(
-		out.contains("nowhere to ask"),
-		"the honest sentence is the contract (docs/family_client.md):\n{out}"
-	);
-	assert!(
-		south.file("join.pending").is_file(),
-		"the secret has to survive, or the directory road can never resume"
-	);
-	assert!(
-		joins(&north, &cookie).is_empty(),
-		"a box with nothing to call booked nothing"
-	);
-}
-
-/// **A key alone is enough.** The paste carries no address; the joiner asks
-/// the directory — this box's own door, which answers `/f/<root>` from the
-/// record in force (W1) — verifies the record against the root the invite
-/// pinned, and posts to the box it names. No address in the invite, one real
-/// join out the far end.
-#[test]
-fn an_invite_without_an_address_joins_through_a_directory_this_box_serves() {
-	let north = north("dir_road");
-	let cookie = admin_cookie(&north);
-	let mint = mint(&north, &cookie, "member", "south");
-	// The record's invite, minus the optional address.
-	let link = j!({"root": mint["root"], "secret": mint["secret"]}).to_string();
-
-	let door = north.door();
-	let mut south = joiner("dir_road_joiner", &link, &[(
-		"TALEBOX_DIRECTORY",
-		door.as_str(),
-	)]);
-	south.wait_for_line("needs to approve", CEREMONY);
-	approve(&north, &cookie);
-	assert!(
-		until(CEREMONY, || south.epoch() == Some(2)),
-		"a joiner with no address joins over the directory road:\n{}",
-		south.output()
-	);
-	assert!(!south.file("join.pending").is_file());
-}
-
-/// **A join with no address resumes from its pending file.** First run: no
-/// address, no directory — the honest sentence, and `join.pending` keeps
-/// `{root, secret}`. Second run: the same box, no invite pasted (the secret
-/// is the only copy the box needs), the directory now answering; it resolves
-/// the record, books, and enrols.
+/// **A join with no address books nothing, keeps its place, and resumes from
+/// its pending file.** First run: `at?` is optional and with no directory
+/// answering there is nowhere to ask yet — the sentence is
+/// `family_client.md`'s, the pending file keeps `{root, secret}` (so a later
+/// run resumes the search instead of asking for the paste a second time),
+/// and nothing is booked at the box. Second run: the same box, no invite
+/// pasted (the secret is the only copy the box needs), the directory now
+/// answering — this box's own door, which answers `/f/<root>` from the record
+/// in force (W1) — it resolves the record against the root the invite pinned,
+/// books, and enrols.
 #[test]
 fn a_join_with_no_address_resumes_from_its_pending_file() {
 	let north = north("resume_dir");
@@ -436,9 +356,22 @@ fn a_join_with_no_address_resumes_from_its_pending_file() {
 
 	let mut first = joiner("resume_dir_first", &link, &[("TALEBOX_DIRECTORY", "0")]);
 	let (ok, out) = first.wait_out();
-	assert!(!ok, "nowhere to ask yet, so this run cannot join:\n{out}");
-	assert!(out.contains("nowhere to ask"), "{out}");
-	assert!(first.file("join.pending").is_file());
+	assert!(
+		!ok,
+		"there is nowhere to post, so this box must not pretend to join:\n{out}"
+	);
+	assert!(
+		out.contains("nowhere to ask"),
+		"the honest sentence is the contract (docs/family_client.md):\n{out}"
+	);
+	assert!(
+		first.file("join.pending").is_file(),
+		"the secret has to survive, or the directory road can never resume"
+	);
+	assert!(
+		joins(&north, &cookie).is_empty(),
+		"a box with nothing to call booked nothing"
+	);
 
 	// The directory is reachable now — it was the network, or the box came
 	// up — and the paste is behind us: the pending secret is what posts.
@@ -452,7 +385,8 @@ fn a_join_with_no_address_resumes_from_its_pending_file() {
 	approve(&north, &cookie);
 	assert!(
 		until(CEREMONY, || second.epoch() == Some(2)),
-		"the resumed join has to finish without the invite:\n{}",
+		"a joiner with no address joins over the directory road, and has to \
+		 finish without the invite:\n{}",
 		second.output()
 	);
 	assert!(!second.file("join.pending").is_file());
@@ -460,39 +394,14 @@ fn a_join_with_no_address_resumes_from_its_pending_file() {
 
 // ── the unhappy paths, which are what a polling client cannot tell apart ──
 
-/// A joiner whose approval never lands must say so and stop, not hang. The
-/// timeout exists so the failure is a sentence instead of a spinner — the plan
-/// puts "nobody stares at a first-boot spinner" in the notification table.
-#[test]
-fn an_unapproved_join_gives_up_with_a_sentence_and_keeps_its_place() {
-	let north = north("unapproved");
-	let cookie = admin_cookie(&north);
-	let link = invite(&north, &cookie, "blind", "south");
-
-	let mut south = joiner("unapproved_joiner", &link, &[(
-		"TALEBOX_JOIN_TIMEOUT_SECS",
-		"10",
-	)]);
-	south.stop_talking();
-	let (ok, out) = south.wait_out();
-	assert!(!ok, "an unapproved join is a refusal, not a boot");
-	assert!(
-		out.contains("re-run") || out.contains("Re-run"),
-		"the refusal has to say what to do next:\n{out}"
-	);
-	assert!(
-		south.file("join.pending").is_file(),
-		"nothing is lost: the next run resumes rather than burning a second invite"
-	);
-	assert!(
-		south.file("root.pub").is_file(),
-		"the pinned root survives the timeout too"
-	);
-}
-
-/// The resumed run, which is the state a human comes back to. It must not
-/// re-ask the question, must not need the invite again (the secret is burned),
-/// and must re-pin nothing it already has.
+/// **A joiner nobody approves gives up with a sentence and keeps its place,
+/// and the run that comes after it still enrols.** The timeout exists so the
+/// failure is a sentence instead of a spinner — the plan puts "nobody stares
+/// at a first-boot spinner" in the notification table.
+///
+/// The resumed run is the state a human comes back to. It must not re-ask the
+/// question, must not need the invite again (the secret is burned), and must
+/// re-pin nothing it already has.
 #[test]
 fn a_reboot_mid_join_resumes_and_still_enrols() {
 	let north = north("resume");
@@ -504,7 +413,20 @@ fn a_reboot_mid_join_resumes_and_still_enrols() {
 		"10",
 	)]);
 	first.stop_talking();
-	first.wait_out();
+	let (ok, out) = first.wait_out();
+	assert!(!ok, "an unapproved join is a refusal, not a boot");
+	assert!(
+		out.contains("re-run") || out.contains("Re-run"),
+		"the refusal has to say what to do next:\n{out}"
+	);
+	assert!(
+		first.file("join.pending").is_file(),
+		"nothing is lost: the next run resumes rather than burning a second invite"
+	);
+	assert!(
+		first.file("root.pub").is_file(),
+		"the pinned root survives the timeout too"
+	);
 
 	// The admin clicks while the box is off, which is the ordinary case.
 	approve(&north, &cookie);
@@ -906,11 +828,15 @@ fn an_enrolled_member_ends_up_holding_the_keys_its_tier_promises() {
 		until(CEREMONY, || east.epoch() == Some(3)),
 		"the blind joiner takes the doc"
 	);
-	// Its wire is up for as long as the member's took, and the key still
-	// never comes: the message is gated on the tier the signed doc records,
-	// so for a blind holder it is never even built.
+	// Its wire is up, and the key still never comes: the message is gated
+	// on the tier the *signed doc* records, so for a blind holder it is
+	// never even built. Five seconds is two and a half beacon intervals
+	// at this lane's cadence (`TALEBOX_BEACON_SECS=2`), so the box has
+	// beaconed its key id more than once with no offer coming back; the
+	// two assertions below are the teeth — a key that did arrive would
+	// overwrite the throwaway and retire it.
 	assert!(
-		!until(std::time::Duration::from_secs(15), || {
+		!until(Duration::from_secs(5), || {
 			key_file(&east).as_deref() == Some(&root_key[..])
 		}),
 		"a blind holder received the household's family key \u{2014} it can read \

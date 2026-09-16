@@ -22,7 +22,10 @@ use client::{
 use common::{
 	Cache,
 	conf::Conf,
-	init::{backup::backup_service, init, pool},
+	init::{
+		backup::{backup_service, seal_debounce},
+		init, pool,
+	},
 	node::{Intake, Plane},
 	test_env::TmpDir,
 	utils::{LockRecover, LockedAtomic, get_secs},
@@ -30,6 +33,10 @@ use common::{
 };
 use serde_json::{Value, json};
 use tokio::sync::watch;
+
+/// The debounce this suite runs the loop at, and the window every
+/// assertion below is written against.
+const DEBOUNCE: Duration = Duration::from_millis(500);
 
 /// Everything this test owns, in one throwaway directory — taken away
 /// again when the test passes, kept when it doesn't.
@@ -54,6 +61,16 @@ fn setup() -> TmpDir {
 	unsafe { std::env::set_var("K_NODE", dir.join("node.k")) };
 	// FIXME: Audit that the environment access only happens in single-threaded code.
 	unsafe { std::env::set_var("DB_PATH_LOG", dir.join("vreji")) };
+	// The debounce the loop under test runs on, the same shape
+	// `tests/it/node/mod.rs` sets `TALEBOX_JOIN_POLL_MS` in: this suite has
+	// to watch a second seal *not* arrive, and the shipped five seconds —
+	// twice over, once for the burst to settle and once to be sure it
+	// settled alone — was most of what it cost. Half a second keeps an
+	// eight-fold margin over the 60 ms between the saves below.
+	// FIXME: Audit that the environment access only happens in single-threaded code.
+	unsafe {
+		std::env::set_var("TALEBOX_SEAL_DEBOUNCE_MS", DEBOUNCE.as_millis().to_string())
+	};
 	dir
 }
 
@@ -95,11 +112,38 @@ async fn wait_for_seal(conf: &Conf, seq: u64) {
 	);
 }
 
+/// Watches the seal count hold at `seq` for two whole debounces.
+///
+/// The claim is an *absence*: a second seal scheduled off the same burst
+/// has to land inside a debounce of the first, and this is what says it
+/// didn't. Polled, like [`wait_for_seal`] — and the window is [`DEBOUNCE`],
+/// not a guess at the shipped five seconds.
+async fn holds_still_at(conf: &Conf, seq: u64) {
+	let until = std::time::Instant::now() + DEBOUNCE * 2;
+	loop {
+		assert_eq!(
+			conf.sealed_seq(),
+			Some(seq),
+			"ten saves, one seal — and it stays one"
+		);
+		if std::time::Instant::now() >= until {
+			return;
+		}
+		tokio::time::sleep(DEBOUNCE / 4).await;
+	}
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_seal_loop_debounces_and_the_pool_recovers_the_db() {
 	let dir = setup();
 	let conf = Conf::of("chunk");
 	assert_eq!(conf.pool_dataset, "chunk", "named by CHUNK_DB_PATH");
+	assert_eq!(
+		seal_debounce(),
+		DEBOUNCE,
+		"the loop is running on the knob this suite set — if the name ever \
+		moves, this test silently pays the shipped five seconds again"
+	);
 	// The pen this box holds, as the seal loop will find it: the same seam
 	// the union verb asks "have you seen this op", asked the other way round.
 	Plane::install(Plane::new(WireHandle::new(), None))
@@ -155,10 +199,10 @@ async fn the_seal_loop_debounces_and_the_pool_recovers_the_db() {
 	assert!(head.head.applied.has("john", "babab_dabab"));
 	assert!(head.head.applied.has("nina", "gutuk"));
 
-	// Long enough for a second debounce to have fired, if the burst had
-	// scheduled more than one
-	tokio::time::sleep(Duration::from_secs(7)).await;
-	assert_eq!(conf.sealed_seq(), Some(1), "ten saves, one seal");
+	// Long enough for a second debounce to have fired, had the burst
+	// scheduled more than one: the count has to hold at 1 while the window
+	// runs, not merely read 1 at the end of it
+	holds_still_at(conf, 1).await;
 	assert!(
 		conf.sealed().is_some_and(|v| v.secs > 0),
 		"and it says when, so a widget can say 'sealed n s ago'"

@@ -786,26 +786,33 @@ mod test {
 		service.await.unwrap();
 	}
 
-	/// MEDIA-5: a record deleted while its conversion runs. The delete
-	/// purges the queue and answers the waiter at once; the artifact that
-	/// finishes afterwards belongs to nothing and goes at once too — not
-	/// at the next boot's sweep.
+	/// The still this test writes and the build then decodes: the delete lands
+	/// 50 ms into a build that runs ~1.8 s (debug, on the box this was
+	/// measured on), and writing the fixture costs ~0.4 s of it. It was
+	/// 5000×5000 — 25 MP that nothing here asserted, and most of what the test
+	/// cost.
+	const STILL: u32 = 2000;
+
+	/// MEDIA-5: a record deleted while its conversion runs. The artifact that
+	/// finishes afterwards belongs to nothing and goes at once too — not at
+	/// the next boot's sweep. That the delete *also* purges the queue and
+	/// answers whoever waited on it is `db::def`'s claim, and has its own test
+	/// there (`deleting_a_record_answers_its_conversions_waiters`).
 	#[tokio::test]
-	async fn a_delete_mid_conversion_cleans_up_and_answers_the_waiter() {
+	async fn a_delete_mid_conversion_cleans_up_the_artifact() {
 		crate::test_env::init();
 		let db = LockedAtomic::new(std::sync::RwLock::new(DB::default()));
-		// A still big enough that its decode outlasts the delete below; a
-		// record from before the store, so its original is its own flat file
+		// A record from before the store, so its original is its own flat file
 		let id = MediaId::from(5000u64);
 		let original = crate::db::blobs::legacy_path(id);
 		std::fs::create_dir_all(original.parent().unwrap()).unwrap();
-		image::RgbImage::new(5000, 5000)
+		image::RgbImage::new(STILL, STILL)
 			.save_with_format(&original, image::ImageFormat::Png)
 			.unwrap();
 		db.wlock().add(
 			Media {
 				id,
-				meta: raster_meta(SourceKind::Raster, 5000, 5000),
+				meta: raster_meta(SourceKind::Raster, STILL, STILL),
 				counted: false,
 				..Default::default()
 			},
@@ -825,7 +832,9 @@ mod test {
 		let _ref =
 			VersionReference::from((id, VersionString::from("type=image/webp&max=500_2")));
 		let out = _ref.path_out();
-		let (sender, receiver) = oneshot::channel();
+		// The waiter the delete answers, kept — but not asserted on here: what
+		// it is told is `db::def`'s cell
+		let (sender, _waiter) = oneshot::channel();
 		task_tx
 			.send(Task::from((10, _ref.clone(), sender)))
 			.await
@@ -847,19 +856,21 @@ mod test {
 		})
 		.await
 		.expect("the build starts");
-		// …and past its first look at the record (the build's opening
-		// step), into a decode that takes a good while longer than this
+		// …and past its first look at the record (the build's opening step),
+		// into a decode that takes a good while longer than this
 		tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 		while resource_rx.try_recv().is_ok() {}
 
-		assert!(matches!(db.wlock().del(id, "alice"), Ok(Some(_))));
-		let answer = tokio::time::timeout(std::time::Duration::from_secs(5), receiver)
-			.await
-			.expect("answered at once, not left hanging");
+		// That the delete really lands mid-build is worth saying, since every
+		// assertion below is about a build that was still running: the
+		// artifact is renamed into place at the very end of the conversion,
+		// so its absence here is the race itself
 		assert!(
-			matches!(answer, Ok(Err(DbError::NotFound))),
-			"the waiter gets the sentence: {answer:?}"
+			!out.exists(),
+			"the build finished before the delete: {}",
+			out.display()
 		);
+		assert!(matches!(db.wlock().del(id, "alice"), Ok(Some(_))));
 
 		// The build finishes into nothing; the loop's next task count is it
 		tokio::time::timeout(std::time::Duration::from_secs(120), async {

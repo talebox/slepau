@@ -73,6 +73,10 @@ def node_tests [
 ]: nothing -> int {
 	for f in $files {
 		with-env $suite_env { ^node --test ...$flags $f }
+		# Kept on purpose (audit 2026-09-16): auth's limiter is per-ip for the
+		# whole run, and the first register on a fresh db is the super-admin
+		# bootstrap — one file's spent requests must not be the next file's
+		# first. The long form is the comment above this function.
 		sleep 1sec
 	}
 	0
@@ -259,11 +263,25 @@ const DRILL_PASS = "ada-pass-1"
 # installer alias is still POOL_SCRUB_EVERY_SECS) and the drill has to watch
 # one finish. The setting changes the schedule and nothing else — the pass it
 # runs is the pass a family's box runs.
-const DRILL_SCRUB_SECS = "45"
+#
+# Ten seconds, not the forty-five this lane carried: the poll below waits for
+# a scrub to have *happened*, and every second between passes is a second the
+# lane spends on the box's clock instead. Ten and not one, because a pass
+# re-hashes the whole pool, and the wait is bounded underneath by the screen's
+# own 30s cache (`vreji::safety::SCREEN_TTL_SECS`), which no lever here moves:
+# a smaller cadence would buy seconds off the schedule and none off the wait.
+const DRILL_SCRUB_SECS = "10"
 
-# How long the screen may take to come round. A scrub every 45s, and the
-# screen itself is served from a 30s cache — so two of each, plus room.
-const DRILL_PATIENCE = 4min
+# How long the screen may take to come round: one scrub cadence, the screen's
+# own 30s cache when a poll lands just inside it, and a 5s poll tick — a
+# minute and a half for the three, and room for a loaded box.
+const DRILL_PATIENCE = 90sec
+
+# How long the kill leg may take to watch a third of the resume land. Sized
+# for the biggest corpus the lane is asked to carry (`--gb 4`, or a real
+# library through `--from`): this one is work, not a schedule, and the node's
+# own count is what decides when it is done.
+const DRILL_KILL_PATIENCE = 4min
 
 def drill_dir [] { (lanes).drill.home }
 
@@ -519,7 +537,7 @@ def drill_kill_leg [
 	# there is real work left. The node's count is what says so — the
 	# alternative is a sleep, and a sleep is a guess.
 	mut hashes = []
-	let deadline = ((date now) + $DRILL_PATIENCE)
+	let deadline = ((date now) + $DRILL_KILL_PATIENCE)
 	mut alive = true
 	while $alive and (date now) < $deadline {
 		if ($hashes | is-empty) {
@@ -808,19 +826,31 @@ export def "test fed" [
 		})
 		# Only the dialer re-dials: restart it, and the wire must come back
 		# through the card, because the record's seed for the mover is dead.
-		# The pause is load-bearing: both logs still hold the beacons from
-		# before the restart, so a fresh one — within a 20s beacon — only
-		# means "the wire is up" once those are older than that.
+		#
+		# The wait for that used to be a `sleep 30sec`, on the grounds that both
+		# logs still hold the beacons from before the restart, so a fresh one —
+		# within a 20s beacon — only means "the wire is up" once those are older
+		# than it. That is a question for the logs, not for the clock: a beacon
+		# heard *since* the restart cannot be one of those, which is
+		# `silent_secs < since` — a beacon that predates the restart is always
+		# older than the restart is (docs/testing.md: deadlines are polls, not
+		# sleeps).
+		mut reformed = false
 		if $delivered {
 			fed box down $dialer --dir $t
 			fed box up $dialer --dir $t
-			sleep 30sec
+			let restarted = (date now)
+			$reformed = (fed_until --within (wire_round) {
+				let since = (((date now) - $restarted) / 1sec | into int)
+				let heard = {|p|
+					let s = ($p | get -o silent_secs)
+					$s != null and $s < 25 and $s < $since
+				}
+				let seen = (fed_peer $t $dialer $mover_name --profile $lane.profile)
+				let home = (fed_peer $t $mover $dialer_name --profile $lane.profile)
+				(do $heard $seen) and (do $heard $home)
+			})
 		}
-		let reformed = ($delivered and (fed_until --within (wire_round) {
-			let out = (fed_peer $t $dialer $mover_name --profile $lane.profile)
-			let home = (fed_peer $t $mover $dialer_name --profile $lane.profile)
-			($out != null and $out.silent_secs < 25) and ($home != null and $home.silent_secs < 25)
-		}))
 		$bad = $bad + (fed_check "the address moves with no new epoch" $reformed
 			$"($mover) seed dead at epoch ($dead_epoch); the wire re-formed through ($dialer)'s card")
 
@@ -1052,8 +1082,15 @@ def fed_walk_3 [lane: record]: nothing -> int {
 		((fed_high $t north $mine) == 1 and (fed_high $t south $theirs) == 1)
 		$"($mine) at ((fed_high $t north $mine)), ($theirs) at ((fed_high $t south $theirs))")
 
-	# One beacon and a bit, so what follows is about the wire and not the clock.
-	sleep 25sec
+	# One beacon and a bit — the window the 25s sleep that stood here used to
+	# guess at, asked of the wire this time. What follows reads the two sides'
+	# heads, so it waits for them to have crossed and then reads whatever they
+	# settled at; the *assertion* is the `drained` check below, on the far side
+	# of `fed link up`, and it is the one that goes red if the crossing never
+	# happens (docs/testing.md: deadlines are polls, not sleeps).
+	fed_until --within 30sec {
+		(fed_high $t south $mine) == 1 and (fed_high $t north $theirs) == 1
+	} | ignore
 	$bad = $bad + (fed_pending "neither box touches the other's while parted"
 		$"`fed link down` stops one household's nginx, which only stops the *other*
       side from dialing in. Since FED-11 both boxes record addresses, so north

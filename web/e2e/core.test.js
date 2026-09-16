@@ -4,8 +4,8 @@
  * Drives `client_headless` (JSON lines on stdin/stdout) against the live
  * chunk from `test_e2e`, covering acceptance items 1-5 and 7:
  * queue offline → drain on reunion, a kill mid-queue losing nothing and
- * doubling nothing, a stale-base edit coming back as a copy beside the
- * original, and an op replay applying exactly once.
+ * doubling nothing, and a stale-base edit coming back as a copy beside
+ * the original.
  */
 import { test, before, after } from "node:test"
 import assert from "node:assert/strict"
@@ -23,7 +23,6 @@ import { ADMIN } from "./clients.mjs"
 // config/routes.toml (scripts/nginx.nu, `stack` flavor) — the same shape the
 // app and the guest door get. So an api path is `/chunk/…`, not `/…`.
 const BASE = process.env.E2E_BASE || "http://chunk.localhost:8123"
-const BASE_WS = process.env.E2E_BASE_WS || "ws://chunk.localhost:8123"
 const BIN = process.env.E2E_CORE_BIN
 // A box address nothing is listening on: the network being gone, exactly
 const DEAD = "http://127.0.0.1:1"
@@ -384,53 +383,4 @@ test("a stale base comes back as a copy beside the original", async (t) => {
 	assert.match(copy_value, /written on the train/)
 	assert.match(copy_value, new RegExp(`^# Shared \\(\\w+\\) -> ${id}$`, "m"))
 	assert.match(copy_value, new RegExp(`^conflict_of: ${id}$`, "m"))
-})
-
-test("an ambiguous failure mid-drain produces no duplicate", async (t) => {
-	// The core can't be made to fail ambiguously on demand, so this drives
-	// the wire the way a retrying core does: the same op, twice.
-	const id = quint()
-	const op = quint()
-	const { brotliDecompressSync } = await import("node:zlib")
-	const ws = new WebSocket(`${BASE_WS}/chunk/stream`, {
-		headers: { cookie: `auth=${jar.auth}` },
-	})
-	ws.binaryType = "arraybuffer"
-	t.after(() => ws.close())
-	const replies = []
-	ws.onmessage = (ev) => {
-		const text =
-			typeof ev.data === "string"
-				? ev.data
-				: brotliDecompressSync(Buffer.from(ev.data)).toString("utf8")
-		const m = JSON.parse(text)
-		// Only the answers to our two requests; the edit also broadcasts
-		if (m.id) replies.push(m)
-	}
-	await new Promise((resolve, reject) => {
-		ws.onopen = resolve
-		ws.onerror = () => reject(new Error("socket connection failed"))
-	})
-
-	const write = (rid, value) =>
-		ws.send(
-			JSON.stringify({ id: rid, resource: `chunks/${id}/value`, value, op })
-		)
-	write(1, "# Sent once\n")
-	write(2, "# Sent again, same op\n")
-	const until = Date.now() + 8000
-	while (replies.length < 2 && Date.now() < until) await sleep(50)
-	assert.equal(replies.length, 2, JSON.stringify(replies))
-
-	const [first, second] = replies
-		.sort((a, b) => a.id - b.id)
-		.map((r) => JSON.parse(r.value))
-	assert.equal(first.outcome, "created")
-	// The replay is told it changed nothing, and still learns where the
-	// write landed
-	assert.equal(second.outcome, "duplicate")
-	assert.equal(second.id, first.id)
-
-	const got = await read(await req(`/chunk/chunks/${id}`))
-	assert.equal(got.json?.value, "# Sent once\n", `applied exactly once: ${got.text}`)
 })

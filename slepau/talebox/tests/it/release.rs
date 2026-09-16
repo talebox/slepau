@@ -231,8 +231,9 @@ fn boots(dir: &Path) -> Boots {
 }
 
 /// The five columns of the newest record under `key`, from the node's own
-/// log. `None` when it never wrote one.
-fn record(dir: &Path, key: &str) -> Option<[u64; 5]> {
+/// log. `None` when it never wrote one. `pub(crate)` because `durable_ack.rs`
+/// asks a box that is still up the same question — its shortfall, its scrub.
+pub(crate) fn record(dir: &Path, key: &str) -> Option<[u64; 5]> {
 	let db = sonnerie::DatabaseReader::new(&dir.join("vreji_db")).ok()?;
 	let last = db.get(key).into_iter().last()?;
 	Some([
@@ -807,11 +808,15 @@ fn drain_stderr(node: &mut Node) -> String {
 /// the flip before anything reads the boot state, and the box is on the
 /// new build with the old one kept beside it and rollback armed.
 ///
-/// The next boot here is always the binary under test standing in for
-/// whatever is in front (past `rename` that is the stand-in build, a shell
-/// script that can't heal anything). A real talebox in front would mark
-/// its own boot; the stand-in's boot is a lame duck that hands over — the
-/// disk converges the same either way, which is the promise.
+/// `intent` is the one step this needs: it leaves all of keep, rename and
+/// confirm for the supervisor, and the rest of the sweep is pinned in
+/// `pool::tests_release` through the same `interrupted_after` seam. What
+/// only a real boot can say is that the supervisor is what finishes it.
+///
+/// The next boot here is always the binary under test standing in for what
+/// is in front: a real talebox in front would mark its own boot, while this
+/// one heals and hands over. The disk converges the same either way, which
+/// is the promise.
 fn a_promote_cut_short_after(step: &str) {
 	let dir = tmp(&format!("flip_promote_{step}"));
 	scaffold(&dir);
@@ -910,116 +915,109 @@ fn a_promote_cut_short_after(step: &str) {
 fn a_promote_cut_short_after_intent_converges_at_the_next_boot() {
 	a_promote_cut_short_after("intent");
 }
-#[test]
-fn a_promote_cut_short_after_keep_converges_at_the_next_boot() {
-	a_promote_cut_short_after("keep");
-}
-#[test]
-fn a_promote_cut_short_after_rename_converges_at_the_next_boot() {
-	a_promote_cut_short_after("rename");
-}
-#[test]
-fn a_promote_cut_short_after_confirm_converges_at_the_next_boot() {
-	a_promote_cut_short_after("confirm");
-}
 
 /// The same for the rollback — the flip that runs with nobody there. Two
 /// failed starts are on record; the third is the pattern, the supervisor
-/// acts, and the process dies right after `intent`, `rename` or `confirm`.
-/// The next boot finishes it: the kept build in front, the bad one
-/// poisoned, the record on disk. This is the window the old comment
-/// called self-correcting.
+/// acts, and the process dies right after `intent`. The next boot finishes
+/// it: the kept build in front, the bad one poisoned, the record on disk.
+/// This is the window the old comment called self-correcting.
+///
+/// One step, like the promote above: the other two are swept in
+/// `pool::tests_release`, and what only a real boot can say is that the
+/// supervisor is what finishes it.
+fn a_rollback_cut_short_after(step: &str) {
+	let dir = tmp(&format!("flip_rollback_{step}"));
+	scaffold(&dir);
+	let marker = dir.join("the-kept-build-ran");
+	fake_build(&dir.join("talebox.prev"), &marker);
+	fs::set_permissions(
+		dir.join("talebox.prev"),
+		std::os::unix::fs::PermissionsExt::from_mode(0o755),
+	)
+	.unwrap();
+	let kept = fs::read(dir.join("talebox.prev")).unwrap();
+	let now = pool::now_secs();
+	fs::write(
+		dir.join("talebox.boots.json"),
+		serde_json::json!({
+			"version": VERSION,
+			"previous": "0.1.0",
+			"attempts": [now - 20, now - 10],
+		})
+		.to_string(),
+	)
+	.unwrap();
+
+	let out = supervisor_only_boot(&dir, &[("POOL_FLIP_CRASH_AFTER", step)]);
+	let log = stderr(&out);
+	assert!(
+		!out.status.success()
+			&& log.contains("has started 3 time(s)")
+			&& log.contains("POOL_FLIP_CRASH_AFTER"),
+		"the rollback began and the crash landed after `{step}`:\n{log}"
+	);
+	assert!(!marker.exists(), "nothing re-exec'd ({step})");
+	assert!(
+		dir.join("talebox").is_file(),
+		"a binary in front at every instant ({step})"
+	);
+	assert!(dir.join("talebox.flip.json").is_file(), "({step})");
+
+	// The next boot. In life the supervisor execs whatever is in front —
+	// itself a talebox that heals on its way up; the binary under test
+	// stands in for it here.
+	let boot = supervisor_only_boot(&dir, &[]);
+	let log = stderr(&boot);
+	assert!(
+		log.contains("Finishing a flip"),
+		"the next boot finished it first ({step}):\n{log}"
+	);
+	// …wrote the record the rollback never got to — the vreji account
+	// promise 10 asks for — and re-exec'd the kept build, which ran
+	assert!(
+		boot.status.success() && marker.is_file(),
+		"the next boot handed over to the kept build ({step}):\n{log}"
+	);
+	let values = record(&dir, "release_rollback")
+		.unwrap_or_else(|| panic!("no release_rollback record ({step}):\n{log}"));
+	assert_eq!(values[0], version_number(VERSION), "version from ({step})");
+	assert_eq!(values[1], version_number("0.1.0"), "version to ({step})");
+	assert_eq!(values[2], 3, "failed starts ({step})");
+	assert_eq!(
+		values[3],
+		pool::release::BOOT_GRACE_SECS,
+		"grace window ({step})"
+	);
+	assert!(values[4] > 0, "when ({step})");
+	assert_eq!(
+		fs::read(dir.join("talebox")).unwrap(),
+		kept,
+		"the kept build is in front ({step}):\n{log}"
+	);
+	assert!(
+		!dir.join("talebox.prev").exists(),
+		"and no longer kept ({step})"
+	);
+	assert!(
+		!dir.join("talebox.flip.json").exists(),
+		"the flip is confirmed ({step})"
+	);
+	let boots = boots(&dir);
+	assert_eq!(boots.version, "0.1.0", "({step})");
+	assert_eq!(boots.previous, None, "({step})");
+	assert!(
+		boots.is_poisoned(VERSION),
+		"the build that wouldn't run is poisoned ({step})"
+	);
+	let rolled = boots.last_rollback.expect("the rollback is on record");
+	assert_eq!(
+		(rolled.from.as_str(), rolled.to.as_deref(), rolled.attempts),
+		(VERSION, Some("0.1.0"), 3),
+		"({step})"
+	);
+}
+
 #[test]
-fn a_rollback_cut_short_after_any_step_converges_at_the_next_boot() {
-	for step in ["intent", "rename", "confirm"] {
-		let dir = tmp(&format!("flip_rollback_{step}"));
-		scaffold(&dir);
-		let marker = dir.join("the-kept-build-ran");
-		fake_build(&dir.join("talebox.prev"), &marker);
-		fs::set_permissions(
-			dir.join("talebox.prev"),
-			std::os::unix::fs::PermissionsExt::from_mode(0o755),
-		)
-		.unwrap();
-		let kept = fs::read(dir.join("talebox.prev")).unwrap();
-		let now = pool::now_secs();
-		fs::write(
-			dir.join("talebox.boots.json"),
-			serde_json::json!({
-				"version": VERSION,
-				"previous": "0.1.0",
-				"attempts": [now - 20, now - 10],
-			})
-			.to_string(),
-		)
-		.unwrap();
-
-		let out = supervisor_only_boot(&dir, &[("POOL_FLIP_CRASH_AFTER", step)]);
-		let log = stderr(&out);
-		assert!(
-			!out.status.success()
-				&& log.contains("has started 3 time(s)")
-				&& log.contains("POOL_FLIP_CRASH_AFTER"),
-			"the rollback began and the crash landed after `{step}`:\n{log}"
-		);
-		assert!(!marker.exists(), "nothing re-exec'd ({step})");
-		assert!(
-			dir.join("talebox").is_file(),
-			"a binary in front at every instant ({step})"
-		);
-		assert!(dir.join("talebox.flip.json").is_file(), "({step})");
-
-		// The next boot. In life the supervisor execs whatever is in front —
-		// past `rename` that is the kept build, itself a talebox that heals
-		// on its way up; the binary under test stands in for it here.
-		let boot = supervisor_only_boot(&dir, &[]);
-		let log = stderr(&boot);
-		assert!(
-			log.contains("Finishing a flip"),
-			"the next boot finished it first ({step}):\n{log}"
-		);
-		// …wrote the record the rollback never got to — the vreji account
-		// promise 10 asks for — and re-exec'd the kept build, which ran
-		assert!(
-			boot.status.success() && marker.is_file(),
-			"the next boot handed over to the kept build ({step}):\n{log}"
-		);
-		let values = record(&dir, "release_rollback")
-			.unwrap_or_else(|| panic!("no release_rollback record ({step}):\n{log}"));
-		assert_eq!(values[0], version_number(VERSION), "version from ({step})");
-		assert_eq!(values[1], version_number("0.1.0"), "version to ({step})");
-		assert_eq!(values[2], 3, "failed starts ({step})");
-		assert_eq!(
-			values[3],
-			pool::release::BOOT_GRACE_SECS,
-			"grace window ({step})"
-		);
-		assert!(values[4] > 0, "when ({step})");
-		assert_eq!(
-			fs::read(dir.join("talebox")).unwrap(),
-			kept,
-			"the kept build is in front ({step}):\n{log}"
-		);
-		assert!(
-			!dir.join("talebox.prev").exists(),
-			"and no longer kept ({step})"
-		);
-		assert!(
-			!dir.join("talebox.flip.json").exists(),
-			"the flip is confirmed ({step})"
-		);
-		let boots = boots(&dir);
-		assert_eq!(boots.version, "0.1.0", "({step})");
-		assert_eq!(boots.previous, None, "({step})");
-		assert!(
-			boots.is_poisoned(VERSION),
-			"the build that wouldn't run is poisoned ({step})"
-		);
-		let rolled = boots.last_rollback.expect("the rollback is on record");
-		assert_eq!(
-			(rolled.from.as_str(), rolled.to.as_deref(), rolled.attempts),
-			(VERSION, Some("0.1.0"), 3),
-			"({step})"
-		);
-	}
+fn a_rollback_cut_short_after_intent_converges_at_the_next_boot() {
+	a_rollback_cut_short_after("intent");
 }

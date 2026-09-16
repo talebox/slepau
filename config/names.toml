@@ -419,3 +419,8 @@ about = "crashes a release flip at a chosen step, to prove the heal"
 name = "MEDIA_SPINE_KILL_DIR"
 scope = "test"
 about = "where kurji's spine looks for a kill file mid-commit"
+
+[[name]]
+name = "TALEBOX_SEAL_DEBOUNCE_MS"
+scope = "test"
+about = "the seal loop's debounce, shortened so a suite needn't sit out the shipped five seconds"

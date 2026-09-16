@@ -19,6 +19,9 @@ use std::{fs, time::Duration};
 use serde_json::json as j;
 
 use crate::node::{self, Node, Spawn, json, request, safety, until, write_note};
+// A box's own log, read the way `release.rs` reads it: the newest row under a
+// key, out of the `vreji_db` the process is still writing.
+use crate::release::record;
 
 /// A box whose policy asks for more copies than it can possibly have. Every
 /// seal it makes is short, so anything it calls durable is a claim it cannot
@@ -85,48 +88,33 @@ fn a_write_with_nobody_listening_is_still_acked() {
 
 // ── durability ───────────────────────────────────────────────────────
 
-/// A shortfall is *"a state, not an error"* — and it has to be a state the box
-/// says out loud. A box that cannot reach K and reports green has broken
-/// promise 3 in the direction that loses data quietly.
-#[test]
-fn a_box_that_cannot_reach_k_says_so_instead_of_reporting_green() {
-	let (box_, cookie) = short_of_k("shortfall");
-	write_note(&box_, &cookie, "one copy of this exists");
-
-	// The seal is what makes a blob, so wait for one rather than assuming.
-	assert!(
-		until(Duration::from_secs(60), || blobs(&box_) > 0),
-		"nothing was sealed, so there is no durability question to ask yet"
-	);
-
-	// The safety screen is the promise's own instrument: green/amber/red per
-	// dataset, and "one household" is amber by name.
-	let flat = safety(&box_, &cookie).to_string();
-	assert!(
-		flat.contains("Amber") || flat.contains("amber"),
-		"a box that is one household deep on copies = 2 must not read green. \
-		 The plan puts this in the redundancy policy rather than the fine print: \
-		 {flat}"
-	);
-	assert!(
-		flat.contains("household") || flat.contains("heal"),
-		"amber has to say *why*, or a family reads a color and learns nothing: \
-		 {flat}"
-	);
-}
-
-/// The ack itself. A write that is acked durable has to be a write the pool can
-/// really produce K copies of; a write that cannot be is acked as *pending*.
-/// This is the seam the two existing test suites sit either side of.
+/// The ack itself, and the box saying out loud why it can't back it.
+///
+/// A write that is acked durable has to be a write the pool can really produce
+/// K copies of; a write that cannot be is acked as *pending*. The seam is the
+/// *reply*: `common/src/stage.rs` proves a journal entry clears when home acks
+/// and `pool/src/tests_place.rs` proves `ensure_durable` reaches K, so what
+/// this box must not do is tell a client its one-copy write is safe.
+///
+/// The safety screen is the same box's other half: a shortfall is *"a state,
+/// not an error"*, and it has to be a state the box says out loud. What the
+/// screen makes of records is pinned in `vreji::safety`
+/// (`amber_is_one_household_and_says_so`); what only a process can say is that
+/// this box's own default policy is what writes them.
 #[test]
 fn an_ack_is_not_durable_until_the_copies_the_policy_asked_for_exist() {
 	let (box_, cookie) = short_of_k("ack");
 	write_note(&box_, &cookie, "is this safe yet");
 	let id = node::find_note(&box_, &cookie, "is this safe yet");
 
+	// Wait on the row the screen below reads, rather than a blob count: a
+	// shortfall on the box's own log is exactly what the amber is about.
 	assert!(
-		until(Duration::from_secs(60), || blobs(&box_) > 0),
-		"the seal has to run before durability means anything"
+		until(Duration::from_secs(60), || {
+			record(&box_.dir, "pool_shortfall").is_some()
+		}),
+		"nothing was sealed, so there is no durability question to ask yet:\n{}",
+		box_.output()
 	);
 
 	// Ask the box what it thinks. The reply may not claim K-durability on a box
@@ -146,11 +134,33 @@ fn an_ack_is_not_durable_until_the_copies_the_policy_asked_for_exist() {
 		 nothing here may be flagged durable. A client that believes this clears \
 		 its journal and the write exists in one place:\n{flat}"
 	);
+
+	// Green/amber/red per dataset, and "one household" is amber by name. A box
+	// that cannot reach K and reports green has broken promise 3 in the
+	// direction that loses data quietly.
+	let flat = safety(&box_, &cookie).to_string();
+	assert!(
+		flat.contains("Amber") || flat.contains("amber"),
+		"a box that is one household deep on copies = 2 must not read green. \
+		 The plan puts this in the redundancy policy rather than the fine print: \
+		 {flat}"
+	);
+	assert!(
+		flat.contains("household") || flat.contains("heal"),
+		"amber has to say *why*, or a family reads a color and learns nothing: \
+		 {flat}"
+	);
 }
 
 /// Promise 3's arithmetic, on the only box that can prove it locally: losing a
 /// blob must be survivable to K−1, and a single-household box is therefore
 /// *not* safe — which the pool has to notice rather than discover on a read.
+///
+/// The finding itself is pinned in-process (`pool/src/tests.rs`,
+/// `scrub_flags_exactly_the_flipped_blob`) and so is the screen's rendering of
+/// it (`vreji::safety`, `red_is_a_corrupt_blob_with_an_honest_remedy`). What
+/// only a process can say is that the cadence knob this lane turns actually
+/// runs the scrub, on nobody's read.
 #[test]
 fn a_scrub_finds_the_blob_that_went_missing_rather_than_a_reader_finding_it() {
 	let (box_, cookie) = short_of_k("scrub");
@@ -182,30 +192,15 @@ fn a_scrub_finds_the_blob_that_went_missing_rather_than_a_reader_finding_it() {
 
 	// The scrub is on a cadence, so this is an eventually — but it has to
 	// happen without anybody reading the blob, which is the difference between
-	// a backup and a hope.
+	// a backup and a hope. The row is the pool's own account of the pass:
+	// (checked, bytes, corrupt, seconds, missing).
 	assert!(
-		until(Duration::from_secs(120), || {
-			let flat = safety(&box_, &cookie).to_string();
-			flat.contains("Red") || flat.contains("red")
+		until(Duration::from_secs(60), || {
+			record(&box_.dir, "pool_scrub").is_some_and(|row| row[2] > 0)
 		}),
 		"a blob that no longer matches its address is the one red state in the \
 		 plan, and the scrub has to find it on its own \u{2014} a family should \
-		 never learn about corruption from a photo that won't open"
-	);
-}
-
-/// Promise 12 from the server's side: the *count* a client badges has to come
-/// from somewhere real. An endpoint that always answers zero pending makes the
-/// grey check a decoration.
-#[test]
-fn the_pending_count_a_client_badges_comes_from_the_box_and_not_from_hope() {
-	let (box_, cookie) = short_of_k("pending");
-	let view = safety(&box_, &cookie);
-	assert!(
-		view.get("conflicts").is_some() || view.to_string().contains("conflict"),
-		"the safety view has to carry the conflict column the caretaker's table \
-		 reads — all-time telemetry, how often stale writes fork here. (The \
-		 member's live inbox count is chunk's `GET /conflicts`, not this.) The \
-		 plan lists it as a column: {view}"
+		 never learn about corruption from a photo that won't open:\n{}",
+		box_.output()
 	);
 }

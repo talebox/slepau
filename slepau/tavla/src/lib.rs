@@ -16,6 +16,15 @@
 //! - A stream of views and pings (`socket`), so every device of a user sees
 //!   the same conversations, the same effort, the same answer as it lands
 //!   (the contract: docs/tavla_sync.md)
+//! - A device's echo landing once (`once`), so a send whose reply was lost
+//!   can be retried without appending it twice (`docs/tavla.md` §9, P8)
+//!
+//! The limit is rustc's trait-solver depth: a turn's state holds the box's
+//! (`AppState`) because the box starts its own turn when a mention lands
+//! under one (`proxy::chain_after_turn`), and the solver walks that cycle
+//! when it decides the driver's future is `Send`. 256 is rustc's own upper
+//! bound for the lint that says so.
+#![recursion_limit = "256"]
 
 pub mod attachments;
 pub mod claims;
@@ -23,6 +32,7 @@ pub mod config;
 pub mod conversation;
 pub mod ends;
 pub mod engine;
+pub mod once;
 pub mod proxy;
 pub mod relay;
 pub mod serve;

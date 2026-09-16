@@ -31,6 +31,13 @@ fn user_dir(user: &str) -> PathBuf {
 	data_dir().join("conversations").join(user)
 }
 
+/// Ping every member of the room this tree says it is — or `saver` alone when
+/// it says nothing about one, which is §1's special case.
+fn ping_room(tree: &ConversationTree, saver: &str, resource: &str) {
+	let room = tree.metrics.room(saver);
+	crate::socket::ping_users(room.members.iter().map(String::as_str), resource);
+}
+
 /// Write the tree to its file. Every save is a new version: `seq` is
 /// recomputed from the log, so the view a device fetches after the ping
 /// carries a number it can compare with the one it holds.
@@ -112,10 +119,12 @@ pub fn save_conversation(
 	// The reference registry rides the save: kurji learns what this
 	// conversation now points at (crate::claims).
 	crate::claims::notify_saved();
-	// And so do the user's other devices: the sidebar and this transcript
-	// re-request themselves (crate::socket).
-	crate::socket::ping(user, "conversations");
-	crate::socket::ping(user, &format!("conversations/{}", tree.id));
+	// And so do the devices of **every member**, not just the saver's: a room's
+	// change is the room's (`docs/tavla.md` §2/§6), so every durable change
+	// pings `conversations` and `conversations/<id>` to all of them, and the
+	// sidebar and this transcript re-request themselves (crate::socket).
+	ping_room(tree, user, "conversations");
+	ping_room(tree, user, &format!("conversations/{}", tree.id));
 
 	Ok(())
 }
@@ -183,12 +192,15 @@ pub fn delete_conversation(
 	}
 	// The deletion is a word for the log before it is a missing file, so a
 	// replica folds the conversation away too; a box with no writer simply
-	// removes its own copy.
+	// removes its own copy. The room the tombstone takes away is read before it
+	// lands: after it the fold has nobody left to ping.
+	let mut members = vec![user.to_string()];
 	match writer {
 		Some(writer) => {
 			let guard = writer.spine.wlock();
-			let owner = guard
-				.fold()
+			let folded = guard.fold();
+			members = folded.members_of(id, user);
+			let owner = folded
 				.conversations
 				.get(id)
 				.map_or(user, |owned| owned.user.as_str())
@@ -216,8 +228,39 @@ pub fn delete_conversation(
 		},
 	}
 	crate::claims::notify_saved();
-	crate::socket::ping(user, "conversations");
+	crate::socket::ping_users(members.iter().map(String::as_str), "conversations");
 	Ok(())
+}
+
+/// **Open a conversation's doors to `member` — or not at all**
+/// (`docs/tavla.md` §1/§2). The one membership question every door asks, and
+/// the tree the door then works on.
+///
+/// `None` is the 404 every door answers **and never a 403**: whether a room
+/// exists is the household's business. A non-member is answered exactly like
+/// a stranger, and a room that isn't theirs has nothing to open.
+///
+/// Two walls, one answer. The member's own copy is the one that never lies —
+/// [`spine::materialize_room`] writes one per member and takes it away from a
+/// member the room has let go — and the log has the last word where this box
+/// writes to one, so a stale file a crash left behind is still not a key. A
+/// box with no writer (tests, the CLI, a box with no identity yet) answers off
+/// the file alone, which is the same wall one step down.
+pub fn open_conversation(
+	writer: Option<&spine::Writer>,
+	member: &str,
+	id: &str,
+) -> Option<ConversationTree> {
+	let tree = load_conversation(member, id).ok()?;
+	if let Some(writer) = writer {
+		let guard = writer.spine.rlock();
+		if let Some(owned) = guard.fold().conversations.get(id)
+			&& !owned.holds(member)
+		{
+			return None;
+		}
+	}
+	Some(tree)
 }
 
 /// `NotFound` means exactly that — no file under `id` — so a caller may

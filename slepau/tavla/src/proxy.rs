@@ -24,26 +24,29 @@ use axum::{
 };
 use bytes::Bytes;
 use chrono::{Datelike, Timelike};
-use common::{client_ip::ClientIp, knobs, vreji};
+use common::{client_ip::ClientIp, knobs, utils::LockRecover, vreji};
 use futures::{FutureExt, Stream, StreamExt, stream::FuturesUnordered};
 use reqwest::Client;
 use tokio::sync::mpsc;
 
 use crate::{
 	attachments,
-	config::{AppConfig, auth_cookie},
+	config::auth_cookie,
 	conversation::{
-		ConversationTree, get_or_create_conversation, is_u32_proquint, load_conversation,
-		new_metrics, proquint::hash_str_to_proquint, save_conversation, spine::Writer,
+		self, ConversationTree, get_or_create_conversation, is_u32_proquint,
+		load_conversation, new_metrics, proquint::hash_str_to_proquint, save_conversation,
+		spine,
 	},
+	ends,
 	engine::{
 		context::ToolContext,
 		executor::{ToolProgress, execute_tool_call},
 	},
+	once,
 	serve::AppState,
-	settings,
+	settings, socket,
 	tools::get_tool_definitions,
-	turns::{Turn, Turns},
+	turns::Turn,
 	types::{
 		ChatRequest, CompletionResponse, DeltaToolCall, FunctionCall, Message, Role,
 		StreamResponse, ToolCall, truncate_preview,
@@ -173,7 +176,11 @@ fn current_time_context() -> String {
 
 /// Everything needed to run one chat turn (possibly multiple upstream round-trips).
 struct TurnState {
-	client: Client,
+	/// The box's own state — the pooled client, the config, the turns running
+	/// right now, the local writer. Carried whole because a turn is the box's,
+	/// not a connection's: it starts its next turn itself when a mention lands
+	/// under it (`docs/tavla.md` §4), through the very same door.
+	app: AppState,
 	/// Where this turn dials: `models.big` as it stood when the turn began,
 	/// with the completions path on it. `None` is a box with no model, and
 	/// then the turn answers [`NO_MODEL`] without dialling anything.
@@ -182,9 +189,9 @@ struct TurnState {
 	tree: ConversationTree,
 	current_node_idx: Option<usize>,
 	start_time: Instant,
-	config: Arc<AppConfig>,
 	/// Whose turn this is — whose conversations load, whose tools exist,
-	/// whose media records the images become.
+	/// whose media records the images become. The *pen* is not theirs: it
+	/// belongs to the conversation (`docs/tavla.md` §4).
 	user: String,
 	/// What this turn may reach for — a super's shell, and the person's own
 	/// tools within the box's list.
@@ -202,11 +209,6 @@ struct TurnState {
 	/// view fetch reads, and the live frames for a plain client
 	/// (`crate::turns`).
 	turn: Arc<Turn>,
-	turns: Arc<Turns>,
-	/// The box's local writer (`serve::AppState`), carried whole so a save
-	/// commits through the spine the service boot opened — the state's, not
-	/// a process-wide one.
-	writer: Option<Writer>,
 	/// The turn has been recorded and taken off the registry. Every exit
 	/// path goes through `finish` once; this is the guard.
 	closed: bool,
@@ -222,7 +224,7 @@ struct TurnState {
 }
 
 impl TurnState {
-	fn max_iterations(&self) -> u8 { self.config.max_iterations }
+	fn max_iterations(&self) -> u8 { self.app.config.max_iterations }
 
 	/// What a detached POST answers with: which conversation, and the
 	/// version the pre-reply save wrote — the device's optimistic echo dies
@@ -242,7 +244,7 @@ impl TurnState {
 	/// stopped past Stop's grace, has lost the pen (`Turns::holds`), and a
 	/// write now would land over whatever turn took it.
 	fn save(&mut self) {
-		if !self.turns.holds(&self.turn) {
+		if !self.app.turns.holds(&self.turn) {
 			log::warn!(
 				"conversation {}: this turn was let go; not saving",
 				self.tree.id
@@ -254,7 +256,9 @@ impl TurnState {
 
 	fn write(&mut self) {
 		self.tree.set_head(self.current_node_idx);
-		if let Err(e) = save_conversation(self.writer.as_ref(), &self.user, &mut self.tree) {
+		if let Err(e) =
+			save_conversation(self.app.writer.as_ref(), &self.user, &mut self.tree)
+		{
 			log::warn!("failed to save conversation {}: {}", self.tree.id, e);
 		}
 	}
@@ -273,9 +277,14 @@ impl TurnState {
 	/// grace) records nothing: it lost the pen with its place on the
 	/// registry, and its last words are dropped rather than written over a
 	/// successor's. It still ends, so whoever followed it is let go.
+	///
+	/// **And then the box asks who spoke while it was answering**
+	/// (`chain_after_turn`, `docs/tavla.md` §4): a mention that landed under
+	/// this turn is answered by the next one, so nothing a person says waits
+	/// for somebody to press something.
 	fn finish(&mut self, content: Option<String>, reasoning: Option<String>) {
 		self.closed = true;
-		if self.turns.finish(&self.turn) {
+		if self.app.turns.finish(&self.turn) {
 			let message =
 				Message::assistant(content.filter(|c| !c.is_empty())).with_reasoning(reasoning);
 			// A step that only thought still happened: every watching device
@@ -312,6 +321,8 @@ impl TurnState {
 			);
 		}
 		self.turn.end();
+		// After `end`, so the pen is free for the turn the chain rule starts.
+		chain_after_turn(&self.app, &self.turn, self.ip);
 	}
 
 	/// The way to this turn's files: where kurji is, whose token asks for
@@ -320,11 +331,11 @@ impl TurnState {
 	/// the turn is still stoppable.
 	fn resolver(&self) -> attachments::Resolver {
 		attachments::Resolver {
-			client: self.client.clone(),
-			kurji: self.config.kurji_url.clone(),
+			client: self.app.client.clone(),
+			kurji: self.app.config.kurji_url.clone(),
 			cookie: self.auth_cookie.clone(),
 			cache: self.media.clone(),
-			sees_images: self.config.sees_images(),
+			sees_images: self.app.config.sees_images(),
 		}
 	}
 
@@ -353,6 +364,16 @@ impl TurnState {
 		self.finish(Some(said + &note), Some(reasoning));
 	}
 
+	/// Re-point the anchor at the key the save just gave the node it names:
+	/// the door's was a placeholder, and both readers of the anchor want the
+	/// log's spelling (`Turn::set_anchor`).
+	fn reanchor(&self) {
+		let key = self
+			.current_node_idx
+			.map(|idx| self.tree.nodes[idx].key.clone());
+		self.turn.set_anchor(key);
+	}
+
 	/// The safety net: whatever path a loop took out, the turn ends closed.
 	fn close_if_open(&mut self) {
 		if !self.closed {
@@ -375,6 +396,132 @@ impl Drop for TurnState {
 			self.finish(None, None);
 		}
 	}
+}
+
+/// The refusal a room this person is not in gets — and a room nobody has
+/// saved gets it too, so the two are one answer and neither says a word about
+/// whether the other exists (`docs/tavla.md` §1).
+fn not_found() -> Response {
+	(StatusCode::NOT_FOUND, "No such conversation").into_response()
+}
+
+/// **The turn is over — does anybody need answering?** (`docs/tavla.md` §4,
+/// "A mention is never dropped".) Answers whether a turn was started.
+///
+/// The question is asked of the log the answer just landed in, and only about
+/// messages above the anchor the prompt ended at: everything there is
+/// something the answer says nothing about. The box answers a one-to-one's
+/// every message, as it always has, and a room's mentions only — `@` and the
+/// assistant's name — and nothing at all in a room it is not in.
+///
+/// **Why this cannot run away.** The check is about messages *above the
+/// anchor*, and every chained turn's own anchor is the head it starts from —
+/// so the box's own answer is never news to itself, and a second chained turn
+/// needs a second person to have spoken during the first. One turn per
+/// mention, and nobody has to press anything.
+fn chain_after_turn(app: &AppState, turn: &Turn, ip: IpAddr) -> bool {
+	let Some(writer) = app.writer.as_ref() else {
+		return false;
+	};
+	let folded = {
+		let guard = writer.spine.rlock();
+		spine::waiting_after(&guard, &turn.conversation, turn.anchor().as_deref())
+	};
+	let Some((room, waiting)) = folded else {
+		return false;
+	};
+	if waiting.is_empty() || !room.assistant {
+		return false;
+	}
+	// A room is the room's people and the box; a room of one is the one-to-one
+	// the box has always been in, where every message is addressed to it (§0).
+	let one_to_one = room.members.len() <= 1;
+	let name = knobs::text("assistant.name");
+	let waiting = waiting.into_iter().find(|unseen| {
+		one_to_one || mentions(unseen.message.content.as_deref().unwrap_or(""), &name)
+	});
+	let Some(unseen) = waiting else {
+		return false;
+	};
+	log::info!(
+		"conversation {}: {} spoke while the box was answering; starting the next turn",
+		turn.conversation,
+		unseen.member
+	);
+	spawn_chain(app.clone(), unseen.member, turn.conversation.clone(), ip);
+	true
+}
+
+/// **The box's own next turn** — the same loop a door runs, spawned, with no
+/// HTTP behind it (`docs/tavla.md` §4). The message is already saved, so the
+/// request carries none: the prompt is the whole head path, which is what an
+/// addressed turn reads.
+///
+/// **What it runs with, named**: the member who spoke, and nothing else of
+/// theirs. No token of theirs is in hand at this point in the turn — so a
+/// tool that acts for a person, and a media read at kurji, find no credential
+/// — and their caps and per-person tool narrowing are not either, so the
+/// box's own tool list governs. Everything else applies because it is the
+/// same loop: the context wall, the tool budget, TTL, Stop and the reaper.
+fn spawn_chain(app: AppState, member: String, conversation: String, ip: IpAddr) {
+	let claims = UserClaims {
+		user: member,
+		..Default::default()
+	};
+	let request = ChatRequest {
+		messages: Vec::new(),
+		tools: None,
+		conversation: Some(conversation),
+		anchor: None,
+		detach: true,
+		client_id: None,
+		extra: serde_json::json!({ "stream": true })
+			.as_object()
+			.cloned()
+			.unwrap_or_default(),
+	};
+	tokio::spawn(async move {
+		let _ = chat_endpoint(
+			State(app),
+			Extension(claims),
+			// The address the room was last heard from; the box's own turn has
+			// none of its own, and this is the one the turn it follows served.
+			ClientIp(ip),
+			HeaderMap::new(),
+			Json(request),
+		)
+		.await;
+	});
+}
+
+/// **The mention parse** (`docs/tavla.md` §0): the box's name behind an `@`.
+///
+/// Case-insensitive — people type `@lyra` whatever the name's case is — and
+/// the name has to end at a word boundary, so `@lyraxyz` and `@lyra@host` are
+/// somebody else's handle rather than the box being named. An assistant with
+/// no name cannot be named, and answers a room only if it is a room of one.
+pub fn mentions(text: &str, name: &str) -> bool {
+	let name = name.trim().to_lowercase();
+	if name.is_empty() {
+		return false;
+	}
+	let text = text.to_lowercase();
+	let mut from = 0;
+	while let Some(at) = text[from..].find('@') {
+		let start = from + at + 1;
+		if text[start..].starts_with(&name) {
+			let rest = &text[start + name.len()..];
+			let ends_here = rest
+				.chars()
+				.next()
+				.is_none_or(|c| !c.is_alphanumeric() && c != '_');
+			if ends_here {
+				return true;
+			}
+		}
+		from = start;
+	}
+	false
 }
 
 // ============================================================================
@@ -411,6 +558,42 @@ pub async fn chat_endpoint(
 	// turn's thinking before the last user message, where no model is promised it.
 	for m in &mut request.messages {
 		m.reasoning_content = None;
+	}
+
+	// **The door's membership question, before anything is written**
+	// (`docs/tavla.md` §1). A request that names a conversation names one of
+	// this person's; a room they are not in is answered exactly as a stranger
+	// is — the same 404, never a 403, and nothing said about whether it
+	// exists — while a well-formed id nobody has saved is the device-minted
+	// new chat the sync contract promises (`docs/tavla_sync.md`, Send).
+	// A retried send whose id the box has already taken is a no-op: the
+	// message is in the log, so the reply is the receipt the first send
+	// earned, and no second turn starts (`crate::once`).
+	if let Some(id) = request.conversation.as_deref() {
+		if !socket::valid_id(id) {
+			return (StatusCode::BAD_REQUEST, "That isn't a conversation id").into_response();
+		}
+		let mine = conversation::load_conversation(&user_claims.user, id).ok();
+		// What the log says about the id: the room (who may open it) and the
+		// version a receipt should carry. `None` is an id nobody has saved.
+		let held = spine::held_room(app.writer.as_ref(), id);
+		if mine.is_none()
+			&& held
+				.as_ref()
+				.is_some_and(|(room, _)| !room.members.contains(&user_claims.user))
+		{
+			return not_found();
+		}
+		if let Some(client_id) = request.client_id.as_deref().filter(|id| once::usable(id))
+			&& app.recent.seen(id, client_id)
+		{
+			let seq = mine
+				.map(|tree| tree.metrics.seq)
+				.or_else(|| held.map(|(_, seq)| seq))
+				.unwrap_or(0);
+			socket::ping_room(app.writer.as_ref(), id, &user_claims.user, "conversations");
+			return ends::receipt(id, seq);
+		}
 	}
 
 	// Sync with conversation tree
@@ -476,11 +659,11 @@ pub async fn chat_endpoint(
 		return full_response(limit);
 	}
 
-	// One turn per conversation: a second device asking while the first is
-	// still being answered waits, or stops it. Nothing was saved yet, so a
-	// refusal leaves no trace. The turn's pending message carries a node
-	// key minted free in the tree — nothing else adds nodes while a turn
-	// runs, so it is the very key the turn's first saved node will get.
+	// One turn per conversation (`docs/tavla.md` §4): the pen is the
+	// conversation's, so two people in a room share it. The turn's pending
+	// message carries a node key minted free in the tree — nothing else adds
+	// nodes while a turn runs, so it is the very key the turn's first saved
+	// node will get.
 	let anchor = current_node_idx.map(|i| tree.nodes[i].key.clone());
 	let turn = match app
 		.turns
@@ -488,40 +671,73 @@ pub async fn chat_endpoint(
 	{
 		Ok(turn) => turn,
 		Err(_) => {
-			return (
-				StatusCode::CONFLICT,
-				"Still answering that one. Wait for it, or stop it.",
-			)
-				.into_response();
+			// Somebody is answering. **A one-to-one still says so** — the
+			// second device waits, nothing saved (`docs/tavla_sync.md`, Send).
+			// A room does not: the second mention is *saved and queued*, never
+			// a 409 that loses a message — the turn on the pen answers it when
+			// it settles (`docs/tavla.md` §4).
+			let room = spine::held_room(app.writer.as_ref(), &tree.id)
+				.map_or_else(|| tree.metrics.room(&user_claims.user), |(room, _)| room);
+			if room.members.len() <= 1 {
+				return (
+					StatusCode::CONFLICT,
+					"Still answering that one. Wait for it, or stop it.",
+				)
+					.into_response();
+			}
+			if let Some(idx) = current_node_idx {
+				tree.set_head(Some(idx));
+			}
+			if let Err(e) =
+				conversation::save_conversation(app.writer.as_ref(), &user_claims.user, &mut tree)
+			{
+				log::warn!(
+					"couldn't save {}'s message into {}: {e}",
+					user_claims.user,
+					tree.id
+				);
+				return (StatusCode::INTERNAL_SERVER_ERROR, "Couldn't save that.")
+					.into_response();
+			}
+			if let Some(client_id) = request.client_id.as_deref() {
+				app.recent.remember(&tree.id, client_id);
+			}
+			log::info!(
+				"conversation {} is answering; {}'s message is saved and queued",
+				tree.id,
+				user_claims.user
+			);
+			return ends::receipt(&tree.id, tree.metrics.seq);
 		},
 	};
 
 	let mut state = TurnState {
-		client: app.client.clone(),
+		app: app.clone(),
 		// The address in force when the turn starts, not one read at boot.
 		upstream_url: dial_url(&app.config.upstream_url()),
 		request,
 		tree,
 		current_node_idx,
 		start_time,
-		config: app.config,
 		user: user_claims.user.clone(),
 		who: crate::tools::Asker::of(&user_claims),
 		ip: ip.0,
 		auth_cookie: auth_cookie(&headers),
 		media: Arc::new(Default::default()),
 		turn,
-		turns: app.turns.clone(),
-		writer: app.writer.clone(),
 		closed: false,
 		estimated_prompt: counted,
 		prompt_tokens: None,
 	};
 
 	// The turn is on the record before the first token: the user's message
-	// and the head land in the file, and the save's pings tell every device
-	// the sidebar moved and this conversation started answering.
+	// and the head land in the file, and the save's pings tell every member's
+	// device the sidebar moved and this conversation started answering.
 	state.save();
+	state.reanchor();
+	if let Some(client_id) = state.request.client_id.as_deref() {
+		app.recent.remember(&state.tree.id, client_id);
+	}
 
 	// A detached client follows the turn over the stream; this body only
 	// tells it where to look.
@@ -1113,7 +1329,7 @@ async fn run_stream_loop(mut state: TurnState) {
 			},
 		};
 		let response = tokio::select! {
-			r = post_upstream(&state.client, &url, &body) => match r {
+			r = post_upstream(&state.app.client, &url, &body) => match r {
 				Ok(res) => res,
 				Err(e) => {
 					state.finish_with_note(format!("\n\n{}", e));
@@ -1463,7 +1679,7 @@ async fn run_non_stream_loop(
 			return Err("Stopped".to_string());
 		}
 		let body = state.upstream_body(&state.request.clone()).await;
-		let response = post_upstream(&state.client, &url, &body).await?;
+		let response = post_upstream(&state.app.client, &url, &body).await?;
 		let (mut resp, tool_calls) = process_non_stream_response(response).await?;
 
 		// The same count the streaming half reads, off the whole reply's own
@@ -1636,10 +1852,10 @@ async fn execute_tool_batch(
 	let ctx = ToolContext {
 		image_gen_url: crate::config::model_images(),
 		upstream_small_url: crate::config::model_small(),
-		kurji_url: state.config.kurji_url.clone(),
-		lanli_url: state.config.lanli_url.clone(),
+		kurji_url: state.app.config.kurji_url.clone(),
+		lanli_url: state.app.config.lanli_url.clone(),
 		search_engines: crate::config::search_engines(),
-		probe_host: state.config.probe_host(),
+		probe_host: state.app.config.probe_host(),
 		user: state.user.clone(),
 		who: state.who.clone(),
 		auth_cookie: state.auth_cookie.clone(),
@@ -1832,7 +2048,7 @@ fn format_duration(ms: u128) -> String {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::types::Attachment;
+	use crate::{turns::Turns, types::Attachment};
 
 	fn delta(
 		index: u64,
@@ -1908,6 +2124,7 @@ mod tests {
 			conversation: Some(tree.id.clone()),
 			anchor: None,
 			detach: false,
+			client_id: None,
 			extra: serde_json::Map::new(),
 		};
 		let who = crate::tools::Asker {
@@ -1959,6 +2176,7 @@ mod tests {
 			conversation: Some(tree.id.clone()),
 			anchor: None,
 			detach: false,
+			client_id: None,
 			extra: serde_json::Map::new(),
 		};
 		let who = crate::tools::Asker {
@@ -2110,6 +2328,7 @@ mod tests {
 				branch,
 			}),
 			detach: false,
+			client_id: None,
 			extra: serde_json::Map::new(),
 		}
 	}
@@ -2200,6 +2419,7 @@ mod tests {
 			conversation: Some("anchor_test".to_string()),
 			anchor: None,
 			detach: false,
+			client_id: None,
 			extra: serde_json::Map::new(),
 		};
 		let (idx, cursor) = resolve_insertion_point(&tree, &request, true);
@@ -2223,6 +2443,7 @@ mod tests {
 			conversation: None,
 			anchor: None,
 			detach: false,
+			client_id: None,
 			extra: extra.as_object().cloned().unwrap_or_default(),
 		}
 	}
@@ -2240,6 +2461,7 @@ mod tests {
 			conversation: Some(id.clone()),
 			anchor: None,
 			detach: true,
+			client_id: None,
 			extra: serde_json::Map::new(),
 		};
 		// (Nothing is written: `sync_conversation_tree` only reads.)
@@ -2457,6 +2679,38 @@ mod tests {
 		);
 	}
 
+	/// **The mention parse** (`docs/tavla.md` §0): the box's name behind an
+	/// `@`. Case-insensitive, and the name has to end at a word boundary — a
+	/// longer handle that only starts with the name is somebody else's.
+	#[test]
+	fn a_mention_is_the_boxes_name_after_an_at() {
+		for yes in [
+			"@lyra",
+			"@Lyra",
+			"hey @lyra!",
+			"@LYRA, are you there?",
+			"thanks @lyra.",
+			"(@lyra)",
+		] {
+			assert!(mentions(yes, "Lyra"), "{yes:?}");
+		}
+		for no in [
+			"@lyraxyz",
+			"@lyra_bot",
+			"lyra",
+			"@ly",
+			"@",
+			"mail bob@example.com",
+			"",
+		] {
+			assert!(!mentions(no, "Lyra"), "{no:?}");
+		}
+		// The name is a knob a keeper turns: spaces are trimmed, and an
+		// assistant with no name cannot be named at all.
+		assert!(mentions("@lyra", "  Lyra  "));
+		assert!(!mentions("@anything", "   "));
+	}
+
 	/// **Nothing is refused until the wall is real.** A first question is never
 	/// turned away, a chat with nothing older to drop is never told to drop
 	/// something, and zero means no wall at all — the three promises the refusal
@@ -2557,28 +2811,31 @@ mod tests {
 	}
 
 	/// A turn's loop state the way `chat_endpoint` builds one, over a tree
-	/// with one user message — enough to be dropped.
+	/// with one user message — enough to be dropped. The box's state is a
+	/// bare one: no node key (saves stay file-only), no upstream.
 	fn scaffold(turns: &Arc<Turns>, user: &str, id: &str) -> TurnState {
 		let mut tree = ConversationTree::new(id.to_string(), Default::default());
 		let idx = tree.add_node(None, Message::user("hi"));
 		let anchor = Some(tree.nodes[idx].key.clone());
 		let turn = turns.start(user, id, anchor, tree.mint_key()).unwrap();
 		TurnState {
-			client: crate::config::build_http_client(&AppConfig::default()),
+			app: AppState {
+				turns: turns.clone(),
+				writer: None,
+				recent: crate::once::Once::new(),
+				..crate::test_env::state()
+			},
 			upstream_url: None,
 			request: request_with(serde_json::json!({})),
 			tree,
 			current_node_idx: Some(idx),
 			start_time: Instant::now(),
-			config: Arc::new(AppConfig::default()),
 			user: user.to_string(),
 			who: Default::default(),
 			ip: IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
 			auth_cookie: None,
 			media: Arc::new(Default::default()),
 			turn,
-			turns: turns.clone(),
-			writer: None,
 			closed: false,
 			estimated_prompt: 0,
 			prompt_tokens: None,
@@ -2595,10 +2852,7 @@ mod tests {
 		let state = scaffold(&turns, user, id);
 		let turn = state.turn.clone();
 		drop(state);
-		assert!(
-			!turns.is_running(user, id),
-			"a dropped loop leaves the registry"
-		);
+		assert!(!turns.is_running(id), "a dropped loop leaves the registry");
 		assert!(turn.is_done(), "and lets whoever followed it go");
 
 		// Panicked: the task unwinds, and the same guard runs on the way.
@@ -2609,7 +2863,7 @@ mod tests {
 			panic!("a bug in the loop");
 		});
 		assert!(job.await.unwrap_err().is_panic());
-		assert!(!turns.is_running(user, id));
+		assert!(!turns.is_running(id));
 		assert!(turn.is_done());
 	}
 }

@@ -120,6 +120,7 @@ async fn rig(bodies: Bodies, gate: Arc<Semaphore>) -> AppState {
 		shutdown_rx: tokio::sync::watch::channel(()).1,
 		// No node key in a test process: saves stay file-only here.
 		writer: None,
+		recent: crate::once::Once::new(),
 	}
 }
 
@@ -148,6 +149,7 @@ async fn send(app: &AppState, id: &str, text: &str) -> (StatusCode, Value) {
 		conversation: Some(id.to_string()),
 		anchor: None,
 		detach: true,
+		client_id: None,
 		extra: serde_json::Map::new(),
 	};
 	let resp = proxy::chat_endpoint(
@@ -541,6 +543,7 @@ async fn a_plain_openai_client_still_streams_sse_on_the_post() {
 		conversation: Some(id.clone()),
 		anchor: None,
 		detach: false,
+		client_id: None,
 		extra: serde_json::Map::new(),
 	};
 	let resp = proxy::chat_endpoint(

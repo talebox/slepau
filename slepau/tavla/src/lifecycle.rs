@@ -43,6 +43,10 @@ use crate::{
 
 const USER: &str = "lifecycle_tester";
 
+/// The other member of a test's room. A valid username (`auth::User::new`),
+/// and nobody a real box has.
+const ROOMMATE: &str = "roommate";
+
 // ============================================================================
 // The rig: the real router, a session minted by the box key
 // ============================================================================
@@ -74,7 +78,27 @@ fn state(config: AppConfig) -> AppState {
 		shutdown_rx: watch::channel(()).1,
 		// No node key in a test process: saves stay file-only here.
 		writer: None,
+		recent: crate::once::Once::new(),
 	}
+}
+
+/// The same, with a log behind it — a writer over a scratch spine, so the
+/// turns, messages and watermarks a test drives land as facts and the fold is
+/// there to ask (`docs/tavla.md` §4). The guard comes back so the scratch
+/// folder lives as long as the test does.
+fn logged(config: AppConfig, name: &str) -> (AppState, common::test_env::TmpDir) {
+	let dir = common::test_env::TmpDir::new("tavla_lifecycle", name);
+	let spine = Arc::new(std::sync::RwLock::new(Arc::new(
+		crate::conversation::spine::boot_at(&dir.join("tavla.spine.redb")),
+	)));
+	let state = AppState {
+		writer: Some(crate::conversation::spine::Writer {
+			spine,
+			box_name: "box".into(),
+		}),
+		..state(config)
+	};
+	(state, dir)
 }
 
 /// The real router over a state whose upstream is `upstream`.
@@ -279,9 +303,13 @@ fn bodies(rxs: impl IntoIterator<Item = mpsc::UnboundedReceiver<Bytes>>) -> Bodi
 	Arc::new(Mutex::new(VecDeque::from_iter(rxs)))
 }
 
-fn claims() -> UserClaims {
+fn claims() -> UserClaims { claims_of(USER) }
+
+/// The claims a member's device carries — the same shape a verified token
+/// gives (`Asker::of` reads exactly these fields).
+fn claims_of(user: &str) -> UserClaims {
 	UserClaims {
-		user: USER.to_string(),
+		user: user.to_string(),
 		..Default::default()
 	}
 }
@@ -296,17 +324,31 @@ fn send(
 	detach: bool,
 	stream: bool,
 ) -> impl Future<Output = Response> {
+	send_as(app, USER, id, text, detach, stream)
+}
+
+/// The same, for whoever is asking — a room has more than one member.
+fn send_as(
+	app: &AppState,
+	user: &str,
+	id: &str,
+	text: &str,
+	detach: bool,
+	stream: bool,
+) -> impl Future<Output = Response> {
 	let request = ChatRequest {
 		messages: vec![Message::user(text)],
 		tools: None,
 		conversation: Some(id.to_string()),
 		anchor: None,
 		detach,
+		client_id: None,
 		extra: json!({ "stream": stream }).as_object().cloned().unwrap(),
 	};
+	let claims = claims_of(user);
 	proxy::chat_endpoint(
 		State(app.clone()),
-		Extension(claims()),
+		Extension(claims),
 		ClientIp(IpAddr::V4(Ipv4Addr::LOCALHOST)),
 		HeaderMap::new(),
 		Json(request),
@@ -340,7 +382,7 @@ fn fetch(turns: &Arc<Turns>, id: &str) -> Value {
 /// Poll until the conversation is free, or say what it was doing.
 async fn settled(app: &AppState, id: &str) {
 	for _ in 0..600 {
-		if !app.turns.is_running(USER, id) {
+		if !app.turns.is_running(id) {
 			return;
 		}
 		tokio::time::sleep(Duration::from_millis(5)).await;
@@ -462,6 +504,7 @@ async fn thinking_a_client_sends_never_reaches_the_model() {
 		conversation: Some(id.clone()),
 		anchor: None,
 		detach: true,
+		client_id: None,
 		extra: serde_json::Map::new(),
 	};
 	let res = proxy::chat_endpoint(
@@ -607,7 +650,7 @@ async fn a_client_that_hangs_up_mid_answer_still_gets_it_saved() {
 		"the model hasn't answered, so the POST is still open"
 	);
 	assert!(
-		app.turns.is_running(USER, &id),
+		app.turns.is_running(&id),
 		"the turn is the box's, not the connection's"
 	);
 
@@ -668,6 +711,7 @@ async fn an_attachment_reaches_the_model_and_the_transcript_keeps_it() {
 		conversation: Some(id.clone()),
 		anchor: None,
 		detach: true,
+		client_id: None,
 		extra: serde_json::Map::new(),
 	};
 	let res = proxy::chat_endpoint(
@@ -729,11 +773,11 @@ async fn a_turn_silent_past_the_ttl_is_reaped() {
 	tokio::time::sleep(Duration::from_millis(30)).await;
 	fresh.note("still here");
 
-	let reaped = turns.reap(Duration::from_millis(10));
+	let reaped = turns.reap(Duration::from_millis(10), None);
 	assert_eq!(reaped.len(), 1, "silence is what gets reaped, not age");
 	assert!(Arc::ptr_eq(&reaped[0], &stale));
-	assert!(!turns.is_running(USER, "babab"));
-	assert!(turns.is_running(USER, "dabab"));
+	assert!(!turns.is_running("babab"));
+	assert!(turns.is_running("dabab"));
 	// The reaped turn is told, and anyone following it is let go.
 	assert!(stale.is_cancelled());
 	assert!(stale.is_done());
@@ -747,20 +791,25 @@ async fn a_turn_silent_past_the_ttl_is_reaped() {
 #[tokio::test(start_paused = true)]
 async fn stop_frees_a_turn_that_wont_finish() {
 	let app = state(AppConfig::default());
-	// A turn with nothing behind it: whatever drove it is gone.
-	let id = "babab_dabab";
-	let turn = app.turns.start(USER, id, None, "bafab".into()).unwrap();
+	// A conversation this member has — the door checks membership before it
+	// looks for a turn (`conversation::open_conversation`) — and a turn in it
+	// with nothing behind it: whatever drove it is gone.
+	let id = fresh_id(0x5709_0001);
+	let mut tree = conversation::ConversationTree::new(id.clone(), Default::default());
+	tree.add_node(None, Message::user("still there?"));
+	conversation::save_conversation(None, USER, &mut tree).unwrap();
+	let turn = app.turns.start(USER, &id, None, "bafab".into()).unwrap();
 
 	let res = ends::stop_turn(
 		State(app.clone()),
 		Extension(claims()),
-		AxumPath(id.to_string()),
+		AxumPath(id.clone()),
 	)
 	.await;
 	assert_eq!(res.status(), StatusCode::OK);
 	assert!(turn.is_cancelled());
 	assert!(
-		!app.turns.is_running(USER, id),
+		!app.turns.is_running(&id),
 		"Stop frees the conversation even when nothing answers the signal"
 	);
 	assert!(turn.is_done());
@@ -804,4 +853,201 @@ async fn an_upstream_that_goes_silent_mid_answer_keeps_the_partial() {
 	assert!(said.starts_with("42 is"), "what was said is kept: {said:?}");
 	assert!(said.contains("Five minutes"), "{said:?}");
 	drop(tx);
+}
+
+// ============================================================================
+// The room: two people, one pen, and the box in the middle
+// ============================================================================
+
+/// A room landed on this box, with both members' copies and the register in
+/// the log (`docs/tavla.md` §1). Answers nothing; the caller keeps its keys.
+fn room(app: &AppState, id: &str, text: &str) {
+	let mut tree = conversation::ConversationTree::new(id.to_string(), Default::default());
+	let first = tree.add_node(None, Message::user(text));
+	tree.set_head(Some(first));
+	tree.metrics.members = Some(vec![USER.to_string(), ROOMMATE.to_string()]);
+	tree.metrics.assistant = Some(true);
+	conversation::save_conversation(app.writer.as_ref(), USER, &mut tree).unwrap();
+}
+
+/// The words a transcript view shows, in order.
+fn said(v: &serde_json::Value) -> Vec<String> {
+	v["messages"]
+		.as_array()
+		.map(|ms| {
+			ms.iter()
+				.map(|m| {
+					m["content"]
+						.as_str()
+						.map(str::to_string)
+						.unwrap_or_else(|| serde_json::to_string(m).unwrap())
+				})
+				.collect()
+		})
+		.unwrap_or_default()
+}
+
+/// **A room's head is the newest message** (`docs/tavla.md` §4 — step 2's
+/// vocabulary cell, asserted where a turn's save meets a mid-turn message).
+///
+/// The box is answering the tester's question; the roommate says something
+/// through the plain door — no 409, no turn, just a save — and when the turn
+/// settles its answer hangs **under** that message rather than off its own
+/// anchor: every message keeps its place, the head register names the newest
+/// word, and the box starts the next turn itself for the mention the first
+/// answer does not cover ("a mention is never dropped").
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rooms_head_is_the_newest_message() {
+	let _keep_sender_alive = pings();
+	let id = fresh_id(0x21FE_0009);
+	let (upstream, mut seen) = recording(vec![
+		scripted_frames(&[json!({ "choices": [{ "delta": { "content": "Sunny." } }] })]),
+		scripted_frames(&[
+			json!({ "choices": [{ "delta": { "content": "The news is good." } }] }),
+		]),
+	])
+	.await;
+	let (app, _dir) = logged(quick(&upstream), "room_head");
+	room(&app, &id, "good morning");
+
+	// The tester asks: the turn takes the pen and streams.
+	let res = send(&app, &id, "what's the weather?", true, true).await;
+	assert_eq!(res.status(), StatusCode::ACCEPTED);
+	// The door takes the pen before it answers, so the turn is on the record
+	// the moment the receipt is.
+	assert!(app.turns.is_running(&id), "the turn took the pen");
+
+	// The roommate speaks while the box is answering. The plain door saves it,
+	// and touches no model of its own.
+	let name = common::knobs::text("assistant.name");
+	let mention = format!("@{name} and the news?");
+	let res = ends::post_message(
+		State(app.clone()),
+		Extension(claims_of(ROOMMATE)),
+		AxumPath(id.clone()),
+		Json(ends::MessageBody {
+			text: mention.clone(),
+			attachments: Vec::new(),
+			client_id: Some("d-1".into()),
+		}),
+	)
+	.await;
+	assert_eq!(res.status(), StatusCode::ACCEPTED);
+
+	// Both turns settle: the first answer, then the box's own, for the mention
+	// the first one does not cover.
+	let v = view_when(&app, &id, |v| {
+		v["pending"].is_null()
+			&& said(v).len() == 4
+			&& said(v)[3].contains("The news is good.")
+	})
+	.await;
+	let msgs = v["messages"].as_array().unwrap();
+	assert_eq!(msgs[0]["content"], json!("good morning"));
+	assert_eq!(msgs[1]["content"], json!("what's the weather?"));
+	assert_eq!(
+		msgs[2]["content"],
+		json!(mention),
+		"the mention keeps its place in the room"
+	);
+	// Two assistant nodes in a row render as one message (the transcript's own
+	// rule), and they are in the order they were said: the answer that does
+	// not cover the mention first, then the box's own.
+	assert_eq!(
+		msgs[3]["content"],
+		json!("Sunny.The news is good."),
+		"the answer lands after the message it never saw"
+	);
+	assert_eq!(
+		v["head"], msgs[3]["node"],
+		"the head register names the newest message"
+	);
+
+	// The chained turn read the whole head path: the roommate's words are in
+	// its prompt, and were not in the first turn's.
+	let first = seen.recv().await.expect("the first turn's body");
+	let second = seen.recv().await.expect("the box's own turn's body");
+	assert!(!first.to_string().contains(&mention), "{first}");
+	assert!(second.to_string().contains(&mention), "{second}");
+
+	// And that is all: the second answer covers the mention, so the box does
+	// not start a third turn chasing its own words (the chain's guard).
+	tokio::time::sleep(Duration::from_millis(50)).await;
+	assert!(!app.turns.is_running(&id));
+	assert_eq!(said(&fetch(&app.turns, &id)).len(), 4);
+}
+
+/// **The pen is the conversation's** (`docs/tavla.md` §4): while the box is
+/// answering, a room's second send is *saved and queued* — never a 409 that
+/// loses a message — where a one-to-one keeps the sync contract's 409 and
+/// saves nothing (`docs/tavla_sync.md`, Send).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rooms_second_send_is_saved_and_queued_where_a_one_to_one_is_409() {
+	let _keep_sender_alive = pings();
+	// A box that accepts and never answers: the pen stays taken for as long as
+	// the test needs it, and every message is answered by nobody.
+	let (app, _dir) = logged(quick(&black_hole().await), "second_send");
+
+	// The room.
+	let room_id = fresh_id(0x21FE_000A);
+	room(&app, &room_id, "first words");
+	assert_eq!(
+		send(&app, &room_id, "what's the weather?", true, true)
+			.await
+			.status(),
+		StatusCode::ACCEPTED
+	);
+	assert!(app.turns.is_running(&room_id), "the turn took the pen");
+
+	let res = send_as(
+		&app,
+		ROOMMATE,
+		&room_id,
+		"@anybody about the news?",
+		true,
+		true,
+	)
+	.await;
+	assert_eq!(
+		res.status(),
+		StatusCode::ACCEPTED,
+		"a room's second mention is saved and queued, never refused"
+	);
+	// The message is saved: the log holds it and the file is the log's view.
+	// (A device's fetch still cuts at the running turn's anchor — the `pending`
+	// cut, `docs/tavla_sync.md` — so it is in the room the moment that turn
+	// settles, which is exactly what the head move buys.)
+	let file = std::fs::read_to_string(
+		crate::config::data_dir()
+			.join("conversations")
+			.join(ROOMMATE)
+			.join(format!("{room_id}.md")),
+	)
+	.unwrap();
+	assert!(file.contains("@anybody about the news?"), "{file}");
+	assert!(
+		app.turns.is_running(&room_id),
+		"one turn, which the room shares"
+	);
+
+	// The one-to-one, the same second send: 409, nothing saved.
+	let dm_id = fresh_id(0x21FE_000B);
+	assert_eq!(
+		send(&app, &dm_id, "hello?", true, true).await.status(),
+		StatusCode::ACCEPTED
+	);
+	assert!(app.turns.is_running(&dm_id), "the turn took the pen");
+	let res = send(&app, &dm_id, "are you there?", true, true).await;
+	assert_eq!(res.status(), StatusCode::CONFLICT);
+	let file = std::fs::read_to_string(
+		crate::config::data_dir()
+			.join("conversations")
+			.join(USER)
+			.join(format!("{dm_id}.md")),
+	)
+	.unwrap();
+	assert!(
+		!file.contains("are you there?"),
+		"a refused send saves nothing: {file}"
+	);
 }

@@ -39,6 +39,7 @@ use axum::{
 use common::{
 	knobs,
 	socket::{ResourceMessage, ResourceSender, SocketMessage, SocketOpts, upgrade_socket},
+	utils::LockRecover,
 };
 use serde::{Deserialize, Serialize};
 
@@ -59,11 +60,39 @@ pub fn set_sender(tx: ResourceSender) { SENDER.set(tx).ok(); }
 
 /// Tell `user`'s devices that `resource` changed, so the ones watching it
 /// re-request it. Nobody else hears it, and it carries no value.
-pub fn ping(user: &str, resource: &str) {
+pub fn ping(user: &str, resource: &str) { ping_users([user], resource); }
+
+/// [`ping`] for a set of people in one message — a room's members, or a
+/// member's own devices and nobody else's (`docs/tavla.md` §2). Pings carry
+/// no value; a ping means "refetch" (`docs/tavla_sync.md`).
+pub fn ping_users<'a>(users: impl IntoIterator<Item = &'a str>, resource: &str) {
 	if let Some(tx) = SENDER.get() {
-		let users: HashSet<String> = HashSet::from([user.to_string()]);
+		let users: HashSet<String> = users.into_iter().map(str::to_string).collect();
+		if users.is_empty() {
+			return;
+		}
 		tx.send(ResourceMessage::from((resource, users))).ok();
 	}
+}
+
+/// Ping **every member of `conversation`'s room** — the people a durable
+/// change is theirs as well as the caller's (`docs/tavla.md` §2/§6). The room
+/// comes from the log this box writes to; a box without one, or a
+/// conversation it does not hold, falls back to `fallback` alone (the person
+/// whose device is asking).
+pub fn ping_room(
+	writer: Option<&crate::conversation::spine::Writer>,
+	conversation: &str,
+	fallback: &str,
+	resource: &str,
+) {
+	let Some(writer) = writer else {
+		return ping(fallback, resource);
+	};
+	let guard = writer.spine.rlock();
+	let members = guard.fold().members_of(conversation, fallback);
+	drop(guard);
+	ping_users(members.iter().map(String::as_str), resource);
 }
 
 /// The socket options tavla's `/stream` runs with: plain text, no pool
@@ -113,7 +142,7 @@ pub fn dispatch(
 	if resource == "conversations" {
 		let rows: Vec<view::Summary> = list_conversations(user)
 			.iter()
-			.map(|t| view::summary(t, turns.is_running(user, &t.id)))
+			.map(|t| view::summary(t, turns.is_running(&t.id)))
 			.collect();
 		return Ok(Some((&rows).into()));
 	}
@@ -121,6 +150,17 @@ pub fn dispatch(
 		if !valid_id(id) {
 			return Err("That isn't a conversation id".to_string());
 		}
+		// **Membership is the folder, and the copy's own room line**
+		// (`docs/tavla.md` §1/§2). The transcript is read under the asking
+		// member's own name, and the fold writes one copy per member — each
+		// naming the room — and takes it away from a member the room let go.
+		// So a room this member is not in answers exactly what a chat nobody
+		// has saved yet answers: the empty transcript, never an error and
+		// never a word about whether the room exists. A file that says nothing
+		// about a room is §1's special case — one person's chat, the one this
+		// copy is for. (The doors ask the *log* as well, through
+		// `conversation::open_conversation`; the view's own wall is this one,
+		// because a fetch mid-turn is ~4/s and the fold is not.)
 		let tree = match load_conversation(user, id) {
 			Ok(tree) => tree,
 			// A chat exists once its first send saves; until then a minted
@@ -130,10 +170,20 @@ pub fn dispatch(
 			},
 			Err(_) => return Err(format!("No conversation {id}")),
 		};
-		let running = turns.get(user, id);
+		if let Some(members) = &tree.metrics.members
+			&& !members.iter().any(|member| member == user)
+		{
+			let empty = ConversationTree::new(id.to_string(), Default::default());
+			return Ok(Some((&view::transcript(&empty, None)).into()));
+		}
+		let running = turns.get(id);
+		// The anchor names the node the prompt ended at, in the log's own
+		// spelling (`Turn::anchor`) — the cut that keeps a node from being in
+		// `messages` and `pending` at once.
+		let anchor = running.as_ref().and_then(|t| t.anchor());
 		let transcript = view::transcript(
 			&tree,
-			running.as_ref().map(|t| (t.anchor.as_deref(), t.pending())),
+			running.as_ref().map(|t| (anchor.as_deref(), t.pending())),
 		);
 		return Ok(Some((&transcript).into()));
 	}

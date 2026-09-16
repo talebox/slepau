@@ -1045,6 +1045,7 @@ mod tests {
 			conversation: Some("babab_babab".into()),
 			anchor: None,
 			detach: true,
+			client_id: None,
 			extra: serde_json::Map::new(),
 		}
 	}

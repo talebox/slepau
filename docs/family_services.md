@@ -359,10 +359,26 @@ none, a save lands the room. **No wipe is needed for this change:** no
 `Owned` is ever persisted (tavla's `export` is empty and the files are its
 view), old facts fold unchanged, and a file without the room's lines reads
 as the special case — `.tmp/tavla` may be wiped as §1's wave hygiene,
-nothing reads wrong if it is not. **Named residue (step 2's):** the doors
-and their membership checks, `Turns` keyed by conversation, and
-`relay.rs`'s ping, which still pings `op.user()` — for a room that is the
-owner, not the members.
+nothing reads wrong if it is not. **Named residue (step 2's, since
+built):** the doors and their membership checks, `Turns` keyed by
+conversation, and `relay.rs`'s ping, which still pings `op.user()` — for a
+room that is the owner, not the members (see below).
+
+**What a save does to a log a message just landed in** (`docs/tavla.md` §4).
+A save hangs its new nodes under **the newest node the log holds**, so an
+answer never buries a message that landed while the box was working, and a
+tree loaded before that message never moves the head register back onto the
+older one. The registers — head, title, effort, the room — are written under
+the conversation's **owner**, whichever member's save moved them: register
+order is `(counter, author, op_id)` and counters are per author, so written
+under the saver, whoever has said the most would out-vote every later save
+and could leave a message off the head path. After a turn settles the box
+asks what landed above the prompt's anchor and starts the next turn itself
+for a person's mention (`spine::waiting_after` and `proxy::chain_after_turn`
+are its two halves). A device-minted message id is remembered per
+conversation **in memory** (`once.rs`, a ring of 4096): a retry after a lost
+reply saves nothing and answers the same receipt, and a restart forgets the
+ids — the residue is one duplicate the room can see and delete.
 
 ## kurji — records are facts, bytes are blobs
 

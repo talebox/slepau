@@ -10,7 +10,7 @@ mod tests;
 
 pub use manager::{
 	delete_conversation, get_or_create_conversation, list_conversations, load_conversation,
-	new_metrics, save_conversation,
+	new_metrics, open_conversation, save_conversation,
 };
 pub use proquint::{
 	hash_str_to_proquint, is_u32_proquint, proquint_to_u16, u16_to_proquint,

@@ -15,9 +15,11 @@
 //! the POST that started the turn. No replay, no indices: that reader
 //! subscribes before the first token.
 //!
-//! The registry holds one turn per conversation per user: the second
-//! device asking the same conversation to answer while it already is gets
-//! a 409, and the file save is never raced.
+//! The registry holds one turn per conversation: the second device asking the
+//! same conversation to answer while it already is gets a 409 in a one-to-one,
+//! and the file save is never raced. A room shares the one pen — the second
+//! mention is saved and queued, and the pen is the conversation's, never a
+//! person's (`docs/tavla.md` §4).
 //!
 //! The record is also the pen: only the turn on it writes the file. A
 //! loop that panics or is torn down frees it on the way out
@@ -32,12 +34,15 @@ use std::{
 };
 
 use bytes::Bytes;
-use common::utils::{MutexRecover, get_secs};
+use common::utils::{LockRecover, MutexRecover, get_secs};
 use futures::Stream;
 use tokio::sync::{broadcast, watch};
 
 use crate::{
-	conversation::view::{Part, Pending, ToolView, ViewMessage, ViewRole},
+	conversation::{
+		spine::Writer,
+		view::{Part, Pending, ToolView, ViewMessage, ViewRole},
+	},
 	socket,
 	types::ToolCall,
 };
@@ -128,12 +133,18 @@ impl PendingState {
 }
 
 pub struct Turn {
+	/// The member this turn runs for: whose tools, whose media, whose answer.
+	/// The *pen* is not theirs — it is the conversation's (`docs/tavla.md` §4).
 	pub user: String,
 	pub conversation: String,
-	/// Key of the node this turn continues from — the last message the
-	/// tree had before it. The transcript view stops here while the turn
-	/// runs; `pending` is the rest.
-	pub anchor: Option<String>,
+	/// Key of the node this turn continues from — the last message the tree had
+	/// before it, in **the log's own spelling**. The door mints a placeholder
+	/// (`tree.mint_key`) and the first save rekeys it to its content-derived
+	/// one, so the door re-points this the moment the save lands
+	/// (`TurnState::reanchor`). Two readers want the key the log holds: the
+	/// transcript view, which stops here while the turn runs, and the chain
+	/// rule, which asks what landed above it (`docs/tavla.md` §4).
+	anchor: Mutex<Option<String>>,
 	pending: Mutex<PendingState>,
 	/// SSE frames for the plain OpenAI client that may be reading the POST
 	/// which started this turn. Detached turns have no receiver and every
@@ -152,7 +163,7 @@ impl std::fmt::Debug for Turn {
 		f.debug_struct("Turn")
 			.field("user", &self.user)
 			.field("conversation", &self.conversation)
-			.field("anchor", &self.anchor)
+			.field("anchor", &self.anchor())
 			.field("said", &self.pending.lock().map(|p| p.msg.content.len()))
 			.field("done", &self.is_done())
 			.field("cancelled", &self.is_cancelled())
@@ -161,6 +172,16 @@ impl std::fmt::Debug for Turn {
 }
 
 impl Turn {
+	/// The node this turn continues from, in the log's own spelling — `None`
+	/// for a conversation's first turn, where nothing came before.
+	pub fn anchor(&self) -> Option<String> { self.anchor.mlock().clone() }
+
+	/// Re-point the anchor after a save rekeyed the node it names. The door's
+	/// key was a placeholder (`tree.mint_key`), and the drift is what
+	/// `docs/tavla.md` §9 P1 names: "the key is a placeholder, not a promise —
+	/// the save rekeys".
+	pub fn set_anchor(&self, key: Option<String>) { *self.anchor.mlock() = key; }
+
 	/// `node` is the key `pending` carries — minted free in the tree, so it
 	/// never collides with a saved message's node. It is a placeholder, not a
 	/// promise: through a writer the finishing save rekeys the answer to its
@@ -178,7 +199,7 @@ impl Turn {
 		Arc::new(Self {
 			user: user.to_string(),
 			conversation: conversation.to_string(),
-			anchor,
+			anchor: Mutex::new(anchor),
 			pending: Mutex::new(PendingState {
 				msg: ViewMessage {
 					role: ViewRole::Assistant,
@@ -419,14 +440,18 @@ fn delta_json(content: &str, thinking: bool) -> serde_json::Value {
 
 #[derive(Default)]
 pub struct Turns {
-	inner: Mutex<HashMap<(String, String), Arc<Turn>>>,
+	/// One pen per **conversation** (`docs/tavla.md` §4): two people in a room
+	/// share it, so the second mention is never a 409 that loses a message.
+	inner: Mutex<HashMap<String, Arc<Turn>>>,
 }
 
 impl Turns {
 	pub fn new() -> Arc<Self> { Arc::new(Self::default()) }
 
 	/// Register a turn for `conversation`, or hand back the one already
-	/// running there. `node` is the key its `pending` will carry.
+	/// running there. `user` rides the turn (whose tools, whose media, whose
+	/// answer this is); the pen is the conversation's. `node` is the key its
+	/// `pending` will carry.
 	pub fn start(
 		&self,
 		user: &str,
@@ -435,7 +460,7 @@ impl Turns {
 		node: String,
 	) -> Result<Arc<Turn>, Arc<Turn>> {
 		let mut map = self.inner.mlock();
-		let key = (user.to_string(), conversation.to_string());
+		let key = conversation.to_string();
 		if let Some(running) = map.get(&key) {
 			return Err(running.clone());
 		}
@@ -444,16 +469,12 @@ impl Turns {
 		Ok(turn)
 	}
 
-	pub fn get(&self, user: &str, conversation: &str) -> Option<Arc<Turn>> {
-		self
-			.inner
-			.mlock()
-			.get(&(user.to_string(), conversation.to_string()))
-			.cloned()
+	pub fn get(&self, conversation: &str) -> Option<Arc<Turn>> {
+		self.inner.mlock().get(conversation).cloned()
 	}
 
-	pub fn is_running(&self, user: &str, conversation: &str) -> bool {
-		self.get(user, conversation).is_some()
+	pub fn is_running(&self, conversation: &str) -> bool {
+		self.get(conversation).is_some()
 	}
 
 	/// Is `turn` still the one on record for its conversation? The record
@@ -463,7 +484,7 @@ impl Turns {
 		self
 			.inner
 			.mlock()
-			.get(&(turn.user.clone(), turn.conversation.clone()))
+			.get(&turn.conversation)
 			.is_some_and(|t| Arc::ptr_eq(t, turn))
 	}
 
@@ -471,9 +492,11 @@ impl Turns {
 	/// a slow finish never evicts a successor. Answers whether it was.
 	pub fn finish(&self, turn: &Arc<Turn>) -> bool {
 		let mut map = self.inner.mlock();
-		let key = (turn.user.clone(), turn.conversation.clone());
-		if map.get(&key).is_some_and(|t| Arc::ptr_eq(t, turn)) {
-			map.remove(&key);
+		if map
+			.get(&turn.conversation)
+			.is_some_and(|t| Arc::ptr_eq(t, turn))
+		{
+			map.remove(&turn.conversation);
 			return true;
 		}
 		false
@@ -481,9 +504,10 @@ impl Turns {
 
 	/// Take every turn silent for `ttl` or longer off the registry: each
 	/// is told to stop (a loop still out there ends without the pen),
-	/// its followers are let go, and the user's devices refetch. Answers
+	/// its followers are let go, and every member's devices refetch — the
+	/// transcript they were watching is no longer answering. Answers
 	/// what was reaped.
-	pub fn reap(&self, ttl: Duration) -> Vec<Arc<Turn>> {
+	pub fn reap(&self, ttl: Duration, writer: Option<&Writer>) -> Vec<Arc<Turn>> {
 		let stale: Vec<Arc<Turn>> = {
 			let mut map = self.inner.mlock();
 			let keys: Vec<_> = map
@@ -501,15 +525,23 @@ impl Turns {
 			);
 			turn.cancel();
 			turn.end();
-			socket::ping(&turn.user, "conversations");
-			socket::ping(&turn.user, &format!("conversations/{}", turn.conversation));
+			let members = room(writer, turn);
+			socket::ping_users(members.iter().map(String::as_str), "conversations");
+			socket::ping_users(
+				members.iter().map(String::as_str),
+				&format!("conversations/{}", turn.conversation),
+			);
 		}
 		stale
 	}
 
 	/// The reaper: every [`REAP_EVERY`], [`reap`](Self::reap) what has
 	/// been silent for [`TURN_TTL`]. Runs until shutdown.
-	pub async fn reaper(self: Arc<Self>, mut shutdown_rx: watch::Receiver<()>) {
+	pub async fn reaper(
+		self: Arc<Self>,
+		writer: Option<Writer>,
+		mut shutdown_rx: watch::Receiver<()>,
+	) {
 		let mut tick = tokio::time::interval(REAP_EVERY);
 		// The first tick is immediate, and nothing is running at boot.
 		tick.tick().await;
@@ -517,11 +549,24 @@ impl Turns {
 			tokio::select! {
 				_ = shutdown_rx.changed() => break,
 				_ = tick.tick() => {
-					self.reap(TURN_TTL);
+					self.reap(TURN_TTL, writer.as_ref());
 				},
 			}
 		}
 	}
+}
+
+/// Who hears that a turn left the registry: the room's people, or the person
+/// whose turn it was when this box has no log to ask (`docs/tavla.md` §2).
+fn room(writer: Option<&Writer>, turn: &Turn) -> Vec<String> {
+	let Some(writer) = writer else {
+		return vec![turn.user.clone()];
+	};
+	writer
+		.spine
+		.rlock()
+		.fold()
+		.members_of(&turn.conversation, &turn.user)
 }
 
 #[cfg(test)]
@@ -656,26 +701,30 @@ mod tests {
 		assert_eq!(got, [DONE.to_string()]);
 	}
 
+	/// **One pen per conversation** (`docs/tavla.md` §4): the second person in
+	/// a room asking does not run a second turn — the registry is keyed by the
+	/// conversation alone, so whoever asks first is the one answering, and the
+	/// caller decides what the second ask becomes (a 409 for a one-to-one, a
+	/// saved-and-queued message for a room).
 	#[tokio::test]
 	async fn one_turn_per_conversation_and_finish_is_exact() {
 		let turns = Turns::new();
 		let first = turns.start("anna", "babab", None, "bafab".into()).unwrap();
 		let again = turns.start("anna", "babab", None, "bafab".into());
 		assert!(Arc::ptr_eq(again.as_ref().err().unwrap(), &first));
-		// Another user, same id: their own conversation, their own turn.
-		assert!(turns.start("bo", "babab", None, "bafab".into()).is_ok());
-		assert!(turns.is_running("anna", "babab"));
+		// Another person, same conversation: the room shares the pen, so their
+		// ask meets the running turn rather than starting a second one.
+		let other = turns.start("bo", "babab", None, "bafab".into());
+		assert!(Arc::ptr_eq(other.as_ref().err().unwrap(), &first));
+		assert_eq!(first.user, "anna", "the turn still runs for whoever asked");
+		assert!(turns.is_running("babab"));
 
 		turns.finish(&first);
-		assert!(!turns.is_running("anna", "babab"));
+		assert!(!turns.is_running("babab"));
 		// Finishing a turn that was already replaced leaves the successor.
-		let second = turns.start("anna", "babab", None, "bafab".into()).unwrap();
+		let second = turns.start("bo", "babab", None, "bafab".into()).unwrap();
 		turns.finish(&first);
-		assert!(
-			turns
-				.get("anna", "babab")
-				.is_some_and(|t| Arc::ptr_eq(&t, &second))
-		);
+		assert!(turns.get("babab").is_some_and(|t| Arc::ptr_eq(&t, &second)));
 	}
 
 	#[tokio::test]

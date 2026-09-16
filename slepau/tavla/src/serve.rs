@@ -29,7 +29,7 @@ use crate::{
 	claims,
 	config::{AppConfig, build_http_client},
 	conversation::spine,
-	ends, proxy,
+	ends, once, proxy,
 	relay::Relay,
 	socket,
 	turns::Turns,
@@ -68,6 +68,10 @@ pub struct AppState {
 	/// under — `None` on a box with no node key (the tests' shape). Every
 	/// save takes it from here; nothing looks one up.
 	pub writer: Option<spine::Writer>,
+	/// The client ids that have already landed, per conversation — a device's
+	/// retry after a lost reply saves nothing ([`crate::once`]). Memory, not a
+	/// fact: a restart forgets them, and the residue is named there.
+	pub recent: Arc<once::Once>,
 }
 
 pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
@@ -133,6 +137,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		resource_tx,
 		shutdown_rx: shutdown_rx.clone(),
 		writer,
+		recent: once::Once::new(),
 	};
 
 	// The reference registry's keeper: states what conversations reference
@@ -140,7 +145,11 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	let claims = tokio::spawn(claims::claims_service(shutdown_rx.clone()));
 	// The turn reaper: a turn silent past `turns::TURN_TTL` leaves the
 	// registry, so a leak never locks its conversation until a restart.
-	let reaper = tokio::spawn(Turns::reaper(state.turns.clone(), shutdown_rx.clone()));
+	let reaper = tokio::spawn(Turns::reaper(
+		state.turns.clone(),
+		state.writer.clone(),
+		shutdown_rx.clone(),
+	));
 
 	let app = router(state);
 	Slepau::bind(conf, app, vec![claims, reaper, backup], Box::new(|| {})).await
@@ -234,6 +243,18 @@ fn member_routes(prefix: &str) -> Router<AppState> {
 		.route(
 			&format!("{prefix}/conversations/{{id}}/export"),
 			get(ends::export_conversation).layer::<_, std::convert::Infallible>(required()),
+		)
+		// The two doors a person's own words go through: the plain message
+		// (`docs/tavla.md` §2 — saves, pings, touches no model) and the
+		// watermark (`/seen` — idempotent, monotone, and nobody else's
+		// business).
+		.route(
+			&format!("{prefix}/conversations/{{id}}/messages"),
+			post(ends::post_message).layer::<_, std::convert::Infallible>(required()),
+		)
+		.route(
+			&format!("{prefix}/conversations/{{id}}/seen"),
+			post(ends::post_seen).layer::<_, std::convert::Infallible>(required()),
 		)
 		.route(
 			&format!("{prefix}/conversations/{{id}}/turn"),

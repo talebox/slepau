@@ -296,6 +296,17 @@ impl Folded {
 	pub fn get(&self, id: &str) -> Option<&ConversationTree> {
 		self.conversations.get(id).map(|owned| &owned.tree)
 	}
+
+	/// **Who hears about this conversation** (`docs/tavla.md` §2/§6): the room's
+	/// people, in the canonical order — every durable change pings them all.
+	/// `fallback` alone when the log does not hold it, which is the shape of a
+	/// box with no writer and of a conversation that only ever had files.
+	pub fn members_of(&self, id: &str, fallback: &str) -> Vec<String> {
+		match self.conversations.get(id) {
+			Some(owned) => owned.room.members.iter().cloned().collect(),
+			None => vec![fallback.to_string()],
+		}
+	}
 }
 
 /// tavla's [`Schema`]: the log is the state, so there are no state tables
@@ -681,6 +692,194 @@ pub struct Writer {
 	pub box_name: String,
 }
 
+/// **Where a save's new nodes hang** (`docs/tavla.md` §4): under the newest
+/// node the log holds, brought into the live tree if the tree is behind it.
+///
+/// A tree is loaded at a door and saved later — a turn holds its own for
+/// minutes — so a message can land in the log in between. Attaching the new
+/// tail to the tree's own head would put that message on a branch and move
+/// the head register back off it; attaching it here instead keeps the room
+/// linear: the answer (or the message) lands *after* the newer message, and
+/// the head register then names it. Nothing is ever buried.
+///
+/// Answers the live index the new tail was hung under, or `None` when the
+/// tree was already where the log is — every save whose conversation nobody
+/// else has written to.
+fn attach_under(
+	live: &mut ConversationTree,
+	held: &ConversationTree,
+	known: &BTreeSet<String>,
+) -> Option<usize> {
+	// The tree's own new tail: the first node the log does not hold. Nothing
+	// new means nothing to attach — a save that only moves registers touches
+	// no node.
+	let tail = live
+		.nodes
+		.iter()
+		.position(|node| !known.contains(&node.key))?;
+	let parent = live.nodes[tail].parent_id?;
+	let head = held.head_idx()?;
+	let held_head = &held.nodes[head].key;
+	if &live.nodes[parent].key == held_head {
+		return None;
+	}
+	// A head the tree already leads past is not a newer message: it is the
+	// tree's own last write, and this save is the one moving the head onto the
+	// tail. (A tail re-rooted by a drop keeps its new root either way.)
+	if let Some(idx) = live.node_by_key(held_head)
+		&& ancestor(live, idx, parent)
+	{
+		return None;
+	}
+	let anchor = bring_in(live, held, head)?;
+	live.nodes[parent].children.retain(|&child| child != tail);
+	live.nodes[anchor].children.push(tail);
+	live.nodes[tail].parent_id = Some(anchor);
+	Some(anchor)
+}
+
+/// Is `ancestor` on the way up from `node` (itself included)?
+fn ancestor(tree: &ConversationTree, ancestor: usize, node: usize) -> bool {
+	let mut curr = Some(node);
+	while let Some(idx) = curr {
+		if idx == ancestor {
+			return true;
+		}
+		curr = tree.nodes[idx].parent_id;
+	}
+	false
+}
+
+/// The held head's path, appended to `live` wherever it is missing — the
+/// newer messages' side of [`attach_under`]. Every node keeps the key the log
+/// gave it: the key is what a fact and a file agree on. Answers the live index
+/// of the held head, or `None` when the path cannot be hung (a parent the live
+/// tree never held — a torn load, and not a tree to attach anything to).
+fn bring_in(
+	live: &mut ConversationTree,
+	held: &ConversationTree,
+	head: usize,
+) -> Option<usize> {
+	let mut last = None;
+	for idx in held.path_to(head) {
+		let node = &held.nodes[idx];
+		if let Some(mine) = live.node_by_key(&node.key) {
+			last = Some(mine);
+			continue;
+		}
+		let parent = match node.parent_id {
+			Some(p) => Some(live.node_by_key(&held.nodes[p].key)?),
+			None => None,
+		};
+		let mine = live.nodes.len();
+		live.nodes.push(ConversationNode {
+			id: mine,
+			key: node.key.clone(),
+			parent_id: parent,
+			children: Vec::new(),
+			message: node.message.clone(),
+			timestamp: node.timestamp,
+		});
+		if let Some(p) = parent {
+			live.nodes[p].children.push(mine);
+		}
+		last = Some(mine);
+	}
+	last
+}
+
+/// **A person's message the finished turn never saw** (`docs/tavla.md` §4):
+/// one that landed above the prompt's anchor while the box was answering.
+#[derive(Clone, Debug)]
+pub struct Unseen {
+	/// The node the message landed at.
+	pub node: String,
+	/// Who said it — the fact's author, which the folded tree does not carry.
+	pub member: String,
+	/// What they said.
+	pub message: Message,
+}
+
+/// **Who is waiting to be answered**: the room, and every person's message
+/// above `anchor` on the head path, newest first — the chain rule's whole
+/// question (`docs/tavla.md` §4, "a mention is never dropped").
+///
+/// The anchor is what the prompt saw, so everything above it is a message the
+/// finished answer says nothing about. An anchor the room no longer reads —
+/// somebody dropped around it while the box was answering — says nothing at
+/// all: a stale anchor is not a licence to answer the whole transcript.
+///
+/// Authorship is the fact's, and the fold keeps messages rather than authors,
+/// so the log is walked once — and only where somebody is actually waiting.
+/// `None` for a conversation the log does not hold.
+pub fn waiting_after(
+	spine: &Spine,
+	conversation: &str,
+	anchor: Option<&str>,
+) -> Option<(Room, Vec<Unseen>)> {
+	let folded = spine.fold();
+	let owned = folded.conversations.get(conversation)?;
+	let room = owned.room.clone();
+	let Some(head) = owned.tree.head_idx() else {
+		return Some((room, Vec::new()));
+	};
+	let path = owned.tree.path_to(head);
+	let start = match anchor {
+		Some(key) => match path.iter().position(|&i| owned.tree.nodes[i].key == key) {
+			Some(pos) => pos + 1,
+			None => return Some((room, Vec::new())),
+		},
+		None => 0,
+	};
+	let above: Vec<&ConversationNode> = path[start..]
+		.iter()
+		.map(|&idx| &owned.tree.nodes[idx])
+		.filter(|node| node.message.role == Role::User)
+		.collect();
+	if above.is_empty() {
+		return Some((room, Vec::new()));
+	}
+	let mut authors: BTreeMap<String, String> = BTreeMap::new();
+	for fact in spine.facts() {
+		if let Op::MessageAdded {
+			conversation: id,
+			node,
+			..
+		} = &fact.op.op
+			&& id == conversation
+		{
+			authors.insert(node.clone(), fact.author.clone());
+		}
+	}
+	let waiting = above
+		.into_iter()
+		.rev()
+		.filter_map(|node| {
+			authors.get(&node.key).map(|member| Unseen {
+				node: node.key.clone(),
+				member: member.clone(),
+				message: node.message.clone(),
+			})
+		})
+		.collect();
+	Some((room, waiting))
+}
+
+/// **The room the log holds for `conversation`**, and the version it reads
+/// at — when this box writes to a log and the log has met it. `None` is
+/// "nobody here has saved it" (the shape a door may treat as a device-minted
+/// new chat), and a box with no writer always answers `None`, because it has
+/// no log to ask.
+pub fn held_room(writer: Option<&Writer>, conversation: &str) -> Option<(Room, u64)> {
+	let writer = writer?;
+	let guard = writer.spine.rlock();
+	let folded = guard.fold();
+	folded
+		.conversations
+		.get(conversation)
+		.map(|owned| (owned.room.clone(), owned.tree.metrics.seq))
+}
+
 /// **The local writer's half**: every node the log doesn't hold yet, and the
 /// registers when they moved, as facts under their own authors.
 ///
@@ -696,6 +895,12 @@ pub struct Writer {
 /// their folder. The ops' own `user` is the conversation's *owner* (§1's
 /// placement: the first word's name, wherever the room moves), which the
 /// fold is asked for; a brand-new conversation's creator is their own owner.
+///
+/// **A tree is loaded at a door and saved later** — a turn holds its own for
+/// minutes — so a message may land in the log in between. The save's new tail
+/// hangs under the newest node the log holds ([`attach_under`]), never under
+/// the tree's own stale head, and the head register then names the tail
+/// (§4's "the head register always names the newest message").
 pub fn commit(
 	user: &str,
 	box_name: &str,
@@ -715,6 +920,9 @@ pub fn commit(
 				.collect()
 		})
 		.unwrap_or_default();
+	if let Some(held) = holder {
+		attach_under(tree, &held.tree, &known);
+	}
 
 	let mut counters: BTreeMap<String, u64> = BTreeMap::new();
 	let mut remap: BTreeMap<String, String> = BTreeMap::new();
@@ -777,7 +985,7 @@ pub fn commit(
 	let live_room = tree.metrics.room(&owner);
 	let held_room = held.map_or_else(|| Room::of(&owner), |owned| owned.room.clone());
 	let mut registers: Vec<Op> = Vec::new();
-	if tree.metrics.head != held_head {
+	if tree.metrics.head != held_head && !stale_head(tree, &known, held) {
 		registers.push(Op::HeadMoved {
 			conversation: tree.id.clone(),
 			user: owner.clone(),
@@ -807,10 +1015,20 @@ pub fn commit(
 			assistant: live_room.assistant,
 		});
 	}
+	// **The registers are the conversation's own words, under its owner's
+	// name** — never the saving member's. The fold merges registers
+	// last-writer-wins under `(counter, author, op_id)`, and counters are per
+	// author: were they written under whoever saved, the member who has said
+	// the most would out-vote every later save, and a message could be left
+	// off the head path by a register that had nothing to do with it
+	// (`docs/tavla.md` §4 — the room is linear). Under the owner they are one
+	// sequence, whichever device or member is saving, so the newest word is
+	// the one that stands. The messages keep their own authors: a person says
+	// their own words.
 	for op in registers {
-		let counter = next_counter(spine, &mut counters, user);
+		let counter = next_counter(spine, &mut counters, &owner);
 		by_author
-			.entry(user.to_string())
+			.entry(owner.clone())
 			.or_default()
 			.push(Stamped::new(counter, op));
 		landed += 1;
@@ -825,6 +1043,34 @@ pub fn commit(
 		return Ok((0, folded));
 	}
 	Ok((landed, spine.fold()))
+}
+
+/// Is the live tree's head a node the log already holds and does not read as
+/// its head? Then it is a tree loaded before a message landed — a stale copy,
+/// not a move — and writing it would bury that message on a branch. Only a
+/// node this save brings (a new message, a replay's tail) or an explicitly
+/// emptied head (`None`, dropping the last message) moves the head
+/// (`docs/tavla.md` §4: the head register always names the newest message).
+fn stale_head(
+	tree: &ConversationTree,
+	known: &BTreeSet<String>,
+	held: Option<&Owned>,
+) -> bool {
+	let Some(key) = tree.metrics.head.as_deref() else {
+		return false;
+	};
+	if !known.contains(key) {
+		return false;
+	}
+	// The log's own head, resolved: the register it holds, and the newest leaf
+	// it falls back to (a file from before heads existed).
+	let held_head = held.and_then(|owned| {
+		owned
+			.tree
+			.head_idx()
+			.map(|idx| owned.tree.nodes[idx].key.clone())
+	});
+	held_head.as_deref() != Some(key)
 }
 
 /// **Write down that `member` has seen `node`** — the watermark the unread dot
@@ -1697,5 +1943,238 @@ mod tests {
 			conv.nodes.iter().any(|node| node.key == dropped),
 			"the old thread is still in the log"
 		);
+	}
+
+	// ========================================================================
+	// TAVLA-doors: the save that meets a message it never saw
+	// ========================================================================
+
+	/// **A save attaches its new tail to the newest node the log holds**
+	/// (`docs/tavla.md` §4). A turn holds its own tree for as long as it is
+	/// answering, and a plain message lands in the log in the meantime: the
+	/// turn's next save hangs its answer *under* that message rather than under
+	/// the head its tree was loaded with, so the answer lands after the newer
+	/// message, the head register names it, and nothing is buried on a branch.
+	#[test]
+	fn a_save_attaches_to_the_newest_node_the_log_holds() {
+		let dir = tmp("attach");
+		let spine = boot_at(&dir.join("tavla.spine.redb"));
+
+		// The ask, committed — and the turn's copy of the tree it answered from.
+		let mut turn = ConversationTree::new("conv".into(), ClientMetrics::default());
+		let ask = turn.add_node(None, Message::user("what's the weather?"));
+		turn.set_head(Some(ask));
+		commit("anna", "box", &mut turn, &spine).unwrap();
+		let ask_key = turn.nodes[ask].key.clone();
+
+		// Somebody else's message, through a door holding its own copy of the
+		// same conversation: on the head the log holds, as a door's save does.
+		let mut door = turn.clone();
+		let said = door.add_node(Some(ask), Message::user("and it's raining here"));
+		door.set_head(Some(said));
+		commit("bob", "box", &mut door, &spine).unwrap();
+
+		// The turn answers, from the tree it has been holding all along.
+		let answer = turn.add_node(Some(ask), Message::assistant(Some("Sunny.".into())));
+		turn.set_head(Some(answer));
+		commit("anna", "box", &mut turn, &spine).unwrap();
+
+		let folded = spine.fold();
+		let conv = folded.get("conv").unwrap();
+		let head = conv.head_idx().expect("a head");
+		let path = conv.path_to(head);
+		let said: Vec<&str> = path
+			.iter()
+			.map(|&i| conv.nodes[i].message.content.as_deref().unwrap_or(""))
+			.collect();
+		assert_eq!(
+			said,
+			["what's the weather?", "and it's raining here", "Sunny."],
+			"the answer lands after the message it never saw"
+		);
+		assert_eq!(
+			conv.metrics.head.as_deref(),
+			Some(conv.nodes[head].key.as_str()),
+			"and the head register names it"
+		);
+		// The older head kept one child: the message. The answer hangs under it.
+		let ask_idx = conv.node_by_key(&ask_key).unwrap();
+		assert_eq!(conv.nodes[ask_idx].children.len(), 1);
+		assert_eq!(
+			conv.nodes[conv.nodes[ask_idx].children[0]]
+				.message
+				.content
+				.as_deref(),
+			Some("and it's raining here")
+		);
+	}
+
+	/// **A door's stale head never moves the head backwards** (`docs/tavla.md`
+	/// §4, the same promise from the register side): a tree loaded before a
+	/// message landed still says the older node is the head, and a save that
+	/// only moves a register must not write that down — the message would be
+	/// buried on a branch with the head naming its parent.
+	#[test]
+	fn a_stale_trees_head_never_moves_the_head_backwards() {
+		let dir = tmp("stale_head");
+		let spine = boot_at(&dir.join("tavla.spine.redb"));
+		let mut first = ConversationTree::new("conv".into(), ClientMetrics::default());
+		let ask = first.add_node(None, Message::user("hello"));
+		first.set_head(Some(ask));
+		commit("anna", "box", &mut first, &spine).unwrap();
+
+		// A message lands, through the door: the head is now its node.
+		let mut door = first.clone();
+		let said = door.add_node(Some(ask), Message::user("still there?"));
+		door.set_head(Some(said));
+		commit("bob", "box", &mut door, &spine).unwrap();
+		let newest = door.nodes[said].key.clone();
+
+		// Another device names the chat, from the copy it loaded first.
+		first.metrics.title = Some("the weather, again".into());
+		assert_eq!(commit("anna", "box", &mut first, &spine).unwrap().0, 1);
+		let folded = spine.fold();
+		let conv = folded.get("conv").unwrap();
+		assert_eq!(
+			conv.metrics.head.as_deref(),
+			Some(newest.as_str()),
+			"the stale tree's head did not move the log's back"
+		);
+		assert_eq!(conv.metrics.title.as_deref(), Some("the weather, again"));
+	}
+
+	/// **The registers are the conversation's own words, under its owner's
+	/// name** (`docs/tavla.md` §2/§4): a member's save moves the head even
+	/// though the member has said far fewer things than the owner. Were the
+	/// register the saver's, the fold's last-writer-wins order — `(counter,
+	/// author, op_id)`, with counters per author — would let the owner's higher
+	/// counter out-vote it, and the member's message would be left off the head
+	/// path.
+	#[test]
+	fn a_members_save_moves_the_head_below_the_owners_counter() {
+		let dir = tmp("register_owner");
+		let spine = boot_at(&dir.join("tavla.spine.redb"));
+
+		// The owner has said a lot: her counters are high before the room is.
+		let mut anna = ConversationTree::new("conv".into(), ClientMetrics::default());
+		for words in ["one", "two", "three"] {
+			let idx = anna.add_node(anna.head_idx(), Message::user(words));
+			anna.set_head(Some(idx));
+			commit("anna", "box", &mut anna, &spine).unwrap();
+		}
+		// …and the room is the two of them.
+		anna.metrics.members = Some(vec!["anna".into(), "bob".into()]);
+		anna.metrics.assistant = Some(true);
+		commit("anna", "box", &mut anna, &spine).unwrap();
+
+		// Bob's save, from the copy the room wrote him.
+		let mut bob = ConversationTree::new("conv".into(), ClientMetrics::default());
+		let held = spine.fold();
+		bob.nodes = held.get("conv").unwrap().nodes.clone();
+		bob.metrics = held.get("conv").unwrap().metrics.clone();
+		let idx = bob.add_node(bob.head_idx(), Message::user("bob's turn"));
+		bob.set_head(Some(idx));
+		commit("bob", "box", &mut bob, &spine).unwrap();
+
+		let folded = spine.fold();
+		let conv = folded.get("conv").unwrap();
+		let head = conv.head_idx().expect("a head");
+		assert_eq!(
+			conv.nodes[head].message.content.as_deref(),
+			Some("bob's turn"),
+			"the member's message is where the room reads"
+		);
+		let facts = spine.facts();
+		let moves: Vec<&str> = facts
+			.iter()
+			.filter(|fact| matches!(fact.op.op, Op::HeadMoved { .. }))
+			.map(|fact| fact.author.as_str())
+			.collect();
+		assert!(
+			moves.iter().all(|author| *author == "anna"),
+			"every head move is the conversation's own word: {moves:?}"
+		);
+		assert_eq!(
+			facts.iter().filter(|fact| fact.author == "bob").count(),
+			1,
+			"and bob says his own words, once"
+		);
+	}
+
+	/// **The chain rule's question** (`docs/tavla.md` §4): who spoke above the
+	/// anchor — newest first, with the person who said it (the fact's author,
+	/// which the folded tree does not carry). The box's own answer is nobody's
+	/// question, and an anchor the room no longer reads says nothing at all.
+	#[test]
+	fn the_chain_rule_sees_who_spoke_above_the_anchor() {
+		let dir = tmp("waiting");
+		// Keyless on purpose (the watermark test's shape): the facts here are
+		// this test's own, and a signing spine refuses them.
+		let spine = Spine::open(&dir.join("tavla.spine.redb")).unwrap();
+		let first = Message::user("morning");
+		let root = node_key(None, "anna", 1, &first);
+		let second = node_key(Some(&root), "bob", 1, &Message::user("@lyra and the news?"));
+		let facts = vec![
+			added("anna", 1, "conv", "anna", None, first, 100),
+			Fact::new(
+				"anna",
+				Stamped::new(2, Op::HeadMoved {
+					conversation: "conv".into(),
+					user: "anna".into(),
+					head: Some(root.clone()),
+				}),
+			),
+		];
+		spine.apply_facts(&facts).unwrap();
+
+		// Nothing above the head: nobody is waiting.
+		let (_, waiting) = waiting_after(&spine, "conv", Some(&root)).unwrap();
+		assert!(waiting.is_empty());
+
+		// Bob's message lands above the anchor.
+		let more = vec![
+			added(
+				"bob",
+				1,
+				"conv",
+				"anna",
+				Some(&root),
+				Message::user("@lyra and the news?"),
+				101,
+			),
+			Fact::new(
+				"bob",
+				Stamped::new(2, Op::HeadMoved {
+					conversation: "conv".into(),
+					user: "anna".into(),
+					head: Some(second.clone()),
+				}),
+			),
+		];
+		spine.apply_facts(&more).unwrap();
+
+		let (room, waiting) = waiting_after(&spine, "conv", Some(&root)).unwrap();
+		assert_eq!(
+			room.members.iter().collect::<Vec<_>>(),
+			["anna"],
+			"a log with no MembersSet is §1's special case"
+		);
+		assert_eq!(waiting.len(), 1);
+		assert_eq!(waiting[0].member, "bob", "the fact's author, not the owner");
+		assert_eq!(waiting[0].node, second);
+		assert!(
+			waiting[0]
+				.message
+				.content
+				.as_deref()
+				.unwrap()
+				.contains("@lyra")
+		);
+
+		// An anchor the room no longer reads is not a licence to answer the
+		// whole transcript; a conversation the log never held is nobody's.
+		let (_, gone) = waiting_after(&spine, "conv", Some("babad_babad")).unwrap();
+		assert!(gone.is_empty());
+		assert!(waiting_after(&spine, "elsewhere", None).is_none());
 	}
 }

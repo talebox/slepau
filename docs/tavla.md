@@ -87,18 +87,25 @@ household's business (`kurji`'s media_get already keeps that line).
 
 - **`POST /tavla/conversations/{id}/messages`** — a person's message:
   `{text, attachments, client_id}`. Saves, commits to the spine, pings the
-  members' devices, touches no model. A message may be files and no words.
-  This is the door a room uses, and the one an offline device queues
-  against.
+  members' devices, touches no model. A message may be files and no words;
+  one with neither is refused. The reply is the same receipt the OpenAI
+  door answers a detached send with — `202 {conversation, seq}` — so a
+  device's echo dies on the same rule whichever door it used. This is the
+  door a room uses, and the one an offline device queues against. A
+  `client_id` the box has already saved for that conversation makes the
+  whole thing a no-op: the message is in the room, so the retry only hears
+  the receipt again.
 - **`POST /tavla/v1/chat/completions`** — unchanged: the OpenAI-shaped door
   that saves a person's message *and* starts a turn. In a room it is what
   **a mention** goes through (the device may use it for the message itself,
   or send the message plainly and let the box notice the mention — §4 says
   which). Plain OpenAI clients keep working exactly as they do today.
 - **`POST /tavla/conversations/{id}/seen {node}`** — the watermark. Idempotent
-  and monotone: a watermark at or before the held one is a no-op. Pings
-  **only the member's own devices** — a read state is nobody else's business,
-  so it is the one ping that is not for the room.
+  and monotone: a watermark at or before the held one is a no-op, and so is a
+  node this room no longer reads. The answer names the mark it holds
+  (`{conversation, seen}`). Pings **only the member's own devices** — a read
+  state is nobody else's business, so it is the one ping that is not for the
+  room.
 - **`PATCH /tavla/conversations/{id}`** — `title`, `effort`, `drop`, as
   today, membership-checked. Any member may rename or change the room's
   effort. `drop` stays (a person may take their own message out); **edit and
@@ -155,7 +162,11 @@ retrieval") is the seam it leaves open.
 **One pen per conversation.** `Turns` is keyed by `(user, conversation)`
 today; it becomes keyed by **conversation alone** — two people in a room share
 one pen, and while the box is answering, a second mention is saved and
-queued, never a 409 that loses a message.
+queued, never a 409 that loses a message. In a room the second ask through
+the OpenAI door is therefore **saved and answered with the receipt**
+(`202 {conversation, seq}`, the same shape a detached send gets); a plain
+one-to-one keeps today's 409 with nothing saved
+(`docs/tavla_sync.md`, Send).
 
 **The plain message door is free.** A person's message is appended to the
 head and saved at once, even mid-turn. The turn's own writes must never move
@@ -168,7 +179,23 @@ names the newest message.
 **A mention is never dropped.** When a turn finishes and the newest message
 is a person's mention the answer does not cover, the box starts the next turn
 itself (the same loop, spawned, no HTTP). Tool budget, TTL, Stop and the
-reaper all still apply.
+reaper all still apply. The parse is the assistant's own name after an `@`
+(`assistant.name`, never a knob key): case-insensitively, ending at a word
+boundary, so `@lyraxyz` is somebody else's handle. The check is about
+messages **above the anchor the prompt ended at**, so the box's own answer is
+never news to itself and a second chained turn needs a second person to have
+spoken. The chain's own turn runs as the member who spoke, with their name
+and nothing else of theirs — no token, no caps, no per-person tool narrowing
+— because none of it is in hand by then.
+
+**The registers are the conversation's.** Head, title, effort and the room
+are written under the conversation's **owner** — whichever member's save
+moved them — because the fold merges registers last-writer-wins under
+`(counter, author, op_id)` and counters are per author: were they written
+under whoever saved, the member who has said the most would out-vote every
+later save, and a message could be left off the head path by a register that
+had nothing to do with it. Messages keep their own authors — a person says
+their own words — and `Seen` stays the member's alone.
 
 **The context is the room.** An addressed turn reads the whole head path —
 what people said while the box was not addressed included — and the answer is
@@ -285,7 +312,7 @@ any of them.
 | P5 | **Context guard** — capture `usage.prompt_tokens` from the upstream's final frame (dropped today), estimate between turns, refuse past `assistant.context` (default 150k) with the §8 sentence and nothing else; invisible otherwise. The backend's own window (llama.cpp's `/props`) is a **named gap**, §12. **Compaction is deferred, named** | `proxy.rs`, `types.rs`, one knob row | M | `agent test tavla` |
 | P6 | **Documents** — attachments grow a document path: text PDFs via a new kurji converter (`pdftotext`-shaped, mirroring `pdftoppm` in `db/task/convert.rs`), scanned ones as bounded page renders (kurji already does this) when `models.vision` is on; the existing word/picture budgets, per-page caps, and `pages 1-8 of 40` said in the prompt | `attachments.rs`; `kurji/db/task/convert.rs`, `plan.rs` | M | `agent test tavla`, `agent test kurji` |
 | P7 | **Notifications** — §6: the row in `docs/notifications.md`, `last`/`unread` in the view, the web title/favicon/hidden-tab bubble, the app's kind and budget | `view.rs`, `socket.rs`, `notify.rs`, `store.js`, the doc | L | the budget's unit tests; `test app` prints the notice |
-| P8 | **Offline sends** — the box dedupes a client-minted message id (`client_id`, recent ids per conversation) so a retry after a lost reply is a no-op; the device queues the ghost with a *queued* state and drains on reconnect | `ends.rs`/`proxy.rs`, `sync.js`, `store.js` | M | `agent test tavla` + a `sync.test.js` resend cell |
+| P8 | **Offline sends** — the box dedupes a client-minted message id (`client_id`, recent ids per conversation, **in the box's memory**: a restart forgets them, and the residue is one duplicate message the room can see) so a retry after a lost reply is a no-op; the device queues the ghost with a *queued* state and drains on reconnect | `ends.rs`/`proxy.rs`, `sync.js`, `store.js` | M | `agent test tavla` + a `sync.test.js` resend cell |
 | P9 | **The queue — deferred, as agreed.** OpenAI exposes no waiting state (a slow first token, or a 429 `Retry-After`; llama.cpp just queues). The honest version is ours — a `waiting` mark on `pending` behind a real concurrency gate — and it waits for that gate. Until then: one truthful sentence instead of "The model went quiet" when a queued turn dies at the idle deadline | one string | XS | — |
 
 **Landed 2026-09-16: P1–P6.** P2's cells are in the tree

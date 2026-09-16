@@ -85,14 +85,16 @@ impl Relay {
 			);
 		}
 		drop(guard);
-		self.ping(&fresh);
+		self.ping(&fresh, &folded);
 		Ok(landed)
 	}
 
 	/// One ping per affected user for the sidebar, and one per changed
 	/// transcript — the same "refetch" vocabulary every local save speaks,
-	/// nobody else's sockets included.
-	fn ping(&self, fresh: &[Fact<Stamped>]) {
+	/// nobody else's sockets included. A room's change reaches **every member**
+	/// (`docs/tavla.md` §2/§6): the fact's `user` is the conversation's owner,
+	/// which for a room is one person of several.
+	fn ping(&self, fresh: &[Fact<Stamped>], folded: &spine::Folded) {
 		let mut touched: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
 		for fact in fresh {
 			touched
@@ -101,15 +103,16 @@ impl Relay {
 				.insert(fact.op.op.conversation().to_string());
 		}
 		for (user, conversations) in touched {
-			let users = HashSet::from([user]);
-			let _ = self
-				.tx
-				.send(ResourceMessage::from(("conversations", users.clone())));
 			for id in conversations {
+				let members = folded.members_of(&id, &user);
+				let users = HashSet::from_iter(members);
+				let _ = self
+					.tx
+					.send(ResourceMessage::from(("conversations", users.clone())));
 				let resource = format!("conversations/{id}");
 				let _ = self
 					.tx
-					.send(ResourceMessage::from((resource.as_str(), users.clone())));
+					.send(ResourceMessage::from((resource.as_str(), users)));
 			}
 		}
 	}

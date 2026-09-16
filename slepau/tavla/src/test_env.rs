@@ -36,6 +36,8 @@ use common::{
 	wire::WireHandle,
 };
 
+use crate::serve::AppState;
+
 /// The seed behind this process's test box key. Fixed rather than random so
 /// a fixture can name the box without carrying it around; nothing here needs
 /// an unpredictable key. The same value `auth::test_env` uses.
@@ -96,6 +98,22 @@ pub fn init() {
 
 /// The public half of this process's test box key — what the record names.
 fn node_public() -> [u8; 32] { common::wire::WireKey::from_bytes(NODE_SEED).public() }
+
+/// An [`AppState`] for the doors that ask for one: no node key (saves stay
+/// file-only), no upstream, nothing running and nothing remembered. A test
+/// that wants a spine, a turn or a client id installs its own over this.
+pub fn state() -> AppState {
+	let config = crate::config::AppConfig::default();
+	AppState {
+		client: crate::config::build_http_client(&config),
+		config: Arc::new(config),
+		turns: crate::turns::Turns::new(),
+		resource_tx: tokio::sync::broadcast::channel(8).0,
+		shutdown_rx: tokio::sync::watch::channel(()).1,
+		writer: None,
+		recent: crate::once::Once::new(),
+	}
+}
 
 /// This box's signer: the same key [`auth::session::Signer::open`] builds
 /// from a node key and the record [`init`] installed.

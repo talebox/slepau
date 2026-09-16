@@ -133,6 +133,29 @@ pub fn media_id(raw: &str) -> bool {
 		&& u64::from_quint(raw).is_ok()
 }
 
+/// One message's files, made fit to keep: every id has to name a record this
+/// box holds ([`media_id`]), and one file is one file — the same id twice (a
+/// part *and* a field, or twice over) would be fetched and inlined twice.
+///
+/// One home for the refusal, because there are two doors that take files now:
+/// [`Message`]'s own deserializer, and the plain message door
+/// (`ends::post_message`, `docs/tavla.md` §2).
+pub fn check_attachments(files: &mut Vec<Attachment>) -> Result<(), String> {
+	for file in files.iter() {
+		if !media_id(&file.id) {
+			return Err(
+				"A message's files have to be records this box keeps: upload the \
+				file to /kurji/ first, then send its id as `attachments` (or as an \
+				image_url of /kurji/<id>)."
+					.to_string(),
+			);
+		}
+	}
+	let mut seen = std::collections::HashSet::new();
+	files.retain(|f| seen.insert(f.id.clone()));
+	Ok(())
+}
+
 /// The 20 letters a proquint is written in (`REGEX_PROQUINT`'s class).
 fn is_quint_letter(b: u8) -> bool {
 	matches!(
@@ -297,20 +320,7 @@ impl<'de> Deserialize<'de> for Message {
 			},
 		};
 		attachments.extend(wire.attachments);
-		for file in &attachments {
-			if !media_id(&file.id) {
-				return Err(D::Error::custom(
-					"a message's files have to be records this box keeps: upload the \
-					 file to /kurji/ first, then send its id as `attachments` (or as \
-					 an image_url of /kurji/<id>).",
-				));
-			}
-		}
-		// One file is one file: the same id twice (a part *and* a field, or
-		// twice over) would be fetched and inlined twice.
-		let mut seen = std::collections::HashSet::new();
-		attachments.retain(|f| seen.insert(f.id.clone()));
-
+		check_attachments(&mut attachments).map_err(D::Error::custom)?;
 		Ok(Message {
 			role: wire.role,
 			content,
@@ -426,6 +436,13 @@ pub struct ChatRequest {
 	/// upstream.
 	#[serde(default, skip_serializing)]
 	pub detach: bool,
+	/// The id the sending device minted for this message, when it sends one:
+	/// a retry that carries an id the box has already saved is a no-op
+	/// (`crate::once`, `docs/tavla.md` §9 P8). Optional, like `conversation`
+	/// — a plain OpenAI client sends neither spelling and is answered every
+	/// time, exactly as before. Proxy-only: never forwarded upstream.
+	#[serde(default, skip_serializing)]
+	pub client_id: Option<String>,
 	#[serde(flatten)]
 	pub extra: serde_json::Map<String, serde_json::Value>,
 }

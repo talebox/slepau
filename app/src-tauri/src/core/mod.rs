@@ -583,7 +583,11 @@ impl Shell {
 		let mut rows: Vec<(u64, serde_json::Value)> = Vec::new();
 		let mut seen: HashSet<String> = HashSet::new();
 		let mut push = |id: &str, title: String, body: String| {
-			seen.insert(id.to_owned());
+			// One row per note, whoever got here first: a note with both a view
+			// and a queued patch is shown from the view.
+			if !seen.insert(id.to_owned()) {
+				return;
+			}
 			if deleted.contains(id) {
 				return;
 			}
@@ -639,9 +643,6 @@ impl Shell {
 			else {
 				continue;
 			};
-			if seen.contains(id) {
-				continue;
-			}
 			if let Some(fields) = cache.get(&resource).and_then(patch_fields) {
 				push(id, fields.title, fields.body);
 			}
@@ -1290,6 +1291,13 @@ async fn resync_walk(shell: &Arc<Shell>) -> Vec<crate::notify::Item> {
 
 	let pending: Vec<String> = shell.live.mlock().resources.clone();
 	let is_pending = |resource: &str| pending.iter().any(|r| r == resource);
+	// Is the journal still carrying a write for this note? Either shape
+	// counts: a create and an edit from the field editor are a `patch`, and a
+	// whole `value` is the raw editor's or the mount's (`docs/notes.md`) —
+	// both are ours and unlanded, and neither is a reason to forget the note.
+	let writing = |id: &str| {
+		is_pending(&format!("chunks/{id}/value")) || is_pending(&format!("chunks/{id}/patch"))
+	};
 	let deleted = shell.deleted_ids();
 	let alive: HashSet<&str> = rows.iter().map(|r| r.id.as_str()).collect();
 
@@ -1301,7 +1309,7 @@ async fn resync_walk(shell: &Arc<Shell>) -> Vec<crate::notify::Item> {
 		.and_then(|v| serde_json::from_str(&v).ok())
 		.unwrap_or_default();
 	for id in &known {
-		if !alive.contains(id.as_str()) && !is_pending(&format!("chunks/{id}/value")) {
+		if !alive.contains(id.as_str()) && !writing(id) {
 			shell.cache_remove(&format!("chunks/{id}"));
 			shell.cache_remove(&format!("chunks/{id}/value"));
 		}
@@ -1334,14 +1342,16 @@ async fn resync_walk(shell: &Arc<Shell>) -> Vec<crate::notify::Item> {
 			// way out: somebody shared it. `chunks/<id>` is where the owner
 			// and the title live — the notes list carries neither.
 			if !held.contains(row.id.as_str())
-				&& !is_pending(&format!("chunks/{}/value", row.id))
+				&& !writing(&row.id)
 				&& let Some(item) = crate::notify::shared_from(&row.id, &v, me.as_deref())
 			{
 				arrived.push(item);
 			}
 		}
 		// …but never over a pending write: what the member typed offline
-		// stays what they see, and the node's version lands after the drain
+		// stays what they see, and the node's version lands after the drain.
+		// Only a whole-value write is pending *here*: a queued patch's words
+		// live at `chunks/<id>/patch`, which this walk never touches.
 		let value = format!("chunks/{}/value", row.id);
 		if !is_pending(&value)
 			&& let Ok(Some(v)) = handle.request(&value, None).await
@@ -1552,15 +1562,40 @@ mod tests {
 	}
 
 	#[test]
-	fn only_a_chunk_value_with_a_value_is_a_write() {
+	fn only_a_chunk_value_or_patch_with_a_value_is_a_write() {
+		// Two shapes, and both are the web's: `chunks/<id>/value` is a whole
+		// note — the raw editor's, the mount's — and `chunks/<id>/patch` is
+		// the fields a create and a field edit carry (`docs/notes.md`,
+		// "Writes are field-shaped"). A patch the core didn't journal would
+		// be exactly the offline write it exists to keep.
 		assert!(is_write(&msg("chunks/babab_dabab/value", Some("# Note\n"))));
+		assert!(is_write(&msg(
+			"chunks/babab_dabab/patch",
+			Some(r#"{"title":"Note","body":"","parents":[]}"#)
+		)));
 		// Reads, every one of them
 		assert!(!is_write(&msg("chunks/babab_dabab/value", None)));
+		assert!(!is_write(&msg("chunks/babab_dabab/patch", None)));
 		assert!(!is_write(&msg("chunks/babab_dabab", Some("x"))));
 		assert!(!is_write(&msg("chunks/babab_dabab/value/diff", Some("x"))));
 		assert!(!is_write(&msg("views/notes", Some("x"))));
 		assert!(!is_write(&msg("user", Some("x"))));
 		assert!(!is_write(&msg("chunks//value", Some("x"))));
+		assert!(!is_write(&msg("chunks//patch", Some("x"))));
+	}
+
+	#[test]
+	fn a_patch_brings_its_own_base_and_never_has_one_hung_on_it() {
+		assert!(is_patch("chunks/babab_dabab/patch"));
+		for resource in [
+			"chunks/babab_dabab/value",
+			"chunks/babab_dabab",
+			"chunks/babab_dabab/patch/diff",
+			"views/notes",
+			"chunks//patch",
+		] {
+			assert!(!is_patch(resource), "{resource} is not a patch");
+		}
 	}
 
 	#[test]
@@ -1756,39 +1791,50 @@ mod tests {
 	#[test]
 	fn a_queued_create_rides_on_top_of_the_notes_list() {
 		let shell = shell("create_overlay");
-		// What the node last said, and what the member typed offline (the
-		// cache is written at queue time, so the value is already here)
+		// What the node last said, and what the member typed offline. A create
+		// is a **field patch** (`store.js`'s `actions.chunks.new`): the fields
+		// are the whole of it, no base. The cache is written at queue time, so
+		// the patch is already here
 		shell.cache_set(
 			"views/notes",
 			r#"[{"id":"babab_dabab","modified":5,"value":"old"}]"#,
 		);
-		shell.cache_set("chunks/kajad_dokot/value", "# Fresh\n\ntyped offline");
-		shell.set_queue(1, vec!["chunks/kajad_dokot/value".into()]);
+		shell.cache_set(
+			"chunks/kajad_dokot/patch",
+			r#"{"title":"Fresh","body":"typed offline","parents":[]}"#,
+		);
+		shell.set_queue(1, vec!["chunks/kajad_dokot/patch".into()]);
 
 		let rows: Vec<serde_json::Value> =
 			serde_json::from_str(&shell.cached("views/notes").unwrap()).unwrap();
 		assert_eq!(rows.len(), 2);
-		// Prepended, the way the node sorts: newest first
+		// Prepended, the way the node sorts: newest first — and the row is the
+		// patch's fields, the title as a prop and the body as its excerpt
 		assert_eq!(rows[0]["id"], "kajad_dokot");
-		assert_eq!(rows[0]["value"], "# Fresh\n\ntyped offline");
+		assert_eq!(rows[0]["props"]["title"], "Fresh");
+		assert_eq!(rows[0]["value"], "typed offline");
 		assert_eq!(rows[1]["id"], "babab_dabab");
 
-		// A pending *edit* of a listed note is not a second row
-		shell.cache_set("chunks/babab_dabab/value", "edited offline");
+		// A pending *edit* of a listed note is not a second row, though it too
+		// is a patch now — the fields a save sends, and the base it read them at
+		shell.cache_set(
+			"chunks/babab_dabab/patch",
+			r#"{"title":"Old","body":"edited offline","parents":[],"base":"7"}"#,
+		);
 		shell.set_queue(2, vec![
-			"chunks/kajad_dokot/value".into(),
-			"chunks/babab_dabab/value".into(),
+			"chunks/kajad_dokot/patch".into(),
+			"chunks/babab_dabab/patch".into(),
 		]);
 		let rows: Vec<serde_json::Value> =
 			serde_json::from_str(&shell.cached("views/notes").unwrap()).unwrap();
 		assert_eq!(rows.len(), 2);
 
-		// No cached list at all: a queued create still makes a list of one,
-		// because the note exists the moment it's queued
+		// No cached list at all: a queued patch still makes a row, because the
+		// note exists the moment it's queued — and with nothing listed, both do
 		shell.cache_remove("views/notes");
 		let rows: Vec<serde_json::Value> =
 			serde_json::from_str(&shell.cached("views/notes").unwrap()).unwrap();
-		assert_eq!(rows.len(), 2, "both queued values synthesize rows");
+		assert_eq!(rows.len(), 2, "both queued patches synthesize rows");
 	}
 
 	#[test]
@@ -1831,23 +1877,42 @@ mod tests {
 	#[test]
 	fn search_walks_the_mirror_newest_first() {
 		let shell = shell("search");
+		// A view's **fields** are the words a mirror holds (`props.title`, and
+		// the `body` the view carries whole) — the same two the node's own
+		// search covers (`slepau/chunk/src/ends.rs`)
 		shell.cache_set(
 			"chunks/babab_dabab",
-			r#"{"id":"babab_dabab","modified":10}"#,
+			r#"{"id":"babab_dabab","modified":10,"props":{"title":"Grocery list"},"body":"milk, eggs"}"#,
 		);
-		shell.cache_set("chunks/babab_dabab/value", "Grocery list\nmilk, eggs");
 		shell.cache_set(
 			"chunks/kajad_dokot",
-			r#"{"id":"kajad_dokot","modified":20}"#,
+			r#"{"id":"kajad_dokot","modified":20,"props":{"title":"Deliveries"},"body":"MILK delivery friday"}"#,
 		);
-		shell.cache_set("chunks/kajad_dokot/value", "MILK delivery friday");
-		shell.cache_set("chunks/lusab_babad/value", "nothing here");
+		// A whole value is here too (a base chain, the raw editor's), and its
+		// text says the term twice — but text is not walked, so it is not a hit
+		shell.cache_set(
+			"chunks/lusab_babad",
+			r#"{"id":"lusab_babad","props":{"title":"Nothing"},"body":"nothing here"}"#,
+		);
+		shell.cache_set(
+			"chunks/lusab_babad/value",
+			"# Nothing\n\nmilk, and milk again\n",
+		);
 
 		// Case-insensitive, newest first
 		let rows = shell.search_cached(" milk ");
-		assert_eq!(rows.len(), 2);
+		assert_eq!(
+			rows.len(),
+			2,
+			"the two whose fields answer, never the raw text"
+		);
 		assert_eq!(rows[0]["id"], "kajad_dokot");
 		assert_eq!(rows[1]["id"], "babab_dabab");
+
+		// A title is a field too, and it answers on its own
+		let rows = shell.search_cached("grocery");
+		assert_eq!(rows.len(), 1);
+		assert_eq!(rows[0]["id"], "babab_dabab");
 
 		// An empty term answers nothing rather than everything
 		assert!(shell.search_cached("  ").is_empty());

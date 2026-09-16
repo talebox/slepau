@@ -9,6 +9,10 @@ edition.workspace = true
 
 # No axum, no server deps: this crate has to build for Android.
 [dependencies]
+# The note's text (`proto::set_claim`, and `remint`'s value half): one
+# implementation for the server, the mount and this crate (docs/notes.md),
+# regex + serde + NFC and nothing that keeps it off a phone.
+notci.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 brotli.workspace = true

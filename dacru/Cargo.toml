@@ -12,6 +12,11 @@ edition.workspace = true
 # `slepau/`.
 [dependencies]
 client = { workspace = true, features = ["conn"] }
+# The note's text (`docs/notes.md`): one implementation, not a twin. It is
+# the reason `common` is not a dependency here — `notci` is regex, serde and
+# NFC, where the services' crate would drag axum, redb and reqwest into a
+# FUSE client for one pattern.
+notci.workspace = true
 fuser.workspace = true
 libc.workspace = true
 tokio.workspace = true
@@ -23,19 +28,9 @@ clap.workspace = true
 # `ingest`'s full-content hashing — the same hash the have-protocol will
 # speak next wave
 blake3.workspace = true
-# The note's text: the same compile-time `REGEX_TITLE`/`REGEX_PROPERTY` the
-# services read, and the same NFC pin `standardize` uses — one vocabulary,
-# zero drift
-regex.workspace = true
-unicode-normalization.workspace = true
 
 [dev-dependencies]
-# Only to pin `note::standardize` to `common::utils::standardize`, and the
-# note's region logic to `common::note` on `config/note_vectors.json` — the
-# binary itself never links the services' crate
+# `test_env::TmpDir` in the tests below, and nothing else: the note's region
+# logic used to be pinned here to `common::note` on the corpus, and both are
+# `notci`'s now.
 common.workspace = true
-
-# `config/regex.toml` baked in by `build.rs`, so a compile needs nothing
-# from the shell — docs/ram.md, T2.
-[build-dependencies]
-toml.workspace = true

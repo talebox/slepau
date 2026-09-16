@@ -7,6 +7,10 @@ edition.workspace = true
 
 
 [dependencies]
+# The note's text (`common::note`, a re-export; `common::utils::standardize`
+# is the same crate's): one implementation shared with dacru and the client
+# core (docs/notes.md).
+notci.workspace = true
 # `proto` only: `conn` is opt-in, so no service pulls a websocket client
 client.workspace = true
 # Backups and recovery seal into the pool; `client` deliberately doesn't
@@ -40,7 +44,6 @@ diff.workspace = true
 env_logger.workspace = true
 samn-common.workspace = true
 regex.workspace = true
-unicode-normalization.workspace = true
 futures.workspace = true
 brotli.workspace = true
 psl = "2.1.3"

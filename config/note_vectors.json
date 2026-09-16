@@ -2,8 +2,9 @@
   "format": "note/v2",
   "doc": [
     "The note's text in exact bytes (docs/notes.md, format v2) — the interface",
-    "the two implementations are pinned to: common/src/note.rs and",
-    "dacru/src/note.rs both assert this file.",
+    "the implementation is pinned to: notci/src/note.rs asserts this file, and",
+    "every consumer is that one copy (common re-exports it, dacru and the",
+    "client link it).",
     "",
     "cases: value -> extract(value), as a note object (null when the value is no",
     "note). `canonical` says build(extract(value)) == value, byte for byte.",

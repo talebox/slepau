@@ -23,12 +23,14 @@ use std::{
 	path::PathBuf,
 };
 
+// The note's text: the one implementation, shared with the services and the
+// client core (docs/notes.md) — the twins are gone.
+use notci::note;
 use serde::{Deserialize, Serialize};
 
 use crate::{
 	atomic, clock,
 	names::{Dir, Names},
-	note,
 	tree::{Id, Note, Tree},
 };
 

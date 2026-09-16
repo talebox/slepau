@@ -310,23 +310,12 @@ pub fn governor(
  * 1. Lowercases everything (Unicode-aware).
  * 1. Turns `[ -]` into `_`, collapsing runs.
  * 1. Keeps word chars only: Unicode letters and digits, plus `_`.
+ *
+ * The function is [`notci::note::standardize`] — the note's own crate, one
+ * implementation for the mount's filename and chunk's `ref` both. This path
+ * stays because the services and the web name it.
  */
-pub fn standardize(v: &str) -> String {
-	use unicode_normalization::UnicodeNormalization;
-	let mut out = String::with_capacity(v.len());
-	for c in v.trim().nfc().flat_map(char::to_lowercase) {
-		match c {
-			'-' | ' ' | '_' => {
-				if !out.ends_with('_') {
-					out.push('_');
-				}
-			},
-			c if c.is_alphanumeric() => out.push(c),
-			_ => {},
-		}
-	}
-	out
-}
+pub use notci::note::standardize;
 
 /**
  * Describes a handled error.

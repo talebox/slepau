@@ -67,7 +67,6 @@ pub mod lock;
 pub mod manifest;
 pub mod names;
 pub mod naming;
-pub mod note;
 pub mod outbox;
 pub mod paths;
 pub mod pin;

@@ -15,6 +15,7 @@ members = [
 	"slepau/lasna",
 	"slepau/zarci",
 	"smuni",
+	"notci",
 	"tcima"
 ]
 # The Tauri shell is its own workspace: otherwise every service's
@@ -42,6 +43,12 @@ lanli = { path = "slepau/lanli" }
 # near-dup ladder, the vector sidecar, the judgment cache. A library with
 # no door, no state and no network; lanli is its first consumer.
 smuni = { path = "smuni" }
+# The note's words and shape (docs/notes.md): one crate, three consumers —
+# `common` re-exports it as `common::note` for every service, `dacru` links
+# it directly (no `common`, which would drag axum into a FUSE client), and
+# `client` links it for the claim a re-mint carries. regex + serde + NFC,
+# and nothing that keeps it off Android.
+notci = { path = "notci" }
 axum = { version = "0.8.9", features = ["ws", "macros", "tracing"] }
 axum-extra = { version = "0.12.6", features = ["typed-header"] }
 axum-macros = "0.5.1"

@@ -1,4 +1,4 @@
-//! A note's text: line 1 is the title, the props block is the tail
+//! The note's text: line 1 is the title, the props block is the tail
 //! (`docs/notes.md`, format v2 — the design of record).
 //!
 //! ```text
@@ -10,26 +10,34 @@
 //!
 //! id: tikat_furim           <- the props block: the trailing run of
 //! parents: losab_barub         `key: value` lines, counting only when the
-//! album: v1                    line above it is blank
+//! conflict_of: nivid_barop     line above it is blank
+//! album: v1
+//! share: public read
 //! ```
 //!
-//! This is the server's own implementation (`common/src/note.rs`) written a
-//! second time, deliberately: dacru does not link `common` (it is a FUSE
-//! client; `common` would drag axum, redb and reqwest in for a pattern), and
-//! `standardize` below is the same twin for the same reason. The *grammar*
-//! can't drift — both crates bake `config/regex.toml` with their own
-//! `build.rs` — and the *region logic* is pinned by the corpus both suites
-//! assert: `config/note_vectors.json`, curated cases and operation vectors,
-//! in exact bytes. When the twins drift it says so by name.
+//! That blank line is the whole rule that keeps a body ending in
+//! `deadline: friday` from becoming metadata, and it is why a block line can
+//! never shadow a derived field: `title` and `ref` come from line 1 and from
+//! nowhere else ([`DERIVED`]), while `id`, `parents`, `conflict_of` and the
+//! access line are typed fields ([`RESERVED`]) that a reader reaches as
+//! fields, never as text.
 //!
-//! Two rules carry the format, and both live in [`layout`]: the block counts
-//! only when a blank line sets it off (so a body ending in `deadline: friday`
-//! stays prose), and `title`/`ref` are derived from line 1, never from text
-//! ([`DERIVED`]). Every writer but [`build`] is a *splice*: what it does not
-//! own it copies, so a held FUSE buffer's body is never reflowed and a block
-//! line never moves unless an edit owned it.
+//! Canonical bytes are `# Title\n\n<body>\n\n<block lines>\n` — one blank
+//! line before the block, one trailing newline — and a note with no props
+//! ends at its body. [`build`] emits that. Every other writer here is a
+//! *splice*: it replaces the bytes it came for and copies the rest, so a body
+//! is never reflowed, a block line never moves unless an edit owned it, and
+//! the block is never re-emitted from a map (iteration order would differ
+//! between replicas, and these bytes feed `fnv1a` bases, `Edit.value_hash`
+//! and `conflict_id`).
+//!
+//! One crate, three callers — `notci`'s own docs say who and why — and the
+//! proof is the corpus all of them share: `config/note_vectors.json`,
+//! curated cases and operation vectors, in exact bytes. What a note's text
+//! *is* comes from `config/regex.toml`, baked here by `build.rs` — the one
+//! table the web's Parcel build reads too.
 
-use std::sync::OnceLock;
+use std::{ops::Range, sync::OnceLock};
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -44,8 +52,9 @@ pub const RESERVED: [&str; 5] = ["id", "parents", "conflict_of", "share", "acces
 pub const DERIVED: [&str; 2] = ["title", "ref"];
 
 /// The baked patterns, compiled once: `config/regex.toml`'s own rows,
-/// through `build.rs` — the same table `common::utils` reads, so what parses
-/// here parses there, by construction.
+/// through `build.rs` — the same table `common::utils` compiles its regexes
+/// from and Parcel inlines for the web, so what parses here parses there, by
+/// construction.
 struct Grammar {
 	/// `# ` plus one non-empty line, and nothing else
 	title: Regex,
@@ -77,7 +86,7 @@ pub fn is_proquint(id: &str) -> bool { grammar().proquint.is_match(id) }
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Note {
-	/// Line 1's text, trimmed. The mount's filename is `standardize` of
+	/// Line 1's text, trimmed. The mount's filename is [`standardize`] of
 	/// this, and a value with no title is no note ([`extract`] answers
 	/// `None`).
 	pub title: String,
@@ -238,7 +247,12 @@ pub fn set_parents(value: &str, parents: &[String]) -> Option<String> {
 	if parents.is_empty() {
 		return Some(remove_key(value, &layout, "parents"));
 	}
-	Some(write_key(value, &layout, "parents", &parents.join(", ")))
+	Some(write_key(
+		value,
+		layout.block.as_ref(),
+		"parents",
+		&parents.join(", "),
+	))
 }
 
 /// Adds one parent edge, keeping the ones already named and their order. An
@@ -295,7 +309,7 @@ pub fn set_prop(value: &str, key: &str, val: &str) -> Option<String> {
 	if !writable(key) || val.contains('\n') {
 		return None;
 	}
-	Some(write_key(value, &layout, key, val))
+	Some(write_key(value, layout.block.as_ref(), key, val))
 }
 
 /// Drops every block line with this key — `remove_prop(v, "share")` for the
@@ -307,6 +321,30 @@ pub fn remove_prop(value: &str, key: &str) -> Option<String> {
 		return None;
 	}
 	Some(remove_key(value, &layout, key))
+}
+
+/// Writes `id: <id>` into a value's props block — the claim, replaced where
+/// it stands or added at the end. This is the write a re-mint carries: a
+/// resource that moves to a fresh id must not go on claiming the old one,
+/// or the owner refuses it every time it is sent, forever, while it sits in
+/// the queue looking like a write on its way (`docs/notes.md` §Identity;
+/// `client::proto::remint`).
+///
+/// `set_prop(value, "id", id)` is the same splice for a value that *is* a
+/// note, and this door is deliberately broader: a create is queued before
+/// anybody has vouched for it, and a value with no line 1 has no [`Layout`]
+/// to splice against. So the title is neither required nor looked for — the
+/// block scan is the same one [`layout`] makes, and an id in the trailing
+/// run is a claim wherever it stands.
+///
+/// No bytes at all is the one case with no answer: there is no line for a
+/// claim to be.
+pub fn set_claim(value: &str, id: &str) -> String {
+	if value.is_empty() {
+		return String::new();
+	}
+	let block = tail_block(&lines(value));
+	write_key(value, block.as_ref(), "id", id)
 }
 
 /// A filename → title inference, at birth only: underscores → spaces, runs
@@ -345,8 +383,16 @@ pub fn seed_value(stem: &str, parent: Option<&str>) -> String {
 	value
 }
 
-/// `common::utils::standardize`'s twin — pinned to it by a test below,
-/// because the filename *is* the ref and two vocabularies would be a bug.
+/// The ref's one vocabulary: NFC, lowercased, `-`/space/`_` runs collapsed
+/// to `_`, word characters only. It is what a title becomes on disk (the
+/// mount's filename, `dacru::names`) and what chunk calls a note's `ref` —
+/// the same string, computed the same way, whoever typed the title (macOS
+/// hands out NFD, everyone else NFC).
+///
+/// It lives here because the name *is* the ref, and two vocabularies would
+/// be a bug nobody notices until a name stops resolving.
+/// `common::utils::standardize` re-exports this, so the services' path is
+/// the same function.
 pub fn standardize(v: &str) -> String {
 	use unicode_normalization::UnicodeNormalization;
 	let mut out = String::with_capacity(v.len());
@@ -381,7 +427,7 @@ struct Layout {
 	/// One past line 1 — its `\n` when it has one, else the end of the value
 	line1_end: usize,
 	/// The body's bytes: between the title's blank line and the block's
-	body: std::ops::Range<usize>,
+	body: Range<usize>,
 	block: Option<Block>,
 }
 
@@ -398,7 +444,7 @@ struct Prop {
 	key: String,
 	value: String,
 	/// The whole line, terminator included: what a splice replaces or drops
-	line: std::ops::Range<usize>,
+	line: Range<usize>,
 }
 
 /// Reads a value's regions. `None` when line 1 does not parse.
@@ -410,29 +456,7 @@ fn layout(value: &str) -> Option<Layout> {
 	}
 	let line1_end = caps.get(0).map_or(0, |m| m.end());
 	let lines = lines(value);
-
-	// The block scan, from the end: back over prop lines…
-	let mut first = lines.len();
-	while first > 1 && prop(&lines[first - 1].text).is_some() {
-		first -= 1;
-	}
-	// …then the blank line above them, which is what makes them a block and
-	// not the tail of somebody's prose. Line 1 is never blank, so a value
-	// that is nothing but prop lines has no block either.
-	let block = (first < lines.len() && lines[first - 1].text.is_empty()).then(|| Block {
-		sep: lines[first - 1].start,
-		lines: lines[first..]
-			.iter()
-			.map(|line| {
-				let (key, value) = prop(&line.text).expect("scanned as a prop line");
-				Prop {
-					key: key.to_string(),
-					value: value.to_string(),
-					line: line.start..line.next,
-				}
-			})
-			.collect(),
-	});
+	let block = tail_block(&lines);
 
 	// The blank line after the title is the separator, so the body starts
 	// past it; a body with no block runs to the end of the value.
@@ -449,6 +473,37 @@ fn layout(value: &str) -> Option<Layout> {
 		line1_end,
 		body: body_start..body_end,
 		block,
+	})
+}
+
+/// The props block at the tail of a run of lines: the trailing run of
+/// `key: value` lines, and the blank line that sets them off.
+///
+/// `layout` makes this scan for a value that has a line 1; [`set_claim`]
+/// makes it for one that does not, which is why it is a function of the
+/// lines and not of a [`Layout`].
+fn tail_block(lines: &[Line]) -> Option<Block> {
+	// Back over prop lines…
+	let mut first = lines.len();
+	while first > 1 && prop(&lines[first - 1].text).is_some() {
+		first -= 1;
+	}
+	// …then the blank line above them, which is what makes them a block and
+	// not the tail of somebody's prose. Line 1 is never blank, so a value
+	// that is nothing but prop lines has no block either.
+	(first < lines.len() && lines[first - 1].text.is_empty()).then(|| Block {
+		sep: lines[first - 1].start,
+		lines: lines[first..]
+			.iter()
+			.map(|line| {
+				let (key, value) = prop(&line.text).expect("scanned as a prop line");
+				Prop {
+					key: key.to_string(),
+					value: value.to_string(),
+					line: line.start..line.next,
+				}
+			})
+			.collect(),
 	})
 }
 
@@ -515,7 +570,7 @@ fn writable(key: &str) -> bool { !DERIVED.contains(&key) && grammar().key.is_mat
 
 /// Replaces `value[range]` with `text`. The one byte edit every writer here
 /// makes: what a splice does not own, it copies.
-fn splice(value: &str, range: std::ops::Range<usize>, text: &str) -> String {
+fn splice(value: &str, range: Range<usize>, text: &str) -> String {
 	let mut out = String::with_capacity(value.len() + text.len());
 	out.push_str(&value[..range.start]);
 	out.push_str(text);
@@ -526,12 +581,12 @@ fn splice(value: &str, range: std::ops::Range<usize>, text: &str) -> String {
 /// Writes `key: value` into the block: in place when the key is already
 /// there, at the end of the block when it is not. Nothing else moves — which
 /// is why this is a splice and not a rebuild.
-fn write_key(value: &str, layout: &Layout, key: &str, val: &str) -> String {
+///
+/// The block arrives rather than the whole [`Layout`] so that [`set_claim`],
+/// which has no line 1 to lay one against, can write through the same door.
+fn write_key(value: &str, block: Option<&Block>, key: &str, val: &str) -> String {
 	let line = format!("{key}: {val}\n");
-	let seen = layout
-		.block
-		.as_ref()
-		.and_then(|block| block.lines.iter().find(|prop| prop.key == key));
+	let seen = block.and_then(|block| block.lines.iter().find(|prop| prop.key == key));
 	if let Some(seen) = seen {
 		return splice(value, seen.line.clone(), &line);
 	}
@@ -542,7 +597,7 @@ fn write_key(value: &str, layout: &Layout, key: &str, val: &str) -> String {
 	// A block already ends at the value's end, so the line goes straight
 	// after it: a blank line *inside* a block would end the block, turning
 	// every line before it into prose.
-	if layout.block.is_none() && !value.ends_with("\n\n") {
+	if block.is_none() && !value.ends_with("\n\n") {
 		add.push('\n');
 	}
 	add.push_str(&line);
@@ -650,8 +705,9 @@ mod tests {
 	use super::*;
 
 	/// The corpus, baked in at compile time: a vector edited is a rebuild, and
-	/// no run can pass against a file that is not in the tree. `common::note`
-	/// asserts this same file — that is the whole contract between the twins.
+	/// no run can pass against a file that is not in the tree. This crate is
+	/// the one implementation it now pins — `common`, dacru and the client all
+	/// link it, so a byte that drifts here drifts everywhere at once.
 	const CORPUS: &str = include_str!("../../config/note_vectors.json");
 
 	#[derive(Deserialize)]
@@ -664,7 +720,7 @@ mod tests {
 	/// A curated value and what it extracts to — `note` is `null` for a value
 	/// that is no note, and `canonical` says whether `build` gives the value
 	/// back byte for byte. (`why` in the corpus is for a human; the struct
-	/// ignores it, so the twins may keep adding to it.)
+	/// ignores it, so the corpus may keep adding to it.)
 	#[derive(Deserialize)]
 	struct Case {
 		name: String,
@@ -698,9 +754,8 @@ mod tests {
 			.unwrap_or_else(|| panic!("{}: no argument {at}", op.name))
 	}
 
-	/// The corpus's own operation, run against **this** implementation: one
-	/// arm per name. A name with no arm fails here — a vector the twins would
-	/// otherwise silently skip.
+	/// The corpus's own operation, run: one arm per name. A name with no arm
+	/// fails here — a vector nothing would otherwise run.
 	fn apply(op: &Op) -> Option<String> {
 		match op.op.as_str() {
 			// Canonical bytes for the note the value carries
@@ -713,36 +768,6 @@ mod tests {
 			"set_prop" => set_prop(&op.value, arg(op, 0), arg(op, 1)),
 			"remove_prop" => remove_prop(&op.value, arg(op, 0)),
 			other => panic!("{}: no such op `{other}`", op.name),
-		}
-	}
-
-	/// The same operation through the server's implementation — the twin
-	/// this module exists to match.
-	fn server(op: &Op) -> Option<String> {
-		use common::note as server;
-		match op.op.as_str() {
-			"build" => server::extract(&op.value).map(|note| server::build(&note)),
-			"set_title" => server::set_title(&op.value, arg(op, 0)),
-			"set_body" => server::set_body(&op.value, arg(op, 0)),
-			"set_parents" => server::set_parents(&op.value, &op.args),
-			"add_parent" => server::add_parent(&op.value, arg(op, 0)),
-			"drop_parent" => server::drop_parent(&op.value, arg(op, 0)),
-			"set_prop" => server::set_prop(&op.value, arg(op, 0), arg(op, 1)),
-			"remove_prop" => server::remove_prop(&op.value, arg(op, 0)),
-			other => panic!("{}: no such op `{other}`", op.name),
-		}
-	}
-
-	/// Whether the two readers found the same note. The structs are twins
-	/// field for field, so their JSON is the honest comparison — a field
-	/// added on one side and not the other is a diff here.
-	fn same(ours: Option<&Note>, theirs: Option<&common::note::Note>) -> bool {
-		match (ours, theirs) {
-			(None, None) => true,
-			(Some(ours), Some(theirs)) => {
-				serde_json::to_value(ours).ok() == serde_json::to_value(theirs).ok()
-			},
-			_ => false,
 		}
 	}
 
@@ -763,13 +788,7 @@ mod tests {
 		);
 		named(corpus.cases.iter().map(|case| case.name.clone()), "cases");
 		for case in &corpus.cases {
-			let ours = extract(&case.value);
-			assert_eq!(ours, case.note, "case {}", case.name);
-			assert!(
-				same(ours.as_ref(), common::note::extract(&case.value).as_ref()),
-				"case {}: the twins drifted",
-				case.name
-			);
+			assert_eq!(extract(&case.value), case.note, "case {}", case.name);
 		}
 	}
 
@@ -803,7 +822,6 @@ mod tests {
 		named(corpus.ops.iter().map(|op| op.name.clone()), "ops");
 		for op in &corpus.ops {
 			assert_eq!(apply(op), op.expect, "op {}", op.name);
-			assert_eq!(apply(op), server(op), "op {}: the twins drifted", op.name);
 		}
 	}
 
@@ -887,6 +905,87 @@ mod tests {
 		}
 	}
 
+	/// The line-1 gate, spelled out: `# ` plus a non-empty line, and a tab is
+	/// not the space (the old grammar took spaces, and `\s` is not the same
+	/// character set in Rust and JS — so the shared pattern never uses it).
+	#[test]
+	fn a_heading_is_the_only_title() {
+		assert_eq!(extract("#\n"), None);
+		assert_eq!(extract("#   \n"), None);
+		assert_eq!(extract("#\tTrip\n"), None);
+		assert_eq!(extract("## Trip\n"), None, "that is a second-level heading");
+		let one = Some(Note {
+			title: "Trip".into(),
+			..Default::default()
+		});
+		assert_eq!(extract("# Trip\n"), one);
+		assert_eq!(
+			extract("# Trip"),
+			one,
+			"…and the newline is optional at the end"
+		);
+	}
+
+	/// The hazard v2 exists to kill: a typed `title:` can no longer reach a
+	/// reader as if it were the heading — and it is still the human's text.
+	#[test]
+	fn the_block_cannot_shadow_a_derived_field() {
+		let value = "# Trip\n\nid: tikat_furim\ntitle: Not the heading\nref: nonsense\n";
+		let note = extract(value).unwrap();
+		assert_eq!(note.title, "Trip");
+		assert_eq!(note.id.as_deref(), Some("tikat_furim"));
+		assert_eq!(note.prop("title"), None);
+		assert_eq!(note.prop("ref"), None);
+		assert_eq!(
+			note.props,
+			[
+				("ref".to_string(), "nonsense".to_string()),
+				("title".to_string(), "Not the heading".to_string()),
+			],
+			"…those lines are the human's bytes, and they stay"
+		);
+	}
+
+	/// The reserved keys are typed fields, not props — the list is what
+	/// `extract`'s arms and chunk's own reader have to agree about — and the
+	/// derived pair has no door at all.
+	#[test]
+	fn every_reserved_key_is_typed() {
+		for key in RESERVED {
+			let value = format!("# Trip\n\n{key}: x\n");
+			let note = extract(&value).unwrap();
+			assert!(note.props.is_empty(), "{key} landed in props");
+		}
+		assert_eq!(extract("# Trip\n\naccess: x\n").unwrap().access, ["x"]);
+		for key in DERIVED {
+			assert_eq!(set_prop("# Trip\n", key, "x"), None, "{key} is derived");
+			assert_eq!(remove_prop("# Trip\n", key), None, "{key} is derived");
+		}
+	}
+
+	/// The reserved lines have a door of their own, so no caller has to
+	/// hand-splice structure into a value.
+	#[test]
+	fn set_prop_is_the_door_to_the_reserved_lines_too() {
+		let mut value = set_prop("# Trip\n\nPack socks\n", "id", "tikat_furim").unwrap();
+		assert_eq!(value, "# Trip\n\nPack socks\n\nid: tikat_furim\n");
+		value = set_prop(&value, "share", "public read").unwrap();
+		assert_eq!(
+			value,
+			"# Trip\n\nPack socks\n\nid: tikat_furim\nshare: public read\n"
+		);
+		assert_eq!(extract(&value).unwrap().access, ["public read"]);
+		assert_eq!(
+			remove_prop(&value, "id").unwrap(),
+			"# Trip\n\nPack socks\n\nshare: public read\n"
+		);
+		assert_eq!(set_prop(&value, "title", "X"), None);
+		assert_eq!(set_prop(&value, "ref", "x"), None);
+		assert_eq!(remove_prop(&value, "title"), None);
+	}
+
+	/// What the door reads, spelled out — including the two v2 sentences: an
+	/// arrow in line 1 is ordinary prose, and an id is a whole proquint.
 	#[test]
 	fn extract_reads_what_chunk_reads() {
 		let value =
@@ -914,6 +1013,8 @@ mod tests {
 		assert!(!is_proquint(""));
 	}
 
+	/// The splices, in exact bytes: what an editor does to a note it did not
+	/// write, and the two no-ops.
 	#[test]
 	fn splices_keep_the_body_byte_for_byte() {
 		let v = "# Trip\n\nPack socks\n\nid: tikat_furim\nparents: losab_barub\n";
@@ -956,6 +1057,30 @@ mod tests {
 		assert_eq!(set_prop(v, "title", "X"), None, "derived");
 	}
 
+	/// The claim splice's own door, and its one difference from [`set_prop`]:
+	/// a re-mint carries a queued create, which nobody has vouched for yet —
+	/// so a value with no line 1 still gets its claim moved off the id the
+	/// owner just refused. On a note it is `set_prop`'s splice, byte for byte.
+	#[test]
+	fn a_claim_needs_no_title() {
+		assert_eq!(set_claim("", "tikat_furim"), "", "there is no line to be");
+		assert_eq!(
+			set_claim("no heading\n\nalbum: v1\n", "tikat_furim"),
+			"no heading\n\nalbum: v1\nid: tikat_furim\n",
+			"a block is a block without a title above it"
+		);
+		assert_eq!(
+			set_claim("no heading\nalbum: v1\n", "tikat_furim"),
+			"no heading\nalbum: v1\n\nid: tikat_furim\n",
+			"a prop-shaped last line is prose, and the claim lands past it"
+		);
+		let note = "# Trip\n\nPack socks\n\nid: babab_dabab\nparents: lusab_babad\n";
+		assert_eq!(
+			set_claim(note, "tikat_furim"),
+			set_prop(note, "id", "tikat_furim").unwrap()
+		);
+	}
+
 	#[test]
 	fn seeding_infers_a_title_exactly_once_shapes() {
 		assert_eq!(seed("hello_4"), "Hello 4");
@@ -973,9 +1098,15 @@ mod tests {
 		assert_eq!(seed_value("trip", Some("hello")), "# Trip\n");
 	}
 
-	/// The vectors that name a class of their own: each one is a rule the
-	/// two implementations have to agree about, not just a string that
-	/// happens to work.
+	/// The classes that can actually pull [`standardize`] apart: composition,
+	/// case folding that changes length, combining marks, CJK, emoji and ZWJ,
+	/// whitespace runs, separators, the empty string.
+	///
+	/// This used to be a *twin* test — dacru's copy against the server's, on
+	/// the same list — and the twins are one function now. What is left to
+	/// hold is the vocabulary's own classes, so a change here is a change
+	/// somebody meant. It bites where it always did: the filename *is* the
+	/// ref, and a name that stops resolving is how you notice.
 	const VOCABULARY: &[&str] = &[
 		"Groceries",
 		"E-mail drafts",
@@ -1013,52 +1144,56 @@ mod tests {
 		"\u{301}", // a bare combining mark
 	];
 
-	/// D12: `standardize` is a twin of `common::utils::standardize` on
-	/// purpose — the filename *is* the ref, and two vocabularies would be a
-	/// bug you only notice when a name stops resolving. The pin used to be
-	/// nine strings; it is now the classes that can actually pull the two
-	/// apart (composition, case folding that changes length, combining
-	/// marks, CJK, emoji and ZWJ, whitespace runs, separators, the empty
-	/// string) plus a few thousand seeded shuffles of them.
 	#[test]
-	fn standardize_matches_the_servers_vocabulary() {
+	fn standardize_speaks_the_whole_vocabulary() {
+		// The classes where the answer is a promise, spelled out
+		assert_eq!(standardize("Groceries"), "groceries");
+		assert_eq!(standardize("  Trip  Notes "), "trip_notes");
+		assert_eq!(standardize("2024-08 log"), "2024_08_log");
+		assert_eq!(standardize("日記"), "日記");
+		assert_eq!(standardize("\t Trip \n Notes \r\n"), "trip_notes");
+		assert_eq!(standardize("---"), "_");
+		assert_eq!(standardize("_ - _"), "_");
+		assert_eq!(standardize(""), "");
+		// NFC first, so the two spellings of one text are one ref
+		assert_eq!(
+			standardize("Cafe\u{301} re\u{301}sume\u{301}"),
+			"café_résumé"
+		);
+		assert_eq!(standardize("Café résumé"), "café_résumé");
+		// Case folding that changes length, and the marks it may leave behind
+		assert_eq!(standardize("\u{130}"), "i");
+		assert_eq!(standardize("E\u{301}"), "é");
+		assert_eq!(standardize("stra\u{DF}e"), "straße");
+		// Nothing that is neither a word nor a separator survives
+		assert_eq!(standardize("emoji 🎉 in the middle"), "emoji_in_the_middle");
+		assert_eq!(standardize("a\u{200B}b"), "ab");
+		assert_eq!(standardize("\u{301}"), "");
+		// NFC first: the dot below composes with the `a` before the mark that
+		// is left over drops — so this is `ạ`, not `a`
+		assert_eq!(standardize("a\u{308}\u{323}"), "\u{1EA1}");
+
+		// …and over every class and every pair of them: what comes out is
+		// already standardized, and made of nothing but words and `_`
 		let mut checked = 0;
 		let mut check = |v: &str| {
-			assert_eq!(
-				standardize(v),
-				common::utils::standardize(v),
-				"the twins drifted on {v:?}"
+			let once = standardize(v);
+			assert_eq!(standardize(&once), once, "not idempotent on {v:?}");
+			assert!(
+				once.chars().all(|c| c == '_' || c.is_alphanumeric()),
+				"neither a word nor a separator: {once:?} from {v:?}"
 			);
 			checked += 1;
 		};
 		for v in VOCABULARY {
 			check(v);
 		}
-		// Every pair of them, so a mark meets a letter it never met
+		// Every pair, so a mark meets a letter it never met
 		for a in VOCABULARY {
 			for b in VOCABULARY {
 				check(&format!("{a}{b}"));
 			}
 		}
-		// …and longer strings drawn from the same classes, seeded so a
-		// failure reproduces exactly
-		let mut seed: u64 = 0xd12_5eed_1234_5678;
-		let mut next = || {
-			seed ^= seed << 13;
-			seed ^= seed >> 7;
-			seed ^= seed << 17;
-			seed
-		};
-		for _ in 0..2000 {
-			let parts = 1 + next() % 6;
-			let mut v = String::new();
-			for _ in 0..parts {
-				v.push_str(VOCABULARY[(next() % VOCABULARY.len() as u64) as usize]);
-			}
-			check(&v);
-		}
-		// One very long one: the caps and the allocations agree too
-		check(&"Trip notes ✨ ".repeat(500));
-		assert!(checked > 3000, "only {checked} vectors");
+		assert!(checked > 1000, "only {checked} vectors");
 	}
 }

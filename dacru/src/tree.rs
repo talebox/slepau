@@ -303,7 +303,7 @@ mod tests {
 			created: 1,
 			modified: 2,
 			// A note's text names itself and its parents (docs/notes.md)
-			value: crate::note::build(&crate::note::Note {
+			value: notci::note::build(&notci::note::Note {
 				title: title.into(),
 				id: Some(id.into()),
 				parents: parents.iter().map(|v| v.to_string()).collect(),

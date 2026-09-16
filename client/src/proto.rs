@@ -4,7 +4,7 @@
 //! and adapts the codec to axum's `Message`, so service code keeps using
 //! `common::socket::SocketMessage` untouched.
 
-use std::{io::BufWriter, ops::Range};
+use std::io::BufWriter;
 
 use proquint::Quintable;
 use serde::{Deserialize, Serialize};
@@ -173,103 +173,18 @@ pub fn remint(resource: &str, value: &str) -> Option<(String, String)> {
 /// Writes `id: <id>` into a value's props block — the claim, replaced where
 /// it stands or added at the end of the value.
 ///
-/// `common::note::set_prop(value, "id", id)` is the server's spelling of
-/// this exact write and dacru's twin is a third; neither is reachable from
-/// here. `common` depends on *this* crate for the wire types, so a re-mint
-/// could only use it by going in a circle, and this crate's grain is a
-/// client that builds for Android: no regex, no axum. What is left is the
-/// one write the client core ever makes to a note's block, spelled out
-/// here, ~30 lines, keeping the rules the twins keep:
+/// The splice itself is [`notci::note::set_claim`] now: the note's text is
+/// one implementation shared by the services, the mount and this crate
+/// (`docs/notes.md` §"One grammar, Rust twice, and nothing in JS" — the
+/// twice is once). It used to be spelled out here because this was the one
+/// crate that could not reach `common`: `common` depends on *these* wire
+/// types, so a re-mint could only use its `note` by going in a circle —
+/// and this crate's grain is a client that builds for Android.
 ///
-/// - the block is the trailing run of `key: value` lines (lowercase keys,
-///   `config/regex.toml`'s `PROPERTY`), and it counts only when a blank line
-///   sets it off — so a body ending in `deadline: friday` stays prose;
-/// - an `id:` line in that run *is* the claim, and it is rewritten where it
-///   stands, every byte around it copied;
-/// - otherwise the line lands at the end: straight after a block (a blank
-///   line *inside* one would end it), and after a blank line otherwise,
-///   because those two lines would otherwise be the tail of somebody's
-///   prose and never parse as props at all.
-///
-/// No title is required, and no title is looked for: a value that is no
-/// note is spliced all the same. The owner refuses those for having no
-/// line 1, which is a sentence about the title — and leaving the splice out
-/// for them would be the one way this function could quietly keep an old
-/// claim on a value it misread.
-pub fn set_claim(value: &str, id: &str) -> String {
-	// No bytes at all: there is no line for a claim to be.
-	if value.is_empty() {
-		return String::new();
-	}
-	let spans = line_spans(value);
-	// A line's text, without the terminator its span carries — and without a
-	// `\r`, so a CRLF value reads like an LF one, as the twins do.
-	let text =
-		|span: &Range<usize>| value[span.start..span.end].trim_end_matches(['\r', '\n']);
-	// Back over the trailing run of block lines…
-	let mut first = spans.len();
-	while first > 1 && block_line(text(&spans[first - 1])).is_some() {
-		first -= 1;
-	}
-	// …then the blank line above them, which is what makes them a block and
-	// not the tail of somebody's prose.
-	let block = first < spans.len() && text(&spans[first - 1]).is_empty();
-	if block
-		&& let Some(span) = spans[first..]
-			.iter()
-			.find(|span| matches!(block_line(text(span)), Some((key, _)) if key == "id"))
-	{
-		let mut out = String::with_capacity(value.len() + id.len());
-		out.push_str(&value[..span.start]);
-		out.push_str("id: ");
-		out.push_str(id);
-		out.push('\n');
-		out.push_str(&value[span.end..]);
-		return out;
-	}
-	let mut out = String::with_capacity(value.len() + id.len() + 8);
-	out.push_str(value);
-	if !out.ends_with('\n') {
-		out.push('\n');
-	}
-	if !block && !out.ends_with("\n\n") {
-		out.push('\n');
-	}
-	out.push_str("id: ");
-	out.push_str(id);
-	out.push('\n');
-	out
-}
-
-/// One props-block line, as `config/regex.toml` spells it: a lowercase key,
-/// `": "`, then the value. Reported as the two halves.
-fn block_line(text: &str) -> Option<(&str, &str)> {
-	let (key, value) = text.split_once(": ")?;
-	let keyed = !key.is_empty()
-		&& key
-			.bytes()
-			.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
-	keyed.then_some((key, value))
-}
-
-/// A value's line spans, terminators included, in order — the shape
-/// `common/src/note.rs`'s own scanner carries, so a claim line can be
-/// replaced without touching a byte around it. A value ending in a newline
-/// has no empty last line.
-fn line_spans(value: &str) -> Vec<Range<usize>> {
-	let mut out = Vec::new();
-	let mut start = 0;
-	for (at, byte) in value.bytes().enumerate() {
-		if byte == b'\n' {
-			out.push(start..at + 1);
-			start = at + 1;
-		}
-	}
-	if start < value.len() {
-		out.push(start..value.len());
-	}
-	out
-}
+/// What the callers need is unchanged: a create nobody has vouched for yet
+/// still gets its claim moved off the id the owner just refused, title or
+/// no title.
+pub fn set_claim(value: &str, id: &str) -> String { notci::note::set_claim(value, id) }
 
 /**
  * (Value)
@@ -349,8 +264,9 @@ mod tests {
 	use super::*;
 
 	/// The block rules the splice has to keep, so what a re-mint re-queues is
-	/// still the note it was — the twins' own corpus lives in
-	/// `config/note_vectors.json`; these are the shapes the two callers send.
+	/// still the note it was. `notci::note` asserts the corpus
+	/// (`config/note_vectors.json`) and its own door in full; these are the
+	/// shapes the two callers send, pinned end to end through this path.
 	#[test]
 	fn a_claim_is_written_where_the_block_is() {
 		let claimed = |value: &str| set_claim(value, "tikat_furim");

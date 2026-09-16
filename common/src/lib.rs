@@ -13,6 +13,7 @@ pub mod http;
 pub mod init;
 pub mod knobs;
 pub mod node;
+pub mod note;
 pub mod proquint;
 pub mod push;
 pub mod reach;

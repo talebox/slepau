@@ -1,0 +1,1112 @@
+{
+  "format": "note/v2",
+  "doc": [
+    "The note's text in exact bytes (docs/notes.md, format v2) — the interface",
+    "the three implementations are pinned to: common/src/note.rs, dacru/src/note.rs",
+    "and web/common/utils/note.js all assert this file.",
+    "",
+    "cases: value -> extract(value), as a note object (null when the value is no",
+    "note). `canonical` says build(extract(value)) == value, byte for byte.",
+    "note fields: title, body, id, parents, conflict_of, access, props — props as",
+    "[key, value] pairs in canonical order (by key, stable), duplicates kept.",
+    "",
+    "ops: op(value, args) -> expect. `op` is one of build, set_title, set_parents,",
+    "add_parent, drop_parent, set_prop, remove_prop — the names in the API.",
+    "`build` takes no argument: its expect is build(extract(value)), the canonical",
+    "bytes for the note the value carries (null for a draft).",
+    "expect is null when the op refuses; a refusal changes nothing."
+  ],
+  "cases": [
+    {
+      "name": "plain_note",
+      "why": "The commonest shape: a title, a blank line, a body.",
+      "value": "# Trip\n\nPack socks\n",
+      "canonical": true,
+      "note": {
+        "title": "Trip",
+        "body": "Pack socks\n",
+        "id": null,
+        "parents": [],
+        "conflict_of": null,
+        "access": [],
+        "props": []
+      }
+    },
+    {
+      "name": "title_only",
+      "why": "A note with no body and no props ends at line 1.",
+      "value": "# Trip\n",
+      "canonical": true,
+      "note": {
+        "title": "Trip",
+        "body": "",
+        "id": null,
+        "parents": [],
+        "conflict_of": null,
+        "access": [],
+        "props": []
+      }
+    },
+    {
+      "name": "missing_trailing_newline",
+      "why": "Line 1 may be cut off by EOF; build adds the newline back.",
+      "value": "# Trip",
+      "canonical": false,
+      "note": {
+        "title": "Trip",
+        "body": "",
+        "id": null,
+        "parents": [],
+        "conflict_of": null,
+        "access": [],
+        "props": []
+      }
+    },
+    {
+      "name": "title_spacing_is_normalized",
+      "why": "Spaces after the hash and before the newline are the pattern's, and a title is trimmed.",
+      "value": "#   Trip   \n\nBody\n",
+      "canonical": false,
+      "note": {
+        "title": "Trip",
+        "body": "Body\n",
+        "id": null,
+        "parents": [],
+        "conflict_of": null,
+        "access": [],
+        "props": []
+      }
+    },
+    {
+      "name": "title_with_trailing_tab",
+      "why": "A trailing tab is whitespace to trim, like a space.",
+      "value": "# Trip\t\n",
+      "canonical": false,
+      "note": {
+        "title": "Trip",
+        "body": "",
+        "id": null,
+        "parents": [],
+        "conflict_of": null,
+        "access": [],
+        "props": []
+      }
+    },
+    {
+      "name": "title_with_inner_spaces",
+      "why": "Inner runs are the human's: only the ends are trimmed.",
+      "value": "# Trip  notes\n",
+      "canonical": true,
+      "note": {
+        "title": "Trip  notes",
+        "body": "",
+        "id": null,
+        "parents": [],
+        "conflict_of": null,
+        "access": [],
+        "props": []
+      }
+    },
+    {
+      "name": "emoji_title",
+      "why": "A title is a non-empty line: no word-character rule survives from v1.",
+      "value": "# 🎉 party\n\nBring cake\n",
+      "canonical": true,
+      "note": {
+        "title": "🎉 party",
+        "body": "Bring cake\n",
+        "id": null,
+        "parents": [],
+        "conflict_of": null,
+        "access": [],
+        "props": []
+      }
+    },
+    {
+      "name": "cjk_title",
+      "why": "Multibyte line 1, and a body sliced nowhere but at its boundaries.",
+      "value": "# 日記\n\n今日は雨。\n",
+      "canonical": true,
+      "note": {
+        "title": "日記",
+        "body": "今日は雨。\n",
+        "id": null,
+        "parents": [],
+        "conflict_of": null,
+        "access": [],
+        "props": []
+      }
+    },
+    {
+      "name": "punctuation_title",
+      "why": "`# ---` is a title: line 1 is `# ` plus a non-empty line, nothing more.",
+      "value": "# ---\n",
+      "canonical": true,
+      "note": {
+        "title": "---",
+        "body": "",
+        "id": null,
+        "parents": [],
+        "conflict_of": null,
+        "access": [],
+        "props": []
+      }
+    },
+    {
+      "name": "arrow_is_prose_now",
+      "why": "v2's whole point: `->` in line 1 is title text, not a parent list.",
+      "value": "# Trip -> losab_barub\n\nPack socks\n",
+      "canonical": true,
+      "note": {
+        "title": "Trip -> losab_barub",
+        "body": "Pack socks\n",
+        "id": null,
+        "parents": [],
+        "conflict_of": null,
+        "access": [],
+        "props": []
+      }
+    },
+    {
+      "name": "equals_and_brackets_in_a_title",
+      "why": "`=` and brackets were reserved by v1's grammar; under v2 they are prose.",
+      "value": "# a = b [draft]\n",
+      "canonical": true,
+      "note": {
+        "title": "a = b [draft]",
+        "body": "",
+        "id": null,
+        "parents": [],
+        "conflict_of": null,
+        "access": [],
+        "props": []
+      }
+    },
+    {
+      "name": "conflict_copy_title",
+      "why": "The shape chunk's conflict copies are titled — the old grammar refused a title ending in `)`.",
+      "value": "# Trip (tikat_furim)\n\nPack socks\n",
+      "canonical": true,
+      "note": {
+        "title": "Trip (tikat_furim)",
+        "body": "Pack socks\n",
+        "id": null,
+        "parents": [],
+        "conflict_of": null,
+        "access": [],
+        "props": []
+      }
+    },
+    {
+      "name": "second_level_heading_is_not_a_title",
+      "why": "`## ` is not `# `; a second heading is body text.",
+      "value": "## Trip\n",
+      "canonical": false,
+      "note": null
+    },
+    {
+      "name": "hash_with_no_space",
+      "why": "The pattern takes spaces after the hash, and `\\s` is not the same set in Rust and JS — so a tab is refused too.",
+      "value": "#\tTrip\n",
+      "canonical": false,
+      "note": null
+    },
+    {
+      "name": "hash_alone",
+      "why": "`# ` plus nothing is a heading with no title: no note.",
+      "value": "#   \n",
+      "canonical": false,
+      "note": null
+    },
+    {
+      "name": "no_heading",
+      "why": "The birth gate: no parsed title, no note.",
+      "value": "no heading\n",
+      "canonical": false,
+      "note": null
+    },
+    {
+      "name": "empty_value",
+      "why": "An empty value is a draft.",
+      "value": "",
+      "canonical": false,
+      "note": null
+    },
+    {
+      "name": "prop_line_immediately_under_the_title",
+      "why": "No blank line after the title, so the prop-shaped line is the body's first line — prose. build must not add the blank line that would turn it into metadata.",
+      "value": "# Trip\nid: tikat_furim\n",
+      "canonical": true,
+      "note": {
+        "title": "Trip",
+        "body": "id: tikat_furim\n",
+        "id": null,
+        "parents": [],
+        "conflict_of": null,
+        "access": [],
+        "props": []
+      }
+    },
+    {
+      "name": "prop_shaped_body_head_with_a_block",
+      "why": "The same head, with props below it: the blank line before the block is the only blank line, so the head stays the body.",
+      "value": "# Trip\nid: tikat_furim\n\nalbum: v1\n",
+      "canonical": true,
+      "note": {
+        "title": "Trip",
+        "body": "id: tikat_furim\n",
+        "id": null,
+        "parents": [],
+        "conflict_of": null,
+        "access": [],
+        "props": [["album", "v1"]]
+      }
+    },
+    {
+      "name": "block_without_a_title",
+      "why": "Prop-shaped lines and no line 1: they are prose, and there is no note to hang them on.",
+      "value": "id: tikat_furim\nparents: nivid_barop\n",
+      "canonical": false,
+      "note": null
+    },
+    {
+      "name": "note_with_a_block",
+      "why": "The example docs/notes.md writes out, whole.",
+      "value": "# Trip\n\nPack socks\n\nid: tikat_furim\nparents: nivid_barop\nconflict_of: tikat_furim\nalbum: v1\nshare: public read\n",
+      "canonical": true,
+      "note": {
+        "title": "Trip",
+        "body": "Pack socks\n",
+        "id": "tikat_furim",
+        "parents": ["nivid_barop"],
+        "conflict_of": "tikat_furim",
+        "access": ["public read"],
+        "props": [["album", "v1"]]
+      }
+    },
+    {
+      "name": "empty_body_with_a_block",
+      "why": "One blank line serves as the separator when there is no body.",
+      "value": "# Trip\n\nid: tikat_furim\n",
+      "canonical": true,
+      "note": {
+        "title": "Trip",
+        "body": "",
+        "id": "tikat_furim",
+        "parents": [],
+        "conflict_of": null,
+        "access": [],
+        "props": []
+      }
+    },
+    {
+      "name": "multi_parent",
+      "why": "`parents:` is a comma list, and its order is the text's.",
+      "value": "# Trip\n\nparents: losab_barub, fasib_gonad\n",
+      "canonical": true,
+      "note": {
+        "title": "Trip",
+        "body": "",
+        "id": null,
+        "parents": ["losab_barub", "fasib_gonad"],
+        "conflict_of": null,
+        "access": [],
+        "props": []
+      }
+    },
+    {
+      "name": "parents_without_the_space",
+      "why": "Reading splits on the comma; building writes `, `.",
+      "value": "# Trip\n\nparents: losab_barub,fasib_gonad\n",
+      "canonical": false,
+      "note": {
+        "title": "Trip",
+        "body": "",
+        "id": null,
+        "parents": ["losab_barub", "fasib_gonad"],
+        "conflict_of": null,
+        "access": [],
+        "props": []
+      }
+    },
+    {
+      "name": "parents_are_taken_as_written",
+      "why": "A reader does not validate ids: an entry that is not a proquint is still the value's text.",
+      "value": "# Trip\n\nparents: losab_barub, not_an_id\n",
+      "canonical": true,
+      "note": {
+        "title": "Trip",
+        "body": "",
+        "id": null,
+        "parents": ["losab_barub", "not_an_id"],
+        "conflict_of": null,
+        "access": [],
+        "props": []
+      }
+    },
+    {
+      "name": "id_is_not_validated_here",
+      "why": "Reading a claim is this module's job; believing one is the door's.",
+      "value": "# Trip\n\nid: 42\n",
+      "canonical": true,
+      "note": {
+        "title": "Trip",
+        "body": "",
+        "id": "42",
+        "parents": [],
+        "conflict_of": null,
+        "access": [],
+        "props": []
+      }
+    },
+    {
+      "name": "prop_shaped_prose",
+      "why": "The v2 rule: no blank line above the run, so `deadline: friday` is the human's prose.",
+      "value": "# Trip\n\nPack socks\ndeadline: friday\n",
+      "canonical": true,
+      "note": {
+        "title": "Trip",
+        "body": "Pack socks\ndeadline: friday\n",
+        "id": null,
+        "parents": [],
+        "conflict_of": null,
+        "access": [],
+        "props": []
+      }
+    },
+    {
+      "name": "block_after_the_blank_line",
+      "why": "Same line, one blank line earlier: now it is the block.",
+      "value": "# Trip\n\nPack socks\n\ndeadline: friday\n",
+      "canonical": true,
+      "note": {
+        "title": "Trip",
+        "body": "Pack socks\n",
+        "id": null,
+        "parents": [],
+        "conflict_of": null,
+        "access": [],
+        "props": [["deadline", "friday"]]
+      }
+    },
+    {
+      "name": "colon_without_a_space_is_prose",
+      "why": "A block line is `key: value` with the space; `ratio:3` is not one.",
+      "value": "# Log\n\nratio:3\n",
+      "canonical": true,
+      "note": {
+        "title": "Log",
+        "body": "ratio:3\n",
+        "id": null,
+        "parents": [],
+        "conflict_of": null,
+        "access": [],
+        "props": []
+      }
+    },
+    {
+      "name": "unknown_keys_are_props",
+      "why": "Everything outside the reserved set is an ordinary prop, `album: v1` included.",
+      "value": "# Log\n\nx: 1\nzebra: 2\n",
+      "canonical": true,
+      "note": {
+        "title": "Log",
+        "body": "",
+        "id": null,
+        "parents": [],
+        "conflict_of": null,
+        "access": [],
+        "props": [["x", "1"], ["zebra", "2"]]
+      }
+    },
+    {
+      "name": "props_are_canonical_in_a_note",
+      "why": "A note's props come out in canonical order — by key, stable, the shape build writes. The value's own text order is the editor's business, and the splices keep it.",
+      "value": "# Log\n\nzebra: 2\nx: 1\n",
+      "canonical": false,
+      "note": {
+        "title": "Log",
+        "body": "",
+        "id": null,
+        "parents": [],
+        "conflict_of": null,
+        "access": [],
+        "props": [["x", "1"], ["zebra", "2"]]
+      }
+    },
+    {
+      "name": "prop_with_an_empty_value",
+      "why": "`note: ` is a prop whose value is the empty string, not a missing line.",
+      "value": "# Log\n\nnote: \n",
+      "canonical": true,
+      "note": {
+        "title": "Log",
+        "body": "",
+        "id": null,
+        "parents": [],
+        "conflict_of": null,
+        "access": [],
+        "props": [["note", ""]]
+      }
+    },
+    {
+      "name": "duplicate_prop_keys_keep_text_order",
+      "why": "Both lines are the human's; build's sort is stable, so they stay in order.",
+      "value": "# Log\n\nx: 1\nx: 2\n",
+      "canonical": true,
+      "note": {
+        "title": "Log",
+        "body": "",
+        "id": null,
+        "parents": [],
+        "conflict_of": null,
+        "access": [],
+        "props": [["x", "1"], ["x", "2"]]
+      }
+    },
+    {
+      "name": "duplicate_id_takes_the_first",
+      "why": "A repeated reserved key: the first line is the one that counts.",
+      "value": "# Trip\n\nid: tikat_furim\nid: nivid_barop\n",
+      "canonical": false,
+      "note": {
+        "title": "Trip",
+        "body": "",
+        "id": "tikat_furim",
+        "parents": [],
+        "conflict_of": null,
+        "access": [],
+        "props": []
+      }
+    },
+    {
+      "name": "derived_lines_are_inert_text",
+      "why": "A typed `title:`/`ref:` cannot shadow line 1 — it stays a prop, and `Note::prop` has no answer for it.",
+      "value": "# Trip\n\nid: tikat_furim\nref: nonsense\ntitle: Not the heading\n",
+      "canonical": true,
+      "note": {
+        "title": "Trip",
+        "body": "",
+        "id": "tikat_furim",
+        "parents": [],
+        "conflict_of": null,
+        "access": [],
+        "props": [["ref", "nonsense"], ["title", "Not the heading"]]
+      }
+    },
+    {
+      "name": "access_under_either_spelling",
+      "why": "`share:` and `access:` are one reserved key; canonical bytes write `share:`.",
+      "value": "# Trip\n\naccess: public read\n",
+      "canonical": false,
+      "note": {
+        "title": "Trip",
+        "body": "",
+        "id": null,
+        "parents": [],
+        "conflict_of": null,
+        "access": ["public read"],
+        "props": []
+      }
+    },
+    {
+      "name": "access_list_line",
+      "why": "One access line is one value, comma list and all — this module does not parse the list.",
+      "value": "# Trip\n\nshare: anna read, bob write\n",
+      "canonical": true,
+      "note": {
+        "title": "Trip",
+        "body": "",
+        "id": null,
+        "parents": [],
+        "conflict_of": null,
+        "access": ["anna read, bob write"],
+        "props": []
+      }
+    },
+    {
+      "name": "two_access_lines",
+      "why": "Several access lines are several entries, in text order.",
+      "value": "# Trip\n\nshare: anna read\nshare: bob write\n",
+      "canonical": true,
+      "note": {
+        "title": "Trip",
+        "body": "",
+        "id": null,
+        "parents": [],
+        "conflict_of": null,
+        "access": ["anna read", "bob write"],
+        "props": []
+      }
+    },
+    {
+      "name": "crlf_value",
+      "why": "A trailing `\\r` comes off a line before it is read, so CRLF reads like LF; canonical bytes are LF.",
+      "value": "# Trip\r\n\r\nPack socks\r\n\r\nid: tikat_furim\r\n",
+      "canonical": false,
+      "note": {
+        "title": "Trip",
+        "body": "Pack socks\r\n",
+        "id": "tikat_furim",
+        "parents": [],
+        "conflict_of": null,
+        "access": [],
+        "props": []
+      }
+    },
+    {
+      "name": "missing_trailing_newline_in_a_block",
+      "why": "The last block line may be cut off by EOF; the block still counts.",
+      "value": "# Trip\n\nPack socks\n\nid: tikat_furim",
+      "canonical": false,
+      "note": {
+        "title": "Trip",
+        "body": "Pack socks\n",
+        "id": "tikat_furim",
+        "parents": [],
+        "conflict_of": null,
+        "access": [],
+        "props": []
+      }
+    },
+    {
+      "name": "two_blank_lines_before_the_block",
+      "why": "Only the line directly above the run matters: the extra blank line is the body's tail, and build adds the separator on top of it.",
+      "value": "# Trip\n\nPack socks\n\n\nid: tikat_furim\n",
+      "canonical": true,
+      "note": {
+        "title": "Trip",
+        "body": "Pack socks\n\n",
+        "id": "tikat_furim",
+        "parents": [],
+        "conflict_of": null,
+        "access": [],
+        "props": []
+      }
+    },
+    {
+      "name": "heading_shaped_body_line",
+      "why": "Only line 1 is the title; a `# ` line below it is body.",
+      "value": "# Trip\n\n# not a second title\n",
+      "canonical": true,
+      "note": {
+        "title": "Trip",
+        "body": "# not a second title\n",
+        "id": null,
+        "parents": [],
+        "conflict_of": null,
+        "access": [],
+        "props": []
+      }
+    },
+    {
+      "name": "blank_line_inside_the_body",
+      "why": "A blank line in the middle is the body's, not a separator.",
+      "value": "# Trip\n\nA\n\nB\n",
+      "canonical": true,
+      "note": {
+        "title": "Trip",
+        "body": "A\n\nB\n",
+        "id": null,
+        "parents": [],
+        "conflict_of": null,
+        "access": [],
+        "props": []
+      }
+    },
+    {
+      "name": "body_ends_with_a_blank_line",
+      "why": "Trailing blank lines with no block after them are the body's tail, verbatim.",
+      "value": "# Trip\n\nA\n\n",
+      "canonical": true,
+      "note": {
+        "title": "Trip",
+        "body": "A\n\n",
+        "id": null,
+        "parents": [],
+        "conflict_of": null,
+        "access": [],
+        "props": []
+      }
+    },
+    {
+      "name": "blank_line_only_body",
+      "why": "One blank line and no body: the separator, and nothing behind it.",
+      "value": "# Trip\n\n",
+      "canonical": false,
+      "note": {
+        "title": "Trip",
+        "body": "",
+        "id": null,
+        "parents": [],
+        "conflict_of": null,
+        "access": [],
+        "props": []
+      }
+    },
+    {
+      "name": "unicode_body_and_prop",
+      "why": "Multibyte bytes on both sides of the separator.",
+      "value": "# Café\n\nid: tikat_furim\nnote: ☕ déjà vu\n",
+      "canonical": true,
+      "note": {
+        "title": "Café",
+        "body": "",
+        "id": "tikat_furim",
+        "parents": [],
+        "conflict_of": null,
+        "access": [],
+        "props": [["note", "☕ déjà vu"]]
+      }
+    },
+    {
+      "name": "bare_cr_in_a_title",
+      "why": "Only a line feed ends a line here: a bare CR is the human's byte, and it round-trips as one.",
+      "value": "# Trip\rX\n",
+      "canonical": true,
+      "note": {
+        "title": "Trip\rX",
+        "body": "",
+        "id": null,
+        "parents": [],
+        "conflict_of": null,
+        "access": [],
+        "props": []
+      }
+    }
+  ],
+  "ops": [
+    {
+      "name": "build_sorts_the_block_and_normalizes_the_title",
+      "why": "Canonical order: id, parents, conflict_of, props by key, then the access line.",
+      "value": "#   Trip  \n\nzebra: 2\nx: 1\n",
+      "op": "build",
+      "args": [],
+      "expect": "# Trip\n\nx: 1\nzebra: 2\n"
+    },
+    {
+      "name": "build_keeps_the_body_and_reorders_the_block",
+      "why": "The body is not reflowed, and the block comes out in canonical key order.",
+      "value": "# Trip\n\nPack socks\n\nshare: public read\nalbum: v1\nid: tikat_furim\n",
+      "op": "build",
+      "args": [],
+      "expect": "# Trip\n\nPack socks\n\nid: tikat_furim\nalbum: v1\nshare: public read\n"
+    },
+    {
+      "name": "build_drops_a_repeated_reserved_line",
+      "why": "A reader believes the first `id:`; canonical bytes carry one.",
+      "value": "# Trip\n\nid: tikat_furim\nid: nivid_barop\n",
+      "op": "build",
+      "args": [],
+      "expect": "# Trip\n\nid: tikat_furim\n"
+    },
+    {
+      "name": "build_of_a_draft_is_null",
+      "why": "No title, no note, no canonical bytes.",
+      "value": "no heading\n\nid: tikat_furim\n",
+      "op": "build",
+      "args": [],
+      "expect": null
+    },
+    {
+      "name": "build_of_an_empty_value_is_null",
+      "why": "Nothing to build.",
+      "value": "",
+      "op": "build",
+      "args": [],
+      "expect": null
+    },
+    {
+      "name": "set_title_keeps_the_body",
+      "why": "A rename touches line 1 and nothing else.",
+      "value": "# Trip\n\nPack socks\n",
+      "op": "set_title",
+      "args": ["Cabin trip"],
+      "expect": "# Cabin trip\n\nPack socks\n"
+    },
+    {
+      "name": "set_title_keeps_the_block_byte_for_byte",
+      "why": "The block stands, spacing and all.",
+      "value": "# Trip\n\nPack socks\n\nid: tikat_furim\nparents: nivid_barop,fasib_gonad\n",
+      "op": "set_title",
+      "args": ["Cabin trip"],
+      "expect": "# Cabin trip\n\nPack socks\n\nid: tikat_furim\nparents: nivid_barop,fasib_gonad\n"
+    },
+    {
+      "name": "set_title_trims",
+      "why": "A title is trimmed the same way a reader trims line 1.",
+      "value": "# Trip\n\nBody\n",
+      "op": "set_title",
+      "args": ["  Cabin trip  "],
+      "expect": "# Cabin trip\n\nBody\n"
+    },
+    {
+      "name": "set_title_takes_the_first_line",
+      "why": "A title is a line: at the first line feed it ends, then it is trimmed.",
+      "value": "# Trip\n\nBody\n",
+      "op": "set_title",
+      "args": ["Cabin\ntrip"],
+      "expect": "# Cabin\n\nBody\n"
+    },
+    {
+      "name": "set_title_refuses_an_empty_one",
+      "why": "`# ` with nothing after it is not a note.",
+      "value": "# Trip\n\nBody\n",
+      "op": "set_title",
+      "args": [""],
+      "expect": null
+    },
+    {
+      "name": "set_title_refuses_whitespace_alone",
+      "why": "Trimmed to nothing, the same refusal.",
+      "value": "# Trip\n\nBody\n",
+      "op": "set_title",
+      "args": ["   "],
+      "expect": null
+    },
+    {
+      "name": "set_title_normalizes_line_1",
+      "why": "Even a title that did not change is written canonically.",
+      "value": "#   Trip   \n\nBody\n",
+      "op": "set_title",
+      "args": ["Trip"],
+      "expect": "# Trip\n\nBody\n"
+    },
+    {
+      "name": "set_title_on_a_draft",
+      "why": "There is no line 1 to replace.",
+      "value": "no heading\n",
+      "op": "set_title",
+      "args": ["Trip"],
+      "expect": null
+    },
+    {
+      "name": "set_title_adds_the_missing_newline",
+      "why": "Line 1 gets its terminator back.",
+      "value": "# Trip",
+      "op": "set_title",
+      "args": ["Cabin"],
+      "expect": "# Cabin\n"
+    },
+    {
+      "name": "set_parents_makes_a_block",
+      "why": "No block yet: one blank line, then the line.",
+      "value": "# Trip\n\nBody\n",
+      "op": "set_parents",
+      "args": ["losab_barub", "fasib_gonad"],
+      "expect": "# Trip\n\nBody\n\nparents: losab_barub, fasib_gonad\n"
+    },
+    {
+      "name": "set_parents_rewrites_in_place",
+      "why": "An existing `parents:` line is rewritten where it stands, in the order given.",
+      "value": "# Trip\n\nid: tikat_furim\nparents: losab_barub\nalbum: v1\n",
+      "op": "set_parents",
+      "args": ["fasib_gonad"],
+      "expect": "# Trip\n\nid: tikat_furim\nparents: fasib_gonad\nalbum: v1\n"
+    },
+    {
+      "name": "set_parents_empty_drops_the_line",
+      "why": "Dropped from the middle of a block, the rest of it untouched.",
+      "value": "# Trip\n\nBody\n\nid: tikat_furim\nparents: losab_barub\n",
+      "op": "set_parents",
+      "args": [],
+      "expect": "# Trip\n\nBody\n\nid: tikat_furim\n"
+    },
+    {
+      "name": "set_parents_empty_drops_an_empty_block",
+      "why": "The last line out takes the block and its blank line with it.",
+      "value": "# Trip\n\nBody\n\nparents: losab_barub\n",
+      "op": "set_parents",
+      "args": [],
+      "expect": "# Trip\n\nBody\n"
+    },
+    {
+      "name": "set_parents_keeps_the_given_order",
+      "why": "`parents:` is a list in text order, and this is the caller's.",
+      "value": "# Trip\n\nparents: losab_barub, fasib_gonad\n",
+      "op": "set_parents",
+      "args": ["fasib_gonad", "losab_barub"],
+      "expect": "# Trip\n\nparents: fasib_gonad, losab_barub\n"
+    },
+    {
+      "name": "set_parents_on_a_draft",
+      "why": "Nothing to hang the line on.",
+      "value": "no heading\n",
+      "op": "set_parents",
+      "args": ["losab_barub"],
+      "expect": null
+    },
+    {
+      "name": "add_parent_appends_to_the_list",
+      "why": "The ones already named keep their order; the new one goes last.",
+      "value": "# Trip\n\nparents: losab_barub\n",
+      "op": "add_parent",
+      "args": ["fasib_gonad"],
+      "expect": "# Trip\n\nparents: losab_barub, fasib_gonad\n"
+    },
+    {
+      "name": "add_parent_makes_a_block",
+      "why": "A note with no block gets one, after the body.",
+      "value": "# Trip\n\nPack socks\n",
+      "op": "add_parent",
+      "args": ["losab_barub"],
+      "expect": "# Trip\n\nPack socks\n\nparents: losab_barub\n"
+    },
+    {
+      "name": "add_parent_on_a_bodyless_note",
+      "why": "Title, blank line, block: canonical with no body at all.",
+      "value": "# Trip\n",
+      "op": "add_parent",
+      "args": ["losab_barub"],
+      "expect": "# Trip\n\nparents: losab_barub\n"
+    },
+    {
+      "name": "add_parent_is_a_byte_no_op_when_present",
+      "why": "The edge is already there — even written with odd spacing, the value comes back untouched.",
+      "value": "# Trip\n\nparents:  losab_barub\n",
+      "op": "add_parent",
+      "args": ["losab_barub"],
+      "expect": "# Trip\n\nparents:  losab_barub\n"
+    },
+    {
+      "name": "add_parent_refuses_a_name",
+      "why": "Parents are ids: a string that is not one is refused at the door, not written.",
+      "value": "# Trip\n\nBody\n",
+      "op": "add_parent",
+      "args": ["hello"],
+      "expect": null
+    },
+    {
+      "name": "add_parent_on_a_draft",
+      "why": "No title, no note.",
+      "value": "no heading\n",
+      "op": "add_parent",
+      "args": ["losab_barub"],
+      "expect": null
+    },
+    {
+      "name": "drop_parent_keeps_the_others",
+      "why": "One edge goes; the list is rewritten in the order the rest had.",
+      "value": "# Trip\n\nparents: losab_barub, fasib_gonad\n",
+      "op": "drop_parent",
+      "args": ["losab_barub"],
+      "expect": "# Trip\n\nparents: fasib_gonad\n"
+    },
+    {
+      "name": "drop_parent_of_the_last_one_drops_the_line",
+      "why": "A note is parentless until one says otherwise — with no line saying so.",
+      "value": "# Trip\n\nBody\n\nparents: losab_barub\n",
+      "op": "drop_parent",
+      "args": ["losab_barub"],
+      "expect": "# Trip\n\nBody\n"
+    },
+    {
+      "name": "drop_parent_absent_is_a_byte_no_op",
+      "why": "Nothing to drop, nothing written.",
+      "value": "# Trip\n\nparents: losab_barub\n",
+      "op": "drop_parent",
+      "args": ["fasib_gonad"],
+      "expect": "# Trip\n\nparents: losab_barub\n"
+    },
+    {
+      "name": "drop_parent_refuses_a_name",
+      "why": "The same id gate `add_parent` keeps.",
+      "value": "# Trip\n\nparents: losab_barub\n",
+      "op": "drop_parent",
+      "args": ["hello"],
+      "expect": null
+    },
+    {
+      "name": "set_prop_rewrites_in_place",
+      "why": "An existing key keeps its slot: nothing else in the block moves.",
+      "value": "# Trip\n\nid: tikat_furim\nalbum: v1\nshare: public read\n",
+      "op": "set_prop",
+      "args": ["album", "v2"],
+      "expect": "# Trip\n\nid: tikat_furim\nalbum: v2\nshare: public read\n"
+    },
+    {
+      "name": "set_prop_keeps_a_prop_shaped_body_head",
+      "why": "The block is made after the head, never over it.",
+      "value": "# Trip\nid: tikat_furim\n",
+      "op": "set_prop",
+      "args": ["album", "v1"],
+      "expect": "# Trip\nid: tikat_furim\n\nalbum: v1\n"
+    },
+    {
+      "name": "set_prop_appends_at_the_end_of_the_block",
+      "why": "A new key goes last — an edit does not reorder the block (build does).",
+      "value": "# Trip\n\nzebra: 2\n",
+      "op": "set_prop",
+      "args": ["album", "v1"],
+      "expect": "# Trip\n\nzebra: 2\nalbum: v1\n"
+    },
+    {
+      "name": "set_prop_makes_a_block",
+      "why": "After a body: a blank line, then the line.",
+      "value": "# Trip\n\nPack socks\n",
+      "op": "set_prop",
+      "args": ["album", "v1"],
+      "expect": "# Trip\n\nPack socks\n\nalbum: v1\n"
+    },
+    {
+      "name": "set_prop_on_a_bodyless_note",
+      "why": "After a title: the same blank line, and no body.",
+      "value": "# Trip\n",
+      "op": "set_prop",
+      "args": ["album", "v1"],
+      "expect": "# Trip\n\nalbum: v1\n"
+    },
+    {
+      "name": "set_prop_leaves_prop_shaped_prose_alone",
+      "why": "The v2 promise, as bytes: the block is made after the prose, and `deadline: friday` stays body text.",
+      "value": "# Trip\n\nPack socks\ndeadline: friday\n",
+      "op": "set_prop",
+      "args": ["album", "v1"],
+      "expect": "# Trip\n\nPack socks\ndeadline: friday\n\nalbum: v1\n"
+    },
+    {
+      "name": "set_prop_writes_the_id_line",
+      "why": "The reserved keys go through the same door as themselves.",
+      "value": "# Trip\n\nBody\n",
+      "op": "set_prop",
+      "args": ["id", "tikat_furim"],
+      "expect": "# Trip\n\nBody\n\nid: tikat_furim\n"
+    },
+    {
+      "name": "set_prop_writes_the_access_line",
+      "why": "`share:` is the reserved key the access field reads — and the canonical spelling.",
+      "value": "# Trip\n\nBody\n",
+      "op": "set_prop",
+      "args": ["share", "public read"],
+      "expect": "# Trip\n\nBody\n\nshare: public read\n"
+    },
+    {
+      "name": "set_prop_refuses_title",
+      "why": "Derived: text never shadows line 1, so there is no door here for one.",
+      "value": "# Trip\n\nBody\n",
+      "op": "set_prop",
+      "args": ["title", "Not the heading"],
+      "expect": null
+    },
+    {
+      "name": "set_prop_refuses_ref",
+      "why": "Derived too — the mount's filename comes from the heading.",
+      "value": "# Trip\n\nBody\n",
+      "op": "set_prop",
+      "args": ["ref", "trip"],
+      "expect": null
+    },
+    {
+      "name": "set_prop_refuses_a_key_a_line_cannot_hold",
+      "why": "A key is lowercase, digits and underscores: `Album v2` is not one.",
+      "value": "# Trip\n\nBody\n",
+      "op": "set_prop",
+      "args": ["Album v2", "x"],
+      "expect": null
+    },
+    {
+      "name": "set_prop_refuses_an_empty_key",
+      "why": "An empty key is not a key.",
+      "value": "# Trip\n\nBody\n",
+      "op": "set_prop",
+      "args": ["", "x"],
+      "expect": null
+    },
+    {
+      "name": "set_prop_takes_an_empty_value",
+      "why": "`note: ` is a line; the empty value is a value.",
+      "value": "# Trip\n",
+      "op": "set_prop",
+      "args": ["note", ""],
+      "expect": "# Trip\n\nnote: \n"
+    },
+    {
+      "name": "set_prop_refuses_a_two_line_value",
+      "why": "A prop value is a line — a line feed in it is refused, never written.",
+      "value": "# Trip\n\nBody\n",
+      "op": "set_prop",
+      "args": ["note", "a\nb"],
+      "expect": null
+    },
+    {
+      "name": "set_prop_on_a_draft",
+      "why": "No note, no block to write into.",
+      "value": "no heading\n",
+      "op": "set_prop",
+      "args": ["album", "v1"],
+      "expect": null
+    },
+    {
+      "name": "set_prop_rewrites_only_the_first_duplicate",
+      "why": "A reader believes the first line, so an edit rewrites that one.",
+      "value": "# Trip\n\nx: 1\nx: 2\n",
+      "op": "set_prop",
+      "args": ["x", "3"],
+      "expect": "# Trip\n\nx: 3\nx: 2\n"
+    },
+    {
+      "name": "remove_prop_drops_the_line",
+      "why": "The block's other lines stay byte for byte.",
+      "value": "# Trip\n\nid: tikat_furim\nalbum: v1\n",
+      "op": "remove_prop",
+      "args": ["album"],
+      "expect": "# Trip\n\nid: tikat_furim\n"
+    },
+    {
+      "name": "remove_prop_of_the_last_line_drops_the_block",
+      "why": "A note with no props ends at its body — the separator goes too.",
+      "value": "# Trip\n\nBody\n\nalbum: v1\n",
+      "op": "remove_prop",
+      "args": ["album"],
+      "expect": "# Trip\n\nBody\n"
+    },
+    {
+      "name": "remove_prop_absent_is_a_byte_no_op",
+      "why": "Nothing to remove, nothing written.",
+      "value": "# Trip\n\nBody\n\nalbum: v1\n",
+      "op": "remove_prop",
+      "args": ["zebra"],
+      "expect": "# Trip\n\nBody\n\nalbum: v1\n"
+    },
+    {
+      "name": "remove_prop_drops_the_access_line",
+      "why": "The reserved keys are dropped through this door too.",
+      "value": "# Trip\n\nid: tikat_furim\nshare: public read\n",
+      "op": "remove_prop",
+      "args": ["share"],
+      "expect": "# Trip\n\nid: tikat_furim\n"
+    },
+    {
+      "name": "remove_prop_drops_every_duplicate",
+      "why": "Every line with the key goes, and the empty block with them.",
+      "value": "# Trip\n\nx: 1\nx: 2\n",
+      "op": "remove_prop",
+      "args": ["x"],
+      "expect": "# Trip\n"
+    },
+    {
+      "name": "remove_prop_refuses_title",
+      "why": "Derived, like `set_prop`.",
+      "value": "# Trip\n\nBody\n",
+      "op": "remove_prop",
+      "args": ["title"],
+      "expect": null
+    },
+    {
+      "name": "remove_prop_on_a_draft",
+      "why": "No note, nothing to drop.",
+      "value": "no heading\n",
+      "op": "remove_prop",
+      "args": ["album"],
+      "expect": null
+    },
+    {
+      "name": "set_title_keeps_multibyte_bodies_whole",
+      "why": "Splices cut at byte offsets a reader found, never mid-character.",
+      "value": "# 日記\n\n今日は雨。\n",
+      "op": "set_title",
+      "args": ["日誌"],
+      "expect": "# 日誌\n\n今日は雨。\n"
+    }
+  ]
+}

@@ -8,7 +8,7 @@
 //! TALEBOX_ROOT=<64 hex> TALEBOX_RECORD=<doc.json> TALEBOX_DATA=.tmp/e2e/phone \
 //!   client_headless
 //! {"cmd":"login","user":"alice","pass":"alice-pass-1"}
-//! {"cmd":"write","resource":"chunks/babab_dabab/value","value":"# Note\n"}
+//! {"cmd":"write","resource":"chunks/babab_dabab/value","value":"# Note\n\nid: babab_dabab\n"}
 //! {"cmd":"pending"}
 //! ```
 //!

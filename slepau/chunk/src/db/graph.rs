@@ -34,7 +34,7 @@
 //! a lock — there is no lock to hold. Nothing here can deadlock, because
 //! there is nothing to wait on.
 //!
-//! **Links.** Line 1 names parents by id (`# Title -> losab_barub`). A
+//! **Links.** The block names parents by id (`parents: losab_barub`). A
 //! name is *resolved* when the note it names is here and linking wouldn't
 //! close a loop, and then it is an edge in both [`Graph::parents`] and
 //! [`Graph::children`]. A name for a note that isn't here yet — a
@@ -43,7 +43,7 @@
 //! brings its links back with it.
 //!
 //! **Loops.** Only a new link can make one, so only a new link is walked:
-//! a save that leaves line 1's parents as they were keeps its links
+//! a save that leaves the block's parents as they were keeps its links
 //! exactly as they were and is never refused for a loop it didn't make. A
 //! save that changes them walks upward from every parent it names, over
 //! every name a note here carries — resolved or dangling — and is refused
@@ -51,12 +51,12 @@
 //! way round through a dangling name. A note arriving (created, restored)
 //! links to the parents it names; the names already waiting on it resolve
 //! one by one, and one that would close a loop stays dangling — the newer
-//! line 1 wins, and the caller says so. Data that already holds a loop —
+//! block wins, and the caller says so. Data that already holds a loop —
 //! two boxes merging, a savefile from before the walk — boots anyway:
 //! [`Graph::build`] keeps every note's words verbatim and cuts one link
 //! per loop so the graph is a forest again. A dangling name resolves the
-//! moment the loop it would close is gone: when the other side's line 1
-//! changes, or at the next boot.
+//! moment the loop it would close is gone: when the other side's parents
+//! change, or at the next boot.
 
 use std::{
 	collections::{BTreeSet, HashSet},

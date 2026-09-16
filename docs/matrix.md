@@ -860,3 +860,152 @@ fixed around:
   named `~marks` would corrupt its own head's window — the invariant is
   named in `pool::head` (this is the same class as `Applied::size`'s
   documented over-count assumption).
+
+## The tavla blind hunt (2026-09-16)
+
+Phase P2 of `docs/tavla.md` §9, under AGENTS.md's blind rule: a fresh author,
+the contract only — `docs/tavla_sync.md`, the tavla section of
+`docs/family_services.md`, `docs/tavla.md` §0/§7/§12 (§2/§3/§9 for the shape
+of what is built), the fixed door promises in `docs/robustness_2026-09-06.md`,
+and the `node` harness. No line of `slepau/tavla/src` — body, field or test —
+and no existing cell body was read while writing it. The suite is
+`slepau/talebox/tests/it/tavla_blind.rs`: 21 cells, run with
+`agent test talebox tavla_blind::` — **20 green, 1 red.** Where a turn was
+needed the suite starts its own minimal OpenAI-shaped upstream (an accepted
+socket that answers SSE frames, a whole body, or nothing at all) and points
+both of tavla's model URLs at it; the harness deliberately sets neither.
+Two spellings the docs leave unnamed — the POST's `conversation` field and
+the sidebar row's `id` — are the web app's, not the service's.
+
+**Green (20).** Views and send:
+`a_well_formed_id_the_box_does_not_know_answers_the_empty_transcript`
+(`{seq: 0, messages: [], pending: null}`, no sidebar row);
+`a_retried_post_cannot_make_two_conversations` (one row, one `.md`, under a
+device-minted id); `the_box_saves_the_user_message_before_it_replies` (202
+`{conversation, seq}` while the upstream never answers, the view at that seq
+holding the message, no `node`/`forked` receipt);
+`a_second_send_while_a_turn_runs_is_409_and_saves_nothing` (409, seq
+unmoved, the refused text nowhere);
+`the_transcript_view_is_seq_messages_pending_and_pending_is_message_shaped`
+(the three fields, `pending` an object with its own `node`, `seq` equal
+mid-turn — pending grows without a save — and the settled assistant
+message's key set equal to `pending`'s, `parts` included);
+`the_finishing_save_leaves_pending_null_and_no_node_twice`;
+`thinking_rides_pending_and_lands_in_the_saved_message_and_the_file`
+(`reasoning_content` deltas show in `pending`, land in the tree, and the
+`.md` keeps `[Thinking: …]`); `a_plain_client_still_gets_sse_on_the_post_itself`
+(no `detach` → 200 `text/event-stream`, frames, `[DONE]`);
+`stop_saves_the_partial_bumps_seq_and_leaves_the_conversation_free` (the
+partial saved, seq bumped, a send right after is 202 — the 5 s grace is the
+leash); `a_reconnects_first_refetch_is_the_whole_truth` (a watching socket
+dies mid-turn; one fresh socket's first read has the ask and the
+pending-so-far); `an_upstream_that_never_streams_still_delivers_the_whole_answer`
+(pending stays thin, the turn-end save delivers it whole).
+
+Pings and the fold: `a_durable_change_bumps_seq_and_pings_both_resources_with_no_value`
+and `renaming_a_chat_bumps_seq_and_pings_the_same_two_resources` (a message
+save, the turn's end and a title all ping `conversations` and
+`conversations/<id>`, valueless, and bump `seq`);
+`a_deleted_conversation_disappears_from_the_sidebar_and_the_file`;
+`the_fold_is_the_truth_and_the_file_is_its_view` (delete the `.md`, reboot,
+the transcript is whole and `materialize_all` puts the file back);
+`a_pre_family_json_conversation_is_not_read` (the clean-install rule: a
+planted legacy `.json` is not read, its id answers the empty transcript).
+
+Tavla's version of the house lines: `a_stranger_is_refused_403_at_every_member_door`
+(403 at all eight doors probed — `/v1/completions`, `/v1/chat/completions`,
+`/v1/models`, `/charts/…`, PATCH and DELETE `/conversations/{id}`, DELETE
+`/conversations/{id}/turn`, PATCH `/user`);
+`the_body_cap_holds_over_the_v1_door` (BODY_MAX+1 → 413);
+`one_address_cannot_flood_the_door` (with `RATE_LIMIT_FACTOR=1`, the sixth
+request from one address → 429); and
+`a_plain_client_hanging_up_mid_answer_leaves_the_next_send_free` (the loop
+frees the conversation and the answer still lands after the client's socket
+dies mid-answer — TAVLA-2's fix, re-won blind).
+
+**Red (1) — `dropping_a_message_takes_it_out_of_the_transcript`: a drop the
+box records but does not make.** The promise, `docs/tavla.md` §2's doors:
+*"`PATCH /tavla/conversations/{id}` — `title`, `effort`, `drop`, as today …
+`drop` stays (a person may take their own message out)"*, and
+`docs/tavla_sync.md`'s ping row lists `drop` among the durable changes that
+save and bump `seq`. The cell settles a 1:1 (an ask, the box's answer) and
+sends exactly what `web/apps/tavla/store.js`'s `delete_message` sends:
+`PATCH /conversations/{id}` `{"drop": "<the person's own message node>"}`.
+The door answered **200** with a transcript view and `seq` bumped; twenty
+seconds of polling later the transcript still shows the ask — same node,
+same `head`, the answer still under it. The mutation is recorded and
+reported, the row the person asked to remove is still there, and the web UI
+(`patch_conversation` → `on_view`) replaces its held view with exactly that
+returned view, so the delete is visibly a no-op.
+
+Diagnosed rather than guessed: a scratch probe (run, read, removed — not a
+cell) dropped the **leaf**, the assistant's last message, through the same
+PATCH, and it worked (200, the message out, `head` moved back onto the ask,
+`seq` bumped). So the field name and the call shape are right and `drop` is
+not wholesale broken: it is the **non-leaf** case — the person's own message
+with the answer hanging off it — that is accepted, recorded, and silently
+not applied. Whether the intended semantics is "drop the branch below it"
+or "re-root the answer" is a design question for the fixer to settle with
+the user; either way the door's 200 plus bumped `seq` plus returned view
+claim a change that did not happen, and §2's sentence promises one.
+Judgement: **the code looks wrong** (the promise is ratified; the door's
+answer is the lie, and the doc owes the child case a sentence once the
+semantics is settled). Not fixed here — a red cell is the deliverable.
+
+> **The fixer's pass (orchestrator, 2026-09-16): confirmed, and carried
+> ignored while the semantics waits on the user.** Read against
+> `ConversationTree::head_idx`: a drop whose span covers the whole visible
+> path sets the head to `None`, and the op itself calls that "what dropping
+> the last message looks like" — so the *intent* to empty the view is in the
+> code's own words. What defeats it is the view's fallback: `head_idx`
+> answers the newest leaf for a head that names no node, and an explicitly
+> cleared head is spelled the same way as an absent one (`metrics.head:
+> Option<String>`, and the file's `head:` line is simply not written). So the
+> mutation is recorded, saved and pinged, and the transcript shows the
+> dropped turn again — a 200 that changed nothing, whichever way the product
+> call goes. The call — should ✕ on the only question empty the chat, delete
+> the chat, or refuse with a sentence? — is the user's, so the cell is in the
+> tree with `#[ignore]` naming this entry rather than weakened or deleted.
+> `docs/tavla.md` §2 gets its sentence when the call is made.
+
+**Observations, ambiguities, gaps (no cell).**
+
+- **The transcript view's fields.** `docs/tavla_sync.md`'s block shows
+  `{seq, messages, pending}`; the box also carries `id`, `title`, `effort`,
+  `effort_used` and `head`. `docs/tavla.md` §3 calls the view "unchanged
+  except that each message carries `author`/`name`", so the block was read
+  as the load-bearing three rather than an exhaustive list and the cell
+  asserts presence, not exclusivity — the doc's block reads as exhaustive
+  today and could say "at least".
+- **`pending`'s node is a placeholder.** A mid-turn fetch showed
+  `pending.node` as a bare 5-letter proquint while the saved node is a
+  derived four-part key — exactly the drift `docs/tavla.md` §9 P1 names
+  ("the key is a placeholder, not a promise — the save rekeys"). Not a bug;
+  recorded because a blind cell comparing nodes rather than key sets would
+  red on it.
+- **A malformed body reaches the deserializer before the refusal.** A
+  logged-out `POST /v1/chat/completions` with `{}` answers **422** ("missing
+  field `messages`"), not 403; with a member-shaped body it is 403. The
+  promised sentence is about a stranger's request and a well-formed one is
+  refused, so the cells send well-formed bodies. The shape leak (a stranger
+  can tell the extractor exists) is noted, not judged a broken promise.
+- **The retry cell promises one conversation, not one message.** A second
+  POST under the same id after the first turn ends appends the message
+  again; the green covers the row and the file, not dedupe. Client-minted
+  message ids are P8's, deferred by name, so no cell asserts the send's
+  dedupe — worth a sentence where P8 is specified, not a bug today.
+- **Not reachable from this harness, named:** the **four device rules**
+  ("there is no rule five") are the web store's — `web/apps/tavla/lib/sync.test.js`
+  covers them and no Rust cell can run `sync.js`, so the ghost's death by
+  `seq`, the stale drop and the reconnect refetch's *client* half are
+  unasserted here (the box's half of rule 2 — equal `seq`, growing
+  `pending` — is pinned); **two-box cells** — the fold's convergence words
+  ("a person's message is authored by the person, the answer by the box",
+  facts converge on two boxes, a deleted conversation's tombstone
+  replicates, the file and the fact agree) need a joined pair and a way to
+  read facts, and the built API exposes neither `author` nor facts until
+  rooms land — skipped per the brief, and the file/fold half that *is*
+  reachable is green; **timeouts** — the idle deadline (5 min of silence)
+  and the reaper (15 min) are not waitable in a cell, so the hang rows are
+  covered in what they promise about the pen (Stop, a client hanging up)
+  rather than by waiting them out; **a dropped ping** has no seam.

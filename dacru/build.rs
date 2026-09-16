@@ -3,11 +3,11 @@
 //! A deliberate twin, not an oversight: dacru doesn't link `common` — it
 //! is a FUSE client, and `common` would drag axum, redb, sonnerie and
 //! reqwest into it for one pattern — so it reads the one table itself
-//! (`src/title.rs` says the same thing about `standardize`). What must not
+//! (`src/note.rs` says the same thing about `standardize`). What must not
 //! drift is the *grammar*, and that can't: both scripts read the same
 //! file, so a pattern edited there is a rebuild on both sides.
 //!
-//! Why at all: `src/title.rs`'s `env!("REGEX_TITLE")` used to need
+//! Why at all: `src/note.rs`'s `env!("REGEX_TITLE")` used to need
 //! `scripts/env.nu` to have run before cargo, which made bare `cargo
 //! check` fail and rust-analyzer red on a fresh clone (docs/ram.md, T2).
 

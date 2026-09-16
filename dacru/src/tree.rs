@@ -302,7 +302,13 @@ mod tests {
 			parents: parents.iter().map(|v| v.to_string()).collect(),
 			created: 1,
 			modified: 2,
-			value: format!("# {title}\n"),
+			// A note's text names itself and its parents (docs/notes.md)
+			value: crate::note::build(&crate::note::Note {
+				title: title.into(),
+				id: Some(id.into()),
+				parents: parents.iter().map(|v| v.to_string()).collect(),
+				..Default::default()
+			}),
 			value_hash: None,
 		}
 	}
@@ -320,7 +326,11 @@ mod tests {
 			},
 			"value_hash": "77"
 		}"#;
-		let n = Note::from_view(view, "# Groceries -> fasib_gonad\n".into()).unwrap();
+		let n = Note::from_view(
+			view,
+			"# Groceries\n\nid: losab_barub\nparents: fasib_gonad\n".into(),
+		)
+		.unwrap();
 		assert_eq!(n.id, "losab_barub");
 		assert_eq!(n.title, "Groceries");
 		assert_eq!(n.r#ref, "groceries");

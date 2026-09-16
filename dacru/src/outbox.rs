@@ -403,7 +403,7 @@ mod tests {
 			ino
 		};
 
-		let refused = outbox.take(&world, |w| Ok(w.commit(ino)));
+		let refused = outbox.take(&world, |w| w.commit(ino));
 		assert_eq!(refused, Err(libc::ENOSPC), "no room for the line");
 		assert_eq!(outbox.pending_count(), 0, "nothing is queued");
 		assert!(
@@ -418,7 +418,7 @@ mod tests {
 			.unwrap()
 			.write(ino, 0, b"# trip\nagain\n")
 			.unwrap();
-		assert_eq!(outbox.take(&world, |w| Ok(w.commit(ino))), Ok(()));
+		assert_eq!(outbox.take(&world, |w| w.commit(ino)), Ok(()));
 		assert_eq!(outbox.pending_count(), 1);
 		assert!(world.lock().unwrap().is_dirty("aaaaa"));
 	}
@@ -501,7 +501,7 @@ mod tests {
 		assert!(world.is_poisoned(), "…and really did poison the world");
 
 		// The mount's next write syscall, whole: decide and queue as one
-		assert_eq!(outbox.take(&world, |w| Ok(w.commit(ino))), Ok(()));
+		assert_eq!(outbox.take(&world, |w| w.commit(ino)), Ok(()));
 		assert_eq!(outbox.pending_count(), 1, "the save is on disk");
 		assert!(
 			world.lock_ok().is_dirty("aaaaa"),

@@ -1209,7 +1209,7 @@ impl Filesystem for DacruFs {
 			Route::World(at) => at,
 			_ => ROOT_INO,
 		};
-		self.decided(|world| Ok(world.commit(at)), reply)
+		self.decided(|world| world.commit(at), reply)
 	}
 
 	fn release(
@@ -1239,7 +1239,7 @@ impl Filesystem for DacruFs {
 			Route::World(at) => at,
 			_ => ROOT_INO,
 		};
-		self.decided(|world| Ok(world.release(at)), reply)
+		self.decided(|world| world.release(at), reply)
 	}
 
 	fn readdir(

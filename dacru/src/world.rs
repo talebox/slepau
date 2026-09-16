@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
 	atomic, clock,
 	names::{Dir, Names},
-	title,
+	note,
 	tree::{Id, Note, Tree},
 };
 
@@ -233,6 +233,28 @@ pub struct World {
 
 /// `trip.md` and `trip/` claim the same stem
 fn stem_of(name: &str) -> &str { name.strip_suffix(".md").unwrap_or(name) }
+
+/// The claim, as it will leave: the note's own id written in — over a missing
+/// line, and over a line that is no id at all (`id: hello`), which no reader
+/// would take for a claim. The door owns that line the way it owns the name,
+/// and the invariant is that every stored note's text names itself
+/// (`docs/notes.md` §Identity). A value naming a *different* **proquint** is
+/// not this function's business: the save door refuses those
+/// ([`World::commit`]), and a birth believes or declines them
+/// ([`World::try_birth`]).
+fn stamp(id: &str, value: String) -> String {
+	let Some(text) = note::extract(&value) else {
+		return value; // no line 1: no line here for the door to own
+	};
+	let unclaimed = match text.id.as_deref() {
+		Some(claim) => !note::is_proquint(claim),
+		None => true,
+	};
+	if !unclaimed {
+		return value;
+	}
+	note::set_prop(&value, "id", id).unwrap_or(value)
+}
 
 /// `common::utils::fnv1a`'s twin (pinned by a test): chunk's
 /// `value_hash` is fnv1a of the raw value, so a second save can chain
@@ -1007,7 +1029,7 @@ impl World {
 					Dir::Note(id) => Some(id.as_str()),
 					Dir::Root => None,
 				};
-				title::seed_value(stem_of(name), parent).into_bytes()
+				note::seed_value(stem_of(name), parent).into_bytes()
 			},
 			_ => Vec::new(),
 		};
@@ -1106,15 +1128,22 @@ impl World {
 
 	/// The save, on flush/fsync/close: a dirty buffer becomes a journal
 	/// write, a draft whose line 1 finally parses becomes a birth.
-	pub fn commit(&mut self, ino: u64) -> Vec<Action> {
+	///
+	/// The door owns the claim line here (`docs/notes.md` §Identity). A save
+	/// that names no id is stamped with the note's own before it leaves — a
+	/// desktop user who deletes the line gets it back, like any other field
+	/// the door owns. A save claiming a *different* id is the alias attempt
+	/// the format refuses: `EPERM` at the save, a sentence in the log, never
+	/// sent, never silently rewritten.
+	pub fn commit(&mut self, ino: u64) -> Result<Vec<Action>, i32> {
 		if let Some(local) = self.locals.get(&ino) {
 			if local.name.ends_with(".md") {
 				return self.try_birth(ino);
 			}
-			return vec![];
+			return Ok(vec![]);
 		}
 		if !self.buffers.get(&ino).is_some_and(|b| b.dirty) {
-			return vec![];
+			return Ok(vec![]);
 		}
 		let value = text_of(&self.buffers[&ino].data).to_owned();
 		let Some(id) = self
@@ -1122,8 +1151,9 @@ impl World {
 			.cloned()
 			.or_else(|| self.ino_id.get(&ino).cloned())
 		else {
-			return vec![];
+			return Ok(vec![]);
 		};
+		let value = self.claimed(&id, value)?;
 		let actions = if self.tree.get(&id).is_some() {
 			vec![self.apply_local_value(&id, value)]
 		} else if let Some(mut z) = self.zombies.remove(&ino) {
@@ -1133,49 +1163,102 @@ impl World {
 			self.tree.upsert(z);
 			vec![self.apply_local_value(&id, value)]
 		} else {
-			return vec![];
+			return Ok(vec![]);
 		};
 		if let Some(b) = self.buffers.get_mut(&ino) {
 			b.dirty = false;
 		}
 		self.rebuild();
-		actions
+		Ok(actions)
+	}
+
+	/// The door's reading of a save's claim: the value as it will leave, or
+	/// `EPERM` when it says it is some other note.
+	///
+	/// "Some other" is a whole proquint that is not this note's id — that is
+	/// an alias attempt, and it fails here. A line that is no id at all
+	/// (`id: hello`, `id: trip`) is not a claim: the door writes its own line
+	/// in, exactly as it does a missing one ([`stamp`]).
+	fn claimed(&self, id: &str, value: String) -> Result<String, i32> {
+		let Some(note) = note::extract(&value) else {
+			// No line 1 at all: there is no line here for the door to own,
+			// and what a value with no title is, the owner gets to say.
+			return Ok(value);
+		};
+		match note.id {
+			Some(claim) if claim != id && note::is_proquint(&claim) => {
+				log::warn!(
+					"This file says id: {claim}, but the note here is {id} — nothing \
+					 was saved; that line is the note's own."
+				);
+				Err(libc::EPERM)
+			},
+			_ => Ok(stamp(id, value)),
+		}
 	}
 
 	/// Notes materialize on first parsed title: no half-notes ride the
 	/// journal. Stays a draft (no actions) until line 1 parses.
-	fn try_birth(&mut self, ino: u64) -> Vec<Action> {
+	///
+	/// A claim is believed here and nowhere else (`docs/notes.md` §Identity).
+	/// A value naming a free id is born as it — a copy back in is *the same
+	/// note*. Naming one this mount holds is not a birth at all: the same
+	/// bytes (modulo the parent edge the directory implies, which is what
+	/// [`note::add_parent`] adds) mean the file simply *is* that note, and
+	/// different bytes are a save of it, riding the ordinary base machinery
+	/// the owner's conflict rule sits behind. No claim mints fresh, as ever.
+	fn try_birth(&mut self, ino: u64) -> Result<Vec<Action>, i32> {
 		let Some(local) = self.locals.get(&ino) else {
-			return vec![];
+			return Ok(vec![]);
 		};
 		let text = text_of(&local.data);
-		if title::parse(text).is_none() {
-			return vec![];
+		if note::extract(text).is_none() {
+			return Ok(vec![]);
 		}
 		let half_written = text.len() < local.data.len();
-		let value = text.to_owned();
-		// Created under a parent: the dir rides line 1. An id line 1 can't
-		// name — a node answer that isn't a proquint — leaves the draft
-		// parentless instead of taking the mount down with it: this was the
-		// one way the parse below could fail, and it failed on the FUSE
-		// thread, where a panic strands the kernel's mount.
-		let value = match &local.dir {
-			Dir::Note(pid) => match title::add_parent(&value, pid) {
-				Some(parented) if title::parse(&parented).is_some() => parented,
-				_ => value,
-			},
-			Dir::Root => value,
-		};
-		let Some(l1) = title::parse(&value) else {
+		let mut value = text.to_owned();
+		// Created under a parent: the dir rides the block (idempotent, so a
+		// seed that said it already has). An id the format can't name — a
+		// node answer that isn't a proquint — leaves the draft parentless
+		// instead of taking the mount down with it: this was the one way the
+		// parse below could fail, and it failed on the FUSE thread, where a
+		// panic strands the kernel's mount.
+		if let Dir::Note(pid) = &local.dir
+			&& let Some(parented) = note::add_parent(&value, pid)
+		{
+			value = parented;
+		}
+		let Some(parsed) = note::extract(&value) else {
 			debug_assert!(false, "it parsed before the parent rode in");
 			log::error!("a draft that parsed stopped parsing; it stays a draft");
-			return vec![];
+			return Ok(vec![]);
 		};
-		// Ids are never minted from filenames — always fresh
-		let id = client::proto::mint_op();
+		// A claim this mount can already see: the file is that note, not a
+		// stranger wearing its id
+		if let Some(claim) = parsed.id.clone().filter(|id| note::is_proquint(id))
+			&& let Some(existing) = self.tree.get(&claim)
+		{
+			if existing.value == value {
+				return Ok(self.already_here(ino, &claim));
+			}
+			return Ok(self.land_on(ino, &claim, value));
+		}
+		// Ids are never minted from filenames — always fresh. A claim the
+		// format can't take is no claim: the door writes its own line.
+		let id = match parsed.id {
+			Some(id) if note::is_proquint(&id) => id,
+			_ => {
+				let id = client::proto::mint_op();
+				// Every stored note names itself, and the write below is
+				// already on its way to one (unreachable `EIO`: the value just
+				// laid out as a note)
+				value = note::set_prop(&value, "id", &id).ok_or(libc::EIO)?;
+				id
+			},
+		};
 		let Some(local) = self.locals.remove(&ino) else {
 			debug_assert!(false, "the draft was there a line ago");
-			return vec![];
+			return Ok(vec![]);
 		};
 		self
 			.local_index
@@ -1196,9 +1279,9 @@ impl World {
 		let t = clock::now_secs();
 		self.tree.upsert(Note {
 			id: id.clone(),
-			title: l1.title.clone(),
-			r#ref: title::standardize(&l1.title),
-			parents: l1.parents,
+			title: parsed.title.clone(),
+			r#ref: note::standardize(&parsed.title),
+			parents: parsed.parents,
 			created: t,
 			modified: t,
 			value: value.clone(),
@@ -1217,11 +1300,68 @@ impl World {
 			});
 		}
 		self.rebuild();
-		vec![Action::Write {
+		Ok(vec![Action::Write {
 			resource: format!("chunks/{id}/value"),
 			value,
 			base: None,
-		}]
+		}])
+	}
+
+	/// The bytes the user dropped are the note's own, down to the parent edge
+	/// the directory implies: no note is born, nothing is dropped silently —
+	/// the log says which note the file already was — and the draft's inode
+	/// becomes the note's, so the fd the kernel holds reads it.
+	fn already_here(&mut self, ino: u64, id: &str) -> Vec<Action> {
+		let name = self
+			.locals
+			.get(&ino)
+			.map(|local| local.name.clone())
+			.unwrap_or_default();
+		self.remove_local(ino, id);
+		self.drop_buffer(ino);
+		log::info!("{name}: that is already {id} — nothing to save.");
+		self.rebuild();
+		vec![]
+	}
+
+	/// The claimed id is taken by a note this mount holds, with different
+	/// bytes: this is a *save* of that note, not a birth — the ordinary value
+	/// edit, riding the note's own base, which is what the owner's conflict
+	/// rule sits behind (the visible conflict copy, when the base is stale).
+	/// The file the user dropped becomes the note, and the write is the
+	/// buffer it reads until its last close.
+	fn land_on(&mut self, ino: u64, id: &str, value: String) -> Vec<Action> {
+		self.remove_local(ino, id);
+		self.buffers.insert(ino, Buffer {
+			data: value.clone().into_bytes(),
+			dirty: false,
+		});
+		let action = self.apply_local_value(id, value);
+		self.rebuild();
+		vec![action]
+	}
+
+	/// The draft is the note's now: its `(dir, name)` row goes, its inode
+	/// takes over the note's identity (the kernel's dentry already points
+	/// there), the old one stays good for open fds, and the handles the note
+	/// had move to the inode the user actually holds. The local comes back
+	/// for the caller that needs to say something about its name.
+	fn remove_local(&mut self, ino: u64, id: &str) -> Option<Local> {
+		let local = self.locals.remove(&ino)?;
+		self
+			.local_index
+			.remove(&(local.dir.clone(), local.name.clone()));
+		self.stale_dir(&local.dir);
+		if let Some((old_file, dir_ino)) = self.inos.get(id).copied() {
+			self.inos.insert(id.to_string(), (ino, dir_ino));
+			self.ino_id.insert(ino, id.to_string());
+			self.file_aliases.insert(old_file, id.to_string());
+			if let Some(count) = self.handles.remove(&old_file) {
+				*self.handles.entry(ino).or_default() += count;
+			}
+			self.buffers.remove(&old_file);
+		}
+		Some(local)
 	}
 
 	/// A buffer's last use. A char left half-written at its end waited
@@ -1235,20 +1375,26 @@ impl World {
 		}
 	}
 
-	/// One optimistic value edit: the tree mirrors what chunk will
-	/// extract, and the action carries the base the edit was made against.
+	/// One optimistic value edit: the tree mirrors what chunk will extract,
+	/// and the action carries the base the edit was made against.
+	///
+	/// A value that names no id is stamped with this note's ([`stamp`]) — the
+	/// door owns that line, and every writer here derives its bytes from the
+	/// tree, which already names the note. A value naming a *different* id
+	/// never arrives: the save door refuses it ([`Self::commit`]).
 	fn apply_local_value(&mut self, id: &str, value: String) -> Action {
 		let base = self.tree.get(id).and_then(|n| n.value_hash.clone());
+		let value = stamp(id, value);
 		if let Some(n) = self.tree.get(id) {
 			let mut n = n.clone();
-			match title::parse(&value) {
-				Some(l1) => {
-					n.r#ref = title::standardize(&l1.title);
-					n.title = l1.title;
-					n.parents = l1.parents;
+			match note::extract(&value) {
+				Some(text) => {
+					n.r#ref = note::standardize(&text.title);
+					n.title = text.title;
+					n.parents = text.parents;
 				},
 				None => {
-					// Chunk extracts nothing from an unparsed line 1
+					// Chunk extracts nothing from a value with no line 1
 					n.title = String::new();
 					n.r#ref = String::new();
 					n.parents = vec![];
@@ -1309,8 +1455,8 @@ impl World {
 	}
 
 	/// Last close: commit what's dirty, then let the frozen name flip
-	pub fn release(&mut self, ino: u64) -> Vec<Action> {
-		let actions = self.commit(ino);
+	pub fn release(&mut self, ino: u64) -> Result<Vec<Action>, i32> {
+		let actions = self.commit(ino)?;
 		let open = self.handles.get_mut(&ino);
 		let last = match open {
 			Some(count) => {
@@ -1330,7 +1476,7 @@ impl World {
 			}
 			self.rebuild();
 		}
-		actions
+		Ok(actions)
 	}
 
 	pub fn unlink(&mut self, dir_ino: u64, name: &str) -> Result<Vec<Action>, i32> {
@@ -1381,10 +1527,10 @@ impl World {
 				self.rebuild();
 				Ok(vec![Action::Delete { id }])
 			},
-			// Drop *this* edge: a line-1 edit, like everything else
+			// Drop *this* edge: a block edit, like everything else
 			Dir::Note(pid) => {
 				let value = self.tree.get(&id).ok_or(libc::ENOENT)?.value.clone();
-				let value = title::drop_parent(&value, &pid).ok_or(libc::EIO)?;
+				let value = note::drop_parent(&value, &pid).ok_or(libc::EIO)?;
 				let action = self.apply_local_value(&id, value);
 				self.suppress_grace.insert(key);
 				self.rebuild();
@@ -1456,19 +1602,19 @@ impl World {
 		}
 		let id = self.id_of_file_ino(src.ino).cloned().ok_or(libc::ENOENT)?;
 		let mut value = self.tree.get(&id).ok_or(libc::ENOENT)?.value.clone();
-		// A new name is a title edit, written into the text
+		// A new name is a title edit, written into line 1
 		if stem_of(newname) != stem_of(name) {
-			let inferred = title::seed(stem_of(newname));
-			value = title::set_title(&value, &inferred).ok_or(libc::EIO)?;
+			let inferred = note::seed(stem_of(newname));
+			value = note::set_title(&value, &inferred).ok_or(libc::EIO)?;
 		}
 		// A new directory is a reparent: drop the edge walked in, add the
 		// one walked into
 		if sdir != tdir {
 			if let Dir::Note(pid) = &sdir {
-				value = title::drop_parent(&value, pid).ok_or(libc::EIO)?;
+				value = note::drop_parent(&value, pid).ok_or(libc::EIO)?;
 			}
 			if let Dir::Note(pid) = &tdir {
-				value = title::add_parent(&value, pid).ok_or(libc::EIO)?;
+				value = note::add_parent(&value, pid).ok_or(libc::EIO)?;
 			}
 		}
 		// The rename gesture moves the name *now*, even while open — the
@@ -1501,26 +1647,24 @@ impl World {
 					return Err(libc::EISDIR);
 				}
 				let id = self.id_of_file_ino(t.ino).cloned().ok_or(libc::ENOENT)?;
-				let local = self.locals.remove(&ino).ok_or(libc::ENOENT)?;
-				let old_key = (local.dir, local.name);
-				self.local_index.remove(&old_key);
-				self.stale_dir(&old_key.0.clone());
+				// The save's guard runs before anything moves: a scratch that
+				// says it is some other note fails with the scratch file still
+				// where it was, under its own name.
+				let (value, half) = {
+					let local = self.locals.get(&ino).ok_or(libc::ENOENT)?;
+					let text = text_of(&local.data);
+					(text.to_owned(), local.data[text.len()..].to_vec())
+				};
+				let value = self.claimed(&id, value)?;
+				let local = self.remove_local(ino, &id).ok_or(libc::ENOENT)?;
 				// Scratch never graces — the tmp name died by the user's own hand
-				self.suppress_grace.insert(old_key);
-				let (old_file, dir_ino) = self.inos.get(&id).copied().ok_or(libc::ENOENT)?;
-				self.inos.insert(id.clone(), (ino, dir_ino));
-				self.ino_id.insert(ino, id.clone());
-				self.file_aliases.insert(old_file, id.clone());
-				// The old inode's session state moves with the note
-				if let Some(count) = self.handles.remove(&old_file) {
-					*self.handles.entry(ino).or_default() += count;
-				}
-				self.buffers.remove(&old_file);
-				self.buffers.insert(ino, Buffer {
-					data: local.data,
-					dirty: true,
-				});
-				let actions = self.commit(ino);
+				self.suppress_grace.insert((local.dir, local.name));
+				// A char left half-written at the end of the scratch waits for the
+				// write that finishes it, over the inode it now wears (D7)
+				let mut data = value.into_bytes();
+				data.extend_from_slice(&half);
+				self.buffers.insert(ino, Buffer { data, dirty: true });
+				let actions = self.commit(ino)?;
 				if self.handles.get(&ino).copied().unwrap_or(0) == 0 {
 					self.drop_buffer(ino);
 				}
@@ -1549,7 +1693,7 @@ impl World {
 		// A draft with a parsing title births on arrival — the rename *is*
 		// the save gesture
 		if newname.ends_with(".md") {
-			return Ok(self.try_birth(ino));
+			return self.try_birth(ino);
 		}
 		Ok(vec![])
 	}
@@ -1615,11 +1759,15 @@ impl World {
 	pub fn dirty_ids(&self) -> Vec<Id> { self.dirty.iter().cloned().collect() }
 
 	/// A client-minted id the owner already had: the write went out again
-	/// under a fresh one. Everything local follows it; children whose
-	/// line 1 names the old id get corrective edits.
+	/// under a fresh one. Everything local follows it; the note's own text
+	/// names it now, and children whose block names the old id get corrective
+	/// edits.
 	pub fn remap(&mut self, old: &str, new: &str) -> Vec<Action> {
 		if let Some(mut n) = self.tree.take(old) {
 			n.id = new.to_string();
+			// The claim is the note's own line, and it moves in the same breath
+			n.value = note::set_prop(&n.value, "id", new).unwrap_or(n.value);
+			n.value_hash = Some(fnv1a(&n.value).to_string());
 			self.tree.upsert(n);
 		}
 		if let Some(pair) = self.inos.remove(old) {
@@ -1654,10 +1802,9 @@ impl World {
 				debug_assert!(false, "the note was in the listing a line ago");
 				continue;
 			};
-			if let Some(v) =
-				title::drop_parent(&value, old).and_then(|v| title::add_parent(&v, new))
-			{
-				actions.push(self.apply_local_value(&id, v));
+			let value = note::drop_parent(&value, old).and_then(|v| note::add_parent(&v, new));
+			if let Some(value) = value {
+				actions.push(self.apply_local_value(&id, value));
 			}
 		}
 		self.rebuild();
@@ -1740,6 +1887,9 @@ mod tests {
 
 	use super::*;
 
+	/// One note, as the record and its text describe it. The value carries its
+	/// own claim and its parents in the block, the way every stored note does
+	/// (`docs/notes.md` §Identity).
 	fn note(id: &str, r#ref: &str, parents: &[&str]) -> Note {
 		let title = r#ref.to_string();
 		Note {
@@ -1749,11 +1899,12 @@ mod tests {
 			parents: parents.iter().map(|v| v.to_string()).collect(),
 			created: 1,
 			modified: 2,
-			value: if parents.is_empty() {
-				format!("# {title}\n")
-			} else {
-				format!("# {title} -> {}\n", parents.join(", "))
-			},
+			value: note::build(&note::Note {
+				title,
+				id: Some(id.into()),
+				parents: parents.iter().map(|v| v.to_string()).collect(),
+				..Default::default()
+			}),
 			value_hash: Some("77".into()),
 		}
 	}
@@ -1875,11 +2026,11 @@ mod tests {
 	// ── M2: the write side ─────────────────────────────────────────────
 
 	#[test]
-	fn touch_seeds_line_1_and_the_close_births_the_note() {
+	fn touch_seeds_the_title_and_the_close_births_the_note() {
 		let mut w = world(&[]);
 		let ino = w.create(ROOT_INO, "hello_4.md", false).unwrap();
 		assert_eq!(w.read_bytes(ino).unwrap(), b"# Hello 4\n");
-		let actions = w.release(ino);
+		let actions = w.release(ino).unwrap();
 		assert_eq!(actions.len(), 1);
 		let Action::Write {
 			resource,
@@ -1890,26 +2041,43 @@ mod tests {
 			panic!("a birth is a write");
 		};
 		assert!(resource.starts_with("chunks/") && resource.ends_with("/value"));
-		assert_eq!(value, "# Hello 4\n");
+		// The birth mints a fresh id and writes it into the note's own text
+		let id = resource.split('/').nth(1).unwrap();
+		assert_eq!(value, &format!("# Hello 4\n\nid: {id}\n"));
 		assert_eq!(*base, None, "a create carries no base");
 		// The draft's inode became the note's — the fd survives birth
 		assert_eq!(w.lookup(ROOT_INO, "hello_4.md").unwrap().ino, ino);
 		assert_eq!(w.note_of_file(ino).unwrap().title, "Hello 4");
+		assert_eq!(w.note_of_file(ino).unwrap().id, id);
 	}
 
 	#[test]
-	fn a_create_in_a_derived_dir_rides_line_1_as_a_parent() {
+	fn a_create_in_a_derived_dir_rides_the_block_as_a_parent() {
 		let mut w = world(&[
 			note("aaaaa", "groceries", &[]),
 			note("bbbbb", "x", &["aaaaa"]),
 		]);
 		let dir = w.lookup(ROOT_INO, "groceries").unwrap().ino;
 		let ino = w.create(dir, "trip.md", false).unwrap();
-		let actions = w.release(ino);
-		let Action::Write { value, .. } = &actions[0] else {
+		assert_eq!(
+			w.read_bytes(ino).unwrap(),
+			b"# Trip\n\nparents: aaaaa\n",
+			"the seed names the parent the dir implies"
+		);
+		let actions = w.release(ino).unwrap();
+		let Action::Write {
+			value, resource, ..
+		} = &actions[0]
+		else {
 			panic!()
 		};
-		assert_eq!(value, "# Trip -> aaaaa\n");
+		let id = resource.split('/').nth(1).unwrap();
+		assert_eq!(value, &format!("# Trip\n\nparents: aaaaa\nid: {id}\n"));
+		assert_eq!(
+			w.note_of_file(ino).unwrap().parents,
+			["aaaaa"],
+			"the edge rode the birth"
+		);
 		assert!(w.lookup(dir, "trip.md").is_some());
 	}
 
@@ -1918,17 +2086,29 @@ mod tests {
 		let mut w = world(&[]);
 		// `O_CREAT|O_TRUNC`: the editor wants it empty, no seed
 		let ino = w.create(ROOT_INO, "draft.md", true).unwrap();
-		assert_eq!(w.commit(ino), vec![], "no half-notes ride the journal");
+		assert_eq!(
+			w.commit(ino).unwrap(),
+			vec![],
+			"no half-notes ride the journal"
+		);
 		assert!(
 			w.lookup(ROOT_INO, "draft.md").is_some(),
 			"still visible here"
 		);
 		w.write(ino, 0, b"just some text\n").unwrap();
-		assert_eq!(w.commit(ino), vec![], "no title, no note");
+		assert_eq!(w.commit(ino).unwrap(), vec![], "no title, no note");
 		w.truncate(ino, 0).unwrap();
 		w.write(ino, 0, b"# Draft\n\nnow it counts\n").unwrap();
-		let actions = w.commit(ino);
+		let actions = w.commit(ino).unwrap();
 		assert_eq!(actions.len(), 1, "line 1 parsed: birth");
+		let Action::Write {
+			value, resource, ..
+		} = &actions[0]
+		else {
+			panic!()
+		};
+		let id = resource.split('/').nth(1).unwrap();
+		assert_eq!(value, &format!("# Draft\n\nnow it counts\n\nid: {id}\n"));
 		assert_eq!(w.note_of_file(ino).unwrap().title, "Draft");
 	}
 
@@ -1939,8 +2119,8 @@ mod tests {
 		// The dance: write the tmp, fsync, rename over the original
 		let tmp = w.create(ROOT_INO, "trip.md.tmp", true).unwrap();
 		w.write(tmp, 0, b"# Trip\n\nSaved atomically\n").unwrap();
-		assert_eq!(w.commit(tmp), vec![], "scratch never journals");
-		assert_eq!(w.release(tmp), vec![]);
+		assert_eq!(w.commit(tmp).unwrap(), vec![], "scratch never journals");
+		assert_eq!(w.release(tmp).unwrap(), vec![]);
 		let tmp_ino = w.lookup(ROOT_INO, "trip.md.tmp").unwrap().ino;
 		let actions = w
 			.rename(ROOT_INO, "trip.md.tmp", ROOT_INO, "trip.md")
@@ -1954,7 +2134,10 @@ mod tests {
 			panic!()
 		};
 		assert_eq!(resource, "chunks/aaaaa/value");
-		assert_eq!(value, "# Trip\n\nSaved atomically\n");
+		assert_eq!(
+			value, "# Trip\n\nSaved atomically\n\nid: aaaaa\n",
+			"the door stamps the claim a save went out without"
+		);
 		assert_eq!(base.as_deref(), Some("77"), "an edit rides its base");
 		// As on a real fs: the name adopts the source's inode (the kernel's
 		// dentry already points there), and an fd on the old one still
@@ -1964,7 +2147,7 @@ mod tests {
 		assert_eq!(w.note_of_file(tmp_ino).unwrap().id, "aaaaa");
 		assert_eq!(
 			w.read_bytes(trip).unwrap(),
-			b"# Trip\n\nSaved atomically\n",
+			b"# Trip\n\nSaved atomically\n\nid: aaaaa\n",
 			"the old fd reads the landed save"
 		);
 		assert!(w.lookup(ROOT_INO, "trip.md.tmp").is_none());
@@ -1983,7 +2166,7 @@ mod tests {
 		let Action::Write { value, .. } = &actions[0] else {
 			panic!()
 		};
-		assert_eq!(value, "# Cabin trip -> aaaaa\n");
+		assert_eq!(value, "# Cabin trip\n\nid: bbbbb\nparents: aaaaa\n");
 		assert!(w.lookup(dir, "cabin_trip.md").is_some());
 		// Reparent to the root: the note becomes parentless
 		let actions = w
@@ -1992,7 +2175,7 @@ mod tests {
 		let Action::Write { value, .. } = &actions[0] else {
 			panic!()
 		};
-		assert_eq!(value, "# Cabin trip\n");
+		assert_eq!(value, "# Cabin trip\n\nid: bbbbb\n");
 		assert!(w.lookup(ROOT_INO, "cabin_trip.md").is_some());
 		// And into another parent
 		let misc = w.lookup(ROOT_INO, "misc").map(|e| e.ino);
@@ -2016,7 +2199,7 @@ mod tests {
 		let Action::Write { value, .. } = &actions[0] else {
 			panic!()
 		};
-		assert_eq!(value, "# todo -> bbbbb\n");
+		assert_eq!(value, "# todo\n\nid: ccccc\nparents: bbbbb\n");
 		assert!(w.lookup(home, "todo.md").is_none());
 		let work = w.lookup(ROOT_INO, "work").unwrap().ino;
 		assert!(w.lookup(work, "todo.md").is_some());
@@ -2071,7 +2254,7 @@ mod tests {
 			"rename-on-quiescence: not while the editor holds it"
 		);
 		// Last close: the canonical rename applies, the old name is grace
-		w.release(ino);
+		w.release(ino).unwrap();
 		assert_eq!(names(&w, ROOT_INO), [".by-id", "cabin.md"]);
 		assert_eq!(w.lookup(ROOT_INO, "trip.md").unwrap().ino, ino);
 	}
@@ -2105,11 +2288,11 @@ mod tests {
 		assert!(w.note_of_file(ino).is_none(), "gone from the tree");
 		assert!(w.read_bytes(ino).is_some(), "but the fd keeps reading");
 		w.write(ino, 0, b"# Trip\n\nStill here\n").unwrap();
-		let actions = w.release(ino);
+		let actions = w.release(ino).unwrap();
 		let Action::Write { value, base, .. } = &actions[0] else {
 			panic!()
 		};
-		assert_eq!(value, "# Trip\n\nStill here\n");
+		assert_eq!(value, "# Trip\n\nStill here\n\nid: aaaaa\n");
 		assert_eq!(*base, None, "a resurrection is a create");
 		assert_eq!(
 			w.note_of_file(ino).unwrap().id,
@@ -2125,7 +2308,7 @@ mod tests {
 		let ino = w.lookup(ROOT_INO, "trip.md").unwrap().ino;
 		w.open_file(ino);
 		w.write(ino, 0, b"# Trip\nabc\n").unwrap();
-		w.commit(ino);
+		w.commit(ino).unwrap();
 		// The queue now holds more than the quota: new writes are refused
 		assert_eq!(w.write(ino, 0, b"x"), Err(libc::ENOSPC));
 		// …until the owner acks and the queue drains
@@ -2145,7 +2328,7 @@ mod tests {
 		let ino = w.lookup(ROOT_INO, "trip.md").unwrap().ino;
 		w.open_file(ino);
 		w.write(ino, 0, b"# trip\nmine\n").unwrap();
-		let actions = w.commit(ino);
+		let actions = w.commit(ino).unwrap();
 		assert!(w.is_dirty("aaaaa"), "a save is ahead of the wire");
 		assert!(w.held() > 0, "…and its bytes are against the quota");
 
@@ -2174,7 +2357,7 @@ mod tests {
 		let draft = w.create(ROOT_INO, "trip.md", true).unwrap();
 		w.open_file(draft);
 		w.write(draft, 0, b"# Trip\n").unwrap();
-		let actions = w.commit(draft);
+		let actions = w.commit(draft).unwrap();
 		let Some(Action::Write { resource, .. }) = actions.first() else {
 			panic!("a parseable line 1 is a birth");
 		};
@@ -2225,7 +2408,7 @@ mod tests {
 			"no overflow"
 		);
 		// …and the note is untouched by any of it
-		assert_eq!(w.read_bytes(ino).unwrap(), b"# trip\n");
+		assert_eq!(w.read_bytes(ino).unwrap(), b"# trip\n\nid: aaaaa\n");
 		assert!(
 			w.write(ino, 0, b"# Trip\n").is_ok(),
 			"ordinary writes still land"
@@ -2236,22 +2419,34 @@ mod tests {
 	fn a_remint_remaps_the_id_and_corrects_the_children() {
 		let mut w = world(&[]);
 		let p = w.create(ROOT_INO, "parent.md", false).unwrap();
-		w.release(p);
+		w.release(p).unwrap();
 		let pid = w.note_of_file(p).unwrap().id.clone();
 		let dir = w.lookup(ROOT_INO, "parent").map(|e| e.ino);
 		assert!(dir.is_none(), "no children yet");
 		// A child born under the provisional id
 		let c = w.create(ROOT_INO, "child.md", true).unwrap();
-		w.write(c, 0, format!("# Child -> {pid}\n").as_bytes())
+		w.write(c, 0, format!("# Child\n\nparents: {pid}\n").as_bytes())
 			.unwrap();
-		w.release(c);
+		w.release(c).unwrap();
 		// The owner had that id: reminted
 		let actions = w.remap(&pid, "zzzzz_zzzzz");
 		assert_eq!(w.note_of_file(p).unwrap().id, "zzzzz_zzzzz");
+		// The note's own text names the new id in the same breath
+		let renamed = w.note_of_file(p).unwrap().value.clone();
+		assert!(
+			renamed.contains("id: zzzzz_zzzzz"),
+			"the claim moved with the record: {renamed:?}"
+		);
+		assert!(!renamed.contains(&format!("id: {pid}")));
 		let Action::Write { value, .. } = &actions[0] else {
 			panic!()
 		};
-		assert_eq!(value, &format!("# Child -> zzzzz_zzzzz\n"));
+		let child = w.note_of_file(c).unwrap();
+		assert_eq!(child.parents, ["zzzzz_zzzzz"]);
+		assert_eq!(
+			value,
+			&format!("# Child\n\nid: {}\nparents: zzzzz_zzzzz\n", child.id)
+		);
 	}
 
 	#[test]
@@ -2271,18 +2466,19 @@ mod tests {
 		let ino = w.lookup(ROOT_INO, "trip.md").unwrap().ino;
 		w.open_file(ino);
 		w.write(ino, 0, b"# Trip\nfirst save\n").unwrap();
-		let first = w.commit(ino);
+		let first = w.commit(ino).unwrap();
 		w.write(ino, 0, b"# Trip\nsecond save\n").unwrap();
-		let second = w.commit(ino);
+		let second = w.commit(ino).unwrap();
 		let (Action::Write { base: b1, .. }, Action::Write { base: b2, .. }) =
 			(&first[0], &second[0])
 		else {
 			panic!()
 		};
 		assert_eq!(b1.as_deref(), Some("77"), "the server's hash");
+		let landed = "# Trip\nfirst save\n\nid: aaaaa\n";
 		assert_eq!(
 			b2.as_deref(),
-			Some(fnv1a("# Trip\nfirst save\n").to_string().as_str()),
+			Some(fnv1a(landed).to_string().as_str()),
 			"no self-conflict: the second save rides what the first will land as"
 		);
 	}
@@ -2292,14 +2488,14 @@ mod tests {
 		let mut w = world(&[note("aaaaa", "trip", &[])]);
 		// Another machine saved: its value rode a ping, and the owner now
 		// holds that version's hash
-		let theirs = "# Trip\nfrom the phone\n".to_string();
+		let theirs = "# Trip\nfrom the phone\n\nid: aaaaa\n".to_string();
 		assert!(w.apply_owner_value("aaaaa", theirs.clone()));
 		assert_eq!(w.tree.get("aaaaa").unwrap().value, theirs);
 		let ino = w.lookup(ROOT_INO, "trip.md").unwrap().ino;
 		w.open_file(ino);
 		w.truncate(ino, 0).unwrap();
 		w.write(ino, 0, b"# Trip\nfrom here\n").unwrap();
-		let actions = w.commit(ino);
+		let actions = w.commit(ino).unwrap();
 		let Action::Write { base, .. } = &actions[0] else {
 			panic!()
 		};
@@ -2317,13 +2513,16 @@ mod tests {
 		w.open_file(ino);
 		w.truncate(ino, 0).unwrap();
 		w.write(ino, 0, b"# Trip\nmine\n").unwrap();
-		w.commit(ino);
+		w.commit(ino).unwrap();
 		assert!(!w.apply_owner_value("aaaaa", "# Trip\ntheirs\n".into()));
 		let n = w.tree.get("aaaaa").unwrap();
-		assert_eq!(n.value, "# Trip\nmine\n", "a dirty note's truth is here");
+		assert_eq!(
+			n.value, "# Trip\nmine\n\nid: aaaaa\n",
+			"a dirty note's truth is here"
+		);
 		assert_eq!(
 			n.value_hash.as_deref(),
-			Some(fnv1a("# Trip\nmine\n").to_string().as_str()),
+			Some(fnv1a("# Trip\nmine\n\nid: aaaaa\n").to_string().as_str()),
 			"and so is the base its next save chains off"
 		);
 	}
@@ -2336,6 +2535,195 @@ mod tests {
 			w.create(BY_ID_INO, "x.md", false),
 			Err(libc::EPERM),
 			".by-id takes no births"
+		);
+	}
+
+	// ── the claim: believed once, enforced always (docs/notes.md) ───────
+
+	/// A copy back in is *the same note*: a file arriving with a free `id:`
+	/// is born as it, and its bytes leave exactly as they came — no fresh id
+	/// stamped over the human's line.
+	#[test]
+	fn a_birth_believes_a_free_claim() {
+		let mut w = world(&[note("aaaaa", "trip", &[])]);
+		let ino = w.create(ROOT_INO, "copied.md", true).unwrap();
+		w.write(ino, 0, b"# Copied\n\nid: zzzzz_zzzzz\n").unwrap();
+		let actions = w.release(ino).unwrap();
+		let Action::Write {
+			resource,
+			value,
+			base,
+		} = &actions[0]
+		else {
+			panic!("a birth is a write")
+		};
+		assert_eq!(
+			resource, "chunks/zzzzz_zzzzz/value",
+			"born as the claim says"
+		);
+		assert_eq!(value, "# Copied\n\nid: zzzzz_zzzzz\n", "as it came");
+		assert_eq!(*base, None, "a birth is still a create");
+		// The draft's inode is the note's, so the fd survives the adoption too
+		assert_eq!(w.lookup(ROOT_INO, "copied.md").unwrap().ino, ino);
+		assert_eq!(w.note_of_file(ino).unwrap().id, "zzzzz_zzzzz");
+		assert_eq!(names(&w, BY_ID_INO), ["aaaaa.md", "zzzzz_zzzzz.md"]);
+	}
+
+	/// A line that is no id at all is not a claim: the door mints fresh, as
+	/// ever, and writes its own line over what was there.
+	#[test]
+	fn a_claim_that_is_no_id_is_not_believed() {
+		let mut w = world(&[]);
+		let ino = w.create(ROOT_INO, "trip.md", true).unwrap();
+		w.write(ino, 0, b"# Trip\n\nid: hello\n").unwrap();
+		let actions = w.release(ino).unwrap();
+		let Action::Write {
+			resource, value, ..
+		} = &actions[0]
+		else {
+			panic!("a birth is a write")
+		};
+		let id = resource.split('/').nth(1).unwrap();
+		assert_ne!(id, "hello", "ids are proquints");
+		assert!(note::is_proquint(id));
+		assert_eq!(value, &format!("# Trip\n\nid: {id}\n"));
+	}
+
+	/// Taken, and byte-identical modulo the parent edge the destination
+	/// directory implies ([`note::add_parent`] is idempotent): no note is
+	/// born, nothing is dropped — the path simply *is* that note, and the fd
+	/// the kernel holds reads it.
+	#[test]
+	fn a_birth_of_bytes_the_note_already_has_is_no_birth() {
+		let mut w = world(&[
+			note("aaaaa", "groceries", &[]),
+			note("bbbbb", "trip", &["aaaaa"]),
+		]);
+		let dir = w.lookup(ROOT_INO, "groceries").unwrap().ino;
+		// The copy lacks the edge the dir implies — the same note all the same
+		let ino = w.create(dir, "trip_again.md", true).unwrap();
+		w.write(ino, 0, b"# trip\n\nid: bbbbb\n").unwrap();
+		assert_eq!(w.release(ino).unwrap(), vec![], "no note, and nothing sent");
+		assert_eq!(w.tree.len(), 2, "no third note");
+		assert_eq!(
+			w.lookup(dir, "trip.md").unwrap().ino,
+			ino,
+			"the path is the note"
+		);
+		// The name it arrived under still resolves to the same note — a
+		// leftover name, like any the wire moves out from under an editor
+		assert_eq!(w.lookup(dir, "trip_again.md").unwrap().ino, ino);
+		assert_eq!(
+			w.read_bytes(ino).unwrap(),
+			b"# trip\n\nid: bbbbb\nparents: aaaaa\n",
+			"the note's own bytes, not the copy's"
+		);
+
+		// …and the same without the difference at all: still no note
+		let again = w.create(dir, "trip_third.md", true).unwrap();
+		w.write(again, 0, b"# trip\n\nid: bbbbb\nparents: aaaaa\n")
+			.unwrap();
+		assert_eq!(w.release(again).unwrap(), vec![]);
+		assert_eq!(w.tree.len(), 2);
+		assert_eq!(w.lookup(dir, "trip.md").unwrap().ino, again);
+	}
+
+	/// Taken, and different: this is a *save* of that note — the ordinary
+	/// value edit, riding the note's own base, which is what the owner's
+	/// conflict rule sits behind. Never a new note wearing the same
+	/// contents (an alias), and never a write outside the machinery that
+	/// keeps both versions.
+	#[test]
+	fn a_birth_of_different_bytes_is_a_save_of_the_note() {
+		let mut w = world(&[
+			note("aaaaa", "groceries", &[]),
+			note("bbbbb", "trip", &["aaaaa"]),
+		]);
+		let dir = w.lookup(ROOT_INO, "groceries").unwrap().ino;
+		let ino = w.create(dir, "copy.md", true).unwrap();
+		w.write(ino, 0, b"# Trip\n\nEdits from the laptop\n\nid: bbbbb\n")
+			.unwrap();
+		let actions = w.release(ino).unwrap();
+		let Action::Write {
+			resource,
+			value,
+			base,
+		} = &actions[0]
+		else {
+			panic!("a taken claim is a save")
+		};
+		assert_eq!(resource, "chunks/bbbbb/value", "the note the claim names");
+		assert_eq!(base.as_deref(), Some("77"), "riding the note's own base");
+		assert_eq!(
+			value,
+			"# Trip\n\nEdits from the laptop\n\nid: bbbbb\nparents: aaaaa\n"
+		);
+		assert!(w.is_dirty("bbbbb"), "it is a save, and it is on its way");
+		assert_eq!(w.tree.len(), 2, "no third note");
+		assert_eq!(w.note_of_file(ino).unwrap().id, "bbbbb");
+	}
+
+	/// The door owns the claim line on the way out, the way it owns the name:
+	/// a save that dropped it gets it back, and one whose id line is garbage
+	/// is written over.
+	#[test]
+	fn a_save_without_a_claim_is_stamped_with_the_notes_id() {
+		let mut w = world(&[note("aaaaa", "trip", &[])]);
+		let ino = w.lookup(ROOT_INO, "trip.md").unwrap().ino;
+		w.open_file(ino);
+		w.truncate(ino, 0).unwrap();
+		w.write(ino, 0, b"# Trip\n\nno claim here\n").unwrap();
+		let actions = w.commit(ino).unwrap();
+		let Action::Write { value, .. } = &actions[0] else {
+			panic!("a save is a write")
+		};
+		assert_eq!(value, "# Trip\n\nno claim here\n\nid: aaaaa\n");
+		assert_eq!(w.note_of_file(ino).unwrap().value, *value);
+
+		// A line that is no id is no claim either: overwritten, not obeyed
+		w.truncate(ino, 0).unwrap();
+		w.write(ino, 0, b"# Trip\n\nid: hello\n").unwrap();
+		let actions = w.commit(ino).unwrap();
+		let Action::Write { value, .. } = &actions[0] else {
+			panic!()
+		};
+		assert_eq!(value, "# Trip\n\nid: aaaaa\n");
+	}
+
+	/// A save claiming a *different* id is the alias attempt the format
+	/// refuses: `EPERM` at the save, the sentence in the log, nothing sent,
+	/// and the bytes never rewritten to match.
+	#[test]
+	fn a_save_claiming_another_id_is_refused_and_nothing_moves() {
+		let mut w = world(&[note("aaaaa", "trip", &[]), note("bbbbb", "cabin", &[])]);
+		let ino = w.lookup(ROOT_INO, "trip.md").unwrap().ino;
+		w.open_file(ino);
+		w.truncate(ino, 0).unwrap();
+		w.write(ino, 0, b"# Trip\n\nan alias attempt\n\nid: bbbbb\n")
+			.unwrap();
+		assert_eq!(w.commit(ino), Err(libc::EPERM), "refused at the save");
+		assert_eq!(
+			w.note_of_file(ino).unwrap().value,
+			"# trip\n\nid: aaaaa\n",
+			"never sent, never silently rewritten"
+		);
+		assert!(!w.is_dirty("aaaaa"), "and nothing is queued");
+		assert_eq!(w.release(ino), Err(libc::EPERM), "the close says so too");
+
+		// The atomic save's door refuses before anything moves: the scratch
+		// stays where it was, and the note keeps its identity
+		let tmp = w.create(ROOT_INO, "trip.md.tmp", true).unwrap();
+		w.write(tmp, 0, b"# Trip\n\nstolen\n\nid: bbbbb\n").unwrap();
+		assert_eq!(
+			w.rename(ROOT_INO, "trip.md.tmp", ROOT_INO, "trip.md"),
+			Err(libc::EPERM)
+		);
+		assert!(w.lookup(ROOT_INO, "trip.md.tmp").is_some(), "still the tmp");
+		let landed = w.lookup(ROOT_INO, "trip.md").unwrap().ino;
+		assert_eq!(w.note_of_file(landed).unwrap().id, "aaaaa");
+		assert_eq!(
+			w.note_of_file(landed).unwrap().value,
+			"# trip\n\nid: aaaaa\n"
 		);
 	}
 
@@ -2362,12 +2750,15 @@ mod tests {
 			w.write(ino, cut as u64, &text[cut..]),
 			Ok((text.len() - cut) as u32)
 		);
-		let actions = w.commit(ino);
+		let actions = w.commit(ino).unwrap();
 		let Action::Write { value, .. } = &actions[0] else {
 			panic!()
 		};
-		assert_eq!(value, "# Trip\n€ 3\n", "intact");
-		assert_eq!(w.tree.get("aaaaa").unwrap().value, "# Trip\n€ 3\n");
+		assert_eq!(value, "# Trip\n€ 3\n\nid: aaaaa\n", "intact and named");
+		assert_eq!(
+			w.tree.get("aaaaa").unwrap().value,
+			"# Trip\n€ 3\n\nid: aaaaa\n"
+		);
 	}
 
 	/// DACRU-7: bytes that can never become text — a lone continuation
@@ -2381,9 +2772,13 @@ mod tests {
 		for bad in [&[0x80u8][..], &[0xFF], &[0xC3, b'x'], &[0xE2, 0x82, b'x']] {
 			assert_eq!(w.write(ino, 7, bad), Err(libc::EINVAL), "{bad:02x?}");
 		}
-		assert_eq!(w.read_bytes(ino).unwrap(), b"# trip\n", "unchanged");
-		assert_eq!(w.commit(ino), vec![], "nothing rode");
-		assert_eq!(w.tree.get("aaaaa").unwrap().value, "# trip\n");
+		assert_eq!(
+			w.read_bytes(ino).unwrap(),
+			b"# trip\n\nid: aaaaa\n",
+			"unchanged"
+		);
+		assert_eq!(w.commit(ino).unwrap(), vec![], "nothing rode");
+		assert_eq!(w.tree.get("aaaaa").unwrap().value, "# trip\n\nid: aaaaa\n");
 	}
 
 	/// DACRU-7: `cp photo.jpg chunks/photo.md` — the whole `write()` that
@@ -2401,7 +2796,7 @@ mod tests {
 		block.extend_from_slice(&[0xf0, 0x9e, 0x40, 0x00, 0x00, 0x00]);
 		assert_eq!(w.write(ino, 0, &block), Err(libc::EINVAL));
 		assert_eq!(w.read_bytes(ino).unwrap(), b"", "none of the block landed");
-		assert_eq!(w.release(ino), vec![], "nothing to birth");
+		assert_eq!(w.release(ino).unwrap(), vec![], "nothing to birth");
 		assert!(w.tree.ids().next().is_none(), "no note");
 		// cp leaves its destination behind: an empty draft, never a note
 		assert!(w.note_of_file(ino).is_none());
@@ -2434,16 +2829,16 @@ mod tests {
 		);
 		assert_eq!(
 			w.read_bytes(ino).unwrap(),
-			"# café\n".as_bytes(),
+			"# café\n\nid: aaaaa\n".as_bytes(),
 			"unchanged"
 		);
 		// A whole char over a whole char is text
 		assert_eq!(w.write(ino, 5, "ö".as_bytes()), Ok(2));
-		let actions = w.commit(ino);
+		let actions = w.commit(ino).unwrap();
 		let Action::Write { value, .. } = &actions[0] else {
 			panic!()
 		};
-		assert_eq!(value, "# cafö\n");
+		assert_eq!(value, "# cafö\n\nid: aaaaa\n");
 	}
 
 	/// DACRU-7: growth pads with NULs — text, unless a char half-written at
@@ -2454,6 +2849,8 @@ mod tests {
 		let mut w = world(&[note("aaaaa", "trip", &[])]);
 		let ino = w.lookup(ROOT_INO, "trip.md").unwrap().ino;
 		w.open_file(ino);
+		w.truncate(ino, 0).unwrap();
+		w.write(ino, 0, b"# trip\n").unwrap();
 		let euro = "€".as_bytes();
 		assert_eq!(w.write(ino, 7, &euro[..2]), Ok(2), "half a €, at the end");
 		assert_eq!(w.truncate(ino, 20), Err(libc::EINVAL));
@@ -2478,40 +2875,50 @@ mod tests {
 		w.truncate(ino, 0).unwrap();
 		w.write(ino, 0, &text[..cut]).unwrap();
 		// fsync, mid-char
-		let actions = w.commit(ino);
+		let actions = w.commit(ino).unwrap();
 		let Action::Write { value, .. } = &actions[0] else {
 			panic!()
 		};
-		assert_eq!(value, "# Trip\n", "the text so far, and nothing invented");
+		assert_eq!(
+			value, "# Trip\n\nid: aaaaa\n",
+			"the text so far, and the claim the door put back"
+		);
 		assert_eq!(w.read_bytes(ino).unwrap(), &text[..cut], "the bytes wait");
 		w.write(ino, cut as u64, &text[cut..]).unwrap();
-		let actions = w.release(ino);
+		let actions = w.release(ino).unwrap();
 		let Action::Write { value, .. } = &actions[0] else {
 			panic!()
 		};
-		assert_eq!(value, "# Trip\n€\n");
+		assert_eq!(value, "# Trip\n€\n\nid: aaaaa\n");
 
 		// A draft: the birth takes the text, the fd finishes the char after
 		let mut w = world(&[]);
 		let ino = w.create(ROOT_INO, "euro.md", true).unwrap();
 		w.open_file(ino);
 		w.write(ino, 0, &text[..cut]).unwrap();
-		let actions = w.commit(ino);
-		let Action::Write { value, .. } = &actions[0] else {
+		let actions = w.commit(ino).unwrap();
+		let Action::Write {
+			value, resource, ..
+		} = &actions[0]
+		else {
 			panic!("line 1 parsed: birth")
 		};
-		assert_eq!(value, "# Trip\n");
+		let id = resource.split('/').nth(1).unwrap();
+		assert_eq!(value, &format!("# Trip\n\nid: {id}\n"));
 		assert_eq!(w.read_bytes(ino).unwrap(), &text[..cut], "the bytes wait");
 		assert_eq!(
 			w.write(ino, cut as u64, &text[cut..]),
 			Ok((text.len() - cut) as u32)
 		);
-		let actions = w.release(ino);
+		let actions = w.release(ino).unwrap();
 		let Action::Write { value, .. } = &actions[0] else {
 			panic!()
 		};
-		assert_eq!(value, "# Trip\n€\n");
-		assert_eq!(w.note_of_file(ino).unwrap().value, "# Trip\n€\n");
+		assert_eq!(value, &format!("# Trip\n€\n\nid: {id}\n"));
+		assert_eq!(
+			w.note_of_file(ino).unwrap().value,
+			format!("# Trip\n€\n\nid: {id}\n")
+		);
 	}
 
 	// ── R9: the syncer's window ────────────────────────────────────────
@@ -2549,12 +2956,12 @@ mod tests {
 		};
 
 		hear_asked.recv().unwrap();
-		let mine = "# trip\n\nthe save that raced it\n";
+		let mine = "# trip\n\nthe save that raced it\n\nid: aaaaa\n";
 		{
 			let mut w = w.lock().unwrap();
 			w.open_file(ino);
 			w.write(ino, 0, mine.as_bytes()).unwrap();
-			assert_eq!(w.commit(ino).len(), 1, "the save is queued");
+			assert_eq!(w.commit(ino).unwrap().len(), 1, "the save is queued");
 		}
 		saved.send(()).unwrap();
 		assert!(!syncer.join().unwrap(), "the answer it raced must not land");
@@ -2576,16 +2983,19 @@ mod tests {
 		let mut w = world(&[note("aaaaa", "trip", &[])]);
 		let ino = w.lookup(ROOT_INO, "trip.md").unwrap().ino;
 		w.write(ino, 0, b"# trip\n\nmine\n").unwrap();
-		w.commit(ino);
+		w.commit(ino).unwrap();
 
 		let mut theirs = note("aaaaa", "cabin", &[]);
-		theirs.value = "# cabin\n\ntheirs\n".into();
+		theirs.value = "# cabin\n\ntheirs\n\nid: aaaaa\n".into();
 		assert!(!w.apply_owner_note(theirs.clone()), "not while it's dirty");
 		w.clear_dirty(&["aaaaa".to_string()]);
 		assert!(w.apply_owner_note(theirs), "the owner answered");
 		w.rebuild();
 		assert_eq!(names(&w, ROOT_INO), [".by-id", "cabin.md"]);
-		assert_eq!(w.note_of_file(ino).unwrap().value, "# cabin\n\ntheirs\n");
+		assert_eq!(
+			w.note_of_file(ino).unwrap().value,
+			"# cabin\n\ntheirs\n\nid: aaaaa\n"
+		);
 	}
 
 	// ── the low findings, pinned ───────────────────────────────────────
@@ -2617,12 +3027,12 @@ mod tests {
 		assert!(w.lookup(ROOT_INO, "groceries").is_none());
 	}
 
-	/// A note id line 1 can't name — a hostile or broken node answer — used
+	/// A note id the format can't name — a hostile or broken node answer — used
 	/// to take the mount down: the parented value stopped parsing and the
 	/// birth's `expect` fired on the FUSE thread, which strands the kernel's
 	/// mount. The draft is born parentless now.
 	#[test]
-	fn a_birth_under_an_id_line_1_cant_name_still_births() {
+	fn a_birth_under_an_id_the_format_cant_name_still_births() {
 		let mut w = World::new();
 		w.tree.upsert(note("not a proquint!", "hostile", &[]));
 		w.tree.upsert(note("bbbbb", "kid", &["not a proquint!"]));
@@ -2632,12 +3042,20 @@ mod tests {
 
 		let ino = w.create(dir.ino, "hello.md", false).unwrap();
 		w.write(ino, 0, b"# Hello\n").unwrap();
-		let actions = w.commit(ino);
+		let actions = w.commit(ino).unwrap();
 		assert_eq!(actions.len(), 1, "it was born, not panicked over");
-		let Action::Write { value, .. } = &actions[0] else {
+		let Action::Write {
+			value, resource, ..
+		} = &actions[0]
+		else {
 			panic!("a birth is a write")
 		};
-		assert_eq!(value, "# Hello\n", "no unnameable parent rode line 1");
+		let id = resource.split('/').nth(1).unwrap();
+		assert_eq!(
+			value,
+			&format!("# Hello\n\nid: {id}\n"),
+			"no unnameable parent rode the block"
+		);
 		assert!(
 			names(&w, ROOT_INO).contains(&"hello.md"),
 			"and it surfaces at the root instead"
@@ -2661,21 +3079,24 @@ mod tests {
 		w.truncate(ino, whole.len() as u64 - 1).unwrap();
 		assert_eq!(w.read_bytes(ino).unwrap(), &whole[..whole.len() - 1]);
 
-		let actions = w.commit(ino);
+		let actions = w.commit(ino).unwrap();
 		let Action::Write { value, .. } = &actions[0] else {
 			panic!()
 		};
-		assert_eq!(value, "# trip\n\n", "the text before the half-written char");
+		assert_eq!(
+			value, "# trip\n\nid: aaaaa\n",
+			"the text before the half-written char"
+		);
 		// …and the write that finishes it is let through
 		assert_eq!(
 			w.write(ino, whole.len() as u64 - 1, &whole[whole.len() - 1..]),
 			Ok(1)
 		);
-		let actions = w.commit(ino);
+		let actions = w.commit(ino).unwrap();
 		let Action::Write { value, .. } = &actions[0] else {
 			panic!()
 		};
-		assert_eq!(value, "# trip\n\né");
+		assert_eq!(value, "# trip\n\né\n\nid: aaaaa\n");
 	}
 
 	// ── P1: the incremental rebuild against the full one ───────────────
@@ -2787,7 +3208,6 @@ mod tests {
 					let r#ref = refs[(next() % refs.len() as u64) as usize];
 					let mut n = note(id, r#ref, &parents);
 					n.created = next() % 3;
-					n.value = format!("# {} -> {}\n", r#ref, parents.join(", "));
 					log.push(format!(
 						"{step} upsert {id} ref={:?} parents={parents:?} created={}",
 						n.r#ref, n.created
@@ -2864,12 +3284,12 @@ mod tests {
 					let b = whole.write(ino, 0, text.as_bytes());
 					assert_eq!(a, b, "write, step {step}");
 					assert_eq!(
-						fast.commit(ino).len(),
-						whole.commit(ino).len(),
+						fast.commit(ino).unwrap().len(),
+						whole.commit(ino).unwrap().len(),
 						"commit, step {step}"
 					);
-					fast.release(ino);
-					whole.release(ino);
+					fast.release(ino).unwrap();
+					whole.release(ino).unwrap();
 				},
 				// A file is renamed (a title edit) or moved (a reparent)
 				11 => {

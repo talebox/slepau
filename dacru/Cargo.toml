@@ -23,13 +23,15 @@ clap.workspace = true
 # `ingest`'s full-content hashing — the same hash the have-protocol will
 # speak next wave
 blake3.workspace = true
-# Line 1 duty: the same compile-time `REGEX_TITLE` the services read, and
-# the same NFC pin `standardize` uses — one vocabulary, zero drift
+# The note's text: the same compile-time `REGEX_TITLE`/`REGEX_PROPERTY` the
+# services read, and the same NFC pin `standardize` uses — one vocabulary,
+# zero drift
 regex.workspace = true
 unicode-normalization.workspace = true
 
 [dev-dependencies]
-# Only to pin `title::standardize` to `common::utils::standardize` — the
+# Only to pin `note::standardize` to `common::utils::standardize`, and the
+# note's region logic to `common::note` on `config/note_vectors.json` — the
 # binary itself never links the services' crate
 common.workspace = true
 

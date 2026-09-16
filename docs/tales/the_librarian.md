@@ -1,5 +1,7 @@
 # The librarian -> nivid_barop
 
+> Off the road: written, unplaced, no door in yet (OPEN 9).
+
 Nineteen thousand photos and I'd never met your dad 🫠.
 
 You asked for the one where he's laughing at the barbecue.

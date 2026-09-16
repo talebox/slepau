@@ -2,7 +2,9 @@
 
 My cousin had a spare disk and a different house. The family albums, though, were none of their business 🙈.
 
-Their box — `tuvok` — joined anyway. It keeps my things and cannot open them: a full copy of everything, and not one lit window. A box that keeps what it can't read has a name: [a tier](chunk/fakid_togog).
+Their box — `tuvok` — joined anyway. It keeps my things and cannot open them: a full copy of everything, and not one lit window.
+
+A box that keeps what it can't read is a **tier**.
 
 ```mermaid
 flowchart LR
@@ -13,8 +15,8 @@ flowchart LR
   subgraph cousin["🏠 the cousin's"]
     tuvok["📦 tuvok 🙈"]
   end
-  classDef dark fill:#333,color:#eee,stroke:#555
-  class tuvok dark
 ```
+
+> 🚪 Side room: [tiers 🔑](chunk/fakid_togog). Skip it and nothing is lost.
 
 Now spread had somewhere to go. Watch what happens to [one photo](chunk/jopug_zilif).

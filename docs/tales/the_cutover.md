@@ -1,15 +1,15 @@
 # The cutover -> nivid_barop
 
-Because I hadn't let go. Every photo was in the box **AND** still sitting in the laptop's own folders — same small disk, holding everything twice — which is the kind of redundancy that's really just cold feet 🧊🦶.
+Because I hadn't let go. Every photo was in the box **AND** still in the laptop's own folders — the same small disk, twice.
 
-So I told it to take the folder over. It checked every byte was in, swapped my `Pictures` for a window into the `tale` folder, and set the originals aside in case I got cold feet again.
+So I told it to take the folder over. It checked that all of it was in, swapped my `Pictures` for a window into the `tale` folder, and set the originals aside in case I got cold feet again.
 
 ```sh
 dacru adopt ~/Pictures
 ```
 
 ```text
-Every byte of ~/Pictures verified.
+All of ~/Pictures, verified on your box.
 Adopted!
 ```
 
@@ -24,6 +24,6 @@ For folders that keep growing, it could watch on a timer — new files flowed to
 dacru watch ~/Pictures ~/Documents --every 60
 ```
 
-Deletions never flowed the other way: what I deleted on the laptop, the box still had. Strange 🤔, but I was glad about it the day I accidentally deleted `rectifier5.json` and got it back 😄.
+Deletions never flowed the other way: what I deleted on the laptop, the box still had. I was glad about that the day I deleted `rectifier5.json` by accident and got it back 😄.
 
 That was the day. Then it was night, and I did what anyone does when everything they own is on one small machine: I lay in bed and [asked it a question](chunk/sanuz_dafuf).

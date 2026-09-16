@@ -8,6 +8,6 @@ Not much to see at first: a timeline, an empty shelf. So I took a photo of the l
 
 Then I scrolled the timeline. It wasn't empty — I just hadn't looked up. Twenty years of days: a beach in 2009, a wedding I was at, a folder called `later` that apparently had my face in it. My brother's life, and mine too, sorted by day on a shelf I'd just opened.
 
-The lasagna was on today. I hadn't uploaded it to anything. It was just there.
+The lasagna was on today. I hadn't posted it anywhere. It was just there.
 
 He says it won't forget. We'll see 🍝.

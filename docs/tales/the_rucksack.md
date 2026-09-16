@@ -1,6 +1,6 @@
 # The rucksack -> nivid_barop
 
-I took the laptop to a café. Everything I own, in a bag, on a chair.
+I took the laptop to a café. All of it went with me, which is the whole problem.
 
 A **mobile** box travels 🚗. Its copies never count toward safety — otherwise your photos are "safe" right up until they drive away 💨.
 
@@ -15,8 +15,6 @@ flowchart LR
   style gutuk stroke-dasharray: 5 5
 ```
 
-`gutuk` is a box in a rucksack 🎒. My laptop was one before I knew the word — [all of me in a bag](chunk/kokam_risil).
+`gutuk` is a box in my rucksack 🎒 — the one that travels, while the laptop stays home. It joined the way the study did.
 
-Whether a box can read what it keeps is a different question, and it comes in [three sizes](chunk/fakid_togog).
-
-That's me. The end of the story isn't mine, though. It's my sister's, and she's [at lunch](chunk/jijof_tugis) 🍝.
+My part ends here. The rest is my sister's, and she's [at lunch](chunk/jijof_tugis) 🍝.

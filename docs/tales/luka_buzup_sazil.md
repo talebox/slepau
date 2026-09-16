@@ -6,7 +6,7 @@ Twenty years of photos sat up there in somebody's building. Somewhere among them
 
 What I wanted wasn't exotic: my stuff, on my machine, no monthly invoice for the privilege of keeping it. A forum thread from 2021 said this existed, said it was one file. I bookmarked it and forgot about it for eight months, which is also very me.
 
-It was one file. I downloaded it on a Tuesday.
+It was one file, and it was called **talebox**. I downloaded it on a Tuesday.
 
 ```sh
 curl -LO https://talebox.example/get/talebox

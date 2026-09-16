@@ -1,8 +1,8 @@
 # The question -> nivid_barop
 
-Twenty years went in. The photos, the notes, the tax PDFs, the folder called `stuff` that I'm afraid to open.
+Twenty years went in. The photos, the notes, the tax PDFs, the folder called `later` you still haven't opened.
 
-And one night the question sits up in bed with you:
+And one night the question doesn't wait for morning:
 
 <div class="tac">
 
@@ -10,11 +10,11 @@ And one night the question sits up in bed with you:
 
 </div>
 
-Fair enough. From here on, the box answers for itself 🕯
+Fair enough. From here on, the box answers for itself 🕯️
 
 <hr/>
 
-A photo moves in once. I know it by what it *is*, not by what it's called. The same photo off two machines, twenty years apart? Still one of it 🤝.
+A photo moves in once. The same photo off two machines, twenty years apart? Still **one of it** 🤝.
 
 ```
  laptop  IMG_2019.jpg ──╮
@@ -22,6 +22,6 @@ A photo moves in once. I know it by what it *is*, not by what it's called. The s
  backup  copy(3).jpg  ──╯
 ```
 
-Hand me the same folders again. Every night, if you like. Whatever I already have uploads **nothing** — I match the stuff, not the nametag, and an "accidental duplicate" isn't a thing here.
+Hand me the same folders again. Every night, if you like. What I already have, I skip — I go by **the stuff**, not its nametag, and an "accidental duplicate" isn't a thing here.
 
-Ninety thousand nametags, one of each thing. Which raises the question of who, exactly, is [hanging onto it](chunk/gabah_ditur).
+Ninety thousand nametags, one of each thing. Who, exactly, is [hanging onto it](chunk/gabah_ditur)?

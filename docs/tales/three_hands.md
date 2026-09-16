@@ -1,6 +1,6 @@
 # Three hands -> nivid_barop
 
-[One of each thing](chunk/sanuz_dafuf), and up to three hands 🖐 on it:
+One of each thing, and up to three hands 🖐 on it:
 
 | hand | who | what it gets you |
 |---|---|---|
@@ -12,15 +12,17 @@
 Delete is your hand coming off. Nothing more:
 
 ```text
-Remove 3 files from Timeline?
+Delete 3 files from Timeline?
 
-They keep living under: "Gatitos".
+They keep living in "Gatitos".
 
            [ Delete ]  [ Keep them ]
 ```
 
-Only when you and every note let go do I bury it 🪦.
+Only when you and every note let go do I **bury** it 🪦.
 
-Every move gets written down — [I have a spine about it 🦴](chunk/hagas_parum).
+Every move gets written down. I keep a **spine** for it.
 
-Hands come off. Nothing gets eaten 🐁🧀. Sleep on it, and [check in the morning](chunk/dihiv_zobud).
+> 🚪 Side room: [the spine 🦴](chunk/hagas_parum). Skip it and nothing is lost.
+
+Sleep on it, and [check in the morning](chunk/dihiv_zobud).

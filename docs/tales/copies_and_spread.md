@@ -1,11 +1,11 @@
 # Copies and spread -> nivid_barop
 
-Two boxes, one house. I asked the obvious question: why isn't two copies enough?
+Two boxes, one house. So I asked it: why aren't two copies enough?
 
-Two copies in one house is still one fire away from nothing 💥.
+A second box in the same house is the same fire 💥.
 
-From now on, every new thing moves into more than one place. How many, and how far, is one rule, written down once — the family's:
+How many, and how far, is one rule, written down once — the family's:
 
-**Copies**: how many boxes keep it. **Spread**: how many *houses* it spreads to 🪳.
+**Copies**: how many boxes keep it. **Spread**: how many *houses* it reaches 🪳.
 
 Spread is the one that matters. So I needed another house, and I only had the one. Luckily [my cousin](chunk/fikar_nunik) had a spare disk.

@@ -5,6 +5,11 @@
 § **User-facing strings**, and where a tale covers a line the tale wins — those
 lines are listed at the end and were not touched.
 
+**Ed. note, 2026-09-16:** `docs/tales/luka.md`, `the_family.md` and
+`remembering.md` have since been retired — their tales replaced them, as
+`docs/tales/README.md` said they would — so the citations to them below are
+historical. The findings themselves still stand; only the pointers moved.
+
 **Walked:** `first_boot.rs` (gate + recovery + join), `pool/src/cli.rs`,
 `talebox/src/main.rs` (`--help`, banner, exit hatch), `dacru/src/main.rs` and
 its subcommands, `scripts/*.nu`, auth / chunk / kurji / lanli / tavla / vreji

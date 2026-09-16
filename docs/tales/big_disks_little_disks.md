@@ -2,7 +2,9 @@
 
 The desktop in the study made a noise one morning — a fan noise, the kind that means bearings. It had seen some winters.
 
-Each box carries a **weight** — its share of what's new, decided on its invite 🎟. Twice the disk, twice the share. I turned the study's weight down to zero, and we call that **draining** 🍂: it keeps every copy it has, takes nothing new, and we ease your things out of it *gently* until it can be switched off with a clear conscience.
+Each box carries a **weight** — its share of what's new, decided on its invite 🎟. Twice the disk, twice the share.
+
+I turned the study's weight down to zero. That's **draining** 🍂 — the box keeps what it has, takes nothing new, and the copies leave it one by one, gently, until it can be switched off with a clear conscience.
 
 ```mermaid
 flowchart LR
@@ -11,10 +13,8 @@ flowchart LR
     study["🖥️ study 🍂"]
   end
   subgraph cousin["🏠 the cousin's"]
-    tuvok["📦 tuvok"]
+    tuvok["📦 tuvok 🙈"]
   end
-  classDef dark fill:#333,color:#eee,stroke:#555
-  class tuvok dark
   style study stroke-dasharray: 5 5
 ```
 

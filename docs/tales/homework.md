@@ -1,7 +1,9 @@
 # Homework -> nivid_barop
 
-Not everything deserves a [spine](chunk/hagas_parum). Thumbnails, previews, search crumbs — that's my **homework** 📓, and homework gets redone, never backed up.
+> 🚪 Side room.
 
-**Your things are the truth**. Everything I work out *from* them is homework. Copies and exports carry **truth only** — that's why they stay small, and why a fresh box catches up fast: it takes your things and does its own homework.
+Not everything deserves a [spine](chunk/hagas_parum). Thumbnails, previews, search crumbs — that's my **homework** 📓. It gets redone, never backed up.
 
-Go sleep 😴. We've got this 👌 See you [in the morning](chunk/dihiv_zobud).
+**Your things are the truth**. Everything I work out *from* them is homework. Copies and exports carry **truth only**, which is why they stay small — and why a fresh box catches up fast: it takes your things and does its own homework.
+
+> 🚪 Back out: [go sleep 😴](chunk/dihiv_zobud). We've got this 👌

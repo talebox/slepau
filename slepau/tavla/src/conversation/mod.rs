@@ -16,4 +16,4 @@ pub use proquint::{
 	hash_str_to_proquint, is_u32_proquint, proquint_to_u16, u16_to_proquint,
 	u32_to_proquint,
 };
-pub use tree::{ClientMetrics, ConversationNode, ConversationTree};
+pub use tree::{ClientMetrics, ConversationNode, ConversationTree, Room};

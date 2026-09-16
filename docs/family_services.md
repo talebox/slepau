@@ -281,18 +281,40 @@ Authors: the person; the assistant's finished answer is a fact **authored
 by the running box**, proof the envelope's, and a running turn is never a
 fact.
 
+**A room is two more facts** (`docs/tavla.md` §1):
+`MembersSet { conversation, user, members, assistant }` — the room's people
+and whether the box is in it, a register any member may write, LWW under
+the canonical order like head and title — and
+`Seen { conversation, user, node }`, the last node a member has seen. `Seen`
+is the one op whose `user` is **not** the conversation's owner: it is the
+member the watermark belongs to, and only that member writes one (its
+author is the same name). A log that holds no `MembersSet` reads as §1's
+special case — `members = [the owner]`, `assistant = true` — as a rule of
+the fold, never a compat reader.
+
 **Merge.** Messages: union by construction, a transcript their order by
-`(counter, author, op_id)`; heads/titles/efforts LWW per conversation;
-deletion a tombstone. A user's message and the box's answer are two facts
-from two authors, ordered by the same rule — deterministic even when the
-model answered before the union saw the ask.
+`(counter, author, op_id)`; heads/titles/efforts/membership LWW per
+conversation; watermarks LWW per `(conversation, member)` under the same
+order, so a device that minted a low counter loses however late it
+delivers — the mark never goes backwards on a box that has seen the higher
+word, and the writer refuses a node at or before the one held (a place on
+the head path, not a number: §5's monotone door). Deletion a tombstone. A
+user's message and the box's answer are two facts from two authors, ordered
+by the same rule — deterministic even when the model answered before the
+union saw the ask.
 
 **Materialize. Migrate.** The fold rebuilds tree and metrics in memory
 and writes the affected markdown files (`write_atomic` per conversation)
 plus `users/*.json`; one pass, changed files only; the "file that won't
-parse is never written over" refusal stays on the load path. `seq` is a
-view counter recomputed from the fold, never a fact;
-`last_seen`/`turn_count` derive from the message facts' payload times.
+parse is never written over" refusal stays on the load path. **One file per
+member** (§1's placement): `conversations/<member>/<id>.md`, the same bytes,
+so the per-user read, the per-user cache and the export door are unchanged —
+and a member the room has let go keeps none, the copy going the way a
+tombstone's file does (the fold remembers every folder the room ever wrote
+under). `seq` is a view counter recomputed from the fold, never a fact;
+`last_seen`/`turn_count` derive from the message facts' payload times. A
+watermark is never in a file: the file is every member's bytes, so the marks
+and the room itself live in the fold (`Folded::conversations[id]`).
 Old `.json` conversations and the `.md` migration path are
 pre-`family.md` spellings, deleted not read; `.tmp/tavla` wiped; first
 boot empty. A conversation is not precious enough to justify a compat
@@ -320,6 +342,27 @@ first boot's defaults name it, and its seal lane runs
 the zarci shape. File rendering now comes from the fold, so
 `from`/`to`/`last_context` are not written and the time context re-injects
 each turn.
+
+**Built 2026-09-16 (the room's verbs, `docs/tavla.md` §9 step 1).**
+`conversation/spine.rs` carries `MembersSet` and `Seen` beside the five;
+`Owned` holds the room (its people, the box's place, the folders a
+transcript may live under, and each member's watermark); `materialize`
+writes one file per member and takes a copy away from a member the room has
+let go; `materialize_room` is the per-conversation half a save uses to land
+a room on its own box; `mark_seen` is the monotone writer the `/seen` door
+will call; the markdown carries `members`/`assistant` lines, additive (a
+file without them reads as the special case, so pre-room files are already
+right). New cells: two boxes converge on membership (the same facts folded
+in two orders, materialized byte-identical per member), a late watermark
+never moves the mark backwards, every member gets a copy and a leaver keeps
+none, a save lands the room. **No wipe is needed for this change:** no
+`Owned` is ever persisted (tavla's `export` is empty and the files are its
+view), old facts fold unchanged, and a file without the room's lines reads
+as the special case — `.tmp/tavla` may be wiped as §1's wave hygiene,
+nothing reads wrong if it is not. **Named residue (step 2's):** the doors
+and their membership checks, `Turns` keyed by conversation, and
+`relay.rs`'s ping, which still pings `op.user()` — for a room that is the
+owner, not the members.
 
 ## kurji — records are facts, bytes are blobs
 

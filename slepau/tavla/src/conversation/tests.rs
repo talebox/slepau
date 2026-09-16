@@ -790,3 +790,94 @@ fn a_minted_id_never_lands_on_a_torn_file() {
 		"not a transcript\n"
 	);
 }
+
+// ============================================================================
+// TAVLA-9.1: a room is its people, one file each
+// ============================================================================
+
+/// **A save lands the whole room.** Through a writer the save commits the
+/// room's register and writes one file per member from the fold — the same
+/// bytes, `docs/tavla.md` §1's placement — so a member's next fetch on this
+/// box is the conversation the facts hold. A member the room lets go keeps no
+/// copy, and a save that moved nothing adds nothing.
+#[test]
+fn a_saved_room_lands_one_file_per_member() {
+	let (user, id) = ("room_saver", "babab_dabab");
+	let path = user_file(user, id);
+	let roomi = crate::config::data_dir()
+		.join("conversations")
+		.join("roomi");
+	std::fs::remove_dir_all(&roomi).ok();
+	let spine_dir = path.parent().unwrap();
+	let spine: common::utils::LockedAtomic<Arc<spine::Spine>> =
+		Arc::new(std::sync::RwLock::new(Arc::new(spine::boot_at(
+			&spine_dir.join(format!("{id}.spine.redb")),
+		))));
+	let writer = spine::Writer {
+		spine: spine.clone(),
+		box_name: "box".into(),
+	};
+
+	let mut tree = ConversationTree::new(id.to_string(), ClientMetrics::default());
+	let ask = tree.add_node(None, make_msg(Role::User, Some("hello everyone")));
+	tree.set_head(Some(ask));
+	tree.metrics.members = Some(vec!["roomi".into(), user.into()]);
+	tree.metrics.assistant = Some(true);
+	save_conversation(Some(&writer), user, &mut tree).unwrap();
+
+	let mine = std::fs::read_to_string(&path).unwrap();
+	let theirs = std::fs::read_to_string(roomi.join(format!("{id}.md"))).unwrap();
+	assert_eq!(mine, theirs, "one room, one view, one file per member");
+	assert!(mine.contains("members: room_saver, roomi\n"), "{mine}");
+	assert!(mine.contains("assistant: yes\n"), "{mine}");
+	assert!(
+		spine
+			.rlock()
+			.facts()
+			.iter()
+			.any(|fact| matches!(fact.op.op, spine::Op::MembersSet { .. })),
+		"the room is a fact, like every other register"
+	);
+
+	// A save that moved nothing writes no register and no file.
+	let landed = spine.rlock().facts().len();
+	save_conversation(Some(&writer), user, &mut tree).unwrap();
+	assert_eq!(
+		spine.rlock().facts().len(),
+		landed,
+		"a save that moved nothing adds nothing"
+	);
+	let moved = std::fs::metadata(&path).unwrap().modified().unwrap();
+	std::thread::sleep(std::time::Duration::from_millis(10));
+	save_conversation(Some(&writer), "roomi", &mut tree).unwrap();
+	assert_eq!(
+		std::fs::metadata(&path).unwrap().modified().unwrap(),
+		moved,
+		"and rewrites no member's file with the same bytes"
+	);
+
+	// The room lets roomi go: their file goes with them.
+	tree.metrics.members = Some(vec![user.to_string()]);
+	save_conversation(Some(&writer), user, &mut tree).unwrap();
+	assert!(
+		!roomi.join(format!("{id}.md")).exists(),
+		"a room you left leaves nothing readable behind"
+	);
+	assert!(path.exists(), "and the room keeps its own file");
+	assert!(
+		std::fs::read_to_string(&path)
+			.unwrap()
+			.contains("members: room_saver\n"),
+		"which now says who is in it"
+	);
+	assert_eq!(
+		load_conversation(user, id).unwrap().metrics.members,
+		Some(vec![user.to_string()]),
+		"and it reads back as the room it is"
+	);
+	assert_eq!(
+		load_conversation("roomi", id).unwrap_err().kind(),
+		std::io::ErrorKind::NotFound,
+		"a member the room let go has no transcript to load — the doors' 404, at the file"
+	);
+}

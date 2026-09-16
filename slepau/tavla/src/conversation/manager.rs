@@ -38,10 +38,12 @@ fn user_dir(user: &str) -> PathBuf {
 /// **The local write is a fact** (`docs/family_services.md`, tavla): every
 /// node the log doesn't hold yet and every register that moved is committed
 /// through [`spine::commit`] on the `writer` the caller was handed, and the
-/// file is then rendered from what the log folds to — the very bytes a
-/// replica materializes, so every box reads the same file. Without a writer
-/// (tests, the CLI, a box with no node key) the file is the live tree's,
-/// exactly as it always was.
+/// files are then rendered from what the log folds to — the very bytes a
+/// replica materializes, so every box reads the same files. A room is one
+/// file per member (`docs/tavla.md` §1), so a save lands the room on this
+/// box ([`spine::materialize_room`]); the parse refusal above is this
+/// member's own copy of it. Without a writer (tests, the CLI, a box with no
+/// node key) the file is the live tree's, exactly as it always was.
 ///
 /// Whole or not at all (`write_atomic`: tmp, fsync, rename), so a crash
 /// mid-write can't leave a torn transcript. And never over one: a file
@@ -86,6 +88,14 @@ pub fn save_conversation(
 			if let Some(conversation) = folded.get(&tree.id) {
 				tree.metrics.seq = conversation.metrics.seq;
 				write_atomic(&md_path, to_markdown(conversation).as_bytes())?;
+				// The rest of the room, from the same fold: every member's copy
+				// on this box, and nothing left in the folder of a member the
+				// room has let go (§1). A failure here is a stale copy, not a
+				// lost message — the facts landed, and the next pass repairs
+				// them ([`spine::materialize_all`] at boot).
+				if let Err(why) = spine::materialize_room(&folded, &tree.id, &data_dir()) {
+					log::warn!("couldn't write the room's copies of {}: {why}", tree.id);
+				}
 			} else {
 				// The commit didn't land (a disk failure): the file keeps the
 				// live tree so the next save has a state to retry from.
@@ -174,18 +184,37 @@ pub fn delete_conversation(
 	// The deletion is a word for the log before it is a missing file, so a
 	// replica folds the conversation away too; a box with no writer simply
 	// removes its own copy.
-	if let Some(writer) = writer {
-		let guard = writer.spine.wlock();
-		let counter = guard.next_counter(user);
-		let op = Stamped::new(counter, Op::ConversationDeleted {
-			conversation: id.to_string(),
-			user: user.to_string(),
-		});
-		guard.try_commit((), vec![op], user, true).map_err(|e| {
-			std::io::Error::other(format!("Couldn't write down the deletion: {e}"))
-		})?;
+	match writer {
+		Some(writer) => {
+			let guard = writer.spine.wlock();
+			let owner = guard
+				.fold()
+				.conversations
+				.get(id)
+				.map_or(user, |owned| owned.user.as_str())
+				.to_string();
+			let counter = guard.next_counter(user);
+			let op = Stamped::new(counter, Op::ConversationDeleted {
+				conversation: id.to_string(),
+				user: owner,
+			});
+			guard.try_commit((), vec![op], user, true).map_err(|e| {
+				std::io::Error::other(format!("Couldn't write down the deletion: {e}"))
+			})?;
+			// The tombstone is the file's absence: this member's own copy first
+			// — a delete that didn't take their file is an error, as it always
+			// was — then every other folder the room held, where a failure is a
+			// stale copy for the boot's repair, not a lie about the delete. A
+			// room is more than one file (`spine::materialize_room`).
+			fs::remove_file(&md)?;
+			if let Err(why) = spine::materialize_room(&guard.fold(), id, &data_dir()) {
+				log::warn!("couldn't take {id}'s copies away: {why}");
+			}
+		},
+		None => {
+			fs::remove_file(&md)?;
+		},
 	}
-	fs::remove_file(&md)?;
 	crate::claims::notify_saved();
 	crate::socket::ping(user, "conversations");
 	Ok(())
@@ -194,6 +223,11 @@ pub fn delete_conversation(
 /// `NotFound` means exactly that — no file under `id` — so a caller may
 /// start a conversation there. A file that is there but won't parse is
 /// `InvalidData`: never something to write over.
+///
+/// One folder, one member: a room's other copies sit in the other members'
+/// folders, and a room this member was let go of has no file here to find
+/// (`docs/tavla.md` §1 — the doors check membership, and this absence is the
+/// second wall behind them).
 ///
 /// The markdown file is the conversation's materialized view
 /// (`conversation::spine`): the spine is the truth and this is where the

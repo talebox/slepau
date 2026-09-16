@@ -42,6 +42,18 @@
 //! [`materialize_all`] is the repair entry point for a crash between an
 //! adoption's log commit and its file writes.
 //!
+//! **A room is the special case made general** (`docs/tavla.md` §1).
+//! `MembersSet` says who is in the conversation and whether the box is one of
+//! them, LWW under the same order as the other registers; `Seen` is a
+//! member's own watermark, the place the unread dot is computed from. A log
+//! that holds no `MembersSet` reads as §1's special case — `[the owner]`,
+//! box in — which is a rule of this fold, not a compat reader. Materialization
+//! writes one file **per member** (`conversations/<member>/<id>.md`, the same
+//! bytes), so [`crate::conversation::load_conversation`], the per-user cache
+//! and the export door are all unchanged, and a member the room has let go
+//! keeps no readable copy. A watermark never reaches a file: the file is
+//! every member's bytes, and whose place you are at is nobody else's business.
+//!
 //! **Nothing here trims.** The log's front stays until cutover gates
 //! `oplog_trim` (`docs/family_services.md`, checklist 7); a dataset's whole
 //! history is what a late joiner's first union is built from.
@@ -66,7 +78,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
 	markdown::to_markdown,
-	tree::{ClientMetrics, ConversationNode, ConversationTree},
+	tree::{ClientMetrics, ConversationNode, ConversationTree, Room},
 };
 use crate::types::{Message, Role};
 
@@ -158,6 +170,37 @@ pub enum Op {
 	/// The tombstone: the conversation is gone, and stays gone — the id is
 	/// device-minted and never reused.
 	ConversationDeleted { conversation: String, user: String },
+	/// **The room's people** (`docs/tavla.md` §1): who the conversation is
+	/// with, and whether the box is one of them. A register like head, title
+	/// and effort — last writer wins under the canonical order — and any
+	/// member may write it.
+	MembersSet {
+		conversation: String,
+		/// The conversation's owner, the convention every other op keeps —
+		/// never the member who wrote this set.
+		user: String,
+		/// Who is in the room. The fold writes the canonical order (sorted, no
+		/// duplicates) and the file does too, so two replicas render one list
+		/// however a door spelled it.
+		members: Vec<String>,
+		/// Whether the box is in it. In a room it answers when named
+		/// (`docs/tavla.md` §0); in a one-to-one it answers every message.
+		assistant: bool,
+	},
+	/// **The member's own watermark**: the last node they have seen
+	/// (`docs/tavla.md` §5), which is what the unread dot is computed from.
+	///
+	/// `user` here is the **member**, not the conversation's owner — the one
+	/// op whose `user` is not the owner's, because a watermark is nobody
+	/// else's business. Only that member writes it, the fact's author is the
+	/// same name, and the fold keys watermarks by it instead of reading it as
+	/// the transcript's placement. It never reaches a file.
+	Seen {
+		conversation: String,
+		user: String,
+		/// [`ConversationNode::key`] of the last node that member saw.
+		node: String,
+	},
 }
 
 impl Op {
@@ -168,17 +211,22 @@ impl Op {
 			| Op::HeadMoved { conversation, .. }
 			| Op::TitleSet { conversation, .. }
 			| Op::EffortSet { conversation, .. }
+			| Op::MembersSet { conversation, .. }
+			| Op::Seen { conversation, .. }
 			| Op::ConversationDeleted { conversation, .. } => conversation,
 		}
 	}
 
-	/// The person whose transcript this op is about.
+	/// The person whose transcript this op is about — except for [`Op::Seen`],
+	/// whose `user` is the member the watermark belongs to (§1).
 	pub fn user(&self) -> &str {
 		match self {
 			Op::MessageAdded { user, .. }
 			| Op::HeadMoved { user, .. }
 			| Op::TitleSet { user, .. }
 			| Op::EffortSet { user, .. }
+			| Op::MembersSet { user, .. }
+			| Op::Seen { user, .. }
 			| Op::ConversationDeleted { user, .. } => user,
 		}
 	}
@@ -202,13 +250,39 @@ impl Stamped {
 	pub fn new(counter: u64, op: Op) -> Self { Self { counter, op } }
 }
 
-/// One conversation as the fold holds it: whose it is, and the tree.
+/// One conversation as the fold holds it: whose it is, its room, and the
+/// tree.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Owned {
 	/// The person whose transcript this is — the first word's `user`, so
 	/// every replica places the file in the same folder.
 	pub user: String,
 	pub tree: ConversationTree,
+	/// **The room** (§1): who is in it and whether the box is. Resolved — a
+	/// log that holds no `MembersSet` reads as the special case, [`Owned.user`]
+	/// alone with the box in it.
+	pub room: Room,
+	/// Every name this transcript has ever been written under: the owner, and
+	/// every name a `MembersSet` ever held. Where a copy for this room can be,
+	/// because [`materialize`] writes one per member — which is also how a
+	/// member the room has let go loses theirs.
+	pub folders: BTreeSet<String>,
+	/// Each member's watermark: the last node they have seen ([`Op::Seen`]).
+	/// Kept here, never in a file — the file is every member's bytes, and
+	/// whose place you are at is nobody else's business (§5). A member's own
+	/// view reads it through [`Owned::seen_of`].
+	pub seen: BTreeMap<String, String>,
+}
+
+impl Owned {
+	/// Is `user` in this room?
+	pub fn holds(&self, user: &str) -> bool { self.room.members.contains(user) }
+
+	/// `user`'s watermark: the node they last saw, when they have one. `None`
+	/// means they have seen nothing here, which the dot reads as unread.
+	pub fn seen_of(&self, user: &str) -> Option<&str> {
+		self.seen.get(user).map(String::as_str)
+	}
 }
 
 /// Everything the log folds to: `conversation id → owned tree`. A tombstoned
@@ -294,10 +368,11 @@ fn order(fact: &Fact<Stamped>) -> Order {
 /// deletion is terminal, because the id is device-minted and never reused.
 /// Otherwise its owner is the earliest word's `user`; messages become nodes
 /// in that order and re-attach by key; the registers are applied in the same
-/// order, so the last word wins. `seq` — the view counter a device compares
-/// — is the number of facts the conversation holds, recomputed here and
-/// never a fact; `first_seen`/`last_seen`/`turn_count` derive from the
-/// message payload times.
+/// order, so the last word wins — including the room, and each member's
+/// watermark. `seq` — the view counter a device compares — is the number of
+/// facts the conversation holds, recomputed here and never a fact;
+/// `first_seen`/`last_seen`/`turn_count` derive from the message payload
+/// times.
 pub fn fold_conversations(facts: &[Fact<Stamped>]) -> Folded {
 	// A fact is its `(author, op_id)`. The spine hands a deduped slice, but
 	// the fold's contract is the set — a caller may hand it a torn cargo.
@@ -333,18 +408,15 @@ pub fn fold_conversations(facts: &[Fact<Stamped>]) -> Folded {
 			continue;
 		}
 
-		let user = group[0].op.op.user().to_string();
-		let tree = tree_from(&group);
-		folded
-			.conversations
-			.insert(id.to_string(), Owned { user, tree });
+		let owned = owned_from(&group);
+		folded.conversations.insert(id.to_string(), owned);
 	}
 	folded
 }
 
-/// One conversation's ordered facts to its tree: nodes attached by parent
-/// key, metrics derived from the same set.
-fn tree_from(group: &[&Fact<Stamped>]) -> ConversationTree {
+/// One conversation's ordered facts to its room and tree: nodes attached by
+/// parent key, metrics and watermarks derived from the same set.
+fn owned_from(group: &[&Fact<Stamped>]) -> Owned {
 	// Pass one: every message becomes a node, first word wins a duplicate
 	// key. Pass two attaches parents — a parent may sort after its child, so
 	// the whole key table has to exist before anything is linked.
@@ -386,6 +458,12 @@ fn tree_from(group: &[&Fact<Stamped>]) -> ConversationTree {
 	}
 
 	// The registers, in the same order, so the last word is the one held.
+	// The room's names are gathered over the whole group, not just the last
+	// word: where a file for this conversation can be is a fact about its
+	// history, and a member who left is exactly the name the last word
+	// leaves out.
+	let mut folders: BTreeSet<String> = BTreeSet::from([group[0].op.op.user().to_string()]);
+	let mut seen: BTreeMap<String, String> = BTreeMap::new();
 	let mut metrics = ClientMetrics {
 		first_seen: u64::MAX,
 		last_seen: 0,
@@ -416,14 +494,33 @@ fn tree_from(group: &[&Fact<Stamped>]) -> ConversationTree {
 				metrics.effort = effort.clone();
 				metrics.effort_used = used.clone();
 			},
+			Op::MembersSet {
+				members, assistant, ..
+			} => {
+				metrics.members = Some(Room::canonical(members).into_iter().collect());
+				metrics.assistant = Some(*assistant);
+				folders.extend(members.iter().cloned());
+			},
+			// The member's own place: the last word under the order wins, so a
+			// re-delivery and a late one both fold to the same mark.
+			Op::Seen { node, .. } => {
+				seen.insert(fact.op.op.user().to_string(), node.clone());
+			},
 			Op::ConversationDeleted { .. } => {},
 		}
 	}
 
-	ConversationTree {
-		id: group[0].op.op.conversation().to_string(),
-		metrics,
-		nodes,
+	let user = group[0].op.op.user().to_string();
+	Owned {
+		room: metrics.room(&user),
+		tree: ConversationTree {
+			id: group[0].op.op.conversation().to_string(),
+			metrics,
+			nodes,
+		},
+		user,
+		folders,
+		seen,
 	}
 }
 
@@ -446,12 +543,14 @@ pub(crate) fn path_component(s: &str) -> bool {
 /// **Materialize the fold's affected conversations to their markdown
 /// files** — one pass, changed files only.
 ///
-/// `fresh` is the batch an adoption just landed; its `(user, conversation)`
-/// pairs are what changed. A conversation the fold holds is rendered whole
-/// and written only when the bytes differ from the file's, so a re-delivery
-/// (which lands nothing, and therefore never reaches here) and a repair pass
-/// are both no-ops. A conversation the fold no longer holds is deleted: the
-/// tombstone became this file's absence. Answers how many files changed.
+/// `fresh` is the batch an adoption just landed; the conversations it names
+/// are what changed. Each one is rendered whole and written into every
+/// member's folder — §1's placement, the same bytes for everyone — and only
+/// where the bytes differ from the file's, so a re-delivery (which lands
+/// nothing, and therefore never reaches here) and a repair pass are both
+/// no-ops. A conversation the fold no longer holds is deleted: the tombstone
+/// became this file's absence, in every folder it could be in. Answers how
+/// many files changed.
 ///
 /// The log is the truth and the file is its view: a failure here is an
 /// error the caller may log, not a reason to unland the facts — a re-fold
@@ -461,70 +560,48 @@ pub fn materialize(
 	folded: &Folded,
 	dir: &Path,
 ) -> Result<usize, String> {
-	let mut affected: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-	for fact in fresh {
-		affected
-			.entry(fact.op.op.user())
-			.or_default()
-			.insert(fact.op.op.conversation());
-	}
-
+	let affected: BTreeSet<&str> =
+		fresh.iter().map(|fact| fact.op.op.conversation()).collect();
 	let mut changed = 0;
-	for (user, ids) in affected {
+	for id in affected {
+		changed += materialize_room(folded, id, dir)?;
+	}
+	Ok(changed)
+}
+
+/// **One conversation's files, from the fold** — the room's own half of
+/// [`materialize`], so a local save can land a whole room on this box
+/// without waiting for an adoption (`crate::conversation::save_conversation`).
+/// Answers how many files changed.
+pub fn materialize_room(folded: &Folded, id: &str, dir: &Path) -> Result<usize, String> {
+	if !path_component(id) {
+		return Err(format!(
+			"'{id}' isn't a conversation id a file can be named."
+		));
+	}
+	match folded.conversations.get(id) {
+		Some(owned) => write_room(owned, dir),
+		None => remove_everywhere(id, dir),
+	}
+}
+
+/// One room's files: the fold's bytes in every member's folder, and no copy
+/// left in the folder of a name the room has let go. A stale readable
+/// transcript in a member's folder is a leak every door would have to
+/// remember to plug, so the fold does not leave one — the same absence a
+/// tombstone is (§1).
+fn write_room(owned: &Owned, dir: &Path) -> Result<usize, String> {
+	for user in owned.room.members.iter().chain(owned.folders.iter()) {
 		if !path_component(user) {
 			return Err(format!(
 				"'{user}' isn't a username a transcript can live under."
 			));
 		}
-		for id in ids {
-			if !path_component(id) {
-				return Err(format!(
-					"'{id}' isn't a conversation id a file can be named."
-				));
-			}
-			let owner = folded
-				.conversations
-				.get(id)
-				.map_or(user, |owned| owned.user.as_str());
-			let path = conversation_path(dir, owner, id);
-			match folded.conversations.get(id) {
-				Some(owned) => {
-					let markdown = to_markdown(&owned.tree);
-					if fs::read_to_string(&path).ok().as_deref() == Some(markdown.as_str()) {
-						continue;
-					}
-					if let Some(parent) = path.parent() {
-						fs::create_dir_all(parent)
-							.map_err(|e| format!("Couldn't make {parent:?}: {e}"))?;
-					}
-					write_atomic(&path, markdown.as_bytes())
-						.map_err(|e| format!("Couldn't write {path:?}: {e}"))?;
-					changed += 1;
-				},
-				None => match fs::remove_file(&path) {
-					Ok(()) => changed += 1,
-					Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
-					Err(e) => return Err(format!("Couldn't remove {path:?}: {e}")),
-				},
-			}
-		}
 	}
-	Ok(changed)
-}
-
-/// **The repair entry point**: every conversation the fold holds, written
-/// only where the file differs. What a boot runs to heal a crash between an
-/// adoption's log commit and its file writes. It never deletes — a file no
-/// fact speaks for (a pre-spine conversation) survives exactly as it
-/// stands, which is also what first boot empty means.
-pub fn materialize_all(folded: &Folded, dir: &Path) -> Result<usize, String> {
+	let markdown = to_markdown(&owned.tree);
 	let mut changed = 0;
-	for (id, owned) in &folded.conversations {
-		if !path_component(&owned.user) || !path_component(id) {
-			return Err(format!("'{id}' can't be a transcript file's name."));
-		}
-		let path = conversation_path(dir, &owned.user, id);
-		let markdown = to_markdown(&owned.tree);
+	for user in &owned.room.members {
+		let path = conversation_path(dir, user, &owned.tree.id);
 		if fs::read_to_string(&path).ok().as_deref() == Some(markdown.as_str()) {
 			continue;
 		}
@@ -534,6 +611,48 @@ pub fn materialize_all(folded: &Folded, dir: &Path) -> Result<usize, String> {
 		write_atomic(&path, markdown.as_bytes())
 			.map_err(|e| format!("Couldn't write {path:?}: {e}"))?;
 		changed += 1;
+	}
+	for user in owned.folders.difference(&owned.room.members) {
+		let path = conversation_path(dir, user, &owned.tree.id);
+		match fs::remove_file(&path) {
+			Ok(()) => changed += 1,
+			Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+			Err(e) => return Err(format!("Couldn't remove {path:?}: {e}")),
+		}
+	}
+	Ok(changed)
+}
+
+/// **A tombstone's files**: the id is gone, so no copy may be left in any
+/// folder. The fold no longer holds the conversation, so no member list says
+/// where its copies are — and the id is device-minted and never reused, so
+/// nothing else's file can be wearing it (`docs/family_services.md`, tavla).
+fn remove_everywhere(id: &str, dir: &Path) -> Result<usize, String> {
+	let Ok(users) = fs::read_dir(dir.join("conversations")) else {
+		return Ok(0);
+	};
+	let mut changed = 0;
+	for user in users.flatten() {
+		let path = user.path().join(format!("{id}.md"));
+		match fs::remove_file(&path) {
+			Ok(()) => changed += 1,
+			Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+			Err(e) => return Err(format!("Couldn't remove {path:?}: {e}")),
+		}
+	}
+	Ok(changed)
+}
+
+/// **The repair entry point**: every conversation the fold holds, written
+/// only where the file differs. What a boot runs to heal a crash between an
+/// adoption's log commit and its file writes. It never deletes a file no fact
+/// speaks for — a pre-spine conversation survives exactly as it stands, which
+/// is also what first boot empty means — but a copy the room itself has let
+/// go (a member who left) goes as part of the repair.
+pub fn materialize_all(folded: &Folded, dir: &Path) -> Result<usize, String> {
+	let mut changed = 0;
+	for id in folded.conversations.keys() {
+		changed += materialize_room(folded, id, dir)?;
 	}
 	Ok(changed)
 }
@@ -572,6 +691,11 @@ pub struct Writer {
 /// because an op-log entry carries one actor. Answers how many facts landed
 /// and the fold the whole log now says; a call over an unchanged tree lands
 /// none, so a retry is free.
+///
+/// `user` is whoever is saving — a member of the room, so the file lands in
+/// their folder. The ops' own `user` is the conversation's *owner* (§1's
+/// placement: the first word's name, wherever the room moves), which the
+/// fold is asked for; a brand-new conversation's creator is their own owner.
 pub fn commit(
 	user: &str,
 	box_name: &str,
@@ -579,9 +703,9 @@ pub fn commit(
 	spine: &Spine,
 ) -> Result<(usize, Folded), String> {
 	let folded = spine.fold();
-	let known: BTreeSet<String> = folded
-		.conversations
-		.get(&tree.id)
+	let holder = folded.conversations.get(&tree.id);
+	let owner = holder.map_or(user, |owned| owned.user.as_str()).to_string();
+	let known: BTreeSet<String> = holder
 		.map(|owned| {
 			owned
 				.tree
@@ -618,7 +742,7 @@ pub fn commit(
 			.or_default()
 			.push(Stamped::new(counter, Op::MessageAdded {
 				conversation: tree.id.clone(),
-				user: user.to_string(),
+				user: owner.clone(),
 				node: key.clone(),
 				parent,
 				message: tree.nodes[idx].message.clone(),
@@ -636,8 +760,11 @@ pub fn commit(
 		tree.metrics.head = Some(new.clone());
 	}
 
-	// The registers, as the person's words: emitted only where the live tree
-	// and the log disagree, so a save that moved nothing adds nothing.
+	// The registers, as the members' words: emitted only where the live tree
+	// and the log disagree, so a save that moved nothing adds nothing. The
+	// room is one of them — a plain conversation's live tree says nothing
+	// about a room, which is §1's special case, so a save that never met one
+	// writes no `MembersSet`.
 	let held = folded.conversations.get(&tree.id);
 	let held_head = held.and_then(|owned| owned.tree.metrics.head.clone());
 	let held_title = held.and_then(|owned| owned.tree.metrics.title.clone());
@@ -647,27 +774,37 @@ pub fn commit(
 			owned.tree.metrics.effort_used.clone(),
 		)
 	});
+	let live_room = tree.metrics.room(&owner);
+	let held_room = held.map_or_else(|| Room::of(&owner), |owned| owned.room.clone());
 	let mut registers: Vec<Op> = Vec::new();
 	if tree.metrics.head != held_head {
 		registers.push(Op::HeadMoved {
 			conversation: tree.id.clone(),
-			user: user.to_string(),
+			user: owner.clone(),
 			head: tree.metrics.head.clone(),
 		});
 	}
 	if tree.metrics.title != held_title {
 		registers.push(Op::TitleSet {
 			conversation: tree.id.clone(),
-			user: user.to_string(),
+			user: owner.clone(),
 			title: tree.metrics.title.clone(),
 		});
 	}
 	if tree.metrics.effort != held_effort || tree.metrics.effort_used != held_used {
 		registers.push(Op::EffortSet {
 			conversation: tree.id.clone(),
-			user: user.to_string(),
+			user: owner.clone(),
 			effort: tree.metrics.effort.clone(),
 			used: tree.metrics.effort_used.clone(),
+		});
+	}
+	if live_room != held_room {
+		registers.push(Op::MembersSet {
+			conversation: tree.id.clone(),
+			user: owner.clone(),
+			members: live_room.members.iter().cloned().collect(),
+			assistant: live_room.assistant,
 		});
 	}
 	for op in registers {
@@ -688,6 +825,75 @@ pub fn commit(
 		return Ok((0, folded));
 	}
 	Ok((landed, spine.fold()))
+}
+
+/// **Write down that `member` has seen `node`** — the watermark the unread dot
+/// is computed from (`docs/tavla.md` §5), and the verb the `/seen` door calls.
+///
+/// Idempotent and monotone: a mark at or before the one already held is a
+/// no-op, so a device may send the node it rendered as often as it likes.
+/// "At or before" is a place on the head path — the room's own order — not a
+/// counter, because a device that kept its own counters can send an older
+/// mark with a bigger number. Whoever writes it, the mark never goes
+/// backwards on this box either: a `Seen` with a lower counter loses the
+/// fold's last-writer-wins whatever order it arrives in (`docs/tavla.md` §1's
+/// "LWW; monotone in practice"), and losing costs the reader a dot, never a
+/// message.
+///
+/// **A watermark is the member's own.** `Seen.user` is the member and the
+/// fact's author is the same name: nobody marks another person's place, and
+/// the mark lives in the fold's [`Owned::seen`], never in a file — the file
+/// is every member's bytes. The door pings the member's own devices (§2);
+/// this verb writes the fact and answers whether the mark moved.
+pub fn mark_seen(
+	writer: Option<&Writer>,
+	member: &str,
+	conversation: &str,
+	node: &str,
+) -> Result<bool, String> {
+	let Some(writer) = writer else {
+		return Err("This box can't write down a read.".into());
+	};
+	let guard = writer.spine.wlock();
+	let folded = guard.fold();
+	let Some(owned) = folded.conversations.get(conversation) else {
+		return Err(format!("There's no conversation {conversation}."));
+	};
+	if !owned.holds(member) {
+		return Err(format!("{member} isn't in this room."));
+	}
+	if !advances(&owned.tree, owned.seen_of(member), node) {
+		return Ok(false);
+	}
+	let counter = guard.next_counter(member);
+	let op = Stamped::new(counter, Op::Seen {
+		conversation: conversation.to_string(),
+		user: member.to_string(),
+		node: node.to_string(),
+	});
+	guard.try_commit((), vec![op], member, true)?;
+	Ok(true)
+}
+
+/// Would marking `node` advance a mark the room already holds?
+///
+/// Places, not numbers: the head path is the room's own order, so anything
+/// after the held mark advances, the held mark itself or anything before it
+/// is a no-op, and a node that is not on the path at all never advances — a
+/// device that rendered something the room no longer reads has to refetch
+/// before it may mark. A mark that fell off the path (someone dropped or
+/// edited around it) holds nothing to move past, so the next rendered node
+/// takes it.
+fn advances(tree: &ConversationTree, held: Option<&str>, node: &str) -> bool {
+	let Some(head) = tree.head_idx() else {
+		return false;
+	};
+	let path = tree.path_to(head);
+	let seat = |key: &str| path.iter().position(|&idx| tree.nodes[idx].key == key);
+	let Some(at) = seat(node) else {
+		return false;
+	};
+	held.and_then(seat).is_none_or(|held| at > held)
 }
 
 /// `author`'s next counter for this commit: the log's mark the first time,
@@ -808,6 +1014,336 @@ mod tests {
 		)
 	}
 
+	/// The room's people, as any member writes them (`docs/tavla.md` §1).
+	fn members(
+		counter: u64,
+		author: &str,
+		conversation: &str,
+		owner: &str,
+		list: &[&str],
+		assistant: bool,
+	) -> Fact<Stamped> {
+		Fact::new(
+			author,
+			Stamped::new(counter, Op::MembersSet {
+				conversation: conversation.into(),
+				user: owner.into(),
+				members: list.iter().map(|name| name.to_string()).collect(),
+				assistant,
+			}),
+		)
+	}
+
+	/// A member's own watermark — the one op whose `user` is the member.
+	fn seen(counter: u64, member: &str, conversation: &str, node: &str) -> Fact<Stamped> {
+		Fact::new(
+			member,
+			Stamped::new(counter, Op::Seen {
+				conversation: conversation.into(),
+				user: member.into(),
+				node: node.into(),
+			}),
+		)
+	}
+
+	/// **Two boxes converge on membership** (`docs/tavla.md` §9, step 1). The
+	/// same facts folded in any order — a cargo reversed, a fact re-delivered —
+	/// build one room: `MembersSet` is last-writer-wins under the canonical
+	/// order, so a tie is broken by the author and not by who told whom first.
+	/// Materialized on two boxes, every member's copy is the same bytes.
+	#[test]
+	fn two_boxes_converge_on_the_rooms_people() {
+		let ask = Message::user("hello");
+		let root = node_key(None, "anna", 1, &ask);
+		let set = vec![
+			added("anna", 1, "conv", "anna", None, ask, 100),
+			added(
+				"bob",
+				1,
+				"conv",
+				"anna",
+				Some(&root),
+				Message::user("hi all"),
+				101,
+			),
+			members(1, "anna", "conv", "anna", &["anna", "bob"], true),
+			// Two members set the room at once: one counter, two authors, and
+			// `bob` sorts last on both boxes.
+			members(1, "bob", "conv", "anna", &["carol", "bob", "anna"], true),
+			seen(1, "anna", "conv", &root),
+			seen(1, "bob", "conv", &root),
+		];
+
+		let forward = fold_conversations(&set);
+		let mut reversed = set.clone();
+		reversed.reverse();
+		reversed.push(set[0].clone()); // a torn cargo re-offers one fact
+		let backward = fold_conversations(&reversed);
+		assert_eq!(
+			serde_json::to_value(&forward).unwrap(),
+			serde_json::to_value(&backward).unwrap(),
+			"one set of facts, one room"
+		);
+
+		let conv = forward
+			.conversations
+			.get("conv")
+			.expect("the room survives");
+		assert_eq!(conv.user, "anna", "the owner is the earliest word's");
+		assert_eq!(
+			conv
+				.room
+				.members
+				.iter()
+				.map(String::as_str)
+				.collect::<Vec<_>>(),
+			["anna", "bob", "carol"],
+			"the greater author's set is the one held, in canonical order"
+		);
+		assert!(conv.room.assistant, "the box is in it");
+		assert_eq!(conv.seen_of("bob"), Some(root.as_str()));
+		assert!(
+			forward.get("conv").unwrap().nodes.len() == 2,
+			"membership is a register, never a node"
+		);
+
+		// Two boxes: the same room materialized twice, one folder each per
+		// member, and the bytes agree.
+		let (dir_a, dir_b) = (tmp("room_a"), tmp("room_b"));
+		materialize(&set, &forward, &dir_a).unwrap();
+		materialize(&set, &backward, &dir_b).unwrap();
+		for member in ["anna", "bob", "carol"] {
+			let a = fs::read_to_string(conversation_path(&dir_a, member, "conv")).unwrap();
+			let b = fs::read_to_string(conversation_path(&dir_b, member, "conv")).unwrap();
+			assert_eq!(a, b, "{member}'s copy is the same on both boxes");
+			assert!(a.contains("members: anna, bob, carol"), "{a}");
+			assert!(a.contains("assistant: yes"), "{a}");
+			assert!(a.contains("hi all"), "the whole room, not a slice");
+		}
+	}
+
+	/// **A member the room let go keeps no transcript.** A room is one file
+	/// per member (§1), and a readable copy left in the folder of someone the
+	/// room no longer holds would be a leak every door had to remember to
+	/// plug — so the copy goes, the way a tombstone's file is an absence. A
+	/// conversation with no `MembersSet` is §1's special case: one file, the
+	/// owner's, box in.
+	#[test]
+	fn every_member_gets_a_copy_and_a_leaver_keeps_none() {
+		let dir = tmp("room_leaver");
+		let solo = vec![added(
+			"anna",
+			1,
+			"solo",
+			"anna",
+			None,
+			Message::user("hi"),
+			100,
+		)];
+		let folded = fold_conversations(&solo);
+		assert_eq!(
+			materialize(&solo, &folded, &dir).unwrap(),
+			1,
+			"one file, the owner's"
+		);
+		assert!(conversation_path(&dir, "anna", "solo").exists());
+		assert_eq!(
+			folded.conversations["solo"]
+				.room
+				.members
+				.iter()
+				.map(String::as_str)
+				.collect::<Vec<_>>(),
+			["anna"],
+			"no `MembersSet` reads as the special case, not as nobody"
+		);
+
+		let set = vec![
+			added("anna", 1, "conv", "anna", None, Message::user("hello"), 100),
+			members(1, "anna", "conv", "anna", &["anna", "bob"], true),
+		];
+		let folded = fold_conversations(&set);
+		assert_eq!(
+			materialize(&set, &folded, &dir).unwrap(),
+			2,
+			"one copy each"
+		);
+		let theirs = conversation_path(&dir, "bob", "conv");
+		assert_eq!(
+			fs::read_to_string(&theirs).unwrap(),
+			fs::read_to_string(conversation_path(&dir, "anna", "conv")).unwrap(),
+			"the same bytes, one file per member"
+		);
+
+		// Bob is let go; the next pass takes his copy away and leaves Anna's.
+		let mut left = set.clone();
+		left.push(members(2, "bob", "conv", "anna", &["anna"], true));
+		let folded = fold_conversations(&left);
+		assert_eq!(materialize(&[left[2].clone()], &folded, &dir).unwrap(), 2);
+		assert!(!theirs.exists(), "a room you left leaves nothing readable");
+		let ours = conversation_path(&dir, "anna", "conv");
+		assert!(ours.exists());
+		assert!(
+			fs::read_to_string(&ours)
+				.unwrap()
+				.contains("members: anna\n"),
+			"and the room's own file says who is in it"
+		);
+		assert!(
+			folded.conversations["conv"].folders.contains("bob"),
+			"the folder the copy could be in is remembered, so the sweep finds it"
+		);
+		assert_eq!(
+			materialize_all(&folded, &dir).unwrap(),
+			0,
+			"and the repair pass leaves it gone"
+		);
+	}
+
+	/// **A tombstone takes every member's copy away.** A room is more than one
+	/// file, and the fold no longer holds the conversation, so no member list
+	/// says where its copies are: every folder is swept, and the id is
+	/// device-minted and never reused (`docs/family_services.md`, tavla).
+	#[test]
+	fn a_tombstone_takes_every_members_copy_away() {
+		let dir = tmp("room_tombstone");
+		let set = vec![
+			added("anna", 1, "conv", "anna", None, Message::user("hello"), 100),
+			members(1, "anna", "conv", "anna", &["anna", "bob"], true),
+		];
+		let folded = fold_conversations(&set);
+		assert_eq!(materialize(&set, &folded, &dir).unwrap(), 2);
+		assert!(conversation_path(&dir, "bob", "conv").exists());
+
+		let deleted = vec![Fact::new(
+			"bob",
+			Stamped::new(2, Op::ConversationDeleted {
+				conversation: "conv".into(),
+				user: "anna".into(),
+			}),
+		)];
+		let folded = fold_conversations(&deleted);
+		assert_eq!(materialize(&deleted, &folded, &dir).unwrap(), 2);
+		assert!(!conversation_path(&dir, "anna", "conv").exists());
+		assert!(!conversation_path(&dir, "bob", "conv").exists());
+	}
+
+	/// **A watermark never unreads** (`docs/tavla.md` §5's safe direction,
+	/// §9 step 1's cell). A member's mark only moves forwards: the fold keeps
+	/// the greater counter whatever order the facts arrive in — a device that
+	/// kept its own counters can send an older mark late — and the writer
+	/// refuses a node at or before the one held, because a read you did not do
+	/// costs a dot and a read you did costs a message.
+	#[test]
+	fn a_late_watermark_never_moves_the_mark_backwards() {
+		let first = Message::user("one");
+		let root = node_key(None, "anna", 1, &first);
+		let second = node_key(Some(&root), "bob", 1, &Message::user("two"));
+		let third = node_key(Some(&second), "anna", 2, &Message::user("three"));
+		let mut facts = vec![
+			added("anna", 1, "conv", "anna", None, first, 100),
+			added(
+				"bob",
+				1,
+				"conv",
+				"anna",
+				Some(&root),
+				Message::user("two"),
+				101,
+			),
+			added(
+				"anna",
+				2,
+				"conv",
+				"anna",
+				Some(&second),
+				Message::user("three"),
+				102,
+			),
+			seen(5, "anna", "conv", &third),
+		];
+
+		let held = fold_conversations(&facts);
+		assert_eq!(
+			held.conversations["conv"].seen_of("anna"),
+			Some(third.as_str())
+		);
+
+		// The device that was away sends the node it rendered long ago, under
+		// a counter of its own that sorts below the mark already held.
+		facts.push(seen(2, "anna", "conv", &root));
+		let late = fold_conversations(&facts);
+		assert_eq!(
+			late.conversations["conv"].seen_of("anna"),
+			Some(third.as_str()),
+			"the older mark loses, however late it arrives"
+		);
+		let mut backwards = facts.clone();
+		backwards.reverse();
+		assert_eq!(
+			serde_json::to_value(&late).unwrap(),
+			serde_json::to_value(fold_conversations(&backwards)).unwrap(),
+			"and the fold is a function of the set, not the slice"
+		);
+
+		// The writer's half of the promise: nothing at or before the held mark
+		// is written down at all. The spine is opened keyless on purpose — the
+		// facts above are this test's own, and a signing spine refuses them
+		// (`boot_signs_with_the_node_key_when_one_is_there`).
+		let dir = tmp("watermark");
+		let spine = Spine::open(&dir.join("tavla.spine.redb")).unwrap();
+		let spine: LockedAtomic<Arc<Spine>> = Arc::new(RwLock::new(Arc::new(spine)));
+		let writer = Writer {
+			spine: spine.clone(),
+			box_name: "box".into(),
+		};
+		spine.rlock().apply_facts(&facts).unwrap();
+		let held = spine.rlock().facts().len();
+		assert!(
+			!mark_seen(Some(&writer), "anna", "conv", &root).unwrap(),
+			"before the mark: a no-op"
+		);
+		assert!(
+			!mark_seen(Some(&writer), "anna", "conv", &third).unwrap(),
+			"at the mark: a no-op, twice over"
+		);
+		assert!(
+			!mark_seen(Some(&writer), "anna", "conv", "babad_babad").unwrap(),
+			"a node this room doesn't read never advances"
+		);
+		assert_eq!(spine.rlock().facts().len(), held, "and no fact landed");
+		assert!(
+			mark_seen(Some(&writer), "roommate", "conv", &third).is_err(),
+			"someone who isn't in the room has no place to mark"
+		);
+		assert!(mark_seen(None, "anna", "conv", &third).is_err());
+
+		let fourth = node_key(Some(&third), "anna", 3, &Message::user("four"));
+		let further = vec![added(
+			"anna",
+			3,
+			"conv",
+			"anna",
+			Some(&third),
+			Message::user("four"),
+			103,
+		)];
+		spine.rlock().apply_facts(&further).unwrap();
+		assert!(
+			mark_seen(Some(&writer), "anna", "conv", &fourth).unwrap(),
+			"a node past the mark moves it"
+		);
+		assert_eq!(
+			spine.rlock().fold().conversations["conv"].seen_of("anna"),
+			Some(fourth.as_str())
+		);
+		assert!(
+			!mark_seen(Some(&writer), "anna", "conv", &fourth).unwrap(),
+			"and the same node again is nothing"
+		);
+	}
+
+	/// One message fact, its node key computed the way every writer must.
 	/// Boot opens, initializes and (where the test process has no `K_NODE`)
 	/// stays keyless; the fresh spine folds to nothing.
 	#[test]

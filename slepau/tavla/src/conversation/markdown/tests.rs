@@ -999,3 +999,66 @@ fn test_files_from_before_the_clause_still_load() {
 		Some("[Thinking: out loud] what?")
 	);
 }
+
+// ==========================================================================
+// The room's lines (docs/tavla.md §1)
+// ==========================================================================
+
+#[test]
+fn the_rooms_lines_round_trip_and_absence_reads_as_the_special_case() {
+	// The room is written in the canonical order whatever order it was set
+	// in, so two replicas render the same bytes.
+	let metrics = ClientMetrics {
+		members: Some(vec!["bob".to_string(), "anna".to_string()]),
+		assistant: Some(false),
+		..make_metrics()
+	};
+	let mut tree = ConversationTree::new("room".to_string(), metrics);
+	add_node_with_timestamp(
+		&mut tree,
+		None,
+		make_msg(Role::User, Some("hi all")),
+		1705340000,
+	);
+
+	let md = to_markdown(&tree);
+	assert!(md.contains("members: anna, bob\n"), "{md}");
+	assert!(md.contains("assistant: no\n"), "{md}");
+
+	let parsed = from_markdown(&md).expect("should parse");
+	assert_eq!(
+		parsed.metrics.members,
+		Some(vec!["anna".to_string(), "bob".to_string()])
+	);
+	assert_eq!(parsed.metrics.assistant, Some(false));
+	let room = parsed.metrics.room("carol");
+	assert!(!room.assistant);
+	assert_eq!(
+		room.members.iter().map(String::as_str).collect::<Vec<_>>(),
+		["anna", "bob"],
+		"the file's room is exactly who it names"
+	);
+
+	// A file that says nothing about a room — every file from before rooms,
+	// and every tree nobody has set — reads as §1's special case: the owner
+	// alone, box in. Additive, no compat reader.
+	let mut solo = ConversationTree::new("solo".to_string(), make_metrics());
+	add_node_with_timestamp(
+		&mut solo,
+		None,
+		make_msg(Role::User, Some("hello")),
+		1705340000,
+	);
+	let md = to_markdown(&solo);
+	assert!(!md.contains("members:"), "{md}");
+	assert!(!md.contains("assistant:"), "{md}");
+	let parsed = from_markdown(&md).expect("should parse");
+	assert_eq!(parsed.metrics.members, None);
+	assert_eq!(parsed.metrics.assistant, None);
+	let room = parsed.metrics.room("anna");
+	assert_eq!(
+		room.members.iter().map(String::as_str).collect::<Vec<_>>(),
+		["anna"]
+	);
+	assert!(room.assistant);
+}

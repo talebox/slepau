@@ -1,4 +1,7 @@
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+	collections::BTreeSet,
+	time::{SystemTime, UNIX_EPOCH},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -35,10 +38,69 @@ pub struct ClientMetrics {
 	/// A name the user gave the conversation. `None` = the sidebar shows
 	/// the first thing they asked ([`crate::conversation::view::title`]).
 	pub title: Option<String>,
+	/// **The room's people** (`docs/tavla.md` §1) — the `MembersSet` the log
+	/// last holds, in the canonical order (sorted, no duplicates). `None` —
+	/// a file from before rooms, or a tree nobody has set — reads as the
+	/// special case: the owner alone, box in ([`ClientMetrics::room`]).
+	pub members: Option<Vec<String>>,
+	/// Whether the box is in the room: it answers a mention when it is
+	/// (`docs/tavla.md` §0). `None` reads as the special case, `true`.
+	pub assistant: Option<bool>,
 	/// Version of the file: bumped by every save
 	/// (`conversation::save_conversation`). Every view carries it, so a
 	/// device can tell a stale view from a fresh one without comparing text.
 	pub seq: u64,
+}
+
+impl ClientMetrics {
+	/// **The room this file says** (`docs/tavla.md` §1), resolved: the people
+	/// in the canonical order, and the box's place among them. A file that
+	/// says nothing about a room — every file from before rooms, and every
+	/// tree nobody has set — reads as the special case: `owner` alone, with
+	/// the box in it.
+	pub fn room(&self, owner: &str) -> Room {
+		let fallback = Room::of(owner);
+		Room {
+			members: self
+				.members
+				.as_ref()
+				.map_or(fallback.members, |names| Room::canonical(names)),
+			assistant: self.assistant.unwrap_or(fallback.assistant),
+		}
+	}
+}
+
+/// **A room** (`docs/tavla.md` §1): the people a conversation's transcript
+/// lives with, and whether the box is one of them. The register's two fields,
+/// resolved — names in the canonical order a `MembersSet` is written and
+/// compared in, and §1's special case spelled out rather than implied.
+///
+/// A name that can't be a folder is refused where files are written
+/// (`conversation::spine::materialize`), not here: the fold is a function of
+/// the facts it is handed, whatever they say.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Room {
+	/// Who is in it.
+	pub members: BTreeSet<String>,
+	/// Whether the box is in it.
+	pub assistant: bool,
+}
+
+impl Room {
+	/// §1's special case: `owner` alone, with the box in it. What a log that
+	/// holds no `MembersSet` reads as — the rule, never a compat reader.
+	pub fn of(owner: &str) -> Self {
+		Self {
+			members: BTreeSet::from([owner.to_string()]),
+			assistant: true,
+		}
+	}
+
+	/// The canonical order a `MembersSet` is written and compared in: sorted,
+	/// no duplicates, so two replicas read one list out of two spellings.
+	pub fn canonical(names: &[String]) -> BTreeSet<String> {
+		names.iter().cloned().collect()
+	}
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

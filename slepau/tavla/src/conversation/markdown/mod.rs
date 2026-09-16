@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use common::proquint::Quintable;
 
-use super::tree::{ClientMetrics, ConversationNode, ConversationTree};
+use super::tree::{ClientMetrics, ConversationNode, ConversationTree, Room};
 use crate::types::{Attachment, FunctionCall, Message, Role, ToolCall, media_id};
 
 #[cfg(test)]
@@ -24,6 +24,8 @@ mod tests;
 /// effort_used: high
 /// head: babaj
 /// title: The lake photo
+/// members: anna, bob
+/// assistant: yes
 /// seq: 12
 ///
 /// ## Main
@@ -45,6 +47,11 @@ mod tests;
 /// and clients anchor on. Tool results carry the key *and* the id of the call
 /// they answer. Files written before keys existed (`[timestamp]`, and
 /// `[timestamp tool_id]` for tool results) still parse; keys are minted on load.
+///
+/// `members` and `assistant` are the room (`docs/tavla.md` §1): the people the
+/// transcript lives with, in the canonical order, and whether the box is one
+/// of them. A file that says neither reads as §1's special case — the owner
+/// alone, box in — so they are additive.
 ///
 /// An assistant message that thought first leads with a `[Thinking: …]`
 /// clause — part of the transcript, kept here and on every device, and never
@@ -82,6 +89,18 @@ pub fn to_markdown(tree: &ConversationTree) -> String {
 	}
 	if let Some(title) = &tree.metrics.title {
 		out.push_str(&format!("title: {}\n", title));
+	}
+	if let Some(members) = &tree.metrics.members {
+		// The canonical order, whatever order a door spelled the list in, so
+		// every replica renders the same bytes.
+		let names: Vec<String> = Room::canonical(members).into_iter().collect();
+		out.push_str(&format!("members: {}\n", names.join(", ")));
+	}
+	if let Some(assistant) = &tree.metrics.assistant {
+		out.push_str(&format!(
+			"assistant: {}\n",
+			if *assistant { "yes" } else { "no" }
+		));
 	}
 	out.push_str(&format!("seq: {}\n", tree.metrics.seq));
 	out.push('\n');
@@ -538,6 +557,8 @@ pub fn from_markdown(md: &str) -> Option<ConversationTree> {
 	let mut effort_used: Option<String> = None;
 	let mut head: Option<String> = None;
 	let mut title: Option<String> = None;
+	let mut members: Option<Vec<String>> = None;
+	let mut assistant: Option<bool> = None;
 	let mut seq: u64 = 0;
 
 	for line in lines.by_ref() {
@@ -570,6 +591,17 @@ pub fn from_markdown(md: &str) -> Option<ConversationTree> {
 			head = Some(val.trim().to_string());
 		} else if let Some(val) = line.strip_prefix("title: ") {
 			title = Some(val.trim().to_string()).filter(|t| !t.is_empty());
+		} else if let Some(val) = line.strip_prefix("members: ") {
+			members = Some(
+				val
+					.split(',')
+					.map(str::trim)
+					.filter(|name| !name.is_empty())
+					.map(str::to_string)
+					.collect(),
+			);
+		} else if let Some(val) = line.strip_prefix("assistant: ") {
+			assistant = Some(!matches!(val.trim(), "no" | "false" | "0"));
 		} else if let Some(val) = line.strip_prefix("seq: ") {
 			seq = val.trim().parse().unwrap_or(0);
 		}
@@ -587,6 +619,8 @@ pub fn from_markdown(md: &str) -> Option<ConversationTree> {
 		effort_used,
 		head,
 		title,
+		members,
+		assistant,
 		seq,
 	};
 

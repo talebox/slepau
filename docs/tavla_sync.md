@@ -77,6 +77,10 @@ This contract keeps one discipline. State-based, everywhere.
   path), `detach: true` from the web UI.
 - A new chat's id is minted by the device (`xxxxx_xxxxx`) — creation is
   idempotent; a retried POST cannot make two conversations.
+- A message's files are references, so the device uploads them first:
+  `POST /kurji` (raw bytes, the name in `Content-Disposition`) and then the
+  message carries `{id, name}`. The chat POST carries no bytes — and needs
+  no raised body cap.
 - The box saves the user message *before* replying. The reply is
   `202 {conversation, seq}` — the `node` and `forked` receipts are
   gone.

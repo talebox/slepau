@@ -26,8 +26,9 @@ import { writable, derived, get } from "svelte/store"
 
 import { SocketDB } from "../../common/stores/socket"
 import { make_socket } from "../../common/stores/bridge"
-import { fetchE, fetchJson } from "@utils/network"
+import { fetchE, fetchJson, post_progress } from "@utils/network"
 import { create_sync, as_message } from "./lib/sync.js"
+import { create_tray } from "./lib/attach.js"
 import { load_cache, save_cache } from "./lib/storage.js"
 import { mint_id } from "./lib/ids.js"
 
@@ -131,7 +132,13 @@ export const messages = derived(
 		const out = [...($t?.messages || [])]
 		if ($t?.pending) out.push(as_message($t.pending))
 		const ghost = $ghosts.get($id)
-		if (ghost) out.push({ role: "user", content: ghost.text, ghost: true })
+		if (ghost)
+			out.push({
+				role: "user",
+				content: ghost.text,
+				attachments: ghost.attachments,
+				ghost: true,
+			})
 		return out
 	},
 )
@@ -293,16 +300,44 @@ function run(id, text, extra) {
 	})
 }
 
+// ── The composer's files ──────────────────────────────────────────────
+// The bytes never ride the chat POST: a file goes to kurji as a media
+// record (through the web tree's own uploader, so an upload inside the shell
+// takes the bridge and ticks the gear like any other write), and the message
+// carries the record's id. Until it lands there is nothing to send.
+const tray = create_tray((file) => post_progress("/kurji/kurji", file))
+
+/** What the composer is holding: `{key, name, image, state, id?, url?}`. */
+export const attachments = tray.files$
+
+/** A file still going up: the composer waits for it (its id has to exist). */
+export const uploading = derived(attachments, ($files) =>
+	$files.some((f) => f.state === "sending"),
+)
+
+/** Pick, paste or drop files in — each starts uploading right away. */
+export function attach(files) {
+	return tray.add(files)
+}
+
+/** Take one back out (an upload already on its way keeps going). */
+export function unattach(key) {
+	tray.remove(key)
+}
+
 /**
  * Send a message (rule 4). A new chat's id is minted here first, and
  * setting it subscribes — the box answers the empty transcript — before
  * the POST goes; creation is idempotent under the minted id. Resolves
  * sync's `{ ok, ... }` so the caller can return the text to the input
- * box when the POST fails.
+ * box when the POST fails; the files come back the same way.
  */
-export function send(text) {
+export async function send(text) {
 	text = text.trim()
-	if (!text) return Promise.resolve(null)
+	// A message may be files and no words: the box names the chat after the
+	// first file (`conversation::view::title`).
+	const files = tray.take()
+	if (!text && !files.length) return null
 	let id = get(current_id)
 	if (!id) {
 		id = mint_id()
@@ -310,7 +345,10 @@ export function send(text) {
 	}
 	const extra = {}
 	if (!born(id)) effort_fields(extra)
-	return run(id, text, extra)
+	if (files.length) extra.attachments = files
+	const sent = await run(id, text, extra)
+	if (!sent?.ok) tray.restore(files)
+	return sent
 }
 
 /** Stop the turn — from any device; the box saves the partial answer. */
@@ -332,16 +370,21 @@ export async function retry(msg) {
 
 /**
  * Edit a user message: fork at the message above it and resend. The old
- * thread stays as a branch on the box.
+ * thread stays as a branch on the box. The files ride along — an edit that
+ * dropped them would quietly change what was asked.
  */
 export async function edit_user(msg, text) {
 	text = text.trim()
+	const files = msg.attachments || []
 	const id = get(current_id)
-	if (!text || !id || get(busy) || !msg.node) return
+	if ((!text && !files.length) || !id || get(busy) || !msg.node) return
 	const msgs = get(transcript)?.messages || []
 	const i = msgs.findIndex((m) => m.node === msg.node)
 	if (i === -1) return
-	await run(id, text, { anchor: { node: msgs[i - 1]?.node ?? "", branch: true } })
+	await run(id, text, {
+		anchor: { node: msgs[i - 1]?.node ?? "", branch: true },
+		attachments: files,
+	})
 }
 
 /**

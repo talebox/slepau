@@ -7,6 +7,7 @@
 	import { inline_charts } from "./lib/inline_charts.js"
 	import { export_images } from "./lib/export_images.js"
 	import { copy_code } from "./lib/copy_code.js"
+	import FileChips from "./FileChips.svelte"
 
 	export let msg
 	/** Is this the last message in the log? (caret, pending dots, action row) */
@@ -241,6 +242,12 @@
 			</div>
 		{/if}
 	{/each}
+
+	{#if msg.attachments?.length}
+		<!-- The box attaches nothing to its own words, but a branch or another
+		     writer can (`conversation/view.rs`): they are part of what it said. -->
+		<FileChips files={msg.attachments} />
+	{/if}
 
 	{#if msg.pending && !has_running_tool(msg)}
 		<!-- Waiting on the model: initial wait, prompt processing after tool

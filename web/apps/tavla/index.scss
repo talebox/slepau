@@ -876,6 +876,101 @@ header {
 	color: #d9a441;
 }
 
+// ── Files (FileChips: the composer's tray, and a message's own) ───────
+// A picture is its thumbnail; anything else is a name. Both are the link,
+// and nothing here is ever a broken image (FileChips drops the picture when
+// the box can't build one).
+.files {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.35rem;
+	justify-content: flex-start;
+
+	.file {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.35rem;
+		max-width: 100%;
+		padding: 0.15rem 0.4rem 0.15rem 0.25rem;
+		border: 1px solid var(--border, #526980);
+		border-radius: 0.4rem;
+		background: var(--background-alt, #1a242f);
+		font-size: 0.85rem;
+		line-height: 1.3;
+		overflow: hidden;
+
+		&.plain {
+			padding-left: 0.4rem;
+			opacity: 0.8;
+		}
+
+		&.error {
+			border-color: #a05050;
+		}
+
+		a {
+			display: inline-flex;
+			align-items: center;
+			gap: 0.35rem;
+			min-width: 0;
+			color: inherit;
+			text-decoration: none;
+
+			&:hover .file-name {
+				text-decoration: underline;
+			}
+		}
+
+		img {
+			display: block;
+			width: 1.9rem;
+			height: 1.9rem;
+			object-fit: cover;
+			border-radius: 0.25rem;
+		}
+
+		.file-name {
+			white-space: nowrap;
+			overflow: hidden;
+			text-overflow: ellipsis;
+		}
+
+		.spinner {
+			flex-shrink: 0;
+			width: 0.7rem;
+			height: 0.7rem;
+			border: 2px solid #b8860b;
+			border-top-color: transparent;
+			border-radius: 50%;
+			animation: spin 0.7s linear infinite;
+		}
+
+		button {
+			margin: 0;
+			padding: 0 0.15rem;
+			background: transparent;
+			border: none;
+			color: inherit;
+			opacity: 0.5;
+			font-size: 0.9rem;
+			line-height: 1;
+			cursor: pointer;
+
+			&:hover {
+				opacity: 1;
+			}
+		}
+	}
+}
+
+// The composer's tray and a user's own message put their files on the right,
+// where the bubble is; an assistant's words are document text, so its chips
+// stay where the text starts.
+footer .files,
+.msg.user .files {
+	justify-content: flex-end;
+}
+
 // Hover action row (copy / retry / edit)
 .msg .actions {
 	display: flex;
@@ -973,11 +1068,12 @@ header {
 	gap: 0.3rem;
 }
 
-// Centered composer, pill-shaped, focus highlight
+// Centered composer: the files being attached, then the pill row
 footer {
 	display: flex;
-	gap: 0.5rem;
-	align-items: flex-end;
+	flex-direction: column;
+	gap: 0.4rem;
+	align-items: stretch;
 	max-width: $column;
 	width: 100%;
 	margin: 0 auto;
@@ -988,6 +1084,12 @@ footer {
 
 	@media (max-width: 40rem) {
 		padding: 0.4rem 0.6rem calc(0.6rem + env(safe-area-inset-bottom, 0px));
+	}
+
+	.composer-row {
+		display: flex;
+		gap: 0.5rem;
+		align-items: flex-end;
 	}
 
 	textarea {
@@ -1012,7 +1114,7 @@ footer {
 
 	// Match the single-row textarea box exactly (same padding/line-height,
 	// transparent border compensates for the textarea's 1px border)
-	button {
+	.composer-row button {
 		margin: 0;
 		border: 1px solid transparent;
 		border-radius: 0.5rem;
@@ -1027,7 +1129,35 @@ footer {
 				opacity: 1;
 			}
 		}
+
+		// The paperclip: a glyph, not a word — same box height, no chrome
+		&.attach {
+			padding: 0.7rem 0.5rem;
+			background: transparent;
+			border-color: transparent;
+			opacity: 0.6;
+			font-size: 1.1rem;
+
+			&:hover {
+				opacity: 1;
+			}
+		}
 	}
+}
+
+// A drag is over the chat: let go anywhere and the files are in
+.drop-veil {
+	position: absolute;
+	inset: 0.5rem;
+	z-index: 5;
+	display: grid;
+	place-items: center;
+	border: 2px dashed var(--links, #41adff);
+	border-radius: 0.5rem;
+	background: rgba(0, 0, 0, 0.35);
+	backdrop-filter: blur(2px);
+	font-size: 1rem;
+	pointer-events: none;
 }
 }
 

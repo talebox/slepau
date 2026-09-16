@@ -1,0 +1,65 @@
+<script>
+	/**
+	 * A message's files, as chips: a picture shows its thumbnail, anything
+	 * else just its name, and both link to the record kurji serves.
+	 *
+	 * One component for the two places files appear — the composer's tray
+	 * (`editable`, so each chip can be taken back off it) and the transcript
+	 * (the box's own list, `AttachmentView`). A file still going up has no
+	 * record yet: it is a name and a spinner.
+	 *
+	 * The thumbnail is kurji's gallery key, pre-warmed for every kind it
+	 * builds a poster for (`lib/media.js`) — and when the box can't build
+	 * one, the picture is dropped and the name stays. A chip is never a
+	 * broken image.
+	 */
+	import { thumb_url } from "./lib/media.js"
+
+	/** `{key?, id, name, url?, image?, state?, error?}` — tray or view shape. */
+	export let files = []
+	/** The composer's tray: each chip can be taken back off. */
+	export let editable = false
+	/** Called with the taken-off chip's key (`editable` chips only). */
+	export let on_remove = undefined
+
+	/** Keyed by whatever a chip is keyed by: ids repeat across messages, keys don't. */
+	const of = (file) => (file.key != null ? `k${file.key}` : file.id)
+	let broken = []
+	const is_broken = (file) => broken.includes(of(file))
+	const no_picture = (e) => (broken = [...broken, of(e.currentTarget.dataset.file)])
+</script>
+
+{#if files?.length}
+	<div class="files">
+		{#each files as file (of(file))}
+			<span
+				class="file"
+				class:error={file.state === "error"}
+				class:plain={!file.url}
+				title={file.error || file.name}
+			>
+				{#if file.url}
+					<a href={file.url} target="_blank" rel="noreferrer">
+						{#if file.image && !is_broken(file)}
+							<img
+								src={thumb_url(file.url)}
+								alt=""
+								data-file={of(file)}
+								on:error={no_picture}
+							/>
+						{/if}
+						<span class="file-name">{file.name}</span>
+					</a>
+				{:else}
+					<span class="file-name">{file.name}</span>
+				{/if}
+				{#if file.state === "sending"}
+					<span class="spinner" />
+				{/if}
+				{#if editable}
+					<button title="Remove" on:click={() => on_remove?.(file.key)}>✕</button>
+				{/if}
+			</span>
+		{/each}
+	</div>
+{/if}

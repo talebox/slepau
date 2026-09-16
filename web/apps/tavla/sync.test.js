@@ -100,6 +100,47 @@ test("a turn with nothing new to say (retry) casts no ghost", async () => {
 	assert.ok(!get(sync.ghosts$).has("c"))
 })
 
+// ── Files: references in the message, never bytes ──────────────────────
+const file = (id, name) => ({ id, name, url: `/kurji/${id}`, image: true })
+const CAT = file("hobab_dabab_kizuz_bogab", "cat.png")
+
+test("a message's files ride the POST as `{id, name}` — the wire's half only", async () => {
+	const posts = []
+	const sync = create_sync(async (b) => (posts.push(b), { seq: 3 }))
+	await sync.send("c", "what is this?", { attachments: [CAT] })
+	assert.deepEqual(posts[0].messages, [
+		{
+			role: "user",
+			content: "what is this?",
+			attachments: [{ id: CAT.id, name: "cat.png" }],
+		},
+	])
+	// `url`/`image` are the device's rendering, not the box's business.
+	assert.deepEqual(Object.keys(posts[0].messages[0].attachments[0]).sort(), ["id", "name"])
+	// …and the files are the message's, never the body's.
+	assert.equal(posts[0].attachments, undefined)
+	// The ghost shows the same files the message will (rule 4).
+	assert.deepEqual(get(sync.ghosts$).get("c").attachments, [CAT])
+})
+
+test("a message can be files and no words at all", async () => {
+	const posts = []
+	const sync = create_sync(async (b) => (posts.push(b), { seq: 1 }))
+	await sync.send("c", "", { attachments: [CAT] })
+	assert.deepEqual(posts[0].messages, [
+		{ role: "user", content: "", attachments: [{ id: CAT.id, name: "cat.png" }] },
+	])
+	// A ghost it is: the message was sent, it just had nothing to say.
+	assert.ok(get(sync.ghosts$).has("c"))
+})
+
+test("no files, no field: the shape a text-only message always had", async () => {
+	const posts = []
+	const sync = create_sync(async (b) => (posts.push(b), { seq: 1 }))
+	await sync.send("c", "hello", { attachments: [] })
+	assert.deepEqual(posts[0].messages, [{ role: "user", content: "hello" }])
+})
+
 // ── The minted-id send flow ────────────────────────────────────────────
 test("a new chat: minted id on the POST, the empty transcript isn't the save", async () => {
 	const posts = []

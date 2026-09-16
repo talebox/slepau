@@ -3,6 +3,7 @@
 	import { busy, edit_user, delete_message } from "./store.js"
 	import { autogrow } from "./lib/autogrow.js"
 	import { touch } from "./lib/env.js"
+	import FileChips from "./FileChips.svelte"
 
 	export let msg
 
@@ -45,18 +46,30 @@
 <article class="msg user">
 	{#if editing}
 		<div class="edit-box">
+			<!-- The files stay with the message: editing the words is not
+			     dropping what it was asked about. -->
+			<FileChips files={msg.attachments} />
 			<textarea bind:value={edit_text} bind:this={edit_el} use:autogrow on:keydown={on_keydown} />
 			<div class="row">
-				<button on:click={save_edit} disabled={!edit_text.trim()}>Send</button>
+				<button on:click={save_edit} disabled={!edit_text.trim() && !msg.attachments?.length}>
+					Send
+				</button>
 				<button class="ghost" on:click={() => (editing = false)}>Cancel</button>
 			</div>
 		</div>
 	{:else if msg.ghost}
 		<!-- The ghost: sent, echoed here, not yet the box's word. It dies the
 		     moment the save's view arrives (store.js, rule 4). -->
-		<div class="bubble sending">{msg.content}</div>
+		<FileChips files={msg.attachments} />
+		{#if msg.content}
+			<div class="bubble sending">{msg.content}</div>
+		{/if}
 	{:else}
-		<div class="bubble">{msg.content}</div>
+		<!-- A message can be files and no words: then it is the files. -->
+		<FileChips files={msg.attachments} />
+		{#if msg.content}
+			<div class="bubble">{msg.content}</div>
+		{/if}
 		<div class="actions">
 			<button title="Copy" on:click={copy}>{copied ? "✓" : "⧉"}</button>
 			<button title="Edit &amp; resend" on:click={start_edit} disabled={$busy}>✎</button>

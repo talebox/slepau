@@ -14,8 +14,19 @@
  *
  * Nothing here decorates a message: thinking is a part the box composes
  * (`docs/tavla_sync.md`), so a view is rendered exactly as it arrives.
+ *
+ * A message's files ride the same rules: a file is a *reference* to a media
+ * record (`{id, name}`, `slepau/tavla/src/types.rs`), never bytes — the
+ * upload is the composer's business (`attach.js`), and what reaches here is
+ * already landed. The ghost echoes them too, so the message you just sent
+ * looks the same before and after the box's word.
  */
 import { get, writable } from "svelte/store"
+
+/** The wire's idea of a file: the record's id, and the name to show. The
+ *  log's own shape is the box's view (`{id, name, url, image}`), which the
+ *  ghost keeps — only the POST is narrowed to these two. */
+const wire_file = (f) => ({ id: f.id, name: f.name })
 
 /** The turn in flight, shaped for the log: message-shaped already (the
  *  contract's word) — its thinking is a `parts` entry, like a saved
@@ -33,7 +44,8 @@ export function as_message(pending) {
 export function create_sync(post) {
 	/** id → the transcript view held (rules 1 + 2). */
 	const views$ = writable(new Map())
-	/** id → `{ text, seq }`, `seq` null until the POST replies (rule 4). */
+	/** id → `{ text, attachments, seq }`, `seq` null until the POST replies
+	 *  (rule 4). */
 	const ghosts$ = writable(new Map())
 
 	const set_in = (store, id, value) =>
@@ -61,16 +73,30 @@ export function create_sync(post) {
 	 * Rule 4. Echo `text` as the ghost, POST, remember the receipt's `seq`
 	 * — the save that recorded the question, the seq the ghost dies at.
 	 * `text` null is a turn with nothing new to say (a retry): no ghost.
+	 * `extra.attachments` is the log's list of files (`{id, name, url,
+	 * image}`); the wire takes the id and the name.
 	 * Resolves `{ ok: true, id, seq }`, or `{ ok: false, id, error }` with
 	 * the ghost gone — the text is the caller's to hand back.
 	 */
 	async function send(id, text, extra = {}) {
-		if (text != null) set_in(ghosts$, id, { text, seq: null })
+		const { attachments = [], ...rest } = extra
+		if (text != null) set_in(ghosts$, id, { text, attachments, seq: null })
 		const body = {
-			messages: text != null ? [{ role: "user", content: text }] : [],
+			messages:
+				text != null
+					? [
+						{
+							role: "user",
+							content: text,
+							...(attachments.length
+								? { attachments: attachments.map(wire_file) }
+								: {}),
+						},
+					]
+					: [],
 			conversation: id,
 			detach: true,
-			...extra,
+			...rest,
 		}
 		try {
 			const reply = await post(body)

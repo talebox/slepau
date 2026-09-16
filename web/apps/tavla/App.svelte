@@ -353,7 +353,8 @@
 					disabled={(!input.trim() && !$attachments.length) || $busy || $uploading}
 				>Send</button>
 			</div>
-			<input type="file" multiple bind:this={file_el} on:change={pick_files} hidden />
+
+			<input type="file" multiple bind:this={file_el} on:change={pick_files} style="display:none" />
 		</footer>
 	</div>
 </main>

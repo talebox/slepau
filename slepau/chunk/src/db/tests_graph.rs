@@ -21,18 +21,25 @@ use std::{
 use common::utils::LockRecover;
 use serde_json::json;
 
-use super::{DB, dbchunk::DBChunk, def::DBData, graph::Graph};
-use crate::db::{
-	chunk::ChunkId,
-	view::{ChunkView, ViewType},
+use super::{DB, def::DBData, graph::Graph};
+use crate::{
+	db::{
+		chunk::ChunkId,
+		view::{ChunkView, ViewType},
+	},
+	test_env::{Fixture, note},
 };
 
-fn note(db: &mut DB, value: &str) -> ChunkId {
-	let chunk: DBChunk = value.into();
-	let id = chunk.chunk().id;
-	db.set_chunk(chunk, "john").unwrap();
+/// A note in the DB, built by the format's own door
+/// ([`crate::test_env::note`]): parents in the block, a claim in the tail.
+fn seed(db: &mut DB, fixture: &Fixture) -> ChunkId {
+	let id = fixture.id();
+	db.set_chunk(fixture.chunk("john"), "john").unwrap();
 	id
 }
+
+/// A value for a note that already exists, in the format of record
+fn edit(id: ChunkId, title: &str) -> Fixture { note(title).under(id) }
 
 /// Runs `f` on its own thread and says whether it finished inside
 /// `deadline` — the shape that turns a deadlock into a failed assertion
@@ -55,12 +62,12 @@ fn within(deadline: Duration, f: impl FnOnce() + Send + 'static) -> bool {
 #[test]
 fn a_writer_relinking_under_a_listing_never_panics() {
 	let mut db = DB::default();
-	let id_p = note(&mut db, "# Parent\n");
-	let id_q = note(&mut db, "# Other parent\n");
+	let id_p = seed(&mut db, &note("Parent"));
+	let id_q = seed(&mut db, &note("Other parent"));
 	for i in 0..4 {
-		note(&mut db, &format!("# Child {i} -> {id_p}\n"));
+		seed(&mut db, &note(&format!("Child {i}")).parent(id_p));
 	}
-	let id_c = note(&mut db, &format!("# Moving child -> {id_p}\n"));
+	let id_c = seed(&mut db, &note("Moving child").parent(id_p));
 	let db = Arc::new(RwLock::new(db));
 	let stop = Arc::new(AtomicBool::new(false));
 
@@ -73,11 +80,10 @@ fn a_writer_relinking_under_a_listing_never_panics() {
 				n += 1;
 				db.wlock()
 					.set_chunk(
-						(
-							id_c,
-							format!("# Moving child -> {target}\nsave {n}").as_str(),
-						)
-							.into(),
+						edit(id_c, "Moving child")
+							.parent(target)
+							.body(&format!("save {n}\n"))
+							.chunk("john"),
 						"john",
 					)
 					.unwrap();
@@ -147,9 +153,9 @@ fn a_writer_relinking_under_a_listing_never_panics() {
 #[test]
 fn an_edit_climbing_against_a_view_descending_completes() {
 	let mut db = DB::default();
-	let id_p = note(&mut db, "# P\n");
-	let id_c = note(&mut db, &format!("# C -> {id_p}\n"));
-	let id_x = note(&mut db, &format!("# X -> {id_c}\n"));
+	let id_p = seed(&mut db, &note("P"));
+	let id_c = seed(&mut db, &note("C").parent(id_p));
+	let id_x = seed(&mut db, &note("X").parent(id_c));
 	let db = Arc::new(RwLock::new(db));
 
 	let finished = within(Duration::from_secs(5), move || {
@@ -163,7 +169,10 @@ fn an_edit_climbing_against_a_view_descending_completes() {
 					n += 1;
 					db.wlock()
 						.set_chunk(
-							(id_x, format!("# X -> {id_c}\nsave {n}").as_str()).into(),
+							edit(id_x, "X")
+								.parent(id_c)
+								.body(&format!("save {n}\n"))
+								.chunk("john"),
 							"john",
 						)
 						.unwrap();
@@ -197,10 +206,11 @@ fn an_edit_climbing_against_a_view_descending_completes() {
 fn a_loop_is_refused_and_both_notes_survive() {
 	let mut db = DB::default();
 	let id_a = ChunkId::default();
-	let id_b = note(&mut db, &format!("# B -> {id_a}\n"));
+	let b_fixture = note("B").parent(id_a);
+	let id_b = seed(&mut db, &b_fixture);
 	// A arrives after the note that names it, and the link resolves then —
 	// not on the next boot
-	db.set_chunk(DBChunk::from((Some(id_a), "# A\n", "john")), "john")
+	db.set_chunk(note("A").under(id_a).chunk("john"), "john")
 		.unwrap();
 	let b = db.get_chunk(id_b, "john").unwrap();
 	assert_eq!(
@@ -209,21 +219,24 @@ fn a_loop_is_refused_and_both_notes_survive() {
 		"B's link to A works the moment A exists"
 	);
 
-	let refused = db.set_chunk((id_a, format!("# A -> {id_b}\n").as_str()).into(), "john");
+	let refused = db.set_chunk(edit(id_a, "A").parent(id_b).chunk("john"), "john");
 	assert!(
 		refused.is_err(),
 		"A -> B closes a loop with B -> A and must be refused"
 	);
 
 	// Nothing was lost on either side
-	assert_eq!(db.get_chunk(id_a, "john").unwrap().chunk().value, "# A\n");
+	assert_eq!(
+		db.get_chunk(id_a, "john").unwrap().chunk().value,
+		note("A").under(id_a).value()
+	);
 	assert_eq!(
 		db.get_chunk(id_b, "john").unwrap().chunk().value,
-		format!("# B -> {id_a}\n")
+		b_fixture.value()
 	);
 	// A one-level loop is refused the same way
 	assert!(
-		db.set_chunk((id_b, format!("# B -> {id_b}\n").as_str()).into(), "john")
+		db.set_chunk(edit(id_b, "B").parent(id_b).chunk("john"), "john")
 			.is_err()
 	);
 
@@ -256,10 +269,10 @@ fn a_persisted_loop_boots_with_one_link_cut_and_a_record() {
 	let record = |id: ChunkId, value: String| json!({"id": id.to_quint(), "value": value, "owner": "john", "created": 1, "modified": 1});
 	let fixture = json!({
 		"chunks": [
-			record(a, format!("# A -> {b}\n")),
-			record(b, format!("# B -> {a}\n")),
+			record(a, note("A").under(a).parent(b).value()),
+			record(b, note("B").under(b).parent(a).value()),
 			// A note naming itself: the other loop a savefile can hold
-			record(c, format!("# C -> {c}\n")),
+			record(c, note("C").under(c).parent(c).value()),
 		]
 	})
 	.to_string();
@@ -268,9 +281,9 @@ fn a_persisted_loop_boots_with_one_link_cut_and_a_record() {
 
 	// Every word is where it was
 	let value = |id: ChunkId| db.get_chunk(id, "john").unwrap().chunk().value.clone();
-	assert_eq!(value(a), format!("# A -> {b}\n"));
-	assert_eq!(value(b), format!("# B -> {a}\n"));
-	assert_eq!(value(c), format!("# C -> {c}\n"));
+	assert_eq!(value(a), note("A").under(a).parent(b).value());
+	assert_eq!(value(b), note("B").under(b).parent(a).value());
+	assert_eq!(value(c), note("C").under(c).parent(c).value());
 
 	// One link of the pair is cut, the other stands; the self-link is
 	// dangling
@@ -334,8 +347,8 @@ fn a_cut_loop_lets_body_edits_and_restores_land_and_stays_cut() {
 	let record = |id: ChunkId, value: String| json!({"id": id.to_quint(), "value": value, "owner": "john", "created": 1, "modified": 1});
 	let fixture = json!({
 		"chunks": [
-			record(a, format!("# A -> {b}\n")),
-			record(b, format!("# B -> {a}\n")),
+			record(a, note("A").under(a).parent(b).value()),
+			record(b, note("B").under(b).parent(a).value()),
 		]
 	})
 	.to_string();
@@ -354,12 +367,12 @@ fn a_cut_loop_lets_body_edits_and_restores_land_and_stays_cut() {
 
 	// Body edits on both sides land, and move no link
 	db.set_chunk(
-		(a, format!("# A -> {b}\nmore words").as_str()).into(),
+		edit(a, "A").parent(b).body("more words\n").chunk("john"),
 		"john",
 	)
 	.unwrap();
 	db.set_chunk(
-		(b, format!("# B -> {a}\nmore words").as_str()).into(),
+		edit(b, "B").parent(a).body("more words\n").chunk("john"),
 		"john",
 	)
 	.expect("a body edit never trips on a loop it didn't make");
@@ -373,14 +386,15 @@ fn a_cut_loop_lets_body_edits_and_restores_land_and_stays_cut() {
 	assert_eq!((parents(&db, a), parents(&db, b)), (1, 0));
 
 	// A lets go: B's name resolves at once, no reboot
-	db.set_chunk((a, "# A\n").into(), "john").unwrap();
+	db.set_chunk(note("A").under(a).chunk("john"), "john")
+		.unwrap();
 	assert_eq!((parents(&db, a), parents(&db, b)), (0, 1));
 
 	// …and the loop can't come back the long way round: A -> N -> B while
 	// B names A
-	let n = note(&mut db, &format!("# N -> {b}\n"));
+	let id_n = seed(&mut db, &note("N").parent(b));
 	assert!(
-		db.set_chunk((a, format!("# A -> {n}\n").as_str()).into(), "john")
+		db.set_chunk(edit(a, "A").parent(id_n).chunk("john"), "john")
 			.is_err(),
 		"A -> N -> B -> A is a loop"
 	);

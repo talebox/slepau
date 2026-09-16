@@ -4,10 +4,18 @@ use common::utils::{DbError, LockRecover, fnv1a};
 use serde_json::{Value, json};
 
 use super::{DB, GraphView, dbchunk::DBChunk};
-use crate::db::{
-	chunk::Chunk,
-	view::{ChunkId, ChunkView, ViewType},
+use crate::{
+	db::{
+		chunk::{Chunk, ChunkId},
+		view::{ChunkId as ViewId, ChunkView, ViewType},
+	},
+	test_env::{Fixture, note},
 };
+
+/// A value for a note that already exists, in the format of record — the
+/// fixture every later save in these tests is built from
+/// ([`crate::test_env::note`]).
+fn edit(id: ChunkId, title: &str) -> Fixture { note(title).under(id) }
 
 /// What line 1 gives a chunk: `(title, parents)`, straight from `extract`
 fn extracted(value: &str) -> (Option<String>, HashSet<String>) {
@@ -18,80 +26,70 @@ fn extracted(value: &str) -> (Option<String>, HashSet<String>) {
 	)
 }
 
-/// The title regex, before and after the hyphen amnesty: everything that
-/// parsed keeps parsing to the same two captures.
+/// **Line 1 is the title, the block is the metadata** (`docs/notes.md`).
+/// The arrow is gone, so a title may carry `->`, `=` and brackets as ordinary
+/// prose, and structure is read out of the tail.
 #[test]
-fn extract_unchanged_shapes() {
-	// Plain title
-	assert_eq!(extracted("# Notes\n"), (Some("Notes".into()), [].into()));
-	// The three arrow spellings
-	for arrow in ["->", "=>", ">"] {
+fn extraction_reads_line_one_and_the_block() {
+	// `->` is prose now, and so is everything else a heading can hold
+	for title in [
+		"Notes",
+		"Trip -> losab_barub",
+		"E-mail drafts",
+		"2024-08 log",
+		"🎉 party",
+		"日記",
+	] {
 		assert_eq!(
-			extracted(&format!("# Trip {arrow} losab_barub\n")),
-			(Some("Trip".into()), ["losab_barub".into()].into()),
-			"arrow '{arrow}'"
+			extracted(&format!("# {title}\n")),
+			(Some(title.into()), [].into()),
+			"'{title}' is a title, arrows and all"
 		);
 	}
-	// Multi-parent comma list
+	// Parents come from the block, comma-separated, in text order
 	assert_eq!(
-		extracted("# Trip -> losab_barub, fasib_gonad\n"),
+		extracted("# Trip\n\nparents: losab_barub, fasib_gonad\n"),
 		(
 			Some("Trip".into()),
 			["losab_barub".into(), "fasib_gonad".into()].into()
 		)
 	);
-	// Trailing spaces never reach the title
-	assert_eq!(extracted("# Notes   \n"), (Some("Notes".into()), [].into()));
-	// `\w` keeps titles non-empty
-	assert_eq!(extracted("#  \n"), (None, [].into()));
+	// No line 1, no note, no fields
+	assert_eq!(extracted(""), (None, [].into()));
+	assert_eq!(extracted("#   \n"), (None, [].into()));
+	assert_eq!(extracted("no heading at all\n"), (None, [].into()));
 }
 
-/// The hyphen amnesty: dashes are title characters now, everywhere short
-/// of an actual arrow.
+/// **A prop-shaped line in the body is the human's prose** — the hazard v2
+/// closes. The whole-value scan is gone, so a typed `parents:` anywhere in
+/// the words can no longer empty the graph, and a typed `title:` can no
+/// longer shadow the heading's.
 #[test]
-fn extract_titles_with_hyphens() {
-	assert_eq!(
-		extracted("# E-mail drafts\n"),
-		(Some("E-mail drafts".into()), [].into())
-	);
-	assert_eq!(
-		extracted("# 2024-08 log\n"),
-		(Some("2024-08 log".into()), [].into())
-	);
-	// A spaced dash is not an arrow
-	assert_eq!(extracted("# A - B\n"), (Some("A - B".into()), [].into()));
-	// A title may end in punctuation — conflict copies depend on it
-	assert_eq!(
-		extracted("# Notes (babab_dabab)\n"),
-		(Some("Notes (babab_dabab)".into()), [].into())
-	);
-	// A dashed title with parents keeps both captures
-	assert_eq!(
-		extracted("# E-mail drafts -> losab_barub\n"),
-		(Some("E-mail drafts".into()), ["losab_barub".into()].into())
-	);
-}
+fn a_prop_shaped_line_in_the_body_is_prose() {
+	// No blank line above the run, so those lines are the human's words
+	let prose: DBChunk =
+		"# Notes\n\nthe words\ntitle: something else\nparents: losab_barub\n".into();
+	assert_eq!(prose.get_prop::<String>("title").as_deref(), Some("Notes"));
+	assert!(prose.parent_ids().is_empty(), "that line is a sentence");
 
-/// Still refused, on purpose: `>` and `=` stay reserved, a trailing dash
-/// is not a title, and parents must be proquints.
-#[test]
-fn extract_still_refuses() {
-	// Trailing dash
-	assert_eq!(extracted("# Foo -\n"), (None, [].into()));
-	// Prose arrows: `>` stays reserved, as does `=`
-	assert_eq!(extracted("# A->B notes\n"), (None, [].into()));
-	assert_eq!(extracted("# A=>B notes\n"), (None, [].into()));
-	// Parents that aren't proquints refuse the whole line
-	assert_eq!(extracted("# Trip -> hello\n"), (None, [].into()));
+	// The same two lines as a block at the tail are fields — and the derived
+	// title still wins, because a title is line 1 and never text
+	let block: DBChunk = "# Notes\n\nparents: losab_barub\ntitle: something else\n".into();
+	assert_eq!(block.get_prop::<String>("title").as_deref(), Some("Notes"));
+	assert_eq!(
+		block.parent_ids().len(),
+		1,
+		"a block's `parents:` is the graph's"
+	);
 }
 
 #[test]
 fn delete() {
 	let mut db = DB::default();
 
-	let c_notes: DBChunk = "# Notes\n".into();
-	let id_notes = c_notes.chunk().id;
-	assert!(db.set_chunk(c_notes, "john").is_ok());
+	let c_notes = note("Notes");
+	let id_notes = c_notes.id();
+	assert!(db.set_chunk(c_notes.chunk("john"), "john").is_ok());
 	assert_eq!(
 		db.del_chunk([id_notes].into(), "john"),
 		Ok(HashSet::from(["john".into()]))
@@ -101,48 +99,65 @@ fn delete() {
 fn sharing() {
 	let mut db = DB::default();
 
-	let c_notes: DBChunk = "# Notes\nshare: poca w, nina a".into();
-	println!("{:?}", c_notes.props());
-	let id_notes = c_notes.chunk().id;
-	assert!(db.set_chunk(c_notes, "john").is_ok());
+	let c = note("Notes").share("poca w, nina a");
+	let id_notes = c.id();
+	assert!(db.set_chunk(c.chunk("john"), "john").is_ok());
 
 	assert_eq!(
 		db.set_chunk(
-			(id_notes, "# Notes\nHello :)\nshare: poca w, nina a").into(),
+			edit(id_notes, "Notes")
+				.body("Hello :)\n")
+				.share("poca w, nina a")
+				.chunk("poca"),
 			"poca"
 		),
 		Ok(HashSet::default())
 	);
 	assert!(
-		db.set_chunk((id_notes, "# Notes\nshare: poca w, nina r").into(), "poca")
-			.is_err()
+		db.set_chunk(
+			edit(id_notes, "Notes")
+				.share("poca w, nina r")
+				.chunk("poca"),
+			"poca"
+		)
+		.is_err()
 	);
-	// let c_notes: DBChunk = "# Notes\nHello :)\nshare: poca w, nina a".into();
-	// println!("{:?}", c_notes.props());
 	assert!(
 		db.set_chunk(
-			(id_notes, "# Notes\nHello :)\nshare: poca w, nina a").into(),
+			edit(id_notes, "Notes")
+				.body("Hello :)\n")
+				.share("poca w, nina a")
+				.chunk("nina"),
 			"nina"
 		)
 		.is_ok()
 	);
 	assert!(
 		db.set_chunk(
-			(id_notes, "# Notes\nHello :)\nshare: nina a").into(),
+			edit(id_notes, "Notes")
+				.body("Hello :)\n")
+				.share("nina a")
+				.chunk("nina"),
 			"nina"
 		)
 		.is_ok()
 	);
 	assert!(
 		db.set_chunk(
-			(id_notes, "# Notes\nHello :)\nshare: poca rnina a").into(),
+			edit(id_notes, "Notes")
+				.body("Hello :)\n")
+				.share("poca rnina a")
+				.chunk("nina"),
 			"nina"
 		)
 		.is_err()
 	); // Errors out because nina would be deleting her own admin access
 	assert!(
 		db.set_chunk(
-			(id_notes, "# Notes\nHello :)\nshare: poca r,nina a").into(),
+			edit(id_notes, "Notes")
+				.body("Hello :)\n")
+				.share("poca r,nina a")
+				.chunk("nina"),
 			"nina"
 		)
 		.is_ok()
@@ -155,9 +170,9 @@ fn visibility() {
 	let mut db = DB::default();
 
 	// John creates a chunk
-	let c_notes: DBChunk = "# Notes\nshare: public a, public r".into();
-	let id_notes = c_notes.chunk().id;
-	assert!(db.set_chunk(c_notes, "john").is_ok());
+	let c_notes = note("Notes").share("public a, public r");
+	let id_notes = c_notes.id();
+	assert!(db.set_chunk(c_notes.chunk("john"), "john").is_ok());
 	{
 		// Test visibility
 
@@ -166,23 +181,11 @@ fn visibility() {
 		assert_eq!(db.get_chunks("public").len(), 0); // Public can't see anything
 
 		assert_eq!(
-			db.subtree(
-				None,
-				&"nina".into(),
-				&|v| v,
-				&|v| json!(ChunkId::from(v)),
-				1
-			),
+			db.subtree(None, &"nina".into(), &|v| v, &|v| json!(ViewId::from(v)), 1),
 			GraphView(Value::Null, Some(vec![]))
 		); // Nina can't see anything
 		assert_eq!(
-			db.subtree(
-				None,
-				&"john".into(),
-				&|v| v,
-				&|v| json!(ChunkId::from(v)),
-				1
-			),
+			db.subtree(None, &"john".into(), &|v| v, &|v| json!(ViewId::from(v)), 1),
 			GraphView(Value::Null, Some(vec![GraphView(json!(id_notes), None)]))
 		); // John can see his own
 		assert_eq!(
@@ -190,7 +193,7 @@ fn visibility() {
 				None,
 				&"public".into(),
 				&|v| v,
-				&|v| json!(ChunkId::from(v)),
+				&|v| json!(ViewId::from(v)),
 				1
 			),
 			GraphView(Value::Null, None)
@@ -198,12 +201,12 @@ fn visibility() {
 	}
 
 	// Public tries creating a chunk but is denied
-	let c_notes: DBChunk = "# Notes 2\nshare: public a, john a".into();
-	assert!(db.set_chunk(c_notes, "public").is_err());
+	let c_notes = note("Notes 2").share("public a, john a");
+	assert!(db.set_chunk(c_notes.chunk("public"), "public").is_err());
 	// Nina creates a chunk, giving john admin access
-	let c_notes: DBChunk = "# Notes 2\nshare: public a, john a".into();
-	let id_notes2 = c_notes.chunk().id;
-	assert!(db.set_chunk(c_notes, "nina").is_ok());
+	let c_notes = note("Notes 2").share("public a, john a");
+	let id_notes2 = c_notes.id();
+	assert!(db.set_chunk(c_notes.chunk("nina"), "nina").is_ok());
 
 	{
 		// Test visibility
@@ -213,26 +216,14 @@ fn visibility() {
 		assert_eq!(db.get_chunks("public").len(), 0); // Public can't see anything
 
 		assert_eq!(
-			db.subtree(
-				None,
-				&"nina".into(),
-				&|v| v,
-				&|v| json!(ChunkId::from(v)),
-				1
-			),
+			db.subtree(None, &"nina".into(), &|v| v, &|v| json!(ViewId::from(v)), 1),
 			GraphView(Value::Null, Some(vec![GraphView(json!(id_notes2), None)]))
 		);
 		assert_eq!(
-			db.subtree(
-				None,
-				&"john".into(),
-				&|v| v,
-				&|v| json!(ChunkId::from(v)),
-				1
-			)
-			.1
-			.unwrap()
-			.len(),
+			db.subtree(None, &"john".into(), &|v| v, &|v| json!(ViewId::from(v)), 1)
+				.1
+				.unwrap()
+				.len(),
 			2
 		);
 		assert_eq!(
@@ -240,7 +231,7 @@ fn visibility() {
 				None,
 				&"public".into(),
 				&|v| v,
-				&|v| json!(ChunkId::from(v)),
+				&|v| json!(ViewId::from(v)),
 				1
 			),
 			GraphView(Value::Null, None)
@@ -248,12 +239,10 @@ fn visibility() {
 	}
 
 	// Nina creates another chunk, giving john also admin access
-	let c_notes: DBChunk = format!("# Notes 3 -> {id_notes2}\nshare: public a, john a")
-		.as_str()
-		.into();
+	let c_notes = note("Notes 3").parent(id_notes2).share("public a, john a");
 
-	let id_notes3 = c_notes.chunk().id;
-	assert!(db.set_chunk(c_notes, "nina").is_ok());
+	let id_notes3 = c_notes.id();
+	assert!(db.set_chunk(c_notes.chunk("nina"), "nina").is_ok());
 
 	{
 		// Test visibility
@@ -263,23 +252,11 @@ fn visibility() {
 		assert_eq!(db.get_chunks("public").len(), 0); // Public can't see anything
 
 		assert_eq!(
-			db.subtree(
-				None,
-				&"nina".into(),
-				&|v| v,
-				&|v| json!(ChunkId::from(v)),
-				1
-			),
+			db.subtree(None, &"nina".into(), &|v| v, &|v| json!(ViewId::from(v)), 1),
 			GraphView(Value::Null, Some(vec![GraphView(json!(id_notes2), None)]))
 		);
 		assert_eq!(
-			db.subtree(
-				None,
-				&"nina".into(),
-				&|v| v,
-				&|v| json!(ChunkId::from(v)),
-				2
-			),
+			db.subtree(None, &"nina".into(), &|v| v, &|v| json!(ViewId::from(v)), 2),
 			GraphView(
 				Value::Null,
 				Some(vec![GraphView(
@@ -289,16 +266,10 @@ fn visibility() {
 			)
 		);
 		assert_eq!(
-			db.subtree(
-				None,
-				&"john".into(),
-				&|v| v,
-				&|v| json!(ChunkId::from(v)),
-				1
-			)
-			.1
-			.unwrap()
-			.len(),
+			db.subtree(None, &"john".into(), &|v| v, &|v| json!(ViewId::from(v)), 1)
+				.1
+				.unwrap()
+				.len(),
 			2
 		);
 		assert_eq!(
@@ -306,7 +277,7 @@ fn visibility() {
 				None,
 				&"public".into(),
 				&|v| v,
-				&|v| json!(ChunkId::from(v)),
+				&|v| json!(ViewId::from(v)),
 				1
 			),
 			GraphView(Value::Null, None)
@@ -320,13 +291,13 @@ fn visibility() {
 fn created_modified() {
 	let mut db = DB::default();
 
-	let c_notes: DBChunk = "# Notes\n".into();
-	let cre_notes = c_notes.chunk().created;
+	let c_notes = note("Notes");
+	let cre_notes = c_notes.chunk("john").chunk().created;
 
-	let id_notes = c_notes.chunk().id;
-	db.set_chunk(c_notes, "john").unwrap();
+	let id_notes = c_notes.id();
+	db.set_chunk(c_notes.chunk("john"), "john").unwrap();
 
-	let mut c_notes: Chunk = (id_notes, "# Notes\n").into();
+	let mut c_notes: Chunk = (id_notes, edit(id_notes, "Notes").value().as_str()).into();
 	c_notes.created += 10;
 	c_notes.modified += 10;
 	let mod_notes = c_notes.modified;
@@ -346,12 +317,12 @@ fn created_modified() {
 #[test]
 fn dynamic_modified() {
 	let mut db = DB::default();
-	let c_notes: DBChunk = "# Notes\n".into();
-	let mod_notes = c_notes.chunk().modified;
-	let id_notes = c_notes.chunk().id;
-	db.set_chunk(c_notes, "john").unwrap();
+	let c_notes = note("Notes");
+	let mod_notes = c_notes.chunk("john").chunk().modified;
+	let id_notes = c_notes.id();
+	db.set_chunk(c_notes.chunk("john"), "john").unwrap();
 
-	let mut chunk_note1: Chunk = format!("# Note 1 -> {}\n", &id_notes).as_str().into();
+	let mut chunk_note1: Chunk = note("Note 1").parent(id_notes).value().as_str().into();
 	let mod_note1 = mod_notes + 10;
 	chunk_note1.modified = mod_note1;
 	let c_note1 = DBChunk::from(chunk_note1);
@@ -365,15 +336,15 @@ fn dynamic_modified() {
 fn well() {
 	let mut db = DB::default();
 
-	let c_notes: DBChunk = "# Notes\n".into();
-	let id_notes = c_notes.chunk().id;
+	let c_notes = note("Notes");
+	let id_notes = c_notes.id();
 	assert_eq!(
-		db.set_chunk(c_notes, "john"),
+		db.set_chunk(c_notes.chunk("john"), "john"),
 		Ok(HashSet::from(["john".into()])),
 		"users_to_notify should be 1 'john'"
 	);
 
-	let c_note1 = DBChunk::from(format!("# Note 1 -> {id_notes}\n").as_str());
+	let c_note1 = DBChunk::from(note("Note 1").parent(id_notes).value().as_str());
 	let _id_note1 = c_note1.chunk().id;
 	assert!(db.set_chunk(c_note1, "john").is_ok());
 
@@ -383,13 +354,7 @@ fn well() {
 		.map(|v| ChunkView::from((&*db, v, "john")))
 		.collect();
 
-	let subtree = db.subtree(
-		None,
-		&"john".into(),
-		&|v| v,
-		&|v| json!(ChunkId::from(v)),
-		2,
-	);
+	let subtree = db.subtree(None, &"john".into(), &|v| v, &|v| json!(ViewId::from(v)), 2);
 	// println!("{subtree:?}");
 	assert_eq!(
 		subtree.1.unwrap().len(),
@@ -401,7 +366,7 @@ fn well() {
 		db.get_chunk(id_notes, "john").as_ref(),
 		&"john".into(),
 		&|v| v,
-		&|v| json!(ChunkId::from(v)),
+		&|v| json!(ViewId::from(v)),
 		2,
 	);
 	// println!("{subtree:?}");
@@ -415,18 +380,18 @@ fn well() {
 fn circular() {
 	let mut db = DB::default();
 
-	let c_notes: DBChunk = "# Notes\n".into();
-	let id_notes = c_notes.chunk().id;
-	// Add '# Notes\n' john
-	assert!(db.set_chunk(c_notes, "john").is_ok());
+	let c_notes = note("Notes");
+	let id_notes = c_notes.id();
+	// Add a Notes, john's
+	assert!(db.set_chunk(c_notes.chunk("john"), "john").is_ok());
 
-	let c_note1 = DBChunk::from(format!("# Note 1 -> {id_notes}\n").as_str());
+	let c_note1 = DBChunk::from(note("Note 1").parent(id_notes).value().as_str());
 	let id_note1 = c_note1.chunk().id;
 	assert!(db.set_chunk(c_note1, "john").is_ok());
 
 	assert!(
 		db.set_chunk(
-			(id_notes, &*format!("# Notes -> {}\n", &id_notes)).into(),
+			edit(id_notes, "Notes").parent(id_notes).chunk("john"),
 			"john"
 		)
 		.is_err(),
@@ -434,20 +399,20 @@ fn circular() {
 	);
 	assert!(
 		db.set_chunk(
-			(id_notes, &*format!("# Notes -> {}\n", &id_note1)).into(),
+			edit(id_notes, "Notes").parent(id_note1).chunk("john"),
 			"john"
 		)
 		.is_err(),
 		"Chunk links circurlarly, A -> B -> A, it should fail."
 	);
 
-	let c_note2 = DBChunk::from(format!("# Note 2 -> {id_note1}\n").as_str());
+	let c_note2 = DBChunk::from(note("Note 2").parent(id_note1).value().as_str());
 	let id_note2 = c_note2.chunk().id;
 	assert!(db.set_chunk(c_note2, "john").is_ok());
 
 	assert!(
 		db.set_chunk(
-			(id_notes, format!("# Notes -> {id_note2}\n").as_str()).into(),
+			edit(id_notes, "Notes").parent(id_note2).chunk("sara"),
 			"sara"
 		)
 		.is_err(),
@@ -463,13 +428,13 @@ fn circular() {
 fn public_reads_a_shared_chunk_by_id_and_nothing_else() {
 	let mut db = DB::default();
 
-	let shared: DBChunk = "# Public\nHello world\nshare: public r".into();
-	let id_shared = shared.chunk().id;
-	assert!(db.set_chunk(shared, "john").is_ok());
+	let shared = note("Public").body("Hello world\n").share("public r");
+	let id_shared = shared.id();
+	assert!(db.set_chunk(shared.chunk("john"), "john").is_ok());
 
-	let private: DBChunk = "# Private\nnot for you".into();
-	let id_private = private.chunk().id;
-	assert!(db.set_chunk(private, "john").is_ok());
+	let private = note("Private").body("not for you\n");
+	let id_private = private.id();
+	assert!(db.set_chunk(private.chunk("john"), "john").is_ok());
 
 	// The link works
 	assert!(
@@ -497,7 +462,7 @@ fn public_reads_a_shared_chunk_by_id_and_nothing_else() {
 			None,
 			&"public".into(),
 			&|v| v,
-			&|v| json!(ChunkId::from(v)),
+			&|v| json!(ViewId::from(v)),
 			1
 		),
 		GraphView(Value::Null, None),
@@ -512,19 +477,32 @@ fn public_cannot_write_a_chunk_it_can_read() {
 
 	// `public a` is the most access a chunk can hand out, and it still
 	// isn't write access for a logged-out visitor
-	let shared: DBChunk = "# Public\nshare: public a".into();
-	let id = shared.chunk().id;
-	assert!(db.set_chunk(shared, "john").is_ok());
+	let shared = note("Public").share("public a");
+	let id = shared.id();
+	let value = shared.value();
+	assert!(db.set_chunk(shared.chunk("john"), "john").is_ok());
 	assert!(db.get_chunk(id, "public").is_some());
 
 	assert!(
-		db.set_chunk((id, "# Public\ndefaced\nshare: public a").into(), "public")
-			.is_err(),
+		db.set_chunk(
+			edit(id, "Public")
+				.body("defaced\n")
+				.share("public a")
+				.chunk("public"),
+			"public"
+		)
+		.is_err(),
 		"public can't edit a chunk shared with it"
 	);
 	assert!(
-		db.update_chunk((id, "# Public\ndefaced\nshare: public a").into(), "public")
-			.is_err(),
+		db.update_chunk(
+			edit(id, "Public")
+				.body("defaced\n")
+				.share("public a")
+				.chunk("public"),
+			"public"
+		)
+		.is_err(),
 		"nor through the socket's update path"
 	);
 	assert!(
@@ -532,23 +510,20 @@ fn public_cannot_write_a_chunk_it_can_read() {
 		"nor delete it"
 	);
 	assert!(
-		db.set_chunk("# New\nshare: public a".into(), "public")
+		db.set_chunk(note("New").share("public a").chunk("public"), "public")
 			.is_err(),
 		"nor create one of its own"
 	);
 
 	// The note is exactly as john left it
-	assert_eq!(
-		db.get_chunk(id, "john").unwrap().chunk().value,
-		"# Public\nshare: public a"
-	);
+	assert_eq!(db.get_chunk(id, "john").unwrap().chunk().value, value);
 }
 
 fn init() -> DB {
 	let mut db = DB::default();
-	let chunk: DBChunk = ("# Todo \n").into();
-	let _id = chunk.chunk().id;
-	assert!(db.set_chunk(chunk, "nina").is_ok());
+	let chunk = note("Todo");
+	let _id = chunk.id();
+	assert!(db.set_chunk(chunk.chunk("nina"), "nina").is_ok());
 	db
 }
 
@@ -558,7 +533,7 @@ fn init() -> DB {
 fn a_snapshot_is_one_moment() {
 	let mut db = init();
 	let before = db.snapshot();
-	let id = init_note(&mut db, "# Later\n");
+	let id = init_note(&mut db, &note("Later"));
 	assert_eq!(before.len(), 1, "the snapshot taken before the save");
 	assert!(!before.contains(id));
 	assert_eq!(db.snapshot().len(), 2);
@@ -585,10 +560,9 @@ fn value_of(db: &DB, id: Id, user: &str) -> String {
 	db.get_chunk(id, user).unwrap().chunk().value.clone()
 }
 
-fn init_note(db: &mut DB, value: &str) -> Id {
-	let chunk: DBChunk = value.into();
-	let id = chunk.chunk().id;
-	db.set_chunk(chunk, "john").unwrap();
+fn init_note(db: &mut DB, fixture: &Fixture) -> Id {
+	let id = fixture.id();
+	db.set_chunk(fixture.chunk("john"), "john").unwrap();
 	id
 }
 
@@ -598,33 +572,44 @@ fn init_note(db: &mut DB, value: &str) -> Id {
 #[test]
 fn an_undo_is_a_new_version_and_undoes_itself() {
 	let mut db = DB::default();
-	let id = init_note(&mut db, "# Notes\none");
-	db.set_chunk((id, "# Notes\ntwo").into(), "john").unwrap();
-	db.set_chunk((id, "# Notes\nthree").into(), "john").unwrap();
+	let one = note("Notes").body("one\n");
+	let id = init_note(&mut db, &one);
+	db.set_chunk(edit(id, "Notes").body("two\n").chunk("john"), "john")
+		.unwrap();
+	db.set_chunk(edit(id, "Notes").body("three\n").chunk("john"), "john")
+		.unwrap();
 
 	// Both edits are one person in one sitting, so they fold: the step back
 	// is where the sitting started, not where it paused (`History::supersede`)
 	let steps = db.history(id, "john").unwrap();
 	assert_eq!(steps.len(), 1, "one sitting, one step");
-	assert_eq!(steps[0].was.value, "# Notes\none");
+	assert_eq!(steps[0].was.value, one.value());
 	assert_eq!(steps[0].by, "john");
 
 	// Undo: back to "one" — and "three" is now what step 0 remembers. A
 	// return is never folded into the run it undoes, or there would be no
 	// way forward again
 	db.restore_chunk(id, 0, "john").unwrap();
-	assert_eq!(value_of(&db, id, "john"), "# Notes\none");
+	assert_eq!(value_of(&db, id, "john"), one.value());
 	let steps = db.history(id, "john").unwrap();
 	assert_eq!(steps.len(), 2);
-	assert_eq!(steps[0].was.value, "# Notes\nthree", "newest first");
+	assert_eq!(
+		steps[0].was.value,
+		edit(id, "Notes").body("three\n").value(),
+		"newest first"
+	);
 
 	// Undo the undo: forward again, still by adding, never by erasing
 	db.restore_chunk(id, 0, "john").unwrap();
-	assert_eq!(value_of(&db, id, "john"), "# Notes\nthree");
+	assert_eq!(
+		value_of(&db, id, "john"),
+		edit(id, "Notes").body("three\n").value()
+	);
 	assert_eq!(db.history(id, "john").unwrap().len(), 3);
 
 	// A save that changed nothing is not a step
-	db.set_chunk((id, "# Notes\nthree").into(), "john").unwrap();
+	db.set_chunk(edit(id, "Notes").body("three\n").chunk("john"), "john")
+		.unwrap();
 	assert_eq!(db.history(id, "john").unwrap().len(), 3);
 
 	// Reaching past the window is NotFound, not a panic
@@ -640,7 +625,8 @@ fn an_undo_is_a_new_version_and_undoes_itself() {
 #[test]
 fn a_deleted_note_comes_back_from_the_trash_under_its_own_id() {
 	let mut db = DB::default();
-	let id = init_note(&mut db, "# Packing list\ntent");
+	let tent = note("Packing list").body("tent\n");
+	let id = init_note(&mut db, &tent);
 	let created = db.get_chunk(id, "john").unwrap().chunk().created;
 	assert!(db.trash("john").is_empty());
 
@@ -655,7 +641,7 @@ fn a_deleted_note_comes_back_from_the_trash_under_its_own_id() {
 
 	db.restore_chunk(id, 0, "john").unwrap();
 	let back = db.get_chunk(id, "john").unwrap();
-	assert_eq!(back.chunk().value, "# Packing list\ntent");
+	assert_eq!(back.chunk().value, tent.value());
 	assert_eq!(back.chunk().owner, "john");
 	assert_eq!(back.chunk().created, created, "the same note, not a copy");
 	assert!(db.trash("john").is_empty(), "back means out of the trash");
@@ -668,9 +654,16 @@ fn a_deleted_note_comes_back_from_the_trash_under_its_own_id() {
 #[test]
 fn history_keeps_the_notes_access_rules() {
 	let mut db = DB::default();
-	let id = init_note(&mut db, "# Notes\none\nshare: nina r, anna w");
-	db.set_chunk((id, "# Notes\ntwo\nshare: nina r, anna w").into(), "john")
-		.unwrap();
+	let one = note("Notes").body("one\n").share("nina r, anna w");
+	let id = init_note(&mut db, &one);
+	db.set_chunk(
+		edit(id, "Notes")
+			.body("two\n")
+			.share("nina r, anna w")
+			.chunk("john"),
+		"john",
+	)
+	.unwrap();
 
 	assert!(db.history(id, "nina").is_ok(), "a reader may look");
 	assert!(matches!(db.history(id, "poca"), Err(DbError::AuthError)));
@@ -680,10 +673,7 @@ fn history_keeps_the_notes_access_rules() {
 		"a reader may not restore"
 	);
 	assert!(db.restore_chunk(id, 0, "anna").is_ok(), "a writer may");
-	assert_eq!(
-		value_of(&db, id, "anna"),
-		"# Notes\none\nshare: nina r, anna w"
-	);
+	assert_eq!(value_of(&db, id, "anna"), one.value());
 
 	db.del_chunk(HashSet::from([id]), "john").unwrap();
 	assert!(
@@ -712,10 +702,10 @@ fn opposite_walks_do_not_deadlock() {
 	};
 
 	let mut db = DB::default();
-	let c_notes: DBChunk = "# Notes\n".into();
-	let id_notes = c_notes.chunk().id;
-	db.set_chunk(c_notes, "john").unwrap();
-	let c_note1: DBChunk = format!("# Note1 -> {id_notes}\n").as_str().into();
+	let c_notes = note("Notes");
+	let id_notes = c_notes.id();
+	db.set_chunk(c_notes.chunk("john"), "john").unwrap();
+	let c_note1 = DBChunk::from(note("Note1").parent(id_notes).value().as_str());
 	let id_note1 = c_note1.chunk().id;
 	db.set_chunk(c_note1, "john").unwrap();
 	let db = Arc::new(RwLock::new(db));
@@ -775,14 +765,18 @@ fn opposite_walks_do_not_deadlock() {
 #[test]
 fn a_fast_forward_checks_its_base_where_it_applies() {
 	let mut db = DB::default();
-	let id = init_note(&mut db, "# Notes\nshare: anna w, nina r");
+	let shared = note("Notes").share("anna w, nina r");
+	let id = init_note(&mut db, &shared);
 	// John on his laptop and anna on her phone both read this value
 	let base = fnv1a(&value_of(&db, id, "john")).to_string();
 
 	// John lands first
-	let johns = "# Notes\njohn was here\nshare: anna w, nina r";
+	let johns = edit(id, "Notes")
+		.body("john was here\n")
+		.share("anna w, nina r")
+		.value();
 	let landed = db
-		.fast_forward((id, johns).into(), "john", &base)
+		.fast_forward((id, johns.as_str()).into(), "john", &base)
 		.unwrap()
 		.expect("john's base is the current value");
 	assert!(
@@ -794,9 +788,12 @@ fn a_fast_forward_checks_its_base_where_it_applies() {
 
 	// Anna's base is the value john replaced: nothing applied, nothing
 	// touched — the caller takes the conflict path
-	let annas = "# Notes\nanna was here\nshare: anna w, nina r";
+	let annas = edit(id, "Notes")
+		.body("anna was here\n")
+		.share("anna w, nina r")
+		.value();
 	assert!(
-		db.fast_forward((id, annas).into(), "anna", &base)
+		db.fast_forward((id, annas.as_str()).into(), "anna", &base)
 			.unwrap()
 			.is_none(),
 		"a stale base never applies over the write that made it stale"
@@ -804,37 +801,45 @@ fn a_fast_forward_checks_its_base_where_it_applies() {
 	assert_eq!(value_of(&db, id, "anna"), johns, "john's write is intact");
 
 	// Rebased on what's there now, she lands like anyone else
-	let base = fnv1a(johns).to_string();
-	let both = "# Notes\njohn was here\nanna too\nshare: anna w, nina r";
+	let base = fnv1a(&johns).to_string();
+	let both = edit(id, "Notes")
+		.body("john was here\nanna too\n")
+		.share("anna w, nina r")
+		.value();
 	assert!(
-		db.fast_forward((id, both).into(), "anna", &base)
+		db.fast_forward((id, both.as_str()).into(), "anna", &base)
 			.unwrap()
 			.is_some()
 	);
 	assert_eq!(value_of(&db, id, "john"), both);
 
 	// A current base is not a pen: a reader is refused, not copied
-	let base = fnv1a(both).to_string();
+	let base = fnv1a(&both).to_string();
+	let ninas = edit(id, "Notes")
+		.body("nina\n")
+		.share("anna w, nina r")
+		.value();
 	assert_eq!(
-		db.fast_forward(
-			(id, "# Notes\nnina\nshare: anna w, nina r").into(),
-			"nina",
-			&base
-		)
-		.map(|v| v.is_some()),
+		db.fast_forward((id, ninas.as_str()).into(), "nina", &base)
+			.map(|v| v.is_some()),
 		Err(DbError::AuthError)
 	);
 	assert_eq!(value_of(&db, id, "john"), both);
 
 	// And a note this user can't see is one that isn't there
 	assert_eq!(
-		db.fast_forward((id, both).into(), "poca", &base)
+		db.fast_forward((id, both.as_str()).into(), "poca", &base)
 			.map(|v| v.is_some()),
 		Err(DbError::NotFound)
 	);
+	let nowhere = note("Nowhere");
 	assert_eq!(
-		db.fast_forward((Id::default(), "# Nowhere\n").into(), "john", &base)
-			.map(|v| v.is_some()),
+		db.fast_forward(
+			(nowhere.id(), nowhere.value().as_str()).into(),
+			"john",
+			&base
+		)
+		.map(|v| v.is_some()),
 		Err(DbError::NotFound)
 	);
 }
@@ -850,39 +855,40 @@ fn a_fast_forward_checks_its_base_where_it_applies() {
 #[test]
 fn a_stale_base_carrying_the_current_words_is_not_a_conflict() {
 	let mut db = DB::default();
-	let id = init_note(&mut db, "# Milk\noat, two\nshare: nina r");
+	let milk = note("Milk").body("oat, two\n").share("nina r");
+	let id = init_note(&mut db, &milk);
 	let base = fnv1a(&value_of(&db, id, "john")).to_string();
-	let edit = "# Milk\noat, three\nshare: nina r";
-	db.fast_forward((id, edit).into(), "john", &base)
+	let three = edit(id, "Milk")
+		.body("oat, three\n")
+		.share("nina r")
+		.value();
+	db.fast_forward((id, three.as_str()).into(), "john", &base)
 		.unwrap()
 		.expect("the first attempt lands");
 	let steps = db.history(id, "john").unwrap().len();
 
 	// The same edit again, from the base it was made against
 	let again = db
-		.fast_forward((id, edit).into(), "john", &base)
+		.fast_forward((id, three.as_str()).into(), "john", &base)
 		.unwrap()
 		.expect("the words are already there: applied, not a conflict");
 	assert!(again.diff.is_empty(), "nothing changed: {:?}", again.diff);
-	assert_eq!(value_of(&db, id, "john"), edit);
+	assert_eq!(value_of(&db, id, "john"), three);
 	assert_eq!(db.get_chunks("john").len(), 1, "no copy");
 	assert_eq!(db.history(id, "john").unwrap().len(), steps, "no step back");
 
 	// Different words from the same stale base: still the conflict path
+	let four = edit(id, "Milk").body("oat, four\n").share("nina r").value();
 	assert!(
-		db.fast_forward(
-			(id, "# Milk\noat, four\nshare: nina r").into(),
-			"john",
-			&base
-		)
-		.unwrap()
-		.is_none()
+		db.fast_forward((id, four.as_str()).into(), "john", &base)
+			.unwrap()
+			.is_none()
 	);
-	assert_eq!(value_of(&db, id, "john"), edit);
+	assert_eq!(value_of(&db, id, "john"), three);
 
 	// The current words from a reader are not a write she gets to make
 	assert_eq!(
-		db.fast_forward((id, edit).into(), "nina", &base)
+		db.fast_forward((id, three.as_str()).into(), "nina", &base)
 			.map(|v| v.is_some()),
 		Err(DbError::AuthError)
 	);
@@ -896,8 +902,9 @@ fn a_stale_base_carrying_the_current_words_is_not_a_conflict() {
 fn a_delete_with_a_bad_id_changes_nothing() {
 	for _ in 0..20 {
 		let mut db = DB::default();
-		let shared = init_note(&mut db, "# Notes\nshare: nina r");
-		let hidden = init_note(&mut db, "# Private\n");
+		let shared_note = note("Notes").share("nina r");
+		let shared = init_note(&mut db, &shared_note);
+		let hidden = init_note(&mut db, &note("Private"));
 		let missing = Id::default();
 		assert_eq!(
 			db.del_chunk(HashSet::from([shared, missing]), "nina"),
@@ -922,28 +929,39 @@ fn a_delete_with_a_bad_id_changes_nothing() {
 #[test]
 fn a_create_is_the_check_for_its_own_id() {
 	let mut db = DB::default();
-	let id = init_note(&mut db, "# Mine\n");
+	let mine = note("Mine");
+	let id = init_note(&mut db, &mine);
 	assert_eq!(
-		db.create(DBChunk::from((Some(id), "# Theirs\n", "nina")), "nina"),
+		db.create(
+			DBChunk::from((Some(id), edit(id, "Theirs").value().as_str(), "nina")),
+			"nina"
+		),
 		Ok(None),
 		"another user's create on a taken id is taken, not an update refused"
 	);
 	assert_eq!(
-		db.create(DBChunk::from((Some(id), "# Over\n", "john")), "john"),
+		db.create(
+			DBChunk::from((Some(id), edit(id, "Over").value().as_str(), "john")),
+			"john"
+		),
 		Ok(None),
 		"the same user's is taken too — never an overwrite"
 	);
-	assert_eq!(value_of(&db, id, "john"), "# Mine\n");
-	let fresh = Id::default();
+	assert_eq!(value_of(&db, id, "john"), mine.value());
+	let fresh = note("New");
 	assert_eq!(
-		db.create(DBChunk::from((Some(fresh), "# New\n", "nina")), "nina"),
+		db.create(
+			DBChunk::from((Some(fresh.id()), fresh.value().as_str(), "nina")),
+			"nina"
+		),
 		Ok(Some(HashSet::from(["nina".into()]))),
 		"a fresh id lands, and says who to tell"
 	);
-	assert!(db.get_chunk(fresh, "nina").is_some());
+	assert!(db.get_chunk(fresh.id(), "nina").is_some());
+	let no = note("No");
 	assert_eq!(
 		db.create(
-			DBChunk::from((Some(Id::default()), "# No\n", "public")),
+			DBChunk::from((Some(no.id()), no.value().as_str(), "public")),
 			"public"
 		),
 		Err(DbError::AuthError)
@@ -964,21 +982,22 @@ fn a_create_is_the_check_for_its_own_id() {
 #[test]
 fn a_write_member_retypes_a_heading_and_every_save_lands() {
 	let mut db = DB::default();
-	let body = "\nBATHROOM 1\n\n- contact paper\n\nshare: poca w\n";
-	let id = init_note(&mut db, &format!("# THINGS TO DO{body}"));
+	let body = "BATHROOM 1\n\n- contact paper\n";
+	let start = note("THINGS TO DO").body(body).share("poca w");
+	let id = init_note(&mut db, &start);
 	let mut base = fnv1a(&value_of(&db, id, "poca")).to_string();
 
 	// The heading, typed across a dozen saves the way an editor sends them
 	for typed in [
-		"# T",
-		"# Things",
-		"# Things to",
-		"# Things to do",
-		"# Things befi Gigi",
-		"# Things before Gigi",
-		"# Things before Gigi&Diego",
+		"T",
+		"Things",
+		"Things to",
+		"Things to do",
+		"Things befi Gigi",
+		"Things before Gigi",
+		"Things before Gigi&Diego",
 	] {
-		let value = format!("{typed}{body}");
+		let value = edit(id, typed).body(body).share("poca w").value();
 		assert!(
 			db.fast_forward((id, value.as_str()).into(), "poca", &base)
 				.expect("a heading is writing, and `w` grants writing")
@@ -989,25 +1008,33 @@ fn a_write_member_retypes_a_heading_and_every_save_lands() {
 	}
 	assert_eq!(
 		value_of(&db, id, "poca"),
-		format!("# Things before Gigi&Diego{body}"),
+		edit(id, "Things before Gigi&Diego")
+			.body(body)
+			.share("poca w")
+			.value(),
 		"the note carries what was typed — no copy, no refusal"
 	);
 }
 
-/// The two halves of line 1 that a `w` member still may not touch: where
-/// the note lives in somebody else's tree, and who may see it.
+/// The two halves of a note's structure a `w` member still may not touch:
+/// where the note lives in somebody else's tree, and who may see it. Both
+/// live in the block now, and both are read out of it.
 #[test]
 fn a_write_member_may_not_move_a_note_or_reshare_it() {
 	let mut db = DB::default();
-	let parent = "lusab_babad";
+	let parent: Id = "lusab_babad".parse().unwrap();
 	let id = init_note(
 		&mut db,
-		&format!("# Mine -> {parent}\nbody\nshare: poca w\n"),
+		&note("Mine").parent(parent).body("body\n").share("poca w"),
 	);
 
 	assert_eq!(
 		db.set_chunk(
-			(id, "# Mine -> dabab_babab\nbody\nshare: poca w\n").into(),
+			edit(id, "Mine")
+				.parent("dabab_babab".parse().unwrap())
+				.body("body\n")
+				.share("poca w")
+				.chunk("poca"),
 			"poca"
 		),
 		Err(DbError::AuthError),
@@ -1015,7 +1042,11 @@ fn a_write_member_may_not_move_a_note_or_reshare_it() {
 	);
 	assert_eq!(
 		db.set_chunk(
-			(id, "# Mine -> lusab_babad\nbody\nshare: poca a\n").into(),
+			edit(id, "Mine")
+				.parent(parent)
+				.body("body\n")
+				.share("poca a")
+				.chunk("poca"),
 			"poca"
 		),
 		Err(DbError::AuthError),
@@ -1024,7 +1055,11 @@ fn a_write_member_may_not_move_a_note_or_reshare_it() {
 	// …while the heading above them moves freely, parents kept
 	assert!(
 		db.set_chunk(
-			(id, "# Ours -> lusab_babad\nbody\nshare: poca w\n").into(),
+			edit(id, "Ours")
+				.parent(parent)
+				.body("body\n")
+				.share("poca w")
+				.chunk("poca"),
 			"poca"
 		)
 		.is_ok()

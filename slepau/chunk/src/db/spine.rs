@@ -917,6 +917,15 @@ mod tests {
 		);
 	}
 
+	/// A note's bytes under `id`, in the format of record — line 1, a body,
+	/// and a block that names the note's own id ([`crate::test_env::note`])
+	fn v2(id: ChunkId, body: &str) -> String {
+		crate::test_env::note("Notes")
+			.under(id)
+			.body(&format!("{body}\n"))
+			.value()
+	}
+
 	fn chunk_fact(
 		author: &str,
 		op_id: &str,
@@ -947,10 +956,11 @@ mod tests {
 		let (dir_a, dir_b) = (tmp("adopt_a"), tmp("adopt_b"));
 		let (a, b) = (spine_at(&dir_a), spine_at(&dir_b));
 		// A savefile-era row with no fact behind it, on both boxes.
+		let factless: ChunkId = "dabab_babab".parse().unwrap();
 		let mut old = DBData::default();
 		old.chunks.push(Chunk {
-			id: "dabab_babab".parse().unwrap(),
-			value: "# Untouched\n".into(),
+			id: factless,
+			value: v2(factless, "untouched"),
 			owner: "john".into(),
 			created: 1,
 			modified: 1,
@@ -959,16 +969,16 @@ mod tests {
 		b.import(&old).unwrap();
 
 		let id: ChunkId = "lusab_babad".parse().unwrap();
-		let base = common::utils::fnv1a("# Notes\nseed").to_string();
-		let seed = chunk_fact("anna", "babab_babab", id, "# Notes\nseed", None);
+		let base = common::utils::fnv1a(&v2(id, "seed")).to_string();
+		let seed = chunk_fact("anna", "babab_babab", id, &v2(id, "seed"), None);
 		let anna = chunk_fact(
 			"anna",
 			"kajad_babab",
 			id,
-			"# Notes\nanna's",
+			&v2(id, "anna's"),
 			Some(base.clone()),
 		);
-		let john = chunk_fact("john", "lusab_babad", id, "# Notes\njohn's", Some(base));
+		let john = chunk_fact("john", "lusab_babad", id, &v2(id, "john's"), Some(base));
 
 		// The same set, two arrival orders.
 		let (landed_a, _) =

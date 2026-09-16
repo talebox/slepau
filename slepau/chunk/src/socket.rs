@@ -30,7 +30,7 @@ use crate::{
 		self, DB,
 		chunk::{Chunk as ChunkRecord, ChunkId},
 		conflict,
-		dbchunk::DBChunk,
+		dbchunk::{self, DBChunk},
 		def::Landed,
 		ops::{OpId, OpOutcome, Outcome},
 		user_access::Access,
@@ -129,6 +129,10 @@ common::resources! {
 		/// Anything else under a value — refused by name, so a client can't
 		/// take a push for an answer.
 		ValueUnder = "chunks/{id}/value/{under}" (Refused),
+		/// A field edit — title, body, parents — with the note's own block
+		/// kept: the web and the app write fields, never text
+		/// (`docs/notes.md`, "Writes are field-shaped").
+		Patch = "chunks/{id}/patch" (Write),
 		/// The steps back this note has.
 		History = "chunks/{id}/history" (Read),
 		/// One step back: its text, or — with a value — a restore.
@@ -190,6 +194,7 @@ mod table {
 			("chunks/babab_dabab", Chunk::Note),
 			("chunks/babab_dabab/value", Chunk::Value),
 			("chunks/babab_dabab/value/diff", Chunk::ValueDiff),
+			("chunks/babab_dabab/patch", Chunk::Patch),
 			("chunks/babab_dabab/history", Chunk::History),
 			("chunks/babab_dabab/history/0", Chunk::HistoryStep),
 			("views/notes", Chunk::ViewNotes),
@@ -421,6 +426,8 @@ fn dispatch(
 						value,
 						op: m.op,
 						base: m.base,
+						// A whole value is what it is: nothing to assemble
+						applied: None,
 						device: m.device,
 						sig: m.sig,
 						at: m.at,
@@ -438,6 +445,10 @@ fn dispatch(
 				};
 			}
 			// User wants to change a value
+			if let Some(why) = dbchunk::claim_error(&value, id) {
+				log_actor_id("chunk_edit_error", ip.0, user, id.inner().into());
+				return Ok(Some((MessageType::Error, &why).into()));
+			}
 			let db_chunk: DBChunk = (id, value.as_str()).into();
 			// Bound to the `let`: a `match` on the write's result keeps
 			// the guard alive for the whole arm, and the echo's view walk
@@ -467,6 +478,77 @@ fn dispatch(
 			Err(format!(
 				"'{extra}' is not something a value answers; ask for chunks/{id}/value"
 			))
+		},
+
+		// **A field-shaped write** (`docs/notes.md`, "Writes are
+		// field-shaped"). The web and the app never assemble a note: they send
+		// the fields they changed and the base they changed them from, the
+		// server splices them into the note the value already is, and what
+		// goes down the write path is an ordinary value write — same journal,
+		// same base check, same conflict copy. Nothing an editor never held
+		// can be lost by it, because the block it never saw was never sent.
+		Chunk::Patch => {
+			let id = chunk_id(&hit)?;
+			let Some(raw) = m.value.clone() else {
+				return Err(format!(
+					"A patch to {id} carries the fields to change; this one carried \
+					 none."
+				));
+			};
+			let patch: dbchunk::Patch = serde_json::from_str(&raw).map_err(|err| {
+				format!(
+					"That isn't a patch ({err}). A patch is {{title, body, parents, \
+					 base}}."
+				)
+			})?;
+			// The base: the patch's own, or the request's, and two that
+			// disagree mean the client and the entry are two opinions about
+			// one write — said out loud rather than guessed between.
+			let base = match (&patch.base, &m.base) {
+				(Some(a), Some(b)) if a != b => {
+					return Err(format!(
+						"This patch was made against version {a} and the write names \
+						 {b}. One of them is wrong, so nothing was changed."
+					));
+				},
+				(Some(a), _) => Some(a.clone()),
+				(None, b) => b.clone(),
+			};
+			let current = db::read(db)
+				.get_chunk(id, user)
+				.map(|chunk| chunk.chunk().value.clone());
+			if current.is_some() && base.is_none() {
+				return Err(format!(
+					"{id} is already here, so an edit needs the base it was made \
+					 against. Nothing was changed."
+				));
+			}
+			let value = patch.apply(id, current.as_deref())?;
+			return match write_journaled(
+				Write {
+					id,
+					// The entry as it arrived — the patch, and the proof that
+					// covers it — and the value it assembles to beside it.
+					resource: m.resource.clone(),
+					value: raw,
+					applied: Some(value),
+					op: m.op,
+					base,
+					device: m.device,
+					sig: m.sig,
+					at: m.at,
+				},
+				ctx,
+				db,
+				user,
+				ip,
+				staging,
+				staged,
+				&badges,
+			)? {
+				Journaled::Landed(outcome) => outcome_reply(&outcome),
+				Journaled::Refused(why) => error_reply(&why),
+			};
 		},
 
 		// The steps back: `chunks/<id>/history` lists them, `…/<n>` reads
@@ -684,6 +766,12 @@ pub(crate) struct Write {
 	/// locally that is this replica's opinion, and the owner forms its own.
 	pub resource: String,
 	pub value: String,
+	/// What to write, when that is not what arrived. **A field patch**
+	/// (`chunks/{id}/patch`, [`dbchunk::Patch`]) rides as fields and lands
+	/// as the note the server assembles from them: the author's proof covers
+	/// the patch it signed, and this is the block-and-all value it becomes.
+	/// `None` is the ordinary whole-value write, where the two are one.
+	pub applied: Option<String>,
 	pub op: Option<String>,
 	pub base: Option<String>,
 	/// The author's proof, as it arrived: the device's public half, the
@@ -788,6 +876,7 @@ pub(crate) fn write_journaled(
 		id,
 		resource,
 		value,
+		applied,
 		op,
 		base,
 		device,
@@ -841,6 +930,13 @@ pub(crate) fn write_journaled(
 		..
 	} = entry;
 
+	// What is about to be written: the value itself, or — for a field patch
+	// — the note the patch assembles to. The two differ, and every use below
+	// says which it wants: the *entry* is what the author signed, and the
+	// *applied* value is what the note becomes.
+	let patched = applied.is_some();
+	let applied = applied.unwrap_or_else(|| value.clone());
+
 	// 1. A replay: the recorded outcome, relabelled so the client knows
 	// this attempt changed nothing while still learning where it landed
 	if let Some(op) = &op {
@@ -854,6 +950,15 @@ pub(crate) fn write_journaled(
 				..recorded
 			}));
 		}
+	}
+
+	// **Every stored note names its own id** (`docs/notes.md`, "Identity"),
+	// and here is where every write that carries a value passes. The replay
+	// door is above on purpose: an entry that already landed answers what it
+	// answered then. What is checked is the bytes about to be stored — for a
+	// patch, the note it assembled to.
+	if let Some(why) = dbchunk::claim_error(&applied, id) {
+		return Ok(Journaled::Refused(why));
 	}
 
 	// Stamps a landed write with the sequence that will seal it, records
@@ -876,6 +981,18 @@ pub(crate) fn write_journaled(
 	// forever.
 	let fact_op = op.clone().unwrap_or_else(common::socket::mint_op);
 	let journal_base = base.clone();
+	// What the stage journal holds, when that is not the entry as it arrived.
+	// A patch's proof covers the patch's own bytes, and what the owner needs
+	// replayed is not those bytes but the note they assembled to — under the
+	// name the owner knows it by. Wearing the patch's signature on a different
+	// value would hand the owner an entry its own proof refuses, so a patched
+	// write rides home unattributed: what has to land is the write.
+	let (held_resource, held_value, held_device, held_sig) = if patched {
+		(format!("chunks/{id}/value"), applied.clone(), None, None)
+	} else {
+		let device = device.clone();
+		(resource.clone(), value.clone(), device, sig.clone())
+	};
 	let record = |db: &LockedAtomic<DB>, mut outcome: OpOutcome| {
 		match (&staged, staging) {
 			(Some(owner), Some(journal)) => {
@@ -911,11 +1028,11 @@ pub(crate) fn write_journaled(
 							j.accept_write(
 								user,
 								op,
-								&resource,
-								&value,
+								&held_resource,
+								&held_value,
 								journal_base.as_deref(),
-								device.as_deref(),
-								sig.as_deref(),
+								held_device.as_deref(),
+								held_sig.as_deref(),
 								at,
 							)
 							.map_err(|err| {
@@ -962,7 +1079,7 @@ pub(crate) fn write_journaled(
 	// landing in the gap turned the create into an update. An id taken by
 	// anyone's note is taken.
 	let Some(base) = base else {
-		let db_chunk = DBChunk::from((Some(id), value.as_str(), user));
+		let db_chunk = DBChunk::from((Some(id), applied.as_str(), user));
 		let created = db::write(db).create_journaled(db_chunk, user, &fact_op);
 		return match created {
 			Ok(Some(users_to_notify)) => {
@@ -991,7 +1108,7 @@ pub(crate) fn write_journaled(
 	// earlier, a write landing in between was silently overwritten.
 	// Bound the guard to this statement: recording the op below wants
 	// the same lock.
-	let db_chunk: DBChunk = (id, value.as_str()).into();
+	let db_chunk: DBChunk = (id, applied.as_str()).into();
 	let updated = db::write(db).fast_forward_journaled(db_chunk, user, &base, &fact_op);
 	match updated {
 		Ok(Some(applied)) => {
@@ -1035,7 +1152,7 @@ pub(crate) fn write_journaled(
 	let now = common::utils::get_secs();
 	let loser = ChunkRecord {
 		id,
-		value: value.clone(),
+		value: applied.clone(),
 		owner: user.to_owned(),
 		created: now,
 		modified: now,
@@ -1085,7 +1202,13 @@ mod tests {
 	use tokio::sync::broadcast;
 
 	use super::*;
-	use crate::db::conflict::conflict_value;
+	use crate::{db::conflict::conflict_value, test_env::note};
+
+	/// The note `test_setup` seeds: john's, shared with nina. Every write in
+	/// these tests that means "that note, changed" is this fixture with the
+	/// change on it — [`crate::test_env::note`] has the format's rules, and a
+	/// hand-written literal here would be a second copy of them.
+	fn seeded() -> crate::test_env::Fixture { note("Notes").share("nina r") }
 
 	/// Set by `broadcast_edit` if an echo was ever built with the write
 	/// guard still held — see `an_edit_echo_is_built_after_the_guard`.
@@ -1127,7 +1250,7 @@ mod tests {
 		let (tx_resource, rx_resource) = broadcast::channel(16);
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
 		db.wlock()
-			.set_chunk("# Notes\nshare: nina r".into(), "john")
+			.set_chunk(seeded().chunk("john"), "john")
 			.unwrap();
 		(db, SocketCtx::new(tx_resource), rx_resource)
 	}
@@ -1224,7 +1347,7 @@ mod tests {
 		ECHO_UNDER_GUARD.store(false, Ordering::Relaxed);
 		let m = SocketMessage {
 			resource: format!("chunks/{id}/value"),
-			value: Some("# Notes\none\nshare: nina r".into()),
+			value: Some(seeded().under(id).body("one\n").value()),
 			..Default::default()
 		};
 		let r = dispatch(m, &ctx, &db, &user("john"), test_ip())
@@ -1244,7 +1367,7 @@ mod tests {
 		let r = dispatch(
 			write(
 				id,
-				"# Notes\ntwo\nshare: nina r",
+				&seeded().under(id).body("two\n").value(),
 				Some("babab_dabab"),
 				Some(&base),
 			),
@@ -1270,11 +1393,12 @@ mod tests {
 	fn a_loop_is_refused_in_a_sentence() {
 		let (db, ctx, _rx) = test_setup();
 		let id = seed_id(&db);
+		let before = value_of(&db, id);
 		let child = ChunkId::default();
 		dispatch(
 			write(
 				child,
-				&format!("# Child -> {id}\n"),
+				&note("Child").under(child).parent(id).value(),
 				Some("babab_dabab"),
 				None,
 			),
@@ -1285,7 +1409,7 @@ mod tests {
 		)
 		.unwrap()
 		.unwrap();
-		let looped = format!("# Notes -> {child}\nshare: nina r");
+		let looped = seeded().under(id).parent(child).value();
 
 		// The plain door
 		let m = SocketMessage {
@@ -1320,7 +1444,7 @@ mod tests {
 		.unwrap();
 		assert_eq!(r._type, Some(MessageType::Error));
 		assert_eq!(r.value.unwrap_or_default(), why, "both doors say the same");
-		assert_eq!(value_of(&db, id), "# Notes\nshare: nina r", "nothing moved");
+		assert_eq!(value_of(&db, id), before, "nothing moved");
 	}
 
 	/// `chunks/<id>/value/diff` is the name a diff is *pushed* under, never
@@ -1345,6 +1469,7 @@ mod tests {
 		assert!(!why.contains("Notes"), "never the value: {why}");
 
 		// A write past `value` is refused the same way, and nothing moves
+		let before = value_of(&db, id);
 		let m = SocketMessage {
 			resource: format!("chunks/{id}/value/diff"),
 			value: Some("# Overwritten\n".into()),
@@ -1352,7 +1477,7 @@ mod tests {
 		};
 		dispatch(m, &ctx, &db, &user("john"), test_ip())
 			.expect_err("a write past value is refused");
-		assert_eq!(value_of(&db, id), "# Notes\nshare: nina r", "nothing moved");
+		assert_eq!(value_of(&db, id), before, "nothing moved");
 
 		// The sibling: a step back with something after it
 		dispatch(
@@ -1371,8 +1496,9 @@ mod tests {
 	fn a_create_uses_the_client_minted_id() {
 		let (db, ctx, mut rx) = test_setup();
 		let id = ChunkId::default();
+		let value = note("Offline").under(id).value();
 		let r = dispatch(
-			write(id, "# Offline\n", Some("babab_dabab"), None),
+			write(id, &value, Some("babab_dabab"), None),
 			&ctx,
 			&db,
 			&user("john"),
@@ -1384,7 +1510,7 @@ mod tests {
 			value_json(&r),
 			json!({"outcome": "created", "id": id.to_quint()})
 		);
-		assert_eq!(value_of(&db, id), "# Offline\n");
+		assert_eq!(value_of(&db, id), value);
 		// Access changed for john, so his views get a ping
 		let ping = rx.try_recv().unwrap();
 		assert_eq!(ping.message.resource, "chunks");
@@ -1394,13 +1520,19 @@ mod tests {
 	fn a_replayed_op_applies_once() {
 		let (db, ctx, _rx) = test_setup();
 		let id = ChunkId::default();
-		let m = write(id, "# Offline\n", Some("babab_dabab"), None);
+		let offline = note("Offline").under(id).value();
+		let m = write(id, &offline, Some("babab_dabab"), None);
 		dispatch(m.clone(), &ctx, &db, &user("john"), test_ip()).unwrap();
 
 		// The retry after an ambiguous failure carries the same op. Even
 		// with a different value it must not apply again.
 		let r = dispatch(
-			write(id, "# Sent twice\n", Some("babab_dabab"), None),
+			write(
+				id,
+				&note("Sent twice").under(id).value(),
+				Some("babab_dabab"),
+				None,
+			),
 			&ctx,
 			&db,
 			&user("john"),
@@ -1413,7 +1545,7 @@ mod tests {
 			value_json(&r),
 			json!({"outcome": "duplicate", "id": id.to_quint()})
 		);
-		assert_eq!(value_of(&db, id), "# Offline\n");
+		assert_eq!(value_of(&db, id), offline);
 	}
 
 	#[test]
@@ -1429,7 +1561,12 @@ mod tests {
 			staged: false,
 		});
 		let r = dispatch(
-			write(id, "# Sent twice\n", Some("babab_dabab"), Some("1")),
+			write(
+				id,
+				&seeded().under(id).body("twice\n").value(),
+				Some("babab_dabab"),
+				Some("1"),
+			),
 			&ctx,
 			&db,
 			&user("john"),
@@ -1458,7 +1595,12 @@ mod tests {
 
 		let id = ChunkId::default();
 		let r = dispatch(
-			write(id, "# Offline\n", Some("babab_dabab"), None),
+			write(
+				id,
+				&note("Offline").under(id).value(),
+				Some("babab_dabab"),
+				None,
+			),
 			&ctx,
 			&db,
 			&user("john"),
@@ -1477,7 +1619,12 @@ mod tests {
 		let (db, ctx, _rx) = test_setup();
 		let id = ChunkId::default();
 		dispatch(
-			write(id, "# John's\n", Some("babab_dabab"), None),
+			write(
+				id,
+				&note("John's").under(id).value(),
+				Some("babab_dabab"),
+				None,
+			),
 			&ctx,
 			&db,
 			&user("john"),
@@ -1487,7 +1634,12 @@ mod tests {
 		// nina minting the same op id is a different write entirely; the id
 		// is taken, so she re-mints
 		let r = dispatch(
-			write(id, "# Nina's\n", Some("babab_dabab"), None),
+			write(
+				id,
+				&note("Nina's").under(id).value(),
+				Some("babab_dabab"),
+				None,
+			),
 			&ctx,
 			&db,
 			&user("nina"),
@@ -1503,8 +1655,14 @@ mod tests {
 	fn a_create_on_a_taken_id_is_refused() {
 		let (db, ctx, _rx) = test_setup();
 		let id = seed_id(&db);
+		let before = value_of(&db, id);
 		let r = dispatch(
-			write(id, "# Mine now\n", Some("babab_dabab"), None),
+			write(
+				id,
+				&note("Mine now").under(id).value(),
+				Some("babab_dabab"),
+				None,
+			),
 			&ctx,
 			&db,
 			&user("john"),
@@ -1513,7 +1671,7 @@ mod tests {
 		.unwrap()
 		.unwrap();
 		assert_eq!(value_json(&r), json!("IdTaken"));
-		assert_eq!(value_of(&db, id), "# Notes\nshare: nina r");
+		assert_eq!(value_of(&db, id), before);
 		// Refused writes aren't recorded: the client re-mints and retries
 		assert_eq!(db.rlock().op_seen("john", "babab_dabab"), None);
 	}
@@ -1521,10 +1679,11 @@ mod tests {
 	#[test]
 	fn an_edit_against_an_unknown_id_is_not_found() {
 		let (db, ctx, _rx) = test_setup();
+		let id = ChunkId::default();
 		let r = dispatch(
 			write(
-				ChunkId::default(),
-				"# Ghost\n",
+				id,
+				&note("Ghost").under(id).value(),
 				Some("babab_dabab"),
 				Some("1"),
 			),
@@ -1542,9 +1701,9 @@ mod tests {
 	fn a_matching_base_fast_forwards() {
 		let (db, ctx, mut rx) = test_setup();
 		let id = seed_id(&db);
-		let value = "# Notes\nHello :)\nshare: nina r";
+		let value = seeded().under(id).body("Hello :)\n").value();
 		let r = dispatch(
-			write(id, value, Some("babab_dabab"), Some(&base_of(&db, id))),
+			write(id, &value, Some("babab_dabab"), Some(&base_of(&db, id))),
 			&ctx,
 			&db,
 			&user("john"),
@@ -1577,7 +1736,7 @@ mod tests {
 		let r = dispatch(
 			write(
 				id,
-				"# Notes\nwritten on the train\nshare: nina r",
+				&seeded().under(id).body("written on the train\n").value(),
 				Some("babab_dabab"),
 				Some(&fnv1a("something else").to_string()),
 			),
@@ -1602,6 +1761,11 @@ mod tests {
 		let copy = db.rlock().get_chunk(copy_id, "john").unwrap();
 		assert_eq!(copy.chunk().owner, "john");
 		assert!(copy.chunk().value.contains("written on the train"));
+		assert_eq!(
+			crate::db::dbchunk::claim_of(&copy.chunk().value).as_deref(),
+			Some(copy_id.to_quint().as_str()),
+			"the copy names itself, never the note it forked from"
+		);
 		assert_eq!(
 			copy.get_prop::<String>(CONFLICT_OF).as_deref(),
 			Some(id.to_quint().as_str())
@@ -1637,7 +1801,12 @@ mod tests {
 		let stale = fnv1a("something else").to_string();
 		for op in ["babab_dabab", "lusab_babad"] {
 			dispatch(
-				write(id, "# Notes\ndraft\nshare: nina r", Some(op), Some(&stale)),
+				write(
+					id,
+					&seeded().under(id).body("draft\n").value(),
+					Some(op),
+					Some(&stale),
+				),
 				&ctx,
 				&db,
 				&user("john"),
@@ -1660,7 +1829,7 @@ mod tests {
 		let r = dispatch(
 			write(
 				id,
-				"# Notes\nnina was here\nshare: nina r",
+				&seeded().under(id).body("nina was here\n").value(),
 				Some("babab_dabab"),
 				Some(&fnv1a("something else").to_string()),
 			),
@@ -1680,9 +1849,15 @@ mod tests {
 		let (db, ctx, _rx) = test_setup();
 		// The op lands in the dedupe ring and in a copy's title, so it
 		// can't be arbitrary client text
+		let id = seed_id(&db);
 		assert_eq!(
 			dispatch(
-				write(seed_id(&db), "# x\n", Some("../../etc/passwd"), None),
+				write(
+					id,
+					&note("x").under(id).value(),
+					Some("../../etc/passwd"),
+					None
+				),
 				&ctx,
 				&db,
 				&user("john"),
@@ -1700,7 +1875,7 @@ mod tests {
 		let r = dispatch(
 			write(
 				id,
-				"# Notes\nstale\nshare: nina r",
+				&seeded().under(id).body("stale\n").value(),
 				None,
 				Some(&fnv1a("something else").to_string()),
 			),
@@ -1726,7 +1901,7 @@ mod tests {
 		let r = dispatch(
 			signed_write(
 				id,
-				"# Notes\ntent\nshare: nina r",
+				&seeded().under(id).body("tent\n").value(),
 				"babab_dabab",
 				Some(&base),
 				&key,
@@ -1754,14 +1929,14 @@ mod tests {
 		let before = value_of(&db, id);
 		let mut m = signed_write(
 			id,
-			"# Notes\ntent\nshare: nina r",
+			&seeded().under(id).body("tent\n").value(),
 			"babab_dabab",
 			Some(&base_of(&db, id)),
 			&key,
 		);
 		// Somebody rewrites the note on the way home. The signature covers
 		// the value, so it stops covering this one.
-		m.value = Some("# Notes\nno tent\nshare: nina r".into());
+		m.value = Some(seeded().under(id).body("no tent\n").value());
 
 		let err = dispatch(m, &ctx, &db, &user("john"), test_ip()).unwrap_err();
 		assert!(err.contains("prove"), "{err}");
@@ -1783,7 +1958,7 @@ mod tests {
 		let err = dispatch(
 			signed_write(
 				id,
-				"# Notes\ntent\nshare: nina r",
+				&seeded().under(id).body("tent\n").value(),
 				"babab_dabab",
 				Some(&base_of(&db, id)),
 				&key,
@@ -1808,7 +1983,7 @@ mod tests {
 		let r = dispatch(
 			signed_write(
 				id,
-				"# Notes\ntent\nshare: nina r",
+				&seeded().under(id).body("tent\n").value(),
 				"babab_dabab",
 				Some(&base_of(&db, id)),
 				&key,
@@ -1833,7 +2008,7 @@ mod tests {
 		let r = dispatch(
 			write(
 				id,
-				"# Notes\ntent\nshare: nina r",
+				&seeded().under(id).body("tent\n").value(),
 				Some("babab_dabab"),
 				Some(&base_of(&db, id)),
 			),
@@ -1860,7 +2035,7 @@ mod tests {
 		dispatch(
 			write(
 				id,
-				"# Notes\nstale\nshare: nina r",
+				&seeded().under(id).body("stale\n").value(),
 				Some("babab_dabab"),
 				Some(&fnv1a("something else").to_string()),
 			),
@@ -1895,17 +2070,415 @@ mod tests {
 	#[test]
 	fn conflict_value_keeps_existing_parents() {
 		let original: ChunkId = "lusab_babad".parse().unwrap();
-		let v = conflict_value("# Note -> kajir_kajir\nbody\n", original, "babab_dabab");
+		let copy: ChunkId = "dabab_babab".parse().unwrap();
+		let kajir: ChunkId = "kajir_kajir".parse().unwrap();
+		let v = conflict_value(
+			&note("Note")
+				.parent(kajir)
+				.body("body\n")
+				.under(original)
+				.value(),
+			original,
+			copy,
+			"babab_dabab",
+		);
 		assert_eq!(
 			v,
-			"# Note (babab_dabab) -> kajir_kajir, lusab_babad\nbody\nconflict_of: lusab_babad\n"
+			note("Note (babab_dabab)")
+				.under(copy)
+				.parents(&[kajir, original])
+				.body("body\n")
+				.conflict_of(original)
+				.value()
 		);
-		// A value with no title line still gets a parent and a marker
-		let v = conflict_value("just text", original, "babab_dabab");
+		// A value with no title line still gets a parent, a claim and a marker
+		let v = conflict_value("just text", original, copy, "babab_dabab");
 		assert_eq!(
 			v,
-			"# Conflict (babab_dabab) -> lusab_babad\njust text\nconflict_of: lusab_babad\n"
+			note("Conflict (babab_dabab)")
+				.under(copy)
+				.parent(original)
+				.body("just text")
+				.conflict_of(original)
+				.value()
 		);
+	}
+
+	// The claim: every stored note names its own id (`docs/notes.md`,
+	// "Identity"), on every door that carries a value.
+
+	/// **A write that doesn't name its note is refused, loudly.** A value
+	/// with no claim and a claim for somebody else's note are two different
+	/// mistakes and both get a sentence; neither moves a byte, and neither
+	/// spends the op, so the client can fix it and send it again.
+	#[test]
+	fn a_write_that_doesnt_name_its_note_is_refused() {
+		let (db, ctx, _rx) = test_setup();
+		let id = seed_id(&db);
+		let before = value_of(&db, id);
+
+		// No claim, on the plain door
+		let m = SocketMessage {
+			resource: format!("chunks/{id}/value"),
+			value: Some("# Notes\nno claim at all\n".into()),
+			..Default::default()
+		};
+		let r = dispatch(m, &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(r._type, Some(MessageType::Error));
+		let why = r.value.clone().unwrap_or_default();
+		assert!(why.contains("doesn't say which note it is"), "{why}");
+		assert!(
+			why.contains(&id.to_quint()),
+			"and says which id it wanted: {why}"
+		);
+
+		// …and the journaled one, in the same words
+		let r = dispatch(
+			write(
+				id,
+				"# Notes\nno claim\n",
+				Some("babab_dabab"),
+				Some(&base_of(&db, id)),
+			),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(r._type, Some(MessageType::Error));
+		assert_eq!(r.value.unwrap_or_default(), why, "both doors say the same");
+
+		// A claim that disagrees with the note being written
+		let other = ChunkId::default();
+		let r = dispatch(
+			write(
+				id,
+				&note("Notes").under(other).value(),
+				Some("dabab_babab"),
+				Some(&base_of(&db, id)),
+			),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(r._type, Some(MessageType::Error));
+		let why = r.value.unwrap_or_default();
+		assert!(why.contains(&other.to_quint()), "names the claim: {why}");
+		assert!(why.contains(&id.to_quint()), "and the note: {why}");
+
+		assert_eq!(value_of(&db, id), before, "nothing moved");
+		assert_eq!(
+			db.rlock().op_seen("john", "babab_dabab"),
+			None,
+			"a refused write is not recorded — the client fixes it and re-sends"
+		);
+	}
+
+	// **The field patch** (`chunks/{id}/patch`, `docs/notes.md`, "Writes are
+	// field-shaped"): the fields a client changed, and the block it never saw
+	// kept the way it was.
+
+	/// One patch, as a socket message
+	fn patch(id: ChunkId, fields: Value) -> SocketMessage {
+		SocketMessage {
+			resource: format!("chunks/{id}/patch"),
+			value: Some(fields.to_string()),
+			..Default::default()
+		}
+	}
+
+	/// **A patch edits the fields and nothing else.** The title, the body and
+	/// the parents are the client's; the claim, the shares and every prop the
+	/// editor was never shown come through untouched.
+	#[test]
+	fn a_patch_edits_the_fields_and_keeps_the_block() {
+		let (db, ctx, _rx) = test_setup();
+		let id = seed_id(&db);
+		let start = note("Notes")
+			.share("nina r")
+			.under(id)
+			.prop("album", "v1")
+			.body("the old words\n");
+		let base = start.value();
+		dispatch(
+			SocketMessage {
+				resource: format!("chunks/{id}/value"),
+				value: Some(base.clone()),
+				..Default::default()
+			},
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap();
+
+		let span: ChunkId = "kajir_kajir".parse().unwrap();
+		let r = dispatch(
+			patch(
+				id,
+				json!({
+					"title": "Notes for the trip",
+					"parents": [span.to_quint()],
+					"base": fnv1a(&base).to_string(),
+				}),
+			),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(value_json(&r)["outcome"], "applied");
+
+		let after = value_of(&db, id);
+		assert!(after.starts_with("# Notes for the trip\n"), "{after}");
+		for kept in [
+			"the old words",
+			"share: nina r",
+			&format!("id: {id}"),
+			&format!("parents: {span}"),
+			"album: v1",
+		] {
+			assert!(after.contains(kept), "'{kept}' was lost:\n{after}");
+		}
+		// The body is a field like any other, and replacing it never reflows
+		// what it didn't come for
+		let r = dispatch(
+			patch(
+				id,
+				json!({
+					"body": "the new words\n",
+					"base": fnv1a(&after).to_string(),
+				}),
+			),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(value_json(&r)["outcome"], "applied");
+		let after = value_of(&db, id);
+		assert!(after.contains("the new words"), "{after}");
+		assert!(!after.contains("the old words"), "{after}");
+		for kept in ["share: nina r", "album: v1", &format!("id: {id}")] {
+			assert!(after.contains(kept), "'{kept}' was lost:\n{after}");
+		}
+
+		// …and the view hands a client the fields, never the block
+		let r = dispatch(
+			msg(&format!("chunks/{id}")),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		let v = value_json(&r);
+		assert_eq!(v["body"], json!("the new words\n"));
+		assert_eq!(v["props"]["title"], json!("Notes for the trip"));
+		assert_eq!(v["props"]["parents"], json!([span.to_quint()]));
+		assert_eq!(v["props"]["album"], json!("v1"));
+	}
+
+	/// **A patch of a version that moved on is a conflict copy**, exactly as a
+	/// whole-value write would be: the base is what decides, not the shape of
+	/// the request.
+	#[test]
+	fn a_stale_patch_makes_a_conflict_copy() {
+		let (db, ctx, _rx) = test_setup();
+		let id = seed_id(&db);
+		let r = dispatch(
+			patch(
+				id,
+				json!({
+					"title": "Mine",
+					"base": fnv1a("something else").to_string(),
+				}),
+			),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		let out = value_json(&r);
+		assert_eq!(out["outcome"], "conflict");
+		let copy: ChunkId = out["conflict_id"].as_str().unwrap().parse().unwrap();
+		let copy = db.rlock().get_chunk(copy, "john").unwrap();
+		assert!(copy.chunk().value.starts_with("# Mine ("));
+		assert!(
+			copy.chunk().value.contains("share: nina r"),
+			"the copy is assembled from the note, shares and all: {}",
+			copy.chunk().value
+		);
+		assert_eq!(
+			crate::db::dbchunk::claim_of(&copy.chunk().value),
+			Some(copy.chunk().id.to_quint())
+		);
+	}
+
+	/// **A patch can be a birth.** A field editor creating a note sends the
+	/// fields and the id it minted (the path names it); the block the note is
+	/// born with is built, claim and all.
+	#[test]
+	fn a_patch_on_an_unknown_id_is_a_create() {
+		let (db, ctx, _rx) = test_setup();
+		let id = ChunkId::default();
+		let r = dispatch(
+			patch(id, json!({"title": "New", "body": "from the app\n"})),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(value_json(&r)["outcome"], "created");
+		assert_eq!(
+			value_of(&db, id),
+			note("New").under(id).body("from the app\n").value()
+		);
+	}
+
+	/// What a patch refuses, and it refuses all of it: a body that isn't a
+	/// patch at all, a field this door doesn't know, a parent that isn't an id,
+	/// an edit that names no version, and a note with no title to be born with.
+	#[test]
+	fn a_patch_that_asks_for_something_else_is_refused() {
+		let (db, ctx, _rx) = test_setup();
+		let id = seed_id(&db);
+		let before = value_of(&db, id);
+		let base = base_of(&db, id);
+
+		// Not JSON at all
+		let r = dispatch(
+			SocketMessage {
+				resource: format!("chunks/{id}/patch"),
+				value: Some("just words".into()),
+				..Default::default()
+			},
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.expect_err("a patch is a JSON object; anything else is refused");
+		assert!(r.contains("patch"), "{r}");
+
+		// A field this door doesn't have: `id` and the shares are the server's
+		// to keep, and a client that thinks otherwise is told so
+		let r = dispatch(
+			patch(id, json!({"id": "babab_dabab", "base": base})),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.expect_err("an unknown field is refused by name");
+		assert!(r.contains("id"), "{r}");
+
+		// A parent that is not an id
+		let r = dispatch(
+			patch(id, json!({"parents": ["nina"], "base": base})),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.expect_err("parents are ids");
+		assert!(r.contains("nina"), "{r}");
+
+		// An edit that names no version
+		let r = dispatch(
+			patch(id, json!({"title": "Overwrite"})),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.expect_err("an edit needs the base it was made against");
+		assert!(r.contains("base"), "{r}");
+
+		// A birth with no title
+		let r = dispatch(
+			patch(
+				ChunkId::default(),
+				json!({"body": "words without a line 1\n"}),
+			),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.expect_err("a new note needs a title");
+		assert!(r.contains("title"), "{r}");
+
+		assert_eq!(value_of(&db, id), before, "nothing moved");
+	}
+
+	/// **A patch is a write like any other** — it lands in the history, in the
+	/// dedupe ring and in the echo, because what goes down the write path is a
+	/// value write and not a second kind of edit.
+	#[test]
+	fn a_patch_seals_and_echoes_like_any_write() {
+		let (db, ctx, mut rx) = test_setup();
+		let id = seed_id(&db);
+		let r = dispatch(
+			SocketMessage {
+				op: Some("babab_dabab".into()),
+				..patch(id, json!({"title": "Renamed", "base": base_of(&db, id)}))
+			},
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(value_json(&r)["outcome"], "applied");
+		let diff = rx.try_recv().unwrap();
+		assert_eq!(diff.message.resource, format!("chunks/{id}/value/diff"));
+		let view = rx.try_recv().unwrap();
+		assert_eq!(view.message.resource, format!("chunks/{id}"));
+		assert_eq!(value_json(&view.message)["props"]["title"], "Renamed");
+
+		// It is a step back, and the op is spent
+		let guard = db.rlock();
+		let steps = guard.history(id, "john").unwrap();
+		assert_eq!(steps.len(), 1, "the value it replaced is one step back");
+		assert!(guard.op_seen("john", "babab_dabab").is_some());
+		drop(guard);
+
+		// …and re-sending it is a duplicate, not a second edit
+		let r = dispatch(
+			SocketMessage {
+				op: Some("babab_dabab".into()),
+				..patch(
+					id,
+					json!({"title": "Renamed twice", "base": base_of(&db, id)}),
+				)
+			},
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(value_json(&r)["outcome"], "duplicate");
 	}
 
 	#[test]
@@ -1956,11 +2529,14 @@ mod tests {
 		.unwrap();
 		let v = value_json(&r);
 		assert_eq!(v["owner"], "john");
-		// The Edit view doesn't include the value itself, just its hash
+		// The Edit view doesn't include the value itself, just its hash — and
+		// the body, as a field, because the editor opens on it
 		assert!(v.get("value").is_none());
+		assert_eq!(v["body"], json!(""));
+		assert_eq!(v["props"]["title"], json!("Notes"));
 		assert_eq!(
 			v["value_hash"],
-			json!(common::utils::fnv1a("# Notes\nshare: nina r").to_string())
+			json!(common::utils::fnv1a(&value_of(&db, id)).to_string())
 		);
 	}
 
@@ -1981,7 +2557,7 @@ mod tests {
 			if expected {
 				assert_eq!(
 					serde_json::from_str::<String>(r.value.as_deref().unwrap()).unwrap(),
-					"# Notes\nshare: nina r",
+					value_of(&db, id),
 					"{who} should read the value"
 				);
 			} else {
@@ -2043,10 +2619,11 @@ mod tests {
 		let (db, ctx, mut rx) = test_setup();
 		let id = seed_id(&db);
 		let everyone = Some(HashSet::from(["john".to_string(), "nina".to_string()]));
+		let value = seeded().under(id).body("Hello :)\n").value();
 
 		let m = SocketMessage {
 			resource: format!("chunks/{id}/value"),
-			value: Some("# Notes\nHello :)\nshare: nina r".into()),
+			value: Some(value.clone()),
 			..Default::default()
 		};
 		let r = dispatch(m, &ctx, &db, &user("john"), test_ip())
@@ -2055,15 +2632,22 @@ mod tests {
 		assert_eq!(r._type, Some(MessageType::Ok));
 
 		// DB was updated
-		assert_eq!(value_of(&db, id), "# Notes\nHello :)\nshare: nina r");
+		assert_eq!(value_of(&db, id), value);
 
 		// First broadcast: the diff, scoped to users with access
 		let diff = rx.try_recv().unwrap();
 		assert_eq!(diff.message.resource, format!("chunks/{id}/value/diff"));
 		assert_eq!(diff.users, everyone);
-		assert_eq!(
-			serde_json::from_str::<Vec<String>>(&diff.message.value.unwrap()).unwrap(),
-			vec!["K1", "AHello :)", "K1"]
+		let ops = serde_json::from_str::<Vec<String>>(&diff.message.value.unwrap()).unwrap();
+		assert!(
+			ops.contains(&"AHello :)".to_string()),
+			"the new body line is the one insert: {ops:?}"
+		);
+		assert!(
+			!ops
+				.iter()
+				.any(|op| op.starts_with('A') && op.contains("id:")),
+			"the block never moved: {ops:?}"
 		);
 
 		// Second broadcast: the full view, same scoping, with the new value's hash
@@ -2073,8 +2657,9 @@ mod tests {
 		let v: Value = serde_json::from_str(&view.message.value.unwrap()).unwrap();
 		assert_eq!(
 			v["value_hash"],
-			json!(common::utils::fnv1a("# Notes\nHello :)\nshare: nina r").to_string())
+			json!(common::utils::fnv1a(&value_of(&db, id)).to_string())
 		);
+		assert_eq!(v["body"], json!("Hello :)\n"));
 
 		// Access didn't change, so no "chunks" list ping
 		assert!(rx.try_recv().is_err());
@@ -2087,9 +2672,10 @@ mod tests {
 	fn history_lists_reads_and_restores_over_the_socket() {
 		let (db, ctx, mut rx) = test_setup();
 		let id = seed_id(&db);
+		let before = value_of(&db, id);
 		let edit = SocketMessage {
 			resource: format!("chunks/{id}/value"),
-			value: Some("# Notes\nHello :)\nshare: nina r".into()),
+			value: Some(seeded().under(id).body("Hello :)\n").value()),
 			..Default::default()
 		};
 		dispatch(edit, &ctx, &db, &user("john"), test_ip()).unwrap();
@@ -2121,7 +2707,7 @@ mod tests {
 		)
 		.unwrap()
 		.unwrap();
-		assert_eq!(value_json(&r), json!("# Notes\nshare: nina r"));
+		assert_eq!(value_json(&r), json!(before));
 
 		// Nobody else sees it at all
 		let r = dispatch(
@@ -2145,7 +2731,7 @@ mod tests {
 			.unwrap()
 			.unwrap();
 		assert_eq!(r._type, Some(MessageType::Ok));
-		assert_eq!(value_of(&db, id), "# Notes\nshare: nina r");
+		assert_eq!(value_of(&db, id), before);
 		// …broadcast like the edit it is: the diff, then the view
 		let diff = rx.try_recv().unwrap();
 		assert_eq!(diff.message.resource, format!("chunks/{id}/value/diff"));
@@ -2170,6 +2756,7 @@ mod tests {
 	fn views_trash_lists_what_was_deleted() {
 		let (db, ctx, _rx) = test_setup();
 		let id = seed_id(&db);
+		let before = value_of(&db, id);
 		let r = dispatch(msg("views/trash"), &ctx, &db, &user("john"), test_ip())
 			.unwrap()
 			.unwrap();
@@ -2198,7 +2785,7 @@ mod tests {
 			.unwrap()
 			.unwrap();
 		assert_eq!(r._type, Some(MessageType::Ok));
-		assert_eq!(value_of(&db, id), "# Notes\nshare: nina r");
+		assert_eq!(value_of(&db, id), before);
 		let r = dispatch(msg("views/trash"), &ctx, &db, &user("john"), test_ip())
 			.unwrap()
 			.unwrap();
@@ -2209,9 +2796,10 @@ mod tests {
 	fn edit_without_access_errors() {
 		let (db, ctx, _rx) = test_setup();
 		let id = seed_id(&db);
+		let before = value_of(&db, id);
 		let m = SocketMessage {
 			resource: format!("chunks/{id}/value"),
-			value: Some("# Hacked".into()),
+			value: Some(seeded().under(id).body("hacked\n").value()),
 			..Default::default()
 		};
 		let r = dispatch(m, &ctx, &db, &user("poca"), test_ip())
@@ -2219,7 +2807,7 @@ mod tests {
 			.unwrap();
 		assert_eq!(r._type, Some(MessageType::Error));
 		// And the value is untouched
-		assert_eq!(value_of(&db, id), "# Notes\nshare: nina r");
+		assert_eq!(value_of(&db, id), before);
 	}
 
 	#[test]
@@ -2273,9 +2861,9 @@ mod tests {
 
 	/// Seeds a chunk shared with `public`, returns its id
 	fn seed_public(db: &LockedAtomic<DB>) -> ChunkId {
-		let chunk: DBChunk = "# Public\nHello world\nshare: public r".into();
-		let id = chunk.chunk().id;
-		db.wlock().set_chunk(chunk, "john").unwrap();
+		let fixture = note("Public").body("Hello world\n").share("public r");
+		let id = fixture.id();
+		db.wlock().set_chunk(fixture.chunk("john"), "john").unwrap();
 		id
 	}
 
@@ -2351,7 +2939,13 @@ mod tests {
 		let r = dispatch(
 			SocketMessage {
 				resource: format!("chunks/{id}/value"),
-				value: Some("# Public\ndefaced\nshare: public r".into()),
+				value: Some(
+					note("Public")
+						.under(id)
+						.body("defaced\n")
+						.share("public r")
+						.value(),
+				),
 				..Default::default()
 			},
 			&ctx,
@@ -2365,7 +2959,12 @@ mod tests {
 
 		let base = base_of(&db, id);
 		let r = dispatch(
-			write(id, "# Public\ndefaced\n", Some("babab_dabab"), Some(&base)),
+			write(
+				id,
+				&note("Public").under(id).body("defaced\n").value(),
+				Some("babab_dabab"),
+				Some(&base),
+			),
 			&ctx,
 			&db,
 			&user("public"),
@@ -2377,8 +2976,14 @@ mod tests {
 
 		// A create, too — an unknown id is the one write that doesn't need
 		// access to anything that already exists
+		let theirs = ChunkId::default();
 		let r = dispatch(
-			write(ChunkId::default(), "# Theirs\n", Some("babab_dabaf"), None),
+			write(
+				theirs,
+				&note("Theirs").under(theirs).value(),
+				Some("babab_dabaf"),
+				None,
+			),
 			&ctx,
 			&db,
 			&user("public"),
@@ -2446,7 +3051,7 @@ mod tests {
 		let r = staged_dispatch(
 			write(
 				id,
-				"# Packing list\ntent\n",
+				&note("Packing list").under(id).body("tent\n").value(),
 				Some("babab_dabab"),
 				Some(&base),
 			),
@@ -2489,7 +3094,7 @@ mod tests {
 		staged_dispatch(
 			write(
 				id,
-				"# Packing list\ntent\n",
+				&note("Packing list").under(id).body("tent\n").value(),
 				Some("babab_dabab"),
 				Some(&base),
 			),
@@ -2531,7 +3136,7 @@ mod tests {
 		staged_dispatch(
 			write(
 				id,
-				"# Packing list\ntent\n",
+				&note("Packing list").under(id).body("tent\n").value(),
 				Some("babab_dabab"),
 				Some(&base),
 			),
@@ -2588,7 +3193,7 @@ mod tests {
 		staged_dispatch(
 			signed_write(
 				id,
-				"# Notes\ntent\nshare: nina r",
+				&seeded().under(id).body("tent\n").value(),
 				"babab_dabab",
 				Some(&base),
 				&key,
@@ -2618,7 +3223,7 @@ mod tests {
 		let err = super::dispatch(
 			write(
 				id,
-				"# Nowhere\n",
+				&note("Nowhere").under(id).value(),
 				Some("babab_dabab"),
 				Some(&base_of(&db, id)),
 			),
@@ -2742,7 +3347,11 @@ mod tests {
 		staged_dispatch(
 			write(
 				shared,
-				"# Trip\nshare: john r\ntent\n",
+				&note("Trip")
+					.under(shared)
+					.share("john r")
+					.body("tent\n")
+					.value(),
 				Some("babab_dabaf"),
 				None,
 			),
@@ -2753,7 +3362,12 @@ mod tests {
 		)
 		.unwrap();
 		staged_dispatch(
-			write(private, "# Diary\nmine alone\n", Some("babab_dabag"), None),
+			write(
+				private,
+				&note("Diary").under(private).body("mine alone\n").value(),
+				Some("babab_dabag"),
+				None,
+			),
 			&ctx,
 			&db,
 			&user("anna"),
@@ -2810,7 +3424,11 @@ mod tests {
 		staged_dispatch(
 			write(
 				id,
-				"# Trip\nshare: john r\ntent\n",
+				&note("Trip")
+					.under(id)
+					.share("john r")
+					.body("tent\n")
+					.value(),
 				Some("babab_dabaf"),
 				None,
 			),
@@ -2838,7 +3456,12 @@ mod tests {
 		let (db, ctx, _rx) = test_setup();
 		let id = ChunkId::from(47u32);
 		dispatch(
-			write(id, "# Offline\n", Some("babab_dabaf"), None),
+			write(
+				id,
+				&note("Offline").under(id).value(),
+				Some("babab_dabaf"),
+				None,
+			),
 			&ctx,
 			&db,
 			&user("john"),
@@ -2929,7 +3552,7 @@ mod tests {
 				"anna",
 				id,
 				"babab_dabah",
-				"# Notes\n",
+				&note("Notes").under(id).value(),
 				Some(&annas),
 			)],
 		});
@@ -2949,16 +3572,17 @@ mod tests {
 	fn a_carriers_own_entries_land_as_a_journaled_socket_write_would() {
 		let (db, ctx, _rx) = test_setup();
 		let id = ChunkId::from(45u32);
+		let value = note("Mine").under(id).value();
 		let cargo = Cargo {
 			dataset: String::new(),
-			entries: vec![carried("john", id, "babab_dabaf", "# Mine\n", None)],
+			entries: vec![carried("john", id, "babab_dabaf", &value, None)],
 		};
 		let landings = cargo_as(&db, &ctx, "john", &cargo);
 		assert_eq!(
 			landings.landings[0].outcome,
 			Some(client::journal::Outcome::Created)
 		);
-		assert_eq!(value_of(&db, id), "# Mine\n");
+		assert_eq!(value_of(&db, id), value);
 
 		// Re-sent after an ambiguous failure, the same op is a duplicate —
 		// the dedupe is the socket's own ring, not a union-shaped second one.
@@ -3005,10 +3629,13 @@ mod tests {
 		let fence = flipped(&dir);
 		let id = ChunkId::from(46u32);
 
+		// A carried entry is a whole value, and every value names its note
+		// (`docs/notes.md`, "Identity") — even one this box won't take.
+		let value = note("Notes").under(id).value();
 		let err = super::dispatch(
 			union_msg("union/cargo", &Cargo {
 				dataset: String::new(),
-				entries: vec![carried("john", id, "babab_dabaf", "# Notes\n", None)],
+				entries: vec![carried("john", id, "babab_dabaf", &value, None)],
 			}),
 			&ctx,
 			&db,
@@ -3094,7 +3721,13 @@ mod tests {
 		let r = super::dispatch(
 			union_msg("union/cargo", &Cargo {
 				dataset: String::new(),
-				entries: vec![carried("john", id, "babab_dabaf", "# Notes\n", None)],
+				entries: vec![carried(
+					"john",
+					id,
+					"babab_dabaf",
+					&note("Notes").under(id).value(),
+					None,
+				)],
 			}),
 			&ctx,
 			&db,

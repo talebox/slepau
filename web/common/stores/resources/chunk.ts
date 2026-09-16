@@ -19,6 +19,8 @@ export const CHUNK = {
 	value: (id: string | number) => `chunks/${id}/value`,
 	/** An edit, as a diff, to everyone still holding the old text. Broadcast only — the node pushes this name, nobody asks for it. */
 	value_diff: (id: string | number) => `chunks/${id}/value/diff`,
+	/** A field edit — title, body, parents — with the note's own block kept: the web and the app write fields, never text (`docs/notes.md`, "Writes are field-shaped"). */
+	patch: (id: string | number) => `chunks/${id}/patch`,
 	/** The steps back this note has. */
 	history: (id: string | number) => `chunks/${id}/history`,
 	/** One step back: its text, or — with a value — a restore. */

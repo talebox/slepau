@@ -1,19 +1,20 @@
 use std::collections::{HashMap, HashSet};
 
-use common::utils::{
-	REGEX_ACCESS, REGEX_PROPERTY, REGEX_TITLE, REGEX_USERNAME, standardize,
+use common::{
+	note::{self, Note},
+	utils::{REGEX_USERNAME, standardize},
 };
 use log::error;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
 	chunk::{Chunk, ChunkId},
 	user_access::{Access, UserAccess},
+	view::CONFLICT_OF,
 };
 
-/// One note: the record, and what line 1 and the `share:` lines extract
-/// from it.
+/// One note: the record, and what its text says it is.
 ///
 /// Plain data, on purpose. It carries no lock and no pointers to other
 /// notes — the links live in [`super::graph::Graph`] as ids, and the
@@ -23,7 +24,16 @@ use super::{
 #[derive(Debug, Default, Clone)]
 pub struct DBChunk {
 	chunk: Chunk,
-	/// Statically extracted properties
+	/// The fields [`common::note`] reads out of the text — line 1's title,
+	/// the body, and the block's typed lines. `None` for a value that is no
+	/// note (a draft has no fields to read).
+	note: Option<Note>,
+	/// The same fields as JSON, which is what a view carries: the derived
+	/// `title`/`ref`, the parent ids, the access set, and every ordinary
+	/// prop — the block's, and only the block's. A prop-shaped line in the
+	/// body is the human's prose (`docs/notes.md`: the whole-value scan
+	/// went away in v2, because a typed `title:` used to shadow the
+	/// heading's and a typed `parents:` silently emptied the graph).
 	props: HashMap<String, Value>,
 }
 
@@ -42,93 +52,111 @@ impl DBChunk {
 	pub fn chunk(&self) -> &Chunk { &self.chunk }
 	pub fn set_owner(&mut self, owner: String) { self.chunk.owner = owner; }
 
-	/// Fills props with extracted static values
+	/// The note as its text has it, when it is one.
+	pub fn note(&self) -> Option<&Note> { self.note.as_ref() }
+
+	/// The body: the note with line 1 and the block taken off — what a
+	/// field client edits and what the tidier renders, so neither ever
+	/// holds the block (`docs/notes.md`, "Views carry the fields").
+	pub fn body(&self) -> String {
+		self
+			.note
+			.as_ref()
+			.map(|note| note.body.clone())
+			.unwrap_or_default()
+	}
+
+	/// The `id:` the text claims, as written. Never validated here:
+	/// believing a claim is the door's business ([`claim_error`]).
+	pub fn claim(&self) -> Option<&str> {
+		self.note.as_ref().and_then(|note| note.id.as_deref())
+	}
+
+	/// Fills props with the fields the note's text carries
 	fn extract(&mut self) {
 		// Clear previous
 		self.props.clear();
+		self.note = None;
 
-		// Ref + Title + Parents
-		if let Some(captures) = REGEX_TITLE.captures(&self.chunk.value) {
-			if let Some(m) = captures.get(1) {
-				self
-					.props
-					.insert("title".into(), json!(String::from(m.as_str())));
-				self
-					.props
-					.insert("ref".into(), json!(standardize(m.as_str())));
+		let Some(note) = note::extract(&self.chunk.value) else {
+			return; // no line 1, no fields: a draft
+		};
+
+		// Ordinary props, from the block and nowhere else. A derived key in
+		// there is text that happens to look like a prop — `Note::prop` has
+		// no answer for it, and neither does this map.
+		for (key, value) in &note.props {
+			if note::DERIVED.contains(&key.as_str()) {
+				continue;
 			}
-			if let Some(m) = captures.get(2) {
-				let parents = m
-					.as_str()
-					.split(',')
-					.filter_map(|v| {
-						let v = v.trim();
-						if v.is_empty() { None } else { Some(v.into()) }
-					})
-					.collect::<HashSet<String>>();
-				self.props.insert("parents".into(), json!(parents));
-			}
+			self.props.insert(key.clone(), json!(value));
 		}
 
-		// Extract static properties
-		for capture in REGEX_PROPERTY.captures_iter(&self.chunk.value) {
-			if let Some(prop_name) = capture.get(1) {
-				// Insert `<key>: <value>`, replace value with empty string if None
-				self.props.insert(
-					prop_name.as_str().into(),
-					json!(capture.get(2).map(|m| m.as_str())),
-				);
-			}
+		// Title and ref, from line 1 and never from text
+		self
+			.props
+			.insert("title".into(), json!(note.title.as_str()));
+		self
+			.props
+			.insert("ref".into(), json!(standardize(&note.title)));
+
+		// The reserved lines a client reads as fields, typed: the marker the
+		// conflicts inbox keys off, and the parent ids. (`id` is not one — a
+		// claim is the door's business and nothing renders it.)
+		if let Some(original) = &note.conflict_of {
+			self.props.insert(CONFLICT_OF.into(), json!(original));
+		}
+		if !note.parents.is_empty() {
+			self.props.insert("parents".into(), json!(note.parents));
 		}
 
-		// Extract static access
+		// The access lines, typed: `share: nina w` is a field, not prose
 		let mut access: HashSet<UserAccess> = Default::default();
-		extract_access(&self.chunk.value, &mut access);
+		extract_access(&note.access, &mut access);
 		if !access.is_empty() {
 			self.props.insert("access".to_string(), json!(access));
 		}
+
+		self.note = Some(note);
 	}
 
-	/// The parents line 1 names, as ids — whether or not a note with that
+	/// The parents the block names, as ids — whether or not a note with that
 	/// id exists. The graph resolves them.
 	pub fn parent_ids(&self) -> Vec<ChunkId> {
 		self
-			.get_prop::<HashSet<String>>("parents")
+			.note
+			.as_ref()
+			.map(|note| {
+				note
+					.parents
+					.iter()
+					.filter_map(|id| id.parse().ok())
+					.collect()
+			})
 			.unwrap_or_default()
-			.iter()
-			.filter_map(|id| id.parse().ok())
-			.collect()
 	}
 
-	/// Rewrites the `access` prop and the `share:` lines behind it. Only
+	/// Rewrites the access prop and the `share:` lines behind it. Only
 	/// meaningful on a note that hasn't been stored yet — a stored one is
 	/// immutable, and this is how `del_chunk` builds the copy that drops a
 	/// user's own access.
+	///
+	/// The lines are *splices* into the block: everything the write didn't
+	/// come for — the claim, the parents, the other props — is copied
+	/// byte for byte, and the block never round-trips through a map.
 	pub fn r#override(&mut self, key: &str, value: Value) -> bool {
-		let mut finish_up = || -> bool {
-			self.props.insert(key.into(), value.clone());
-			true
-		};
-
-		if key == "access" {
-			if let Ok(uas) = serde_json::from_value::<HashSet<UserAccess>>(value.clone()) {
-				let mut v = self.chunk.value.clone();
-				v = REGEX_ACCESS.replace_all(v.as_str(), "").to_string();
-				let uas = uas
-					.into_iter()
-					.map(|ua| format!("{} {:?}", ua.user, ua.access))
-					.collect::<Vec<_>>()
-					.join(", ");
-				if !uas.is_empty() {
-					v.push_str(format!("share: {uas}",).as_str());
-				}
-
-				self.chunk.value = v;
-
-				return finish_up();
-			}
+		if key != "access" {
+			return false;
 		}
-		false
+		let Ok(users) = serde_json::from_value::<HashSet<UserAccess>>(value) else {
+			return false;
+		};
+		let Some(value) = shares(&self.chunk.value, &users) else {
+			return false;
+		};
+		self.chunk.value = value;
+		self.extract();
+		true
 	}
 
 	/// Gets users with access to this note, including the owner
@@ -255,11 +283,23 @@ impl DBChunk {
 					// screen said "Saved". Access is permission and parents is
 					// where the note lives in somebody else's tree; both stay. The
 					// heading is just writing, which is what `w` grants.
-					if self.get_prop::<HashSet<UserAccess>>("access") != other.get_prop("access") {
+					//
+					// Both of them live in the block now, and both are *extracted
+					// from it*: under v1 this read a whole-value scan, where a
+					// typed `parents:` line anywhere in the prose emptied the set
+					// and let a `w` writer move the note for free; and v1's
+					// parents prop was a `HashSet` that reached JSON in whatever
+					// order it iterated, so the same set could compare unequal to
+					// itself. Two sets, compared as sets, read out of the block.
+					if self.get_prop::<HashSet<UserAccess>>("access")
+						!= other.get_prop::<HashSet<UserAccess>>("access")
+					{
 						print_err("access doesn't match");
 						return false;
 					}
-					if self.get_prop::<Value>("parents") != other.get_prop("parents") {
+					if self.get_prop::<HashSet<String>>("parents")
+						!= other.get_prop::<HashSet<String>>("parents")
+					{
 						print_err("parents dont match");
 						return false;
 					}
@@ -272,59 +312,212 @@ impl DBChunk {
 	}
 }
 
-pub fn extract_access(value: &str, access: &mut HashSet<UserAccess>) {
-	for capture in REGEX_ACCESS.captures_iter(value) {
-		if let Some(m) = capture.get(1) {
-			m.as_str()
-				.to_lowercase()
-				.split(',')
-				.filter_map(|ua| {
-					let user_access = ua
-						.trim()
-						.split(' ')
-						.filter_map(|v| {
-							let o = v.trim();
-							if o.is_empty() { None } else { Some(o) }
-						})
-						.map(|v| v.trim())
-						.collect::<Vec<_>>();
-					if user_access.len() < 2 {
-						error!("user_access piece '{}' was parsed to length < 2?", ua);
-						return None;
-					}
-					if !REGEX_USERNAME.is_match(user_access[0]) {
-						error!(
-							"user_access user '{}' doesn't match user regex?",
-							user_access[0]
-						);
-						return None;
-					}
-					let (user, access) = (user_access[0], user_access[1]);
-					Some(UserAccess::from((
-						user,
-						if access == "r" || access == "read" {
-							Access::Read
-						} else if access == "w" || access == "write" {
-							Access::Write
-						} else if access == "a" || access == "admin" {
-							Access::Admin
-						} else {
-							error!("access was {access}, but should only be r/w/a/read/write/admin");
-							return None;
-						},
-					)))
-				})
-				.for_each(|ua| {
-					access.insert(ua.clone());
-					// Duplicating accesses
-					if ua.access == Access::Write || ua.access == Access::Admin {
-						access.insert((ua.user.clone(), Access::Read).into());
-					}
-					if ua.access == Access::Admin {
-						access.insert((ua.user, Access::Write).into());
-					}
-				});
+/// **A field-shaped write** — the fields a client changed, and the base it
+/// changed them from (`docs/notes.md`, "Writes are field-shaped").
+///
+/// The web and the app never assemble a note: they send this, and the server
+/// splices it into the note the value already is, so `id:`, `conflict_of:`,
+/// the shares and every prop nobody edited survive a save the client never
+/// held. What a patch cannot do is what a whole-value write could: lose a
+/// field by not sending it.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Patch {
+	/// Line 1's words, minus the `# `
+	pub title: Option<String>,
+	/// The body, whole — the region between line 1 and the block
+	pub body: Option<String>,
+	/// The parent ids, exactly as they should stand
+	pub parents: Option<Vec<String>>,
+	/// The `value_hash` these fields were edited from. Absent is a create;
+	/// a patch of a note that exists without one is refused, because an
+	/// edit that names no version is an overwrite.
+	pub base: Option<String>,
+}
+
+impl Patch {
+	/// The value these fields make of `id`, out of the note standing there
+	/// (or out of nothing at all, for a birth).
+	///
+	/// A title or a parents list is a *splice* into the text: line 1 or the
+	/// one block line changes and every other byte — body, claim, the
+	/// props the editor was never shown — is copied. A body is the region
+	/// between line 1 and the block, so replacing it rebuilds the note from
+	/// its fields ([`common::note::build`]), and that is the one edit that
+	/// can move a block line: canonical order, no byte lost.
+	pub fn apply(&self, id: ChunkId, current: Option<&str>) -> Result<String, String> {
+		for parent in self.parents.iter().flatten() {
+			if parent.parse::<ChunkId>().is_err() {
+				return Err(format!(
+					"'{parent}' is not a note id, so it can't be a parent. Nothing \
+					 was changed."
+				));
+			}
 		}
+		let Some(current) = current else {
+			// A birth. The path named the id and the note says so, which is
+			// the whole of what a claim is.
+			let Some(title) = &self.title else {
+				return Err(
+					"A new note needs a title, and this patch doesn't name one. \
+					 Nothing was changed."
+						.into(),
+				);
+			};
+			return Ok(note::build(&Note {
+				title: title.clone(),
+				body: self.body.clone().unwrap_or_default(),
+				id: Some(id.to_quint()),
+				parents: self.parents.clone().unwrap_or_default(),
+				..Default::default()
+			}));
+		};
+		let unreadable = || {
+			format!(
+				"{id}'s text isn't a note, so there are no fields to patch. \
+				 Nothing was changed."
+			)
+		};
+		match &self.body {
+			Some(body) => {
+				let mut note = note::extract(current).ok_or_else(unreadable)?;
+				note.body = body.clone();
+				if let Some(title) = &self.title {
+					note.title = title.clone();
+				}
+				if let Some(parents) = &self.parents {
+					note.parents = parents.clone();
+				}
+				Ok(note::build(&note))
+			},
+			None => {
+				let mut value = current.to_string();
+				if let Some(title) = &self.title {
+					value = note::set_title(&value, title).ok_or_else(unreadable)?;
+				}
+				if let Some(parents) = &self.parents {
+					value = note::set_parents(&value, parents).ok_or_else(unreadable)?;
+				}
+				Ok(value)
+			},
+		}
+	}
+}
+
+/// **Every stored note's text names its own id** (`docs/notes.md`,
+/// "Identity"), and this is the sentence a write that doesn't earns.
+///
+/// `None` means the claim is there and agrees with the record. Anything else
+/// is a refusal, in the house's own voice, at every door a value comes
+/// through — a claim-less value is a bug and not a legacy caller, because
+/// there is no old data to be lenient about.
+pub fn claim_error(value: &str, id: ChunkId) -> Option<String> {
+	let id = id.to_quint();
+	match note::extract(value).and_then(|note| note.id) {
+		Some(claim) if claim == id => None,
+		Some(claim) => Some(format!(
+			"This note says it is '{claim}', but it's being written as '{id}'. A \
+			 note's id is its own, and a copy keeps the id it was born with. \
+			 Nothing was changed."
+		)),
+		None => Some(format!(
+			"This note doesn't say which note it is. Every note's block carries \
+			 its own id — add 'id: {id}' to the block at the end. Nothing was \
+			 changed."
+		)),
+	}
+}
+
+/// The `id:` a value claims, as written — `None` for a value that is no note.
+pub fn claim_of(value: &str) -> Option<String> {
+	note::extract(value).and_then(|note| note.id)
+}
+
+/// Writes the block's access lines to say exactly `users`: every `share:`/
+/// `access:` line goes, and one line takes their place. An empty set leaves
+/// none at all.
+///
+/// Sorted before it is written, and that is not cosmetic: the same set put in
+/// two orders is two different values, and these bytes feed `fnv1a` bases,
+/// `Edit.value_hash` and `conflict_id` — a `HashSet`'s iteration order differs
+/// between two boxes, so one user's order would be two replicas' two values.
+fn shares(value: &str, users: &HashSet<UserAccess>) -> Option<String> {
+	let mut out = value.to_string();
+	for key in ["share", "access"] {
+		out = note::remove_prop(&out, key)?;
+	}
+	if users.is_empty() {
+		return Some(out);
+	}
+	let mut users = users.iter().collect::<Vec<_>>();
+	users.sort();
+	let list = users
+		.iter()
+		.map(|ua| format!("{} {:?}", ua.user, ua.access))
+		.collect::<Vec<_>>()
+		.join(", ");
+	note::set_prop(&out, "share", &list)
+}
+
+/// **The block's access lines, typed.** One entry per line, as written —
+/// `nina w, poca a` — and this is where the words become rights: `r`/`w`/`a`
+/// or the long spellings, a write or an admin implying the read beneath it.
+/// Anything else is refused with a log line, not a guess.
+///
+/// The entries come from [`common::note::Note::access`], so a `share:` line is
+/// only ever read out of the block: prose in the body that happens to look
+/// like one is prose (`docs/notes.md`).
+pub fn extract_access(entries: &[String], access: &mut HashSet<UserAccess>) {
+	for entry in entries {
+		entry
+			.to_lowercase()
+			.split(',')
+			.filter_map(|ua| {
+				let user_access = ua
+					.trim()
+					.split(' ')
+					.filter_map(|v| {
+						let o = v.trim();
+						if o.is_empty() { None } else { Some(o) }
+					})
+					.map(|v| v.trim())
+					.collect::<Vec<_>>();
+				if user_access.len() < 2 {
+					error!("user_access piece '{}' was parsed to length < 2?", ua);
+					return None;
+				}
+				if !REGEX_USERNAME.is_match(user_access[0]) {
+					error!(
+						"user_access user '{}' doesn't match user regex?",
+						user_access[0]
+					);
+					return None;
+				}
+				let (user, access) = (user_access[0], user_access[1]);
+				Some(UserAccess::from((
+					user,
+					if access == "r" || access == "read" {
+						Access::Read
+					} else if access == "w" || access == "write" {
+						Access::Write
+					} else if access == "a" || access == "admin" {
+						Access::Admin
+					} else {
+						error!("access was {access}, but should only be r/w/a/read/write/admin");
+						return None;
+					},
+				)))
+			})
+			.for_each(|ua| {
+				access.insert(ua.clone());
+				// Duplicating accesses
+				if ua.access == Access::Write || ua.access == Access::Admin {
+					access.insert((ua.user.clone(), Access::Read).into());
+				}
+				if ua.access == Access::Admin {
+					access.insert((ua.user, Access::Write).into());
+				}
+			});
 	}
 }
 
@@ -339,12 +532,12 @@ mod tests {
 		let chunk = DBChunk::from((None, "# Testing\n", "john"));
 		assert!(chunk.has_access(&"john".into()));
 		assert!(!chunk.has_access(&"nina".into()));
-		let chunk = DBChunk::from((None, "# Testing\naccess:nina r", "john"));
+		let chunk = DBChunk::from((None, "# Testing\n\nshare: nina r\n", "john"));
 		assert!(chunk.has_access(&"nina".into()));
-		let chunk = DBChunk::from((None, "# Testing\naccess:nina w", "john"));
+		let chunk = DBChunk::from((None, "# Testing\n\nshare: nina w\n", "john"));
 		assert!(chunk.has_access(&"nina".into()));
 		assert!(chunk.has_access(&("nina", Access::Write).into()));
-		let chunk = DBChunk::from((None, "# Testing\naccess:nina a", "john"));
+		let chunk = DBChunk::from((None, "# Testing\n\nshare: nina a\n", "john"));
 		assert!(chunk.has_access(&"nina".into()));
 		assert!(chunk.has_access(&("nina", Access::Write).into()));
 		assert!(chunk.has_access(&("nina", Access::Admin).into()));

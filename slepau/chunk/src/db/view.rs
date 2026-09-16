@@ -23,6 +23,16 @@ pub struct ChunkView {
 	pub owner: Option<String>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub value: Option<String>,
+	/// The note's **body** — line 1 and the block taken off — because a field
+	/// client is not a text client: the web and the app render a note from
+	/// the fields, and neither should ever hold the block
+	/// (`docs/notes.md`, "Views carry the fields").
+	///
+	/// Full where `value` is full, an excerpt where a list excerpts: the edit
+	/// view carries the whole body (the editor is about to write it back),
+	/// and a card or a search row carries the same short one `value` does.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub body: Option<String>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub created: Option<u64>,
 	#[serde(skip_serializing_if = "Option::is_none")]
@@ -92,13 +102,15 @@ pub enum ViewType {
 	Graph,
 }
 
-/// The first ten lines or two hundred characters, whichever ends first
-fn value_short(db_chunk: &DBChunk) -> String {
+/// The first ten lines or two hundred characters, whichever ends first — of
+/// the *body*: a card, a search row and a notification render without the
+/// block ever being in their hands (`docs/notes.md`).
+fn value_short(db_chunk: &DBChunk) -> String { excerpt(&db_chunk.body()) }
+
+fn excerpt(text: &str) -> String {
 	let mut line = 0;
 	let mut chars = 0;
-	db_chunk
-		.chunk()
-		.value
+	text
 		.chars()
 		.take_while(|c| {
 			if line >= 10 || chars >= 200 {
@@ -129,6 +141,7 @@ impl From<(&Graph, &Arc<DBChunk>, &str, ViewType)> for ChunkView {
 				id,
 				props: Some(Value::Object(Map::from_iter(db_chunk.props()))),
 				value: Some(db_chunk.chunk().value.clone()),
+				body: Some(db_chunk.body()),
 				..Default::default()
 			}
 		} else {
@@ -142,6 +155,7 @@ impl From<(&Graph, &Arc<DBChunk>, &str, ViewType)> for ChunkView {
 					))),
 
 					value: Some(value_short(db_chunk)),
+					body: Some(value_short(db_chunk)),
 
 					owner: Some(db_chunk.chunk().owner.clone()),
 					modified: Some(db_chunk.chunk().modified),
@@ -176,6 +190,7 @@ impl From<(&Graph, &Arc<DBChunk>, &str, ViewType)> for ChunkView {
 					modified: Some(db_chunk.chunk().modified),
 
 					value: Some(value_short(db_chunk)),
+					body: Some(value_short(db_chunk)),
 
 					access: db_chunk
 						.highest_access(user)
@@ -189,6 +204,10 @@ impl From<(&Graph, &Arc<DBChunk>, &str, ViewType)> for ChunkView {
 					props_dynamic: Some(Value::Object(Map::from_iter(
 						graph.props_dynamic(id, &ua),
 					))),
+					// The whole body: the editor opens on it. `value` stays out,
+					// as it always has — the hash is what says whether the text
+					// moved under the writer.
+					body: Some(db_chunk.body()),
 					value_hash: Some(fnv1a(&db_chunk.chunk().value).to_string()),
 					owner: Some(db_chunk.chunk().owner.clone()),
 					parents: Some(graph.parents(id, Some(&ua)).len()),

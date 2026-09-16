@@ -24,7 +24,7 @@ use crate::{
 	db::{
 		self, DB,
 		chunk::ChunkId,
-		dbchunk::DBChunk,
+		dbchunk::{self, DBChunk},
 		view::{CONFLICT_OF, ChunkExport, ChunkView, ViewType},
 	},
 	format::value_to_html,
@@ -192,10 +192,20 @@ async fn search_(
 		db.get_chunks(&user_claims.user)
 			.into_iter()
 			.filter_map(|chunk| {
+				// The fields a reader can see: the title and the body. The
+				// block is metadata — its props (`album: v1`), its claim and
+				// its shares are nobody's search hits, and searching the
+				// whole value was how a note was found by the name of a
+				// prop it merely carried (`docs/notes.md`).
+				let haystack = format!(
+					"{}\n{}",
+					chunk.get_prop::<String>("title").unwrap_or_default(),
+					chunk.body()
+				);
 				let contains = if let Ok(regex) = regex.as_ref() {
-					regex.is_match(&chunk.chunk().value)
+					regex.is_match(&haystack)
 				} else {
-					chunk.chunk().value.contains(&term)
+					haystack.contains(&term)
 				};
 				if contains {
 					Some(ChunkView::from((
@@ -351,9 +361,43 @@ pub async fn chunks_put(
 	ip: ClientIp,
 	Json(body): Json<ChunkIn>,
 ) -> Result<impl IntoResponse, DbError> {
-	let db_chunk = DBChunk::from((body.id, body.value.as_str(), user_claims.user.as_str()));
+	let value = body.value;
+	// **Every stored note names its own id** (`docs/notes.md`, "Identity").
+	// With an id in the request the claim has to *agree* with it; with none,
+	// this is a birth and the claim is what the note is born under — the
+	// door believes it, exactly as the mount's does (`dacru/src/world.rs`,
+	// `try_birth`), which is what makes a copy back in *the same note*.
+	// Either way a value that names nobody is refused, in a sentence.
+	let id = match (body.id, dbchunk::claim_of(&value)) {
+		(Some(id), Some(claim)) if claim == id.to_quint() => id,
+		(Some(id), _) => {
+			let why = dbchunk::claim_error(&value, id).unwrap_or_else(|| {
+				format!("This note doesn't name itself as '{id}'. Nothing was saved.")
+			});
+			return Err(DbError::Refused(why));
+		},
+		// The claim is the id — spelled the way ids are spelled, or the note
+		// could never name itself again (a decimal id parses to the same
+		// number and is not the same bytes).
+		(None, Some(claim)) => match claim.parse::<ChunkId>() {
+			Ok(id) if id.to_quint() == claim => id,
+			_ => {
+				return Err(DbError::Refused(format!(
+					"'{claim}' isn't a note id, so this note can't be born under it. \
+					 Nothing was saved."
+				)));
+			},
+		},
+		(None, None) => {
+			return Err(DbError::Refused(
+				"This note doesn't say which note it is. Every note's block carries \
+				 its own id. Nothing was saved."
+					.into(),
+			));
+		},
+	};
+	let db_chunk = DBChunk::from((Some(id), value.as_str(), user_claims.user.as_str()));
 	let users = db_chunk.access_users();
-	let id = db_chunk.chunk().id;
 	let users_to_notify = db::write(&db).set_chunk(db_chunk, &user_claims.user)?;
 	crate::serve::conf().notify_saved();
 
@@ -376,7 +420,7 @@ pub async fn chunks_put(
 	// Only do so if modifying a chunk, because a new one won't have an id.
 	// Because the user that created it will ask for them anyway almost immediately
 	// since we will have told them that they have to update their view up there ^
-	if let Some(id) = body.id {
+	if body.id.is_some() {
 		let snap = db::read(&db).snapshot();
 		let chunk = ChunkView::from((
 			&*snap,
@@ -490,7 +534,7 @@ mod tests {
 	use axum::response::IntoResponse;
 
 	use super::*;
-	use crate::db::dbchunk::DBChunk;
+	use crate::test_env::note;
 
 	fn test_ip() -> ClientIp { ClientIp(IpAddr::V4(Ipv4Addr::LOCALHOST)) }
 
@@ -538,16 +582,16 @@ mod tests {
 		// Keep test vreji logging out of the dev database
 		crate::test_env::log_db();
 
-		let shared: DBChunk = "# Public\nHello world\nshare: public r".into();
-		let id_shared = shared.chunk().id;
-		let private: DBChunk = "# Private\nnot for you".into();
-		let id_private = private.chunk().id;
+		let shared = note("Public").body("Hello world\n").share("public r");
+		let id_shared = shared.id();
+		let private = note("Private").body("not for you\n");
+		let id_private = private.id();
 
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
 		{
 			let mut db = db::write(&db);
-			db.set_chunk(shared, "john").unwrap();
-			db.set_chunk(private, "john").unwrap();
+			db.set_chunk(shared.chunk("john"), "john").unwrap();
+			db.set_chunk(private.chunk("john"), "john").unwrap();
 		}
 		(db, id_shared, id_private)
 	}
@@ -593,9 +637,11 @@ mod tests {
 	#[tokio::test]
 	async fn every_page_is_a_sandbox_and_the_html_still_renders() {
 		let (db, id_shared, id_private) = test_setup();
-		let raw: DBChunk = "# Raw\n<script>alert(1)</script>\nshare: public r".into();
-		let id_raw = raw.chunk().id;
-		db::write(&db).set_chunk(raw, "john").unwrap();
+		let raw = note("Raw")
+			.body("<script>alert(1)</script>\n")
+			.share("public r");
+		let id_raw = raw.id();
+		db::write(&db).set_chunk(raw.chunk("john"), "john").unwrap();
 
 		for (id, who, status) in [
 			(id_shared, "public", StatusCode::OK),
@@ -777,22 +823,26 @@ mod tests {
 	async fn the_conflict_count_is_the_callers_own_and_live() {
 		crate::test_env::log_db();
 
-		let original: DBChunk = "# Notes\nthe words".into();
-		let original_id = original.chunk().id;
+		let original = note("Notes").body("the words\n");
+		let original_id = original.id();
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
-		db::write(&db).set_chunk(original, "john").unwrap();
+		db::write(&db)
+			.set_chunk(original.chunk("john"), "john")
+			.unwrap();
 
 		// No copies — the strip renders nothing
 		assert_eq!(conflicts_of(&db, "john").await["copies"], 0);
 
 		// A stale write forked a copy: the marker prop, and the share line the
 		// copy carries verbatim from the writer's text
-		let value = format!(
-			"# Notes (conflict)\nconflict_of: {original_id}\nshare: nina r\ntheir words"
-		);
-		let copy: DBChunk = value.as_str().into();
-		let copy_id = copy.chunk().id;
-		db::write(&db).set_chunk(copy, "john").unwrap();
+		let copy = note("Notes (conflict)")
+			.body("their words\n")
+			.share("nina r")
+			.conflict_of(original_id);
+		let copy_id = copy.id();
+		db::write(&db)
+			.set_chunk(copy.chunk("john"), "john")
+			.unwrap();
 
 		let mine = conflicts_of(&db, "john").await;
 		assert_eq!(mine["copies"], 1);
@@ -821,6 +871,133 @@ mod tests {
 			conflicts_of(&db, "john").await["copies"],
 			0,
 			"a resolved conflict stops counting — the number vreji's log could never answer"
+		);
+	}
+
+	/// A put, the way the door takes one: the JSON body a client sends.
+	async fn put(
+		db: &LockedAtomic<DB>,
+		who: &str,
+		body: serde_json::Value,
+	) -> Result<(), DbError> {
+		let (tx_resource, _rx) = tokio::sync::broadcast::channel::<ResourceMessage>(4);
+		chunks_put(
+			State(db.clone()),
+			Extension(user(who)),
+			State(tx_resource),
+			test_ip(),
+			Json(serde_json::from_value(body).unwrap()),
+		)
+		.await
+		.map(|_| ())
+	}
+
+	/// **The HTTP door is strict too** (`docs/notes.md`, "Identity"). A write
+	/// has to name the note it is writing; a claim that disagrees with the id
+	/// the request names is refused in a sentence, not stored as an alias.
+	#[tokio::test]
+	async fn the_upsert_refuses_a_value_that_doesnt_name_its_note() {
+		let (db, id_shared, _private) = test_setup();
+		let before = db::read(&db)
+			.get_chunk_(id_shared)
+			.unwrap()
+			.chunk()
+			.value
+			.clone();
+
+		// No claim at all
+		let err = put(
+			&db,
+			"john",
+			serde_json::json!({
+				"id": id_shared.to_quint(),
+				"value": "# Public\nno claim\n",
+			}),
+		)
+		.await
+		.unwrap_err();
+		let why = err.body();
+		assert!(why.contains("doesn't say which note it is"), "{why}");
+		assert!(why.contains(&id_shared.to_quint()), "{why}");
+
+		// A claim for another note
+		let other = ChunkId::default();
+		let err = put(
+			&db,
+			"john",
+			serde_json::json!({
+				"id": id_shared.to_quint(),
+				"value": note("Public").under(other).body("mine now\n").value(),
+			}),
+		)
+		.await
+		.unwrap_err();
+		let why = err.body();
+		assert!(why.contains(&other.to_quint()), "{why}");
+
+		assert_eq!(
+			db::read(&db).get_chunk_(id_shared).unwrap().chunk().value,
+			before,
+			"neither refusal moved a byte"
+		);
+	}
+
+	/// **A create is a birth, and the claim is believed there** — the same rule
+	/// the mount's door runs (`dacru/src/world.rs::try_birth`): a note arriving
+	/// with `id: X` is born as `X`, which is what makes a copy back in *the
+	/// same note* and what keeps the browser's create path (no id in the
+	/// request) working at all.
+	#[tokio::test]
+	async fn a_create_is_born_under_the_id_it_claims() {
+		let (db, _shared, _private) = test_setup();
+		let fixture = note("New Chunk").body("from the browser\n");
+		let id = fixture.id();
+
+		put(&db, "john", serde_json::json!({ "value": fixture.value() }))
+			.await
+			.unwrap();
+		assert_eq!(
+			db::read(&db).get_chunk(id, "john").unwrap().chunk().value,
+			fixture.value()
+		);
+
+		// …and the same bytes arriving twice does not make a second note
+		put(&db, "john", serde_json::json!({ "value": fixture.value() }))
+			.await
+			.unwrap();
+		assert_eq!(db::read(&db).get_chunks("john").len(), 3);
+	}
+
+	/// **Search covers the fields a reader sees** — the title and the body —
+	/// and not the block: a note is not found by the name of a prop it merely
+	/// carries, and the claim in its own text is nobody's search hit.
+	#[tokio::test]
+	async fn search_covers_the_title_and_the_body() {
+		let (db, _shared, _private) = test_setup();
+		let album = note("Trip")
+			.body("tent and stove\n")
+			.prop("album", "privatedi");
+		db::write(&db)
+			.set_chunk(album.chunk("john"), "john")
+			.unwrap();
+
+		/// The term, searched as `john`
+		async fn found(db: &LockedAtomic<DB>, term: &str) -> String {
+			let r = search_post(State(db.clone()), Extension(user("john")), term.into())
+				.await
+				.unwrap()
+				.into_response();
+			let body = axum::body::to_bytes(r.into_body(), usize::MAX)
+				.await
+				.unwrap();
+			String::from_utf8(body.to_vec()).unwrap()
+		}
+		assert_ne!(found(&db, "Trip").await, "[]", "the title is a field");
+		assert_ne!(found(&db, "stove").await, "[]", "the body is a field");
+		assert_eq!(
+			found(&db, "privatedi").await,
+			"[]",
+			"a prop in the block is not something a reader can find a note by"
 		);
 	}
 }

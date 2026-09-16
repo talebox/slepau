@@ -225,6 +225,10 @@ impl Intake for Relay {
 				// would verify against nothing.
 				resource: entry.resource.clone(),
 				value: entry.value.clone(),
+				// A carried entry is a whole value: a patch would have to be
+				// assembled where the note lives, and that is the pen's own
+				// door (`crate::db::dbchunk::Patch`).
+				applied: None,
 				op: Some(entry.op.clone()),
 				base: entry.base.clone(),
 				device: entry.device.clone(),
@@ -359,6 +363,7 @@ mod tests {
 	use tokio::sync::broadcast;
 
 	use super::*;
+	use crate::test_env::note;
 
 	/// The owner's box: one chunk owned by john, readable by nina, and a
 	/// relay in front of it.
@@ -369,10 +374,16 @@ mod tests {
 		let (tx_resource, _rx) = broadcast::channel::<ResourceMessage>(16);
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
 		db.wlock()
-			.set_chunk("# Notes\nshare: nina r".into(), "john")
+			.set_chunk(note("Notes").share("nina r").chunk("john"), "john")
 			.unwrap();
 		let relay = Relay::new(db.clone(), tx_resource);
 		(db, relay)
+	}
+
+	/// The note the seeded chunk becomes, in the format of record
+	/// ([`crate::test_env::note`]): a different body, the same claim and share
+	fn edit(id: ChunkId, title: &str, body: &str, share: &str) -> String {
+		note(title).under(id).body(body).share(share).value()
 	}
 
 	/// The id of the one seeded chunk
@@ -431,7 +442,7 @@ mod tests {
 				"john",
 				&entry(
 					id,
-					"# Notes\ntent\nshare: nina r",
+					&edit(id, "Notes", "tent\n", "nina r"),
 					"babab_dabab",
 					Some(&base),
 					&key,
@@ -460,7 +471,7 @@ mod tests {
 		let id = seed_id(&db);
 		let queued = entry(
 			id,
-			"# Notes\ntent\nshare: nina r",
+			&edit(id, "Notes", "tent\n", "nina r"),
 			"babab_dabab",
 			Some(&base_of(&db, id)),
 			&key,
@@ -492,13 +503,13 @@ mod tests {
 		let before = value_of(&db, id);
 		let mut queued = entry(
 			id,
-			"# Notes\ntent\nshare: nina r",
+			&edit(id, "Notes", "tent\n", "nina r"),
 			"babab_dabab",
 			Some(&base_of(&db, id)),
 			&key,
 		);
 		// Somebody rewrites the note in the pocket it was riding in.
-		queued.value = "# Notes\nno tent\nshare: nina r".into();
+		queued.value = edit(id, "Notes", "no tent\n", "nina r");
 
 		let err = relay.take("babab-dabab", "john", &queued).unwrap_err();
 		// A refusal, not a malformed resource: the words are the pen's own
@@ -527,7 +538,7 @@ mod tests {
 				"john",
 				&entry(
 					id,
-					"# Notes\ntent\nshare: nina r",
+					&edit(id, "Notes", "tent\n", "nina r"),
 					"babab_dabab",
 					Some(&base_of(&db, id)),
 					&key,
@@ -553,7 +564,7 @@ mod tests {
 				"john",
 				&entry(
 					id,
-					"# Notes\ntent\nshare: nina r",
+					&edit(id, "Notes", "tent\n", "nina r"),
 					"babab_dabab",
 					Some(&base_of(&db, id)),
 					&key,
@@ -642,7 +653,7 @@ mod tests {
 				"john",
 				&entry(
 					id,
-					"# Notes\nstove\nshare: nina r",
+					&edit(id, "Notes", "stove\n", "nina r"),
 					"babab_dabab",
 					Some(&stale),
 					&key,
@@ -656,7 +667,7 @@ mod tests {
 				"john",
 				&entry(
 					id,
-					"# Notes\ntent\nshare: nina r",
+					&edit(id, "Notes", "tent\n", "nina r"),
 					"lusab_babad",
 					Some(&stale),
 					&key,
@@ -716,7 +727,7 @@ mod tests {
 		assert_eq!(relay.facts_cargo(&[]), Some(vec![]));
 
 		db.wlock()
-			.set_chunk("# Notes\nshare: nina r".into(), "john")
+			.set_chunk(note("Notes").share("nina r").chunk("john"), "john")
 			.unwrap();
 		let spine = db.rlock().spine().expect("the helper attached one");
 		let held = relay.facts_held().unwrap();
@@ -755,7 +766,7 @@ mod tests {
 
 		db_a
 			.wlock()
-			.set_chunk("# Packing list\ntent\nshare: nina r".into(), "john")
+			.set_chunk(note("Packing list").share("nina r").chunk("john"), "john")
 			.unwrap();
 		let held = relay_a.facts_held().unwrap();
 		assert_eq!(held.len(), 1, "one commit, one fact");
@@ -802,7 +813,7 @@ mod tests {
 
 		db_a
 			.wlock()
-			.set_chunk("# Notes\nshare: nina r".into(), "john")
+			.set_chunk(note("Notes").share("nina r").chunk("john"), "john")
 			.unwrap();
 		let cargo = relay_a.facts_cargo(&relay_a.facts_held().unwrap()).unwrap();
 		// The proof itself is good: it verifies over the fact it rode with.
@@ -828,7 +839,7 @@ mod tests {
 		let (_db_b, relay_b, mut rx_b, _dir_b) = spined("forge_b");
 		db_a
 			.wlock()
-			.set_chunk("# Notes\nshare: nina r".into(), "john")
+			.set_chunk(note("Notes").share("nina r").chunk("john"), "john")
 			.unwrap();
 		let held = relay_a.facts_held().unwrap();
 		let genuine = relay_a.facts_cargo(&held).unwrap().pop().unwrap();
@@ -864,7 +875,7 @@ mod tests {
 
 		db_a
 			.wlock()
-			.set_chunk("# Notes\nshare: nina r".into(), "john")
+			.set_chunk(note("Notes").share("nina r").chunk("john"), "john")
 			.unwrap();
 		let cargo = relay_a.facts_cargo(&relay_a.facts_held().unwrap()).unwrap();
 
@@ -887,7 +898,7 @@ mod tests {
 		let mut old = crate::db::def::DBData::default();
 		old.chunks.push(crate::db::chunk::Chunk {
 			id: factless,
-			value: "# Untouched\n".into(),
+			value: note("Untouched").under(factless).value(),
 			owner: "john".into(),
 			created: 1,
 			modified: 1,
@@ -899,7 +910,7 @@ mod tests {
 
 		db_a
 			.wlock()
-			.set_chunk("# Notes\nshare: nina r".into(), "john")
+			.set_chunk(note("Notes").share("nina r").chunk("john"), "john")
 			.unwrap();
 		let held = relay_a.facts_held().unwrap();
 		let cargo = relay_a.facts_cargo(&held).unwrap();

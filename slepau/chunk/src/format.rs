@@ -1,4 +1,4 @@
-use common::utils::{REGEX_ACCESS, REGEX_PROQUINT, REGEX_TITLE};
+use common::{note, utils::REGEX_PROQUINT};
 use lazy_static::lazy_static;
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd, html};
 use regex::Regex;
@@ -35,14 +35,20 @@ fn md_to_html(value: &str) -> String {
 	html_output
 }
 
-pub fn value_transform(value: &str) -> String {
+/// The substitutions every rendering shares: checkboxes become glyphs, media
+/// embeds ask for kurji's pre-warmed ladder, chunk links become page paths.
+///
+/// There used to be two more, and both retired with v2 (`docs/notes.md`): the
+/// tidier rewrote line 1 down to its title and stripped `share:` lines, back
+/// when the whole value was what got rendered. Now the rendering is the
+/// *body* and neither line 1 nor the block is in it, so there is nothing left
+/// to tidy away — and a `share:`-shaped line in somebody's prose is prose.
+pub fn tidy(text: &str) -> String {
 	lazy_static! {
-		static ref REPLACEMENTS: [(Regex, &'static str); 9] = [
-			(REGEX_TITLE.clone(), "# $1\n"),
+		static ref REPLACEMENTS: [(Regex, &'static str); 7] = [
 			(Regex::new(r"\[ \]").unwrap(), "&#x2610;"),
 			(Regex::new(r"\[[xX]\]").unwrap(), "&#x2612;"),
 			(Regex::new(r"\[check\]").unwrap(), "&#x2713;"),
-			(REGEX_ACCESS.clone(), ""),
 			(
 				Regex::new(&format!(r"\(media/({REGEX_PROQUINT})\)")).unwrap(),
 				"(/kurji/kurji/$1)"
@@ -86,39 +92,67 @@ pub fn value_transform(value: &str) -> String {
 		];
 	}
 
-	let mut value = value.to_string();
+	let mut value = text.to_string();
 	for (regex, rep) in REPLACEMENTS.as_ref() {
 		value = regex.replace_all(&value, *rep).to_string();
 	}
 
 	value
 }
-pub fn value_to_html(value: &str) -> String { md_to_html(&value_transform(value)) }
+
+/// **A note's body, as HTML.** Line 1 is the title and the block is the
+/// metadata, and neither is part of what a reader reads: the page takes its
+/// title from the field and renders this (`docs/notes.md`, "Views carry the
+/// fields"). A value that is no note — a draft — is rendered whole, since it
+/// has no regions to leave out.
+pub fn value_to_html(value: &str) -> String {
+	let body = note::extract(value)
+		.map(|note| note.body)
+		.unwrap_or_else(|| value.to_string());
+	md_to_html(&tidy(&body))
+}
 
 #[cfg(test)]
 mod test {
 	use super::*;
 
-	/// The tidier's title replacement (`# $1\n`): unchanged on the shapes
-	/// that always parsed, and the hyphen amnesty only ever *adds* parses.
-	/// Pinned beside the regex change so a tune that moves capture 1 shows
-	/// up here, not in rendered notes.
+	/// **The HTML is the body, and only the body.** Line 1 and the block are
+	/// the two regions a reader already got: the title rides `props.title`
+	/// into the `<title>` and the page's own heading, and the block is
+	/// metadata — "the line above it is blank" and all — which was never
+	/// prose and is not rendered as any.
 	#[test]
-	fn the_tidier_keeps_titles_and_drops_arrows() {
-		// Unchanged cases
-		assert_eq!(value_transform("# Notes\n"), "# Notes\n");
-		assert_eq!(value_transform("# Notes\nbody"), "# Notes\nbody");
-		// An arrow tidies down to the title
-		assert_eq!(value_transform("# Trip -> losab_barub\n"), "# Trip\n");
-		// New-good: a dashed title now parses, and tidies to itself
-		assert_eq!(value_transform("# E-mail drafts\n"), "# E-mail drafts\n");
-		assert_eq!(
-			value_transform("# 2024-08 log -> losab_barub\n"),
-			"# 2024-08 log\n"
+	fn the_tidier_renders_the_body_and_neither_line_one_nor_the_block() {
+		let value = "# Trip\n\nPack socks\n\nid: losab_barub\nparents: \
+					 babab_dabab\nshare: nina r\nalbum: v1\n";
+		let html = value_to_html(value);
+		assert!(html.contains("Pack socks"), "{html}");
+		assert!(
+			!html.contains("Trip"),
+			"line 1 is the title, not the body: {html}"
 		);
-		// Still-refused shapes pass through untouched
-		assert_eq!(value_transform("# Foo -\n"), "# Foo -\n");
-		assert_eq!(value_transform("# A->B notes\n"), "# A->B notes\n");
+		for gone in ["id:", "parents:", "share:", "album:", "losab_barub"] {
+			assert!(!html.contains(gone), "'{gone}' reached the page: {html}");
+		}
+	}
+
+	/// A value that is no note has no regions to leave out: a draft is
+	/// rendered whole, exactly as it always was.
+	#[test]
+	fn a_draft_is_still_rendered_whole() {
+		assert!(value_to_html("no heading yet").contains("no heading yet"));
+	}
+
+	/// **A prop-shaped line in the body is prose.** A trailing `key: value`
+	/// run with no blank line above it is the tail of somebody's sentence
+	/// (`docs/notes.md`), so it renders; the same run set off by a blank line
+	/// is a block, and a block is metadata.
+	#[test]
+	fn prose_that_looks_like_a_block_still_renders() {
+		let html = value_to_html("# Note\n\nsock, then\ndeadline: friday\n");
+		assert!(html.contains("deadline: friday"), "{html}");
+		let html = value_to_html("# Note\n\ndeadline: friday\n");
+		assert!(!html.contains("deadline"), "that one is metadata: {html}");
 	}
 
 	/// Embedded media must ask for keys the media service *pre-warms*, or every
@@ -128,7 +162,7 @@ mod test {
 	/// until a server is busy transcoding.
 	#[test]
 	fn embedded_media_uses_canonical_keys() {
-		let html = value_transform("(image/babab_babab_babab_babab)");
+		let html = tidy("(image/babab_babab_babab_babab)");
 		// Ladder values only: bounds quantize up, so `480x` would serve a 500px
 		// artifact while telling the browser it's 480 wide
 		for size in ["max=500x   500w", "max=1000x 1000w", "max=2000x 2000w"] {
@@ -136,7 +170,7 @@ mod test {
 		}
 		assert!(!html.contains("max=x"), "an unbounded entry isn't a width");
 
-		let html = value_transform("(video/babab_babab_babab_babab)");
+		let html = tidy("(video/babab_babab_babab_babab)");
 		// The pre-warmed poster, transform and all
 		assert!(html.contains("?type=image/webp&max=1000_2&ss=1"), "{html}");
 		// The stored default version, spelled as a codec *family*
@@ -150,7 +184,7 @@ mod test {
 
 		// Plain media links are untouched paths, not versions
 		assert_eq!(
-			value_transform("(media/babab_babab_babab_babab)"),
+			tidy("(media/babab_babab_babab_babab)"),
 			"(/kurji/kurji/babab_babab_babab_babab)"
 		);
 	}

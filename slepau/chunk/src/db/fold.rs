@@ -243,6 +243,17 @@ mod tests {
 
 	fn base(value: &str) -> String { fnv1a(value).to_string() }
 
+	/// **A note's bytes under `id`, in the format of record** — line 1, a body,
+	/// and a block that names the note's own id. Every write these folds carry
+	/// is one: a fixture without a claim is a value no door would store
+	/// (`docs/notes.md`, "Identity").
+	fn v2(id: ChunkId, body: &str) -> String {
+		crate::test_env::note("Notes")
+			.under(id)
+			.body(&format!("{body}\n"))
+			.value()
+	}
+
 	fn set(
 		author: &str,
 		op: &str,
@@ -297,29 +308,27 @@ mod tests {
 	#[test]
 	fn a_base_matching_edit_applies_and_a_concurrent_one_becomes_a_copy() {
 		let id: ChunkId = "lusab_babad".parse().unwrap();
-		let seed = set("anna", "babab_babab", id, "# Notes\nseed", None);
+		let seed_value = v2(id, "seed");
+		let seed = set("anna", "babab_babab", id, &seed_value, None);
 		let anna = set(
 			"anna",
 			"kajad_babab",
 			id,
-			"# Notes\nanna's",
-			Some(base("# Notes\nseed")),
+			&v2(id, "anna's"),
+			Some(base(&seed_value)),
 		);
 		let john = set(
 			"john",
 			"lusab_babad",
 			id,
-			"# Notes\njohn's",
-			Some(base("# Notes\nseed")),
+			&v2(id, "john's"),
+			Some(base(&seed_value)),
 		);
 		let data = ChunkSchema::fold(&[seed, anna.clone(), john.clone()]);
 
 		assert_eq!(copy_ids(&data, id).len(), 1, "exactly one copy");
 		let main = data.chunks.iter().find(|c| c.id == id).unwrap();
-		assert_eq!(
-			main.value, "# Notes\nanna's",
-			"`kajad` sorts before `lusab`"
-		);
+		assert_eq!(main.value, v2(id, "anna's"), "`kajad` sorts before `lusab`");
 		let copy = data.chunks.iter().find(|c| c.id != id).unwrap();
 		assert_eq!(
 			copy.id,
@@ -335,21 +344,22 @@ mod tests {
 	#[test]
 	fn the_fold_is_a_function_of_the_set_not_the_slice() {
 		let id: ChunkId = "lusab_babad".parse().unwrap();
+		let seed_value = v2(id, "seed");
 		let facts = [
-			set("anna", "babab_babab", id, "# Notes\nseed", None),
+			set("anna", "babab_babab", id, &seed_value, None),
 			set(
 				"anna",
 				"babab_dabab",
 				id,
-				"# Notes\nanna's",
-				Some(base("# Notes\nseed")),
+				&v2(id, "anna's"),
+				Some(base(&seed_value)),
 			),
 			set(
 				"john",
 				"kajad_babab",
 				id,
-				"# Notes\njohn's",
-				Some(base("# Notes\nseed")),
+				&v2(id, "john's"),
+				Some(base(&seed_value)),
 			),
 		];
 		let expected = folded(&facts);
@@ -369,15 +379,33 @@ mod tests {
 	fn a_chain_of_edits_lands_whole() {
 		let id: ChunkId = "lusab_babad".parse().unwrap();
 		let facts = [
-			set("anna", "babab_babab", id, "one", None),
-			set("anna", "babab_dabab", id, "two", Some(base("one"))),
-			set("john", "kajad_babab", id, "three", Some(base("two"))),
-			set("anna", "lusab_babad", id, "four", Some(base("three"))),
+			set("anna", "babab_babab", id, &v2(id, "one"), None),
+			set(
+				"anna",
+				"babab_dabab",
+				id,
+				&v2(id, "two"),
+				Some(base(&v2(id, "one"))),
+			),
+			set(
+				"john",
+				"kajad_babab",
+				id,
+				&v2(id, "three"),
+				Some(base(&v2(id, "two"))),
+			),
+			set(
+				"anna",
+				"lusab_babad",
+				id,
+				&v2(id, "four"),
+				Some(base(&v2(id, "three"))),
+			),
 		];
 		let data = ChunkSchema::fold(&facts);
 		assert_eq!(
 			data.chunks.iter().find(|c| c.id == id).unwrap().value,
-			"four"
+			v2(id, "four")
 		);
 		assert!(copy_ids(&data, id).is_empty(), "nobody raced anybody");
 	}
@@ -389,21 +417,24 @@ mod tests {
 	#[test]
 	fn a_tombstone_wins_and_a_restore_still_stands_on_it() {
 		let id: ChunkId = "lusab_babad".parse().unwrap();
-		let seed = set("anna", "babab_babab", id, "# Notes\nseed", None);
+		let seed_value = v2(id, "seed");
+		let stored_value = v2(id, "stored");
+		let stale_value = v2(id, "stale");
+		let seed = set("anna", "babab_babab", id, &seed_value, None);
 		let stored = set(
 			"anna",
 			"babab_dabab",
 			id,
-			"# Notes\nstored",
-			Some(base("# Notes\nseed")),
+			&stored_value,
+			Some(base(&seed_value)),
 		);
-		let doomed = del("anna", "kajad_babab", id, "# Notes\nstored", 40);
+		let doomed = del("anna", "kajad_babab", id, &stored_value, 40);
 		let stale = set(
 			"john",
 			"lusab_babad",
 			id,
-			"# Notes\nstale",
-			Some(base("# Notes\nstored")),
+			&stale_value,
+			Some(base(&stored_value)),
 		);
 		let data =
 			ChunkSchema::fold(&[seed.clone(), stored.clone(), doomed.clone(), stale.clone()]);
@@ -419,7 +450,7 @@ mod tests {
 			"the edit's step and the delete's trash entry"
 		);
 		assert_eq!(
-			steps[0].was.value, "# Notes\nstored",
+			steps[0].was.value, stored_value,
 			"the newest step is the trash"
 		);
 		assert_eq!(steps[0].by, "anna");
@@ -428,11 +459,11 @@ mod tests {
 		// (The words differ from the deleted ones on purpose: a restore of
 		// the *same* words re-arms every stale edit based on them — the
 		// version is the words, and the fold says so.)
-		let back = set("anna", "dabab_babab", id, "# Notes\nback again", None);
+		let back = set("anna", "dabab_babab", id, &v2(id, "back again"), None);
 		let data = ChunkSchema::fold(&[seed, stored, doomed, stale, back]);
 		assert_eq!(
 			data.chunks.iter().find(|c| c.id == id).unwrap().value,
-			"# Notes\nback again"
+			v2(id, "back again")
 		);
 	}
 
@@ -441,9 +472,15 @@ mod tests {
 	#[test]
 	fn a_concurrent_edit_loses_to_the_tombstone() {
 		let id: ChunkId = "lusab_babad".parse().unwrap();
-		let seed = set("anna", "babab_babab", id, "seed", None);
-		let edit = set("john", "aaaad_babab", id, "john's", Some(base("seed")));
-		let doomed = del("anna", "zzzzz_babab", id, "seed", 9);
+		let seed = set("anna", "babab_babab", id, &v2(id, "seed"), None);
+		let edit = set(
+			"john",
+			"aaaad_babab",
+			id,
+			&v2(id, "john's"),
+			Some(base(&v2(id, "seed"))),
+		);
+		let doomed = del("anna", "zzzzz_babab", id, &v2(id, "seed"), 9);
 		let data = ChunkSchema::fold(&[seed, edit, doomed]);
 		assert!(data.chunks.iter().all(|c| c.id != id), "the delete stands");
 		assert_eq!(copy_ids(&data, id).len(), 1, "the edit's words survive");
@@ -503,7 +540,7 @@ mod tests {
 	fn race_note(rng: &mut Rng, id: ChunkId, n: &mut u64) -> (Vec<Fact<Op>>, Expected) {
 		let authors = ["anna", "john", "nina"];
 		let mut facts = Vec::new();
-		let seed_value = format!("seed-{}", id.inner());
+		let seed_value = v2(id, &format!("seed-{}", id.inner()));
 		facts.push(set("anna", &op_name(n, 'a'), id, &seed_value, None));
 
 		let a = rng.pick(&authors).to_string();
@@ -514,7 +551,7 @@ mod tests {
 			}
 		};
 		let (ao, bo) = (op_name(n, 'b'), op_name(n, 'c'));
-		let (av, bv) = (format!("{a}-edit"), format!("{b}-edit"));
+		let (av, bv) = (v2(id, &format!("{a}-edit")), v2(id, &format!("{b}-edit")));
 		facts.push(set(&a, &ao, id, &av, Some(base(&seed_value))));
 		facts.push(set(&b, &bo, id, &bv, Some(base(&seed_value))));
 		// `b…` sorts before `c…`, so a's write holds the line and b's wins.
@@ -522,7 +559,7 @@ mod tests {
 		for _ in 0..2 {
 			let author = rng.pick(&authors).to_string();
 			let op = op_name(n, 'a');
-			let value = format!("{author}-chain-{op}");
+			let value = v2(id, &format!("{author}-chain-{op}"));
 			facts.push(set(&author, &op, id, &value, Some(base(&current))));
 			current = value;
 		}
@@ -536,12 +573,12 @@ mod tests {
 	fn chain_note(rng: &mut Rng, id: ChunkId, n: &mut u64) -> (Vec<Fact<Op>>, Expected) {
 		let authors = ["anna", "john", "nina"];
 		let mut facts = Vec::new();
-		let mut current = format!("seed-{}", id.inner());
+		let mut current = v2(id, &format!("seed-{}", id.inner()));
 		facts.push(set("john", &op_name(n, 'a'), id, &current, None));
 		for _ in 0..3 {
 			let author = rng.pick(&authors).to_string();
 			let op = op_name(n, 'a');
-			let value = format!("{author}-chain-{op}");
+			let value = v2(id, &format!("{author}-chain-{op}"));
 			facts.push(set(&author, &op, id, &value, Some(base(&current))));
 			current = value;
 		}
@@ -559,10 +596,10 @@ mod tests {
 	) -> (Vec<Fact<Op>>, Expected) {
 		let authors = ["anna", "john", "nina"];
 		let mut facts = Vec::new();
-		let seed_value = format!("seed-{}", id.inner());
+		let seed_value = v2(id, &format!("seed-{}", id.inner()));
 		facts.push(set("nina", &op_name(n, 'a'), id, &seed_value, None));
 		// One edit moves the line, then a delete takes it.
-		let stored = format!("stored-{}", id.inner());
+		let stored = v2(id, &format!("stored-{}", id.inner()));
 		let edit_op = op_name(n, 'a');
 		facts.push(set("nina", &edit_op, id, &stored, Some(base(&seed_value))));
 		facts.push(del("nina", &op_name(n, 'a'), id, &stored, 40));
@@ -574,11 +611,11 @@ mod tests {
 			&stale,
 			&stale_op,
 			id,
-			&format!("{stale}-stale"),
+			&v2(id, &format!("{stale}-stale")),
 			Some(base(&seed_value)),
 		));
 		// …and a restore, the owner writing the old words back.
-		let restored = format!("restored-{}", id.inner());
+		let restored = v2(id, &format!("restored-{}", id.inner()));
 		facts.push(set("nina", &op_name(n, 'a'), id, &restored, None));
 		(facts, Expected {
 			id,

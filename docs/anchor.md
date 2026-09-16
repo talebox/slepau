@@ -507,7 +507,7 @@ underwater; only places and verbs surface.
     The conversation is deleted months later; the image survives —
     the gallery still owns it. GC knew.
 13. **The album is a note.** Five photos dropped into a chunk, a
-    `share:` line for grandma; her link renders a gallery.
+    `share:` line in its block for grandma; her link renders a gallery.
 14. **The morning inbox.** One badge: a device approval (auth), a
     conflict copy (chunk), two proposals (lanli). Several services,
     one queue of decisions, each resolvable in place.

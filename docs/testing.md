@@ -268,7 +268,10 @@ out on stdout, logs on stderr:
 
 ```jsonc
 {"cmd": "login", "user": "carla", "pass": "…"}
-{"cmd": "write", "resource": "chunks/babab_dabab/value", "value": "# Note\n", "base": "…"}
+// A whole value: line 1, a body, and the block that claims the id. An
+// editor's field save is the same command against `chunks/<id>/patch`,
+// with `{title, body, parents}` for a value (`docs/notes.md`).
+{"cmd": "write", "resource": "chunks/babab_dabab/value", "value": "# Note\n\nid: babab_dabab\n", "base": "…"}
 {"cmd": "pending"}   // → {"event":"pending","count":1,"resources":[…],"state":"offline"}
 ```
 
@@ -477,9 +480,11 @@ The promotion convention, in the order a failure walks it:
   re-exports them). If a serde attribute changes, those tests fail —
   update them deliberately, the frontend depends on the shape.
 - `op`/`base` are optional and omitted when absent, so a client that sends
-  neither gets exactly the old behavior. `legacy_message_parses_without_op_or_base`
-  pins that, and `chunk`'s `edit_broadcasts_diff_and_view` still exercises
-  the browser's path unchanged.
+  neither gets exactly the old parse (`legacy_message_parses_without_op_or_base`).
+  Two write shapes ride it: `chunk`'s `edit_broadcasts_diff_and_view`
+  exercises the whole-value door unchanged (the raw editor's and the
+  mount's), and the field editor's is `a_patch_edits_the_fields_and_keeps_the_block`
+  (`docs/notes.md`, "Writes are field-shaped").
 - `web/tests/fixtures/diffs.json` is **generated** (see Commands); never
   hand-edit. JS asserts `applyDiff(left, diff) === right` for every case.
 - FNV-1a (`fnv1a`) exists in both `common/src/utils.rs` and

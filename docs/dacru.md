@@ -206,7 +206,7 @@ six answers a filesystem needs:
 | stable id | inode | proquint `ChunkId` | proquint |
 | human name | filename | `ref` = `standardize(title)` | `name` on the record |
 | bytes | `read()` | `value` *is* the file | blob over HTTP, `size` known |
-| hierarchy | `readdir` | `parents` on line 1 | flat (facets are not folders) |
+| hierarchy | `readdir` | `parents` in the tail block | flat (facets are not folders) |
 | timestamps | `stat` | `created`/`modified` | `taken` when it's dated, `created` otherwise |
 | write meaning | `write`+`close` | whole-value replace → journal | upload spool; replace, not patch |
 
@@ -359,16 +359,35 @@ above this surface.
 
 A slepau is mountable when its canonical value already reads like a
 file, and chunk *is* the existence proof: the value is a complete,
-self-describing markdown document. Title is line 1. Parents ride the
-title line (`# Groceries -> losab_barub`). Props are `key: value`
-lines. Access is `share:` lines in the text. Zero transformation
-between wire, storage, and `$EDITOR`.
+self-describing markdown document. Line 1 is the title and nothing
+else — `# Groceries`, never `# Groceries -> losab_barub`. Structure is
+the props block at the tail: `parents:`, `id:`, `conflict_of:` and the
+`share:` lines, then ordinary props (`album: v1`) — a blank-line-set-off
+run of `key: value` lines, so prop-shaped prose stays prose. Zero
+transformation between wire, storage, and `$EDITOR`, and truer than it
+was: the one line a human reads carries nothing machine, and a note
+whose block says `id: tikat_furim` is *that note* wherever it lands —
+believed at birth, enforced on every write (`docs/notes.md` §Identity).
 
 ### Names — the filename is the ref
 
 - **Line 1 is canon; the filename is a derived view:**
   `standardize(title)` — the same `ref` chunk already extracts. One
-  vocabulary for linking and for naming on disk.
+  vocabulary for linking and for naming on disk. Line 1 is only the
+  title now, so the line it reads is entirely the human's: `->`, dashes
+  and brackets are prose (`config/regex.toml`'s `TITLE`;
+  `slepau/chunk/src/db/tests.rs::extraction_reads_line_one_and_the_block`).
+- **The text names the note.** Every stored note's block carries `id:`
+  — its own proquint, the thing the inode, `.by-id/` and every link
+  stand for. The door believes a claim once, at birth: a file arriving
+  with `id: X`, free, is born as `X`, so a copy back in is *the same
+  note*; the server refuses a write that doesn't claim the note it is
+  writing (`dbchunk::claim_error`), and a re-mint moves the id in the
+  path and in the text together (`dacru/src/world.rs::remap`;
+  `client::proto::{set_claim, remint}`). The rule whole is
+  `docs/notes.md` §Identity; the pins beside this text are `world.rs`'s
+  `a_birth_believes_a_free_claim` and
+  `a_save_claiming_another_id_is_refused_and_nothing_moves`.
 - **Filename → title inference happens exactly once, at birth**, to
   seed line 1: `touch hello_4.md` → `# Hello 4`. Underscores → spaces,
   runs collapsed, sentence case (first letter capitalized). After
@@ -376,13 +395,16 @@ between wire, storage, and `$EDITOR`.
   (dir, name) → id map.
 - **Ids are never minted from filenames.** `touch trip_konud_gabov.md`
   creates a note *titled* "Trip konud gabov", never a note with that
-  id. This makes the clash suffix output-only and defuses the
-  underscore ambiguity (ordinary words — "human", "sonar" — are valid
-  proquint shapes).
+  id — a filename is no claim, and only the block's `id:` line is
+  (`world.rs::a_claim_that_is_no_id_is_not_believed`). This makes the
+  clash suffix output-only and defuses the underscore ambiguity
+  (ordinary words — "human", "sonar" — are valid proquint shapes).
 - Notes **materialize on first parsed title**: no half-notes ride the
   journal. `touch` seeds line 1 so the common case materializes
-  immediately; an editor that writes empty first is held in scratch
-  until line 1 parses.
+  immediately, the claim stamped in the same act
+  (`world.rs::a_save_without_a_claim_is_stamped_with_the_notes_id`); an
+  editor that writes empty first is held in scratch until line 1
+  parses.
 
 ### Layout — option (b), file always, dir derived
 
@@ -408,16 +430,22 @@ between wire, storage, and `$EDITOR`.
   `/x/{id}`. The only place a filename is an id, and there it is the
   whole name.
 
-Every syscall is a line-1 edit:
+Every syscall is an edit to the note's own text:
 
 | you do | chunk meaning |
 |---|---|
-| `echo '# Trip' > groceries/trip.md` | create note under Groceries (parent injected into line 1) |
-| `mv trip.md groceries/` | reparent |
+| `echo '# Trip' > groceries/trip.md` | create note under Groceries (parent injected into the block, id minted and claimed) |
+| `mv trip.md groceries/` | reparent (the block's `parents:` line) |
 | `rm groceries/trip.md` | drop *this* edge (unlink; nlink decrements) |
 | `rm chunks/trip.md` | the true delete — the room's root is where it's visibly the last name |
-| rename `trip.md` → `cabin_trip.md` | title edit |
-| edit line 1's `->` and save | also `mv` — self-describing text doing its thing; named here so nobody files it as a bug |
+| rename `trip.md` → `cabin_trip.md` | title edit (line 1, and only line 1) |
+| edit the block's `parents:` and save | also `mv` — self-describing text doing its thing; named here so nobody files it as a bug |
+| delete or retype the block's `id:` and save | the door owns that line: a missing claim — or one that is no id at all — comes back at the save; one naming another note refuses there (`EPERM`) |
+
+Each write here is a **splice** into the note's text: what the edit
+does not own — the body, the block lines it never named, the claim —
+is copied byte for byte, so a held FUSE buffer's body is never
+reflowed (`dacru/src/note.rs::splices_keep_the_body_byte_for_byte`).
 
 **`rm -r` aligns with chunk's delete semantics by construction:**
 unlinking each child drops an edge (children whose last parent vanished
@@ -462,9 +490,9 @@ orphaned upward, never cascaded. No special-casing.
   promised identical across devices (that's `.by-id/`'s job). What
   each mount promises is stronger: *a path never silently changes
   which note it means under your feet.*
-- Empty ref (unicode-only title before the standardize work lands,
-  or genuinely unnameable) degrades to the same rule with an empty
-  name: `<id>.md`.
+- Empty ref (a title `standardize` empties out — punctuation only,
+  say — or otherwise unnameable) degrades to the same rule with an
+  empty name: `<id>.md`.
 - Filenames truncate at **200 bytes**; truncation manufactures
   clashes, and the suffix rule covers those too.
 
@@ -602,62 +630,41 @@ human (mounted at the root itself since the `tree/` door retired, above),
 and a hand move there is already the strongest word the librarian hears
 (kurji ask #7: the move carries its mover).
 
-## The chunk-side PR — regex tune + unicode `standardize`
+## The chunk-side PR — landed, then overtaken
 
-The one server change this plan asks for, and both halves are chunk
-quality-of-life independent of dacru.
+M0 asked chunk for two things, and both landed: the hyphen-amnesty
+regex tune and the Unicode `standardize`. The format then moved under
+the first one (`docs/notes.md`, v2), so what holds is a shorter story.
 
-**1. Hyphen amnesty in titles.** Today's `TITLE` regex
-(`config/regex.toml`) excludes `-` from titles entirely — `# E-mail
-drafts` and `# 2024-08 log` silently fail to parse (no title, no ref).
-The exclusion disambiguates the `->` arrow without lookahead (Rust's
-`regex` crate has none), but a lazy quantifier needs none either and
-behaves identically in JS:
+**1. Titles.** There is no arrow grammar left. `TITLE` is
+`^# +([^\n]*)(?:\n|$)` (`config/regex.toml`) — `# ` plus one non-empty
+line and nothing else — so hyphen amnesty is no longer a carve-out
+at all: `# E-mail drafts`, `# 2024-08 log` and `# A->B notes` are all
+just titles, and `->`, `=` and brackets are ordinary prose. Parents,
+the claim and the shares left the line for the block at the tail;
+`extract` reads line 1 for the title only, and the graph walks
+`parents:` (`dbchunk::parent_ids`). The pre-v2 test list that stood
+here is replaced by the vector corpus — `config/note_vectors.json`,
+curated cases and operation vectors in exact bytes — asserted by both
+Rust suites (`common/src/note.rs::the_corpus_extracts_exactly`,
+`dacru/src/note.rs::the_corpus_extracts_exactly`) and the pin between
+them. There is no JS parser to keep in step at all: "One grammar, Rust
+twice, and nothing in JS" (`docs/notes.md`); the mount speaks bytes,
+the views speak fields.
 
-```
-before: ^# +([^\n\-=>]*\w+[^\n\-=>]*)(?:[-=]?> *((?:,? *(?:_?[aioubdfghjklmnprstvz]{5})+)+))? *\n
-after:  ^# +([^\n=>]*?\w(?:[^\n=>]*?[^\s=>-])?) *(?:[-=]?> *((?:,? *(?:_?[aioubdfghjklmnprstvz]{5})+)+))? *\n
-```
-
-(The landed "after" grew the optional tail `(?:[^\n=>]*?[^\s=>-])?`
-beyond the brainstorm's sketch: a title must be able to *end* in
-punctuation — chunk's own conflict copies are titled
-`Notes (babab_dabab)`, and the sketch's bare `\w` ending refused them.
-Every other property holds: ≥1 word char, no trailing dash or space,
-`>`/`=` reserved, lazy so arrows still split.)
-
-Both capture groups keep their meaning (consumers: `dbchunk::extract`,
-`format.rs` tidier, `socket.rs`, `web/common/utils/formatting.js`).
-`standardize` already maps `-`→`_`, so ref shapes are unchanged.
-Behavior change to audit: first lines that never parsed before grow
-titles/refs on next load — almost certainly a fix, worth one look at
-the tidier's output on real data.
-
-Tests (in `chunk/src/db/tests.rs`, beside `extract`):
-
-- unchanged: plain title; `-> id`; `=> id`; `> id`; multi-parent
-  comma list; trailing spaces; `\w+` keeps titles non-empty
-- new-good: `# E-mail drafts`, `# 2024-08 log`, `# A - B` (spaced
-  dash, no arrow)
-- still-refused, on purpose: `#  \n` (no word char), `# Foo -`
-  (trailing dash), prose arrows (`# A->B notes` — `>` stays reserved,
-  as does `=`), parents that aren't proquints
-- tidier: `format.rs` replacement `# $1\n` output unchanged on the
-  unchanged cases
-
-**2. Unicode-aware `standardize`** (`common/src/utils.rs`). Today it
-drops every non-ASCII char: "Café résumé" → `caf_rsum`, "日記" → ``
-(empty → dacru's `<id>.md` fallback). Make it Unicode-lowercase and
-keep Unicode word chars, still mapping `-`/space → `_` and collapsing
-runs. Rust-only: the web links by id (`REGEX_CHUNK`), not by ref — no
-JS twin to keep in step. Audit item: refs are recomputed from values
-on load (`extract` runs at link time), so stored data self-heals, but
-grep for anything that *persists or compares* a ref across versions
-before landing. (The grep found one: `pool_dataset` — dataset names
-persist in pool heads and `Heads::check_name` pins them to ASCII
-`[a-z0-9_]`, so it kept the old normalization as its own private
-`dataset_segment` and only refs went Unicode.) Tests: the examples above plus casing (`É`→`é`),
-run-collapsing, and macOS NFC/NFD normalization pinned one way (NFC).
+**2. Unicode `standardize`** (`common/src/utils.rs`) holds as sketched:
+NFC, Unicode lowercase, Unicode word chars kept, `-`/space → `_`, runs
+collapsed. "Café résumé" → `café_résumé`, "日記" → `日記`, so the
+empty-ref fallback is only for genuinely unnameable titles (§Clashes).
+The rule is pinned by `standardize_speaks_unicode`; the mount's twin,
+which moved with the format from `title.rs` to `note.rs`, by
+`dacru/src/note.rs::standardize_matches_the_servers_vocabulary`. The
+audit item closed clean: refs recompute from values on load, so stored
+data self-heals, and the one name that persists across versions, the
+pool dataset, kept the old ASCII normalization as its own private
+`dataset_segment`. The tidier's line-1 and `share:` substitutions
+retired with v2 — what renders is the body, and neither is in a body
+(`slepau/chunk/src/format.rs`, `web/common/utils/formatting.js`).
 
 ### Two more chunk-side asks — from the 2026-09-10 restructure
 

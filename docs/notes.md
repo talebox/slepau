@@ -1,11 +1,14 @@
 # The note — its shape, its identity, and the two devices
 
-> **Status: format v2 settled 2026-09-16, implementation in phases (below).**
+> **Status: built, 2026-09-16** — the foundation, `chunk`, `dacru`, the
+> `client`, the app and the web all speak v2 (`agent test` green but for one
+> pre-existing dacru failure; the web suite 819/819; `app check` green). The
+> one place still in the old shape is this repo's own copy of the tales
+> (`docs/tales/`, 23 headings) — the writers' corpus, left for its owner.
 > Supersedes the line-1 grammar in `docs/dacru.md` §The chunk room (title,
 > props and parents all move; the mount contract and the syscall table are
 > rewritten there to match). Nothing is deployed with real data, so there is
-> **no migration**: v2 is the format, and the only corpus in the old shape is
-> this repo's own copy of the tales.
+> **no migration**: v2 is the format.
 
 ## Why
 
@@ -217,7 +220,26 @@ and the server keeps the block. Candidate parents come from `views/notes`
 "around me"; the ids the chips need already ride `props.parents`. Offline, a
 field edit queues like any other op and is assembled on drain.
 
-## Phases
+## Known residuals
+
+- **The client carries a third, narrow copy of the splice.**
+  `client/src/proto.rs::set_claim` (with `remint`) puts or rewrites the
+  `id:` line, because the client core cannot link `common` — it has to build
+  for Android and takes no axum — and the same reason already keeps
+  `standardize` twinned. It is *claim-only*: no `extract`, no `build`, no
+  body work. Pinned against literal bytes in the crate's own tests.
+- **A queued patch is not laid over the view an editor reads.** On a cold
+  offline reopen the app answers `chunks/<id>` from the cache with the
+  node's pre-edit fields, while the queue holds `chunks/<id>/patch`; a save
+  made from that editor coalesces onto the same resource and replaces the
+  earlier queued edit. Creates have no such gap. It wants a read overlay and
+  a `value_hash` decision, and is named here rather than half-built.
+- **`docs/tales/` is still v1-shaped** — 23 headings carry `-> nivid_barop`
+  and `README.md`'s rule explains why they may. The prose is the writers'
+  and is not touched by this change; the headings move when its owner says
+  so.
+
+## Phases — all landed 2026-09-16
 
 1. **Foundation** — `config/regex.toml` v2, `common/src/note.rs`,
    `config/note_vectors.json`, unit tests. Nothing else compiles against the

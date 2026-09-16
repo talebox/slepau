@@ -30,7 +30,7 @@
 - **Self-contained services**: Each slepau is an independent microservice with minimal external dependencies
 - **Minimalist design**: Prefer lean code over feature-heavy abstractions
 - **Shared utilities**: Common patterns extracted to `common/` crate and `web/common/`
-- **Human-readable IDs**: Proquint encoding for all IDs (e.g., `babab-dabab`)
+- **Human-readable IDs**: Proquint encoding for all IDs (e.g., `babab_dabab`)
 - **PASETO over JWT**: Secure token handling with PASETO v4
 - **Time-series logging**: All activity tracked via Sonnerie DB in vreji
 
@@ -676,13 +676,13 @@ All IDs use proquint encoding for human readability:
 pub struct Proquint<T>(T);
 
 // Usage
-let id: Proquint<u32> = "babab-dabab".parse().unwrap();
-let s = id.to_quint();  // "babab-dabab"
+let id: Proquint<u32> = "babab_dabab".parse().unwrap();
+let s = id.to_quint();  // "babab_dabab"
 ```
 
 ```javascript
 // JavaScript: Used in API calls and display
-const id = "babab-dabab"
+const id = "babab_dabab"
 fetch(`/chunks/${id}`)
 ```
 

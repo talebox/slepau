@@ -149,9 +149,10 @@ can decide.
   errors; the rest of tavla's refusals are in voice.
 - `slepau/auth/src/user/src.rs:52` — *[jargon]* `Username blacklisted... :|`
   is the whole sentence a person gets.
-- `slepau/chunk/src/db/conflict.rs:53–56` — *[jargon]* the conflict copy's own
-  title (`# Notes (op) -> parents`). Documented convention, but it is the
-  first thing a person reads in the inbox.
+- `slepau/chunk/src/db/conflict.rs:47–69` — *[jargon]* the conflict copy's own
+  title (`# Notes (op)`; the parent edge rides a `parents:` block line now,
+  `docs/notes.md`). Documented convention, but it is the first thing a
+  person reads in the inbox.
 - `dacru/src/main.rs:557–560` — *[one line / tale]* `Mounted at {} — .by-id/,
   hosts/, chunks/, kurji/ inside, plus your own folders. Ctrl-C to unmount.`
   One runtime line, but a superset of the tale's `Mounted at /home/luka/tale —

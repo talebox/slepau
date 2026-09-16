@@ -173,7 +173,7 @@ them. Reproduce before repairing.
 | # | scenario | assertion that is red today |
 |---|---|---|
 | 0 | **key first (F5)**: boot from `TALEBOX_ROOT` + `TALEBOX_RECORD`, no URL; a fresh install takes the typed key through `family_set` and signs in | the boot reports the lane's family root and a spoken name; the typed key boots and logs in |
-| 1 | online: login, create a note, read `views/notes`; **door dark**; `socket_send` a create (`chunks/<minted>/value`, no base, like `store.js` does); read `views/notes` again | the reply is served (not an error/timeout) **and contains the minted id** with a preview row |
+| 1 | online: login, create a note, read `views/notes`; **door dark**; `socket_send` a create (`chunks/<minted>/value`, no base — the shell's whole-value door; `store.js` makes a note with a field patch now, which lane 2 drives); read `views/notes` again | the reply is served (not an error/timeout) **and contains the minted id** with a preview row |
 | 2 | door dark; `http_fetch` DELETE `/chunk/chunks` `[id]` | reply is 202 `{queued:true}`; a `{"resource":"chunks"}` **socket event arrives on stdout**; the next `views/notes` read **lacks the id**; `pending` counts it |
 | 3 | online: let kurji's stream answer `views/…` once; door dark; read the same view over `/kurji/stream` | answers last-known from `media_cache.json` — **within the socket timeout**, not a hang |
 | 4 | online: `front_door` GET media bytes; door dark; same GET | 200 with `x-talebox-cached: 1` from the blob LRU |

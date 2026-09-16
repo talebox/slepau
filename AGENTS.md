@@ -33,7 +33,7 @@ Core principles:
 | `tcima/` | The network-weather shim behind `fed up --weather` / `stack up --weather` (`docs/net_testing.md`) |
 | `app/` | The Tauri 2 shell — **its own cargo workspace**, excluded from the root one (`app/readme.md`) |
 | `common/` | Shared Rust crate used by all services (`socket`, `spine`, `federation`, `wire`, `node`, `vreji`) |
-| `docs/` | Design docs and plans; `docs/family.md` (the record, discovery) and `docs/replication.md` (the merge engine) are the design of record for the family data plane — **built in waves (C0–C4, W1–W8, F0–F7), 2026-09-12**; `docs/timeline.md` §2 names what remains — and they supersede the ownership/routing half of `talebox_federation.md`; the record's own specification is `docs/doc_format.toml`; `docs/tales/` are stories with their own process — leave them alone |
+| `docs/` | Design docs and plans; `docs/family.md` (the record, discovery) and `docs/replication.md` (the merge engine) are the design of record for the family data plane — **built in waves (C0–C4, W1–W8, F0–F7), 2026-09-12**; `docs/timeline.md` §2 names what remains — and they supersede the ownership/routing half of `talebox_federation.md`; the record's own specification is `docs/doc_format.toml`, and `docs/notes.md` is the design of record for a note — its shape, the `id:` claim, and the field clients; `docs/tales/` are stories with their own process — leave them alone |
 | `samn-common/` | Git submodule shared with samn |
 | `web/` | Svelte/Parcel web apps (`web/apps/*`), shared code in `web/common/` |
 | `config/` | Environment variables (dev/prod), shared regex (Rust ↔ JS), the routing table `routes.toml`, and the nginx templates it renders against (`nginx/nginx.conf`, `nginx/mime.types`, `nginx/parts/`) |

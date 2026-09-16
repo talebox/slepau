@@ -23,7 +23,7 @@ What that means concretely, per verb:
 | verb | offline behaviour | mechanism |
 |---|---|---|
 | edit a note | works | journal (unchanged) |
-| create a note | works | journaled socket write under a client-minted id |
+| create a note | works | journaled field patch under a client-minted id |
 | read any note | works | the mirror (below) |
 | list views | work, incl. offline creates | mirror + overlay |
 | delete a note | works | queued deletes (below) |
@@ -41,9 +41,16 @@ cold start knows what it holds. This is dacru's `Syncer::resync`, ported.
 
 Rules the walk keeps:
 
-- **A pending write is never clobbered.** A resource the journal still
-  covers keeps the member's value; the box's version lands after the
+- **A pending write is never clobbered.** A whole value the journal still
+  covers keeps the member's bytes; the box's version lands after the
   drain, through the ordinary ack → refresh path.
+- **A queued patch is not laid over the view this walk refreshes.** The
+  walk asks the box for `chunks/<id>`, and a queued edit lives at
+  `chunks/<id>/patch` — a resource the walk never touches. On a cold
+  offline reopen an editor reads the node's pre-edit fields while the
+  queue holds the edit, and a save made from there coalesces onto the same
+  patch and replaces it. Creates have no such gap (`docs/notes.md`
+  §Known residuals). Named, not half-built.
 - **A pending create is never "dead".** An id the box's list doesn't know
   is only removed if the journal isn't carrying it.
 - Notes are text; a household's worth is megabytes. The mirror has no cap.
@@ -51,21 +58,27 @@ Rules the walk keeps:
 ## Creates — client-minted, journaled
 
 `chunks.new` used to be a `PUT /chunk/chunks`, the one door that can't
-queue. In the app it is now what an edit always was: a socket write to
-`chunks/<id>/value` under an id the client mints (32-bit proquint, same as
-`client::proto::mint_op`), with no `base` — which is exactly how the box
-recognizes a create (`write_journaled`). A taken id is re-minted by the
-core, conflict-free. The browser keeps the HTTP door: its socket path
-doesn't journal.
+queue. In the app it is now what an edit always was: a **field patch** —
+`{title, body, parents}` — under an id the client mints (32-bit proquint,
+same as `client::proto::mint_op`), sent to `chunks/<id>/patch` with no
+`base`, which is exactly how the box knows a birth (`dbchunk::Patch::apply`;
+`docs/notes.md`, "Writes are field-shaped"). The note is assembled where
+the bytes are, never here. A taken id is re-minted by the core,
+conflict-free. Both doors speak it: the browser takes the same write,
+because the HTTP create is a whole value and the web does not assemble
+notes.
 
 Because the box's `views/notes` can't list a note it hasn't heard of, two
 things cover the gap:
 
-- the create **opens in the editor immediately** (the value read is
-  answered from the cache — queued writes are mirrored at queue time), and
+- the create **opens in the editor immediately** — on the fields it was
+  made with, which is all a field client needs and all the queue holds
+  (the patch is mirrored at queue time; the view replaces those fields
+  when the box answers), and
 - the core **overlays journal creates onto the cached `views/notes`**: a
-  synthesized row (`id`, `modified = now`, ten-line preview), prepended, so
-  the notes list shows the note the moment it exists.
+  row synthesized from the queued patch's fields (`id`, `modified = now`,
+  the body's ten-line preview), prepended, so the notes list shows the
+  note the moment it exists.
 
 Well and graph rows carry props/edges the core would have to fake, so they
 don't get synthesized rows; the note appears there after the drain.
@@ -97,10 +110,13 @@ the online delete always had — offline just widens the window.
 ## Search — the box's index, then ours
 
 `POST /chunk/search` unreachable falls back to a case-insensitive substring
-walk over the mirrored values, answered in the shape the search page eats
-(`id`, ten-line preview, `modified` when the view is mirrored), marked
-`x-talebox-cached: 1`. The box's real index (and its ranking) wins
-whenever it can be asked.
+walk over the **fields** here — every mirrored row's `props.title` and its
+`body`, plus the queued creates' patches. The whole values the mirror also
+holds (base chains, and the raw editor's) are deliberately not walked: a
+note's text is not a thing this side reads (`docs/notes.md`). Answers come
+in the shape the search page eats (`id`, ten-line preview, `modified` when
+the view is mirrored), marked `x-talebox-cached: 1`. The box's real index
+(and its ranking) wins whenever it can be asked.
 
 ## kurji
 

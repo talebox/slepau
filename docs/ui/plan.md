@@ -230,9 +230,10 @@ beside `default`), so the guest door's bundle is untouched and asking
 an island you haven't visited costs its bundle once. chunk's source
 (`apps/chunk/search.js`) is the old `actions.chunks.search` — a quiet
 POST, the server's regex over every note you can read — named by the
-extracted title, else the first line; kurji's (`store.js`'s `search`)
-asks its paged socket view once by id, under a resource tail the grid
-never subscribes to, and lets the socket go after. Results group by
+title field the row carries (`props.title`), else its id; kurji's
+(`store.js`'s `search`) asks its paged socket view once by id, under a
+resource tail the grid never subscribes to, and lets the socket go after.
+Results group by
 app, the island's own first, ↑/↓/Enter walk them, and every row is an
 `<a href="/x/{id}">` — Enter clicks it, so a middle-click and the
 shell's delegator see the same link. The rules — scope, grouping, the

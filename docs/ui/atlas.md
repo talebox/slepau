@@ -83,7 +83,7 @@ Routes:
 
 Always on (root + everything every screen drags in):
 - Index.svelte — gate: logged_in
-- store.js — socket: `views/conflicts` · http: `DELETE /chunk/chunks`, `POST /chunk/search`, `PUT /chunk/chunks`, `GET /auth/user/{user}/photo`
+- store.js — socket: `views/conflicts` · http: `DELETE /chunk/chunks`, `POST /chunk/search`, `GET /auth/user/{user}/photo`
 - @comps/Gate.svelte — links: `/app/auth/account`
 - @stores/media.ts — http: `POST /kurji/kurji`
 - @stores/socket.ts — socket: `user` · http: `GET /auth/user`
@@ -103,16 +103,16 @@ Always on (root + everything every screen drags in):
 - pages/Trash.svelte — socket: `views/trash` · links: `{at(`/history/${row.id}`)}`, `BASE/history/{row.id}`
 
 **History** — `BASE/history/:id`
-- pages/History.svelte — socket: `chunks/{id}/history`, `chunks/{id}/value`, `views/trash` · http: `GET /chunk/history/{id_}`, `GET /chunk/history/{id}/{n}`
+- pages/History.svelte — socket: `chunks/{id}/history`, `chunks/{id}/value`, `views/trash`, `chunks/{id}` · http: `GET /chunk/history/{id_}`, `GET /chunk/history/{id}/{n}`
 
 **Well** — `BASE/well/:?id`
 - pages/Well.svelte — links: `BASE/well/{parent.id || ""}`, `BASE/trash`
 
 **Edit** — `BASE/edit/:id`
 - comps/ChunkDetails.svelte — socket: `chunks/{id}`
-- pages/Edit.svelte — socket: `chunks/{_id}/value`, `chunks/{_id}/value/diff`, `chunks/{_id}` · links: `BASE/edit/{id}`, `BASE/history/{_id}`
+- pages/Edit.svelte — socket: `chunks/{_id}/value`, `chunks/{_id}/value/diff`, `chunks/{_id}` · links: `BASE/edit/{cid}`, `BASE/history/{_id}`
 - snapshot.js — http: `GET /lanli/marks`, `GET /kurji/facts/mine`, `GET /kurji/facts/places`, `POST /lanli/members`
-- store.js — http: `DELETE /kurji/kurji/{id}`, `PATCH /kurji/kurji/{id}`, `GET /kurji/kurji/{id}/refs`, `POST /kurji/refs`, `GET /kurji/kurji/{id}/spots`, `GET /chunk/chunks/{id}`
+- store.js — http: `DELETE /kurji/kurji/{id}`, `PATCH /kurji/kurji/{id}`, `GET /kurji/kurji/{id}/refs`, `POST /kurji/refs`, `GET /kurji/kurji/{id}/spots`
 - views.js — http: `GET /kurji/views`, `GET /kurji/views/{id}`, `POST /kurji/views`, `PATCH /kurji/views/{id}`, `DELETE /kurji/views/{id}`, `POST /kurji/views/{id}/fence`, `GET /kurji/views/{id}/edge`, `POST /kurji/views/counts`, `GET /lanli/vocabulary`, `GET /lanli/devices`
 - @comps/AllSelectable.svelte — socket: `views/all/paged`
 
@@ -129,8 +129,8 @@ Routes:
 - `BASE/preview/:id` → Preview
 
 **Preview** — `BASE/preview/:id`
-- pages/Preview.svelte — socket: `chunks/{id}/value` · links: `BASE/edit/{id}`
-- store.js — socket: `views/conflicts` · http: `DELETE /chunk/chunks`, `POST /chunk/search`, `PUT /chunk/chunks`, `GET /auth/user/{user}/photo`
+- pages/Preview.svelte — links: `BASE/edit/{id}`
+- store.js — socket: `views/conflicts` · http: `DELETE /chunk/chunks`, `POST /chunk/search`, `GET /auth/user/{user}/photo`
 - @stores/media.ts — http: `POST /kurji/kurji`
 - @stores/socket.ts — socket: `user` · http: `GET /auth/user`
 - @utils/utils.js — http: `GET /auth/logout`
@@ -155,11 +155,12 @@ Routes:
 - `BASE` → Room
 
 Always on (root + everything every screen drags in):
+- store.js — socket: `views/conflicts` · http: `DELETE /chunk/chunks`, `POST /chunk/search`, `GET /auth/user/{user}/photo`
 - Details.svelte — socket: `media/{_id}` · http: `GET /lanli/about`
 - Index.svelte — gate: logged_in · socket: `tasks` · http: `GET /lanli/stats`
 - Inspector.svelte — http: `POST /lanli/when`, `POST /lanli/told`, `DELETE /lanli/told/{told_id}`, `PATCH /kurji/kurji/{media.id}` · links: `/app/chunk/edit/{n.id}`, `/kurji/kurji/{media.id}?raw=true`
 - snapshot.js — http: `GET /lanli/marks`, `GET /kurji/facts/mine`, `GET /kurji/facts/places`, `POST /lanli/members`
-- store.js — http: `DELETE /kurji/kurji/{id}`, `PATCH /kurji/kurji/{id}`, `GET /kurji/kurji/{id}/refs`, `POST /kurji/refs`, `GET /kurji/kurji/{id}/spots`, `GET /chunk/chunks/{id}`
+- store.js — http: `DELETE /kurji/kurji/{id}`, `PATCH /kurji/kurji/{id}`, `GET /kurji/kurji/{id}/refs`, `POST /kurji/refs`, `GET /kurji/kurji/{id}/spots`
 - views.js — http: `GET /kurji/views`, `GET /kurji/views/{id}`, `POST /kurji/views`, `PATCH /kurji/views/{id}`, `DELETE /kurji/views/{id}`, `POST /kurji/views/{id}/fence`, `GET /kurji/views/{id}/edge`, `POST /kurji/views/counts`, `GET /lanli/vocabulary`, `GET /lanli/devices`
 - @comps/Gate.svelte — links: `/app/auth/account`
 - @comps/Identity.svelte — links: `/#change-node`, `/app/auth/account`

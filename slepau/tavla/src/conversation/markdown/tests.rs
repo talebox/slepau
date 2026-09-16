@@ -774,3 +774,142 @@ fn test_full_tool_roundtrip_new_format() {
 	);
 	assert_eq!(parsed.nodes[2].message.content, Some("cat.png".to_string()));
 }
+
+// ==========================================================================
+// The thinking clause
+// ==========================================================================
+
+#[test]
+fn test_thinking_clause_roundtrip() {
+	let mut tree = ConversationTree::new("thinking".to_string(), make_metrics());
+	add_node_with_timestamp(
+		&mut tree,
+		None,
+		make_msg(Role::User, Some("how tall is it?")),
+		1705340000,
+	);
+	// Brackets, backslashes and newlines in the thinking: the clause ends at
+	// its own bracket, so everything inside has to survive the escaping.
+	add_node_with_timestamp(
+		&mut tree,
+		Some(0),
+		make_msg(Role::Assistant, Some("About 3 m."))
+			.with_reasoning(Some("hmm [sic] — path\\to\\it\nsecond line".to_string())),
+		1705340005,
+	);
+
+	let md = to_markdown(&tree);
+	let expected = format!(
+		"assistant [1705340005 {}]: [Thinking: hmm \\[sic\\] — path\\\\to\\\\it\\nsecond line] About 3 m.",
+		tree.nodes[1].key
+	);
+	assert!(
+		md.contains(&expected),
+		"one clause, escaped, ahead of the content:\n{md}"
+	);
+	assert_eq!(md.lines().filter(|l| l.contains("[Thinking:")).count(), 1);
+
+	let parsed = from_markdown(&md).expect("should parse");
+	assert_eq!(
+		parsed.nodes[1].message.reasoning_content.as_deref(),
+		Some("hmm [sic] — path\\to\\it\nsecond line")
+	);
+	assert_eq!(
+		parsed.nodes[1].message.content.as_deref(),
+		Some("About 3 m.")
+	);
+}
+
+#[test]
+fn test_thinking_clause_with_tool_calls_roundtrips() {
+	let mut tree = ConversationTree::new("thinking_tools".to_string(), make_metrics());
+	add_node_with_timestamp(
+		&mut tree,
+		None,
+		make_msg(Role::User, Some("draw a cat")),
+		1705340000,
+	);
+	let call = Message::assistant_tool_calls(None, vec![make_tool_call(
+		"bafoj",
+		"gen_image",
+		r#"{"prompt":"a [cat]"}"#,
+	)])
+	.with_reasoning(Some("a cat, then another".to_string()));
+	add_node_with_timestamp(&mut tree, Some(0), call, 1705340005);
+
+	let md = to_markdown(&tree);
+	assert!(
+		md.contains("[Thinking: a cat, then another] [Tool Call: gen_image (id:bafoj)"),
+		"thinking leads, the call follows:\n{md}"
+	);
+
+	let parsed = from_markdown(&md).expect("should parse");
+	let msg = &parsed.nodes[1].message;
+	assert_eq!(
+		msg.reasoning_content.as_deref(),
+		Some("a cat, then another")
+	);
+	assert_eq!(msg.content, None, "thinking is not content");
+	let calls = msg
+		.tool_calls
+		.as_ref()
+		.expect("the call survives the clause");
+	assert_eq!(calls[0].id, "bafoj");
+	assert_eq!(calls[0].function.arguments, r#"{"prompt":"a [cat]"}"#);
+}
+
+#[test]
+fn test_a_step_that_only_thought_roundtrips() {
+	let mut tree = ConversationTree::new("thinking_only".to_string(), make_metrics());
+	add_node_with_timestamp(
+		&mut tree,
+		None,
+		make_msg(Role::User, Some("well?")),
+		1705340000,
+	);
+	add_node_with_timestamp(
+		&mut tree,
+		Some(0),
+		Message::assistant(None).with_reasoning(Some("hmm".to_string())),
+		1705340005,
+	);
+
+	let parsed =
+		from_markdown(&to_markdown(&tree)).expect("a thought with nothing said still parses");
+	assert_eq!(
+		parsed.nodes[1].message.reasoning_content.as_deref(),
+		Some("hmm")
+	);
+	assert_eq!(parsed.nodes[1].message.content, None);
+}
+
+#[test]
+fn test_files_from_before_the_clause_still_load() {
+	// No clause anywhere: content is content, and nothing reads as thinking.
+	let line = "assistant [1705340005 babad]: I [wonder] what that was";
+	let parsed = parse_message_line(line).expect("should parse");
+	assert!(parsed.message.reasoning_content.is_none());
+	assert_eq!(
+		parsed.message.content.as_deref(),
+		Some("I [wonder] what that was")
+	);
+
+	// An opening with no closing bracket is content as written, not a clause:
+	// a hand-edited file loses nothing.
+	let line = "assistant [1705340005 babad]: [Thinking: no closing bracket";
+	let parsed = parse_message_line(line).expect("should parse");
+	assert!(parsed.message.reasoning_content.is_none());
+	assert_eq!(
+		parsed.message.content.as_deref(),
+		Some("[Thinking: no closing bracket")
+	);
+
+	// And a user who types one is simply a user who typed it.
+	let line = "user      [1705340005 babad]: [Thinking: out loud] what?";
+	let parsed = parse_message_line(line).expect("should parse");
+	assert!(parsed.message.reasoning_content.is_none());
+	assert_eq!(
+		parsed.message.content.as_deref(),
+		Some("[Thinking: out loud] what?")
+	);
+}

@@ -43,9 +43,10 @@ This contract keeps one discipline. State-based, everywhere.
   ```
 
 - **`pending` is message-shaped**: the same schema the finished message
-  will have — partial parts (text so far, tool parts possibly still
-  unfinished), plus its `node` and the `thinking` so far. A device
-  renders it exactly like a message. There is no event vocabulary on
+  will have — partial parts (thinking so far, text so far, tool parts
+  possibly still unfinished), plus its `node`. A device renders it exactly
+  like a message. There is no event vocabulary on the wire to the UI, and
+  no field a message has that `pending` doesn't.
   the wire to the UI.
 - The box never shows the same node twice: if the finishing save has
   already landed in `messages`, that fetch answers `pending: null`.
@@ -104,10 +105,25 @@ gone — the view's `pending` is the rejoin.
 
 ### Thinking
 
-Rides `pending` in RAM while the turn runs — every watching device
-sees it live — and is never written to the tree. A device may keep
-what it watched (`lib/storage.js`); that cache stays a cosmetic local
-extra, never consulted for sync.
+Rides `pending` in RAM while the turn runs — every watching device sees it
+live — and lands in the tree when the turn settles, as a `reasoning` part of
+the message it preceded. The file keeps it (`[Thinking: …]` on the
+assistant's line), so every device shows the same thinking for a saved
+answer. **No device keeps a copy of its own.**
+
+Two rules make that safe:
+
+- **In the transcript, thinking is a part like any other** — arrival order,
+  preserved: what the model thought, then what it said or called, then the
+  next step's thinking. It is not `content` (copy and search see the words
+  the model said, not the ones it thought).
+- **Upstream, thinking stops at the turn.** A step's own thinking goes back
+  with it — the tool loop has to stay a token-exact continuation of what the
+  engine already holds — and history goes without any: the prompt carries
+  thinking only for steps after the last user message, which is exactly the
+  turn in flight (`proxy::inject_params`, `proxy::execute_tool_batch`). A
+  backend that refuses `reasoning_content` in history, and one that wants its
+  own last words verbatim, are both answered by the same rule.
 
 ## How it degrades
 
@@ -150,6 +166,9 @@ the file, and a turn that lost it ends without writing.
 - **One turn per conversation, 409** — the whole concurrency story.
 - **The markdown tree, forks, head, effort** — untouched. This
   contract is about replication, not the data model.
+- **Thinking in the tree** — the transcript is the whole message, thinking
+  included, so the device's copy of what it watched is gone
+  (`lib/storage.js`'s `local`, `with_thinking`).
 
 ## The tax, and the escape hatch
 

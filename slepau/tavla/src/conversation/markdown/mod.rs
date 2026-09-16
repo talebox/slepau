@@ -29,7 +29,7 @@ mod tests;
 /// assistant [1705340005 babad]: Hi there.
 /// |-> Branch 1
 /// user      [1705340010 babaf]: Generate a cat.
-/// assistant [1705340015 babag]: [Tool Call: gen_image (id:bafoj) params:{"prompt":"cat"}]
+/// assistant [1705340015 babag]: [Thinking: a cat, then another] [Tool Call: gen_image (id:bafoj) params:{"prompt":"cat"}]
 /// tool      [1705340020 babah bafoj]: cat.png
 /// assistant [1705340025 babaj]: Here is your cat.
 ///
@@ -42,6 +42,10 @@ mod tests;
 /// and clients anchor on. Tool results carry the key *and* the id of the call
 /// they answer. Files written before keys existed (`[timestamp]`, and
 /// `[timestamp tool_id]` for tool results) still parse; keys are minted on load.
+///
+/// An assistant message that thought first leads with a `[Thinking: …]`
+/// clause — part of the transcript, kept here and on every device, and never
+/// sent upstream for history (`proxy::inject_params`).
 pub fn to_markdown(tree: &ConversationTree) -> String {
 	let mut out = String::new();
 
@@ -261,6 +265,8 @@ fn format_message(
 	let role = &msg.role;
 	// Timestamp + stable node key; tool results append the call id they answer.
 	let ts = format!("{} {}", node.timestamp, node.key);
+	// Thinking leads the payload: the model thought, then said or called.
+	let thinking = thinking_clause(msg.reasoning_content.as_deref());
 
 	let line = if let Some(tool_calls) = &msg.tool_calls {
 		// Assistant with tool calls - format all on same line
@@ -283,7 +289,14 @@ fn format_message(
 			.filter(|c| !c.is_empty())
 			.map(|c| format!("{} ", escape_newlines(c)))
 			.unwrap_or_default();
-		format!("{:<9} [{}]: {}{}\n", role, ts, prefix, tc_strs.join(" "))
+		format!(
+			"{:<9} [{}]: {}{}{}\n",
+			role,
+			ts,
+			thinking,
+			prefix,
+			tc_strs.join(" ")
+		)
 	} else if msg.role == Role::Tool {
 		// Tool response - ID in bracket, content directly after colon
 		let tool_id = msg.tool_call_id.as_deref().unwrap_or("?????");
@@ -302,7 +315,7 @@ fn format_message(
 			.as_ref()
 			.map(|c| escape_newlines(c))
 			.unwrap_or_default();
-		format!("{:<9} [{}]: {}\n", role, ts, content)
+		format!("{:<9} [{}]: {}{}\n", role, ts, thinking, content)
 	};
 
 	let mut result = line;
@@ -319,6 +332,69 @@ fn format_message(
 /// - `\` becomes `\\`
 /// - `\n` (newline char) becomes `\n` (two chars: backslash + n)
 fn escape_newlines(s: &str) -> String { s.replace('\\', "\\\\").replace('\n', "\\n") }
+
+/// The thinking clause, ahead of a message's payload: `[Thinking: …] `, or
+/// nothing when there is none.
+///
+/// Brackets inside the thinking are escaped too, because the clause ends at
+/// its own `]` — an unescaped one would end it early and leave the rest of
+/// the thought looking like content (or, worse, like a tool call).
+fn thinking_clause(reasoning: Option<&str>) -> String {
+	match reasoning.filter(|r| !r.is_empty()) {
+		Some(r) => format!("[Thinking: {}] ", escape_clause(r)),
+		None => String::new(),
+	}
+}
+
+/// The clause's own escaping — [`escape_newlines`] plus the brackets that
+/// delimit the clause.
+fn escape_clause(s: &str) -> String {
+	let mut out = String::with_capacity(s.len());
+	for c in s.chars() {
+		match c {
+			'\\' => out.push_str("\\\\"),
+			'\n' => out.push_str("\\n"),
+			'[' => out.push_str("\\["),
+			']' => out.push_str("\\]"),
+			_ => out.push(c),
+		}
+	}
+	out
+}
+
+/// Split a leading `[Thinking: …]` clause off an assistant message's payload.
+///
+/// Returns what was thought and the rest of the line (one separating space
+/// eaten), or `(None, content)` when there is no well-formed clause — a line
+/// that only opens one is content, taken as written.
+fn split_thinking_clause(content: &str) -> (Option<String>, &str) {
+	let Some(rest) = content.strip_prefix("[Thinking: ") else {
+		return (None, content);
+	};
+	let mut out = String::new();
+	let mut chars = rest.char_indices();
+	while let Some((i, c)) = chars.next() {
+		match c {
+			'\\' => match chars.next() {
+				Some((_, 'n')) => out.push('\n'),
+				Some((_, '\\')) => out.push('\\'),
+				Some((_, '[')) => out.push('['),
+				Some((_, ']')) => out.push(']'),
+				Some((_, other)) => {
+					out.push('\\');
+					out.push(other);
+				},
+				None => out.push('\\'),
+			},
+			']' => {
+				let rest = &rest[i + 1..];
+				return (Some(out), rest.strip_prefix(' ').unwrap_or(rest));
+			},
+			_ => out.push(c),
+		}
+	}
+	(None, content)
+}
 
 /// Unescape newlines and backslashes when parsing.
 /// - `\\` becomes `\`
@@ -724,7 +800,13 @@ fn parse_message_line(line: &str) -> Option<ParsedNode> {
 		_ => (None, None),
 	};
 
-	let message = if content.starts_with("[Tool Call:")
+	let (reasoning, content) = if role == Role::Assistant {
+		split_thinking_clause(content)
+	} else {
+		(None, content)
+	};
+
+	let mut message = if content.starts_with("[Tool Call:")
 		|| (role == Role::Assistant && content.contains("[Tool Call: "))
 	{
 		// Parse tool call(s), with any leading pre-call content
@@ -753,6 +835,7 @@ fn parse_message_line(line: &str) -> Option<ParsedNode> {
 			},
 		)
 	};
+	message.reasoning_content = reasoning.filter(|r| !r.is_empty());
 
 	Some(ParsedNode {
 		message,

@@ -16,19 +16,18 @@
  *
  * The box owns the conversation and composes the transcript view
  * (`conversations/<id>` = `{seq, messages, pending}`, `pending`
- * message-shaped with the `thinking` so far). Every save pings, every
+ * message-shaped, thinking included). Every save pings, every
  * ping means "ask again", and a well-formed id the box doesn't know yet
  * answers the empty transcript — an empty chat, never an error. The
  * rules live in lib/sync.js, pure, so they can be tested bare;
- * localStorage (lib/storage.js) is a boot seed and the kept thinking,
- * never the truth.
+ * localStorage (lib/storage.js) is a boot seed, never the truth.
  */
 import { writable, derived, get } from "svelte/store"
 
 import { SocketDB } from "../../common/stores/socket"
 import { make_socket } from "../../common/stores/bridge"
 import { fetchE, fetchJson } from "@utils/network"
-import { create_sync, as_message, with_thinking } from "./lib/sync.js"
+import { create_sync, as_message } from "./lib/sync.js"
 import { load_cache, save_cache } from "./lib/storage.js"
 import { mint_id } from "./lib/ids.js"
 
@@ -66,13 +65,11 @@ const sync = create_sync((body) =>
 )
 
 /** A view arrived (socket or a PATCH reply — one door). Accepted views
- *  are cached, and the thinking this device watched ride `pending` is
- *  kept beside the answer's node — the box never stores it. */
+ *  are cached whole: thinking is part of them, not something this device
+ *  has to keep. */
 function on_view(id, v) {
 	if (sync.view(id, v) !== v) return
 	cache.transcripts[id] = v
-	if (v.pending?.node && typeof v.pending.thinking === "string" && v.pending.thinking)
-		cache.local[v.pending.node] = v.pending.thinking
 	schedule_cache()
 }
 
@@ -126,14 +123,12 @@ export const busy = derived(
 )
 
 /** The log: the view's messages, then `pending` as a message, then the
- *  ghost. Saved answers wear the thinking this device kept for them. */
+ *  ghost. Every message is rendered as the box composed it. */
 export const messages = derived(
 	[transcript, sync.ghosts$, current_id],
 	([$t, $ghosts, $id]) => {
 		if (!$id) return []
-		const out = ($t?.messages || []).map((m) =>
-			m.role === "assistant" && m.node ? with_thinking(m, cache.local[m.node]) : m,
-		)
+		const out = [...($t?.messages || [])]
 		if ($t?.pending) out.push(as_message($t.pending))
 		const ghost = $ghosts.get($id)
 		if (ghost) out.push({ role: "user", content: ghost.text, ghost: true })

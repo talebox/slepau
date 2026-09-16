@@ -9,9 +9,10 @@
 //! shape (docs/tavla_sync.md).
 //!
 //! While a turn runs, the view is still complete: `messages` stop at the
-//! node the turn continues from, and [`Pending`] — the same message shape,
-//! partial — carries everything said since, thinking included. Thinking is
-//! never in the tree, so once a turn settles it is gone from the view.
+//! node the turn continues from, and `pending` — the same message shape,
+//! partial — carries everything said since. Thinking is a part like any
+//! other: it lives in the tree, so it is in `messages` once a turn settles,
+//! and no device has to keep a copy of what it watched.
 
 use serde::Serialize;
 
@@ -46,6 +47,12 @@ pub struct ToolView {
 #[derive(Debug, Serialize, Clone, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Part {
+	/// What the model thought before it said or called anything. A part of
+	/// the transcript, saved in the tree like the text — and never sent
+	/// upstream as history (`proxy::inject_params`).
+	Reasoning {
+		text: String,
+	},
 	Text {
 		text: String,
 		full: String,
@@ -70,16 +77,9 @@ pub struct ViewMessage {
 }
 
 /// The turn in flight, message-shaped: the very schema a [`ViewMessage`]
-/// has — partial parts (text so far, tool chips possibly unfinished) —
-/// plus the thinking so far, which rides RAM only and never the tree. A
-/// device renders it exactly like a message.
-#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
-pub struct Pending {
-	#[serde(flatten)]
-	pub message: ViewMessage,
-	#[serde(skip_serializing_if = "String::is_empty")]
-	pub thinking: String,
-}
+/// has — partial parts (thinking so far, text so far, tool chips possibly
+/// unfinished). A device renders it exactly like a message.
+pub type Pending = ViewMessage;
 
 /// The transcript view, `conversations/<id>` on the stream — complete at
 /// any instant: the saved path, and the turn in flight if there is one.
@@ -202,6 +202,15 @@ pub fn project(tree: &ConversationTree, upto: Option<&str>) -> Vec<ViewMessage> 
 					node: node.key.clone(),
 					parts: Vec::new(),
 				});
+				// Thinking came before anything this step said, and is its own
+				// part: a step that thought, called, thought again, then answered
+				// reads in that order.
+				if let Some(thinking) = msg.reasoning_content.as_deref().filter(|t| !t.is_empty())
+				{
+					a.parts.push(Part::Reasoning {
+						text: thinking.to_string(),
+					});
+				}
 				if let Some(text) = msg.content.as_deref().filter(|c| !c.is_empty()) {
 					a.content.push_str(text);
 					match a.parts.last_mut() {
@@ -370,20 +379,18 @@ mod tests {
 		assert_eq!(msgs[3].content, "Bye");
 	}
 
-	/// A pending as a turn would hand out, for view tests.
+	/// A pending as a turn would hand out, for view tests: message-shaped,
+	/// which is all `pending` is.
 	fn pending(node: &str, text: &str) -> Pending {
-		Pending {
-			message: ViewMessage {
-				role: ViewRole::Assistant,
-				content: text.to_string(),
-				node: node.to_string(),
-				parts: vec![Part::Text {
-					text: text.to_string(),
-					full: text.to_string(),
-					segs: Vec::new(),
-				}],
-			},
-			thinking: String::new(),
+		ViewMessage {
+			role: ViewRole::Assistant,
+			content: text.to_string(),
+			node: node.to_string(),
+			parts: vec![Part::Text {
+				text: text.to_string(),
+				full: text.to_string(),
+				segs: Vec::new(),
+			}],
 		}
 	}
 
@@ -398,8 +405,8 @@ mod tests {
 		// The turn rides along, message-shaped; "Bye" below the anchor is
 		// cut — a node is in `messages` or in `pending`, never both.
 		let p = v.pending.as_ref().unwrap();
-		assert_eq!(p.message.content, "By");
-		assert!(v.messages.iter().all(|m| m.node != p.message.node));
+		assert_eq!(p.content, "By");
+		assert!(v.messages.iter().all(|m| m.node != p.node));
 
 		t.metrics.seq = 3;
 		let v = transcript(&t, None);
@@ -410,24 +417,82 @@ mod tests {
 
 	#[test]
 	fn a_pending_serializes_message_shaped_and_the_view_says_null() {
-		// The same serialized schema as a `messages` entry, plus `thinking`
-		// when there is any — and a settled view spells out `pending: null`.
+		// The very schema a `messages` entry has — `pending` adds nothing of
+		// its own — and a settled view spells out `pending: null`.
 		let t = tree();
 		let v = serde_json::to_value(transcript(&t, None)).unwrap();
 		assert!(v["pending"].is_null());
 		assert!(v.get("running").is_none(), "running died with the stream");
 
-		let mut p = pending("zumiv", "So far");
+		let p = pending("zumiv", "So far");
 		let v = serde_json::to_value(&p).unwrap();
 		assert_eq!(v["role"], "assistant");
 		assert_eq!(v["content"], "So far");
 		assert_eq!(v["node"], "zumiv");
 		assert_eq!(v["parts"][0]["kind"], "text");
-		assert!(v.get("thinking").is_none(), "no thinking, no field");
+		assert!(v.get("thinking").is_none(), "no second field, no thinking");
+	}
 
-		p.thinking = "hmm".into();
-		let v = serde_json::to_value(&p).unwrap();
-		assert_eq!(v["thinking"], "hmm");
+	#[test]
+	fn thinking_is_a_part_of_what_it_came_before() {
+		// Each step's thinking sits where it happened: thought → text → call →
+		// result → thought → answer. It is in the tree, so a saved message
+		// reads the same as the pending one did.
+		let mut t = ConversationTree::new("view_think".into(), ClientMetrics::default());
+		let u1 = t.add_node(None, Message::user("draw me a cat"));
+		let a1 = t.add_node(
+			Some(u1),
+			Message::assistant_tool_calls(Some("On it. ".into()), vec![call(
+				"bafoj",
+				"gen_image",
+			)])
+			.with_reasoning(Some("a cat, then another".into())),
+		);
+		let r1 = t.add_node(Some(a1), Message::tool("bafoj", "gen_image", "[1]".into()));
+		t.add_node(
+			Some(r1),
+			Message::assistant(Some("Here they are.".into()))
+				.with_reasoning(Some("the second one is better".into())),
+		);
+
+		let msgs = project(&t, None);
+		let a = &msgs[1];
+		assert_eq!(a.content, "On it. Here they are.");
+		assert_eq!(a.parts.len(), 5);
+		assert!(
+			matches!(&a.parts[0], Part::Reasoning { text } if text == "a cat, then another")
+		);
+		assert!(matches!(&a.parts[1], Part::Text { text, .. } if text == "On it. "));
+		assert!(matches!(&a.parts[2], Part::Tools { .. }));
+		assert!(
+			matches!(&a.parts[3], Part::Reasoning { text } if text == "the second one is better")
+		);
+		assert!(matches!(&a.parts[4], Part::Text { text, .. } if text == "Here they are."));
+		// The reasoning part is the shape the client already renders.
+		let json = serde_json::to_value(&a.parts[0]).unwrap();
+		assert_eq!(
+			json,
+			serde_json::json!({"kind": "reasoning", "text": "a cat, then another"})
+		);
+	}
+
+	#[test]
+	fn a_step_that_only_thought_is_still_a_message() {
+		// Stopped mid-thought: nothing was said, but every watching device saw
+		// the thinking, so the transcript has to show it too.
+		let mut t = ConversationTree::new("view_think_only".into(), ClientMetrics::default());
+		let u1 = t.add_node(None, Message::user("is the pixel 11 worth it?"));
+		t.add_node(
+			Some(u1),
+			Message::assistant(None).with_reasoning(Some("hmm, let me think".into())),
+		);
+
+		let msgs = project(&t, None);
+		assert_eq!(msgs.len(), 2, "the thought is a message, not nothing");
+		assert_eq!(msgs[1].content, "", "content is still text only");
+		assert!(
+			matches!(&msgs[1].parts[0], Part::Reasoning { text } if text == "hmm, let me think")
+		);
 	}
 
 	#[test]

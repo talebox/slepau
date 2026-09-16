@@ -82,9 +82,15 @@ pub struct Message {
 	pub role: Role,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub content: Option<String>,
-	/// Thinking the model emitted for this message, echoed back upstream so a
-	/// re-request stays a token-exact prefix of what was generated (see
-	/// `execute_tool_batch`). Never persisted in the conversation tree.
+	/// Thinking the model emitted for this message.
+	///
+	/// It is part of the message on both sides. In the tree it is kept — the
+	/// transcript shows it on every device, and the markdown format carries it
+	/// in a `[Thinking: …]` clause — so nothing has to remember it on the side.
+	/// Upstream it is attached only to the steps of the turn in flight
+	/// (`execute_tool_batch`), where the model's own last words have to come
+	/// back verbatim for the prompt to stay a token-exact continuation of what
+	/// the engine already holds; history goes without it (`inject_params`).
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub reasoning_content: Option<String>,
 	#[serde(skip_serializing_if = "Option::is_none")]
@@ -146,14 +152,14 @@ impl Message {
 		self
 	}
 
-	/// True for tool traffic the client never echoes back in its history: tool
-	/// results and assistant messages that only carry tool calls. Used when
-	/// matching a client-supplied history onto the conversation tree.
+	/// True for traffic the client cannot echo back in its history: tool
+	/// results, and assistant messages with no text at all — a bare tool call,
+	/// or a step that only thought before the turn ended. Used when matching a
+	/// client-supplied history onto the conversation tree.
 	pub fn is_ephemeral(&self) -> bool {
 		self.role == Role::Tool
 			|| (self.role == Role::Assistant
-				&& self.tool_calls.is_some()
-				&& self.content.is_none())
+				&& self.content.as_deref().is_none_or(str::is_empty))
 	}
 }
 
@@ -312,5 +318,12 @@ mod tests {
 
 		let m = Message::assistant(Some("hi".into()));
 		assert!(!m.is_ephemeral());
+
+		// Thinking is not something a client's history can carry: a step that
+		// only thought (or an empty assistant message) is skipped the same way.
+		let m = Message::assistant(None).with_reasoning(Some("hmm".into()));
+		assert!(m.is_ephemeral());
+		assert!(Message::assistant(None).is_ephemeral());
+		assert!(Message::assistant(Some(String::new())).is_ephemeral());
 	}
 }

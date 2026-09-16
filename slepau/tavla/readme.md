@@ -69,7 +69,7 @@ it costs animation, never the message.
 - **A turn is a record on the box** (`src/turns.rs`), and the view tells
   its story: while it runs, `pending` is the answer so far, shaped
   exactly like the message it will become — same parts, its `node`, the
-  `thinking` so far — and the box pings `conversations/<id>` at most
+  `reasoning` so far — and the box pings `conversations/<id>` at most
   ~4/s while it grows (the turn-end save's own ping settles everyone).
   There is no event vocabulary on the wire to the UI, and the box never
   shows the same node in `messages` and `pending` at once. The UI sends
@@ -105,11 +105,15 @@ it costs animation, never the message.
   `PATCH /user`). Changing a conversation's effort is
   `PATCH /conversations/<id> {effort}`, refused with a 409 while it is
   answering.
-- **Thinking is live, never kept**: it rides `pending` while the turn
-  runs — every watching device sees it — and is never written to the
-  tree. A device may keep what it watched
-  (`web/apps/tavla/lib/storage.js`); that cache is a cosmetic local
-  extra, and localStorage stays a cache of the views, never the truth.
+- **Thinking is live and kept**: it rides `pending` as a `reasoning` part
+  while the turn runs — every watching device sees it — and the turn's save
+  writes it into the tree, so a saved answer shows the same thinking on
+  every device (`docs/tavla_sync.md`). It is not `content`: copy takes the
+  words the model said, not the ones it thought. **Upstream it stops at the
+  turn**: a step's own thinking goes back with it, because the tool loop has
+  to stay a token-exact continuation of what the engine already holds, and
+  history goes without any — the prompt carries thinking only for steps
+  after the last user message.
 
 Inside the Talebox app the shell's core carries `/tavla/stream` beside
 chunk's and kurji's (`app/readme.md`), read-only with its own cache, so

@@ -204,6 +204,24 @@ fn fetch(turns: &Arc<Turns>, id: &str) -> Value {
 	serde_json::from_str(m.value.as_deref().unwrap()).unwrap()
 }
 
+/// The reasoning part of a message-shaped value, if it has one. Thinking is
+/// a part of the message (never a field beside it), on `pending` and on a
+/// saved `messages` entry alike — the same text, from the same tree.
+fn reasoning_of(m: &Value) -> Option<&str> {
+	m["parts"]
+		.as_array()?
+		.iter()
+		.find(|p| p["kind"] == "reasoning")?
+		.get("text")?
+		.as_str()
+}
+
+/// The first tools part of a message-shaped value, if it has one — parts
+/// come in arrival order, and thinking may sit on either side of one.
+fn tools_part(m: &Value) -> Option<&Value> {
+	m["parts"].as_array()?.iter().find(|p| p["kind"] == "tools")
+}
+
 /// Every fetch passes through here: complete, message-shaped, `seq` never
 /// backwards, and no node shown twice — the contract's shape, at any
 /// instant whatsoever.
@@ -221,7 +239,9 @@ fn check(v: &Value, last_seq: &mut u64) {
 			"a message has a role\n{m}"
 		);
 		assert!(m["content"].is_string(), "a message has content\n{m}");
-		assert!(m.get("thinking").is_none(), "thinking never persists\n{m}");
+		// Thinking is a part (it is in the tree and the file); a `thinking`
+		// field was the old device-side copy and is not coming back.
+		assert!(m.get("thinking").is_none(), "no thinking field\n{m}");
 		nodes.push(m["node"].as_str().expect("every message has a node"));
 	}
 	let pending = &v["pending"];
@@ -340,20 +360,22 @@ async fn a_scripted_turn_reads_whole_at_every_point() {
 	drain(&mut ping_rx);
 
 	// MID-STREAM — pending grows, message-shaped; nothing but the user
-	// message in `messages`; the first change pings at once.
+	// message in `messages`; the first change pings at once. (The model
+	// thinks first, then talks: the parts land in that order.)
+	tx1.send(think_delta("they keep the dates")).unwrap();
 	tx1.send(text_delta("Let me ask")).unwrap();
 	let v = view_when(&app.turns, &id, &mut seq, "the first tokens", |v| {
 		v["pending"]["content"] == "Let me ask"
 	})
 	.await;
 	assert_eq!(v["messages"].as_array().unwrap().len(), 1);
-	assert_eq!(v["pending"]["parts"][0]["kind"], "text");
+	assert_eq!(v["pending"]["parts"][0]["kind"], "reasoning");
+	assert_eq!(v["pending"]["parts"][1]["kind"], "text");
 	ping_for(&mut ping_rx, &format!("conversations/{id}")).await;
 
 	// (No whitespace at the seam: the markdown save trims block edges, and
 	// this test wants the settled text byte-equal to the pending one.)
 	tx1.send(text_delta(" the librarian.")).unwrap();
-	tx1.send(think_delta("they keep the dates")).unwrap();
 	let v = view_when(
 		&app.turns,
 		&id,
@@ -361,7 +383,7 @@ async fn a_scripted_turn_reads_whole_at_every_point() {
 		"growing text and thinking",
 		|v| {
 			v["pending"]["content"] == "Let me ask the librarian."
-				&& v["pending"]["thinking"] == "they keep the dates"
+				&& reasoning_of(&v["pending"]) == Some("they keep the dates")
 		},
 	)
 	.await;
@@ -373,17 +395,20 @@ async fn a_scripted_turn_reads_whole_at_every_point() {
 	tx1.send(Bytes::from_static(DONE)).unwrap();
 	drop(tx1);
 	let v = view_when(&app.turns, &id, &mut seq, "the tool chip", |v| {
-		v["pending"]["parts"][1]["tools"][0]["name"] == "tell_librarian"
+		tools_part(&v["pending"]).is_some_and(|p| p["tools"][0]["name"] == "tell_librarian")
 	})
 	.await;
 	println!("MID-TOOL VIEW: {v}");
-	assert_eq!(v["pending"]["parts"][1]["tools"][0]["done"], false);
+	assert_eq!(
+		tools_part(&v["pending"]).unwrap()["tools"][0]["done"],
+		false
+	);
 	assert_eq!(v["messages"].as_array().unwrap().len(), 1);
 	assert!(
-		v["pending"]["thinking"]
-			.as_str()
+		reasoning_of(&v["pending"])
 			.unwrap()
-			.contains("[Using tools: tell_librarian]")
+			.contains("[Using tools: tell_librarian]"),
+		"the aside rides the reasoning part\n{v}"
 	);
 
 	// The librarian answers; the chip settles, the batch saves, and the
@@ -397,7 +422,7 @@ async fn a_scripted_turn_reads_whole_at_every_point() {
 		&mut seq,
 		"the settled chip and more text",
 		|v| {
-			v["pending"]["parts"][1]["tools"][0]["done"] == true
+			tools_part(&v["pending"]).is_some_and(|p| p["tools"][0]["done"] == true)
 				&& v["pending"]["content"] == "Let me ask the librarian.It's noted."
 		},
 	)
@@ -405,7 +430,7 @@ async fn a_scripted_turn_reads_whole_at_every_point() {
 	assert_eq!(v["seq"], 2, "the tool batch saved");
 	assert_eq!(v["messages"].as_array().unwrap().len(), 1);
 	assert!(
-		v["pending"]["parts"][1]["tools"][0]["result"]
+		tools_part(&v["pending"]).unwrap()["tools"][0]["result"]
 			.as_str()
 			.unwrap()
 			.contains("noted")
@@ -428,8 +453,18 @@ async fn a_scripted_turn_reads_whole_at_every_point() {
 		messages[1]["content"],
 		"Let me ask the librarian.It's noted."
 	);
-	assert_eq!(messages[1]["parts"][1]["tools"][0]["done"], true);
-	assert_eq!(messages[1]["parts"][2]["kind"], "text");
+	assert_eq!(tools_part(&messages[1]).unwrap()["tools"][0]["done"], true);
+	assert_eq!(
+		messages[1]["parts"].as_array().unwrap().last().unwrap()["kind"],
+		"text"
+	);
+	assert_eq!(
+		reasoning_of(&messages[1]),
+		Some("they keep the dates"),
+		"the thinking the device watched is in the tree now — nothing to keep \
+		 on the side\n{v}"
+	);
+	assert_eq!(messages[1]["parts"][0]["kind"], "reasoning");
 	assert_eq!(
 		messages
 			.iter()

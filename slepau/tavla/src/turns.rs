@@ -76,7 +76,6 @@ impl Throttle {
 /// What the turn has said so far, in the shape the view hands out.
 struct PendingState {
 	msg: ViewMessage,
-	thinking: String,
 }
 
 impl PendingState {
@@ -94,6 +93,36 @@ impl PendingState {
 				full: text.to_string(),
 				segs: Vec::new(),
 			}),
+		}
+	}
+
+	/// The same, for thinking — which is a part of the message like any other
+	/// (`view::Part::Reasoning`), so the pending shape and the saved one are
+	/// the same shape and no device has to keep a copy of what it watched.
+	/// Grows only a reasoning tail: thinking that follows text or chips is a
+	/// step of its own, never more of the last one.
+	fn push_thinking(&mut self, text: &str) {
+		match self.msg.parts.last_mut() {
+			Some(Part::Reasoning { text: t }) => t.push_str(text),
+			_ => self.msg.parts.push(Part::Reasoning {
+				text: text.to_string(),
+			}),
+		}
+	}
+
+	/// The proxy's own aside ("[Using tools: …]") belongs to the step that just
+	/// declared the calls — whose thinking the model may already have followed
+	/// with text — so it goes *there*, not into a part of its own at the end.
+	fn append_thinking(&mut self, text: &str) {
+		match self
+			.msg
+			.parts
+			.iter_mut()
+			.rev()
+			.find(|p| matches!(p, Part::Reasoning { .. }))
+		{
+			Some(Part::Reasoning { text: t }) => t.push_str(text),
+			_ => self.push_thinking(text),
 		}
 	}
 }
@@ -152,7 +181,6 @@ impl Turn {
 					node,
 					parts: Vec::new(),
 				},
-				thinking: String::new(),
 			}),
 			live: broadcast::channel(1024).0,
 			done: watch::channel(false).0,
@@ -168,13 +196,7 @@ impl Turn {
 	pub fn idle(&self) -> Duration { self.progress.mlock().elapsed() }
 
 	/// The turn as the transcript view shows it (`Transcript::pending`).
-	pub fn pending(&self) -> Pending {
-		let p = self.pending.mlock();
-		Pending {
-			message: p.msg.clone(),
-			thinking: p.thinking.clone(),
-		}
-	}
+	pub fn pending(&self) -> Pending { self.pending.mlock().msg.clone() }
 
 	/// One SSE frame to whoever holds the POST body, if anyone does.
 	fn frame(&self, data: &serde_json::Value) {
@@ -211,11 +233,14 @@ impl Turn {
 		}
 		{
 			let mut p = self.pending.mlock();
+			// Thinking first: a step thinks, then says. (Frames arrive as
+			// separate deltas in practice; this is the order when one carries
+			// both, and it is the order `view::project` folds a saved step in.)
+			if let Some(t) = thinking {
+				p.push_thinking(t);
+			}
 			if let Some(c) = content {
 				p.push_text(c);
-			}
-			if let Some(t) = thinking {
-				p.thinking.push_str(t);
 			}
 		}
 		self.ping();
@@ -229,11 +254,12 @@ impl Turn {
 		self.ping();
 	}
 
-	/// A proxy-made aside ("[Using tools: …]"), streamed as thinking.
+	/// A proxy-made aside ("[Using tools: …]"), streamed as thinking — and
+	/// kept in the reasoning part of the step it is about.
 	pub fn note_thinking(&self, text: &str) {
 		self.touch();
 		self.frame(&delta_json(text, true));
-		self.pending.mlock().thinking.push_str(text);
+		self.pending.mlock().append_thinking(text);
 		self.ping();
 	}
 
@@ -517,7 +543,8 @@ mod tests {
 			.start("anna", "babab_babab", Some("babad".into()), "bafab".into())
 			.unwrap();
 
-		// Fresh: an empty assistant message with the minted node.
+		// Fresh: an empty assistant message with the minted node. (No `parts`
+		// key while there are none — the field is skipped when empty.)
 		let p = serde_json::to_value(turn.pending()).unwrap();
 		assert_eq!(
 			p,
@@ -529,10 +556,10 @@ mod tests {
 		turn.tool_progress("jarob", &json!({ "status": "searching" }));
 
 		let p = turn.pending();
-		assert_eq!(p.message.content, "Let me look. ");
-		assert_eq!(p.thinking, "hmm");
-		assert_eq!(p.message.parts.len(), 2);
-		match &p.message.parts[1] {
+		assert_eq!(p.content, "Let me look. ");
+		assert_eq!(p.parts.len(), 3, "thinking, text, then the chips");
+		assert!(matches!(&p.parts[0], Part::Reasoning { text } if text == "hmm"));
+		match &p.parts[2] {
 			Part::Tools { tools } => {
 				assert!(!tools[0].done, "mid-call the chip is unfinished");
 				assert_eq!(
@@ -546,13 +573,9 @@ mod tests {
 		turn.tool_result("jarob", "[1]");
 		turn.delta(&json!({}), Some("Found it"), None);
 		let p = turn.pending();
-		assert_eq!(p.message.content, "Let me look. Found it");
-		assert_eq!(
-			p.message.parts.len(),
-			3,
-			"text after tools starts a new part"
-		);
-		match &p.message.parts[1] {
+		assert_eq!(p.content, "Let me look. Found it");
+		assert_eq!(p.parts.len(), 4, "text after tools starts a new part");
+		match &p.parts[2] {
 			Part::Tools { tools } => {
 				assert!(tools[0].done);
 				assert_eq!(tools[0].result.as_deref(), Some("[1]"));
@@ -562,13 +585,15 @@ mod tests {
 		// A result for a chip nobody started goes nowhere, quietly.
 		turn.tool_result("nope", "x");
 
-		// The serialized shape is a `messages` entry plus `thinking`.
+		// The serialized shape is exactly a `messages` entry — thinking is a
+		// part of it, not a field beside it.
 		let v = serde_json::to_value(turn.pending()).unwrap();
 		assert_eq!(v["role"], "assistant");
 		assert_eq!(v["node"], "bafab");
-		assert_eq!(v["thinking"], "hmm");
-		assert_eq!(v["parts"][0]["kind"], "text");
-		assert_eq!(v["parts"][1]["kind"], "tools");
+		assert!(v.get("thinking").is_none());
+		assert_eq!(v["parts"][0]["kind"], "reasoning");
+		assert_eq!(v["parts"][1]["kind"], "text");
+		assert_eq!(v["parts"][2]["kind"], "tools");
 	}
 
 	#[tokio::test]

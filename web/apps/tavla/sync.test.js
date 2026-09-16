@@ -2,7 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { get } from "svelte/store"
 
-import { create_sync, as_message, with_thinking } from "./lib/sync.js"
+import { create_sync, as_message } from "./lib/sync.js"
 import { mint_id } from "./lib/ids.js"
 
 const user = (content, node) => ({ role: "user", content, node })
@@ -125,13 +125,13 @@ test("a new chat: minted id on the POST, the empty transcript isn't the save", a
 })
 
 // ── The pending render path ────────────────────────────────────────────
-test("pending renders exactly like a message, thinking in front", () => {
+test("pending renders exactly like a message, thinking and all", () => {
 	const pending = {
 		role: "assistant",
 		content: "let me",
 		node: "n2",
-		thinking: "hmm…",
 		parts: [
+			{ kind: "reasoning", text: "hmm…" },
 			{ kind: "text", text: "let me" },
 			{ kind: "tools", tools: [{ id: "t1", name: "search", arguments: "{}", result: null, done: false }] },
 		],
@@ -141,24 +141,9 @@ test("pending renders exactly like a message, thinking in front", () => {
 	// Keyed by its node: the DOM survives the pending→saved swap.
 	assert.equal(msg.node, "n2")
 	assert.equal(msg.pending, true)
-	assert.deepEqual(msg.parts[0], { kind: "reasoning", text: "hmm…" })
-	assert.deepEqual(msg.parts.slice(1), pending.parts)
-	// The view's object is the socket's, untouched.
-	assert.equal(pending.parts.length, 2)
-	assert.equal(pending.pending, undefined)
-	// No thinking, no reasoning part; no pending, no message at all.
-	assert.equal(as_message({ ...pending, thinking: undefined }).parts.length, 2)
+	// The parts are the box's, in the box's order — nothing prepended,
+	// nothing to keep on the side.
+	assert.deepEqual(msg.parts, pending.parts)
+	assert.equal(pending.pending, undefined, "the view's object is the socket's")
 	assert.equal(as_message(null), null)
-})
-
-test("kept thinking decorates a saved answer — and only a string does", () => {
-	const saved = asst("42", "n3", [{ kind: "text", text: "42" }])
-	const dressed = with_thinking(saved, "thought hard")
-	assert.equal(dressed.parts[0].kind, "reasoning")
-	assert.equal(dressed.parts[0].text, "thought hard")
-	assert.equal(saved.parts.length, 1)
-	// A cache entry from the event-stream days ({parts, stopped}) is ignored.
-	assert.equal(with_thinking(saved, { parts: [] }), saved)
-	assert.equal(with_thinking(saved, undefined), saved)
-	assert.equal(with_thinking(saved, ""), saved)
 })

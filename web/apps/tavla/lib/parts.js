@@ -3,7 +3,7 @@
  *
  * `parts` come render-ready off the box — the transcript view composes
  * them, saved and pending alike (docs/tavla_sync.md), preserving arrival
- * order (text → tools → text …):
+ * order (thinking → text → tools → text …):
  *   { kind: "text" | "reasoning", text }
  *   { kind: "tools", tools: [{id,name,arguments,result,done,stopped?,progress?}] }
  */

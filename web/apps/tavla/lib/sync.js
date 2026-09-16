@@ -11,23 +11,18 @@
  *      POST hands the text back. At most one per conversation.
  *
  * There is no rule five.
+ *
+ * Nothing here decorates a message: thinking is a part the box composes
+ * (`docs/tavla_sync.md`), so a view is rendered exactly as it arrives.
  */
 import { get, writable } from "svelte/store"
 
-/** A message with the thinking this device kept riding in front, shaped
- *  like the reasoning part it renders as. View objects stay the socket's:
- *  decoration copies, never mutates. */
-export function with_thinking(msg, thinking) {
-	if (typeof thinking !== "string" || !thinking) return msg
-	return { ...msg, parts: [{ kind: "reasoning", text: thinking }, ...(msg.parts || [])] }
-}
-
 /** The turn in flight, shaped for the log: message-shaped already (the
- *  contract's word), plus its `thinking` so far and a `pending` mark for
- *  the streaming affordances. */
+ *  contract's word) — its thinking is a `parts` entry, like a saved
+ *  message's — plus a `pending` mark for the streaming affordances. */
 export function as_message(pending) {
 	if (!pending) return null
-	return with_thinking({ ...pending, pending: true }, pending.thinking)
+	return { ...pending, pending: true }
 }
 
 /**

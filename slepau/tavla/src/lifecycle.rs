@@ -20,14 +20,13 @@ use std::{
 use auth::UserClaims;
 use axum::{
 	Extension, Json, Router,
-	body::{Body, to_bytes},
+	body::{Body, Bytes, to_bytes},
 	extract::{Path as AxumPath, State},
-	http::{HeaderMap, Request, StatusCode},
-	response::Response,
+	http::{HeaderMap, Request, StatusCode, header},
+	response::{IntoResponse, Response},
 	routing::post,
 };
-use bytes::Bytes;
-use common::{client_ip::ClientIp, socket::SocketMessage};
+use common::{client_ip::ClientIp, socket::SocketMessage, utils::MutexRecover};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc, watch};
 use tower::ServiceExt;
@@ -345,6 +344,198 @@ fn fresh_id(n: u32) -> String {
 	let id = conversation::u32_to_proquint(n);
 	conversation::delete_conversation(None, USER, &id).ok();
 	id
+}
+
+// ============================================================================
+// The prompt rule: thinking stops at the turn
+// ============================================================================
+
+/// An upstream that hands every request body back to the test — how a test
+/// asks what the model was actually told — and answers from a script: the
+/// next SSE body, or a plain "noted" when the script runs out.
+#[derive(Clone)]
+struct Recorder {
+	seen: mpsc::UnboundedSender<Value>,
+	scripts: Arc<Mutex<VecDeque<Bytes>>>,
+}
+
+async fn recorded(State(rec): State<Recorder>, body: Bytes) -> Response {
+	let _ = rec
+		.seen
+		.send(serde_json::from_slice(&body).unwrap_or_default());
+	let sse = rec
+		.scripts
+		.mlock()
+		.pop_front()
+		.unwrap_or_else(|| Bytes::from(DONE));
+	([(header::CONTENT_TYPE, "text/event-stream")], sse).into_response()
+}
+
+/// A recording upstream, plus the channel its requests arrive on.
+async fn recording(scripts: Vec<Bytes>) -> (String, mpsc::UnboundedReceiver<Value>) {
+	let (seen, rx) = mpsc::unbounded_channel();
+	let upstream = serve_router(
+		Router::new()
+			.route("/v1/chat/completions", post(recorded))
+			.with_state(Recorder {
+				seen,
+				scripts: Arc::new(Mutex::new(VecDeque::from(scripts))),
+			}),
+	)
+	.await;
+	(upstream, rx)
+}
+
+/// An SSE body of whole frames, as one write.
+fn scripted_frames(frames: &[Value]) -> Bytes {
+	let mut out = String::new();
+	for frame in frames {
+		out.push_str(&format!("data: {frame}\n"));
+	}
+	out.push('\n');
+	out.push_str("data: [DONE]\n\n");
+	Bytes::from(out)
+}
+
+/// A client's `reasoning_content` is not the box's to keep — and, since the
+/// prompt is rebuilt from what the box kept, not the model's to read either,
+/// even when it sits where the client put it: before the last question.
+#[tokio::test(flavor = "multi_thread")]
+async fn thinking_a_client_sends_never_reaches_the_model() {
+	let _keep_sender_alive = pings();
+	let id = fresh_id(0x11FE_0005);
+	let (upstream, mut seen) = recording(vec![]).await;
+	let app = state(quick(&upstream));
+
+	// A plain client replaying our own frames back: thinking on an assistant
+	// message, ahead of the new question.
+	let request = ChatRequest {
+		messages: vec![
+			Message::user("what's the weather?"),
+			Message::assistant(Some("It's sunny.".into()))
+				.with_reasoning(Some("the client's own words".into())),
+			Message::user("and tomorrow?"),
+		],
+		tools: None,
+		conversation: Some(id.clone()),
+		anchor: None,
+		detach: true,
+		extra: serde_json::Map::new(),
+	};
+	let res = proxy::chat_endpoint(
+		State(app.clone()),
+		Extension(claims()),
+		ClientIp(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+		HeaderMap::new(),
+		Json(request),
+	)
+	.await;
+	assert_eq!(res.status(), StatusCode::ACCEPTED);
+
+	let body = seen.recv().await.expect("the upstream was dialled");
+	let messages = body["messages"].as_array().unwrap();
+	assert!(
+		messages[0]["content"]
+			.as_str()
+			.unwrap()
+			.contains("assistant"),
+		"the box's own system prompt leads:\n{body}"
+	);
+	// The messages as they were said, and nothing else: an exact `json!`
+	// comparison leaves no room for a `reasoning_content` key to ride along.
+	assert_eq!(
+		messages[1],
+		json!({ "role": "user", "content": "what's the weather?" })
+	);
+	assert_eq!(
+		messages[2],
+		json!({ "role": "assistant", "content": "It's sunny." }),
+		"the client's thinking is not on its way back:\n{body}"
+	);
+	assert_eq!(
+		messages[3],
+		json!({ "role": "user", "content": "and tomorrow?" })
+	);
+	assert!(
+		messages
+			.iter()
+			.all(|m| m.get("reasoning_content").is_none()),
+		"history goes without its thinking:\n{body}"
+	);
+
+	// …and nothing of it is on disk either: the transcript keeps the box's
+	// thinking, and the box never thought this.
+	let v = view_when(&app, &id, |v| v["pending"].is_null()).await;
+	assert_eq!(v["messages"].as_array().unwrap().len(), 3);
+	let tree = conversation::load_conversation(USER, &id).unwrap();
+	assert!(
+		tree
+			.nodes
+			.iter()
+			.all(|n| n.message.reasoning_content.is_none()),
+		"a client's thinking is not the box's to keep"
+	);
+}
+
+/// The other half of the rule: the thinking *this* turn's model emitted before
+/// a tool call comes back to it — the loop has to stay a continuation of what
+/// the engine already holds, and only the turn in flight is continued.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turns_own_thinking_goes_back_upstream() {
+	let _keep_sender_alive = pings();
+	let id = fresh_id(0x11FE_0006);
+	let script = scripted_frames(&[
+		json!({ "choices": [{ "delta": { "reasoning_content": "I should tell the librarian" } }] }),
+		json!({ "choices": [{ "delta": { "tool_calls": [{
+			"index": 0, "id": "call_1",
+			"function": { "name": "tell_librarian", "arguments": "{\"b3s\":[],\"text\":\"the lake one is from 2019\"}" },
+		}] } }] }),
+	]);
+	let (upstream, mut seen) = recording(vec![script]).await;
+	let app = state(quick(&upstream));
+
+	let res = send(
+		&app,
+		&id,
+		"tell the librarian about the lake photo",
+		true,
+		true,
+	)
+	.await;
+	assert_eq!(res.status(), StatusCode::ACCEPTED);
+
+	// The first request is the question itself: nothing was thought yet.
+	let first = seen.recv().await.expect("the first request");
+	assert!(
+		first["messages"]
+			.as_array()
+			.unwrap()
+			.iter()
+			.all(|m| m.get("reasoning_content").is_none())
+	);
+
+	// The tool ran (there is no librarian here, so it answers with its
+	// refusal) and the turn asked again — with the step it is continuing.
+	let second = tokio::time::timeout(Duration::from_secs(10), seen.recv())
+		.await
+		.expect("the tool round comes back upstream, promptly")
+		.expect("the second request");
+	let messages = second["messages"].as_array().unwrap();
+	let call = messages
+		.iter()
+		.find(|m| m.get("tool_calls").is_some())
+		.expect("the call it made is in the prompt");
+	assert_eq!(call["reasoning_content"], "I should tell the librarian");
+	assert_eq!(
+		messages
+			.iter()
+			.filter(|m| m.get("reasoning_content").is_some())
+			.count(),
+		1,
+		"the step being continued, and nothing older:\n{second}"
+	);
+
+	settled(&app, &id).await;
 }
 
 // ============================================================================

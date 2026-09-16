@@ -245,8 +245,8 @@ impl TurnState {
 
 	/// Record the final assistant message (if any), take the turn off the
 	/// registry, save, end the turn, and log completion. Stopped or not,
-	/// whatever was said is kept — every device that watched has that text,
-	/// so the tree must too.
+	/// whatever was said is kept — every device that watched has that text
+	/// and that thinking, so the tree must too.
 	///
 	/// Off the registry *before* the save on purpose: the save pings the
 	/// transcript view, and the view a device then fetches must already say
@@ -257,13 +257,15 @@ impl TurnState {
 	/// grace) records nothing: it lost the pen with its place on the
 	/// registry, and its last words are dropped rather than written over a
 	/// successor's. It still ends, so whoever followed it is let go.
-	fn finish(&mut self, content: Option<String>) {
+	fn finish(&mut self, content: Option<String>, reasoning: Option<String>) {
 		self.closed = true;
 		if self.turns.finish(&self.turn) {
-			if let Some(content) = content.filter(|c| !c.is_empty()) {
-				let idx = self
-					.tree
-					.add_node(self.current_node_idx, Message::assistant(Some(content)));
+			let message =
+				Message::assistant(content.filter(|c| !c.is_empty())).with_reasoning(reasoning);
+			// A step that only thought still happened: every watching device
+			// saw it, so it is a node of its own rather than nothing.
+			if message.content.is_some() || message.reasoning_content.is_some() {
+				let idx = self.tree.add_node(self.current_node_idx, message);
 				self.current_node_idx = Some(idx);
 			}
 			self.write();
@@ -290,21 +292,21 @@ impl TurnState {
 	/// displays and stores, so it has to exist in the tree too - otherwise the
 	/// transcript the user sees and the transcript the model reads disagree.
 	fn finish_with_note(&mut self, note: String) {
-		self.finish_with_partial(String::new(), note);
+		self.finish_with_partial(String::new(), note, String::new());
 	}
 
 	/// The same note, ending a turn that had already said something: the
 	/// partial stays ahead of the note — every device that watched has
-	/// that text, so the tree must too.
-	fn finish_with_partial(&mut self, said: String, note: String) {
+	/// that text and that thinking, so the tree must too.
+	fn finish_with_partial(&mut self, said: String, note: String, reasoning: String) {
 		self.turn.note(&note);
-		self.finish(Some(said + &note));
+		self.finish(Some(said + &note), Some(reasoning));
 	}
 
 	/// The safety net: whatever path a loop took out, the turn ends closed.
 	fn close_if_open(&mut self) {
 		if !self.closed {
-			self.finish(None);
+			self.finish(None, None);
 		}
 	}
 }
@@ -320,7 +322,7 @@ impl Drop for TurnState {
 				"conversation {}: the turn's loop was dropped mid-answer; freeing it",
 				self.tree.id
 			);
-			self.finish(None);
+			self.finish(None, None);
 		}
 	}
 }
@@ -349,6 +351,17 @@ pub async fn chat_endpoint(
 
 	// Strip client system messages (we inject our own below)
 	request.messages.retain(|m| m.role != Role::System);
+
+	// …and client thinking. Reasoning is the box's to keep: it is written into
+	// the tree from what the model said (`execute_tool_batch`, `TurnState::finish`)
+	// and folded into the view from there, so nothing a client sends back can be
+	// *news* — only a replay of what we already have, or a history of its own
+	// making. Keeping it out here is also what holds the prompt rule: a plain
+	// OpenAI client echoing our own frames back would otherwise put an earlier
+	// turn's thinking before the last user message, where no model is promised it.
+	for m in &mut request.messages {
+		m.reasoning_content = None;
+	}
 
 	// Sync with conversation tree
 	let user_agent = headers
@@ -606,6 +619,18 @@ fn dial_url(model: &str) -> Option<String> {
 	(!model.is_empty()).then(|| format!("{model}/v1/chat/completions"))
 }
 
+/// The prompt for this turn: our system message, then the conversation as
+/// the tree holds it.
+///
+/// **Reasoning stops at the turn.** The tree keeps thinking — the transcript
+/// shows it on every device (`view::project`), and the markdown file carries
+/// it — but the prompt never carries thinking from before the turn at hand.
+/// Two reasons, one rule: a model that reasons between tool calls has to get
+/// *its own* last steps back verbatim, which `execute_tool_batch` does as it
+/// goes, and a backend that refuses `reasoning_content` in history at all
+/// would break on every turn after the first. So thinking rides upstream only
+/// for the steps of the turn in flight; here, where everything is history,
+/// that means none of it.
 fn inject_params(
 	request: &mut ChatRequest,
 	tree: &ConversationTree,
@@ -625,7 +650,12 @@ fn inject_params(
 		system_prompt()
 	));
 
-	request.messages = std::iter::once(system_msg).chain(full_history).collect();
+	request.messages = std::iter::once(system_msg)
+		.chain(full_history.into_iter().map(|mut m| {
+			m.reasoning_content = None;
+			m
+		}))
+		.collect();
 
 	// Situational context (time, etc.) is injected only when it changed, and at
 	// the very *end* of the prompt. It is request-only - it never enters the
@@ -820,25 +850,30 @@ async fn run_stream_loop(mut state: TurnState) {
 				},
 			},
 			_ = turn.cancelled() => {
-				state.finish(None);
+				state.finish(None, None);
 				return;
 			},
 		};
 
 		match process_upstream_stream(&turn, response).await {
-			StreamOutcome::Content(content) if content.is_empty() => {
+			StreamOutcome::Content { content, reasoning } if content.is_empty() => {
 				// Nothing came back as deltas: an upstream that ignored `stream`,
 				// or a model with nothing to say. Silence would look like a turn
-				// that never happened, so say so.
+				// that never happened, so say so — and keep the thinking it did
+				// before it went quiet, which every watching device saw.
 				log::warn!(
 					"conversation {} got no content from upstream",
 					state.tree.id
 				);
-				state.finish_with_note("The model didn't answer. Try again?".to_string());
+				state.finish_with_partial(
+					String::new(),
+					"The model didn't answer. Try again?".to_string(),
+					reasoning,
+				);
 				return;
 			},
-			StreamOutcome::Content(content) => {
-				state.finish(Some(content));
+			StreamOutcome::Content { content, reasoning } => {
+				state.finish(Some(content), Some(reasoning));
 				return;
 			},
 
@@ -846,13 +881,13 @@ async fn run_stream_loop(mut state: TurnState) {
 			// text so far and shows it as the answer, so the tree has to
 			// hold the same text. Recording an error string instead (as this
 			// used to) leaves the transcripts disagreeing about what was said.
-			StreamOutcome::Stopped(content) => {
+			StreamOutcome::Stopped { content, reasoning } => {
 				log::info!(
 					"conversation {} stopped after {}",
 					state.tree.id,
 					format_size(content.len())
 				);
-				state.finish(Some(content));
+				state.finish(Some(content), Some(reasoning));
 				return;
 			},
 
@@ -877,7 +912,7 @@ async fn run_stream_loop(mut state: TurnState) {
 					Ok(_) => {
 						state.save();
 						if turn.is_cancelled() {
-							state.finish(None);
+							state.finish(None, None);
 							return;
 						}
 					},
@@ -890,9 +925,13 @@ async fn run_stream_loop(mut state: TurnState) {
 
 			// The wire broke or went quiet mid-answer: what was said stays,
 			// the sentence says why it stops there.
-			StreamOutcome::Error { said, what } => {
+			StreamOutcome::Error {
+				said,
+				reasoning,
+				what,
+			} => {
 				log::error!("conversation {} stream error: {}", state.tree.id, what);
-				state.finish_with_partial(said, format!("\n\n{what}"));
+				state.finish_with_partial(said, format!("\n\n{what}"), reasoning);
 				return;
 			},
 		}
@@ -908,7 +947,8 @@ async fn run_stream_loop(mut state: TurnState) {
 }
 
 enum StreamOutcome {
-	Content(String),
+	/// A whole answer: what the model said and what it thought first.
+	Content { content: String, reasoning: String },
 	/// Tool calls, plus the content and thinking the model streamed before them.
 	ToolCalls {
 		content: String,
@@ -916,11 +956,12 @@ enum StreamOutcome {
 		calls: Vec<ToolCall>,
 	},
 	/// Somebody stopped the turn mid-stream; carries what was said so far.
-	Stopped(String),
+	Stopped { content: String, reasoning: String },
 	/// The wire failed mid-stream — went quiet past the idle deadline, or
-	/// broke — with what was said so far and the sentence for it.
+	/// broke — with what was said and thought so far, and the sentence for it.
 	Error {
 		said: String,
+		reasoning: String,
 		what: String,
 	},
 }
@@ -956,7 +997,10 @@ async fn process_upstream_stream(
 		// on a slow upstream the same as one mid-token.
 		let chunk_result = tokio::select! {
 			c = stream.next() => c,
-			_ = turn.cancelled() => return StreamOutcome::Stopped(content_accum),
+			_ = turn.cancelled() => return StreamOutcome::Stopped {
+				content: content_accum,
+				reasoning: reasoning_accum,
+			},
 		};
 		let Some(chunk_result) = chunk_result else {
 			break;
@@ -966,6 +1010,7 @@ async fn process_upstream_stream(
 			Err(e) => {
 				return StreamOutcome::Error {
 					said: content_accum,
+					reasoning: reasoning_accum,
 					what: wire_sentence(&e),
 				};
 			},
@@ -1021,7 +1066,10 @@ async fn process_upstream_stream(
 			calls: tool_accum.finalize(),
 		}
 	} else {
-		StreamOutcome::Content(content_accum)
+		StreamOutcome::Content {
+			content: content_accum,
+			reasoning: reasoning_accum,
+		}
 	}
 }
 
@@ -1133,7 +1181,15 @@ async fn run_non_stream_loop(
 		match tool_calls {
 			None => {
 				// FINAL RESPONSE
-				// Prepend accumulated reasoning
+				// The step's own thinking is the tree's — the steps before it
+				// already carry theirs (`execute_tool_batch`), and a node that
+				// held all of it would show the turn's thinking twice.
+				let reasoning = resp
+					.choices
+					.first()
+					.and_then(|c| c.message.reasoning_content.clone());
+
+				// Prepend the accumulated reasoning for the plain client's body.
 				if !accumulated_reasoning.is_empty()
 					&& let Some(choice) = resp.choices.first_mut()
 				{
@@ -1143,7 +1199,7 @@ async fn run_non_stream_loop(
 				}
 
 				let content = resp.choices.first().and_then(|c| c.message.content.clone());
-				state.finish(content);
+				state.finish(content, reasoning);
 
 				// So a plain client knows which conversation it grew.
 				resp
@@ -1196,7 +1252,7 @@ async fn run_non_stream_loop(
 		state.max_iterations(),
 		format_duration(state.start_time.elapsed().as_millis())
 	);
-	state.finish(Some(TOOL_BUDGET_NOTE.to_string()));
+	state.finish(Some(TOOL_BUDGET_NOTE.to_string()), None);
 	Err("Max tool iterations reached".to_string())
 }
 
@@ -1240,7 +1296,8 @@ async fn process_non_stream_response(
 /// `content` is any text the model produced before/alongside the calls; it is
 /// kept on the assistant message so it survives into the tree and re-requests.
 /// `reasoning` is the thinking the model emitted in this same step: it goes
-/// back upstream but never into the tree (see below).
+/// into the tree (the transcript shows it) and back upstream (the next
+/// round-trip stays a token-exact continuation).
 ///
 /// The pending message follows along as it happens: a tools part when the
 /// batch starts, each chip's progress mid-call, each chip settled as its
@@ -1253,21 +1310,20 @@ async fn execute_tool_batch(
 ) -> Result<(), String> {
 	let turn = state.turn.clone();
 	// 1. Add Assistant Message (declaring tool calls) to Tree & Request
-	let asst_msg = Message::assistant_tool_calls(content, calls.to_vec());
+	//
+	// One message, both places — thinking included. The model generated those
+	// tokens already, so echoing them back makes the next round-trip a
+	// token-exact continuation of what the engine still holds in its KV cache
+	// instead of a re-render that diverges at the start of this turn. The tree
+	// copy is the transcript's (`view::project`), and it is the only place the
+	// thinking of a finished turn is kept.
+	let asst_msg =
+		Message::assistant_tool_calls(content, calls.to_vec()).with_reasoning(reasoning);
 	let asst_node_id = state
 		.tree
 		.add_node(state.current_node_idx, asst_msg.clone());
 	state.current_node_idx = Some(asst_node_id);
-	// The upstream copy keeps the thinking that led to these calls. Models that
-	// reason between tool calls (GLM et al.) generated those tokens already, so
-	// echoing them back makes the next round-trip a token-exact continuation of
-	// what the engine still holds in its KV cache instead of a re-render that
-	// diverges at the start of this turn. The tree copy stays clean: reasoning
-	// is not part of the transcript, and it is dropped once the turn ends.
-	state
-		.request
-		.messages
-		.push(asst_msg.with_reasoning(reasoning));
+	state.request.messages.push(asst_msg);
 
 	// The chips appear on every watching device, unfinished.
 	turn.tool_start(calls);
@@ -1492,14 +1548,13 @@ mod tests {
 	}
 
 	#[test]
-	fn test_assistant_tool_calls_reasoning_stays_out_of_the_tree_copy() {
-		// The tree copy is the transcript; only the upstream copy carries thinking.
-		let asst = Message::assistant_tool_calls(Some("one sec".into()), vec![]);
-		assert!(asst.reasoning_content.is_none());
-
-		let upstream = asst.clone().with_reasoning(Some("hmm...".into()));
-		assert_eq!(upstream.reasoning_content.as_deref(), Some("hmm..."));
-		assert_eq!(upstream.content, asst.content);
+	fn thinking_is_kept_with_the_step_it_belongs_to() {
+		// The tree copy is the transcript: the model's thinking rides the very
+		// message it preceded, and the file carries it (`[Thinking: …]`).
+		let asst = Message::assistant_tool_calls(Some("one sec".into()), vec![])
+			.with_reasoning(Some("hmm...".into()));
+		assert_eq!(asst.reasoning_content.as_deref(), Some("hmm..."));
+		assert_eq!(asst.content.as_deref(), Some("one sec"));
 
 		// Empty thinking is dropped rather than serialized as ""
 		assert!(
@@ -1507,6 +1562,77 @@ mod tests {
 				.with_reasoning(Some(String::new()))
 				.reasoning_content
 				.is_none()
+		);
+	}
+
+	/// user → assistant(thought, then called) → tool → assistant(thought, then
+	/// answered): a turn whose every step left thinking in the tree.
+	fn reasoned_turn() -> ConversationTree {
+		let call = ToolCall {
+			id: "jarob".to_string(),
+			tool_type: "function".to_string(),
+			function: FunctionCall {
+				name: "web_search".to_string(),
+				arguments: "{}".to_string(),
+			},
+		};
+		let mut tree = ConversationTree::new("reason_test".to_string(), Default::default());
+		let n1 = tree.add_node(None, Message::user("is the pixel 11 worth it?"));
+		let n2 = tree.add_node(
+			Some(n1),
+			Message::assistant_tool_calls(None, vec![call])
+				.with_reasoning(Some("I should search".into())),
+		);
+		let n3 = tree.add_node(Some(n2), Message::tool("jarob", "web_search", "{}".into()));
+		tree.add_node(
+			Some(n3),
+			Message::assistant(Some("Yes.".into()))
+				.with_reasoning(Some("the results say so".into())),
+		);
+		tree
+	}
+
+	#[test]
+	fn history_thinking_never_reaches_the_upstream() {
+		// The tree keeps thinking; the prompt does not. Everything here is
+		// history — at or before the last user message — and thinking rides
+		// upstream only for the steps of the turn in flight.
+		let tree = reasoned_turn();
+		let head = tree.head_idx();
+		let mut request = ChatRequest {
+			messages: vec![Message::user("and the 9 pro?")],
+			tools: None,
+			conversation: Some(tree.id.clone()),
+			anchor: None,
+			detach: false,
+			extra: serde_json::Map::new(),
+		};
+		let who = crate::tools::Asker {
+			keeper: false,
+			tools: Default::default(),
+		};
+		inject_params(&mut request, &tree, head, &who, None);
+
+		assert_eq!(
+			request.messages.len(),
+			5,
+			"system + the whole turn (no time note this call)"
+		);
+		assert!(
+			request
+				.messages
+				.iter()
+				.all(|m| m.reasoning_content.is_none()),
+			"history goes without its thinking"
+		);
+		// The tree still has it — the prompt is a view, not a move.
+		assert_eq!(
+			tree.nodes[1].message.reasoning_content.as_deref(),
+			Some("I should search")
+		);
+		assert_eq!(
+			tree.nodes[3].message.reasoning_content.as_deref(),
+			Some("the results say so")
 		);
 	}
 

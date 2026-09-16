@@ -12,7 +12,7 @@ user      [1705340000 <node_key>]: Hello world\nThis is a multiline message esca
 assistant [1705340005 <node_key>]: Hi there.
 |-> Branch 1
 user      [1705340010 <node_key>]: Generate a cat.
-assistant [1705340015 <node_key>]: [Tool Call: gen_image (id:<id_proquint_u16>) params:{"prompt":"cat"}] [Tool Call: gen_image (id:<id_proquint_u16>) params:{"prompt":"cat 2"}]
+assistant [1705340015 <node_key>]: [Thinking: a cat, then another\] bigger] [Tool Call: gen_image (id:<id_proquint_u16>) params:{"prompt":"cat"}] [Tool Call: gen_image (id:<id_proquint_u16>) params:{"prompt":"cat 2"}]
 tool      [1705340020 <node_key> <id_proquint_u16>]: [Image Generated]
 tool      [1705340021 <node_key> <id_proquint_u16>]: [Image Generated]
 assistant [1705340025 <node_key>]: Here is your cat.
@@ -27,6 +27,11 @@ assistant [1705340040 <node_key>]: Sure, here is a dog.
 
 ------ NOTES (not part of the format) ------
 - Strictly one line per message, escaping all control characters
+- An assistant message that thought first leads with `[Thinking: …]`, escaped
+  like the content plus `[` and `]` (so the clause ends at its own bracket).
+  Thinking is part of the transcript — every device shows it — and is never
+  sent upstream as history; only the turn in flight carries its own steps'
+  thinking back (`proxy::execute_tool_batch`).
 - `from` and `to` are strings + first user message they determine the conversation id
   - Ex `from: <ip> + <useragent>` and `to: localhost`, the heuristic for these values should be easily configurable
 - If configured system message is different from the last seen system message in the tree then the new system message should be inserted right before the new incoming user message

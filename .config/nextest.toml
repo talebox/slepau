@@ -10,11 +10,15 @@
 # and the agent waiting on it — until a human notices.
 
 [profile.default]
-# 128, not "num-cpus": a nextest worker holds a pipe or two per running
-# test, and this box's soft fd limit is 1024 — at 384 threads the parent
-# hits EMFILE long before it runs out of CPU. The heavy tests here wait on
-# real time, not cores, so the cap costs the wall clock almost nothing.
-test-threads = 128
+# One worker per core, capped by the `capped` group below — the shape this
+# file used to spell as a flat 128, which on a 14-core box oversubscribed it
+# ninefold: measured 2026-09-16, the same suite ran 136 s with 20 failures at
+# 128 threads and 63 s with 1 at 14. Over-parallelism does not buy wall clock
+# here (the heavy tests wait on real time, not cores); it buys CPU-starved
+# polls that look like flakes. `num-cpus` alone would be right on this box and
+# wrong on a 384-core one, where a worker's pipes hit the 1024 soft fd limit
+# long before the cores run out — hence the group cap.
+test-threads = "num-cpus"
 # 60 s is "slow" and the summary lists the slow ones; three periods is the
 # kill. The slowest honest tests are ~10–15 s (the firehose cell and the
 # 15k-dir listing in `tests/it`), so real work has room and a wedge does
@@ -26,17 +30,32 @@ final-status-level = "slow"
 # whole bill, not the first line of it.
 fail-fast = false
 
+# `capped` is the ceiling on `test-threads = "num-cpus"`: every test is in it,
+# so the run is `min(num-cpus, 128)`. A test group is the only place nextest
+# takes a max (its `test-threads` accepts an integer, a negative offset from
+# CPU count, or `num-cpus` — no arithmetic), and the cap composes with the
+# global count rather than replacing it.
+#
 # The matrix cells (`fed::tests::matrix`) are in-process, CPU-bound
 # simulations: run 128 of them next to 128 real-process tests and the
 # firehose cell alone took longer than the whole rest of the suite. Four
 # at a time leaves them the machine they assume and keeps the
 # process-orchestration suites wide.
 [test-groups]
+capped = { max-threads = 128 }
 matrix = { max-threads = 4 }
 
+# Order matters: a test takes the *first* matching override's group (measured —
+# the other way round put every matrix cell in `capped` and left `matrix`
+# empty), so the matrix cells keep their four and everything else takes
+# `capped`'s 128.
 [[profile.default.overrides]]
 filter = 'test(fed::tests::matrix::)'
 test-group = 'matrix'
+
+[[profile.default.overrides]]
+filter = 'all()'
+test-group = 'capped'
 
 # The leash investigations run on: anything still alive after 10 s is killed
 # and named, so a wedge (or a lock nobody releases) shows up in seconds

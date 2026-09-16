@@ -610,7 +610,8 @@ fn queue_deletes<R: Runtime>(
 }
 
 /// The node's search index answered from here: a substring walk over the
-/// mirrored values (docs/offline.md, "Search").
+/// mirrored notes' **fields** — `props.title` and `body`, never a whole
+/// value's text (`docs/offline.md`, "Search").
 fn local_search(shell: &Arc<Shell>, term: &str, reason: &str) -> HttpReply {
 	let rows = shell.search_cached(term);
 	info!("Searching here instead ({reason}): {} found.", rows.len());

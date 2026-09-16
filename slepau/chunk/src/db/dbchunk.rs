@@ -339,12 +339,11 @@ impl Patch {
 	/// The value these fields make of `id`, out of the note standing there
 	/// (or out of nothing at all, for a birth).
 	///
-	/// A title or a parents list is a *splice* into the text: line 1 or the
-	/// one block line changes and every other byte — body, claim, the
-	/// props the editor was never shown — is copied. A body is the region
-	/// between line 1 and the block, so replacing it rebuilds the note from
-	/// its fields ([`common::note::build`]), and that is the one edit that
-	/// can move a block line: canonical order, no byte lost.
+	/// Every field is a *splice* into the text: a title changes line 1, a
+	/// parents list the one block line, and a body the region between them —
+	/// and every other byte (the claim, `conflict_of:`, the shares, the props
+	/// the editor was never shown) is copied. Nothing here rebuilds the note,
+	/// so a block line never moves under a write that did not name it.
 	pub fn apply(&self, id: ChunkId, current: Option<&str>) -> Result<String, String> {
 		for parent in self.parents.iter().flatten() {
 			if parent.parse::<ChunkId>().is_err() {
@@ -378,29 +377,17 @@ impl Patch {
 				 Nothing was changed."
 			)
 		};
-		match &self.body {
-			Some(body) => {
-				let mut note = note::extract(current).ok_or_else(unreadable)?;
-				note.body = body.clone();
-				if let Some(title) = &self.title {
-					note.title = title.clone();
-				}
-				if let Some(parents) = &self.parents {
-					note.parents = parents.clone();
-				}
-				Ok(note::build(&note))
-			},
-			None => {
-				let mut value = current.to_string();
-				if let Some(title) = &self.title {
-					value = note::set_title(&value, title).ok_or_else(unreadable)?;
-				}
-				if let Some(parents) = &self.parents {
-					value = note::set_parents(&value, parents).ok_or_else(unreadable)?;
-				}
-				Ok(value)
-			},
+		let mut value = match &self.body {
+			Some(body) => note::set_body(current, body).ok_or_else(unreadable)?,
+			None => current.to_string(),
+		};
+		if let Some(title) = &self.title {
+			value = note::set_title(&value, title).ok_or_else(unreadable)?;
 		}
+		if let Some(parents) = &self.parents {
+			value = note::set_parents(&value, parents).ok_or_else(unreadable)?;
+		}
+		Ok(value)
 	}
 }
 

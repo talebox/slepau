@@ -2,18 +2,23 @@
   "format": "note/v2",
   "doc": [
     "The note's text in exact bytes (docs/notes.md, format v2) — the interface",
-    "the three implementations are pinned to: common/src/note.rs, dacru/src/note.rs",
-    "and web/common/utils/note.js all assert this file.",
+    "the two implementations are pinned to: common/src/note.rs and",
+    "dacru/src/note.rs both assert this file.",
     "",
     "cases: value -> extract(value), as a note object (null when the value is no",
     "note). `canonical` says build(extract(value)) == value, byte for byte.",
     "note fields: title, body, id, parents, conflict_of, access, props — props as",
     "[key, value] pairs in canonical order (by key, stable), duplicates kept.",
     "",
-    "ops: op(value, args) -> expect. `op` is one of build, set_title, set_parents,",
-    "add_parent, drop_parent, set_prop, remove_prop — the names in the API.",
-    "`build` takes no argument: its expect is build(extract(value)), the canonical",
-    "bytes for the note the value carries (null for a draft).",
+    "ops: op(value, args) -> expect. `op` is one of build, set_title, set_body,",
+    "set_parents, add_parent, drop_parent, set_prop, remove_prop — the names in",
+    "the API. `build` takes no argument: its expect is build(extract(value)), the",
+    "canonical bytes for the note the value carries (null for a draft).",
+    "`set_body` replaces the body — the region between line 1 and the block, with",
+    "the blank lines that frame it — and copies line 1 and every block line in",
+    "the order and spacing it stands in. A body handed over without its",
+    "terminator gets one when a block follows: a block that does not re-parse is",
+    "not a block.",
     "expect is null when the op refuses; a refusal changes nothing."
   ],
   "cases": [
@@ -787,6 +792,78 @@
       "op": "set_title",
       "args": ["Cabin"],
       "expect": "# Cabin\n"
+    },
+    {
+      "name": "set_body_replaces_the_body_and_keeps_the_block",
+      "why": "The body's own writer: the block is copied line for line, in the order and spacing it stands in — `build` would sort the id first, and no editor touched those lines.",
+      "value": "# Trip\n\nPack socks\n\nzebra: 2\nid: tikat_furim\n",
+      "op": "set_body",
+      "args": ["Bring socks\n"],
+      "expect": "# Trip\n\nBring socks\n\nzebra: 2\nid: tikat_furim\n"
+    },
+    {
+      "name": "set_body_of_the_same_body_is_a_byte_no_op",
+      "why": "A body edit that changes nothing changes nothing — the frame bytes come back exactly as a reader read them.",
+      "value": "# Trip\n\nPack socks\n\nzebra: 2\nid: tikat_furim\n",
+      "op": "set_body",
+      "args": ["Pack socks\n"],
+      "expect": "# Trip\n\nPack socks\n\nzebra: 2\nid: tikat_furim\n"
+    },
+    {
+      "name": "set_body_round_trips_through_a_reader",
+      "why": "A body spliced into a note that had none reads back whole, and the claim is untouched: extract(expect).body is what the caller wrote.",
+      "value": "# Trip\n\nid: tikat_furim\n",
+      "op": "set_body",
+      "args": ["Pack socks\n"],
+      "expect": "# Trip\n\nPack socks\n\nid: tikat_furim\n"
+    },
+    {
+      "name": "set_body_terminates_a_line_a_block_would_swallow",
+      "why": "A body handed over without a terminator gets one when a block follows: the blank line after it is that terminator, and a block that does not re-parse is not a block.",
+      "value": "# Trip\n\nPack socks\n\nid: tikat_furim\n",
+      "op": "set_body",
+      "args": ["Bring socks"],
+      "expect": "# Trip\n\nBring socks\n\nid: tikat_furim\n"
+    },
+    {
+      "name": "set_body_empties_the_body_without_taking_the_block",
+      "why": "An empty body is a note without one: the block keeps exactly the one blank line the format owes it, and the claim stands.",
+      "value": "# Trip\n\nPack socks\n\nid: tikat_furim\n",
+      "op": "set_body",
+      "args": [""],
+      "expect": "# Trip\n\nid: tikat_furim\n"
+    },
+    {
+      "name": "set_body_whose_first_line_looks_like_a_prop",
+      "why": "A body that opens with a prop-shaped line is written without the title's blank line — that blank line is exactly what would turn the human's first line into metadata.",
+      "value": "# Trip\n\nPack socks\n",
+      "op": "set_body",
+      "args": ["x: 1\n"],
+      "expect": "# Trip\nx: 1\n"
+    },
+    {
+      "name": "set_body_keeps_a_body_that_ends_in_blank_lines",
+      "why": "The caller's blank line is the body's own, and the one setting off the block is the writer's — `build` writes these same bytes for the same note.",
+      "value": "# Trip\n\nPack socks\n\nid: tikat_furim\n",
+      "op": "set_body",
+      "args": ["Bring socks\n\n"],
+      "expect": "# Trip\n\nBring socks\n\n\nid: tikat_furim\n"
+    },
+    {
+      "name": "set_body_keeps_multibyte_regions_whole",
+      "why": "The region is cut at byte offsets a reader found, never mid-character — even with a CJK title above it.",
+      "value": "# 日記\n\n今日は雨。\n\nid: tikat_furim\n",
+      "op": "set_body",
+      "args": ["明日は晴れ。\n"],
+      "expect": "# 日記\n\n明日は晴れ。\n\nid: tikat_furim\n"
+    },
+    {
+      "name": "set_body_on_a_draft",
+      "why": "No line 1, no note, no body region to replace.",
+      "value": "no heading\n",
+      "op": "set_body",
+      "args": ["Pack socks\n"],
+      "expect": null
     },
     {
       "name": "set_parents_makes_a_block",

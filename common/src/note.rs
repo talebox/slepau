@@ -31,12 +31,11 @@
 //! between replicas, and these bytes feed `fnv1a` bases, `Edit.value_hash`
 //! and `conflict_id`).
 //!
-//! Three implementations have to agree byte for byte — this one, dacru's
-//! `src/note.rs` (deliberately no `common` link) and the web's
-//! `common/utils/note.js` (offline preview and editing, `extract` ⇄ `build`)
-//! — so the proof is a corpus all three suites assert:
-//! `config/note_vectors.json`, curated cases and operation vectors, in exact
-//! bytes. When the twins drift it says so by name.
+//! Two implementations have to agree byte for byte — this one and dacru's
+//! `src/note.rs` (deliberately no `common` link) — so the proof is a corpus
+//! both suites assert: `config/note_vectors.json`, curated cases and
+//! operation vectors, in exact bytes. When the twins drift it says so by
+//! name.
 
 use std::ops::Range;
 
@@ -195,6 +194,26 @@ pub fn set_title(value: &str, title: &str) -> Option<String> {
 		return None;
 	}
 	Some(splice(value, 0..layout.line1_end, &format!("# {title}\n")))
+}
+
+/// Writes the body — everything between line 1 and the block — and copies
+/// the rest byte for byte: line 1, and every block line, in the order and
+/// spacing it stands in. A body edit never comes near [`build`], so a header
+/// no editor touched never moves under the human.
+///
+/// What the body's writer owns is the frame [`build`] puts around a body: the
+/// blank line after the title (never written for a body that opens with a
+/// block line — there, that blank line is exactly what would turn the human's
+/// first line into metadata), the body as it stands, and, when a block
+/// follows, its last line terminated and one blank line setting the block
+/// off. So an empty body leaves the block its one blank line, and a body
+/// handed over without a terminator gets one: a block that does not re-parse
+/// is not a block.
+///
+/// `None` when the value is no note: there is no body region to replace.
+pub fn set_body(value: &str, body: &str) -> Option<String> {
+	let layout = layout(value)?;
+	Some(write_body(value, &layout, body))
 }
 
 /// Sets the `parents:` line exactly: the list, in the order given, comma and
@@ -464,6 +483,37 @@ fn write_key(value: &str, layout: &Layout, key: &str, val: &str) -> String {
 	splice(value, value.len()..value.len(), &add)
 }
 
+/// Replaces the body region — the bytes from the end of line 1 to the block's
+/// first line, or to the end of the value when there is no block — with the
+/// frame and body [`build`] would write there. That is what makes a body
+/// splice total: the body lands as the caller wrote it, a block is never left
+/// without its blank line, and the bytes outside the region are copied.
+fn write_body(value: &str, layout: &Layout, body: &str) -> String {
+	let end = match &layout.block {
+		Some(block) => block.lines[0].line.start,
+		None => value.len(),
+	};
+	let mut text = String::with_capacity(body.len() + 2);
+	// Line 1 cut off by EOF still gets its terminator, and this is the byte
+	// right after it
+	if !value[..layout.line1_end].ends_with('\n') {
+		text.push('\n');
+	}
+	if !body.is_empty() || layout.block.is_some() {
+		if !opens_like_a_block(body) {
+			text.push('\n'); // the blank line between line 1 and the body
+		}
+		text.push_str(body);
+		if layout.block.is_some() && !body.is_empty() {
+			if !text.ends_with('\n') {
+				text.push('\n'); // the last body line, terminated
+			}
+			text.push('\n'); // …and the blank line that sets the block off
+		}
+	}
+	splice(value, layout.line1_end..end, &text)
+}
+
 /// Drops every line with this key, by copying what is left. The last one out
 /// takes the block with it — and the blank line that set it off, since a note
 /// with no props ends at its body.
@@ -535,8 +585,7 @@ mod tests {
 
 	/// The corpus, baked in at compile time: a vector edited is a rebuild, and
 	/// no run can pass against a file that is not in the tree. dacru's twin
-	/// and the web's assert this same file — that is the whole contract
-	/// between the three implementations.
+	/// asserts this same file — that is the whole contract between them.
 	const CORPUS: &str = include_str!("../../config/note_vectors.json");
 
 	#[derive(Deserialize)]
@@ -590,6 +639,7 @@ mod tests {
 			// Canonical bytes for the note the value carries
 			"build" => extract(&op.value).map(|note| build(&note)),
 			"set_title" => set_title(&op.value, arg(op, 0)),
+			"set_body" => set_body(&op.value, arg(op, 0)),
 			"set_parents" => set_parents(&op.value, &op.args),
 			"add_parent" => add_parent(&op.value, arg(op, 0)),
 			"drop_parent" => drop_parent(&op.value, arg(op, 0)),
@@ -678,11 +728,12 @@ mod tests {
 	}
 
 	/// A splice keeps what it did not come for: the body is byte-identical
-	/// after every op (`build` excepted — canonicalizing is its whole job).
+	/// after every op (`build` excepted — canonicalizing is its whole job — and
+	/// `set_body`, whose one thing is the body).
 	#[test]
 	fn a_splice_keeps_the_body() {
 		for op in corpus().ops {
-			if op.op == "build" {
+			if matches!(op.op.as_str(), "build" | "set_body") {
 				continue;
 			}
 			let Some(before) = extract(&op.value) else {
@@ -692,6 +743,43 @@ mod tests {
 				continue;
 			};
 			assert_eq!(after.body, before.body, "op {}", op.name);
+		}
+	}
+
+	/// A body handed to [`set_body`] as a reader gets it back: the text as it
+	/// stands, with its last line terminated when a block follows. A body in a
+	/// note with a block is a run of terminated lines — the blank line after it
+	/// *is* that terminator — and a block that does not re-parse is not a block.
+	fn read_back(body: &str, block: bool) -> String {
+		if !block || body.is_empty() || body.ends_with('\n') {
+			return body.to_string();
+		}
+		format!("{body}\n")
+	}
+
+	/// The body's own writer: what it comes for is the body, and nothing else
+	/// moves — every field a reader gets back is the field the value carried,
+	/// with the body the caller asked for. (`build` cannot promise that: it is
+	/// free to re-order the block, which is the whole reason this door exists.)
+	#[test]
+	fn set_body_writes_the_body_and_leaves_the_rest() {
+		for op in corpus().ops.iter().filter(|op| op.op == "set_body") {
+			let Some(before) = extract(&op.value) else {
+				assert_eq!(
+					apply(op),
+					None,
+					"op {}: a draft has no body region",
+					op.name
+				);
+				continue;
+			};
+			let after = apply(op)
+				.and_then(|value| extract(&value))
+				.unwrap_or_else(|| panic!("{}: no note came back", op.name));
+			let block = layout(&op.value).is_some_and(|layout| layout.block.is_some());
+			let mut want = before;
+			want.body = read_back(arg(op, 0), block);
+			assert_eq!(after, want, "op {}", op.name);
 		}
 	}
 

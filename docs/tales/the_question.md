@@ -1,4 +1,4 @@
-# The question -> nivid_barop
+# The question
 
 Twenty years went in. The photos, the notes, the tax PDFs, the folder called `later` you still haven't opened.
 
@@ -25,3 +25,6 @@ A photo moves in once. The same photo off two machines, twenty years apart? Stil
 Hand me the same folders again. Every night, if you like. What I already have, I skip — I go by **the stuff**, not its nametag, and an "accidental duplicate" isn't a thing here.
 
 Ninety thousand nametags, one of each thing. Who, exactly, is [hanging onto it](chunk/gabah_ditur)?
+
+id: sanuz_dafuf
+parents: nivid_barop

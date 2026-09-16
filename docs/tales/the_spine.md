@@ -1,4 +1,4 @@
-# The spine 🦴 -> nivid_barop
+# The spine 🦴
 
 > 🚪 Side room.
 
@@ -25,3 +25,6 @@ The tables answer *today*. The log answers *how it got here*.
 > 🚪 Side room: [the log gossips 🗣️](chunk/rinol_jorok). Skip it and nothing is lost.
 
 > 🚪 Back out: [the morning](chunk/dihiv_zobud).
+
+id: hagas_parum
+parents: nivid_barop

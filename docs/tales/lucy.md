@@ -1,4 +1,4 @@
-# Lucy -> nivid_barop
+# Lucy
 
 My brother sent me a weird link. No explanation, just the link and *open it on your phone*... ok.
 
@@ -11,3 +11,6 @@ Then I scrolled the timeline. It wasn't empty — I just hadn't looked up. Twent
 The lasagna was on today. I hadn't posted it anywhere. It was just there.
 
 He says it won't forget. We'll see 🍝.
+
+id: jijof_tugis
+parents: nivid_barop

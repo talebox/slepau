@@ -1,4 +1,4 @@
-# Big disks, little disks -> nivid_barop
+# Big disks, little disks
 
 The desktop in the study made a noise one morning — a fan noise, the kind that means bearings. It had seen some winters.
 
@@ -19,3 +19,6 @@ flowchart LR
 ```
 
 Weight zero is one way not to count. There's another, and it [comes with a rucksack](chunk/livin_radup).
+
+id: nahis_gukut
+parents: nivid_barop

@@ -77,7 +77,7 @@ The road never passes through a side room. Side rooms chain when they are one su
 
 `the_librarian.md` is a draft with no door in the arc yet — OPEN.md names what it promises.
 
-Each file is a copy of a note on the mount, and its `# Title -> nivid_barop` heading is that note's parent — tale zero — not part of the tale.
+Each file is a copy of a note on the mount. Line 1 is the tale's title and the whole of what a reader reads; the block at the end is the note's machine header — its own id, and its parent, tale zero — and no part of the tale. So a copy of one is the same note wherever it lands, and it says so in its own bytes.
 
 ## The voices
 

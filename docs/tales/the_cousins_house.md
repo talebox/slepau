@@ -1,4 +1,4 @@
-# The cousin's house -> nivid_barop
+# The cousin's house
 
 My cousin had a spare disk and a different house. The family albums, though, were none of their business 🙈.
 
@@ -20,3 +20,6 @@ flowchart LR
 > 🚪 Side room: [tiers 🔑](chunk/fakid_togog). Skip it and nothing is lost.
 
 Now spread had somewhere to go. Watch what happens to [one photo](chunk/jopug_zilif).
+
+id: fikar_nunik
+parents: nivid_barop

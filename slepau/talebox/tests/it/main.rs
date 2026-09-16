@@ -72,6 +72,7 @@ mod release;
 mod revocation;
 mod route_audit;
 mod takeout;
+mod tales;
 // The blind hunt against tavla's promises (AGENTS.md, "The blind rule";
 // docs/tavla.md §9 P2): authored from docs/tavla_sync.md, the tavla section
 // of docs/family_services.md and the harness alone, never from the

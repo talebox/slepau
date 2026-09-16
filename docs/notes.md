@@ -1,10 +1,12 @@
 # The note — its shape, its identity, and the two devices
 
 > **Status: built, 2026-09-16** — the foundation, `chunk`, `dacru`, the
-> `client`, the app and the web all speak v2 (`agent test` green but for one
-> pre-existing dacru failure; the web suite 819/819; `app check` green). The
-> one place still in the old shape is this repo's own copy of the tales
-> (`docs/tales/`, 23 headings) — the writers' corpus, left for its owner.
+> `client`, the app and the web all speak v2, the grammar lives in one crate
+> (`notci`) that every Rust consumer links, and the tales' own copies under
+> `docs/tales/` moved to the block, pinned by
+> `slepau/talebox/tests/it/tales.rs`. `agent test`, the web suite and
+> `app check` are green but for one pre-existing dacru failure
+> (`world::tests::the_incremental_rebuild_lands_where_the_full_one_does`).
 > Supersedes the line-1 grammar in `docs/dacru.md` §The chunk room (title,
 > props and parents all move; the mount contract and the syscall table are
 > rewritten there to match). Nothing is deployed with real data, so there is
@@ -121,19 +123,19 @@ one, and only for an id whose owner said so. `.by-id/` stays a read door
 with the claim in the text, a plain `cp` back works through any path, which
 is the gesture that started this.
 
-## One grammar, Rust twice, and nothing in JS
+## One grammar, Rust once, and nothing in JS
 
-The grammar lives once, in `config/regex.toml`, baked into `common` and
-`dacru` by their build scripts and inlined into the web by Parcel. The
-*region logic* — walking the tail, splicing a line, rebuilding the block —
-cannot be baked, and it exists twice, in Rust only:
-
-- `common/src/note.rs` — the server's implementation: `extract`, `build`,
-  `set_title`, `set_parents`, `add_parent`, `drop_parent`, `set_prop`,
-  `remove_prop`.
-- `dacru/src/note.rs` — the same API (dacru deliberately does not link
-  `common`; `title.rs`'s `standardize` twin is the precedent, pinned by a
-  dev-dependency test against the same corpus).
+The grammar lives once, in `config/regex.toml`, baked by each crate that
+needs it and inlined into the web by Parcel. The *region logic* — walking the
+tail, splicing a line, rebuilding the block — lives once too, in **`notci`**:
+a small pure-Rust crate (regex, serde, unicode-normalization; no axum, so the
+Android build and the mount can both link it) that owns `extract`, `build`,
+the splices, `standardize` and the claim's `set_claim`. `common` re-exports
+it — `common::note` and `common::utils::standardize` are those same functions
+— and `dacru` and `client` link it directly. That is what retired dacru's
+hand-written twin, the pin test that kept the twins honest, and the client's
+narrow claim-only copy: one implementation, three consumers, with
+`config/note_vectors.json` asserting it.
 
 **The web and the app never parse a note's text.** They are field clients:
 they read the fields a view carries and they write fields, and the text is
@@ -158,20 +160,20 @@ because there is nothing in JS that could drift. Four things make that true:
   splices the block, and it is the one place a human sees the metadata.
   That is the division: *the mount speaks bytes, the views speak fields.*
 
-The vector corpus, `config/note_vectors.json`, is checked in for the twin
-that remains: curated cases (plain notes, notes with blocks, prop-shaped
+The vector corpus, `config/note_vectors.json`, is checked in for that one
+implementation: curated cases (plain notes, notes with blocks, prop-shaped
 prose with and without the blank line, multi-parent, empty bodies, emoji/CJK
 titles, `->` inside a title, unknown keys, CRLF, missing trailing newline)
-plus **operation vectors** — `{value, op, args, expect}`, in bytes. Both Rust
-suites assert it; round-trip properties hold in both: `extract(build(n)) == n`
-and `build` is idempotent on canonical values.
+plus **operation vectors** — `{value, op, args, expect}`, in bytes — and the
+round-trip properties `extract(build(n)) == n` and `build` idempotent on
+canonical values. `notci`'s own tests assert it.
 
 ## The primitive
 
-There is no props-splice in the stack today: `dacru/src/title.rs::splice`
-knows line 1 only, `dbchunk::r#override` strips and appends at EOF, and
-`conflict_value` string-formats whole values. v2 needs one, with three
-constraints that are not negotiable:
+There was no props-splice in the stack when this was written:
+`dacru/src/title.rs::splice` knew line 1 only, `dbchunk::r#override` strips
+and appends at EOF, and `conflict_value` string-formats whole values. v2
+needed one, with three constraints that are not negotiable:
 
 1. **Never re-emit the block from the props map.** Props are a
    `HashMap<String, Value>`; iteration order would differ between replicas,
@@ -220,41 +222,26 @@ and the server keeps the block. Candidate parents come from `views/notes`
 "around me"; the ids the chips need already ride `props.parents`. Offline, a
 field edit queues like any other op and is assembled on drain.
 
-## Known residuals
-
-- **The client carries a third, narrow copy of the splice.**
-  `client/src/proto.rs::set_claim` (with `remint`) puts or rewrites the
-  `id:` line, because the client core cannot link `common` — it has to build
-  for Android and takes no axum — and the same reason already keeps
-  `standardize` twinned. It is *claim-only*: no `extract`, no `build`, no
-  body work. Pinned against literal bytes in the crate's own tests.
-- **A queued patch is not laid over the view an editor reads.** On a cold
-  offline reopen the app answers `chunks/<id>` from the cache with the
-  node's pre-edit fields, while the queue holds `chunks/<id>/patch`; a save
-  made from that editor coalesces onto the same resource and replaces the
-  earlier queued edit. Creates have no such gap. It wants a read overlay and
-  a `value_hash` decision, and is named here rather than half-built.
-- **`docs/tales/` is still v1-shaped** — 23 headings carry `-> nivid_barop`
-  and `README.md`'s rule explains why they may. The prose is the writers'
-  and is not touched by this change; the headings move when its owner says
-  so.
-
 ## Phases — all landed 2026-09-16
 
-1. **Foundation** — `config/regex.toml` v2, `common/src/note.rs`,
-   `config/note_vectors.json`, unit tests. Nothing else compiles against the
-   new grammar until this lands.
+1. **Foundation** — `config/regex.toml` v2, the note module
+   (`common/src/note.rs`, later extracted into `notci/`),
+   `config/note_vectors.json`, unit tests.
 2. **chunk** — extraction, graph, conflict, tidier, view (`body`,
    `value_short` as a body excerpt), search, export, enforcement, the
    `chunks/{id}/` patch row (with the browser's copy of the table
    regenerated, as the table's own test demands), tests.
-3. **dacru** — the Rust twin, the writers, the local guard, `remap`'s claim
-   rewrite, tests.
+3. **dacru** — the note module's twin (since extracted into `notci/`, which
+   retired the twin), the writers, the local guard, `remap`'s claim rewrite,
+   tests.
 4. **web/app** — the field editor and picker, the patch consumed by creates
    and by conflicts' keep, every note-facing surface moved onto fields (and
    off line-1 parsing), the notification/search paths still naming notes.
 5. **The corpus and the paperwork** — the tales' 23 headed files (line 1 and
-   a tail block only; the prose is the writers' and is not touched),
-   `docs/tales/README.md:80`'s rule retired, `docs/dacru.md` §The chunk room
-   / §Names / §Layout's syscall table / §Clashes, `style.md`'s stale
-   `babab-dabab`, and this doc's status line.
+   a tail block only; the prose is the writers' and is not touched), pinned by
+   `slepau/talebox/tests/it/tales.rs`, `docs/tales/README.md:80`'s rule
+   retired, `docs/dacru.md` §The chunk room / §Names / §Layout's syscall table
+   / §Clashes, `style.md`'s stale `babab-dabab`, and this doc's status line.
+6. **One crate, and the offline read** — the note module extracted into
+   `notci` (three copies become one), and a read of a note folds the queued
+   patch's fields over the view while the base stays the node's.

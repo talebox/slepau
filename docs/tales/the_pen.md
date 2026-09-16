@@ -1,4 +1,4 @@
-# The pen -> nivid_barop
+# The pen
 
 > 🚪 Side room.
 
@@ -24,3 +24,6 @@ flowchart LR
 Every joining box learns who root is from its invite 🎟, and refuses any document I didn't sign. Pens move — in a ceremony, never by accident.
 
 > 🚪 Back out: [one photo](chunk/jopug_zilif).
+
+id: vubim_rupid
+parents: nivid_barop

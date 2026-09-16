@@ -1,4 +1,4 @@
-# The librarian -> nivid_barop
+# The librarian
 
 > Off the road: written, unplaced, no door in yet (OPEN 9).
 
@@ -26,3 +26,5 @@ Your brother asked for dad on Tuesday. Same dad. He didn't have to explain.
 You'll find what I bring where you already look, not in a folder tree you'd never open.
 
 Ask me for something I don't know yet. I'll bring what I have and we'll go from there.
+
+parents: nivid_barop

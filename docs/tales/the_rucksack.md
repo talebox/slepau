@@ -1,4 +1,4 @@
-# The rucksack -> nivid_barop
+# The rucksack
 
 I took the laptop to a café. All of it went with me, which is the whole problem.
 
@@ -18,3 +18,6 @@ flowchart LR
 `gutuk` is a box in my rucksack 🎒 — the one that travels, while the laptop stays home. It joined the way the study did.
 
 My part ends here. The rest is my sister's, and she's [at lunch](chunk/jijof_tugis) 🍝.
+
+id: livin_radup
+parents: nivid_barop

@@ -1,4 +1,4 @@
-# Huh -> nivid_barop
+# Huh
 
 From the couch, on the phone: the address from the ceremony. Nothing to install. I'd blocked out the whole evening for this — figured I'd be fighting config files until midnight — and it was done in about a minute, which I found both impressive and slightly insulting.
 
@@ -20,3 +20,6 @@ Mounted at /home/luka/tale.
 Opened the shopping list in `vim`, typed *eggs*, and it was on my phone before I'd put the laptop down. That part got me.
 
 Huh. Alright — [let's put it all in](chunk/safij_vukid).
+
+id: govok_mofan
+parents: nivid_barop

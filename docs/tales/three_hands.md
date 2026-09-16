@@ -1,4 +1,4 @@
-# Three hands -> nivid_barop
+# Three hands
 
 One of each thing, and up to three hands 🖐 on it:
 
@@ -26,3 +26,6 @@ Every move gets written down. I keep a **spine** for it.
 > 🚪 Side room: [the spine 🦴](chunk/hagas_parum). Skip it and nothing is lost.
 
 Sleep on it, and [check in the morning](chunk/dihiv_zobud).
+
+id: gabah_ditur
+parents: nivid_barop

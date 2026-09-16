@@ -1,4 +1,4 @@
-# The log 🪵 gossips -> nivid_barop
+# The log 🪵 gossips
 
 > 🚪 Side room.
 
@@ -23,3 +23,6 @@ Tables, log — and a whole pile of things I don't bother remembering at all. Th
 > 🚪 Side room: [homework 📓](chunk/gobut_kutot). Skip it and nothing is lost.
 
 > 🚪 Back out: [the morning](chunk/dihiv_zobud).
+
+id: rinol_jorok
+parents: nivid_barop

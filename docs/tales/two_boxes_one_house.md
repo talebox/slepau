@@ -1,4 +1,4 @@
-# Two boxes, one house -> nivid_barop
+# Two boxes, one house
 
 This is you. Cozy.
 
@@ -15,3 +15,6 @@ flowchart LR
 ```
 
 Better — but not enough: [one house is still one house](chunk/palaf_bisul) 🪳.
+
+id: bajor_finar
+parents: nivid_barop

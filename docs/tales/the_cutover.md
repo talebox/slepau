@@ -1,4 +1,4 @@
-# The cutover -> nivid_barop
+# The cutover
 
 Because I hadn't let go. Every photo was in the box **AND** still in the laptop's own folders — the same small disk, twice.
 
@@ -27,3 +27,6 @@ dacru watch ~/Pictures ~/Documents --every 60
 Deletions never flowed the other way: what I deleted on the laptop, the box still had. I was glad about that the day I deleted `rectifier5.json` by accident and got it back 😄.
 
 That was the day. Then it was night, and I did what anyone does when everything they own is on one small machine: I lay in bed and [asked it a question](chunk/sanuz_dafuf).
+
+id: lanob_jusit
+parents: nivid_barop

@@ -1,4 +1,4 @@
-# Luka -> nivid_barop
+# Luka
 
 Third email this year. *You're running out of space.* And the price had crept up between the second and the third, which felt less like a reminder and more like a negotiation I was losing.
 
@@ -14,3 +14,6 @@ chmod +x talebox
 ```
 
 Sat there in my downloads folder for three days. Then I [ran it](chunk/pafup_pokol).
+
+id: buzup_sazil
+parents: nivid_barop

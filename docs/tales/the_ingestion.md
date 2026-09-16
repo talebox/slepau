@@ -1,4 +1,4 @@
-# The ingestion -> nivid_barop
+# The ingestion
 
 You could just hand it folders. All of them. The pictures, the documents, the old external drive that makes a sound when it spins up like it's clearing its throat.
 
@@ -17,3 +17,6 @@ Weeks later I ran it again — took minutes. Everything it had already seen, it 
 ```
 
 So [where did it all go](chunk/rurif_sifol)?
+
+id: safij_vukid
+parents: nivid_barop

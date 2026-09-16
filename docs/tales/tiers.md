@@ -1,4 +1,4 @@
-# Tiers -> nivid_barop
+# Tiers
 
 > 🚪 Side room.
 
@@ -28,3 +28,6 @@ Root is the top of that list, and my house has two of the three: the laptop is r
 > 🚪 Side room: [the pen ✏️](chunk/vubim_rupid). Skip it and nothing is lost.
 
 > 🚪 Back out: [one photo](chunk/jopug_zilif).
+
+id: fakid_togog
+parents: nivid_barop

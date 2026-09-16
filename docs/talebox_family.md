@@ -85,7 +85,7 @@ Three scope honesty lines, said here rather than discovered later:
   the switch removes.
 - Every service authenticates through `auth::validate::authenticate` —
   the switch happens in one file and lands everywhere.
-- `slepau/chunk` — `share: public` prop, `is_public()`, the public
+- `slepau/chunk` — `share: public read` prop, `is_public()`, the public
   `/page/{id}` route, and a test suite already pinning what public
   *cannot* see: the public tier's seed.
 - `slepau/kurji` — `by_hash` content dedup (retries are already
@@ -305,7 +305,7 @@ $ talebox drill --kit family.tale             # yearly; prints what you'd get ba
 
 ### F. Doors — public tier, invites, service accounts
 
-- **Public read tier.** chunk's `share: public` + `/page/{id}` grow
+- **Public read tier.** chunk's `share: public read` + `/page/{id}` grow
   into the deliberate thing: public chunks and *public media* (shared
   file links) readable logged-out, everything else still refusing
   `public` exactly as the existing test suite pins. The front door

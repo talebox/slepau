@@ -1,4 +1,4 @@
-# One photo, three boxes -> nivid_barop
+# One photo, three boxes
 
 ```mermaid
 flowchart LR
@@ -18,3 +18,6 @@ Then the cousin's box went dark — a power outage, a few days. Two copies left,
 It came back and caught up 🎒. The family breathed again.
 
 Which of us takes the new thing is a matter of [weight](chunk/nahis_gukut).
+
+id: jopug_zilif
+parents: nivid_barop

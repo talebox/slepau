@@ -5,10 +5,15 @@
 > placeholders, fault-in on `open()`, `dacru pin`, upload births) **plus
 > §History, the anchor's verbs** (`ingest`, `takeout`, `rehearse`, `adopt`,
 > `trash`, `watch`, the `hosts/`/`tree/`/facet rooms — `docs/anchor.md`)
-> **and the house rule's refusals** (§Shape). **Updated 2026-09-08**
-> (`docs/kurji.md` seam 4, first half): the mount contract is now four
-> doors — `.by-id/`, `hosts/`, `chunks/`, `kurji/` — the `tree/` door
-> retired into the root itself, and the facet rooms moved under `kurji/`
+> **and the house rule's refusals** (§Shape). **Updated 2026-09-16**
+> (`docs/notes.md`, v2): the note's machine header — `id:`, `parents:`,
+> `conflict_of:`, the `share:` lines, ordinary props — is a block at the
+> tail, set off by a blank line, so line 1 is the title and nothing else
+> and a copy of a note is that note wherever it lands (§The chunk room,
+> §Names, §Layout, §Clashes). **Before that, 2026-09-08** (`docs/kurji.md`,
+> seam 4, first half): the mount contract is now four doors — `.by-id/`,
+> `hosts/`, `chunks/`, `kurji/` — the `tree/` door retired into the root
+> itself, and the facet rooms moved under `kurji/`
 > (§The mount contract). **Built since:** M4, the daemon, and seam
 > 4's second half (the `kurji/` views tier) landed 2026-09-07 —
 > `dacru/src/main.rs` dispatches `Cmd::Daemon` and `dacru/src/kurji.rs`

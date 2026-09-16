@@ -1,4 +1,4 @@
-# The attic -> nivid_barop
+# The attic
 
 Not on top of my fifty good photos, which was my first fear. Ninety thousand screenshots would've buried them. Instead it all went to the **attic** — out of the way, not gone.
 
@@ -9,3 +9,6 @@ Out of the way isn't hidden, though. The beach trip from 2009 showed up on the l
 Beside those mirrors of my machines, there was `~/tale/tree/` — a space I was allowed to shape. One Sunday I dragged a decade into place with a file manager, and renaming a folder with sixty thousand files in it was instant.
 
 Months of that. And one question nagged at me: why was `~/Pictures` [still on the laptop](chunk/lanob_jusit)?
+
+id: rurif_sifol
+parents: nivid_barop

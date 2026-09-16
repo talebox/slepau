@@ -451,9 +451,15 @@ impl Shell {
 	}
 
 	/// The cached notes list with queued creates on top and queued deletes
-	/// gone. A create's row is synthesized from its cached value — the node's
-	/// preview shape, near enough for a list — and prepended, the way the
-	/// node sorts (newest first).
+	/// gone. A create's row is synthesized from the **fields** the journal
+	/// holds — a patch is `{title, body, parents}`, and the box assembles the
+	/// note, so the fields are all this side ever has (`docs/notes.md`) — and
+	/// prepended, the way the node sorts (newest first).
+	///
+	/// Only a patch makes a row. A whole-value write is somebody's bytes and
+	/// this is no place to read a note out of them: the value door is the
+	/// mount's and the raw editor's, both of which edit notes the node has
+	/// already seen (so their row is the node's own).
 	fn cached_notes(&self) -> Option<String> {
 		let raw = self.cache.mlock().get("views/notes").map(str::to_owned);
 		let mut rows: Vec<serde_json::Value> = raw
@@ -471,20 +477,25 @@ impl Shell {
 		for resource in pending {
 			let Some(id) = resource
 				.strip_prefix("chunks/")
-				.and_then(|r| r.strip_suffix("/value"))
+				.and_then(|r| r.strip_suffix("/patch"))
 			else {
 				continue;
 			};
 			if listed.contains(id) || deleted.contains(id) {
 				continue;
 			}
-			let Some(value) = self.cache.mlock().get(&resource).map(str::to_owned) else {
+			let Some(fields) = self.cached(&resource).and_then(|v| patch_fields(&v)) else {
 				continue;
 			};
+			let preview = value_short(&fields.body);
 			fresh.push(serde_json::json!({
 				"id": id,
 				"modified": now(),
-				"value": value_short(&value),
+				// `body` is what a card renders and `value` is what the older
+				// rows carried; both are the same excerpt here.
+				"value": preview,
+				"body": preview,
+				"props": { "title": fields.title },
 			}));
 		}
 		if raw.is_none() && fresh.is_empty() {
@@ -553,8 +564,15 @@ impl Shell {
 	}
 
 	/// The node's search, answered from the mirror: a case-insensitive
-	/// substring walk over every value held, newest first — what
+	/// substring walk over every note held, newest first — what
 	/// `local_search` (crate::http) serves when the node can't be asked.
+	///
+	/// **The words searched are the fields**, never a note's text: a row's
+	/// title and body come from the view the mirror holds (`props.title`,
+	/// `body`) or from a queued create's patch, which is the same two fields
+	/// the node's own search covers (`slepau/chunk/src/ends.rs`). The mirror's
+	/// `chunks/<id>/value` entries are the whole text — base chains and the
+	/// raw editor's — and are deliberately not walked.
 	pub fn search_cached(&self, term: &str) -> Vec<serde_json::Value> {
 		let term = term.trim().to_lowercase();
 		if term.is_empty() {
@@ -562,27 +580,72 @@ impl Shell {
 		}
 		let deleted = self.deleted_ids();
 		let cache = self.cache.mlock();
-		let mut rows: Vec<(u64, serde_json::Value)> = cache
-			.entries()
-			.filter_map(|(resource, value)| {
-				let id = resource.strip_prefix("chunks/")?.strip_suffix("/value")?;
-				if deleted.contains(id) || !value.to_lowercase().contains(&term) {
-					return None;
-				}
-				let modified = cache
-					.get(&format!("chunks/{id}"))
-					.and_then(|v| serde_json::from_str::<serde_json::Value>(v).ok())
-					.and_then(|v| v.get("modified")?.as_u64());
-				Some((
-					modified.unwrap_or(0),
-					serde_json::json!({
-						"id": id,
-						"value": value_short(value),
-						"modified": modified,
-					}),
-				))
-			})
-			.collect();
+		let mut rows: Vec<(u64, serde_json::Value)> = Vec::new();
+		let mut seen: HashSet<String> = HashSet::new();
+		let mut push = |id: &str, title: String, body: String| {
+			seen.insert(id.to_owned());
+			if deleted.contains(id) {
+				return;
+			}
+			if !title.to_lowercase().contains(&term) && !body.to_lowercase().contains(&term) {
+				return;
+			}
+			let modified = cache
+				.get(&format!("chunks/{id}"))
+				.and_then(|v| serde_json::from_str::<serde_json::Value>(v).ok())
+				.and_then(|v| v.get("modified")?.as_u64());
+			let preview = value_short(&body);
+			rows.push((
+				modified.unwrap_or(0),
+				serde_json::json!({
+					"id": id,
+					"value": preview,
+					"body": preview,
+					"props": { "title": title },
+					"modified": modified,
+				}),
+			));
+		};
+		for (resource, view) in cache.entries() {
+			let Some(id) = resource
+				.strip_prefix("chunks/")
+				.filter(|r| !r.contains('/'))
+			else {
+				continue;
+			};
+			if let Some(view) = serde_json::from_str::<serde_json::Value>(view).ok() {
+				push(
+					id,
+					view
+						.get("props")
+						.and_then(|p| p.get("title"))
+						.and_then(|t| t.as_str())
+						.unwrap_or_default()
+						.to_owned(),
+					view
+						.get("body")
+						.and_then(|b| b.as_str())
+						.unwrap_or_default()
+						.to_owned(),
+				);
+			}
+		}
+		// …and the creates still in the journal, which have no view yet: their
+		// patch holds the same two fields.
+		for resource in self.live.mlock().resources.clone() {
+			let Some(id) = resource
+				.strip_prefix("chunks/")
+				.and_then(|r| r.strip_suffix("/patch"))
+			else {
+				continue;
+			};
+			if seen.contains(id) {
+				continue;
+			}
+			if let Some(fields) = cache.get(&resource).and_then(patch_fields) {
+				push(id, fields.title, fields.body);
+			}
+		}
 		rows.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
 		rows.into_iter().map(|(_, row)| row).collect()
 	}
@@ -685,7 +748,15 @@ impl Shell {
 	/// we last saw from the node (or last wrote ourselves). `None` — nothing
 	/// cached — means "a create", which is exactly what the node needs to
 	/// hear to accept a client-minted id.
+	///
+	/// **Never for a patch** ([`is_patch`]): a patch names its own base inside
+	/// the fields it carries, and what is cached at `chunks/<id>/patch` is the
+	/// patch itself — hashing that would hand the node a version no note ever
+	/// had, and refuse the write against itself.
 	pub fn base_for(&self, resource: &str) -> Option<String> {
+		if is_patch(resource) {
+			return None;
+		}
 		self.cached(resource).map(|v| fnv1a(&v).to_string())
 	}
 
@@ -1290,8 +1361,42 @@ async fn resync_walk(shell: &Arc<Shell>) -> Vec<crate::notify::Item> {
 /// A view row's id, wherever the row shape keeps it.
 fn row_id(row: &serde_json::Value) -> Option<&str> { row.get("id")?.as_str() }
 
+/// The fields a **patch** carries — `{title?, body?, parents?, base}`
+/// (`slepau/chunk/src/db/dbchunk.rs`), the one shape an editor's save and a
+/// create both speak (`docs/notes.md`, "Writes are field-shaped").
+struct Fields {
+	title: String,
+	body: String,
+}
+
+/// A queued patch's own fields, or `None` when the bytes aren't one.
+///
+/// **This is not a note being parsed.** A patch is this side's own protocol
+/// message and what it carries is two fields; the note — its line 1, its
+/// block, its claim — is assembled where the bytes are, which is why the app
+/// has no title line to read and no block to lose.
+fn patch_fields(raw: &str) -> Option<Fields> {
+	let v: serde_json::Value = serde_json::from_str(raw).ok()?;
+	Some(Fields {
+		title: v
+			.get("title")
+			.and_then(|t| t.as_str())
+			.unwrap_or_default()
+			.to_owned(),
+		body: v
+			.get("body")
+			.and_then(|b| b.as_str())
+			.unwrap_or_default()
+			.to_owned(),
+	})
+}
+
 /// The node's list preview, re-made here: ten lines or 200 chars,
 /// whichever ends first (`ChunkView::value_short`).
+///
+/// **Of a body** — the view's excerpt is one now (`docs/notes.md`), so what
+/// this is handed is a note's `body` field or a queued patch's, never a
+/// whole value with its title line and its block in it.
 pub fn value_short(value: &str) -> String {
 	let mut line = 0;
 	let mut chars = 0;
@@ -1312,17 +1417,37 @@ pub fn value_short(value: &str) -> String {
 
 /// Is this message a write the journal must own?
 ///
-/// chunk's only socket write is `chunks/<id>/value` carrying a value;
-/// `views/*`, `user` and a bare `chunks/<id>` are reads. Everything else
-/// would be a write we invented, so it isn't one.
+/// chunk has two socket writes, and both are the web's: `chunks/<id>/value`
+/// carries a whole note, and `chunks/<id>/patch` carries the *fields* —
+/// `{title?, body?, parents?, base}` — which the node assembles into one
+/// (`docs/notes.md`, "Writes are field-shaped"). The patch is what the field
+/// editor and every create speak, so a core that didn't journal it would
+/// lose exactly the writes offline exists for. `views/*`, `user` and a bare
+/// `chunks/<id>` are reads; everything else would be a write we invented, so
+/// it isn't one.
 pub fn is_write(m: &SocketMessage) -> bool {
 	if m.value.is_none() {
 		return false;
 	}
+	let kinds = ["value", "patch"];
 	let mut parts = m.resource.split('/');
 	parts.next() == Some("chunks")
 		&& parts.next().is_some_and(|id| !id.is_empty())
-		&& parts.next() == Some("value")
+		&& parts.next().is_some_and(|kind| kinds.contains(&kind))
+		&& parts.next().is_none()
+}
+
+/// Is this resource a **field patch** — the write that names its own base?
+///
+/// A patch carries the version it was edited from inside its own JSON
+/// (`Patch::base`), so the core must not hang one on it: [`Shell::base_for`]
+/// would hash the *patch* cached at that resource, which is a version no
+/// note ever had, and the node would refuse the write against itself.
+pub fn is_patch(resource: &str) -> bool {
+	let mut parts = resource.split('/');
+	parts.next() == Some("chunks")
+		&& parts.next().is_some_and(|id| !id.is_empty())
+		&& parts.next() == Some("patch")
 		&& parts.next().is_none()
 }
 

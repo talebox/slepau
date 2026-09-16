@@ -16,9 +16,10 @@
 
 use std::{fs, time::Duration};
 
+use client::proto::mint_op;
 use serde_json::json as j;
 
-use crate::node::{self, Node, Spawn, json, request, safety, until, write_note};
+use crate::node::{self, Node, Spawn, claimed, json, request, safety, until, write_note};
 // A box's own log, read the way `release.rs` reads it: the newest row under a
 // key, out of the `vreji_db` the process is still writing.
 use crate::release::record;
@@ -69,11 +70,14 @@ fn blobs(box_: &Node) -> usize {
 #[test]
 fn a_write_with_nobody_listening_is_still_acked() {
 	let (box_, cookie) = short_of_k("no_listener");
+	// A birth with no `id` in the request is born under the claim its text
+	// carries (`docs/notes.md` §Identity), so the harness's own write mints
+	// one — the point here is the *reply*, not what the note says.
 	let (status, res) = request(
 		box_.ports.chunk,
 		"PUT",
 		"/chunks",
-		Some(&j!({ "value": "nobody is watching" }).to_string()),
+		Some(&j!({ "value": claimed("# Nobody is watching\n", &mint_op()) }).to_string()),
 		Some(&cookie),
 	);
 	assert_eq!(
@@ -104,7 +108,7 @@ fn a_write_with_nobody_listening_is_still_acked() {
 #[test]
 fn an_ack_is_not_durable_until_the_copies_the_policy_asked_for_exist() {
 	let (box_, cookie) = short_of_k("ack");
-	write_note(&box_, &cookie, "is this safe yet");
+	write_note(&box_, &cookie, "# Is this safe yet\n");
 	let id = node::find_note(&box_, &cookie, "is this safe yet");
 
 	// Wait on the row the screen below reads, rather than a blob count: a
@@ -164,7 +168,7 @@ fn an_ack_is_not_durable_until_the_copies_the_policy_asked_for_exist() {
 #[test]
 fn a_scrub_finds_the_blob_that_went_missing_rather_than_a_reader_finding_it() {
 	let (box_, cookie) = short_of_k("scrub");
-	write_note(&box_, &cookie, "the only copy");
+	write_note(&box_, &cookie, "# The only copy\n");
 	assert!(
 		until(Duration::from_secs(60), || blobs(&box_) > 0),
 		"a blob to lose"

@@ -279,10 +279,13 @@ fn a_share_wakes_the_person_it_names() {
 	let grandmas = node::login(&north, node::GRANDMA.0, node::GRANDMA.1);
 	enrol(&north, &grandmas, &up.url("grandma"));
 
+	// `share:` is a block line now (`docs/notes.md`, format v2): the block is
+	// the tail, and it counts only when a blank line sets it off — so the
+	// same line that used to sit under the body is prose today.
 	node::write_note(
 		&north,
 		&cookie,
-		&format!("# Packing list\ntent\nshare: {} r", node::GRANDMA.0),
+		&format!("# Packing list\n\ntent\n\nshare: {} r\n", node::GRANDMA.0),
 	);
 
 	assert!(
@@ -306,7 +309,7 @@ fn a_share_wakes_the_person_it_names() {
 		node::write_note(
 			&north,
 			&cookie,
-			&format!("# List {n}\nstove\nshare: {} r", node::GRANDMA.0),
+			&format!("# List {n}\n\nstove\n\nshare: {} r\n", node::GRANDMA.0),
 		);
 	}
 	let again = || up.pokes("grandma").len() > before;

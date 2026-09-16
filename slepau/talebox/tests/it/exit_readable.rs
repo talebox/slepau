@@ -28,7 +28,9 @@ use crate::lanli::PNG as PNG_MAGIC;
 use crate::node::{self, Node, founded, request};
 
 /// The note a family would look for, and the exact words they would search on.
-const NOTE: &str = "# Groceries\nmilk, bread, the good coffee";
+/// A note, in v2 (`docs/notes.md`): line 1 is the title, and the harness adds
+/// the claim it is born under.
+const NOTE: &str = "# Groceries\nmilk, bread, the good coffee\n";
 /// A one-pixel PNG. Bytes rather than a fixture file, so what is asserted at
 /// the far end is that these exact bytes came back — not that a file exists.
 const PNG: &[u8] = &[

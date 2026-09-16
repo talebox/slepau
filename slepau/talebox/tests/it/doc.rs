@@ -704,7 +704,7 @@ fn checkout_fences_the_node_running_here_before_it_returns() {
 		.start();
 	box_.waits_up();
 	let cookie = node::login_super(&box_);
-	node::write_note(&box_, &cookie, "before the pen moves");
+	node::write_note(&box_, &cookie, "# Before the pen moves\n");
 
 	// A peer to hand the pen to, signed into the doc by hand.
 	let peer = Doc::node_name(&[4u8; 32]);

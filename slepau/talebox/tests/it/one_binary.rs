@@ -387,7 +387,15 @@ fn a_notes_image_survives_the_gallery_and_collects_when_the_note_lets_go() {
 		node.ports.chunk,
 		"PUT",
 		"/chunks",
-		Some(&format!(r##"{{"value":"# Trip\n(image/{media_id})"}}"##)),
+		Some(
+			&serde_json::json!({
+				"value": node::claimed(
+					&format!("# Trip\n\n(image/{media_id})\n"),
+					&client::proto::mint_op()
+				)
+			})
+			.to_string(),
+		),
 		cookie,
 	);
 	assert_eq!(status, 200, "{text}");

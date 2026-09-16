@@ -40,6 +40,7 @@ use client::{
 	cache::Cache,
 	conn::{self, Handle},
 	journal::Journal,
+	proto::mint_op,
 	secret::{DeviceKey, FileToken, TokenStore},
 };
 use common::utils::MutexRecover;
@@ -53,7 +54,7 @@ use dacru::{
 use serde_json::json as j;
 
 use crate::{
-	node::{self, Node, Spawn, json, request, until},
+	node::{self, Node, Spawn, claimed, json, request, until},
 	tmp::TmpDir,
 };
 
@@ -189,12 +190,18 @@ impl Mount {
 	/// A note born the way a syscall makes one: create, write, close — and
 	/// the actions ride the outbox, on disk before the "syscall" answers.
 	/// Answers the id it was minted under.
+	///
+	/// The text goes in with no claim on purpose: the door owns that line and
+	/// stamps the id it minted (`docs/notes.md` §Identity), which the caller
+	/// can then read back off the file. A claim that named *another* note
+	/// would be refused here instead — `EPERM`, nothing saved — which is what
+	/// `a_save_claiming_another_note_is_refused_and_changes_nothing` pins.
 	fn birth(&self, name: &str, text: &str) -> String {
 		let actions = {
 			let mut world = self.world.mlock();
 			let ino = world.create(ROOT_INO, name, true).expect("a create");
 			world.write(ino, 0, text.as_bytes()).expect("a write");
-			world.release(ino)
+			world.release(ino).expect("a birth commits")
 		};
 		let id = actions
 			.iter()
@@ -218,7 +225,7 @@ impl Mount {
 				.ino;
 			world.truncate(ino, 0).expect("a truncate");
 			world.write(ino, 0, text.as_bytes()).expect("a write");
-			world.release(ino)
+			world.release(ino).expect("an edit commits")
 		};
 		assert!(!actions.is_empty(), "an edit is a save");
 		self.outbox.push(&actions).expect("the outbox takes it");
@@ -233,7 +240,9 @@ impl Mount {
 // ── the same person, on another device ──────────────────────────────────
 
 /// The owner's own edit through the door the app uses — a second device,
-/// in effect, with no dacru on it.
+/// in effect, with no dacru on it. The text has to carry the claim the
+/// owner now checks: the app's writes are field-shaped, and the value the
+/// server assembles names the note.
 fn owner_writes(box_: &Node, cookie: &str, id: &str, value: &str) {
 	let (status, res) = request(
 		box_.ports.chunk,
@@ -245,8 +254,12 @@ fn owner_writes(box_: &Node, cookie: &str, id: &str, value: &str) {
 	assert_eq!(status, 200, "the owner edits {id}:\n{res}");
 }
 
-/// …and the owner's own note, made there rather than here.
+/// …and the owner's own note, made there rather than here. With no id in
+/// the request the claim *is* the birth id — that is what makes a copy back
+/// in the same note — so the fixture mints one; nobody answers what it is
+/// until the write names it.
 fn owner_births(box_: &Node, cookie: &str, value: &str) {
+	let value = claimed(value, &mint_op());
 	let (status, res) = request(
 		box_.ports.chunk,
 		"PUT",
@@ -311,11 +324,15 @@ fn a_note_born_here_lands_on_the_node_and_the_ack_clears_it() {
 	let mount = Mount::up(&box_, Some(token), &scratch.join("dacru"));
 
 	let id = mount.birth("trip.md", "# Trip\n\nferry at six\n");
+	// The claim the door owns: the file was saved with no `id:` line, and
+	// what reads back names the note it became (`docs/notes.md` §Identity —
+	// the door is forgiving locally, the owner is not).
+	let value = claimed("# Trip\n\nferry at six\n", &id);
 	// The optimistic half, before any wire: the file reads back as what was
-	// written, under the name line 1 gave it
+	// written, plus the line the door owns, under the name line 1 gave it
 	assert_eq!(
 		mount.bytes("trip.md").as_deref(),
-		Some("# Trip\n\nferry at six\n"),
+		Some(value.as_str()),
 		"a save is readable here the moment it is made"
 	);
 	assert!(
@@ -325,8 +342,8 @@ fn a_note_born_here_lands_on_the_node_and_the_ack_clears_it() {
 	);
 	assert_eq!(
 		on_the_node(&box_, &cookie, &id).as_deref(),
-		Some("# Trip\n\nferry at six\n"),
-		"byte for byte, the text the editor wrote"
+		Some(value.as_str()),
+		"byte for byte, the text the editor wrote and the claim the door stamped"
 	);
 	assert!(
 		until(PATIENCE, || mount.settled(&id)),
@@ -399,6 +416,84 @@ fn a_note_born_here_lands_on_the_node_and_the_ack_clears_it() {
 	mount.down();
 }
 
+/// **The door's other half of the claim rule.** A save whose text says it is
+/// some *other* note is refused where the save happens — `EPERM`, the errno
+/// FUSE hands the editor — and nothing moves: not the note's bytes, not the
+/// queue, not the wire (`docs/notes.md` §Identity: "dacru … refuses a save
+/// that claims a *different* id — that is an alias attempt, and it fails at
+/// save with a message, not at sync").
+#[test]
+fn a_save_claiming_another_note_is_refused_and_changes_nothing() {
+	let (box_, cookie, token) = a_node("alias");
+	let scratch = TmpDir::new("mount_world", "alias");
+	let mount = Mount::up(&box_, Some(token), &scratch.join("dacru"));
+
+	let id = mount.birth("trip.md", "# Trip\n\nferry at six\n");
+	let value = claimed("# Trip\n\nferry at six\n", &id);
+	assert!(
+		until(PATIENCE, || mount.settled(&id)
+			&& on_the_node(&box_, &cookie, &id).as_deref()
+				== Some(value.as_str())),
+		"the birth never landed; the box said:\n{}",
+		box_.output()
+	);
+
+	// The alias attempt: a save that says it is another note. (Whether the
+	// id is real is not the question — `id:` is not a name, and a note's
+	// identity is the one it was born under.)
+	let errno = {
+		let mut world = mount.world.mlock();
+		let ino = world
+			.lookup(ROOT_INO, "trip.md")
+			.expect("the note is a file")
+			.ino;
+		world.truncate(ino, 0).expect("a truncate");
+		world
+			.write(ino, 0, b"# Trip\n\nferry at seven\n\nid: lusab_babad\n")
+			.expect("a write");
+		world
+			.release(ino)
+			.expect_err("a save claiming another note is refused")
+	};
+	assert_eq!(errno, libc::EPERM, "the save is where it is refused");
+
+	// Nothing moved. The file's own bytes are its own — read the note, not
+	// the buffer, which still holds the refused text the editor was told
+	// about — and nothing was queued, so nothing goes to the owner at all.
+	let world = mount.world.mlock();
+	assert_eq!(
+		world
+			.tree
+			.get(&id)
+			.map(|note| note.value.clone())
+			.as_deref(),
+		Some(value.as_str()),
+		"the refused save rewrote the note's bytes"
+	);
+	assert!(!world.is_dirty(&id), "a refused save queues nothing");
+	drop(world);
+	assert_eq!(mount.outbox.pending_count(), 0, "…and nothing rode");
+	assert_eq!(
+		on_the_node(&box_, &cookie, &id).as_deref(),
+		Some(value.as_str()),
+		"the owner never heard about a save nobody made"
+	);
+
+	// The limb that *does* save is untouched by any of it: the same note
+	// committed cleanly after the refusal, with the same base it had.
+	mount.edit("trip.md", "# Trip\n\nferry at six, then seven\n");
+	assert!(
+		until(PATIENCE, || mount.settled(&id)
+			&& on_the_node(&box_, &cookie, &id).as_deref()
+				== Some(
+					claimed("# Trip\n\nferry at six, then seven\n", &id).as_str()
+				)),
+		"the note never took an honest save after the refusal; the box said:\n{}",
+		box_.output()
+	);
+	mount.down();
+}
+
 /// **R9, end to end.** A note edited here and edited there ends up as one
 /// note holding the last thing written — never two files, never a
 /// manufactured fork. The in-crate test proves the world-side guard; this
@@ -418,25 +513,28 @@ fn an_edit_here_and_an_edit_there_converge_on_one_note() {
 	);
 	assert_eq!(
 		on_the_node(&box_, &cookie, &id).as_deref(),
-		Some("# Cabin\n\nkey under the mat\n")
+		Some(claimed("# Cabin\n\nkey under the mat\n", &id).as_str())
 	);
 
 	// Theirs next: the same person on another device, same note
-	owner_writes(&box_, &cookie, &id, "# Cabin\n\nkey under the pot\n");
+	let pot = claimed("# Cabin\n\nkey under the pot\n", &id);
+	owner_writes(&box_, &cookie, &id, &pot);
 	assert!(
 		until(PATIENCE, || mount.bytes("cabin.md").as_deref()
-			== Some("# Cabin\n\nkey under the pot\n")),
+			== Some(pot.as_str())),
 		"the owner's edit never arrived; the mount holds {:?}",
 		mount.bytes("cabin.md")
 	);
 
 	// Ours again, on top of theirs — the base moved, and the save rides the
-	// version the mount now holds
+	// version the mount now holds. The door stamps nothing: the text already
+	// names its own note.
+	let ferry = claimed("# Cabin\n\nkey under the pot, ferry at six\n", &id);
 	mount.edit("cabin.md", "# Cabin\n\nkey under the pot, ferry at six\n");
 	assert!(
 		until(PATIENCE, || mount.settled(&id)
 			&& on_the_node(&box_, &cookie, &id).as_deref()
-				== Some("# Cabin\n\nkey under the pot, ferry at six\n")),
+				== Some(ferry.as_str())),
 		"the two never converged: the node holds {:?}, the mount {:?}",
 		on_the_node(&box_, &cookie, &id),
 		mount.bytes("cabin.md")
@@ -507,7 +605,7 @@ fn a_cold_start_serves_the_cache_then_resyncs_what_moved() {
 		&box_,
 		&cookie,
 		&moved,
-		"# Note 3\n\nline for 3, rewritten\n",
+		&claimed("# Note 3\n\nline for 3, rewritten\n", &moved),
 	);
 	owner_deletes(&box_, &cookie, &died);
 
@@ -657,7 +755,12 @@ fn a_wire_retitle_leaves_a_grace_name_that_outlives_a_crash() {
 	// The owner retitles it from another device: line 1 is canon, so the
 	// mount's name for it moves — and the old name has to keep working,
 	// because somebody may have it open right now.
-	owner_writes(&box_, &cookie, &id, "# Cabin\n\nferry at six\n");
+	owner_writes(
+		&box_,
+		&cookie,
+		&id,
+		&claimed("# Cabin\n\nferry at six\n", &id),
+	);
 	assert!(
 		until(PATIENCE, || mount.names().contains(&"cabin.md".to_string())),
 		"the retitle never arrived; the root lists {:?}",

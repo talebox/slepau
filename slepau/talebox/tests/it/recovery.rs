@@ -49,7 +49,7 @@ fn with_a_note(test: &str) -> (Node, String, String) {
 	// The founding ceremony minted john12; here they just sign in.
 	let cookie = node::login_super(&box_);
 	// One note, so "everything" has a referent a human would recognize.
-	node::write_note(&box_, &cookie, "# Groceries\nmilk, bread");
+	node::write_note(&box_, &cookie, "# Groceries\nmilk, bread\n");
 	// Then off: one SIGTERM saves every DB and seals it into the pool. A kit
 	// taken from a running box carries whatever the last periodic seal caught,
 	// which would make every assertion below a race — and it is also what a

@@ -57,9 +57,22 @@ fn fresh_db() -> LockedAtomic<ChunkDB> { Arc::new(RwLock::new(ChunkDB::default()
 async fn vacant() -> SocketAddr { SocketAddr::from(([127, 0, 0, 1], free_port())) }
 
 /// A create's resource, exactly as the app mints one: a fresh 32-bit
-/// proquint under `chunks/<id>/value`, written with no base.
+/// proquint under `chunks/<id>/value`, written with no base, and a value
+/// whose block names that same id ([`noted_at`]).
 /// (docs/offline.md, "Creates — client-minted, journaled".)
 fn minted() -> String { format!("chunks/{}/value", mint_op()) }
+
+/// The value a write carries: the words as the note's line 1, and the claim
+/// in its block — every stored note names its own id, and the owner refuses
+/// a value that doesn't (`docs/notes.md`, §Identity). These cells are about
+/// words rather than titles, so the words are line 1.
+fn noted(id: &str, words: &str) -> String { format!("# {words}\n\nid: {id}\n") }
+
+/// The same value, for a cell holding the resource rather than the id: the
+/// id is read out of the resource, where the id lives.
+fn noted_at(resource: &str, words: &str) -> String {
+	noted(resource.split('/').nth(1).unwrap_or_default(), words)
+}
 
 /// The next `Pending` event — the grey check's feed — everything else
 /// passing by.
@@ -182,7 +195,8 @@ async fn drained_past_a_lost_ack(tmp: &TmpDir) -> (Door, String, PathBuf) {
 	let addr = vacant().await;
 	let (ja, jb) = (tmp.0.join("ja"), tmp.0.join("jb"));
 	let (handle, mut rx) = core_at(&format!("http://{addr}"), &ja, "anna");
-	handle.write(&minted(), "the first draft", None);
+	let first = minted();
+	handle.write(&first, &noted_at(&first, "the first draft"), None);
 	pending_reaches(&mut rx, 1).await;
 	stopped(&handle, &mut rx).await;
 	copied(&ja, &jb);
@@ -197,7 +211,7 @@ async fn drained_past_a_lost_ack(tmp: &TmpDir) -> (Door, String, PathBuf) {
 	let base = hash_of(&handle, &id).await;
 	handle.write(
 		&format!("chunks/{id}/value"),
-		"the second draft",
+		&noted(&id, "the second draft"),
 		Some(&base),
 	);
 	let (_, outcome, _) = acked(&mut rx, 1).await.remove(0);
@@ -223,7 +237,12 @@ async fn a_write_made_with_nobody_home_lands_on_reunion() {
 	let tmp = TmpDir::new("blind_reunion");
 	let addr = vacant().await;
 	let (handle, mut rx) = core_at(&format!("http://{addr}"), &tmp.0.join("j"), "anna");
-	handle.write(&minted(), "a note with nobody home", None);
+	let resource = minted();
+	handle.write(
+		&resource,
+		&noted_at(&resource, "a note with nobody home"),
+		None,
+	);
 	// the grey check counts it while nobody is home
 	pending_reaches(&mut rx, 1).await;
 	// the door comes up at the very address the phone has been dialing
@@ -241,7 +260,7 @@ async fn a_write_made_with_nobody_home_lands_on_reunion() {
 	let id = id.expect("the ack to name where the note landed");
 	assert_eq!(
 		value_at(&db, &id).as_deref(),
-		Some("a note with nobody home"),
+		Some(noted(&id, "a note with nobody home").as_str()),
 		"the note the phone queued is not what the owner holds"
 	);
 	pending_reaches(&mut rx, 0).await;
@@ -261,7 +280,12 @@ async fn the_grey_check_clears_on_the_owners_word_and_never_before() {
 	let d = door(Fence::solo("blind", "chunk"), db.clone()).await;
 	let (handle, mut rx) = core_at(&d.node, &tmp.0.join("j"), "anna");
 	online(&handle, &mut rx).await;
-	handle.write(&minted(), "words wearing the grey check", None);
+	let resource = minted();
+	handle.write(
+		&resource,
+		&noted_at(&resource, "words wearing the grey check"),
+		None,
+	);
 	// up it goes: the write is journaled first, online or not (a stale
 	// startup count of 0, published before this write existed, may still
 	// be in the channel — the climb to 1 is what the write promises)
@@ -311,7 +335,7 @@ async fn a_phone_that_never_heard_the_ack_replays_without_double_applying() {
 	pending_reaches(&mut rx, 0).await;
 	assert_eq!(
 		value_at(&d.db, &id).as_deref(),
-		Some("the second draft"),
+		Some(noted(&id, "the second draft").as_str()),
 		"the replay rolled the note back to a draft the owner already applied"
 	);
 	stopped(&handle, &mut rx).await;
@@ -341,7 +365,7 @@ async fn a_restored_owner_still_refuses_the_replay() {
 	pending_reaches(&mut rx, 0).await;
 	assert_eq!(
 		value_at(&db, &id).as_deref(),
-		Some("the second draft"),
+		Some(noted(&id, "the second draft").as_str()),
 		"the restore forgot the op ring and double-applied"
 	);
 	stopped(&handle, &mut rx).await;
@@ -361,14 +385,15 @@ async fn a_stale_base_lands_beside_the_note_never_on_it() {
 	let d = door(Fence::solo("blind", "chunk"), db.clone()).await;
 	let (handle, mut rx) = core_at(&d.node, &tmp.0.join("j"), "anna");
 	online(&handle, &mut rx).await;
-	handle.write(&minted(), "the original words", None);
+	let resource = minted();
+	handle.write(&resource, &noted_at(&resource, "the original words"), None);
 	let (_, _, id) = acked(&mut rx, 1).await.remove(0);
 	let id = id.expect("the create to land");
 	let stale = hash_of(&handle, &id).await;
 	// the world moves…
 	handle.write(
 		&format!("chunks/{id}/value"),
-		"the words that won",
+		&noted(&id, "the words that won"),
 		Some(&stale),
 	);
 	let (outcome, _, _) = acked_fully(&mut rx).await;
@@ -376,7 +401,7 @@ async fn a_stale_base_lands_beside_the_note_never_on_it() {
 	// …and the edit still holding yesterday's base comes home
 	handle.write(
 		&format!("chunks/{id}/value"),
-		"the words made against yesterday",
+		&noted(&id, "the words made against yesterday"),
 		Some(&stale),
 	);
 	let (outcome, _, copy) = acked_fully(&mut rx).await;
@@ -387,7 +412,7 @@ async fn a_stale_base_lands_beside_the_note_never_on_it() {
 	let copy = copy.expect("the conflict to name the copy it landed in");
 	assert_eq!(
 		value_at(&db, &id).as_deref(),
-		Some("the words that won"),
+		Some(noted(&id, "the words that won").as_str()),
 		"a stale base must never land on the note"
 	);
 	// the copy is *named* — a title carrying the conflict's op is where
@@ -414,7 +439,12 @@ async fn a_taken_id_is_reminted_and_both_notes_survive() {
 	let d = door(Fence::solo("blind", "chunk"), db.clone()).await;
 	let (first, mut rx1) = core_at(&d.node, &tmp.0.join("j1"), "anna");
 	online(&first, &mut rx1).await;
-	first.write(&minted(), "the first device's note", None);
+	let resource = minted();
+	first.write(
+		&resource,
+		&noted_at(&resource, "the first device's note"),
+		None,
+	);
 	let (_, _, taken) = acked(&mut rx1, 1).await.remove(0);
 	let taken = taken.expect("the first create to land");
 	// the second device, by cosmic bad luck, mints the very same id
@@ -422,7 +452,7 @@ async fn a_taken_id_is_reminted_and_both_notes_survive() {
 	online(&second, &mut rx2).await;
 	second.write(
 		&format!("chunks/{taken}/value"),
-		"the second device's note",
+		&noted(&taken, "the second device's note"),
 		None,
 	);
 	let (from, to) = plucked(&mut rx2, "the remint", |e| match e {
@@ -455,12 +485,15 @@ async fn a_taken_id_is_reminted_and_both_notes_survive() {
 	assert_ne!(landed, taken, "the reminted note landed on the taken id");
 	assert_eq!(
 		value_at(&db, &taken).as_deref(),
-		Some("the first device's note"),
+		Some(noted(&taken, "the first device's note").as_str()),
 		"the first device's note was clobbered by a colliding create"
 	);
+	// The re-mint moved the path and the note's own `id:` line in the same
+	// breath (`docs/notes.md` §Identity): what landed under the fresh id is
+	// the second device's words, claiming the id they landed under.
 	assert_eq!(
 		value_at(&db, &landed).as_deref(),
-		Some("the second device's note")
+		Some(noted(&landed, "the second device's note").as_str())
 	);
 	stopped(&first, &mut rx1).await;
 	stopped(&second, &mut rx2).await;
@@ -480,7 +513,12 @@ async fn a_garbage_token_signs_you_out_and_the_journal_waits() {
 	let d = door(Fence::solo("blind", "chunk"), db.clone()).await;
 	let (handle, mut rx) =
 		core_with_token(&d.node, &tmp.0.join("j"), Some("v4.public.garbage".into()));
-	handle.write(&minted(), "words made under a dead session", None);
+	let resource = minted();
+	handle.write(
+		&resource,
+		&noted_at(&resource, "words made under a dead session"),
+		None,
+	);
 	pending_reaches(&mut rx, 1).await;
 	// RED: the contract says a stale token is `SignedOut` ("the journal
 	// keeps everything and waits for a re-login"), but the core came
@@ -494,7 +532,7 @@ async fn a_garbage_token_signs_you_out_and_the_journal_waits() {
 	let id = id.expect("the create to land after the re-login");
 	assert_eq!(
 		value_at(&db, &id).as_deref(),
-		Some("words made under a dead session"),
+		Some(noted(&id, "words made under a dead session").as_str()),
 		"the words queued under the dead session did not survive it"
 	);
 	pending_reaches(&mut rx, 0).await;
@@ -515,7 +553,12 @@ async fn an_expired_token_is_a_sign_out_not_a_spinner() {
 	let d = door(Fence::solo("blind", "chunk"), db.clone()).await;
 	let (handle, mut rx) =
 		core_with_token(&d.node, &tmp.0.join("j"), Some(expired_token("hana")));
-	handle.write(&minted(), "words from a long winter", None);
+	let resource = minted();
+	handle.write(
+		&resource,
+		&noted_at(&resource, "words from a long winter"),
+		None,
+	);
 	pending_reaches(&mut rx, 1).await;
 	// RED: an expired, well-signed token also came *Online* instead of
 	// `SignedOut` — "a stolen token dies at its TTL" (promise 17), yet a
@@ -527,7 +570,7 @@ async fn an_expired_token_is_a_sign_out_not_a_spinner() {
 	let id = id.expect("the note to land after the re-login");
 	assert_eq!(
 		value_at(&db, &id).as_deref(),
-		Some("words from a long winter")
+		Some(noted(&id, "words from a long winter").as_str())
 	);
 	stopped(&handle, &mut rx).await;
 }
@@ -549,7 +592,12 @@ async fn a_revoked_users_dial_is_refused_but_their_words_survive() {
 	let addr = vacant().await;
 	let (handle, mut rx) =
 		core_with_token(&format!("http://{addr}"), &tmp.0.join("j"), Some(stale));
-	handle.write(&minted(), "words from before the fall", None);
+	let resource = minted();
+	handle.write(
+		&resource,
+		&noted_at(&resource, "words from before the fall"),
+		None,
+	);
 	pending_reaches(&mut rx, 1).await;
 	// the standing dies: a watermark at a second at-or-after the iat
 	time::sleep(Duration::from_millis(1200)).await;
@@ -574,7 +622,7 @@ async fn a_revoked_users_dial_is_refused_but_their_words_survive() {
 	let id = id.expect("the queued words to land after the re-login");
 	assert_eq!(
 		value_at(&db, &id).as_deref(),
-		Some("words from before the fall"),
+		Some(noted(&id, "words from before the fall").as_str()),
 		"the revocation took the user's own words with it"
 	);
 	stopped(&handle, &mut rx).await;
@@ -601,7 +649,12 @@ async fn a_revoked_user_writes_no_more_even_on_a_live_socket() {
 	let (handle, mut rx) = core_at(&d.node, &tmp.0.join("j"), user);
 	online(&handle, &mut rx).await;
 	// the living session works: the control write lands
-	handle.write(&minted(), "written in good standing", None);
+	let resource = minted();
+	handle.write(
+		&resource,
+		&noted_at(&resource, "written in good standing"),
+		None,
+	);
 	let (_, _, id) = acked(&mut rx, 1).await.remove(0);
 	let id = id.expect("the control write to land");
 	let base = hash_of(&handle, &id).await;
@@ -611,7 +664,7 @@ async fn a_revoked_user_writes_no_more_even_on_a_live_socket() {
 	auth::revoke::refresh();
 	handle.write(
 		&format!("chunks/{id}/value"),
-		"written after the fall",
+		&noted(&id, "written after the fall"),
 		Some(&base),
 	);
 	// the door's answer: a refusal or a dropped session — never a landing,
@@ -641,7 +694,7 @@ async fn a_revoked_user_writes_no_more_even_on_a_live_socket() {
 	}
 	assert_eq!(
 		value_at(&db, &id).as_deref(),
-		Some("written in good standing"),
+		Some(noted(&id, "written in good standing").as_str()),
 		"words written after revocation landed anyway"
 	);
 	auth::revoke::publish(BTreeMap::new());
@@ -663,7 +716,8 @@ async fn the_queue_survives_a_restart_and_says_so_before_anyone_asks_the_node() 
 	let journal = tmp.0.join("j");
 	let (handle, mut rx) = core_at(&format!("http://{addr}"), &journal, "mira");
 	for i in 0..3 {
-		handle.write(&minted(), &format!("note {i}"), None);
+		let resource = minted();
+		handle.write(&resource, &noted_at(&resource, &format!("note {i}")), None);
 	}
 	pending_reaches(&mut rx, 3).await;
 	stopped(&handle, &mut rx).await;
@@ -721,7 +775,8 @@ async fn a_read_with_nobody_home_fails_honestly() {
 		.expect("the vacated port back");
 	let _door = door_at(listener, Fence::solo("blind", "chunk"), db.clone()).await;
 	online(&handle, &mut rx).await;
-	handle.write(&minted(), "the readable words", None);
+	let resource = minted();
+	handle.write(&resource, &noted_at(&resource, "the readable words"), None);
 	let (_, _, id) = acked(&mut rx, 1).await.remove(0);
 	let id = id.expect("the create to land");
 	let read = handle
@@ -731,7 +786,7 @@ async fn a_read_with_nobody_home_fails_honestly() {
 		.expect("the note to have a value");
 	// the socket answers values JSON-encoded; the promise is the words
 	let read = serde_json::from_str::<String>(&read).unwrap_or(read);
-	assert_eq!(read, "the readable words");
+	assert_eq!(read, noted(&id, "the readable words"));
 	stopped(&handle, &mut rx).await;
 }
 
@@ -747,11 +802,11 @@ async fn offline_edits_to_one_note_coalesce_and_the_newest_words_land() {
 	let addr = vacant().await;
 	let (handle, mut rx) = core_at(&format!("http://{addr}"), &tmp.0.join("j"), "anna");
 	let resource = minted();
-	handle.write(&resource, "the first draft", None);
+	handle.write(&resource, &noted_at(&resource, "the first draft"), None);
 	// the climb to 1 (a startup `Pending{0}` — the badge saying what the
 	// disk held before this write existed — may pass first, as in cell 2)
 	pending_reaches(&mut rx, 1).await;
-	handle.write(&resource, "the second thoughts", None);
+	handle.write(&resource, &noted_at(&resource, "the second thoughts"), None);
 	let (count, _) = pending(&mut rx).await;
 	assert_eq!(count, 1, "rewriting a queued note must coalesce, not stack");
 	let db = fresh_db();
@@ -765,7 +820,7 @@ async fn offline_edits_to_one_note_coalesce_and_the_newest_words_land() {
 	let id = id.expect("the note to land");
 	assert_eq!(
 		value_at(&db, &id).as_deref(),
-		Some("the second thoughts"),
+		Some(noted(&id, "the second thoughts").as_str()),
 		"the newest words are the ones that must land"
 	);
 	pending_reaches(&mut rx, 0).await;
@@ -788,9 +843,11 @@ async fn a_strangers_words_never_land_on_your_note() {
 	let d = door(Fence::solo("blind", "chunk"), db.clone()).await;
 	let (anna, mut rx_a) = core_at(&d.node, &tmp.0.join("ja"), "anna");
 	online(&anna, &mut rx_a).await;
-	anna.write(&minted(), "annas own words", None);
+	let resource = minted();
+	anna.write(&resource, &noted_at(&resource, "annas own words"), None);
 	let (_, _, id) = acked(&mut rx_a, 1).await.remove(0);
 	let id = id.expect("annas note to land");
+	let annas = noted(&id, "annas own words");
 	let stolen = hash_of(&anna, &id).await;
 	// bela: same door, own token, annas note in the crosshairs
 	let (bela, mut rx_b) = core_at(&d.node, &tmp.0.join("jb"), "bela");
@@ -798,11 +855,15 @@ async fn a_strangers_words_never_land_on_your_note() {
 	// the read: annas words must not be served to a stranger
 	let peeked = bela.request(&format!("chunks/{id}/value"), None).await;
 	assert!(
-		!matches!(&peeked, Ok(Some(v)) if v == "annas own words"),
+		!matches!(&peeked, Ok(Some(v)) if v == &annas),
 		"a stranger read annas words: {peeked:?}"
 	);
 	// the write: refused, and annas words untouched
-	bela.write(&format!("chunks/{id}/value"), "belas words", Some(&stolen));
+	bela.write(
+		&format!("chunks/{id}/value"),
+		&noted(&id, "belas words"),
+		Some(&stolen),
+	);
 	let answer = plucked(
 		&mut rx_b,
 		"the door's answer to the stranger",
@@ -826,12 +887,13 @@ async fn a_strangers_words_never_land_on_your_note() {
 	}
 	assert_eq!(
 		value_at(&db, &id).as_deref(),
-		Some("annas own words"),
+		Some(annas.as_str()),
 		"annas note changed under a stranger's pen"
 	);
 	// positive control: belas own note is belas to write — and one refused
 	// entry must not dam the queue behind it
-	bela.write(&minted(), "belas own note", None);
+	let belas = minted();
+	bela.write(&belas, &noted_at(&belas, "belas own note"), None);
 	let landed = plucked(&mut rx_b, "belas own create", |e| match e {
 		Event::Acked {
 			outcome: Outcome::Created,
@@ -842,7 +904,10 @@ async fn a_strangers_words_never_land_on_your_note() {
 	})
 	.await
 	.expect("belas own note to land");
-	assert_eq!(value_at(&db, &landed).as_deref(), Some("belas own note"));
+	assert_eq!(
+		value_at(&db, &landed).as_deref(),
+		Some(noted(&landed, "belas own note").as_str())
+	);
 	stopped(&anna, &mut rx_a).await;
 	stopped(&bela, &mut rx_b).await;
 }

@@ -29,7 +29,7 @@ use crate::node::{self, SUPER, Spawn};
 fn a_doc_that_cant_be_read_boots_the_box_fenced_not_solo() {
 	let mut box_ = node::founded("fed_boot", "torn_doc", &[]);
 	let cookie = node::login_super(&box_);
-	node::write_note(&box_, &cookie, "written while the doc was whole");
+	node::write_note(&box_, &cookie, "# Written while the doc was whole\n");
 	box_.shut_down();
 
 	// The rot: half an envelope. The fence file beside it still says epoch 1,

@@ -590,6 +590,14 @@ pub(crate) fn value_at(db: &LockedAtomic<ChunkDB>, id: &str) -> Option<String> {
 		.map(|v| v.chunk().value.clone())
 }
 
+/// A note's bytes with its own claim in the block (`docs/notes.md`
+/// §Identity): line 1, the body, then `id: <id>`. Every write that carries a
+/// value sends this shape — the claim is what the owner checks the resource
+/// against — and it is what the door stores.
+pub(crate) fn note(id: &str, value: &str) -> String {
+	format!("{}\n\nid: {id}\n", value.trim_end_matches('\n'))
+}
+
 // ── the smoke cell ───────────────────────────────────────────────────────
 
 /// **The real client core and the real chunk door meet for the first
@@ -618,7 +626,11 @@ async fn a_real_client_lands_a_journaled_write_in_a_real_chunk_door() {
 	// A create under a client-minted id, the way the app makes one
 	// (docs/offline.md): journal first, drained on connect.
 	let id = client::proto::mint_op();
-	handle.write(&format!("chunks/{id}/value"), "# Milk\noat, two", None);
+	handle.write(
+		&format!("chunks/{id}/value"),
+		&note(&id, "# Milk\noat, two"),
+		None,
+	);
 	let (_, outcome, landed) = acked(&mut rx, 1).await.remove(0);
 	assert_eq!(outcome, Outcome::Created, "a fresh id creates");
 	assert_eq!(
@@ -633,7 +645,7 @@ async fn a_real_client_lands_a_journaled_write_in_a_real_chunk_door() {
 	);
 	assert_eq!(
 		value_at(&door.db, &id).as_deref(),
-		Some("# Milk\noat, two"),
+		Some(note(&id, "# Milk\noat, two").as_str()),
 		"and the bytes are in the door's DB"
 	);
 
@@ -651,14 +663,14 @@ async fn a_real_client_lands_a_journaled_write_in_a_real_chunk_door() {
 
 	handle.write(
 		&format!("chunks/{id}/value"),
-		"# Milk\noat, three",
+		&note(&id, "# Milk\noat, three"),
 		Some(base),
 	);
 	let (_, outcome, _) = acked(&mut rx, 1).await.remove(0);
 	assert_eq!(outcome, Outcome::Applied, "a matching base fast-forwards");
 	assert_eq!(
 		value_at(&door.db, &id).as_deref(),
-		Some("# Milk\noat, three")
+		Some(note(&id, "# Milk\noat, three").as_str())
 	);
 
 	stopped(&handle, &mut rx).await;
@@ -712,7 +724,7 @@ async fn a_journal_queued_at_one_door_drains_at_its_successor_exactly_once() {
 	for (i, id) in ids.iter().enumerate() {
 		handle.write(
 			&format!("chunks/{id}/value"),
-			&format!("# Roam {i}\nnote"),
+			&note(id, &format!("# Roam {i}\nnote")),
 			None,
 		);
 	}
@@ -812,7 +824,7 @@ async fn a_journal_queued_at_one_door_drains_at_its_successor_exactly_once() {
 	for (i, id) in ids.iter().enumerate() {
 		assert_eq!(
 			value_at(&db_c, id).as_deref(),
-			Some(format!("# Roam {i}\nnote").as_str()),
+			Some(note(id, &format!("# Roam {i}\nnote")).as_str()),
 			"and the values are the ones that landed at A"
 		);
 	}
@@ -822,7 +834,11 @@ async fn a_journal_queued_at_one_door_drains_at_its_successor_exactly_once() {
 	// sentence that names the new pen, keeps nothing, eats nothing.
 	let (handle, mut rx) = core_at(&format!("http://{addr}"), &journal_roam, "john");
 	let fresh = client::proto::mint_op();
-	handle.write(&format!("chunks/{fresh}/value"), "# Late\nnote", None);
+	handle.write(
+		&format!("chunks/{fresh}/value"),
+		&note(&fresh, "# Late\nnote"),
+		None,
+	);
 	let reason = plucked(&mut rx, "the fenced refusal", |event| match event {
 		Event::Refused { reason, .. } => Some(reason),
 		_ => None,
@@ -1005,7 +1021,7 @@ async fn a_create_the_ring_forgot_goes_again_and_makes_no_second_note() {
 	let resource = format!("chunks/{id}/value");
 	let op = Journal::open(&journal)
 		.unwrap()
-		.push(&resource, "# Camp\nnote", None)
+		.push(&resource, &note(&id, "# Camp\nnote"), None)
 		.unwrap();
 	copied(&journal, &twin);
 
@@ -1032,7 +1048,10 @@ async fn a_create_the_ring_forgot_goes_again_and_makes_no_second_note() {
 		1,
 		"a resent create the ring forgot (after {written} other writes) must not make a second note"
 	);
-	assert_eq!(value_at(&db, &id).as_deref(), Some("# Camp\nnote"));
+	assert_eq!(
+		value_at(&db, &id).as_deref(),
+		Some(note(&id, "# Camp\nnote").as_str())
+	);
 }
 
 /// **An edit the door has forgotten goes again after a crash, and mints
@@ -1053,7 +1072,7 @@ async fn an_edit_the_ring_forgot_goes_again_and_mints_no_copy() {
 	let (handle, mut rx) = core_at(&door.node, &journal, "john");
 	let id = client::proto::mint_op();
 	let resource = format!("chunks/{id}/value");
-	handle.write(&resource, "# Milk\noat, two", None);
+	handle.write(&resource, &note(&id, "# Milk\noat, two"), None);
 	let (_, outcome, _) = acked(&mut rx, 1).await.remove(0);
 	assert_eq!(outcome, Outcome::Created);
 	let view = handle
@@ -1071,7 +1090,7 @@ async fn an_edit_the_ring_forgot_goes_again_and_mints_no_copy() {
 	// 2. The edit, queued offline; the twin is the journal before its ack.
 	let op = Journal::open(&journal)
 		.unwrap()
-		.push(&resource, "# Milk\noat, three", Some(&base))
+		.push(&resource, &note(&id, "# Milk\noat, three"), Some(&base))
 		.unwrap();
 	copied(&journal, &twin);
 	let (handle, mut rx) = core_at(&door.node, &journal, "john");
@@ -1082,7 +1101,10 @@ async fn an_edit_the_ring_forgot_goes_again_and_mints_no_copy() {
 		"a matching base fast-forwards"
 	);
 	stopped(&handle, &mut rx).await;
-	assert_eq!(value_at(&db, &id).as_deref(), Some("# Milk\noat, three"));
+	assert_eq!(
+		value_at(&db, &id).as_deref(),
+		Some(note(&id, "# Milk\noat, three").as_str())
+	);
 
 	// 3. The phone died before the seal; the door forgot the op meanwhile.
 	died_before_the_seal(&twin, &op, Outcome::Applied);
@@ -1097,7 +1119,10 @@ async fn an_edit_the_ring_forgot_goes_again_and_mints_no_copy() {
 		1,
 		"a resent edit the ring forgot (after {written} other writes) must not mint a conflict copy of what already landed"
 	);
-	assert_eq!(value_at(&db, &id).as_deref(), Some("# Milk\noat, three"));
+	assert_eq!(
+		value_at(&db, &id).as_deref(),
+		Some(note(&id, "# Milk\noat, three").as_str())
+	);
 }
 
 // ── F3: the dial plan on real wires ──────────────────────────────────────
@@ -1192,7 +1217,11 @@ async fn a_key_alone_boots_against_the_second_box() {
 
 	online(&handle, &mut rx).await;
 	let id = client::proto::mint_op();
-	handle.write(&format!("chunks/{id}/value"), "# Two\nnote", None);
+	handle.write(
+		&format!("chunks/{id}/value"),
+		&note(&id, "# Two\nnote"),
+		None,
+	);
 	let (_, outcome, landed) = acked(&mut rx, 1).await.remove(0);
 	assert_eq!(outcome, Outcome::Created);
 	assert_eq!(landed.as_deref(), Some(id.as_str()));
@@ -1237,7 +1266,11 @@ async fn a_dead_seed_yields_to_the_boxes_own_reach_card() {
 
 	online(&handle, &mut rx).await;
 	let id = client::proto::mint_op();
-	handle.write(&format!("chunks/{id}/value"), "# Found you\n", None);
+	handle.write(
+		&format!("chunks/{id}/value"),
+		&note(&id, "# Found you\n"),
+		None,
+	);
 	let (_, outcome, landed) = acked(&mut rx, 1).await.remove(0);
 	assert_eq!(outcome, Outcome::Created);
 	assert_eq!(landed.as_deref(), Some(id.as_str()));
@@ -1287,7 +1320,11 @@ async fn a_stale_record_is_refused_and_repaired_on_contact() {
 	.await;
 	// The session never noticed: a write still lands at the box.
 	let id = client::proto::mint_op();
-	handle.write(&format!("chunks/{id}/value"), "# Repaired\n", None);
+	handle.write(
+		&format!("chunks/{id}/value"),
+		&note(&id, "# Repaired\n"),
+		None,
+	);
 	let (_, outcome, _) = acked(&mut rx, 1).await.remove(0);
 	assert_eq!(outcome, Outcome::Created);
 	assert!(value_at(&door_a.db, &id).is_some());
@@ -1357,7 +1394,11 @@ async fn a_journal_queued_at_one_box_drains_at_the_next() {
 	// was queued against while the session was alive.
 	online(&handle, &mut rx).await;
 	let first = client::proto::mint_op();
-	handle.write(&format!("chunks/{first}/value"), "# At one\n", None);
+	handle.write(
+		&format!("chunks/{first}/value"),
+		&note(&first, "# At one\n"),
+		None,
+	);
 	let (_, outcome, _) = acked(&mut rx, 1).await.remove(0);
 	assert_eq!(outcome, Outcome::Created);
 	assert!(value_at(db_first, &first).is_some());
@@ -1369,7 +1410,11 @@ async fn a_journal_queued_at_one_box_drains_at_the_next() {
 		door_b.down();
 	}
 	let second = client::proto::mint_op();
-	handle.write(&format!("chunks/{second}/value"), "# At the next\n", None);
+	handle.write(
+		&format!("chunks/{second}/value"),
+		&note(&second, "# At the next\n"),
+		None,
+	);
 	let (_, outcome, landed) = acked(&mut rx, 1).await.remove(0);
 	assert_eq!(outcome, Outcome::Created, "the next road carried it");
 	assert_eq!(landed.as_deref(), Some(second.as_str()));
@@ -1415,7 +1460,11 @@ async fn a_session_minted_at_one_box_is_read_at_another() {
 	let (handle_b, mut rx_b) = core_with_token(&door_b.node, &journal_b, Some(tok.clone()));
 	online(&handle_b, &mut rx_b).await;
 	let id = client::proto::mint_op();
-	handle_b.write(&format!("chunks/{id}/value"), "# Minted over there\n", None);
+	handle_b.write(
+		&format!("chunks/{id}/value"),
+		&note(&id, "# Minted over there\n"),
+		None,
+	);
 	let (_, outcome, landed) = acked(&mut rx_b, 1).await.remove(0);
 	assert_eq!(outcome, Outcome::Created);
 	assert_eq!(landed.as_deref(), Some(id.as_str()));

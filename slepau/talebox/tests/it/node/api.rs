@@ -156,10 +156,22 @@ fn escaped(term: &str) -> String {
 
 /// Writes a note.
 ///
+/// `value` is the whole note but its claim: line 1 (the title), the body,
+/// and any block lines — `"# Groceries\nmilk, bread\n"`. The claim is added
+/// here, under a minted id, because every stored note names its own
+/// (`docs/notes.md` §Identity) and a birth with no `id` in the request is
+/// born under the claim it carries. A value with no line 1 is no note and
+/// the owner refuses it at the birth gate, so the harness says so here.
+///
 /// The reply is empty on purpose: a create's id reaches the author over
 /// `/stream`, not in the response body, so an HTTP-only caller writes blind
 /// and looks the note up by its words. [`find_note`] is that lookup.
 pub fn write_note(box_: &Node, cookie: &str, value: &str) {
+	assert!(
+		value.starts_with("# ") && value.ends_with('\n'),
+		"a note is a title line, a body and a block: {value:?}"
+	);
+	let value = claimed(value, &client::proto::mint_op());
 	let (status, res) = request(
 		box_.ports.chunk,
 		"PUT",
@@ -174,6 +186,19 @@ pub fn write_note(box_: &Node, cookie: &str, value: &str) {
 		box_.output()
 	);
 }
+
+/// A note's bytes with its own claim in the block (`docs/notes.md`
+/// §Identity): line 1, the body, then `id: <id>`. Every value a door stores
+/// is this shape, and a write whose text doesn't name the note it is being
+/// written as is refused.
+///
+/// The splice is [`client::proto::set_claim`]'s — the one the client core
+/// makes when it re-mints a note, pinned against literal bytes in that
+/// crate's own tests — because the shape has a rule a string concat gets
+/// wrong: a claim lands *inside* the block when the value already has one
+/// (a blank line would end it and turn those lines into prose). A harness
+/// value is then the bytes the app really sends, by construction.
+pub fn claimed(value: &str, id: &str) -> String { client::proto::set_claim(value, id) }
 
 /// The id of the one note matching `term`. Search answers a bare array of
 /// `ChunkView`, capped at ten.

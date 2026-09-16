@@ -4,7 +4,7 @@
 //! and adapts the codec to axum's `Message`, so service code keeps using
 //! `common::socket::SocketMessage` untouched.
 
-use std::io::BufWriter;
+use std::{io::BufWriter, ops::Range};
 
 use proquint::Quintable;
 use serde::{Deserialize, Serialize};
@@ -135,6 +135,11 @@ pub fn mint_op() -> String { rand::random::<u32>().to_quint() }
 /// `chunks/<id>/value` → `chunks/<fresh id>/value`. Every id in the stack
 /// is a proquint, so minting one is minting the other.
 ///
+/// This is the path half only — [`remint`] is the whole move, and the one
+/// the callers want: every stored note's text names its own id, so a path
+/// that moved alone would carry a claim the owner refuses (`docs/notes.md`
+/// §Identity).
+///
 /// Two callers, one rule: [`conn`](crate::conn) re-mints a create whose id
 /// the owner says is taken, and [`demote`](crate::demote) re-mints a
 /// conflict copy the owner has nothing to fork from. Both are "put this
@@ -145,6 +150,125 @@ pub fn remint_resource(resource: &str) -> Option<String> {
 	let fresh = mint_op();
 	*parts.get_mut(1)? = &fresh;
 	Some(parts.join("/"))
+}
+
+/// A re-mint, both halves in one breath: the resource under a freshly
+/// minted id, and the value with that id written into its own `id:` line.
+///
+/// They have to travel together. Every stored note's text names its own id
+/// and the owner refuses a claim that disagrees with the resource it is
+/// written as — so a re-minted op whose value still said `id: <the id the
+/// owner just refused>` would come back refused, every time, forever, while
+/// sitting in the queue looking like a write that is on its way. That is
+/// the whole reason this returns the pair rather than the resource.
+///
+/// `None` when the resource has no id in it: a resource with no id has no
+/// claim to move either.
+pub fn remint(resource: &str, value: &str) -> Option<(String, String)> {
+	let fresh = remint_resource(resource)?;
+	let id = fresh.split('/').nth(1)?.to_owned();
+	Some((fresh, set_claim(value, &id)))
+}
+
+/// Writes `id: <id>` into a value's props block — the claim, replaced where
+/// it stands or added at the end of the value.
+///
+/// `common::note::set_prop(value, "id", id)` is the server's spelling of
+/// this exact write and dacru's twin is a third; neither is reachable from
+/// here. `common` depends on *this* crate for the wire types, so a re-mint
+/// could only use it by going in a circle, and this crate's grain is a
+/// client that builds for Android: no regex, no axum. What is left is the
+/// one write the client core ever makes to a note's block, spelled out
+/// here, ~30 lines, keeping the rules the twins keep:
+///
+/// - the block is the trailing run of `key: value` lines (lowercase keys,
+///   `config/regex.toml`'s `PROPERTY`), and it counts only when a blank line
+///   sets it off — so a body ending in `deadline: friday` stays prose;
+/// - an `id:` line in that run *is* the claim, and it is rewritten where it
+///   stands, every byte around it copied;
+/// - otherwise the line lands at the end: straight after a block (a blank
+///   line *inside* one would end it), and after a blank line otherwise,
+///   because those two lines would otherwise be the tail of somebody's
+///   prose and never parse as props at all.
+///
+/// No title is required, and no title is looked for: a value that is no
+/// note is spliced all the same. The owner refuses those for having no
+/// line 1, which is a sentence about the title — and leaving the splice out
+/// for them would be the one way this function could quietly keep an old
+/// claim on a value it misread.
+pub fn set_claim(value: &str, id: &str) -> String {
+	// No bytes at all: there is no line for a claim to be.
+	if value.is_empty() {
+		return String::new();
+	}
+	let spans = line_spans(value);
+	// A line's text, without the terminator its span carries — and without a
+	// `\r`, so a CRLF value reads like an LF one, as the twins do.
+	let text =
+		|span: &Range<usize>| value[span.start..span.end].trim_end_matches(['\r', '\n']);
+	// Back over the trailing run of block lines…
+	let mut first = spans.len();
+	while first > 1 && block_line(text(&spans[first - 1])).is_some() {
+		first -= 1;
+	}
+	// …then the blank line above them, which is what makes them a block and
+	// not the tail of somebody's prose.
+	let block = first < spans.len() && text(&spans[first - 1]).is_empty();
+	if block
+		&& let Some(span) = spans[first..]
+			.iter()
+			.find(|span| matches!(block_line(text(span)), Some((key, _)) if key == "id"))
+	{
+		let mut out = String::with_capacity(value.len() + id.len());
+		out.push_str(&value[..span.start]);
+		out.push_str("id: ");
+		out.push_str(id);
+		out.push('\n');
+		out.push_str(&value[span.end..]);
+		return out;
+	}
+	let mut out = String::with_capacity(value.len() + id.len() + 8);
+	out.push_str(value);
+	if !out.ends_with('\n') {
+		out.push('\n');
+	}
+	if !block && !out.ends_with("\n\n") {
+		out.push('\n');
+	}
+	out.push_str("id: ");
+	out.push_str(id);
+	out.push('\n');
+	out
+}
+
+/// One props-block line, as `config/regex.toml` spells it: a lowercase key,
+/// `": "`, then the value. Reported as the two halves.
+fn block_line(text: &str) -> Option<(&str, &str)> {
+	let (key, value) = text.split_once(": ")?;
+	let keyed = !key.is_empty()
+		&& key
+			.bytes()
+			.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+	keyed.then_some((key, value))
+}
+
+/// A value's line spans, terminators included, in order — the shape
+/// `common/src/note.rs`'s own scanner carries, so a claim line can be
+/// replaced without touching a byte around it. A value ending in a newline
+/// has no empty last line.
+fn line_spans(value: &str) -> Vec<Range<usize>> {
+	let mut out = Vec::new();
+	let mut start = 0;
+	for (at, byte) in value.bytes().enumerate() {
+		if byte == b'\n' {
+			out.push(start..at + 1);
+			start = at + 1;
+		}
+	}
+	if start < value.len() {
+		out.push(start..value.len());
+	}
+	out
 }
 
 /**
@@ -223,6 +347,65 @@ pub fn from_brotli(v: &[u8]) -> Option<SocketMessage> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	/// The block rules the splice has to keep, so what a re-mint re-queues is
+	/// still the note it was — the twins' own corpus lives in
+	/// `config/note_vectors.json`; these are the shapes the two callers send.
+	#[test]
+	fn a_claim_is_written_where_the_block_is() {
+		let claimed = |value: &str| set_claim(value, "tikat_furim");
+		// A note with a block and no claim: the line joins the block, and
+		// nothing above it moves
+		assert_eq!(
+			claimed("# Trip\n\nferry at six\n\nparents: lusab_babad\n"),
+			"# Trip\n\nferry at six\n\nparents: lusab_babad\nid: tikat_furim\n"
+		);
+		// A claim already there is rewritten where it stands, every byte
+		// around it copied
+		assert_eq!(
+			claimed("# Trip\n\nferry at six\n\nid: babab_dabab\nparents: lusab_babad\n"),
+			"# Trip\n\nferry at six\n\nid: tikat_furim\nparents: lusab_babad\n"
+		);
+		// No block at all: the blank line is what makes the line props, and
+		// not the tail of somebody's prose
+		assert_eq!(
+			claimed("# Trip\n\nferry at six\n"),
+			"# Trip\n\nferry at six\n\nid: tikat_furim\n"
+		);
+		// …and a body that already ends blank needs no second one
+		assert_eq!(
+			claimed("# Trip\n\nferry at six\n\n"),
+			"# Trip\n\nferry at six\n\nid: tikat_furim\n"
+		);
+		// A prop-shaped line with no blank line above it is prose, and the
+		// claim cannot land inside it
+		assert_eq!(
+			claimed("# Trip\n\nbody\ndeadline: friday\n"),
+			"# Trip\n\nbody\ndeadline: friday\n\nid: tikat_furim\n"
+		);
+		// Nor is an `id:` line in the prose a claim
+		assert_eq!(
+			claimed("# Trip\n\nid: hello\n\nbody\n"),
+			"# Trip\n\nid: hello\n\nbody\n\nid: tikat_furim\n"
+		);
+		// Nothing to write on
+		assert_eq!(claimed(""), "");
+	}
+
+	/// A re-mint answers the pair, and the pair agrees: the value names the
+	/// id the resource carries. (The bug this closes: a path that moved while
+	/// the text didn't, which the owner refuses every time it is sent.)
+	#[test]
+	fn a_remint_moves_the_claim_with_the_resource() {
+		let (to, value) =
+			remint("chunks/babab_dabab/value", "# Trip\n\nid: babab_dabab\n").unwrap();
+		let id = to.split('/').nth(1).unwrap();
+		assert_eq!(to, format!("chunks/{id}/value"));
+		assert_ne!(id, "babab_dabab");
+		assert_eq!(value, format!("# Trip\n\nid: {id}\n"));
+		// A resource with no id in it has no claim to move either
+		assert_eq!(remint("chunks", "# Trip\n"), None);
+	}
 
 	#[test]
 	fn wire_format_is_pinned() {

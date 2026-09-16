@@ -92,6 +92,83 @@ fn reminting_only_replaces_the_id() {
 	assert_eq!(remint_resource("chunks"), None);
 }
 
+/// **The IdTaken re-mint carries the new id into the note's text.** The
+/// owner refused `chunks/<old>/value` because the id was taken; the entry
+/// goes again under a fresh one, and the value that goes with it names the
+/// note it is now — never the id that was refused (`docs/notes.md`
+/// §Identity: "a re-mint rewrites the text in the same breath"). A stale
+/// claim is refused by the owner every time it is sent, so the write would
+/// sit in the queue looking like one that is on its way.
+#[test]
+fn a_taken_id_re_queues_the_value_claiming_the_new_one() {
+	let dir = TmpDir::new("client_conn", "remint_claim");
+	let mut journal = Journal::open(&*dir).unwrap();
+	let resource = "chunks/babab_dabab/value";
+	let op = journal
+		.push(
+			resource,
+			"# Trip\n\nferry at six\n\nid: babab_dabab\n",
+			None,
+		)
+		.unwrap();
+	let mut inflight = HashMap::new();
+	inflight.insert(
+		1,
+		(
+			Pending::Op {
+				op: op.clone(),
+				resource: resource.into(),
+			},
+			Instant::now(),
+		),
+	);
+	let (mut signed_out, mut probing, mut draining) = (false, false, true);
+	let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+	let refused = SocketMessage {
+		id: Some(1),
+		_type: Some(MessageType::Error),
+		resource: resource.into(),
+		value: Some(r#""IdTaken""#.into()),
+		..Default::default()
+	};
+	assert!(
+		on_message(
+			refused,
+			&mut journal,
+			&mut inflight,
+			&mut signed_out,
+			&mut probing,
+			&mut draining,
+			&ev_tx,
+		)
+		.is_none(),
+		"a taken id is not the end of the session"
+	);
+	assert!(
+		matches!(ev_rx.try_recv(), Ok(Event::Reminted { .. })),
+		"the app hears where the note went"
+	);
+
+	// The refused op is gone and the re-mint is what is queued now
+	let queued: Vec<&Entry> = journal.iter().collect();
+	assert_eq!(queued.len(), 1, "one write, re-homed: {queued:?}");
+	let (to, value) = (&queued[0].resource, &queued[0].value);
+	assert!(
+		journal.iter().all(|e| e.op != op),
+		"the refused op left the queue; the re-mint is a different write"
+	);
+	assert_eq!(queued[0].base, None, "a fresh id is a create");
+	let id = to.split('/').nth(1).expect("an id to land under");
+	assert_eq!(to, &format!("chunks/{id}/value"));
+	assert_ne!(id, "babab_dabab", "a re-mint must actually change the id");
+	assert_eq!(
+		value,
+		&format!("# Trip\n\nferry at six\n\nid: {id}\n"),
+		"the value has to name the note it is being written as"
+	);
+	assert!(draining, "the fresh create has to actually go");
+}
+
 #[test]
 fn error_values_read_as_human_text() {
 	assert_eq!(unquote(r#""IdTaken""#), "IdTaken");

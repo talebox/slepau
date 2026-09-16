@@ -760,7 +760,11 @@ fn a_note_the_owner_never_heard_of_is_re_homed_in_the_log_it_drains_from() {
 		"a create: nothing at the owner to claim it edited"
 	);
 	assert_eq!(e.op, "babab", "under the tail's op id, so a retry dedupes");
-	assert_eq!(e.value, "my work");
+	// And the value moves with it (`docs/notes.md` §Identity): a copy
+	// re-homed under a fresh id that went on claiming the old one is a write
+	// the owner refuses, every time it is sent.
+	let id = now.split('/').nth(1).expect("an id to land under");
+	assert_eq!(e.value, format!("my work\n\nid: {id}\n"));
 	assert!(journal.carries("john", now));
 	assert!(!journal.carries("john", was));
 

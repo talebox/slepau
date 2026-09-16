@@ -35,7 +35,7 @@ use super::{
 use crate::{
 	journal::{Acked as JournalAcked, Entry, Journal, Outcome, now_secs},
 	pocket::Pocket,
-	proto::{self, MessageType, SEALED, Sealed, SocketMessage, remint_resource},
+	proto::{self, MessageType, SEALED, Sealed, SocketMessage},
 	union::Offer,
 	upload::{self, Upload},
 };
@@ -1227,14 +1227,18 @@ fn remint(
 	let Some(entry) = journal.iter().find(|e| e.op == op).cloned() else {
 		return;
 	};
-	let Some(to) = remint_resource(resource) else {
+	// The path and the note's own `id:` line move together
+	// (`docs/notes.md` §Identity): re-queued under a fresh resource with a
+	// value still claiming the id the owner just refused, this write would be
+	// refused every time it was sent, forever, and look queued while it was.
+	let Some((to, value)) = proto::remint(resource, &entry.value) else {
 		warn!("'{resource}' has no id to re-mint.");
 		return;
 	};
 	// `Dropped` carries no sequence on purpose: this op never landed, so
 	// no seal will ever cover it
 	if let Err(err) = journal
-		.push(&to, &entry.value, None)
+		.push(&to, &value, None)
 		.and_then(|_| journal.ack(op, Outcome::Dropped, None).map(|_| ()))
 	{
 		error!("Couldn't re-mint {resource}: {err}");

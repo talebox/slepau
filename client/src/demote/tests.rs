@@ -311,7 +311,12 @@ fn a_run_canon_never_heard_of_lands_as_a_fresh_note() {
 	// Edits to a note the new owner doesn't hold: deleted there, or never
 	// replicated this far. An edit would come back `NotFound` and sit in
 	// the queue forever, which is loss with extra steps.
-	let tail = vec![op(1, "chunks/babab_dabab/value", "my work", Some("h_old"))];
+	let tail = vec![op(
+		1,
+		"chunks/babab_dabab/value",
+		"# Trip\n\nmy work\n\nid: babab_dabab\n",
+		Some("h_old"),
+	)];
 	let canon = CanonView::new();
 
 	let p = plan(&tail, &canon);
@@ -329,10 +334,18 @@ fn a_run_canon_never_heard_of_lands_as_a_fresh_note() {
 	assert_eq!(was, "chunks/babab_dabab/value");
 	assert!(now.starts_with("chunks/") && now.ends_with("/value"));
 	assert_ne!(now, was, "a fresh id, so the owner has no opinion about it");
+	let id = now.split('/').nth(1).unwrap();
 	let e = j.iter().next().unwrap();
 	assert_eq!(
 		(e.resource.as_str(), e.value.as_str()),
-		(now.as_str(), "my work")
+		(
+			now.as_str(),
+			// The resource and the note's own `id:` line move in the same
+			// breath (`docs/notes.md` §Identity): a copy re-homed under a
+			// fresh id that went on claiming the old one is a write the
+			// owner refuses, every time it is sent.
+			&format!("# Trip\n\nmy work\n\nid: {id}\n")[..]
+		)
 	);
 	assert_eq!(
 		e.base, None,
@@ -638,21 +651,34 @@ fn no_write_is_lost_over_divergent_tails() {
 		);
 		assert_eq!(done.fast_forwards + done.conflict_copies, surviving);
 		for entry in j.iter() {
-			let run = p
+			let step = p
 				.iter()
-				.find_map(|s| match s {
-					Replay::FastForward(run) | Replay::ConflictCopy { run, .. }
-						if run.op.op == entry.op =>
-					{
-						Some(run)
+				.find(|s| match s {
+					Replay::FastForward(run) | Replay::ConflictCopy { run, .. } => {
+						run.op.op == entry.op
 					},
-					_ => None,
+					Replay::Duplicate(_) => false,
 				})
 				.unwrap_or_else(|| panic!("{seed}: {} came from nowhere", entry.op));
-			assert_eq!(
-				entry.value, run.op.value,
-				"{seed}: value mangled on the way"
-			);
+			let (run, fresh) = match step {
+				Replay::FastForward(run) => (run, false),
+				Replay::ConflictCopy { run, landing, .. } => (run, *landing == Landing::Fresh),
+				Replay::Duplicate(_) => unreachable!(),
+			};
+			// The one step whose bytes are not the tail's own: a Fresh landing
+			// re-homes the copy, and the claim moves with it (`docs/notes.md`
+			// §Identity). Everything else lands the tail's words untouched.
+			let landed = if fresh {
+				let id = entry
+					.resource
+					.split('/')
+					.nth(1)
+					.expect("an id to land under");
+				format!("{}\n\nid: {id}\n", run.op.value)
+			} else {
+				run.op.value.clone()
+			};
+			assert_eq!(entry.value, landed, "{seed}: value mangled on the way");
 		}
 		drop(j);
 		std::fs::remove_dir_all(dir.join("j")).unwrap();

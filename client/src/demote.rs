@@ -134,7 +134,7 @@ use log::{debug, info, warn};
 /// thing, and a second struct would be two definitions of "a write" to
 /// keep in step.
 pub use crate::journal::Entry as Op;
-use crate::{journal::Log, proto::remint_resource};
+use crate::{journal::Log, proto::remint};
 
 /// What the new owner holds, as far as the returning node can tell.
 ///
@@ -573,9 +573,15 @@ pub(crate) fn execute(plan: &[Replay], journal: &mut Log) -> io::Result<Replayed
 				// nowhere to go. Send it as it stands: the owner refuses it,
 				// the entry stays queued and the app is told — which is ugly,
 				// and is still not silence.
+				//
+				// Where there *is* an id, the path and the note's own `id:` line
+				// move together (`docs/notes.md` §Identity; `proto::remint`): a
+				// copy re-homed under a fresh id must not go on claiming the old
+				// one, because the owner refuses that and would refuse it every
+				// time.
 				let fresh = match landing {
 					Landing::Fork => None,
-					Landing::Fresh => match remint_resource(&run.op.resource) {
+					Landing::Fresh => match remint(&run.op.resource, &run.op.value) {
 						Some(fresh) => Some(fresh),
 						None => {
 							warn!(
@@ -591,8 +597,9 @@ pub(crate) fn execute(plan: &[Replay], journal: &mut Log) -> io::Result<Replayed
 				// move the entry out from under its author's signature, and
 				// the journal's `push_op` drops it for exactly that reason.
 				let mut copy = run.op.clone();
-				if let Some(fresh) = &fresh {
+				if let Some((fresh, value)) = &fresh {
 					copy.resource = fresh.clone();
+					copy.value = value.clone();
 					copy.base = None;
 				}
 				let queued = journal.push_op(&copy)?;
@@ -600,7 +607,7 @@ pub(crate) fn execute(plan: &[Replay], journal: &mut Log) -> io::Result<Replayed
 				if queued {
 					done.queued.push(run.op.op.clone());
 				}
-				if let Some(fresh) = fresh {
+				if let Some((fresh, _)) = fresh {
 					done.renamed.push((run.op.resource.clone(), fresh));
 				}
 				info!("Reunion: conflict copy of {}. {because}", run.op.resource);

@@ -152,6 +152,39 @@ async fn the_passthrough_is_members_only() {
 	assert_ne!(res.status(), StatusCode::TOO_MANY_REQUESTS);
 }
 
+/// Charts are a transcript's own pictures, so they keep the door the rest of
+/// tavla keeps: a stranger gets the refusal, never the drawing. (Which member
+/// a chart belongs to is the room's question — the generalization's membership
+/// check — so this pins the door, not an owner.)
+#[tokio::test]
+async fn charts_are_members_only() {
+	let (app, _) = app(NOWHERE);
+	for uri in ["/charts/babab_dabab.svg", "/tavla/charts/babab_dabab.svg"] {
+		let res = app
+			.clone()
+			.oneshot(req("GET", uri, "10.1.1.5", None, ""))
+			.await
+			.unwrap();
+		assert_eq!(
+			res.status(),
+			StatusCode::FORBIDDEN,
+			"{uri} reached a chart logged out"
+		);
+	}
+	// A member passes the door; whether the file exists is the next question.
+	let res = app
+		.oneshot(req(
+			"GET",
+			"/charts/babab_dabab.svg",
+			"10.1.1.5",
+			Some(&cookie("dora")),
+			"",
+		))
+		.await
+		.unwrap();
+	assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}
+
 #[tokio::test]
 async fn a_body_past_the_cap_is_refused_not_buffered() {
 	let (app, _) = app(NOWHERE);

@@ -6,7 +6,7 @@ use tokio::sync::mpsc;
 use super::context::ToolContext;
 use crate::{
 	tools::{Runner, find},
-	types::{ToolCall, truncate_preview},
+	types::{ToolCall, cap_tool_result, truncate_preview},
 };
 
 /// A progress update emitted by a tool mid-execution.
@@ -23,6 +23,10 @@ pub struct ToolProgress {
 /// concurrent); blocking tools are bridged via `spawn_blocking`.
 ///
 /// `progress_tx` receives `ToolProgress` items as the tool reports status.
+///
+/// The result is capped at [`crate::types::TOOL_RESULT_MAX`]: this is the one
+/// string that becomes a tree node, rides the prompt, crosses the wire and
+/// fills the chip, so the ceiling is applied once, here, where all four meet.
 pub async fn execute_tool_call(
 	call: &ToolCall,
 	ctx: &ToolContext,
@@ -103,7 +107,7 @@ pub async fn execute_tool_call(
 		},
 	};
 
-	match result {
+	let output = match result {
 		Ok(val) => {
 			let output_str = if let Some(s) = val.as_str() {
 				s.to_string()
@@ -120,5 +124,7 @@ pub async fn execute_tool_call(
 			output_str
 		},
 		Err(e) => format!("Error executing tool task: {}", e),
-	}
+	};
+
+	cap_tool_result(output)
 }

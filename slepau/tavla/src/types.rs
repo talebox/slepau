@@ -19,6 +19,25 @@ pub fn truncate_preview(s: &str, max: usize) -> String {
 	}
 }
 
+/// The most one tool result may add to the tree, the prompt and the wire.
+/// A shell command can print megabytes and a page fetched for the model can
+/// be longer than the whole conversation; past this the model gets the head
+/// and a tail that says what was cut.
+pub const TOOL_RESULT_MAX: usize = 64 * 1024;
+
+/// Cut `s` down to [`TOOL_RESULT_MAX`], on a character boundary, with
+/// `…[truncated]` where the rest was.
+pub fn cap_tool_result(s: String) -> String {
+	if s.len() <= TOOL_RESULT_MAX {
+		return s;
+	}
+	let mut cut = TOOL_RESULT_MAX;
+	while !s.is_char_boundary(cut) {
+		cut -= 1;
+	}
+	format!("{}\n…[truncated]", &s[..cut])
+}
+
 // ============================================================================
 // Message Types
 // ============================================================================
@@ -483,6 +502,30 @@ mod tests {
 		assert_eq!(truncate_preview("hello", 10), "hello");
 		assert_eq!(truncate_preview("hello world", 5), "hello...");
 		assert_eq!(truncate_preview("a\nb", 10), "a b");
+	}
+
+	/// The cap keeps the head, never splits a character, and says so.
+	#[test]
+	fn a_tool_result_is_capped_on_a_character_boundary() {
+		let small = "short".to_string();
+		assert_eq!(
+			cap_tool_result(small.clone()),
+			small,
+			"under the cap: whole"
+		);
+
+		let big = "x".repeat(TOOL_RESULT_MAX + 1);
+		let capped = cap_tool_result(big);
+		assert!(capped.starts_with(&"x".repeat(TOOL_RESULT_MAX)));
+		assert!(capped.ends_with("…[truncated]"));
+
+		// A multi-byte character straddling the cap is not split in half.
+		// (`a` shifts every `é` to an odd offset, so the cap lands inside one.)
+		let wide = format!("a{}", "é".repeat(TOOL_RESULT_MAX));
+		assert_eq!(
+			cap_tool_result(wide),
+			format!("a{}\n…[truncated]", "é".repeat((TOOL_RESULT_MAX - 1) / 2))
+		);
 	}
 
 	#[test]

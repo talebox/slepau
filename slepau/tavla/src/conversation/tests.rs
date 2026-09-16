@@ -693,6 +693,59 @@ fn a_writer_passed_to_the_save_makes_it_a_fact() {
 	);
 }
 
+/// **The key `pending` carries is a placeholder, not a promise.** A turn mints
+/// its pending node free in the tree (`proxy::chat_endpoint`) and devices
+/// render that key while the answer streams. Through a writer the finishing
+/// save rekeys every new node to its content-derived spelling
+/// ([`spine::node_key`]), so the settled message's key is a *different*
+/// string. Nothing depends on them matching: the ghost dies by `seq`, and the
+/// view answers `pending: null` the moment the save lands
+/// (`docs/tavla_sync.md`).
+#[test]
+fn a_writer_rekeys_the_node_a_pending_key_only_guessed() {
+	let (user, id) = ("pending_drift", "babab_dabab");
+	let path = user_file(user, id);
+	let spine_dir = path.parent().unwrap();
+	let spine: common::utils::LockedAtomic<Arc<spine::Spine>> =
+		Arc::new(std::sync::RwLock::new(Arc::new(spine::boot_at(
+			&spine_dir.join(format!("{id}.spine.redb")),
+		))));
+	let writer = spine::Writer {
+		spine: spine.clone(),
+		box_name: "box".into(),
+	};
+
+	// The ask, saved first — the shape a turn begins from.
+	let mut tree = ConversationTree::new(id.to_string(), ClientMetrics::default());
+	let ask = tree.add_node(None, make_msg(Role::User, Some("hello")));
+	tree.set_head(Some(ask));
+	save_conversation(Some(&writer), user, &mut tree).unwrap();
+	let ask_key = tree.nodes[ask].key.clone();
+
+	// The turn starts: `pending` carries a key minted free in the tree.
+	let pending = tree.mint_key();
+
+	// The answer arrives; the turn's finish adds it and saves.
+	let idx = tree.add_node(Some(ask), Message::assistant(Some("hi".to_string())));
+	tree.set_head(Some(idx));
+	save_conversation(Some(&writer), user, &mut tree).unwrap();
+
+	let settled = tree.nodes[idx].key.clone();
+	assert_ne!(
+		settled, pending,
+		"the save rekeys the answer; the pending key was a guess"
+	);
+	assert_eq!(
+		settled,
+		spine::node_key(Some(&ask_key), "box", 1, &tree.nodes[idx].message),
+		"the settled key is the box's content-derived one"
+	);
+	assert!(
+		std::fs::read_to_string(&path).unwrap().contains(&settled),
+		"the fact and the file agree"
+	);
+}
+
 #[test]
 fn a_torn_transcript_is_never_written_over() {
 	let (user, id) = ("torn_tester", "babab_dabab");

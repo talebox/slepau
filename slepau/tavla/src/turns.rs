@@ -161,9 +161,14 @@ impl std::fmt::Debug for Turn {
 }
 
 impl Turn {
-	/// `node` is the key `pending` carries — minted free in the tree, so
-	/// it never collides with a saved message's node (and for a plain text
-	/// answer it is exactly the key the finishing save will use).
+	/// `node` is the key `pending` carries — minted free in the tree, so it
+	/// never collides with a saved message's node. It is a placeholder, not a
+	/// promise: through a writer the finishing save rekeys the answer to its
+	/// content-derived spelling ([`spine::commit`]) and the two keys differ
+	/// (`conversation::tests::a_writer_rekeys_the_node_a_pending_key_only_guessed`).
+	/// Nothing depends on them matching — the ghost dies by `seq`, and the
+	/// view answers `pending: null` the moment the save lands
+	/// (`docs/tavla_sync.md`).
 	fn new(
 		user: &str,
 		conversation: &str,

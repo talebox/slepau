@@ -196,10 +196,21 @@ pub fn router(state: AppState) -> Router {
 		.layer(limiter(2, 5));
 
 	// Charts stay tavla's own files: they are derivable (the data lives
-	// in the transcript), so they aren't records the way images are.
+	// in the transcript), so they aren't records the way images are. They are
+	// still a member's files — a chart belongs to a conversation — so the
+	// same `required` line the rest of tavla's surface keeps stands here too:
+	// a stranger gets a login sentence, not a picture. (Which *member* a chart
+	// is for is the room's question, and rooms are the generalization's
+	// membership check, not this one.)
 	let charts = Router::new()
-		.route("/charts/{chart_id}", get(ends::serve_chart))
-		.route("/tavla/charts/{chart_id}", get(ends::serve_chart))
+		.route(
+			"/charts/{chart_id}",
+			get(ends::serve_chart).layer::<_, std::convert::Infallible>(required()),
+		)
+		.route(
+			"/tavla/charts/{chart_id}",
+			get(ends::serve_chart).layer::<_, std::convert::Infallible>(required()),
+		)
 		.layer(from_fn(auth::validate::authenticate))
 		.layer(limiter(5, 30));
 

@@ -925,7 +925,7 @@ async fn run_stream_loop(mut state: TurnState) {
 				);
 				state.finish_with_partial(
 					String::new(),
-					"The model didn't answer. Try again?".to_string(),
+					"The model didn't answer. Try again.".to_string(),
 					reasoning,
 				);
 				return;
@@ -1216,7 +1216,7 @@ async fn handle_non_streaming_request(state: TurnState) -> Response {
 			log::error!("conversation {id}: the turn's loop died: {e}");
 			(
 				StatusCode::INTERNAL_SERVER_ERROR,
-				"That answer broke off. Try again?",
+				"That answer broke off. Try again.",
 			)
 				.into_response()
 		},

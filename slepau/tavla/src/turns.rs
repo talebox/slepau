@@ -180,6 +180,7 @@ impl Turn {
 					content: String::new(),
 					node,
 					parts: Vec::new(),
+					attachments: Vec::new(),
 				},
 			}),
 			live: broadcast::channel(1024).0,

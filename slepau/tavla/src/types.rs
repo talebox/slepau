@@ -2,6 +2,7 @@
 
 use std::str::FromStr;
 
+use common::proquint::Quintable;
 use serde::{Deserialize, Serialize};
 
 // ============================================================================
@@ -77,7 +78,94 @@ pub struct FunctionCall {
 	pub arguments: String,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+/// A file the user attached to a message.
+///
+/// **The bytes are not here.** They are a media record in kurji
+/// (`/kurji/<id>`), uploaded by the person whose message carries it, and kept
+/// alive by this conversation's claim on the id (`crate::claims` scans the
+/// saved file for exactly that route). The tree keeps the reference; the
+/// markdown line keeps a `[File: …]` clause; and only the prompt ever holds
+/// the bytes — as an inline part, when the model can read them
+/// (`crate::attachments`).
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct Attachment {
+	/// The media record's proquint id.
+	pub id: String,
+	/// What the file was called when it was attached. Also where its type is
+	/// read from: the tree keeps no mime, and the name is what the uploader
+	/// said it was.
+	pub name: String,
+}
+
+impl Attachment {
+	/// The route that serves it — what the transcript links and what the
+	/// registry claims.
+	pub fn url(&self) -> String { format!("/kurji/{}", self.id) }
+
+	/// The file's lowercased extension, the one thing we know about its type.
+	pub fn extension(&self) -> String {
+		self
+			.name
+			.rsplit_once('.')
+			.map(|(_, e)| e.to_ascii_lowercase())
+			.unwrap_or_default()
+	}
+
+	/// A picture a vision model could be handed.
+	pub fn is_image(&self) -> bool {
+		matches!(
+			self.extension().as_str(),
+			"png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "tif" | "tiff" | "avif" | "heic"
+		)
+	}
+
+	/// A file whose bytes are words: read it and inline it, no vision needed.
+	pub fn is_text(&self) -> bool {
+		matches!(
+			self.extension().as_str(),
+			"txt"
+				| "md"
+				| "markdown"
+				| "csv"
+				| "tsv"
+				| "json"
+				| "toml"
+				| "yaml"
+				| "yml"
+				| "log"
+				| "rs"
+				| "py"
+				| "js"
+				| "ts"
+				| "sh"
+				| "nu"
+				| "html"
+				| "css"
+				| "xml"
+				| "svelte"
+				| "sql"
+				| "ini"
+				| "cfg"
+		)
+	}
+
+	/// The `data:` URL prefix a part has to carry, from the name alone.
+	pub fn mime(&self) -> &'static str {
+		match self.extension().as_str() {
+			"png" => "image/png",
+			"jpg" | "jpeg" => "image/jpeg",
+			"webp" => "image/webp",
+			"gif" => "image/gif",
+			"bmp" => "image/bmp",
+			"tif" | "tiff" => "image/tiff",
+			"avif" => "image/avif",
+			"heic" => "image/heic",
+			_ => "image/png",
+		}
+	}
+}
+
+#[derive(Debug, Serialize, Clone)]
 pub struct Message {
 	pub role: Role,
 	#[serde(skip_serializing_if = "Option::is_none")]
@@ -93,6 +181,11 @@ pub struct Message {
 	/// the engine already holds; history goes without it (`inject_params`).
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub reasoning_content: Option<String>,
+	/// Files this message carries — the user's uploads, as media ids. Part of
+	/// the message like its text: saved in the tree, shown on every device,
+	/// and resolved into the prompt per turn (`crate::attachments`).
+	#[serde(skip_serializing_if = "Vec::is_empty")]
+	pub attachments: Vec<Attachment>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub name: Option<String>,
 	#[serde(skip_serializing_if = "Option::is_none")]
@@ -101,16 +194,123 @@ pub struct Message {
 	pub tool_call_id: Option<String>,
 }
 
+/// What a client may send as `content`: a string, or OpenAI's parts array.
+///
+/// The array is the one plain clients speak for pictures. Only parts that
+/// name a record we already hold are taken — a `/kurji/<id>` the user owns —
+/// because everything else would mean either storing a foreign URL or
+/// fetching it, and neither is this door's business. Inline base64 is
+/// refused with the sentence below: the bytes belong in kurji, uploaded from
+/// the client that has them.
+impl<'de> Deserialize<'de> for Message {
+	fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+		use serde::de::Error;
+
+		#[derive(Deserialize)]
+		struct Wire {
+			role: Role,
+			#[serde(default)]
+			content: Option<Content>,
+			#[serde(default)]
+			reasoning_content: Option<String>,
+			#[serde(default)]
+			attachments: Vec<Attachment>,
+			#[serde(default)]
+			name: Option<String>,
+			#[serde(default)]
+			tool_calls: Option<Vec<ToolCall>>,
+			#[serde(default)]
+			tool_call_id: Option<String>,
+		}
+
+		#[derive(Deserialize)]
+		#[serde(untagged)]
+		enum Content {
+			Text(String),
+			Parts(Vec<Part>),
+		}
+
+		#[derive(Deserialize)]
+		#[serde(tag = "type", rename_all = "snake_case")]
+		enum Part {
+			Text { text: String },
+			ImageUrl { image_url: ImageUrl },
+		}
+
+		#[derive(Deserialize)]
+		#[serde(untagged)]
+		enum ImageUrl {
+			Object { url: String },
+			Url(String),
+		}
+
+		let wire = Wire::deserialize(d)?;
+		let (content, mut attachments) = match wire.content {
+			None => (None, Vec::new()),
+			Some(Content::Text(t)) => (Some(t), Vec::new()),
+			Some(Content::Parts(parts)) => {
+				let mut text = String::new();
+				let mut files = Vec::new();
+				for part in parts {
+					match part {
+						Part::Text { text: t } => text.push_str(&t),
+						Part::ImageUrl { image_url } => {
+							let url = match image_url {
+								ImageUrl::Object { url } | ImageUrl::Url(url) => url,
+							};
+							let id = url
+								.strip_prefix("/kurji/")
+								.or_else(|| url.strip_prefix("/media/"))
+								.filter(|id| u64::from_quint(id).is_ok())
+								.ok_or_else(|| {
+									D::Error::custom(
+										"image parts have to name a record this box \
+										 keeps: upload the file to /kurji/ first, \
+										 then send its id as `attachments` (or as \
+										 an image_url of /kurji/<id>).",
+									)
+								})?;
+							files.push(Attachment {
+								id: id.to_string(),
+								name: id.to_string(),
+							});
+						},
+					}
+				}
+				(Some(text).filter(|t| !t.is_empty()), files)
+			},
+		};
+		attachments.extend(wire.attachments);
+
+		Ok(Message {
+			role: wire.role,
+			content,
+			reasoning_content: wire.reasoning_content,
+			attachments,
+			name: wire.name,
+			tool_calls: wire.tool_calls,
+			tool_call_id: wire.tool_call_id,
+		})
+	}
+}
+
 impl Message {
 	pub fn new(role: Role, content: Option<String>) -> Self {
 		Self {
 			role,
 			content,
 			reasoning_content: None,
+			attachments: Vec::new(),
 			name: None,
 			tool_calls: None,
 			tool_call_id: None,
 		}
+	}
+
+	/// Attach files to this message (the user's uploads, by media id).
+	pub fn with_attachments(mut self, attachments: Vec<Attachment>) -> Self {
+		self.attachments = attachments;
+		self
 	}
 
 	pub fn system(content: impl Into<String>) -> Self {
@@ -299,6 +499,59 @@ mod tests {
 		assert_eq!(format!("{:<9}", Role::User), "user     ");
 		assert_eq!("assistant".parse::<Role>().unwrap(), Role::Assistant);
 		assert!("bogus".parse::<Role>().is_err());
+	}
+
+	#[test]
+	fn a_message_takes_a_string_or_openai_parts() {
+		// The plain shape, and the parts array a vision client speaks.
+		let m: Message = serde_json::from_value(serde_json::json!({
+			"role": "user", "content": "look at this"
+		}))
+		.unwrap();
+		assert_eq!(m.content.as_deref(), Some("look at this"));
+		assert!(m.attachments.is_empty());
+
+		let m: Message = serde_json::from_value(serde_json::json!({
+			"role": "user",
+			"content": [
+				{ "type": "text", "text": "what is " },
+				{ "type": "text", "text": "this?" },
+				{ "type": "image_url",
+					"image_url": { "url": "/kurji/hobab_dabab_kizuz_bogab" } },
+			],
+		}))
+		.unwrap();
+		assert_eq!(m.content.as_deref(), Some("what is this?"));
+		assert_eq!(m.attachments.len(), 1);
+		assert_eq!(m.attachments[0].id, "hobab_dabab_kizuz_bogab");
+		assert_eq!(m.attachments[0].url(), "/kurji/hobab_dabab_kizuz_bogab");
+
+		// A picture we don't hold is refused, with the sentence that says
+		// where pictures come from.
+		let err = serde_json::from_value::<Message>(serde_json::json!({
+			"role": "user",
+			"content": [{ "type": "image_url",
+				"image_url": { "url": "https://example.com/cat.png" } }],
+		}))
+		.unwrap_err();
+		assert!(err.to_string().contains("upload the file"), "{err}");
+
+		// tavla's own field, alongside whatever the content was.
+		let m: Message = serde_json::from_value(serde_json::json!({
+			"role": "user", "content": "see attached",
+			"attachments": [{ "id": "hobab_dabab_kizuz_bogab", "name": "cat.png" }],
+		}))
+		.unwrap();
+		assert_eq!(m.attachments[0].name, "cat.png");
+		assert!(m.attachments[0].is_image());
+		assert!(!m.attachments[0].is_text());
+		assert!(
+			Attachment {
+				id: "x".into(),
+				name: "notes.md".into()
+			}
+			.is_text()
+		);
 	}
 
 	#[test]

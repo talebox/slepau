@@ -38,6 +38,8 @@ futures.workspace = true
 serde.workspace = true
 # preserve_order: chart label order must match what the model sent
 serde_json = { workspace = true, features = ["preserve_order"] }
+# A pasted picture goes upstream as a data URL (`attachments`).
+base64.workspace = true
 
 # HTTP client (upstream proxy + the image POST to media)
 reqwest.workspace = true

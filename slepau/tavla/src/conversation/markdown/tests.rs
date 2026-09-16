@@ -776,8 +776,94 @@ fn test_full_tool_roundtrip_new_format() {
 }
 
 // ==========================================================================
-// The thinking clause
+// The file clauses
 // ==========================================================================
+
+fn attached(name: &str, id: &str) -> Attachment {
+	Attachment {
+		id: id.to_string(),
+		name: name.to_string(),
+	}
+}
+
+#[test]
+fn test_file_clauses_roundtrip() {
+	let mut tree = ConversationTree::new("files".to_string(), make_metrics());
+	let message = make_msg(Role::User, Some("what is this?"))
+		.with_attachments(vec![attached("cat.png", "hobab_dabab_kizuz_bogab")]);
+	add_node_with_timestamp(&mut tree, None, message, 1705340000);
+
+	let md = to_markdown(&tree);
+	assert!(
+		md.contains("what is this? [File: cat.png /kurji/hobab_dabab_kizuz_bogab]"),
+		"the clause trails the words, with the route the registry reads:\n{md}"
+	);
+
+	let parsed = from_markdown(&md).expect("should parse");
+	assert_eq!(
+		parsed.nodes[0].message.content.as_deref(),
+		Some("what is this?")
+	);
+	assert_eq!(parsed.nodes[0].message.attachments, vec![attached(
+		"cat.png",
+		"hobab_dabab_kizuz_bogab"
+	)]);
+}
+
+#[test]
+fn test_several_files_stay_in_order_and_a_bracket_in_a_name_survives() {
+	let mut tree = ConversationTree::new("files_many".to_string(), make_metrics());
+	let message = make_msg(Role::User, Some("two things")).with_attachments(vec![
+		attached("odd ] name.txt", "hobab_dabab_kizuz_bogab"),
+		attached("cat.png", "hobab_dabab_kizuz_bodab"),
+	]);
+	add_node_with_timestamp(&mut tree, None, message, 1705340000);
+
+	let parsed = from_markdown(&to_markdown(&tree)).expect("should parse");
+	assert_eq!(
+		parsed.nodes[0].message.content.as_deref(),
+		Some("two things")
+	);
+	assert_eq!(parsed.nodes[0].message.attachments, vec![
+		attached("odd ] name.txt", "hobab_dabab_kizuz_bogab"),
+		attached("cat.png", "hobab_dabab_kizuz_bodab"),
+	]);
+}
+
+#[test]
+fn a_message_with_only_a_file_roundtrips() {
+	let mut tree = ConversationTree::new("file_only".to_string(), make_metrics());
+	let message = Message::user("")
+		.with_attachments(vec![attached("cat.png", "hobab_dabab_kizuz_bogab")]);
+	add_node_with_timestamp(&mut tree, None, message, 1705340000);
+
+	let md = to_markdown(&tree);
+	let parsed = from_markdown(&md).expect("should parse");
+	assert_eq!(parsed.nodes[0].message.content, None, "nothing was said");
+	assert_eq!(parsed.nodes[0].message.attachments.len(), 1);
+}
+
+#[test]
+fn text_that_merely_mentions_a_file_clause_is_still_text() {
+	// Clauses are a suffix: a sentence that talks about one, or a name that
+	// isn't a record we could hold, stays content.
+	for line in [
+		"user      [1705340000 babab]: see [File: cat.png /kurji/hobab_dabab_kizuz_bogab] here",
+		"user      [1705340000 babab]: I typed [File: not a record]",
+		"user      [1705340000 babab]: weird [File: cat.png /kurji/babab]",
+	] {
+		let parsed = parse_message_line(line).expect("should parse");
+		assert!(
+			parsed.message.attachments.is_empty(),
+			"{line:?} kept its words"
+		);
+		assert!(
+			parsed.message.content.as_deref().unwrap().contains('['),
+			"and kept them whole: {:?}",
+			parsed.message.content
+		);
+	}
+}
 
 #[test]
 fn test_thinking_clause_roundtrip() {

@@ -442,6 +442,13 @@ pub fn messages_match(a: &Message, b: &Message) -> bool {
 		return false;
 	}
 
+	// Attachments: the same words with a different file are a different
+	// message. Matching on text alone would fold the second one onto the
+	// first and lose what it carried.
+	if a.attachments != b.attachments {
+		return false;
+	}
+
 	// Tool calls: compare name *and* arguments for every call. Names alone are
 	// not enough - a turn that searches twelve times calls `web_search` twelve
 	// times, and treating those as the same message folds the chain back onto

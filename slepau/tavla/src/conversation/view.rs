@@ -74,6 +74,33 @@ pub struct ViewMessage {
 	pub node: String,
 	#[serde(skip_serializing_if = "Vec::is_empty")]
 	pub parts: Vec<Part>,
+	/// Files the message carried — the user's uploads, as media references.
+	/// The bytes live in kurji; this is what the chip and the thumbnail read.
+	#[serde(skip_serializing_if = "Vec::is_empty")]
+	pub attachments: Vec<AttachmentView>,
+}
+
+/// One attachment as a device shows it.
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+pub struct AttachmentView {
+	pub id: String,
+	pub name: String,
+	/// Where the bytes are served (`/kurji/<id>`) — a same-origin route, so
+	/// the chip renders and downloads without asking the box anything else.
+	pub url: String,
+	/// Whether this is a picture a phone can show inline.
+	pub image: bool,
+}
+
+impl AttachmentView {
+	pub fn of(file: &crate::types::Attachment) -> Self {
+		Self {
+			id: file.id.clone(),
+			name: file.name.clone(),
+			url: file.url(),
+			image: file.is_image(),
+		}
+	}
 }
 
 /// The turn in flight, message-shaped: the very schema a [`ViewMessage`]
@@ -149,19 +176,28 @@ pub fn clean_title(raw: &str) -> Option<String> {
 }
 
 /// The sidebar title: the name the user gave it, else the first thing they
-/// said on the visible path, flattened to one line.
+/// said on the visible path, flattened to one line. A first message that was
+/// only a file is named for the file.
 pub fn title(tree: &ConversationTree) -> String {
 	if let Some(t) = &tree.metrics.title
 		&& !t.is_empty()
 	{
 		return t.clone();
 	}
-	visible_path(tree, None)
+	let first = visible_path(tree, None)
 		.into_iter()
 		.map(|i| &tree.nodes[i].message)
-		.find(|m| m.role == Role::User)
+		.find(|m| m.role == Role::User);
+	let said = first
 		.and_then(|m| m.content.as_deref())
 		.map(|c| truncate_preview(c.trim(), TITLE_CHARS))
+		.filter(|t| !t.is_empty());
+	if let Some(said) = said {
+		return said;
+	}
+	first
+		.and_then(|m| m.attachments.first())
+		.map(|f| truncate_preview(f.name.trim(), TITLE_CHARS))
 		.filter(|t| !t.is_empty())
 		.unwrap_or_else(|| "New chat".to_string())
 }
@@ -193,6 +229,7 @@ pub fn project(tree: &ConversationTree, upto: Option<&str>) -> Vec<ViewMessage> 
 					content: msg.content.clone().unwrap_or_default(),
 					node: node.key.clone(),
 					parts: Vec::new(),
+					attachments: msg.attachments.iter().map(AttachmentView::of).collect(),
 				});
 			},
 			Role::Assistant => {
@@ -201,6 +238,7 @@ pub fn project(tree: &ConversationTree, upto: Option<&str>) -> Vec<ViewMessage> 
 					content: String::new(),
 					node: node.key.clone(),
 					parts: Vec::new(),
+					attachments: Vec::new(),
 				});
 				// Thinking came before anything this step said, and is its own
 				// part: a step that thought, called, thought again, then answered
@@ -243,6 +281,11 @@ pub fn project(tree: &ConversationTree, upto: Option<&str>) -> Vec<ViewMessage> 
 					}
 				}
 				a.node = node.key.clone();
+				// The box attaches nothing to its own words, but a fork or a
+				// foreign writer could: dropping them here would be the view
+				// lying about what the message said.
+				a.attachments
+					.extend(msg.attachments.iter().map(AttachmentView::of));
 			},
 			Role::Tool => {
 				if let Some(a) = current.as_mut() {
@@ -391,6 +434,7 @@ mod tests {
 				full: text.to_string(),
 				segs: Vec::new(),
 			}],
+			attachments: Vec::new(),
 		}
 	}
 

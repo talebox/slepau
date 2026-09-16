@@ -131,6 +131,13 @@ pub fn model_small() -> String { knobs::url("models.small").unwrap_or_default() 
 /// refuses, which is the honest answer on a box with nowhere to draw.
 pub fn model_images() -> String { knobs::url("models.images").unwrap_or_default() }
 
+/// Whether the model that does the thinking can see — `models.vision`. Off,
+/// an attached picture still lands in the transcript and still reaches the
+/// model, as a link it can talk about; on, the picture itself goes along as
+/// a part (`crate::attachments`). Off by default: a text model handed image
+/// parts refuses the request, and most boxes have one.
+pub fn model_sees_images() -> bool { knobs::flag("models.vision") }
+
 /// Which engines the web search asks — `assistant.search_engines`.
 pub fn search_engines() -> Vec<String> { knobs::list("assistant.search_engines") }
 
@@ -141,6 +148,10 @@ pub struct AppConfig {
 	/// test that runs its own model on a port says so here. Everything else
 	/// asks [`AppConfig::upstream_url`], which asks `models.big`.
 	pub upstream_url: String,
+	/// Whether the model can see pictures, pinned for **this process** the
+	/// same way (a test that runs its own vision model says so here). `None`
+	/// asks the knob, `models.vision`.
+	pub vision: Option<bool>,
 	/// Where kurji listens — generated images land there as the user's own
 	/// records, never in tavla's data dir. See [`kurji_url`].
 	pub kurji_url: Option<String>,
@@ -165,6 +176,7 @@ impl Default for AppConfig {
 	fn default() -> Self {
 		Self {
 			upstream_url: String::new(),
+			vision: None,
 			kurji_url: None,
 			lanli_url: None,
 			max_iterations: 12,
@@ -202,6 +214,7 @@ impl AppConfig {
 	pub fn from_env() -> Self {
 		Self {
 			upstream_url: String::new(),
+			vision: None,
 			kurji_url: kurji_url(),
 			lanli_url: lanli_url(),
 			max_iterations: var("MAX_ITERATIONS")
@@ -223,6 +236,10 @@ impl AppConfig {
 			self.upstream_url.clone()
 		}
 	}
+
+	/// Whether the model can see pictures: this process's pin if it has one,
+	/// else `models.vision` as it stands right now.
+	pub fn sees_images(&self) -> bool { self.vision.unwrap_or_else(model_sees_images) }
 
 	/// Host to probe in `system_info`: explicit config or the model's host.
 	pub fn probe_host(&self) -> String {

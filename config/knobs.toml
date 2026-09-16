@@ -182,6 +182,14 @@ default = ""
 sentence = "Where pictures are made. Empty means the assistant refuses to draw."
 env = ["TAVLA_IMAGE_GEN_URL", "IMAGE_GEN_URL"]
 
+[[knob]]
+name = "models.vision"
+group = "models"
+title = "…sees pictures"
+kind = "bool"
+default = false
+sentence = "Whether the big model can look at what you attach. Off, an attached picture is a link it can talk about; on, the picture itself goes along. Turn it on when the big model is a vision model."
+
 # ── Assistant ───────────────────────────────────────────────────────────────
 
 [[knob]]

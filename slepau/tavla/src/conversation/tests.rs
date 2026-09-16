@@ -47,6 +47,34 @@ fn build_sample_tree() -> ConversationTree {
 }
 
 #[test]
+fn the_same_words_with_a_different_file_are_a_different_message() {
+	// Matching is how a replayed history lands on the tree; folding two
+	// messages together because their *text* agrees would lose the picture.
+	let mut tree = ConversationTree::new("files_test".to_string(), mock_metrics());
+	let cat = make_msg(Role::User, Some("look"))
+		.with_attachments(vec![file("cat.png", "hobab_dabab_kizuz_bogab")]);
+	let dog = make_msg(Role::User, Some("look"))
+		.with_attachments(vec![file("dog.png", "hobab_dabab_kizuz_bodab")]);
+
+	let first = tree.add_node(None, cat);
+	let second = tree.add_node(None, dog);
+	assert_ne!(first, second, "two roots, two files");
+
+	// The same words *and* the same file is the same message: a replayed
+	// history folds back onto the node it came from.
+	let again = make_msg(Role::User, Some("look"))
+		.with_attachments(vec![file("cat.png", "hobab_dabab_kizuz_bogab")]);
+	assert_eq!(tree.add_node(None, again), first);
+}
+
+fn file(name: &str, id: &str) -> crate::types::Attachment {
+	crate::types::Attachment {
+		id: id.to_string(),
+		name: name.to_string(),
+	}
+}
+
+#[test]
 fn markdown_roundtrip() {
 	let tree = build_sample_tree();
 	let md = to_markdown(&tree);

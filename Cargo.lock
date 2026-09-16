@@ -6314,6 +6314,7 @@ version = "0.7.12"
 dependencies = [
  "auth",
  "axum 0.8.9",
+ "base64 0.23.1",
  "blake3",
  "bytes",
  "charts-rs",

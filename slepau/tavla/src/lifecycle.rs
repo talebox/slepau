@@ -24,7 +24,7 @@ use axum::{
 	extract::{Path as AxumPath, State},
 	http::{HeaderMap, Request, StatusCode, header},
 	response::{IntoResponse, Response},
-	routing::post,
+	routing::{get, post},
 };
 use common::{client_ip::ClientIp, socket::SocketMessage, utils::MutexRecover};
 use serde_json::{Value, json};
@@ -278,6 +278,15 @@ fn send(
 		HeaderMap::new(),
 		Json(request),
 	)
+}
+
+/// The cookie a request carries: the user's own token, which tavla forwards
+/// when it acts for them (reading media for a prompt, posting a generated
+/// image).
+fn headers() -> HeaderMap {
+	let mut h = HeaderMap::new();
+	h.insert(header::COOKIE, "auth=test_token".parse().unwrap());
+	h
 }
 
 /// The transcript view, as `/tavla/stream` answers it.
@@ -576,6 +585,97 @@ async fn a_client_that_hangs_up_mid_answer_still_gets_it_saved() {
 	let res = send(&app, &id, "and now?", true, true).await;
 	assert_eq!(res.status(), StatusCode::ACCEPTED);
 	settled(&app, &id).await;
+}
+
+/// An attachment reaches the model as content, and the transcript keeps the
+/// reference — through the real router, with a kurji that is a socket the
+/// test controls.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_attachment_reaches_the_model_and_the_transcript_keeps_it() {
+	const PIC: &str = "hobab_dabab_kizuz_bogab";
+	const PIXELS: &[u8] = b"\x89PNG\r\n\x1a\nfake pixels";
+
+	// A stand-in kurji: one picture, served to whoever holds a token.
+	async fn picture(AxumPath(id): AxumPath<String>) -> Response {
+		if id != PIC {
+			return (StatusCode::NOT_FOUND, "no such record").into_response();
+		}
+		([(header::CONTENT_TYPE, "image/png")], PIXELS).into_response()
+	}
+
+	let _keep_sender_alive = pings();
+	let id = fresh_id(0x11FE_0007);
+	let kurji = serve_router(Router::new().route("/kurji/{id}", get(picture))).await;
+	let (upstream, mut seen) = recording(vec![]).await;
+	let app = state(AppConfig {
+		// The one box of this test that can see.
+		vision: Some(true),
+		kurji_url: Some(kurji),
+		..quick(&upstream)
+	});
+
+	let request = ChatRequest {
+		messages: vec![Message::user("what is this?").with_attachments(vec![
+			crate::types::Attachment {
+				id: PIC.to_string(),
+				name: "cat.png".to_string(),
+			},
+		])],
+		tools: None,
+		conversation: Some(id.clone()),
+		anchor: None,
+		detach: true,
+		extra: serde_json::Map::new(),
+	};
+	let res = proxy::chat_endpoint(
+		State(app.clone()),
+		Extension(claims()),
+		ClientIp(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+		headers(),
+		Json(request),
+	)
+	.await;
+	assert_eq!(res.status(), StatusCode::ACCEPTED);
+
+	// The model is handed the picture itself, after the words.
+	let body = seen.recv().await.expect("the upstream was dialled");
+	let parts = body["messages"][1]["content"]
+		.as_array()
+		.unwrap_or_else(|| panic!("a parts array for a message with a picture: {body}"));
+	assert_eq!(parts[0]["type"], "text");
+	assert_eq!(parts[0]["text"], "what is this?");
+	assert_eq!(parts[1]["type"], "image_url");
+	assert!(
+		parts[1]["image_url"]["url"]
+			.as_str()
+			.unwrap()
+			.starts_with("data:image/png;base64,"),
+		"the bytes, inlined: {body}"
+	);
+
+	// The device sees a message with its file, and the file on disk says so
+	// too — which is what keeps the bytes out of GC's reach.
+	let v = view_when(&app, &id, |v| v["pending"].is_null()).await;
+	let attached = &v["messages"][0]["attachments"];
+	assert_eq!(attached[0]["name"], "cat.png");
+	assert_eq!(attached[0]["url"], format!("/kurji/{PIC}"));
+	assert_eq!(attached[0]["image"], true);
+
+	let text = std::fs::read_to_string(conversation::spine::conversation_path(
+		&crate::config::data_dir(),
+		USER,
+		&id,
+	))
+	.unwrap();
+	assert!(
+		text.contains(&format!("[File: cat.png /kurji/{PIC}]")),
+		"the clause is what the registry reads:\n{text}"
+	);
+	assert_eq!(
+		crate::claims::refs_in(&text),
+		[PIC.to_string()].into(),
+		"and the id is well-formed media"
+	);
 }
 
 #[tokio::test]

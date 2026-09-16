@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 
+use common::proquint::Quintable;
+
 use super::tree::{ClientMetrics, ConversationNode, ConversationTree};
-use crate::types::{FunctionCall, Message, Role, ToolCall};
+use crate::types::{Attachment, FunctionCall, Message, Role, ToolCall};
 
 #[cfg(test)]
 mod tests;
@@ -32,6 +34,7 @@ mod tests;
 /// assistant [1705340015 babag]: [Thinking: a cat, then another] [Tool Call: gen_image (id:bafoj) params:{"prompt":"cat"}]
 /// tool      [1705340020 babah bafoj]: cat.png
 /// assistant [1705340025 babaj]: Here is your cat.
+/// user      [1705340030 babak]: what is this? [File: cat.png /kurji/hobab_dabab_kizuz_bogab]
 ///
 /// ## Branch 1 (after babad `assistant: Hi there.`)
 /// user      [1705340030 babak]: Actually, a dog.
@@ -42,6 +45,12 @@ mod tests;
 /// and clients anchor on. Tool results carry the key *and* the id of the call
 /// they answer. Files written before keys existed (`[timestamp]`, and
 /// `[timestamp tool_id]` for tool results) still parse; keys are minted on load.
+///
+/// An assistant message that thought first leads with a `[Thinking: …]`
+/// clause — part of the transcript, kept here and on every device, and never
+/// sent upstream for history (`proxy::inject_params`). A message that carries
+/// files trails `[File: name /kurji/<id>]` clauses — the same footprint
+/// `claims.rs` reads to keep the bytes in kurji from being collected.
 ///
 /// An assistant message that thought first leads with a `[Thinking: …]`
 /// clause — part of the transcript, kept here and on every device, and never
@@ -267,6 +276,9 @@ fn format_message(
 	let ts = format!("{} {}", node.timestamp, node.key);
 	// Thinking leads the payload: the model thought, then said or called.
 	let thinking = thinking_clause(msg.reasoning_content.as_deref());
+	// Files trail it: what the message carried, named for the record it
+	// points at (`/kurji/<id>`), which is also what the registry claims.
+	let files = file_clauses(&msg.attachments);
 
 	let line = if let Some(tool_calls) = &msg.tool_calls {
 		// Assistant with tool calls - format all on same line
@@ -290,12 +302,13 @@ fn format_message(
 			.map(|c| format!("{} ", escape_newlines(c)))
 			.unwrap_or_default();
 		format!(
-			"{:<9} [{}]: {}{}{}\n",
+			"{:<9} [{}]: {}{}{}{}\n",
 			role,
 			ts,
 			thinking,
 			prefix,
-			tc_strs.join(" ")
+			tc_strs.join(" "),
+			files
 		)
 	} else if msg.role == Role::Tool {
 		// Tool response - ID in bracket, content directly after colon
@@ -315,7 +328,7 @@ fn format_message(
 			.as_ref()
 			.map(|c| escape_newlines(c))
 			.unwrap_or_default();
-		format!("{:<9} [{}]: {}{}\n", role, ts, thinking, content)
+		format!("{:<9} [{}]: {}{}{}\n", role, ts, thinking, content, files)
 	};
 
 	let mut result = line;
@@ -333,8 +346,7 @@ fn format_message(
 /// - `\n` (newline char) becomes `\n` (two chars: backslash + n)
 fn escape_newlines(s: &str) -> String { s.replace('\\', "\\\\").replace('\n', "\\n") }
 
-/// The thinking clause, ahead of a message's payload: `[Thinking: …] `, or
-/// nothing when there is none.
+/// `[Thinking: …] `, or nothing when there is none.
 ///
 /// Brackets inside the thinking are escaped too, because the clause ends at
 /// its own `]` — an unescaped one would end it early and leave the rest of
@@ -344,6 +356,77 @@ fn thinking_clause(reasoning: Option<&str>) -> String {
 		Some(r) => format!("[Thinking: {}] ", escape_clause(r)),
 		None => String::new(),
 	}
+}
+
+/// One attachment's clause: `[File: name /kurji/<id>]`.
+///
+/// The name is escaped like the thinking's (a `]` in a filename must not end
+/// the clause), and the route is spelled out in full because it is what
+/// `claims.rs` finds when it re-derives a conversation's media references.
+fn file_clause(file: &Attachment) -> String {
+	format!("[File: {} {}]", escape_name(&file.name), file.url())
+}
+
+/// A file's name in a clause: [`escape_clause`], plus the space that ends it
+/// — `odd ] name.txt` is one name, not two words and a route.
+fn escape_name(s: &str) -> String {
+	let mut out = String::with_capacity(s.len());
+	for c in s.chars() {
+		match c {
+			' ' => out.push_str("\\ "),
+			_ => out.push_str(&escape_clause(&c.to_string())),
+		}
+	}
+	out
+}
+
+/// A message's clauses, each with the space that separates it from what came
+/// before (content, or the previous clause) — or nothing when it carried no
+/// files.
+fn file_clauses(files: &[Attachment]) -> String {
+	files
+		.iter()
+		.map(|f| format!(" {}", file_clause(f)))
+		.collect()
+}
+
+/// Split the trailing `[File: …]` clauses off a payload.
+///
+/// Clauses are a *suffix*, and each one has to end what is left of the
+/// payload: a `[File: …]` somebody typed in the middle of a message is
+/// content, exactly as it was before there was a clause at all.
+fn split_file_clauses(content: &str) -> (String, Vec<Attachment>) {
+	let mut files = Vec::new();
+	let mut rest = content;
+	while let Some((head, file)) = one_file_clause(rest) {
+		files.push(file);
+		rest = head.trim_end();
+	}
+	files.reverse();
+	(rest.to_string(), files)
+}
+
+/// `s` ending in one well-formed clause → what precedes it and the file it
+/// names. `None` when the tail isn't one (and then `s` is content).
+fn one_file_clause(s: &str) -> Option<(&str, Attachment)> {
+	// The last opener *is* the clause's: inside one, every `[` is escaped.
+	let start = s.rfind("[File: ")?;
+	let body = &s[start + "[File: ".len()..];
+
+	// The name runs to the first unescaped space, then the route, then the
+	// clause's own bracket.
+	let (name, used) = scan_clause(body, ' ')?;
+	let url = body[used..].strip_suffix(']')?;
+	// Only a record we could have: a media id, spelled the way the registry
+	// and the claims reconciler spell it.
+	let id = url.strip_prefix("/kurji/")?;
+	if u64::from_quint(id).is_err() {
+		return None;
+	}
+	Some((&s[..start], Attachment {
+		id: id.to_string(),
+		name,
+	}))
 }
 
 /// The clause's own escaping — [`escape_newlines`] plus the brackets that
@@ -371,8 +454,21 @@ fn split_thinking_clause(content: &str) -> (Option<String>, &str) {
 	let Some(rest) = content.strip_prefix("[Thinking: ") else {
 		return (None, content);
 	};
+	match scan_clause(rest, ']') {
+		Some((thinking, used)) => {
+			let rest = &rest[used..];
+			(Some(thinking), rest.strip_prefix(' ').unwrap_or(rest))
+		},
+		None => (None, content),
+	}
+}
+
+/// Read an escaped run up to the first unescaped `stop`, and say how many
+/// bytes that took, the stop itself included. `None` when it never comes:
+/// an unclosed clause is content, not a clause.
+fn scan_clause(s: &str, stop: char) -> Option<(String, usize)> {
 	let mut out = String::new();
-	let mut chars = rest.char_indices();
+	let mut chars = s.char_indices();
 	while let Some((i, c)) = chars.next() {
 		match c {
 			'\\' => match chars.next() {
@@ -380,20 +476,18 @@ fn split_thinking_clause(content: &str) -> (Option<String>, &str) {
 				Some((_, '\\')) => out.push('\\'),
 				Some((_, '[')) => out.push('['),
 				Some((_, ']')) => out.push(']'),
+				Some((_, ' ')) => out.push(' '),
 				Some((_, other)) => {
 					out.push('\\');
 					out.push(other);
 				},
 				None => out.push('\\'),
 			},
-			']' => {
-				let rest = &rest[i + 1..];
-				return (Some(out), rest.strip_prefix(' ').unwrap_or(rest));
-			},
+			_ if c == stop => return Some((out, i + c.len_utf8())),
 			_ => out.push(c),
 		}
 	}
-	(None, content)
+	None
 }
 
 /// Unescape newlines and backslashes when parsing.
@@ -805,6 +899,8 @@ fn parse_message_line(line: &str) -> Option<ParsedNode> {
 	} else {
 		(None, content)
 	};
+	let (content, files) = split_file_clauses(content);
+	let content = content.as_str();
 
 	let mut message = if content.starts_with("[Tool Call:")
 		|| (role == Role::Assistant && content.contains("[Tool Call: "))
@@ -836,6 +932,7 @@ fn parse_message_line(line: &str) -> Option<ParsedNode> {
 		)
 	};
 	message.reasoning_content = reasoning.filter(|r| !r.is_empty());
+	message.attachments = files;
 
 	Some(ParsedNode {
 		message,

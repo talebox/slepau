@@ -237,6 +237,19 @@ mod tests {
 		);
 	}
 
+	/// A message's file clause is a reference like any markdown image: the
+	/// registry keeps the bytes because the line says where they are.
+	#[test]
+	fn a_file_clause_is_a_reference() {
+		let line = "user      [1705340000 babab]: what is this? \
+			[File: cat.png /kurji/hobab_dabab_kizuz_bogab]";
+		assert_eq!(
+			refs_in(line),
+			["hobab_dabab_kizuz_bogab".to_string()].into(),
+			"the clause is the whole reason the bytes survive GC"
+		);
+	}
+
 	#[test]
 	fn refs_are_media_shaped_and_deduped() {
 		let value = "\

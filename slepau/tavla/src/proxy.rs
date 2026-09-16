@@ -30,6 +30,7 @@ use reqwest::Client;
 use tokio::sync::mpsc;
 
 use crate::{
+	attachments,
 	config::{AppConfig, auth_cookie},
 	conversation::{
 		ConversationTree, get_or_create_conversation, is_u32_proquint, load_conversation,
@@ -191,6 +192,10 @@ struct TurnState {
 	ip: IpAddr,
 	/// The user's own token, forwarded when a tool acts for them.
 	auth_cookie: Option<String>,
+	/// What this turn's attachments resolved to, by media id — the tool loop
+	/// asks upstream once per round, and the same picture shouldn't cross the
+	/// wire again (`crate::attachments`).
+	media: crate::attachments::Cache,
 	/// Where everything this turn says goes: the pending message every
 	/// view fetch reads, and the live frames for a plain client
 	/// (`crate::turns`).
@@ -283,6 +288,21 @@ impl TurnState {
 			);
 		}
 		self.turn.end();
+	}
+
+	/// The request as upstream reads it — the tree's messages, with this
+	/// turn's attachments resolved (`crate::attachments`). The prompt is the
+	/// only place bytes from kurji ever land; the tree keeps references.
+	async fn upstream_body(&self) -> serde_json::Value {
+		attachments::Resolver {
+			client: &self.client,
+			kurji: self.config.kurji_url.as_deref(),
+			cookie: self.auth_cookie.as_deref(),
+			cache: &self.media,
+			sees_images: self.config.sees_images(),
+		}
+		.body(&self.request)
+		.await
 	}
 
 	/// Stream a proxy-generated note to the client *and* record it as this turn's
@@ -439,6 +459,7 @@ pub async fn chat_endpoint(
 		who: crate::tools::Asker::of(&user_claims),
 		ip: ip.0,
 		auth_cookie: auth_cookie(&headers),
+		media: Default::default(),
 		turn,
 		turns: app.turns.clone(),
 		writer: app.writer.clone(),
@@ -748,6 +769,9 @@ pub(crate) fn wire_sentence(e: &reqwest::Error) -> String {
 
 /// POST the request upstream, mapping transport and HTTP-status failures to errors.
 ///
+/// The body is built by the caller (`TurnState::upstream_body`), because
+/// building it is where attachments are resolved — and that is async.
+///
 /// The one place tavla dials the thinking model, so it is where the box
 /// writes down what that address last said (`knobs::record`). The settings
 /// page reports *that* rather than pinging on request — there is no probe
@@ -757,9 +781,9 @@ pub(crate) fn wire_sentence(e: &reqwest::Error) -> String {
 async fn post_upstream(
 	client: &Client,
 	url: &str,
-	request: &ChatRequest,
+	body: &serde_json::Value,
 ) -> Result<reqwest::Response, String> {
-	let response = match client.post(url).json(request).send().await {
+	let response = match client.post(url).json(body).send().await {
 		Ok(response) => {
 			knobs::record("models.big", true, "");
 			response
@@ -841,8 +865,9 @@ async fn run_stream_loop(mut state: TurnState) {
 	};
 
 	for iteration in 1..=state.max_iterations() {
+		let body = state.upstream_body().await;
 		let response = tokio::select! {
-			r = post_upstream(&state.client, &url, &state.request) => match r {
+			r = post_upstream(&state.client, &url, &body) => match r {
 				Ok(res) => res,
 				Err(e) => {
 					state.finish_with_note(format!("\n\n{}", e));
@@ -1175,7 +1200,8 @@ async fn run_non_stream_loop(
 		if state.turn.is_cancelled() {
 			return Err("Stopped".to_string());
 		}
-		let response = post_upstream(&state.client, &url, &state.request).await?;
+		let response =
+			post_upstream(&state.client, &url, &state.upstream_body().await).await?;
 		let (mut resp, tool_calls) = process_non_stream_response(response).await?;
 
 		match tool_calls {
@@ -1507,7 +1533,7 @@ impl ToolCallAccumulator {
 // Utilities
 // ============================================================================
 
-fn format_size(bytes: usize) -> String {
+pub(crate) fn format_size(bytes: usize) -> String {
 	if bytes >= 1_000_000 {
 		format!("{:.1} MB", bytes as f64 / 1_000_000.0)
 	} else if bytes >= 1_000 {
@@ -2072,6 +2098,7 @@ mod tests {
 			who: Default::default(),
 			ip: IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
 			auth_cookie: None,
+			media: Default::default(),
 			turn,
 			turns: turns.clone(),
 			writer: None,

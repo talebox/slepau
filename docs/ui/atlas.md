@@ -94,7 +94,7 @@ Always on (root + everything every screen drags in):
 - comps/Drawer.svelte — links: `BASE/clock/`, `BASE/table/`, `BASE/emoji/`, `BASE/well/`, `BASE/conflicts`, `BASE/graph/`, `BASE/trash`
 - pages/Notes.svelte — socket: `views/notes`
 - pages/Views.svelte — links: `BASE/`, `BASE/well/`
-- @comps/Identity.svelte — links: `/app/auth/account`
+- @comps/Identity.svelte — links: `/#change-node`, `/app/auth/account`
 
 **Alarms** — `BASE/alarms`
 - pages/Alarms.svelte — links: `https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/alarms`
@@ -106,10 +106,7 @@ Always on (root + everything every screen drags in):
 - pages/History.svelte — socket: `chunks/{id}/history`, `chunks/{id}/value`, `views/trash` · http: `GET /chunk/history/{id_}`, `GET /chunk/history/{id}/{n}`
 
 **Well** — `BASE/well/:?id`
-- pages/Well.svelte — socket: `views/well{id ? "/" + id : ""}` · links: `BASE/well/{parent.id || ""}`, `BASE/trash`
-
-**Graph** — `BASE/graph/:?id`
-- pages/Graph.svelte — socket: `views/graph{id ? "/" + id : ""}`
+- pages/Well.svelte — links: `BASE/well/{parent.id || ""}`, `BASE/trash`
 
 **Edit** — `BASE/edit/:id`
 - comps/ChunkDetails.svelte — socket: `chunks/{id}`
@@ -165,7 +162,7 @@ Always on (root + everything every screen drags in):
 - store.js — http: `DELETE /kurji/kurji/{id}`, `PATCH /kurji/kurji/{id}`, `GET /kurji/kurji/{id}/refs`, `POST /kurji/refs`, `GET /kurji/kurji/{id}/spots`, `GET /chunk/chunks/{id}`
 - views.js — http: `GET /kurji/views`, `GET /kurji/views/{id}`, `POST /kurji/views`, `PATCH /kurji/views/{id}`, `DELETE /kurji/views/{id}`, `POST /kurji/views/{id}/fence`, `GET /kurji/views/{id}/edge`, `POST /kurji/views/counts`, `GET /lanli/vocabulary`, `GET /lanli/devices`
 - @comps/Gate.svelte — links: `/app/auth/account`
-- @comps/Identity.svelte — links: `/app/auth/account`
+- @comps/Identity.svelte — links: `/#change-node`, `/app/auth/account`
 - @stores/media.ts — http: `POST /kurji/kurji`
 - @stores/socket.ts — socket: `user` · http: `GET /auth/user`
 - @stores/user.ts — http: `GET /auth/user`
@@ -178,7 +175,7 @@ Always on (root + everything every screen drags in):
 - Views.svelte — socket: `views`
 
 **Room** — `BASE/v/:id`, `BASE`
-- Room.svelte — links: `BASE`
+- Room.svelte — http: `POST /kurji/kurji` · links: `BASE`
 - anchors.js — http: `POST /lanli/colours`, `GET /lanli/anchors`
 
 Shared by several screens:
@@ -255,7 +252,7 @@ Always on (root + everything every screen drags in):
 Always on (root + everything every screen drags in):
 - Home.svelte — links: `/app/chunk/conflicts`, `/app/auth`, `/`
 - Safety.svelte — links: `/app/vreji`
-- @comps/Identity.svelte — links: `/app/auth/account`
+- @comps/Identity.svelte — links: `/#change-node`, `/app/auth/account`
 - @comps/gears/Rim.svelte — links: `#rim-top`, `#rim-bottom`
 - @stores/user.ts — http: `GET /auth/user`
 - @utils/updates.js — http: `GET /release/latest`
@@ -283,7 +280,7 @@ Always on (root + everything every screen drags in):
 Always on (root + everything every screen drags in):
 - Home.svelte — links: `/app/chunk/conflicts`, `/app/auth`, `/`
 - Safety.svelte — links: `/app/vreji`
-- @comps/Identity.svelte — links: `/app/auth/account`
+- @comps/Identity.svelte — links: `/#change-node`, `/app/auth/account`
 - @comps/Machine.svelte — links: `#{arc_id}`
 - @comps/gears/Rim.svelte — links: `#rim-top`, `#rim-bottom`
 - @stores/socket.ts — socket: `user` · http: `GET /auth/user`
@@ -298,7 +295,7 @@ Always on (root + everything every screen drags in):
 
 Always on (root + everything every screen drags in):
 - Index.svelte — gate: logged_in
-- store.js — socket: `conversations`, `user`, `conversations/{$id}` · http: `POST /tavla/v1/chat/completions`, `PATCH /tavla/conversations/{id}`, `PATCH /tavla/user`, `DELETE /tavla/conversations/{id}`, `DELETE /tavla/conversations/{id}/turn`
+- store.js — socket: `conversations`, `user`, `conversations/{$id}` · http: `POST /tavla/v1/chat/completions`, `PATCH /tavla/conversations/{id}`, `PATCH /tavla/user`, `DELETE /tavla/conversations/{id}`, `POST /kurji/kurji`, `DELETE /tavla/conversations/{id}/turn`
 - @comps/Gate.svelte — links: `/app/auth/account`
 - @stores/socket.ts — socket: `user` · http: `GET /auth/user`
 - @stores/user.ts — http: `GET /auth/user`

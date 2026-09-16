@@ -114,12 +114,19 @@ function astFacts(ast, code, out) {
 			if (name === "subscribeTo") {
 				const s = arg(0);
 				if (s) out.facts.socket.push(s);
-			} else if (name === "fetchE" || name === "fetchJson" || name === "fetch") {
+			} else if (
+				name === "fetchE" ||
+				name === "fetchJson" ||
+				name === "post_progress" ||
+				name === "fetch"
+			) {
 				// raw fetch too; a non-string-ish first arg (`fetch(event.request)`)
 				// makes arg(0) null and the call is skipped.
 				const s = arg(0);
 				if (s) {
-					let method = name === "fetchJson" ? "POST" : "GET";
+					// `post_progress` is a body-carrying write by construction
+					// (an upload — xhr so it can report progress).
+					let method = name === "fetchJson" || name === "post_progress" ? "POST" : "GET";
 					const opts = n.arguments[1];
 					if (opts?.type === "ObjectExpression")
 						for (const p of opts.properties)
@@ -255,12 +262,12 @@ function regexExtract(raw, out) {
 	}
 	// raw fetch included; the string-first-arg requirement skips fetch(req, …)
 	for (const m of text.matchAll(
-		new RegExp(String.raw`\b(fetchE|fetchJson|fetch)\(\s*` + STR_AT(2), "g")
+		new RegExp(String.raw`\b(fetchE|fetchJson|post_progress|fetch)\(\s*` + STR_AT(2), "g")
 	)) {
 		const call = callSlice(text, m.index + m[1].length);
 		const method =
 			call.match(/method:\s*["'](\w+)["']/)?.[1] ??
-			(m[1] === "fetchJson" ? "POST" : "GET");
+			(m[1] === "fetchJson" || m[1] === "post_progress" ? "POST" : "GET");
 		out.facts.http.push(`${method} ${norm(m[3], out.consts)}`);
 	}
 	for (const m of text.matchAll(/<Gate\b[^>]*?assert=\{\s*([\w$.]+)/gs))

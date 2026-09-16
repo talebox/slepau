@@ -104,6 +104,13 @@ export def "build web" [] {
 	cd ../..
 	rm -rf web/.prod_build
 	heal_web_dist
+	# chunk's build script watches this file as the proxy for "the bundle may
+	# have appeared" — a `rerun-if-changed` on `web/dist/...` itself would be
+	# always-dirty until the bundle exists, which costs every dev checkout a
+	# chunk + talebox relink per cargo command (21 s, measured 2026-09-16).
+	# This touch is what flips the page chunk bakes from the placeholder to
+	# the real bundle.
+	touch slepau/chunk/page.placeholder.html
 	print "web/dist built."
 }
 

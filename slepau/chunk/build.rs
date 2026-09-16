@@ -36,11 +36,22 @@ fn main() {
 	let bundled = repo_root().join(BUNDLED);
 	let placeholder = manifest_dir().join(PLACEHOLDER);
 
-	// All three are watched, the bundle even when it isn't there: a later
-	// `build web` has to flip this build from placeholder to real, and
-	// cargo only looks at a path it was told about.
+	// The placeholder is watched always — it is there. The bundle is watched
+	// only when it *is* there: `rerun-if-changed` on a path that does not
+	// exist is "always dirty" to cargo, so this script would re-run on every
+	// single invocation, and a re-run script recompiles chunk and relinks
+	// every dependent. Measured 2026-09-16: 21 s per cargo command (twice over
+	// in a `test` lane, which builds and then lets nextest build) on a dev
+	// checkout that serves `web/dist_watch` and has never run `build web`.
+	//
+	// A later `build web` flips this build instead by touching the
+	// placeholder, which is a path this script is already watching — so the
+	// bundle still cannot appear and be ignored, as long as it lands through
+	// `build web` (or `build node`, which runs it).
 	println!("cargo:rerun-if-changed={}", placeholder.display());
-	println!("cargo:rerun-if-changed={}", bundled.display());
+	if bundled.is_file() {
+		println!("cargo:rerun-if-changed={}", bundled.display());
+	}
 	if let Some(path) = &override_path {
 		println!("cargo:rerun-if-changed={}", path.display());
 	}

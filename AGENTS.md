@@ -383,6 +383,21 @@ Hard rules:
 
 ## Gotchas
 
+- **A `rerun-if-changed` on a path that does not exist is a permanent
+  tax.** Cargo treats a missing watched path as always-dirty, so the build
+  script re-runs on every invocation and its crate — and every dependent —
+  rebuilds. `chunk` watched `web/dist/chunk/page.html`, which no dev checkout
+  has (dev serves `web/dist_watch`), and that was 21 s per cargo command,
+  paid *twice* in a `test` lane (the wrapper's build, then nextest's own):
+  `agent test talebox config_audit` took 42 s of which 1 s was tests. Watch
+  only what is there, and give the "it may appear later" case a nudge on a
+  path you *do* watch (`build web` touches `slepau/chunk/page.placeholder.html`,
+  which chunk already watches — and a hand-run `parcel build` therefore needs
+  that touch to flip a stale bake).
+- **The test binaries are 280 MB each** (`target/debug/build/<pkg>/<hash>/out/it-*`,
+  debug info, no `deps/` on this nightly): a relink is 15–20 s, so anything
+  that dirties `talebox` is felt immediately. That is what made the row above
+  this one expensive.
 - The stack only works end-to-end with **Nginx + built web files + the running service(s)** all up; a service alone won't serve the UI (`dev up` is all three).
 - No `/etc/hosts` entries and no sudo for local dev: the doors are `*.localhost` (loopback by RFC 6761) on port 8000.
 - Never hand-edit a rendered nginx config (`.tmp/nginx/<flavor>/`, `out/nginx*`) — change `config/routes.toml` or `config/nginx/parts/` and re-render.

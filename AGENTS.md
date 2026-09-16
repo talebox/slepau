@@ -136,8 +136,9 @@ mark in `Shell.svelte`.
 Automation uses [Nushell](https://nushell.sh/). Development happens on Linux
 (Arch tested); Nginx and ffmpeg are required system dependencies. `kurji` also
 picks up optional converters from the `PATH` at boot — poppler (`pdftoppm`,
-`pdfinfo`), `rsvg-convert`/`resvg`, `heif-convert`, `dcraw_emu`, `magick` — each
-of which unlocks a source kind (pdf, svg, heic/avif, camera raw). `kurji` also
+`pdftotext`, `pdfinfo`), `rsvg-convert`/`resvg`, `heif-convert`, `dcraw_emu`,
+`magick` — each of which unlocks a source kind (pdf pages, pdf text, svg,
+heic/avif, camera raw). `kurji` also
 has one opt-in serving mode, `MEDIA_XACCEL` (nginx `sendfile()` offload), which
 needs the rendered `sites/media.internal` aliases pointed at its folders —
 `dev up`/`dev nginx` read them from `config/kurji/dev.toml`; other flavors take

@@ -415,7 +415,7 @@ Per-kind gate (step 3):
 | Video → image with `sprite` *(P5)* | `type`, `sprite` | everything else — the tile width *is* the scale and the sheet always covers the whole media |
 | Audio → audio | `type`, `c_a`, `b_a`, `cut` *(P4)* | video fields, `max`, `crop`, `ss`, `fps`, `page`, `sprite` |
 | Audio → image (waveform) *(P5)* | `type`, `max` | everything else — a waveform is a picture of the *whole* track, so no seek and no trim |
-| Document *(P5)* | `type`, `max`, `page` | codecs, bitrates, `cut`, `ss`, `fps`, `crop`, `sprite` |
+| Document *(P5)* | `type`, `max`, `page` — and for `type=text/plain`, `type` alone: `page`/`max` are meaningless for a whole-document read and are stripped by the gate | codecs, bitrates, `cut`, `ss`, `fps`, `crop`, `sprite` |
 | Unknown | `type` only | everything else |
 
 `crop` is stripped for documents on purpose: crop coordinates would mean
@@ -706,6 +706,7 @@ drive it?" — that split is the whole registry:
 |---|---|---|
 | `Image(format)` | Raster, in-process | decode → `raster_pass` |
 | `Tool("pdftoppm"\|"mutool")` | Document | `-png -singlefile -f N -l N [-scale-to S]` |
+| `Tool("pdftotext")` | Document, for `type=text/plain` | `-enc UTF-8 <in> <out.part>` — the whole document's words, one form feed between pages |
 | `Tool("rsvg-convert"\|"resvg")` | Vector | `-w S` (width alone keeps the aspect) |
 | `Tool("heif-convert")` | Raw (heic/avif) | decode at native size |
 | `Tool("dcraw_emu")` | Raw (camera) | `-w -q 0 -T -Z out.tiff` — `-Z` or libraw writes next to the *original* |
@@ -949,7 +950,7 @@ only in which arm opens the file.
 | Vector (svg) | `rsvg-convert`/`resvg` | — | raster at any size | `max` never tightened, clamped at 4000; `type=image/svg+xml` collapses (equality) or is `Invalid` (can't rasterize *to* a vector) |
 | Video | ffmpeg | full | video, frames, **storyboard sheets** | as before + `sprite` |
 | Audio | ffmpeg | full | audio; `type=image/*` → **waveform** (`showwavespic`) | near-free gallery posters |
-| Document (pdf) | `pdftoppm`/`mutool` | page count | page images (`page=N`, `-scale-to` from `max`) | **no viewing default** — browsers render pdfs natively; only the first-page poster is pre-warmed |
+| Document (pdf) | `pdftoppm`/`mutool` (`pdftotext` for words) | page count | page images (`page=N`, `-scale-to` from `max`); `type=text/plain` → the whole document's text, one artifact | **no viewing default** — browsers render pdfs natively; only the first-page poster is pre-warmed. The text version is what chat reads (docs/tavla.md, P6): a text target strips `page`/`max`, and `x-doc-pages` rides the response so the reader can say `pages 1-8 of 40` |
 | Unknown | — | — | nothing | original served; version requests `Invalid` |
 
 - **Capabilities are probed once**, at boot (`extract::probe_capabilities()`

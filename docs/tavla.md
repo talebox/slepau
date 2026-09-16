@@ -1,6 +1,7 @@
 # tavla — the house's chat
 
-> **Status: decided 2026-09-16, not built.** `docs/tavla_sync.md` stays the
+> **Status: decided 2026-09-16; P1–P6 of §9 landed the same day. The
+> generalization (§1–§6) is not built.** `docs/tavla_sync.md` stays the
 > contract for how a conversation reaches every device ("one truth, dumb
 > devices") and `docs/family_services.md` ("tavla — the transcripts") the
 > fold's word on what a fact is; where this document and those disagree about
@@ -281,11 +282,19 @@ any of them.
 | P2 | **Blind cells** — a fresh agent under the blind rule (contract: `docs/tavla_sync.md`, `docs/promises.toml`, this doc, the fold's section of `docs/family_services.md`); `slepau/talebox/tests/it/tavla_blind.rs`, findings recorded in `docs/matrix.md`. No fixes in this phase | new test file, `docs/matrix.md` | S | cells green, or findings logged unfixed |
 | P3 | **Search** — input at the **top of the drawer**, `+ New chat` moves under it; results replace the list while typing; Enter opens the top hit. Server: the `search` `Ask` of §3 | `socket.rs`, `App.svelte`, `store.js` | S | `agent test tavla` + `search.test.js` over the pure matcher |
 | P4 | **Export, identity, timestamps** — one `⋯` in the chat header (hidden until hover): *Download .md*, *Copy .md*. The header titles the room, and the empty state names the model (§0). Per-message time on hover, from the node's `at` | `ends.rs`, `serve.rs`, `view.rs`, `App.svelte`, `AssistantMessage.svelte` | S | `agent test tavla` |
-| P5 | **Context guard** — capture `usage.prompt_tokens` from the upstream's final frame (dropped today), estimate between turns, refuse past `assistant.context` (default 150k) with the §8 sentence and nothing else; invisible otherwise. If the backend reports its window (llama.cpp's `/props`), `min(knob, model)`. **Compaction is deferred, named** | `proxy.rs`, `types.rs`, one knob row | M | `agent test tavla` |
+| P5 | **Context guard** — capture `usage.prompt_tokens` from the upstream's final frame (dropped today), estimate between turns, refuse past `assistant.context` (default 150k) with the §8 sentence and nothing else; invisible otherwise. The backend's own window (llama.cpp's `/props`) is a **named gap**, §12. **Compaction is deferred, named** | `proxy.rs`, `types.rs`, one knob row | M | `agent test tavla` |
 | P6 | **Documents** — attachments grow a document path: text PDFs via a new kurji converter (`pdftotext`-shaped, mirroring `pdftoppm` in `db/task/convert.rs`), scanned ones as bounded page renders (kurji already does this) when `models.vision` is on; the existing word/picture budgets, per-page caps, and `pages 1-8 of 40` said in the prompt | `attachments.rs`; `kurji/db/task/convert.rs`, `plan.rs` | M | `agent test tavla`, `agent test kurji` |
 | P7 | **Notifications** — §6: the row in `docs/notifications.md`, `last`/`unread` in the view, the web title/favicon/hidden-tab bubble, the app's kind and budget | `view.rs`, `socket.rs`, `notify.rs`, `store.js`, the doc | L | the budget's unit tests; `test app` prints the notice |
 | P8 | **Offline sends** — the box dedupes a client-minted message id (`client_id`, recent ids per conversation) so a retry after a lost reply is a no-op; the device queues the ghost with a *queued* state and drains on reconnect | `ends.rs`/`proxy.rs`, `sync.js`, `store.js` | M | `agent test tavla` + a `sync.test.js` resend cell |
 | P9 | **The queue — deferred, as agreed.** OpenAI exposes no waiting state (a slow first token, or a 429 `Retry-After`; llama.cpp just queues). The honest version is ours — a `waiting` mark on `pending` behind a real concurrency gate — and it waits for that gate. Until then: one truthful sentence instead of "The model went quiet" when a queued turn dies at the idle deadline | one string | XS | — |
+
+**Landed 2026-09-16: P1–P6.** P2's cells are in the tree
+(`slepau/talebox/tests/it/tavla_blind.rs`, `agent test talebox tavla_blind::`),
+none weakened; the one red cell is carried `#[ignore]`d while its semantics
+waits on a call (§12), and the finding is recorded in `docs/matrix.md`. P5
+shipped knob-only (no `/props`, §12). The export door, the search ask, the
+`⋯`, the drawer's search box and the model's name in the empty state are in
+the tree.
 
 **The generalization, in build order** (after P1–P2; the rest may interleave):
 
@@ -360,3 +369,16 @@ adds:
 - **The assistant's context is the room**, so a chatty week costs prompt
   length even if Lyra rarely speaks — the wall (§9 P5) is what makes that
   visible, and compaction is the fix.
+- **The wall's number is the box's own estimate** (P5): the backend is never
+  asked which window it really has, because no verified `/props` shape lives
+  in the repo and a guessed one could refuse healthy chats. So the knob is
+  the only number — on a box whose model window is smaller, the model's own
+  refusal arrives first. Every finished turn logs the model's
+  `usage.prompt_tokens` beside the estimate, so a keeper can see the drift.
+- **A drop that would empty the view is a silent no-op today.** The P2 blind
+  hunt found it (`docs/matrix.md`, the 2026-09-16 entry): the door answers
+  `200`, saves and pings, the head is cleared, and the view falls back to the
+  newest leaf — so the message the person removed is back and the ✕ did
+  nothing. The *call* — should dropping the only turn empty the chat, take the
+  chat with it, or refuse with a sentence? — is still to be made; the cell
+  waits `#[ignore]`d, named, until it is.

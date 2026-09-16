@@ -81,6 +81,7 @@ export def dev_env [name: string]: nothing -> record {
 def media_converters []: nothing -> record {
 	{
 		pdf: "pdftoppm"
+		pdf_text: "pdftotext"
 		svg: "rsvg-convert"
 		heic: "heif-convert"
 		raw: "dcraw_emu"

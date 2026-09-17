@@ -1060,11 +1060,14 @@ async fn pump<R: Runtime>(
 					tokio::spawn(resync(app.clone()));
 					// …and the two questions a reconnect is the moment to ask:
 					// is anything waiting in the inbox, and is this still the
-					// build the family runs.
+					// build the family runs. A room that turned unread while the
+					// wire was down asks its own question here: its pings were
+					// never delivered, so nothing else would look.
 					let app = app.clone();
 					tokio::spawn(async move {
 						crate::notify::conflicts(&app).await;
 						crate::notify::update(&app).await;
+						crate::notify::chats(&app).await;
 					});
 				}
 			},
@@ -1187,11 +1190,14 @@ fn on_message<R: Runtime>(
 		} else {
 			shell.cache_set_from_node(&m.resource, value);
 		}
-	} else if !is_secondary(stream) && !m.resource.is_empty() {
+	} else if !m.resource.is_empty() {
 		// A ping with no value: "something of yours changed", already
 		// scoped at the emitter to the people it concerns. It is the only
 		// event the whole notification feature runs on — see
-		// [`crate::notify::ping`] and docs/notifications.md.
+		// [`crate::notify::ping`] and docs/notifications.md. Both kinds of
+		// wire speak it: chunk's share and copy pings come in on the core's
+		// own connection, tavla's room pings on the carried secondary
+		// (`core::TAVLA_STREAM`).
 		crate::notify::ping(app, &m.resource);
 	}
 	emit_socket(app, stream, &proto::to_text(&m));

@@ -67,12 +67,19 @@
 			</div>
 		</div>
 	{:else if msg.ghost}
-		<!-- The ghost: sent, echoed here, not yet the box's word. It dies the
-		     moment the save's view arrives (store.js, rule 4). -->
+		<!-- The ghost: said here, not yet the box's word. It dies the moment the
+		     save's view arrives (store.js, rule 4) — or, for one the transport
+		     never carried, when the queue drains it (`docs/tavla.md` §9, P8).
+		     Queued is quiet: the words are the person's, and a mark says where
+		     they stand — never an error bubble. -->
 		<FileChips files={msg.attachments} />
 		{#if msg.content}
-			<div class="bubble sending">{msg.content}</div>
+			<div class="bubble" class:sending={!msg.queued && !msg.failed} class:waiting={msg.queued} class:failed={msg.failed}>
+				{msg.content}
+			</div>
 		{/if}
+		{#if msg.queued}<span class="state">Waiting to send.</span>{/if}
+		{#if msg.failed}<span class="state">Didn't send.</span>{/if}
 	{:else}
 		<!-- **Who said it** (`docs/tavla.md` §0): in a room, a line of text
 		     with no speaker is a wall of unattributed words. The box's own words
@@ -134,6 +141,14 @@
 		transition: opacity 0.15s ease;
 		font-size: 0.72rem;
 		white-space: nowrap;
+	}
+
+	/* Where a queued or refused message stands, said once and quietly: one line
+	   under the words, never a toast (`docs/tavla.md` §9, P8). */
+	.state {
+		align-self: flex-end;
+		font-size: 0.72rem;
+		opacity: 0.55;
 	}
 
 	article:hover .at,

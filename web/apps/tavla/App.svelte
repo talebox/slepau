@@ -104,8 +104,9 @@
 		const sent = await send(text)
 		// A failed POST returns the text to the input box (rule 4) — unless
 		// something new is already being typed there. The files come back on
-		// their own (store.js).
-		if (sent && !sent.ok && !input) input = text
+		// their own (store.js). A send the transport never answered is **not** a
+		// failure: it is queued in the log, and the words are already there.
+		if (sent && !sent.ok && !sent.queued && !input) input = text
 	}
 
 	function on_keydown(e) {
@@ -682,9 +683,10 @@
 			{/if}
 
 			<!-- Keyed by the box's node — pending carries the node its save will
-			     have, so the DOM survives the pending→saved swap; the ghost is
-			     the one nodeless entry, and there is at most one. -->
-			{#each $messages as msg, i (msg.node ?? "ghost")}
+			     have, so the DOM survives the pending→saved swap. A ghost has no node
+			     yet, and there may be several owed at once (a room offline), so each
+			     stands under the id it will be retried by (`lib/sync.js`). -->
+			{#each $messages as msg, i (msg.node ?? msg.client_id ?? "ghost")}
 				{#if msg.role === "user"}
 					<UserMessage {msg} />
 				{:else}

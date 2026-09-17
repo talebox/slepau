@@ -89,12 +89,27 @@ flowchart TD
 |---|---|---|---|---|
 | Shared with you | `chunks` — chunk, the recipients (already scoped) | `views/notes` | id not in the mirror's `/talebox/ids`, not a pending create of ours, `owner != me` | told-set (informational) |
 | Conflict copy | `chunks` — chunk, the authors (already scoped); own writes also arrive as `Event::Acked { outcome: Conflict }` | `views/conflicts` / `GET /chunk/conflicts` | count rose vs cached | **resolving the copy** — self-clears |
+| A room turned unread | `conversations` / `conversations/<id>` — tavla, every member of the room | `conversations` (row `unread`, `last`) | a room this device already knew, now unread, not in front | **reading it** — self-clears with the watermark |
 | Node awaiting approval | wake at the moment `redeem_node_invite` books the join — auth, `@supers` | `GET /auth/fed/joins` | a booking not cached | **approve/decline** — self-clears |
 | Safety red (and amber 3+ days) | wake on a state *transition* — vreji, `@supers` | `GET /vreji/safety` | state worsened vs cached | **going green** — self-clears |
 | Update available | none in v1 (below) | `GET /release/latest` | `version != env!("CARGO_PKG_VERSION")` | told-set (informational) |
 
 The sentence's words all come off the view: the sharer is the row's
-`owner`, the title its `title` prop, the verdict its worry line.
+`owner`, the title its `title` prop, the verdict its worry line. Composition
+is local, always.
+
+**The chat row is the same shape, one row deeper** (`docs/tavla.md` §6). The
+words come off `last` — `Lyra finished in Groceries.` when the box's own last
+word is what turned the room unread, `Anna wrote in the kitchen.` when a
+person's is — coalesced to one bubble per kind (`3 chats have new messages.`)
+under one stable id, so a second replaces the first. `members` is what tells
+the two apart: the box is in every room without being one of its people. It
+keeps no told-set for the same reason a conflict copy keeps none — the
+watermark *is* the seen-state, every device reads it, and a room that comes
+back read clears the bubble it had. And the budget's floor is the device's own
+memory of what it already knew: a row it never held is a dot, never a bubble,
+which is what keeps a fresh install (and a laptop back from a week away) from
+arriving as a storm (`docs/tavla.md` §5).
 Composition is local, always.
 
 One row is **withdrawn**, not quiet: *a question from the librarian*.
@@ -274,7 +289,8 @@ no counts of bytes.
 |---|---|---|
 | Shared | `Anna shared a note with you.` | `3 notes shared with you.` |
 | Conflict | `Groceries came back as a copy.` — body `Yours and Anna's, side by side.` | `2 notes came back as copies.` |
-| Join | `A new box wants to join.` — body `tuvok is waiting for your yes.` |
+| Chat | `Lyra finished in Groceries.` — `Anna wrote in the kitchen.` | `3 chats have new messages.` |
+| Join | `A new box wants to join.` — body `tuvok is waiting for your yes.` | |
 | Safety | the worry line `safety.rs` already writes | |
 | Update | `Talebox 0.7.9 is out.` — body `You're on 0.7.8.` | |
 
@@ -297,8 +313,11 @@ no counts of bytes.
   a *live* phone wire is ever wanted (instant sync, not notification),
   that is its own design with its own battery bill.
 - **Browser push** — the browser is the guest door. A connected tab
-  already hears pings; Web Notifications for an open tab is a cheap
-  follow-up, browser *push* (SW + vendor push services) is not v1.
+  already hears pings; the *open tab's* half — the title's count, the
+  favicon dot, and a Web Notification where the browser allows one and the
+  tab is hidden — landed with the chat row (`docs/tavla.md` §6,
+  `web/apps/tavla/lib/{notices,tab}.js`), and asks for no permission it was
+  not given. Browser *push* (SW + vendor push services) is not v1.
 
 ## Files
 
@@ -312,6 +331,9 @@ no counts of bytes.
 | `slepau/vreji/src/safety.rs` | the transition watcher, clock injectable |
 | `app/src-tauri/src/{lib,tray,notify}.rs` | stay-up + tray; compose/budget/deliver |
 | `app/src-tauri/src/core.rs` | ping hooks; `resync_walk` returns its diff |
+| `web/apps/tavla/lib/notices.js` | new: the chat row's budget — the sentence, the window, the knew-it floor |
+| `web/apps/tavla/lib/tab.js` | new: the tab's voice — count, favicon dot, a hidden tab's Web Notification |
+| `web/apps/tavla/lib/link.js` | new: a room in the address bar (`/app/tavla?c=<id>`), what a click opens |
 | `app/src/bridge.js` | `talebox://open` → `<a>` click |
 | `app/pkg/` | Kotlin UP receiver (Android), `.desktop` autostart entry |
 | `docs/promises.toml` | 16: transport + resolver land, `pending` shrinks to the clock rows + iOS; 15: the watcher unblocks the amber leg |
@@ -375,6 +397,11 @@ no counts of bytes.
   that at home; the payload is empty either way.
 - **"Amber 3+ days" and the restore drill landed with the clock**; the
   drill needed a record first (`node_drill`, 2026-09-12).
+- **A cold phone wake hears no chat rooms.** Tavla's sidebar rides a
+  *carried* connection (`core::TAVLA_STREAM`), and a wake that brings up the
+  primary alone (`Shell::start_alone`) has nowhere to read it from: the
+  doorbell rings for shares, conflicts and releases, and the chat rows arrive
+  on the next open, as dots. A phone with the app *running* hears both.
 - **A federated household can poke one endpoint twice.** A `Ping` carries
   `users`, so a peer's ping wakes local registrations — which is right,
   and is what makes a write at north reach a phone registered at south.

@@ -2,7 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { get } from "svelte/store"
 
-import { create_sync, as_message } from "./lib/sync.js"
+import { create_sync, as_message, refused } from "./lib/sync.js"
 import { DOOR_PLAIN, DOOR_TURN } from "./lib/rooms.js"
 import { mint_id } from "./lib/ids.js"
 
@@ -108,14 +108,19 @@ test("a turn with nothing new to say (retry) casts no ghost", async () => {
 // receipt (`docs/tavla.md` §2).
 test("the plain door carries a person's message: the words and the id, no model", async () => {
 	const posts = []
-	const sync = create_sync(async (body, door) => (posts.push([body, door]), { conversation: "c", seq: 4 }))
+	const sync = create_sync(
+		async (body, door) => (posts.push([body, door]), { conversation: "c", seq: 4 }),
+		{ mint: () => "d-1" },
+	)
 	const r = await sync.send("c", "morning Anna", { door: DOOR_PLAIN, attachments: [CAT] })
 	assert.equal(r.ok, true)
 	assert.equal(posts[0][1], DOOR_PLAIN)
-	// Nothing a model would read: no `messages`, no `detach`, no thinking.
+	// Nothing a model would read: no `messages`, no `detach`, no thinking —
+	// the words, the files, and the id this message is retried under.
 	assert.deepEqual(posts[0][0], {
 		text: "morning Anna",
 		conversation: "c",
+		client_id: "d-1",
 		attachments: [{ id: CAT.id, name: "cat.png" }],
 	})
 	// The same receipt shape as the OpenAI door, so the ghost dies by the
@@ -145,6 +150,7 @@ test("a room rides the send that starts a chat, on either door", async () => {
 	const posts = []
 	const sync = create_sync(
 		async (body, door) => (posts.push([body, door]), { conversation: "c", seq: 2 }),
+		{ mint: () => "d-1" },
 	)
 	// A room's first line is plain and the chat is unborn: the people travel
 	// with it, and nothing a model would read is in the body.
@@ -156,6 +162,7 @@ test("a room rides the send that starts a chat, on either door", async () => {
 	assert.deepEqual(posts[0][0], {
 		text: "morning all",
 		conversation: "c",
+		client_id: "d-1",
 		members: ["me", "anna"],
 		assistant: false,
 	})
@@ -170,6 +177,7 @@ test("a room rides the send that starts a chat, on either door", async () => {
 		messages: [{ role: "user", content: "@lyra, morning" }],
 		conversation: "c",
 		detach: true,
+		client_id: "d-1",
 		members: ["me", "anna"],
 		assistant: true,
 	})
@@ -180,6 +188,7 @@ test("a room rides the send that starts a chat, on either door", async () => {
 		messages: [{ role: "user", content: "hello" }],
 		conversation: "c",
 		detach: true,
+		client_id: "d-1",
 	})
 })
 
@@ -246,6 +255,146 @@ test("a new chat: minted id on the POST, the empty transcript isn't the save", a
 	assert.ok(get(sync.ghosts$).has(id))
 	sync.view(id, { seq: 1, messages: [user("first!", "n1")], pending: null })
 	assert.ok(!get(sync.ghosts$).has(id))
+})
+
+// ── Offline sends: the queued ghost (`docs/tavla.md` §9, P8) ─────────
+// A send that gets no answer at all — offline, a sleeping radio, a dropped
+// socket — is owed, not lost: it keeps its words, its files and the id it was
+// minted with, and it drains when there is somewhere to drain to. A send the
+// box *answered* is rule 4, unchanged: the text is the caller's again.
+test("a send the transport dropped is owed, and drains under the same id", async () => {
+	const posts = []
+	let online = false
+	const sync = create_sync(
+		async (body) => {
+			posts.push(body)
+			if (!online) throw "Couldn't reach /tavla/v1/chat/completions: Failed to fetch"
+			return { conversation: body.conversation, seq: 7 }
+		},
+		{ mint: () => "d-1" },
+	)
+	const r = await sync.send("c", "are you there?")
+	assert.equal(r.ok, false)
+	assert.equal(r.queued, true, "owed, not lost")
+	assert.equal(r.refused, undefined)
+	// A queued message is not in flight: no ghost, and the room echoes what is
+	// owed instead (store.js).
+	assert.ok(!get(sync.ghosts$).has("c"))
+	const owed = sync.owed("c")
+	assert.equal(owed.length, 1)
+	assert.deepEqual(
+		{ state: owed[0].state, text: owed[0].text, client_id: owed[0].client_id },
+		{ state: "queued", text: "are you there?", client_id: "d-1" },
+	)
+
+	// The radio comes back. The retry is the same POST, byte for byte — most
+	// of all the same `client_id`, so a first attempt that *did* land (the
+	// reply was what got lost) is a no-op at the box rather than a second
+	// message. (A box that restarted in between has forgotten the id:
+	// `slepau/tavla/src/once.rs`'s named residue — one duplicate, visible.)
+	online = true
+	assert.deepEqual(await sync.drain(), [])
+	assert.equal(posts.length, 2)
+	assert.deepEqual(posts[1], posts[0])
+	assert.equal(posts[1].client_id, "d-1")
+	assert.equal(sync.owed("c")[0].state, "sent")
+	// …and the receipt's view is the echo's death, exactly as rule 4's is.
+	sync.view("c", { seq: 7, messages: [], pending: null })
+	assert.deepEqual(sync.owed("c"), [])
+})
+
+test("a refused send is never queued: the text is the caller's, the sentence is the box's", async () => {
+	const sync = create_sync(async () => {
+		throw "409 Still answering that one. Wait for it, or stop it."
+	})
+	const r = await sync.send("c", "another one")
+	assert.equal(r.ok, false)
+	assert.equal(r.refused, true)
+	assert.equal(r.queued, undefined)
+	assert.deepEqual(sync.owed("c"), [], "nothing is owed, ever")
+	// …which is also true of the wall, the door that isn't there, and every
+	// other no the box has a sentence for.
+	for (const no of ["413 This chat is full.", "404 not found", "400 A message needs words or a file."]) {
+		const other = create_sync(async () => {
+			throw no
+		})
+		const sent = await other.send("c", "hi")
+		assert.equal(sent.refused, true, no)
+		assert.deepEqual(other.owed("c"), [], no)
+	}
+	assert.deepEqual(await sync.drain(), [], "and there is nothing to drain")
+})
+
+test("one room's queue survives another room's traffic", async () => {
+	let offline = true
+	const sync = create_sync(async (body) => {
+		if (offline) throw "Couldn't reach /tavla/conversations/a/messages: Failed to fetch"
+		return { conversation: body.conversation, seq: body.conversation === "a" ? 3 : 9 }
+	})
+	await sync.send("a", "the lake photo please", { door: DOOR_PLAIN })
+	// A busy room next door: a send of its own that also drops, a view, and
+	// then a whole drain.
+	await sync.send("b", "morning")
+	sync.view("b", { seq: 9, messages: [], pending: null })
+	assert.equal(sync.owed("a").length, 1)
+	assert.equal(sync.owed("b").length, 1)
+	offline = false
+	assert.deepEqual(await sync.drain(), [])
+	// Each died by its own receipt's view, and neither touched the other.
+	sync.view("a", { seq: 3, messages: [], pending: null })
+	assert.deepEqual(sync.owed("a"), [])
+	assert.deepEqual(sync.owed("b"), [])
+})
+
+test("a box that says 'not now' holds the queue open; a final no closes it", async () => {
+	let reply = () => {
+		throw "Couldn't reach /tavla/v1/chat/completions: Failed to fetch"
+	}
+	const sync = create_sync(async (body) => reply(body))
+	await sync.send("c", "one")
+	assert.equal(sync.owed("c")[0].state, "queued")
+	// The box is answering something else: not a refusal to show, a later.
+	reply = () => {
+		throw "409 Still answering that one. Wait for it, or stop it."
+	}
+	assert.deepEqual(await sync.drain(), [])
+	assert.equal(sync.owed("c")[0].state, "queued", "still owed, still first in line")
+	// The wall, though, is final for this message: it is shown as refused and
+	// the drain never asks again.
+	reply = () => {
+		throw "413 This chat is full (150k tokens). Start a new one, or drop older messages."
+	}
+	const refused = await sync.drain()
+	assert.equal(refused.length, 1)
+	assert.equal(refused[0].id, "c")
+	assert.equal(refused[0].entry.text, "one")
+	assert.match(refused[0].error, /^413/)
+	assert.equal(sync.owed("c")[0].state, "refused")
+	reply = () => {
+		throw "413 still full"
+	}
+	assert.deepEqual(await sync.drain(), [], "nothing queued is left to try")
+})
+
+test("a retry with nothing new to say is not a message, so a dropped transport does not queue it", async () => {
+	const sync = create_sync(async () => {
+		throw "Couldn't reach /tavla/v1/chat/completions: Failed to fetch"
+	})
+	const r = await sync.send("c", null, { anchor: { node: "n1", branch: true } })
+	assert.equal(r.ok, false)
+	assert.equal(r.queued, undefined)
+	assert.deepEqual(sync.owed("c"), [])
+})
+
+test("a status is the box answering; anything else is the transport", () => {
+	// The whole of P8 turns on this fork: the box's own sentence means the text
+	// is the caller's again, and a silent transport means the message is owed.
+	assert.ok(refused("409 Still answering that one. Wait for it, or stop it."))
+	assert.ok(refused("413 This chat is full (150k tokens). Start a new one, or drop older messages."))
+	assert.ok(refused("404 not found"))
+	assert.ok(!refused("Couldn't reach /tavla/conversations/c/messages: Failed to fetch"))
+	assert.ok(!refused(new TypeError("NetworkError when attempting to fetch resource.")))
+	assert.ok(!refused(undefined))
 })
 
 // ── The pending render path ────────────────────────────────────────────

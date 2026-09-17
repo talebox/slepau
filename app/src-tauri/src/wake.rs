@@ -186,6 +186,11 @@ pub async fn once(data: PathBuf, in_front: bool) -> Vec<Notice> {
 	// The inbox, rise-only.
 	let copies = crate::notify::conflict_items(&shell).await;
 	said.extend(budget(&notify, Kind::Conflict, copies, in_front));
+	// A room that turned unread (`docs/tavla.md` §6). The diff itself knows a
+	// first look when it sees one — a device that never held the sidebar
+	// bubbles nothing — so only the window in front says quiet here.
+	let rooms = crate::notify::chat_items(&shell).await;
+	said.extend(budget(&notify, Kind::Chats, rooms, in_front));
 	// No wake is ever spent on a release, but a phone that is awake anyway
 	// may as well ask (docs/notifications.md).
 	let release = crate::notify::update_item(&shell).await;
@@ -389,6 +394,7 @@ mod tests {
 			what: "Groceries".to_owned(),
 			who: Some(who.to_owned()),
 			path: crate::notify::note_path(id),
+			by_box: false,
 		}
 	}
 

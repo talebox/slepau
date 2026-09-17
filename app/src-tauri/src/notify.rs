@@ -8,17 +8,24 @@
 //! write time, and the moment the world moves it lies — so there isn't one
 //! (docs/notifications.md).
 //!
-//! Which is also why the two rows behave differently. A conflict copy is
+//! Which is also why the rows behave differently. A conflict copy is
 //! *answerable*: resolving it empties `views/conflicts` on every device at
-//! once, so the row needs no seen-state at all. "Shared with you" and
-//! "update available" are informational — nothing a person does makes them
-//! go away — so those two keep a told-set, device-local, beside the
+//! once, so the row needs no seen-state at all. A room that turned unread is
+//! the same shape — the member's own watermark is the seen-state, and reading
+//! it clears the bubble — so [`Kind::Chats`] keeps no told-set either. "Shared
+//! with you" and "update available" are informational — nothing a person does
+//! makes them go away — so those two keep a told-set, device-local, beside the
 //! journal.
 //!
 //! The budget is the rest of the file: coalesce two seconds per kind, one
 //! stable id per kind so a second bubble replaces the first, in front means
 //! quiet, signed out says nothing, and **failures say nothing, ever**. A
 //! "couldn't check" bubble is noise about our own plumbing.
+//!
+//! **Chats arrive on a carried wire** (docs/tavla.md §6): tavla's views ride
+//! the secondary connection (`core::TAVLA_STREAM`), so the projection reads
+//! them where they are cached instead of the primary's cache — and a device
+//! that never held the sidebar bubbles nothing at all (§5's fifty-chat case).
 
 use std::{
 	collections::{HashMap, HashSet},
@@ -56,6 +63,15 @@ const TOLD_MAX: usize = 500;
 /// The conflicts inbox, on chunk's socket.
 const CONFLICTS: &str = "views/conflicts";
 
+/// The sidebar — tavla's own view, on the carried secondary connection
+/// (`core::TAVLA_STREAM`), where every room's `unread` and `last` live
+/// (`docs/tavla.md` §3/§5).
+const CONVERSATIONS: &str = "conversations";
+
+/// The box's own placeholder for a chat with nothing said in it yet
+/// (`conversation::view::title`). A sentence about it would name nothing.
+const NEW_CHAT: &str = "New chat";
+
 /// What the node says it has published. Public tier, so this works before
 /// the token is any good (`slepau/talebox/src/release.rs`).
 const LATEST: &str = "/release/latest";
@@ -92,6 +108,15 @@ pub fn notes_path() -> String { island("chunk") }
 /// The conflicts inbox.
 pub fn conflicts_path() -> String { format!("{}/conflicts", island("chunk")) }
 
+/// The chat's own island — where a notice about a room lands. A room is not a
+/// route of its own: the island reads `?c=<id>` from the address bar
+/// (`web/apps/tavla/lib/link.js`), so the path *is* the room's link and the
+/// shell's ordinary delegator carries it (`talebox://open` → an `<a>` click).
+pub fn tavla_path() -> String { island("tavla") }
+
+/// One room, as a link: the island's path and the room it means.
+pub fn chat_path(id: &str) -> String { format!("{}?c={id}", tavla_path()) }
+
 /// One note, open in the editor. `edit/:id` is chunk's route for it
 /// (`web/apps/chunk/Index.svelte`) and the path every other island already
 /// links a note by (`app_href("chunk", "/app/edit/<id>")`).
@@ -107,6 +132,10 @@ pub enum Kind {
 	Shared,
 	Conflict,
 	Update,
+	/// **A room turned unread** (`docs/tavla.md` §6): tavla, every member of
+	/// the room. Answerable like a conflict — the watermark clears it — so it
+	/// keeps no told-set.
+	Chats,
 }
 
 impl Kind {
@@ -116,6 +145,7 @@ impl Kind {
 			Kind::Shared => "shared",
 			Kind::Conflict => "conflict",
 			Kind::Update => "update",
+			Kind::Chats => "chats",
 		}
 	}
 
@@ -130,13 +160,14 @@ impl Kind {
 			Kind::Shared => "talebox-shared",
 			Kind::Conflict => "talebox-conflict",
 			Kind::Update => "talebox-update",
+			Kind::Chats => "talebox-chats",
 		}
 	}
 
 	/// Does this row need a told-set? Only the informational ones. An
 	/// answerable row clears itself the moment it is dealt with, on every
 	/// device at once, because the view is domain truth.
-	pub fn informational(self) -> bool { !matches!(self, Kind::Conflict) }
+	pub fn informational(self) -> bool { !matches!(self, Kind::Conflict | Kind::Chats) }
 
 	/// Where a click lands when the sentence is about several things: a
 	/// list has one place to look.
@@ -145,6 +176,7 @@ impl Kind {
 			Kind::Shared => notes_path(),
 			Kind::Conflict => conflicts_path(),
 			Kind::Update => home_path(),
+			Kind::Chats => tavla_path(),
 		}
 	}
 }
@@ -152,14 +184,20 @@ impl Kind {
 /// One thing worth saying, before the voice gets hold of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
-	/// What the told-set remembers it by — a note id, a version.
+	/// What the told-set remembers it by — a note id, a version, a room.
 	pub key: String,
-	/// The note's title, or the version. Never an id.
+	/// The note's title, the version, or the room — never an id.
 	pub what: String,
-	/// Whose it is, where the view says so.
+	/// Whose it is, where the view says so: the sharer, the other side of a
+	/// copy, or who spoke last in a room.
 	pub who: Option<String>,
 	/// Where a click lands, in the shell's own paths.
 	pub path: String,
+	/// Did the **box** say it? Only a chat row can answer — its `last` names the
+	/// speaker, and the room's own people tell the box apart from them
+	/// (`docs/tavla.md` §8: the box *finished*, a person *wrote*). Every other
+	/// row is about a thing, not a voice.
+	pub by_box: bool,
 }
 
 /// A composed sentence, on its way to whoever delivers.
@@ -195,6 +233,19 @@ fn compose(kind: Kind, items: &[Item]) -> Option<Notice> {
 				.map(|who| format!("Yours and {who}'s, side by side.")),
 		),
 		(Kind::Conflict, n) => (format!("{n} notes came back as copies."), None),
+		// `Lyra finished in Groceries.` · `Anna wrote in the kitchen.` — the
+		// box's own last word, or a person's, and the room both happened in.
+		(Kind::Chats, 1) => (
+			match (&first.who, first.by_box) {
+				(Some(who), true) => format!("{who} finished in {}.", first.what),
+				(Some(who), false) => format!("{who} wrote in {}.", first.what),
+				// Nobody the view could name: the room is still worth naming,
+				// and "finished" would claim the box answered.
+				(None, _) => format!("Someone wrote in {}.", first.what),
+			},
+			None,
+		),
+		(Kind::Chats, n) => (format!("{n} chats have new messages."), None),
 		(Kind::Update, _) => (
 			format!("Talebox {} is out.", first.what),
 			Some(format!("You're on {}.", env!("CARGO_PKG_VERSION"))),
@@ -634,6 +685,7 @@ pub fn shared_from(id: &str, view: &str, me: Option<&str>) -> Option<Item> {
 		what: title_of(&view).unwrap_or_else(|| "A note".to_owned()),
 		who: Some(owner.to_owned()),
 		path: note_path(id),
+		by_box: false,
 	})
 }
 
@@ -718,6 +770,7 @@ pub fn risen(
 				what: copy_title(row),
 				who: other_side(me, mine, of.and_then(&original).as_deref()),
 				path: conflicts_path(),
+				by_box: false,
 			})
 		})
 		.collect()
@@ -751,6 +804,127 @@ fn other_side(
 		}
 	}
 	None
+}
+
+/// The chat's rooms that turned unread, spoken (`docs/tavla.md` §6).
+///
+/// Nothing is held here: reading the room advances the member's watermark,
+/// the box's next `conversations` view says `unread: false`, and the bubble
+/// clears with the dot — which is why this row keeps no told-set.
+pub async fn chats<R: Runtime>(app: &AppHandle<R>) {
+	let Some(shell) = app.try_state::<Arc<Shell>>() else {
+		return;
+	};
+	let items = chat_items(&shell.inner().clone()).await;
+	say(app, Kind::Chats, items);
+}
+
+/// [`chats`] with nobody to speak through: the re-read, the diff, and the
+/// rooms it found. A wake has no `AppHandle` (`crate::wake`), and this is the
+/// half that never needed one.
+///
+/// The sidebar rides tavla's **secondary** connection, so this asks that
+/// handle and reads that cache — and a box with no `tavla` stream carried
+/// (a cold phone wake, `Shell::start_alone`) answers nothing at all rather
+/// than somebody else's view.
+pub(crate) async fn chat_items(shell: &Arc<Shell>) -> Vec<Item> {
+	let Some(handle) = shell.handle_for(crate::core::TAVLA_STREAM) else {
+		return Vec::new();
+	};
+	let held = shell.cached_for(crate::core::TAVLA_STREAM, CONVERSATIONS);
+	let now = match handle.request(CONVERSATIONS, None).await {
+		Ok(Some(v)) => v,
+		// Failures say nothing, ever.
+		_ => return Vec::new(),
+	};
+	shell.cache_set_from_node_for(crate::core::TAVLA_STREAM, CONVERSATIONS, &now);
+	let risen = turned_unread(held.as_deref(), &now);
+	if !risen.is_empty() {
+		// On disk at once — but only when there is something to remember: the
+		// *device's* memory of which rooms it already knew is what keeps a fresh
+		// install from bubbling fifty chats, and a crash before the next flush
+		// would forget what it just learned.
+		shell.cache_flush();
+	}
+	risen
+}
+
+/// **A room this device already knew, now unread** — the diff the chat row is
+/// written for (`docs/tavla.md` §5/§6), and nothing else.
+///
+/// `held` is what this device's cache said a moment ago: a room absent from it
+/// was never known here, so it is a dot and never a bubble — a fresh install
+/// shows fifty dots and no storm, and so does a device that wakes to a
+/// week-old household. A room that was *already* unread is not news either:
+/// the dot has been saying it all along.
+pub fn turned_unread(held: Option<&str>, now: &str) -> Vec<Item> {
+	let rows = |v: &str| serde_json::from_str::<Vec<Value>>(v).unwrap_or_default();
+	// Never held the sidebar at all: this device has no idea what it knew, and
+	// a first look is a first sync — dots, never bubbles.
+	let Some(held) = held.map(rows) else {
+		return Vec::new();
+	};
+	let before: HashMap<&str, bool> = held
+		.iter()
+		.filter_map(|row| {
+			let id = row.get("id").and_then(Value::as_str)?;
+			let unread = row.get("unread").and_then(Value::as_bool).unwrap_or(false);
+			Some((id, unread))
+		})
+		.collect();
+	let rows_now = rows(now);
+	rows_now
+		.iter()
+		.filter_map(|row| {
+			let id = row.get("id").and_then(Value::as_str)?;
+			if row.get("unread").and_then(Value::as_bool) != Some(true) {
+				return None;
+			}
+			// Not a room this device knew, or one it already saw unread.
+			if *before.get(id)? {
+				return None;
+			}
+			Some(chat_item(row, id))
+		})
+		.collect()
+}
+
+/// One row of the sidebar as something sayable (`docs/tavla.md` §8): the room,
+/// who spoke last, and whether that was the box.
+fn chat_item(row: &Value, id: &str) -> Item {
+	let last = row.get("last");
+	let who = last
+		.and_then(|l| l.get("name"))
+		.and_then(Value::as_str)
+		.unwrap_or("")
+		.trim()
+		.to_owned();
+	// The room's own people (`Summary::members`, with the member among them).
+	// Anyone else who can speak here is the box — it is in every room (§0) —
+	// and that is the one thing a sentence must not get backwards.
+	let people: Vec<&str> = row
+		.get("members")
+		.and_then(Value::as_array)
+		.map(|m| m.iter().filter_map(Value::as_str).collect())
+		.unwrap_or_default();
+	let title = row
+		.get("title")
+		.and_then(Value::as_str)
+		.unwrap_or("")
+		.trim();
+	Item {
+		key: id.to_owned(),
+		// "New chat" is the box's placeholder for a room with nothing said in
+		// it (`conversation::view::title`) — in a sentence it names nothing.
+		what: if title.is_empty() || title == NEW_CHAT {
+			"a chat".to_owned()
+		} else {
+			title.to_owned()
+		},
+		who: (!who.is_empty()).then(|| who.clone()),
+		by_box: !who.is_empty() && !people.contains(&who.as_str()),
+		path: chat_path(id),
+	}
 }
 
 /// Is there a newer build than this one? `GET /release/latest` is public
@@ -808,6 +982,7 @@ pub fn newer(document: &str, running: &str) -> Option<Item> {
 		what: version,
 		who: None,
 		path: home_path(),
+		by_box: false,
 	})
 }
 
@@ -816,17 +991,28 @@ pub fn newer(document: &str, running: &str) -> Option<Item> {
 static WALK_PENDING: AtomicBool = AtomicBool::new(false);
 
 /// A resource ping from the node, which is the only event this whole
-/// feature runs on. `chunks` — chunk's own, already scoped to the people it
-/// concerns — buys a mirror walk and a look at the inbox, debounced, so a
-/// paste of ten notes is one walk two seconds after the last of them.
+/// feature runs on.
 ///
-/// The walk is not only for the notice: it is what keeps offline reads
-/// fresh while the window is hidden, which is the other half of what a
-/// desktop that stays up is for.
+/// `chunks` — chunk's own, already scoped to the people it concerns — buys a
+/// mirror walk and a look at the inbox, debounced, so a paste of ten notes is
+/// one walk two seconds after the last of them. The walk is not only for the
+/// notice: it is what keeps offline reads fresh while the window is hidden,
+/// which is the other half of what a desktop that stays up is for.
+///
+/// `conversations` / `conversations/<id>` — tavla's, on the carried secondary
+/// connection — buys a look at the sidebar (`docs/tavla.md` §6). Nothing else
+/// pings under those names, and every other resource is nobody's news.
 pub fn ping<R: Runtime>(app: &AppHandle<R>, resource: &str) {
-	if resource != "chunks" {
-		return;
+	if resource == "chunks" {
+		walk_and_inbox(app);
+	} else if resource == CONVERSATIONS || resource.starts_with("conversations/") {
+		look_at_chats(app);
 	}
+}
+
+/// A ping arrived for chunk's things: the mirror, then the inbox, two seconds
+/// after the last of the burst.
+fn walk_and_inbox<R: Runtime>(app: &AppHandle<R>) {
 	if WALK_PENDING.swap(true, Ordering::SeqCst) {
 		return;
 	}
@@ -836,6 +1022,22 @@ pub fn ping<R: Runtime>(app: &AppHandle<R>, resource: &str) {
 		WALK_PENDING.store(false, Ordering::SeqCst);
 		crate::core::resync(app.clone()).await;
 		conflicts(&app).await;
+	});
+}
+
+/// A room moved: one look at the sidebar, on the same window, so a room that
+/// turns unread in the middle of a turn's pings is one sentence and not four.
+static CHATS_PENDING: AtomicBool = AtomicBool::new(false);
+
+fn look_at_chats<R: Runtime>(app: &AppHandle<R>) {
+	if CHATS_PENDING.swap(true, Ordering::SeqCst) {
+		return;
+	}
+	let app = app.clone();
+	tokio::spawn(async move {
+		tokio::time::sleep(WINDOW).await;
+		CHATS_PENDING.store(false, Ordering::SeqCst);
+		chats(&app).await;
 	});
 }
 
@@ -872,6 +1074,7 @@ mod tests {
 			what: "Groceries".to_owned(),
 			who: Some(who.to_owned()),
 			path: note_path(id),
+			by_box: false,
 		}
 	}
 
@@ -909,6 +1112,7 @@ mod tests {
 			what: "Groceries".to_owned(),
 			who: Some("anna".to_owned()),
 			path: conflicts_path(),
+			by_box: false,
 		};
 		assert!(notify.offer(Kind::Conflict, vec![copy.clone()]));
 		notify.flush(Kind::Conflict);
@@ -963,6 +1167,7 @@ mod tests {
 			what: "Groceries".to_owned(),
 			who: Some("anna".to_owned()),
 			path: conflicts_path(),
+			by_box: false,
 		}]);
 		notify.flush(Kind::Conflict);
 		let said = heard.0.mlock();
@@ -981,6 +1186,7 @@ mod tests {
 			what: "Groceries".to_owned(),
 			who: None,
 			path: conflicts_path(),
+			by_box: false,
 		};
 		notify.offer(Kind::Conflict, vec![
 			copy("babab_dabab"),
@@ -1107,5 +1313,168 @@ mod tests {
 		assert_eq!(printed["title"], "anna shared a note with you.");
 		assert_eq!(printed["body"], Value::Null);
 		assert_eq!(printed["path"], "/app/chunk/edit/babab_dabab");
+	}
+
+	// ── Chats (`docs/tavla.md` §6) ─────────────────────────────────────
+
+	/// One `Summary` row as the box answers it, unread.
+	fn chat_row(id: &str, title: &str, who: &str, people: &[&str]) -> Value {
+		serde_json::json!({
+			"id": id,
+			"title": title,
+			"unread": true,
+			"members": people,
+			"last": { "author": who, "name": who, "preview": "…", "at": 1 },
+		})
+	}
+
+	fn chat(id: &str, title: &str, who: &str, people: &[&str]) -> Item {
+		chat_item(&chat_row(id, title, who, people), id)
+	}
+
+	#[test]
+	fn the_chat_paths_are_the_shells_own() {
+		assert_eq!(tavla_path(), "/app/tavla");
+		// A room is a query on the island and never a route of its own — the
+		// island reads it back out of the address bar
+		// (`web/apps/tavla/lib/link.js`, `room_in`).
+		assert_eq!(chat_path("babab_dabab"), "/app/tavla?c=babab_dabab");
+	}
+
+	#[test]
+	fn the_chat_sentence_names_the_room_and_the_voice() {
+		let finished = compose(Kind::Chats, &[chat("c", "Groceries", "Lyra", &[
+			"me", "anna",
+		])])
+		.unwrap();
+		assert_eq!(finished.title, "Lyra finished in Groceries.");
+		assert_eq!(finished.body, None);
+		assert_eq!(finished.path, "/app/tavla?c=c");
+
+		let wrote = compose(Kind::Chats, &[chat("c", "the kitchen", "anna", &[
+			"me", "anna",
+		])])
+		.unwrap();
+		assert_eq!(wrote.title, "anna wrote in the kitchen.");
+
+		// Nobody the view could name: the room is still worth naming, and the
+		// verb must not claim the box answered.
+		let mut nameless = chat("c", "Groceries", "anna", &["me", "anna"]);
+		nameless.who = None;
+		nameless.by_box = true;
+		assert_eq!(
+			compose(Kind::Chats, &[nameless]).unwrap().title,
+			"Someone wrote in Groceries."
+		);
+	}
+
+	#[test]
+	fn the_box_finished_and_a_person_wrote() {
+		// The room's people are its `members`. The box is not one of them — it
+		// is in every room without being a person in it (§0) — and that is the
+		// whole distinction a sentence turns on.
+		assert!(chat("c", "Groceries", "Lyra", &["me", "anna"]).by_box);
+		assert!(!chat("c", "Groceries", "anna", &["me", "anna"]).by_box);
+		// Its own chat: one person, so the box's answers stand out from theirs.
+		assert!(chat("c", "Groceries", "Lyra", &["me"]).by_box);
+		assert!(!chat("c", "Groceries", "me", &["me"]).by_box);
+	}
+
+	#[test]
+	fn a_room_with_no_name_of_its_own_is_still_a_place() {
+		// "New chat" is the box's placeholder (`conversation::view::title`): in
+		// a sentence it says nothing, and the room is named generically instead.
+		assert_eq!(chat("c", "New chat", "anna", &["me"]).what, "a chat");
+		assert_eq!(chat("c", "", "anna", &["me"]).what, "a chat");
+		assert_eq!(chat("c", "Groceries", "anna", &["me"]).what, "Groceries");
+	}
+
+	#[test]
+	fn several_rooms_are_counted_and_the_click_opens_the_chat() {
+		let one = chat("babab_dabab", "Groceries", "anna", &["me", "anna"]);
+		let two = chat("dabab_babab", "the kitchen", "anna", &["me", "anna"]);
+		let notice = compose(Kind::Chats, &[one.clone(), two]).unwrap();
+		assert_eq!(notice.title, "2 chats have new messages.");
+		assert_eq!(notice.body, None);
+		assert_eq!(notice.path, "/app/tavla", "several rooms: the chat itself");
+		// One room: the sentence names it, and the click lands in it.
+		assert_eq!(
+			compose(Kind::Chats, &[one]).unwrap().path,
+			"/app/tavla?c=babab_dabab"
+		);
+	}
+
+	#[test]
+	fn a_room_this_device_never_held_is_a_dot_never_a_bubble() {
+		// §5's fifty-chat case: a fresh install (or a cache from before the
+		// sidebar carried `unread`) has no idea which rooms it knew, and every
+		// row it meets is a dot. Two of them, so the count would be two.
+		let rows = r#"[
+			{"id":"babab_dabab","title":"Groceries","unread":true,"members":["me"]},
+			{"id":"dabab_babab","title":"the kitchen","unread":true,"members":["me"]}
+		]"#;
+		assert!(
+			turned_unread(None, rows).is_empty(),
+			"a first look is a first sync"
+		);
+		assert!(
+			turned_unread(Some("[]"), rows).is_empty(),
+			"an empty cache knew nothing either"
+		);
+	}
+
+	#[test]
+	fn only_a_room_that_was_known_and_turned_unread_is_news() {
+		let before = r#"[
+			{"id":"babab_dabab","title":"Groceries","unread":false,"members":["me"]},
+			{"id":"dabab_babab","title":"the kitchen","unread":true,"members":["me","anna"]}
+		]"#;
+		let now = r#"[
+			{"id":"babab_dabab","title":"Groceries","unread":true,"members":["me"],
+			 "last":{"author":"assistant","name":"Lyra","preview":"…","at":3}},
+			{"id":"dabab_babab","title":"the kitchen","unread":true,"members":["me","anna"],
+			 "last":{"author":"anna","name":"anna","preview":"…","at":2}},
+			{"id":"kabab_dabad","title":"Trip","unread":true,"members":["me","anna"],
+			 "last":{"author":"anna","name":"anna","preview":"…","at":4}}
+		]"#;
+		let risen = turned_unread(Some(before), now);
+		assert_eq!(risen.len(), 1, "one room rose, and only one");
+		assert_eq!(risen[0].key, "babab_dabab");
+		assert_eq!(risen[0].what, "Groceries");
+		assert_eq!(risen[0].who.as_deref(), Some("Lyra"));
+		assert!(risen[0].by_box);
+		assert_eq!(risen[0].path, "/app/tavla?c=babab_dabab");
+		// The room already unread has had a dot all along; the one never held
+		// is a dot too. Neither is a bubble.
+		assert!(!risen.iter().any(|i| i.key == "dabab_babab"));
+		assert!(!risen.iter().any(|i| i.key == "kabab_dabad"));
+	}
+
+	#[test]
+	fn a_chat_keeps_no_seen_state_either() {
+		// The watermark is the seen-state (`docs/tavla.md` §5): a room read and
+		// then unread again is news again, and the told-set must not swallow it.
+		let (notify, heard) = notifier();
+		let room = chat("babab_dabab", "Groceries", "anna", &["me", "anna"]);
+		assert!(notify.offer(Kind::Chats, vec![room.clone()]));
+		notify.flush(Kind::Chats);
+		assert!(notify.offer(Kind::Chats, vec![room]));
+		notify.flush(Kind::Chats);
+		assert_eq!(heard.0.mlock().len(), 2);
+	}
+
+	#[test]
+	fn a_chat_record_keeps_its_shape() {
+		let notice = compose(Kind::Chats, &[chat("babab_dabab", "Groceries", "anna", &[
+			"me", "anna",
+		])])
+		.unwrap();
+		let printed = notice.record();
+		assert_eq!(printed["event"], "notice");
+		assert_eq!(printed["kind"], "chats");
+		assert_eq!(printed["id"], "talebox-chats");
+		assert_eq!(printed["title"], "anna wrote in Groceries.");
+		assert_eq!(printed["body"], Value::Null);
+		assert_eq!(printed["path"], "/app/tavla?c=babab_dabab");
 	}
 }

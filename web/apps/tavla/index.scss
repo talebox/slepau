@@ -458,9 +458,23 @@ header {
 				max-width: 90%;
 			}
 
-			// The ghost: sent, not yet the box's word (docs/tavla_sync.md).
+			// The ghost: said here, not yet the box's word (docs/tavla_sync.md).
 			&.sending {
 				animation: sending-pulse 1.6s ease-in-out infinite;
+			}
+
+			// A send the transport never carried (docs/tavla.md §9, P8): it waits
+			// to be drained, so it holds still — quiet, never an error.
+			&.waiting {
+				opacity: 0.8;
+			}
+
+			// The box said no, with a sentence (the room's toast says it). The
+			// words stay: they were the person's, whatever the box answered.
+			&.failed {
+				opacity: 0.8;
+				outline: 1px dashed var(--border, #526980);
+				outline-offset: 2px;
 			}
 		}
 	}

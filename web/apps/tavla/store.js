@@ -23,9 +23,11 @@
  * localStorage (lib/storage.js) is a boot seed, never the truth.
  */
 import { writable, derived, get } from "svelte/store"
+import { globalHistory } from "routing"
 
 import { SocketDB } from "../../common/stores/socket"
-import { make_socket } from "../../common/stores/bridge"
+import { make_socket, in_app, pending$ } from "../../common/stores/bridge"
+import { app_base } from "@utils/base"
 import { fetchE, fetchJson, post_progress } from "@utils/network"
 import { user_promise } from "@stores/user"
 import { create_sync, as_message } from "./lib/sync.js"
@@ -33,10 +35,16 @@ import { create_tray } from "./lib/attach.js"
 import { load_cache, save_cache } from "./lib/storage.js"
 import { mint_id } from "./lib/ids.js"
 import { DOOR_PLAIN, door, members_of, others, room_title, row_unread, assistant_in } from "./lib/rooms.js"
-import { create_marks } from "./lib/read.js"
+import { create_marks, in_front } from "./lib/read.js"
+import { room_href, room_in } from "./lib/link.js"
+import { create_chats } from "./lib/notices.js"
+import { create_tab } from "./lib/tab.js"
 
 const DEFAULT_EFFORT = "high"
 const API = "/tavla"
+/** Where this island lives — `/app/tavla` in the shell, and the same answer
+ *  the shell routes by (`web/common/utils/base.js`). */
+const BASE = app_base("tavla")
 
 // ── The cache: last-known, saved a beat after anything changes ─────────
 const cache = load_cache()
@@ -85,11 +93,48 @@ function on_view(id, v) {
 	schedule_cache()
 }
 
-/** The open conversation's id, or null for a new chat. */
-export const current_id = writable(cache.current_id)
+/** The open conversation's id, or null for a new chat. A room in the address
+ *  bar wins over the cache: a notice's click is a link, and the link says
+ *  where it meant to go (`lib/link.js`). */
+export const current_id = writable(room_in(location.search) ?? cache.current_id)
+/** The first run of the subscriber is the store's own boot, not a move: an
+ *  address bar written *during* the island's mount would wake the shell's
+ *  seam before there is an island to be on. */
+let booted = false
 current_id.subscribe((id) => {
 	cache.current_id = id
 	schedule_cache()
+	if (booted) keep_room(id)
+	booted = true
+})
+
+/**
+ * The address bar names the room on screen, and follows every switch: a
+ * notice's link is this app's one deep link (`docs/tavla.md` §6), so what is
+ * in the bar is what is in front of you — and "copy link address" links to
+ * the room, not to whatever was open when it was copied.
+ *
+ * `replaceState`, never `push`: the back button is the page's, and the drawer
+ * is not the browser's history. The island is mounted whenever this runs (a
+ * switch is a click in it), so the shell's seam no-ops on `cross`.
+ */
+function keep_room(id) {
+	try {
+		const want = room_href(location.pathname, id)
+		if (want === location.pathname + location.search) return
+		history.replaceState(history.state, "", want)
+	} catch {}
+}
+
+/**
+ * A notice clicked while this island is already open: the shell moves the URL
+ * (the bridge clicks an `<a href>` — `app/src/bridge.js`), and the room in it
+ * is the ask. A crossing *to* tavla reads the same query at boot, just above.
+ */
+globalHistory.listen(({ location: at }) => {
+	if (!at || at.pathname !== BASE) return
+	const id = room_in(at.search)
+	if (id && id !== get(current_id)) switch_chat(id)
 })
 
 /**
@@ -118,12 +163,37 @@ export const transcript = derived(
 	null,
 )
 
+// ── Notifications (`docs/tavla.md` §6) ─────────────────────────────────
+/**
+ * The tab's own voice: the count, the favicon dot, and — where the browser
+ * allows one and nobody is looking — a bubble. The budget (which room is worth
+ * one, in whose words, coalesced how) is `lib/notices.js` and is tested bare.
+ *
+ * **Not in the app.** Inside the shell there is no tab, and `notify.rs` is the
+ * voice there: it reads the same `conversations` view over the core's own
+ * tavla wire, so a second bubble raised here would be the same sentence twice.
+ */
+const chats = in_app
+	? null
+	: create_chats({
+			// What this device already held — the bubble budget's floor
+			// (`docs/tavla.md` §5): a room with no cache entry is a dot, never a
+			// bubble, so a fresh install shows dots and not a storm.
+			knew: cache.conversations,
+			speak: create_tab({ open: (id) => id && switch_chat(id) }),
+			open: () => get(current_id),
+			front: in_front,
+		})
+
 // ── Reactive views for the components ──────────────────────────────────
 /** Sidebar rows: `{ id, title, updated (ms), running }`, newest first. */
 export const conversations = derived(conversations_view, ($rows) => {
 	const rows = Array.isArray($rows) ? $rows : []
 	cache.conversations = rows
 	schedule_cache()
+	// The same view the drawer draws is the one the notice reads: the count,
+	// the bubble and the dot can never disagree (docs/tavla.md §5/§6).
+	chats?.view(rows)
 	return rows.map((c) => ({ ...c, updated: (c.updated || 0) * 1000 }))
 })
 
@@ -134,14 +204,33 @@ export const busy = derived(
 	([$t, $ghosts, $id]) => !!$id && (!!$t?.pending || $ghosts.has($id)),
 )
 
-/** The log: the view's messages, then `pending` as a message, then the
- *  ghost. Every message is rendered as the box composed it. */
+/** The log: the view's messages, then `pending` as a message, then what this
+ *  device still owes the box, then the send on the wire. Every message is
+ *  rendered as the box composed it — the owed ones as the device holds them. */
 export const messages = derived(
-	[transcript, sync.ghosts$, current_id],
-	([$t, $ghosts, $id]) => {
+	[transcript, sync.ghosts$, sync.owed$, current_id],
+	([$t, $ghosts, $owed, $id]) => {
 		if (!$id) return []
 		const out = [...($t?.messages || [])]
 		if ($t?.pending) out.push(as_message($t.pending))
+		// Offline sends (`docs/tavla.md` §9, P8): the message the transport never
+		// answered, in its own words, marked queued — quiet, never an error. A
+		// refused one stays too (the box said no; the words are still the
+		// person's), marked as not sent.
+		for (const entry of $owed.get($id) || []) {
+			out.push({
+				role: "user",
+				content: entry.text,
+				attachments: entry.attachments,
+				ghost: true,
+				// Its own key on screen: several messages may be owed at once, and
+				// the box's dedupe id is already the one name each will be retried
+				// under (`lib/sync.js`).
+				client_id: entry.client_id,
+				queued: entry.state === "queued",
+				failed: entry.state === "refused",
+			})
+		}
 		const ghost = $ghosts.get($id)
 		if (ghost)
 			out.push({
@@ -149,6 +238,7 @@ export const messages = derived(
 				content: ghost.text,
 				attachments: ghost.attachments,
 				ghost: true,
+				client_id: ghost.client_id,
 			})
 		return out
 	},
@@ -540,14 +630,50 @@ export async function delete_chat(id) {
 }
 
 // ── Turns ─────────────────────────────────────────────────────────────────
-/** A turn on the box: sync's send, with the toast on failure. */
+/** A turn on the box: sync's send, with the toast on failure. A send the
+ *  transport dropped is not a failure to shout about — it is owed, and the
+ *  log shows it queued (`docs/tavla.md` §9, P8). */
 function run(id, text, extra) {
 	set_in(errors, id, undefined)
 	return sync.send(id, text, extra).then((r) => {
-		if (!r.ok) send_failed(id, r.error)
+		if (!r.ok && !r.queued) send_failed(id, r.error)
 		return r
 	})
 }
+
+// ── The queue (`docs/tavla.md` §9, P8) ────────────────────────────────────
+/**
+ * Drain what the transport dropped. Four moments ask: the socket's own
+ * reconnect (`SocketDB` heals the connection; this heals the messages that
+ * were riding it), the browser's `online`, the core saying the family is
+ * reachable again (the app's own "you're back" — its bridge socket never
+ * closes), and a turn ending — a queued message behind a one-to-one's "still
+ * answering" waits exactly that long.
+ *
+ * A refusal lands in the room it belongs to (`fail`, the same slot a live
+ * failure uses); the entry itself stays in the log, marked not sent, so the
+ * words never vanish.
+ */
+async function drain() {
+	for (const { id, error } of await sync.drain()) fail(id, error)
+}
+
+socket.status$.subscribe((why) => {
+	if (!why) drain()
+})
+if (typeof window !== "undefined") window.addEventListener("online", () => drain())
+// **In the app the browser's `online` never fires and the bridge's socket never
+// closes** — it reports *open* as soon as it exists, because "offline" there is
+// the core's business (`bridge.js`). So the queue also drains when the core says
+// the family is reachable again, which is the only "you're back" the app has.
+pending$.subscribe((p) => {
+	if (p.state === "ok") drain()
+})
+let was_busy = false
+busy.subscribe((b) => {
+	if (was_busy && !b) drain()
+	was_busy = b
+})
 
 // ── The composer's files ──────────────────────────────────────────────
 // The bytes never ride the chat POST: a file goes to kurji as a media
@@ -621,7 +747,9 @@ export async function send(text) {
 		assistant: who.assistant,
 	})
 	const sent = await run(id, text, extra)
-	if (!sent?.ok) tray.restore(files)
+	// A queued message keeps its files: they ride the message the device still
+	// owes, and handing them back to the tray would attach them twice.
+	if (!sent?.ok && !sent?.queued) tray.restore(files)
 	return sent
 }
 

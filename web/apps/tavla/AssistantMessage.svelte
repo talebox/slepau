@@ -1,7 +1,8 @@
 <script>
 	import { onDestroy } from "svelte"
 	import PassedSince from "@comps/PassedSince.svelte"
-	import { busy, retry, delete_message } from "./store.js"
+	import UserImg from "@comps/UserImg.svelte"
+	import { busy, retry, delete_message, in_room } from "./store.js"
 	import { has_running_tool } from "./lib/parts.js"
 	import { render_md_blocks } from "./lib/markdown.js"
 	import { create_reveal } from "./lib/reveal.js"
@@ -138,6 +139,15 @@
 </script>
 
 <article class="msg assistant">
+	{#if $in_room && msg.name}
+		<!-- **Who said it** (`docs/tavla.md` §0): in a room the box's words are
+		     attributed like anybody's, under the name the view already carries
+		     (`name` — its own; a device never reads a knob for it). -->
+		<span class="who">
+			<UserImg size={16} user={msg.name} />
+			<span>{msg.name}</span>
+		</span>
+	{/if}
 	{#each shown_parts as part, pi}
 		{#if part.kind === "reasoning"}
 			<details class="reasoning" bind:open={reasoning_open}>
@@ -274,7 +284,11 @@
 			{#if msg.content}
 				<button title="Copy raw markdown" on:click={copy}>{copied ? "✓" : "⧉"}</button>
 			{/if}
-			<button title="Retry" on:click={() => retry(msg)} disabled={$busy}>↻</button>
+			<!-- Retry is the assistant's-chat's (`docs/tavla.md` §2): in a room it
+			     would fork a history that is everybody's. Drop stays. -->
+			{#if !$in_room}
+				<button title="Retry" on:click={() => retry(msg)} disabled={$busy}>↻</button>
+			{/if}
 			<button
 				title="Delete from this conversation"
 				on:click={() => delete_message(msg)}
@@ -294,6 +308,17 @@
 </article>
 
 <style>
+	/* The speaker's name, above its own words — a room's messages are several
+	   voices', and a name is what tells them apart. */
+	.who {
+		display: flex;
+		align-items: center;
+		gap: 0.3rem;
+		align-self: flex-start;
+		font-size: 0.72rem;
+		opacity: 0.55;
+	}
+
 	/* The stamp is quiet: always in the DOM — so nothing jumps when it fades in
 	   — and it arrives with the hover that already brings the action row. */
 	.at {

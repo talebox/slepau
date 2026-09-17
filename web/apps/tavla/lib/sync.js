@@ -20,8 +20,19 @@
  * upload is the composer's business (`attach.js`), and what reaches here is
  * already landed. The ghost echoes them too, so the message you just sent
  * looks the same before and after the box's word.
+ *
+ * **Two doors, one discipline.** Which door a message takes is the room's
+ * rule (`lib/rooms.js`, `store.js`), never this file's: a plain message in a
+ * room takes the plain message door (`POST /conversations/{id}/messages`,
+ * `{text, attachments}`, no model) and a mention — or anything at all in the
+ * assistant's own chat — takes the OpenAI door. Both answer the same receipt
+ * (`202 {conversation, seq}`), so the ghost dies by the same rule whichever
+ * door it went through, and `seq` is the only thing either of them means to a
+ * device.
  */
 import { get, writable } from "svelte/store"
+
+import { DOOR_PLAIN, DOOR_TURN } from "./rooms.js"
 
 /** The wire's idea of a file: the record's id, and the name to show. The
  *  log's own shape is the box's view (`{id, name, url, image}`), which the
@@ -38,8 +49,8 @@ export function as_message(pending) {
 
 /**
  * One device's sync state: the view held and the ghost, per conversation.
- * `post` is the one way out (store.js passes the chat POST; tests pass a
- * fake box).
+ * `post(body, door)` is the one way out (store.js routes the door to its url;
+ * tests pass a fake box).
  */
 export function create_sync(post) {
 	/** id → the transcript view held (rules 1 + 2). */
@@ -75,31 +86,36 @@ export function create_sync(post) {
 	 * `text` null is a turn with nothing new to say (a retry): no ghost.
 	 * `extra.attachments` is the log's list of files (`{id, name, url,
 	 * image}`); the wire takes the id and the name.
+	 * `extra.door` is [`DOOR_TURN`] or [`DOOR_PLAIN`] (`lib/rooms.js`): the
+	 * first is the OpenAI door and carries `messages`/`detach`, the second is
+	 * a person's message and carries the words alone — and neither is this
+	 * file's to choose. `extra.members`/`extra.assistant` are the room a chat
+	 * is *born* with (`docs/tavla.md` §1): they ride the body that mints a
+	 * conversation, whichever door it takes, and the box ignores them on one
+	 * it already holds.
 	 * Resolves `{ ok: true, id, seq }`, or `{ ok: false, id, error }` with
 	 * the ghost gone — the text is the caller's to hand back.
 	 */
 	async function send(id, text, extra = {}) {
-		const { attachments = [], ...rest } = extra
+		const { attachments = [], door = DOOR_TURN, members, assistant, ...rest } = extra
 		if (text != null) set_in(ghosts$, id, { text, attachments, seq: null })
-		const body = {
-			messages:
-				text != null
-					? [
-						{
-							role: "user",
-							content: text,
-							...(attachments.length
-								? { attachments: attachments.map(wire_file) }
-								: {}),
-						},
-					]
-					: [],
-			conversation: id,
-			detach: true,
-			...rest,
+		const files = attachments.length ? { attachments: attachments.map(wire_file) } : {}
+		const room = {
+			...(members ? { members } : {}),
+			...(assistant === undefined ? {} : { assistant }),
 		}
+		const body =
+			door === DOOR_PLAIN
+				? { text: text ?? "", conversation: id, ...files, ...room }
+				: {
+					messages: text != null ? [{ role: "user", content: text, ...files }] : [],
+					conversation: id,
+					detach: true,
+					...room,
+					...rest,
+				}
 		try {
-			const reply = await post(body)
+			const reply = await post(body, door)
 			const g = get(ghosts$).get(id)
 			if (text != null && g && g.seq == null) {
 				// The view may have raced the receipt: the death check runs now.

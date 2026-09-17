@@ -27,10 +27,13 @@ import { writable, derived, get } from "svelte/store"
 import { SocketDB } from "../../common/stores/socket"
 import { make_socket } from "../../common/stores/bridge"
 import { fetchE, fetchJson, post_progress } from "@utils/network"
+import { user_promise } from "@stores/user"
 import { create_sync, as_message } from "./lib/sync.js"
 import { create_tray } from "./lib/attach.js"
 import { load_cache, save_cache } from "./lib/storage.js"
 import { mint_id } from "./lib/ids.js"
+import { DOOR_PLAIN, door, members_of, others, room_title, row_unread, assistant_in } from "./lib/rooms.js"
+import { create_marks } from "./lib/read.js"
 
 const DEFAULT_EFFORT = "high"
 const API = "/tavla"
@@ -61,8 +64,16 @@ const conversations_view = socket.subscribeTo("conversations", { init_with: cach
 const user_view = socket.subscribeTo("user", { init_with: cache.user })
 
 // ── The rules ──────────────────────────────────────────────────────────
-const sync = create_sync((body) =>
-	fetchJson(`${API}/v1/chat/completions`, { body }).then((r) => r.json()),
+// `post(body, door)` is the one way out, and the door is the room's rule
+// (`lib/rooms.js`): a plain message in a room goes to the plain message door
+// — no model at all — and an addressed one (a mention, or anything in the
+// assistant's own chat) to the OpenAI door, which is what starts a turn. Both
+// answer the same receipt, so rule 4 does not care which one it was.
+const sync = create_sync((body, way) =>
+	(way === DOOR_PLAIN
+		? fetchJson(`${API}/conversations/${body.conversation}/messages`, { body })
+		: fetchJson(`${API}/v1/chat/completions`, { body })
+	).then((r) => r.json()),
 )
 
 /** A view arrived (socket or a PATCH reply — one door). Accepted views
@@ -142,6 +153,121 @@ export const messages = derived(
 		return out
 	},
 )
+
+// ── The room (`docs/tavla.md` §1/§3) ───────────────────────────────────
+/** Who you are: the picker's own row, and the name a room's list has to hold.
+ *  Auth's claims — the same object every island's `UserImg` draws from. */
+export const me$ = writable("")
+user_promise.then((u) => me$.set(u?.claims?.user ?? "")).catch(() => {})
+
+/** What the box last agreed to for a room, until its own row says the same:
+ *  a picker's reply is a transcript, and a transcript carries no room. For a
+ *  chat the box has not got yet it is the *only* word there is — the first
+ *  send is the one that carries the room (`docs/tavla.md` §9 step 4). */
+const armed$ = writable(null)
+
+/** The people in the conversation on screen, you among them — the box's own
+ *  `members` off the sidebar's row wherever it has them, else what the picker
+ *  just set, else nobody (`[]`: a fresh chat, which is the one-to-one). */
+export const room = derived(
+	[conversations, current_id, armed$, me$],
+	([$rows, $id, $armed, $me]) => {
+		const row = $rows.find((c) => c.id === $id)
+		const members = members_of(row, $armed?.id === $id ? $armed.members : null)
+		return {
+			members,
+			others: others(members, $me),
+			assistant: assistant_in($armed, $id, row),
+		}
+	},
+)
+
+/** A room with people in it: there the box answers **only when named**
+ *  (`docs/tavla.md` §0). A room of one is the assistant's own chat, where
+ *  every message is addressed to it and nothing changes. */
+export const in_room = derived(room, ($room) => $room.members.length > 1)
+
+/** What the chat is called when the box has no name for it: the room's people
+ *  (`lib/rooms.js`, `docs/tavla.md` §0). */
+export const current_title = derived(
+	[transcript, room],
+	([$t, $room]) => room_title($t?.title, $room.others),
+)
+
+/** Sidebar rows, named the same way where the box has no name for them, and
+ *  dotted only where the box says unread — never for the room you are
+ *  reading, and never from a device's own cache (§5). */
+export function row_view(conv, $me, $current, front) {
+	return {
+		title: room_title(conv.title, others(conv.members, $me)),
+		dot: row_unread(conv.unread, conv.id, $current, front),
+	}
+}
+
+/** Does the composer have to wait? A one-to-one does: a second send while the
+ *  box answers is the 409 the sync contract keeps (`docs/tavla_sync.md`),
+ *  nothing saved. **A room does not** (`docs/tavla.md` §4): a plain message is
+ *  saved at once even mid-turn and a mention is saved and queued, so there is
+ *  nothing to wait for. */
+export const composer_wait = derived([busy, in_room], ([$busy, $room]) => $busy && !$room)
+
+/** Is something answering? A turn in flight says yes — and so does the
+ *  assistant's own chat's just-sent ghost, which is a turn on its way. A
+ *  room's ghost is not: a plain message starts no turn (`docs/tavla.md` §2/§4),
+ *  so Stop has nothing to stop there. */
+export const answering = derived(
+	[transcript, sync.ghosts$, current_id, in_room],
+	([$t, $ghosts, $id, $room]) => !!$t?.pending || (!$room && !!$id && $ghosts.has($id)),
+)
+
+/**
+ * The household's people, with the faces auth holds for them (`GET /auth/fed`'s
+ * `members` — **the roster is auth's, always has been**; nothing new is
+ * stored). Asked once a session and kept: one request draws every face on the
+ * screen, and a face per request is not a budget this island has (auth answers
+ * 2/s per address).
+ */
+export const people$ = writable({ state: "idle", list: [] })
+let people_request = null
+
+export function load_people() {
+	const held = get(people$)
+	if (held.state === "here") return Promise.resolve(held.list)
+	if (people_request) return people_request
+	people$.set({ state: "loading", list: [] })
+	people_request = fetchE("/auth/fed")
+		// A box with no federation still answers the roster — the people are
+		// the DB's, not the record's (auth's `get_doc`).
+		.then((r) => r.json())
+		.then((doc) => {
+			const list = Array.isArray(doc?.members) ? doc.members : []
+			people$.set({ state: "here", list })
+			return list
+		})
+		.catch(() => {
+			// Nothing to show, and the next open may ask again.
+			people_request = null
+			people$.set({ state: "failed", list: [] })
+			return []
+		})
+	return people_request
+}
+
+// ── Marking read (`docs/tavla.md` §5) ─────────────────────────────────
+/**
+ * The watermark: this device says which node it has rendered, and the box
+ * writes down the member's place. The scene — mounted, in front, debounced,
+ * on open, on each new view while in front, and on the way out — is
+ * `App.svelte`'s; `lib/read.js` is the rule, tested bare.
+ *
+ * A read is a position, not an action the person took, so this one write rides
+ * `quiet` and never ticks the gear (`@utils/network`). A refusal keeps the
+ * mark: a dot that stays is the honest direction of a failure.
+ */
+export const marks = create_marks({
+	post: (id, node) =>
+		fetchJson(`${API}/conversations/${id}/seen`, { body: { node }, quiet: true }),
+})
 
 // ── Search ────────────────────────────────────────────────────────────
 /**
@@ -233,6 +359,11 @@ export const user_settings = derived(user_view, ($u) => {
 	return $u
 })
 
+/** The name the box answers to when named: the very string its mention parse
+ *  reads (`assistant.name`, `socket::UserView::assistant`). Empty on a box
+ *  with no name — which then cannot be named at all. */
+export const assistant_name = derived(user_settings, ($u) => $u?.assistant ?? "")
+
 /** What the picker shows: the conversation's effort, or the default. */
 export const thinking = derived(
 	[transcript, user_settings, current_id, new_chat_effort],
@@ -301,17 +432,86 @@ export async function set_thinking(value) {
 	await patch_conversation(id, { effort: value })
 }
 
+// ── The picker's acts (`docs/tavla.md` §1/§9 step 4) ───────────────────
+/** You are in every room of yours (`docs/tavla.md` §1): the picker picks the
+ *  others, and this is the list a door is handed. `null` when auth has not
+ *  said who you are yet — the one case the picker cannot act in. */
+async function with_me(names) {
+	const me = get(me$) || (await user_promise.then((u) => u?.claims?.user ?? "").catch(() => ""))
+	if (!me) return null
+	return [me, ...new Set((names || []).filter(Boolean))]
+}
+
+/**
+ * Set a conversation's people, on the box, for everyone: the room's list is
+ * whole — a name left out is out of the room — and **you are always in it**
+ * (a room you are not in is one you cannot open, and the picker is not how you
+ * leave your own; the box's door refuses a list without you). `assistant` is
+ * the box's own place among them (§0): taken out, it does not answer here.
+ *
+ * A conversation the box already has takes this as a `PATCH`. One it has not
+ * got yet holds the pickup on this device instead ([`start_room`]): the room is
+ * born by the first send, which carries it.
+ */
+export async function set_room(id, names, assistant = true) {
+	const members = await with_me(names)
+	if (!members) return null
+	try {
+		const view = await fetchJson(`${API}/conversations/${id}`, {
+			method: "PATCH",
+			body: { members, assistant },
+		}).then((r) => r.json())
+		// What the box just agreed to stands until its own rows say the same.
+		armed$.set({ id, members, assistant })
+		on_view(id, view)
+		return view
+	} catch (e) {
+		fail(get(current_id) ?? id, e)
+		return null
+	}
+}
+
+/**
+ * **Start a room** (`docs/tavla.md` §9 step 4): the people a picker picked,
+ * and whether the box is one of them. A chat the box already has is edited on
+ * the spot ([`set_room`]); one it has not got yet is only held here — the very
+ * next send carries the room in its body, and that send is what mints the
+ * chat (`ChatRequest`'s `members`/`assistant`, read exactly where a door
+ * creates a conversation). Nothing is saved before you say something, so an
+ * abandoned pick leaves no empty room behind on every device.
+ *
+ * Resolves the box's view (a transcript) or the held pickup — truthy either
+ * way, so the caller closes its panel; null when it was refused.
+ */
+export async function start_room(names, assistant = true) {
+	const id = get(current_id)
+	if (id && born(id)) return set_room(id, names, assistant)
+	const members = await with_me(names)
+	if (!members) return null
+	armed$.set({ id, members, assistant })
+	return { id, members, assistant }
+}
+
 // ── Sidebar toggle (open by default on wide screens) ──────────────────
 export const sidebar_open = writable(typeof window !== "undefined" && window.innerWidth > 768)
 
 // ── Navigation ────────────────────────────────────────────────────────
+/** A pickup belongs to the chat it was made for: a draft's does not travel
+ *  with the screen (a room the box already has keeps its word — its own rows
+ *  cannot carry the box's place, `lib/rooms.js`). */
+function drop_pickup() {
+	if (get(armed$)?.id == null) armed$.set(null)
+}
+
 export function new_chat() {
 	new_chat_effort.set(null)
+	drop_pickup()
 	current_id.set(null)
 }
 
 export function switch_chat(id) {
 	new_chat_effort.set(null)
+	drop_pickup()
 	current_id.set(id)
 }
 
@@ -388,13 +588,38 @@ export async function send(text) {
 	const files = tray.take()
 	if (!text && !files.length) return null
 	let id = get(current_id)
+	let armed = get(armed$)
 	if (!id) {
 		id = mint_id()
 		current_id.set(id)
+		// The pickup follows the chat into the id just minted: this send is the
+		// one that carries it (`docs/tavla.md` §9 step 4).
+		if (armed && !armed.id) {
+			armed = { ...armed, id }
+			armed$.set(armed)
+		}
 	}
 	const extra = {}
-	if (!born(id)) effort_fields(extra)
+	const fresh = !born(id)
+	if (fresh) effort_fields(extra)
+	// **A room is carried by the send that starts it** (`docs/tavla.md` §1): a
+	// chat the box has not got yet is born with these people and this place for
+	// the box — read only where the door mints the conversation, and ignored on
+	// one the box already holds (membership is the picker's `PATCH` there).
+	if (fresh && armed?.id === id) {
+		extra.members = armed.members
+		extra.assistant = armed.assistant
+	}
 	if (files.length) extra.attachments = files
+	// Which door this goes through is the room's rule (`lib/rooms.js`): in a
+	// room with people a plain message takes the plain message door, which
+	// starts no turn — the box answers there only when it is named.
+	const who = get(room)
+	extra.door = door(text, {
+		name: get(assistant_name),
+		people: who.members,
+		assistant: who.assistant,
+	})
 	const sent = await run(id, text, extra)
 	if (!sent?.ok) tray.restore(files)
 	return sent
@@ -407,10 +632,17 @@ export function stop() {
 	fetchE(`${API}/conversations/${id}/turn`, { method: "DELETE" }).catch((e) => fail(id, e))
 }
 
-/** Re-generate an assistant message: fork at the question above it. */
+/**
+ * Re-generate an assistant message: fork at the question above it.
+ *
+ * **An assistant-room affordance** (`docs/tavla.md` §2): forking a room for
+ * everyone is a shared history rewrite, not a message, so it stays out of a
+ * room — the ↻ is not drawn there, and this refuses even if a stale button
+ * somehow asked.
+ */
 export async function retry(msg) {
 	const id = get(current_id)
-	if (!id || get(busy) || !msg.node) return
+	if (!id || get(busy) || get(in_room) || !msg.node) return
 	const msgs = get(transcript)?.messages || []
 	const i = msgs.findIndex((m) => m.node === msg.node)
 	if (i <= 0 || !msgs[i - 1]?.node) return
@@ -421,12 +653,15 @@ export async function retry(msg) {
  * Edit a user message: fork at the message above it and resend. The old
  * thread stays as a branch on the box. The files ride along — an edit that
  * dropped them would quietly change what was asked.
+ *
+ * The other assistant-room affordance (`docs/tavla.md` §2), refused for the
+ * same reason as [`retry`].
  */
 export async function edit_user(msg, text) {
 	text = text.trim()
 	const files = msg.attachments || []
 	const id = get(current_id)
-	if ((!text && !files.length) || !id || get(busy) || !msg.node) return
+	if ((!text && !files.length) || !id || get(busy) || get(in_room) || !msg.node) return
 	const msgs = get(transcript)?.messages || []
 	const i = msgs.findIndex((m) => m.node === msg.node)
 	if (i === -1) return

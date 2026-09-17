@@ -1,0 +1,175 @@
+/**
+ * The room's own rules, small and pure (`rooms.test.js` holds them without a
+ * browser): the mention parse, which door a message goes through, who is in
+ * the room on screen, what it is called, and whose dot is a dot.
+ *
+ * **The box is the one that decides.** [`mentions`] is a mirror of the box's
+ * own parse (`slepau/tavla/src/proxy.rs::mentions`, `docs/tavla.md` §0): the
+ * assistant's name behind an `@`, case-insensitively, ending at a word
+ * boundary — `@lyraxyz` is somebody else's handle. The composer reads it to
+ * pick a door *before* the box hears the message (a plain message to the
+ * plain message door, which touches no model; an addressed one to the OpenAI
+ * door, which is what starts a turn), and a mirror that drifts costs a door,
+ * never a mention: the box parses the words itself when it chains a turn
+ * after the one it just answered.
+ */
+
+/** The box's own word for a chat with nothing in it (`conversation::view::title`,
+ *  the fallback when the head path holds no words yet). */
+export const NEW_CHAT = "New chat"
+
+/** The plain message door — a person's words, saved, no model (`docs/tavla.md`
+ *  §2, `POST /conversations/{id}/messages`). */
+export const DOOR_PLAIN = "plain"
+
+/** The OpenAI-shaped door — the one that starts a turn. */
+export const DOOR_TURN = "turn"
+
+/**
+ * Is `name` said in `text`? The assistant's name behind an `@`, folded both
+ * ways, ending at a word boundary (`proxy::mentions`, to the letter — an
+ * empty name cannot be named, and the character after the name may not be a
+ * letter, a digit or `_`).
+ */
+export function mentions(text, name) {
+	const wanted = String(name ?? "").trim().toLowerCase()
+	if (!wanted) return false
+	const said = String(text ?? "").toLowerCase()
+	let from = 0
+	while (from <= said.length) {
+		const at = said.indexOf("@", from)
+		if (at === -1) return false
+		const start = at + 1
+		if (said.startsWith(wanted, start)) {
+			const rest = said.slice(start + wanted.length)
+			const next = rest.codePointAt(0)
+			if (next === undefined || !AFTER_A_NAME.test(String.fromCodePoint(next))) return true
+		}
+		from = start
+	}
+	return false
+}
+
+/** A word continues here: the box's `!c.is_alphanumeric() && c != '_'`, said
+ *  in unicode properties. */
+const AFTER_A_NAME = /[\p{Alphabetic}\p{Nd}\p{Nl}\p{No}_]/u
+
+/**
+ * Which door this message goes through (`docs/tavla.md` §0/§2).
+ *
+ * In the assistant's own chat — a room of one — every message is addressed to
+ * the box, so everything takes the OpenAI door, exactly as it always has. In a
+ * room with people the box speaks **only when named**: a message that names it
+ * goes through the OpenAI door (the box has to see it to answer), and a plain
+ * one takes the plain message door, which starts no turn at all. A bot that
+ * answers every human line is not a chat, it is a firehose.
+ *
+ * A room the box was taken out of (`assistant: false`, §1) is people only:
+ * nothing there is addressed to it, so everything goes plain — a mention
+ * included, which is the honest reading of "not in the room".
+ *
+ * `people` is the room's people with you among them — `[]` when nobody knows
+ * (a fresh chat), which reads as the one-to-one it is.
+ */
+export function door(text, { name = "", people = [], assistant = true } = {}) {
+	if (!assistant) return DOOR_PLAIN
+	return people.length > 1 && !mentions(text, name) ? DOOR_PLAIN : DOOR_TURN
+}
+
+/**
+ * Who is in the room the composer is about to speak into. `row` is the box's
+ * own answer (the sidebar's `members`), `armed` is what the box just agreed to
+ * — the picker's set, whose reply is a transcript and carries no room — and it
+ * stands only until the box's word catches up with it.
+ */
+export function members_of(row, armed) {
+	const from_row = Array.isArray(row?.members) ? row.members : null
+	if (!armed) return from_row ?? []
+	if (!from_row || !same_names(from_row, armed)) return armed
+	return from_row
+}
+
+/** Whether the box is in the room on screen. The picker's own word is the
+ *  first: what you just set is fresher than any row. Behind it is the row's
+ *  own `assistant` (`Summary`, `docs/tavla.md` §3) — the box's word, so a room
+ *  whose box was taken out on another device reads the same here. A chat the
+ *  box's rows do not know at all is the fold's default — **in** (§1).
+ *
+ *  `armed` is the picker's last set (`{id, members, assistant}`), `id` the room
+ *  on screen, `row` its sidebar row when there is one. */
+export const assistant_in = (armed, id, row) => {
+	if (armed?.id === id) return armed.assistant !== false
+	if (row?.id === id && typeof row.assistant === "boolean") return row.assistant
+	return true
+}
+
+/** Two rooms' worth of names, order aside (the box writes the canonical order,
+ *  a device's own list is as it was picked). */
+export const same_names = (a = [], b = []) =>
+	a.length === b.length && a.every((name) => b.includes(name))
+
+/** The room's people besides you — what a header draws as faces, in the box's
+ *  order. */
+export const others = (members = [], me = "") => members.filter((name) => name !== me)
+
+/**
+ * A person as a face: the username, and the photo auth holds for it when the
+ * roster has one (`GET /auth/fed`'s `members`). No photo is the normal state —
+ * `UserImg` draws the mark the name itself picks, the same disc that person has
+ * in every other room. An empty name is nobody (a file from before authors).
+ */
+export const face_of = (user = "", roster = []) => ({
+	user,
+	photo: roster.find((p) => p?.user === user)?.photo,
+})
+
+/** The room's people as faces, in the box's order. */
+export const faces_of = (members = [], roster = []) =>
+	members.map((user) => face_of(user, roster))
+
+/**
+ * What a room is called where the box has no name for it: **the people in it**
+ * (`docs/tavla.md` §0 — a conversation is titled by who is in it). The box
+ * names a chat after its first words; a room the picker has just started has
+ * none yet, and "New chat" there would hide the very thing the picker did.
+ */
+export function room_title(title, people = []) {
+	if (title && title !== NEW_CHAT) return title
+	return people.length ? people.join(", ") : title || NEW_CHAT
+}
+
+/**
+ * Does the room carry a name of its own, or is what the header shows the
+ * people in it ([`room_title`])? A room the picker just started has no words
+ * yet, and the chips would say the members twice.
+ */
+export const named_room = (title) => !!title && title !== NEW_CHAT
+
+/** `anna, john and maria` — names said out loud, the way a person would. */
+export function and_names(names = []) {
+	if (names.length <= 1) return names[0] ?? ""
+	return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`
+}
+
+/**
+ * The room's one sentence about the box (`docs/tavla.md` §0): it is in every
+ * room, and in a room with people it answers when named. One spelling, used
+ * wherever a room explains itself. Empty when the box has no name — then it
+ * cannot be named at all, and promising `@` would be a lie.
+ */
+export function mention_hint(name) {
+	const said = String(name ?? "").trim()
+	if (!said) return ""
+	return `${said} is in here too — say @${said} when you want a word.`
+}
+
+/**
+ * The dot in the drawer: the box's own `unread` for the row (`docs/tavla.md`
+ * §3/§5), minus the room you are looking at right now. Its watermark is being
+ * advanced as you read it (the scene in `read.js`), so the dot and the mark
+ * agree — "in front is quiet *and* read", §6 — and never disagree for longer
+ * than the mark's own debounce.
+ */
+export function row_unread(unread, id, current, front) {
+	return !!unread && !(front && id === current)
+}

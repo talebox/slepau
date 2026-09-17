@@ -1,0 +1,200 @@
+/**
+ * The room's own rules, held without a browser (`lib/rooms.js`): the mention
+ * parse (a mirror of the box's own — `slepau/tavla/src/proxy.rs::mentions`),
+ * which door a message goes through, who is in the room on screen, what it is
+ * called, and whose dot is a dot.
+ */
+import { test } from "node:test"
+import assert from "node:assert/strict"
+
+import {
+	and_names,
+	assistant_in,
+	door,
+	DOOR_PLAIN,
+	DOOR_TURN,
+	face_of,
+	faces_of,
+	mentions,
+	members_of,
+	mention_hint,
+	named_room,
+	others,
+	room_title,
+	row_unread,
+	same_names,
+} from "./lib/rooms.js"
+
+// ── The mention parse: the box's rule, mirrored ────────────────────────
+test("a mention is the box's name behind an @, whatever the case", () => {
+	for (const yes of [
+		"@lyra",
+		"@Lyra",
+		"@LYRA",
+		"hey @lyra",
+		"@lyra, morning",
+		"what about @lyra?",
+		"@lyra\nnext line",
+		"is it @lyra's job?",
+	])
+		assert.ok(mentions(yes, "Lyra"), `${JSON.stringify(yes)} is a mention`)
+
+	// A longer handle that only starts with the name is somebody else's, and
+	// so is a name that runs into anything a word is made of.
+	for (const no of [
+		"@lyraxyz",
+		"@lyra_",
+		"@lyra3",
+		"lyra",
+		"@ another",
+		"email me",
+		"",
+	])
+		assert.ok(!mentions(no, "Lyra"), `${JSON.stringify(no)} is not`)
+
+	// The name is trimmed the way the box trims it, and an assistant with no
+	// name cannot be named at all.
+	assert.ok(mentions("@lyra", "  Lyra  "))
+	assert.ok(!mentions("@anything", "   "))
+	assert.ok(!mentions("@anything", ""))
+	// The box looks for the name after *any* `@`, not only after a space —
+	// which is what makes an address a mention there, and here.
+	assert.ok(mentions("write to hi@lyra.example", "lyra"))
+})
+
+// ── Which door (`docs/tavla.md` §0/§2) ─────────────────────────────────
+test("the assistant's own chat takes the OpenAI door, whoever it was written to", () => {
+	// A room of one: every message is addressed to the box, as it always was.
+	assert.equal(door("morning", { name: "Lyra", people: ["me"] }), DOOR_TURN)
+	assert.equal(door("morning", { name: "Lyra", people: [] }), DOOR_TURN)
+	assert.equal(door("@lyra morning", { name: "Lyra", people: ["me"] }), DOOR_TURN)
+})
+
+test("a room with people: a plain message goes plain, a mention goes through", () => {
+	const room = { name: "Lyra", people: ["me", "anna"] }
+	// The plain door touches no model — the box answers in a room only when
+	// it is named, and a bot that answers every line is a firehose.
+	assert.equal(door("morning Anna", room), DOOR_PLAIN)
+	assert.equal(door("look at this", room), DOOR_PLAIN)
+	// An addressed message has to reach the box to be answered at all.
+	assert.equal(door("@lyra what's the weather?", room), DOOR_TURN)
+	assert.equal(door("Anna, @Lyra?", room), DOOR_TURN)
+	// A box with no name cannot be addressed, so nothing is ever a mention.
+	assert.equal(door("@lyra?", { name: "", people: ["me", "anna"] }), DOOR_PLAIN)
+	// Three people are as much a room as two.
+	assert.equal(door("hi", { name: "Lyra", people: ["me", "anna", "john"] }), DOOR_PLAIN)
+})
+
+test("a room the box was taken out of is people only, a mention included", () => {
+	// `assistant: false` is the picker's other act (`docs/tavla.md` §1): the box
+	// is not in the room, so nothing here is addressed to it — and naming it
+	// anyway must not start a turn in a room it is not in.
+	const quiet = { name: "Lyra", people: ["me", "anna"], assistant: false }
+	assert.equal(door("@lyra, are you there?", quiet), DOOR_PLAIN)
+	assert.equal(door("morning Anna", quiet), DOOR_PLAIN)
+	// …and a room of one with the box out is people only too: plain, whatever
+	// it says.
+	assert.equal(door("@lyra?", { people: ["me"], assistant: false }), DOOR_PLAIN)
+	// The assistant's own chat, where the box is in by default, is untouched.
+	assert.equal(door("morning", { name: "Lyra", people: ["me"] }), DOOR_TURN)
+})
+
+// ── Who is in the room on screen ───────────────────────────────────────
+test("the box's own row is the room, and the picker's word stands until it lands", () => {
+	// The row's word, wherever it agrees.
+	assert.deepEqual(members_of({ members: ["anna", "me"] }, null), ["anna", "me"])
+	assert.deepEqual(members_of({ members: ["anna", "me"] }, ["anna", "me"]), ["anna", "me"])
+	// Just picked: the rows have not heard the ping yet, and the composer must
+	// not guess from a room the box has already left behind.
+	assert.deepEqual(members_of({ members: ["me"] }, ["anna", "me"]), ["anna", "me"])
+	// …and the row's own word wins as soon as it says the same thing, however
+	// it spells it.
+	assert.deepEqual(members_of({ members: ["me", "anna"] }, ["anna", "me"]), ["me", "anna"])
+	// Nobody has answered yet: a fresh chat, which is the one-to-one.
+	assert.deepEqual(members_of(undefined, null), [])
+	assert.deepEqual(members_of({}, ["anna", "me"]), ["anna", "me"])
+	assert.ok(same_names([], []))
+	assert.ok(!same_names(["me"], ["me", "anna"]))
+	assert.ok(same_names(["me", "anna"], ["anna", "me"]))
+})
+
+test("the room's people besides you, as faces", () => {
+	assert.deepEqual(others(["anna", "me", "john"], "me"), ["anna", "john"])
+	assert.deepEqual(others(["me"], "me"), [])
+	assert.deepEqual(others(undefined, "me"), [])
+	// A photo where auth holds one; the name alone where it does not — the
+	// mark `UserImg` draws is the same disc that person has everywhere.
+	const roster = [
+		{ user: "anna", photo: "hobab_dabab" },
+		{ user: "john" },
+	]
+	assert.deepEqual(faces_of(["anna", "john"], roster), [
+		{ user: "anna", photo: "hobab_dabab" },
+		{ user: "john", photo: undefined },
+	])
+	// One face is the same rule (a message's author draws theirs this way).
+	assert.deepEqual(face_of("john", roster), { user: "john", photo: undefined })
+	assert.deepEqual(face_of("nobody", roster), { user: "nobody", photo: undefined })
+	// A line from before authors is nobody: no name, no disc.
+	assert.deepEqual(face_of("", roster), { user: "", photo: undefined })
+})
+
+test("the box's place is the picker's word, then the row's, and in is the default", () => {
+	// A room this device edited: it knows.
+	assert.ok(assistant_in({ id: "c1", members: ["me", "anna"], assistant: true }, "c1"))
+	assert.ok(!assistant_in({ id: "c1", members: ["me", "anna"], assistant: false }, "c1"))
+	// The picker's word is for the room it was made in, never another.
+	assert.ok(assistant_in({ id: "c1", assistant: false }, "c2"))
+	// A room another device took the box out of: the row says so, and it wins
+	// over the fold's default (`Summary.assistant`, docs/tavla.md §3).
+	assert.ok(!assistant_in(null, "c1", { id: "c1", assistant: false }))
+	assert.ok(assistant_in(null, "c1", { id: "c1", assistant: true }))
+	// …and the row it names is the row on screen, never another's.
+	assert.ok(assistant_in(null, "c1", { id: "c2", assistant: false }))
+	// A draft's pickup is for the chat being started, and nothing picked yet —
+	// the fold's own default, the box in (`docs/tavla.md` §1).
+	assert.ok(!assistant_in({ id: null, assistant: false }, null))
+	assert.ok(assistant_in(null, "c1"))
+	assert.ok(assistant_in(null, null))
+})
+
+// ── What a room is called ──────────────────────────────────────────────
+test("a room with no name of its own is called by who is in it", () => {
+	assert.equal(room_title("Groceries", ["anna"]), "Groceries")
+	assert.equal(room_title("New chat", ["anna", "john"]), "anna, john")
+	assert.equal(room_title("New chat", []), "New chat")
+	assert.equal(room_title("", ["anna"]), "anna")
+	assert.equal(room_title(undefined, []), "New chat")
+	assert.equal(and_names(["anna"]), "anna")
+	assert.equal(and_names(["anna", "john"]), "anna and john")
+	assert.equal(and_names(["anna", "john", "maria"]), "anna, john and maria")
+	assert.equal(and_names([]), "")
+	// The header's own line: a name the room carries, or the people themselves
+	// — which is the one case the chips do not say again (`named_room`).
+	assert.ok(named_room("Groceries"))
+	assert.ok(!named_room("New chat"))
+	assert.ok(!named_room(""))
+	assert.ok(!named_room(undefined))
+})
+
+test("the room's one sentence about the box, and none when it has no name", () => {
+	assert.match(mention_hint("Lyra"), /^Lyra is in here too — say @Lyra when you want a word\.$/)
+	assert.equal(mention_hint(""), "")
+	assert.equal(mention_hint(undefined), "")
+	assert.equal(mention_hint("  "), "")
+})
+
+// ── The dot ────────────────────────────────────────────────────────────
+test("a dot is the box's unread, minus the room you are reading right now", () => {
+	// Unread, not on screen: a dot.
+	assert.ok(row_unread(true, "c1", "c2", true))
+	assert.ok(row_unread(true, "c1", null, true))
+	// The room on screen, in front: its mark is being written as you look, so
+	// the dot and the watermark agree ("in front is quiet and read").
+	assert.ok(!row_unread(true, "c1", "c1", true))
+	// On screen but not in front — a hidden tab, another window: nothing is
+	// marked, so the dot stands.
+	assert.ok(row_unread(true, "c1", "c1", false))
+	// Read, no dot anywhere.
+	assert.ok(!row_unread(false, "c1", "c2", true))
+})

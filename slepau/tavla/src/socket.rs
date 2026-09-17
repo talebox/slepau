@@ -14,9 +14,11 @@
 //!   carries the rest, message-shaped. A well-formed id nobody saved yet is
 //!   the empty transcript, not an error — a chat exists once its first send
 //!   saves.
-//! - `user` → `{ effort, model }` — the default new chats start at, and the
-//!   name the box answers as (the empty state greets with it; the web never
-//!   reads a knob).
+//! - `user` → `{ effort, model, assistant }` — the default new chats start
+//!   at, the name the box answers *as* (the empty state greets with it), and
+//!   the name it answers *to*: the very string its mention parse reads
+//!   (`proxy::mentions`), so a device can tell an addressed message from a
+//!   plain one without ever seeing a knob key. The web never reads a knob.
 //! - `search` → the member's own chats holding a query: an **ask**
 //!   (`docs/tavla.md` §3) — `{"q": "…"}` in, `[{id, title, snippet, at}]`
 //!   back, at most [`view::SEARCH_LIMIT`] rows.
@@ -40,6 +42,7 @@ use axum::{
 	response::Response,
 };
 use common::{
+	knobs,
 	socket::{ResourceMessage, ResourceSender, SocketMessage, SocketOpts, upgrade_socket},
 	utils::LockRecover,
 };
@@ -233,8 +236,7 @@ struct Ask {
 	q: String,
 }
 
-/// The `user` view: the defaults new chats start at, and the name the box
-/// answers as.
+/// The `user` view: the defaults new chats start at, and the box's two names.
 #[derive(Debug, Serialize)]
 struct UserView {
 	effort: String,
@@ -243,12 +245,20 @@ struct UserView {
 	/// to know a knob key, let alone an address. The same name a message
 	/// carries when the box is the one speaking (`view::speaker_name`).
 	model: String,
+	/// **The name the box answers to** (`assistant.name`, `docs/tavla.md` §0):
+	/// the string its own mention parse looks for (`proxy::mentions`), and
+	/// therefore the one a device needs to pick the composer's door — a room's
+	/// plain message takes the plain message door, a mention takes the OpenAI
+	/// one. Not the model's display name: `model` above may be a string nobody
+	/// can name. Empty is honest — a box with no name cannot be named.
+	assistant: String,
 }
 
 fn user_view(user: &str) -> UserView {
 	UserView {
 		effort: settings::load(user).view().effort,
 		model: view::assistant_name(),
+		assistant: knobs::text("assistant.name"),
 	}
 }
 
@@ -351,6 +361,25 @@ mod tests {
 			model == knobs::text("models.big_name") || model == knobs::text("assistant.name"),
 			"models.big_name, assistant.name behind it — got {model}"
 		);
+	}
+
+	/// **The name the box answers to** (`docs/tavla.md` §0): the one its mention
+	/// parse reads, so a device can tell an addressed message from a plain one.
+	/// It is the knob's own string, not the model's display name.
+	#[test]
+	fn the_user_view_names_the_box_the_way_its_mentions_are_parsed() {
+		let turns = Turns::new();
+		let r = ask_none(msg("user"), &turns, "anna").unwrap().unwrap();
+		let v = value_json(&r);
+		let assistant = v["assistant"].as_str().expect("the view names it");
+		assert_eq!(assistant, knobs::text("assistant.name"));
+		assert!(!assistant.contains("://"), "never a URL");
+		// The name the composer's mention parse looks for is the same one the box
+		// parses with: the knob, in one read, on both sides.
+		assert!(crate::proxy::mentions(&format!("@{assistant}"), assistant));
+		// …and a box with no name cannot be named (`proxy::mentions` refuses an
+		// empty one), which is what this field tells a device.
+		assert!(!crate::proxy::mentions("@anything", ""));
 	}
 
 	/// Search is the member's own files: another member's chats are not there

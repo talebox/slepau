@@ -475,6 +475,8 @@ fn spawn_chain(app: AppState, member: String, conversation: String, ip: IpAddr) 
 		anchor: None,
 		detach: true,
 		client_id: None,
+		members: None,
+		assistant: None,
 		extra: serde_json::json!({ "stream": true })
 			.as_object()
 			.cloned()
@@ -569,6 +571,13 @@ pub async fn chat_endpoint(
 	// A retried send whose id the box has already taken is a no-op: the
 	// message is in the log, so the reply is the receipt the first send
 	// earned, and no second turn starts (`crate::once`).
+	//
+	// Whether this request is *minting* the conversation is read here too: a
+	// device-minted id with no file of this member's and nothing in the log is
+	// the one case where the body's room (`ends::born_room`) is the new
+	// conversation's — a room is started by the send that starts it
+	// (`docs/tavla.md` §1/§9 step 4).
+	let mut minting = false;
 	if let Some(id) = request.conversation.as_deref() {
 		if !socket::valid_id(id) {
 			return (StatusCode::BAD_REQUEST, "That isn't a conversation id").into_response();
@@ -584,6 +593,7 @@ pub async fn chat_endpoint(
 		{
 			return not_found();
 		}
+		minting = mine.is_none() && held.is_none() && is_u32_proquint(id);
 		if let Some(client_id) = request.client_id.as_deref().filter(|id| once::usable(id))
 			&& app.recent.seen(id, client_id)
 		{
@@ -595,6 +605,21 @@ pub async fn chat_endpoint(
 			return ends::receipt(id, seq);
 		}
 	}
+	// The room this request is starting a conversation with, resolved before
+	// anything is written: a bad name is refused with a sentence and no trace
+	// of a turn, exactly as an existing chat's `PATCH` refuses it.
+	let born = if minting {
+		match ends::born_room(
+			request.members.as_deref(),
+			request.assistant,
+			&user_claims.user,
+		) {
+			Ok(born) => born,
+			Err(refusal) => return refusal,
+		}
+	} else {
+		None
+	};
 
 	// Sync with conversation tree
 	let user_agent = headers
@@ -610,6 +635,16 @@ pub async fn chat_endpoint(
 		user_agent,
 		&mut request,
 	);
+
+	// **The room the first send carries** (`docs/tavla.md` §1/§9 step 4): a
+	// conversation this request minted is born with the people its device
+	// picked and the box's place among them (`ends::born_room` — the sender
+	// always in it). On a conversation the box already holds, both fields are
+	// ignored: membership changes go through `PATCH` (`crate::ends`).
+	if let Some((members, assistant)) = born {
+		tree.metrics.members = Some(members);
+		tree.metrics.assistant = Some(assistant);
+	}
 
 	// The effort this turn thinks at — the conversation's, unless the body
 	// says otherwise — applied here so every device runs the same prompt.
@@ -2170,6 +2205,8 @@ mod tests {
 			anchor: None,
 			detach: false,
 			client_id: None,
+			members: None,
+			assistant: None,
 			extra: serde_json::Map::new(),
 		};
 		let who = crate::tools::Asker {
@@ -2222,6 +2259,8 @@ mod tests {
 			anchor: None,
 			detach: false,
 			client_id: None,
+			members: None,
+			assistant: None,
 			extra: serde_json::Map::new(),
 		};
 		let who = crate::tools::Asker {
@@ -2414,6 +2453,8 @@ mod tests {
 			}),
 			detach: false,
 			client_id: None,
+			members: None,
+			assistant: None,
 			extra: serde_json::Map::new(),
 		}
 	}
@@ -2505,6 +2546,8 @@ mod tests {
 			anchor: None,
 			detach: false,
 			client_id: None,
+			members: None,
+			assistant: None,
 			extra: serde_json::Map::new(),
 		};
 		let (idx, cursor) = resolve_insertion_point(&tree, &request, true);
@@ -2529,6 +2572,8 @@ mod tests {
 			anchor: None,
 			detach: false,
 			client_id: None,
+			members: None,
+			assistant: None,
 			extra: extra.as_object().cloned().unwrap_or_default(),
 		}
 	}
@@ -2547,6 +2592,8 @@ mod tests {
 			anchor: None,
 			detach: true,
 			client_id: None,
+			members: None,
+			assistant: None,
 			extra: serde_json::Map::new(),
 		};
 		// (Nothing is written: `sync_conversation_tree` only reads.)

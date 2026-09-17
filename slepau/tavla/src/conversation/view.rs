@@ -191,6 +191,11 @@ pub struct Summary {
 	/// The room's people, in the canonical order — what the UI draws its
 	/// avatars and chips from.
 	pub members: Vec<String>,
+	/// Whether the box is in the room (`docs/tavla.md` §1) — the picker's other
+	/// act, and what a device reads to know a mention in this room is
+	/// addressed to nobody. Carried so a room made elsewhere reads the same on
+	/// every device.
+	pub assistant: bool,
 	/// **The member's own dot** (`docs/tavla.md` §5, [`unread`]) — never
 	/// anybody else's, and never a device's cache.
 	pub unread: bool,
@@ -534,6 +539,7 @@ pub fn summary(
 		effort: tree.metrics.effort.clone(),
 		running,
 		members: room.members.into_iter().collect(),
+		assistant: room.assistant,
 		unread: unread(tree, held.and_then(|owned| owned.seen_of(member)), member),
 		last: last_message(tree, &assistant_name()),
 	}

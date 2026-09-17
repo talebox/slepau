@@ -1046,6 +1046,8 @@ mod tests {
 			anchor: None,
 			detach: true,
 			client_id: None,
+			members: None,
+			assistant: None,
 			extra: serde_json::Map::new(),
 		}
 	}

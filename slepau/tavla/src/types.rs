@@ -443,6 +443,23 @@ pub struct ChatRequest {
 	/// time, exactly as before. Proxy-only: never forwarded upstream.
 	#[serde(default, skip_serializing)]
 	pub client_id: Option<String>,
+	/// **The people a room is born with** (`docs/tavla.md` §1/§9 step 4): the
+	/// usernames a picker chose, sent with the message that starts the room.
+	/// Read **only when the door mints the conversation** — a chat nobody has
+	/// saved, under the id the device named — and ignored entirely on one this
+	/// box already holds, where membership changes go through
+	/// `PATCH /conversations/{id}`. The sender is always in the room, whatever
+	/// the list says ([`crate::ends::born_room`]); everybody else is as named.
+	/// Proxy-only: never forwarded upstream, and a body that says nothing about
+	/// a room leaves the conversation exactly as it was (the special case,
+	/// `docs/tavla.md` §1).
+	#[serde(default, skip_serializing)]
+	pub members: Option<Vec<String>>,
+	/// **Whether the box is one of them** (`docs/tavla.md` §1): read with
+	/// [`ChatRequest::members`] and only when the door mints the conversation.
+	/// Omitted reads as the fold's own default, `true`.
+	#[serde(default, skip_serializing)]
+	pub assistant: Option<bool>,
 	#[serde(flatten)]
 	pub extra: serde_json::Map<String, serde_json::Value>,
 }

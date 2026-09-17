@@ -150,6 +150,8 @@ async fn send(app: &AppState, id: &str, text: &str) -> (StatusCode, Value) {
 		anchor: None,
 		detach: true,
 		client_id: None,
+		members: None,
+		assistant: None,
 		extra: serde_json::Map::new(),
 	};
 	let resp = proxy::chat_endpoint(
@@ -557,6 +559,8 @@ async fn a_plain_openai_client_still_streams_sse_on_the_post() {
 		anchor: None,
 		detach: false,
 		client_id: None,
+		members: None,
+		assistant: None,
 		extra: serde_json::Map::new(),
 	};
 	let resp = proxy::chat_endpoint(

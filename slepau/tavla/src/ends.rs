@@ -1,7 +1,7 @@
 //! Axum endpoints: generated chart serving, upstream passthrough, and the
-//! member's doors — a conversation's effort, naming it, dropping a
-//! message, deleting it, exporting it, stopping its running turn, and the
-//! user's defaults.
+//! member's doors — a conversation's effort, naming it, who is in it,
+//! dropping a message, deleting it, exporting it, stopping its running
+//! turn, and the user's defaults.
 //!
 //! Reads are views on the stream (`crate::socket`); these are the writes.
 //! Every write saves, bumps `seq` and pings, so every device settles on
@@ -20,12 +20,13 @@ use axum::{
 	http::{HeaderMap, StatusCode, header},
 	response::{IntoResponse, Response},
 };
+use common::utils::REGEX_USERNAME;
 use serde::Deserialize;
 use tokio_util::io::ReaderStream;
 
 use crate::{
 	config::data_dir,
-	conversation::{self, view},
+	conversation::{self, Room, spine, view},
 	once, proxy,
 	serve::AppState,
 	settings, socket,
@@ -48,11 +49,25 @@ pub struct ConversationPatch {
 	/// title again.
 	#[serde(default)]
 	pub title: Option<String>,
+	/// **The room's people** (`docs/tavla.md` §1): the usernames who share
+	/// this conversation. The list is whole — a name left out is out of the
+	/// room — and **you are in it**: the picker is not how you leave your own
+	/// chat, so a list without the sender is refused with a sentence rather
+	/// than written down (a room you are not in is one you cannot open).
+	#[serde(default)]
+	pub members: Option<Vec<String>>,
+	/// **Whether the box is one of the room's people** (`docs/tavla.md` §0):
+	/// taken out, it does not answer here. The people are set by
+	/// [`ConversationPatch::members`] and this says whether the box stays.
+	#[serde(default)]
+	pub assistant: Option<bool>,
 }
 
 /// What the plain message door takes (`docs/tavla.md` §2): a person's words,
 /// the files they attached, and the id their device minted for the message.
-/// A message may be files and no words.
+/// A message may be files and no words — and it may be the first thing said in
+/// a room the picker just made, in which case the body carries the room
+/// ([`born_room`]) and the message is the send that starts the chat.
 #[derive(Debug, Deserialize, Default)]
 pub struct MessageBody {
 	#[serde(default)]
@@ -63,6 +78,16 @@ pub struct MessageBody {
 	/// has already saved is a no-op (`crate::once`, `docs/tavla.md` §9 P8).
 	#[serde(default)]
 	pub client_id: Option<String>,
+	/// **The people a room is born with**, when this message is the first thing
+	/// said in it: the same two fields the OpenAI door takes
+	/// ([`crate::types::ChatRequest`]), read only where the conversation is
+	/// minted. A room of people with the box in it, from a plain message, and
+	/// the box still says nothing — being born is not being addressed
+	/// (`docs/tavla.md` §0).
+	#[serde(default)]
+	pub members: Option<Vec<String>>,
+	#[serde(default)]
+	pub assistant: Option<bool>,
 }
 
 /// What the watermark door takes: the node this member has just seen.
@@ -94,6 +119,56 @@ fn bad_effort() -> Response {
 		.into_response()
 }
 
+fn bad_member() -> Response {
+	(
+		StatusCode::BAD_REQUEST,
+		"Those aren't usernames I can put in a room.",
+	)
+		.into_response()
+}
+
+fn room_needs_you() -> Response {
+	(
+		StatusCode::BAD_REQUEST,
+		"You're in this chat — you can't take yourself out.",
+	)
+		.into_response()
+}
+
+/// **The room a body starts a conversation with** (`docs/tavla.md` §1/§9 step
+/// 4): the people a device picked, resolved into what a new conversation is
+/// born with — the canonical order, and **the owner always in it**
+/// (`docs/tavla.md` §1: a room you are not in is one you cannot open, and a
+/// device that names a room has no business naming one it cannot be in).
+///
+/// `Ok(None)` is a body that says nothing about a room — every plain OpenAI
+/// client, and the assistant's own chat: the new conversation keeps the
+/// fold's special case, untouched.
+///
+/// The refusals are the PATCH door's, said the same way: a name that can't be
+/// a username is a sentence, never a folder `materialize` would warn about on
+/// every box forever — and a fact cannot be taken back, so a bad name is
+/// refused before it becomes one.
+pub(crate) fn born_room(
+	members: Option<&[String]>,
+	assistant: Option<bool>,
+	owner: &str,
+) -> Result<Option<(Vec<String>, bool)>, Response> {
+	if members.is_none() && assistant.is_none() {
+		return Ok(None);
+	}
+	let names = members.unwrap_or_default();
+	if !names.iter().all(|name| REGEX_USERNAME.is_match(name)) {
+		return Err(bad_member());
+	}
+	let mut room = Room::canonical(names);
+	room.insert(owner.to_string());
+	Ok(Some((
+		room.into_iter().collect(),
+		assistant.unwrap_or(true),
+	)))
+}
+
 /// The message door's reply, and the OpenAI door's detached receipt: what a
 /// device needs to settle its optimistic echo — which conversation, and the
 /// version the save wrote (`docs/tavla_sync.md`, Send). Both doors answer the
@@ -107,15 +182,19 @@ pub(crate) fn receipt(id: &str, seq: u64) -> Response {
 		.into_response()
 }
 
-/// `PATCH /conversations/{id}` — change the effort, name it, or drop a
-/// message. Any member may: the room's name and the room's effort are the
-/// room's (`docs/tavla.md` §2).
+/// `PATCH /conversations/{id}` — change the effort, name it, set who is in it,
+/// or drop a message. Any member may: the room's name, the room's effort and
+/// the room's people are the room's (`docs/tavla.md` §2).
 ///
 /// Refused while the conversation is answering: the running turn holds
 /// the tree in memory and would write over the change at its next save.
 ///
 /// A non-member is answered exactly as a stranger is — 404, never 403,
-/// and nothing about the room (`conversation::open_conversation`).
+/// and nothing about the room (`conversation::open_conversation`). A
+/// conversation nobody has saved yet is nothing to change: rooms are *born*
+/// by the send that starts them (`docs/tavla_sync.md`, Send; the two doors
+/// carry the room in the body that mints the chat), so this door only ever
+/// edits a chat that exists.
 pub async fn patch_conversation(
 	State(app): State<AppState>,
 	Extension(user): Extension<UserClaims>,
@@ -137,6 +216,29 @@ pub async fn patch_conversation(
 	else {
 		return not_found();
 	};
+	if let Some(names) = &patch.members {
+		if !names.iter().all(|name| REGEX_USERNAME.is_match(name)) {
+			return bad_member();
+		}
+		// The canonical order, whatever order the door was handed: the fold
+		// compares the list as a set (`Room::canonical`), and the file writes
+		// the same bytes for every replica.
+		let room = Room::canonical(names);
+		// **You stay in your own room** (`docs/tavla.md` §1): a list without the
+		// sender — an empty one included — is refused with a sentence rather
+		// than written down. A room you are not in is one you cannot open, and
+		// this is not the door a person leaves by.
+		if room.is_empty() {
+			return (StatusCode::BAD_REQUEST, "A chat needs somebody in it.").into_response();
+		}
+		if !room.contains(&user.user) {
+			return room_needs_you();
+		}
+		tree.metrics.members = Some(room.into_iter().collect());
+	}
+	if let Some(assistant) = patch.assistant {
+		tree.metrics.assistant = Some(assistant);
+	}
 	if let Some(effort) = &patch.effort {
 		if !settings::valid_effort(effort) {
 			return bad_effort();
@@ -263,10 +365,15 @@ pub async fn stop_turn(
 /// whole thing a no-op (`crate::once`): the same receipt, no second message,
 /// no second ping. The id is remembered only once the message has landed.
 ///
-/// **A chat is born through a send.** A well-formed id nobody has saved is
-/// nothing to add a line to — creation belongs to the OpenAI door, whose
-/// reply is an answer — so this door answers the 404 a stranger gets, and an
-/// offline queue carries only chats that exist.
+/// **A chat is born through a send** (`docs/tavla_sync.md`, Send) — and the
+/// picker's first line in a room is a plain one, so this door is a birthing
+/// door too: a device-minted id nobody has saved, carrying the room its device
+/// picked ([`born_room`]), is the room's first save, and the box is not
+/// addressed by it. Everything else stays exactly as it was: a well-formed id
+/// nobody has saved with no room in the body has nothing to add a line to (it
+/// answers the 404 a stranger gets, so an offline queue carries only chats
+/// that exist), and a conversation this box already holds is untouched by
+/// either field — membership changes go through `PATCH` there.
 pub async fn post_message(
 	State(app): State<AppState>,
 	Extension(user): Extension<UserClaims>,
@@ -279,11 +386,31 @@ pub async fn post_message(
 	// The door opens for members, and answers everyone else the way a
 	// stranger is answered — before anything is looked at twice, so a probe
 	// with a stale client id learns nothing either way.
-	let Some(mut tree) =
-		conversation::open_conversation(app.writer.as_ref(), &user.user, &id)
-	else {
-		return not_found();
-	};
+	let mut tree =
+		match conversation::open_conversation(app.writer.as_ref(), &user.user, &id) {
+			Some(tree) => tree,
+			None => {
+				let born = match born_room(body.members.as_deref(), body.assistant, &user.user) {
+					Ok(Some(born)) => born,
+					Ok(None) => return not_found(),
+					Err(refusal) => return refusal,
+				};
+				// A name this box already holds — under anybody's file, or in the
+				// log — is not a new chat, and is nobody's to open here.
+				if !conversation::is_u32_proquint(&id)
+					|| spine::held_room(app.writer.as_ref(), &id).is_some()
+				{
+					return not_found();
+				}
+				let mut tree = conversation::ConversationTree::new(
+					id.clone(),
+					conversation::ClientMetrics::default(),
+				);
+				tree.metrics.members = Some(born.0);
+				tree.metrics.assistant = Some(born.1);
+				tree
+			},
+		};
 	if let Some(client_id) = body.client_id.as_deref().filter(|id| once::usable(id))
 		&& app.recent.seen(&id, client_id)
 	{
@@ -550,7 +677,7 @@ mod tests {
 
 	use super::*;
 	use crate::{
-		conversation::{ClientMetrics, ConversationTree, spine},
+		conversation::{ClientMetrics, ConversationTree},
 		types::Message,
 	};
 
@@ -983,6 +1110,284 @@ mod tests {
 		assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
 		forget(outsider);
+	}
+
+	/// **A room is born by the send that starts it** (`docs/tavla.md` §1/§9
+	/// step 4, `docs/tavla_sync.md` Send): a room's first line is a plain one —
+	/// nobody is addressed yet — so the plain door mints the chat when the body
+	/// carries the people its device picked. The room lands in the canonical
+	/// order with **you always in it**, the box's place as the body says, and
+	/// **the model is not touched**: being born is not being addressed (§0).
+	///
+	/// A plain line with no room in it is still the stranger's 404 — a chat that
+	/// is not a picked room is born by the OpenAI door, whose reply is an answer
+	/// — so an offline queue still carries only chats that exist.
+	#[tokio::test]
+	async fn a_room_is_born_by_the_plain_send_that_starts_it() {
+		let (state, _dir) = boxed("room_born");
+		let (anna, bob) = ("born_anna", "born_bob");
+		forget(anna);
+		forget(bob);
+		let post = |id: &str, body: serde_json::Value, user: &str| {
+			let body: MessageBody = serde_json::from_value(body).unwrap();
+			let state = state.clone();
+			let id = id.to_string();
+			let user = user.to_string();
+			async move {
+				post_message(State(state), Extension(claims(&user)), Path(id), Json(body)).await
+			}
+		};
+		let id = crate::conversation::u32_to_proquint(0x0A0A_0002);
+
+		// Nobody has saved this id, and the body names no room: a stranger's 404.
+		let response = post(&id, serde_json::json!({ "text": "hello?" }), anna).await;
+		assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+		// The picker's first line: the room rides it, and the receipt is the one
+		// every device's ghost dies on (`docs/tavla_sync.md`, Send).
+		let response = post(
+			&id,
+			serde_json::json!({ "text": "morning all", "members": [bob, anna, anna] }),
+			anna,
+		)
+		.await;
+		assert_eq!(response.status(), StatusCode::ACCEPTED);
+		let receipt: serde_json::Value =
+			serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+				.unwrap();
+		assert_eq!(receipt["conversation"], serde_json::json!(id));
+		assert!(
+			receipt["seq"].as_u64().unwrap_or(0) >= 1,
+			"the message is a save: {receipt}"
+		);
+
+		// The log's word: the room in the canonical order, the sender in it, the
+		// box in it (the fold's own default), and the line attributed.
+		let room_held = held(&state, &id).expect("the room is in the log");
+		assert_eq!(
+			room_held
+				.room
+				.members
+				.iter()
+				.map(String::as_str)
+				.collect::<Vec<_>>(),
+			vec![anna, bob],
+			"sorted, no duplicates, the sender among them"
+		);
+		assert!(
+			room_held.room.assistant,
+			"the box is in a room unless taken out"
+		);
+		assert_eq!(room_held.tree.nodes.len(), 1, "the line landed");
+		assert_eq!(room_held.tree.nodes[0].author, anna);
+		// One file each, both saying the same room — materialized on this box.
+		for user in [anna, bob] {
+			let file = std::fs::read_to_string(copy(user, &id)).unwrap_or_default();
+			assert!(
+				file.contains(&format!("members: {anna}, {bob}")),
+				"{user}: {file}"
+			);
+		}
+
+		// **Once the room exists, the body's room is ignored** (`docs/tavla.md`
+		// §1): membership is the `PATCH` door's from then on, whichever member
+		// sends.
+		let response = post(
+			&id,
+			serde_json::json!({ "text": "and again", "members": [bob] }),
+			bob,
+		)
+		.await;
+		assert_eq!(response.status(), StatusCode::ACCEPTED);
+		assert_eq!(
+			held(&state, &id)
+				.unwrap()
+				.room
+				.members
+				.iter()
+				.map(String::as_str)
+				.collect::<Vec<_>>(),
+			vec![anna, bob],
+			"a send does not shrink a room"
+		);
+
+		// A name that can't be a folder is a sentence, and the chat stays unsaved.
+		let bad = crate::conversation::u32_to_proquint(0x0A0A_0003);
+		let response = post(
+			&bad,
+			serde_json::json!({ "text": "hi", "members": ["not a name"] }),
+			anna,
+		)
+		.await;
+		assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+		let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+		assert_eq!(
+			String::from_utf8(body.to_vec()).unwrap(),
+			"Those aren't usernames I can put in a room."
+		);
+		assert!(held(&state, &bad).is_none(), "a refusal writes nothing");
+
+		// …and the box can be left out of a room from its very first word.
+		let us = crate::conversation::u32_to_proquint(0x0A0A_0004);
+		let response = post(
+			&us,
+			serde_json::json!({ "text": "just us", "members": [bob], "assistant": false }),
+			anna,
+		)
+		.await;
+		assert_eq!(response.status(), StatusCode::ACCEPTED);
+		assert!(!held(&state, &us).unwrap().room.assistant);
+
+		for user in [anna, bob] {
+			forget(user);
+		}
+	}
+
+	/// **The room's people are the door's** (`docs/tavla.md` §1/§2/§9 step 4):
+	/// `PATCH` sets them on a conversation this member has, in the canonical
+	/// order however the list was spelled, and says whether the box stays among
+	/// them. The same list again lands no fact at all.
+	///
+	/// The refusals are sentences and they write nothing: a name that can't be a
+	/// username, a list with nobody in it, and a list that leaves **you** out —
+	/// a room you are not in is one you cannot open, and this is not the door a
+	/// person leaves by. A non-member is answered the stranger's 404, and a
+	/// conversation nobody has saved is nothing to change (the doors that mint
+	/// are the sends).
+	#[tokio::test]
+	async fn the_patch_door_sets_the_rooms_people_and_the_boxes_place() {
+		let (state, _dir) = boxed("room_door");
+		let (anna, bob) = ("room_anna", "room_bob");
+		forget(anna);
+		forget(bob);
+		let id = crate::conversation::u32_to_proquint(0x0A0A_0001);
+		let patch = |body: serde_json::Value, user: &str| {
+			let body: ConversationPatch = serde_json::from_value(body).unwrap();
+			let state = state.clone();
+			let id = id.clone();
+			let user = user.to_string();
+			async move {
+				patch_conversation(State(state), Extension(claims(&user)), Path(id), Json(body))
+					.await
+			}
+		};
+
+		// An id nobody has saved is nothing to change: rooms are born by the
+		// sends that start them, not by a patch (`docs/tavla_sync.md`, Send).
+		let response = patch(serde_json::json!({ "members": [anna, bob] }), anna).await;
+		assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+		room(&state, &id, anna, &[anna], "first words");
+		// The room's people, set by a member: canonical order, the box's place
+		// said in the same breath.
+		let response = patch(
+			serde_json::json!({ "members": [bob, anna, bob], "assistant": false }),
+			anna,
+		)
+		.await;
+		assert_eq!(response.status(), StatusCode::OK);
+		let room_held = held(&state, &id).expect("the room is in the log");
+		assert_eq!(
+			room_held
+				.room
+				.members
+				.iter()
+				.map(String::as_str)
+				.collect::<Vec<_>>(),
+			vec![anna, bob],
+			"sorted, no duplicates"
+		);
+		assert!(!room_held.room.assistant, "the box was taken out");
+		// One file each, both saying the same room — materialized on this box.
+		for user in [anna, bob] {
+			let file = std::fs::read_to_string(copy(user, &id)).unwrap_or_default();
+			assert!(
+				file.contains(&format!("members: {anna}, {bob}")),
+				"{user}: {file}"
+			);
+		}
+		// The same room again moves nothing: the registers already say so.
+		let landed = state.writer.as_ref().unwrap().spine.rlock().facts().len();
+		let response = patch(
+			serde_json::json!({ "members": [anna, bob], "assistant": false }),
+			bob,
+		)
+		.await;
+		assert_eq!(response.status(), StatusCode::OK);
+		assert_eq!(
+			state.writer.as_ref().unwrap().spine.rlock().facts().len(),
+			landed,
+			"a room that is already this one writes nothing down"
+		);
+
+		// A name that isn't a username is a sentence — refused, not landed for
+		// `materialize` to warn about on every box forever.
+		let refusal = |response: Response| async move {
+			(
+				response.status(),
+				String::from_utf8(
+					to_bytes(response.into_body(), usize::MAX)
+						.await
+						.unwrap()
+						.to_vec(),
+				)
+				.unwrap(),
+			)
+		};
+		let response =
+			patch(serde_json::json!({ "members": [anna, "not a name"] }), anna).await;
+		assert_eq!(
+			refusal(response).await,
+			(
+				StatusCode::BAD_REQUEST,
+				"Those aren't usernames I can put in a room.".to_string()
+			)
+		);
+		// Nobody at all, and *you* left out: both are a room you could not open.
+		let response = patch(serde_json::json!({ "members": [] }), anna).await;
+		assert_eq!(
+			refusal(response).await,
+			(
+				StatusCode::BAD_REQUEST,
+				"A chat needs somebody in it.".to_string()
+			)
+		);
+		let response = patch(serde_json::json!({ "members": [bob] }), anna).await;
+		assert_eq!(
+			refusal(response).await,
+			(
+				StatusCode::BAD_REQUEST,
+				"You're in this chat — you can't take yourself out.".to_string()
+			)
+		);
+		assert_eq!(
+			held(&state, &id).unwrap().room.members.len(),
+			2,
+			"a refusal writes nothing"
+		);
+
+		// A room this member is not in answers the stranger's 404, from either
+		// member's device.
+		let outsider = "room_outsider";
+		forget(outsider);
+		let response = patch(serde_json::json!({ "members": [outsider] }), outsider).await;
+		assert_eq!(response.status(), StatusCode::NOT_FOUND);
+		// The member's own effort and name still go through the same door — and
+		// `assistant` alone is a change of the box's place, people untouched.
+		let response = patch(
+			serde_json::json!({ "effort": "off", "assistant": true }),
+			bob,
+		)
+		.await;
+		assert_eq!(response.status(), StatusCode::OK);
+		let room_held = held(&state, &id).unwrap();
+		assert_eq!(room_held.tree.metrics.effort.as_deref(), Some("off"));
+		assert!(room_held.room.assistant, "back in, the people as they were");
+		assert_eq!(room_held.room.members.len(), 2);
+
+		for user in [anna, bob] {
+			forget(user);
+		}
 	}
 
 	/// **The plain message door** (`docs/tavla.md` §2): a person's words and

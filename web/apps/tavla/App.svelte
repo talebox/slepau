@@ -8,16 +8,22 @@
 		thinking, thinking_changed, set_thinking,
 		attachments, uploading, attach, unattach,
 		search_chats, copy_export,
+		room, in_room, me$, people$, load_people, start_room, current_title,
+		assistant_name, composer_wait, answering, row_view, marks,
 	} from "./store.js"
 	import { autoscroll } from "./lib/autoscroll.js"
 	import { autogrow } from "./lib/autogrow.js"
 	import { touch } from "./lib/env.js"
 	import { clean, latest, step, split } from "./lib/search.js"
+	import { and_names, faces_of, mention_hint, named_room, NEW_CHAT } from "./lib/rooms.js"
+	import { in_front } from "./lib/read.js"
 	import { href as export_href, file_name } from "./lib/export_md.js"
 	import { absolute, iso } from "./lib/time.js"
 	import UserMessage from "./UserMessage.svelte"
 	import AssistantMessage from "./AssistantMessage.svelte"
 	import FileChips from "./FileChips.svelte"
+	import RoomChips from "./RoomChips.svelte"
+	import Picker from "./Picker.svelte"
 
 	let input = ""
 	let input_el
@@ -92,7 +98,7 @@
 		// Trimmed: the box stores it that way (a markdown line). A message may
 		// be files and no words — then the files are the message.
 		const text = input.trim()
-		if ((!text && !$attachments.length) || $busy || $uploading) return
+		if ((!text && !$attachments.length) || $uploading || $composer_wait) return
 		input = ""
 		if (input_el) input_el.style.height = ""
 		const sent = await send(text)
@@ -111,7 +117,7 @@
 
 	// ── The drawer ────────────────────────────────────────────────────
 	function conv_title(c) {
-		return c.title || "New chat"
+		return c.title || NEW_CHAT
 	}
 
 	/** What the box answers as, for the empty state (`models.big_name`,
@@ -146,6 +152,9 @@
 		// The box's own text, whatever order Svelte runs the binding and this
 		// handler in; assigning it here keeps both halves honest.
 		query = e?.currentTarget?.value ?? query
+		// Typing takes the list back from the picker: one place, one answer, and
+		// the last thing your hand touched is the one in front.
+		picking = false
 		clearTimeout(search_timer)
 		// A ticket per keystroke: an answer for a query already typed past is
 		// nobody's business when it lands.
@@ -230,13 +239,101 @@
 	}
 
 	// ── The header: the room's name, and the ⋯ ────────────────────────
-	/** The header titles the room (`docs/tavla.md` §9, P4): the name a person
-	 *  gave it, else the first thing asked in it. */
-	$: room = $transcript?.title || "New chat"
+	// The header titles the room (`docs/tavla.md` §9, P4): the name a person
+	// gave it, else the first thing asked in it, else the people in it —
+	// `current_title` is all three (§0: a conversation is titled by who is in
+	// it, and a room the picker just started has no words to be named after).
 
 	/** A chat exists once its first send saves — before that there is no
 	 *  transcript to leave. */
 	$: exportable = !!$current_id && ($transcript?.seq ?? 0) > 0
+
+	// ── The picker (`docs/tavla.md` §9 step 4) ────────────────────────
+	// Who is in this chat: the header's chips and the picker behind them. The
+	// roster is auth's (`people$`, one request a session), the act is the
+	// box's (`start_room` — a `PATCH` for a chat it has, the first send for one
+	// it has not), and this side only holds where the panel stands.
+	let picking = false
+	/** The box is being told: the picker's one button waits for its word. */
+	let picking_busy = false
+	/** A chat the box has not got yet: the picker starts a room instead of
+	 *  adding to one. */
+	$: fresh_room = ($transcript?.seq ?? 0) === 0
+	/** The people besides you, as faces — a photo where auth holds one, the
+	 *  mark their name draws where it does not. */
+	$: faces = faces_of($room.others, $people$.list)
+	/** Who the chips say is in this chat, in words — only when the header's own
+	 *  line is a name rather than the people themselves, so a room is never
+	 *  introduced twice (`lib/rooms.js`, `named_room`). */
+	let member_names = ""
+	$: member_names = named_room($transcript?.title) ? and_names($room.others) : ""
+	// A room's faces want auth's photos, and the roster is one request a
+	// session (`store.js`): asked the moment a room on screen holds people,
+	// and never for the assistant's own chat.
+	$: if ($room.others.length) load_people()
+
+	function open_picker() {
+		picking = true
+		clear_search()
+		load_people()
+		// The panel lives in the drawer: opening it opens the drawer (a phone
+		// keeps the chat behind a takeover, so it must).
+		sidebar_open.set(true)
+	}
+
+	/** The picker from the drawer, beside `+ New chat`: a room is *started*,
+	 *  so the chat it hangs off is a new one — the same one click, the other
+	 *  path. The header's faces open the same panel for the room you are in. */
+	function start_picker_new() {
+		new_chat()
+		open_picker()
+	}
+
+	function close_picker() {
+		picking = false
+	}
+
+	/**
+	 * The room is the picker's now: a chat the box already has is edited on the
+	 * spot — every member's devices hear it (the save's own ping) — and one it
+	 * has not got yet holds the pickup here, where the next send carries it
+	 * (`store.js`). A box that refused leaves the panel open: the toast says
+	 * why, and the pick stands.
+	 */
+	async function confirm_picker(names, assistant) {
+		picking_busy = true
+		const view = await start_room(names, assistant)
+		picking_busy = false
+		if (view) picking = false
+	}
+
+	// ── Marking read (`docs/tavla.md` §5) ─────────────────────────────
+	// The scene, and all of it: mounted and in front, ~1 s debounced, on open,
+	// on every new view while in front, and on the way out. The dot itself is
+	// the box's (`unread` on the sidebar's rows); this side only clears it, by
+	// saying which node it rendered. **A read you did not do is worse than a dot
+	// you did not clear.**
+	let front = in_front()
+	/** The room whose mark is still pending — flushed when you leave it. */
+	let marked_id = $current_id
+
+	$: if (front && $current_id && $transcript?.head) marks.mark($current_id, $transcript.head)
+	$: if ($current_id !== marked_id) {
+		if (marked_id) marks.flush(marked_id)
+		marked_id = $current_id
+	}
+
+	// In front is "the window is visible and focused" — the app's one notion
+	// (`notify::in_front`), read at the moment it is asked: a hidden tab, or a
+	// window that lost focus, marks nothing (see the two `svelte:` handlers
+	// on the template, which is where the page hears about either).
+	function sync_front() {
+		const was = front
+		front = in_front()
+		// Going out of front with a mark still owed: say it now, while it is
+		// honestly a place this device rendered. Coming back marks nothing new.
+		if (was && !front) marks.flush()
+	}
 
 	let menu_open = false
 	/** The copy item's quiet confirmation: "" | "copied" | "failed". */
@@ -253,9 +350,12 @@
 		if (menu_open && menu_el && !menu_el.contains(e.target)) close_menu()
 	}
 
-	/** …and so does Escape, from wherever the focus is. */
+	/** …and so does Escape, from wherever the focus is — the picker first, the
+	 *  menu behind it. */
 	function on_window_keydown(e) {
-		if (menu_open && e.key === "Escape") close_menu()
+		if (e.key !== "Escape") return
+		if (picking) picking = false
+		else if (menu_open) close_menu()
 	}
 
 	async function copy_md() {
@@ -267,6 +367,9 @@
 	onDestroy(() => {
 		clearTimeout(search_timer)
 		clearTimeout(copy_timer)
+		// The way out of wherever we stood: whatever the scene still owes the
+		// box (`docs/tavla.md` §5) goes now, before the island lets the page go.
+		marks.flush()
 	})
 
 	/** The row being renamed, and the name as typed. */
@@ -324,9 +427,11 @@
 </script>
 
 <!-- A click anywhere but the menu puts it away, and so does Escape, wherever
-     focus is. Svelte wants this at the top level, so it stands before the app
-     rather than inside it. -->
-<svelte:window on:click={on_window_click} on:keydown={on_window_keydown} />
+     focus is — and the two moments the read scene has to hear about: the tab
+     going away, and the window losing or regaining focus. Svelte wants these
+     at the top level, so they stand before the app rather than inside it. -->
+<svelte:window on:click={on_window_click} on:keydown={on_window_keydown} on:focus={sync_front} on:blur={sync_front} />
+<svelte:document on:visibilitychange={sync_front} />
 
 <!-- `tavla` is the style scope: index.scss nests everything under it, so
      the sheet can ride along into the shell without touching the chrome. -->
@@ -361,14 +466,33 @@
 					on:keydown={search_key}
 				/>
 				<div class="sidebar-new">
+					<!-- One row, one sentence: "+ New chat with people…". The first
+					     is the assistant's chat, one click, as it always was; the quiet
+					     half opens the picker and starts a room instead. -->
 					<button class="new-chat-btn" on:click={start_new}>+ New chat</button>
+					<button class="new-people-btn" on:click={start_picker_new}>with people…</button>
 					{#if narrow}
 						<button class="conv-act close" on:click={() => sidebar_open.set(false)} title="Close">✕</button>
 					{/if}
 				</div>
 			</div>
 			<nav class="conv-list">
-				{#if searching}
+				{#if picking}
+					<!-- The picker takes the list's place, the way the search's
+					     answers do: one list, one answer, nothing to close
+					     afterwards but the ✕. -->
+					<Picker
+						people={$people$}
+						me={$me$}
+						picked={$room.others}
+						assistant={$assistant_name}
+						assistant_in={$room.assistant}
+						fresh={fresh_room}
+						busy={picking_busy}
+						on_confirm={confirm_picker}
+						on_close={close_picker}
+					/>
+				{:else if searching}
 					{#each hits as hit, i (hit.id)}
 						{@const t = split(hit.title, asked)}
 						{@const s = split(hit.snippet, asked)}
@@ -409,6 +533,7 @@
 					{#each groups as g (g.label)}
 						<h3 class="conv-group">{g.label}</h3>
 						{#each g.items as conv (conv.id)}
+							{@const row = row_view(conv, $me$, $current_id, front)}
 							<div
 								class="conv-item"
 								role="button"
@@ -437,7 +562,13 @@
 									<button class="conv-act yes" on:click|stopPropagation={() => confirm_delete(conv.id)}>Delete</button>
 									<button class="conv-act" on:click|stopPropagation={() => (confirming = null)}>Keep</button>
 								{:else}
-									<span class="conv-title">{conv_title(conv)}</span>
+									{#if row.dot}
+										<!-- The member's own dot (`docs/tavla.md` §5): the box's
+										     `unread`, cleared the moment this device says what it
+										     has rendered. -->
+										<span class="conv-dot" role="img" aria-label="Unread" />
+									{/if}
+									<span class="conv-title">{row.title}</span>
 									<span class="conv-acts">
 										<button
 											class="conv-act"
@@ -460,7 +591,18 @@
 		<header class="serration-pad">
 			<div class="header-left notch-clear">
 				<button class="ghost icon" on:click={() => sidebar_open.set(!$sidebar_open)} title="Chats">☰</button>
-				<h1 title={room}>{room}</h1>
+				<h1 title={$current_title}>{$current_title}</h1>
+				<!-- Who is in this chat, and the picker's door (`docs/tavla.md`
+				     §0/§9 step 4): the people besides you as faces, the box as the
+				     name it answers to, and one small `+`. A one-to-one carries no
+				     chips — only the `+`, which is how it becomes a room. -->
+				<RoomChips
+					faces={faces}
+					names={member_names}
+					assistant={$assistant_name}
+					assistant_in={$room.assistant}
+					on_add={open_picker}
+				/>
 			</div>
 			<div class="header-right">
 				<select
@@ -496,7 +638,7 @@
 									class="menu-item"
 									role="menuitem"
 									href={export_href($current_id)}
-									download={file_name(room)}
+									download={file_name($current_title)}
 									on:click={close_menu}
 								>Download .md</a>
 								<button class="menu-item" role="menuitem" on:click={copy_md}>
@@ -524,9 +666,18 @@
 				<div class="empty">
 					<!-- The model is named, not described: what the household calls
 					     it (`models.big_name`, `assistant.name` behind it — the box
-					     answers both in the `user` view, `docs/tavla.md` §0). -->
-					<h2>Ask {model} anything</h2>
-					<p>The model can search the web, run commands, generate images &amp; charts, check the weather…</p>
+					     answers both in the `user` view, `docs/tavla.md` §0). A room
+					     is people first: the box is there too, and answers when
+					     named — one quiet sentence says so, and only when it is in. -->
+					{#if $in_room}
+						<h2>Say something to {and_names($room.others)}</h2>
+						{#if $room.assistant && mention_hint($assistant_name)}
+							<p>{mention_hint($assistant_name)}</p>
+						{/if}
+					{:else}
+						<h2>Ask {model} anything</h2>
+						<p>The model can search the web, run commands, generate images &amp; charts, check the weather…</p>
+					{/if}
 				</div>
 			{/if}
 
@@ -565,12 +716,12 @@
 					on:keydown={on_keydown}
 					on:paste={on_paste}
 				/>
-				{#if $busy}
+				{#if $answering}
 					<button class="stop-btn" on:click={stop}>Stop</button>
 				{/if}
 				<button
 					on:click={submit}
-					disabled={(!input.trim() && !$attachments.length) || $busy || $uploading}
+					disabled={(!input.trim() && !$attachments.length) || $composer_wait || $uploading}
 				>Send</button>
 			</div>
 
@@ -587,6 +738,16 @@
 	main.tavla .chat-area header .header-left {
 		flex: 1;
 		min-width: 0;
+	}
+
+	/* ── The dot: the box's unread, cleared by the read scene ─────────── */
+	main.tavla .sidebar .conv-dot {
+		flex: 0 0 auto;
+		width: 0.45rem;
+		height: 0.45rem;
+		margin: 0 0.1rem;
+		border-radius: 999px;
+		background: #d0a34c;
 	}
 
 	/* A long name is one line that ends in an ellipsis, not a header that
@@ -609,6 +770,26 @@
 		display: flex;
 		align-items: center;
 		gap: 0.3rem;
+	}
+
+	/* The other path off the same row: quiet enough to read as a continuation
+	   of the sentence beside it, not as a second button. */
+	main.tavla .sidebar .new-people-btn {
+		flex: 0 0 auto;
+		margin: 0;
+		padding: 0.3rem 0.2rem;
+		font: inherit;
+		font-size: 0.78rem;
+		color: inherit;
+		background: none;
+		border: none;
+		cursor: pointer;
+		opacity: 0.55;
+		white-space: nowrap;
+	}
+
+	main.tavla .sidebar .new-people-btn:hover {
+		opacity: 1;
 	}
 
 	main.tavla .sidebar .conv-search {

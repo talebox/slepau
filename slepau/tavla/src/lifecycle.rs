@@ -343,6 +343,8 @@ fn send_as(
 		anchor: None,
 		detach,
 		client_id: None,
+		members: None,
+		assistant: None,
 		extra: json!({ "stream": stream }).as_object().cloned().unwrap(),
 	};
 	let claims = claims_of(user);
@@ -535,6 +537,8 @@ async fn thinking_a_client_sends_never_reaches_the_model() {
 		anchor: None,
 		detach: true,
 		client_id: None,
+		members: None,
+		assistant: None,
 		extra: serde_json::Map::new(),
 	};
 	let res = proxy::chat_endpoint(
@@ -744,6 +748,8 @@ async fn an_attachment_reaches_the_model_and_the_transcript_keeps_it() {
 		anchor: None,
 		detach: true,
 		client_id: None,
+		members: None,
+		assistant: None,
 		extra: serde_json::Map::new(),
 	};
 	let res = proxy::chat_endpoint(
@@ -973,6 +979,8 @@ async fn a_rooms_head_is_the_newest_message() {
 			text: mention.clone(),
 			attachments: Vec::new(),
 			client_id: Some("d-1".into()),
+			members: None,
+			assistant: None,
 		}),
 	)
 	.await;
@@ -1021,6 +1029,123 @@ async fn a_rooms_head_is_the_newest_message() {
 	assert_eq!(said(&fetch(&app.turns, &id)).len(), 4);
 }
 
+/// **The OpenAI door carries the room a chat is born with** (`docs/tavla.md`
+/// §1/§9 step 4): the seamed fields are read exactly when the door *mints* the
+/// conversation — a device that starts a room with an addressed first line
+/// names the people in the same body — and ignored entirely on a conversation
+/// this box already holds, where membership changes are the `PATCH` door's.
+///
+/// The room is born with the sender in it whatever the list says, in the
+/// canonical order, with the box's place as the body has it, and every
+/// member's copy lands on this box. A name that can't be a username is refused
+/// before anything is written.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_openai_door_carries_the_room_a_new_chat_is_born_with() {
+	let _keep_sender_alive = pings();
+	let id = fresh_id(0x21FE_000D);
+	let (upstream, _seen) = recording(vec![scripted_frames(&[json!({
+		"choices": [{ "delta": { "content": "Morning, both." } }]
+	})])])
+	.await;
+	let (app, _dir) = logged(quick(&upstream), "door_room");
+
+	let ask = |members: Option<Vec<String>>, assistant: Option<bool>, user: &str| {
+		let request = ChatRequest {
+			messages: vec![Message::user("@lyra, morning")],
+			tools: None,
+			conversation: Some(id.clone()),
+			anchor: None,
+			detach: true,
+			client_id: None,
+			members,
+			assistant,
+			extra: serde_json::Map::new(),
+		};
+		let app = app.clone();
+		let user = user.to_string();
+		async move {
+			proxy::chat_endpoint(
+				State(app),
+				Extension(claims_of(&user)),
+				ClientIp(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+				HeaderMap::new(),
+				Json(request),
+			)
+			.await
+		}
+	};
+
+	// The device picked bob and named itself too: the room is the two of them,
+	// once each, in the canonical order. (An actual household's names —
+	// `REGEX_USERNAME` is the door's, and these must pass it to have files.)
+	let (anna, bob) = ("anna", "bob");
+	let res = ask(
+		Some(vec![bob.into(), anna.into(), bob.into()]),
+		Some(true),
+		anna,
+	)
+	.await;
+	assert_eq!(res.status(), StatusCode::ACCEPTED);
+	settled(&app, &id).await;
+	for who in [anna, bob] {
+		let mine = row(&sidebar(&app, who), &id);
+		assert_eq!(
+			mine["members"],
+			json!([anna, bob]),
+			"{who} reads the room the first send carried him into"
+		);
+		assert_eq!(
+			mine["last"]["preview"],
+			json!("Morning, both."),
+			"the answer to the mention is the room's newest word"
+		);
+	}
+
+	// A conversation this box already holds ignores both fields: the room is
+	// not something a send can change (`docs/tavla.md` §1).
+	let res = ask(Some(vec![anna.into()]), Some(false), bob).await;
+	assert_eq!(res.status(), StatusCode::ACCEPTED);
+	assert_eq!(
+		row(&sidebar(&app, anna), &id)["members"],
+		json!([anna, bob]),
+		"a send cannot shrink a room"
+	);
+
+	// A name that can't be a username is refused with a sentence, and the chat
+	// nobody minted stays unminted.
+	let bad = fresh_id(0x21FE_000E);
+	let request = ChatRequest {
+		messages: vec![Message::user("@lyra, morning")],
+		tools: None,
+		conversation: Some(bad.clone()),
+		anchor: None,
+		detach: true,
+		client_id: None,
+		members: Some(vec!["not a name".into()]),
+		assistant: None,
+		extra: serde_json::Map::new(),
+	};
+	let res = proxy::chat_endpoint(
+		State(app.clone()),
+		Extension(claims_of(anna)),
+		ClientIp(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+		HeaderMap::new(),
+		Json(request),
+	)
+	.await;
+	assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+	assert_eq!(
+		text(res).await,
+		"Those aren't usernames I can put in a room."
+	);
+	assert!(
+		!conversation::list_conversations(anna)
+			.iter()
+			.any(|tree| tree.id == bad),
+		"a refusal writes nothing"
+	);
+}
+
 /// **The sidebar's three new fields** (`docs/tavla.md` §3), end to end: the
 /// room's people, the member's own dot, and the newest message — through the
 /// plain door and the fold, with the watermark the `/seen` door writes
@@ -1057,6 +1182,8 @@ async fn the_sidebar_row_carries_the_room_the_dot_and_the_last_word() {
 			text: "the news is good".into(),
 			attachments: Vec::new(),
 			client_id: None,
+			members: None,
+			assistant: None,
 		}),
 	)
 	.await;
@@ -1103,6 +1230,8 @@ async fn the_sidebar_row_carries_the_room_the_dot_and_the_last_word() {
 			text: "and again".into(),
 			attachments: Vec::new(),
 			client_id: None,
+			members: None,
+			assistant: None,
 		}),
 	)
 	.await;

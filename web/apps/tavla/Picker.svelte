@@ -1,0 +1,216 @@
+<script>
+	/**
+	 * Who is in this chat (`docs/tavla.md` §0/§9 step 4): the household's
+	 * roster with faces — auth's own list (`GET /auth/fed`'s `members`;
+	 * **nothing new is stored**, the roster was always auth's) — each one a row
+	 * you tap, and the box among them as a member you can add or take out.
+	 * One confirm: the room's list is whole, so a name left out is out of the
+	 * room. One sentence about the box, because in a room it answers only when
+	 * it is named.
+	 *
+	 * It opens where the drawer's list is — the search's own place, one list
+	 * and one answer — whether the room is being started or added to, so the
+	 * drawer itself stays a search box, one button and a list.
+	 */
+	import UserImg from "@comps/UserImg.svelte"
+
+	import { mention_hint, same_names } from "./lib/rooms.js"
+
+	/** `{state, list}` — auth's roster, with the photos it holds. */
+	export let people = { state: "idle", list: [] }
+	/** You: never a row here — you are in every room of yours, and the picker
+	 *  is not how you leave one. */
+	export let me = ""
+	/** The others in the room, as they stand. */
+	export let picked = []
+	/** The name the box answers to, for the row and the one sentence. */
+	export let assistant = ""
+	/** Whether the box is in the room as it stands. */
+	export let assistant_in = true
+	/** A chat the box has not got yet: this starts a room rather than adds to
+	 *  one. */
+	export let fresh = false
+	export let busy = false
+	export let on_confirm = undefined
+	export let on_close = undefined
+
+	let chosen = [...picked]
+	let kept = assistant_in
+
+	const has = (user) => chosen.includes(user)
+	const toggle = (user) => {
+		chosen = has(user) ? chosen.filter((name) => name !== user) : [...chosen, user]
+	}
+
+	$: others = (people.list || []).filter((p) => p?.user && p.user !== me)
+	/** Nothing to do: a fresh chat with nobody picked and the box out is no room
+	 *  at all, and a room already exactly this one is the room you are in. */
+	$: idle = fresh
+		? !chosen.length && kept
+		: same_names(chosen, picked) && kept === assistant_in
+	$: hint = kept ? mention_hint(assistant) : ""
+</script>
+
+<div class="picker">
+	<div class="head">
+		<h2>{fresh ? "Start a chat with…" : "Who's in this chat?"}</h2>
+		<button class="close" title="Close" aria-label="Close" on:click={on_close}>✕</button>
+	</div>
+
+	{#if hint}
+		<p class="hint">{hint}</p>
+	{/if}
+
+	<div class="people">
+		{#each others as person (person.user)}
+			<button
+				class="person"
+				class:chosen={has(person.user)}
+				aria-pressed={has(person.user)}
+				on:click={() => toggle(person.user)}
+			>
+				<UserImg size={22} user={person.user} photo={person.photo} />
+				<span class="name">{person.user}</span>
+				{#if has(person.user)}<span class="tick">✓</span>{/if}
+			</button>
+		{:else}
+			{#if people.state === "failed"}
+				<p class="conv-empty">Couldn't load people just now.</p>
+			{:else if people.state === "here"}
+				<p class="conv-empty">It's just you here.</p>
+			{/if}
+		{/each}
+		{#if assistant}
+			<!-- The box is a member like any other (`docs/tavla.md` §1): in, it
+			     answers when named; out, the room is people only. One row, no
+			     explanation — the sentence above already says how to reach it. -->
+			<button class="person" class:chosen={kept} aria-pressed={kept} on:click={() => (kept = !kept)}>
+				<UserImg size={22} user={assistant} />
+				<span class="name">{assistant}</span>
+				{#if kept}<span class="tick">✓</span>{/if}
+			</button>
+		{/if}
+	</div>
+
+	<button class="confirm" disabled={busy || idle} on:click={() => on_confirm?.(chosen, kept)}>
+		{fresh ? "Start" : "Save"}
+	</button>
+</div>
+
+<style>
+	.picker {
+		display: flex;
+		flex-direction: column;
+		gap: 0.3rem;
+		padding: 0.2rem 0.1rem;
+	}
+
+	.head {
+		display: flex;
+		align-items: center;
+		gap: 0.3rem;
+		margin: 0 0.4rem;
+	}
+
+	.head h2 {
+		flex: 1;
+		margin: 0;
+		font-size: 0.85rem;
+		font-weight: 600;
+		opacity: 0.85;
+	}
+
+	.close {
+		margin: 0;
+		padding: 0 0.35rem;
+		font: inherit;
+		font-size: 0.8rem;
+		color: inherit;
+		background: transparent;
+		border: 1px solid var(--border, #526980);
+		border-radius: 0.3rem;
+		cursor: pointer;
+		opacity: 0.6;
+	}
+
+	.close:hover {
+		opacity: 1;
+	}
+
+	.hint {
+		margin: 0 0.4rem 0.2rem;
+		font-size: 0.75rem;
+		line-height: 1.35;
+		opacity: 0.6;
+	}
+
+	.people {
+		display: flex;
+		flex-direction: column;
+		gap: 0.1rem;
+	}
+
+	.person {
+		display: flex;
+		align-items: center;
+		gap: 0.45rem;
+		width: 100%;
+		box-sizing: border-box;
+		margin: 0;
+		padding: 0.3rem 0.5rem;
+		font: inherit;
+		font-size: 0.85rem;
+		text-align: left;
+		color: inherit;
+		background: transparent;
+		border: none;
+		border-radius: 0.3rem;
+		cursor: pointer;
+		opacity: 0.75;
+	}
+
+	.person:hover {
+		opacity: 1;
+		background: var(--background-body, #202b38);
+	}
+
+	.person.chosen {
+		opacity: 1;
+		background: var(--background-body, #202b38);
+	}
+
+	.person .name {
+		flex: 1;
+		min-width: 0;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.person .tick {
+		color: #d0a34c;
+	}
+
+	.confirm {
+		margin: 0.3rem 0.4rem 0;
+		padding: 0.4rem 0.8rem;
+		font: inherit;
+		font-size: 0.85rem;
+		color: inherit;
+		background: transparent;
+		border: 1px solid var(--border, #526980);
+		border-radius: 0.4rem;
+		cursor: pointer;
+		opacity: 0.9;
+	}
+
+	.confirm:hover:not(:disabled) {
+		opacity: 1;
+		background: var(--background-body, #202b38);
+	}
+
+	.confirm:disabled {
+		opacity: 0.4;
+		cursor: default;
+	}
+</style>

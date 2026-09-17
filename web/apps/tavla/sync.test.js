@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { get } from "svelte/store"
 
 import { create_sync, as_message } from "./lib/sync.js"
+import { DOOR_PLAIN, DOOR_TURN } from "./lib/rooms.js"
 import { mint_id } from "./lib/ids.js"
 
 const user = (content, node) => ({ role: "user", content, node })
@@ -98,6 +99,88 @@ test("a turn with nothing new to say (retry) casts no ghost", async () => {
 	assert.deepEqual(posts[0].messages, [])
 	assert.deepEqual(posts[0].anchor, { node: "n1", branch: true })
 	assert.ok(!get(sync.ghosts$).has("c"))
+})
+
+// ── The two doors, one discipline ──────────────────────────────────────
+// Which door a message takes is the room's rule (`lib/rooms.js`), read at the
+// composer; this file only has to carry it out — and the ghost must die the
+// same way whichever door it went through, because both answer the same
+// receipt (`docs/tavla.md` §2).
+test("the plain door carries a person's message: the words and the id, no model", async () => {
+	const posts = []
+	const sync = create_sync(async (body, door) => (posts.push([body, door]), { conversation: "c", seq: 4 }))
+	const r = await sync.send("c", "morning Anna", { door: DOOR_PLAIN, attachments: [CAT] })
+	assert.equal(r.ok, true)
+	assert.equal(posts[0][1], DOOR_PLAIN)
+	// Nothing a model would read: no `messages`, no `detach`, no thinking.
+	assert.deepEqual(posts[0][0], {
+		text: "morning Anna",
+		conversation: "c",
+		attachments: [{ id: CAT.id, name: "cat.png" }],
+	})
+	// The same receipt shape as the OpenAI door, so the ghost dies by the
+	// same rule: a view at or past `seq`.
+	sync.view("c", { seq: 3, messages: [], pending: null })
+	assert.ok(get(sync.ghosts$).has("c"))
+	sync.view("c", { seq: 4, messages: [], pending: null })
+	assert.ok(!get(sync.ghosts$).has("c"))
+})
+
+test("the OpenAI door is the default, and the only one a retry rides", async () => {
+	const posts = []
+	const sync = create_sync(async (body, door) => (posts.push([body, door]), { seq: 1 }))
+	await sync.send("c", "@lyra hello", { door: DOOR_TURN, enable_thinking: true })
+	assert.equal(posts[0][1], DOOR_TURN)
+	assert.equal(posts[0][0].detach, true)
+	assert.deepEqual(posts[0][0].messages, [{ role: "user", content: "@lyra hello" }])
+	// A turn with nothing new to say (a retry) names no door: the turn door is
+	// what `anchor`/`branch` mean, and `rest` still rides the body.
+	await sync.send("c", null, { anchor: { node: "n1", branch: true } })
+	assert.equal(posts[1][1], DOOR_TURN)
+	assert.deepEqual(posts[1][0].messages, [])
+	assert.deepEqual(posts[1][0].anchor, { node: "n1", branch: true })
+})
+
+test("a room rides the send that starts a chat, on either door", async () => {
+	const posts = []
+	const sync = create_sync(
+		async (body, door) => (posts.push([body, door]), { conversation: "c", seq: 2 }),
+	)
+	// A room's first line is plain and the chat is unborn: the people travel
+	// with it, and nothing a model would read is in the body.
+	await sync.send("c", "morning all", {
+		door: DOOR_PLAIN,
+		members: ["me", "anna"],
+		assistant: false,
+	})
+	assert.deepEqual(posts[0][0], {
+		text: "morning all",
+		conversation: "c",
+		members: ["me", "anna"],
+		assistant: false,
+	})
+	// The same room through the OpenAI door — the first line names the box —
+	// carries the same two fields beside the message.
+	await sync.send("c", "@lyra, morning", {
+		door: DOOR_TURN,
+		members: ["me", "anna"],
+		assistant: true,
+	})
+	assert.deepEqual(posts[1][0], {
+		messages: [{ role: "user", content: "@lyra, morning" }],
+		conversation: "c",
+		detach: true,
+		members: ["me", "anna"],
+		assistant: true,
+	})
+	// A send that says nothing about a room says nothing about a room: the
+	// assistant's own chat, and every plain OpenAI client.
+	await sync.send("c", "hello", { door: DOOR_TURN })
+	assert.deepEqual(posts[2][0], {
+		messages: [{ role: "user", content: "hello" }],
+		conversation: "c",
+		detach: true,
+	})
 })
 
 // ── Files: references in the message, never bytes ──────────────────────

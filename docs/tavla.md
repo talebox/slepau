@@ -1,7 +1,12 @@
 # tavla — the house's chat
 
-> **Status: decided 2026-09-16; P1–P6 of §9 landed the same day. The
-> generalization (§1–§6) is not built.** `docs/tavla_sync.md` stays the
+> **Status: decided 2026-09-16; built.** P1–P9 of §9 landed 2026-09-16–17,
+> and the generalization with them: the verbs (`MembersSet`, `Seen`), the doors
+> (`/messages`, `/seen`, membership, one pen per room, the mention chain), the
+> views (`members`/`last`/`unread`, `author`/`name`, the prompt's speakers),
+> the web's rooms (the picker, the chips, the composer's door rule) and the
+> notifications. §11's ritual is the by-hand gate that has not been run; §12
+> keeps what is honestly left. `docs/tavla_sync.md` stays the
 > contract for how a conversation reaches every device ("one truth, dumb
 > devices") and `docs/family_services.md` ("tavla — the transcripts") the
 > fold's word on what a fact is; where this document and those disagree about
@@ -324,35 +329,34 @@ any of them.
 | P4 | **Export, identity, timestamps** — one `⋯` in the chat header (hidden until hover): *Download .md*, *Copy .md*. The header titles the room, and the empty state names the model (§0). Per-message time on hover, from the node's `at` | `ends.rs`, `serve.rs`, `view.rs`, `App.svelte`, `AssistantMessage.svelte` | S | `agent test tavla` |
 | P5 | **Context guard** — capture `usage.prompt_tokens` from the upstream's final frame (dropped today), estimate between turns, refuse past `assistant.context` (default 150k) with the §8 sentence and nothing else; invisible otherwise. The backend's own window (llama.cpp's `/props`) is a **named gap**, §12. **Compaction is deferred, named** | `proxy.rs`, `types.rs`, one knob row | M | `agent test tavla` |
 | P6 | **Documents** — attachments grow a document path: text PDFs via a new kurji converter (`pdftotext`-shaped, mirroring `pdftoppm` in `db/task/convert.rs`), scanned ones as bounded page renders (kurji already does this) when `models.vision` is on; the existing word/picture budgets, per-page caps, and `pages 1-8 of 40` said in the prompt | `attachments.rs`; `kurji/db/task/convert.rs`, `plan.rs` | M | `agent test tavla`, `agent test kurji` |
-| P7 | **Notifications** — §6: the row in `docs/notifications.md`, `last`/`unread` in the view, the web title/favicon/hidden-tab bubble, the app's kind and budget | `view.rs`, `socket.rs`, `notify.rs`, `store.js`, the doc | L | the budget's unit tests; `test app` prints the notice |
+| P7 | **Notifications** — §6: the row in `docs/notifications.md`, `last`/`unread` in the view, the web title/favicon/hidden-tab bubble, the app's kind and budget | `view.rs`, `socket.rs`, `notify.rs`, `store.js`, the doc | L | the budget's unit tests; `test app` prints the notice — **not run**: `app check` is green, the by-hand gate is §11 |
 | P8 | **Offline sends** — the box dedupes a client-minted message id (`client_id`, recent ids per conversation, **in the box's memory**: a restart forgets them, and the residue is one duplicate message the room can see) so a retry after a lost reply is a no-op; the device queues the ghost with a *queued* state and drains on reconnect | `ends.rs`/`proxy.rs`, `sync.js`, `store.js` | M | `agent test tavla` + a `sync.test.js` resend cell |
 | P9 | **The queue — deferred, as agreed.** OpenAI exposes no waiting state (a slow first token, or a 429 `Retry-After`; llama.cpp just queues). The honest version is ours — a `waiting` mark on `pending` behind a real concurrency gate — and it waits for that gate. Until then: one truthful sentence instead of "The model went quiet" when a queued turn dies at the idle deadline | one string | XS | — |
 
-**Landed 2026-09-16: P1–P6.** P2's cells are in the tree
-(`slepau/talebox/tests/it/tavla_blind.rs`, `agent test talebox tavla_blind::`),
-none weakened; the one red cell is carried `#[ignore]`d while its semantics
-waits on a call (§12), and the finding is recorded in `docs/matrix.md`. P5
-shipped knob-only (no `/props`, §12). The export door, the search ask, the
-`⋯`, the drawer's search box and the model's name in the empty state are in
-the tree.
+**Landed.** P1–P6 on 2026-09-16 (see the notes on P1, P5 and P2 above); P7
+and P8's device half, with the generalization's steps 1–5, on 2026-09-17. P9
+shipped as its one sentence, and §11 is the by-hand gate still to run. The
+blind hunt's findings are in `docs/matrix.md`.
 
-**The generalization, in build order** (after P1–P2; the rest may interleave):
+**The generalization, in build order** (steps 1–5 landed; 6 is this line):
 
 1. **The verbs** — `MembersSet` + `Seen` in `spine.rs`, the fold, `materialize`
    (per member), and the vocabulary's four tests (two boxes converge on
    membership; a watermark never unreads; a non-member's doors 404; a room's
-   head is the newest message). Gate: `agent test tavla`.
+   head is the newest message). Gate: `agent test tavla`. **Landed.**
 2. **The doors** — `/conversations/{id}/messages`, `/seen`, `/export`, the
    membership checks, `Turns` keyed by conversation, the mention parse and
    the chain rule (§4). Gate: `agent test tavla`; P2's cells re-run.
+   **Landed** — the four vocabulary tests are all in the tree.
 3. **The views** — `members`/`last`/`unread`, `author`/`name` on messages,
    and the prompt's speaker prefixes. Gate: `agent test tavla`, plus the
-   P2 cells that cover the view.
+   P2 cells that cover the view. **Landed.**
 4. **The web** — the picker (roster + faces), the member chips, the room's
    composer (plain door vs the OpenAI door), edit/retry hidden in rooms.
-   Gate: the `web` tests only — the user's watch is the build.
+   Gate: the `web` tests only — the user's watch is the build. **Landed.**
 5. **Notifications and unread in the UI** — §6 plus the dot and its
-   "in front" rule. Gate: `test app` for the app's half.
+   "in front" rule. Gate: `test app` for the app's half. **Landed** (the
+   lane was not run; `app check` is green and the by-hand gate is §11).
 6. **Docs close** — `docs/family_services.md`'s tavla vocabulary, this
    document's status line, `docs/notifications.md`'s row, `atlas render`
    (the picker is a new island surface).
@@ -422,3 +426,20 @@ adds:
   nothing. The *call* — should dropping the only turn empty the chat, take the
   chat with it, or refuse with a sentence? — is still to be made; the cell
   waits `#[ignore]`d, named, until it is.
+- **A plain OpenAI client's unaddressed line in a room still starts a turn.**
+  The OpenAI door is compat and unchanged — "saves a person's message and
+  starts a turn" — so §0's "it answers only when named" is kept by the room's
+  own composer (plain door for chatter, the OpenAI door for a mention), not by
+  the door. A household's own devices obey it; a curl does not.
+- **A chained turn runs without the mentioner's token.** The mention is
+  answered by the same loop, spawned at the finish with the member's name and
+  nothing else of theirs (no cookie is in hand then), so a tool that acts for
+  a person — a media read, `gen_image`, `find_photos` — finds no credential
+  for that turn.
+- **The owed queue is in memory** (the web's): a page reload drops what was
+  waiting, and a box restarted between a save and its retry forgets the
+  `client_id` (`once.rs`) — one duplicate either way, visible and deletable.
+- **A phone woken cold hears no rooms.** The doorbell and the desktop carry
+  the tavla wire; `Shell::start_alone` carries only the primary, so a phone
+  that started with nothing warm begins without the chat row
+  (`docs/notifications.md`'s residue).

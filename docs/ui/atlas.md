@@ -296,7 +296,7 @@ Always on (root + everything every screen drags in):
 
 Always on (root + everything every screen drags in):
 - Index.svelte — gate: logged_in
-- store.js — socket: `conversations`, `user`, `conversations/{$id}` · http: `POST /tavla/v1/chat/completions`, `PATCH /tavla/conversations/{id}`, `PATCH /tavla/user`, `DELETE /tavla/conversations/{id}`, `POST /kurji/kurji`, `DELETE /tavla/conversations/{id}/turn`
+- store.js — socket: `conversations`, `user`, `conversations/{$id}` · http: `POST /tavla/conversations/{body.conversation}/messages`, `POST /tavla/v1/chat/completions`, `GET /auth/fed`, `POST /tavla/conversations/{id}/seen`, `GET /tavla/conversations/{id}/export`, `PATCH /tavla/conversations/{id}`, `PATCH /tavla/user`, `DELETE /tavla/conversations/{id}`, `POST /kurji/kurji`, `DELETE /tavla/conversations/{id}/turn`
 - @comps/Gate.svelte — links: `/app/auth/account`
 - @stores/socket.ts — socket: `user` · http: `GET /auth/user`
 - @stores/user.ts — http: `GET /auth/user`

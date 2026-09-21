@@ -137,8 +137,8 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
 > passes (engine and doors, services, web/UI, notes and dacru, lanes and
 > banners, the app). Where a doc's own banner disagreed with the tree, the
 > banner was corrected in the same sweep — `docs/replication.md`,
-> `docs/family_cutover.md`, `docs/family_client.md`, `docs/auth_super.md`
-> and `docs/talebox_plan.md`'s promise-16 line all lied in one direction.
+> `docs/family_client.md`, `docs/auth_super.md` and
+> `docs/talebox_plan.md`'s promise-16 line all lied in one direction.
 
 - **The engine, the record and the doors are live and matrix-proven.**
   Facts union and fold at every member — chunk's `Relay`, auth's
@@ -224,6 +224,14 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   pin's mechanism; G8's day-one work (lane 3's pixels, the voice audit's
   seven named sentences, the `family.tale` report line); then the camping
   trip.
+- **Two questions left without a plan to live in** (they were
+  `talebox_family.md`'s): the **public media tier**'s hotlinking and
+  conversion-cost decision — public traffic reaches the planner, and the
+  default is originals plus already-cached conversions — and the **first
+  seal's throughput on Pi-class hardware** for a multi-GB `MEDIA_FOLDER`,
+  which wants measuring on the Pi (an incremental, rate-limited first seal
+  is what keeps a first boot after upgrade from looking like a hang).
+  Folded here 2026-09-21; a reader owns them now.
 - **Unproven by lane:** a full `test fed` (none since 2026-09-11), floor
   B (never built), the `--bundled` app lanes, three-box K−1 recovery,
   cross-box revocation, and the Android/iOS halves — exactly the named
@@ -266,7 +274,8 @@ per-author marks; GC and log trimming are gated by live marks.
 **Finish:** a fact minted at any door lands at any member box, unions
 outward, and converges — proven per dataset; `oplog_trim` refuses to drop
 what a live mark still needs. **Detail:** `docs/replication.md`; the
-receiver seam is `docs/family_cutover.md` (C0–C4 built; swept 2026-09-21).
+receiver seam's record now that the plan folded (C0–C4 built; swept
+2026-09-21).
 
 ### G3 — Every service folds
 chunk, auth, vreji, zarci, tavla, kurji, samn, progra, lanli and the knobs
@@ -314,7 +323,8 @@ and the home claim; one-writer `stage`/`demote` stay, per
 restated in `c9129b9b` (11) and `d07f2676` (2, 6). **Finish:** the
 deletions wave's lanes green —
 `test e2e` and `test app` are; a full `test fed` run is owed.
-**Detail:** `docs/family_cutover.md`, `docs/promises.toml`.
+**Detail:** `docs/replication.md` (the receiver seam, the strip list,
+and the homing layer's deletion); `docs/promises.toml`.
 
 ### G8 — Day one is seamless
 The robustness findings closed or explicitly *ugly-but-fine*; the library
@@ -395,7 +405,6 @@ example.
 | doc | owns |
 |---|---|
 | `docs/best_practices.md` | how the work is done: the gates, one spelling per seam, errors, state, sizes, bytes, tests, dependencies — binding on every wave, commit and review |
-| `docs/family_cutover.md` | the compatibility strip list, the fact envelope, the live receiver, the one-writer mailbox, marks→GC, then the deletions |
 | `docs/family_client.md` | the client core and the app: key-first boot, record cache, dialing/failover, sessions, what retires from `conn` |
 | `docs/family_directory.md` | `/f/<key>`, listing, reach cards, addresses invites, relays, multi-family |
 | `docs/family_services.md` | one section per service: fact vocabulary, merge rule, materialization, migration |
@@ -412,6 +421,17 @@ into §2 — all four then deleted. `docs/readme.md` is the map of what
 survives, and it names each folded file so an old citation is not a dead
 end; every status line was re-verified against the tree in the same
 landing.
+
+**The family plans, 2026-09-21.** `family_cutover.md`,
+`talebox_federation.md` and `talebox_family.md` folded into the documents
+that own their live halves — `docs/replication.md` (the fact envelope, the
+one-transaction adoption, the pool's claim/heal caveat, the strip list),
+`docs/family.md` (the wire, the join's tiers, key delivery, lasna's TLS),
+`docs/persistence.md` (the trim's law), `docs/testing.md` (the owed legs),
+`docs/talebox_release.md` (the release wave), `docs/talebox_recovery.md`
+(custody) — and were deleted. `family_directory.md`, `family_client.md`
+and `family_services.md` stand as the records of what was built, each
+naming what it still owes.
 
 ---
 

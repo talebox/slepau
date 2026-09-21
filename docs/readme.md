@@ -21,13 +21,10 @@ Kinds used below:
 | `family.md` | record | one key, one record, any box — the family's identity, discovery and policy. Built in waves (C0–C4, W1–W8, F0–F7), 2026-09-10 → 12; `timeline.md` §2 names what remains. |
 | `replication.md` | record | the engine behind the record: facts by union, seals with marks, blobs by placement, the fold. Built 2026-09-11/12 and matrix-proven. |
 | `doc_format.toml` | record | the record itself, field by field — the spec `family.md` cites. |
-| `family_directory.md` | plan | `GET/PUT /f/<key>`, listing, reach cards, the invite fold, relays. W1–W8 built 2026-09-11/12; the 2026-09-12 `test fed` run stopped by hand, so its move/restore legs are owed a full run. |
-| `family_client.md` | plan | the client core and the app: key-first boot, the record cache, dialing and failover, sessions. F0–F7 built; what remains is the install proof, G5's `--bundled` lane. |
-| `family_cutover.md` | plan | the strip list, the fact envelope, the live receiver, the one-writer mailbox — and C4's deletions landed 2026-09-12. C0–C4 built; the full `test fed` run is owed. |
-| `family_services.md` | plan | one section per service: fact vocabulary, merge rule, materialization, retirements. Waves 1–4 built; kurji's bytes half is S0–S3, its `fold_over` and disk-pressure trim owed. |
+| `family_directory.md` | record | the directory's surface: `GET`/`PUT /f/<key>`, listing and the publisher, reach cards, address-less invites, relays, multi-family. W1–W8 built 2026-09-11/12; the full `test fed` run is what it still owes. |
+| `family_client.md` | record | the client core and the app: key-first boot, the record cache, dialing and failover, sessions. F0–F7 built; owed: the install proof, G5's `--bundled` lane. |
+| `family_services.md` | record | one section per service: its fact vocabulary, merge rule, what materializes, what a first boot rebuilds, what retires. Waves 1–4 built; owed: kurji's `fold_over` and disk-pressure trim, zarci's door and migration, samn's `Intake`, vreji's registration. |
 | `family_implementation.md` | report | waves 0–3, file by file — kept as the record of a closed set (`timeline.md` §5's one exception). |
-| `talebox_federation.md` | plan | the wire's messages, pool multi-node (spread/heal/join/wave), the join ceremony. The ownership/routing half is superseded by `family.md`; C4 deleted its homing half. |
-| `talebox_family.md` | report | chapter 2: pool v1, the escrow and the kit, the exit hatch, releases, the public tier — kept as the record of the design. The kit, release lane and filesystem door now have live docs of their own. |
 | `talebox_plan.md` | record | the 18 promises in prose — `promises.toml` is the enforced copy, and the promise paragraphs are parsed. Chapters 1–3 built. |
 | `talebox_implementation.md` | record | what the code converged to: one journal, one pen, one `apply`, the transport rule. The mechanisms are live; "one pen per name" is superseded by `replication.md`. |
 | `talebox_recovery.md` | record | the recovery kit and the escrow ceremony — what to do once, yearly, and on the worst day. |
@@ -91,14 +88,17 @@ Kinds used below:
 them — with their own process. Where a tale covers a user-facing string,
 the tale wins and the code follows it. Leave them alone.
 
-## Folded and deleted (2026-09-16 sweep, landed 2026-09-21)
+## Folded and deleted (2026-09-16 and 2026-09-21)
 
-Four docs whose work had landed, folded into their owners and removed.
+Seven docs whose work had landed, folded into their owners and removed.
 They are recoverable from git history, and named here so an old citation
 is not a dead end:
 
 | gone | folded into |
 |---|---|
+| `family_cutover.md` | `docs/replication.md` (the fact envelope, the one-transaction adoption, the strip list), `docs/persistence.md` (the trim's law), `docs/testing.md` (the owed `test fed` legs) |
+| `talebox_federation.md` | `docs/family.md` (the wire, the join's tiers, key delivery, lasna's TLS), `docs/replication.md` (the pool's claim/heal caveat), `docs/talebox_release.md` (the release wave) |
+| `talebox_family.md` | `docs/talebox_recovery.md` (custody), `docs/talebox_release.md` (the release lane and the one-binary front door), `docs/offline.md`; its two open questions are `docs/timeline.md` §2's |
 | `kurji_hardening.md` | `docs/kurji.md` §Hardening (the incident, the numbers, the ledger I1/D1–D8/R1–R9/P1–P17/S1–S9, the owed smoke) |
 | `builder_bench_2026-09-09.md` | `docs/lanli.md` §The bench (open) (ids 4.4–4.9); §1–§2 were already in `docs/room.md` |
 | `code_review_2026-09-12.md` | `docs/timeline.md` §2 (the reviews bullet — F5, F6, Q10's oversized files) |

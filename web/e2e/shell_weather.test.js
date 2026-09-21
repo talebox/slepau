@@ -1,6 +1,6 @@
 /**
  * The app shell, headless, behind a *bad* door (docs/net_testing.md,
- * instrument 2, step 5 — the weather variants of docs/app_testing.md's
+ * instrument 2's app lane — the weather variants of docs/app_testing.md's
  * offline scenarios).
  *
  * shell.test.js owns the signal: the door refuses (SIGTERM) or the whole

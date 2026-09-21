@@ -1295,10 +1295,11 @@ both in `slepau/lanli/src/pass.rs`:
 
 ## Hardening (2026-09-09)
 
-**Status: landed 2026-09-09; one item is still owed.** The plan was a
-separate hardening doc — four read-only audits (dedup, robustness,
+**Status: landed 2026-09-09; one item is still owed.** The plan was
+`kurji_hardening.md` — four read-only audits (dedup, robustness,
 performance, seams), each with evidence citations, folded into seven
-waves — executed 2026-09-09 and deleted when this section absorbed it.
+waves — executed 2026-09-09 and deleted when this section absorbed it
+(`docs/readme.md`'s folded table names it too).
 Ids like "the hardening plan's P2", above and in the code's comments,
 resolve in the ledger at the foot of this section.
 

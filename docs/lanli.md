@@ -986,8 +986,9 @@ against a real kurji. The fed lanes are not for this.
 ## The bench (open)
 
 **Status: open — designed 2026-09-09, not built.** Its plan — Track C of
-the builder bench — is gone: §1–§2 dissolved into `docs/room.md` the same
-day, and this section absorbed §3 when the plan was deleted. Its own
+`builder_bench_2026-09-09.md` — is gone: §1–§2 dissolved into
+`docs/room.md` the same day, and this section absorbed §3 when the plan
+was deleted (`docs/readme.md`'s folded table names it too). Its own
 ledger numbers (4.4–4.7, 4.9) are kept here, so a citation to them still
 resolves.
 

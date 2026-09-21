@@ -80,7 +80,7 @@ Kinds used below:
 | `ui/plan.md` | ui | the system: one machine, many islands, the per-app index. Built; step 8's 307-following phase dissolved with C4. |
 | `ui/auth.md` | ui | the front desk: the access matrix, the desk, the ceremonies. Built, steps 1–7. |
 | `ui/chrome.md` | ui | the serration, the visiting gear, the machine's poses. Mostly built (2026-09-07). |
-| `ui/federation.md` | ui | the map and the morph. Built; the `app stack --bundled` webview validation is owed. |
+| `ui/federation.md` | ui | the map and the morph. Built; the map rides the tour (not the solo state), the guest-door still has no page mounting it, and the `app stack --bundled` webview validation is owed. |
 | `ui/interiors.md` | ui | what each island is like inside. Partly built. |
 | `ui/vreji.md` | ui | the caretaker's room: the recording rulebook and the readers. Built. |
 | `ui/atlas.md` | — | **generated** by `atlas render`; never hand-edit. |
@@ -102,4 +102,4 @@ is not a dead end:
 | `kurji_hardening.md` | `docs/kurji.md` §Hardening (the incident, the numbers, the ledger I1/D1–D8/R1–R9/P1–P17/S1–S9, the owed smoke) |
 | `builder_bench_2026-09-09.md` | `docs/lanli.md` §The bench (open) (ids 4.4–4.9); §1–§2 were already in `docs/room.md` |
 | `code_review_2026-09-12.md` | `docs/timeline.md` §2 (the reviews bullet — F5, F6, Q10's oversized files) |
-| `code_review_2026-09-12b.md` | `docs/timeline.md` §2 (all findings fixed; the residual three live there too) |
+| `code_review_2026-09-12b.md` | `docs/timeline.md` §2 (the reviews bullet — all its findings fixed; F5/F6 and Q10's residual named) |

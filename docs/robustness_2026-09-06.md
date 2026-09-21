@@ -197,7 +197,8 @@ the code — never leave them disagreeing.
 Every finding below was closed and marked in §4's tables, except the two
 rows that say **open, named** (LANLI-1/2) — those have no §4 row by design.
 The per-finding prose (evidence → scenario → fix shape → red test) was
-trimmed to these tables on 2026-09-16; the ids are stable and are cited from
+trimmed to these tables in the 2026-09-16 sweep, landed 2026-09-21; the
+ids are stable and are cited from
 code — `CHUNK-1/2/4` from `slepau/chunk/src/db/graph.rs` and
 `slepau/chunk/src/db/tests_graph.rs`, `TAVLA-1/2` from
 `slepau/talebox/tests/it/tavla_blind.rs`. Each row carries the closing commit

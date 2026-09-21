@@ -1044,45 +1044,59 @@ half: an `<img>` that gets any non-200 bakes itself into the page session's
    fix owed.
 
 **Measured.** New harness `attic::tests::the_cold_grid_asks_six_ways`
-(`#[ignore]`d, ~100 s of run; the exact command is in its own doc
+(`#[ignore]`d, ~100 s a run; the exact command is in its own doc
 comment): 300 real 1600×1200 PNGs (ffmpeg `gradients`, distinct per file)
 landed as `kept` records through `ingested`, none of them derived — asserted
 `VersionPath::Queue` per record before the first ask — then asked six ways
 at once (the browser's own concurrency), every `202` re-asked on the door's
-`Retry-After`. Same box, same fixture, same driver, before on the tree at
-`bd271ec0` and after on the fix:
+`Retry-After`. Same box, same fixture, same driver; the before rows are the
+tree at `bd271ec0` (unpatched) and a same-hour control with the fix's grid
+patience temporarily widened back to `LONG_BUILD_SECS`, so the old wait
+returned without reverting the commit:
 
-| | before | after |
-|---|---|---|
-| first asks answered now (`202`/`204`) | 0 / 300 | 300 / 300 |
-| first asks held for the build | 300 | 0 |
-| first-ask latency p50 / p95 / max | 1929 / 2483 / 2720 ms | 1 / 1 / 3 ms |
-| all-ask latency p50 / p95 / max | 1929 / 2483 / 2720 ms | 0 / 17 / 66 ms |
-| wall clock until all 300 have bytes | 98.5 s | 83.0 s |
-| queue: spawned / succeeded | 300 / 300 | 300 / 300 |
-| build throughput | 3.0 spawns/s over 98.5 s | 3.7 spawns/s over 82.1 s |
+| run | first asks answered now | held | first-ask p50 / p95 / max | all 300 with bytes | spawns/s |
+|---|---|---|---|---|---|
+| before #1 (`bd271ec0`) | 0 / 300 | 300 | 1929 / 2483 / 2720 ms | 98.5 s | 3.0 |
+| before #2 (control) | 0 / 300 | 300 | 2055 / 2345 / 2482 ms | 100.9 s | 3.0 |
+| after #1 | 300 / 300 | 0 | 1 / 1 / 3 ms | 83.0 s | 3.7 |
+| after #2 | 300 / 300 | 0 | 1 / 1 / 3 ms | 53.8 s | 5.8 |
+| after #3 | 300 / 300 | 0 | 1 / 1 / 1 ms | 80.4 s | 3.8 |
 
-The driver's round of re-asks is the door's own `Retry-After` (2 s): the
-before run settled in one round (300 held asks), the after run in 41
-rounds, 5450 asks of which 300 were the firsts — probes are cheap enough
-that five thousand of them cost less than the 300 held connections did.
+Two columns are structural and did not move a hair between runs: every first
+ask is answered on the spot under the fix (0 of 300 held, against 300 of 300
+before), and a first ask costs ~1 ms instead of ~2 s. The last two columns
+are the box's: this is a shared machine, and the conversion queue's own rate
+moved 3.0 → 5.8 spawns/s on the *same* fixture — the box was between 1.5×
+and 2× slower in some runs. All three after runs came in under both before
+runs (80.4 / 83.0 / 53.8 s against 98.5 / 100.9 s), which is the direction
+"the whole window queues at once instead of six at a time" predicts, but
+two samples on the before side and three on the after cannot separate that
+from the box's own load. The numbers to trust are the ask and the connection;
+the clock is build-bound either way.
+
+The driver's re-ask round is the door's own `Retry-After` (2 s): a before run
+settles in one round (300 held asks), an after run in 27–41 rounds,
+4,230–8,044 asks of which 300 were the firsts — probes are cheap enough that
+thousands of them cost less than the 300 held connections did. The
+conversion service's three own lines, captured by the harness's logger:
+every run counted `300 of 300 spawned, 300 succeeded`, and the last run's
+fuller line reads `300 scheduled · 7,444 merged · 300 spawned · 300
+succeeded` — one call's one build, and the merges are re-asks folding into a
+build already queued rather than duplicating it.
 
 **What improved, plainly.** Per-ask latency: a cell's first ask is answered
-in ~1 ms instead of holding for ~2 s. Held connections: 0 of 300 first
-asks, where every ask used to hold for its whole derive. The tail: the
-dev box's 41 s asks were a connection occupied for the length of a queue,
-and they are now a `202` plus a client retry — a scrolled-away cell costs
-the connection nothing. And slightly, the total: 83.0 s against 98.5 s,
-because the whole window's builds are queued at once instead of six at a
-time, so the conversion service never idles between browser connections.
+in ~1 ms instead of holding for ~2 s (the dev box's own measurement was a
+1.0 s median, 2.0 s p90 and a 41 s tail — all of it held connections). Held
+connections: 0 of 300 first asks in every after run, where every ask used to
+hold for its whole derive; a request for a cell the user has scrolled away
+from now costs the connection nothing. That is the felt defect: a window can
+ask all its cells, and the browser's six slots are not spent on builds nobody
+is looking at.
 
-**What did not.** Build throughput (3.0 → 3.7 spawns/s is the harness's
-own concurrency, not new CPU) and the total time to warm a cold corpus,
-which is the conversion queue's clock, not the door's. Cells still fill at
-the queue's rate; the fix does not make a cold grid paint sooner in the
-aggregate, it stops cells from spending a browser connection while they
-wait. Any claim beyond that — "the grid loads faster" — the numbers do not
-support, and the felt win is the freed connection and the honest `202`.
+**What did not.** Build throughput and the total time to warm a cold corpus:
+both are the conversion queue's clock, and the fix adds no CPU. Cells still
+fill at the queue's rate. Any claim beyond the ask — "the grid loads faster"
+— the numbers do not support; what the fix changes is who waits, and on what.
 
 **Fix decision.**
 

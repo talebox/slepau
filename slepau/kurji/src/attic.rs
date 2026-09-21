@@ -2321,6 +2321,14 @@ mod tests {
 		);
 		{
 			let log = BURST_LOG.mlock();
+			let count = |head: &str| {
+				log
+					.iter()
+					.filter(|(_, m)| m.starts_with(head))
+					.count()
+			};
+			let scheduled = count("Scheduled task");
+			let merged = count("Merged task");
 			let spawned: Vec<Instant> = log
 				.iter()
 				.filter(|(_, m)| m.starts_with("Spawned task"))
@@ -2336,7 +2344,7 @@ mod tests {
 				_ => 0.001,
 			};
 			println!(
-				"queue: {} of {CELLS} tasks spawned, {} succeeded — {:.1} spawns/s over {:.1}s",
+				"queue: {scheduled} scheduled · {merged} merged · {} of {CELLS} spawned · {} succeeded — {:.1} spawns/s over {:.1}s",
 				spawned.len(),
 				built.len(),
 				spawned.len() as f32 / span,

@@ -103,8 +103,7 @@ is listed with an owner and a count that only falls.
 - More than five or six parameters is a struct — `session` again.
 - A behavior-carrying file past ~1,500 lines splits by seam the next
   time you touch it; don't rewrite for size alone. The largest are
-  grandfathered: `kurji/db/views.rs`, `lanli/pass.rs`, `kurji/db/def.rs`,
-  `client/conn.rs`.
+  grandfathered: `kurji/db/views.rs`, `lanli/pass.rs`, `kurji/db/def.rs`.
 - The point is not tidiness: the giant units are where review goes
   shallow and bugs hide. Split when the seam is obvious.
 

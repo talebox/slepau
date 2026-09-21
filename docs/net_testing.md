@@ -1,8 +1,8 @@
 # Network weather — one instrument for every lane
 
-Status: **built** (steps 1–4 and 6 of the build order below; step 5's
-app-lane door variants are now built too, riding the headless shell). What
-exists:
+Status: **built** (swept 2026-09-12; steps 1–4 and 6 of the build order
+below; step 5's app-lane door variants are now built too, riding the
+headless shell). What exists:
 
 - **Instrument 1** — `slepau/talebox/src/fed/weather.rs` (the vocabulary,
   the seeded interposer, `Link::weathered`, `Sky::{Steady, Flap, Dial}`),

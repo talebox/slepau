@@ -226,7 +226,7 @@ any manifest address); heads arrive from any fed peer (`fed/node.rs:472`
 `take_head`). GC's mark is strict: `marked.extend(self.blobs_of(signed)?)`
 (`lib.rs:1339`) errors `NotFound` on the junk manifest → **every** subsequent
 `pool.gc()` fails before sweeping, forever, logged only as "Couldn't GC the
-pool" (`common/init/backup.rs:582`). Retention freezes, so the junk head never
+pool" (`common/src/init/backup.rs:582`). Retention freezes, so the junk head never
 ages out; a far-future `secs` also squats the freshness gate (`scrub.rs:156`).
 Fail-safe direction (freeze, not sweep) but peer-triggerable, unrecoverable
 without hands, fills the disk over months. `TO_FIX.md` #8 claims "readers skip
@@ -868,7 +868,7 @@ wire" and boots `node = None` → every fence is `Fence::solo` →
 `fenced::check` returns `Ok` unconditionally (`fenced.rs:147`). An ex-owner
 whose doc file rots reboots as "a federation of zero that owns everything"
 and acks writes into datasets it signed away. Peers refuse its foreign heads
-(`pool/head.rs:684-697`) so damage is stranded-writes + misrouted clients,
+(`pool/src/head.rs:684-697`) so damage is stranded-writes + misrouted clients,
 not poisoned lineage — still promise-2-adjacent. `DocSource`
 (`doc_source.rs:110-117`) already embodies the right philosophy.
 *Fix:* distinguish "no doc has ever existed" (solo is correct) from "a doc
@@ -1281,7 +1281,7 @@ chunk 121 → 126 tests. Review measurements are under CHUNK-1.
 seconds; any broadcast resets it. Plus `RecvError::Lagged` skips messages
 (`:364-367`) which can include `close_for_users` (capacity 128,
 `chunk/serve.rs:234`). In the one-binary deployment `close_sessions`
-(`common/node.rs:713`) covers it; in multi-process lanes the starving floor
+(`common/src/node.rs:713`) covers it; in multi-process lanes the starving floor
 is the *only* mechanism — a revoked phone that just listens keeps receiving
 shared-note diffs while the box stays chatty. Promise 17's floor.
 *Fix:* a pinned `tokio::time::interval` outside the loop; on `Lagged`,
@@ -1645,7 +1645,7 @@ answers, and a stream that goes quiet after "42 is".
 `from_markdown` then fails and `sync_conversation_tree` silently mints a
 hash-keyed replacement (`proxy.rs:464-467`), orphaning the original. The
 repo owns the fix: `common::init::save_db`'s tmp+rename
-(`common/init/mod.rs:233-236`); lanli uses it before replying
+(`common/src/init/mod.rs:233-236`); lanli uses it before replying
 (`ends.rs:660-667`).
 *Fix:* one-line switch to the tmp+rename helper.
 *Fixed 2026-09-07 (`2e7c3f39`):* `common::init::write_atomic` for every save; a parse
@@ -1665,7 +1665,7 @@ closed. Pinned in `conversation/tests.rs` (torn file → `InvalidData`, bytes un
 `/query`/`/series`/`/records`, which get both (`ends.rs:110-122`) — and it's
 the endpoint the low-privilege status account (`CAP_STATUS_READ`) polls.
 Also `db()` is `DatabaseReader::new(...).unwrap()`
-(`common/sonnerie.rs:67-69`) — a deleted log dir panics the connection here,
+(`common/src/sonnerie.rs:67-69`) — a deleted log dir panics the connection here,
 where the other endpoints contain the panic inside `spawn_blocking`.
 *Fix:* `spawn_blocking` + `cached_async` like its siblings; bound
 `node_records` to the windows safety actually reads; `?` the reader open.
@@ -1699,12 +1699,12 @@ screen cache is a single value, no sibling. Pinned by
 `::the_cache_holds_at_most_a_room_of_answers`.
 
 **VREJI-3 [DEBT · low] The shared logging writer: blocking commits on a runtime worker; a panic on foreign schema.**
-`common/vreji.rs` is otherwise the right shape (fire-and-forget unbounded
+`common/src/vreji.rs` is otherwise the right shape (fire-and-forget unbounded
 mpsc → one batching writer; every failure `error!`'d and dropped,
 `write_batch` L223-252) — but the writer runs blocking sonnerie commits
 directly on a worker (`writer_task` L204-221, no `spawn_blocking`): a hung
 disk stalls the worker while the unbounded queue grows. And `record_json`
-can `panic!("unknown format column")` (`common/sonnerie.rs:87`) on a
+can `panic!("unknown format column")` (`common/src/sonnerie.rs:87`) on a
 foreign-schema record. *Fix:* `spawn_blocking` in the writer; degrade the
 panic to a logged skip.
 *Fixed 2026-09-07 (`a5f5614a`):* `writer_task(rx, sink)` takes its sink
@@ -1735,7 +1735,7 @@ under the write lock (P3).
 581-line `derive` runs under the shared `LockedAtomic<DB>` write lock with
 `.unwrap()` discipline — one panic poisons the DB: the sweep dies *and*
 every endpoint panics thereafter, while `save_db` refuses to persist a
-poisoned DB except at shutdown (`common/init/mod.rs:212-224`). Accepted
+poisoned DB except at shutdown (`common/src/init/mod.rs:212-224`). Accepted
 style trade, but lanli is where it's most exposed; fold into the P5 pass.
 
 **PROGRA/LASNA — nothing urgent.** progra: 200 MB bodies fully buffered in

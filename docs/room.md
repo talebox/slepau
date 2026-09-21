@@ -1,6 +1,6 @@
 # The room — one place for all of it
 
-> **Status: ratified.** This is the contract `docs/builder_bench_2026-09-09.md`
+> **Status: ratified (swept 2026-09-11).** This is the contract `docs/builder_bench_2026-09-09.md`
 > asked a human about (§6), carrying the answers given there: the room merge is
 > wanted (the tabs ARE the views), the play room's model is the model (one
 > universe, filters narrow it), and **no round trip may sit inside the feel

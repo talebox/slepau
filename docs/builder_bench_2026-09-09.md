@@ -1,6 +1,6 @@
 # Builder, room and bench (2026-09-09)
 
-> **Status: §1–§2 resolved, and their subject since dissolved.** The open
+> **Status: §1–§2 resolved, and their subject since dissolved (swept 2026-09-11).** The open
 > questions (§6) came back answered and were ratified into **`docs/room.md`**,
 > which landed the same day: the room merge (the tabs are the views), the
 > snapshot doors (`/kurji/facts/mine`, `/kurji/facts/places`, `/lanli/marks`),
@@ -765,8 +765,8 @@ model, no nginx, no processes. Scratch dirs under `std::env::temp_dir()`, not
 `.tmp/`, which holds a live dacru mount.
 
 **Docs.** A row in `docs/testing.md`'s layer table (lanli has none), a
-`commands` entry, and `docs/lanli_bench.md` recording the fixture format, the
-metric definitions and **the current numbers as a committed baseline**.
+`commands` entry, and the owed bench doc `lanli_bench.md` recording the fixture
+format, the metric definitions and **the current numbers as a committed baseline**.
 
 **One process note.** The fixture's `labels.json` is a contract document, and
 by `AGENTS.md`'s blind rule its author should write what *should* happen from
@@ -895,8 +895,8 @@ languages, no shared write set.
 3. The fixture corpus and `labels.json` — **by a fresh author, from the docs,
    not from the source** (§3.4's process note).
 4. The quality report, the floors, the `#[ignore]`d knob sweep, the
-   `test lanli` lane, `docs/lanli_bench.md` with a committed baseline, and the
-   `docs/testing.md` row (§4.9).
+   `test lanli` lane, the owed bench doc `lanli_bench.md` with a committed
+   baseline, and the `docs/testing.md` row (§4.9).
 5. The dHash fixture for `HAMMING_BITS` in smuni (§3.5) — the cheapest real
    tuning win available.
 

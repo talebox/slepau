@@ -192,8 +192,8 @@ hand-rolled TIFF walk (`db/tiff.rs:43-63` bounded, capped); tree-path
 validation (`ingest.rs:912-949`, `db/mod.rs:239-266`); body limits
 (nginx 200M; `serve.rs:349-362`; `ends.rs:999-1060` in-stream cap);
 socket dispatch always answers (`socket.rs:261-263`,
-`common/socket.rs:282-298,447-460`), revocation re-checked per message
-(`common/socket.rs:419-443`); two-speed durability with ack-after-barrier
+`common/src/socket.rs:282-298,447-460`), revocation re-checked per message
+(`common/src/socket.rs:419-443`); two-speed durability with ack-after-barrier
 (`spine/mod.rs:254-310`, `ingest.rs:504-508`, `ends.rs:1219-1221`);
 one-txn import with marker-last (`spine/mod.rs:185-204`,
 `spine.rs:523-532`); guests structurally can't schedule work
@@ -215,7 +215,7 @@ one-txn import with marker-last (`spine/mod.rs:185-204`,
 | P10 | M | **Memory: the "300k ≈ 40 MB" claim (`docs/kurji.md:102`) is ~5–10× optimistic** (modeled: `Media`+probe ≈ 550–900 B, each version's `VersionInfo` embeds a full `FileMeta` ≈ 350–450 B ⇒ 1.5–2.5 KB gallery records ⇒ 200–400 MB at 300k), and the sealer pins a whole-DB JSON export between checkpoints (`common/src/spine/seal.rs:165-172,213-220`, refreshed per 10k ops). |
 | P11 | M | **Task queue ops are linear scans under the global write lock** (`def.rs:298-336` O(n) `position` per enqueue; `pick_task` weighs with per-candidate media lock + serde parse `task/mod.rs:150-163` inside the fill loop's `db.write()` `task/mod.rs:196-232`; completion O(n) `position` + `VecDeque::remove` `task/mod.rs:276`). |
 | P12 | L | **Probe sweep**: 100 ms/record pacing (`probe.rs:818`, deliberate) but each filled probe sends an **unscoped** `media/{id}` broadcast (`probe.rs:816`) — every client, every 100 ms, for hours on a big ingest. Scope to owners. |
-| P13 | L | **Broadcast ring is 16** (`serve.rs:65`): completion waves overflow it; lagged sockets skip pings (`common/socket.rs:494-505`) and keep stand-ins until the next ask. |
+| P13 | L | **Broadcast ring is 16** (`serve.rs:65`): completion waves overflow it; lagged sockets skip pings (`common/src/socket.rs:494-505`) and keep stand-ins until the next ask. |
 | P14 | L | **`Version↔VersionString` round-trips through `serde_json::Value`** (`version.rs:492-551`) in the inner loops of P1/P2/P11. |
 | P15 | L | **The X-Accel path still opens + sniffs the file** (`ends.rs:205-310`: open, fstat, 64-byte read, rewind) though `VersionInfo.meta._type` already knows the type. X-Accel correctly skips body work and ranges (`ends.rs:298-310`); charset guard refuses non-`[A-Za-z0-9_-]` offloads (`ends.rs:1612-1639` test). |
 | P16 | L | **`folder_members` rebuilds the owner's full id set per folder path**, `subtract_folders_out` repeats it (`db/views.rs:2512-2558`); `views_list`/socket `views` take the **global write lock** per list to mint starters (`views.rs:56`, `socket.rs:288`). |
@@ -699,7 +699,7 @@ untouched green.
    resource pings that already tell clients to re-ask
    (`media` mutations bump a `views_gen` in `DB`; the cached list is
    dropped when its gen is stale — the ping machinery is already
-   there, `common/socket.rs` resource pings). Page answers then: slice
+   there, `common/src/socket.rs` resource pings). Page answers then: slice
    the cached id list, fetch that page's records under **one**
    `db.rlock()` (kill the per-id lock round trips,
    `socket.rs:187-190`), cursor by binary search not `skip_while`.

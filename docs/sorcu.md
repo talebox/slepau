@@ -1,6 +1,6 @@
 # sorcu — the household stock
 
-> **Status: plan, nothing built.** No `slepau/sorcu`, and zarci's spine
+> **Status: plan, nothing built (swept 2026-09-08).** No `slepau/sorcu`, and zarci's spine
 > (`slepau/zarci/src/store/spine.rs`) has neither `Recount` nor `admit`
 > yet — M0 is where this starts.
 

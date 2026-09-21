@@ -1,6 +1,6 @@
 # The app, end to end — headless seams and real pixels
 
-Status: **lanes 1 and 2 are green** — `app_headless`
+Status: **lanes 1 and 2 are green (swept 2026-09-16)** — `app_headless`
 (`app/src-tauri/src/bin/headless.rs`, feature `headless`), the `test app`
 lane in `scripts/test.nu` (with `stack pause-door` / `stack resume-door` as
 the airplane-mode primitive): `web/e2e/shell.test.js` (12/12), its weather

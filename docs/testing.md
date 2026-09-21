@@ -97,7 +97,7 @@ nu -c 'source scripts/source.nu; fed down'
 | Client connection | Node address parsing (incl. ipv6/WG), `auth` cookie extraction, id re-minting, outcome parsing | `client/src/conn.rs` tests | ✅ |
 | Token storage | One token, owner-only file, empty file is no token | `client/src/secret.rs` tests | ✅ |
 | Diff algorithm | `diff_calc` characterization; counter-loop rewrite proven equivalent | `common/src/utils.rs` tests | ✅ |
-| Cross-language contract | `diffs.json` fixtures (Rust-generated) applied by the real JS `applyDiff` | `web/tests/fixtures/`, `web/common/utils/diff.test.js` | ✅ — already caught the empty-string line-semantics bug |
+| Cross-language contract | `diffs.json` fixtures (Rust-generated) applied by the real JS `applyDiff` | `common/src/utils.rs:generate_js_fixtures`, `web/common/utils/diff.test.js` | ✅ — already caught the empty-string line-semantics bug |
 | Desync healing | `value_hash` (FNV-1a) on Edit views, client refetch on mismatch | `chunk/src/db/view.rs`, `web/apps/chunk/pages/Edit.svelte` | ✅ |
 | Client socket | `SocketDB` state machine (queueing, callbacks, timeouts, reconnect backoff, brotli, store updates) with a `FakeWebSocket` | `web/common/stores/socket.test.js` | ✅ |
 | kurji's planner | Normalization idempotence/canonicality, artifact substitution, transform exactness, capability checks, build ETA — all pure, no IO; plus real extractions (pdf page, svg render, waveform, cover art, sprite sheet) where the tool exists | `kurji/src/db/{plan,probe,extract,task}` tests | ✅ see `docs/kurji_planner.md` |
@@ -204,7 +204,7 @@ unfixed.
 - Test files colocate as `*.test.js` next to the module; discovered by
   `node --test` from `web/`.
 - Modules under test must be **dependency-free and DOM-free** (see
-  `common/utils/diff.js`); re-export from the usual module so app imports
+  `web/common/utils/diff.js`); re-export from the usual module so app imports
   don't change. Node needs explicit extensions (`./diff.js`), Parcel aliases
   (`@utils/*`) don't resolve under Node.
 - `svelte/store` works in Node, so stores are testable as long as their
@@ -485,8 +485,9 @@ The promotion convention, in the order a failure walks it:
   exercises the whole-value door unchanged (the raw editor's and the
   mount's), and the field editor's is `a_patch_edits_the_fields_and_keeps_the_block`
   (`docs/notes.md`, "Writes are field-shaped").
-- `web/tests/fixtures/diffs.json` is **generated** (see Commands); never
-  hand-edit. JS asserts `applyDiff(left, diff) === right` for every case.
+- `diffs.json` is **generated** by `common/src/utils.rs:generate_js_fixtures`
+  (see Commands); never hand-edit. JS asserts `applyDiff(left, diff) === right`
+  for every case.
 - FNV-1a (`fnv1a`) exists in both `common/src/utils.rs` and
   `web/common/utils/diff.js` with shared test vectors. `value_hash` is
   serialized as a **string** because u64 loses precision in JS numbers.

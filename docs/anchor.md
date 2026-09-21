@@ -1,6 +1,6 @@
 # The anchor — kurji grows tiers, bytes converge
 
-> **Status: built, M0a through M7** — the spine, tiers, the reference
+> **Status: built, M0a through M7 (swept 2026-09-16)** — the spine, tiers, the reference
 > registry (`slepau/chunk/src/claims.rs`, `slepau/kurji/src/db/tree.rs`),
 > `dacru ingest`/`adopt`/`watch`, the `hosts/` and `tree/` rooms, the
 > attic and filing rooms in the kurji island, lanli's tiers (`docs/lanli.md`).

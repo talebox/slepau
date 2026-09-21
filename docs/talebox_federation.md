@@ -472,7 +472,7 @@ throwaway second node; the wave orders reader-before-owner.
    **As built (2026-09-07), half of each sentence.** "One scheme" holds
    at the door — `/x/{id}` is the whole URL, and a foreign id 307s to
    its owner — but local resolution is not one resolver:
-   `web/resolve.rs` asks each kind's public face in turn (chunk's
+   `slepau/talebox/src/web/resolve.rs` asks each kind's public face in turn (chunk's
    `/page/{id}`, then kurji's `/kurji/{id}`) with the caller's own
    headers and serves the first face that answers, as it came — in
    place, no redirect; a 400 is "not this kind's shape", a 401/403/404

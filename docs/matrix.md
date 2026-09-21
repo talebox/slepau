@@ -1,6 +1,6 @@
 # The matrix — synthetic scenarios, one entry point, three floors
 
-Status: **floors A and C are live behind the one entry point.** Floor A
+Status: **floors A and C are live behind the one entry point (swept 2026-09-21).** Floor A
 lives in `slepau/talebox/src/fed/tests/matrix.rs` — a module of its own
 so `test matrix` can name it — with the mesh builder, the invariants
 checker, and the fork / poison-pill / epoch-chasm / firehose /
@@ -995,7 +995,7 @@ semantics is settled). Not fixed here — a red cell is the deliverable.
   message ids are P8's, deferred by name, so no cell asserts the send's
   dedupe — worth a sentence where P8 is specified, not a bug today.
 - **Not reachable from this harness, named:** the **four device rules**
-  ("there is no rule five") are the web store's — `web/apps/tavla/lib/sync.test.js`
+  ("there is no rule five") are the web store's — `web/apps/tavla/sync.test.js`
   covers them and no Rust cell can run `sync.js`, so the ghost's death by
   `seq`, the stale drop and the reconnect refetch's *client* half are
   unasserted here (the box's half of rule 2 — equal `seq`, growing
@@ -1156,6 +1156,7 @@ fill at the queue's rate. Any claim beyond the ask — "the grid loads faster"
   crate has pre-existing lints in `plan.rs`, `def.rs`, `attic.rs:450`, …);
   this change adds none. Worth a sweep of its own, not a rider on this fix.
 - **A fresh worktree's web suite fails two cells** on missing generated
-  fixtures (`web/tests/fixtures/{invite,diffs}.json`); the kurji JS tests
+  fixtures (`invite.json`, `diffs.json` — written by the crates'
+  `generate_js_fixtures` tests); the kurji JS tests
   are 17/17 green, `node --test` with the main checkout's `node_modules`
   linked in.

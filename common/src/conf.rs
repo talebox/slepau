@@ -83,8 +83,9 @@ pub const SERVICES: [&str; 10] = [
 /// This list is the *fallback* half of auth's `DocView::known` — a box that
 /// has sealed nothing yet still has a pen to give, so the list has to name
 /// every dataset a ceremony could.
-pub const SEALS: [&str; 8] =
-	["auth", "chunk", "kurji", "lanli", "progra", "samn", "tavla", "zarci"];
+pub const SEALS: [&str; 8] = [
+	"auth", "chunk", "kurji", "lanli", "progra", "samn", "tavla", "zarci",
+];
 
 /// A dataset whose name isn't its service's, as `(dataset, service)`.
 ///

@@ -18,7 +18,9 @@ the tree, so it is fast, local, no cargo and no network.
    or (inside a code span) has two or more slashes; a `:N`/`:N–N` line
    suffix is stripped first. It resolves if the path exists — or, for a
    `.rs` token, if it is the Rust module file under the other layout
-   (`x/conn.rs` where `x/conn/mod.rs` is the module). That is the only
+   (`x/conn.rs` where `x/conn/mod.rs` is the module). A brace group in a
+   citation (`it/{first_boot.rs,node/mod.rs}`) is prose's shorthand for
+   its members, and each member is checked (`expand`). That is the only
    alias: the tree's crate-relative shorthand (`common/socket.rs` for
    `common/src/socket.rs`) is *reported*, because `promises.toml` and the
    docs' own majority write paths from the repo root. Generated paths are
@@ -67,6 +69,7 @@ ALLOW = {
 	"slepau/lanli/src/bench/mod.rs": "Track C's bench is still open",
 	"slepau/lanli/fixtures": "Track C's bench is still open",
 	"pool/fed/doc.json": "runtime pool data, written by `session_fed`",
+	"node": "a deployed box's data dir — the paths `config/talebox/prod.toml` names, produced at run time and never committed (the dev box's `node/` holds the folders, not the `.db.json` files)",
 }
 
 EXTS = {
@@ -79,6 +82,10 @@ EXTS = {
 ROOTS = set(os.listdir(ROOT) if os.path.isdir(ROOT) else []) | set(ALLOW)
 
 SPAN = re.compile(r"`([^`\n]+)`")
+BRACES = re.compile(r"\{([^{}]*)\}")
+# A line may not fan out without bound; four groups of three is already
+# more citations than a sentence can carry.
+BRACE_LIMIT = 32
 # A repo-path token, not preceded by a path/URL character. The capture ends
 # before a `:N`/`:N-N` suffix; trailing sentence punctuation is stripped in
 # `paths_of`.
@@ -129,6 +136,32 @@ def resolves(path):
 	)
 
 
+def expand(line):
+	"""The line with each `{a,b}` group written out once per member.
+
+	Prose uses the brace form to name several paths at once
+	(`it/{first_boot.rs,node/mod.rs}`); a citation is a path, and a member
+	of the group is one. One level deep and bounded, so a line that braces
+	wildly is still tokenized rather than exploded.
+	"""
+	out = [line]
+	for _ in range(8):
+		grown = []
+		for text in out:
+			m = BRACES.search(text)
+			if not m:
+				grown.append(text)
+				continue
+			for alt in m.group(1).split(","):
+				grown.append(text[: m.start()] + alt.strip() + text[m.end():])
+				if len(grown) > BRACE_LIMIT:
+					return [line]
+		out = grown
+		if all(not BRACES.search(t) for t in out):
+			break
+	return out
+
+
 def looks_like_path(tok, in_span):
 	first, last = tok.split("/")[0], tok.split("/")[-1]
 	if first not in ROOTS:
@@ -143,16 +176,17 @@ def looks_like_path(tok, in_span):
 
 
 def paths_of(line):
-	"""The path citations on one line."""
-	spans = [(m.start(1), m.end(1)) for m in SPAN.finditer(line)]
+	"""The path citations on one line, brace groups written out."""
 	out = []
-	for m in TOKEN.finditer(line):
-		tok = m.group(1).rstrip(".,;:)]}")
-		if not tok or "/" not in tok:
-			continue
-		in_span = any(a <= m.start(1) and m.end(1) <= b for a, b in spans)
-		if looks_like_path(tok, in_span):
-			out.append(tok)
+	for text in expand(line):
+		spans = [(m.start(1), m.end(1)) for m in SPAN.finditer(text)]
+		for m in TOKEN.finditer(text):
+			tok = m.group(1).rstrip(".,;:)]}")
+			if not tok or "/" not in tok or tok in out:
+				continue
+			in_span = any(a <= m.start(1) and m.end(1) <= b for a, b in spans)
+			if looks_like_path(tok, in_span):
+				out.append(tok)
 	return out
 
 

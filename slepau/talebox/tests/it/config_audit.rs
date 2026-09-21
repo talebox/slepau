@@ -1,6 +1,6 @@
 //! The one binary's config collisions, pinned.
 //!
-//! `docs/talebox_family.md` names this as a risk (~line 414): *"the
+//! `docs/talebox_family.md` names this as a risk (~line 460): *"the
 //! services already run side by side, but one process means one env;
 //! audit for name clashes before M3."* The audit's resolution is
 //! `common::conf::Conf` — every per-service name is read as

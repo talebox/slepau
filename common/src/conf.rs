@@ -77,8 +77,14 @@ pub const SERVICES: [&str; 10] = [
 /// is the read-side mapping that still knows the one that wasn't.
 /// A name is here exactly when some slepau runs
 /// [`crate::init::backup::spine_backup_service`] over a `db/spine.rs` and
-/// seals under it.
-pub const SEALS: [&str; 4] = ["auth", "chunk", "kurji", "zarci"];
+/// seals under it — eight since 2026-09-11 (vreji keeps a spine but runs
+/// no lane, deliberately: `slepau/vreji/src/relay.rs`).
+///
+/// This list is the *fallback* half of auth's `DocView::known` — a box that
+/// has sealed nothing yet still has a pen to give, so the list has to name
+/// every dataset a ceremony could.
+pub const SEALS: [&str; 8] =
+	["auth", "chunk", "kurji", "lanli", "progra", "samn", "tavla", "zarci"];
 
 /// A dataset whose name isn't its service's, as `(dataset, service)`.
 ///

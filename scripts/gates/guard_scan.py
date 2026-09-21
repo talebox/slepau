@@ -24,11 +24,15 @@ across ten files, and whose production code takes every lock through its
 own `lock_ok`. Marking them one by one would bury the reason in noise.
 It costs a hole: a *new* raw guard in one of those files goes unseen. If
 you reach for this and you are not dacru, mark the sites instead.
+
+`.mush` and `.claude` are skipped with the build dirs: they are other
+checkouts of this same tree (agent worktrees), so walking them counts one
+site twice and reports paths nobody edits.
 """
 import os, re, sys
 
 SHAPE = re.compile(r"\.(?:read|write|lock)\s*\(\s*\)\s*\.(?:unwrap|expect)\s*\(")
-SKIP = {"target", "node_modules", ".git", "dist", ".tmp", "out"}
+SKIP = {"target", "node_modules", ".git", "dist", ".tmp", "out", ".mush", ".claude"}
 MARK = "raw guard:"
 FILE_MARK = "raw guards:"
 

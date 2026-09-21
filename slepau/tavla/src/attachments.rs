@@ -905,20 +905,19 @@ mod tests {
 
 	impl Asked {
 		fn push(&self, method: &Method, uri: &Uri) {
-			self.0.lock().unwrap().push((
+			self.0.mlock().push((
 				method.to_string(),
 				uri.query().unwrap_or_default().to_string(),
 			));
 		}
 
-		fn count(&self) -> usize { self.0.lock().unwrap().len() }
+		fn count(&self) -> usize { self.0.mlock().len() }
 
 		/// How many requests carried this query, of any method.
 		fn with(&self, query: &str) -> usize {
 			self
 				.0
-				.lock()
-				.unwrap()
+				.mlock()
 				.iter()
 				.filter(|(_, q)| q == query)
 				.count()
@@ -929,8 +928,7 @@ mod tests {
 		fn matching(&self, prefix: &str) -> usize {
 			self
 				.0
-				.lock()
-				.unwrap()
+				.mlock()
 				.iter()
 				.filter(|(_, q)| q.starts_with(prefix))
 				.count()
@@ -1454,7 +1452,7 @@ mod tests {
 		let (r, asked) = ready(false).await;
 		r.body(&request("read it", vec![file("trip.txt", NOTE_ID)]))
 			.await;
-		let log = asked.0.lock().unwrap().clone();
+		let log = asked.0.mlock().clone();
 		assert_eq!(
 			log.iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>(),
 			["HEAD", "GET"],

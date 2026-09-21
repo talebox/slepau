@@ -31,8 +31,10 @@
 //! - `GET /blob/{hash}/thumb?max=` — a small look at the same bytes (docs/
 //!   anchor.md, M2b): derived on first ask through the planner's
 //!   on-demand lane, cached as a version, `204` for kinds that have
-//!   none. Same gate as the blob door. `max` is roughly how wide the
-//!   look should be, for a grid that paints its thumbs tiny. See
+//!   none. A cold grid ask (a rung below the door's default) is queued
+//!   and answered `202 + Retry-After` — a cell never holds a connection
+//!   for its build. Same gate as the blob door. `max` is roughly how wide
+//!   the look should be, for a grid that paints its thumbs tiny. See
 //!   [`thumb`] and [`thumb_version`].
 //!
 //! Shaped for a FUSE client on purpose: a listing row carries everything
@@ -58,14 +60,18 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
 
-use crate::db::{
-	DB, MediaId, blobs as store,
-	meta::BlobHash,
-	plan,
-	probe::SourceKind,
-	task::Task,
-	tree::{Entry, EntryId, EntryKind, Tree},
-	version::{VersionPath, VersionReference, VersionString},
+use crate::{
+	db::{
+		DB, MediaId, blobs as store,
+		meta::BlobHash,
+		plan,
+		probe::SourceKind,
+		task::Task,
+		tree::{Entry, EntryId, EntryKind, Tree},
+		version::{VersionPath, VersionReference, VersionString},
+		wait::{self, Wait, Waited},
+	},
+	ends::building_response,
 };
 
 /// Rows per `list` page, and its cap — one bite, like the ingest doors.
@@ -657,7 +663,7 @@ pub async fn blob(
 /// door builds rungs the rest of the system already shares (`125_2`,
 /// `250_2`, `500_2`) and no ask of it costs more than it used to.
 pub(crate) fn thumb_version(kind: SourceKind, max: Option<u32>) -> Option<VersionString> {
-	let side = plan::rung_at_most(max.unwrap_or(THUMB_MAX).min(THUMB_MAX) as usize);
+	let side = thumb_rung(max);
 	match kind {
 		SourceKind::Raster | SourceKind::Raw | SourceKind::Vector => {
 			Some(format!("type=image/webp&max={side}_2").as_str().into())
@@ -672,6 +678,15 @@ pub(crate) fn thumb_version(kind: SourceKind, max: Option<u32>) -> Option<Versio
 /// The biggest look the thumb door makes, and what it makes unasked — the
 /// gallery's key, which is what this door always answered.
 const THUMB_MAX: u32 = 500;
+
+/// The ladder rung an ask's `max` lands on, in pixels — snapped *down* to
+/// the planner's own ladder ([`plan::rung_at_most`]) and never above the
+/// door's default, so an ask can't be talked into minting a key nothing
+/// else shares or into building something heavier than the door always
+/// did.
+fn thumb_rung(max: Option<u32>) -> usize {
+	plan::rung_at_most(max.unwrap_or(THUMB_MAX).min(THUMB_MAX) as usize)
+}
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -709,6 +724,12 @@ fn no_thumb() -> Response {
 /// merges same asks and only what fits the cpu budget runs at once. If
 /// the asker hangs up mid-build, the build still finishes and caches —
 /// the next visitor gets it free.
+///
+/// The ask itself holds only when it is a browse row's: a grid cell is one
+/// of hundreds on the same six connections, so a cold small look is queued
+/// and answered `202 + Retry-After` ([`Wait::Cell`]) for the client to ask
+/// again — the grid's felt wait is the queue, and a held connection cannot
+/// show it.
 ///
 /// Kinds without a thumb answer `204` ([`no_thumb`]); so does a failed
 /// build — for a thumbnail, "couldn't" and "won't" both mean "show the
@@ -756,6 +777,16 @@ pub async fn thumb(
 	let Some(version) = thumb_version(kind, query.max) else {
 		return Ok(no_thumb());
 	};
+	// Which wait this ask gets is the ask's own business. The dense
+	// surfaces name a rung *below* the door's default (`THUMB_SMALL` — a
+	// grid cell, a mini) and those never hold a connection; a browse row
+	// asking for the door's own look is one picture, and waits like
+	// `media_get` does.
+	let wait = if thumb_rung(query.max) < THUMB_MAX as usize {
+		Wait::Cell
+	} else {
+		Wait::Viewer
+	};
 
 	let _ref = VersionReference::from((media_id, version));
 	// Bound first so the read guard drops before any await (media_get's rule)
@@ -764,17 +795,17 @@ pub async fn thumb(
 		VersionPath::Ready(path) => path,
 		VersionPath::Failed(_) => return Ok(no_thumb()),
 		VersionPath::Queue(_ref) => {
-			let (sender, receiver) = tokio::sync::oneshot::channel();
-			if task_tx
-				.send(Task::from((10, _ref.clone(), sender)))
-				.await
-				.is_err()
-			{
-				// Nothing to build it (shutting down): the glyph, not an error
-				return Ok(no_thumb());
-			}
-			if !matches!(receiver.await, Ok(Ok(()))) {
-				return Ok(no_thumb());
+			// The one wait, shared with media_get's versioned path (see
+			// [`Wait`]): a grid cell's ask never holds its connection — the
+			// door queues the build at a viewer's priority and answers
+			// `202 + Retry-After`, and the client asks again.
+			match wait::build_or_come_back(&db, &task_tx, _ref.clone(), wait).await {
+				Ok(Waited::ComeBack(eta)) => return Ok(building_response(eta)),
+				Ok(Waited::Built) => {},
+				// Nothing to build it (shutting down), a delete mid-build, a
+				// build that failed: for a thumbnail they all mean the glyph,
+				// not an error.
+				Err(_) => return Ok(no_thumb()),
 			}
 			match db.rlock().version_path(_ref) {
 				VersionPath::Ready(path) => path,
@@ -1582,9 +1613,13 @@ mod tests {
 		let r = get_thumb_max(&db, &task_tx, "anna", &b3.hex(), Some(125))
 			.await
 			.unwrap();
-		assert_eq!(r.status(), StatusCode::OK);
-		assert_eq!(r.headers().get(header::CONTENT_TYPE).unwrap(), "image/webp");
-		let small = body_of(r).await.len();
+		assert_eq!(
+			r.status(),
+			StatusCode::ACCEPTED,
+			"the grid's ask comes back instead of holding"
+		);
+		let (status, small) = thumb_after_build(&db, &task_tx, &b3.hex()).await;
+		assert_eq!(status, StatusCode::OK);
 
 		let r = get_thumb(&db, &task_tx, "anna", &b3.hex()).await.unwrap();
 		assert_eq!(r.status(), StatusCode::OK);
@@ -1612,10 +1647,109 @@ mod tests {
 		assert_eq!(keys.len(), 2, "{keys:?}");
 		assert!(keys.iter().any(|k| k.contains("125_2")), "{keys:?}");
 		assert!(keys.iter().any(|k| k.contains("500_2")), "{keys:?}");
-		get_thumb_max(&db, &task_tx, "anna", &b3.hex(), Some(125))
+		let (status, _) = thumb_after_build(&db, &task_tx, &b3.hex()).await;
+		assert_eq!(status, StatusCode::OK, "a cache hit serves bytes");
+		assert_eq!(db.rlock().tasks_len(), 0, "a cache hit schedules nothing");
+	}
+
+	/// A cold grid ask never holds a connection: the door queues the build
+	/// at a viewer's priority and answers `202 + Retry-After`, so a hundred-
+	/// cell window asks its hundred cells now instead of six at a time. The
+	/// client's next ask finds the bytes.
+	///
+	/// The felt defect this settles — a cell holding its connection for its
+	/// whole queue wait — is measured in `docs/matrix.md`'s 2026-09-21
+	/// entry; the harness below is that measurement.
+	#[tokio::test]
+	async fn a_cold_grid_ask_comes_back_instead_of_holding() {
+		let db = new_db();
+		// 640×480: its own bytes, so landing it can't race the 800×600 fixture
+		// the rung test lands (the media folder is one per process).
+		let b3 = ingested(&db, "anna", &noisy_png(640, 480));
+		let (task_tx, _shutdown) = service(&db);
+
+		let r = get_thumb_max(&db, &task_tx, "anna", &b3.hex(), Some(125))
 			.await
 			.unwrap();
-		assert_eq!(db.rlock().tasks_len(), 0, "a cache hit schedules nothing");
+		assert_eq!(
+			r.status(),
+			StatusCode::ACCEPTED,
+			"a cold cell's ask is answered now, not held for its build"
+		);
+		let secs: u64 = r
+			.headers()
+			.get(header::RETRY_AFTER)
+			.and_then(|v| v.to_str().ok())
+			.and_then(|v| v.parse().ok())
+			.expect("and says when to come back");
+		assert!(secs >= 1, "an honest eta, not a bare 'later': {secs}s");
+		assert_eq!(
+			r.headers().get(header::CACHE_CONTROL).unwrap(),
+			"no-store",
+			"a not-yet must never be cached"
+		);
+		assert!(
+			db.rlock().tasks_len() > 0,
+			"and the build is queued anyway — saying 'later' is not dropping it"
+		);
+
+		// The client comes back when the door said to: the bytes are there,
+		// and the ask was a plain read.
+		let (status, bytes) = thumb_after_build(&db, &task_tx, &b3.hex()).await;
+		assert_eq!(status, StatusCode::OK);
+		assert!(bytes > 0, "the retry is the picture");
+		assert_eq!(db.rlock().tasks_len(), 0, "and nothing queues behind it");
+	}
+
+	/// A failed thumb stays a real `204`: "show the glyph" is final, and a
+	/// grid must not keep re-asking a kind that has no picture.
+	#[tokio::test]
+	async fn a_failed_build_still_ends_as_no_thumb() {
+		let db = new_db();
+		// A `kept` raster record whose bytes no decoder can read: the build
+		// fails, and the door's answer for that is the same glyph as ever.
+		let b3 = ingested(&db, "anna", b"this is not a png, whatever the name says");
+		{
+			let media = db.rlock().get_by_hash(&b3).unwrap();
+			let mut media = media.wlock();
+			media.meta._type = "image/png".into();
+			media.meta.probe = Some(Box::new(crate::db::probe::Probe {
+				kind: SourceKind::Raster,
+				width: Some(4),
+				height: Some(4),
+				..Default::default()
+			}));
+		}
+		let (task_tx, _shutdown) = service(&db);
+
+		let (status, bytes) = thumb_after_build(&db, &task_tx, &b3.hex()).await;
+		assert_eq!(
+			status,
+			StatusCode::NO_CONTENT,
+			"a failure is a glyph, not error noise"
+		);
+		assert_eq!(bytes, 0);
+	}
+
+	/// Ask until the door hands bytes or a final answer: the client's own
+	/// retry, one place for the tests that want the artifact and not the
+	/// wait. Answers the last response's status and body length.
+	async fn thumb_after_build(
+		db: &LockedAtomic<DB>,
+		task_tx: &tokio::sync::mpsc::Sender<Task>,
+		hash: &str,
+	) -> (StatusCode, usize) {
+		for _ in 0..400 {
+			let r = get_thumb_max(db, task_tx, "anna", hash, Some(125))
+				.await
+				.unwrap();
+			let status = r.status();
+			if status != StatusCode::ACCEPTED {
+				return (status, body_of(r).await.len());
+			}
+			tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+		}
+		(StatusCode::ACCEPTED, 0)
 	}
 
 	#[tokio::test]
@@ -1895,5 +2029,319 @@ mod tests {
 			r.headers().get(header::CONTENT_DISPOSITION).unwrap(),
 			"inline; filename*=UTF-8''na%C3%AFve.txt"
 		);
+	}
+
+	// ————— the cold-grid burst harness —————
+
+	use std::time::{Duration, Instant};
+
+	use common::utils::MutexRecover;
+
+	/// How many cells the burst harness asks, and how many the browser would
+	/// hold at once on one origin.
+	const CELLS: usize = 300;
+	const CONNS: usize = 6;
+
+	/// One ask's own record, for the harness's report at the end.
+	#[derive(Clone, Copy)]
+	struct Ask {
+		cell: usize,
+		status: u16,
+		retry: Option<f32>,
+		latency: Duration,
+		first: bool,
+	}
+
+	/// The conversion service's own lines, captured with a local logger:
+	/// `cargo test` installs none, so `info!` is a no-op there — and the
+	/// `Scheduled task` → `Spawned task` → `Task … success!` clock is half
+	/// the measurement.
+	static BURST_LOG: std::sync::Mutex<Vec<(Instant, String)>> =
+		std::sync::Mutex::new(Vec::new());
+
+	struct BurstLog;
+	impl log::Log for BurstLog {
+		fn enabled(&self, metadata: &log::Metadata) -> bool {
+			metadata.level() <= log::Level::Info
+		}
+		fn log(&self, record: &log::Record) {
+			BURST_LOG
+				.mlock()
+				.push((Instant::now(), record.args().to_string()));
+		}
+		fn flush(&self) {}
+	}
+
+	fn install_burst_log() {
+		log::set_boxed_logger(Box::new(BurstLog)).ok();
+		log::set_max_level(log::LevelFilter::Info);
+	}
+
+	/// The burst fixture's own raster: a real gradient the 125 pass has to
+	/// decode whole, distinct per file so each is its own record and its own
+	/// build.
+	///
+	/// ffmpeg draws it — the `image` crate's png encoder in this
+	/// unoptimized test profile would spend minutes where a release
+	/// converter binary spends seconds, and fixture drawing is not the
+	/// measurement. `gradients` is deterministic and dependency-free (the
+	/// box already requires converters).
+	fn draw_png(path: &std::path::Path, i: usize) {
+		let out = std::process::Command::new("ffmpeg")
+			.args(["-y", "-v", "error", "-f", "lavfi", "-i"])
+			.arg(format!("gradients=s=1600x1200:seed={}:nb_colors=6", i + 1))
+			.args(["-frames:v", "1"])
+			.arg(path)
+			.output()
+			.expect("ffmpeg draws the fixture");
+		assert!(
+			out.status.success(),
+			"ffmpeg: {}",
+			String::from_utf8_lossy(&out.stderr)
+		);
+	}
+
+	/// One pass of the grid's asks, six at a time — the browser's own
+	/// connections per origin — answering every ask made, the cells the door
+	/// sent back, and the longest `Retry-After` any of them asked for.
+	async fn ask_round(
+		db: &LockedAtomic<DB>,
+		task_tx: &tokio::sync::mpsc::Sender<Task>,
+		hashes: Arc<Vec<BlobHash>>,
+		cells: Vec<usize>,
+		first: bool,
+	) -> (Vec<Ask>, Vec<usize>, f32) {
+		use std::sync::atomic::{AtomicUsize, Ordering};
+
+		let cursor = Arc::new(AtomicUsize::new(0));
+		let mut workers = Vec::new();
+		for _ in 0..CONNS {
+			let (db, task_tx, cursor, hashes, cells) = (
+				db.clone(),
+				task_tx.clone(),
+				cursor.clone(),
+				hashes.clone(),
+				cells.clone(),
+			);
+			workers.push(tokio::spawn(async move {
+				let mut out = Vec::new();
+				loop {
+					let n = cursor.fetch_add(1, Ordering::Relaxed);
+					if n >= cells.len() {
+						break;
+					}
+					let cell = cells[n];
+					let at = Instant::now();
+					let asked =
+						get_thumb_max(&db, &task_tx, "anna", &hashes[cell].hex(), Some(125)).await;
+					let latency = at.elapsed();
+					match asked {
+						Ok(r) => {
+							let status = r.status().as_u16();
+							let retry = r
+								.headers()
+								.get(header::RETRY_AFTER)
+								.and_then(|v| v.to_str().ok())
+								.and_then(|v| v.parse::<f32>().ok());
+							// The body is the picture: only a `200` has one
+							if r.status() == StatusCode::OK {
+								body_of(r).await;
+							}
+							out.push(Ask {
+								cell,
+								status,
+								retry,
+								latency,
+								first,
+							});
+						},
+						Err(status) => out.push(Ask {
+							cell,
+							status: status.as_u16(),
+							retry: None,
+							latency,
+							first,
+						}),
+					}
+				}
+				out
+			}));
+		}
+		let mut asks: Vec<Ask> = Vec::new();
+		for worker in workers {
+			asks.extend(worker.await.unwrap());
+		}
+		let pending = asks
+			.iter()
+			.filter(|a| a.status == StatusCode::ACCEPTED.as_u16())
+			.map(|a| a.cell)
+			.collect();
+		let wait = asks.iter().filter_map(|a| a.retry).fold(0.0f32, f32::max);
+		(asks, pending, wait)
+	}
+
+	fn pct(v: &[Duration], p: f64) -> Duration {
+		if v.is_empty() {
+			return Duration::ZERO;
+		}
+		let mut v = v.to_vec();
+		v.sort();
+		v[((v.len() - 1) as f64 * p).round() as usize]
+	}
+
+	fn ms(d: Duration) -> f32 { d.as_secs_f32() * 1000. }
+
+	/// **The cold-grid burst harness** behind `docs/matrix.md`'s 2026-09-21
+	/// entry — the measurement, not an assertion.
+	///
+	/// 300 raster records whose `max=125_2` rung has never been built, asked
+	/// six ways at once (a browser's connections per origin), each cell
+	/// re-asked on the door's own `Retry-After` the way the web app's probe
+	/// does. Prints per-ask p50/p95/max, how many asks were answered on the
+	/// spot, the wall clock until every cell has bytes, and the queue's own
+	/// throughput off the conversion service's log lines.
+	///
+	/// ```text
+	/// CARGO_TARGET_DIR=/home/rubend/p/talebox/target \
+	///   cargo test -p kurji --lib -- --ignored --nocapture the_cold_grid
+	/// ```
+	#[ignore = "the measurement harness — `--ignored --nocapture` runs it"]
+	#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+	async fn the_cold_grid_asks_six_ways() {
+		crate::test_env::init();
+		crate::test_env::log_db();
+		install_burst_log();
+
+		// The fixture: 300 real gradients, ~2 MP each so the 125 pass
+		// decodes real work, drawn in parallel (the fixture is not the
+		// measurement) and all of them never derived.
+		let dir = crate::test_env::TmpDir::new_disk("cold_grid", "fixture");
+		let t_fixture = Instant::now();
+		let files: Vec<std::path::PathBuf> = (0..CELLS)
+			.map(|i| dir.join(format!("cell{i}.png")))
+			.collect();
+		{
+			use std::sync::atomic::{AtomicUsize, Ordering};
+			let next = AtomicUsize::new(0);
+			std::thread::scope(|scope| {
+				for _ in 0..14 {
+					scope.spawn(|| {
+						loop {
+							let i = next.fetch_add(1, Ordering::Relaxed);
+							if i >= CELLS {
+								break;
+							}
+							draw_png(&files[i], i);
+						}
+					});
+				}
+			});
+		}
+
+		let db = new_db();
+		let hashes: Arc<Vec<BlobHash>> = Arc::new(
+			files
+				.iter()
+				.map(|path| {
+					let data = fs::read(path).unwrap();
+					ingested(&db, "anna", &data)
+				})
+				.collect(),
+		);
+		for b3 in hashes.iter() {
+			let id = db.rlock().get_by_hash(b3).unwrap().rlock().id;
+			let _ref: VersionReference = (id, "type=image/webp&max=125_2".into()).into();
+			assert!(
+				matches!(db.rlock().version_path(_ref), VersionPath::Queue(_)),
+				"the fixture is cold: no 125 rung exists before the first ask"
+			);
+		}
+		let (task_tx, _shutdown) = service(&db);
+		println!(
+			"\n== cold grid: {CELLS} never-derived rasters, {CONNS}-way, fixture drawn in {:.1}s ==",
+			t_fixture.elapsed().as_secs_f32()
+		);
+
+		// The driver: one pass per retry round, six asks in flight like the
+		// browser, every cell re-asked when the door says come back.
+		let t0 = Instant::now();
+		let mut asks: Vec<Ask> = Vec::new();
+		let mut pending: Vec<usize> = (0..CELLS).collect();
+		let mut rounds = 0;
+		while !pending.is_empty() && rounds < 100 {
+			rounds += 1;
+			let (mut round, next, wait) =
+				ask_round(&db, &task_tx, hashes.clone(), pending.clone(), rounds == 1).await;
+			asks.append(&mut round);
+			pending = next;
+			if !pending.is_empty() {
+				tokio::time::sleep(Duration::from_secs_f32(wait.clamp(0.2, 5.))).await;
+			}
+		}
+		let wall = t0.elapsed();
+
+		// The report.
+		let firsts: Vec<&Ask> = asks.iter().filter(|a| a.first).collect();
+		let now = firsts
+			.iter()
+			.filter(|a| a.status == StatusCode::ACCEPTED.as_u16())
+			.count();
+		let held = firsts
+			.iter()
+			.filter(|a| a.status == StatusCode::OK.as_u16())
+			.count();
+		let errors = firsts.iter().filter(|a| a.status >= 400).count();
+		let settled: std::collections::BTreeSet<usize> = asks
+			.iter()
+			.filter(|a| a.status == StatusCode::OK.as_u16())
+			.map(|a| a.cell)
+			.collect();
+		let first_lat: Vec<Duration> = firsts.iter().map(|a| a.latency).collect();
+		let all_lat: Vec<Duration> = asks.iter().map(|a| a.latency).collect();
+		println!(
+			"asks: {} in {rounds} rounds — first asks: {now} answered now (202), {held} held for the build, {errors} errors",
+			asks.len()
+		);
+		println!(
+			"first-ask latency: p50 {:.0}ms · p95 {:.0}ms · max {:.0}ms",
+			ms(pct(&first_lat, 0.5)),
+			ms(pct(&first_lat, 0.95)),
+			ms(pct(&first_lat, 1.0)),
+		);
+		println!(
+			"all-ask latency:   p50 {:.0}ms · p95 {:.0}ms · max {:.0}ms",
+			ms(pct(&all_lat, 0.5)),
+			ms(pct(&all_lat, 0.95)),
+			ms(pct(&all_lat, 1.0)),
+		);
+		println!(
+			"until all bytes: {:.1}s — {}/{CELLS} cells settled",
+			wall.as_secs_f32(),
+			settled.len()
+		);
+		{
+			let log = BURST_LOG.mlock();
+			let spawned: Vec<Instant> = log
+				.iter()
+				.filter(|(_, m)| m.starts_with("Spawned task"))
+				.map(|(t, _)| *t)
+				.collect();
+			let built: Vec<Instant> = log
+				.iter()
+				.filter(|(_, m)| m.starts_with("Task ") && m.ends_with("success!"))
+				.map(|(t, _)| *t)
+				.collect();
+			let span = match (spawned.first(), built.last()) {
+				(Some(first), Some(last)) => last.duration_since(*first).as_secs_f32().max(0.001),
+				_ => 0.001,
+			};
+			println!(
+				"queue: {} of {CELLS} tasks spawned, {} succeeded — {:.1} spawns/s over {:.1}s",
+				spawned.len(),
+				built.len(),
+				spawned.len() as f32 / span,
+				span
+			);
+		}
 	}
 }

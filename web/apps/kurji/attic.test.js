@@ -19,7 +19,10 @@ import {
 	pretty_mtime,
 	THUMB_SMALL,
 	thumb_href,
+	thumb_missed,
+	thumb_wait_ms,
 	wants_thumb,
+	THUMB_PROBES,
 } from "./attic.js"
 
 test("a splat walks into folder names, and back into an encoded path", () => {
@@ -219,8 +222,7 @@ test("thumbs ask by content hash, and only for kinds the door will thumb", () =>
 	assert.ok(!wants_thumb(undefined))
 })
 
-test("every row has a glyph, and never throws on a sparse entry", () => {
-	assert.equal(row_emoji({ kind: "dir" }), "📁")
+test("every row has a glyph, and never throws on a sparse entry", () => {	assert.equal(row_emoji({ kind: "dir" }), "📁")
 	assert.equal(row_emoji({ kind: "symlink", name: "x" }), "🔗")
 	assert.equal(row_emoji({ kind: "file", name: "a.png" }), "🖼️")
 	assert.equal(row_emoji({ kind: "file", name: "mystery.bin" }), "📦")
@@ -237,4 +239,117 @@ test("dates are short, and the year appears once it isn't this one", () => {
 	// No date is no words, not "Jan 1, 1970"
 	assert.equal(pretty_mtime(0), "")
 	assert.equal(pretty_mtime(undefined), "")
+})
+
+/** A cell's `<img>`, as an event target: the browser resolves `src`
+ * absolute, which is what the probe fetches. */
+const cell = () => ({
+	target: { src: "/kurji/blob/abc/thumb?max=125", style: {} },
+})
+
+/** A fetch stand-in: a queue of answers, each `{status, retry, body}`
+ * (`202` repeats when the queue runs out), and the hrefs it saw. */
+const answering = (answers) => {
+	const seen = []
+	const fetch_impl = async (href) => {
+		const a = answers.shift() ?? { status: 202, retry: "2" }
+		seen.push(href)
+		return {
+			status: a.status,
+			ok: a.status >= 200 && a.status < 300,
+			headers: {
+				get: (h) =>
+					h.toLowerCase() === "retry-after" ? (a.retry ?? null) : null,
+			},
+			blob: async () => a.body ?? {},
+		}
+	}
+	return { fetch_impl, seen }
+}
+
+// The defect the door's `202` would otherwise leave: an `<img>` cannot read
+// a status, so "building, come back" and "no thumb, ever" arrive as the
+// same error event — and baking the first as the second is what froze a
+// grid's cells for the page session. These cells pin the probe's decisions.
+
+test("a building thumb is asked again, and paints when the bytes land", async () => {
+	const { fetch_impl, seen } = answering([
+		{ status: 202, retry: "2" },
+		{ status: 202, retry: "2" },
+		{ status: 200, body: "the bytes" },
+	])
+	const waits = []
+	const img = cell()
+	const said = await thumb_missed(img, {
+		fetch: fetch_impl,
+		sleep: (ms) => (waits.push(ms), Promise.resolve()),
+		make_url: () => "blob:picture",
+	})
+	assert.equal(said, "ready")
+	// The element paints the bytes the probe already fetched: no second ask
+	assert.equal(img.target.src, "blob:picture")
+	// …and hidden while it waited, so a slow build never flashes the
+	// browser's broken-image mark over a cell
+	assert.equal(img.target.style.visibility, "")
+	// The door's eta, then our backoff grown off it
+	assert.deepEqual(waits, [2000, 4000])
+	assert.equal(seen.length, 3)
+})
+
+test("only a real 204 is 'no thumb': a 202 is never baked", async () => {
+	const { fetch_impl } = answering([{ status: 204 }])
+	const img = cell()
+	const said = await thumb_missed(img, {
+		fetch: fetch_impl,
+		sleep: async () => {},
+	})
+	assert.equal(said, "none")
+	// A 204 paints nothing and asks nothing more
+	assert.equal(img.target.src, "/kurji/blob/abc/thumb?max=125")
+})
+
+test("a build that outlasts the probes waits, it does not go missing", async () => {
+	const { fetch_impl, seen } = answering(
+		Array.from({ length: 40 }, () => ({ status: 202, retry: "2" }))
+	)
+	const said = await thumb_missed(cell(), {
+		fetch: fetch_impl,
+		sleep: async () => {},
+		make_url: () => "blob:picture",
+	})
+	assert.equal(said, "waiting")
+	assert.equal(seen.length, THUMB_PROBES)
+})
+
+test("a probe that cannot reach the door is a glyph for now, not a 204", async () => {
+	const said = await thumb_missed(cell(), {
+		fetch: async () => {
+			throw new Error("offline")
+		},
+		sleep: async () => {},
+	})
+	assert.equal(said, "failed")
+})
+
+test("a cell that left the document stops asking: the build is queued anyway", async () => {
+	let asked = 0
+	const gone = cell()
+	gone.target.isConnected = false
+	const said = await thumb_missed(gone, {
+		fetch: async () => (asked++, { status: 202, headers: { get: () => "2" } }),
+		sleep: async () => {},
+	})
+	assert.equal(said, "waiting")
+	assert.equal(asked, 0, "not even one probe for an element nobody can see")
+})
+
+test("the retry wait grows off the door's eta and never becomes a sleeper", () => {
+	assert.equal(thumb_wait_ms("2", 1), 2000)
+	assert.equal(thumb_wait_ms("2", 2), 4000)
+	// No Retry-After (or a nonsense one) still gets a beat
+	assert.equal(thumb_wait_ms(null, 1), 2000)
+	assert.equal(thumb_wait_ms("soon", 1), 2000)
+	// Never quicker than a second, never longer than twenty
+	assert.equal(thumb_wait_ms("0.2", 1), 1000)
+	assert.equal(thumb_wait_ms("2", 6), 20_000)
 })

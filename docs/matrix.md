@@ -1009,3 +1009,139 @@ semantics is settled). Not fixed here — a red cell is the deliverable.
   and the reaper (15 min) are not waitable in a cell, so the hang rows are
   covered in what they promise about the pen (Stop, a client hanging up)
   rather than by waiting them out; **a dropped ping** has no seam.
+
+## The cold grid's held connections (2026-09-21)
+
+**Asked.** A dense grid in kurji's web app asks one
+`GET /kurji/blob/{blake3}/thumb?max=125` per cell (`web/apps/kurji/attic.js`,
+`THUMB_SMALL`), the browser gives six connections per origin, and
+`attic::thumb` (`slepau/kurji/src/attic.rs`) awaits the whole derive on a
+`VersionPath::Queue` — no escape for a deep queue and no stand-in, unlike
+`media_get`'s versioned path (`slepau/kurji/src/ends.rs`), which answers
+`202 + Retry-After` when `db.build_eta(...) > plan::LONG_BUILD_SECS`. On the
+dev box: 605 `max=125_2&type=image/webp` builds in ~3 min, median 1.0 s each
+(p90 2.0 s, max 41 s), ~3.1/s — a 100–200-cell window is 30–60 s of blank
+cells, and a cell the user has already scrolled away from still holds its
+connection (the server finishes abandoned builds on purpose). The client
+half: an `<img>` that gets any non-200 bakes itself into the page session's
+`no_thumb` set (`Room.svelte`, `Field.svelte`, `Attic.svelte`,
+`TreeBox.svelte`), so a bare `202` would have been a regression.
+
+**Found (two things the shape of the ask would have missed).**
+
+1. **The planner's predictor can never fire for a rung of this door.**
+   `plan::build_eta` answers `STILL_SECS` (2 s) for every raster, every
+   page, every video still — every key `thumb_version` can mint — so
+   `build_eta > LONG_BUILD_SECS` is the empty set here whatever the queue
+   does. The 30 s constant guards against minutes-long transcodes; the
+   measured max 41 s is *queue wait*, which `build_eta` does not see. The
+   escape therefore had to be a policy per ask, not the planner's number.
+2. **Two spellings of the wait already existed.** `media_get` queued its
+   task with the caller's oneshot directly (`db.wlock().queue(task)`) and
+   mapped the answer inline; `attic::thumb` sent it over the conversion
+   service's mpsc and mapped every failure to `204`. Same queue, same
+   merge semantics, two places to keep honest — the "one spelling" the
+   fix owed.
+
+**Measured.** New harness `attic::tests::the_cold_grid_asks_six_ways`
+(`#[ignore]`d, ~100 s of run; the exact command is in its own doc
+comment): 300 real 1600×1200 PNGs (ffmpeg `gradients`, distinct per file)
+landed as `kept` records through `ingested`, none of them derived — asserted
+`VersionPath::Queue` per record before the first ask — then asked six ways
+at once (the browser's own concurrency), every `202` re-asked on the door's
+`Retry-After`. Same box, same fixture, same driver, before on the tree at
+`bd271ec0` and after on the fix:
+
+| | before | after |
+|---|---|---|
+| first asks answered now (`202`/`204`) | 0 / 300 | 300 / 300 |
+| first asks held for the build | 300 | 0 |
+| first-ask latency p50 / p95 / max | 1929 / 2483 / 2720 ms | 1 / 1 / 3 ms |
+| all-ask latency p50 / p95 / max | 1929 / 2483 / 2720 ms | 0 / 17 / 66 ms |
+| wall clock until all 300 have bytes | 98.5 s | 83.0 s |
+| queue: spawned / succeeded | 300 / 300 | 300 / 300 |
+| build throughput | 3.0 spawns/s over 98.5 s | 3.7 spawns/s over 82.1 s |
+
+The driver's round of re-asks is the door's own `Retry-After` (2 s): the
+before run settled in one round (300 held asks), the after run in 41
+rounds, 5450 asks of which 300 were the firsts — probes are cheap enough
+that five thousand of them cost less than the 300 held connections did.
+
+**What improved, plainly.** Per-ask latency: a cell's first ask is answered
+in ~1 ms instead of holding for ~2 s. Held connections: 0 of 300 first
+asks, where every ask used to hold for its whole derive. The tail: the
+dev box's 41 s asks were a connection occupied for the length of a queue,
+and they are now a `202` plus a client retry — a scrolled-away cell costs
+the connection nothing. And slightly, the total: 83.0 s against 98.5 s,
+because the whole window's builds are queued at once instead of six at a
+time, so the conversion service never idles between browser connections.
+
+**What did not.** Build throughput (3.0 → 3.7 spawns/s is the harness's
+own concurrency, not new CPU) and the total time to warm a cold corpus,
+which is the conversion queue's clock, not the door's. Cells still fill at
+the queue's rate; the fix does not make a cold grid paint sooner in the
+aggregate, it stops cells from spending a browser connection while they
+wait. Any claim beyond that — "the grid loads faster" — the numbers do not
+support, and the felt win is the freed connection and the honest `202`.
+
+**Fix decision.**
+
+- **One helper, both doors**: `slepau/kurji/src/db/wait.rs`'s
+  `build_or_come_back(db, task_tx, _ref, wait)` owns the eta, the
+  `build_eta > patience` decision, the queueing (the "come back" path
+  queues at the same viewer priority `10`), the caller's oneshot and the
+  error mapping (`Unbuilt::{NoService, Deleted, Failed}` — each door
+  renders them its own way, so `media_get` keeps its 503/410/sentence
+  and the thumb door's "couldn't and won't both mean the glyph" holds).
+  `media_get` reaches it with `Wait::Viewer` and its behaviour is
+  unchanged; `attic::thumb` gained it.
+- **The thumb door's policy is per ask, not per door**: an ask whose
+  snapped rung is *below* the door's default (`max` < `THUMB_MAX` — the
+  grids' `THUMB_SMALL`, a mini) gets `Wait::Cell`, which never holds; the
+  browse flow's default look stays `Wait::Viewer` and waits like one
+  picture should. This is the brief's "a cold 125 rung" read literally,
+  and it leaves the 170–270 px rows' first paint untouched.
+- **The client probe**: `attic.js`'s `thumb_missed(event)` is called on
+  the `<img>`'s `error` — the one caller that *can* read a status, since
+  an `<img>` cannot. A `204` is final (bake `no_thumb`); a `202` sleeps
+  the door's `Retry-After` and asks again, doubled and capped at 20 s,
+  up to `THUMB_PROBES = 8` (~90 s), then shows the glyph *for now* —
+  never baked into `no_thumb` (the cell claims nothing about the file; a
+  fresh mount of the view asks again). The bytes the probe fetches
+  on the last ask are painted from an object URL, so the cell needs no
+  second request after the build. The warm path is untouched: a built
+  thumb is a `200` and no `error` ever fires, so there is no HEAD and no
+  probe per cell (`Media.svelte`'s rule, kept).
+- **Tests, red first**: `a_cold_grid_ask_comes_back_instead_of_holding`
+  red on the unpatched tree (answered `200` after the build), green with
+  the fix — `202`, an honest `Retry-After`, `no-store`, the build queued
+  anyway, and the retry holding bytes;
+  `a_failed_build_still_ends_as_no_thumb` keeps the glyph contract's final
+  `204`; `web/apps/kurji/attic.test.js` pins the probe's four verdicts
+  (`ready`/`none`/`waiting`/`failed`), that a `202` is never baked, and
+  the backoff's floor and cap.
+
+**Carried.**
+
+- **The client's probe is bounded but not visibility-aware.** A cell whose
+  element left the document or was scrolled away still spends its eight
+  probes (each one a millisecond of a door that has nothing to build). The
+  honest replacement is the socket: a finished build already broadcasts
+  `media/{id}`, and `Media.svelte`'s upgrade path already acts on it — a
+  grid cell keyed by b3 could subscribe the same way and drop the probe to
+  one. Not done here: the grid's facts carry ids but the attic wing's rows
+  are keyed by hash, and wiring the subscription is its own seam.
+- **`Retry-After` is the planner's per-build eta, not queue-aware.** On a
+  busy box the real wait is longer and the client's own backoff is what
+  covers it. A queue-aware eta would need the in-flight slot count, which
+  lives in the conversion service, not in `DB`.
+- **`attic.rs` is past 2,300 lines**, ~300 of them this harness (test-only)
+  in a behavior-carrying file already over the size bar. The next touch
+  should split the doors' tests out; the harness goes with them.
+- **`cargo clippy -p kurji` is not warning-free on this nightly** (the
+  crate has pre-existing lints in `plan.rs`, `def.rs`, `attic.rs:450`, …);
+  this change adds none. Worth a sweep of its own, not a rider on this fix.
+- **A fresh worktree's web suite fails two cells** on missing generated
+  fixtures (`web/tests/fixtures/{invite,diffs}.json`); the kurji JS tests
+  are 17/17 green, `node --test` with the main checkout's `node_modules`
+  linked in.

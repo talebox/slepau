@@ -39,6 +39,7 @@ pub mod union;
 pub mod version;
 pub mod view;
 pub mod views;
+pub mod wait;
 
 pub use version::ReadResolved;
 

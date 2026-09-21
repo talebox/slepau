@@ -209,3 +209,81 @@ export function pretty_mtime(ns, locale = undefined, now = new Date()) {
 			: { year: "numeric", month: "short", day: "numeric" }
 	return d.toLocaleDateString(locale, opts)
 }
+
+/** How many times a cell asks again after a "come back" before it shows
+ * its glyph for now — and how long each wait is, our own backoff grown off
+ * the door's `Retry-After`: 2s, 4s, 8s … capped at 20s, ~90s of asking in
+ * all. The door's eta predicts one build, not the queue in front of it,
+ * and the queue is a few cells a second — a two-hundred-cell window can
+ * take a minute or two to drain, so a retry or two would strand most of
+ * it. Never baked — `no_thumb` stays for a real `204` only: the cell
+ * claims nothing about the file, and a fresh mount of the view asks again. */
+export const THUMB_PROBES = 8
+
+export const thumb_wait_ms = (header, probe) => {
+	const secs = Number(header)
+	const door = Number.isFinite(secs) && secs > 0 ? secs * 1000 : 2000
+	return Math.min(20_000, Math.max(1000, door * 2 ** (probe - 1)))
+}
+
+/**
+ * The `<img>` asked for its thumb and got nothing. An `<img>` cannot read a
+ * status or a header, so this is the one caller that can: a small `fetch`
+ * tells a real `204` ("this file has no thumb") from a `202` ("building,
+ * come back in N") — and when the build lands, the same request brings the
+ * bytes, so the element paints them from an object URL with no second ask.
+ *
+ * Never on the warm path: a built thumb arrives as `200` and no `error`
+ * fires, so there is no HEAD and no probe per cell (the rule
+ * `Media.svelte`'s grid comment states). It does fire for a request the
+ * browser cut (scrolled away mid-build): the probe finds the artifact and
+ * paints it.
+ *
+ * `opts` injects `fetch`, `sleep` and `make_url` for tests; the defaults
+ * are the browser's own. Returns what the door said, so the caller can
+ * mark its cell: `"ready"` (the picture is on its way to the element),
+ * `"none"` (a real `204` — bake it into the page session's no-thumb set),
+ * `"waiting"` (out of probes: show the glyph *for now*) or `"failed"`
+ * (the probe itself couldn't reach the door).
+ */
+export async function thumb_missed(event, opts = {}) {
+	const img = event?.target
+	const href = img?.src ?? img?.getAttribute?.("src")
+	if (!href) return "failed"
+	const fetch_impl = opts.fetch ?? fetch
+	const sleep =
+		opts.sleep ?? ((ms) => new Promise((yes) => setTimeout(yes, ms)))
+	const make_url = opts.make_url ?? ((blob) => URL.createObjectURL(blob))
+	// A failed image paints the browser's broken-image mark (or its alt
+	// text) — not what "still coming" looks like. Hide while we find out
+	// which nothing this is; a `ready` un-hides with the picture on it.
+	if (img?.style) img.style.visibility = "hidden"
+	for (let probe = 1; probe <= THUMB_PROBES; probe++) {
+		// The cell can leave the document between probes (a walk, a facet
+		// switch): stop asking — the build is queued anyway and the next
+		// visitor gets it free. (Svelte reuses elements by key, so a
+		// re-render of the same cell does not detach it.)
+		if (img.isConnected === false) return "waiting"
+		let r
+		try {
+			r = await fetch_impl(href)
+		} catch {
+			return "failed"
+		}
+		if (r.status === 204) return "none"
+		if (r.status === 202) {
+			if (probe === THUMB_PROBES) return "waiting"
+			await sleep(thumb_wait_ms(r.headers.get("retry-after"), probe))
+			continue
+		}
+		if (!r.ok) return "failed"
+		try {
+			img.src = make_url(await r.blob())
+			if (img.style) img.style.visibility = ""
+			return "ready"
+		} catch {
+			return "failed"
+		}
+	}
+	return "waiting"
+}

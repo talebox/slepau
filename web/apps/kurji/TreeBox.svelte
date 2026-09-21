@@ -30,7 +30,7 @@
 	 * content hash; every other kind wears its kind's hue and asks the
 	 * network for nothing.
 	 */
-	import { THUMB_SMALL, thumb_href } from "./attic";
+	import { THUMB_SMALL, thumb_href, thumb_missed } from "./attic";
 	import { KIND_HUE, fact_label, on_counter } from "./lens";
 
 	/** A laid-out node from `build_tree`: `{span, across, kids, minis, …}`. */
@@ -78,7 +78,6 @@
 	// shadowing it here would repaint every token that resolves inside
 	// this cell.
 	const hue = (fact) => KIND_HUE[fact.kind] ?? KIND_HUE.other;
-	const hide = (e) => (e.target.style.opacity = "0");
 </script>
 
 <div
@@ -100,7 +99,12 @@
 				on:click={() => on_open?.(fact)}
 			>
 				{#if thumb(fact)}
-					<img src={thumb(fact)} alt="" loading="lazy" on:error={hide} />
+					<img
+						src={thumb(fact)}
+						alt=""
+						loading="lazy"
+						on:error={thumb_missed}
+					/>
 				{/if}
 				<b class="wash" />
 			</i>

@@ -32,7 +32,7 @@
 	import TreeBox from "./TreeBox.svelte";
 	import { bytes_to_pretty } from "@utils/utils";
 	import { person_hues } from "./anchors";
-	import { THUMB_SMALL, thumb_href } from "./attic";
+	import { THUMB_SMALL, thumb_href, thumb_missed } from "./attic";
 	import {
 		KIND_GLYPH,
 		KIND_HUE,
@@ -145,9 +145,18 @@
 	const MEDIA_KINDS = ["image", "video", "audio", "document"];
 	const ATTIC_THUMBS = ["image", "video"];
 	// The thumb door's 204 lands as an error — remembered, so the glyph
-	// holds and the ask never repeats (All.svelte's idiom).
+	// holds and the ask never repeats (All.svelte's idiom). A "come back"
+	// (`202`) is not that: the cell's probe waits it out and the element
+	// paints the bytes when they land; if the queue outlasts the probe
+	// budget the cell wears its glyph for now, claiming nothing about the
+	// file (`no_thumb` stays for a real 204, and a fresh mount asks again).
 	let no_thumb = new Set();
-	const thumbless = (fact) => (no_thumb = new Set(no_thumb).add(fact.b3));
+	let missed = new Set();
+	const thumb_miss = async (event, fact) => {
+		const said = await thumb_missed(event);
+		if (said === "none") no_thumb = new Set(no_thumb).add(fact.b3);
+		else if (said !== "ready") missed = new Set(missed).add(fact.b3);
+	};
 
 	// The settling word, in the strips' own vocabulary.
 	const DIM_WORDS = { text: "words", near: "similar", machine: "machines", date_range: "touched" };
@@ -206,13 +215,13 @@
 									sizes="{cell_px}px"
 									grid
 								/>
-							{:else if !on_counter(fact) && ATTIC_THUMBS.includes(fact.kind) && fact.b3 && !no_thumb.has(fact.b3)}
+							{:else if !on_counter(fact) && ATTIC_THUMBS.includes(fact.kind) && fact.b3 && !no_thumb.has(fact.b3) && !missed.has(fact.b3)}
 								<img
 									class="thumb"
 									src={thumb_href({ blake3: fact.b3 }, THUMB_SMALL)}
 									alt={fact_label(fact)}
 									loading="lazy"
-									on:error={() => thumbless(fact)}
+									on:error={(event) => thumb_miss(event, fact)}
 								/>
 							{:else if fact.kind !== "other"}
 								<span class="glyph">{KIND_GLYPH[fact.kind] ?? KIND_GLYPH.other}</span>

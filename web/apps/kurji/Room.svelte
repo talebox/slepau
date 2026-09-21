@@ -63,7 +63,7 @@
 	import { KIND_GLYPH, ext_word, fact_label, fact_title, media_of } from "./lens";
 	import { sentence_of } from "./rail";
 	import { create_album, album_path } from "./albums";
-	import { thumb_href } from "./attic";
+	import { thumb_href, thumb_missed } from "./attic";
 	import { delete_shape } from "./refs";
 	import { drops_from_data_transfer, path_headers } from "./drop_paths";
 	import {
@@ -724,6 +724,17 @@
 	const on_counter = (fact) => fact.arrival?.how === "drop" || !!fact.counted;
 	/** Hashes whose thumb answered "nothing to show": keep the glyph. */
 	let no_thumb = new Set();
+	/** Hashes whose thumb is still building (`202`) — or whose probe ran
+	 * out: the glyph for now. Never in `no_thumb`: the cell claims nothing
+	 * about the file, and a fresh mount of the room asks again. */
+	let missed = new Set();
+	/** The cell's own ask said nothing *final*: a real `204` is the glyph
+	 * for the session, a `202`/probe that ran out is the glyph for now. */
+	const thumb_miss = async (event, b3) => {
+		const said = await thumb_missed(event);
+		if (said === "none") no_thumb = new Set(no_thumb).add(b3);
+		else if (said !== "ready") missed = new Set(missed).add(b3);
+	};
 	/** The cell's shape off the fact's own w/h — `aspect_of`'s clamps,
 	 * read from the snapshot instead of the probe. */
 	function ar_of(fact) {
@@ -983,15 +994,14 @@
 						{:else}
 							<!-- The attic wing: the machines' thumb door by content
 							     hash, and the glyph when there's no thumb to have. -->
-							{#if item.fact.b3 && item.fact.kind !== "audio" && !no_thumb.has(item.fact.b3)}
+							{#if item.fact.b3 && item.fact.kind !== "audio" && !no_thumb.has(item.fact.b3) && !missed.has(item.fact.b3)}
 								<img
 									class="t-thumb"
 									src={thumb_href({ blake3: item.fact.b3 })}
 									alt={fact_label(item.fact)}
 									title={fact_title(item.fact, bytes_to_pretty)}
 									loading="lazy"
-									on:error={() =>
-										(no_thumb = new Set(no_thumb).add(item.fact.b3))}
+									on:error={(event) => thumb_miss(event, item.fact.b3)}
 								/>
 							{:else}
 								<!-- `other` never wears the `❔` (the one table's rule,

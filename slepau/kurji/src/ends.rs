@@ -24,15 +24,19 @@ use kurji::{CACHE_FOLDER, MEDIA_FOLDER, MEDIA_XACCEL};
 use log::info;
 use pool::{Pool, seal::Address};
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio::{
+	io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
+	sync::mpsc,
+};
 use tokio_util::io::ReaderStream;
 
 use crate::db::{
 	ClaimSource, DB, DBStats, Media, MediaId, TierKind, blobs, extract,
 	meta::{BlobHash, Exif, FileMeta},
-	plan, probe, taken,
+	probe, taken,
 	task::Task,
 	version::{ReadResolved, Version, VersionReference},
+	wait::{self, Unbuilt, Wait, Waited},
 };
 
 /// The header that hands a resolved file to nginx's `sendfile()`.
@@ -86,6 +90,10 @@ pub struct MediaGet {
 	user_claims: UserClaims,
 	db: LockedAtomic<DB>,
 	pool: Option<&'static Pool>,
+	/// Where this door queues the build a versioned ask is waiting on — the
+	/// same lane `attic::thumb` sends through, drained by
+	/// [`db::task::conversion_service`].
+	task_tx: mpsc::Sender<Task>,
 }
 
 impl<S> FromRequestParts<S> for MediaGet
@@ -93,6 +101,7 @@ where
 	S: Send + Sync,
 	LockedAtomic<DB>: FromRef<S>,
 	Option<&'static Pool>: FromRef<S>,
+	mpsc::Sender<Task>: FromRef<S>,
 {
 	type Rejection = Response;
 
@@ -124,6 +133,7 @@ where
 		// itself calls — the same value, one layer down.
 		let db = LockedAtomic::<DB>::from_ref(state);
 		let pool = Option::<&'static Pool>::from_ref(state);
+		let task_tx = mpsc::Sender::<Task>::from_ref(state);
 		Ok(Self {
 			id,
 			range,
@@ -134,6 +144,7 @@ where
 			user_claims,
 			db,
 			pool,
+			task_tx,
 		})
 	}
 }
@@ -149,6 +160,7 @@ pub async fn media_get(get: MediaGet) -> Result<impl IntoResponse, Response> {
 		user_claims,
 		db,
 		pool,
+		task_tx,
 	} = get;
 	let path;
 	let mut version = query.version;
@@ -357,39 +369,34 @@ pub async fn media_get(get: MediaGet) -> Result<impl IntoResponse, Response> {
 			// resolve carries the sentence out, so nothing re-resolves for it.
 			ReadResolved::Failed(e) => return Err(version_error(e)),
 			ReadResolved::NeedsBuild(_ref) => {
-				let eta = db.rlock().build_eta(id, &_ref.version);
-				if eta > plan::LONG_BUILD_SECS {
-					// A cold build of a long video takes minutes. Holding the connection
-					// toward the route's 600s timeout risks spending all of it and *still*
-					// answering an error; queue the work and say when to come back instead.
-					db.wlock().queue_build(10, _ref);
-					return Err(building_response(eta));
+				// The one wait, shared with the thumb door ([`wait`]): queued and
+				// held when the build is quick, queued with an honest "come back"
+				// when the planner predicts minutes — a cold build of a long video
+				// risks spending the route's 600 s timeout and *still* answering an
+				// error.
+				match wait::build_or_come_back(&db, &task_tx, _ref.clone(), Wait::Viewer).await {
+					Ok(Waited::ComeBack(eta)) => return Err(building_response(eta)),
+					Ok(Waited::Built) => {},
+					Err(Unbuilt::NoService) => {
+						return Err(
+							(
+								StatusCode::SERVICE_UNAVAILABLE,
+								"The conversion went away before it answered — try again.",
+							)
+								.into_response(),
+						);
+					},
+					Err(Unbuilt::Deleted) => {
+						return Err(
+							(
+								StatusCode::GONE,
+								"That file was deleted while I was converting it.",
+							)
+								.into_response(),
+						);
+					},
+					Err(Unbuilt::Failed(e)) => return Err(e.into_response()),
 				}
-				let (sender, receiver) = tokio::sync::oneshot::channel();
-				// Not `queue_build`: this task carries the caller's channel, so
-				// the build answers the person waiting on it
-				let task = Task::from((10, _ref.clone(), sender));
-				db.wlock().queue(task);
-				// Answered one way or another: the build's result, the
-				// sentence a delete mid-build leaves (`DB::purge_tasks`,
-				// MEDIA-5), or a loop that went away
-				receiver
-					.await
-					.map_err(|_| {
-						(
-							StatusCode::SERVICE_UNAVAILABLE,
-							"The conversion went away before it answered — try again.",
-						)
-							.into_response()
-					})?
-					.map_err(|e| match e {
-						DbError::NotFound => (
-							StatusCode::GONE,
-							"That file was deleted while I was converting it.",
-						)
-							.into_response(),
-						e => e.into_response(),
-					})?;
 				let built = db.rlock().resolve_version_read(&_ref);
 				match built {
 					ReadResolved::Serve(_path, meta) => {
@@ -773,8 +780,9 @@ fn accel_uri_with(prefix: &str, path: &std::path::Path) -> Option<String> {
 /// `202` and not `503`: the request is fine, the answer just isn't ready. The
 /// body is for humans; `<img>`/`<video>` see an empty-bodied non-200 and fire
 /// `error`, which is why the frontend re-probes the URL to find out *why*
-/// (`Media.svelte`).
-fn building_response(eta: f32) -> Response {
+/// (`Media.svelte`, and the grid cells' own probe in `attic.js`). Shared by
+/// the two waiting doors through [`wait::build_or_come_back`].
+pub(crate) fn building_response(eta: f32) -> Response {
 	let secs = (eta.ceil().max(1.) as u64).min(300);
 	(
 		StatusCode::ACCEPTED,
@@ -1708,6 +1716,9 @@ mod tests {
 		query: MediaQuery,
 		uri: &str,
 	) -> Response {
+		// A live lane, so a door that reaches for the conversion service gets
+		// an answer ("nothing is running") rather than a send into a void
+		let (task_tx, _task_rx) = tokio::sync::mpsc::channel(1);
 		media_get(MediaGet {
 			id,
 			range: None,
@@ -1718,6 +1729,7 @@ mod tests {
 			user_claims: user(as_user),
 			db: db.clone(),
 			pool,
+			task_tx,
 		})
 		.await
 		.map(IntoResponse::into_response)
@@ -2080,6 +2092,7 @@ mod tests {
 		assert_eq!(r.status(), StatusCode::OK);
 
 		// …and a range moved its slice, not the file.
+		let (task_tx, _task_rx) = tokio::sync::mpsc::channel(1);
 		let r = media_get(MediaGet {
 			id,
 			range: Some(TypedHeader(headers::Range::bytes(1..3).unwrap())),
@@ -2090,6 +2103,7 @@ mod tests {
 			user_claims: user("bytes_reader"),
 			db: db.clone(),
 			pool: None,
+			task_tx,
 		})
 		.await
 		.map(IntoResponse::into_response)
@@ -2503,6 +2517,7 @@ mod tests {
 		let get_range = |range: headers::Range| {
 			let db = db.clone();
 			async move {
+				let (task_tx, _task_rx) = tokio::sync::mpsc::channel(1);
 				media_get(MediaGet {
 					id,
 					range: Some(TypedHeader(range)),
@@ -2513,6 +2528,7 @@ mod tests {
 					user_claims: user("alice"),
 					db,
 					pool: None,
+					task_tx,
 				})
 				.await
 				.map(IntoResponse::into_response)

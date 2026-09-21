@@ -54,6 +54,7 @@
 		pretty_mtime,
 		THUMB_SMALL,
 		thumb_href,
+		thumb_missed,
 		wants_thumb,
 	} from "./attic";
 
@@ -75,6 +76,15 @@
 	/** Hashes whose thumb answered "nothing to show" (204, or a failed
 	 * build): those rows keep their glyph. Reassigned to tell Svelte. */
 	let no_thumb = new Set();
+	/** Hashes whose thumb is still building (`202`) — or whose probe ran
+	 * out: the glyph for now. Never in `no_thumb`: the cell claims nothing
+	 * about the file, and a fresh mount asks again. */
+	let missed = new Set();
+	const thumb_miss = async (event, hash) => {
+		const said = await thumb_missed(event);
+		if (said === "none") no_thumb = new Set(no_thumb).add(hash);
+		else if (said !== "ready") missed = new Set(missed).add(hash);
+	};
 
 	/** What's open in the viewer: `{ entry, kind, href }`, or nothing. */
 	let preview = null;
@@ -293,13 +303,13 @@
 						download={e.name}
 						on:click={(ev) => open_file(ev, e)}
 					>
-						{#if wants_thumb(e) && !no_thumb.has(e.blake3)}
+						{#if wants_thumb(e) && !no_thumb.has(e.blake3) && !missed.has(e.blake3)}
 							<img
 								class="glyph thumb"
 								src={thumb_href(e, THUMB_SMALL)}
 								alt=""
 								loading="lazy"
-								on:error={() => (no_thumb = new Set(no_thumb).add(e.blake3))}
+								on:error={(event) => thumb_miss(event, e.blake3)}
 							/>
 						{:else}
 							<span class="glyph" aria-hidden="true">{row_emoji(e)}</span>

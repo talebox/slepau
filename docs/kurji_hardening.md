@@ -550,6 +550,23 @@ pinned here — implement against the contract, not each other.
    `NeedsBuild`. Same for the explicit-version path (`version_path` →
    `resolve_version_read`). The old `&mut self` entry points shrink to
    the queueing half.
+
+   > **Amendment (2026-09-21, from the cold grid's finding —
+   > `docs/matrix.md`, "The cold grid's held connections").** The *wait*
+   > half of P3 has one spelling now: `db/wait.rs::build_or_come_back`
+   > owns the eta, the `build_eta > patience` decision, the queueing and
+   > the caller's oneshot, and both `ends.rs`'s versioned path and
+   > `attic::thumb` call it. `Wait::Viewer` is `media_get`'s rule,
+   > unchanged; `Wait::Cell` is the thumb door's for an ask whose snapped
+   > rung is below its default (`max` < 500 — the grids' `THUMB_SMALL`):
+   > never hold, queue at viewer priority `10`, answer `202 + Retry-After`,
+   > and the client's probe asks again. `media_get`'s waiting task now
+   > rides the conversion service's mpsc (`AppState.task_tx`, through
+   > `MediaGet`) instead of `db.wlock().queue(task)`, so a box on its way
+   > down answers its waiters instead of holding them to the route
+   > timeout. Measured before/after in the matrix entry: 300 cold 125
+   > rungs, six-way, 0→300 first asks answered on the spot, p50 1929 ms →
+   > 1 ms, 98.5 s → 83.0 s until all bytes (both build-bound).
 3. **P1.** Replace `evict_over_budget`'s full-corpus planner scan:
    - `DB` keeps `conversion_bytes: u64`, updated in `record_version`,
      version delete, eviction, and boot load (assert equality against a

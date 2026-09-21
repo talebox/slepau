@@ -202,16 +202,18 @@ The windows this buys and costs are named in Honesty, below.
 - **Placement, heal, scrub, claims and the budget** do not change. They
   were always about bytes and address math (`Doc::serving_holders`,
   `pool::rendezvous`), and bytes are still bytes.
-- **The stage retires.** Its job was "apply a write this box doesn't own,
-  provisionally". On a dataset with several writers every replica may fold,
-  so there is nothing special to do — the write is ordinary, or a box that
-  isn't the writer simply carries it. A dataset that names one writer
-  keeps the fence; staging's extra answer is deleted with the mechanism it
-  softened.
-- **Checkout and demotion replay retire with it.** A pen that no longer
-  exists cannot move. A single-writer dataset keeps the fence and the
-  refusal; the ceremony returns only if a fleet ever has a movable
-  one-writer dataset again.
+- **The stage stays where a dataset names one writer.** On a dataset
+  with several writers every replica may fold, so there is nothing special
+  to do — the write is ordinary, or a box that isn't the writer simply
+  carries it. A dataset that names one writer keeps the fence *and* the
+  third answer: a box that cannot reach the pen may still stage the write
+  (`common/src/stage.rs` — the Pi at the campsite, `slepau/chunk/src/serve.rs`).
+  Only the multi-writer half of staging retires.
+- **Checkout and demotion replay stay with that same dataset.** A pen that
+  no longer exists cannot move, so the *multi-writer* reading of checkout
+  and demotion retires; a one-writer dataset keeps `client::demote`'s plan
+  and its replay (`slepau/talebox/src/union.rs`, `canon.rs`), which is what
+  the record's own `write` asks for.
 - **Pins are extra.** A box may keep a dataset whole — its facts, its
   seals and the bytes they reach — beyond placement. A pinned copy never
   counts toward `blobs`, so it can never weaken a durability promise.
@@ -244,23 +246,26 @@ the address, not of local state.
 | applied set on the head (D3) | built | generalized to author marks on every seal |
 | `common::spine` checkpoint + deltas | built | the log becomes the truth; rows become a fold |
 | `pool` placement/heal/scrub/claims | built | unchanged |
-| `common::stage` | built | **deleted** |
+| `common::stage` | built | kept for a dataset that names one writer (the campsite Pi) |
 | `common::fenced`, `Fenced` | built | kept for a dataset that names one writer |
-| `client::demote`, `talebox checkout` | built | retired with multi-writer |
+| `client::demote`, `talebox checkout` | built | kept for a one-writer dataset; retired for multi-writer |
 | ID prefixes, `home`, `foreign()`, page 307s | built | **deleted** |
 | `pool::Head` / `HighWater` | built | becomes seal + per-author marks |
 | per-box auth rosters, local invites | built | one family roster, any box |
 
 ## Migration, per dataset, reversible by a signature
 
+> **Superseded by the clean-install rule** (`docs/timeline.md` §0): no
+> installed box is worth keeping, so this cut is a fresh install and no
+> step below runs on it. The shape is kept as the record of the design.
+
 0. **These two documents.** The shape gets argued with on paper first.
 1. **Record fields.** Add `facts` / `blobs` / `write` / `history` and the
    box fields — `household` (kept), `pin` closed over, `mobile` — to the
-   record. The old spellings parse into the new ones: `owner` becomes
-   `write = [owner]`, and `policy.copies` becomes `blobs` (the bytes'
-   count; it was never the log's). No behavior change; `doc show` prints
-   both vocabularies during the transition. Gate: existing tests green,
-   an old record round-trips.
+   record. A pre-`family.md` spelling is **refused by name, never parsed
+   into the new one** (`an_old_spelling_record_is_refused_not_rewritten`,
+   `slepau/talebox/tests/it/doc.rs`): the old record is not migrated, it is
+   replaced by a fresh install.
 2. **Author marks in the pool.** Seals learn per-author marks beside the
    single high-water; both are accepted; behavior is still single-writer.
    Gate: existing head tests plus a fixture with interleaved authors.

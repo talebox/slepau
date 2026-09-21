@@ -269,11 +269,16 @@ retire from the client's vocabulary.
 ## What this supersedes, and what stays
 
 Superseded: `docs/talebox_federation.md` workstreams D (prefix ownership,
-the ID is the route) and E (pens, checkout, demotion replay) — the parts
-that made "who owns what" a permanent, per-dataset fact. The `home` claim,
+the ID is the route) and E (the pen as a permanent, per-dataset fact) —
+the parts that made "who owns what" a permanent fact. The `home` claim,
 `Doc::owner_of`/`owner_of_prefix`, `foreign()` in the front door, page-level
-307s, `common::stage` and per-dataset prefixes for family data all retire
-with them.
+307s and per-dataset prefixes for family data all retire with them.
+
+The pen's machinery does **not** retire: a dataset that names one writer
+keeps the fence, `common::stage`'s third answer (`common/src/stage.rs` — a
+box that cannot reach the pen may stage the write) and `client::demote`.
+That is the one exception `docs/replication.md` states, and it is what
+keeps a campsite Pi writable.
 
 Kept, unchanged in spirit: the wire (Doc, Beacon, Head, Ping, Key), the
 pool's placement/heal/scrub/claims, entry union, the join ceremony and

@@ -190,7 +190,7 @@ The gate for everything after it. One dataset, two in-process boxes under
 
 **Files**: `common/src/spine/` (all), `pool/src/head.rs`,
 `pool/src/seal/` (marks beside the high-water), `slepau/talebox/src/union.rs`
-and tests, `client/src/union/`, and whatever the matrix harness needs.
+and tests, `client/src/union.rs`, and whatever the matrix harness needs.
 **Task**: `common::spine` exposes its op-log as union-able facts and its
 fold as a callback; seals carry per-author marks; a partition with a
 concurrent edit converges to identical state plus one conflict copy,

@@ -35,12 +35,12 @@ blobs already built.
 
 Every target below was read in the tree, and each wave names it with its
 file and symbol. The gaps that set the shape: **marks never ride a sealed head** (`Spine::marks`/`Applied::with_marks` have tests and no
-production caller; `common/init/backup.rs` seals only the D3 window,
+production caller; `common/src/init/backup.rs` seals only the D3 window,
 `:630`, `seal_spine`, `:509`); **adoption is two transactions**
 (`chunk/db/spine.rs:538`, `auth/db/union.rs:39`, and boot reads rows at
 `chunk/db/spine.rs:568` without refolding); **the hop is entry-shaped**
 (`Json<Cargo>` at `talebox/src/union.rs:136`, `Intake` at
-`common/node.rs:366`, no auth intake). The fence is *not* a blocker:
+`common/src/node.rs:366`, no auth intake). The fence is *not* a blocker:
 `fenced::check` (`fenced.rs:156`) already passes for a non-blind member
 on `write = "member"` (`Doc::writable_by`, `federation.rs:480`).
 `K_PUBLIC`/`K_SECRET` are not only sessions — `auth::service::{mint,
@@ -74,7 +74,8 @@ landed reports that; the wave is committed whole.
 ### C0.1 — the record's old mirror and the prefix world
 
 Files: `common/src/federation.rs` (+ tests), `slepau/auth/src/fed.rs`,
-`slepau/talebox/src/{doc.rs,web.rs,web/plane.rs,web/tests.rs,canon/tests.rs,fed/node.rs}`,
+`slepau/talebox/src/{doc.rs,web.rs,canon/tests.rs,fed/node.rs}`,
+`slepau/talebox/src/web/{plane.rs,tests.rs}`,
 `slepau/talebox/tests/it/doc.rs`.
 
 Delete `OldDoc`/`OldNode`/`OldPin`/`OldPolicy`/`OldPolicyTable`/
@@ -85,9 +86,10 @@ gets a name, not a pre-`family.md` reader. Delete `Doc::owner_of_prefix`
 (`:472`) and `owner_of`'s prefix fallback (`:462-467`). Callers:
 `auth/src/fed.rs:779,1343` and `talebox/src/doc.rs:1101,1151` (the
 `returning`/`default_owner` concepts go — a single-writer flip writes
-`write`, there is no prefix to return to); `web/plane.rs:88` re-spells
-its box lookup over `doc.node(prefix)` (the id's first quint is a box
-name; the dataset-prefix parser is what dies);
+`write`, there is no prefix to return to);
+`slepau/talebox/src/web/plane.rs:88` re-spells its box lookup over
+`doc.node(prefix)` (the id's first quint is a box name; the
+dataset-prefix parser is what dies);
 `talebox/src/doc.rs::last_sign`/`old_spelling` (`:1827-1861`) goes — with
 one record shape there is no rewrite to name.
 
@@ -377,7 +379,7 @@ reopen the spine and assert rows already fold the log without a
 spine's `marks()`, `facts.rs:248`), so every sealed head carries coverage
 `accept_locked` already merges and rollback-checks. **The live half** is
 liveness plus heads: `Plane::live_peers()` / `talebox::fed::Node::down()`,
-and `Heads::latest_by(dataset, peer_key)` (`pool/head.rs:1426`) answers
+and `Heads::latest_by(dataset, peer_key)` (`pool/src/head.rs:1426`) answers
 what each live peer last sealed.
 
 **The floor**, new in `pool/src/head.rs`:
@@ -483,13 +485,15 @@ on `test fed`, `test e2e`, `test app` — once. **Items 1–2 built
 promise 11 and the 2/6 adds landed with them.
 
 1. **Prefix routing, `foreign()`, page 307s.** **Built 2026-09-12.** Delete
-   `web/plane.rs::foreign` (`:208`), `Placement::owner_of` and `enum
-   Owned` (`:56-108`), `Route::Owner` (`web.rs:363`) and its serve arm
+   `slepau/talebox/src/web/plane.rs::foreign` (`:208`),
+   `Placement::owner_of` and `enum Owned` (`:56-108`), `Route::Owner`
+   (`web.rs:363`) and its serve arm
    (`web.rs:~300`), and `route()`'s `foreign` call (`:426`). `/x/{id}`
    stays, a local lookup across replicated indexes (`Route::Resolve`); a
    foreign id resolves locally or 404s. Blob 307s (`Route::Holder`,
-   `web/plane.rs:161+`) stay — the only "dial another box" left. Tests
-   that die: `a_foreign_prefix_goes_to_its_owner_with_a_307`,
+   `slepau/talebox/src/web/plane.rs:161+`) stay — the only "dial another
+   box" left. Tests that die:
+   `a_foreign_prefix_goes_to_its_owner_with_a_307`,
    `the_first_id_in_the_path_decides_not_the_last`,
    `a_universal_link_to_a_foreign_id_goes_to_its_owner`; rewrite the
    no-address/blind-owner cells over local resolution and re-aim

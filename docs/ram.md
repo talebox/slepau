@@ -149,7 +149,7 @@ Part I first — three lanes, ordered by leverage. Each item names its
 compat pin and its test. Nothing here changes a wire format, a savefile
 format (`FORMAT` stays 7), an envelope byte, or a pool address.
 
-### Lane S — the seal lane (`common/spine/seal.rs`, `common/init/backup.rs`, `pool/`)
+### Lane S — the seal lane (`common/src/spine/seal.rs`, `common/src/init/backup.rs`, `pool/`)
 
 **S1. A seal with nothing to say costs nothing.** `Sealer` remembers
 `(checkpoint_seq, oplog_end)` of its last successful seal;
@@ -455,7 +455,7 @@ in-repo precedent) and emits `cargo:rustc-env=REGEX_*` +
 `cargo:rerun-if-changed`, covering the 9 regexes in
 `common/src/utils.rs:94-108` and `REGEX_PROQUINT`
 (`chunk/src/format.rs`, `chunk/src/claims.rs`, `tavla/src/claims.rs`,
-`dacru/src/title.rs`). chunk's `include_str!(env!("CHUNK_PAGE_PATH"))`
+`notci/src/note.rs`). chunk's `include_str!(env!("CHUNK_PAGE_PATH"))`
 (`ends.rs:89`) moves to a build.rs-resolved `OUT_DIR` copy with a
 checked-in placeholder, so a type-check no longer needs a Parcel build.
 JS keeps its Parcel baking — the Rust↔JS share is the *toml file*, not
@@ -669,7 +669,7 @@ or the box orphans every sealed head (persistence.md's naming note; the
 media→kurji rename already paid this once). The `config_audit` pin
 flips from "don't fix" to "fixed".
 
-**D5. Small deletions.** `common/src/init/magic_bean.rs` — pinned dead
+**D5. Small deletions.** The `magic_bean` module — pinned dead
 (`init/mod.rs:74-76`, mounted by no service) — deleted. `cache.json`
 for the four spine services — a file, an atomic write and a
 `LockedAtomic<Cache>` threaded through every `serve.rs` to persist one
@@ -790,7 +790,7 @@ literals in the app stores. The generation lane already exists (Rust
 tests writing JS fixtures — `common/src/utils.rs:612`). vreji's ~43
 stringly event names ride the same table. chunk first; adding a
 resource becomes one row. The loop, replies, pings and broadcast
-filtering are already shared (`common/socket.rs`) — this lane touches
+filtering are already shared (`common/src/socket.rs`) — this lane touches
 only dispatch, and the per-service bodies that are genuinely domain
 logic (chunk's `write_journaled`, kurji's `ViewPages`) stay put.
 

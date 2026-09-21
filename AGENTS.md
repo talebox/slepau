@@ -201,7 +201,7 @@ For the full set of commands run `commands`, or read the scripts in
 `atlas.nu`, `optics.nu`, `help.nu`, `agent.nu`).
 
 **Plain Cargo works from the workspace root, with an empty env and no
-`web/dist`.** `common/build.rs` and `dacru/build.rs` bake
+`web/dist`.** `common/build.rs` and `notci/build.rs` bake
 `config/regex.toml` themselves and `slepau/chunk/build.rs` resolves the
 page template, so nothing the compiler needs comes from the shell any
 more (docs/ram.md, T2) — rust-analyzer is green on a fresh clone. What

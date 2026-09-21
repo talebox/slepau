@@ -450,7 +450,7 @@ Every syscall is an edit to the note's own text:
 Each write here is a **splice** into the note's text: what the edit
 does not own — the body, the block lines it never named, the claim —
 is copied byte for byte, so a held FUSE buffer's body is never
-reflowed (`dacru/src/note.rs::splices_keep_the_body_byte_for_byte`).
+reflowed (`notci/src/note.rs::splices_keep_the_body_byte_for_byte`).
 
 **`rm -r` aligns with chunk's delete semantics by construction:**
 unlinking each child drops an edge (children whose last parent vanished
@@ -650,11 +650,10 @@ the claim and the shares left the line for the block at the tail;
 `extract` reads line 1 for the title only, and the graph walks
 `parents:` (`dbchunk::parent_ids`). The pre-v2 test list that stood
 here is replaced by the vector corpus — `config/note_vectors.json`,
-curated cases and operation vectors in exact bytes — asserted by both
-Rust suites (`common/src/note.rs::the_corpus_extracts_exactly`,
-`dacru/src/note.rs::the_corpus_extracts_exactly`) and the pin between
-them. There is no JS parser to keep in step at all: "One grammar, Rust
-twice, and nothing in JS" (`docs/notes.md`); the mount speaks bytes,
+curated cases and operation vectors in exact bytes — asserted by
+`notci/src/note.rs::the_corpus_extracts_exactly`, one home and one suite
+now. There is no JS parser to keep in step at all: "One grammar, Rust
+once, and nothing in JS" (`docs/notes.md`); the mount speaks bytes,
 the views speak fields.
 
 **2. Unicode `standardize`** (`common/src/utils.rs`) holds as sketched:
@@ -662,8 +661,9 @@ NFC, Unicode lowercase, Unicode word chars kept, `-`/space → `_`, runs
 collapsed. "Café résumé" → `café_résumé`, "日記" → `日記`, so the
 empty-ref fallback is only for genuinely unnameable titles (§Clashes).
 The rule is pinned by `standardize_speaks_unicode`; the mount's twin,
-which moved with the format from `title.rs` to `note.rs`, by
-`dacru/src/note.rs::standardize_matches_the_servers_vocabulary`. The
+which moved with the format from `title.rs` to `note.rs` and then into
+`notci`'s one implementation, by
+`notci/src/note.rs::standardize_speaks_the_whole_vocabulary`. The
 audit item closed clean: refs recompute from values on load, so stored
 data self-heals, and the one name that persists across versions, the
 pool dataset, kept the old ASCII normalization as its own private

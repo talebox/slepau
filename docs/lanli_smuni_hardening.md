@@ -75,7 +75,7 @@ per facet request.
 key) beside `clusters`, written in `set_clusters`; `dup_of` becomes two
 O(log n) lookups. ~10 lines, no API change. Fixes D1 everywhere at once.
 
-**D2 [P0→ruling] `smuni/clusters.rs:144–190,222` — the owner gate is
+**D2 [P0→ruling] `smuni/src/clusters.rs:144–190,222` — the owner gate is
 pairwise but union-find is transitive: two members with no shared owner
 can fold across a co-owned bridge.**
 Photo B owned by `{anna, bob}` (a shared album), A `{anna}`, C `{bob}`,
@@ -130,7 +130,7 @@ display name; a hash-smaller path renames `dups/<stem>_<quint>`
 between sweeps.** Nothing persistent references cluster names
 (verified) — cosmetic facet-URL churn. Fold into S1's rename.
 
-**D7 [P2] `smuni/clusters.rs` + `pass.rs:1632` — the ladder re-runs
+**D7 [P2] `smuni/src/clusters.rs` + `pass.rs:1632` — the ladder re-runs
 whole-corpus per cycle with no incrementality, twice per cycle.**
 `derive_free` (sweep tail) and `pass_once`'s tail both call `recluster`;
 the skip (`clusters_from`, pass.rs:460–465) only fires when settled
@@ -142,7 +142,7 @@ hurt.
 
 ### P — performance (hot paths, big-O, allocation)
 
-**P1 [P0] `smuni/clusters.rs:153–168` — rung 0 (Hamming) is O(n²) per
+**P1 [P0] `smuni/src/clusters.rs:153–168` — rung 0 (Hamming) is O(n²) per
 owner: ~45–70 s of one core at I=150k, re-paid every recluster.**
 C(150k,2) ≈ 1.1e10 pairs × (2 finds + XOR/popcount) ≈ 4–6 ns each. It
 runs inside `spawn_blocking` (doors stay up) but stalls the sweep loop
@@ -158,7 +158,7 @@ popcount. ~1.1e7 probes + ~7e7 verifies ≈ **< 1 s**. Keying buckets by
 Gate with a property test: MIH ≡ the quadratic reference on random
 corpora (sizes 0–2k, random owner overlap), plus the existing tests.
 
-**P2 [P0] `smuni/clusters.rs:210–231` — rung 3's size band degenerates
+**P2 [P0] `smuni/src/clusters.rs:210–231` — rung 3's size band degenerates
 to O(k²) on uniform sizes: ~100–190 s at X=50k same-band notes.**
 The sorted window only helps when sizes spread; 50k small notes within
 2× of each other is C(50k,2) = 1.25e9 pairs, each paying finds +
@@ -311,13 +311,13 @@ all group ids (db.rs:594); arrivals clones a B3 per fact per owner and
 re-reads `LANLI_SETTLE_SECS` from the environment per cohort row
 (arrivals.rs:108–189 — hoist it; env access takes a process lock).
 
-**P15 [P2] `smuni/unicode.rs:47` — `is_punctuation` binary-searches the
+**P15 [P2] `smuni/src/unicode.rs:47` — `is_punctuation` binary-searches the
 Unicode table for every ASCII letter.**
 `words()` calls it per char; recipes are ~95 % ASCII. *Fix:*
 `if c.is_ascii() { return c.is_ascii_punctuation(); }` — ~5–15 % off
 tokenize time.
 
-**P16 [P2] `smuni/vectors.rs:131–139` — `append` opens the file and
+**P16 [P2] `smuni/src/vectors.rs:131–139` — `append` opens the file and
 stats it per call.** V appends × 4 syscalls ≈ 1.2M syscalls (~2–6 s) on
 a first pass. Subsumed by R6's Sidecar handle (owned fd, running
 offset).
@@ -378,7 +378,7 @@ fields — including non-regenerable `told`/`answers`/`profile` on a
 format-8 → format-7 boot. *Fix:* `if data.format > FORMAT { refuse to
 boot }` — the posture pool's `refuse_the_future` already takes.
 
-**R6 [P1] `smuni/vectors.rs:131–139` — `append`'s offset comes from
+**R6 [P1] `smuni/src/vectors.rs:131–139` — `append`'s offset comes from
 `metadata().len()`: single-writer only, and nothing enforces or names
 that.** Two concurrent appenders both read len X, O_APPEND lands X and
 X+row, both record X — one record silently addresses the other's
@@ -467,7 +467,7 @@ unserved — the "stays nudged for the next" comment is false.
 the socket, have the passes push unserved nudges back. (Ownership
 gating on nudge paths: Ruling 5.)
 
-**R14 [P2] `smuni/rules.rs:332–343` — `civil_secs` accepts Feb 30/31
+**R14 [P2] `smuni/src/rules.rs:332–343` — `civil_secs` accepts Feb 30/31
 and answers a *wrong* date, not none.** `2019-02-31` maps to ~Mar 3 —
 against the floor's "never wrong, only quiet" doctrine. Also
 `name_date` (L314–328) takes only the first regex match:
@@ -476,7 +476,7 @@ the plausible second. *Fix:* round-trip filter
 (`civil_ymd(secs) == (y,m,d)`); `captures_iter`. Both change dates on
 real corpora — note in the phase gate.
 
-**R15 [P2] `smuni/judgment.rs:107–120` — a refusal under the newest
+**R15 [P2] `smuni/src/judgment.rs:107–120` — a refusal under the newest
 previous version shadows an older standing answer.**
 `older.iter().find_map(|k| get(k)).filter(!refused)` stops at the first
 version with *any* row; with `previous = [v1, v0]`, a v1 refusal hides
@@ -490,7 +490,7 @@ same second collide and the second silently overwrites (told.rs:188);
 sentence (told.rs:331). *Fix:* domain-tag each field in the hash (new
 rows only — stored ids keep); cap notes at `TEXT_MAX`.
 
-**R17 [P2] `smuni/clusters.rs:114–120` — recursive `find` with no depth
+**R17 [P2] `smuni/src/clusters.rs:114–120` — recursive `find` with no depth
 bound.** Min-index union + continuous compression bounds observed depth
 (no practical overflow constructed), but blocking-thread stacks are
 2 MB and the proof is subtle. *Fix:* iterative two-pass find — five

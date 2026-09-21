@@ -171,7 +171,7 @@ canonical values. `notci`'s own tests assert it.
 ## The primitive
 
 There was no props-splice in the stack when this was written:
-`dacru/src/title.rs::splice` knew line 1 only, `dbchunk::r#override` strips
+`notci/src/note.rs::splice` knew line 1 only, `dbchunk::r#override` strips
 and appends at EOF, and `conflict_value` string-formats whole values. v2
 needed one, with three constraints that are not negotiable:
 
@@ -204,9 +204,9 @@ needed one, with three constraints that are not negotiable:
   (creates become field writes), `pages/Edit.svelte` (the field editor),
   `pages/conflicts.js` (`keep_value` becomes a patch),
   `pages/history.js` / `comps/inline_note.js` / `apps/kurji/refs.js` /
-  `common/utils/search.js` (text parsers move onto fields),
-  `common/comps/Search.svelte`, `common/utils/formatting.js` (its line-1
-  tidier role retires for notes; it renders bodies now),
+  `web/common/utils/search.js` (text parsers move onto fields),
+  `web/common/comps/Search.svelte`, `web/common/utils/formatting.js` (its
+  line-1 tidier role retires for notes; it renders bodies now),
   `app/src-tauri/src/notify.rs` (names notes from `props.title` and must
   keep working). Diffs stay raw on purpose — a diff is a repair tool and
   should show the whole truth, block included.

@@ -486,7 +486,7 @@ task watches by looking (a small file read a second) and acks by digest;
 `page_bounds_are_honoured` (all `directory::tests`; the publisher ones drive
 the real task against a real in-process axum door over 127.0.0.1, no nginx),
 `common/src/federation/tests.rs:a_listing_field_round_trips_and_a_body_that_says_nothing_is_unlisted`,
-and `tests/it/doc.rs:show_prints_the_spoken_name_and_the_listing_toggle` +
+and `slepau/talebox/tests/it/doc.rs:show_prints_the_spoken_name_and_the_listing_toggle` +
 `publish_puts_the_record_at_every_configured_directory`.
 *Write set*: `docs/doc_format.toml`, `common/src/federation.rs` (the
 additive field), `common/src/federation/tests.rs`,
@@ -562,7 +562,7 @@ five-field assertion),
 `slepau/talebox/tests/it/join_ceremony.rs`, `slepau/auth/src/db/node.rs`,
 `slepau/auth/src/db/tests.rs`, `slepau/auth/src/ends/fed/tests.rs`,
 `web/apps/auth/NodeInviteLink.svelte`, `web/apps/auth/invite_blob.test.js`,
-`web/tests/fixtures/invite.json` (regenerated), `docs/promises.toml`.
+the gitignored `invite.json` fixture (regenerated), `docs/promises.toml`.
 
 **W6 — the invite is a fold, redeemable at any box (built 2026-09-11,
 with the live leg pending).** Auth's pending facts and claims

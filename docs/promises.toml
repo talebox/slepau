@@ -17,9 +17,13 @@
 # a test named here is not in the tree — a rename that quietly unhooks a
 # promise is the same bug as deleting the test.
 #
-# `covers` is the assertion. `pending` is a leg the tree cannot reach yet, with
-# the reason and the unblocker; it is a *named absence*, not a pass, the same
-# convention `scripts/test.nu`'s `fed_pending` uses.
+# `covers` is the assertion. A cover is a test, or — for the machinery the
+# promise is *about* rather than checked by — the same reference with a `code:`
+# prefix (`code:common/src/node.rs:close_sessions`). A promise whose only
+# covers are `code:` and whose `pending` is empty fails: the code keeping a
+# promise is not a test of it. `pending` is a leg the tree cannot reach yet,
+# with the reason and the unblocker; it is a *named absence*, not a pass, the
+# same convention `scripts/test.nu`'s `fed_pending` uses.
 
 [[promise]]
 n = 1
@@ -340,7 +344,7 @@ n = 17
 says = "revocation is honest; live sockets drop on the wire's word, a stolen token dies at its TTL"
 covers = [
 	"slepau/auth/src/revoke.rs",
-	"common/src/node.rs:close_sessions",
+	"code:common/src/node.rs:close_sessions",
 	"slepau/talebox/tests/it/revocation.rs",
 	"slepau/talebox/src/fed/tests.rs:a_doc_that_moves_a_pen_closes_that_datasets_sessions",
 	"common/src/socket.rs:a_chatty_socket_still_loses_its_revoked_credential_within_the_interval",

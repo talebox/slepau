@@ -171,6 +171,29 @@ re-litigates it:
   for (`AGENTS.md` included).
 - **Plans say what will be built; records say what is true; ledgers own
   the residue.** Don't mix them (`docs/timeline.md` §5's own rule).
+  Sweeping is for the contracts; a dated record is never edited.
+- **One fact, one owner.** A fact lives in the doc that owns its seam;
+  every other mention is a pointer to it. Two docs stating the same rule is
+  the drift engine — the day it changes, one of them is already a lie. The
+  owners are the rows of `docs/timeline.md` §5.
+- **Prose carries the rule and the why; the code carries the how.** A
+  sentence a pure refactor would falsify — a private function's name, a
+  parameter list, a call chain, a line number — is mechanism, and it
+  belongs in the comment beside that code or nowhere. Two readers' tests:
+  *would a refactor edit this sentence?* (then it is too specific) and
+  *would a behaviour change falsify it?* (then it is too vague). Live docs
+  cite a **witness** — a test, a symbol, a generated file — not a position,
+  because a witness survives a refactor and can fail, where a line number
+  can only rot.
+- **Perishables carry a date and a ref.** Status, counts and inventories
+  name the day and the commit they were swept at: a dated lag is honest, an
+  undated claim is a bug (`docs/timeline.md` §2's banner, `docs/notes.md`'s).
+  Anything a tool can render is rendered, not written
+  (`docs/ui/atlas.md`, `config/routes.toml`, the nginx templates).
+- **A contract may name shape only as data, pinned by a test.** A wire
+  format, a route table or a vocabulary is allowed to be exact
+  (`docs/doc_format.toml`, `config/routes.toml`) — as a file something
+  checks, never as prose a reader has to keep in step by hand.
 - **Delete, don't archive.** A heavily superseded doc, or a transient one
   (a one-off review, a dated bench or incident note, a phase plan whose
   work has landed) whose findings are folded elsewhere, **is deleted in

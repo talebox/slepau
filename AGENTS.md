@@ -3,7 +3,10 @@
 Guidance for AI coding agents working in this repository.
 
 > **Last swept against the tree: 2026-09-10.** When a claim here has drifted,
-> fix this file — a stale AGENTS.md costs every agent that reads it.
+> fix this file — a stale AGENTS.md costs every agent that reads it. The
+> docs' own doctrine lives in `docs/best_practices.md` §9: one owner per
+> fact, the rule and the why rather than the mechanism, a witness rather
+> than a line number, a date on every perishable.
 
 ## Project Overview
 

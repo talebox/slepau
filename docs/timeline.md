@@ -234,9 +234,12 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   matrix row), and Q10's one residual stands — the three oversized files
   (`slepau/auth/src/db/spine.rs`, `slepau/talebox/src/fed/node.rs`,
   `pool/src/head.rs`) split on next touch. All 282 `covers` entries in
-  `promises.toml` resolve — one soundness gap: promise 17's cover names
-  production code rather than a test (`common/src/node.rs:close_sessions`),
-  so it would keep resolving if its test were deleted. Both dated reports
+  `promises.toml` resolve, and the one soundness gap is closed: promise
+  17's cover names production machinery rather than a test
+  (`code:common/src/node.rs:close_sessions`), which the table now says out
+  loud — a `code:` cover is the machinery, every other is a test, and a
+  promise covered only by machinery has to name the missing test in
+  `pending` (`slepau/talebox/tests/it/promises.rs`). Both dated reports
   were deleted in this landing (§5); this bullet is their record.
 
 ## 3. The goals

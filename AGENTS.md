@@ -2,7 +2,7 @@
 
 Guidance for AI coding agents working in this repository.
 
-> **Last swept against the tree: 2026-09-10.** When a claim here has drifted,
+> **Last swept against the tree: 2026-09-21.** When a claim here has drifted,
 > fix this file — a stale AGENTS.md costs every agent that reads it. The
 > docs' own doctrine lives in `docs/best_practices.md` §9: one owner per
 > fact, the rule and the why rather than the mechanism, a witness rather
@@ -213,7 +213,8 @@ agent's `sh`), wrap commands like this:
 keep output plain (no color, no progress bars) and small: warnings are
 dropped, compile errors and full failure details are kept. Every wrapper
 ends with a one-line verdict — `check OK (what)`, `test OK (scope)`,
-`fmt OK`, `web OK`, `nginx OK`, `guards OK` — so a quiet transcript is
+`fmt OK`, `web OK`, `nginx OK`, `guards OK` (that one is three lanes: the
+lock scan, the doc cites, the script parse) — so a quiet transcript is
 never a question mark. Pass `--warnings` to `agent check`/`agent test` only
 when the task is actually about warnings:
 
@@ -363,13 +364,13 @@ holding both sides.
 Hard rules:
 
 - **The contract is**: `docs/*.md` (esp. `family.md` and `replication.md` —
-  the design of record, agreed and not built — plus `talebox_federation.md`,
-  `talebox_family.md`, `offline.md`), `docs/promises.toml`, public API
+  the design of record for the family plane, built in waves C0–C4, W1–W8,
+  F0–F7 on 2026-09-10 → 12 — plus `talebox_family.md`, `offline.md`),
+  `docs/promises.toml`, public API
   signatures/doc-comments, and the test harness helpers. Nothing else. Where
   two docs disagree about who owns what, `family.md` wins (its own rule).
 - **Fenced off for the author**: function *bodies* in the crate under
-  test, existing test bodies (they encode implementation knowledge),
-  and `docs/matrix.md`'s "facts verified" section.
+  test, and existing test bodies (they encode implementation knowledge).
 - **Enforce it with sub-agents**: spawn a fresh agent with the contract
   and the harness API in its brief and an explicit list of forbidden
   paths. A fresh agent has no memory of the source; the orchestrator who
@@ -439,7 +440,7 @@ plausibly break. Most edits never need anything past the second row.
 |---|---|---|
 | `agent test <crate>` (lib) | seconds | in-tree unit tests; where most assertions live |
 | `agent test talebox <module>::` | seconds | one suite of the integration binary — it spawns real processes |
-| `agent test talebox` | under a minute | the whole package: 503 tests, one process each, overlapped |
+| `agent test talebox` | under a minute | the whole package, one process per test, overlapped |
 | `agent test` | ~1 min | everything above, every test binary overlapped by nextest |
 | `test matrix` | ~11 s | docs/matrix.md's floor A: in-process nodes under paused time, plus the real client core against real chunk doors |
 | **`test fed` / `test e2e` / `test app`** | **many minutes** | full lanes: real boxes behind rendered nginx, real pools, the headless shell |

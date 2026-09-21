@@ -1,8 +1,7 @@
 # Network weather — one instrument for every lane
 
-Status: **built** (swept 2026-09-12; steps 1–4 and 6 of the build order
-below; step 5's app-lane door variants are now built too, riding the
-headless shell). What exists:
+Status: **built** (swept 2026-09-12) — both instruments, and the app-lane
+door variants riding the headless shell. What exists:
 
 - **Instrument 1** — `slepau/talebox/src/fed/weather.rs` (the vocabulary,
   the seeded interposer, `Link::weathered`, `Sky::{Steady, Flap, Dial}`),
@@ -17,7 +16,7 @@ headless shell). What exists:
   `E2E_BASE` through it is one env var).
 - The promotion convention (seed → named test → `Vec<Wire>` fixture) is in
   docs/testing.md, with the soak's invocation.
-- **Step 5** — `web/e2e/shell_weather.test.js` + `web/e2e/weather.mjs`:
+- **The app lane** — `web/e2e/shell_weather.test.js` + `web/e2e/weather.mjs`:
   the shell against the weathered twin of the door (`test app` boots
   `stack up --weather`; `E2E_WEATHER_BASE`/`_CONTROL`), storm / silent /
   clear-recovery / flap scenarios beside `shell.test.js`'s dark/stalled.
@@ -40,7 +39,7 @@ ownership check — so heads and docs both relay through a middleman, and
 the starvation is a fact about pairs, not the protocol. Pinned in the
 `three in a triangle` section of `fed/tests.rs`.)
 
-The second catch came from step 5, day one: a write whose reply died in a
+The second catch came from the app lane, day one: a write whose reply died in a
 **short** silence was stranded forever. `client/src/conn.rs`'s
 `REPLY_TIMEOUT` arm left the op journal-marked `is_sent` and only a
 reconnect (`WIRE_SILENT`, 45 s of *no* frames, or a socket error) cleared
@@ -162,6 +161,11 @@ five) full nodes in one test process, under weather, with nothing
 mocked but the socket. Today's `wire_to` hand-dials around that loop;
 this retires the workaround.
 
+The connector folds the dial count into the seed: a weathered **redial**
+must not replay the identical frame fate, or a seed whose opening pattern
+kills the handshake kills every handshake forever. Real weather doesn't
+rewind.
+
 **Time.** Every fed cadence is `tokio::time`
 (`interval`/`sleep`/`timeout` — `BEACON_SECS`, `CONNECT_SECS`, the
 backoff), so `#[tokio::test(start_paused = true)]` makes them free: the
@@ -277,27 +281,6 @@ ones stop restating it.
 | instrument 1, paused time | the *protocol under weather*: convergence, flap-timing, asymmetry, backoff bounds, whole-loop behaviour | ~s, seeded |
 | instrument 2 in `test fed` / `test e2e` / `test app` | the *stack under weather*: TCP/TLS/nginx/SocketDB/shell realities | minutes, fixed profiles |
 
-## Build order and effort
-
-| step | what | size | status |
-|---|---|---|---|
-| 1 | `Weather` + `Link::weathered`, seeded; first weathered session tests; adopt `start_paused` | small, immediately valuable | **done** |
-| 2 | connector seam on `Node` (default = real `dial`); two full nodes in one paused-time test; flap/asymmetry/handover suite | the real work of instrument 1 | **done** |
-| 3 | `tcima` bin + nu module (`fed weather`, shim in `stack up`) | ~300 lines Rust + scripts | **done** |
-| 4 | `fed up --weather`; 2–3 lane checks (half-open recovery, ping-vs-proxy under storm) | scripts + lane checks | **wiring done**; the scripted checks remain |
-| 5 | app lane variants (slow/silent/flap door) — lands with app_testing step 3, same primitive | small once 3 exists | **done** (`shell_weather.test.js`, all green — see the second catch above) |
-| 6 | seed soak (`#[ignore]`), failing-seed promotion convention written into testing.md | doc + one test | **done** |
-
-One correction the build taught (kept because the table above predates
-it): a weathered *redial* must not replay the identical frame fate — the
-connector folds the dial count into the seed, or a seed whose opening
-pattern kills the handshake kills every handshake forever. Real weather
-doesn't rewind.
-
-Steps 1–2 are one coherent PR and pay immediately (the loss claim gets
-its instrument). Step 3 is independent of 1–2; step 5 rides
-docs/app_testing.md's build order.
-
 ## Honest limits (named, per house rule)
 
 - **Seeds reproduce with high probability, not certainty** — tokio's
@@ -336,8 +319,8 @@ docs/app_testing.md's build order.
 - Blob heal / union / gossip ride HTTP through the same door the wire's
   websocket uses (transport.rs `beacons`, ~L698–710) — door-level
   weather degrades both planes at once.
-- docs/app_testing.md's airplane primitive is "stop nginx" and its
-  build-order step 3 asks for exactly the primitive instrument 2
-  generalizes.
+- docs/app_testing.md's airplane primitive is nginx stop/start —
+  `stack pause-door` / `stack resume-door` — exactly the primitive
+  instrument 2 generalizes.
 - No-sudo local dev is a stated repo law (AGENTS.md) — which rules out
   netem/tc/network-namespaces as the lane mechanism.

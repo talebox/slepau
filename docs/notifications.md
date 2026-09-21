@@ -183,7 +183,10 @@ plane via `Slepau::with_resource`):
   logs delivery failures at debug and gives up (a wake is best-effort
   by definition; the socket and the next open are the truth).
 - `push::subscribe(resource_tx)` — the adapter for socketed services:
-  one more `resource_tx.subscribe()` beside the socket loops. A
+  one more `resource_tx.subscribe()` beside the socket loops, deliberately
+  not inside `Slepau::with_resource` — every service calls that in both the
+  one binary and the dev binaries, so a subscribe there would put a second
+  receiver on the same channel and wake every addressed ping twice. A
   `ResourceMessage` with `users` becomes `wake(users)`; one without is
   a broadcast to sockets only (an unaddressed ping is a cache nudge,
   not news — lanli's shelf pings, for one, stay that way on purpose).
@@ -194,8 +197,9 @@ plane via `Slepau::with_resource`):
   arrives within minutes, and "must not be muted" is the client's rule
   about bubbles, not a latency guarantee.
 - Emitters without a socket layer call `wake` directly: auth at the
-  join booking (`redeem_node_invite` commits, then `wake(@supers)`),
-  vreji's watcher below.
+  join booking (`redeem_node_invite` commits, then `wake(@supers)` —
+  never before, so an admin is never sent to look at a booking that
+  isn't there yet), vreji's watcher below.
 
 The vreji record for the whole feature is one key, `node_wake`
 (node-record shape, count per audience kind) — the *fact that we
@@ -254,9 +258,9 @@ learns to stay up; everything else is composing and holding its tongue:
   `talebox://open {path}`; the bridge clicks an `<a href=path>` so the
   shell's delegator runs `navigate()` *and* `show()` — the
   cross-island rule. Paths are the shell's own (`island_prefix`:
-  `/app`, `/app/chunk/conflicts`, `/app/chunk/<id>`), built in Rust
-  and pinned by a test, since the bridge is an init script and can't
-  import `app_href`.
+  `/app`, `/app/chunk/conflicts`, `/app/chunk/edit/<id>` — chunk's island
+  router has no route for a bare id), built in Rust and pinned by a test,
+  since the bridge is an init script and can't import `app_href`.
 
 ### The phone — wake, fetch, speak, sleep
 
@@ -319,26 +323,6 @@ no counts of bytes.
   `web/apps/tavla/lib/{notices,tab}.js`), and asks for no permission it was
   not given. Browser *push* (SW + vendor push services) is not v1.
 
-## Files
-
-| Path | Change |
-|---|---|
-| `slepau/auth/src/ends/mod.rs` | `DeviceEnroll` gains `push`; enrollment stores it |
-| `slepau/auth/src/device.rs` (or sibling `push.rs`) | publish `keys/push.json` beside `devices.json` |
-| `common/src/push.rs` | new: `wake`, `subscribe`, debounce, the empty POST |
-| `slepau/{chunk,kurji,tavla}/src/serve.rs` | one line each: `push::subscribe(resource_tx.clone())` |
-| `slepau/auth/src/ends/fed.rs` | `wake(@supers)` at the booking |
-| `slepau/vreji/src/safety.rs` | the transition watcher, clock injectable |
-| `app/src-tauri/src/{lib,tray,notify}.rs` | stay-up + tray; compose/budget/deliver |
-| `app/src-tauri/src/core.rs` | ping hooks; `resync_walk` returns its diff |
-| `web/apps/tavla/lib/notices.js` | new: the chat row's budget — the sentence, the window, the knew-it floor |
-| `web/apps/tavla/lib/tab.js` | new: the tab's voice — count, favicon dot, a hidden tab's Web Notification |
-| `web/apps/tavla/lib/link.js` | new: a room in the address bar (`/app/tavla?c=<id>`), what a click opens |
-| `app/src/bridge.js` | `talebox://open` → `<a>` click |
-| `app/pkg/` | Kotlin UP receiver (Android), `.desktop` autostart entry |
-| `docs/promises.toml` | 16: transport + resolver land, `pending` shrinks to the clock rows + iOS; 15: the watcher unblocks the amber leg |
-| `app/TO_FIX.md` | the notifications verdict gains a pointer here; the phone's "Never, until background work exists" is *answered* — the work is a wake, not a service |
-
 ## Testing — cost-ordered
 
 | Layer | What | Where |
@@ -347,40 +331,6 @@ no counts of bytes.
 | `tests/it` (seconds per suite) | a booking wakes a local endpoint listener as `@supers` and an approve clears the joins view; a safety transition wakes once, holding red wakes zero more | `slepau/talebox/tests/it/` |
 | Headless lane (`test app`, minutes) | Anna shares → John's `app_headless` prints one `notice` and a re-edit prints none; a stale-base write → `conflict` notice; resolving zeroes `views/conflicts` with no further notice | `web/e2e/shell.test.js` |
 | Device checklist (nothing provable at a desk) | UP registration against a real ntfy; a wake with the app killed; the OS channel's bubble; a click landing on the inbox; battery over a week of family-normal traffic | `app/TO_FIX.md` list |
-
-## Sequencing — each step pays alone
-
-1. **The desktop stays up.** Tray, hide-on-close, `prevent_exit`.
-   Pays alone: D7 renewal and the mirror run overnight. **Done**
-   (`app/src-tauri/src/tray.rs`) — and no tray means no hiding, so a
-   session with no status area still quits on a close.
-2. **Compose + budget on the client, pings-only.** `notify.rs`, the
-   walk's diff, `talebox://open`. Pays alone: a running desktop
-   speaks — shares, conflicts, updates — with zero node changes.
-   **Done** (`app/src-tauri/src/notify.rs`). One correction on the way:
-   the click's path for a note is `/app/chunk/edit/<id>`, not
-   `/app/chunk/<id>` — chunk's island router has no route for a bare id,
-   so the notice would have opened the island on an empty page.
-3. **Endpoints + pusher.** Enrollment field, `push.json`,
-   `common::push`, `subscribe` in the socketed services. Pays alone:
-   any registered device is woken by the events that already ping.
-   **Done.** The `subscribe` lines live in each service's `serve.rs` and
-   deliberately *not* in `Slepau::with_resource`: every service calls
-   that in both the one binary and the dev binaries, so a subscribe there
-   would put a second receiver on the same channel and wake every
-   addressed ping twice.
-4. **The two admin wakes.** auth's booking, vreji's watcher
-   (clock-first). Pays alone: closes promise 16's join row and
-   unblocks 15's amber leg — "nobody stares at a first-boot spinner"
-   becomes assertable. **Done** — `post_join` wakes after the commit, so
-   an admin is never sent to look at a booking that isn't there yet.
-5. **The Android receiver.** The Kotlin UP glue, wake-fetch-speak.
-   Pays alone: the phone in a pocket hears the doorbell. **Done** — the
-   Kotlin lands and everything above the JNI door is asserted; the
-   on-device proof rides Phase 9's device pass, because there is no NDK in
-   the build loop and none of the Android half compiles here.
-6. **Docs close.** Promises 15/16, TO_FIX pointers, `atlas render`
-   if links moved.
 
 ## Honest residue
 
@@ -417,3 +367,9 @@ no counts of bytes.
   committed" discipline is ever meant to reach that far.
 - **`push.json` is a capability file** — treated like `devices.json`:
   `keys/`, owner-only, never committed, rotated by re-enrollment.
+- **The Android device pass is owed, and iOS is named with it.** Everything
+  above the JNI door is asserted here; the on-device proof — UP registration
+  against a real ntfy, a wake with the app killed, the OS channel's bubble, a
+  click landing on the inbox, battery over a week of family-normal traffic —
+  needs a phone, and the build loop has no NDK. iOS is the store lane's
+  vendor either way.

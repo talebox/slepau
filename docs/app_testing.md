@@ -80,129 +80,26 @@ At every step the harness has eyes on every layer:
 | shell disk | `cache.json`, `media_cache.json`, `deletes.json`, `journal`, `media_blobs/` — real files under the scenario's `TALEBOX_DATA` |
 | node truth | ask nginx as a second client (fetch/ws), like core.test.js |
 
-## Lane 1 — `app_headless` + `web/e2e/shell.test.js`
+## Lane 1 — `app_headless` + `web/e2e/shell.test.js` **(built)**
 
-### The binary
+`app_headless` is a `[[bin]]` in `app/src-tauri` behind the `headless`
+cargo feature, modeled on `client/src/bin/headless.rs`: JSON lines in on
+stdin, JSON lines out on stdout, logs on stderr. `tauri::test`'s
+`mock_builder()` gives it a real `AppHandle` over a mock runtime, so the
+shell's `core/`, `commands.rs` and `http.rs` run with no window: it
+replicates `lib.rs::run()` minus the window, forwards every `talebox://*`
+event to stdout as a JSON line, and dispatches `{"cmd": …}` lines (the
+command and event vocabulary lives in `app/readme.md`, "Commands and
+events").
 
-A `[[bin]]` in `app/src-tauri` (e.g. `src/bin/headless.rs`) behind a cargo
-feature, modeled on `client/src/bin/headless.rs`: JSON lines in on stdin,
-JSON lines out on stdout, logs on stderr.
-
-```toml
-# app/src-tauri/Cargo.toml
-[features]
-headless = ["tauri/test"]
-
-[[bin]]
-name = "app_headless"
-required-features = ["headless"]
-```
-
-`tauri::test` (the crate's own `test` feature) provides `mock_builder()` —
-a **real `AppHandle`** over a mock runtime: `manage`/`state` work, `emit`/
-`listen` work, no window, no display server needed. Verified: tauri = "2"
-in `app/Cargo.toml`.
-
-The bin replicates `lib.rs::run()`'s setup *minus the window* (read
-`lib.rs` — it's short):
-
-1. `rustls::crypto::ring::default_provider().install_default()`
-2. `Shell::open(TALEBOX_DATA)`, `app.manage(shell)`
-3. `shell.start(&handle).await`, spawn `core::flush_loop`
-4. `handle.listen(…)` on every event in the table below, forwarding each
-   to stdout as `{"event": <name>, ...payload}`
-5. read stdin lines, dispatch commands
-
-Commands are plain functions — call them directly with
-`app.state::<Arc<Shell>>()` (a `State` comes from any `Manager`), no IPC
-layer needed:
-
-```jsonc
-// in (one JSON object per line)
-{"cmd":"socket_send","stream":"/chunk/stream","text":"{\"resource\":\"views/notes\",\"id\":1}"}
-{"cmd":"http_fetch","method":"DELETE","url":"/chunk/chunks","body":"[\"babab_dabab\"]"}
-{"cmd":"front_door","method":"GET","path":"/kurji/babab_babab_babab_babab?max=500"}  // → status + content-type + byte count (+ x-talebox-cached)
-{"cmd":"family_set","spec":"<64 hex or the invite blob>"}  // first run, key first
-{"cmd":"pending"} {"cmd":"cached","resource":"views/notes"} {"cmd":"logout"} {"cmd":"quit"}
-
-// out — command replies, plus every talebox:// event as it fires
-{"event":"socket","stream":"/chunk/stream","text":"…"}
-{"event":"pending","count":1,"resources":["chunks/…/value"],"state":"offline"}
-{"event":"status","state":"online"}  // acked / refused / reminted likewise
-```
-
-The event names live in `core/mod.rs`: `talebox://socket|status|pending|acked|
-refused|reminted` (payload shapes documented in `app/readme.md`,
-"Commands and events").
-
-**Gotcha — `front_door` can't be called headless as-is**: it takes a
-`UriSchemeContext` only tauri constructs. Split it: keep the thin protocol
-handler, move the dispatch (`is_node_path` → `from_node` / `from_bundle`)
-into a function taking `(app, method, path, query, headers, body)` that
-both the handler and the headless bin call. `from_bundle` reads the
-embedded dist; for the headless build the node paths are what matters —
-`from_bundle` may answer "not carried headless" if the dist isn't there.
-
-### The test file
-
-`web/e2e/shell.test.js`, driven by a new `test app` lane in
-`scripts/test.nu` shaped exactly like `test e2e` (read it at line ~53):
-build `app_headless`, `stack up`, export env, run files **one at a time**,
-always tear down. Spawn/kill discipline and the process registry pattern
-are in `web/e2e/core.test.js` — copy them (a failing test must fail, not
-hang on an orphaned child).
-
-New env the lane must export: the binary path (`E2E_APP_BIN`), the stack's
-family (`TALEBOX_ROOT` + `TALEBOX_RECORD`, F5; `TALEBOX_DIRECTORY=0` keeps
-the boot hermetic, and a second pair of eyes gets `E2E_BASE` /
-`E2E_BASE_WS` from `test e2e`'s shape, plus `E2E_USER`/`E2E_PASS`). The lane also needs
-**nginx stop/start as primitives** (for airplane mode) — `stack.nu` already
-knows the pid files; expose `stack pause-door` / `stack resume-door` or
-just kill/respawn nginx by pid from the test via a helper the lane passes
-in env. (docs/net_testing.md generalizes this primitive into per-link
-*weather* — slow/silent/flapping doors, not just dark ones; if that shim
-lands first, use it here instead of building stop/start twice.) Services keep running; only the door goes dark — that's exactly
-what a phone leaving wifi sees (connection refused), and it keeps the
-services' DBs warm.
-
-### The first scenarios: today's four bugs, red first
-
-Write these to **fail against current code**, then fix the code against
-them. Reproduce before repairing.
-
-| # | scenario | assertion that is red today |
-|---|---|---|
-| 0 | **key first (F5)**: boot from `TALEBOX_ROOT` + `TALEBOX_RECORD`, no URL; a fresh install takes the typed key through `family_set` and signs in | the boot reports the lane's family root and a spoken name; the typed key boots and logs in |
-| 1 | online: login, create a note, read `views/notes`; **door dark**; `socket_send` a create (`chunks/<minted>/value`, no base — the shell's whole-value door; `store.js` makes a note with a field patch now, which lane 2 drives); read `views/notes` again | the reply is served (not an error/timeout) **and contains the minted id** with a preview row |
-| 2 | door dark; `http_fetch` DELETE `/chunk/chunks` `[id]` | reply is 202 `{queued:true}`; a `{"resource":"chunks"}` **socket event arrives on stdout**; the next `views/notes` read **lacks the id**; `pending` counts it |
-| 3 | online: let kurji's stream answer `views/…` once; door dark; read the same view over `/kurji/stream` | answers last-known from `media_cache.json` — **within the socket timeout**, not a hang |
-| 4 | online: `front_door` GET media bytes; door dark; same GET | 200 with `x-talebox-cached: 1` from the blob LRU |
-| 5 | door returns | journal drains **then** deletes drain (order pinned); resync runs (`views/notes` re-cached); `pending` → `ok`; the node really lost the deleted id (ask nginx directly) |
-
-Diagnosis notes for whoever builds these — verified this session, so start
-here, not from scratch:
-
-- The cache fallback in `commands.rs::read()` only fires when the failure
-  reason is *exactly* one of `unreachable()`'s strings: `"Offline"`,
-  `"Signed out"`, `"Request timed out"`, `"Core stopped"`, `"No family set
-  up yet"`. `client/src/conn.rs` answers `"Offline"` from `offline_wait`
-  and `"Request timed out"` from `timed_out` — but check
-  what a request racing the **`Connecting`** state gets: if it queues
-  against a session that never opens, the webview sees a 15 s `SocketDB`
-  timeout per view read ("media stuck loading" smells like this, and so
-  would "creates don't show": the read never falls back to the overlay).
-  This is the prime suspect for bugs 1–3 and the first thing scenario 1
-  will tell us.
-- The overlay itself (`Shell::cached_notes`, `without_deleted`,
-  `search_cached`) has unit tests and is believed right; the suspect is
-  the *path to it*, not the logic.
-- Bug 2's ping (`{"resource":"chunks"}`) is emitted by
-  `http::queue_deletes` — scenario 2 checks it actually reaches stdout
-  (i.e. the webview), because `store.js` only re-requests views on that
-  ping.
-- `views/notes` rows are `ChunkView` with `ViewType::Notes`: `{id,
-  modified, value (10-line/200-char preview), access?, staged?}` — the
-  overlay synthesizes `{id, modified, value}`, which the Views page eats.
+The lane boots **key first** (`TALEBOX_ROOT` + `TALEBOX_RECORD`), runs
+`stack up`, and drives `web/e2e/shell.test.js` — the boot and sign-in, the
+write, the read while the door is dark, the queued delete, kurji's cached
+views, the cached media blob, and the drain on return — with
+`stack pause-door` / `stack resume-door` as the airplane-mode primitive:
+services stay warm and only nginx stops, which is what a phone leaving wifi
+sees. The four bugs that motivated this doc (`Why`) were each reproduced red
+here first; the lane is green, 12/12.
 
 ## Lane 2 — the webview seam, `web/e2e/webview.test.js` **(built)**
 
@@ -334,22 +231,6 @@ builder's choice; keep the one-file-at-a-time discipline either way),
 teardown. Playwright + browsers is a dev-machine dependency (`yarn add -D
 @playwright/test` under `web/`, `npx playwright install chromium` — one
 browser is enough to start).
-
-## Build order and effort
-
-| step | what | size |
-|---|---|---|
-| 1 | `front_door` split (headless-callable dispatch) | small refactor |
-| 2 | `app_headless` bin | ~300 lines, mirrors `client_headless` |
-| 3 | `test app` lane + nginx pause/resume primitive | scripts only |
-| 4 | `shell.test.js` scenarios 1–5 (red first) | the real work; **fix the bugs against them** |
-| 5 | alias resolve hook + `webview.test.js` | **built** — `web/e2e/{aliases.mjs,webview.test.js}`, 3/3 inside `test app` |
-| 6 | ws-to-stdio shim + Playwright + flows 1–4 | medium |
-| 7 | flows 5–6, size matrix, artifact upload | incremental |
-
-Steps 1–4 are one coherent PR and pay for themselves immediately (the four
-bugs get fixed against red tests). 5 and 6 are independent of each other
-after 4.
 
 ## Facts verified during this analysis (trust these, skip re-deriving)
 

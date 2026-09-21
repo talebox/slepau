@@ -187,30 +187,6 @@ needed one, with three constraints that are not negotiable:
    `DBData::apply` and `fold_chunks` must derive identical text for a copy's
    value, or one conflict forks into two ids.
 
-## Sites (the map, from the 2026-09-16 surveys)
-
-- **chunk** — `db/dbchunk.rs` (`extract`, `parent_ids`, `r#override`,
-  `try_clone_to`'s `w`-grant guard, which must follow structure into the
-  block), `db/graph.rs` (edges, through `parent_ids`), `db/conflict.rs`
-  (`conflict_value`), `format.rs` (the tidier must hide the block),
-  `db/view.rs` (`value_short` becomes a body excerpt; `ChunkView` keeps its
-  fields), `db/history.rs`, `ends.rs` (page title, search, `/export`),
-  `socket.rs` (the write path: enforcement).
-- **dacru** — `title.rs` → `note.rs`, `world.rs` (`try_birth` adopts, `create`
-  seeds, `apply_local_value` re-extracts, `rename`/`unlink` edit title and
-  block, `remap` rewrites claims and children), `names.rs` (still
-  `standardize(title)`), `fs.rs` (`.by-id/` unchanged, no births).
-- **web/app** — `apps/chunk/store.js` + `Well.svelte` + `Graph.svelte`
-  (creates become field writes), `pages/Edit.svelte` (the field editor),
-  `pages/conflicts.js` (`keep_value` becomes a patch),
-  `pages/history.js` / `comps/inline_note.js` / `apps/kurji/refs.js` /
-  `web/common/utils/search.js` (text parsers move onto fields),
-  `web/common/comps/Search.svelte`, `web/common/utils/formatting.js` (its
-  line-1 tidier role retires for notes; it renders bodies now),
-  `app/src-tauri/src/notify.rs` (names notes from `props.title` and must
-  keep working). Diffs stay raw on purpose — a diff is a repair tool and
-  should show the whole truth, block included.
-
 ## The touch editor
 
 The raw textarea stays for power users **on the mount**, where the block is
@@ -222,26 +198,5 @@ and the server keeps the block. Candidate parents come from `views/notes`
 "around me"; the ids the chips need already ride `props.parents`. Offline, a
 field edit queues like any other op and is assembled on drain.
 
-## Phases — all landed 2026-09-16
-
-1. **Foundation** — `config/regex.toml` v2, the note module
-   (`common/src/note.rs`, later extracted into `notci/`),
-   `config/note_vectors.json`, unit tests.
-2. **chunk** — extraction, graph, conflict, tidier, view (`body`,
-   `value_short` as a body excerpt), search, export, enforcement, the
-   `chunks/{id}/` patch row (with the browser's copy of the table
-   regenerated, as the table's own test demands), tests.
-3. **dacru** — the note module's twin (since extracted into `notci/`, which
-   retired the twin), the writers, the local guard, `remap`'s claim rewrite,
-   tests.
-4. **web/app** — the field editor and picker, the patch consumed by creates
-   and by conflicts' keep, every note-facing surface moved onto fields (and
-   off line-1 parsing), the notification/search paths still naming notes.
-5. **The corpus and the paperwork** — the tales' 23 headed files (line 1 and
-   a tail block only; the prose is the writers' and is not touched), pinned by
-   `slepau/talebox/tests/it/tales.rs`, `docs/tales/README.md:80`'s rule
-   retired, `docs/dacru.md` §The chunk room / §Names / §Layout's syscall table
-   / §Clashes, `style.md`'s stale `babab-dabab`, and this doc's status line.
-6. **One crate, and the offline read** — the note module extracted into
-   `notci` (three copies become one), and a read of a note folds the queued
-   patch's fields over the view while the base stays the node's.
+A diff stays raw on purpose — it is a repair tool and should show the
+whole truth, block included.

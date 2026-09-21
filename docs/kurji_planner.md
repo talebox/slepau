@@ -17,7 +17,7 @@ Status:
   document/vector/raw/waveform sources, storyboard sprites, hardware
   encoders; X-Accel offload, `type=auto` negotiation, `202 + Retry-After`,
   probe-driven frontend, scrub previews, cover art).
-- Deferred on purpose: decode-source selection (see the endgame section).
+- Deferred on purpose: decode-source selection (see §Deliberate non-goals).
 - **2026-09-07** — the robustness pass (`docs/robustness_2026-09-06.md`
   §3.6): boot self-healing grew the blob store's half — an orphan sweep
   keyed on the record index, counted at once and collected past the
@@ -1146,60 +1146,6 @@ dismissed. What we skip, and what would change our mind:
   the right scale, and the tiering seam already exists
   (`MEDIA_FOLDER` originals on HDD, `CACHE_FOLDER` artifacts on SSD — see
   Gotchas for the hard-link caveat).
-
-## Build order
-
-1. ✅ **Probe + SourceKind** — upload probing, boot sweep, artifact probing.
-2. ✅ **Planner + executor rewrite** — `plan.rs` (+20 tests), wired into
-   `version_path` and `do_convert`; original-serving, never-upscale, no-op
-   collapse, remux, hard-link, atomic writes, image/video defaults + pre-warm.
-   *Not in it (contrary to earlier drafts): audio defaults, decode-source
-   selection.*
-3. ✅ **Safety + throughput** — weighted concurrency + `-threads`; `db/tool.rs`
-   harness (`nice`, no stdin, captured output, wall-clock kills);
-   `image::Limits` + 250MP source ceiling; boot error-clear +
-   contradictory-probe re-probe (`heal()`); `ReaderStream` 64KiB; wired
-   `VersionInfo.count`; `-movflags +faststart` on mp4-family outputs; honest
-   cache headers (`immutable` for artifacts, `no-cache` for
-   fallback-while-building); real size recorded when `link_or_copy` had to
-   copy.
-4. ✅ **Transforms + finite space** — `crop`/`cut`/`ss`/`fps`/`c_a=none` with
-   probe `fps`; video `max` kept; quantization ladders (max/bitrate/fps) and
-   canonical bitrate spelling; floor ¼ → ½ plus an fps floor; transform tuple
-   (destructured, so new fields are a compile error) + tests; one filter graph
-   `fps→crop→scale` with `-ss`/`-t`; remux relaxations (`-an`, copy-cut);
-   public transform gating; per-media cap + eviction (`record_version`);
-   family-canonical codec keys (`libx264` → `h264`) with `encoder_for` in the
-   executor; bitrate–resolution pairing in `build()`; defaults `2000_2` +
-   `ss=1` poster + audio entries + longest-criteria match; `ServeExisting`
-   re-plans through `build()` when its file vanished.
-5. ✅ **Extractor registry** — `db/extract.rs` (`PATH` capability scan +
-   `Opener` per kind + `raster_format` allowlist + hardware encoders);
-   `SourceKind::Raw` with a tool-attempt detection fallback; `pages` in the
-   probe; `page`/`sprite` transforms; document, vector, raw and
-   audio-waveform extractors funnelled through one shared `raster_pass`;
-   scalable-`max` clamp + a request-derived substitution floor; capability and
-   encodable-target checks in `build()`; storyboard sheets with a
-   duration-derived interval and full-encode task weight; pdf/audio gallery
-   pre-warm; unsatisfiable versions answer 400 instead of 500.
-6. ✅ **Endgame** — opt-in `X-Accel-Redirect` (`MEDIA_XACCEL` + two `internal`
-   nginx locations, aliases rendered with the rest of the config); `type=auto` content
-   negotiation over an encodable-only offer list, with `Vary: Accept` and an
-   explicit no-offload rule; `plan::build_eta` + `202 Accepted`/`Retry-After`
-   for long cold builds, with a HEAD re-probe + bounded auto-retry in
-   `Media.svelte`; probe-driven frontend (`web/common/utils/media.js`:
-   kind-aware elements, area-bound-correct `srcset` over pre-warmed sizes only,
-   duration badges, measured facts in `Details.svelte`); `Scrub.svelte` scrub
-   previews off the P5 sheets; `Probe.has_cover` + cover art in place of a
-   waveform; canonical media keys in the chunk markdown embeds (both copies).
-   *Not in it, still: decode-source selection.*
-
-Each phase ships green: `nu -c 'source scripts/source.nu; agent test kurji'`,
-`agent check`, `agent fmt`. Web was untouched through P5 apart from
-P4's one-line poster URL — P5 deliberately spends its poster pre-warm on the key
-the gallery *already* asks for, so pdfs, audio and heic start rendering with no
-frontend change at all. P6 is where the frontend finally reads the probe
-(`yarn test` for the pure helpers, `yarn build` for the apps).
 
 ## Gotchas (hard-won, keep current)
 

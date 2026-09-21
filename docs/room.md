@@ -196,45 +196,27 @@ resolve *readout* (word → folders with counts, a pure marks×places join) with
 its × writing `folders_out` (item 11, unblocked); `+N` honest per the wire's
 grammar; quiet pills keep their slots.
 
-## 5. Server work — small, honest, forced by the compiler
+## 5. Server work — the doors
 
-1. **`Filter::Counted(bool)`** (kurji): wire `{"type":"counted","value":true}`.
-   `is_local` + `matches_local` = `DB::on_the_counter`, `dimension()`
-   `"counted"`, invert = Refuse naming the PATCH verb, rows in the three
-   filter-enumeration tests. The old counter-only gallery becomes a chip;
-   the room's universe is everything (`views.rs:2377` already resolves it).
-2. **`Membership.folders_out`** (kurji): `#[serde(default)]`, subtractive twin
-   of `folders` in `resolve_membership` — the resolve popover's ×.
-3. **`GET /kurji/facts/mine`**, **`GET /kurji/facts/places`** (kurji): the
-   facts-door idiom (`db/facts.rs`), owner-scoped and cursored over the
-   owner's own id index, shapes as §2. `places` reads the tree's blob index
-   per record (`Tree::entries_of`) and folds the same `mtime` clock the
-   filter answers by; neither door walks the tree or the corpus.
-4. **`GET /lanli/marks`** (lanli): the `vocabulary()` walk floored at 0.01,
-   answering `(id, score, told)` per word plus the colours block. Person is
-   told-only by construction; shelf derives in the same walk.
-5. **Unchanged**: `POST /lanli/members` (the settling path), `views` CRUD,
-   the counts door (other callers), `views/{id}/paged` (dacru, compat),
-   timeline door (compat). **No per-record score rides the paged answer** —
-   open question 4 resolves client-side via marks.
+All live. `Filter::Counted(bool)` (kurji) speaks
+`{"type":"counted","value":true}`; `is_local`/`matches_local` =
+`DB::on_the_counter`, `dimension()` `"counted"`, invert refused naming the
+PATCH verb — the old counter-only gallery is a chip and the room's universe
+is everything. `Membership.folders_out` (kurji) is `#[serde(default)]`, the
+subtractive twin of `folders` in `resolve_membership` — the resolve popover's
+×. `GET /kurji/facts/mine` and `GET /kurji/facts/places` are the facts-door
+idiom (`db/facts.rs`), owner-scoped and cursored over the owner's own id
+index, shapes as §2: `places` reads the tree's blob index per record
+(`Tree::entries_of`) and folds the same `mtime` clock the filter answers by,
+and neither door walks the tree or the corpus. `GET /lanli/marks` (lanli) is
+the `vocabulary()` walk floored at 0.01, answering `(id, score, told)` per
+word plus the colours block; person is told-only by construction, shelf
+derives in the same walk. Unchanged: `POST /lanli/members` (the settling
+path), `views` CRUD, the counts door (other callers), `views/{id}/paged`
+(dacru, compat), the timeline door (compat). **No per-record score rides the
+paged answer** — the open question resolves client-side via marks.
 
-## 6. Web file plan
-
-| file | fate |
-|---|---|
-| `engine.js`, `engine.test.js` | new — §3 |
-| `snapshot.js`, `snapshot.test.js` | new — §2 pulls, cache, ping-driven refresh |
-| `Room.svelte` | new — browse flow (All's justified grid + view transitions + selection/upload/delete verbs) ∪ build field; owns `question$`, `view_list$` (single writer — fixes §4.2), drop-to-fence when a view is loaded |
-| `Rail.svelte` | new — §4, extracted from ViewBuilder |
-| `Field.svelte` | new — the dense measured grid + cell markers (ring/dot/caption) + `N more — narrow it down, or [show more]` doubling (default 400) + tree branch (TreeBox over the *whole* membership — fixes §4.1) |
-| `Tabs.svelte` | new — §1; `Albums`/`Attic` swap `LensBar` for it |
-| `ViewBuilder.svelte`, `ViewGrid.svelte`, `ViewPage.svelte`, `LensBar.svelte` | deleted |
-| `Views.svelte` | slims to the shelf (manage: rename, delete) |
-| `All.svelte` | dissolves into `Room` (browse mode is its grid, verbs and transitions — ported, not lost) |
-| `lens.js` | play's kind table + glyphs; `person`/`shelf`/`strength`/`token`/`word` lenses; `--tint` 0.4 browse / 0.85 build |
-| `rail.js` | strips shaped from the sweep (plan/read-by-index retires); `pin`/`slab_bar`/`sentence_of` stay |
-| `views.js` | grammar unchanged + `folders_out` helpers + `counted` chip; `inventory_line` revived for the blank question's head |
-| `store.js` | `question$` replaces `lens$/search$/kind$/sort$/lanli_hits$`; `view_list$` fed by Room; MediaDB ping map drives snapshot refresh |
+## 6. The head and the search box
 
 The head reads play's line: `{count} of {total} · {places} places · {loose}
 added by hand · {undated} undated`, with the inventory sentence on the blank
@@ -244,7 +226,7 @@ not saved").
 Search unifies: the toolbar search in browse mode **is** the Words tail —
 one box, one direction, instant literal, settling semantic.
 
-## 7. What this kills from the findings ledger
+## 7. What this killed from the findings ledger
 
 (The bench plan itself is gone; `docs/lanli.md`, "The bench (open)", keeps
 ids 4.4–4.7 and 4.9.)
@@ -252,15 +234,6 @@ ids 4.4–4.7 and 4.9.)
 §4.1 (the 96-item cap — local ids, windowed render), §4.2 (dead ←/→ —
 `view_list$` one writer), §4.7's dead code (`inventory_line` revived;
 `FILTER_TYPES` reconciled; the missing contract — this document), and the
-two-timelines confusion (§2.4 — one room, one universe). `docs/kurji.md`'s
-stale sentence (§4.3) and the strength doctrine (§2's note) get edited in the
-same change; `atlas render` last.
-
-## 8. Validation gates
-
-- `agent test kurji`, `agent test lanli` (new doors + filter rows green)
-- `web: yarn test` (`node --test` — engine parity cases: the same fixtures
-  through `engine.js` and through the server's semantics must agree; grammar
-  edge cases from `views.test.js` reused)
-- `agent fmt`, `agent check`
-- No fed lanes — nothing here touches federation or the wire between boxes.
+two-timelines confusion (§2.4 — one room, one universe); `docs/kurji.md`'s
+stale sentence (§4.3) and the strength doctrine (§2's note) were edited in
+the same change.

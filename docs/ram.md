@@ -284,8 +284,6 @@ adapters so the JSON stays identical: `kind` and `arrived` become enums
 stay in `Facts` (they are the read model) but stop being *persisted* —
 they are cache-derived (`fill_looks`) and reload from `judgments` at
 boot, which shrinks the savefile ~independently.
-*Gate:* measured after L1/L2 — do L4 only if the budget table misses.
-
 **L5. Answer-time clones follow.** `hear_candidates` /
 `look_candidates` / `text_candidates` return `Vec<B3>` — after L1 these
 are 32-B copies and stay as they are. The per-call `told` set rebuild is
@@ -347,11 +345,9 @@ than a RAM fix: it is the architectural answer to "kurji reimplements a
 query engine's job in RAM by hand" — the build-vs-buy audit's one real
 finding. The spine's tables are already index-shaped and their comments
 already promise the lazy read path (`db/spine.rs`, `db/tree.rs`); K5 is
-redb used as the database it already is. M1 shapes the API seams
-(`get`, `get_all`, iteration sites) and measures; K5 itself lands
-**after P1/P2** (typed state, Part II) so kurji's call sites are
-reshaped once, behind compile-checked seams — M1's measurement may move
-its timing, never its landing. D3 rides the same open functions.
+redb used as the database it already is. M1 shaped the API seams
+(`get`, `get_all`, iteration sites); K5 landed behind them, D3 riding the
+same functions.
 
 ### Lane A — the allocator
 
@@ -545,7 +541,7 @@ whole file — the second existing for exactly one caller, dacru, whose 66
 sites are all under `#[cfg(test)]` across ten files while its production
 locks go through its own `lock_ok`.
 
-The tree is at zero. Lands after G1.
+The tree is at zero.
 
 ### Lane P — state plumbing
 
@@ -567,9 +563,6 @@ layer is missing; after P2 a missing dependency is a compile error, and
 the next cross-cutting handle (one per quarter so far: fence, then
 staging, then hits…) is a struct field, not a new layer plus N
 extractor edits.
-*Order:* P1/P2 land **before K5** reshapes kurji's `get`/`get_all`
-seams — reshaping every call site twice is the expensive order.
-
 **P3. ~~auth drops its per-user locks.~~ Withdrawn — the premise was
 inverted (2026-09-10, found while building it).**
 
@@ -848,63 +841,6 @@ And Part II's own pins:
   model (the in-house template), lanli's rebuild-wholesale doctrine,
   auth's post-state op shape, the CLI door, the comment density.
 
-## Order of work
-
-Wave 0 — surgical, same-day, no design needed:
-1. S1 (skip no-op seals) + A1/A2. Expect: kurji idle CPU → ~0, both
-   RSS curves flatten between cycles.
-2. K2 (sort + `DBDataRef`) — closes the latent dedup trap while wave 1
-   is designed.
-3. T1's pin (`rust-toolchain.toml`, five minutes) and D5's deletions
-   (`magic_bean.rs`). Chore in the same sitting: remove the merged
-   11 GB worktree at `.claude/worktrees/lanli-smuni-hardening` per
-   AGENTS.md's own rule.
-
-Wave 1 — the structural lane (disjoint write scopes, one parallel wave):
-- Agent S: S2, S3, S4, S5 (`common/src/spine/`, `common/src/init/`,
-  `pool/src/`). New `Schema::export_writer` ships with the delegating
-  default so nothing else recompiles differently.
-- Agent L: L1, L2, L3 (`slepau/lanli/src/`).
-- Agent K: K1, K3, K4 (`slepau/kurji/src/`) — K1 adopts `export_writer`
-  after Agent S lands it; if run truly in parallel, K1 codes against the
-  defaulted trait and flips the override in a follow-up commit.
-- Agent T: T1's stable landing (the three features out) + T2
-  (`common/build.rs`, chunk's page template) — build files, disjoint
-  from Agent S's `src/`.
-- Agent G: G1 (auth first, then samn/progra/zarci/vreji/common) —
-  disjoint from every lane above.
-
-Wave 1.5 — the enforcement seam (after wave 1 merges, before K5):
-- P1 + P2 (routers extracted, typed state) — **must precede K5's
-  reshape** of kurji's call sites.
-- G2 (the guard gate) once G1 leaves zero raw sites.
-- T3 — withdrawn, see the lane: this repo has no CI to write for.
-
-Wave 2 — the committed rebuild, measured:
-- K5 (bounded mirror — committed; M1's measurement informs timing)
-  with D3 riding the same open functions; D1/D2 riding K1/K3's landed
-  streams; P3 (auth's one lock) alongside — it touches nothing of
-  kurji's.
-- L4 (facts diet) and jemalloc — each only if the budget table says so
-  at a synthetic 1M corpus (generator: the honesty benchmark's fixture
-  scaled up).
-
-Wave 3 — the remaining debt, independent, any order:
-- E1 (`Intake` and `DbError` first, then boundary-by-boundary).
-- N1 (plane handle), C1/C2 (config collapse), D4 (dataset name),
-  D6 (canonical-bytes owner), W1 (socket table + TS), W2 (shell seam).
-
-Validation, cost-ordered per the repo rule: `agent check <pkg>` →
-`agent test common` / `pool` / `lanli` / `kurji` → `agent test talebox`
-(the it-suite spawns real processes) → `test matrix`. **No fed lanes** —
-nothing here touches federation or the wire (N1 refactors the plane's
-*handle*, not its behavior; its gate is the matrix floor plus the
-it-suite). RSS protocol per wave:
-`sh .tmp/rss_watch.sh 10 36` before/after under a repeatable load (one
-re-sweep, one ingest batch, three seal cycles), once plain and once with
-`MALLOC_ARENA_MAX=2` as the retention control; numbers land in this doc.
-The cheap gates are the `agent *` lane, run per wave.
-
 ## Deferred, by name
 
 - **Sharded checkpoints** (per-id-range spool shards; fold only shards
@@ -994,13 +930,15 @@ Bugs the work found that nothing was looking for:
   exponent carries a `+`, a negative one does not. Every pool address
   depends on it; it is a named witness in `pool::canon` now.
 
-Still open, by name: an `rss_watch` before/after on a real corpus (the
-dev lane was down for this work, so every RAM claim here is structural —
-the transients are gone by construction and pinned by tests — not
-measured in bytes); the N1 burn-down's five steps; `fence_writes` failing
-open when a router stops handing it a `Fence`; and W2's shell seam, whose
-failure mode is a blank page that no unit test can see and which wants
-one pass of a browser.
+Still open, by name: a measured `rss_watch` before/after on a real corpus —
+one re-sweep, one ingest batch and three seal cycles, once plain and once
+with `MALLOC_ARENA_MAX=2` as the retention control; the numbers land here.
+The dev lane was down for this work, so every RAM claim here is structural
+— the transients are gone by construction and pinned by tests — not
+measured in bytes. Also open: the N1 burn-down's five steps;
+`fence_writes` failing open when a router stops handing it a `Fence`; and
+W2's shell seam, whose failure mode is a blank page that no unit test can
+see and which wants one pass of a browser.
 
 ## Findings log (this investigation)
 

@@ -1,7 +1,7 @@
 //! The blob plane's **blind cells** — authored under AGENTS.md's blind rule.
 //!
 //! Everything in this file asserts what the *contract* says should happen
-//! (docs/talebox_federation.md's M2/M3 rows and workstreams,
+//! (`docs/replication.md`'s pool section and `docs/family.md`,
 //! docs/promises.toml, docs/offline.md), written by an author who has not
 //! read the implementation. A red cell here is a finding — either the code
 //! broke a promise or a doc lied — and is never "fixed" by weakening the
@@ -135,8 +135,8 @@ fn ghost() -> Address { "0".repeat(64).parse().unwrap() }
 // ── the cells ──────────────────────────────────────────────────────────
 
 /// M2, verbatim: "a blob sealed at north appears at south, with no human."
-/// (talebox_federation.md M2 row.) A claim really does make the receiving
-/// node fetch the bytes and end up holding them.
+/// (`docs/replication.md`, "The pool under replication".) A claim really
+/// does make the receiving node fetch the bytes and end up holding them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_blob_sealed_at_north_appears_at_south() {
 	let (north, south) = pair("blind_appears").await;
@@ -292,8 +292,8 @@ async fn the_claim_endpoint_refuses_an_unauthenticated_caller() {
 /// M3, pinned: "a 307 never lands on a blind holder." With `copies:1`, an
 /// address whose sole rendezvous holder is the blind box has *no* member to
 /// serve it — so the box asked for it must refuse (404), never redirect a
-/// client onto the blind holder. (talebox_federation.md M3 row; workstream
-/// D.3; the risks section's "blind-holder blob serving discipline".)
+/// client onto the blind holder (`docs/family.md`'s Honesty: a blind box
+/// serves no plaintext even when asked).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_307_never_lands_on_a_blind_holder() {
 	let (north, south, doc) = boxes("blind_307", Tier::Blind, 1).await;
@@ -497,7 +497,7 @@ async fn a_mobile_node_is_never_counted_toward_k() {
 /// Promise 3 / durable-ack: "a box that cannot reach K says so instead of
 /// reporting green." With `copies:2 x households` and only one node
 /// reachable, `ensure_durable` must report a shortfall (amber), not a clean
-/// durability. (promises.toml n=3; talebox_federation.md workstream C.5.)
+/// durability. (promises.toml n=3; `docs/replication.md`, "Durable acks".)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ensure_durable_reports_shortfall_when_it_cannot_reach_k() {
 	let (north, _south) = pair("blind_shortfall").await;

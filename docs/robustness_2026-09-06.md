@@ -288,7 +288,8 @@ but stay reachable via `.by-id/`.
 
 **Named residuals (not closed):** the ex-owner's fence window still journals
 nothing — walkthrough 4's replay tail is kept degraded, re-ratified
-2026-09-07 in `talebox_federation.md` and `test fed`'s pending line; no vreji
+2026-09-07 and printed by `test fed` as a pending leg (`docs/testing.md`'s
+two-node row); no vreji
 row for FED-2's closed refusals; auth's federation screen calls a closed box
 "on its own" (named in `docs/ui/auth.md`); zarci, on the spine but mounting no
 `Fence`, still takes writes on a fenced box (as it does on any pen move today

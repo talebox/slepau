@@ -1,8 +1,8 @@
 //! The one binary's config collisions, pinned.
 //!
-//! `docs/talebox_family.md` names this as a risk (~line 460): *"the
-//! services already run side by side, but one process means one env;
-//! audit for name clashes before M3."* The audit's resolution is
+//! The one binary means one env, and the risk was named before it was
+//! built (`docs/talebox_release.md`): audit for name clashes. The audit's
+//! resolution is
 //! `common::conf::Conf` — every per-service name is read as
 //! `{SERVICE}_{NAME}` first, `{NAME}` second — and the resolution is only
 //! worth anything if the config that ships actually carries the prefixes.

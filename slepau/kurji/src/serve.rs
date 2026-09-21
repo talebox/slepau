@@ -474,8 +474,8 @@ fn media_timeout() -> TimeoutLayer {
 
 /// The two reads that arrive as POST, mounted **outside** the fence.
 ///
-/// `docs/talebox_federation.md`: *"a fenced node refuses writes with
-/// `Fenced` and serves reads"*. Both of these read and nothing else — they
+/// `docs/talebox_plan.md` §Write plane: *"serve reads, refuse writes"*
+/// (`Err(Fenced)`). Both of these read and nothing else — they
 /// are POSTs because their question doesn't fit a query string, not
 /// because they change anything — so a 409 here turns a pen move into a
 /// broken page on a box holding every byte the answer needs: the view
@@ -820,8 +820,8 @@ mod test {
 		);
 	}
 
-	/// `docs/talebox_federation.md`: *"a fenced node refuses writes with
-	/// `Fenced` and serves reads"* — so a pen move must never cost the
+	/// `docs/talebox_plan.md` §Write plane: *"serve reads, refuse writes"*
+	/// (`Err(Fenced)`) — so a pen move must never cost the
 	/// gallery a page it could still draw.
 	///
 	/// The two POSTs are the ones that matter, and the reason

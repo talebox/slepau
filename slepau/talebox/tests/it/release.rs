@@ -2,7 +2,7 @@
 //!
 //! > *"pointing `stable` at a new build updates the node with one client
 //! > blip; a crash-looping build rolls itself back and the vreji record
-//! > says so"* — `docs/talebox_family.md`
+//! > says so"* — `docs/talebox_release.md`
 //!
 //! `pool` already pins the mechanism (`tests_release.rs`, with stand-in
 //! executables). What is only provable from here is the **wiring**: that

@@ -194,7 +194,7 @@ fn invite_any_box() {
 	assert_eq!(roster(&b), before);
 }
 
-/// **The trim keeps the fold** (W6's residual; `docs/family_cutover.md`
+/// **The trim keeps the fold** (W6's residual; `docs/replication.md`
 /// §5, the snapshot road). Two in-process boxes and real `Heads`: A founds
 /// the household and B learns and seals its facts, A checkpoints with B's
 /// floor — dropping the founder from A's log — and then A adopts the claim

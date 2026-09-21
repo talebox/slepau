@@ -2,10 +2,10 @@
 //! it, for the tests that drive lanli's real doors with a member's cookie.
 //!
 //! Sessions are box-signed ([`auth::session`]; the shared-key path is gone —
-//! `docs/family_cutover.md`, C0.3): the token carries `iss = <box>` and the
-//! record in force supplies the key. A test process has neither, so this
-//! mints both the way `auth::test_env` does — auth's is `pub(crate)`, so a
-//! neighbouring crate restates it here.
+//! `docs/replication.md`, "Identity under replication"): the token carries
+//! `iss = <box>` and the record in force supplies the key. A test process
+//! has neither, so this mints both the way `auth::test_env` does — auth's is
+//! `pub(crate)`, so a neighbouring crate restates it here.
 //!
 //! One scratch dir per test process under the repo's `.tmp/` (gitignored),
 //! keyed and swept by [`common::test_env::process_dir`]: the token keys, the

@@ -8,7 +8,8 @@ replication and one signed file.
 > **Status: built in waves, 2026-09-10 → 2026-09-12.** The record, the
 > merge engine and the cutover (C0–C4), discovery (W1–W8) and the client
 > (F0–F7) landed; `docs/timeline.md` §2 names what remains. It supersedes
-> `docs/talebox_federation.md` on owners, prefixes, pens and routing; the
+> the federation plan's ownership half — owners, prefixes, pens and
+> routing; the
 > wire, the pool, entry union, the join ceremony and the recovery kit
 > survive as they are. `docs/replication.md` is the engine this record
 > configures, and `docs/doc_format.toml` is the record's specification —
@@ -221,6 +222,17 @@ the seed fails, and only as addresses to dial, never URLs to fetch.
 secret, and optionally one address to reach. No URL is required and none
 is remembered; the invite's authority model is in `docs/replication.md`.
 
+**Joining a box is a ceremony, and its tiers are key possession.** The
+invite carries the root fingerprint, one live address, a one-use
+enrollment secret and the tier; the joining box mints its keypair
+locally, and a human holding root approves — the click *is* the epoch+1
+signature. A **blind holder** has the record and the root public key, a
+**member** adds the family key, **root** adds `K_SECRET`. The family key
+is sealed to the joiner's node key over the channel its tier opens and
+retried on every beacon whose fingerprint differs, until the two agree
+(`docs/talebox_recovery.md`, §The keyring;
+`docs/robustness_2026-09-06.md`'s FED-1).
+
 **Multi-family** falls out for free: an app's configuration is a list of
 families, each a key plus a cached record. "Add a family" is a key, not a
 server. The machine's status chrome can show which family a connection
@@ -230,7 +242,11 @@ belongs to the way it shows which island a path does.
 of its enrolled key in the handshake, exactly as lasna already does for
 devices. Then TLS is a guest-door concern and family traffic is safe even
 over plain HTTP between boxes. Optional, and a follow-on — but it is the
-same "the record is the CA" sentence the wire already lives by.
+same "the record is the CA" sentence the wire already lives by. The
+device leg is built: lasna's TLS is RFC 7250 raw public keys over
+TLS 1.3, mutual, admitted only when the peer's key is in the record,
+with `LASNA_TLS=auto` wrapping iff this box holds a record enrolling its
+own key (`slepau/lasna/src/tls.rs`).
 
 ### What a client stores
 
@@ -268,9 +284,9 @@ retire from the client's vocabulary.
 
 ## What this supersedes, and what stays
 
-Superseded: `docs/talebox_federation.md` workstreams D (prefix ownership,
-the ID is the route) and E (the pen as a permanent, per-dataset fact) —
-the parts that made "who owns what" a permanent fact. The `home` claim,
+Superseded: prefix ownership, the ID as route, and the pen as a
+permanent, per-dataset fact — the parts of the federation plan that made
+"who owns what" a permanent fact. The `home` claim,
 `Doc::owner_of_prefix`, `foreign()` in the front door, page-level 307s
 and per-dataset prefixes for family data retired with C4 (2026-09-12:
 `c9129b9b`, `18ad25b4`, `0fed6d34`).
@@ -280,14 +296,33 @@ keeps the fence, `Doc::owner_of` — the one-writer answer, read by
 `common::fenced` and, through `Doc::owner_maps`, by `Heads::bind_owners` —
 and `common::stage`'s third answer (`common/src/stage.rs` — a box that
 cannot reach the pen may stage the write, opt-in via `TALEBOX_STAGE`),
-with `client::demote`. All of it retires when the one-writer path does
-(`docs/family_cutover.md` C4 item 3). That is the one exception
-`docs/replication.md` states, and it is what keeps a campsite Pi writable.
+with `client::demote`. All of it retires when the one-writer path does —
+the trigger is no dataset left naming one writer. That is the one
+exception `docs/replication.md` states, and it is what keeps a campsite
+Pi writable.
 
-Kept, unchanged in spirit: the wire (Doc, Beacon, Head, Ping, Key), the
-pool's placement/heal/scrub/claims, entry union, the join ceremony and
-tier delivery, the recovery kit, the safety screen's columns (they read
-from the same seals), and every promise about durability and conflicts.
+**The wire survives as it is: one persistent authenticated connection
+per peer pair, each side proving its node key; the record is the CA and
+no WebPKI reaches the family plane.** Four messages: `Doc`, pushed on
+signing, fences by delivery — and a live session whose peer a new record
+no longer names closes at delivery, not at its next handshake; `Beacon`
+(epoch, build, liveness, scrub stats, reach cards); `Head`, accepted
+only from enrolled keys, where applying a record makes the enrolled set
+exactly the record's keys plus the box's own, so a mis-signed record
+cannot lock a box out of its own history; and `Ping`, terminal — applied
+locally, never re-forwarded (hop count 1), so fanout cannot loop. The
+one-shot `Key` delivers the family key at enrollment. One road between a
+pair is enough — the side with no address of its own dials
+(`Doc::wire_between`). It is a control plane of small messages; blobs
+never ride it, they are pulled over HTTP against a holder. Witnesses: `common/src/wire.rs`,
+`docs/robustness_2026-09-06.md`'s FED rows, and `docs/matrix.md`'s blind
+hunts (`a_peer_removed_from_the_doc_does_not_keep_its_live_session`,
+`a_node_removed_from_the_doc_loses_its_say_but_its_history_stands`).
+
+Kept, unchanged in spirit: the pool's placement/heal/scrub/claims, entry
+union, the join ceremony and tier delivery, the recovery kit, the safety
+screen's columns (they read from the same seals), and every promise
+about durability and conflicts.
 
 ## Acceptance
 

@@ -1,5 +1,5 @@
 //! **kurji's end of the union verb** — where another box's facts become
-//! this box's log (`docs/family_cutover.md` §3, the facts face;
+//! this box's log (`docs/replication.md`, "Facts and union", the facts face;
 //! `docs/family_services.md`, "kurji — records are facts, bytes are
 //! blobs").
 //!

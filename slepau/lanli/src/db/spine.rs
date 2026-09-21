@@ -23,7 +23,7 @@
 //! are gone with the old world; facts and judgments come back from kurji
 //! with the next sweep and pass (`docs/family_services.md`, lanli).
 //!
-//! **The facts face** (`docs/family_cutover.md` §3): [`adopt_facts`] lands
+//! **The facts face** (`docs/replication.md`, "Facts and union"): [`adopt_facts`] lands
 //! a cargo, folds the whole log and writes the row diff in **one**
 //! transaction ([`Spine::union_facts_with`]), then [`reload`] hands back
 //! the state the rows now say. The fold itself is `db::fold`.
@@ -586,7 +586,7 @@ impl DB {
 	/// a savefile-era DB was.
 	///
 	/// `author` names the mover and mints the counters; the proof the
-	/// spine attaches is the box's (`docs/family_cutover.md` §2). The
+	/// spine attaches is the box's (`docs/replication.md`, "Idempotence"). The
 	/// caller owes a rollback on `Err`: this is the door-acknowledged
 	/// shape ([`Spine::try_commit`]).
 	pub(crate) fn commit(
@@ -646,7 +646,7 @@ impl DB {
 }
 
 /// Installs this box's fact key, when it has one, so every op committed
-/// from here on carries a proof (`docs/family_cutover.md` §2).
+/// from here on carries a proof (`docs/replication.md`, "Idempotence").
 ///
 /// **No `K_NODE` in reach is the test shape**, and a keyless spine takes
 /// unsigned facts on purpose; production always has the key, minted at

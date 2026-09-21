@@ -30,7 +30,7 @@ use super::{
 
 impl DBAuth {
 	/// **Adopts foreign facts, folds, and writes the row diff — one durable
-	/// transaction** ([`Spine::union_facts_with`], `docs/family_cutover.md`
+	/// transaction** ([`Spine::union_facts_with`], `docs/replication.md`
 	/// §4). Answers how many facts were new; a set already held lands nothing
 	/// and leaves every table (and therefore every answer) exactly where it
 	/// was.
@@ -695,7 +695,7 @@ mod tests {
 	}
 
 	/// **A trimmed spine still folds the roster** — the snapshot road
-	/// (`docs/family_cutover.md` §5; the W6 residual named in
+	/// (`docs/persistence.md`, "Checkpoints, deltas, trim"; the W6 residual named in
 	/// `docs/matrix.md`). The founder's facts are imported, a checkpoint cut
 	/// with a floor that proves them, and the log behind it trimmed; then a
 	/// fresh claim arrives from another box. The union receiver's row diff is

@@ -11,7 +11,7 @@ DB_PATH_LOG=".tmp/vreji_db"
 # to prove it: the audit in slepau/talebox/tests/it/config_audit.rs keeps
 # it from coming back.
 
-# The pool (see common/src/init/backup.rs, docs/talebox_family.md).
+# The pool (see common/src/init/backup.rs, docs/replication.md).
 #
 # One family key and one node key for the whole box, in the gitignored
 # keys/ folder beside K_SECRET — and, since M3, one POOL_FOLDER for the

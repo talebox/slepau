@@ -2,8 +2,8 @@
 
 How the family ships itself a new binary, how a node installs one, and
 how a bad one gets off the box without anybody being woken up. This is
-workstream E points 2–5 of [the family plan](talebox_family.md) written
-down.
+the release half of the federation plan written down
+([the plan](talebox_plan.md), §Releases).
 
 The library is `pool/src/release.rs`. The CLI is a thin shim over it in
 `pool/src/cli.rs`, exactly as the exit hatch is — so `pool release …`
@@ -11,6 +11,13 @@ and `talebox release …` are the same code, not two copies of it. The
 process supervisor and the `exec` live in the `talebox` binary; every
 *decision* they make is a call listed under
 [the supervisor's contract](#the-supervisors-contract) below.
+
+**The one binary is the release artifact and its own front door.**
+`slepau/talebox/src/web.rs` routes the same `config/routes.toml` the
+nginx flavors are rendered from (the build-time table is `routing.rs`),
+so a family node needs nothing installed in front of it; nginx remains
+the door for TLS, subdomain and server deployments, proxying to
+`TALEBOX_WEB_SOCKET`.
 
 ## Two keys, two sentences
 

@@ -906,8 +906,9 @@ investigation:
 Bugs the work found that nothing was looking for:
 
 - **A fenced node was refusing two reads** (`POST /kurji/views/counts`,
-  `POST /kurji/refs`), breaking `talebox_federation.md`'s promise that a
-  fenced node serves reads. Found by P1's first oneshot test, which is
+  `POST /kurji/refs`), breaking the promise that a fenced node serves
+  reads (`docs/family.md`, "What this supersedes, and what stays").
+  Found by P1's first oneshot test, which is
   the whole argument for P1.
 - **Two mutexes taken in a `Drop`** (`lasna::Pending`, `tavla::TurnState`)
   — a panic while already unwinding aborts the process, not the request.

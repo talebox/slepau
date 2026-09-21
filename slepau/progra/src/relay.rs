@@ -1,5 +1,5 @@
 //! **progra's end of the union verb** — where another box's facts become
-//! this box's log (`docs/family_cutover.md` §3, the facts face).
+//! this box's log (`docs/replication.md`, "Facts and union", the facts face).
 //!
 //! This is [`common::node::Intake`] for progra: the node's door offers this
 //! box's log ([`Relay::facts_held`]), hands each wanted fact on as JSON

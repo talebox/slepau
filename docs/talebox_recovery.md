@@ -1,9 +1,10 @@
 # The recovery kit and the escrow ceremony
 
 What to do once, what to do yearly, and what to do on the worst day.
-This is workstream C of [the family plan](talebox_family.md) written
-down: pool object #0, the two pieces of paper, the drill, and an
-honest account of what is lost if both pieces are lost.
+This is the custody half of the federation plan written down
+([the plan](talebox_plan.md), §Custody): pool object #0, the two pieces
+of paper, the drill, and an honest account of what is lost if both
+pieces are lost.
 
 The commands below are written `pool …`; the one `talebox` binary mounts
 the same subcommands from `pool::cli` — `talebox export` and `pool export`

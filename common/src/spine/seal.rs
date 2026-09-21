@@ -15,7 +15,7 @@
 //! The trim is the lane's one gate: after [`Spine::checkpoint_at`] records
 //! the base, [`Sealer::checkpoint`] drops behind it only what the live
 //! floor proves — [`Sealer::set_floor`], read off the peers' heads by the
-//! backup loop — one trim, one gate (`docs/family_cutover.md` §5).
+//! backup loop — one trim, one gate (`docs/persistence.md`, "Checkpoints, deltas, trim").
 //!
 //! ## What the addresses depend on (docs/ram.md, D6)
 //!
@@ -431,7 +431,8 @@ where
 
 	/// The lane's one trim: everything the checkpoint covers that the live
 	/// floor proves. One `info!` per withheld author — nothing errors, a
-	/// withheld trim is the system working (`docs/family_cutover.md` §5).
+	/// withheld trim is the system working (`docs/persistence.md`,
+	/// "Checkpoints, deltas, trim").
 	fn trim(&self, keep_from: u64) {
 		let trimmed = self.spine.oplog_trim_marks(keep_from, self.floor.as_ref());
 		if trimmed.dropped > 0 {

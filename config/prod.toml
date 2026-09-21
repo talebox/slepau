@@ -1,6 +1,6 @@
 # Production/Release
 
-# The pool (see common/src/init/backup.rs, docs/talebox_family.md).
+# The pool (see common/src/init/backup.rs, docs/replication.md).
 #
 # One pool for the box. POOL_FOLDER is deliberately unset here: a
 # per-service deployment still gets it beside its DB, as

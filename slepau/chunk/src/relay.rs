@@ -49,7 +49,7 @@
 //!
 //! ## The facts face
 //!
-//! On a fold-lane dataset (`docs/family_cutover.md` §3) the pen stops
+//! On a fold-lane dataset (`docs/replication.md`, "Facts and union") the pen stops
 //! being one box: every member holds the whole log, offers the names it
 //! has, and adopts what it lacks. This is where a cargo of facts lands:
 //! parse each as a [`Fact`] of chunk's [`Op`], verify a proof when one

@@ -306,8 +306,8 @@
 			</section>
 		{/if}
 
-		<!-- The exit hatch, the member's own half of it (`talebox_family.md`,
-		     workstream D): everything you wrote, materialized to one file,
+		<!-- The exit hatch, the member's own half of it (`docs/talebox_recovery.md`):
+		     everything you wrote, materialized to one file,
 		     scoped to your read rights, no admin involved.
 
 		     It used to be a strip on home, and the sentence that put it there

@@ -1,9 +1,9 @@
 //! **The self-update seam.** Everything a re-exec needs, and nothing that
 //! decides when one should happen.
 //!
-//! Workstream E splits in two (`docs/talebox_family.md`, "E. Releases"):
-//! point 1 is the one binary — this crate — and points 2-5 are the release
-//! channel, root-signed heads, staging and rollback, which live in `pool`
+//! The release lane splits in two (`docs/talebox_release.md`):
+//! the one binary is this crate, and the release channel, root-signed
+//! heads, staging and rollback live in `pool`
 //! (`pool::release`, `pool::cli::ReleaseCmd`). This module is where those
 //! two halves meet, and they are joined: [`poll_once`] is the join.
 //!

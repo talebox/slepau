@@ -103,8 +103,9 @@ fn make_page(title: &str, body: &str, edit: Option<&str>) -> String {
 /// *to* the page still carries it (a member sees a private page and the
 /// edit button), and a link *from* the page navigates in place with it.
 ///
-/// What it costs (docs/talebox_family.md §F): an embed of *private* media
-/// loses its credentials — public media is unaffected; the page's own
+/// What it costs (the contract is `docs/testing.md`'s public-read row): an
+/// embed of *private* media loses its credentials — public media is
+/// unaffected; the page's own
 /// module script and fonts are cross-origin fetches now, so `/web/` answers
 /// `Access-Control-Allow-Origin: *` (scripts/nginx.nu — public, hashed
 /// bytes, nothing to protect); links open in place, never a popup. If

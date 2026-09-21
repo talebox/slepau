@@ -363,8 +363,8 @@ itself gets small — which is the point:
     — a joining node is a human staring at `Waiting for approval…`;
   - ~~**Download my data**~~ — **moved** to the account page
     (`Account.svelte`, "Your data"; docs/ui/chrome.md "Relocations").
-    The exit hatch is still a right (`talebox_family.md`, workstream
-    D); "one tap from home" was that right's expression, not the right
+    The exit hatch is still a right (`docs/talebox_recovery.md`);
+    "one tap from home" was that right's expression, not the right
     itself, and the room it belongs to is the one that already holds
     the rest of what is yours.
 

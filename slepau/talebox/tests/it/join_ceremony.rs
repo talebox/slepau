@@ -576,8 +576,9 @@ fn a_declined_join_stops_the_joiner_instead_of_polling_forever() {
 /// now follows `docs/replication.md`'s own GC rule — the union of the
 /// marks advertised by *live* heads, and zero live heads means keep: a
 /// member box whose proof is missing gets an **empty** floor that
-/// withholds every author (`docs/family_cutover.md` §5), so the founder's
-/// facts survive until a live peer's seal genuinely covers them.
+/// withholds every author (`docs/persistence.md`, "Checkpoints, deltas,
+/// trim"), so the founder's facts survive until a live peer's seal
+/// genuinely covers them.
 ///
 /// The in-process half remains matrix cell `invite_any_box` and auth's
 /// union cells; this is the lane that proves the live leg.

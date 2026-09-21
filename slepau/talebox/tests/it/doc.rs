@@ -2,7 +2,7 @@
 //!
 //! > *"first boot writes a signed epoch-1 doc; `talebox doc show` prints
 //! > it; a lower-epoch doc is refused with a clear error"* —
-//! > `docs/talebox_federation.md`
+//! > `docs/family.md` §The record
 //!
 //! `common::federation` already pins the mechanism (sign/verify, fencing,
 //! the ownership rule). What is only provable from here is the **ceremony**:

@@ -1298,7 +1298,7 @@ pub fn reload(spine: &Arc<Spine>) -> Result<DB, String> {
 }
 
 /// Installs this box's fact key, when it has one, so every op committed
-/// from here on carries a proof (`docs/family_cutover.md` §2).
+/// from here on carries a proof (`docs/replication.md`, "Idempotence").
 ///
 /// **No `K_NODE` in reach is the test shape**, and a keyless spine takes
 /// unsigned facts on purpose; production always has the key, minted at
@@ -2438,7 +2438,8 @@ mod test {
 		// becomes a seq boundary. Kurji's schema has no base-capable fold yet,
 		// so the one gate drops nothing and withholds every author — a schema
 		// that cannot fold over a base keeps its facts, a named disk cost
-		// (`docs/family_cutover.md` §5; the bytes wave owns kurji's base).
+		// (`docs/persistence.md`, "Checkpoints, deltas, trim"; the bytes wave
+		// owns kurji's base).
 		let keep_from = spine.oplog_keep_from(get_secs() + 100);
 		let trimmed = spine.oplog_trim_marks(keep_from, None);
 		assert_eq!(trimmed.dropped, 0, "no base: the window withholds");

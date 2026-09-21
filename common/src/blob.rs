@@ -51,11 +51,10 @@
 //! themselves, so a hop that leaks them leaks nothing readable; the header
 //! is the part worth protecting, and TLS is what protects it.
 //!
-//! Clock skew is a federation-wide concern (`docs/talebox_federation.md`,
-//! "Risks and open questions"): a box whose clock is off by an hour cannot
-//! pull a blob, and the refusal says the number of seconds it was out by
-//! rather than "forbidden", because that is the only form of the message
-//! anybody can act on.
+//! Clock skew is a federation-wide concern: a box whose clock is off by an
+//! hour cannot pull a blob, and the refusal says the number of seconds it was
+//! out by rather than "forbidden", because that is the only form of the
+//! message anybody can act on.
 
 use std::path::Path;
 

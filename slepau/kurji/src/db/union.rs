@@ -27,7 +27,7 @@ use super::{
 impl DB {
 	/// **Adopts foreign facts, folds, and writes the row diff — one durable
 	/// transaction** ([`common::spine::Spine::union_facts_with`],
-	/// `docs/family_cutover.md` §4). Answers how many facts were new; a set
+	/// `docs/replication.md`, "Facts and union"). Answers how many facts were new; a set
 	/// already held lands nothing and leaves every table (and therefore
 	/// every answer) exactly where it was.
 	///

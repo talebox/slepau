@@ -81,7 +81,7 @@ red-first** against the blind cells, which were not weakened:
   removal meant nothing until it happened to reconnect. Each session now
   watches doc applications (`Node::doc_applied`) and closes itself when
   the doc in force no longer names its peer (name *and* key). The
-  contract was silent here; talebox_federation.md now says it out loud.
+  contract was silent here; `docs/family.md` now says it out loud.
   Pinned in `a_peer_removed_from_the_doc_does_not_keep_its_live_session`.
 
 The **second blind hunt** (`blob/tests/blind.rs`, the bytes plane: M2/M3

@@ -16,7 +16,7 @@
 //! set aside (`docs/family_services.md`, progra: the import runs once, as
 //! kurji's and chunk's ladders already do).
 //!
-//! **The facts face** (`docs/family_cutover.md` §3): [`adopt_facts`] lands
+//! **The facts face** (`docs/replication.md`, "Facts and union"): [`adopt_facts`] lands
 //! a cargo, folds the whole log and writes the row diff in **one**
 //! transaction ([`Spine::union_facts_with`]), then [`reload`] hands back
 //! the state the rows now say. The fold itself is `db::fold`.
@@ -262,7 +262,7 @@ pub fn reload(spine: &Arc<Spine>) -> Result<DB, String> {
 }
 
 /// Installs this box's fact key, when it has one, so every op committed
-/// from here on carries a proof (`docs/family_cutover.md` §2).
+/// from here on carries a proof (`docs/replication.md`, "Idempotence").
 ///
 /// **No `K_NODE` in reach is the test shape**, and a keyless spine takes
 /// unsigned facts on purpose; production always has the key, minted at

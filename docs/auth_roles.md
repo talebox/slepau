@@ -162,7 +162,7 @@ invite link."*
 The login app loses the Register tab. The invite landing
 (`Invite.svelte` — peek greets you by name, redeem lands you logged
 in) is the whole story of becoming a member, exactly as
-`talebox_family.md` M4 promised ("an invite link creates a member
+[the plan](talebox_plan.md) promised ("an invite link creates a member
 end-to-end with no admin touching a password").
 
 ## Decision 4 — promotion is a field flip, demotion is a revocation
@@ -226,7 +226,7 @@ end-to-end with no admin touching a password").
   serde-compat test gains the migration case; `tests/it` suites that
   register via the bootstrap arm keep working unchanged (fresh DBs).
 - **Docs**: `ui/auth.md` (desk, access matrix rows stay — the four
-  standings are unchanged), `talebox_family.md` workstream F wording.
+  standings are unchanged), `docs/talebox_plan.md`'s doors wording.
 
 ## Sequencing — each step pays alone
 

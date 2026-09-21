@@ -1,5 +1,5 @@
 //! **tavla's end of the fold lane** — where another box's transcripts become
-//! this box's log (`docs/family_cutover.md` §3, the facts face).
+//! this box's log (`docs/replication.md`, "Facts and union", the facts face).
 //!
 //! This is [`common::node::Intake`] for tavla: the node's door offers this
 //! box's log ([`Relay::facts_held`]), hands each wanted fact on as JSON

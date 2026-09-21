@@ -664,7 +664,7 @@ pub struct HighWater {
 
 /// **The floor a trim may drop to**, read off the heads live peers
 /// advertise right now (docs/replication.md, "Author marks, not
-/// high-waters"; docs/family_cutover.md §5).
+/// high-waters"; docs/persistence.md, "Checkpoints, deltas, trim").
 ///
 /// `floor` names an author only when **every** queried key has a believable
 /// head that names them, and the value is the *lowest* mark among those

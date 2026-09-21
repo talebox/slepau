@@ -90,7 +90,7 @@ const K_CHECKPOINTS: &str = "checkpoints";
 const K_BASE: &str = "base";
 /// Per-author counts of facts a trim has taken out of the log — the base
 /// [`Spine::marks`] adds the log's own count to, so a mark does not fall
-/// when the front of the log goes (docs/family_cutover.md §5).
+/// when the front of the log goes (docs/persistence.md, "Checkpoints, deltas, trim").
 const K_MARKS_DROPPED: &str = "oplog_marks_dropped";
 
 /// What [`Spine::open`] says when the file is held by a running box —
@@ -251,7 +251,7 @@ struct BaseRow<D> {
 /// keep-from the gate refused to drop: `mark_needed` is the highest ordinal
 /// among that author's withheld entries, i.e. the mark a live seal has to
 /// name before those facts may go. Nothing here is an error — a withheld
-/// trim is the system working (`docs/family_cutover.md` §5).
+/// trim is the system working (`docs/persistence.md`, "Checkpoints, deltas, trim").
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Trimmed {
 	pub dropped: usize,
@@ -844,7 +844,7 @@ impl<S: Schema> Spine<S> {
 	}
 
 	/// **The gate: drops each author's facts below `keep_from` *and* below
-	/// the live floor, and nothing else** (docs/family_cutover.md §5,
+	/// the live floor, and nothing else** (docs/persistence.md, "Checkpoints, deltas, trim",
 	/// docs/replication.md, "Author marks").
 	///
 	/// One walk counts each author's ordinal — the position of every entry
@@ -1039,7 +1039,8 @@ impl<S: Schema> Spine<S> {
 	/// Records a checkpoint cut at `seq`, in one durable transaction, and
 	/// answers it. **No trim**: a checkpoint is a base, not a gate — the seal
 	/// lane calls [`Spine::oplog_trim_marks`] once after this with the live
-	/// floor, so there is one trim and one gate (docs/family_cutover.md §5).
+	/// floor, so there is one trim and one gate (`docs/persistence.md`,
+	/// "Checkpoints, deltas, trim").
 	pub fn checkpoint_at(&self, seq: u64, time: u64) -> Result<Checkpoint, String> {
 		let err = |e: &dyn std::fmt::Display| e.to_string();
 		let cp = Checkpoint { seq, time };
@@ -1372,10 +1373,11 @@ mod tests {
 		);
 	}
 
-	/// **Marks gate the trim** (`docs/family_cutover.md` §5): A holds three of
-	/// anna's facts and one of john's, B holds only anna's first, so A's floor
-	/// from B's head is `{anna: 1, john: silent}` — after a checkpoint anna #1
-	/// goes, anna #2/#3 and john's stay, and A's marks still name all four.
+	/// **Marks gate the trim** (`docs/persistence.md`, "Checkpoints, deltas,
+	/// trim"): A holds three of anna's facts and one of john's, B holds only
+	/// anna's first, so A's floor from B's head is `{anna: 1, john: silent}`
+	/// — after a checkpoint anna #1 goes, anna #2/#3 and john's stay, and A's
+	/// marks still name all four.
 	/// A peer with no believable head withholds everything; no peers at all
 	/// (`None`) lets the checkpoint gate drop everything the base covers
 	/// behind the cut. The schema is [`Tally`], the model that folds over its

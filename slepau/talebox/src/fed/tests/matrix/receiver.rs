@@ -1,6 +1,6 @@
 //! Floor A, the live receiver: one fact crosses the real HTTP hop and both
 //! boxes fold it the same (`docs/replication.md`, "Facts and union";
-//! `docs/family_cutover.md` §3, C2).
+//! `docs/replication.md`, "Facts and union", C2).
 //!
 //! This module is the hop's landing spot. The shared scaffolding is
 //! [`super`]'s (`Box_`, `mesh`, `Seat`); a cell here should prove the

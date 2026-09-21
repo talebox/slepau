@@ -632,7 +632,7 @@ pub fn reload(spine: &Arc<Spine>) -> Result<DB, String> {
 }
 
 /// Installs this box's fact key, when it has one, so every op committed from
-/// here on carries a proof (`docs/family_cutover.md` §2).
+/// here on carries a proof (`docs/replication.md`, "Idempotence").
 ///
 /// **No `K_NODE` in reach is the test shape**, and a keyless spine takes
 /// unsigned facts on purpose; production always has the key, minted at pool

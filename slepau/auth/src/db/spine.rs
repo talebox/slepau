@@ -1629,7 +1629,7 @@ fn import_ops(roster: &DBAuthData) -> Vec<(String, Vec<Op>)> {
 /// The knobs among the ops-since fold back over the checkpoint's rows — an
 /// op that rode past the checkpoint is newer by construction, so it
 /// supersedes a checkpoint register of the same key and no counter needs to
-/// be carried on the row (`docs/family_cutover.md`, the recovery ladder).
+/// be carried on the row (`docs/persistence.md`, "Checkpoints, deltas, trim").
 fn ladder(conf: &'static Conf) -> (DBAuth, Vec<KnobRow>, Marks) {
 	let (data, ops, marks) = common::spine::boot::ladder_with_marks::<AuthSchema>(conf);
 	let AuthData {

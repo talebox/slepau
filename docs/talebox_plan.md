@@ -1,7 +1,7 @@
 # Talebox federation plan
 
-> **Status: chapters 1–3 built** ([talebox_family.md](talebox_family.md),
-> [talebox_federation.md](talebox_federation.md)); the mesh that grew out
+> **Status: chapters 1–3 built** ([the family](family.md),
+> [replication](replication.md)); the mesh that grew out
 > of them is [talebox_implementation.md](talebox_implementation.md). Of
 > the onboardings (item 12) tavla, lanli and progra live in `slepau/` and
 > dacru in `dacru/` today. The promises are enforced by
@@ -13,7 +13,8 @@
 > `prefix/service` owned by the node its prefix names. [The
 > family](family.md) made names **bare** and ownership the record's
 > `write`, and the clean strip refuses a `<prefix>/<service>` name
-> (`docs/family_cutover.md` C0.2). The record's own tables moved with it:
+> (the clean-install rule; `pool/src/head.rs`'s `Heads::check_name`). The
+> record's own tables moved with it:
 > `[nodes.x]` is `[boxes.x]` with `key`, `at`, `share`, `root`, `blind`,
 > `mobile` and `pin = ["dataset"]`, `[policy.default]` is
 > `[dataset_defaults]`, and `copies`/`spread`/`keep` are `blobs`/`facts`/

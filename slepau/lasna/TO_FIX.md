@@ -53,8 +53,8 @@ a regression. Because a TLS record starts `0x16` and a handshake line starts
 loopback round trip through the relay's own listener.
 
 Still true, and only a real deployment can close it: the doc's `addrs` vs.
-NAT (`docs/talebox_federation.md`, "Risks and open questions") is untested
-off localhost.
+NAT (`docs/family.md`'s Honesty — replication removes homing, not NAT) is
+untested off localhost.
 
 ### 2. Panic on single-label Host headers — FIXED
 
@@ -177,4 +177,4 @@ once per connection. Covered by
   two households behind NAT reaching each other through the relay,
   MTU/keepalive behaviour of a long-lived TLS control channel over a real
   link, and the doc's `addrs` matching what a peer can actually dial
-  (`docs/talebox_federation.md`, "Risks and open questions").
+  (`docs/family.md`'s Honesty — replication removes homing, not NAT).

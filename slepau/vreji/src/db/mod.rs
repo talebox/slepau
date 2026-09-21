@@ -62,7 +62,7 @@ pub fn path() -> Option<PathBuf> {
 }
 
 /// Installs this box's fact key, when it has one, so every fact committed
-/// from here on carries a proof (`docs/family_cutover.md` §2). A `K_NODE`
+/// from here on carries a proof (`docs/replication.md`, "Idempotence"). A `K_NODE`
 /// in reach that is unreadable is neither shape — a keyless test spine or a
 /// signing box — and is fatal, exactly as chunk's and auth's boot have it.
 fn sign_facts(spine: &Spine) { sign_facts_at(spine, Path::new(pool::K_NODE.as_str())); }
@@ -207,7 +207,7 @@ mod tests {
 		assert!(spine.fold().is_empty());
 	}
 
-	/// **The box key rides boot** (`docs/family_cutover.md` §2): with a
+	/// **The box key rides boot** (`docs/replication.md`, "Idempotence"): with a
 	/// `K_NODE` in reach the spine signs what it commits and refuses an
 	/// unsigned fact, which is the production shape the keyless tests
 	/// deliberately do not cover.

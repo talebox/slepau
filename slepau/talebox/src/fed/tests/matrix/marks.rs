@@ -1,7 +1,7 @@
 //! Floor A, the marks gate: a checkpoint drops an author's facts only down
 //! to what every live peer's own seal already covers
 //! (`docs/replication.md`, "Author marks, not high-waters";
-//! `docs/family_cutover.md` §5, C3).
+//! `docs/persistence.md`, "Checkpoints, deltas, trim", C3).
 //!
 //! The same story the common unit tells (`spine::tests::marks_gate_the_trim`),
 //! but the floor is read off **real `Heads`**: two in-process boxes, B's

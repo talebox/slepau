@@ -1,6 +1,6 @@
 //! The exit hatch, through the node binary.
 //!
-//! `docs/talebox_family.md` workstream D writes the commands as `talebox
+//! `docs/talebox_recovery.md`'s exit hatch is typed as `talebox
 //! export …`, `talebox verify …` — not `pool export …`. That is a promise
 //! about *this* binary, so it is checked against this binary: the
 //! subcommands are `pool::cli::Cmd` flattened, and a round trip through

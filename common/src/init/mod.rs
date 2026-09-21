@@ -80,8 +80,8 @@ pub fn pool() -> Option<&'static Pool> {
 ///   twice.
 ///
 /// Cloning a node from another node is the pool's job now: `export` /
-/// `import`, or recovery from a head (`docs/talebox_family.md`,
-/// workstreams B and C). If a URL-seeded boot is ever wanted again it is
+/// `import`, or recovery from a head (`docs/talebox_recovery.md`). If a
+/// URL-seeded boot is ever wanted again it is
 /// `Conf::var(service, "DB_INIT")` and a real endpoint, decided then.
 pub async fn init<T: DeserializeOwned + Default>(conf: &Conf) -> T {
 	init_at(&conf.db_path, pool(), &conf.pool_dataset)

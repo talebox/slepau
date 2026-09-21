@@ -103,7 +103,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		shutdown_rx.clone(),
 	));
 
-	// The facts face (`docs/family_cutover.md` §3): the union lane finds
+	// The facts face (`docs/replication.md`, "Facts and union"): the union lane finds
 	// lanli's spine here and lands cargoes through it. Unconditionally, not
 	// only on a box that owns the dataset — the record's answer is the
 	// runtime lane's, and an intake registered off a doc read at build time

@@ -1,8 +1,8 @@
 //! **The node.** Every slepau's router in one process, the web dist inside
 //! it, the federation wire, and the exit hatch's CLI on the front.
 //!
-//! This is a *packaging* crate and nothing else (`docs/talebox_family.md`,
-//! workstream E point 1): the services stay exactly the crates they are,
+//! This is a *packaging* crate and nothing else (`docs/talebox_release.md`):
+//! the services stay exactly the crates they are,
 //! keep their own ports, and read the same config. `main.rs` per service
 //! still exists and still works — the dev loop runs those. `src/main.rs`
 //! here is the clap surface over this library, and the release artifact is

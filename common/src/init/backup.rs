@@ -501,8 +501,8 @@ async fn seal<T: Serialize>(
 }
 
 /// **The seal lane's floor** — what a checkpoint's trim may drop to,
-/// read off the heads live peers advertise right now
-/// (`docs/replication.md`, "Author marks"; `docs/family_cutover.md` §5).
+/// read off the heads live peers advertise right now (`docs/replication.md`,
+/// "Author marks"; `docs/persistence.md`, "Checkpoints, deltas, trim").
 ///
 /// Live names are mapped through the record in force
 /// ([`crate::node::doc`]) and the node's own liveness

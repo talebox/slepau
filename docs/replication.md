@@ -11,7 +11,7 @@ is a policy rather than a law.
 > with the record — author marks on every seal, the live two-lane receiver
 > (a member-writable dataset folds at any member door, a one-writer dataset
 > keeps its mailbox), the matrix cells that converge two in-process boxes
-> (`docs/family_cutover.md` C0–C4; `docs/timeline.md` §2). Everything it
+> (C0–C4, 2026-09-11/12; `docs/timeline.md` §2). Everything it
 > builds on is already in the tree — `client::journal`, `client::union`,
 > `slepau/talebox/src/union.rs`, `common::spine`,
 > `common::init::backup`, `pool::rendezvous`, `common::gossip` — which is
@@ -67,6 +67,14 @@ chunk's dispatch (`union/pickup|offer|cargo|registers|blobs`); the
 node-to-node hop lives on `/pool/union/{offer,cargo,gossip}`. None of it is
 a fifth wire message: the control plane stays 4 KB, and facts ride the hop
 blobs already built.
+
+Adoption is **one transaction**: a cargo's facts append, fold and write
+the schema's row diff in a single durable commit (`Spine::union_facts_with`),
+so a crash between the log and the rows can never leave rows behind the
+log — the fold is the log's, not a second write. Witness:
+`common/src/spine/facts.rs:the_rows_land_with_the_facts_in_one_transaction`
+(a reopen finds the rows already folded) and `docs/family_services.md`'s
+seam checklist, item 4.
 
 A fact can be handed to any door — writes are local first — and on a
 dataset that names one writer, any other box carries the fact to the
@@ -206,6 +214,15 @@ The windows this buys and costs are named in Honesty, below.
 - **Placement, heal, scrub, claims and the budget** do not change. They
   were always about bytes and address math (`Doc::serving_holders`,
   `pool::rendezvous`), and bytes are still bytes.
+- **Remote holders claim and pull over HTTP.** A placement is
+  `POST /pool/claim`; the holder fetches the bytes itself
+  (`GET /pool/blob/{address}`) and re-derives the address before writing
+  them, so a blind holder verifies every byte it stores;
+  `GET /pool/holds/{address}` is the census, no bytes
+  (`slepau/talebox/src/blob.rs`). A heal pass measures against the
+  record's **default** policy — a blob does not carry the dataset it was
+  sealed under — so a stricter per-dataset override is topped up by its
+  next seal, never by heal (`slepau/talebox/src/heal.rs`).
 - **The stage is one box's local posture, never a second writer.** Its job
   was "apply a write this box doesn't own, provisionally". On a dataset
   with several writers every replica may fold, so there is nothing special
@@ -213,8 +230,8 @@ The windows this buys and costs are named in Honesty, below.
   carries it. A dataset that names one writer keeps the fence *and* the
   third answer: a box that cannot reach the pen may still stage the write
   (`common/src/stage.rs` — the Pi at the campsite, `slepau/chunk/src/serve.rs`),
-  opt-in via `TALEBOX_STAGE`; C4 removed the multi-writer half's
-  reachability (`docs/family_cutover.md` C4 item 3).
+  opt-in via `TALEBOX_STAGE`; the multi-writer half's reachability is
+  gone (C4, 2026-09-12).
 - **Checkout and demotion replay move a pen that still exists.** A
   multi-writer dataset has no pen to move, so the *multi-writer* reading of
   checkout and demotion retires; a one-writer dataset keeps the fence, the
@@ -268,8 +285,8 @@ function of the record and the address, not of local state.
 > wiped and a `family.md`-era record was signed once (`docs/timeline.md`
 > §0). The steps below are kept as the build order they became: 1–6 landed
 > in the record waves (2026-09-10 → 2026-09-11), and step 7's homing half
-> landed 2026-09-12 (C4, `docs/family_cutover.md`), with
-> `stage`/`demote`/`fenced` kept for the one-writer path (C4 item 3).
+> landed 2026-09-12 (C4), with
+> `stage`/`demote`/`fenced` kept for the one-writer path.
 
 0. **These two documents.** The shape gets argued with on paper first.
 1. **Record fields.** Add `facts` / `blobs` / `write` / `history` and the

@@ -1,5 +1,5 @@
 //! **The writer's door, and the carrier's** (`docs/family_services.md`,
-//! "samn — the antenna keeps its pen"; `docs/family_cutover.md` §3).
+//! "samn — the antenna keeps its pen"; `docs/replication.md`, "Facts and union").
 //!
 //! samn's dataset names one writer, so on the wire the union verb is a
 //! mailbox and the carrying is cutover's

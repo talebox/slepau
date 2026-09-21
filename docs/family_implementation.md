@@ -6,8 +6,9 @@ then waves of agents with disjoint write sets.
 
 > **Status: Waves 0–3 landed 2026-09-11; the live receiver (C1/C2) and
 > C4's routing deletions landed 2026-09-12** (`stage`/`demote`/`fenced`
-> stayed for the one-writer path, C4 item 3) — `docs/family_cutover.md`'s
-> wave map carries the run status and `test fed --m1` was green through
+> stayed for the one-writer path — `docs/replication.md`, "The pool under
+> replication") — `docs/testing.md`'s two-node row carries the run
+> status, and `test fed --m1` was green through
 > the receiver and both directory checks. Wave 0 put the record's
 > vocabulary in code (`c7ff2fd4`), Wave 1
 > moved each subsystem onto the new fields, Wave 2 proved the fold pure
@@ -256,5 +257,6 @@ why; anything the design docs got wrong.
   ceremony's shape, and the symmetric *family key* (`keys/family.k`) —
   the root key is public and named the family; the family key is the
   secret and keeps its name.
-- `docs/talebox_federation.md`'s wire and pool workstreams: the record
-  changes what the wire carries, not how it carries.
+- The wire and pool workstreams: the record changes what the wire
+  carries, not how it carries (`docs/family.md`, "What this supersedes,
+  and what stays").

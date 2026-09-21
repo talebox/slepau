@@ -259,7 +259,7 @@ pub struct DatasetPolicy {
 	/// exactly one named writer) and `doc show`/`doc diff` spell it back,
 	/// but the live receiver offers facts among every live member whatever
 	/// it says — more copies than promised, never fewer. Narrowing the
-	/// offer set to the count is G3 (`docs/family_cutover.md` §9).
+	/// offer set to the count is G3 (`docs/timeline.md` §2).
 	pub facts: Width,
 	/// How widely the dataset's bytes are placed, counted in households.
 	pub blobs: Width,

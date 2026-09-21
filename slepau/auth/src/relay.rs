@@ -16,9 +16,10 @@
 //! ## What an adoption leaves behind
 //!
 //! [`DBAuth::absorb_facts`] lands the log and the row diff in one redb
-//! transaction (`docs/family_cutover.md` §4), then swaps the in-memory DB for
-//! the fold. What is left is the running box's half: the same projections
-//! `serve.rs::build` writes at boot ([`AuthRelay::project`]) and one resource
+//! transaction (`docs/replication.md`, "Facts and union"), then swaps the
+//! in-memory DB for the fold. What is left is the running box's half: the
+//! same projections `serve.rs::build` writes at boot ([`AuthRelay::project`])
+//! and one resource
 //! ping — so a live adoption leaves the box exactly as a reboot onto the new
 //! log would. The knob registers are one of those projections: the folded
 //! family rows become `knobs.json` ([`crate::knobs::publish`]), and auth's

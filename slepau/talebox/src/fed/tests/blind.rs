@@ -1,7 +1,7 @@
 //! Floor A's **blind cells** — authored under AGENTS.md's blind rule.
 //!
 //! Everything in this file asserts what the *contract* says should happen
-//! (docs/talebox_federation.md, docs/talebox_family.md, docs/offline.md,
+//! (docs/family.md, docs/replication.md, docs/offline.md,
 //! docs/promises.toml), written by an author who has not read the
 //! implementation. A red cell here is a finding — either the code broke a
 //! promise or a doc lied — and is never "fixed" by weakening the assertion.
@@ -11,8 +11,8 @@ use super::*;
 // ── the doc: verification edges ────────────────────────────────────────
 
 /// "TOML body, signed by the root key over a domain-separated byte
-/// payload" and "tampered doc refused" (talebox_federation.md, workstream
-/// A). A doc signed by the wrong root, and a genuine doc whose body was
+/// payload" and "tampered doc refused" (the doc format, `docs/family.md`
+/// §The record). A doc signed by the wrong root, and a genuine doc whose body was
 /// edited after signing, must both bounce — and neither may move the
 /// epoch fence.
 #[tokio::test]
@@ -64,7 +64,7 @@ async fn a_doc_the_root_did_not_sign_is_refused_wrong_key_or_tampered_body() {
 
 /// "each node persists its highest-seen epoch (`<pool>/fed/epoch.json` …)
 /// and refuses lower docs — without that byte the control plane has a
-/// replay attack" (talebox_federation.md, workstream A item 2). The doc in
+/// replay attack" (the epoch fence, `docs/family.md` §The record). The doc in
 /// force must stand.
 #[tokio::test]
 async fn a_lower_epoch_doc_is_refused_and_the_doc_in_force_stands() {
@@ -91,9 +91,10 @@ async fn a_lower_epoch_doc_is_refused_and_the_doc_in_force_stands() {
 }
 
 /// "Node names are **one quint**, derived from the node key"
-/// (talebox_federation.md, M0 table). A doc that enrolls a key under a name
-/// its key does not derive must never take force — whichever gate refuses
-/// it (signing or acceptance), refuse it something must.
+/// (the name-off-its-key rule, `docs/family.md` §The record). A doc that
+/// enrolls a key under a name its key does not derive must never take force
+/// — whichever gate refuses it (signing or acceptance), refuse it something
+/// must.
 #[tokio::test]
 async fn a_doc_naming_a_node_off_its_key_never_takes_force() {
 	let mut a = Box_::new("blind_wrong_name_a");
@@ -206,7 +207,8 @@ async fn the_write_names_the_owner_and_a_dataset_the_doc_does_not_name_is_local(
 // ── heads: the high-water promises ─────────────────────────────────────
 
 /// "Head high-water … lower heads refused. … a stale or malicious holder
-/// can delay a dataset, never rewind it" (talebox_family.md, workstream B).
+/// can delay a dataset, never rewind it" (the head high-water,
+/// `docs/talebox_plan.md` §"Storage plane — the pool").
 #[tokio::test]
 async fn a_head_below_the_high_water_is_refused_and_nothing_rewinds() {
 	let mut a = Box_::new("blind_rollback_a");
@@ -230,7 +232,7 @@ async fn a_head_below_the_high_water_is_refused_and_nothing_rewinds() {
 
 /// "The wire gets loss tests (dropped, reordered, duplicated messages)"
 /// and "re-syncs heads by high-water comparison, not by replay"
-/// (talebox_federation.md). At-least-once delivery must be harmless: the
+/// (the wire, `docs/family.md`). At-least-once delivery must be harmless: the
 /// same head twice never rewinds anything, and news arriving with a gap in
 /// `seq` still lands — heads are snapshots, not a log. (Whether the
 /// duplicate answers Ok or a refusal the docs don't say, so neither is
@@ -258,7 +260,7 @@ async fn a_duplicated_or_gapping_head_never_rewinds_and_later_news_still_lands()
 }
 
 /// "receiver runs `Heads::accept` against the doc's enrolled keys"
-/// (talebox_federation.md, workstream B item 4). A head signed by a key no
+/// (the wire, `docs/family.md`). A head signed by a key no
 /// doc ever enrolled proves nothing, however good the signature.
 #[tokio::test]
 async fn a_head_signed_by_a_key_the_doc_never_enrolled_is_refused() {
@@ -317,7 +319,7 @@ async fn a_dataset_name_is_one_bare_segment_and_the_old_prefix_spelling_is_refus
 // ── the wire's receipt path ────────────────────────────────────────────
 
 /// "a lower-epoch peer is answered with the newer doc (fencing by
-/// delivery)" (talebox_federation.md, workstream B item 1). A beacon
+/// delivery)" (the wire, `docs/family.md`). A beacon
 /// wearing epoch 1 at a node holding epoch 2 must come back carrying the
 /// epoch-2 doc.
 #[tokio::test]
@@ -339,7 +341,7 @@ async fn a_stale_beacon_is_answered_with_the_newer_doc() {
 }
 
 /// "`Head` over the wire hits the same high-water refusals as local"
-/// (talebox_federation.md, workstream B test list) — and "heads propagate
+/// (the wire, `docs/family.md`) — and "heads propagate
 /// and refuse rollback" (M1 acceptance): forward news over the wire lands,
 /// a rollback over the wire does not.
 #[tokio::test]
@@ -369,7 +371,7 @@ async fn a_wire_head_hits_the_same_rollback_refusal_as_a_local_one() {
 }
 
 /// "**`Doc`** — pushed on signing; receiver verifies, persists, fences"
-/// (talebox_federation.md, workstream B item 2). Verifies comes first: a
+/// (the wire, `docs/family.md`). Verifies comes first: a
 /// forged doc on the wire moves nothing, and the genuine one that follows
 /// both fences and persists.
 #[tokio::test]
@@ -442,7 +444,7 @@ async fn a_node_removed_from_the_doc_loses_its_say_but_its_history_stands() {
 	);
 }
 
-/// "The doc is the CA" (talebox_federation.md, workstream B item 1) read
+/// "The doc is the CA" (the wire, `docs/family.md`) read
 /// with promise 17, "revocation is honest; live sockets drop on the wire's
 /// word": a peer the doc in force no longer enrolls cannot keep the
 /// session its old enrollment opened. The handshake refuses an unenrolled

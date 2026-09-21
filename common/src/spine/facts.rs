@@ -166,7 +166,7 @@ impl Proof {
 /// that signs its heads, proves it on the wire and authorizes a blob pull,
 /// under a fourth domain string.
 ///
-/// `docs/family_cutover.md` §2 named [`pool::head::NodeKey`] for this, but
+/// `docs/replication.md`, "Idempotence" named [`pool::head::NodeKey`] for this, but
 /// that type signs heads and only heads (its secret is private to `pool`,
 /// and `pool` has no business learning the fact lane); the wire and blob
 /// planes each grew their own newtype over the same bytes for exactly this
@@ -501,7 +501,7 @@ impl<S: Fold> Spine<S> {
 
 	/// **Whether this fact may enter the log.** A proof must verify against
 	/// the fact's own author and op; a spine with a signer installed
-	/// (`docs/family_cutover.md` §2's production shape) refuses an unsigned
+	/// (`docs/replication.md`, "Idempotence"'s production shape) refuses an unsigned
 	/// fact outright, while a keyless spine — tests — takes one, which is
 	/// why [`Fact::new`] still works there.
 	///
@@ -722,7 +722,7 @@ impl<S: Fold> Spine<S> {
 
 	/// **The author's next local counter**: one past the highest of their
 	/// facts this log holds — auth's `Stamped.counter` pattern
-	/// (`docs/family_cutover.md` §2), raised to the spine because a
+	/// (`docs/replication.md`, "Idempotence"), raised to the spine because a
 	/// write-after-seeing must sort after what it saw, on any box.
 	///
 	/// The generic spine cannot read a counter out of `S::Op`; it does not

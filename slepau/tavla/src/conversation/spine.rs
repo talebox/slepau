@@ -1151,7 +1151,7 @@ fn next_counter(
 }
 
 /// Installs this box's fact key, when it has one, so every op committed
-/// from here on carries a proof (`docs/family_cutover.md` §2). A `K_NODE`
+/// from here on carries a proof (`docs/replication.md`, "Idempotence"). A `K_NODE`
 /// in reach that is unreadable is neither shape — a keyless test spine or a
 /// signing box — and is fatal, as chunk's, zarci's and vreji's boots have
 /// it. Answers the box's name when a key was installed.
@@ -1590,7 +1590,7 @@ mod tests {
 		assert!(spine.fold().conversations.is_empty());
 	}
 
-	/// **The box key rides boot** (`docs/family_cutover.md` §2): with a
+	/// **The box key rides boot** (`docs/replication.md`, "Idempotence"): with a
 	/// `K_NODE` in reach the spine signs what it commits and refuses an
 	/// unsigned fact — the production shape the keyless tests deliberately
 	/// do not cover.

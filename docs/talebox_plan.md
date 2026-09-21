@@ -5,8 +5,9 @@
 > of them is [talebox_implementation.md](talebox_implementation.md). Of
 > the onboardings (item 12) tavla, lanli and progra live in `slepau/` and
 > dacru in `dacru/` today. The promises are enforced by
-> `docs/promises.toml`; promise 16 (notifications) is the one with nothing
-> built behind it. This is the vision and the vocabulary, kept as written.
+> `docs/promises.toml`; notifications (promise 16) are built since
+> 2026-09-07, with only the phone legs pending. This is the vision and the
+> vocabulary, kept as written.
 >
 > **One vocabulary change since writing:** a dataset is no longer
 > `prefix/service` owned by the node its prefix names. [The

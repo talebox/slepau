@@ -3,7 +3,8 @@
 > **Status: F0 (the record a client can hold), F1 (the store and the
 > boot ladder), F2 (the `conn` split), F3 (target-first dialing), F4
 > (the renewal walk), F5 (the app boots key-first) and F6 (multi-family
-> and the chrome) built 2026-09-11; F7 not.** It owns the row
+> and the chrome) built 2026-09-11; F7 (the address road's last
+> spellings) built 2026-09-12.** It owns the row
 > `docs/timeline.md` §5 gives it: the client core (`client/`) and the app
 > (`app/`) — key-first boot, the record cache, dialing and failover,
 > sessions, and what retires from `conn`. `docs/family.md` and

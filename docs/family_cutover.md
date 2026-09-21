@@ -1,6 +1,7 @@
 # The cutover — strip, envelope, receiver, then the ground it clears
 
-> **Status: C0–C3 built and green (2026-09-11); C4 not started.** It
+> **Status: C0–C4 built and green — C4's deletions landed 2026-09-12;
+> the full `test fed` run is what is owed (swept 2026-09-21).** It
 > owns the row `docs/timeline.md` §5 gives it: the compatibility strip
 > list, the fact envelope, the live receiver, the one-writer mailbox,
 > marks→GC, then the deletions. C0 (the strip), C1 (the envelope and the

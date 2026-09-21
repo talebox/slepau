@@ -129,106 +129,111 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
 
 ---
 
-## 2. Where we stand (2026-09-11, evening)
+## 2. Where we stand (2026-09-21, swept at `bd271ec0`)
 
-- **Built and proven:** record and policy vocabulary (`c7ff2fd4`), pool
-  placement in households and dialable doors (`4c4937ef`), the pure fold
-  and per-author marks (`5af0f19e`), chunk's and auth's folds with
-  deterministic conflict copies and a roster fold (`459c9f2f`,
-  `08228638`), join/first-boot/safety on the new words (waves 1c–1e).
-  Matrix floor A carries the engine cells; full workspace tests are green.
-- **The cutover landed (C0–C3, `e9b4f5fd`…`e953ec17`):** the clean strip
-  removed every pre-`family.md` reader (see below); facts carry a
-  committing-box proof (`talebox-fact-v1`) and adopt in one transaction
-  with their rows; the live union hop has two lanes — a member-writable
-  dataset folds at any member through chunk's `Relay` and auth's
-  `AuthRelay`, a one-writer dataset keeps the mailbox — and the beacon
-  tick sweeps facts; sealed heads carry per-author marks and the live
-  floor gates every trim (`oplog_trim_marks`), with a matrix cell for it.
-- **Discovery landed (W1–W7):** every box answers `GET /f/<root>` with its
-  signed record and accepts a successor by the one `Succession` rule;
-  listing is opt-in and the publisher puts each epoch at
-  `TALEBOX_DIRECTORY_PUBLISH`; reach cards (`talebox-reach-v1`) ride
-  beacons, cache per box key, and repair a dead seed as addresses to dial;
-  the directory carries cards at `/f/{key}/at`; a moved address costs no
-  epoch (matrix `address_moves`); invites are `{root, secret, at?}` and
-  fold as pending facts (W5/W6, the live join cell green); and a box with
-  no road of its own composes its relay into the card (W7).
-- **The client landed (F0–F6, 2026-09-11):** `client::record`
-  verifies and projects the signed record and renders the family name;
-  `client::family` holds `families/<hex root>/…`, boots from a directory
-  or a cached record with the rollback/fork fence, and answers the pure
-  dial plan (seed, then card, then relay). `client::conn` now walks that
-  plan itself — F2 split it, F3 gave it the key-first dial and failover,
-  F4 the per-box renewal walk — and the app boots key-first (F5) with a
-  family list, a switcher and the spoken name on the status surface (F6).
-  Only F7's residue and promise reconciliation remain.
-- **Stripped by C0 (landed 2026-09-11):** the compatibility surfaces
-  waves 0–3 carried for **pre-`family.md`** data — the record's
-  old-spelling mirror and its tests, the in-band marks key inside
-  `Applied` (and its custom serde), head formats 1–2, the
-  `K_PUBLIC`/`K_SECRET` session path and `K_PRIVATE`, `Doc::owner_of_prefix`
-  and `owner_of`'s prefix fallback, legacy dataset names, `Cargo`'s
-  `Entry` default, the plaintext-backup boot rung. `Doc::owner_maps`
-  stays — its override half is the live single-writer authority
-  (`Heads::bind_owners` → `entitled`). **The current-format readers
-  stay** — they are the compatibility floor named in the clean-install
-  rule.
-- **Unbuilt, in the order the plans name:** the client's residue (F7:
-  the last old spellings, the promise reconciliation, and the three real
-  lanes once at the cutover's deletion seam), the
-  deletions (C4: prefix routing/`foreign()`/page 307s/`CLAIM_HOME`, with
-  promises 2/6/11/17 restated — gated on `test fed`/`test e2e`/`test app`),
-  kurji's bytes reads/307s (S0+S1 landed: originals sealed into the pool,
-  the address on the record), W8's
-  lane checks/catalog/statuses, G8's day-one work, and the camping trip.
-- **The services folded (waves 1–4, 2026-09-11):** vreji, zarci, the knobs,
-  progra, tavla, lanli, kurji's records and samn's writer-only log are live
-  (`docs/family_services.md`); kurji's bytes half is S0–S3 (originals
-  sealed into the pool, reads materializing or answering a one-hop 307,
-  a delete evicting a pool-backed store copy); its `fold_over` and a
-  disk-pressure trim are owed.
-- **Still open from before this plan** (owned by their own ledgers):
-  the robustness review's named residuals (the webview pixels lane is
-  planned in `docs/app_testing.md`; the voice audit landed with seven
-  named violations; the cross-box
-  revocation leg waits on a lane run), `promises.toml`'s pendings
-  (notably 16's phone-join leg), the kernel-mount and dock-birth
-  checklist, and the per-area `TO_FIX.md` ledgers. Phases 0–4 of
-  `docs/robustness_2026-09-06.md`, the kurji views/hardening waves and
-  `dacru`'s M4 are built.
-- **The family range has two committed reviews.** The 2026-09-11 pass
-  (its ledger retired; the Q1–Q12 findings are closed or restated here)
-  read the admission predicate copied into eight relays, restored marks
-  seeded by auth only, the seal lane's corpus-sized `marks()`, the fold's
-  order rule repeated in all eight services. Q1–Q8 landed 2026-09-12;
-  Q11 (doc claims the code doesn't hold) and Q12 (the warm-cache warning
-  gate) are answered; Q10's directory door cost is paid (an in-memory
-  index and the per-IP governor; the three oversized files still split on
-  next touch); Q9 is closed but for the `Result<_, String>` burn-down.
-- **`docs/code_review_2026-09-12.md` (pass 1) came back with no highs:**
-  F3 (`media_get`: one `MediaGet` extractor, the S2 arms out) and F4 (ten
-  doors, one `governor` builder in `common`) closed 2026-09-12
-  (`512178e1`, `5a494bb2`). **`docs/code_review_2026-09-12b.md` (pass 2)
-  found 5 medium/7 low;** all code findings are fixed — the drill's second
-  spelling and eviction asking `Pool::can_restore` (`2796e140`), one
-  verdict module, a lock diet, an all-twin undo and one log open
-  (`33ce3647`, `93614a12`). Still open: one `Result<_, String>` in
-  `blobs::materialize`, W8's owed `test fed` matrix row, and the audit's
-  seven named sentences.
-- **C4's deletions landed 2026-09-12:** prefix routing, `foreign()` and
-  page 307s are gone (`/x/{id}` resolves locally; a blob's holder is the
-  only 307), and the home claim went down to its `node` claim kind, its
-  picker and its config row — promises 11/2/6 restated (`c9129b9b`,
-  `18ad25b4`, `0fed6d34`). One-writer `stage`/`demote` stay, per
-  `replication.md` step 7.
-- **The gaps that still cost real money:** kurji's `fold_over` (the
-  snapshot road is built; the ordering witness is the work) and its
-  disk-pressure trim, G3's offer set, and the day-one robustness work
-  still owed (the webview lanes and the voice audit, G8). The engine and discovery are live and matrix-proven;
-  everything else is disciplined work the docs already specify.
+> **This section replaced 2026-09-11's, which was 104 commits stale.** Every
+> line below was re-grepped against the tree on 2026-09-21 by six read-only
+> passes (engine and doors, services, web/UI, notes and dacru, lanes and
+> banners, the app). Where a doc's own banner disagreed with the tree, the
+> banner was corrected in the same sweep — `docs/replication.md`,
+> `docs/family_cutover.md`, `docs/family_client.md`, `docs/auth_super.md`
+> and `docs/talebox_plan.md`'s promise-16 line all lied in one direction.
 
----
+- **The engine, the record and the doors are live and matrix-proven.**
+  Facts union and fold at every member — chunk's `Relay`, auth's
+  `AuthRelay` — a one-writer dataset keeps the mailbox (`lane()`,
+  `slepau/talebox/src/union.rs:158-164`), a fact carries its committing
+  box's proof and adopts in one transaction with its rows, and sealed
+  heads carry per-author marks, with the live floor gating every trim
+  (`oplog_trim_marks`; matrix `trim_keeps_the_fold`). Floor A carries 25
+  cells plus the `#[ignore]`d floor-C soak (`test matrix`,
+  `test matrix --soak N`); the fork, the ceiling band and the ownership
+  guard have theirs (`fed/tests/matrix.rs:126,223,267`).
+- **The cutover is complete (C0–C4).** Prefix routing, `foreign()` and
+  page-level 307s are gone — `/x/{id}` resolves locally and a blob's
+  holder is the only 307 left (`slepau/talebox/src/web/tests.rs:353,505,641`).
+  One-writer `stage`/`demote` and `common::fenced` **stay**: they are the
+  path `docs/replication.md` step 7 keeps. **One legacy reading
+  survives:** `DATASET_ALIASES = [("media","kurji")]`
+  (`common/src/conf.rs:89`) and the `<node>/<service>` tail (`:100`),
+  reached in production at `slepau/talebox/src/fed/node.rs:674,1377` — so
+  G1's "refused, not migrated" holds for the record's names and not yet
+  for dataset names.
+- **Discovery landed (W1–W8).** Every box answers `GET /f/<root>` with its
+  signed record and takes a successor by the one `Succession` rule;
+  reach cards ride beacons and repair a dead seed; the directory carries
+  cards, pages under a per-IP governor, and answers a bare key (W8's lane
+  checks landed 2026-09-12). What is owed is the **full `test fed` run** —
+  none has completed since 2026-09-11 (`docs/testing.md:115`).
+- **The client landed (F0–F7).** `client::record` verifies and projects
+  the signed record; `client::family` boots from a directory or a cached
+  record behind the rollback/fork fence; `client::conn` walks the dial
+  plan itself (seed, card, relay) with per-box renewal and failover. F7's
+  residue — the address road's last spellings — landed 2026-09-12
+  (`598e282d`); what remains in this lane is the *install* proof, G5's
+  `--bundled` lane.
+- **The services folded (waves 1–4), and then some.** vreji, zarci, the
+  knobs, progra, tavla, lanli, kurji's records and samn's writer-only log
+  are live (`docs/family_services.md`); kurji's bytes half is S0–S3 —
+  reads materialize from the pool or answer a one-hop 307, and a delete
+  may evict a store copy the pool can restore. Since: **lanli and progra
+  ride every node** by default (`633568e3`, `scripts/build.nu:21`), and
+  **kurji gained a text/pdf converter** (`636c3862`: `pdftotext`, a
+  whole-document `type=text/plain` read, `x-doc-pages` on document
+  answers; `docs/kurji_planner.md:709,953`).
+- **The note is fields (2026-09-16, fourteen commits).** The grammar lives
+  in one crate (`notci`): line 1 is the title, the claim rides the tail
+  block, and chunk, dacru's mount, the client, the app and the web all
+  speak v2 (`docs/notes.md`). The wave retired dacru's twin and the pin
+  test — the old "Rust twice" is Rust once.
+- **tavla is built (P1–P9, 2026-09-16–17).** The room's verbs and doors,
+  the transcript and its views, the drawer's search, files in the composer
+  (bytes to kurji, ids in the message) and the context wall. §12 of
+  `docs/tavla.md` owns what is honestly left; its one red — a `drop` that
+  would empty a view — is carried `#[ignore]`d awaiting the product call
+  (`docs/matrix.md`, the 2026-09-16 blind hunt).
+- **The app and the islands.** The shell boots key-first (the static
+  first-run copy still says "Home address" and `shell.js` relabels it —
+  the pixels lane is what would catch a drift), keeps the journal, the
+  mirror and the drain order, and raises notifications from Rust; the
+  islands, the chrome, the gears and the atlas are built (`docs/ui/*`).
+  Owed here: lane 3's pixels and the `--bundled` lane.
+- **Health, honestly.** `cargo check --workspace --all-targets` compiles
+  with **three unused-import warnings** (`tavla`'s
+  `conversation/markdown/mod.rs:3`, `chunk/src/db/dbchunk.rs:8`, `auth`'s
+  `ends/mod.rs:580`) — against `best_practices.md` §9's "fix it or
+  `#[allow]` it with the reason". `cargo nextest run --workspace` is
+  **3318 tests: one deterministic red** —
+  `dacru world::tests::the_incremental_rebuild_lands_where_the_full_one_does`
+  (`dacru/src/world.rs:3336`; named in `docs/notes.md:9`, unfixed) — and a
+  **load-flaky tail** in `talebox::it`
+  (`one_binary::a_notes_image_survives…`,
+  `tavla_blind::an_upstream_that_never_streams…`,
+  `tavla_blind::the_transcript_view_is_seq…`), each passing alone and
+  recorded green in `docs/matrix.md`. 2026-09-11's "full workspace tests
+  are green" was false.
+- **Unbuilt, in the order the plans name:** `Fold::fold_over` — kurji's
+  and every schema but auth's, so no non-auth op-log trims behind a
+  checkpoint (`common/src/spine/seal.rs:407-420`; only `AuthSchema`
+  implements it) — and a disk-pressure trim; the base a restored spine
+  never installs (`common/src/spine/mod.rs:350`); G3's `facts = N` offer
+  narrowing (`common/src/federation.rs:255-262`); zarci's events door and
+  its savefile-row migration; samn's `Intake`; floor B (real boxes,
+  per-link weather, drivers — `test matrix --cell` still refuses); the
+  pin's mechanism; G8's day-one work (lane 3's pixels, the voice audit's
+  seven named sentences, the `family.tale` report line); then the camping
+  trip.
+- **Unproven by lane:** a full `test fed` (none since 2026-09-11), floor
+  B (never built), the `--bundled` app lanes, three-box K−1 recovery,
+  cross-box revocation, and the Android/iOS halves — exactly the named
+  absences in `docs/promises.toml` (1, 3, 4, 11, 13, 15, 16×3, 17, 18).
+- **The reviews.** The 2026-09-11 pass is closed but for the
+  `Result<_, String>` burn-down; pass 1 (F1–F7) and pass 2 (F8–F19) are
+  closed except **F5** (`blobs::materialize`) and **F6** (no W8 matrix
+  row). All 282 `covers` entries in `promises.toml` resolve — one
+  soundness gap: promise 17's cover names production code rather than a
+  test (`common/src/node.rs:close_sessions`), so it would keep resolving
+  if its test were deleted.
 
 ## 3. The goals
 
@@ -241,7 +246,10 @@ The record is the only configuration a box, service or client reads.
 **Finish:** every service derives placement, retention and write rights
 from `Doc`; one spelling, one reader — pre-`family.md` names are refused,
 not migrated, while the `family.md` record itself is read forever (the
-clean-install rule); `doc show` says what the last sign changed. **Detail:** `docs/family.md`,
+clean-install rule) — **except dataset names**: `DATASET_ALIASES` still
+reads `media` → `kurji`, and the `<node>/<service>` tail resolves
+(`common/src/conf.rs:89,100`); `doc show` says what the last sign
+changed. **Detail:** `docs/family.md`,
 `docs/doc_format.toml`; the residue is named in
 `docs/family_implementation.md`.
 
@@ -251,7 +259,7 @@ per-author marks; GC and log trimming are gated by live marks.
 **Finish:** a fact minted at any door lands at any member box, unions
 outward, and converges — proven per dataset; `oplog_trim` refuses to drop
 what a live mark still needs. **Detail:** `docs/replication.md`; the
-receiver seam is `docs/family_cutover.md` (to write).
+receiver seam is `docs/family_cutover.md` (C0–C4 built; swept 2026-09-21).
 
 ### G3 — Every service folds
 chunk, auth, vreji, zarci, tavla, kurji, samn, progra, lanli and the knobs
@@ -260,7 +268,8 @@ each have an author-signed fact vocabulary and a pure fold per
 a series, LWW by `(counter, author)` where it is a register, tombstones
 where it is a delete. **Finish:** no member-writable dataset needs a pen;
 a single-writer dataset still has one. **Detail:**
-`docs/family_services.md` (to write), one section per service.
+`docs/family_services.md` (built 2026-09-11), one section per service —
+its own still-open lines are the owed list.
 
 ### G4 — The client knows a key
 `client` drops `home`, hosts, ports and prefixes: it boots from a root
@@ -268,7 +277,7 @@ key, caches the record with rollback rules, dials the record's boxes in
 order with failover, verifies per-box sessions, and drains its journal to
 whichever box answers. **Finish:** a phone given only a key writes and
 reads against any box, and keeps working when one address changes.
-**Detail:** `docs/family_client.md` (to write).
+**Detail:** `docs/family_client.md` (F0–F7 landed 2026-09-12).
 
 ### G5 — The app and the islands
 The Tauri shell boots key-first (per-family build, QR or invite), stores
@@ -285,7 +294,7 @@ beacons and cached by peers, invites `{root, secret, at?}` that work with
 no address, a relay address for a box with no road of its own (lasna), and
 multi-family as a list of keys. **Finish:** acceptance items 1, 2 and 9.
 **Detail:** `docs/family.md` §Finding a family, `docs/family_directory.md`
-(to write).
+(W1–W8 built 2026-09-12; the full `test fed` run owed).
 
 ### G7 — The doors
 `/x/{id}` is a local lookup across replicated indexes; blob 307s are the
@@ -295,7 +304,8 @@ only cross-box redirect left; blind stays ciphertext-only; prefix routing,
 11 and 17 restated in the same commits. **Landed 2026-09-12** (routing
 and the home claim; one-writer `stage`/`demote` stay, per
 `replication.md` step 7): `c9129b9b`, `18ad25b4`, `0fed6d34`, promises
-restated in `574b2263`. **Finish:** the deletions wave's lanes green —
+restated in `c9129b9b` (11) and `d07f2676` (2, 6). **Finish:** the
+deletions wave's lanes green —
 `test e2e` and `test app` are; a full `test fed` run is owed.
 **Detail:** `docs/family_cutover.md`, `docs/promises.toml`.
 
@@ -366,8 +376,9 @@ dated entry either way.
 
 ## 5. The documents
 
-Write these as their wave starts; they are plans, not records — the record
-stays `docs/family.md` and the engine stays `docs/replication.md`.
+Every row below exists — built, or the plan its own status line says it is
+(banners swept 2026-09-21). The record stays `docs/family.md` and the
+engine stays `docs/replication.md`.
 `docs/best_practices.md` is the one standing row: rules, not a plan, in
 force now. **A row whose wave has passed is deleted, not archived**,
 unless the doc says on its face that it is the record of a closed set

@@ -1,6 +1,8 @@
 # Auth — super has the box (decisions)
 
-> **Status: Parts 1 and 2 decided 2026-09-08, not executed.** Successor to `docs/auth_roles.md`, which folded sites
+> **Status: Parts 1 and 2 decided 2026-09-08 and executed** — the `can()`
+> short-circuit (`slepau/auth/src/lib.rs:219`), the knobs file, and the
+> settings/claims pages are in the tree (swept 2026-09-21). Successor to `docs/auth_roles.md`, which folded sites
 > away and left three standings. Part 1 says what the two upper standings
 > are *for*, and re-gates the doors that got it wrong. Part 2 is the UI:
 > how the box shows claims, roles and what each standing sees, and the

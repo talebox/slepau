@@ -4,7 +4,8 @@ How truth moves between boxes now that no box has to own it: every member
 box holds the whole log, every replica folds the same way, and one writer
 is a policy rather than a law.
 
-> **Status: agreed design, not built** (2026-09-10). It is the engine
+> **Status: built (C0–C3, 2026-09-11) and matrix-proven; the banner's
+> "not built" stood until the 2026-09-21 sweep.** It is the engine
 > behind `docs/family.md`'s record; that document is the identity and
 > discovery half, this one is the data and merge half. Everything it
 > builds on is already in the tree — `client::journal`, `client::union`,

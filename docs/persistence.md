@@ -1,10 +1,13 @@
 # Persistence
 
-> **Status: built** (2026-09-07). `common::spine` carries auth, chunk,
-> kurji and zarci (`slepau/*/src/db/spine.rs`,
-> `slepau/zarci/src/store/spine.rs`); samn's schedule left the data blob
-> (`schedule.txt`); auth's `max_age`/default claims left it too (spine
-> config rows, no row = the code default); the CLI door is `talebox spine
+> **Status: built** (2026-09-07). `common::spine` carries eight services —
+> auth, chunk, kurji, lanli, progra, samn, tavla and zarci
+> (`slepau/*/src/db/spine.rs`, `slepau/zarci/src/store/spine.rs`; tavla's
+> is `slepau/tavla/src/conversation/spine.rs`), and all eight run the
+> spine backup lane (`slepau/*/src/serve.rs`); samn's schedule left the
+> data blob for a spine config row (`schedule.txt` is its view); auth's
+> `max_age`/default claims left it too (spine config rows, no row = the
+> code default); the CLI door is `talebox spine
 > <auth|chunk|kurji|zarci> ls|cat|oplog|export|verify|compact|config`
 > (`slepau/talebox/src/spine.rs`), `config` being the knob; the retention
 > sweep is one implementation (`common::sonnerie::retention`) run by
@@ -186,9 +189,9 @@ and crash windows, not read volume — which is why redb + sonnerie, not sqlite.
 | chunk | decades of writing, 10–100k chunks — **10–200MB** + edit history (`db/history.rs`, the 32-step / 30-day window) | doc rows + op-log | spine ✅ |
 | kurji | 50–500k records — **50–500MB** metadata (blobs separate) | rows + op-log | spine ✅ |
 | zarci | sales/inventory events, unbounded by design | **pure event log**; `Store` is a fold | spine ✅ |
-| samn | sonnerie history + KBs of config | time-series + config | sonnerie (a year raw, then 5-min means ✅) + `schedule.txt` ✅ |
+| samn | sonnerie history + KBs of config | time-series + config | spine ✅ (config; `schedule.txt` is its view) + sonnerie (a year raw, then 5-min means ✅) |
 | vreji | activity records, unbounded | time-series | sonnerie (kept, or `LOG_RETENTION_DAYS` ✅) |
-| lanli | rebuildable facts + f16 sidecars ("a re-sweep, never a loss") | savefile | stays as-is |
+| lanli | rebuildable facts + f16 sidecars ("a re-sweep, never a loss") | rows + op-log | spine ✅ (the old savefile is deleted, not read; the f16 sidecar stays a file) |
 | lasna | stateless (fed doc is `common::federation`'s) | — | — |
 
 ## Retention (observations only)

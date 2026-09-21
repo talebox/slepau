@@ -5,7 +5,7 @@
 > the atoms playground at `/play/atoms`; vreji's reorder via
 > `docs/ui/vreji.md`; auth's desk via `docs/ui/auth.md`) and which are
 > still open (chunk's ghost labels, reveal and ancestry, the sync-ladder
-> merge — `Status.svelte` is still there — the gear dive).
+> merge — `Status.svelte` is still there).
 
 `docs/ui/plan.md` owns the system: the shell, the islands, the hue,
 the launcher. This doc is one level down — the *inside* of each

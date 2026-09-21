@@ -208,7 +208,7 @@ write = "ridif"
 # history can be set here too, when one dataset deserves a longer or
 # shorter memory than the family default.
 
-# chunk, auth and media need no line at all: facts everywhere, bytes
+# chunk, auth and kurji need no line at all: facts everywhere, bytes
 # placed on two boxes, any member may write.
 #
 # A record that couldn't work is refused rather than half-honored: at

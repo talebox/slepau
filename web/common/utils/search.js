@@ -17,8 +17,8 @@
  */
 
 /** The universal link (`config/routes.toml` `[front].x`): resolves at any
- * node — a 307 to the owner, or served here — so a hit keeps working when
- * the resource's home is another box. */
+ * node — from the replica this box holds, or an honest 404 — so a hit keeps
+ * working when the resource's home is another box. */
 export const x_href = (id) => `/x/${id}`
 
 /** The two scopes: the island you're standing on, or everything. */

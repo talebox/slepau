@@ -15,7 +15,10 @@
 > survives is a smaller, harder stance: **annotation over placement,
 > fully committed.** The slepau this names was `media`, renamed for what
 > it evolved into; the crate, the door and the env prefix carry the new
-> name as of seam 5 — the data at rest deliberately does not (see seam 5).
+> name as of seam 5, and the data at rest followed on 2026-09-11 under
+> the clean-install rule (see seam 5). The old spelling survives only as
+> the read-side alias (`DATASET_ALIASES`) and a name's `<node>/<service>`
+> tail.
 > Parents: `docs/anchor.md`, `docs/lanli.md` (meaning),
 > `docs/dacru.md` (the mount that renders this design).
 
@@ -180,9 +183,9 @@ The tier earned its keep twice, and only one job retires:
   sealer's base instead of holding it. The first two are kurji's own
   and would land in an afternoon. The third isn't kurji's at all —
   `common/src/spine/seal.rs` is the one sealer *every* service with a
-  spine runs (auth, chunk, kurji and zarci all spawn
-  `spine_backup_service`), and its cached base is what makes a seal
-  between checkpoints cheap. Changing that is a cross-slepau change
+  spine runs (auth, chunk, kurji, lanli, progra, samn, tavla and zarci
+  all spawn `spine_backup_service`), and its cached base is what makes a
+  seal between checkpoints cheap. Changing that is a cross-slepau change
   with a cross-slepau gate, and it is not the tail of a kurji effort;
   it gets its own, or it rides along the next time someone is in
   `seal.rs` anyway. What un-parks it is a real box short of memory, not

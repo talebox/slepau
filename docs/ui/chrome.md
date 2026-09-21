@@ -12,9 +12,8 @@
 > in the shell says status ("The gear is the status" below) — and the
 > search is the chrome's ("Search" below: Ctrl-F, or the launcher's
 > field, `Search.svelte`). Still open
-> are the recency store, the viewBox tween, `beacon.free_bytes` (the wire
-> field exists, nothing fills it), and the download-my-data relocation
-> (still a home strip).
+> are the recency store, the viewBox tween, and `beacon.free_bytes` (the
+> wire field exists, nothing fills it).
 
 `docs/ui/plan.md` owns the system and `docs/ui/interiors.md` owns the
 inside of each island. This doc is the *seam* between them: the chrome

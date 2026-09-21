@@ -5,8 +5,10 @@
 > every app an island, and the chrome's search overlay (chunk's Ctrl-F is
 > the chrome's now). Step 8 is built in its first phase: `Resolve.svelte`
 > resolves a `/x/{id}` locally — a note becomes a card, a media a tile,
-> anything else stays the link — and its 307-following phase waits for
-> the doc layer. The per-app interiors are `docs/ui/interiors.md`, the
+> anything else stays the link. Its 307-following phase is moot — C4
+> (2026-09-12, `c9129b9b`) deleted the page-level 307s: a foreign id
+> resolves here or is an honest 404, and the only 307 left is a blob's
+> holder. The per-app interiors are `docs/ui/interiors.md`, the
 > chrome is `docs/ui/chrome.md`.
 
 > The `talebox` app grows into the launcher — in the browser and as the
@@ -121,8 +123,8 @@ One `routes.toml` edit, both consumers (the nginx flavors and
   logged-in visit quietly bounces to `/app` (whoami via
   `@stores/user`, the auth-home pattern); no cookie, no JS, no cap —
   the guest door renders, byte-stable.
-- `/x/{id}` is the one link for any resource (`[front].x`): a foreign
-  id 307s to its owner; a local one is asked of each slepau's public
+- `/x/{id}` is the one link for any resource (`[front].x`): every id
+  resolves here or is an honest 404, asked of each slepau's public
   face in turn — chunk's `/page/{id}` (`[front].x_local`), then kurji's
   `/kurji/{id}` — with the caller's own cookie, and the first face that
   answers is the page (`slepau/talebox/src/web/resolve.rs`). So a
@@ -255,9 +257,9 @@ honestly:
 
 1. **Local resolution first** — same-box fetch, registry-rendered.
    Ships with the shell; needs no federation machinery.
-2. **307-following later** — when the doc layer lands
-   (`talebox_federation.md`, workstream D), the same component follows
-   the owner redirect. No call site moves.
+2. **307-following — moot (C4, 2026-09-12, `c9129b9b`).** The
+   page-level 307s are deleted: a foreign id resolves here or is an
+   honest 404, and the only 307 left is a blob's holder.
 
 Fallback is always a plain link: no view registered, bundle failed to
 load, resource refused — degrade to `<a href="/x/{id}">`, never to a
@@ -477,9 +479,9 @@ then.
    gone, its source module stays, and `docs/ui/chrome.md` records where
    the one control went.
 8. **`Resolve.svelte`, local-first.** Registry-rendered inline views;
-   the 307 phase waits for the doc layer. **Built, phase 1**
-   (2026-09-07): notes and media, inside chunk's notes — see "Resolve"
-   above.
+   its 307 phase is moot — C4 (2026-09-12, `c9129b9b`) deleted the
+   page-level 307s. **Built, phase 1** (2026-09-07): notes and media,
+   inside chunk's notes — see "Resolve" above.
 9. **vreji, samn, zarci adopt**; dedup chores land as their files are
    touched. **Done.** Two things it settled that the earlier steps had
    left open:

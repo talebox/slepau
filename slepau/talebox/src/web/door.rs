@@ -299,12 +299,13 @@ pub(super) fn redirect(permanent: bool, to: &str, query: Option<&str>) -> Respon
 	(status, [(header::LOCATION, to)]).into_response()
 }
 
-/// `307` to the node that owns the id, query string intact.
+/// `307` to a member-tier holder of a blob this box doesn't have, query
+/// string intact.
 ///
 /// Never a proxy. A blob is terabytes and a middleman is the one thing this
-/// whole chapter refuses; a page is cheap but proxying it would hide which
-/// box actually answered, and "which box" is the fact a family debugging a
-/// slow evening needs. The token travels because host binding died in the
+/// whole chapter refuses; proxying it would hide which box actually
+/// answered, and "which box" is the fact a family debugging a slow evening
+/// needs. The token travels because host binding died in the
 /// token switch — a session is minted by the box's own node key under
 /// `talebox-session-v1` and verified against that box's key in the record;
 /// `K_PUBLIC` verifies service tokens only.

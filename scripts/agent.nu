@@ -207,7 +207,14 @@ export def "agent atlas check" [] {
 # with — and every `Status:` banner carries a date, so a lag is visibly a lag.
 # Dated records, generated output and still-unbuilt plans are named in the
 # script, not guessed at by a pattern. Prints `doc_cites OK`.
+#
+# And the script lane (`scripts/gates/nu_parse.py`): every `*.nu` in the tree
+# parses. A lane script that does not parse fails only when someone runs that
+# lane — `scripts/nginx.nu` was broken exactly that way once (a parenthesised
+# clause inside a `$"…"`, where nushell reads `(…)` as a command). Prints
+# `scripts parse OK (N)`.
 export def "agent guards" [] {
 	ok_when "guards OK" { python3 scripts/gates/guard_scan.py . }
 	ok_when "doc cites OK" { python3 scripts/gates/doc_cites.py . }
+	ok_when "scripts parse OK" { python3 scripts/gates/nu_parse.py . }
 }

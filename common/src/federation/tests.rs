@@ -6,7 +6,7 @@
 //! between writing the record and writing the fence. Plus the record reader:
 //! a signed body round-trips, and every refusal in `check` has a fixture.
 
-use std::{fs, path::Path, sync::Arc};
+use std::{collections::BTreeSet, fs, path::Path, sync::Arc};
 
 use pool::{PoolError, Width, release::RootKey, seal::Address};
 
@@ -1362,5 +1362,128 @@ fn the_clients_projection_agrees_with_doc_on_every_dialed_field() {
 		assert_eq!(seen.root, entry.root, "box '{name}': root");
 		assert_eq!(seen.blind, entry.blind, "box '{name}': blind");
 		assert_eq!(seen.mobile, entry.mobile, "box '{name}': mobile");
+	}
+}
+
+// ── the spec in the docs ───────────────────────────────────────────────
+
+/// `docs/doc_format.toml` is the record, field by field — the spec a human
+/// reads before writing one by hand, and the one `family.md` cites. Nothing
+/// compiled it, so it could only drift in silence: a field added to `Doc`
+/// would live in serde's derive and the spec would go on describing the
+/// record that was. This is the compiler for it.
+///
+/// The shape is compared against what serde *writes*, not against a list kept
+/// here — a second list would drift one edit later. JSON reads the field
+/// names out (TOML has no null, and a dataset entry is all `Option`s), from a
+/// value with every field carrying something, so a `skip_serializing_if`
+/// cannot hide a name.
+fn written_fields<T: serde::Serialize>(value: &T) -> BTreeSet<String> {
+	serde_json::to_value(value)
+		.expect("a record serializes")
+		.as_object()
+		.expect("a record is a table")
+		.keys()
+		.cloned()
+		.collect()
+}
+
+/// A box with every field carrying something, so the comparison sees all of
+/// them whatever serde skips when a field is empty.
+fn a_box_with_every_field() -> BoxEntry {
+	BoxEntry {
+		key: key(7),
+		household: "north".to_owned(),
+		share: 4,
+		at: vec!["https://tuvok.example.net".to_owned()],
+		root: true,
+		blind: true,
+		mobile: true,
+		pin: vec!["chunk".to_owned()],
+	}
+}
+
+/// The keys a spec section's example tables show, unioned across them — an
+/// example names what it wants to teach, so one box shows `blind` and the
+/// next shows `pin`.
+fn shown_in(spec: &toml::Table, section: &str) -> BTreeSet<String> {
+	spec
+		.get(section)
+		.and_then(|v| v.as_table())
+		.unwrap_or_else(|| panic!("docs/doc_format.toml should show [{section}.*]"))
+		.values()
+		.flat_map(|entry| {
+			entry
+				.as_table()
+				.unwrap_or_else(|| panic!("[{section}.*] should be tables"))
+				.keys()
+				.cloned()
+		})
+		.collect()
+}
+
+#[test]
+fn the_record_s_spec_in_the_docs_names_every_field_the_type_writes() {
+	let path = Path::new(concat!(
+		env!("CARGO_MANIFEST_DIR"),
+		"/../docs/doc_format.toml"
+	));
+	let text = fs::read_to_string(path).expect("docs/doc_format.toml should be readable");
+	let spec: toml::Table = text.parse().expect("docs/doc_format.toml should parse");
+
+	// The record itself: one key per field, and no key without a field.
+	let record = Doc {
+		format: DOC_FORMAT,
+		epoch: 1,
+		root: key(7),
+		listing: true,
+		dataset_defaults: DatasetPolicy::default(),
+		boxes: [("tuvok".to_owned(), a_box_with_every_field())]
+			.into_iter()
+			.collect(),
+		datasets: [("samn".to_owned(), DatasetEntry::default())]
+			.into_iter()
+			.collect(),
+	};
+	assert_eq!(
+		spec.keys().cloned().collect::<BTreeSet<_>>(),
+		written_fields(&record),
+		"the record's top-level keys and Doc's fields have parted; the spec is \
+		 the page a human reads before writing a record by hand"
+	);
+
+	// A box, a dataset's defaults, and a dataset's overrides.
+	assert_eq!(
+		shown_in(&spec, "boxes"),
+		written_fields(&a_box_with_every_field()),
+		"the [boxes.*] examples no longer show every field of BoxEntry"
+	);
+	assert_eq!(
+		spec
+			.get("dataset_defaults")
+			.and_then(|v| v.as_table())
+			.expect("[dataset_defaults] should be a table")
+			.keys()
+			.cloned()
+			.collect::<BTreeSet<_>>(),
+		written_fields(&DatasetPolicy::default()),
+		"[dataset_defaults] no longer shows every field of DatasetPolicy"
+	);
+	// A dataset names only what differs, so its examples are a *subset* — but
+	// every field one may name has to be named somewhere in the spec (three
+	// are keys under `[datasets.samn]`; `history` is the paragraph below
+	// them, and a key under the defaults).
+	let overrides = shown_in(&spec, "datasets");
+	let fields = written_fields(&DatasetEntry::default());
+	assert!(
+		overrides.is_subset(&fields),
+		"[datasets.*] names something DatasetEntry has not got: {:?}",
+		overrides.difference(&fields).collect::<Vec<_>>()
+	);
+	for field in &fields {
+		assert!(
+			text.contains(field.as_str()),
+			"DatasetEntry::{field} is not named anywhere in the spec"
+		);
 	}
 }

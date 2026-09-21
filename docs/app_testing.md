@@ -121,7 +121,7 @@ layer needed:
 // in (one JSON object per line)
 {"cmd":"socket_send","stream":"/chunk/stream","text":"{\"resource\":\"views/notes\",\"id\":1}"}
 {"cmd":"http_fetch","method":"DELETE","url":"/chunk/chunks","body":"[\"babab_dabab\"]"}
-{"cmd":"front_door","method":"GET","path":"/media/media/babab_dabab?max=500"}  // → status + content-type + byte count (+ x-talebox-cached)
+{"cmd":"front_door","method":"GET","path":"/kurji/babab_babab_babab_babab?max=500"}  // → status + content-type + byte count (+ x-talebox-cached)
 {"cmd":"family_set","spec":"<64 hex or the invite blob>"}  // first run, key first
 {"cmd":"pending"} {"cmd":"cached","resource":"views/notes"} {"cmd":"logout"} {"cmd":"quit"}
 

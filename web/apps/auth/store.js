@@ -28,7 +28,7 @@ export const actions = {
 
 	// The box's settings — the whole schema in one answer: the groups, the
 	// knobs, what each one is in force at, and where that came from
-	// (docs/CONTRACT-knobs.md, "The door"). The page draws itself from this.
+	// (docs/auth_super.md §9; `config/knobs.toml`). The page draws itself from this.
 	get_settings: () => fetchE(`/auth/settings`),
 	// One group at a time back, so a phone saving the models can't clobber the
 	// sign-ins. `values` carries only what somebody actually turned; `null` for

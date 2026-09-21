@@ -6,8 +6,8 @@
 	 * renders that kind of resource, loads that island's inline view through
 	 * the island's own `island.js` seam, and shows it where the link was:
 	 * media inside a note, a note inside another note. Phase 1 is local:
-	 * the view asks this box; another box's link stays a link until the
-	 * 307-following phase.
+	 * the view asks this box; another box's link stays a link — the only
+	 * 307 a door sends is a blob's, to one of its holders.
 	 *
 	 * **The fallback is always the link.** No island claims the kind, the
 	 * bundle didn't load, the resource was refused, or the bound ran out —

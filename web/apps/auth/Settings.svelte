@@ -1,8 +1,8 @@
 <script>
 	/**
 	 * The box's settings — everything a keeper may turn, drawn from the schema
-	 * the door hands over (docs/CONTRACT-knobs.md, "The door";
-	 * docs/auth_super.md §9-10).
+	 * the door hands over (docs/auth_super.md §9-10 — the mechanism and the
+	 * page; `config/knobs.toml` is the table).
 	 *
 	 * **Nothing here knows a knob by name.** `GET /auth/settings` says what the
 	 * groups are, what is in each, which control each one wants and where its

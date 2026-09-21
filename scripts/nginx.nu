@@ -310,9 +310,9 @@ location ($release) {
 	}
 	let x = ($front | get -o x)
 	if $x != null {
-		$blocks = ($blocks | append $"# `/x/\{id\}` universal links: the door reads the id's first quint and 307s
-# to the node that owns it, or resolves it here from a replica. The doc
-# decides, so this is proxied rather than rendered — one routing rule.
+		$blocks = ($blocks | append $"# `/x/\{id\}` universal links: the door resolves the id from its own
+# replica — prefix routing and page 307s retired with C4, so a blob's holder
+# is the only 307 left. The doc decides, so this is proxied rather than rendered — one routing rule.
 location ($x) {
 	proxy_pass ($node_up);
 	include sites/slepau.part;

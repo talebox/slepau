@@ -9,9 +9,9 @@
 	 * quoted numbers whose meaning was unreachable.
 	 *
 	 * So this page owns the narrative and the vocabulary — and it **pays for
-	 * itself by shortening the ceremonies**. The prose is proofread in
-	 * docs/ui/how_prose.md first and ported here verbatim; change it there,
-	 * then here, never here alone.
+	 * itself by shortening the ceremonies**. The prose lives here once: the
+	 * draft doc it was proofread in (`docs/ui/how_prose.md`) is gone, never
+	 * having been in this tree, so this file is the one copy.
 	 *
 	 * Everything it shows is drawn by the one renderer (`FedMap`) from the
 	 * same fictional docs the tests hold to the real shape, so the teaching

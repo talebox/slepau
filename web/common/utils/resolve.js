@@ -10,8 +10,9 @@
  * (two quints, `babab_dabab`) and media `Proquint<u64>` (four), and a
  * federated id carries its node's one quint before a dash
  * (`north-babab_dabab`, `talebox/src/web/plane.rs`). Phase 1 is local:
- * the fetch is this box's, and another box's absolute link stays a link
- * until the 307-following phase.
+ * the fetch is this box's, and another box's absolute link stays a link —
+ * prefix routing and page 307s retired with C4, so the only 307 a door
+ * sends is a blob's, to one of its holders.
  *
  * Dependency-free on purpose, like `regex.js`: the proquint alphabet comes
  * from the env the way Parcel bakes it in (`config/regex.toml`), so

@@ -187,6 +187,14 @@ export def "agent nginx" [] {
 #
 # Two escape hatches, each demanding a reason: `// raw guard: …` above one
 # site, `//! raw guards: …` for a whole file. Ends `guards OK` when clean.
+#
+# The doc lane rides here too (`scripts/gates/doc_cites.py`): every repo path
+# a live doc cites resolves, every `path:test_name` citation lands on its file
+# and its name — the rule `slepau/talebox/tests/it/promises.rs` reads `covers`
+# with — and every `Status:` banner carries a date, so a lag is visibly a lag.
+# Dated records, generated output and still-unbuilt plans are named in the
+# script, not guessed at by a pattern. Prints `doc_cites OK`.
 export def "agent guards" [] {
 	ok_when "guards OK" { python3 scripts/gates/guard_scan.py . }
+	ok_when "doc cites OK" { python3 scripts/gates/doc_cites.py . }
 }

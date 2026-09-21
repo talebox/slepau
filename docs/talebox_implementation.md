@@ -1,5 +1,18 @@
 # Talebox implementation — one journal, one pen
 
+> **Status: the mechanisms are live and cited by code** (swept 2026-09-21).
+> The client's journal (`client::journal::Journal`), the pen (`pool::head::Pen`,
+> with `Heads::accept` refusing a stage-signed head), the budgeted store
+> (`Journal::with_quota`, `pool::Budget`, `client/src/pocket.rs`), the
+> signed register (`Heads`/`HighWater`, with releases riding it) and one
+> `apply` (`slepau/chunk/src/db/conflict.rs`'s three callers,
+> `client::demote::plan`) all landed; `common/src/stage.rs`,
+> `client/src/journal.rs`, `pool/src/head.rs` and
+> `slepau/talebox/src/union.rs` cite this document by name. Its end-state
+> model — **one pen per name** — is superseded by `docs/replication.md`:
+> several writers fold the same facts to the same state, so one writer is
+> a policy (`write`), not a law.
+
 `talebox_plan.md` says what the system promises. This document says what
 the code converges *to*: four abstractions and one transport rule that replace the
 plan's role taxonomy (client outbox, shared stage, demoted ex-owner,

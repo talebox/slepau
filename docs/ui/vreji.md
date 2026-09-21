@@ -1,5 +1,11 @@
 # vreji — the caretaker's room
 
+> **Status: built** (swept 2026-09-21) — Sequencing steps 1–7 landed: the
+> schema v2 rulebook, `/query` + `/series`, the Alive canvas, the Safe and
+> Watched bands, the recomposition and the atoms. What is deferred stays
+> deferred and named ("Deferred, named"): lasna/zarci log nothing yet, no
+> HTTP 5xx middleware or latency, and no CPU/mem/temp vitals.
+
 `docs/ui/interiors.md` named vreji's genre (the observatory) and its
 arrival (*does my box live?*). This doc is the island's full plan —
 its meaning, its one screen, its endpoints, and the recording

@@ -152,7 +152,8 @@ Status:
   names, and `DATASET_ALIASES` still reads the retired spelling.
   `slepau/talebox/tests/it/config_audit.rs` pins the dataset as `kurji`.
 
-- **2026-09-09** — the hardening pass (`docs/kurji_hardening.md`). Nothing
+- **2026-09-09** — the hardening pass (`docs/kurji.md`,
+  "Hardening (2026-09-09)"). Nothing
   the planner *decides* moved; what moved is where the deciding happens and
   what it costs. The serving path is read-only now: a bare `/kurji/{id}` and
   a keyed version both resolve under the DB's **read** guard

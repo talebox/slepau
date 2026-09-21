@@ -1,13 +1,16 @@
 # The room — one place for all of it
 
-> **Status: ratified (swept 2026-09-11).** This is the contract `docs/builder_bench_2026-09-09.md`
-> asked a human about (§6), carrying the answers given there: the room merge is
-> wanted (the tabs ARE the views), the play room's model is the model (one
+> **Status: ratified, built (swept 2026-09-11).** The contract the builder
+> bench asked a human about, carrying the answers given there: the room merge
+> is wanted (the tabs ARE the views), the play room's model is the model (one
 > universe, filters narrow it), and **no round trip may sit inside the feel
 > loop** — every hover and tap answers in the same frame, persistence rides a
-> debounce behind it. This document supersedes the un-ratified "fourth room"
-> comments in `Views.svelte`/`Index.svelte` and is the contract those files
-> cite from now on.
+> debounce behind it; built means the merge landed — the delete list is done
+> and §5's doors are live — `Filter::Counted`
+> (`slepau/kurji/src/db/views.rs:185`), `/kurji/facts/{mine,places}`
+> (`slepau/kurji/src/serve.rs:583–587`). This document supersedes the
+> un-ratified "fourth room" comments in `Views.svelte`/`Index.svelte` and is
+> the contract those files cite from now on.
 
 The one-sentence design: **kurji's web island is one room rendering one
 question over everything you own, evaluated locally from a snapshot the box
@@ -157,8 +160,7 @@ question = { membership, q, clock, order, layout }   // q = the live tail, trans
 `Rail.svelte` is the extraction of `ViewBuilder.svelte:657–996` plus the head,
 re-based on the sweep. Its contract: **takes `question` + `sweep` (+
 snapshot-derived offer), emits `change(question)` — it owns no grid, no
-network.** Everything below is play's spec (`docs/builder_bench_2026-09-09.md`
-§1 and the porting spec's exact values):
+network.** Everything below is play's spec, carried over at its exact values:
 
 **Colour** (§1.8 item 1 — the headline):
 
@@ -243,6 +245,9 @@ Search unifies: the toolbar search in browse mode **is** the Words tail —
 one box, one direction, instant literal, settling semantic.
 
 ## 7. What this kills from the findings ledger
+
+(The bench plan itself is gone; `docs/lanli.md`, "The bench (open)", keeps
+ids 4.4–4.7 and 4.9.)
 
 §4.1 (the 96-item cap — local ids, windowed render), §4.2 (dead ←/→ —
 `view_list$` one writer), §4.7's dead code (`inventory_line` revived;

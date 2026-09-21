@@ -7,7 +7,10 @@
 > the public tier — its pages sandboxed since 2026-09-07, §F — invites,
 > service accounts, media offline). Kept as the
 > record of the design; sites, mentioned below, have since been folded
-> away (`auth_roles.md`).
+> away (`auth_roles.md`), and three of its subjects have live documents of
+> their own: the kit and the escrow ceremony are `docs/talebox_recovery.md`,
+> the release lane is `docs/talebox_release.md`, and the filesystem door is
+> `docs/dacru.md` (§History).
 
 Chapter 2 of [the federation plan](talebox_plan.md), scoped for building:
 **the family**. The itch is retired (chapter 1, the MVP — built, its plan

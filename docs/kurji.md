@@ -3,10 +3,13 @@
 > **Status: design settled 2026-09-08. Every seam built 2026-09-08 —
 > seam 1 (the corpus widens), seam 2 (views stand up), seam 3 (the fence),
 > seam 4 (the mount renders views), seam 5 (the rename), seam 6 (profiles)
-> and seam 7 (watch discipline). Hardened 2026-09-09 —
-> `docs/kurji_hardening.md` carries the four audits (dedup, robustness,
-> performance, seams) and the waves that answered them; the paragraphs
-> below are corrected to what those waves landed.** This document
+> and seam 7 (watch discipline). Hardened 2026-09-09 — the four audits
+> (dedup, robustness, performance, seams) and the waves that answered
+> them are folded into "Hardening (2026-09-09)" at the foot, id by id;
+> the paragraphs below are corrected to what those waves landed. The
+> bytes half landed 2026-09-11/12: every original is sealed into the
+> pool, and a read materializes it or answers a one-hop 307 (S0–S3;
+> `docs/family_services.md` §kurji).** This document
 > records the brainstorm that asked `docs/lanli.md`'s shelf design one
 > question it had no good answer to: *who decides the shape a person's
 > library renders in?* Every answer that let the librarian shape
@@ -178,7 +181,7 @@ The tier earned its keep twice, and only one job retires:
   fattest encoding it has.
 
   **Both fixes are parked, and that is a decision** (2026-09-09, wave 6
-  of `docs/kurji_hardening.md`): slimming `VersionInfo.meta` to the
+  of the hardening below): slimming `VersionInfo.meta` to the
   fields serving actually reads, boxing `Probe`, and streaming the
   sealer's base instead of holding it. The first two are kurji's own
   and would land in an afternoon. The third isn't kurji's at all —
@@ -1289,4 +1292,114 @@ both in `slepau/lanli/src/pass.rs`:
   without editing somebody else's, and a recipient dropping *into*
   another person's view would be placement by proxy, which this design
   refuses everywhere else.
+
+## Hardening (2026-09-09)
+
+**Status: landed 2026-09-09; one item is still owed.** The plan was a
+separate hardening doc — four read-only audits (dedup, robustness,
+performance, seams), each with evidence citations, folded into seven
+waves — executed 2026-09-09 and deleted when this section absorbed it.
+Ids like "the hardening plan's P2", above and in the code's comments,
+resolve in the ledger at the foot of this section.
+
+**Why it ran.** A real box with 263,388 records asked the room for its
+places, and `GET /kurji/facts/places` paid for the whole box on every
+page: every owned id, two whole-tree walks, a path string for every
+entry — then truncated to the page. The request 408'd inside the 30 s
+`short_timeout`, the client's 53 sequential pages retried, and the box
+went deaf to every door while the walks ran. Wave 0 gave the facts
+doors an index and a cursor (`slepau/kurji/src/db/facts_mine.rs`,
+`one_places_page_stays_under_a_second_at_200k_records`, `#[ignore]`d);
+the later waves took the write lock off the serving path and swept the
+crate's locks, panics and hot spots.
+
+**The numbers, debug, 2026-09-09** — the before and after this section
+exists to keep:
+
+| what | before | after |
+|------|--------|-------|
+| one `facts/places` page, 200k records + 500k entries | 30 s+, and the box hung (a 408) | ~51 ms |
+| 200k journaled adds, the honesty benchmark | 238.3 s | 202.7 s |
+| boot load, 200k records + 500k entries | 7.9 s | 7.46 s |
+
+**Owed — the real-box smoke.** Item 7 of the plan's definition of done:
+`dev up` on the 263k box and open the room — places load without a 408,
+the box answers its other doors while they load, thumbs serve during a
+conversion wave. The fix's acceptance is not complete until that box's
+owner runs it.
+
+**The ledger — what each id was, and where it went.** Every id the
+plan minted is here, so the citations above and in the code's comments
+resolve without the plan.
+
+| id | what it was → where it went |
+|----|------------------------------|
+| I1 | the `facts/places` hang → fixed (wave 0); the incident above |
+| D1 | a bare hash granted ownership, and read access followed it (attic handed the hashes out) → possession required; "The household stance" |
+| D2 | a record with no blob, no detector (and the web door destroyed the bytes that would heal it) → `blobs::verify` at boot "knows"; a re-upload or the pool heals |
+| D3 | renames never fsynced the parent dir, while the record commit was fsynced → the rename fsyncs its directory (no name without its bytes) |
+| D4 | `settle` no-oped on a fresh land (reachable only given a pre-existing D2 anomaly) → the store is asked every time |
+| D5 | "GC grace ≥ history window" overstated → pinned by a test; the comments name the real guard (the undo door's stat-and-refuse) |
+| D6 | cache artifacts keyed `(record, version)`, so tenant twins and delete+re-upload churn re-paid conversions → parked; "Content-keyed cache artifacts" above |
+| D7 | a stale quint doc-comment in `db/meta.rs` → corrected |
+| D8 | a crashed delete stranded `tree/` names (listings showed `media_id: None` until re-ingest) → `unfile` rides the delete's commit |
+| R1 | lock poisoning was fatal → `LockRecover`, `common/src/utils.rs` |
+| R2 | power loss could pin a truncated artifact under an immutable URL → fsync before naming |
+| R3 | `media_post` leaked `.part` spools on abort (up to 200 MB per abort) → drop-guard |
+| R4 | `task.started`'s `expect` sat outside the panic fence (the conversion service died with it) → inside it |
+| R5 | blocking I/O under the global lock, on runtime threads → moved off, batched |
+| R6 | `VersionString`'s panicking `From`/`Deserialize` (one malformed persisted key was a boot panic-loop) → forgiving; an unparseable key is kept verbatim |
+| R7 | a spine commit failure was swallowed (a reboot could resurrect deleted media on ENOSPC/EIO) → surfaced, counted, answered |
+| R8 | no per-IP limit, unbounded queue (memory/queue-time DoS only) → declined; "Per-IP rate limiting" above |
+| R9 | the boot reaper ate the sliced door's resume state → spared; the cache byte budget's default-off stays by design |
+| P1 | eviction was O(corpus × planner) per conversion → debounced and short-circuited |
+| P2 | cache hits wrote under the read guard; a page held the write lock → the serving path is read-only |
+| P3 | a bare-URL GET took the global write lock → read resolve; the wait half's amendment is below |
+| P4 | completions fsynced and decoded on the async loop → blocking pool, one barrier per batch |
+| P5 | view pages re-resolved and re-sorted whole membership per page → priced once |
+| P6 | a build read its source ~3× and decoded its own output → once |
+| P7 | `undated_count` was O(owned); sorting locked per comparison → cached key |
+| P8 | batch ingest fsynced once per file → a shared fan |
+| P9 | ownership checks were linear scans → id-keyed sets |
+| P10 | "300k ≈ 40 MB" was 5–10× optimistic; the sealer pins a whole-DB export → parked; "The sealer's pinned base" |
+| P11 | queue ops were linear scans under the write lock → priced once at enqueue |
+| P12 | the probe's broadcast was unscoped → owner-scoped |
+| P13 | the broadcast ring was 16 → 256 |
+| P14 | `Version↔VersionString` round-tripped through `serde_json::Value` in the hot loops → the loops were fixed around it (P1/P2/P11); the round-trip itself stays in the helper |
+| P15 | the X-Accel path opened and sniffed the file → trusts the record's own type |
+| P16 | `folder_members` rebuilt the owner's whole id set per path → read, not rebuilt (`DB::owner_ids`); the views list mints starters under the write lock only when missing |
+| P17 | the measured baselines (post-load `get` ≈ 300 ns; ~1.19 ms per non-durable commit) → kept as the two `#[ignore]`d tests |
+| S1 | one `tree`/unknown layout bricked the mount's views tier → the client mirrors `Shape` |
+| S2 | `fence_commit` re-validated the view, not the plan → the edit generation, and tolds are unsaid |
+| S3 | layout parity was loose both ways → "Layout parity, spelled out" |
+| S4 | seam 2's gate was narrower than its sentence → the meaning-view test |
+| S5 | the `_2` vs "hash tiebreak" contradiction → `_2`, `_3`, as built |
+| S6 | `MEDIA_HW_ENCODE` bypassed the `KURJI_` prefix rule → fixed |
+| S7 | old `/media/<id>` note-body URLs 404 → seam 5's casualty list |
+| S8 | `/edge` failure carried no reason → `Edge.reason` |
+| S9 | the `/_media/` handshake and a mis-wired chunk's claims → written down and pinned; "The `/_media/` handshake" above |
+
+**Amendment (2026-09-21, from the cold grid's finding —
+`docs/matrix.md`, "The cold grid's held connections").** The *wait*
+half of P3 has one spelling now:
+`slepau/kurji/src/db/wait.rs::build_or_come_back` owns the eta, the
+`build_eta > patience` decision, the queueing, the caller's oneshot and
+the error mapping; `ends.rs`'s versioned path and `attic::thumb` both
+call it. `Wait::Viewer` is `media_get`'s rule, unchanged; `Wait::Cell`
+is the thumb door's for an ask whose snapped rung is below its default
+(`max` < 500 — the grids' `THUMB_SMALL`): never hold, queue at viewer
+priority `10`, answer `202 + Retry-After`, and let the client's probe
+re-ask. `media_get`'s waiting task now rides the conversion service's
+mpsc (`AppState.task_tx`, through `MediaGet`) instead of
+`db.wlock().queue(task)`, so a box on its way down answers its waiters.
+Measured, 300 cold `max=125` rungs asked six ways: first asks answered
+on the spot 0→300, first-ask p50 1929 ms → 1 ms, all 300 with bytes
+98.5 s → 83.0 s (build-bound both sides).
+
+**What died with the plan, deliberately.** The wave-by-wave execution
+notes — write sets, agent briefs, per-item APIs, the tracking table —
+were scaffolding for one day's parallel work; the code and the tests it
+left carry the result. What survives is what a reader still needs: the
+incident, the numbers, this ledger, the owed smoke, and the four
+residuals, each in the open questions above with what would un-park it.
 

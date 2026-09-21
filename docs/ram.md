@@ -436,6 +436,14 @@ quietly moves its own goalposts is worth nothing.
 | audit/lint LOC standing in for structure | 1,277 | config → schema check; island lint advisory; route_audit stays (deferred) | island lint **advisory**; config gained a **two-way schema check** over `config/names.toml` (75 names declared) — but `config_audit` did **not** shrink: most of it is structural audits, not dead-config policing, and the `WEB_DIST`/`DB_INIT` tests pin *why* in prose a schema can't carry |
 | CI | none | **withdrawn** — `master` tracks `rad`, not GitHub, so a vendored workflow would be dead config with a YAML extension (see T3). The gates are the `agent *` lane, `agent guards` included; making them run on every push is a pre-push hook, a local decision |
 
+**The table is the 2026-09-10 snapshot, kept as such.** Re-measured
+2026-09-21, the `Result<_, String>` row's shape greps **400**
+(`rg -e '-> *Result<[^>]*String>' --glob '*.rs'`; 278 at `6266b009`, the
+day E1 landed), or **340** counting only the error position
+(`rg -e '-> *Result<[^,<>]+, *(String|Box<String>)>'`). The count grew
+with the tree — which is the row's own point: its "now" cell tracks
+places that branch on a sentence, not the total.
+
 ### Lane T — toolchain & build self-sufficiency
 
 **T1. Pin, then land on stable.** `rust-toolchain.toml` today — five
@@ -495,7 +503,7 @@ first counted: a plain grep misses the many sites where the `.unwrap()`
 sits on its own line. auth first: 123 of them, ≈65 on prod paths (`db/mod.rs`,
 `ends/admin.rs`, `ends/fed.rs`) — the front door retains the
 brick-the-box failure mode kurji already diagnosed as severity-H and
-paid to fix (`docs/kurji_hardening.md`, R1); one panic under auth's
+paid to fix (`docs/kurji.md` §Hardening, R1); one panic under auth's
 write guard poisons every later login until restart. Then
 samn/progra/zarci/vreji and `common`'s own. The three coexisting
 disciplines collapse to one: chunk's `db::read/write` and lanli's
@@ -1031,7 +1039,7 @@ build-vs-buy, cross-cutting), the findings that set its lanes:
 
 - The poison doctrine holds at 1 of 10 services: ~320 raw guard sites
   remain, auth ~90 (≈65 on prod paths) — the exact severity-H class
-  `kurji_hardening.md` R1 fixed, live on the box's front door (→ G1/G2).
+  `docs/kurji.md` §Hardening R1 fixed, live on the box's front door (→ G1/G2).
 - 297 runtime-checked `: Extension<` params; tavla's compile-checked
   `AppState` (`serve.rs:53`) never propagated; six services build their
   routers inline so the wiring is tested only by the it-suite (→ P1/P2).

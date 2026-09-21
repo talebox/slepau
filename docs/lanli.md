@@ -1,9 +1,9 @@
 # lanli — the librarian
 
-> **Status: seams 2, 3, 4, 7 and 8 built 2026-09-08; the render layer
-> (seams 1, 5, 6) superseded the same day by `docs/kurji.md`.** The engine
-> below (the floor, groups, evidence, judgment, told, the budgets and
-> caches) stands; what changed is where its output lands: shelves as
+> **Status: seams 2, 3, 4, 7, 8 and 9 built 2026-09-08, seams 10 and 11
+> on 2026-09-09; the render layer (seams 1, 5, 6) superseded the same
+> day by `docs/kurji.md`.** The engine below (the floor, groups,
+> evidence, judgment, told, the budgets and caches) stands; what changed is where its output lands: shelves as
 > lanli-shaped organization never ship — kurji's user-made views take
 > that job — *lanli writes placards, not shelves* — and the mount
 > contract shrinks to four doors. The judgment now describes
@@ -14,8 +14,9 @@
 > first for the render layer, the mount contract, views, profiles and
 > the watch discipline; read on here for the engine. The code today is
 > `slepau/lanli/src/{sweep,groups,judge,pass,near,tier2,look,hear,
-> told,resolve,search,about,when,arrivals,profile,rhythm}.rs` plus
-> `db/` (facts, grouping, human, render, cache, vectors, savefile);
+> told,resolve,search,about,when,arrivals,profile,rhythm,relay}.rs` plus
+> `db/` (facts, grouping, human, render, cache, vectors, b3, data,
+> fold, spine, union — the savefile ladder folded away 2026-09-11);
 > the floor rules, the near-dup ladder, the vector sidecar and the
 > judgment-cache discipline moved out to `smuni/` (`docs/smuni.md`);
 > port 4009, `node = true`, front-routed (`config/routes.toml`); gated
@@ -27,9 +28,9 @@
 > lives in git history; its lessons live in the two sections below.
 > Companions: `docs/faces.md`, `docs/anchor.md`, `docs/dacru.md`,
 > `docs/kurji.md`, `docs/smuni.md` (the deterministic core and the
-> built-in embedder, extracted as a crate — designed 2026-09-08, not
-> built). What is built, seam by seam, and which defects survive the
-> reshape: the seam list below.
+> built-in embedder, extracted as a crate — seams 1–4 built
+> 2026-09-09, lanli importing it throughout). What is built, seam by
+> seam, and which defects survive the reshape: the seam list below.
 
 The anchor plan (`docs/anchor.md`) ends with a corpus that is safe,
 deduped and mounted — and still a mess. lanli is the funnel's owner:
@@ -982,6 +983,176 @@ rendering, correction parsing and the told table are pure and
 unit-testable in-crate; the door is gated by `tests/it/lanli.rs`
 against a real kurji. The fed lanes are not for this.
 
+## The bench (open)
+
+**Status: open — designed 2026-09-09, not built.** Its plan — Track C of
+the builder bench — is gone: §1–§2 dissolved into `docs/room.md` the same
+day, and this section absorbed §3 when the plan was deleted. Its own
+ledger numbers (4.4–4.7, 4.9) are kept here, so a citation to them still
+resolves.
+
+**Why it exists.** Coverage is not the problem. On 2026-09-09 the crate
+had 159 in-tree tests running in 1.48 s; `pass.rs` already drives the
+real `pass_once` against a full in-process fake box, `sweep.rs` drives
+the real `sweep_once` against a fake kurji, and smuni adds its goldens.
+The problem is **tuning**: `near.rs` carries the crate's only labelled
+fixture corpus (three populations, printed distributions, thresholds
+justified by measured gaps), and it is the only place a threshold is
+defensible. `UP_DECAY`, `LABEL_CONFIDENCE`, `REJUDGE_GROWTH`,
+`HAMMING_BITS`, the six search weights, the group gaps, `PURITY_TEMP`
+and every budget are asserted *as mechanism*, never measured *as
+quality*; there is no corpus anywhere saying "these six files should
+group" or "this judgment should not fire". And there is no `test
+lanli` lane at all — `docs/testing.md`'s layer table has no lanli row,
+`test matrix` is federation only, `test e2e` never touches it — so the
+only ways in are `cargo test -p lanli` and a 120 s process gate.
+
+**Two layers.** Layer 1 is `slepau/lanli/src/bench/mod.rs`,
+`#[cfg(test)]`, inside the crate — forced by privacy (`sweep_once`,
+`derive`, `walk_tree`, `fetch_facts`, `FactsRowIn` and `Spot` are all
+private): `pub(crate)` plus an in-crate module is the cheap answer, and
+it keeps `cargo test -p lanli` the one command. Layer 2 is a `test
+lanli` lane that runs it `--nocapture` so the quality numbers print,
+with `--test-threads 1` because the knobs are process-global.
+
+**Three seams it needs first**, all mechanical, and they land alone —
+they touch ~20 `get_secs()` call sites and want their own commit:
+
+1. `pub(crate)` on the sweep's private surface.
+2. **An injectable clock.** `get_secs()` is bare `SystemTime::now()`,
+   read by `pass_once`, `judge_pass`, `look_pass`, `settled()`,
+   `mark_churn`, `arrivals` and `told`;
+   `#[tokio::test(start_paused = true)]` moves `sleep_until`, not
+   `get_secs()`, so roughly 40 % of the interesting cells — TTLs,
+   backoff doubling, the churn day rollover, multi-day arrivals — can
+   only be approximated by rewriting mtimes relative to *now*. The repo
+   already has the right pattern: lift `vreji::pulse::Clock` (an
+   `Arc<AtomicU64>` offset over the wall, deliberately "a value rather
+   than an env var precisely so a suite can move it") into
+   `common::utils` and thread it through `PassEnv`.
+3. **A `Tuning` struct** for the knobs read from the process environment
+   (`LANLI_SETTLE_SECS`, `LANLI_GROUP_GAP_SECS`,
+   `LANLI_SINGLE_GAP_SECS`, `LANLI_LISTING_CAP`, `LANLI_BLOB_MAX`),
+   defaulting to today's env resolution — env reads are hostile to
+   parallel tests and make "sweep a threshold" mean `set_var` plus
+   `--test-threads 1`.
+
+**The fixture** is `slepau/lanli/fixtures/corpus.json`, `include_str!`'d
+(smuni's fixtures set the precedent): the kurji side of the wire
+verbatim — an array of `FactsRow` plus a tree keyed by directory id —
+so the fixture is what kurji actually answers, not a lanli-internal
+shape. That forces `fake_kurji` to grow from its empty-tree stub into a
+real tree server, which closes 4.4 by itself. About 120 records, each
+slice aimed at a decision:
+
+| slice | n | measures |
+|---|---:|---|
+| phone camera roll, EXIF-dated, burst triples within 4 bits | 30 | `HAMMING_BITS`, the look-budget saving, timeline folding |
+| WhatsApp dump, name-dated | 12 | `R_WHATSAPP`, `NAME_DATE_*`, chain grouping |
+| screenshots in two shapes | 14 | the known `rules.rs::screenshot` miss — an **expected-red** cell |
+| `Documents/Finances`: invoices, a statement, one rescanned into Downloads | 5 | `NEAR_DUP_COSINE`, `NEAR_LIKE`, the `finances` placard |
+| a Go checkout (`go.mod`, `vendor/`, 40 files) | 40 | `shelf: system` over a subtree, `left_places` |
+| `resume_final_v{0..13}.docx` | 14 | the stem rung, `norm_stem` |
+| three drops (22, 1 and 200 files) | 24 | `Provenance::Drop` nesting, `SINGLE_GAP_SECS` demotion, `LISTING_CAP` |
+| `.receipts/*` **and** an ordinary dot-folder | 8 | the `.receipts` gate — both directions |
+| 4 audio + 2 video with tags | 6 | `hear_candidates`, `reads_sound` |
+| a live build's output, mtime = now | 5 | `settled()`, churn queues last |
+
+`labels.json` is the ground truth and the half that makes this a
+*tuning* bench: `groups`, `dups`, **`not_dups`**, `placards` (with a
+`min_confidence`), `judged`, **`not_judged`**, `search` (`want_top`,
+`want_absent`), `near` seeds and `arrivals`. The negative sets are the
+point — the false-positive side is what a threshold bench exists for.
+Its author should be fresh, writing what *should* happen from this
+document and the promises rather than from `pass.rs` (`AGENTS.md`'s
+blind rule), or the bench can only re-derive the code.
+
+**The model never rings out.** A `CannedModel` keyed on what a prompt is
+*about* — the group id out of `canonical_input`'s first line — answers
+what `labels.json` says a competent model would, with a noise mode
+(`clean` / `low_confidence` / `malformed` / `silent`). That measures
+"does a 0.55-confidence placard reach a view at `UP_DECAY`² hops"
+without a GPU.
+
+**The runner is a fixpoint, not a timer.**
+`Bench { db, env: PassEnv, kurji: FakeKurji, model, clock, dir }`, with
+`load`, `sweep` (one `sweep_once` + `pass_once` round), `settle(max)`
+(rounds until nothing moves) and `advance(secs)` (the clock seam).
+`settle()` loops until `changed == 0 && !moved` and every
+call/embed/lease counter is zero, and panics if it never quiesces —
+budgets guarantee termination, and **the round count is itself an
+assertion**: "this corpus settles in four sweeps and a fifth spends
+nothing" catches a re-judge rule that thrashes.
+
+**Behaviour cells** (red = a bug): the walk keeps `.receipts` out and an
+ordinary dot-folder in; a hash at two paths takes the smaller one; a
+directory over one page walks whole (`PAGE = 3` in the bench env); the
+listing sample is the first N sorted and the key is stable; the facts
+feed pages and every row lands; a phone's day of one-file drops is one
+group; the look queue is standing → told → gallery → biggest; the
+corpus quiesces in four sweeps; a second bench from the same corpus
+holds identical facets; and dropping the derived tables and
+re-materializing rebuilds identical shelves (the regeneration promise,
+end to end — the savefile this cell was written against is gone;
+`db/fold.rs` is the fold now). One cell is **expected-red on
+purpose**: the screenshot slice, whose fixture asserts what
+`rules.rs::screenshot` *should* say — the rule is name-shaped today, so
+the cell reds until it learns the signals the open question below
+names.
+
+**The quality report** prints always and asserts at floors, following
+`near.rs`'s pattern: grouping precision/recall, near-dup
+precision/recall with the fold margins, placards by shelf and label,
+judgments fired/wanted and calls/hits/refusals, search MRR and
+recall@10, rounds and milliseconds to settle — plus a `#[ignore]`d knob
+sweep that prints a row per threshold value, so a tuning change becomes
+a number that moved in a committed file rather than a vibe.
+
+**Speed and the docs it owes.** Target ≤ 5 s, comfortably (the 159
+existing tests total 1.48 s and several spawn axum servers and run the
+real embedder; `smuni::embed` does 33,498 recipes/s in release).
+Scratch dirs go under `std::env::temp_dir()`, not `.tmp/`, which holds
+a live dacru mount. Owed with it: a `docs/testing.md` layer row (4.9),
+a `commands` entry, and the owed bench doc `lanli_bench.md` recording the
+fixture format, the metric definitions and the current numbers as a
+committed baseline.
+
+**What is still open around it (checked 2026-09-16).**
+
+- **4.4 — `walk_tree` has no unit coverage**, because `fake_kurji`
+  answers `{"entries": [], "more": false}` for every id
+  (`sweep.rs`). Five silent failure modes live there: `.receipts`
+  darkening, smallest-path-wins spot selection (which decides the shown
+  name, the labels a rule sees, and the mtime `settled()` gates on),
+  pagination (first bites at `PAGE = 5000` in one directory),
+  `LISTING_CAP` truncation and sort (wrong order means a different
+  `input_hash`, so every cached judgment misses and the model is
+  re-spent), and the `subdirs`/`total_files` accounting that feeds the
+  placard prompt. `fetch_facts` has the same paging blind spot, and
+  `tests/it/lanli.rs` is the only exercise either gets.
+- **4.5 — the look and hear queue orders are unasserted.** Both encode
+  a five-key sort (standing → told → kept → pixels → created → hash);
+  only "budget respected / never twice" is asserted, so a flipped
+  `kept` would send the attic to the front of a budgeted queue forever,
+  silently.
+- **4.6 — `sweep_service`'s save condition is untested.** Get it wrong
+  and a pass that spent real model tokens is lost on SIGKILL. Also
+  untested there: `DEBOUNCE` coalescing, `RETRY` vs `period()`, the
+  `failing` one-warning latch, the five `log_node` meters, all of
+  `watch_service`, and the nudge path joined end to end (the tests
+  construct `Nudges` by hand).
+- **4.7 — dead and vestigial things.** `FILTER_TYPES`
+  (`web/apps/kurji/views.js`) is exported and referenced nowhere, and
+  still missing `shelf`, `machine` and `near`; and five files cite
+  `CONTRACT-views.md` / "the phase 7 brief", which are not in the tree.
+  Two halves of this closed after 2026-09-09 (`inventory_line` is wired
+  into `Rail.svelte`, and `sections_of` routes every grouping shape) —
+  the rest stands.
+- **4.9 — no way to run the librarian from a script.**
+  `docs/testing.md`'s layer table has no lanli row and `commands` has no
+  lanli lane; the librarian is the only substantial service that cannot
+  be exercised from a script.
+
 ## Open questions — parked, not lost
 
 - **Settling for arrivals that never end — settled 2026-09-08, seam
@@ -1014,7 +1185,8 @@ against a real kurji. The fed lanes are not for this.
   after. It ships when its costs (query-as-dirname encoding, readdir
   latency) are paid — a bonus, never a milestone.
 - **Rendered shelf filenames — answered by kurji, 2026-09-08.** Names
-  derive from **immutable facts** (datetime + hash tiebreak, extension
+  derive from **immutable facts** (datetime, a plain `_2` on collision —
+  never the hash tiebreak an earlier draft promised, extension
   always kept), never from a caption. Churn only bites when a name
   derives from a *mutable* judgment; a fact-derived name is
   rsync-stable forever. The caption renames stay parked for good;
@@ -1179,7 +1351,7 @@ against a real kurji. The fed lanes are not for this.
   `screens`/`screenshots`/`captures` ancestor, case-folded; dimensions
   matching a known screen size; kurji's probe metadata (`Software`,
   `pixels`). The bench's fixture keeps an expected-red cell for it
-  (`docs/builder_bench_2026-09-09.md`, §3.4).
+  ("The bench (open)", above).
 
 Retired, not parked: `_proposed/` staging dirs in the mount — the
 facet verbs are that idea done right (the `mv` *is* the answer).

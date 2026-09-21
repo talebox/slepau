@@ -7,7 +7,11 @@ is a policy rather than a law.
 > **Status: built (C0–C3, 2026-09-11) and matrix-proven; the banner's
 > "not built" stood until the 2026-09-21 sweep.** It is the engine
 > behind `docs/family.md`'s record; that document is the identity and
-> discovery half, this one is the data and merge half. Everything it
+> discovery half, this one is the data and merge half. The engine landed
+> with the record — author marks on every seal, the live two-lane receiver
+> (a member-writable dataset folds at any member door, a one-writer dataset
+> keeps its mailbox), the matrix cells that converge two in-process boxes
+> (`docs/family_cutover.md` C0–C4; `docs/timeline.md` §2). Everything it
 > builds on is already in the tree — `client::journal`, `client::union`,
 > `slepau/talebox/src/union.rs`, `common::spine`,
 > `common::init::backup`, `pool::rendezvous`, `common::gossip` — which is
@@ -202,18 +206,22 @@ The windows this buys and costs are named in Honesty, below.
 - **Placement, heal, scrub, claims and the budget** do not change. They
   were always about bytes and address math (`Doc::serving_holders`,
   `pool::rendezvous`), and bytes are still bytes.
-- **The stage stays where a dataset names one writer.** On a dataset
+- **The stage is one box's local posture, never a second writer.** Its job
+  was "apply a write this box doesn't own, provisionally". On a dataset
   with several writers every replica may fold, so there is nothing special
   to do — the write is ordinary, or a box that isn't the writer simply
   carries it. A dataset that names one writer keeps the fence *and* the
   third answer: a box that cannot reach the pen may still stage the write
-  (`common/src/stage.rs` — the Pi at the campsite, `slepau/chunk/src/serve.rs`).
-  Only the multi-writer half of staging retires.
-- **Checkout and demotion replay stay with that same dataset.** A pen that
-  no longer exists cannot move, so the *multi-writer* reading of checkout
-  and demotion retires; a one-writer dataset keeps `client::demote`'s plan
-  and its replay (`slepau/talebox/src/union.rs`, `canon.rs`), which is what
-  the record's own `write` asks for.
+  (`common/src/stage.rs` — the Pi at the campsite, `slepau/chunk/src/serve.rs`),
+  opt-in via `TALEBOX_STAGE`; C4 removed the multi-writer half's
+  reachability (`docs/family_cutover.md` C4 item 3).
+- **Checkout and demotion replay move a pen that still exists.** A
+  multi-writer dataset has no pen to move, so the *multi-writer* reading of
+  checkout and demotion retires; a one-writer dataset keeps the fence, the
+  refusal and the ceremony (`talebox checkout`, `client::demote`'s plan and
+  its replay — live in `slepau/talebox/src/fed/node.rs`;
+  `slepau/talebox/src/union.rs`, `canon.rs`), which is what the record's
+  own `write` asks for.
 - **Pins are extra.** A box may keep a dataset whole — its facts, its
   seals and the bytes they reach — beyond placement. A pinned copy never
   counts toward `blobs`, so it can never weaken a durability promise.
@@ -231,11 +239,11 @@ journalled locally first (unchanged) and drained to whichever box answers,
 which authorizes by the record and appends them. A box it has never met before
 is as good as the one it used yesterday.
 
-The front door's `foreign()` rule and page-level 307s delete; `/x/{id}`
-becomes a local lookup across the replicated indexes. Blob 307s stay, and
-are now the only "dial another box" the system has — and even those are
-computable by any box, because placement is a function of the record and
-the address, not of local state.
+The front door's `foreign()` rule and page-level 307s are deleted
+(2026-09-12); `/x/{id}` is a local lookup across the replicated indexes.
+Blob 307s stay, and are now the only "dial another box" the system has
+— and even those are computable by any box, because placement is a
+function of the record and the address, not of local state.
 
 ## What exists, what this changes
 
@@ -246,18 +254,22 @@ the address, not of local state.
 | applied set on the head (D3) | built | generalized to author marks on every seal |
 | `common::spine` checkpoint + deltas | built | the log becomes the truth; rows become a fold |
 | `pool` placement/heal/scrub/claims | built | unchanged |
-| `common::stage` | built | kept for a dataset that names one writer (the campsite Pi) |
+| `common::stage` | built | kept for a dataset that names one writer (`TALEBOX_STAGE`); its multi-writer reachability is gone |
 | `common::fenced`, `Fenced` | built | kept for a dataset that names one writer |
-| `client::demote`, `talebox checkout` | built | kept for a one-writer dataset; retired for multi-writer |
-| ID prefixes, `home`, `foreign()`, page 307s | built | **deleted** |
+| `client::demote`, `talebox checkout` | built | kept for a dataset that names one writer; retired for multi-writer |
+| ID prefixes, `home`, `foreign()`, page 307s | built | **deleted** 2026-09-12 (`c9129b9b`, `18ad25b4`, `0fed6d34`) |
 | `pool::Head` / `HighWater` | built | becomes seal + per-author marks |
 | per-box auth rosters, local invites | built | one family roster, any box |
 
 ## Migration, per dataset, reversible by a signature
 
-> **Superseded by the clean-install rule** (`docs/timeline.md` §0): no
-> installed box is worth keeping, so this cut is a fresh install and no
-> step below runs on it. The shape is kept as the record of the design.
+> **Superseded (2026-09-11) by the clean-install rule.** No installed box
+> was worth keeping, so there was no per-dataset migration: `.tmp/` was
+> wiped and a `family.md`-era record was signed once (`docs/timeline.md`
+> §0). The steps below are kept as the build order they became: 1–6 landed
+> in the record waves (2026-09-10 → 2026-09-11), and step 7's homing half
+> landed 2026-09-12 (C4, `docs/family_cutover.md`), with
+> `stage`/`demote`/`fenced` kept for the one-writer path (C4 item 3).
 
 0. **These two documents.** The shape gets argued with on paper first.
 1. **Record fields.** Add `facts` / `blobs` / `write` / `history` and the
@@ -329,9 +341,8 @@ Each step ships alone, and step 7 is the only one that is a deletion.
   dataset with several writers, a partition, a concurrent edit, asserting
   identical state plus one conflict copy.
 - **The two-node lane.** `test fed` becomes the acceptance surface for the
-  record: discovery, reach-card churn, rollback refusal, and the
-  migration steps, per dataset.
-- **Promises.** When this lands, `docs/promises.toml`'s promise 1 is
-  restated without "home", and the pending legs that asked for staging and
-  demotion replay are retired rather than marked pending — the mechanisms
-  they were waiting on no longer exist.
+  record: discovery, reach-card churn, and rollback refusal.
+- **Promises.** `docs/promises.toml`'s promise 1 is restated without
+  "home" (F7, 2026-09-12), and the pending legs that asked for staging and
+  demotion replay stay tied to the one-writer path those mechanisms still
+  serve.

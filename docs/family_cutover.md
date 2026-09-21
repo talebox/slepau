@@ -10,8 +10,11 @@
 > **the floor's silence rule corrected 2026-09-11** — a member box with no
 > provable floor withholds, see §5)
 > are committed (`e9b4f5fd`, `c9398232`, `675984ab`, `e953ec17`) with
-> their cells in `test matrix`. C4 still waits on `test fed`/`test e2e`/
-> `test app` and the promise restatement; nothing there is built.
+> their cells in `test matrix`. C4's routing deletions landed 2026-09-12
+> (`c9129b9b`, `18ad25b4`, `0fed6d34`), while `stage`/`demote`/`fenced`
+> stay for the one-writer path (item 3); `test e2e` and `test app` are
+> green on the merged tree, and a full `test fed` run is still owed
+> (§6's run status).
 > `docs/family.md` and `docs/replication.md` are the
 > design of record and win on what a mechanism is; `docs/best_practices.md`
 > binds every wave. `docs/family_client.md` and `docs/family_services.md`

@@ -6,7 +6,10 @@
 > attic and filing rooms in the kurji island, lanli's tiers (`docs/lanli.md`).
 > Gated by `slepau/talebox/tests/it/{ingest,adopt,mount_*,filing,lanli,
 > progra,anchor_blind_*}.rs`. The history window it parks lives in
-> `docs/dacru.md` §History. Kept as the record of why.
+> `docs/dacru.md` §History. **Its two parked ends landed 2026-09-11/12:**
+> the replication story is the family plane (`docs/family.md`,
+> `docs/replication.md`), attic replication with it — see "Persistence
+> and replication" below. Kept as the record of why.
 
 *This document records the design settled in the 2026-08-29 brainstorm.*
 It began as "ingest and organize every scattered file the family owns,
@@ -563,20 +566,31 @@ out the grace window.
 
 ## Persistence and replication — the honest paragraph
 
-The redb spine journals every mutation locally; the whole-DB-snapshot
-seal (`common::init::backup_service`) that fits every other slepau
-does not fit a 2M-record dataset, and the pool must eventually learn
-**"big datasets journal, not snapshot"** — progra needs the same
-lesson (objects + refs natively), so that workstream is shared, not
-attic-special. The window and the wire are one object at two lengths:
-the op-log that lets a human undo a `tree/` move is, replayed to
-another box, the replication story — which is why the log is written
-at M0b, not bolted on at M5. Until it lands: **v1's honest promise is "your files
-are off the laptops, deduped, receipted, on the household's biggest
-disk"** — already more backup than the status quo — and box-loss
-protection for the attic arrives with the pool blob story, named as
-the gap it is. Single-writer holds throughout: one kurji owns the
-anchor; every dacru journals to it like any client.
+**The family plane landed 2026-09-11/12, and the two things this
+paragraph parked are answered.** The redb spine still journals every
+mutation locally (writes are local first — `docs/family.md`). What the
+plan called *attic replication* — "the same op-log at wire length" —
+is the family data plane: kurji's records are a pure fold over that log
+(`slepau/kurji/src/db/{spine,fold,union}.rs`, derived ids, adopt in one
+transaction), folded on every member box under `docs/replication.md`'s
+merge table, and the original bytes are sealed into the pool before
+their record commits (S0–S3), so a read materializes them from this
+box's pool or answers a one-hop 307 (`docs/family_services.md`
+§kurji). **"Single-writer holds throughout: one kurji owns the
+anchor" is retired** — the family plane retires that posture (a
+dataset with one writer is simply that writer's history, and the
+`fence_writes` mount stays for exactly that case). **"The pool must
+eventually learn 'big datasets journal, not snapshot'" is learned**: a
+seal is a snapshot *plus the writer marks it covers*, spread by
+placement and pulled by address, with no authority in it — the state
+everyone folds is the log, not the snapshot. Still owed, named rather
+than implied: `Fold::fold_over` for kurji's schema (so
+`DB::trim_oplog` can drop what the fold covers) and a disk-pressure
+trim; a restored spine still installs no base until that
+`common/src/spine` seam closes. Until then the honest promise is the
+one written here, and it reads stronger now: **"your files are off
+the laptops, deduped, receipted, on the household's biggest disk"** —
+and, since the bytes half, in the pool across the household's boxes.
 
 ## Milestones — each pays alone
 
@@ -657,8 +671,11 @@ talks to one node like any client, and nothing here touches placement.
 - **Proposals in the mount** — an `_proposed/` staging dir humans `mv`
   to accept is filesystem-native and cute; the inbox may be enough.
   Decide after M5 exists.
-- **Attic replication** — the pool's journal-not-snapshot workstream,
-  shared with progra; until then the honest-promise line above.
+- **Attic replication — landed 2026-09-11/12.** The pool's
+  journal-not-snapshot lesson and kurji's records half both landed as
+  the family plane; "Persistence and replication" above is the fold.
+  Still owed: `Fold::fold_over` for kurji's schema and the
+  disk-pressure trim.
 - **Multi-user households** — per-user roots from day one (the token
   scopes them); sharing *between* them is a later chapter.
 - **`hosts/` retention** — updated in place per run (receipts carry

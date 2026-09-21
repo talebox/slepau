@@ -647,8 +647,8 @@ loses what this covers; this doc's status line flips. *Gate*: `test fed`
   three-field reader, `at` *and* `addrs` on the wire).
   `best_practices.md` §2 calls half-migrated the expensive state; W5 is
   the one cut that ends it.
-- **`docs/replication.md:173` was not what the code did — resolved by W6
-  (2026-09-11).** Invites are pending facts now: redeeming sets a claim,
+- **`docs/replication.md`'s invite rule was not what the code did —
+  resolved by W6 (2026-09-11).** Invites are pending facts now: redeeming sets a claim,
   idempotent by username or box key, and no single-use race remains. The
   live leg is a separate, named gap — see the entries below.
 - **A savefile-era roster was rows, not facts, and the live receiver eats

@@ -1323,7 +1323,7 @@ mod tests {
 
 	/// A commit that can't land says so to whoever asked, counts itself,
 	/// and leaves nothing half-written — the swallowing door keeps its
-	/// old shape beside it (R7, `docs/kurji_hardening.md`).
+	/// old shape beside it (R7, `docs/kurji.md`, "Hardening (2026-09-09)").
 	#[test]
 	fn a_failed_commit_says_so_and_counts_itself() {
 		let dir = tmp("commit_failure");

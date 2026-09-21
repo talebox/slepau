@@ -5,7 +5,8 @@ engine (`docs/replication.md`) get into the code: one serial bootstrap,
 then waves of agents with disjoint write sets.
 
 > **Status: Waves 0–3 landed 2026-09-11; the live receiver (C1/C2) and
-> the deletions (C4) landed 2026-09-12** — `docs/family_cutover.md`'s
+> C4's routing deletions landed 2026-09-12** (`stage`/`demote`/`fenced`
+> stayed for the one-writer path, C4 item 3) — `docs/family_cutover.md`'s
 > wave map carries the run status and `test fed --m1` was green through
 > the receiver and both directory checks. Wave 0 put the record's
 > vocabulary in code (`c7ff2fd4`), Wave 1

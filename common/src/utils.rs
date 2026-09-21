@@ -26,7 +26,7 @@ pub type LockedWeak<T> = Weak<RwLock<T>>;
 /// the next boot. One stale record beats a dead box — and the two halves
 /// belong together: recovery here, *plus* removing the known panic sites
 /// under guards, is strictly better than either alone (R1,
-/// `docs/kurji_hardening.md`).
+/// `docs/kurji.md`, "Hardening (2026-09-09)").
 pub trait LockRecover<T: ?Sized> {
 	/// A read guard, poisoned or not.
 	fn rlock(&self) -> RwLockReadGuard<'_, T>;

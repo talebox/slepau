@@ -17,11 +17,11 @@
 > (§The mount contract). **Built since:** M4, the daemon, and seam
 > 4's second half (the `kurji/` views tier) landed 2026-09-07 —
 > `dacru/src/main.rs` dispatches `Cmd::Daemon` and `dacru/src/kurji.rs`
-> renders the views. **Not built:** the facet
-> room's verbs (§The facet room; lanli's seam 6, asks #2–#4 in
-> `docs/lanli.md`). **The restructure** (dedup, robustness, performance —
-> audited 2026-09-09) landed 2026-09-10; its named residuals are in
-> §Open questions.
+> renders the views. **The facet room is retired, not owed:** its verbs
+> landed as kurji's view fence, rendered by `dacru/src/kurji.rs`, and its
+> shelf vocabulary is gone (§The facet room). **The restructure** (dedup,
+> robustness, performance — audited 2026-09-09) landed 2026-09-10; its
+> named residuals are in §Open questions.
 
 *A mount, not a screen.* This document records the design settled in the
 2026-08-28 brainstorm: what dacru is, the chunk room's complete mapping,
@@ -297,7 +297,8 @@ walked in through.
   by `an_unshaped_group_lands_in_ungrouped`.
 - **`by-kind` buckets by the eight kind words** — `image/`, `video/`,
   `audio/`, `document/`, `text/`, `archive/`, `code/`, `other/`
-  (2026-09-09, the hardening plan's S3). It used to fold everything
+  (2026-09-09, kurji's hardening, S3 — `docs/kurji.md`,
+  "Hardening (2026-09-09)"). It used to fold everything
   into five mime families of its own making, with `text/*` and
   `application/*` both landing in `document/` — so a checkout's worth
   of source and a pile of zips disappeared into the bucket the PDFs
@@ -315,8 +316,9 @@ walked in through.
   had said nothing — derived like any other row, landing in `other` —
   rather than minting a directory nobody asked for
   (`kind_buckets_speak_the_eight_words`).
-- **A layout this build can't draw lists flat** (2026-09-09, the
-  hardening plan's S1). The client's `Shape` had five variants and no
+- **A layout this build can't draw lists flat** (2026-09-09, kurji's
+  hardening, S1 — `docs/kurji.md`, "Hardening (2026-09-09)"). The
+  client's `Shape` had five variants and no
   catch-all while the server had seven and a documented degrade, so a
   single view with an unknown layout failed the whole `Vec<ViewMeta>`
   parse and took **the entire `kurji/` views tier** to `EIO` with it.
@@ -600,35 +602,15 @@ rule holds: every field comes from a view the app already renders.
 > verb idea below survives whole as the views' *fence* (drop-in /
 > drag-out as tolds); the room it lands in is `kurji/<view>/`.
 
-The shelves were read-only renders while lanli answered. The shelf
-design (`docs/lanli.md`) grows the set and gives the room a voice:
-corrections in the language a terminal person already speaks. Not
-built; lands with lanli's seam 6 ("the mount speaks"), asks #2–#4
-there — no M-number of its own, the sequencing is lanli's.
-
-| she does | it means |
-|---|---|
-| `mv around-1999/* by-date/1999/07/` | a told date — the scans join the timeline everywhere |
-| `mv by-topic/misc/lease.pdf by-topic/finances/` | a label correction, remembered for the next lease |
-| `mv by-person/_unknown_3 by-person/rosa` | forty faces named in one rename |
-| `cat <shelf>/.librarian` | `{what, why, confidence}` — the shelf explains itself |
-| `getfattr` / a file-manager panel | `user.talebox.caption`, tags, told words as xattrs — on shelf and attic entries, beside the `id` badge |
-| anything destructive in a shelf | `EPERM`, with a sentence — shelves render, they don't own |
-
-Three rules keep it honest:
-
-- **Only verbs the app also has.** The discipline rule extended to
-  writes: the matrix starts tiny — date, topic, person — and mirrors
-  the web's affordances exactly. Nobody is taught it; it is what `mv`
-  already means.
-- **dacru signs as the person.** A verb that changes a fact (a date)
-  is the person's own PATCH through kurji's `taken` door with their
-  token — lanli holds no pen, provenance stays honest — and the word
-  itself goes to `POST /correct`, so the next render agrees.
-- **`readdir` is a nudge.** Opening a shelf tells lanli to look there
-  first, which is how the room feels instant without lanli ever
-  pushing. While a first pass runs, the shelf root carries a status
-  file: "still reading — 34,102 of 48,213."
+**What shipped of it**, and where: the fence, as the views tier above
+(`dacru/src/kurji.rs`); the shelf's self-explanation, as
+`kurji/<view>/.librarian` and the `.status` line; and the
+`user.talebox.*` badges on entries (`id`, `pending`, `placeholder`,
+`signed_out`, `dacru/src/fs.rs`) rather than the richer caption/tags/
+told xattrs, which stay a named ask (lanli's dacru #4). Nothing of the
+shelf design's own vocabulary — `by-topic/`, `around-<era>/`, the
+`mv`-onto-a-shelf matrix — is a door any surface renders, so the design
+that stood here is retired with it.
 
 The user's own tree needs none of this — it stays one hundred percent
 human (mounted at the root itself since the `tree/` door retired, above),

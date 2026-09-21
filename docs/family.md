@@ -271,14 +271,18 @@ retire from the client's vocabulary.
 Superseded: `docs/talebox_federation.md` workstreams D (prefix ownership,
 the ID is the route) and E (the pen as a permanent, per-dataset fact) —
 the parts that made "who owns what" a permanent fact. The `home` claim,
-`Doc::owner_of`/`owner_of_prefix`, `foreign()` in the front door, page-level
-307s and per-dataset prefixes for family data all retire with them.
+`Doc::owner_of_prefix`, `foreign()` in the front door, page-level 307s
+and per-dataset prefixes for family data retired with C4 (2026-09-12:
+`c9129b9b`, `18ad25b4`, `0fed6d34`).
 
 The pen's machinery does **not** retire: a dataset that names one writer
-keeps the fence, `common::stage`'s third answer (`common/src/stage.rs` — a
-box that cannot reach the pen may stage the write) and `client::demote`.
-That is the one exception `docs/replication.md` states, and it is what
-keeps a campsite Pi writable.
+keeps the fence, `Doc::owner_of` — the one-writer answer, read by
+`common::fenced` and, through `Doc::owner_maps`, by `Heads::bind_owners` —
+and `common::stage`'s third answer (`common/src/stage.rs` — a box that
+cannot reach the pen may stage the write, opt-in via `TALEBOX_STAGE`),
+with `client::demote`. All of it retires when the one-writer path does
+(`docs/family_cutover.md` C4 item 3). That is the one exception
+`docs/replication.md` states, and it is what keeps a campsite Pi writable.
 
 Kept, unchanged in spirit: the wire (Doc, Beacon, Head, Ping, Key), the
 pool's placement/heal/scrub/claims, entry union, the join ceremony and

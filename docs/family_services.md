@@ -22,7 +22,7 @@
 > per `docs/replication.md`'s merge table. chunk and auth are the worked
 > examples: pointers here, not plans.
 >
-> **`docs/family_cutover.md` is built (C0–C3).** Cutover owns the
+> **`docs/family_cutover.md` is built (C0–C4).** Cutover owns the
 > envelope — what a replicated op carries to prove its author, how an
 > author's counter is minted, how the live receiver hands a `Cargo<S::Op>`
 > to a service, how marks gate trimming. Nothing here redesigns it.
@@ -440,9 +440,11 @@ transaction. Conservative rule, chunk's: only ids the log can speak for
 are touched; a row no fact accounts for survives. A tombstone never
 cascades: tree entries, claims and owners that reference a deleted record
 are dangling, the read paths skip a missing id, and GC is mark-and-sweep
-with the marks as the permission slip. `VersionString`'s panicking
-deserialize (`docs/kurji_hardening.md` R6) is a pre-planted bug for this
-road: it lands red-first before the fold ships. Migration deletes the
+with the marks as the permission slip. `VersionString`'s deserialize is
+forgiving by design (`slepau/kurji/src/db/version.rs`; R6 in the ledger at
+the foot of `docs/kurji.md`'s "Hardening (2026-09-09)"), so a malformed
+version key off the spine's rows or the op log is kept verbatim with one
+warning instead of boot-looping the box. Migration deletes the
 savefile ladder and the pre-fanout flat originals, wipes `.tmp/media`,
 and first boot is empty; a re-ingest rebuilds records, owners, claims and
 the tree.
@@ -541,8 +543,9 @@ two boxes folding the same bytes to one record. **Stopped, per plan:**
 the bytes half (originals into the pool, the replica 307) — its owners are
 `slepau/talebox/src/blob.rs` and a kurji→pool registration seam, outside
 this slice; the matrix records cell is named for the wave that owns
-`fed/tests/matrix/kurji.rs`. The R6 sentence above was stale: `VersionString`
-is already forgiving (`db/version.rs`), so no red-first cell was owed.
+`fed/tests/matrix/kurji.rs`. (R6 of `docs/kurji.md`'s hardening ledger:
+`VersionString` is already forgiving in `db/version.rs`, so no red-first
+cell was owed.)
 
 **Built 2026-09-11 (bytes half, S0+S1).** `Pool::seal_file` (streaming,
 chunk-at-a-time) seals each original's fsynced spool to a manifest
@@ -802,8 +805,9 @@ says why first, and prefers `test fed --m1`.
 - **kurji's op-log was never a fold.** `DB::apply` replays in order and
   `MediaPatch` is a diff; the vocab is fold-shaped but not fold-safe.
   Counters and id derivation are the gap, not new ops. Also
-  `docs/kurji_hardening.md` R6: `VersionString`'s panicking deserialize
-  is a live foot-gun on exactly this path.
+  R6 of `docs/kurji.md`'s hardening ledger: `VersionString`'s deserialize
+  was a boot-panic foot-gun on exactly this path and is now forgiving
+  (`slepau/kurji/src/db/version.rs`).
 
 ## Open questions
 

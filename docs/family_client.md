@@ -4,7 +4,9 @@
 > boot ladder), F2 (the `conn` split), F3 (target-first dialing), F4
 > (the renewal walk), F5 (the app boots key-first) and F6 (multi-family
 > and the chrome) built 2026-09-11; F7 (the address road's last
-> spellings) built 2026-09-12.** It owns the row
+> spellings) built 2026-09-12 (`598e282d`).** `test e2e` and `test app`
+> are green on the merged tree; `test fed` still owes a full run at the
+> cutover's deletion seam. It owns the row
 > `docs/timeline.md` §5 gives it: the client core (`client/`) and the app
 > (`app/`) — key-first boot, the record cache, dialing and failover,
 > sessions, and what retires from `conn`. `docs/family.md` and
@@ -64,8 +66,10 @@ plainly: *"the one connection to the configured home node."*
 Two things that are *not* this: `client/src/hosts.rs` is the tree-read
 client for the `hosts/` provenance trees — nothing to do with `home`,
 and it stays (only its `Config`-typed wire signatures move).
-`client::demote` retires with the cutover (`docs/replication.md` step 7),
-not here; `conn` does not call it.
+`client::demote` stays with the one-writer mailbox (`docs/replication.md`
+step 7; `docs/family_cutover.md` C4 item 3 and §8 item 6) —
+`client/src/journal.rs`'s `plan`/`execute` are its callers — not here;
+`conn` does not call it.
 
 **The crate's walls, which shape the design.** `client` depends on
 neither `common` nor `pool` — `pool/src/tests.rs::the_pool_never_reaches_the_app`
@@ -318,8 +322,10 @@ spelling dies in the wave named, not later.
 
 Deliberately **not** retiring here: `stream` paths, `brotli`, pockets,
 `Event`/`Status` (the widget's vocabulary), TLS, the signed entry
-format, and `client::hosts` (a different `hosts`). The cutover wave owns
-`stage`/`demote`/`foreign()`/307s/prefixes; blob 307s stay (`G7`).
+format, and `client::hosts` (a different `hosts`). The cutover wave owned
+`foreign()`/307s/prefixes (deleted 2026-09-12) and `stage`/`demote` (kept
+for the one-writer path, `docs/family_cutover.md` C4 item 3); blob 307s
+stay (`G7`).
 
 ## The waves
 

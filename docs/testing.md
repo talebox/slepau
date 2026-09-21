@@ -94,7 +94,7 @@ nu -c 'source scripts/source.nu; fed down'
 | Journaled writes | Op-id dedupe ring (incl. backup roundtrip), client-minted creates, `IdTaken`, fast-forward, conflict copies, readers refused, `views/conflicts` | `chunk/src/db/ops.rs` + `chunk/src/socket.rs` tests | ✅ |
 | Client journal | FIFO across resources, coalescing (oldest base, newest value, creates stay creates), in-flight entries untouched, every outcome clears, kill -9 + torn record replay, compaction | `client/src/journal.rs` tests | ✅ |
 | Client cache | Persist/reopen, corrupt file degrades to empty, optimistic overlay flags pending and prefers newest | `client/src/cache.rs` tests | ✅ |
-| Client connection | Node address parsing (incl. ipv6/WG), `auth` cookie extraction, id re-minting, outcome parsing | `client/src/conn.rs` tests | ✅ |
+| Client connection | Node address parsing (incl. ipv6/WG), `auth` cookie extraction, id re-minting, outcome parsing | `client/src/conn/mod.rs` tests | ✅ |
 | Token storage | One token, owner-only file, empty file is no token | `client/src/secret.rs` tests | ✅ |
 | Diff algorithm | `diff_calc` characterization; counter-loop rewrite proven equivalent | `common/src/utils.rs` tests | ✅ |
 | Cross-language contract | `diffs.json` fixtures (Rust-generated) applied by the real JS `applyDiff` | `common/src/utils.rs:generate_js_fixtures`, `web/common/utils/diff.test.js` | ✅ — already caught the empty-string line-semantics bug |
@@ -108,7 +108,7 @@ nu -c 'source scripts/source.nu; fed down'
 | Public read tier (chunk) | `share: public read` reads **by id and only by id** — no listing, no search, no writes, over HTTP (`/page/{id}`, `/chunks/{id}`) *and* over a logged-out socket, which must answer exactly what HTTP does; and every `/page` answer (not-found too) is a CSP sandbox — `sandbox allow-scripts`: origin null, no cookie, no popups (CHUNK-5, 2026-09-07) | `chunk/src/db/tests.rs`, `chunk/src/ends.rs` (`every_page_is_a_sandbox_and_the_html_still_renders`), `chunk/src/socket.rs` tests | ✅ |
 | Public tier (kurji) | A shared link serves originals + already-built artifacts and **schedules nothing**: an unshared id refuses, a failed version still refuses, a transform query builds no work | `kurji/src/db/def.rs`, `kurji/src/ends.rs` tests | ✅ |
 | Safety screen | State/headline/reasons off real vreji records — seal age, scrub, GC, the one-household amber, the disk row when the pool folder isn't there yet — and the `status:read` gate (capless refused, status account and super served, an admin refused) | `vreji/src/safety.rs` tests | ✅ |
-| End-to-end (media offline) | Acceptance item 8: airplane-mode photo spooled beside the journal, drained over the real `POST /media/media` on reconnect, ambiguous retry deduped by `by_hash`; a second photo is a second photo | `web/e2e/kurji_offline.test.js` | ✅ |
+| End-to-end (media offline) | Acceptance item 8: airplane-mode photo spooled beside the journal, drained over the real `POST /kurji` on reconnect, ambiguous retry deduped by `by_hash`; a second photo is a second photo | `web/e2e/kurji_offline.test.js` | ✅ |
 | One binary (`talebox`) | The release artifact booted for real: every carried service on its own port, the embedded dist, a SIGTERM that saves *and* seals, a head from the future refusing the whole node, a missing config prefix refusing to boot; plus the shipped config audited for collisions and the exit hatch through the bin | `slepau/talebox/tests/it/{one_binary,config_audit,cli}.rs`, and `test e2e --one-binary` runs the identical e2e suite against one process | ✅ |
 | Release lane + self-update | `GET /release/{latest,apk,artifact/…}` (headers, HEAD, both 404s); the channel moving → stage → promote → save/seal → re-exec; three failed starts → rollback to the kept build + the `release_rollback` record. Driven through the real bin against a throwaway pool and root key | `slepau/talebox/tests/it/release.rs`, `pool/src/tests_release.rs` | ✅ process-level, plus the `pool` crate's own |
 | The box, end to end (`tests/it`) | Every `talebox` integration suite in **one** binary (`tests/it/main.rs`, one module per subject): first boot, the join ceremony over a pty, revocation reaching live sockets, recovery from a kit, the exit hatch, the release lane, the config and route audits. Real processes, real ports, no mocks | `slepau/talebox/tests/it/` | ✅ one process each under nextest; the whole `talebox` package ≈50 s (2026-09-12) |
@@ -534,7 +534,7 @@ The promotion convention, in the order a failure walks it:
 - `client`'s `conn` loop now has the fake transport it was waiting for: a
   test-only connector seam (`Config::connector`, the same shape as
   `fed::Node`'s) hands the session a websocket over an in-memory pipe,
-  and paused-time tests in `conn.rs` pin the reply-timeout re-send (the
+  and paused-time tests in `conn/mod.rs` pin the reply-timeout re-send (the
   stall and the flap). The reconnect/backoff path itself is still only
   exercised by the e2e run — the seam makes that test cheap to write
   when it earns its keep.
@@ -550,8 +550,8 @@ The promotion convention, in the order a failure walks it:
     would be testing the scheduler.
 - The lane runs **one** `/x/{id}` shape per direction against ids that
   don't exist (`<node>-babab`), so what it pins is the *routing* decision
-  — 307 to the owner, served locally when the owner is us or has no
-  address. That a real note opens through it is `web.rs`'s unit tests plus
+  — resolved locally at whichever door answers (prefix routing and page
+  307s retired with C4; a blob's holder is the only 307). That a real note opens through it is `web.rs`'s unit tests plus
   M3's acceptance, and wants a logged-in client the lane doesn't have.
 - Nothing in the two-node lane exercises the **wire's loss behaviour**
   (dropped, reordered, duplicated messages), and it shouldn't: a real
@@ -565,7 +565,7 @@ The promotion convention, in the order a failure walks it:
   built — `web/e2e/shell_weather.test.js` against the weathered twin the
   `test app` lane now boots — and all green: their finding (a write
   whose reply died in a sub-45 s silence or a flap was stranded until a
-  reconnect) is fixed in `client/src/conn.rs` — the timed-out op is
+  reconnect) is fixed in `client/src/conn/mod.rs` — the timed-out op is
   eligible again and the drain re-arms — and pinned at the cheap layer
   too, by `conn`'s paused-time stall/flap tests over its new connector
   seam. What remains of the plan: scripted fed-lane *checks* under weather

@@ -108,10 +108,10 @@ pub fn answer(
 	// box — while `/login`, reading the same records to mint the same
 	// session, recovered and let people in. Two doors, one DB, two answers,
 	// and the one nobody sees is the phone in a pocket quietly failing to
-	// renew (docs/kurji_hardening.md R1). Refusing heals nothing; it turns a
-	// lock flag into an outage. The record's own guard below
-	// (`record_session`) has always recovered — this only stops the read from
-	// disagreeing with the write.
+	// renew (R1, docs/kurji.md, "Hardening (2026-09-09)"). Refusing heals
+	// nothing; it turns a lock flag into an outage. The record's own guard
+	// below (`record_session`) has always recovered — this only stops the
+	// read from disagreeing with the write.
 	let db = db.rlock();
 	let user = db
 		.users

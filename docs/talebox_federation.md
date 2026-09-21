@@ -41,13 +41,22 @@ Validation as of this writing: **704 workspace tests + 138 in `common`,
 on all six flavors; `yarn build` ok; and `test fed` green on two real
 boxes — 11 M1 assertions plus 24 across the four walkthroughs.
 
+**C4 then deleted the homing half (2026-09-12).** The `home` claim,
+prefix routing at the front door, `foreign()` and page-level 307s are gone
+(`c9129b9b`, `18ad25b4`, `0fed6d34`); `/x/{id}` resolves locally, and a
+blob's holder is the only 307 left. `Fenced`, `common::stage` and
+`talebox checkout` stay for a dataset that names one writer
+(`docs/family_cutover.md` C4 item 3). The tables and prose below are the
+plan as written before that; where they read as live, `docs/family.md`
+and `docs/replication.md` win.
+
 | | Landed | Notes |
 |---|---|---|
-| **M0** the doc | ✅ | `common::federation` (`Doc`, `SignedDoc`, `Fed`), `<pool>/fed/{doc,epoch}.json`, `talebox doc show\|init\|sign\|push`, first boot signs epoch 1. Node names are **one quint**, derived from the node key — `Doc::check` refuses a name its key doesn't derive, at signing and at acceptance alike, and likewise refuses a `[datasets.*]` exception whose `owner` isn't a node in the doc. The family root key is `K_ROOT`/`K_ROOT_PUB` — distinct from the publisher's `K_RELEASE`, and escrowed with everything else. |
-| **M1** the wire, observed | ✅ | `common::wire` (four messages + every pure decision), `slepau/talebox/src/fed.rs` (the transport), `/fed/stream`, `fed/*` vreji records, the safety screen's three columns live. The two-node lane (`test fed`) runs M1's acceptance and passes. |
+| **M0** the doc | ✅ | `common::federation` (`Doc`, `SignedDoc`, `Fed`), `<pool>/fed/{doc,epoch}.json`, `talebox doc show\|init\|sign\|push`, first boot signs epoch 1. Node names are **one quint**, derived from the node key — `Doc::check` refuses a name its key doesn't derive, at signing and at acceptance alike, and likewise refuses a `[datasets.*]` policy whose `write` names something that isn't a box in the doc. The family root key is `K_ROOT`/`K_ROOT_PUB` — distinct from the publisher's `K_RELEASE`, and escrowed with everything else. |
+| **M1** the wire, observed | ✅ | `common::wire` (the four messages, plus the one-shot `Key`, and every pure decision), `slepau/talebox/src/fed.rs` (the transport), `/fed/stream`, `fed/*` vreji records, the safety screen's three columns live. The two-node lane (`test fed`) runs M1's acceptance and passes. |
 | **M2** the pool spreads and heals | ✅ | Rendezvous placement, spread-aware `ensure_durable`, `Pool::heal` with hysteresis + `Budget`, the freshness gate with teeth, the join ceremony, and the release wave (`Gate::satisfied`) were already in; the **HTTP blob plane** now closes it. `common::blob` (the signed-request arithmetic) + `slepau/talebox/src/blob.rs` (`GET /pool/blob/{address}`, `GET /pool/holds/{address}`, `POST /pool/claim`) is the real `Placer`: a claim goes over HTTP, the holder pulls the bytes itself and re-derives the address before writing them, so a blind holder verifies every byte. The seal now ranks over `Doc::placement_nodes()` with the doc's per-dataset policy, and `slepau/talebox/src/heal.rs` runs the census on a cadence. The lane asserts M2's own sentence: **a blob sealed at north appears at south, with no human.** |
-| **M3** the ID is the route | ✅ | The `home` claim, doc-driven routing, `/x/{id}` and `Fenced` were in; **member-only 307 blob redirects** land with the blob plane, computed from `Doc::serving_holders` and never `holders_of`. Pinned: a 307 never lands on a blind holder, and a blind box refuses a plaintext path even when asked. |
-| **M4** pens move like they mean it | ✅ | `talebox checkout <dataset> --to <node> [--dead] [--dry-run]`, which **refuses a flip it cannot fence** — deliverability means the old owner beaconed the new epoch back, not that a frame left the box. `close_for_users` fires at doc receipt in the owning service, narrowed to the datasets whose owner actually changed. Ex-owner demotion replay is `client::demote` (fast-forward / conflict copy / duplicate, at most one copy per resource per reunion, property-tested over divergent tails). Shared-stage mode is `common::stage` + `pool::head::Pen`: opt-in via `TALEBOX_STAGE`, writes journalled durably and acked **provisional, never durable**, badged in chunk's views — and a stage **refuses to publish a head**, pinned three ways. |
+| **M3** the ID is the route | ✅, then mostly deleted | The `home` claim, doc-driven routing, `/x/{id}` and `Fenced` were in; **member-only 307 blob redirects** land with the blob plane, computed from `Doc::serving_holders` and never `holders_of`. C4 (2026-09-12) then deleted the homing half — the `home` claim, prefix routing and page 307s are gone (`c9129b9b`, `18ad25b4`, `0fed6d34`), `/x/{id}` resolves locally or 404s, and `Fenced` stays for a dataset that names one writer. Blob 307s stay. Pinned: a 307 never lands on a blind holder, and a blind box refuses a plaintext path even when asked. |
+| **M4** pens move like they mean it | ✅, for a dataset that names one writer | `talebox checkout <dataset> --to <node> [--dead] [--dry-run]`, which **refuses a flip it cannot fence** — deliverability means the old owner beaconed the new epoch back, not that a frame left the box. `close_for_users` fires at doc receipt in the owning service, narrowed to the datasets whose owner actually changed. Ex-owner demotion replay is `client::demote` (fast-forward / conflict copy / duplicate, at most one copy per resource per reunion, property-tested over divergent tails). Shared-stage mode is `common::stage` + `pool::head::Pen`: opt-in via `TALEBOX_STAGE`, writes journalled durably and acked **provisional, never durable**, badged in chunk's views — and a stage **refuses to publish a head**, pinned three ways. It survives as the one-writer mailbox's local posture: a member-writable dataset folds at any door (C2) and never stages, and C4 removed its multi-writer reachability (`docs/family_cutover.md` C4 item 3). |
 | **M5** the walkthroughs, as tests | ✅ | `test fed` runs M1's eleven assertions and the plan's four failure walkthroughs against two real boxes on the `fed_north`/`fed_south` lanes, through each lane's *rendered* nginx rather than the binary's socket. `test fed --m1` is the ~70s smoke. Three legs are printed as **pending** rather than silently skipped — see below. |
 
 ### The three pending legs, named
@@ -128,7 +137,7 @@ fleet.
 | Pool multi-node: rendezvous placement, remote holders, scrub/heal with hysteresis, rate-limited onboarding drains | `parity:k+m` (triggered deferral: ≥3 households *and* the disk bill hurts) |
 | Node invites + join ceremony + key tiers (blind holder / member / root) | per-household sealing keys, guest pools / mutual blind holding (triggered deferral: a real trust boundary) |
 | The release wave goes federation-wide: readers-first, owner-last, beacon-gated | — |
-| Prefix ownership live: `home` claim, doc-driven routing at the front door, 307 blob redirects, `/x/{id}` universal links, `Fenced` middleware | cross-node transactions (refused) |
+| Blob 307 redirects, `/x/{id}` universal links, `Fenced` middleware — the prefix/home half (prefix ownership, the `home` claim, doc-driven routing) is deleted 2026-09-12 | cross-node transactions (refused) |
 | Checkout/return ceremony (`--dead` flip), ex-owner demotion replay, shared-stage mode (the Pi) | automatic failover (a third-node lease, only if ever truly needed) |
 | lasna device leg TLS keyed by doc-delivered node keys (the `TODO(ch3)` in `device.rs`) | WebPKI on the wire (the doc is the CA; WebPKI stays a guest-door concern) |
 | Onboardings float: tavla / progra / lanli / dacru in whatever order they're wanted | their own repos' work — only the seams here are scope |
@@ -179,15 +188,16 @@ chapter-3 seam named in the code:
   built here". `src/web.rs` + `build.rs` — the front door routes
   itself from `config/routes.toml` (one table, two consumers); the doc
   adds a *runtime* layer for foreign prefixes on top of the build-time
-  local table.
+  local table — deleted by C4 (2026-09-12); `/x/{id}` resolves locally.
 - `slepau/chunk/src/socket.rs` — durable-ack carries `seq`; the
   comment names the upgrade: "'sealed locally' → 'K replicas hold it'
   without the journal logic or the protocol fields moving."
 - `slepau/auth` — tokens are `public::verify` with `K_PUBLIC` alone,
   `aud = "talebox"`, host binding gone: the first cross-node 307
   already works token-wise. `User.claims` is an open `BTreeMap` — the
-  `home` field is a claim, same pattern as `caps`. Revocation
-  watermark (`revoked_at`) is honoured by every service.
+  `home` field is a claim, same pattern as `caps` — deleted by C4
+  (2026-09-12). Revocation watermark (`revoked_at`) is honoured by every
+  service.
 - `slepau/lasna` — hardened per `TO_FIX.md` (items 1–6 fixed);
   `device.rs` carries the one deliberate deferral:
   `TODO(ch3): wrap this leg in TLS (rustls) keyed by doc-delivered
@@ -213,8 +223,8 @@ chapter-3 seam named in the code:
 	│ pool ── heads ── doc ─────┼════════┼── doc ── heads ── pool │
 	│   epoch 48, signed root   │ 4 msgs │   epoch 48, verified   │
 	└───────────┬───────────────┘        └───────────┬────────────┘
-	            │ front door: own prefixes local,    │
-	            │ foreign prefixes → owner (307/proxy)│
+	            │ front door: own ids local,        │
+	            │ a blob 307s to its holder         │
 	         clients                              clients
 	              blobs: HTTP pull, member holders only
 ```
@@ -277,7 +287,8 @@ refused, the epoch file survives a crash between write and use.
 ### B. The wire — four messages, one connection (item 8)
 
 One persistent authenticated connection per peer pair, carrying
-`Doc` / `Beacon` / `Head` / `Ping` — replacing what would otherwise be
+`Doc` / `Beacon` / `Head` / `Ping` — plus the one-shot `Key` that
+delivers the family key — replacing what would otherwise be
 four protocols. Observability ships *with the first replica, not
 last*: operating a replica blind is how families lose data silently.
 
@@ -441,7 +452,7 @@ never counts toward K; heal waits out hysteresis; the freshness gate
 blocks sweep during a simulated partition; join end-to-end against a
 throwaway second node; the wave orders reader-before-owner.
 
-### D. Prefix ownership live — the ID is the route (item 10)
+### D. Prefix ownership live — the ID is the route (item 10; **deleted by C4, 2026-09-12**)
 
 1. **`home` claim** in auth (`User.claims`, the `caps` pattern —
    respecting `style.md`'s debug/release serde notes): the node whose
@@ -469,9 +480,11 @@ throwaway second node; the wave orders reader-before-owner.
    tavla). Joins `config/routes.toml` under `front`, so every door
    answers it identically.
 
-   **As built (2026-09-07), half of each sentence.** "One scheme" holds
-   at the door — `/x/{id}` is the whole URL, and a foreign id 307s to
-   its owner — but local resolution is not one resolver:
+   **As built (2026-09-07), half of each sentence — and the homing half
+   deleted by C4 (2026-09-12).** "One scheme" holds
+   at the door — `/x/{id}` is the whole URL — but a foreign id no longer
+   307s to an owner: it resolves locally or 404s, and local resolution is
+   not one resolver:
    `slepau/talebox/src/web/resolve.rs` asks each kind's public face in turn (chunk's
    `/page/{id}`, then kurji's `/kurji/{id}`) with the caller's own
    headers and serves the first face that answers, as it came — in
@@ -480,22 +493,23 @@ throwaway second node; the wave orders reader-before-owner.
    {id}.` The kinds are a list in code, not `routes.toml`, and kurji's
    face is the bytes (it has no per-id page). The shared component,
    `web/common`'s `Resolve.svelte`, renders *local* ids inline; its
-   307-following phase — foreign ids inline — waits on the doc layer
-   (`docs/ui/plan.md` §Resolve). "Served from a local replica" is not
-   built: a foreign id always goes to the owner.
+   307-following phase — foreign ids inline — was dropped with prefix
+   routing (`docs/ui/plan.md` §Resolve). "Served from a local replica" was
+   not built before C4: a foreign id always went to the owner, and now it
+   simply resolves here.
 5. **`Fenced` middleware in `common`**: `owner_of(dataset) != me` →
    serve reads, refuse writes — `Err(Fenced)` on socket messages
    carrying `value`, the same guard as an axum layer. Wired to doc
    receipt: fencing is what makes flips safe, so it lands with the
    first flip, not after it.
 
-Tests: the front door's decision-table tests grow the doc layer
-(foreign prefix → 307/proxy, unknown prefix → local); a fenced node
-refuses a socket write and an HTTP write with the same error; `/x/`
-resolves locally, remotely, and for a replica-held read while the
-owner is down; a 307 never lands on a blind holder (pinned).
+Tests: the front door's decision-table tests grew the doc layer and then
+lost it (a foreign prefix is gone; every id resolves locally or 404s); a
+fenced node refuses a socket write and an HTTP write with the same error;
+`/x/{id}` resolves locally, foreign ids included, and a link to nothing
+404s; a 307 never lands on a blind holder (pinned).
 
-### E. Stages beyond clients — moving pens, returning owners (item 11)
+### E. Stages beyond clients — moving pens, returning owners (item 11; the multi-writer half was deleted by C4, 2026-09-12 — the one-writer mailbox keeps them)
 
 All three consumers of the client crate that aren't the app, in
 ascending order of ceremony:
@@ -533,8 +547,9 @@ drains as `duplicate` on re-drain; a stage refuses to publish a head
 ### F. Onboardings — these float (item 12)
 
 Named so their seams stay honest, not scheduled here: **tavla**
-(needs nothing federated; its datasets become `prefix/tavla` like
-everyone's; `execute` stays claims-gated), **progra** (nearly a pure
+(needs nothing federated; its dataset is bare `tavla` like everyone's —
+not `prefix/tavla`, per workstream B item 4 — and `execute` stays
+claims-gated), **progra** (nearly a pure
 pool client — objects are blobs, refs are heads), **lanli** (after
 workstream B: it is the wire's first fanout customer, consuming the
 same terminal pings apps do — if the ping's shape can't carry it, fix
@@ -575,10 +590,10 @@ node first and the owner last; the safety screen goes green on
 `copies:2 × households` for the first time.
 
 **M3 — the ID is the route.** Workstream D. *Accept:* a note created
-at north opens from a client pointed at south (proxy/307); a media
-blob 307s to a member holder and never to a blind one; `/x/{id}`
+at north opens from a client pointed at south (it resolves locally); a
+media blob 307s to a member holder and never to a blind one; `/x/{id}`
 resolves at any node; a fenced node refuses writes with `Fenced` and
-serves reads; users mint under their `home` prefix.
+serves reads. The `home`-prefix leg is deleted (C4, 2026-09-12).
 
 **M4 — pens move like they mean it.** Workstream E. *Accept:*
 checkout/return round-trips with clients dropped and reconnected; a
@@ -602,7 +617,8 @@ pass:
    pin screen.
 2. At the campsite (no WAN): phones' existing tokens verify against
    the Pi offline; campers see each other's new notes; the packing
-   list works; edits to home-owned history are provisional and badged.
+   list works; edits made at the Pi are provisional and badged (the
+   shared stage is the one-writer mailbox's posture now, C4 item 3).
 3. Return: journals drain — replication catch-up, not reconciliation;
    at most one conflict copy per resource per reunion.
 4. A disk dies at south → the pool heals to K on its own; nothing
@@ -610,9 +626,10 @@ pass:
 5. The auth box dies → every session keeps working to TTL; recovery
    ceremony on new hardware (escrow + sealed export) restores mints;
    epoch+1 signs.
-6. The WAN drops between households → both sides write their own
-   prefixes on their own LANs; foreign shared data reads from local
-   pool copies; no split brain, only staleness and stickies.
+6. The WAN drops between households → both sides write on their own
+   LANs (any member door folds a `write = "member"` dataset); shared
+   data reads from the local replica or a local pool copy; no split
+   brain, only staleness and stickies.
 7. A dead owner returns after a `--dead` flip → fences, demotes,
    replays; nothing silent is lost.
 8. A release: pointed at `stable`, the reader node updates first, the
@@ -677,12 +694,12 @@ plus:
   key-epoch (u8, re-keying reserve) must never be conflated — naming
   in code (`doc_epoch` vs `key_epoch`) is the cheap insurance; do it
   at the first collision, not after.
-- **Dataset rename migration.** Widening `chunk` → `tuvok/chunk`
-  touches head directories, high-waters, GC marking and exports.
-  Additive reading is easy; deciding *when* a chapter-2 pool's
-  datasets adopt the prefix (at first doc? at first join?) needs one
-  answer before M2 — provisionally: at first join, since a federation
-  of one has no ambiguity.
+- **Dataset rename migration — mooted by the clean cut.** Widening
+  `chunk` → `tuvok/chunk` touches head directories, high-waters, GC
+  marking and exports. [The family](family.md) made dataset names **bare**
+  and the clean-install grammar refuses a `<prefix>/<service>` name
+  (`docs/family_cutover.md` C0.2), so no chapter-2 pool survives to be
+  renamed.
 - **Heal storms.** Hysteresis and `Budget` bound repair, but the
   interaction (a node returning from two weeks off) should be measured
   on the Pi before defaults are pinned — same lesson as the first
@@ -696,7 +713,7 @@ plus:
   paths even if asked (defense in depth, since it holds only
   ciphertext anyway). Pin with a test, not a comment.
 - **View unions across datasets** (a user's "my notes" spanning
-  prefixes) is the one place chunk's sharing model feels the
+  datasets) is the one place chunk's sharing model feels the
   federation — acceptable at family scale, watched; if it chafes, the
   fix is in chunk's view layer, not in routing.
 - **Third-party webview/browser behaviour on 307s** for media inside

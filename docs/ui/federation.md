@@ -1,5 +1,14 @@
 # Federation, made visible — one map, one morph
 
+> **Status: built** (swept 2026-09-21) — the ceremonies are sections of
+> `/app/auth/fed`, and the map, the morph and the teaching loop are in
+> ("Sequencing"). The tree adds two corrections to that section: the map
+> rides the tour, not the solo state, and the guest-door still
+> (`web/apps/talebox/GuestFed.svelte`) has no page mounting it — "Where it
+> appears" D already calls the guest door *later*. One validation is still
+> owed: the `app stack --bundled` webview pass for steps 4–5 ("Validation")
+> — it needs a webview and a human.
+
 > the panel is the people/nodes island; the chrome badges its approvals
 > — `docs/ui/plan.md`, "The revamp, per app"
 

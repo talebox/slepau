@@ -52,8 +52,6 @@ FILES.append(os.path.join(ROOT, "AGENTS.md"))
 # record has to be added deliberately and out loud.
 RECORDS = {
 	"docs/dedup_2026-08-30.md": "dated record: executed 2026-08-31",
-	"docs/code_review_2026-09-12.md": "dated record: review pass 1",
-	"docs/code_review_2026-09-12b.md": "dated record: review pass 2",
 	"docs/voice_audit_2026-09-12.md": "dated record: audit of 2026-09-12",
 }
 

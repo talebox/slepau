@@ -7,7 +7,8 @@
 > **How the work is done — the gates, the seams, the errors, the sizes — is
 > `docs/best_practices.md`, and every wave follows it.** The design of
 > record is `docs/family.md` and `docs/replication.md`; where this document
-> and those disagree about what a mechanism is, they win.
+> and those disagree about what a mechanism is, they win. **The docs tree
+> has an index: `docs/readme.md`** — every doc, its kind and its status.
 
 The one-sentence trajectory: **the family's data lives on every member box
 and answers from any of them; a phone needs a key and nothing else; and
@@ -229,11 +230,14 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   absences in `docs/promises.toml` (1, 3, 4, 11, 13, 15, 16×3, 17, 18).
 - **The reviews.** The 2026-09-11 pass is closed but for the
   `Result<_, String>` burn-down; pass 1 (F1–F7) and pass 2 (F8–F19) are
-  closed except **F5** (`blobs::materialize`) and **F6** (no W8 matrix
-  row). All 282 `covers` entries in `promises.toml` resolve — one
-  soundness gap: promise 17's cover names production code rather than a
-  test (`common/src/node.rs:close_sessions`), so it would keep resolving
-  if its test were deleted.
+  closed except pass 1's **F5** (`blobs::materialize`) and **F6** (no W8
+  matrix row), and Q10's one residual stands — the three oversized files
+  (`slepau/auth/src/db/spine.rs`, `slepau/talebox/src/fed/node.rs`,
+  `pool/src/head.rs`) split on next touch. All 282 `covers` entries in
+  `promises.toml` resolve — one soundness gap: promise 17's cover names
+  production code rather than a test (`common/src/node.rs:close_sessions`),
+  so it would keep resolving if its test were deleted. Both dated reports
+  were deleted in this landing (§5); this bullet is their record.
 
 ## 3. The goals
 
@@ -395,6 +399,16 @@ example.
 | `docs/family_implementation.md` | **closed** at waves 0–3; kept as the record of that set |
 | `docs/replication.md`, `docs/family.md` | amended as findings land (causal fixpoint, op-id tiebreak, marks-by-id, the seal-is-ack correction) |
 | `docs/promises.toml`, `docs/matrix.md`, `docs/testing.md` | restated, extended, and given the camping lane as the work lands |
+| `docs/readme.md` | the index: every doc, its kind (record, contract, plan, ledger, report) and its status |
+
+**The sweep of 2026-09-16, landed 2026-09-21,** applied the rule above to
+the docs that predate it: `kurji_hardening.md` and
+`builder_bench_2026-09-09.md` folded into `docs/kurji.md` (§Hardening)
+and `docs/lanli.md` (§The bench), and the two 2026-09-12 code reviews
+into §2 — all four then deleted. `docs/readme.md` is the map of what
+survives, and it names each folded file so an old citation is not a dead
+end; every status line was re-verified against the tree in the same
+landing.
 
 ---
 

@@ -1,6 +1,7 @@
 # smuni — derivable meaning, as a crate
 
-> **Status: designed 2026-09-08; seams 1–3 built 2026-09-09.** Parent: `docs/lanli.md` (the
+> **Status: designed 2026-09-08; seams 1–4 built 2026-09-09, seam 5
+> (search's semantic rank) deliberately parked.** Parent: `docs/lanli.md` (the
 > librarian, whose portable half this is). This document settles two questions asked
 > together: *which parts of lanli generalize beyond the household*, and
 > *how a binary can embed text the moment it starts, no matter what or

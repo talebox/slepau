@@ -1113,7 +1113,7 @@ rulings at their proposed defaults.
   2026-03-03 by kurji. kurji's own
   `the_name_rung_agrees_with_smuni_about_what_is_a_date` stays green only
   because neither shape is in its list — a hole in the test, not
-  agreement. Belongs in `docs/kurji_hardening.md`.
+  agreement. Belongs in `docs/kurji.md` §Hardening.
 
 **Rulings taken beyond the six:** a per-input failure counter above the
 status table (R1–R3 + N5), and Ruling 3 applied everywhere a told is read

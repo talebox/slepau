@@ -2321,12 +2321,7 @@ mod tests {
 		);
 		{
 			let log = BURST_LOG.mlock();
-			let count = |head: &str| {
-				log
-					.iter()
-					.filter(|(_, m)| m.starts_with(head))
-					.count()
-			};
+			let count = |head: &str| log.iter().filter(|(_, m)| m.starts_with(head)).count();
 			let scheduled = count("Scheduled task");
 			let merged = count("Merged task");
 			let spawned: Vec<Instant> = log

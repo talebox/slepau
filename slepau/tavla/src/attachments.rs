@@ -915,12 +915,7 @@ mod tests {
 
 		/// How many requests carried this query, of any method.
 		fn with(&self, query: &str) -> usize {
-			self
-				.0
-				.mlock()
-				.iter()
-				.filter(|(_, q)| q == query)
-				.count()
+			self.0.mlock().iter().filter(|(_, q)| q == query).count()
 		}
 
 		/// How many requests carried a query *starting* with this — a

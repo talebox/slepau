@@ -28,6 +28,7 @@ can't. Most edits stop at the first two rows.
 | `agent test <crate>` | the crate's own tests | the crate you touched |
 | `agent guards` | raw `.read()/.write()/.lock().unwrap()` sites (`scripts/gates/guard_scan.py`) | any lock work |
 | `agent nginx` | routing table vs rendered config | `config/routes.toml`, nginx parts |
+| `agent atlas check` | `docs/ui/atlas.md` vs a fresh render of routes, stores and links | routes, stores or links changed |
 | `test matrix` | the engine's floors, in-process (~11 s) | wire, placement, fold work |
 | `agent test` (workspace) | everything in-tree (~1.5 min) | before a seam lands |
 | `test fed` / `test e2e` / `test app` | the real lanes, many minutes | only at their seam (federation, full stack, the shell) |

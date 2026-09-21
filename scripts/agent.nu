@@ -9,6 +9,7 @@
 use env.nu *
 use nginx.nu *
 use build.nu *
+use atlas.nu *
 
 # The dev env plus plain output, whatever the shell looks like. Agents hold
 # a pty, so tty detection (cargo's, libtest's, chalk's) colors for them.
@@ -174,6 +175,18 @@ export def "agent nginx" [] {
 	agent_env
 	nginx check
 	print "nginx OK"
+}
+
+# `atlas check` (`scripts/atlas.nu`): the checked-in `docs/ui/atlas.md`
+# against a fresh Parcel observation render of the routes, stores and links.
+# Non-destructive — the render lands under `.tmp/atlas` — and current →
+# `atlas.md is current`, then `atlas OK`; stale → non-zero with the diff
+# summary. Needs `web/node_modules` (a missing toolchain says so).
+# Deliberately not folded into `agent guards` or `test web`: both must stay
+# fast and cargo/node_modules-free.
+export def "agent atlas check" [] {
+	atlas check
+	print "atlas OK"
 }
 
 # Every guard recovers (AGENTS.md; `common::utils::LockRecover`).

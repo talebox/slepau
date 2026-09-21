@@ -1,5 +1,6 @@
 /**
- * The atlas reporter: turns the finished bundle graph into docs/ui/atlas.md.
+ * The atlas reporter: turns the finished bundle graph into docs/ui/atlas.md
+ * (ATLAS_OUT overrides the destination, for `atlas check`).
  *
  * Runs inside a dedicated observation build (`node atlas/run.mjs`, config
  * `.parcelrc-atlas`) — never the dev watch. Parcel is the authority for
@@ -18,7 +19,11 @@ const { extractFile } = require("./extract.cjs");
 const { assemble } = require("./assemble.cjs");
 
 const WEB = path.resolve(__dirname, "..");
-const OUT = path.resolve(WEB, "../docs/ui/atlas.md");
+// The reporter is the atlas's one writer, so where it lands is its one knob:
+// `atlas check` sets ATLAS_OUT and renders beside the checked-in copy to diff
+// the two, instead of overwriting the file it is about to judge. A relative
+// value resolves against web/ (run.mjs's cwd); unset is the checked-in path.
+const OUT = path.resolve(WEB, process.env.ATLAS_OUT ?? "../docs/ui/atlas.md");
 
 const relOf = (filePath) => path.relative(WEB, filePath).split(path.sep).join("/");
 const isSource = (rel) =>

@@ -25,6 +25,9 @@ Routes:
   - `BASE/fed` → Gate + Federation
   - `BASE/fed/how` → Gate + How
 
+Always on (root + everything every screen drags in):
+- @utils/utils.js — http: `GET /auth/logout`
+
 **Account** — `BASE/account`
 - Account.svelte — gate: logged_in · http: `POST /kurji/kurji`, `PATCH /auth/user` · links: `/chunk/export`, `/#change-node`
 - @utils/updates.js — http: `GET /release/latest`
@@ -53,7 +56,6 @@ Routes:
 Shared by several screens:
 - store.js — http: `GET /auth/desk`, `GET /auth/users`, `POST /auth/users/{user_id}/revoke`, `POST /auth/users`, `PATCH /auth/users/{user_id}`, `DELETE /auth/users/{user_id}`, `POST /auth/users/{user_id}/reclaim`, `GET /auth/invites`, `POST /auth/invites`, `DELETE /auth/invites/{id}`, `POST /auth/services`, `GET /auth/settings`, `PUT /auth/settings`, `GET /auth/fed`, `GET /auth/fed/invites`, `POST /auth/fed/invites`, `DELETE /auth/fed/invites/{id}`, `GET /auth/fed/joins`, `POST /auth/fed/joins/{id}/approve`, `DELETE /auth/fed/joins/{id}`, `POST /auth/fed/flip`, `POST /auth/fed/root/handover`, `PUT /auth/fed/nodes/{node}/pins`, `GET /auth/user/sessions`, `POST /auth/user/revoke`
 - @stores/user.ts — http: `GET /auth/user`
-- @utils/utils.js — http: `GET /auth/logout`
 
 ### Home.svelte — `home.html`
 
@@ -143,6 +145,9 @@ Routes:
 Routes:
 - `BASE` → Emojis
 
+Always on (root + everything every screen drags in):
+- @utils/utils.js — http: `GET /auth/logout`
+
 ## kurji
 
 ### Index.svelte — island `/app/kurji`
@@ -192,6 +197,7 @@ Shared by several screens:
 Always on (root + everything every screen drags in):
 - Invite.svelte — http: `GET /auth/invite`, `POST /auth/invite`
 - Login.svelte — http: `POST /auth/login`, `POST /auth/reset` · links: `/login`, `/login/reset`
+- @utils/utils.js — http: `GET /auth/logout`
 
 ## play
 

@@ -2,7 +2,6 @@ import { fetchE, post_progress, disposition_for } from "../utils/network"
 import { batch_upload } from "../utils/utils"
 import notifications from "./notifications"
 import { setStatus } from "./status"
-import Upload from "../comps/Upload.svelte"
 import { batch_bytes, file_bytes, upload_row, uploaded_line } from "../utils/uploads"
 
 /** A drop's id — unique enough for one person's uploads, readable in a log.
@@ -85,7 +84,9 @@ const media = {
 					id: batch,
 					value: upload_row(event, { bytes: batch_bytes(drops), landed }),
 					timeout: 0,
-					card: Upload,
+					// the stack's own card, by name: a shared store names a view and
+					// lane 2 stops loading (`comps/cards.js`)
+					card: "upload",
 				}),
 			(results: any[], failed: any[] = []) =>
 				notifications.add({

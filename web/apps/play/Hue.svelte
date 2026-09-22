@@ -5,13 +5,15 @@
 	 * One MAIN hue paints the whole box; each island tilts it by a small
 	 * offset. This page exists so the palette is chosen by eye on real
 	 * water.css elements *before* anything is tokenized into `@styles` —
-	 * "play first, tokenize after". The one RECIPES table below both
-	 * paints the preview and generates the `Copy CSS` export, so what you
-	 * chose is exactly what gets frozen.
+	 * "play first, tokenize after". `./hue.js` holds the one recipe table:
+	 * the panels below paint from it and `Copy CSS` freezes it, so what you
+	 * chose is exactly what gets frozen — and `hue.test.js` holds that
+	 * artifact against `water.css` itself, token for token.
 	 */
 	import { gear_path } from "@utils/utils_svg";
 	import Gears from "@comps/Gears.svelte";
 	import { HUES, SIZES } from "@stores/registry";
+	import { DEFAULTS, MACHINE, TONES, export_css, style_of } from "./hue.js";
 
 	// talebox is the main hue; the rest fan out around it. The list is the
 	// registry's fan (islands + doors), ordered by fan position — |offset|
@@ -20,58 +22,20 @@
 	const APPS = Object.keys(HUES).sort(
 		(a, b) => Math.abs(HUES[a]) - Math.abs(HUES[b]) || HUES[b] - HUES[a]
 	);
-	// The locked-in palette (web/common/optics/styles/water.css) — Reset lands here.
-	const DEFAULTS = { hue: 150, c_bg: 0.024, c_acc: 0.2, spread: 15 };
-
+	// The locked-in palette is `./hue.js`'s `DEFAULTS` (water.css) — Reset lands here.
 	let hue = DEFAULTS.hue,
 		c_bg = DEFAULTS.c_bg,
 		c_acc = DEFAULTS.c_acc,
 		spread = DEFAULTS.spread;
 
-	/**
-	 * The machine's own scalars — the second half of this page.
-	 *
-	 * They are numbers and not colours because their hue isn't ours to fix: the
-	 * rim takes the *safety* hue, a gear takes its island's. So water.css ships
-	 * lightnesses and chroma multipliers, and the element that knows the hue
-	 * composes the oklch(). Same reason the rest of this table works at all.
-	 *
-	 * Why they are here rather than in Gears.svelte's own dark-mode block,
-	 * where they used to live: a component that decides light-vs-dark from
-	 * `prefers-color-scheme` can only ever show you the theme your browser is
-	 * in. These panels each paint a theme, so with the numbers up here you get
-	 * both machines at once — which is the only honest way to judge a cut whose
-	 * whole problem is that the two themes have headroom in opposite
-	 * directions.
-	 */
-	const MACHINE = {
-		light: {
-			"--rim-l": 0.8,
-			"--rim-cm": 0.25,
-			"--etch-floor-d": -0.26,
-			"--etch-d": 0.44,
-			"--etch-cm": 0.55,
-			"--grain-d": -0.1,
-			"--grain-w": 0.5,
-			"--sel-l": 0.5,
-			"--sel-cm": 2.3,
-			"--hov-l": 0.8,
-			"--hov-cm": 0.9,
-		},
-		dark: {
-			"--rim-l": 0.3,
-			"--rim-cm": 0.3,
-			"--etch-floor-d": 0.12,
-			"--etch-d": 0.31,
-			"--etch-cm": 0.7,
-			"--grain-d": 0.1,
-			"--grain-w": 0.5,
-			"--sel-l": 0.68,
-			"--sel-cm": 1.4,
-			"--hov-l": 0.3,
-			"--hov-cm": 0.65,
-		},
-	};
+	// The machine's own scalars are `./hue.js`'s `MACHINE`. Why they are judged
+	// from up here rather than in Gears.svelte's own dark-mode block, where they
+	// used to live: a component that decides light-vs-dark from
+	// `prefers-color-scheme` can only ever show you the theme your browser is in.
+	// These panels each paint a theme, so with the numbers up here you get both
+	// machines at once — which is the only honest way to judge a cut whose whole
+	// problem is that the two themes have headroom in opposite directions.
+
 	/**
 	 * key, label, min, max, step.
 	 *
@@ -143,151 +107,12 @@
 		APPS.map((name) => [name, (HUES[name] / 15) * spread])
 	);
 
-	/**
-	 * The one table: water.css token -> [lightness, chroma source, chroma
-	 * multiplier, alpha?]. "bg" rides the ground-chroma slider (the tint
-	 * everything sits on), "acc" the accent one. OKLCH keeps perceived
-	 * lightness constant across hue rotation, so islands differ in
-	 * temperature, never in legibility.
-	 */
-	const RECIPES = {
-		light: {
-			"--background-body": [0.99, "bg", 1],
-			"--background": [0.955, "bg", 1],
-			"--background-alt": [0.975, "bg", 1],
-			"--text-main": [0.32, "bg", 1],
-			"--text-bright": [0.13, "bg", 1],
-			"--text-muted": [0.55, "bg", 1],
-			"--links": [0.55, "acc", 1],
-			"--focus": [0.6, "acc", 1, 0.67],
-			"--selection": [0.85, "acc", 0.5],
-			"--border": [0.88, "bg", 1],
-			"--button-base": [0.9, "bg", 1.5],
-			"--button-hover": [0.8, "bg", 1.5],
-			"--form-placeholder": [0.6, "bg", 1],
-			"--form-text": [0.2, "bg", 1],
-			"--code": [0.45, "acc", 1],
-			"--scrollbar-thumb": [0.75, "bg", 1],
-		},
-		dark: {
-			"--background-body": [0.27, "bg", 1],
-			"--background": [0.23, "bg", 1],
-			"--background-alt": [0.25, "bg", 1],
-			"--text-main": [0.87, "bg", 0.5],
-			"--text-bright": [0.98, "bg", 0.3],
-			"--text-muted": [0.68, "bg", 1],
-			"--links": [0.72, "acc", 1],
-			"--focus": [0.68, "acc", 1, 0.67],
-			"--selection": [0.5, "acc", 0.7],
-			"--border": [0.45, "bg", 1],
-			"--button-base": [0.33, "bg", 1.5],
-			"--button-hover": [0.4, "bg", 1.5],
-			"--form-placeholder": [0.6, "bg", 1],
-			"--form-text": [0.95, "bg", 0.3],
-			"--code": [0.8, "acc", 1],
-			"--scrollbar-thumb": [0.35, "bg", 1],
-		},
-	};
-
-	// Status tones never rotate with the hue — green must always mean
-	// safe. Same lightness/chroma recipe as the palette so they sit *in*
-	// it rather than beside it.
-	const TONES = { ok: 150, warn: 85, bad: 25 };
-	const TONE_LC = { light: [0.55, 0.16], dark: [0.72, 0.15] };
-
-	const round = (x) =>
-		typeof x === "number" ? Math.round(x * 1000) / 1000 : x;
-	const col = (l, c, h, a) =>
-		`oklch(${round(l)} ${round(c)} ${round(h)}${a ? ` / ${a}` : ""})`;
-
-	/** Pure, so template calls re-run on every slider move. */
-	function tokens(mode, h, cbg, cacc, mach) {
-		// The hue itself, and not only the colours built from it: anything that
-		// composes its own oklch() downstream (every gear, the rim) reads --h,
-		// and --h resolves where it is declared — so overriding --hue alone up
-		// here would never reach it.
-		const out = { "--hue": h, "--h": h };
-		for (const [name, [l, kind, mul, a]] of Object.entries(RECIPES[mode]))
-			out[name] = col(l, (kind === "acc" ? cacc : cbg) * mul, h, a);
-		const [tl, tc] = TONE_LC[mode];
-		for (const [tone, th] of Object.entries(TONES)) {
-			out[`--tone-${tone}`] = col(tl, tc, th);
-			// the bare hue too: the machine's rim shades itself around it
-			out[`--tone-${tone}-h`] = th;
-		}
-		Object.assign(out, mach[mode]);
-		return out;
-	}
-	// `mach` is passed at every call site rather than defaulted to `machine`:
-	// Svelte re-runs a template expression when something *named in it*
-	// changes, and a default argument is named in here, where it can't be seen.
-	// Defaulted, the knobs only landed on reload.
-	const style_of = (mode, h, cbg, cacc, mach) =>
-		Object.entries(tokens(mode, h, cbg, cacc, mach))
-			.map(([k, v]) => `${k}:${v}`)
-			.join(";");
-
-	/** The freeze artifact: same recipe, symbolic form — two chroma
-	 * knobs at the top, every token referencing them, ready for
-	 * water.css. Pasting it back is a diff, not a transcription. */
-	function export_css() {
-		const h = "calc(var(--hue) + var(--hue-offset, 0))";
-		const chroma_of = (kind, mul) =>
-			kind === "acc"
-				? mul === 1
-					? "var(--c-acc)"
-					: `calc(var(--c-acc) * ${mul})`
-			: mul === 1
-				? "var(--c-bg)"
-				: `calc(var(--c-bg) * ${mul})`;
-		const block = (mode, indent) =>
-			Object.entries({
-				...Object.fromEntries(
-					Object.entries(RECIPES[mode]).map(([name, [l, kind, mul, a]]) => [
-						name,
-						`oklch(${round(l)} ${chroma_of(kind, mul)} ${h}${a ? ` / ${a}` : ""})`,
-					])
-				),
-				...Object.fromEntries(
-					Object.entries(TONES).flatMap(([tone, th]) => [
-						[
-							`--tone-${tone}`,
-							`oklch(${round(TONE_LC[mode][0])} ${round(TONE_LC[mode][1])} ${th})`,
-						],
-						[`--tone-${tone}-h`, th],
-					])
-				),
-				// scalars, verbatim — the machine composes its own oklch()
-				...machine[mode],
-			})
-				.map(([k, v]) => `${indent}${k}: ${v};`)
-				.join("\n");
-		const islands = APPS.filter((a) => a !== "talebox")
-			.map((a) => `.island-${a} { --hue-offset: ${offsets[a]}; }`)
-			.join("\n");
-		return `/* Painted in /web/hue — one hue, a small offset per island. */
-:root {
-	--hue: ${hue};
-	--hue-offset: 0;
-	--h: calc(var(--hue) + var(--hue-offset));
-	--c-bg: ${c_bg};
-	--c-acc: ${c_acc};
-	--c-btn: calc(var(--c-bg) * 1.5);
-${block("light", "\t")}
-}
-@media (prefers-color-scheme: dark) {
-	:root {
-${block("dark", "\t\t")}
-	}
-}
-/* Each island tilts the one hue, never repaints. */
-${islands}
-`;
-	}
+	// The recipes, the export and the test that holds the two together
+	// live in `./hue.js` — see the header there.
 
 	let copied = false;
 	function copy() {
-		navigator.clipboard.writeText(export_css()).then(() => {
+		navigator.clipboard.writeText(export_css({ hue, c_bg, c_acc }, offsets)).then(() => {
 			copied = true;
 			setTimeout(() => (copied = false), 1500);
 		});

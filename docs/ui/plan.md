@@ -454,9 +454,10 @@ then.
    served at `/play/hue` (the `/play` sandbox is a `[front].pages` route
    beside `/emojis`; it also holds the gears, atoms and fed scenes). The chosen
    palette is locked into `web/common/optics/styles/water.css` (see "Color" above);
-   the playground stays for the next repaint — its `RECIPES` table and
-   the shipped tokens are the same recipe, and its defaults are the
-   locked values.
+   the playground stays for the next repaint — `web/apps/play/hue.js` holds
+   the one recipe table, its defaults are the locked values, its `Copy CSS`
+   emits the shipped shape, and `hue.test.js` holds the two files token for
+   token in both themes.
 2. **Shell skeleton + registry + home island.** Chrome masthead
    (mark, identity, honesty slot), router, whoami bounce from
    `home.html`. Mounts only the home island; the guest door must not

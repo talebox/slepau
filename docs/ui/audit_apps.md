@@ -8,6 +8,7 @@
 > talebox shell, and login/auth (the shell audit's). `docs/ui/atlas.md` is
 > generated and untouched.
 >
+<<<<<<< HEAD
 > **Since the audit (2026-09-21).** S1–S3 and V1 landed, in the two apps
 > they sit in: samn's dot ages from a released clock (`web/apps/samn/ageing.js`
 > — a `node --test` rule), its first boot and its two writes each say what
@@ -15,7 +16,19 @@
 > is released by `Room`'s `onDestroy` (`web/apps/vreji/loop.js`), so the 9
 > requests / 30 s the audit measured after a visit are 0 once the room is
 > left. samn's door also stopped refusing pinch-zoom
-> (`web/apps/samn/index.html`). The reading below is still the reading at
+> (`web/apps/samn/index.html`). P1/P2, E1/E2 and T2 landed too: play's
+> `Copy CSS` is now the shipped shape — `web/apps/play/hue.js` holds the one
+> recipe table, and `hue.test.js` reads `water.css` itself and holds the copy
+> against it token for token, in both themes — and the inert `+` tab is gone
+> (`Strips.svelte`). The emoji picker clears below three characters
+> (`web/common/comps/emoji_search.js`, tested bare) and `/emojis` copies on
+> click instead of no-op'ing (`web/apps/emojis/Index.svelte`), whose door
+> also stopped refusing pinch-zoom (`index.html`). Tavla's empty states now
+> wait for an answer — "Looking…", or "Can't reach the box just now." while
+> `socket_status$` says so — before anything is called empty (`App.svelte`,
+> `store.js`'s `conversations_arrived`). **T1 stands**: the ✕ still waits on
+> the owner's sentence about what a delete means (`docs/tavla.md:422-428`).
+> The reading below is still the reading at
 > `87cf49bb`: Z5 on samn's door, and every other row here, is owed.
 
 ## 1. The five-line answer

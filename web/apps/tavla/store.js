@@ -68,7 +68,13 @@ class TavlaDB extends SocketDB {
 }
 const socket = new TavlaDB(`${API}/stream`, make_socket)
 
-const conversations_view = socket.subscribeTo("conversations", { init_with: cache.conversations })
+const conversations_view = socket.subscribeTo("conversations", {
+	// `null` until the box answers, even when the cache holds nothing: `[]`
+	// cannot say both "no view and no seed" and "answered, and it is empty",
+	// and the drawer has to tell those apart (App.svelte's empty state). A
+	// device with cached rows still paints them before the socket speaks.
+	init_with: cache.conversations.length ? cache.conversations : null,
+})
 const user_view = socket.subscribeTo("user", { init_with: cache.user })
 
 // ── The rules ──────────────────────────────────────────────────────────
@@ -186,6 +192,11 @@ const chats = in_app
 		})
 
 // ── Reactive views for the components ──────────────────────────────────
+/** Has the box answered the list yet? `null` is the same "no view and no
+ *  seed" the transcript's boot uses — the drawer reads it so a quiet moment
+ *  says "Looking…" instead of "Nothing yet" (docs/ui/audit_apps.md, T2). */
+export const conversations_arrived = derived(conversations_view, ($rows) => $rows !== null)
+
 /** Sidebar rows: `{ id, title, updated (ms), running }`, newest first. */
 export const conversations = derived(conversations_view, ($rows) => {
 	const rows = Array.isArray($rows) ? $rows : []

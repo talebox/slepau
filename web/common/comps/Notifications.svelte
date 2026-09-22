@@ -3,7 +3,7 @@
 	import { slide } from "svelte/transition";
 </script>
 
-<div class="container fc">
+<div class="container fc" role="status">
 	{#each Object.values($notifications) as n (n.id)}
 		<div class={`notification ${n.type}`} transition:slide>{n.value}</div>
 	{/each}

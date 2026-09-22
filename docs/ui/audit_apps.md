@@ -8,7 +8,6 @@
 > talebox shell, and login/auth (the shell audit's). `docs/ui/atlas.md` is
 > generated and untouched.
 >
-<<<<<<< HEAD
 > **Since the audit (2026-09-21).** S1–S3 and V1 landed, in the two apps
 > they sit in: samn's dot ages from a released clock (`web/apps/samn/ageing.js`
 > — a `node --test` rule), its first boot and its two writes each say what

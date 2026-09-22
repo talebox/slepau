@@ -1188,15 +1188,19 @@
 			position: absolute;
 			inset: 0;
 			background: var(--background-body);
-			/* The shell's gear hangs `--gear-notch-h` over the island's
-			   top-left (128px at 390 in the shell — `.notch-drop`'s own
-			   formula). The pane starts below the toolbar, but the *gear* is
-			   still over its first three rows: without this the name input
-			   read "ame it to keep it" and the sentence "verything". The
-			   pane's ground still covers the sheet; only its content moves
-			   down. */
-			padding: calc(0.6em + max(var(--gear-notch-h, 0px), var(--notch-gap, 8px))) 0.6em
-				0.6em;
+			/* The shell's gear owns the island's top-left corner — 40 x 128.2px
+			   at 390 (`--gear-notch-w` / `--gear-notch-h`, `Machine.svelte`'s
+			   `notch()`) — and the pane starts *below the toolbar*, which eats
+			   93.9 of those 128.2. Only the head reaches into what is left of
+			   that band, and it pays there: `Rail.svelte` pads it left by the
+			   notch's width on this sheet. The first row that spans the full
+			   width is the Words section, 111.7px below the gear's bottom edge
+			   (measured 2026-09-22, 390x844) — so the pane owes the corner
+			   nothing at its top. It used to pay `--gear-notch-h` here anyway:
+			   128.2px of dead air over the head (its first row's top 231.7 ->
+			   103.5). The pane's ground still covers the sheet; only its
+			   content moves. */
+			padding: 0.6em;
 			z-index: 5;
 		}
 		.split.phone-field .drawer {

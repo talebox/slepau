@@ -896,6 +896,19 @@
 		display: flex;
 		flex-direction: column;
 	}
+	/* On the phone's pane (`Room.svelte`'s ≤56em drawer) the corner is kept
+	   off the head's *left*: the head is the block the gear hangs over — its
+	   rows run from the pane's top past the gear's bottom edge (128.2px at
+	   390) — so the whole head starts past the notch's width and the pane
+	   owes the corner no top offset at all. `--gear-notch-w` is 40px at 390,
+	   the corridor `docs/ui/chrome.md` gives the gear, and the pane's own
+	   0.6em puts the first glyph at 55.6, past the 44px hitbox. A standalone
+	   door has no machine: the fallback keeps this a no-op. */
+	@media (max-width: 56em) {
+		.head {
+			padding-left: var(--gear-notch-w, 0px);
+		}
+	}
 	.hrow {
 		display: flex;
 		align-items: center;
@@ -921,6 +934,20 @@
 		text-align: right;
 		color: var(--text-muted);
 		font-size: 0.78em;
+	}
+	/* ≤40em the bar stacks and the pane starts lowest, so the notch indent
+	   above costs this row its full 40px on the narrowest phone: at 320 the
+	   name field has 119.2px of text room against the 139.6px "name it to
+	   keep it", and the placeholder was cut. An *empty* save-word slot is
+	   reserving 55.5px for a word that isn't there: while it has nothing to
+	   say it keeps nothing, and takes its room back the moment it does (it
+	   speaks only over a typed name, whose text scrolls under the caret like
+	   any input's). Narrower than 40em the head also has the width for it:
+	   measured 2026-09-22, 320x720. */
+	@media (max-width: 40em) {
+		.save-word:empty {
+			min-width: 0;
+		}
 	}
 	/* A glyph-only control. The same 1.6em box the bar's ✎ wears
 	   (`Tabs.svelte`) — a glyph is a control, never a stray character in a

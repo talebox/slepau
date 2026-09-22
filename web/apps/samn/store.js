@@ -4,6 +4,7 @@ import { decode } from "proquint";
 import { writable } from "svelte/store"
 import { fetchJson } from "../../common/utils/network"
 import { setStatus } from "../../common/stores/status"
+import notifications from "@stores/notifications"
 
 export const editing_id$ = writable()
 
@@ -62,7 +63,37 @@ export const actions = {
 			}
 		}), { on_resolve: "Light command queued" })
 	},
-	setUiData: (node_id, ui_data) => db.send({ resource: `edit/${node_id}`, value: JSON.stringify(ui_data) })
+	setUiData: (node_id, ui_data) => {
+		db.send({ resource: `edit/${node_id}`, value: JSON.stringify(ui_data) });
+		// The antenna's one silent resource: `dispatch` answers `edit/<id>`
+		// with `Ok(None)`, i.e. nothing at all (slepau/samn/src/socket.rs:62-76),
+		// so there is no reply to wait on and no "saved" anything here could
+		// honestly print. What the page does know is where the text went:
+		// `send` connects before it decides, so the socket it leaves behind is
+		// either open and carrying the message or still dialling with the
+		// message waiting in `SocketDB.messages` (robustness 2026-09-06,
+		// WEB-2: a queued write is *waiting*, not failed — and samn's service
+		// is `optional` in config/routes.toml:75, so waiting is the everyday
+		// case). The id keeps a burst of keystrokes to one line.
+		const queued = db.socket?.readyState !== 1;
+		notifications.add({
+			id: "node_details",
+			value: queued
+				? "Name queued — waiting for the box"
+				: "Name sent",
+		});
+	},
+	/**
+	 * The schedule text. Unlike `edit/<id>` this resource answers: `dispatch`
+	 * returns the stored `{raw, parsed}` (slepau/samn/src/socket.rs:79-93), so
+	 * the promise settles when the box has written it — the status dot can say
+	 * "saved" and mean it, and a red dot means the write never landed.
+	 */
+	setSchedule: (value) =>
+		setStatus(db.send_promise({ resource: `schedule`, value }), {
+			on_resolve: "Schedule saved",
+			on_reject: "Schedule not saved",
+		}),
 }
 
 export const period = writable(Number(localStorage.getItem("period")) || 3600);

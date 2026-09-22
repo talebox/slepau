@@ -8,6 +8,8 @@
   import HumIcon from "./icons/HumIcon.svelte";
   import PassedSince from "@comps/PassedSince.svelte";
   import { fraction_digits_samn } from "@utils/utils";
+  import { onDestroy } from "svelte";
+  import { is_quiet } from "./ageing.js";
   export let node;
 
   const commands$ = db.subscribeTo("commands", { init_with: [] });
@@ -24,18 +26,25 @@
         (sensor) => typeof sensor.data.Sensor?.data?.Battery !== "undefined",
       )?.data.Sensor.data.Battery;
 
-  // This calculates and updates seconds passed since last node update
+  // The dot's clock: one tick a second, restarted whenever this card's node
+  // changes. `setInterval(update(), 1000)` called the clock once and handed
+  // the timer its `undefined` return, so the age froze at the moment the card
+  // mounted and a node quiet for an hour held green — and the timer outlived
+  // the card besides (docs/ui/audit_apps.md, S1: Node.svelte:37).
   let interval;
-  let passed_since = 0;
+  let now_s = Math.floor(Date.now() / 1000);
+  const update = () => (now_s = Math.floor(Date.now() / 1000));
   $: last_update = node?.last;
-  function update() {
-    passed_since = Date.now() / 1000 - last_update;
-  }
   $: if (last_update) {
     update();
     clearInterval(interval);
-    interval = setInterval(update(), 1000);
+    interval = setInterval(update, 1000);
   }
+  onDestroy(() => clearInterval(interval));
+
+  // The dot itself: the rule is `ageing.js`'s, where `node --test` can hold
+  // it (this lane cannot mount a component — docs/app_testing.md lane 3).
+  $: quiet = is_quiet(last_update, now_s);
   function clamp(v, a, b) {
     return Math.floor(Math.min(b, Math.max(a, v)));
   }
@@ -52,12 +61,7 @@
 <div class="container">
   <!-- Name + Battery -->
   <div style="display: flex; align-items:center; gap: 6px">
-    <div
-      class="status"
-      style="background: {last_update && passed_since > 60 * 5
-        ? '#7b2117'
-        : '#177b17'};"
-    />
+    <div class="status" style="background: {quiet ? '#7b2117' : '#177b17'};" />
     <Link to={"node/" + node.id}
       ><span>{node?.ui?.name || node?.id || ""}</span></Link
     >

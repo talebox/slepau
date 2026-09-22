@@ -98,9 +98,9 @@
 		const f = filing;
 		return stats_ask()
 			.then((v) => {
-				// A late answer from a run that has since settled must not speak
-				// for the one that replaced it
-				if (f !== filing) return;
+				// A late answer must not speak for the run that replaced this one,
+				// nor after this one has settled and said its closing line
+				if (f !== filing || !working) return;
 				stats = v;
 				// Sticky while busy: the one thing on screen that says the
 				// librarian is still going, and only when a count moved

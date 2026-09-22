@@ -7,7 +7,10 @@
 	 * answers in the same frame. Rail closed is **browse** — All.svelte's
 	 * justified flow, ported whole (cells, verbs, view transitions), now
 	 * sectioned by the question's own clock; rail open is **build** — the
-	 * dense field (`Field.svelte`) beside the rail (`Rail.svelte`).
+	 * dense field (`Field.svelte`) beside the rail (`Rail.svelte`), and on a
+	 * sheet ≤56em two full-screen poses of that one builder (`phone_field`:
+	 * the rail's pane below the toolbar, or the field with a one-line bar) —
+	 * never a 296px column in a 44vh sheet over 46vh of grid.
 	 *
 	 * Three async loops, each on its own debounce, none in the feel path:
 	 *
@@ -61,7 +64,7 @@
 	import { sweep, offer } from "./engine";
 	import { need_sets, ask_sets, cached } from "./snapshot";
 	import { KIND_GLYPH, ext_word, fact_label, fact_title, media_of } from "./lens";
-	import { sentence_of } from "./rail";
+	import { count_line, sentence_of } from "./rail";
 	import { create_album, album_path } from "./albums";
 	import { thumb_href, thumb_missed } from "./attic";
 	import { delete_shape } from "./refs";
@@ -190,6 +193,21 @@
 	/** Build mode, or a tree layout — either way `Field` owns the grid. */
 	$: build = $rail_open$;
 	$: field_mode = build || question.layout === "tree";
+
+	/**
+	 * Small-screen build is **two full-screen poses, not one squeezed
+	 * split** (`docs/room.md` §1/§4). At <= 56em the rail stops being a
+	 * 296px column in a 44vh bottom sheet — the shape the owner rejected —
+	 * and takes the whole sheet below the toolbar; the field keeps the
+	 * whole sheet when it's up, with a one-line bar at its foot (the
+	 * room's own head line, and the way back). `false` = the rail is up.
+	 * One state, two buttons: ▤ in the rail's head, the bar in the field.
+	 * Reset when build is left, so the next ✎ lands on the strips.
+	 */
+	let phone_field = false;
+	$: if (!build) phone_field = false;
+	const field_pose = () => (phone_field = true);
+	const strips_pose = () => (phone_field = false);
 
 	// The rail's lens and paint land here and pass through to the field.
 	let lens = null;
@@ -593,6 +611,15 @@
 
 	// ── the head — one quiet line saying the narrowing, and the count ───
 	$: head_line = head_of(view, question, biggest, ordered_ids);
+	/** What the phone's field bar wears when `head_line` is empty — the
+	 * blank Library, the one case the room says nothing above the grid.
+	 * `rail.js`'s own `count_line`, so the two heads can't drift. */
+	$: blank_line = count_line({
+		sweep: swept,
+		snap,
+		offer: offer_r,
+		blank: !question.q && is_blank_membership(question.membership),
+	});
 	function head_of(view, question, biggest, ordered_ids) {
 		const blank = !question.q && is_blank_membership(question.membership);
 		if (!view && blank && !biggest) return "";
@@ -837,7 +864,7 @@
 				title="What's big?"
 				on:click={toggle_biggest}
 			>
-				<svg viewBox="0 0 16 16" fill="currentColor">
+				<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
 					<path d="M1 13h4v2H1v-2zm0-4h7v2H1V9zm0-4h10v2H1V5zm0-4h14v2H1V1z" />
 				</svg>
 				<span>Biggest</span>
@@ -848,11 +875,12 @@
 				title="Search — by name, or what it means"
 				on:click={toggle_search}
 			>
-				<svg viewBox="0 0 16 16" fill="currentColor">
+				<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
 					<path
 						d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001c.03.04.062.078.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1.007 1.007 0 0 0-.115-.1zM12 6.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0z"
 					/>
 				</svg>
+				<span>Search</span>
 			</button>
 		</Tabs>
 		{#if search_open}
@@ -881,7 +909,7 @@
 	{:else if build}
 		<!-- Build: the dense measured field beside the rail. The container
 		     is the room's; the panes' insides are their own. -->
-		<div class="split">
+		<div class="split" class:phone-field={phone_field}>
 			<div class="gridwrap">
 				<Field
 					{snap}
@@ -913,8 +941,18 @@
 					on_paint={(p) => (paint = chip_paint(p))}
 					on_fence={do_fence}
 					on_close={() => rail_open$.set(false)}
+					on_field={field_pose}
 				/>
 			</div>
+			{#if phone_field}
+				<!-- The field pose's own bar: the room's head line (the sentence
+				     and the count, the same words the browse split shows) and
+				     the way back to the strips. A thumb target, not a label. -->
+				<button class="field-bar" on:click={strips_pose} title="Back to the strips">
+					<span class="fb-line">{head_line || blank_line}</span>
+					<span class="fb-go">strips ▴</span>
+				</button>
+			{/if}
 		</div>
 	{:else}
 		{#if head_line}
@@ -1089,8 +1127,10 @@
 		z-index: 1;
 		background: var(--background-body);
 		/* The notch discipline (docs/ui/chrome.md): `.serration-pad` owns
-		   the top, so only the bottom is ours to set. */
-		padding-bottom: 4px;
+		   the top, so only the bottom is ours to set — and it is 0: the
+		   active tab's underline is a segment of this border, not a line
+		   floating 4px above it. */
+		padding-bottom: 0;
 		border-bottom: 1px solid var(--border);
 	}
 	.search {
@@ -1127,27 +1167,87 @@
 		overflow-y: auto;
 		overscroll-behavior: contain;
 		scrollbar-width: thin;
-		padding-right: 0.2em;
+		/* no padding of its own: the rail already keeps 0.2em for its
+		   scrollbar, and the second copy was 3.2px of dead air on the right
+		   edge of every strip */
 	}
-	/* A phone: the rail becomes a sheet on the bottom edge, where a
-	   thumb is, and the grid keeps room to scroll past it. */
+	/* A sheet narrower than 56em: **two full-screen poses, not one squeezed
+	   split** (`docs/room.md` §1/§4). The rail takes the whole area below
+	   the toolbar (390px wide, not a 296px column), the field takes it when
+	   `phone_field` says so, and neither sacrifices its height to the
+	   other — the old shape reserved 46vh of grid under a 44vh sheet. */
 	@media (max-width: 56em) {
 		.split {
 			grid-template-columns: minmax(0, 1fr);
+			position: relative;
 		}
 		.gridwrap {
-			padding-bottom: 46vh;
+			padding-bottom: 0;
 		}
 		.drawer {
-			position: fixed;
+			position: absolute;
+			inset: 0;
+			background: var(--background-body);
+			/* The shell's gear hangs `--gear-notch-h` over the island's
+			   top-left (128px at 390 in the shell — `.notch-drop`'s own
+			   formula). The pane starts below the toolbar, but the *gear* is
+			   still over its first three rows: without this the name input
+			   read "ame it to keep it" and the sentence "verything". The
+			   pane's ground still covers the sheet; only its content moves
+			   down. */
+			padding: calc(0.6em + max(var(--gear-notch-h, 0px), var(--notch-gap, 8px))) 0.6em
+				0.6em;
+			z-index: 5;
+		}
+		.split.phone-field .drawer {
+			display: none;
+		}
+		/* the bar's own height, so the last cells scroll clear of it */
+		.split.phone-field .gridwrap {
+			padding-bottom: 2.6em;
+		}
+	}
+
+	/* The field pose's one-line bar: what the room is showing, and the way
+	   back to the strips. Fixed to the split's foot, where a thumb is. */
+	.field-bar {
+		display: none;
+	}
+	@media (max-width: 56em) {
+		.field-bar {
+			position: absolute;
 			left: 0;
 			right: 0;
 			bottom: 0;
-			max-height: 44vh;
-			background: var(--background-body);
+			z-index: 4;
+			display: flex;
+			align-items: center;
+			gap: 0.6em;
+			width: 100%;
+			margin: 0;
+			padding: 0.5em 0.7em;
+			border: none;
 			border-top: 1px solid var(--border);
-			padding: 0.6em;
-			z-index: 5;
+			border-radius: 0;
+			background: var(--background-body);
+			color: var(--text-muted);
+			font: inherit;
+			font-size: 0.85em;
+			line-height: 1.2;
+			text-align: left;
+			cursor: pointer;
+		}
+		.fb-line {
+			flex: 1;
+			min-width: 0;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+		.fb-go {
+			flex: none;
+			color: var(--text-bright);
+			font-weight: bold;
 		}
 	}
 

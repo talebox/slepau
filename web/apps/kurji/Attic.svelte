@@ -398,7 +398,9 @@
 		top: 0;
 		z-index: 1;
 		background: var(--background-body);
-		padding-bottom: 4px;
+		/* 0: the active tab's underline is a segment of this border
+		   (`Tabs.svelte`'s one grammar) */
+		padding-bottom: 0;
 		border-bottom: 1px solid var(--border);
 	}
 	/* One line that scrolls sideways when a walk gets deep — never wraps,

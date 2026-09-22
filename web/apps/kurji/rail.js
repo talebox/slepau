@@ -34,6 +34,7 @@ import {
 	SHELF_FACETS,
 	WINDOWS,
 	chip_number,
+	count_word,
 	date_filter_of,
 	detent_row,
 	dimension_of,
@@ -42,6 +43,7 @@ import {
 	filter_name,
 	filters_in,
 	find_filter,
+	inventory_line,
 	is_scored_type,
 	kind_word,
 	make_filter,
@@ -561,4 +563,30 @@ export function sentence_of(membership, filter_label) {
 	if (without.length) said.push(`not ${without.join(", ")}`)
 	for (const path of membership?.folders ?? []) said.push(path)
 	return said.length ? said.join(" · ") : "everything"
+}
+
+/**
+ * The head's count line, and the phone field bar's (`Room.svelte`'s
+ * build pose) — one rule, two screens. The blank question says what the
+ * corpus *is*, off the inventory's own words; a narrowed one says what it
+ * kept, of what, and what that left out. A snapshot that hasn't landed
+ * says `…` rather than a count that would be a claim.
+ */
+export function count_line({ sweep, snap, offer, blank }) {
+	if (!sweep) return "…"
+	if (blank)
+		return [
+			`${count_word(sweep.total)} things`,
+			...(offer?.vocabulary ?? [])
+				.slice(0, 3)
+				.map((r) => inventory_line(r.filter, r.count)),
+		].join(" · ")
+	return [
+		`${count_word(sweep.total)} of ${count_word(snap?.facts?.size ?? 0)}`,
+		`${sweep.spread.places == null ? "…" : count_word(sweep.spread.places)} place${
+			sweep.spread.places === 1 ? "" : "s"
+		}`,
+		...(sweep.spread.loose ? [`${count_word(sweep.spread.loose)} added by hand`] : []),
+		...(sweep.spread.undated ? [`${count_word(sweep.spread.undated)} undated`] : []),
+	].join(" · ")
 }

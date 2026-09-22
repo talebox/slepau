@@ -35,6 +35,36 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
   Right (tool side): Albums · Attic, and a `⋯` to the shelf when the tabs
   overflow (the row scrolls; the active tab stays visible). The prototype's
   twelve lines (`play/Strips.svelte:1170–1184`), grown a database.
+- **The bar has one grammar, and the treatment is the only thing that
+  speaks** (rewritten 2026-09-21 — the owner's "everything on that top bar
+  is YUK"). One height (`2.5em`, every control), one baseline (all
+  `align-items: center`, text at `1em`/`line-height: 1`, glyphs `1em` — the
+  old bar mixed 1.05em tabs, 0.95em places, a 16px svg and a 1.2em `+`),
+  one gap scale (`2px` seam inside the tabs · `0.25em` within a zone ·
+  `0.75em` between the zones), and four treatments:
+
+  | kind | treatment | who |
+  |---|---|---|
+  | a **view tab** | a segment of the bar's own bottom rule — 2px `--selection` underline when it is the question you are looking at, bold and bright; never a box | Library · saved views |
+  | a **place to go** | the same size and baseline as the rest, in an action's box without its border — no underline ever; bold, bright and grounded when you are there | Albums · Attic · ⋯ |
+  | an **action** | a bordered pill, glyph and word at one size | Biggest · Search |
+  | the **pencil** / **`+`** | a 1.6em/1.8em box of its own — the pencil inside the active tab (the one control inside a control, it toggles build/browse), `+` at the tabs' tail so it can't read as part of the last tab's name. The pencil is **drawn** (an SVG path), not the ✎ dingbat: U+270E falls back to whatever the reader's system has, and the owner's crop caught it as a paperclip | the active tab · new view |
+
+  The active tab's underline is a segment of the toolbar's own border
+  (`padding-bottom: 0`, all four rooms), not a line floating above it. The
+  pencil is drawn, not typed (U+270E fell back to a paperclip in the
+  owner's crop). **On a phone (≤40em) the bar stacks**: the tabs keep the
+  full width — the shell's notch already takes 52px of 390 — and the tools
+  take a row under them (actions left, places right). One row cannot hold
+  both: the old bar clipped the active tab to `Lib|` at 390 and showed no
+  tab at all at 320 (measured). The rail's pane (build, ≤56em) starts
+  *below the gear*: its content is padded down by `.notch-drop`'s formula
+  (`--gear-notch-h`), because the shell's corner hangs 128px over the
+  island's top-left and the head's first rows were under it. An action on a
+  phone keeps its glyph and gives up its word (the `title` still says it);
+  every size, gap and treatment above is unchanged. The values are this
+  bar's own: there is no repo-wide type ramp to join (none exists), and
+  inventing one is the owner's call, not a redesign's.
 - **Library** is the fixed first tab: the blank question, unsaved, both wings.
   It is *not* the `timeline` starter — narrowing the Library writes nothing.
 - **`+`** navigates to `BASE` with the rail open and a blank question. **No
@@ -52,6 +82,17 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
   **build** (the dense measured field, 34/40/46 px cells — the field of
   meaning you paint). The ✎ on the active tab toggles; the density says which
   activity you're in.
+- **One shape picker, and it is the rail's.** A layout (`flat` · `by-date` ·
+  `by-person` · `by-kind` · `group-by` · `tree`) is a property of the
+  question, and the rail is the room's one place to change the question
+  (`views.js`'s `SHAPES`, `Rail.svelte`'s select — every option's note
+  reaches a person). The grid's own `Flat | Tree` seg is **gone**: it was a
+  *local override* (`Field.svelte`'s `picked`) — it wrote nothing, it reset
+  itself whenever the question's layout changed, and with the same two
+  words it meant something different from the rail's select. Two controls,
+  one setting, two meanings. The cost, said plainly: with the rail closed a
+  tree view can be read only as a tree — browse reads, build writes, and
+  every other question edit (order, floors, chips) already needed the rail.
 
 ## 2. The snapshot — the box ships you your own facts
 
@@ -175,12 +216,33 @@ network.** Everything below is play's spec, carried over at its exact values:
 | strength ramp | `hsl(168−26s, 10+62s%, 26+32s%)` — one hue rising out of the background |
 | rings | told/rule (score ≥ 0.999): the certainty ring; literal text hit: gold `hsl(50 90% 60%)` |
 
-**Stillness** (item 4): `.head` 2.6em nowrap; vocab row 6.4em; People open
+**Stillness** (item 4): `.head` rows fixed (top 2.4em, the two lines 1.5em, the modes row 2em, the tip slot 1.4em) and nowrap; vocab row 6.4em; People open
 6.4em; Places open 10.7em scroll-inside; detent rows 1.9em always rendered;
 histogram always 48 bars (an empty clock is an empty strip, same height);
 Machines strip always present (blank chips until the door answers); `.tip`
 and the group-by input live in a fixed-height slot or float — **no slot may
 appear, grow, or reflow under a finger.**
+
+**The modes row fits, at every rail width** (the owner's "the `clear` is
+cut off"). The order seg is a fixed pair, the shape picker is the flexible
+middle (`flex: 1 1 auto; min-width: 0; max-width: 12em`), `clear` is fixed:
+a `<select>`'s min-content width is its **widest option** ("Group by a
+label"), so with the old `width: auto` the row measured 306px inside a
+293px rail and `clear` was clipped off the right edge. Seg buttons, the
+picker and `clear` all stand 1.9em tall on the row's one baseline.
+
+**On a sheet ≤56em the rail is not a column, it's a pose.** The old shape
+— a 296px rail in a `max-height: 44vh` bottom sheet, with 46vh of grid
+reserved under it — showed the Words strip and clipped People off the
+bottom, which is what the owner rejected. Now `Room.svelte` (≤56em) gives
+the rail the whole area below the toolbar (a fixed, opaque pane over the
+grid, full width — 390px of pills and a 390px histogram, not 296), and
+the field gets the whole sheet when it's up, with a one-line bar at its
+foot (the room's head line + `strips ▴`). One state, two buttons: the ▤
+box in the rail's head puts the rail away, the bar brings it back. Build
+is still rail-open and browse is still rail-closed — the pose is how build
+is *shown* on a narrow sheet, not a third mode, and the toolbar (and its
+✎) stays visible above both poses.
 
 **Response** (items 2, 5): every `pick`/`tune`/`drop`/type/drag hits the
 engine synchronously — grid, counts, histogram, detents, tree repaint in the
@@ -221,7 +283,10 @@ paged answer** — the open question resolves client-side via marks.
 The head reads play's line: `{count} of {total} · {places} places · {loose}
 added by hand · {undated} undated`, with the inventory sentence on the blank
 question, and it says when a narrowing is transient ("wedding · narrowed —
-not saved").
+not saved"). The rule is `rail.js`'s `count_line`, and **two screens wear
+it**: the rail's head, and the phone's field bar (the build pose above) —
+so the two poses of one builder can't drift into two counts of one question.
+A snapshot that hasn't landed is `…`, never a count.
 
 Search unifies: the toolbar search in browse mode **is** the Words tail —
 one box, one direction, instant literal, settling semantic.

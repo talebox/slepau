@@ -13,8 +13,12 @@
 	 * - `ids` — ordered matched ids (Room applies fences); these render
 	 * - `total` — the honest total (`ids.length` today; the prop stays)
 	 * - `question` — `{membership, q, clock, order, layout}`; read-only
-	 *   here (the clock for the date lens, the layout for the toggle's
-	 *   default) — the field **never** writes it
+	 *   here (the clock for the date lens, the layout for which branch to
+	 *   draw). The field **never** writes it, and it never *peeks* either:
+	 *   what shape the grid is in is the question's own `layout`, chosen in
+	 *   the rail's picker (docs/room.md §1/§6) — the grid's old local
+	 *   `Flat | Tree` override looked like an edit and was reset by the
+	 *   next question, which is why it's gone
 	 * - `lens` — the rail's grammar (`lens.js`), or null
 	 * - `paint` — `(id) => style|null`, the chip-hover override; wins
 	 *   over the lens per cell
@@ -78,18 +82,13 @@
 	// a row holds only boxes.
 	$: row_px = Math.max(16, (inner - (cols - 1) * 3) / cols);
 
-	// ── flat ⇄ tree: the field's own toggle, never the question's ───────
-	// Local state defaulting to the question's word; picking re-defaults
-	// when the question changes its mind, and **nothing is ever written
-	// back** — a layout peek is not an edit.
-	let picked = null;
-	$: q_layout = question?.layout === "tree" ? "tree" : "flat";
-	let last_q_layout;
-	$: if (q_layout !== last_q_layout) {
-		last_q_layout = q_layout;
-		picked = null;
-	}
-	$: mode = picked ?? q_layout;
+	// ── flat ⇄ tree: the question's own layout, nothing else ────────────
+	// There is no local override here. A shape is a question edit, and
+	// every question edit goes through the rail (`docs/room.md` §1); the
+	// old `picked` peek made the grid's own toggle mean something different
+	// from the rail's `Flat ▾` select, in the one place the room can't
+	// afford two answers. Browse (rail closed) reads; build writes.
+	$: mode = question?.layout === "tree" ? "tree" : "flat";
 	// Asked for the tree before `facts/places` landed: the flat field and
 	// a quiet word, never an empty pretend-tree.
 	$: treeless = mode === "tree" && !snap?.places;
@@ -166,8 +165,9 @@
 </script>
 
 <div class="field" bind:clientWidth={gw}>
-	<!-- one slim head: the quiet notes on the left, the layout seg on the
-	     right. Fixed height — a note appearing may not shove the grid. -->
+	<!-- one slim head: the quiet notes on the left. Fixed height — a note
+	     appearing may not shove the grid. No layout toggle: the shape is
+	     the question's, and it is picked in the rail (docs/room.md §1). -->
 	<div class="head">
 		{#if settling_note}
 			<span class="note" title="A word-set hasn't landed yet — nothing is excluded meanwhile."
@@ -180,11 +180,6 @@
 		{#if layout_note}
 			<span class="note">{layout_note}</span>
 		{/if}
-		<span class="grow" />
-		<span class="seg">
-			<button class:on={mode === "flat"} on:click={() => (picked = "flat")}>Flat</button>
-			<button class:on={mode === "tree"} on:click={() => (picked = "tree")}>Tree</button>
-		</span>
 	</div>
 
 	{#if snap}
@@ -261,8 +256,8 @@
 	.field {
 		min-width: 0;
 	}
-	/* the head is a fixed-height slot: the notes and the seg live inside
-	   it, and nothing below moves when one appears */
+	/* the head is a fixed-height slot: a note appearing may not shove the
+	   grid, and the head is empty (not absent) when nothing is being said */
 	.head {
 		display: flex;
 		align-items: center;
@@ -275,28 +270,6 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-	}
-	.grow {
-		flex: 1;
-	}
-	.seg {
-		display: inline-flex;
-		flex-shrink: 0;
-		border: 1px solid var(--border, hsl(0 0% 50% / 0.4));
-		border-radius: 6px;
-		overflow: hidden;
-	}
-	.seg button {
-		border: none;
-		background: transparent;
-		padding: 0.15em 0.7em;
-		font-size: 0.85em;
-		color: var(--text-muted);
-		cursor: pointer;
-	}
-	.seg button.on {
-		background: color-mix(in srgb, var(--text-muted) 22%, transparent);
-		color: var(--text-bright, #fff);
 	}
 
 	/* the grid: measured tracks, square rows, dense flow — the tree's

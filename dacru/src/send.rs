@@ -138,6 +138,8 @@ pub fn run(data: &Path, root: &Path, out: &Outcome, token: &str) -> i32 {
 		root,
 		&entries,
 		true,
+		// One-shot ingest: one run, one whole plan
+		true,
 		&gate,
 		slice_bytes(),
 	)) {
@@ -155,7 +157,7 @@ pub fn run(data: &Path, root: &Path, out: &Outcome, token: &str) -> i32 {
 			if let Err(why) = rt.block_on(converge_receipt(
 				&cfg,
 				Some(token),
-				Some(&run),
+				batch::Run::of(&run),
 				root,
 				&out.receipt,
 			)) {
@@ -191,12 +193,16 @@ pub fn run(data: &Path, root: &Path, out: &Outcome, token: &str) -> i32 {
 /// a wire that never answered is an `Err` instead, and a re-run's
 /// business; a refusal never stops the tree from filing. `run` is this
 /// run's id, stamped on every call; `progress` gates the warm lines: the
-/// watcher runs this quietly, many times a day. `gate` holds the door's
-/// "too big" — what it refused once stays home up front, unread — and
-/// guards the batch lane only: the sliced door exists for what's over the
-/// bound. `slice` is one request's worth ([`slice_bytes`]); the batches
-/// ride [`in_flight`] of them at a time ([`send_batches`]), the big ones
-/// one at a time behind them.
+/// watcher runs this quietly, many times a day. `whole_run` says whether
+/// this send's own missing numbers *are* the run's plan: true for a
+/// one-shot `ingest` and an `adopt`, false for a watcher, whose one run
+/// crosses folder by folder and cannot state a whole it has not walked —
+/// a folder's share would be a made-up denominator, so it states none.
+/// `gate` holds the door's "too big" — what it refused once stays home up
+/// front, unread — and guards the batch lane only: the sliced door exists
+/// for what's over the bound. `slice` is one request's worth
+/// ([`slice_bytes`]); the batches ride [`in_flight`] of them at a time
+/// ([`send_batches`]), the big ones one at a time behind them.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn send(
 	cfg: &Config,
@@ -205,6 +211,7 @@ pub(crate) async fn send(
 	root: &Path,
 	entries: &[Row],
 	progress: bool,
+	whole_run: bool,
 	gate: &SendGate,
 	slice: u64,
 ) -> Result<SendStats, String> {
@@ -215,6 +222,7 @@ pub(crate) async fn send(
 		root,
 		entries,
 		progress,
+		whole_run,
 		gate,
 		slice,
 		in_flight(),
@@ -233,6 +241,7 @@ async fn send_with(
 	root: &Path,
 	entries: &[Row],
 	progress: bool,
+	whole_run: bool,
 	gate: &SendGate,
 	slice: u64,
 	at_once: usize,
@@ -246,11 +255,17 @@ async fn send_with(
 		println!("Checking what your node already has...");
 	}
 	let unique = manifest::unique_hashes(entries);
-	let missing: HashSet<String> = batch::have(cfg, token, Some(run), &unique)
+	let missing: HashSet<String> = batch::have(cfg, token, batch::Run::of(run), &unique)
 		.await?
 		.into_iter()
 		.collect();
 
+	// The plan is what this send is about to offer, known only here and
+	// only after the have-protocol answered — the CLI's own "Sending N
+	// files" numbers. It rides every call of the run from here on; the
+	// door keeps the first, once. A watcher's folder-by-folder send says
+	// nothing (see `whole_run`), and so does a run with nothing to send.
+	let mut plan: Option<(u64, u64)> = None;
 	let blobs = to_send(entries, root, &missing);
 	if blobs.is_empty() {
 		if progress {
@@ -260,6 +275,9 @@ async fn send_with(
 		let already = unique.len() - blobs.len();
 		let files = blobs.len();
 		let bytes: u64 = blobs.iter().map(|b| b.size).sum();
+		if whole_run {
+			plan = Some((files as u64, bytes));
+		}
 		if progress {
 			match already {
 				0 => println!(
@@ -275,8 +293,8 @@ async fn send_with(
 				),
 			}
 		}
-		let plan = batch::plan(blobs, slice);
-		let many = plan.batches.len() + plan.big.len() > 1;
+		let plan_batches = batch::plan(blobs, slice);
+		let many = plan_batches.batches.len() + plan_batches.big.len() > 1;
 		let mut to_go = ToGo {
 			files,
 			bytes,
@@ -286,7 +304,8 @@ async fn send_with(
 			cfg,
 			token,
 			run,
-			&plan.batches,
+			plan,
+			&plan_batches.batches,
 			gate,
 			at_once,
 			&mut stats,
@@ -298,7 +317,7 @@ async fn send_with(
 		// slices already has the wire to itself — company would only slow
 		// it. The gate stays out of their way too — slices fit any door —
 		// but a cap on a slice still teaches it, like any other.
-		for b in &plan.big {
+		for b in &plan_batches.big {
 			if progress {
 				let name = b
 					.path
@@ -310,12 +329,13 @@ async fn send_with(
 					fmt::bytes(b.size)
 				);
 			}
-			let reply = batch::send_blob_sliced(cfg, token, Some(run), b, slice, |at| {
-				if progress {
-					println!("...picking up at {}.", fmt::bytes(at));
-				}
-			})
-			.await?;
+			let reply =
+				batch::send_blob_sliced(cfg, token, stamp_of(run, plan), b, slice, |at| {
+					if progress {
+						println!("...picking up at {}.", fmt::bytes(at));
+					}
+				})
+				.await?;
 			// One blob, always answered for: landed or refused, by shape
 			if !reply.landed.is_empty() {
 				stats.sent += 1;
@@ -339,7 +359,7 @@ async fn send_with(
 	let (created, _) = batch::tree(
 		cfg,
 		token,
-		Some(run),
+		stamp_of(run, plan),
 		&session::hostname(),
 		&root.to_string_lossy(),
 		entries,
@@ -411,6 +431,7 @@ async fn send_batches(
 	cfg: &Config,
 	token: Option<&str>,
 	run: &str,
+	plan: Option<(u64, u64)>,
 	batches: &[Vec<Blob>],
 	gate: &SendGate,
 	at_once: usize,
@@ -449,7 +470,8 @@ async fn send_batches(
 			let (cfg, run) = (cfg.clone(), run.to_string());
 			let token = token.map(String::from);
 			wave.spawn(async move {
-				let reply = batch::send_blobs(&cfg, token.as_deref(), Some(&run), &going).await;
+				let reply =
+					batch::send_blobs(&cfg, token.as_deref(), stamp_of(&run, plan), &going).await;
 				(going, reply)
 			});
 		}
@@ -489,6 +511,15 @@ async fn send_batches(
 		to_go.settled(going.len(), going.iter().map(|b| b.size).sum());
 	}
 	Ok(())
+}
+
+/// The run's stamp for one call: the id, and — when this send could state
+/// them for the whole run — the plan's two numbers.
+fn stamp_of(run: &str, plan: Option<(u64, u64)>) -> batch::Run<'_> {
+	match plan {
+		Some((files, bytes)) => batch::Run::planned(run, files, bytes),
+		None => batch::Run::of(run),
+	}
 }
 
 /// Reads the manifest back — the send trusts the file, not memory, so a
@@ -549,10 +580,15 @@ pub(crate) fn receipt_refusals(
 /// `hosts/<host>/.receipts/<root-key>.txt` pointing at it. Keyed on
 /// content and upserted — a re-run with an identical receipt moves
 /// nothing, which is the same idempotence the send itself rests on.
+///
+/// `run` is the stamp its calls carry — the ingest run the receipt
+/// belongs to, when there is one — and never a plan: the receipt is not
+/// part of what the run set out to send ([`batch::Run::of`]), and the
+/// door keeps a run's plan from its first sight.
 pub(crate) async fn converge_receipt(
 	cfg: &Config,
 	token: Option<&str>,
-	run: Option<&str>,
+	run: batch::Run<'_>,
 	root: &Path,
 	receipt: &Path,
 ) -> Result<(), String> {
@@ -777,6 +813,7 @@ mod tests {
 				&root,
 				&entries,
 				false,
+				true,
 				&gate,
 				batch::MAX_BYTES,
 				1,
@@ -823,6 +860,7 @@ mod tests {
 				&root,
 				&entries,
 				false,
+				true,
 				&gate,
 				batch::MAX_BYTES,
 				1,
@@ -877,6 +915,7 @@ mod tests {
 				&root,
 				&entries,
 				false,
+				true,
 				&gate,
 				4,
 			))
@@ -931,6 +970,7 @@ mod tests {
 				&root,
 				&entries,
 				false,
+				true,
 				&gate,
 				4,
 			))
@@ -976,6 +1016,7 @@ mod tests {
 				&root,
 				&entries,
 				false,
+				true,
 				&gate,
 				4,
 			))
@@ -1096,6 +1137,7 @@ mod tests {
 			&door.config(),
 			Some("t"),
 			"ingest_t1h69s_test05",
+			None,
 			batches,
 			&gate,
 			at_once,
@@ -1256,7 +1298,7 @@ mod tests {
 		rt.block_on(converge_receipt(
 			&door.config(),
 			Some("t"),
-			Some("ingest_t1h69s_test06"),
+			batch::Run::of("ingest_t1h69s_test06"),
 			&root,
 			&at,
 		))
@@ -1272,7 +1314,7 @@ mod tests {
 		rt.block_on(converge_receipt(
 			&door.config(),
 			Some("t"),
-			Some("ingest_t1h69s_test07"),
+			batch::Run::of("ingest_t1h69s_test07"),
 			&root,
 			&at,
 		))
@@ -1288,7 +1330,7 @@ mod tests {
 			rt.block_on(converge_receipt(
 				&door.config(),
 				Some("t"),
-				None,
+				batch::Run::default(),
 				&root,
 				&tmp.join("gone.txt"),
 			))

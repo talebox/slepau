@@ -72,6 +72,30 @@ pub struct HaveOut {
 	missing: Vec<String>,
 }
 
+/// Keeps the plan a run's headers announced (`docs/ingest_status.md` §5,
+/// phase 1): `X-Batch-Files`/`X-Batch-Bytes` beside `X-Batch`, from the
+/// caller's own count of what it set out to send. **Written once per
+/// run** ([`DB::note_run_plan`]) — every call of a run carries the same
+/// numbers, and only the first sight of them matters. Nothing about a
+/// run's *progress* is ever kept, here or anywhere.
+///
+/// A caller that cannot say omits the headers (a mount's write-through, a
+/// `watch` cycle's per-folder send, an older client) and an empty run id
+/// is not a run: both leave the map alone, and the run row omits its plan
+/// fields — counts "so far", never a zero denominator. Garbage reads as
+/// absence too ([`crate::db::plans::plan_of`]).
+fn note_plan(db: &LockedAtomic<DB>, headers: &axum::http::HeaderMap) {
+	let run = crate::db::Arrival::batch_of(headers);
+	if run.is_empty() {
+		return;
+	}
+	let (files, bytes) = crate::db::plans::plan_of(headers);
+	if files.is_none() && bytes.is_none() {
+		return;
+	}
+	db.wlock().note_run_plan(&run, files, bytes);
+}
+
 /// The have-protocol: which of these hashes aren't anchored here yet?
 ///
 /// Anchored means *on record, for you*: the index (`by_hash`, one lookup
@@ -90,9 +114,11 @@ pub struct HaveOut {
 pub async fn have(
 	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
+	headers: axum::http::HeaderMap,
 	Json(body): Json<HaveIn>,
 ) -> Result<Json<HaveOut>, (StatusCode, String)> {
 	logged_in(&user_claims)?;
+	note_plan(&db, &headers);
 	if body.hashes.len() > MAX_BATCH {
 		return Err((
 			StatusCode::BAD_REQUEST,
@@ -388,6 +414,7 @@ pub async fn blobs(
 	logged_in(&user_claims)?;
 	// An ingest run, wholesale — never a person's drop
 	let arrival = crate::db::Arrival::ingested(crate::db::Arrival::batch_of(&headers));
+	note_plan(&db, &headers);
 
 	let folder = std::path::Path::new(MEDIA_FOLDER.as_str());
 	if !folder.exists() {
@@ -819,6 +846,7 @@ pub async fn blob_slice(
 	};
 	// An ingest run, wholesale — never a person's drop
 	let arrival = crate::db::Arrival::ingested(crate::db::Arrival::batch_of(&headers));
+	note_plan(&db, &headers);
 	let answer = |status, landed, offset, refused| {
 		Ok((
 			status,
@@ -1150,6 +1178,7 @@ pub async fn tree(
 	Extension(user_claims): Extension<UserClaims>,
 	State(tx_resource): State<ResourceSender>,
 	ip: ClientIp,
+	headers: axum::http::HeaderMap,
 	Json(body): Json<TreeIn>,
 ) -> Result<Json<TreeOut>, (StatusCode, String)> {
 	logged_in(&user_claims)?;
@@ -1159,6 +1188,7 @@ pub async fn tree(
 			format!("That's a lot — send up to {MAX_BATCH} entries per call."),
 		));
 	}
+	note_plan(&db, &headers);
 	let host = body.host.trim();
 	if host.is_empty() || host.contains('/') {
 		return Err((
@@ -1420,13 +1450,24 @@ mod tests {
 		as_user: &str,
 		parts: &[(&str, Option<&str>, &[u8])],
 	) -> BlobsOut {
+		post_blobs_with(db, as_user, axum::http::HeaderMap::new(), parts).await
+	}
+
+	/// [`post_blobs`] with the request's own headers — where a run's id and
+	/// its plan's two numbers ride.
+	async fn post_blobs_with(
+		db: &LockedAtomic<DB>,
+		as_user: &str,
+		headers: axum::http::HeaderMap,
+		parts: &[(&str, Option<&str>, &[u8])],
+	) -> BlobsOut {
 		blobs(
 			State(db.clone()),
 			Extension(user(as_user)),
 			State(resource_tx()),
 			State(None),
 			test_ip(),
-			axum::http::HeaderMap::new(),
+			headers,
 			multipart_of(parts).await,
 		)
 		.await
@@ -1440,6 +1481,7 @@ mod tests {
 			Extension(user(as_user)),
 			State(resource_tx()),
 			test_ip(),
+			axum::http::HeaderMap::new(),
 			Json(serde_json::from_value(body).unwrap()),
 		)
 		.await
@@ -1498,6 +1540,7 @@ mod tests {
 			have(
 				State(db.clone()),
 				Extension(user("ingester")),
+				axum::http::HeaderMap::new(),
 				Json(HaveIn { hashes }),
 			)
 		};
@@ -1526,6 +1569,7 @@ mod tests {
 		let Json(out) = have(
 			State(db.clone()),
 			Extension(user("housemate")),
+			axum::http::HeaderMap::new(),
 			Json(HaveIn {
 				hashes: vec![hers.clone()],
 			}),
@@ -1538,6 +1582,7 @@ mod tests {
 		let Json(out) = have(
 			State(db.clone()),
 			Extension(user("housemate")),
+			axum::http::HeaderMap::new(),
 			Json(HaveIn { hashes: vec![hers] }),
 		)
 		.await
@@ -1549,12 +1594,74 @@ mod tests {
 		assert_eq!(err.err().map(|(s, _)| s), Some(StatusCode::BAD_REQUEST));
 	}
 
+	/// The plan a run announced is kept **with the run, once**: the door
+	/// reads `X-Batch-Files`/`X-Batch-Bytes` beside `X-Batch`, and the run
+	/// view later finds them beside counts derived from its records. An
+	/// absent plan — an old client, a caller that could not say — writes
+	/// nothing, and a later call of the same run never moves what the first
+	/// one said (`docs/ingest_status.md` §5, phase 1).
+	#[tokio::test]
+	async fn a_runs_plan_is_kept_with_the_run_and_written_once() {
+		let db = new_db();
+		let data = b"plan: one part";
+		let hex = hex_of(data);
+		let run = "ingest_t1h69s_plan01";
+		let headers = |files: &str, bytes: &str| {
+			let mut h = axum::http::HeaderMap::new();
+			h.insert("x-batch", run.parse().unwrap());
+			h.insert("x-batch-files", files.parse().unwrap());
+			h.insert("x-batch-bytes", bytes.parse().unwrap());
+			h
+		};
+
+		post_blobs_with(&db, "keeper", headers("2", "8"), &[(&hex, None, data)]).await;
+		let plan = db.rlock().run_plan(run).cloned().expect("the run's plan");
+		assert_eq!((plan.files, plan.bytes), (Some(2), Some(8)));
+
+		// A later call of the same run — a second batch, the tree leg —
+		// finds the entry and never rewrites it
+		let more = b"plan: one more";
+		let more_hex = hex_of(more);
+		post_blobs_with(&db, "keeper", headers("3", "13"), &[(
+			&more_hex, None, more,
+		)])
+		.await;
+		let plan = db.rlock().run_plan(run).cloned().unwrap();
+		assert_eq!((plan.files, plan.bytes), (Some(2), Some(8)), "written once");
+
+		// An old client's call: the run id alone, no plan headers anywhere
+		let mut bare = axum::http::HeaderMap::new();
+		bare.insert("x-batch", "ingest_old_client".parse().unwrap());
+		post_blobs_with(&db, "keeper", bare, &[(&hex, None, data)]).await;
+		assert!(db.rlock().run_plan("ingest_old_client").is_none());
+
+		// The mount's write-through has no run id at all — plan headers
+		// without one are not a run either
+		let mut stray = axum::http::HeaderMap::new();
+		stray.insert("x-batch-files", "5".parse().unwrap());
+		stray.insert("x-batch-bytes", "50".parse().unwrap());
+		post_blobs_with(&db, "keeper", stray, &[(&hex, None, data)]).await;
+		assert!(db.rlock().run_plan("").is_none());
+
+		// Garbage is absence, not a denominator
+		let mut junk = axum::http::HeaderMap::new();
+		junk.insert("x-batch", "ingest_t1_junk".parse().unwrap());
+		junk.insert("x-batch-files", "not a number".parse().unwrap());
+		junk.insert("x-batch-bytes", "99999999999999999999999".parse().unwrap());
+		post_blobs_with(&db, "keeper", junk, &[(&hex, None, data)]).await;
+		assert!(
+			db.rlock().run_plan("ingest_t1_junk").is_none(),
+			"no usable number, no entry"
+		);
+	}
+
 	#[tokio::test]
 	async fn the_doors_need_a_login() {
 		let db = new_db();
 		let err = have(
 			State(db.clone()),
 			Extension(user("public")),
+			axum::http::HeaderMap::new(),
 			Json(HaveIn { hashes: vec![] }),
 		)
 		.await
@@ -1581,6 +1688,7 @@ mod tests {
 			Extension(user("public")),
 			State(resource_tx()),
 			test_ip(),
+			axum::http::HeaderMap::new(),
 			Json(TreeIn {
 				host: "laptop".into(),
 				root: "/".into(),
@@ -2280,6 +2388,7 @@ mod tests {
 		let Json(out) = have(
 			State(db.clone()),
 			Extension(user("anna")),
+			axum::http::HeaderMap::new(),
 			Json(HaveIn {
 				hashes: vec![hex.clone()],
 			}),

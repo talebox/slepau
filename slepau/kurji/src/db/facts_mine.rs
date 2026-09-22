@@ -18,11 +18,12 @@
 //! whole corpus on *each* of the fifty-three pages a snapshot pulls, and
 //! stopped answering anything at all while it did.
 
-use common::utils::LockRecover;
+use common::utils::{LockRecover, LockedAtomic, get_secs};
 use serde::{Deserialize, Serialize};
 
 use super::{
-	Arrival, Arrived, DB, Media, MediaId, facts::MAX_PAGE, taken::Taken, view::KindFacet,
+	Arrival, Arrived, DB, Media, MediaId, facts::MAX_PAGE, plans, taken::Taken,
+	view::KindFacet,
 };
 
 /// One owned record's local facts — everything the room's engine judges
@@ -78,7 +79,66 @@ pub struct MinePage {
 	/// said (`web/apps/kurji/snapshot.js`, `fold_arriving`).
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub arriving: Option<u64>,
+	/// The runs the person's records belong to — **the first page only**,
+	/// like [`MinePage::arriving`], and absent from every page after it.
+	/// These are not stored counters: [`fold_runs`] derives each row from
+	/// the records themselves on the pass `arriving` already pays, which
+	/// is what keeps a run's numbers from ever going stale. An old box
+	/// sends no such key (the field skips when absent) and an old client
+	/// cannot notice one.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub runs: Option<Vec<RunRow>>,
 }
+
+/// One run as the room reads it (`docs/ingest_status.md` §5, phase 1): a
+/// run's own id (`arrival.batch`, empty means the record is not a run at
+/// all), what it has landed and what it announced.
+///
+/// Every count is derived from [`DB::facts_mine_page`]'s one pass over
+/// the owner's records — never accumulated, never stored — so a request
+/// that arrives mid-run, after a socket gap or on a fresh page, reads
+/// the same truth as every other.
+#[derive(Serialize, Deserialize, Default, Debug, PartialEq, Eq)]
+pub struct RunRow {
+	/// `arrival.batch`, the run's own id
+	pub run: String,
+	/// My records this run landed — named and still crossing
+	pub files: u64,
+	/// Of those, still without a name ([`still_arriving`])
+	pub crossing: u64,
+	/// Their sizes, summed
+	pub bytes: u64,
+	/// `created` of the oldest, unix seconds
+	pub first: u64,
+	/// `created` of the newest — the client's liveness read
+	pub last: u64,
+	/// The files the caller said it set out to send — absent when it could
+	/// not say, and **never zero** ([`plans::plan_of`]). The room draws
+	/// `files / plan_files` when it is here and counts "so far" when it
+	/// is not.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub plan_files: Option<u64>,
+	/// …and their bytes, likewise
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub plan_bytes: Option<u64>,
+}
+
+/// How far back the run view reaches, in seconds (`docs/ingest_status.md`
+/// §5's window, frozen at the proposal: a day). A run with a record newer
+/// than this is news; everything older is history the room has stopped
+/// drawing, and keeping it would let an old box's map grow with its
+/// history.
+pub(super) const RUN_WINDOW_SECS: u64 = 24 * 60 * 60;
+
+/// At most this many runs on page one, newest [`RunRow::last`] first. The
+/// view is a card stack, not a ledger: a busy box's eighth-newest run is
+/// older than the window on any load a person watches.
+const MAX_RUNS: usize = 8;
+
+/// When the working map is swept of runs older than two windows — see
+/// [`fold_runs`]. The mark doubles after every sweep, so the sweep's cost
+/// is amortized one comparison per record.
+const SWEEP_AT: usize = 256;
 
 /// Bytes are here, the path isn't yet.
 ///
@@ -94,6 +154,144 @@ pub struct MinePage {
 /// ingest names its content after the fact.
 fn still_arriving(m: &Media) -> bool {
 	m.name.is_empty() && m.arrival.as_ref().is_some_and(|a| a.how == Arrived::Ingest)
+}
+
+/// The page-one pass, in one place: `owner`'s records in, `arriving` and
+/// the run view out.
+///
+/// **One walk, the one `.count()` already paid.** The first page used to
+/// make exactly this pass to count [`still_arriving`] and nothing else;
+/// the fold rides it — an `arrival` look-up and two integer adds per
+/// record, no record read it did not already take — so the question the
+/// run view asks costs the door no second corpus pass.
+///
+/// **The working map cannot grow with the box's history.** A run is
+/// counted per distinct non-empty `arrival.batch`, and an old box holds
+/// one per drop it ever saw — hundreds of thousands of entries if the
+/// fold simply kept them all. So when the map passes its mark, entries
+/// whose newest record is older than **two** windows are swept; a run
+/// that has been silent for two windows is not one the view can draw
+/// (`RUN_WINDOW_SECS`'s single-window filter runs at the end), and if
+/// one wakes after that its counts restart from what lands next — the
+/// card's honest "so far", never a wrong total. The mark doubles after
+/// each sweep, so a sweep that keeps everything costs O(1) per record
+/// and one that empties the map resets it.
+///
+/// The sweep's slack is the point of "two": records stream in id order,
+/// so a run's older records are met before its newer ones, and a
+/// single-window sweep could forget a live run mid-fold and count it
+/// from its second half.
+fn fold_runs(
+	owned: &[LockedAtomic<Media>],
+	now: u64,
+	plans: &plans::Plans,
+) -> (u64, Vec<RunRow>) {
+	let mut arriving = 0u64;
+	let mut runs: Vec<RunRow> = Vec::new();
+	// run id → its row in `runs`, the one owner of the id's string
+	let mut at: std::collections::HashMap<String, usize> = Default::default();
+	// The row the previous record landed in. Records land in id order and
+	// a run's parts land together, so this one compare replaces the hash
+	// on almost every record — the map is consulted only when the run
+	// changes. A sweep rebuilds the vector, so it clears this.
+	let mut last: Option<usize> = None;
+	let mut sweep_at = SWEEP_AT;
+	for locked in owned {
+		let m = locked.rlock();
+		// One reading of the record's arrival, for both questions: is it
+		// still crossing, and which run does it belong to
+		let arrival = m.arrival.as_deref();
+		let crossing = m.name.is_empty() && arrival.is_some_and(|a| a.how == Arrived::Ingest);
+		if crossing {
+			arriving += 1;
+		}
+		// An empty batch is the mount's write-through, not a run — and a
+		// record with no arrival at all is older than the stamp
+		let Some(batch) = arrival.map(|a| a.batch.as_str()).filter(|b| !b.is_empty()) else {
+			continue;
+		};
+		let i = match last {
+			Some(i) if runs[i].run.as_str() == batch => i,
+			_ => match at.get(batch) {
+				Some(i) => *i,
+				None => {
+					runs.push(RunRow {
+						run: batch.to_owned(),
+						files: 0,
+						crossing: 0,
+						bytes: 0,
+						first: u64::MAX,
+						last: 0,
+						plan_files: None,
+						plan_bytes: None,
+					});
+					at.insert(batch.to_owned(), runs.len() - 1);
+					if at.len() >= sweep_at {
+						runs = sweep(runs, &mut at, now);
+						last = None;
+						sweep_at = (at.len() * 2).max(SWEEP_AT);
+					}
+					match at.get(batch) {
+						Some(i) => *i,
+						// The sweep forgot it: this record is older than two
+						// windows, so it belongs to no run the view can draw
+						None => continue,
+					}
+				},
+			},
+		};
+		runs[i].landed(m.created, m.meta.size, crossing);
+		last = Some(i);
+	}
+
+	let mut runs: Vec<RunRow> = runs
+		.into_iter()
+		.filter(|row| now.saturating_sub(row.last) < RUN_WINDOW_SECS)
+		.collect();
+	// Newest first; the id breaks a tie so two records stamped in the same
+	// second answer in a stable order on every request
+	runs.sort_by(|a, b| b.last.cmp(&a.last).then_with(|| a.run.cmp(&b.run)));
+	runs.truncate(MAX_RUNS);
+	for row in runs.iter_mut() {
+		if let Some(plan) = plans.get(&row.run) {
+			row.plan_files = plan.files;
+			row.plan_bytes = plan.bytes;
+		}
+	}
+	(arriving, runs)
+}
+
+/// [`fold_runs`]'s sweep: forget every run that has been silent for two
+/// windows, rebuilding the index beside the vector so the two can't
+/// disagree about where a row lives.
+fn sweep(
+	runs: Vec<RunRow>,
+	at: &mut std::collections::HashMap<String, usize>,
+	now: u64,
+) -> Vec<RunRow> {
+	let mut kept = Vec::with_capacity(runs.len());
+	at.clear();
+	for row in runs {
+		if now.saturating_sub(row.last) < 2 * RUN_WINDOW_SECS {
+			at.insert(row.run.clone(), kept.len());
+			kept.push(row);
+		}
+	}
+	kept
+}
+
+impl RunRow {
+	/// One more record of this run: a file, its bytes, maybe a crossing,
+	/// and its `created` widened into the run's span. `#[inline]` because
+	/// debug builds don't, and this is the fold's per-record cost.
+	#[inline]
+	fn landed(&mut self, created: u64, size: u64, crossing: bool) {
+		self.files += 1;
+		self.bytes += size;
+		self.crossing += u64::from(crossing);
+		self.first = self.first.min(created);
+		self.last = self.last.max(created);
+	}
 }
 
 /// Where one record lives (`docs/room.md` §2's `facts/places` row): the
@@ -139,8 +337,9 @@ impl DB {
 	/// One walk of the cursor index's range, `limit` rows deep and then
 	/// one id further to know whether to say `more` — the ids are already
 	/// ascending, so there is nothing to materialize and nothing to sort.
-	/// `arriving` is the one whole-corpus question here, and it is asked
-	/// on the first page only (see [`MinePage::arriving`]).
+	/// `arriving` and the run view are the whole-corpus questions here, and
+	/// both are asked on the first page only, off one shared pass
+	/// ([`fold_runs`] — see [`MinePage::runs`]).
 	pub fn facts_mine_page(
 		&self,
 		owner: &str,
@@ -148,13 +347,12 @@ impl DB {
 		limit: usize,
 	) -> MinePage {
 		let limit = limit.clamp(1, MAX_PAGE);
-		let arriving = after.is_none().then(|| {
-			self
-				.owned(owner)
-				.iter()
-				.filter(|locked| still_arriving(&locked.rlock()))
-				.count() as u64
-		});
+		let (arriving, runs) = if after.is_none() {
+			let (arriving, runs) = fold_runs(&self.owned(owner), get_secs(), &self.run_plans);
+			(Some(arriving), Some(runs))
+		} else {
+			(None, None)
+		};
 		let mut rows: Vec<MineRow> = Vec::new();
 		let mut more = false;
 		for id in self.owner_ids_after(owner, after) {
@@ -192,6 +390,7 @@ impl DB {
 			rows,
 			more,
 			arriving,
+			runs,
 		}
 	}
 
@@ -258,6 +457,20 @@ mod test {
 			..Default::default()
 		};
 		db.add(media, owner.into());
+		id.into()
+	}
+
+	/// [`seed`] with the record's own clock set — the run view's window and
+	/// ordering need a hand-held time, and `DB::add` stamps `now`.
+	fn seed_at(db: &mut DB, id: u64, batch: &str, created: u64, name: &str) -> MediaId {
+		let media = Media {
+			id: id.into(),
+			name: name.into(),
+			meta: FileMeta::from(&id.to_le_bytes().to_vec()),
+			arrival: Some(Box::new(Arrival::ingested(batch))),
+			..Default::default()
+		};
+		db.add(media, "anna".into()).wlock().created = created;
 		id.into()
 	}
 
@@ -330,6 +543,19 @@ mod test {
 		assert!(!whole.more);
 		assert_eq!(whole.arriving, Some(2), "the two still crossing, counted");
 
+		// …and the run view rides that same page-one pass: anna's records
+		// are one run (id 23 carries no arrival stamp at all), two of them
+		// still crossing, sizes summed, the span from `created`
+		let runs = whole.runs.as_ref().expect("page one carries the runs");
+		assert_eq!(runs.len(), 1, "one run id, one row");
+		assert_eq!(runs[0].run, "run");
+		assert_eq!(runs[0].files, 49, "every record that rode the run");
+		assert_eq!(runs[0].crossing, 2, "of those, the nameless two");
+		assert_eq!(runs[0].bytes, 49 * 8, "8 synthetic bytes each");
+		assert!(runs[0].first <= runs[0].last, "a span, oldest to newest");
+		assert_eq!(runs[0].plan_files, None, "nobody announced a plan");
+		assert_eq!(runs[0].plan_bytes, None);
+
 		// …and the same answer, ten at a time
 		let mut paged: Vec<MediaId> = Vec::new();
 		let mut after = None;
@@ -339,8 +565,10 @@ mod test {
 			pages += 1;
 			if pages == 1 {
 				assert_eq!(page.arriving, Some(2), "page one counts");
+				assert!(page.runs.is_some(), "and carries the run view");
 			} else {
 				assert_eq!(page.arriving, None, "and nobody after it does");
+				assert_eq!(page.runs, None, "nor the run view");
 			}
 			assert!(page.rows.len() <= 10);
 			paged.extend(page.rows.iter().map(|r| r.id));
@@ -369,6 +597,207 @@ mod test {
 		let nobody = db.facts_mine_page("nina", None, 10);
 		assert!(nobody.rows.is_empty() && !nobody.more);
 		assert_eq!(nobody.arriving, Some(0));
+		assert_eq!(nobody.runs, Some(Vec::new()), "no records, no runs");
+	}
+
+	/// The run view is the records folded, never a counter: the arithmetic
+	/// (`files`, `crossing`, `bytes`, `first`, `last`), the window, the
+	/// order (newest first) and the cap (8) all fall out of page one's one
+	/// pass — and an empty `arrival.batch` is not a run at all
+	/// (`docs/ingest_status.md` §5, phase 1).
+	#[test]
+	fn the_run_view_folds_the_records_with_a_window_and_a_cap() {
+		let mut db = DB::default();
+		let now = 1_758_096_000u64;
+
+		// One run of three records, two of them still crossing: sizes sum,
+		// the span is the oldest and newest `created`
+		seed_at(&mut db, 1, "run_span", now - 300, "a.bin");
+		seed_at(&mut db, 2, "run_span", now - 200, "");
+		seed_at(&mut db, 3, "run_span", now - 100, "");
+
+		// A run whose newest record is older than the window is history
+		seed_at(&mut db, 4, "run_stale", now - RUN_WINDOW_SECS, "old.bin");
+
+		// The mount's write-through: bytes landed with an empty batch. It
+		// is not a run — and a nameless one still counts as arriving
+		seed_at(&mut db, 5, "", now - 50, "");
+		// A record from before the stamp at all: neither
+		seed_at(&mut db, 6, "", now - 50, "old-world.bin");
+		db.get(MediaId::from(6u64)).unwrap().wlock().arrival = None;
+
+		// A drop's own batch is a run too — the view keys on the id, not
+		// on the verb — and ten one-record runs to fill the cap
+		seed_at(&mut db, 7, "drop_t1_ab12", now - 10, "photo.jpg");
+		for i in 0..10u64 {
+			seed_at(
+				&mut db,
+				100 + i,
+				&format!("run_{i:02}"),
+				now - 60 * (i + 1),
+				"x.bin",
+			);
+		}
+
+		// Where a plan was announced it attaches, whole or half; nowhere
+		// else does a row grow one
+		db.note_run_plan("run_span", Some(9), Some(900));
+		db.note_run_plan("run_00", None, Some(4096));
+
+		let owned = db.owned("anna");
+		let (arriving, runs) = fold_runs(&owned, now, &db.run_plans);
+
+		assert_eq!(arriving, 3, "two crossing in run_span, one write-through");
+		assert_eq!(
+			runs.iter().map(|r| r.run.as_str()).collect::<Vec<_>>(),
+			vec![
+				"drop_t1_ab12",
+				"run_00",
+				"run_span",
+				"run_01",
+				"run_02",
+				"run_03",
+				"run_04",
+				"run_05"
+			],
+			"newest first, capped at eight, the stale and the batchless out"
+		);
+
+		// The span's own arithmetic: files, the nameless of them, bytes
+		// summed, and the oldest-to-newest `created` span
+		let span = &runs[2];
+		assert_eq!((span.files, span.crossing, span.bytes), (3, 2, 24));
+		assert_eq!((span.first, span.last), (now - 300, now - 100));
+		assert_eq!(
+			(span.plan_files, span.plan_bytes),
+			(Some(9), Some(900)),
+			"the plan attached where it was announced"
+		);
+
+		// The browser's own drop is its batch's run, with no plan of its own
+		assert_eq!(runs[0].run, "drop_t1_ab12");
+		assert_eq!((runs[0].files, runs[0].crossing), (1, 0));
+		assert!(runs[0].plan_files.is_none() && runs[0].plan_bytes.is_none());
+		// Half a plan stays half, and no plan grows no fields
+		assert_eq!((runs[1].plan_files, runs[1].plan_bytes), (None, Some(4096)));
+		assert_eq!((runs[3].plan_files, runs[3].plan_bytes), (None, None));
+
+		// The window's edge, on its own: a record one second inside
+		// survives, one at the boundary does not
+		let mut edge = DB::default();
+		seed_at(&mut edge, 1, "run_in", now - RUN_WINDOW_SECS + 1, "in.bin");
+		seed_at(&mut edge, 2, "run_out", now - RUN_WINDOW_SECS, "out.bin");
+		let (_, runs) = fold_runs(&edge.owned("anna"), now, &edge.run_plans);
+		assert_eq!(runs.len(), 1);
+		assert_eq!(runs[0].run, "run_in");
+	}
+
+	/// The wire shape, pinned: the plan's fields are **omitted** when absent
+	/// — never a zero, which the room would draw as a finished run — and a
+	/// page with nothing to say carries no `runs` key at all, which is what
+	/// lets an old box's answer pass an old client by.
+	#[test]
+	fn a_run_row_omits_the_plan_it_does_not_have() {
+		let bare = RunRow {
+			run: "ingest_t1_x9y8".into(),
+			files: 3,
+			crossing: 1,
+			bytes: 30,
+			first: 10,
+			last: 20,
+			plan_files: None,
+			plan_bytes: None,
+		};
+		assert_eq!(
+			serde_json::to_value(&bare).unwrap(),
+			serde_json::json!({
+				"run": "ingest_t1_x9y8",
+				"files": 3,
+				"crossing": 1,
+				"bytes": 30,
+				"first": 10,
+				"last": 20,
+			})
+		);
+
+		let planned = RunRow {
+			plan_files: Some(3412),
+			plan_bytes: Some(138412032000u64),
+			..bare
+		};
+		assert_eq!(
+			serde_json::to_value(&planned).unwrap(),
+			serde_json::json!({
+				"run": "ingest_t1_x9y8",
+				"files": 3,
+				"crossing": 1,
+				"bytes": 30,
+				"first": 10,
+				"last": 20,
+				"plan_files": 3412,
+				"plan_bytes": 138412032000u64,
+			})
+		);
+
+		// A default page says nothing the old clients did not already hear
+		assert_eq!(
+			serde_json::to_value(MinePage::default()).unwrap(),
+			serde_json::json!({ "rows": [], "more": false })
+		);
+	}
+
+	/// The fold must not cost more than the `.count()` it replaced
+	/// (`docs/ingest_status.md` §5's risk). A second, not a benchmark — the
+	/// assert is there to fail loudly if a whole-box pass ever creeps back
+	/// into the first page, not to measure it. `#[ignore]`d like the places
+	/// cliff — run it with
+	/// `cargo test -p kurji facts_mine:: -- --ignored --nocapture`.
+	#[test]
+	#[ignore]
+	fn the_run_fold_stays_within_the_count_it_replaced() {
+		use std::time::{Duration, Instant};
+
+		let records = 200_000u64;
+		let mut db = DB::default();
+		let built = Instant::now();
+		for id in 1..=records {
+			// One run per forty records — a busy box's shape, and every run
+			// long out of the window, so the working map must sweep instead
+			// of growing with the corpus
+			seed_at(
+				&mut db,
+				id,
+				&format!("run_{:05}", id / 40),
+				1_600_000_000 + id,
+				"x.bin",
+			);
+		}
+		println!("built in {:?}", built.elapsed());
+
+		let owned = db.owned("anna");
+		let now = 1_600_000_000 + records * 10;
+
+		// The count the first page used to pay, on the same owned vec
+		let asked = Instant::now();
+		let counted = owned
+			.iter()
+			.filter(|locked| still_arriving(&locked.rlock()))
+			.count() as u64;
+		let count_took = asked.elapsed();
+
+		let asked = Instant::now();
+		let (arriving, runs) = fold_runs(&owned, now, &db.run_plans);
+		let fold_took = asked.elapsed();
+		println!(
+			"count: {count_took:?} ({counted}), fold: {fold_took:?} ({} run(s))",
+			runs.len()
+		);
+		assert_eq!(arriving, counted, "the same pass, the same count");
+		assert!(
+			fold_took < count_took * 4 + Duration::from_millis(50),
+			"the run fold took {fold_took:?} against the count's {count_took:?} — \
+			 something beyond the pass is paying for itself on page one"
+		);
 	}
 
 	/// Rows exist only for records a tree of the asker's names, so a page

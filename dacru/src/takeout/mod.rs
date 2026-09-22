@@ -418,7 +418,7 @@ pub(crate) async fn carry_with(
 		let mut token = token.to_owned();
 		let data = data.map(Path::to_path_buf);
 		let missing: HashSet<String> =
-			match batch::have(cfg, Some(&token), Some(run), &unique).await {
+			match batch::have(cfg, Some(&token), batch::Run::of(run), &unique).await {
 				Ok(missing) => missing.into_iter().collect(),
 				Err(why) => {
 					out.stopped = Some(Stop::Wire(why));

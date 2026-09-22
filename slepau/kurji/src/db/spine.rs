@@ -52,6 +52,7 @@ use super::{
 	ClaimSource, DB, Media, MediaId,
 	def::{self, DBData},
 	oplog::Op,
+	plans,
 	tree::{Entry, EntryId, Tree, TreeData},
 	views::{View, ViewId},
 };
@@ -97,6 +98,11 @@ const K_PUBLIC_SOURCES: &str = "public_sources";
 /// The views (`docs/kurji.md`'s seam 2), whole — small and per-person,
 /// same courtesy as `K_PUBLIC_SOURCES`: one JSON blob, not a table.
 const K_VIEWS: &str = "views";
+/// The plans runs announced (`docs/ingest_status.md` §5, phase 1), whole —
+/// one entry per run id, written once, pruned by [`DB::note_run_plan`].
+/// Same courtesy as [`K_VIEWS`]: a small map on one key, not a table; the
+/// box has no run table to hang it on (`db::plans` says why).
+pub(super) const K_INGEST_PLANS: &str = "ingest_plans";
 
 /// The generic core's config table, opened here by name so kurji can read
 /// [`K_VIEWS`]'s **raw bytes** ([`load_views`]).
@@ -173,6 +179,31 @@ fn views_from_bytes(raw: &[u8]) -> HashMap<ViewId, View> {
 			);
 			kept
 		},
+	}
+}
+
+/// The run plans, read the plain way: the key's absence (a box that never
+/// saw a plan, or an old one) is an empty map, and a decode failure is
+/// logged and answered as empty — a lost denominator falls back to counts
+/// ("so far"), which is the absent-safe side, never a made-up total.
+/// [`load_views`]'s per-view salvage is not needed here: an entry is two
+/// optional numbers, and there is no partial truth to rescue.
+fn load_run_plans(txn: &ReadTransaction) -> plans::Plans {
+	let Ok(table) = txn.open_table(CONFIG) else {
+		return HashMap::new();
+	};
+	match table.get(K_INGEST_PLANS) {
+		Ok(Some(row)) => match serde_json::from_slice(row.value()) {
+			Ok(plans) => plans,
+			Err(e) => {
+				error!(
+					"Couldn't read the run plans ({K_INGEST_PLANS}): {e}. Nothing was \
+					 lost — they're still on disk."
+				);
+				HashMap::new()
+			},
+		},
+		_ => HashMap::new(),
 	}
 }
 
@@ -484,6 +515,9 @@ impl Schema for KurjiSchema {
 		if !data.views.is_empty() {
 			config_put_txn(txn, K_VIEWS, &data.views)?;
 		}
+		if !data.run_plans.is_empty() {
+			config_put_txn(txn, K_INGEST_PLANS, &data.run_plans)?;
+		}
 		Ok(())
 	}
 
@@ -498,6 +532,7 @@ impl Schema for KurjiSchema {
 		};
 		data.public_sources = config_get_txn(txn, K_PUBLIC_SOURCES).unwrap_or_default();
 		data.views = load_views(txn).into_iter().collect();
+		data.run_plans = config_get_txn(txn, K_INGEST_PLANS).unwrap_or_default();
 
 		let records = txn.open_table(RECORDS).map_err(|e| err(&e))?;
 		for row in records.range::<u64>(..).map_err(|e| err(&e))? {
@@ -690,6 +725,16 @@ impl Schema for KurjiSchema {
 		if !views.is_empty() {
 			lit(out, ",\"views\":")?;
 			val(out, &views)?;
+		}
+
+		// Same shape as the buffered path: the key stands only when there
+		// are plans, and its order is `DBData`'s (`BTreeMap`, so redb and
+		// serde walk it the same way)
+		let plans: BTreeMap<String, plans::RunPlan> =
+			config_get_txn(txn, K_INGEST_PLANS).unwrap_or_default();
+		if !plans.is_empty() {
+			lit(out, ",\"run_plans\":")?;
+			val(out, &plans)?;
 		}
 		lit(out, "}")?;
 		out.flush().map_err(|e| err(&e))
@@ -986,6 +1031,7 @@ fn read_db(spine: &Spine) -> Result<DB, String> {
 		config_get_txn(&txn, K_PUBLIC_SOURCES).unwrap_or_default(),
 		Tree::from_maps(entries, children),
 		load_views(&txn),
+		load_run_plans(&txn),
 	))
 }
 
@@ -1724,6 +1770,11 @@ mod test {
 				)
 				.unwrap();
 		}
+		// A run's plan: inside the two windows, so neither export path
+		// prunes it, and with both numbers and one absent — `skip_serializing_if`
+		// on both sides, like `arrival`'s pin above
+		db.note_run_plan("ingest_fixture_01", Some(3), Some(30));
+		db.note_run_plan("ingest_fixture_02", None, Some(4096));
 		adopt(&mut db, spine_at(dir));
 		for (owner, name) in [("anna", "trips"), ("john", "receipts")] {
 			db.create_view(

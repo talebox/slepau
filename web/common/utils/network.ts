@@ -22,9 +22,23 @@ const A_WRITE = /^(POST|PUT|PATCH|DELETE)$/i
  */
 const transport = bridge_fetch ?? ((input, init?) => fetch(input, init))
 
+/**
+ * A door that answered "no", keeping what the wire said. The rejection is
+ * still the sentence every caller already renders — `"<status> <body>"` —
+ * and `String(e)`, interpolation and `.replace` read a `String` object
+ * exactly as they read a plain string. It now carries the answer's
+ * `status` and `headers` too: a `429` names its own wait in `retry-after` /
+ * `x-ratelimit-after`, and nothing else on this side knows it (the pacing
+ * in `web/apps/kurji/lanli.js` is the reader). A `String`, not an `Error`,
+ * because the shape *is* the message.
+ */
+const refused = (sentence: string, v: Response) =>
+	Object.assign(new String(sentence), { status: v.status, headers: v.headers })
+
 /** 
- * Rejects with an "error string" if answer is not ok.
- * Otherwiser returns the response.
+ * Rejects with an "error string" if answer is not ok — with the answer's
+ * `status`/`headers` attached (`refused` above). Otherwiser returns the
+ * response.
  */
 export const fetchE = (input, _init: any = {}) => {
 	const { query, quiet, ...init } = _init
@@ -42,7 +56,7 @@ export const fetchE = (input, _init: any = {}) => {
 		// as text, so it becomes the same shape an HTTP error does: a sentence.
 		.catch(e => Promise.reject(`Couldn't reach ${input}: ${e?.message ?? e}`))
 		.then(v => Promise.all([Promise.resolve(v), v.ok ? Promise.resolve("") : v.text()]))
-		.then(([v, body]) => v.ok ? Promise.resolve(v) : Promise.reject(`${v.status} ${body ? body : v.statusText}`))
+		.then(([v, body]) => v.ok ? Promise.resolve(v) : Promise.reject(refused(`${v.status} ${body ? body : v.statusText}`, v)))
 
 	// Reported here rather than at each island's call sites: this is the one
 	// door every write in the system already goes through, and a contract kept

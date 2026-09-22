@@ -1,6 +1,7 @@
 import test from "node:test"
 import assert from "node:assert"
-import { gather, neighbors_of, Kept, used_by_of, with_live } from "./viewer.js"
+import { Walker, gather, neighbors_of, Kept, used_by_of, with_live } from "./viewer.js"
+import { Bucket, is_refusal, paced, wait_ms_of } from "./lanli.js"
 
 const view = { id: "a", name: "a.jpg", meta: { b3: "b3a" } }
 const later = (v, ms = 5) => new Promise((yes) => setTimeout(() => yes(v), ms))
@@ -110,4 +111,171 @@ test("used by names what it can and counts the rest", async () => {
 		(cid) => (cid === "n1" ? "Summer" : Promise.reject("not yours"))
 	)
 	assert.deepEqual(u, { named: [{ id: "n1", title: "Summer" }, { id: "n2", title: null }], more: 0 })
+})
+
+/** Every door, counting the asks in order — the request count a walk owes */
+const counting = () => {
+	const asked = { view: [], about: [], spots: [], refs: [] }
+	const doors = {
+		view: (id) => (asked.view.push(id), later({ id, name: `${id}.jpg`, meta: { b3: `b3${id}` } })),
+		about: (b3) => (asked.about.push(b3), later({ b3, caption: "a pond", told: [] })),
+		spots: (id) => (asked.spots.push(id), later({ spots: [] })),
+		refs: (id) => (asked.refs.push(id), later([])),
+		title: () => later(null),
+	}
+	return { asked, doors }
+}
+
+/** The subscription's own object for an id — a fresh one every time it speaks */
+const fresh = (id) => ({ id, name: `${id}.jpg`, meta: { b3: `b3${id}` } })
+
+/** A whole walk over `id`: the stage lands, the subscription speaks */
+async function walked(w, id, live = fresh(id)) {
+	const p = w.walk(id)
+	w.live(live)
+	w.land(id)
+	await p
+	return live
+}
+
+test("one walk = one ask per item, prefetch and live refresh included", async () => {
+	// The count this test exists for: the walk asked `/lanli/about` twice per
+	// item (240 asks, 122 refused, nginx log 2026-09-21), because the
+	// subscription's fresh object for the same record read as a change. One
+	// gather per item, one ask per door, and a store that re-sets the object
+	// the walk's own ask delivered is still not a change.
+	const { asked, doors } = counting()
+	const w = new Walker(doors, { settle: 500, bucket: new Bucket() })
+	w.list = ["a", "b", "c"]
+
+	const live_a = await walked(w, "a")
+	assert.equal(w.shown.media, live_a, "the live view was adopted at the turn")
+	// SocketDB re-sets the value the walk's own view ask just delivered: the
+	// same object, so the guard reads identity and asks nothing
+	w.live(live_a)
+	// The neighbour ahead was already gathering: joining it asks nothing new
+	await w.gather_once("b")
+	assert.deepEqual(asked.about, ["b3a", "b3b"], "a's own ask, then the neighbour ahead")
+
+	// The neighbour was gathered ahead: walking onto it asks nothing new for
+	// it, and its own live object is adopted too
+	await walked(w, "b")
+	await w.gather_once("c")
+	assert.deepEqual(asked.about, ["b3a", "b3b", "b3c"])
+	await walked(w, "c")
+
+	// One ask per item, per door — the walk's whole bill
+	assert.deepEqual(asked.about, ["b3a", "b3b", "b3c"])
+	assert.deepEqual(asked.view, ["a", "b", "c"])
+	assert.deepEqual(asked.spots, ["a", "b", "c"])
+	assert.deepEqual(asked.refs, ["a", "b", "c"])
+})
+
+test("a refusal is a fact on the bundle; a door that never answered is a hole", async () => {
+	const refused = Object.assign(new String("429 slow down"), {
+		status: 429,
+		headers: new Headers({ "retry-after": "5" }),
+	})
+	const d = doors()
+	d.about = () => Promise.reject(refused)
+	const b = await gather("a", d, 500)
+	// The panel can say the word is missing because it was refused — not show
+	// an empty hole, and not the line for a box with no librarian at all
+	assert.equal(b.refused, 5000)
+	assert.equal(b.look, undefined)
+	assert.equal(b.whole, true)
+	// A door that never answered is silence, and silence is not a refusal
+	const hole = doors()
+	hole.about = () => Promise.reject("Couldn't reach /lanli/about: gone")
+	assert.equal((await gather("a", hole, 500)).refused, 0)
+})
+
+test("while the librarian is refusing: no prefetch, no re-ask", async () => {
+	let t = 0
+	const bucket = new Bucket(() => t)
+	const { asked, doors } = counting()
+	let refusing = 1
+	// The component wires the librarian's door through the shared bucket
+	// (`Details.svelte`, `lanli.js`); the test wires it the same way
+	const refusal = Object.assign(new String("429 slow down"), {
+		status: 429,
+		headers: new Headers({ "retry-after": "5" }),
+	})
+	doors.about = paced(bucket, (b3) => {
+		asked.about.push(b3)
+		if (refusing-- > 0) return Promise.reject(refusal)
+		return later({ b3, caption: "a pond" })
+	})
+	const w = new Walker(doors, { settle: 500, bucket })
+	w.list = ["a", "b", "c"]
+
+	await walked(w, "a")
+	// The refusal is on the bundle (`refused`, the wait the server named),
+	// and nothing ahead was fetched: no view, no spots, no refs for `b`
+	assert.equal(w.shown.refused, 5000)
+	assert.equal(bucket.open(), false)
+	assert.deepEqual(asked.about, ["b3a"])
+	assert.deepEqual(asked.view, ["a"])
+	assert.deepEqual(asked.spots, ["a"])
+	assert.deepEqual(asked.refs, ["a"])
+
+	// A walk onto `b` asks its own non-lanli doors — the picture still turns —
+	// but the librarian is not asked into the bucket it just emptied
+	await walked(w, "b")
+	assert.deepEqual(asked.view, ["a", "b"])
+	assert.deepEqual(asked.about, ["b3a"])
+	// The inspector's retry (`relook`) asks nothing while the door holds
+	await w.relook()
+	assert.deepEqual(asked.about, ["b3a"])
+
+	// …and the wait is the server's own: a guess would ask too early
+	t += 4999
+	await w.relook()
+	assert.deepEqual(asked.about, ["b3a"])
+	t += 1
+	await w.relook()
+	assert.deepEqual(asked.about, ["b3a", "b3b"])
+	assert.equal(w.shown.refused, 0, "the retry that lands clears the refusal")
+	assert.equal(w.shown.look.caption, "a pond")
+})
+
+test("a refused re-ask is recorded on the shown bundle, and the next one clears it", async () => {
+	let t = 0
+	const bucket = new Bucket(() => t)
+	const { doors } = counting()
+	const asked = []
+	let refuse = false
+	doors.about = paced(bucket, (b3) => {
+		asked.push(b3)
+		if (refuse)
+			return Promise.reject(
+				Object.assign(new String("429 slow down"), {
+					status: 429,
+					headers: new Headers({ "retry-after": "5" }),
+				})
+			)
+		return later({ b3, caption: "a pond" })
+	})
+	const w = new Walker(doors, { settle: 500, bucket })
+	w.list = ["a"]
+
+	await walked(w, "a")
+	assert.equal(w.shown.refused, 0)
+	assert.equal(w.shown.look.caption, "a pond")
+
+	// A told word's re-ask (`relook`) lands in a refusing bucket: the panel
+	// keeps the wait as a fact, never an empty change
+	refuse = true
+	await w.relook()
+	assert.deepEqual(asked, ["b3a", "b3a"])
+	assert.equal(w.shown.refused, 5000)
+	assert.equal(bucket.open(), false)
+
+	// The hint runs out and the door answers: the line clears with the word
+	refuse = false
+	t += 5000
+	await w.relook()
+	assert.deepEqual(asked, ["b3a", "b3a", "b3a"])
+	assert.equal(w.shown.refused, 0)
+	assert.equal(w.shown.look.caption, "a pond")
 })

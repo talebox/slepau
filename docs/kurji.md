@@ -1295,7 +1295,8 @@ both in `slepau/lanli/src/pass.rs`:
 
 ## Hardening (2026-09-09)
 
-**Status: landed 2026-09-09; one item is still owed.** The plan was
+**Status: landed 2026-09-09; the plan's item 7 (the real-box smoke)
+below is still owed.** The plan was
 `kurji_hardening.md` — four read-only audits (dedup, robustness,
 performance, seams), each with evidence citations, folded into seven
 waves — executed 2026-09-09 and deleted when this section absorbed it
@@ -1413,12 +1414,47 @@ it. Fixed by adopting the live view at the turn: `with_live` in
 red if the adoption ever becomes a copy. A walk now owes only its *new*
 neighbour's asks.
 
-**Owed (from that finding).** (a) A refused view is silent: `gather`'s
-doors are `quiet()`, so a 429 leaves the inspector's facts a hole with no
-line and no retry offered, and nothing paces the next walk against the
-bucket it just emptied. (b) Nothing counts asks per walk — the test that
-would have caught the duplicate is a request count (lane 1/2's kind), not
-a unit test.
+**Fixed the same day — a refusal is a fact, and the asks pace themselves.**
+The hole that fix left: a 429 was invisible (`gather`'s doors were
+`quiet()`, so a refusal read exactly like no librarian at all), and nothing
+stopped the next walk — or the `/lanli/stats` poll behind the busy line —
+from asking into the bucket the last one emptied. Now:
+
+- `fetchE` keeps what the door answered (`web/common/utils/network.ts`):
+  the rejection is still the `"<status> <body>"` sentence every caller
+  matches on, with the response's `status` and `headers` attached, so the
+  door's own `retry-after` / `x-ratelimit-after` is readable.
+- `web/apps/kurji/lanli.js` is the client's half of the bucket: a refusal
+  closes it for the wait the server named (no constant is guessed), a paced
+  door refuses on the spot while it is closed — the ask never leaves — and
+  `viewer.js`'s `Walker` prefetches no neighbour for the same window. **One
+  bucket**, shared by `Details.svelte`'s walks and `Index.svelte`'s poll,
+  because every view of the service shares one in the server too. The poll
+  also stands down while the lightbox is open: browsing has the bucket, and
+  a busy line frozen mid-count beats a refused walk.
+- A refusal is not silence in the inspector, and the voice rule is pinned
+  both in the code and here: a *missing* lanli is silence (the box was never
+  asked to have one — `Index.svelte`); a *refusing* one owes one quiet line
+  where its words would have been, with the retry the lightbox already
+  carries (`relook` → `Inspector.svelte`) — never a banner, never red.
+  `gather` keeps the refusal on the bundle (`refused`, the ms the door
+  named) so "not now" cannot read as "nothing to say".
+
+**Owed (from these two findings).** The count test landed where a count can
+run: `viewer.test.js` drives `Walker` — `Details.svelte`'s whole ask
+choreography, moved into `viewer.js` for exactly this — against counting
+doors. "one walk = one ask per item, prefetch and live refresh included"
+goes red if the turn stops adopting the live view; "while the librarian is
+refusing: no prefetch, no re-ask" goes red if `Walker.ahead` loses its
+bucket gate. What does not exist yet is a **real request count** — one walk
+in a browser, counted off the wire. It wants lane 3 (`docs/app_testing.md`,
+still a plan): lanes 1 and 2 stop below the Svelte component, and a lane's
+stack cannot provoke the refusal anyway — `stack up` runs no lanli in its
+per-service shape and sets `RATE_LIMIT_FACTOR=1000` (`scripts/stack.nu`),
+lifting the very limiter the count is about. Until lane 3 exists, the
+per-walk wire count is covered by machinery (`Walker`, `lanli.js`,
+`fetchE`) and not by a test that watches a request go out; this paragraph
+is where that test goes.
 
 **What died with the plan, deliberately.** The wave-by-wave execution
 notes — write sets, agent briefs, per-item APIs, the tracking table —

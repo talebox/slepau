@@ -39,6 +39,7 @@
 	import { bytes_to_pretty } from "@utils/utils";
 	import { drops_from_data_transfer } from "./drop_paths";
 	import { filing_line } from "./librarian";
+	import { lanli, may_poll, paced } from "./lanli";
 	import { fetchE } from "@utils/network";
 
 	/**
@@ -69,16 +70,26 @@
 	let ask_timer;
 	/**
 	 * The librarian's last answer, or `undefined` on a box that doesn't run
-	 * one — lanli is optional, and a refusal here is silence, never a red
-	 * banner about a service this box was never asked to have.
+	 * one — lanli is optional, and a *missing* one is silence here, never a
+	 * red banner about a service this box was never asked to have. A
+	 * *refusing* one is a different fact, and the door names its wait: the
+	 * poll goes through the one bucket every lanli view shares (`lanli.js`),
+	 * so a refusal holds it until the server's own number is out instead of
+	 * asking into the bucket a walk needs. Nothing here says "refused" —
+	 * the busy line is a courtesy, and a stale count beats a refused walk;
+	 * the inspector is where a refusal is owed a line.
 	 */
 	let stats;
 
-	const ask = () =>
-		fetchE("/lanli/stats")
-			.then((r) => r.json())
+	const stats_ask = paced(lanli, () => fetchE("/lanli/stats").then((r) => r.json()));
+
+	/** The poll: nothing while the lightbox is up — browsing has the bucket */
+	const ask = () => {
+		if (!may_poll(lanli, !!$editing_id$)) return Promise.resolve();
+		return stats_ask()
 			.then((v) => (stats = v))
 			.catch(() => {});
+	};
 
 	function note(line, timeout) {
 		if (!line) return;
@@ -90,8 +101,16 @@
 		working = false;
 		clearInterval(ask_timer);
 		ask_timer = undefined;
-		// One last ask, so the closing count is the finished one
-		ask().then(() => note(filing_line(stats, { settled: true }), 6000));
+		// One last ask, so the closing count is the finished one. It skips the
+		// lightbox rule (`ask`'s) — the closing number is the one thing worth
+		// one more ask — but not the door's own pacing.
+		stats_ask().then(
+			(v) => {
+				stats = v;
+				note(filing_line(stats, { settled: true }), 6000);
+			},
+			() => note(filing_line(stats, { settled: true }), 6000)
+		);
 	}
 
 	$: {

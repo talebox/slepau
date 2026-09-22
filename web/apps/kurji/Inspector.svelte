@@ -13,9 +13,12 @@
 	It shows one whole item — the view, the librarian's word, the spots,
 	who uses it — gathered by Details (`viewer.js`) and handed in as
 	`item`; it fetches nothing of its own, so it never shows half a thing.
-	Details mounts it fresh per item, in step with the stage's landing, and
-	it fades in; `item` is the previous item until the wanted one lands,
-	and `ready` says whether it is ours yet.
+	A *refusing* librarian is one quiet line with the retry (`relook`),
+	never a banner: a box with no lanli says nothing at all, and neither
+	should this (`Index.svelte`'s voice rule). Details mounts it fresh per
+	item, in step with the stage's landing, and it fades in; `item` is the
+	previous item until the wanted one lands, and `ready` says whether it
+	is ours yet.
 -->
 <script>
 	import { createEventDispatcher } from "svelte"
@@ -298,6 +301,19 @@
 							{/if}
 						</div>
 					{/if}
+				</dd>
+			{/if}
+			{#if item.refused}
+				<!-- Not the same fact as no librarian at all: a *missing* lanli is
+				     silence (the box was never asked to have one — `Index.svelte`),
+				     while a *refusing* one owes the reader the truth about why the
+				     words above are absent. One quiet line, where they would have
+				     been, with the retry the lightbox already carries (`relook`) —
+				     never a banner, and never red. -->
+				<dt>Librarian</dt>
+				<dd class="muted">
+					Holding off — the librarian asked for a beat.
+					<button class="quiet act" on:click={() => relook()}>Try again</button>
 				</dd>
 			{/if}
 

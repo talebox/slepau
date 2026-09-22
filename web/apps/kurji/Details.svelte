@@ -27,7 +27,8 @@
 	import Media from "./Media.svelte"
 	import Inspector from "./Inspector.svelte"
 	import { editing_id$, db, actions, view_list$ } from "./store"
-	import { gather, neighbors_of, Kept, with_live } from "./viewer"
+	import { Walker } from "./viewer"
+	import { lanli, paced } from "./lanli"
 
 	/** A fixed id means someone embedded us; otherwise it's the grid's pick */
 	export let id = undefined
@@ -58,24 +59,24 @@
 	// The doors the facts come through (`viewer.js`). The view is a
 	// one-shot ask on the socket — the subscription above is what keeps the
 	// one on show fresh; this is for gathering, and for the neighbours
-	// ahead of a walk.
+	// ahead of a walk. The librarian's door goes through the one bucket
+	// every view of that service shares (`lanli.js`): while it is refusing,
+	// the ask isn't made at all, and the bundle says so.
 	const doors = {
 		view: (id) => db.send_promise({ resource: `media/${id}` }).then(([v]) => v),
-		about: (b3) => fetchE("/lanli/about", { query: { b3 } }).then((r) => r.json()),
+		about: paced(lanli, (b3) =>
+			fetchE("/lanli/about", { query: { b3 } }).then((r) => r.json())
+		),
 		spots: actions.media.spots_of,
 		refs: actions.media.refs_of,
 		title: actions.media.note_title,
 	}
-	// The shelf outlives an open: coming back to an item is instant
-	const kept = new Kept()
 
-	// What the inspector shows — whole, and turned once. It holds its old
-	// column until the new item's facts are in *and* the stage has landed
-	// its frame, so the picture and its facts turn together. A walk the
-	// shelf saw coming turns as the picture does; a cold one gathers
-	// through the doors, capped so a slow librarian can't pin stale facts.
+	// The walks — which item, which ask, the shelf, the neighbours ahead,
+	// and the pacing a refusal buys — live in `viewer.js`'s `Walker`, so a
+	// test can count them (`viewer.test.js`). The stage stays here.
 	let shown
-	let bundle // gathered for `_id`, waiting on the stage — or already shown
+	const walker = new Walker(doors, { bucket: lanli, changed: () => (shown = walker.shown) })
 	let landed_id
 	let query = ""
 	let pending = false
@@ -86,87 +87,31 @@
 		// The transform is the inspector's; a walk starts clean
 		query = ""
 		pending = false
-		bundle = undefined
-		if (!id) return (shown = undefined)
-		const hit = kept.get(id)
-		if (hit) {
-			bundle = hit
-			return turn()
-		}
-		gather_once(id).then((b) => {
-			// A walk that moved on, or nothing answered (the hold above closes)
-			if (b.id !== _id || !b.media) return
-			bundle = b
-			turn()
-		})
-	}
-	function turn() {
-		if (!bundle || bundle.id !== _id || landed_id !== _id) return
-		// The subscription's view of this item is the state the walk's own
-		// gather just asked the librarian with — a fresh object, not a change.
-		// The refresh below reads identity, so adopting the live view here is
-		// what keeps one walk to one `/lanli/about`; the door answers one view
-		// per 5 s, and a second identical ask per walk is how a few presses of
-		// → became 429s (nginx log, 2026-09-21: 240 asks, 122 refused).
-		shown = with_live(bundle, view)
-		ahead()
+		walker.walk(id)
 	}
 	function on_land(e) {
 		landed_id = e.detail.id
-		turn()
+		walker.land(e.detail.id)
 	}
 	// The picture has turned and its facts aren't in: the old column says
 	// nothing about this picture, so it fades until they are. Rare — a cold
 	// walk over a slow link; the shelf usually has them.
 	$: stale = !!shown && landed_id === _id && shown.id !== _id
-	// One gather per id at a time: a walk onto a neighbour still being
-	// gathered joins it instead of asking everything twice
-	const gathering = new Map()
-	function gather_once(id) {
-		let g = gathering.get(id)
-		if (!g) {
-			g = gather(id, doors).then((b) => {
-				gathering.delete(id)
-				if (b.whole && b.media) kept.set(id, b)
-				return b
-			})
-			gathering.set(id, g)
-		}
-		return g
-	}
-	// The neighbours, gathered ahead of the walk
-	function ahead() {
-		for (const n of neighbors_of(list, _id)) if (!kept.has(n)) gather_once(n)
-	}
 
 	// The one on show stays live: a `media/{id}` ping's fresh view lands in
 	// place (a rename, a date, a share flip), and the librarian is asked
 	// again so a told word lands without a reload. In place — never a turn.
-	$: if (view && shown && view.id === shown.id && view !== shown.media) refresh(view)
-	function refresh(v) {
-		shown = { ...shown, media: v }
-		if (shown.whole) kept.set(shown.id, shown)
-		relook()
-	}
-	let relook_n = 0
-	function relook() {
-		const b3 = shown?.media?.meta?.b3
-		const sid = shown?.id
-		if (!b3) return Promise.resolve()
-		const n = ++relook_n
-		return doors.about(b3).then(
-			(look) => {
-				if (n !== relook_n || shown?.id !== sid) return
-				shown = { ...shown, look: look?.b3 === b3 ? look : undefined }
-				if (shown.whole) kept.set(sid, shown)
-			},
-			() => {}
-		)
-	}
+	// The same object arriving again is not a change (`Walker.live` reads
+	// identity), which is what keeps one walk to one `/lanli/about`.
+	const live = (v) => walker.live(v)
+	// The inspector's retry — and what a walked-to item's own asks use
+	const relook = () => walker.relook()
+	$: if (view) live(view)
 
 	// Walk the grid without going back to it — only when opened *from* the
 	// grid; a fixed `id` prop means someone embedded us.
 	$: list = $view_list$
+	$: walker.list = list
 	$: idx = list.indexOf(_id)
 	$: can_walk = !id && idx >= 0 && list.length > 1
 	function go(d) {

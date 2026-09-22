@@ -108,3 +108,26 @@ test("a refusal is the same error string the XHR path rejects with", async () =>
 	}
 	assert.equal(reason, "413 Too big")
 })
+
+test("a refusal keeps its sentence and the answer's own status and headers", async () => {
+	answer = () =>
+		new Response("slow down", {
+			status: 429,
+			statusText: "Too Many Requests",
+			headers: { "retry-after": "5", "x-ratelimit-after": "5" },
+		})
+
+	let e
+	try {
+		await fetchE("/lanli/about", { query: { b3: "x" } })
+	} catch (err) {
+		e = err
+	}
+	// The shape every caller matches on is unchanged…
+	assert.equal(String(e), "429 slow down")
+	assert.equal(`${e}`, "429 slow down")
+	// …and the door's own wait rides along, for the pacing (`lanli.js`)
+	assert.equal(e.status, 429)
+	assert.equal(e.headers.get("retry-after"), "5")
+	assert.equal(e.headers.get("x-ratelimit-after"), "5")
+})

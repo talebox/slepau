@@ -14,8 +14,17 @@ import { ping_effects } from "./resource_ping"
 // object chunk's island uses, not a second connection to the same stream
 // (`web/apps/chunk/store.js`).
 import { db as chunk_db } from "../chunk/store"
-import { empty_membership } from "./views"
-import { cached, load_places, load_snapshot, prime } from "./snapshot"
+import { empty_membership, refusal_line } from "./views"
+import {
+	PULL_DEADLINE_MS,
+	PULL_TIMEOUT_LINE,
+	cached,
+	load_places,
+	load_snapshot,
+	prime,
+	pull_open,
+	pull_state,
+} from "./snapshot"
 
 export const editing_id$ = writable()
 /** The ids the room currently shows, in order — what the lightbox
@@ -56,34 +65,91 @@ export const rail_open$ = writable(false)
  */
 export const snap$ = writable(cached())
 
-let pulling = false
+/**
+ * The pull's own state — `pull_state`'s four words plus the sentence a
+ * failed one carries. Every `!snap` screen reads this, so a spinner can
+ * never be the last word: while a pull is out it is "loading", and when
+ * one ends with nothing to show it is "failed", says why, and offers the
+ * retry. (K2 of `docs/ui/audit_kurji.md` §3.) One writer: `pull_snapshot`.
+ */
+export const pull$ = writable({ state: "idle", err: "" })
+
+/** When the pull in flight went out (ms), `null` when none is out. */
+let pull_since = null
+/** The current pull's own failure sentence, kept while it stands. */
+let pull_err = ""
+/** Which pull is the current one: an answer from a pull the room already
+ * gave up on must not land over a newer one. */
+let pull_n = 0
+let pull_timer
+/** Somebody asked for the snapshot — `ensure_snapshot`'s edge, and the one
+ * thing that lets a ping heal a failed or hung pull: an island that never
+ * opened the room never pays for one. */
+let pull_wanted = false
+
+/** Say what the pull is doing, through the one pure rule (`snapshot.js`). */
+const publish_pull = () =>
+	pull$.set({
+		state: pull_state({ snap: get(snap$), started: pull_since, err: pull_err }),
+		err: pull_err,
+	})
+
 /**
  * Pull the whole snapshot (facts → marks → places), progressively: facts
  * pages land on `snap$` as they fold when nothing is on screen yet, so
  * first paint doesn't wait for the last page. A re-pull keeps the landed
- * member sets — stale beats blank, and the next ask refreshes them. A
- * failed pull leaves `snap$` alone and stays retryable.
+ * member sets — stale beats blank, and the next ask refreshes them.
+ *
+ * A failed pull leaves `snap$` alone, says so on `pull$` and **does not
+ * latch**; neither does one that never settles — past `PULL_DEADLINE_MS`
+ * the room stops waiting on it (the sentence is `PULL_TIMEOUT_LINE`) and
+ * the next ask may pull. A late answer still lands when it is still the
+ * current pull.
  */
 export async function pull_snapshot() {
-	if (pulling) return
-	pulling = true
+	const started = Date.now()
+	if (!pull_open(pull_since, started)) return
+	pull_wanted = true
+	const n = ++pull_n
+	pull_since = started
+	pull_err = ""
+	publish_pull()
+	clearTimeout(pull_timer)
+	pull_timer = setTimeout(() => {
+		if (n !== pull_n) return
+		pull_since = null
+		pull_err = PULL_TIMEOUT_LINE
+		publish_pull()
+	}, PULL_DEADLINE_MS)
 	try {
 		const old = get(snap$)
 		let snap = await load_snapshot((partial) => {
-			if (!old) snap$.set(partial)
+			if (n !== pull_n || old) return
+			snap$.set(partial)
+			publish_pull()
 		})
+		if (n !== pull_n) return
 		if (old?.sets?.size) snap = prime({ ...snap, sets: old.sets })
 		snap$.set(snap)
 		snap$.set(await load_places(snap))
 	} catch (err) {
 		console.error("snapshot", err)
+		if (n !== pull_n) return
+		// A partial library is not a failure: what landed beats the error,
+		// and `pull_state` says so — only nothing-to-show earns a sentence.
+		if (!get(snap$)) pull_err = refusal_line("Couldn't load the library", err)
 	} finally {
-		pulling = false
+		if (n === pull_n) {
+			clearTimeout(pull_timer)
+			pull_since = null
+			publish_pull()
+		}
 	}
 }
 
 /** The mounting room's move: pull once, never twice. */
 export const ensure_snapshot = () => {
+	pull_wanted = true
 	if (!get(snap$)) pull_snapshot()
 }
 
@@ -141,14 +207,15 @@ class MediaDB extends SocketDB {
 		}, VIEWS_COALESCE_MS)
 	}
 	/** Same cooling, wider window, for the room's snapshot: only a snap
-	 * somebody pulled gets re-pulled — an island that never opened the
-	 * room never pays for one. */
+	 * somebody asked for gets re-pulled — an island that never opened the
+	 * room never pays for one, and one whose pull failed or hung is healed
+	 * by the next ping instead of latched silent for the session. */
 	maybe_refresh_snapshot() {
 		if (this.snap_cooling) {
 			this.snap_pending = true
 			return
 		}
-		if (get(snap$)) pull_snapshot()
+		if (pull_wanted) pull_snapshot()
 		this.snap_cooling = setTimeout(() => {
 			this.snap_cooling = undefined
 			if (!this.snap_pending) return

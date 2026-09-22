@@ -92,6 +92,50 @@ export const fold_places_page = (snap, rows) => {
 export const fold_arriving = (snap, page) =>
 	page?.arriving == null ? snap : { ...snap, arriving: page.arriving }
 
+// ── the pull's own state (K2) ─────────────────────────────────────────────
+
+/** How long one pull may go unanswered before the room stops believing a
+ * request will answer: the latch opens again (a later ping, or a Try
+ * again, may pull) and the screen says the box hasn't answered. The dev
+ * box's whole snapshot is a handful of pages over a LAN; half a minute of
+ * silence is not slow, it is gone. */
+export const PULL_DEADLINE_MS = 30_000
+
+/** What a pull that outlived its deadline says (`PULL_DEADLINE_MS`) — the
+ * one failure with no door behind it. */
+export const PULL_TIMEOUT_LINE =
+	"Couldn't load the library. The box hasn't answered — it may still be working."
+
+/** Whether a pull's wait is over. The only place the deadline is compared
+ * — pure, so `node --test` can hold both halves of the rule without a
+ * clock. */
+export const pull_expired = (started, now, deadline = PULL_DEADLINE_MS) =>
+	started != null && now - started >= deadline
+
+/** Whether another pull may leave now: nothing is out, or what is out has
+ * outlived its deadline. **A failed pull never latches** — its flight is
+ * over — and neither does one that never settles: the latch is what turned
+ * a single hung `GET /kurji/facts/mine` into a session-long silence, every
+ * later drop refused by it (`docs/ui/audit_kurji.md` §3, K2). Pure. */
+export const pull_open = (started, now, deadline = PULL_DEADLINE_MS) =>
+	started == null || pull_expired(started, now, deadline)
+
+/**
+ * The room's one ask as one of four words — the whole vocabulary its
+ * `!snap` screens are allowed, so a wordless spinner can never be the last
+ * word:
+ *
+ *   "idle"    nobody has looked yet (an island that never opens the room)
+ *   "loading" a pull is out and nothing has landed
+ *   "ready"   a snap is on screen, whole or partial
+ *   "failed"  nothing to show, and the sentence beside it says why
+ *
+ * A landed snap **beats an error**: page one may land and page three fail,
+ * and the honest screen then is the partial library, never a failure notice
+ * over it (`load_snapshot`'s progressive first paint). Pure. */
+export const pull_state = ({ snap, started, err } = {}) =>
+	snap ? "ready" : started != null ? "loading" : err ? "failed" : "idle"
+
 // ── the cache ──────────────────────────────────────────────────────────────
 
 let CACHE = null

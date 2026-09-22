@@ -25,14 +25,15 @@
 	import Loading from "@comps/Loading.svelte";
 	import ConfirmDelete from "./ConfirmDelete.svelte";
 	import notifications from "@stores/notifications";
-	import { db, snap$, question$, view_id$, rail_open$, blank_question, ensure_snapshot } from "./store";
+	import { db, snap$, question$, view_id$, rail_open$, blank_question, ensure_snapshot, pull$, pull_snapshot } from "./store";
 	import { sweep } from "./engine";
+	import { strip_tile } from "./lens";
 	import {
 		apply_fence,
 		count_word,
 		delete_view,
 		patch_view,
-		refusal_sentence,
+		refusal_line,
 		view_room_path,
 	} from "./views";
 
@@ -65,15 +66,16 @@
 	const list$ = db.subscribeTo("views", { request_on: "subscription" });
 	$: shelf = Array.isArray($list$) ? $list$ : undefined;
 
-	/** The pre-warmed poster key (see Media.svelte) — no thumb ever costs
-	 * a fresh build. */
-	const POSTER_Q = "type=image/webp&max=500_2";
-
 	/**
-	 * One local sweep per card — total and the first three ids — memoized
+	 * One local sweep per card — total and the first three facts — memoized
 	 * per (views-list, snap) identity so a re-render never re-sweeps. A
 	 * membership still settling (a semantic word with no set on hand)
 	 * says `…` rather than a number that would move.
+	 *
+	 * The **rows**, not ids: the strip hands Media a real record
+	 * (`lens.js`'s `strip_tile`), so a member with no picture draws its own
+	 * tile instead of asking the image door for a poster it can't serve
+	 * (K4 of `docs/ui/audit_kurji.md` §3).
 	 */
 	let memo;
 	$: previews = previews_of(shelf, $snap$);
@@ -92,13 +94,17 @@
 			const ids = apply_fence(out.ids, v.fence, snap) ?? [];
 			map.set(v.id, {
 				total: out.settling.length ? null : ids.length,
-				ids: ids.slice(0, 3),
+				facts: ids.slice(0, 3).map((id) => snap.facts.get(id)).filter(Boolean),
 			});
 		}
 		memo = { shelf, snap, map };
 		return map;
 	}
-	const EMPTY_PREVIEW = { total: null, ids: [] };
+	const EMPTY_PREVIEW = { total: null, facts: [] };
+
+	/** The library's own pull: a failed one is the reason a card's count is
+	 * a dash, and it carries the retry (`store.js`'s `pull$`; K2). */
+	$: pull_failed = $pull$.state === "failed";
 
 	// ── rename in place ──────────────────────────────────────────────────
 	let renaming; // the view id under edit
@@ -116,7 +122,7 @@
 			await patch_view(view.id, { name });
 			// The `views` ping refreshes the list; nothing else to do.
 		} catch (e) {
-			notifications.add({ value: refusal_sentence(e), timeout: 6000 });
+			notifications.add({ value: refusal_line("Couldn't rename this view", e), timeout: 6000 });
 		}
 	}
 	function rename_key(ev, view) {
@@ -128,7 +134,19 @@
 	async function confirm_delete() {
 		const view = asking;
 		asking = undefined;
-		if (view) await delete_view(view.id).catch(() => {});
+		if (!view) return;
+		try {
+			await delete_view(view.id);
+			// The `views` ping refreshes the list; nothing else to do.
+		} catch (e) {
+			// A refused delete keeps the card and says so — the rename path's
+			// own rule, three lines up. Silence here read as "deleted"
+			// (K1's silent variant, `docs/ui/audit_kurji.md` §3).
+			notifications.add({
+				value: refusal_line(`Couldn't delete “${view.name}”`, e),
+				timeout: 6000,
+			});
+		}
 	}
 </script>
 
@@ -137,6 +155,16 @@
 		<div class="toolbar serration-pad">
 			<Tabs room="shelf" />
 		</div>
+
+		{#if pull_failed}
+			<!-- K2: the shelf's counts are swept off the snapshot, so a pull
+			     that ended with nothing to show is why they read a dash —
+			     and the same line carries the retry. -->
+			<div class="tip fc">
+				<span>{$pull$.err}</span>
+				<button on:click={() => pull_snapshot()}>Try again</button>
+			</div>
+		{/if}
 
 		{#if !shelf}
 			<div class="hint"><Loading size="48px" /></div>
@@ -164,20 +192,29 @@
 							</Link>
 						{/if}
 						<div class="strip">
-							{#each preview.ids as mid (mid)}
+							{#each preview.facts as fact (fact.id)}
 								<Link
 									class="thumb"
 									to={at(view_room_path(view.id))}
 									title={view.name}
 								>
-									<Media media={{ id: mid }} query={POSTER_Q} />
+									<!-- The member's own row, the pre-warmed poster key and
+									     `grid`: a record with no picture draws its own
+									     tile instead of asking the image door for a poster
+									     it can't serve (`strip_tile`, K4). -->
+									<Media {...strip_tile(fact)} />
 								</Link>
 							{/each}
 						</div>
 						<div class="row">
-							<span class="count">
+							<span
+								class="count"
+								title={pull_failed ? "Couldn't count — the box didn't answer." : undefined}
+							>
 								{preview.total == null
-									? "…"
+									? pull_failed
+										? "—"
+										: "…"
 									: `${count_word(preview.total)} ${preview.total === 1 ? "thing" : "things"}`}
 							</span>
 							<button
@@ -272,6 +309,25 @@
 		width: 100%;
 		height: 100%;
 		object-fit: cover;
+	}
+	/* `Media`'s text tile, shrunk for a three-thumb strip: at ~59px the
+	   family icon and its hue are the whole message, and the tile's own
+	   40px icon + chip would clip inside the strip's `overflow: hidden`. */
+	.card :global(a.thumb .binary) {
+		padding: 6px;
+		gap: 4px;
+	}
+	.card :global(a.thumb .binary .file-icon) {
+		width: 22px;
+		height: 22px;
+	}
+	.card :global(a.thumb .binary .name) {
+		font-size: 0.7em;
+		-webkit-line-clamp: 1;
+		line-clamp: 1;
+	}
+	.card :global(a.thumb .binary .meta-line) {
+		display: none;
 	}
 	.row {
 		display: flex;

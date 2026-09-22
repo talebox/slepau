@@ -21,6 +21,7 @@
  */
 import { MIXED_CSS, anchor_css, person_css } from "./anchors.js"
 import { conf_of } from "./engine.js"
+import { kind_of } from "../../common/utils/media.js"
 
 /** The eight kinds' hues and chromas — one table, chips and grid agree
  * (`docs/room.md` §4's colour table; the play room's exact values). */
@@ -163,6 +164,55 @@ export const media_of = (fact) => {
 		)
 	return m
 }
+
+/** The poster key the whole browse flow asks every media for — `Media`'s own
+ * `poster_of`, and a key the box pre-warms (`500_2`). A new query would
+ * rebuild artifacts; this one costs nothing. */
+export const POSTER_Q = "type=image/webp&max=500_2"
+
+/**
+ * Which tile a record draws, from the record and the ask — **pure**, moved
+ * out of `Media.svelte` so a shelf can pin it (`views.test.js`'s own idiom,
+ * and K4 of `docs/ui/audit_kurji.md` §3).
+ *
+ * An ask that wants an image gets an image — except a **binary**: a record
+ * we actually hold (`meta`) whose kind nothing can picture, which draws its
+ * own text tile instead. A binary is only a claim in `grid`, where a tile
+ * is a tile and not the whole stage.
+ *
+ * The `meta` test is the load-bearing one: a host with nothing but an id (a
+ * bare `{id}` handed to `Media`) can only make `kind_of` say "unknown", and
+ * treating *that* as a binary turns every photo into "untitled · FILE" —
+ * while treating the id-only record as an image is exactly what sent the
+ * shelf's strip to the conversion door for a poster it can never serve (a
+ * record with no converter: 400, every visit, forever).
+ */
+export const as_of = (media, q = {}, grid = false) => {
+	const wants = q?.type?.startsWith("image") ?? false
+	const kind = kind_of(media)
+	if (grid && kind === "unknown" && !!media?.meta) return "binary"
+	return wants
+		? "image"
+		: kind === "video"
+			? "video"
+			: kind === "audio"
+				? "audio"
+				: kind === "document"
+					? "document"
+					: "image"
+}
+
+/** What one strip cell asks `Media` for: the member's own row, the poster
+ * key the box pre-warms, and `grid` — the three `as_of` needs to draw a
+ * record with no picture as its own tile instead of asking the image door
+ * for a poster it cannot serve (K4). `views.js`'s shelves render this and
+ * nothing else, so the ask is one function, not three props that can drift
+ * apart again. */
+export const strip_tile = (fact) => ({
+	media: media_of(fact),
+	query: POSTER_Q,
+	grid: true,
+})
 
 /**
  * One clock's reading for a facts row, in seconds — or `undefined`, the

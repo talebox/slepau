@@ -111,6 +111,7 @@ Always on (root + everything every screen drags in):
 **Edit** — `BASE/edit/:id`
 - comps/ChunkDetails.svelte — socket: `chunks/{id}`
 - pages/Edit.svelte — socket: `chunks/{_id}/value`, `chunks/{_id}/value/diff`, `chunks/{_id}` · links: `BASE/edit/{cid}`, `BASE/history/{_id}`
+- anchors.js — http: `POST /lanli/colours`, `GET /lanli/anchors`
 - snapshot.js — http: `GET /lanli/marks`, `GET /kurji/facts/mine`, `GET /kurji/facts/places`, `POST /lanli/members`
 - store.js — http: `DELETE /kurji/kurji/{id}`, `PATCH /kurji/kurji/{id}`, `GET /kurji/kurji/{id}/refs`, `POST /kurji/refs`, `GET /kurji/kurji/{id}/spots`
 - views.js — http: `GET /kurji/views`, `GET /kurji/views/{id}`, `POST /kurji/views`, `PATCH /kurji/views/{id}`, `DELETE /kurji/views/{id}`, `POST /kurji/views/{id}/fence`, `GET /kurji/views/{id}/edge`, `POST /kurji/views/counts`, `GET /lanli/vocabulary`, `GET /lanli/devices`
@@ -159,6 +160,7 @@ Always on (root + everything every screen drags in):
 - Details.svelte — socket: `media/{_id}` · http: `GET /lanli/about`
 - Index.svelte — gate: logged_in · http: `GET /lanli/stats`
 - Inspector.svelte — http: `POST /lanli/when`, `POST /lanli/correct`, `POST /lanli/told`, `DELETE /lanli/told/{told_id}`, `PATCH /kurji/kurji/{media.id}` · links: `/app/chunk/edit/{n.id}`, `/kurji/kurji/{media.id}?raw=true`
+- anchors.js — http: `POST /lanli/colours`, `GET /lanli/anchors`
 - snapshot.js — http: `GET /lanli/marks`, `GET /kurji/facts/mine`, `GET /kurji/facts/places`, `POST /lanli/members`
 - store.js — http: `DELETE /kurji/kurji/{id}`, `PATCH /kurji/kurji/{id}`, `GET /kurji/kurji/{id}/refs`, `POST /kurji/refs`, `GET /kurji/kurji/{id}/spots`
 - views.js — http: `GET /kurji/views`, `GET /kurji/views/{id}`, `POST /kurji/views`, `PATCH /kurji/views/{id}`, `DELETE /kurji/views/{id}`, `POST /kurji/views/{id}/fence`, `GET /kurji/views/{id}/edge`, `POST /kurji/views/counts`, `GET /lanli/vocabulary`, `GET /lanli/devices`
@@ -177,7 +179,6 @@ Always on (root + everything every screen drags in):
 
 **Room** — `BASE/v/:id`, `BASE`
 - Room.svelte — http: `POST /kurji/kurji` · links: `BASE`
-- anchors.js — http: `POST /lanli/colours`, `GET /lanli/anchors`
 
 Shared by several screens:
 - Tabs.svelte — socket: `views` · links: `BASE`

@@ -57,6 +57,7 @@
 		view_id$,
 		rail_open$,
 		snap$,
+		pull$,
 		blank_question,
 		ensure_snapshot,
 		pull_snapshot,
@@ -84,8 +85,10 @@
 		is_blank_membership,
 		layout_notice,
 		layout_wire,
+		load_line,
+		load_state,
 		patch_view,
-		refusal_sentence,
+		refusal_line,
 		sections_of,
 		shape_of,
 		view_room_path,
@@ -100,6 +103,10 @@
 	// ── the loaded view — the fence lives on the record ─────────────────
 	let view; // the whole record: membership, layout, order, fence
 	let gone = false;
+	/** The refusal a read ended with — `""` unless the door failed to
+	 * answer and the view may still be there. Only a 404 sets `gone`
+	 * (`load_state`): a paced or broken door is weather, not a deletion. */
+	let load_refused = "";
 	let edge;
 	let edge_for; // which view the edge on hand belongs to
 	let saving = ""; // "" | "saving" | "saved" | "error"
@@ -127,6 +134,7 @@
 			stamp++;
 			view = undefined;
 			gone = false;
+			load_refused = "";
 			edge = undefined;
 			saving = "";
 		}
@@ -136,14 +144,21 @@
 		const s = ++stamp;
 		view = undefined;
 		gone = false;
+		load_refused = "";
 		edge = undefined;
 		saving = "";
-		const v = await get_view(view_id, { count: false }).catch(() => null);
-		if (s !== stamp || route_id !== view_id) return;
-		if (!v) {
-			gone = true;
+		let v;
+		try {
+			v = await get_view(view_id, { count: false });
+		} catch (e) {
+			// The stamp beats a late answer even when it's a late refusal:
+			// the route has moved on, and this failure is not its news.
+			if (s !== stamp || route_id !== view_id) return;
+			if (load_state(e) === "gone") gone = true;
+			else load_refused = load_line("this view", e);
 			return;
 		}
+		if (s !== stamp || route_id !== view_id) return;
 		// The question on hand may already be this record's — the mint-on-name
 		// walk lands here with the very question it just saved. Re-setting it
 		// would only force a spurious scene change.
@@ -166,6 +181,7 @@
 		route_id = null;
 		view = undefined;
 		gone = false;
+		load_refused = "";
 		edge = undefined;
 		saving = "";
 		vt_wanted = true;
@@ -311,7 +327,7 @@
 			for (const why of fence_refusals(result))
 				notifications.add({ value: why, timeout: 6000 });
 		} catch (e) {
-			notifications.add({ value: refusal_sentence(e), timeout: 6000 });
+			notifications.add({ value: refusal_line("Couldn't change the fence", e), timeout: 6000 });
 		}
 		if (view?.id !== v.id) return;
 		// The fence changed under the sweep — fresh record, fresh edge.
@@ -328,7 +344,7 @@
 				await patch_view(view.id, { name });
 				if (view) view = { ...view, name };
 			} catch (e) {
-				notifications.add({ value: refusal_sentence(e), timeout: 6000 });
+				notifications.add({ value: refusal_line("Couldn't save the name", e), timeout: 6000 });
 			}
 			return;
 		}
@@ -342,7 +358,7 @@
 			view_id$.set(made.id);
 			navigate(at(view_room_path(made.id)));
 		} catch (e) {
-			notifications.add({ value: refusal_sentence(e), timeout: 6000 });
+			notifications.add({ value: refusal_line("Couldn't make this view", e), timeout: 6000 });
 		}
 	}
 
@@ -782,7 +798,7 @@
 				for (const why of fence_refusals(result))
 					notifications.add({ value: why, timeout: 6000 });
 			} catch (e) {
-				notifications.add({ value: refusal_sentence(e), timeout: 6000 });
+				notifications.add({ value: refusal_line("Couldn't drop that file into this view", e), timeout: 6000 });
 			}
 		}
 		if (view?.id !== v.id) return;
@@ -822,10 +838,29 @@
 		<div class="tip fc">
 			<span>This view is gone — it may have been deleted.</span>
 		</div>
+	{:else if load_refused}
+		<!-- K1: the read failed, the view didn't. Only the door's own 404
+		     may say "gone" (`load_state`); anything else — a paced door, a
+		     5xx, a transport failure — says the view is still there, and
+		     offers the one retry that can prove it. -->
+		<div class="tip fc">
+			<span>{load_refused}</span>
+			<button on:click={() => route_id && load_view(route_id)}>Try again</button>
+		</div>
 	{:else if id && !view}
 		<div class="scroll-hint"><Loading size="48px" /></div>
 	{:else if !snap}
-		<div class="scroll-hint"><Loading size="48px" /></div>
+		<!-- K2: the library's own pull. While it is out the spinner is
+		     honest; when it ends with nothing to show it says so — a
+		     wordless spinner was the session, once. -->
+		{#if $pull$.state === "failed"}
+			<div class="tip fc">
+				<span>{$pull$.err}</span>
+				<button on:click={() => pull_snapshot()}>Try again</button>
+			</div>
+		{:else}
+			<div class="scroll-hint"><Loading size="48px" /></div>
+		{/if}
 	{:else if build}
 		<!-- Build: the dense measured field beside the rail. The container
 		     is the room's; the panes' insides are their own. -->

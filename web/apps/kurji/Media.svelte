@@ -45,6 +45,7 @@
 	import { dims_of, duration_pretty, kind_of, probe_of, srcset_for } from "@utils/media";
 	import { bytes_to_pretty } from "@utils/utils";
 	import { FAMILIES, family_of, label_of } from "./file_icons";
+	import { as_of } from "./lens";
 	import { make_query, query_from_uri } from "./store";
 	import Scrub from "./Scrub.svelte";
 
@@ -76,30 +77,15 @@
 	// text tile, whether the request wanted an image (a cell's thumb) or the
 	// file itself (the stage): both would only be a broken element.
 	//
-	// "Binary" is a claim about a record we actually hold, though — hence
-	// the `meta` test. A host with nothing but an id (the rail's near
-	// misses) can only make `kind_of` say "unknown", and drawing *that* as
-	// a file with no bytes turns every photo into "untitled · FILE".
-	function as_of(media, query, grid) {
-		const q = query_from_uri(query) ?? {};
-		const wants = q.type?.startsWith("image") ?? false;
-		const kind = kind_of(media);
-		return grid && kind === "unknown" && !!media?.meta
-			? "binary"
-			: wants
-				? "image"
-				: kind === "video"
-					? "video"
-					: kind === "audio"
-						? "audio"
-						: kind === "document"
-							? "document"
-							: "image";
-	}
+	// The decision itself is `lens.js`'s `as_of` — pure, and pinned there,
+	// because a *shelf* hands this component its props and has to be able to
+	// hold what those props mean (K4 of `docs/ui/audit_kurji.md` §3). This
+	// file only parses the query string out of the wire's shape.
+	const tile_of = (media, query, grid) => as_of(media, query_from_uri(query) ?? {}, grid);
 	$: q = query_from_uri(mq) ?? {};
 	$: wants_image = q.type?.startsWith("image") ?? false;
 	$: kind = kind_of(m);
-	$: as = as_of(m, mq, g);
+	$: as = tile_of(m, mq, g);
 	// A binary has no pre-warmed thumb; the grid shows a text tile instead of
 	// a broken <img>. The chip is a short word for the file's kind (zip, docx,
 	// …) — extension first, cleaned mime second, "file" if neither reads.
@@ -176,7 +162,7 @@
 	$: poster = poster_of(m?.id);
 
 	const dispatch = createEventDispatcher();
-	let loaded = as_of(media, query, grid) !== "image";
+	let loaded = tile_of(media, query, grid) !== "image";
 	let error;
 	let building = false;
 	let attempt = 0;
@@ -233,7 +219,7 @@
 			// A warm landing paints on ready bytes — no placeholder over the
 			// swap. Cold ones (timed out or failed) keep it for images;
 			// video/audio/document have their own first frame to show.
-			loaded = warmed || as_of(next, next_q, next_g) !== "image";
+			loaded = warmed || tile_of(next, next_q, next_g) !== "image";
 			doc_opened = false;
 		};
 		// Same media, or nothing on stage worth holding — land it now. Still
@@ -258,7 +244,7 @@
 	 * in progress lands cold and falls through to the "Building…" path.
 	 */
 	function warm(next, next_q, next_g) {
-		const a = as_of(next, next_q, next_g);
+		const a = tile_of(next, next_q, next_g);
 		if (a === "binary") return Promise.resolve();
 		const im = new Image();
 		if (a === "image") {

@@ -632,6 +632,56 @@ test("the shape picker wears its note, so a layout says where it draws", () => {
 	)
 })
 
+// K3 of the audit: "the search box outlives the question it was asking" —
+// a component-local box in `Room.svelte` seeded once and never rebased on a
+// tab switch. The room's own toolbar search was **deleted** with the bar's
+// subtraction (the bar is only its tabs now), and the one box left is the
+// rail's Words tail — which reads and writes `question$` itself, so a tab
+// switch replaces the question and the box empties with it. Pinned here
+// because no pure seam owns a component's own `let`: `node --test` cannot
+// mount the room, so the source is the surface (`views.test.js`'s idiom).
+test("the room keeps no search box of its own; the one box is the rail's, on the question", () => {
+	assert.ok(
+		!/let\s+search\b/.test(room_src),
+		"no component-local search state survives in the room — that box was K3's stale text",
+	)
+	assert.ok(
+		!/bind:value=\{\s*search/.test(room_src + rail_src),
+		"a box bound to a local would outlive the question the same way",
+	)
+	assert.match(
+		rail_src,
+		/value=\{q\}/,
+		"the tail's box reads the question's own q, so a tab switch empties it",
+	)
+	assert.match(
+		rail_src,
+		/const type_q = \(v\) => on_change\(\{ \.\.\.question, q: v \}\)/,
+		"and every keystroke writes the question back — one owner",
+	)
+})
+
+// K4 of the audit: the shelf's strip rendered `media={{ id: mid }}` with no
+// grid, so `as_of` fell through to "image" whatever the member was and a
+// record with no picture asked the conversion door for a poster it can
+// never be served (400, every visit). The pure decision is `lens.js`'s
+// (`lens.test.js`); this is the call shape that has to keep using it.
+const views_src = strip_comments(
+	readFileSync(new URL("./Views.svelte", import.meta.url), "utf8"),
+)
+
+test("the shelf's strip asks for the member's own tile, never a bare {id}", () => {
+	assert.match(
+		views_src,
+		/<Media \{\.\.\.strip_tile\(fact\)\} \/>/,
+		"one ask for every cell: the fact row, the pre-warmed poster key, grid",
+	)
+	assert.ok(
+		!/media=\{\{\s*id:/.test(views_src),
+		"a bare {id} is the bug — it asks the image door for everything",
+	)
+})
+
 // The grid grew its own `Flat | Tree` seg (`Field.svelte`'s `picked`): the
 // same setting as the rail's picker, a different meaning (a peek nothing
 // wrote back, silently reset whenever the question's layout changed), in

@@ -25,6 +25,7 @@
 	import { plural } from "@utils/utils";
 	import { editing_id$, view_list$ } from "./store";
 	import { ALBUMS_PATH, album_path, list_albums, read_album } from "./albums";
+	import { load_line, load_state, refusal_line } from "./views";
 
 	/** The route's splat: empty = the shelf, else the album's note id. */
 	export let rest = "";
@@ -33,6 +34,9 @@
 	let shelf_error = "";
 	let album;
 	let gone = false;
+	/** The refusal an album read ended with — `""` unless the door failed to
+	 * answer and the note may still be there (K1: only a 404 is gone). */
+	let album_refused = "";
 	/** Answers landing after another walk started are dropped. */
 	let stamp = 0;
 
@@ -43,10 +47,22 @@
 		const s = ++stamp;
 		album = undefined;
 		gone = false;
+		album_refused = "";
 		if (id) {
-			const a = await read_album(id).catch(() => null);
+			let a;
+			try {
+				a = await read_album(id);
+			} catch (e) {
+				if (s !== stamp) return;
+				if (load_state(e) === "gone") gone = true;
+				else album_refused = load_line("this album", e);
+				return;
+			}
 			if (s !== stamp) return;
 			album = a ?? undefined;
+			// A note that stopped being an album is not a 404 (`parse_album`
+			// is strict) — but as an album it is gone, and keeps its own
+			// sentence rather than a refusal's.
 			gone = !a;
 		} else {
 			shelf_error = "";
@@ -57,7 +73,7 @@
 			} catch (e) {
 				if (s !== stamp) return;
 				shelf = shelf ?? [];
-				shelf_error = String(e);
+				shelf_error = refusal_line("Couldn't read the albums", e);
 			}
 		}
 	}
@@ -105,6 +121,13 @@
 	{#if album_id}
 		{#if gone}
 			<Empty title="This album is gone." emoji="🍂" />
+		{:else if album_refused}
+			<!-- K1: the read failed, the album didn't. Only the door's own
+			     404 may say "gone" (`load_state`). -->
+			<div class="tip fc">
+				<span>{album_refused}</span>
+				<button on:click={() => load(album_id)}>Try again</button>
+			</div>
 		{:else if !album}
 			<div class="hint"><Loading size="48px" /></div>
 		{:else}

@@ -1,6 +1,6 @@
-# The librarian audit — 2026-09-22
+# The librarian audit — 2026-09-21
 
-> **Status: report, 2026-09-22** — the kurji × lanli seam, walked from the
+> **Status: report, 2026-09-21** — the kurji × lanli seam, walked from the
 > screen down to both services. Scope: one object (a photo) and the words and
 > numbers two services put around it. Not a fix plan; the ids below are brief
 > material.

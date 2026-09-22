@@ -1,6 +1,6 @@
 # The shell, audited — the frame, the door, and the move between islands
 
-> **Status: report** (dated audit, 2026-09-22). A reading audit of the frame
+> **Status: report** (dated audit, 2026-09-21). A reading audit of the frame
 > every app wears: `web/apps/talebox/` (the shell island), `web/apps/login/`,
 > the door gates in `web/apps/auth/`, the machine
 > (`web/common/comps/Machine.svelte`), the crossing machinery

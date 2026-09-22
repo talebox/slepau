@@ -229,11 +229,11 @@
 	const RETRY_MS = 3000;
 
 	/**
-	 * A save the socket gave up on is retried, not reported (`Edit.svelte`'s
-	 * `retry`): while the socket says it is down, sending would only queue
-	 * into the outage and time out again (WEB-2), so wait it out and look
-	 * again. Keyed apart from the autosave, so a keystroke and a retry never
-	 * replace each other.
+	 * A save the socket gave up on is retried, not refused (`Edit.svelte`'s
+	 * `retry` does the same for the textarea): while the socket says it is
+	 * down, sending would only queue into the outage and time out again
+	 * (WEB-2), so wait it out and look again. Keyed apart from the autosave,
+	 * so a keystroke and a retry never replace each other.
 	 */
 	function retry_save(on_success) {
 		debounce(

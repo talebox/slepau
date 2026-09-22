@@ -972,16 +972,30 @@
 			{/if}
 		</div>
 	{:else}
-		{#if head_line}
-			<p class="quiet-line">{head_line}</p>
-		{/if}
-		{#if layout_line}
-			<p class="quiet-line">{layout_line}</p>
-		{/if}
-		{#if settling.length}
-			<p class="quiet-line" transition:slide={{ duration: 150 }}>
-				Still asking the librarian — nothing left out meanwhile.
-			</p>
+		<!-- The three head lines are the grid's first row, and the band they
+		     sit in is the shell's parked gear's — so they clear it together,
+		     as one `.notch-clear` block (the notch discipline,
+		     docs/ui/chrome.md). Not the class on each line: Svelte scopes
+		     `.quiet-line` to two classes (`.quiet-line.svelte-xyz`), so its
+		     own `margin: 6px 4px 2px` shorthand would beat `.notch-clear`'s
+		     one-class rule and every line would keep starting at 4px, under
+		     the gear. Only these lines move — the cells below stay
+		     full-bleed, and a standalone door (no machine, so no vars) sees
+		     the class as the no-op it is. -->
+		{#if head_line || layout_line || settling.length}
+			<div class="head-lines notch-clear">
+				{#if head_line}
+					<p class="quiet-line">{head_line}</p>
+				{/if}
+				{#if layout_line}
+					<p class="quiet-line">{layout_line}</p>
+				{/if}
+				{#if settling.length}
+					<p class="quiet-line" transition:slide={{ duration: 150 }}>
+						Still asking the librarian — nothing left out meanwhile.
+					</p>
+				{/if}
+			</div>
 		{/if}
 		{#if question.layout === "tree"}
 			<!-- The tree is the field's own branch, browse or build. -->

@@ -168,6 +168,18 @@ const NAMED = [
 	".rail .head",
 	".rail .head .name",
 	".rail .line.sentence",
+	// the room's own head lines, and the corner they have to clear: `.corner`
+	// is the gear's invisible hitbox (`Machine.svelte`, `Chrome.svelte`'s
+	// twin), i.e. the number a `.notch-clear` line's own `left` has to beat.
+	// `.head-lines` is the wrapper the three quiet lines share, `.field .head`
+	// is the build pose's own left-corner slot, and `.toolbar` says where the
+	// band starts.
+	".main .head-lines",
+	".main .quiet-line",
+	".field .head",
+	".field .head .note",
+	".corner",
+	".toolbar",
 ]
 
 const measure_js = `(() => {

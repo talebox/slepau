@@ -329,21 +329,29 @@ number — so each mode's line carries the word that says which: the bar reads
 `9 of 11 kept` (the word's landed near set, cut), the librarian's own words
 read `6 of 12 in the words` (the word's members, of the box). The axis holds
 `min-width: 3em`: idle it was a 2–12px sliver, because `min-width: 0` under
-a nowrap line let the prose eat it (`docs/ui/audit_feel.md` §4). And while
-the box is still answering, the line *says* the wait — `… asking`, never a
-bare `…` — with the head's own count already on screen. The row's 2.4em
-holds for every one of those states.
+a nowrap line let the prose eat it (`docs/ui/audit_feel.md` §4). Measured
+2026-09-23 in `web/e2e/pixels/` at 1600x1000, 1100x800, 390x844 and
+320x844, the axis swings 29–34px between idle and in-word (96.5 / 73.5 /
+142.5 / 75.3 px in word against 62.1 / 41.3 / 113.6 / 46.6 idle), where it
+swung 97–117px before. And while the box is still answering, the line
+*says* the wait — `… asking`, never a bare `…` — with the head's own count
+already on screen. The row's 2.4em holds for every one of those states.
 
 **The ask row is an input, and it is one line tall** (2026-09-23, the
 owner's `and…`; FEEL-6). The row **cannot wrap**: keeping a word used to
 push the input to a second line, and every strip below it down with it, so
-the kept words give way instead — they ellipsize, their × never shrinks —
-and the input keeps a box and a floor of its own, so `and…` is a
-placeholder in a field and never a chip that lost its count. The row's
-height is its 2.15em whatever it holds: measured 2026-09-23 in
-`web/e2e/pixels/` at 1600x1000, 1100x800, 390x844 and 320x844, with one
-kept word and with two, the row is one 2.15em line and the vocab row under
-it never changes its y.
+the kept words give way instead — they ellipsize down to their ×, which
+never shrinks — and the input keeps a box and a floor of its own, so
+`and…` is a placeholder in a field and never a chip that lost its count.
+The row's height is its 2.15em whatever it holds, and the classes in it are
+namespaced: a word on the bar side wears `barword`, not a bare `bar` — that
+name matched the histogram's own `.bar` rule (`flex: 1`, `opacity: .3`,
+`pointer-events: none`), so a bar-side word stretched to half the row,
+dimmed, and was deaf to the hand that wanted to drop it. Measured
+2026-09-23 in `web/e2e/pixels/` at 1600x1000, 1100x800, 390x844 and
+320x844: with one, two and three kept words the row is one 2.15em line
+(40.8 / 38.2 / 34.3 / 34.1 px), where the old row grew to 66 / 62.4 /
+34.3 / 56.9 and pushed the vocab row down by 25.1 / 24.3 / 0 / 22.8 px.
 
 **Stillness** (item 4): `.head` rows fixed (top 2.4em, the two lines 1.5em, the modes row 2em, the tip slot 1.4em) and nowrap; vocab row 6.4em, People
 open 6.4em, Places open 10.7em — each a fixed box that scrolls inside

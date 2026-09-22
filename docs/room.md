@@ -153,7 +153,11 @@ snapshot cannot answer is **settling, never guessed**:
 - **Semantic text / near**: the live grid gates on the literal claim first
   (substring over name + the record's own mark-words, score 1.0 — "literal
   beats near"), and the box's scored set folds in when `POST /lanli/members`
-  answers (debounced ~300 ms, cached per word). Counts wear `…` while a
+  answers (debounced ~300 ms, cached per word). The ask rides the island's
+  one lanli bucket (`apps/kurji/lanli.js` → `snapshot.js`'s `ask_sets`):
+  while the door is refusing it does not leave the client at all, so the
+  Words tail and the rail's tones (`POST /lanli/colours`) never spend the
+  bucket a lightbox walk's `/lanli/about` needs. Counts wear `…` while a
   dimension settles; nothing is invented meanwhile.
 - **mtime clock / machine / tree / places spread**: absent until
   `facts/places` lands; the When strip's Touched clock says it can't read

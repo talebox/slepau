@@ -12,7 +12,8 @@ import {
 	prime,
 	walk_places,
 } from "./snapshot.js"
-import { empty_membership, filter_key, make_filter } from "./views.js"
+import { empty_membership, filter_key, make_filter, debounce_trailing } from "./views.js"
+import { Bucket, is_refusal, lanli, paced, wait_ms_of } from "./lanli.js"
 
 // The folds are the testable half of the doors (`albums.js`'s precedent:
 // pure shapes under `node --test`, the fetch shells stay thin) — nothing
@@ -224,4 +225,237 @@ test("ask_sets with nothing to ask answers the same snap, no wire touched", asyn
 	const snap = empty()
 	assert.equal(await ask_sets(snap, []), snap)
 	assert.equal(await ask_sets(snap, undefined), snap)
+})
+
+// ── the asks ride the island's one bucket (`lanli.js`) ────────────────────
+//
+// The dev box's own log (`.tmp/nginx/dev/logs/access.log`) is the shape
+// these pin, 22/Sep: nine typed `/lanli/members` asks in four seconds
+// (08:40:49–08:40:52), the ninth refused at 08:40:52 — and the walk's own
+// `/lanli/about` refused at 08:41:00. The typed asks spent the bucket the
+// lightbox needed and saw neither the bucket nor the refusal.
+
+/** The shape `fetchE` rejects with: the sentence, plus status and headers */
+const refusal = (status, headers = {}) =>
+	Object.assign(new String(`${status} slow down`), { status, headers: new Headers(headers) })
+
+/** The key a `make_filter("text", w)` tail lands under */
+const text_key = (w) => filter_key(make_filter("text", w))
+
+test("a held bucket means the settling ask never leaves the client", async () => {
+	invalidate()
+	prime(empty())
+	let t = 0
+	const bucket = new Bucket(() => t)
+	const wire = []
+	const door = paced(bucket, (body) => {
+		wire.push(body)
+		return Promise.resolve({ sets: body.filters.map(() => []) })
+	})
+	bucket.hold(3000)
+	const f = make_filter("text", "held")
+	const err = await ask_sets(cached(), [f], door).then(
+		() => null,
+		(e) => e
+	)
+	assert.equal(err?.status, 429, "the on-the-spot refusal has the door's own shape")
+	assert.equal(wait_ms_of(err), 3000)
+	assert.equal(wire.length, 0, "the ask never left")
+	assert.equal(cached().sets.has(text_key("held")), false, "no in-flight mark is left behind")
+	// The wait is out: the same word goes, once
+	t += 3000
+	await ask_sets(cached(), [f], door)
+	assert.equal(wire.length, 1)
+	assert.ok(cached().sets.get(text_key("held")) instanceof Map)
+})
+
+test("the shipped /lanli/members door rides the island's one bucket", async () => {
+	// The singleton bucket, held: the default door must refuse here rather
+	// than reach for the network. Unpaced it would try `@utils/network`,
+	// which plain `node --test` cannot resolve — a plain Error, not a 429.
+	lanli.hold(2500)
+	try {
+		const err = await ask_sets(prime(empty()), [make_filter("text", "shipped")]).then(
+			() => null,
+			(e) => e
+		)
+		assert.equal(is_refusal(err), true)
+		assert.equal(wait_ms_of(err), 2500)
+		assert.equal(String(err).includes("librarian holding off"), true)
+	} finally {
+		// One bucket for the island; leave it open for the next test
+		lanli.until = 0
+	}
+})
+
+test("a refusal holds every lanli ask for the wait the door named", async () => {
+	invalidate()
+	prime(empty())
+	let t = 0
+	const bucket = new Bucket(() => t)
+	const wire = []
+	const door = paced(bucket, (body) => {
+		wire.push(body)
+		if (wire.length === 1) return Promise.reject(refusal(429, { "retry-after": "2" }))
+		return Promise.resolve({ sets: body.filters.map(() => []) })
+	})
+	const err = await ask_sets(cached(), [make_filter("text", "first")], door).then(
+		() => null,
+		(e) => e
+	)
+	assert.equal(is_refusal(err), true)
+	assert.equal(bucket.wait_ms(), 2000, "the server's own number, not a guessed floor")
+	// The next word leaves nothing while the wait runs, and its key stays
+	// unasked — the strip reads it as settling, not as in flight
+	const err2 = await ask_sets(cached(), [make_filter("text", "second")], door).then(
+		() => null,
+		(e) => e
+	)
+	assert.equal(is_refusal(err2), true)
+	assert.equal(wait_ms_of(err2), 2000)
+	assert.equal(wire.length, 1, "no ask left while the door was refusing")
+	assert.equal(cached().sets.has(text_key("second")), false)
+	t += 2000
+	await ask_sets(cached(), [make_filter("text", "second")], door)
+	assert.equal(wire.length, 2, "the wait is out, the ask goes")
+})
+
+test("the log's sequence: a refused walk holds the typed word's ask", async () => {
+	invalidate()
+	let t = 0
+	const bucket = new Bucket(() => t)
+	const wire = []
+	const about = paced(bucket, () => {
+		wire.push("about")
+		return Promise.reject(refusal(429, { "retry-after": "2" }))
+	})
+	const members = paced(bucket, (body) => {
+		wire.push(...body.filters.map((c) => c.text))
+		return Promise.resolve({ sets: body.filters.map(() => [["babab", 1]]) })
+	})
+	const err = await about("b3").then(
+		() => null,
+		(e) => e
+	)
+	assert.equal(wait_ms_of(err), 2000)
+	// The person types while the walk's refusal is up: nothing leaves
+	const err2 = await ask_sets(prime(empty()), [make_filter("text", "horse")], members).then(
+		() => null,
+		(e) => e
+	)
+	assert.equal(is_refusal(err2), true)
+	assert.deepEqual(wire, ["about"], "the typed word spent none of the walk's wait")
+	t += 2000
+	await ask_sets(cached(), [make_filter("text", "horse")], members)
+	assert.deepEqual(wire, ["about", "horse"], "the wait is out: the word goes, once")
+})
+
+test("an answer that lands after the question moved doesn't rewind the snapshot", async () => {
+	invalidate()
+	prime(empty())
+	const wire = []
+	let release
+	const first_landed = new Promise((r) => (release = r))
+	const door = (body) => {
+		wire.push(body)
+		if (wire.length === 1)
+			return first_landed.then(() => ({ sets: body.filters.map(() => [["a", 1]]) }))
+		return Promise.resolve({ sets: body.filters.map(() => [["b", 1]]) })
+	}
+	const slow = ask_sets(cached(), [make_filter("text", "hor")], door)
+	const fast = ask_sets(cached(), [make_filter("text", "horse")], door)
+	await fast
+	assert.ok(cached().sets.get(text_key("horse")) instanceof Map)
+	// `hor`'s slower answer lands now — into the live cache, not the snap it
+	// was asked with, or `horse` is un-landed and the room asks it again
+	release()
+	await slow
+	assert.ok(cached().sets.get(text_key("horse")) instanceof Map, "a landed word stays landed")
+	assert.ok(cached().sets.get(text_key("hor")) instanceof Map)
+})
+
+test("a superseded answer for the same word is a no-op — the newer one stays", async () => {
+	invalidate()
+	prime(empty())
+	const key = text_key("horse")
+	let release
+	const door = () => new Promise((r) => (release = r))
+	const slow = ask_sets(cached(), [make_filter("text", "horse")], door)
+	// a newer ask landed the same key while the first was out
+	const newer = new Map([["babab", 0.9]])
+	const fresh = prime({ ...cached(), sets: new Map([[key, newer]]) })
+	release({ sets: [[["babab", 0.1]]] })
+	const out = await slow
+	assert.equal(out, fresh, "nothing changed — not even the snap's identity")
+	assert.equal(out.sets.get(key), newer)
+})
+
+test("facts that landed after the ask are not rewound by its answer", async () => {
+	invalidate()
+	prime(empty())
+	let release
+	const door = () => new Promise((r) => (release = r))
+	const asking = ask_sets(cached(), [make_filter("text", "later")], door)
+	// a `media` ping's re-pull lands fresh facts while the ask is out
+	prime({
+		...empty(),
+		facts: new Map([["babab", { id: "babab", name: "x.jpg" }]]),
+	})
+	release({ sets: [[["babab", 1]]] })
+	const out = await asking
+	assert.equal(out.facts.get("babab")?.name, "x.jpg", "the answer lands on the live cache")
+	assert.ok(out.sets.get(text_key("later")) instanceof Map)
+})
+
+test("a refusal doesn't un-land an answer another ask delivered", async () => {
+	invalidate()
+	prime(empty())
+	const key = text_key("horse")
+	let refuse
+	const door = () => new Promise((_, rej) => (refuse = rej))
+	const slow = ask_sets(cached(), [make_filter("text", "horse")], door)
+	// another ask landed the same word while this one was out
+	const newer = new Map([["babab", 0.9]])
+	prime({ ...cached(), sets: new Map([[key, newer]]) })
+	refuse(refusal(429, { "retry-after": "2" }))
+	const err = await slow.then(
+		() => null,
+		(e) => e
+	)
+	assert.equal(is_refusal(err), true)
+	assert.equal(cached().sets.get(key), newer, "the landed answer is not this refusal's to remove")
+})
+
+test("the room's debounce asks a settled word once — and never again", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] })
+	invalidate()
+	prime(empty())
+	const wire = []
+	const door = (body) => {
+		wire.push(body.filters.map((c) => c.text))
+		return Promise.resolve({ sets: body.filters.map(() => [["babab", 1]]) })
+	}
+	// `Room.svelte`'s loop 1, exactly: a ~300 ms debounce over `need_sets` →
+	// `ask_sets`, with the module cache carrying the in-flight marks
+	const settle = debounce_trailing(async (q) => {
+		const s = cached()
+		const wanted = need_sets(s, q)
+		if (wanted.length) await ask_sets(s, wanted, door)
+	}, 300)
+	const flush = async () => {
+		for (let i = 0; i < 20; i++) await Promise.resolve()
+	}
+	try {
+		for (const q of ["h", "ho", "hor", "hors", "horse"]) settle(Q({ q }))
+		t.mock.timers.tick(300)
+		await flush()
+		assert.deepEqual(wire, [["h"], ["horse"]], "the first keystroke, then the settled word")
+		// The same settled word again — a re-render, a ping — is no ask
+		settle(Q({ q: "horse" }))
+		t.mock.timers.tick(300)
+		await flush()
+		assert.deepEqual(wire, [["h"], ["horse"]], "asked once per settled word")
+	} finally {
+		t.mock.timers.reset()
+	}
 })

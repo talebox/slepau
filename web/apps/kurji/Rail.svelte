@@ -12,7 +12,8 @@
 	 *   traffic light, the vocabulary's type hues, people on evenly
 	 *   spaced hues (`anchors.js`'s `person_hues`), places on the fixed
 	 *   basis (`word_colours`, session-cached — a slab's first hover
-	 *   paints instantly).
+	 *   paints instantly, and the ask itself rides the island's one
+	 *   lanli bucket so a tone can't spend what a walk needs).
 	 * - **Stillness.** Every slot is a fixed height; quiet pills keep
 	 *   their slots; the histogram is always 48 bars; the Machines strip
 	 *   keeps blank slots until the tree answers; the tip line is a
@@ -162,7 +163,10 @@
 	/** The basis's word tones (`POST /lanli/colours`, session-cached in
 	 * `anchors.js`) — asked once per new word, painted from the cache
 	 * ever after. A word the box said nothing about keeps the strip's
-	 * own colour rather than a guessed one. */
+	 * own colour rather than a guessed one. The ask rides the island's
+	 * one bucket (`anchors.js` → `lanli.js`): while the door is refusing
+	 * it never leaves the client, so a slab's tone cannot spend what a
+	 * walk's `/lanli/about` needs. */
 	let tints = new Map();
 	let tint_timer;
 	$: place_words = [

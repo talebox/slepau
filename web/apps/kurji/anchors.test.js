@@ -3,14 +3,18 @@ import assert from "node:assert/strict"
 import {
 	ANCHOR_HUE,
 	ANCHOR_KEYS,
+	MAX_COLOUR_WORDS,
 	MIXED_CSS,
 	anchor_css,
+	ask_colours,
 	folder_tone,
 	name_hue,
 	person_css,
 	person_hues,
+	word_colours,
 	word_css,
 } from "./anchors.js"
+import { Bucket, is_refusal, lanli, paced, wait_ms_of } from "./lanli.js"
 
 // The basis is ten phrases in the binary (`slepau/lanli/src/near.rs`),
 // embedded by the model that rides along — the same floats on every box,
@@ -131,4 +135,80 @@ test("a placed word is its anchor's hue; an unplaced one is nothing at all", () 
 	assert.equal(word_css({ anchor: "family", purity: 0.998 }), anchor_css("family", 0.998))
 	assert.equal(word_css(undefined), undefined)
 	assert.equal(word_css({ anchor: "hologram", purity: 1 }), MIXED_CSS, "a key we can't read")
+})
+
+// ── the words ask rides the island's one bucket (`lanli.js`) ─────────────
+
+/** The shape `fetchE` rejects with: the sentence, plus status and headers */
+const refusal = (status, headers = {}) =>
+	Object.assign(new String(`${status} slow down`), { status, headers: new Headers(headers) })
+
+test("a held bucket means the strip's words never ask", async () => {
+	const bucket = new Bucket(() => 0)
+	bucket.hold(3000)
+	const wire = []
+	const door = paced(bucket, (body) => {
+		wire.push(body)
+		return Promise.resolve({ words: [] })
+	})
+	const tints = await word_colours(["held-kettle"], door)
+	assert.equal(wire.length, 0, "the ask never left")
+	assert.equal(tints.size, 0, "and no word was placed")
+})
+
+test("the shipped /lanli/colours door rides the island's one bucket", async () => {
+	// The singleton bucket, held: the default door must refuse here rather
+	// than reach for the network. Unpaced it would try `@utils/network`,
+	// which plain `node --test` cannot resolve — a plain Error, not a 429.
+	lanli.hold(1500)
+	try {
+		const err = await ask_colours({ words: ["shipped"] }).then(
+			() => null,
+			(e) => e
+		)
+		assert.equal(is_refusal(err), true)
+		assert.equal(wait_ms_of(err), 1500)
+	} finally {
+		// One bucket for the island; leave it open for the next test
+		lanli.until = 0
+	}
+})
+
+test("a refusal holds every colour ask — the later slice never leaves", async () => {
+	let t = 0
+	const bucket = new Bucket(() => t)
+	const wire = []
+	const door = paced(bucket, (body) => {
+		wire.push(body.words.length)
+		if (wire.length === 1) return Promise.reject(refusal(429, { "retry-after": "2" }))
+		return Promise.resolve({ words: [] })
+	})
+	const words = Array.from({ length: MAX_COLOUR_WORDS + 2 }, (_, i) => `held-slice-${i}`)
+	const first = await word_colours(words, door)
+	assert.deepEqual(wire, [MAX_COLOUR_WORDS], "one ask left; the slice after it was held on the spot")
+	assert.equal(bucket.wait_ms(), 2000, "the server's own number")
+	assert.equal(first.size, 0, "a refused ask remembers nothing")
+	// The wait is out: both slices are asked, and both are remembered
+	t += 2000
+	await word_colours(words, door)
+	assert.deepEqual(wire, [MAX_COLOUR_WORDS, MAX_COLOUR_WORDS, 2])
+})
+
+test("a refused word is not remembered; a placed word is asked once", async () => {
+	let t = 0
+	const bucket = new Bucket(() => t)
+	let calls = 0
+	const door = paced(bucket, (body) => {
+		calls++
+		if (calls === 1) return Promise.reject(refusal(429, { "retry-after": "2" }))
+		return Promise.resolve({ words: body.words.map((w) => [w, "music", 1]) })
+	})
+	const word = "tone-once-refused"
+	assert.equal((await word_colours([word], door)).size, 0, "a refusal is not an answer")
+	t += 2000
+	const placed = await word_colours([word], door)
+	assert.equal(placed.get(word)?.anchor, "music")
+	// Hues never move: the same word is asked once, not again
+	await word_colours([word], door)
+	assert.equal(calls, 2, "asked once, placed for the page")
 })

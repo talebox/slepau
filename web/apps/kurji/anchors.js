@@ -18,6 +18,7 @@
  *
  * DOM-free, so `node --test` holds it.
  */
+import { lanli, paced } from "./lanli.js"
 
 /** The legend: an anchor key and the hue it wears, for good. The keys are
  * lanli's own (`near::ANCHORS`); a key this build doesn't know draws grey
@@ -100,14 +101,21 @@ export const person_css = (h, s = 60, l = 55) => `hsl(${h} ${s}% ${l}%)`
  *
  * The web calls lanli directly here, the way `/lanli/vocabulary` and
  * `/lanli/stats` already do — `config/routes.toml` front-routes
- * `/lanli/*` for this island on purpose.
+ * `/lanli/*` for this island on purpose — and through the island's one
+ * bucket (`lanli.js`): every view of the service draws on one per-IP
+ * bucket in the server too (`slepau/lanli/src/serve.rs`, the relaxed
+ * tier), so a strip's word tones must not spend what a walk's
+ * `/lanli/about` needs. While the bucket is closed the ask never leaves
+ * the client; a 429 holds every lanli ask for the wait the server named.
  */
-const ask_colours = async (body) => {
+export const ask_colours = paced(lanli, async (body) => {
 	const { fetchJson } = await import("@utils/network")
-	return fetchJson("/lanli/colours", { quiet: true, body })
-		.then((v) => v.json())
-		.catch(() => undefined)
-}
+	return fetchJson("/lanli/colours", { quiet: true, body }).then((v) => v.json())
+})
+
+/** A door knocked on quietly: silence (no librarian) or its "not now" is
+ * `undefined`, never a rejection — the caller keeps its own colour. */
+const quiet = (door, body) => Promise.resolve().then(() => door(body)).catch(() => undefined)
 
 const rows_to_map = (rows) =>
 	new Map((rows ?? []).map(([key, anchor, purity]) => [key, { anchor, purity }]))
@@ -116,7 +124,7 @@ const rows_to_map = (rows) =>
  * ones this box hasn't looked at yet. */
 export const colours_of = async (ids = []) => {
 	if (!ids.length) return new Map()
-	return rows_to_map((await ask_colours({ ids }))?.records)
+	return rows_to_map((await quiet(ask_colours, { ids }))?.records)
 }
 
 /** One request for **a whole tree's** folders, never one per box — the
@@ -124,7 +132,7 @@ export const colours_of = async (ids = []) => {
  * is absent, and draws no colour at all rather than a guessed one. */
 export const place_colours = async (paths = []) => {
 	if (!paths.length) return new Map()
-	return rows_to_map((await ask_colours({ places: paths }))?.places)
+	return rows_to_map((await quiet(ask_colours, { places: paths }))?.places)
 }
 
 /** How many words one ask may colour — the door's own cap
@@ -143,15 +151,21 @@ const WORDS = new Map()
  * remembered — **hues never move**, so a word placed once stays where it
  * was put. A word the model has nothing for is remembered as `null` and
  * never asked about again.
+ *
+ * The door is the third argument (defaulting to the paced one) so a test
+ * can count asks — `walk_places`'s `get_page` precedent. While the bucket
+ * is closed every ask is refused on the spot, so a held door costs no
+ * wire and remembers nothing: the same words are asked again once the
+ * wait the server named is out.
  */
-export const word_colours = async (words = []) => {
+export const word_colours = async (words = [], door = ask_colours) => {
 	const want = [...new Set(words.map((w) => String(w ?? "").trim()).filter(Boolean))]
 	const fresh = want.filter((w) => !WORDS.has(w))
 	for (let i = 0; i < fresh.length; i += MAX_COLOUR_WORDS) {
 		const slice = fresh.slice(i, i + MAX_COLOUR_WORDS)
-		const answer = await ask_colours({ words: slice })
-		// A failed ask is not an answer: nothing is remembered, so the next
-		// hover asks again rather than painting a permanent blank.
+		const answer = await quiet(door, { words: slice })
+		// A failed or refused ask is not an answer: nothing is remembered, so
+		// the next hover asks again rather than painting a permanent blank.
 		if (!answer) continue
 		const placed = rows_to_map(answer.words)
 		for (const w of slice) WORDS.set(w, placed.get(w) ?? null)

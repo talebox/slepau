@@ -1686,6 +1686,8 @@ mod tests {
 		sync::{Arc, RwLock},
 	};
 
+	use common::utils::MutexRecover;
+
 	use super::*;
 	use crate::db::{meta::FileMeta, version::VersionString};
 
@@ -3088,5 +3090,187 @@ mod tests {
 		assert_eq!(v["places"]["gallery"]["count"], serde_json::json!(1));
 		assert!(v["people"].as_array().is_some());
 		assert!(v["machines"].as_array().is_some());
+	}
+
+	// ————— the cold-derive profile —————
+
+	/// **A fresh drop's first picture, measured** — the instrument behind
+	/// `docs/kurji_planner.md`, "A cold derive's four seconds". Not a gate:
+	/// the seconds are this box's, and the split is the section's whole
+	/// argument.
+	///
+	/// ```text
+	/// PROFILE_PHOTO=/some/photo.jpg \
+	///   cargo test -p kurji --lib profile_a_fresh_drop -- --ignored --nocapture
+	/// ```
+	///
+	/// Without `PROFILE_PHOTO` it draws one (`test_env::profile_photo`), so
+	/// the shape reproduces anywhere; the doc names the corpus its own
+	/// numbers came from. The photo lands the way `media_post` lands one
+	/// (blob → hash+meta → probe → record), the drop queues its own policy
+	/// rungs (`socket::prewarm_page`), and the poster key a tile asks is then
+	/// asked at the *real* door — this module's `media_get` — against a live
+	/// conversion service. The timeline rides a local logger: the service's
+	/// own `Scheduled`/`Spawned`/success lines and the build's own
+	/// `debug!` phases, stamped as they are written.
+	#[ignore = "a measurement, not a gate — `--ignored --nocapture` runs it"]
+	#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+	async fn profile_a_fresh_drop() {
+		use std::time::Instant;
+
+		use crate::db::Arrival;
+
+		crate::test_env::init();
+		crate::test_env::log_db();
+		install_profile_log();
+		let dir = crate::test_env::TmpDir::new_disk("derive_profile", "drop");
+		let photo = crate::test_env::profile_photo(&dir.path());
+		let data = fs::read(&photo).unwrap();
+
+		// What `media_post` does, in order: the blob store, then the hash and
+		// the probe the record is planned from, then the add.
+		let at = Instant::now();
+		let b3 = BlobHash::from(blake3::hash(&data));
+		let temp =
+			std::path::Path::new(MEDIA_FOLDER.as_str()).join(format!("{}.part", b3.hex()));
+		fs::create_dir_all(temp.parent().unwrap()).unwrap();
+		fs::write(&temp, &data).unwrap();
+		blobs::settle(&blobs::land(&temp, &b3).unwrap()).unwrap();
+		let landed = at.elapsed();
+		let at = Instant::now();
+		let mut meta = FileMeta::from_path_parts(&photo, Some(b3), Some(data.len() as u64));
+		let hashed = at.elapsed();
+		let at = Instant::now();
+		meta.probe = probe::probe_path(&photo, &meta._type, None).map(Box::new);
+		let probed = at.elapsed();
+		let dims = meta.probe.as_ref().and_then(|p| p.dims());
+		println!(
+			"\n== a fresh drop's first picture: {} — {}, {:.1} MB, {:?} =\n   the drop door: land {landed:?}, hash+meta {hashed:?}, probe {probed:?}",
+			photo.display(),
+			meta._type,
+			meta.size as f64 / 1e6,
+			dims,
+		);
+
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let id = db.rlock().new_id().unwrap();
+		db.wlock().add(
+			Media {
+				id,
+				meta,
+				arrival: Some(Box::new(Arrival::dropped("profile"))),
+				..Default::default()
+			},
+			"alice".into(),
+		);
+		let (task_tx, task_rx) = mpsc::channel(64);
+		let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(());
+		let (resource_tx, _) = tokio::sync::broadcast::channel(16);
+		tokio::spawn(crate::db::task::conversion_service(
+			db.clone(),
+			shutdown_rx,
+			resource_tx,
+			task_rx,
+			crate::db::task::swept(),
+		));
+		// The drop's own demand signal — `media_post`'s last act.
+		crate::socket::prewarm_page(&db, &[id]);
+
+		let ask = |q: &str| {
+			let (db, task_tx) = (db.clone(), task_tx.clone());
+			let uri = format!("/kurji/kurji/{id}?{q}").parse().unwrap();
+			let query = version(q);
+			async move {
+				let at = Instant::now();
+				let res = media_get(MediaGet {
+					id,
+					range: None,
+					ip: test_ip(),
+					request_headers: HeaderMap::new(),
+					query,
+					uri,
+					user_claims: user("alice"),
+					db,
+					pool: None,
+					task_tx,
+				})
+				.await
+				.map(IntoResponse::into_response)
+				.unwrap_or_else(|e| e);
+				(res, at.elapsed(), at)
+			}
+		};
+
+		// The key the gallery's tile asks (`media.js`'s `poster_q`) — cold.
+		let (res, door, t_ask) = ask("type=image/webp&max=500_2").await;
+		let status = res.status();
+		let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+			.await
+			.unwrap()
+			.len();
+		println!(
+			"   the tile's ask ?type=image/webp&max=500_2: {} in {door:?}, {bytes} B",
+			status.as_u16()
+		);
+		print_log(t_ask);
+
+		// …and the rungs the pre-warm queued, then a warm re-ask: the fan-out's
+		// own cost and the door's warm floor.
+		for q in [
+			"type=image/webp&max=1000_2",
+			"type=image/webp&max=2000_2",
+			"type=image/webp&max=500_2",
+		] {
+			let (res, door, t_ask) = ask(q).await;
+			let status = res.status().as_u16();
+			let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+				.await
+				.unwrap()
+				.len();
+			println!("   {q}: {status} in {door:?}, {bytes} B");
+			print_log(t_ask);
+		}
+		shutdown_tx.send(()).ok();
+	}
+
+	/// The service's own lines, caught with a local logger: a test binary
+	/// installs none, so `info!`/`debug!` go nowhere — and the clock is half
+	/// the measurement (`attic.rs`'s burst harness does the same).
+	static PROFILE_LOG: std::sync::Mutex<Vec<(std::time::Instant, String)>> =
+		std::sync::Mutex::new(Vec::new());
+
+	struct ProfileLog;
+	impl log::Log for ProfileLog {
+		fn enabled(&self, m: &log::Metadata) -> bool { m.level() <= log::Level::Debug }
+		fn log(&self, r: &log::Record) {
+			let line = r.args().to_string();
+			// The service's own beats and the build's own phases; a dependency's
+			// debug chatter is not this harness's ground
+			if line.starts_with("Scheduled task")
+				|| line.starts_with("Spawned task")
+				|| line.starts_with("Task ")
+				|| line.starts_with("derive ")
+			{
+				PROFILE_LOG.mlock().push((std::time::Instant::now(), line));
+			}
+		}
+		fn flush(&self) {}
+	}
+
+	fn install_profile_log() {
+		log::set_boxed_logger(Box::new(ProfileLog)).ok();
+		log::set_max_level(log::LevelFilter::Debug);
+	}
+
+	fn print_log(since: std::time::Instant) {
+		for (at, line) in PROFILE_LOG.mlock().drain(..) {
+			if at < since {
+				continue;
+			}
+			println!(
+				"     +{:>8.1} ms  {line}",
+				(at - since).as_secs_f64() * 1000.
+			);
+		}
 	}
 }

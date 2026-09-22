@@ -65,6 +65,52 @@ pub fn mkfifo(path: &Path) {
 /// inline so a test can read back what it just did.
 pub fn log_db() { common::test_env::log_db(); }
 
+/// The cold-derive profile's corpus ([`crate::db::task::convert`]'s
+/// `profile_a_cold_derive`, [`crate::ends`]'s `profile_a_fresh_drop`):
+/// `PROFILE_PHOTO` when the caller names a real photo, else one drawn here.
+///
+/// The drawn one is deterministic — a two-axis wash plus a hash dither,
+/// quality-92 JPEG — and `PROFILE_MP` megapixels (12 by default, the
+/// phone's own shape), so the *shape* of the numbers reproduces on any
+/// box. The docs' own evidence corpus is named there (real photos, and
+/// their exact commands): a drawn one is a stand-in, not the measurement.
+pub fn profile_photo(dir: &Path) -> std::path::PathBuf {
+	if let Ok(named) = std::env::var("PROFILE_PHOTO") {
+		let path = std::path::PathBuf::from(named);
+		assert!(
+			path.is_file(),
+			"PROFILE_PHOTO names no file: {}",
+			path.display()
+		);
+		return path;
+	}
+	let mp: u32 = std::env::var("PROFILE_MP")
+		.ok()
+		.and_then(|v| v.parse().ok())
+		.unwrap_or(12);
+	let w = ((mp as f64 * 1_000_000. * 4. / 3.).sqrt()).round() as u32;
+	let h = w * 3 / 4;
+	let img = image::RgbImage::from_fn(w, h, |x, y| {
+		let n = (x as u64)
+			.wrapping_mul(2_654_435_761)
+			.wrapping_add((y as u64).wrapping_mul(40_503))
+			.wrapping_mul(6_364_136_223_846_793_005)
+			>> 33;
+		let base =
+			((x as u64 * 255 / w.max(1) as u64) + (y as u64 * 255 / h.max(1) as u64)) / 2;
+		image::Rgb([
+			(base.wrapping_add(n & 0x3f)) as u8,
+			(base.wrapping_add((n >> 6) & 0x3f)) as u8,
+			(base.wrapping_add((n >> 12) & 0x3f)) as u8,
+		])
+	});
+	let path = dir.join(format!("profile-{mp}mp.jpg"));
+	let mut file = std::fs::File::create(&path).unwrap();
+	let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut file, 92);
+	encoder.encode_image(&img).unwrap();
+	path
+}
+
 /// The per-test scratch guard: the workspace's one
 /// ([`common::test_env::TmpDir`], docs/dedup_2026-08-30.md 2.16) — kurji's
 /// copy had the same call shape and the same keep-on-panic rule, so the

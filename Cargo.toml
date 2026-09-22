@@ -189,3 +189,27 @@ debug = "line-tables-only"
 # unaffected, so a backtrace through it still carries file:line.
 [profile.dev.package.smuni]
 opt-level = 3
+
+# The decode chain behind every preview (`image` + the two hot readers +
+# the SIMD resize) and the C encoder it feeds: unoptimized, a 12 MP
+# photo's first rung costs **4.6 s** on the dev box's own binaries — 2.9 s
+# of it inside the JPEG decoder — and the upload's own probe decode 5.6 s
+# (`docs/kurji_planner.md`, "A cold derive's four seconds"). Same call as
+# `smuni` above, same reason: pure pixel crunching nobody steps through,
+# and the crate tests *and* the owner's own dev lane both ran the debug
+# build of it. `libwebp-sys` is C through `cc`, which reads the profile's
+# own opt-level — `-O0` until this line. Line tables are unaffected.
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.image-webp]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.zune-core]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fast_image_resize]
+opt-level = 3
+[profile.dev.package.libwebp-sys]
+opt-level = 3

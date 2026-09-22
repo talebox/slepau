@@ -350,6 +350,25 @@ counts one walk's asks — the precedent). **A fix child touches**
 while a derive runs), and — for a real fix at the source —
 `slepau/kurji/src/db/mod.rs`'s pre-warm.
 
+**Amendment (2026-09-22, the server half — measured, not read).** The
+3.5–4 s is the **codec**, and the multiplier is the dev profile: a dropped
+4032×3024 phone JPEG's `500_2` rung cost **4.58 s** (2.95 s decode, 1.46 s
+resample, 0.14 s encode) and its upload probe 4.84 s; with the decode chain
+at `opt-level = 3` in `[profile.dev]` (`Cargo.toml`) the same rung is
+1.14 s and the door's held answer **1.61 s**. The 480×300 PNG corpus this
+audit's harness seeded answers the same ask in **~12 ms** even before the
+change — the source fits the bound, so after `normalize` the request
+carries no size and the original stands in (its real webp build is 0.14 s
+in the background). The figure above was the owner's photos' shape, never
+the toy corpus.
+Method and tables: `docs/kurji_planner.md`, "A cold derive's four
+seconds"; the harnesses are `slepau/kurji`'s `profile_a_cold_derive` and
+`profile_a_fresh_drop` (`#[ignore]`d, `--ignored --nocapture`). Still open,
+measured: the resample and the phash are kurji's own monomorphizations of
+generic pixel code (a whole-profile `opt-level = 1` takes the rung to
+0.11 s — a dev-profile ruling, not a planner change), and an image's
+pre-warm still does not queue the tile's own `500_2` rung.
+
 ### FEEL-3 — every event re-derives the whole room
 
 **The path.** One keystroke makes a new `question` object

@@ -6,7 +6,7 @@ use std::{
 use common::utils::{DbError, LockRecover, LockedAtomic};
 use image::{DynamicImage, ImageFormat};
 use kurji::CACHE_FOLDER;
-use log::{error, info, warn};
+use log::{debug, error, info, warn};
 
 use crate::db::{
 	DB,
@@ -353,10 +353,17 @@ fn raster_pass_with(
 ) -> Converted {
 	let mut format = format_in;
 	let reused = decoded.is_some();
+	// Three instants, one `debug!`: the profile harness
+	// (`profile_a_cold_derive`) and a `RUST_LOG=kurji=debug` lane run both
+	// read where a cold derive's seconds go. Nothing is paid here at the
+	// default level beyond the clock reads.
+	let t_phase = std::time::Instant::now();
 	let mut img = match decoded {
 		Some(img) => img,
 		None => load_limited(path_in, format).map_err(|err| (_ref.clone(), err.into()))?,
 	};
+	let decode_ms = t_phase.elapsed();
+	let t_phase = std::time::Instant::now();
 
 	// Bake EXIF orientation in before anything else; probe dims are
 	// display-space, so downstream math never thinks about orientation
@@ -398,6 +405,8 @@ fn raster_pass_with(
 			img = resize(&img, tw, th).map_err(|err| (_ref.clone(), err.into()))?;
 		}
 	}
+	let resize_ms = t_phase.elapsed();
+	let t_phase = std::time::Instant::now();
 
 	if let Some(_type) = &v._type {
 		format = extract::raster_format(_type).ok_or_else(|| {
@@ -415,6 +424,18 @@ fn raster_pass_with(
 			.save_with_format(path_part, format)
 			.map_err(|err| (_ref.clone(), err.to_string().into()))?;
 	}
+	let encode_ms = t_phase.elapsed();
+	debug!(
+		"derive {_ref}: decode {} ms, resize {} ms, encode {} ms{}",
+		decode_ms.as_millis(),
+		resize_ms.as_millis(),
+		encode_ms.as_millis(),
+		if reused {
+			" (source already decoded)"
+		} else {
+			""
+		}
+	);
 
 	// The pass knows exactly what it just wrote: no re-decode to find out
 	// (the hardening plan's P6). Display-space by construction — the
@@ -1412,6 +1433,131 @@ mod test {
 	/// the test failed — see [`TmpDir`]. It also covers the early `return`s
 	/// below, which used to leak a folder every time a converter was absent.
 	fn temp_dir(name: &str) -> TmpDir { TmpDir::new("extract_test", name) }
+
+	/// **A cold derive's parts, measured** — the codec half of the
+	/// instrument behind `docs/kurji_planner.md`, "A cold derive's four
+	/// seconds" (the door's own half is `ends.rs`'s
+	/// `profile_a_fresh_drop`). Not a gate: the milliseconds are this box's,
+	/// and the split is the section's argument.
+	///
+	/// ```text
+	/// PROFILE_PHOTO=/some/photo.jpg \
+	///   cargo test -p kurji --lib profile_a_cold_derive -- --ignored --nocapture
+	/// ```
+	///
+	/// Without `PROFILE_PHOTO` it draws a deterministic JPEG (12 MP,
+	/// `PROFILE_MP` to change it), so the shape reproduces anywhere; the doc
+	/// names the corpus its own numbers came from. The drop door's own steps
+	/// are timed in order — the hash+meta, then the probe whose decode is
+	/// what gives a fresh record its phash — and then every rung of the
+	/// pre-warm's fan-out is built once through [`transcode`], the very call
+	/// the conversion service makes, with the phases [`raster_pass_with`]
+	/// logs caught off a local logger.
+	#[ignore = "a measurement, not a gate — `--ignored --nocapture` runs it"]
+	#[test]
+	fn profile_a_cold_derive() {
+		use std::time::Instant;
+		crate::test_env::init();
+		let dir = TmpDir::new_disk("derive_profile", "corpus");
+		let src = crate::test_env::profile_photo(&dir.path());
+
+		let t = Instant::now();
+		let mut meta = FileMeta::from_path(&src);
+		let hashed = t.elapsed();
+		let t = Instant::now();
+		meta.probe = probe::probe_path(&src, &meta._type, None).map(Box::new);
+		let probed = t.elapsed();
+		// The decode inside that probe, timed the same way (`decode_limited`
+		// is this crate's reader; the subtraction is the phash's own work)
+		let t = Instant::now();
+		let decoded = image::ImageReader::open(&src)
+			.unwrap()
+			.with_guessed_format()
+			.unwrap()
+			.decode()
+			.unwrap();
+		let decode_only = t.elapsed();
+		drop(decoded);
+		println!(
+			"\n== profile: {} — {}, {:.1} MB, {:?} =\n   the drop door: hash+meta {}, probe {} (decode {}, phash {})",
+			src.display(),
+			meta._type,
+			meta.size as f64 / 1e6,
+			meta.probe.as_ref().and_then(|p| p.dims()),
+			human(hashed),
+			human(probed),
+			human(decode_only),
+			human(probed.saturating_sub(decode_only)),
+		);
+
+		install_phases();
+		for (label, q) in [
+			("500_2", "type=image/webp&max=500_2"),
+			("1000_2", "type=image/webp&max=1000_2"),
+			("2000_2", "type=image/webp&max=2000_2"),
+		] {
+			let v = version(q);
+			let part = dir.join(format!("out-{label}.part"));
+			let out = dir.join(format!("out-{label}"));
+			std::fs::remove_file(&part).ok();
+			take_phases();
+			let t = Instant::now();
+			let r = transcode(
+				&meta,
+				&v,
+				&src,
+				&part,
+				&out,
+				VersionReference::default(),
+				1,
+				None,
+			);
+			let took = t.elapsed();
+			let bytes = r.as_ref().map(|(_, m, _)| m.size).unwrap_or(0);
+			println!(
+				"   {label}: {} -> {bytes} B   [{}]",
+				human(took),
+				take_phases().join(" ")
+			);
+		}
+	}
+
+	fn human(d: std::time::Duration) -> String {
+		if d.as_secs_f32() >= 1.0 {
+			format!("{:.2} s", d.as_secs_f32())
+		} else {
+			format!("{:.2} ms", d.as_secs_f32() * 1000.)
+		}
+	}
+
+	/// The phase line [`raster_pass_with`] logs at `debug!`, caught for the
+	/// report — the test binary installs no logger, and the split is the
+	/// whole answer this harness exists to print.
+	static PHASES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+	fn install_phases() {
+		use common::utils::MutexRecover;
+		struct Catch;
+		impl log::Log for Catch {
+			fn enabled(&self, m: &log::Metadata) -> bool { m.level() <= log::Level::Debug }
+			fn log(&self, r: &log::Record) { PHASES.mlock().push(r.args().to_string()); }
+			fn flush(&self) {}
+		}
+		log::set_boxed_logger(Box::new(Catch)).ok();
+		log::set_max_level(log::LevelFilter::Debug);
+	}
+
+	/// Everything the phase logger has caught since the last drain — the
+	/// `derive …` lines only, so a dependency's own debug chatter can never
+	/// read as a phase.
+	fn take_phases() -> Vec<String> {
+		use common::utils::MutexRecover;
+		PHASES
+			.mlock()
+			.drain(..)
+			.filter(|l| l.starts_with("derive "))
+			.collect()
+	}
 
 	/// The hardening plan's P6: a build reads its source once and decodes
 	/// it once. The record already carries the bytes' hash, so nothing

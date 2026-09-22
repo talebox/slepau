@@ -21,7 +21,12 @@
  *   or the correlation (`near` word seed) with the cut the person drags.
  *   `correlation_of` shapes it off the landed set — one ask's worth,
  *   never another ask — and in `words` mode the bar is greyed and inert
- *   (`Correlation.svelte`).
+ *   (`Correlation.svelte`). The ask stays one: the bar's *shape* is the
+ *   word's own membership over the whole box, and the rest of the
+ *   question folds over it out of the question's **wordless** sweep
+ *   (`field_of`/`wordless`) — out-of-field hits dimmed, the cut's own kept
+ *   side tinted, and the line's second population (`kept_in`) saying what
+ *   the question leaves.
  * - **Three detents, named by outcome** — for the *scored* strips (a
  *   label, a person, an event, the shelf). The sweep prices every chosen
  *   scored chip cumulatively at `certain`/`likely`/`maybe`; `detent_row`
@@ -35,7 +40,7 @@
  * `strips_from` shapes one sweep, `chip_ids` and `resolve_rows` are the
  * joins the hover paints and the resolve readout are made of.
  */
-import { q_key, question_key } from "./engine.js"
+import { q_key, question_key, sweep } from "./engine.js"
 import { bar_of } from "./correlation.js"
 import {
 	CLOCKS,
@@ -63,6 +68,7 @@ import {
 	make_filter,
 	near_cut,
 	near_word,
+	toggle_filter,
 	widens,
 	word_of,
 } from "./views.js"
@@ -350,6 +356,39 @@ const name_reader = (snap) => {
  * handed a new identity every render. */
 const NO_SET = new Map()
 
+/** The question's own field, as the ids it left — what the rest of the
+ * question keeps, and the only thing the bar's fold reads (`correlation.js`
+ * option (b)). One Set per sweep, and a sweep's identity is the question's
+ * (the engine memoizes one sweep per question), so every frame of a drag
+ * hands the bar's memos the *same* set and nothing re-buckets. `null` when
+ * there is no sweep yet: no field is an invisible fold, never a guess. */
+const FIELDS = new WeakMap()
+const field_of = (sw) => {
+	if (!sw?.ids) return null
+	let got = FIELDS.get(sw)
+	if (!got) FIELDS.set(sw, (got = new Set(sw.ids)))
+	return got
+}
+
+/** The field the Words bar folds over: the question **without its words** —
+ * every other dimension's own answer. It is swept here, not read off the
+ * question's sweep, because the *word's own cut* is part of that question
+ * (`engine.js`'s near membership floors at `near_cut`): folding it would
+ * make the field move with the cut, so every hit would flicker in and out
+ * as the finger passed it. Wordless, the sweep's key cannot move while a
+ * cut is dragged — the engine's memo answers (a Map lookup), and the cut
+ * changes no mark on the bar. `near_cut`'s own dimming is the tint's job
+ * (`Correlation.svelte`), never the fold's. */
+const WORDLESS = new WeakMap()
+const wordless = (question) => {
+	let got = WORDLESS.get(question)
+	if (got) return got
+	let m = question?.membership
+	for (const { filter } of filters_of(question?.membership)) if (is_word_filter(filter)) m = toggle_filter(m, filter)
+	WORDLESS.set(question, (got = { ...question, membership: m }))
+	return got
+}
+
 /** The fold itself — pure, so a memo hit and a cold run are one answer. */
 export function strips_cold(sw, offer, question, sel = {}, snap = null) {
 	const { vocabulary = [], machines = [], people = [] } = offer ?? {}
@@ -360,6 +399,10 @@ export function strips_cold(sw, offer, question, sel = {}, snap = null) {
 	const settling = sw?.settling ?? []
 
 	const srow = (dim, word) => sw?.strips?.get(dim)?.get(word)
+	// The bar's fold, over the question's other dimensions only (see
+	// `wordless`) — cut-independent by construction, so dragging the cut
+	// changes no mark on the bar.
+	const field = snap && question ? field_of(sweep(snap, wordless(question))) : null
 	const chosen_here = (f) => !!find_filter(membership, f)
 	const chip = (filter, label, extra = {}) => {
 		const dim = dimension_of(filter)
@@ -450,7 +493,13 @@ export function strips_cold(sw, offer, question, sel = {}, snap = null) {
 	 *
 	 * The line says what the mode includes: the bar's own cut over the
 	 * word's hits (`kept of hits`), or the librarian's words scoped to the
-	 * rest of the question, of the corpus — every chip's grammar. */
+	 * rest of the question, of the corpus — every chip's grammar.
+	 *
+	 * The bar's shape is that map's own, over the *whole* box, so the rest
+	 * of the question is folded over it here, from the sweep already in
+	 * hand (`field_of`): out-of-field cells and ticks dim, and the line
+	 * says a second population (`in_question`) when there is a rest to
+	 * fold — never when the word is the whole question. */
 	const correlation_of = (tok) => {
 		const mode = tok.filter?.type === "near" ? "bar" : "words"
 		const word = word_of(tok.filter)
@@ -461,14 +510,20 @@ export function strips_cold(sw, offer, question, sel = {}, snap = null) {
 			cut,
 			word,
 			name_of: name_reader(snap),
+			field,
 		})
 		const corpus = snap?.facts?.size ?? null
+		// The fold's second population, said only when the question holds
+		// anything besides this word: alone, the field *is* the word, and the
+		// number would be a tautology (`correlation.js`'s `line_of`).
+		const others = filters_of(membership).some(({ filter }) => filter_key(filter) !== tok.key)
 		return {
 			...row,
 			mode,
 			cut,
 			bar,
 			corpus,
+			in_question: mode === "bar" && others ? bar.kept_in : null,
 			line: mode === "bar" ? { n: bar.kept, of: bar.hits } : { n: row.detents[0].n, of: corpus },
 		}
 	}
@@ -477,8 +532,12 @@ export function strips_cold(sw, offer, question, sel = {}, snap = null) {
 	const persons = vocabulary_of(vocabulary, "person")
 	const labels = vocabulary_of(vocabulary, "label")
 	// Idle, the vocab row offers what no other strip does (events);
-	// typing searches the whole vocabulary.
-	const hits = q ? matching([...labels, ...persons, ...events], q) : events
+	// typing searches the whole vocabulary — by the word being typed *now*
+	// (the text is the question's words, so the needle is its last token,
+	// never the whole string: `receipts iceland` matches nothing and the row
+	// would sit on its empty-result sentence forever).
+	const typed = q.split(/[,\s]+/).filter(Boolean).at(-1) ?? ""
+	const hits = typed ? matching([...labels, ...persons, ...events], typed) : events
 
 	// A folded strip's readout: every word of the dimension at its scoped
 	// count — the *share* of what the rest of the question left standing.

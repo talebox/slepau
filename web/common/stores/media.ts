@@ -25,6 +25,19 @@ const drop_of = (v: Drop) => ("file" in v ? v : { file: v, path: "" })
 const path_headers = (path?: string) =>
 	path ? { "X-Path": encodeURIComponent(path) } : {}
 
+/** One drop's own plan, beside its id — `X-Batch-Files`/`X-Batch-Bytes`,
+ * the two headers `dacru` announces a run's plan with and the box reads
+ * (`slepau/kurji/src/db/plans.rs`), so a browser drop's run row carries the
+ * same denominator a daemon run's does. Without them, the ingest card that
+ * opens after a reload drew two empty lanes for a run that had finished
+ * (owner, 2026-09-23). Zero is not a plan — the box drops it — so an
+ * unreadable size leaves the card saying "so far" instead of inventing a
+ * total. */
+const plan_headers = (drops: any) => ({
+	"X-Batch-Files": String(Array.isArray(drops) ? drops.length : 1),
+	"X-Batch-Bytes": String(batch_bytes(Array.isArray(drops) ? drops : [drops])),
+})
+
 const media = {
 	post: (v) =>
 		setStatus(
@@ -61,6 +74,7 @@ const media = {
 			({ file, path }: any, on_progress: any) =>
 				post_progress("/kurji/kurji", file, on_progress, {
 					"X-Batch": batch,
+					...plan_headers(drops),
 					...path_headers(path),
 				}).then((r: any) => {
 					landed += file_bytes(file)

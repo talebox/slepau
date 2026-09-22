@@ -30,6 +30,16 @@
 	 *   finger: `pointer-events: none`, one flat colour. The correlation
 	 *   means nothing for a literal word search, so this — not a mode —
 	 *   is the row's one untouched control.
+	 * - **The shape is the word's own; the rest of the question folds over
+	 *   it.** A word's scores were asked per filter, independent of every
+	 *   other chip (`snapshot.js`), so the bar draws the word's membership
+	 *   over the whole box — and the question's own field (`rail.js`'s
+	 *   `field_of`/`wordless`, off the question's *wordless* sweep) quiets
+	 *   what it does not keep — a mark's dimness is a function of the other
+	 *   chips alone, never of the cut, so a drag lights nothing up and puts
+	 *   nothing out — the kept side is the cut's own rule and the count
+	 *   line, nothing else. The line says both populations
+	 *   (`correlation.js`'s fold, option (b)).
 	 * - **The number behind the bar is allowed on screen *while a person
 	 *   is dragging it*.** A cut with no readout is a guess on an axis
 	 *   whose numbers are the whole point; at rest the count is the only
@@ -143,7 +153,11 @@
 	>
 		<span class="cells">
 			{#each bar.cells as c (c.i)}
-				<i class="cell" style={`--d:${bar.max ? c.n / bar.max : 0}`} />
+				<i
+					class="cell"
+					class:out={bar.fielded && c.n > 0 && c.inn === 0}
+					style={`--d:${bar.max ? c.n / bar.max : 0}`}
+				/>
 			{/each}
 		</span>
 		<span class="ticks">
@@ -152,7 +166,7 @@
 					<i
 						class="tick"
 						class:lifted={h.lifted}
-						class:kept={h.kept}
+						class:out={h.in === false}
 						style={`left:${h.score * 100}%`}
 						title={h.lifted ? `${h.id} — the name carries the word (${h.score.toFixed(2)})` : `${h.id} — ${h.score.toFixed(2)}`}
 					/>
@@ -167,61 +181,61 @@
 </div>
 
 <style>
-	/* One row, one height, always — idle or live (`docs/room.md` §4).
-	   The words strip is taller by 0.5em than a detent row was, and holds
-	   that height for every word, every mode, and no word at all. */
+	/* Three rows, one height, always — idle or live (`docs/room.md` §4):
+	   the words/bar pair as two full-width halves, the axis across the whole
+	   section below them, and the count under the axis it counts. The bar
+	   *is* the strip; sharing their row left it a 2 px sliver between the
+	   mode pair and the prose. */
 	.corr {
-		display: flex;
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		grid-template-areas:
+			"modes modes"
+			"axis axis"
+			"line line";
 		align-items: center;
 		gap: 0.35em;
-		height: 2.4em;
 		margin-top: 0.4em;
 		font-size: 0.72em;
 	}
 	.modes {
-		display: flex;
-		gap: 2px;
-		flex: 0 0 auto;
+		grid-area: modes;
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 0;
 	}
 	.m {
-		height: 1.9em;
+		height: 2.2em;
 		margin: 0;
 		padding: 0 0.45em;
-		border: 1px solid var(--border);
+		border: 0;
 		border-radius: 3px;
 		background: transparent;
-		/* both modes are live choices, so the unselected one wears the
-		   row's own text colour and edge — the same grammar the rail's
-		   order seg speaks. The hue is the mark, not the permission. */
-		color: inherit;
+		color: var(--text-muted);
 		font: inherit;
 		font-size: 1em;
 		cursor: pointer;
 	}
-	.m:not(:disabled):not(.on):hover {
+	.m:not(:disabled):hover {
 		color: var(--text-bright);
-		border-color: color-mix(in srgb, var(--sc, var(--links)) 45%, var(--border));
 	}
 	/* no word yet: there is no mode to choose, and the pair says so */
 	.m:disabled {
 		cursor: default;
 		opacity: 0.5;
 	}
+	/* selected: brighter, and nothing else — no outline, no ground */
 	.m.on {
-		border-color: color-mix(in srgb, var(--sc, var(--links)) 65%, transparent);
-		background: color-mix(in srgb, var(--sc, var(--links)) 20%, transparent);
+		background: transparent;
 		color: var(--text-bright);
 	}
 	.axis {
+		grid-area: axis;
 		position: relative;
-		flex: 1 1 auto;
-		/* the axis is the same slot idle and in word: with no word the line
-		   beside it is prose, and `min-width: 0` let it eat the axis to a
-		   2 px sliver (`docs/ui/audit_feel.md` §4, FEEL-7). 3em of this row's
-		   own type holds a real bar for the eye; the line gives way instead
-		   (it ellipsizes, `.line` below). */
-		min-width: 3em;
-		height: 1.5em;
+		/* its own row, so nothing competes for the width: the whole rail
+		   column is the bar's (`docs/ui/audit_feel.md` §4, FEEL-7 — whose
+		   3em floor this supersedes) */
+		height: 2.6em;
 		border: 1px solid var(--border);
 		border-radius: 3px;
 		background: var(--background);
@@ -248,6 +262,12 @@
 		flex: 1 1 0;
 		background: color-mix(in srgb, var(--sc, var(--links)) calc(7% + var(--d) * 78%), transparent);
 	}
+	/* a bucket the question's other dimensions drop entirely: the shape
+	   stays the word's (option (b)), so the cell fades rather than empties
+	   — and never as a function of the cut */
+	.cell.out {
+		opacity: 0.3;
+	}
 	.ticks {
 		position: absolute;
 		inset: 0;
@@ -255,8 +275,10 @@
 	/* per-hit dashes, only while a bucket is sparse enough to read
 	   (`correlation.js`'s TICK_MAX). A cosine tick is a muted dash; a
 	   name-literal lift is the colour table's gold (room.md §4), taller,
-	   because it is a different kind of claim. A tick the cut drops is
-	   dimmed — except a lifted one the door keeps whatever the cut. */
+	   because it is a different kind of claim. **One brightness always**:
+	   the cut is shown by the tint and the cut's own rule, never by
+	   re-lighting the dashes as it passes over them — a drag must not
+	   change a single mark it sweeps. */
 	.tick {
 		position: absolute;
 		bottom: 0;
@@ -270,8 +292,11 @@
 		height: 80%;
 		background: hsl(50 90% 60%);
 	}
-	.tick.kept {
-		opacity: 1;
+	/* a hit the question's *other* dimensions drop: dimmed, never gone — and
+	   the word's own cut is not one of those dimensions (`rail.js`'s
+	   `wordless`), so this is the same picture before and after a drag */
+	.tick.out {
+		opacity: 0.15;
 	}
 	/* the cut: the one bright vertical rule, dragging across the axis */
 	.cut {
@@ -283,14 +308,14 @@
 		background: var(--text-bright);
 		box-shadow: 0 0 0 1px color-mix(in srgb, var(--background) 70%, transparent);
 	}
-	/* The line is the row's one text slot: the mode's count at rest, the
-	   hint that there is nothing to count yet when no word is in hand.
-	   It gives room to the bar rather than pushing the row past the rail's
-	   floor — the hint is short enough to fit there, and the ellipsis is
-	   the guard for anything longer, never a spill past the strip. */
+	/* The strip's one text slot, at the modes' row end: the mode's count at
+	   rest, the hint that there is nothing to count yet when no word is in
+	   hand. The ellipsis is the guard at the rail's floor, never a spill
+	   past the strip. */
 	.line {
-		flex: 0 1 auto;
+		grid-area: line;
 		min-width: 0;
+		text-align: center;
 		font-style: normal;
 		color: var(--text-muted);
 		font-variant-numeric: tabular-nums;

@@ -42,6 +42,7 @@ import {
 	with_min,
 	with_near_cut,
 } from "./views.js"
+import { line_of } from "./correlation.js"
 
 // ── a hand-built snap, engine.test.js's idiom ────────────────────────────
 // Five records: gabab 400 · fabab 300 · dabab/habab 200 · babab 100.
@@ -453,13 +454,24 @@ test("a bar word is a near clause, and its row carries the cut the person dragge
 	assert.equal(words.correlation.cut, 0.5)
 	assert.equal(words.correlation.settling, false)
 	assert.deepEqual([words.correlation.bar.hits, words.correlation.bar.kept], [4, 2])
+	assert.equal(words.correlation.bar.fielded, true, "the sweep's own field is folded")
+	assert.equal(
+		words.correlation.bar.kept_in,
+		2,
+		"the word is the whole question: the field is its own cut, so everything kept is in",
+	)
+	assert.equal(
+		words.correlation.in_question,
+		null,
+		"and the line says no second population — it would be the same number twice",
+	)
 	assert.deepEqual(words.correlation.line, { n: 2, of: 4 }, "the cut includes two of four")
 	assert.deepEqual(
 		words.correlation.bar.cells.filter((c) => c.n).map((c) => [c.i, c.n, c.kept]),
 		[
-			[4, 1, 0],
 			[8, 1, 0],
-			[14, 2, 2],
+			[16, 1, 0],
+			[28, 2, 2],
 		],
 	)
 	// The two families land on their own kind: babab's name carries "dog"
@@ -467,10 +479,52 @@ test("a bar word is a near clause, and its row carries the cut the person dragge
 	// pure cosine at the same score cannot be told from it without the
 	// raw flag the door does not yet send. dabab carries no such name and
 	// is drawn as a plain cosine.
-	assert.deepEqual(words.correlation.bar.cells[14].ticks, [
-		{ id: "babab", score: 0.71, lifted: true, kept: true },
-		{ id: "dabab", score: 0.71, lifted: false, kept: true },
+	assert.deepEqual(words.correlation.bar.cells[28].ticks, [
+		{ id: "babab", score: 0.71, lifted: true, in: true, kept: true },
+		{ id: "dabab", score: 0.71, lifted: false, in: true, kept: true },
 	])
+})
+
+test("the bar's shape is the word's own, and the rest of the question folds over it", () => {
+	const near = with_near_cut(near_word("dog"), 0.5)
+	const membership = toggle_filter(
+		toggle_filter(empty_membership(), near),
+		make_filter("person", "anna"),
+	)
+	const set = new Map([
+		["babab", 0.71],
+		["dabab", 0.71],
+		["habab", 0.4],
+		["gabab", 0.2],
+	])
+	const snap = snap_of({ sets: [[filter_key(near), set]] })
+	const words = strip_of(rail_of(snap, Q({ membership })), "words")
+	const bar = words.correlation.bar
+	// anna is dabab and habab (`MARKS`), but habab's 0.5 mark sits under the
+	// sweep's own floor: the question is dabab alone, and the cut keeps
+	// babab and dabab — one kept hit is in the question and one is not,
+	// while the shape stays the word's own four hits.
+	assert.equal(bar.fielded, true)
+	assert.deepEqual([bar.hits, bar.hits_in, bar.kept, bar.kept_in], [4, 1, 2, 1])
+	assert.equal(words.correlation.in_question, 1)
+	assert.equal(line_of(words.correlation), "2 of 4 kept, 1 in the question")
+	assert.deepEqual(
+		bar.cells.filter((c) => c.n).map((c) => [c.i, c.n, c.inn]),
+		[
+			[8, 1, 0],
+			[16, 1, 0],
+			[28, 2, 1],
+		],
+		"the word's own shape, with the field counted inside each cell",
+	)
+	assert.deepEqual(
+		bar.cells[28].ticks.map((h) => [h.id, h.in]),
+		[
+			["babab", false],
+			["dabab", true],
+		],
+		"the lifted hit is the one the question drops",
+	)
 })
 
 test("in words mode the bar keeps its last landed picture, greyed and inert", () => {

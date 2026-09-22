@@ -14,18 +14,19 @@ import {
 	line_of,
 } from "./correlation.js"
 
-// ── the axis: 0 … 1 in cells of 0.05 ─────────────────────────────────────
+// ── the axis: 0 … 1 in cells of 0.025 ────────────────────────────────────
 
 test("the buckets span 0…1, and a boundary belongs to the cell above", () => {
-	assert.equal(BUCKET, 0.05)
-	assert.equal(CELLS, 20)
+	assert.equal(BUCKET, 0.025)
+	assert.equal(CELLS, 40)
 	assert.equal(cell_of(0), 0, "the axis' own zero is its own cell")
-	assert.equal(cell_of(0.049), 0)
-	assert.equal(cell_of(0.05), 1, "exactly on a boundary is the upper bucket")
-	assert.equal(cell_of(0.95), 19)
-	assert.equal(cell_of(0.999), 19)
-	assert.equal(cell_of(1), 19, "a cosine of exactly 1 is in the last cell, never off the end")
-	assert.equal(cell_of(2), 19, "and a model that answers above 1 is clamped, not dropped")
+	assert.equal(cell_of(0.024), 0, "the first bucket")
+	assert.equal(cell_of(0.049), 1)
+	assert.equal(cell_of(0.05), 2, "exactly on a boundary is the upper bucket")
+	assert.equal(cell_of(0.95), 38)
+	assert.equal(cell_of(0.999), 39)
+	assert.equal(cell_of(1), 39, "a cosine of exactly 1 is in the last cell, never off the end")
+	assert.equal(cell_of(2), 39, "and a model that answers above 1 is clamped, not dropped")
 	assert.equal(cell_of(-0.4), 0, "a negative cosine never arrives; it must not index backwards")
 })
 
@@ -37,18 +38,18 @@ test("the distribution counts each bucket, hits in the map's own order", () => {
 		["d", 0.0],
 	])
 	const cells = distribution(scores)
-	assert.equal(cells.length, 20)
+	assert.equal(cells.length, 40)
 	assert.deepEqual(cells[0].hits.map((h) => h.id), ["d"], "0.0 sits in the zero cell")
-	assert.deepEqual(cells[1].hits.map((h) => h.id), ["c"])
-	assert.deepEqual(cells[12].hits.map((h) => h.id), ["a"], "0.62 ∈ [0.60, 0.65)")
-	assert.deepEqual(cells[11].hits.map((h) => h.id), ["b"], "0.58 ∈ [0.55, 0.60)")
-	for (const i of [2, 3, 9, 13, 19]) assert.deepEqual(cells[i].hits, [])
-	assert.deepEqual(cells[19], { i: 19, lo: 19 * BUCKET, hi: 1, hits: [] }, "the last cell closes at 1")
+	assert.deepEqual(cells[2].hits.map((h) => h.id), ["c"])
+	assert.deepEqual(cells[24].hits.map((h) => h.id), ["a"], "0.62 ∈ [0.600, 0.625)")
+	assert.deepEqual(cells[23].hits.map((h) => h.id), ["b"], "0.58 ∈ [0.575, 0.600)")
+	for (const i of [1, 3, 9, 25, 39]) assert.deepEqual(cells[i].hits, [])
+	assert.deepEqual(cells[39], { i: 39, lo: 39 * BUCKET, hi: 1, hits: [] }, "the last cell closes at 1")
 })
 
 test("an empty map is an empty bar, not a hole", () => {
 	const bar = bar_of(new Map())
-	assert.equal(bar.cells.length, 20)
+	assert.equal(bar.cells.length, 40)
 	assert.equal(bar.hits, 0)
 	assert.equal(bar.kept, 0)
 	assert.equal(bar.max, 0)
@@ -59,9 +60,9 @@ test("an empty map is an empty bar, not a hole", () => {
 test("a single hit is one tick, one cell, the whole height", () => {
 	const bar = bar_of(new Map([["only", 0.31]]))
 	assert.deepEqual([bar.hits, bar.kept, bar.max], [1, 1, 1])
-	assert.equal(bar.cells[6].n, 1)
-	assert.deepEqual(bar.cells[6].ticks, [{ id: "only", score: 0.31, lifted: false, kept: true }])
-	assert.equal(bar.cells[5].ticks, null, "an empty cell draws no ticks")
+	assert.equal(bar.cells[12].n, 1)
+	assert.deepEqual(bar.cells[12].ticks, [{ id: "only", score: 0.31, lifted: false, in: true, kept: true }])
+	assert.equal(bar.cells[10].ticks, null, "an empty cell draws no ticks")
 })
 
 // ── the cut: inclusive at its own value ──────────────────────────────────
@@ -95,8 +96,8 @@ test("the bar's kept count and its ticks count the same thing", () => {
 			.sort(),
 		["a", "b"],
 	)
-	assert.equal(bar.cells[14].kept, 1, "0.70's cell: one of its hits is in")
-	assert.equal(bar.cells[13].kept, 0)
+	assert.equal(bar.cells[28].kept, 1, "0.70's cell: one of its hits is in")
+	assert.equal(bar.cells[27].kept, 0)
 })
 
 // ── the two families ─────────────────────────────────────────────────────
@@ -122,9 +123,9 @@ test("a detected literal is kept at any cut — the door keeps it whatever the c
 		name_of: (id) => names.get(id),
 	})
 	assert.equal(bar.kept, 2, "the name hit and the strong cosine; not the weak name hit")
-	assert.deepEqual(bar.cells[12].ticks[0], { id: "a", score: 0.61, lifted: true, kept: true })
-	assert.equal(bar.cells[6].ticks[0].lifted, false, "0.3 with the word in the name: undetectably weak")
-	assert.equal(bar.cells[6].ticks[0].kept, false, "and the client says so rather than guessing")
+	assert.deepEqual(bar.cells[24].ticks[0], { id: "a", score: 0.61, lifted: true, in: true, kept: true })
+	assert.equal(bar.cells[12].ticks[0].lifted, false, "0.3 with the word in the name: undetectably weak")
+	assert.equal(bar.cells[12].ticks[0].kept, false, "and the client says so rather than guessing")
 })
 
 test("a record the door never answered draws nothing at all", () => {
@@ -144,10 +145,10 @@ test("a bucket at TICK_MAX draws ticks; one more and it is density alone", () =>
 	const bar_at = bar_of(at)
 	const bar_over = bar_of(over)
 	assert.equal(TICK_MAX, 8)
-	assert.equal(bar_at.cells[10].ticks.length, 8)
-	assert.equal(bar_at.cells[10].n, 8)
-	assert.equal(bar_over.cells[10].ticks, null, "nine hits in a cell read as a shape")
-	assert.equal(bar_over.cells[10].n, 9, "the density is still counted")
+	assert.equal(bar_at.cells[20].ticks.length, 8)
+	assert.equal(bar_at.cells[20].n, 8)
+	assert.equal(bar_over.cells[20].ticks, null, "nine hits in a cell read as a shape")
+	assert.equal(bar_over.cells[20].n, 9, "the density is still counted")
 	assert.equal(bar_over.max, 9, "and it is what the colour ramp reads")
 })
 
@@ -235,20 +236,113 @@ test("the analysis belongs to its word: another word re-reads the names", () => 
 	const reader = (id) => names.get(id)
 	const as_guitar = bar_of(scores, { cut: 0, word: "guitar", name_of: reader })
 	const as_taverna = bar_of(scores, { cut: 0, word: "taverna", name_of: reader })
-	assert.equal(as_guitar.cells[14].ticks[0].lifted, true, "the name carries `guitar`")
-	assert.equal(as_taverna.cells[14].ticks[0].lifted, false, "and not `taverna`")
+	assert.equal(as_guitar.cells[28].ticks[0].lifted, true, "the name carries `guitar`")
+	assert.equal(as_taverna.cells[28].ticks[0].lifted, false, "and not `taverna`")
 })
 
 test("the analysis belongs to its reader: a new name-reader is a new bar", () => {
 	const scores = new Map([["a", 0.7]])
 	const as_guitar = bar_of(scores, { cut: 0, word: "guitar", name_of: () => "guitar_take.jpg" })
 	const as_nothing = bar_of(scores, { cut: 0, word: "guitar", name_of: () => "taverna.jpg" })
-	assert.equal(as_guitar.cells[14].ticks[0].lifted, true)
-	assert.equal(as_nothing.cells[14].ticks[0].lifted, false, "the reader's own names rule")
+	assert.equal(as_guitar.cells[28].ticks[0].lifted, true)
+	assert.equal(as_nothing.cells[28].ticks[0].lifted, false, "the reader's own names rule")
 })
 
 test("a cut under a finger is shown before the count it makes", () => {
 	assert.equal(line_of(BAR_ROW, { drag: 0.42 }), "0.42 · 9 of 11 kept")
 	// at rest there is no number at all — the count is the only readout
 	assert.equal(line_of(BAR_ROW, { drag: null }), "9 of 11 kept")
+})
+
+// ── option (b): the question's field folds over the word's own shape ─────
+// A word's scores were asked per filter, independent of every other chip
+// (`snapshot.js`), so the bar *is* the word's membership over the whole
+// box. The rest of the question is already in hand (`rail.js`'s `field_of`,
+// off the sweep), and it folds on top: dimmed, never subtracted — the shape
+// a finger is dragging must not change under it.
+
+test("a field marks what the question keeps, and leaves the shape alone", () => {
+	const scores = new Map([
+		["in1", 0.7],
+		["out1", 0.7],
+		["out2", 0.2],
+	])
+	const field = new Set(["in1"])
+	const plain = bar_of(scores, { cut: 0.5 })
+	const folded = bar_of(scores, { cut: 0.5, field })
+	assert.equal(folded.fielded, true)
+	assert.deepEqual([folded.hits, folded.hits_in, folded.kept, folded.kept_in], [3, 1, 2, 1])
+	assert.deepEqual(
+		folded.cells.filter((c) => c.n).map((c) => [c.i, c.n, c.kept]),
+		plain.cells.filter((c) => c.n).map((c) => [c.i, c.n, c.kept]),
+		"the word's own shape, cell for cell — only the field's overlay differs",
+	)
+	assert.deepEqual(
+		folded.cells.filter((c) => c.n).map((c) => [c.i, c.inn]),
+		[
+			[8, 0],
+			[28, 1],
+		],
+		"and the field's own count per cell: 0.2 is nobody's, 0.7 is half the question's",
+	)
+	assert.deepEqual(
+		folded.cells[28].ticks.map((h) => [h.id, h.in]),
+		[
+			["in1", true],
+			["out1", false],
+		],
+	)
+	assert.equal(folded.cells[8].ticks[0].in, false, "0.2's hit is outside the field too")
+})
+
+test("no field is an invisible fold, and a field that keeps nothing still draws", () => {
+	const scores = new Map([
+		["a", 0.7],
+		["b", 0.2],
+	])
+	const plain = bar_of(scores, { cut: 0 })
+	assert.equal(plain.fielded, false)
+	assert.deepEqual([plain.hits_in, plain.kept_in], [plain.hits, plain.kept])
+	assert.ok(plain.cells.every((c) => c.inn === c.n))
+	assert.ok(plain.cells.flatMap((c) => c.ticks ?? []).every((h) => h.in === true))
+
+	const nothing = bar_of(scores, { cut: 0, field: new Set() })
+	assert.equal(nothing.fielded, true)
+	assert.deepEqual([nothing.hits, nothing.hits_in, nothing.kept_in], [2, 0, 0])
+	assert.equal(nothing.cells[28].n, 1, "the word's own shape is still the shape")
+})
+
+test("the field belongs to the bar's memos: one set is one answer, a new set none", () => {
+	const scores = new Map([
+		["a", 0.7],
+		["b", 0.2],
+	])
+	const field = new Set(["a"])
+	const hot = bar_of(scores, { cut: 0.5, field })
+	assert.equal(bar_of(scores, { cut: 0.5, field }), hot, "a drag's frames hand one set")
+	assert.notEqual(
+		bar_of(scores, { cut: 0.5, field: new Set(["a"]) }),
+		hot,
+		"a new set is read again",
+	)
+	// a far cut, the same field: the fold is re-read, never re-bucketed wrong
+	assert.deepEqual(
+		bar_of(scores, { cut: 0.1, field }),
+		bar_of(new Map(scores), { cut: 0.1, field: new Set(["a"]) }),
+		"and a cold run agrees",
+	)
+})
+
+test("the line says the second population only when there is one", () => {
+	assert.equal(line_of(BAR_ROW), "9 of 11 kept", "no field: the word's own number alone")
+	assert.equal(
+		line_of({ ...BAR_ROW, in_question: 7 }),
+		"9 of 11 kept, 7 in the question",
+		"the word's number, then what the question leaves of it",
+	)
+	assert.equal(
+		line_of({ ...BAR_ROW, in_question: 7 }, { drag: 0.42 }),
+		"0.42 · 9 of 11 kept, 7 in the question",
+	)
+	assert.equal(line_of({ ...BAR_ROW, in_question: null }), "9 of 11 kept")
 })

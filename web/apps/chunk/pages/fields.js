@@ -85,8 +85,16 @@ export const rejection_of = (reason, { retried = false } = {}) => {
  * yet: the create's draft, when it is *this* note's (`store.js`'s
  * `actions.chunks.new`). `undefined` for any other note — an id is a
  * proquint nobody else has.
+ *
+ * **Two absences are not a match.** `draft?.id === id` alone was true when
+ * the editor had neither a draft nor an id (a fresh editor before the
+ * route settles), and it walked straight into `draft.fields` —
+ * `TypeError: can't access property "fields", draft is undefined`, thrown
+ * out of the editor's own reactive seed (owner, 2026-09-23). A real draft
+ * and a real id, or nothing.
  */
-export const seed_of = (draft, id) => (draft?.id === id ? draft.fields : undefined)
+export const seed_of = (draft, id) =>
+	draft && id != null && draft.id === id ? draft.fields : undefined
 
 /** A parent chip's words: the id, and the title when some row has told us one */
 export const chip_label = (id, titles) => ({ id, title: titles?.get(id) ?? undefined })

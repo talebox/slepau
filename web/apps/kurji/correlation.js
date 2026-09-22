@@ -19,9 +19,9 @@
  *
  * Three rules it keeps, all of them honesty rules:
  *
- * - **The buckets span 0 … 1, nineteen [i·0.05, (i+1)·0.05) and a last
- *   cell that has to hold 1.0** — a cosine of exactly 1 and a bucket
- *   boundary of exactly 0.05 each land in the cell above, so no hit is
+ * - **The buckets span 0 … 1, thirty-nine [i·0.025, (i+1)·0.025) and a
+ *   last cell that has to hold 1.0** — a cosine of exactly 1 and a bucket
+ *   boundary of exactly 0.025 each land in the cell above, so no hit is
  *   ever dropped by rounding.
  * - **A hit the door never answered is not a hit.** lanli returns a row
  *   only when it has a vector and a positive score (`near.rs:660`); a
@@ -39,8 +39,23 @@
  * **The cut moves; the analysis does not.** A drag asks for a new bar
  * every frame (FEEL-3), and every one of those frames bucketed the same
  * hits and folded the same names again. `bar_of` now pays that part once
- * per `(scores, word, name-reader)` and the cut is the only thing a frame
- * re-reads — the count, the kept flags and the memo's own key.
+ * per `(scores, word, name-reader, field)` and the cut is the only thing a
+ * frame re-reads — the count, the kept flags and the memo's own key.
+ *
+ * **The shape is the word's own; the field folds over it** (option (b),
+ * 2026-09-23). The ask behind the scores is per filter and independent of
+ * the rest of the question (`snapshot.js` asked the widest floor,
+ * `lanli_clause`), so the distribution is the word's membership over the
+ * *whole box* — never re-cut by a filter the person did not touch. The
+ * rest of the question is already in hand: the sweep's own `ids`
+ * (`engine.js`), passed as `field`, a `Set`. Every hit carries `in`, every
+ * cell `inn`, and the bar `fielded`, `hits_in` and `kept_in` — what the
+ * question leaves of the word. No field is an **invisible fold** (`in` is
+ * true everywhere, `kept_in === kept`), and a field that excludes
+ * everything leaves the shape standing and only dims it: the bar a person
+ * is dragging must not change under the finger. The field joins both memo
+ * keys by identity (`set_id`), so a drag frame re-reads no bucket and no
+ * name for it.
  *
  * **Ticks stop at scale on purpose.** A bucket of two hits is two
  * facts; a bucket of forty is a shape, and forty dashes at six pixels
@@ -58,13 +73,15 @@
  */
 import { count_word } from "./views.js"
 
-/** The bucket width the owner named: 0.05, tune later. Twenty cells
- * over the cosine axis 0 … 1. */
-export const BUCKET = 0.05
+/** The bucket width: 0.025 — forty cells over the cosine axis 0 … 1.
+ * The bar is a full rail row now, so the finer the bucket the more of the
+ * distribution it can show; `TICK_MAX` still caps the hits a cell draws as
+ * individual ticks. */
+export const BUCKET = 0.025
 
 /** How many cells one whole bar holds — `round(1 / BUCKET)`, pinned so
  * the last cell can hold a score of exactly 1. */
-export const CELLS = 20
+export const CELLS = 40
 
 /** A bucket at or under this many hits draws them as individual ticks;
  * past it the bucket is density alone (`docs/room.md` §4). */
@@ -178,38 +195,65 @@ const name_id = (fn) => {
 	if (!id) NAME_IDS.set(fn, (id = ++name_seq))
 	return id
 }
-const analysis_of = (scores, width, word, name_of) => {
+/** The same for the field set: it is part of what the analysis and the bar
+ * read, so its identity is part of their keys — `rail.js` hands one Set per
+ * sweep, so a drag's frames are one key and never a re-bucket. */
+const SET_IDS = new WeakMap()
+let set_seq = 0
+const set_id = (set) => {
+	if (!set) return 0
+	let id = SET_IDS.get(set)
+	if (!id) SET_IDS.set(set, (id = ++set_seq))
+	return id
+}
+const analysis_of = (scores, width, word, name_of, field) => {
 	let per = ANALYSES.get(scores)
 	if (!per) ANALYSES.set(scores, (per = new Map()))
-	const sig = `${width}\u0000${word}\u0000${name_id(name_of)}`
+	const sig = `${width}\u0000${word}\u0000${name_id(name_of)}\u0000${set_id(field)}`
 	const got = per.get(sig)
 	if (got) return got
 	const cells = distribution(scores, width)
-	for (const cell of cells)
-		for (const h of cell.hits)
+	let hits_in = 0
+	for (const cell of cells) {
+		cell.inn = 0
+		for (const h of cell.hits) {
 			h.lifted = is_lifted(h.score, word, name_of ? name_of(h.id) : "")
-	const out = { cells, hits: [...scores].length, max: cells.reduce((m, c) => Math.max(m, c.hits.length), 0) }
+			// The field's own fold: no field at all keeps every hit.
+			h.in = field ? field.has(h.id) : true
+			if (h.in) {
+				hits_in++
+				cell.inn++
+			}
+		}
+	}
+	const out = {
+		cells,
+		hits: [...scores].length,
+		hits_in,
+		max: cells.reduce((m, c) => Math.max(m, c.hits.length), 0),
+	}
 	per.set(sig, out)
 	if (per.size > ANALYSIS_MAX) per.delete(per.keys().next().value)
 	return out
 }
 
-export function bar_of(scores, { cut = 0, width = BUCKET, word = "", name_of } = {}) {
+export function bar_of(scores, { cut = 0, width = BUCKET, word = "", name_of, field } = {}) {
 	const map = scores ?? EMPTY_SCORES
 	let memo = BARS.get(map)
 	if (!memo) BARS.set(map, (memo = new Map()))
-	const sig = `${cut}\u0000${width}\u0000${word}\u0000${name_id(name_of)}`
+	const sig = `${cut}\u0000${width}\u0000${word}\u0000${name_id(name_of)}\u0000${set_id(field)}`
 	const hit = memo.get(sig)
 	if (hit) {
 		memo.delete(sig)
 		memo.set(sig, hit)
 		return hit
 	}
-	const analysis = analysis_of(map, width, word, name_of)
+	const analysis = analysis_of(map, width, word, name_of, field)
 	const cells = []
 	let kept_total = 0
+	let kept_in = 0
 	for (const c of analysis.cells) {
-		const cell = { i: c.i, lo: c.lo, hi: c.hi, n: c.hits.length, kept: 0, ticks: null }
+		const cell = { i: c.i, lo: c.lo, hi: c.hi, n: c.hits.length, inn: c.inn, kept: 0, ticks: null }
 		if (cell.n && cell.n <= TICK_MAX) cell.ticks = []
 		for (const h of c.hits) {
 			// The arithmetic cut (`at_cut`, the `>=` in one place), then the
@@ -218,12 +262,23 @@ export function bar_of(scores, { cut = 0, width = BUCKET, word = "", name_of } =
 			if (kept) {
 				kept_total++
 				cell.kept++
+				if (h.in) kept_in++
 			}
-			if (cell.ticks) cell.ticks.push({ id: h.id, score: h.score, lifted: h.lifted, kept })
+			if (cell.ticks)
+				cell.ticks.push({ id: h.id, score: h.score, lifted: h.lifted, in: h.in, kept })
 		}
 		cells.push(cell)
 	}
-	const out = { cells, hits: analysis.hits, kept: kept_total, max: analysis.max, cut }
+	const out = {
+		cells,
+		hits: analysis.hits,
+		hits_in: analysis.hits_in,
+		kept: kept_total,
+		kept_in,
+		fielded: !!field,
+		max: analysis.max,
+		cut,
+	}
 	memo.set(sig, out)
 	if (memo.size > BAR_MAX) memo.delete(memo.keys().next().value)
 	return out
@@ -242,6 +297,12 @@ export const ASKING = "… asking"
  * (of the box). The numbers stay numbers (`count_word`); the words are the
  * mode's, so the two readouts can never be mistaken for each other.
  *
+ * And when the question holds anything besides the word, the bar's line
+ * carries the fold's **second population**: `row.in_question` is how many
+ * of the kept the rest of the question leaves, so the line reads
+ * `9 of 11 kept, 7 in the question` — the word's own number, then what the
+ * question does to it (`rail.js`'s `correlation_of`).
+ *
  * `drag` is the cut to show while a finger is on the axis (a cut with no
  * readout is a guess about which way is tighter) — `null` at rest.
  */
@@ -253,7 +314,11 @@ export const line_of = (
 	if (row.settling) return ASKING
 	const bar = row.bar ?? { kept: 0, hits: 0 }
 	const bar_line = `${count(bar.kept)} of ${count(bar.hits)} kept`
-	if (row.mode === "bar") return drag == null ? bar_line : `${drag.toFixed(2)} · ${bar_line}`
+	// what the rest of the question leaves of the kept — a second
+	// population, said beside the word's own (never instead of it)
+	const rest = row.in_question == null ? "" : `, ${count(row.in_question)} in the question`
+	if (row.mode === "bar")
+		return drag == null ? `${bar_line}${rest}` : `${drag.toFixed(2)} · ${bar_line}${rest}`
 	if (row.line?.n == null || row.line?.of == null) return ASKING
 	return `${count(row.line.n)} of ${count(row.line.of)} in the words`
 }

@@ -2,11 +2,13 @@
 	/**
 	 * **One bar, two lanes** (`docs/ingest_status.md` §4b) — split out of
 	 * `apps/kurji/Ingest.svelte` so every card that draws a run's wait
-	 * draws the same bar: the file lane on top as dashes, the byte lane
-	 * below as ground, each filling left→right against its own total, with
-	 * the numbers inside at the two ends. The point is the *divergence*:
-	 * four thousand small files race the file lane while the byte lane
-	 * crawls, and one big video does the reverse.
+	 * draws the same bar: **the two lanes share the whole box** — the byte
+	 * lane's ground under the file lane's dashes, both filling the full
+	 * height, each left→right against its own total, with the numbers
+	 * inside at the two ends. They are told apart by *weight*, never by a
+	 * split or a second colour. The point is the *divergence*: four
+	 * thousand small files race the file lane while the byte lane crawls,
+	 * and one big video does the reverse.
 	 *
 	 * A lane is a shape, not a number: `{frac, label}` — `frac` the
 	 * `0…1` it fills, `label` the words at its end. `apps/kurji/ingest.js`'s
@@ -21,8 +23,8 @@
 </script>
 
 <div class="bar">
-	<i class="lane files" style={`--fill: ${files.frac * 100}%`} />
 	<i class="lane bytes" style={`--fill: ${bytes.frac * 100}%`} />
+	<i class="lane files" style={`--fill: ${files.frac * 100}%`} />
 	<span class="end files">{files.label}</span>
 	<span class="end bytes">{bytes.label}</span>
 </div>
@@ -47,43 +49,27 @@
 		--bytes-end: 12ch;
 	}
 
-	/* the hairline the two lanes share: without it, two low-alpha fills in
-	   one box read as one bar, not a top and a bottom */
-	.bar::before {
-		content: "";
-		position: absolute;
-		z-index: 1;
-		left: 0;
-		right: 0;
-		top: 50%;
-		border-top: 1px solid var(--border);
-		opacity: 0.7;
-		pointer-events: none;
-	}
-
 	/* The fills stay low-alpha and leave the numbers readable where they run
-	   under them (§4b) — 1px dashes every 3px for the file lane, a solid
+	   under them (§4b) — 2px dashes every 5px for the file lane, a solid
 	   ground for the byte lane — and they never wear a colour of their own:
 	   the strip's hue, the rail's own (`Correlation.svelte`'s `--sc`), falls
-	   back to links outside the rail. */
+	   back to links outside the rail. **Both lanes are the whole box** (the
+	   owner's own words: two bars in the same space, not one above the
+	   other), so the ground is drawn first and the dashes ride over it. */
 	.lane {
 		position: absolute;
-		left: 0;
+		inset: 0;
 		width: var(--fill, 0%);
 	}
+	.lane.bytes {
+		background: color-mix(in srgb, var(--sc, var(--links)) 30%, transparent);
+	}
 	.lane.files {
-		top: 0;
-		height: 50%;
 		background: repeating-linear-gradient(
 			90deg,
-			color-mix(in srgb, var(--sc, var(--links)) 70%, transparent) 0 1px,
-			transparent 1px 3px
+			color-mix(in srgb, var(--sc, var(--links)) 70%, transparent) 0 2px,
+			transparent 2px 5px
 		);
-	}
-	.lane.bytes {
-		bottom: 0;
-		height: 50%;
-		background: color-mix(in srgb, var(--sc, var(--links)) 30%, transparent);
 	}
 
 	/* The numbers sit inside the bar at its two ends: files left, bytes
@@ -96,7 +82,7 @@
 		z-index: 2;
 		display: flex;
 		align-items: center;
-		height: 50%;
+		height: 100%;
 		white-space: nowrap;
 		color: var(--text-bright);
 	}

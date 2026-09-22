@@ -95,6 +95,12 @@ test("a note's own draft is the seed; another note's is not", () => {
 	// id must not open this note on someone else's words
 	assert.equal(seed_of(draft, "kajad_dokot"), undefined)
 	assert.equal(seed_of(undefined, "babab_dabab"), undefined)
+	// …and two absences are not a match: the editor with neither a draft nor
+	// an id (`Edit.svelte`'s reactive seed) used to step into `draft.fields`
+	// and throw `can't access property "fields", draft is undefined`
+	assert.equal(seed_of(undefined, undefined), undefined)
+	assert.equal(seed_of(draft, undefined), undefined, "a note with no id is nobody's draft")
+	assert.equal(seed_of(null, null), undefined)
 })
 
 test("a row is called by its title field, never by a parsed line", () => {

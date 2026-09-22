@@ -173,6 +173,13 @@
 		`hsl(${KIND_HUE[c.filter?.value] ?? 0} ${KIND_SAT[c.filter?.value] ?? 60}% 55%)`;
 	const shelf_css = (c) => `hsl(${SHELF_HUE[c.label] ?? 0} 55% 55%)`;
 	const type_css = (c) => `hsl(${TYPE_HUE[c.type] ?? 265} 55% 60%)`;
+	/** The Words strip's vocabulary chips — **hidden for now** (owner,
+	 * 2026-09-23): the row holds the *librarian's* vocabulary (labels, faces,
+	 * occasions — `rail.js`'s `offer`), and beside the box it read as a
+	 * library the box did not have. The fold and its slots stay (`SLOTS.words`,
+	 * FEEL-8), and so does `.row.vocab`'s fixed-height CSS; the paint is one
+	 * flag away. */
+	const SHOW_VOCAB = false;
 
 	/** The basis's word tones (`POST /lanli/colours`, session-cached in
 	 * `anchors.js`) — asked once per new word, painted from the cache
@@ -208,15 +215,75 @@
 	 * another. A word already in the question — on either side of the
 	 * `words | bar` choice — is one condition already: Enter clears the
 	 * tail and selects it rather than ANDing a second copy. */
-	function keep_word() {
-		const word = String(q).trim();
-		if (!word) return;
-		const at = filters_of(membership).find(
-			({ filter }) => is_word_filter(filter) && word_of(filter).toLowerCase() === word.toLowerCase(),
+	/** **The box's text is the question's words.** Every *finished* token of
+	 * it is a word filter — a token followed by a comma or a space, and the
+	 * tail once Enter commits it — so a half-typed word is never a question:
+	 * lanli's bucket is per word, and a word per keystroke is nine asks in
+	 * four seconds, the ninth refused (FEEL-9's incident). The tail in
+	 * flight still searches the vocabulary below, so typing narrows the
+	 * words on offer without asking the box for anything.
+	 *
+	 * Nothing appears as a tag: the text is the whole of it, and dropping a
+	 * word is editing the text. A word that changes case keeps its filter —
+	 * and with it its mode, its cut and its detent — because the match is
+	 * `word_of`, lower-cased. The last token is what the bar reads: the word
+	 * you are typing is the one you are talking about. */
+	function type_words(text, { commit_tail = false } = {}) {
+		const raw = String(text).split(/[,\s]+/);
+		const ended = /[,\s]$/.test(String(text));
+		const said = raw.filter(Boolean);
+		const words = commit_tail || ended ? said : said.slice(0, -1);
+		const held = new Map(
+			filters_of(membership)
+				.filter(({ filter }) => is_word_filter(filter))
+				.map(({ filter }) => [word_of(filter).toLowerCase(), filter]),
 		);
-		const f = at?.filter ?? make_filter("text", word);
-		sel = { ...sel, text: filter_key(f) };
-		change(at ? membership : toggle_filter(membership, f), { q: "" });
+		const wanted = new Set(words.map((w) => w.toLowerCase()));
+		let m = membership;
+		for (const [word, filter] of held) if (!wanted.has(word)) m = toggle_filter(m, filter);
+		for (const word of words)
+			if (!held.has(word.toLowerCase())) m = toggle_filter(m, make_filter("text", word));
+		const last = words[words.length - 1] ?? said[said.length - 1];
+		if (last)
+			sel = {
+				...sel,
+				text: filter_key(held.get(last.toLowerCase()) ?? make_filter("text", last)),
+			};
+		if (m === membership && text === q) return;
+		change(m, { q: text });
+	}
+
+	/** A word arriving from anywhere but the box (a view opened, a pill
+	 * taken below) shows up in the box too. Only words the box does not
+	 * already say are added, so the caret and the tail being typed are
+	 * never touched. */
+	$: held_words = filters_of(membership)
+		.filter(({ filter }) => is_word_filter(filter))
+		.map(({ filter }) => word_of(filter));
+	$: if (held_words.length) {
+		const said = String(q)
+			.split(/[,\s]+/)
+			.filter(Boolean);
+		const missing = held_words.filter(
+			(w) => !said.some((s) => s.toLowerCase() === w.toLowerCase()),
+		);
+		const next = [...said, ...missing].join(", ");
+		if (missing.length && next !== q) change(membership, { q: next });
+	}
+
+	/** The words row's own removal (a suggestion's ×): the filter goes *and*
+	 * so does the word in the box — the text says the question, both ways. */
+	function drop_word(chip) {
+		if (!chip?.filter) return;
+		const word = is_word_filter(chip.filter) ? word_of(chip.filter).toLowerCase() : null;
+		const text = word
+			? String(q)
+					.split(/[,\s]+/)
+					.filter(Boolean)
+					.filter((w) => w.toLowerCase() !== word)
+					.join(", ")
+			: q;
+		change(toggle_filter(membership, chip.filter), { q: text });
 	}
 
 	/** A chosen pill selects for the detent row; an unchosen one commits
@@ -516,30 +583,12 @@
 			<small>{strip.words.legend}</small>
 		</h3>
 		<div class="ask" class:lit={strip.words.terms.length}>
-			{#each strip.words.terms as t (t.key)}
-				<span
-					class="tok"
-					class:pick={strip.words.correlation?.key === t.key}
-					class:barword={t.mode === "bar"}
-					role="group"
-					on:mouseenter={tok_in(t)}
-					on:mouseleave={() => on_lens(words_lens)}
-					><button
-						class="tw"
-						title={t.mode === "bar"
-							? `like “${t.label}” — the correlation bar`
-							: `“${t.label}” — the librarian's own words`}
-						on:click={() => (sel = { ...sel, text: t.key })}>{t.label}</button
-					><button class="tx" title="drop this word" on:click={() => drop(t)}>×</button
-					></span
-				>
-			{/each}
 			<input
 				class="qin"
-				placeholder={strip.words.terms.length ? "and…" : "receipts, iceland, rosa…"}
+				placeholder="receipts, iceland, rosa…"
 				value={q}
-				on:input={(e) => type_q(e.target.value)}
-				on:keydown={(e) => e.key === "Enter" && keep_word()}
+				on:input={(e) => type_words(e.target.value)}
+				on:keydown={(e) => e.key === "Enter" && type_words(q, { commit_tail: true })}
 			/>
 		</div>
 		<Correlation
@@ -548,27 +597,21 @@
 			on_mode={set_word_mode}
 			on_cut={set_word_cut}
 		/>
-		<div class="row two vocab">
-			{#each strip.words.chips as c (c.key)}
-				<Chip
-					chip={c}
-					colour={type_css(c)}
-					title={`${c.type} · ${count_word(c.corpus)} on the box`}
-					on_pick={pick}
-					on_drop={drop}
-					on_hover={(ch) => chip_hover(ch, type_css(c))}
-					on_out={chip_leave(words_lens)}
-				/>
-			{:else}
-				<!-- the slot holds still and says why it's empty — a fixed-height
-				     void reads as broken, a word reads as a room with room -->
-				<span class="vhint"
-					>{q
-						? "none of your words match — Enter keeps it anyway"
-						: "no occasions named yet — type to search every word"}</span
-				>
-			{/each}
-		</div>
+		{#if SHOW_VOCAB}
+			<div class="row two vocab">
+				{#each strip.words.chips as c (c.key)}
+					<Chip
+						chip={c}
+						colour={type_css(c)}
+						title={`${c.type} · ${count_word(c.corpus)} on the box`}
+						on_pick={pick}
+						on_drop={drop_word}
+						on_hover={(ch) => chip_hover(ch, type_css(c))}
+						on_out={chip_leave(words_lens)}
+					/>
+				{/each}
+			</div>
+		{/if}
 	</section>
 
 	<!-- people: told names only — no model ever guesses a face -->
@@ -612,9 +655,7 @@
 		<Detents
 			tuning={strip.people.tuning}
 			hover={hovered.people}
-			idle={strip.people.bar.words
-				? `${count_word(strip.people.bar.total)} faces someone put a name to`
-				: "nobody's named yet — say who's in a photo"}
+			idle=""
 			on_tune={tune}
 		/>
 	</section>
@@ -661,9 +702,7 @@
 		<Detents
 			tuning={strip.places.tuning}
 			hover={hovered.places}
-			idle={strip.places.bar.words
-				? "hover a word to see its folders"
-				: "no place words yet — watch a folder and they grow"}
+			idle=""
 			on_tune={tune}
 		/>
 		{#if strip.places.folders.length}
@@ -721,7 +760,7 @@
 				/>
 			{/each}
 		</div>
-		<Detents tuning={strip.shelf.tuning} idle="keep, tuck, or the machine's own" on_tune={tune} />
+		<Detents tuning={strip.shelf.tuning} idle="" on_tune={tune} />
 	</section>
 
 	<!-- when: which clock, a rolling window, or a dragged range -->
@@ -1239,14 +1278,10 @@
 		border-color: color-mix(in srgb, var(--sc) 60%, var(--border));
 	}
 
-	/* the ask: words already kept, and the one still being typed. Both
-	   already filter — Enter only buys the tail a slot of its own.
-	   **One line, always** (2026-09-23, FEEL-6): a kept word used to wrap
-	   the input under itself and grow the row, which pushed every strip
-	   below it down under the hand. The row cannot wrap now; the kept
-	   words give way instead (they shrink and ellipsize — `.tok`, `.tw` —
-	   the × never does), and the input keeps a box of its own (`.qin`),
-	   so nothing under this row ever moves. */
+	/* the ask: one input, and the words it says *are* the words. No kept-word
+	   chips (2026-09-22): the text is the question — type to add, backspace
+	   to remove — and Enter mints nothing, so nothing here can grow or wrap
+	   under the hand (FEEL-6's row, whose `.tok` machinery this retires). */
 	.ask {
 		display: flex;
 		flex-wrap: nowrap;
@@ -1262,10 +1297,8 @@
 	.ask.lit {
 		border-color: color-mix(in srgb, var(--sc) 55%, transparent);
 	}
-	/* The input reads as an input: its own edge and ground inside the
-	   ask's — `and…` is a placeholder in a field, never a chip that lost
-	   its count — and it keeps a floor of its own, so a rowful of kept
-	   words can never squeeze the caret off the strip. */
+	/* The input reads as an input: its own edge and ground inside the ask's,
+	   with the whole row to be wide in. */
 	.ask .qin {
 		flex: 1 1 6em;
 		min-width: 6em;
@@ -1288,71 +1321,9 @@
 		color: var(--text-muted);
 		opacity: 0.85;
 	}
-	.tok {
-		display: inline-flex;
-		align-items: center;
-		height: 1.65em;
-		/* the kept words are what give way to the input's floor — the label
-		   ellipsizes, but never past its ×: a word a person kept has to stay
-		   removable (`.tx` below never shrinks either) */
-		min-width: 1.1em;
-		overflow: hidden;
-		border-radius: 3px;
-		background: color-mix(in srgb, var(--sc) 20%, transparent);
-		box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sc) 45%, transparent);
-	}
-	/* `pick`, not `sel` — `.sel` is the histogram's absolutely-positioned
-	   selection band, and a bare class name in a component this size is
-	   a landmine: the token spent an afternoon floating over the h3.
-	   `barword`, not `bar`, for the same reason (found 2026-09-23): a `bar`
-	   here matched the histogram's own `.bar` rule — `flex: 1`, `opacity:
-	   .3`, `border-radius: 1px 1px 0 0`, `pointer-events: none` — so a word
-	   on the bar side stretched to half the row, dimmed, and could not be
-	   pressed at all (FEEL-6's row). */
-	.tok.pick {
-		background: color-mix(in srgb, var(--sc) 36%, transparent);
-		box-shadow: inset 0 0 0 1px var(--sc);
-	}
-	/* a word on the bar side wears the strip's own underline, so a glance
-	   at the ask field says which words are correlations and which are the
-	   librarian's own words. The row says the rest. */
-	.tok.barword {
-		box-shadow: inset 0 -2px 0 0 color-mix(in srgb, var(--sc) 75%, transparent);
-	}
-	.tok.barword.pick {
-		box-shadow:
-			inset 0 0 0 1px var(--sc),
-			inset 0 -2px 0 0 color-mix(in srgb, var(--sc) 75%, transparent);
-	}
-	.tw,
-	.tx {
-		height: 100%;
-		margin: 0;
-		border: 0;
-		background: transparent;
-		color: inherit;
-		font: inherit;
-		font-size: 0.8em;
-		cursor: pointer;
-	}
-	.tw {
-		padding: 0 0.15em 0 0.5em;
-		font-weight: 600;
-		/* a kept word that cannot have its whole width keeps its meaning
-		   instead: the word ellipsizes, the × stays whole */
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-	.tx {
-		padding: 0 0.4em 0 0.25em;
-		color: var(--text-muted);
-		flex-shrink: 0;
-	}
-	.tx:hover {
-		color: var(--text-bright);
-	}
+	/* (the kept-word chips' `.tok`/`.tw`/`.tx` rules went with the chips:
+	   the box's text is the question's words now — nothing to style but the
+	   input, and nothing to wrap under the hand.) */
 
 	/* pill rows are a real grid — every pill the same width, aligned */
 	.row {

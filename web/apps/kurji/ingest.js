@@ -83,10 +83,13 @@ const MOVED = ["files", "crossing", "bytes", "first", "last", "plan_files", "pla
 const same_run = (a, b) => MOVED.every((k) => a?.[k] === b?.[k])
 
 /** Whether a run the card has not seen before is still live enough to be
- * news: records still crossing, or a record inside `RUN_NEWS_MS`. No clock
- * (`now == null`) means only the crossing count can speak. */
-const still_live = (r, now) =>
-	r.crossing > 0 || (r.last != null && now != null && now - r.last <= RUN_NEWS_MS)
+ * news: its newest record landed inside `RUN_NEWS_MS`. **A crossing count
+ * alone is not liveness.** A killed ingest leaves its records nameless
+ * forever, so `crossing > 0` resurrected those runs' cards on every reload —
+ * an "empty ingestion" with no plan to fill either lane (owner,
+ * 2026-09-23). Crossing still keeps a card alive once the run has moved:
+ * an update is news by its own numbers, never by this first-sight test. */
+const still_live = (r, now) => r.last != null && now != null && now - r.last <= RUN_NEWS_MS
 
 /** Which rows on this page are **news**: a run the last look never saw (and
  * still live), or a run whose own numbers moved since. `seen` is the last

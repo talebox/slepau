@@ -67,6 +67,7 @@ import {
 	filter_min,
 	filter_name,
 	is_scored_type,
+	is_word_filter,
 	make_filter,
 	near_cut,
 	word_of,
@@ -475,9 +476,14 @@ export function sweep_cold(snap, question) {
 	const chosen = (g) => membership[g] ?? []
 	let q_cond = null
 	if (tail) {
-		// A tail already crystallized into a pill isn't a second condition.
+		// A tail already crystallized into a pill isn't a second condition —
+		// **on either side of the `words | bar` choice**, the rail's own rule:
+		// a `near` pill still carries its word in the box, and folding the
+		// tail beside it made the room `near ∧ literal` (the intersection of
+		// two very different populations), a condition the rail showed
+		// nowhere.
 		const dup = ["all_of", "any_of", "none_of"].some((g) =>
-			chosen(g).some((f) => f?.type === "text" && fold(filter_name(f)) === tail_fold),
+			chosen(g).some((f) => is_word_filter(f) && fold(word_of(f)) === tail_fold),
 		)
 		if (!dup) q_cond = cond_of(make_filter("text", tail), true)
 	}

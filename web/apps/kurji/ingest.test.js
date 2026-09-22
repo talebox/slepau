@@ -109,20 +109,29 @@ test("a page that repeats the field replaces it — the box recomputes every ask
 
 test("a run the card never saw is news only while it is still live", () => {
 	const now = 1_000_000
+	// a killed ingest's records stay nameless forever: crossing alone said
+	// "live" and the card came back empty on every reload (owner, 2026-09-23)
 	const crossing = ROW({ crossing: 3, last: 0 })
 	const fresh = ROW({ run: "ingest_fresh_x9y8z7", crossing: 0, last: now - 30 })
 	const stale = ROW({ run: "ingest_stale_x9y8z7", crossing: 0, last: now - RUN_NEWS_MS - 1 })
 	assert.deepEqual(
 		runs_news(seen(), page(crossing, fresh, stale), now).map((r) => r.run),
-		[crossing.run, fresh.run],
-		"records still crossing are live whatever the clock; a record inside the window too",
+		[fresh.run],
+		"a record inside the window is news; crossing without a clock is not",
 	)
 	assert.deepEqual(
 		runs_news(seen(), page(stale), now),
 		[],
 		"a room opened onto a finished run shows nothing — a dot, not a bubble",
 	)
-	assert.deepEqual(runs_news(seen(), page(fresh), null), [], "no clock, only crossing can speak")
+	assert.deepEqual(runs_news(seen(), page(fresh), null), [], "no clock, nothing is fresh")
+	// …and a run the card *has* seen still moves: crossing is read there
+	const before = seen(ROW({ crossing: 1200 }))
+	assert.deepEqual(
+		runs_news(before, page(ROW({ crossing: 1199 })), 2_000).map((r) => r.crossing),
+		[1199],
+		"an update is news by its own numbers, however old the run",
+	)
 })
 
 test("a page that repeats a row is not an event; a moved number is", () => {

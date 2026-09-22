@@ -156,15 +156,17 @@ const OPTIONS = new Set(["init_with", "request_on", "request_on_reconnect"])
 
 test("every subscribeTo option key is one the store reads (audit C1)", () => {
 	const wrong = []
-	const seen = new Set()
+	const called = new Set()
+	const opted = []
 	for (const top of ["apps", "common"]) {
 		for (const file of walk(web + top)) {
 			const text = readFileSync(file, "utf8")
 			for (const { args } of calls(text, "subscribeTo")) {
+				called.add(rel(file))
 				if (args.length < 2) continue
 				const keys = keys_of(args[1])
 				if (!keys) continue
-				seen.add(rel(file))
+				opted.push(`${rel(file)} (${keys.join(", ")})`)
 				for (const key of keys)
 					if (!OPTIONS.has(key))
 						wrong.push(`${rel(file)}: subscribeTo({ ${key}: … })`)
@@ -177,14 +179,20 @@ test("every subscribeTo option key is one the store reads (audit C1)", () => {
 		"a key @stores/socket's subscribeTo never reads — its value is silently dropped",
 	)
 	// The scan must be seeing the call sites it exists for, or a renamed
-	// method would let it pass by seeing nothing
+	// method or an over-eager scanner would let it pass by seeing nothing
 	for (const file of [
 		"apps/chunk/comps/FieldEditor.svelte",
 		"apps/chunk/pages/Notes.svelte",
 		"apps/chunk/pages/Well.svelte",
 		"apps/chunk/pages/Graph.svelte",
+		"apps/samn/Node.svelte",
+		"common/comps/AllSelectable.svelte",
 	])
-		assert.ok(seen.has(file), `${file} has a subscribeTo call with options`)
+		assert.ok(called.has(file), `${file} has a subscribeTo call`)
+	assert.ok(
+		opted.length >= 5,
+		`the scan read ${opted.length} option objects — it is for more than that`,
+	)
 })
 
 test("every socket write in chunk's components reports to the chrome (C3)", () => {

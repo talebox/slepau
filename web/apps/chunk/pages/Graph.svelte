@@ -15,11 +15,11 @@
 	const root = { id: "", props: { title: "Root" } };
 	let nodes = [],
 		parents = [root];
-	$: view$ = db.subscribeTo(CHUNK.view_graph(id || null), {
-		// `null`, not `[]`: `nodes_flat` draws nothing until the graph answers,
-		// and `nodes = []` above is the same "nothing yet".
-		init_with: null,
-	});
+	// **Born unanswered, on purpose** — same as the well: `{ init: null }` was a
+	// dead option, and `init_with: null` would switch off `request_sub`'s
+	// bounded re-ask (`@stores/socket`), the app's one net for a lost view.
+	// `nodes = []` plus `nodes_flat` draw nothing until the graph answers.
+	$: view$ = db.subscribeTo(CHUNK.view_graph(id || null));
 
 	$: {
 		if ($view$) {

@@ -85,6 +85,7 @@ Kinds used below:
 | `ui/audit_librarian.md` | report | the librarian audit (2026-09-21): the kurji × lanli seam — the filing line's trigger, two counts of one population, "Places" as labels, told vs derived. |
 | `ui/audit_kurji.md` | report | the kurji read side audited 2026-09-21 (grid, walk, lightbox, other rooms, the states a real box produces): 17 ranked findings, the top five drilled. K1's lie — a failed read rendered as a deletion — is the first fix. |
 | `ui/audit_apps.md` | report | the non-kurji surfaces, audited 2026-09-21 at `87cf49bb`: chunk's note editor throws on open, tavla's ✕ has no guard, zarci's checkout is fiction; vreji is sound. |
+| `ui/audit_rendering.md` | report | the rendering audit (2026-09-21): the type/spacing/glyph/overflow grammar, counted — scales, clipping rows, breakpoint collisions, a ranked defect list. Docs only; the shared-scale decision is the owner's. |
 | `ui/atlas.md` | — | **generated** by `atlas render`; never hand-edit. |
 
 ## Stories

@@ -466,7 +466,7 @@ function args(argv) {
 		else if (a === "--keep-stack") out.keep = true
 		else if (a === "--help") {
 			console.log(
-				"usage: node web/e2e/pixels/shoot.mjs [--flow kurji-room] [--sizes 1600x1000,390x844]\n" +
+				"usage: node web/e2e/pixels/shoot.mjs [--flow kurji-room|kurji-refused] [--sizes 1600x1000,390x844]\n" +
 					"       [--out <dir>] [--base <url>] [--user alice] [--pass …] [--keep-stack]"
 			)
 			process.exit(0)

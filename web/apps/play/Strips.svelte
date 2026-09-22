@@ -1180,7 +1180,10 @@
 				>✎</button
 			>
 		</span>
-		<span class="tab plus" title="New view">+</span>
+		<!-- No `+` beside the views: it was a "New view" that added
+		     nothing (no handler, no view to add) — an inert glyph in a tab
+		     row still reads as one control too many. The room's tabs are
+		     the views it has. -->
 	</nav>
 
 	<header class="head">
@@ -1781,10 +1784,6 @@
 		font-weight: bold;
 		border-bottom: 2px solid currentColor;
 		padding-bottom: 0.2em;
-	}
-	.tab.plus {
-		font-size: 1.2em;
-		cursor: pointer;
 	}
 	.edit {
 		background: none;

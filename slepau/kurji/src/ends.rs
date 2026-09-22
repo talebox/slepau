@@ -1515,6 +1515,16 @@ pub async fn media_post(
 		db.rlock().persist_barrier();
 		crate::serve::conf().notify_saved();
 
+		// The drop's own demand signal (`docs/kurji.md`, seam 1): a file a
+		// hand dropped is a person's act, and the tile it becomes asks this
+		// record's own policy rungs — so queue them now, at background
+		// priority, instead of making the fresh tile wait out a cold derive.
+		// Re-delivered bytes are still a hand's act: the rungs are queued
+		// only where they are genuinely missing (`prewarm_page`'s own read
+		// pass). Bulk ingest still mints nothing — that door is the tree's
+		// (`ingest::blobs`), this one is the hand's.
+		crate::socket::prewarm_page(&db, &[existing_id]);
+
 		// Notify
 		tx_resource
 			.send(("media", [user_claims.user.to_owned()].into()).into())
@@ -1636,6 +1646,12 @@ pub async fn media_post(
 			log::warn!("The claim hop went down: {e}");
 		}
 	}
+
+	// The drop's own demand signal — see the join branch above: the record
+	// is on the counter the moment this answers, and the tile the person is
+	// about to look at asks these very rungs (`INITIAL_VERSIONS`), so they
+	// are queued here rather than after a cold wait.
+	crate::socket::prewarm_page(&db, &[media.id]);
 
 	// Notify
 	tx_resource
@@ -2165,6 +2181,47 @@ mod tests {
 		assert!(
 			!blobs::legacy_path(media.id).exists(),
 			"nothing lands flat anymore"
+		);
+	}
+
+	/// A drop is a person's act, and the tile it becomes asks this record's own
+	/// policy rungs (`INITIAL_VERSIONS`: for an image, `type=image/webp&max=2000_2`
+	/// and `…&max=1000_2`) — so the drop door queues exactly those, at background
+	/// priority, instead of making the fresh tile wait out a cold derive. Bulk
+	/// ingest still mints nothing on its own (`docs/kurji.md`, seam 1): that is
+	/// the tree's door (`ingest::blobs`), not the hand's.
+	#[tokio::test]
+	async fn an_upload_queues_its_own_policy_rungs() {
+		crate::test_env::init();
+		crate::test_env::log_db();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let (tx_resource, _rx) =
+			tokio::sync::broadcast::channel::<common::socket::ResourceMessage>(4);
+		// A real 1×1 png: the door infers the type from the bytes
+		// (`infer::from_path_parts`), and the policy rungs are keyed on it.
+		const PNG_1X1: &[u8] = &[
+			0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+			0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+			0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x78,
+			0x9c, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+			0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+		];
+		let posted = media_post(
+			State(db.clone()),
+			State(tx_resource),
+			State(None),
+			// Not "alice": the test log is one folder for the whole binary
+			Extension(user("rung_warmer")),
+			test_ip(),
+			HeaderMap::new(),
+			Body::from(PNG_1X1.to_vec()),
+		)
+		.await;
+		assert!(posted.is_ok(), "the upload should be accepted");
+		assert_eq!(
+			db.rlock().tasks_len(),
+			2,
+			"the image policy's own two rungs, queued at the door — nothing else"
 		);
 	}
 

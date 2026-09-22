@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert";
 
-import { QUIET_AFTER, age_s, is_quiet } from "./ageing.js";
+import { QUIET_AFTER, age_s, create_clock, is_quiet } from "./ageing.js";
 
 /** A node that last spoke at 14:03. */
 const LAST = 1_700_000_000;
@@ -38,4 +38,37 @@ test("a last word in the future is this second, never a negative age", () => {
 	// `now` must not read as a fresh-looking negative age.
 	assert.equal(age_s(at(30), at(0)), 0);
 	assert.equal(is_quiet(at(30), at(0)), false);
+});
+
+test("the clock ticks: the timer is handed the tick, and every beat re-reads now", () => {
+	let now_ms = LAST * 1000;
+	const readings = [];
+	let handler;
+	let delay;
+	let cleared;
+	const clock = create_clock({
+		now: () => now_ms,
+		set_interval: (h, d) => {
+			handler = h;
+			delay = d;
+			return 7;
+		},
+		clear_interval: (id) => (cleared = id),
+		on_tick: (s) => readings.push(s),
+	});
+	clock.start();
+	assert.equal(delay, 1000, "one beat a second");
+	assert.equal(
+		typeof handler,
+		"function",
+		"the timer is handed the tick — not the tick's return value (Node.svelte:37)",
+	);
+	assert.deepEqual(readings, [LAST], "starting reads the clock once, on the spot");
+	now_ms += 1000;
+	handler();
+	now_ms += 1000;
+	handler();
+	assert.deepEqual(readings, [LAST, LAST + 1, LAST + 2], "each beat is a fresh second");
+	clock.stop();
+	assert.equal(cleared, 7, "the card's clock is cleared when it goes");
 });

@@ -9,7 +9,7 @@
   import PassedSince from "@comps/PassedSince.svelte";
   import { fraction_digits_samn } from "@utils/utils";
   import { onDestroy } from "svelte";
-  import { is_quiet } from "./ageing.js";
+  import { create_clock, is_quiet } from "./ageing.js";
   export let node;
 
   const commands$ = db.subscribeTo("commands", { init_with: [] });
@@ -26,24 +26,20 @@
         (sensor) => typeof sensor.data.Sensor?.data?.Battery !== "undefined",
       )?.data.Sensor.data.Battery;
 
-  // The dot's clock: one tick a second, restarted whenever this card's node
-  // changes. `setInterval(update(), 1000)` called the clock once and handed
-  // the timer its `undefined` return, so the age froze at the moment the card
+  // The dot's clock: one fresh reading a second, and released on destroy.
+  // `setInterval(update(), 1000)` had called the clock once and handed the
+  // timer its `undefined` return, so the age froze at the moment the card
   // mounted and a node quiet for an hour held green — and the timer outlived
-  // the card besides (docs/ui/audit_apps.md, S1: Node.svelte:37).
-  let interval;
+  // the card besides (docs/ui/audit_apps.md, S1: Node.svelte:37). Both halves
+  // are `ageing.js`'s, where `node --test` can hold them.
   let now_s = Math.floor(Date.now() / 1000);
-  const update = () => (now_s = Math.floor(Date.now() / 1000));
+  const clock = create_clock({ on_tick: (s) => (now_s = s) });
   $: last_update = node?.last;
-  $: if (last_update) {
-    update();
-    clearInterval(interval);
-    interval = setInterval(update, 1000);
-  }
-  onDestroy(() => clearInterval(interval));
+  $: if (last_update) clock.start();
+  onDestroy(() => clock.stop());
 
-  // The dot itself: the rule is `ageing.js`'s, where `node --test` can hold
-  // it (this lane cannot mount a component — docs/app_testing.md lane 3).
+  // The dot itself: the rule is `ageing.js`'s too, so a frozen clock is a
+  // failing test rather than a green dot.
   $: quiet = is_quiet(last_update, now_s);
   function clamp(v, a, b) {
     return Math.floor(Math.min(b, Math.max(a, v)));

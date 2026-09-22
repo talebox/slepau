@@ -145,7 +145,7 @@
 	// "Group by a label".
 	$: shape = question?.layout ?? "flat";
 	$: group_label = question?.group ?? "";
-	$: strips = strips_from(sweep, offer, question, sel);
+	$: strips = strips_from(sweep, offer, question, sel, snap);
 	$: strip = Object.fromEntries(strips.map((s) => [s.key, s]));
 	$: sentence = sentence_of(membership, filter_label);
 	$: date_filter = date_filter_of(membership)?.filter;

@@ -74,6 +74,14 @@ const NAMED = [
 	".modes .seg.tiny",
 	".modes .shape",
 	".modes .clear",
+	// the Words strip's row: the two modes, the bar, its cut and its line
+	".rail .corr",
+	".rail .corr .modes",
+	".rail .corr .m.on",
+	".rail .corr .axis",
+	".rail .corr .cut",
+	".rail .corr .tick",
+	".rail .corr .line",
 	".nav-row",
 	".tabs",
 	".tools",
@@ -165,6 +173,9 @@ const measure_js = `(() => {
  *
  *   browse  the Library as it lands: the bar's one grammar over the flow
  *   rail    the pencil opened the builder: the rail with its modes row
+ *   typed   a word typed into the ask: the Words row in `words` mode,
+ *           the bar greyed and inert (`docs/room.md` §4)
+ *   bar     the same word on the bar side: the cut, the density, the line
  *   field   (≤56em) the rail's ▤ switched poses: the field with its one-line bar
  *
  * A size where the rail is at its narrowest (`--sizes 1100x800`: the grid
@@ -186,6 +197,26 @@ async function drive(page, size, shoot) {
 	await page.waitFor(`!!document.querySelector(".rail .modes")`, "the rail to open")
 	await page.settle()
 	await shoot("rail", size)
+
+	// A word typed: the tail is a condition the moment it exists, and the
+	// words strip's row appears with the bar greyed under `words`.
+	const WORD = "guitar"
+	await page.eval(`(() => {
+		const el = document.querySelector(".rail .ask .qin")
+		el.focus()
+		el.value = ${JSON.stringify(WORD)}
+		el.dispatchEvent(new Event("input", { bubbles: true }))
+		return true
+	})()`)
+	await page.waitFor(`document.querySelector(".rail .corr .line")?.textContent?.trim() !== "type a word to see where it lands"`, "the words row for the typed tail")
+	await page.settle()
+	await shoot("typed", size)
+
+	// The bar side: same word, the correlation asked once and cut locally.
+	await page.click(".rail .corr .m + .m")
+	await page.waitFor(`!!document.querySelector(".rail .corr .axis:not(.off)")`, "the bar side")
+	await page.settle(600) // let the ~300 ms settling ask land
+	await shoot("bar", size)
 
 	if (size.phone) {
 		await page.click(".rail .head .pose") // the rail's ▤: pane -> field
@@ -351,6 +382,8 @@ try {
 				`doc ${m.doc.scrollW}/${m.doc.clientW} (overflow ${m.doc.overflowX}); ` +
 				`modes ${at(".modes")?.scrollW ?? "–"}/${at(".modes")?.clientW ?? "–"}; ` +
 				`clear.right ${at(".modes .clear")?.right ?? "–"} vs rail.right ${at(".rail")?.right ?? "–"}; ` +
+				`corr ${at(".rail .corr .m.on")?.text ?? "–"} cut.x ${at(".rail .corr .cut")?.x ?? "–"} ` +
+				`line “${at(".rail .corr .line")?.text ?? "–"}”; ` +
 				`unexpected clips ${clips.length}`
 		)
 	}

@@ -122,8 +122,8 @@ pull. `store.js` is the thin shell: `pull$` carries the state and the
 sentence, and `pull_wanted` (set the moment somebody asks for a snapshot)
 is what lets a ping heal a failed first pull while an island that never
 opens the room still pays for nothing. `Room.svelte` and the shelf render
-it; a failed pull also stops the shelf's counts reading `…` forever —
-they say nothing can count them until the pull lands.
+it; a failed pull also stops the shelf's counts reading `…` forever — they
+wear a dash, and the quiet line above the cards says why.
 
 Sizes are known: 10 k records ≈ 1–3 MB facts + 0.7–1.5 MB marks raw, 5–10×
 smaller compressed; the play room already swept 30 k records synchronously.

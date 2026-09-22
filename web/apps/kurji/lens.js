@@ -205,9 +205,9 @@ export const as_of = (media, q = {}, grid = false) => {
 /** What one strip cell asks `Media` for: the member's own row, the poster
  * key the box pre-warms, and `grid` — the three `as_of` needs to draw a
  * record with no picture as its own tile instead of asking the image door
- * for a poster it cannot serve (K4). `views.js`'s shelves render this and
- * nothing else, so the ask is one function, not three props that can drift
- * apart again. */
+ * for a poster it cannot serve (K4). `Views.svelte`'s shelf strip renders
+ * this and nothing else, so the ask is one function, not three props that
+ * can drift apart again. */
 export const strip_tile = (fact) => ({
 	media: media_of(fact),
 	query: POSTER_Q,

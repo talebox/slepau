@@ -1640,7 +1640,11 @@ the pixel lane's to shoot (`web/e2e/pixels/shoot.mjs --flow kurji-refused`
 takes the stack's kurji service down and shoots the refusal states); K4's
 visible half — a member with no picture drawing its own tile, and no request
 leaving for it — wants a corpus that holds such a record, which that lane's
-empty stack does not, so it stays the dev box's to confirm.
+empty stack does not, so it stays the dev box's to confirm. And K4's own
+twin is left in place, named rather than silent: the album's cells and cover
+(`Albums.svelte:141,163`) also hand `Media` a bare `{id}` with no `grid`,
+and the album shelf holds no snapshot to hand a row from — the audit rowed
+the view strip, not this one.
 
 **What died with the plan, deliberately.** The wave-by-wave execution
 notes — write sets, agent briefs, per-item APIs, the tracking table —

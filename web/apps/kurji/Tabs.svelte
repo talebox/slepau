@@ -227,8 +227,8 @@
 		opacity: 1;
 		border-color: color-mix(in srgb, var(--selection) 70%, transparent);
 	}
-	/* `+` mints a question — an action at the tabs' tail, a box of its own
-	   so it can't read as part of the last tab's name. */
+	/* `+` mints a question — a box of its own at the tabs' tail, so it
+	   can't read as part of the last tab's name. */
 	.plus {
 		align-self: center;
 		width: 1.8em;

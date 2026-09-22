@@ -44,6 +44,7 @@
 	import Rail from "./Rail.svelte";
 	import Field from "./Field.svelte";
 	import Media from "./Media.svelte";
+	import Near from "./Near.svelte";
 	import Empty from "./Empty.svelte";
 	import ConfirmDelete from "./ConfirmDelete.svelte";
 	import Loading from "@comps/Loading.svelte";
@@ -69,7 +70,7 @@
 	} from "./store";
 	import { sweep, offer } from "./engine";
 	import { need_sets, ask_sets, cached } from "./snapshot";
-	import { KIND_GLYPH, ext_word, fact_label, fact_title, media_of } from "./lens";
+	import { KIND_GLYPH, KIND_HUE, ext_word, fact_label, fact_title, media_of } from "./lens";
 	import { count_line, head_of } from "./rail";
 	import { create_album, album_path } from "./albums";
 	import { thumb_href, thumb_missed } from "./attic";
@@ -1032,7 +1033,9 @@
 			<div class="flow" bind:this={flow_el}>
 				{#each items_r as item (item.key)}
 					<div
-						style={item.fact ? `--ar: ${ar_of(item.fact)}` : ""}
+						style={item.fact
+							? `--ar: ${ar_of(item.fact)}; --kh: ${KIND_HUE[item.fact.kind] ?? KIND_HUE.other}`
+							: ""}
 						data-vt={vt_name(item.key)}
 						in:cell_in
 						class:head={!item.fact}
@@ -1048,42 +1051,56 @@
 							<h2 class="month-h">{item.month}</h2>
 						{:else if item.day}
 							<h3 class="day-h">{item.day}</h3>
-						{:else if on_counter(item.fact)}
-							<!-- The counter wing: pre-warmed derives, an honest
-							     srcset (sizes ≈ the cell's real width). -->
-							<Media
-								media={media_of(item.fact)}
-								query="type=image/webp&max=500_2"
-								sizes="{Math.round(ar_of(item.fact) * 320)}px"
-								grid
-							/>
 						{:else}
-							<!-- The attic wing: the machines' thumb door by content
-							     hash, and the glyph when there's no thumb to have. -->
-							{#if item.fact.b3 && item.fact.kind !== "audio" && !no_thumb.has(item.fact.b3) && !missed.has(item.fact.b3)}
-								<img
-									class="t-thumb"
-									src={thumb_href({ blake3: item.fact.b3 })}
-									alt={fact_label(item.fact)}
-									title={fact_title(item.fact, bytes_to_pretty)}
-									loading="lazy"
-									on:error={(event) => thumb_miss(event, item.fact.b3)}
-								/>
+							<!-- The member's own tile, always underneath: the kind's
+							     glyph, or the name's extension when the kind has no
+							     glyph of its own, on the kind's own quiet ground. A
+							     picture lands on top of it; a cell whose picture is
+							     late wears `deriving…` over it (`Media`, FEEL-2) — and a
+							     cell whose picture has not been asked for yet (it is not
+							     near the viewport, `Near`) is simply itself. -->
+							{#if item.fact.kind !== "other"}
+								<span class="own" aria-hidden="true">
+									{KIND_GLYPH[item.fact.kind] ?? KIND_GLYPH.other}
+								</span>
 							{:else}
-								<!-- `other` never wears the `❔` (the one table's rule,
-								     lens.js): the extension is what a person calls the
-								     file, and "file" is the honest floor -->
-								{#if item.fact.kind !== "other"}
-									<span class="t-glyph" aria-hidden="true">
-										{KIND_GLYPH[item.fact.kind] ?? KIND_GLYPH.other}
-									</span>
-								{:else}
-									<span class="t-glyph t-ext" aria-hidden="true">
-										{ext_word(item.fact.name) || "file"}
-									</span>
-								{/if}
-								<span class="t-name" class:t-unnamed={!item.fact.name}
+								<span class="own own-ext" aria-hidden="true">
+									{ext_word(item.fact.name) || "file"}
+								</span>
+							{/if}
+							{#if on_counter(item.fact)}
+								<!-- The counter wing: pre-warmed derives, an honest
+								     srcset (sizes ≈ the cell's real width). The ask waits
+								     until the cell is near the viewport (`Near`), so one
+								     open asks for the screen's tiles, not the slice's. -->
+								<Near>
+									<Media
+										media={media_of(item.fact)}
+										query="type=image/webp&max=500_2"
+										sizes="{Math.round(ar_of(item.fact) * 320)}px"
+										grid
+									/>
+								</Near>
+							{:else if item.fact.b3 && item.fact.kind !== "audio" && !no_thumb.has(item.fact.b3) && !missed.has(item.fact.b3)}
+								<!-- The attic wing: the machines' thumb door by content
+								     hash, asked for when the cell comes near. The name
+								     strip below is for the cells the door really has
+								     nothing for (a `204`), not for a wait. -->
+								<Near>
+									<img
+										class="t-thumb"
+										src={thumb_href({ blake3: item.fact.b3 })}
+										alt={fact_label(item.fact)}
 										title={fact_title(item.fact, bytes_to_pretty)}
+										loading="lazy"
+										on:error={(event) => thumb_miss(event, item.fact.b3)}
+									/>
+								</Near>
+							{:else}
+								<span
+									class="t-name"
+									class:t-unnamed={!item.fact.name}
+									title={fact_title(item.fact, bytes_to_pretty)}
 									>{fact_label(item.fact)}</span
 								>
 							{/if}
@@ -1204,6 +1221,13 @@
 		}
 		.gridwrap {
 			padding-bottom: 0;
+		}
+		/* The rail's pose covers the sheet, so the field is not *shown* — and
+		   a box with no layout is a cell `Near` never sees, so it asks for no
+		   pictures until the ▤ brings it on screen. (The pane is opaque; the
+		   field used to render a full screen of pictures behind it.) */
+		.split:not(.phone-field) .gridwrap {
+			display: none;
 		}
 		.drawer {
 			position: absolute;
@@ -1355,17 +1379,22 @@
 		object-fit: cover;
 		background: var(--background-alt);
 	}
-	.t-glyph {
+	/* The member's own tile — every fact cell carries it, underneath
+	   whatever picture is (or isn't) there: the kind's own hue, faintly,
+	   and its glyph (or, for `other`, the name's extension). A cell that
+	   hasn't asked yet is this and nothing more; so is a cell whose picture
+	   is still being derived (`Media`'s `deriving…` sits over it). */
+	.own {
 		position: absolute;
 		inset: 0;
 		display: flex;
 		align-items: center;
 		justify-content: center;
 		font-size: 2.2em;
-		background: var(--background-alt);
+		background: hsl(var(--kh, 220) 30% 45% / 0.25);
 	}
 	/* the extension in the glyph's slot — a word, so it speaks quieter */
-	.t-glyph.t-ext {
+	.own-ext {
 		font-size: 1em;
 		letter-spacing: 0.04em;
 		color: var(--text-muted);

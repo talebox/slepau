@@ -1,6 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import {
+	ASK_MARGIN,
 	KIND_GLYPH,
 	KIND_HUE,
 	KIND_SAT,
@@ -27,6 +28,7 @@ import {
 	span_of,
 	str_css,
 	strip_tile,
+	tile_wait,
 	word_conf_css,
 } from "./lens.js"
 import { person_hues } from "./anchors.js"
@@ -249,6 +251,28 @@ test("strip_tile is the shelf's whole ask: the row, the pre-warmed key, and grid
 		"binary",
 		"composed, this is the tile the shelf shows: no impossible poster, no retry that re-asks it",
 	)
+})
+
+// FEEL-2's own rule, pure: a tile whose picture is still being derived says
+// so quietly and *never* wears the retry — the read-side wave's K4 rule,
+// which the shelf learned and the room lives by here. The order of the two
+// middle branches is the policy: a build the door has admitted to outranks
+// an error the client hit meanwhile (a cut request, a fetch that missed).
+test("a slow answer is not a failure: the tile's wait is a wait, not a retry", () => {
+	assert.equal(tile_wait({ loaded: true, building: true, error: true }), "none", "a picture that is up says nothing")
+	assert.equal(tile_wait({}), "quiet", "a wait still short of `SLOW_MS` is just a tile")
+	assert.equal(tile_wait({ slow: true }), "deriving", "a wait that outlasted the clock says so")
+	assert.equal(tile_wait({ building: true }), "deriving", "the door's own `202` + Retry-After is a derive in progress")
+	assert.equal(
+		tile_wait({ building: true, error: true }),
+		"deriving",
+		"a healthy derive outranks a client-side miss — `Couldn't load — retry` is never spoken over a build",
+	)
+	assert.equal(tile_wait({ error: true }), "refused", "only a real refusal offers the retry")
+})
+
+test("the ask margin is one screen above and below — three screens of pictures, at most", () => {
+	assert.equal(ASK_MARGIN, "100% 0px", "the room's own number (docs/room.md §1): one screen each way")
 })
 
 test("a dot is a told name, never a guess, and the first name holds still", () => {

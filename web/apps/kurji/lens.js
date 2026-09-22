@@ -215,6 +215,44 @@ export const strip_tile = (fact) => ({
 })
 
 /**
+ * How far from the viewport a cell may still ask the picture door — one
+ * screen above and below, so at most three screens' worth of pictures are
+ * ever wanted at once. The room's own number (`docs/room.md` §1/§6): a
+ * browse slice is up to `STEP` tiles, and a first screen that paints 25 of
+ * them must not ask for 142 (`docs/ui/audit_feel.md` §3.2 — on the owner's
+ * box, 356 thumb asks in one second). `Near.svelte` reads it as the
+ * `rootMargin` of its observer; a cell outside it keeps its own box and
+ * asks nothing until the hand brings it near.
+ */
+export const ASK_MARGIN = "100% 0px"
+
+/**
+ * What a grid tile says while its picture isn't up yet — **pure**, so the
+ * one rule a slow answer may never cross is pinned in a test: a derive in
+ * progress is not a failure.
+ *
+ * `"none"` — the picture is up (or the tile never asked), nothing to say.
+ * `"deriving"` — the door is building it (`building`: its `202` +
+ * `Retry-After`, `Media.svelte`'s own path) or the wait has outlasted
+ * `SLOW_MS`; the cell wears the member's own tile and this quiet word, and
+ * never a spinner or a retry. `"refused"` — the last word was a real
+ * failure, and only then may the retry be offered. `"quiet"` — a wait that
+ * is still short; a tile under it is just a tile.
+ *
+ * The order of the two middle branches *is* the policy: a build the door
+ * has admitted to outranks an error the client hit meanwhile (a cut
+ * request, a fetch that missed) — the read-side wave's own rule, which the
+ * shelf learned in K4 of `docs/ui/audit_kurji.md` and the room lives by
+ * here.
+ */
+export const tile_wait = ({ loaded, building, slow, error } = {}) => {
+	if (loaded) return "none"
+	if (building || slow) return "deriving"
+	if (error) return "refused"
+	return "quiet"
+}
+
+/**
  * One clock's reading for a facts row, in seconds — or `undefined`, the
  * honest "I don't know when this is from". `mtime` is the tree's word and
  * lives on the `facts/places` row, so it reads nothing until that walk

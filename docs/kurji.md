@@ -257,6 +257,47 @@ the attic. One universe for the owner, one counter for listings — and
 the web room now renders the one universe locally, with "on the
 counter" as an ordinary chip (`Filter::Counted`, `docs/room.md`).
 
+**The room's own view — `library`, built 2026-09-22.** The owner's
+ruling: *the Library is an ordinary stored view* — the blank question
+saved like any other, not the island's unsaved `question$` at a null
+`view_id$`. So every owner has exactly one **home view**: `root: true`
+on the view itself, named `library` (`HOME_VIEW_NAME` — lowercase,
+like every other view name this island mints: `timeline`, `added by
+hand`, `recent arrivals`; the name is the dirname under `kurji/` on
+the mount, so the capital never had a place), content the blank
+question (`Membership::default()` — the settled everything), `flat`,
+given names, newest first, no fence, and `starter: false`. It is minted
+by `DB::ensure_home` the first time this person's views are asked for
+**whether or not they already had any** — the migration: a box in use
+for a year meets its `library` on the next listing, minted new and
+oldest-first only on a fresh owner (the home view is minted before the
+starter set, so on a fresh owner it is the first `created` stamp; a
+box that already had views gets a `library` created *now*, and its
+place in the tab row is the client's to pin). Nothing is ever promoted
+into it: a person's existing views are theirs, however they are named,
+and the starter set's own rule is untouched — a box that already held
+views gets the home view and no worked examples back.
+
+The flag, never the name, is what makes a home view, and that is the
+settled rule rather than a loophole: `clean_name` only trims, so two
+views may both be called `library` — a person's own one keeps its
+question and stays deletable, and the mount disambiguates the second
+dirname the way it disambiguates any clash (`library_<id>`, the older
+view keeping the clean name). What the home view cannot do is be
+deleted: `DELETE /kurji/views/{id}` answers **`409`** with one sentence
+— *"That's the room's own view — it stays."* — because a view that
+plainly exists must not answer `404`, and the room's floor is not a
+thing a person can be left without. Renaming and editing it are
+ordinary: it is a view, and its owner is its person.
+
+**Order among the mints is a coin flip, and said so.** `created`
+carries whole seconds and `DB::views_of_read` sorts a `HashMap`'s
+values stably, so a `library` and a starter minted in the same second
+tie, and ties keep whatever order the map gave: the tab row may see
+the home view second on one box and first on the next. Nothing here
+invents a second ordering rule for it — a client that wants the home
+view first pins its first tab itself.
+
 **The fence** is the view's corrections, and the reason it sharpens
 forever: dropping a file in is a told that makes the filter true;
 dragging one out is a negative told (exceptions matter as much as
@@ -469,9 +510,17 @@ filters stack). Using a view is universal: the mount renders every
 view as a directory; `dacru view` lists them; a terminal-born view
 (a small query grammar, later) is a seam, not a prerequisite.
 
-Paths: `kurji/<view>/`. With exactly one view the level collapses —
-`kurji/` *is* that view — and both forms always resolve, so view #2's
-birth adds paths without breaking one.
+Paths: `kurji/<view>/`. The home view is a path like any other —
+`kurji/library/`, wherever its owner renamed it to — and with exactly
+one view the level used to collapse: `kurji/` *is* that view. That
+collapse is an affordance for a lone view a person *made*, and it
+never fires for the home view (`dacru/src/kurji.rs`'s `collapse_root`):
+the home view is minted for every owner whether or not anyone chose
+it, so counting it would turn `kurji/`'s own top into its members —
+the whole corpus, attic included — for any household that merely
+deleted the starters. In practice the collapse is retired by the home
+view's arrival: "exactly one view" now means "the home view alone",
+and a view #2's birth still adds paths without breaking one.
 
 One cheap bonus for the terminal: **`kurji/search/` resolves and
 never lists.** `ls kurji/search/dog/` materializes a transient view

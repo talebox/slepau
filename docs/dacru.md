@@ -284,6 +284,24 @@ walked in through.
   bare-root blend is an affordance of there being exactly one, and
   retires on its own once there are two, rather than guessing which
   view a bare name would mean.
+
+  **The home view never collapses — built 2026-09-22** (`docs/kurji.md`,
+  "Views"). Every owner now has exactly one stored home view — the
+  library (`root: true`, named `library`, minted by the counter for every
+  owner, whether or not they already had views) — so it renders as
+  `kurji/library/` like any other view's dir, and the mount reaches it by
+  name even in a household that deleted everything else. The collapse's
+  own count skips it (`collapse_root`): the bare-root blend was for a
+  lone view a person *made*, and the home view is the room's floor, not a
+  choice. Without that, deleting the starters would silently turn
+  `kurji/`'s own top into the library's members — the whole corpus, attic
+  included, not the counter's records the root means. In practice this
+  retires the collapse: "exactly one view" now means "the home view
+  alone", and a lone view a person made arrives as a second view. The
+  mechanism and its tests stay for the shape they describe — a counter
+  serving one non-home view
+  (`the_home_view_renders_and_never_collapses_the_root_into_itself`,
+  beside the existing lone-view test).
 - **Filenames from immutable facts.** `Layout.name = Given` reuses the
   flat room's own naming; `Datetime` renders
   `2024_08_01_12_01_01.jpg` — extension always kept — off `taken`

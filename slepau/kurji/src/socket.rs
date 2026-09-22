@@ -631,9 +631,11 @@ fn dispatch(
 		if piece.is_none() {
 			// The list, whole — a builder re-renders here on a ping (the
 			// ratified view contract, kurji seam 2's socket door). Minting
-			// the starter set on first ask lives inside `views_of`, and
-			// only that first ask of a person's life needs the write lock
-			// (`DB::views_of_read`): every listing after it is a read.
+			// the home view and the starter set on first ask lives inside
+			// `views_of`, and only an ask that needs one of those mints
+			// needs the write lock (`DB::views_of_read` — `None` for a
+			// person with no views *or* no home view yet): every other
+			// listing is a read.
 			let listed = db.rlock().views_of_read(user);
 			let list = match listed {
 				Some(views) => views,
@@ -1295,16 +1297,26 @@ mod tests {
 	}
 
 	/// The bare `views` resource: the asker's own views, whole — minting
-	/// the starter set on first ask (kurji seam 2's socket door).
+	/// the home view and the starter set on first ask (kurji seam 2's
+	/// socket door).
 	#[test]
 	fn bare_views_lists_the_askers_views_and_mints_starters() {
 		let db = test_db();
 		let r = dispatch(msg("views"), &db, "john").unwrap().unwrap();
 		let v = value_json(&r);
 		let items = v.as_array().unwrap();
-		assert_eq!(items.len(), 3, "timeline, added by hand, recent arrivals");
+		assert_eq!(
+			items.len(),
+			4,
+			"the library, timeline, added by hand, recent arrivals"
+		);
 		let names: Vec<&str> = items.iter().map(|v| v["name"].as_str().unwrap()).collect();
 		assert!(names.contains(&"timeline"));
+		let home = items
+			.iter()
+			.find(|v| v["root"].as_bool() == Some(true))
+			.expect("the home view rides the socket list");
+		assert_eq!(home["name"], "library");
 
 		// Someone else's views are theirs alone
 		let r = dispatch(msg("views"), &db, "nina").unwrap().unwrap();

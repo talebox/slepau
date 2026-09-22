@@ -314,6 +314,14 @@ pub struct ViewMeta {
 	pub created: u64,
 	#[serde(default)]
 	pub starter: bool,
+	/// The room's own home view — `library` (`slepau/kurji/src/db/
+	/// views.rs`'s `View::root`). Every owner has exactly one; the mount
+	/// renders it like any other view, and never blends it into
+	/// `kurji/`'s own top level: the single-view collapse is an affordance
+	/// for a lone view a person *made*, and the home view is the room's
+	/// floor, not a choice (`docs/dacru.md`, the views tier).
+	#[serde(default)]
+	pub root: bool,
 }
 
 /// What a view's own listing carries besides its rows: whether it's the
@@ -866,6 +874,20 @@ mod tests {
 		assert_eq!(v.layout.shape, Shape::ByDate);
 		assert_eq!(v.layout.name, NameScheme::Datetime);
 		assert!(!v.starter);
+		assert!(
+			!v.root,
+			"a row written before the marker existed is no home view"
+		);
+
+		// The room's own home view — `library` — says so on the wire
+		let v: ViewMeta = serde_json::from_str(
+			r#"{"id":"babab_babab","name":"library","owner":"john",
+			    "membership":{},"layout":{"shape":"flat","name":"given"},
+			    "created":9,"starter":false,"root":true}"#,
+		)
+		.unwrap();
+		assert_eq!(v.name, "library");
+		assert!(v.root);
 
 		// The grouping shape carries its label
 		let v: ViewMeta = serde_json::from_str(

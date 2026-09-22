@@ -457,6 +457,11 @@ struct ViewEntry {
 	complete: bool,
 	/// Why not, when it wasn't — lanli down, or not configured at all.
 	reason: Option<String>,
+	/// The room's own home view ([`wire::ViewMeta::root`]). Rendered like
+	/// any other view; the difference is that the single-view collapse
+	/// never counts it, because that blend is for a lone view a person
+	/// *made* (`docs/dacru.md`, the views tier).
+	root: bool,
 }
 
 /// One directory the views tier minted: a view's own root, or a group
@@ -1158,9 +1163,11 @@ impl KurjiRoom {
 				shape: None,
 				complete: true,
 				reason: None,
+				root: v.root,
 			});
 			entry.name = v.name.clone();
 			entry.layout = v.layout.clone();
+			entry.root = v.root;
 			let dirname = if taken.contains(&v.name) {
 				naming::suffixed(&v.name, &v.id, true)
 			} else {
@@ -1415,6 +1422,25 @@ impl KurjiRoom {
 		ino
 	}
 
+	/// The lone view whose members also answer at `kurji/`'s own top — the
+	/// single-view collapse (`docs/kurji.md`: "with exactly one view,
+	/// `kurji/` *is* that view"). `None` unless there is exactly one view
+	/// **and it is not the room's home view**: the collapse is an
+	/// affordance for a lone view a person made, and the home view is
+	/// minted for every owner whether or not anyone chose it. Blending it
+	/// would turn `kurji/`'s top into the library's members — the whole
+	/// corpus, attic included — for any household that merely deleted the
+	/// starters, and the root's own meaning would then depend on which
+	/// views had been deleted (`docs/dacru.md`, the views tier).
+	fn collapse_root(&self) -> Option<u64> {
+		let mut views = self.views.values();
+		let lone = views.next()?;
+		if views.next().is_some() || lone.root {
+			return None;
+		}
+		Some(lone.root_ino)
+	}
+
 	/// `kurji/`'s own top level, past real records and facet rooms
 	/// (`docs/dacru.md`'s fallback chain: "real record → facet room →
 	/// views → `ENOENT`"): a view's own dirname, or — with exactly one
@@ -1430,9 +1456,7 @@ impl KurjiRoom {
 				.ok_or(libc::ENOENT)?;
 			return self.meta_of(root_ino).ok_or(libc::ENOENT);
 		}
-		if self.views.len() == 1
-			&& let Some(root_ino) = self.views.values().next().map(|e| e.root_ino)
-		{
+		if let Some(root_ino) = self.collapse_root() {
 			self.ensure_view_content(root_ino)?;
 			if let Some(ino) = self
 				.dirs
@@ -1462,9 +1486,7 @@ impl KurjiRoom {
 				})
 			})
 			.collect();
-		if self.views.len() == 1
-			&& let Some(root_ino) = self.views.values().next().map(|e| e.root_ino)
-		{
+		if let Some(root_ino) = self.collapse_root() {
 			self.ensure_view_content(root_ino)?;
 			if let Some(d) = self.dirs.get(&root_ino) {
 				out.extend(d.rows.iter().map(|(name, ino, is_dir)| Entry {
@@ -1914,7 +1936,21 @@ mod tests {
 			},
 			created,
 			starter: false,
+			root: false,
 		}
+	}
+
+	/// [`view_meta`] for the room's own home view — `library`.
+	fn home_meta(id: &str, created: u64) -> wire::ViewMeta {
+		let mut meta = view_meta(
+			id,
+			"library",
+			wire::Shape::Flat,
+			wire::NameScheme::Given,
+			created,
+		);
+		meta.root = true;
+		meta
 	}
 
 	fn complete(records: Vec<Record>) -> wire::Listing {
@@ -2459,6 +2495,46 @@ mod tests {
 			r.room.root_view_lookup("lake.jpg"),
 			Err(libc::ENOENT),
 			"the collapse was a one-view affordance, not a promise past it"
+		);
+	}
+
+	/// The room's own home view is rendered like any other — `kurji/library/`
+	/// — but it never collapses into `kurji/`'s own top: the collapse is an
+	/// affordance for a lone view a person *made*, and the home view is
+	/// minted for every owner whether or not anyone chose it. With the
+	/// starters deleted it is the only view left, and the root stays the
+	/// root: `library/` is a row, and the library's members — here the
+	/// whole corpus — are not blended in (`docs/dacru.md`, the views tier).
+	#[test]
+	fn the_home_view_renders_and_never_collapses_the_root_into_itself() {
+		let mut pages = HashMap::new();
+		pages.insert("babab_babab".to_string(), complete(two_records()));
+		let mut r = room_with_views("home_only", vec![home_meta("babab_babab", 0)], pages);
+
+		let dir = r
+			.room
+			.root_view_lookup("library")
+			.expect("the home view's own dir");
+		assert!(dir.is_dir);
+		let rows = r.room.readdir(dir.ino).expect("its own listing");
+		let names: HashSet<&str> = rows.iter().map(|e| e.name.as_str()).collect();
+		assert!(names.contains("lake.jpg") && names.contains("cabin.png"));
+
+		// The bare form is not the home view's: the collapse never fires
+		// for it, so nothing of the library sits at `kurji/`'s own top.
+		assert_eq!(
+			r.room.root_view_lookup("lake.jpg"),
+			Err(libc::ENOENT),
+			"the room's floor is not the person's one view"
+		);
+		let root_rows = r.room.root_view_rows().unwrap();
+		assert!(
+			root_rows.iter().any(|e| e.name == "library" && e.is_dir),
+			"the dir is still listed: {root_rows:?}"
+		);
+		assert!(
+			!root_rows.iter().any(|e| e.name == "lake.jpg"),
+			"and no member is blended into the root: {root_rows:?}"
 		);
 	}
 

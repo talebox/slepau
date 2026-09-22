@@ -174,7 +174,9 @@ shell, and writes, per checkpoint per size:
 beside a `measurements.json` — `scrollWidth` vs `clientWidth` for the page
 and the bounding rect, computed type and overflow of every control the
 checkpoint names, so "`clear` is inside the rail's box" is a number, not an
-opinion. The `kurji-room` flow shoots `browse`, `rail`, `typed` and `bar`
+opinion, plus the correlation bar's own shape (twenty cell densities, every
+`tick` with its lift/kept state, the cut's fraction) so the two families are
+countable. The `kurji-room` flow shoots `browse`, `rail`, `typed` and `bar`
 (and `field`, ≤56em); `--sizes 1100x800` adds the width where the rail is at
 its narrowest, which 1600 alone never tests. **What still does not exist**,
 in the order it lands: layout-fact assertions (a lane that fails on

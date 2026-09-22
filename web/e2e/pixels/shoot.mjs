@@ -39,8 +39,10 @@
  * upload door, not a database edit — `seed.mjs`, `docs/app_testing.md` §Lane 3.
  *
  * beside a `measurements.json` holding the numbers the shots are about — the
- * document's `scrollWidth` vs `clientWidth`, and the bounding rect of every
- * control the checkpoint names. The stack it raised is taken down again, even
+ * document's `scrollWidth` vs `clientWidth`, the bounding rect of every
+ * control the checkpoint names, and the correlation bar's own shape (its
+ * twenty cell densities, every tick with its lift/kept state, the cut's
+ * fraction). The stack it raised is taken down again, even
  * when the run fails; a stack that outlives this script is a bug.
  *
  * ── What this is not — plainly ─────────────────────────────────────────
@@ -203,6 +205,25 @@ const measure_js = `(() => {
 			text: th(el).slice(0, 40),
 		})
 	}
+	// The correlation bar's own shape, as numbers: the twenty cells' densities
+	// (0…1, the busiest cell at 1), every tick the bar drew (its position,
+	// whether it reads as a name-literal lift, whether the cut keeps it), and
+	// the cut's own fraction. The PNG shows the distribution; this is what it
+	// is made of, so "the two families" is countable, not a squint.
+	const corr = document.querySelector(".rail .corr")
+	const bar = corr
+		? {
+				cells: [...corr.querySelectorAll(".cells .cell")].map((c) =>
+					+((c.style.getPropertyValue("--d") || "0").trim() || 0)
+				),
+				ticks: [...corr.querySelectorAll(".ticks .tick")].map((t) => ({
+					left: t.style.left,
+					lifted: t.classList.contains("lifted"),
+					kept: t.classList.contains("kept"),
+				})),
+				cut: corr.querySelector(".cut")?.style.left ?? null,
+			}
+		: null
 	return {
 		viewport: { innerW: innerWidth, innerH: innerHeight, dpr: devicePixelRatio },
 		doc: {
@@ -214,6 +235,7 @@ const measure_js = `(() => {
 			overflowY: doc.scrollHeight - doc.clientHeight,
 		},
 		named,
+		bar,
 		clips,
 	}
 })()`

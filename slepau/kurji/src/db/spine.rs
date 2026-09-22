@@ -2442,11 +2442,11 @@ mod test {
 		);
 
 		// Everything is older than a cutoff from the future: the time window
-		// becomes a seq boundary. Kurji's schema has no base-capable fold yet,
-		// so the one gate drops nothing and withholds every author — a schema
-		// that cannot fold over a base keeps its facts, a named disk cost
-		// (`docs/persistence.md`, "Checkpoints, deltas, trim"; the bytes wave
-		// owns kurji's base).
+		// becomes a seq boundary. No base is installed here, so the one gate
+		// drops nothing and withholds every author — a fact no base covers
+		// keeps its place (`docs/persistence.md`, "Checkpoints, deltas,
+		// trim"); `the_trim_drops_the_folded_prefix_once_a_base_covers_it`
+		// is the capable half.
 		let keep_from = spine.oplog_keep_from(get_secs() + 100);
 		let trimmed = spine.oplog_trim_marks(keep_from, None);
 		assert_eq!(trimmed.dropped, 0, "no base: the window withholds");
@@ -2461,6 +2461,60 @@ mod test {
 		assert_eq!(tail.last().unwrap().seq, 3, "the line continues at 3");
 		// …and a cursor at the live end still tails correctly
 		assert!(db.spine().unwrap().oplog_since(3, usize::MAX).is_empty());
+	}
+
+	/// **The trim now drops what the fold covers** — the debt the service
+	/// docs carried: "`Fold::fold_over` for the kurji schema is not
+	/// written, so `DB::trim_oplog` runs and drops nothing."
+	///
+	/// `DB::trim_oplog` is the consumer: it asks the history window for the
+	/// seq it keeps and hands that to the gate. An aged log — every entry
+	/// past the horizon, which is what `oplog_keep_from` answers the log's
+	/// end for — is reached here by handing the same boundary in
+	/// ([`DB::trim_oplog_at`]); everything after it is the production road.
+	///
+	/// The gate drops nothing without a base, however old the facts: the
+	/// base is what makes a drop safe, and for kurji it is the checkpoint's
+	/// fold now (`common::spine::seal::Sealer`, `docs/persistence.md`,
+	/// "Checkpoints, deltas, trim").
+	#[test]
+	fn the_trim_drops_the_folded_prefix_once_a_base_covers_it() {
+		test_env::init();
+		let dir = tmp("trim_drops");
+		let mut db = DB::default();
+		adopt(&mut db, spine_at(&dir));
+		db.add(test_media(1, &vec![1u8, 2]), "anna".into());
+		db.add(test_media(2, &vec![3u8, 4]), "bob".into());
+		let spine = db.spine().unwrap();
+		assert_eq!(spine.held().len(), 2, "two adds, two facts");
+		let whole = serde_json::to_value(spine.fold()).unwrap();
+
+		// No base yet: the window is stepped past every fact and the gate
+		// withholds — the invariant a schema that cannot fold keeps.
+		db.trim_oplog_at(u64::MAX);
+		assert_eq!(spine.held().len(), 2, "no base: nothing goes");
+
+		// The capable seal lane's order: the fold at the cut is installed as
+		// the base, and the trim behind it drops what the base covers.
+		let base = spine.fold();
+		let cut = spine.oplog_end();
+		spine.install_base(cut, &base).unwrap();
+		db.trim_oplog_at(u64::MAX);
+		assert!(spine.held().is_empty(), "the folded prefix went");
+
+		// …and the fold is still the fold of every fact the trim dropped:
+		// the base, folded with nothing since its cut.
+		assert_eq!(
+			serde_json::to_value(spine.fold()).unwrap(),
+			whole,
+			"the fold after a trim is the fold of the whole"
+		);
+
+		// A fact after the trim still folds onto the base, rows and all.
+		db.add(test_media(3, &vec![5u8, 6]), "anna".into());
+		let after = spine.fold();
+		assert_eq!(after.media.len(), 3, "the new record folds onto the base");
+		assert!(after.by_owner["anna"].contains(&3u64.into()));
 	}
 
 	/// The attic's `list` door pages with `readdir_after(parent, cursor)` —

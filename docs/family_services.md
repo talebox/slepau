@@ -10,10 +10,10 @@
 > service that owns the dataset. chunk and auth are the worked examples —
 > pointers here, not plans.
 >
-> **Still owed, per service:** kurji's `fold_over` and its disk-pressure
-> trim (so `DB::trim_oplog` can drop what the fold covers;
-> `docs/kurji.md` owns the real-box smoke), zarci's events door and its
-> savefile-row migration, samn's `Intake` (a carried entry at a
+> **Still owed, per service:** kurji's disk-pressure trim
+> (`Fold::fold_over` landed 2026-09-22, so `DB::trim_oplog` drops what the
+> fold covers; `docs/kurji.md` owns the real-box smoke), zarci's events
+> door and its savefile-row migration, samn's `Intake` (a carried entry at a
 > non-writer door), and vreji's registration (deliberately not called —
 > its stop condition stands below). `docs/timeline.md` §2 carries the
 > order.
@@ -438,14 +438,16 @@ which asks `Pool::can_restore` — manifest and every chunk, not an
 set, so a
 deliberately evicted copy is a cache miss, not a loss. **Still owed:**
 nothing evicts under disk pressure — a live record's copy is
-reconsidered only when a delete or claim-GC runs `release_blob` — and
-`Fold::fold_over` for the kurji schema is not written, so
-`DB::trim_oplog` runs and drops nothing. The snapshot road that trim
-needs is built (`572234b4`); kurji's own ordering witness is the work,
-and a restored spine still installs no base
-(`adopt_with_marks` → `Spine::import`), so a capable checkpoint after
-a pool-head restore would fold only post-restore facts until that
-`common/src/spine` seam is closed.
+reconsidered only when a delete or claim-GC runs `release_blob`. **The
+trim landed 2026-09-22:** `Fold::fold_over` for kurji's schema, with the
+ordering witness its base needs (`slepau/kurji/src/db/fold.rs`), so
+`DB::trim_oplog` drops the op-log behind a checkpoint's base and the
+records fold back whole. The snapshot road that trim needed was already
+built (`572234b4`); **still open** is the `common/src/spine` seam the
+same road names — a restored spine still installs no base
+(`adopt_with_marks` → `Spine::import`), so a capable checkpoint after a
+pool-head restore would fold only post-restore facts until that seam is
+closed.
 
 **The other direction waits too** (2026-09-12, the drill). An upload's
 answer comes only after the seal, and `have`/`tree` queue behind the same
@@ -512,9 +514,11 @@ seal into its sync fan and claims the manifest before the acks
 `Pool::expand_marks` keep marked manifests and their chunks through SWEEP and
 `pool::exit`; `Doc::first_serving_holder` is the one spelling of "who can
 serve this". **S2 built 2026-09-12** (reads materialize-or-307; see the
-bytes-half paragraph above); **S3 built but for the trim:** the undo
-asks `fare`, a delete may evict a pool-backed copy and `verify` spares
-it; `fold_over` and a disk-pressure trim are owed.
+bytes-half paragraph above); **S3 built, trim included (2026-09-22):**
+the undo asks `fare`, a delete may evict a pool-backed copy and
+`verify` spares it; `fold_over` landed, so the op-log trim behind a
+checkpoint drops what the fold covers — the disk-pressure trim is
+still owed.
 
 ## samn — the antenna keeps its pen
 

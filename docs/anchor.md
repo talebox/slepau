@@ -583,10 +583,10 @@ dataset with one writer is simply that writer's history, and the
 eventually learn 'big datasets journal, not snapshot'" is learned**: a
 seal is a snapshot *plus the writer marks it covers*, spread by
 placement and pulled by address, with no authority in it — the state
-everyone folds is the log, not the snapshot. Still owed, named rather
-than implied: `Fold::fold_over` for kurji's schema (so
-`DB::trim_oplog` can drop what the fold covers) and a disk-pressure
-trim; a restored spine still installs no base until that
+everyone folds is the log, not the snapshot. `Fold::fold_over` for
+kurji's schema landed 2026-09-22, so `DB::trim_oplog` drops what the
+fold covers; still owed, named rather than implied: a disk-pressure
+trim, and the restored spine that installs no base until that
 `common/src/spine` seam closes. Until then the honest promise is the
 one written here, and it reads stronger now: **"your files are off
 the laptops, deduped, receipted, on the household's biggest disk"** —
@@ -674,8 +674,8 @@ talks to one node like any client, and nothing here touches placement.
 - **Attic replication — landed 2026-09-11/12.** The pool's
   journal-not-snapshot lesson and kurji's records half both landed as
   the family plane; "Persistence and replication" above is the fold.
-  Still owed: `Fold::fold_over` for kurji's schema and the
-  disk-pressure trim.
+  Still owed: the disk-pressure trim (`Fold::fold_over` landed
+  2026-09-22).
 - **Multi-user households** — per-user roots from day one (the token
   scopes them); sharing *between* them is a later chapter.
 - **`hosts/` retention** — updated in place per run (receipts carry

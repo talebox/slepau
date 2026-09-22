@@ -23,7 +23,7 @@ Kinds used below:
 | `doc_format.toml` | record | the record itself, field by field — the spec `family.md` cites. |
 | `family_directory.md` | record | the directory's surface: `GET`/`PUT /f/<key>`, listing and the publisher, reach cards, address-less invites, relays, multi-family. W1–W8 built 2026-09-11/12; the full `test fed` run went green 2026-09-22 — 62 checks. |
 | `family_client.md` | record | the client core and the app: key-first boot, the record cache, dialing and failover, sessions. F0–F7 built; owed: the install proof, G5's `--bundled` lane. |
-| `family_services.md` | record | one section per service: its fact vocabulary, merge rule, what materializes, what a first boot rebuilds, what retires. Waves 1–4 built; owed: kurji's `fold_over` and disk-pressure trim, zarci's door and migration, samn's `Intake`, vreji's registration. |
+| `family_services.md` | record | one section per service: its fact vocabulary, merge rule, what materializes, what a first boot rebuilds, what retires. Waves 1–4 built; owed: the disk-pressure trim, zarci's door and migration, samn's `Intake`, vreji's registration. |
 | `family_implementation.md` | report | waves 0–3, file by file — kept as the record of a closed set (`timeline.md` §5's one exception). |
 | `talebox_plan.md` | record | the 18 promises in prose — `promises.toml` is the enforced copy, and the promise paragraphs are parsed. Chapters 1–3 built. |
 | `talebox_implementation.md` | record | what the code converged to: one journal, one pen, one `apply`, the transport rule. The mechanisms are live; "one pen per name" is superseded by `replication.md`. |
@@ -34,7 +34,7 @@ Kinds used below:
 
 | doc | kind | what it is, where it stands |
 |---|---|---|
-| `anchor.md` | report | the storage doctrine, kurji's tiers, the registry, the spine's shape — kept as the record of why. M0a–M7 built; its two parked ends (the replication story, attic replication) landed 2026-09-11/12, with `fold_over` and the trim still owed. |
+| `anchor.md` | report | the storage doctrine, kurji's tiers, the registry, the spine's shape — kept as the record of why. M0a–M7 built; its two parked ends (the replication story, attic replication) landed 2026-09-11/12, with the disk-pressure trim still owed (`fold_over` landed 2026-09-22). |
 | `kurji.md` | record | the caretaker: the four-door mount, views, the honesty rule, churn and watch discipline. §Hardening (folded here 2026-09-21 from `kurji_hardening.md`) carries the 2026-09-09 audit's incident, numbers and id ledger, plus the 2026-09-21 cold-grid amendment. |
 | `kurji_planner.md` | record | the media conversion planner: probe → plan → execute, transforms, extractors, the serving edge. Phases 1–6 implemented, with the text/pdf converter since. |
 | `lanli.md` | record | the librarian: the floor, groups, evidence, judgment, the budgets — plus §The bench (open), which absorbed the builder bench's Track C (ids 4.4–4.9). |

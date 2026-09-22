@@ -2495,9 +2495,24 @@ impl DB {
 	/// on the wire yet, so there is no live floor to consult and `None` (no
 	/// peers) applies — the checkpoint gate alone. When kurji grows a fact
 	/// lane, this becomes the same `live_floor` the seal lane passes.
+	///
+	/// **A drop needs a base** — the checkpoint's fold, which the seal lane
+	/// installs now that kurji's schema answers [`common::spine::Fold::fold_over`]
+	/// (`db::fold`, its ordering witness). Without one the gate withholds
+	/// every fact: a visible disk cost, never silent loss.
 	pub fn trim_oplog(&self) {
+		self.trim_oplog_at(get_secs().saturating_sub(*kurji::MEDIA_HISTORY_WINDOW_SECS));
+	}
+
+	/// **The window entered at its boundary.** [`DB::trim_oplog`] is the
+	/// boot's 90-day rule; a test cannot age a log that far, so this is the
+	/// same road with the boundary in hand — and it is the boundary the
+	/// window *is* once every entry is older than it
+	/// ([`common::spine::Spine::oplog_keep_from`] answers the log's end
+	/// then). Nothing else differs: the gate, the base that makes a drop
+	/// safe, and the marks that survive it are all [`DB::trim_oplog`]'s.
+	pub(crate) fn trim_oplog_at(&self, cutoff: u64) {
 		if let Some(spine) = &self.spine {
-			let cutoff = get_secs().saturating_sub(*kurji::MEDIA_HISTORY_WINDOW_SECS);
 			let trimmed = spine.oplog_trim_marks(spine.oplog_keep_from(cutoff), None);
 			if trimmed.dropped > 0 {
 				info!(
@@ -2967,6 +2982,14 @@ pub struct DBData {
 	/// they ride the savefile whole, same courtesy as `claims`.
 	#[serde(skip_serializing_if = "BTreeMap::is_empty")]
 	pub(crate) views: BTreeMap<super::views::ViewId, super::views::View>,
+	/// **The fold's ordering keys** — [`super::fold::Witness`], carried by a
+	/// base so a tail can fold onto it ([`common::spine::Fold::fold_over`]).
+	/// The fold's own output carries it; a savefile export and every row
+	/// path leave it empty, so their spelling is unchanged, and a base
+	/// written before this field existed reads as an empty one (which
+	/// `fold_over` refuses rather than folds wrongly).
+	#[serde(default, skip_serializing_if = "super::fold::Witness::is_empty")]
+	pub(crate) witness: super::fold::Witness,
 }
 
 /// A [`DB`] under construction, fed one row at a time (docs/ram.md, K3).
@@ -3261,6 +3284,8 @@ impl From<&DB> for DBData {
 			public_sources: db.public_sources.clone(),
 			tree: db.tree.clone(),
 			views: db.views.iter().map(|(id, v)| (*id, v.clone())).collect(),
+			// A live `DB`'s state is rows, not a fold: no ordering keys.
+			witness: Default::default(),
 		}
 	}
 }

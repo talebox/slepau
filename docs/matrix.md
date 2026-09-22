@@ -777,9 +777,13 @@ fixed around:
   `a_trimmed_spine_still_folds_the_roster`,
   `the_fold_after_a_trim_is_the_fold_of_the_whole`,
   `a_restored_spine_reports_the_heads_marks`, `a_base_caps_the_trim`,
-  `a_trim_without_a_base_drops_nothing`. **Residual, named:** kurji's
-  schema has no `fold_over` yet, so its media-history trim withholds —
-  its disk cost, owed to the bytes wave.
+  `a_trim_without_a_base_drops_nothing`. **Residual, closed 2026-09-22:**
+  kurji's schema grew `fold_over` (its ordering witness in
+  `slepau/kurji/src/db/fold.rs`), so its media-history trim now drops
+  behind a base and the records fold back whole — the cell is
+  `the_trim_drops_the_folded_prefix_once_a_base_covers_it` in
+  `slepau/kurji/src/db/spine.rs`; a disk-pressure trim is what remains
+  owed to the bytes wave.
 - **A restored box sealed below its own head — FIXED 2026-09-11 (the
   review's Q2).** Only auth seeded `Spine::seed_marks` from a restored
   head's marks; chunk, kurji, progra and zarci dropped them, so their first

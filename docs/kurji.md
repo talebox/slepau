@@ -1449,16 +1449,46 @@ log (`.tmp/nginx/dev/logs/access.log`, 16:49–21:22) measured the noise: 769
 `/lanli/stats` asks, 231 of them refused, 663 of the 768 gaps on the poll's
 own 3 s clock, and the 17:14:03 window alone asking 107 times over five
 minutes — 34 refused, each of the 73 answers the same 532 bytes. The line
-now speaks the run's delta (`filed_delta`, `web/apps/kurji/librarian.js`):
-the baseline is the run's own first answer (`Filing`) — the count when the
-queue last went idle was the other candidate, but that baseline lives only
-in the page that watched it, and persisting it would let another member's
-drop, a terminal `dacru ingest` or the night pass arrive as this run's news
-— and the close withholds a count the running line already carried, so the
-two never say the same number twice. A digest that filed nothing says
-nothing at all; a *missing* lanli still says nothing; the line is still one
-quiet sentence, never red, never a banner. Pinned in
-`web/apps/kurji/librarian.test.js`.
+spoke the run's delta (`filed_delta`): the baseline is the run's own first
+answer (`Filing`) — the count when the queue last went idle was the other
+candidate, but that baseline lives only in the page that watched it, and
+persisting it would let another member's drop, a terminal `dacru ingest` or
+the night pass arrive as this run's news — and it withheld a number it had
+already said. A digest that filed nothing said nothing at all; a *missing*
+lanli still says nothing; one quiet sentence, never red, never a banner.
+
+**Fixed 2026-09-22 (the librarian audit's L1) — the line rides lanli's own
+state, and the trigger moved to the ingest.** The delta was the right count
+read off the wrong clock: the run still opened on a `tasks` edge — the
+*webp derive queue* — so a browse of the attic (`db/task/mod.rs:176` queues
+the listing's thumbs) or a `dacru` ingest ended with a toast about the
+librarian, and "Everything's searchable." was said before anything had been
+read. `Index.svelte` no longer subscribes to `tasks`: a run opens on the one
+ingest a component can witness — a drop (`post_many`) — and closes on
+lanli's own clock, a sweep newer than the drop (`last_sweep.when`) and the
+box's `facts` count held still for ten seconds (`SETTLED_SECS`; lanli's
+arrival `SETTLE_SECS` is six hours and gates the arrivals door, not this
+courtesy line). The words, pinned in `web/apps/kurji/librarian.js`
+(`progress_line`) and `web/apps/kurji/librarian.test.js`:
+
+- **"Librarian: nothing read yet."** — lanli runs and no sweep has landed:
+  there are no facts rows, so nothing a drop adds can be found;
+- **"Librarian: still reading…"** — the drop is not read; when the run's own
+  count has moved, **"Librarian: N filed so far…"** says the delta
+  (`filed_delta`), and a count that has not moved since it was said is
+  silent;
+- **"Librarian: read your library 20 minutes ago. Everything's
+  searchable."** — a sweep newer than the drop landed and the count settled.
+  The claim is gated on that sweep by construction (`read_at`), so it cannot
+  be said about a box nothing has read; with no drop this page watched, the
+  age is said alone.
+
+`ingest/*` pings (`slepau/kurji/src/ingest.rs:700,1076,1305`) carry no
+`value`, so no `subscribeTo` hears them (`web/common/stores/socket.ts`): a
+drop is the one ingest the island can watch, and `dacru`'s arrives as its
+sweeps do. Pacing is unchanged — `lanli.js`'s one bucket, the lightbox
+stand-down, the door's own refusal wait — and the cadence follows lanli's
+own clock: 10 s while a sweep or pass is recent, 60 s once it is not.
 
 **Owed (from these two findings).** The count test landed where a count can
 run: `viewer.test.js` drives `Walker` — `Details.svelte`'s whole ask

@@ -622,6 +622,18 @@ broken. `GET /arrivals` carries `reading: n_of_m`; the mount renders
 it as a status file at the shelf root, the counter as one quiet
 line: "still reading — 34,102 of 48,213."
 
+**One word for the act, and it is this one.** `sweep`, `pass`, `watch`
+and `filed` can say what lanli does on the inside; a person is owed
+**reading** — the word this page already gives them. The kurji island's
+line is the one that speaks it aloud today (`web/apps/kurji/`
+`Index.svelte`, `librarian.js`): "Librarian: still reading…" while a drop
+of yours is being read, and "Librarian: read your library 20 minutes
+ago. Everything's searchable." once a sweep has run since that drop.
+That line is built on this service's own `GET /lanli/stats`
+(`last_sweep.when` / `last_pass.when`, `db/data.rs`), not on the
+`/arrivals` counter above — that door is built and read by nothing yet
+(`docs/kurji.md`'s 2026-09-22 finding).
+
 **`SETTLE_SECS` gates meaning-spend too — built 2026-09-08
 (`docs/kurji.md`'s watch discipline, `pass.rs`).** The knob above
 answers "has this arrival finished" for the home strip; the very same

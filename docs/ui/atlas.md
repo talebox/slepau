@@ -157,7 +157,7 @@ Routes:
 Always on (root + everything every screen drags in):
 - store.js — socket: `views/conflicts` · http: `DELETE /chunk/chunks`, `POST /chunk/search`, `GET /auth/user/{user}/photo`
 - Details.svelte — socket: `media/{_id}` · http: `GET /lanli/about`
-- Index.svelte — gate: logged_in · socket: `tasks` · http: `GET /lanli/stats`
+- Index.svelte — gate: logged_in · http: `GET /lanli/stats`
 - Inspector.svelte — http: `POST /lanli/when`, `POST /lanli/told`, `DELETE /lanli/told/{told_id}`, `PATCH /kurji/kurji/{media.id}` · links: `/app/chunk/edit/{n.id}`, `/kurji/kurji/{media.id}?raw=true`
 - snapshot.js — http: `GET /lanli/marks`, `GET /kurji/facts/mine`, `GET /kurji/facts/places`, `POST /lanli/members`
 - store.js — http: `DELETE /kurji/kurji/{id}`, `PATCH /kurji/kurji/{id}`, `GET /kurji/kurji/{id}/refs`, `POST /kurji/refs`, `GET /kurji/kurji/{id}/spots`

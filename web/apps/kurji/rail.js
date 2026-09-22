@@ -35,7 +35,7 @@
  * `strips_from` shapes one sweep, `chip_ids` and `resolve_rows` are the
  * joins the hover paints and the resolve readout are made of.
  */
-import { q_key } from "./engine.js"
+import { q_key, question_key } from "./engine.js"
 import { bar_of } from "./correlation.js"
 import {
 	CLOCKS,
@@ -283,8 +283,75 @@ export const when_line = (filter) => {
  * scoped count, an unchosen one whose tap would land in `any_of` shows
  * `+add` (`widens`/`chip_number` still say when), a word worth nothing
  * goes quiet in its slot, and a settling dimension says `…`.
+ *
+ * **Memoized on what it folds** (FEEL-3): the strips are a pure function
+ * of the sweep, the offer, the question and the component's own `sel`, so
+ * a re-render that changes none of them (a hover, a fence edit, the same
+ * cut dragged back) answers from the memo instead of rebuilding eight
+ * strips and a bar. The sweep's own identity moves with the question (the
+ * engine memoizes one sweep per question), so a changed tail can never be
+ * served an old strip: the key carries the question too, and the engine's
+ * `question_key` is the one canonicalization.
  */
 export function strips_from(sw, offer, question, sel = {}, snap = null) {
+	const key = `${question_key(question)}\u0001${sel_sig(sel)}`
+	const memo = memo3(STRIPS, sw ?? NO_SWEEP, offer ?? NO_OFFER, snap ?? NO_SNAP)
+	const hit = memo.get(key)
+	if (hit) {
+		memo.delete(key)
+		memo.set(key, hit)
+		return hit
+	}
+	const out = strips_cold(sw, offer, question, sel, snap)
+	memo.set(key, out)
+	if (memo.size > STRIPS_MAX) memo.delete(memo.keys().next().value)
+	return out
+}
+
+/** What `strips_from`'s memo holds: one working set per (sweep, offer,
+ * snap) — the questions a gesture just asked. */
+const STRIPS = new WeakMap()
+const STRIPS_MAX = 6
+const NO_SWEEP = {}
+const NO_OFFER = {}
+const NO_SNAP = {}
+/** The selection's own identity: one key per dimension, any order. */
+const sel_sig = (sel) =>
+	Object.keys(sel ?? {})
+		.filter((k) => sel[k] != null)
+		.sort()
+		.map((k) => `${k}=${sel[k]}`)
+		.join("\u0001")
+/** Three object levels and a string key — `WeakMap`s, so a released sweep,
+ * offer or snapshot takes its entries with it. */
+const memo3 = (root, a, b, c) => {
+	let per_a = root.get(a)
+	if (!per_a) root.set(a, (per_a = new WeakMap()))
+	let per_b = per_a.get(b)
+	if (!per_b) per_a.set(b, (per_b = new WeakMap()))
+	let per_c = per_b.get(c)
+	if (!per_c) per_b.set(c, (per_c = new Map()))
+	return per_c
+}
+
+/** The names a bar reads its lifted hits by (`bar_of`'s `name_of`), one
+ * stable reader per snapshot — the reader is part of the bar's memo key,
+ * so a closure minted fresh each call would defeat the cache the drag
+ * needs (`correlation.js`). The snapshot never mutates in place, so one
+ * reader per snap reads one set of names. */
+const NAME_READERS = new WeakMap()
+const name_reader = (snap) => {
+	if (!snap) return undefined
+	let got = NAME_READERS.get(snap)
+	if (!got) NAME_READERS.set(snap, (got = (id) => snap.facts?.get(id)?.name))
+	return got
+}
+/** No landed set at all: one shared empty map, so the bar's caches are not
+ * handed a new identity every render. */
+const NO_SET = new Map()
+
+/** The fold itself — pure, so a memo hit and a cold run are one answer. */
+export function strips_cold(sw, offer, question, sel = {}, snap = null) {
 	const { vocabulary = [], machines = [], people = [] } = offer ?? {}
 	const membership = question?.membership ?? {}
 	const q = String(question?.q ?? "").trim()
@@ -390,10 +457,10 @@ export function strips_from(sw, offer, question, sel = {}, snap = null) {
 		const row = row_of(tok.key, tok.filter, word, tok.live, dimension_of(tok.filter))
 		const near = word ? snap?.sets?.get(filter_key(near_word(word))) : undefined
 		const cut = mode === "bar" ? near_cut(tok.filter) : NEAR_CUT.word
-		const bar = bar_of(near instanceof Map ? near : new Map(), {
+		const bar = bar_of(near instanceof Map ? near : NO_SET, {
 			cut,
 			word,
-			name_of: (id) => snap?.facts?.get(id)?.name,
+			name_of: name_reader(snap),
 		})
 		const corpus = snap?.facts?.size ?? null
 		return {

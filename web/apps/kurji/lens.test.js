@@ -18,6 +18,7 @@ import {
 	clock_ts,
 	date_css,
 	ext_word,
+	window_of,
 	fact_label,
 	fact_title,
 	fmt_when,
@@ -465,4 +466,63 @@ test("cell_style hands the paint to CSS, in the vars the cell reads", () => {
 		cell_style(snap, "pic", { type: "word", kind: "label", word: "receipts" }, ctx_of()),
 		"--ring:hsl(265 70% 62%);",
 	)
+})
+
+// ── FEEL-3: the flat field's render window ───────────────────────────────
+// The rule that a field renders *what is on screen*: the rows the viewport
+// covers, one row of grace each way, the rest carried as tracks. The three
+// parts (the rows above, the window, the rows below) must always add up to
+// the whole list, and the window must be cut on row boundaries — that is
+// what keeps a windowed grid's height, scroll position and cell rows
+// exactly a whole field's.
+
+test("the window is the rows the viewport covers, one row of grace each way", () => {
+	// 1,000 cells, 10 columns, 50px rows: rows 0…99; a 500px viewport at
+	// the top covers rows 0…9, so the window is 0…10 (10's row is the grace).
+	const win = window_of({ len: 1000, cols: 10, row_h: 50, top: 0, view: 500, ready: true })
+	assert.deepEqual([win.first, win.last], [0, 11])
+	assert.deepEqual([win.start, win.end], [0, 110])
+	assert.equal(win.rows, 100)
+	// and the parts add up: nothing above, 11 rows rendered, 89 rows below
+	assert.equal(win.first + (win.last - win.first) + (win.rows - win.last), win.rows)
+})
+
+test("a window in the middle holds the visible rows whole, and is cut on rows", () => {
+	// scrolled to 1,300px: the viewport covers rows 26…33 (1,300/50 … 1,700/50)
+	const win = window_of({ len: 1000, cols: 10, row_h: 50, top: 1300, view: 400, ready: true })
+	assert.ok(win.first < 26, "the row above the first visible one is in the window")
+	assert.ok(win.last > 34, "and the row below the last visible one's own row too")
+	assert.equal(win.start, win.first * 10, "the window starts on a row boundary")
+	assert.equal(win.end, win.last * 10, "and ends on one")
+	assert.equal(win.start % 10, 0)
+	assert.ok(win.first > 0 && win.last < win.rows, "with rows carried on both sides")
+})
+
+test("before the pane is measured the window is the list's own head, never a guess", () => {
+	const win = window_of({ len: 1000, cols: 10, row_h: 50, top: 0, view: 0, ready: false, head: 400 })
+	assert.deepEqual([win.first, win.last, win.start, win.end], [0, 40, 0, 400])
+	assert.equal(win.rows - win.last, 60, "the rest is still carried, as tracks")
+	// a list shorter than the head is the whole list, not the head
+	assert.deepEqual(window_of({ len: 30, cols: 10, row_h: 50, ready: false, head: 400 }), {
+		first: 0,
+		last: 3,
+		rows: 3,
+		start: 0,
+		end: 30,
+	})
+})
+
+test("an empty question is no window at all, and a bad viewport is never a crash", () => {
+	assert.deepEqual(window_of({ len: 0, cols: 10, row_h: 50, ready: true }), {
+		first: 0,
+		last: 0,
+		rows: 0,
+		start: 0,
+		end: 0,
+	})
+	// scrolled past the end, or measured before the layout knows anything
+	const past = window_of({ len: 50, cols: 10, row_h: 50, top: 1e9, view: 100, ready: true })
+	assert.ok(past.start <= past.end && past.end <= 50)
+	const weird = window_of({ len: 50, cols: 0, row_h: 0, top: -20, view: -5, ready: true })
+	assert.ok(weird.last <= weird.rows && weird.start <= weird.end)
 })

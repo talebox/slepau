@@ -195,6 +195,58 @@ test("no word in hand is the strip's own hint, never a count", () => {
 	assert.equal(line_of(null), "")
 })
 
+// ── FEEL-3: the bar's memo ───────────────────────────────────────────────
+// The cut is what a drag moves, and a drag used to re-bucket every hit and
+// re-fold every name each frame. The analysis (the cells and each hit's
+// `lifted`) is therefore per `(scores, word, reader)` and the bar is per
+// `(scores, cut, word, reader)`. What the memo must never do is answer a
+// different cut or a different word with the old bar — the pairs below
+// differ in exactly one part, and the second of each pair is a cold map.
+
+test("a memoized bar is the cold bar, and the cut is part of what it reads", () => {
+	const scores = new Map([
+		["a", 0.7],
+		["b", 0.4],
+		["c", 0.2],
+	])
+	const names = new Map([["a", "guitar_take.jpg"]])
+	const reader = (id) => names.get(id)
+	const hot = bar_of(scores, { cut: 0.4, word: "guitar", name_of: reader })
+	assert.equal(
+		bar_of(scores, { cut: 0.4, word: "guitar", name_of: reader }),
+		hot,
+		"the same scores, cut, word and reader are one bar",
+	)
+	assert.deepEqual(
+		hot,
+		bar_of(new Map(scores), { cut: 0.4, word: "guitar", name_of: reader }),
+		"and a cold map agrees, cell for cell",
+	)
+	assert.equal(hot.kept, 2, "a's lift and b's cosine; c is under the cut")
+	const tight = bar_of(scores, { cut: 0.9, word: "guitar", name_of: reader })
+	assert.notEqual(tight, hot, "a new cut is a new bar, never the old one")
+	assert.equal(tight.kept, 1, "at 0.9 only the lifted hit survives")
+	assert.deepEqual(tight, bar_of(new Map(scores), { cut: 0.9, word: "guitar", name_of: reader }))
+})
+
+test("the analysis belongs to its word: another word re-reads the names", () => {
+	const scores = new Map([["a", 0.7]])
+	const names = new Map([["a", "guitar_take.jpg"]])
+	const reader = (id) => names.get(id)
+	const as_guitar = bar_of(scores, { cut: 0, word: "guitar", name_of: reader })
+	const as_taverna = bar_of(scores, { cut: 0, word: "taverna", name_of: reader })
+	assert.equal(as_guitar.cells[14].ticks[0].lifted, true, "the name carries `guitar`")
+	assert.equal(as_taverna.cells[14].ticks[0].lifted, false, "and not `taverna`")
+})
+
+test("the analysis belongs to its reader: a new name-reader is a new bar", () => {
+	const scores = new Map([["a", 0.7]])
+	const as_guitar = bar_of(scores, { cut: 0, word: "guitar", name_of: () => "guitar_take.jpg" })
+	const as_nothing = bar_of(scores, { cut: 0, word: "guitar", name_of: () => "taverna.jpg" })
+	assert.equal(as_guitar.cells[14].ticks[0].lifted, true)
+	assert.equal(as_nothing.cells[14].ticks[0].lifted, false, "the reader's own names rule")
+})
+
 test("a cut under a finger is shown before the count it makes", () => {
 	assert.equal(line_of(BAR_ROW, { drag: 0.42 }), "0.42 · 9 of 11 kept")
 	// at rest there is no number at all — the count is the only readout

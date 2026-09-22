@@ -36,6 +36,12 @@
  *   `is_lifted`) and says it is *probable*, not certain; the raw flag
  *   is the next wave's ask on the door.
  *
+ * **The cut moves; the analysis does not.** A drag asks for a new bar
+ * every frame (FEEL-3), and every one of those frames bucketed the same
+ * hits and folded the same names again. `bar_of` now pays that part once
+ * per `(scores, word, name-reader)` and the cut is the only thing a frame
+ * re-reads — the count, the kept flags and the memo's own key.
+ *
  * **Ticks stop at scale on purpose.** A bucket of two hits is two
  * facts; a bucket of forty is a shape, and forty dashes at six pixels
  * apart is a smear that reads as density while pretending to be
@@ -110,9 +116,11 @@ export function distribution(scores, width = BUCKET) {
  * inclusive — the one place the `>=` lives. The name-literal family is
  * the door's own exception to this (`near.rs:652` keeps it whatever the
  * cosine) and `bar_of` folds it back in. */
+export const at_cut = (score, cut) => score >= cut
+
 export function cut_of(scores, cut) {
 	const ids = []
-	for (const [id, s] of scores ?? []) if (s >= cut) ids.push(id)
+	for (const [id, s] of scores ?? []) if (at_cut(s, cut)) ids.push(id)
 	return { kept: ids.length, ids }
 }
 
@@ -140,36 +148,85 @@ export const is_lifted = (score, word, name) =>
  * `snap.facts.get(id)?.name`; a caller pricing a dimension whose scores
  * are not the near lift (a label's marks, a person's) passes nothing
  * and every hit is drawn as one kind.
+ *
+ * **Memoized by what it actually reads** (FEEL-3): the bucketing and the
+ * per-hit name fold are per `(scores map, width, word, name_of)`, and the
+ * cut — the one number a drag moves — only re-reads them. So a drag frame
+ * is one pass over the hits with no string work and no set built, and a
+ * cut that comes back to where it was answers from the memo. The scores
+ * map's identity is the set's identity too: `snapshot.js` folds every
+ * `/lanli/members` answer into a **new** `Map`, so a landed set can never
+ * be served from the one it replaced. The returned bar is shared — read
+ * it, never write it. The memo holds the last few cuts per map, which is
+ * a drag's working set, not its history.
  */
-export function bar_of(scores, { cut = 0, width = BUCKET, word = "", name_of } = {}) {
+const EMPTY_SCORES = new Map()
+/** Per `Map<id, score>`: the cut-independent analysis (cells, the hits in
+ * them, each hit's own `lifted`), keyed by width/word/name-reader. */
+const ANALYSES = new WeakMap()
+const ANALYSIS_MAX = 8
+/** Per `Map<id, score>`: the last cuts' whole bars. */
+const BARS = new WeakMap()
+const BAR_MAX = 32
+/** A stable id per `name_of` function — the reader is part of what the
+ * analysis read (a snapshot's own names), so a new reader is a new key. */
+const NAME_IDS = new WeakMap()
+let name_seq = 0
+const name_id = (fn) => {
+	if (typeof fn !== "function") return 0
+	let id = NAME_IDS.get(fn)
+	if (!id) NAME_IDS.set(fn, (id = ++name_seq))
+	return id
+}
+const analysis_of = (scores, width, word, name_of) => {
+	let per = ANALYSES.get(scores)
+	if (!per) ANALYSES.set(scores, (per = new Map()))
+	const sig = `${width}\u0000${word}\u0000${name_id(name_of)}`
+	const got = per.get(sig)
+	if (got) return got
 	const cells = distribution(scores, width)
-	// The arithmetic cut first (`cut_of`, the `>=` in one place), then the
-	// family the door keeps whatever the cosine: a detected name-literal
-	// is a member at any cut, exactly as lanli answers it.
-	const at_cut = new Set(cut_of(scores, cut).ids)
-	let hits = 0
-	let kept = 0
-	let max = 0
-	for (const cell of cells) {
-		cell.n = cell.hits.length
-		hits += cell.n
-		if (cell.n > max) max = cell.n
-		cell.kept = 0
-		for (const h of cell.hits) {
+	for (const cell of cells)
+		for (const h of cell.hits)
 			h.lifted = is_lifted(h.score, word, name_of ? name_of(h.id) : "")
-			h.kept = at_cut.has(h.id) || h.lifted
-			if (h.kept) {
-				kept++
+	const out = { cells, hits: [...scores].length, max: cells.reduce((m, c) => Math.max(m, c.hits.length), 0) }
+	per.set(sig, out)
+	if (per.size > ANALYSIS_MAX) per.delete(per.keys().next().value)
+	return out
+}
+
+export function bar_of(scores, { cut = 0, width = BUCKET, word = "", name_of } = {}) {
+	const map = scores ?? EMPTY_SCORES
+	let memo = BARS.get(map)
+	if (!memo) BARS.set(map, (memo = new Map()))
+	const sig = `${cut}\u0000${width}\u0000${word}\u0000${name_id(name_of)}`
+	const hit = memo.get(sig)
+	if (hit) {
+		memo.delete(sig)
+		memo.set(sig, hit)
+		return hit
+	}
+	const analysis = analysis_of(map, width, word, name_of)
+	const cells = []
+	let kept_total = 0
+	for (const c of analysis.cells) {
+		const cell = { i: c.i, lo: c.lo, hi: c.hi, n: c.hits.length, kept: 0, ticks: null }
+		if (cell.n && cell.n <= TICK_MAX) cell.ticks = []
+		for (const h of c.hits) {
+			// The arithmetic cut (`at_cut`, the `>=` in one place), then the
+			// family the door keeps whatever the cosine.
+			const kept = at_cut(h.score, cut) || h.lifted
+			if (kept) {
+				kept_total++
 				cell.kept++
 			}
+			if (cell.ticks) cell.ticks.push({ id: h.id, score: h.score, lifted: h.lifted, kept })
 		}
-		// The per-hit ticks, or none — the rule lives here, not in the
-		// component, so `node --test` can hold it.
-		if (cell.n === 0 || cell.n > TICK_MAX) cell.ticks = null
-		else cell.ticks = cell.hits
-		delete cell.hits
+		cells.push(cell)
 	}
-	return { cells, hits, kept, max, cut }
+	const out = { cells, hits: analysis.hits, kept: kept_total, max: analysis.max, cut }
+	memo.set(sig, out)
+	if (memo.size > BAR_MAX) memo.delete(memo.keys().next().value)
+	return out
 }
 
 /** What the row says while the box is still answering — the wait said in

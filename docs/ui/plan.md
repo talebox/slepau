@@ -241,8 +241,9 @@ app, the island's own first, ↑/↓/Enter walk them, and every row is an
 shell's delegator see the same link. The rules — scope, grouping, the
 cursor, which ask counts — are `@utils/search` under `search.test.js`,
 which also holds the manifest and the seams together. It is a takeover
-(the machine berths; docs/ui/chrome.md). One thing it does not do yet:
-Back does not close it (Escape, the ×, or a row do). (A media row's
+(the machine berths; docs/ui/chrome.md). Back closes it the launcher's
+way — push on open, `popstate` reads it (SHELL-6, 2026-09-21); Escape,
+the × or a row close in place. (A media row's
 universal link used to 404 on the box that owns it — the door rewrote
 every local `/x/` to chunk's `/page/`; since 2026-09-07 it asks each
 slepau's face in turn, see Routing above.)

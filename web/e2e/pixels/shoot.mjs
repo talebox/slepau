@@ -316,7 +316,7 @@ try {
 	const token = await login(BASE, LOGIN_USER, LOGIN_PASS)
 	console.log(`[pixels] logged in as ${LOGIN_USER} (the lane's own user)`)
 
-	const profile = join(ROOT, ".tmp/pixels/chrome-profile")
+	const profile = join(ROOT, ".tmp/pixels/.chrome-profile")
 	browser = await launch({ profile })
 	const page = await open_page(browser)
 	await page.cmd("Network.setCookie", {

@@ -86,6 +86,7 @@ Kinds used below:
 | `ui/audit_kurji.md` | report | the kurji read side audited 2026-09-21 (grid, walk, lightbox, other rooms, the states a real box produces): 17 ranked findings, the top five drilled. K1's lie — a failed read rendered as a deletion — is the first fix. |
 | `ui/audit_apps.md` | report | the non-kurji surfaces, audited 2026-09-21 at `87cf49bb`: chunk's note editor throws on open, tavla's ✕ has no guard, zarci's checkout is fiction; vreji is sound. |
 | `ui/audit_rendering.md` | report | the rendering audit (2026-09-21): the type/spacing/glyph/overflow grammar, counted — scales, clipping rows, breakpoint collisions, a ranked defect list. Docs only; the shared-scale decision is the owner's. |
+| `ui/audit_feel.md` | report | the room's feel, measured 2026-09-22 at 12 and 449 records with real chromium: a boot asks the picture door ~142 times, the cut's worst frame gap is 60–113 ms, the settle is a 300 ms debounce on a 10–20 ms ask — and the words strip's grammar (a mode greyed like a disabled one, an `and…` placeholder read as a clipped chip, hints the ellipsis eats). FEEL-1–12 ranked, the top five drilled, the method and commands included. |
 | `ui/atlas.md` | — | **generated** by `atlas render`; never hand-edit. |
 
 ## Stories

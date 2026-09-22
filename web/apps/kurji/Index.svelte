@@ -38,7 +38,7 @@
 	import { user_assert_logged_in, user_claims } from "@stores/user";
 	import { bytes_to_pretty } from "@utils/utils";
 	import { drops_from_data_transfer } from "./drop_paths";
-	import { filing_line } from "./librarian";
+	import { Filing } from "./librarian";
 	import { lanli, may_poll, paced } from "./lanli";
 	import { fetchE } from "@utils/network";
 
@@ -53,8 +53,8 @@
 	 * again*, which is the librarian's business, not the converter's.
 	 *
 	 * So the queue only says **whether the box is busy**, and the line says
-	 * how far the librarian has got (`filing_line`, off `GET /lanli/stats`).
-	 * A dip to 0 is not an ending — an empty queue that *stays* empty is.
+	 * what this run filed (`Filing`, off `GET /lanli/stats`'s `facts`). A dip
+	 * to 0 is not an ending — an empty queue that *stays* empty is.
 	 */
 	const tasks$ = db.subscribeTo("tasks", { init_with: 0 });
 	$: tasks = $tasks$;
@@ -77,17 +77,35 @@
 	 * so a refusal holds it until the server's own number is out instead of
 	 * asking into the bucket a walk needs. Nothing here says "refused" —
 	 * the busy line is a courtesy, and a stale count beats a refused walk;
-	 * the inspector is where a refusal is owed a line.
+	 * the inspector is where a refusal is owed a line. The number here is
+	 * only what a refused *closing* ask falls back on — the baseline and the
+	 * spoken count are the `Filing` run's (`librarian.js`).
 	 */
 	let stats;
+
+	/**
+	 * This run's bookkeeping — the count its first answer held, and the delta
+	 * it has already said. Replaced the moment the queue goes busy again, so
+	 * a run never speaks the last run's number as news.
+	 */
+	let filing = new Filing();
 
 	const stats_ask = paced(lanli, () => fetchE("/lanli/stats").then((r) => r.json()));
 
 	/** The poll: nothing while the lightbox is up — browsing has the bucket */
 	const ask = () => {
 		if (!may_poll(lanli, !!$editing_id$)) return Promise.resolve();
+		const f = filing;
 		return stats_ask()
-			.then((v) => (stats = v))
+			.then((v) => {
+				// A late answer from a run that has since settled must not speak
+				// for the one that replaced it
+				if (f !== filing) return;
+				stats = v;
+				// Sticky while busy: the one thing on screen that says the
+				// librarian is still going, and only when a count moved
+				note(f.answer(v), 0);
+			})
 			.catch(() => {});
 	};
 
@@ -101,16 +119,17 @@
 		working = false;
 		clearInterval(ask_timer);
 		ask_timer = undefined;
-		// One last ask, so the closing count is the finished one. It skips the
-		// lightbox rule (`ask`'s) — the closing number is the one thing worth
-		// one more ask — but not the door's own pacing.
-		stats_ask().then(
-			(v) => {
-				stats = v;
-				note(filing_line(stats, { settled: true }), 6000);
-			},
-			() => note(filing_line(stats, { settled: true }), 6000)
-		);
+		// One last ask, so the closing line has the finished count. It skips
+		// the lightbox rule (`ask`'s) — the closing number is the one thing
+		// worth one more ask — but not the door's own pacing. A refused last
+		// ask closes on the count the run last saw.
+		const f = filing;
+		const close = (v) => {
+			if (f !== filing) return;
+			if (v !== undefined) stats = v;
+			note(f.close(stats), 6000);
+		};
+		stats_ask().then(close, () => close());
 	}
 
 	$: {
@@ -119,6 +138,7 @@
 			done_timer = undefined;
 			if (!working) {
 				working = true;
+				filing = new Filing();
 				ask();
 				ask_timer = setInterval(ask, ASK_MS);
 			}
@@ -126,10 +146,6 @@
 			done_timer = setTimeout(settle, SETTLED_MS);
 		}
 	}
-	// The line follows whichever number moved last, and is sticky while the
-	// box is busy: it is the one thing on screen that says "still going".
-	$: if (working) note(filing_line(stats, { settled: false }), 0);
-
 	// What only media knows about you, for the chrome's identity popover: the
 	// quota card that used to be a drawer of its own (plan.md, step 5).
 	const user$ = db.subscribeToUser();

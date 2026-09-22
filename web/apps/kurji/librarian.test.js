@@ -12,7 +12,9 @@ import { reads_label,
 	heard_excerpt,
 	heard_rows,
 	HEARD_EXCERPT,
+	filed_delta,
 	filing_line,
+	Filing,
 	era_bands,
 	guess_targets,
 	with_guesses,
@@ -89,23 +91,95 @@ test("a transcript's excerpt ends at a word and the whole fits when short", () =
 	assert.equal(heard_rows("x".repeat(6000)), 14)
 })
 
-test("the filing line says what is searchable, and stays quiet when there's nothing to say", () => {
-	// A box with no librarian answers nothing; one with an empty one holds
-	// nothing worth a line. Neither may grow a strip.
-	assert.equal(filing_line(undefined), null)
-	assert.equal(filing_line({}), null)
-	assert.equal(filing_line({ facts: 0 }), null)
-
-	// Working: the count is the progress, and it reads as unfinished.
-	assert.equal(filing_line({ facts: 640 }), "Librarian: 640 filed so far…")
-	// Thousands are grouped — this is the one number a person reads.
-	assert.match(filing_line({ facts: 1027 }), /1,027 filed so far/)
-
-	// Settled: the same count, and the answer to the actual question.
+test("the filing line says this run's delta, never the box's total", () => {
+	// A run starts from the count its first answer held (1,027), and by the
+	// end three more contents hold facts.
+	assert.equal(filing_line({ facts: 1027 }, { from: 1027 }), null)
 	assert.equal(
-		filing_line({ facts: 1027 }, { settled: true }),
+		filing_line({ facts: 1030 }, { from: 1027 }),
+		"Librarian: 3 filed so far…",
+	)
+	const closing = filing_line({ facts: 1030 }, { from: 1027, settled: true })
+	assert.equal(closing, "Librarian: 3 filed. Everything's searchable.")
+	// The count is the delta — 1,030 is the shelf, and it is not news
+	assert.ok(!closing.includes("1,030"), closing)
+
+	// Thousands are grouped — this is the one number a person reads.
+	assert.equal(filed_delta({ facts: 1027 }, 0), 1027)
+	assert.equal(
+		filing_line({ facts: 1027 }, { from: 0, settled: true }),
 		"Librarian: 1,027 filed. Everything's searchable.",
 	)
+})
+
+test("a digest that filed nothing says nothing at all", () => {
+	// The queue was busy — webp work, a retry, a drop already filed — and
+	// the librarian's count never moved: no line, then no closing line.
+	assert.equal(filing_line({ facts: 900 }, { from: 900 }), null)
+	assert.equal(filing_line({ facts: 900 }, { from: 900, settled: true }), null)
+	// A sweep that pruned is not a filing either
+	assert.equal(filed_delta({ facts: 899 }, 900), null)
+	assert.equal(filing_line({ facts: 899 }, { from: 900, settled: true }), null)
+	// An empty librarian and a full one look the same to a run
+	assert.equal(filing_line({ facts: 0 }, { from: 0 }), null)
+})
+
+test("no baseline, no line — the shelf's total is never announced as news", () => {
+	// The bug this rule replaces: `filing_line({facts})` read the cumulative
+	// count off any busy window and re-announced it, whether or not the
+	// window filed anything.
+	assert.equal(filing_line({ facts: 1027 }), null)
+	assert.equal(filing_line({ facts: 1027 }, { settled: true }), null)
+})
+
+test("the running line and the closing line never say the same number twice", () => {
+	// The run already said "3 filed so far…": the close completes the
+	// sentence instead of repeating the count.
+	assert.equal(filing_line({ facts: 1030 }, { from: 1027, said: 3 }), null)
+	assert.equal(
+		filing_line({ facts: 1030 }, { from: 1027, said: 3, settled: true }),
+		"Librarian: Everything's searchable.",
+	)
+	// A delta that moved past what was said is news, and closes with it
+	assert.equal(
+		filing_line({ facts: 1032 }, { from: 1027, said: 3 }),
+		"Librarian: 5 filed so far…",
+	)
+	assert.equal(
+		filing_line({ facts: 1032 }, { from: 1027, said: 3, settled: true }),
+		"Librarian: 5 filed. Everything's searchable.",
+	)
+})
+
+test("a run: the first answer is the baseline, and 3 says 3 once", () => {
+	const run = new Filing()
+	// The first answer is history, whatever the box held: no line
+	assert.equal(run.answer({ facts: 1027 }), null)
+	assert.equal(run.answer({ facts: 1027 }), null)
+	// Two moved, then one more: the sticky line follows the number
+	assert.equal(run.answer({ facts: 1029 }), "Librarian: 2 filed so far…")
+	assert.equal(run.answer({ facts: 1029 }), null)
+	assert.equal(run.answer({ facts: 1030 }), "Librarian: 3 filed so far…")
+	// Nothing moved after that, so the close promises without the count
+	assert.equal(run.close({ facts: 1030 }), "Librarian: Everything's searchable.")
+})
+
+test("a missing librarian is silence — run and all", () => {
+	// A box that was never asked to have a librarian answers nothing, and a
+	// door that answered without a count has nothing to compare.
+	assert.equal(filed_delta(undefined, 0), null)
+	assert.equal(filed_delta({}, 0), null)
+	assert.equal(filing_line(undefined, { from: 0 }), null)
+	assert.equal(filing_line(undefined, { from: 0, settled: true }), null)
+	assert.equal(filing_line({}, { from: 0, settled: true }), null)
+	const run = new Filing()
+	assert.equal(run.answer(undefined), null)
+	assert.equal(run.close(undefined), null)
+	// A run whose only answer is the closing one has no delta to claim —
+	// the close must not fall back on the box's total
+	const late = new Filing()
+	assert.equal(late.close({ facts: 640 }), null)
+	assert.equal(late.close({ facts: 0 }), null)
 })
 
 test("when_of reads a date the way a person writes it", () => {

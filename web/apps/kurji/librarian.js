@@ -266,26 +266,95 @@ export const by_label = (by, me) => (by && by === me ? "you" : by || "someone")
 const count = (n) => Number(n ?? 0).toLocaleString()
 
 /**
+ * What a run filed: the box's `facts` count now, minus the count the run
+ * started from. `null` when there is no count to compare (no librarian, a
+ * door that answered without one, no baseline) or the difference isn't a
+ * filing — nothing added, or a sweep pruned more than this run put back.
+ *
+ * `GET /lanli/stats`'s `facts` is `db.facts.len()`
+ * (`slepau/lanli/src/db/data.rs`): the box's cumulative count of contents
+ * the librarian holds facts for. Searchable means a facts row — search is
+ * a token match over the name, the caption, tags, read text, labels and
+ * what people told it (`slepau/lanli/src/search.rs`) — so the count is
+ * the right number to watch, but only ever as a difference.
+ */
+export const filed_delta = (stats, from) => {
+	const facts = stats?.facts
+	if (facts == null || from == null) return null
+	const filed = facts - from
+	return filed > 0 ? filed : null
+}
+
+/**
  * The one line the island says about the librarian's progress, or `null`
  * for "say nothing".
  *
  * What a person wants to know after handing the box a folder is not how
  * many webp derivations are queued — that is the machine's business, and
  * it churns once per photo. It is **when the thing they just added can be
- * found**. Searchable means the librarian holds facts for it (`GET
- * /lanli/stats`, `facts`): search is a token match over the name, the
- * caption, tags, read text, labels and what people told it
- * (`slepau/lanli/src/search.rs`), so a content with a facts row is
- * findable and one without it is not.
+ * found**, and the count that answers it is this run's delta
+ * (`filed_delta`), not the shelf's total. The total was what the line used
+ * to say — `facts` never resets — so any busy window re-announced it,
+ * however little the window itself moved. The dev log measures the noise:
+ * 769 asks of `/lanli/stats` in one evening (2026-09-21, 16:49–21:22),
+ * 231 refused; 663 of the 768 gaps sat on the poll's own 3 s clock; the
+ * 17:14:03 window alone asked 107 times over five minutes — 34 refused,
+ * and each of the 73 answers the same 532 bytes. A run that filed nothing
+ * must not speak.
+ *
+ * `from` is the run's baseline (`Filing` below says why it is the run's
+ * first answer). `said` is the largest delta the run has already spoken:
+ * while busy, a delta that hasn't moved since says nothing; at the close,
+ * a delta equal to `said` gets the promise alone, because a number said
+ * twice is the bug being fixed, not a second promise.
  *
  * `null` on a box with no librarian at all — lanli is optional, and a box
- * without one must not grow a strip about a service it doesn't run. `null`
- * too when it holds nothing yet: "0 filed" is noise, not news.
+ * without one must not grow a strip about a service it doesn't run.
  */
-export const filing_line = (stats, { settled = false } = {}) => {
-	const filed = stats?.facts
-	if (filed == null || filed === 0) return null
-	return settled
-		? `Librarian: ${count(filed)} filed. Everything's searchable.`
-		: `Librarian: ${count(filed)} filed so far…`
+export const filing_line = (stats, { from, said = 0, settled = false } = {}) => {
+	const filed = filed_delta(stats, from)
+	if (settled) {
+		if (filed == null && said === 0) return null
+		return filed != null && filed > said
+			? `Librarian: ${count(filed)} filed. Everything's searchable.`
+			: "Librarian: Everything's searchable."
+	}
+	if (filed == null || filed <= said) return null
+	return `Librarian: ${count(filed)} filed so far…`
+}
+
+/**
+ * One busy window's worth of the busy line — the queue dipping to 0 and
+ * back is still one run, and the page may be reloaded mid-run.
+ *
+ * `from` is the run's first answer. The other candidate was the count the
+ * queue last went idle with — the number the person last saw — but that
+ * baseline only exists in the page that watched it: a reload mid-run would
+ * either drop it (and the line speaks the box's total as news again, the
+ * bug) or have to persist it, and a persisted count is a claim about a box
+ * that kept moving — another member's drop, a terminal `dacru ingest`, the
+ * night pass — so the line would credit a stranger's filings to this run.
+ * The first answer is the baseline a reload rebuilds without lying, and
+ * every claim stays bounded by what this page watched.
+ *
+ * `said` is the largest delta this run has spoken, so a poll that moved
+ * nothing is silent and the close doesn't repeat the running line's count.
+ */
+export class Filing {
+	constructor() {
+		this.from = null
+		this.said = 0
+	}
+	/** Fold in an answer; give the line to say while busy, or null. */
+	answer(stats) {
+		if (this.from == null) this.from = stats?.facts ?? null
+		const line = filing_line(stats, { from: this.from, said: this.said })
+		if (line) this.said = filed_delta(stats, this.from)
+		return line
+	}
+	/** The queue has stayed empty: the closing line, or null for silence. */
+	close(stats) {
+		if (this.from == null) this.from = stats?.facts ?? null
+		return filing_line(stats, { from: this.from, said: this.said, settled: true })
+	}
 }

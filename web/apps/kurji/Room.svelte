@@ -1,15 +1,19 @@
 <script>
 	/**
-	 * The room (`docs/room.md` §1) — one place for all of it. The Library
-	 * (`BASE`, the blank question) and every saved view (`BASE/v/{id}`)
-	 * are this one component: one question (`question$`) swept locally
-	 * over the snapshot (`engine.js`), so every keystroke, chip and tap
-	 * answers in the same frame. Rail closed is **browse** — All.svelte's
-	 * justified flow, ported whole (cells, verbs, view transitions), now
-	 * sectioned by the question's own clock; rail open is **build** — the
-	 * dense field (`Field.svelte`) beside the rail (`Rail.svelte`), and on a
-	 * sheet ≤56em two full-screen poses of that one builder (`phone_field`:
-	 * the rail's pane below the toolbar, or the field with a one-line bar) —
+	 * The room (`docs/room.md` §1) — one place for all of it. Three
+	 * addresses, one component: **the room's own view** at the bare route
+	 * (the listing's `root` view — `library` at birth, renamed and narrowed
+	 * like any other), **a saved question** at `BASE/v/{id}` (the home view
+	 * included: `BASE/v/{root_id}` is the same room and the same view), and
+	 * **the `+` scratch** at `BASE/new` (nothing loaded, nothing minted —
+	 * naming it is the mint). One question (`question$`) swept locally over
+	 * the snapshot (`engine.js`), so every keystroke, chip and tap answers
+	 * in the same frame. Rail closed is **browse** — All.svelte's justified
+	 * flow, ported whole (cells, verbs, view transitions), now sectioned by
+	 * the question's own clock; rail open is **build** — the dense field
+	 * (`Field.svelte`) beside the rail (`Rail.svelte`), and on a sheet
+	 * ≤56em two full-screen poses of that one builder (`phone_field`: the
+	 * rail's pane below the toolbar, or the field with a one-line bar) —
 	 * never a 296px column in a 44vh sheet over 46vh of grid.
 	 *
 	 * Three async loops, each on its own debounce, none in the feel path:
@@ -17,18 +21,18 @@
 	 * - **settling** (~300 ms): `need_sets` → `ask_sets` → `snap$` — the
 	 *   librarian's word-sets fold in when they land; a failed ask
 	 *   reverted its keys, so the next edit simply asks again.
-	 * - **persistence** (800 ms, saved view only): membership, layout or
+	 * - **persistence** (800 ms, a loaded view only): membership, layout or
 	 *   order drifting from the loaded record PATCHes — etiquette only,
-	 *   nothing on screen waits for it. The Library persists **nothing**:
-	 *   naming is the mint (`docs/room.md` §1 — no server mint until the
-	 *   person names it; the rail's name field calls `on_save`).
-	 * - **edge** (saved view + rail open): the near-misses, re-read after
+	 *   nothing on screen waits for it. The **`+` scratch persists
+	 *   nothing**: naming is the mint (`docs/room.md` §1 — no server mint
+	 *   until the person names it; the rail's name field calls `on_save`).
+	 * - **edge** (a loaded view + rail open): the near-misses, re-read after
 	 *   a save lands; `on_fence` writes the fence and refreshes both.
 	 *
 	 * The lightbox walks what the room shows: this component is the one
 	 * writer of `view_list$` (review §2.9), and keeps it fed on sweeps
 	 * while a lightbox is up. Drop-to-fence (`ViewPage`'s semantics)
-	 * fires only when a saved view is loaded — a Library drop bubbles to
+	 * fires only when a view is loaded — the `+` scratch's drop bubbles to
 	 * the island's own body-drop and just uploads.
 	 */
 	import { afterUpdate, onMount, onDestroy, tick } from "svelte";
@@ -51,6 +55,7 @@
 	import { post_progress } from "@utils/network";
 	import {
 		actions,
+		db,
 		editing_id$,
 		view_list$,
 		question$,
@@ -65,7 +70,7 @@
 	import { sweep, offer } from "./engine";
 	import { need_sets, ask_sets, cached } from "./snapshot";
 	import { KIND_GLYPH, ext_word, fact_label, fact_title, media_of } from "./lens";
-	import { count_line, sentence_of } from "./rail";
+	import { count_line, head_of } from "./rail";
 	import { create_album, album_path } from "./albums";
 	import { thumb_href, thumb_missed } from "./attic";
 	import { delete_shape } from "./refs";
@@ -73,15 +78,14 @@
 	import {
 		apply_fence,
 		clock_of,
-		count_word,
 		create_view,
 		debounce_trailing,
 		edge_of,
 		fence_refusals,
 		fence_view,
-		filter_label,
 		get_view,
 		group_of,
+		home_of,
 		is_blank_membership,
 		layout_notice,
 		layout_wire,
@@ -94,9 +98,12 @@
 		view_room_path,
 	} from "./views";
 
-	/** The route param: a saved view's id, or nothing — the Library.
-	 * (The Route also hands `location`; like All, we don't declare it.) */
+	/** The route params: `v/{id}`'s id when there is one, and `new` when
+	 * this is the `+` scratch question. Neither — the bare route — is **the
+	 * home view's own address** (`docs/room.md` §1). (The Route also hands
+	 * `location`; like All, we don't declare it.) */
 	export let id = undefined;
+	export let scratch = false;
 
 	ensure_snapshot();
 
@@ -122,22 +129,68 @@
 		group: group_of(v.layout),
 	});
 
+	/** Every listing carries exactly one view marked `root` — the room's own
+	 * (`views.js`'s `home_of`). The bare route loads it **by id**, so its
+	 * edits persist through the same path as any view. A listing that
+	 * hasn't got one is not this build's contract: `Tabs.svelte` re-asks,
+	 * and nothing here invents or promotes a view. */
+	const list$ = db.subscribeTo("views", { request_on: "subscription" });
+	$: home = home_of(Array.isArray($list$) ? $list$ : undefined);
+
 	let route_id = null;
-	$: sync_route(id);
-	function sync_route(rid) {
+	/** What this instance has already synced — `v:<id>`, `new` or `home?`
+	 * — so a fresh listing (a rename, a ping) never re-loads what is on
+	 * screen. */
+	let synced = null;
+	/** The bare route's own wait: the listing hasn't named the home view
+	 * yet. The screen is a spinner meanwhile, never the `+` scratch. */
+	let home_pending = false;
+
+	$: sync_route(id ?? null, scratch, home);
+	function sync_route(rid, scr, home) {
 		flush_patch();
-		route_id = rid ?? null;
-		view_id$.set(route_id);
-		if (route_id) load_view(route_id);
-		else {
-			// The Library: whatever question$ already holds (Tabs/+ set it).
-			stamp++;
-			view = undefined;
-			gone = false;
-			load_refused = "";
-			edge = undefined;
-			saving = "";
+		// The `+` scratch (`BASE/new`): `view_id$ === null` means exactly
+		// this and nothing else now (`docs/room.md` §1) — nothing is
+		// loaded, the question is blank, the rail is open, and naming is
+		// the mint.
+		if (scr) {
+			if (synced === "new") return;
+			synced = "new";
+			route_id = null;
+			home_pending = false;
+			view_id$.set(null);
+			reset_room();
+			question$.set(blank_question());
+			rail_open$.set(true);
+			return;
 		}
+		// The bare route is the home view's own address; a saved id never
+		// waits for anything.
+		const wanted = rid ?? home?.id ?? null;
+		if (!wanted) {
+			if (synced === "home?") return;
+			synced = "home?";
+			route_id = null;
+			home_pending = true;
+			view_id$.set(null);
+			reset_room();
+			return;
+		}
+		if (synced === wanted) return;
+		synced = wanted;
+		home_pending = false;
+		route_id = wanted;
+		view_id$.set(wanted);
+		load_view(wanted);
+	}
+	/** Back to nothing loaded — the three addresses' shared floor. */
+	function reset_room() {
+		stamp++;
+		view = undefined;
+		gone = false;
+		load_refused = "";
+		edge = undefined;
+		saving = "";
 	}
 
 	async function load_view(view_id) {
@@ -172,22 +225,20 @@
 		question$.set(question_of(v));
 	}
 
-	// Tabs' own Library/+ taps write `view_id$` without navigating (they
-	// are already in the room) — the URL follows them here.
+	// Tabs' own `+` writes `view_id$` without navigating (it is already in
+	// the room) — the URL follows it to the scratch's own address, so the
+	// front door keeps meaning the home view and a reload of `+` is a fresh
+	// question, not the library (`docs/room.md` §1).
 	$: if ($view_id$ === null && route_id) leave_view();
 	function leave_view() {
 		flush_patch();
-		stamp++;
+		synced = "new";
 		route_id = null;
-		view = undefined;
-		gone = false;
-		load_refused = "";
-		edge = undefined;
-		saving = "";
+		reset_room();
 		vt_wanted = true;
 		to_top = true;
 		shown_count = STEP;
-		navigate(at(""));
+		navigate(at("new"));
 	}
 
 	// ── the reactive graph (docs/room.md §3 — synchronous, every change) ─
@@ -610,24 +661,30 @@
 	});
 
 	// ── the head — one quiet line saying the narrowing, and the count ───
-	$: head_line = head_of(view, question, ordered_ids);
+	// The rule is `rail.js`'s `head_of` (pure, pinned by `rail.test.js`),
+	// and `dirty` is the very comparison the persistence loop makes: the
+	// head can never call a question saved that the PATCH hasn't written,
+	// nor the other way round. This is `docs/ui/audit_views.md`'s K1 closed
+	// by construction — the home view is an ordinary view now, with a
+	// record to compare against, so it says "narrowed — not saved" like
+	// any other (it used to be unreachable for the Library).
+	$: dirty = !!view && (!!question.q || asked_shape(question) !== saved_shape(view));
+	$: head_line = head_of(view, question, ordered_ids.length, dirty);
 	/** What the phone's field bar wears when `head_line` is empty — the
-	 * blank Library, the one case the room says nothing above the grid.
-	 * `rail.js`'s own `count_line`, so the two heads can't drift. */
+	 * untouched `+` scratch, the one question the room says nothing above
+	 * the grid about. `rail.js`'s own `count_line`, so the two heads can't
+	 * drift. */
 	$: blank_line = count_line({
 		sweep: swept,
 		snap,
 		offer: offer_r,
 		blank: !question.q && is_blank_membership(question.membership),
 	});
-	function head_of(view, question, ordered_ids) {
-		const blank = !question.q && is_blank_membership(question.membership);
-		if (!view && blank) return "";
-		const n = count_word(ordered_ids.length);
-		if (view && question.q) return `${view.name} · narrowed — not saved · ${n}`;
-		if (view) return `${sentence_of(question.membership, filter_label)} · ${n}`;
-		const s = sentence_of(question.membership, filter_label);
-		return `${question.q ? `${s} · “${question.q}”` : s} · ${n}`;
+	/** The library's one retry (K2): the pull, and the listing the bare
+	 * route waits on — one button, both doors. */
+	function retry_room() {
+		pull_snapshot();
+		db.maybe_request_views();
 	}
 	/** The second quiet line: what the shape on the picker isn't doing —
 	 * a layout that degrades has to say so (`views.js`'s `layout_notice`,
@@ -831,7 +888,7 @@
 		<!-- The tabs ARE the views (docs/room.md §1) — the same bar Albums
 		     and the Attic wear. Tapping the active tab's name goes home
 		     within the room; the ✎ toggles the rail. -->
-		<Tabs room="room" on_home={home} />
+		<Tabs room="room" on_home={home} loaded={view} />
 	</div>
 
 	{#if gone}
@@ -847,16 +904,17 @@
 			<span>{load_refused}</span>
 			<button on:click={() => route_id && load_view(route_id)}>Try again</button>
 		</div>
-	{:else if id && !view}
+	{:else if route_id && !view}
 		<div class="scroll-hint"><Loading size="48px" /></div>
-	{:else if !snap}
-		<!-- K2: the library's own pull. While it is out the spinner is
-		     honest; when it ends with nothing to show it says so — a
-		     wordless spinner was the session, once. -->
+	{:else if home_pending || !snap}
+		<!-- K2: the library's own pull — and the bare route's own wait for
+		     the listing that names the home view. While either is out the
+		     spinner is honest; when a pull ends with nothing to show it says
+		     so — a wordless spinner was the session, once. -->
 		{#if $pull$.state === "failed"}
 			<div class="tip fc">
 				<span>{$pull$.err}</span>
-				<button on:click={() => pull_snapshot()}>Try again</button>
+				<button on:click={() => retry_room()}>Try again</button>
 			</div>
 		{:else}
 			<div class="scroll-hint"><Loading size="48px" /></div>

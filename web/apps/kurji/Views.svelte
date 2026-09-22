@@ -6,10 +6,15 @@
 	 *
 	 * - `views` (bare) — the shelf: a card per view — name (rename in
 	 *   place), a local count and a three-thumb strip swept off the
-	 *   snapshot, Open, Delete.
-	 * - `views/new` — a blank question with the rail open, at `BASE`.
-	 *   **Nothing is minted until it's named** (the rail's name field is
-	 *   the save affordance) — the mint-on-New dance is gone.
+	 *   snapshot, Open, Delete. **The room's own view** (the listing's
+	 *   `root`) sits first and wears no Delete control: the door refuses
+	 *   that one with a sentence (`HOME_VIEW_STAYS`), and a control that
+	 *   can only fail is a control that lies. Renaming it stays — it is
+	 *   the person's name.
+	 * - `views/new` → `BASE/new` — the `+` scratch's own address: a blank
+	 *   question with the rail open. **Nothing is minted until it's
+	 *   named** (the rail's name field is the save affordance) — the
+	 *   mint-on-New dance is gone.
 	 * - `views/{id}` → `BASE/v/{id}` — the room, question loaded.
 	 * - `views/{id}/edit` → `BASE/v/{id}` with the rail open.
 	 *
@@ -25,14 +30,16 @@
 	import Loading from "@comps/Loading.svelte";
 	import ConfirmDelete from "./ConfirmDelete.svelte";
 	import notifications from "@stores/notifications";
-	import { db, snap$, question$, view_id$, rail_open$, blank_question, ensure_snapshot, pull$, pull_snapshot } from "./store";
+	import { db, snap$, rail_open$, ensure_snapshot, pull$, pull_snapshot } from "./store";
 	import { sweep } from "./engine";
 	import { strip_tile } from "./lens";
 	import {
 		apply_fence,
 		count_word,
 		delete_view,
+		is_home,
 		patch_view,
+		pin_home,
 		refusal_line,
 		view_room_path,
 	} from "./views";
@@ -52,10 +59,9 @@
 		if (!parts.length) return;
 		let target;
 		if (parts[0] === "new") {
-			question$.set(blank_question());
-			view_id$.set(null);
-			rail_open$.set(true);
-			target = "";
+			// The `+` scratch has an address of its own now — the front door
+			// is the home view's, so `new` is where a new question lives.
+			target = "new";
 		} else {
 			if (parts[1] === "edit") rail_open$.set(true);
 			target = view_room_path(parts[0]);
@@ -65,6 +71,10 @@
 
 	const list$ = db.subscribeTo("views", { request_on: "subscription" });
 	$: shelf = Array.isArray($list$) ? $list$ : undefined;
+	// The room's own view is pinned first, by its marker and never by name
+	// (`views.js`'s `pin_home`) — the same seam the tab row uses.
+	$: pinned = pin_home(shelf ?? []);
+	$: cards = pinned.home ? [pinned.home, ...pinned.rest] : pinned.rest;
 
 	/**
 	 * One local sweep per card — total and the first three facts — memoized
@@ -168,14 +178,14 @@
 
 		{#if !shelf}
 			<div class="hint"><Loading size="48px" /></div>
-		{:else if !shelf.length}
+		{:else if !cards.length}
 			<Empty
 				title="No views yet — a view is a question you keep: narrow the room, then name it."
 				emoji="🗂️"
 			/>
 		{:else}
 			<div class="cards">
-				{#each shelf as view (view.id)}
+				{#each cards as view (view.id)}
 					{@const preview = previews.get(view.id) ?? EMPTY_PREVIEW}
 					<div class="card">
 						{#if renaming === view.id}
@@ -224,9 +234,18 @@
 							>
 								Rename
 							</button>
-							<button class="bad" on:click={() => (asking = view)} title="Delete this view">
-								Delete
-							</button>
+							{#if !is_home(view)}
+								<!-- The room's own view keeps its card and its Rename and
+								     loses only this: the door refuses it by name, so the
+								     control would only ever fail (`HOME_VIEW_STAYS`). -->
+								<button
+									class="bad"
+									on:click={() => (asking = view)}
+									title="Delete this view"
+								>
+									Delete
+								</button>
+							{/if}
 						</div>
 					</div>
 				{/each}

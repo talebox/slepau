@@ -1,16 +1,30 @@
 <script>
 	/**
 	 * The tabs ARE the views (`docs/room.md` §1; the prototype's twelve
-	 * lines, `play/Strips.svelte` `nav.tabs`): **Library**, then every
-	 * saved question by name, then `+`. Every room wears this one bar, and
-	 * it is only the tabs — nothing sits to their right.
+	 * lines, `play/Strips.svelte` `nav.tabs`): **the room's own view
+	 * first** — the one the listing marks `root` (`library` at birth,
+	 * whatever the person renamed it to) — then every other saved question
+	 * by name, then `+`. Every room wears this one bar, and it is only the
+	 * tabs — nothing sits to their right.
+	 *
+	 * The home view is pinned by its marker and **excluded from the rest**
+	 * (`views.js`'s `pin_home`): the server sorts by `created`, and the home
+	 * view is the newest on a migrated box, so a row drawn as "home, then
+	 * every view by name" would draw it twice, lat. Its name is the
+	 * record's own — there is no `Library` string left to hardcode. A
+	 * listing that arrives with no `root` view is not this build's
+	 * contract: the row re-asks (`needs_home`), and **never promotes a view
+	 * or invents one**.
 	 *
 	 * The active tab wears a ✎ that opens and closes the rail — browse vs
 	 * build, one toggle, no navigation. Tapping the active tab's *name*
-	 * goes home within the room (`on_home` — the Library blanks its
-	 * narrowing, a view reloads its saved question). `+` is a blank
-	 * question with the rail open: **nothing is minted until it's named**
-	 * (the rail's name field is the save affordance).
+	 * goes home within the room (`on_home` — a saved view, the home view
+	 * included, reloads its *stored* question, so "everything" is always
+	 * one tap away). `+` is a blank question at its own address
+	 * (`BASE/new`, `docs/room.md` §1) with the rail open: **nothing is
+	 * minted until it's named** (the rail's name field is the save
+	 * affordance) — and while it is the question on screen, `+` wears the
+	 * active mark, because no saved view is.
 	 *
 	 * The corner belongs to the gear by decree, so the row starts past it
 	 * (`.notch-clear` — the notch discipline, docs/ui/chrome.md).
@@ -18,32 +32,53 @@
 	import { onMount, onDestroy, tick } from "svelte";
 	import { Link, navigate } from "routing";
 	import { at } from "./base";
-	import { view_room_path } from "./views";
+	import { view_room_path, pin_home, needs_home } from "./views";
 	import { db, question$, view_id$, rail_open$, blank_question } from "./store";
 
 	/** "room" | "albums" | "attic" | "shelf" — which surface wears the bar.
 	 * Only the room tracks the loaded view; elsewhere the tabs are links. */
 	export let room = "room";
-	/** What tapping the active tab's name does. Default: blank the question. */
+	/** What tapping the active tab's name does — the room's own home (its
+	 * stored question, reloaded). */
 	export let on_home = undefined;
+	/** The record the room has loaded, when it has one: the tab whose view
+	 * it is wears *its* name, so the rail's rename lands on the row at
+	 * once instead of waiting for the `views` ping. */
+	export let loaded = null;
 
 	const list$ = db.subscribeTo("views", { request_on: "subscription" });
-	$: shelf = Array.isArray($list$) ? $list$ : [];
-	$: active_id = room === "room" ? $view_id$ : null;
-
-	function go_library() {
-		view_id$.set(null);
-		question$.set(blank_question());
-		rail_open$.set(false);
-		if (room !== "room") navigate(at(""));
+	$: listing = Array.isArray($list$) ? $list$ : undefined;
+	$: pinned = pin_home(listing ?? []);
+	// A listing from a box that hasn't minted the home view yet: ask again
+	// (`views.js`'s `needs_home`) — once per listing, so a box that keeps
+	// answering otherwise cannot turn this into a loop.
+	let asked_for = null;
+	$: if (listing && needs_home(listing) && asked_for !== listing) {
+		asked_for = listing;
+		db.maybe_request_views();
 	}
-	const home = () => (on_home ? on_home() : go_library());
-	/** `+`: a fresh question, rail open, no mint (docs/room.md §1). */
+	$: in_room = room === "room";
+	$: active_id = in_room ? ($view_id$ ?? null) : undefined;
+	/** The name a tab wears: the loaded record's own while it is the one
+	 * loaded, the listing's otherwise. */
+	const name_of = (v) => (loaded && v && loaded.id === v.id ? loaded.name : v?.name);
+
+	/** The active home tab's own tap: the room's home, or — on a surface
+	 * that doesn't track the loaded view — the front door, which is the
+	 * home view's own address. */
+	function go_home() {
+		if (on_home) on_home();
+		else navigate(at(""));
+	}
+	/** `+`: a fresh question at its own address, rail open, no mint
+	 * (`docs/room.md` §1 — naming is the mint). In the room the URL follows
+	 * through Room's own `view_id$ === null` watcher; elsewhere this walks
+	 * there. */
 	function fresh() {
 		view_id$.set(null);
 		question$.set(blank_question());
 		rail_open$.set(true);
-		if (room !== "room") navigate(at(""));
+		if (room !== "room") navigate(at("new"));
 	}
 	const toggle_rail = () => rail_open$.update((v) => !v);
 
@@ -84,27 +119,37 @@
 
 <div class="nav-row notch-clear" class:more-right={can_right}>
 	<nav class="tabs" bind:this={tabs_el} on:scroll={measure}>
-		{#if room === "room" && !active_id}
-			<span class="lens active">
-				<button class="name" title="Everything you own" on:click={home}>Library</button>
-				<button
-					class="edit"
-					class:lit={$rail_open$}
-					title={$rail_open$ ? "Close the rail" : "Build — narrow this down"}
-					on:click={toggle_rail}
-				>
-					<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-						<path d={PENCIL} />
-					</svg>
-				</button>
-			</span>
-		{:else}
-			<button class="lens" title="Everything you own" on:click={go_library}>Library</button>
+		{#if pinned.home}
+			{#if in_room && active_id === pinned.home.id}
+				<span class="lens active">
+					<button class="name" title={pinned.home.name} on:click={go_home}>
+						{name_of(pinned.home)}
+					</button>
+					<button
+						class="edit"
+						class:lit={$rail_open$}
+						title={$rail_open$ ? "Close the rail" : "Edit this view"}
+						on:click={toggle_rail}
+					>
+						<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+							<path d={PENCIL} />
+						</svg>
+					</button>
+				</span>
+			{:else}
+				<!-- The bare route is the home view's own address (`Room.svelte`),
+				     so a tab for it is a Link there like any other view's. -->
+				<Link class="lens" to={at("")} title={pinned.home.name}>
+					{name_of(pinned.home)}
+				</Link>
+			{/if}
 		{/if}
-		{#each shelf as view (view.id)}
+		{#each pinned.rest as view (view.id)}
 			{#if view.id === active_id}
 				<span class="lens active">
-					<button class="name" title={view.name} on:click={home}>{view.name}</button>
+					<button class="name" title={view.name} on:click={go_home}>
+						{name_of(view)}
+					</button>
 					<button
 						class="edit"
 						class:lit={$rail_open$}
@@ -118,11 +163,17 @@
 				</span>
 			{:else}
 				<Link class="lens" to={at(view_room_path(view.id))} title={view.name}>
-					{view.name}
+					{name_of(view)}
 				</Link>
 			{/if}
 		{/each}
-		<button class="lens plus" title="New view" on:click={fresh}>+</button>
+		<!-- The `+` scratch (`BASE/new`) is the one question with no view:
+		     while it is on screen it wears the active mark. -->
+		<button
+			class="lens plus"
+			class:active={in_room && active_id === null && !!pinned.home}
+			title="New view"
+			on:click={fresh}>+</button>
 	</nav>
 </div>
 
@@ -228,7 +279,9 @@
 		border-color: color-mix(in srgb, var(--selection) 70%, transparent);
 	}
 	/* `+` mints a question — a box of its own at the tabs' tail, so it
-	   can't read as part of the last tab's name. */
+	   can't read as part of the last tab's name. While the `+` scratch is
+	   the question on screen (`view_id$ === null` in the room), it wears
+	   the active mark — the row's own underline, boxed. */
 	.plus {
 		align-self: center;
 		width: 1.8em;
@@ -242,6 +295,11 @@
 	}
 	.plus:hover {
 		border-color: color-mix(in srgb, var(--text-bright) 40%, var(--border));
+	}
+	.plus.active {
+		color: var(--text-bright);
+		font-weight: bold;
+		border-color: var(--selection);
 	}
 	/* Inactive tabs are `Link`s, whose <a> is rendered by the routing
 	   component and so misses the scope class — the parent gates the

@@ -264,10 +264,15 @@
 		<Route path="albums/*rest" component={Albums} />
 		<!-- The shelf (docs/room.md §1): manage/rename/delete. The splat also
 		     carries the old `new`/`{id}`/`{id}/edit` addresses, redirected
-		     into the room. -->
+		     into the room (`new` walks to `BASE/new`, the `+` scratch's own
+		     address). -->
 		<Route path="views/*rest" component={Views} />
-		<!-- The room (docs/room.md §1): one component through both doors —
-		     a saved question at `v/{id}`, the Library at the base. -->
+		<!-- The room (docs/room.md §1): one component through three doors —
+		     the room's own view at the base (the listing's `root`, loaded by
+		     id), a saved question at `v/{id}` (`v/{root_id}` included: the
+		     same room, the same view, and nothing redirects), and the `+`
+		     scratch at `new` (nothing minted until it is named). -->
+		<Route path="new" component={Room} scratch={true} />
 		<Route path="v/:id" component={Room} />
 		<Route component={Room} />
 	</Router>

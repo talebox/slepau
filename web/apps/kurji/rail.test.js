@@ -13,6 +13,7 @@ import {
 	clock_gaps,
 	count_line,
 	frac_at,
+	head_of,
 	has_span,
 	matching,
 	month_word,
@@ -723,4 +724,48 @@ test("a place count the tree can't answer is a `…`, not a zero", () => {
 	const snap = snap_of()
 	const line = count_line({ sweep: sweep(snap, Q()), snap, offer: offer(snap), blank: false })
 	assert.match(line, /· … places ·/, `the places count says it can't read rather than 0: ${line}`)
+})
+
+// ── the head line: one rule for the room and the phone's field bar ───────
+// `head_of` is the room's quiet line (`Room.svelte`), and **the rule K1 of
+// `docs/ui/audit_views.md` was about**: a question that has drifted from
+// its record says so rather than showing its count as if it were saved.
+// `dirty` is the persistence loop's own comparison, so the line and the
+// PATCH can never disagree about what is saved.
+
+test("the `+` scratch is silent while blank, and never claims to be saved", () => {
+	assert.equal(head_of(null, Q(), 0), "", "nothing asked yet, nothing said")
+	const narrowed = Q({
+		membership: toggle_filter(empty_membership(), make_filter("kind", "image")),
+	})
+	assert.equal(
+		head_of(null, narrowed, 7),
+		"Kind: image · 7",
+		"there is no record to save it to — naming is the mint, and the rail's field says name it to keep it",
+	)
+	assert.equal(head_of(null, Q({ q: "guitar" }), 2), "everything · “guitar” · 2")
+})
+
+test("a saved view at rest says its sentence and its count", () => {
+	assert.equal(head_of({ name: "library" }, Q(), 12), "everything · 12")
+	const narrowed = Q({
+		membership: toggle_filter(empty_membership(), make_filter("kind", "image")),
+	})
+	assert.equal(head_of({ name: "library" }, narrowed, 3), "Kind: image · 3")
+})
+
+test("a saved view whose question has drifted says so — the home view included", () => {
+	const v = { name: "library" }
+	const narrowed = Q({
+		membership: toggle_filter(empty_membership(), make_filter("kind", "image")),
+	})
+	// The record is the home view's own: a membership edit in the 800 ms
+	// before the PATCH lands, or one whose PATCH failed.
+	assert.equal(head_of(v, narrowed, 3, true), "library · narrowed — not saved · 3")
+	// The typed tail never persists for any view (`asked_shape` ignores q),
+	// so a view wearing one is transient by construction.
+	assert.equal(head_of(v, Q({ q: "guitar" }), 2, true), "library · narrowed — not saved · 2")
+	// A rename rides the record: the line wears whatever the view is called
+	// now, never a hardcoded word.
+	assert.equal(head_of({ name: "all of it" }, narrowed, 3, true), "all of it · narrowed — not saved · 3")
 })

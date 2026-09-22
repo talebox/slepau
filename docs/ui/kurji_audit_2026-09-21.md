@@ -6,9 +6,8 @@
 
 **Walked, read-only:** `web/apps/kurji/{store,views,resource_ping}.js`,
 `Tabs|Room|Rail|Views|Index|Field.svelte`, `slepau/kurji/src/{views.rs,socket.rs,db/views.rs}`,
-`client/src/counter.rs`, `dacru/src/{kurji.rs,fs.rs,courier.rs,room/mod.rs,sync.rs}`,
-`docs/{room,kurji,dacru,anchor,family_services,notifications}.md`. No browser, no
-mount — §5 says what that leaves out.
+`client/src/counter.rs`, `dacru/src/{kurji.rs,fs.rs,courier.rs,room/mod.rs,sync.rs}` and the
+docs §1–§2 cite. No browser, no mount — §5 says what that leaves out.
 
 ## 1. The Library, exactly
 
@@ -17,7 +16,7 @@ fence, edits, created, starter}` (`slepau/kurji/src/db/views.rs:53-88`) —
 membership (all_of/any_of/none_of + folders in/out, `views.js:281`), layout
 (`flat|by-date|by-kind|by-person|group-by-<label>` + a name scheme,
 `views.js:480-506`), order (`newest|closest`), and the fence. Both surfaces
-read the same resolved answer (`docs/kurji.md:342-345`; `socket.rs:550-560`).
+read the same resolved answer (`docs/kurji.md:362-366`; `socket.rs:550-560`).
 
 **The Library is not a view and is never stored.** It is `view_id$ === null`
 plus `question$` holding `blank_question()` in module state (`store.js:32-48`),
@@ -48,7 +47,7 @@ island (`Index.svelte:155-165`); a reload blanks it, and nothing writes
 ## 2. The seam — dacru's `kurji/` room
 
 **What renders today.** `kurji/` is one of the mount root's four doors
-(`fs.rs:64-72`). Inside: the counter's records flat and newest-first
+(`fs.rs:67-74`). Inside: the counter's records flat and newest-first
 (`Fetch::Records` → `views/all/paged`, `courier.rs:122-123`, `docs/dacru.md:550-560`),
 the facet rooms, and one directory per saved view (`kurji.rs:1421-1443`); with
 **exactly one** view its members also blend into `kurji/`'s top (the
@@ -68,12 +67,12 @@ default wins (`room/mod.rs:805`, `fs.rs:744-752`).
 
 | dimension | the app | the mount |
 |---|---|---|
-| the Library | a first tab over *everything you own*, both wings | no face; the root is the **counter** (`views/all/paged` never sees the attic, `docs/kurji.md:263-266`) — and silently becomes one view's contents when exactly one exists |
+| the Library | a first tab over *everything you own*, both wings | no face; the root is the **counter** (`views/all/paged` never sees the attic, `docs/kurji.md:253-256`) — and silently becomes one view's contents when exactly one exists |
 | names | tab = the name as typed; duplicates allowed (`clean_name` only trims, `views.rs:207-213`) | duplicates get `_<id>` (`kurji.rs:1150-1155`); a view named like a record/facet room is **filtered out** (`fs.rs:1431-1437`) and `kurji/<name>` resolves to the record/facet (`fs.rs:697-711`) — the view is silently unreachable |
 | view-dir order | tabs created-ascending (`db/views.rs:2506`) | `root_view_rows` iterates a `HashMap` (`kurji.rs:1452-1461`) — arbitrary between runs |
 | order inside a view | re-sorted by the question's clock, `taken` by default (`Room.svelte:360-386,434-449`) | the paged answer's order — `created` desc + closest rank (`db/view.rs:29-33,197-198`; `socket.rs:268-278`) |
 | `by-date` months | off the question's clock (`Room.svelte:434,443-449`) | `YYYY_MM/` off `taken`→`created` **always** (`kurji.rs:1694-1700`, `counter.rs:104-122`) — an "added"/"changed" clock groups by the wrong date |
-| `by-person` / `group-by` / `tree` | real sections / a real tree | one `ungrouped/` / flat, said aloud in `.librarian` — a documented degrade (`docs/kurji.md:361-372`, `docs/dacru.md:311-315`) |
+| `by-person` / `group-by` / `tree` | real sections / a real tree | one `ungrouped/` / flat, said aloud in `.librarian` — a documented degrade (`docs/kurji.md:371-376`, `docs/dacru.md:293-296`) |
 | fence verbs | drag in / drag out | `mv` in/out is **promised in the parity table** (`docs/kurji.md:344-349`) but `EPERM`, log sentence only (`kurji.rs:1540-1555`; `docs/dacru.md:354-358` agrees with the code) |
 | freshness | a `views` ping lands in ~400 ms (`views.rs:287`, `resource_ping.js:21`, `store.js:92-141`) | ≤10 s + 1 s kernel TTL, no push |
 | counts | whole-membership count when asked (`views.js:982-987`) | `.status` prints the rows actually rendered (`kurji.rs:1347-1352`) |
@@ -82,7 +81,7 @@ default wins (`room/mod.rs:805`, `fs.rs:744-752`).
 **Genuinely fine, worth saying:** membership has one author
 (`socket.rs:550-560`) and the fence rides inside that answer, so a drop in/out
 is visible in the mount without dacru knowing the fence exists
-(`docs/kurji.md:271-303`); a member's inode is the flat listing's own
+(`docs/kurji.md:267-303`); a member's inode is the flat listing's own
 (`kurji.rs:1268-1275`); degrades are loud (`.librarian` names an undrawable
 layout, `kurji.rs:1626-1631`; `.status` carries count + why, `kurji.rs:1666-1692`);
 names are remount-stable (`kurji.rs:669-676`); kind is one vocabulary whose
@@ -106,7 +105,7 @@ Order: owner-impact, then fix size. **K1–K5 are drilled** (path, edge cases, t
   keep` (a voice call; `docs/voice_audit_2026-09-12.md` owns the lane), and
   extract `head_of` as a testable `head_line(...)` in `views.js`.
 - **Must hold / pins:** the blank Library stays silent (`:598`), `biggest` is
-  transient too, the gone-view tip stays (`:876-878`), and the view wording
+  transient too, the gone-view tip stays (`:873-876`), and the view wording
   quoted in `docs/room.md:223` is untouched. `views.test.js` (pure helpers; a
   component pin needs a new `web/e2e` page test), `Room.svelte`, `views.js`.
   Size: one wave slice.
@@ -126,7 +125,7 @@ Order: owner-impact, then fix size. **K1–K5 are drilled** (path, edge cases, t
   `find_filter` exactly as `keep_word` does; `save_name` sends it.
 - **Must hold / pins:** a word already in the membership; Enter pressed first
   (`q` empty — no double-add); a settling meaning word still rides and settles
-  later (`docs/room.md:166-170`); `layout_wire`'s name argument.
+  later (`docs/room.md:148-151`); `layout_wire`'s name argument.
   `views.test.js` (assert parity with `keep_word`'s rule), `Room.svelte`,
   `views.js`. Size: one slice; the only product call is crystallize vs ask.
 
@@ -169,7 +168,7 @@ Order: owner-impact, then fix size. **K1–K5 are drilled** (path, edge cases, t
   per page, `db/view.rs:199-208`). Absent field → flat + `.status` says so.
 - **Must hold / pins:** undated/no-place records must not invent a month (the
   app's "Sometime" tail is the model, `Room.svelte:441-443`); `datetime` names
-  keep their own taken→created rule (`docs/kurji.md:295-300`). A socket test
+  keep their own taken→created rule (`docs/kurji.md:351-356`). A socket test
   for the field, `read_page` in `client/src/counter.rs`, and an "added"-clock
   case on `by_date_groups_into_month_subdirectories` (`kurji.rs:2502`).
   `slepau/kurji/src/socket.rs`, `client/src/counter.rs`, `dacru/src/kurji.rs`,
@@ -180,15 +179,14 @@ Order: owner-impact, then fix size. **K1–K5 are drilled** (path, edge cases, t
 - **Broken:** `docs/kurji.md:344-349` says the mount's fence verb is `mv` in /
   `mv` out; the mount answers `EPERM` with a log sentence (nothing on screen).
 - **Path:** `Room::rename` → `KurjiRoom::rename` (`kurji.rs:1536-1555`); the
-  fence is server-side (`slepau/kurji/src/views.rs:292+`) and a drop-in needs a
+  fence is server-side (`slepau/kurji/src/views.rs:366+`) and a drop-in needs a
   told through lanli as the person (`docs/kurji.md:271-303`) — dacru's courier
   has no lanli door for kurji (`courier.rs:816-826` dials it for facets only).
 - **Fix, and what must hold** — the doc: the row becomes `mv` in/out: **not
-  wired, `EPERM` with a sentence** (`docs/kurji.md:344-349`) and `:342` stops
-  calling the write half parity; `docs/dacru.md:354-358` already tells the
-  truth, so keep the two saying one thing. A wired version needs the told
-  machinery at dacru plus a fake-wire test. Pin/touches: none for the doc;
-  `docs/kurji.md`, later `dacru/src/{kurji.rs,courier.rs}`. Size: one-liner / wave.
+  wired, `EPERM` with a sentence** (`docs/kurji.md:344-349`), `:342` stops
+  calling the write half parity, and `docs/dacru.md:354-358` already tells the
+  truth. A wired version needs dacru's told machinery plus a fake-wire test
+  (`dacru/src/{kurji.rs,courier.rs}`). Size: one-liner / wave.
 
 ### The tail
 
@@ -210,9 +208,9 @@ Order: owner-impact, then fix size. **K1–K5 are drilled** (path, edge cases, t
 - **K9 — `.status` and the app can report different counts (small).** `.status`
   prints rendered rows (`kurji.rs:1347-1352`); the app's answer is the whole
   membership (`views.js:982-987`). *Fixed:* say "N here" when capped
-  (`complete:false`, `counter.rs:728-741`).
+  (`complete:false`, `counter.rs:731-741`).
 - **K10 — dead and dormant code (one-liners).** `FRESH_NAME` /
-  `is_fresh_untouched` live only for their tests (`views.js:21-38`) though
+  `is_fresh_untouched` live only for their tests (`views.js:33-38`) though
   `docs/room.md:41-43` says the dance is gone; `ViewMeta.starter` is read by
   nobody (`counter.rs:311-317`); `datetime` naming has no app control
   (`views.js:496`); `docs/anchor.md:338-359` still calls `kurji/` "flat,

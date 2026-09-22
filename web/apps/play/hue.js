@@ -15,7 +15,9 @@
  *   "btn"      — the ground knob's louder sibling (`--c-btn`, ×1.5);
  *   "hue"      — the status chroma on the room's own hue (so it tilts);
  *   "tone"     — a fixed status hue (`--tone-ok` and friends, never tilting);
- *   "lit"/"ref" — a value that does not move with the sliders, verbatim.
+ *   "lit"      — a value that does not move with the sliders, verbatim;
+ *   "ref"      — a `var()` reference to another token (`--scrollbar-thumb-hover`);
+ *   "sheet"    — a value the sheet needs and the panels never paint (`--select-arrow`).
  * A recipe is [lightness, source, multiplier, alpha?].
  */
 export const DEFAULTS = { hue: 150, c_bg: 0.024, c_acc: 0.2, spread: 15 };
@@ -105,7 +107,7 @@ export const RECIPES = {
 		"--tone-warn-h": [0, "lit", TONES.warn],
 		"--tone-bad-h": [0, "lit", TONES.bad],
 		"--paint-l": [0, "lit", 0.55],
-		"--select-arrow": [0, "lit", ARROW_LIGHT],
+		"--select-arrow": [0, "sheet", ARROW_LIGHT],
 	},
 	dark: {
 		"--background-body": [0.27, "bg", 1],
@@ -134,7 +136,7 @@ export const RECIPES = {
 		"--tone-warn": [0.72, "tone", TONES.warn],
 		"--tone-bad": [0.72, "tone", TONES.bad],
 		"--paint-l": [0, "lit", 0.72],
-		"--select-arrow": [0, "lit", ARROW_DARK],
+		"--select-arrow": [0, "sheet", ARROW_DARK],
 	},
 };
 
@@ -157,6 +159,7 @@ function value_of(mode, [l, kind, mul, a], h, cbg, cacc) {
 		case "lit":
 			return mul;
 		case "ref":
+		case "sheet":
 			return null;
 		case "acc":
 			return col(l, cacc * (mul ?? 1), h, a);
@@ -178,6 +181,7 @@ function symbolic_of(mode, [l, kind, mul, a]) {
 			return `oklch(${round(l)} ${round(TONE_LC[mode][1] * (mul ?? 1))} var(--h)${alpha})`;
 		case "lit":
 		case "ref":
+		case "sheet":
 			return `${mul}`;
 		case "acc":
 			return `oklch(${round(l)} ${chroma("--c-acc", mul)} var(--h)${alpha})`;
@@ -210,14 +214,18 @@ export const style_of = (mode, h, cbg, cacc, mach) =>
 		.map(([k, v]) => `${k}:${v}`)
 		.join(";");
 
-/** One theme's declarations, indented for the block it lands in. */
+/** One theme's declarations, indented for the block it lands in, in the order
+ *  water.css declares them: the recipes, the machine's scalars, then the
+ *  sheet-only values (`--select-arrow`, last in water.css). */
 function block(mode, indent) {
+	const recipes = Object.entries(RECIPES[mode]);
+	const row = ([name, recipe]) => `${indent}${name}: ${symbolic_of(mode, recipe)};`;
+	const sheet = ([, [, kind]]) => kind === "sheet";
 	return [
-		...Object.entries(RECIPES[mode]).map(
-			([name, recipe]) => `${indent}${name}: ${symbolic_of(mode, recipe)};`
-		),
+		...recipes.filter((r) => !sheet(r)).map(row),
 		// scalars, verbatim — the machine composes its own oklch()
 		...Object.entries(MACHINE[mode]).map(([name, v]) => `${indent}${name}: ${scalar(v)};`),
+		...recipes.filter(sheet).map(row),
 	].join("\n");
 }
 

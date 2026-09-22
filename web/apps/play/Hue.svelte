@@ -28,16 +28,14 @@
 		c_acc = DEFAULTS.c_acc,
 		spread = DEFAULTS.spread;
 
-	/**
-	 * The machine's own scalars are `./hue.js`'s `MACHINE` — the second half of
-	 * this page. Why they are judged from up here rather than in Gears.svelte's
-	 * own dark-mode block, where they used to live: a component that decides
-	 * light-vs-dark from `prefers-color-scheme` can only ever show you the theme
-	 * your browser is in. These panels each paint a theme, so with the numbers up
-	 * here you get both machines at once — which is the only honest way to judge
-	 * a cut whose whole problem is that the two themes have headroom in opposite
-	 * directions.
-	 */
+	// The machine's own scalars are `./hue.js`'s `MACHINE`. Why they are judged
+	// from up here rather than in Gears.svelte's own dark-mode block, where they
+	// used to live: a component that decides light-vs-dark from
+	// `prefers-color-scheme` can only ever show you the theme your browser is in.
+	// These panels each paint a theme, so with the numbers up here you get both
+	// machines at once — which is the only honest way to judge a cut whose whole
+	// problem is that the two themes have headroom in opposite directions.
+
 	/**
 	 * key, label, min, max, step.
 	 *

@@ -766,27 +766,73 @@ export def "test fed" [
 		# `[front].x` is a proxy the renderer writes and the door decides, and
 		# a lane that skipped nginx would never catch the two disagreeing.
 		#
-		# An id minted at north, asked of south, is a 307 to north's address.
-		# The same id asked of north is north's own and is served here. And an
-		# id belonging to the *Pi* is served at north too — it is `mobile` and
-		# lists no `at`, and a 307 to a box nobody can dial is worse than a
-		# replica. North and south both carry an address now (the blob plane
-		# needs one to push a claim to), so the Pi is what keeps that third
-		# rule honest; its name comes off the lane, derived from its minted key.
-		let northern = $"($north.name)-babab"
-		let southern = $"(($lane.nodes | get $FED_PI_BOX | get name))-babab"
-		# `fed_req` never follows the redirect — the whole point is which door
-		# answers, and the `location` it keeps is the answer.
-		let away = (fed_req $"($south.door)/x/($northern)")
-		$bad = $bad + (fed_check "south 307s a northern id home"
-			($away.status == 307 and ($away.location | str starts-with $north.door))
-			$"($away.status) → ($away.location)")
-		let home = (fed_req $"($north.door)/x/($northern)")
-		$bad = $bad + (fed_check "north resolves its own id locally"
-			($home.status != 307) $"($home.status)")
-		let addrless = (fed_req $"($north.door)/x/($southern)")
-		$bad = $bad + (fed_check "an owner with no address is served here"
-			($addrless.status != 307) $"($addrless.status) for the Pi's ($southern)")
+		# **C4 (`c9129b9b`, 2026-09-12) is what these pin.** Prefix routing
+		# and page-level 307s are gone: `/x/{id}` is `web/resolve.rs` asking
+		# each local kind's face in turn — chunk's `/page/{id}`, then kurji's
+		# `/kurji/{id}` — so an id resolves at whichever door is asked, or is
+		# an honest 404; a blob's holder is the only cross-box redirect the
+		# door still sends. The check that stood here until 2026-09-22
+		# (`south 307s a northern id home`) was written with the lane
+		# (`3aa8f69c`) and never met C4: the last complete run was
+		# 2026-09-11, the lane was stopped by hand the day C4 landed, and the
+		# 307 it asserted was the *old* door's answer.
+		#
+		# A *real* note, not only a shape: north holds the pen in M1, so the
+		# lane mints its one session here — walkthrough 2 re-mints the same
+		# owner's — and writes the note at north. North's own door must serve
+		# it through `/x/`: a page, no redirect. South answers the same id
+		# from its own replica, and for a note that answer is the honest 404
+		# in chunk's words — the record's `write = "north"` puts chunk's index
+		# in the mailbox lane (`slepau/talebox/src/union.rs`, `lane()`), where
+		# only the pen folds its facts, so a member box carries writes *to*
+		# the pen rather than holding its notes. A 200 at a foreign door
+		# therefore wants a replica this record does not make, and the lane
+		# says so rather than faking one; what C4 bought is that south no
+		# longer 307s it home, and that is the thing to fail on.
+		let session = (fed_session $north.door $FED_USER $FED_PASS)
+		let note = "babab_dabab"
+		let value = (["# A real lane note" "" "A page for /x/ to find." "" $"id: ($note)"] | str join "\n")
+		let wrote = (fed_req $"($north.door)/chunk/chunks" --method PUT --cookie $session
+			--json {value: $value})
+		$bad = $bad + (fed_check "a real note is born at north" ($wrote.status == 200)
+			$"PUT /chunk/chunks → ($wrote.status)")
+
+		let here = (fed_req $"($north.door)/x/($note)" --cookie $session)
+		$bad = $bad + (fed_check "north's door serves it through /x/, not a redirect"
+			($here.status == 200 and ($here.location | is-empty)
+				and ($here.body | str contains "A real lane note"))
+			$"($here.status), location '($here.location)', the note's title in the page")
+
+		# `fed_req` never follows a redirect — the whole point is which door
+		# answers — so a cross-box 307 shows up here as the opposite of an
+		# empty `location`, and each door's status is pinned to the one C4
+		# gives it.
+		let away = (fed_req $"($south.door)/x/($note)" --cookie $session)
+		$bad = $bad + (fed_check "south answers a northern note, never 307s it home"
+			($away.status == 404 and ($away.location | is-empty)
+				and ($away.body | str contains $note))
+			$"($away.status), location '($away.location)' — chunk's own 404 at south")
+
+		# An id of no kind's shape: chunk's ids are `u32` proquints (11
+		# characters), kurji's `u64` (23), so `babab` (5) is nobody's and the
+		# door's own line is the only honest answer.
+		let nobody = (fed_req $"($south.door)/x/babab")
+		$bad = $bad + (fed_check "an id no kind knows is the door's own 404"
+			($nobody.status == 404 and ($nobody.location | is-empty)
+				and ($nobody.body | str trim) == "Nothing here answers to babab.")
+			$"($nobody.status) → ($nobody.body | str trim)")
+
+		# The Pi is `mobile` and lists no `at`. Before C4 its prefix was the
+		# one id a door would answer itself rather than dial at a box nobody
+		# can reach; now that is only the general rule. Chunk answers for the
+		# shape it owns, echoing the id in its canonical `_` spelling.
+		let pi_name = ($lane.nodes | get $FED_PI_BOX | get name)
+		let pi_id = $"($pi_name)-babab"
+		let addrless = (fed_req $"($north.door)/x/($pi_id)")
+		$bad = $bad + (fed_check "an owner with no address is served here too"
+			($addrless.status == 404 and ($addrless.location | is-empty)
+				and ($addrless.body | str contains ($pi_id | str replace "-" "_")))
+			$"($addrless.status), location '($addrless.location)' — for the Pi's ($pi_id)")
 
 		# ── 6. the address moves, and no epoch carries it ────────────────
 		#

@@ -164,8 +164,24 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   signed record and takes a successor by the one `Succession` rule;
   reach cards ride beacons and repair a dead seed; the directory carries
   cards, pages under a per-IP governor, and answers a bare key (W8's lane
-  checks landed 2026-09-12). What is owed is the **full `test fed` run** —
-  none has completed since 2026-09-11 (`docs/testing.md:115`).
+  checks landed 2026-09-12). The **full `test fed` run** it was owed
+  completed green 2026-09-22 (`docs/testing.md:115`).
+- **The two-node lane is green again (2026-09-22).** `test fed`'s `/x/{id}`
+  strip had asserted the pre-C4 page 307 since it was written
+  (`3aa8f69c`), and no full run had met C4 (`c9129b9b`, 2026-09-12 — the
+  lane was stopped by hand the day it landed). The red was a **drifted
+  expectation, not a regression**: `slepau/talebox/src/web/resolve.rs`
+  answers a foreign id locally or with an honest 404, and a blob's holder
+  is the only 307 the door still sends. The strip now writes a real note
+  at north and pins C4 where it can bite (200 at its own door, chunk's own
+  404 at the other, the door's own line for a shape no kind knows); a 200
+  at a *foreign* door is what this record's one-writer chunk index cannot
+  serve, and the script and `docs/testing.md` say so rather than faking
+  it. Full lane green 2026-09-22: M1 + five walkthroughs, 62 checks.
+  **Found, not fixed:** `fed up`'s `TALEBOX_LANE_SHIFT` does not survive
+  its own call, so a run that steps past shift 0 (another lane holds 0)
+  has walkthrough 5's two bare `fed_alive`/`fed_door_answers` checks ask
+  shift-0 ports and reads red — a lane-shift leak, not a door.
 - **The client landed (F0–F7).** `client::record` verifies and projects
   the signed record; `client::family` boots from a directory or a cached
   record behind the rollback/fork fence; `client::conn` walks the dial
@@ -232,7 +248,7 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   which wants measuring on the Pi (an incremental, rate-limited first seal
   is what keeps a first boot after upgrade from looking like a hang).
   Folded here 2026-09-21; a reader owns them now.
-- **Unproven by lane:** a full `test fed` (none since 2026-09-11), floor
+- **Unproven by lane:** floor
   B (never built), the `--bundled` app lanes, three-box K−1 recovery,
   cross-box revocation, and the Android/iOS halves — exactly the named
   absences in `docs/promises.toml` (1, 3, 4, 11, 13, 15, 16×3, 17, 18).
@@ -310,7 +326,7 @@ beacons and cached by peers, invites `{root, secret, at?}` that work with
 no address, a relay address for a box with no road of its own (lasna), and
 multi-family as a list of keys. **Finish:** acceptance items 1, 2 and 9.
 **Detail:** `docs/family.md` §Finding a family, `docs/family_directory.md`
-(W1–W8 built 2026-09-12; the full `test fed` run owed).
+(W1–W8 built 2026-09-12; the full `test fed` run green 2026-09-22).
 
 ### G7 — The doors
 `/x/{id}` is a local lookup across replicated indexes; blob 307s are the
@@ -322,7 +338,7 @@ and the home claim; one-writer `stage`/`demote` stay, per
 `replication.md` step 7): `c9129b9b`, `18ad25b4`, `0fed6d34`, promises
 restated in `c9129b9b` (11) and `d07f2676` (2, 6). **Finish:** the
 deletions wave's lanes green —
-`test e2e` and `test app` are; a full `test fed` run is owed.
+`test e2e` and `test app` are; a full `test fed` run is too (2026-09-22).
 **Detail:** `docs/replication.md` (the receiver seam, the strip list,
 and the homing layer's deletion); `docs/promises.toml`.
 

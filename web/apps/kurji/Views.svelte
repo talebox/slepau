@@ -1,8 +1,8 @@
 <script>
 	/**
-	 * The shelf (`docs/room.md` §1) — where views are renamed and deleted,
-	 * behind the tab row's `⋯`. The room itself renders every saved
-	 * question now, so the splat's old addresses redirect there:
+	 * The shelf (`docs/room.md` §1) — where views are renamed and deleted.
+	 * The room itself renders every saved question now, so the splat's old
+	 * addresses redirect there:
 	 *
 	 * - `views` (bare) — the shelf: a card per view — name (rename in
 	 *   place), a local count and a three-thumb strip swept off the

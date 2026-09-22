@@ -182,14 +182,6 @@
 	$: offer_r = snap ? offer(snap) : { vocabulary: [], machines: [], people: [] };
 	$: settling = swept?.settling ?? [];
 
-	/** Biggest: a LOCAL transient re-sort — never part of the question. */
-	let biggest = false;
-	$: shown_ids = biggest && snap ? by_size(ids, snap) : ids;
-	const by_size = (mids, snap) => {
-		const size = (mid) => snap.facts.get(mid)?.size ?? 0;
-		return [...mids].sort((a, b) => size(b) - size(a));
-	};
-
 	/** Build mode, or a tree layout — either way `Field` owns the grid. */
 	$: build = $rail_open$;
 	$: field_mode = build || question.layout === "tree";
@@ -360,16 +352,11 @@
 		vt_wanted = true;
 		to_top = true;
 		shown_count = STEP;
-		biggest = false;
-		search = "";
-		search_open = false;
 		question$.set(view ? question_of(view) : blank_question());
 	}
 	/** Field's own "clear this" — home without touching the rail. */
 	function clear_question() {
 		vt_wanted = true;
-		biggest = false;
-		search = "";
 		question$.set(view ? question_of(view) : blank_question());
 	}
 
@@ -377,7 +364,7 @@
 	// The engine's newest is `created` desc; the browse sections tell the
 	// question's own clock, so the walk re-orders to match — the ported
 	// timeline told `taken` in `taken` order, and this is that, grown a
-	// grammar. `closest` and Biggest are their own narration: no dates.
+	// grammar. `closest` is its own narration: no dates.
 	const fact_ts = (snap, fact, clock) => {
 		if (!fact) return null;
 		if (clock === "created") return fact.created ?? null;
@@ -387,8 +374,7 @@
 		return t != null && t.ts >= 0 ? t.ts : null;
 	};
 
-	function order_for_display(mids, snap, question, biggest) {
-		if (biggest) return mids;
+	function order_for_display(mids, snap, question) {
 		if (GROUPED.has(question.layout))
 			return grouped_sections(mids, snap, question)
 				.filter((i) => i.media)
@@ -424,13 +410,13 @@
 	// ── the browse flow, windowed (review §4.1: local ids, windowed render) ─
 	const STEP = 240;
 	let shown_count = STEP;
-	$: ordered_ids = snap ? order_for_display(shown_ids, snap, question, biggest) : [];
+	$: ordered_ids = snap ? order_for_display(ids, snap, question) : [];
 	$: slice_ids = field_mode ? [] : ordered_ids.slice(0, shown_count);
 	$: more_left = field_mode ? 0 : ordered_ids.length - slice_ids.length;
 
 	/** What the lightbox walks with ←/→ — the display's own order, kept
 	 * fed on every sweep while a lightbox is up (the one writer). */
-	$: display_ids = field_mode ? shown_ids : ordered_ids;
+	$: display_ids = field_mode ? ids : ordered_ids;
 	$: if ($editing_id$) view_list$.set(display_ids);
 	function open_media(mid) {
 		view_list$.set(display_ids);
@@ -439,19 +425,17 @@
 
 	/** One flat, keyed list — headers included — into one grid, so a swap
 	 * *moves* shared cells instead of tearing them down (All's own move). */
-	function make_items(slice, snap, question, biggest) {
+	function make_items(slice, snap, question) {
 		if (!snap) return [];
-		if (!biggest) {
-			// A section's header is `{key, month}` — the shared list's own
-			// field name — and its cells come back as `{key, media}`, which
-			// here is the snapshot row this grid draws.
-			if (GROUPED.has(question.layout))
-				return grouped_sections(slice, snap, question).map((i) =>
-					i.media ? { key: i.key, fact: i.media } : i,
-				);
-			if (question.order !== "closest") return date_items(slice, snap, question.clock);
-		}
-		// Biggest and closest are their own narration — no date story.
+		// A section's header is `{key, month}` — the shared list's own
+		// field name — and its cells come back as `{key, media}`, which
+		// here is the snapshot row this grid draws.
+		if (GROUPED.has(question.layout))
+			return grouped_sections(slice, snap, question).map((i) =>
+				i.media ? { key: i.key, fact: i.media } : i,
+			);
+		if (question.order !== "closest") return date_items(slice, snap, question.clock);
+		// Closest is its own narration — no date story.
 		return slice
 			.map((mid) => ({ key: mid, fact: snap.facts.get(mid) }))
 			.filter((i) => i.fact);
@@ -499,11 +483,11 @@
 		return out;
 	}
 
-	$: browse_items = field_mode ? [] : make_items(slice_ids, snap, question, biggest);
+	$: browse_items = field_mode ? [] : make_items(slice_ids, snap, question);
 	$: schedule_items(browse_items);
 
 	// ── view transitions — All's swap machinery, ported ─────────────────
-	// Scene changes (a view loading, home, Biggest, a delete's re-sweep)
+	// Scene changes (a view loading, home, a delete's re-sweep)
 	// walk through one browser View Transition; the feel path (typing,
 	// chip taps) lands plain, in the same frame it was asked.
 	let items_r = [];
@@ -610,7 +594,7 @@
 	});
 
 	// ── the head — one quiet line saying the narrowing, and the count ───
-	$: head_line = head_of(view, question, biggest, ordered_ids);
+	$: head_line = head_of(view, question, ordered_ids);
 	/** What the phone's field bar wears when `head_line` is empty — the
 	 * blank Library, the one case the room says nothing above the grid.
 	 * `rail.js`'s own `count_line`, so the two heads can't drift. */
@@ -620,11 +604,11 @@
 		offer: offer_r,
 		blank: !question.q && is_blank_membership(question.membership),
 	});
-	function head_of(view, question, biggest, ordered_ids) {
+	function head_of(view, question, ordered_ids) {
 		const blank = !question.q && is_blank_membership(question.membership);
-		if (!view && blank && !biggest) return "";
+		if (!view && blank) return "";
 		const n = count_word(ordered_ids.length);
-		if (view && (question.q || biggest)) return `${view.name} · narrowed — not saved · ${n}`;
+		if (view && question.q) return `${view.name} · narrowed — not saved · ${n}`;
 		if (view) return `${sentence_of(question.membership, filter_label)} · ${n}`;
 		const s = sentence_of(question.membership, filter_label);
 		return `${question.q ? `${s} · “${question.q}”` : s} · ${n}`;
@@ -645,32 +629,6 @@
 			? ""
 			: layout_notice(layout_wire(question.layout, question.group), snap?.marks);
 	$: narrowed = !!question.q || !is_blank_membership(question.membership);
-
-	// ── toolbar tools: search (the Words tail) and Biggest ──────────────
-	// One search, one direction: the box writes `question$.q` directly —
-	// the literal claim gates the grid this frame, the librarian's set
-	// rides the settling loop (no separate search path, no ask_librarian).
-	let search = get(question$).q ?? "";
-	let search_open = !!search;
-	// In build the rail owns the tail — one box at a time, one direction.
-	$: if (build && search_open) search_open = false;
-	const focus = (node) => node.focus();
-	function on_search() {
-		question$.update((q) => ({ ...q, q: search }));
-	}
-	function toggle_search() {
-		search_open = !search_open;
-		if (search_open) search = get(question$).q ?? "";
-		else if (get(question$).q) {
-			search = "";
-			vt_wanted = true;
-			question$.update((q) => ({ ...q, q: "" }));
-		}
-	}
-	function toggle_biggest() {
-		vt_wanted = true;
-		biggest = !biggest;
-	}
 
 	// ── selection, upload, album, delete — All's verbs, ported whole ────
 	let selected;
@@ -857,45 +815,7 @@
 		<!-- The tabs ARE the views (docs/room.md §1) — the same bar Albums
 		     and the Attic wear. Tapping the active tab's name goes home
 		     within the room; the ✎ toggles the rail. -->
-		<Tabs room="room" on_home={home}>
-			<button
-				class="tool"
-				class:active={biggest}
-				title="What's big?"
-				on:click={toggle_biggest}
-			>
-				<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-					<path d="M1 13h4v2H1v-2zm0-4h7v2H1V9zm0-4h10v2H1V5zm0-4h14v2H1V1z" />
-				</svg>
-				<span>Biggest</span>
-			</button>
-			<button
-				class="tool"
-				class:active={search_open}
-				title="Search — by name, or what it means"
-				on:click={toggle_search}
-			>
-				<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-					<path
-						d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001c.03.04.062.078.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1.007 1.007 0 0 0-.115-.1zM12 6.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0z"
-					/>
-				</svg>
-				<span>Search</span>
-			</button>
-		</Tabs>
-		{#if search_open}
-			<!-- The Words tail: writes question$.q directly — literal this
-			     frame, the librarian's set when the settling ask lands. -->
-			<input
-				class="search"
-				type="search"
-				placeholder="Find anything…"
-				bind:value={search}
-				on:input={on_search}
-				use:focus
-				transition:slide={{ duration: 150 }}
-			/>
-		{/if}
+		<Tabs room="room" on_home={home} />
 	</div>
 
 	{#if gone}
@@ -913,8 +833,8 @@
 			<div class="gridwrap">
 				<Field
 					{snap}
-					ids={shown_ids}
-					total={shown_ids.length}
+					ids={ids}
+					total={ids.length}
 					{question}
 					{lens}
 					{paint}
@@ -970,8 +890,8 @@
 			<!-- The tree is the field's own branch, browse or build. -->
 			<Field
 				{snap}
-				ids={shown_ids}
-				total={shown_ids.length}
+				ids={ids}
+				total={ids.length}
 				{question}
 				{lens}
 				{paint}
@@ -1026,9 +946,6 @@
 								sizes="{Math.round(ar_of(item.fact) * 320)}px"
 								grid
 							/>
-							{#if biggest}
-								<span class="size-chip">{bytes_to_pretty(item.fact.size)}</span>
-							{/if}
 						{:else}
 							<!-- The attic wing: the machines' thumb door by content
 							     hash, and the glyph when there's no thumb to have. -->
@@ -1058,9 +975,6 @@
 										title={fact_title(item.fact, bytes_to_pretty)}
 									>{fact_label(item.fact)}</span
 								>
-							{/if}
-							{#if biggest}
-								<span class="size-chip">{bytes_to_pretty(item.fact.size)}</span>
 							{/if}
 						{/if}
 					</div>
@@ -1132,10 +1046,6 @@
 		   floating 4px above it. */
 		padding-bottom: 0;
 		border-bottom: 1px solid var(--border);
-	}
-	.search {
-		width: 100%;
-		margin-block: 4px;
 	}
 	.quiet-line {
 		margin: 6px 4px 2px;
@@ -1324,18 +1234,6 @@
 	.element.selected {
 		transform: scale(0.94);
 		border-radius: 8px;
-	}
-	.size-chip {
-		position: absolute;
-		left: 4px;
-		top: 4px;
-		padding: 0 4px;
-		font-size: 0.8em;
-		font-weight: bold;
-		color: #fff;
-		background: #000a;
-		border-radius: 3px;
-		pointer-events: none;
 	}
 	/* Attic-wing cells: the fact may carry no shape, so they sit square. */
 	img.t-thumb {

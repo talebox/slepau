@@ -57,8 +57,12 @@
  *   the facts above are assertions rather than a page of numbers.
  *
  * The sizes default to 1600x1000 and 390x844 (`--sizes` overrides); the flow
- * defaults to `kurji-room`. The room needs no data: an empty lane answers with
- * its own empty states, and the chrome under test is drawn either way.
+ * defaults to `kurji-room`. **The room is not empty**: `seed.mjs` lands the
+ * lane's corpus through kurji's own upload door before the browser opens, and
+ * this file refuses to run without it — the words strip and the bar are read
+ * off records, and their empty states prove nothing. The seed also refuses a
+ * stack whose librarian never swept it, so a run that reaches the browser has
+ * a corpus and a bar to draw.
  */
 import { spawnSync } from "node:child_process"
 import { mkdirSync, writeFileSync } from "node:fs"
@@ -237,8 +241,8 @@ async function drive(page, size, shoot) {
 	await page.set_viewport(size)
 	await page.goto(BASE + ROOM)
 	await page.waitFor(
-		`!!document.querySelector(".main .toolbar") && !!document.querySelector(".main :is(.flow, .tip)")`,
-		"the room's first sweep"
+		`!!document.querySelector(".main .toolbar") && !!document.querySelector(".main .flow")`,
+		"the room's library — records, not the empty state"
 	)
 	await page.settle()
 	await shoot("browse", size)
@@ -260,12 +264,20 @@ async function drive(page, size, shoot) {
 		return true
 	})()`)
 	await page.waitFor(`document.querySelector(".rail .corr .line")?.textContent?.trim() !== "type a word to see where it lands"`, "the words row for the typed tail")
+	// The count line, not `…`: the words side is priced off the landed
+	// snapshot (the literal family) — an asking row is a checkpoint that
+	// would prove nothing, which is why this waits for the number.
+	await page.waitFor(`/\\d+ of \\d+/.test(document.querySelector(".rail .corr .line")?.textContent ?? "")`, "the words row's count line")
 	await page.settle()
 	await shoot("typed", size)
 
 	// The bar side: same word, the correlation asked once and cut locally.
 	await page.click(".rail .corr .m + .m")
 	await page.waitFor(`!!document.querySelector(".rail .corr .axis:not(.off)")`, "the bar side")
+	// The distribution and the cut, not a settling `…`: the line's two
+	// numbers are the bar's own count (`kept of hits`), and they land with
+	// the `/lanli/members` answer.
+	await page.waitFor(`/\\d+ of \\d+/.test(document.querySelector(".rail .corr .line")?.textContent ?? "") && !!document.querySelector(".rail .corr .cut")`, "the bar's cut and count")
 	await page.settle(600) // let the ~300 ms settling ask land
 	await shoot("bar", size)
 

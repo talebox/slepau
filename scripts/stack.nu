@@ -502,7 +502,7 @@ export def "stack up" [
 	let ports = (stack_ports)
 	let cargo = (cargo_profile $release)
 	let profile = $cargo.profile
-	let names = if $one_binary { [talebox] } else { (stack_names $services) }
+	let names = if $one_binary { [talebox] } else { (stack_names ($services | default "")) }
 
 	print $"[(($label))] building services…"
 	let weather_bins = if $weather { ["--bin" "tcima"] } else { [] }
@@ -558,7 +558,7 @@ export def "stack up" [
 			let extra = match $name {
 				"kurji" => { {MEDIA_FOLDER: $"($t)/media", CACHE_FOLDER: $"($t)/media_cache"} }
 				"lanli" => { {KURJI_URL: $"http://localhost:($ports.kurji)"} }
-				_ => {}
+				_ => { {} }
 			}
 			spawn_service $name $logs (
 				one_env $name ($ports | get $name) $t $keys | merge $extra

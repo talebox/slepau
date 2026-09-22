@@ -166,21 +166,60 @@ for the ~200-line client). From the repo root a person types:
 
 It builds `web/dist` (the dist the stack lane renders), raises its own
 `stack up` on the stack lane's ports and takes it down even when the run
-fails, logs in as the lane's seeded user, drives the shell, and writes, per
-checkpoint per size:
+fails, logs in as the lane's seeded user, seeds the room (below), drives the
+shell, and writes, per checkpoint per size:
 
     .tmp/pixels/<flow>/<checkpoint>-<w>x<h>.png     # defaults 1600x1000, 390x844
 
 beside a `measurements.json` — `scrollWidth` vs `clientWidth` for the page
 and the bounding rect, computed type and overflow of every control the
 checkpoint names, so "`clear` is inside the rail's box" is a number, not an
-opinion. The `kurji-room` flow shoots `browse`, `rail` and (≤56em) `field`;
-`--sizes 1100x800` adds the width where the rail is at its narrowest, which
-1600 alone never tests. **What still does not exist**, in the order it lands:
-layout-fact assertions (a lane that fails on `clear.right > rail.right`),
-baselines (the pixel-diff question from the runner below), and the `test
-pixels` entry in `scripts/test.nu`. Until then: screenshots and numbers, run
-by hand.
+opinion. The `kurji-room` flow shoots `browse`, `rail`, `typed` and `bar`
+(and `field`, ≤56em); `--sizes 1100x800` adds the width where the rail is at
+its narrowest, which 1600 alone never tests. **What still does not exist**,
+in the order it lands: layout-fact assertions (a lane that fails on
+`clear.right > rail.right`), baselines (the pixel-diff question from the
+runner below), and the `test pixels` entry in `scripts/test.nu`. Until then:
+screenshots and numbers, run by hand.
+
+### What the lane needs, and where its evidence lands (2026-09-22)
+
+**The stack carries the librarian.** The kurji island dials `/lanli/marks`,
+`/lanli/members` and `/lanli/stats`, so a stack without lanli answers 502 and
+the correlation row is an honest emptiness — `…`, `0 of 0`, a blank axis —
+which is a picture of nothing. `shoot.mjs` raises its stack with
+`--services auth,chunk,kurji,lanli`. The option and its reasoning live in
+`scripts/stack.nu`: lanli is `optional = true` in `config/routes.toml`, the
+502 a box without it answers is the documented honest one, and `test e2e` /
+`test app` never dial it — so the default stack stays the always-shipped
+trio, and a lane that wants the librarian says so once.
+
+**The room has records.** `web/e2e/pixels/seed.mjs` — called by the shoot,
+and runnable by hand against any stack — lands the lane's corpus through
+kurji's own upload door (`POST /kurji/kurji`, the door a browser's drop
+speaks; the arrival is `drop`, so the records are `on_the_counter` and the
+Library draws them), then waits for lanli's sweep to judge and vectorise
+them (`GET /lanli/stats`), and refuses a corpus whose word has no scored
+members: the checkpoints after that would show an empty bar and prove
+nothing. Nothing is written to a database, a spine or a media folder — if
+the door refuses, there are no records and the shoot says so. The bytes are
+generated in `seed.mjs` (twelve small PNG/text records, built around the one
+word the shoot types), not committed: a corpus you can read beats a blob.
+lanli needs no household model for any of it — its built-in static rung
+(`smuni/src/embed.rs`) embeds every sweep.
+
+**Evidence outlives the worktree.** The default `--out` resolves to the
+**main checkout's** `.tmp/pixels`, not the checkout that ran the shoot:
+lane 3 is run by subagents, a subagent's worktree (`.mush/wt/N`) is deleted
+when it finishes, and two real runs' PNGs went with theirs. The rule is
+`git rev-parse --git-common-dir` — absolute from a worktree, relative from
+the main checkout — with `ROOT` standing in when git answers nothing (a
+tarball, a detached copy); `--out` still overrides and the PNG paths' shape
+is unchanged. The stack's own scratch (`.tmp/pixels/stack`, also under the
+main checkout, so a `stack down` from the main checkout reaches a stack a
+reaped worktree left behind) and chromium's profile (the run's own checkout:
+a per-run lock, not evidence) are explained the same way in `shoot.mjs`'s
+header.
 
 ### Tool choice (decided, with reasoning)
 

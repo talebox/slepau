@@ -2197,15 +2197,15 @@ mod tests {
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
 		let (tx_resource, _rx) =
 			tokio::sync::broadcast::channel::<common::socket::ResourceMessage>(4);
-		// A real 1×1 png: the door infers the type from the bytes
-		// (`infer::from_path_parts`), and the policy rungs are keyed on it.
-		const PNG_1X1: &[u8] = &[
-			0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
-			0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
-			0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x78,
-			0x9c, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
-			0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
-		];
+		// A real png, bigger than both policy rungs (`max=2000_2` is 2000²
+		// *pixels*, so 2600×2000 asks for both builds to be genuinely missing —
+		// a 1×1 collapses to the original and queues one). Flat on purpose: it
+		// compresses to a few KB and the policy reads dimensions only.
+		let img = image::DynamicImage::ImageRgb8(image::RgbImage::new(2600, 2000));
+		let mut png: Vec<u8> = Vec::new();
+		img
+			.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+			.expect("the png encodes");
 		let posted = media_post(
 			State(db.clone()),
 			State(tx_resource),
@@ -2214,7 +2214,7 @@ mod tests {
 			Extension(user("rung_warmer")),
 			test_ip(),
 			HeaderMap::new(),
-			Body::from(PNG_1X1.to_vec()),
+			Body::from(png),
 		)
 		.await;
 		assert!(posted.is_ok(), "the upload should be accepted");

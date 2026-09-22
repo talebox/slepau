@@ -135,6 +135,37 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
   **build** (the dense measured field, 34/40/46 px cells — the field of
   meaning you paint). The ✎ on the active tab toggles; the density says which
   activity you're in.
+- **Pictures ask late, and a wait is not a failure** (FEEL-2,
+  `docs/ui/audit_feel.md` §3.2/§3.3). A browse slice is up to `STEP` — 240
+  tiles — and mounting every tile's picture asked the picture door ~142 times
+  before a person could look around (the owner's own box: 356 asks in one
+  second). A cell's picture now mounts only when the cell comes near the
+  screen: `Near.svelte` holds a tile's `Media`/attic `<img>` back until an
+  `IntersectionObserver` at `ASK_MARGIN` (`lens.js`: `"100% 0px"`, one screen
+  each way) says it is near, then latches — and until then the cell wears
+  **the member's own tile**: the kind's glyph on the kind's own quiet ground,
+  or, for the kinds with no glyph of their own, the name's extension. A cell
+  that has not asked is itself, never a hole.
+- **A derive is not a failure.** `Media`'s placeholder is `lens.js`'s
+  **`tile_wait`** (pure, pinned by `lens.test.js`): `deriving…` while the door
+  is building it (`building` — its `202` + `Retry-After`) or the wait has
+  outlasted `SLOW_MS` (400 ms), the member's own tile under the word and no
+  spinner; in `grid` the sheet is transparent, so the word *is* the wait.
+  `Couldn't load — retry` is kept for the one thing it is for: a door whose
+  last word was a real refusal. **A slow answer may never wear the failure
+  sentence** — the same order of branches the shelf learned in K4 of
+  `docs/ui/audit_kurji.md`.
+- **A drop is its own demand signal.** A file that arrives by hand queues the
+  record's own policy rungs the moment it lands (`socket::prewarm_page` in
+  `media_post`; `docs/kurji.md` seam 1's 2026-09-25 amendment), so a fresh
+  drop's tile paints from a pre-warmed rung instead of waiting out a cold
+  derive. Bulk ingest still mints nothing on its own: that is the tree's door
+  (`/kurji/ingest/*`), not the hand's.
+- **On a sheet ≤56em the field behind the rail is not rendered**
+  (`.split:not(.phone-field) .gridwrap { display: none }`): the rail's opaque
+  pane covers it completely there, so an open in the build pose asks nothing
+  for it (measured: **119** picture asks with the pane up, before → **0**
+  after). The ▤ brings the field on screen and its near cells ask then.
 - **One shape picker, and it is the rail's.** A layout (`flat` · `by-date` ·
   `by-person` · `by-kind` · `group-by` · `tree`) is a property of the
   question, and the rail is the room's one place to change the question
@@ -516,6 +547,12 @@ the three of them clear the corner as one `.notch-clear` block
 (`Room.svelte`: the shell's own `--gear-notch-w` plus its 12px of air) — a
 fixed inset would be wrong because the gear's width is the shell's number,
 not the room's, and a door with no machine has no corner to clear at all.
+The field's own head note (the `+` scratch's "No one's been named yet…", the
+phone's field pose) is the fourth line in that band and wears the same class
+(`Field.svelte`'s `head notch-clear`), which is what the 2026-09-25 pictures
+wave owed: measured at 390×844, the note's line starts at **x=60** against
+the gear's hitbox ending at **x=44** (`max(44px, var(--gear-notch-w))`,
+`Chrome.svelte:338`) — it began at x=8 before, inside the hitbox.
 
 Search lives in the rail's Words tail: one box, one direction, instant
 literal, settling semantic. The chrome's Ctrl-F overlay
@@ -605,3 +642,41 @@ owned:
   `views.test.js` (`is_home`/`home_of`/`needs_home`/`pin_home`) and
   `rail.test.js` (`head_of`), each shown red under a mutation, and the
   rendering is shown — not asserted — by the pixel lane's shots.
+
+The **2026-09-25 pictures wave over `docs/ui/audit_feel.md`** — FEEL-2, the
+owner's "it's slow to show me the pictures" — closed the ask side of the
+finding and named the rest. Measured on the harness corpus (600 records,
+**370 facts served** — the lane's own hash artifact, the audit's 449/1,077
+not reachable on it), one open's picture asks (`/kurji/kurji/{id}`), boot and
+after one two-screen scroll, worst frame gap while dragging the cut, and the
+grid's first paint (`docs/ui/audit_feel.md` §3.2's instrument, real chromium):
+
+| sheet | one open: before | one open: after | open + a 2-screen scroll: before → after | worst drag frame gap: before → after |
+|---|---|---|---|---|
+| 1600×1000 | 21 | **9** | 39 → 21 | 133 → 24–82 ms |
+| 1100×800 | 168 | **6** | 168 → 14 | 68 → 23–27 ms |
+| 390×844 | 217 | **4** | 217 → 10 | 103 → 23–28 ms |
+
+The ranges are three runs of the after tree (the drag is one gesture on a
+shared box; the ask counts are the same in each — a second run read 9/7/4,
+the seventh tile's edge falling in or out of the window is timing, not
+policy). The grid's **first paint** moved with it: 434 → 249–337 ms at
+1600×1000, 586 → 149–357 at 1100, 472 → 127–168 at 390.
+
+(The rail-pose pair — one probe, both trees: **119 → 0** picture asks while
+the rail's pane covers the field, at 390; the field pose itself asks for its
+visible cells — ~200 of them at that sheet's 34–46px cells, i.e. what is on
+screen, never the whole slice.) The rules themselves are §1's; the four
+records this wave adds are `Near.svelte`, `ASK_MARGIN`/`tile_wait` in
+`lens.js` (pure, `lens.test.js`), `Media.svelte`'s wait block, and
+`socket::prewarm_page` on the drop door (`ends.rs`, its own test).
+
+Named, not fixed, so the next wave starts honest: the **attic wing's own
+`<img loading="lazy" src={thumb_href(…)}>`** still asks through the browser's
+lazy heuristic once `Near` has mounted it (the asks are windowed, the
+heuristic inside the window is still the browser's); a **video grid tile**
+asks the non-`ss=1` `500_2` key, which the record's own policy rungs cannot
+stand in for, so it still waits out a cold derive; and the client's
+**`warm_many` warms nothing** — it PATCHes the record onto the counter
+(`db/def.rs`'s own test says so), so the drop's warmth is the server's
+(`media_post`), never the client's.

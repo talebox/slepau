@@ -63,9 +63,14 @@
 <style>
 	/* The wrapper is not a box of its own: it takes the cell's inner size, so
 	   the flow's `--ar` cells and the field's measured cells keep the layout
-	   they had, and only the ask is late. */
+	   they had, and only the ask is late. It is *stacked above* the cell's own
+	   tile (`.own`/`.glyph`, absolutely positioned before it in the DOM) —
+	   the member's tile is the ground the picture lands on, never a badge over
+	   it. */
 	.near {
 		display: block;
+		position: relative;
+		z-index: 1;
 		width: 100%;
 		height: 100%;
 	}

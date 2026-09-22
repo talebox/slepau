@@ -513,7 +513,10 @@ The promotion convention, in the order a failure walks it:
   `stack up` starts it (port 4123, nginx `/kurji/`) because acceptance item 8
   needs a real `by_hash` on the other end of a real POST — so what is
   covered is the *upload drain*, from `kurji_offline.test.js`, and nothing
-  else kurji serves. samn and zarci aren't started at all.
+  else kurji serves. samn and zarci aren't started at all, and the
+  librarian is not part of the default stack either: lanli is
+  `optional = true` in `routes.toml` and a lane that dials it asks for it
+  (`stack up --services auth,chunk,kurji,lanli` — the pixels lane does).
 - The one-binary lane runs the *same* e2e suite, not a different one
   (`test e2e --one-binary`): it proves the packaging, not new behavior.
   What only `tests/it/release.rs` covers is the release lane and the

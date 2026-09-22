@@ -22,6 +22,13 @@ export def lanes []: nothing -> record {
 	{
 		dev: {home: ".tmp/run", run: ".tmp/run", ports: "dev"}
 		stack: {home: ".tmp/app_stack", run: ".tmp/app_stack/logs", ports: "stack"}
+		# The pixels lane (`web/e2e/pixels/shoot.mjs`) raises its stack at the
+		# **main checkout's** `.tmp/pixels/stack` — resolved from git, so the
+		# evidence and a reaped worktree's stack both outlive the worktree
+		# that ran it. Registered here for the second half of that: a stack a
+		# `.mush/wt/N` left behind is `dev status --all`/`dev down --all`
+		# from the main checkout, and nothing else would know its pidfiles.
+		pixels: {home: ".tmp/pixels/stack", run: ".tmp/pixels/stack/logs", ports: "stack"}
 		# `test e2e` and `test app` run on the stack lane's ports, each in its
 		# own directory so an interrupted suite can't poison `app stack`.
 		e2e: {home: ".tmp/e2e", run: ".tmp/e2e/logs", ports: "stack"}
@@ -139,7 +146,41 @@ def stack_family [
 # The services the per-service stack raises — the lane's *intent*, hoisted
 # to one list (docs/dedup_2026-08-30.md 2.8). The universe the one binary
 # carries is a different thing: routes.toml's `node` marker (`node_slepau`).
+#
+# lanli is deliberately **not** here, though `[front]` routes `/lanli/*` on
+# every box: it is `optional = true` in routes.toml, and the 502 a box
+# without it answers is documented as the honest one ("not here") — every
+# caller already degrades to it. `test e2e` and `test app` never dial the
+# librarian, so a default that carried it would make those lanes heavier (a
+# build and a process they pay for and never use) and would quietly change
+# the box they describe. A lane that *does* dial it asks, once, with
+# `--services` — the pixels lane does (`web/e2e/pixels/`).
 const STACK_SERVICES = [auth chunk kurji]
+
+# What `--services` may name: the slepau this per-service stack knows how to
+# raise, env and all. The rest of routes.toml's table is still reachable —
+# `--one-binary` raises the whole family in one process — but the per-service
+# road has no env wired for vreji's records or tavla's savefiles.
+const STACK_RAISABLE = [auth chunk kurji lanli]
+
+# The per-service set for one `stack up`: the lane's own trio unless
+# `--services` names its own. Validated here, so a typo (or a service this
+# stack can't raise) is a refusal at `up` — not a stack that comes up
+# missing a box its caller needs.
+export def stack_names [services: string]: nothing -> list<string> {
+	if ($services | is-empty) { return $STACK_SERVICES }
+	let names = (
+		$services | split row "," | each {|s| $s | str trim } | where {|s| $s != "" }
+	)
+	if ($names | is-empty) {
+		error make {msg: "--services named nothing: it wants a comma-separated list, e.g. auth,chunk,kurji,lanli"}
+	}
+	let unknown = ($names | where {|n| $n not-in $STACK_RAISABLE })
+	if not ($unknown | is-empty) {
+		error make {msg: $"--services doesn't know ($unknown | str join ', '): the per-service stack raises ($STACK_RAISABLE | str join ', ') \(the one binary raises the whole family\)"}
+	}
+	$names
+}
 
 # Where a stack lives unless told otherwise.
 export def stack_dir []: nothing -> string { $env.PWD | path join (lanes).stack.home }
@@ -447,6 +488,7 @@ export def "stack up" [
 	--one-binary
 	--label: string = "stack" # what it calls itself in the log
 	--seed: string # "user:pass" to register as the box's first (super) user
+	--services: string # comma-separated slepau to raise (default auth,chunk,kurji)
 	--extra-bins: list<string> = [] # also build these (e2e wants client_headless)
 	--weather # a tcima shim in front of the door, for suites that want it bad
 ]: nothing -> record {
@@ -467,7 +509,7 @@ export def "stack up" [
 	let ports = (stack_ports)
 	let cargo = (cargo_profile $release)
 	let profile = $cargo.profile
-	let names = if $one_binary { [talebox] } else { $STACK_SERVICES }
+	let names = if $one_binary { [talebox] } else { (stack_names ($services | default "")) }
 
 	print $"[(($label))] building services…"
 	let weather_bins = if $weather { ["--bin" "tcima"] } else { [] }
@@ -487,7 +529,7 @@ export def "stack up" [
 	mkdir $t
 	lease_mark $t $lease
 	nginx render stack --out $t --web $"($root)/web/dist" --media-dir $"($t)/media" --media-cache-dir $"($t)/media_cache" --quiet
-	mkdir ...($STACK_SERVICES | each {|n| $"($t)/vreji_($n)" }) $"($t)/vreji_node" $"($t)/media" $"($t)/media_cache"
+	mkdir ...($names | each {|n| $"($t)/vreji_($n)" }) $"($t)/vreji_node" $"($t)/media" $"($t)/media_cache"
 
 	let keys = (stack_keys $t)
 	with-env $keys { ^$"($root)/target/($profile)/gen_key" }
@@ -512,14 +554,24 @@ export def "stack up" [
 		spawn_service "talebox" $logs (node_env $t $root $keys $ports) --profile $profile
 		print $"[($label)] one binary spawned \(web on :($ports.web)\)"
 	} else {
-		spawn_service "auth" $logs (one_env "auth" $ports.auth $t $keys) --profile $profile
-		spawn_service "chunk" $logs (one_env "chunk" $ports.chunk $t $keys) --profile $profile
-		# MEDIA_XACCEL stays off, so nothing depends on sites/media.internal
-		spawn_service "kurji" $logs (
-			one_env "kurji" $ports.kurji $t $keys
-			| merge {MEDIA_FOLDER: $"($t)/media", CACHE_FOLDER: $"($t)/media_cache"}
-		) --profile $profile
-		print $"[($label)] services spawned"
+		for name in $names {
+			# Per-service extras, the things no `{NAME}_{VAR}` convention can
+			# guess: kurji's two folders (MEDIA_XACCEL stays off, so nothing
+			# depends on sites/media.internal), and the librarian's one address —
+			# the per-service lane has no `*_URL` table (`node_service_env` is
+			# the one binary's), and a lanli with no `KURJI_URL` idles ("no facts
+			# to read") instead of erroring: the island would still be empty and
+			# nothing would say why.
+			let extra = match $name {
+				"kurji" => { {MEDIA_FOLDER: $"($t)/media", CACHE_FOLDER: $"($t)/media_cache"} }
+				"lanli" => { {KURJI_URL: $"http://localhost:($ports.kurji)"} }
+				_ => { {} }
+			}
+			spawn_service $name $logs (
+				one_env $name ($ports | get $name) $t $keys | merge $extra
+			) --profile $profile
+		}
+		print $"[($label)] services spawned \(($names | str join ', ')\)"
 	}
 
 	nginx start $t
@@ -620,8 +672,21 @@ export def "stack resume-door" [--dir: string] {
 export def "stack down" [--dir: string] {
 	let t = (stack_home $dir)
 	print "[stack] cleaning up…"
-	for name in ($STACK_SERVICES | append [talebox nginx]) {
-		kill_pidfile ($t | path join $"logs/($name).pid")
+	# **What the lane raised, not a list we hope matches.** `--one-binary` and
+	# `--services` both change the set, and a `down` that killed a fixed trio
+	# would leave a lanli holding its port (a later `up` then refuses to
+	# start): the lane's own logs directory is the register — every service
+	# writes `<logs>/<name>.pid` on the way up. nginx goes last, after the
+	# boxes it fronts, so nothing answers a door that is already closed.
+	let logs = ($t | path join logs)
+	if ($logs | path exists) {
+		let pids = (glob $"($logs)/*.pid")
+		for f in ($pids | where {|f| ($f | path basename) != "nginx.pid" }) {
+			kill_pidfile $f
+		}
+		for f in ($pids | where {|f| ($f | path basename) == "nginx.pid" }) {
+			kill_pidfile $f
+		}
 	}
 	weather_stop $"($t)/weather"
 	lane_release $t

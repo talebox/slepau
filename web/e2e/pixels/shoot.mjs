@@ -15,9 +15,34 @@
  *
  *   <out>/<flow>/<checkpoint>-<w>x<h>.png
  *
+ * **Where `<out>` is, and why it is not this checkout.** This lane is run by
+ * subagents, and a subagent works in its own worktree (`.mush/wt/N`) which is
+ * deleted when it finishes — so a default of `<ROOT>/.tmp/pixels` wrote two
+ * real runs' PNGs into a doomed directory and only the numbers in a report
+ * survived. The evidence is the one thing that must outlive the run, so the
+ * default out dir resolves to the **main checkout's** `.tmp/pixels`
+ * (`git rev-parse --git-common-dir`, `main_root()` below). `--out` still
+ * overrides it, and the PNG paths' shape is unchanged. The stack's own
+ * scratch (`<ROOT>/.tmp/pixels/stack` — the lane's per-service db, keys,
+ * logs and pool) and chromium's profile go to the same `.tmp/pixels` for the
+ * same reason: a stack left by a reaped worktree has to be findable, and
+ * `stack down` from the main checkout has to be able to reach it. Neither is
+ * evidence: the stack dir is wiped by the next `stack up`, the profile is
+ * chromium's own per-run lock.
+ *
+ * **The stack carries the librarian.** The kurji island dials `/lanli/marks`,
+ * `/lanli/members` and `/lanli/stats`, so a stack without lanli answers 502
+ * and the room is honest but empty (the words strip reads `…`, the bar `0 of
+ * 0`). `--services auth,chunk,kurji,lanli` asks `stack up` for it; see
+ * `scripts/stack.nu`'s `--services` for why the default stack stays the
+ * always-shipped trio. The lane's own records land through kurji's real
+ * upload door, not a database edit — `seed.mjs`, `docs/app_testing.md` §Lane 3.
+ *
  * beside a `measurements.json` holding the numbers the shots are about — the
- * document's `scrollWidth` vs `clientWidth`, and the bounding rect of every
- * control the checkpoint names. The stack it raised is taken down again, even
+ * document's `scrollWidth` vs `clientWidth`, the bounding rect of every
+ * control the checkpoint names, and the correlation bar's own shape (its
+ * twenty cell densities, every tick with its lift/kept state, the cut's
+ * fraction). The stack it raised is taken down again, even
  * when the run fails; a stack that outlives this script is a bug.
  *
  * ── What this is not — plainly ─────────────────────────────────────────
@@ -34,16 +59,47 @@
  *   the facts above are assertions rather than a page of numbers.
  *
  * The sizes default to 1600x1000 and 390x844 (`--sizes` overrides); the flow
- * defaults to `kurji-room`. The room needs no data: an empty lane answers with
- * its own empty states, and the chrome under test is drawn either way.
+ * defaults to `kurji-room`. **The room is not empty**: `seed.mjs` lands the
+ * lane's corpus through kurji's own upload door before the browser opens, and
+ * this file refuses to run without it — the words strip and the bar are read
+ * off records, and their empty states prove nothing. The seed also refuses a
+ * stack whose librarian never swept it, so a run that reaches the browser has
+ * a corpus and a bar to draw.
  */
 import { spawnSync } from "node:child_process"
 import { mkdirSync, writeFileSync } from "node:fs"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { launch, open_page, png_size } from "./cdp.mjs"
+import { WORD, login, seed } from "./seed.mjs"
 
 const ROOT = resolve(fileURLToPath(new URL("../../../", import.meta.url)))
+
+/**
+ * The **main checkout**: the one whose `.tmp` outlives this worktree.
+ *
+ * `git rev-parse --git-common-dir` is the one question that answers from a
+ * worktree and from the main checkout alike: a worktree is told
+ * `<main>/.git` (absolute), the main checkout is told `.git` (relative,
+ * against its own toplevel — which is what `ROOT` is). No git at all (a
+ * tarball, a detached copy) answers nothing and `ROOT` stands.
+ */
+function main_root() {
+	try {
+		const r = spawnSync("git", ["rev-parse", "--git-common-dir"], {
+			cwd: ROOT,
+			encoding: "utf8",
+		})
+		const common = (r.stdout ?? "").trim()
+		if (r.status !== 0 || !common) return ROOT
+		return dirname(resolve(ROOT, common))
+	} catch {
+		return ROOT
+	}
+}
+
+/** The main checkout's root — where `.tmp/pixels` lands, evidence and all. */
+const MAIN = main_root()
 
 /** The shell's own route for the kurji island (`island_prefix`, @utils/base). */
 const ROOM = "/app/kurji"
@@ -149,6 +205,25 @@ const measure_js = `(() => {
 			text: th(el).slice(0, 40),
 		})
 	}
+	// The correlation bar's own shape, as numbers: the twenty cells' densities
+	// (0…1, the busiest cell at 1), every tick the bar drew (its position,
+	// whether it reads as a name-literal lift, whether the cut keeps it), and
+	// the cut's own fraction. The PNG shows the distribution; this is what it
+	// is made of, so "the two families" is countable, not a squint.
+	const corr = document.querySelector(".rail .corr")
+	const bar = corr
+		? {
+				cells: [...corr.querySelectorAll(".cells .cell")].map((c) =>
+					+((c.style.getPropertyValue("--d") || "0").trim() || 0)
+				),
+				ticks: [...corr.querySelectorAll(".ticks .tick")].map((t) => ({
+					left: t.style.left,
+					lifted: t.classList.contains("lifted"),
+					kept: t.classList.contains("kept"),
+				})),
+				cut: corr.querySelector(".cut")?.style.left ?? null,
+			}
+		: null
 	return {
 		viewport: { innerW: innerWidth, innerH: innerHeight, dpr: devicePixelRatio },
 		doc: {
@@ -160,6 +235,7 @@ const measure_js = `(() => {
 			overflowY: doc.scrollHeight - doc.clientHeight,
 		},
 		named,
+		bar,
 		clips,
 	}
 })()`
@@ -187,8 +263,8 @@ async function drive(page, size, shoot) {
 	await page.set_viewport(size)
 	await page.goto(BASE + ROOM)
 	await page.waitFor(
-		`!!document.querySelector(".main .toolbar") && !!document.querySelector(".main :is(.flow, .tip)")`,
-		"the room's first sweep"
+		`!!document.querySelector(".main .toolbar") && !!document.querySelector(".main .flow")`,
+		"the room's library — records, not the empty state"
 	)
 	await page.settle()
 	await shoot("browse", size)
@@ -199,8 +275,9 @@ async function drive(page, size, shoot) {
 	await shoot("rail", size)
 
 	// A word typed: the tail is a condition the moment it exists, and the
-	// words strip's row appears with the bar greyed under `words`.
-	const WORD = "guitar"
+	// words strip's row appears with the bar greyed under `words`. The word
+	// is `seed.mjs`'s own — the corpus is built around it, and the two must
+	// not drift.
 	await page.eval(`(() => {
 		const el = document.querySelector(".rail .ask .qin")
 		el.focus()
@@ -209,12 +286,20 @@ async function drive(page, size, shoot) {
 		return true
 	})()`)
 	await page.waitFor(`document.querySelector(".rail .corr .line")?.textContent?.trim() !== "type a word to see where it lands"`, "the words row for the typed tail")
+	// The count line, not `…`: the words side is priced off the landed
+	// snapshot (the literal family) — an asking row is a checkpoint that
+	// would prove nothing, which is why this waits for the number.
+	await page.waitFor(`/\\d+ of \\d+/.test(document.querySelector(".rail .corr .line")?.textContent ?? "")`, "the words row's count line")
 	await page.settle()
 	await shoot("typed", size)
 
 	// The bar side: same word, the correlation asked once and cut locally.
 	await page.click(".rail .corr .m + .m")
 	await page.waitFor(`!!document.querySelector(".rail .corr .axis:not(.off)")`, "the bar side")
+	// The distribution and the cut, not a settling `…`: the line's two
+	// numbers are the bar's own count (`kept of hits`), and they land with
+	// the `/lanli/members` answer.
+	await page.waitFor(`/\\d+ of \\d+/.test(document.querySelector(".rail .corr .line")?.textContent ?? "") && !!document.querySelector(".rail .corr .cut")`, "the bar's cut and count")
 	await page.settle(600) // let the ~300 ms settling ask land
 	await shoot("bar", size)
 
@@ -230,6 +315,13 @@ async function drive(page, size, shoot) {
 }
 
 // ── the stack, and the login ────────────────────────────────────────────
+
+/**
+ * What `stack up` is asked to raise, beyond nginx: the always-shipped trio
+ * every lane boots, plus the librarian the kurji island dials (`--services`
+ * in `scripts/stack.nu`).
+ */
+const SERVICES = ["auth", "chunk", "kurji", "lanli"]
 
 /** A single-quoted nushell string; paths we build never hold a quote. */
 const nu_str = (s) => {
@@ -257,11 +349,12 @@ function build_web() {
 	console.log(`[pixels] ${tail}`)
 }
 
-function stack_up(dir, label, seed) {
+function stack_up(dir, label, seed_user) {
 	const out = nu(
 		[
 			"source scripts/source.nu",
-			`stack up --dir ${nu_str(dir)} --label ${nu_str(label)} --seed ${nu_str(seed)}`,
+			`stack up --dir ${nu_str(dir)} --label ${nu_str(label)} --seed ${nu_str(seed_user)}` +
+				` --services ${nu_str(SERVICES.join(","))}`,
 			"| to json -r",
 		].join("\n"),
 		"stack up"
@@ -272,22 +365,6 @@ function stack_up(dir, label, seed) {
 
 function stack_down(dir) {
 	nu(`source scripts/source.nu\nstack down --dir ${nu_str(dir)}`, "stack down")
-}
-
-async function login(base, user, pass) {
-	const r = await fetch(`${base}/login`, {
-		method: "POST",
-		headers: { "content-type": "application/json" },
-		body: JSON.stringify({ user, pass }),
-	})
-	const body = await r.text()
-	if (!r.ok) throw new Error(`login ${user} at ${base}: ${r.status} ${body}`)
-	const cookie = r.headers
-		.getSetCookie()
-		.map((c) => /^auth=([^;]+)/.exec(c))
-		.find(Boolean)
-	if (!cookie) throw new Error(`login ${user} set no auth cookie: ${body}`)
-	return cookie[1]
 }
 
 // ── arguments ───────────────────────────────────────────────────────────
@@ -312,7 +389,7 @@ function args(argv) {
 			process.exit(0)
 		} else throw new Error(`unknown argument: ${a}`)
 	}
-	if (!out.out) out.out = join(ROOT, ".tmp/pixels")
+	if (!out.out) out.out = join(MAIN, ".tmp/pixels")
 	out.sizes_parsed = out.sizes.split(",").map((s) => {
 		const m = /^(\d+)x(\d+)$/.exec(s.trim())
 		if (!m) throw new Error(`--sizes wants WxH pairs, got '${s}'`)
@@ -336,7 +413,7 @@ const measurements = { flow: opts.flow, base: null, started: new Date().toISOStr
 try {
 	if (!BASE) {
 		build_web()
-		const dir = join(ROOT, ".tmp/pixels/stack")
+		const dir = join(MAIN, ".tmp/pixels/stack")
 		console.log(`[pixels] stack up (${dir})…`)
 		stack = stack_up(dir, "pixels", `${opts.user}:${opts.pass}`)
 		BASE = stack.node
@@ -346,6 +423,10 @@ try {
 
 	const token = await login(BASE, LOGIN_USER, LOGIN_PASS)
 	console.log(`[pixels] logged in as ${LOGIN_USER} (the lane's own user)`)
+
+	// The room's records, before the browser opens: the words strip and the
+	// bar are about the corpus, and an empty box draws both as an honest zero.
+	measurements.corpus = await seed({ base: BASE, token })
 
 	const profile = join(ROOT, ".tmp/pixels/.chrome-profile")
 	browser = await launch({ profile })
@@ -361,7 +442,10 @@ try {
 	const shot_dir = join(opts.out, opts.flow)
 	mkdirSync(shot_dir, { recursive: true })
 	console.log(`[pixels] flow ${opts.flow}: ${opts.sizes_parsed.map((s) => s.name).join(", ")}`)
-	console.log(`[pixels] writing ${shot_dir}/<checkpoint>-<w>x<h>.png`)
+	console.log(
+		`[pixels] evidence: ${shot_dir}/<checkpoint>-<w>x<h>.png` +
+			(MAIN === ROOT ? " (this checkout)" : ` (the main checkout, ${MAIN})`)
+	)
 
 	async function shoot(checkpoint, size) {
 		const m = await page.eval(measure_js)

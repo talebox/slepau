@@ -9,7 +9,11 @@ import {
 	fold_places_page,
 	invalidate,
 	need_sets,
+	PULL_DEADLINE_MS,
 	prime,
+	pull_open,
+	pull_expired,
+	pull_state,
 	walk_places,
 } from "./snapshot.js"
 import { empty_membership, filter_key, make_filter, debounce_trailing, near_word, with_near_cut } from "./views.js"
@@ -92,6 +96,36 @@ test("a box that never counts what's still crossing leaves the snap alone", () =
 	assert.equal(fold_arriving(snap, { rows: [], more: false }), snap)
 	assert.equal(fold_arriving(snap, null), snap)
 	assert.equal(snap.arriving, undefined, "no number is not zero — the box never said")
+})
+
+// ── the pull's own state (K2) ─────────────────────────────────────────────
+//
+// One hung `GET /kurji/facts/mine` used to be a wordless spinner for the
+// session: `snap$` stayed null, `pulling` latched shut, and no later ping
+// or post-write pull could land. The rules below are the pure half of the
+// fix (`docs/ui/audit_kurji.md` §3, K2); `store.js` is their thin shell.
+
+test("a landed snap beats an error: the partial library is never covered by a notice", () => {
+	assert.equal(pull_state({ snap: {}, started: 1, err: "429 slow down" }), "ready")
+	assert.equal(pull_state({ snap: null, started: 1, err: "" }), "loading")
+	assert.equal(
+		pull_state({ snap: null, started: null, err: "Couldn't load the library." }),
+		"failed",
+	)
+	assert.equal(pull_state({ snap: null, started: null, err: "" }), "idle", "nobody looked yet")
+	assert.equal(pull_state({}), "idle")
+})
+
+test("a failed pull does not latch the door, and neither does one that never settles", () => {
+	assert.equal(pull_open(null, 1000), true, "nothing out, nothing holding the door")
+	assert.equal(pull_open(1000, 1000), false, "a pull that just went out holds it")
+	assert.equal(pull_open(1000, 1000 + PULL_DEADLINE_MS - 1), false, "still inside its patience")
+	assert.equal(
+		pull_open(1000, 1000 + PULL_DEADLINE_MS),
+		true,
+		"past the deadline the room stops waiting — a drop may pull again",
+	)
+	assert.equal(pull_expired(null, 10 ** 9), false, "nothing in flight never expires")
 })
 
 // ── the places walk ───────────────────────────────────────────────────────

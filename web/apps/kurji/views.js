@@ -711,8 +711,59 @@ export const detent_row = (cumulative = []) => {
  * two whole-call rejections — the view is gone (`404`), or it moved while
  * we were asking (`409`, "The view moved while we were asking — try
  * again.", nothing written) — where the per-id refusal comes back inside a
- * `200`, see `fence_refusals` below. */
-export const refusal_sentence = (err) => String(err ?? "").replace(/^\d{3}\s*/, "")
+ * `200`, see `fence_refusals` below.
+ *
+ * A door body is not always a sentence: a proxy's `502` is a whole HTML
+ * page, and a page pasted at a person is noise, not honesty — those
+ * answer `""`, so the caller's own line carries the meaning
+ * (`refusal_line`, `load_line`) and no raw body ever reaches a screen. */
+export const refusal_sentence = (err) => {
+	const body = String(err ?? "")
+		.replace(/^\d{3}\s*/, "")
+		.trim()
+	return body && !/^[<[{]/.test(body) ? body : ""
+}
+
+/** The status a refusal carries: `fetchE` attaches the answer's `status`
+ * to the rejection (`web/common/utils/network.ts`'s `refused`), and a
+ * rejection made anywhere else spells it as the leading code. `undefined`
+ * when neither did — a transport failure is no HTTP answer at all. */
+const refusal_status = (err) => {
+	if (err?.status != null) return Number(err.status)
+	const m = /^\s*(\d{3})\b/.exec(String(err ?? ""))
+	return m ? Number(m[1]) : undefined
+}
+
+/**
+ * What a read that failed means, in the two words the screen needs — the
+ * pure half of every `!view`/`!album` branch:
+ *
+ * - `"gone"` — the door answered **404**: the thing really isn't there (a
+ *   view deleted in another tab, a link from before);
+ * - `"refused"` — anything else: a paced door (429 — ordinary weather:
+ *   the dev box's log holds 484 of them over six days), a bad answer
+ *   (5xx), a transport failure. The thing is still the person's, and the
+ *   screen has to say so rather than render the failure as a deletion.
+ *
+ * The distinction is K1 of `docs/ui/audit_kurji.md` §3: **a read that
+ * failed is not a deletion.** Pure, so `views.test.js` holds it. */
+export const load_state = (err) => (refusal_status(err) === 404 ? "gone" : "refused")
+
+/** The whole line a refusal owes — the act it refused, then the door's own
+ * words when the door gave words. A proxy's page is not words
+ * (`refusal_sentence` above), so the line then stops at the claim instead
+ * of pasting a page at a person — and it is never empty, so a notification
+ * always says something. Pure. */
+export const refusal_line = (what, err) => {
+	const why = refusal_sentence(err)
+	return why ? `${what}. ${why}` : what
+}
+
+/** The one sentence a read that failed owes, whichever room is asking: the
+ * thing is still there, the box just didn't answer. `what` is the thing in
+ * its room's own noun ("this view", "this album"). Pure. */
+export const load_line = (what, err) =>
+	refusal_line(`Couldn't load ${what} — it's still there`, err)
 
 /**
  * `POST /kurji/views/{id}/fence` answers `{view, added, refused, out,

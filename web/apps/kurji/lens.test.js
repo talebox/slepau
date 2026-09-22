@@ -4,11 +4,13 @@ import {
 	KIND_GLYPH,
 	KIND_HUE,
 	KIND_SAT,
+	POSTER_Q,
 	RING_GOLD,
 	RING_WORD,
 	SHELF_HUE,
 	TINT_BROWSE,
 	TINT_BUILD,
+	as_of,
 	best_shelf,
 	cell_paint,
 	cell_style,
@@ -19,10 +21,12 @@ import {
 	fact_title,
 	fmt_when,
 	kind_css,
+	media_of,
 	on_counter,
 	people_of,
 	span_of,
 	str_css,
+	strip_tile,
 	word_conf_css,
 } from "./lens.js"
 import { person_hues } from "./anchors.js"
@@ -213,6 +217,38 @@ test("the counter is an arrival by hand or a counted flag", () => {
 	assert.ok(!on_counter({ arrival: { how: "ingest" } }))
 	assert.ok(!on_counter({}))
 	assert.ok(!on_counter(undefined))
+})
+
+// K4 of the audit: the shelf's strip asked the image door for everything,
+// because a bare `{id}` has no `meta` and no `grid` — so `as_of` fell
+// through to "image" and a record with no picture (the dev box's
+// `fopuz_bopom_tinuf_junod`, `meta.type: ""`) 400'd on every visit. The
+// decision is pure here so a shelf can hold it; the strip's own call shape
+// is pinned in `views.test.js`.
+test("which tile a record draws: a picture keeps its poster, a record with none draws its own", () => {
+	const q = { type: "image/webp", max: "500_2" }; // POSTER_Q, parsed
+	const bare = { id: "odd" };
+	assert.equal(as_of(bare, q), "image", "a bare {id} cannot be anything else — it has no meta to stand on")
+	assert.equal(as_of(bare, q, true), "image", "not even in grid: an id alone is not a claim we hold bytes")
+	const odd = media_of(fact("odd", { kind: "other", name: "screens_40b2f92d.txt" }))
+	assert.equal(as_of(odd, q, true), "binary", "the member's own tile — and no request to the image door")
+	const pic = media_of(fact("pic", { kind: "image", name: "beach.jpg" }))
+	assert.equal(as_of(pic, q, true), "image", "a picture keeps the poster key the box pre-warmed")
+	assert.equal(as_of(media_of(fact("clip", { kind: "video" })), q, true), "image")
+	assert.equal(as_of(media_of(fact("doc", { kind: "document" })), q, true), "image")
+})
+
+test("strip_tile is the shelf's whole ask: the row, the pre-warmed key, and grid", () => {
+	const odd = fact("odd", { kind: "other", name: "notes.txt" })
+	const tile = strip_tile(odd)
+	assert.equal(tile.media, media_of(odd), "the fact row's own record, memoised")
+	assert.equal(tile.query, POSTER_Q, "the key the box pre-warms — a new query would rebuild artifacts")
+	assert.equal(tile.grid, true, "grid is what lets a record with no picture draw its own tile")
+	assert.equal(
+		as_of(tile.media, { type: "image/webp", max: "500_2" }, tile.grid),
+		"binary",
+		"composed, this is the tile the shelf shows: no impossible poster, no retry that re-asks it",
+	)
 })
 
 test("a dot is a told name, never a guess, and the first name holds still", () => {

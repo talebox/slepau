@@ -21,6 +21,9 @@ import {
 	inventory_line,
 	edge_line,
 	refusal_sentence,
+	load_state,
+	refusal_line,
+	load_line,
 	fence_refusals,
 	debounce_trailing,
 	by_date_sections,
@@ -269,6 +272,47 @@ test("refusal_sentence keeps the sentence and drops only the wire's status code"
 		"A date range filter can't be made true by a drop — try Added by hand instead.",
 	)
 	assert.equal(refusal_sentence("Couldn't reach /kurji/views/x/fence: offline"), "Couldn't reach /kurji/views/x/fence: offline")
+})
+
+// A door body is not always a sentence: nginx's 502 is a whole page, and a
+// page pasted into a notification is noise, not honesty (K1's must-not-break).
+test("a door's own page never reaches a person", () => {
+	assert.equal(
+		refusal_sentence("502 <html>\r\n<head><title>502 Bad Gateway</title></head></html>"),
+		"",
+	)
+	assert.equal(refusal_sentence('500 {"error":"spine write failed"}'), "")
+	assert.equal(refusal_sentence("404 Not Found"), "Not Found", "a status text is a sentence and rides")
+})
+
+// K1's pure half: a failed read is not a deletion. `fetchE` attaches the
+// answer's status to the rejection; an older or hand-made one spells it as
+// the leading code, and both must read the same.
+test("load_state: only the door's own 404 is gone, everything else is a refusal", () => {
+	const refused = (status, body) => Object.assign(new String(`${status} ${body}`), { status })
+	assert.equal(load_state(refused(404, "not found")), "gone")
+	assert.equal(load_state("404 not found"), "gone", "a rejection without the attached status reads the same")
+	assert.equal(load_state(refused(429, "Too Many Requests! Wait for 2s")), "refused")
+	assert.equal(load_state(refused(500, "spine unavailable")), "refused")
+	assert.equal(load_state("Couldn't reach /kurji/views/x: offline"), "refused", "no answer is not a deletion either")
+	assert.equal(load_state(undefined), "refused")
+})
+
+test("refusal_line always says the act, and the door's words only when it gave words", () => {
+	const refused = (status, body) => Object.assign(new String(`${status} ${body}`), { status })
+	assert.equal(
+		refusal_line("Couldn't delete this view", refused(429, "Too Many Requests! Wait for 2s")),
+		"Couldn't delete this view. Too Many Requests! Wait for 2s",
+	)
+	assert.equal(
+		refusal_line("Couldn't delete this view", "502 <html><body>bad gateway</body></html>"),
+		"Couldn't delete this view",
+		"no empty notification, and no page where a sentence should be",
+	)
+	assert.equal(
+		load_line("this view", refused(503, "Service Unavailable")),
+		"Couldn't load this view — it's still there. Service Unavailable",
+	)
 })
 
 test("fence_refusals reads the fence door's own 200-with-refusals shape", () => {
@@ -585,6 +629,56 @@ test("the shape picker wears its note, so a layout says where it draws", () => {
 		rail_src,
 		/<option[^>]*title=\{s\.note\}/,
 		"every SHAPES note reaches a person, the ORDERS idiom",
+	)
+})
+
+// K3 of the audit: "the search box outlives the question it was asking" —
+// a component-local box in `Room.svelte` seeded once and never rebased on a
+// tab switch. The room's own toolbar search was **deleted** with the bar's
+// subtraction (the bar is only its tabs now), and the one box left is the
+// rail's Words tail — which reads and writes `question$` itself, so a tab
+// switch replaces the question and the box empties with it. Pinned here
+// because no pure seam owns a component's own `let`: `node --test` cannot
+// mount the room, so the source is the surface (`views.test.js`'s idiom).
+test("the room keeps no search box of its own; the one box is the rail's, on the question", () => {
+	assert.ok(
+		!/let\s+search\b/.test(room_src),
+		"no component-local search state survives in the room — that box was K3's stale text",
+	)
+	assert.ok(
+		!/bind:value=\{\s*search/.test(room_src + rail_src),
+		"a box bound to a local would outlive the question the same way",
+	)
+	assert.match(
+		rail_src,
+		/value=\{q\}/,
+		"the tail's box reads the question's own q, so a tab switch empties it",
+	)
+	assert.match(
+		rail_src,
+		/const type_q = \(v\) => on_change\(\{ \.\.\.question, q: v \}\)/,
+		"and every keystroke writes the question back — one owner",
+	)
+})
+
+// K4 of the audit: the shelf's strip rendered `media={{ id: mid }}` with no
+// grid, so `as_of` fell through to "image" whatever the member was and a
+// record with no picture asked the conversion door for a poster it can
+// never be served (400, every visit). The pure decision is `lens.js`'s
+// (`lens.test.js`); this is the call shape that has to keep using it.
+const views_src = strip_comments(
+	readFileSync(new URL("./Views.svelte", import.meta.url), "utf8"),
+)
+
+test("the shelf's strip asks for the member's own tile, never a bare {id}", () => {
+	assert.match(
+		views_src,
+		/<Media \{\.\.\.strip_tile\(fact\)\} \/>/,
+		"one ask for every cell: the fact row, the pre-warmed poster key, grid",
+	)
+	assert.ok(
+		!/media=\{\{\s*id:/.test(views_src),
+		"a bare {id} is the bug — it asks the image door for everything",
 	)
 })
 

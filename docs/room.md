@@ -106,6 +106,25 @@ debounced, on `media` resource pings and told writes):
 | `GET /kurji/facts/places?after&limit` | where those records sit, pulled lazily (tree layout, machine strip, mtime clock, the resolve readout) | rows `{id, paths:[..], mtime?}`, `more`, `next?` |
 | `GET /lanli/marks` | the librarian's own scores, word-major | `{words: [{word, kind: label\|person\|event\|shelf, marks: [[id, score, told]]}], colours: [[id, anchor, purity]]}` — owner-scoped, floored at 0.01, scores 2 dp |
 
+**A pull is one of four states, and a spinner is never the last word.**
+The rule is `snapshot.js`'s and it is pure: `pull_state({snap, started, err})`
+reads `idle` (nobody has looked — an island that never opens the room),
+`loading` (a pull is out, nothing has landed), `ready` (a snap is on screen,
+whole or partial) or `failed` (nothing to show, with a sentence beside it).
+A landed snap **beats an error**: page one may land and page three fail, and
+the honest screen then is the partial library, never a failure notice over
+it. The same module holds the latch's own clock — `pull_open` with
+`pull_expired` and `PULL_DEADLINE_MS` (30 s, the doors' own request
+timeout) — because **a failed pull must not latch the door shut for the
+session, and neither must one that never settles**: past the deadline the
+room stops waiting on it, says `PULL_TIMEOUT_LINE`, and the next ask may
+pull. `store.js` is the thin shell: `pull$` carries the state and the
+sentence, and `pull_wanted` (set the moment somebody asks for a snapshot)
+is what lets a ping heal a failed first pull while an island that never
+opens the room still pays for nothing. `Room.svelte` and the shelf render
+it; a failed pull also stops the shelf's counts reading `…` forever — they
+wear a dash, and the quiet line above the cards says why.
+
 Sizes are known: 10 k records ≈ 1–3 MB facts + 0.7–1.5 MB marks raw, 5–10×
 smaller compressed; the play room already swept 30 k records synchronously.
 First paint renders as pages land. Scale seam (≥100 k): move the sweep to a
@@ -366,6 +385,11 @@ A snapshot that hasn't landed is `…`, never a count.
 Search lives in the rail's Words tail: one box, one direction, instant
 literal, settling semantic. The chrome's Ctrl-F overlay
 (`@comps/Search.svelte`) is the other search — filenames, one island or all.
+**The room keeps no second box**: a tab switch replaces `question$` (a saved
+view's own `q` is always `""`), and the tail reads that `q` directly, so text
+can never outlive the question it was asking — K3 of the 2026-09-21 read-side
+audit (`docs/ui/audit_kurji.md`), closed by the bar's subtraction of the
+room's own toolbar search rather than by a resync.
 
 ## 7. What this killed from the findings ledger
 
@@ -378,3 +402,34 @@ ids 4.4–4.7 and 4.9.)
 two-timelines confusion (§2.4 — one room, one universe); `docs/kurji.md`'s
 stale sentence (§4.3) and the strength doctrine (§2's note) were edited in
 the same change.
+
+The **2026-09-22 pass over `docs/ui/audit_kurji.md`'s read-side findings**
+closed four of its ids; where each one's rule lives now:
+
+- **K1 — a read that failed was rendered as a deletion.** `views.js` gained
+the pure `load_state(err)` (only the door's own 404 is `gone`; a paced or
+broken door is `refused`), `load_line`/`refusal_line` as the sentences, and
+`refusal_sentence` stopped handing an HTML/JSON body through — a proxy's
+502 page never reaches a person. The three sites read it: the room's
+`load_view` (refused reads say the view may still be there, with a retry),
+the album read (a note that stopped being an album keeps its own "gone"),
+and the shelf's delete (a refusal keeps the card and says so).
+- **K2 — a failed or hung first pull was a wordless spinner forever.**
+§2's four pull states and the deadline are the rule; the room and the shelf
+say the sentence and offer the retry, and a failed pull's shelf counts read
+a dash rather than `…`.
+- **K3 — the search box outliving its question.** Already dead: the room's
+own toolbar search went with the bar's subtraction, and the one box is the
+rail's, on `question$` (§6).
+- **K4 — the shelf's three-thumb strip asked the image door for
+everything.** The tile decision moved out of `Media.svelte` into the pure
+`lens.js` (`as_of`, beside `media_of`), and `strip_tile(fact)` is the
+shelf's whole ask — the member's own row, the pre-warmed poster key,
+`grid` — so a record with no picture draws its own tile instead of asking
+the conversion door for a poster it can never be served.
+
+Owed from that pass, named rather than implied: K5–K17 stay open in the
+audit, and the visible half of K1/K2 — the sentences — is held by nothing
+below lane 3 (`store.js` is not node-testable, and no pure test can mount a
+component); the pure rules and the call shapes are pinned, the words are
+not.

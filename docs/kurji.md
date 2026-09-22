@@ -1581,10 +1581,74 @@ count is about. Until lane 3 exists, the per-walk wire count is covered by
 machinery (`Walker`, `lanli.js`, `fetchE`) and not by a test that watches a
 walk's requests go out; this paragraph is where that test goes.
 
+**Fixed (2026-09-22) — the read side's own audit, K1/K2/K3/K4.**
+`docs/ui/audit_kurji.md` read the island's read side and ranked seventeen
+findings; its first four are closed. Where each one's rule lives now:
+
+- **K1 — a read that failed was rendered as a deletion.** Three sites threw
+the distinction away (the room's `catch(() => null)`, the album read, the
+shelf's silent delete). `views.js` owns the pure split: `load_state(err)`
+is `"gone"` for the door's own 404 and `"refused"` for everything else — a
+paced door (429 is ordinary weather: the dev log holds 484 over six days),
+a 5xx, a transport failure — with `load_line`/`refusal_line` composing the
+sentence. `refusal_sentence` also stopped handing a door *body* through
+when the body isn't a sentence (an nginx 502 is an HTML page), so no raw
+door page reaches a person. The screens say:
+
+  - the room, refused: **“Couldn't load this view — it's still there.”**,
+    the door's own words after it when it gave words, and a **Try again**;
+  - the album, refused: the same with “this album”;
+  - the shelf's delete, refused: **“Couldn't delete “{name}”. {door}”** —
+    the card stays and a notification says so, which is the rename path's
+    rule three lines up.
+
+  A real 404 still says gone, and a note that stopped being an album is not
+  a 404 (`albums.js`'s strict parse) — its own sentence is untouched.
+
+- **K2 — a failed or hung first pull was a wordless spinner, forever.**
+`snapshot.js` owns the pure rule — `pull_state` (idle/loading/ready/failed),
+`pull_open`/`pull_expired`, `PULL_DEADLINE_MS` (30 s, the doors' own request
+timeout) — so a failed pull never latches the session shut and neither does
+one that never settles; a landed snap beats an error, which is what keeps
+the progressive first paint. The room and the shelf say the sentence with a
+**Try again**, a failed pull's shelf counts read a dash instead of `…`, and
+`store.js`'s `pull_wanted` lets a ping heal a failed first pull without an
+island that never opened the room paying for one.
+
+- **K3 — the search box outliving its question.** Already dead when its fix
+was written: the room's own toolbar search went with the bar's subtraction,
+and the one box left (the rail's Words tail) reads and writes `question$`,
+so a tab switch empties it. Pinned by source in `views.test.js` — a new pure
+seam for a box that no longer exists would be a lie.
+
+- **K4 — the shelf's three-thumb strip asked the image door for
+everything.** The tile decision moved out of `Media.svelte` into the pure
+`lens.js` (`as_of`, beside `media_of`), and `strip_tile(fact)` is the
+shelf's whole ask — the member's own row, the pre-warmed poster key, `grid`.
+A record with no picture draws its own tile instead of asking the conversion
+door for a poster it can never be served (the dev box's
+`fopuz_bopom_tinuf_junod` answered 400 to 5 GETs and 5 HEADs across four
+visits, each painting “Couldn't load — retry”).
+
+**Owed from the read-side pass.** K5–K17 stay as the audit has them. The
+visible half of K1/K2 — the sentences above — is held by nothing below lane
+3: `store.js` is not node-testable and no pure test mounts a component, so
+what is pinned is the pure rule (`snapshot.test.js`), the sentence builders
+and `load_state` (`views.test.js`), the tile decision (`lens.test.js`) and
+the call shapes (source scans in `views.test.js`). The rendered words are
+the pixel lane's to shoot (`web/e2e/pixels/shoot.mjs --flow kurji-refused`
+takes the stack's kurji service down and shoots the refusal states); K4's
+visible half — a member with no picture drawing its own tile, and no request
+leaving for it — wants a corpus that holds such a record, which that lane's
+empty stack does not, so it stays the dev box's to confirm. And K4's own
+twin is left in place, named rather than silent: the album's cells and cover
+(`Albums.svelte:141,163`) also hand `Media` a bare `{id}` with no `grid`,
+and the album shelf holds no snapshot to hand a row from — the audit rowed
+the view strip, not this one.
+
 **What died with the plan, deliberately.** The wave-by-wave execution
 notes — write sets, agent briefs, per-item APIs, the tracking table —
 were scaffolding for one day's parallel work; the code and the tests it
 left carry the result. What survives is what a reader still needs: the
 incident, the numbers, this ledger, the owed smoke, and the four
 residuals, each in the open questions above with what would un-park it.
-

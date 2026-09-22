@@ -31,7 +31,7 @@
 	import { user_claims } from "@stores/user"
 	import notifications from "@stores/notifications"
 	import Clamped from "./Clamped.svelte"
-	import { actions, make_query } from "./store"
+	import { actions, make_query, snap$ } from "./store"
 	import { at } from "./base"
 	import { spot_path, spot_label } from "./refs"
 	import { facts_of, builds_of } from "./facts"
@@ -50,6 +50,7 @@
 		without,
 		WHEN_HINT,
 	} from "./librarian"
+	import { is_structured, known_words, tell_body, tell_hint } from "./tell"
 
 	/** The item on show, whole: `{id, media, look, spots, used_by}` */
 	export let item
@@ -96,12 +97,23 @@
 			? ` …and ${used_by.more} more`
 			: `${used_by.more} ${used_by.more === 1 ? "place" : "places"}`
 
-	// Telling the librarian in your words (`POST /lanli/told`), behind a
-	// word — the field opens when you mean it. A when in the words? The
+	// Telling the librarian in your words, behind a word — the field opens
+	// when you mean it. Where the words name something the box already
+	// knows (a person, an event, a label in the snapshot's marks), they go
+	// through `POST /lanli/correct`'s structured fields — the same door a
+	// drop-in on a view uses (`slepau/kurji/src/db/views.rs`) — so
+	// `/resolve {person}` finds them in every room; anything else is a
+	// plain `POST /lanli/told` — a note search still finds, never a mark
+	// the person didn't make. `tell.js` decides, and `tell_hint` says
+	// which, under the field, before you send. A when in the words? The
 	// page reads it, the librarian only when the page can't; the note kept
 	// is the what — the sentence without its time words — and the date is
 	// an offer, one tap away. A word comes back with `DELETE
 	// /lanli/told/{id}` — your own only; the server says so if not.
+
+	// The box's own words, for `tell.js` — the snapshot's marks, the
+	// vocabulary the rail's strips and `/resolve` already answer for.
+	$: known = known_words($snap$?.marks)
 	let tell_open = false
 	let tell_text = ""
 	let telling = false
@@ -111,6 +123,14 @@
 		tell_open = false
 		tell_text = ""
 	}
+	/** The note the page keeps from a sentence: the words without the ones
+	 * that named a date the page can read (`when_in`). The hint under the
+	 * field and the post read the same words — the librarian's own reading
+	 * is only asked on Send, and can only drop words this one kept. */
+	const tell_note = (text) => {
+		const found = when_in(text)
+		return found ? without(text, found.words) : text
+	}
 	async function tell() {
 		const text = tell_text.trim()
 		const b3 = ready && media.meta?.b3
@@ -119,7 +139,7 @@
 		try {
 			const found = when_in(text)
 			let date = found?.date ?? null
-			let note = found ? without(text, found.words) : text
+			let note = tell_note(text)
 			if (!found) {
 				const r = await fetchJson("/lanli/when", { body: { text } })
 					.then((v) => v.json())
@@ -127,7 +147,13 @@
 				date = r?.date ?? null
 				if (r?.note) note = r.note
 			}
-			await fetchJson("/lanli/told", { body: { b3s: [b3], text: note } })
+			// One act, one door: structure when the words plainly name a word
+			// the box knows, a note otherwise (`tell.js`) — the raw words ride
+			// as the told's `text` either way. Two call sites, not a picked
+			// string: the atlas reads the door off each one (`web/atlas`).
+			const told = { b3s: [b3], ...tell_body(note, known) }
+			if (is_structured(told)) await fetchJson("/lanli/correct", { body: told })
+			else await fetchJson("/lanli/told", { body: told })
 			close_tell()
 			offer = date
 			await relook()
@@ -293,6 +319,11 @@
 							/>
 							<button type="submit" disabled={!tell_text.trim() || telling}>Send</button>
 						</form>
+						{#if tell_text.trim()}
+							<!-- Which door these words take, before Send — the same
+							     `tell.js` rule the post runs -->
+							<small class="hint">{tell_hint(tell_note(tell_text), known)}</small>
+						{/if}
 					{:else}
 						<div class="acts">
 							<button class="quiet act" on:click={() => (tell_open = true)}>Add a word</button>

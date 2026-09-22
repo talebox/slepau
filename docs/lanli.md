@@ -537,9 +537,48 @@ room but the one it happened in.
 Naming a face from a photo is still its own seam (`docs/faces.md`) —
 this is the correction path, not the recogniser.
 
+**Built 2026-09-22 — the island's own tell takes the door it can.**
+The Inspector's "Add a word" field used to post `/told` for every
+sentence, while the same sentence dropped into a person or label view
+went through kurji's fence to `/correct {label|person|event}`
+(`slepau/kurji/src/db/views.rs`) — so one act left two kinds of memory:
+"Rosa is in this one", typed, was searchable text `/resolve {person}`
+could never find, and dropped it was a mark every room agreed with
+(`docs/ui/audit_librarian.md`, L5; the fence paragraph in
+`docs/kurji.md` is the other half of this). The field now posts
+`/correct`, as the person, for the fields the sentence **plainly
+names** — and only those the box already knows: `web/apps/kurji/tell.js`
+reads the vocabulary off the snapshot's marks (`GET /lanli/marks`,
+floored at the widest detent), the words the rail's strips offer and
+`/resolve` answers for — a superset of the builder's inventory, which
+is counted at the facet floor. Typing a name and dropping a file into
+that name's view therefore leave the same memory; a sentence naming
+nothing the box holds stays a plain `/told` — a note search still
+finds, which is where most typed sentences land, and the field says
+which of the two it will be before Send (`tell_hint`). It never invents
+a word to make a mark of:
+
+- a word the box knows under two kinds (a label "lake" and an event
+  "lake") is left alone — the sentence can't say which one was meant;
+- two words of one kind the box knows ("Rosa and Ana" as two known
+  people) name one field and two people, so neither is sent — a name it
+  doesn't know never blocks the one it does;
+- a negated word ("Rosa isn't in this one") is not a name;
+- a word that only contains a known one ("Rosario", "Rosa-Maria") is
+  not that word.
+
+The reader is never called for a structured tell — a caller that
+names the fields outright has nothing left for it to sharpen
+(`land_then_read`, `slepau/lanli/src/ends.rs`) — so a word the box
+knows costs no model call, and the date offer is untouched: the page
+still parses the when, offers it, and PATCHes kurji's `taken` as the
+person.
+
 **In the island:** the shelf head's one field (a date, a place, a
-word); the Inspector's tell-the-librarian field (built); the date
-field on the stage (built). You fix the thing where you met it.
+word); the Inspector's tell-the-librarian field (built — `/correct`
+for a name the box already knows, a `/told` note otherwise,
+`web/apps/kurji/tell.js`); the date field on the stage (built). You fix
+the thing where you met it.
 
 **In the mount** — the part the card design had nothing for, and now
 superseded in turn by `docs/kurji.md`'s mount contract (seam 6): the

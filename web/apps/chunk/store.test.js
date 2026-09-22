@@ -86,6 +86,12 @@ registerHooks({
 					"export default { said, add(v) { said.push(['add', v]) }, addError(v) { said.push(['error', v]) } }",
 				ctx,
 			)
+		// A shared store may name a Svelte card renderer (`media.ts`'s upload
+		// card — `Notifications.svelte`'s card seam): node can't load a
+		// `.svelte`, and this test never mounts one, so the stub is what a
+		// build would hand `notifications.add`.
+		if (spec.endsWith(".svelte"))
+			return next("data:text/javascript,export default class {}", ctx)
 		const aliased = alias_of(spec)
 		if (aliased) return next((with_extension(aliased.href) ?? aliased).href, ctx)
 		// An extensionless relative import (Parcel's, and every module here

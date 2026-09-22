@@ -52,9 +52,10 @@
 	import SelectedButtons from "@comps/SelectedButtons.svelte";
 	import notifications from "@stores/notifications";
 	import { covering } from "@stores/cover";
+	import { drop_id } from "@stores/media";
 	import { bytes_to_pretty } from "@utils/utils";
 	import { AR_MIN, AR_MAX, poster_q } from "@utils/media";
-	import { post_progress } from "@utils/network";
+	import { uploaded_ids } from "@utils/uploads";
 	import {
 		actions,
 		db,
@@ -67,6 +68,7 @@
 		pull$,
 		blank_question,
 		ensure_snapshot,
+		own_drops,
 		pull_snapshot,
 	} from "./store";
 	import { sweep, offer } from "./engine";
@@ -76,7 +78,7 @@
 	import { create_album, album_path, ALBUM_FALLBACK } from "./albums";
 	import { thumb_href, thumb_missed } from "./attic";
 	import { delete_shape } from "./refs";
-	import { drops_from_data_transfer, path_headers } from "./drop_paths";
+	import { drops_from_data_transfer } from "./drop_paths";
 	import {
 		apply_fence,
 		clock_of,
@@ -846,9 +848,17 @@
 		ev.stopPropagation();
 	}
 	/**
-	 * A dropped file or folder uploads into the corpus, then fences into
-	 * this view — two separate honesties: a file that can't be fenced
-	 * here still lands in the corpus, and says so in one sentence.
+	 * A dropped file or folder uploads into the corpus as **one batch**
+	 * (`post_many`: one `drop_…` id, `X-Batch` on every file, folder paths
+	 * kept), then the whole batch fences into this view in **one** call —
+	 * the door takes a list, and one sentence comes back per id that
+	 * couldn't be made true. Two separate honesties, as before: a file that
+	 * can't be fenced here still lands in the corpus, and says so.
+	 *
+	 * The batch id is registered as this page's own before the upload
+	 * starts: the upload card narrates the drop, and the ingest run card
+	 * leaves it alone (`ingest.js`'s `is_own_drop`, `docs/ingest_status.md`
+	 * §4 — one arrival, one voice).
 	 */
 	async function drop(ev) {
 		if (!view) return;
@@ -864,21 +874,32 @@
 		}
 		if (!drops.length) return;
 		const v = view;
-		for (const { file, path } of drops) {
+		const batch = drop_id();
+		own_drops.add(batch);
+		let results;
+		try {
+			results = await actions.media.post_many(drops, batch);
+		} catch (e) {
+			// The card counts per-file failures itself; this is the whole call
+			// failing, which still owes a sentence.
+			notifications.add({
+				value: refusal_line("Couldn't drop those files into this view", e),
+				timeout: 6000,
+			});
+		}
+		// The fence door answers 200 even on a refusal — one sentence per id
+		// that couldn't be made true.
+		const ids = uploaded_ids(results);
+		if (ids.length) {
 			try {
-				const media = await post_progress(
-					"/kurji/kurji",
-					file,
-					undefined,
-					path_headers(path),
-				);
-				// The fence door answers 200 even on a refusal — one
-				// sentence per id that couldn't be made true.
-				const result = await fence_view(v.id, { in: [media.id] });
+				const result = await fence_view(v.id, { in: ids });
 				for (const why of fence_refusals(result))
 					notifications.add({ value: why, timeout: 6000 });
 			} catch (e) {
-				notifications.add({ value: refusal_line("Couldn't drop that file into this view", e), timeout: 6000 });
+				notifications.add({
+					value: refusal_line("Couldn't drop those files into this view", e),
+					timeout: 6000,
+				});
 			}
 		}
 		if (view?.id !== v.id) return;

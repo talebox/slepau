@@ -32,6 +32,13 @@ export const editing_id$ = writable()
  * One writer: `Room.svelte`. */
 export const view_list$ = writable([])
 
+/** The batch ids this page minted (`@stores/media`'s `drop_id`) — the
+ * library's body-drop and the room's own view-drop both add theirs. The
+ * ingest run card suppresses any run whose id is here (`ingest.js`'s
+ * `is_own_drop`): those arrivals already have the upload card, and one
+ * arrival gets one voice (`docs/ingest_status.md` §4). */
+export const own_drops = new Set()
+
 // ── the room's question (docs/room.md §1–§3) ───────────────────────────
 
 /** A blank question — everything you own, both wings. The home view is

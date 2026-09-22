@@ -714,6 +714,20 @@ test("every fence call in the room reads back what was refused", () => {
 	)
 })
 
+// The room's own drop is **one batch** (`media.ts`'s `post_many`: one
+// `drop_…` id, `X-Batch` on every file, folder paths kept), fenced once for
+// the ids that landed — the per-file `post_progress` loop it replaced had
+// no run the box could see and no card to narrate it
+// (`docs/ingest_status.md` §4/§5). Pinned as text for the same reason K3
+// and K4 above are: `node --test` cannot mount the room.
+test("the room's drop batches through post_many and fences the whole list", () => {
+	assert.match(room_src, /actions\.media\.post_many\(drops, batch\)/)
+	assert.ok(!/post_progress\(/.test(room_src), "the per-file upload loop is gone")
+	assert.match(room_src, /own_drops\.add\(batch\)/, "the upload card is this drop's voice")
+	assert.match(room_src, /uploaded_ids\(results\)/, "the fence groups what landed")
+	assert.match(room_src, /fence_view\(v\.id, \{ in: ids \}\)/, "one call, one list")
+})
+
 // The room hands `sections_of` the snapshot's own rows and the snapshot's
 // own marks (`snapshot.js`: `facts` is `Map<id, row>`, `marks` is
 // `Map<"<kind>:<word>", {kind, word, marks}>`). Both floors below were

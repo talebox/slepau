@@ -87,10 +87,10 @@ export const drops_from_data_transfer = async (data_transfer) => {
 
 /**
  * The `X-Path` header for a drop's path — percent-encoded UTF-8, absent
- * for a bare drop. Mirrors `common/stores/media.ts`'s own copy (what
- * `post_many` sends); a view's drop uploads one file at a time through
- * `post_progress` directly, so it needs the same header without pulling in
- * the whole batch-upload pipeline.
+ * for a bare drop. The same header `common/stores/media.ts` builds for
+ * every file of a `post_many` batch (its own copy of this function); kept
+ * here, pure and pinned by `drop_paths.test.js`, as the shape a folder
+ * drop's structure rides in.
  * @param {string} [path]
  * @returns {Record<string, string>}
  */

@@ -214,8 +214,8 @@ agent's `sh`), wrap commands like this:
 keep output plain (no color, no progress bars) and small: warnings are
 dropped, compile errors and full failure details are kept. Every wrapper
 ends with a one-line verdict — `check OK (what)`, `test OK (scope)`,
-`fmt OK`, `web OK`, `nginx OK`, `guards OK` (that one is three lanes: the
-lock scan, the doc cites, the script parse) — so a quiet transcript is
+`fmt OK`, `web OK`, `nginx OK`, `guards OK` (that one is four lanes: the
+lock scan, the conflict markers, the doc cites, the script parse) — so a quiet transcript is
 never a question mark. Pass `--warnings` to `agent check`/`agent test` only
 when the task is actually about warnings:
 

@@ -727,12 +727,16 @@
 	}
 	/* …and the member's own mark sits at the cell's centre, so the wait word
 	   takes the foot of the tile: the two are a tile and a word, never a word
-	   behind a glyph. */
+	   behind a glyph. In the field's 34–46px cells there is no room for both
+	   — the tile is its own mark and the browse grid says the state. */
 	.place.grid .hint {
 		position: absolute;
 		left: 0;
 		right: 0;
 		bottom: 6px;
+	}
+	:global(.field) .place.grid .hint {
+		display: none;
 	}
 	.place.sweep::before {
 		content: "";

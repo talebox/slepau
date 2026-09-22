@@ -150,11 +150,18 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
   **`tile_wait`** (pure, pinned by `lens.test.js`): `deriving…` while the door
   is building it (`building` — its `202` + `Retry-After`) or the wait has
   outlasted `SLOW_MS` (400 ms), the member's own tile under the word and no
-  spinner; in `grid` the sheet is transparent, so the word *is* the wait.
-  `Couldn't load — retry` is kept for the one thing it is for: a door whose
-  last word was a real refusal. **A slow answer may never wear the failure
-  sentence** — the same order of branches the shelf learned in K4 of
-  `docs/ui/audit_kurji.md`.
+  spinner; in `grid` the sheet is transparent, so the word *is* the wait — the
+  mark holds the tile's centre and the word takes its foot, the two claims on
+  their own pixels. At the field's 34–46px cells there is no room for both:
+  the tile is its own mark and the word is dropped (`Media`'s
+  `:global(.field)` rule) — the field says its state in the head line. A cell
+  that has not asked yet is its own tile and nothing else: a record outside
+  the flow's rendered slice is not on screen at all, and one that scrolls in
+  wears the mark (with the placeholder silent for the first `SLOW_MS`)
+  until its picture lands. `Couldn't load — retry` is kept for the one thing
+  it is for: a door whose last word was a real refusal. **A slow answer may
+  never wear the failure sentence** — the same order of branches the shelf
+  learned in K4 of `docs/ui/audit_kurji.md`.
 - **A drop is its own demand signal.** A file that arrives by hand queues the
   record's own policy rungs the moment it lands (`socket::prewarm_page` in
   `media_post`; `docs/kurji.md` seam 1's 2026-09-22 amendment), so a fresh

@@ -79,6 +79,7 @@ Kinds used below:
 | `ui/chrome.md` | ui | the serration, the visiting gear, the machine's poses. Mostly built (2026-09-07). |
 | `ui/federation.md` | ui | the map and the morph. Built; the map rides the tour (not the solo state), the guest-door still has no page mounting it, and the `app stack --bundled` webview validation is owed. |
 | `ui/interiors.md` | ui | what each island is like inside. Partly built. |
+| `ui/kurji_audit_2026-09-21.md` | report | kurji's room — the Library and the dacru seam: a read-only audit, ranked defects K1–K10, each with the fix's shape. Read before touching the room; the fixes are owed. |
 | `ui/vreji.md` | ui | the caretaker's room: the recording rulebook and the readers. Built. |
 | `ui/audit_shell.md` | report | the shell audited 2026-09-22: the frame, the door, the cross-island trip, the promises' user-visible faces — SHELL-1–12 ranked, the top five drilled to brief depth. |
 | `ui/audit_librarian.md` | report | the librarian audit (2026-09-22): the kurji × lanli seam — the filing line's trigger, two counts of one population, "Places" as labels, told vs derived. |

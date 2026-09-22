@@ -458,6 +458,9 @@ pub fn run(data: &Path, dirs: Vec<PathBuf>, every: u64, once: bool) -> i32 {
 				root,
 				&o.rows,
 				false,
+				// One run spans every folder and this send is one folder:
+				// it cannot state the run's plan, so it states none
+				false,
 				&gate,
 				send::slice_bytes(),
 			))?;

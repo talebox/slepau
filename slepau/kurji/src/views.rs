@@ -742,8 +742,11 @@ pub struct FactsMineQuery {
 /// network. Ordinary login, like the views — the librarian's own feed
 /// (`GET /facts`) stays whole-box and gated.
 ///
-/// `arriving` rides the **first** page only — the count is a pass over
-/// everything the asker owns, and the client keeps what page one said.
+/// `arriving` and the run view (`runs`, `docs/ingest_status.md` §5, phase
+/// 1) ride the **first** page only — both are questions about everything
+/// the asker owns, off one shared pass, and the client keeps what page one
+/// said. An old box's answer simply has no `runs` key and an old client
+/// cannot notice it.
 pub async fn facts_mine(
 	Query(query): Query<FactsMineQuery>,
 	State(db): State<LockedAtomic<DB>>,

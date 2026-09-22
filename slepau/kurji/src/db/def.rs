@@ -2982,6 +2982,12 @@ pub struct DBData {
 	/// they ride the savefile whole, same courtesy as `claims`.
 	#[serde(skip_serializing_if = "BTreeMap::is_empty")]
 	pub(crate) views: BTreeMap<super::views::ViewId, super::views::View>,
+	/// The plans runs announced (`docs/ingest_status.md` §5, phase 1) —
+	/// run id → the files/bytes its caller set out to send. Small and
+	/// short-lived (two run windows), so it rides the savefile whole,
+	/// same courtesy as `views`.
+	#[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+	pub(crate) run_plans: BTreeMap<String, super::plans::RunPlan>,
 	/// **The fold's ordering keys** — [`super::fold::Witness`], carried by a
 	/// base so a tail can fold onto it ([`common::spine::Fold::fold_over`]).
 	/// The fold's own output carries it; a savefile export and every row
@@ -3116,6 +3122,7 @@ impl DBBuild {
 		public_sources: BTreeSet<ClaimSource>,
 		tree: tree::Tree,
 		views: HashMap<views::ViewId, views::View>,
+		run_plans: super::plans::Plans,
 	) -> DB {
 		DB {
 			allow_public_post,
@@ -3128,6 +3135,7 @@ impl DBBuild {
 			by_taken: self.by_taken,
 			tree,
 			views,
+			run_plans,
 			task_queue: Default::default(),
 			queued: Default::default(),
 			task_wake: Default::default(),
@@ -3171,6 +3179,7 @@ impl From<DBData> for DB {
 			data.public_sources,
 			data.tree,
 			data.views.into_iter().collect(),
+			data.run_plans.into_iter().collect(),
 		)
 	}
 }
@@ -3284,6 +3293,11 @@ impl From<&DB> for DBData {
 			public_sources: db.public_sources.clone(),
 			tree: db.tree.clone(),
 			views: db.views.iter().map(|(id, v)| (*id, v.clone())).collect(),
+			run_plans: db
+				.run_plans
+				.iter()
+				.map(|(run, plan)| (run.clone(), plan.clone()))
+				.collect(),
 			// A live `DB`'s state is rows, not a fold: no ordering keys.
 			witness: Default::default(),
 		}

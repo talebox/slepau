@@ -133,7 +133,7 @@ impl Tree {
 		}
 		self.one();
 		let one = [blake3.to_owned()];
-		let missing = batch::have(&self.cfg, token, None, &one).await?;
+		let missing = batch::have(&self.cfg, token, batch::Run::default(), &one).await?;
 		Ok(!missing.is_empty())
 	}
 }
@@ -169,7 +169,7 @@ impl Carry for Tree {
 		}
 		let token = self.token();
 		self.one();
-		match batch::have(&self.cfg, token.as_deref(), None, &hashes).await {
+		match batch::have(&self.cfg, token.as_deref(), batch::Run::default(), &hashes).await {
 			Ok(missing) => {
 				*self.missing.lock_ok() = Some(missing.into_iter().collect());
 			},
@@ -218,7 +218,8 @@ impl Carry for Tree {
 						path: path.to_path_buf(),
 					};
 					self.one();
-					let sent = batch::send_blobs(cfg, token, None, &[blob]).await?;
+					let sent =
+						batch::send_blobs(cfg, token, batch::Run::default(), &[blob]).await?;
 					if let Some(refusal) = sent.refused.first() {
 						return Ok(Reply::Refused(refusal.why.clone()));
 					}

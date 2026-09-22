@@ -411,6 +411,8 @@ pub fn run_with(data: &Path, dir: &Path, undo: bool, mount: Option<PathBuf>) -> 
 		&root,
 		&entries,
 		true,
+		// Adopt is one run: one whole plan
+		true,
 		&gate,
 		send::slice_bytes(),
 	)) {
@@ -455,8 +457,14 @@ pub fn run_with(data: &Path, dir: &Path, undo: bool, mount: Option<PathBuf>) -> 
 	}
 	// The audit: every manifest hash, answered present — no trust in the
 	// send's bookkeeping, just the have-protocol asked fresh
-	let have =
-		|hashes: &[String]| rt.block_on(batch::have(&cfg, Some(&token), Some(&run), hashes));
+	let have = |hashes: &[String]| {
+		rt.block_on(batch::have(
+			&cfg,
+			Some(&token),
+			batch::Run::of(&run),
+			hashes,
+		))
+	};
 	let audited = match audit(&outcome.manifest, &have) {
 		Ok(a) => a,
 		Err(why) => {

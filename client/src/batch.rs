@@ -55,6 +55,60 @@ pub const MAX_HASHES: usize = 10_000;
 /// on `POST /kurji/kurji`, so media keeps both as `arrival.batch`.
 pub const X_BATCH: &str = "X-Batch";
 
+/// The plan's two numbers, beside [`X_BATCH`] on the run's calls
+/// (`docs/ingest_status.md` §5, phase 1): how many files and bytes the
+/// caller set out to send. The box keeps them **with the run**, once, so
+/// the room can draw landed-of-planned. A caller that cannot say omits
+/// both — never a zero, which the room would draw as done.
+pub const X_BATCH_FILES: &str = "X-Batch-Files";
+pub const X_BATCH_BYTES: &str = "X-Batch-Bytes";
+
+/// One run's stamp for the doors: the id every call of it carries
+/// ([`X_BATCH`]), and — where the caller knows them for the whole run —
+/// the plan's two numbers beside it ([`X_BATCH_FILES`], [`X_BATCH_BYTES`]).
+///
+/// The plan is what the *caller* set out to send, off numbers it already
+/// computed (the CLI's missing set after the have-protocol, dacru's
+/// "Sending N files" line) — never progress: what landed is the box's to
+/// derive from its records, and this is only the denominator the box
+/// could never know. Both numbers ride every call of the run; the box
+/// keeps the first sight, once.
+///
+/// `id: None` is a call that isn't a run (the mount's write-through, a
+/// rehearsal's have). Absent numbers are a caller that cannot say — the
+/// watcher sends one folder at a time, so no folder's count is the run's
+/// plan; a receipt's convergence is not part of the plan either — and
+/// they ride nothing at all. An omitted plan is what the room draws as
+/// counts "so far"; a zero would draw as done.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Run<'a> {
+	pub id: Option<&'a str>,
+	pub files: Option<u64>,
+	pub bytes: Option<u64>,
+}
+
+impl<'a> Run<'a> {
+	/// A run's id alone — a caller with no plan to state, or one that
+	/// cannot say it for the whole run.
+	pub fn of(id: &'a str) -> Self {
+		Self {
+			id: Some(id),
+			files: None,
+			bytes: None,
+		}
+	}
+
+	/// A run and the whole-run plan its caller computed: `files` and
+	/// `bytes` it set out to send.
+	pub fn planned(id: &'a str, files: u64, bytes: u64) -> Self {
+		Self {
+			id: Some(id),
+			files: Some(files),
+			bytes: Some(bytes),
+		}
+	}
+}
+
 /// One run's id: `<door>_<seconds since the epoch, base 36>_<6 random
 /// base-36 chars>` — the web's `drop_<ts>_<rand>` shape with the door's
 /// name on it. A run is one drop: it rides [`X_BATCH`] on everything that
@@ -543,25 +597,48 @@ pub(crate) mod wire {
 		"the node's answer didn't make sense".into()
 	}
 
-	/// The run's stamp as request headers: `X-Batch: <run>`, or nothing
-	fn stamp(run: Option<&str>) -> Vec<(&'static str, &str)> {
-		run.map(|r| vec![(X_BATCH, r)]).unwrap_or_default()
+	/// The run's stamp as request headers: `X-Batch: <run>` and, when the
+	/// caller knows the whole run's plan, `X-Batch-Files`/`X-Batch-Bytes`
+	/// beside it — nothing when there is no run, and no plan headers when
+	/// the numbers are absent (omitting them is how a caller says it
+	/// cannot say).
+	fn stamp(run: Run<'_>) -> Vec<(&'static str, String)> {
+		let Some(id) = run.id else { return Vec::new() };
+		let mut headers = vec![(X_BATCH, id.to_string())];
+		if let Some(files) = run.files {
+			headers.push((X_BATCH_FILES, files.to_string()));
+		}
+		if let Some(bytes) = run.bytes {
+			headers.push((X_BATCH_BYTES, bytes.to_string()));
+		}
+		headers
+	}
+
+	/// [`stamp`]'s owned values as the borrowed pairs a call takes. Bind
+	/// the stamp first — this list borrows its strings.
+	fn stamped<'a>(headers: &'a [(&'static str, String)]) -> Vec<(&'a str, &'a str)> {
+		headers
+			.iter()
+			.map(|(name, value)| (*name, value.as_str()))
+			.collect()
 	}
 
 	/// Asks the node which of `hashes` it doesn't have yet. Any number in;
 	/// the asks go out ≤[`MAX_HASHES`] at a time. `run` stamps the asks
-	/// (harmless here — nothing lands — but one id for the whole run).
+	/// (harmless here — nothing lands — but one id, and one plan, for the
+	/// whole run).
 	pub async fn have(
 		cfg: &Config,
 		token: Option<&str>,
-		run: Option<&str>,
+		run: Run<'_>,
 		hashes: &[String],
 	) -> Result<Vec<String>, String> {
 		#[derive(Deserialize)]
 		struct Reply {
 			missing: Vec<String>,
 		}
-		let headers = stamp(run);
+		let stamp = stamp(run);
+		let headers = stamped(&stamp);
 		let mut missing = Vec::new();
 		for body in have_bodies(hashes) {
 			let text = call(
@@ -592,11 +669,12 @@ pub(crate) mod wire {
 	/// the run or tearing the request. A request the door caps whole (413)
 	/// comes back with every blob aboard refused ([`TOO_BIG`]) — the caller
 	/// keeps going and the tree still files. `run` is the stamp media keeps
-	/// on everything that lands here (`arrival.batch`).
+	/// on everything that lands here (`arrival.batch`) and, where the
+	/// caller knows it for the whole run, the plan's two numbers beside it.
 	pub async fn send_blobs(
 		cfg: &Config,
 		token: Option<&str>,
-		run: Option<&str>,
+		run: Run<'_>,
 		batch: &[Blob],
 	) -> Result<BlobsReply, String> {
 		let mut reply = BlobsReply::default();
@@ -622,12 +700,14 @@ pub(crate) mod wire {
 		}
 		let m = multipart_blobs(sound.iter().copied());
 		let body = conn::Body::Segments(&m.segments);
+		let stamp = stamp(run);
+		let headers = stamped(&stamp);
 		let text = match call(
 			cfg,
 			"POST",
 			BLOBS,
 			token,
-			&stamp(run),
+			&headers,
 			&m.content_type,
 			body,
 			&RetryPolicy::default(),
@@ -669,7 +749,7 @@ pub(crate) mod wire {
 	pub async fn send_blob_sliced(
 		cfg: &Config,
 		token: Option<&str>,
-		run: Option<&str>,
+		run: Run<'_>,
 		blob: &Blob,
 		slice: u64,
 		mut on_resume: impl FnMut(u64),
@@ -689,7 +769,8 @@ pub(crate) mod wire {
 			}],
 		};
 		let slice = slice.max(1);
-		let headers = stamp(run);
+		let stamp = stamp(run);
+		let headers = stamped(&stamp);
 		let policy = RetryPolicy::default();
 		let mut offset = 0u64;
 		let mut appended = false;
@@ -773,7 +854,7 @@ pub(crate) mod wire {
 	pub async fn tree(
 		cfg: &Config,
 		token: Option<&str>,
-		run: Option<&str>,
+		run: Run<'_>,
 		host: &str,
 		root: &str,
 		entries: &[TreeEntry],
@@ -785,7 +866,8 @@ pub(crate) mod wire {
 			#[serde(default)]
 			updated: u64,
 		}
-		let headers = stamp(run);
+		let stamp = stamp(run);
+		let headers = stamped(&stamp);
 		let (mut created, mut updated) = (0, 0);
 		for body in tree_bodies(host, root, entries) {
 			let text = call(
@@ -836,12 +918,12 @@ pub(crate) mod wire {
 		}
 
 		/// A scripted door: answers in order, one connection per ask, and
-		/// keeps each request's path and body for the asserts — dacru's
+		/// keeps each request's path, body and head for the asserts — dacru's
 		/// `Door`, shrunk to what these tests read.
 		#[allow(clippy::type_complexity)]
 		fn script_door(
 			script: Vec<(u16, &'static str)>,
-		) -> (Config, Arc<Mutex<Vec<(String, Vec<u8>)>>>) {
+		) -> (Config, Arc<Mutex<Vec<(String, Vec<u8>, String)>>>) {
 			let listener = TcpListener::bind("127.0.0.1:0").unwrap();
 			let port = listener.local_addr().unwrap().port();
 			let asked = Arc::new(Mutex::new(Vec::new()));
@@ -855,6 +937,7 @@ pub(crate) mod wire {
 					// client's write never sees a reset before its read
 					let mut raw = Vec::new();
 					let mut chunk = [0u8; 4096];
+					let mut head = String::new();
 					let (path, body_len) = loop {
 						let n = stream.read(&mut chunk).unwrap_or(0);
 						if n == 0 {
@@ -862,7 +945,7 @@ pub(crate) mod wire {
 						}
 						raw.extend_from_slice(&chunk[..n]);
 						if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-							let head = String::from_utf8_lossy(&raw[..end]).into_owned();
+							head = String::from_utf8_lossy(&raw[..end + 2]).into_owned();
 							let want: usize = head
 								.lines()
 								.find_map(|l| {
@@ -886,7 +969,7 @@ pub(crate) mod wire {
 						stream.read_exact(&mut rest).ok();
 					}
 					raw.extend_from_slice(&rest);
-					asked_.mlock().push((path, raw));
+					asked_.mlock().push((path, raw, head));
 					let reply = format!(
 						"HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
 						body.len()
@@ -936,7 +1019,7 @@ pub(crate) mod wire {
 		async fn a_capped_request_refuses_every_blob_aboard_not_the_run() {
 			let (_dir, blobs) = two_on_disk();
 			let cfg = door(413, "<html>entity too large</html>");
-			let reply = send_blobs(&cfg, Some("tok"), None, &blobs)
+			let reply = send_blobs(&cfg, Some("tok"), Run::default(), &blobs)
 				.await
 				.expect("a cap is an answer, not a failure");
 			assert!(reply.landed.is_empty());
@@ -961,7 +1044,7 @@ pub(crate) mod wire {
 		async fn another_4xx_on_blobs_is_still_an_error() {
 			let (_dir, blobs) = two_on_disk();
 			let cfg = door(401, "no key");
-			let why = send_blobs(&cfg, Some("tok"), None, &blobs)
+			let why = send_blobs(&cfg, Some("tok"), Run::default(), &blobs)
 				.await
 				.expect_err("a 401 is not a per-blob refusal");
 			assert_eq!(why, "401: no key");
@@ -992,7 +1075,7 @@ pub(crate) mod wire {
 			let reply = send_blob_sliced(
 				&cfg,
 				Some("tok"),
-				Some("ingest_t1h69s_slice0"),
+				Run::of("ingest_t1h69s_slice0"),
 				&blob,
 				4,
 				|_| panic!("nothing to resume on a fresh send"),
@@ -1004,7 +1087,7 @@ pub(crate) mod wire {
 			let hash = &blob.hash;
 			let asked = asked.mlock();
 			assert_eq!(
-				asked.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>(),
+				asked.iter().map(|(p, _, _)| p.clone()).collect::<Vec<_>>(),
 				vec![
 					format!("{BLOB}/{hash}?size=10&offset=0"),
 					format!("{BLOB}/{hash}?size=10&offset=4"),
@@ -1012,7 +1095,10 @@ pub(crate) mod wire {
 				]
 			);
 			assert_eq!(
-				asked.iter().map(|(_, b)| b.as_slice()).collect::<Vec<_>>(),
+				asked
+					.iter()
+					.map(|(_, b, _)| b.as_slice())
+					.collect::<Vec<_>>(),
 				vec![b"0123".as_slice(), b"4567", b"89"],
 				"every byte rides once, in order"
 			);
@@ -1029,15 +1115,16 @@ pub(crate) mod wire {
 				(200, r#"{"landed":true,"offset":10}"#),
 			]);
 			let mut resumed = Vec::new();
-			let reply =
-				send_blob_sliced(&cfg, Some("tok"), None, &blob, 4, |at| resumed.push(at))
-					.await
-					.expect("the resync lands");
+			let reply = send_blob_sliced(&cfg, Some("tok"), Run::default(), &blob, 4, |at| {
+				resumed.push(at)
+			})
+			.await
+			.expect("the resync lands");
 			assert_eq!(reply.landed, vec![blob.hash.clone()]);
 			assert_eq!(resumed, vec![6], "the caller hears where it picked up");
 			let asked = asked.mlock();
 			assert_eq!(
-				asked.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>(),
+				asked.iter().map(|(p, _, _)| p.clone()).collect::<Vec<_>>(),
 				vec![
 					format!("{BLOB}/{}?size=10&offset=0", blob.hash),
 					format!("{BLOB}/{}?size=10&offset=6", blob.hash),
@@ -1058,7 +1145,7 @@ pub(crate) mod wire {
 				200,
 				r#"{"refused":"the stored bytes don't answer to that name"}"#,
 			)]);
-			let reply = send_blob_sliced(&cfg, Some("tok"), None, &blob, 4, |_| {})
+			let reply = send_blob_sliced(&cfg, Some("tok"), Run::default(), &blob, 4, |_| {})
 				.await
 				.expect("a refusal is an answer");
 			assert!(reply.landed.is_empty());
@@ -1082,7 +1169,7 @@ pub(crate) mod wire {
 		async fn a_capped_slice_is_the_same_old_refusal() {
 			let (_dir, blob) = ten_on_disk();
 			let (cfg, _) = script_door(vec![(413, "<html>entity too large</html>")]);
-			let reply = send_blob_sliced(&cfg, Some("tok"), None, &blob, 4, |_| {})
+			let reply = send_blob_sliced(&cfg, Some("tok"), Run::default(), &blob, 4, |_| {})
 				.await
 				.expect("a cap is an answer");
 			assert_eq!(
@@ -1108,7 +1195,7 @@ pub(crate) mod wire {
 				200,
 				r#"{"landed":["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}"#,
 			)]);
-			let reply = send_blobs(&cfg, Some("tok"), None, &blobs)
+			let reply = send_blobs(&cfg, Some("tok"), Run::default(), &blobs)
 				.await
 				.expect("the healthy one still crosses");
 			assert_eq!(reply.landed, vec![blobs[0].hash.clone()]);
@@ -1173,7 +1260,7 @@ pub(crate) mod wire {
 			assert!(
 				asked
 					.iter()
-					.all(|(_, b)| b.ends_with(br#"{"hashes":["aa"]}"#)),
+					.all(|(_, b, _)| b.ends_with(br#"{"hashes":["aa"]}"#)),
 				"the same question, whole, every time"
 			);
 		}
@@ -1219,7 +1306,7 @@ pub(crate) mod wire {
 					r#"{"landed":["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]}"#,
 				),
 			]);
-			let reply = send_blobs(&cfg, Some("tok"), Some("ingest_t1h69s_aaaaaa"), &blobs)
+			let reply = send_blobs(&cfg, Some("tok"), Run::of("ingest_t1h69s_aaaaaa"), &blobs)
 				.await
 				.expect("the run lives");
 			assert_eq!(reply.landed.len(), 2);
@@ -1227,11 +1314,62 @@ pub(crate) mod wire {
 			assert!(unaccounted(&blobs, &reply).is_empty());
 			let asked = asked.mlock();
 			assert_eq!(asked.len(), 2, "it waited and sent the batch again");
-			for (_, body) in asked.iter() {
+			for (_, body, _) in asked.iter() {
 				let body = String::from_utf8_lossy(body);
 				assert!(body.contains("\r\n\r\naaa\r\n"), "the bytes rode intact");
 				assert!(body.ends_with("--\r\n"), "…and the multipart closed clean");
 			}
+		}
+
+		/// A run's plan rides beside `X-Batch` — both numbers, straight off
+		/// the caller's own count — and a caller that cannot say sends
+		/// neither. An omitted plan is how the room hears "counts so far";
+		/// a zero would draw as done, so absence is the only spelling of
+		/// "no denominator" (`docs/ingest_status.md` §5, phase 1).
+		#[tokio::test]
+		async fn a_runs_plan_rides_x_batch_or_nothing_at_all() {
+			let (_dir, blobs) = two_on_disk();
+			let head_of =
+				|asked: &Arc<Mutex<Vec<(String, Vec<u8>, String)>>>| asked.mlock()[0].2.clone();
+
+			// A planned run: the id and both numbers, each exactly once
+			let (cfg, asked) = script_door(vec![(200, r#"{"landed":[]}"#)]);
+			let _ = send_blobs(
+				&cfg,
+				Some("tok"),
+				Run::planned("ingest_t1h69s_plan00", 2, 8),
+				&blobs,
+			)
+			.await
+			.expect("the batch lands");
+			let head = head_of(&asked);
+			assert!(
+				head.contains("\r\nX-Batch: ingest_t1h69s_plan00\r\n"),
+				"{head}"
+			);
+			assert!(head.contains("\r\nX-Batch-Files: 2\r\n"), "{head}");
+			assert!(head.contains("\r\nX-Batch-Bytes: 8\r\n"), "{head}");
+			assert_eq!(head.matches("X-Batch-Files").count(), 1, "stamped once");
+			assert_eq!(head.matches("X-Batch-Bytes").count(), 1, "stamped once");
+
+			// A run whose caller cannot say: the id alone, no plan headers
+			let (cfg, asked) = script_door(vec![(200, r#"{"landed":[]}"#)]);
+			let _ = send_blobs(&cfg, Some("tok"), Run::of("ingest_t1h69s_bare00"), &blobs)
+				.await
+				.expect("the batch lands");
+			let head = head_of(&asked);
+			assert!(head.contains("\r\nX-Batch: ingest_t1h69s_bare00\r\n"));
+			assert!(!head.contains("X-Batch-Files"), "{head}");
+			assert!(!head.contains("X-Batch-Bytes"), "{head}");
+
+			// Not a run at all — the mount's write-through, a rehearsal —
+			// carries no stamp of any kind
+			let (cfg, asked) = script_door(vec![(200, r#"{"landed":[]}"#)]);
+			let _ = send_blobs(&cfg, Some("tok"), Run::default(), &blobs)
+				.await
+				.expect("the batch lands");
+			let head = head_of(&asked);
+			assert!(!head.contains("X-Batch"), "{head}");
 		}
 	}
 }

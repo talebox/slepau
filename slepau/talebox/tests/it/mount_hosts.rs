@@ -207,7 +207,7 @@ fn a_15k_file_dir_lists_in_a_few_calls() {
 		.block_on(batch::tree(
 			&cfg,
 			Some(token),
-			None,
+			batch::Run::default(),
 			"wide-host",
 			"/",
 			&entries,

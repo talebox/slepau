@@ -28,6 +28,7 @@ pub mod fold;
 pub mod meta;
 pub mod oplog;
 pub mod plan;
+pub mod plans;
 pub mod probe;
 pub mod spine;
 pub mod taken;
@@ -635,6 +636,15 @@ pub struct DB {
 	/// beside the records and rides the savefile whole — see
 	/// `views.rs`'s `DB::persist_view` and `db::spine`'s `K_VIEWS`.
 	views: HashMap<views::ViewId, views::View>,
+
+	/// The plans runs announced (`docs/ingest_status.md` §5, phase 1):
+	/// run id → the files/bytes its caller set out to send, one entry per
+	/// run, written once by the door that first saw the headers. Small,
+	/// short-lived, and never progress — the run view's counts come off
+	/// the records themselves. The on-disk truth is one config row
+	/// (`db::spine`'s `K_INGEST_PLANS`); this map is its hot mirror, kept
+	/// by [`plans::DB::note_run_plan`] and loaded at boot like the views.
+	run_plans: plans::Plans,
 
 	task_queue: VecDeque<task::Task>,
 	/// What `task_queue` holds, by reference — the merge test, in O(1).

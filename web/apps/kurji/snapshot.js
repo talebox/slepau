@@ -216,11 +216,20 @@ export function need_sets(snap, question) {
 
 /** kurji's `{type, value}` wire as lanli's own clause shape
  * (`lanli/resolve.rs` `Filter`): one key each, `min` a float. Asked at
- * the widest floor so the one cached set serves every detent — the
- * engine floors locally, like the server's `answered`. `near` reads its
- * own threshold and no `min` at all. */
+ * the widest floor the door has, so the one cached set serves every
+ * floor the person sets afterwards — the engine floors locally, like the
+ * server's `answered` (`snapshot.js`'s own contract).
+ *
+ * A `near` clause is asked the same way: `threshold: 0` is the widest
+ * cut on the cosine axis (a cosine of zero is not a hit — `near.rs:660`'s
+ * `score > 0.0` — so nothing that could ever answer is left out), and
+ * the bar's cut then slides against the landed map with no second ask.
+ * The engine keeps the name-literal family whatever the cut, exactly as
+ * the door does (`near.rs:652`), so the local answer is the door's. */
 const lanli_clause = (f) =>
-	f.type === "near" ? { near: f.value } : { [f.type]: filter_name(f), min: 0.01 }
+	f.type === "near"
+		? { near: { ...f.value, threshold: 0 } }
+		: { [f.type]: filter_name(f), min: 0.01 }
 
 /**
  * `POST /lanli/members`, through the island's one bucket (`lanli.js`):

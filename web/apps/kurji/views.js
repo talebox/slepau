@@ -187,6 +187,59 @@ export const filter_min = (f) =>
 export const with_min = (f, min) =>
 	is_scored_type(f?.type) ? make_filter(f.type, { name: filter_name(f), min }) : f
 
+/** The cosine a `near` clause cuts at, by seed kind, when the filter names
+ * no threshold — lanli's own defaults, pinned here so the bar's handle and
+ * the engine's local cut land where the door would (`near.rs:436`'s
+ * `Near::cut`, `NEAR_WORD` 0.10 and `NEAR_LIKE` 0.55). */
+export const NEAR_CUT = { word: 0.1, item: 0.55, place: 0.55 }
+
+/** The cut a `near` filter actually answers at: the number the person
+ * dragged, or the seed kind's own — never a detent, because a cosine is
+ * a distance and the three detent words are confidences (`docs/kurji.md`,
+ * item 10's second lesson). */
+export const near_cut = (f) => {
+	if (f?.type !== "near") return undefined
+	const t = f?.value?.threshold
+	if (t != null) return Number(t)
+	return NEAR_CUT[f?.value?.seed?.type] ?? NEAR_CUT.word
+}
+
+/** A `near` clause for one typed word — the correlation bar's filter
+ * (`docs/room.md` §4). Bare (no `threshold`) is the seed's own cut, which
+ * is the field a dragged cut rides: `Filter::Near { threshold }` is
+ * already on the view wire (`kurji/db/views.rs`), so a saved view
+ * remembers the cut with no new field. */
+export const near_word = (word) =>
+	make_filter("near", { seed: { type: "word", value: String(word ?? "") } })
+
+/** The same `near` clause at another cut. The seed kind's own default
+ * writes the bare clause back, `with_min`'s habit — a filter at today's
+ * default is the wire it always was. */
+export const with_near_cut = (f, cut) => {
+	if (f?.type !== "near") return f
+	const seed = f.value?.seed ?? {}
+	const bare = { seed }
+	return make_filter(
+		"near",
+		Number(cut) === (NEAR_CUT[seed.type] ?? NEAR_CUT.word) ? bare : { ...bare, threshold: Number(cut) },
+	)
+}
+
+/** Whether a filter is a word the question is *about* — the librarian's
+ * own words (`text`) or the correlation bar (`near` with a word seed).
+ * The Words strip's ask row holds both; `filter_key` keeps them apart. */
+export const is_word_filter = (f) =>
+	f?.type === "text" || (f?.type === "near" && f.value?.seed?.type === "word")
+
+/** The word such a filter carries, whichever side it is on. `""` for
+ * anything else — a `near` item seed is not a word. */
+export const word_of = (f) =>
+	f?.type === "text"
+		? filter_name(f)
+		: f?.type === "near" && f.value?.seed?.type === "word"
+			? String(f.value.seed.value ?? "")
+			: ""
+
 /** A stable key for one filter — chip identity, `{#each}` keying, and
  * the "is this one already in the question" test. The detent is *not*
  * part of it: tuning a chip must not make it a different chip, or it
@@ -396,8 +449,16 @@ export const toggle_filter = (membership, filter) => {
 export const set_filter_min = (membership, filter, min) => {
 	const at = find_filter(membership, filter)
 	if (!at) return membership
+	return swap_filter(membership, at, with_min(at.filter, min))
+}
+
+/** Swap the filter at an address for another, in place: same group, same
+ * index. A mode change (`words` ⇄ the bar) changes the filter's *type*
+ * and so its `filter_key`, which `set_filter_min`'s find-by-key cannot
+ * follow — the address is the only stable name for it. */
+export const swap_filter = (membership, at, filter) => {
 	const list = [...(membership[at.group] ?? [])]
-	list[at.index] = with_min(at.filter, min)
+	list[at.index] = filter
 	return { ...membership, [at.group]: list }
 }
 

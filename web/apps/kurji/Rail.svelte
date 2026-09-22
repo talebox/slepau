@@ -39,6 +39,7 @@
 	import { onDestroy } from "svelte";
 	import Bar from "./Bar.svelte";
 	import Chip from "./Chip.svelte";
+	import Correlation from "./Correlation.svelte";
 	import Detents from "./Detents.svelte";
 	import Media from "./Media.svelte";
 	import { person_hues, word_colours, word_css } from "./anchors";
@@ -70,18 +71,23 @@
 		empty_membership,
 		filter_key,
 		filter_label,
-		filter_min,
 		filter_name,
+		filters_of,
 		find_filter,
 		inventory_line,
 		is_blank_membership,
+		is_word_filter,
 		make_filter,
+		near_word,
 		remove_folder,
 		remove_folder_out,
 		set_date_filter,
 		set_filter_min,
+		swap_filter,
 		toggle_filter,
 		with_min,
+		with_near_cut,
+		word_of,
 	} from "./views";
 
 	/** `{membership, q, clock, order, layout}` — `engine.js`'s shape. */
@@ -139,7 +145,7 @@
 	// "Group by a label".
 	$: shape = question?.layout ?? "flat";
 	$: group_label = question?.group ?? "";
-	$: strips = strips_from(sweep, offer, question, sel);
+	$: strips = strips_from(sweep, offer, question, sel, snap);
 	$: strip = Object.fromEntries(strips.map((s) => [s.key, s]));
 	$: sentence = sentence_of(membership, filter_label);
 	$: date_filter = date_filter_of(membership)?.filter;
@@ -190,14 +196,19 @@
 	const type_q = (v) => on_change({ ...question, q: v });
 
 	/** Enter crystallizes the tail: a direction becomes a condition of
-	 * its own, with its own detent, so one can be loosened without
-	 * retyping another. */
+	 * its own, with its own row, so one can be loosened without retyping
+	 * another. A word already in the question — on either side of the
+	 * `words | bar` choice — is one condition already: Enter clears the
+	 * tail and selects it rather than ANDing a second copy. */
 	function keep_word() {
 		const word = String(q).trim();
 		if (!word) return;
-		const f = make_filter("text", word);
+		const at = filters_of(membership).find(
+			({ filter }) => is_word_filter(filter) && word_of(filter).toLowerCase() === word.toLowerCase(),
+		);
+		const f = at?.filter ?? make_filter("text", word);
 		sel = { ...sel, text: filter_key(f) };
-		change(find_filter(membership, f) ? membership : toggle_filter(membership, f), { q: "" });
+		change(at ? membership : toggle_filter(membership, f), { q: "" });
 	}
 
 	/** A chosen pill selects for the detent row; an unchosen one commits
@@ -219,6 +230,36 @@
 			sel = { ...sel, text: filter_key(filter) };
 			change(toggle_filter(membership, with_min(filter, min)), { q: "" });
 		}
+	}
+
+	/** The word's two filters (`docs/room.md` §4): the librarian's own words
+	 * (`text`), or the correlation bar (`near` word seed). A mode chosen on
+	 * a live tail crystallizes it — `tune`'s own rule, a direction made
+	 * durable — and a pill already in the question is swapped in place,
+	 * same group, same index, so the question never reshuffles under the
+	 * finger. A swap is also the one edit `set_filter_min` cannot do:
+	 * `filter_key` names the *type*, so the address is the stable name. */
+	function set_word_mode(word, mode) {
+		const at = filters_of(membership).find(
+			({ filter }) => is_word_filter(filter) && word_of(filter) === word,
+		);
+		const next = mode === "bar" ? near_word(word) : make_filter("text", word);
+		sel = { ...sel, text: filter_key(next) };
+		if (!at) return change(toggle_filter(membership, next), { q: "" });
+		if (at.filter.type === next.type) return;
+		change(swap_filter(membership, at, next));
+	}
+
+	/** A dragged cut: the word's `near` clause at another cosine. Every
+	 * move is a new question (`Correlation.svelte` throttles to a frame),
+	 * and the landed set is untouched — the ask went out at the widest
+	 * cut, so the floor slides locally with no new ask. */
+	function set_word_cut(word, cut) {
+		const at = filters_of(membership).find(
+			({ filter }) => filter.type === "near" && word_of(filter) === word,
+		);
+		if (!at) return;
+		change(swap_filter(membership, at, with_near_cut(at.filter, cut)));
 	}
 
 	/** The clock lives on the date filter when one exists AND on
@@ -470,13 +511,16 @@
 			{#each strip.words.terms as t (t.key)}
 				<span
 					class="tok"
-					class:pick={strip.words.tuning?.key === t.key}
+					class:pick={strip.words.correlation?.key === t.key}
+					class:bar={t.mode === "bar"}
 					role="group"
 					on:mouseenter={tok_in(t)}
 					on:mouseleave={() => on_lens(words_lens)}
 					><button
 						class="tw"
-						title={`“${t.label}” · ${filter_min(t.filter) ?? "likely"}`}
+						title={t.mode === "bar"
+							? `like “${t.label}” — the correlation bar`
+							: `“${t.label}” — the librarian's own words`}
 						on:click={() => (sel = { ...sel, text: t.key })}>{t.label}</button
 					><button class="tx" title="drop this word" on:click={() => drop(t)}>×</button
 					></span
@@ -490,10 +534,11 @@
 				on:keydown={(e) => e.key === "Enter" && keep_word()}
 			/>
 		</div>
-		<Detents
-			tuning={strip.words.tuning}
+		<Correlation
+			row={strip.words.correlation}
 			idle="type a word to see where it lands"
-			on_tune={tune}
+			on_mode={set_word_mode}
+			on_cut={set_word_cut}
 		/>
 		<div class="row two vocab">
 			{#each strip.words.chips as c (c.key)}
@@ -1231,6 +1276,17 @@
 	.tok.pick {
 		background: color-mix(in srgb, var(--sc) 36%, transparent);
 		box-shadow: inset 0 0 0 1px var(--sc);
+	}
+	/* a word on the bar side wears the strip's own underline, so a glance
+	   at the ask field says which words are correlations and which are the
+	   librarian's own words. The row says the rest. */
+	.tok.bar {
+		box-shadow: inset 0 -2px 0 0 color-mix(in srgb, var(--sc) 75%, transparent);
+	}
+	.tok.bar.pick {
+		box-shadow:
+			inset 0 0 0 1px var(--sc),
+			inset 0 -2px 0 0 color-mix(in srgb, var(--sc) 75%, transparent);
 	}
 	.tw,
 	.tx {

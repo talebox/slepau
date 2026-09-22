@@ -12,7 +12,7 @@ import {
 	prime,
 	walk_places,
 } from "./snapshot.js"
-import { empty_membership, filter_key, make_filter, debounce_trailing } from "./views.js"
+import { empty_membership, filter_key, make_filter, debounce_trailing, near_word, with_near_cut } from "./views.js"
 import { Bucket, is_refusal, lanli, paced, wait_ms_of } from "./lanli.js"
 
 // The folds are the testable half of the doors (`albums.js`'s precedent:
@@ -225,6 +225,25 @@ test("ask_sets with nothing to ask answers the same snap, no wire touched", asyn
 	const snap = empty()
 	assert.equal(await ask_sets(snap, []), snap)
 	assert.equal(await ask_sets(snap, undefined), snap)
+})
+
+test("the clause asks at the widest floor: text at 0.01, near at a cut of 0", async () => {
+	invalidate()
+	let body = null
+	const ask = (b) => {
+		body = b
+		return Promise.resolve({ sets: b.filters.map(() => []) })
+	}
+	const near = with_near_cut(near_word("guitar"), 0.35)
+	await ask_sets(prime(empty()), [make_filter("label", "dog"), near], ask)
+	assert.deepEqual(body.filters[0], { label: "dog", min: 0.01 })
+	assert.deepEqual(body.filters[1], {
+		near: { seed: { type: "word", value: "guitar" }, threshold: 0 },
+	})
+	// The landed set is the widest answer the door has, so dragging the
+	// bar's cut asks nothing again — its key is the word, not the cut.
+	assert.equal(cached().sets.has(filter_key(near)), true)
+	assert.equal(cached().sets.has(filter_key(near_word("guitar"))), true, "one key per word")
 })
 
 // ── the asks ride the island's one bucket (`lanli.js`) ────────────────────

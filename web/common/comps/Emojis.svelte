@@ -2,6 +2,7 @@
     import { onMount } from 'svelte';
     // import emojis from "./emojis.json";
     import init_search from './emoji_db';
+    import { results } from './emoji_search.js';
     // If user clicks on emoji, let outer know
     export let on_emoji_selected = () => {};
     export let max = 100;
@@ -12,17 +13,11 @@
     let search_input;
     let emoji_search;
     init_search().then((search) => (emoji_search = search));
-    $: {
-        // const _filtered = Object.entries(emojis).filter(([k, v]) =>
-        //     v.name.includes(filter),
-        // );
-        if (emoji_search && filter.length >= 3) {
-            const _filtered = emoji_search(filter);
-            more = _filtered.length > max;
-            if (more) _filtered.length = max;
-            emojis_filtered = _filtered;
-        }
-    }
+    // One rule, in `emoji_search.js`: below the three-character floor the
+    // list clears. It used to keep the last query's answer up, so
+    // backspacing to a deleted query showed results for words that were not
+    // there any more (docs/ui/audit_apps.md, E1).
+    $: ({ rows: emojis_filtered, more } = results(filter, emoji_search, max));
     onMount(() => {
         search_input?.focus();
     });

@@ -33,7 +33,7 @@
 	import Albums from "./Albums.svelte";
 	import Attic from "./Attic.svelte";
 	import Views from "./Views.svelte";
-	import { actions, db, editing_id$, view_list$, question$, view_id$, rail_open$, snap$, blank_question } from "./store";
+	import { actions, db, editing_id$, view_list$, question$, view_id$, rail_open$, snap$, blank_question, own_drops } from "./store";
 	import Details from "./Details.svelte";
 	import Ingest from "./Ingest.svelte";
 	import notifications from "@stores/notifications";
@@ -190,9 +190,6 @@
 	/** The runs the last look carded, by id — what makes a refresh an event
 	 * only when something moved. */
 	let runs_seen = new Map();
-	/** The batch ids this page minted (`drop_id`): `media.ts`'s upload card
-	 * already narrates them, and one arrival gets one voice. */
-	const own_drops = new Set();
 	/** The run ids this island has in the stack, so its destroy takes them down
 	 * with it — a card may outlive its room otherwise. */
 	const carded = new Set();

@@ -179,7 +179,7 @@ Always on (root + everything every screen drags in):
 - Views.svelte — socket: `views`
 
 **Room** — `BASE/new`, `BASE/v/:id`, `BASE`
-- Room.svelte — socket: `views` · http: `POST /kurji/kurji` · links: `BASE/new`
+- Room.svelte — socket: `views` · links: `BASE/new`
 
 Shared by several screens:
 - Tabs.svelte — socket: `views` · links: `BASE`, `BASE/new`

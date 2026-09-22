@@ -57,10 +57,20 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
   full width — the shell's notch already takes 52px of 390 — and the tools
   take a row under them (actions left, places right). One row cannot hold
   both: the old bar clipped the active tab to `Lib|` at 390 and showed no
-  tab at all at 320 (measured). The rail's pane (build, ≤56em) starts
-  *below the gear*: its content is padded down by `.notch-drop`'s formula
-  (`--gear-notch-h`), because the shell's corner hangs 128px over the
-  island's top-left and the head's first rows were under it. An action on a
+  tab at all at 320 (measured). The rail's pane (build, ≤56em) keeps the
+  shell's corner off its **left**: the head (`Rail.svelte`) is indented by
+  `--gear-notch-w` (40px at 390 — the corridor `docs/ui/chrome.md` gives the
+  gear), and the pane's top padding is its own plain 0.6em. The pane starts
+  *below the toolbar*, which eats 93.9 of the corner's 128.2px height, and
+  the head is the only block left inside that band — the first full-width
+  row is the Words section, 111.7px below the gear's bottom edge — so
+  nothing below the head owes the corner an offset. The old shape instead
+  padded the whole pane down by `.notch-drop`'s formula — 128.2px of dead
+  air over the head (its first row's top 231.7px → 103.5px at 390x844,
+  measured 2026-09-22) — because the corner clipped the head's first rows:
+  the name field read "ame it to keep it", and the sentence "verything" on
+  the one-row-toolbar sheets where that row reaches into the corner. An
+  action on a
   phone keeps its glyph and gives up its word (the `title` still says it);
   every size, gap and treatment above is unchanged. The values are this
   bar's own: there is no repo-wide type ramp to join (none exists), and

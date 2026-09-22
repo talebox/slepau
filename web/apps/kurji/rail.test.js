@@ -22,6 +22,7 @@ import {
 	resolve_rows,
 	sentence_of,
 	slab_bar,
+	strips_cold,
 	strips_from,
 	t_at,
 	tail_of,
@@ -135,6 +136,40 @@ const rail_of = (snap, question, sel) =>
 const strip_of = (strips, key) => strips.find((s) => s.key === key)
 const chip_at = (strips, key, label) =>
 	strip_of(strips, key).chips.find((c) => c.label === label)
+
+// ── FEEL-3: the strips' memo ────────────────────────────────────────────
+// The strips are a fold of (sweep, offer, question, sel, snap) and are
+// memoized on exactly those. A memo that answered a changed question or a
+// changed selection with the old strips would be a wrong drawer, so each
+// row below is held against `strips_cold`, the fold's own pure body.
+
+test("the strips are memoized on their own parts, and a cold fold is the same fold", () => {
+	const snap = snap_of({ places: PLACES })
+	const sw = sweep(snap, Q())
+	const ofr = offer(snap)
+	const warm = strips_from(sw, ofr, Q(), {}, snap)
+	assert.equal(strips_from(sw, ofr, { ...Q() }, {}, snap), warm, "the same parts are one array")
+	assert.deepEqual(warm, strips_cold(sw, ofr, Q(), {}, snap), "and a cold fold agrees, slot for slot")
+	const picked = strips_from(sw, ofr, Q(), { kind: filter_key(make_filter("kind", "image")) }, snap)
+	assert.notEqual(picked, warm, "another chip picked is another fold")
+	assert.deepEqual(
+		picked,
+		strips_cold(sw, ofr, Q(), { kind: filter_key(make_filter("kind", "image")) }, snap),
+	)
+})
+
+test("a changed question is never served the old strips, even over one sweep", () => {
+	const snap = snap_of({ places: PLACES })
+	const sw = sweep(snap, Q())
+	const ofr = offer(snap)
+	const kind_q = Q({ membership: M({ all_of: [make_filter("kind", "image")] }) })
+	const chosen = (strips) => strip_of(strips, "kind").chips.filter((c) => c.chosen).map((c) => c.label)
+	const blank = strips_from(sw, ofr, Q(), {}, snap)
+	const with_kind = strips_from(sw, ofr, kind_q, {}, snap)
+	assert.deepEqual(chosen(blank), [], "the blank question has nothing chosen")
+	assert.notDeepEqual(chosen(with_kind), chosen(blank), "the question is part of what the strips are")
+	assert.deepEqual(with_kind, strips_cold(sw, ofr, kind_q, {}, snap))
+})
 
 // ── the chip tables: play's exact values, pinned ─────────────────────────
 

@@ -1,13 +1,16 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { conf_of, offer, q_key, sweep } from "./engine.js"
+import { conf_of, offer, offer_cold, q_key, question_key, sweep, sweep_cold } from "./engine.js"
 import {
+	apply_fence,
 	empty_membership,
 	filter_key,
 	make_filter,
+	near_word,
 	toggle_filter,
 	widens,
 	with_min,
+	with_near_cut,
 } from "./views.js"
 
 // ── a hand-built snap: five records, one librarian ────────────────────────
@@ -587,4 +590,133 @@ test("the room's literal claim is wider than the name: a mark-word keeps a hit t
 		Q({ membership: M({ all_of: [near] }) }),
 	)
 	assert.deepEqual(out.ids, ["gabab", "habab"], "habab's mark carries the word; gabab clears the cut")
+})
+
+// ── FEEL-3: the question-keyed memo ───────────────────────────────────────
+// `sweep` is memoized per snap by `question_key` — the question's own parts.
+// A memo that served a changed tail, a changed cut, a changed clock or a new
+// snap page would be a *wrong answer*, not a slow path, so every row here is
+// held against `sweep_cold`, the memo's own pure body, over questions chosen
+// to differ in exactly one part.
+
+const NEAR_SET = [
+	filter_key(near_word("sunset")),
+	new Map([
+		["babab", 0.9],
+		["dabab", 0.4],
+	]),
+]
+const near_sunset = (threshold) =>
+	threshold == null ? near_word("sunset") : with_near_cut(near_word("sunset"), threshold)
+
+/** A bag of questions that between them read every part of the key: the
+ * groups, the folders, the tail, the clock, the order and a near cut. */
+const QUESTIONS = () => [
+	Q(),
+	Q({ q: "beach" }),
+	Q({ q: "BEACH" }),
+	Q({ clock: "created" }),
+	Q({ clock: "mtime" }),
+	Q({ order: "closest" }),
+	Q({ membership: M({ all_of: [near_sunset()] }) }),
+	Q({ membership: M({ all_of: [near_sunset(0.5)] }) }),
+	Q({ membership: M({ all_of: [near_sunset(0.5)], any_of: [make_filter("kind", "video")] }) }),
+	Q({ membership: M({ all_of: [make_filter("kind", "image")] }) }),
+	Q({ membership: M({ folders: ["hosts/anna/Pictures"] }) }),
+	Q({ membership: M({ none_of: [make_filter("label", "cat")] }) }),
+]
+
+test("the memo answers exactly what a cold sweep answers, question for question", () => {
+	const snap = snap_of({ places: PLACES, sets: [NEAR_SET] })
+	for (const q of QUESTIONS())
+		assert.deepEqual(sweep(snap, q), sweep_cold(snap, q), `cold and memo agree: ${question_key(q)}`)
+	// and once warm, the same question is the same object — no re-walk
+	for (const q of QUESTIONS()) assert.equal(sweep(snap, { ...q }), sweep(snap, q), question_key(q))
+})
+
+test("a changed tail, cut, clock, order or membership is never served the old answer", () => {
+	const snap = snap_of({ places: PLACES, sets: [NEAR_SET] })
+	const base = Q({ membership: M({ all_of: [near_sunset()] }) })
+	const lead = sweep(snap, base)
+	const variants = [
+		{ ...base, q: "beach" },
+		{ ...base, clock: "created" },
+		{ ...base, order: "closest" },
+		{ ...base, membership: M({ all_of: [near_sunset(0.5)] }) },
+		{ ...base, membership: M({ all_of: [near_sunset()], none_of: [make_filter("kind", "image")] }) },
+		{ ...base, membership: M({ all_of: [near_sunset()], folders: ["hosts/anna/Pictures"] }) },
+	]
+	for (const v of variants)
+		assert.deepEqual(sweep(snap, v), sweep_cold(snap, v), `cold and memo agree: ${question_key(v)}`)
+	// the moved parts really move the answer — the pairs are not the same
+	// question wearing two keys
+	assert.notDeepEqual(sweep(snap, variants[3]).ids, lead.ids, "a dragged cut is a new answer")
+	assert.notDeepEqual(
+		sweep(snap, variants[4]).ids,
+		lead.ids,
+		"a second condition is a new answer",
+	)
+	// and the first question's own entry is still the object it was
+	assert.equal(sweep(snap, base), lead)
+})
+
+test("a fence rides over a memoized sweep: it reads the answer, never writes it", () => {
+	const snap = snap_of()
+	const out = sweep(snap, Q())
+	const before = out.ids.slice()
+	const in_fence = apply_fence(out.ids, { in: ["gabab"] }, snap)
+	const out_fence = apply_fence(out.ids, { out: ["gabab"] }, snap)
+	assert.notDeepEqual(in_fence, out_fence, "the fence's own answer moves with the fence")
+	assert.deepEqual(out.ids, before, "neither fence moved the memo's own answer")
+	assert.equal(sweep(snap, Q()), out, "and the room's next read is still that object")
+})
+
+test("a new snap page is a new room: the old memo never answers for it", () => {
+	const snap = snap_of()
+	const q = Q()
+	const before = sweep(snap, q)
+	const grown = { ...snap, facts: new Map([...snap.facts, ["zabab", R("zabab", { created: 500 })]]) }
+	const after = sweep(grown, q)
+	assert.equal(after.ids[0], "zabab", "the new page is really in the room")
+	assert.deepEqual(after, sweep_cold(grown, q))
+	assert.notDeepEqual(after.ids, before.ids)
+	assert.deepEqual(sweep(snap, q).ids, before.ids, "and the old snap still answers its own room")
+})
+
+test("a layout or a grouping the sweep never reads is not a new question", () => {
+	const snap = snap_of({ places: PLACES })
+	const out = sweep(snap, Q())
+	for (const layout of [{ shape: "tree", name: "given" }, { shape: "by-person", name: "ana" }])
+		assert.equal(sweep(snap, { ...Q(), layout }), out, "the sweep reads a question, not a shape")
+	assert.equal(
+		sweep(snap, { ...Q(), group: "ana" }),
+		out,
+		"a grouping word is the sections' business, not the sweep's",
+	)
+	assert.equal(sweep(snap, { ...Q(), layout: { shape: "tree" } }), out, "even a shape with no name")
+})
+
+test("an unpinned question is pinned to the wall clock's own second", () => {
+	const snap = snap_of()
+	const real = Date.now
+	Date.now = () => 1_700_000_000_500
+	try {
+		const q = { ...Q(), now: undefined }
+		const a = sweep(snap, q)
+		assert.equal(sweep(snap, { ...q }), a, "the same second is the same entry")
+		assert.deepEqual(a, sweep_cold(snap, { ...q, now: 1_700_000_000 }), "pinned to that second")
+		// the next second is a new question, never the old answer
+		Date.now = () => 1_700_000_001_500
+		const b = sweep(snap, { ...q })
+		assert.notEqual(a, b, "another second is another entry")
+		assert.deepEqual(b, sweep_cold(snap, { ...q, now: 1_700_000_001 }))
+	} finally {
+		Date.now = real
+	}
+})
+test("the offer is one per snap, and it is the cold offer", () => {
+	const snap = snap_of({ places: PLACES })
+	assert.equal(offer(snap), offer(snap), "one snap, one offer")
+	assert.deepEqual(offer(snap), offer_cold(snap))
+	assert.deepEqual(offer(snap_of({ places: PLACES })), offer_cold(snap_of({ places: PLACES })))
 })

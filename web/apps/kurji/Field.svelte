@@ -11,7 +11,8 @@
 	 * The contract (Room and Rail are built against it):
 	 * - `snap` — `snapshot.js`'s shape `{facts, marks, colours, places, sets}`
 	 * - `ids` — ordered matched ids (Room applies fences); these render
-	 * - `total` — the honest total (`ids.length` today; the prop stays)
+	 * - `total` — the honest total (`ids.length` today); the tree's window
+	 *   reads it as the ceiling `show more` may grow to
 	 * - `question` — `{membership, q, clock, order, layout}`; read-only
 	 *   here (the clock for the date lens, the layout for which branch to
 	 *   draw). The field **never** writes it, and it never *peeks* either:
@@ -31,7 +32,23 @@
 	 * dense` flow — the flat field too, not just the tree (§1.3's fix).
 	 * The tree branch lays out the **whole** membership (§4.1's fix); the
 	 * DOM stays bounded by the render limit and the boxes' own sampling.
+	 *
+	 * **The flat field renders what is on screen** (`docs/room.md` §6,
+	 * FEEL-3): a question can hold the whole library, and it used to mount a
+	 * fixed 400 cells of it — every one of them re-derived on every
+	 * keystroke and every cut drag. Now the rows within a screen of the
+	 * viewport are the DOM, with two full-row spacers carrying the rest as
+	 * tracks: the grid's columns, its row height, its scroll height and the
+	 * row each visible cell lands on are exactly what an unwindowed field
+	 * would have shown, so nothing about the field's own layout is
+	 * approximated. The whole list is reachable by scrolling, so the flat
+	 * field has no `show more` left to offer (the tree keeps its own — its
+	 * boxes span tracks and its cells are the boxes' sampling). Jumping the
+	 * window is the one thing scroll churn may do: a screen of grace above
+	 * and below the viewport, and `Near` is what keeps the pictures honest
+	 * at the seam (a cell that mounts asks; `.near` still latches per cell).
 	 */
+	import { onMount } from "svelte";
 	import Media from "./Media.svelte";
 	import Near from "./Near.svelte";
 	import TreeBox from "./TreeBox.svelte";
@@ -51,6 +68,7 @@
 		media_of,
 		on_counter,
 		span_of,
+		window_of,
 	} from "./lens";
 	import { build_tree, tree_line } from "./tree";
 
@@ -75,6 +93,7 @@
 
 	// ── density: measured, never guessed ────────────────────────────────
 	let gw = 0;
+	let field_el;
 	$: cell_px = gw < 480 ? 34 : gw < 900 ? 40 : 46;
 	$: inner = Math.max(160, gw || 900);
 	$: cols = Math.max(6, Math.floor(inner / (cell_px + 3)));
@@ -94,8 +113,15 @@
 	// a quiet word, never an empty pretend-tree.
 	$: treeless = mode === "tree" && !snap?.places;
 
-	// ── the render window: 400, doubling on ask ─────────────────────────
-	let limit = 400;
+	// ── the render window: what is on screen, not what the question holds ─
+	// Flat, the field is one row of `cols` cells at a time, so only the rows
+	// within a screen of the viewport are in the DOM — with a full-row spacer
+	// above and below, the grid's tracks and its scroll height stay exactly
+	// what they were: the field is *windowed*, not shortened (FEEL-3). The
+	// tree keeps its own render limit (its boxes span tracks up and down the
+	// grid, and its cells are the boxes' own sampling), and doubles on ask.
+	const FLAT_HEAD = 400;
+	let limit = FLAT_HEAD;
 	$: shown = ids.slice(0, limit);
 
 	// Reactive on purpose: a fresh snap page must reread the rows even
@@ -117,8 +143,59 @@
 			? build_tree(facts_of(ids), snap.places, { cols, row_px })
 			: undefined;
 	$: line = tree ? tree_line(tree) : "";
-	$: cells = tree ? tree.cells.slice(0, limit) : facts_of(shown);
-	$: hidden = tree ? tree.cells.length - cells.length : total - shown.length;
+	$: all_cells = tree ? tree.cells.slice(0, limit) : facts_of(ids);
+
+	// How many rows the whole list makes, and which of them the screen (plus
+	// a row of grace each way, so a half-seen row is never blank) wants —
+	// the rule is `lens.js`'s `window_of`, pure and pinned there.
+	let measured = false;
+	let scroller = null;
+	let top = 0;
+	let vh = 0;
+	const ROW_GAP = 3;
+	$: row_h = row_px + ROW_GAP;
+	$: view_h = vh || (typeof innerHeight === "number" ? innerHeight : 900);
+	$: win = window_of({
+		len: all_cells.length,
+		cols,
+		row_h,
+		top,
+		view: view_h,
+		ready: measured,
+		head: FLAT_HEAD,
+	});
+	$: start = tree ? 0 : win.start;
+	$: end = tree ? all_cells.length : win.end;
+	$: cells = all_cells.slice(start, end);
+	$: hidden = tree ? tree.cells.length - all_cells.length : 0;
+
+	/** The box the pane scrolls in: the nearest ancestor that really
+	 * scrolls (the build split's `.gridwrap`, the room's `.main` for a tree
+	 * in browse), the document itself as the floor. */
+	const scroll_parent = (el) => {
+		for (let p = el?.parentElement; p; p = p.parentElement) {
+			const oy = getComputedStyle(p).overflowY;
+			if (oy === "auto" || oy === "scroll" || oy === "overlay") return p;
+		}
+		return document.scrollingElement ?? document.documentElement;
+	};
+	let ro;
+	onMount(() => {
+		scroller = scroll_parent(field_el);
+		const read = () => {
+			top = scroller.scrollTop;
+			vh = scroller.clientHeight;
+			measured = true;
+		};
+		read();
+		ro = new ResizeObserver(read);
+		ro.observe(scroller);
+		scroller.addEventListener("scroll", read, { passive: true });
+		return () => {
+			scroller.removeEventListener("scroll", read);
+			ro?.disconnect();
+		};
+	});
 
 	// ── the lens's context: everything local, repainted in-frame ────────
 	$: clock = question?.clock ?? "taken";
@@ -165,7 +242,7 @@
 	const show_more = () => (limit = Math.min(total, limit * 2));
 </script>
 
-<div class="field" bind:clientWidth={gw}>
+<div class="field" bind:clientWidth={gw} bind:this={field_el}>
 	<!-- one slim head: the quiet notes on the left. Fixed height — a note
 	     appearing may not shove the grid. No layout toggle: the shape is
 	     the question's, and it is picked in the rail (docs/room.md §1).
@@ -188,7 +265,7 @@
 	</div>
 
 	{#if snap}
-		{#if !cells.length && !tree?.boxes.length}
+		{#if !all_cells.length && !tree?.boxes.length}
 			<div class="more">
 				Nothing matches — loosen a strip, or
 				<button class="quiet" on:click={() => on_clear?.()}>clear</button>
@@ -199,6 +276,11 @@
 					{#each tree.boxes as box (box.key)}
 						<TreeBox node={box} paint={tree_paint} on_open={on_open ? open_fact : undefined} />
 					{/each}
+				{:else if start > 0}
+					<!-- the rows above the window, as tracks: the grid keeps its
+					     height and its scroll position, and the cells below land on
+					     the rows they would have had unwindowed -->
+					<div class="gap" style="grid-row: span {win.first}" aria-hidden="true" />
 				{/if}
 				{#each cells as fact (fact.id)}
 					<div
@@ -258,6 +340,13 @@
 						{/if}
 					</div>
 				{/each}
+				{#if !tree && end < all_cells.length}
+					<!-- the rows below the window, as tracks: everything reachable by
+					     scrolling is really there, so the flat field no longer needs
+					     `show more` — the window is the whole list, seen a screen at
+					     a time -->
+					<div class="gap" style="grid-row: span {win.rows - win.last}" aria-hidden="true" />
+				{/if}
 			</div>
 			{#if hidden > 0}
 				<div class="more">
@@ -298,6 +387,14 @@
 		grid-auto-rows: var(--row);
 		gap: 3px;
 		grid-auto-flow: row dense;
+	}
+	/* A windowed field's spacers: the rows above and below the screen,
+	   carried as tracks so the grid's height, its scroll position and the
+	   rows the visible cells land on are exactly an unwindowed field's.
+	   They hold no pixels of their own. */
+	.gap {
+		grid-column: 1 / -1;
+		pointer-events: none;
 	}
 	.cell {
 		position: relative;

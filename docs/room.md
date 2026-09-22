@@ -146,6 +146,25 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
   **the member's own tile**: the kind's glyph on the kind's own quiet ground,
   or, for the kinds with no glyph of their own, the name's extension. A cell
   that has not asked is itself, never a hole.
+- **The flat field renders what is on screen** (FEEL-3,
+  `docs/ui/audit_feel.md` §4). Build's field used to mount a fixed 400 cells
+  of whatever the question held, and every keystroke and every cut frame
+  re-rendered all of them; at 449 records that was the drag's stutter. The
+  field is **windowed** now: the rows within a screen of the pane's own
+  scroll — one row of grace each way, so a half-seen row is never blank —
+  are the DOM, and two full-row spacers carry the rest as tracks. The rule
+  is `lens.js`'s **`window_of`** (pure, `lens.test.js`), and it is cut on
+  row boundaries on purpose: the columns, the row height, the grid's scroll
+  height and the row every visible cell lands on are exactly an unwindowed
+  field's, so nothing about the layout is approximated. The whole list is
+  reachable by scrolling, so the flat field has **no `show more`** left to
+  offer; the tree keeps its own (its boxes span tracks up and down the grid,
+  and its cells are the boxes' own sampling). What does *not* change: the
+  lightbox walks the question's own order (`Room`'s `display_ids`, not the
+  window), a cell's click, its × and the drag/drop targets are the cell's
+  own, and `Near` keeps every mounted cell's picture honest at the seam —
+  a cell that mounts asks, and one that scrolls out does not ask again
+  until it is back.
 - **A derive is not a failure.** `Media`'s placeholder is `lens.js`'s
   **`tile_wait`** (pure, pinned by `lens.test.js`): `deriving…` while the door
   is building it (`building` — its `202` + `Retry-After`) or the wait has
@@ -327,6 +346,28 @@ question = { membership, q, clock, order, layout }   // q = the live tail, trans
 - A chosen filter whose word-set hasn't landed **excludes nothing and says
   so** (`settling`), exactly as the server's `complete:false` refuses a
   subset.
+- **One answer per question** (FEEL-3): `sweep` is memoized per snapshot,
+  keyed by the question's own parts — **`question_key`**, exported and the
+  same key `rail.js`'s strips memoize under. The key carries the membership's
+  three groups and two folder lists (each filter's type, word, detent and
+  payload: a near seed's threshold, a date window's clock/from/to/within),
+  the typed tail, the clock and the order, and the pinned `now` — the wall
+  clock's own second when the question names none, i.e. exactly the reading
+  an unpinned sweep would take. The groups' and folders' *order* is sorted
+  out of it because no judgement reads order (AND/OR/NOT over a set,
+  `under_any` over a list), and `layout`/`group` are **not** in it because
+  the sweep never reads them — the field and the rail do. A memo that
+  answered a changed tail, a changed cut, another clock or a new snapshot is
+  a wrong answer, not a slow path: `engine.test.js` holds every memoized row
+  against `sweep_cold` (the sweep's own pure body) over questions that
+  differ in exactly one part, and pins that a fence applied *over* a shared
+  sweep reads it without writing it. The snapshot's immutability
+  (`snapshot.js`: every fold a new object) is what makes the per-snap
+  `WeakMap` safe — the same contract `literal_set`/`machines_in` already
+  lean on. `offer` is memoized per snap the same way; the returned objects
+  are shared and are read-only (`sweep`'s `ids` is never sorted in place).
+  The bound is a working set (8 questions per snap): a gesture's own
+  questions, not a history.
 
 ## 4. The rail — play's, faithfully, on the engine
 

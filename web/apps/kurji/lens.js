@@ -227,6 +227,48 @@ export const strip_tile = (fact) => ({
 export const ASK_MARGIN = "100% 0px"
 
 /**
+ * The flat field's render window (`docs/room.md` §6, FEEL-3) — **which rows
+ * of the grid exist**, pure so the rule that a field renders what is on
+ * screen can be held without a DOM.
+ *
+ * The grid is measured out of `cols` columns of `row_h` px (the track plus
+ * its gap); a question of `len` cells is `rows` rows of them. The window is
+ * the rows the viewport covers, `top` … `top + view`, with **one row of
+ * grace** above and below so a half-seen row at the seam is never blank.
+ * `start`/`end` are the cells that window holds, and they are cut on row
+ * boundaries (`start === first * cols`) on purpose: the cells that render
+ * land on the very rows they would have had unwindowed, so a spacer of
+ * `first` rows above and `rows - last` rows below carries the rest as
+ * tracks and the grid's height and scroll position are an unwindowed
+ * field's, exactly. The three parts always add up to `rows`.
+ *
+ * `ready: false` is the pane before it has been measured: the window is the
+ * list's own `head` — the render limit the field always had — never a guess
+ * at a viewport nobody has seen. An empty list is no window at all.
+ */
+export const window_of = ({
+	len = 0,
+	cols = 1,
+	row_h = 1,
+	top = 0,
+	view = 0,
+	ready = false,
+	head = 400,
+} = {}) => {
+	const per = Math.max(1, cols)
+	const h = Math.max(1, row_h)
+	const rows = len ? Math.max(1, Math.ceil(len / per)) : 0
+	if (!len) return { first: 0, last: 0, rows, start: 0, end: 0 }
+	if (!ready) {
+		const end = Math.min(len, Math.max(0, head))
+		return { first: 0, last: Math.ceil(end / per), rows, start: 0, end }
+	}
+	const first = Math.max(0, Math.min(rows, Math.floor(top / h) - 1))
+	const last = Math.max(first, Math.min(rows, Math.ceil((top + view) / h) + 1))
+	return { first, last, rows, start: first * per, end: Math.min(len, last * per) }
+}
+
+/**
  * What a grid tile says while its picture isn't up yet — **pure**, so the
  * one rule a slow answer may never cross is pinned in a test: a derive in
  * progress is not a failure.

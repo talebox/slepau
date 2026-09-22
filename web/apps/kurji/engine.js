@@ -94,6 +94,69 @@ const fold = (s) => String(s ?? "").toLowerCase()
 const floor_of = (f) => FLOORS[filter_min(f) ?? "likely"]
 const on_counter = (rec) => rec.arrival?.how === "drop" || !!rec.counted
 
+// ── the question's own identity — the memo's key ────────────────────────
+//
+// `sweep` is a pure function of (snap, question), and a keystroke or a cut
+// drag makes a *new* question for the same snap: every frame re-derived the
+// whole room (`docs/ui/audit_feel.md` FEEL-3). So the sweep is memoized per
+// snap, and the key is the question's own parts — nothing more, nothing
+// less than what the sweep below reads (`docs/room.md` §3).
+//
+// - the membership's three groups and its two folder lists. A filter is
+//   read by its type, its word, its detent and its own payload (a near
+//   seed's threshold, a date window's clock/from/to/within), so the
+//   signature carries all of them; the groups' and folders' *order* is not
+//   read by any judgement (AND/OR/NOT over a set, `under_any` over a list),
+//   so it is sorted out of the key — a chip swapped in place still hits.
+// - the typed tail, case-folded the way the engine folds it before it
+//   matches. Two tails that differ only in case are one answer.
+// - the clock and the order (`newest` vs `closest`).
+// - the pinned `now`, or the wall clock's own second when the question
+//   names none — exactly the reading an unpinned sweep would take.
+//
+// It deliberately does **not** carry `layout` or `group`: `sweep` never
+// reads either. They are the field's and the rail's, and a key that grew to
+// name them would miss for a change that cannot move an answer.
+
+/** One filter's identity: type, and the payload fields the sweep reads. */
+const filter_sig = (f) => {
+	const t = String(f?.type ?? "")
+	const v = f?.value
+	if (v == null || typeof v !== "object") return `${t}\u0000${String(v ?? "")}`
+	if (v.seed) return `${t}\u0000seed=${v.seed.type ?? ""}:${v.seed.value ?? ""}\u0000cut=${v.threshold ?? ""}`
+	if (v.name != null || v.min != null) return `${t}\u0000word=${v.name ?? ""}\u0000min=${v.min ?? ""}`
+	return `${t}\u0000date=${v.from ?? ""}:${v.to ?? ""}:${v.within ?? ""}:${v.clock ?? ""}`
+}
+const group_sig = (list) => (list ?? []).map(filter_sig).sort().join("\n")
+const folder_sig = (list) => (list ?? []).map(trim_folder).filter(Boolean).sort().join("\n")
+
+/**
+ * The canonical key behind the sweep's memo — one string, one answer
+ * (`docs/room.md` §3). Exported so `rail.js`'s strips can memoize on the
+ * same rule instead of inventing a second one.
+ */
+export const question_key = (question) => {
+	const m = question?.membership ?? {}
+	return [
+		group_sig(m.all_of),
+		group_sig(m.any_of),
+		group_sig(m.none_of),
+		folder_sig(m.folders),
+		folder_sig(m.folders_out),
+		fold(String(question?.q ?? "").trim()),
+		String(question?.clock ?? "taken"),
+		String(question?.order ?? "newest"),
+		String(question?.now ?? Math.floor(Date.now() / 1000)),
+	].join("\u0001")
+}
+
+/** How many questions one snap remembers. A drag makes one question per
+ * frame, so this is a working set, not a history: the last few gestures
+ * (the tail being typed, the cut under the finger, the question a fence
+ * edit came back to) are the ones worth keeping. */
+const SWEEP_MEMO_MAX = 8
+const SWEEPS = new WeakMap()
+
 /** One clock's reading, in seconds, or `null` for the honest "I don't
  * know when this is from" (`Clock::of`, views.rs ~631). `mtime` is the
  * tree's word and reads nothing until `facts/places` lands. */
@@ -197,8 +260,23 @@ export function conf_of(snap, id, filter) {
  * keeps its slots blank rather than vanishing), and the people, in one
  * stable alphabetical order so the hue table doesn't reshuffle under a
  * re-sweep.
+ *
+ * Memoized per snap like the sweep: the snapshot never mutates in place
+ * (`snapshot.js`'s own contract), so one snap has one offer. The caller
+ * must treat what it hands back as read-only — the memo shares it.
  */
+const OFFERS = new WeakMap()
 export function offer(snap) {
+	const got = OFFERS.get(snap)
+	if (got) return got
+	const out = offer_cold(snap)
+	OFFERS.set(snap, out)
+	return out
+}
+
+/** `offer`'s own body — pure, so a memo hit and a cold read are the same
+ * rows and a test can hold them against each other. */
+export function offer_cold(snap) {
 	const vocabulary = []
 	const people = []
 	for (const e of (snap.marks ?? new Map()).values()) {
@@ -219,8 +297,43 @@ export function offer(snap) {
  * typed: it gates the grid literal-first, carries its own detent row
  * under `q_key(q)`, prices every strip, and joins the rank; Enter
  * (component-side) only buys it a durable pill.
+ *
+ * **Memoized per snap, keyed by the question's own parts**
+ * (`question_key`): the parity contract is untouched — a changed tail, a
+ * changed fence (the fence is applied *over* the sweep), a new snap page
+ * or a different question all miss the memo and derive again — but a
+ * settled question is derived once, and a gesture that comes back to one
+ * (a fence edit, a re-render, a cut dragged back to where it was) reuses
+ * the answer instead of re-walking the corpus (FEEL-3). The returned
+ * object is shared: read it, never write it.
  */
 export function sweep(snap, question) {
+	// The key and the sweep must read the clock once, together: an unpinned
+	// question is pinned to the wall clock's second here, and the memo's key
+	// carries that same second.
+	const q = question?.now == null ? { ...question, now: Math.floor(Date.now() / 1000) } : question
+	const key = question_key(q)
+	let memo = SWEEPS.get(snap)
+	if (!memo) SWEEPS.set(snap, (memo = new Map()))
+	const hit = memo.get(key)
+	if (hit) {
+		// A hit is a use: keep the working set in most-recent order.
+		memo.delete(key)
+		memo.set(key, hit)
+		return hit
+	}
+	const out = sweep_cold(snap, q)
+	memo.set(key, out)
+	if (memo.size > SWEEP_MEMO_MAX) memo.delete(memo.keys().next().value)
+	return out
+}
+
+/**
+ * The sweep itself — pure, no memo, exported so a test can hold the memo's
+ * answer against a cold one (`engine.test.js`: the same question, the same
+ * snap, the same rows, whichever road it came down).
+ */
+export function sweep_cold(snap, question) {
 	const facts = snap?.facts ?? new Map()
 	const marks = snap?.marks ?? new Map()
 	const places = snap?.places ?? null

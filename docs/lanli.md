@@ -630,9 +630,9 @@ line is the one that speaks it aloud today (`web/apps/kurji/`
 of yours is being read, and "Librarian: read your library 20 minutes
 ago. Everything's searchable." once a sweep has run since that drop.
 That line is built on this service's own `GET /lanli/stats`
-(`last_sweep.when` / `last_pass.when`, `db/data.rs`), not on the
-`/arrivals` counter above — that door is built and read by nothing yet
-(`docs/kurji.md`'s 2026-09-22 finding).
+(`last_sweep.when` / `last_pass.when`, `slepau/lanli/src/db/data.rs`), not
+on the `/arrivals` counter above — that door is built and read by nothing
+yet (`docs/kurji.md`'s 2026-09-22 finding).
 
 **`SETTLE_SECS` gates meaning-spend too — built 2026-09-08
 (`docs/kurji.md`'s watch discipline, `pass.rs`).** The knob above

@@ -4,9 +4,9 @@
 	 * step 5). See `chunk/Index.svelte`: the contract is the same one.
 	 *
 	 * **The destroy contract.** No socket is released here because none is
-	 * held: the subscriptions below (`user`, and the lightbox's `media/{id}`
-	 * while it is up) are this component's, so unmounting lets the connection
-	 * go on its own (`@stores/socket`). What does need saying goodbye is the
+	 * held: the `user` subscription below is this component's, so unmounting
+	 * it lets the connection go on its own (`@stores/socket`). What does need
+	 * saying goodbye is the
 	 * state that outlives a mount — the room's
 	 * `question$`/`view_id$`/`rail_open$` (`docs/room.md` §1), `editing_id$`
 	 * and `view_list$` all live in the module, so coming back to media
@@ -66,7 +66,7 @@
 	 * value, so no `subscribeTo` ever hears it (`web/common/stores/socket.ts`,
 	 * `on_message`: only a message with a `value` sets a subscription) — the
 	 * one value the server broadcasts is `tasks`
-	 * (`db/task/mod.rs:333-335`), and that is the wrong service's. So a drop
+	 * (`slepau/kurji/src/db/task/mod.rs:333-335`), and that is the wrong service's. So a drop
 	 * opens a run here; another machine's ingest is the box's own business,
 	 * and nothing on screen claims it.
 	 *

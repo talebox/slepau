@@ -1460,7 +1460,7 @@ lanli still says nothing; one quiet sentence, never red, never a banner.
 **Fixed 2026-09-22 (the librarian audit's L1) — the line rides lanli's own
 state, and the trigger moved to the ingest.** The delta was the right count
 read off the wrong clock: the run still opened on a `tasks` edge — the
-*webp derive queue* — so a browse of the attic (`db/task/mod.rs:176` queues
+*webp derive queue* — so a browse of the attic (`slepau/kurji/src/db/task/mod.rs:176` queues
 the listing's thumbs) or a `dacru` ingest ended with a toast about the
 librarian, and "Everything's searchable." was said before anything had been
 read. `Index.svelte` no longer subscribes to `tasks`: a run opens on the one
@@ -1490,7 +1490,7 @@ sweeps do. Pacing is unchanged — `lanli.js`'s one bucket, the lightbox
 stand-down, the door's own refusal wait — and the cadence follows lanli's
 own clock: 10 s while a sweep or pass is recent, 60 s once it is not.
 
-**Owed (from these two findings).** The count test landed where a count can
+**Owed (from these findings).** The count test landed where a count can
 run: `viewer.test.js` drives `Walker` — `Details.svelte`'s whole ask
 choreography, moved into `viewer.js` for exactly this — against counting
 doors. "one walk = one ask per item, prefetch and live refresh included"

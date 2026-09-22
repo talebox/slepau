@@ -40,6 +40,7 @@ Kinds used below:
 | `lanli.md` | record | the librarian: the floor, groups, evidence, judgment, the budgets — plus §The bench (open), which absorbed the builder bench's Track C (ids 4.4–4.9). |
 | `smuni.md` | record | derivable meaning, portable: the floor rules, the near-dup ladder, vectors, the embedded model. Seams 1–4 built 2026-09-09; seam 5 (search's semantic rank) deliberately parked. |
 | `dacru.md` | record | the filesystem door: the mount, grace names, the four doors, `ingest`/`adopt`/`watch`, §History. M0–M4 built; speaks note v2 (2026-09-16); the facet room is retired, its verbs shipped as kurji's view fence. |
+| `ingest_status.md` | plan | the live ingest card: one notification per run, from the box's own run view to dacru's receipt. Nothing built; phases 1–3, the shapes and the open questions. |
 | `notes.md` | record | the note: its shape, its `id:` claim and its field clients. Format v2 is built (2026-09-16). |
 | `tavla.md` | plan | the house's chat: rooms, membership, the box as a member, `Seen`. Decided 2026-09-16; P1–P9 built 2026-09-16–17, and §12 owns what is honestly left. |
 | `tavla_sync.md` | contract | how a conversation reaches every device — one truth, dumb devices. Tests are written against it. |

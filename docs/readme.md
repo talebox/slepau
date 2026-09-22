@@ -80,6 +80,7 @@ Kinds used below:
 | `ui/federation.md` | ui | the map and the morph. Built; the map rides the tour (not the solo state), the guest-door still has no page mounting it, and the `app stack --bundled` webview validation is owed. |
 | `ui/interiors.md` | ui | what each island is like inside. Partly built. |
 | `ui/vreji.md` | ui | the caretaker's room: the recording rulebook and the readers. Built. |
+| `ui/audit_librarian.md` | report | the librarian audit (2026-09-22): the kurji × lanli seam — the filing line's trigger, two counts of one population, "Places" as labels, told vs derived. |
 | `ui/atlas.md` | — | **generated** by `atlas render`; never hand-edit. |
 
 ## Stories

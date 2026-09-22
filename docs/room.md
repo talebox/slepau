@@ -287,6 +287,20 @@ maybe`, and the number behind them still never reaches a screen.
   it**: a cut with no readout is a guess about which way is tighter. At
   rest the line says what the cut includes (`412 of 1,078`).
 
+**The two mode buttons are peers; the bar is the only inert thing**
+(2026-09-22, the owner's "when bar is selected the words the grayed out
+that's odd"). `words` and `bar` are both live choices wherever a word is
+in hand: the selected one is *marked* — the strip's hue on its edge and its
+ground, bright text — and the unselected one keeps the row's live grammar
+exactly (a `var(--border)` edge, the row's own colour, a pointer), the same
+grammar the order seg beside it speaks, so the pair reads *selected / not
+selected* and never *on / broken*. Inert is a property of the correlation,
+never of a mode: under `words` the bar means nothing for a literal search,
+so the axis keeps its slot and its picture, greyed (`filter: grayscale(1)`,
+`opacity: .42`) and deaf to the hand (`pointer-events: none`). With no word
+in hand both buttons are disabled and dimmed — there is no mode to choose
+yet, and the row says so rather than pretending one side is live.
+
 **Where the cut lives, and why nothing new is on the wire.** The cut is the
 `near` clause's own `threshold` — `Filter::Near { threshold: Option<f32> }`
 is already a field on the view blob (`kurji/db/views.rs`), so a saved view
@@ -316,6 +330,21 @@ histogram always 48 bars (an empty clock is an empty strip, same height);
 Machines strip always present (blank chips until the door answers); `.tip`
 and the group-by input live in a fixed-height slot or float — **no slot may
 appear, grow, or reflow under a finger.**
+
+**And the lines in those slots fit — sentence or number** (2026-09-22, the
+owner's `…type to search ev…`). A slot's height is fixed; its prose is not,
+so prose wraps: the vocab row's empty-slot hint wraps inside its 6.4em, and
+a detent row's idle sentence wraps inside the strip's own padding — the row
+keeps its 1.9em and nothing under it moves. The Words row's own line gives
+what it needs to the bar rather than pushing the row past the rail's floor
+(`flex: 0 1 auto; min-width: 0`, an ellipsis as the guard), and its idle
+hint was shortened to `type a word to see it land` for that floor: at 897
+with the old `…to see where it lands` the row measured 285px of content in
+a 277px box, and the hint's 191px had 180px to live in. The head's count
+line is the one line left ellipsizing — a fixed 1.5em row and §6's own
+sentence, carried in `docs/ui/audit_rendering.md` §2.6 since the 227-row
+sweep. Measured 2026-09-22 at 1600x1000, 897x900, 390x844 and 320x844 in
+`web/e2e/pixels/`.
 
 **The modes row fits, at every rail width** (the owner's "the `clear` is
 cut off"). The order seg is a fixed pair, the shape picker is the flexible

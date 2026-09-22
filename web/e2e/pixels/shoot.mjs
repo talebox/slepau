@@ -300,10 +300,10 @@ async function drive(page, size, shoot) {
 		el.dispatchEvent(new Event("input", { bubbles: true }))
 		return true
 	})()`)
-	await page.waitFor(`document.querySelector(".rail .corr .line")?.textContent?.trim() !== "type a word to see where it lands"`, "the words row for the typed tail")
-	// The count line, not `…`: the words side is priced off the landed
-	// snapshot (the literal family) — an asking row is a checkpoint that
-	// would prove nothing, which is why this waits for the number.
+	// The count line, not `…` — and the row is live, because an idle row
+	// shows its hint and never a number, so this one wait is the row's own
+	// gate: the words side is priced off the landed snapshot (the literal
+	// family), and an asking row is a checkpoint that would prove nothing.
 	await page.waitFor(`/\\d+ of \\d+/.test(document.querySelector(".rail .corr .line")?.textContent ?? "")`, "the words row's count line")
 	await page.settle()
 	await shoot("typed", size)
@@ -466,7 +466,7 @@ function args(argv) {
 		else if (a === "--keep-stack") out.keep = true
 		else if (a === "--help") {
 			console.log(
-				"usage: node web/e2e/pixels/shoot.mjs [--flow kurji-room] [--sizes 1600x1000,390x844]\n" +
+				"usage: node web/e2e/pixels/shoot.mjs [--flow kurji-room|kurji-refused] [--sizes 1600x1000,390x844]\n" +
 					"       [--out <dir>] [--base <url>] [--user alice] [--pass …] [--keep-stack]"
 			)
 			process.exit(0)

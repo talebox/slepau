@@ -16,10 +16,20 @@
 	 *   is a cosine, not a confidence, and it rides `threshold`, the
 	 *   float the view wire already carries; dragging it asks the door
 	 *   nothing (`snapshot.js`'s `lanli_clause` asked at the widest cut).
+	 * - **The two buttons are peers; only the bar is ever inert.** `words`
+	 *   and `bar` are both a live choice wherever a word is in hand: the
+	 *   selected one is *marked* — the strip's hue on its edge and its
+	 *   ground, bright text — and the unselected one keeps the row's live
+	 *   grammar (a `--border` edge, the row's own colour, a pointer), so
+	 *   the pair reads *selected / not selected*, never *on / broken*
+	 *   (`docs/room.md` §4). A button is dimmed only when there is no word
+	 *   to choose a mode for.
 	 * - **Greyed means inert, not hidden.** Under `words` the bar keeps
 	 *   its slot (`docs/room.md` §4, stillness), keeps whatever picture
 	 *   the word's near set already landed, and does not move under a
-	 *   finger: `pointer-events: none`, one flat colour.
+	 *   finger: `pointer-events: none`, one flat colour. The correlation
+	 *   means nothing for a literal word search, so this — not a mode —
+	 *   is the row's one untouched control.
 	 * - **The number behind the bar is allowed on screen *while a person
 	 *   is dragging it*.** A cut with no readout is a guess on an axis
 	 *   whose numbers are the whole point; at rest the count is the only
@@ -172,14 +182,22 @@
 		height: 1.9em;
 		margin: 0;
 		padding: 0 0.45em;
-		border: 1px solid transparent;
+		border: 1px solid var(--border);
 		border-radius: 3px;
-		background: color-mix(in srgb, var(--sc, var(--links)) 8%, transparent);
-		color: var(--text-muted);
+		background: transparent;
+		/* both modes are live choices, so the unselected one wears the
+		   row's own text colour and edge — the same grammar the rail's
+		   order seg speaks. The hue is the mark, not the permission. */
+		color: inherit;
 		font: inherit;
 		font-size: 1em;
 		cursor: pointer;
 	}
+	.m:not(:disabled):not(.on):hover {
+		color: var(--text-bright);
+		border-color: color-mix(in srgb, var(--sc, var(--links)) 45%, var(--border));
+	}
+	/* no word yet: there is no mode to choose, and the pair says so */
 	.m:disabled {
 		cursor: default;
 		opacity: 0.5;
@@ -255,12 +273,20 @@
 		background: var(--text-bright);
 		box-shadow: 0 0 0 1px color-mix(in srgb, var(--background) 70%, transparent);
 	}
+	/* The line is the row's one text slot: the mode's count at rest, the
+	   hint that there is nothing to count yet when no word is in hand.
+	   It gives room to the bar rather than pushing the row past the rail's
+	   floor — the hint is short enough to fit there, and the ellipsis is
+	   the guard for anything longer, never a spill past the strip. */
 	.line {
-		flex: 0 0 auto;
+		flex: 0 1 auto;
+		min-width: 0;
 		font-style: normal;
 		color: var(--text-muted);
 		font-variant-numeric: tabular-nums;
 		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 	.corr.idle .line {
 		opacity: 0.7;

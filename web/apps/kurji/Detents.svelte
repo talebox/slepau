@@ -71,9 +71,13 @@
 	.sure em {
 		font-style: normal;
 		color: var(--text-muted);
-		overflow: hidden;
-		white-space: nowrap;
-		text-overflow: ellipsis;
+		/* the idle line is prose, not a label: it wraps rather than being
+		   cut mid-word at the rail's floor (`…and they gr…`). The row's
+		   1.9em slot does not move — the second line, and the glyphs' own
+		   overshoot, paint into the strip's padding (`docs/room.md` §4),
+		   so nothing here clips ink either. */
+		white-space: normal;
+		line-height: 1.25;
 	}
 	.sw {
 		flex: 0 1 auto;

@@ -18,7 +18,8 @@
 	 *   their slots; the histogram is always 48 bars; the Machines strip
 	 *   keeps blank slots until the tree answers; the tip line is a
 	 *   fixed-height slot that is simply empty when quiet. Nothing may
-	 *   appear, grow or reflow under a finger.
+	 *   appear, grow or reflow under a finger — so a slot's prose wraps
+	 *   to the room it has rather than being cut at the rail's floor.
 	 * - **A strip is a lens before it's a filter.** Hovering says so
 	 *   through `on_lens` (the Field paints from the same snapshot);
 	 *   hovering a chip also names its exact records through `on_paint`
@@ -536,7 +537,7 @@
 		</div>
 		<Correlation
 			row={strip.words.correlation}
-			idle="type a word to see where it lands"
+			idle="type a word to see it land"
 			on_mode={set_word_mode}
 			on_cut={set_word_cut}
 		/>
@@ -1331,7 +1332,10 @@
 		align-content: start;
 		overflow: hidden;
 	}
-	/* the empty slot's one line — same height, quieter voice */
+	/* the empty slot's one line — same height, quieter voice. The sentence
+	   wraps to the room it needs inside the slot: a hint cut at the rail's
+	   floor (`…type to search ev…`) reads as a broken room, and the row's
+	   6.4em holds two lines of it without moving anything below. */
 	.vhint {
 		grid-column: 1 / -1;
 		align-self: start;
@@ -1340,8 +1344,6 @@
 		color: var(--text-muted);
 		font-size: 0.78em;
 		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
 	}
 	.row.people {
 		grid-auto-rows: 1.85em;

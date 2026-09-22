@@ -141,28 +141,56 @@
 </div>
 
 <style>
+	/* The bar's one grammar (docs/room.md §1, "the bar"): **one height, one
+	   baseline, one size, one gap scale** — a control's *treatment* says
+	   what it is, and nothing else does. The four kinds:
+	
+	   - a **view tab** (`.lens` in `.tabs`) — a segment of the bar's own
+	     bottom rule: a 2px underline when it's the question you're
+	     looking at, bold and bright, never a box;
+	   - a **place to go** (`.side`: Albums · Attic · ⋯) — the same word and
+	     the same height, no underline ever: it leaves the room, it does
+	     not ask a different question;
+	   - an **action** (`.tool`, slotted by the room: Biggest, Search) — a
+	     bordered pill, glyph and word at one size, because it does
+	     something *to* the room rather than being somewhere in it;
+	   - a **search** is an action with an input behind it (`Room`'s own
+	     `.search`); nothing about the button says otherwise until it's lit.
+
+	   The values are this bar's own — a repo-wide type ramp is a decision
+	   nobody has taken (no shared scale exists to join). */
 	.nav-row {
+		--bar-h: 2.5em;
+		--zone-gap: 0.75em;
+		--item-gap: 0.25em;
+		--seam: 2px;
 		display: flex;
 		align-items: stretch;
-		gap: 8px;
+		gap: var(--zone-gap);
+		height: var(--bar-h);
+		font-size: 1em;
+		line-height: 1;
 	}
 	.tabs {
 		display: flex;
 		align-items: stretch;
-		gap: 2px;
+		gap: var(--seam);
 		flex: 1;
+		min-width: 0;
 		overflow-x: auto;
 	}
 	.lens {
 		display: flex;
 		align-items: center;
-		gap: 4px;
-		padding: 10px 14px;
-		font-size: 1.05em;
+		gap: var(--item-gap);
+		flex: none;
+		padding: 0 0.7em;
+		font-size: 1em;
+		line-height: 1;
 		background: none;
 		border: none;
 		border-radius: 0;
-		border-bottom: 3px solid transparent;
+		border-bottom: 2px solid transparent;
 		color: var(--text-muted);
 		white-space: nowrap;
 		cursor: pointer;
@@ -174,6 +202,11 @@
 		color: var(--text-bright);
 		font-weight: bold;
 		border-bottom-color: var(--selection);
+	}
+	/* A place is not a tab: the current room is told by weight and colour,
+	   and the underline stays the question's alone. */
+	.lens.active.side {
+		border-bottom-color: transparent;
 	}
 	/* The active tab is a span holding two buttons — a button may not
 	   hold a button, and the name and the ✎ are two different taps. */
@@ -189,22 +222,48 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
+	/* The ✎ is the one control inside a control: a box, so it reads as a
+	   tap of its own and not as a stray glyph in the tab's name. */
 	.edit {
-		background: none;
-		border: none;
-		padding: 0 2px;
-		font-size: 0.95em;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 1.6em;
+		height: 1.6em;
+		margin: 0;
+		padding: 0;
+		border: 1px solid transparent;
+		border-radius: 4px;
+		background: color-mix(in srgb, var(--text-muted) 12%, transparent);
 		color: inherit;
-		opacity: 0.55;
+		font: inherit;
+		font-size: 0.9em;
+		line-height: 1;
+		opacity: 0.7;
 		cursor: pointer;
 	}
-	.edit:hover,
-	.edit.lit {
+	.edit:hover {
 		opacity: 1;
 	}
+	.edit.lit {
+		opacity: 1;
+		border-color: color-mix(in srgb, var(--selection) 70%, transparent);
+	}
+	/* `+` mints a question — an action at the tabs' tail, a box of its own
+	   so it can't read as part of the last tab's name. */
 	.plus {
-		font-size: 1.2em;
-		padding: 10px 10px;
+		align-self: center;
+		width: 1.8em;
+		height: 1.8em;
+		padding: 0;
+		margin-left: 0.5em;
+		justify-content: center;
+		border: 1px solid var(--border);
+		border-radius: 999px;
+		font-size: 1em;
+	}
+	.plus:hover {
+		border-color: color-mix(in srgb, var(--text-bright) 40%, var(--border));
 	}
 	/* Inactive tabs are `Link`s, whose <a> is rendered by the routing
 	   component and so misses the scope class — the parent gates the
@@ -213,9 +272,12 @@
 	.tools :global(a.lens) {
 		display: flex;
 		align-items: center;
-		padding: 10px 14px;
-		font-size: 1.05em;
-		border-bottom: 3px solid transparent;
+		gap: var(--item-gap);
+		flex: none;
+		padding: 0 0.7em;
+		font-size: 1em;
+		line-height: 1;
+		border-bottom: 2px solid transparent;
 		color: var(--text-muted);
 		white-space: nowrap;
 		text-decoration: none;
@@ -226,17 +288,29 @@
 	.tools :global(a.lens:hover) {
 		color: var(--text-bright);
 	}
-	.tools :global(a.side),
-	.side {
-		font-size: 0.95em;
-		padding: 10px 8px;
-	}
 	.tools {
 		display: flex;
 		align-items: center;
-		gap: 4px;
+		gap: var(--item-gap);
+		flex: none;
 		position: relative;
 		z-index: 1;
+	}
+	.side {
+		padding: 0 0.5em;
+	}
+	.side:hover {
+		background: color-mix(in srgb, var(--text-muted) 12%, transparent);
+		border-radius: 4px;
+	}
+	/* A hairline between "what this room does" and "where else you can
+	   be" — only when both are on the bar (the shelf/albums/attic rooms
+	   slot no tools of their own). */
+	.tools :global(.tool) + .side,
+	.tools :global(.tool) + :global(a.side) {
+		margin-left: var(--item-gap);
+		padding-left: 0.7em;
+		border-left: 1px solid var(--border);
 	}
 	/* The right-edge scroll cue — see LensBar's note: a 0-width caster on
 	   the tools' left edge, outside the scroller so overflow can't clip
@@ -272,36 +346,58 @@
 	}
 	/* The tools are slotted by the room, so they miss this scope too. */
 	.tools :global(.tool) {
-		display: flex;
+		display: inline-flex;
 		align-items: center;
-		gap: 6px;
-		padding: 6px 10px;
+		gap: var(--item-gap);
+		height: 1.8em;
+		margin: 0;
+		padding: 0 0.6em;
+		font: inherit;
+		font-size: 1em;
+		line-height: 1;
 		background: none;
-		border: 1px solid transparent;
+		border: 1px solid var(--border);
 		border-radius: 999px;
 		color: var(--text-muted);
 		text-decoration: none;
+		white-space: nowrap;
 		cursor: pointer;
 	}
+	/* A glyph is the word's peer, not a bigger thing beside it — sized in
+	   the bar's own em, so it holds its baseline everywhere. */
 	.tools :global(.tool svg) {
-		width: 16px;
-		height: 16px;
+		width: 1em;
+		height: 1em;
+		flex: none;
 	}
 	.tools :global(.tool:hover) {
 		color: var(--text-bright);
+		border-color: color-mix(in srgb, var(--text-bright) 40%, var(--border));
 	}
 	.tools :global(.tool.active) {
 		color: var(--text-bright);
-		background: var(--selection);
 		border-color: var(--selection);
+		background: color-mix(in srgb, var(--selection) 20%, transparent);
 	}
-	/* Albums/Attic/⋯ shrink out of the way on a phone — the tabs are the
-	   room's spine; the side rooms keep one-character presence. */
+	/* A phone: the actions keep their glyph and give up their word (the
+	   title still says it), so the tabs stay the bar's spine. Every other
+	   metric is the same as at 1600px — one size, one height. */
 	@media (max-width: 40em) {
-		.tools :global(a.side),
-		.side {
-			padding: 10px 5px;
-			font-size: 0.9em;
+		.nav-row {
+			--zone-gap: 0.5em;
+		}
+		.tools :global(.tool span) {
+			display: none;
+		}
+		.tools :global(.tool) {
+			padding: 0 0.5em;
+		}
+		.lens {
+			padding: 0 0.5em;
+		}
+		.tabs :global(a.lens),
+		.tools :global(a.lens) {
+			padding: 0 0.5em;
 		}
 	}
 </style>

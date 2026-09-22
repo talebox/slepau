@@ -535,6 +535,25 @@ test("the shape picker wears its note, so a layout says where it draws", () => {
 	)
 })
 
+// The grid grew its own `Flat | Tree` seg (`Field.svelte`'s `picked`): the
+// same setting as the rail's picker, a different meaning (a peek nothing
+// wrote back, silently reset whenever the question's layout changed), in
+// the one place the room can't afford two answers. One setting, one
+// control — and it is the rail's, because a shape is a question edit and
+// every question edit goes through the rail (`docs/room.md` §1).
+const field_src = strip_comments(
+	readFileSync(new URL("./Field.svelte", import.meta.url), "utf8"),
+)
+
+test("the grid draws the question's shape and never edits it", () => {
+	assert.ok(!/\bpicked\b/.test(field_src), "no local layout override survives in the field")
+	assert.match(
+		field_src,
+		/question\?\.layout === "tree"/,
+		"and the branch it draws is the question's own word",
+	)
+})
+
 test("every fence call in the room reads back what was refused", () => {
 	const calls = (re) => (room_src.match(re) ?? []).length
 	assert.ok(calls(/fence_view\b/g) > 1, "the room does fence")

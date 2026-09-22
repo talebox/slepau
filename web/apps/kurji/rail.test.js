@@ -11,6 +11,7 @@ import {
 	axis_ticks,
 	chip_ids,
 	clock_gaps,
+	count_line,
 	frac_at,
 	has_span,
 	matching,
@@ -620,4 +621,37 @@ test("what a question leaves out is said too", () => {
 test("the slot counts are fixed, so a strip never grows under a finger", () => {
 	assert.deepEqual(Object.keys(SLOTS).sort(), ["machine", "people", "places", "words"])
 	assert.equal(BUCKETS, 48, "the histogram is always 48 bars")
+})
+
+// ── the count line: the rail's head, and the phone's field bar ───────────
+// `Room.svelte`'s small-screen field pose wears this same line, so the two
+// screens can't drift into two different counts of one question.
+
+test("no snapshot yet is a `…`, never a count", () => {
+	assert.equal(count_line({ sweep: null, snap: null, offer: null, blank: true }), "…")
+})
+
+test("the blank question says what the corpus is, in the inventory's own words", () => {
+	const snap = snap_of({ places: PLACES })
+	const line = count_line({ sweep: sweep(snap, Q()), snap, offer: offer(snap), blank: true })
+	assert.equal(
+		line,
+		"5 things · 5 about “dog” · 2 with anna · 1 about “finances/receipts”",
+		"the three biggest vocabulary rows, the same words `inventory_line` speaks",
+	)
+})
+
+test("a narrowed question says what it kept, of what, and what it left out", () => {
+	const snap = snap_of({ places: PLACES })
+	const q = Q({ membership: toggle_filter(empty_membership(), make_filter("label", "dog")) })
+	const line = count_line({ sweep: sweep(snap, q), snap, offer: offer(snap), blank: false })
+	// dog: 1 + 0.8 + 0.6 = 3 members at the 0.01 floor, 2 places between them,
+	// 1 of them a drop (`added by hand`), 1 with no date on the taken clock
+	assert.equal(line, "3 of 5 · 2 places · 1 added by hand · 1 undated")
+})
+
+test("a place count the tree can't answer is a `…`, not a zero", () => {
+	const snap = snap_of()
+	const line = count_line({ sweep: sweep(snap, Q()), snap, offer: offer(snap), blank: false })
+	assert.match(line, /· … places ·/, `the places count says it can't read rather than 0: ${line}`)
 })

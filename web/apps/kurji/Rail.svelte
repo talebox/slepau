@@ -44,6 +44,7 @@
 		axis_ticks,
 		chip_ids,
 		clock_gaps,
+		count_line,
 		frac_at,
 		has_span,
 		resolve_rows,
@@ -99,6 +100,11 @@
 	export let on_fence = () => {};
 	export let on_close = () => {};
 
+	/** Optional: the small-screen pose switch (`Room.svelte`'s build split)
+	 * — put the rail away and give the sheet to the field. Rendered as a
+	 * glyph box, and only ever visible at <= 56em (the CSS decides). */
+	export let on_field = undefined;
+
 	// ── local state: selection, folds, hovers — never the question ───────
 	/** Which chosen chip each dimension's detent row drives (play's
 	 * `sel`): `{text, person, label, shelf, event}` → `filter_key`. */
@@ -129,25 +135,9 @@
 	$: err = typeof saving === "string" && saving.startsWith("error:") ? saving.slice(6).trim() : "";
 	$: saving_word = saving === "saving" ? "saving…" : saving === "saved" ? "saved" : err ? "error" : "";
 
-	// The head's count line — play `:1191–1199`, with `inventory_line`
-	// speaking for the blank question (the doc's own "3 people named…").
-	$: head_count = !sweep
-		? "…"
-		: blank
-			? [
-					`${count_word(sweep.total)} things`,
-					...(offer?.vocabulary ?? [])
-						.slice(0, 3)
-						.map((r) => inventory_line(r.filter, r.count)),
-				].join(" · ")
-			: [
-					`${count_word(sweep.total)} of ${count_word(snap?.facts?.size ?? 0)}`,
-					`${sweep.spread.places == null ? "…" : count_word(sweep.spread.places)} place${
-						sweep.spread.places === 1 ? "" : "s"
-					}`,
-					...(sweep.spread.loose ? [`${count_word(sweep.spread.loose)} added by hand`] : []),
-					...(sweep.spread.undated ? [`${count_word(sweep.spread.undated)} undated`] : []),
-				].join(" · ");
+	// The head's count line — `rail.js`'s own rule (`count_line`), read on
+	// two screens: this head, and the phone's field bar (`Room.svelte`).
+	$: head_count = count_line({ sweep, snap, offer, blank });
 
 	// ── colour: local tones, no round trip inside the feel loop ──────────
 	$: hues = person_hues(offer?.people ?? []);
@@ -394,7 +384,20 @@
 				on:change={(e) => on_save(e.target.value)}
 			/>
 			<span class="save-word">{saving_word}</span>
-			<button class="edit lit" title="Close the builder" on:click={() => on_close()}>✎</button>
+			{#if on_field}
+				<button
+					class="glyph-btn pose"
+					title="Put the rail away, show the field"
+					on:click={() => on_field()}
+				>
+					<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+						<path d="M1 1h6v6H1V1zm8 0h6v6H9V1zM1 9h6v6H1V9zm8 0h6v6H9V9z" />
+					</svg>
+				</button>
+			{/if}
+			<button class="glyph-btn edit lit" title="Close the builder" on:click={() => on_close()}
+				>✎</button
+			>
 		</div>
 		<div class="hrow line sentence" title={sentence}>{sentence}</div>
 		<div class="hrow line count" title={head_count}>{head_count}</div>
@@ -415,7 +418,7 @@
 				{#each SHAPES as s}<option value={s.value} title={s.note}>{s.label}</option>{/each}
 			</select>
 			<span class="grow" />
-			<button class="quiet" on:click={clear} title="Start the question again">clear</button>
+			<button class="quiet clear" on:click={clear} title="Start the question again">clear</button>
 		</div>
 		<!-- a fixed slot: the error, or the group-by label — empty when
 		     quiet, never appearing or vanishing -->
@@ -859,6 +862,15 @@
 		scrollbar-width: thin;
 		padding-right: 0.2em;
 	}
+	/* On a sheet narrower than 56em the rail is not a column in a box any
+	   more: Room hands it the whole screen (the builder pose), so it takes
+	   the whole width — pills and the histogram get 390px, not 296. */
+	@media (max-width: 56em) {
+		.rail {
+			width: 100%;
+			padding-right: 0;
+		}
+	}
 
 	/* the head — every row a fixed height, so nothing below it ever
 	   moves when a count, a word or an error changes */
@@ -877,7 +889,8 @@
 		white-space: nowrap;
 	}
 	.top {
-		height: 2.6em;
+		height: 2.4em;
+		gap: 0.4em;
 	}
 	.grow {
 		flex: 1;
@@ -895,18 +908,48 @@
 		color: var(--text-muted);
 		font-size: 0.78em;
 	}
-	.edit {
+	/* A glyph-only control. The same 1.6em box the bar's ✎ wears
+	   (`Tabs.svelte`) — a glyph is a control, never a stray character in a
+	   row of text. */
+	.glyph-btn {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		flex: none;
+		width: 1.6em;
+		height: 1.6em;
 		margin: 0;
-		padding: 0 0.3em;
-		border: none;
-		background: none;
+		padding: 0;
+		border: 1px solid transparent;
+		border-radius: 4px;
+		background: color-mix(in srgb, var(--text-muted) 12%, transparent);
 		color: inherit;
 		font: inherit;
+		font-size: 0.9em;
+		line-height: 1;
+		opacity: 0.7;
 		cursor: pointer;
-		opacity: 0.6;
 	}
-	.edit.lit {
+	.glyph-btn:hover {
 		opacity: 1;
+	}
+	.glyph-btn.lit {
+		opacity: 1;
+		border-color: color-mix(in srgb, var(--selection) 70%, transparent);
+	}
+	.glyph-btn svg {
+		width: 1em;
+		height: 1em;
+	}
+	/* The pose switch exists only where the split stacks (Room's own 56em
+	   query) — rendered always, seen there. */
+	.pose {
+		display: none;
+	}
+	@media (max-width: 56em) {
+		.pose {
+			display: inline-flex;
+		}
 	}
 	.line {
 		height: 1.5em;
@@ -926,12 +969,24 @@
 	}
 	.modes {
 		height: 2em;
+		gap: 0.4em;
 	}
+	/* The shape picker and `clear` share what the order seg leaves. A
+	   <select>'s min-content is its *widest option* ("Group by a label"),
+	   so with the old `width: auto` the row measured 306px inside a 293px
+	   rail and `clear` was clipped off the right edge — the defect. */
 	.shape {
-		width: auto;
+		flex: 1 1 auto;
+		min-width: 0;
+		max-width: 12em;
+		height: 1.9em;
 		margin: 0;
-		padding: 2px 1.6em 2px 6px;
+		padding: 0 1.5em 0 0.45em;
 		font-size: 0.8em;
+	}
+	.clear {
+		flex: 0 0 auto;
+		height: 1.9em;
 	}
 	.quiet {
 		background: none;
@@ -1013,7 +1068,10 @@
 	.seg.tiny button {
 		--sc: hsl(0 0% 60%);
 		flex-direction: row;
-		padding: 2px 8px;
+		/* the same 1.9em box as the shape picker beside it — the two sit on
+		   one baseline in `.modes` or neither does */
+		height: 1.9em;
+		padding: 0 0.5em;
 	}
 	.clocks {
 		width: 100%;

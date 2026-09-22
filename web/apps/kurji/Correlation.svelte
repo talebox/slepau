@@ -34,6 +34,17 @@
 	 *   is dragging it*.** A cut with no readout is a guess on an axis
 	 *   whose numbers are the whole point; at rest the count is the only
 	 *   number, the room's rule (`views.js`'s detent doctrine).
+	 * - **The axis keeps a floor, and every count says what it counts.**
+	 *   Idle, the correlation has nothing to draw and used to be a 2 px
+	 *   sliver (`flex: 1 1 auto` under a `nowrap` line); it holds `3em`
+	 *   (`min-width`), so the eye finds the same slot whether a word is in
+	 *   hand or not (FEEL-7). And the two modes' numbers are different
+	 *   populations — the bar's `kept` of the word's landed near set, the
+	 *   librarian's own words of the box — so the line says which
+	 *   (`correlation.js`'s `line_of`), and the row's height never moves.
+	 * - **A wait is said, never just shown.** While the box is answering
+	 *   (`row.settling`) the line reads `… asking` — the `…` stays, and the
+	 *   word beside it is what the wait is (FEEL-4).
 	 * - **A sparse bucket shows its hits one by one; a dense one is its
 	 *   colour.** `correlation.js`'s `TICK_MAX` decides — past eight hits
 	 *   in a bucket, dashes would smear into a texture that lies about
@@ -44,6 +55,7 @@
 	 * feel loop).
 	 */
 	import { count_word } from "./views";
+	import { line_of } from "./correlation";
 
 	/** `rail.js`'s `correlation_of`: `{key, word, mode, cut, settling,
 	 * bar: {cells, hits, kept, max}, line: {n, of}}`, or `undefined` when
@@ -94,19 +106,12 @@
 		raf = 0;
 	}
 
-	// What the line says: the mode's own count at rest, the cut's number
-	// added while it is being dragged. `…` is "still asking", never a 0.
-	$: line = !row
-		? idle
-		: row.settling
-			? "…"
-			: mode === "bar"
-				? `${dragging ? cut.toFixed(2) + " · " : ""}${count_word(bar.kept)} of ${count_word(bar.hits)}`
-				: row.line?.n == null || row.line?.of == null
-					? "…"
-					: `${count_word(row.line.n)} of ${count_word(row.line.of)}`;
+	// What the line says — `correlation.js`'s `line_of`, so the mode's own
+	// count, the words that say what it counts, and the wait's own words
+	// are a rule with a test rather than a template in a component.
+	$: line = line_of(row, { idle, drag: dragging ? cut : null });
 
-	$: cut_title = `the cut: ${cut.toFixed(2)} · ${count_word(bar.kept)} of ${count_word(bar.hits)} in`;
+	$: cut_title = `the cut: ${cut.toFixed(2)} · ${count_word(bar.kept)} of ${count_word(bar.hits)} kept`;
 </script>
 
 <div class="corr" class:idle={!row}>
@@ -210,7 +215,12 @@
 	.axis {
 		position: relative;
 		flex: 1 1 auto;
-		min-width: 0;
+		/* the axis is the same slot idle and in word: with no word the line
+		   beside it is prose, and `min-width: 0` let it eat the axis to a
+		   2 px sliver (`docs/ui/audit_feel.md` §4, FEEL-7). 3em of this row's
+		   own type holds a real bar for the eye; the line gives way instead
+		   (it ellipsizes, `.line` below). */
+		min-width: 3em;
 		height: 1.5em;
 		border: 1px solid var(--border);
 		border-radius: 3px;

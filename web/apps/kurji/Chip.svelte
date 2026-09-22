@@ -19,7 +19,11 @@
 	 *
 	 * `finances/receipts` in eight characters: the shelf it hangs on
 	 * truncates away, the word itself never does — `finances/rece…` told
-	 * you the half you already knew.
+	 * you the half you already knew. And when there is no shelf left to
+	 * give (`added by hand` is all leaf), the leaf **ellipsizes** rather
+	 * than being cut with no ellipsis at all: a pill that loses its last
+	 * letters to a hard edge reads as broken, a `…` reads as a smaller box
+	 * (FEEL-5).
 	 */
 	import { ns_of, tail_of } from "./rail";
 
@@ -178,14 +182,19 @@
 		font-style: normal;
 		opacity: 0.45;
 		min-width: 0;
-		flex-shrink: 1;
+		/* the shelf gives way first — a hundred times the leaf's shrink, so
+		   the quiet half is what shortens while the word stays whole */
+		flex-shrink: 100;
 		overflow: hidden;
 		white-space: nowrap;
 		/* the shelf gives way first, and takes the ellipsis with it */
 		text-overflow: ellipsis;
 	}
 	.tail {
-		flex-shrink: 0;
+		/* …and the leaf only gives way once the shelf has nothing left, or
+		   when it was the whole label (a bare `added by hand`): then it
+		   ellipsizes rather than clipping at a hard edge (FEEL-5) */
+		flex-shrink: 1;
 		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;

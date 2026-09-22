@@ -232,6 +232,17 @@ const measure_js = `(() => {
 			text: th(el).slice(0, 40),
 		})
 	}
+	// Every chip label's own width, clipping or not — the number FEEL-5's
+	// evidence is made of (span.lbl 105 > 98 at the rail's floor, where the
+	// label box shrinks and a bare label like added by hand had no shelf
+	// left to give). childOverflow is where the ellipsis actually lives.
+	const labels = [...document.querySelectorAll(".rail .chip .lbl")].map((el) => ({
+		text: th(el).slice(0, 30),
+		scrollW: el.scrollWidth,
+		clientW: el.clientWidth,
+		textOverflow: getComputedStyle(el).textOverflow,
+		childOverflow: [...el.children].map((c) => getComputedStyle(c).textOverflow),
+	}))
 	// The correlation bar's own shape, as numbers: the twenty cells' densities
 	// (0…1, the busiest cell at 1), every tick the bar drew (its position,
 	// whether it reads as a name-literal lift, whether the cut keeps it), and
@@ -262,6 +273,7 @@ const measure_js = `(() => {
 			overflowY: doc.scrollHeight - doc.clientHeight,
 		},
 		named,
+		labels,
 		bar,
 		clips,
 	}
@@ -282,6 +294,8 @@ const measure_js = `(() => {
  *   kept    Enter keeps the word: the ask row holds a chip of its own, and
  *           every row under it must keep the slot it had (`docs/room.md`
  *           §4's stillness — the row that grew under the hand)
+ *   kept2   two kept words: the state the row used to wrap in and grow, so
+ *           the strips below it moved; one line, always
  *   field   (≤56em) the rail's ▤ switched poses: the field with its one-line bar
  *
  * A size where the rail is at its narrowest (`--sizes 1100x800`: the grid
@@ -345,6 +359,28 @@ async function drive(page, size, shoot) {
 	await page.waitFor(`!!document.querySelector(".rail .ask .tok")`, "the kept word's chip")
 	await page.settle()
 	await shoot("kept", size)
+
+	// A second kept word: two chips and the input is where the row used to
+	// wrap and grow (a strip under it then moves too). The same rule holds:
+	// one line, nothing below the row changes its y. Two evals on purpose:
+	// the typed word has to reach the question before Enter can keep it.
+	await page.eval(`(() => {
+		const el = document.querySelector(".rail .ask .qin")
+		el.focus()
+		el.value = "rehearsal"
+		el.dispatchEvent(new Event("input", { bubbles: true }))
+		return true
+	})()`)
+	await sleep(200) // the typed word has to reach the question before Enter keeps it
+	await page.eval(`(() => {
+		const el = document.querySelector(".rail .ask .qin")
+		el.focus()
+		el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+		return true
+	})()`)
+	await page.waitFor(`document.querySelectorAll(".rail .ask .tok").length === 2`, "the second kept word")
+	await page.settle()
+	await shoot("kept2", size)
 
 	if (size.phone) {
 		await page.click(".rail .head .pose") // the rail's ▤: pane -> field

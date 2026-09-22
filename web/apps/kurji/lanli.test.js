@@ -3,6 +3,7 @@ import assert from "node:assert"
 import { createServer } from "node:http"
 import {
 	Bucket,
+	POLL_YIELD_MS,
 	REFUSED_FLOOR_MS,
 	held,
 	is_refusal,
@@ -114,6 +115,50 @@ test("the busy line's poll yields to the lightbox and to a refusal", () => {
 	t += 4999
 	assert.equal(may_poll(b, false), false)
 	t += 1
+	assert.equal(may_poll(b, false), true)
+})
+
+// FEEL-9 — the person's ask outranks the poll. The door refills one view
+// every 5 s (`serve.rs`'s relaxed tier), and a poll that asks inside that
+// window is what spends the token a typed word (or a walk) is about to
+// need: 231 refusals on `/lanli/stats` alone, and the audit's own log has
+// the walk's ask refused 8 s after a typed one.
+
+test("an ask that leaves holds the poll off for the door's own window", () => {
+	let t = 0
+	const b = new Bucket(() => t)
+	assert.equal(POLL_YIELD_MS, 5000, "the relaxed tier's refill: one view every 5 s")
+	b.spend()
+	assert.equal(may_poll(b, false), false, "the hand asked: the courtesy waits")
+	t += POLL_YIELD_MS - 1
+	assert.equal(may_poll(b, false), false)
+	t += 1
+	assert.equal(may_poll(b, false), true)
+})
+
+test("the poll's own ask is the door's beat too — its retries stand down, not storm", async () => {
+	let t = 0
+	const b = new Bucket(() => t)
+	const left = []
+	const ask = paced(b, () => {
+		left.push(t)
+		return Promise.resolve("ok")
+	})
+	await ask()
+	assert.deepEqual(left, [0], "one ask a window")
+	assert.equal(may_poll(b, false), false, "a refusal's retry cannot become the refusal")
+	t += POLL_YIELD_MS
+	assert.equal(may_poll(b, false), true)
+})
+
+test("a locally held ask never reaches the door, so it never spends the beat", async () => {
+	let t = 0
+	const b = new Bucket(() => t)
+	const ask = paced(b, () => Promise.resolve("ok"))
+	b.hold(2000)
+	await rejects(ask(), (e) => assert.equal(b.wait_ms(), 2000))
+	assert.equal(b.since_ask(), Infinity, "no ask left: an attempt is not a token")
+	t += 2000
 	assert.equal(may_poll(b, false), true)
 })
 

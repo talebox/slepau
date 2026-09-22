@@ -322,8 +322,34 @@ keep a chapter in — the strongest thing that should not answer sat at
 (`docs/kurji.md`). So the floor is coarse recall and the **rank is the real
 answer** (`Closest`); the person sets the recall they can see.
 
-**Stillness** (item 4): `.head` rows fixed (top 2.4em, the two lines 1.5em, the modes row 2em, the tip slot 1.4em) and nowrap; vocab row 6.4em; People open
-6.4em; Places open 10.7em scroll-inside; detent rows 1.9em always rendered
+**The rows in the words strip say what they count, and the axis keeps its
+slot** (2026-09-23, FEEL-7, FEEL-4). Two numbers of the same shape can count
+two different populations — `9 of 11` beside `6 of 12` read as one kind of
+number — so each mode's line carries the word that says which: the bar reads
+`9 of 11 kept` (the word's landed near set, cut), the librarian's own words
+read `6 of 12 in the words` (the word's members, of the box). The axis holds
+`min-width: 3em`: idle it was a 2–12px sliver, because `min-width: 0` under
+a nowrap line let the prose eat it (`docs/ui/audit_feel.md` §4). And while
+the box is still answering, the line *says* the wait — `… asking`, never a
+bare `…` — with the head's own count already on screen. The row's 2.4em
+holds for every one of those states.
+
+**The ask row is an input, and it is one line tall** (2026-09-23, the
+owner's `and…`; FEEL-6). The row **cannot wrap**: keeping a word used to
+push the input to a second line, and every strip below it down with it, so
+the kept words give way instead — they ellipsize, their × never shrinks —
+and the input keeps a box and a floor of its own, so `and…` is a
+placeholder in a field and never a chip that lost its count. The row's
+height is its 2.15em whatever it holds: measured 2026-09-23 in
+`web/e2e/pixels/` at 1600x1000, 1100x800, 390x844 and 320x844, with one
+kept word and with two, the row is one 2.15em line and the vocab row under
+it never changes its y.
+
+**Stillness** (item 4): `.head` rows fixed (top 2.4em, the two lines 1.5em, the modes row 2em, the tip slot 1.4em) and nowrap; vocab row 6.4em, People
+open 6.4em, Places open 10.7em — each a fixed box that scrolls inside
+itself, and the strip hands each **two boxes' worth** (`rail.js`'s `SLOTS`:
+12, 12, 20), so the word a person expected is a scroll away and never
+simply gone (FEEL-8); detent rows 1.9em always rendered
 (the Words row 2.4em — the bar above holds its height for every word,
 every mode, and no word at all);
 histogram always 48 bars (an empty clock is an empty strip, same height);
@@ -370,7 +396,14 @@ is *shown* on a narrow sheet, not a third mode, and the toolbar (and its
 **Response** (items 2, 5): every `pick`/`tune`/`drop`/type/drag hits the
 engine synchronously — grid, counts, histogram, detents, tree repaint in the
 same frame. The only debounces left: the PATCH (800 ms), the members ask
-(~300 ms), the marks/facts re-pull on pings.
+(~300 ms), the marks/facts re-pull on pings. And the filing poll **yields**:
+it asks no sooner than 5 s after any lanli ask — its own included — because
+the door refills one view every five seconds (`slepau/lanli/src/serve.rs`'s
+relaxed tier) and the poll is the one asker here that is a courtesy (the
+owner's log holds 231 refusals on `/lanli/stats` alone; FEEL-9's walk was
+refused 8 s after a typed ask). A typed word, a walk and the rail's tones
+all outrank it — `lanli.js`'s `POLL_YIELD_MS` is the number, `Bucket.spend`
+the beat it reads.
 
 **The rest of §1.8, all in scope**: distinct lenses per strip (`person`,
 `shelf`, `strength`, `token`, `word` join `date`/`kind`/`arrival`/`meaning`;

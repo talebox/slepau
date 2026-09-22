@@ -692,6 +692,22 @@ test("the slot counts are fixed, so a strip never grows under a finger", () => {
 	assert.equal(BUCKETS, 48, "the histogram is always 48 bars")
 })
 
+// FEEL-8 — a vocabulary row hands its box twice what the box shows, so the
+// word that is below the fold is scrollable-to instead of gone. The box's
+// own height and scrolling are CSS (`Rail.svelte`'s `.row.vocab` etc.); the
+// numbers here are the strip's half of the rule, and the pixel lane holds
+// the boxes.
+test("a vocabulary row hands two boxes' worth, and the box shows one", () => {
+	// 6.4em of 1.85em rows + 0.3em gaps: three rows of two, six chips
+	assert.equal(SLOTS.words, 12, "six in the box, six to scroll to")
+	assert.equal(SLOTS.people, 12)
+	// 10.7em: five rows of two, ten chips
+	assert.equal(SLOTS.places, 20, "ten in the box, ten to scroll to")
+	const rows = Array.from({ length: 50 }, (_, i) => ({ name: `w${i}` }))
+	assert.equal(pin(rows, () => false, SLOTS.words).length, SLOTS.words)
+	assert.equal(pin(rows, () => false, SLOTS.places).length, SLOTS.places)
+})
+
 // ── the count line: the rail's head, and the phone's field bar ───────────
 // `Room.svelte`'s small-screen field pose wears this same line, so the two
 // screens can't drift into two different counts of one question.

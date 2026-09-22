@@ -46,9 +46,9 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
   | kind | treatment | who |
   |---|---|---|
   | a **view tab** | a segment of the bar's own bottom rule — 2px `--selection` underline when it is the question you are looking at, bold and bright; never a box | Library · saved views |
-  | a **place to go** | the same word at the same height, no underline ever; bold and bright when you are there | Albums · Attic · ⋯ |
+  | a **place to go** | the same size and baseline as the rest, in an action's box without its border — no underline ever; bold, bright and grounded when you are there | Albums · Attic · ⋯ |
   | an **action** | a bordered pill, glyph and word at one size | Biggest · Search |
-  | the **✎** / **`+`** | a 1.6em/1.8em box of its own — the ✎ inside the active tab (the one control inside a control, it toggles build/browse), `+` at the tabs' tail so it can't read as part of the last tab's name | the active tab · new view |
+  | the **pencil** / **`+`** | a 1.6em/1.8em box of its own — the pencil inside the active tab (the one control inside a control, it toggles build/browse), `+` at the tabs' tail so it can't read as part of the last tab's name. The pencil is **drawn** (an SVG path), not the ✎ dingbat: U+270E falls back to whatever the reader's system has, and the owner's crop caught it as a paperclip | the active tab · new view |
 
   The active tab's underline is a segment of the toolbar's own border
   (`padding-bottom: 0`, all four rooms), not a line floating above it. At

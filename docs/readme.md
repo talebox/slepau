@@ -80,6 +80,7 @@ Kinds used below:
 | `ui/federation.md` | ui | the map and the morph. Built; the map rides the tour (not the solo state), the guest-door still has no page mounting it, and the `app stack --bundled` webview validation is owed. |
 | `ui/interiors.md` | ui | what each island is like inside. Partly built. |
 | `ui/vreji.md` | ui | the caretaker's room: the recording rulebook and the readers. Built. |
+| `ui/audit_apps.md` | report | the non-kurji surfaces, audited 2026-09-21 at `87cf49bb`: chunk's note editor throws on open, tavla's ✕ has no guard, zarci's checkout is fiction; vreji is sound. |
 | `ui/atlas.md` | — | **generated** by `atlas render`; never hand-edit. |
 
 ## Stories

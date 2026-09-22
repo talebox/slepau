@@ -135,7 +135,7 @@
 	 * hasn't got one is not this build's contract: `Tabs.svelte` re-asks,
 	 * and nothing here invents or promotes a view. */
 	const list$ = db.subscribeTo("views", { request_on: "subscription" });
-	$: home = home_of(Array.isArray($list$) ? $list$ : undefined);
+	$: home_view = home_of(Array.isArray($list$) ? $list$ : undefined);
 
 	let route_id = null;
 	/** What this instance has already synced — `v:<id>`, `new` or `home?`
@@ -146,8 +146,8 @@
 	 * yet. The screen is a spinner meanwhile, never the `+` scratch. */
 	let home_pending = false;
 
-	$: sync_route(id ?? null, scratch, home);
-	function sync_route(rid, scr, home) {
+	$: sync_route(id ?? null, scratch, home_view);
+	function sync_route(rid, scr, home_view) {
 		flush_patch();
 		// The `+` scratch (`BASE/new`): `view_id$ === null` means exactly
 		// this and nothing else now (`docs/room.md` §1) — nothing is
@@ -166,7 +166,7 @@
 		}
 		// The bare route is the home view's own address; a saved id never
 		// waits for anything.
-		const wanted = rid ?? home?.id ?? null;
+		const wanted = rid ?? home_view?.id ?? null;
 		if (!wanted) {
 			if (synced === "home?") return;
 			synced = "home?";

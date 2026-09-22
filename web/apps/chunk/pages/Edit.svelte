@@ -193,6 +193,12 @@
 		if (id) {
 			update_value_hastly(() => window.history.back());
 		} else if ($editing_id$) {
+			// **The last word before leaving.** A keystroke's save is debounced
+			// half a second and the editor that holds it unmounts with
+			// `$editing_id$` — so flush first, for the field editor and the
+			// textarea alike. Without it, closing the overlay within half a
+			// second of typing dropped those words on the floor.
+			update_value_hastly();
 			$editing_id$ = undefined;
 			db.maybe_request_views();
 		}
@@ -241,6 +247,8 @@
 		if (id) {
 			update_value_hastly(() => navigate(to));
 		} else {
+			// The overlay route change drops the editor too: same flush as close
+			update_value_hastly();
 			$editing_id$ = undefined;
 			navigate(to);
 		}

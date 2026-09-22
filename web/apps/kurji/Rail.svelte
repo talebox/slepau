@@ -516,7 +516,7 @@
 				<span
 					class="tok"
 					class:pick={strip.words.correlation?.key === t.key}
-					class:bar={t.mode === "bar"}
+					class:barword={t.mode === "bar"}
 					role="group"
 					on:mouseenter={tok_in(t)}
 					on:mouseleave={() => on_lens(words_lens)}
@@ -1288,8 +1288,10 @@
 		display: inline-flex;
 		align-items: center;
 		height: 1.65em;
-		/* the kept words are what give way to the input's floor */
-		min-width: 0;
+		/* the kept words are what give way to the input's floor — the label
+		   ellipsizes, but never past its ×: a word a person kept has to stay
+		   removable (`.tx` below never shrinks either) */
+		min-width: 1.1em;
 		overflow: hidden;
 		border-radius: 3px;
 		background: color-mix(in srgb, var(--sc) 20%, transparent);
@@ -1297,7 +1299,12 @@
 	}
 	/* `pick`, not `sel` — `.sel` is the histogram's absolutely-positioned
 	   selection band, and a bare class name in a component this size is
-	   a landmine: the token spent an afternoon floating over the h3 */
+	   a landmine: the token spent an afternoon floating over the h3.
+	   `barword`, not `bar`, for the same reason (found 2026-09-23): a `bar`
+	   here matched the histogram's own `.bar` rule — `flex: 1`, `opacity:
+	   .3`, `border-radius: 1px 1px 0 0`, `pointer-events: none` — so a word
+	   on the bar side stretched to half the row, dimmed, and could not be
+	   pressed at all (FEEL-6's row). */
 	.tok.pick {
 		background: color-mix(in srgb, var(--sc) 36%, transparent);
 		box-shadow: inset 0 0 0 1px var(--sc);
@@ -1305,10 +1312,10 @@
 	/* a word on the bar side wears the strip's own underline, so a glance
 	   at the ask field says which words are correlations and which are the
 	   librarian's own words. The row says the rest. */
-	.tok.bar {
+	.tok.barword {
 		box-shadow: inset 0 -2px 0 0 color-mix(in srgb, var(--sc) 75%, transparent);
 	}
-	.tok.bar.pick {
+	.tok.barword.pick {
 		box-shadow:
 			inset 0 0 0 1px var(--sc),
 			inset 0 -2px 0 0 color-mix(in srgb, var(--sc) 75%, transparent);

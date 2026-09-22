@@ -200,6 +200,10 @@ const measure_js = `(() => {
 			scrollH: el.scrollHeight,
 			clientH: el.clientHeight,
 			overflowX: cs.overflowX,
+			// does this thing take the hand? A control that says none is a
+			// control nobody can press (a class collision did exactly that to
+			// the ask row's bar-side words)
+			pointerEvents: cs.pointerEvents,
 			textOverflow: cs.textOverflow,
 			// the bar's one grammar is a claim about type, not just boxes
 			fontSize: cs.fontSize,
@@ -294,8 +298,10 @@ const measure_js = `(() => {
  *   kept    Enter keeps the word: the ask row holds a chip of its own, and
  *           every row under it must keep the slot it had (`docs/room.md`
  *           §4's stillness — the row that grew under the hand)
- *   kept2   two kept words: the state the row used to wrap in and grow, so
- *           the strips below it moved; one line, always
+ *   kept2   two kept words: still one line, the input keeping its floor
+ *   kept3   three kept words: the state the row used to wrap in and grow
+ *           (the audit's own `ask3` pose), so the strips below it moved;
+ *           one line, always, and nothing under the row changes its y
  *   field   (≤56em) the rail's ▤ switched poses: the field with its one-line bar
  *
  * A size where the rail is at its narrowest (`--sizes 1100x800`: the grid
@@ -381,6 +387,27 @@ async function drive(page, size, shoot) {
 	await page.waitFor(`document.querySelectorAll(".rail .ask .tok").length === 2`, "the second kept word")
 	await page.settle()
 	await shoot("kept2", size)
+
+	// A third: the audit's own `ask3` pose (two kept, a third landing), the
+	// state the old row wrapped in and grew by a line — the strips below it
+	// moved with it. The rule is the same one line.
+	await page.eval(`(() => {
+		const el = document.querySelector(".rail .ask .qin")
+		el.focus()
+		el.value = "sunday"
+		el.dispatchEvent(new Event("input", { bubbles: true }))
+		return true
+	})()`)
+	await sleep(200)
+	await page.eval(`(() => {
+		const el = document.querySelector(".rail .ask .qin")
+		el.focus()
+		el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+		return true
+	})()`)
+	await page.waitFor(`document.querySelectorAll(".rail .ask .tok").length === 3`, "the third kept word")
+	await page.settle()
+	await shoot("kept3", size)
 
 	if (size.phone) {
 		await page.click(".rail .head .pose") // the rail's ▤: pane -> field

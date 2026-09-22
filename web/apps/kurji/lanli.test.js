@@ -1,5 +1,6 @@
 import test from "node:test"
 import assert from "node:assert"
+import { createServer } from "node:http"
 import {
 	Bucket,
 	REFUSED_FLOOR_MS,
@@ -114,4 +115,45 @@ test("the busy line's poll yields to the lightbox and to a refusal", () => {
 	assert.equal(may_poll(b, false), false)
 	t += 1
 	assert.equal(may_poll(b, false), true)
+})
+
+test("a real 429 paces the real door: one request, silence for the hint, then one more", async () => {
+	// The whole chain, wire to bucket: `fetchE`'s rejection (sentence, status
+	// and headers), `paced`, and the wait the server itself named. The count
+	// here is requests arriving at the door, not calls into a fake.
+	const seen = []
+	const { fetchE } = await import("../../common/utils/network.ts")
+	const server = createServer((req, res) => {
+		seen.push(req.url)
+		res.writeHead(429, { "retry-after": "2", "content-type": "text/plain" })
+		res.end("slow down")
+	})
+	await new Promise((r) => server.listen(0, "127.0.0.1", r))
+	const url = `http://127.0.0.1:${server.address().port}/lanli/about`
+	let t = 0
+	const bucket = new Bucket(() => t)
+	const door = paced(bucket, (b3) => fetchE(url, { query: { b3 } }).then((r) => r.json()))
+	try {
+		await rejects(door("b3a"), (e) => {
+			assert.equal(is_refusal(e), true)
+			assert.equal(e.status, 429)
+			assert.equal(wait_ms_of(e), 2000)
+		})
+		assert.deepEqual(seen, ["/lanli/about?b3=b3a"])
+		// Held for the server's own two seconds: the next asks never leave,
+		// and the wait they carry is what is left of it
+		await rejects(door("b3b"), (e) => assert.equal(wait_ms_of(e), 2000))
+		t += 1999
+		await rejects(door("b3b"), (e) => assert.equal(wait_ms_of(e), 1))
+		assert.deepEqual(seen, ["/lanli/about?b3=b3a"])
+		// The hint is out: the door is asked again, and refused again
+		t += 1
+		await rejects(door("b3c"), () => {})
+		assert.deepEqual(seen, ["/lanli/about?b3=b3a", "/lanli/about?b3=b3c"])
+	} finally {
+		// `fetch` holds the connection open; a plain `close()` would wait for
+		// it and wedge the test process
+		server.closeAllConnections()
+		server.close()
+	}
 })

@@ -1410,7 +1410,7 @@ answers one view per 5 s with a burst of 30 (`slepau/lanli/src/serve.rs`,
 the relaxed tier — the bucket every view of that service shares, the
 busy-box `/lanli/stats` poll included), so a few seconds of walking emptied
 it. Fixed by adopting the live view at the turn: `with_live` in
-`viewer.js`, used by `Details.svelte`'s `turn`, and `viewer.test.js` goes
+`viewer.js` (now `Walker.turn`), and `viewer.test.js` goes
 red if the adoption ever becomes a copy. A walk now owes only its *new*
 neighbour's asks.
 
@@ -1446,15 +1446,17 @@ choreography, moved into `viewer.js` for exactly this — against counting
 doors. "one walk = one ask per item, prefetch and live refresh included"
 goes red if the turn stops adopting the live view; "while the librarian is
 refusing: no prefetch, no re-ask" goes red if `Walker.ahead` loses its
-bucket gate. What does not exist yet is a **real request count** — one walk
-in a browser, counted off the wire. It wants lane 3 (`docs/app_testing.md`,
-still a plan): lanes 1 and 2 stop below the Svelte component, and a lane's
-stack cannot provoke the refusal anyway — `stack up` runs no lanli in its
-per-service shape and sets `RATE_LIMIT_FACTOR=1000` (`scripts/stack.nu`),
-lifting the very limiter the count is about. Until lane 3 exists, the
-per-walk wire count is covered by machinery (`Walker`, `lanli.js`,
-`fetchE`) and not by a test that watches a request go out; this paragraph
-is where that test goes.
+bucket gate. `lanli.test.js` also watches a real 429 arrive over a real
+socket: one request, then silence for exactly the hint the server named,
+then one more. What does not exist yet is that count one level up — a real
+walk in a browser, its requests counted off the wire. It wants lane 3
+(`docs/app_testing.md`, still a plan): lanes 1 and 2 stop below the Svelte
+component, and a lane's stack cannot provoke the refusal anyway — `stack
+up` runs no lanli in its per-service shape and sets
+`RATE_LIMIT_FACTOR=1000` (`scripts/stack.nu`), lifting the very limiter the
+count is about. Until lane 3 exists, the per-walk wire count is covered by
+machinery (`Walker`, `lanli.js`, `fetchE`) and not by a test that watches a
+walk's requests go out; this paragraph is where that test goes.
 
 **What died with the plan, deliberately.** The wave-by-wave execution
 notes — write sets, agent briefs, per-item APIs, the tracking table —

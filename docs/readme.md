@@ -82,7 +82,8 @@ Kinds used below:
 | `ui/audit_views.md` | report | kurji's room — the Library and the dacru seam: a read-only audit, ranked defects K1–K10, each with the fix's shape. Read before touching the room; the fixes are owed. |
 | `ui/vreji.md` | ui | the caretaker's room: the recording rulebook and the readers. Built. |
 | `ui/audit_shell.md` | report | the shell audited 2026-09-21: the frame, the door, the cross-island trip, the promises' user-visible faces — SHELL-1–12 ranked, the top five drilled to brief depth. |
-| `ui/audit_librarian.md` | report | the librarian audit (2026-09-22): the kurji × lanli seam — the filing line's trigger, two counts of one population, "Places" as labels, told vs derived. |
+| `ui/audit_librarian.md` | report | the librarian audit (2026-09-21): the kurji × lanli seam — the filing line's trigger, two counts of one population, "Places" as labels, told vs derived. |
+| `ui/audit_kurji.md` | report | the kurji read side audited 2026-09-21 (grid, walk, lightbox, other rooms, the states a real box produces): 17 ranked findings, the top five drilled. K1's lie — a failed read rendered as a deletion — is the first fix. |
 | `ui/atlas.md` | — | **generated** by `atlas render`; never hand-edit. |
 
 ## Stories

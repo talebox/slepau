@@ -13,7 +13,8 @@ record) and `test app` exports `TALEBOX_ROOT`/`TALEBOX_RECORD`; no URL is
 handed to the shell, and the weathered shell takes the shim's road as the
 invite's `at` before any scenario runs. **Lane 3 — pixels — has its harness
 and still asserts nothing** (`web/e2e/pixels/`, built 2026-09-21:
-screenshots and a `measurements.json` by hand, no `test pixels` entry), and
+screenshots and a `measurements.json` by hand, no `test pixels` entry; it
+refuses a room it could not seed — a precondition, not a finding), and
 the *webview engine* differences (the asset protocol,
 `tauri://localhost` storage, wry's `pushState`) stay outside every lane:
 only `app run --bundled` on a real device can speak to them. The rest of
@@ -160,7 +161,9 @@ engine.
 `web/e2e/pixels/{shoot.mjs,cdp.mjs}` is a dependency-free harness — Node 22's
 `fetch`/`WebSocket` over the system chromium's DevTools protocol, no
 lockfile (Playwright, this section's choice while it was a plan, was dropped
-for the ~200-line client). From the repo root a person types:
+for the ~200-line client). It refuses a room it could not seed (the corpus
+below is a precondition, not a layout finding) and otherwise asserts nothing.
+From the repo root a person types:
 
     node web/e2e/pixels/shoot.mjs
 

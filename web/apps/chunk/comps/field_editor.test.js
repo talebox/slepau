@@ -174,3 +174,37 @@ test("the seeded editor retires the draft the box has answered for", () => {
 		"a view for this note retires this note's draft",
 	)
 })
+
+test("the phone is told not to guess at either editable field", () => {
+	// The raw textarea has carried both attributes since forever
+	// (`Edit.svelte`); the field editor — the one the phone gets — carried
+	// neither, and a soft keyboard capitalising "the words" is the one phone
+	// defect on these controls that needs no measurement (the audit's CH-4).
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	globalThis.__field_editor_answered = []
+	const html = render({ id: ID, seed: seed() })
+	const tags = [
+		/<input[^>]*class="title[^"]*"[^>]*>/.exec(html)?.[0],
+		/<textarea[^>]*class="body[^"]*"[^>]*>/.exec(html)?.[0],
+	]
+	for (const tag of tags) {
+		assert.ok(tag, "the control is rendered")
+		assert.match(tag, /autocapitalize="off"/)
+		assert.match(tag, /autocorrect="off"/)
+	}
+})
+
+test("both editable controls are bound, not written back by hand", () => {
+	// The caret itself has no lane here — chromium measures no jump for the
+	// identical write, and WebKit, the engine the phone and the app use, is
+	// not on this machine (the audit, sections 2.3 and 8) — so the pin is the
+	// shape the audit asked for: `bind:value` on both controls, which compiles
+	// to `set_input_value` and the binding's own handler.
+	const { js } = compile(
+		readFileSync(new URL("./FieldEditor.svelte", import.meta.url), "utf8"),
+		{ generate: "dom", filename: "FieldEditor.svelte" },
+	)
+	assert.match(js.code, /set_input_value\(input, \/\*fields\*\/ ctx\[\d+\]\.title\)/)
+	assert.match(js.code, /set_input_value\(textarea, \/\*fields\*\/ ctx\[\d+\]\.body\)/)
+	assert.match(js.code, /fields\.body = this\.value/)
+})

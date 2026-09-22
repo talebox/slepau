@@ -40,8 +40,10 @@
 	 * **The fields the editor holds.** Exported because `Edit.svelte`'s
 	 * preview binds them: a `bind:` to a name the child never exports is a
 	 * silent no-op, and that is exactly why the right pane never followed the
-	 * editor (the 2026-09-23 audit, CH-2). Assigned, never mutated in place —
-	 * a mutation moves the object without telling the parent bound to it.
+	 * editor (the 2026-09-23 audit, CH-2). Its edits assign a whole new object
+	 * (or go through a `bind:`, which invalidates the variable for the parent
+	 * bound to it) — never a bare field write, which would move the object
+	 * without telling the parent that reads it.
 	 */
 	export let fields = seed ?? { title: "", body: "", parents: [] };
 
@@ -292,16 +294,24 @@
 </script>
 
 <div class="fields">
+	<!-- Both editable controls are `bind:value`, and both tell the phone not
+	     to guess: the raw textarea has said `autocapitalize`/`autocorrect`
+	     off since forever (`Edit.svelte`), and the field editor — the one
+	     the phone gets — said neither. The caret jump the owner reported
+	     could not be reproduced: chromium 152 keeps the caret through the
+	     identical write (2026-09-23 audit, sections 2.3 and 8), and WebKit —
+	     the phone's and the app's engine — is not on this machine. So
+	     this is the shape the audit asked for, not a claimed fix for a
+	     symptom nobody measured. -->
 	<input
 		class="title"
 		type="text"
 		placeholder="Title"
 		spellcheck="false"
-		value={fields.title}
-		on:input={(e) => {
-			fields = { ...fields, title: e.target.value };
-			touched();
-		}}
+		autocapitalize="off"
+		autocorrect="off"
+		bind:value={fields.title}
+		on:input={touched}
 	/>
 
 	<div class="chips">
@@ -354,11 +364,10 @@
 		class="body"
 		placeholder="Write it down…"
 		spellcheck="false"
-		value={fields.body}
-		on:input={(e) => {
-			fields = { ...fields, body: e.target.value };
-			touched();
-		}}
+		autocapitalize="off"
+		autocorrect="off"
+		bind:value={fields.body}
+		on:input={touched}
 	/>
 </div>
 

@@ -4,10 +4,10 @@
 > 2026-09-21). This is the record of the client core and the app: the
 > store, the boot ladder, the record cache, dialing and failover,
 > sessions, and the app's key-first shell.** `test e2e` and `test app`
-> are green on the merged tree. What is owed in this lane is the
-> *install* proof — G5's `--bundled` webview lane (`docs/app_testing.md`;
-> `docs/timeline.md` §2) — and the full `test fed` run, owed globally
-> (`docs/testing.md`'s two-node row). `docs/family.md` and
+> are green on the merged tree — and so is the full `test fed` run, green
+> 2026-09-22 (62 checks; `docs/testing.md`'s two-node row). What is owed
+> in this lane is the *install* proof — G5's `--bundled` webview lane
+> (`docs/app_testing.md`; `docs/timeline.md` §2). `docs/family.md` and
 > `docs/replication.md` are the design of record; `docs/family_directory.md`
 > owns `/f/<key>`'s inside — this doc names only the seams it consumes.
 > `docs/best_practices.md` binds every change: one writer per file, one

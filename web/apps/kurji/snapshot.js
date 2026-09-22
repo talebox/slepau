@@ -21,11 +21,17 @@
  *   which ignores the detent — one ask serves every floor, the engine
  *   cuts locally exactly as the server's `answered` does. `null` in
  *   `snap.sets` means asked and in flight: `need_sets` won't ask twice.
+ *   It rides the island's one bucket (`lanli.js`): while the door is
+ *   refusing the ask never leaves, and its refusal holds every lanli ask
+ *   for the wait the server named — a typed word must not spend what a
+ *   walk's `/lanli/about` needs (the dev log, 22/Sep: 9 typed asks in
+ *   4 s, the 9th refused, then the walk's ask refused 8 s later).
  *
  * Debounces and ping wiring are the components' job; this module only
  * knows how to pull and fold. The folds are exported pure so `node
  * --test` can hold them without a network.
  */
+import { lanli, paced } from "./lanli.js"
 import { filter_key, filter_name, make_filter } from "./views.js"
 
 // The network layer, loaded only when a door is actually called —
@@ -217,35 +223,76 @@ const lanli_clause = (f) =>
 	f.type === "near" ? { near: f.value } : { [f.type]: filter_name(f), min: 0.01 }
 
 /**
+ * `POST /lanli/members`, through the island's one bucket (`lanli.js`):
+ * every view of the service draws on one per-IP bucket in the server too
+ * (`slepau/lanli/src/serve.rs`, the relaxed tier), so the settling asks a
+ * typed question makes must not spend what a walk's `/lanli/about`
+ * needs. While the bucket is closed this door refuses on the spot — the
+ * ask never leaves the client — and a 429 holds every lanli ask for the
+ * wait the server named.
+ *
+ * `ask_sets` takes the ask as its third argument (defaulting to this
+ * door), so `node --test` can count asks without a wire —
+ * `walk_places`'s `get_page` precedent.
+ */
+export const ask_members = paced(lanli, async (body) => {
+	const { fetchJson } = await net()
+	return fetchJson("/lanli/members", { quiet: true, body }).then((v) => v.json())
+})
+
+/**
  * Ask the librarian for the sets and fold the answer in: a new snap per
  * step — first with each key marked `null` (in flight, visible to any
  * concurrent `need_sets` through the cache), then with the landed
  * `Map<id, score>`s. A failed ask un-marks the keys so the next
  * keystroke can ask again, and rethrows.
+ *
+ * The mark and the landing each work from the module cache at their own
+ * moment, never from the `snap` the caller read (`cached() ?? snap`): a
+ * members ask takes hundreds of ms, and a re-pull, another word's answer
+ * or a reverted refusal can land in between. Spreading the stale `asking`
+ * snap back would rewind all of them — the running dev log shows the
+ * shape: a landed `horse` un-landed by a slower `hor`'s answer, so the
+ * room asked `horse` a second time.
+ *
+ * A key that already has an answer when this one lands is a superseded
+ * ask — a set is a pure function of the filter, so the newer answer is
+ * the same set, and this one changes nothing, not even the snap's
+ * identity.
  */
-export async function ask_sets(snap, filters) {
+export async function ask_sets(snap, filters, ask = ask_members) {
 	if (!filters?.length) return snap
 	const keys = filters.map((f) => filter_key(f))
-	const marked = new Map(snap.sets)
+	const base = cached() ?? snap
+	const marked = new Map(base.sets)
 	for (const key of keys) marked.set(key, null)
-	const asking = prime({ ...snap, sets: marked })
+	const asking = prime({ ...base, sets: marked })
 	try {
-		const { fetchJson } = await net()
-		const answer = await fetchJson("/lanli/members", {
-			quiet: true,
-			body: { filters: filters.map(lanli_clause) },
-		}).then((v) => v.json())
-		const landed = new Map(asking.sets)
+		const answer = await ask({ filters: filters.map(lanli_clause) })
+		const cur = cached() ?? asking
+		const sets = new Map(cur.sets)
+		let landed = false
 		filters.forEach((f, i) => {
+			const key = keys[i]
+			if (sets.get(key) != null) return
 			const set = new Map()
 			for (const [id, score] of answer?.sets?.[i] ?? []) set.set(id, score)
-			landed.set(keys[i], set)
+			sets.set(key, set)
+			landed = true
 		})
-		return prime({ ...asking, sets: landed })
+		return landed ? prime({ ...cur, sets }) : cur
 	} catch (err) {
-		const reverted = new Map(asking.sets)
-		for (const key of keys) reverted.delete(key)
-		prime({ ...asking, sets: reverted })
+		const cur = cached() ?? asking
+		const sets = new Map(cur.sets)
+		let reverted = false
+		// Only keys still in flight: a key another ask has since landed is
+		// not this refusal's to un-land.
+		for (const key of keys)
+			if (sets.get(key) === null) {
+				sets.delete(key)
+				reverted = true
+			}
+		if (reverted) prime({ ...cur, sets })
 		throw err
 	}
 }

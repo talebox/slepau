@@ -1433,10 +1433,28 @@ from asking into the bucket the last one emptied. Now:
   closes it for the wait the server named (no constant is guessed), a paced
   door refuses on the spot while it is closed — the ask never leaves — and
   `viewer.js`'s `Walker` prefetches no neighbour for the same window. **One
-  bucket**, shared by `Details.svelte`'s walks and `Index.svelte`'s poll,
-  because every view of the service shares one in the server too. The poll
-  also stands down while the lightbox is open: browsing has the bucket, and
-  a busy line frozen mid-count beats a refused walk.
+  bucket**, shared by `Details.svelte`'s walks, `Index.svelte`'s poll and
+  now the question-driven asks, because every view of the service shares
+  one in the server too. The poll also stands down while the lightbox is
+  open: browsing has the bucket, and a busy line frozen mid-count beats a
+  refused walk.
+- **The typed asks ride it too (2026-09-22).** The last hole was the asks a
+  typed question makes: `snapshot.js`'s `POST /lanli/members` (the settling
+  set behind the Words tail and every chosen text/near pill) and
+  `anchors.js`'s `POST /lanli/colours` (the rail's word tones) called
+  `fetchJson` alone — no bucket, no refusal. The dev log's own sequence:
+  nine `/lanli/members` asks in four seconds of typing (08:40:49–08:40:52,
+  up to three in one second — the room's debounce is leading-edge + 300 ms
+  trailing), the ninth refused at 08:40:52, then the lightbox's
+  `/lanli/about` refused at 08:41:00. Now a held bucket means the ask never
+  leaves the client at all, and a refusal of *any* ask — typed or walked —
+  holds every other for the wait the server named, so the words keep their
+  honest settling state instead of spending the walk's tokens. The debounce
+  stays the room's own ~300 ms, and a word is asked once because a landed
+  set is never asked again; an answer that lands after the question moved
+  folds into the live cache rather than rewinding it (`snapshot.js`'s
+  `ask_sets`, whose marks and landings read `cached()` at their own
+  moment).
 - A refusal is not silence in the inspector, and the voice rule is pinned
   both in the code and here: a *missing* lanli is silence (the box was never
   asked to have one — `Index.svelte`); a *refusing* one owes one quiet line
@@ -1503,7 +1521,15 @@ goes red if the turn stops adopting the live view; "while the librarian is
 refusing: no prefetch, no re-ask" goes red if `Walker.ahead` loses its
 bucket gate. `lanli.test.js` also watches a real 429 arrive over a real
 socket: one request, then silence for exactly the hint the server named,
-then one more. What does not exist yet is that count one level up — a real
+then one more. The typed asks' count is pinned the same way
+(`snapshot.test.js`, `anchors.test.js`, 2026-09-22): a held bucket means
+the ask never leaves; a refusal sets the hold to the server's number; an
+answer that lands after the question moved — or after another ask already
+landed its word — changes nothing; the room's debounce asks a settled word
+once; and the word tones do not leave while the door refuses. Each goes
+red under its mutation, and the real `/lanli/members` / `/lanli/colours`
+doors are checked against the island's singleton bucket rather than a
+fake. What does not exist yet is that count one level up — a real
 walk in a browser, its requests counted off the wire. It wants lane 3
 (`docs/app_testing.md`, still a plan): lanes 1 and 2 stop below the Svelte
 component, and a lane's stack cannot provoke the refusal anyway — `stack

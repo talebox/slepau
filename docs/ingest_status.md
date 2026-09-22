@@ -1,6 +1,10 @@
 # Ingest status — one card per run
 
-> **Status: plan, 2026-09-22.** Nothing here is built. It answers the
+> **Status: phase 1 built, 2026-09-23.** The web card (two-lane bar, 60 s
+> of silence) and the Rust half (the run view on `facts/mine`'s first
+> page, the plan riding `X-Batch`) are on `master`; phase 2 (the small
+> door) and phase 3 (the receipt) are not. The honest open ends are at
+> the bottom of §6's phase 1. It answers the
 > owner's question — how does a person see an ingest from `dacru`
 > happening, live — and it names what cannot honestly be shown: a
 > *percentage* is not one of the things this box knows. Read beside
@@ -401,8 +405,25 @@ run's identity, drawn where a fact that must be read already goes.*
   by `node --test` rather than by a template.
 - **Risk.** `facts_mine` is load-bearing and cost-pinned; the new field
   must be optional, absent-able and page-one-only, and the fold must
-  leave an old snap alone. The windowed fold must not cost more than the
-  `.count()` it replaces. Quieting `ingest/` removes today's only
+  leave an old snap alone.
+- **Measured, 2026-09-23.** The fold is **not** free: at 200k records an
+  ignored test (`the_run_fold_stays_within_the_count_it_replaced`) has
+  `count` at ≈ 5.8–7.0 ms and the fold at ≈ 11.7–14.9 ms, roughly 2× in
+  a **debug** binary — the same single pass, but an arrival look-up and
+  integer adds that a release build inlines away. The assertion allows
+  4× + 50 ms, so it passes; the claim worth keeping honest is *"the same
+  pass, no second corpus pass"*, not "no more than the count".
+- **Where the plan lives** (the implementer's call, §5): the box has no
+  run table, so the two numbers are one whole-restated JSON map under a
+  new spine key `K_INGEST_PLANS` (`slepau/kurji/src/db/plans.rs`),
+  written once per run, pruned at two run windows, mirrored in memory
+  like the views. Not a file, not a sidecar — the spine is the truth.
+- **Still owed, phase 1, 2026-09-23.** `slepau/talebox/tests/it/takeout.rs`
+  asserts `arriving == 0` on its `facts_mine` answer and now also sees a
+  run row; an end-to-end cell that a plan really rides the door
+  (`slepau/talebox/tests/it/ingest.rs`) is unwritten; and the plan-store
+  round trip through export/import is seeded in `populated_box` but not
+  yet pinned by its own assertion. Quieting `ingest/` removes today's only
   visible signal — acceptable only because the card replaces it (an
   older client stops ticking and shows nothing; name that trade when
   shipping). The card's words are new user-facing copy; the repo has a

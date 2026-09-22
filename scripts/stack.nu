@@ -22,6 +22,13 @@ export def lanes []: nothing -> record {
 	{
 		dev: {home: ".tmp/run", run: ".tmp/run", ports: "dev"}
 		stack: {home: ".tmp/app_stack", run: ".tmp/app_stack/logs", ports: "stack"}
+		# The pixels lane (`web/e2e/pixels/shoot.mjs`) raises its stack at the
+		# **main checkout's** `.tmp/pixels/stack` — resolved from git, so the
+		# evidence and a reaped worktree's stack both outlive the worktree
+		# that ran it. Registered here for the second half of that: a stack a
+		# `.mush/wt/N` left behind is `dev status --all`/`dev down --all`
+		# from the main checkout, and nothing else would know its pidfiles.
+		pixels: {home: ".tmp/pixels/stack", run: ".tmp/pixels/stack/logs", ports: "stack"}
 		# `test e2e` and `test app` run on the stack lane's ports, each in its
 		# own directory so an interrupted suite can't poison `app stack`.
 		e2e: {home: ".tmp/e2e", run: ".tmp/e2e/logs", ports: "stack"}

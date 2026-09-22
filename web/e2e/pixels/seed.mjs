@@ -248,12 +248,28 @@ export async function seed({ base, token, word = WORD, log = console.log }) {
 	)
 
 	// The bar's own question, at the door the island asks it of: every
-	// positive cosine for the word, literal lifts included.
-	const answer = await json_at(base, token, "/lanli/members", {
-		method: "POST",
-		body: { filters: [{ near: { seed: { type: "word", value: word }, threshold: 0 } }] },
-	})
-	const set = answer?.sets?.[0] ?? []
+	// positive cosine for the word, literal lifts included. Asked until two
+	// answers agree — a set that is still moving is not ground to shoot from,
+	// and the run that first showed this asked once and read 10 where the
+	// island's later ask found 11.
+	const ask = () =>
+		json_at(base, token, "/lanli/members", {
+			method: "POST",
+			body: {
+				filters: [{ near: { seed: { type: "word", value: word }, threshold: 0 } }],
+			},
+		}).then((answer) => answer?.sets?.[0] ?? [])
+	let set = []
+	let was = null
+	const until = Date.now() + 30_000
+	for (;;) {
+		set = await ask()
+		const now = set.map(([id, s]) => `${id}:${s}`).join(" ")
+		if (set.length && now === was) break
+		if (Date.now() > until) break
+		was = now
+		await sleep(750)
+	}
 	if (!set.length)
 		throw new Error(
 			`the librarian scored nothing for '${word}' — the corpus landed but the bar ` +

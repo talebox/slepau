@@ -53,6 +53,10 @@ export async function mount_with(host, entry, load, { root, announce, online, re
 	// After the await, as the palette always has been: the tilt belongs to the
 	// island you are about to see, not to a lazy import you are still waiting on.
 	announce(entry);
+	// The host may already carry `shell.html`'s cold-link line (SHELL-9), and
+	// svelte appends to `target` rather than replacing it — so the standing
+	// content goes first. `strand()` below does the same, for the same reason.
+	host.replaceChildren();
 	const instance = root(mod);
 	return { entry, destroy: () => instance.$destroy() };
 }

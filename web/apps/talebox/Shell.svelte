@@ -41,6 +41,7 @@
 	import Gears from "@comps/Gears.svelte";
 	import Atoms from "@comps/Atoms.svelte";
 	import Search from "@comps/Search.svelte";
+	import Identity from "@comps/Identity.svelte";
 	import { DIALECTS } from "@utils/atoms";
 	import { island$, search_sources } from "@stores/islands";
 	import { berth$ } from "@stores/chrome";
@@ -259,6 +260,16 @@
 	let searching = false;
 	$: if (searching) close_overlay();
 
+	/**
+	 * While a takeover owns the screen the island behind it is out of the tree:
+	 * `inert` takes it out of the tab order and off the screen reader's map in
+	 * one attribute (docs/ui/audit_shell.md, SHELL-7). The shell has two
+	 * takeovers — the launcher and the search — so this rides both; an island's
+	 * own modal keeps its own books.
+	 */
+	$: if (typeof document !== "undefined")
+		document.getElementById("island")?.toggleAttribute("inert", open || searching);
+
 	// A dive, or a frame-tap home, navigates without closing by history: the
 	// launcher entry stays on the stack on purpose, so Back from wherever you
 	// landed brings the launcher back — that is what "back" means from inside
@@ -323,57 +334,79 @@
 		dive
 		on:dive={on_dive_from_home}
 	/>
-{:else}
-	{#if open}
+{/if}
+
+<!-- The machine: always mounted. On home it is dormant (no chrome, no overlay
+     — just catching a dive); everywhere else it is the chrome and the launcher,
+     and every pose change between them. It owns its transitions; the shell
+     owns the wish.
+
+     SHELL-7: the dialog role is the *whole* takeover. The gears are the
+     launcher's content and they live in `Machine.svelte`, a sibling of the
+     veil — a `role="dialog"` on the backdrop alone announced an empty dialog
+     and left the gears outside it. The wrapper carries the role only while the
+     launcher is up; at rest it is a box-less parent (every child inside is
+     `position: fixed`, so it adds no height and no stacking context). -->
+<div
+	class="takeover"
+	role={open ? "dialog" : undefined}
+	aria-modal={open ? "true" : undefined}
+	aria-label={open ? "Launcher" : undefined}
+>
+	{#if !home && open}
 		<!-- The island, blurred and tinted, and the tap-anywhere dismiss. The
 		     machine plays *above* this layer, so anything that reaches the veil
 		     is a tap on nothing — the one gesture a launcher must have and the
 		     one there is no element to hang it on. -->
-		<!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
+		<!-- svelte-ignore a11y-no-static-element-interactions -->
 		<div
 			class="veil"
 			bind:this={veil}
-			role="dialog"
-			aria-modal="true"
-			aria-label="Launcher"
 			tabindex="-1"
 			on:click={close_overlay}
 			on:keydown={on_key}
 			transition:fade={{ duration: $cover$ ? 0 : bloom }}
 		></div>
 	{/if}
-{/if}
-<!-- The machine: always mounted. On home it is dormant (no chrome, no overlay
-     — just catching a dive); everywhere else it is the chrome and the launcher,
-     and every pose change between them. It owns its transitions; the shell
-     owns the wish. -->
-	<Machine
-	{entry}
-	{open}
-	{home}
-	{safety}
-	{family}
-	berth={$berth$}
-	side={machine_side}
-	sizes={SIZES}
-	frame_href={HOME.prefix}
-	bind:this={machine}
-	on:open={open_overlay}
-	on:close={close_overlay}
-	on:covered={() => (open = false)}
-	on:depart={(e) => (handoff = e.detail)}
-/>
 
-<!-- The search, over the island and under the cover. Sources are read when
-     it opens, so it sees whichever islands this box turned out to carry;
-     `here` is the island on screen, whose hits come first and whose name
-     "Here" means. -->
-<Search
-	bind:open={searching}
-	sources={search_sources}
-	here={entry.name}
-	launcher={open && !home}
-/>
+	<Machine
+		{entry}
+		{open}
+		{home}
+		{safety}
+		{family}
+		berth={$berth$}
+		side={machine_side}
+		sizes={SIZES}
+		frame_href={HOME.prefix}
+		bind:this={machine}
+		on:open={open_overlay}
+		on:close={close_overlay}
+		on:covered={() => (open = false)}
+		on:depart={(e) => (handoff = e.detail)}
+	/>
+
+	{#if !home && open}
+		<!-- SHELL-2: the way out, in the launcher. Identity is one card — home's
+		     first strip, a standalone door's drawer, and here — so "sign out"
+		     is two taps from any island: the corner, then the key. -->
+		<div class="identity"><Identity /></div>
+	{/if}
+
+	<!-- The search, over the island and under the cover. Sources are read when
+	     it opens, so it sees whichever islands this box turned out to carry;
+	     `here` is the island on screen, whose hits come first and whose name
+	     "Here" means. Inside the dialog wrapper because the field it shows
+	     while the launcher is up is the launcher's other control — and its own
+	     `role="dialog"` never meets this one (opening the search closes the
+	     launcher in the same flush). -->
+	<Search
+		bind:open={searching}
+		sources={search_sources}
+		here={entry.name}
+		launcher={open && !home}
+	/>
+</div>
 
 <!-- …and over all of it, the shell's cover (`@stores/cover`), which every
      crossing but the dive swaps behind. Above the machine's raised layer on
@@ -447,6 +480,38 @@
 		.veil {
 			background: var(--background-body);
 		}
+	}
+	/* The dialog's box (SHELL-7). Every child inside is `position: fixed`, so
+	   this adds no height and creates no containing block — a `transform` or a
+	   `fixed` ancestor here would trap Machine's viewport coordinates, and on
+	   home the layers must land in the root at the z each asked for. It exists
+	   to *contain*: one element that wears the dialog role over veil + gears. */
+	.takeover {
+		/* a static box with only fixed children: nothing to declare */
+	}
+	/* SHELL-2: the way out, in the launcher. It shares the corner with the
+	   search field (`Search.svelte`'s .field), one field-height lower — over
+	   the veil, above the machine's raised layer, and after `Machine` in the
+	   DOM so it wins a tie. `pointer-events: auto` is load-bearing: #chrome is
+	   transparent to the pointer by decree (shell.scss) and this card is a
+	   div, so without it a tap on the card's own surface would fall through to
+	   the veil and close the launcher. The runner-up rack side
+	   (`localStorage.machine_side = "right"`) is the one pose this corner does
+	   not clear; it is a reload away and judged by eye. */
+	.identity {
+		position: fixed;
+		top: calc(env(safe-area-inset-top, 0px) + 3.4em);
+		right: calc(env(safe-area-inset-right, 0px) + 0.75em);
+		z-index: 11;
+		pointer-events: auto;
+		width: min(16em, 62vw);
+		max-height: min(60vh, 30em);
+		overflow-y: auto;
+		padding: 0.8em;
+		background: var(--background);
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		box-shadow: 0 8px 24px #0004;
 	}
 	/* The shell's cover. Above the machine's raised layer (11), which is the
 	   only z in this root above the veil — while this is up it is the whole

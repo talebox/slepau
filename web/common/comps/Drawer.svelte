@@ -33,12 +33,13 @@
 	<div class="container fc">
 		<!-- Who you are is the chrome's, and Settings and Sign out go with it:
 		     they are the same in every island, and a drawer is no place to keep
-		     a second answer to them. Behind an app's own door there is no chrome,
-		     so the very same card mounts here instead — once, for every drawer,
-		     so no island has to carry its own copy of this block. -->
+		     a second answer to them. Inside the shell the launcher carries the
+		     card (Shell.svelte); behind an app's own door there is no chrome, so
+		     the very same card mounts here instead — once, for every drawer, so
+		     no island has to carry its own copy of this block. -->
 		{#if !IN_SHELL}
 			<div class="who">
-				<Identity variant="panel" />
+				<Identity />
 			</div>
 		{/if}
 		<slot />

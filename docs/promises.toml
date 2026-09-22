@@ -213,6 +213,7 @@ covers = [
 	"app/src/bridge.test.js",
 	"web/e2e/one_login.test.js",
 	"web/apps/login/view.test.js",
+	"web/apps/talebox/shell.test.js:the way out is live, and the launcher is where an island can reach it (SHELL-2)",
 	"web/e2e/shell.test.js:first run: a typed family key boots, no address",
 	"slepau/talebox/src/web/tests.rs:a_universal_link_to_a_media_id_lands_on_kurjis_face",
 	"slepau/talebox/src/web/tests.rs:a_kind_that_couldnt_be_asked_is_never_read_as_nobody",

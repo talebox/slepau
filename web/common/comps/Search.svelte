@@ -20,6 +20,12 @@
 	 * hit is an ordinary `<a href>` to its universal link: the shell's
 	 * delegator, a middle-click and a new tab all treat it as one, which is
 	 * why Enter *clicks* the active row rather than navigating on its behalf.
+	 *
+	 * **Back closes it.** Opening pushes one history entry and `popstate`
+	 * reads it — the launcher's contract (`Shell.svelte`), copied here
+	 * (docs/ui/audit_shell.md, SHELL-6): on a phone the back gesture *is*
+	 * dismiss, and a takeover that swallows it instead throws you out of the
+	 * island under it.
 	 */
 	import { onDestroy } from "svelte";
 	import Takeover from "./Takeover.svelte";
@@ -84,11 +90,41 @@
 		scope = default_scope(srcs, here);
 		// a query left in the field is re-asked by `settle` below, which runs
 		// in the same flush — no second ask here
+		//
+		// Back closes the takeover, so opening is one history entry deeper —
+		// merged into `history.state`, because an island's router may have put
+		// its own keys there and this must not drop them. Pushed rather than
+		// replaced, so `popstate` below has something to read.
+		try {
+			history.pushState({ ...history.state, search: true }, "", location.href);
+		} catch {
+			// iOS Safari's pushState cap. The overlay still opens; it just
+			// closes by Escape and × rather than by Back.
+		}
 	}
 	function on_close() {
 		tickets.clear();
 		debounce_clear(KEY);
 		pending = false;
+	}
+	/**
+	 * Close in place — Escape, the ×, a hit. The entry stays on the stack; its
+	 * flag is cleared from the current entry, exactly as the launcher clears
+	 * `overlay` (`Shell.svelte`), so a later Back is a real Back rather than a
+	 * close of something already closed.
+	 */
+	function close() {
+		if (!open) return;
+		open = false;
+		if (history.state?.search) {
+			const s = { ...history.state };
+			delete s.search;
+			history.replaceState(s, "", location.href);
+		}
+	}
+	/** …and Back's half: the state it lands on says whether a takeover is up. */
+	function on_pop() {
+		open = !!history.state?.search;
 	}
 	$: if (open && input) {
 		input.focus();
@@ -146,14 +182,14 @@
 		if (open && e.key === "Escape") {
 			e.preventDefault();
 			e.stopPropagation();
-			open = false;
+			close();
 		}
 	}
 
 	onDestroy(on_close);
 </script>
 
-<svelte:window on:keydown={on_window_key} />
+<svelte:window on:keydown={on_window_key} on:popstate={on_pop} />
 
 {#if launcher && !open}
 	<!-- The one control: a field in the launcher, where the bar's on-demand
@@ -207,7 +243,7 @@
 						>
 					</div>
 				{/if}
-				<button type="button" class="close" aria-label="Close" on:click={() => (open = false)}
+				<button type="button" class="close" aria-label="Close" on:click={close}
 					>×</button
 				>
 			</div>
@@ -227,7 +263,7 @@
 								class:active={i === cursor}
 								href={h.href}
 								on:mouseenter={() => (cursor = i)}
-								on:click={() => (open = false)}>{h.title}</a
+								on:click={close}>{h.title}</a
 							>
 						{/each}
 						{#if g.more}

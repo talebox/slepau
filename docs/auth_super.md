@@ -179,7 +179,7 @@ shape is pinned here so the bypass can go now without losing the need.
   `engine/context.rs:52-61` — rename the carried bool here; the gate
   itself moves to super in Part 2 (§10, `assistant.shell`).
 - Web: `web/common/stores/user.ts:31-39` (`user_assert_admin/super`),
-  `web/common/comps/Identity.svelte:125`, `web/apps/auth/Account.svelte:176`,
+  `web/common/comps/Identity.svelte:133`, `web/apps/auth/Account.svelte:176`,
   `Home.svelte:34-38,158,168`, `Users.svelte:26-28`, `Settings.svelte:65`
   and `Users.svelte:437` ("`user`, `admin` and `super` are ours" → "`user`
   and `role`"), `web/apps/talebox/Home.svelte:96`, `Safety.svelte:36-37`.
@@ -527,7 +527,7 @@ admin · super` — `Home.svelte:158` still says `super admin`/`user`), and:
 | surface | member | admin | super |
 |---|---|---|---|
 | gears on Home (`registry.js:26-36,79-85` `requires`) | apps | + auth | + vreji |
-| identity tag (`Identity.svelte:125`, `Account.svelte:176`) | none | `admin` | `super` |
+| identity tag (`Identity.svelte:133`, `Account.svelte:176`) | none | `admin` | `super` |
 | Desk bands | — | Invites (people links), the house line | + Waiting (joins), node invites |
 | Desk doors (`Desk.svelte:264-267`) | — | People, Invites | + Federation, Settings |
 | `/fed` page | — | — | map, inventory, every ceremony |

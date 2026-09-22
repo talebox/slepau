@@ -74,6 +74,8 @@
 			<input
 				bind:value={user}
 				pattern={process.env.REGEX_USERNAME}
+				aria-label="Username"
+				autocomplete="username"
 				placeholder="Pick a username 🙂"
 			/>
 			<span class="error-hint">{process.env.REGEX_USERNAME_HUMAN}</span>
@@ -83,6 +85,8 @@
 			type="password"
 			bind:value={pass}
 			pattern={process.env.REGEX_PASSWORD}
+			aria-label="Password"
+			autocomplete="new-password"
 			placeholder="Password 🔑"
 		/>
 		<span class="error-hint">{process.env.REGEX_PASSWORD_HUMAN}</span>
@@ -90,6 +94,8 @@
 			type="password"
 			bind:value={again}
 			bind:this={again_el}
+			aria-label="Password again"
+			autocomplete="new-password"
 			placeholder="Password again 🔐"
 		/>
 		<span class="error-hint">Doesn't match</span>

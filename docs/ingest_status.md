@@ -46,11 +46,20 @@
    doctrine spends no ambient pixels on status (`docs/ui/chrome.md:275-279`)
    and a fact that needs *reading* arrives as a card (`:290-292`).
 
-**What is not knowable, and stays unsaid.** The run's *plan*. Only the
+**What the box cannot know on its own: the run's *plan*.** Only the
 CLI knows how many files and bytes it set out to send
 (`dacru/src/ingest.rs:244-255`, `dacru/src/send.rs:266-280`); the box only
-ever learns what landed. So the card carries counts and no percentage —
-"N so far", never "N of M".
+ever learns what landed.
+
+**Ruled by the owner, 2026-09-23: a fraction is wanted, and it rides the
+simplest pass-through there is.** The plan goes on the run's *first*
+request — the same call that already mints `X-Batch`
+(`client/src/batch.rs:69-84`) — as two numbers, `files` and `bytes`. No new
+endpoint, no new resource, no stored run state, no status file: one
+addition to machinery that already crosses, forwarded with the run row the
+box already computes. Where a caller cannot say (a mount write, an older
+client, a `watch` cycle that has not re-walked), the same card falls back
+to counts alone — "so far", never a made-up denominator.
 
 ## 1. What `dacru` does today
 
@@ -214,6 +223,51 @@ Two consequences worth writing down before any code:
   `arrival.batch` — so the card module suppresses any run id the page
   itself minted, and one arrival gets one voice.
 
+### 4b. The bar — the owner's ruling, 2026-09-23
+
+One card, **one bar with two overlaid lanes**, 2.6em tall — the rail's own
+axis height, so the room keeps one bar language
+(`web/apps/kurji/Correlation.svelte`'s `.axis`):
+
+- **Top lane: files. Bottom lane: bytes.** Each fills left→right against
+  its own total, one drawn over the other in the same 2.6em. The point is
+  the *divergence*: four thousand small files race the file lane while the
+  byte lane crawls; one big video does the reverse. The gap between the
+  lanes is the shape of the wait, and it needs no sentence.
+- **The lanes are told apart by weight, not colour**: the file lane as the
+  rail's dashes (thin, brighter), the byte lane as the solid ground. Two
+  same-hue halves otherwise read as one dirty bar.
+- **The numbers sit inside the bar, at its two ends**: files left
+  (`1,240 / 5,000`), bytes right (`184 MB / 2.1 GB`), pretty-printed by
+  `bytes_to_pretty` (`web/common/utils/utils.js:98`) — with two traps to
+  fix at the call site or in the function: it returns **`undefined` for
+  0** (a bar at t0 must not read "undefined / 2.1 GB") and it is
+  1024-based ("KB"). Counts are `count_word`'s; the two formats must not
+  collide in one line.
+- **Nothing jumps.** `font-variant-numeric: tabular-nums` (the rail's
+  `.line` already sets it) plus a fixed `ch` width per end, sized for the
+  worst case. Text over fill is the contrast risk: keep the fill
+  low-alpha and prefer the unfilled side for the numbers.
+- **The title is a nice-to-have, and only what falls out of the wire**:
+  "Ingestion of `<folder>` from `<machine>`". The host is derivable from
+  the tree leg (`hosts/<host>/…`); the path exists only if dacru's own
+  batch carries it (ingest records land nameless; the name arrives at the
+  tree leg) and one `watch` run spans every folder. Absent either, the
+  card says "Ingestion" and no more.
+- **Lifetime: updated in place, hidden 60 s after the last event**
+  (owner, 2026-09-23). Every event refreshes the card and restarts its
+  timer; 60 s of silence and it leaves. No separate "quiet" copy, no
+  animated fill, no sound, no badge.
+- **Everything else is optional** — a click-through to the receipt, a
+  "crossing" shade, a stalled line — only where it falls out of data
+  already in hand. This is a minimal status in the UI.
+
+**The bar is the whole ask.** Owner, 2026-09-23: "the rest of the plumbing
+shouldn't be hard either, it's just a good amount of touchpoints of
+pass-through" — so every phase below takes the cheapest path that shows the
+true number, and no phase adds machinery for the title, a percentage, a
+rate or a graph.
+
 ## 5. The shapes
 
 **Phase 1 — the run view rides the snapshot's first page** (additive,
@@ -314,6 +368,15 @@ run's identity, drawn where a fact that must be read already goes.*
   lives today (`web/apps/kurji/Index.svelte:115-140`) and cleans it up
   on destroy (`:194-201`); `web/apps/kurji/store.js:185` gains `ingest/`
   to `quiet_resources` so the gear stops pitching on every batch.
+- **The plan rides the run's first request** (§4b's ruling):
+  `client/src/batch.rs` puts `files` and `bytes` on the run's opening call
+  beside `X-Batch`, and the box keeps them with the run row — two numbers
+  and no new message. Where they are absent the card draws counts with no
+  denominator.
+- **The bar.** The card's own markup (the two lanes, the two ends, the
+  fixed widths) and a pure `bar_fraction(files, bytes, plan)` shaper in
+  `ingest.js`, so the arithmetic and the `bytes_to_pretty` traps are held
+  by `node --test` rather than by a template.
 - **Risk.** `facts_mine` is load-bearing and cost-pinned; the new field
   must be optional, absent-able and page-one-only, and the fold must
   leave an old snap alone. The windowed fold must not cost more than the
@@ -394,10 +457,9 @@ claims a fix must confirm first are §2's snapshot re-pull (facts + marks
 
 ## 8. Open questions — the owner's to rule
 
-1. **Voice.** The three states' exact words (proposal: "3,412 files
-   arriving…" / "…still without a place." / "Everything's on your node —
-   3,412 files."). The repo audits its own copy; the card should not
-   invent a verb the room already uses differently ("filed" is lanli's,
+1. **Voice.** The bar carries the status, so no three-state prose is
+   needed (owner, 2026-09-23: minimal). Any words that survive must not
+   invent a verb the room uses differently ("filed" is lanli's,
    `docs/kurji.md:1595-1605`; "Still on its way" is the mount's,
    `web/apps/kurji/Attic.svelte:345`).
 2. **Reach.** The card lives in the island that renders the stack
@@ -412,10 +474,10 @@ claims a fix must confirm first are §2's snapshot re-pull (facts + marks
 4. **The suppression list.** The page's own drop is suppressed by id;
    should `takeout_…` runs (dacru, but a drop on the wire) card too, or
    are they imports that deserve their own sentence?
-5. **Window and cadence.** How long a run stays in the view (proposal:
-   24 h), how many (proposal: 8), how often the card may ask (proposal:
-   the 2 s window the pings already imply), and when silence resolves a
-   run (proposal: crossing empty + no new record for 10 s).
+5. **Window and cadence.** Ruled in part (2026-09-23): the card hides
+   **60 s after the last event** (§4b). Still open: how long a run stays
+   in the view (proposal: 24 h), how many (proposal: 8), how often the
+   card may ask (proposal: the 2 s window the pings already imply).
 6. **The click.** Should the resolved card open the receipt (the Attic
    walk at `hosts/<host>/.receipts/`, or the blob directly), and does the
    card name the machine at all in phase 1–2 (the host is only knowable
@@ -424,6 +486,6 @@ claims a fix must confirm first are §2's snapshot re-pull (facts + marks
    changing pass. A receipt names paths; a watcher's receipt names the
    folders a person keeps — a standing file. Ruling wanted before it
    ships, even though one-shot ingests already converge theirs.
-8. **A fraction, ever?** If a percentage is ever wanted, dacru must
-   announce its plan — new client→box state this doc argues against. If
-   the owner wants it anyway, that is a different doc.
+8. **A fraction, ever?** **Ruled, 2026-09-23: yes** — files and bytes
+   landed of their total, off the plan that rides the run's first request
+   (§4b). A *percentage in words* stays out; the bar is the fraction.

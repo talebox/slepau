@@ -521,7 +521,15 @@ lazy_static! {
 				{"version": "type=image/webp&max=1000_2"}
 			],
 			"video": [
-				// ss=1: frame 0 of real-world video is routinely black
+				// The gallery's own rung, `ss=1` because frame 0 of real-world
+				// video is routinely black — this is the poster key a video's
+				// tile asks (`web/common/utils/media.js`'s `poster_q`), the same
+				// 500 rung every other kind's poster lives at (the planner's
+				// gate strips `ss` where time is meaningless, `plan::gate`).
+				// The plain `500_2` is deliberately *not* here: nothing asks
+				// for it, and a black tile is not an answer.
+				{"version": "type=image/webp&max=500_2&ss=1"},
+				// …and the stage's: the same frame with room for a player
 				{"version": "type=image/webp&max=1000_2&ss=1"},
 				{"version": "type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k"}
 			],

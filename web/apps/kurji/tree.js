@@ -352,7 +352,12 @@ export function tree_line(tree) {
 	}
 	if (tree.merged) said.push("the same folder on several machines is one box")
 	if (tree.folded)
-		said.push(`${tree.folded.toLocaleString()} beside them, from the smaller folders`)
+		// The cells of the folders that didn't earn a box — the tail past
+		// `MAX_BOXES` (the kids are sorted by size, biggest first) and the
+		// folders `FOLD_UNDER` dissolved into their holder. "From the smaller
+		// folders" said *why* for one of those two cases and guessed for the
+		// other (K17).
+		said.push(`${tree.folded.toLocaleString()} beside them, from the folders that didn't earn a box`)
 	if (tree.loose) said.push(`${tree.loose.toLocaleString()} in no folder at all`)
 	return said.join(" · ")
 }

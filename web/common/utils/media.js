@@ -48,6 +48,51 @@ export function kind_of(media) {
 	return "unknown"
 }
 
+/**
+ * The poster key the gallery asks a record for — the rung `initial_versions`
+ * pre-warms for the kinds with no viewing default of their own (an audio
+ * waveform, a pdf's first page), and the rung a raster's own ladder is
+ * anchored on.
+ */
+export const POSTER_Q = "type=image/webp&max=500_2"
+
+/**
+ * The same rung for a **video**, one millisecond in.
+ *
+ * Frame 0 of real-world video is routinely black, so the record's own policy
+ * pre-warms `ss=1` instead (`slepau/kurji/src/db/mod.rs`'s `INITIAL_VERSIONS`)
+ * — and the attic's thumb door asks `ss=1` at every size (`attic.rs`'s
+ * `thumb_version`). The plain `500_2` is a key nothing builds and a black
+ * tile besides, so a video is never asked for it.
+ */
+export const VIDEO_POSTER_Q = "type=image/webp&max=500_2&ss=1"
+
+/**
+ * The poster a video *stage* wears — the player's own still, a rung up the
+ * same ladder and pre-warmed too (`Media.svelte`'s `<video poster>`).
+ */
+export const VIDEO_STAGE_Q = "type=image/webp&max=1000_2&ss=1"
+
+/**
+ * Which poster key this record's picture lives at — **pure**, and the one
+ * place the kind→key rule is spelled, so a gallery's cells, the field's
+ * tiles and the lightbox cannot drift apart again.
+ *
+ * A record we can't inspect (a bare `{id}`: an album's embed, a note's
+ * inline media) gets the video's key. `ss` is a video-only transform — the
+ * planner strips it as meaningless for every other source kind
+ * (`plan::gate`), so that one ask still lands on the plain rung the box
+ * pre-warms whatever the record turns out to be, while a video can never
+ * come up as a plain, black frame 0.
+ */
+export function poster_q(media) {
+	const kind = kind_of(media)
+	return kind === "video" || kind === "unknown" ? VIDEO_POSTER_Q : POSTER_Q
+}
+
+/** The URL a record's poster lives at, from the record (or its id alone). */
+export const poster_url = (media) => `/kurji/kurji/${media?.id}?${poster_q(media)}`
+
 /** Display-space dimensions (EXIF already applied server-side), or undefined. */
 export function dims_of(media) {
 	const probe = probe_of(media)
@@ -110,7 +155,8 @@ export function fit_width(w, h, side) {
  * Only for a plain `type=image/webp&max=N_2` request with `N` on the pre-warmed
  * ladder: any transform (`ss`, `crop`, `page`, `sprite`) changes *which* picture
  * this is, and substituting a different size of a different picture is not what
- * `srcset` means.
+ * `srcset` means. A **video** is out entirely: the ladder is the image kinds'
+ * own pre-warm, and a video's still lives at an `ss=1` key (see `poster_q`).
  */
 export function srcset_for(id, media, query) {
 	const dims = dims_of(media)
@@ -120,6 +166,10 @@ export function srcset_for(id, media, query) {
 	if (query.type !== "image/webp") return undefined
 	const side = /^(\d+)_2$/.exec(query.max ?? "")?.[1]
 	if (!side || !IMAGE_LADDER.includes(Number(side))) return undefined
+	// A video's stills are frame grabs: `ss=1` is a different picture from a
+	// plain frame 0, so offering plain rungs would only hand the browser cold,
+	// black builds to choose between next to a `src` that is neither.
+	if (kind_of(media) === "video") return undefined
 
 	const [w, h] = dims
 	const out = []

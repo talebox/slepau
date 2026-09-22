@@ -1,5 +1,6 @@
 <script>
 	import { createEventDispatcher } from "svelte";
+	import { poster_url } from "@utils/media";
 
 	/**
 	 * A media as a tile inside a note's link (`@comps/Resolve.svelte`): the
@@ -13,10 +14,12 @@
 		caption = undefined;
 	const dispatch = createEventDispatcher();
 
-	// The counter's own tile key: pre-warmed for every kind media builds a
-	// poster for (`initial_versions`, kurji/src/db), so a tile never queues
-	// a build — and one a guest may fetch, since it was built before they came.
-	const src = `/kurji/kurji/${id}?type=image/webp&max=500_2`;
+	// The counter's own tile key, from the one place the kind→key rule lives:
+	// a video's own `ss=1` frame when the id turns out to be one, the plain
+	// gallery rung otherwise (pre-warmed for every kind, so a tile never
+	// queues a build) — and one a guest may fetch, since it was built before
+	// they came.
+	const src = poster_url({ id });
 	let loaded = false;
 </script>
 

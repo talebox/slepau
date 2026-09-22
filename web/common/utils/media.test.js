@@ -4,12 +4,17 @@ import {
 	AR_MAX,
 	AR_MIN,
 	IMAGE_LADDER,
+	POSTER_Q,
 	SPRITE_COLS,
+	VIDEO_POSTER_Q,
+	VIDEO_STAGE_Q,
 	aspect_of,
 	dims_of,
 	duration_pretty,
 	fit_width,
 	kind_of,
+	poster_q,
+	poster_url,
 	sprite_interval,
 	sprite_tiles,
 	srcset_for,
@@ -114,4 +119,45 @@ test("sprite geometry agrees with the sheet the server builds", () => {
 	assert.deepEqual(tile_at(999, 1000), { index: 99, col: 9, row: 9 })
 	assert.deepEqual(tile_at(5000, 1000), { index: 99, col: 9, row: 9 })
 	assert.deepEqual(tile_at(-5, 1000), { index: 0, col: 0, row: 0 })
+})
+
+test("poster_q asks each kind for a key the box pre-warms", () => {
+	const clip = media({
+		type: "video/mp4",
+		probe: { kind: "video", width: 1920, height: 1080, duration: 30 },
+	})
+	const pic = raster(4000, 3000)
+	const song = media({ type: "audio/mpeg", probe: { kind: "audio", duration: 180 } })
+	const pdf = media({
+		type: "application/pdf",
+		probe: { kind: "document", width: 595, height: 842, pages: 3 },
+	})
+
+	// The gallery's rung, for every kind whose still is a plain build — the
+	// key `initial_versions` pre-warms for a waveform and a pdf page
+	for (const m of [pic, song, pdf]) assert.equal(poster_q(m), POSTER_Q)
+
+	// A video's still is a frame grab, and frame 0 of real-world video is
+	// routinely black: its own `ss=1` key, the one its policy pre-warms
+	assert.equal(poster_q(clip), VIDEO_POSTER_Q)
+	assert.notEqual(poster_q(clip), POSTER_Q, "never the plain, black frame 0")
+
+	// A record we can't inspect (an album embed, a note's inline media): one
+	// ask has to be right whatever it turns out to be — `ss` is a video-only
+	// transform, stripped by the planner for every other kind (`plan::gate`)
+	assert.equal(poster_q({ id: "babab-babab" }), VIDEO_POSTER_Q)
+	assert.equal(poster_url({ id: "babab-babab" }), `/kurji/kurji/babab-babab?${VIDEO_POSTER_Q}`)
+	assert.equal(poster_url(clip), `/kurji/kurji/babab-babab?${VIDEO_POSTER_Q}`)
+	assert.equal(poster_url(pic), `/kurji/kurji/babab-babab?${POSTER_Q}`)
+
+	// The stage's video poster is a rung up the same ladder, pre-warmed too
+	assert.equal(VIDEO_STAGE_Q, "type=image/webp&max=1000_2&ss=1")
+
+	// And no video is ever offered a ladder of plain rungs: `srcset` would
+	// pick between cold frame-0 builds next to a `src` that is neither
+	assert.equal(
+		srcset_for(clip.id, clip, { type: "image/webp", max: "500_2" }),
+		undefined,
+		"the image ladder is not a video's"
+	)
 })

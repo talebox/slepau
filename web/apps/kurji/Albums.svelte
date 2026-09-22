@@ -23,6 +23,7 @@
 	import Loading from "@comps/Loading.svelte";
 	import { app_href } from "@stores/registry";
 	import { plural } from "@utils/utils";
+	import { poster_q } from "@utils/media";
 	import { editing_id$, view_list$ } from "./store";
 	import { ALBUMS_PATH, album_path, list_albums, read_album } from "./albums";
 	import { load_line, load_state, refusal_line } from "./views";
@@ -78,9 +79,11 @@
 		}
 	}
 
-	/** The pre-warmed poster key — the one the gallery asks every media
-	 * for, so no cell ever costs a fresh build (see Media.svelte). */
-	const POSTER_Q = "type=image/webp&max=500_2";
+	/** The album's cells carry ids, not records — `poster_q` answers the one
+	 * poster key that is right for whatever each id turns out to be (see
+	 * `utils/media.js`: a video's own `ss=1` frame, stripped back to the
+	 * gallery's plain rung for every other kind). */
+	const poster = (id) => poster_q({ id });
 
 	/** Open the lightbox on this one, and hand it the album to walk. */
 	function open(media_id) {
@@ -138,7 +141,7 @@
 			<div class="cells">
 				{#each album.ids as mid (mid)}
 					<div class="cell clickable" on:click={() => open(mid)}>
-						<Media media={{ id: mid }} query={POSTER_Q} />
+						<Media media={{ id: mid }} query={poster(mid)} />
 					</div>
 				{/each}
 			</div>
@@ -160,7 +163,7 @@
 			{#each shelf as a (a.id)}
 				<Link class="card" to={at(album_path(a.id))}>
 					<div class="cover">
-						<Media media={{ id: a.cover }} query={POSTER_Q} />
+						<Media media={{ id: a.cover }} query={poster(a.cover)} />
 					</div>
 					<span class="title">{a.title}</span>
 					<span class="count">{plural(a.ids.length, "picture")}</span>

@@ -42,7 +42,15 @@
 <script>
 	import { createEventDispatcher, onDestroy } from "svelte";
 	import { retry_after, upgrade_eta } from "@utils/network";
-	import { dims_of, duration_pretty, kind_of, probe_of, srcset_for } from "@utils/media";
+	import {
+		dims_of,
+		duration_pretty,
+		kind_of,
+		poster_q,
+		probe_of,
+		srcset_for,
+		VIDEO_STAGE_Q,
+	} from "@utils/media";
 	import { bytes_to_pretty } from "@utils/utils";
 	import { FAMILIES, family_of, label_of } from "./file_icons";
 	import { as_of, tile_wait } from "./lens";
@@ -126,14 +134,14 @@
 	// — which renders every page and is jank each time ←/→ lands on one.
 	const stage_q = { type: "image/webp", max: "2000_2" };
 	const doc_src_of = (id) => `/kurji/kurji/${id}?type=image/webp&max=2000_2`;
-	// The pre-warmed poster keys, and they have to be *exactly* those: a poster
-	// the service didn't pre-warm is a second build per media. `ss=1` because
-	// frame 0 of real video is routinely black; `500_2` is the key the gallery
-	// asks every media for, so an audio waveform (or cover art) and a pdf's first
-	// page already exist under it.
-	const video_poster_of = (id) =>
-		`/kurji/kurji/${id}?type=image/webp&max=1000_2&ss=1`;
-	const poster_of = (id) => `/kurji/kurji/${id}?type=image/webp&max=500_2`;
+	// The poster keys are the box's own pre-warmed ones, and `utils/media.js`'s
+	// `poster_q` is the one place the kind→key rule is spelled: the gallery's
+	// plain `500_2` for an audio waveform or a pdf page, and a video's own
+	// `ss=1` rung — never a plain frame 0, and never a key nothing builds.
+	// The *stage*'s video poster is a rung up (`VIDEO_STAGE_Q`): the player's
+	// own still, with room for a player.
+	const video_poster_of = (id) => `/kurji/kurji/${id}?${VIDEO_STAGE_Q}`;
+	const poster_of = (media) => `/kurji/kurji/${media?.id}?${poster_q(media)}`;
 
 	$: src = url_of(m?.id, mq);
 	// A bare stage URL serves the image default — the same rungs an explicit
@@ -159,7 +167,7 @@
 	$: pages_badge = g && kind === "document" && pages > 1 && `${pages} pages`;
 
 	$: video_poster = video_poster_of(m?.id);
-	$: poster = poster_of(m?.id);
+	$: poster = poster_of(m);
 
 	const dispatch = createEventDispatcher();
 	let loaded = tile_of(media, query, grid) !== "image";
@@ -291,7 +299,7 @@
 		} else {
 			// Video and audio paint their poster first; the element itself is
 			// preload="none" either way.
-			im.src = a === "video" ? video_poster_of(next.id) : poster_of(next.id);
+			im.src = a === "video" ? video_poster_of(next.id) : poster_of(next);
 		}
 		// decode() rejects for some content that renders fine (SVG on WebKit,
 		// say) — trust the load events before calling the landing cold.

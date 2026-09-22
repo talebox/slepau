@@ -722,12 +722,29 @@ records this wave adds are `Near.svelte`, `ASK_MARGIN`/`tile_wait` in
 Named, not fixed, so the next wave starts honest: the **attic wing's own
 `<img loading="lazy" src={thumb_href(…)}>`** still asks through the browser's
 lazy heuristic once `Near` has mounted it (the asks are windowed, the
-heuristic inside the window is still the browser's); a **video grid tile**
-asks the non-`ss=1` `500_2` key, which the record's own policy rungs cannot
-stand in for, so it still waits out a cold derive; and the client's
-**`warm_many` warms nothing** — it PATCHes the record onto the counter
-(`db/def.rs`'s own test says so), so the drop's warmth is the server's
-(`media_post`), never the client's.
+heuristic inside the window is still the browser's — reviewed 2026-09-22 and
+left as it is: the window already bounds the *count*, and inside it `lazy`
+only turns a cell the hand scrolled past into one that never asks at all);
+and the client's **`warm_many` warms nothing** — it PATCHes the record onto
+the counter (`db/def.rs`'s own test says so), so the drop's warmth is the
+server's (`media_post`), never the client's.
+
+The **2026-09-22 poster-key pass** took the video half of that gap (K17's
+first nit). The kind→key rule now lives once, in `utils/media.js`'s pure
+`poster_q`: the gallery's rung (`500_2`) for every kind whose still is a
+plain build, a video's own `500_2&ss=1` for a video, and that same video key
+for a record we can't inspect (an album's embed, a note's inline media) —
+`ss` is stripped as meaningless for every other source kind (`plan::gate`),
+so one ask is right for whatever the id turns out to be. The policy agrees
+with the rule instead of the other way round: `INITIAL_VERSIONS`' video entry
+gained that exact rung, so a video that lands is warm for the tile that will
+look at it (the drop door queues it — `socket.rs`'s own cell, beside the
+image's in `ends.rs`), and the client's key and the pre-warm table cannot
+drift again. Every poster ask reads the one function: the field's counter
+cells (`Room.svelte`, `Field.svelte`), the shelf's strip (`strip_tile`), the
+tree's minis, the rail's near-misses, the picker, the albums' cells, and
+`Media.svelte`'s own poster URLs — whose video *stage* keeps the 1000 rung.
+`srcset_for` refuses to offer a video a ladder of plain rungs at all.
 
 The **2026-09-22 feel-loop wave over `docs/ui/audit_feel.md`** — FEEL-3, the
 one finding whose cost visibly *scales* with the library — closed both halves

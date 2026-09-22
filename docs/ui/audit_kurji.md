@@ -64,16 +64,34 @@
 
 **K17's nit list.** `sizes` over-claims on a phone (`Room.svelte:988` says
 `ar × 320px`, while the row is 170/230/270 px tall — `Room.svelte:1156-1168`),
-so a phone fetches a rung up; a **video** cell asks `max=500_2`
-(`Room.svelte:987`) — a key nothing pre-warms and a plain frame 0, where every
-pre-warm and the attic's own thumb door use `ss=1`
-(`slepau/kurji/src/db/mod.rs:523-527`, `slepau/kurji/src/attic.rs:668-673`);
+so a phone fetches a rung up *(fixed 2026-09-22: `lens.js`'s `cell_sizes` says
+the row the cell is really painted at — `ar × --row-h`, one media query per
+breakpoint — and `lens.test.js` reads `Room.svelte`'s CSS back so the two
+cannot drift)*; a **video** cell asks `max=500_2` (`Room.svelte:987`) — a key
+nothing pre-warms and a plain frame 0, where every pre-warm and the attic's own
+thumb door use `ss=1` (`slepau/kurji/src/db/mod.rs:523-527`,
+`slepau/kurji/src/attic.rs:668-673`) *(fixed 2026-09-22: one pure `poster_q` —
+`web/common/utils/media.js` — answers the kind's own key, and the video's
+policy gained that gallery rung (`500_2&ss=1`), so the tile is warm and never a
+frame 0; every poster ask reads the one function now — `docs/room.md` §7)*;
 the Attic prints the door's own "Nothing there." with a retry that cannot work
-(`Attic.svelte:171,191`, `slepau/kurji/src/attic.rs:138`); `tree.js:355` calls
-cells spilled past `MAX_BOXES` "from the smaller folders"
-(`tree.js:46,256,320-329`); `InlineMedia.svelte:24-29` never lazy-loads;
-`Scrub.svelte:52-58` drops the whole bar without a word; `Room.svelte:668` is
-the only native `prompt()` in `web/`.
+(`Attic.svelte:171,191`, `slepau/kurji/src/attic.rs:138`) *(reviewed
+2026-09-22, not taken: the honest version is a sentence of the room's own where
+the door's 404 now shows, and no retry — a lane-3 branch with no pure seam to
+hold it)*; `tree.js:355` calls cells spilled past `MAX_BOXES` "from the smaller
+folders" (`tree.js:46,256,320-329`) *(fixed 2026-09-22: the sentence now names
+the mechanism — "from the folders that didn't earn a box", the code's own
+phrase for both reasons (past the cap, or under `FOLD_UNDER`);
+`tree.test.js` holds both cases)*; `InlineMedia.svelte:24-29` never lazy-loads
+*(reviewed 2026-09-22, stays: the tile is eager on purpose — `Resolve.svelte`
+latches on its `ready` inside `RESOLVE_MS`, so a below-the-fold embed's lazy
+`load` would land after the bound and turn the picture into a link)*;
+`Scrub.svelte:52-58` drops the whole bar without a word *(reviewed 2026-09-22,
+not taken: the strip is a preview of a preview — the video and its own controls
+stay — so the absence is honest only with a word in its place, and those words
+belong to a wave that owns the lightbox's sentences)*; `Room.svelte:668` is
+the only native `prompt()` in `web/` *(not taken: a real dialog is not a
+one-liner — the list stopped being one-liners there)*.
 
 ## 3. The top five, in full
 
@@ -212,7 +230,9 @@ grid's head, quiet, beside the lines at `Room.svelte:920-925`.
 - **A video's tiles.** K17 names the suspicion (the grid's key is `max=500_2`, a plain frame 0, while
   every pre-warm and the attic's own thumb door use `ss=1`), but I could not tell from this box: **0
   of its 1,078 records are video** (the checkpoint holds 2,603 raster probe blocks and one
-  `unknown`). A box with video settles it in one look.
+  `unknown`). A box with video settles it in one look. *(Settled 2026-09-22 in the reading: the tile
+  was asking a key nothing builds — fixed by `poster_q` + the video's `500_2&ss=1` policy rung, no
+  video needed on the box; `docs/room.md` §7, `docs/kurji_planner.md`'s pre-warm note.)*
 
 ## 5. What to fix first
 

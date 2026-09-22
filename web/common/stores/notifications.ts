@@ -1,4 +1,4 @@
-import { get, Writable, writable } from "svelte/store"
+import { writable } from "svelte/store"
 
 let _id = 10
 

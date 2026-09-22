@@ -34,9 +34,11 @@ import {
 	filter_key,
 	filter_label,
 	make_filter,
+	near_word,
 	set_date_filter,
 	toggle_filter,
 	with_min,
+	with_near_cut,
 } from "./views.js"
 
 // ── a hand-built snap, engine.test.js's idiom ────────────────────────────
@@ -122,7 +124,13 @@ const M = (over) => ({ ...empty_membership(), ...over })
 /** One shaped rail off the real engine — the shape under test is the
  * one the drawer actually renders. */
 const rail_of = (snap, question, sel) =>
-	strips_from(snap ? sweep(snap, question) : null, snap ? offer(snap) : undefined, question, sel)
+	strips_from(
+		snap ? sweep(snap, question) : null,
+		snap ? offer(snap) : undefined,
+		question,
+		sel,
+		snap,
+	)
 const strip_of = (strips, key) => strips.find((s) => s.key === key)
 const chip_at = (strips, key, label) =>
 	strip_of(strips, key).chips.find((c) => c.label === label)
@@ -353,20 +361,25 @@ test("idle, the vocab row offers events; typing searches every word", () => {
 	)
 })
 
-test("a typed tail is a token the moment it exists, with its own detent row", () => {
+test("a typed tail is a token the moment it exists, with its own row", () => {
 	const strips = rail_of(snap_of(), Q({ q: "dog" }))
 	const words = strip_of(strips, "words")
 	assert.deepEqual(words.terms, [], "the tail is not a pill yet")
-	assert.equal(words.tuning.key, q_key("dog"))
-	assert.equal(words.tuning.live, true)
-	assert.equal(words.tuning.settling, false, "literal-first is never settling")
+	assert.equal(words.correlation.key, q_key("dog"))
+	assert.equal(words.correlation.live, true)
+	assert.equal(words.correlation.mode, "words", "a typed word starts as the librarian's words")
+	assert.equal(words.correlation.settling, false, "literal-first is never settling")
 	// dog's literal claim covers the name AND the record's own mark-words —
 	// every record the word "dog" marks answers at 1.0 until the set lands.
-	assert.deepEqual(words.tuning.detents, [
+	assert.deepEqual(words.correlation.detents, [
 		{ name: "certain", n: 5, plus: false },
 		{ name: "likely", n: 0, plus: true },
 		{ name: "maybe", n: 0, plus: true },
 	])
+	// The bar is greyed under `words` and asks nothing: nothing has been
+	// landed for the word's near clause, so it draws no cells of hits.
+	assert.equal(words.correlation.bar.hits, 0)
+	assert.deepEqual(words.correlation.line, { n: 5, of: 5 })
 })
 
 test("a tail equal to a chosen pill is one condition, answering under the pill's key", () => {
@@ -374,14 +387,70 @@ test("a tail equal to a chosen pill is one condition, answering under the pill's
 	const strips = rail_of(snap_of(), Q({ membership, q: "dog" }))
 	const words = strip_of(strips, "words")
 	assert.equal(words.terms.length, 1)
-	assert.equal(words.tuning.key, filter_key(make_filter("text", "dog")), "the pill's row")
-	assert.equal(words.tuning.live, false)
+	assert.equal(words.correlation.key, filter_key(make_filter("text", "dog")), "the pill's row")
+	assert.equal(words.correlation.live, false)
+	assert.equal(words.terms[0].mode, "words")
 })
 
 test("a chosen text pill says … while its word-set settles", () => {
 	const membership = toggle_filter(empty_membership(), make_filter("text", "sunset"))
 	const strips = rail_of(snap_of(), Q({ membership }))
-	assert.equal(strip_of(strips, "words").tuning.settling, true)
+	assert.equal(strip_of(strips, "words").correlation.settling, true)
+	assert.equal(strip_of(strips, "words").correlation.mode, "words")
+})
+
+test("a bar word is a near clause, and its row carries the cut the person dragged", () => {
+	const near = with_near_cut(near_word("dog"), 0.5)
+	const membership = toggle_filter(empty_membership(), near)
+	const set = new Map([
+		["babab", 0.71],
+		["dabab", 0.71],
+		["habab", 0.4],
+		["gabab", 0.2],
+	])
+	const snap = snap_of({ sets: [[filter_key(near), set]] })
+	const words = strip_of(rail_of(snap, Q({ membership })), "words")
+	assert.equal(words.terms.length, 1)
+	assert.equal(words.terms[0].mode, "bar")
+	assert.equal(words.terms[0].label, "dog", "a bar pill is the word, not the wire")
+	assert.equal(words.correlation.mode, "bar")
+	assert.equal(words.correlation.cut, 0.5)
+	assert.equal(words.correlation.settling, false)
+	assert.deepEqual([words.correlation.bar.hits, words.correlation.bar.kept], [4, 2])
+	assert.deepEqual(words.correlation.line, { n: 2, of: 4 }, "the cut includes two of four")
+	assert.deepEqual(
+		words.correlation.bar.cells.filter((c) => c.n).map((c) => [c.i, c.n, c.kept]),
+		[
+			[4, 1, 0],
+			[8, 1, 0],
+			[14, 2, 2],
+		],
+	)
+	// The two families land on their own kind: babab's name carries "dog"
+	// (IMG_dog_park.jpg) so 0.71 is read as the lift, 0.6 + 0.4·cos — a
+	// pure cosine at the same score cannot be told from it without the
+	// raw flag the door does not yet send. dabab carries no such name and
+	// is drawn as a plain cosine.
+	assert.deepEqual(words.correlation.bar.cells[14].ticks, [
+		{ id: "babab", score: 0.71, lifted: true, kept: true },
+		{ id: "dabab", score: 0.71, lifted: false, kept: true },
+	])
+})
+
+test("in words mode the bar keeps its last landed picture, greyed and inert", () => {
+	const near = near_word("dog")
+	const said = make_filter("text", "dog")
+	const snap = snap_of({ sets: [[filter_key(near), new Map([["babab", 0.4]])]] })
+	const words = strip_of(
+		rail_of(snap, Q({ membership: toggle_filter(empty_membership(), said) })),
+		"words",
+	)
+	assert.equal(words.correlation.mode, "words")
+	assert.equal(words.correlation.cut, 0.1, "the seed's own cut, where a fresh bar starts")
+	assert.equal(words.correlation.bar.hits, 1, "the cached picture, drawn greyed")
+	assert.equal(words.correlation.bar.kept, 1)
+	// The line still speaks for `words`: the librarian's own set, scoped.
+	assert.equal(words.correlation.line.of, 5, "of the corpus, every chip's grammar")
 })
 
 test("the tuning row follows the chip the person picked, and falls back to the last one", () => {

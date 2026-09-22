@@ -15,7 +15,15 @@
  * - **A pill beside a chosen one shows what it would add, with a `+`.**
  *   Same-dimension chips are a choice, so tapping one widens — and the
  *   sweep's own `add` is the number that says by how much.
- * - **Three detents, named by outcome.** The sweep prices every chosen
+ * - **A word is its librarian's words, or the bar.** The Words strip's
+ *   row is the two filters one word can be (`docs/room.md` §4): the
+ *   librarian's own words (`text` — every token the box knows in words)
+ *   or the correlation (`near` word seed) with the cut the person drags.
+ *   `correlation_of` shapes it off the landed set — one ask's worth,
+ *   never another ask — and in `words` mode the bar is greyed and inert
+ *   (`Correlation.svelte`).
+ * - **Three detents, named by outcome** — for the *scored* strips (a
+ *   label, a person, an event, the shelf). The sweep prices every chosen
  *   scored chip cumulatively at `certain`/`likely`/`maybe`; `detent_row`
  *   differences them into `+N`. The number behind them never reaches a
  *   screen.
@@ -28,9 +36,11 @@
  * joins the hover paints and the resolve readout are made of.
  */
 import { q_key } from "./engine.js"
+import { bar_of } from "./correlation.js"
 import {
 	CLOCKS,
 	KIND_FACETS,
+	NEAR_CUT,
 	SHELF_FACETS,
 	WINDOWS,
 	chip_number,
@@ -42,12 +52,17 @@ import {
 	filter_min,
 	filter_name,
 	filters_in,
+	filters_of,
 	find_filter,
 	inventory_line,
 	is_scored_type,
+	is_word_filter,
 	kind_word,
 	make_filter,
+	near_cut,
+	near_word,
 	widens,
+	word_of,
 } from "./views.js"
 
 /** How many chips each offered strip holds. Fixed, because the slot is
@@ -256,7 +271,7 @@ export const when_line = (filter) => {
  * `+add` (`widens`/`chip_number` still say when), a word worth nothing
  * goes quiet in its slot, and a settling dimension says `…`.
  */
-export function strips_from(sw, offer, question, sel = {}) {
+export function strips_from(sw, offer, question, sel = {}, snap = null) {
 	const { vocabulary = [], machines = [], people = [] } = offer ?? {}
 	const membership = question?.membership ?? {}
 	const q = String(question?.q ?? "").trim()
@@ -323,22 +338,60 @@ export function strips_from(sw, offer, question, sel = {}) {
 	}
 
 	// The ask field's crystallized words, and the tail still being typed —
-	// a condition the moment it exists, with its own detent row under the
-	// engine's `q_key`. A tail that equals a pill is one condition, not
+	// a condition the moment it exists, with its own row under the
+	// engine's `q_key`. A word is either the librarian's own words (`text`)
+	// or the bar (`near` word seed, `docs/room.md` §4); both are words, so
+	// both are pills here. A tail that equals a pill is one condition, not
 	// two (the engine already answers it under both keys).
-	const terms = filters_in(membership, "text").map(({ filter }) => ({
-		key: filter_key(filter),
-		filter,
-		label: filter_name(filter),
-		live: false,
-	}))
+	const terms = filters_of(membership)
+		.map(({ filter }) => filter)
+		.filter(is_word_filter)
+		.map((filter) => ({
+			key: filter_key(filter),
+			filter,
+			label: word_of(filter),
+			live: false,
+			mode: filter.type === "near" ? "bar" : "words",
+		}))
 	const fold_q = q.toLowerCase()
 	const tail =
 		q && !terms.some((t) => t.label.toLowerCase() === fold_q)
-			? { key: q_key(q), filter: make_filter("text", q), label: q, live: true }
+			? { key: q_key(q), filter: make_filter("text", q), label: q, live: true, mode: "words" }
 			: null
 	const tokens = tail ? [...terms, tail] : terms
 	const sel_tok = tokens.find((t) => t.key === sel.text) ?? tokens[tokens.length - 1]
+
+	/** The Words strip's one row (`docs/room.md` §4): the word's mode, the
+	 * bar off the set already landed, and the line's two numbers. The bar
+	 * never asks: `scores` is the landed `Map<id, score>` for the word's
+	 * `near` clause, asked once when the bar was chosen and cut locally
+	 * ever after (`near_cut`). In `words` mode it is drawn from the same
+	 * map when one happens to be cached, and greyed (`Correlation.svelte`).
+	 *
+	 * The line says what the mode includes: the bar's own cut over the
+	 * word's hits (`kept of hits`), or the librarian's words scoped to the
+	 * rest of the question, of the corpus — every chip's grammar. */
+	const correlation_of = (tok) => {
+		const mode = tok.filter?.type === "near" ? "bar" : "words"
+		const word = word_of(tok.filter)
+		const row = row_of(tok.key, tok.filter, word, tok.live, dimension_of(tok.filter))
+		const near = word ? snap?.sets?.get(filter_key(near_word(word))) : undefined
+		const cut = mode === "bar" ? near_cut(tok.filter) : NEAR_CUT.word
+		const bar = bar_of(near instanceof Map ? near : new Map(), {
+			cut,
+			word,
+			name_of: (id) => snap?.facts?.get(id)?.name,
+		})
+		const corpus = snap?.facts?.size ?? null
+		return {
+			...row,
+			mode,
+			cut,
+			bar,
+			corpus,
+			line: mode === "bar" ? { n: bar.kept, of: bar.hits } : { n: row.detents[0].n, of: corpus },
+		}
+	}
 
 	const events = vocabulary_of(vocabulary, "event")
 	const persons = vocabulary_of(vocabulary, "person")
@@ -372,9 +425,7 @@ export function strips_from(sw, offer, question, sel = {}) {
 			chips: pin(hits, (r) => chosen_here(r.filter), SLOTS.words).map((r) =>
 				chip(r.filter, r.name, { type: r.filter.type, corpus: r.corpus }),
 			),
-			tuning: sel_tok
-				? row_of(sel_tok.key, sel_tok.filter, sel_tok.label, sel_tok.live, "text")
-				: undefined,
+			correlation: sel_tok ? correlation_of(sel_tok) : undefined,
 		},
 		{
 			key: "people",

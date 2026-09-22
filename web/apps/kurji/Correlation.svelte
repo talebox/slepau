@@ -1,0 +1,268 @@
+<script>
+	/**
+	 * The Words strip's row (`docs/room.md` §4): **`words` | bar** — the
+	 * two filters one word can be — and the bar of bucketed density with
+	 * the draggable cut.
+	 *
+	 * - **`words` is the librarian's own words, not an exact match.** A
+	 *   `text` filter is lanli's search: a case-insensitive token match
+	 *   over everything the box knows in words — the name, the look's
+	 *   caption, tags and readable text, what people told it, and the
+	 *   labels (`slepau/lanli/src/search.rs:1`), weighted so a told word
+	 *   or a caption outranks the file name. Some of those words are the
+	 *   librarian's own prose, so the button says `words`, never `exact`.
+	 * - **`bar` is the correlation** — a `near` word clause, whose scores
+	 *   are the model's own cosines (`near.rs`'s `near_scored`). Its cut
+	 *   is a cosine, not a confidence, and it rides `threshold`, the
+	 *   float the view wire already carries; dragging it asks the door
+	 *   nothing (`snapshot.js`'s `lanli_clause` asked at the widest cut).
+	 * - **Greyed means inert, not hidden.** Under `words` the bar keeps
+	 *   its slot (`docs/room.md` §4, stillness), keeps whatever picture
+	 *   the word's near set already landed, and does not move under a
+	 *   finger: `pointer-events: none`, one flat colour.
+	 * - **The number behind the bar is allowed on screen *while a person
+	 *   is dragging it*.** A cut with no readout is a guess on an axis
+	 *   whose numbers are the whole point; at rest the count is the only
+	 *   number, the room's rule (`views.js`'s detent doctrine).
+	 * - **A sparse bucket shows its hits one by one; a dense one is its
+	 *   colour.** `correlation.js`'s `TICK_MAX` decides — past eight hits
+	 *   in a bucket, dashes would smear into a texture that lies about
+	 *   being individual hits.
+	 *
+	 * It owns no state but the drag: the question is the truth, and every
+	 * move is one `on_cut` (`docs/room.md` §1 — no round trip inside the
+	 * feel loop).
+	 */
+	import { count_word } from "./views";
+
+	/** `rail.js`'s `correlation_of`: `{key, word, mode, cut, settling,
+	 * bar: {cells, hits, kept, max}, line: {n, of}}`, or `undefined` when
+	 * no word is in hand. */
+	export let row = undefined;
+	/** The line to hold when no word is in hand — a fixed height, so the
+	 * row neither appears nor grows under a finger. */
+	export let idle = "";
+	/** A mode tap: `(word, "words" | "bar")`. */
+	export let on_mode = () => {};
+	/** A dragged cut, in cosines: `(word, number)`. */
+	export let on_cut = () => {};
+
+	let axis;
+	let dragging = false;
+	let raf = 0;
+
+	$: mode = row?.mode ?? "words";
+	$: off = mode !== "bar";
+	$: cut = row?.cut ?? 0;
+	$: bar = row?.bar ?? { cells: [], hits: 0, kept: 0, max: 0, cut: 0 };
+
+	/** Where a pointer sits on the axis, 0…1. */
+	const frac_of = (e) => {
+		const r = axis.getBoundingClientRect();
+		return Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+	};
+	function down(e) {
+		if (off || !row?.word) return;
+		dragging = true;
+		axis.setPointerCapture(e.pointerId);
+		on_cut(row.word, frac_of(e));
+	}
+	function move(e) {
+		if (!dragging) return;
+		const f = frac_of(e);
+		if (raf) return;
+		// One cut per frame is plenty; local sweeps are free, but the
+		// question is a new object each time it moves.
+		raf = requestAnimationFrame(() => {
+			raf = 0;
+			if (dragging) on_cut(row.word, f);
+		});
+	}
+	function up() {
+		dragging = false;
+		if (raf) cancelAnimationFrame(raf);
+		raf = 0;
+	}
+
+	// What the line says: the mode's own count at rest, the cut's number
+	// added while it is being dragged. `…` is "still asking", never a 0.
+	$: line = !row
+		? idle
+		: row.settling
+			? "…"
+			: mode === "bar"
+				? `${dragging ? cut.toFixed(2) + " · " : ""}${count_word(bar.kept)} of ${count_word(bar.hits)}`
+				: row.line?.n == null || row.line?.of == null
+					? "…"
+					: `${count_word(row.line.n)} of ${count_word(row.line.of)}`;
+
+	$: cut_title = `the cut: ${cut.toFixed(2)} · ${count_word(bar.kept)} of ${count_word(bar.hits)} in`;
+</script>
+
+<div class="corr" class:idle={!row}>
+	<span class="modes">
+		<button
+			class="m"
+			class:on={mode === "words"}
+			disabled={!row}
+			title="the librarian's own words: a token match over the name, the caption, tags, readable text, what people told it, and the labels — some of those words are the librarian's"
+			on:click={() => row && on_mode(row.word, "words")}>words</button
+		>
+		<button
+			class="m"
+			class:on={mode === "bar"}
+			disabled={!row}
+			title="how close — the model's own cosine for this word; drag the cut to decide"
+			on:click={() => row && on_mode(row.word, "bar")}>bar</button
+		>
+	</span>
+	<div
+		class="axis"
+		class:off
+		bind:this={axis}
+		title={row?.word ? `${row.word} — ${cut_title}` : idle}
+		on:pointerdown={down}
+		on:pointermove={move}
+		on:pointerup={up}
+		on:pointercancel={up}
+	>
+		<span class="cells">
+			{#each bar.cells as c (c.i)}
+				<i class="cell" style={`--d:${bar.max ? c.n / bar.max : 0}`} />
+			{/each}
+		</span>
+		<span class="ticks">
+			{#each bar.cells as c (c.i)}
+				{#each c.ticks ?? [] as h (h.id)}
+					<i
+						class="tick"
+						class:lifted={h.lifted}
+						class:kept={h.kept}
+						style={`left:${h.score * 100}%`}
+						title={h.lifted ? `${h.id} — the name carries the word (${h.score.toFixed(2)})` : `${h.id} — ${h.score.toFixed(2)}`}
+					/>
+				{/each}
+			{/each}
+		</span>
+		{#if mode === "bar" && row?.word}
+			<i class="cut" style={`left:${cut * 100}%`} />
+		{/if}
+	</div>
+	<em class="line">{line}</em>
+</div>
+
+<style>
+	/* One row, one height, always — idle or live (`docs/room.md` §4).
+	   The words strip is taller by 0.5em than a detent row was, and holds
+	   that height for every word, every mode, and no word at all. */
+	.corr {
+		display: flex;
+		align-items: center;
+		gap: 0.35em;
+		height: 2.4em;
+		margin-top: 0.4em;
+		font-size: 0.72em;
+	}
+	.modes {
+		display: flex;
+		gap: 2px;
+		flex: 0 0 auto;
+	}
+	.m {
+		height: 1.9em;
+		margin: 0;
+		padding: 0 0.45em;
+		border: 1px solid transparent;
+		border-radius: 3px;
+		background: color-mix(in srgb, var(--sc, var(--links)) 8%, transparent);
+		color: var(--text-muted);
+		font: inherit;
+		font-size: 1em;
+		cursor: pointer;
+	}
+	.m:disabled {
+		cursor: default;
+		opacity: 0.5;
+	}
+	.m.on {
+		border-color: color-mix(in srgb, var(--sc, var(--links)) 65%, transparent);
+		background: color-mix(in srgb, var(--sc, var(--links)) 20%, transparent);
+		color: var(--text-bright);
+	}
+	.axis {
+		position: relative;
+		flex: 1 1 auto;
+		min-width: 0;
+		height: 1.5em;
+		border: 1px solid var(--border);
+		border-radius: 3px;
+		background: var(--background);
+		cursor: ew-resize;
+		touch-action: none;
+		overflow: hidden;
+	}
+	/* the greyed state: the slot stays, the picture stays, the hand does
+	   not — nothing here is a lie, it is simply not what the word is */
+	.axis.off {
+		cursor: default;
+		filter: grayscale(1);
+		opacity: 0.42;
+		pointer-events: none;
+	}
+	.cells {
+		position: absolute;
+		inset: 0;
+		display: flex;
+	}
+	/* density as colour: an empty cell is the axis' own faint tint, a full
+	   one (the busiest bucket) is the strip's hue at full strength */
+	.cell {
+		flex: 1 1 0;
+		background: color-mix(in srgb, var(--sc, var(--links)) calc(7% + var(--d) * 78%), transparent);
+	}
+	.ticks {
+		position: absolute;
+		inset: 0;
+	}
+	/* per-hit dashes, only while a bucket is sparse enough to read
+	   (`correlation.js`'s TICK_MAX). A cosine tick is a muted dash; a
+	   name-literal lift is the colour table's gold (room.md §4), taller,
+	   because it is a different kind of claim. A tick the cut drops is
+	   dimmed — except a lifted one the door keeps whatever the cut. */
+	.tick {
+		position: absolute;
+		bottom: 0;
+		width: 1px;
+		height: 45%;
+		background: hsl(50 40% 62%);
+		opacity: 0.45;
+	}
+	.tick.lifted {
+		width: 2px;
+		height: 80%;
+		background: hsl(50 90% 60%);
+	}
+	.tick.kept {
+		opacity: 1;
+	}
+	/* the cut: the one bright vertical rule, dragging across the axis */
+	.cut {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		width: 2px;
+		margin-left: -1px;
+		background: var(--text-bright);
+		box-shadow: 0 0 0 1px color-mix(in srgb, var(--background) 70%, transparent);
+	}
+	.line {
+		flex: 0 0 auto;
+		font-style: normal;
+		color: var(--text-muted);
+		font-variant-numeric: tabular-nums;
+		white-space: nowrap;
+	}
+	.corr.idle .line {
+		opacity: 0.7;
+	}
+</style>

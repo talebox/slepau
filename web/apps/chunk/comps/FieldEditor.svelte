@@ -13,7 +13,7 @@
 	 */
 	import { CHUNK } from "@stores/resources/chunk.ts";
 	import { onDestroy } from "svelte";
-	import { actions, db } from "../store";
+	import { actions, db, draft_answered } from "../store";
 	import { debounce, debounce_clear } from "@utils/timeout";
 	import notifications from "@stores/notifications";
 	import { report } from "@stores/chrome";
@@ -59,8 +59,15 @@
 	let base = undefined;
 	/** The version the box has already shown us, so an echo isn't a move */
 	let opened = undefined;
-	/** Has the writer typed into this note? An echo must not eat their words */
-	let typed = !!seed;
+	/**
+	 * Has the writer typed into this note? An echo must not eat their words —
+	 * but **a seed is not typing** (`!!seed` was the bug): a create's seed is
+	 * the fields the *box* was handed, not words the writer stood behind, so
+	 * the note's own view replaces them (the 2026-09-23 audit, CH-1).
+	 * `touched()` is the only thing that sets this, and a confirmed save is
+	 * the one thing that clears it.
+	 */
+	let typed = false;
 
 	// A view arriving opens the editor on it. It never takes words nobody has
 	// saved (`typed` is cleared by a save, not by a view): while the writer
@@ -70,6 +77,11 @@
 	// overwrite.
 	$: if (view) {
 		const hash = view.value_hash;
+		// The box has answered for this note, whatever branch below it takes:
+		// the create's draft has done its job and stops being a draft
+		// (`store.js`'s `draft_answered`). A create that was refused has no
+		// view to reach here, so its words stay (`actions.chunks.new`).
+		draft_answered(id);
 		if (!typed) {
 			if (hash !== opened) {
 				opened = hash;

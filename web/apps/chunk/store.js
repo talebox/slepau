@@ -417,6 +417,21 @@ export const editing_id$ = writable()
  */
 export const draft$ = writable(undefined)
 
+/**
+ * **A draft retires when the box has answered.** The note's own view has
+ * landed (`comps/FieldEditor.svelte`), so the fields the create opened on are
+ * not a promise any more — and a seed left standing is precisely what kept a
+ * note that opened empty empty for the page's life (the 2026-09-23 audit,
+ * CH-1/CH-5: the editor's seed path could not yield to the view, and `draft$`
+ * was cleared nowhere). Only the named draft retires: a *refused* create has
+ * no view to reach here, so it keeps its fields and the writer's words stay
+ * (`b063aed2`'s rule, pinned in `store.test.js`).
+ */
+export const draft_answered = (id) => {
+	const draft = get(draft$)
+	if (draft && draft.id === id) draft$.set(undefined)
+}
+
 export const store = {
 	local_settings$: (() => {
 		const _default = {

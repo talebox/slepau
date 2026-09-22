@@ -19,18 +19,20 @@
  *
  * - **`store.js`'s own contract**: a create "opens on the fields it was made
  *   with … **and the view replaces them when the box answers**"
- *   (`store.js`, `actions.chunks.new`). `FieldEditor` breaks it: `let typed
- *   = !!seed` (`FieldEditor.svelte:74`) makes *the seed itself* count as the
- *   writer having typed, so `$: if (view)` takes the `else if (!base && hash)`
- *   branch (`:82-88`) and **never** assigns `fields = fields_of(view)`. The
- *   editor keeps the create's empty fields for the life of the island —
- *   `draft$` is never cleared — which is the empty chunk the owner saw.
+ *   (`store.js`, `actions.chunks.new`). `FieldEditor` broke it: `let typed
+ *   = !!seed` made *the seed itself* count as the writer having typed, so
+ *   `$: if (view)` took the `else if (!base && hash)` branch and **never**
+ *   assigned `fields = fields_of(view)`. The editor kept the create's empty
+ *   fields for the life of the island — `draft$` was cleared nowhere — which
+ *   is the empty chunk the owner saw. **Fixed here**: `typed` starts false
+ *   (a seed is not typing), the view's fields land, and the answered draft
+ *   retires (`store.js`'s `draft_answered`).
  * - **The baseline is not the bug**: with no seed the same view *does* open
  *   the editor (test 2). That is why the raw textarea worked and the field
  *   editor did not: only the seed path is frozen.
  *
- * `node --test apps/chunk/comps/field_editor.test.js` — test 1 is red until
- * the seed stops counting as typing.
+ * `node --test apps/chunk/comps/field_editor.test.js` — test 2 was the red
+ * pin; it and its neighbours are green with the fix.
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
@@ -61,6 +63,8 @@ const with_extension = (href) => {
 
 /** The view the box answered with, per resource — what the fake `db` hands out */
 globalThis.__field_editor_views = new Map()
+/** The ids the editor retired a draft for (`store.js`'s `draft_answered`) */
+globalThis.__field_editor_answered = []
 
 /**
  * `FieldEditor`'s two seams: `../store` (a socket, a bridge, an island's
@@ -88,7 +92,8 @@ export const db = {
 	status: 0,
 }
 export const actions = { chunks: { search: () => Promise.resolve([]) } }
-export default { db, actions }
+export const draft_answered = (id) => globalThis.__field_editor_answered.push(id)
+export default { db, actions, draft_answered }
 `)}`
 
 registerHooks({
@@ -143,6 +148,7 @@ test("a note the box has answered for opens on the box's fields", () => {
 
 test("a create's seed does not freeze the editor on the create's fields", () => {
 	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	globalThis.__field_editor_answered = []
 	const html = render({ id: ID, seed: seed() })
 	// store.js: "the editor opens on those fields at once, and the view
 	// replaces them when the box answers". The writer typed nothing here, so
@@ -151,5 +157,20 @@ test("a create's seed does not freeze the editor on the create's fields", () => 
 		body_of(html),
 		WORDS,
 		"the view's body replaces the create's empty one",
+	)
+	// …and the box has answered for this note, so the create's draft stops
+	// being a draft (`store.js`'s `draft_answered`): a seed left standing is
+	// how the empty editor stayed empty minutes later (the audit's CH-5).
+	assert.deepEqual(globalThis.__field_editor_answered, [ID])
+})
+
+test("the seeded editor retires the draft the box has answered for", () => {
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	globalThis.__field_editor_answered = []
+	render({ id: ID, seed: seed() })
+	assert.deepEqual(
+		globalThis.__field_editor_answered,
+		[ID],
+		"a view for this note retires this note's draft",
 	)
 })

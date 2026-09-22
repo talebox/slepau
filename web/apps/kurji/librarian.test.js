@@ -151,7 +151,7 @@ test("the running line and the closing line never say the same number twice", ()
 	)
 })
 
-test("a run: the first answer is the baseline, and 3 says 3 once", () => {
+test("a run: the running line moves and the closing line doesn't repeat it", () => {
 	const run = new Filing()
 	// The first answer is history, whatever the box held: no line
 	assert.equal(run.answer({ facts: 1027 }), null)

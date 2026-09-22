@@ -583,7 +583,7 @@ def fed_up_yet [node: string]: nothing -> bool {
 # Wipes the previous lane first: a cold start every time is the point, and a
 # federation that only works on a directory it has already run in is a
 # federation that only works once.
-export def "fed up" [
+export def --env "fed up" [
 	--dir: string # the lane's home (default .tmp/fed)
 	--release
 	--label: string = "fed"
@@ -595,7 +595,11 @@ export def "fed up" [
 	let root = $env.PWD
 	let base = (fed_base $dir)
 	# A shift of our own, or the one an outer suite already holds. Set before
-	# any port is read, so all three boxes' lanes move together.
+	# any port is read, so all three boxes' lanes move together — and set in
+	# the *caller's* frame (`--env`), because the bare readers `fed_alive` and
+	# `fed_door_answers` take only a node name: this var is their whole
+	# contract, and a shift that died with this call left them asking shift 0
+	# — another lane's door when 0 is the busy one.
 	let lease = (lane_lease "fed" $base ($FED_BOXES | each {|b| fed_lane $b }) --weather=$weather)
 	$env.TALEBOX_LANE_SHIFT = ($lease.shift | into string)
 	let t = ($lease.home | path expand)
@@ -680,6 +684,9 @@ export def "fed up" [
 	let lane = {
 		dir: $t
 		profile: $profile
+		# The shift every `ports`/`door` below was derived at; `test fed`
+		# states it in its own frame, where the bare readers live.
+		shift: $lease.shift
 		epoch: $doc.epoch
 		addr: $doc.addr
 		# What `fed weather` needs to find the dial from another shell; null

@@ -21,7 +21,7 @@ Kinds used below:
 | `family.md` | record | one key, one record, any box — the family's identity, discovery and policy. Built in waves (C0–C4, W1–W8, F0–F7), 2026-09-10 → 12; `timeline.md` §2 names what remains. |
 | `replication.md` | record | the engine behind the record: facts by union, seals with marks, blobs by placement, the fold. Built 2026-09-11/12 and matrix-proven. |
 | `doc_format.toml` | record | the record itself, field by field — the spec `family.md` cites. |
-| `family_directory.md` | record | the directory's surface: `GET`/`PUT /f/<key>`, listing and the publisher, reach cards, address-less invites, relays, multi-family. W1–W8 built 2026-09-11/12; the full `test fed` run is what it still owes. |
+| `family_directory.md` | record | the directory's surface: `GET`/`PUT /f/<key>`, listing and the publisher, reach cards, address-less invites, relays, multi-family. W1–W8 built 2026-09-11/12; the full `test fed` run went green 2026-09-22 — 62 checks. |
 | `family_client.md` | record | the client core and the app: key-first boot, the record cache, dialing and failover, sessions. F0–F7 built; owed: the install proof, G5's `--bundled` lane. |
 | `family_services.md` | record | one section per service: its fact vocabulary, merge rule, what materializes, what a first boot rebuilds, what retires. Waves 1–4 built; owed: kurji's `fold_over` and disk-pressure trim, zarci's door and migration, samn's `Intake`, vreji's registration. |
 | `family_implementation.md` | report | waves 0–3, file by file — kept as the record of a closed set (`timeline.md` §5's one exception). |

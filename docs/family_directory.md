@@ -5,10 +5,10 @@
 > listing and the publisher, reach cards, address-less invites, relays,
 > and the server-side prerequisites of multi-family.** The 2026-09-12
 > `test fed` run was green through M1 and both directory checks, then
-> stopped by hand at the address-moves check's setup assertion: its
-> move/restore legs and the later walkthroughs are owed a full run —
-> `docs/testing.md`'s two-node row is the status, and the dated
-> `docs/matrix.md` row lands with it. The design of record for the
+> stopped by hand at the address-moves check's setup assertion; the full
+> run followed on 2026-09-22 — green, 62 checks, that check's move and
+> restore legs included (`docs/testing.md`'s two-node row is the status;
+> the dated `docs/matrix.md` row is still owed). The design of record for the
 > family is `docs/family.md` ("Finding a family", "Honesty"); invites'
 > authority is `docs/replication.md` ("Identity under replication");
 > `docs/doc_format.toml` is the record's spec and wins on any field.
@@ -363,10 +363,10 @@ lands mid-retry is what the next look sends.
 | item | proof |
 |---|---|
 | camping 1, key only | `test fed`'s `a key alone gets the record with no cookie` (a plain `GET /f/<root>` at both doors) — **built and green 2026-09-12**; client half: F1/F3/F5 cells + the trip |
-| camping 2, any box + stale refused/repaired | existing `test fed` M1 (both doors, `/x/`) and `south refuses to roll back…`; lane check `the address moves with no new epoch` (W8, 2026-09-12 — setup assertion green, move/restore legs owed a full run); F3's `a_stale_record_is_refused_and_repaired_on_contact` |
+| camping 2, any box + stale refused/repaired | existing `test fed` M1 (both doors, `/x/`) and `south refuses to roll back…`; lane check `the address moves with no new epoch` (W8, 2026-09-12; move/restore legs green in the full run, 2026-09-22); F3's `a_stale_record_is_refused_and_repaired_on_contact` |
 | camping 9, homecoming | lane check `a new epoch reaches the directory` (publisher) — **built and green 2026-09-12**; walkthrough 1 (blobs heal); `tests/it/fed_boot.rs::a_boot_leaves_the_epoch_alone` (green) |
 | family.md 1 — key only, survives an address change | the camping rows above |
-| family.md 2 — card, no new epoch, peers keep dialing | floor A cell `address_moves` (W4, built) + `fed/tests/reach.rs`; lane check `the address moves with no new epoch` (W8, built 2026-09-12; full lane run owed) |
+| family.md 2 — card, no new epoch, peers keep dialing | floor A cell `address_moves` (W4, built) + `fed/tests/reach.rs`; lane check `the address moves with no new epoch` (W8, built 2026-09-12; full lane run green 2026-09-22) |
 | family.md 3 — a week-old directory record refused and repaired | `directory::tests`' 409-with-held-record; F3's driver cell; `fed_boot`'s no-resign |
 | family.md 4 — one box fences the other within a beacon | already built and green (`test fed` M1 assertion 2) |
 | family.md 7 — `doc show` prints the family and the last sign | already built (`doc.rs`'s `ShowReport`/`last_sign`, `tests/it/doc.rs`); W2 added the spoken name and the listing line (`show_prints_the_spoken_name_and_the_listing_toggle`) |

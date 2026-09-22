@@ -624,6 +624,12 @@ export def "test fed" [
 	no_incremental
 
 	let lane = (fed up --release=$release --label "fed")
+	# `fed_alive`/`fed_door_answers` — and the walkthroughs that call them —
+	# take only a node name and derive their ports from `TALEBOX_LANE_SHIFT`
+	# alone. `fed up` lands the lease's shift in this frame (`--env`); this
+	# line is the same fact where the bare readers live, so a lane that
+	# stepped past shift 0 asks *its* ports and never the busy lane's.
+	$env.TALEBOX_LANE_SHIFT = ($lane.shift | into string)
 	let t = $lane.dir
 	let north = $lane.nodes.north
 	let south = $lane.nodes.south

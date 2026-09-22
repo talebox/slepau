@@ -345,6 +345,21 @@ Consequences, each honest:
    `threshold: 0.0`, a `near` flag, or a new route — is measured in
    `docs/kurji.md`.
 
+   **Built 2026-09-23 — the seam's first real use in the editor, and it
+   is not the unparking.** kurji's view editor now draws a word's
+   correlation itself: the Words strip's `bar` mode is a `near` word
+   clause whose `threshold` is a draggable cut, over the landed
+   `Map<id, cosine>` bucketed at 0.05 (`web/apps/kurji/correlation.js`).
+   It costs the one `/lanli/members` ask the editor already made — sent at
+   `threshold: 0`, the widest cut — and the floor then slides locally, so
+   the seam is *read* by a person and never a second question. What that
+   is not: `search.rs` has gained no term, the rank is still the weighted
+   token score with no semantic weight, and the candidate widening the
+   item above describes (the top-N by cosine that no token matched) does
+   not exist. **The item stays parked**; what it no longer has to argue is
+   that the vectors are unusable in the editor — 1,077 live rows, one ask
+   a word, and a bar a hand can set.
+
 ## Open questions — parked, not lost
 
 - **Multilingual.** `potion-multilingual-128M` is 512 MB + an 18.6 MB

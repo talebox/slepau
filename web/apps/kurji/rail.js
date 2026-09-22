@@ -266,6 +266,11 @@ export const when_line = (filter) => {
  * follows the chip the person picked and falls back to the last chosen
  * one — play `:820–834`, the regression this rebuild retires.
  *
+ * `snap` is the snapshot itself, read for the two things a sweep cannot
+ * carry: the landed `/lanli/members` sets (the Words strip's bar,
+ * `correlation_of`) and the names the bar reads a lifted hit by. `null`
+ * is "no snapshot yet" and draws the bar empty rather than guessing.
+ *
  * Numbers speak `views.js`'s grammar exactly: a chosen chip shows its own
  * scoped count, an unchosen one whose tap would land in `any_of` shows
  * `+add` (`widens`/`chip_number` still say when), a word worth nothing

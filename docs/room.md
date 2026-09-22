@@ -159,6 +159,24 @@ snapshot cannot answer is **settling, never guessed**:
   Words tail and the rail's tones (`POST /lanli/colours`) never spend the
   bucket a lightbox walk's `/lanli/about` needs. Counts wear `…` while a
   dimension settles; nothing is invented meanwhile.
+- **The word strip's cut is the nearest thing to a floor on `near`, and it
+  is a person's hand** (2026-09-23). A word is either the librarian's own
+  words (`text`, §4) or the correlation bar — a `near` word clause whose
+  `threshold` is the cut, already a field on the view wire, so a saved view
+  remembers it with no new field. The island asks `near` at the widest cut
+  it has (`snapshot.js`'s `lanli_clause` sends `threshold: 0`, where a
+  cosine of zero is not a hit — `near.rs:660`'s `score > 0.0`), so the cut
+  slides against the landed map with **no second ask**, exactly the trade
+  `min: 0.01` already made for text. The local floor is the door's own rule:
+  a cosine at or above the cut is in, and a **name-literal hit is in at any
+  cut** (`near.rs:652`'s `literal ||`) — lanli keeps it, so the room must,
+  and both sides read it through the room's literal claim (name + the
+  record's own mark-words). The cut is a cosine, never a detent: `certain`
+  over a word seed would answer nothing (`docs/kurji.md` item 10). And
+  **no fixed cut is right for every word** — the strongest thing that must
+  not answer sat at 0.088 and the weakest that must at 0.131 — which is
+  the whole reason the floor is a hand on a distribution and not a number
+  shipped in a constant.
 - **mtime clock / machine / tree / places spread**: absent until
   `facts/places` lands; the When strip's Touched clock says it can't read
   rather than reading another clock.
@@ -220,8 +238,60 @@ network.** Everything below is play's spec, carried over at its exact values:
 | strength ramp | `hsl(168−26s, 10+62s%, 26+32s%)` — one hue rising out of the background |
 | rings | told/rule (score ≥ 0.999): the certainty ring; literal text hit: gold `hsl(50 90% 60%)` |
 
+**The Words strip's row is `words` | bar** (2026-09-23). One word, two
+filters, and the mode says which one the question carries — the three-step
+detent row that used to sit under the ask is gone, and only for this strip:
+a label, a person, an event, the shelf still price `certain · likely ·
+maybe`, and the number behind them still never reaches a screen.
+
+- **`words` is not "exact".** It is the librarian's own words: `text` is
+  lanli's search, a case-insensitive **token** match over the name, the
+  look's caption, tags and readable text, what people told it, and the
+  labels (`slepau/lanli/src/search.rs:1`), weighted so a told word (5) or
+  a caption (4) outranks the file name (1) — "the name is what the machine
+  said; those are what the picture *is*". Some of those words are the
+  librarian's own prose, so the button says `words`. Its hits are what the
+  gold literal ring already reads (the client's literal claim: name +
+  the record's own mark-words, §2).
+- **`bar` is the correlation itself:** a `near` word clause, whose score is
+  the model's own cosine (`lanli/near.rs`'s `near_scored`). Twenty cells of
+  0.05 over 0 → 1, density as the strip's hue `hsl(50 70% 55%)` — an empty
+  cell the axis' faint tint, the busiest bucket full strength. A cell of at
+  most **eight** hits draws them as individual dashes at their exact score
+  (`correlation.js`'s `TICK_MAX`): a name-literal lift in the colour table's
+  gold `hsl(50 90% 60%)`, taller, because it is a different kind of claim;
+  a pure cosine in a muted tone. Past eight the cell is its colour alone —
+  forty dashes six pixels apart are a smear that would lie about being
+  forty individual hits. The cut is the bright vertical rule, and **the
+  number behind the bar is allowed on screen while a person is dragging
+  it**: a cut with no readout is a guess about which way is tighter. At
+  rest the line says what the cut includes (`412 of 1,078`).
+
+**Where the cut lives, and why nothing new is on the wire.** The cut is the
+`near` clause's own `threshold` — `Filter::Near { threshold: Option<f32> }`
+is already a field on the view blob (`kurji/db/views.rs`), so a saved view
+remembers a continuous cut with **no new field**, and the server resolves
+the saved view at exactly the cut the bar shows. The mode is the filter's
+type: switching a word between `words` and the bar swaps the clause in
+place, same group, same index, so the question never reshuffles under the
+finger. The distribution costs **one ask per word** and no more — the ask
+goes out at `threshold: 0` (the widest cut; a cosine of zero is never a hit,
+`near.rs:660`) and the floor then slides locally, the same trade
+`min: 0.01` already made for text.
+
+**Why a cut and not a constant.** Three floors were three points on this
+very axis (0.80 / 0.60 / 0.01), and the point of replacing them is not a
+finer number: measured over a real corpus, *guitar* needs a floor above
+0.170 to keep a taverna photo out and *grandma* one at or below 0.131 to
+keep a chapter in — the strongest thing that should not answer sat at
+0.088, the weakest that should at 0.131, and no number is in both
+(`docs/kurji.md`). So the floor is coarse recall and the **rank is the real
+answer** (`Closest`); the person sets the recall they can see.
+
 **Stillness** (item 4): `.head` rows fixed (top 2.4em, the two lines 1.5em, the modes row 2em, the tip slot 1.4em) and nowrap; vocab row 6.4em; People open
-6.4em; Places open 10.7em scroll-inside; detent rows 1.9em always rendered;
+6.4em; Places open 10.7em scroll-inside; detent rows 1.9em always rendered
+(the Words row 2.4em — the bar above holds its height for every word,
+every mode, and no word at all);
 histogram always 48 bars (an empty clock is an empty strip, same height);
 Machines strip always present (blank chips until the door answers); `.tip`
 and the group-by input live in a fixed-height slot or float — **no slot may

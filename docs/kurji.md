@@ -867,6 +867,25 @@ subsystem. The cut itself costs nothing once the list lands: an uncut
 floats instead needs 539 KiB of f16 and still cannot answer the typed
 word without a second door — the weight table is 15 MB.
 
+**2026-09-23, the editor's half (the recon's ground, used).** The view
+editor's Words strip now draws that correlation itself. A word is either
+the librarian's own words (`text`) or the bar — a `near` word clause whose
+`threshold` is a draggable cut — and the row buckets the landed
+`Map<id, cosine>` at 0.05 into twenty cells, with per-hit ticks only while
+a cell is sparse enough to read (`web/apps/kurji/correlation.js`). Two
+things the wave measured, both the next one's business. **The island now
+asks `near` at `threshold: 0`** (`snapshot.js`'s `lanli_clause`), the
+widest cut on the cosine axis, so the cut slides locally with no new ask
+— the trade `min: 0.01` already made for text; a cosine of zero is never a
+hit (`near.rs:660`'s `score > 0.0`), so nothing that could answer is left
+out. And **the recon's raw flag is still the honest gap**: the client can
+only *guess* a name-literal lift (score ≥ 0.6 and the word in the name,
+`correlation.js`'s `is_lifted`), a lift whose cosine is negative sits
+below the floor undetected, and a record with no vector is simply absent
+with no word about why. The door ask the next wave owes is one flag on
+`near` that names the family and the missing; the bar already has the two
+kinds and the gap drawn, waiting for it.
+
 **What the doc didn't say, said out loud.** The vector that separates
 siblings is a *weaker* duplicate detector than a content-only one, by
 construction. A re-export that changed both its name and its folder — a

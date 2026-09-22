@@ -431,7 +431,6 @@
 			<select class="shape" value={shape} on:change={(e) => set_shape(e.target.value)}>
 				{#each SHAPES as s}<option value={s.value} title={s.note}>{s.label}</option>{/each}
 			</select>
-			<span class="grow" />
 			<button class="quiet clear" on:click={clear} title="Start the question again">clear</button>
 		</div>
 		<!-- a fixed slot: the error, or the group-by label — empty when
@@ -905,9 +904,6 @@
 	.top {
 		height: 2.4em;
 		gap: 0.4em;
-	}
-	.grow {
-		flex: 1;
 	}
 	.name {
 		flex: 1;

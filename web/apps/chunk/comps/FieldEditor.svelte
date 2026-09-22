@@ -36,6 +36,14 @@
 	 * already here: its fields come from the view.
 	 */
 	export let seed = undefined;
+	/**
+	 * **The fields the editor holds.** Exported because `Edit.svelte`'s
+	 * preview binds them: a `bind:` to a name the child never exports is a
+	 * silent no-op, and that is exactly why the right pane never followed the
+	 * editor (the 2026-09-23 audit, CH-2). Assigned, never mutated in place —
+	 * a mutation moves the object without telling the parent bound to it.
+	 */
+	export let fields = seed ?? { title: "", body: "", parents: [] };
 
 	/** The view — the fields, and the `value_hash` a save is measured against */
 	$: view$ = id ? db.subscribeTo(CHUNK.note(id)) : undefined;
@@ -51,8 +59,6 @@
 	$: around$ = id ? db.subscribeTo(CHUNK.view_graph(id)) : undefined;
 	$: around = id ? descendants_of($around$) : [];
 
-	/** The fields as the editor holds them — its own state, not the view's */
-	let fields = seed ?? { title: "", body: "", parents: [] };
 	/** What the server last confirmed: what a save is compared against */
 	let saved = fields;
 	/** The version those fields were read at — the base a patch carries */

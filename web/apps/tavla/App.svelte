@@ -4,7 +4,7 @@
 	import PassedSince from "@comps/PassedSince.svelte"
 	import {
 		messages, busy, error, send, stop, new_chat, switch_chat, delete_chat, rename_chat,
-		conversations, current_id, sidebar_open, transcript, user_settings,
+		conversations, conversations_arrived, current_id, sidebar_open, transcript, user_settings,
 		thinking, thinking_changed, set_thinking,
 		attachments, uploading, attach, unattach,
 		search_chats, copy_export,
@@ -19,6 +19,7 @@
 	import { in_front } from "./lib/read.js"
 	import { href as export_href, file_name } from "./lib/export_md.js"
 	import { absolute, iso } from "./lib/time.js"
+	import { socket_status$ } from "@stores/socket"
 	import UserMessage from "./UserMessage.svelte"
 	import AssistantMessage from "./AssistantMessage.svelte"
 	import FileChips from "./FileChips.svelte"
@@ -124,6 +125,12 @@
 	/** What the box answers as, for the empty state (`models.big_name`,
 	 *  `assistant.name` behind it). Until the view lands it is the model. */
 	$: model = $user_settings?.model || "the model"
+
+	/** What an empty-looking view says while the box has not answered: the ask
+	 *  is out, or it cannot be made. Neither is "nothing here" — that is an
+	 *  answer's word, and saying it before the box spoke is how a quiet moment
+	 *  read as an empty room (docs/ui/audit_apps.md, T2). */
+	$: unanswered = $socket_status$ ? "Can't reach the box just now." : "Looking…"
 
 	// ── Search (docs/tavla.md §3) ───────────────────────────────────────
 	// The input sits at the top of the drawer and its answers *replace* the
@@ -528,8 +535,14 @@
 						<p class="conv-empty">Couldn't search just now.</p>
 					{/if}
 				{:else}
+					<!-- The box has not answered the list yet (or cannot be reached):
+					     "Nothing yet" is only true of an answer, and saying it before
+					     one lands is how a quiet moment reads as an empty room
+					     (docs/ui/audit_apps.md, T2). -->
 					{#if !$conversations.length}
-						<p class="conv-empty">Nothing yet. Ask something.</p>
+						<p class="conv-empty">
+							{#if $conversations_arrived}Nothing yet. Ask something.{:else}{unanswered}{/if}
+						</p>
 					{/if}
 					{#each groups as g (g.label)}
 						<h3 class="conv-group">{g.label}</h3>
@@ -664,22 +677,30 @@
 
 		<section class="log" use:autoscroll={{ busy: $busy, id: $current_id }}>
 			{#if !$messages.length}
-				<div class="empty">
-					<!-- The model is named, not described: what the household calls
-					     it (`models.big_name`, `assistant.name` behind it — the box
-					     answers both in the `user` view, `docs/tavla.md` §0). A room
-					     is people first: the box is there too, and answers when
-					     named — one quiet sentence says so, and only when it is in. -->
-					{#if $in_room}
-						<h2>Say something to {and_names($room.others)}</h2>
-						{#if $room.assistant && mention_hint($assistant_name)}
-							<p>{mention_hint($assistant_name)}</p>
+				{#if $current_id && !$transcript}
+					<!-- A chat is open and its view has not arrived: the ask is out
+					     (or the box can't be reached), which is not the same sentence
+					     as an empty chat. A new chat has no view to wait for —
+					     `$current_id` null falls through to the empty state below. -->
+					<div class="empty"><p>{unanswered}</p></div>
+				{:else}
+					<div class="empty">
+						<!-- The model is named, not described: what the household calls
+						     it (`models.big_name`, `assistant.name` behind it — the box
+						     answers both in the `user` view, `docs/tavla.md` §0). A room
+						     is people first: the box is there too, and answers when
+						     named — one quiet sentence says so, and only when it is in. -->
+						{#if $in_room}
+							<h2>Say something to {and_names($room.others)}</h2>
+							{#if $room.assistant && mention_hint($assistant_name)}
+								<p>{mention_hint($assistant_name)}</p>
+							{/if}
+						{:else}
+							<h2>Ask {model} anything</h2>
+							<p>The model can search the web, run commands, generate images &amp; charts, check the weather…</p>
 						{/if}
-					{:else}
-						<h2>Ask {model} anything</h2>
-						<p>The model can search the web, run commands, generate images &amp; charts, check the weather…</p>
-					{/if}
-				</div>
+					</div>
+				{/if}
 			{/if}
 
 			<!-- Keyed by the box's node — pending carries the node its save will

@@ -80,6 +80,7 @@ Kinds used below:
 | `ui/federation.md` | ui | the map and the morph. Built; the map rides the tour (not the solo state), the guest-door still has no page mounting it, and the `app stack --bundled` webview validation is owed. |
 | `ui/interiors.md` | ui | what each island is like inside. Partly built. |
 | `ui/vreji.md` | ui | the caretaker's room: the recording rulebook and the readers. Built. |
+| `ui/audit_kurji.md` | report | the kurji read side audited 2026-09-21 (grid, walk, lightbox, other rooms, the states a real box produces): 17 ranked findings, the top five drilled. K1's lie — a failed read rendered as a deletion — is the first fix. |
 | `ui/atlas.md` | — | **generated** by `atlas render`; never hand-edit. |
 
 ## Stories

@@ -470,7 +470,11 @@ from. `rail.js`'s `count_line` remains the other half — the blank question's
 inventory line, which **two screens wear**: the rail's head, and the phone's
 field bar (the build pose above) — so the two poses of one builder can't
 drift into two counts of one question. A snapshot that hasn't landed is `…`,
-never a count.
+never a count. Those lines sit in the top-left band the parked gear owns, so
+the three of them clear the corner as one `.notch-clear` block
+(`Room.svelte`: the shell's own `--gear-notch-w` plus its 12px of air) — a
+fixed inset would be wrong because the gear's width is the shell's number,
+not the room's, and a door with no machine has no corner to clear at all.
 
 Search lives in the rail's Words tail: one box, one direction, instant
 literal, settling semantic. The chrome's Ctrl-F overlay

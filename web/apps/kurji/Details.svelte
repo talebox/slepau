@@ -27,7 +27,7 @@
 	import Media from "./Media.svelte"
 	import Inspector from "./Inspector.svelte"
 	import { editing_id$, db, actions, view_list$ } from "./store"
-	import { gather, neighbors_of, Kept } from "./viewer"
+	import { gather, neighbors_of, Kept, with_live } from "./viewer"
 
 	/** A fixed id means someone embedded us; otherwise it's the grid's pick */
 	export let id = undefined
@@ -102,7 +102,13 @@
 	}
 	function turn() {
 		if (!bundle || bundle.id !== _id || landed_id !== _id) return
-		shown = bundle
+		// The subscription's view of this item is the state the walk's own
+		// gather just asked the librarian with — a fresh object, not a change.
+		// The refresh below reads identity, so adopting the live view here is
+		// what keeps one walk to one `/lanli/about`; the door answers one view
+		// per 5 s, and a second identical ask per walk is how a few presses of
+		// → became 429s (nginx log, 2026-09-21: 240 asks, 122 refused).
+		shown = with_live(bundle, view)
 		ahead()
 	}
 	function on_land(e) {

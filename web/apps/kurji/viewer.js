@@ -42,6 +42,24 @@ export class Kept {
 	}
 }
 
+/**
+ * The bundle for the item on show, with the live view adopted when the
+ * subscription has one for that same item.
+ *
+ * A subscription hands back a fresh object every time it speaks, and its
+ * first word for an item is the state the walk's own gather already asked
+ * the librarian with (`gather` below — `about` keys on the view's `b3`).
+ * The lightbox's live refresh reads identity (`view !== shown.media`), so a
+ * bundle left holding the door's object while the store holds another for
+ * the same record reads as "the record moved" and asks the librarian a
+ * second time for an answer that just arrived: two identical
+ * `/lanli/about` per walk, against a door that answers one view per 5 s.
+ * Adopting the live object is what makes one walk one ask; a view that
+ * arrives *after* this one is a real change and still re-asks.
+ */
+export const with_live = (bundle, live) =>
+	live && live.id === bundle.id ? { ...bundle, media: live } : bundle
+
 /** A door knocked on quietly: a throw or a refusal is `undefined`, never a rejection */
 const quiet = (ask) => Promise.resolve().then(ask).catch(() => undefined)
 

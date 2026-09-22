@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert"
-import { gather, neighbors_of, Kept, used_by_of } from "./viewer.js"
+import { gather, neighbors_of, Kept, used_by_of, with_live } from "./viewer.js"
 
 const view = { id: "a", name: "a.jpg", meta: { b3: "b3a" } }
 const later = (v, ms = 5) => new Promise((yes) => setTimeout(() => yes(v), ms))
@@ -11,6 +11,23 @@ const doors = () => ({
 	spots: () => later({ spots: [{ host: "laptop", dirs: [], entry: "e1" }] }),
 	refs: () => later([{ service: "chunk", id: "n1" }, { service: "tavla", id: "x" }]),
 	title: (cid) => later(cid === "n1" ? "Summer" : null),
+})
+
+test("the live view is adopted, so a walk's own ask isn't made twice", () => {
+	// A subscription says the same record again as a fresh object. The
+	// lightbox's refresh reads identity to decide "the record moved", so a
+	// bundle that kept the door's object would ask the librarian a second
+	// time for the view the gather just got (two identical `/lanli/about`
+	// per walk, and half of them 429 on the dev door).
+	const b = { id: "a", media: view, look: { b3: "b3a", caption: "a pond" }, spots: [], whole: true }
+	const live = { ...view }
+	const shown = with_live(b, live)
+	assert.equal(shown.media, live) // identity — what `refresh` reads
+	assert.equal(shown.look, b.look) // the gathered facts ride along
+	assert.equal(shown.id, "a")
+	// A view for another item, or none yet, never displaces this one's
+	assert.equal(with_live(b, { ...view, id: "b" }).media, b.media)
+	assert.equal(with_live(b, undefined).media, b.media)
 })
 
 test("the neighbours are the one after, then the one before", () => {

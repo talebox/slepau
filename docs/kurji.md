@@ -1397,6 +1397,29 @@ Measured, 300 cold `max=125` rungs asked six ways: first asks answered
 on the spot 0→300, first-ask p50 1929 ms → 1 ms, all 300 with bytes
 98.5 s → 83.0 s (build-bound both sides).
 
+**Finding (2026-09-21) — two asks per walk.** The lightbox asked
+`GET /lanli/about` twice for every item a `→` opened: `gather`'s own door
+(the walk's facts) and `relook` — the live refresh that exists so a told
+word lands without a reload (`Details.svelte`). The second was not a
+change: a subscription hands back a fresh object for the same record, and
+`refresh` read identity (`view !== shown.media`). Counted in the dev box's
+nginx log (`.tmp/nginx/dev/logs/access.log`): 142 duplicate pairs across 59
+contents; 240 `/lanli/about` requests, **122 of them 429**. The door
+answers one view per 5 s with a burst of 30 (`slepau/lanli/src/serve.rs`,
+the relaxed tier — the bucket every view of that service shares, the
+busy-box `/lanli/stats` poll included), so a few seconds of walking emptied
+it. Fixed by adopting the live view at the turn: `with_live` in
+`viewer.js`, used by `Details.svelte`'s `turn`, and `viewer.test.js` goes
+red if the adoption ever becomes a copy. A walk now owes only its *new*
+neighbour's asks.
+
+**Owed (from that finding).** (a) A refused view is silent: `gather`'s
+doors are `quiet()`, so a 429 leaves the inspector's facts a hole with no
+line and no retry offered, and nothing paces the next walk against the
+bucket it just emptied. (b) Nothing counts asks per walk — the test that
+would have caught the duplicate is a request count (lane 1/2's kind), not
+a unit test.
+
 **What died with the plan, deliberately.** The wave-by-wave execution
 notes — write sets, agent briefs, per-item APIs, the tracking table —
 were scaffolding for one day's parallel work; the code and the tests it

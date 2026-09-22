@@ -7,6 +7,20 @@
 > Scope: every surface under `web/apps/` except kurji (its own audit), the
 > talebox shell, and login/auth (the shell audit's). `docs/ui/atlas.md` is
 > generated and untouched.
+>
+> **Since the audit (2026-09-21): play, emojis, tavla.** P1/P2, E1/E2 and
+> T2 landed. Play's `Copy CSS` is now the shipped shape — `web/apps/play/hue.js`
+> holds the one recipe table, and `hue.test.js` reads `water.css` itself and
+> holds the copy against it token for token, in both themes — and the inert
+> `+` tab is gone (`Strips.svelte`). The emoji picker clears below three
+> characters (`web/common/comps/emoji_search.js`, tested bare) and `/emojis`
+> copies on click instead of no-op'ing (`web/apps/emojis/Index.svelte`), whose
+> door also stopped refusing pinch-zoom (`index.html`). Tavla's empty states
+> now wait for an answer — "Looking…", or "Can't reach the box just now."
+> while `socket_status$` says so — before anything is called empty
+> (`App.svelte`, `store.js`'s `conversations_arrived`). **T1 stands**: the ✕
+> still waits on the owner's sentence about what a delete means
+> (`docs/tavla.md:422-428`).
 
 ## 1. The five-line answer
 

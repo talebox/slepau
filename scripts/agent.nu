@@ -201,6 +201,17 @@ export def "agent atlas check" [] {
 # Two escape hatches, each demanding a reason: `// raw guard: …` above one
 # site, `//! raw guards: …` for a whole file. Ends `guards OK` when clean.
 #
+# The marker lane (`scripts/gates/conflict_scan.py`): every tracked text
+# file is read for the lines git writes into a conflicted merge — at line
+# start, seven of `<`, `>` or diff3's `|`, then a space and the ref. A bare
+# `=======` is a finding only beside one of those: it is markdown's setext
+# heading underline too, and this tree's docs are full of `=` rules. The
+# list is `git ls-files`, so other agents' `.mush/wt/**` checkouts, `target/`
+# and `web/node_modules/` are never read. The night of 2026-09-21 merged
+# eight branches and one such line rode `docs/ui/audit_apps.md` onto master
+# (`ac4fd066`, deleted in `3c05b07c`). Prints `conflict_scan OK (N tracked
+# text files)`.
+#
 # The doc lane rides here too (`scripts/gates/doc_cites.py`): every repo path
 # a live doc cites resolves, every `path:test_name` citation lands on its file
 # and its name — the rule `slepau/talebox/tests/it/promises.rs` reads `covers`
@@ -215,6 +226,7 @@ export def "agent atlas check" [] {
 # `scripts parse OK (N)`.
 export def "agent guards" [] {
 	ok_when "guards OK" { python3 scripts/gates/guard_scan.py . }
+	ok_when "conflict markers OK" { python3 scripts/gates/conflict_scan.py . }
 	ok_when "doc cites OK" { python3 scripts/gates/doc_cites.py . }
 	ok_when "scripts parse OK" { python3 scripts/gates/nu_parse.py . }
 }

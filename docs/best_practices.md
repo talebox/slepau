@@ -26,7 +26,7 @@ can't. Most edits stop at the first two rows.
 | `agent fmt` | formatting drift (the nightly `rustfmt.toml`) | always |
 | `agent check --warnings` | type errors **and** warnings | always |
 | `agent test <crate>` | the crate's own tests | the crate you touched |
-| `agent guards` | raw `.read()/.write()/.lock().unwrap()` sites (`scripts/gates/guard_scan.py`) | any lock work |
+| `agent guards` | raw `.read()/.write()/.lock().unwrap()` sites (`scripts/gates/guard_scan.py`); a conflict marker left in a tracked file (`scripts/gates/conflict_scan.py`) | any lock work; every merge |
 | `agent nginx` | routing table vs rendered config | `config/routes.toml`, nginx parts |
 | `agent atlas check` | `docs/ui/atlas.md` vs a fresh render of routes, stores and links | routes, stores or links changed |
 | `test matrix` | the engine's floors, in-process (~11 s) | wire, placement, fold work |
@@ -48,6 +48,15 @@ can't. Most edits stop at the first two rows.
   the classic residue: delete them in the commit that finishes the
   migration. Fix a warning or `#[allow]` it with the reason on the line
   above; never `#[allow]` bare.
+- **A merge is done when no marker rode it.** `agent guards` reads every
+  tracked text file (`git ls-files`, so other worktrees and build trees are
+  not read) and fails on the lines git writes into a conflicted merge, as
+  `file:line: what` and a count. A bare `=======` is flagged only beside
+  one of them: it is a markdown setext heading underline too, and this
+  tree's docs are full of `=` rules. The night of 2026-09-21 merged eight
+  branches and a `<<<<<<< HEAD` line in `docs/ui/audit_apps.md`
+  (`ac4fd066`) rode through every lane; the line left in `3c05b07c`. The
+  lane's edges are pinned by `scripts/gates/test_conflict_scan.py`.
 
 ## 2. One spelling per seam
 

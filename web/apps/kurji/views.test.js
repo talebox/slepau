@@ -38,6 +38,13 @@ import {
 	filter_name,
 	filter_min,
 	filter_key,
+	is_word_filter,
+	word_of,
+	near_word,
+	near_cut,
+	with_near_cut,
+	NEAR_CUT,
+	swap_filter,
 	same_filter,
 	with_min,
 	detent_word,
@@ -121,6 +128,52 @@ test("make_filter wraps a date range as {from, to, within, clock}, all optional"
 test("make_filter wraps everything else as a bare value", () => {
 	assert.deepEqual(make_filter("person", "rosa"), { type: "person", value: "rosa" })
 	assert.deepEqual(make_filter("arrival", "drop"), { type: "arrival", value: "drop" })
+})
+
+// ── the word strip's two filters: the librarian's words, and the bar ─────
+
+test("near_word mints a bare word seed; the cut rides threshold and only when dragged", () => {
+	const bare = near_word("guitar")
+	assert.deepEqual(bare, { type: "near", value: { seed: { type: "word", value: "guitar" } } })
+	assert.equal(near_cut(bare), NEAR_CUT.word, "no threshold names the seed's own cut: 0.10")
+	const dragged = with_near_cut(bare, 0.35)
+	assert.deepEqual(dragged.value, { seed: { type: "word", value: "guitar" }, threshold: 0.35 })
+	assert.equal(near_cut(dragged), 0.35)
+	// A drag back onto the seed's own default writes the bare clause back,
+	// `with_min`'s habit: a filter at today's default is the wire it was.
+	assert.deepEqual(with_near_cut(dragged, 0.1), bare)
+	assert.equal(with_near_cut(dragged, 0.1).value.threshold, undefined)
+	assert.deepEqual(with_near_cut(bare, 0.5).value.threshold, 0.5, "0.10 is the default, 0.5 is not")
+})
+
+test("the cut by seed kind is lanli's own: a word 0.10, an item or place 0.55", () => {
+	assert.deepEqual(NEAR_CUT, { word: 0.1, item: 0.55, place: 0.55 })
+	const item = make_filter("near", { seed: { type: "item", value: "babab_dabab" } })
+	assert.equal(near_cut(item), 0.55, "a recipe against a recipe is a different question")
+	assert.equal(near_cut(make_filter("near", { seed: { type: "place", value: "hosts/anna" } })), 0.55)
+	assert.equal(near_cut(make_filter("text", "guitar")), undefined, "a detent filter has no cosine cut")
+})
+
+test("a word filter is either side of the same word; word_of reads both", () => {
+	const said = make_filter("text", "guitar")
+	const bar = near_word("guitar")
+	assert.equal(is_word_filter(said), true)
+	assert.equal(is_word_filter(bar), true)
+	assert.equal(word_of(said), "guitar")
+	assert.equal(word_of(bar), "guitar")
+	assert.equal(is_word_filter(make_filter("near", { seed: { type: "item", value: "babab" } })), false)
+	assert.equal(word_of(make_filter("label", "dog")), "")
+	assert.equal(filter_key(said) !== filter_key(bar), true, "the two sides are two conditions")
+})
+
+test("swap_filter changes the filter at an address, not the membership around it", () => {
+	let m = add_filter(empty_membership(), "all_of", make_filter("kind", "image"))
+	m = add_filter(m, "all_of", make_filter("text", "guitar"))
+	const at = { group: "all_of", index: 1 }
+	const swapped = swap_filter(m, at, near_word("guitar"))
+	assert.deepEqual(swapped.all_of[0], make_filter("kind", "image"))
+	assert.equal(swapped.all_of[1].type, "near")
+	assert.equal(m.all_of[1].type, "text", "the membership it was given is untouched")
 })
 
 test("filter_label speaks the corpus's own vocabulary, never the wire's", () => {

@@ -534,8 +534,45 @@ test("the near filter is the set's word alone: settling first, the cosine after"
 		snap_of({ sets: [[key, new Map([["babab", 0.71], ["habab", 0.4]])]] }),
 		Q({ membership: M({ all_of: [near] }), order: "closest" }),
 	)
-	// No detent floor cuts a cosine (`Filter::floor` ~388) — both are in,
-	// and closest reads the cosines as the clause's scores.
+	// No detent floor cuts a cosine — the cut is the seed's own 0.10
+	// (`near.rs:436`), so both are in, and closest reads the cosines as
+	// the clause's scores.
 	assert.deepEqual(landed.ids, ["babab", "habab"])
 	assert.ok(Math.abs(landed.strength.get("habab") - 0.4) < 1e-9)
+})
+
+test("a near cut floors the cosines locally, inclusive at its own value", () => {
+	const near = (threshold) => ({
+		type: "near",
+		value: {
+			seed: { type: "word", value: "beach" },
+			...(threshold == null ? {} : { threshold }),
+		},
+	})
+	const key = filter_key(near())
+	const set = new Map([["dabab", 0.4], ["fabab", 0.4], ["gabab", 0.3]])
+	const ids = (threshold) =>
+		sweep(
+			snap_of({ sets: [[key, set]] }),
+			Q({ membership: M({ all_of: [near(threshold)] }) }),
+		).ids
+	// dabab's name carries "beach" — a name-literal is a member whatever
+	// its cosine (`near.rs:652`), so it survives every cut below. fabab
+	// and gabab are pure cosines and the cut is inclusive at its value.
+	assert.deepEqual(ids(0.4), ["fabab", "dabab"])
+	assert.deepEqual(ids(0.41), ["dabab"], "the literal alone above 0.4")
+	assert.deepEqual(ids(0.3), ["gabab", "fabab", "dabab"])
+	assert.deepEqual(ids(0.31), ["fabab", "dabab"], "0.4 ≥ 0.31, 0.3 < 0.31")
+})
+
+test("the room's literal claim is wider than the name: a mark-word keeps a hit too", () => {
+	// "dog" is in one name and on every record's marks, so the client's
+	// literal set (name + mark-words, §2) keeps the weak mark hits even
+	// under a cut they can't clear — the deliberate widening, in one test.
+	const near = { type: "near", value: { seed: { type: "word", value: "dog" }, threshold: 0.9 } }
+	const out = sweep(
+		snap_of({ sets: [[filter_key(near), new Map([["habab", 0.2], ["gabab", 0.95]])]] }),
+		Q({ membership: M({ all_of: [near] }) }),
+	)
+	assert.deepEqual(out.ids, ["gabab", "habab"], "habab's mark carries the word; gabab clears the cut")
 })

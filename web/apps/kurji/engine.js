@@ -16,8 +16,11 @@
  *   contract, the server half lands in the same wave).
  * - floors (`Detent::floor`, ~687; `answered`, ~1105): certain 0.80 ·
  *   likely 0.60 · maybe 0.01, inclusive `>=`; `min` absent = likely.
- *   `near` carries no floor — lanli cut it at the seed's own threshold
- *   (`Filter::floor`, ~388).
+ *   `near` carries no detent and never did — a cosine is a distance
+ *   (`docs/kurji.md`, item 10's second lesson) — so its floor is
+ *   `near_cut`: the number the person dragged onto the bar, or the seed
+ *   kind's own 0.10/0.55 (`near.rs:436`), inclusive `>=`. Applied
+ *   locally, because the ask goes out at the widest cut.
  * - local filters (`matches_local`, ~403): kind by facet; date_range
  *   with `within` winning over from/to, inclusive bounds, the filter's
  *   own clock, an absent date in no range ever; arrival/batch off the
@@ -65,6 +68,8 @@ import {
 	filter_name,
 	is_scored_type,
 	make_filter,
+	near_cut,
+	word_of,
 } from "./views.js"
 
 /** The three floors, pinned to `Detent::floor` and nowhere else. */
@@ -158,13 +163,21 @@ const under_any = (paths, dirs) =>
  * lens and the certainty ring read. `undefined` is "no claim", never 0:
  * marks for label/person/event/shelf; a text filter answers the literal
  * claim first (1.0) and the `/members` set after it lands; `near` only
- * ever the set.
+ * ever the set, cut at the filter's own cosine (`near_cut` — the
+ * threshold the person dragged, or the seed kind's own) with the
+ * name-literal family kept whatever the cut, exactly as the door keeps
+ * it (`near.rs:652`).
  */
 export function conf_of(snap, id, filter) {
 	const type = filter?.type
 	if (type === "near") {
 		const set = set_of(snap, filter_key(filter))
-		return set ? set_score(set, id) : undefined
+		if (!set) return undefined
+		const s = set_score(set, id)
+		if (s == null) return undefined
+		const word = word_of(filter)
+		if (s >= near_cut(filter) || (word && literal_set(snap, word).has(id))) return s
+		return undefined
 	}
 	if (type === "text") {
 		if (literal_set(snap, filter_name(filter)).has(id)) return 1
@@ -311,13 +324,29 @@ export function sweep(snap, question) {
 				break
 			}
 			case "near": {
+				// The set is asked at the widest cut (`snapshot.js`'s
+				// `lanli_clause` sends threshold 0), so the floor slides locally
+				// with no new ask — `near_cut` is the number the person
+				// dragged, or the seed kind's own 0.10/0.55.
 				const set = set_of(snap, filter_key(f))
+				const cut = near_cut(f)
+				const word = word_of(f)
 				if (!set) {
 					c.settling = true
 					say("near")
 				}
 				c.score = (r) => (set ? set_score(set, r.id) : undefined)
-				c.match = (r) => set != null && set_score(set, r.id) != null
+				// A name-literal hit is a member whatever its cosine — the
+				// door's own `literal ||` (`near.rs:652`), read through the
+				// room's literal claim (name + the record's own mark-words,
+				// §2's deliberate widening). A row the set does not hold is
+				// absent, not zero: no vector, no answer.
+				c.match = (r) => {
+					if (set == null) return false
+					const s = set_score(set, r.id)
+					if (s == null) return false
+					return s >= cut || (!!word && literal_set(snap, word).has(r.id))
+				}
 				break
 			}
 			// An unknown filter is never vacuously true — the server refuses

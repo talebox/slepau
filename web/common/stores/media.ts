@@ -1,7 +1,9 @@
 import { fetchE, post_progress, disposition_for } from "../utils/network"
-import { batch_upload, bytes_to_pretty } from "../utils/utils"
+import { batch_upload } from "../utils/utils"
 import notifications from "./notifications"
 import { setStatus } from "./status"
+import Upload from "../comps/Upload.svelte"
+import { batch_bytes, file_bytes, upload_row, uploaded_line } from "../utils/uploads"
 
 /** A drop's id — unique enough for one person's uploads, readable in a log.
  * Exported because the island must know the batch id it is about to mint: the
@@ -23,8 +25,6 @@ const drop_of = (v: Drop) => ("file" in v ? v : { file: v, path: "" })
 const path_headers = (path?: string) =>
 	path ? { "X-Path": encodeURIComponent(path) } : {}
 
-let notification_id
-
 const media = {
 	post: (v) =>
 		setStatus(
@@ -41,36 +41,49 @@ const media = {
 	// One drop is one batch: its id rides every file of it (`X-Batch`), so
 	// the librarian knows what came in together without guessing off the
 	// clock. A folder drop's files carry where they sat too (`X-Path`).
-	post_many: (v_array: Drop[], batch = drop_id()) =>
-		setStatus(batch_upload(
-			Array.isArray(v_array) ? v_array.map(drop_of) : v_array,
+	//
+	// The batch id is also the queue's key and the notification's id: every
+	// event replaces the same card in place (`notifications.ts`'s `add`), a
+	// drop arriving while this one crosses gets its own card and its own
+	// queue instead of landing in this one's, and the card's two lanes are
+	// fed from this upload's own progress (`utils/uploads.js`,
+	// `comps/Upload.svelte`) — no box round trip, no new endpoint. A
+	// finished batch answers with the plain sentence the toast always said
+	// (`uploaded_line`), 10 s.
+	post_many: (v_array: Drop[], batch = drop_id()) => {
+		const drops = Array.isArray(v_array) ? v_array.map(drop_of) : v_array
+		// What has really crossed: each file's own size, added as its
+		// upload resolves — a failed file never lands and never moves the
+		// byte lane (`upload_row`'s `landed`).
+		let landed = 0
+		return setStatus(batch_upload(
+			drops,
 			({ file, path }: any, on_progress: any) =>
 				post_progress("/kurji/kurji", file, on_progress, {
 					"X-Batch": batch,
 					...path_headers(path),
+				}).then((r: any) => {
+					landed += file_bytes(file)
+					return r
 				}),
-			({ done, left, failed = 0, progress }: any) => {
-				let value = `Uploaded ${done} of ${done + left + failed}.`
-				if (progress)
-					value += ` Current: ${bytes_to_pretty(progress.loaded)} of ${bytes_to_pretty(progress.total)}.`
-				if (failed) value += ` ${failed} failed.`
-				notification_id = notifications.add({
-					id: notification_id,
-					value,
-					timeout: 0,
-				})
-			},
-			(results: any[], failed: any[] = []) => {
+			(event: any) =>
 				notifications.add({
-					id: notification_id,
+					id: batch,
+					value: upload_row(event, { bytes: batch_bytes(drops), landed }),
+					timeout: 0,
+					card: Upload,
+				}),
+			(results: any[], failed: any[] = []) =>
+				notifications.add({
+					id: batch,
 					timeout: 10000,
-					value: failed.length
-						? `Uploaded ${results.length} item(s), ${failed.length} failed.`
-						: `Uploaded ${results.length} items successfully!`,
-				})
-				notification_id = undefined
-			}
+					value: uploaded_line(results ?? [], failed),
+					// back to the plain toast: the wait is over
+					card: undefined,
+				}),
+			batch,
 		))
+	},
 }
 
 export default media

@@ -21,7 +21,7 @@
  */
 import { MIXED_CSS, anchor_css, person_css } from "./anchors.js"
 import { conf_of } from "./engine.js"
-import { kind_of } from "../../common/utils/media.js"
+import { kind_of, poster_q } from "../../common/utils/media.js"
 
 /** The eight kinds' hues and chromas — one table, chips and grid agree
  * (`docs/room.md` §4's colour table; the play room's exact values). */
@@ -165,11 +165,6 @@ export const media_of = (fact) => {
 	return m
 }
 
-/** The poster key the whole browse flow asks every media for — `Media`'s own
- * `poster_of`, and a key the box pre-warms (`500_2`). A new query would
- * rebuild artifacts; this one costs nothing. */
-export const POSTER_Q = "type=image/webp&max=500_2"
-
 /**
  * Which tile a record draws, from the record and the ask — **pure**, moved
  * out of `Media.svelte` so a shelf can pin it (`views.test.js`'s own idiom,
@@ -203,14 +198,15 @@ export const as_of = (media, q = {}, grid = false) => {
 }
 
 /** What one strip cell asks `Media` for: the member's own row, the poster
- * key the box pre-warms, and `grid` — the three `as_of` needs to draw a
- * record with no picture as its own tile instead of asking the image door
- * for a poster it cannot serve (K4). `Views.svelte`'s shelf strip renders
- * this and nothing else, so the ask is one function, not three props that
- * can drift apart again. */
+ * key `utils/media.js`'s `poster_q` answers for that kind (the one place the
+ * kind→key rule lives — a new query would rebuild artifacts), and `grid` —
+ * the three `as_of` needs to draw a record with no picture as its own tile
+ * instead of asking the image door for a poster it cannot serve (K4).
+ * `Views.svelte`'s shelf strip renders this and nothing else, so the ask is
+ * one function, not three props that can drift apart again. */
 export const strip_tile = (fact) => ({
 	media: media_of(fact),
-	query: POSTER_Q,
+	query: poster_q(media_of(fact)),
 	grid: true,
 })
 
@@ -457,3 +453,27 @@ export const cell_style = (snap, id, lens, ctx = {}) => {
 	if (p.dot) out += `--dot:${p.dot};`
 	return out
 }
+
+/** The three row heights the browse flow paints its cells at, in px — the
+ * `--row-h` values `Room.svelte`'s own `.flow` CSS sets (170 default, 230
+ * from 56rem, 270 from 92em). A mirror, like `IMAGE_LADDER` of the service's
+ * pre-warms — `lens.test.js` reads the component's CSS back and fails if the
+ * two drift. */
+export const CELL_ROWS = [170, 230, 270]
+
+/**
+ * A flow cell's `sizes`: its aspect ratio × the row height it is really
+ * painted at, per breakpoint — a cell is `calc(var(--ar) * var(--row-h))`
+ * wide (`.flow`'s own rule), so this is the box the browser is choosing a
+ * srcset candidate for.
+ *
+ * The single `ar × 320px` this replaces over-claimed *every* row — 1.9× the
+ * default phone row — so a phone picked a rung up and painted 4× the pixels
+ * it had room for (`docs/ui/audit_kurji.md`, K17).
+ */
+export const cell_sizes = (ar) =>
+	[
+		`(min-width: 92em) ${Math.round(ar * CELL_ROWS[2])}px`,
+		`(min-width: 56rem) ${Math.round(ar * CELL_ROWS[1])}px`,
+		`${Math.round(ar * CELL_ROWS[0])}px`,
+	].join(", ")

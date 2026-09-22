@@ -31,7 +31,8 @@
 	 * network for nothing.
 	 */
 	import { THUMB_SMALL, thumb_href, thumb_missed } from "./attic";
-	import { KIND_HUE, fact_label, on_counter } from "./lens";
+	import { KIND_HUE, fact_label, media_of, on_counter } from "./lens";
+	import { poster_url } from "@utils/media";
 
 	/** A laid-out node from `build_tree`: `{span, across, kids, minis, …}`. */
 	export let node;
@@ -66,7 +67,7 @@
 	const thumb = (fact) => {
 		if (on_counter(fact))
 			return COUNTER_THUMBS.includes(fact.kind)
-				? `/kurji/kurji/${fact.id}?type=image/webp&max=500_2`
+				? poster_url(media_of(fact))
 				: undefined;
 		return ATTIC_THUMBS.includes(fact.kind) && fact.b3
 			? thumb_href({ blake3: fact.b3 }, THUMB_SMALL)

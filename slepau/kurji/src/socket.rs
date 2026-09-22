@@ -1732,6 +1732,59 @@ mod tests {
 		assert!(answered.unwrap().is_some(), "and it answered");
 	}
 
+	/// **The gallery's poster key is a policy rung, per kind** — a video's own
+	/// cell of `ends.rs`'s `an_upload_queues_its_own_policy_rungs`.
+	///
+	/// The browse flow asks every record for a poster (`web/common/utils/
+	/// media.js`'s `poster_q`): the plain `max=500_2` rung for an image, a
+	/// waveform or a pdf page — and, for a **video**, that same rung's `ss=1`
+	/// frame, because frame 0 of real-world video is routinely black and the
+	/// attic's own thumb door asks `ss=1` at every rung (`attic.rs`'s
+	/// `thumb_version`). The key the tile asks has to be one the record's own
+	/// policy pre-warms: otherwise a video that just landed is *cold* for the
+	/// very tile the drop door warmed the record for, and the client's key and
+	/// the pre-warm table drift apart.
+	#[test]
+	fn a_videos_policy_prewarms_the_gallery_poster_key() {
+		crate::test_env::init();
+		let db = test_db();
+		let id = add_media(&db, 9_101, "clip.mp4", "john", 1);
+		edit_meta(&db, id, |m| {
+			m._type = "video/mp4".into();
+			m.probe = Some(Box::new(Probe {
+				width: Some(1920),
+				height: Some(1080),
+				duration: Some(30.0),
+				c_v: Some("h264".into()),
+				c_a: Some("aac".into()),
+				b_v: Some(1_500_000),
+				b_a: Some(128_000),
+				fps: Some(30.0),
+				has_audio: true,
+				kind: SourceKind::Video,
+				..Default::default()
+			}));
+		});
+
+		// The canonical key (`poster_q`'s video branch): the gallery's rung,
+		// with the poster frame's `ss=1`.
+		let gallery: VersionString = "max=500_2&ss=1&type=image/webp".into();
+		assert!(
+			db.rlock().wants(id, &gallery),
+			"the record's policy has to pre-warm the key a video's tiles ask"
+		);
+
+		// And the door queues it. The mp4 default collapses to the original
+		// (h264/aac inside the 2M/128k policy), so the two webp grabs are the
+		// whole queue — the tile's rung and the stage poster's.
+		prewarm_page(&db, &[id]);
+		assert_eq!(
+			db.rlock().tasks_len(),
+			2,
+			"a video's two still rungs, queued at the door"
+		);
+	}
+
 	/// The seam's gate, in miniature: one view — "wedding" (a meaning
 	/// filter, faked absent here since B2's `/resolve` is a sibling seam)
 	/// and "research" (a folder by reference) — answers the same members

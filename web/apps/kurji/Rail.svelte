@@ -47,6 +47,7 @@
 	import Detents from "./Detents.svelte";
 	import Media from "./Media.svelte";
 	import { person_hues, word_colours, word_css } from "./anchors";
+	import { poster_q } from "@utils/media";
 	import {
 		BUCKETS,
 		KIND_HUE,
@@ -860,7 +861,7 @@
 							     cell they're given, and without one here they took the
 							     whole room. -->
 							<div class="near-thumb">
-								<Media media={{ id: media_id }} query="type=image/webp&max=500_2" grid />
+								<Media media={{ id: media_id }} query={poster_q({ id: media_id })} grid />
 							</div>
 							<div class="near-actions">
 								<button on:click={() => on_fence("in", media_id)}>In</button>

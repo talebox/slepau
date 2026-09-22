@@ -52,7 +52,7 @@
 	import notifications from "@stores/notifications";
 	import { covering } from "@stores/cover";
 	import { bytes_to_pretty } from "@utils/utils";
-	import { AR_MIN, AR_MAX } from "@utils/media";
+	import { AR_MIN, AR_MAX, poster_q } from "@utils/media";
 	import { post_progress } from "@utils/network";
 	import {
 		actions,
@@ -70,7 +70,7 @@
 	} from "./store";
 	import { sweep, offer } from "./engine";
 	import { need_sets, ask_sets, cached } from "./snapshot";
-	import { KIND_GLYPH, KIND_HUE, ext_word, fact_label, fact_title, media_of } from "./lens";
+	import { KIND_GLYPH, KIND_HUE, cell_sizes, ext_word, fact_label, fact_title, media_of } from "./lens";
 	import { count_line, head_of } from "./rail";
 	import { create_album, album_path } from "./albums";
 	import { thumb_href, thumb_missed } from "./attic";
@@ -1076,8 +1076,8 @@
 								<Near>
 									<Media
 										media={media_of(item.fact)}
-										query="type=image/webp&max=500_2"
-										sizes="{Math.round(ar_of(item.fact) * 320)}px"
+										query={poster_q(media_of(item.fact))}
+										sizes={cell_sizes(ar_of(item.fact))}
 										grid
 									/>
 								</Near>

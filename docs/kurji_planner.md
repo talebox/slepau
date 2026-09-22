@@ -453,9 +453,10 @@ Ladders (round **up** to the next value; step 5 of normalize):
 - **fps**: `{5, 10, 15, 24, 30, 60}`.
 
 Why these dimension anchors: the frontend's real queries are `500_2`
-(gallery grid) and `1000_2` (video poster) — the ladder must contain them
-exactly, because they are the highest-volume requests in the system and the
-gallery multiplies its choice by N items per page. A power-of-two ladder
+(the gallery grid, every kind's poster rung — `web/common/utils/media.js`'s
+`poster_q`) and `1000_2` (the video stage's poster) — the ladder must contain
+them exactly, because they are the highest-volume requests in the system and
+the gallery multiplies its choice by N items per page. A power-of-two ladder
 anchored elsewhere (e.g. 400/800/1600) would silently bump every gallery
 thumbnail to 800_2 — 2.6× the bytes on the hottest path. Doubling steps keep
 the ladder at 6 values; overshoot is bounded at one step (≤4× pixels, ≤2×
@@ -763,7 +764,12 @@ nobody sees, and a mismatched key means two frame grabs per video. Transform
 equality is exact by design; that cuts both ways. *(P6)* Every media key the
 frontend spells out is now a pre-warmed one or a ladder value, in
 `Media.svelte`, `UserImg.svelte` and both copies of the chunk markdown embeds —
-see the endgame section.
+see the endgame section. *(2026-09-22)* The gallery's own ask was the straggler:
+it asked the plain `500_2` for every kind, which is a key nothing builds for a
+video (and a plain, routinely-black frame 0). It is now per kind — the plain
+rung, or the video's `500_2&ss=1` — in one pure place (`web/common/utils/
+media.js`'s `poster_q`), and the video's policy pre-warms that rung back
+(below), so the client's key and the table agree instead of drifting.
 
 `Version::transform()` is the single comparison point, and it *destructures*
 `Version` to build its tuple — so adding a field is a compile error until it has
@@ -849,8 +855,11 @@ full original: image default **plus the `1000_2` middle rung** (the srcset
 candidate a DPR-2 grid cell actually picks — without it the browser's only
 honest choice ≥ its need was the 2000² artifact, 4× the pixels, for every cell
 on every phone); video poster `type=image/webp&max=1000_2` (+`ss=1` in P4) +
-video default. Normalization makes pre-warm free when the upload already
-qualifies — no task is even queued.
+video default, and — since 2026-09-22 — the gallery's own rung for a video,
+`type=image/webp&max=500_2&ss=1`: a tile is not a stage (500 is the rung the
+gallery asks, and the attic door's own video thumb key), and the `ss=1` is what
+keeps the tile from being a plain, routinely-black frame 0. Normalization makes
+pre-warm free when the upload already qualifies — no task is even queued.
 
 **2026-09-08 — kurji seam 1: pre-warm turned demand-driven.** `DB::add` and
 boot's `From<DBData> for DB` no longer call this pass eagerly — a birth, a
@@ -871,11 +880,17 @@ pre-warmed rung instead of waiting out a cold derive. Birth, boot,
 promotion and the whole-home ingest still mint nothing on their own.
 
 *(P5)* Kinds with no viewing default of their own still appear in the gallery,
-which asks **every** media for `type=image/webp&max=500_2` — so that exact key is
-what gets pre-warmed for audio (waveform) and pdf (first page). Matching the
-gallery's key rather than inventing a poster size is the entire reason those
-uploads become first-class gallery items with **zero frontend change**: a pdf and
-an mp3 used to render as a broken `<img>` with a retry button.
+which asks **every** media for its poster rung — so `type=image/webp&max=500_2`
+is what gets pre-warmed for audio (waveform) and pdf (first page), and
+*(2026-09-22)* for a video that same rung's `ss=1` frame, because a video's
+plain frame 0 is routinely black: the gallery's ask is per kind
+(`poster_q`), and the table pre-warms exactly what it asks.
+Matching the gallery's key rather than inventing a poster size is the entire
+reason those uploads become first-class gallery items with **zero frontend
+change**: a pdf and an mp3 used to render as a broken `<img>` with a retry
+button. For video the pre-warm *is* the frontend's key for the same reason —
+the zero-change half was the client's, and the tile was asking a key nothing
+built.
 
 heic and camera raws need no new entry at all: their mime starts with `image`, so
 the image default already covers them — it just never worked before, because

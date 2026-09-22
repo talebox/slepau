@@ -5,6 +5,7 @@
 	import { flip } from "svelte/animate";
 	import Media from "../../apps/kurji/Media.svelte";
 	import Loading from "@comps/Loading.svelte";
+	import { poster_q } from "@utils/media";
 
 	export let selected = [];
 
@@ -96,7 +97,7 @@
 		>
 			<Media
 				{media}
-				query="max=500_2&type=image/webp"
+				query={poster_q(media)}
 				sizes="300px"
 				width="300"
 				height="300"

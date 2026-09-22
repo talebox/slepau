@@ -1,11 +1,12 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import {
 	ASK_MARGIN,
+	CELL_ROWS,
 	KIND_GLYPH,
 	KIND_HUE,
 	KIND_SAT,
-	POSTER_Q,
 	RING_GOLD,
 	RING_WORD,
 	SHELF_HUE,
@@ -14,6 +15,7 @@ import {
 	as_of,
 	best_shelf,
 	cell_paint,
+	cell_sizes,
 	cell_style,
 	clock_ts,
 	date_css,
@@ -32,6 +34,7 @@ import {
 	tile_wait,
 	word_conf_css,
 } from "./lens.js"
+import { POSTER_Q, VIDEO_POSTER_Q } from "../../common/utils/media.js"
 import { person_hues } from "./anchors.js"
 
 // ── the fixture: a hand snapshot, `snapshot.js`'s shape ───────────────────
@@ -241,12 +244,22 @@ test("which tile a record draws: a picture keeps its poster, a record with none 
 	assert.equal(as_of(media_of(fact("doc", { kind: "document" })), q, true), "image")
 })
 
-test("strip_tile is the shelf's whole ask: the row, the pre-warmed key, and grid", () => {
+test("strip_tile is the shelf's whole ask: the row, its kind's pre-warmed key, and grid", () => {
 	const odd = fact("odd", { kind: "other", name: "notes.txt" })
 	const tile = strip_tile(odd)
 	assert.equal(tile.media, media_of(odd), "the fact row's own record, memoised")
-	assert.equal(tile.query, POSTER_Q, "the key the box pre-warms — a new query would rebuild artifacts")
 	assert.equal(tile.grid, true, "grid is what lets a record with no picture draw its own tile")
+	// The key is `poster_q`'s, per kind — the same answer the field's tiles
+	// and the gallery's cells ask: the plain rung costs nothing, and a video
+	// gets its own `ss=1` frame rather than a black, unbuilt `500_2`.
+	const pic = fact("pic", { kind: "image", name: "beach.jpg" })
+	assert.equal(strip_tile(pic).query, POSTER_Q, "a picture: the rung the box pre-warms")
+	const clip = fact("clip", { kind: "video", name: "clip.mp4" })
+	assert.equal(
+		strip_tile(clip).query,
+		VIDEO_POSTER_Q,
+		"a video: its own poster key — never the plain frame 0",
+	)
 	assert.equal(
 		as_of(tile.media, { type: "image/webp", max: "500_2" }, tile.grid),
 		"binary",
@@ -525,4 +538,23 @@ test("an empty question is no window at all, and a bad viewport is never a crash
 	assert.ok(past.start <= past.end && past.end <= 50)
 	const weird = window_of({ len: 50, cols: 0, row_h: 0, top: -20, view: -5, ready: true })
 	assert.ok(weird.last <= weird.rows && weird.start <= weird.end)
+})
+
+test("cell_sizes mirrors the flow's own row heights, so the two cannot drift", () => {
+	// The numbers are the component's CSS; read it back (the same mirror
+	// discipline as IMAGE_LADDER of the service's pre-warms).
+	const css = readFileSync(new URL("./Room.svelte", import.meta.url), "utf8")
+	const rows = [...css.matchAll(/--row-h:\s*(\d+)px/g)].map((m) => Number(m[1]))
+	assert.deepEqual(rows, CELL_ROWS, "the flow's row heights, phone → desktop")
+	const at = [...css.matchAll(/min-width:\s*([\d.]+(?:rem|em))/g)].map((m) => m[1])
+	assert.deepEqual(at, ["56rem", "92em"], "and the breakpoints they change at")
+
+	// The default (no media query matches) is the phone row, and each row is
+	// the width the cell is really painted at: ar × its row height.
+	assert.equal(cell_sizes(1), "(min-width: 92em) 270px, (min-width: 56rem) 230px, 170px")
+	assert.equal(cell_sizes(1.5), "(min-width: 92em) 405px, (min-width: 56rem) 345px, 255px")
+	assert.ok(
+		cell_sizes(1.5).endsWith("255px"),
+		"a phone is told the phone row, not the `ar × 320px` over-claim K17 named",
+	)
 })

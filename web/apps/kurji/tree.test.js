@@ -214,6 +214,9 @@ test("a top folder too small for a box gives its things to the cells beside", ()
 	assert.equal(t.cells.length, 2)
 	assert.equal(t.folded, 2)
 	assert.equal(t.loose, 0, "these have a folder — they just didn't earn a box")
+	// The same sentence for the smaller reason: under `FOLD_UNDER`, the folder
+	// gives its things to the cells beside it.
+	assert.match(tree_line(t), /from the folders that didn't earn a box/)
 })
 
 // ── the caps ─────────────────────────────────────────────────────────────
@@ -236,6 +239,14 @@ test("past the box cap a place still shows, counted out loud", () => {
 	assert.equal(t.places, 20)
 	assert.equal(t.cells.length, 40 - MAX_BOXES * 2, "the tail is drawn, never dropped")
 	assert.match(tree_line(t), /12 of 20 places/)
+	// The sentence names what put them there, not a comparison that only the
+	// tail can make: past the cap, the folders didn't earn a box (K17).
+	assert.match(
+		tree_line(t),
+		new RegExp(
+			`${t.folded.toLocaleString()} beside them, from the folders that didn't earn a box`,
+		),
+	)
 })
 
 // ── the layout ───────────────────────────────────────────────────────────

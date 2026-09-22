@@ -53,6 +53,7 @@
 	import Near from "./Near.svelte";
 	import TreeBox from "./TreeBox.svelte";
 	import { bytes_to_pretty } from "@utils/utils";
+	import { poster_q } from "@utils/media";
 	import { person_hues } from "./anchors";
 	import { THUMB_SMALL, thumb_href, thumb_missed } from "./attic";
 	import {
@@ -309,7 +310,7 @@
 								<Near>
 									<Media
 										media={media_of(fact)}
-										query="type=image/webp&max=500_2"
+										query={poster_q(media_of(fact))}
 										sizes="{cell_px}px"
 										grid
 									/>

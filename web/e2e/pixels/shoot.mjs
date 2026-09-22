@@ -197,6 +197,10 @@ const measure_js = `(() => {
 			// svg child plus empty text is the evidence, in numbers
 			svgChildren: el.querySelectorAll("svg").length,
 			text: th(el),
+			// an <input> has no textContent — the name field's *value* is the
+			// owner's own complaint ("the name is empty"), so it is a number
+			// here like everything else
+			...(el.value !== undefined ? { value: el.value } : {}),
 		}
 	}
 	// Any element whose own content is wider than its box — minus the three
@@ -226,6 +230,19 @@ const measure_js = `(() => {
 	// the cut's own fraction. The PNG shows the distribution; this is what it
 	// is made of, so "the two families" is countable, not a squint.
 	const corr = document.querySelector(".rail .corr")
+	const tab_row = [...document.querySelectorAll(".tabs .lens")].map((el) => ({
+		text: th(el),
+		active: el.classList.contains("active"),
+		href: el.getAttribute("href") ?? el.closest("a")?.getAttribute("href") ?? undefined,
+	}))
+	// The shelf's cards: the title each wears and the controls each one
+	// offers. The room's own view's card carries Rename and no Delete — the
+	// door refuses that delete with a sentence (HOME_VIEW_STAYS), so the
+	// control would only ever fail.
+	const cards = [...document.querySelectorAll(".cards .card")].map((card) => ({
+		title: th(card.querySelector(".title") ?? card),
+		controls: [...card.querySelectorAll("button")].map((b) => th(b)),
+	}))
 	const bar = corr
 		? {
 				cells: [...corr.querySelectorAll(".cells .cell")].map((c) =>
@@ -251,6 +268,8 @@ const measure_js = `(() => {
 		},
 		named,
 		bar,
+		tabs: tab_row,
+		cards,
 		clips,
 	}
 })()`
@@ -327,6 +346,13 @@ async function drive(page, size, shoot) {
 		await page.settle()
 		await shoot("field", size)
 	}
+
+	// The shelf: the room's own view pinned first, wearing Rename and no
+	// Delete (`Views.svelte`, `docs/room.md` §1).
+	await page.goto(`${BASE}${ROOM}/views`)
+	await page.waitFor(`!!document.querySelector(".cards .card")`, "the shelf's cards")
+	await page.settle()
+	await shoot("shelf", size)
 }
 
 let door_dead = false
@@ -551,7 +577,11 @@ try {
 				`clear.right ${at(".modes .clear")?.right ?? "–"} vs rail.right ${at(".rail")?.right ?? "–"}; ` +
 				`corr ${at(".rail .corr .m.on")?.text ?? "–"} cut.x ${at(".rail .corr .cut")?.x ?? "–"} ` +
 				`line “${at(".rail .corr .line")?.text ?? "–"}”; ` +
-				`unexpected clips ${clips.length}`
+				`tabs [${m.tabs.map((t) => `${t.active ? "*" : ""}${t.text}`).join(" | ")}]` +
+				(m.cards.length
+					? `; cards [${m.cards.map((c) => `${c.title}: ${c.controls.join("/")}`).join(" | ")}]`
+					: "") +
+				`; unexpected clips ${clips.length}`
 		)
 	}
 

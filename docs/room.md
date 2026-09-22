@@ -111,13 +111,20 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
   **409** sentence, shown as given if it ever reaches a screen, and the
   shelf renders no Delete control for its card.
 - **Getting "everything" back** (the home view can be narrowed like any
-  other, so the gesture has to exist): tapping the **active tab's name**
-  reloads the *stored* question (`Room.svelte`'s `home`), dropping the
-  transient narrowing and the typed tail; the rail's **`clear`** does the
-  same for the loaded view (`on_clear` → `clear_question`), from the field's
-  own clear too. Neither gesture writes: the stored question is not
-  rewritten by the way back to it, so "everything" stays one tap away
-  however far a person narrowed.
+  other, so the gestures have to exist, and they are the ordinary ones):
+  tapping the **active tab's name** reloads the *stored* question
+  (`Room.svelte`'s `home`) — dropping the transient narrowing and the
+  typed tail, writing nothing — and a fresh landing on `BASE` reads the
+  same stored question, so a reload cannot keep a narrowing nothing saved.
+  (The field's own `clear`, in its nothing-matches state, is the same
+  reload — `Room.svelte`'s `clear_question`.)
+  The rail's **`clear`** is the other half: it starts the question again
+  (`empty_membership`, tail dropped), which for a view is an ordinary edit
+  and lands through the same 800 ms PATCH — **that is how a narrowing the
+  person actually saved is undone**, home view included. So the rule is:
+  *the active tab's name drops what was never saved; `clear` saves
+  "everything"* — and the way back never depends on remembering what the
+  question used to be.
 - **`ViewPage.svelte` is deleted**; its drop-to-fence moves onto `Room` and
   fires whenever a view is loaded — the home view included (a drop onto the
   home view uploads and fences `in`, the same etiquette as any view's).

@@ -10,7 +10,7 @@
 	 * The home view is pinned by its marker and **excluded from the rest**
 	 * (`views.js`'s `pin_home`): the server sorts by `created`, and the home
 	 * view is the newest on a migrated box, so a row drawn as "home, then
-	 * every view by name" would draw it twice, lat. Its name is the
+	 * every view by name" would draw it twice, last. Its name is the
 	 * record's own — there is no `Library` string left to hardcode. A
 	 * listing that arrives with no `root` view is not this build's
 	 * contract: the row re-asks (`needs_home`), and **never promotes a view

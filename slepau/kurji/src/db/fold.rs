@@ -29,16 +29,29 @@
 //! **Derived data never folds.** Versions, hit counts, probes and learned
 //! hashes are recomputable (`super::oplog`'s doctrine); the only derived
 //! rows the materializer restates are the ones the fold itself speaks for.
+//!
+//! **A base is a fold too** ([`Fold::fold_over`]): the checkpoint's `Data`
+//! is the fold of a log prefix, and the facts after it must fold onto it
+//! and land exactly where the whole log's walk would. The state alone
+//! cannot do that — it carries no order, so it cannot answer "does this
+//! tail fact beat what I hold?" — which is what [`Witness`] is for: one
+//! ordering key per register the walk has written, riding the base's
+//! `Data` as an additive serde field (a savefile never carries it).
+//! `fold_over_is_the_fold_of_prefix_and_tail` is the gate, and the seal
+//! lane's trim behind a checkpoint rests on it (`docs/persistence.md`,
+//! "Checkpoints, deltas, trim").
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use common::spine::{Fact, Fold};
+use serde::{Deserialize, Serialize};
 
 use super::{
 	ClaimSource, Media, MediaId,
 	def::DBData,
 	oplog::Op,
 	spine::{KurjiSchema, Stamped},
+	taken::Taken,
 	tree::{Entry, EntryId, Tree, TreeData},
 	views::{View, ViewId},
 };
@@ -57,17 +70,33 @@ impl Fold for KurjiSchema {
 	fn op_id(op: &Self::Op) -> String { crate::db::fold::op_id(op) }
 
 	fn fold(facts: &[Fact<Self::Op>]) -> DBData { fold_kurji(facts) }
+
+	/// **The tail half** — the fold of a base's prefix with the facts after
+	/// it on top, so `DB::trim_oplog` may drop what the base already covers.
+	/// Exact by the [`Witness`]: the state alone cannot answer "does this
+	/// tail fact beat what I hold?", and the witness is the ordering keys
+	/// that can. The property test
+	/// (`fold_over_is_the_fold_of_prefix_and_tail`) is the gate.
+	fn fold_over(base: &DBData, tail: &[Fact<Self::Op>]) -> Option<DBData> {
+		fold_kurji_over(base, tail)
+	}
 }
 
 /// One fact's place in the order two replicas fold in: its counter, its
 /// author, and its id — the doc's `(counter, author)` with the id as the
 /// final tie-break (two boxes can mint the same counter for the same
 /// author).
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Debug)]
 struct Order {
 	counter: u64,
 	author: String,
 	op: String,
+}
+
+/// Whether a fact at `stamp` beats a register holding `held` — every
+/// register write in the walk is this one comparison.
+fn newer(held: Option<&Order>, stamp: &Order) -> bool {
+	held.is_none_or(|held| stamp > held)
 }
 
 fn order(fact: &Fact<Stamped>) -> Order {
@@ -78,208 +107,405 @@ fn order(fact: &Fact<Stamped>) -> Order {
 	}
 }
 
-/// **The fold itself.** Dedupes by `(author, op_id)` — the spine hands a
-/// deduped slice, but the fold's contract is the set, so a torn cargo is
-/// fine — then walks the facts in canonical `(counter, author, op_id)`
-/// order, one register at a time.
-pub fn fold_kurji(facts: &[Fact<Stamped>]) -> DBData {
-	let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
-	let mut unique: Vec<(&Fact<Stamped>, Order)> = Vec::new();
-	for fact in facts {
-		let id = op_id(&fact.op);
-		if seen.insert((fact.author.clone(), id.clone())) {
-			unique.push((fact, order(fact)));
-		}
-	}
-	unique.sort_by(|a, b| a.1.cmp(&b.1));
-
-	let mut data = DBData::default();
-	records(&unique, &mut data);
-	claims(&unique, &mut data);
-	views(&unique, &mut data);
-	tree(&unique, &mut data);
-	data
-}
-
-/// The records, their owners, and the timeline that falls out of them.
+/// **What a base-aware fold needs and the state cannot carry**: the
+/// ordering key behind every decision the walk makes. A base is the fold of
+/// a prefix, and a tail folded over it must land exactly where the whole
+/// log's walk would — which fact won each per-field race, whether a record's
+/// newest existence fact raised it from a tombstone or laid it down, whose
+/// add is above whose delete, whose statement is the standing one, which
+/// view, entry and slot registers are tombstones rather than the absence of
+/// a fact.
 ///
-/// One record id at a time, in order: a `MediaAdd` states the record whole
-/// and unions its owner; `MediaPatch`/`CounterSet` overwrite exactly the
-/// fields they name; a `MediaDel` is a tombstone and a later `MediaAdd`
-/// revives the record whole (which is why it replaces the fields rather
-/// than merging into them). Owners are a per-pair race: an owner holds iff
-/// their newest add is above their newest delete.
-fn records(unique: &[(&Fact<Stamped>, Order)], data: &mut DBData) {
-	let mut by_id: BTreeMap<MediaId, Vec<(&Op, &Order)>> = BTreeMap::new();
-	for (fact, stamp) in unique {
-		let id = match &fact.op.op {
-			Op::MediaAdd { media, .. } => media.id,
-			Op::OwnerAdd { id, .. }
-			| Op::OwnerDel { id, .. }
-			| Op::MediaDel { id }
-			| Op::CounterSet { id, .. }
-			| Op::MediaPatch { id, .. } => *id,
-			_ => continue,
-		};
-		by_id.entry(id).or_default().push((&fact.op.op, stamp));
-	}
-
-	for (id, ops) in by_id {
-		let mut held: Option<Media> = None;
-		let mut adds: BTreeMap<&str, &Order> = BTreeMap::new();
-		let mut dels: BTreeMap<&str, &Order> = BTreeMap::new();
-		for (op, stamp) in ops {
-			match op {
-				Op::MediaAdd { media, owner } => {
-					held = Some((**media).clone());
-					adds.insert(owner.as_str(), stamp);
-				},
-				Op::OwnerAdd { owner, .. } => {
-					adds.insert(owner.as_str(), stamp);
-				},
-				Op::OwnerDel { owner, .. } => {
-					dels.insert(owner.as_str(), stamp);
-				},
-				Op::MediaDel { .. } => held = None,
-				Op::CounterSet { counted, .. } => {
-					if let Some(media) = &mut held {
-						media.counted = *counted;
-					}
-				},
-				Op::MediaPatch {
-					name,
-					shared,
-					taken,
-					pool,
-					..
-				} => {
-					if let Some(media) = &mut held {
-						if let Some(name) = name {
-							media.name = name.clone();
-						}
-						if let Some(shared) = shared {
-							media.shared = *shared;
-						}
-						if let Some(address) = pool {
-							media.meta.set_pool(*address);
-						}
-						if let Some(taken) = taken {
-							media.taken = *taken;
-						}
-					}
-				},
-				_ => {},
-			}
-		}
-		if let Some(media) = held {
-			for (owner, add) in adds {
-				if dels.get(owner).is_none_or(|del| add > *del) {
-					data
-						.by_owner
-						.entry(owner.to_string())
-						.or_default()
-						.insert(id);
-				}
-			}
-			data.media.push(media);
-		}
-	}
-	data.media.sort_unstable_by_key(|media| media.id);
+/// It is a summary, not a second log: one row per register the walk has
+/// written. The values stay in the state and `Registers::of_base` re-reads
+/// them there — except a field write's own value, which no state row
+/// carries while the record is dead or absent and a later revive can still
+/// need ([`FieldWitness`]). `fold_over_is_the_fold_of_prefix_and_tail` is
+/// the gate.
+///
+/// **Additive serde**, the way auth's seeded fold carries its own witness:
+/// a field of the fold's [`DBData`], omitted while empty, so a savefile and
+/// every non-fold export keep their exact spelling. A base written before
+/// this existed has an empty witness and is refused ([`fold_kurji_over`]
+/// answers `None`) rather than folded wrongly.
+#[derive(Serialize, Deserialize, Default, Clone, Debug)]
+#[serde(default)]
+pub(crate) struct Witness {
+	/// One record: its newest existence fact and the newest writer of each
+	/// field while it lives.
+	records: BTreeMap<MediaId, RecordWitness>,
+	/// One `(record, owner)` race.
+	owners: BTreeMap<MediaId, BTreeMap<String, OwnerWitness>>,
+	/// One `(service, referrer)`: the standing statement's order. Its ids
+	/// are the state's `claims` reverse map.
+	claims: BTreeMap<String, BTreeMap<String, Order>>,
+	/// One service's standing grants statement; its sources are the
+	/// state's `public_sources`.
+	public: BTreeMap<String, Order>,
+	/// One view register.
+	views: BTreeMap<ViewId, LifeWitness>,
+	/// One entry register. A register no fact has written — the root the
+	/// tree load stands up — has no row here.
+	entries: BTreeMap<EntryId, LifeWitness>,
+	/// One slot register: `parent → name → fact`.
+	slots: BTreeMap<EntryId, BTreeMap<String, LifeWitness>>,
 }
 
-/// One register per `(service, referrer)` and one per public service: the
-/// newest statement by order, whole. A `ClaimsSet` that drops an id takes
-/// it out of every referrer's own row when the fold is materialized; the
-/// `claims` map is its reverse.
-fn claims(unique: &[(&Fact<Stamped>, Order)], data: &mut DBData) {
-	let mut registers: BTreeMap<(&str, &str), (&Order, &BTreeSet<MediaId>)> =
-		BTreeMap::new();
-	let mut public: BTreeMap<&str, (&Order, &BTreeSet<String>)> = BTreeMap::new();
-	for (fact, stamp) in unique {
-		match &fact.op.op {
+impl Witness {
+	pub(crate) fn is_empty(&self) -> bool {
+		self.records.is_empty()
+			&& self.owners.is_empty()
+			&& self.claims.is_empty()
+			&& self.public.is_empty()
+			&& self.views.is_empty()
+			&& self.entries.is_empty()
+			&& self.slots.is_empty()
+	}
+}
+
+/// One register's newest fact: its order and whether that fact carries a
+/// value (`alive`) or is a tombstone. A live register's value is in the
+/// state; a tombstone's is not.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+struct LifeWitness {
+	order: Order,
+	alive: bool,
+}
+
+/// One record's ordering keys: the newest existence fact (`exist` — `None`
+/// for a record whose only facts so far are field writes) and whether it
+/// was an add, plus the newest write of each field. The field *values* ride
+/// along — a write is a value plus its order, and a value no state row
+/// carries (a patch that beat the add, or one whose record is not there
+/// yet) cannot be recomputed later.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+struct RecordWitness {
+	exist: Option<Order>,
+	alive: bool,
+	fields: FieldWitness,
+}
+
+/// One field's newest write: the order that decides the race and the value
+/// it carried. A `MediaAdd` writes no field here — its fields live in the
+/// record itself, and a write below the record's existence add loses to it
+/// when the record is materialized.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+struct FieldWrite<T> {
+	order: Order,
+	value: T,
+}
+
+/// The newest writer of each record field — `MediaPatch` the four it names,
+/// `CounterSet` the one. `None` is "stated whole, never patched since":
+/// the value is the record's.
+#[derive(Serialize, Deserialize, Default, Clone, Debug)]
+#[serde(default)]
+struct FieldWitness {
+	name: Option<FieldWrite<String>>,
+	shared: Option<FieldWrite<bool>>,
+	taken: Option<FieldWrite<Option<Taken>>>,
+	pool: Option<FieldWrite<pool::seal::Address>>,
+	counted: Option<FieldWrite<bool>>,
+}
+
+impl FieldWitness {
+	fn is_empty(&self) -> bool {
+		self.name.is_none()
+			&& self.shared.is_none()
+			&& self.taken.is_none()
+			&& self.pool.is_none()
+			&& self.counted.is_none()
+	}
+
+	/// One field write, if it beats the register. The record's aliveness is
+	/// deliberately not consulted: a write that lands while the record is
+	/// dead (or not there yet) still has an *order*, and a later revive at a
+	/// lower order must lose that field to it. Keeping only the live writes
+	/// is how a fold over a base drifts from the fold of the whole.
+	fn note<T: Clone>(held: &mut Option<FieldWrite<T>>, stamp: &Order, value: &T) {
+		if newer(held.as_ref().map(|write| &write.order), stamp) {
+			*held = Some(FieldWrite {
+				order: stamp.clone(),
+				value: value.clone(),
+			});
+		}
+	}
+
+	/// The record as its newest existence add left it, with every field write
+	/// above that order applied — the per-field race, resolved.
+	fn apply(&self, media: &mut Media, exist: &Order) {
+		if let Some(write) = &self.name
+			&& write.order > *exist
+		{
+			media.name = write.value.clone();
+		}
+		if let Some(write) = &self.shared
+			&& write.order > *exist
+		{
+			media.shared = write.value;
+		}
+		if let Some(write) = &self.taken
+			&& write.order > *exist
+		{
+			media.taken = write.value;
+		}
+		if let Some(write) = &self.pool
+			&& write.order > *exist
+		{
+			media.meta.set_pool(write.value);
+		}
+		if let Some(write) = &self.counted
+			&& write.order > *exist
+		{
+			media.counted = write.value;
+		}
+	}
+}
+
+/// One ownership race: an owner holds iff their newest add is above their
+/// newest delete. A pair that never added holds nothing, whatever the
+/// deletes say — and a delete is remembered so an add below it loses.
+#[derive(Serialize, Deserialize, Default, Clone, Debug)]
+#[serde(default)]
+struct OwnerWitness {
+	add: Option<Order>,
+	del: Option<Order>,
+}
+
+impl OwnerWitness {
+	/// The fold's own rule, stated once for the walk and the base.
+	fn holds(&self) -> bool {
+		self
+			.add
+			.as_ref()
+			.is_some_and(|add| self.del.as_ref().is_none_or(|del| add > del))
+	}
+
+	fn note_add(&mut self, stamp: &Order) {
+		if newer(self.add.as_ref(), stamp) {
+			self.add = Some(stamp.clone());
+		}
+	}
+
+	fn note_del(&mut self, stamp: &Order) {
+		if newer(self.del.as_ref(), stamp) {
+			self.del = Some(stamp.clone());
+		}
+	}
+}
+/// **The walk's registers** — the state the fold's decisions are made on,
+/// with the ordering keys the state cannot carry. [`fold_kurji`] walks a
+/// set into an empty one; [`fold_kurji_over`] seeds one from a base (its
+/// state and its witness) and walks the tail on.
+#[derive(Default)]
+struct Registers {
+	/// [`DBData`]'s one field that is nobody's fact — a fold cannot see it,
+	/// a base keeps it ([`fold_kurji_over`]).
+	allow_public_post: bool,
+	/// One record: its newest existence fact, the record it carried, and
+	/// the per-field winners.
+	records: BTreeMap<MediaId, RecordReg>,
+	/// One `(record, owner)` race.
+	owners: BTreeMap<MediaId, BTreeMap<String, OwnerWitness>>,
+	/// One `(service, referrer)` statement, whole.
+	claims: BTreeMap<String, BTreeMap<String, ClaimReg>>,
+	/// One service's grants, whole.
+	public: BTreeMap<String, PublicReg>,
+	/// One view register.
+	views: BTreeMap<ViewId, ViewReg>,
+	/// One entry register. `order` is `None` only for a register no fact
+	/// has written — the root.
+	entries: BTreeMap<EntryId, EntryReg>,
+	/// One slot register, `parent → name`.
+	slots: BTreeMap<EntryId, BTreeMap<String, SlotReg>>,
+}
+
+/// One record's registers: the newest existence fact (`exist`), whether it
+/// was an add (`alive`), the record it carried (`media`), and the newest
+/// writer of each field (`fields`, meaningful only while alive). A
+/// tombstone drops the fields with the record — a revive states it whole.
+#[derive(Default)]
+struct RecordReg {
+	exist: Option<Order>,
+	alive: bool,
+	media: Option<Media>,
+	fields: FieldWitness,
+}
+
+struct ClaimReg {
+	order: Order,
+	ids: BTreeSet<MediaId>,
+}
+
+struct PublicReg {
+	order: Order,
+	sources: BTreeSet<String>,
+}
+
+struct ViewReg {
+	order: Order,
+	view: Option<View>,
+}
+
+struct EntryReg {
+	order: Option<Order>,
+	entry: Option<Entry>,
+}
+
+struct SlotReg {
+	order: Order,
+	id: Option<EntryId>,
+}
+
+impl Registers {
+	/// **The walk.** Dedupes by `(author, op_id)` — the spine hands a
+	/// deduped slice, but the fold's contract is the set, so a torn cargo is
+	/// fine — then applies one fact at a time in canonical
+	/// `(counter, author, op_id)` order.
+	fn apply(&mut self, facts: &[Fact<Stamped>]) {
+		let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+		let mut unique: Vec<(&Fact<Stamped>, Order)> = Vec::new();
+		for fact in facts {
+			let id = op_id(&fact.op);
+			if seen.insert((fact.author.clone(), id.clone())) {
+				unique.push((fact, order(fact)));
+			}
+		}
+		unique.sort_by(|a, b| a.1.cmp(&b.1));
+		for (fact, stamp) in unique {
+			self.one(&fact.op.op, &stamp);
+		}
+	}
+
+	/// **One fact onto the registers it names** — the transition rules the
+	/// fold is, stated over the set. Every write is a register comparison:
+	/// the fact wins only above what the register holds, and a losing fact
+	/// changes nothing.
+	fn one(&mut self, op: &Op, stamp: &Order) {
+		match op {
+			Op::MediaAdd { media, owner } => {
+				// The union is unconditional: an add that loses the record
+				// race still says its author owns the record.
+				self
+					.owners
+					.entry(media.id)
+					.or_default()
+					.entry(owner.clone())
+					.or_default()
+					.note_add(stamp);
+				let reg = self.records.entry(media.id).or_default();
+				if newer(reg.exist.as_ref(), stamp) {
+					reg.exist = Some(stamp.clone());
+					reg.alive = true;
+					reg.media = Some((**media).clone());
+				}
+			},
+			Op::OwnerAdd { id, owner } => {
+				self
+					.owners
+					.entry(*id)
+					.or_default()
+					.entry(owner.clone())
+					.or_default()
+					.note_add(stamp);
+			},
+			Op::OwnerDel { id, owner } => {
+				self
+					.owners
+					.entry(*id)
+					.or_default()
+					.entry(owner.clone())
+					.or_default()
+					.note_del(stamp);
+			},
+			Op::MediaDel { id } => {
+				let reg = self.records.entry(*id).or_default();
+				// A tombstone takes the record, not its field registers: a
+				// revive at a lower order than a patch this walk has already
+				// seen must still lose the field to it.
+				if newer(reg.exist.as_ref(), stamp) {
+					reg.exist = Some(stamp.clone());
+					reg.alive = false;
+					reg.media = None;
+				}
+			},
+			Op::CounterSet { id, counted } => {
+				let reg = self.records.entry(*id).or_default();
+				FieldWitness::note(&mut reg.fields.counted, stamp, counted);
+			},
+			Op::MediaPatch {
+				id,
+				name,
+				shared,
+				taken,
+				pool,
+			} => {
+				let reg = self.records.entry(*id).or_default();
+				if let Some(value) = name {
+					FieldWitness::note(&mut reg.fields.name, stamp, value);
+				}
+				if let Some(value) = shared {
+					FieldWitness::note(&mut reg.fields.shared, stamp, value);
+				}
+				if let Some(value) = taken {
+					FieldWitness::note(&mut reg.fields.taken, stamp, value);
+				}
+				if let Some(value) = pool {
+					FieldWitness::note(&mut reg.fields.pool, stamp, value);
+				}
+			},
 			Op::ClaimsSet {
 				service,
 				referrer,
 				ids,
 			} => {
-				let key = (service.as_str(), referrer.as_str());
-				match registers.get(&key) {
-					Some((held, _)) if *held >= stamp => {},
-					_ => {
-						registers.insert(key, (stamp, ids));
-					},
+				let reg = self
+					.claims
+					.entry(service.clone())
+					.or_default()
+					.entry(referrer.clone())
+					.or_insert_with(|| ClaimReg {
+						order: stamp.clone(),
+						ids: ids.clone(),
+					});
+				if stamp > &reg.order {
+					reg.order = stamp.clone();
+					reg.ids = ids.clone();
 				}
 			},
-			Op::PublicSet { service, sources } => match public.get(service.as_str()) {
-				Some((held, _)) if *held >= stamp => {},
-				_ => {
-					public.insert(service.as_str(), (stamp, sources));
-				},
+			Op::PublicSet { service, sources } => {
+				let reg = self
+					.public
+					.entry(service.clone())
+					.or_insert_with(|| PublicReg {
+						order: stamp.clone(),
+						sources: sources.clone(),
+					});
+				if stamp > &reg.order {
+					reg.order = stamp.clone();
+					reg.sources = sources.clone();
+				}
 			},
-			_ => {},
-		}
-	}
-	for ((service, referrer), (_, ids)) in registers {
-		for id in ids {
-			data.claims.entry(*id).or_default().insert(ClaimSource {
-				service: service.to_string(),
-				id: referrer.to_string(),
-			});
-		}
-	}
-	for (service, (_, sources)) in public {
-		for id in sources {
-			data.public_sources.insert(ClaimSource {
-				service: service.to_string(),
-				id: id.clone(),
-			});
-		}
-	}
-}
-
-/// One register per view id: a `ViewSet` states it whole, a `ViewDel` is
-/// its tombstone, and the newest of either wins.
-fn views(unique: &[(&Fact<Stamped>, Order)], data: &mut DBData) {
-	let mut registers: BTreeMap<ViewId, (&Order, Option<&View>)> = BTreeMap::new();
-	for (fact, stamp) in unique {
-		match &fact.op.op {
 			Op::ViewSet { view } => {
-				let win = registers.entry(view.id).or_insert((stamp, Some(view)));
-				if stamp > win.0 {
-					*win = (stamp, Some(view));
+				let reg = self.views.entry(view.id).or_insert_with(|| ViewReg {
+					order: stamp.clone(),
+					view: Some(view.clone()),
+				});
+				if stamp > &reg.order {
+					reg.order = stamp.clone();
+					reg.view = Some(view.clone());
 				}
 			},
 			Op::ViewDel { id } => {
-				let win = registers.entry(*id).or_insert((stamp, None));
-				if stamp > win.0 {
-					*win = (stamp, None);
+				let reg = self.views.entry(*id).or_insert_with(|| ViewReg {
+					order: stamp.clone(),
+					view: None,
+				});
+				if stamp > &reg.order {
+					reg.order = stamp.clone();
+					reg.view = None;
 				}
 			},
-			_ => {},
-		}
-	}
-	data.views = registers
-		.into_iter()
-		.filter_map(|(id, (_, view))| view.map(|view| (id, view.clone())))
-		.collect();
-}
-
-/// The tree as two register families: one per entry id, one per slot
-/// `(parent, name)`.
-///
-/// A slot is a register, not a move — so two concurrent `TreeMv`s of one
-/// entry leave **both** destination names pointing at it (visible, never
-/// silent loss), and a name written after a move is the newer fact's. An
-/// entry id is a register too: `TreeRm` tombstones it and a later
-/// `TreeLink` (the undo's re-link) revives it. Every op writes only the
-/// registers it names; a slot pointing at a tombstoned entry is a dangling
-/// slot, which the read paths skip and GC's marks sweep — a tombstone
-/// never cascades.
-fn tree(unique: &[(&Fact<Stamped>, Order)], data: &mut DBData) {
-	let mut entries: BTreeMap<EntryId, (Order, Option<Entry>)> = BTreeMap::new();
-	let mut slots: BTreeMap<(EntryId, String), (Order, Option<EntryId>)> = BTreeMap::new();
-	for (fact, stamp) in unique {
-		match &fact.op.op {
 			Op::TreeMkdir {
 				entry,
 				parent,
@@ -295,19 +521,8 @@ fn tree(unique: &[(&Fact<Stamped>, Order)], data: &mut DBData) {
 				parent,
 				name,
 			} => {
-				match entries.get(&entry.id) {
-					Some((held, _)) if held >= stamp => {},
-					_ => {
-						entries.insert(entry.id, (stamp.clone(), Some(entry.clone())));
-					},
-				}
-				let slot = (*parent, name.clone());
-				match slots.get(&slot) {
-					Some((held, _)) if held >= stamp => {},
-					_ => {
-						slots.insert(slot, (stamp.clone(), Some(entry.id)));
-					},
-				}
+				self.note_entry(entry.id, Some(entry.clone()), stamp);
+				self.note_slot(*parent, name, Some(entry.id), stamp);
 			},
 			Op::TreeMv {
 				id,
@@ -319,52 +534,415 @@ fn tree(unique: &[(&Fact<Stamped>, Order)], data: &mut DBData) {
 				// The name it left is tombstoned; the name it landed on
 				// points at the entry. Both are registers, so a concurrent
 				// `mv` of the same entry leaves both landing names alive.
-				let from = (*from_parent, from_name.clone());
-				match slots.get(&from) {
-					Some((held, _)) if held >= stamp => {},
-					_ => {
-						slots.insert(from, (stamp.clone(), None));
-					},
-				}
-				let to = (*parent, name.clone());
-				match slots.get(&to) {
-					Some((held, _)) if held >= stamp => {},
-					_ => {
-						slots.insert(to, (stamp.clone(), Some(*id)));
-					},
-				}
+				self.note_slot(*from_parent, from_name, None, stamp);
+				self.note_slot(*parent, name, Some(*id), stamp);
 			},
 			Op::TreeRm {
 				id, parent, name, ..
 			} => {
-				let slot = (*parent, name.clone());
-				match slots.get(&slot) {
-					Some((held, _)) if held >= stamp => {},
-					_ => {
-						slots.insert(slot, (stamp.clone(), None));
-					},
-				}
-				match entries.get(id) {
-					Some((held, _)) if held >= stamp => {},
-					_ => {
-						entries.insert(*id, (stamp.clone(), None));
-					},
-				}
+				self.note_slot(*parent, name, None, stamp);
+				self.note_entry(*id, None, stamp);
 			},
-			_ => {},
 		}
 	}
-	let mut rows = TreeData::default();
-	rows.entries = entries
-		.into_values()
-		.filter_map(|(_, entry)| entry)
-		.collect();
-	rows.entries.sort_unstable_by_key(|entry| entry.id);
-	rows.children = slots
-		.into_iter()
-		.filter_map(|((parent, name), (_, id))| id.map(|id| (parent, name, id)))
-		.collect();
-	data.tree = Tree::from(rows);
+
+	/// One entry register: a `TreeMkdir`/`TreeUpsert`/`TreeLink` states the
+	/// entry, a `TreeRm` tombstones it.
+	fn note_entry(&mut self, id: EntryId, entry: Option<Entry>, stamp: &Order) {
+		let reg = self.entries.entry(id).or_insert_with(|| EntryReg {
+			order: None,
+			entry: None,
+		});
+		if newer(reg.order.as_ref(), stamp) {
+			reg.order = Some(stamp.clone());
+			reg.entry = entry;
+		}
+	}
+
+	/// One slot register, `(parent, name)`.
+	fn note_slot(
+		&mut self,
+		parent: EntryId,
+		name: &str,
+		id: Option<EntryId>,
+		stamp: &Order,
+	) {
+		let reg = self
+			.slots
+			.entry(parent)
+			.or_default()
+			.entry(name.to_string())
+			.or_insert_with(|| SlotReg {
+				order: stamp.clone(),
+				id,
+			});
+		if stamp > &reg.order {
+			reg.order = stamp.clone();
+			reg.id = id;
+		}
+	}
+}
+impl Registers {
+	/// The registers back into the state — the fold's answer, with the
+	/// witness a later tail needs, so a tail can fold onto it.
+	fn materialize(&self) -> DBData {
+		let mut data = DBData {
+			allow_public_post: self.allow_public_post,
+			..Default::default()
+		};
+		for (id, reg) in &self.records {
+			// Owners materialize only for a record that is there: nothing
+			// owns a record that is gone.
+			let Some(whole) = &reg.media else { continue };
+			let Some(exist) = &reg.exist else { continue };
+			let mut media = whole.clone();
+			reg.fields.apply(&mut media, exist);
+			for (owner, race) in self.owners.get(id).into_iter().flatten() {
+				if race.holds() {
+					data.by_owner.entry(owner.clone()).or_default().insert(*id);
+				}
+			}
+			data.media.push(media);
+		}
+		data.media.sort_unstable_by_key(|media| media.id);
+		// The claims map is the registers' reverse: one source per id the
+		// standing statement names.
+		for (service, referrers) in &self.claims {
+			for (referrer, reg) in referrers {
+				for id in &reg.ids {
+					data.claims.entry(*id).or_default().insert(ClaimSource {
+						service: service.clone(),
+						id: referrer.clone(),
+					});
+				}
+			}
+		}
+		for (service, reg) in &self.public {
+			for id in &reg.sources {
+				data.public_sources.insert(ClaimSource {
+					service: service.clone(),
+					id: id.clone(),
+				});
+			}
+		}
+		data.views = self
+			.views
+			.iter()
+			.filter_map(|(id, reg)| reg.view.as_ref().map(|view| (*id, view.clone())))
+			.collect();
+		let mut rows = TreeData::default();
+		rows.entries = self
+			.entries
+			.values()
+			.filter_map(|reg| reg.entry.clone())
+			.collect();
+		rows.entries.sort_unstable_by_key(|entry| entry.id);
+		rows.children = self
+			.slots
+			.iter()
+			.flat_map(|(parent, names)| {
+				names
+					.iter()
+					.filter_map(move |(name, reg)| reg.id.map(|id| (*parent, name.clone(), id)))
+			})
+			.collect();
+		data.tree = Tree::from(rows);
+		data.witness = self.witness();
+		data
+	}
+
+	/// The registers as the summary a tail folds against — one row per
+	/// register the walk has written, and no values.
+	fn witness(&self) -> Witness {
+		let mut witness = Witness::default();
+		for (id, reg) in &self.records {
+			// A record whose only facts are field writes still needs its
+			// keys kept: the add may be in the next tail.
+			if reg.exist.is_none() && reg.fields.is_empty() {
+				continue;
+			}
+			witness.records.insert(*id, RecordWitness {
+				exist: reg.exist.clone(),
+				alive: reg.alive,
+				fields: reg.fields.clone(),
+			});
+		}
+		witness.owners = self.owners.clone();
+		for (service, referrers) in &self.claims {
+			for (referrer, reg) in referrers {
+				witness
+					.claims
+					.entry(service.clone())
+					.or_default()
+					.insert(referrer.clone(), reg.order.clone());
+			}
+		}
+		for (service, reg) in &self.public {
+			witness.public.insert(service.clone(), reg.order.clone());
+		}
+		for (id, reg) in &self.views {
+			witness.views.insert(*id, LifeWitness {
+				order: reg.order.clone(),
+				alive: reg.view.is_some(),
+			});
+		}
+		for (id, reg) in &self.entries {
+			// A register no fact has written — the root — is not a row.
+			let Some(order) = &reg.order else { continue };
+			witness.entries.insert(*id, LifeWitness {
+				order: order.clone(),
+				alive: reg.entry.is_some(),
+			});
+		}
+		for (parent, names) in &self.slots {
+			for (name, reg) in names {
+				witness
+					.slots
+					.entry(*parent)
+					.or_default()
+					.insert(name.clone(), LifeWitness {
+						order: reg.order.clone(),
+						alive: reg.id.is_some(),
+					});
+			}
+		}
+		witness
+	}
+
+	/// **A base's registers, back out of its state and witness** — or the
+	/// honest `None`. The values come from the state; the witness is the
+	/// ordering keys. A base whose state outruns its keys — a checkpoint
+	/// from before this shape, a hand-built one, a state and witness that
+	/// disagree — cannot be folded over, and refusing keeps every fact the
+	/// log has rather than guessing at an order nobody wrote down.
+	fn of_base(base: &DBData) -> Option<Self> {
+		if base.witness.is_empty() {
+			// No ordering keys at all: the empty state is the one base a
+			// fold can start from (the seal lane's capability probe asks
+			// exactly this); any other state is refused.
+			return state_is_empty(base).then(|| Self {
+				allow_public_post: base.allow_public_post,
+				..Default::default()
+			});
+		}
+		let mut regs = Self {
+			allow_public_post: base.allow_public_post,
+			..Default::default()
+		};
+		let rows = TreeData::from(&base.tree);
+
+		// ── records ──
+		let mut media: BTreeMap<MediaId, &Media> =
+			base.media.iter().map(|media| (media.id, media)).collect();
+		for (id, held) in &base.witness.records {
+			if held.alive && held.exist.is_none() {
+				return None;
+			}
+			let value = match held.alive {
+				true => Some(media.remove(id)?.clone()),
+				false => None,
+			};
+			regs.records.insert(*id, RecordReg {
+				exist: held.exist.clone(),
+				alive: held.alive,
+				media: value,
+				fields: held.fields.clone(),
+			});
+		}
+		if !media.is_empty() {
+			return None;
+		}
+
+		// ── owners ──
+		regs.owners = base.witness.owners.clone();
+		for (id, races) in &base.witness.owners {
+			let alive = base.witness.records.get(id).is_some_and(|held| held.alive);
+			for (owner, race) in races {
+				let row = base.by_owner.get(owner).is_some_and(|ids| ids.contains(id));
+				if row != (alive && race.holds()) {
+					return None;
+				}
+			}
+		}
+		for (owner, ids) in &base.by_owner {
+			for id in ids {
+				let named = base
+					.witness
+					.owners
+					.get(id)
+					.is_some_and(|races| races.contains_key(owner));
+				if !named {
+					return None;
+				}
+			}
+		}
+
+		// ── claims ──
+		for (service, referrers) in &base.witness.claims {
+			for (referrer, order) in referrers {
+				let ids: BTreeSet<MediaId> = base
+					.claims
+					.iter()
+					.filter(|(_, sources)| {
+						sources.contains(&ClaimSource {
+							service: service.clone(),
+							id: referrer.clone(),
+						})
+					})
+					.map(|(id, _)| *id)
+					.collect();
+				regs.claims.entry(service.clone()).or_default().insert(
+					referrer.clone(),
+					ClaimReg {
+						order: order.clone(),
+						ids,
+					},
+				);
+			}
+		}
+		for sources in base.claims.values() {
+			for source in sources {
+				let named = base
+					.witness
+					.claims
+					.get(&source.service)
+					.is_some_and(|referrers| referrers.contains_key(&source.id));
+				if !named {
+					return None;
+				}
+			}
+		}
+
+		// ── public grants ──
+		for (service, order) in &base.witness.public {
+			let sources: BTreeSet<String> = base
+				.public_sources
+				.iter()
+				.filter(|source| source.service == *service)
+				.map(|source| source.id.clone())
+				.collect();
+			regs.public.insert(service.clone(), PublicReg {
+				order: order.clone(),
+				sources,
+			});
+		}
+		for source in &base.public_sources {
+			if !base.witness.public.contains_key(&source.service) {
+				return None;
+			}
+		}
+
+		// ── views ──
+		for (id, held) in &base.witness.views {
+			let view = match held.alive {
+				true => Some(base.views.get(id)?.clone()),
+				false => None,
+			};
+			regs.views.insert(*id, ViewReg {
+				order: held.order.clone(),
+				view,
+			});
+		}
+		let live = base
+			.witness
+			.views
+			.values()
+			.filter(|held| held.alive)
+			.count();
+		if base.views.len() != live {
+			return None;
+		}
+
+		// ── the tree ──
+		for (id, held) in &base.witness.entries {
+			let entry = match held.alive {
+				true => Some(base.tree.stat(*id)?.clone()),
+				false => None,
+			};
+			regs.entries.insert(*id, EntryReg {
+				order: Some(held.order.clone()),
+				entry,
+			});
+		}
+		for entry in &rows.entries {
+			if entry.id == Tree::root() {
+				// The root is where a tree starts, not something this box
+				// wrote: the load stands it up whether or not a fact has.
+				regs.entries.entry(entry.id).or_insert(EntryReg {
+					order: None,
+					entry: Some(entry.clone()),
+				});
+				continue;
+			}
+			let alive = base
+				.witness
+				.entries
+				.get(&entry.id)
+				.is_some_and(|held| held.alive);
+			if !alive {
+				return None;
+			}
+		}
+		for (parent, names) in &base.witness.slots {
+			for (name, held) in names {
+				let id = match held.alive {
+					true => Some(base.tree.lookup(*parent, name)?),
+					false => None,
+				};
+				regs
+					.slots
+					.entry(*parent)
+					.or_default()
+					.insert(name.clone(), SlotReg {
+						order: held.order.clone(),
+						id,
+					});
+			}
+		}
+		for (parent, name, _) in &rows.children {
+			let alive = base
+				.witness
+				.slots
+				.get(parent)
+				.and_then(|names| names.get(name))
+				.is_some_and(|held| held.alive);
+			if !alive {
+				return None;
+			}
+		}
+		Some(regs)
+	}
+}
+
+/// Whether a [`DBData`] carries no fold-visible state at all — the one
+/// base an empty witness can stand for.
+fn state_is_empty(base: &DBData) -> bool {
+	base.media.is_empty()
+		&& base.by_owner.is_empty()
+		&& base.claims.is_empty()
+		&& base.public_sources.is_empty()
+		&& base.views.is_empty()
+		&& base.tree.is_empty()
+}
+
+/// **The fold itself.** Dedupes by `(author, op_id)` — the spine hands a
+/// deduped slice, but the fold's contract is the set, so a torn cargo is
+/// fine — then walks the facts in canonical `(counter, author, op_id)`
+/// order, one register at a time.
+pub fn fold_kurji(facts: &[Fact<Stamped>]) -> DBData {
+	let mut regs = Registers::default();
+	regs.apply(facts);
+	regs.materialize()
+}
+
+/// **The fold of a tail over a base** — [`Fold::fold_over`] for kurji: the
+/// fold of the whole log, given the fold of its prefix and the facts after
+/// it. `None` is a base without the ordering keys a tail needs — a
+/// checkpoint this build cannot fold over, never a guess.
+pub fn fold_kurji_over(base: &DBData, tail: &[Fact<Stamped>]) -> Option<DBData> {
+	let mut regs = Registers::of_base(base)?;
+	regs.apply(tail);
+	Some(regs.materialize())
 }
 
 #[cfg(test)]
@@ -376,6 +954,7 @@ mod tests {
 		meta::{BlobHash, FileMeta},
 		taken::{Confidence, Taken},
 		tree::EntryKind,
+		views::{Layout, NameScheme, Shape},
 	};
 
 	fn fact(author: &str, counter: u64, op: Op) -> Fact<Stamped> {
@@ -675,5 +1254,344 @@ mod tests {
 		let json = serde_json::to_value(&fact).unwrap();
 		let back: Fact<Stamped> = serde_json::from_value(json).unwrap();
 		assert_eq!(op_id(&fact.op), op_id(&back.op));
+	}
+
+	// ── the fold over a base ──────────────────────────────────────────
+	//
+	// The universe below is kurji's whole op vocabulary in one set, with
+	// the orders a set can present that no writer ever wrote: counters
+	// shared across four authors so the canonical order is nobody's, an
+	// `OwnerDel` before the `MediaAdd` it races, an owner add before the
+	// record it names, a delete with a patch above it, `mv`s of a slot
+	// another author already moved, a tombstoned view and a revival, and
+	// claims/public statements that lose to a newer statement or empty it.
+
+	/// A view as an `Op::ViewSet` carries it — whole.
+	fn view(id: u64, name: &str) -> View {
+		View {
+			id: id.into(),
+			name: name.into(),
+			owner: "anna".into(),
+			membership: Default::default(),
+			layout: Layout {
+				shape: Shape::Flat,
+				name: NameScheme::Given,
+			},
+			order: Default::default(),
+			fence: Default::default(),
+			edits: 0,
+			created: 0,
+			starter: false,
+			root: false,
+		}
+	}
+
+	/// One folder's entry, as `TreeMkdir` carries it.
+	fn dir(id: u64, name: &str) -> Entry {
+		Entry {
+			id: id.into(),
+			kind: EntryKind::Dir,
+			created: 1,
+			provenance: name.into(),
+			..Default::default()
+		}
+	}
+
+	/// One file's entry, as `TreeLink`/`TreeUpsert` carries it.
+	fn file(id: u64, size: u64) -> Entry {
+		Entry {
+			id: id.into(),
+			kind: EntryKind::File,
+			size,
+			created: 1,
+			..Default::default()
+		}
+	}
+
+	/// A move of entry 101 within 100 — the shape two authors race on.
+	fn mv(author: &str, counter: u64, from: &str, to: &str) -> Fact<Stamped> {
+		fact(author, counter, Op::TreeMv {
+			id: 101u64.into(),
+			from_parent: 100u64.into(),
+			from_name: from.into(),
+			parent: 100u64.into(),
+			name: to.into(),
+		})
+	}
+
+	/// One referrer's whole statement about the chunk service.
+	fn claims(author: &str, counter: u64, referrer: &str, ids: &[u64]) -> Fact<Stamped> {
+		fact(author, counter, Op::ClaimsSet {
+			service: "chunk".into(),
+			referrer: referrer.into(),
+			ids: ids.iter().map(|id| MediaId::from(*id)).collect(),
+		})
+	}
+
+	/// One service's whole grants statement.
+	fn grants(
+		author: &str,
+		counter: u64,
+		service: &str,
+		sources: &[&str],
+	) -> Fact<Stamped> {
+		fact(author, counter, Op::PublicSet {
+			service: service.into(),
+			sources: sources.iter().map(|source| source.to_string()).collect(),
+		})
+	}
+
+	/// The property test's whole fact universe, in the canonical
+	/// `(author, op_id)` order the spine hands a fold.
+	fn universe() -> Vec<Fact<Stamped>> {
+		let told = Taken {
+			ts: 1_700_000_000,
+			confidence: Confidence::Told,
+		};
+		let address = pool::seal::Address::of(b"a sealed original");
+		let mut facts: Vec<Fact<Stamped>> = vec![
+			// ── records: two adds for one id, a field race above the
+			//    existence order, a losing add, a delete, a late patch ──
+			added("anna", 1, 7, "anna", "anna's seven"),
+			added("bob", 1, 7, "bob", "bob's seven"),
+			patch("carol", 2, 7, Some("carol's early")),
+			patch("anna", 4, 7, Some("anna's later")),
+			added("dave", 3, 7, "dave", "dave's seven"),
+			fact("bob", 6, Op::CounterSet {
+				id: 7.into(),
+				counted: true,
+			}),
+			fact("anna", 9, Op::MediaDel { id: 7.into() }),
+			patch("carol", 5, 7, Some("carol's too late")),
+			// a patch and a counter set at a record no add ever stated
+			patch("bob", 10, 13, Some("ghost")),
+			fact("dave", 13, Op::CounterSet {
+				id: 13.into(),
+				counted: true,
+			}),
+			// ── owners: an add before its record, a del before its add, a
+			//    del that loses to the add it is about ──
+			fact("dave", 1, Op::OwnerAdd {
+				id: 9.into(),
+				owner: "dave".into(),
+			}),
+			fact("carol", 1, Op::OwnerDel {
+				id: 9.into(),
+				owner: "dave".into(),
+			}),
+			added("anna", 3, 9, "anna", "anna's nine"),
+			fact("bob", 3, Op::MediaPatch {
+				id: 9.into(),
+				name: None,
+				shared: Some(true),
+				taken: Some(Some(told)),
+				pool: None,
+			}),
+			added("anna", 12, 9, "anna", "nine revived"),
+			fact("dave", 11, Op::MediaDel { id: 9.into() }),
+			// ── 11: a tombstone, a revive, a whole statement again ──
+			fact("bob", 5, Op::MediaDel { id: 11.into() }),
+			added("dave", 5, 11, "dave", "eleven"),
+			fact("dave", 6, Op::CounterSet {
+				id: 11.into(),
+				counted: false,
+			}),
+			fact("dave", 7, Op::MediaPatch {
+				id: 11.into(),
+				name: None,
+				shared: Some(false),
+				taken: Some(Some(told)),
+				pool: Some(address),
+			}),
+			fact("carol", 4, Op::OwnerAdd {
+				id: 11.into(),
+				owner: "carol".into(),
+			}),
+			fact("bob", 12, Op::OwnerDel {
+				id: 11.into(),
+				owner: "carol".into(),
+			}),
+			fact("dave", 8, Op::MediaDel { id: 11.into() }),
+			added("dave", 9, 11, "erin", "eleven again"),
+			fact("dave", 10, Op::MediaPatch {
+				id: 11.into(),
+				name: None,
+				shared: None,
+				taken: Some(None),
+				pool: None,
+			}),
+			// ── the tree: a slot another author already moved, a move
+			//    below it, a tombstoned entry, a dangling slot ──
+			fact("anna", 2, Op::TreeMkdir {
+				entry: dir(100, "hosts"),
+				parent: Tree::root(),
+				name: "hosts".into(),
+			}),
+			fact("anna", 6, Op::TreeLink {
+				entry: file(101, 11),
+				parent: 100u64.into(),
+				name: "a".into(),
+			}),
+			mv("bob", 2, "a", "b"),
+			mv("carol", 3, "b", "e"),
+			mv("bob", 9, "a", "d"),
+			fact("dave", 4, Op::TreeRm {
+				id: 101u64.into(),
+				parent: 100u64.into(),
+				name: "d".into(),
+				entry: None,
+			}),
+			fact("bob", 7, Op::TreeLink {
+				entry: file(102, 22),
+				parent: 100u64.into(),
+				name: "c".into(),
+			}),
+			fact("dave", 10, Op::TreeRm {
+				id: 102u64.into(),
+				parent: 100u64.into(),
+				name: "c".into(),
+				entry: Some(file(102, 22)),
+			}),
+			fact("carol", 6, Op::TreeRm {
+				id: 104u64.into(),
+				parent: 100u64.into(),
+				name: "zzz".into(),
+				entry: None,
+			}),
+			// a move whose from-name was never written, and a second root
+			fact("bob", 14, Op::TreeMv {
+				id: 105u64.into(),
+				from_parent: 100u64.into(),
+				from_name: "nope".into(),
+				parent: 100u64.into(),
+				name: "nope2".into(),
+			}),
+			fact("anna", 10, Op::TreeMkdir {
+				entry: dir(103, "tree"),
+				parent: Tree::root(),
+				name: "tree".into(),
+			}),
+			fact("anna", 18, Op::TreeRm {
+				id: 103u64.into(),
+				parent: Tree::root(),
+				name: "tree".into(),
+				entry: Some(dir(103, "tree")),
+			}),
+			fact("anna", 16, Op::TreeUpsert {
+				entry: file(101, 12),
+				parent: 100u64.into(),
+				name: "e".into(),
+			}),
+			// ── views: a write, a newer write, a tombstone, a revival ──
+			fact("anna", 5, Op::ViewSet {
+				view: view(21, "anna's quantum"),
+			}),
+			fact("bob", 4, Op::ViewSet {
+				view: view(21, "bob's quantum"),
+			}),
+			fact("carol", 8, Op::ViewDel { id: 21u64.into() }),
+			fact("carol", 9, Op::ViewSet {
+				view: view(21, "carol's revival"),
+			}),
+			fact("anna", 8, Op::ViewSet {
+				view: view(22, "anna's second"),
+			}),
+			fact("dave", 2, Op::ViewSet {
+				view: view(23, "dave's"),
+			}),
+			fact("bob", 11, Op::ViewDel { id: 23u64.into() }),
+			// ── claims and grants: a newer statement, a losing one, an
+			//    empty one ──
+			claims("anna", 7, "note-1", &[7, 9]),
+			claims("bob", 8, "note-1", &[9]),
+			claims("carol", 10, "note-1", &[7]),
+			claims("bob", 13, "note-2", &[]),
+			grants("anna", 11, "chunk", &["note-1", "note-2"]),
+			grants("dave", 12, "chunk", &[]),
+			grants("carol", 11, "tavla", &["note-3"]),
+		];
+		// The spine hands the fold its canonical order; the fold re-sorts
+		// into its own, so a split anywhere is a split of the same set.
+		facts.sort_by_key(|fact| (fact.author.clone(), KurjiSchema::op_id(&fact.op)));
+		facts
+	}
+
+	/// **The fold over a base is the fold of the whole** — the property
+	/// [`Fold::fold_over`]'s contract states, and the gate the seal lane's
+	/// trim rests on (`docs/persistence.md`, "Checkpoints, deltas, trim").
+	/// For every split of a mixed universe, folding the prefix and then the
+	/// tail over it lands the same state — witness included, so the next
+	/// split composes — as folding the set in one pass.
+	#[test]
+	fn fold_over_is_the_fold_of_prefix_and_tail() {
+		let facts = universe();
+		assert!(facts.len() > 40, "the universe must be worth splitting");
+		let whole = serde_json::to_value(fold_kurji(&facts)).unwrap();
+
+		for split in [
+			facts.len() / 5,
+			facts.len() / 3,
+			facts.len() / 2,
+			facts.len() * 4 / 5,
+		] {
+			let (prefix, tail) = facts.split_at(split);
+			let base = fold_kurji(prefix);
+			// An empty tail is a checkpoint with nothing since its cut: the
+			// fold must not move.
+			assert_eq!(
+				serde_json::to_value(
+					KurjiSchema::fold_over(&base, &[]).expect("kurji folds over its own base")
+				)
+				.unwrap(),
+				serde_json::to_value(&base).unwrap(),
+				"split {split}: folding an empty tail moved the base"
+			);
+			let over =
+				KurjiSchema::fold_over(&base, tail).expect("kurji folds over its own base");
+			assert_eq!(
+				serde_json::to_value(&over).unwrap(),
+				whole,
+				"split {split}: fold_over(fold(prefix), tail) != fold(all)"
+			);
+
+			// …and the witness composes: the same tail split in two, folded
+			// one half at a time.
+			let (more, rest) = tail.split_at(tail.len() / 2);
+			let two = KurjiSchema::fold_over(&base, more).unwrap();
+			let three = KurjiSchema::fold_over(&two, rest).unwrap();
+			assert_eq!(
+				serde_json::to_value(&three).unwrap(),
+				whole,
+				"split {split}: chained fold-overs drift"
+			);
+		}
+	}
+
+	/// **A base without ordering keys is refused, not guessed at.** The
+	/// checkpoint's Data is the fold's; a savefile or a hand-built state has
+	/// no witness, and folding a tail over it could silently lose a race
+	/// nobody wrote down. So `fold_over` answers `None` — the trait's
+	/// refusal — and the engine keeps every fact. The empty state is the one
+	/// exception: the seal lane's capability probe asks exactly that.
+	#[test]
+	fn a_base_without_a_witness_is_refused() {
+		let facts = universe();
+		let empty = KurjiSchema::fold_over(&DBData::default(), &facts)
+			.expect("the empty base is foldable — the capability probe");
+		assert_eq!(
+			serde_json::to_value(&empty).unwrap(),
+			serde_json::to_value(fold_kurji(&facts)).unwrap(),
+			"an empty base is the whole log's fold"
+		);
+
+		// The fold's own state, stripped of its keys: an old or hand-built
+		// base. Folding a tail over it is refused, so the engine keeps the
+		// facts rather than guessing at an order nobody wrote down.
+		let mut base = fold_kurji(&facts);
+		base.witness = Default::default();
+		assert!(
+			KurjiSchema::fold_over(&base, &[]).is_none(),
+			"a state with no ordering keys is refused"
+		);
 	}
 }

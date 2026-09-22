@@ -166,6 +166,18 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   cards, pages under a per-IP governor, and answers a bare key (W8's lane
   checks landed 2026-09-12). The **full `test fed` run** it was owed
   completed green 2026-09-22 (`docs/testing.md:115`).
+- **kurji's op-log trim landed (2026-09-22).** `Fold::fold_over` for
+  kurji's schema — the fold of a tail over a checkpoint's base, with the
+  ordering witness (`slepau/kurji/src/db/fold.rs`) the state alone cannot
+  carry — so `DB::trim_oplog` drops what the fold covers instead of
+  running and dropping nothing, and the records fold back whole after the
+  trim. The property test is the gate
+  (`fold_over_is_the_fold_of_prefix_and_tail`, every split and chained
+  folds) and the trim's own cell is
+  `the_trim_drops_the_folded_prefix_once_a_base_covers_it`. A
+  disk-pressure trim is still owed on this road — and, since kurji's
+  Data *is* the corpus, so is the streaming base install the seal lane's
+  capable path names (`common/src/spine/seal.rs`).
 - **The two-node lane is green again (2026-09-22).** `test fed`'s `/x/{id}`
   strip had asserted the pre-C4 page 307 since it was written
   (`3aa8f69c`), and no full run had met C4 (`c9129b9b`, 2026-09-12 — the
@@ -178,10 +190,12 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   at a *foreign* door is what this record's one-writer chunk index cannot
   serve, and the script and `docs/testing.md` say so rather than faking
   it. Full lane green 2026-09-22: M1 + five walkthroughs, 62 checks.
-  **Found, not fixed:** `fed up`'s `TALEBOX_LANE_SHIFT` does not survive
-  its own call, so a run that steps past shift 0 (another lane holds 0)
-  has walkthrough 5's two bare `fed_alive`/`fed_door_answers` checks ask
-  shift-0 ports and reads red — a lane-shift leak, not a door.
+  **Found and fixed (2026-09-22, `e648800c`, merged `7ccfc726`):**
+  `fed up`'s `TALEBOX_LANE_SHIFT` did not survive its own call, so a run
+  that stepped past shift 0 (another lane holds 0) had walkthrough 5's two
+  bare `fed_alive`/`fed_door_answers` checks ask shift-0 ports and read
+  red — a lane-shift leak, not a door. `fed up` is `export def --env`
+  now, and the bare readers ask this lane's ports.
 - **The client landed (F0–F7).** `client::record` verifies and projects
   the signed record; `client::family` boots from a directory or a cached
   record behind the rollback/fork fence; `client::conn` walks the dial
@@ -229,10 +243,10 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   `tavla_blind::the_transcript_view_is_seq…`), each passing alone and
   recorded green in `docs/matrix.md`. 2026-09-11's "full workspace tests
   are green" was false.
-- **Unbuilt, in the order the plans name:** `Fold::fold_over` — kurji's
-  and every schema but auth's, so no non-auth op-log trims behind a
-  checkpoint (`common/src/spine/seal.rs:407-420`; only `AuthSchema`
-  implements it) — and a disk-pressure trim; the base a restored spine
+- **Unbuilt, in the order the plans name:** `Fold::fold_over` — every
+  schema but auth's and kurji's, so their op-logs still trim nothing
+  behind a checkpoint (`common/src/spine/seal.rs:407-420`) — and a
+  disk-pressure trim; the base a restored spine
   never installs (`common/src/spine/mod.rs:350`); G3's `facts = N` offer
   narrowing (`common/src/federation.rs:255-262`); zarci's events door and
   its savefile-row migration; samn's `Intake`; floor B (real boxes,

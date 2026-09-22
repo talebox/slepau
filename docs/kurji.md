@@ -1440,6 +1440,26 @@ from asking into the bucket the last one emptied. Now:
   `gather` keeps the refusal on the bundle (`refused`, the ms the door
   named) so "not now" cannot read as "nothing to say".
 
+**Finding (2026-09-21) — the filing line was the shelf, announced as
+news.** `Librarian: 532 filed. Everything's searchable.` read `stats.facts`
+— `db.facts.len()` (`slepau/lanli/src/db/data.rs`), the box's cumulative
+count of contents the librarian holds facts for — so **any** busy window
+re-announced it, whether or not the window itself filed anything. The dev
+log (`.tmp/nginx/dev/logs/access.log`, 16:49–21:22) measured the noise: 769
+`/lanli/stats` asks, 231 of them refused, 663 of the 768 gaps on the poll's
+own 3 s clock, and the 17:14:03 window alone asking 107 times over five
+minutes — 34 refused, each of the 73 answers the same 532 bytes. The line
+now speaks the run's delta (`filed_delta`, `web/apps/kurji/librarian.js`):
+the baseline is the run's own first answer (`Filing`) — the count when the
+queue last went idle was the other candidate, but that baseline lives only
+in the page that watched it, and persisting it would let another member's
+drop, a terminal `dacru ingest` or the night pass arrive as this run's news
+— and the close withholds a count the running line already carried, so the
+two never say the same number twice. A digest that filed nothing says
+nothing at all; a *missing* lanli still says nothing; the line is still one
+quiet sentence, never red, never a banner. Pinned in
+`web/apps/kurji/librarian.test.js`.
+
 **Owed (from these two findings).** The count test landed where a count can
 run: `viewer.test.js` drives `Walker` — `Details.svelte`'s whole ask
 choreography, moved into `viewer.js` for exactly this — against counting

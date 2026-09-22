@@ -97,13 +97,11 @@ test("the launcher's dialog contains the machine, not just its backdrop (SHELL-7
 	assert.equal((shell.match(/aria-modal=/g) ?? []).length, 1);
 	assert.ok(!/class="veil"[^>]*role=/.test(shell), "the backdrop no longer wears the role");
 
-	const search_at = shell.indexOf("<Search");
-	const inside = shell.slice(shell.indexOf('class="takeover"'), search_at);
+	const open_at = shell.indexOf('class="takeover"');
+	const close_at = shell.indexOf("</div>", shell.indexOf("<Search"));
+	const inside = shell.slice(open_at, close_at);
 	assert.match(inside, /<Machine\b/, "the machine is inside the wrapper");
-	assert.ok(
-		shell.lastIndexOf("</div>", search_at) > shell.indexOf("<Machine"),
-		"…and the wrapper closes after it"
-	);
+	assert.match(inside, /<Search\b/, "…and the search field the launcher shows");
 
 	// The page behind comes out of the tree while a takeover is up.
 	assert.match(

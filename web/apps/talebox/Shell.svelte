@@ -392,18 +392,21 @@
 		     is two taps from any island: the corner, then the key. -->
 		<div class="identity"><Identity /></div>
 	{/if}
-</div>
 
-<!-- The search, over the island and under the cover. Sources are read when
-     it opens, so it sees whichever islands this box turned out to carry;
-     `here` is the island on screen, whose hits come first and whose name
-     "Here" means. -->
-<Search
-	bind:open={searching}
-	sources={search_sources}
-	here={entry.name}
-	launcher={open && !home}
-/>
+	<!-- The search, over the island and under the cover. Sources are read when
+	     it opens, so it sees whichever islands this box turned out to carry;
+	     `here` is the island on screen, whose hits come first and whose name
+	     "Here" means. Inside the dialog wrapper because the field it shows
+	     while the launcher is up is the launcher's other control — and its own
+	     `role="dialog"` never meets this one (opening the search closes the
+	     launcher in the same flush). -->
+	<Search
+		bind:open={searching}
+		sources={search_sources}
+		here={entry.name}
+		launcher={open && !home}
+	/>
+</div>
 
 <!-- …and over all of it, the shell's cover (`@stores/cover`), which every
      crossing but the dive swaps behind. Above the machine's raised layer on

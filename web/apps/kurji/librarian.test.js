@@ -241,6 +241,9 @@ test("a run: the line follows the count and closes with the reading's age", () =
 	assert.equal(run.answer(stats(1079, 1004), 1005), "Librarian: 2 filed so far…")
 	assert.equal(run.answer(stats(1079, 1004), 1006), null)
 	assert.equal(run.answer(stats(1080, 1006), 1007), "Librarian: 3 filed so far…")
+	// The settling clock is the count's own: four seconds after the count
+	// last moved, the drop is not in yet, and a said count is silent.
+	assert.equal(run.answer(stats(1080, 1006), 1011), null)
 	assert.equal(run.done, false)
 	// The count holds still for `SETTLED_SECS`: the close names the reading,
 	// never the number again.

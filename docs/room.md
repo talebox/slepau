@@ -728,3 +728,93 @@ stand in for, so it still waits out a cold derive; and the client's
 **`warm_many` warms nothing** — it PATCHes the record onto the counter
 (`db/def.rs`'s own test says so), so the drop's warmth is the server's
 (`media_post`), never the client's.
+
+The **2026-09-22 feel-loop wave over `docs/ui/audit_feel.md`** — FEEL-3, the
+one finding whose cost visibly *scales* with the library — closed both halves
+the audit named (a question-keyed memo for the sweep and the strips, a field
+that renders what is on screen) and left FEEL-4's `…` where it stands. On the
+same harness and the same lane — **439 facts served of 1,065 uploaded**; the
+lane's own hash artifact again, so the audit's 449/1,077 corpus was not
+reachable and everything below is the 439 ceiling — real chromium, the
+harness's own gestures, before → after (two runs each, so a range is two
+readings, not a distribution):
+
+| gesture | 1600×1000 | 1100×800 | 390×844 |
+|---|---|---|---|
+| one letter (`changed` / settle) | 66–82 / 225–266 → 68–98 / 160–187 ms | — / 8–13 → — / 9 ms | 14.5–15.7 / 8–10 → 14.8–15.8 / 7–8 ms |
+| one cut drag, **worst frame gap** | **118–143 → 51** ms | 21–25 → 20 ms | 23–24 → 25 ms |
+| one cut drag, settle | 596–966 → 373–964 ms | 59–387 → 387–400 ms | 378–395 → 407 ms |
+| mount / first paint | 251–307 → 249–264 ms | 159–183 → 185–195 ms | 149–170 → 143–147 ms |
+
+The 1600×1000 drag row is the audit's own number and the noisiest of the
+four: that size is always the first flow to run, so its window catches the
+picture burst (`227` asks in the before lane, `16` in the after pair) — the
+after pair itself reads **51** and **130** ms, and the before pair 118 and
+143. The row's own claim is the one the window makes: **the field's cost
+stops following the library**; the memo half is small and pure, and it is
+measured in node, not in a frame — on one synthetic room with a landed near
+set, `sweep`+`strips_from`+`bar_of` per gesture, the tree at `HEAD` against
+the pre-wave copy of the same modules (439 / 1,077 records): one drag frame
+on a new cut **1.15 / 2.23 → 0.84 / 1.84 ms**, one letter on a new tail
+0.65 / 1.34 → 0.70 / 1.41 ms, the *same* question again **1.02 / 2.26 →
+0.00 / 0.01 ms**, and `bar_of` alone on a new cut **0.06 / 0.16 →
+0.02 / 0.04 ms**.
+
+**The key, and what it deliberately does not cover.** The sweep is memoized
+per snapshot by `engine.js`'s **`question_key`** (§3): the membership's three
+groups and two folder lists (each filter's type, word, detent and payload —
+a near seed's threshold, a date window's clock/from/to/within), the typed
+tail (case-folded the way the engine folds it), the clock, the order, and the
+pinned `now` (the wall clock's own second when the question names none,
+which is exactly the reading an unpinned sweep would take). Group and folder
+*order* is sorted out because no judgement reads order, and **`layout` and
+`group` are not in it because `sweep` never reads them** — the field and the
+rail do. A changed tail, a changed cut, another clock, another order or a new
+snapshot therefore all miss and derive again; the memo holds 8 questions per
+snap (a working set, not a history) and hands back shared, read-only objects
+(the fence is applied *over* the sweep, never into it). `rail.js`'s strips
+memoize under the same key plus the rail's own `sel`, and `correlation.js`'s
+`bar_of` memoizes its cut-independent analysis — the bucketing and each hit's
+`lifted` name fold — per `(scores map, width, word, name reader)`, so the cut
+a drag moves re-reads it instead of re-deriving it. The correctness rule is
+held by `engine.test.js`/`rail.test.js`/`correlation.test.js`: every memoized
+row is compared against `sweep_cold`/`strips_cold`/a cold map, red under the
+mutation that drops the tail, the cut, the word or the snap from a key.
+
+**The field's mounted cells are the pane's rows now**, and the three counts
+are three different boxes: **439** at 1600×1000 for the 439-record question —
+the whole list, because 24 columns make 19 rows (≈942 px) against a 930 px
+pane, i.e. exactly one screen — **306** at 1100×800 (17 columns, a 734 px
+pane), and **350** at 390×844 in the *rail-up* pose, where the pane is
+`display: none` (`.split:not(.phone-field) .gridwrap`) and the field mounts
+the whole narrowed list from its last measurement. The old **400 was a hard
+cap, not a screenful**: it mounted 400 cells at every sheet alike, hid the
+rest behind `N more match — show more`, and at 1600×1000 that left ~56 cells
+that fitted on screen unmounted; `show more` doubled the cap (400 → 800 →
+1,600 → the corpus), which is where the old cost really followed the library.
+So the window mounts *more* than 400 at 1600 alone, and only because every
+one of those cells is on screen; at every other sheet it mounts fewer. The
+rule itself is `lens.js`'s **`window_of`** (pure, `lens.test.js`: the window
+covers the visible rows with one row of grace each way, the two spacers plus
+the window always add up to the whole list, and the window is cut on row
+boundaries so every visible cell lands on the row it would have had
+unwindowed).
+
+**The honest limit, named rather than smoothed over.** The memo does *not*
+shrink a **new** question's sweep: a keystroke and a dragged cut are both new
+questions, and the pure bench above reads them at 0.7–2.2 ms — the remaining
+per-gesture cost is Svelte's DOM work over the mounted cells (a headless
+profile puts one letter at 1600×1000 at ~8 ms of script, ~45–52 ms of layout
+and ~11–19 ms of style for 439 cells, and at 1600×400 — 192 mounted cells —
+at ~7 ms script and ~30–46 ms layout), which is exactly why the field window
+is the half a person feels and the memo is the half that keeps repeated
+questions honest and free. The 439-fact cap is the lane's, not the product's:
+the owner's 1,077 could not be measured here, and the window's own bound —
+the pane's rows, wherever the pane is — is the claim that carries to it. Left
+for the next wave: the tree branch keeps its own render limit (its boxes span
+tracks up and down the grid and its cells are the boxes' own sampling); the
+phone's rail-up pose still mounts the field's window into a `display: none`
+pane, because a hidden box gives the component no signal it can trust
+(`bind:clientWidth` does not move for it — the one experiment this wave
+reverted, rather than ship a field that could render nothing when the ▤
+brings it back); and FEEL-4's wait-in-words is untouched.

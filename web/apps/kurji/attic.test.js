@@ -23,6 +23,8 @@ import {
 	thumb_wait_ms,
 	wants_thumb,
 	THUMB_PROBES,
+	WALK_GONE,
+	walk_failure,
 } from "./attic.js"
 
 test("a splat walks into folder names, and back into an encoded path", () => {
@@ -352,4 +354,35 @@ test("the retry wait grows off the door's eta and never becomes a sleeper", () =
 	// Never quicker than a second, never longer than twenty
 	assert.equal(thumb_wait_ms("0.2", 1), 1000)
 	assert.equal(thumb_wait_ms("2", 6), 20_000)
+})
+
+test("a failed walk says why, and only a refusal gets a retry", () => {
+	// A path the tree no longer has: the door's bare 404 becomes the room's
+	// sentence, with no button — asking again cannot change the answer
+	const gone = walk_failure("404 Nothing there.", ["hosts", "anna-laptop", "taxes"])
+	assert.equal(gone.line, WALK_GONE)
+	assert.equal(gone.retry, false)
+	assert.ok(!gone.line.includes("Nothing there."), "the door's words are not the room's")
+	// fetchE's own shape (a String carrying `.status`) reads the same
+	assert.equal(
+		walk_failure(
+			Object.assign(new String("404 Nothing there."), { status: 404 }),
+			["hosts"]
+		).line,
+		WALK_GONE
+	)
+
+	// A refused read keeps the door's own words — `views.js`'s `load_line`,
+	// K1's rule — and the one retry that can prove the folder is still there
+	const paced = walk_failure(
+		Object.assign(new String("429 Too many asks"), { status: 429 }),
+		["hosts"]
+	)
+	assert.equal(paced.line, "Couldn't load this folder — it's still there. Too many asks")
+	assert.equal(paced.retry, true)
+
+	// An empty walk is the attic itself, and says so when its door is down
+	const unreachable = walk_failure("Couldn't reach /kurji/tree/root/lookup?name=hosts: offline", [])
+	assert.match(unreachable.line, /^Couldn't load the attic — it's still there\./)
+	assert.equal(unreachable.retry, true)
 })

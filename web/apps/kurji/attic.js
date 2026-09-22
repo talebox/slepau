@@ -18,8 +18,11 @@
  *   on the first ask and cached; `204` when the kind has no thumb.
  *   `max` is how wide the look is wanted — a grid asks for its own size
  *
- * Dependency- and DOM-free, like `file_icons.js`.
+ * Dependency- and DOM-free, like `file_icons.js` (the failure sentences
+ * come from `views.js`, itself plain — the distinction must be spelled
+ * once, not here).
  */
+import { load_line, load_state } from "./views.js"
 
 /** One page of a listing — a comfortable phone screenful times a few,
  * so a 100k-file folder is a few hundred taps of "Show more", not one
@@ -122,6 +125,37 @@ export const apply_page = (entries = [], page = {}) => ({
 	entries: [...entries, ...(page.entries ?? [])],
 	more: !!page.more,
 })
+
+// ── a walk that failed ────────────────────────────────────────────────────
+// The doors answer a miss with their own bare "Nothing there." (404) —
+// whether an entry exists is its owner's business — and a route that names
+// no entry will name no entry however often it is asked. That is the one
+// refusal with no retry in it: a button that provably cannot change the
+// answer is a lie with a button on it (K17, `docs/ui/audit_kurji.md`).
+// Everything else is `views.js`'s refused read — a paced door (429 is
+// ordinary weather), a 5xx, a transport failure — where the folder is
+// still the person's and the retry is the one thing that can prove it.
+
+/** The room's own words where the door's bare 404 used to show: the walk
+ * names a folder the tree no longer has (a folder is unlinked or moved,
+ * `canon.rs`'s own verbs — the crumb line above still walks home). */
+export const WALK_GONE = "This folder is gone — it may have been moved or removed."
+
+/**
+ * A failed walk, ready for the screen: `{line, retry}`.
+ *
+ * `retry` is only true where asking again can change the answer — a
+ * refused door, never a 404 (`views.js`'s `load_state` is the one place
+ * that distinction is read). `segments` is the route's own walk, so the
+ * refusal can name its noun (`attic.js` must not import the component's
+ * notion of "home"; an empty walk is the attic itself). Pure, so
+ * `attic.test.js` holds it.
+ */
+export function walk_failure(err, segments = []) {
+	if (load_state(err) === "gone") return { line: WALK_GONE, retry: false }
+	const what = segments.length ? "this folder" : "the attic"
+	return { line: load_line(what, err), retry: true }
+}
 
 // What a browser can honestly show from raw bytes. The blob door serves
 // `application/octet-stream`, which `<img>`/`<video>`/`<audio>` sniff past —

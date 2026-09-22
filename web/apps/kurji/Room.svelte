@@ -47,6 +47,7 @@
 	import Near from "./Near.svelte";
 	import Empty from "./Empty.svelte";
 	import ConfirmDelete from "./ConfirmDelete.svelte";
+	import Modal from "@comps/Modal.svelte";
 	import Loading from "@comps/Loading.svelte";
 	import SelectedButtons from "@comps/SelectedButtons.svelte";
 	import notifications from "@stores/notifications";
@@ -72,7 +73,7 @@
 	import { need_sets, ask_sets, cached } from "./snapshot";
 	import { KIND_GLYPH, KIND_HUE, cell_sizes, ext_word, fact_label, fact_title, media_of } from "./lens";
 	import { count_line, head_of } from "./rail";
-	import { create_album, album_path } from "./albums";
+	import { create_album, album_path, ALBUM_FALLBACK } from "./albums";
 	import { thumb_href, thumb_missed } from "./attic";
 	import { delete_shape } from "./refs";
 	import { drops_from_data_transfer, path_headers } from "./drop_paths";
@@ -725,14 +726,31 @@
 		file_input?.click();
 	}
 	/** A selection becomes an album — same island, so `navigate` is fine
-	 * here (the cross-island rule is about links). */
-	async function on_album() {
+	 * here (the cross-island rule is about links).
+	 *
+	 * There is no name to rename in place yet, so this is the room's one
+	 * dialog that has to ask for words: `Modal`'s own shape, a field that
+	 * opens focused with the default whole (a native prompt's manners), and
+	 * Enter/Esc/Cancel — the last `prompt()` in `web/` was K17's. */
+	let naming = null;
+	function on_album() {
 		if (!selected?.length) return;
-		const title = prompt("Album name:", "New album");
-		if (title == null) return;
+		naming = { name: ALBUM_FALLBACK };
+	}
+	/** The field opens focused, its default selected, so typing replaces it. */
+	const name_focus = (node) => {
+		node.focus();
+		node.select();
+	};
+	async function name_album() {
+		const asked = naming;
+		naming = null;
+		if (!asked || !selected?.length) return;
 		try {
 			const ids = selected;
-			const aid = await create_album(title.trim() || "New album", ids);
+			// An empty field still makes an album: `build_album`'s own
+			// fallback is the name the field opened with.
+			const aid = await create_album(asked.name, ids);
 			// An act of curation warms its members quietly (docs/kurji.md).
 			Promise.resolve(actions.media.warm_many(ids)).then(() => pull_snapshot());
 			selected = undefined;
@@ -1137,6 +1155,24 @@
 	{/if}
 {/if}
 
+{#if naming}
+	<!-- The album's name, asked in the room rather than by a browser
+	     dialog: a field with the default whole, Enter makes it, Esc or
+	     Cancel keeps the selection (K17 — the last `prompt()` in `web/`). -->
+	<Modal on_close={() => (naming = null)}>
+		<form class="album-ask" on:submit|preventDefault={name_album}>
+			<label>
+				<span>Album name</span>
+				<input bind:value={naming.name} use:name_focus autocomplete="off" />
+			</label>
+			<div class="actions">
+				<button type="button" on:click={() => (naming = null)}>Cancel</button>
+				<button type="submit">Make it</button>
+			</div>
+		</form>
+	</Modal>
+{/if}
+
 {#if deleting}
 	<ConfirmDelete
 		count={deleting.ids.length}
@@ -1447,6 +1483,23 @@
 		opacity: 1;
 		transition: opacity 1s;
 		view-transition-name: sb-album;
+	}
+	/* The naming dialog wears ConfirmDelete's own shape, with a field. */
+	.album-ask {
+		display: flex;
+		flex-flow: column;
+		gap: 0.6em;
+	}
+	.album-ask label {
+		display: flex;
+		flex-flow: column;
+		gap: 0.35em;
+	}
+	.album-ask .actions {
+		display: flex;
+		gap: 12px;
+		justify-content: flex-end;
+		margin-top: 0.8em;
 	}
 	/* The shell's machine stands above the flying cells, live, unanimated
 	   (All's notes; inert on the standalone door). */

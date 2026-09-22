@@ -11,17 +11,24 @@
  */
 
 /**
- * Image sizes the service pre-warms (its `initial_versions`: the gallery's
- * `500_2`, the retina grid's `1000_2`, and the image default's `2000_2`).
+ * The image widths a `srcset` may offer: the gallery's own `500_2`, the
+ * retina grid's `1000_2`, and the image default's `2000_2`.
  *
- * A `srcset` built from exactly these costs nothing — every entry is an
- * artifact that already exists. Offering ladder steps *outside* this set
- * would quietly mint extra builds, the opposite of what pre-warming is for.
+ * Two of the three are **pre-warmed** — the image policy's own rungs
+ * (`slepau/kurji/src/db/mod.rs`'s `INITIAL_VERSIONS`: `2000_2`, the bare
+ * URL's default, and the `1000_2` below it). The 500 is not one of them:
+ * it is the gallery's rung, the key every poster ask names (`poster_q`),
+ * built on demand the first time a tile wants it — a small webp, cheap at
+ * that size — with an already-built rung of the same family standing in
+ * until it lands (`db::build_or_standin`). A `srcset` built from exactly
+ * these therefore costs at most that one small build; offering steps
+ * *outside* this set would quietly mint extra ones, the opposite of what
+ * the ladder is for.
+ *
  * 1000 earned its place by traffic: a DPR-2 grid cell needs more pixels than
  * the 500 rung has, so without a middle candidate the browser's only honest
  * pick was the 2000² artifact — 4× the pixels — for every cell on every
- * phone. Media that predate the rung get it at their box's next boot; the
- * stand-in path serves the 500 meanwhile.
+ * phone. Media that predate the rung get it at their box's next boot.
  */
 export const IMAGE_LADDER = [500, 1000, 2000]
 
@@ -216,3 +223,21 @@ export function tile_at(t, duration) {
  */
 export const sprite_url = (id) =>
 	id ? `/kurji/kurji/${id}?type=image/webp&sprite=${SPRITE_TILE}` : undefined
+
+/**
+ * Why the scrub strip has no previews to show — `""` while it has them.
+ * The strip used to drop out of the DOM without a word whenever one of
+ * these held (`Scrub.svelte`), which reads as "there never was a timeline"
+ * (K17, `docs/ui/audit_kurji.md`). Pure, so `media.test.js` holds it.
+ *
+ * - No known length (`duration` 0: the probe hasn't answered, or the
+ *   record has none): there is nothing to build the sheet from, so that is
+ *   the reason — the video's own controls are the timeline meanwhile.
+ * - `failed`: the sheet couldn't be built (a cold build whose retries ran
+ *   out, or a door that refused it). The bar itself still seeks.
+ */
+export function scrub_note({ duration = 0, failed = false } = {}) {
+	if (!(duration > 0)) return "No length known yet — nothing to build previews from."
+	if (failed) return "Scrub previews couldn't be built — the bar still seeks."
+	return ""
+}

@@ -12,7 +12,7 @@
 <script>
 	import { onDestroy } from "svelte";
 	import { retry_after } from "@utils/network";
-	import { duration_pretty, sprite_url, tile_at, SPRITE_COLS } from "@utils/media";
+	import { duration_pretty, scrub_note, sprite_url, tile_at, SPRITE_COLS } from "@utils/media";
 
 	export let media = undefined;
 	/** The `<video>` to seek; bound by the parent. */
@@ -85,6 +85,11 @@
 	$: tile = at && ready ? tile_at(at.t, duration) : undefined;
 	// Keep the popup inside the strip
 	$: left = at && ready ? Math.min(Math.max(at.x - tile_w / 2, 0), at.width - tile_w) : 0;
+	// The strip never leaves without a word: `scrub_note` is the reason when
+	// it has no previews (no length yet, or a sheet that wouldn't build), and
+	// `seekable` is whether the bar can still be used as one.
+	$: note = scrub_note({ duration, failed });
+	$: seekable = duration > 0;
 </script>
 
 {#if url}
@@ -93,30 +98,34 @@
 	<img src={sheet_src} alt="" on:load={on_load} on:error={on_error} class="sheet" />
 {/if}
 
-{#if duration > 0 && !failed}
-	<div
-		class="bar"
-		bind:this={bar}
-		on:mousemove={position}
-		on:mouseleave={on_leave}
-		on:click={on_click}
-		title="Hover to preview, click to seek"
-	>
-		{#if tile}
-			<div
-				class="preview"
-				style="left:{left}px;width:{tile_w}px;height:{tile_h}px;
-					background-image:url({sheet_src});
-					background-size:{sheet_w}px {sheet_h}px;
-					background-position:{-tile.col * tile_w}px {-tile.row * tile_h}px"
-			>
-				<span>{duration_pretty(at.t) ?? "0:00"}</span>
-			</div>
-		{:else}
-			<span class="hint">{ready ? "" : "Building scrub previews…"}</span>
-		{/if}
-	</div>
-{/if}
+<!-- The strip never leaves without a word: no length yet, or a sheet the
+     door wouldn't build, both keep their bar and say so (`scrub_note`,
+     `media.js`); a seekable bar keeps its pointer manners. -->
+<div
+	class="bar"
+	class:idle={!seekable}
+	bind:this={bar}
+	on:mousemove={seekable ? position : undefined}
+	on:mouseleave={seekable ? on_leave : undefined}
+	on:click={seekable ? on_click : undefined}
+	title={seekable ? "Hover to preview, click to seek" : undefined}
+>
+	{#if tile}
+		<div
+			class="preview"
+			style="left:{left}px;width:{tile_w}px;height:{tile_h}px;
+				background-image:url({sheet_src});
+				background-size:{sheet_w}px {sheet_h}px;
+				background-position:{-tile.col * tile_w}px {-tile.row * tile_h}px"
+		>
+			<span>{duration_pretty(at.t) ?? "0:00"}</span>
+		</div>
+	{:else if note}
+		<span class="hint">{note}</span>
+	{:else}
+		<span class="hint">{ready ? "" : "Building scrub previews…"}</span>
+	{/if}
+</div>
 
 <style>
 	.sheet {
@@ -130,6 +139,11 @@
 		background: var(--background-alt, #2224);
 		border-radius: 3px;
 		overflow: visible;
+	}
+	/* No length yet: the strip keeps its place and its sentence, but it is
+	   not a control — the video's own bar is. */
+	.bar.idle {
+		cursor: default;
 	}
 	.preview {
 		position: absolute;

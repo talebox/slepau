@@ -21,6 +21,9 @@ import {
 	inventory_line,
 	edge_line,
 	refusal_sentence,
+	load_state,
+	refusal_line,
+	load_line,
 	fence_refusals,
 	debounce_trailing,
 	by_date_sections,
@@ -269,6 +272,47 @@ test("refusal_sentence keeps the sentence and drops only the wire's status code"
 		"A date range filter can't be made true by a drop — try Added by hand instead.",
 	)
 	assert.equal(refusal_sentence("Couldn't reach /kurji/views/x/fence: offline"), "Couldn't reach /kurji/views/x/fence: offline")
+})
+
+// A door body is not always a sentence: nginx's 502 is a whole page, and a
+// page pasted into a notification is noise, not honesty (K1's must-not-break).
+test("a door's own page never reaches a person", () => {
+	assert.equal(
+		refusal_sentence("502 <html>\r\n<head><title>502 Bad Gateway</title></head></html>"),
+		"",
+	)
+	assert.equal(refusal_sentence('500 {"error":"spine write failed"}'), "")
+	assert.equal(refusal_sentence("404 Not Found"), "Not Found", "a status text is a sentence and rides")
+})
+
+// K1's pure half: a failed read is not a deletion. `fetchE` attaches the
+// answer's status to the rejection; an older or hand-made one spells it as
+// the leading code, and both must read the same.
+test("load_state: only the door's own 404 is gone, everything else is a refusal", () => {
+	const refused = (status, body) => Object.assign(new String(`${status} ${body}`), { status })
+	assert.equal(load_state(refused(404, "not found")), "gone")
+	assert.equal(load_state("404 not found"), "gone", "a rejection without the attached status reads the same")
+	assert.equal(load_state(refused(429, "Too Many Requests! Wait for 2s")), "refused")
+	assert.equal(load_state(refused(500, "spine unavailable")), "refused")
+	assert.equal(load_state("Couldn't reach /kurji/views/x: offline"), "refused", "no answer is not a deletion either")
+	assert.equal(load_state(undefined), "refused")
+})
+
+test("refusal_line always says the act, and the door's words only when it gave words", () => {
+	const refused = (status, body) => Object.assign(new String(`${status} ${body}`), { status })
+	assert.equal(
+		refusal_line("Couldn't delete this view", refused(429, "Too Many Requests! Wait for 2s")),
+		"Couldn't delete this view. Too Many Requests! Wait for 2s",
+	)
+	assert.equal(
+		refusal_line("Couldn't delete this view", "502 <html><body>bad gateway</body></html>"),
+		"Couldn't delete this view",
+		"no empty notification, and no page where a sentence should be",
+	)
+	assert.equal(
+		load_line("this view", refused(503, "Service Unavailable")),
+		"Couldn't load this view — it's still there. Service Unavailable",
+	)
 })
 
 test("fence_refusals reads the fence door's own 200-with-refusals shape", () => {

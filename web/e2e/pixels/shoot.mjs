@@ -153,6 +153,14 @@ const NAMED = [
 	".rail .corr .cut",
 	".rail .corr .tick",
 	".rail .corr .line",
+	// the ask row: the kept words and the input, and the vocabulary rows
+	// whose fixed boxes are the ones that must not move (`docs/room.md` §4)
+	".rail .ask",
+	".rail .ask .tok",
+	".rail .ask .qin",
+	".rail .row.vocab",
+	".rail .row.people",
+	".rail .row.scroll",
 	".nav-row",
 	".tabs",
 	".tools",
@@ -187,6 +195,10 @@ const measure_js = `(() => {
 			...box(el),
 			scrollW: el.scrollWidth,
 			clientW: el.clientWidth,
+			// a fixed-height row that scrolls inside itself is honest; a box
+			// whose content is taller than it and does not scroll is a cut
+			scrollH: el.scrollHeight,
+			clientH: el.clientHeight,
 			overflowX: cs.overflowX,
 			textOverflow: cs.textOverflow,
 			// the bar's one grammar is a claim about type, not just boxes
@@ -267,6 +279,9 @@ const measure_js = `(() => {
  *   typed   a word typed into the ask: the Words row in `words` mode,
  *           the bar greyed and inert (`docs/room.md` §4)
  *   bar     the same word on the bar side: the cut, the density, the line
+ *   kept    Enter keeps the word: the ask row holds a chip of its own, and
+ *           every row under it must keep the slot it had (`docs/room.md`
+ *           §4's stillness — the row that grew under the hand)
  *   field   (≤56em) the rail's ▤ switched poses: the field with its one-line bar
  *
  * A size where the rail is at its narrowest (`--sizes 1100x800`: the grid
@@ -317,6 +332,19 @@ async function drive(page, size, shoot) {
 	await page.waitFor(`/\\d+ of \\d+/.test(document.querySelector(".rail .corr .line")?.textContent ?? "") && !!document.querySelector(".rail .corr .cut")`, "the bar's cut and count")
 	await page.settle(600) // let the ~300 ms settling ask land
 	await shoot("bar", size)
+
+	// Enter keeps the word: the ask row now holds a chip of its own beside
+	// the input. The strips under it must not move — that is the whole
+	// measurement this checkpoint exists for.
+	await page.eval(`(() => {
+		const el = document.querySelector(".rail .ask .qin")
+		el.focus()
+		el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+		return true
+	})()`)
+	await page.waitFor(`!!document.querySelector(".rail .ask .tok")`, "the kept word's chip")
+	await page.settle()
+	await shoot("kept", size)
 
 	if (size.phone) {
 		await page.click(".rail .head .pose") // the rail's ▤: pane -> field

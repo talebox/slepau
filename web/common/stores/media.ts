@@ -3,8 +3,12 @@ import { batch_upload, bytes_to_pretty } from "../utils/utils"
 import notifications from "./notifications"
 import { setStatus } from "./status"
 
-/** A drop's id — unique enough for one person's uploads, readable in a log. */
-const drop_id = () =>
+/** A drop's id — unique enough for one person's uploads, readable in a log.
+ * Exported because the island must know the batch id it is about to mint: the
+ * box keeps the same string as the run's `arrival.batch`, and the ingest run
+ * card suppresses its own drop so one arrival gets one voice
+ * (`apps/kurji/ingest.js`'s `is_own_drop`). */
+export const drop_id = () =>
 	`drop_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
 
 /**

@@ -13,7 +13,9 @@
 	 * would otherwise reopen the lightbox on whatever you were last looking
 	 * at and narrow the room by a question you can no longer see — and the
 	 * librarian's notification, whose running line has `timeout: 0` and would
-	 * sit in the chrome forever with no island left to take it down.
+	 * sit in the chrome forever with no island left to take it down — and the
+	 * ingest's run cards, whose 60 s clock is the stack's but whose *run* is
+	 * this page's to look at.
 	 *
 	 * **The gate.** Members only, like chunk (docs/ui/auth.md, "The doors that
 	 * were open by accident"): a guest used to land in an empty library that
@@ -31,14 +33,17 @@
 	import Albums from "./Albums.svelte";
 	import Attic from "./Attic.svelte";
 	import Views from "./Views.svelte";
-	import { actions, db, editing_id$, view_list$, question$, view_id$, rail_open$, blank_question } from "./store";
+	import { actions, db, editing_id$, view_list$, question$, view_id$, rail_open$, snap$, blank_question } from "./store";
 	import Details from "./Details.svelte";
+	import Ingest from "./Ingest.svelte";
 	import notifications from "@stores/notifications";
+	import { drop_id } from "@stores/media";
 	import Drawer from "./Drawer.svelte";
 	import { identity$ } from "@stores/chrome";
 	import { user_assert_logged_in, user_claims } from "@stores/user";
 	import { bytes_to_pretty } from "@utils/utils";
 	import { drops_from_data_transfer } from "./drop_paths";
+	import { is_own_drop, run_notice, runs_index, runs_news } from "./ingest";
 	import { Filing } from "./librarian";
 	import { lanli, may_poll, paced, is_refusal, wait_ms_of } from "./lanli";
 	import { fetchE } from "@utils/network";
@@ -167,6 +172,47 @@
 		ask();
 	}
 
+	// ── the ingest's own card (`docs/ingest_status.md` §4b) ──────────────────
+	/**
+	 * One card per run, off the box's own view. The first page of `facts/mine`
+	 * carries a row per live run (`snapshot.js`'s `fold_runs`), and this island
+	 * draws it — the unit is the run, because a run is the only thing with an
+	 * identity and an end.
+	 *
+	 * The lifecycle is the diff's (`ingest.js`'s `runs_news`): a run the room
+	 * has not seen (while it is still live), or one whose numbers moved, is an
+	 * **event**. Every event replaces the same notification by the run's own id
+	 * and re-arms its 60 s timeout; a pull that repeats the page is not an
+	 * event, so the card does not flicker or outstay 60 s of silence. Nothing
+	 * here counts anything — the row is the box's own count, recomputed per
+	 * ask, so a pull that missed a ping self-heals on the next one.
+	 */
+	/** The runs the last look carded, by id — what makes a refresh an event
+	 * only when something moved. */
+	let runs_seen = new Map();
+	/** The batch ids this page minted (`drop_id`): `media.ts`'s upload card
+	 * already narrates them, and one arrival gets one voice. */
+	const own_drops = new Set();
+	/** The run ids this island has in the stack, so its destroy takes them down
+	 * with it — a card may outlive its room otherwise. */
+	const carded = new Set();
+
+	function card_runs(snap) {
+		const rows = snap.runs;
+		// An old box's page carries no run view at all: fold_runs left the snap
+		// where it was, and the picture stays where it is too.
+		if (!rows) return;
+		const news = runs_news(runs_seen, rows, now_secs());
+		runs_seen = runs_index(rows);
+		for (const row of news) {
+			if (is_own_drop(row.run, own_drops)) continue;
+			carded.add(row.run);
+			notifications.add({ ...run_notice(row), card: Ingest });
+		}
+	}
+
+	$: if ($snap$) card_runs($snap$);
+
 	// What only media knows about you, for the chrome's identity popover: the
 	// quota card that used to be a drawer of its own (plan.md, step 5).
 	const user$ = db.subscribeToUser();
@@ -199,6 +245,12 @@
 		clearTimeout(ask_timer);
 		filing = undefined;
 		if (not_id) notifications.remove(not_id);
+		// The ingest cards are this island's too: 60 s of silence would take them
+		// down anyway, but not before another island's page had a card over it.
+		for (const run of carded) notifications.remove(run);
+		carded.clear();
+		runs_seen = new Map();
+		own_drops.clear();
 	});
 
 	let dragging = 0;
@@ -236,7 +288,12 @@
 		}
 		if (drops.length) {
 			read_drop();
-			actions.media.post_many(drops);
+			// The batch id this page mints is the run's `arrival.batch`; kept so
+			// the ingest card can stay out of the upload card's way
+			// (`ingest.js`'s `is_own_drop`).
+			const batch = drop_id();
+			own_drops.add(batch);
+			actions.media.post_many(drops, batch);
 		}
 	}
 </script>

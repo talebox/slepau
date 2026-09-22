@@ -174,3 +174,17 @@ body[data-island="talebox"] {
 	// same.
 	background: var(--background-body);
 }
+
+// SHELL-9: a cold deep link's first paint. `shell.html` puts one quiet line in
+// #island, so the moment before the island's module arrives is a wait rather
+// than a void; `mount_with` clears the host before the Svelte root appends
+// (`@stores/stranded`), so the line is never caught under a mounted island.
+// The padding is the stranded sentence's own (`stranded.js`), so the two waits
+// — "loading" and "didn't load" — sit in the same place.
+#island .cold {
+	margin: 0;
+	padding: 3em 1.5em;
+	text-align: center;
+	color: var(--text-muted);
+	font-size: 0.9rem;
+}

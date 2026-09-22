@@ -5,10 +5,17 @@
  * announce injected; the import is the one thing on that path that can
  * reject, and these reject it. A DOM small enough to read stands in for the
  * host: the assertions are about what ends up in it.
+ *
+ * The tail is the same host from the other end (SHELL-9). A cold deep link
+ * paints `shell.html`'s one quiet line into `#island` while the module is
+ * still arriving, and svelte *appends* its root to the target — so a
+ * successful mount has to clear the host first, or the sentence stays under
+ * the island. `strand()` always did; `mount_with` now does too.
  */
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { mount_with, STRANDED, stranded_words } from "./stranded.js"
 
 /** just enough element to hold a sentence and a button */
@@ -134,6 +141,30 @@ test("the stranded island keeps the destroy contract: destroy clears the host", 
 	assert.notEqual(h.textContent, "")
 	island.destroy()
 	assert.equal(h.textContent, "", "nothing of it is left for the next island to stack on")
+})
+
+test("a cold host is cleared before the island mounts (SHELL-9)", async () => {
+	const h = host()
+	// `shell.html`'s first paint: the quiet line that stands in for the island
+	// until its module arrives.
+	const cold = h.ownerDocument.createElement("p")
+	cold.textContent = "Loading…"
+	h.replaceChildren(cold)
+	assert.equal(h.textContent, "Loading…", "the cold line is on the host to begin with")
+	const island = await mount_with(h, entry, async () => ({ default: class {} }), deps())
+	assert.equal(h.textContent, "", "the standing line goes before the root appends to the host")
+	assert.ok(!island.stranded, "and the island it was standing in for is the one that mounted")
+})
+
+test("shell.html's cold line sits inside #island", () => {
+	const html = readFileSync(new URL("../../apps/talebox/shell.html", import.meta.url), "utf8")
+	const island = html.match(/<main id="island">([\s\S]*?)<\/main>/)
+	assert.ok(island, "<main id=\"island\"> is still the mount point")
+	assert.match(
+		island[1],
+		/<p class="cold">[^<]+<\/p>/,
+		"it holds one quiet sentence, and the mount replaces it",
+	)
 })
 
 test("the words are one short line each", () => {

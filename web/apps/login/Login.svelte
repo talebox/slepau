@@ -63,9 +63,26 @@
 		<h2>Forgot your password?</h2>
 		<p>Ask an admin for a reset link. It opens here — no old password needed.</p>
 		<p class="hint">Still know the old one? Change it here.</p>
-		<input name="user" placeholder="Username 🙂" />
-		<input type="password" name="old_pass" placeholder="Old password 🗝️" />
-		<input type="password" name="pass" placeholder="New password 🔑" />
+		<input
+			name="user"
+			aria-label="Username"
+			autocomplete="username"
+			placeholder="Username 🙂"
+		/>
+		<input
+			type="password"
+			name="old_pass"
+			aria-label="Old password"
+			autocomplete="current-password"
+			placeholder="Old password 🗝️"
+		/>
+		<input
+			type="password"
+			name="pass"
+			aria-label="New password"
+			autocomplete="new-password"
+			placeholder="New password 🔑"
+		/>
 		<button type="submit" on:click|preventDefault={onChange}
 			>Change password</button
 		>
@@ -73,9 +90,20 @@
 			>← Back</a
 		>
 	{:else}
-		<input name="user" placeholder="Username 🙂" />
+		<input
+			name="user"
+			aria-label="Username"
+			autocomplete="username"
+			placeholder="Username 🙂"
+		/>
 		<div class="pass">
-			<input type="password" name="pass" placeholder="Password 🔑" />
+			<input
+				type="password"
+				name="pass"
+				aria-label="Password"
+				autocomplete="current-password"
+				placeholder="Password 🔑"
+			/>
 			<a
 				class="hint"
 				href="/login/reset"

@@ -2,6 +2,7 @@ import { fetchE } from "@utils/network";
 import { plural } from "@utils/utils";
 import { door_of } from "@stores/registry";
 import { get, writable } from "svelte/store";
+import { create_loop } from "./loop.js";
 
 /**
  * vreji's room store — `docs/ui/vreji.md`.
@@ -129,13 +130,23 @@ window.addEventListener("popstate", () => {
 	view$.set(v);
 });
 
-/** Ticks every 30s while the tab is visible — the gather rides it. */
+/**
+ * The room's loop: one tick every 30 s while the tab is visible, and one when
+ * the tab comes back. The rule and the release live in `loop.js`, where
+ * `node --test` can hold them; the heartbeat itself is module-level and never
+ * stops, which costs nothing — after `stop()` it has no subscriber left to
+ * wake (see `Index.svelte`'s destroy contract, and the audit's V1: this used
+ * to keep asking the log nine questions every 30 s, forever).
+ */
+const poll = create_loop({
+	is_visible: () => document.visibilityState === "visible",
+});
 const refresh$ = writable(0);
 setInterval(() => {
-	if (document.visibilityState === "visible") refresh$.update((n) => n + 1);
+	if (poll.tickable()) refresh$.update((n) => n + 1);
 }, 30_000);
 document.addEventListener("visibilitychange", () => {
-	if (document.visibilityState === "visible") refresh$.update((n) => n + 1);
+	if (poll.tickable()) refresh$.update((n) => n + 1);
 });
 
 // ---------- little helpers the panels share ----------
@@ -401,27 +412,45 @@ function shape_watch(view, def, fails, fail_ips, faces) {
 	};
 }
 
+let last_view;
+
 /**
  * Starts the room's one loop: a view change or the heartbeat runs one gather.
  *
  * Called by the room once it is past the gate, not at import — an island's
  * store is imported before anyone has been asked who they are, and a room
- * nobody may enter should not be asking the log anything.
+ * nobody may enter should not be asking the log anything. `hold` refuses a
+ * second hold, so a room that is already on screen can't be doubled.
  */
-let started = false;
-let last_view;
 export function start() {
-	if (started) return;
-	started = true;
-	view$.subscribe((v) => {
-		last_view = v;
-		load(v, true);
+	poll.hold((keep) => {
+		keep(
+			view$.subscribe((v) => {
+				last_view = v;
+				load(v, true);
+			}),
+		);
+		// `refresh$` starts at 0 and only ever counts up, so the tick that isn't
+		// one — svelte's replay of the current value on subscribe — is skipped.
+		keep(refresh$.subscribe((n) => n && last_view && load(last_view, false)));
+		// The history is hours and days wide; it repolls only while it's on screen.
+		keep(refresh$.subscribe((n) => n && get(history$).open && load_history()));
 	});
-	// `refresh$` starts at 0 and only ever counts up, so the tick that isn't
-	// one — svelte's replay of the current value on subscribe — is skipped.
-	refresh$.subscribe((n) => n && last_view && load(last_view, false));
-	// The history is hours and days wide; it repolls only while it's on screen.
-	refresh$.subscribe((n) => n && get(history$).open && load_history());
+}
+
+/**
+ * Releases it — `Room` calls this from `onDestroy`, and only `Room` can know
+ * the moment the room stops being looked at.
+ *
+ * After this the log hears from a vreji nobody is looking at exactly never:
+ * the loop's subscriptions are gone, so the heartbeat has nobody to wake
+ * (docs/ui/audit_apps.md, V1 — it used to be nine requests every 30 s for the
+ * rest of the page's life). `start()` holds the loop again on the next
+ * mount, because the island can be crossed back to.
+ */
+export function stop() {
+	poll.stop();
+	last_view = undefined;
 }
 
 // ---------- the drawer's history, on demand ----------

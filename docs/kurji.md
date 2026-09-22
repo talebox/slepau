@@ -1088,7 +1088,7 @@ both in `slepau/lanli/src/pass.rs`:
    request, pre-warm what views render or a drop brings, probe budgeted
    attention-first). Gate: a whole-home ingest leaves the gallery view
    identical and mints zero thumbs until a view or mount asks.
-   **Amended 2026-09-25 — a drop is its own demand signal.** `media_post`
+   **Amended 2026-09-22 — a drop is its own demand signal.** `media_post`
    queues the record's own policy rungs (`INITIAL_VERSIONS`) the moment
    the file lands, through the same one door the pages use
    (`socket::prewarm_page`, background priority, and only what is

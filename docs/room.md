@@ -157,7 +157,7 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
   `docs/ui/audit_kurji.md`.
 - **A drop is its own demand signal.** A file that arrives by hand queues the
   record's own policy rungs the moment it lands (`socket::prewarm_page` in
-  `media_post`; `docs/kurji.md` seam 1's 2026-09-25 amendment), so a fresh
+  `media_post`; `docs/kurji.md` seam 1's 2026-09-22 amendment), so a fresh
   drop's tile paints from a pre-warmed rung instead of waiting out a cold
   derive. Bulk ingest still mints nothing on its own: that is the tree's door
   (`/kurji/ingest/*`), not the hand's.
@@ -549,7 +549,7 @@ fixed inset would be wrong because the gear's width is the shell's number,
 not the room's, and a door with no machine has no corner to clear at all.
 The field's own head note (the `+` scratch's "No one's been named yet…", the
 phone's field pose) is the fourth line in that band and wears the same class
-(`Field.svelte`'s `head notch-clear`), which is what the 2026-09-25 pictures
+(`Field.svelte`'s `head notch-clear`), which is what the 2026-09-22 pictures
 wave owed: measured at 390×844, the note's line starts at **x=60** against
 the gear's hitbox ending at **x=44** (`max(44px, var(--gear-notch-w))`,
 `Chrome.svelte:338`) — it began at x=8 before, inside the hitbox.
@@ -643,7 +643,7 @@ owned:
   `rail.test.js` (`head_of`), each shown red under a mutation, and the
   rendering is shown — not asserted — by the pixel lane's shots.
 
-The **2026-09-25 pictures wave over `docs/ui/audit_feel.md`** — FEEL-2, the
+The **2026-09-22 pictures wave over `docs/ui/audit_feel.md`** — FEEL-2, the
 owner's "it's slow to show me the pictures" — closed the ask side of the
 finding and named the rest. Measured on the harness corpus (600 records,
 **370 facts served** — the lane's own hash artifact, the audit's 449/1,077

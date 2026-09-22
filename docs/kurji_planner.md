@@ -863,7 +863,7 @@ survives, keyed by demand instead"). Every "pre-warmed" reference below still
 describes *what* gets built — `initial_versions`' key set is unchanged — just
 not *when* anymore.
 
-*(2026-09-25)* — one more caller, because a drop is a demand signal of its
+*(2026-09-22)* — one more caller, because a drop is a demand signal of its
 own: `media_post` queues the record's own policy rungs as the file lands
 (the same `socket::prewarm_page`, background priority, only what is
 missing), so the tile a freshly dropped file becomes paints from a

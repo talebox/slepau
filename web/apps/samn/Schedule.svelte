@@ -1,6 +1,6 @@
 <script>
   import { debounce } from "@utils/timeout";
-  import { db } from "./store";
+  import { actions, db } from "./store";
 
   const schedule$ = db.subscribeTo(`schedule`);
   let editor_value;
@@ -19,7 +19,9 @@
   }
 
   function update_value(value) {
-    db.send({ resource: `schedule`, value });
+    // The write and its report live together in the store's actions
+    // (docs/ui/audit_apps.md, S3: the editor used to save in silence).
+    actions.setSchedule(value);
   }
   function update_value_debounce(value) {
     debounce(() => {

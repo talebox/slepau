@@ -7,6 +7,16 @@
 > Scope: every surface under `web/apps/` except kurji (its own audit), the
 > talebox shell, and login/auth (the shell audit's). `docs/ui/atlas.md` is
 > generated and untouched.
+>
+> **Since the audit (2026-09-21).** S1–S3 and V1 landed, in the two apps
+> they sit in: samn's dot ages from a released clock (`web/apps/samn/ageing.js`
+> — a `node --test` rule), its first boot and its two writes each say what
+> the page knows (`web/apps/samn/All.svelte`, `store.js`), and vreji's loop
+> is released by `Room`'s `onDestroy` (`web/apps/vreji/loop.js`), so the 9
+> requests / 30 s the audit measured after a visit are 0 once the room is
+> left. samn's door also stopped refusing pinch-zoom
+> (`web/apps/samn/index.html`). The reading below is still the reading at
+> `87cf49bb`: Z5 on samn's door, and every other row here, is owed.
 
 ## 1. The five-line answer
 

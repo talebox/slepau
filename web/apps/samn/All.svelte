@@ -9,7 +9,6 @@
   $: {
     if ($incoming) {
       nodes = Object.values($incoming).sort((a, b) => (a.id > b.id ? 1 : -1));
-      console.log(nodes);
     }
   }
 </script>
@@ -22,7 +21,25 @@
   {/each}
 </div>
 
+<!-- First boot used to be a blank page (docs/ui/audit_apps.md, S2). Two
+     different facts, two different lines: `views/nodes` is `undefined` until
+     the box's first reply, and an answered-but-empty view means no node has
+     checked in — which docs/family_services.md:540-542 calls the designed
+     first boot: empty, with nodes appearing as they check in. -->
+{#if !$incoming}
+  <p class="empty">Waiting for the box to say which nodes have checked in…</p>
+{:else if !nodes.length}
+  <p class="empty">
+    No node has checked in yet. One appears here the moment it does.
+  </p>
+{/if}
+
 <style>
+  .empty {
+    margin: 32px 0;
+    text-align: center;
+    opacity: 0.6;
+  }
   .grid-r {
     display: grid;
     --cols: 1;

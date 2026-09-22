@@ -8,6 +8,8 @@
   import HumIcon from "./icons/HumIcon.svelte";
   import PassedSince from "@comps/PassedSince.svelte";
   import { fraction_digits_samn } from "@utils/utils";
+  import { onDestroy } from "svelte";
+  import { create_clock, is_quiet } from "./ageing.js";
   export let node;
 
   const commands$ = db.subscribeTo("commands", { init_with: [] });
@@ -24,18 +26,21 @@
         (sensor) => typeof sensor.data.Sensor?.data?.Battery !== "undefined",
       )?.data.Sensor.data.Battery;
 
-  // This calculates and updates seconds passed since last node update
-  let interval;
-  let passed_since = 0;
+  // The dot's clock: one fresh reading a second, and released on destroy.
+  // `setInterval(update(), 1000)` had called the clock once and handed the
+  // timer its `undefined` return, so the age froze at the moment the card
+  // mounted and a node quiet for an hour held green — and the timer outlived
+  // the card besides (docs/ui/audit_apps.md, S1: Node.svelte:37). Both halves
+  // are `ageing.js`'s, where `node --test` can hold them.
+  let now_s = Math.floor(Date.now() / 1000);
+  const clock = create_clock({ on_tick: (s) => (now_s = s) });
   $: last_update = node?.last;
-  function update() {
-    passed_since = Date.now() / 1000 - last_update;
-  }
-  $: if (last_update) {
-    update();
-    clearInterval(interval);
-    interval = setInterval(update(), 1000);
-  }
+  $: if (last_update) clock.start();
+  onDestroy(() => clock.stop());
+
+  // The dot itself: the rule is `ageing.js`'s too, so a frozen clock is a
+  // failing test rather than a green dot.
+  $: quiet = is_quiet(last_update, now_s);
   function clamp(v, a, b) {
     return Math.floor(Math.min(b, Math.max(a, v)));
   }
@@ -52,12 +57,7 @@
 <div class="container">
   <!-- Name + Battery -->
   <div style="display: flex; align-items:center; gap: 6px">
-    <div
-      class="status"
-      style="background: {last_update && passed_since > 60 * 5
-        ? '#7b2117'
-        : '#177b17'};"
-    />
+    <div class="status" style="background: {quiet ? '#7b2117' : '#177b17'};" />
     <Link to={"node/" + node.id}
       ><span>{node?.ui?.name || node?.id || ""}</span></Link
     >

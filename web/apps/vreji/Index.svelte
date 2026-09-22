@@ -11,10 +11,14 @@
 	 * surface and they live in the URL. The store runs one gather per view
 	 * change and each panel renders its slice.
 	 *
-	 * **The destroy contract.** Nothing to release: vreji holds no socket,
-	 * every fetch belongs to the store's gather, and the heartbeat is a
-	 * module-level interval that costs nothing once the island is gone (its
-	 * listeners have no subscribers left to wake).
+	 * **The destroy contract.** Nothing outlives the room: it holds no socket,
+	 * every fetch belongs to the store's gather, and the loop the heartbeat
+	 * drives is released by `Room`'s `onDestroy` (`store.js`'s `stop()`, the
+	 * rule in `loop.js`) — so the heartbeat goes on ticking with no subscriber
+	 * left to wake, and an unmounted vreji asks the log nothing at all. Before
+	 * that release existed this line was false, and measurably so: one visit
+	 * kept asking nine questions every 30 s for the page's whole life
+	 * (docs/ui/audit_apps.md, V1).
 	 */
 	// The island's own furniture. Imported here — not by a door's html — so
 	// it rides the island's lazy bundle through the only door there is.

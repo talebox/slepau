@@ -7,7 +7,11 @@
  *
  * - `GET /kurji/facts/mine` — every owned record's local facts, paged
  *   id-ascending; `on_page` fires per landed page so first paint doesn't
- *   wait for the last one.
+ *   wait for the last one. The **first page** also carries the box's own
+ *   counts — the records still crossing (`arriving`) and one row per live
+ *   run (`runs`, `docs/ingest_status.md` §5) — and each is folded only
+ *   when the page actually holds it, so an older box's page leaves the
+ *   snap alone.
  * - `GET /lanli/marks` — the librarian's own scores, word-major, floored
  *   at 0.01. Silence (no lanli) is an empty vocabulary, never an error.
  * - `GET /kurji/facts/places` — the one tree walk, pulled lazily
@@ -32,6 +36,7 @@
  * --test` can hold them without a network.
  */
 import { lanli, paced } from "./lanli.js"
+import { fold_runs } from "./ingest.js"
 import { filter_key, filter_name, make_filter } from "./views.js"
 
 // The network layer, loaded only when a door is actually called —
@@ -178,6 +183,7 @@ export async function load_snapshot(on_page) {
 		}).then((v) => v.json())
 		const rows = page?.rows ?? []
 		snap = fold_arriving(snap, page)
+		snap = fold_runs(snap, page)
 		if (rows.length) {
 			snap = prime(fold_facts_page(snap, rows))
 			after = rows[rows.length - 1].id

@@ -276,7 +276,10 @@ const count = (n) => Number(n ?? 0).toLocaleString()
  * the librarian holds facts for. Searchable means a facts row — search is
  * a token match over the name, the caption, tags, read text, labels and
  * what people told it (`slepau/lanli/src/search.rs`) — so the count is
- * the right number to watch, but only ever as a difference.
+ * the right number to watch, but only ever as a difference. The shelf's
+ * total is what the line used to announce as news; 1,077 contents sat on
+ * the dev box's shelf (`.tmp/lanli.db.json`, 2026-09-21) while a browse's
+ * thumbnails churned, and the toast re-said them either way.
  */
 export const filed_delta = (stats, from) => {
 	const facts = stats?.facts
@@ -286,75 +289,191 @@ export const filed_delta = (stats, from) => {
 }
 
 /**
- * The one line the island says about the librarian's progress, or `null`
- * for "say nothing".
- *
- * What a person wants to know after handing the box a folder is not how
- * many webp derivations are queued — that is the machine's business, and
- * it churns once per photo. It is **when the thing they just added can be
- * found**, and the count that answers it is this run's delta
- * (`filed_delta`), not the shelf's total. The total was what the line used
- * to say — `facts` never resets — so any busy window re-announced it,
- * however little the window itself moved. The dev log measures the noise:
- * 769 asks of `/lanli/stats` in one evening (2026-09-21, 16:49–21:22),
- * 231 refused; 663 of the 768 gaps sat on the poll's own 3 s clock; the
- * 17:14:03 window alone asked 107 times over five minutes — 34 refused,
- * and each of the 73 answers the same 532 bytes. A run that filed nothing
- * must not speak.
- *
- * `from` is the run's baseline (`Filing` below says why it is the run's
- * first answer). `said` is the largest delta the run has already spoken:
- * while busy, a delta that hasn't moved since says nothing; at the close,
- * a delta equal to `said` gets the promise alone, because a number said
- * twice is the bug being fixed, not a second promise.
- *
- * `null` on a box with no librarian at all — lanli is optional, and a box
- * without one must not grow a strip about a service it doesn't run.
+ * How long the box's own `facts` count must hold still before a drop is
+ * "in". A poll every few seconds can watch a count stop; lanli's own
+ * arrival window (`slepau/lanli/src/arrivals.rs`'s `SETTLE_SECS`, six
+ * hours) gates the arrivals door, not this courtesy line, and nobody
+ * asking "can I find it yet" waits six hours.
  */
-export const filing_line = (stats, { from, said = 0, settled = false } = {}) => {
-	const filed = filed_delta(stats, from)
-	if (settled) {
-		if (filed == null && said === 0) return null
-		return filed != null && filed > said
-			? `Librarian: ${count(filed)} filed. Everything's searchable.`
-			: "Librarian: Everything's searchable."
+export const SETTLED_SECS = 10
+
+/** How often the line asks while lanli's own clock is moving — and the
+ *  long tick once it has stopped. `lanli.js`'s bucket is shared with every
+ *  walk, so a run watching a settled box asks on the slow one. */
+export const READ_ASK_MS = 10000
+export const IDLE_ASK_MS = 60000
+/** A sweep or pass this recent is "moving" — keep the close tick. */
+export const ACTIVE_SECS = 30
+
+/** How long a run may watch before it closes quietly: nothing in the
+ *  payload has moved for this long, so the line has nothing left to say (a
+ *  post that never landed, a librarian that stopped reading). It is a
+ *  courtesy, and a courtesy does not squat in the corner. */
+export const GIVE_UP_SECS = 600
+
+/** ms until the next ask, from lanli's own clock: close while it is moving,
+ *  long once it has stopped. No payload yet is the long tick too — nothing
+ *  has been seen moving. */
+export const next_ask_ms = (stats, now) =>
+	now - Math.max(stats?.last_sweep?.when ?? 0, stats?.last_pass?.when ?? 0) < ACTIVE_SECS
+		? READ_ASK_MS
+		: IDLE_ASK_MS
+
+/** A duration in seconds the way a person says it: "just now", "3 minutes
+ *  ago", "2 hours ago", "4 days ago". */
+export const ago = (secs) => {
+	const s = Math.max(0, Math.round(secs ?? 0))
+	if (s < 60) return "just now"
+	if (s < 3600) {
+		const m = Math.round(s / 60)
+		return m === 1 ? "1 minute ago" : `${m} minutes ago`
 	}
-	if (filed == null || filed <= said) return null
-	return `Librarian: ${count(filed)} filed so far…`
+	if (s < 86400) {
+		const h = Math.round(s / 3600)
+		return h === 1 ? "1 hour ago" : `${h} hours ago`
+	}
+	const d = Math.round(s / 86400)
+	return d === 1 ? "1 day ago" : `${d} days ago`
 }
 
 /**
- * One busy window's worth of the busy line — the queue dipping to 0 and
- * back is still one run, and the page may be reloaded mid-run.
+ * The moment the run's drop was read, in seconds since the epoch, or
+ * `null` while it hasn't been. Three conditions, all of them lanli's own:
+ *
+ * - a sweep has landed (`last_sweep.when`) — the act that lands facts rows,
+ *   which is what search matches (`slepau/lanli/src/search.rs`);
+ * - it is not older than the drop (`since`) — the audit's rule: never
+ *   "Everything's searchable" before a sweep has run since the drop;
+ * - the box's `facts` count has held still for `SETTLED_SECS` (`moved`, the
+ *   caller's own clock) — a sweep is not an ending; a count that stays put
+ *   is. Without this the line would close on the first sweep of a folder
+ *   still arriving, and a conversion's own pings would hold it open for as
+ *   long as thumbs render — lanli's watcher sweeps on any stream text
+ *   (`slepau/lanli/src/sweep.rs`, `watch_service`), so that would be the
+ *   converter's clock again, one hop away.
+ */
+const read_at = (stats, { now, since, moved = since }) => {
+	const sweep = stats?.last_sweep?.when
+	if (!sweep) return null
+	if (since != null && sweep < since) return null
+	if (now - moved < SETTLED_SECS) return null
+	return Math.max(sweep, stats.last_pass?.when ?? 0)
+}
+
+/**
+ * The one line the island says about the librarian, or `null` for "say
+ * nothing" — the contract `filing_line` had, spoken in lanli's own state
+ * instead of the converter queue's (docs/ui/audit_librarian.md, L1;
+ * `docs/kurji.md`'s busy-line finding, rewritten 2026-09-22).
+ *
+ * The states, in the word the docs already give a person
+ * (`docs/lanli.md`, "still reading"):
+ *
+ * - lanli runs but has never swept → "nothing read yet": there are no
+ *   facts rows at all, so nothing a drop adds can be found yet;
+ * - the drop isn't read yet (`read_at` is null) → "still reading…", or,
+ *   when this run's own count has moved past what it has already said,
+ *   "N filed so far…" — the delta (`filed_delta`), the only number the
+ *   line ever says, and the one it withholds once said, so a poll that
+ *   moved nothing is silent;
+ * - the drop is read → "read your library <when>", and "Everything's
+ *   searchable." only for a run that watched a drop (`since`): the claim
+ *   is about an arrival this page saw, never about a box in general.
+ *
+ * `now`/`since`/`moved` are seconds since the epoch; `from`/`said` are the
+ * run's count baseline and largest spoken delta (`Filing` keeps both).
+ */
+export const progress_line = (stats, { now, since, moved = since, from, said = 0 } = {}) => {
+	// A box with no librarian answers nothing. A payload without the one
+	// number every `DBStats` carries is not an answer either — silence,
+	// never a line invented about a service that didn't speak.
+	if (!stats || typeof stats.facts !== "number") return null
+	const at = read_at(stats, { now, since, moved })
+	if (at != null)
+		return since == null
+			? `Librarian: read your library ${ago(now - at)}.`
+			: `Librarian: read your library ${ago(now - at)}. Everything's searchable.`
+	if (!stats.last_sweep?.when) return "Librarian: nothing read yet."
+	const filed = filed_delta(stats, from)
+	if (filed != null && filed > said) return `Librarian: ${count(filed)} filed so far…`
+	return said > 0 ? null : "Librarian: still reading…"
+}
+
+/**
+ * One read's worth of the librarian's line — the drop that opened it, the
+ * count it started from, and when the box's own count last moved. The
+ * class of the same name watched the converter queue's edges; the run is
+ * still the unit, but it opens at a drop this page witnessed, so a browse
+ * that queues thumbs never opens one.
  *
  * `from` is the run's first answer. The other candidate was the count the
- * queue last went idle with — the number the person last saw — but that
- * baseline only exists in the page that watched it: a reload mid-run would
- * either drop it (and the line speaks the box's total as news again, the
- * bug) or have to persist it, and a persisted count is a claim about a box
- * that kept moving — another member's drop, a terminal `dacru ingest`, the
- * night pass — so the line would credit a stranger's filings to this run.
- * The first answer is the baseline a reload rebuilds without lying, and
- * every claim stays bounded by what this page watched.
- *
- * `said` is the largest delta this run has spoken, so a poll that moved
- * nothing is silent and the close doesn't repeat the running line's count.
+ * last run closed on — the number the person last saw — but that baseline
+ * only exists in the page that watched it: a reload mid-read would either
+ * drop it (and the running line would speak a stranger's filings as this
+ * run's news) or have to persist it, and a persisted count is a claim
+ * about a box that kept moving — another member's drop, a terminal `dacru
+ * ingest`, the night pass. The first answer is the baseline a reload
+ * rebuilds without lying, and every number stays bounded by what this page
+ * watched. `said` is the largest delta this run has spoken, so a poll that
+ * moved nothing is silent.
  */
 export class Filing {
-	constructor() {
+	/** A run opened by the drop at `since` (seconds since the epoch). */
+	constructor(since) {
+		this.since = since
+		/** When the box's `facts` count last moved — the arrival's clock. */
+		this.moved = since
+		/** The run's baseline count, and the last count it has seen. */
 		this.from = null
+		this.seen = null
+		/** The largest delta this run has said, and the last payload. */
 		this.said = 0
+		this.stats = undefined
+		/** Over because the drop was read, or because nothing was moving. */
+		this.done = false
+		this.gave_up = false
 	}
-	/** Fold in an answer; give the line to say while busy, or null. */
-	answer(stats) {
+	/**
+	 * Another drop before this one was read: the claim waits for the
+	 * earliest (a sweep after the *first* drop reads the whole run), and
+	 * the quiet clock starts again — the second drop's files are still on
+	 * their way.
+	 */
+	push(since) {
+		this.since = this.since == null ? since : Math.min(this.since, since)
+		this.moved = Math.max(this.moved ?? 0, since)
+	}
+	/** Fold one `/lanli/stats` answer in: the line to say, or null. */
+	answer(stats, now) {
+		if (typeof stats?.facts === "number" && stats.facts !== this.seen) {
+			this.seen = stats.facts
+			this.moved = now
+		}
 		if (this.from == null) this.from = stats?.facts ?? null
-		const line = filing_line(stats, { from: this.from, said: this.said })
-		if (line) this.said = filed_delta(stats, this.from)
+		this.stats = stats
+		const line = progress_line(stats, {
+			now,
+			since: this.since,
+			moved: this.moved,
+			from: this.from,
+			said: this.said,
+		})
+		const filed = filed_delta(stats, this.from)
+		if (line && filed != null) this.said = Math.max(this.said, filed)
+		if (read_at(stats, { now, since: this.since, moved: this.moved }) != null) {
+			this.done = true
+		} else if (now - this.moved >= GIVE_UP_SECS) {
+			// Nothing moved for ten minutes: a post that never landed, a
+			// librarian that stopped. Close without a line — silence is what a
+			// courtesy owes a box with nothing to say.
+			this.done = true
+			this.gave_up = true
+			return null
+		}
 		return line
 	}
-	/** The queue has stayed empty: the closing line, or null for silence. */
-	close(stats) {
-		if (this.from == null) this.from = stats?.facts ?? null
-		return filing_line(stats, { from: this.from, said: this.said, settled: true })
+	/** ms until the next ask, off lanli's own clock (`next_ask_ms`). */
+	delay(now) {
+		return next_ask_ms(this.stats, now)
 	}
 }

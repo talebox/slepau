@@ -4,15 +4,16 @@
 	 * step 5). See `chunk/Index.svelte`: the contract is the same one.
 	 *
 	 * **The destroy contract.** No socket is released here because none is
-	 * held: the `tasks` subscription below is this component's, so unmounting
+	 * held: the `user` subscription below is this component's, so unmounting
 	 * it lets the connection go on its own (`@stores/socket`). What does need
-	 * saying goodbye is the state that outlives a mount — the room's
+	 * saying goodbye is the
+	 * state that outlives a mount — the room's
 	 * `question$`/`view_id$`/`rail_open$` (`docs/room.md` §1), `editing_id$`
 	 * and `view_list$` all live in the module, so coming back to media
 	 * would otherwise reopen the lightbox on whatever you were last looking
 	 * at and narrow the room by a question you can no longer see — and the
-	 * queued-tasks notification, which has `timeout: 0` and would sit in the
-	 * chrome forever with no island left to take it down.
+	 * librarian's notification, whose running line has `timeout: 0` and would
+	 * sit in the chrome forever with no island left to take it down.
 	 *
 	 * **The gate.** Members only, like chunk (docs/ui/auth.md, "The doors that
 	 * were open by accident"): a guest used to land in an empty library that
@@ -39,113 +40,133 @@
 	import { bytes_to_pretty } from "@utils/utils";
 	import { drops_from_data_transfer } from "./drop_paths";
 	import { Filing } from "./librarian";
-	import { lanli, may_poll, paced } from "./lanli";
+	import { lanli, may_poll, paced, is_refusal, wait_ms_of } from "./lanli";
 	import { fetchE } from "@utils/network";
 
 	/**
-	 * **The queue is the signal, not the message.**
+	 * **The line rides the librarian's own state, never the converter queue.**
 	 *
-	 * `tasks` is media's derive queue — one webp per photo, low-level and
-	 * loud: a thousand-photo ingest ran it 1→0→1 for eight minutes, and a
-	 * notification on that edge alternated "Tasks queued 1."/"Tasks done!"
-	 * the whole way. It is also the wrong question. What a person wants to
-	 * know after handing the box a folder is *when they can find the thing
-	 * again*, which is the librarian's business, not the converter's.
+	 * This used to watch `tasks` — media's webp derive queue — and speak when
+	 * it emptied. A browse of the attic queues hundreds of thumbs
+	 * (`slepau/kurji/src/db/task/mod.rs:176`), a thousand-photo ingest ran the
+	 * queue 1→0→1 for eight minutes, and either way the line claimed
+	 * `Librarian: N filed. Everything's searchable.` at the end of
+	 * *conversions* it had nothing to do with (docs/ui/audit_librarian.md,
+	 * L1 — the owner's "weirding me out").
 	 *
-	 * So the queue only says **whether the box is busy**, and the line says
-	 * what this run filed (`Filing`, off `GET /lanli/stats`'s `facts`). A dip
-	 * to 0 is not an ending — an empty queue that *stays* empty is.
+	 * The librarian's state is its own: `GET /lanli/stats` carries `facts`,
+	 * `last_sweep.when` and `last_pass.when` (`slepau/lanli/src/db/data.rs`).
+	 * A run opens on the one ingest this page can witness — a drop
+	 * (`drop()`, `post_many`) — and closes on lanli's own clock: a sweep
+	 * newer than the drop, and the box's `facts` count held still for
+	 * `SETTLED_SECS` (`librarian.js`'s `progress_line`).
+	 *
+	 * `dacru`'s ingests ping `ingest/blobs` and `ingest/tree` bare
+	 * (`slepau/kurji/src/ingest.rs:700,1076,1305`), and a bare ping carries no
+	 * value, so no `subscribeTo` ever hears it (`web/common/stores/socket.ts`,
+	 * `on_message`: only a message with a `value` sets a subscription) — the
+	 * one value the server broadcasts is `tasks`
+	 * (`slepau/kurji/src/db/task/mod.rs:333-335`), and that is the wrong service's. So a drop
+	 * opens a run here; another machine's ingest is the box's own business,
+	 * and nothing on screen claims it.
+	 *
+	 * **Pacing stays `lanli.js`'s**: every ask goes through `paced`, the
+	 * lightbox stands the poll down (`may_poll` — browsing has the bucket),
+	 * and a refusal holds the whole door. A box with no lanli at all is
+	 * silence: the first answer that isn't a payload closes the run without a
+	 * word.
 	 */
-	const tasks$ = db.subscribeTo("tasks", { init_with: 0 });
-	$: tasks = $tasks$;
 
-	/** How long the queue must stay empty before the work is done. */
-	const SETTLED_MS = 4000;
-	/** How often to ask the librarian while the box is busy. */
-	const ASK_MS = 3000;
-
-	let not_id;
-	let working = false;
-	let done_timer;
+	/** The read in flight, or `undefined` — one drop's run (`Filing`). */
+	let filing;
 	let ask_timer;
-	/**
-	 * The librarian's last answer, or `undefined` on a box that doesn't run
-	 * one — lanli is optional, and a *missing* one is silence here, never a
-	 * red banner about a service this box was never asked to have. A
-	 * *refusing* one is a different fact, and the door names its wait: the
-	 * poll goes through the one bucket every lanli view shares (`lanli.js`),
-	 * so a refusal holds it until the server's own number is out instead of
-	 * asking into the bucket a walk needs. Nothing here says "refused" —
-	 * the busy line is a courtesy, and a stale count beats a refused walk;
-	 * the inspector is where a refusal is owed a line. The number here is
-	 * only what a refused *closing* ask falls back on — the baseline and the
-	 * spoken count are the `Filing` run's (`librarian.js`).
-	 */
-	let stats;
-
-	/**
-	 * This run's bookkeeping — the count its first answer held, and the delta
-	 * it has already said. Replaced the moment the queue goes busy again, so
-	 * a run never speaks the last run's number as news.
-	 */
-	let filing = new Filing();
+	let not_id;
+	/** The lightbox beat: no ask goes out while it is up, but the tick stays
+	 *  short so closing the lightbox resumes the read on the next beat. */
+	const HOLD_MS = 3000;
 
 	const stats_ask = paced(lanli, () => fetchE("/lanli/stats").then((r) => r.json()));
 
-	/** The poll: nothing while the lightbox is up — browsing has the bucket */
-	const ask = () => {
-		if (!may_poll(lanli, !!$editing_id$)) return Promise.resolve();
-		const f = filing;
-		return stats_ask()
-			.then((v) => {
-				// A late answer must not speak for the run that replaced this one,
-				// nor after this one has settled and said its closing line
-				if (f !== filing || !working) return;
-				stats = v;
-				// Sticky while busy: the one thing on screen that says the
-				// librarian is still going, and only when a count moved
-				note(f.answer(v), 0);
-			})
-			.catch(() => {});
-	};
+	/** Seconds since the epoch — the clock every lanli field uses. */
+	const now_secs = () => Math.floor(Date.now() / 1000);
 
 	function note(line, timeout) {
 		if (!line) return;
 		not_id = notifications.add({ value: line, id: not_id, timeout });
 	}
 
-	function settle() {
-		done_timer = undefined;
-		working = false;
-		clearInterval(ask_timer);
-		ask_timer = undefined;
-		// One last ask, so the closing line has the finished count. It skips
-		// the lightbox rule (`ask`'s) — the closing number is the one thing
-		// worth one more ask — but not the door's own pacing. A refused last
-		// ask closes on the count the run last saw.
-		const f = filing;
-		const close = (v) => {
-			if (f !== filing) return;
-			if (v !== undefined) stats = v;
-			note(f.close(stats), 6000);
-		};
-		stats_ask().then(close, () => close());
+	function schedule(ms) {
+		clearTimeout(ask_timer);
+		ask_timer = setTimeout(ask, Math.max(ms, 1000));
 	}
 
-	$: {
-		if (tasks) {
-			clearTimeout(done_timer);
-			done_timer = undefined;
-			if (!working) {
-				working = true;
-				filing = new Filing();
-				ask();
-				ask_timer = setInterval(ask, ASK_MS);
+	/**
+	 * One ask, and the beat after it. Nothing goes out while the lightbox is
+	 * up (the same `may_poll` rule as before), and a refusal is the door's own
+	 * wait — `paced` has already held the bucket for it, so the next beat
+	 * waits it out rather than asking into the refusal. Anything else — no
+	 * lanli registered, a bridge down — is a box without one: the run closes
+	 * without a word.
+	 */
+	function ask() {
+		clearTimeout(ask_timer);
+		ask_timer = undefined;
+		const f = filing;
+		if (!f) return;
+		if (!may_poll(lanli, !!$editing_id$))
+			return schedule(Math.max($editing_id$ ? HOLD_MS : 0, lanli.wait_ms()));
+		stats_ask().then(
+			(v) => {
+				// A late answer must not speak for a run that replaced this one,
+				// nor after this one closed
+				if (f !== filing) return;
+				const now = now_secs();
+				const line = f.answer(v, now);
+				if (f.done) {
+					// The close: the read's own line, once, then gone on its own
+					if (!f.gave_up) note(line, 6000);
+					return close_run(f.gave_up);
+				}
+				// Sticky while the read is on: the one thing on screen that says
+				// the librarian is still going, and only when it has something
+				// new to say
+				note(line, 0);
+				schedule(Math.max(f.delay(now), lanli.wait_ms()));
+			},
+			(e) => {
+				if (f !== filing) return;
+				if (is_refusal(e)) return schedule(wait_ms_of(e));
+				close_run(true);
 			}
-		} else if (working && !done_timer) {
-			done_timer = setTimeout(settle, SETTLED_MS);
+		);
+	}
+
+	function close_run(quiet) {
+		clearTimeout(ask_timer);
+		ask_timer = undefined;
+		filing = undefined;
+		// A run that gave up takes its sentence with it: a sticky line about a
+		// box that stopped reading would squat in the corner forever.
+		if (quiet && not_id) {
+			notifications.remove(not_id);
+			not_id = undefined;
 		}
 	}
+
+	/**
+	 * The one ingest this page can witness: a drop. Opens the read's run
+	 * (`librarian.js`'s `Filing`, `since` = now) and asks at once — the first
+	 * answer is the run's baseline count and the line's first word. A second
+	 * drop before this one is read joins the same run: the claim waits for
+	 * the earliest, and the quiet clock starts again.
+	 */
+	function read_drop() {
+		const now = now_secs();
+		if (filing && !filing.done) filing.push(now);
+		else filing = new Filing(now);
+		ask();
+	}
+
 	// What only media knows about you, for the chrome's identity popover: the
 	// quota card that used to be a drawer of its own (plan.md, step 5).
 	const user$ = db.subscribeToUser();
@@ -175,8 +196,8 @@
 		view_id$.set(null);
 		rail_open$.set(false);
 		view_list$.set([]);
-		clearTimeout(done_timer);
-		clearInterval(ask_timer);
+		clearTimeout(ask_timer);
+		filing = undefined;
 		if (not_id) notifications.remove(not_id);
 	});
 
@@ -213,7 +234,10 @@
 			notifications.add({ value: "Couldn't read that folder.", timeout: 5000 });
 			return;
 		}
-		if (drops.length) actions.media.post_many(drops);
+		if (drops.length) {
+			read_drop();
+			actions.media.post_many(drops);
+		}
 	}
 </script>
 

@@ -114,11 +114,19 @@ Composition is local, always.
 
 One row is **withdrawn**, not quiet: *a question from the librarian*.
 The settled design (`docs/kurji.md`, `docs/lanli.md`, re-dated
-2026-09-08) refuses questions outright — no cards, no counts, nothing
-to poll. The librarian's whole voice is one settle line on the home
-screen per arrival, and a strip is not a bubble. Nothing here carries
-lanli's stream; its pings stay unaddressed cache nudges, and the
-pusher rightly ignores them.
+2026-09-08) refuses questions outright — no cards, no question owed,
+nothing a person must tend. The librarian's whole voice is one settle
+line on the home screen per arrival, and a strip is not a bubble. That
+line is the island reading lanli's own state back (`GET /lanli/stats`:
+`facts`, `last_sweep.when`, `last_pass.when` —
+`web/apps/kurji/librarian.js`), and only while a drop of yours is being
+read: paced through the one bucket every lanli view shares, standing down
+entirely while the lightbox is open, and silent — run and all — on a box
+with no librarian. What it says is a state and an age ("still reading…",
+"N filed so far…", "read your library 20 minutes ago. Everything's
+searchable."), never an ask and never a badge. Nothing here carries
+lanli's stream; its pings stay unaddressed cache nudges, and the pusher
+rightly ignores them.
 
 One row deliberately quiet in v1:
 

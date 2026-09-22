@@ -414,24 +414,39 @@
 		border-color: var(--selection);
 		background: color-mix(in srgb, var(--selection) 20%, transparent);
 	}
-	/* A phone: the actions keep their glyph and give up their word (the
-	   title still says it), so the tabs stay the bar's spine. Every other
-	   metric is the same as at 1600px — one size, one height. */
+	/* A phone: the bar stacks. One row cannot hold the notch (52px of the
+	   390 the shell leaves us) + the tools + the tab you are on: the old
+	   bar clipped the active tab to "Lib|" at 390 and showed *no* tab at
+	   320 (measured 2026-09-21). Two rows, each with the grammar above —
+	   the tabs keep the full width under the notch and scroll; the tools
+	   sit under them, right-aligned and whole. An action keeps its glyph
+	   and gives up its word (the title still says it); everything else is
+	   the same size as at 1600px. */
 	@media (max-width: 40em) {
 		.nav-row {
-			--zone-gap: 0.5em;
+			flex-direction: column;
+			align-items: stretch;
+			height: auto;
+			gap: 0;
+		}
+		.tabs {
+			flex: none;
+			height: var(--bar-h);
+		}
+		.tools {
+			height: var(--bar-h);
+			justify-content: space-between;
+		}
+		/* the cue marked the tabs' right edge while the two shared a row;
+		   stacked, the tabs own their own right edge and the caster would
+		   point at the tools' */
+		.tabs.more-right + .tools::before {
+			opacity: 0;
 		}
 		.tools :global(.tool span) {
 			display: none;
 		}
 		.tools :global(.tool) {
-			padding: 0 0.5em;
-		}
-		.lens {
-			padding: 0 0.5em;
-		}
-		.tabs :global(a.lens),
-		.tools :global(a.lens) {
 			padding: 0 0.5em;
 		}
 	}

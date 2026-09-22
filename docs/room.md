@@ -51,11 +51,17 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
   | the **pencil** / **`+`** | a 1.6em/1.8em box of its own — the pencil inside the active tab (the one control inside a control, it toggles build/browse), `+` at the tabs' tail so it can't read as part of the last tab's name. The pencil is **drawn** (an SVG path), not the ✎ dingbat: U+270E falls back to whatever the reader's system has, and the owner's crop caught it as a paperclip | the active tab · new view |
 
   The active tab's underline is a segment of the toolbar's own border
-  (`padding-bottom: 0`, all four rooms), not a line floating above it. At
-  ≤40em an action keeps its glyph and gives up its word (the `title` still
-  says it); nothing else about the bar changes. The values are this bar's
-  own: there is no repo-wide type ramp to join (none exists), and inventing
-  one is the owner's call, not a redesign's.
+  (`padding-bottom: 0`, all four rooms), not a line floating above it. The
+  pencil is drawn, not typed (U+270E fell back to a paperclip in the
+  owner's crop). **On a phone (≤40em) the bar stacks**: the tabs keep the
+  full width — the shell's notch already takes 52px of 390 — and the tools
+  take a row under them, right-aligned and whole. One row cannot hold both:
+  the old bar clipped the active tab to `Lib|` at 390 and showed no tab at
+  all at 320 (measured). An action there keeps its glyph and gives up its
+  word (the `title` still says it); every size, gap and treatment above is
+  unchanged. The values are this bar's own: there is no repo-wide type ramp
+  to join (none exists), and inventing one is the owner's call, not a
+  redesign's.
 - **Library** is the fixed first tab: the blank question, unsaved, both wings.
   It is *not* the `timeline` starter — narrowing the Library writes nothing.
 - **`+`** navigates to `BASE` with the rail open and a blank question. **No

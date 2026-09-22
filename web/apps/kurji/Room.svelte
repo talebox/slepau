@@ -1188,7 +1188,15 @@
 			position: absolute;
 			inset: 0;
 			background: var(--background-body);
-			padding: 0.6em;
+			/* The shell's gear hangs `--gear-notch-h` over the island's
+			   top-left (128px at 390 in the shell — `.notch-drop`'s own
+			   formula). The pane starts below the toolbar, but the *gear* is
+			   still over its first three rows: without this the name input
+			   read "ame it to keep it" and the sentence "verything". The
+			   pane's ground still covers the sheet; only its content moves
+			   down. */
+			padding: calc(0.6em + max(var(--gear-notch-h, 0px), var(--notch-gap, 8px))) 0.6em
+				0.6em;
 			z-index: 5;
 		}
 		.split.phone-field .drawer {

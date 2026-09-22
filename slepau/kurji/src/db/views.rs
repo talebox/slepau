@@ -86,6 +86,25 @@ pub struct View {
 	/// breaks when it goes: no code may assume a starter exists.
 	#[serde(default)]
 	pub starter: bool,
+	/// **The room's own home view — `library`** ([`HOME_VIEW_NAME`]).
+	/// Exactly one per owner,
+	/// minted for every owner by [`DB::ensure_home`] whether or not they
+	/// already had views, so an existing box meets it on its next ask
+	/// (`docs/kurji.md`, "Where views are born, and live"). Its content is
+	/// the blank question: [`Membership::default`] (the settled
+	/// everything), flat, given names, [`Order::Newest`], no fence — an
+	/// ordinary view in every way a person can act on, except that
+	/// [`DB::delete_view`] refuses it: the room's floor is not a thing to
+	/// be left without.
+	///
+	/// `#[serde(default)]`, so every blob written before the marker
+	/// existed loads as `false` — and the first ask mints the home view
+	/// such a box never had rather than promoting one it did:
+	/// [`DB::create_view`]'s names are only trimmed, never unique, so a
+	/// person's own view called `library` is theirs, and this flag is what
+	/// tells the two apart.
+	#[serde(default)]
+	pub root: bool,
 }
 
 impl View {
@@ -2017,6 +2036,23 @@ pub const FENCE_CAP: usize = 4096;
 /// dressing a race up as a missing view.
 pub const VIEW_MOVED: &str = "The view moved while we were asking — try again.";
 
+/// What [`DB::delete_view`] says about the home view ([`View::root`]) —
+/// one sentence, and the only thing to do about it is nothing: the
+/// library is the room's own, and the flag — never the name, which its
+/// owner may change — is what that means. Named rather than written out
+/// twice so the door can answer it as the conflict it is (`409`, exactly
+/// the way [`VIEW_MOVED`] is answered) rather than dressing a view that
+/// plainly exists up as a missing one.
+pub const HOME_VIEW_STAYS: &str = "That's the room's own view — it stays.";
+
+/// The home view's name — and it is **lowercase**, like every other view
+/// name this island mints (`timeline`, `added by hand`, `recent
+/// arrivals`): a view's name is a dirname under `kurji/` on the mount,
+/// and no minted name has ever carried a capital. The name is the
+/// person's to change ([`DB::edit_view`]); this is only what the mint
+/// writes.
+pub const HOME_VIEW_NAME: &str = "library";
+
 /// [`DB::fence_plan`]'s whole answer: the view's **edit generation** when
 /// the plan was made, and what each dropped id would need said.
 ///
@@ -2371,6 +2407,46 @@ impl DB {
 	}
 	pub(crate) fn apply_view_del(&mut self, id: ViewId) { self.views.remove(&id); }
 
+	/// The room's own home view — `library` (`docs/kurji.md`, "Where views
+	/// are born, and live"): exactly one per owner, minted on the first
+	/// ask for their views whether or not they already had any, so a box
+	/// that predates the marker gets one too. Its content is the blank
+	/// question — [`Membership::default`], flat, given names, newest
+	/// first, no fence — and it is started **before** the starter set so
+	/// that, on a fresh owner, it is minted first (`created` carries whole
+	/// seconds, so both mints landing in one second tie and
+	/// [`DB::views_of_read`]'s sort leaves those ties in `HashMap` order —
+	/// nothing here pretends to break that tie; a tab row that wants the
+	/// library first pins it itself).
+	///
+	/// Idempotence is the contract: a second call, a restart, two callers
+	/// racing on the door's write lock — the check is the mint, and there
+	/// is no state between them. `starter: false` is deliberate: it is no
+	/// worked example, and no migration may treat it as one
+	/// ([`DB::migrate_rolling_starters`]).
+	pub fn ensure_home(&mut self, owner: &str) {
+		if self.views.values().any(|v| v.owner == owner && v.root) {
+			return;
+		}
+		let view = View {
+			id: self.new_view_id(),
+			name: HOME_VIEW_NAME.into(),
+			owner: owner.into(),
+			membership: Membership::default(),
+			layout: Layout {
+				shape: Shape::Flat,
+				name: NameScheme::Given,
+			},
+			order: Order::default(),
+			fence: Fence::default(),
+			edits: 0,
+			created: get_secs(),
+			starter: false,
+			root: true,
+		};
+		self.persist_view(&view);
+	}
+
 	/// The starter set (`docs/kurji.md`, "The starter set"): three worked
 	/// examples, minted once per person the first time they touch their
 	/// views at all — the listing *or* a create (`views_post` asks first),
@@ -2378,10 +2454,24 @@ impl DB {
 	/// to get none of the worked examples, ever. Nothing else checks for
 	/// their presence — deleting one is exactly as safe as deleting any
 	/// other.
+	///
+	/// The guard asks whether a view is *there*, and the home view counts:
+	/// [`DB::mint_views`] asks the same question **before** it mints the
+	/// home view, which is why a fresh owner still meets the worked
+	/// examples ([`DB::mint_starters`] is that call, without the guard).
 	pub fn ensure_starters(&mut self, owner: &str) {
 		if self.views.values().any(|v| v.owner == owner) {
 			return;
 		}
+		self.mint_starters(owner);
+	}
+
+	/// [`DB::ensure_starters`] without the guard — the three worked
+	/// examples, minted, whatever the owner already holds. Only
+	/// [`DB::mint_views`] calls it, and only after asking its own
+	/// question: *did this person hold a view before the room minted
+	/// them one?*
+	fn mint_starters(&mut self, owner: &str) {
 		for (name, membership, layout) in Self::starter_set() {
 			let view = View {
 				id: self.new_view_id(),
@@ -2394,6 +2484,7 @@ impl DB {
 				edits: 0,
 				created: get_secs(),
 				starter: true,
+				root: false,
 			};
 			self.persist_view(&view);
 		}
@@ -2478,21 +2569,46 @@ impl DB {
 		}
 	}
 
-	/// The asker's views, whole — minting the starter set first if this is
-	/// the first time they've been asked for.
+	/// The asker's views, whole — [`DB::mint_views`] first, then the read.
 	pub fn views_of(&mut self, owner: &str) -> Vec<View> {
-		self.ensure_starters(owner);
+		self.mint_views(owner);
 		self.views_of_read(owner).unwrap_or_default()
 	}
 
+	/// The minting half of [`DB::views_of`]: the room's home view for
+	/// every owner, the starter set for a person who holds none — home
+	/// first, so on a fresh owner it is the oldest view, then the
+	/// starters.
+	///
+	/// **The freshness is read before the home view is minted**, and it
+	/// has to be: [`DB::ensure_starters`]'s rule is "a person who already
+	/// holds a view has met the worked examples", and the home view is a
+	/// view the room holds *for* a person, not one they made. Read after
+	/// the mint, that rule would hand every existing box the starters
+	/// again — and a household that deleted them would meet them again,
+	/// home view or no home view. Read before it, nothing about the
+	/// starter set changes: no views, no starters; any view, no starters.
+	pub fn mint_views(&mut self, owner: &str) {
+		let first_touch = !self.views.values().any(|v| v.owner == owner);
+		self.ensure_home(owner);
+		if first_touch {
+			self.mint_starters(owner);
+		}
+	}
+
 	/// [`DB::views_of`] without the minting: `None` — never an empty
-	/// `Vec` — for a person whose views haven't been minted yet, which is
-	/// the **one** case that needs the global write lock.
+	/// `Vec` — for a person whose views need a mint, which is the **one**
+	/// case that needs the global write lock. Two things need one:
+	/// nothing at all (the starter set), and a view set with no home view
+	/// in it (the migration — a box that predates the marker gets its
+	/// home view on the next ask, and until then its view set is not the
+	/// one this build promises).
 	///
 	/// Both list doors (`GET /kurji/views`, the socket's `views`) used to
 	/// take that lock every time, for every listing, to find out there
 	/// was nothing to mint. A person mints once in their life; everyone
-	/// else reads.
+	/// else reads — and an owner who already has their home view still
+	/// reads, however many times they list.
 	pub fn views_of_read(&self, owner: &str) -> Option<Vec<View>> {
 		let mut out: Vec<View> = self
 			.views
@@ -2500,7 +2616,7 @@ impl DB {
 			.filter(|v| v.owner == owner)
 			.cloned()
 			.collect();
-		if out.is_empty() {
+		if out.is_empty() || !out.iter().any(|v| v.root) {
 			return None;
 		}
 		out.sort_by_key(|v| v.created);
@@ -2530,6 +2646,7 @@ impl DB {
 			edits: 0,
 			created: get_secs(),
 			starter: false,
+			root: false,
 		};
 		self.persist_view(&view)
 	}
@@ -2567,9 +2684,21 @@ impl DB {
 	/// Deletes a view — a starter deletes like any other
 	/// (`docs/kurji.md`), and nothing else in this crate reads `views`
 	/// except through this owner-scoped API, so nothing breaks.
+	///
+	/// **The one view that stays is the home view** ([`View::root`]). It
+	/// is the room's floor, not a thing a person chose, and a box left
+	/// without one is a box whose mount has no `kurji/library/` and whose
+	/// listing has no home — so the refusal is a sentence,
+	/// [`HOME_VIEW_STAYS`], and the door answers it as the conflict it is
+	/// rather than dressing it up as a missing view. An owner who renamed
+	/// it still cannot delete it: the marker, never the name, is what
+	/// this reads.
 	pub fn delete_view(&mut self, id: ViewId, owner: &str) -> Result<(), String> {
-		if !self.get_view(id, owner).is_some() {
+		let Some(view) = self.get_view(id, owner) else {
 			return Err("No view like that — it may have been deleted.".into());
+		};
+		if view.root {
+			return Err(HOME_VIEW_STAYS.into());
 		}
 		self.views.remove(&id);
 		if self.spine.is_some() {
@@ -4077,13 +4206,18 @@ mod tests {
 			"john".into(),
 		);
 
+		// The home view is minted too — first, by `views_of`'s own order
+		// — so the worked examples are the three starters, not the four
+		// views a first ask answers with.
 		let first = db.views_of("john");
-		assert_eq!(first.len(), 3, "timeline, added by hand, recent arrivals");
+		assert_eq!(first.len(), 4, "the library and the three worked examples");
 		let names: Vec<&str> = first.iter().map(|v| v.name.as_str()).collect();
 		assert!(names.contains(&"timeline"));
 		assert!(names.contains(&"added by hand"));
 		assert!(names.contains(&"recent arrivals"));
-		assert!(first.iter().all(|v| v.starter));
+		let starters: Vec<&View> = first.iter().filter(|v| v.starter).collect();
+		assert_eq!(starters.len(), 3, "the curated wings are the starters");
+		assert!(starters.iter().all(|v| !v.root));
 
 		// Asking again mints nothing new
 		let second = db.views_of("john");
@@ -4102,7 +4236,335 @@ mod tests {
 
 		// A starter deletes like any other, and nothing breaks
 		db.delete_view(added_by_hand.id, "john").unwrap();
+		assert_eq!(db.views_of("john").len(), 3);
+	}
+
+	/// The home view (`docs/kurji.md`, "Where views are born, and live"):
+	/// minted for every owner on their first ask, and exactly what its docs
+	/// say it is — the blank question, flat, given names, newest first, no
+	/// fence, no `starter` marker. Minted **before** the starter set, so on
+	/// a fresh owner it is the oldest view (`created` carries whole
+	/// seconds; a tie inside one second is real, and this test pins only
+	/// the order of the mints, never a sort).
+	#[test]
+	fn the_home_view_is_minted_first_and_is_the_blank_question() {
+		let mut db = test_db();
+		let a = db.add(media(1, None, None), "john".into()).rlock().id;
+		let b = db.add(media(2, None, None), "john".into()).rlock().id;
+
+		let views = db.views_of("john");
+		let home: Vec<&View> = views.iter().filter(|v| v.root).collect();
+		assert_eq!(home.len(), 1, "exactly one home view: {views:?}");
+		let home = home[0];
+		assert_eq!(home.name, "library");
+		assert_eq!(home.owner, "john");
+		assert_eq!(home.membership, Membership::default(), "the blank question");
+		assert_eq!(home.layout, Layout {
+			shape: Shape::Flat,
+			name: NameScheme::Given,
+		});
+		assert_eq!(home.order, Order::Newest);
+		assert_eq!(home.fence, Fence::default());
+		assert!(
+			!home.starter,
+			"no worked example \u{2014} no migration may rewrite it as one"
+		);
+		assert!(
+			home.created
+				<= views
+					.iter()
+					.filter(|v| v.starter)
+					.map(|v| v.created)
+					.min()
+					.unwrap(),
+			"minted before the starters, so it is the oldest view"
+		);
+
+		// The blank question means everything: both records, no filter.
+		let ask = |_: &[Filter]| -> Result<BTreeSet<MediaId>, String> { Ok(BTreeSet::new()) };
+		let ids = db
+			.resolve_membership("john", &home.membership, &ask)
+			.unwrap();
+		assert_eq!(ids, [a, b].into(), "the library is the whole corpus");
+	}
+
+	/// The migration **is** the ordinary path: an existing box holds views
+	/// and no home view, so the next ask mints exactly one and touches
+	/// nothing else — no starter comes back, no existing view is promoted,
+	/// and another owner's ask is their own.
+	#[test]
+	fn an_existing_box_gets_its_library_on_the_next_ask_and_nothing_else() {
+		let mut db = test_db();
+		let mine = db.create_view(
+			"john".into(),
+			"mine".into(),
+			Membership {
+				all_of: vec![Filter::Kind(KindFacet::Image)],
+				..Default::default()
+			},
+			Layout {
+				shape: Shape::ByDate,
+				name: NameScheme::Datetime,
+			},
+			Order::Closest,
+		);
+		let theirs = db.create_view(
+			"nina".into(),
+			"hers".into(),
+			Membership::default(),
+			Layout {
+				shape: Shape::Flat,
+				name: NameScheme::Given,
+			},
+			Order::default(),
+		);
+
+		// The views are there and the home view is not: the one state the
+		// read door must report as needing the write lock.
+		assert!(
+			db.views_of_read("john").is_none(),
+			"views, but no library \u{2014} a mint is owed"
+		);
+
+		let views = db.views_of("john");
+		assert_eq!(views.len(), 2, "mine and the library: {views:?}");
+		assert_eq!(views.iter().filter(|v| v.root).count(), 1);
+		assert_eq!(
+			views.iter().filter(|v| v.starter).count(),
+			0,
+			"a box that already has views gets no worked examples back"
+		);
+		let kept = db.get_view(mine.id, "john").expect("the existing view");
+		assert_eq!(kept.name, "mine");
+		assert_eq!(kept.order, Order::Closest, "untouched, marker or no marker");
+		assert_eq!(kept.membership, mine.membership);
+		assert!(!kept.root, "an existing view is never promoted");
+
+		// A second ask changes nothing.
 		assert_eq!(db.views_of("john").len(), 2);
+		assert_eq!(db.views_of_read("john").unwrap().len(), 2);
+
+		// The other owner's ask is her own: her library, and her view only.
+		let hers = db.views_of("nina");
+		assert_eq!(hers.len(), 2, "hers and nina's library");
+		assert!(hers.iter().any(|v| v.id == theirs.id));
+		assert!(
+			!views.iter().any(|v| v.owner == "nina"),
+			"one owner's mint never reaches another's list"
+		);
+	}
+
+	/// A person's own view may be named "library" — names are only
+	/// trimmed, never unique (`views::clean_name`) — and that is theirs:
+	/// the flag, never the name, is what makes a home view, so the room
+	/// mints its own `library` beside it and leaves theirs alone. The two
+	/// are distinguishable on the wire and theirs stays deletable.
+	#[test]
+	fn a_person_view_named_library_is_not_the_home_view() {
+		let mut db = test_db();
+		let membership = Membership {
+			all_of: vec![Filter::Kind(KindFacet::Image)],
+			..Default::default()
+		};
+		let theirs = db.create_view(
+			"john".into(),
+			"library".into(),
+			membership.clone(),
+			Layout {
+				shape: Shape::Flat,
+				name: NameScheme::Given,
+			},
+			Order::default(),
+		);
+
+		let views = db.views_of("john");
+		assert_eq!(
+			views.len(),
+			2,
+			"the room's library, and theirs — a person who already holds a view \
+			 meets no worked examples: {views:?}"
+		);
+		let named: Vec<&View> = views.iter().filter(|v| v.name == "library").collect();
+		assert_eq!(named.len(), 2, "duplicate names are allowed, and stay");
+		let home = views.iter().find(|v| v.root).expect("the room's home view");
+		assert_ne!(home.id, theirs.id, "theirs is not promoted");
+		assert_eq!(home.membership, Membership::default());
+		assert_eq!(
+			db.get_view(theirs.id, "john").unwrap().membership,
+			membership,
+			"their view keeps its own question"
+		);
+
+		// The guard reads the flag, not the name: theirs deletes.
+		db.delete_view(theirs.id, "john").unwrap();
+		assert!(db.get_view(theirs.id, "john").is_none());
+		assert!(db.get_view(home.id, "john").is_some());
+	}
+
+	/// The delete guard: the home view refuses with one sentence and
+	/// nothing moves; a starter still deletes like any other; and a
+	/// household that deleted everything else still has its library — the
+	/// ask does not mint the starters back.
+	#[test]
+	fn the_home_view_refuses_delete_and_a_starter_still_goes() {
+		let mut db = test_db();
+		let views = db.views_of("john");
+		let home = views
+			.iter()
+			.find(|v| v.root)
+			.cloned()
+			.expect("the home view");
+		let starter = views.iter().find(|v| v.starter).cloned().unwrap();
+
+		assert_eq!(
+			db.delete_view(home.id, "john"),
+			Err(HOME_VIEW_STAYS.into()),
+			"the refusal is a sentence, not a no-op"
+		);
+		assert!(
+			db.get_view(home.id, "john").is_some(),
+			"a refused delete changes nothing"
+		);
+		assert_eq!(db.views_of("john").len(), 4);
+
+		db.delete_view(starter.id, "john").unwrap();
+		assert!(db.get_view(starter.id, "john").is_none());
+
+		// Everything but the floor deleted: the library is the view set,
+		// and it is still the one that cannot go.
+		for v in db.views_of("john") {
+			if !v.root {
+				db.delete_view(v.id, "john").unwrap();
+			}
+		}
+		let left = db.views_of("john");
+		assert_eq!(left.len(), 1, "the library, alone: {left:?}");
+		assert!(left[0].root && left[0].name == "library");
+		assert_eq!(
+			db.delete_view(left[0].id, "john"),
+			Err(HOME_VIEW_STAYS.into())
+		);
+		assert_eq!(
+			db.views_of("john").len(),
+			1,
+			"asking again mints no starters back"
+		);
+	}
+
+	/// [`DB::views_of_read`]'s contract, exactly: `None` — never an empty
+	/// `Vec` — when a mint is owed (nothing at all, **or** views with no
+	/// home view), and a read that mints nothing. The second case is the
+	/// migration's trigger, so it is pinned here rather than left to the
+	/// door tests.
+	#[test]
+	fn views_of_read_says_none_only_when_a_mint_is_owed() {
+		let mut db = test_db();
+		assert!(
+			db.views_of_read("john").is_none(),
+			"nothing at all: a mint is owed"
+		);
+		let mine = db.create_view(
+			"john".into(),
+			"mine".into(),
+			Membership::default(),
+			Layout {
+				shape: Shape::Flat,
+				name: NameScheme::Given,
+			},
+			Order::default(),
+		);
+		assert!(
+			db.views_of_read("john").is_none(),
+			"views, no home view: still a mint owed"
+		);
+		assert!(
+			db.get_view(mine.id, "john").is_some(),
+			"reading minted nothing"
+		);
+
+		db.views_of("john");
+		let read = db.views_of_read("john").expect("the mint is done");
+		assert_eq!(read.len(), 2, "mine and the library");
+		for _ in 0..4 {
+			assert!(db.views_of_read("john").is_some());
+		}
+		assert_eq!(db.views_of("john").len(), 2, "no third view, ever");
+	}
+
+	/// Two callers asking at once, over the real lock pair the doors use
+	/// (`views_of_read` under the read lock, `views_of` under the write
+	/// one): eight threads race the same read-then-mint, and the write
+	/// lock makes every loser find the library already minted. Idempotence
+	/// is the check-is-the-mint shape, with no state between them.
+	#[test]
+	fn two_callers_asking_at_once_mint_one_library() {
+		use std::sync::{Arc, RwLock};
+
+		let db: Arc<RwLock<DB>> = Arc::new(RwLock::new(DB::default()));
+		let mut callers = Vec::new();
+		for _ in 0..8 {
+			let db = db.clone();
+			callers.push(std::thread::spawn(move || {
+				// `views_list`'s own two lines, and the socket's — the read
+				// guard dropped before the write one is asked for.
+				let listed = db.rlock().views_of_read("john");
+				match listed {
+					Some(views) => views,
+					None => db.wlock().views_of("john"),
+				}
+			}));
+		}
+		for caller in callers {
+			caller.join().expect("no caller panics");
+		}
+
+		let views = db.rlock().views_of_read("john").expect("minted");
+		assert_eq!(
+			views.len(),
+			4,
+			"one library, three worked examples: {views:?}"
+		);
+		assert_eq!(
+			views.iter().filter(|v| v.root).count(),
+			1,
+			"never two home views"
+		);
+		assert_eq!(views.iter().filter(|v| v.starter).count(), 3);
+	}
+
+	/// The marker's wire shape, both directions: a blob written before the
+	/// field existed loads as no home view, and a home view serializes the
+	/// flag out — which is exactly what `GET /kurji/views`, the socket's
+	/// `views` sub and every spine blob carry (`View` derives serde
+	/// plainly; the custom impls in this file are [`Filter`]'s and
+	/// [`Scored`]'s).
+	#[test]
+	fn the_root_marker_rides_the_wire_and_an_old_blob_loads_without_it() {
+		let old = serde_json::json!({
+			"id": "babab_dabab_babab_dabab",
+			"name": "mine",
+			"owner": "john",
+			"membership": {},
+			"layout": {"shape": "flat", "name": "given"},
+			"created": 7,
+			"edits": 0,
+			"starter": false,
+		});
+		let view: View = serde_json::from_value(old).expect("an old view blob loads");
+		assert!(!view.root, "absent means false: no blob gains a home view");
+
+		let mut db = test_db();
+		let home = db
+			.views_of("john")
+			.into_iter()
+			.find(|v| v.root)
+			.expect("the minted home view");
+		let wire = serde_json::to_value(&home).unwrap();
+		assert_eq!(wire["root"], serde_json::json!(true));
+		assert_eq!(wire["name"], serde_json::json!("library"));
+		// …and it round-trips: the flag survives the blob it rides in.
+		let back: View = serde_json::from_value(wire).unwrap();
+		assert!(back.root);
 	}
 
 	/// Ownership is checked on every door: a stranger can't read, edit or
@@ -4184,6 +4646,7 @@ mod tests {
 			edits: 0,
 			created: 0,
 			starter: false,
+			root: false,
 		}
 	}
 

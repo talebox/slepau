@@ -20,9 +20,10 @@ use crate::db::{
 	DB, MediaId,
 	facts::MAX_PAGE,
 	views::{
-		Buckets, Edge, FenceInResult, Filter, IdsFor, Layout, MAX_CANDIDATE_IDS, Membership,
-		Order, Refusal, Told, VIEW_MOVED, View, ViewId, answered, auth_cookie, lanli_resolve,
-		lanli_say, lanli_unsay, meaning_of, meaning_of_edge,
+		Buckets, Edge, FenceInResult, Filter, HOME_VIEW_STAYS, IdsFor, Layout,
+		MAX_CANDIDATE_IDS, Membership, Order, Refusal, Told, VIEW_MOVED, View, ViewId,
+		answered, auth_cookie, lanli_resolve, lanli_say, lanli_unsay, meaning_of,
+		meaning_of_edge,
 	},
 };
 
@@ -46,9 +47,10 @@ fn login_required(user: &UserClaims) -> Option<Response> {
 fn not_found(e: String) -> Response { refuse(StatusCode::NOT_FOUND, e) }
 
 /// `GET /kurji/views` — the asker's views, whole (they are small). Mints
-/// the starter set the first time this person touches their views —
-/// `POST /kurji/views` mints them too, so a person who builds their own
-/// view first still meets the worked examples.
+/// the room's home view — `library` — for **every** owner the first
+/// time this person touches their views, and the starter set for a
+/// person who has none; `POST /kurji/views` mints them too, so a person
+/// who builds their own view first still meets the worked examples.
 ///
 /// **The read comes first.** Listing is a read; only the mint is a write,
 /// and a person mints once. Taking the global write lock per listing —
@@ -213,8 +215,9 @@ fn clean_name(name: &str) -> Result<String, Response> {
 }
 
 /// `POST /kurji/views` — create; `{name, membership, layout}`. Mints the
-/// starter set first, on a person who has none yet
-/// ([`DB::ensure_starters`]).
+/// home view and the starter set first, on a person who has neither
+/// ([`DB::mint_views`]); a created view is never the home view — the flag
+/// is the room's to set, never a body's.
 pub async fn views_post(
 	State(db): State<LockedAtomic<DB>>,
 	Extension(user): Extension<UserClaims>,
@@ -227,10 +230,13 @@ pub async fn views_post(
 	let view = {
 		let mut db = db.wlock();
 		// First, so a person whose very first act is building a view of
-		// their own still meets the worked examples: `ensure_starters`
-		// bails the moment they hold any view at all, and this door used
-		// to be the one way to hold one without ever having listed.
-		db.ensure_starters(&user.user);
+		// their own still meets the worked examples: the mint's own rule
+		// is "a person who already holds a view has met them", and this
+		// door used to be the one way to hold one without ever having
+		// listed. The home view is minted in the same breath, for every
+		// owner — it is the one view whose absence is never a state this
+		// room serves.
+		db.mint_views(&user.user);
 		db.create_view(
 			user.user.clone(),
 			name,
@@ -289,9 +295,16 @@ pub async fn views_patch(
 	Ok(Json(view))
 }
 
-/// `DELETE /kurji/views/{id}` — a starter deletes like any other.
+/// `DELETE /kurji/views/{id}` — a starter deletes like any other; the
+/// **home view** ([`View::root`], `library`) does not delete at all.
 /// Broadcasts `views`, same as [`views_patch`], so a gone view stops
 /// rendering everywhere the asker has it open.
+///
+/// A refusal is answered as itself, never as a missing view: the delete
+/// that names the home view comes back `409` with one sentence
+/// ([`HOME_VIEW_STAYS`]) — the view plainly exists, and `404` would be a
+/// lie about it. This is [`DB::fence_plan`]'s own rule for a moved view,
+/// applied to the other way a delete can be turned down.
 pub async fn views_delete(
 	Path(id): Path<ViewId>,
 	State(db): State<LockedAtomic<DB>>,
@@ -301,7 +314,13 @@ pub async fn views_delete(
 	if let Some(r) = login_required(&user) {
 		return Err(r);
 	}
-	db.wlock().delete_view(id, &user.user).map_err(not_found)?;
+	db.wlock().delete_view(id, &user.user).map_err(|why| {
+		if why == HOME_VIEW_STAYS {
+			refuse(StatusCode::CONFLICT, why)
+		} else {
+			not_found(why)
+		}
+	})?;
 	tx_resource
 		.send(("views", [user.user.clone()].into()).into())
 		.ok();
@@ -798,8 +817,8 @@ mod tests {
 		}
 	}
 
-	/// The list mints the starter set on first ask, and a logged-out
-	/// request never sees anyone's views.
+	/// The list mints the home view and the starter set on first ask, and a
+	/// logged-out request never sees anyone's views.
 	#[tokio::test]
 	async fn views_list_mints_starters_and_refuses_public() {
 		let db = test_db();
@@ -808,7 +827,31 @@ mod tests {
 			.map(IntoResponse::into_response)
 			.unwrap();
 		let v = body_json(r).await;
-		assert_eq!(v.as_array().unwrap().len(), 3);
+		let items = v.as_array().unwrap();
+		assert_eq!(items.len(), 4, "the library and the three worked examples");
+		let home: Vec<&Value> = items
+			.iter()
+			.filter(|v| v["root"].as_bool() == Some(true))
+			.collect();
+		assert_eq!(
+			home.len(),
+			1,
+			"exactly one home view, and it rides the wire"
+		);
+		assert_eq!(home[0]["name"], "library");
+		assert_eq!(home[0]["starter"], false, "no worked example, no migration");
+		assert!(
+			home[0]["membership"]["all_of"]
+				.as_array()
+				.unwrap()
+				.is_empty()
+				&& home[0]["membership"]["folders"]
+					.as_array()
+					.unwrap()
+					.is_empty(),
+			"the blank question: {}",
+			home[0]["membership"]
+		);
 
 		let err = views_list(State(db), Extension(user("public")))
 			.await
@@ -851,10 +894,16 @@ mod tests {
 			.collect();
 		assert_eq!(
 			names.len(),
-			4,
-			"the three worked examples, and mine: {names:?}"
+			5,
+			"the library, the three worked examples, and mine: {names:?}"
 		);
-		for expected in ["timeline", "added by hand", "recent arrivals", "mine"] {
+		for expected in [
+			"library",
+			"timeline",
+			"added by hand",
+			"recent arrivals",
+			"mine",
+		] {
 			assert!(
 				names.contains(&expected),
 				"{expected} missing from {names:?}"
@@ -1217,6 +1266,61 @@ mod tests {
 		.map(IntoResponse::into_response)
 		.unwrap_err();
 		assert_eq!(err.status(), StatusCode::NOT_FOUND);
+	}
+
+	/// The home view's delete at the door: `409` with one sentence — not
+	/// the `404` the shared `.map_err(not_found)` used to answer, which
+	/// would be a lie about a view the same request can plainly read — and
+	/// nothing moves: no write, no `views` ping. A starter still deletes
+	/// like any other.
+	#[tokio::test]
+	async fn deleting_the_home_view_is_a_conflict_not_a_missing_view() {
+		let db = test_db();
+		let tx = resource_tx();
+		let mut rx = tx.subscribe();
+		let views = db.wlock().views_of("john");
+		let home = views
+			.iter()
+			.find(|v| v.root)
+			.cloned()
+			.expect("the minted home view");
+		let starter = views.iter().find(|v| v.starter).cloned().unwrap();
+
+		let err = views_delete(
+			Path(home.id),
+			State(db.clone()),
+			State(tx.clone()),
+			Extension(user("john")),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap_err();
+		assert_eq!(
+			err.status(),
+			StatusCode::CONFLICT,
+			"the view exists; the delete is what's refused"
+		);
+		let body = to_bytes(err.into_body(), usize::MAX).await.unwrap();
+		assert_eq!(String::from_utf8_lossy(&body), HOME_VIEW_STAYS);
+		assert!(
+			db.rlock().get_view(home.id, "john").is_some(),
+			"a refused delete changes nothing"
+		);
+		assert!(rx.try_recv().is_err(), "and pings nobody");
+
+		let gone = views_delete(
+			Path(starter.id),
+			State(db.clone()),
+			State(tx.clone()),
+			Extension(user("john")),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap();
+		assert_eq!(gone.status(), StatusCode::NO_CONTENT);
+		let ping = rx.try_recv().expect("a real delete pings");
+		assert_eq!(ping.message.resource, "views");
+		assert!(db.rlock().get_view(starter.id, "john").is_none());
 	}
 
 	/// A drag-out always works (`docs/kurji.md`'s write-semantics table)

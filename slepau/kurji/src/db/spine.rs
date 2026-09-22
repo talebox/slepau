@@ -1570,13 +1570,20 @@ mod test {
 
 		let mut db = load(spine_at(&dir));
 		let views = db.views_of("anna");
-		assert_eq!(views.len(), 1, "the edit replaced it, not doubled it");
-		assert_eq!(views[0].name, "renamed");
-		assert_eq!(views[0].membership.folders, vec![
+		assert_eq!(views.len(), 2, "the view, and the room's own library");
+		let view = views
+			.iter()
+			.find(|v| v.name == "renamed")
+			.expect("the edit replaced it, not doubled it");
+		assert_eq!(view.membership.folders, vec![
 			"hosts/laptop/quantum".to_string()
 		]);
-		db.delete_view(views[0].id, "anna").unwrap();
-		assert!(db.get_view(views[0].id, "anna").is_none());
+		assert!(
+			views.iter().any(|v| v.root && v.name == "library"),
+			"the home view rides the same blob, and a reload keeps it"
+		);
+		db.delete_view(view.id, "anna").unwrap();
+		assert!(db.get_view(view.id, "anna").is_none());
 	}
 
 	/// Two exports of one spine are the same bytes. Every hash-fed section
@@ -2196,9 +2203,9 @@ mod test {
 		let views = db.views_of("anna");
 		assert_eq!(
 			views.len(),
-			2,
+			3,
 			"both views survive — one unreadable filter must never cost the box its \
-			 views: {views:?}"
+			 views — and the ask mints the home view they never had: {views:?}"
 		);
 		let kept = db.get_view(readable.id, "anna").expect("the readable one");
 		assert_eq!(kept.name, "by hand");
@@ -2244,7 +2251,7 @@ mod test {
 			vec![Filter::Unknown(alien)],
 			"a rewrite of someone else's view must not cost this one its words"
 		);
-		assert_eq!(db.views_of("anna").len(), 2);
+		assert_eq!(db.views_of("anna").len(), 3);
 	}
 
 	/// M0b's boot-migration gate, in-crate: a savefile built the old way

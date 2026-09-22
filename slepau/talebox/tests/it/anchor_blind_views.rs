@@ -443,10 +443,13 @@ fn a_second_member_can_neither_edit_nor_fence_nor_delete_the_firsts_view() {
 /// The view contract, §The starter set: *"Three views, minted for a person
 /// the first time they are asked for, marked `starter: true`, deletable"* —
 /// and `docs/kurji.md`: *"the starter set ships as exactly that: a few
-/// pre-made views (timeline, people, recent arrivals) that are worked
-/// examples, not fixtures; delete them and nothing breaks."* Asserted at
-/// its weakest common shape: asking answers pre-made views, one of them the
-/// timeline, each wearing `starter: true`, and deleting one is allowed.
+/// pre-made views (timeline, …) that are worked examples, not fixtures;
+/// delete them and nothing breaks."* The same first ask also answers the
+/// room's own home view — `library` — which is not a worked example:
+/// `root: true`, `starter: false`, and the one view a delete will not
+/// take. Asserted at its weakest common shape: asking answers pre-made
+/// views, one of them the timeline, each starter wearing `starter: true`,
+/// exactly one `library` rooted, and deleting a starter is allowed.
 #[test]
 fn asking_for_views_the_first_time_mints_the_starter_set() {
 	let (box_, admin) = box_with_super("starters");
@@ -462,9 +465,27 @@ fn asking_for_views_the_first_time_mints_the_starter_set() {
 		"a person's first ask answers the starter set, and this one answered \
 		 nothing:\n{list}"
 	);
-	assert!(
-		views.iter().all(|v| v["starter"] == j!(true)),
-		"the starters must say they are worked examples:\n{list}"
+	let starters: Vec<&Value> = views.iter().filter(|v| v["starter"] == j!(true)).collect();
+	assert_eq!(
+		starters.len(),
+		3,
+		"the three worked examples, and nothing else claims to be one:\n{list}"
+	);
+	let home: Vec<&Value> = views.iter().filter(|v| v["root"] == j!(true)).collect();
+	assert_eq!(
+		home.len(),
+		1,
+		"exactly one home view, minted whether or not a person had views:\n{list}"
+	);
+	assert_eq!(
+		home[0]["starter"],
+		j!(false),
+		"the library is no worked example:\n{list}"
+	);
+	assert_eq!(
+		home[0]["name"].as_str(),
+		Some("library"),
+		"the home view is `library`:\n{list}"
 	);
 	assert!(
 		views.iter().any(|v| v["name"].as_str() == Some("timeline")),
@@ -472,12 +493,27 @@ fn asking_for_views_the_first_time_mints_the_starter_set() {
 	);
 
 	// "Delete them and nothing breaks" — a starter deletes like any other.
-	let first = views[0]["id"].as_str().expect("a starter has an id");
+	let first = starters[0]["id"].as_str().expect("a starter has an id");
 	let (status, body) =
 		media_json(&box_, &admin, "DELETE", &format!("/views/{first}"), None);
 	assert!(
 		(200..300).contains(&status),
 		"a starter deletes like any other view: {status}\n{body}"
+	);
+
+	// The library is the one view that stays, and the refusal says so:
+	// a `409`, never a `404` about a view this same suite can list.
+	let home_id = home[0]["id"].as_str().expect("the library has an id");
+	let (status, body) =
+		media_json(&box_, &admin, "DELETE", &format!("/views/{home_id}"), None);
+	assert_eq!(
+		status, 409,
+		"the library's delete is a conflict, not a missing view: {body}"
+	);
+	let (status, after) = get(&box_, &admin, &format!("/views/{home_id}"));
+	assert!(
+		(200..300).contains(&status),
+		"and the refused delete left it there: {status}\n{after}"
 	);
 }
 

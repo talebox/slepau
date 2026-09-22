@@ -844,6 +844,29 @@ its own tree — so a seed naming a file this box doesn't have is
 `complete: false` with a reason, never a zero. A word is never unaskable,
 because it is embedded rather than looked up.
 
+**2026-09-22, the ground under a correlation slider (recon, no door
+built).** A `near` word clause already *is* a per-word score list: one
+`POST /lanli/members` with `{"near":{"seed":{"type":"word","value":…}}}`
+answers `[[media id, cosine], …]` for the asker, and the room already
+holds it as `Map<id, score>` (`web/apps/kurji/snapshot.js`'s
+`lanli_clause`, `engine.js`'s `case "near"`). Three numbers a slider
+would still have to carry. The set is cut server-side at the seed's own
+threshold — `NEAR_WORD` 0.10 for a word, `NEAR_LIKE` 0.55 for an item or
+place (`slepau/lanli/src/near.rs`) — so dashes below the cut never
+arrive unless the ask carries `"threshold": 0.0`. A record whose
+**name** carries the word is lifted to `LITERAL_FLOOR` 0.6 whatever its
+cosine. And a record with no vector (unless its name carries the
+word, the one row the scan cannot see) or a zero cosine is absent rather
+than a dash at 0. So the existing door answers "every hit" for a typed
+word once it is asked at 0.0 — at the price of the lift and the absent
+rows — and a raw, complete list is a small `near` extension (a flag that
+skips the lift and names the missing) or a new route, not a new
+subsystem. The cut itself costs nothing once the list lands: an uncut
+1,077-row answer is ~34 KiB of JSON, and the browser's own scan of
+1,077×256 f32 is 0.46 ms (node, measured 2026-09-22). Shipping the
+floats instead needs 539 KiB of f16 and still cannot answer the typed
+word without a second door — the weight table is 15 MB.
+
 **What the doc didn't say, said out loud.** The vector that separates
 siblings is a *weaker* duplicate detector than a content-only one, by
 construction. A re-export that changed both its name and its folder — a

@@ -20,6 +20,16 @@
  * while the bucket is closed instead of asking, and `viewer.js`'s `Walker`
  * skips its prefetch for the same window.
  *
+ * **The poll yields to every other ask** (2026-09-23, FEEL-9). The filing
+ * poll is the one asker here that is a *courtesy*: the room paints without
+ * it, and its answer is a line, not a picture. The door refills one view
+ * every five seconds (`serve.rs:168` — `governor(5, 30)`, the relaxed
+ * tier), so a poll that asks inside that window spends the token a typed
+ * word — or a walk's `/about` — is about to need: the owner's log holds
+ * 231 refusals on `/lanli/stats` alone, and the audit's incident is a
+ * walk's ask refused 8 s after a typed one. `Bucket.spend` is the beat,
+ * `may_poll` reads it (`POLL_YIELD_MS`).
+ *
  * Pure, and one module on purpose: `Details.svelte`'s walks,
  * `Index.svelte`'s poll, `snapshot.js`'s typed words and `anchors.js`'s
  * rail tones share the singleton, because the service's bucket is shared
@@ -28,6 +38,15 @@
 
 /** A 429 with no hint still means "not now": the least this side waits. */
 export const REFUSED_FLOOR_MS = 1000
+
+/** How long after any ask the filing poll keeps still, in ms. The door
+ * refills one view every five seconds (`slepau/lanli/src/serve.rs:168`,
+ * `governor(5, 30)`), so a poll that asks inside that window is what
+ * spends the token the person's hand is about to need. It is the poll's
+ * floor and the poll's yield in one number: after any ask — its own
+ * included — it waits this long, which is also what keeps its own retries
+ * after a refusal from becoming the refusal (`lanli.test.js`). */
+export const POLL_YIELD_MS = 5000
 
 /** The door's own hint, in ms — `retry-after`, else `x-ratelimit-after` */
 const hint_ms = (err) => {
@@ -66,6 +85,10 @@ export class Bucket {
 	constructor(now = Date.now) {
 		this.now = now
 		this.until = 0
+		/** When an ask last left the client, on this clock. `-Infinity`
+		 * before the first, so a poll never waits for an ask that never
+		 * happened. */
+		this.at = -Infinity
 	}
 	/** How long until an ask may go (0 = now) */
 	wait_ms() {
@@ -74,6 +97,19 @@ export class Bucket {
 	/** May the door be asked? */
 	open() {
 		return this.wait_ms() === 0
+	}
+	/** How long since an ask left, in ms (`Infinity` before the first) */
+	since_ask() {
+		return this.now() - this.at
+	}
+	/**
+	 * An ask went out: a token is committed to the door. `paced` calls this
+	 * as the ask leaves, so the courtesy poll can read the door's own beat
+	 * and stand down (`may_poll`). A call this side refuses locally never
+	 * reaches here — no ask, no token.
+	 */
+	spend() {
+		this.at = this.now()
 	}
 	/**
 	 * A refusal landed (or this side chose to wait `ms`): hold every ask of
@@ -95,9 +131,14 @@ export const lanli = new Bucket()
  * browsing has the bucket, and the line is a courtesy — a count frozen
  * mid-file beats a walk refused. Not while the door is refusing either,
  * whatever the line wants (`paced` would refuse anyway; this is the whole
- * decision, said once, where a test can hold it).
+ * decision, said once, where a test can hold it). **And not while the
+ * door's own beat is fresh** (`POLL_YIELD_MS` since any ask, the poll's
+ * own included): a typed word, a walk and the rail's tones are the hand,
+ * and the courtesy can wait a beat — which is what FEEL-9's incident was,
+ * a poll spending the token an ask was about to need.
  */
-export const may_poll = (bucket, lightbox_open) => !lightbox_open && bucket.open()
+export const may_poll = (bucket, lightbox_open) =>
+	!lightbox_open && bucket.open() && bucket.since_ask() >= POLL_YIELD_MS
 
 /**
  * A lanli door, paced: while the bucket is closed it refuses on the spot
@@ -105,17 +146,20 @@ export const may_poll = (bucket, lightbox_open) => !lightbox_open && bucket.open
  * closes the bucket for the wait the server named. Wrap every lanli ask in
  * this — the atlas still reads each door's `fetchE` at its call site.
  *
- * No ask here is more urgent than another: they all draw the one bucket,
- * so priority would only pick who eats the 429. What the shared bucket
- * gives instead is that any refusal closes the door for everyone at once
- * — the typed word cannot ask into a bucket a walk just emptied, nor the
- * reverse, and `may_poll` stands the busy line down for both.
+ * No ask here is more urgent than another *at the door*: they all draw the
+ * one bucket, so priority would only pick who eats the 429. What the shared
+ * bucket gives instead is that any refusal closes the door for everyone at
+ * once — the typed word cannot ask into a bucket a walk just emptied, nor
+ * the reverse — and `may_poll` stands the busy line down for both: the
+ * poll's own beat is committed to the same clock (`Bucket.spend`), so the
+ * courtesy never asks inside the window a hand's ask may need.
  */
 export const paced =
 	(bucket, ask) =>
 	(...args) => {
 		const wait = bucket.wait_ms()
 		if (wait) return Promise.reject(held(wait))
+		bucket.spend()
 		return Promise.resolve()
 			.then(() => ask(...args))
 			.catch((e) => {

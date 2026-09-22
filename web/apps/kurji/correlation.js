@@ -40,7 +40,17 @@
  * facts; a bucket of forty is a shape, and forty dashes at six pixels
  * apart is a smear that reads as density while pretending to be
  * individual hits. Past `TICK_MAX` a cell is its colour alone.
+ *
+ * **The row's own line is a rule too** (`line_of`, 2026-09-23). Two
+ * numbers of the same shape can count two different populations — `9 of
+ * 11` (the bar: not kept yet) beside `6 of 12` (words: the word's own
+ * members of the box) read as the same kind of number (FEEL-7) — so each
+ * mode's count carries the word that says what it counts, and the wait
+ * while the box answers is *said* (`… asking`, FEEL-4) rather than a bare
+ * `…`. The component renders what this returns; nothing in it may change
+ * the row's height.
  */
+import { count_word } from "./views.js"
 
 /** The bucket width the owner named: 0.05, tune later. Twenty cells
  * over the cosine axis 0 … 1. */
@@ -160,4 +170,33 @@ export function bar_of(scores, { cut = 0, width = BUCKET, word = "", name_of } =
 		delete cell.hits
 	}
 	return { cells, hits, kept, max, cut }
+}
+
+/** What the row says while the box is still answering — the wait said in
+ * words beside the `…` (`docs/room.md` §4, FEEL-4: a wait the screen never
+ * names is a wait a person reads as broken). */
+export const ASKING = "… asking"
+
+/**
+ * The row's one line, as a rule (`docs/room.md` §4): the idle hint when no
+ * word is in hand, the wait in words while the box answers, and otherwise
+ * the mode's own count *with what it counts* — `kept` for the bar (of the
+ * word's landed near set), `in the words` for the librarian's own words
+ * (of the box). The numbers stay numbers (`count_word`); the words are the
+ * mode's, so the two readouts can never be mistaken for each other.
+ *
+ * `drag` is the cut to show while a finger is on the axis (a cut with no
+ * readout is a guess about which way is tighter) — `null` at rest.
+ */
+export const line_of = (
+	row,
+	{ idle = "", drag = null, count = count_word } = {},
+) => {
+	if (!row) return idle
+	if (row.settling) return ASKING
+	const bar = row.bar ?? { kept: 0, hits: 0 }
+	const bar_line = `${count(bar.kept)} of ${count(bar.hits)} kept`
+	if (row.mode === "bar") return drag == null ? bar_line : `${drag.toFixed(2)} · ${bar_line}`
+	if (row.line?.n == null || row.line?.of == null) return ASKING
+	return `${count(row.line.n)} of ${count(row.line.of)} in the words`
 }

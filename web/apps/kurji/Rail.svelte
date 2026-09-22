@@ -19,7 +19,10 @@
 	 *   keeps blank slots until the tree answers; the tip line is a
 	 *   fixed-height slot that is simply empty when quiet. Nothing may
 	 *   appear, grow or reflow under a finger — so a slot's prose wraps
-	 *   to the room it has rather than being cut at the rail's floor.
+	 *   to the room it has rather than being cut at the rail's floor, the
+	 *   ask row never wraps at all (the kept words give way to the input),
+	 *   and a vocabulary row scrolls inside its own fixed box (FEEL-6,
+	 *   FEEL-8).
 	 * - **A strip is a lens before it's a filter.** Hovering says so
 	 *   through `on_lens` (the Field paints from the same snapshot);
 	 *   hovering a chip also names its exact records through `on_paint`
@@ -516,7 +519,7 @@
 				<span
 					class="tok"
 					class:pick={strip.words.correlation?.key === t.key}
-					class:bar={t.mode === "bar"}
+					class:barword={t.mode === "bar"}
 					role="group"
 					on:mouseenter={tok_in(t)}
 					on:mouseleave={() => on_lens(words_lens)}
@@ -1236,10 +1239,16 @@
 	}
 
 	/* the ask: words already kept, and the one still being typed. Both
-	   already filter — Enter only buys the tail a slot of its own */
+	   already filter — Enter only buys the tail a slot of its own.
+	   **One line, always** (2026-09-23, FEEL-6): a kept word used to wrap
+	   the input under itself and grow the row, which pushed every strip
+	   below it down under the hand. The row cannot wrap now; the kept
+	   words give way instead (they shrink and ellipsize — `.tok`, `.tw` —
+	   the × never does), and the input keeps a box of its own (`.qin`),
+	   so nothing under this row ever moves. */
 	.ask {
 		display: flex;
-		flex-wrap: wrap;
+		flex-wrap: nowrap;
 		align-items: center;
 		gap: 4px;
 		min-height: 2.15em;
@@ -1247,36 +1256,58 @@
 		border: 1px solid var(--border);
 		border-radius: 4px;
 		background: var(--background);
+		overflow: hidden;
 	}
 	.ask.lit {
 		border-color: color-mix(in srgb, var(--sc) 55%, transparent);
 	}
+	/* The input reads as an input: its own edge and ground inside the
+	   ask's — `and…` is a placeholder in a field, never a chip that lost
+	   its count — and it keeps a floor of its own, so a rowful of kept
+	   words can never squeeze the caret off the strip. */
 	.ask .qin {
-		flex: 1;
-		min-width: 5em;
+		flex: 1 1 6em;
+		min-width: 6em;
 		width: auto;
+		height: 1.7em;
 		margin: 0;
-		padding: 0;
-		border: 0;
-		background: transparent;
+		padding: 0 0.45em;
+		border: 1px solid color-mix(in srgb, var(--text-main) 22%, transparent);
+		border-radius: 3px;
+		background: color-mix(in srgb, var(--text-main) 6%, transparent);
 		color: inherit;
 		font: inherit;
 		font-size: 0.85em;
 	}
 	.ask .qin:focus {
 		outline: none;
+		border-color: color-mix(in srgb, var(--sc) 55%, transparent);
+	}
+	.ask .qin::placeholder {
+		color: var(--text-muted);
+		opacity: 0.85;
 	}
 	.tok {
 		display: inline-flex;
 		align-items: center;
 		height: 1.65em;
+		/* the kept words are what give way to the input's floor — the label
+		   ellipsizes, but never past its ×: a word a person kept has to stay
+		   removable (`.tx` below never shrinks either) */
+		min-width: 1.1em;
+		overflow: hidden;
 		border-radius: 3px;
 		background: color-mix(in srgb, var(--sc) 20%, transparent);
 		box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sc) 45%, transparent);
 	}
 	/* `pick`, not `sel` — `.sel` is the histogram's absolutely-positioned
 	   selection band, and a bare class name in a component this size is
-	   a landmine: the token spent an afternoon floating over the h3 */
+	   a landmine: the token spent an afternoon floating over the h3.
+	   `barword`, not `bar`, for the same reason (found 2026-09-23): a `bar`
+	   here matched the histogram's own `.bar` rule — `flex: 1`, `opacity:
+	   .3`, `border-radius: 1px 1px 0 0`, `pointer-events: none` — so a word
+	   on the bar side stretched to half the row, dimmed, and could not be
+	   pressed at all (FEEL-6's row). */
 	.tok.pick {
 		background: color-mix(in srgb, var(--sc) 36%, transparent);
 		box-shadow: inset 0 0 0 1px var(--sc);
@@ -1284,10 +1315,10 @@
 	/* a word on the bar side wears the strip's own underline, so a glance
 	   at the ask field says which words are correlations and which are the
 	   librarian's own words. The row says the rest. */
-	.tok.bar {
+	.tok.barword {
 		box-shadow: inset 0 -2px 0 0 color-mix(in srgb, var(--sc) 75%, transparent);
 	}
-	.tok.bar.pick {
+	.tok.barword.pick {
 		box-shadow:
 			inset 0 0 0 1px var(--sc),
 			inset 0 -2px 0 0 color-mix(in srgb, var(--sc) 75%, transparent);
@@ -1306,10 +1337,17 @@
 	.tw {
 		padding: 0 0.15em 0 0.5em;
 		font-weight: 600;
+		/* a kept word that cannot have its whole width keeps its meaning
+		   instead: the word ellipsizes, the × stays whole */
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 	.tx {
 		padding: 0 0.4em 0 0.25em;
 		color: var(--text-muted);
+		flex-shrink: 0;
 	}
 	.tx:hover {
 		color: var(--text-bright);
@@ -1328,12 +1366,17 @@
 		grid-template-columns: 1fr 1fr 1fr;
 	}
 	/* a vocabulary can be thousands of words long; the slot it lives in
-	   is always the same height, so nothing below it ever moves */
+	   is always the same height, so nothing below it ever moves — and it
+	   scrolls inside itself, like Places, because the word a person
+	   expected is not always the one the first box holds: the strip hands
+	   it two boxes' worth (FEEL-8) */
 	.row.vocab {
 		grid-auto-rows: 1.85em;
 		height: 6.4em;
 		align-content: start;
-		overflow: hidden;
+		overflow-y: auto;
+		scrollbar-width: thin;
+		overscroll-behavior: contain;
 	}
 	/* the empty slot's one line — same height, quieter voice. The sentence
 	   wraps to the room it needs inside the slot: a hint cut at the rail's
@@ -1352,7 +1395,9 @@
 		grid-auto-rows: 1.85em;
 		height: 6.4em;
 		align-content: start;
-		overflow: hidden;
+		overflow-y: auto;
+		scrollbar-width: thin;
+		overscroll-behavior: contain;
 	}
 	.row.scroll {
 		grid-auto-rows: 1.85em;

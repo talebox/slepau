@@ -1,6 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import {
+	ASKING,
 	BUCKET,
 	CELLS,
 	LIFT_FLOOR,
@@ -10,6 +11,7 @@ import {
 	cut_of,
 	distribution,
 	is_lifted,
+	line_of,
 } from "./correlation.js"
 
 // ── the axis: 0 … 1 in cells of 0.05 ─────────────────────────────────────
@@ -147,4 +149,54 @@ test("a bucket at TICK_MAX draws ticks; one more and it is density alone", () =>
 	assert.equal(bar_over.cells[10].ticks, null, "nine hits in a cell read as a shape")
 	assert.equal(bar_over.cells[10].n, 9, "the density is still counted")
 	assert.equal(bar_over.max, 9, "and it is what the colour ramp reads")
+})
+
+// ── the row's one line: each count says what it counts ───────────────────
+// FEEL-7: `9 of 11` (the bar's kept, of the word's near set) and `6 of 12`
+// (the word's own members, of the box) read as the same kind of number when
+// they are two populations; the words are the difference.
+
+const BAR_ROW = {
+	mode: "bar",
+	settling: false,
+	bar: { kept: 9, hits: 11 },
+	line: { n: 9, of: 11 },
+}
+
+const WORDS_ROW = {
+	mode: "words",
+	settling: false,
+	bar: { kept: 0, hits: 0 },
+	line: { n: 6, of: 12 },
+}
+
+test("the bar's line says kept, of the word's own hits", () => {
+	assert.equal(line_of(BAR_ROW), "9 of 11 kept")
+	assert.equal(line_of({ ...BAR_ROW, bar: { kept: 1100, hits: 1100 } }), "1,100 of 1,100 kept")
+})
+
+test("the words line says in the words, of the box — a different population", () => {
+	assert.equal(line_of(WORDS_ROW), "6 of 12 in the words")
+	// the same two numbers never read as the same thing in both modes
+	assert.notEqual(line_of(WORDS_ROW), line_of({ ...BAR_ROW, bar: { kept: 6, hits: 12 } }))
+})
+
+test("the wait is said in words, and a missing count is the same wait", () => {
+	assert.equal(ASKING, "… asking")
+	assert.equal(line_of({ ...WORDS_ROW, settling: true }), ASKING)
+	assert.equal(line_of({ ...BAR_ROW, settling: true }), ASKING)
+	// no snapshot: the box has no size to divide by yet — still asking, not 0
+	assert.equal(line_of({ ...WORDS_ROW, line: { n: 6, of: null } }), ASKING)
+	assert.equal(line_of({ ...WORDS_ROW, line: null }), ASKING)
+})
+
+test("no word in hand is the strip's own hint, never a count", () => {
+	assert.equal(line_of(undefined, { idle: "type a word to see it land" }), "type a word to see it land")
+	assert.equal(line_of(null), "")
+})
+
+test("a cut under a finger is shown before the count it makes", () => {
+	assert.equal(line_of(BAR_ROW, { drag: 0.42 }), "0.42 · 9 of 11 kept")
+	// at rest there is no number at all — the count is the only readout
+	assert.equal(line_of(BAR_ROW, { drag: null }), "9 of 11 kept")
 })

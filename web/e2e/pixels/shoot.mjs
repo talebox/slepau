@@ -153,6 +153,14 @@ const NAMED = [
 	".rail .corr .cut",
 	".rail .corr .tick",
 	".rail .corr .line",
+	// the ask row: the kept words and the input, and the vocabulary rows
+	// whose fixed boxes are the ones that must not move (`docs/room.md` §4)
+	".rail .ask",
+	".rail .ask .tok",
+	".rail .ask .qin",
+	".rail .row.vocab",
+	".rail .row.people",
+	".rail .row.scroll",
 	".nav-row",
 	".tabs",
 	".tools",
@@ -199,7 +207,15 @@ const measure_js = `(() => {
 			...box(el),
 			scrollW: el.scrollWidth,
 			clientW: el.clientWidth,
+			// a fixed-height row that scrolls inside itself is honest; a box
+			// whose content is taller than it and does not scroll is a cut
+			scrollH: el.scrollHeight,
+			clientH: el.clientHeight,
 			overflowX: cs.overflowX,
+			// does this thing take the hand? A control that says none is a
+			// control nobody can press (a class collision did exactly that to
+			// the ask row's bar-side words)
+			pointerEvents: cs.pointerEvents,
 			textOverflow: cs.textOverflow,
 			// the bar's one grammar is a claim about type, not just boxes
 			fontSize: cs.fontSize,
@@ -236,6 +252,17 @@ const measure_js = `(() => {
 			text: th(el).slice(0, 40),
 		})
 	}
+	// Every chip label's own width, clipping or not — the number FEEL-5's
+	// evidence is made of (span.lbl 105 > 98 at the rail's floor, where the
+	// label box shrinks and a bare label like added by hand had no shelf
+	// left to give). childOverflow is where the ellipsis actually lives.
+	const labels = [...document.querySelectorAll(".rail .chip .lbl")].map((el) => ({
+		text: th(el).slice(0, 30),
+		scrollW: el.scrollWidth,
+		clientW: el.clientWidth,
+		textOverflow: getComputedStyle(el).textOverflow,
+		childOverflow: [...el.children].map((c) => getComputedStyle(c).textOverflow),
+	}))
 	// The correlation bar's own shape, as numbers: the twenty cells' densities
 	// (0…1, the busiest cell at 1), every tick the bar drew (its position,
 	// whether it reads as a name-literal lift, whether the cut keeps it), and
@@ -279,6 +306,7 @@ const measure_js = `(() => {
 			overflowY: doc.scrollHeight - doc.clientHeight,
 		},
 		named,
+		labels,
 		bar,
 		tabs: tab_row,
 		cards,
@@ -298,6 +326,13 @@ const measure_js = `(() => {
  *   typed   a word typed into the ask: the Words row in `words` mode,
  *           the bar greyed and inert (`docs/room.md` §4)
  *   bar     the same word on the bar side: the cut, the density, the line
+ *   kept    Enter keeps the word: the ask row holds a chip of its own, and
+ *           every row under it must keep the slot it had (`docs/room.md`
+ *           §4's stillness — the row that grew under the hand)
+ *   kept2   two kept words: still one line, the input keeping its floor
+ *   kept3   three kept words: the state the row used to wrap in and grow
+ *           (the audit's own `ask3` pose), so the strips below it moved;
+ *           one line, always, and nothing under the row changes its y
  *   field   (≤56em) the rail's ▤ switched poses: the field with its one-line bar
  *
  * A size where the rail is at its narrowest (`--sizes 1100x800`: the grid
@@ -348,6 +383,62 @@ async function drive(page, size, shoot) {
 	await page.waitFor(`/\\d+ of \\d+/.test(document.querySelector(".rail .corr .line")?.textContent ?? "") && !!document.querySelector(".rail .corr .cut")`, "the bar's cut and count")
 	await page.settle(600) // let the ~300 ms settling ask land
 	await shoot("bar", size)
+
+	// Enter keeps the word: the ask row now holds a chip of its own beside
+	// the input. The strips under it must not move — that is the whole
+	// measurement this checkpoint exists for.
+	await page.eval(`(() => {
+		const el = document.querySelector(".rail .ask .qin")
+		el.focus()
+		el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+		return true
+	})()`)
+	await page.waitFor(`!!document.querySelector(".rail .ask .tok")`, "the kept word's chip")
+	await page.settle()
+	await shoot("kept", size)
+
+	// A second kept word: two chips and the input is where the row used to
+	// wrap and grow (a strip under it then moves too). The same rule holds:
+	// one line, nothing below the row changes its y. Two evals on purpose:
+	// the typed word has to reach the question before Enter can keep it.
+	await page.eval(`(() => {
+		const el = document.querySelector(".rail .ask .qin")
+		el.focus()
+		el.value = "rehearsal"
+		el.dispatchEvent(new Event("input", { bubbles: true }))
+		return true
+	})()`)
+	await sleep(200) // the typed word has to reach the question before Enter keeps it
+	await page.eval(`(() => {
+		const el = document.querySelector(".rail .ask .qin")
+		el.focus()
+		el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+		return true
+	})()`)
+	await page.waitFor(`document.querySelectorAll(".rail .ask .tok").length === 2`, "the second kept word")
+	await page.settle()
+	await shoot("kept2", size)
+
+	// A third: the audit's own `ask3` pose (two kept, a third landing), the
+	// state the old row wrapped in and grew by a line — the strips below it
+	// moved with it. The rule is the same one line.
+	await page.eval(`(() => {
+		const el = document.querySelector(".rail .ask .qin")
+		el.focus()
+		el.value = "sunday"
+		el.dispatchEvent(new Event("input", { bubbles: true }))
+		return true
+	})()`)
+	await sleep(200)
+	await page.eval(`(() => {
+		const el = document.querySelector(".rail .ask .qin")
+		el.focus()
+		el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+		return true
+	})()`)
+	await page.waitFor(`document.querySelectorAll(".rail .ask .tok").length === 3`, "the third kept word")
+	await page.settle()
+	await shoot("kept3", size)
 
 	if (size.phone) {
 		await page.click(".rail .head .pose") // the rail's ▤: pane -> field

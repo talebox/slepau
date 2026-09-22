@@ -67,12 +67,18 @@ import {
 	word_of,
 } from "./views.js"
 
-/** How many chips each offered strip holds. Fixed, because the slot is
- * the thing that must not move — a strip that grew when a word was found
- * would shove every strip under it down the rail. `people` is six: the
- * open row is pinned at 6.4em (play `:2203`), which is three rows of
- * two, and a seventh chip would live below the fold it must never make. */
-export const SLOTS = { words: 6, people: 6, places: 12, machine: 6 }
+/** How many chips each offered strip hands its row. Fixed, because the slot
+ * is the thing that must not move — a strip that grew when a word was found
+ * would shove every strip under it down the rail.
+ *
+ * **Every vocabulary row hands its box twice what the box shows**
+ * (2026-09-23, FEEL-8). The box is a fixed height that scrolls inside
+ * itself (`Rail.svelte`'s `.row.vocab` / `.row.people` / `.row.scroll`),
+ * so the second boxful is *reachable* instead of gone: 6.4em shows three
+ * rows of two (six chips, twelve held), 10.7em shows five (ten chips,
+ * twenty held). A word a person expected is a scroll away, never absent.
+ * `machine` stays six — it is one blank-slot row until the tree answers. */
+export const SLOTS = { words: 12, people: 12, places: 20, machine: 6 }
 
 /** How many slabs a folded strip's bar draws before the tail. */
 export const SLABS = 8

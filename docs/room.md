@@ -22,7 +22,7 @@ one you're looking at.**
 ```
 BASE                 → Room.svelte    the Library: the blank question, browse mode
 BASE/v/{id}          → Room.svelte    same room, saved question loaded
-BASE/views           → Views.svelte   the shelf: manage/rename/delete (the ⋯ overflow)
+BASE/views           → Views.svelte   the shelf: manage/rename/delete (no bar link)
 BASE/albums/*rest    → Albums.svelte  unchanged — chunk notes are not questions
 BASE/attic/*rest     → Attic.svelte   unchanged — a tree walk is not a question
 BASE/views/new       → redirect       BASE, rail open
@@ -30,34 +30,28 @@ BASE/views/{id}      → redirect       BASE/v/{id}
 BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
 ```
 
-- **`Tabs.svelte`** replaces `LensBar.svelte` everywhere. Left: **Library**,
-  then every saved view by name (from the `views` socket sub), then **`+`**.
-  Right (tool side): Albums · Attic, and a `⋯` to the shelf when the tabs
-  overflow (the row scrolls; the active tab stays visible). The prototype's
-  twelve lines (`play/Strips.svelte:1170–1184`), grown a database.
-- **The bar has one grammar, and the treatment is the only thing that
-  speaks** (rewritten 2026-09-21 — the owner's "everything on that top bar
-  is YUK"). One height (`2.5em`, every control), one baseline (all
-  `align-items: center`, text at `1em`/`line-height: 1`, glyphs `1em` — the
-  old bar mixed 1.05em tabs, 0.95em places, a 16px svg and a 1.2em `+`),
-  one gap scale (`2px` seam inside the tabs · `0.25em` within a zone ·
-  `0.75em` between the zones), and four treatments:
+- **`Tabs.svelte`** replaces `LensBar.svelte` everywhere, and it is only the
+  tabs: **Library**, then every saved view by name (from the `views` socket
+  sub), then **`+`**. Nothing sits to their right — the row scrolls, and the
+  active tab stays visible. The prototype's twelve lines
+  (`play/Strips.svelte:1170–1184`), grown a database.
+- **The bar has one grammar** (rewritten 2026-09-21 — the owner's
+  "everything on that top bar is YUK"; the tools and the places were cut
+  2026-09-22 — "still too cluttered"). One height (`2.5em`), one baseline
+  (all `align-items: center`, text at `1em`/`line-height: 1`, glyphs
+  `1em`), one gap scale (`2px` seam between tabs · `0.25em` between a tab's
+  name and its pencil), and two treatments:
 
   | kind | treatment | who |
   |---|---|---|
   | a **view tab** | a segment of the bar's own bottom rule — 2px `--selection` underline when it is the question you are looking at, bold and bright; never a box | Library · saved views |
-  | a **place to go** | the same size and baseline as the rest, in an action's box without its border — no underline ever; bold, bright and grounded when you are there | Albums · Attic · ⋯ |
-  | an **action** | a bordered pill, glyph and word at one size | Biggest · Search |
   | the **pencil** / **`+`** | a 1.6em/1.8em box of its own — the pencil inside the active tab (the one control inside a control, it toggles build/browse), `+` at the tabs' tail so it can't read as part of the last tab's name. The pencil is **drawn** (an SVG path), not the ✎ dingbat: U+270E falls back to whatever the reader's system has, and the owner's crop caught it as a paperclip | the active tab · new view |
 
   The active tab's underline is a segment of the toolbar's own border
   (`padding-bottom: 0`, all four rooms), not a line floating above it. The
-  pencil is drawn, not typed (U+270E fell back to a paperclip in the
-  owner's crop). **On a phone (≤40em) the bar stacks**: the tabs keep the
-  full width — the shell's notch already takes 52px of 390 — and the tools
-  take a row under them (actions left, places right). One row cannot hold
-  both: the old bar clipped the active tab to `Lib|` at 390 and showed no
-  tab at all at 320 (measured). The rail's pane (build, ≤56em) keeps the
+  bar is one row at every width — the tabs scroll, the active tab stays in
+  reach, and a soft cast off the bar's right edge says when more live
+  off-screen. The rail's pane (build, ≤56em) keeps the
   shell's corner off its **left**: the head (`Rail.svelte`) is indented by
   `--gear-notch-w` (40px at 390 — the corridor `docs/ui/chrome.md` gives the
   gear), and the pane's top padding is its own plain 0.6em. The pane starts
@@ -69,12 +63,9 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
   air over the head (its first row's top 231.7px → 103.5px at 390x844,
   measured 2026-09-22) — because the corner clipped the head's first rows:
   the name field read "ame it to keep it", and the sentence "verything" on
-  the one-row-toolbar sheets where that row reaches into the corner. An
-  action on a
-  phone keeps its glyph and gives up its word (the `title` still says it);
-  every size, gap and treatment above is unchanged. The values are this
-  bar's own: there is no repo-wide type ramp to join (none exists), and
-  inventing one is the owner's call, not a redesign's.
+  the one-row-toolbar sheets where that row reaches into the corner. The
+  values are this bar's own: there is no repo-wide type ramp to join (none
+  exists), and inventing one is the owner's call, not a redesign's.
 - **Library** is the fixed first tab: the blank question, unsaved, both wings.
   It is *not* the `timeline` starter — narrowing the Library writes nothing.
 - **`+`** navigates to `BASE` with the rail open and a blank question. **No
@@ -302,8 +293,9 @@ it**: the rail's head, and the phone's field bar (the build pose above) —
 so the two poses of one builder can't drift into two counts of one question.
 A snapshot that hasn't landed is `…`, never a count.
 
-Search unifies: the toolbar search in browse mode **is** the Words tail —
-one box, one direction, instant literal, settling semantic.
+Search lives in the rail's Words tail: one box, one direction, instant
+literal, settling semantic. The chrome's Ctrl-F overlay
+(`@comps/Search.svelte`) is the other search — filenames, one island or all.
 
 ## 7. What this killed from the findings ledger
 

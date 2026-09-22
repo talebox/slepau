@@ -196,14 +196,19 @@
 	const type_q = (v) => on_change({ ...question, q: v });
 
 	/** Enter crystallizes the tail: a direction becomes a condition of
-	 * its own, with its own detent, so one can be loosened without
-	 * retyping another. */
+	 * its own, with its own row, so one can be loosened without retyping
+	 * another. A word already in the question — on either side of the
+	 * `words | bar` choice — is one condition already: Enter clears the
+	 * tail and selects it rather than ANDing a second copy. */
 	function keep_word() {
 		const word = String(q).trim();
 		if (!word) return;
-		const f = make_filter("text", word);
+		const at = filters_of(membership).find(
+			({ filter }) => is_word_filter(filter) && word_of(filter).toLowerCase() === word.toLowerCase(),
+		);
+		const f = at?.filter ?? make_filter("text", word);
 		sel = { ...sel, text: filter_key(f) };
-		change(find_filter(membership, f) ? membership : toggle_filter(membership, f), { q: "" });
+		change(at ? membership : toggle_filter(membership, f), { q: "" });
 	}
 
 	/** A chosen pill selects for the detent row; an unchosen one commits

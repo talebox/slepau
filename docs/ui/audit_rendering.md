@@ -38,8 +38,8 @@ right now; where this audit names it, it names the mechanism, not the fix.
    (128 `center`, 18 `baseline`, 11 `stretch`) against **25** `line-height`
    declarations for 255 sizes: 90% of text rides water.css's inherited 1.4.
    The tabs row mixes five control heights (≈46.4 / 46.7 / 44.1 / 36.3 /
-   30px at 1280) and five effective text sizes, married by `stretch` plus
-   per-child `center` (`web/apps/kurji/Tabs.svelte:144-172`).
+   30px at the 15.9px phone root) and five effective text sizes, married by
+   `stretch` plus per-child `center` (`web/apps/kurji/Tabs.svelte:144-172`).
 4. **The element layer leaks layout into every component.** `button {
    margin-right: 6px; margin-bottom: 6px; padding: 10px 30px }`
    (`web/common/optics/styles/water.css:700`, `:793-800`); 15 component rules
@@ -60,10 +60,10 @@ right now; where this audit names it, it names the mechanism, not the fix.
 
 | layer | files | CSS lines | rules |
 |---|---|---|---|
-| `water.css` (element layer) | 1 | 1,895 | ~700, incl. 89 `@media` |
-| `index.css` (utility layer) | 1 | 356 | ~120 |
+| `water.css` (element layer) | 1 | 1,895 | ~310, incl. 86 `@media` |
+| `index.css` (utility layer) | 1 | 356 | ~56 |
 | fonts (`fonts.css` + generated `emoji.css`) | 2 | 110 | 13 `@font-face` |
-| island `<style>` blocks | 122 of 160 `.svelte` | 9,615 | ~950 |
+| island `<style>` blocks | 122 of 160 `.svelte` | 9,615 | ~1,400 |
 
 Per island: kurji 20 distinct sizes / 85 declarations / 57 distinct paddings
 in 21 files; auth 8/51; play 10/30; chunk 8/26; talebox 5/9; **vreji

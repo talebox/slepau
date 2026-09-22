@@ -13,8 +13,10 @@ import {
 	fields_of,
 	parents_of,
 	patch_of,
+	rejection_of,
 	row_title,
 	same_fields,
+	seed_of,
 	titles_of,
 } from "./fields.js"
 
@@ -66,6 +68,33 @@ test("a patch carries every field, and the base only when there is one", () => {
 	// resource and the newest value wins (`client/src/journal.rs`), so a
 	// patch that named only what changed would drop an earlier save's field.
 	assert.deepEqual(Object.keys(patch_of(fields)).sort(), ["body", "parents", "title"])
+})
+
+test("a rejected save: a give-up goes again, a refusal stands", () => {
+	// The socket's own sentences (`@stores/socket`'s reply timer and detach)
+	// are not the server saying no: the fields stay and the save is retried
+	// (`pages/autosave.js` is the same rule for the raw textarea).
+	for (const give_up of ["Request timed out", "Connection released", undefined, null])
+		assert.equal(rejection_of(give_up), "resend", String(give_up))
+	// A refusal names the base: our own create landed between the keystroke
+	// and the save (`Patch::apply`: "an edit needs the base it was made
+	// against"). One re-read decides that race, and only the first refusal
+	// gets it — one race, not a session.
+	const sentence = "babab_dabab is already here, so an edit needs the base it was made against."
+	assert.equal(rejection_of(sentence), "reread")
+	assert.equal(rejection_of(sentence, { retried: true }), "refuse")
+	// The server's other sentences stand as they are
+	assert.equal(rejection_of("no access"), "refuse")
+	assert.equal(rejection_of("NotFoundException"), "refuse")
+})
+
+test("a note's own draft is the seed; another note's is not", () => {
+	const draft = { id: "babab_dabab", fields: { title: "T", body: "b", parents: [] } }
+	assert.deepEqual(seed_of(draft, "babab_dabab"), draft.fields)
+	// `Edit.svelte`'s gate is `value || view || seed`: a draft for a different
+	// id must not open this note on someone else's words
+	assert.equal(seed_of(draft, "kajad_dokot"), undefined)
+	assert.equal(seed_of(undefined, "babab_dabab"), undefined)
 })
 
 test("a row is called by its title field, never by a parsed line", () => {

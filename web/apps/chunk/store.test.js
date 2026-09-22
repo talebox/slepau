@@ -21,7 +21,9 @@ import assert from "node:assert/strict"
 import { registerHooks } from "node:module"
 import { existsSync } from "node:fs"
 import { get } from "svelte/store"
-import { fields_of, patch_of } from "./pages/fields.js"
+import { fields_of, patch_of, seed_of } from "./pages/fields.js"
+import { debounce_clear } from "../../common/utils/timeout.js"
+import { status } from "../../common/stores/status.ts"
 // The real table, by its own path: a bare `@stores/…` here would be resolved
 // before the alias hook below is registered.
 import { CHUNK } from "../../common/stores/resources/chunk.ts"
@@ -76,10 +78,14 @@ const with_extension = (href) => {
 registerHooks({
 	resolve(spec, ctx, next) {
 		// `notifications.ts` imports a *type* by value, which node's type
-		// stripping can't erase — and nothing in this file announces anything,
-		// so a quiet stand-in is enough.
+		// stripping can't erase — a recording stand-in, so a test can read what
+		// the app announced.
 		if (/notifications(\.ts)?$/.test(spec))
-			return next("data:text/javascript,export default { add(){}, addError(){} }", ctx)
+			return next(
+				"data:text/javascript,export const said = [];" +
+					"export default { said, add(v) { said.push(['add', v]) }, addError(v) { said.push(['error', v]) } }",
+				ctx,
+			)
 		const aliased = alias_of(spec)
 		if (aliased) return next((with_extension(aliased.href) ?? aliased).href, ctx)
 		// An extensionless relative import (Parcel's, and every module here
@@ -99,6 +105,9 @@ registerHooks({
 })
 
 const { db, queued_patch, view_id, view_with_patch } = await import("./store.js")
+const { actions, draft$, editing_id$ } = await import("./store.js")
+/** The recording notifications stand-in: `['error', {id, value}]` per call */
+const { said } = await import("@stores/notifications")
 
 const ID = "babab_dabab"
 /** The version of record: the hash the box sent, which a patch is measured against */
@@ -125,6 +134,7 @@ const quiet = (t) =>
 	t.after(() => {
 		clearTimeout(db.timeout)
 		clearTimeout(db.grace_timer)
+		debounce_clear("status")
 		for (const k in db.subs) clearTimeout(db.subs[k].retry_timer)
 		for (const id in db.callbacks) clearTimeout(db.callbacks[id][2])
 	})
@@ -198,4 +208,98 @@ test("the read path itself: re-opening the editor answers with the queued patch"
 	})
 	assert.equal(note().value_hash, NODE_HASH)
 	assert.equal(JSON.stringify(patch_of(fields_of(note()), note().value_hash)), queued)
+})
+
+test("a create opens the editor before the box answers (audit C4)", (t) => {
+	quiet(t)
+	db.messages = []
+	const before = said.length
+	const p = actions.chunks.new({ title: "Airplane note" })
+	p.catch(() => {})
+	const draft = get(draft$)
+	// **The editor is already here.** `Edit.svelte`'s gate is
+	// `value || view || seed`, and this draft is the seed: `editing_id$` names
+	// the note before the write has even been sent.
+	assert.ok(draft?.id, "the create minted an id")
+	assert.equal(get(editing_id$), draft.id)
+	assert.deepEqual(seed_of(draft, get(editing_id$)), {
+		title: "Airplane note",
+		body: "",
+		parents: [],
+	})
+	// …and the write waits in the socket's queue as a birth (no base) under
+	// the same id the editor is on
+	const queued = db.messages.at(-1)
+	const m = JSON.parse(queued.text)
+	assert.equal(m.resource, CHUNK.patch(draft.id))
+	assert.deepEqual(JSON.parse(m.value), { title: "Airplane note", body: "", parents: [] })
+
+	// The box answers: where the editor is does not move
+	db.on_message(JSON.stringify({ id: queued.id, type: "Ok", resource: m.resource }))
+	return p.then((id) => {
+		assert.equal(id, draft.id)
+		assert.equal(get(editing_id$), draft.id)
+		assert.equal(said.length, before, "a create that landed announces nothing")
+	})
+})
+
+test("a create the socket gave up on keeps the words and says so", async (t) => {
+	quiet(t)
+	db.messages = []
+	const reply_timeout = db.reply_timeout_ms
+	db.reply_timeout_ms = 5
+	t.after(() => (db.reply_timeout_ms = reply_timeout))
+	const p = actions.chunks.new({ title: "Airplane note" })
+	const draft = get(draft$)
+	const cards = said.length
+	// The socket is up enough to try — and the box never answers
+	db.socket.readyState = 1
+	db.tick_messages()
+	const rejection = await p.then(
+		() => undefined,
+		(reason) => reason,
+	)
+	assert.equal(rejection, "Request timed out")
+	// The editor is still on the note and the fields are still in it: the field
+	// editor's own save is the retry (a patch with no base is a birth)
+	assert.equal(get(editing_id$), draft.id)
+	assert.deepEqual(get(draft$), draft)
+	assert.deepEqual(said.slice(cards), [
+		["error", { id: "create", value: "Not saved — Request timed out" }],
+	])
+})
+
+test("a refused create says which note was not made, and keeps the fields", async (t) => {
+	quiet(t)
+	db.messages = []
+	// The status store holds rejected promises; keep them observed so node's
+	// test runner doesn't read this refusal as an unhandled rejection
+	const stop = status.subscribe((s) => Promise.resolve(s).catch(() => {}))
+	t.after(stop)
+	// Offline again (the test above left the socket up): the write waits in
+	// the queue, and the box's refusal comes when it drains
+	db.socket.readyState = 0
+	const p = actions.chunks.new({ title: "Doomed" })
+	const draft = get(draft$)
+	const cards = said.length
+	const queued = db.messages.at(-1)
+	const m = JSON.parse(queued.text)
+	db.on_message(
+		JSON.stringify({
+			id: queued.id,
+			type: "Err",
+			resource: m.resource,
+			value: JSON.stringify("no access"),
+		}),
+	)
+	const rejection = await p.then(
+		() => undefined,
+		(e) => e,
+	)
+	assert.equal(rejection, "no access")
+	assert.equal(get(editing_id$), draft.id)
+	assert.deepEqual(get(draft$), draft)
+	assert.deepEqual(said.slice(cards), [
+		["error", { id: "create", value: "Couldn't make the note — no access" }],
+	])
 })

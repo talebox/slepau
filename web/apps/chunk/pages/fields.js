@@ -10,6 +10,8 @@
  * nobody edited are the server's to keep, because the editor never had them.
  */
 
+import { is_transient } from "./autosave.js"
+
 /** The parents a view carries, as a list of ids (`props.parents`) */
 export const parents_of = (view) =>
 	Array.isArray(view?.props?.parents)
@@ -52,6 +54,39 @@ export const patch_of = (fields, base) => {
 	if (typeof base === "string" && base) patch.base = base
 	return patch
 }
+
+/**
+ * What a rejected field save means. `pages/autosave.js` states the rule for
+ * the raw textarea; this is the same rule for the fields.
+ *
+ * - `"resend"` — the socket gave up waiting, not the server saying no. The
+ *   fields stay in the editor and the save goes again when the socket can
+ *   carry it (`is_transient`).
+ * - `"reread"` — a refusal that names the base: a save with no base against
+ *   a note that *is* here (`Patch::apply`). To a fresh editor that is its own
+ *   create landing between the keystroke and the save; one re-read decides.
+ *   Only the first refusal gets it — one race, not a session.
+ * - `"refuse"` — the server's sentence stands. Say it; keep the fields.
+ *
+ * Pure, so `fields.test.js` pins it without a DOM.
+ *
+ * @param {string|null|undefined} reason what the rejection carried
+ * @param {{retried?: boolean}} _ has this save already had its one re-read?
+ * @returns {"resend"|"reread"|"refuse"}
+ */
+export const rejection_of = (reason, { retried = false } = {}) => {
+	if (is_transient(reason)) return "resend"
+	if (!retried && /base/i.test(String(reason ?? ""))) return "reread"
+	return "refuse"
+}
+
+/**
+ * The fields an editor opens on when the box has not answered for the note
+ * yet: the create's draft, when it is *this* note's (`store.js`'s
+ * `actions.chunks.new`). `undefined` for any other note — an id is a
+ * proquint nobody else has.
+ */
+export const seed_of = (draft, id) => (draft?.id === id ? draft.fields : undefined)
 
 /** A parent chip's words: the id, and the title when some row has told us one */
 export const chip_label = (id, titles) => ({ id, title: titles?.get(id) ?? undefined })

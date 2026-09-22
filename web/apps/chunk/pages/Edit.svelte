@@ -27,6 +27,7 @@
 	} from "@utils/utils";
 	import { share_origin } from "@utils/origin";
 	import { after_rejection } from "./autosave";
+	import { seed_of } from "./fields.js";
 	import ChunkDetails from "../comps/ChunkDetails.svelte";
 	import FieldEditor from "../comps/FieldEditor.svelte";
 	import Emojis from "@comps/Emojis.svelte";
@@ -62,8 +63,7 @@
 	 * `actions.chunks.new`), until the box answers with the note's view. The
 	 * id is what ties them: another note's draft is not this editor's seed.
 	 */
-	$: draft = $draft$?.id === _id ? $draft$ : undefined;
-	$: seed = draft?.fields;
+	$: seed = seed_of($draft$, _id);
 
 	/** The fields the field editor holds (bound back for the preview) */
 	let fields = undefined;
@@ -193,6 +193,12 @@
 		if (id) {
 			update_value_hastly(() => window.history.back());
 		} else if ($editing_id$) {
+			// **The last word before leaving.** A keystroke's save is debounced
+			// half a second and the editor that holds it unmounts with
+			// `$editing_id$` — so flush first, for the field editor and the
+			// textarea alike. Without it, closing the overlay within half a
+			// second of typing dropped those words on the floor.
+			update_value_hastly();
 			$editing_id$ = undefined;
 			db.maybe_request_views();
 		}
@@ -241,6 +247,8 @@
 		if (id) {
 			update_value_hastly(() => navigate(to));
 		} else {
+			// The overlay route change drops the editor too: same flush as close
+			update_value_hastly();
 			$editing_id$ = undefined;
 			navigate(to);
 		}

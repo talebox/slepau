@@ -19,9 +19,13 @@
 	const root = { id: "", props: { title: "Root" } };
 	let nodes = undefined,
 		parents = [root];
-	$: view$ = db.subscribeTo(CHUNK.view_well(id || null), {
-		init: null,
-	});
+	// **Born unanswered, on purpose.** `{ init: null }` was a dead option —
+	// the store API never read `init` — and `init_with: null` would be worse
+	// than dead: `request_sub` re-asks a view that still holds `undefined`
+	// (`@stores/socket`), which is the one net the app's bridge socket has,
+	// and a `null` seed would switch it off. `{#if nodes}` is the guard that
+	// keeps "No chunks here" off the screen either way.
+	$: view$ = db.subscribeTo(CHUNK.view_well(id || null));
 
 	$: {
 		if ($view$) {

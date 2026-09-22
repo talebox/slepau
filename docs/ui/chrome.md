@@ -321,8 +321,9 @@ title — never a second pill or badge.
   are two transports: **`fetchE`** reports any request whose method is
   a write (`POST`/`PUT`/`PATCH`/`DELETE`), which is the same question
   the server answers and covers every island at once, including ones
-  not written yet; and **chunk's editor**, whose save is the one write
-  that goes over the socket. A read that must be a POST because it
+  not written yet; and **chunk's socket writes** — the field editor's
+  save and the conflicts page's keep — which are the writes no
+  `fetchE` reports for. A read that must be a POST because it
   carries a body — chunk's search — says `quiet: true` at the call
   site. `remote()` is the socket's own: a bare `{resource}` ping, which
   the server already declines to echo to the connection that caused it

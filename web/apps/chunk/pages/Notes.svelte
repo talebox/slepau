@@ -4,7 +4,7 @@
 	import SelectedButtons from "@comps/SelectedButtons.svelte";
 	import { debounce } from "@utils/timeout";
 
-	let chunks = db.subscribeTo("views/notes", { init: [] });
+	let chunks = db.subscribeTo("views/notes", { init_with: [] });
 	// $: console.log($chunks);
 	let chunks_in_viewport = 3;
 	let chunks_shown = 0;

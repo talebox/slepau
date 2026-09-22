@@ -11,8 +11,10 @@ cousin `shell_weather.test.js` (7/7, `docs/net_testing.md`), and
 boots **key first**: `stack up` mints the stack's family (root key + signed
 record) and `test app` exports `TALEBOX_ROOT`/`TALEBOX_RECORD`; no URL is
 handed to the shell, and the weathered shell takes the shim's road as the
-invite's `at` before any scenario runs. **Lane 3 — pixels — is still a
-plan**, and the *webview engine* differences (the asset protocol,
+invite's `at` before any scenario runs. **Lane 3 — pixels — has its harness
+and still asserts nothing** (`web/e2e/pixels/`, built 2026-09-21:
+screenshots and a `measurements.json` by hand, no `test pixels` entry), and
+the *webview engine* differences (the asset protocol,
 `tauri://localhost` storage, wry's `pushState`) stay outside every lane:
 only `app run --bundled` on a real device can speak to them. The rest of
 this doc is the handoff as written: a next agent should be able to build
@@ -153,6 +155,32 @@ platform-independent code, and lane 3 / `app run --bundled` owns the
 engine.
 
 ## Lane 3 — pixels: described user flows, screenshots, screen sizes
+
+**Status: the first piece is built (2026-09-21) — and it asserts nothing.**
+`web/e2e/pixels/{shoot.mjs,cdp.mjs}` is a dependency-free harness — Node 22's
+`fetch`/`WebSocket` over the system chromium's DevTools protocol, no
+lockfile (Playwright, this section's choice while it was a plan, was dropped
+for the ~200-line client). From the repo root a person types:
+
+    node web/e2e/pixels/shoot.mjs
+
+It builds `web/dist` (the dist the stack lane renders), raises its own
+`stack up` on the stack lane's ports and takes it down even when the run
+fails, logs in as the lane's seeded user, drives the shell, and writes, per
+checkpoint per size:
+
+    .tmp/pixels/<flow>/<checkpoint>-<w>x<h>.png     # defaults 1600x1000, 390x844
+
+beside a `measurements.json` — `scrollWidth` vs `clientWidth` for the page
+and the bounding rect, computed type and overflow of every control the
+checkpoint names, so "`clear` is inside the rail's box" is a number, not an
+opinion. The `kurji-room` flow shoots `browse`, `rail` and (≤56em) `field`;
+`--sizes 1100x800` adds the width where the rail is at its narrowest, which
+1600 alone never tests. **What still does not exist**, in the order it lands:
+layout-fact assertions (a lane that fails on `clear.right > rail.right`),
+baselines (the pixel-diff question from the runner below), and the `test
+pixels` entry in `scripts/test.nu`. Until then: screenshots and numbers, run
+by hand.
 
 ### Tool choice (decided, with reasoning)
 

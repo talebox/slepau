@@ -310,8 +310,9 @@ Consequences, each honest:
    (`near::NEAR_DUP_COSINE`), biased toward the folds' side because a
    false fold is the visible error. Gate: `cargo test -p lanli` 153
    green, `cargo test -p smuni` still green.
-5. **Search learns meaning** *(still parked — 4 has not run on a real
-   library)*. The semantic rank joins the weighted token match —
+5. **Search learns meaning** *(still parked — the rank is not in
+   `search.rs`; 4 has now run on a real library, see the 2026-09-22 note
+   below)*. The semantic rank joins the weighted token match —
    embeddings re-rank, never gate: a row no token matched can surface,
    a row every token matched cannot vanish. Now that the vectors exist
    the shape is clear: one more term, `cosine(embed(q), vector_of(b3))`,
@@ -325,6 +326,24 @@ Consequences, each honest:
    discipline the three thresholds above got: one test corpus will not
    tell you whether a semantic term at 0.3 helps or drowns the literal
    hits.
+
+   **Measured 2026-09-22, for a correlation slider in kurji's view
+   editor (recon, not a design).** The vectors are real on a live box:
+   the owner's dev savefile (`.tmp/lanli.db.json`) holds **1,077 unique
+   contents, every one with a 256-dim `potion-base-8M-f16+r1` offset and
+   stamp**. Those live rows are 551,424 bytes of f16 (539 KiB); the
+   append-only sidecar on disk is 1,104,384 bytes, the rest re-embedded
+   rows nothing addresses, waiting for `compact_sidecar`. The built-in
+   rung is unconditional — `pass::embed_pass` runs with every sweep and
+   every pass, no door and no budget — so a box with no
+   `/v1/embeddings` gets vectors; rung 2 queues `kind == "text"` only,
+   so an all-image library never writes a household sidecar. A word's
+   correlation can be had from the server today and never from the
+   client alone: the weight table is 15,118,336 bytes, so a word→vector
+   door is a standing 512 bytes of f16 per typed word (~1 µs to embed
+   server-side). The door question itself — `/members` with
+   `threshold: 0.0`, a `near` flag, or a new route — is measured in
+   `docs/kurji.md`.
 
 ## Open questions — parked, not lost
 

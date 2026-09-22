@@ -206,9 +206,10 @@
 			<!-- Who you are, where the bar used to keep it. Identity through
 			     belonging: you are one of the members of this household, and
 			     the line below says how many there are. Settings and Sign out
-			     are inside it — the same component the standalone doors mount,
-			     so there is exactly one answer to "how do I get out". -->
-			<div class="strip"><Identity variant="panel" /></div>
+			     are inside it — the same card the launcher mounts beside its
+			     search field and the standalone doors mount in a drawer, so
+			     there is exactly one answer to "how do I get out". -->
+			<div class="strip"><Identity /></div>
 
 			{#if safety_down}
 				<div class="strip"><Safety down /></div>

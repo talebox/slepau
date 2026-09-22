@@ -150,9 +150,12 @@
 	 */
 	export let berth = null;
 	/**
-	 * Which edge the overlay's rack stands on: "right" (the thumb's, and the
-	 * default) or "left" — the mirror, where the rack runs up the left edge and
-	 * the curve climbs to the top-right (`solve_curve`'s `side`).
+	 * Which edge the overlay's rack stands on: "left" — the mirror, where the
+	 * rack runs up the left edge and the curve climbs to the top-right
+	 * (`solve_curve`'s `side`) — or "right", the thumb's edge. "left" is the
+	 * shipped default: `Shell.svelte` passes it unless `localStorage` names the
+	 * runner-up. (This declaration used to say "right" while the shell shipped
+	 * "left" — docs/ui/audit_shell.md, SHELL-12.)
 	 *
 	 * **The parked corner does not move with it.** The top-left is reserved by
 	 * decree (docs/ui/chrome.md, "the notch discipline") and it is where the
@@ -175,7 +178,7 @@
 	 * and it is a reversal you can *watch* rather than a slip you can't
 	 * (`step_flight`, `flight_path`).
 	 */
-	export let side = "right";
+	export let side = "left";
 
 	const dispatch = createEventDispatcher();
 	const DUR = ENT.cycle;

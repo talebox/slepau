@@ -443,14 +443,18 @@ natively:
 | Identity | The family line strip — you are one of the members on it; tapping yourself goes to account. Identity through belonging, not a badge in a corner |
 | Search | The chrome's overlay — Ctrl-F anywhere, or the field the launcher shows ("Search" below) |
 
-**As built:** identity landed as the *first* strip, and as the whole
-`Identity.svelte` card (`variant="panel"`) rather than a name on the
-family line — because Settings and **Sign out** live inside it, and the
-account page has no sign-out of its own. So the way out of the system
-is one component, mounted on home and on the standalone doors, and
-there is exactly one answer to "how do I get out". Folding it into the
-family line is still the nicer end state; it needs the account page to
-grow a sign-out first.
+**As built (SHELL-2, 2026-09-21):** identity landed as the *first* strip,
+and as the whole `Identity.svelte` card rather than a name on the family
+line — because Settings and **Sign out** live inside it. So the way out
+is one component, mounted on home, in the launcher beside its search
+field (`Shell.svelte`), and on the standalone doors' drawers, and there
+is exactly one answer to "how do I get out". Account's sessions row
+also carries a labelled "Sign out" (`Account.svelte:399`, moved there
+by `1da19815`) beside "Sign out everywhere" — the deliberate way out,
+one island deep; the card's key is the quick one, two taps from
+wherever you are. Folding the card into the family line is still the
+nicer end state; it needs the way out to live somewhere the line can
+reach first.
 
 **Per-gear state on the machine:** the jam vocabulary scales up. An
 app with unsaved/conflicted work shows as *its gear disengaged* —
@@ -496,7 +500,7 @@ reversal, and `gears.test.js` draws the landing to prove it meshes.
 
 Also retired with the bar: the profile picture. `UserImg.svelte:20`'s
 2px `#ef6c00` admin outline was the only ambient admin cue; it is
-duplicated as a text tag in the identity card (`Identity.svelte:102`),
+duplicated as a text tag in the identity card (`Identity.svelte:133`),
 so an *ambient* signal is lost but no *checkable* one — and an ad-hoc
 hex `plan.md:254` wanted folded into the hue vocabulary goes with it.
 
@@ -530,9 +534,11 @@ little ("talebox is one of the things you can tap"); paid knowingly.
   the strips fade in. The machine *settles*.
 - **Back button:** opening pushes a history state; back closes the
   overlay. Miserable retrofitted, so it ships with the overlay.
-- The overlay inherits the bar's on-demand jobs: identity (the card),
-  badges if they ever un-refuse (`plan.md:231-236`), and search — the
-  field at the top-right opens it (below).
+- The overlay inherits the bar's on-demand jobs: identity (the card —
+  landed beside the field, so the way out is two taps from any island,
+  `Shell.svelte`; SHELL-2), badges if they ever un-refuse
+  (`plan.md:231-236`), and search — the field at the top-right opens it
+  (below).
 
 ## Search — built (2026-09-07)
 
@@ -563,10 +569,13 @@ above decides all of it:
 - **The voice**: `Search…`, `Here` / `Everything`, `No hits.`, `…and N
   more`. Nothing else says anything.
 
-Not yet: Back does not close it (Escape, ×, or a row do — the launcher's
-history contract is the model when it's worth the retrofit), and the
-node resolves a local `/x/` to chunk's `/page/` only, so a media row's
-link needs the resolver to learn kinds before it lands.
+**Back closes it** (SHELL-6, 2026-09-21): opening pushes one history
+entry and `popstate` reads it — the launcher's contract, copied.
+Escape, ×, or a row close in place and clear the flag from the current
+entry, so a later Back is a real Back.
+
+Not yet: the node resolves a local `/x/` to chunk's `/page/` only, so a
+media row's link needs the resolver to learn kinds before it lands.
 
 ## The entrance — rolling in, from the mesh math
 
@@ -1033,7 +1042,7 @@ nothing else starts until the singleton exists.
 
 That gate is now **passed**. The knobs were turned by a person and the
 values in `@utils/chrome` are theirs, not this doc's guesses — pitch
-20, sliver 40, visit depth 30, roll 0.2s, and the rest where they
+15, sliver 40, visit depth 30, roll 0.2s, and the rest where they
 stood. The pattern in what moved is worth keeping: every value that
 changed got *bigger* (the two that mattered most pinned the sliders'
 ceilings, since widened), and the one that shrank was time. The chrome

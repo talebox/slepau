@@ -60,8 +60,8 @@
 		let target;
 		if (parts[0] === "new") {
 			// The `+` scratch has an address of its own now — the front door
-			// is the home view's, so `new` is where a new question lives.
-			target = "new";
+			// is the home view's, so `/new` is where a new question lives.
+			target = "/new";
 		} else {
 			if (parts[1] === "edit") rail_open$.set(true);
 			target = view_room_path(parts[0]);

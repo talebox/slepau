@@ -98,7 +98,9 @@
 	export let offer = { vocabulary: [], machines: [], people: [] };
 	/** The snapshot itself — chip paints, tints, the resolve readout. */
 	export let snap = null;
-	/** The loaded saved view, or `null` — the Library, unsaved. */
+	/** The loaded saved view, or `null` — the `+` scratch (`BASE/new`),
+	 * nothing loaded and nothing minted. The home view is an ordinary
+	 * loaded view here, renamed and fenced like any other. */
 	export let view = null;
 	/** `"idle" | "saving" | "saved" | "error:<msg>"` — one quiet word. */
 	export let saving = "idle";
@@ -106,7 +108,8 @@
 	export let edge = null;
 	/** Every question edit goes through this one door. */
 	export let on_change = () => {};
-	/** The name field's commit: create when Library, rename when view. */
+	/** The name field's commit: a mint when the `+` scratch is what's
+	 * loaded, a rename when a view is — the home view included. */
 	export let on_save = () => {};
 	export let on_lens = () => {};
 	export let on_paint = () => {};

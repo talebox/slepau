@@ -14,27 +14,47 @@
 
 The one-sentence design: **kurji's web island is one room rendering one
 question over everything you own, evaluated locally from a snapshot the box
-ships you; the tabs are your saved questions; the rail is how you change the
-one you're looking at.**
+ships you; the tabs are your saved questions — one of them the room's own,
+minted for every owner; the rail is how you change the one you're looking
+at.**
 
 ## 1. The IA
 
 ```
-BASE                 → Room.svelte    the Library: the blank question, browse mode
-BASE/v/{id}          → Room.svelte    same room, saved question loaded
+BASE                 → Room.svelte    the room's own view (the listing's `root`), browse mode
+BASE/v/{id}          → Room.svelte    same room, that saved question loaded
+BASE/new             → Room.svelte    the `+` scratch: blank question, rail open, nothing minted
 BASE/views           → Views.svelte   the shelf: manage/rename/delete (no bar link)
 BASE/albums/*rest    → Albums.svelte  unchanged — chunk notes are not questions
 BASE/attic/*rest     → Attic.svelte   unchanged — a tree walk is not a question
-BASE/views/new       → redirect       BASE, rail open
+BASE/views/new       → redirect       BASE/new
 BASE/views/{id}      → redirect       BASE/v/{id}
 BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
 ```
 
+- **The room's own view is an ordinary stored view** (built 2026-09-22,
+  client half 2026-09-24; the server half is `docs/kurji.md`'s "The room's
+  own view — `library`"). Every owner's listing carries **exactly one**
+  view with `root: true` — named `library` at birth, the blank question
+  (everything you own, both wings), flat, newest, `starter: false` — and
+  it is **the marker, never the name**, that says so: names are not
+  unique, so a person's own view may be called `library` too, and `created`
+  ties are possible. The pure rules are `views.js`'s `is_home`/`home_of`/
+  `needs_home`/`pin_home`, pinned in `views.test.js`.
 - **`Tabs.svelte`** replaces `LensBar.svelte` everywhere, and it is only the
-  tabs: **Library**, then every saved view by name (from the `views` socket
-  sub), then **`+`**. Nothing sits to their right — the row scrolls, and the
-  active tab stays visible. The prototype's twelve lines
-  (`play/Strips.svelte:1170–1184`), grown a database.
+  tabs: **the room's own view first** — its name read off the record, so
+  today it reads `library` and after a rename it reads whatever the person
+  chose — then every *other* saved view by name (from the `views` socket
+  sub), then **`+`**. The home view is pinned by `pin_home` and **excluded
+  from the rest**: the server sorts the listing by `created` ascending, and
+  the home view is the newest on a migrated box, so a row drawn as "home,
+  then every view by name" would draw it twice, last. A listing that
+  arrives with no `root` view is not this build's contract: the row
+  **re-asks** (once per listing) and never promotes a view or invents one.
+  Nothing sits to the tabs' right — the row scrolls, and the active tab
+  stays visible. A tab's tooltip is its **own name** (`title={view.name}`,
+  the record's), so no tab wears a special word. The prototype's twelve
+  lines (`play/Strips.svelte:1170–1184`), grown a database.
 - **The bar has one grammar** (rewritten 2026-09-21 — the owner's
   "everything on that top bar is YUK"; the tools and the places were cut
   2026-09-22 — "still too cluttered"). One height (`2.5em`), one baseline
@@ -44,7 +64,7 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
 
   | kind | treatment | who |
   |---|---|---|
-  | a **view tab** | a segment of the bar's own bottom rule — 2px `--selection` underline when it is the question you are looking at, bold and bright; never a box | Library · saved views |
+  | a **view tab** | a segment of the bar's own bottom rule — 2px `--selection` underline when it is the question you are looking at, bold and bright; never a box | the room's own view · saved views |
   | the **pencil** / **`+`** | a 1.6em/1.8em box of its own — the pencil inside the active tab (the one control inside a control, it toggles build/browse), `+` at the tabs' tail so it can't read as part of the last tab's name. The pencil is **drawn** (an SVG path), not the ✎ dingbat: U+270E falls back to whatever the reader's system has, and the owner's crop caught it as a paperclip | the active tab · new view |
 
   The active tab's underline is a segment of the toolbar's own border
@@ -66,20 +86,45 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
   the one-row-toolbar sheets where that row reaches into the corner. The
   values are this bar's own: there is no repo-wide type ramp to join (none
   exists), and inventing one is the owner's call, not a redesign's.
-- **Library** is the fixed first tab: the blank question, unsaved, both wings.
-  It is *not* the `timeline` starter — narrowing the Library writes nothing.
-- **`+`** navigates to `BASE` with the rail open and a blank question. **No
-  server mint until the person names it** — the name input in the rail head is
-  the save affordance (`create_view`, then `navigate(v/{id})`). The
-  `is_fresh_untouched` mint-on-New dance and the abandoned-draft courtesy
-  delete are gone.
+- **`BASE` is the home view's own address**: the room resolves the
+  listing's `root` view, sets `view_id$` to its id and loads its stored
+  question — so a narrowing, a layout, an order or a rename persists
+  through exactly the path any other view's does. **`BASE/v/{root_id}` is
+  the same room and the same view**: both work, and nothing redirects — the
+  bare route stays the stable front door a bookmark wants, and the id
+  addresses the same record for anyone who wants it. Until the listing
+  arrives the bare route is a spinner (the pull's own failure sentence wins
+  over it), never the `+` scratch.
+- **`+`** goes to **`BASE/new`** — a blank question, the rail open, and
+  **no server mint until the person names it** (the name input in the rail
+  head is the save affordance: `create_view`, then `navigate(v/{id})`).
+  The `is_fresh_untouched` mint-on-New dance and the abandoned-draft
+  courtesy delete are gone. `BASE/new` is the **only** place
+  `view_id$ === null` (`store.js`): the scratch question, nothing loaded,
+  nothing saved. While it is on screen no saved view is, so the `+` box
+  wears the active mark.
 - A **saved view auto-saves**: edits PATCH on one trailing debounce (800 ms).
   The debounce is persistence etiquette only — nothing on screen waits for it.
+  The home view is a saved view like any other here: membership, layout,
+  order and the fence all persist, and the ✎/name field is the record's own.
+  The only thing it cannot do is be deleted — `DELETE` answers the door's
+  **409** sentence, shown as given if it ever reaches a screen, and the
+  shelf renders no Delete control for its card.
+- **Getting "everything" back** (the home view can be narrowed like any
+  other, so the gesture has to exist): tapping the **active tab's name**
+  reloads the *stored* question (`Room.svelte`'s `home`), dropping the
+  transient narrowing and the typed tail; the rail's **`clear`** does the
+  same for the loaded view (`on_clear` → `clear_question`), from the field's
+  own clear too. Neither gesture writes: the stored question is not
+  rewritten by the way back to it, so "everything" stays one tap away
+  however far a person narrowed.
 - **`ViewPage.svelte` is deleted**; its drop-to-fence moves onto `Room` and
-  fires only when a saved question is loaded. **`ViewBuilder.svelte` and
-  `ViewGrid.svelte` dissolve** into `Room` + `Rail` + `Field`.
+  fires whenever a view is loaded — the home view included (a drop onto the
+  home view uploads and fences `in`, the same etiquette as any view's).
+  **`ViewBuilder.svelte` and `ViewGrid.svelte` dissolve** into `Room` +
+  `Rail` + `Field`.
 - **Two grid modes, one honest signal**: rail closed = **browse** (the
-  Library's justified photo flow, view transitions, big cells); rail open =
+  room's justified photo flow, view transitions, big cells); rail open =
   **build** (the dense measured field, 34/40/46 px cells — the field of
   meaning you paint). The ✎ on the active tab toggles; the density says which
   activity you're in.
@@ -376,11 +421,20 @@ paged answer** — the open question resolves client-side via marks.
 
 The head reads play's line: `{count} of {total} · {places} places · {loose}
 added by hand · {undated} undated`, with the inventory sentence on the blank
-question, and it says when a narrowing is transient ("wedding · narrowed —
-not saved"). The rule is `rail.js`'s `count_line`, and **two screens wear
-it**: the rail's head, and the phone's field bar (the build pose above) —
-so the two poses of one builder can't drift into two counts of one question.
-A snapshot that hasn't landed is `…`, never a count.
+question, and it says when a narrowing is transient — "wedding · narrowed —
+not saved" — until the PATCH lands. The rule is `rail.js`'s **`head_of`**
+(pure, pinned by `rail.test.js`), and the `dirty` flag it is handed is the
+persistence loop's own comparison (`Room.svelte`: `asked_shape(question) !=
+saved_shape(view)`, plus a typed tail, which never persists) — so the line
+and the PATCH can never disagree about what is saved, and **every saved
+view, the home view included, wears it**. The blank `+` scratch says nothing
+(the rail's name field is the whole message: name it to keep it); a narrowed
+one says its sentence and count, because there is no record to be unsaved
+from. `rail.js`'s `count_line` remains the other half — the blank question's
+inventory line, which **two screens wear**: the rail's head, and the phone's
+field bar (the build pose above) — so the two poses of one builder can't
+drift into two counts of one question. A snapshot that hasn't landed is `…`,
+never a count.
 
 Search lives in the rail's Words tail: one box, one direction, instant
 literal, settling semantic. The chrome's Ctrl-F overlay
@@ -433,3 +487,40 @@ audit, and the visible half of K1/K2 — the sentences — is held by nothing
 below lane 3 (`store.js` is not node-testable, and no pure test can mount a
 component); the pure rules and the call shapes are pinned, the words are
 not.
+
+The **2026-09-24 client half of the home view** — the owner's "why is
+Library STILL not just another view… it doesn't even have a name when you
+go to edit it… can we please just make everything a view", after the server
+half minted the stored view (`docs/kurji.md`) — revisited
+`docs/ui/audit_views.md`'s ranked list and closed what the client half
+owned:
+
+- **K1 — the Library never said it wasn't saved, and three gestures threw a
+  narrowing away.** Closed by construction: the Library *is* the home view
+  now, so it has a record to compare against and wears the same
+  "narrowed — not saved" line as any other view (§6). The three gestures
+  now go through the record rather than around it: the active tab's name
+  and `clear` reload the stored question (§1), `BASE` itself loads the view
+  by id so a reload cannot lose a saved narrowing, and `+` has its own
+  address (`BASE/new`) for the one question that really is unsaved. What is
+  left of the old accident is the `+` scratch — which says nothing because
+  there is nothing to be unsaved from.
+- **K2 — naming the Library minted a view that wasn't the question you were
+  looking at.** Half gone with the Library itself: the rail's name field
+  renames the home view (a PATCH — never a mint), so no naming step can
+  drop what is on screen. The one mint left is the `+` scratch's, where the
+  typed tail still never persists (`asked_shape` ignores `q`); that half is
+  a product call the owner has not taken (crystallize the tail, or ask),
+  and this wave deliberately did not touch it.
+- **§1's gate table**, which mapped every "the Library is not a view"
+  branch, is now a list of ordinary view gates: `$view_id$ === view.id`
+  guards the PATCH, the fence/drop/✕/edge gates need an id and have one,
+  the shelf renders the home card with Rename and no Delete (the door's
+  409 sentence is shown as it is given if it ever reaches a screen), and
+  the head's `view &&` guard now means only "is a view loaded" — with the
+  home view included.
+- Named, not implied: `docs/ui/audit_views.md` is a point-in-time report
+  and stays as written; the home view's own client rules are pinned by
+  `views.test.js` (`is_home`/`home_of`/`needs_home`/`pin_home`) and
+  `rail.test.js` (`head_of`), each shown red under a mutation, and the
+  rendering is shown — not asserted — by the pixel lane's shots.

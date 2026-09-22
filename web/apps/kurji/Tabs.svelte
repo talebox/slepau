@@ -78,7 +78,7 @@
 		view_id$.set(null);
 		question$.set(blank_question());
 		rail_open$.set(true);
-		if (room !== "room") navigate(at("new"));
+		if (room !== "room") navigate(at("/new"));
 	}
 	const toggle_rail = () => rail_open$.update((v) => !v);
 

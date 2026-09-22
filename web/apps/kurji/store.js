@@ -34,10 +34,12 @@ export const view_list$ = writable([])
 
 // ── the room's question (docs/room.md §1–§3) ───────────────────────────
 
-/** A blank question — the Library: everything you own, both wings.
- * `layout` is a shape *word* (`SHAPES`); `group` its label when the
- * word is `group-by`. The wire's `{shape, name}` object exists only at
- * the PATCH/create edge (`layout_wire`). */
+/** A blank question — everything you own, both wings. The home view is
+ * minted with exactly this (`docs/kurji.md`: `Membership::default`,
+ * flat, newest), and `+` starts from it (`docs/room.md` §1). `layout` is
+ * a shape *word* (`SHAPES`); `group` its label when the word is
+ * `group-by`. The wire's `{shape, name}` object exists only at the
+ * PATCH/create edge (`layout_wire`). */
 export const blank_question = () => ({
 	membership: empty_membership(),
 	q: "",
@@ -51,8 +53,11 @@ export const blank_question = () => ({
  * layout}`, `engine.js`'s own shape. Module-scoped so switching to Albums
  * and back keeps the narrowing; the island's unmount resets it. */
 export const question$ = writable(blank_question())
-/** The saved view the question was loaded from — `null` is the Library.
- * Deciding what an edit *means* (PATCH or nothing) hangs off this. */
+/** The saved view the question was loaded from — including the room's
+ * own, which the bare route loads by id. **`null` means exactly one
+ * thing now** (`docs/room.md` §1): the `+` scratch at `BASE/new`,
+ * nothing loaded and nothing minted. Deciding what an edit *means*
+ * (PATCH or nothing) hangs off this. */
 export const view_id$ = writable(null)
 /** Whether the rail (the builder drawer) is open — browse vs build. */
 export const rail_open$ = writable(false)

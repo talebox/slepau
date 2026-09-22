@@ -238,7 +238,7 @@
 		vt_wanted = true;
 		to_top = true;
 		shown_count = STEP;
-		navigate(at("new"));
+		navigate(at("/new"));
 	}
 
 	// ── the reactive graph (docs/room.md §3 — synchronous, every change) ─
@@ -301,10 +301,11 @@
 	$: if (snap && question) ask_settling();
 
 	// ── loop 2: persistence (800 ms, saved view only) ───────────────────
-	// `pending_q` is the exact question that scheduled the PATCH — never
-	// re-read from the store at fire time: the island's unmount (and Tabs'
-	// Library tap) blank `question$` *before* this room's teardown, and a
-	// flush that re-read it would save a blank membership over the view.
+	// (`store.js`'s `pending_q` is the exact question that scheduled it:
+	// the island's unmount — and Tabs' `+`, which nulls `view_id$` and
+	// blanks `question$` together — can blank the store *before* this
+	// room's teardown, and a flush that re-read it would save a blank
+	// membership over the view.)
 	let pending_q = null;
 	const persist = debounce_trailing(() => {
 		const q = pending_q;
@@ -325,9 +326,10 @@
 			group: q.group ?? "",
 			order: q.order ?? "newest",
 		});
-	// `$view_id$ === view.id` guards the same-flush race with Tabs'
-	// Library/+ taps: they blank the question *and* null `view_id$`
-	// together, and this must never read that blank as an edit to save.
+	// `$view_id$ === view.id` guards the same-flush race with Tabs' `+`
+	// tap: it blanks the question *and* nulls `view_id$` together (the
+	// route then follows to `BASE/new`), and this must never read that
+	// blank as an edit to save.
 	$: if (view && !gone && $view_id$ === view.id && asked_shape(question) !== saved_shape(view)) {
 		pending_q = question;
 		persist();
@@ -413,8 +415,10 @@
 		}
 	}
 
-	/** Home within the room: a view reloads its saved question (dropping
-	 * the transient narrowing and the tail), the Library goes blank. */
+	/** Home within the room: a loaded view reloads its *stored* question
+	 * (dropping the transient narrowing and the tail) — the home view
+	 * included, which is how "everything" comes back after a narrowing
+	 * (`docs/room.md` §1). The gesture writes nothing. */
 	function home() {
 		vt_wanted = true;
 		to_top = true;
@@ -806,7 +810,7 @@
 	// ── drop-to-fence (ViewPage's semantics, saved view only) ───────────
 	let dragging = 0;
 	function dragenter(ev) {
-		if (!view) return; // the Library: the island's body-drop uploads
+		if (!view) return; // the `+` scratch: the island's body-drop uploads
 		if (ev.dataTransfer?.types?.includes("Files")) {
 			ev.stopPropagation();
 			dragging++;

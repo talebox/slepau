@@ -49,12 +49,14 @@ import {
 	detent_row,
 	dimension_of,
 	filter_key,
+	filter_label,
 	filter_min,
 	filter_name,
 	filters_in,
 	filters_of,
 	find_filter,
 	inventory_line,
+	is_blank_membership,
 	is_scored_type,
 	is_word_filter,
 	kind_word,
@@ -619,6 +621,39 @@ export function sentence_of(membership, filter_label) {
 	if (without.length) said.push(`not ${without.join(", ")}`)
 	for (const path of membership?.folders ?? []) said.push(path)
 	return said.length ? said.join(" · ") : "everything"
+}
+
+/**
+ * The room's one quiet head line — the browse split's `<p class="quiet-line">`
+ * and the phone's field bar (`Room.svelte`).
+ *
+ * `dirty` is the caller's own comparison of the question on screen against
+ * the record it was loaded from — the same one the persistence loop makes
+ * (`asked_shape(question) !== saved_shape(view)`, plus a typed tail, which
+ * never persists) — so the line and the PATCH can never disagree about what
+ * is saved. **This is the rule `docs/ui/audit_views.md`'s K1 was about**
+ * ("the Library could never say `narrowed — not saved`"): now the home view
+ * is an ordinary view with a record to compare against, and every saved
+ * view — the home view included — says it while its edit is still in the
+ * air.
+ *
+ * - a **saved view**, dirty: `{name} · narrowed — not saved · {n}`;
+ * - a **saved view**, settled: its own sentence · the count;
+ * - the **`+` scratch** (`view` null, `docs/room.md` §1), blank: silent —
+ *   nothing is being asked yet, and the rail's name field is the whole
+ *   message (name it to keep it);
+ * - the **`+` scratch**, narrowed: the sentence (and the typed tail) ·
+ *   count. It never says "not saved": there is no record to save it to,
+ *   and naming it is the mint.
+ */
+export function head_of(view, question, count, dirty = false) {
+	const blank = !question?.q && is_blank_membership(question?.membership)
+	if (!view && blank) return ""
+	const n = count_word(count)
+	if (view && dirty) return `${view.name} · narrowed — not saved · ${n}`
+	if (view) return `${sentence_of(question.membership, filter_label)} · ${n}`
+	const s = sentence_of(question.membership, filter_label)
+	return `${question.q ? `${s} · “${question.q}”` : s} · ${n}`
 }
 
 /**

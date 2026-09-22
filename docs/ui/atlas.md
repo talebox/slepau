@@ -152,6 +152,7 @@ Routes:
 - `BASE/attic/*rest` → Attic
 - `BASE/albums/*rest` → Albums
 - `BASE/views/*rest` → Views
+- `BASE/new` → Room
 - `BASE/v/:id` → Room
 - `BASE` → Room
 
@@ -177,11 +178,11 @@ Always on (root + everything every screen drags in):
 **Views** — `BASE/views/*rest`
 - Views.svelte — socket: `views`
 
-**Room** — `BASE/v/:id`, `BASE`
-- Room.svelte — http: `POST /kurji/kurji` · links: `BASE`
+**Room** — `BASE/new`, `BASE/v/:id`, `BASE`
+- Room.svelte — socket: `views` · http: `POST /kurji/kurji` · links: `BASE/new`
 
 Shared by several screens:
-- Tabs.svelte — socket: `views` · links: `BASE`
+- Tabs.svelte — socket: `views` · links: `BASE`, `BASE/new`
 - albums.js — http: `POST /chunk/search`, `GET /chunk/chunks/{id}`, `GET /chunk/chunks/{candidate}`, `PUT /chunk/chunks`
 
 ## login

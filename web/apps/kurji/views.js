@@ -36,6 +36,53 @@ export const is_fresh_untouched = (view) =>
 	is_blank_membership(view.membership) &&
 	shape_of(view.layout) === "flat"
 
+// ── the room's own view — the listing's `root` ────────────────────────────
+
+/**
+ * Every owner's list carries **exactly one** view with `root: true`
+ * (`slepau/kurji/src/db/views.rs`'s `View::root`, minted on the next
+ * views ask for every owner — `docs/room.md` §1). It is `library` at
+ * birth (blank membership, flat, newest), the person may rename and
+ * narrow it like any other, and the door refuses to delete it
+ * (`HOME_VIEW_STAYS`). **The marker is the only identifier.**
+ *
+ * Not the name: names are not unique (`View::create_view` only trims), so
+ * a person's own view may be called `library` too. Not `created` either:
+ * a tie is possible. Anything that reads a listing into "the home view"
+ * reads this.
+ */
+export const is_home = (view) => view?.root === true
+
+/** The home view of a listing, or `undefined` — a listing that hasn't
+ * arrived, and one that hasn't got a home view, both answer
+ * `undefined`. The caller **re-asks** (`needs_home`); nothing promotes a
+ * view and nothing invents one. */
+export const home_of = (list) => (Array.isArray(list) ? list.find(is_home) : undefined)
+
+/** A listing from a box that hasn't minted the home view yet. The
+ * contract promises exactly one, so this is "ask again" — never "use the
+ * first view", never "call it the home view". An absent listing (nothing
+ * has answered) is *not* this: there is nothing yet to re-ask about. */
+export const needs_home = (list) => Array.isArray(list) && !list.some(is_home)
+
+/**
+ * The tab row's own split: the home view first, every other view after it
+ * in the server's own `created` order, and the home view **never in
+ * both** — a row drawn as "home, then every view by name" would show it
+ * twice, once where it is pinned and once wherever `created` put it (the
+ * home view is the newest on a migrated box, so last). Same seam the
+ * shelf uses to keep the home card's delete control off it.
+ *
+ * `{home, rest}` — `home` is `undefined` for a listing that hasn't got
+ * one (`needs_home` is then the caller's business, not this one's). Pure,
+ * so `views.test.js` holds the row's shape without a DOM.
+ */
+export const pin_home = (list) => {
+	const rows = Array.isArray(list) ? list : []
+	const home = rows.find(is_home)
+	return { home, rest: home ? rows.filter((v) => v !== home) : rows }
+}
+
 // ── the record's shapes, in the corpus's own vocabulary ──────────────────
 
 /** The filter groups, one level of nesting, three words each

@@ -68,6 +68,10 @@ import {
 	fence_body,
 	FENCE_VERBS,
 	SHAPES,
+	is_home,
+	home_of,
+	needs_home,
+	pin_home,
 } from "./views.js"
 
 // ── membership editing ────────────────────────────────────────────────────
@@ -1122,4 +1126,60 @@ test("out beats in — subtraction is applied after the union", () => {
 		apply_fence(["fabab"], { in: ["babab"], out: ["babab"] }, fence_snap()),
 		["fabab"],
 	)
+})
+
+// ── the room's own view — the listing's `root` ───────────────────────────
+// Every owner's list carries exactly one view with `root: true`
+// (`docs/room.md` §1; `slepau/kurji/src/db/views.rs`'s `View::root`). What
+// the tab row and the shelf do with it is `pin_home`'s: **the marker is
+// the only identifier** — names are not unique (`View::create_view` only
+// trims) and `created` ties are possible, so nothing here may match on a
+// name or on an order.
+
+test("the home view is the one the marker names — never a name", () => {
+	// A person's own view may be called `library` too: the marker, not the
+	// word, tells the two apart.
+	const list = [
+		{ id: "one", name: "library" },
+		{ id: "two", name: "yesterday", root: true },
+	]
+	assert.equal(is_home(home_of(list)), true)
+	assert.equal(home_of(list).id, "two")
+	// `created` ties are possible, so no sort, no "first", no "newest".
+	assert.equal(
+		home_of([{ id: "a" }, { id: "b", root: true }, { id: "c" }]).id,
+		"b",
+	)
+	assert.equal(is_home({ id: "a", name: "library" }), false, "absent means false")
+})
+
+test("a listing without a home view says so — re-ask, never invent", () => {
+	assert.equal(needs_home([{ id: "a" }, { id: "b" }]), true)
+	assert.equal(needs_home([]), true, "a box that names no views has named no home view")
+	assert.equal(needs_home([{ id: "a", root: true }]), false)
+	// Absent is "nothing has answered yet", which is not a listing at all —
+	// there is nothing to re-ask about, and nothing to promote either.
+	assert.equal(needs_home(undefined), false)
+	assert.equal(home_of(undefined), undefined)
+})
+
+test("pin_home puts the room's own view first and takes it out of the rest", () => {
+	const home = { id: "h", name: "library", root: true }
+	const a = { id: "a", name: "timeline" }
+	const b = { id: "b", name: "added by hand" }
+	// The server sorts by `created` ascending and a migrated box's home view
+	// is the newest — so the listing alone would draw it last, and a row
+	// drawn as "home, then every view by name" would draw it twice.
+	const { home: pinned, rest } = pin_home([a, b, home])
+	assert.equal(pinned, home)
+	assert.deepEqual(rest.map((v) => v.id), ["a", "b"])
+	assert.deepEqual([pinned, ...rest].map((v) => v.id), ["h", "a", "b"])
+})
+
+test("pin_home never promotes a view when there is no marker", () => {
+	const rows = [{ id: "a" }, { id: "b" }]
+	const { home, rest } = pin_home(rows)
+	assert.equal(home, undefined, "no marker, no home — the caller re-asks")
+	assert.deepEqual(rest, rows, "and nothing was moved out of the row")
+	assert.deepEqual(pin_home(undefined), { home: undefined, rest: [] })
 })

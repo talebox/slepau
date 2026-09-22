@@ -176,11 +176,17 @@ shell, and writes, per checkpoint per size:
 
 beside a `measurements.json` — `scrollWidth` vs `clientWidth` for the page
 and the bounding rect, computed type and overflow of every control the
-checkpoint names, so "`clear` is inside the rail's box" is a number, not an
-opinion, plus the correlation bar's own shape (twenty cell densities, every
-`tick` with its lift/kept state, the cut's fraction) so the two families are
-countable. The `kurji-room` flow shoots `browse`, `rail`, `typed` and `bar`
-(and `field`, ≤56em); `--sizes 1100x800` adds the width where the rail is at
+checkpoint names (an `<input>`'s `value` included: the rail's name field
+reading `library` rather than an empty box is a number here), the tab row
+(read in DOM order: each tab's text, whether it is the active one, and
+where a link goes — so "the first tab reads `library`, once" is countable),
+the shelf's cards (title and the controls each wears — the room's own
+view's card has Rename and no Delete), so "`clear` is inside the rail's box"
+is a number, not an opinion, plus the correlation bar's own shape (twenty
+cell densities, every `tick` with its lift/kept state, the cut's fraction)
+so the two families are countable. The `kurji-room` flow shoots `browse`,
+`rail`, `typed` and `bar`, then `field` (≤56em) and `shelf`;
+`--sizes 1100x800` adds the width where the rail is at
 its narrowest, which 1600 alone never tests. **What still does not exist**,
 in the order it lands: layout-fact assertions (a lane that fails on
 `clear.right > rail.right`), baselines (the pixel-diff question from the
@@ -203,7 +209,7 @@ trio, and a lane that wants the librarian says so once.
 and runnable by hand against any stack — lands the lane's corpus through
 kurji's own upload door (`POST /kurji/kurji`, the door a browser's drop
 speaks; the arrival is `drop`, so the records are `on_the_counter` and the
-Library draws them), then waits for lanli's sweep to judge and vectorise
+room's own view draws them), then waits for lanli's sweep to judge and vectorise
 them (`GET /lanli/stats`), and refuses a corpus whose word has no scored
 members: the checkpoints after that would show an empty bar and prove
 nothing. Nothing is written to a database, a spine or a media folder — if

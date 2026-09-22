@@ -263,15 +263,15 @@ function kill_service(dir, name) {
  */
 async function drive_refused(page, size, shoot) {
 	await page.set_viewport(size)
-	const missing = `${BASE}${ROOM}/v/nosuchview`
+	// Four quints — a well-formed id (`common/src/proquint.rs`) that belongs
+	// to nobody. An id that doesn't *parse* is a 400, not a 404, and those
+	// are two different screens.
+	const missing = `${BASE}${ROOM}/v/babad_babad_babad_babad`
 
 	if (!door_dead) {
 		// A live door, a view that isn't there: gone, and nothing else.
 		await page.goto(missing)
-		await page.waitFor(
-			`document.querySelector(".main .tip")?.textContent?.includes("gone")`,
-			"a live door's own 404 (the gone tip)"
-		)
+		await wait_for(page, `document.querySelector(".main .tip")?.textContent?.includes("gone")`, "a live door's own 404 (the gone tip)")
 		await page.settle()
 		await shoot("view-gone", size)
 
@@ -284,30 +284,32 @@ async function drive_refused(page, size, shoot) {
 	// The same view id, the same room: the read failed, so the screen must
 	// say the view is still there rather than claim it was deleted.
 	await page.goto(missing)
-	await page.waitFor(
-		`document.querySelector(".main .tip")?.textContent?.includes("Couldn't load this view")`,
-		"the refused view tip"
-	)
+	await wait_for(page, `document.querySelector(".main .tip")?.textContent?.includes("Couldn't load this view")`, "the refused view tip")
 	await page.settle()
 	await shoot("view-refused", size)
 
 	// The library's own pull, with nothing on screen to fall back on.
 	await page.goto(BASE + ROOM)
-	await page.waitFor(
-		`document.querySelector(".main .tip")?.textContent?.includes("Couldn't load the library")`,
-		"the refused pull tip"
-	)
+	await wait_for(page, `document.querySelector(".main .tip")?.textContent?.includes("Couldn't load the library")`, "the refused pull tip")
 	await page.settle()
 	await shoot("pull-refused", size)
 
 	// The shelf: the same sentence over dash counts, never `…` forever.
 	await page.goto(`${BASE}${ROOM}/views`)
-	await page.waitFor(
-		`document.querySelector(".main .tip")?.textContent?.includes("Couldn't load the library")`,
-		"the shelf's refused pull tip"
-	)
+	await wait_for(page, `document.querySelector(".main .tip")?.textContent?.includes("Couldn't load the library")`, "the shelf's refused pull tip")
 	await page.settle()
 	await shoot("shelf-refused", size)
+}
+
+/** A checkpoint's wait, with the page's own words on a timeout — a flow that
+ * didn't reach its state is otherwise a bare "false" and a stack of frames. */
+async function wait_for(page, expression, what) {
+	try {
+		await page.waitFor(expression, what)
+	} catch (e) {
+		const seen = await page.eval(`document.body.innerText.slice(0, 600)`).catch(() => "(no body)")
+		throw new Error(`${e.message}\n--- what the page said:\n${seen}`)
+	}
 }
 
 // ── the stack, and the login ────────────────────────────────────────────

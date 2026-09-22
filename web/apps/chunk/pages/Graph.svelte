@@ -16,7 +16,9 @@
 	let nodes = [],
 		parents = [root];
 	$: view$ = db.subscribeTo(CHUNK.view_graph(id || null), {
-		init: null,
+		// `null`, not `[]`: `nodes_flat` draws nothing until the graph answers,
+		// and `nodes = []` above is the same "nothing yet".
+		init_with: null,
 	});
 
 	$: {

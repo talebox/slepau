@@ -16,12 +16,14 @@
 	import { actions, db } from "../store";
 	import { debounce, debounce_clear } from "@utils/timeout";
 	import notifications from "@stores/notifications";
+	import { report } from "@stores/chrome";
 	import { setStatus } from "@stores/status";
 	import {
 		candidates,
 		descendants_of,
 		fields_of,
 		patch_of,
+		rejection_of,
 		same_fields,
 		titles_of,
 	} from "../pages/fields.js";
@@ -44,7 +46,7 @@
 	$: if (id) db.maybe_request_update(CHUNK.note(id));
 
 	/** `views/notes`: the picker's first list — cached, so it works offline */
-	const notes$ = db.subscribeTo(CHUNK.view_notes, { init: [] });
+	const notes$ = db.subscribeTo(CHUNK.view_notes, { init_with: [] });
 	/** The graph around this note: what hangs off it, for "around me" */
 	$: around$ = id ? db.subscribeTo(CHUNK.view_graph(id)) : undefined;
 	$: around = id ? descendants_of($around$) : [];
@@ -168,13 +170,20 @@
 	 * at. The reply is the ordinary write path's — an `Ok`, or a sentence
 	 * from the server — and the base is what makes a save that raced another
 	 * writer a conflict copy instead of a silent overwrite.
+	 *
+	 * `report` is the chrome's tick (`docs/ui/chrome.md`, "The tick
+	 * contract"): every HTTP write gets it inside `fetchE`, but this one goes
+	 * over the socket, which has no such door — the same reason the raw
+	 * editor wraps its own save (`Edit.svelte`).
 	 */
 	function save(on_success) {
 		if (!id || !dirty()) return on_success?.();
 		const sent = fields;
 		const patch = patch_of(sent, base);
 		setStatus(
-			db.send_promise({ resource: CHUNK.patch(id), value: JSON.stringify(patch) }),
+			report(
+				db.send_promise({ resource: CHUNK.patch(id), value: JSON.stringify(patch) }),
+			),
 		).then(
 			() => {
 				retried = false;
@@ -184,27 +193,56 @@
 				on_success?.();
 			},
 			([reason]) => {
-				// A save with no base against a note that *is* here is refused
-				// (`Patch::apply`), and the one way that happens to a fresh
-				// editor is our own create landing between the keystroke and
-				// this save. One re-read decides: if the fields that come back
-				// are the ones we sent, nothing has moved and the write is
-				// ours to make; if they aren't, the server's sentence stands
-				// and nothing is overwritten.
-				if (retried || !/base/i.test(String(reason ?? ""))) return refuse(reason);
-				retried = true;
-				base = undefined;
-				db.send_promise({ resource: CHUNK.note(id) }).then(
-					([v]) => {
-						if (typeof v?.value_hash === "string" && same_fields(fields_of(v), sent)) {
-							base = v.value_hash;
-							return save(on_success);
-						}
-						refuse(reason);
-					},
-					() => refuse(reason),
-				);
+				// What the rejection means is one rule, shared with the raw
+				// editor's save (`pages/autosave.js`): the socket's own give-up
+				// is not the server saying no, so the fields stay and the save
+				// goes again. A refusal is the server's sentence, and one of
+				// them can be ours: a save with no base against a note that
+				// *is* here (`Patch::apply`), which to a fresh editor is our own
+				// create landing between the keystroke and this save. One
+				// re-read decides: if the fields that come back are the ones we
+				// sent, nothing has moved and the write is ours to make; if they
+				// aren't, the server's sentence stands and nothing is
+				// overwritten.
+				const verdict = rejection_of(reason, { retried });
+				if (verdict === "resend") return retry_save(on_success);
+				if (verdict === "reread") {
+					retried = true;
+					base = undefined;
+					return db.send_promise({ resource: CHUNK.note(id) }).then(
+						([v]) => {
+							if (typeof v?.value_hash === "string" && same_fields(fields_of(v), sent)) {
+								base = v.value_hash;
+								return save(on_success);
+							}
+							refuse(reason);
+						},
+						() => refuse(reason),
+					);
+				}
+				refuse(reason);
 			},
+		);
+	}
+
+	/** How long a save the socket gave up on waits before going again */
+	const RETRY_MS = 3000;
+
+	/**
+	 * A save the socket gave up on is retried, not reported (`Edit.svelte`'s
+	 * `retry`): while the socket says it is down, sending would only queue
+	 * into the outage and time out again (WEB-2), so wait it out and look
+	 * again. Keyed apart from the autosave, so a keystroke and a retry never
+	 * replace each other.
+	 */
+	function retry_save(on_success) {
+		debounce(
+			() => {
+				if (db.status) return retry_save(on_success);
+				save(on_success);
+			},
+			RETRY_MS,
+			`fields-retry:${id}`,
 		);
 	}
 
@@ -220,6 +258,7 @@
 		debounce(() => save(), AUTOSAVE_MS, `fields:${id}`);
 	}
 	onDestroy(() => debounce_clear(`fields:${id}`));
+	onDestroy(() => debounce_clear(`fields-retry:${id}`));
 
 	/** Save now: a close, a route change, the last word before leaving */
 	export function flush(on_success) {

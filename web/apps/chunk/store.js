@@ -13,6 +13,7 @@ import notifications from "@stores/notifications"
 import media from "@stores/media"
 import { SECONDS } from "/common/utils/utils"
 import { receipt_of, receipts_add, restore_path } from "./pages/history.js"
+import { is_transient } from "./pages/autosave.js"
 
 class ChunkDB extends SocketDB {
 	constructor() {
@@ -301,12 +302,17 @@ export const actions = {
 		 * those.
 		 *
 		 * The set of notes can't know the note until it lands, so the fields the
-		 * create was made with ride `draft$`: the editor opens on them right
-		 * away, and the view replaces them when the box answers.
+		 * create was made with ride `draft$`, and `editing_id$` names it **now**:
+		 * the editor opens on those fields at once, and the view replaces them
+		 * when the box answers. The reply is the box catching up, not the note
+		 * beginning (`docs/offline.md`, "Creates — client-minted, journaled");
+		 * waiting for it first is what made a create against a box the socket
+		 * can't reach do nothing at all (audit C4).
 		 */
 		new: ({ title = "New Chunk", body = "", parents = [] } = {}) => {
 			const id = mint_id()
 			draft$.set({ id, fields: { title, body, parents } })
+			editing_id$.set(id)
 			return setStatus(
 				report(
 					db.send_promise({
@@ -315,13 +321,22 @@ export const actions = {
 					}),
 				).then(
 					() => {
-						editing_id$.set(id)
 						db.maybe_request_views()
 						return id
 					},
 					([e]) => {
-						// Nothing was made, so there is nothing to open
-						draft$.set(undefined)
+						// **The words stay.** The editor is already open on them, and a
+						// rejection is no licence to destroy them (`pages/autosave.js`'s
+						// rule, one door over): a give-up may still land, and the field
+						// editor's own save is the retry — a patch with no base is a
+						// birth. A refusal means this note was not made, and the card
+						// says which of the two it was.
+						notifications.addError({
+							id: "create",
+							value: is_transient(e)
+								? `Not saved — ${e ?? "the box said no"}`
+								: `Couldn't make the note — ${e ?? "the box said no"}`,
+						})
 						return Promise.reject(e ?? "Couldn't make the note")
 					},
 				)

@@ -20,7 +20,9 @@
 	let nodes = undefined,
 		parents = [root];
 	$: view$ = db.subscribeTo(CHUNK.view_well(id || null), {
-		init: null,
+		// `null`, not `[]`: the `{#if nodes}` guard below is what keeps "No
+		// chunks here" off the screen until the box has answered.
+		init_with: null,
 	});
 
 	$: {

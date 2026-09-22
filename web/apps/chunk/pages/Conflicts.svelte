@@ -22,6 +22,7 @@
 	import Confirm from "@comps/Confirm.svelte";
 	import Receipts from "../comps/Receipts.svelte";
 	import notifications from "@stores/notifications";
+	import { report } from "@stores/chrome";
 	import { setStatus } from "@stores/status";
 	import { change_line, fold_diff, line_diff } from "./history.js";
 	import {
@@ -126,10 +127,12 @@
 					);
 				}
 				return setStatus(
-					db.send_promise({
-						resource: CHUNK.patch(group.original),
-						value: JSON.stringify(patch),
-					}),
+					report(
+						db.send_promise({
+							resource: CHUNK.patch(group.original),
+							value: JSON.stringify(patch),
+						}),
+					),
 				).then(() => discard(group));
 			})
 			.then(

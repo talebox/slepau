@@ -11,7 +11,7 @@ import {
 	run_notice,
 	runs_index,
 	runs_news,
-	RUN_NEWS_MS,
+	RUN_NEWS_SECS,
 	RUN_TIMEOUT_MS,
 	title_of,
 } from "./ingest.js"
@@ -113,7 +113,7 @@ test("a run the card never saw is news only while it is still live", () => {
 	// "live" and the card came back empty on every reload (owner, 2026-09-23)
 	const crossing = ROW({ crossing: 3, last: 0 })
 	const fresh = ROW({ run: "ingest_fresh_x9y8z7", crossing: 0, last: now - 30 })
-	const stale = ROW({ run: "ingest_stale_x9y8z7", crossing: 0, last: now - RUN_NEWS_MS - 1 })
+	const stale = ROW({ run: "ingest_stale_x9y8z7", crossing: 0, last: now - RUN_NEWS_SECS - 1 })
 	assert.deepEqual(
 		runs_news(seen(), page(crossing, fresh, stale), now).map((r) => r.run),
 		[fresh.run],
@@ -131,6 +131,32 @@ test("a run the card never saw is news only while it is still live", () => {
 		runs_news(before, page(ROW({ crossing: 1199 })), 2_000).map((r) => r.crossing),
 		[1199],
 		"an update is news by its own numbers, however old the run",
+	)
+})
+
+test("the window is seconds, not milliseconds: real epoch stamps decide", () => {
+	// The magnitudes `Index.svelte` really passes: `now_secs()` and the row's
+	// own `first`/`last` are unix seconds (`docs/ingest_status.md` §5), never
+	// milliseconds. Read as milliseconds the window was 33 h — wider than the
+	// box's 24 h run view — and every listed run carded on every reload (the
+	// owner's report). The owner's box showed ages 3037 s, 8135 s and 9781 s.
+	const now = 1_790_120_360
+	assert.equal(RUN_NEWS_SECS, 120, "two minutes, in the unit the wire uses")
+	const old = ROW({ run: "ingest_old_x9y8z7", crossing: 0, last: 1_790_117_323 })
+	const fresh = ROW({ run: "ingest_fresh_x9y8z7", crossing: 0, last: now - 30 })
+	assert.equal(now - old.last, 3037, "50 minutes: the age the owner's box showed")
+	assert.deepEqual(
+		runs_news(seen(), page(old, fresh), now).map((r) => r.run),
+		[fresh.run],
+		"50 minutes old is not news; 30 seconds is",
+	)
+	// …and a run whose numbers moved is news by its own numbers, whatever age:
+	// the window is the first-sight test only
+	const before = seen(old)
+	assert.deepEqual(
+		runs_news(before, page(ROW({ ...old, files: old.files + 1 })), now).map((r) => r.run),
+		[old.run],
+		"an update is news however old the run",
 	)
 })
 

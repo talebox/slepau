@@ -26,9 +26,13 @@ export const RUN_TIMEOUT_MS = 60_000
  * everything shows a dot, not a bubble. A run with records still crossing is
  * live whatever the clock; this is for the run whose last record landed
  * before the page even opened, so a room opened onto yesterday's finished run
- * does not pull a card out of nothing. Two minutes: wider than the pull's own
- * 2 s coalescing window, narrow enough that a finished run is not news. */
-export const RUN_NEWS_MS = 120_000
+ * does not pull a card out of nothing. Two minutes — **in unix seconds**,
+ * the unit of `r.last` and `now` (`Index.svelte`'s `now_secs`, the row's own
+ * stamps, the Rust fold's `RUN_WINDOW_SECS`): wider than the pull's own 2 s
+ * coalescing window, narrow enough that a finished run is not news. (A
+ * milliseconds value here was 33 h — wider than the box's whole 24 h run
+ * view, so every listed run carded on every reload.) */
+export const RUN_NEWS_SECS = 120
 
 // ── the run view ───────────────────────────────────────────────────────────
 
@@ -83,13 +87,15 @@ const MOVED = ["files", "crossing", "bytes", "first", "last", "plan_files", "pla
 const same_run = (a, b) => MOVED.every((k) => a?.[k] === b?.[k])
 
 /** Whether a run the card has not seen before is still live enough to be
- * news: its newest record landed inside `RUN_NEWS_MS`. **A crossing count
+ * news: its newest record landed inside `RUN_NEWS_SECS` seconds — the same
+ * unit as `r.last` and `now`, so the age is a subtraction, no conversion.
+ * **A crossing count
  * alone is not liveness.** A killed ingest leaves its records nameless
  * forever, so `crossing > 0` resurrected those runs' cards on every reload —
  * an "empty ingestion" with no plan to fill either lane (owner,
  * 2026-09-23). Crossing still keeps a card alive once the run has moved:
  * an update is news by its own numbers, never by this first-sight test. */
-const still_live = (r, now) => r.last != null && now != null && now - r.last <= RUN_NEWS_MS
+const still_live = (r, now) => r.last != null && now != null && now - r.last <= RUN_NEWS_SECS
 
 /** Which rows on this page are **news**: a run the last look never saw (and
  * still live), or a run whose own numbers moved since. `seen` is the last

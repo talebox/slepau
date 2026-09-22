@@ -56,7 +56,10 @@
 		thumb_href,
 		thumb_missed,
 		wants_thumb,
+		walk_failure,
 	} from "./attic";
+	// The refused-read distinction is `views.js`'s own rule, spelled once
+	import { load_state } from "./views";
 
 	/** The walk, from the route's splat (`attic/*rest`, `/machines` aliased), names joined by `/`.
 	 * (The Route also passes `location`; like `All`, we don't declare it —
@@ -67,7 +70,10 @@
 		more = false;
 	let loading = true,
 		loading_more = false,
-		error = "";
+		error = "",
+		/** Whether asking again can change the answer (`walk_failure`): a
+		 * refused door earns the button, a path that names nothing does not. */
+		retry = false;
 	let dir_id = "root";
 	let scroller;
 	/** Answers landing after another walk started are dropped. */
@@ -152,6 +158,7 @@
 		loading = true;
 		loading_more = false;
 		error = "";
+		retry = false;
 		entries = [];
 		more = false;
 		preview = null;
@@ -168,7 +175,11 @@
 			if (s !== stamp) return;
 			// The home before any ingest has no hosts/ room to walk into —
 			// that 404 is an empty attic (the dacru hint below), not an error.
-			if (segments.length || !String(e).startsWith("404")) error = String(e);
+			const no_room_yet = !segments.length && load_state(e) === "gone";
+			// Otherwise: a miss is the room's own sentence and carries no
+			// retry; a refused door keeps the button that can change it
+			// (`walk_failure` is that rule).
+			if (!no_room_yet) ({ line: error, retry } = walk_failure(e, segments));
 		}
 		if (s === stamp) loading = false;
 	}
@@ -177,6 +188,7 @@
 		if (loading_more || !more) return;
 		loading_more = true;
 		error = "";
+		retry = false;
 		const s = stamp;
 		try {
 			const page = await get_json(
@@ -188,7 +200,10 @@
 			seed(doors, entries);
 		} catch (e) {
 			if (s !== stamp) return;
-			error = String(e);
+			({ line: error, retry } = walk_failure(e, segments));
+			// A folder that is gone has no more pages to offer: drop the
+			// button that could only ask the same unanswerable question.
+			if (!retry) more = false;
 		}
 		if (s === stamp) loading_more = false;
 	}
@@ -260,7 +275,9 @@
 	{:else if error && !entries.length}
 		<div class="tip fc">
 			<span>{error}</span>
-			<button on:click={() => load(doors)}>Try again</button>
+			{#if retry}
+				<button on:click={() => load(doors)}>Try again</button>
+			{/if}
 		</div>
 	{:else if !entries.length}
 		{#if segments.length <= 1}
@@ -346,7 +363,9 @@
 		{#if error}
 			<div class="hint err">
 				<span>{error}</span>
-				<button on:click={load_more}>Try again</button>
+				{#if retry}
+					<button on:click={load_more}>Try again</button>
+				{/if}
 			</div>
 		{/if}
 	{/if}

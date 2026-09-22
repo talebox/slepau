@@ -75,6 +75,13 @@ export function parse_album(value) {
 export const is_album = (value) => parse_album(value) != null
 
 /**
+ * The name an album gets when nobody gave one — `clean_title`'s fallback,
+ * and the name the room's own naming dialog opens with (`Room.svelte`),
+ * so the field's default and the saved title cannot drift.
+ */
+export const ALBUM_FALLBACK = "New album"
+
+/**
  * A title that survives as the note's first line: no newlines, and none
  * of the characters the title syntax reads as structure (`=`, `>` — a
  * stray `->` would file the album under a parent).
@@ -85,7 +92,7 @@ const clean_title = (title) =>
 		.replace(/[\n=>]+/g, " ")
 		.replace(/\s+/g, " ")
 		.trim()
-		.replace(/[-\s]+$/, "") || "New album"
+		.replace(/[-\s]+$/, "") || ALBUM_FALLBACK
 
 /** `title + ids` → the note value the "New album" flow saves. */
 export function build_album(title, ids = []) {

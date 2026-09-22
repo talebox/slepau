@@ -3,6 +3,7 @@ import assert from "node:assert"
 import {
 	MARKER,
 	ALBUMS_PATH,
+	ALBUM_FALLBACK,
 	album_path,
 	embeds_of,
 	parse_album,
@@ -69,9 +70,13 @@ test("a title can't break the note's first line, or link it anywhere", () => {
 		parse_album(`# Lake -> ${A}\n${MARKER}\n\n(media/${B})`).title,
 		"Lake"
 	)
-	// An empty title still makes a note someone can find
+	// An empty title still makes a note someone can find — the room's
+	// dialog opens on this same constant, so a cleared field and a
+	// cancelled prompt answer with one name
 	assert.equal(parse_album(build_album("", [A])).title, "New album")
 	assert.equal(parse_album(build_album("  \n ", [A])).title, "New album")
+	assert.equal(ALBUM_FALLBACK, "New album")
+	assert.equal(parse_album(build_album(ALBUM_FALLBACK, [A])).title, ALBUM_FALLBACK)
 })
 
 test("a fresh id speaks proquint, underscore and all", () => {

@@ -15,6 +15,7 @@ import {
 	kind_of,
 	poster_q,
 	poster_url,
+	scrub_note,
 	sprite_interval,
 	sprite_tiles,
 	srcset_for,
@@ -160,4 +161,25 @@ test("poster_q asks each kind for a key the box pre-warms", () => {
 		undefined,
 		"the image ladder is not a video's"
 	)
+})
+
+test("the scrub strip says why it has no previews, and only then", () => {
+	// Previews to give: the strip is its normal self
+	assert.equal(scrub_note({ duration: 12 }), "")
+	assert.equal(scrub_note({ duration: 12, failed: false }), "")
+
+	// A sheet the door wouldn't build: the bar stays, and still seeks
+	assert.equal(
+		scrub_note({ duration: 12, failed: true }),
+		"Scrub previews couldn't be built — the bar still seeks."
+	)
+
+	// No known length (the probe hasn't answered, or the record has none):
+	// the reason is the sheet's own input, and no false promise of seeking
+	const no_length = "No length known yet — nothing to build previews from."
+	assert.equal(scrub_note({ duration: 0 }), no_length)
+	assert.equal(scrub_note({}), no_length)
+	assert.equal(scrub_note(), no_length)
+	// …and it outranks a failed sheet, which has nothing to have failed on
+	assert.equal(scrub_note({ duration: 0, failed: true }), no_length)
 })

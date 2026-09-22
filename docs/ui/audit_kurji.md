@@ -75,23 +75,30 @@ thumb door use `ss=1` (`slepau/kurji/src/db/mod.rs:523-527`,
 policy gained that gallery rung (`500_2&ss=1`), so the tile is warm and never a
 frame 0; every poster ask reads the one function now — `docs/room.md` §7)*;
 the Attic prints the door's own "Nothing there." with a retry that cannot work
-(`Attic.svelte:171,191`, `slepau/kurji/src/attic.rs:138`) *(reviewed
-2026-09-22, not taken: the honest version is a sentence of the room's own where
-the door's 404 now shows, and no retry — a lane-3 branch with no pure seam to
-hold it)*; `tree.js:355` calls cells spilled past `MAX_BOXES` "from the smaller
-folders" (`tree.js:46,256,320-329`) *(fixed 2026-09-22: the sentence now names
+(`Attic.svelte:171,191`, `slepau/kurji/src/attic.rs:138`) *(fixed 2026-09-22:
+`attic.js` gained the pure `walk_failure` — it reads the 404 through
+`views.js`'s `load_state` and answers the room's own sentence ("This folder is
+gone — it may have been moved or removed.") with no retry, where a refused
+door keeps `load_line` and the button that can change it; `attic.test.js`
+holds the rule, the rendered sentence (as ever) lane 3's)*; `tree.js:355`
+calls cells spilled past `MAX_BOXES` "from the smaller folders"
+(`tree.js:46,256,320-329`) *(fixed 2026-09-22: the sentence now names
 the mechanism — "from the folders that didn't earn a box", the code's own
 phrase for both reasons (past the cap, or under `FOLD_UNDER`);
 `tree.test.js` holds both cases)*; `InlineMedia.svelte:24-29` never lazy-loads
 *(reviewed 2026-09-22, stays: the tile is eager on purpose — `Resolve.svelte`
 latches on its `ready` inside `RESOLVE_MS`, so a below-the-fold embed's lazy
 `load` would land after the bound and turn the picture into a link)*;
-`Scrub.svelte:52-58` drops the whole bar without a word *(reviewed 2026-09-22,
-not taken: the strip is a preview of a preview — the video and its own controls
-stay — so the absence is honest only with a word in its place, and those words
-belong to a wave that owns the lightbox's sentences)*; `Room.svelte:668` is
-the only native `prompt()` in `web/` *(not taken: a real dialog is not a
-one-liner — the list stopped being one-liners there)*.
+`Scrub.svelte:52-58` drops the whole bar without a word *(fixed 2026-09-22:
+the bar stays in every state and says why — `media.js`'s pure `scrub_note`
+names a sheet that wouldn't build ("Scrub previews couldn't be built — the
+bar still seeks.") and a length the probe hasn't given yet ("No length known
+yet — nothing to build previews from."); `media.test.js` holds both)*;
+`Room.svelte:668` is the only native `prompt()` in `web/` *(fixed 2026-09-22:
+the album's name is asked by the room's own `Modal` — a field that opens
+focused with `albums.js`'s `ALBUM_FALLBACK` whole, Enter makes the album, Esc
+or Cancel keeps the selection; `albums.test.js` holds the field's default to
+the title `build_album` saves, the control itself (as ever) lane 3's)*.
 
 ## 3. The top five, in full
 

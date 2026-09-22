@@ -36,12 +36,27 @@
  * The sizes default to 1600x1000 and 390x844 (`--sizes` overrides); the flow
  * defaults to `kurji-room`. The room needs no data: an empty lane answers with
  * its own empty states, and the chrome under test is drawn either way.
+ *
+ * `--flow kurji-refused` is the other flow: the same stack, the same login,
+ * and then **the kurji service is killed mid-run** (`<stack>/logs/kurji.pid`)
+ * so every door of it answers through nginx as a proxy 502. That is the one
+ * way this lane can show a *failure* state — a refused read, a refused pull —
+ * and the shape the failure vocabulary is about (`docs/ui/audit_kurji.md` §3).
+ * Its checkpoints, per size:
+ *
+ *   view-gone      (first size only, the door still alive) a bogus view id:
+ *                  the door's own 404, which must keep saying "gone"
+ *   view-refused   the same id with the door dead: it may still be there
+ *   pull-refused   the library itself: the sentence and the retry
+ *   shelf-refused  the shelf: the same, over dash counts instead of `…`
  */
 import { spawnSync } from "node:child_process"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { launch, open_page, png_size } from "./cdp.mjs"
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 const ROOT = resolve(fileURLToPath(new URL("../../../", import.meta.url)))
 
@@ -229,6 +244,72 @@ async function drive(page, size, shoot) {
 	}
 }
 
+let door_dead = false
+
+/** Take one service of a raised stack out from under the app: its pid file
+ * is `<stack dir>/logs/<name>.pid` (`scripts/stack.nu`'s `spawn_service`).
+ * SIGKILL on purpose — this is a throwaway lane, and the point is a door
+ * that is *gone*, not one shutting down politely. */
+function kill_service(dir, name) {
+	const pid = Number(readFileSync(join(dir, "logs", `${name}.pid`), "utf8").trim())
+	process.kill(pid, "SIGKILL")
+}
+
+/**
+ * The refused flow: what the read side says when the box isn't answering.
+ * `view-gone` is shot first, with the door still up and a view id that never
+ * existed — the contrast is the whole point (a 404 is a deletion; a 502 is
+ * weather). Then the door dies and the same walk is taken again.
+ */
+async function drive_refused(page, size, shoot) {
+	await page.set_viewport(size)
+	const missing = `${BASE}${ROOM}/v/nosuchview`
+
+	if (!door_dead) {
+		// A live door, a view that isn't there: gone, and nothing else.
+		await page.goto(missing)
+		await page.waitFor(
+			`document.querySelector(".main .tip")?.textContent?.includes("gone")`,
+			"a live door's own 404 (the gone tip)"
+		)
+		await page.settle()
+		await shoot("view-gone", size)
+
+		console.log("[pixels] killing the stack's kurji service — every read of it is a proxy 502 now")
+		kill_service(stack.dir, "kurji")
+		door_dead = true
+		await sleep(500)
+	}
+
+	// The same view id, the same room: the read failed, so the screen must
+	// say the view is still there rather than claim it was deleted.
+	await page.goto(missing)
+	await page.waitFor(
+		`document.querySelector(".main .tip")?.textContent?.includes("Couldn't load this view")`,
+		"the refused view tip"
+	)
+	await page.settle()
+	await shoot("view-refused", size)
+
+	// The library's own pull, with nothing on screen to fall back on.
+	await page.goto(BASE + ROOM)
+	await page.waitFor(
+		`document.querySelector(".main .tip")?.textContent?.includes("Couldn't load the library")`,
+		"the refused pull tip"
+	)
+	await page.settle()
+	await shoot("pull-refused", size)
+
+	// The shelf: the same sentence over dash counts, never `…` forever.
+	await page.goto(`${BASE}${ROOM}/views`)
+	await page.waitFor(
+		`document.querySelector(".main .tip")?.textContent?.includes("Couldn't load the library")`,
+		"the shelf's refused pull tip"
+	)
+	await page.settle()
+	await shoot("shelf-refused", size)
+}
+
 // ── the stack, and the login ────────────────────────────────────────────
 
 /** A single-quoted nushell string; paths we build never hold a quote. */
@@ -388,7 +469,10 @@ try {
 		)
 	}
 
-	for (const size of opts.sizes_parsed) await drive(page, size, shoot)
+	for (const size of opts.sizes_parsed) {
+		if (opts.flow === "kurji-refused") await drive_refused(page, size, shoot)
+		else await drive(page, size, shoot)
+	}
 
 	measurements.finished = new Date().toISOString()
 	writeFileSync(join(shot_dir, "measurements.json"), JSON.stringify(measurements, null, "\t") + "\n")

@@ -299,6 +299,28 @@ cannot notice):
   flickering), with the diff, the words and the lifecycle beside it, so
   `node --test` can hold all of it without a socket.
 
+**Phase 1 — the plan rides `X-Batch`** (the ruling in §4's amendment;
+additive, and absent-safe in both directions):
+
+- `client/src/batch.rs` stamps two more headers beside `X-Batch` on every
+  call of a run — `X-Batch-Files: <n>`, `X-Batch-Bytes: <n>` — from the
+  numbers its caller already computed (`dacru/src/ingest.rs:244-255`). A
+  caller that cannot say omits them; an older client never sends them.
+- The ingest door reads them beside `X-Batch` and keeps them **with the
+  run**, never with each record: one entry per run id, written once, so
+  nothing about a run's *progress* is ever stored. Where that entry lives
+  is the implementer's call — whichever of the box's own tables already
+  keys by run id — and it is not a file, a sidecar or a cache.
+- The run row grows two optional fields; an old box's row is what it was:
+
+```jsonc
+"plan_files": 3412,          // omitted when the caller could not say
+"plan_bytes": 138412032000
+```
+
+- **The client's bar** draws `landed / plan` when both are present, and its
+  "so far" fallback (counts, no denominator) when they are not.
+
 **Phase 2 — the small door** (the cost fix, not a new truth):
 
 ```jsonc

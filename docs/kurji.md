@@ -301,7 +301,12 @@ told in. A label rides across as a *label*
 (`POST /correct {b3s, text, label}`), not only as the sentence: the
 reader that pulls a topic out of words needs a model, and "always
 invertible" has to hold on a box that has none — otherwise the drop
-lands in the fence and no other room in the house ever agrees. A
+lands in the fence and no other room in the house ever agrees. The
+island's own word field obeys the same rule where it can: a sentence
+naming a word the box already knows is sent structured — no model,
+nothing to sharpen — and a sentence naming nothing the box holds stays
+a note (`web/apps/kurji/tell.js`, the rule spelled out in
+`docs/lanli.md`'s "Corrections"). A
 folder-referenced view (`research/`'s shape) refuses a drop outright:
 entering it is a real `mv`, not this door's verb.
 

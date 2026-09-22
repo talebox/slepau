@@ -560,8 +560,9 @@ a word to make a mark of:
 
 - a word the box knows under two kinds (a label "lake" and an event
   "lake") is left alone — the sentence can't say which one was meant;
-- two words of one kind ("Rosa and Ana") name one field and two people,
-  so neither is sent;
+- two words of one kind the box knows ("Rosa and Ana" as two known
+  people) name one field and two people, so neither is sent — a name it
+  doesn't know never blocks the one it does;
 - a negated word ("Rosa isn't in this one") is not a name;
 - a word that only contains a known one ("Rosario", "Rosa-Maria") is
   not that word.

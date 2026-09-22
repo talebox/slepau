@@ -39,10 +39,17 @@ test("a longer word that merely contains a known one says nothing", () => {
 	assert.equal(tell_body("Rosa's car is in this one", WORDS).person, "Rosa")
 })
 
-test("two words of one kind say nothing, while the other kinds still ride", () => {
+test("two known words of one kind say nothing, while the other kinds still ride", () => {
 	assert.deepEqual(tell_body("Rosa and Ana at the lake", { person: ["Rosa", "Ana"], label: ["lake"] }), {
 		text: "Rosa and Ana at the lake",
 		label: "lake",
+	})
+	// A name the box doesn't know never blocks the one it does — the mark
+	// is true of the sentence, and the rest of it rides as text
+	assert.deepEqual(tell_body("Rosa and Ana at the lake", { person: ["Rosa"], label: ["lake"] }), {
+		text: "Rosa and Ana at the lake",
+		label: "lake",
+		person: "Rosa",
 	})
 })
 

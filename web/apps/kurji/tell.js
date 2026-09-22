@@ -24,8 +24,10 @@
  *
  * - a word is known in more than one kind (a label "lake" and an event
  *   "lake"): the box can't tell which of them the person meant;
- * - two words of one kind are named (two people in one sentence): the
- *   wire names one, and picking either would be inventing the choice;
+ * - two known words of one kind are named ("Rosa and Ana" as two people
+ *   the box has): the wire names one field, and picking between two
+ *   names it recognizes would be inventing the choice — while a name it
+ *   does not know never blocks the one it does;
  * - the sentence negates the word ("Rosa isn't in this one", "not Rosa");
  * - the word only *contains* a known one ("Rosario" against "Rosa", or a
  *   hyphenated "Rosa-Maria" — a compound name is a boundary).

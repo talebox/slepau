@@ -7,7 +7,10 @@
 	 * answers in the same frame. Rail closed is **browse** — All.svelte's
 	 * justified flow, ported whole (cells, verbs, view transitions), now
 	 * sectioned by the question's own clock; rail open is **build** — the
-	 * dense field (`Field.svelte`) beside the rail (`Rail.svelte`).
+	 * dense field (`Field.svelte`) beside the rail (`Rail.svelte`), and on a
+	 * sheet ≤56em two full-screen poses of that one builder (`phone_field`:
+	 * the rail's pane below the toolbar, or the field with a one-line bar) —
+	 * never a 296px column in a 44vh sheet over 46vh of grid.
 	 *
 	 * Three async loops, each on its own debounce, none in the feel path:
 	 *
@@ -1164,7 +1167,9 @@
 		overflow-y: auto;
 		overscroll-behavior: contain;
 		scrollbar-width: thin;
-		padding-right: 0.2em;
+		/* no padding of its own: the rail already keeps 0.2em for its
+		   scrollbar, and the second copy was 3.2px of dead air on the right
+		   edge of every strip */
 	}
 	/* A sheet narrower than 56em: **two full-screen poses, not one squeezed
 	   split** (`docs/room.md` §1/§4). The rail takes the whole area below

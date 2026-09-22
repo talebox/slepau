@@ -74,6 +74,13 @@
 		if (tabs_el) ro.observe(tabs_el);
 	});
 	onDestroy(() => ro?.disconnect());
+
+	/** The builder's pencil, drawn rather than typed: the ✎ dingbat
+	 * (U+270E) falls back to whatever the reader's system has — the owner's
+	 * crop caught it rendered as a paperclip — so the one glyph that means
+	 * "build" is an SVG and looks the same everywhere. */
+	const PENCIL =
+		"M12.146.146a.5.5 0 0 1 .708 0l3 3a.5.5 0 0 1 0 .708l-10 10a.5.5 0 0 1-.168.11l-5 2a.5.5 0 0 1-.65-.65l2-5a.5.5 0 0 1 .11-.168l10-10zM11.207 2.5 13.5 4.793 14.793 3.5 12.5 1.207 11.207 2.5zm1.586 3L10.5 3.207 4 9.707V10h.5a.5.5 0 0 1 .5.5v.5h.5a.5.5 0 0 1 .5.5v.5h.293l6.5-6.5zm-9.761 5.175-.106.106-1.528 3.821 3.821-1.528.106-.106A.5.5 0 0 1 5 12.5V12h-.5a.5.5 0 0 1-.5-.5V11h-.5a.5.5 0 0 1-.468-.325z";
 </script>
 
 <div class="nav-row notch-clear">
@@ -85,8 +92,12 @@
 					class="edit"
 					class:lit={$rail_open$}
 					title={$rail_open$ ? "Close the rail" : "Build — narrow this down"}
-					on:click={toggle_rail}>✎</button
+					on:click={toggle_rail}
 				>
+					<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+						<path d={PENCIL} />
+					</svg>
+				</button>
 			</span>
 		{:else}
 			<button class="lens" title="Everything you own" on:click={go_library}>Library</button>
@@ -99,8 +110,12 @@
 						class="edit"
 						class:lit={$rail_open$}
 						title={$rail_open$ ? "Close the rail" : "Edit this view"}
-						on:click={toggle_rail}>✎</button
+						on:click={toggle_rail}
 					>
+						<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+							<path d={PENCIL} />
+						</svg>
+					</button>
 				</span>
 			{:else}
 				<Link class="lens" to={at(view_room_path(view.id))} title={view.name}>
@@ -110,33 +125,37 @@
 		{/each}
 		<button class="lens plus" title="New view" on:click={fresh}>+</button>
 	</nav>
-	<div class="tools">
+	<div class="tools" class:has-tools={$$slots.default}>
 		<slot />
-		{#if room === "albums"}
-			<button class="lens side active" title="Albums — pictures on a shelf">Albums</button>
-		{:else}
-			<Link class="lens side" to={at(ALBUMS_PATH)} title="Albums — pictures on a shelf">
-				Albums
-			</Link>
-		{/if}
-		{#if room === "attic"}
-			<button class="lens side active" title="The attic — your machines' files, as they came"
-				>Attic</button
-			>
-		{:else}
-			<Link
-				class="lens side"
-				to={at(ATTIC_PATH)}
-				title="The attic — your machines' files, as they came"
-			>
-				Attic
-			</Link>
-		{/if}
-		{#if room === "shelf"}
-			<button class="lens side active" title="Your views — rename or delete">⋯</button>
-		{:else}
-			<Link class="lens side" to={at(VIEWS_PATH)} title="Your views — rename or delete">⋯</Link>
-		{/if}
+		<!-- the places are one group, so the hairline between "what this room
+		     does" and "where else you can be" is the group's own edge -->
+		<div class="places">
+			{#if room === "albums"}
+				<button class="lens side active" title="Albums — pictures on a shelf">Albums</button>
+			{:else}
+				<Link class="lens side" to={at(ALBUMS_PATH)} title="Albums — pictures on a shelf">
+					Albums
+				</Link>
+			{/if}
+			{#if room === "attic"}
+				<button class="lens side active" title="The attic — your machines' files, as they came"
+					>Attic</button
+				>
+			{:else}
+				<Link
+					class="lens side"
+					to={at(ATTIC_PATH)}
+					title="The attic — your machines' files, as they came"
+				>
+					Attic
+				</Link>
+			{/if}
+			{#if room === "shelf"}
+				<button class="lens side active" title="Your views — rename or delete">⋯</button>
+			{:else}
+				<Link class="lens side" to={at(VIEWS_PATH)} title="Your views — rename or delete">⋯</Link>
+			{/if}
+		</div>
 	</div>
 </div>
 
@@ -242,6 +261,10 @@
 		opacity: 0.7;
 		cursor: pointer;
 	}
+	.edit svg {
+		width: 1em;
+		height: 1em;
+	}
 	.edit:hover {
 		opacity: 1;
 	}
@@ -296,18 +319,30 @@
 		position: relative;
 		z-index: 1;
 	}
+	/* A place is an action's box without its border: the same 1.8em height,
+	   so a glyph or a word here sits on the bar's one baseline; the current
+	   room is bold + bright + a quiet ground, never the tab's underline. */
+	.tools :global(a.side),
 	.side {
+		height: 1.8em;
 		padding: 0 0.5em;
+		border-radius: 4px;
 	}
 	.side:hover {
 		background: color-mix(in srgb, var(--text-muted) 12%, transparent);
-		border-radius: 4px;
 	}
-	/* A hairline between "what this room does" and "where else you can
-	   be" — only when both are on the bar (the shelf/albums/attic rooms
-	   slot no tools of their own). */
-	.tools :global(.tool) + .side,
-	.tools :global(.tool) + :global(a.side) {
+	.side.active {
+		background: color-mix(in srgb, var(--text-muted) 14%, transparent);
+	}
+	/* A hairline between "what this room does" (the slotted actions) and
+	   "where else you can be" (the places) — only when both are on the bar
+	   (the shelf/albums/attic rooms slot no tools of their own). */
+	.places {
+		display: flex;
+		align-items: center;
+		gap: var(--item-gap);
+	}
+	.tools.has-tools .places {
 		margin-left: var(--item-gap);
 		padding-left: 0.7em;
 		border-left: 1px solid var(--border);

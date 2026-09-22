@@ -28,6 +28,12 @@
 	 *   folders carry it, each with an × that writes `folders_out` — a
 	 *   readout with an escape hatch, never a folder picker. It floats
 	 *   outside the drawer's flow, so nothing under the pointer moves.
+	 * - **On a sheet ≤56em the rail is a pose, not a column.** `Room` gives
+	 *   it the whole area below the toolbar (a fixed, opaque pane over the
+	 *   grid — 390px of pills and histogram, not a 296px column in a 44vh
+	 *   sheet) and the ▤ box in this head puts the field back, full-sheet.
+	 *   Every rule above holds there too: fixed slots, one scrollbar inside
+	 *   the rail, nothing reflows under a finger.
 	 */
 	import { onDestroy } from "svelte";
 	import Bar from "./Bar.svelte";
@@ -104,6 +110,12 @@
 	 * — put the rail away and give the sheet to the field. Rendered as a
 	 * glyph box, and only ever visible at <= 56em (the CSS decides). */
 	export let on_field = undefined;
+
+	/** The builder's pencil, drawn rather than typed — the ✎ dingbat
+	 * (U+270E) falls back to whatever the reader's system has (`Tabs.svelte`'s
+	 * own note), and this head and that bar must show the same control. */
+	const PENCIL =
+		"M12.146.146a.5.5 0 0 1 .708 0l3 3a.5.5 0 0 1 0 .708l-10 10a.5.5 0 0 1-.168.11l-5 2a.5.5 0 0 1-.65-.65l2-5a.5.5 0 0 1 .11-.168l10-10zM11.207 2.5 13.5 4.793 14.793 3.5 12.5 1.207 11.207 2.5zm1.586 3L10.5 3.207 4 9.707V10h.5a.5.5 0 0 1 .5.5v.5h.5a.5.5 0 0 1 .5.5v.5h.293l6.5-6.5zm-9.761 5.175-.106.106-1.528 3.821 3.821-1.528.106-.106A.5.5 0 0 1 5 12.5V12h-.5a.5.5 0 0 1-.5-.5V11h-.5a.5.5 0 0 1-.468-.325z";
 
 	// ── local state: selection, folds, hovers — never the question ───────
 	/** Which chosen chip each dimension's detent row drives (play's
@@ -395,9 +407,11 @@
 					</svg>
 				</button>
 			{/if}
-			<button class="glyph-btn edit lit" title="Close the builder" on:click={() => on_close()}
-				>✎</button
-			>
+			<button class="glyph-btn edit lit" title="Close the builder" on:click={() => on_close()}>
+				<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+					<path d={PENCIL} />
+				</svg>
+			</button>
 		</div>
 		<div class="hrow line sentence" title={sentence}>{sentence}</div>
 		<div class="hrow line count" title={head_count}>{head_count}</div>

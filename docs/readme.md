@@ -81,6 +81,7 @@ Kinds used below:
 | `ui/interiors.md` | ui | what each island is like inside. Partly built. |
 | `ui/vreji.md` | ui | the caretaker's room: the recording rulebook and the readers. Built. |
 | `ui/audit_shell.md` | report | the shell audited 2026-09-22: the frame, the door, the cross-island trip, the promises' user-visible faces — SHELL-1–12 ranked, the top five drilled to brief depth. |
+| `ui/audit_librarian.md` | report | the librarian audit (2026-09-22): the kurji × lanli seam — the filing line's trigger, two counts of one population, "Places" as labels, told vs derived. |
 | `ui/atlas.md` | — | **generated** by `atlas render`; never hand-edit. |
 
 ## Stories

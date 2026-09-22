@@ -503,6 +503,18 @@ test("conf_of is the best claim, and undefined is no claim — never zero", () =
 	assert.equal(conf_of(snap, "babab", make_filter("kind", "image")), undefined)
 })
 
+test("conf_of reads a near clause through its cut, and keeps a name-literal under it", () => {
+	const near = (threshold) => ({
+		type: "near",
+		value: { seed: { type: "word", value: "beach" }, ...(threshold == null ? {} : { threshold }) },
+	})
+	const snap = snap_of({ sets: [[filter_key(near()), new Map([["dabab", 0.4], ["gabab", 0.3]])]] })
+	assert.equal(conf_of(snap, "gabab", near(0.4)), undefined, "below the cut is no claim at all")
+	assert.equal(conf_of(snap, "gabab", near(0.3)), 0.3, "the cut is inclusive at its own value")
+	assert.equal(conf_of(snap, "dabab", near(0.9)), 0.4, "the name carries \"beach\"")
+	assert.equal(conf_of(snap, "gabab", near(0.9)), undefined, "a pure cosine under it is not kept")
+})
+
 test("a filter this build can't read matches nothing — never vacuously true", () => {
 	const out = sweep(
 		snap_of(),

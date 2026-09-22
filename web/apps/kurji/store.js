@@ -299,10 +299,15 @@ export const actions = {
 		/** The quiet promotion. "Curated" retired as a UI word with the
 		 * tier (docs/kurji.md) — this puts a record on the counter
 		 * (`Media::counted`), a custody fact, not a cost caste — so an act
-		 * of curation (an album made, a link shared) warms what it touches
-		 * and never says a word about it. `tier: "curated"` is the wire's
-		 * own retained spelling of that fact for `PATCH /kurji/kurji/{id}`
-		 * (`MediaPatch`); nothing outside this door ever sees the word.
+		 * of curation (an album made, a link shared) puts what it touches
+		 * on the counter and never says a word about it. Warmth is *not*
+		 * this call's: a promotion schedules nothing (`slepau/kurji/src/
+		 * db/def.rs`'s own test), and the derives follow demand — a drop's
+		 * record is queued by the drop door itself, a rendered page by
+		 * `socket::prewarm_page` (`docs/kurji.md`, seam 1). `tier:
+		 * "curated"` is the wire's own retained spelling of that fact for
+		 * `PATCH /kurji/kurji/{id}` (`MediaPatch`); nothing outside this
+		 * door ever sees the word.
 		 * `quiet`: not even the chrome's save tick; the act that called
 		 * this already reported itself. */
 		warm_many: async (ids) => {

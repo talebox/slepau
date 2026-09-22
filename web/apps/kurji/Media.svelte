@@ -45,7 +45,7 @@
 	import { dims_of, duration_pretty, kind_of, probe_of, srcset_for } from "@utils/media";
 	import { bytes_to_pretty } from "@utils/utils";
 	import { FAMILIES, family_of, label_of } from "./file_icons";
-	import { as_of } from "./lens";
+	import { as_of, tile_wait } from "./lens";
 	import { make_query, query_from_uri } from "./store";
 	import Scrub from "./Scrub.svelte";
 
@@ -177,6 +177,15 @@
 	let slow = false;
 	let slow_timer;
 	const SLOW_MS = 400;
+
+	// What this tile says while its picture isn't up yet — the rule is
+	// `lens.js`'s `tile_wait` (pure, pinned there): a build in progress says
+	// `deriving…` and never a retry, a real refusal says the retry, and a
+	// wait still short of the clock says nothing at all. In `grid` the
+	// placeholder is transparent — the cell's own ground and the member's
+	// own mark show through, so a slow tile is the member's tile plus a
+	// quiet word, never a hole.
+	$: wait = tile_wait({ loaded, building, slow, error });
 
 	// A walk lands here first: warm the incoming media's first paint — the
 	// image itself, a document's page, a video/audio poster — and only then
@@ -580,19 +589,22 @@
 	{/if}
 
 <!-- Nothing is loading over the picture: the placeholder *is* the tile until
-     there's something to show. Opaque (an unloaded <img> would otherwise
-     leak its alt text through), theme-coloured, and quiet — a slow sweep,
-     and a spinner only once slow is honest. -->
+     there's something to show. Opaque on the stage (an unloaded <img> would
+     otherwise leak its alt text through), theme-coloured, and quiet — a slow
+     sweep, and a spinner only once slow is honest. In `grid` it is see-through
+     (`lens.js`'s `tile_wait`): the member's own tile is what a wait shows. -->
 {#if warming}
 	<span class="ring holding" aria-hidden="true"></span>
 {/if}
 
-{#if !loaded || error || building}
-	<div class="place" class:sweep={!error}>
-		{#if error}
+{#if wait !== "none"}
+	<div class="place" class:grid={g} class:sweep={wait === "quiet" && !g}>
+		{#if wait === "refused"}
 			<button class="hint retry" on:click|stopPropagation={retry}>
 				Couldn't load — retry
 			</button>
+		{:else if g}
+			{#if wait === "deriving"}<span class="hint">deriving…</span>{/if}
 		{:else if building}
 			<span class="hint">Building…</span>
 		{:else if slow}
@@ -707,6 +719,24 @@
 		overflow: hidden;
 		color: var(--place-fg, var(--text-muted));
 		background: var(--place-bg, var(--background));
+	}
+	/* A grid tile is not the stage: its placeholder is a word over the
+	   member's own tile, not an opaque sheet over the cell. */
+	.place.grid {
+		background: transparent;
+	}
+	/* …and the member's own mark sits at the cell's centre, so the wait word
+	   takes the foot of the tile: the two are a tile and a word, never a word
+	   behind a glyph. In the field's 34–46px cells there is no room for both
+	   — the tile is its own mark and the browse grid says the state. */
+	.place.grid .hint {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 6px;
+	}
+	:global(.field) .place.grid .hint {
+		display: none;
 	}
 	.place.sweep::before {
 		content: "";

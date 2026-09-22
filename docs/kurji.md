@@ -200,8 +200,9 @@ The tier earned its keep twice, and only one job retires:
   a name derived from the *record and the version asked for* rather
   than from the bytes (`VersionReference::filename_out` — the originals
   behind them are content-addressed, the derivatives aren't; see the
-  parked D6 below), pre-warmed only for what a view actually renders or
-  a mount faults in; the probe reaches everything eventually — budgeted,
+  parked D6 below), pre-warmed only for what a view actually renders, a
+  mount faults in, or a drop brings in (below); the probe reaches
+  everything eventually — budgeted,
   attention-first, lanli's look discipline applied to bytes; the cache
   dir evicts by LRU. The dead laptop's 150k photos cost nothing until
   somebody opens a window onto them.
@@ -1084,9 +1085,18 @@ both in `slepau/lanli/src/pass.rs`:
    `curated`/`kept` tier retires from the record — the "added by hand"
    starter view takes its meaning job (provenance is a fact),
    demand-driven conversion takes its scheduling job (thumb on
-   request, pre-warm what views render, probe budgeted
+   request, pre-warm what views render or a drop brings, probe budgeted
    attention-first). Gate: a whole-home ingest leaves the gallery view
    identical and mints zero thumbs until a view or mount asks.
+   **Amended 2026-09-22 — a drop is its own demand signal.** `media_post`
+   queues the record's own policy rungs (`INITIAL_VERSIONS`) the moment
+   the file lands, through the same one door the pages use
+   (`socket::prewarm_page`, background priority, and only what is
+   genuinely missing). A file a hand dropped is a person's act, and the
+   tile it becomes asks exactly those rungs — so the picture paints from
+   a pre-warmed rung instead of waiting out a cold derive. The ingest
+   door (`/kurji/ingest/*`) is unchanged: a whole-home ingest still
+   mints zero conversions on its own.
 2. **Views stand up — built 2026-09-08.** membership + layout +
    starter set, read-only: the UI builder with live counts, the
    socket door dacru renders from. Gate: the wedding view and the

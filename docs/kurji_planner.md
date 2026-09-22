@@ -853,8 +853,8 @@ video default. Normalization makes pre-warm free when the upload already
 qualifies — no task is even queued.
 
 **2026-09-08 — kurji seam 1: pre-warm turned demand-driven.** `DB::add` and
-boot's `From<DBData> for DB` no longer call this pass eagerly — an upload or
-an ingest mints **zero** conversions on its own. `socket::prewarm_page` is
+boot's `From<DBData> for DB` no longer call this pass eagerly — a birth, a
+boot or an ingest mints **zero** conversions on its own. `socket::prewarm_page` is
 the only door (`DB::prewarm` until 2026-09-09, when the hardening plan's P2
 took the pass off the global write lock): the gallery's paged socket view
 calls it with the ids of the page it just answered (background priority),
@@ -862,6 +862,13 @@ and a mount's fault-in is the same signal from the other surface (`docs/kurji.md
 survives, keyed by demand instead"). Every "pre-warmed" reference below still
 describes *what* gets built — `initial_versions`' key set is unchanged — just
 not *when* anymore.
+
+*(2026-09-22)* — one more caller, because a drop is a demand signal of its
+own: `media_post` queues the record's own policy rungs as the file lands
+(the same `socket::prewarm_page`, background priority, only what is
+missing), so the tile a freshly dropped file becomes paints from a
+pre-warmed rung instead of waiting out a cold derive. Birth, boot,
+promotion and the whole-home ingest still mint nothing on their own.
 
 *(P5)* Kinds with no viewing default of their own still appear in the gallery,
 which asks **every** media for `type=image/webp&max=500_2` — so that exact key is

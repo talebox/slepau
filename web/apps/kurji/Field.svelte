@@ -33,6 +33,7 @@
 	 * DOM stays bounded by the render limit and the boxes' own sampling.
 	 */
 	import Media from "./Media.svelte";
+	import Near from "./Near.svelte";
 	import TreeBox from "./TreeBox.svelte";
 	import { bytes_to_pretty } from "@utils/utils";
 	import { person_hues } from "./anchors";
@@ -167,8 +168,12 @@
 <div class="field" bind:clientWidth={gw}>
 	<!-- one slim head: the quiet notes on the left. Fixed height — a note
 	     appearing may not shove the grid. No layout toggle: the shape is
-	     the question's, and it is picked in the rail (docs/room.md §1). -->
-	<div class="head">
+	     the question's, and it is picked in the rail (docs/room.md §1).
+	     The band this line sits in is the shell's parked gear's, so the
+	     whole head clears the corner as one `.notch-clear` block — the
+	     same discipline Room's own head lines wear (docs/ui/chrome.md),
+	     and the class is the no-op it is on a door with no machine. -->
+	<div class="head notch-clear">
 		{#if settling_note}
 			<span class="note" title="A word-set hasn't landed yet — nothing is excluded meanwhile."
 				>still settling: {settling_note}</span
@@ -203,27 +208,40 @@
 						title={title_of(fact)}
 					>
 						<div class="tap" on:click={() => on_open?.(fact.id)}>
-							{#if on_counter(fact) && MEDIA_KINDS.includes(fact.kind)}
-								<Media
-									media={media_of(fact)}
-									query="type=image/webp&max=500_2"
-									sizes="{cell_px}px"
-									grid
-								/>
-							{:else if !on_counter(fact) && ATTIC_THUMBS.includes(fact.kind) && fact.b3 && !no_thumb.has(fact.b3) && !missed.has(fact.b3)}
-								<img
-									class="thumb"
-									src={thumb_href({ blake3: fact.b3 }, THUMB_SMALL)}
-									alt={fact_label(fact)}
-									loading="lazy"
-									on:error={(event) => thumb_miss(event, fact)}
-								/>
-							{:else if fact.kind !== "other"}
-								<span class="glyph">{KIND_GLYPH[fact.kind] ?? KIND_GLYPH.other}</span>
+							<!-- The member's own tile, always underneath: the kind's
+							     glyph, or the name's extension when the kind has none.
+							     A picture lands on top of it; a cell whose picture is
+							     late wears `deriving…` over it (`Media`, FEEL-2) — and a
+							     cell whose picture is not asked for yet (not near the
+							     viewport, `Near`) is simply itself. -->
+							{#if fact.kind !== "other"}
+								<span class="glyph" aria-hidden="true">
+									{KIND_GLYPH[fact.kind] ?? KIND_GLYPH.other}
+								</span>
 							{:else if ext_word(fact.name)}
 								<!-- `other` never wears the `❔`: the extension when the
 								     name has one, the kind's quiet hue when it doesn't -->
-								<span class="ext">{ext_word(fact.name)}</span>
+								<span class="ext" aria-hidden="true">{ext_word(fact.name)}</span>
+							{/if}
+							{#if on_counter(fact) && MEDIA_KINDS.includes(fact.kind)}
+								<Near>
+									<Media
+										media={media_of(fact)}
+										query="type=image/webp&max=500_2"
+										sizes="{cell_px}px"
+										grid
+									/>
+								</Near>
+							{:else if !on_counter(fact) && ATTIC_THUMBS.includes(fact.kind) && fact.b3 && !no_thumb.has(fact.b3) && !missed.has(fact.b3)}
+								<Near>
+									<img
+										class="thumb"
+										src={thumb_href({ blake3: fact.b3 }, THUMB_SMALL)}
+										alt={fact_label(fact)}
+										loading="lazy"
+										on:error={(event) => thumb_miss(event, fact)}
+									/>
+								</Near>
 							{/if}
 						</div>
 						{#if lens || paint}<i class="wash" />{/if}
@@ -312,12 +330,22 @@
 		display: block;
 	}
 	.glyph {
+		/* the member's own mark sits under the picture, not in the flow:
+		   the cell's one in-flow child is the picture itself */
+		position: absolute;
+		inset: 0;
+		display: grid;
+		place-items: center;
 		font-size: 0.9em;
 		opacity: 0.8;
 	}
 	/* the extension — what a person calls the file — in the tile's own
 	   quiet voice; it may clip, the tooltip carries the whole name */
 	.ext {
+		position: absolute;
+		inset: 0;
+		display: grid;
+		place-items: center;
 		max-width: 100%;
 		padding: 0 2px;
 		overflow: hidden;

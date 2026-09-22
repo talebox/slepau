@@ -110,6 +110,13 @@ const measure_js = `(() => {
 			clientW: el.clientWidth,
 			overflowX: cs.overflowX,
 			textOverflow: cs.textOverflow,
+			// the bar's one grammar is a claim about type, not just boxes
+			fontSize: cs.fontSize,
+			lineHeight: cs.lineHeight,
+			fontWeight: cs.fontWeight,
+			// the pencil is *drawn* (an <svg> path), not the ✎ dingbat — so an
+			// svg child plus empty text is the evidence, in numbers
+			svgChildren: el.querySelectorAll("svg").length,
 			text: th(el),
 		}
 	}
@@ -159,6 +166,11 @@ const measure_js = `(() => {
  *   browse  the Library as it lands: the bar's one grammar over the flow
  *   rail    the pencil opened the builder: the rail with its modes row
  *   field   (≤56em) the rail's ▤ switched poses: the field with its one-line bar
+ *
+ * A size where the rail is at its narrowest (`--sizes 1100x800`: the grid
+ * column's `clamp(18.5em, 23vw, 21em)` floor, ~351px) is the one the modes-row
+ * defect lived at — 23vw only reaches the floor below ~1528px, so 1600 alone
+ * never tests it.
  */
 async function drive(page, size, shoot) {
 	await page.set_viewport(size)

@@ -273,15 +273,17 @@ test("the shipped /lanli/members door rides the island's one bucket", async () =
 	// The singleton bucket, held: the default door must refuse here rather
 	// than reach for the network. Unpaced it would try `@utils/network`,
 	// which plain `node --test` cannot resolve — a plain Error, not a 429.
-	lanli.hold(2500)
+	// The singleton's clock is the wall's, so the exact remaining ms drifts:
+	// the refusal's shape is the claim, not the count.
+	lanli.hold(60000)
 	try {
 		const err = await ask_sets(prime(empty()), [make_filter("text", "shipped")]).then(
 			() => null,
 			(e) => e
 		)
-		assert.equal(is_refusal(err), true)
-		assert.equal(wait_ms_of(err), 2500)
+		assert.equal(err?.status, 429)
 		assert.equal(String(err).includes("librarian holding off"), true)
+		assert.ok(wait_ms_of(err) > 0 && wait_ms_of(err) <= 60000)
 	} finally {
 		// One bucket for the island; leave it open for the next test
 		lanli.until = 0
@@ -305,8 +307,8 @@ test("a refusal holds every lanli ask for the wait the door named", async () => 
 	)
 	assert.equal(is_refusal(err), true)
 	assert.equal(bucket.wait_ms(), 2000, "the server's own number, not a guessed floor")
-	// The next word leaves nothing while the wait runs, and its key stays
-	// unasked — the strip reads it as settling, not as in flight
+	// The next word's ask leaves nothing while the wait runs, and its key
+	// stays unasked — the strip reads it as settling, not as in flight
 	const err2 = await ask_sets(cached(), [make_filter("text", "second")], door).then(
 		() => null,
 		(e) => e

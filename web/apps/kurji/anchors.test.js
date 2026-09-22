@@ -14,7 +14,7 @@ import {
 	word_colours,
 	word_css,
 } from "./anchors.js"
-import { Bucket, is_refusal, lanli, paced, wait_ms_of } from "./lanli.js"
+import { Bucket, lanli, paced, wait_ms_of } from "./lanli.js"
 
 // The basis is ten phrases in the binary (`slepau/lanli/src/near.rs`),
 // embedded by the model that rides along — the same floats on every box,
@@ -160,14 +160,17 @@ test("the shipped /lanli/colours door rides the island's one bucket", async () =
 	// The singleton bucket, held: the default door must refuse here rather
 	// than reach for the network. Unpaced it would try `@utils/network`,
 	// which plain `node --test` cannot resolve — a plain Error, not a 429.
-	lanli.hold(1500)
+	// The singleton's clock is the wall's, so the exact remaining ms drifts:
+	// the refusal's shape is the claim, not the count.
+	lanli.hold(60000)
 	try {
 		const err = await ask_colours({ words: ["shipped"] }).then(
 			() => null,
 			(e) => e
 		)
-		assert.equal(is_refusal(err), true)
-		assert.equal(wait_ms_of(err), 1500)
+		assert.equal(err?.status, 429)
+		assert.equal(String(err).includes("librarian holding off"), true)
+		assert.ok(wait_ms_of(err) > 0 && wait_ms_of(err) <= 60000)
 	} finally {
 		// One bucket for the island; leave it open for the next test
 		lanli.until = 0

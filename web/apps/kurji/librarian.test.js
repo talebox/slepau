@@ -13,7 +13,11 @@ import { reads_label,
 	heard_rows,
 	HEARD_EXCERPT,
 	filed_delta,
-	filing_line,
+	progress_line,
+	ago,
+	next_ask_ms,
+	READ_ASK_MS,
+	IDLE_ASK_MS,
 	Filing,
 	era_bands,
 	guess_targets,
@@ -91,95 +95,170 @@ test("a transcript's excerpt ends at a word and the whole fits when short", () =
 	assert.equal(heard_rows("x".repeat(6000)), 14)
 })
 
-test("the filing line says this run's delta, never the box's total", () => {
-	// A run starts from the count its first answer held (1,027), and by the
-	// end three more contents hold facts.
-	assert.equal(filing_line({ facts: 1027 }, { from: 1027 }), null)
+/** A `/lanli/stats` answer, the way `slepau/lanli/src/db/data.rs` writes
+ * one: the shelf's `facts` and the two read rows, `when` in seconds. */
+const stats = (facts, sweep, pass = sweep) => ({
+	facts,
+	last_sweep: sweep == null ? null : { when: sweep },
+	last_pass: pass == null ? null : { when: pass },
+})
+
+test("the line speaks the run's own count, never the shelf's total", () => {
+	// A drop at 1000; the only sweep is older than it, so nothing the drop
+	// added has been read yet — and 1,077 is the shelf, not news.
 	assert.equal(
-		filing_line({ facts: 1030 }, { from: 1027 }),
+		progress_line(stats(1077, 990), { now: 1001, since: 1000, moved: 1000 }),
+		"Librarian: still reading…",
+	)
+	// A sweep lands after the drop and three contents hold facts now: the
+	// running line's number is the run's delta (1,080 - 1,077), not 1,080.
+	const read = stats(1080, 1005)
+	assert.equal(
+		progress_line(read, { now: 1006, since: 1000, moved: 1005, from: 1077 }),
 		"Librarian: 3 filed so far…",
 	)
-	const closing = filing_line({ facts: 1030 }, { from: 1027, settled: true })
-	assert.equal(closing, "Librarian: 3 filed. Everything's searchable.")
-	// The count is the delta — 1,030 is the shelf, and it is not news
-	assert.ok(!closing.includes("1,030"), closing)
-
+	// The same shelf said twice is silence — and the total is nowhere in the
+	// text.
+	assert.equal(
+		progress_line(read, { now: 1007, since: 1000, moved: 1005, from: 1077, said: 3 }),
+		null,
+	)
 	// Thousands are grouped — this is the one number a person reads.
-	assert.equal(filed_delta({ facts: 1027 }, 0), 1027)
 	assert.equal(
-		filing_line({ facts: 1027 }, { from: 0, settled: true }),
-		"Librarian: 1,027 filed. Everything's searchable.",
+		progress_line(stats(2027, 1005), { now: 1006, since: 1000, moved: 1005, from: 0 }),
+		"Librarian: 2,027 filed so far…",
+	)
+	// A run with no baseline never speaks a count at all.
+	assert.equal(filed_delta(stats(1077, 990), null), null)
+	// A delta that isn't one: nothing added, or a prune.
+	assert.equal(filed_delta(stats(1077, 990), 1077), null)
+	assert.equal(filed_delta(stats(1074, 990), 1077), null)
+	assert.equal(filed_delta(undefined, 1077), null)
+})
+
+test("never 'Everything's searchable' before a sweep has run since the drop", () => {
+	// The count moved to 1,080 and the box has gone quiet, but the only
+	// sweep is older than the drop: nothing searchable was landed yet.
+	const old = stats(1080, 990)
+	const line = progress_line(old, { now: 1030, since: 1000, moved: 1005, from: 1077 })
+	assert.equal(line, "Librarian: 3 filed so far…")
+	assert.ok(!line.includes("searchable"), line)
+	// A sweep in the drop's own second is not older than it: read.
+	assert.equal(
+		progress_line(stats(1080, 1000), { now: 1030, since: 1000, moved: 1005 }),
+		"Librarian: read your library just now. Everything's searchable.",
 	)
 })
 
-test("a digest that filed nothing says nothing at all", () => {
-	// The queue was busy — webp work, a retry, a drop already filed — and
-	// the librarian's count never moved: no line, then no closing line.
-	assert.equal(filing_line({ facts: 900 }, { from: 900 }), null)
-	assert.equal(filing_line({ facts: 900 }, { from: 900, settled: true }), null)
-	// A sweep that pruned is not a filing either
-	assert.equal(filed_delta({ facts: 899 }, 900), null)
-	assert.equal(filing_line({ facts: 899 }, { from: 900, settled: true }), null)
-	// An empty librarian and a full one look the same to a run
-	assert.equal(filing_line({ facts: 0 }, { from: 0 }), null)
-})
-
-test("no baseline, no line — the shelf's total is never announced as news", () => {
-	// The bug this rule replaces: `filing_line({facts})` read the cumulative
-	// count off any busy window and re-announced it, whether or not the
-	// window filed anything.
-	assert.equal(filing_line({ facts: 1027 }), null)
-	assert.equal(filing_line({ facts: 1027 }, { settled: true }), null)
-})
-
-test("the running line and the closing line never say the same number twice", () => {
-	// The run already said "3 filed so far…": the close completes the
-	// sentence instead of repeating the count.
-	assert.equal(filing_line({ facts: 1030 }, { from: 1027, said: 3 }), null)
+test("a count still moving holds the claim back — a sweep is not an ending", () => {
+	const read = stats(1080, 1005)
+	// One second after the count last moved, the drop may still be landing.
 	assert.equal(
-		filing_line({ facts: 1030 }, { from: 1027, said: 3, settled: true }),
-		"Librarian: Everything's searchable.",
+		progress_line(read, { now: 1006, since: 1000, moved: 1005 }),
+		"Librarian: still reading…",
 	)
-	// A delta that moved past what was said is news, and closes with it
+	// `SETTLED_SECS` of a count that stays put is the ending.
 	assert.equal(
-		filing_line({ facts: 1032 }, { from: 1027, said: 3 }),
-		"Librarian: 5 filed so far…",
-	)
-	assert.equal(
-		filing_line({ facts: 1032 }, { from: 1027, said: 3, settled: true }),
-		"Librarian: 5 filed. Everything's searchable.",
+		progress_line(read, { now: 1015, since: 1000, moved: 1005 }),
+		"Librarian: read your library just now. Everything's searchable.",
 	)
 })
 
-test("a run: the running line moves and the closing line doesn't repeat it", () => {
-	const run = new Filing()
-	// The first answer is history, whatever the box held: no line
-	assert.equal(run.answer({ facts: 1027 }), null)
-	assert.equal(run.answer({ facts: 1027 }), null)
-	// Two moved, then one more: the sticky line follows the number
-	assert.equal(run.answer({ facts: 1029 }), "Librarian: 2 filed so far…")
-	assert.equal(run.answer({ facts: 1029 }), null)
-	assert.equal(run.answer({ facts: 1030 }), "Librarian: 3 filed so far…")
-	// Nothing moved after that, so the close promises without the count
-	assert.equal(run.close({ facts: 1030 }), "Librarian: Everything's searchable.")
+test("the close says when the librarian last read", () => {
+	assert.equal(ago(0), "just now")
+	assert.equal(ago(59), "just now")
+	assert.equal(ago(60), "1 minute ago")
+	assert.equal(ago(90), "2 minutes ago")
+	assert.equal(ago(3599), "60 minutes ago")
+	assert.equal(ago(3600), "1 hour ago")
+	assert.equal(ago(2 * 3600), "2 hours ago")
+	assert.equal(ago(86400), "1 day ago")
+	assert.equal(ago(4 * 86400), "4 days ago")
+	// The audit's own shape: read twenty minutes before the line speaks.
+	const s = stats(1077, 1000)
+	assert.equal(
+		progress_line(s, { now: 1000 + 1200, since: 900, moved: 1000 }),
+		"Librarian: read your library 20 minutes ago. Everything's searchable.",
+	)
+	// No drop watched, no claim — the reading's age alone.
+	assert.equal(
+		progress_line(s, { now: 1000 + 1200, moved: 1000 }),
+		"Librarian: read your library 20 minutes ago.",
+	)
+})
+
+test("a librarian that has never read says so", () => {
+	assert.equal(
+		progress_line({ facts: 0, last_sweep: null, last_pass: null }, { now: 100, since: 90, moved: 90 }),
+		"Librarian: nothing read yet.",
+	)
+	assert.equal(progress_line({ facts: 0 }, { now: 100, since: 90 }), "Librarian: nothing read yet.")
+})
+
+test("the ask cadence follows lanli's own clock", () => {
+	const fresh = stats(1077, 1000)
+	assert.equal(next_ask_ms(fresh, 1010), READ_ASK_MS)
+	assert.equal(next_ask_ms(fresh, 1031), IDLE_ASK_MS)
+	assert.equal(next_ask_ms(undefined, 1031), IDLE_ASK_MS)
+	// A pass newer than the sweep is the newest thing the box did.
+	assert.equal(next_ask_ms(stats(1077, 900, 1000), 1010), READ_ASK_MS)
+})
+
+test("two drops are one run: the claim waits for the earliest", () => {
+	const run = new Filing(1000)
+	assert.equal(run.answer(stats(1077, 990), 1001), "Librarian: still reading…")
+	run.push(1030)
+	assert.equal(run.since, 1000, "the first drop still anchors the claim")
+	assert.equal(run.moved, 1030, "the quiet clock starts again")
+	// A sweep and a count after the second drop, then the box goes quiet.
+	assert.equal(run.answer(stats(1080, 1031), 1042), "Librarian: 3 filed so far…")
+	assert.equal(
+		run.answer(stats(1080, 1031), 1052),
+		"Librarian: read your library just now. Everything's searchable.",
+	)
+	assert.equal(run.done, true)
+})
+
+test("a run nothing moves in ten minutes closes quietly", () => {
+	const run = new Filing(1000)
+	const still = stats(1077, 990)
+	assert.equal(run.answer(still, 1001), "Librarian: still reading…")
+	assert.equal(run.done, false)
+	// Ten minutes since the count last moved — a post that never landed, a
+	// librarian that stopped — and the run gives up with nothing to say.
+	assert.equal(run.answer(still, 1601), null)
+	assert.equal(run.done, true)
+	assert.equal(run.gave_up, true)
+})
+
+test("a run: the line follows the count and closes with the reading's age", () => {
+	const run = new Filing(1000)
+	// The first answer is the run's baseline count, and the drop is unread.
+	assert.equal(run.answer(stats(1077, 990), 1001), "Librarian: still reading…")
+	assert.equal(run.from, 1077)
+	// A sweep lands after the drop; the count moves and the sticky line says
+	// the delta, once per number.
+	assert.equal(run.answer(stats(1079, 1004), 1005), "Librarian: 2 filed so far…")
+	assert.equal(run.answer(stats(1079, 1004), 1006), null)
+	assert.equal(run.answer(stats(1080, 1006), 1007), "Librarian: 3 filed so far…")
+	assert.equal(run.done, false)
+	// The count holds still for `SETTLED_SECS`: the close names the reading,
+	// never the number again.
+	const close = run.answer(stats(1080, 1016), 1026)
+	assert.equal(close, "Librarian: read your library just now. Everything's searchable.")
+	assert.ok(!close.includes("3"), close)
+	assert.equal(run.done, true)
 })
 
 test("a missing librarian is silence — run and all", () => {
 	// A box that was never asked to have a librarian answers nothing, and a
-	// door that answered without a count has nothing to compare.
-	assert.equal(filed_delta(undefined, 0), null)
-	assert.equal(filed_delta({}, 0), null)
-	assert.equal(filing_line(undefined, { from: 0 }), null)
-	assert.equal(filing_line(undefined, { from: 0, settled: true }), null)
-	assert.equal(filing_line({}, { from: 0, settled: true }), null)
-	const run = new Filing()
-	assert.equal(run.answer(undefined), null)
-	assert.equal(run.close(undefined), null)
-	// A run whose only answer is the closing one has no delta to claim —
-	// the close must not fall back on the box's total
-	const late = new Filing()
-	assert.equal(late.close({ facts: 640 }), null)
-	assert.equal(late.close({ facts: 0 }), null)
+	// payload without the one number every `DBStats` carries is not an answer.
+	assert.equal(progress_line(undefined, { now: 100, since: 90, moved: 90 }), null)
+	assert.equal(progress_line({}, { now: 100, since: 90, moved: 90 }), null)
+	assert.equal(progress_line({ last_sweep: { when: 99 } }, { now: 100, since: 90 }), null)
+	const run = new Filing(1000)
+	assert.equal(run.answer(undefined, 1001), null)
+	assert.equal(run.done, false)
 })
 
 test("when_of reads a date the way a person writes it", () => {

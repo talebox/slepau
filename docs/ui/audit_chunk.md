@@ -28,6 +28,44 @@
 > fixed and not re-reported here; **C2** and **C6** are still owed, §5), and
 > `docs/ui/chrome.md` (the tick contract the save reports to).
 
+> **Since fixed** (2026-09-23, `mush/98`, forked from this audit's `mush/96`).
+> The findings above are kept as read, evidence and all; each line here says
+> what changed.
+>
+> - **CH-1** — fixed. `typed` means the writer typed: it starts `false`
+>   (`FieldEditor.svelte:78`), so a create's seed yields to the note's own view
+>   and `fields = fields_of(view)` lands (`:97`). The wipe was this same
+>   mechanism — a stale editor saving all three of its fields over a valid base
+>   — and it went with it.
+> - **CH-2** — fixed. `fields` is an exported prop (`FieldEditor.svelte:48`),
+>   assigned (or written through a `bind:`) rather than silently kept, so
+>   `Edit.svelte:706`'s `bind:fields` is real and the right pane follows the
+>   editor; the bind scan (`bindings.test.js`) is green.
+> - **CH-4** — the shape, not a claimed cure: both editable controls are
+>   `bind:value` and carry `autocapitalize`/`autocorrect` off
+>   (`FieldEditor.svelte:311,367`). **The caret jump is still unmeasured**:
+>   chromium shows none (§2.3), WebKit is not on this machine (§8), and the
+>   commit says so rather than claiming the symptom.
+> - **CH-5** — fixed. The draft retires when the note's view lands
+>   (`store.js:430`'s `draft_answered`, called where the view is adopted,
+>   `FieldEditor.svelte:92`). A *refused* create never gets a view, so its
+>   words stay and `store.test.js`'s two expectations are untouched.
+> - **§6** — fixed at the seam, not with another stub. `card` is a name
+>   (`"upload"`, `"ingest"`), resolved by the stack through
+>   `common/comps/cards.js`; no store an island reads names a `.svelte` any more
+>   (pinned in `notifications.test.js`, whose one named exception is
+>   `islands.js`, the shell's own loader), and lane 2's command passes.
+>   The resolution is a registry rather than a map in `Notifications.svelte`
+>   that imports `apps/kurji/Ingest.svelte`, because that import makes kurji's
+>   `views.js` reachable as "always on" from six other islands — an atlas
+>   render of that shape showed it, so it was not done; the only atlas movement
+>   is the honest one (`@utils/utils.js` reaches auth, emojis and login through
+>   the stack's own `Upload.svelte`). The lane-2 pin now also installs the four
+>   globals a webview has before that import, as `webview.test.js` does — with
+>   the `.svelte` edge gone it would otherwise stop at `window is not defined`,
+>   which is not the seam it is about.
+> - **CH-3** and **CH-6** — untouched; still the owner's calls (§9).
+
 ## 1. The answer in five lines
 
 1. **The field editor never takes the box's answer for a note a create opened
@@ -375,7 +413,8 @@ worktree** by the audit, and the pin in §7.3 is the audit's own copy.
 ## 7. The pins
 
 Three files, all committed red on purpose: the audit's strongest evidence,
-and each one what the fix will need.
+and each one what the fix will need. **All three are green as of 2026-09-23**
+(`mush/98`; the note above §1 says how each flipped).
 
 1. **`web/apps/chunk/comps/field_editor.test.js`** — the mounted-component
    lane the 2026-09-21 audit said was missing ("a mounted-component lane is

@@ -419,9 +419,9 @@
 	   bar clipped the active tab to "Lib|" at 390 and showed *no* tab at
 	   320 (measured 2026-09-21). Two rows, each with the grammar above —
 	   the tabs keep the full width under the notch and scroll; the tools
-	   sit under them, right-aligned and whole. An action keeps its glyph
-	   and gives up its word (the title still says it); everything else is
-	   the same size as at 1600px. */
+	   sit under them (actions left, Albums·Attic·⋯ right). An action keeps
+	   its glyph and gives up its word (the title still says it); everything
+	   else is the same size as at 1600px. */
 	@media (max-width: 40em) {
 		.nav-row {
 			flex-direction: column;

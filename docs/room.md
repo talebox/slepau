@@ -55,13 +55,16 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
   pencil is drawn, not typed (U+270E fell back to a paperclip in the
   owner's crop). **On a phone (≤40em) the bar stacks**: the tabs keep the
   full width — the shell's notch already takes 52px of 390 — and the tools
-  take a row under them, right-aligned and whole. One row cannot hold both:
-  the old bar clipped the active tab to `Lib|` at 390 and showed no tab at
-  all at 320 (measured). An action there keeps its glyph and gives up its
-  word (the `title` still says it); every size, gap and treatment above is
-  unchanged. The values are this bar's own: there is no repo-wide type ramp
-  to join (none exists), and inventing one is the owner's call, not a
-  redesign's.
+  take a row under them (actions left, places right). One row cannot hold
+  both: the old bar clipped the active tab to `Lib|` at 390 and showed no
+  tab at all at 320 (measured). The rail's pane (build, ≤56em) starts
+  *below the gear*: its content is padded down by `.notch-drop`'s formula
+  (`--gear-notch-h`), because the shell's corner hangs 128px over the
+  island's top-left and the head's first rows were under it. An action on a
+  phone keeps its glyph and gives up its word (the `title` still says it);
+  every size, gap and treatment above is unchanged. The values are this
+  bar's own: there is no repo-wide type ramp to join (none exists), and
+  inventing one is the owner's call, not a redesign's.
 - **Library** is the fixed first tab: the blank question, unsaved, both wings.
   It is *not* the `timeline` starter — narrowing the Library writes nothing.
 - **`+`** navigates to `BASE` with the rail open and a blank question. **No

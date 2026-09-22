@@ -229,6 +229,12 @@ test("a run nothing moves in ten minutes closes quietly", () => {
 	assert.equal(run.answer(still, 1601), null)
 	assert.equal(run.done, true)
 	assert.equal(run.gave_up, true)
+	// …but a count that keeps moving is not a stuck box: ten minutes after
+	// the run opened, it is still watching and still saying the delta.
+	const long = new Filing(1000)
+	assert.equal(long.answer(stats(1077, 990), 1001), "Librarian: still reading…")
+	assert.equal(long.answer(stats(1080, 1005), 1300), "Librarian: 3 filed so far…")
+	assert.equal(long.done, false)
 })
 
 test("a run: the line follows the count and closes with the reading's age", () => {

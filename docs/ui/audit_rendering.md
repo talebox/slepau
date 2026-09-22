@@ -48,10 +48,11 @@ right now; where this audit names it, it names the mechanism, not the fix.
    `.close` `Search.svelte:336`, 11 more). That is the "gaps", and it is
    the offset inside the flat/tree capsule.
 5. **Overflow is guarded row by row, and the unguarded rows are the
-   builder's.** 85 `white-space: nowrap` against 42 `text-overflow` and 109
-   `overflow`, 30 `flex-wrap: wrap`; the rows that cut are fixed-height
-   rails — `Rail.svelte:401` `.hrow.modes` (the `clear`), `Rail.svelte:911`
-   `.line`, `Tabs.svelte:144` `.nav-row`.
+   builder's.** 85 `white-space` declarations (76 of them `nowrap`) against
+   42 `text-overflow` and 89 `overflow: hidden` — but only one of those
+   hidden is in `water.css`: clipping is a per-component decision, and the
+   rows that cut are fixed-height rails — `Rail.svelte:401` `.hrow.modes`
+   (the `clear`), `Rail.svelte:911` `.line`, `Tabs.svelte:144` `.nav-row`.
 
 ## 2. The inventory
 
@@ -112,10 +113,12 @@ baseline, so the count "sat on the pill's floor" until the row switched to
 
 ### 2.5 Overflow guards
 
-`white-space: nowrap` 85 (76 in `Chrome.svelte`), `overflow: hidden` 89
-(mostly water.css), `overflow-y: auto` 18, `overflow-x: auto` 12,
-`text-overflow: ellipsis` 42 in seven areas (kurji 20, play 10, tavla 4,
-auth 4, talebox 2, chunk 1, comps 1), `flex-wrap: wrap` 30. One rule states
+`white-space` has 85 declarations, 76 of them `nowrap` (play/Strips 12,
+`Rail.svelte` 7, `Chip.svelte` 5); `overflow: hidden` 89 — and only 1 in
+`water.css`, so clipping is chosen per component (play/Strips 16,
+`Rail.svelte` 11, `Chip.svelte` 5) — `overflow-y: auto` 18, `overflow-x:
+auto` 12, `text-overflow: ellipsis` 42 in seven areas (kurji 20, play 10, tavla 4,
+auth 4, talebox 2, chunk 1, comps 1), `flex-wrap: wrap` 38. One rule states
 `text-overflow` with neither `nowrap` nor `overflow` (`Details.svelte:347`
 `.name`, an `<input>` — a spec no-op). 26 `nowrap` rules carry no `overflow`
 at all: they can neither ellipsize nor scroll, so a neighbour moves or clips.
@@ -124,7 +127,7 @@ at all: they can neither ellipsize nor scroll, so a neighbour moves or clips.
 
 | row | file:line | contents | guards | when space runs out | breaks below |
 |---|---|---|---|---|---|
-| `.hrow.modes` (the `clear`) | `Rail.svelte:401`; rules `:870-878`, `:927`, `:935`, `:1013` | seg(Recent·Closest) + `<select .shape>` + `.grow` + `clear` | `overflow:hidden`; nothing is `flex-shrink:0`; `<select>` has no `min-width` | last item sliced at the row's edge — **the owner's `clear`** | needs ≈362px at 1280 (seg≈130 + select≈151 + clear≈48 + gaps 27 + leaked margins 6) in a rail of `clamp(18.5em,23vw,21em)`≈333px — over budget at every width above 896px |
+| `.hrow.modes` (the `clear`) | `Rail.svelte:401`; rules `:870-878`, `:927`, `:936`, `:1013` | seg(Recent·Closest) + `<select .shape>` + `.grow` + `clear` | `overflow:hidden`; nothing is `flex-shrink:0`; `<select>` has no `min-width` | last item sliced at the row's edge — **the owner's `clear`** | needs ≈362px at 1280 (seg≈130 + select≈151 + clear≈48 + gaps 27 + leaked margins 6) in a rail of `clamp(18.5em,23vw,21em)`≈333px — over budget at every width above 896px |
 | `.line` (sentence, count) | `Rail.svelte:911` | one nowrap line, 0.85em | `height:1.5em`, ellipsis | ellipsized to one line | rail < ~330px: sentence halves |
 | `.nav-row` + `.tools` | `Tabs.svelte:144`, `:234` | `Library ✎ +` · `Biggest 🔍 Albums Attic ⋯` | `.tabs{overflow-x:auto}`; `.tools` no `flex-shrink:0`/`min-width:0` | tools cannot shrink → row exceeds toolbar; `.main` (`Room.svelte:1074`, `overflow:auto`) scrolls sideways, `⋯` leaves the screen | ≈344px floor + any saved-view name, i.e. a 360px phone |
 | `.head` (notes + Flat/Tree) | `Field.svelte:266`, `:272`, `:289` | 1–3 notes + `.seg` | `.note` ellipsis; `.seg flex-shrink:0` | notes ellipsize first, toggle keeps width | field < ~420px |
@@ -192,7 +195,7 @@ word — the asymmetry the owner read.
 | id | in the owner's terms | file:line | "fixed" means | smallest version | size |
 |---|---|---|---|---|---|
 | R1 | "there's gaps" — the flat/tree capsule's words sit high, dead space at its edge | `water.css:700-709` leaking into `Field.svelte:289`, `Tabs.svelte:156`, `Rail.svelte:936`, `Search.svelte:336` + 11 | controls own their box: no margin unless asked; the element layer keeps margins off `button` | one `:where(button, a.button){margin:0}` in `index.css` + explicit margins where wanted | wave |
-| R2 | "the `clear` is cut off" | `Rail.svelte:401-419`, rules `:870-878`, `:927`, `:935`, `:1013` | modes row fits the rail's floor, or wraps | `flex-shrink:0` on `.quiet`, `min-width:0` on `.shape`, allow wrap | one-liner |
+| R2 | "the `clear` is cut off" | `Rail.svelte:401-419`, rules `:870-878`, `:927`, `:936`, `:1013` | modes row fits the rail's floor, or wraps | `flex-shrink:0` on `.quiet`, `min-width:0` on `.shape`, allow wrap | one-liner |
 | R3 | everything is the same three sizes | `water.css:444-459`; 32 values across 255 declarations | one scale: 5–6 steps declared once, every island uses them | `--fs-sm/note/body/ui/lead/display` in `water.css`, fold the 32 onto them | wave |
 | R4 | "the flat/tree isn't aligned right" — two controls for one axis, neither level | `Field.svelte:185-186` + `Field.svelte:289` vs `Rail.svelte:414` + `:930` | one shape per job, one row height (`--ctl-h`) | equal-height controls, reset margins; decide who owns the axis | wave |
 | R5 | "the builder needs another display on smaller screens" | `Room.svelte:1107`, `:1134`; `play/Strips.svelte:2455` | a middle tier where the rail overlays instead of squeezing the field | `clamp` → `min(21em,26vw)` + an `80em` band | wave |
@@ -212,8 +215,8 @@ can), and the files a fix child touches.
 | id | exact rules and selectors | ripple | tests that could pin it | files a fix child touches |
 |---|---|---|---|---|
 | **R1** | `water.css:700-709` `button { margin-right: 6px; margin-bottom: 6px; padding: 10px }`, then `:793-800` `padding: 10px 30px`; `index.css:104` `a.button`; the only reset is `index.css:279` `button.icon.fixed { margin: 0 }`. Leaking into `Field.svelte:289` `.seg button`, `Rail.svelte:936` `.quiet` + `:1013` `.seg.tiny button`, `Tabs.svelte:156` `.lens` + `:192` `.edit`, `Search.svelte:336` `.close`, 11 more. In a flex row the margin is part of the item's outer size: the Flat/Tree capsule is 6px taller than its words; the active tab's 3px underline floats 6px above the toolbar's border (`Tabs.svelte:165` vs `Room.svelte:1086`); every tab gap is `2px + 6px`. | every island — water.css is bundled everywhere; visible in kurji's tabs/rail/field, chunk's search close, auth's rows | none read CSS (`web/**/*.test.js` is all logic); lane 3 would pin `intersects(active_tab_border, toolbar_border) === false` + a control-box measure at 360/896/1280 | `water.css` **or** one `:where(button, a.button){margin:0}` in `index.css`, then the 15 rules — one commit per app |
-| **R2** | `Rail.svelte:401` `.hrow.modes`; `:870` `.hrow{display:flex;align-items:center;gap:0.5em;overflow:hidden}`; `:876` `.hrow > *{white-space:nowrap}`; `:927` `.modes{height:2em}`; `:930` `.shape` is a `<select>` sized by its widest option ("Group by a label"); `:1013` `.seg.tiny button{padding:2px 8px}`; `:935` `.quiet{padding:0 4px;font-size:0.85em}` with no `flex-shrink`. `.grow` collapses to 0, so the row's floor is content: at 1280 (18.2px root) seg ≈130 + select ≈151 + `clear` ≈48 + gaps 27 + 6 leaked = ≈362px against the rail's `clamp(18.5em,23vw,21em)` − 0.2em ≈ 333px; the overflowing ≈29px **is** the `clear`, sliced by `overflow:hidden`. | `Rail.svelte` only (`Field.svelte:395` and `play/Strips.svelte:1830` share `.quiet`, but their rows wrap) | none; lane 3 at 1280×800, rail open: `clear.right ≤ rail.right` | `Rail.svelte` — kurji's own children |
-| **R3** | `water.css` sizes five things: `h1` 2em (`:445`), `legend` 0.9em (`:1134`), form controls 1em; `h2`–`h6` have only bold + margins (`:449-560`). 32 values over 255 declarations, 177 below 1em, compounding: `Chip.svelte:86` 0.85em → `Chip.svelte:165` 0.8em = 0.68em; `Tabs.svelte:156` 1.05em → `Tabs.svelte:192` 0.95em = 0.9975em. Proposed fold: `--fs-sm 0.8em` (0.6/0.65/0.7/0.72/0.75/0.78), `--fs-note 0.9em` (0.8/0.85/0.9/0.95 = 146 declarations, 57%), `--fs-body 1em`, `--fs-ui 1.15em` (1.05/1.1/1.2), `--fs-lead 1.4em` (1.3–1.6), `--fs-display 2em` (2/2.2) — five carry ~89%. | every island plus `/play`; the token set is the thing R1's reset and R4's `--ctl-h` hang off | no DOM lane can hold it; a new unit test can parse the sheets and fail on a `font-size` outside the token set (`web/lint_islands.js` is the precedent) | `water.css` (tokens), then each island's `<style>` |
+| **R2** | `Rail.svelte:401` `.hrow.modes`; `:870` `.hrow{display:flex;align-items:center;gap:0.5em;overflow:hidden}`; `:876` `.hrow > *{white-space:nowrap}`; `:927` `.modes{height:2em}`; `:930` `.shape` is a `<select>` sized by its widest option ("Group by a label"); `:1013` `.seg.tiny button{padding:2px 8px}`; `:936` `.quiet{padding:0 4px;font-size:0.85em}` with no `flex-shrink`. `.grow` collapses to 0, so the row's floor is content: at 1280 (18.2px root) seg ≈130 + select ≈151 + `clear` ≈48 + gaps 27 + 6 leaked = ≈362px against the rail's `clamp(18.5em,23vw,21em)` − 0.2em ≈ 333px; the overflowing ≈29px **is** the `clear`, sliced by `overflow:hidden`. | `Rail.svelte` only (`Field.svelte:395` and `play/Strips.svelte:1830` share `.quiet`, but their rows wrap) | none; lane 3 at 1280×800, rail open: `clear.right ≤ rail.right` | `Rail.svelte` — kurji's own children |
+| **R3** | `water.css` sizes five things: `h1` 2em (`:445`), `legend` 0.9em (`:1134`), form controls 1em; `h2`–`h6` have only bold + margins (`:449-560`). 32 values over 255 declarations, 177 below 1em, compounding: `Chip.svelte:86` 0.85em → `Chip.svelte:165` 0.8em = 0.68em; `Tabs.svelte:156` 1.05em → `Tabs.svelte:192` 0.95em = 0.9975em. Proposed fold: `--fs-sm 0.8em` (0.6/0.65/0.7/0.72/0.75/0.78), `--fs-note 0.9em` (0.8/0.85/0.9/0.95 = 146 declarations, 57%), `--fs-body 1em`, `--fs-ui 1.15em` (1.05/1.1/1.2), `--fs-lead 1.4em` (1.3–1.6), `--fs-display 2em` (2/2.2) — a nearest-step fold of all 255 declarations lands 46% on 0.9em and 35% on 0.8em, and absorbs every one but the fluid root itself (`index.css:77`). | every island plus `/play`; the token set is the thing R1's reset and R4's `--ctl-h` hang off | no DOM lane can hold it; a new unit test can parse the sheets and fail on a `font-size` outside the token set (`web/lint_islands.js` is the precedent) | `water.css` (tokens), then each island's `<style>` |
 | **R4** | `Field.svelte:185-186` two-button `.seg` (`Field.svelte:282`, buttons `:289`: 0.85em, `padding: 0.15em 0.7em`, 1px border, 6px leaked margin) vs `Rail.svelte:414` + `:930` `<select class="shape">` carrying the same Flat/Tree plus By date / By person / By kind / Group by a label (`views.js:480-490`). `Field.svelte:81-85` documents that the field's toggle "never writes back", so the duplication is deliberate; the defect is that neither is level with the other or with its own box. Proposal: the rail's select owns the axis, the field's seg becomes a read-only chip on `--ctl-h` (`2em`, which `.modes` and `.head` already use). | `Field.svelte`, `Rail.svelte`, `play/Strips.svelte:1215-1220` (its own two segs) | `web/apps/kurji/views.test.js` pins the SHAPES list, not the controls; lane 3 asserts the two toggles share height and top edge within 1px | the two kurji components + the playground copy |
 | **R5** | `Room.svelte:1107` `.split{grid-template-columns:minmax(0,1fr) clamp(18.5em,23vw,21em)}`; one query at `:1134` `(max-width:56em)` makes the rail a fixed 44vh sheet (`:1135-1153`) and pads the grid 46vh. 896–1300px keeps the rail at its 18.5em floor (291px at 15.9 root, 334px at 18.2) while the field's grid steps cells only at 480/900 (`Field.svelte:73`) — narrowest field exactly where the cells are largest. `play/Strips.svelte:2455` copies the collapse, `:2447` adds a `70em` rule. Proposal: three tiers — ≤48em sheet (today), 48–80em rail overlays with a scrim (`rail_open$`, `store.js`), ≥80em side rail. | `Room.svelte`, `Rail.svelte`, `play/Strips.svelte` | lane 3 at 768/1024/1280: field keeps ≥60% of the split and the rail never covers the field's first column | the three components' styles |
 

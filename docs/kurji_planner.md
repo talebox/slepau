@@ -958,6 +958,85 @@ where the setting goes when kurji gets the same pass.
    off-ladder image builds and (for video) a whole extra vp9 encode; both
    are now cache hits on something pre-warm already made.
 
+### A cold derive's four seconds *(measured 2026-09-22)*
+
+FEEL-2 (`docs/ui/audit_feel.md`) named the felt cost — a freshly dropped
+record's picture takes 3.5–4 s between arriving and the poster key having
+anything to serve — and the pictures wave closed the *ask* half without
+asking where the seconds go. They are the **codec**, and the multiplier is
+the dev profile: `[profile.dev]` carries no `opt-level`, so every pixel
+loop a derive runs is compiled unoptimized.
+
+The instrument is this crate's own test plumbing: two `#[ignore]`d
+harnesses beside the code they measure. They fall back to a deterministic
+drawn JPEG (`PROFILE_MP`, 12 MP), so the shape reproduces anywhere; the
+numbers below come from real one-photo files:
+
+```sh
+magick -size 4032x3024 plasma:fractal -blur 0x1 -quality 88 photo-12mp.jpg
+magick -size 6000x4000 plasma:fractal -attenuate 0.35 +noise Gaussian \
+  -quality 95 photo-24mp-noisy.jpg
+
+PROFILE_PHOTO=/path/photo.jpg \
+  cargo test -p kurji --lib profile_a_cold_derive -- --ignored --nocapture
+PROFILE_PHOTO=/path/photo.jpg \
+  cargo test -p kurji --lib profile_a_fresh_drop -- --ignored --nocapture
+```
+
+`profile_a_cold_derive` times the drop door's own steps (the hash, then
+the probe whose decode yields the phash) and builds each pre-warm rung
+through `transcode`, the call the conversion service makes.
+`profile_a_fresh_drop` lands a photo the way `media_post` does — blob,
+hash+meta, probe, add, the drop's own `socket::prewarm_page` — then asks
+the tile's key at the *real* door (`ends::media_get`) against a live
+`conversion_service`, printing the service's own clock off a local
+logger.
+
+One 4032×3024 phone JPEG (1.3 MB), before and after the dev-profile
+change below:
+
+| where | before | after |
+|---|---|---|
+| the 500² rung's decode | 2.95 s | **35 ms** |
+| its resample to 500² | 1.46 s | 1.06 s |
+| its lossy-WebP encode | 0.14 s | **17 ms** |
+| **the whole 500² rung** | **4.58 s** | **1.14 s** |
+| the door's answer to `?type=image/webp&max=500_2` | **4.39 s** | **1.61 s** |
+| the drop's probe (hash + the phash's decode) | 4.84 s | 1.27 s |
+
+A 6000×4000 / 20.9 MB one: the 500² rung 10.81 s → 2.75 s, the probe
+12.59 s → 3.04 s. And none of it is the *inherent* cost of a 20 MB photo:
+with the **whole dev profile** at `opt-level = 1` (measured with
+`CARGO_PROFILE_DEV_OPT_LEVEL=1`), the 12 MP rung is **0.11 s** (decode
+46 ms, resample 18 ms, encode 24 ms), the door answers in 0.26 s and the
+probe is 0.42 s.
+
+**What changed.** The decode chain carries the dev-profile override
+`smuni` already has (`Cargo.toml`): `image`, `image-webp`, `zune-jpeg`,
+`zune-core`, `png`, `fast_image_resize` — and `libwebp-sys`, the C
+encoder, whose `cc` build reads the *profile's* opt-level and so was
+compiled `-O0`. Nothing about a key, a rung, `normalize`/`gate`, the
+fan-out's order, the priority merge or the door's held connection moved;
+the rung identity tests are untouched.
+
+**What it does not reach, measured.** The 1.06 s resample and the 1.23 s
+phash are not the dependencies' code: `fast_image_resize`'s resampling
+and `image`'s `to_luma8`/`imageops::resize` are generic over the pixel
+type, so their kernels are **monomorphized into kurji itself** — still
+`opt-level = 0` by design, the crate people step through. The remaining
+lever is therefore a dev-profile decision, not a planner one (the
+whole-profile `opt-level = 1` measurement above is what it would buy);
+named for the owner, not taken.
+
+Two smaller things stay open, both named rather than implied: an image's
+pre-warm queues `2000_2` and `1000_2` while the *tile* asks `500_2`
+(`web/common/utils/media.js`'s `poster_q`), so a fresh image's first look
+always pays a cold `NeedsBuild` — the video's policy gained its tile rung
+on 2026-09-22 (see "Defaults, retuned"), the image's has not, and the
+`srcset` bullet under Gotchas is one rung ahead of the code; and a drop
+decodes its source once per rung, where the probe's decode is thrown
+away.
+
 ## File types: extractor registry + capability check *(P5, as built)*
 
 The planner's *structure* didn't change: it grew a capability check ("is this

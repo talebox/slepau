@@ -746,6 +746,23 @@ tree's minis, the rail's near-misses, the picker, the albums' cells, and
 `Media.svelte`'s own poster URLs — whose video *stage* keeps the 1000 rung.
 `srcset_for` refuses to offer a video a ladder of plain rungs at all.
 
+The **2026-09-22 derive profile** took the server half of FEEL-2 the
+pictures wave had named and left open. The seconds were never the planner:
+a dropped 4032×3024 phone JPEG's `500_2` rung cost **4.58 s** — 2.95 s of
+it inside the JPEG decoder, 1.46 s the resample, 0.14 s the encode — and
+the record's own probe 4.84 s, because the dev profile compiles the whole
+pixel path unoptimized. Measured with two `#[ignore]`d harnesses in
+`slepau/kurji` (the tables, the corpus and the exact commands are
+`docs/kurji_planner.md`'s “A cold derive's four seconds”), the same rung
+is **1.14 s** and the door's held answer **1.61 s** after the decode
+chain (`image`, its JPEG/PNG readers, the SIMD resize, and the C encoder)
+gets the dev-profile override `smuni` already had. Nothing about a key, a
+rung, the fan-out's order or the door's queueing moved. Named, not taken:
+the resample and the phash are kurji's own monomorphizations of library
+generics, so they stay unoptimized while kurji does — at a whole-profile
+`opt-level = 1` the same rung is 0.11 s and the door answers in 0.26 s, a
+dev-profile decision for the owner, not a planner one.
+
 The **2026-09-22 feel-loop wave over `docs/ui/audit_feel.md`** — FEEL-3, the
 one finding whose cost visibly *scales* with the library — closed both halves
 the audit named (a question-keyed memo for the sweep and the strips, a field

@@ -1065,7 +1065,14 @@ test("every kind reads its own wire spelling, and a newer word is unreadable", (
 		assert.ok(normalize_filter({ type: "date_range", value: { clock } }), clock)
 	assert.ok(normalize_filter({ type: "label", value: { name: "dog", min: "maybe" } }))
 	for (const seed of NEAR_SEEDS)
-		assert.ok(normalize_filter({ type: "near", value: { seed: { type: seed, value: "x" } } }))
+		assert.ok(
+			normalize_filter({
+				type: "near",
+				// An item seed's value is a proquint the box's own decode parses;
+				// the other two are free strings (`SeedWire`).
+				value: { seed: { type: seed, value: seed === "item" ? "babab_babab_babab_babab" : "x" } },
+			}),
+		)
 	for (const f of [
 		{ type: "kind", value: "hologram" },
 		{ type: "arrival", value: "teleport" },
@@ -1090,6 +1097,7 @@ test("every kind reads its own wire spelling, and a newer word is unreadable", (
 		{ type: "label", value: {} },
 		{ type: "near", value: { seed: { type: "word", value: 5 } } },
 		{ type: "near", value: { seed: { type: "place", value: 5 } } },
+		{ type: "near", value: { seed: { type: "item", value: 5 } } },
 		// The refused filter spellings no writer in the tree produces
 		// (`config/view_membership_vectors.json`): a counted face that
 		// isn't a bool, a date range with no content, a machine that names
@@ -1109,6 +1117,43 @@ test("every kind reads its own wire spelling, and a newer word is unreadable", (
 		const read = read_filter(f)
 		assert.ok(read.unreadable || read.value !== undefined)
 	}
+})
+
+test("an item seed's value is a proquint the box's own decode parses", () => {
+	const item = (value) => ({ type: "near", value: { seed: { type: "item", value } } })
+	const read = (value) => read_filter(item(value))
+	// The rule is `u64::from_quint`'s: 23 characters, consonant/vowel/`_`/`-`,
+	// exactly 64 bits — and the id the box reads is the one it writes back,
+	// so every spelling the parser *does* read is the canonical one here.
+	assert.equal(read("babab_babab_babab_babab").value.seed.value, "babab_babab_babab_babab")
+	assert.equal(
+		read("babab-babab-babab-babab").value.seed.value,
+		"babab_babab_babab_babab",
+		"a `-` separator is one the writer never mints and the parser reads",
+	)
+	assert.equal(
+		read("___bababbababbababbabab").value.seed.value,
+		"babab_babab_babab_babab",
+		"separators are not positional — the bit count is what decides",
+	)
+	assert.equal(
+		read("_b_abadbababbababbabab_").value.seed.value,
+		"babad_babab_babab_babab",
+		"the id is decoded and re-spelled, not the separators stripped",
+	)
+	// …and the values the parser refuses never reach a door: a too-short
+	// one, a too-long one, a 23-character one whose bits do not come to 64
+	// (12 consonants and 8 vowels), the wrong case, an alphabet the proquint
+	// has no letter for.
+	for (const value of [
+		"babab_babab_babab_baba",
+		"babab_babab_babab_babab_",
+		"babab_babab_babab_babai",
+		"not-a-proquint",
+		"BABAB_BABAB_BABAB_BABAB",
+		"",
+	])
+		assert.equal(filter_unreadable(item(value)), UNREADABLE_LINE, value)
 })
 
 test("the question key keeps the detent and the cut the chip key drops", () => {
@@ -1139,6 +1184,13 @@ test("a membership in any shape reads as the five lists the grammar has", () => 
 	const odd = { all_of: [{ type: "kind", value: "image" }, 7, null], folders: ["a/", "b"] }
 	assert.equal(filters_of(odd).length, 3, "every entry is a filter slot — read_filter decides the rest")
 	assert.deepEqual(folder_list(odd, "folders"), ["a", "b"], "a path is never nothing but slashes")
+	// A path is read the way `resolve_tree_path` walks it — `/`-separated
+	// segments, empty ones dropped — so a sloppy spelling names the same
+	// folder and the room compares the folder, never the spelling.
+	assert.deepEqual(
+		folder_list({ folders: ["/hosts/anna/Pictures", "hosts//anna//Pictures/", "hosts/anna/Pictures"] }),
+		["hosts/anna/Pictures", "hosts/anna/Pictures", "hosts/anna/Pictures"],
+	)
 	assert.equal(is_blank_membership({ all_of: "dog" }), true, "a broken group is an empty group")
 	// A folder list that isn't a list is a refusal, not an empty list: the
 	// box fails the whole view's decode, and "no list" would read as a

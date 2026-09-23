@@ -409,13 +409,70 @@ const date_range = (v) => {
 	return known({ from: from.value, to: to.value, within, clock: clock ?? "taken" })
 }
 
+/** The proquint alphabet (`proquint-rs`'s `UINT2CONSONANT`/`UINT2VOWEL`,
+ * the crate `common/src/proquint.rs` wraps): four bits a consonant, two a
+ * vowel, and `_`/`-` carrying nothing. */
+const QUINT_CONSONANTS = "bdfghjklmnprstvz"
+const QUINT_VOWELS = "aiou"
+
+/** One 16-bit word in the crate's own `u16::to_quint` spelling —
+ * consonant, vowel, consonant, vowel, consonant, high bits first. */
+const quint16 = (n) =>
+	QUINT_CONSONANTS[(n >> 12) & 0xf] +
+	QUINT_VOWELS[(n >> 10) & 0x3] +
+	QUINT_CONSONANTS[(n >> 6) & 0xf] +
+	QUINT_VOWELS[(n >> 4) & 0x3] +
+	QUINT_CONSONANTS[n & 0xf]
+
+/** The id an item seed names, in the box's own spelling, or `null` for a
+ * value the box's own decode cannot read.
+ *
+ * `SeedWire::Item` is a `MediaId` — `common/src/proquint.rs`'s
+ * `Proquint<u64>` — and its `Deserialize` is `proquint-rs`'s
+ * `u64::from_quint` (`impl_from_quint!(64, 23)`), **the rule and not a
+ * regex**: exactly 23 characters, every one a consonant, a vowel or a
+ * `_`/`-` separator, and the bits they carry summing to exactly 64 (four
+ * bits a consonant, two a vowel; a separator carries none). The writer is
+ * stricter than the reader — `u64::to_quint` always emits
+ * `xxxxx_xxxxx_xxxxx_xxxxx` — so a spelling the parser *does* read
+ * (hyphens, separators moved out of the writer's places) is still the same
+ * record, and this returns the canonical spelling the box itself would
+ * write back, never a second question about one id. A value the parser
+ * refuses is `Seed::Unknown` on the box — unreadable, `Filter::unreadable`'s
+ * sentence — never a string to carry to a door. */
+export const proquint64 = (value) => {
+	if (typeof value !== "string" || value.length !== 23) return null
+	let bits = 0n
+	let width = 0
+	for (const ch of value) {
+		const c = QUINT_CONSONANTS.indexOf(ch)
+		if (c >= 0) {
+			bits = (bits << 4n) | BigInt(c)
+			width += 4
+			continue
+		}
+		const v = QUINT_VOWELS.indexOf(ch)
+		if (v >= 0) {
+			bits = (bits << 2n) | BigInt(v)
+			width += 2
+			continue
+		}
+		if (ch !== "_" && ch !== "-") return null
+	}
+	if (width !== 64) return null
+	return [48n, 32n, 16n, 0n].map((at) => quint16(Number((bits >> at) & 0xffffn))).join("_")
+}
+
 /** A `near` clause: a seed this build knows (`word`, `item`, `place` —
  * anything else is a newer box's) and the optional cut. The seed's own
  * value is a word, an id or a path, and the box's own decode wants it as
  * a JSON string (`SeedWire`); a `5` is not the word, id or path `"5"`, so
- * it is unreadable here too, never a coerced one. (An item's string is
- * further a proquint the box parses — this reader carries the string and
- * leaves that check to the door it asks.) */
+ * it is unreadable here too, never a coerced one. An item's string is
+ * further a proquint the box's own decode parses: a value it can't read
+ * never became `Seed::Item` on the box — it lands in `Seed::Unknown`, the
+ * same unreadable seed kind a newer box's `type` lands in — so this side
+ * may not carry it off to lanli, and the spellings the parser *does* read
+ * read as the one id they name ([`proquint64`]). */
 const near = (v) => {
 	if (v == null || typeof v !== "object" || Array.isArray(v)) return unknown()
 	const seed = v.seed
@@ -425,7 +482,9 @@ const near = (v) => {
 	const threshold = v.threshold ?? null
 	if (threshold != null && !(typeof threshold === "number" && Number.isFinite(threshold)))
 		return unknown()
-	return known({ seed: { type: seed.type, value: seed.value }, threshold })
+	const value = seed.type === "item" ? proquint64(seed.value) : seed.value
+	if (value == null) return unknown()
+	return known({ seed: { type: seed.type, value }, threshold })
 }
 
 /** The seed kinds a `near` clause can carry (`near.rs`'s `Seed`). */
@@ -711,21 +770,22 @@ export const group_list = (membership, group) =>
  * isn't a list at all, is not a shape the box could have decoded — the
  * whole view is kept verbatim and never served — so it is reported here,
  * never coerced into the `"5"` nobody named, and never read as no list at
- * all (`docs/room.md` §5). */
+ * all (`docs/room.md` §5). A path is read the way the box's own walk
+ * reads it ([`canon_folder`]), so the spelling never decides the folder. */
 export const read_folder_list = (membership, key = "folders") => {
 	const present = !!membership && typeof membership === "object" && key in membership
 	const raw = present ? membership[key] : []
 	if (present && !Array.isArray(raw)) return { paths: [], unreadable: true }
 	const list = Array.isArray(raw) ? raw : []
 	return {
-		paths: list.filter((p) => typeof p === "string").map(trim_folder).filter(Boolean),
+		paths: list.filter((p) => typeof p === "string").map(canon_folder).filter(Boolean),
 		// A path that names no folder is not a path: `""` (or `"///"`) is
 		// the tree's own root, and the box's walk would hold *every* record
 		// the tree names — `resolve_tree_path` drops the empty segments.
 		// That is the same "everything" the empty machine name refuses, so
 		// a membership that names nothing is refused rather than answered
 		// everything or nothing.
-		unreadable: list.some((p) => typeof p !== "string" || trim_folder(p) === ""),
+		unreadable: list.some((p) => typeof p !== "string" || canon_folder(p) === ""),
 	}
 }
 
@@ -733,14 +793,19 @@ export const read_folder_list = (membership, key = "folders") => {
  * the tree paths a question unions (`folders`) or subtracts
  * (`folders_out`). A list the box wouldn't decode reads as no paths, with
  * its refusal beside them ([`read_folder_list`]); a path is never nothing
- * but slashes (`trim_folder`), and a shape that is no path at all is that
+ * but slashes (`canon_folder`), and a shape that is no path at all is that
  * refusal rather than a coerced one. */
 export const folder_list = (membership, key = "folders") =>
 	read_folder_list(membership, key).paths
 
-/** A tree path without its trailing slashes — one reader, so the union,
- * the subtraction and the walk all compare the same word. */
-export const trim_folder = (p) => String(p ?? "").replace(/\/+$/, "")
+/** A tree path read the way the box's own walk reads it —
+ * `resolve_tree_path` splits on `/` and drops the empty segments, so
+ * `"/hosts/x"` and `"hosts//x"` are the path `hosts/x`: the same folder,
+ * named once. One reader, so the union, the subtraction and the walk all
+ * compare the same word; a path whose segments are all empty names the
+ * tree's own root instead, which is *every* record the tree names, and
+ * the caller refuses it rather than answering that. */
+export const canon_folder = (p) => String(p ?? "").split("/").filter(Boolean).join("/")
 
 /** The membership as the room reads it: three groups and two folder
  * lists, each always a list. Filters are left whole — `read_filter` is

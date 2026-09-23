@@ -233,11 +233,12 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   with **three unused-import warnings** (`tavla`'s
   `conversation/markdown/mod.rs:3`, `chunk/src/db/dbchunk.rs:8`, `auth`'s
   `ends/mod.rs:580`) — against `best_practices.md` §9's "fix it or
-  `#[allow]` it with the reason". `cargo nextest run --workspace` is
-  **3318 tests: one deterministic red** —
+  `#[allow]` it with the reason". The workspace suite's one
+  deterministic red,
   `dacru world::tests::the_incremental_rebuild_lands_where_the_full_one_does`
-  (`dacru/src/world.rs:3336`; named in `docs/notes.md:9`, unfixed) — and a
-  **load-flaky tail** in `talebox::it`
+  — a listing the incremental rebuild left built against a grace name
+  that moved under it — went green 2026-09-23 (`agent test dacru`); the
+  suite otherwise carries a **load-flaky tail** in `talebox::it`
   (`one_binary::a_notes_image_survives…`,
   `tavla_blind::an_upstream_that_never_streams…`,
   `tavla_blind::the_transcript_view_is_seq…`), each passing alone and

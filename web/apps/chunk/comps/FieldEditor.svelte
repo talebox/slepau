@@ -96,7 +96,9 @@
 	 */
 	let typed = false;
 
-	// A view arriving opens the editor on it. It never takes words nobody has
+	// A view arriving opens the editor on it — except the echo of the save
+	// just confirmed, whose fields are already what the editor holds: it moves
+	// the *base* alone (the branch below). A view never takes words nobody has
 	// saved (`typed` is cleared by a save, not by a view): while the writer
 	// is in the middle of a sentence, what the box has to say is a *base* —
 	// the version their next save is measured against, and the reason a save
@@ -109,7 +111,22 @@
 		// (`store.js`'s `draft_answered`). A create that was refused has no
 		// view to reach here, so its words stay (`actions.chunks.new`).
 		draft_answered(id);
-		if (!typed) {
+		// **An echo of our own confirmed save.** The box's version holds
+		// exactly what it confirmed (`saved`, the `sent` snapshot `save()`
+		// took), so the base moves to it — and the fields are left alone,
+		// because the writer may hold words that arrived after `sent` (the
+		// race `save()` keeps `typed` for). Advancing the base is what makes
+		// their next save an *edit* of this version: left stale,
+		// `DB::fast_forward_with` finds a base that is not the current value
+		// and a value that differs from it, and the words land as a conflict
+		// copy beside the note instead of in it (2026-09-25). Checked before
+		// `!typed`, because an echo can arrive after the confirmation retired
+		// `typed` too — harmless there (the fields are the same value either
+		// way), but the base must move all the same.
+		if (hash !== opened && same_fields(fields_of(view), saved)) {
+			opened = hash;
+			base = hash;
+		} else if (!typed) {
 			if (hash !== opened) {
 				opened = hash;
 				base = hash;

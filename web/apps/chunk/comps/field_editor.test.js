@@ -585,6 +585,18 @@ test("a keystroke after a confirmed save is dirty again", async () => {
  *    reads fields and confirmation as equal, so they are never sent. The
  *    confirmation now retires `typed` only when the writer is still on what
  *    it confirmed.
+ *
+ * Keeping `typed` left one thing standing (2026-09-25 again): the echo *is*
+ * the box's confirmation of the save just made, and if the base never moves
+ * to it, the next save carries the pre-flight base — a base that no longer
+ * names the current value — and `slepau/chunk/src/db/def.rs`'s
+ * `fast_forward_with` answers `Ok(None)`: the newer words land as a conflict
+ * copy beside the note instead of an edit of it. A view whose fields are
+ * exactly what the box confirmed (`saved`) therefore moves `opened`/`base`
+ * without adopting its fields, checked before `!typed`. Two pins hold it:
+ * the next autosave after the race carries the echoed version's hash as its
+ * base (the red pin), and a *stranger's* arrival — fields that are not the
+ * confirmation — moves no base, so its save still conflicts honestly.
  */
 
 /** Count every write to a node's `value`, whoever makes it */
@@ -731,6 +743,144 @@ test("a save's confirmation does not disown keystrokes from its flight", async (
 
 	component.$destroy()
 	globalThis.__field_editor_hold = false
+})
+
+test("the echo of the confirmed save moves the base, not the writer's words", async () => {
+	// **The hole under the fix above.** Keeping `typed` true during a save is
+	// what stops the echo from replacing newer words — but that echo *is* the
+	// box's confirmation of the save we just made, and the base has to move to
+	// it. The base is the version the next save is an edit *of*: left stale, the
+	// newer words arrive with a base that no longer names the current value,
+	// and `slepau/chunk/src/db/def.rs`'s `fast_forward_with` answers `Ok(None)`
+	// — the conflict path (`socket.rs`), which keeps the words as a forked
+	// note instead of an edit of the one they are in. So the whole race, end to
+	// end: hold the save, type more, resolve it, deliver the echo of what it
+	// confirmed, and let the autosave fire. It must carry the echoed version's
+	// hash as its base.
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	globalThis.__field_editor_sends = []
+	hold_saves()
+	const { component, control } = mount({ id: ID })
+	const body = control("textarea")
+
+	body.type("pack socks")
+	const first = await sends_within(1)
+	assert.equal(first.length, 1, "the first words are saved")
+	assert.equal(
+		JSON.parse(first[0].value).base,
+		"8811",
+		"the save is an edit of the version that is here",
+	)
+
+	// One more word while the write is in flight.
+	body.type("pack socks\nand a map")
+
+	// The box confirms the first save, and its echo — the version that save
+	// created, carrying the first words alone (framed as the format writes a
+	// body region) — lands.
+	release_save()
+	await tick()
+	echo(`chunks/${ID}`, { ...view(), body: "pack socks\n", value_hash: "9922" })
+	await tick()
+
+	// …and the newer words, still owed, go as an edit of that echoed version:
+	// done to a stale base they would land as a conflict copy instead.
+	const sends = await sends_within(2)
+	assert.equal(sends.length, 2, "the keystroke during the flight is dirty again")
+	assert.equal(
+		JSON.parse(sends[1].value).base,
+		"9922",
+		"the base is the echoed confirmation, not the version the first save raced",
+	)
+	assert.equal(JSON.parse(sends[1].value).body, "pack socks\nand a map")
+	assert.equal(
+		body.value,
+		"pack socks\nand a map",
+		"the writer's newer words are still the control's",
+	)
+
+	component.$destroy()
+	globalThis.__field_editor_hold = false
+})
+
+test("an arrival that is not the confirmation does not move the base", async () => {
+	// The contrary half, so the pin above cannot be satisfied by moving the
+	// base on *every* view: an arrival while `typed` stands can be somebody
+	// else's edit, and advancing the base on it would quietly splice the
+	// writer's words over that edit (a save with the current base applies,
+	// `fast_forward_with`). Only a view whose fields are exactly the ones the
+	// box confirmed (`saved`) is our echo; a stranger's leaves the base where
+	// it was, so the next save is the honest conflict copy a stale base earns.
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	globalThis.__field_editor_sends = []
+	hold_saves()
+	const { component, control } = mount({ id: ID })
+	const body = control("textarea")
+
+	body.type("pack socks")
+	await sends_within(1)
+	body.type("pack socks\nand a map")
+
+	release_save()
+	await tick()
+	// Somebody else's edit, not our save's echo: different words, a version
+	// this editor never held.
+	echo(`chunks/${ID}`, { ...view(), body: "somebody else's words\n", value_hash: "9933" })
+	await tick()
+	assert.equal(
+		body.value,
+		"pack socks\nand a map",
+		"the stranger's words do not replace the words that arrived in flight",
+	)
+
+	const sends = await sends_within(2)
+	assert.equal(sends.length, 2, "the newer words still go")
+	assert.equal(
+		JSON.parse(sends[1].value).base,
+		"8811",
+		"a stranger's arrival is not our confirmation and moves no base",
+	)
+	assert.equal(
+		JSON.parse(sends[1].value).body,
+		"pack socks\nand a map",
+		"the writer's words are what goes, against the base they were read at",
+	)
+
+	component.$destroy()
+	globalThis.__field_editor_hold = false
+})
+
+test("a create's answer that is not the seed still reaches the base branch", async () => {
+	// Ordering insurance for the confirmation case above, which is checked
+	// first: a create's view is *not* always the seed's own words (another
+	// device got there between the create and its view), and that arrival must
+	// still take `else if (!base && hash)` — the writer's words stand and the
+	// box's version becomes the base their next save is measured against.
+	globalThis.__field_editor_views.delete(`chunks/${ID}`)
+	globalThis.__field_editor_sends = []
+	const { component, control } = mount({ id: ID, seed: seed() })
+	const body = control("textarea")
+
+	body.type("the writer's words")
+	echo(`chunks/${ID}`, {
+		...view(),
+		props: { title: "Somebody Else's Title", parents: [] },
+		body: "somebody else's words\n",
+		value_hash: "9955",
+	})
+	await tick()
+	assert.equal(body.value, "the writer's words", "the writer's words stay")
+
+	const sends = await sends_within(1)
+	assert.equal(sends.length, 1, "a keystroke into a create is dirty")
+	assert.equal(
+		JSON.parse(sends[0].value).base,
+		"9955",
+		"the view that answered the create is the base",
+	)
+	assert.equal(JSON.parse(sends[0].value).body, "the writer's words")
+
+	component.$destroy()
 })
 
 // ── the doors that type for you (2026-09-24) ─────────────────────────────

@@ -17,9 +17,13 @@
 //!   offset is told where to pick up (409). Same land, same records,
 //!   same idempotence.
 //! - `POST /ingest/tree` — the journal: entries under `hosts/<host>/…`,
-//!   provenance not a referential-integrity gate, upserted in place.
+//!   provenance not a referential-integrity gate, upserted in place. The
+//!   `.receipts` leg is also where a run's receipt lands, and with it the
+//!   run's rich end ([`DB::note_run_receipt`]).
+//! - `POST /ingest/end` — the run's end, said in one empty request
+//!   ([`end`]): a lease's cheap accelerator, never its truth.
 //!
-//! All four are logged-in-user doors — dacru speaks them with its owner's
+//! All five are logged-in-user doors — dacru speaks them with its owner's
 //! token, like any client.
 
 use auth::UserClaims;
@@ -31,7 +35,7 @@ use axum::{
 use common::{
 	client_ip::ClientIp,
 	socket::ResourceSender,
-	utils::{LockRecover, LockedAtomic, MutexRecover},
+	utils::{LockRecover, LockedAtomic, MutexRecover, get_secs},
 	vreji::{log_actor_id, log_actor_id_bytes, log_actor_subject},
 };
 use hyper::StatusCode;
@@ -44,7 +48,7 @@ use crate::{
 	db::{
 		DB, Media, MediaId, blobs as store,
 		meta::{BlobHash, FileMeta},
-		tree::{EntryKind, Stat, Tree},
+		tree::{EntryId, EntryKind, Stat, Tree},
 	},
 	ends::sanitize_filename,
 };
@@ -72,35 +76,32 @@ pub struct HaveOut {
 	missing: Vec<String>,
 }
 
-/// Keeps the plan a run's headers announced (`docs/ingest_status.md` §5,
-/// phase 1): `X-Batch-Files`/`X-Batch-Bytes` beside `X-Batch`, from the
-/// caller's own count of what it set out to send. **Written once per
-/// run** ([`DB::note_run_plan`]) — every call of a run carries the same
-/// numbers, and only the first sight of them matters. Nothing about a
-/// run's *progress* is ever kept, here or anywhere.
+/// **Every call of a run**: the box heard from it, so its lease resets
+/// ([`DB::note_run_call`]), and the plan its caller announced —
+/// `X-Batch-Files`/`X-Batch-Bytes` beside `X-Batch`, from the caller's own
+/// count of what it set out to send — is kept **once per run**
+/// ([`DB::note_run_call`]'s first-sight rule).
 ///
 /// The four ingest doors call it, and so does the drop door
 /// (`crate::ends::media_post`): a browser's own drop announces the same
 /// two numbers on every file of its batch
 /// (`web/common/stores/media.ts`), and one helper keeps both lanes'
-/// plans the same way.
+/// plans and clocks the same way. The end door ([`end`]) is the one door
+/// that does not: it says the run is over ([`DB::note_run_end`]).
 ///
-/// A caller that cannot say omits the headers (a mount's write-through, a
-/// `watch` cycle's per-folder send, an older client, a single-file
-/// `post` that carries no `X-Batch` at all) and an empty run id is not a
-/// run: both leave the map alone, and the run row omits its plan fields —
-/// counts "so far", never a zero denominator. Garbage reads as absence
-/// too ([`crate::db::plans::plan_of`]).
-pub(crate) fn note_plan(db: &LockedAtomic<DB>, headers: &axum::http::HeaderMap) {
+/// A caller that cannot say omits the plan headers (a mount's
+/// write-through, a `watch` cycle's per-folder send, an older client, a
+/// single-file `post` that carries no `X-Batch` at all) and an empty run
+/// id is not a run: both leave the map alone — the run row omits its plan
+/// fields and counts "so far", never a zero denominator. Garbage reads as
+/// absence too ([`crate::db::plans::plan_of`]).
+pub(crate) fn note_run(db: &LockedAtomic<DB>, headers: &axum::http::HeaderMap) {
 	let run = crate::db::Arrival::batch_of(headers);
 	if run.is_empty() {
 		return;
 	}
 	let (files, bytes) = crate::db::plans::plan_of(headers);
-	if files.is_none() && bytes.is_none() {
-		return;
-	}
-	db.wlock().note_run_plan(&run, files, bytes);
+	db.wlock().note_run_call(&run, files, bytes);
 }
 
 /// The have-protocol: which of these hashes aren't anchored here yet?
@@ -125,7 +126,7 @@ pub async fn have(
 	Json(body): Json<HaveIn>,
 ) -> Result<Json<HaveOut>, (StatusCode, String)> {
 	logged_in(&user_claims)?;
-	note_plan(&db, &headers);
+	note_run(&db, &headers);
 	if body.hashes.len() > MAX_BATCH {
 		return Err((
 			StatusCode::BAD_REQUEST,
@@ -152,6 +153,46 @@ pub async fn have(
 			.collect()
 	};
 	Ok(Json(HaveOut { missing }))
+}
+
+#[derive(Serialize)]
+pub struct EndOut {
+	/// The run the box marked as ended.
+	run: String,
+	/// The **server** clock it was marked with, unix seconds.
+	ended: u64,
+}
+
+/// The run's end (`docs/ingest_status.md` §5): one authenticated request
+/// with the run's `X-Batch` and an empty body, and the box stamps the run
+/// as done at its own clock. The cheapest door here — no body, no bytes,
+/// no tree.
+///
+/// **It is the lease's accelerator, not its truth.** A caller that can say
+/// it should (dacru's verbs, the browser's own drop), and a lost one costs
+/// time, never truth: the run's lease ages past
+/// [`crate::db::plans::quiet_secs`] and the box calls it `stopped` on its
+/// own. Duplicates are harmless (a duplicate end is a no-op), and the last
+/// word wins: any later call of the same run — a receipt's tree leg, a
+/// resumed send — re-opens it, and a run that speaks again is live again.
+///
+/// A missing run id is not a run: there is nothing to end, and guessing
+/// one would stamp somebody else's.
+pub async fn end(
+	State(db): State<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+	headers: axum::http::HeaderMap,
+) -> Result<Json<EndOut>, (StatusCode, String)> {
+	logged_in(&user_claims)?;
+	let run = crate::db::Arrival::batch_of(&headers);
+	if run.is_empty() {
+		return Err((
+			StatusCode::BAD_REQUEST,
+			"Tell me which run ends — its X-Batch, please.".into(),
+		));
+	}
+	let ended = db.wlock().note_run_end(&run);
+	Ok(Json(EndOut { run, ended }))
 }
 
 #[derive(Serialize)]
@@ -421,7 +462,7 @@ pub async fn blobs(
 	logged_in(&user_claims)?;
 	// An ingest run, wholesale — never a person's drop
 	let arrival = crate::db::Arrival::ingested(crate::db::Arrival::batch_of(&headers));
-	note_plan(&db, &headers);
+	note_run(&db, &headers);
 
 	let folder = std::path::Path::new(MEDIA_FOLDER.as_str());
 	if !folder.exists() {
@@ -853,7 +894,7 @@ pub async fn blob_slice(
 	};
 	// An ingest run, wholesale — never a person's drop
 	let arrival = crate::db::Arrival::ingested(crate::db::Arrival::batch_of(&headers));
-	note_plan(&db, &headers);
+	note_run(&db, &headers);
 	let answer = |status, landed, offset, refused| {
 		Ok((
 			status,
@@ -1195,7 +1236,7 @@ pub async fn tree(
 			format!("That's a lot — send up to {MAX_BATCH} entries per call."),
 		));
 	}
-	note_plan(&db, &headers);
+	note_run(&db, &headers);
 	let host = body.host.trim();
 	if host.is_empty() || host.contains('/') {
 		return Err((
@@ -1211,6 +1252,9 @@ pub async fn tree(
 	// A blob's leaf name, harvested as the tree files it — see the naming
 	// pass below.
 	let mut naming: Vec<(BlobHash, String)> = Vec::new();
+	// The receipt entries this call filed, with the ids `Tree::path_of`
+	// needs — a run's rich end, when the call carried a run id.
+	let mut receipts: Vec<(EntryId, BlobHash, u64)> = Vec::new();
 	{
 		let mut db = db.wlock();
 		let user = user_claims.user.as_str();
@@ -1263,7 +1307,7 @@ pub async fn tree(
 					},
 					user,
 				) {
-					Ok((_, filed)) => {
+					Ok((id, filed)) => {
 						if filed {
 							created += 1
 						} else {
@@ -1271,6 +1315,9 @@ pub async fn tree(
 						}
 						if let Some(b3) = entry.blake3 {
 							naming.push((b3, sanitize_filename(name)));
+							if is_receipts {
+								receipts.push((id, b3, entry.size));
+							}
 						}
 					},
 					Err(e) => {
@@ -1332,6 +1379,32 @@ pub async fn tree(
 		for entry in &body.entries {
 			if let Some(hash) = &entry.blake3 {
 				log_actor_subject("media_ingest_receipt", ip.0, &user_claims.user, &hash.hex());
+			}
+		}
+		// …and a receipt's landing is the run's rich end
+		// (`docs/ingest_status.md` §5, phase 3): the only artefact that
+		// carries what the run skipped and why, filed under the run's own
+		// `X-Batch`. Keep it with the run so the card can say `done` and
+		// point a person at it. The call's **first** entry with a hash
+		// wins — one run converges one receipt (dacru's
+		// `converge_receipt`), and a call that carried several still
+		// leaves one name for the card.
+		let run = crate::db::Arrival::batch_of(&headers);
+		if !run.is_empty() && !receipts.is_empty() {
+			let receipt = {
+				let db = db.rlock();
+				receipts.iter().find_map(|(id, hash, size)| {
+					Some(crate::db::plans::Receipt {
+						host: host.to_string(),
+						path: db.tree().path_of(*id)?,
+						hash: hash.hex(),
+						size: *size,
+						at: get_secs(),
+					})
+				})
+			};
+			if let Some(receipt) = receipt {
+				db.wlock().note_run_receipt(&run, receipt);
 			}
 		}
 	}
@@ -1483,12 +1556,23 @@ mod tests {
 	}
 
 	async fn post_tree(db: &LockedAtomic<DB>, as_user: &str, body: Value) -> TreeOut {
+		post_tree_with(db, as_user, axum::http::HeaderMap::new(), body).await
+	}
+
+	/// [`post_tree`] with the request's own headers — where a run's id rides,
+	/// and the `.receipts` leg a run's end is filed under.
+	async fn post_tree_with(
+		db: &LockedAtomic<DB>,
+		as_user: &str,
+		headers: axum::http::HeaderMap,
+		body: Value,
+	) -> TreeOut {
 		tree(
 			State(db.clone()),
 			Extension(user(as_user)),
 			State(resource_tx()),
 			test_ip(),
-			axum::http::HeaderMap::new(),
+			headers,
 			Json(serde_json::from_value(body).unwrap()),
 		)
 		.await
@@ -1601,12 +1685,13 @@ mod tests {
 		assert_eq!(err.err().map(|(s, _)| s), Some(StatusCode::BAD_REQUEST));
 	}
 
-	/// The plan a run announced is kept **with the run, once**: the door
-	/// reads `X-Batch-Files`/`X-Batch-Bytes` beside `X-Batch`, and the run
-	/// view later finds them beside counts derived from its records. An
-	/// absent plan — an old client, a caller that could not say — writes
-	/// nothing, and a later call of the same run never moves what the first
-	/// one said (`docs/ingest_status.md` §5, phase 1).
+	/// A run's calls are heard from, and its plan is kept **once**: the
+	/// door reads `X-Batch-Files`/`X-Batch-Bytes` beside `X-Batch`, and the
+	/// run view later finds them beside counts derived from its records. An
+	/// absent plan — an old client, a caller that could not say — writes no
+	/// denominator (the call is still on the run's clock), and a later call
+	/// of the same run never moves what the first one said
+	/// (`docs/ingest_status.md` §5).
 	#[tokio::test]
 	async fn a_runs_plan_is_kept_with_the_run_and_written_once() {
 		let db = new_db();
@@ -1622,8 +1707,10 @@ mod tests {
 		};
 
 		post_blobs_with(&db, "keeper", headers("2", "8"), &[(&hex, None, data)]).await;
-		let plan = db.rlock().run_plan(run).cloned().expect("the run's plan");
-		assert_eq!((plan.files, plan.bytes), (Some(2), Some(8)));
+		let state = db.rlock().run_state(run).cloned().expect("the run's state");
+		assert_eq!((state.files, state.bytes), (Some(2), Some(8)));
+		assert!(state.seen > 0, "the call is on the box's own clock");
+		assert_eq!(state.ended, None);
 
 		// A later call of the same run — a second batch, the tree leg —
 		// finds the entry and never rewrites it
@@ -1633,14 +1720,30 @@ mod tests {
 			&more_hex, None, more,
 		)])
 		.await;
-		let plan = db.rlock().run_plan(run).cloned().unwrap();
-		assert_eq!((plan.files, plan.bytes), (Some(2), Some(8)), "written once");
+		let state = db.rlock().run_state(run).cloned().unwrap();
+		assert_eq!(
+			(state.files, state.bytes),
+			(Some(2), Some(8)),
+			"written once"
+		);
 
-		// An old client's call: the run id alone, no plan headers anywhere
+		// An old client's call: the run id alone, no plan headers anywhere —
+		// still a call, so the run is heard from, but no denominator is
+		// invented for it
 		let mut bare = axum::http::HeaderMap::new();
 		bare.insert("x-batch", "ingest_old_client".parse().unwrap());
 		post_blobs_with(&db, "keeper", bare, &[(&hex, None, data)]).await;
-		assert!(db.rlock().run_plan("ingest_old_client").is_none());
+		let state = db
+			.rlock()
+			.run_state("ingest_old_client")
+			.cloned()
+			.expect("a heard-from run");
+		assert_eq!(
+			(state.files, state.bytes),
+			(None, None),
+			"no usable number, no entry"
+		);
+		assert!(state.seen > 0);
 
 		// The mount's write-through has no run id at all — plan headers
 		// without one are not a run either
@@ -1648,7 +1751,7 @@ mod tests {
 		stray.insert("x-batch-files", "5".parse().unwrap());
 		stray.insert("x-batch-bytes", "50".parse().unwrap());
 		post_blobs_with(&db, "keeper", stray, &[(&hex, None, data)]).await;
-		assert!(db.rlock().run_plan("").is_none());
+		assert!(db.rlock().run_state("").is_none());
 
 		// Garbage is absence, not a denominator
 		let mut junk = axum::http::HeaderMap::new();
@@ -1656,10 +1759,203 @@ mod tests {
 		junk.insert("x-batch-files", "not a number".parse().unwrap());
 		junk.insert("x-batch-bytes", "99999999999999999999999".parse().unwrap());
 		post_blobs_with(&db, "keeper", junk, &[(&hex, None, data)]).await;
-		assert!(
-			db.rlock().run_plan("ingest_t1_junk").is_none(),
-			"no usable number, no entry"
+		let state = db.rlock().run_state("ingest_t1_junk").cloned().unwrap();
+		assert_eq!((state.files, state.bytes), (None, None));
+	}
+
+	/// The end door (`docs/ingest_status.md` §5): an `X-Batch` and nothing
+	/// else, and the run is marked done on the **box's** clock. Idempotent —
+	/// a duplicate is a no-op on the state — and the last word wins: the next
+	/// call of the run re-opens it. A missing run id is a 400, never a guess.
+	#[tokio::test]
+	async fn the_end_door_stamps_the_run_and_a_later_call_reopens_it() {
+		let db = new_db();
+		let run = "ingest_t1h69s_ends01";
+		let call = |run: &str| {
+			let mut h = axum::http::HeaderMap::new();
+			h.insert("x-batch", run.parse().unwrap());
+			h
+		};
+		// A call first, like any run: the box has heard from it
+		let data = b"end: one part";
+		post_blobs_with(&db, "keeper", call(run), &[(&hex_of(data), None, data)]).await;
+		let heard = db.rlock().run_state(run).cloned().unwrap().seen;
+
+		let Json(out) = end(State(db.clone()), Extension(user("keeper")), call(run))
+			.await
+			.unwrap();
+		assert_eq!(out.run, run);
+		assert!(out.ended >= heard, "the end is stamped at the box's clock");
+		let state = db.rlock().run_state(run).cloned().unwrap();
+		assert_eq!(state.ended, Some(out.ended));
+
+		// A duplicate is a no-op on the state (the call still moves the
+		// clock — it is a call)
+		let Json(again) = end(State(db.clone()), Extension(user("keeper")), call(run))
+			.await
+			.unwrap();
+		assert!(again.ended >= out.ended);
+		assert_eq!(
+			db.rlock().run_state(run).cloned().unwrap().ended,
+			Some(out.ended),
+			"a duplicate end changes nothing"
 		);
+
+		// …and a run that speaks again is live again
+		post_tree_with(&db, "keeper", call(run), serde_json::json!({
+			"host": "laptop",
+			"root": "/x",
+			"entries": [{"path": "a.bin", "kind": "file", "size": 1, "mtime": 0}],
+		}))
+		.await;
+		assert_eq!(
+			db.rlock().run_state(run).cloned().unwrap().ended,
+			None,
+			"the later call re-opened the run"
+		);
+
+		// No run id, nothing to end — and never a guess at somebody's run
+		let err = end(
+			State(db.clone()),
+			Extension(user("keeper")),
+			axum::http::HeaderMap::new(),
+		)
+		.await
+		.err()
+		.map(|(s, _)| s);
+		assert_eq!(err, Some(StatusCode::BAD_REQUEST));
+	}
+
+	/// A receipt's landing is the run's **rich** end: the `.receipts` tree
+	/// leg files it with the run (host, path, hash, size), and the run's own
+	/// row reads `done` with the receipt beside it — so the card can point a
+	/// person at the audit trail.
+	#[tokio::test]
+	async fn a_receipt_landing_is_the_runs_rich_end() {
+		let db = new_db();
+		let run = "ingest_t1h69s_recpt1";
+		let bytes = b"dacru receipt\n";
+		let receipt_hex = hex_of(bytes);
+		let mut headers = axum::http::HeaderMap::new();
+		headers.insert("x-batch", run.parse().unwrap());
+
+		// A record for the run, so its row exists at all
+		let data = b"receipt: one part";
+		post_blobs_with(&db, "keeper", headers.clone(), &[(&hex_of(data), None, data)]).await;
+
+		let out = post_tree_with(&db, "keeper", headers, serde_json::json!({
+			"host": "laptop",
+			"root": "/.receipts",
+			"entries": [{
+				"path": "run_a.txt",
+				"kind": "file",
+				"size": bytes.len(),
+				"mtime": 0,
+				"blake3": receipt_hex,
+			}],
+		}))
+		.await;
+		assert_eq!(out.created, 1);
+
+		let state = db.rlock().run_state(run).cloned().unwrap();
+		let receipt = state.receipt.expect("the receipt rides the run");
+		assert_eq!(receipt.host, "laptop");
+		assert_eq!(receipt.path, "hosts/laptop/.receipts/run_a.txt");
+		assert_eq!(receipt.hash, receipt_hex);
+		assert_eq!(receipt.size, bytes.len() as u64);
+
+		// …and the row says done, with the receipt on it
+		let page = db.rlock().facts_mine_page("keeper", None, 10);
+		let row = page
+			.runs
+			.unwrap()
+			.into_iter()
+			.find(|r| r.run == run)
+			.expect("the run's own row");
+		assert_eq!(row.verdict, crate::db::plans::Verdict::Done);
+		assert_eq!(
+			row.receipt.expect("the row carries it").path,
+			"hosts/laptop/.receipts/run_a.txt"
+		);
+	}
+
+	/// The owner's rule, pinned: **the end state works for both drag and
+	/// drops and ingestions.** A drop's run and an ingest's run are the same
+	/// row — the same keys, the same verdict, the same clocks, both plans
+	/// attached — whichever door carried the bytes.
+	#[tokio::test]
+	async fn a_drop_and_an_ingest_produce_the_same_run_shape() {
+		let db = new_db();
+		let (drop_run, ingest_run) = ("drop_t1_same01", "ingest_t1h69s_same01");
+		let plan = |run: &str| {
+			let mut h = axum::http::HeaderMap::new();
+			h.insert("x-batch", run.parse().unwrap());
+			h.insert("x-batch-files", "3".parse().unwrap());
+			h.insert("x-batch-bytes", "30".parse().unwrap());
+			h
+		};
+
+		// The drop door, exactly as the browser rings it: one file, its
+		// batch's plan on the call
+		let posted = crate::ends::media_post(
+			State(db.clone()),
+			State(resource_tx()),
+			State(None),
+			Extension(user("same_shape")),
+			test_ip(),
+			plan(drop_run),
+			Body::from(b"drop: one file".to_vec()),
+		)
+		.await;
+		assert!(posted.is_ok(), "the drop lands");
+
+		// The ingest door: one blob and the tree leg that names it, the same
+		// plan on both calls
+		let data = b"ingest: one part";
+		let hex = hex_of(data);
+		post_blobs_with(&db, "same_shape", plan(ingest_run), &[(&hex, None, data)]).await;
+		post_tree_with(&db, "same_shape", plan(ingest_run), serde_json::json!({
+			"host": "laptop",
+			"root": "/x",
+			"entries": [{"path": "part.bin", "kind": "file", "size": data.len(), "mtime": 0, "blake3": hex}],
+		}))
+		.await;
+
+		let page = db.rlock().facts_mine_page("same_shape", None, 10);
+		let runs = page.runs.expect("page one carries the runs");
+		let drop = runs
+			.iter()
+			.find(|r| r.run == drop_run)
+			.expect("the drop's run");
+		let ingest = runs
+			.iter()
+			.find(|r| r.run == ingest_run)
+			.expect("the ingest's run");
+
+		let keys = |row: &crate::db::facts_mine::RunRow| {
+			let v = serde_json::to_value(row).unwrap();
+			let mut ks: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
+			ks.sort();
+			ks
+		};
+		assert_eq!(keys(drop), keys(ingest), "one row shape, either door");
+		assert_eq!(drop.verdict, ingest.verdict);
+		assert_eq!(drop.verdict, crate::db::plans::Verdict::Live);
+		assert_eq!((drop.plan_files, drop.plan_bytes), (Some(3), Some(30)));
+		assert_eq!(ingest.plan_files, drop.plan_files);
+		assert_eq!(ingest.plan_bytes, drop.plan_bytes);
+		assert_eq!((drop.files, drop.crossing), (1, 0), "the drop lands named");
+		assert_eq!(
+			(ingest.files, ingest.crossing),
+			(1, 0),
+			"the tree leg named the ingest's record"
+		);
+		assert!(
+			drop.seen.is_some() && ingest.seen.is_some(),
+			"both are heard from"
+		);
+		assert_eq!(drop.seen.is_some(), ingest.seen.is_some());
+		assert_eq!(drop.receipt.is_none(), ingest.receipt.is_none());
 	}
 
 	#[tokio::test]
@@ -1708,6 +2004,14 @@ mod tests {
 		assert_eq!(err, Some(StatusCode::FORBIDDEN));
 
 		let err = post_slice(&db, "public", &hex_of(b"x"), 1, 0, b"x", None)
+			.await
+			.err()
+			.map(|(s, _)| s);
+		assert_eq!(err, Some(StatusCode::FORBIDDEN));
+
+		let mut headers = axum::http::HeaderMap::new();
+		headers.insert("x-batch", "ingest_t1_login".parse().unwrap());
+		let err = end(State(db.clone()), Extension(user("public")), headers)
 			.await
 			.err()
 			.map(|(s, _)| s);

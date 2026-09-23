@@ -618,6 +618,13 @@ fn user_routes(prefix: &str) -> Router<AppState> {
 			&format!("{prefix}/ingest/tree"),
 			post(ingest::tree).layer(short_timeout()),
 		)
+		// The run's end (`docs/ingest_status.md` §5): one empty authenticated
+		// request with the run's `X-Batch`. A lease's accelerator — small,
+		// idempotent, and safe to lose.
+		.route(
+			&format!("{prefix}/ingest/end"),
+			post(ingest::end).layer(short_timeout()),
+		)
 		// The tree/ write doors (docs/anchor.md M3): the canonical,
 		// human-owned root, organized by hand from a mount. Logged-in,
 		// short — every op is one or two B-tree rows.

@@ -2967,12 +2967,13 @@ pub struct DBData {
 	/// view erased by this one.
 	#[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
 	pub(crate) unread_views: BTreeMap<super::views::ViewId, serde_json::Value>,
-	/// The plans runs announced (`docs/ingest_status.md` §5, phase 1) —
-	/// run id → the files/bytes its caller set out to send. Small and
-	/// short-lived (two run windows), so it rides the savefile whole,
-	/// same courtesy as `views`.
-	#[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-	pub(crate) run_plans: BTreeMap<String, super::plans::RunPlan>,
+	/// The runs' own state (`docs/ingest_status.md` §5) — run id → the plan
+	/// its caller announced, the clocks the box heard from it, the end it
+	/// announced and the receipt it left. Small and short-lived (two run
+	/// windows), so it rides the savefile whole, same courtesy as `views`.
+	/// The wire field keeps the name the plan map landed under.
+	#[serde(default, rename = "run_plans", skip_serializing_if = "BTreeMap::is_empty")]
+	pub(crate) run_states: BTreeMap<String, super::plans::RunState>,
 	/// **The fold's ordering keys** — [`super::fold::Witness`], carried by a
 	/// base so a tail can fold onto it ([`common::spine::Fold::fold_over`]).
 	/// The fold's own output carries it; a savefile export and every row
@@ -3013,7 +3014,8 @@ struct DBDataWire {
 	/// parse error that costs every other view too.
 	views: BTreeMap<views::ViewId, serde_json::Value>,
 	unread_views: BTreeMap<views::ViewId, serde_json::Value>,
-	run_plans: BTreeMap<String, super::plans::RunPlan>,
+	#[serde(rename = "run_plans")]
+	run_states: BTreeMap<String, super::plans::RunState>,
 	witness: super::fold::Witness,
 }
 
@@ -3059,7 +3061,7 @@ impl From<DBDataWire> for DBData {
 			tree: wire.tree,
 			views,
 			unread_views,
-			run_plans: wire.run_plans,
+			run_states: wire.run_states,
 			witness: wire.witness,
 		}
 	}
@@ -3196,7 +3198,7 @@ impl DBBuild {
 		tree: tree::Tree,
 		views: HashMap<views::ViewId, views::View>,
 		unread_views: UnreadViews,
-		run_plans: super::plans::Plans,
+		run_states: super::plans::RunStates,
 	) -> DB {
 		DB {
 			allow_public_post,
@@ -3210,7 +3212,8 @@ impl DBBuild {
 			tree,
 			views,
 			unread_views,
-			run_plans,
+			run_states,
+			run_states_flushed: 0,
 			task_queue: Default::default(),
 			queued: Default::default(),
 			task_wake: Default::default(),
@@ -3255,7 +3258,7 @@ impl From<DBData> for DB {
 			data.tree,
 			data.views.into_iter().collect(),
 			data.unread_views,
-			data.run_plans.into_iter().collect(),
+			data.run_states.into_iter().collect(),
 		)
 	}
 }
@@ -3370,10 +3373,10 @@ impl From<&DB> for DBData {
 			tree: db.tree.clone(),
 			views: db.views.iter().map(|(id, v)| (*id, v.clone())).collect(),
 			unread_views: db.unread_views.clone(),
-			run_plans: db
-				.run_plans
+			run_states: db
+				.run_states
 				.iter()
-				.map(|(run, plan)| (run.clone(), plan.clone()))
+				.map(|(run, state)| (run.clone(), state.clone()))
 				.collect(),
 			// A live `DB`'s state is rows, not a fold: no ordering keys.
 			witness: Default::default(),

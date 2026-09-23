@@ -1300,9 +1300,10 @@ impl Drop for TempGuard {
 /// (`X-Batch-Files`/`X-Batch-Bytes` beside `X-Batch`,
 /// `web/common/stores/media.ts`), and this door keeps it with the run
 /// exactly the way the four ingest doors do
-/// ([`crate::ingest::note_plan`]): first sight wins, absence stays
-/// absence. A single-file `post` carries no `X-Batch`, so it is not a run
-/// and has no plan.
+/// ([`crate::ingest::note_run`]): first sight wins, absence stays
+/// absence — and the call itself is the run being heard from (`seen`),
+/// so a drop's lease holds while it is still crossing. A single-file
+/// `post` carries no `X-Batch`, so it is not a run and has no plan.
 ///
 /// Conversion happens after.
 pub async fn media_post(
@@ -1329,11 +1330,11 @@ pub async fn media_post(
 		));
 	}
 
-	// The drop's own plan, when its headers carried one — after the auth
-	// check, like every ingest door's (`crate::ingest::note_plan`), and
-	// before any record exists, so a batch with nothing to land still
-	// leaves only an entry the prune forgets.
-	crate::ingest::note_plan(&db, &headers);
+	// The drop's own plan and clock, when its headers carried a run id —
+	// after the auth check, like every ingest door's
+	// (`crate::ingest::note_run`), and before any record exists, so a batch
+	// with nothing to land still leaves only an entry the prune forgets.
+	crate::ingest::note_run(&db, &headers);
 
 	let path = std::path::Path::new(MEDIA_FOLDER.as_str());
 	if !path.exists() {
@@ -2203,7 +2204,7 @@ mod tests {
 	/// The drop's own plan: the browser announces its batch's whole on every
 	/// file it sends (`X-Batch-Files`/`X-Batch-Bytes` beside `X-Batch`,
 	/// `web/common/stores/media.ts`), and the drop door keeps it with the run
-	/// exactly the way the four ingest doors do ([`crate::ingest::note_plan`])
+	/// exactly the way the four ingest doors do ([`crate::ingest::note_run`])
 	/// — first sight wins, absence stays absence. A drop's run row then draws
 	/// `files / plan_files` like a daemon run's; a drop that cannot say keeps
 	/// no denominator, never a zero (owner's report, 2026-09-23: the card

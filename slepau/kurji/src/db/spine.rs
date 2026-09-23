@@ -98,10 +98,12 @@ const K_PUBLIC_SOURCES: &str = "public_sources";
 /// The views (`docs/kurji.md`'s seam 2), whole — small and per-person,
 /// same courtesy as `K_PUBLIC_SOURCES`: one JSON blob, not a table.
 const K_VIEWS: &str = "views";
-/// The plans runs announced (`docs/ingest_status.md` §5, phase 1), whole —
-/// one entry per run id, written once, pruned by [`DB::note_run_plan`].
-/// Same courtesy as [`K_VIEWS`]: a small map on one key, not a table; the
-/// box has no run table to hang it on (`db::plans` says why).
+/// The runs' own state (`docs/ingest_status.md` §5), whole — one entry per
+/// run id: the plan its caller announced, the clocks the box heard from it,
+/// the end it announced and the receipt it left. Same courtesy as
+/// [`K_VIEWS`]: a small map on one key, not a table; the box has no run
+/// table to hang it on (`db::plans` says why). The key keeps the name the
+/// plan map landed under; the entries have outgrown it.
 pub(super) const K_INGEST_PLANS: &str = "ingest_plans";
 
 /// The generic core's config table, opened here by name so kurji can read
@@ -244,23 +246,26 @@ pub(super) fn views_bytes<'a>(
 		.ok()
 }
 
-/// The run plans, read the plain way: the key's absence (a box that never
-/// saw a plan, or an old one) is an empty map, and a decode failure is
-/// logged and answered as empty — a lost denominator falls back to counts
-/// ("so far"), which is the absent-safe side, never a made-up total.
-/// [`load_views`]'s per-view salvage is not needed here: an entry is two
-/// optional numbers, and there is no partial truth to rescue.
-fn load_run_plans(txn: &ReadTransaction) -> plans::Plans {
+/// The runs' state, read the plain way: the key's absence (a box that never
+/// saw a run, or an old one) is an empty map, and a decode failure is
+/// logged and answered as empty — a lost plan falls back to counts ("so
+/// far"), a lost `seen` to the records' own newest stamp, which is the
+/// absent-safe side, never a made-up total. [`load_views`]'s per-entry
+/// salvage is not needed here: an entry is a few optional facts, and there
+/// is no partial truth to rescue. An entry written before `seen`/`ended`/
+/// `receipt` existed decodes as the plan it was (`#[serde(default)]` on
+/// every new field).
+fn load_run_states(txn: &ReadTransaction) -> plans::RunStates {
 	let Ok(table) = txn.open_table(CONFIG) else {
 		return HashMap::new();
 	};
 	match table.get(K_INGEST_PLANS) {
 		Ok(Some(row)) => match serde_json::from_slice(row.value()) {
-			Ok(plans) => plans,
+			Ok(states) => states,
 			Err(e) => {
 				error!(
-					"Couldn't read the run plans ({K_INGEST_PLANS}): {e}. Nothing was \
-					 lost — they're still on disk."
+					"Couldn't read the runs' state ({K_INGEST_PLANS}): {e}. Nothing was \
+					 lost — it's still on disk."
 				);
 				HashMap::new()
 			},
@@ -582,8 +587,8 @@ impl Schema for KurjiSchema {
 				config_put_raw_txn(txn, K_VIEWS, &blob)?;
 			}
 		}
-		if !data.run_plans.is_empty() {
-			config_put_txn(txn, K_INGEST_PLANS, &data.run_plans)?;
+		if !data.run_states.is_empty() {
+			config_put_txn(txn, K_INGEST_PLANS, &data.run_states)?;
 		}
 		Ok(())
 	}
@@ -601,7 +606,7 @@ impl Schema for KurjiSchema {
 		let (views, unread) = load_views(txn);
 		data.views = views.into_iter().collect();
 		data.unread_views = unread;
-		data.run_plans = config_get_txn(txn, K_INGEST_PLANS).unwrap_or_default();
+		data.run_states = config_get_txn(txn, K_INGEST_PLANS).unwrap_or_default();
 
 		let records = txn.open_table(RECORDS).map_err(|e| err(&e))?;
 		for row in records.range::<u64>(..).map_err(|e| err(&e))? {
@@ -805,13 +810,14 @@ impl Schema for KurjiSchema {
 		}
 
 		// Same shape as the buffered path: the key stands only when there
-		// are plans, and its order is `DBData`'s (`BTreeMap`, so redb and
-		// serde walk it the same way)
-		let plans: BTreeMap<String, plans::RunPlan> =
+		// are entries, and its order is `DBData`'s (`BTreeMap`, so redb and
+		// serde walk it the same way). The wire name keeps the one the plan
+		// map landed under; the entries have outgrown it.
+		let states: BTreeMap<String, plans::RunState> =
 			config_get_txn(txn, K_INGEST_PLANS).unwrap_or_default();
-		if !plans.is_empty() {
+		if !states.is_empty() {
 			lit(out, ",\"run_plans\":")?;
-			val(out, &plans)?;
+			val(out, &states)?;
 		}
 		lit(out, "}")?;
 		out.flush().map_err(|e| err(&e))
@@ -1110,7 +1116,7 @@ fn read_db(spine: &Spine) -> Result<DB, String> {
 		Tree::from_maps(entries, children),
 		views,
 		unread_views,
-		load_run_plans(&txn),
+		load_run_states(&txn),
 	))
 }
 
@@ -1865,11 +1871,11 @@ mod test {
 				)
 				.unwrap();
 		}
-		// A run's plan: inside the two windows, so neither export path
+		// A run's state: inside the two windows, so neither export path
 		// prunes it, and with both numbers and one absent — `skip_serializing_if`
 		// on both sides, like `arrival`'s pin above
-		db.note_run_plan("ingest_fixture_01", Some(3), Some(30));
-		db.note_run_plan("ingest_fixture_02", None, Some(4096));
+		db.note_run_call("ingest_fixture_01", Some(3), Some(30));
+		db.note_run_call("ingest_fixture_02", None, Some(4096));
 		adopt(&mut db, spine_at(dir));
 		for (owner, name) in [("anna", "trips"), ("john", "receipts")] {
 			db.create_view(

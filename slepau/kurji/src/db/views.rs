@@ -294,7 +294,7 @@ impl<'a> TryFrom<&'a Filter> for FilterWire {
 	type Error = &'a serde_json::Value;
 	fn try_from(f: &'a Filter) -> Result<Self, Self::Error> {
 		Ok(match f {
-			Filter::Kind(k) => FilterWire::Kind(*k),
+			Filter::Kind(k) => FilterWire::Kind(k.clone()),
 			Filter::DateRange {
 				from,
 				to,
@@ -303,8 +303,8 @@ impl<'a> TryFrom<&'a Filter> for FilterWire {
 			} => FilterWire::DateRange {
 				from: *from,
 				to: *to,
-				within: *within,
-				clock: *clock,
+				within: within.clone(),
+				clock: clock.clone(),
 			},
 			Filter::Arrival(a) => FilterWire::Arrival(*a),
 			Filter::Batch(b) => FilterWire::Batch(b.clone()),
@@ -384,15 +384,16 @@ impl Filter {
 					.to_string(),
 			)
 		};
-		if self.min() == Some(Detent::Unknown) {
+		if matches!(self.min(), Some(Detent::Unknown(_))) {
 			return newer();
 		}
 		match self {
 			Filter::Unknown(_) => newer(),
-			Filter::Kind(KindFacet::Unknown) => newer(),
-			Filter::Shelf(s) if s.name == ShelfFacet::Unknown => newer(),
+			Filter::Kind(KindFacet::Unknown(_)) => newer(),
+			Filter::Shelf(s) if matches!(&s.name, ShelfFacet::Unknown(_)) => newer(),
 			Filter::DateRange { within, clock, .. }
-				if *within == Some(Window::Unknown) || *clock == Some(Clock::Unknown) =>
+				if matches!(within, Some(Window::Unknown(_)))
+					|| matches!(clock, Some(Clock::Unknown(_))) =>
 			{
 				newer()
 			},
@@ -413,8 +414,10 @@ impl Filter {
 	/// says.
 	pub fn min(&self) -> Option<Detent> {
 		match self {
-			Filter::Label(s) | Filter::Person(s) | Filter::Event(s) | Filter::Text(s) => s.min,
-			Filter::Shelf(s) => s.min,
+			Filter::Label(s) | Filter::Person(s) | Filter::Event(s) | Filter::Text(s) => {
+				s.min.clone()
+			},
+			Filter::Shelf(s) => s.min.clone(),
 			_ => None,
 		}
 	}
@@ -465,13 +468,13 @@ impl Filter {
 				within,
 				clock,
 			} => {
-				let (from, to) = Window::bounds(*from, *to, *within, local.now);
+				let (from, to) = Window::bounds(*from, *to, within.clone(), local.now);
 				// An absent date is an honest "I don't know when this is
 				// from", and it is not in any range. What it must never be
 				// is *invisible*: the counts door reports it per clock
 				// (`undated`) so a person sees what a clock costs before
 				// they pick one.
-				let Some(ts) = clock.unwrap_or_default().of(media, local) else {
+				let Some(ts) = clock.clone().unwrap_or_default().of(media, local) else {
 					return false;
 				};
 				from.is_none_or(|f| ts >= f) && to.is_none_or(|t| ts <= t)
@@ -594,15 +597,21 @@ const MAX_PLACES: usize = 12;
 /// blob (`{"type":"date_range","value":{"within":"30d"}}`) and parsed to
 /// seconds at read time, never at mint time: the moment it is frozen into
 /// an absolute `from` it stops being a standing question.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(from = "String", into = "String")]
 pub enum Window {
 	D7,
 	D30,
 	D90,
 	D365,
-	/// A span a newer Talebox knows and this one doesn't.
-	Unknown,
+	/// A span a newer Talebox knows and this one doesn't — **the word it
+	/// was written in**, kept. This build can't resolve with it (its
+	/// filter answers honest-absent), and that is no reason to answer with
+	/// a *different* word: `K_VIEWS` holds every owner's views in one blob
+	/// and every write restates the whole map, so re-spelling an unknown
+	/// window as the literal `unknown` used to rewrite every other owner's
+	/// question on their behalf.
+	Unknown(String),
 }
 impl Window {
 	pub fn secs(self) -> Option<u64> {
@@ -611,7 +620,7 @@ impl Window {
 			Self::D30 => 30,
 			Self::D90 => 90,
 			Self::D365 => 365,
-			Self::Unknown => return None,
+			Self::Unknown(_) => return None,
 		};
 		Some(days * 24 * 60 * 60)
 	}
@@ -639,20 +648,23 @@ impl From<String> for Window {
 			"30d" => Self::D30,
 			"90d" => Self::D90,
 			"365d" => Self::D365,
-			_ => Self::Unknown,
+			// Not one of ours: kept as the word it was written in, never
+			// flattened to `"unknown"` on the way back out.
+			_ => Self::Unknown(s),
 		}
 	}
 }
 impl From<Window> for String {
 	fn from(w: Window) -> Self {
 		match w {
-			Window::D7 => "7d",
-			Window::D30 => "30d",
-			Window::D90 => "90d",
-			Window::D365 => "365d",
-			Window::Unknown => "unknown",
+			Window::D7 => "7d".to_string(),
+			Window::D30 => "30d".to_string(),
+			Window::D90 => "90d".to_string(),
+			Window::D365 => "365d".to_string(),
+			// Verbatim: an older box hands the question on, it doesn't
+			// rewrite it.
+			Window::Unknown(word) => word,
 		}
-		.to_string()
 	}
 }
 
@@ -661,7 +673,7 @@ impl From<Window> for String {
 /// about half the time, so the filter carries the one it asked — there is
 /// no ladder inside a filter, because a ladder makes "when do I *not*
 /// know?" unanswerable, which is the whole complaint.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(from = "String", into = "String")]
 pub enum Clock {
 	/// [`Media::taken`] — EXIF, a date in the name, a person's word. Often
@@ -675,18 +687,20 @@ pub enum Clock {
 	/// The tree entry's `mtime` — what the machine said. Nothing for a
 	/// hand drop.
 	Mtime,
-	/// A clock a newer Talebox knows and this one doesn't.
-	Unknown,
+	/// A clock a newer Talebox knows and this one doesn't — **the word it
+	/// was written in**, kept (`Window::Unknown`'s rule: an older box
+	/// passes the question on, it never re-spells it).
+	Unknown(String),
 }
 impl Clock {
 	/// This clock's reading for one record, in seconds since epoch, or
 	/// `None` for the honest "I don't know when this is from".
-	pub fn of(self, media: &Media, local: &Local) -> Option<u64> {
+	pub fn of(&self, media: &Media, local: &Local) -> Option<u64> {
 		match self {
 			Self::Taken => media.taken.filter(|t| t.ts >= 0).map(|t| t.ts as u64),
 			Self::Created => Some(media.created),
 			Self::Mtime => local.mtime(media.id),
-			Self::Unknown => None,
+			Self::Unknown(_) => None,
 		}
 	}
 
@@ -699,19 +713,18 @@ impl From<String> for Clock {
 			"taken" => Self::Taken,
 			"created" => Self::Created,
 			"mtime" => Self::Mtime,
-			_ => Self::Unknown,
+			_ => Self::Unknown(s),
 		}
 	}
 }
 impl From<Clock> for String {
 	fn from(c: Clock) -> Self {
 		match c {
-			Clock::Taken => "taken",
-			Clock::Created => "created",
-			Clock::Mtime => "mtime",
-			Clock::Unknown => "unknown",
+			Clock::Taken => "taken".to_string(),
+			Clock::Created => "created".to_string(),
+			Clock::Mtime => "mtime".to_string(),
+			Clock::Unknown(word) => word,
 		}
-		.to_string()
 	}
 }
 
@@ -719,7 +732,7 @@ impl From<Clock> for String {
 /// (item 8). Three words named by outcome, never the number — 0.62 means
 /// one thing for a name a person typed and another for a guess, so a
 /// single float across all of them lies. The counts do the talking.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(from = "String", into = "String")]
 pub enum Detent {
 	/// A rule fired, a person said it, or the model was sure.
@@ -729,8 +742,9 @@ pub enum Detent {
 	Likely,
 	/// Anything the box has any reason to believe.
 	Maybe,
-	/// A detent a newer Talebox knows and this one doesn't.
-	Unknown,
+	/// A detent a newer Talebox knows and this one doesn't — **the word it
+	/// was written in**, kept (`Window::Unknown`'s rule).
+	Unknown(String),
 }
 impl Detent {
 	/// The floor, pinned here and nowhere else.
@@ -741,7 +755,7 @@ impl Detent {
 			Self::Maybe => 0.01,
 			// Unreachable through a resolve — an unknown detent makes its
 			// filter unreadable — and a floor nothing clears if it ever is.
-			Self::Unknown => f32::INFINITY,
+			Self::Unknown(_) => f32::INFINITY,
 		}
 	}
 }
@@ -751,19 +765,18 @@ impl From<String> for Detent {
 			"certain" => Self::Certain,
 			"likely" => Self::Likely,
 			"maybe" => Self::Maybe,
-			_ => Self::Unknown,
+			_ => Self::Unknown(s),
 		}
 	}
 }
 impl From<Detent> for String {
 	fn from(d: Detent) -> Self {
 		match d {
-			Detent::Certain => "certain",
-			Detent::Likely => "likely",
-			Detent::Maybe => "maybe",
-			Detent::Unknown => "unknown",
+			Detent::Certain => "certain".to_string(),
+			Detent::Likely => "likely".to_string(),
+			Detent::Maybe => "maybe".to_string(),
+			Detent::Unknown(word) => word,
 		}
-		.to_string()
 	}
 }
 
@@ -796,7 +809,7 @@ impl std::fmt::Display for Scored {
 }
 impl<T: Serialize> Serialize for Scored<T> {
 	fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-		match self.min {
+		match &self.min {
 			None => self.name.serialize(s),
 			Some(min) => {
 				let mut o = s.serialize_struct("Scored", 2)?;
@@ -830,25 +843,27 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Scored<T> {
 
 /// lanli's shelf, mirrored: the judgment that keeps a view from filling
 /// with build output and app data (`docs/lanli.md`'s `Shelf`).
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(from = "String", into = "String")]
 pub enum ShelfFacet {
 	#[default]
 	Keep,
 	Tuck,
 	System,
-	/// A shelf a newer Talebox knows and this one doesn't.
-	Unknown,
+	/// A shelf a newer Talebox knows and this one doesn't — **the word it
+	/// was written in**, kept (`Window::Unknown`'s rule).
+	Unknown(String),
 }
 impl ShelfFacet {
 	/// The word lanli answers to, and `None` for one this build can't
-	/// read.
-	pub fn word(self) -> Option<&'static str> {
+	/// read — which is also why an unknown shelf is never *sent* anywhere:
+	/// its filter answers [`Filter::unreadable`] first.
+	pub fn word(&self) -> Option<&'static str> {
 		Some(match self {
 			Self::Keep => "keep",
 			Self::Tuck => "tuck",
 			Self::System => "system",
-			Self::Unknown => return None,
+			Self::Unknown(_) => return None,
 		})
 	}
 }
@@ -858,12 +873,19 @@ impl From<String> for ShelfFacet {
 			"keep" => Self::Keep,
 			"tuck" => Self::Tuck,
 			"system" => Self::System,
-			_ => Self::Unknown,
+			_ => Self::Unknown(s),
 		}
 	}
 }
 impl From<ShelfFacet> for String {
-	fn from(s: ShelfFacet) -> Self { s.word().unwrap_or("unknown").to_string() }
+	fn from(s: ShelfFacet) -> Self {
+		match s {
+			// The word it came in as: lanli can't answer it and this box
+			// can't resolve with it, but neither may rewrite it.
+			ShelfFacet::Unknown(word) => word,
+			other => other.word().unwrap_or("unknown").to_string(),
+		}
+	}
 }
 
 /// What a `Near` filter is near: an item, a word, or a whole place
@@ -888,7 +910,7 @@ pub enum Seed {
 /// tapping a chip — relevance order and the layout are the same real
 /// estate, and a grid that re-sorted itself under a reaching finger is
 /// hostile.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(from = "String", into = "String")]
 pub enum Order {
 	#[default]
@@ -901,18 +923,19 @@ pub enum Order {
 	/// `POST /lanli/closest` ([`lanli_closest`]) and applied by
 	/// [`rank_by_closest`].
 	Closest,
-	/// An order a newer Talebox knows and this one doesn't. Degrades to
+	/// An order a newer Talebox knows and this one doesn't — **the word it
+	/// was written in**, kept (`Window::Unknown`'s rule). Degrades to
 	/// [`Order::Newest`] — an order is a render, so degrading is honest.
-	Unknown,
+	Unknown(String),
 }
 impl Order {
 	/// What this box will actually order by. Same rule as
 	/// [`Shape::degraded`]: a presentation spec falls back rather than
 	/// refusing.
-	pub fn degraded(self) -> Order {
+	pub fn degraded(&self) -> Order {
 		match self {
-			Self::Unknown => Self::Newest,
-			other => other,
+			Self::Unknown(_) => Self::Newest,
+			other => other.clone(),
 		}
 	}
 }
@@ -921,18 +944,17 @@ impl From<String> for Order {
 		match s.as_str() {
 			"newest" => Self::Newest,
 			"closest" => Self::Closest,
-			_ => Self::Unknown,
+			_ => Self::Unknown(s),
 		}
 	}
 }
 impl From<Order> for String {
 	fn from(o: Order) -> Self {
 		match o {
-			Order::Newest => "newest",
-			Order::Closest => "closest",
-			Order::Unknown => "unknown",
+			Order::Newest => "newest".to_string(),
+			Order::Closest => "closest".to_string(),
+			Order::Unknown(word) => word,
 		}
-		.to_string()
 	}
 }
 
@@ -985,8 +1007,7 @@ pub struct Layout {
 	pub name: NameScheme,
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Shape {
 	Flat,
 	ByDate,
@@ -1000,25 +1021,53 @@ pub enum Shape {
 	/// both renderers; **nothing server-side renders a shape**, so this is
 	/// the wire and the renderers own the rest.
 	Tree,
-	/// A shape a newer Talebox knows and this one doesn't. Degrades to
-	/// [`Shape::Flat`] — a layout is a render, so degrading is honest and
-	/// a view never vanishes over one.
-	Unknown,
+	/// A shape a newer Talebox knows and this one doesn't — **the JSON it
+	/// arrived as**, kept: a word, or a tagged object this build can't
+	/// even parse. Degrades to [`Shape::Flat`] — a layout is a render, so
+	/// degrading is honest and a view never vanishes over one — but the
+	/// degrade is for the *render*; the wire goes back out as it came.
+	Unknown(serde_json::Value),
+}
+/// The wire, by hand — a word, the one tagged object, or **verbatim what
+/// this build couldn't read**. This is `Window::Unknown`'s rule at the
+/// layout, where an unknown isn't always a word: `{"cluster-by":"dog"}`
+/// from a newer box must come back out as that object, never as the
+/// literal `"unknown"`.
+impl Serialize for Shape {
+	fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+		match self {
+			Shape::Flat => "flat".serialize(s),
+			Shape::ByDate => "by-date".serialize(s),
+			Shape::ByPerson => "by-person".serialize(s),
+			Shape::ByKind => "by-kind".serialize(s),
+			Shape::Tree => "tree".serialize(s),
+			Shape::GroupBy(label) => {
+				#[derive(Serialize)]
+				struct Group<'a> {
+					#[serde(rename = "group-by")]
+					group_by: &'a str,
+				}
+				Group { group_by: label }.serialize(s)
+			},
+			Shape::Unknown(raw) => raw.serialize(s),
+		}
+	}
 }
 impl Shape {
 	/// What this box will actually draw. A shape it can't read is a flat
 	/// grid and says so, rather than refusing the view.
 	pub fn degraded(&self) -> Shape {
 		match self {
-			Self::Unknown => Self::Flat,
+			Self::Unknown(_) => Self::Flat,
 			other => other.clone(),
 		}
 	}
 }
 /// The two wire shapes a layout comes in — a word, or the one tagged
-/// object — plus everything else, which is the catch-all
-/// [`Shape::Unknown`] is for. Serde's own `#[serde(other)]` needs a tagged
-/// enum, and this one is neither, so the fallback is spelled out.
+/// object — plus everything else, which the catch-all [`Shape::Unknown`]
+/// keeps whole. Serde's own `#[serde(other)]` needs a tagged enum and
+/// drops the payload on the way, and this one is neither, so the fallback
+/// is spelled out.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum ShapeWire {
@@ -1027,7 +1076,7 @@ enum ShapeWire {
 		#[serde(rename = "group-by")]
 		group_by: String,
 	},
-	Other(serde::de::IgnoredAny),
+	Other(serde_json::Value),
 }
 impl<'de> Deserialize<'de> for Shape {
 	fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -1038,10 +1087,10 @@ impl<'de> Deserialize<'de> for Shape {
 				"by-person" => Shape::ByPerson,
 				"by-kind" => Shape::ByKind,
 				"tree" => Shape::Tree,
-				_ => Shape::Unknown,
+				_ => Shape::Unknown(serde_json::Value::String(w)),
 			},
 			ShapeWire::Group { group_by } => Shape::GroupBy(group_by),
-			ShapeWire::Other(_) => Shape::Unknown,
+			ShapeWire::Other(raw) => Shape::Unknown(raw),
 		})
 	}
 }
@@ -1788,7 +1837,7 @@ fn invert_filter(filter: &Filter, media: &Media, local: &Local) -> Invert {
 			if filter.matches_local(media, local) {
 				Invert::True
 			} else {
-				Invert::Refuse(match clock.unwrap_or_default() {
+				Invert::Refuse(match clock.clone().unwrap_or_default() {
 					// The two facts a person can't hand a file: when the
 					// machine last wrote it, and when this box first saw it.
 					// Both name the clock that *is* tellable.
@@ -2139,7 +2188,7 @@ impl Edge {
 
 /// What the When strip asks for: which clock to draw, and how many
 /// columns to draw it in ([`DB::view_counts`]).
-#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(Deserialize, Clone, Debug, PartialEq)]
 pub struct Buckets {
 	#[serde(default)]
 	pub clock: Clock,
@@ -2238,7 +2287,7 @@ impl Undated {
 			Clock::Taken => &mut self.taken,
 			Clock::Created => &mut self.created,
 			// An unknown clock has no counter and never reaches here.
-			Clock::Mtime | Clock::Unknown => &mut self.mtime,
+			Clock::Mtime | Clock::Unknown(_) => &mut self.mtime,
 		}
 	}
 }
@@ -2391,7 +2440,7 @@ impl DB {
 		let mut i = 0;
 		loop {
 			id = Default::default();
-			if !self.views.contains_key(&id) {
+			if !self.views.contains_key(&id) && !self.unread_views.contains_key(&id) {
 				break;
 			}
 			if i > 10 {
@@ -2422,7 +2471,14 @@ impl DB {
 		self.views.insert(view.id, view.clone());
 		if self.spine.is_some() {
 			let mut rows = spine::Rows::default();
-			rows.views_put = Some(serde_json::to_vec(&self.views).unwrap_or_default());
+			// The whole map is restated, so it is restated *whole*: the views
+			// this build decoded and the ones it couldn't, verbatim
+			// ([`DB::unread_views`]). This is the write that used to erase
+			// them. A blob that can't be built is a write that doesn't happen
+			// — the old one stays, the edit waits — never a shorter one.
+			if let Some(blob) = spine::views_bytes(self.views.iter(), &self.unread_views) {
+				rows.views_put = Some(blob);
+			}
 			self.spine_commit(
 				rows,
 				vec![Op::ViewSet { view: view.clone() }],
@@ -2437,8 +2493,17 @@ impl DB {
 	/// path, so it must never write through.
 	pub(crate) fn apply_view_set(&mut self, view: &View) {
 		self.views.insert(view.id, view.clone());
+		// A fact carries the whole view, so a raw copy of a row this build
+		// couldn't read is stale the moment one decodes for that id.
+		self.unread_views.remove(&view.id);
 	}
-	pub(crate) fn apply_view_del(&mut self, id: ViewId) { self.views.remove(&id); }
+	pub(crate) fn apply_view_del(&mut self, id: ViewId) {
+		self.views.remove(&id);
+		// A tombstone speaks for a view this build couldn't decode too: the
+		// fact says *delete*, and keeping the raw bytes here would resurrect
+		// it on the next write.
+		self.unread_views.remove(&id);
+	}
 
 	/// The room's own home view — `library` (`docs/kurji.md`, "Where views
 	/// are born, and live"): exactly one per owner, minted on the first
@@ -2742,7 +2807,11 @@ impl DB {
 		self.views.remove(&id);
 		if self.spine.is_some() {
 			let mut rows = spine::Rows::default();
-			rows.views_put = Some(serde_json::to_vec(&self.views).unwrap_or_default());
+			// Restated whole, the kept views included — deleting a view this
+			// build *can* read must not cost one it can't.
+			if let Some(blob) = spine::views_bytes(self.views.iter(), &self.unread_views) {
+				rows.views_put = Some(blob);
+			}
 			self.spine_commit(rows, vec![Op::ViewDel { id }], owner, true);
 		}
 		Ok(())
@@ -3589,8 +3658,8 @@ impl DB {
 				clock,
 			} => {
 				let local = Local::now();
-				let (from, to) = Window::bounds(*from, *to, *within, local.now);
-				let clock = clock.unwrap_or_default();
+				let (from, to) = Window::bounds(*from, *to, within.clone(), local.now);
+				let clock = clock.clone().unwrap_or_default();
 				// The mtime clock's band needs the tree, and only then.
 				let local = if clock == Clock::Mtime {
 					Local {
@@ -3773,7 +3842,10 @@ impl DB {
 		let mut painted_ids: Vec<MediaId> = Vec::new();
 		let mut painted_add: Vec<MediaId> = Vec::new();
 		let mut painted_more = false;
-		let hist_clock = buckets.as_ref().map(|b| b.clock).unwrap_or_default();
+		let hist_clock = buckets
+			.as_ref()
+			.map(|b| b.clock.clone())
+			.unwrap_or_default();
 		let mut stamps: Option<Vec<u64>> = buckets.as_ref().map(|_| Vec::new());
 
 		// One pass. Each filter is judged once per record and read back
@@ -3927,7 +3999,7 @@ impl DB {
 			}),
 			undated,
 			histogram: buckets
-				.map(|b| stamps.map(|stamps| Histogram::of(hist_clock, &stamps, b.n))),
+				.map(|b| stamps.map(|stamps| Histogram::of(hist_clock.clone(), &stamps, b.n))),
 			whole: !unfinished,
 			reason: unfinished.then(|| reasons.join(" ")),
 		}
@@ -5957,6 +6029,44 @@ mod tests {
 		// two new date keys never appear unless someone set them.
 		assert_eq!(serde_json::to_value(&read).unwrap(), old);
 
+		// The words *nested* inside a known filter, likewise: every spelling
+		// this build knows still maps to the same variant and writes the same
+		// bytes — the fixture `an_unknown_window_keeps_its_words` is the other
+		// direction, where the word isn't ours.
+		for (wire, filter) in [
+			(
+				r#"{"type":"date_range","value":{"within":"90d","clock":"mtime"}}"#,
+				Filter::DateRange {
+					from: None,
+					to: None,
+					within: Some(Window::D90),
+					clock: Some(Clock::Mtime),
+				},
+			),
+			(
+				r#"{"type":"kind","value":"code"}"#,
+				Filter::Kind(KindFacet::Code),
+			),
+			(
+				r#"{"type":"label","value":{"name":"dog","min":"maybe"}}"#,
+				Filter::Label(Scored {
+					name: "dog".into(),
+					min: Some(Detent::Maybe),
+				}),
+			),
+			(
+				r#"{"type":"shelf","value":"tuck"}"#,
+				Filter::Shelf(Scored {
+					name: ShelfFacet::Tuck,
+					min: None,
+				}),
+			),
+		] {
+			let read: Filter = serde_json::from_str(wire).unwrap();
+			assert_eq!(read, filter, "{wire}");
+			assert_eq!(serde_json::to_string(&read).unwrap(), wire, "{wire}");
+		}
+
 		// The layout's old spellings, likewise.
 		for (wire, shape) in [
 			("\"flat\"", Shape::Flat),
@@ -5979,6 +6089,54 @@ mod tests {
 		}))
 		.unwrap();
 		assert_eq!(view.order, Order::Newest);
+	}
+
+	/// **The same rule, one word in.** `Filter::Unknown` keeps a whole
+	/// question it can't read; this is the other half — a word this build
+	/// can't read *inside* one it can. The enums' `from`/`into` are the
+	/// wire, and the unknown arm used to answer the literal `"unknown"`
+	/// (`_ => Unknown`, `Unknown => "unknown"`), so the first write through
+	/// an older box rewrote every owner's window and clock into a word
+	/// nobody wrote. It keeps its spelling now, byte for byte.
+	#[test]
+	fn an_unknown_window_keeps_its_words() {
+		let raw = r#"{"type":"date_range","value":{"within":"45d","clock":"sundial"}}"#;
+		let read: Filter = serde_json::from_str(raw).unwrap();
+		assert_eq!(
+			serde_json::to_string(&read).unwrap(),
+			raw,
+			"a window and a clock this build can't read round-trip as the words \
+			 they came in as"
+		);
+		assert!(
+			read.unreadable().is_some(),
+			"and the filter still answers honest-absent, never a silent everything"
+		);
+
+		// One level up: a newer box's view rides through an older one, the
+		// nested words included. (`layout.name` is a *known* scheme here on
+		// purpose — a view with a word no catch-all covers fails to decode,
+		// which is `db::spine`'s `an_undecodable_view_survives_a_later_write`.)
+		let view = serde_json::json!({
+			"id": ViewId::default(),
+			"name": "newer",
+			"owner": "john",
+			"membership": {"all_of": [serde_json::from_str::<serde_json::Value>(raw).unwrap()]},
+			"layout": {"shape": "spiral", "name": "given"},
+			"created": 1,
+		});
+		let read: View = serde_json::from_value(view).unwrap();
+		let back = serde_json::to_value(&read).unwrap();
+		assert_eq!(
+			back["membership"]["all_of"][0],
+			serde_json::from_str::<serde_json::Value>(raw).unwrap(),
+			"the words inside the view ride it exactly"
+		);
+		assert_eq!(
+			back["layout"]["shape"],
+			serde_json::json!("spiral"),
+			"and a layout this build can't read keeps its spelling too"
+		);
 	}
 
 	/// **The forward-compat rule** (`docs/kurji.md`): a filter type this
@@ -6141,10 +6299,20 @@ mod tests {
 	#[test]
 	fn an_unknown_shape_degrades_to_flat() {
 		let s: Shape = serde_json::from_str("\"spiral\"").unwrap();
-		assert_eq!(s, Shape::Unknown);
+		assert_eq!(s, Shape::Unknown(serde_json::json!("spiral")));
 		assert_eq!(s.degraded(), Shape::Flat);
+		assert_eq!(
+			serde_json::to_string(&s).unwrap(),
+			"\"spiral\"",
+			"…and the word rides back out: degrading is the render's job, not the wire's"
+		);
 		let s: Shape = serde_json::from_str("{\"cluster-by\":\"dog\"}").unwrap();
 		assert_eq!(s.degraded(), Shape::Flat);
+		assert_eq!(
+			serde_json::to_string(&s).unwrap(),
+			"{\"cluster-by\":\"dog\"}",
+			"a shape this build can't even parse goes back out verbatim, too"
+		);
 		// …and `tree` is a shape now.
 		let s: Shape = serde_json::from_str("\"tree\"").unwrap();
 		assert_eq!(s, Shape::Tree);
@@ -6424,7 +6592,7 @@ mod tests {
 			),
 		];
 		for (m, want) in &cases {
-			assert_eq!(KindFacet::of(m), *want, "{}", m.name);
+			assert_eq!(KindFacet::of(m), want.clone(), "{}", m.name);
 			assert!(want.matches(m));
 			// …and exactly one of the eight claims it.
 			let claimed: Vec<KindFacet> = [
@@ -6440,7 +6608,7 @@ mod tests {
 			.into_iter()
 			.filter(|k| k.matches(m))
 			.collect();
-			assert_eq!(claimed, vec![*want], "{}", m.name);
+			assert_eq!(claimed, vec![want.clone()], "{}", m.name);
 		}
 		// The wire words are the same eight lanli files them under.
 		assert_eq!(serde_json::to_string(&KindFacet::Code).unwrap(), "\"code\"");

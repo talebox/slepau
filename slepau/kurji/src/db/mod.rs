@@ -1,5 +1,5 @@
 use std::{
-	collections::{BTreeSet, HashMap, VecDeque},
+	collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
 	path::PathBuf,
 };
 
@@ -639,6 +639,19 @@ pub struct DB {
 	/// beside the records and rides the savefile whole — see
 	/// `views.rs`'s `DB::persist_view` and `db::spine`'s `K_VIEWS`.
 	views: HashMap<views::ViewId, views::View>,
+
+	/// **The views this build can't read** (`db::spine`'s per-view
+	/// salvage): id → their JSON, exactly as the blob held it.
+	///
+	/// They are not in `views`, and no door can render, edit or address
+	/// them; they are here so that nothing can *write them away*. `K_VIEWS`
+	/// is one blob holding every owner's views and every write restates the
+	/// whole map, so before this a view from a newer Talebox that failed to
+	/// decode was erased from the spine by the next write anywhere on the
+	/// box — the salvage's log line its only trace, and a lost home view
+	/// quietly re-minted by [`DB::ensure_home`].
+	/// [`DB::persist_view`] puts them back, verbatim, on every write.
+	unread_views: BTreeMap<views::ViewId, serde_json::Value>,
 
 	/// The plans runs announced (`docs/ingest_status.md` §5, phase 1):
 	/// run id → the files/bytes its caller set out to send, one entry per

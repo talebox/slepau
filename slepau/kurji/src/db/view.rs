@@ -50,7 +50,7 @@ pub enum SortType {
 /// works on a tagged enum, and a plain string enum that *hard-errors* on a
 /// word it doesn't know is the whole of `docs/kurji.md`'s forward-compat
 /// bug — one such value used to take every owner's views down with it.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(from = "String", into = "String")]
 pub enum KindFacet {
 	Image,
@@ -65,10 +65,12 @@ pub enum KindFacet {
 	Code,
 	/// None of the eight — *other*, never *unclassified*.
 	Other,
-	/// A kind a newer Talebox knows and this one doesn't. Matches nothing,
-	/// and makes its filter unreadable so the view answers honest-absent
-	/// rather than quietly meaning something else.
-	Unknown,
+	/// A kind a newer Talebox knows and this one doesn't — **the word it
+	/// was written in**, kept. Matches nothing, and makes its filter
+	/// unreadable so the view answers honest-absent rather than quietly
+	/// meaning something else; and it rides back out in its own spelling,
+	/// because an older box is a pass-through, not an editor.
+	Unknown(String),
 }
 impl From<String> for KindFacet {
 	fn from(s: String) -> Self {
@@ -81,12 +83,19 @@ impl From<String> for KindFacet {
 			"archive" => Self::Archive,
 			"code" => Self::Code,
 			"other" => Self::Other,
-			_ => Self::Unknown,
+			_ => Self::Unknown(s),
 		}
 	}
 }
 impl From<KindFacet> for String {
-	fn from(k: KindFacet) -> Self { k.wire().unwrap_or("unknown").to_string() }
+	fn from(k: KindFacet) -> Self {
+		match k {
+			// The word it came in as — a kind this build can't read still
+			// keeps its spelling on the way back out.
+			KindFacet::Unknown(word) => word,
+			other => other.wire().unwrap_or("unknown").to_string(),
+		}
+	}
 }
 impl KindFacet {
 	/// The record's own kind, in [`smuni::rules`]' words — probe first,
@@ -105,8 +114,9 @@ impl KindFacet {
 
 	/// This facet's own wire spelling — one of the eight
 	/// [`KindFacet::word_of`] answers in, and `None` for a kind this build
-	/// can't read.
-	fn wire(self) -> Option<&'static str> {
+	/// can't read (`Unknown` keeps its word; nothing here resolves with
+	/// it).
+	fn wire(&self) -> Option<&str> {
 		Some(match self {
 			Self::Image => "image",
 			Self::Video => "video",
@@ -116,18 +126,20 @@ impl KindFacet {
 			Self::Archive => "archive",
 			Self::Code => "code",
 			Self::Other => "other",
-			Self::Unknown => return None,
+			Self::Unknown(_) => return None,
 		})
 	}
 
-	pub fn matches(self, media: &Media) -> bool {
+	/// Whether the record's own kind is this one. A kind this build can't
+	/// read matches nothing — never "everything", never "whatever".
+	pub fn matches(&self, media: &Media) -> bool {
 		self.wire() == Some(Self::word_of(media))
 	}
 
 	/// The word a fence refusal names this facet by ("this view is
 	/// *photos*") — `docs/kurji.md`'s write-semantics table: "That's a PDF
 	/// and this view is photos."
-	pub fn word(self) -> &'static str {
+	pub fn word(&self) -> &'static str {
 		match self {
 			Self::Image => "photos",
 			Self::Video => "videos",
@@ -137,13 +149,13 @@ impl KindFacet {
 			Self::Archive => "archives",
 			Self::Code => "code",
 			Self::Other => "other files",
-			Self::Unknown => "a kind I can't read",
+			Self::Unknown(_) => "a kind I can't read",
 		}
 	}
 
 	/// The words a refusal names *this record* by — the other half of the
 	/// same sentence ("That's *a PDF*...").
-	pub fn singular(self) -> &'static str {
+	pub fn singular(&self) -> &'static str {
 		match self {
 			Self::Image => "a photo",
 			Self::Video => "a video",
@@ -152,7 +164,7 @@ impl KindFacet {
 			Self::Text => "a text file",
 			Self::Archive => "an archive",
 			Self::Code => "a code file",
-			Self::Other | Self::Unknown => "that kind of file",
+			Self::Other | Self::Unknown(_) => "that kind of file",
 		}
 	}
 

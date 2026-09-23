@@ -181,7 +181,7 @@ impl ViewPages {
 	) -> Result<(Vec<MediaId>, Order, Option<String>), String> {
 		self.settle();
 		let sort = query.sort;
-		let kind = query.kind;
+		let kind = query.kind.clone();
 		let search = query
 			.search
 			.as_deref()
@@ -195,19 +195,20 @@ impl ViewPages {
 				&mut self.views[0]
 			},
 			None => {
-				let resolved = resolve_fresh(db, user, auth_token, view, sort, kind, &search)?;
+				let resolved =
+					resolve_fresh(db, user, auth_token, view, sort, kind.clone(), &search)?;
 				self.views.insert(0, resolved);
 				self.views.truncate(REMEMBERED_VIEWS);
 				&mut self.views[0]
 			},
 		};
-		if !held.cut.answers(sort, kind, &search) {
+		if !held.cut.answers(sort, kind.clone(), &search) {
 			let recut = cut_of(db, &held.ids, &held.ranked, sort, kind, search);
 			held.cut = recut;
 		}
 		Ok((
 			page_of(&held.cut.order, &held.cut.by_id, query),
-			held.ordered,
+			held.ordered.clone(),
 			held.order_reason.clone(),
 		))
 	}
@@ -287,7 +288,7 @@ fn cut_of(
 		.iter()
 		.filter_map(|v| {
 			let m = v.rlock();
-			let keep = kind.map_or(true, |k| k.matches(&m))
+			let keep = kind.as_ref().map_or(true, |k| k.matches(&m))
 				&& search.as_ref().map_or(true, |s| {
 					m.name.to_lowercase().contains(s.as_str())
 						|| m.id.to_quint().contains(s.as_str())
@@ -484,7 +485,7 @@ fn dispatch(
 				let m = v.rlock();
 				let named = naming && query.ids.contains(&m.id);
 				(DB::on_the_counter(&m) || named)
-					&& query.kind.map_or(true, |k| k.matches(&m))
+					&& query.kind.as_ref().map_or(true, |k| k.matches(&m))
 					&& search.as_ref().map_or(true, |s| {
 						m.name.to_lowercase().contains(s.as_str())
 							|| m.id.to_quint().contains(s.as_str())
@@ -1392,7 +1393,7 @@ mod tests {
 		let page = |order: Order| {
 			let view = db.wlock().create_view(
 				"john".into(),
-				String::from(order),
+				String::from(order.clone()),
 				Membership {
 					all_of: vec![Filter::Arrival(Arrived::Drop)],
 					..Default::default()

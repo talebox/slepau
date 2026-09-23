@@ -181,6 +181,20 @@ export const FILTER_TYPES = [
 	{ type: "text", label: "Words", input: "text" },
 ]
 
+/** The four words a When strip owns. Everything else in a date range's
+ * `value` belongs to whoever wrote it — a newer box's key, which an edit
+ * here hands on rather than taking with it (`make_filter`'s rule). */
+const DATE_KEYS = ["from", "to", "within", "clock"]
+
+/** What a value carries that this build doesn't own — the keys a newer box
+ * put in a filter, which no edit has any business dropping. */
+const unowned = (value) => {
+	if (!value || typeof value !== "object" || Array.isArray(value)) return {}
+	return Object.fromEntries(
+		Object.entries(value).filter(([k, v]) => !DATE_KEYS.includes(k) && v !== undefined),
+	)
+}
+
 /**
  * The wire shape kurji/lanli read: `{type, value}`
  * (`slepau/kurji/src/db/views.rs`'s `Filter`, `#[serde(tag = "type",
@@ -196,9 +210,17 @@ export const FILTER_TYPES = [
  */
 export const make_filter = (type, value) => {
 	if (type === "date_range") {
-		const v = {}
-		for (const k of ["from", "to", "within", "clock"])
+		// A key this build doesn't know rides through untouched: a newer
+		// box's word inside a filter *this* one can read is theirs to keep
+		// (`slepau/kurji/src/db/views.rs`'s forward-compat rule, one level
+		// in), and an edit here — the When strip rebuilds the value through
+		// this function — must not be what flattens it. The known keys are
+		// then set the same way they always were: present when set, absent
+		// when not, never an explicit `null` the server would never write.
+		const v = unowned(value)
+		for (const k of DATE_KEYS)
 			if (value?.[k] != null) v[k] = value[k]
+			else delete v[k]
 		return { type, value: v }
 	}
 	if (is_scored_type(type) && value && typeof value === "object")
@@ -524,11 +546,16 @@ export const clock_of = (membership) =>
  * drop it when `value` is absent. Kept in place (same group, same index)
  * when there already was one, so a window change never reshuffles the
  * question.
+ *
+ * The caller hands the four words it owns (`from`/`to`/`within`/`clock`)
+ * and the edit replaces exactly those — a key a newer box wrote in this
+ * filter is nobody's to drop, and the chips hand a fresh `{within, clock}`
+ * rather than the value they read.
  */
 export const set_date_filter = (membership, value) => {
 	const at = date_filter_of(membership)
 	if (!value) return at ? remove_filter(membership, at.group, at.index) : membership
-	const filter = make_filter("date_range", value)
+	const filter = make_filter("date_range", { ...unowned(at?.filter?.value), ...value })
 	if (!at) return add_filter(membership, "all_of", filter)
 	const list = [...(membership[at.group] ?? [])]
 	list[at.index] = filter

@@ -84,9 +84,9 @@ knows what*, and what crosses. The four doors' route constants are
 | verb | who walks and sends | the wire, in order | the run | on the box at the end |
 |---|---|---|---|---|
 | `dacru ingest <dir>` | one CLI process: local half `ingest::ingest` (`dacru/src/ingest.rs:244`), wire half `send::run` (`dacru/src/send.rs:122`) | `POST …/ingest/have` (`dacru/src/send.rs:246`) → `…/ingest/blobs` → `…/ingest/blob/<hash>` for what outgrows a batch → `…/ingest/tree` (`:339`) → the receipt (`:155`) → `POST …/ingest/end` (`dacru/src/send.rs`'s `announce_end`) | one, per invocation (`dacru/src/send.rs:131`) | records under `arrival.batch`; the receipt as a tree entry under `hosts/<host>/.receipts/`, **kept with the run** (the card's `done`); the end stamp as `ended` |
-| `dacru watch <dirs>` | one poll loop, one pass over every folder (`dacru/src/watch.rs:399-497`) | the same four doors per folder, plus `have` for the receipt, plus one `…/ingest/end` per cycle that carried something and did not error | **one per cycle**, shared by every folder (`dacru/src/watch.rs:452`) | records; **no receipt** — the rolling one stays local (`dacru/src/watch.rs:283`) — and the cycle's end, so a finished cycle reads `sent` instead of waiting out the lease |
+| `dacru watch <dirs>` | one poll loop, one pass over every folder (`dacru/src/watch.rs:399-497`) | the same four doors per folder, plus `have` for the receipt, plus one `…/ingest/end` per cycle that carried something and left nothing home | **one per cycle**, shared by every folder (`dacru/src/watch.rs:452`) | records; **no receipt** — the rolling one stays local (`dacru/src/watch.rs:283`) — and the cycle's end, so a finished cycle reads `sent` instead of waiting out the lease |
 | `dacru adopt <dir>` | `ingest::run_local` + `send::send` + a second `have` audit (`dacru/src/adopt.rs:405-460`) | as ingest, then the end only on the path that verified everything is on the node | one (`dacru/src/adopt.rs:405`) | records; the end stamp when the move is verified (a refusal or a wire failure says nothing — `stopped` after the lease, the honest word) |
-| `dacru takeout <dir>` | a Takeout reader | `…/ingest/have` → `POST /kurji/kurji` per photo (a **drop**, with `X-Path`) → `…/ingest/end` when the import reached its end | one, `takeout_…` (`dacru/src/takeout/mod.rs:657`) | named records — the door carries the filename (`slepau/kurji/src/ends.rs:1615-1617`) — and the end stamp |
+| `dacru takeout <dir>` | a Takeout reader | `…/ingest/have` → `POST /kurji/kurji` per photo (a **drop**, with `X-Path`) → `…/ingest/end` when the import reached its end with nothing refused | one, `takeout_…` (`dacru/src/takeout/mod.rs:657`) | named records — the door carries the filename (`slepau/kurji/src/ends.rs:1615-1617`) — and the end stamp |
 | the live mount | the client core's spool/journal, per op | `/kurji/tree/*` and the upload spool doors, `run = None` | none (empty batch) | records with an empty `arrival.batch` |
 | the web's own drop | the browser | `POST /kurji/kurji` per file, `X-Batch = drop_<ts>_<rand>` and the batch's own plan (`X-Batch-Files`/`X-Batch-Bytes`), then one fire-and-forget `…/ingest/end` after a whole batch drains (`web/common/stores/media.ts`) | one per drop (`web/common/stores/media.ts:7-8,40-46`) | named records; the run row draws the announced whole; the end stamp turns the row `sent` without waiting out the lease |
 
@@ -474,9 +474,10 @@ truth):
   drop's queue drains (`web/common/stores/media.ts`'s `on_done`, one
   fire-and-forget `keepalive` call via `uploads.js`'s `end_call`); dacru
   at the end of `ingest` (`dacru/src/send.rs`'s `announce_end`), `adopt`
-  (the verified path), a `watch` cycle (`pass.flowed > 0 && !pass.errored`)
-  and `takeout` (an import that reached its end). A verb cut short on the
-  wire says nothing and lets its lease converge.
+  (the verified path), a `watch` cycle that flowed and left nothing home,
+  and `takeout` (an import that reached its end with nothing refused). A
+  verb cut short on the wire — or one that left files behind with no
+  receipt to confess them — says nothing and lets its lease converge.
 - **Nothing is required of it.** A lost end costs the box time, never
   truth: the lease runs out and the run reads `stopped`, which is the
   same word a finished-but-silent run gets — and a run that speaks again

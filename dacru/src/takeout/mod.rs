@@ -698,10 +698,11 @@ pub fn run(data: &Path, dir: &Path) -> i32 {
 			fmt::count(carried.dated)
 		);
 	}
-	// The import reached its end — refusals included. A `Stop::SignedOut` or
-	// a `Stop::Wire` stopped it mid-run: nothing is said, and the box's own
-	// lease converging to `stopped` is the honest word then.
-	if carried.stopped.is_none() {
+	// The import reached its end with nothing refused. A `Stop::SignedOut` or
+	// a `Stop::Wire` stopped it mid-run, and a refusal left photos home — in
+	// both cases nothing is said, and the box's own lease converging to
+	// `stopped` is the honest word then.
+	if carried.stopped.is_none() && carried.refused == 0 {
 		send::announce_end(&cfg, Some(&token), &run);
 	}
 	match carried.stopped {

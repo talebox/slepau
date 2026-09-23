@@ -1,17 +1,20 @@
 # Ingest status — one card per run
 
-> **Status: built 2026-09-23 — the run's end state is the box's own.** The
-> card (two lanes, the verdict's own words), the run view on
-> `facts/mine`'s first page (with the box's clock beside it), the plan, the
-> **end door** (`POST /kurji/ingest/end`), the run's stored state
+> **Status: built 2026-09-23 — the run's end state is the box's own; the
+> cost under the card is paid 2026-09-26.** The card (two lanes, the
+> verdict's own words), the run view on its own small door
+> (`GET /kurji/ingest/runs`, §6, with the box's clock beside it), the plan,
+> the **end door** (`POST /kurji/ingest/end`), the run's stored state
 > (`slepau/kurji/src/db/plans.rs`) and dacru's end calls are all on the
 > branch. **Ruled 2026-09-23: a run is a lease, and the end request is a
 > cheap, optional accelerator** — a lost end costs time, never truth
 > (§4c). The study's three runs (two killed mid-stream, one finished
-> with its receipt) are what the ruling was read from. The old
-> phase 2 (a separate runs door) is **not built and this design does not
-> need it**: the ingest ping's whole-snapshot re-pull is still the room's
-> cost, named in §7. It answers the owner's question — how does a person
+> with its receipt) are what the ruling was read from. **The cost the
+> ingest lane used to ask of the room — a whole-snapshot re-pull every two
+> seconds, places walk included — is gone (§6):** an `ingest/blobs` ping
+> asks the runs door, and an `ingest/tree` ping (the naming leg, the only
+> one that makes a record visible) refreshes the facts without the places
+> walk and without `/lanli/marks`. It answers the owner's question — how does a person
 > see an ingest from `dacru` happening, and how do they know it ended — and
 > it names what cannot honestly be shown: a *percentage* is not one of the
 > things this box knows. Read beside `docs/dacru.md` (the door's truth:
@@ -37,11 +40,12 @@
    already hears them (`web/apps/kurji/resource_ping.js:20-25`).
 3. **The content is a view, not a counter.** A run's files, bytes,
    how-many-are-still-crossing **and its verdict** are derived from the
-   box's own state on every read. The same whole-corpus pass that computes
-   `arriving` already runs for `GET /kurji/facts/mine`'s first page
-   (`slepau/kurji/src/db/facts_mine.rs`); the run rows ride it, and the
-   page carries the box's clock (`now`) so no client ever subtracts its
-   own. Nothing derived is stored, so nothing can go stale.
+   box's own state on every read. The run view has its own small door
+   (`GET /kurji/ingest/runs`, §6), where one whole-corpus pass over the
+   asker's records answers every row — the facts page makes its own pass
+   for `arriving` alone — and the door carries the box's clock (`now`) so
+   no client ever subtracts its own. Nothing derived is stored, so nothing
+   can go stale.
 4. **The end is a lease with three words, and a receipt outranks them
    all.** The box heard from a run on every door call carrying its
    `X-Batch` (`seen`); the caller can *say* it is done
@@ -170,6 +174,16 @@ rows an ingest run by `arrival.batch` with `files`/`reading`/`settled`
 (`slepau/lanli/src/arrivals.rs:62-84`) is pull-only, settles by a
 six-hour quiet window, and is read by nothing (`docs/lanli.md:670-673`).
 It is the librarian's *reading* clock, not the box's *arriving* one.
+
+**Amended 2026-09-26 — the cost under the card is paid (§6).** The
+client no longer answers an ingest ping with a snapshot: `ingest/blobs`
+asks the run view's own door (`GET /kurji/ingest/runs`) — one request,
+one `owned()` walk — and `ingest/tree`, the naming leg, refreshes the
+facts pages alone (no places walk, no `/lanli/marks`), because naming a
+record is the only thing an ingest does that the room can see. The card's
+numbers come from that one door; the runs left `facts/mine`'s first page
+with them, so nothing is answered twice. What the room asks per beat and
+per ingest *now*, and what only a live box can confirm, is §7.
 
 ## 3. What would be a lie
 
@@ -377,38 +391,44 @@ unchanged — `stopped`/`done` are what a row *says* while listed.
 
 ## 5. The shapes
 
-**Phase 1 — the run view rides the snapshot's first page** (additive,
-`serde(skip_serializing_if)`; an old box sends nothing and an old client
-cannot notice):
+**Built 2026-09-26 — the run view has its own small door.** The phase-1
+shape rode `facts/mine`'s first page (additive, `serde(skip_serializing_if)`;
+an old box sent nothing and an old client could not notice). §6 moved the
+rows off that page so the room's per-ping ask can reach them without the
+facts pages — **the rows themselves are unchanged**, and `facts/mine`'s
+first page still carries `arriving` and the box's `now`:
 
 ```jsonc
-// GET /kurji/facts/mine — first page only, beside "arriving"
-"runs": [
-  { "run": "ingest_1a2b3c_x9y8z7", // arrival.batch, the run's own id
-    "files": 3412,                  // my records this run landed (named + crossing)
-    "crossing": 1204,               // of those, still without a name (still_arriving)
-    "bytes": 138412032000,          // their sizes, summed
-    "first": 1758092401,            // created of the oldest, unix seconds
-    "last": 1758095998 }            // created of the newest — the client's liveness read
+// GET /kurji/ingest/runs   (logged-in; /kurji/ingest/runs and /ingest/runs)
+{ "runs": [
+    { "run": "ingest_1a2b3c_x9y8z7", // arrival.batch, the run's own id
+      "files": 3412,                  // my records this run landed (named + crossing)
+      "crossing": 1204,               // of those, still without a name (still_arriving)
+      "bytes": 138412032000,          // their sizes, summed
+      "first": 1758092401,            // created of the oldest, unix seconds
+      "last": 1758095998 }            // created of the newest — the client's liveness read
+      // …newest first, at most 8
+  ],
+  "now": 1758096000 }                 // the box's clock, unix seconds
 ```
 
 (The row's own end-state fields — `verdict`, `seen`, `receipt` — ride it
-too, below; the page carries the box's `now` beside the list.)
+too, below.)
 
-- **Minted** in `slepau/kurji/src/db/facts_mine.rs`'s `facts_mine_page`:
-  the first page already makes one pass over `owned(owner)` for
-  `arriving` — that `.count()` becomes a fold that yields both. A record
-  whose `arrival.batch` is empty is not a run (the mount's
+- **Minted** in `slepau/kurji/src/db/facts_mine.rs`'s `runs_page`: one
+  walk over `owned(owner)` (`fold_runs`) — the facts page's first page
+  makes its own pass for `arriving` alone; neither door pays for the
+  other. A record whose `arrival.batch` is empty is not a run (the mount's
   write-through); the fold keeps only runs with a record newer than a
   window (24 h) and at most a handful (8), newest first, so an old box's
   map cannot grow with its history.
 - **Consumed** by a new pure module beside `resource_ping.js`
-  (`web/apps/kurji/ingest.js`): `fold_runs(snap, page)` in `snapshot.js`'s
-  page-one-only idiom (`web/apps/kurji/snapshot.js` — a page that omits
-  the field leaves the snap alone, which is what keeps a line from
-  flickering), with the canonical row, the news rule, the box's words
-  (`state_line`, `quiet_line`) and the lifecycle beside it, so
-  `node --test` can hold all of it without a socket. The page's `now`
+  (`web/apps/kurji/ingest.js`): `fold_runs(snap, page)` over the runs
+  door's answer, absent-safe like every fold (`web/apps/kurji/snapshot.js`
+  — a page that omits the field leaves the snap alone, which is what keeps
+  a line from flickering), with the canonical row, the news rule, the
+  box's words (`state_line`, `quiet_line`) and the lifecycle beside it, so
+  `node --test` can hold all of it without a socket. The door's `now`
   folds on (`fold_now`) and the island's `card_runs` measures every age
   against it.
 
@@ -454,8 +474,9 @@ additive, and absent-safe in both directions):
 }
 ```
 
-- …and **the page carries the box's clock** (`"now": 1758096000`, page
-  one only, beside `arriving` and `runs`): every stamp in the rows is in
+- …and **the box's clock rides each answer** (`"now": 1758096000` —
+  beside `arriving` on `facts/mine`'s first page, beside the rows on the
+  runs door): every stamp in the rows is in
   that clock's unit, so the card's news window and its "quiet for 4m"
   are subtractions of two box readings, never the browser's clock.
 - **The client's bar** draws `landed / plan` when both are present, and its
@@ -518,9 +539,10 @@ nothing about the ingest doors' request/response shapes.
 *The smallest honest thing: the number the box already computes, given a
 run's identity, drawn where a fact that must be read already goes.*
 
-- **Files.** `slepau/kurji/src/db/facts_mine.rs` (the fold, `MinePage.runs`,
-  its tests: `facts_pages_are_cursored_without_touching_the_rest_of_the_box`
-  grows a runs assertion); `slepau/kurji/src/views.rs` (`facts_mine`'s
+- **Files.** `slepau/kurji/src/db/facts_mine.rs` (the fold, the run
+  view; its tests: `facts_pages_are_cursored_without_touching_the_rest_of_the_box`
+  grows an `arriving` assertion — the runs moved to their own door
+  2026-09-26, §6); `slepau/kurji/src/views.rs` (`facts_mine`'s
   doc only); `web/apps/kurji/snapshot.js` (fold + the returned shape);
   a new pure `ingest.js` beside `web/apps/kurji/resource_ping.js` and its
   `node --test` file; the island wires it where the librarian's line
@@ -540,12 +562,14 @@ run's identity, drawn where a fact that must be read already goes.*
   must be optional, absent-able and page-one-only, and the fold must
   leave an old snap alone.
 - **Measured, 2026-09-23.** The fold is **not** free: at 200k records an
-  ignored test (`the_run_fold_stays_within_the_count_it_replaced`) has
-  `count` at ≈ 5.8–7.0 ms and the fold at ≈ 11.7–14.9 ms, roughly 2× in
-  a **debug** binary — the same single pass, but an arrival look-up and
-  integer adds that a release build inlines away. The assertion allows
-  4× + 50 ms, so it passes; the claim worth keeping honest is *"the same
-  pass, no second corpus pass"*, not "no more than the count".
+  ignored test (`the_runs_doors_fold_stays_within_the_count_beside_it` —
+  `the_run_fold_stays_within_the_count_it_replaced` until the runs got
+  their door) has `count` at ≈ 5.8–7.0 ms and the fold at ≈ 11.7–14.9 ms,
+  roughly 2× in a **debug** binary — the same single pass, but an arrival
+  look-up and integer adds that a release build inlines away. The
+  assertion allows 4× + 50 ms, so it passes; the claim worth keeping
+  honest is *"the same pass, no second corpus pass"*, not "no more than
+  the count".
 - **Where the run's state lives** (the implementer's call, §5): the box
   has no run table, so the plan and the three clocks are one
   whole-restated JSON map under the existing spine key `K_INGEST_PLANS`
@@ -555,8 +579,8 @@ run's identity, drawn where a fact that must be read already goes.*
   sidecar — the spine is the truth. The key and the savefile field keep
   the name the plan map landed under; the entries have outgrown it.
 - **Still owed, phase 1, 2026-09-23.** `slepau/talebox/tests/it/takeout.rs`
-  asserts `arriving == 0` on its `facts_mine` answer and now also sees a
-  run row; an end-to-end cell that a plan really rides the door
+  asserts `arriving == 0` on its `facts_mine` answer; an end-to-end cell
+  that a plan really rides the door
   (`slepau/talebox/tests/it/ingest.rs`) is unwritten; the plan-store
   round trip through export/import is seeded in `populated_box` but not
   yet pinned by its own assertion; and the drop door and the ingest door
@@ -586,7 +610,7 @@ in the wave's report, and the gates are §7.*
   prune); `slepau/kurji/src/db/facts_mine.rs` (`RunRow`'s `verdict`,
   `seen`, `receipt`; `MinePage.now`; the fold's one look-up per row; its
   tests `a_receipt_is_done_however_many_records_are_still_crossing` and
-  `the_page_carries_the_boxes_clock_and_its_verdicts`);
+  `the_runs_door_carries_the_boxes_clock_and_its_verdicts`);
   `slepau/kurji/src/ingest.rs` (`note_run`, the end door, the tree leg's
   receipt capture, its tests
   `the_end_door_stamps_the_run_and_a_later_call_reopens_it`,
@@ -612,27 +636,73 @@ in the wave's report, and the gates are §7.*
 - **The words** are §4c's; the card draws them from the row, never from
   its own arithmetic.
 
-### Still open — the cost under the card
+### Built — the cost under the card, 2026-09-26
 
-*Independent of the end state: an ingest still costs the room a
-whole-snapshot re-pull every two seconds, places walk included.*
+*The ingest lane no longer asks the room for a snapshot: a run's numbers
+have their own small door, the naming leg refreshes the facts it makes
+visible, and the places walk and `/lanli/marks` fall out of the lane
+entirely.*
 
-- **Files.** `slepau/kurji/src/serve.rs` (one route beside
-  `facts/mine`'s), a handler beside `views.rs`'s `facts_mine` reusing the
-  fold; `web/apps/kurji/resource_ping.js` (route an `ingest/*` ping to
-  the runs ask, and say in the pure rule whether it is a *snapshot*
-  trigger); `web/apps/kurji/store.js` (the ingest ping no longer fires
-  `maybe_refresh_snapshot`, or fires it without the places walk).
-- **Risk.** Two sources for one number during a transition; the room must
-  still show newly named records (keep the facts refresh; only the
-  places walk and the page count shrink); a new owner-scoped door is a
-  new gate to keep honest (login required, no cross-member rows). The
-  old phase-2 shape (`GET /kurji/ingest/runs`) is **not built**; the end
-  state did not need it, and this cost is still paid.
-- **Measure.** The same 5k ingest, before/after: requests and bytes per
-  ingest with the room open, `facts/mine` page count, `/lanli/marks`
-  count, places pages (should fall out), and the box's pass cost per ask
-  (one `owned()` walk — the same one `arriving` pays).
+- **The door.** `slepau/kurji/src/db/facts_mine.rs`'s `RunsPage` and
+  `DB::runs_page` (one walk over `owned(owner)`, `fold_runs`); the
+  `views.rs` handler `ingest_runs`; the route in `serve.rs`
+  (`GET {prefix}/ingest/runs`, both spellings, `short_timeout`, ordinary
+  login like the facts doors). `MinePage.runs` **is deleted**:
+  `facts/mine`'s first page keeps `arriving` and `now`, and the runs have
+  exactly one source. The facts page's first-page pass goes back to
+  `count_arriving` (the plain count), so neither door pays for the
+  other's question.
+- **Owner scoping.** `runs_page(&user.user)`: the rows are derived from
+  the asker's own records only, and a run id another member's records
+  also carry is answered from *their* records
+  (`the_runs_door_answers_one_owners_run_view_without_a_page`);
+  logged-out is 401, like `facts/mine`. Pinned in `views.rs`
+  (`ingest_runs_answers_one_owners_runs_and_the_boxes_clock`) and in
+  `serve.rs`'s two read tests (a fenced box still answers it; both
+  spellings mount).
+- **The client.** `web/apps/kurji/resource_ping.js`: `ping_effects` now
+  holds five words — `views`, `snapshot`, `facts`, `runs`, `record` — and
+  **an `ingest/*` ping is never a snapshot trigger**: `ingest/blobs`
+  asks the runs door; `ingest/tree` asks the runs door and refreshes the
+  facts. `web/apps/kurji/snapshot.js`: `walk_facts` (the shared facts
+  walker `load_snapshot` now uses), `refresh_facts` (the naming leg's
+  facts refresh, folded onto the live snap so places, marks, sets and
+  runs survive it) and `refresh_runs` (one ask, `fold_runs` + `fold_now`;
+  an answer that lands after a newer snapshot was adopted is never
+  primed). `web/apps/kurji/store.js`: one coalescer, three asks
+  (`maybe_refresh_snapshot`, `maybe_refresh_facts`, `maybe_refresh_runs`),
+  all gated on `pull_wanted`; `Index.svelte`'s `RUN_BEAT_MS` beat asks
+  `maybe_refresh_runs()` instead of re-pulling the snapshot.
+- **Risk, closed.** *Two sources for one number*: the runs left
+  `MinePage`; the runs door is the only road to them, and its answer
+  folds through the same `fold_runs` the page-one field used to
+  (`fold_runs(bare, {rows: …})` still leaves a snap alone, held by test).
+  *Newly named records*: `ingest/tree` still refreshes the facts — the
+  records join the room's pages exactly as before — while the places
+  walk and `/lanli/marks` fall out of the lane. *A new gate*: login
+  required, owner-scoped rows, pinned in `views.rs` and `serve.rs`.
+- **Risk, open — named.** The room shows a newly named record before its
+  place is walked: an ingest journals paths but no places walk runs off
+  the lane's pings, so the record's folder and machine chip appear on the
+  next walk (a `tree` ping, or a full re-pull). That is the trade the
+  measure asked for, written down so nobody re-derives it as a bug.
+  **An older client loses the card** with the deleted page-one field, and
+  a box older than this wave 404s the runs door, so a new client shows no
+  card there: both are one-directional degradations, never errors.
+- **Measure, and what only a live box can show.** No live box was reached
+  from this worktree (no dev lane, no browser, no e2e — the owner's ports
+  are their stack). What is *countable at the pure level* is pinned by
+  test: which asks a ping causes and which walks each ask takes
+  (`resource_ping.test.js`'s whole table; `snapshot.test.js`'s walks and
+  refreshes, whose canned doors count pages), the runs door's one
+  `owned()` walk against the count beside it
+  (`the_runs_doors_fold_stays_within_the_count_beside_it`, `#[ignore]`d
+  at 200k records), and `facts/mine`'s first page carrying no runs
+  (`the_facts_page_carries_its_clock_and_none_of_the_runs`). Still owed
+  against a live box: the same 5k ingest, before/after — requests and
+  bytes per ingest with the room open, `facts/mine` page count,
+  `/lanli/marks` count (zero off the lane now), places pages (zero), and
+  whether the card's count still moves legibly.
 
 ### Still open — the watcher's rolling receipt
 
@@ -654,7 +724,7 @@ still only on the machine.*
 
 ## 7. What I ran, and what I did not verify
 
-**This wave (2026-09-23), on the merged branch.** `agent test kurji` —
+**The end-state wave (2026-09-23), on the merged branch.** `agent test kurji` —
 **529 passed / 8 skipped** (baseline 520/8); `agent test client` — test
 OK, plus `cargo nextest run -p client --features conn` — 288 passed (the
 wire tests live behind `conn`, which `cargo test -p client` alone does
@@ -668,16 +738,36 @@ lint_islands.test.js` — **1261 passed / 0 fail** (baseline 1248/0);
 `cargo fmt --all --check`; `agent guards`; `agent atlas check` — all
 green.
 
-**Nothing here was executed against a live box.** No dev lane, no
-browser, no socket, no integration suite (`slepau/talebox/tests/it/`) was
-run; the study's three runs were read from the owner's own box, not
-replayed. The cost claims are still §2's (the ingest ping's whole-snapshot
-re-pull per 2 s window, places walk included) and §6's — no request
-counts were measured, and the end state did not change them. What was
-*not* verified end to end: the drop's fire-and-forget end call against a
-real door (`media.ts` is a thin shell, held at the pure level only), the
-`done` click-through in a browser, and a watcher's cycle reading `sent`
-against a real box.
+**The cost wave (2026-09-26), on the branch.** `agent test kurji
+--warnings` — **532 passed / 8 skipped** (the end-state wave's 529/8; the
+runs door adds two cells in `facts_mine.rs` and one in `views.rs`, and
+renames one); `cd web && node --test "common/**/*.test.js"
+"apps/**/*.test.js" lint_islands.test.js` — **1369 passed / 0 fail**
+(baseline 1261/0; the new pins are `resource_ping.test.js`'s whole table,
+`snapshot.test.js`'s walks and refreshes with their canned doors, and the
+store-source routing pin); `cargo fmt --all --check`; `agent guards`;
+`agent atlas check` — all green (`docs/ui/atlas.md` re-rendered: the runs
+door is a new http edge on `snapshot.js`). `client/` was not touched, so
+no client lane was run.
+
+**Nothing here was executed against a live box (either wave).** No dev
+lane, no browser, no socket, no integration suite
+(`slepau/talebox/tests/it/`) was run; the study's three runs were read
+from the owner's own box, not replayed. The **before** of the cost claim
+is the end-state wave's §2 read (the ingest ping's whole-snapshot re-pull
+per 2 s window, places walk included, measured on the owner's own box);
+the **after** is §6's and is **only countable at the pure level so far** —
+the routing table, which walks each ask takes and how many pages it
+pages, and the runs door's one `owned()` walk are all pinned by test, but
+not one request count was taken with a room open. §6's Measure — the same
+5k ingest against a real box — is what closes it. What was *not*
+verified end to end: the drop's fire-and-forget end call against a real
+door (`media.ts` is a thin shell, held at the pure level only), the
+`done` click-through in a browser, a watcher's cycle reading `sent`
+against a real box, the runs door through a live login (its owner scoping
+is pinned in the handler tests and its mounting/fence posture through the
+real router, never a live box), and the naming leg's facts refresh
+against a real ingest.
 
 **The earlier read** (kept as the study's own record): a read of the tree
 at `e39c248a`, plus the doc gate, the pure routing suite
@@ -701,7 +791,9 @@ one-liner it pins, `ping_effects('ingest/blobs')` →
 3. **Should an ingest tick the gear at all?** Phase 1 proposes
    `ingest/` be declared quiet (`web/apps/kurji/store.js:185`). It is a
    person's act from another machine, not the box's homework — but it is
-   also an hour of pitches about a wait the card now names.
+   also an hour of pitches about a wait the card now names. *(Still open
+   after the cost wave, 2026-09-26: `quiet_resources` was left alone; the
+   lane's pings still turn the gear.)*
 4. **The suppression list.** The page's own drop is suppressed by id;
    should `takeout_…` runs (dacru, but a drop on the wire) card too, or
    are they imports that deserve their own sentence?

@@ -116,70 +116,130 @@ pub(super) const K_INGEST_PLANS: &str = "ingest_plans";
 /// only its own blast radius, exactly where the cost is.
 const CONFIG: TableDefinition<&str, &[u8]> = TableDefinition::new("config");
 
+/// The views this build couldn't decode: their ids, and their JSON
+/// **exactly as the blob held it** — the half of [`K_VIEWS`] a write must
+/// put back rather than restate ([`views_bytes`]).
+///
+/// It travels the same roads the decoded views do — `DB::unread_views`,
+/// `DBData::unread_views`, [`Current`] — because every one of those roads
+/// ends in a whole-blob write, and a hole in any of them is a newer box's
+/// view erased by this one.
+pub(super) type UnreadViews = BTreeMap<ViewId, serde_json::Value>;
+
 /// The views blob, read the careful way (`docs/kurji.md`, the
 /// forward-compat fix). Three outcomes, and they are three different
 /// things:
 ///
 /// - **no key** — a box that has never held a view. An empty map, quietly.
-/// - **the blob decodes** — the views, whole.
+/// - **the blob decodes** — the views, whole, and nothing unread.
 /// - **the blob doesn't** — every view that *can* be read is kept, one at
-///   a time, and the rest are named in the log at `error!`. It never
-///   presents as "this box has no views."
+///   a time, and every view that *can't* is kept **verbatim** (its JSON,
+///   by id). That second half is not a statistic: `K_VIEWS` is one blob
+///   restated whole by every write by any owner, so it is the difference
+///   between a newer box's view surviving a write here and vanishing from
+///   the spine. The `error!` below names both halves.
 ///
 /// A view carrying a filter type this build doesn't know is not a decode
 /// failure at all any more: `Filter::Unknown` reads it, and the view
 /// answers honest-absent (`Filter::unreadable`). The salvage below is for
 /// what is left — a value shape no catch-all can cover, or a genuinely
 /// corrupt row.
-fn load_views(txn: &ReadTransaction) -> HashMap<ViewId, View> {
+fn load_views(txn: &ReadTransaction) -> (HashMap<ViewId, View>, UnreadViews) {
 	let Ok(table) = txn.open_table(CONFIG) else {
-		return HashMap::new();
+		return (HashMap::new(), UnreadViews::new());
 	};
 	match table.get(K_VIEWS) {
 		Ok(Some(row)) => views_from_bytes(row.value()),
 		// No key: this box has never held a view. Not a failure.
-		Ok(None) => HashMap::new(),
+		Ok(None) => (HashMap::new(), UnreadViews::new()),
 		Err(e) => {
 			error!(
 				"Couldn't read the views ({K_VIEWS}): {e}. Nothing was lost — they're \
 				        still on disk."
 			);
-			HashMap::new()
+			(HashMap::new(), UnreadViews::new())
 		},
 	}
 }
 
 /// The decode half of [`load_views`], split out so the union receiver can
-/// read the same blob out of a write transaction (`rows_for`). Three
-/// outcomes, as the caller's doc says: no bytes, the blob decoding, and the
-/// blob salvaged one view at a time.
-fn views_from_bytes(raw: &[u8]) -> HashMap<ViewId, View> {
+/// read the same blob out of a write transaction (`rows_for`). Both halves
+/// come back: what decoded, and what didn't — verbatim, keyed by id.
+fn views_from_bytes(raw: &[u8]) -> (HashMap<ViewId, View>, UnreadViews) {
 	match serde_json::from_slice::<HashMap<ViewId, View>>(raw) {
-		Ok(views) => views,
+		Ok(views) => (views, UnreadViews::new()),
 		Err(e) => {
 			// Per view, so one bad row costs one view and not the box.
-			let salvage: HashMap<ViewId, serde_json::Value> =
-				serde_json::from_slice(raw).unwrap_or_default();
+			let salvage: UnreadViews = serde_json::from_slice(raw).unwrap_or_default();
 			let mut kept = HashMap::new();
+			let mut unread = UnreadViews::new();
 			let mut lost = Vec::new();
 			for (id, value) in salvage {
-				match serde_json::from_value::<View>(value) {
+				match serde_json::from_value::<View>(value.clone()) {
 					Ok(view) => {
 						kept.insert(id, view);
 					},
-					Err(why) => lost.push(format!("{id}: {why}")),
+					Err(why) => {
+						lost.push(format!("{id}: {why}"));
+						unread.insert(id, value);
+					},
 				}
 			}
 			error!(
-				"The views blob ({K_VIEWS}) didn't decode: {e}. Kept {} of them; couldn't \
-				 read {}: {}",
+				"The views blob ({K_VIEWS}) didn't decode: {e}. Kept {} of them, and kept the \
+				 {} this build can't read **verbatim** — they go back to disk untouched on \
+				 the next write: {}",
 				kept.len(),
-				lost.len(),
+				unread.len(),
 				lost.join("; ")
 			);
-			kept
+			(kept, unread)
 		},
 	}
+}
+
+/// **The one door a views blob is written through.** `K_VIEWS` is a
+/// whole-map register restated by every write by any owner, so the two
+/// halves are put back together here: the views this build decoded, and —
+/// verbatim — the ones it couldn't ([`UnreadViews`]). Omitting the second
+/// half is exactly how a newer box's view used to be erased from the
+/// spine by a write somewhere else entirely.
+///
+/// `None` means the blob couldn't be built: the caller writes **no** row,
+/// so the spine keeps the blob it has and the edit waits. Nothing is ever
+/// written short.
+pub(super) fn views_bytes<'a>(
+	views: impl Iterator<Item = (&'a ViewId, &'a View)>,
+	unread: &UnreadViews,
+) -> Option<Vec<u8>> {
+	let mut all: serde_json::Map<String, serde_json::Value> = serde_json::Map::new();
+	for (id, view) in views {
+		match serde_json::to_value(view) {
+			Ok(value) => {
+				all.insert(id.to_string(), value);
+			},
+			Err(e) => {
+				error!(
+					"Couldn't write the view {id}: {e}. The blob keeps what it has rather \
+					 than lose the rest."
+				);
+				return None;
+			},
+		}
+	}
+	for (id, raw) in unread {
+		if all.insert(id.to_string(), raw.clone()).is_some() {
+			// Can't happen — the salvage splits the blob by decodability —
+			// and if it ever does, the readable copy is the one to keep.
+			error!("A view is both readable and unreadable ({id}); the readable one wins.");
+		}
+	}
+	serde_json::to_vec(&serde_json::Value::Object(all))
+		.map_err(|e| {
+			error!("Couldn't write the views blob: {e}. Nothing was rewritten.");
+			e
+		})
+		.ok()
 }
 
 /// The run plans, read the plain way: the key's absence (a box that never
@@ -512,8 +572,13 @@ impl Schema for KurjiSchema {
 		if !data.public_sources.is_empty() {
 			config_put_txn(txn, K_PUBLIC_SOURCES, &data.public_sources)?;
 		}
-		if !data.views.is_empty() {
-			config_put_txn(txn, K_VIEWS, &data.views)?;
+		if !data.views.is_empty() || !data.unread_views.is_empty() {
+			// One blob, both halves ([`views_bytes`]) — the same shape the
+			// spine holds, so a savefile import can't drop what a checkpoint
+			// carried.
+			if let Some(blob) = views_bytes(data.views.iter(), &data.unread_views) {
+				config_put_raw_txn(txn, K_VIEWS, &blob)?;
+			}
 		}
 		if !data.run_plans.is_empty() {
 			config_put_txn(txn, K_INGEST_PLANS, &data.run_plans)?;
@@ -531,7 +596,9 @@ impl Schema for KurjiSchema {
 			..Default::default()
 		};
 		data.public_sources = config_get_txn(txn, K_PUBLIC_SOURCES).unwrap_or_default();
-		data.views = load_views(txn).into_iter().collect();
+		let (views, unread) = load_views(txn);
+		data.views = views.into_iter().collect();
+		data.unread_views = unread;
 		data.run_plans = config_get_txn(txn, K_INGEST_PLANS).unwrap_or_default();
 
 		let records = txn.open_table(RECORDS).map_err(|e| err(&e))?;
@@ -721,10 +788,18 @@ impl Schema for KurjiSchema {
 			lit(out, "]}")?;
 		}
 
-		let views: BTreeMap<ViewId, View> = load_views(txn).into_iter().collect();
+		let (views, unread) = load_views(txn);
+		let views: BTreeMap<ViewId, View> = views.into_iter().collect();
 		if !views.is_empty() {
 			lit(out, ",\"views\":")?;
 			val(out, &views)?;
+		}
+		// Right after `views`, the way `DBData` declares it — a keystream
+		// that drifts from the buffered path is silent dedup loss
+		// (`a_streamed_export_is_the_buffered_one`).
+		if !unread.is_empty() {
+			lit(out, ",\"unread_views\":")?;
+			val(out, &unread)?;
 		}
 
 		// Same shape as the buffered path: the key stands only when there
@@ -1026,11 +1101,13 @@ fn read_db(spine: &Spine) -> Result<DB, String> {
 		children.insert((parent.into(), name.to_string()), v.value().into());
 	}
 
+	let (views, unread_views) = load_views(&txn);
 	Ok(build.finish(
 		config_get_txn(&txn, K_PUBLIC_POST).unwrap_or(false),
 		config_get_txn(&txn, K_PUBLIC_SOURCES).unwrap_or_default(),
 		Tree::from_maps(entries, children),
-		load_views(&txn),
+		views,
+		unread_views,
 		load_run_plans(&txn),
 	))
 }
@@ -1129,6 +1206,9 @@ struct Current {
 	owners: BTreeMap<String, BTreeSet<MediaId>>,
 	taken: BTreeMap<MediaId, Vec<(String, i64)>>,
 	views: BTreeMap<ViewId, View>,
+	/// The other half of the views row: kept verbatim, so the whole-map
+	/// write `rows_against` builds puts them back.
+	unread_views: UnreadViews,
 	public_sources: BTreeSet<ClaimSource>,
 }
 
@@ -1161,7 +1241,9 @@ fn current_rows_txn(txn: &WriteTransaction) -> Result<Current, String> {
 	drop(taken);
 	let config = txn.open_table(CONFIG).map_err(|e| err(&e))?;
 	if let Ok(Some(row)) = config.get(K_VIEWS) {
-		current.views = views_from_bytes(row.value()).into_iter().collect();
+		let (views, unread) = views_from_bytes(row.value());
+		current.views = views.into_iter().collect();
+		current.unread_views = unread;
 	}
 	if let Ok(Some(row)) = config.get(K_PUBLIC_SOURCES) {
 		current.public_sources = serde_json::from_slice(row.value()).unwrap_or_default();
@@ -1175,6 +1257,7 @@ fn current_of(data: &DBData) -> Current {
 	let mut current = Current {
 		owners: data.by_owner.clone(),
 		views: data.views.clone(),
+		unread_views: data.unread_views.clone(),
 		public_sources: data.public_sources.clone(),
 		..Default::default()
 	};
@@ -1246,15 +1329,22 @@ fn rows_against(spoken: &Spoken, data: &DBData, current: &Current) -> Rows {
 	}
 	if !spoken.views.is_empty() {
 		// A whole-map register: the spoken ids are the fold's, the rest keep
-		// whatever row no fact can account for.
+		// whatever row no fact can account for — **including the rows this
+		// build can't read**, which ride through verbatim unless a fact names
+		// their id (a `ViewDel` is a delete, not a re-mint).
 		let mut views = current.views.clone();
+		let mut unread = current.unread_views.clone();
 		for id in &spoken.views {
 			views.remove(id);
+			unread.remove(id);
 		}
 		for (id, view) in &data.views {
 			views.insert(*id, view.clone());
 		}
-		rows.views_put = Some(serde_json::to_vec(&views).unwrap_or_default());
+		for (id, raw) in &data.unread_views {
+			unread.entry(*id).or_insert_with(|| raw.clone());
+		}
+		rows.views_put = views_bytes(views.iter(), &unread);
 	}
 	for id in &spoken.entries {
 		rows.entries_del.push(*id);
@@ -2303,6 +2393,93 @@ mod test {
 			"a rewrite of someone else's view must not cost this one its words"
 		);
 		assert_eq!(db.views_of("anna").len(), 3);
+	}
+
+	/// **The silent wipe's second half** (`docs/kurji.md`, the
+	/// forward-compat fix): a view this build can't decode *at all* — not
+	/// just a filter it can't read — is kept **verbatim** on disk, and a
+	/// later write by anyone must not drop it.
+	///
+	/// The salvage above keeps every view it can read; the one it can't
+	/// used to exist only in the log line, and `persist_view` restates the
+	/// whole blob on any write by any owner — so the next write anywhere on
+	/// the box erased the newer box's view from the spine. If that view was
+	/// an owner's home view, `ensure_home` then re-minted a fresh one, so the
+	/// loss read as "freshly healthy" rather than "lost".
+	#[test]
+	fn an_undecodable_view_survives_a_later_write() {
+		use crate::db::views::{Layout, Membership, NameScheme, Order, Shape};
+
+		test_env::init();
+		let dir = tmp("views_unread_kept");
+		let mut db = DB::default();
+		adopt(&mut db, spine_at(&dir));
+		let flat = Layout {
+			shape: Shape::Flat,
+			name: NameScheme::Given,
+		};
+		let ours = db.create_view(
+			"anna".into(),
+			"ours".into(),
+			Membership::default(),
+			flat.clone(),
+			Order::default(),
+		);
+		let newer = db.create_view(
+			"bob".into(),
+			"theirs".into(),
+			Membership::default(),
+			flat,
+			Order::default(),
+		);
+
+		// A newer binary's view: `layout.name` is a naming scheme this build
+		// has never heard of, and *no* salvaged field reads it — so the whole
+		// view fails to decode, unlike an unknown filter, which
+		// `Filter::Unknown` reads whole.
+		{
+			let spine = db.spine().unwrap();
+			let mut blob: serde_json::Value = {
+				let txn = spine.read_txn().unwrap();
+				let table = txn.open_table(CONFIG).unwrap();
+				serde_json::from_slice(table.get(K_VIEWS).unwrap().unwrap().value()).unwrap()
+			};
+			blob[newer.id.to_string()]["layout"]["name"] =
+				serde_json::json!("shorten-and-hyphenate");
+			spine.config_put(K_VIEWS, &blob).unwrap();
+		}
+		drop(db);
+
+		let mut db = load(spine_at(&dir));
+		assert_eq!(
+			db.unread_views.len(),
+			1,
+			"the undecodable view is salvaged *and kept*, not only counted"
+		);
+		// The next write is another owner's, and it restates the whole map.
+		db.edit_view(ours.id, "anna", Some("renamed".into()), None, None, None)
+			.unwrap();
+		// The export shape carries the same half, so a checkpoint, a savefile
+		// or a repair fold cannot drop what the blob kept.
+		assert_eq!(DBData::from(&db).unread_views.len(), 1);
+		drop(db);
+
+		let spine = spine_at(&dir);
+		let raw: serde_json::Value = {
+			let txn = spine.read_txn().unwrap();
+			let table = txn.open_table(CONFIG).unwrap();
+			serde_json::from_slice(table.get(K_VIEWS).unwrap().unwrap().value()).unwrap()
+		};
+		assert_eq!(
+			raw[newer.id.to_string()]["layout"]["name"],
+			serde_json::json!("shorten-and-hyphenate"),
+			"the newer box's view is still in the spine, exactly as it was written"
+		);
+		assert_eq!(
+			raw[ours.id.to_string()]["name"],
+			serde_json::json!("renamed"),
+			"…and the edit that restated the blob did land"
+		);
 	}
 
 	/// M0b's boot-migration gate, in-crate: a savefile built the old way

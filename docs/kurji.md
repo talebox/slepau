@@ -757,6 +757,28 @@ own load site, so no key and a failed decode are different answers, a
 failure is loud, and every view that *can* be read is kept one at a
 time.
 
+**Item 0's three holes, closed 2026-09-23.** Item 0 kept the *type* it
+couldn't read; it did not keep the *words*, and it kept only what
+`View` could decode. So: (a) a view that failed to decode **whole** — an
+unknown `layout.name`, not an unknown filter — was kept in the log line
+and nowhere else, and `persist_view` restates the whole blob on any
+write by any owner, so the next write anywhere erased it from the spine
+(a lost home view then read as healthy, `ensure_home` having re-minted
+it); (b) `Window`, `Clock`, `Detent`, `KindFacet`, `ShelfFacet`,
+`Order` and `Shape` answered the literal `unknown` for a word they
+couldn't read, so one write through an older box re-spelled every newer
+box's `{"within":"45d"}`; (c) the client rebuilt a `date_range` payload
+from `from/to/within/clock` alone, dropping a newer key the first time
+the When strip edited it. The spine now keeps an undecodable view's
+**JSON, by id** (`DB::unread_views`, carried through `DBData`, the fold
+and the repair path) and every write puts it back verbatim — a blob
+that cannot be built is a write that doesn't happen, never a shorter
+one; every unknown word rides inside its variant (`Window::Unknown("45d")`)
+and comes back as the same bytes; and `make_filter` starts from what it
+was given. Gates: `slepau/kurji/src/db/spine.rs:an_undecodable_view_survives_a_later_write`,
+`slepau/kurji/src/db/views.rs:an_unknown_window_keeps_its_words`, and
+the client pin in `web/apps/kurji/views.test.js`.
+
 **1. A window rolls.** `Filter::DateRange` gains `within`
 (`"7d" | "30d" | "90d" | "365d"`), resolved at read time and never at
 mint time; when set it wins over `from`/`to`. `ensure_starters` mints

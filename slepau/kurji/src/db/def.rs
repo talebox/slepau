@@ -20,7 +20,7 @@ use super::{
 	oplog::Op,
 	plan::{self, Plan, VERSIONS_CAP},
 	probe::SourceKind,
-	spine::{Rows, Stamped},
+	spine::{Rows, Stamped, UnreadViews},
 	taken::{self, Taken},
 	task::Task,
 	tree,
@@ -2982,6 +2982,14 @@ pub struct DBData {
 	/// they ride the savefile whole, same courtesy as `claims`.
 	#[serde(skip_serializing_if = "BTreeMap::is_empty")]
 	pub(crate) views: BTreeMap<super::views::ViewId, super::views::View>,
+	/// The views this build couldn't read (`db::spine`'s per-view
+	/// salvage) — id → their JSON, exactly as the blob held it. Carried
+	/// whole, and carried *here*, because every road this shape travels
+	/// ends in a whole-map blob write: an export, a checkpoint, a repair,
+	/// a recovery-ladder import. A hole in any of them is a newer box's
+	/// view erased by this one.
+	#[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+	pub(crate) unread_views: BTreeMap<super::views::ViewId, serde_json::Value>,
 	/// The plans runs announced (`docs/ingest_status.md` §5, phase 1) —
 	/// run id → the files/bytes its caller set out to send. Small and
 	/// short-lived (two run windows), so it rides the savefile whole,
@@ -3122,6 +3130,7 @@ impl DBBuild {
 		public_sources: BTreeSet<ClaimSource>,
 		tree: tree::Tree,
 		views: HashMap<views::ViewId, views::View>,
+		unread_views: UnreadViews,
 		run_plans: super::plans::Plans,
 	) -> DB {
 		DB {
@@ -3135,6 +3144,7 @@ impl DBBuild {
 			by_taken: self.by_taken,
 			tree,
 			views,
+			unread_views,
 			run_plans,
 			task_queue: Default::default(),
 			queued: Default::default(),
@@ -3179,6 +3189,7 @@ impl From<DBData> for DB {
 			data.public_sources,
 			data.tree,
 			data.views.into_iter().collect(),
+			data.unread_views,
 			data.run_plans.into_iter().collect(),
 		)
 	}
@@ -3293,6 +3304,7 @@ impl From<&DB> for DBData {
 			public_sources: db.public_sources.clone(),
 			tree: db.tree.clone(),
 			views: db.views.iter().map(|(id, v)| (*id, v.clone())).collect(),
+			unread_views: db.unread_views.clone(),
 			run_plans: db
 				.run_plans
 				.iter()

@@ -942,7 +942,19 @@ pub fn fold_kurji(facts: &[Fact<Stamped>]) -> DBData {
 pub fn fold_kurji_over(base: &DBData, tail: &[Fact<Stamped>]) -> Option<DBData> {
 	let mut regs = Registers::of_base(base)?;
 	regs.apply(tail);
-	Some(regs.materialize())
+	let mut data = regs.materialize();
+	// The base's unreadable views are no fact's: the fold can't decode them
+	// either, so they ride through verbatim — unless a fact names their id,
+	// in which case the fold owns the row (`ViewSet` replaces it, `ViewDel`
+	// is the delete). Dropping them here would lose them at the next
+	// checkpoint the seal writes.
+	data.unread_views = base
+		.unread_views
+		.iter()
+		.filter(|(id, _)| !regs.views.contains_key(id))
+		.map(|(id, raw)| (*id, raw.clone()))
+		.collect();
+	Some(data)
 }
 
 #[cfg(test)]

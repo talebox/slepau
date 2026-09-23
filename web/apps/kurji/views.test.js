@@ -132,6 +132,38 @@ test("make_filter wraps a date range as {from, to, within, clock}, all optional"
 	})
 })
 
+// docs/kurji.md's forward-compat rule, on this side of the wire: a key a
+// newer box put inside a filter *this* build can read is theirs, and an
+// edit here must hand it on. `set_date_filter` is the edit that rebuilds a
+// date range — the point where a When-strip change would have flattened it.
+test("an unknown key inside a known filter survives an edit", () => {
+	const newer = { type: "date_range", value: { fuzz: 3, within: "45d", clock: "sundial" } }
+	assert.deepEqual(
+		make_filter("date_range", newer.value),
+		newer,
+		"an extra key a newer box wrote rides through untouched",
+	)
+	assert.deepEqual(
+		make_filter("date_range", { from: null, fuzz: 3, to: undefined }),
+		{ type: "date_range", value: { fuzz: 3 } },
+		"…and an absent bound is still left off, never written as a null",
+	)
+	const edited = set_date_filter(add_filter(empty_membership(), "all_of", newer), {
+		...newer.value,
+		to: 200,
+	}).all_of[0]
+	assert.equal(edited.value.fuzz, 3, "the When strip's edit doesn't cost the newer key")
+	assert.deepEqual(edited.value, { fuzz: 3, within: "45d", clock: "sundial", to: 200 })
+	// The window chips hand a *fresh* `{within, clock}` rather than a spread
+	// (`Rail.svelte`'s `set_window`), so the four owned words replace and
+	// everything else rides: the newer key doesn't depend on which edit did it.
+	const chip = set_date_filter(add_filter(empty_membership(), "all_of", newer), {
+		within: "90d",
+		clock: "taken",
+	}).all_of[0]
+	assert.deepEqual(chip.value, { fuzz: 3, within: "90d", clock: "taken" })
+})
+
 test("make_filter wraps everything else as a bare value", () => {
 	assert.deepEqual(make_filter("person", "rosa"), { type: "person", value: "rosa" })
 	assert.deepEqual(make_filter("arrival", "drop"), { type: "arrival", value: "drop" })

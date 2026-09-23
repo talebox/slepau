@@ -9,6 +9,7 @@ import media from "../../common/stores/media"
 import { setStatus } from "../../common/stores/status"
 import { title_of } from "./refs"
 import { ping_effects } from "./resource_ping"
+import { removed_line } from "./remove_line"
 // The one thing kurji asks a note: its name. A title is a field on chunk's
 // view, so this is chunk's socket and chunk's store — deliberately the same
 // object chunk's island uses, not a second connection to the same stream
@@ -392,12 +393,14 @@ export const actions = {
 			batch_upload(
 				v_array,
 				mediaDelete,
-				({ result, done, left, failed = 0 }) => {
-					let value = `Removed ${done} of ${done + left + failed}.`
-					if (failed) value += ` ${failed} failed.`
+				({ done, failed = 0 }) => {
 					notification_id = notifications.add({
 						id: notification_id,
-						value,
+						// The batch's own whole, never a sum recomputed from
+						// the callback's counters (`remove_line.js`): the
+						// in-flight file is in neither of them, so that sum
+						// shrinks under the request.
+						value: removed_line(done, v_array.length, failed),
 						timeout: 0,
 					})
 				},

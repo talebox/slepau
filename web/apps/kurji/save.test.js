@@ -15,6 +15,7 @@ import { readFileSync } from "node:fs"
 import {
 	asked_shape,
 	landed,
+	listed_record,
 	mint_membership,
 	moved,
 	save_line,
@@ -149,6 +150,29 @@ test("a landed answer newer than the record on hand is adopted", () => {
 	const answer = record({ edits: 6, name: "renamed" })
 	assert.equal(landed(held, answer), answer)
 	assert.equal(landed(held, null), held, "a failed re-read changes nothing")
+})
+
+test("a second tab's edit arrives by its own listing, not by a refusal", () => {
+	const held = record({ edits: 5, name: "mine" })
+	const theirs = record({ edits: 6, name: "renamed elsewhere" })
+	const other = record({ id: "other", edits: 99 })
+	// The `views` ping's listing names this view and carries its newer
+	// record: the room follows it when it owes no question.
+	assert.equal(listed_record(held, [other, theirs], false), theirs)
+	// A listing that crossed a write of the room's own can never rewind it
+	// (`landed`'s rule: the record's own version, never arrival order).
+	assert.equal(listed_record(held, [other, record({ id: held.id, edits: 4 })], false), held)
+	assert.equal(listed_record(held, [other, record({ id: held.id, edits: 5 })], false), held)
+	// A room that owes a question keeps its own record — the listing is not
+	// adopted at all — so the person's narrowing stands and the `409` on its
+	// next write is what says so.
+	assert.equal(listed_record(held, [theirs], true), held)
+	// Nothing to read: a view of another id, a body that isn't a list, no
+	// record at all — all of them leave the room exactly as it is.
+	assert.equal(listed_record(held, [], false), held)
+	assert.equal(listed_record(held, null, false), held)
+	assert.equal(listed_record(held, { id: held.id }, false), held)
+	assert.equal(listed_record(null, [theirs], false), null)
 })
 
 test("an answer older than the record on hand is refused — the newer question stays", () => {

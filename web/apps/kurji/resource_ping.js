@@ -8,7 +8,11 @@
  * `"views"` is a view's own edit — a rename, a membership or layout
  * change, a fence in/out (`docs/kurji.md`'s views: `PATCH
  * /kurji/views/{id}`, `POST .../fence`) — the shelf and the tabs are
- * stale. Anything else starting with `media` is a per-record ping
+ * stale, **and the room too**: the listing it already holds (`Room`'s
+ * `list$`) re-asks on the ping, and the loaded record is re-read from it
+ * (`save.js`'s `listed_record`) so a second tab's edit or fence becomes
+ * visible without waiting for a refusal. Anything else starting with
+ * `media` is a per-record ping
  * (`media/<id>`), routed to that one subscription instead of a
  * whole-room refresh.
  *

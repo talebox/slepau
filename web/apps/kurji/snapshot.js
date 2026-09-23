@@ -31,7 +31,12 @@
  *   cuts locally exactly as the server's `answered` does. `null` in
  *   `snap.sets` means asked and in flight: `need_sets` won't ask twice.
  *   A refusal past which the ask never landed leaves `{refused}` — the
- *   box's sentence, distinct from a wait (`docs/room.md` §2).
+ *   box's sentence, a state of its own — and **so does a wait that
+ *   outlived its deadline** (`ASK_DEADLINE_MS`, `expire_asks`): the room
+ *   turns the `…` into `ASK_TIMEOUT_LINE` and owes the key **one** re-ask
+ *   (`owed_sets`, `ASK_TRIES`), which the settling loop fires on its own
+ *   wake and only with the bucket open — never off a keystroke, never a
+ *   loop (`ask_wake_ms`).
  *   It rides the island's one bucket (`lanli.js`): while the door is
  *   refusing the ask never leaves, and its refusal holds every lanli ask
  *   for the wait the server named — a typed word must not spend what a
@@ -76,6 +81,12 @@ const empty_snap = () => ({
 	colours: new Map(),
 	places: null,
 	sets: new Map(),
+	// The `/lanli/members` bookkeeping (`docs/room.md` §2): key →
+	// `{at, tries}`, the deadline a wait is bounded by (`expire_asks`) and
+	// the ask count the one re-ask rides (`owed_sets`). Never a wire shape
+	// — the client's own clock, kept beside the sets so identity stays the
+	// snapshot's.
+	asks: new Map(),
 	// One answer state per source: `idle` (nobody asked), `loading` (a
 	// read is out), `landed` (it answered, wholly), `partial` (some of it
 	// landed and the rest never came) or `failed` (nothing did), with the
@@ -320,18 +331,22 @@ const marks_door = async () => {
 }
 
 /**
- * Re-read `/lanli/marks` and fold it onto the cached snap — the drop-in's
- * freshness seam (`Room.svelte`'s `drop` and `do_fence` called it after a
- * fence `in`). A drop-in is a told (`docs/kurji.md`, "the fence"): the
- * view holds the record through the question's own evidence, so the
- * moment the told is committed the room must re-read the marks or the
- * file lands server-side and stays invisible here — `load_snapshot`
+ * Reads `/lanli/marks` and folds it onto the cached snap — the drop-in's
+ * freshness seam (`Room.svelte`'s `drop`/`land_drops` and `do_fence` called
+ * it after a fence `in`). A drop-in is a told (`docs/kurji.md`, "the
+ * fence"): the view holds the record through the question's own evidence,
+ * so the moment the told is committed the room must re-read the marks or
+ * the file lands server-side and stays invisible here — `load_snapshot`
  * reads the same door, but as one leg of a whole pull, which may be
  * refused by the latch or coalesced behind a ping (`store.js`'s
  * `pull_open`), and a pull already out read its marks before the fence
  * was even called. Nothing else is re-read: the new record's own facts
- * arrive with their pull, and this seam is the marks. A read that fails
- * leaves the snap exactly as it stands — stale beats blank.
+ * arrive with their pull, and this seam is the marks. **A read that fails
+ * leaves the words it has — stale beats blank — and says so**: the marks
+ * stay, and `sources.marks` reads `failed` with the door's sentence, the
+ * same state `load_snapshot` puts there, so a surface printing the stale
+ * words never pretends the read that produced them is whole (`docs/room.md`
+ * §2).
  *
  * Takes its door as an argument (defaulting to the real one) so `node
  * --test` can hold the seam without a wire — `walk_places`' `get_page`
@@ -340,17 +355,35 @@ const marks_door = async () => {
  * **A fresh marks read is a new corpus**: every `/lanli/members` answer
  * asked before it may be stale by exactly the told it now holds, so the
  * sets go and the settling loop re-asks what the question still asks
- * (`docs/room.md` §2, `same_corpus`). The failed read keeps the old snap
- * — and the old sets — exactly as it stands: stale beats blank.
+ * (`docs/room.md` §2, `same_corpus`). A failed read is **not** a new
+ * corpus: the `facts` and `marks` maps are the ones the sets were asked
+ * against, so the sets stay — and their ask stamps with them.
  */
 export async function refresh_marks(get_marks = marks_door) {
 	const old = cached()
 	if (!old) return old
-	const body = await get_marks().catch(() => null)
+	let body = null
+	let err = null
+	try {
+		body = await get_marks()
+	} catch (e) {
+		err = e
+	}
 	const cur = cached() ?? old
-	if (!body) return cur
+	if (!body)
+		return prime(
+			mark_source(
+				cur,
+				"marks",
+				"failed",
+				refusal_line("Couldn't read the librarian's words", err),
+			),
+		)
 	const fresh = mark_source(fold_marks(cur, body), "marks", "landed")
-	return prime({ ...fresh, sets: new Map() })
+	// A new corpus starts the ask bookkeeping over with its sets: a stamp
+	// carried across would spend the one re-ask a *new* ask is owed
+	// (`ASK_TRIES` counts per corpus, like the answers themselves).
+	return prime({ ...fresh, sets: new Map(), asks: new Map() })
 }
 
 /**
@@ -419,11 +452,17 @@ export async function load_places(snap) {
  * Which filters want a `/lanli/members` ask right now: every chosen
  * semantic text and `near` the question holds, plus the live tail when
  * non-empty — minus everything already landed, already in flight
- * (`sets` holds `null` while an ask is out), or already **refused** (a
- * `{refused}` set: the box said no, and hammering it with the same word
- * is not what a keystroke should do — the re-ask/deadline machinery is a
- * later wave's). The answer is what a component hands to `ask_sets`, on
- * its own ~300 ms debounce.
+ * (`sets` holds `null` while an ask is out, inside its deadline), or
+ * already answered at all: a `{refused}` set is the box's word, and a
+ * timed-out one is the deadline's (`expire_asks`) — neither is a new ask,
+ * and hammering a word is not what a keystroke should do. The one re-ask a
+ * timed-out set is owed is `owed_sets`' own list, fired by the settling
+ * loop's wake, never by a keystroke.
+ *
+ * **Read the sets as `expire_asks` left them**: an ask past
+ * `ASK_DEADLINE_MS` must have been expired already (the loop does it before
+ * this call), or a `null` still reads as a live wait. The answer is what a
+ * component hands to `ask_sets`, on its own ~300 ms debounce.
  */
 export function need_sets(snap, question) {
 	const sets = snap?.sets ?? new Map()
@@ -436,7 +475,10 @@ export function need_sets(snap, question) {
 		// with the box's own sentence (`views.js`'s `read_filter`).
 		if (read_filter(f).unreadable) return
 		const key = filter_key(f)
-		if (sets.has(key) || seen.has(key)) return
+		// Only a key nobody has asked yet: `undefined` is un-asked, and every
+		// entry — a landed Map, a live `null`, a refusal, a timeout — is an
+		// answer the loop already has.
+		if (sets.get(key) !== undefined || seen.has(key)) return
 		seen.add(key)
 		out.push(f)
 	}
@@ -445,6 +487,119 @@ export function need_sets(snap, question) {
 	const tail = String(question?.q ?? "").trim()
 	if (tail) want(make_filter("text", tail))
 	return out
+}
+
+/** The filters the question asks whose ask **outlived its deadline** and
+ * that are still owed the one re-ask (`ASK_TRIES`): the entry
+ * `expire_asks` wrote is a timeout (`again: true`) and its stamped tries
+ * are below the ceiling. A door refusal is never here (the box said no),
+ * and neither is an ask inside its deadline (a live wait) or one whose
+ * re-ask is spent (a second timeout is final).
+ *
+ * This is deliberately a list of its own: `need_sets` is the keystroke's
+ * road, and a re-ask may only leave when the bucket frees, on the settling
+ * loop's own wake — so the caller asks these with `lanli.js`'s bucket
+ * open, and nothing re-asks off a keystroke (`ask_wake_ms` says when). */
+export function owed_sets(snap, question) {
+	const sets = snap?.sets ?? new Map()
+	const membership = question?.membership ?? {}
+	const out = []
+	const seen = new Set()
+	const want = (f) => {
+		if (read_filter(f).unreadable) return
+		const key = filter_key(f)
+		const got = sets.get(key)
+		if (seen.has(key) || got?.again !== true) return
+		if (ask_tries_left(snap, key) <= 0) return
+		seen.add(key)
+		out.push(f)
+	}
+	for (const g of ["all_of", "any_of", "none_of"])
+		for (const f of group_list(membership, g)) if (f?.type === "text" || f?.type === "near") want(f)
+	const tail = String(question?.q ?? "").trim()
+	if (tail) want(make_filter("text", tail))
+	return out
+}
+
+/**
+ * How long one `/lanli/members` ask may stay in flight before the room
+ * stops calling it a wait. The door answers from lanli's own index, a
+ * handful of seconds on a full box; twenty seconds of silence is not slow,
+ * it is gone — past it the answer is the deadline's sentence
+ * (`ASK_TIMEOUT_LINE`) and one re-ask, never an endless `…`.
+ */
+export const ASK_DEADLINE_MS = 20_000
+
+/** How many asks one filter key may ever cost this search: the first ask
+ * and **one** re-ask. A second timeout is final, so nothing here can loop.
+ */
+export const ASK_TRIES = 2
+
+/** What a `/lanli/members` ask past its deadline says — the deadline's own
+ * sentence, in the room's voice, distinct from the door's refusal words. */
+export const ASK_TIMEOUT_LINE = "The librarian didn't answer in time."
+
+/** Whether one stamped ask outlived its deadline. Pure. */
+export const ask_expired = (ask, now) =>
+	ask != null && now - (ask.at ?? 0) >= ASK_DEADLINE_MS
+
+/** Whether an ask may be stamped again (a fresh ask or the one owed
+ * re-ask): `tries` counts every ask a key has cost, and the ceiling is
+ * `ASK_TRIES`. Pure. */
+export const ask_tries_left = (snap, key) =>
+	ASK_TRIES - (snap?.asks?.get(key)?.tries ?? 0)
+
+/**
+ * The deadline's own pass: every in-flight ask (`sets` holds `null`) whose
+ * stamp has outlived `ASK_DEADLINE_MS` becomes a **definite answer** —
+ * `{refused: ASK_TIMEOUT_LINE, again: true}`, the room's own sentence for a
+ * wait that will not end, so no surface prints `…` forever — while its
+ * try count stays on `snap.asks` so `owed_sets` can still tell the one owed
+ * re-ask from a spent one. A late answer that lands anyway is not undone
+ * here (the entry is a Map by then); the snap this came from is untouched.
+ * Pure, and answers the same snap when nothing expired — identity is what
+ * a component re-renders on.
+ */
+export const expire_asks = (snap, now = Date.now()) => {
+	const sets = snap?.sets
+	const asks = snap?.asks
+	if (!(sets instanceof Map) || !(asks instanceof Map) || !asks.size) return snap
+	let out = null
+	for (const [key, ask] of asks) {
+		if (sets.get(key) !== null || !ask_expired(ask, now)) continue
+		if (!out) out = new Map(sets)
+		out.set(key, { refused: ASK_TIMEOUT_LINE, again: true })
+	}
+	return out ? { ...snap, sets: out } : snap
+}
+
+/** When the settling loop must wake next, in ms from `now`: the earliest
+ * in-flight deadline, or the bucket's own wait when a re-ask is owed —
+ * `null` when there is nothing to wake for. Pure: the bucket's wait comes
+ * in (`lanli.js`'s `Bucket.wait_ms`), so `node --test` can hold the timing
+ * without a clock or a socket. */
+export const ask_wake_ms = (snap, question, wait_ms = 0, now = Date.now()) => {
+	const due = next_ask_due(snap)
+	const owed = owed_sets(snap, question).length > 0
+	if (due == null && !owed) return null
+	if (due == null) return Math.max(0, wait_ms)
+	if (!owed) return Math.max(0, due - now)
+	return Math.min(Math.max(0, due - now), Math.max(0, wait_ms))
+}
+
+/** When the earliest in-flight ask's deadline lands, as an absolute ms
+ * stamp — `null` when nothing is out. Pure. */
+export const next_ask_due = (snap) => {
+	const sets = snap?.sets
+	const asks = snap?.asks
+	if (!(sets instanceof Map) || !(asks instanceof Map)) return null
+	let due = null
+	for (const [key, ask] of asks) {
+		if (sets.get(key) !== null) continue
+		const at = (ask?.at ?? 0) + ASK_DEADLINE_MS
+		if (due == null || at < due) due = at
+	}
+	return due
 }
 
 /** kurji's `{type, value}` wire as lanli's own clause shape
@@ -502,9 +657,16 @@ export const ask_members = paced(lanli, async (body) => {
  * got can never rewind the room. A key that already has a landed answer
  * when this one lands is superseded — a set is a pure function of the
  * filter, so the newer answer is the same set, and this one changes
- * nothing, not even the snap's identity.
+ * **Every ask is stamped** (`snap.asks`: key → `{at, tries}`): that is
+ * what gives the wait a bound (`expire_asks`) and the one re-ask its
+ * identity (`owed_sets`), and a caller that hands its own clock in
+ * (`now`) keeps the whole rule testable without a timer. An ask that
+ * already has a landed answer when this one lands is superseded — a set is
+ * a pure function of the filter, so the newer answer is the same set, and
+ * this one changes nothing, not even the snap's identity. A late answer
+ * that crosses its own deadline still lands: the box did answer.
  */
-export async function ask_sets(snap, filters, ask = ask_members) {
+export async function ask_sets(snap, filters, ask = ask_members, now = Date.now()) {
 	// Only what the wire can actually ask: an unreadable clause already
 	// settled the question and has no clause to send (`views.js`'s
 	// `read_filter`). Filtering first keeps each answer's index aligned with
@@ -519,8 +681,14 @@ export async function ask_sets(snap, filters, ask = ask_members) {
 	const cache = cached()
 	const home = cache && same_corpus(cache, snap) ? cache : snap
 	const marked = new Map(home.sets)
+	// What this ask costs: one more try on each key, stamped when it leaves.
+	// `home` is where a concurrent `need_sets` reads, so it is where the
+	// stamps must be, the marks beside them.
+	const asks = new Map(home.asks ?? [])
+	for (const key of keys)
+		asks.set(key, { at: now, tries: (asks.get(key)?.tries ?? 0) + 1 })
 	for (const key of keys) marked.set(key, null)
-	const asking = { ...home, sets: marked }
+	const asking = { ...home, sets: marked, asks }
 	if (!cache || same_corpus(cache, home)) prime(asking)
 	try {
 		const answer = await ask({ filters: want.map(lanli_clause) })

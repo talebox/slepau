@@ -16,6 +16,17 @@
 //! question again after its commit — a mount and a web listing can never
 //! disagree because both read the same answer.
 //!
+//! **The edit generation guards the question, and only the question.**
+//! [`DB::edit_view`]'s `at` refuses a write written from a question the
+//! view has moved past, and an edit that asks for exactly what the record
+//! already holds is **no write at all**: nothing is persisted, the
+//! generation stays put ([`Edit::is_identity`]), so an autosave that
+//! changed nothing can never move a view out from under another tab.
+//! [`DB::fence_commit`]'s `at` guards its *adding* half for the same
+//! reason — a told is aimed at the question the plan read — while the
+//! erasing verbs (`out`, `unin`, `unout`) take something back off the
+//! view's own record and are never stale.
+//!
 //! **Built 2026-09-08 — the grammar the builder wanted** (`docs/kurji.md`,
 //! "What the builder wanted and the grammar can't say"): a window that
 //! rolls ([`Window`]), a date filter that names its clock ([`Clock`]), a
@@ -34,11 +45,13 @@
 //!
 //! And, underneath all of it, the rule that makes adding any of them
 //! safe: **anything this build can't read resolves honest-absent.** An
-//! unrecognized filter type, kind, clock, window or detent becomes its
-//! type's `Unknown`, never vacuously true and never silently dropped —
-//! because `K_VIEWS` is one blob holding every owner's views, and a hard
-//! decode error in one of them used to reset the box's whole view set to
-//! empty with nothing said.
+//! unrecognized filter type, kind, clock, window, detent or seed kind
+//! becomes its type's `Unknown` — the word it was written in where the
+//! type is a word, **the JSON it arrived as** where it isn't — never
+//! vacuously true and never silently dropped — because `K_VIEWS` is one
+//! blob holding every owner's views, and a hard decode error in one of
+//! them used to reset the box's whole view set to empty with nothing
+//! said.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -94,6 +107,10 @@ pub struct View {
 	/// lock, the tolds go over the wire with **no** lock held, and
 	/// [`DB::fence_commit`] refuses if the view moved in between, instead
 	/// of applying a plan that was decided about a different question.
+	///
+	/// A write that asks for what the record already holds never reaches
+	/// [`DB::persist_view`] ([`Edit::is_identity`]), so an unchanged save
+	/// leaves the generation — and every other tab's `at` — where it was.
 	///
 	/// `#[serde(default)]`, so every view written before it existed loads
 	/// as generation 0 and gets its first bump on its next write.
@@ -168,6 +185,30 @@ pub struct Edit {
 	/// The question's clock, when its membership names none
 	/// ([`View::clock`]).
 	pub clock: Option<Clock>,
+}
+
+impl Edit {
+	/// Whether this edit asks the record for nothing: every field it names
+	/// already holds the value it would write, and a field it doesn't name
+	/// is untouched either way. `at` is the guard — a claim about what the
+	/// writer holds, not a field to compare — and is deliberately not
+	/// consulted here.
+	///
+	/// The comparison is structural, on the decoded values: a `Membership`
+	/// (or a layout, order or clock) that was re-serialized but decodes
+	/// equal is equal, and equal means no write — the safe direction, since
+	/// writing an identical value back is the same record either way,
+	/// while anything that decodes different writes.
+	pub fn is_identity(&self, view: &View) -> bool {
+		self.name.as_ref().is_none_or(|v| *v == view.name)
+			&& self
+				.membership
+				.as_ref()
+				.is_none_or(|v| *v == view.membership)
+			&& self.layout.as_ref().is_none_or(|v| *v == view.layout)
+			&& self.order.as_ref().is_none_or(|v| *v == view.order)
+			&& self.clock.as_ref().is_none_or(|v| *v == view.clock)
+	}
 }
 
 /// A query over the whole corpus: `all of / any of / none of` groups of
@@ -437,7 +478,7 @@ impl Filter {
 			// `near` clause on `/members`). What's left unreadable is a
 			// seed *kind* a newer box named — never a `Near` as such.
 			Filter::Near {
-				seed: Seed::Unknown,
+				seed: Seed::Unknown(_),
 				..
 			} => newer(),
 			_ => None,
@@ -927,8 +968,18 @@ impl From<ShelfFacet> for String {
 /// What a `Near` filter is near: an item, a word, or a whole place
 /// (item 10). Adjacently tagged exactly like lanli's own `Seed`, so it
 /// re-serializes into a lanli request with no mapping at all.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
-#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+///
+/// **Read by hand, and [`Filter`]'s reason one level down.** serde's own
+/// `#[serde(other)]` on an adjacently tagged enum is a hard error for the
+/// shape a newer box writes — `{"type":"hologram","value":{"x":1}}`
+/// answers *"invalid type: map, expected unit variant `Seed::Unknown`"* —
+/// so a `Near` whose seed kind is newer was swallowed **whole** by
+/// [`Filter::Unknown`]: lossless on disk, but the view no longer said it
+/// was a near question at all (its dimension, its chip, and any ask built
+/// from it read `unknown`). [`SeedWire`] carries the kinds this build
+/// knows, and [`Seed::Unknown`] keeps the JSON it arrived as — written
+/// back out verbatim, so a pass through an older box costs nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Seed {
 	/// One record — "more like this one".
 	Item(MediaId),
@@ -937,8 +988,61 @@ pub enum Seed {
 	Word(String),
 	/// A whole folder, by tree path — "more like what's in here".
 	Place(String),
-	#[serde(other)]
-	Unknown,
+	/// A seed kind a newer Talebox knows and this one doesn't — **the
+	/// JSON it arrived as**, kept ([`Shape::Unknown`]'s rule). It rides
+	/// back out byte for byte, it is never sent to lanli
+	/// ([`meaning_of`]), and it resolves no membership
+	/// ([`Filter::unreadable`]).
+	Unknown(serde_json::Value),
+}
+/// [`Seed`]'s wire, for the kinds this build knows — the derive that does
+/// the real reading and writing. `Seed::Unknown` has no row here on
+/// purpose: it is everything this enum *can't* say.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+enum SeedWire {
+	Item(MediaId),
+	Word(String),
+	Place(String),
+}
+// Both directions are exhaustive matches, so a variant added to one and
+// forgotten in the other doesn't compile — `FilterWire`'s own rule.
+impl From<SeedWire> for Seed {
+	fn from(w: SeedWire) -> Self {
+		match w {
+			SeedWire::Item(id) => Seed::Item(id),
+			SeedWire::Word(word) => Seed::Word(word),
+			SeedWire::Place(path) => Seed::Place(path),
+		}
+	}
+}
+impl Serialize for Seed {
+	fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+		match self {
+			Seed::Item(id) => SeedWire::Item(*id).serialize(s),
+			Seed::Word(word) => SeedWire::Word(word.clone()).serialize(s),
+			Seed::Place(path) => SeedWire::Place(path.clone()).serialize(s),
+			// The one that isn't a variant: it goes back as it came.
+			Seed::Unknown(raw) => raw.serialize(s),
+		}
+	}
+}
+impl<'de> Deserialize<'de> for Seed {
+	fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+		/// Known first; anything else — an unknown `type`, or a known one
+		/// whose `value` this build can't read — is kept whole rather than
+		/// refused.
+		#[derive(Deserialize)]
+		#[serde(untagged)]
+		enum Wire {
+			Known(SeedWire),
+			Unknown(serde_json::Value),
+		}
+		Ok(match Wire::deserialize(d)? {
+			Wire::Known(w) => w.into(),
+			Wire::Unknown(raw) => Seed::Unknown(raw),
+		})
+	}
 }
 
 /// What comes first (item 9). Part of the *question*, not the layout: a
@@ -1195,12 +1299,19 @@ pub fn filters_of(membership: &Membership) -> impl Iterator<Item = &Filter> {
 		.chain(&membership.none_of)
 }
 
-/// Every meaning filter a membership carries, once each — what a door has
-/// to have lanli answer before it may resolve the view.
+/// Every meaning filter a membership carries, once each, that this build
+/// can read — what a door has to have lanli answer before it may resolve
+/// the view. [`Filter::unreadable`] is honest-absent's own line: a filter
+/// that can't be read is never sent, the positive-list rule
+/// [`Filter::is_local`] states, applied to the value-level unknowns
+/// `is_local` alone can't catch.
 pub fn meaning_of(membership: &Membership) -> Vec<Filter> {
 	let mut out: Vec<Filter> = Vec::new();
 	for f in filters_of(membership) {
-		if !f.is_local() && !out.contains(f) {
+		// A filter this build can't read is honest-absent by itself
+		// ([`Filter::unreadable`]) — asking lanli about it would send
+		// words neither side can answer, so it is never carried.
+		if !f.is_local() && f.unreadable().is_none() && !out.contains(f) {
 			out.push(f.clone());
 		}
 	}
@@ -2138,11 +2249,13 @@ pub struct FenceInResult {
 /// separately, and the refusal names the way out.
 pub const FENCE_CAP: usize = 4096;
 
-/// What a fence commit says when the view moved under its plan — one
-/// sentence, and the only thing the person has to do about it is the
-/// thing they were already doing. Named rather than written out twice so
-/// the door can answer it as the conflict it is (`409`) rather than
-/// dressing a race up as a missing view.
+/// What a fence commit says when a plan that carried additions was
+/// committed against a view that moved under it — one sentence, and the
+/// only thing the person has to do about it is the thing they were
+/// already doing. The erasing verbs are exempt: taking something back is
+/// never stale ([`DB::fence_commit`]). Named rather than written out
+/// twice so the door can answer it as the conflict it is (`409`) rather
+/// than dressing a race up as a missing view.
 pub const VIEW_MOVED: &str = "The view moved while we were asking — try again.";
 
 /// What a drop-in is told when its told is said and its `fence.in_` entry
@@ -2179,8 +2292,9 @@ pub const HOME_VIEW_NAME: &str = "library";
 /// [`DB::fence_commit`] takes the write lock afterwards — so between the
 /// two the view can be renamed, re-questioned, or deleted out from under
 /// the plan. Handing `at` back to the commit turns told-then-commit into
-/// told-then-verify-commit: a view that moved refuses, and the caller
-/// takes its tolds back ([`lanli_unsay`]).
+/// told-then-verify-commit: a view that moved refuses a commit that still
+/// carries additions, and the caller takes its tolds back
+/// ([`lanli_unsay`]).
 #[derive(Debug, Default)]
 pub struct FencePlan {
 	/// [`View::edits`] as the plan read it.
@@ -2821,17 +2935,32 @@ impl DB {
 	/// own `at`), so a stale `PATCH` can never replace a newer question.
 	/// Errors name the door a stranger or a typo actually hit, never
 	/// leaking whether someone else's id exists.
+	///
+	/// The guard runs **first**, identity or not: what a stale write is
+	/// refused for is the claim it makes about what the writer holds, and
+	/// an unchanged body makes that claim too.
+	///
+	/// An edit that asks for nothing — every field it names already holds
+	/// that value ([`Edit::is_identity`]), or it names none at all — is
+	/// **no write**: nothing is persisted, [`View::edits`] stays where it
+	/// is, and the current record is answered back unchanged. The bool says
+	/// whether a write happened, so the door can ping `views` only when one
+	/// did: an autosave that changed nothing must not bump the generation
+	/// out from under another tab's `at`.
 	pub fn edit_view(
 		&mut self,
 		id: ViewId,
 		owner: &str,
 		edit: Edit,
-	) -> Result<View, String> {
+	) -> Result<(View, bool), String> {
 		let mut view = self
 			.get_view(id, owner)
 			.ok_or_else(|| "No view like that — it may have been deleted.".to_string())?;
 		if edit.at.is_some_and(|at| at != view.edits) {
 			return Err(VIEW_MOVED.into());
+		}
+		if edit.is_identity(&view) {
+			return Ok((view, false));
 		}
 		if let Some(name) = edit.name {
 			view.name = name;
@@ -2848,7 +2977,7 @@ impl DB {
 		if let Some(clock) = edit.clock {
 			view.clock = clock;
 		}
-		Ok(self.persist_view(&view))
+		Ok((self.persist_view(&view), true))
 	}
 
 	/// Deletes a view — a starter deletes like any other
@@ -3272,8 +3401,10 @@ impl DB {
 		};
 		match seed {
 			// A word has no lookup to miss, and an unknown seed kind is
-			// already `unreadable()`'s to say.
-			Seed::Word(_) | Seed::Unknown => None,
+			// already `unreadable()`'s to say — never this line's, and
+			// never a reason to ask lanli ([`meaning_of`] drops it before
+			// any ask).
+			Seed::Word(_) | Seed::Unknown(_) => None,
 			Seed::Item(id) => {
 				// The cheap half first: a record nobody holds at all costs
 				// one lookup, and that is the case a stale view actually
@@ -3527,15 +3658,28 @@ impl DB {
 	/// both an adding and an erasing verb ends up erased.
 	///
 	/// `at` is the [`FencePlan::at`] the plan was decided under, and this
-	/// is where the fence's two phases are made honest. `Some(gen)` and a
-	/// view whose [`View::edits`] has moved since **refuses the whole
-	/// call** — a rename, a re-questioning or a membership PATCH landed
-	/// while the tolds were in flight, and applying a plan decided about
-	/// the old question would leave the person's own sentences standing
-	/// for a membership that never happened. The caller takes them back
-	/// ([`lanli_unsay`]) and the person tries again. `None` is for the
-	/// synchronous composition ([`DB::fence_view`]), which holds the lock
-	/// from plan to commit and so has no gap to be honest about.
+	/// is where the fence's two phases are made honest — **for the adding
+	/// half**. A told is a sentence aimed at the question the plan read, so
+	/// `Some(gen)` with a view whose [`View::edits`] has moved since refuses
+	/// a commit that carries any `added` ids, whole: a rename, a
+	/// re-questioning or a membership PATCH landed while the tolds were in
+	/// flight, and half-applying a plan decided about the old question
+	/// would leave the person's own sentences standing for a membership
+	/// that never happened. The caller takes them back ([`lanli_unsay`])
+	/// and the person tries again.
+	///
+	/// **The erasing verbs are never stale.** `out`/`unin`/`unout` take an
+	/// entry back off the fence's own record; they say nothing about the
+	/// question, so they apply against whatever the view has become and a
+	/// moved generation is answered `Ok` — re-planning would ask a question
+	/// erasure never asked, and refusing left a person's drag-out silently
+	/// unapplied. A call whose ids are all refused at plan time, or whose
+	/// tolds all failed, lands here with `added` empty and is erasure-only
+	/// for exactly that reason.
+	///
+	/// `None` is for the synchronous composition ([`DB::fence_view`]), which
+	/// holds the lock from plan to commit and so has no gap to be honest
+	/// about.
 	///
 	/// Everything the *adding* verbs write is checked here too, because
 	/// nothing else does: an `out` id must be one the asker owns and one
@@ -3548,7 +3692,8 @@ impl DB {
 	/// The ids that don't pass are **dropped from the write and answered
 	/// for**, one sentence each, in the returned refusals — never a
 	/// silent no-op. `Err` stays what it always was: the view itself is
-	/// unreachable, or it moved.
+	/// unreachable, or a call that carried additions was committed against
+	/// a view that moved.
 	pub fn fence_commit(
 		&mut self,
 		owner: &str,
@@ -3562,7 +3707,14 @@ impl DB {
 		let mut view = self
 			.get_view(id, owner)
 			.ok_or_else(|| "No view like that — it may have been deleted.".to_string())?;
-		if at.is_some_and(|at| at != view.edits) {
+		// The plan's generation guards the **adding** half alone: a told is
+		// a sentence aimed at the question the plan read, so a call that
+		// carries additions and a stale `at` is refused whole — erasures
+		// included, because there is no honest half of a plan. Erasure is
+		// the other case: `out`/`unin`/`unout` address the fence's own
+		// record, assert nothing about the question, and can never be
+		// stale, so they apply against whatever the view has become.
+		if !added.is_empty() && at.is_some_and(|at| at != view.edits) {
 			return Err(VIEW_MOVED.into());
 		}
 		let mut refused: Vec<Refusal> = Vec::new();
@@ -3851,7 +4003,12 @@ impl DB {
 		};
 		let answers: Vec<(&Filter, Result<BTreeSet<MediaId>, String>)> = every
 			.iter()
-			.filter(|f| !f.is_local())
+			// A filter this build can't read is never asked: `Judged::plan`
+			// answers it `Cant` off `unreadable()` alone, so an ask would
+			// send a newer box's words to lanli for nothing — and the
+			// positive-list rule [`Filter::is_local`] states applies to the
+			// value-level unknowns too.
+			.filter(|f| !f.is_local() && f.unreadable().is_none())
 			.map(|f| match self.near_unaskable(owner, f) {
 				// lanli answers an empty set for a seed it never found,
 				// which reads as "nothing is like this" — the one place its
@@ -4858,7 +5015,7 @@ mod tests {
 			Order::default(),
 		);
 		assert!(!view.starter);
-		let edited = db
+		let (edited, wrote) = db
 			.edit_view(view.id, "john", Edit {
 				name: Some("quicker".into()),
 				membership: Some(Membership {
@@ -4868,6 +5025,7 @@ mod tests {
 				..Default::default()
 			})
 			.unwrap();
+		assert!(wrote, "a rename is a real edit");
 		assert_eq!(edited.name, "quicker");
 		assert_eq!(edited.layout.shape, Shape::Flat, "untouched field stays");
 		db.delete_view(view.id, "john").unwrap();
@@ -4896,7 +5054,7 @@ mod tests {
 		let held = view.edits; // the generation both tabs hold
 
 		// One tab re-asks the question…
-		let newer = db
+		let (newer, wrote) = db
 			.edit_view(view.id, "john", Edit {
 				at: Some(held),
 				membership: Some(Membership {
@@ -4906,6 +5064,7 @@ mod tests {
 				..Default::default()
 			})
 			.unwrap();
+		assert!(wrote, "a re-asked question is a real edit");
 		assert_eq!(newer.edits, held + 1);
 
 		// …the other, still holding the old generation, sends its own.
@@ -4929,7 +5088,7 @@ mod tests {
 		assert_eq!(stored.edits, held + 1, "a refused write writes nothing");
 
 		// Asking again from the generation now held lands.
-		let landed = db
+		let (landed, wrote) = db
 			.edit_view(view.id, "john", Edit {
 				at: Some(stored.edits),
 				membership: Some(Membership {
@@ -4939,6 +5098,7 @@ mod tests {
 				..Default::default()
 			})
 			.unwrap();
+		assert!(wrote, "a changed question is a real edit");
 		assert_eq!(
 			landed.membership.all_of,
 			vec![Filter::Kind(KindFacet::Video)],
@@ -4964,7 +5124,7 @@ mod tests {
 			},
 			Order::default(),
 		);
-		let landed = db
+		let (landed, wrote) = db
 			.edit_view(view.id, "john", Edit {
 				membership: Some(Membership {
 					all_of: vec![Filter::Kind(KindFacet::Image)],
@@ -4973,6 +5133,7 @@ mod tests {
 				..Default::default()
 			})
 			.unwrap();
+		assert!(wrote, "a changed question is a real edit");
 		assert_eq!(landed.membership.all_of, vec![Filter::Kind(
 			KindFacet::Image
 		)]);
@@ -4980,6 +5141,93 @@ mod tests {
 			landed.edits, 2,
 			"`create_view` landed at 1, this PATCH at 2"
 		);
+	}
+
+	/// A save that asks for exactly what the record already holds is **no
+	/// write**: nothing is persisted, the generation stays where it is, and
+	/// a second tab's `at` stays valid — the spurious `VIEW_MOVED` an
+	/// unchanged autosave used to hand a concurrent tab for a question
+	/// nobody had changed. The comparison is structural, on the decoded
+	/// values; a body that names no field at all asks for nothing too.
+	#[test]
+	fn an_unchanged_patch_writes_nothing_and_leaves_the_generation() {
+		let mut db = test_db();
+		let view = db.create_view(
+			"john".into(),
+			"mine".into(),
+			Membership::default(),
+			flat(Membership::default()).layout,
+			Order::default(),
+		);
+		let held = view.edits;
+
+		let (same, wrote) = db
+			.edit_view(view.id, "john", Edit {
+				at: Some(held),
+				name: Some("mine".into()),
+				membership: Some(Membership::default()),
+				layout: Some(flat(Membership::default()).layout),
+				order: Some(Order::default()),
+				clock: Some(Clock::default()),
+			})
+			.unwrap();
+		assert!(!wrote, "an unchanged save is not a write");
+		assert_eq!(same.edits, held, "an unchanged save moves nothing");
+		assert_eq!(db.get_view(view.id, "john").unwrap().edits, held);
+
+		// A body with no fields at all asks for nothing either.
+		let (empty, wrote) = db
+			.edit_view(view.id, "john", Edit {
+				at: Some(held),
+				..Default::default()
+			})
+			.unwrap();
+		assert!(!wrote, "no fields, no write");
+		assert_eq!(empty.edits, held, "no fields, no write");
+	}
+
+	/// …and the tab that was asking all along is not refused for that
+	/// untouched save: an unchanged `PATCH` from a second tab does not move
+	/// the generation, so the first tab's next real write — from the
+	/// generation it still holds — lands.
+	#[test]
+	fn an_unchanged_save_does_not_refuse_the_other_tabs_next_write() {
+		let mut db = test_db();
+		let view = db.create_view(
+			"john".into(),
+			"mine".into(),
+			Membership::default(),
+			flat(Membership::default()).layout,
+			Order::default(),
+		);
+		let held = view.edits;
+
+		// Tab B's 800 ms autosave: the question it holds, unchanged.
+		let (_, wrote) = db
+			.edit_view(view.id, "john", Edit {
+				at: Some(held),
+				membership: Some(Membership::default()),
+				..Default::default()
+			})
+			.unwrap();
+		assert!(!wrote, "the untouched autosave is not a write");
+
+		// Tab A's real write, from the generation both tabs were shown.
+		let (landed, wrote) = db
+			.edit_view(view.id, "john", Edit {
+				at: Some(held),
+				membership: Some(Membership {
+					all_of: vec![Filter::Kind(KindFacet::Image)],
+					..Default::default()
+				}),
+				..Default::default()
+			})
+			.unwrap();
+		assert!(wrote, "a changed question is a real edit");
+		assert_eq!(landed.membership.all_of, vec![Filter::Kind(
+			KindFacet::Image
+		)]);
+		assert_eq!(landed.edits, held + 1, "tab A was not refused");
 	}
 
 	// ── the fence (seam 3) ──────────────────────────────────────────────
@@ -5407,6 +5655,155 @@ mod tests {
 			.unwrap();
 		assert!(refused.is_empty());
 		assert_eq!(view.fence.in_, vec![id]);
+	}
+
+	/// Taking something back is never stale. A drag-out planned against a
+	/// view that has since moved still lands: `at` guards the *adding*
+	/// half — a told is aimed at the question the plan read — while
+	/// `fence.out` is the view's own record, and refusing it left the
+	/// person's drag-out silently unapplied.
+	#[test]
+	fn a_stale_drag_out_still_lands() {
+		let mut db = test_db();
+		let id = db.add(media(1, None, None), "john".into()).rlock().id;
+		let view = db.create_view(
+			"john".into(),
+			"mine".into(),
+			Membership::default(),
+			flat(Membership::default()).layout,
+			Order::default(),
+		);
+		let at = view.edits;
+
+		// While the drag was in flight, another tab renamed the view.
+		db.edit_view(view.id, "john", Edit {
+			at: Some(at),
+			name: Some("renamed".into()),
+			..Default::default()
+		})
+		.unwrap();
+
+		let (view, refused) = db
+			.fence_commit("john", view.id, Some(at), &[], &[id], &[], &[])
+			.unwrap();
+		assert!(refused.is_empty(), "{refused:?}");
+		assert_eq!(view.fence.out, vec![id], "the drag-out lands anyway");
+		assert_eq!(db.get_view(view.id, "john").unwrap().fence.out, vec![id]);
+	}
+
+	/// …and `unin` takes a drop-in's entry back off `fence.in_` whatever the
+	/// view's generation has become: a question another tab moved on is no
+	/// reason to make a person keep a fence entry they took back.
+	#[test]
+	fn a_stale_undo_of_a_drop_in_still_lands() {
+		let mut db = test_db();
+		let id = db.add(media(1, None, None), "john".into()).rlock().id;
+		let view = db.create_view(
+			"john".into(),
+			"mine".into(),
+			Membership::default(),
+			flat(Membership::default()).layout,
+			Order::default(),
+		);
+		// A drop-in on record.
+		let (view, refused) = db
+			.fence_commit("john", view.id, None, &[id], &[], &[], &[])
+			.unwrap();
+		assert!(refused.is_empty());
+		let at = view.edits;
+
+		db.edit_view(view.id, "john", Edit {
+			at: Some(at),
+			name: Some("renamed".into()),
+			..Default::default()
+		})
+		.unwrap();
+
+		let (view, refused) = db
+			.fence_commit("john", view.id, Some(at), &[], &[], &[id], &[])
+			.unwrap();
+		assert!(refused.is_empty(), "{refused:?}");
+		assert!(view.fence.in_.is_empty(), "the undo lands anyway");
+	}
+
+	/// …and `unout` erases a drag-out the same way: an erasure addresses the
+	/// fence's own record, not the question, so the moved generation passes
+	/// it through.
+	#[test]
+	fn a_stale_undo_of_a_drag_out_still_lands() {
+		let mut db = test_db();
+		let id = db.add(media(1, None, None), "john".into()).rlock().id;
+		let view = db.create_view(
+			"john".into(),
+			"mine".into(),
+			Membership::default(),
+			flat(Membership::default()).layout,
+			Order::default(),
+		);
+		let (view, refused) = db
+			.fence_commit("john", view.id, None, &[], &[id], &[], &[])
+			.unwrap();
+		assert!(refused.is_empty());
+		let at = view.edits;
+
+		db.edit_view(view.id, "john", Edit {
+			at: Some(at),
+			name: Some("renamed".into()),
+			..Default::default()
+		})
+		.unwrap();
+
+		let (view, refused) = db
+			.fence_commit("john", view.id, Some(at), &[], &[], &[], &[id])
+			.unwrap();
+		assert!(refused.is_empty(), "{refused:?}");
+		assert!(view.fence.out.is_empty(), "the undo lands anyway");
+	}
+
+	/// The guard still owns the **adding** half, and a call that adds is
+	/// refused whole — its erasing ids included: the tolds were aimed at the
+	/// question the plan read, and half-applying a plan decided about the
+	/// old question is the silent lie the guard exists to prevent.
+	#[test]
+	fn a_stale_commit_that_adds_is_refused_whole() {
+		let mut db = test_db();
+		let mine = db.add(media(1, None, None), "john".into()).rlock().id;
+		let other = db.add(media(2, None, None), "john".into()).rlock().id;
+		let view = db.create_view(
+			"john".into(),
+			"mine".into(),
+			Membership::default(),
+			flat(Membership::default()).layout,
+			Order::default(),
+		);
+		let at = view.edits;
+		db.edit_view(view.id, "john", Edit {
+			at: Some(at),
+			name: Some("renamed".into()),
+			..Default::default()
+		})
+		.unwrap();
+
+		// Added ids alone…
+		let why = db
+			.fence_commit("john", view.id, Some(at), &[mine], &[], &[], &[])
+			.unwrap_err();
+		assert_eq!(why, VIEW_MOVED);
+		assert!(
+			db.get_view(view.id, "john").unwrap().fence.in_.is_empty(),
+			"nothing written"
+		);
+
+		// …and mixed with an erasure: the whole call refuses.
+		let why = db
+			.fence_commit("john", view.id, Some(at), &[mine], &[other], &[], &[])
+			.unwrap_err();
+		assert_eq!(why, VIEW_MOVED);
+		let stored = db.get_view(view.id, "john").unwrap();
+		assert!(
+			stored.fence.in_.is_empty() && stored.fence.out.is_empty(),
+			"a refused call writes neither half"
+		);
 	}
 
 	/// A drag-out writes an entry that outlives every re-sweep, so it is
@@ -6934,12 +7331,159 @@ mod tests {
 		// be read here — never a `near` as such.
 		assert!(
 			Filter::Near {
-				seed: Seed::Unknown,
+				seed: Seed::Unknown(serde_json::json!({"type": "hologram", "value": 7})),
 				threshold: None,
 			}
 			.unreadable()
 			.is_some()
 		);
+	}
+
+	/// **A seed kind a newer box named keeps the JSON it came in as.**
+	/// `Seed` is adjacently tagged exactly like `Filter`, and serde's own
+	/// `#[serde(other)]` is a hard error there — *"invalid type: map,
+	/// expected unit variant `Seed::Unknown`"* — so a `Near` whose seed
+	/// kind is newer used to be swallowed **whole** by
+	/// [`Filter::Unknown`]: lossless on disk, but the view no longer said
+	/// it was a near question at all (its dimension and its chip read
+	/// `unknown`). It keeps its seed now — the JSON it arrived as — and it
+	/// still answers honest-absent: never a silent everything, never a
+	/// reason to lose the view it sits in, never sent to lanli.
+	#[test]
+	fn an_unknown_seed_keeps_the_json_it_came_in_as() {
+		let seed = serde_json::json!({"type": "hologram", "value": {"x": 1}});
+		// The seed on its own: a kind this build doesn't know is a value it
+		// keeps, not a decode failure.
+		let read: Seed = serde_json::from_value(seed.clone())
+			.expect("a seed kind this build doesn't know is not a decode failure");
+		assert_eq!(read, Seed::Unknown(seed.clone()));
+		assert_eq!(
+			serde_json::to_value(&read).unwrap(),
+			seed,
+			"and it goes back out as the JSON it came in as — never the literal \
+			 `unknown`, never dropped"
+		);
+
+		let raw = serde_json::json!({
+			"type": "near",
+			"value": {"seed": seed.clone(), "threshold": 0.5},
+		});
+		let f: Filter = serde_json::from_value(raw.clone())
+			.expect("a near is a filter this build reads, whatever its seed kind");
+		assert_eq!(
+			f,
+			Filter::Near {
+				seed: Seed::Unknown(seed.clone()),
+				threshold: Some(0.5),
+			},
+			"a newer seed kind keeps the near a near — not a whole unknown filter"
+		);
+		assert_eq!(
+			serde_json::to_value(&f).unwrap(),
+			raw,
+			"the seed goes back to disk as the JSON it came in as"
+		);
+		assert_eq!(
+			f.unreadable().as_deref(),
+			Some(
+				"Part of this view was written by a newer Talebox — I can't read it \
+				 from here."
+			),
+			"honest-absent, in the house's one sentence"
+		);
+
+		// …and the whole view rides through an older box, seed included.
+		let view = serde_json::json!({
+			"id": ViewId::default(),
+			"name": "newer",
+			"owner": "john",
+			"membership": {"all_of": [raw.clone()]},
+			"layout": {"shape": "flat", "name": "given"},
+			"created": 1,
+		});
+		let read: View = serde_json::from_value(view).unwrap();
+		let back = serde_json::to_value(&read).unwrap();
+		assert_eq!(
+			back["membership"]["all_of"][0], raw,
+			"a pass through an older box costs the seed nothing"
+		);
+
+		// The membership refuses rather than resolving vacuously: a filter
+		// dropped out of `all_of` would match everything and one dropped
+		// out of `none_of` would match nothing, and both would be lies.
+		let mut db = test_db();
+		db.add(media(1, None, None), "john".into());
+		let membership = Membership {
+			all_of: vec![f.clone()],
+			..Default::default()
+		};
+		for group in [membership.clone(), Membership {
+			none_of: vec![f.clone()],
+			..Default::default()
+		}] {
+			let err = db
+				.resolve_membership("john", &group, &no_ask())
+				.expect_err("an unreadable seed never resolves");
+			assert!(err.contains("newer Talebox"), "{err}");
+		}
+		// An unknown seed kind is `unreadable()`'s to say, never this
+		// line's, and never lanli's to guess at.
+		assert_eq!(db.near_unaskable("john", &f), None);
+		// Nothing unreadable is ever sent to the librarian: not by the
+		// page's pre-ask…
+		assert!(
+			meaning_of(&membership).is_empty(),
+			"an unreadable filter is never carried to lanli"
+		);
+		// …and not by the rail, where the chip goes dark with the sentence
+		// rather than counting a zero nobody asked for.
+		let asked = std::cell::RefCell::new(Vec::new());
+		let ask = |fs: &[Filter]| -> Result<BTreeSet<MediaId>, String> {
+			asked.borrow_mut().extend_from_slice(fs);
+			Ok(BTreeSet::new())
+		};
+		let counts = db.view_counts("john", &membership, &[f.clone()], None, None, &ask);
+		assert!(
+			asked.borrow().is_empty(),
+			"the rail never hands a filter this build can't read to lanli"
+		);
+		assert_eq!(
+			counts.counts[0].count, None,
+			"the near chip goes dark — never a zero"
+		);
+		assert!(counts.reason.unwrap().contains("newer Talebox"));
+	}
+
+	/// **The seed kinds this build knows write the bytes they always
+	/// wrote.** The hand-written codec ([`SeedWire`]) is the only path a
+	/// known seed takes now, so the three old wire spellings are pinned
+	/// byte for byte — a fixed round trip would be a silent migration of
+	/// every `near` question on every box.
+	#[test]
+	fn a_known_seed_round_trips_byte_for_byte() {
+		for wire in [
+			serde_json::json!({
+				"type": "near",
+				"value": {"seed": {"type": "word", "value": "invoices"}},
+			}),
+			serde_json::json!({
+				"type": "near",
+				"value": {
+					"seed": {"type": "item", "value": MediaId::from(1u64).to_quint()},
+					"threshold": 0.7f32,
+				},
+			}),
+			serde_json::json!({
+				"type": "near",
+				"value": {
+					"seed": {"type": "place", "value": "hosts/laptop/Documents"},
+				},
+			}),
+		] {
+			let f: Filter = serde_json::from_value(wire.clone()).unwrap();
+			assert_eq!(serde_json::to_value(&f).unwrap(), wire, "{wire}");
+			assert_eq!(f.unreadable(), None, "a kind this build knows is readable");
+		}
 	}
 
 	/// **A cosine is not a detent, and the wire's one float cannot mean

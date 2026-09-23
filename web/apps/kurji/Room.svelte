@@ -73,13 +73,14 @@
 		pull_snapshot,
 	} from "./store";
 	import { sweep, offer } from "./engine";
-	import { need_sets, ask_sets, cached, refresh_marks } from "./snapshot";
+	import { need_sets, ask_sets, ask_wake_ms, cached, expire_asks, owed_sets, prime, refresh_marks } from "./snapshot";
+	import { lanli } from "./lanli";
 	import { KIND_GLYPH, KIND_HUE, cell_sizes, ext_word, fact_label, fact_title, media_of } from "./lens";
 	import { count_line, head_of, settling_line } from "./rail";
 	import { create_album, album_path, ALBUM_FALLBACK } from "./albums";
 	import { thumb_href, thumb_missed } from "./attic";
 	import { delete_shape } from "./refs";
-	import { drops_from_data_transfer } from "./drop_paths";
+	import { drops_from_data_transfer, picked } from "./drop_paths";
 	import {
 		apply_fence,
 		clock_of,
@@ -107,6 +108,7 @@
 	import {
 		asked_shape,
 		landed,
+		listed_record,
 		mint_membership,
 		moved,
 		save_line,
@@ -309,27 +311,70 @@
 			? (id) => (p.ids.has(id) ? `--lens:${p.tint ?? "var(--links)"};--lens-a:0.85;` : "--dim:1;")
 			: null;
 
-	// ── loop 1: settling (~300 ms, views.js's own debounce) ─────────────
-	const ask_settling = debounce_trailing(async () => {
+	// ── loop 1: settling (~300 ms, views.js's own debounce) ──────────────
+	// One pass: expire what outlived its deadline — the wait becomes a
+	// definite answer with the box's sentence, so nothing says `…` forever
+	// (`snapshot.js`'s `expire_asks`) — then ask what the question hasn't
+	// asked, and arm the loop's own wake. The one re-ask a timed-out set is
+	// owed fires from that wake **only**, never off the keystroke that
+	// changed the question (`owed_sets`), and only with the island's bucket
+	// open: `lanli.wait_ms()` is the hold `paced` would otherwise spend on a
+	// refusal, and the settling loop rides it instead of cutting in front of
+	// a closed door (`ask_wake_ms`).
+	let ask_timer = null;
+	const ask_settling = debounce_trailing(() => settle_asks(), 300);
+	$: if (snap && question) ask_settling();
+	function on_ask_wake() {
+		settle_asks(true);
+	}
+	async function settle_asks(owed_ok = false) {
 		// The module cache carries the in-flight `null` marks `snap$`
 		// hasn't seen — reading it keeps a burst from asking twice.
+		let s = cached() ?? get(snap$);
+		if (!s) return;
+		const expired = expire_asks(s);
+		if (expired !== s) {
+			s = expired;
+			snap$.set(prime(s));
+		}
+		const wanted = need_sets(s, get(question$));
+		if (wanted.length) {
+			try {
+				snap$.set(await ask_sets(s, wanted));
+			} catch {
+				// The refusal is a state on the keys (`{refused: <sentence>}`),
+				// not a revert to ask again: publish the snap it landed on, so
+				// the rail can say the box's sentence instead of pretending to
+				// wait (`docs/room.md` §2). A later pull, or a word asked again,
+				// clears it.
+				const live = cached();
+				if (live) snap$.set(live);
+			}
+		}
+		if (owed_ok) {
+			const owed = owed_sets(s, get(question$));
+			if (owed.length && lanli.open()) {
+				try {
+					snap$.set(await ask_sets(s, owed));
+				} catch {
+					const live = cached();
+					if (live) snap$.set(live);
+				}
+			}
+		}
+		arm_asks();
+	}
+	/** The loop's next wake: the earliest in-flight deadline, or the
+	 * bucket's own hold while a re-ask is owed (`ask_wake_ms` says which).
+	 * Nothing to wake for is no timer. */
+	function arm_asks() {
+		clearTimeout(ask_timer);
 		const s = cached() ?? get(snap$);
 		if (!s) return;
-		const wanted = need_sets(s, get(question$));
-		if (!wanted.length) return;
-		try {
-			snap$.set(await ask_sets(s, wanted));
-		} catch {
-			// The refusal is a state on the keys (`{refused: <sentence>}`),
-			// not a revert to ask again: publish the snap it landed on, so
-			// the rail can say the box's sentence instead of pretending to
-			// wait (`docs/room.md` §2). A later pull, or a word asked again,
-			// clears it.
-			const live = cached();
-			if (live) snap$.set(live);
-		}
-	}, 300);
-	$: if (snap && question) ask_settling();
+		const ms = ask_wake_ms(s, get(question$), lanli.wait_ms());
+		if (ms == null) return;
+		ask_timer = setTimeout(on_ask_wake, Math.max(20, ms + 20));
+	}
 
 	// ── loop 2: persistence (800 ms, saved view only) ───────────────────
 	// The decisions are `save.js`'s, pure and pinned: one write at a time,
@@ -476,6 +521,26 @@
 		const fresh = await get_view(v.id, { count: false }).catch(() => null);
 		if (fresh && view?.id === v.id) view = fresh;
 		load_edge();
+	}
+
+	// ── loop 4: a second tab's record (the `views` listing) ─────────────
+	// A view write pings `views` and the listing this room already holds
+	// (`list$`, the home route's own) follows with the moved record. This is
+	// where the room adopts what another tab did instead of only hearing
+	// about it when its own write is refused. `owed` is the very question
+	// the head calls unsaved — an edit not yet written, a write in the air,
+	// a question left pending by a `409` — so an un-edited room follows the
+	// record **question included** (a record adopted without its question
+	// would itself read as a narrowing nothing saved, and the loop would
+	// write the old question straight back over the other tab's), while a
+	// dirty one keeps its own and lets the existing “narrowed — not saved”
+	// line stand (`save.js`'s `listed_record`).
+	$: adopt_listing(view, $list$, dirty || in_flight);
+	function adopt_listing(on_hand, list, owed) {
+		const fresh = listed_record(on_hand, list, owed);
+		if (!fresh || fresh === on_hand) return;
+		view = fresh;
+		question$.set(question_of(fresh));
 	}
 
 	// ── naming is the mint (docs/room.md §1) ────────────────────────────
@@ -767,6 +832,7 @@
 	onDestroy(() => {
 		ro?.disconnect();
 		ask_settling.cancel();
+		clearTimeout(ask_timer);
 		flush_patch();
 	});
 
@@ -829,12 +895,10 @@
 	$: if (field_mode && selected) selected = undefined;
 
 	function add_media() {
-		const files = Array.from(this.files);
+		const drops = picked(this.files);
 		// Reset so picking the same file(s) again re-fires `change`
 		this.value = "";
-		if (!files.length) return;
-		// The room follows its own writes (then the ping catches the rest).
-		Promise.resolve(actions.media.post_many(files)).then(() => pull_snapshot());
+		land_drops(drops);
 	}
 	let file_input;
 	function on_add() {
@@ -961,31 +1025,27 @@
 		ev.stopPropagation();
 	}
 	/**
-	 * A dropped file or folder uploads into the corpus as **one batch**
-	 * (`post_many`: one `drop_…` id, `X-Batch` on every file, folder paths
-	 * kept), then the whole batch fences into this view in **one** call —
-	 * the door takes a list, and one sentence comes back per id that
-	 * couldn't be made true. Two separate honesties, as before: a file that
-	 * can't be fenced here still lands in the corpus, and says so.
+	 * One batch of files into the corpus, and into this view — the whole
+	 * tail the OS drop and the file picker share, one tail and not two:
 	 *
-	 * The batch id is registered as this page's own before the upload
-	 * starts: the upload card narrates the drop, and the ingest run card
-	 * leaves it alone (`ingest.js`'s `is_own_drop`, `docs/ingest_status.md`
-	 * §4 — one arrival, one voice).
+	 * - the upload is **one batch** (`post_many`: one `drop_…` id,
+	 *   `X-Batch` on every file, folder paths kept), registered as this
+	 *   page's own before it starts, so the upload card narrates it and the
+	 *   ingest run card leaves it alone (`ingest.js`'s `is_own_drop`,
+	 *   `docs/ingest_status.md` §4 — one arrival, one voice);
+	 * - the ids that landed fence into this view in **one** call — the door
+	 *   takes a list, and one sentence comes back per id that couldn't be
+	 *   made true, never a silent no-op;
+	 * - a drop-in is a told (`docs/kurji.md`, “the fence”), so the marks are
+	 *   re-read: the sweep holds the file through the question's own marks,
+	 *   and the pull that carries the new facts may have read them before
+	 *   the told landed.
+	 *
+	 * With no view loaded (the `+` scratch) it is an upload and a pull, the
+	 * same as the island's own body-drop — nothing to fence into.
 	 */
-	async function drop(ev) {
-		if (!view) return;
-		ev.preventDefault();
-		ev.stopPropagation(); // this view's dropzone, not the library's
-		dragging = 0;
-		let drops;
-		try {
-			drops = await drops_from_data_transfer(ev.dataTransfer);
-		} catch {
-			notifications.add({ value: "Couldn't read that folder.", timeout: 5000 });
-			return;
-		}
-		if (!drops.length) return;
+	async function land_drops(drops) {
+		if (!drops?.length) return;
 		const v = view;
 		const batch = drop_id();
 		own_drops.add(batch);
@@ -1004,7 +1064,7 @@
 		// that couldn't be made true.
 		const ids = uploaded_ids(results);
 		let landed = false;
-		if (ids.length) {
+		if (v && ids.length) {
 			try {
 				const result = await fence_view(v.id, { in: ids });
 				landed = true;
@@ -1017,17 +1077,39 @@
 				});
 			}
 		}
-		if (view?.id !== v.id) return;
-		// The drop-in is a told (`docs/kurji.md`, “the fence”): the sweep
-		// holds the file through the question's own marks, and the pull
-		// that carries the new facts may have read them before the told
-		// landed — re-read them here, past the pull's latch, so the next
-		// sweep already sees what the fence said.
+		if (view?.id !== v?.id) return;
+		// A drop-in is a told (`docs/kurji.md`, “the fence”): the sweep holds
+		// the file through the question's own marks, and the pull that carries
+		// the new facts may have read them before the told landed — re-read
+		// them here, past the pull's latch, so the next sweep already sees what
+		// the fence said.
 		if (landed) snap$.set(await refresh_marks());
-		const fresh = await get_view(v.id, { count: false }).catch(() => null);
+		// The fence changed under the sweep — fresh record, fresh edge.
+		const fresh = v && (await get_view(v.id, { count: false }).catch(() => null));
 		if (fresh && view?.id === v.id) view = fresh;
 		pull_snapshot();
 		load_edge();
+	}
+
+	/**
+	 * A dropped file or folder — the dropzone's own reader, then the one
+	 * tail both doors share (`land_drops`). Two separate honesties, as
+	 * before: a file that can't be fenced here still lands in the corpus,
+	 * and says so.
+	 */
+	async function drop(ev) {
+		if (!view) return;
+		ev.preventDefault();
+		ev.stopPropagation(); // this view's dropzone, not the library's
+		dragging = 0;
+		let drops;
+		try {
+			drops = await drops_from_data_transfer(ev.dataTransfer);
+		} catch {
+			notifications.add({ value: "Couldn't read that folder.", timeout: 5000 });
+			return;
+		}
+		await land_drops(drops);
 	}
 </script>
 

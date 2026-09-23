@@ -157,13 +157,15 @@ export async function pull_snapshot() {
 		// The places walk is a long await: a `/lanli/members` answer may
 		// have landed on this very corpus while it ran, and `placed` shares
 		// the same `facts`/`marks` maps — so its landed sets ride along
-		// (`docs/room.md` §2). A cache that has moved to another corpus is
-		// not this snapshot's to keep.
+		// (`docs/room.md` §2), and so do the in-flight stamps those sets
+		// answer to (`snap.asks`): a `null` without its stamp is a wait
+		// nothing could ever bound. A cache that has moved to another corpus
+		// is not this snapshot's to keep.
 		const live = cached()
 		snap$.set(
 			prime(
 				live && live.sets?.size && same_corpus(live, fresh)
-					? { ...placed, sets: live.sets }
+					? { ...placed, sets: live.sets, asks: live.asks }
 					: placed,
 			),
 		)

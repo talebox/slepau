@@ -662,6 +662,17 @@ test("sections_of routes every grouping shape, and only flat comes back bare", (
 const room_src = strip_comments(
 	readFileSync(new URL("./Room.svelte", import.meta.url), "utf8"),
 )
+
+// The stale builder offer table (8 of the 12 kinds, `batch` without a strip,
+// consumed by nothing) is deleted: `FILTER_KINDS` is the one table every key
+// and cache rides (`views.test.js`'s table tests), and a second list beside
+// it is how a kind gets offered that nothing can key.
+const views_js_src = readFileSync(new URL("./views.js", import.meta.url), "utf8")
+
+test("the stale FILTER_TYPES offer table stays deleted", () => {
+	assert.ok(!/FILTER_TYPES/.test(views_js_src), "nothing consumes it — FILTER_KINDS is the table")
+	assert.match(views_js_src, /export const FILTER_KINDS = \[/, "and the real table stands")
+})
 const rail_src = readFileSync(new URL("./Rail.svelte", import.meta.url), "utf8")
 
 test("the room groups through this module, and keeps no second copy of its own", () => {
@@ -759,6 +770,11 @@ test("every fence call in the room reads back what was refused", () => {
 		calls(/fence_refusals\b/g) >= calls(/fence_view\b/g),
 		"a refusal rides inside a 200 — a call that doesn't read it is a silent no-op",
 	)
+	// The 409 a stale `in` gets (`The view moved while we were asking — try
+	// again.`) reaches the screen through the same catch, in words: an
+	// erasing verb that raced is applied server-side, and one that can't be
+	// is never a swallowed rejection.
+	assert.match(room_src, /refusal_line\("Couldn't change the fence", e\)/)
 })
 
 // The room's own drop is **one batch** (`media.ts`'s `post_many`: one
@@ -773,6 +789,67 @@ test("the room's drop batches through post_many and fences the whole list", () =
 	assert.match(room_src, /own_drops\.add\(batch\)/, "the upload card is this drop's voice")
 	assert.match(room_src, /uploaded_ids\(results\)/, "the fence groups what landed")
 	assert.match(room_src, /fence_view\(v\.id, \{ in: ids \}\)/, "one call, one list")
+})
+
+// #125's guard tells the *loser* of a conflict; the room has to *follow*
+// the winner too. A view write pings `views` and the listing the room
+// already holds (`list$`, the home route's own) carries the moved record;
+// the adopt decision is `save.js`'s `listed_record` (pinned in
+// save.test.js), and this is the wiring that has to make it — with the very
+// question the head calls unsaved, so an un-edited room follows the record
+// and a dirty one keeps its own narrowing.
+test("the room adopts a second tab's record off the views listing", () => {
+	assert.match(
+		room_src,
+		/adopt_listing\(view, \$list\$, dirty \|\| in_flight\)/,
+		"the listing is read with the room's own owed question",
+	)
+	assert.match(
+		room_src,
+		/const fresh = listed_record\(on_hand, list, owed\)/,
+		"the decision is the pure one, not a second comparison inline",
+	)
+	assert.match(
+		room_src,
+		/question\$\.set\(question_of\(fresh\)\)/,
+		"an adopted record brings its question, or the room reads narrowed against what it just adopted",
+	)
+})
+
+// #127 left the deadline to this wave: an ask that never landed used to
+// leave the room saying `…` forever. The wait is bounded (`snapshot.js`'s
+// `expire_asks`), the state says the box's sentence, and one re-ask rides
+// the bucket — fired by the loop's own wake, never by the keystroke that
+// changed the question.
+test("the settling loop bounds the wait and re-asks once, off the bucket", () => {
+	assert.match(room_src, /expire_asks\(s\)/, "the pass expires what outlived its deadline")
+	assert.match(room_src, /owed_sets\(s, get\(question\$\)\)/, "and reads the owed re-ask")
+	assert.match(
+		room_src,
+		/ask_wake_ms\(s, get\(question\$\), lanli\.wait_ms\(\)\)/,
+		"arming on the bucket's own clock",
+	)
+	assert.match(room_src, /owed\.length && lanli\.open\(\)/, "the re-ask waits for the door")
+	assert.match(room_src, /function on_ask_wake\(\)/, "the wake is the loop's own road to it")
+	assert.match(room_src, /import \{ lanli \} from "\.\/lanli"/, "the island's one bucket")
+})
+
+// The file picker's tail used to be its own and weaker — `post_many` then a
+// pull, no `fence_view` and no `refresh_marks` — so a file picked into a view
+// landed in the corpus and never became a told, while the same file dropped
+// on the grid did. One tail, both doors; pinned as text for K3/K4's reason
+// (`node --test` cannot mount the room).
+test("the file picker lands through the room's one upload tail, fence included", () => {
+	const tail = room_src.match(/async function land_drops[\s\S]*?\n\t\}/)
+	assert.ok(tail, "one shared tail exists for the two doors")
+	assert.match(tail[0], /fence_view\(v\.id, \{ in: ids \}\)/, "it fences the batch it uploaded")
+	assert.match(tail[0], /refresh_marks\(\)/, "and re-reads the marks a drop-in wrote")
+	const picker = room_src.match(/function add_media\(\)[\s\S]*?\n\t\}/)
+	assert.ok(picker, "the picker's own reader stands")
+	assert.match(picker[0], /picked\(this\.files\)/, "it reads its files through the pure helper")
+	assert.match(picker[0], /land_drops\(drops\)/, "and lands through the shared tail")
+	assert.ok(!/post_many|fence_view/.test(picker[0]), "never a second upload or fence of its own")
+	assert.match(room_src, /async function drop\(ev\)[\s\S]*?land_drops\(drops\)/, "the OS drop rides it too")
 })
 
 // The room hands `sections_of` the snapshot's own rows and the snapshot's

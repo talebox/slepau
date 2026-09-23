@@ -177,18 +177,6 @@ export const is_scored_type = (type) => SCORED_TYPES.includes(type)
  * counts door scopes by. */
 export const dimension_of = (f) => (f?.type ? String(f.type) : "unknown")
 
-/** Every filter kind the builder offers, in the order it offers them. */
-export const FILTER_TYPES = [
-	{ type: "kind", label: "Kind", input: "choice", options: KIND_FACETS },
-	{ type: "date_range", label: "Date range", input: "range" },
-	{ type: "arrival", label: "How it arrived", input: "choice", options: ARRIVALS },
-	{ type: "batch", label: "Batch", input: "text" },
-	{ type: "label", label: "Label", input: "text" },
-	{ type: "person", label: "Person", input: "text" },
-	{ type: "event", label: "Event", input: "text" },
-	{ type: "text", label: "Words", input: "text" },
-]
-
 /** The four words a When strip owns. Everything else in a date range's
  * `value` belongs to whoever wrote it — a newer box's key, which an edit
  * here hands on rather than taking with it (`make_filter`'s rule). */

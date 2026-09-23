@@ -33,6 +33,11 @@ test("a picker's files become drops, bare unless the picker was a folder", () =>
 		{ file: b, path: "Trip/day 2" },
 	])
 	assert.deepEqual(picked([]), [])
+	// A plain picker's `File` may carry no `webkitRelativePath` at all
+	// (the folder picker is what adds one): it is a bare drop, never a
+	// crash or a path spelled `undefined`.
+	const bare = { name: "c.jpg" }
+	assert.deepEqual(picked([bare]), [{ file: bare, path: "" }])
 })
 
 // ── walk_entry / drops_from_data_transfer — mock `FileSystemEntry`s, no DOM ──

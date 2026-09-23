@@ -122,7 +122,13 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
   refusal's sentence reaches the person in words (the rail's line, and a
   notification even if they have already moved to another view). A close
   or reload inside the debounce flushes on `pagehide`, `keepalive` on the
-  wire, so the tail is not lost with the page. The
+  wire, so the tail is not lost with the page. **A second tab is followed,
+  not only refused** (2026-09-24): every view write pings `views`, and the
+  listing the room already holds (`list$`) carries the moved record — an
+  un-edited room adopts it, its question included (`save.js`'s
+  `listed_record`), while a room that owes a question (an edit not yet
+  written, a write in the air, a question left pending by a `409`) keeps
+  its own and lets the *narrowed — not saved* line stand. The
   home view is a saved view like any other here: membership, layout,
   order and the fence all persist, and the ✎/name field is the record's own.
   The only thing it cannot do is be deleted — `DELETE` answers the door's
@@ -350,18 +356,26 @@ snapshot cannot answer is **settling, never guessed**:
   very first page died is the pull's own failure (`store.js`'s
   `pull_state`). `marks` is `GET /lanli/marks` succeeding vs failing:
   **a failed read is unanswered, not an empty vocabulary** — the
-  marks-judged clauses settle, the rail's People/Places/Shelf strips read
-  `…`, and a surface says the door's sentence, never a confident zero for
+  marks-judged clauses settle, **every** strip's numbers read `…` (a
+  settling clause makes every scoped count a bound, §4), and a surface
+  says the door's sentence, never a confident zero for
   every label, person, event or shelf. `places` is the tree walk above.
   A read that failed after something landed is a state on the snapshot —
   the honest part of the library with the sentence attached, never a
   throw over it.
 - **One state per word-set, too.** `snap.sets` holds a `Map` when the
-  answer landed, `null` while the ask is out, and `{refused: <the door's
-  sentence>}` when a refusal is past which the ask never landed. The two
-  last must not read alike: a wait says what it is waiting on, a refusal
-  says the box's words (`rail.js`'s `settling_line`). The re-ask/deadline
-  machinery is a later wave's; the states and the words are this one's.
+  answer landed, `null` while an ask is out **inside its deadline**, and
+  `{refused: <sentence>}` for a definite no — the door's own words, or the
+  deadline's (`ASK_TIMEOUT_LINE`, carried with `again: true`). The two must
+  not read alike: a wait says what it is waiting on, and a refusal says
+  what came back. **The wait is bounded** (`snapshot.js`): an ask past
+  `ASK_DEADLINE_MS` (20 s) becomes that definite answer, so no `…` outlives
+  the deadline, and the one re-ask it is owed (`ASK_TRIES`: the first ask
+  and one more) leaves only from the settling loop's own wake with
+  `lanli.js`'s bucket open — never off a keystroke, never a tight loop.
+  `snap.asks` is the bookkeeping (`key → {at, tries}`): `expire_asks` reads
+  it each pass, `owed_sets` tells an owed re-ask from a spent one, and
+  `ask_wake_ms` says when the loop must wake.
 - **An unreadable clause answers nothing** (§3): a kind, window, clock,
   seed or detent word this build doesn't speak — or a payload in a shape
   the wire never had — is the box's own sentence (`views.rs`'s
@@ -446,8 +460,11 @@ exclude  = fence.out    // the view's own subtraction: a view holds its question
   the membership's three groups and two folder lists (each filter's type,
   word, detent and payload: a near seed's threshold, a date window's
   clock/from/to/within), the typed tail, the clock and the order, the pinned
-  `now` — the wall clock's own second when the question names none, i.e.
-  exactly the reading an unpinned sweep would take — and the view's own
+  `now` **only when the question rolls a window** — a `date_range` carrying
+  `within`, whose edge is `now - WINDOW_SECS[within]`; the record clocks
+  (`taken`, `created`) and the tree's `mtime` are stored stamps, so a question
+  that names no `within` reads no clock and its answer may not turn over with
+  one — and the view's own
   `exclude` (`fence.out`, an id set, sorted). The groups' and folders' *order*
   is sorted out of it because no judgement reads order (AND/OR/NOT over a set,
   `under_any` over a list), and `layout`/`group` are **not** in it because
@@ -686,7 +703,12 @@ the count *and* every clause counted off the same sweep — the places,
 (§2), so a pull that stopped short is `…`, never "of N" sold as the whole
 library. Where the librarian hasn't answered, the blank line says so
 (`… about the librarian's words`) instead of printing a row nobody counted,
-and the rail's marks-fed strips read `…` too. The rule is `rail.js`'s
+and the rail's strips read `…` too — **every** strip's numbers, the ones in
+other dimensions included: a strip is scoped all-but-its-own-dimension
+(§3), so while any clause still settles its count rides a scope whose
+settling clause excludes nothing yet and can only cut the count when it
+lands. That makes the number an upper bound, and a bound is not the answer,
+so it is `…`. The rule is `rail.js`'s
 **`head_of`** (pure, pinned by `rail.test.js`; it takes `count` as `null`
 when the sweep settles), and the `dirty` flag it is handed is the
 persistence loop's own comparison (`Room.svelte`: `asked_shape(question) !=
@@ -736,7 +758,8 @@ ids 4.4–4.7 and 4.9.)
 
 §4.1 (the 96-item cap — local ids, windowed render), §4.2 (dead ←/→ —
 `view_list$` one writer), §4.7's dead code (`inventory_line` revived;
-`FILTER_TYPES` reconciled; the missing contract — this document), and the
+`FILTER_TYPES` deleted — `FILTER_KINDS` is the table; the missing contract —
+this document), and the
 two-timelines confusion (§2.4 — one room, one universe); `docs/kurji.md`'s
 stale sentence (§4.3) and the strength doctrine (§2's note) were edited in
 the same change.
@@ -919,8 +942,11 @@ groups and two folder lists (each filter's type, word, detent and payload —
 a near seed's threshold, a date window's clock/from/to/within), the typed
 tail (case-folded the way the engine folds it), the clock, the order, the
 view's own `exclude` (`fence.out`, sorted as a set), and the
-pinned `now` (the wall clock's own second when the question names none,
-which is exactly the reading an unpinned sweep would take). Group and folder
+pinned `now` **only for a question that rolls a window** (a `date_range`
+carrying `within` — the sweep's one reading of the wall clock; `taken`,
+`created` and `mtime` are stored stamps, so a windowless question is the same
+question in the next second and its settled answer is not re-walked). Group
+and folder
 *order* is sorted out because no judgement reads order, and **`layout` and
 `group` are not in it because `sweep` never reads them** — the field and the
 rail do. A changed tail, a changed cut, another clock, another order or a new
@@ -998,8 +1024,10 @@ and shelf question. Now the marks-judged clauses settle, the rail's
 People/Places/Shelf strips and legends read `…`, the blank count line
 says `… about the librarian's words`, and `why` carries the sentence.
 Each word-set has a state of its own too: a `Map` landed, `null` in
-flight, `{refused: <the door's sentence>}` refused — the re-ask/deadline
-machinery is a later wave's, the words are this one's.
+flight inside its deadline, `{refused: <the sentence>}` refused — the
+door's words or the deadline's — and the wait is bounded: a timed-out ask
+is one of those refusals, one re-ask rides the bucket's own hold, and a
+keystroke never re-asks it (§2).
 
 **One rule at every surface: no number or detail from a settling sweep.**
 `sweep` now carries `why` (the box's sentence per settling dimension,
@@ -1007,7 +1035,9 @@ absent while it is a plain wait) and `sources`. `count_line`'s count, its
 inventory rows, its places/`added by hand`/`undated` clauses and its
 denominator are all `…` while the sweep settles or the facts walk hasn't
 landed; `head_of` takes `null` for a count and reads `…`; the rail's
-chips, rows and legends read `…`; the grid is unchanged — still the
+chips, folded shares and detent rows read `…` in every dimension, not only
+the settling one (a scoped count under a settling clause is an upper bound,
+§4); the grid is unchanged — still the
 honest superset, never a hidden cell. `rail.js`'s new `settling_line` is
 the one quiet line: it names what is settling while it is a wait
 (`Still asking — folders — nothing left out meanwhile.`, which is K6 of
@@ -1047,11 +1077,6 @@ is named: a re-pull during an ingest settles the question's word filters
 for one ask's round trip, which is the price of never printing a set the
 fresh library may have changed.
 
-Left for later waves, named rather than implied: the stuck-ask deadline
-and re-ask (`need_sets` skips a refused word — a fresh pull is what
-clears it), `question_key`'s `now`-pinning accuracy, the cross-language
+Left for later waves, named rather than implied: the cross-language
 parity fixture the `FILTER_KINDS` table was shaped for — one vector file
-of filters and their canonical reads, run by a Rust test and a JS test —
-and `refresh_marks`' failed read, which still keeps the old marks and
-their landed state exactly as they stand (stale beats blank) rather than
-marking the source failed.
+of filters and their canonical reads, run by a Rust test and a JS test.

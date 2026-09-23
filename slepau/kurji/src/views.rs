@@ -2,6 +2,14 @@
 //! the phase 7 brief's `CONTRACT-views.md`): list/one/create/edit/delete
 //! over [`crate::db::views`] — read-only membership resolution against
 //! the asker's own corpus, gated the same way `timeline`/`breakdown` are.
+//!
+//! **A save that changes nothing is not a write** (2026-09-23): `PATCH
+//! /kurji/views/{id}` answers the record and pings nobody when every field
+//! it names already holds that value ([`DB::edit_view`]), and the fence's
+//! erasing verbs (`out`/`unin`/`unout`) answer `Ok` even when the view
+//! moved under the plan — taking something back can never be stale. Only
+//! a commit that carries `added` ids keeps the `409`
+//! ([`fence_flow`]).
 
 use auth::UserClaims;
 use axum::{
@@ -279,15 +287,20 @@ pub struct ViewEdit {
 /// absent fields are untouched, exactly like `media_patch`. Broadcasts
 /// `views` (scoped to the owner — a view is one person's,
 /// `CONTRACT-views.md`) so a second tab or the mount re-asks instead of
-/// showing a stale rename or membership.
+/// showing a stale rename or membership — and pings **only when a write
+/// happened**: an edit that asks for exactly what the record already
+/// holds is no write, answers that record unchanged, and pings nobody
+/// (`DB::edit_view`), so a second tab's untouched autosave can never
+/// churn the first tab's `at`.
 ///
 /// **A version the writer holds travels with every write.** `at` is the
 /// [`View::edits`] the question was written from; a view that has moved
 /// since refuses the whole `PATCH` — nothing is written — with `409` and
 /// [`VIEW_MOVED`], the same answer [`views_fence`] gives a stale plan.
-/// A body with no `at` is an older client and lands as it always did
-/// (last-writer-wins), because a writer that makes no claim can't be
-/// refused.
+/// The guard runs first, so a stale body is refused whether or not it is
+/// unchanged. A body with no `at` is an older client and lands as it
+/// always did (last-writer-wins), because a writer that makes no claim
+/// can't be refused.
 pub async fn views_patch(
 	Path(id): Path<ViewId>,
 	State(db): State<LockedAtomic<DB>>,
@@ -302,7 +315,7 @@ pub async fn views_patch(
 		Some(n) => Some(clean_name(&n)?),
 		None => None,
 	};
-	let view = db
+	let (view, wrote) = db
 		.wlock()
 		.edit_view(id, &user.user, Edit {
 			at: body.at,
@@ -322,9 +335,14 @@ pub async fn views_patch(
 				not_found(why)
 			}
 		})?;
-	tx_resource
-		.send(("views", [user.user.clone()].into()).into())
-		.ok();
+	// An edit that asked for nothing pings nobody: there is no change for a
+	// second tab or the mount to re-ask about, and a ping here would be
+	// churn off a timer nobody is watching.
+	if wrote {
+		tx_resource
+			.send(("views", [user.user.clone()].into()).into())
+			.ok();
+	}
 	Ok(Json(view))
 }
 
@@ -387,7 +405,9 @@ pub struct FenceBody {
 ///   and one the question still leaves out is answered in `refused` (its
 ///   told stays said, its entry stays written — `unin` is the undo, not
 ///   an unsay).
-/// - `out` — drag-out. Always works, for every filter kind, always.
+/// - `out` — drag-out. Always works, for every filter kind, always — and
+///   it is never stale: a view that moved under the plan still takes it,
+///   because erasure says nothing about the question.
 /// - `unout` — **undo of a drag-out**: erases the entry, so the record
 ///   goes back to whatever the membership says. Nothing is told, and no
 ///   sentence is written in the person's voice. This is what a "Taken
@@ -417,11 +437,20 @@ pub struct FenceBody {
 /// and [`DB::fence_commit`] (what landed and what was erased), with the
 /// telling in between and no lock held across it — see [`fence_flow`],
 /// which also takes the tolds back when the commit refuses.
-/// **`409`** is that refusal: the view moved while the tolds were in
-/// flight (a rename, a re-questioning, a delete), nothing was written,
-/// and the answer is the one sentence saying so.
+/// **`409`** is that refusal, and it is the **adding** half's: a commit
+/// whose ids' tolds landed was planned against a question that has moved
+/// since (a rename, a re-questioning, a delete), nothing was written, and
+/// the answer is the one sentence saying so — [`fence_flow`] has already
+/// taken the tolds back. The erasing verbs are never stale: an
+/// `out`/`unin`/`unout` — or a call whose every told failed, leaving it
+/// erasure-only — applies against whatever the view has become and
+/// answers `Ok` with `{view, added: [], refused: [...], out/unin/unout:
+/// ...}`.
 /// Broadcasts `views`, same as [`views_patch`], so a drop-in, drag-out
-/// or undo reaches a second tab or the mount without a re-ask.
+/// or undo reaches a second tab or the mount without a re-ask. A flow
+/// that answered at all pings — a per-id refusal is an answer too, and
+/// the caller re-reads either way; only a no-op `PATCH` writes nothing
+/// and pings nobody (`views_patch`'s own rule).
 pub async fn views_fence(
 	Path(id): Path<ViewId>,
 	State(db): State<LockedAtomic<DB>>,
@@ -503,11 +532,19 @@ struct Said {
 /// The gap that buys is real, though, and this is where it is paid for.
 /// A plan is decided about the view as it was; between the plan and the
 /// commit the view can be renamed, re-questioned, patched or deleted, and
-/// [`DB::fence_commit`] refuses when it has ([`View::edits`]). A refusal
-/// then leaves sentences standing in the person's own voice for a
-/// membership that never happened — so every told this flow wrote that
-/// nothing came of is **taken back** ([`unsay_all`]), and what can't be
-/// taken back is logged loud.
+/// [`DB::fence_commit`] refuses while it has ([`View::edits`]) — for a
+/// commit that still carries additions, the tolds' half. A refusal then
+/// leaves sentences standing in the person's own voice for a membership
+/// that never happened — so every told this flow wrote that nothing came
+/// of is **taken back** ([`unsay_all`]), and what can't be taken back is
+/// logged loud.
+///
+/// …and an **erasure-only** commit is never refused for a moved
+/// generation: with no `added` ids left (the body erased, or every told
+/// failed), the commit applies that erasure against whatever the view has
+/// become and this flow answers `Ok` — `{view, added: [], refused: [...],
+/// out/unin/unout: ...}` — because a drag-out that raced another tab must
+/// land, not be answered with a sentence about a question it never asked.
 ///
 /// …and a commit that *did* land is not the last word on membership: the
 /// question is asked once more over the committed view, because `added`
@@ -787,14 +824,16 @@ pub async fn views_counts(
 	}
 	// The membership's meaning half and every candidate's, asked together
 	// in one lanli round trip, with no lock held — the "one request before
-	// the scan" half of one pass.
+	// the scan" half of one pass. A filter this build can't read rides
+	// past lanli entirely (`Filter::unreadable` is its whole answer, and
+	// its count is a `null` with the sentence).
 	let mut asks = meaning_of(&body.membership);
 	for f in body
 		.candidates
 		.iter()
 		.chain(body.ids_for.as_ref().map(|w| &w.filter))
 	{
-		if !f.is_local() && !asks.contains(f) {
+		if !f.is_local() && f.unreadable().is_none() && !asks.contains(f) {
 			asks.push(f.clone());
 		}
 	}
@@ -1548,6 +1587,111 @@ mod tests {
 		assert_eq!(unin["unin"], json!([media_id.to_quint()]));
 	}
 
+	/// The told that couldn't be said doesn't take the drag-out with it.
+	/// A commit counts as *adding* only for the ids whose tolds actually
+	/// landed: a failed tell leaves the call erasure-only, and an erasure is
+	/// never stale — it lands against whatever the view has become, answers
+	/// `Ok`, and pings. Before the erasing verbs were exempt the same call
+	/// was a whole-call `409` and the person's drag-out silently never
+	/// happened.
+	#[tokio::test]
+	async fn a_failed_tell_does_not_take_the_drag_out_with_it() {
+		/// A pen that renames the view while the told is in flight — the
+		/// generation under the plan goes stale — and then refuses the told.
+		struct Renaming {
+			db: LockedAtomic<DB>,
+			view: ViewId,
+		}
+		impl Pen for Renaming {
+			async fn say(&self, _: &[String], _: &Told) -> Result<Option<String>, String> {
+				self
+					.db
+					.wlock()
+					.edit_view(self.view, "john", Edit {
+						name: Some("renamed".into()),
+						..Default::default()
+					})
+					.unwrap();
+				Err("lanli didn't answer.".into())
+			}
+			async fn unsay(&self, _: &str) -> Result<(), String> { Ok(()) }
+			async fn resolve(&self, _: &[Filter]) -> Result<MeaningAnswers, String> {
+				Ok(Vec::new())
+			}
+		}
+
+		let db = test_db();
+		let tx = resource_tx();
+		let mut rx = tx.subscribe();
+		let drop_id: MediaId = 1u64.into();
+		let out_id: MediaId = 2u64.into();
+		{
+			let mut db = db.wlock();
+			db.add(
+				crate::db::Media {
+					id: drop_id,
+					meta: crate::db::meta::FileMeta::from(&vec![1u8]),
+					..Default::default()
+				},
+				"john".into(),
+			);
+			db.add(
+				crate::db::Media {
+					id: out_id,
+					meta: crate::db::meta::FileMeta::from(&vec![2u8]),
+					..Default::default()
+				},
+				"john".into(),
+			);
+		}
+		let view = db.wlock().create_view(
+			"john".into(),
+			"wedding".into(),
+			Membership {
+				all_of: vec![Filter::Label("wedding".into())],
+				..Default::default()
+			},
+			flat_layout(),
+			Order::default(),
+		);
+		let pen = Renaming {
+			db: db.clone(),
+			view: view.id,
+		};
+
+		let answer = fence_flow(
+			db.clone(),
+			tx,
+			"john",
+			view.id,
+			FenceBody {
+				in_: vec![drop_id],
+				out: vec![out_id],
+				..Default::default()
+			},
+			&pen,
+		)
+		.await
+		.unwrap_or_else(|r| panic!("a drag-out is never stale — got {}", r.status()));
+
+		assert_eq!(
+			answer["view"]["fence"]["out"],
+			json!([out_id.to_quint()]),
+			"the drag-out landed: {answer:#}"
+		);
+		assert_eq!(
+			answer["added"],
+			json!([]),
+			"the told never landed: {answer:#}"
+		);
+		assert_eq!(answer["out"], json!([out_id.to_quint()]));
+		assert_eq!(
+			db.rlock().get_view(view.id, "john").unwrap().fence.out,
+			vec![out_id]
+		);
+		assert!(rx.try_recv().is_ok(), "the commit pings");
+	}
+
 	/// A pen that answers like lanli does, and moves the view out from
 	/// under the plan the instant the told lands — the told-then-commit
 	/// race, made exact.
@@ -1895,6 +2039,74 @@ mod tests {
 		let stored = db.rlock().get_view(view.id, "john").unwrap();
 		assert_eq!(stored.membership.all_of.len(), 1);
 		assert_eq!(stored.edits, 2, "`create_view` landed at 1, the PATCH at 2");
+	}
+
+	/// An unchanged `PATCH` answers the record and pings nobody: there is
+	/// nothing for a second tab or the mount to re-ask about, and the
+	/// generation it answers with is the one the writer already holds — so
+	/// the next real edit from that generation still lands.
+	#[tokio::test]
+	async fn an_unchanged_patch_answers_the_record_and_pings_nobody() {
+		let db = test_db();
+		let tx = resource_tx();
+		let mut rx = tx.subscribe();
+		let view = db.wlock().create_view(
+			"john".into(),
+			"mine".into(),
+			Membership {
+				all_of: vec![Filter::Kind(crate::db::view::KindFacet::Image)],
+				..Default::default()
+			},
+			flat_layout(),
+			Order::default(),
+		);
+
+		let body: ViewEdit = serde_json::from_value(json!({
+			"at": view.edits,
+			"membership": {"all_of": [{"type": "kind", "value": "image"}]},
+		}))
+		.unwrap();
+		let same = views_patch(
+			Path(view.id),
+			State(db.clone()),
+			State(tx.clone()),
+			Extension(user("john")),
+			Json(body),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap();
+		assert_eq!(same.status(), StatusCode::OK);
+		let same = body_json(same).await;
+		assert_eq!(same["edits"], view.edits, "the generation did not move");
+		assert!(
+			rx.try_recv().is_err(),
+			"a save that changed nothing pings nobody"
+		);
+
+		// …and a real edit, from the same generation, still lands and pings.
+		let body: ViewEdit = serde_json::from_value(json!({
+			"at": view.edits,
+			"membership": {"all_of": [{"type": "kind", "value": "video"}]},
+		}))
+		.unwrap();
+		let edited = views_patch(
+			Path(view.id),
+			State(db.clone()),
+			State(tx.clone()),
+			Extension(user("john")),
+			Json(body),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap();
+		assert_eq!(edited.status(), StatusCode::OK);
+		assert_eq!(
+			body_json(edited).await["edits"],
+			view.edits + 1,
+			"a real edit bumps it"
+		);
+		assert!(rx.try_recv().is_ok(), "a real edit pings");
 	}
 
 	/// The clock is part of the question (`docs/room.md` §3's

@@ -8,11 +8,16 @@
 //! references, and states them to kurji as idempotent per-note sets.
 //!
 //! Self-healing by construction rather than by care: a missed ping is
-//! caught by the periodic sweep, a failed send by the retry, a lagged
-//! subscription or a kurji that lost its DB by the next *full* statement —
-//! which is also how every boot opens. The cut stays what the plan calls
-//! it: per-dataset consistent, never transactional — a reference can
-//! dangle for a debounce, and that is the named, bounded cost.
+//! caught by the periodic sweep — a *full* restatement on its own clock,
+//! so a kurji that lost its own DB is healed even when nothing here
+//! changed — a failed send by the retry, a lagged subscription by the next
+//! full statement. That is also how every boot opens, and why the opening
+//! one is **held until the box's DB is loaded**: `full: true` is
+//! authoritative at kurji, and a cold statement from a world that isn't
+//! here yet would take a correct registry with it. The cut stays what the
+//! plan calls it: per-dataset consistent, never transactional — a
+//! reference can dangle for a debounce, and that is the named, bounded
+//! cost.
 
 use std::{
 	collections::{BTreeSet, HashMap},
@@ -40,6 +45,15 @@ const DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(2);
 /// — heals in one beat; a statement is one tiny loopback request, so the
 /// cadence costs nothing while kurji is genuinely down.
 const RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long a quiet box waits before restating the whole corpus anyway.
+///
+/// The periodic sweep, and a *full* statement: an incremental one has
+/// nothing to say by definition when nothing moved, and only `full: true`
+/// heals a kurji that lost its registry between edits. Five minutes —
+/// `lanli`'s sweep runs on the same beat (`librarian.sweep_every`) —
+/// because the stake is a shared note's media staying dark to a logged-out
+/// reader, and the cost is one tiny loopback request.
+const SWEEP: std::time::Duration = std::time::Duration::from_secs(300);
 
 lazy_static! {
 	/// The same shapes `format.rs` renders — one grammar, two readers.
@@ -190,6 +204,87 @@ fn diff(sent: &Notes, current: &Notes) -> Notes {
 	out
 }
 
+/// Is the box's DB loaded — the one fact a `full` statement may not be made
+/// from before it is true?
+///
+/// The spine is attached by the boot and by nothing else: [`crate::db::spine::boot`]
+/// on the way up, the union's `reload` after a peer's facts. `serve::build`
+/// leans on the very same invariant — `expect("boot attached the spine")` —
+/// a few lines before it spawns this task, and a `DB` without one is not the
+/// box's world: it is what the unit tests build. The opening statement waits
+/// for this rather than state `full: true` over an empty one.
+fn db_ready(db: &LockedAtomic<DB>) -> bool { db::read(db).spine().is_some() }
+
+/// What one due tick says, or that it can say nothing yet.
+#[derive(Debug, PartialEq, Eq)]
+enum Stated {
+	/// Nothing to say: an incremental whose diff came out empty.
+	Quiet,
+	/// The DB isn't loaded yet. No statement at all — `full: true` is
+	/// authoritative at kurji, and a cold statement from a world that isn't
+	/// here yet wipes a registry that was correct.
+	Wait,
+	/// Say this.
+	Say { full: bool, notes: Notes },
+}
+
+/// The decision behind the loop's timer arm, whole, so the interesting
+/// states can be pinned without a runtime.
+///
+/// `sweep` marks the periodic tick ([`SWEEP`]). The opening statement is
+/// full because nothing has been acked yet (`sent` is `None`); the sweep is
+/// full because an incremental one has an empty diff by definition — and a
+/// *full* statement is what heals a kurji that lost its own DB.
+fn next_statement(
+	sent: &Option<Notes>,
+	current: &Notes,
+	sweep: bool,
+	ready: bool,
+) -> Stated {
+	if !ready {
+		return Stated::Wait;
+	}
+	match sent {
+		// Nothing acked yet: the whole corpus — the opening statement.
+		None => Stated::Say {
+			full: true,
+			notes: current.clone(),
+		},
+		// The periodic sweep: the whole corpus again, even when nothing
+		// moved.
+		Some(_) if sweep => Stated::Say {
+			full: true,
+			notes: current.clone(),
+		},
+		Some(sent) => {
+			let notes = diff(sent, current);
+			if notes.is_empty() {
+				Stated::Quiet
+			} else {
+				Stated::Say { full: false, notes }
+			}
+		},
+	}
+}
+
+/// Which tick the next wake is: the edit's own statement when one is due and
+/// comes first, else the periodic sweep.
+///
+/// The sweep is armed from the first moment and never disarmed, so there is
+/// always a wake: a box where nothing changes still restates, on its own
+/// clock. That is the half the loop used to be missing — `due` went `None`
+/// when a statement landed and the timer branch was guarded on it, so the
+/// hour it computed was never slept on.
+fn next_tick(
+	due: Option<tokio::time::Instant>,
+	sweep_at: tokio::time::Instant,
+) -> (tokio::time::Instant, bool) {
+	match due {
+		Some(d) if d <= sweep_at => (d, false),
+		_ => (sweep_at, true),
+	}
+}
+
 /// The wire shape kurji's `/claims/chunk` door reads: per-note reference
 /// sets, plus which of those notes are publicly readable — so a shared
 /// note's media arrives with it. With `full: true` the public set is
@@ -241,7 +336,9 @@ async fn post(
 
 /// The reconciler. Wake on a `chunks*` ping (the same ones the apps react
 /// to), debounce, state; open with a full statement so media drops
-/// whatever this box no longer says.
+/// whatever this box no longer says — held until the box's DB is loaded —
+/// and restate the lot on the periodic sweep, so a kurji that lost its
+/// registry is healed even when nothing here changed.
 pub async fn claims_service(
 	db: LockedAtomic<DB>,
 	mut resource_rx: broadcast::Receiver<ResourceMessage>,
@@ -272,13 +369,20 @@ pub async fn claims_service(
 	let mut sent: Option<Notes> = None;
 	// When the next statement is due; `None` while all quiet.
 	let mut due = Some(tokio::time::Instant::now());
+	// When the next *full* restatement is due — the periodic sweep, armed
+	// on its own clock from the first moment. Nothing disarms it: a box
+	// where nothing ever changes still states, and `full: true` is what
+	// heals a kurji that lost its DB.
+	let mut sweep_at = tokio::time::Instant::now() + SWEEP;
 	// Failures repeat on the retry cadence; say so once, not once per try.
 	let mut failing = false;
+	// A due tick found the DB not loaded. Held is never silent either.
+	let mut waiting = false;
 
 	loop {
-		let deadline = due.unwrap_or_else(|| {
-			tokio::time::Instant::now() + std::time::Duration::from_secs(3600)
-		});
+		// Which tick this wake is: the edit's own statement when one is due
+		// and comes first, else the sweep.
+		let (at, sweep) = next_tick(due, sweep_at);
 		tokio::select! {
 			_ = shutdown_rx.changed() => break,
 			msg = resource_rx.recv() => match msg {
@@ -286,54 +390,88 @@ pub async fn claims_service(
 					if m.message.resource == "chunks"
 						|| m.message.resource.starts_with("chunks/") =>
 				{
-					due.get_or_insert_with(|| tokio::time::Instant::now() + DEBOUNCE);
+					// A burst is one statement: no later than the debounce,
+					// and never pushed past a tick already closer.
+					let prompt = tokio::time::Instant::now() + DEBOUNCE;
+					due = Some(due.map_or(prompt, |d| d.min(prompt)));
 				},
 				// Missed pings: resync fully rather than wonder what they said
 				Err(broadcast::error::RecvError::Lagged(_)) => {
 					sent = None;
-					due.get_or_insert_with(tokio::time::Instant::now);
+					due = Some(tokio::time::Instant::now());
 				},
 				Err(broadcast::error::RecvError::Closed) => break,
 				_ => {},
 			},
-			_ = tokio::time::sleep_until(deadline), if due.is_some() => {
+			_ = tokio::time::sleep_until(at) => {
 				let current = snapshot(&db);
-				let (full, notes) = match &sent {
-					Some(sent) => (false, diff(sent, &current)),
-					None => (true, current.clone()),
-				};
-				if notes.is_empty() && !full {
-					due = None;
-					continue;
-				}
-				match post(&client, &url, full, &notes).await {
-					Ok(()) => {
-						if failing || full {
+				match next_statement(&sent, &current, sweep, db_ready(&db)) {
+					// The DB isn't the box's world yet: state nothing — `full:
+					// true` is authoritative at kurji, and a cold statement
+					// from an empty one would take a correct registry with it.
+					// Look again on the retry cadence.
+					Stated::Wait => {
+						if !waiting {
 							info!(
-								"Stated {} note references to media{}.",
-								notes.len(),
-								if full { " (full)" } else { "" }
-							);
-						}
-						failing = false;
-						// The row carries the *corpus* — how many notes reference
-						// media at all — not this statement's diff, which would
-						// flap between a full open and every edit after it.
-						stated(current.len());
-						sent = Some(current);
-						due = None;
-					},
-					Err(err) => {
-						drifting();
-						if !failing {
-							warn!(
-								"Couldn't tell media what notes reference ({err}); \
-								 retrying every {}s.",
+								"The DB isn't loaded yet — holding the first \
+								 statement until it is; retrying every {}s.",
 								RETRY.as_secs()
 							);
-							failing = true;
+							waiting = true;
 						}
-						due = Some(tokio::time::Instant::now() + RETRY);
+						if sweep {
+							sweep_at = tokio::time::Instant::now() + RETRY;
+						} else {
+							due = Some(tokio::time::Instant::now() + RETRY);
+						}
+					},
+					// An incremental with nothing to say — and nothing for the
+					// sweep either: a landed statement satisfies the tick, and
+					// the sweep has its own clock.
+					Stated::Quiet => {
+						waiting = false;
+						due = None;
+					},
+					Stated::Say { full, notes } => match post(&client, &url, full, &notes).await {
+						Ok(()) => {
+							waiting = false;
+							if failing || full {
+								info!(
+									"Stated {} note references to media{}.",
+									notes.len(),
+									if full { " (full)" } else { "" }
+								);
+							}
+							failing = false;
+							// The row carries the *corpus* — how many notes
+							// reference media at all — not this statement's diff,
+							// which would flap between a full open and every edit
+							// after it.
+							stated(current.len());
+							sent = Some(current);
+							due = None;
+							if sweep {
+								sweep_at = tokio::time::Instant::now() + SWEEP;
+							}
+						},
+						Err(err) => {
+							drifting();
+							if !failing {
+								warn!(
+									"Couldn't tell media what notes reference \
+									 ({err}); retrying every {}s.",
+									RETRY.as_secs()
+								);
+								failing = true;
+							}
+							// Whichever tick failed, it is not satisfied — and
+							// the sweep keeps its kind by staying on its clock.
+							if sweep {
+								sweep_at = tokio::time::Instant::now() + RETRY;
+							} else {
+								due = Some(tokio::time::Instant::now() + RETRY);
+							}
+						},
 					},
 				}
 			}
@@ -343,7 +481,22 @@ pub async fn claims_service(
 
 #[cfg(test)]
 mod tests {
+	use std::sync::Arc;
+
+	use common::test_env::TmpDir;
+
 	use super::*;
+	use crate::db::def::DBData;
+
+	/// A `DB` that came out of the box's boot: a real spine, imported
+	/// (`initialized`) and loaded into memory. Empty on purpose — the pins
+	/// below turn on *ready* and *empty* being different facts.
+	fn loaded_db(test: &str) -> LockedAtomic<DB> {
+		let dir = TmpDir::new("chunk_claims", test);
+		let spine = db::spine::Spine::open(&dir.join("chunk.spine.redb")).unwrap();
+		spine.import(&DBData::default()).unwrap();
+		Arc::new(RwLock::new(db::spine::load(spine)))
+	}
 
 	/// S9's whole point: three states, not two. A box with no kurji is a
 	/// choice; a box that can't reach the kurji it was told about is a
@@ -454,6 +607,94 @@ mod tests {
 			out["public"],
 			json!(["open"]),
 			"only publicly readable notes make the public set"
+		);
+	}
+
+	/// **Ready is not empty, and empty is not a reason to wait.** The
+	/// opening `full` statement is what makes a deletion authoritative at
+	/// kurji, so a box that genuinely has no referencing notes must be able
+	/// to say so. What it must *not* do is say it from a DB that isn't
+	/// loaded: `full: true` is authoritative, and a cold statement from an
+	/// empty world takes a correct registry with it (the boot this module
+	/// was caught on).
+	#[test]
+	fn a_cold_statement_waits_for_a_loaded_db() {
+		let empty = Notes::new();
+		// The unit tests' DB: no spine attached, so not the box's world.
+		let not_ready: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		assert!(!db_ready(&not_ready), "a DB without a spine is not loaded");
+		assert_eq!(
+			next_statement(&None, &empty, false, db_ready(&not_ready)),
+			Stated::Wait,
+			"nothing is stated from a DB that isn't loaded — not even the \
+			 opening full"
+		);
+
+		// …and the moment it is ready the full statement goes, empty or not:
+		// that is the one statement a box with nothing to reference must be
+		// able to make.
+		let ready = loaded_db("ready");
+		assert!(db_ready(&ready), "a booted DB carries its spine");
+		assert_eq!(
+			next_statement(&None, &empty, false, db_ready(&ready)),
+			Stated::Say {
+				full: true,
+				notes: Notes::new()
+			},
+			"an honest empty corpus is still a statement"
+		);
+	}
+
+	/// The sweep is real, and it is the *full* statement: an incremental one
+	/// has nothing to say by definition when nothing moved, so only a full
+	/// restatement heals a kurji that lost its registry between edits. And
+	/// with no ping at all there is still a tick — the sweep's own clock.
+	#[test]
+	fn the_periodic_sweep_is_a_full_restatement() {
+		let settled: Notes = [("a".into(), (["1".to_string()].into(), true))].into();
+		assert_eq!(
+			next_statement(&Some(settled.clone()), &settled, false, true),
+			Stated::Quiet,
+			"an edit's own tick says nothing when nothing moved"
+		);
+		assert_eq!(
+			next_statement(&Some(settled.clone()), &settled, true, true),
+			Stated::Say {
+				full: true,
+				notes: settled
+			},
+			"the sweep restates the corpus even when nothing moved"
+		);
+
+		// A quiet box has no statement due and no ping in sight — the wake
+		// is still the sweep, and the sweep is still the full one.
+		let now = tokio::time::Instant::now();
+		let (at, sweep) = next_tick(None, now + SWEEP);
+		assert_eq!(at, now + SWEEP, "a quiet box wakes on the sweep");
+		assert!(sweep, "…and wakes to the full statement");
+		let (at, sweep) = next_tick(Some(now), now + SWEEP);
+		assert_eq!(at, now, "an edit's own tick comes first when it is due");
+		assert!(!sweep, "…and that one is the incremental");
+	}
+
+	/// A loaded DB is the whole world a `full` statement claims: the
+	/// spine round-trip a boot does, with a note in it, arrives at the set
+	/// the registry would be told.
+	#[test]
+	fn a_loaded_db_is_the_world_it_states() {
+		let dir = TmpDir::new("chunk_claims", "world");
+		let spine = db::spine::Spine::open(&dir.join("chunk.spine.redb")).unwrap();
+		let note = crate::test_env::note("Trip").body("(image/hobab_dabab_kizuz_bogab)\n");
+		let mut source = DB::default();
+		source.set_chunk(note.chunk("john"), "john").unwrap();
+		spine.import(&DBData::from(&source)).unwrap();
+
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(db::spine::load(spine)));
+		let notes = snapshot(&db);
+		assert_eq!(
+			notes.get(&note.id().to_quint()),
+			Some(&(["hobab_dabab_kizuz_bogab".to_string()].into(), false)),
+			"the note's reference is what this box would state"
 		);
 	}
 }

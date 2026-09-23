@@ -25,6 +25,8 @@ import {
 	prime,
 	pull_open,
 	pull_state,
+	refresh_facts,
+	refresh_runs,
 	same_corpus,
 } from "./snapshot"
 
@@ -195,11 +197,66 @@ export const ensure_snapshot = () => {
  * above the grid's swap animation (300ms) so two never run at once. */
 const VIEWS_COALESCE_MS = 400
 
-/** How long a burst of pings folds into one snapshot re-pull. Wider than
- * the views' window: a pull is whole pages, not one ask, and an ingest
- * pings once per landed batch — the room repaints from the pull, so a
- * couple of seconds behind the box is honest and cheap. */
+/** How long a burst of pings folds into one snapshot-shaped ask — the
+ * whole re-pull, the naming leg's facts refresh and the runs ask all share
+ * it. Wider than the views' window: a pull is whole pages, not one ask,
+ * and an ingest pings once per landed batch — the room repaints from the
+ * ask, so a couple of seconds behind the box is honest and cheap. */
 const SNAP_COALESCE_MS = 2000
+
+/**
+ * Coalesce a burst of pings into one ask — the rule
+ * `maybe_request_views`/`maybe_refresh_snapshot` already paid: lead with
+ * the first (a single ping lands at once), then let the rest of the burst
+ * fold into one more, and no more than one ask per `ms` while the pings
+ * keep coming. `fn` is the request itself; the returned function is what a
+ * ping calls, as often as it likes.
+ */
+const coalesce = (ms, fn) => {
+	let cooling
+	let pending = false
+	const go = () => {
+		if (cooling) {
+			pending = true
+			return
+		}
+		fn()
+		cooling = setTimeout(() => {
+			cooling = undefined
+			if (!pending) return
+			pending = false
+			go()
+		}, ms)
+	}
+	return go
+}
+
+/** The room's whole re-pull — `media` (a record changed) or `tree` (the
+ * canonical tree moved) is what earns it, places walk included. Gated on
+ * `pull_wanted` exactly as the pull has always been: an island that never
+ * opened the room pays for nothing, and one whose pull failed or hung is
+ * healed by the next ping instead of latched silent for the session. */
+const snap_ask = coalesce(SNAP_COALESCE_MS, () => {
+	if (pull_wanted) pull_snapshot()
+})
+
+/** The naming leg's refresh (`snapshot.js`'s `refresh_facts`): `ingest/tree`
+ * pages the facts alone — a record lands nameless and joins the facts when
+ * its tree leg names it (`docs/anchor.md` §ingest) — so a newly named
+ * record still shows up without the room paying for a places walk or a
+ * marks read. */
+const facts_ask = coalesce(SNAP_COALESCE_MS, () => {
+	if (pull_wanted) refresh_facts().then((snap) => snap && snap$.set(snap))
+})
+
+/** The run view's own one-ask door (`snapshot.js`'s `refresh_runs`): an
+ * ingest ping is **never** a snapshot trigger any more — the card's
+ * numbers come from `GET /kurji/ingest/runs`, folded onto the live
+ * snapshot, and one number never has two sources
+ * (`docs/ingest_status.md` §6). */
+const runs_ask = coalesce(SNAP_COALESCE_MS, () => {
+	if (pull_wanted) refresh_runs().then((snap) => snap && snap$.set(snap))
+})
 
 class MediaDB extends SocketDB {
 	constructor() {
@@ -249,26 +306,37 @@ class MediaDB extends SocketDB {
 	 * room never pays for one, and one whose pull failed or hung is healed
 	 * by the next ping instead of latched silent for the session. */
 	maybe_refresh_snapshot() {
-		if (this.snap_cooling) {
-			this.snap_pending = true
-			return
-		}
-		if (pull_wanted) pull_snapshot()
-		this.snap_cooling = setTimeout(() => {
-			this.snap_cooling = undefined
-			if (!this.snap_pending) return
-			this.snap_pending = false
-			this.maybe_refresh_snapshot()
-		}, SNAP_COALESCE_MS)
+		snap_ask()
+	}
+	/** The naming leg's own ask (`snapshot.js`'s `refresh_facts`): the facts
+	 * pages alone, folded onto the live snapshot — no marks, no places walk
+	 * — so a record the tree just named still shows up in the room. Same
+	 * cooling and gate as the whole pull. */
+	maybe_refresh_facts() {
+		facts_ask()
+	}
+	/** The run view's own ask (`snapshot.js`'s `refresh_runs`): one request
+	 * to `GET /kurji/ingest/runs`, folded onto the live snapshot so the
+	 * card's numbers move. Same cooling and gate as the whole pull. */
+	maybe_refresh_runs() {
+		runs_ask()
 	}
 	on_message(text) {
 		let m = super.on_message(text)
 
-		// Resource changes
+		// Resource changes. An **ingest ping is never a snapshot trigger**
+		// (`resource_ping.js`, `docs/ingest_status.md` §6): the whole re-pull
+		// takes the facts pages, the marks and the places walk, and a run card
+		// is not worth that every two seconds. `ingest/blobs` asks the run
+		// view's own door; `ingest/tree` adds the facts pages, because the
+		// naming leg is what makes a record newly visible — and the runs, so
+		// the card's own numbers still move.
 		if (m.resource && typeof m.value === "undefined") {
 			const eff = ping_effects(m.resource)
 			if (eff.views) this.maybe_request_views()
 			if (eff.snapshot) this.maybe_refresh_snapshot()
+			if (eff.facts) this.maybe_refresh_facts()
+			if (eff.runs) this.maybe_refresh_runs()
 			if (eff.record) this.maybe_request_update(eff.record)
 		}
 

@@ -27,11 +27,14 @@ import {
 	pull_open,
 	pull_expired,
 	pull_state,
+	refresh_facts,
 	refresh_marks,
+	refresh_runs,
 	same_corpus,
 	set_answer,
 	set_refusal,
 	source_refusal,
+	walk_facts,
 	walk_places,
 } from "./snapshot.js"
 import { sweep } from "./engine.js"
@@ -121,22 +124,23 @@ test("a box that never counts what's still crossing leaves the snap alone", () =
 
 // The page clock the run card's ages are measured against: the row's stamps
 // are the box's, so the browser's clock must never enter the subtraction
-// (`apps/kurji/ingest.js`'s `runs_news`/`quiet_line`). Like `arriving`, it
-// rides page one only — but the fold is "the page answered": whatever it
-// lands is a new snap, and a page without it leaves the snap *identical*.
-test("the box's clock folds off the page, and a page without one changes nothing", () => {
+// (`apps/kurji/ingest.js`'s `runs_news`/`quiet_line`). It rides the answers
+// that carry it — `facts/mine`'s first page and the runs door's own body —
+// and the fold is "the body answered": whatever it lands is a new snap, and
+// a body without it leaves the snap *identical*.
+test("the box's clock folds off an answer, and one without it changes nothing", () => {
 	const before = empty()
 	const one = fold_now(before, { rows: [], more: true, now: 1758096000 })
 	assert.equal(one.now, 1758096000)
 	assert.equal(before.now, undefined, "the caller's snap is untouched")
-	assert.notEqual(one, before, "an answered page is a new snap — reactivity keys off identity")
+	assert.notEqual(one, before, "an answered body is a new snap — reactivity keys off identity")
 	assert.equal(fold_now(one, { rows: [], more: false }), one, "no field, same object, no flicker")
 	assert.equal(fold_now(one, null), one)
 	assert.equal(fold_now(one, { now: null }), one, "an explicit null is the box saying nothing")
 	assert.equal(
 		fold_now(one, { rows: [], more: false, now: 1758096060 }).now,
 		1758096060,
-		"page two carrying it again lands it — the fold is 'the page answered'",
+		"a later body carrying it again lands it — the fold is 'the body answered'",
 	)
 })
 
@@ -172,9 +176,10 @@ test("a failed pull does not latch the door, and neither does one that never set
 
 // ── the places walk ───────────────────────────────────────────────────────
 
-/** A canned places door: these pages in order, and the `after` each was
- * asked with. A walk that runs past them fails the test loudly instead of
- * spinning — every test here is also a termination test. */
+/** A canned paged door: these pages in order, and the `after` each was
+ * asked with — the places walk and the facts walk share it. A walk that
+ * runs past them fails the test loudly instead of spinning — every test
+ * here is also a termination test. */
 const door = (pages) => {
 	const asked = []
 	const get_page = async (after) => {
@@ -239,6 +244,91 @@ test("a page that claims more with nothing to page from ends the walk", async ()
 	const d = door([{ rows: [], more: true }, { rows: [], more: true }])
 	await walk_places(empty(), d.get_page)
 	assert.equal(d.asked.length, 1, "no next, no rows — there is nowhere to walk to")
+})
+
+// ── the facts walk (`walk_places`' sibling, the pull's facts leg) ────────
+
+/** One facts row off `GET /kurji/facts/mine` — the shape `fold_facts_page`
+ * keys by id. */
+const frow = (id, name = "a.jpg") => ({ id, name, kind: "image", created: 1 })
+
+test("a facts page folds rows, arriving and the box's clock — and the walk lands", async () => {
+	const before = empty()
+	const d = door([
+		{
+			rows: [frow("babab"), frow("dabab", "b.jpg")],
+			more: true,
+			arriving: 3,
+			now: 1_790_120_360,
+		},
+		{ rows: [frow("fabab", "c.mp4")], more: false, now: 1_790_120_362 },
+	])
+	const seen = []
+	const snap = await walk_facts(before, d.get_page, (s) => seen.push(s))
+	assert.deepEqual(d.asked, [undefined, "dabab"], "the walk pages off the last row's id")
+	assert.deepEqual([...snap.facts.keys()], ["babab", "dabab", "fabab"])
+	assert.equal(snap.arriving, 3, "page one's count lands")
+	assert.equal(snap.now, 1_790_120_362, "the box's clock, as the last page that carried it said")
+	assert.equal(facts_state(snap), "landed")
+	assert.equal(source_refusal(snap, "facts"), "")
+	assert.equal(seen.length, 2, "on_page fires after each page with rows, for progressive first paint")
+	assert.equal(before.facts.size, 0, "the caller's snap is untouched")
+})
+
+test("a facts page with no rows ends the walk — an empty library is a landed answer", async () => {
+	const d = door([{ rows: [], more: false, now: 1_790_120_360 }])
+	const snap = await walk_facts(empty(), d.get_page)
+	assert.equal(d.asked.length, 1)
+	assert.equal(snap.facts.size, 0)
+	assert.equal(snap.now, 1_790_120_360, "the clock still folds off a page with no rows")
+	assert.equal(facts_state(snap), "landed", "the walk is over; the room knows the library is empty")
+})
+
+test("a facts page that says more but hands back no rows ends the walk", async () => {
+	// the same termination guard `walk_places` pays: no box gets to spin this
+	const d = door([{ rows: [], more: true }])
+	await walk_facts(empty(), d.get_page)
+	assert.equal(d.asked.length, 1, "nowhere to walk to, and it still lands")
+})
+
+test("a later facts page that dies is partial — the rows that landed stay", async () => {
+	const asked = []
+	const half = await walk_facts(empty(), async (after) => {
+		asked.push(after)
+		if (asked.length === 1) return { rows: [frow("babab")], more: true, now: 1_790_120_360 }
+		throw new Error("500 boom")
+	})
+	assert.equal(asked.length, 2)
+	assert.equal(facts_state(half), "partial")
+	assert.match(source_refusal(half, "facts"), /Couldn't finish loading the library/)
+	assert.equal(half.facts.get("babab").name, "a.jpg", "what landed stays")
+})
+
+test("a first facts page that dies over an empty snap throws — the pull's own failure", async () => {
+	await assert.rejects(
+		walk_facts(empty(), async () => {
+			throw new Error("500 boom")
+		}),
+		/boom/,
+		"nothing landed and there is no library: `pull_state` says failed, never a blank room",
+	)
+})
+
+test("a first facts page that dies over a live snap is failed — the library it kept stays", async () => {
+	const old = fold_facts_page(empty(), [frow("babab")])
+	const snap = await walk_facts(old, async () => {
+		throw new Error("500 boom")
+	})
+	assert.equal(facts_state(snap), "failed", "the very first page died — the read never got anywhere")
+	assert.match(source_refusal(snap, "facts"), /Couldn't finish loading the library/)
+	assert.equal(snap.facts.get("babab").name, "a.jpg", "the library stays — stale beats blank, and says so")
+})
+
+test("a facts page's runs field is not this walk's to fold — the runs have one door", async () => {
+	const before = { ...empty(), runs: [{ run: "ingest_1a2b3c_x9y8z7" }] }
+	const d = door([{ rows: [frow("babab")], more: false, runs: [{ run: "ingest_elsewhere_x9y8z7" }] }])
+	const snap = await walk_facts(before, d.get_page)
+	assert.equal(snap.runs, before.runs, "left exactly as it stood — `GET /kurji/ingest/runs` is the one source")
 })
 
 // ── one answer state per source (docs/room.md §2) ────────────────────────
@@ -823,6 +913,149 @@ test("a marks read that fails says so, and keeps the stale words it has", async 
 	assert.equal(await refresh_marks(async () => ({ words: [], colours: [] })), null)
 })
 
+// ── the naming leg's refresh (the facts pages alone) ─────────────────────
+//
+// `ingest/tree` is the one ping that makes records newly visible: a record
+// lands nameless and joins the facts when its tree leg names it
+// (`docs/anchor.md` §ingest). The refresh walks the facts pages onto the
+// live snapshot and asks nothing else — no marks, no places walk
+// (`docs/ingest_status.md` §6); a fresh facts read is a new corpus, as one
+// always is.
+
+test("the naming leg folds onto the live snapshot — places, marks, sets and runs all survive", async () => {
+	invalidate()
+	const live = prime({
+		...empty(),
+		places: new Map([["babab", { paths: ["hosts/anna/Pictures"], mtime: 11 }]]),
+		marks: new Map([["label:dog", { kind: "label", word: "dog", marks: new Map() }]]),
+		sets: new Map([[text_key("horse"), new Map([["babab", 1]])]]),
+		asks: new Map([[text_key("horse"), { at: 1_000, tries: 1 }]]),
+		runs: [{ run: "ingest_1a2b3c_x9y8z7" }],
+	})
+	const d = door([{ rows: [frow("babab"), frow("dabab", "b.jpg")], more: false, now: 1_790_120_360 }])
+	const fresh = await refresh_facts(d.get_page)
+	assert.equal(facts_state(fresh), "landed")
+	assert.deepEqual([...fresh.facts.keys()], ["babab", "dabab"], "the fresh read replaces the facts map")
+	assert.notEqual(fresh.facts, live.facts, "a landed page is a new corpus for `same_corpus`")
+	assert.equal(fresh.places, live.places, "the tree walk is not re-read")
+	assert.equal(fresh.marks, live.marks, "the librarian is not re-read")
+	assert.equal(fresh.sets, live.sets, "the word-sets ride the live snapshot")
+	assert.equal(fresh.asks, live.asks)
+	assert.equal(fresh.runs, live.runs, "the runs are their own door's")
+	assert.equal(fresh.now, 1_790_120_360, "the naming leg's clock lands too")
+	assert.equal(cached(), fresh, "the live cache is the answer")
+})
+
+test("a facts refresh that dies says so, over the library it kept", async () => {
+	invalidate()
+	prime(fold_facts_page(empty(), [frow("babab")]))
+	const half = await refresh_facts(async (after) => {
+		if (after == null) return { rows: [frow("dabab", "b.jpg")], more: true, now: 1_790_120_360 }
+		throw new Error("500 boom")
+	})
+	assert.equal(facts_state(half), "partial", "a page landed; the rest never came")
+	assert.match(source_refusal(half, "facts"), /Couldn't finish loading the library/)
+	assert.equal(half.facts.size, 2, "the page that landed is kept")
+	assert.equal(cached(), half, "a failed read is a state — stale beats blank, and says so")
+	// Over a cache with no library at all, the same death is `failed`.
+	invalidate()
+	prime(empty())
+	const dead = await refresh_facts(async () => {
+		throw new Error("500 boom")
+	})
+	assert.equal(facts_state(dead), "failed")
+	assert.match(source_refusal(dead, "facts"), /Couldn't finish loading the library/)
+	assert.equal(cached(), dead)
+})
+
+test("a facts refresh with nothing cached pulls nothing", async () => {
+	invalidate()
+	let asked = false
+	assert.equal(
+		await refresh_facts(() => {
+			asked = true
+			return Promise.resolve({ rows: [], more: false })
+		}),
+		null,
+	)
+	assert.equal(asked, false, "nothing cached, nothing asked")
+})
+
+test("a facts answer that lands after the cache moved is discarded", async () => {
+	invalidate()
+	prime(fold_facts_page(empty(), [frow("babab")]))
+	const newer = { ...empty(), facts: new Map([["newer", frow("newer")]]), now: 1 }
+	const fresh = await refresh_facts(async () => {
+		// A whole pull adopts a newer snapshot while this walk is out: the
+		// older read must not overwrite it.
+		prime(newer)
+		return { rows: [frow("dabab", "b.jpg")], more: false }
+	})
+	assert.equal(fresh, newer, "the live cache is what the caller is handed")
+	assert.equal(cached(), newer, "and the newer snapshot is still the live one")
+	assert.equal(newer.facts.has("dabab"), false, "the older read never landed on it")
+})
+
+// ── the runs door (the card's one source) ────────────────────────────────
+
+test("the runs door's answer folds its rows and the box's clock onto the live snapshot", async () => {
+	invalidate()
+	const live = prime({
+		...empty(),
+		facts: new Map([["babab", frow("babab")]]),
+		places: new Map([["babab", { paths: ["hosts/anna/Pictures"], mtime: 11 }]]),
+	})
+	const fresh = await refresh_runs(async () => ({
+		runs: [{ run: "ingest_1a2b3c_x9y8z7", files: 2 }],
+		now: 1_790_120_360,
+	}))
+	assert.equal(fresh.runs.length, 1)
+	assert.deepEqual([fresh.runs[0].run, fresh.runs[0].files], ["ingest_1a2b3c_x9y8z7", 2])
+	assert.equal(fresh.now, 1_790_120_360, "the box's clock rides the door's answer")
+	assert.equal(fresh.facts, live.facts, "no facts page is read")
+	assert.equal(fresh.places, live.places, "no places walk is paid")
+	assert.equal(cached(), fresh)
+	assert.notEqual(fresh, live, "an answered ask is a new snap")
+})
+
+test("a dead runs door leaves the snapshot untouched and silent", async () => {
+	invalidate()
+	const live = prime({ ...empty(), runs: [{ run: "ingest_old_x9y8z7" }], now: 7 })
+	const same = await refresh_runs(async () => {
+		throw new Error("404 no such door")
+	})
+	assert.equal(same, live, "the very snapshot — the card simply doesn't move")
+	assert.equal(cached(), live, "and it is still the cache")
+	assert.equal(source_refusal(same, "facts"), "", "no source state is minted for a missing door")
+	assert.equal(source_refusal(same, "places"), "")
+})
+
+test("a runs ask with nothing cached pulls nothing", async () => {
+	invalidate()
+	let asked = false
+	assert.equal(
+		await refresh_runs(() => {
+			asked = true
+			return Promise.resolve({ runs: [] })
+		}),
+		null,
+	)
+	assert.equal(asked, false)
+})
+
+test("a runs answer that lands after the cache moved is discarded", async () => {
+	invalidate()
+	prime({ ...empty(), runs: [] })
+	const newer = { ...empty(), runs: [{ run: "ingest_newer_x9y8z7" }] }
+	const fresh = await refresh_runs(async () => {
+		prime(newer)
+		return { runs: [{ run: "ingest_1a2b3c_x9y8z7" }], now: 1 }
+	})
+	assert.equal(fresh, newer, "the live cache is handed back")
+	assert.equal(cached(), newer)
+	assert.deepEqual(newer.runs, [{ run: "ingest_newer_x9y8z7" }], "the older answer never landed")
+})
+
 // ── guards: a shape the wire never had never crashes a room ─────────────
 // One normalization door decides what a filter, a membership and a fence
 // payload is (`docs/room.md` §3); the folds guard their own page shapes.
@@ -925,4 +1158,22 @@ test("a pull's own pages never prime the cache mid-pull", () => {
 	assert.ok(load.length > 0 && load.length < snapshot_src.length / 2)
 	assert.ok(!/prime\(/.test(load), "load_snapshot answers; the store adopts (docs/room.md §2)")
 	assert.ok(!/prime\(/.test(body_of("walk_places")), "and the walk, inside it, primes nothing either")
+	assert.ok(!/prime\(/.test(body_of("walk_facts")), "and neither does the facts walk")
+})
+
+test("an ingest ping is never a snapshot trigger — the store routes it to its own asks", () => {
+	// The pure rule (`resource_ping.test.js`) says which flags an ingest ping
+	// raises; this is the other half, and the two together are the claim
+	// (`docs/ingest_status.md` §6): `ingest/*` raises no `snapshot`, and the
+	// store sends `facts`/`runs` to their own doors.
+	const msg = store_src.slice(
+		store_src.indexOf("on_message(text)"),
+		store_src.indexOf("\n}\n\nexport const db"),
+	)
+	assert.ok(msg.length > 0, "on_message is where we think it is")
+	assert.match(msg, /if \(eff\.snapshot\) this\.maybe_refresh_snapshot\(\)/)
+	assert.match(msg, /if \(eff\.facts\) this\.maybe_refresh_facts\(\)/)
+	assert.match(msg, /if \(eff\.runs\) this\.maybe_refresh_runs\(\)/)
+	assert.match(store_src, /if \(pull_wanted\) refresh_facts\(\)/, "the facts refresh is its own door")
+	assert.match(store_src, /if \(pull_wanted\) refresh_runs\(\)/, "and the runs ask is the card's one door")
 })

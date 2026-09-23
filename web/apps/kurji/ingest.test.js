@@ -37,8 +37,8 @@ const { bytes_to_pretty } = await import(
 	"data:text/javascript;base64," + Buffer.from(utils_src).toString("base64")
 )
 
-/** One `facts/mine` run row (`docs/ingest_status.md` §5), the doc's own
- * example. */
+/** One run row off the runs door (`GET /kurji/ingest/runs`) —
+ * `docs/ingest_status.md` §5's shape, the doc's own example. */
 const ROW = (over = {}) => ({
 	run: "ingest_1a2b3c_x9y8z7",
 	files: 3412,
@@ -52,13 +52,13 @@ const GB = 2 ** 30
 const MB = 2 ** 20
 
 /** Rows as the island holds them: through the fold, so the lifecycle is
- * tested over the canonical shape the page really lands. */
+ * tested over the canonical shape the door really lands. */
 const page = (...rows) => fold_runs({}, { runs: rows }).runs
 const seen = (...rows) => runs_index(page(...rows))
 
 // ── the fold ───────────────────────────────────────────────────────────────
 
-test("a first page's run view folds onto the snap, canonical and whole", () => {
+test("the door's run view folds onto the snap, canonical and whole", () => {
 	const before = {}
 	const snap = fold_runs(before, { runs: [ROW(), { run: "takeout_a_b", files: 2 }] })
 	assert.deepEqual(snap.runs, [
@@ -91,19 +91,19 @@ test("a first page's run view folds onto the snap, canonical and whole", () => {
 		},
 	])
 	assert.equal(before.runs, undefined, "the caller's snap is untouched")
-	assert.notEqual(snap, before, "a page is a new snap — reactivity keys off identity")
+	assert.notEqual(snap, before, "an answer is a new snap — reactivity keys off identity")
 })
 
-test("a page without a run view leaves the snap alone, runs or no runs", () => {
+test("a body without a run view leaves the snap alone, runs or no runs", () => {
 	const bare = {}
 	assert.equal(fold_runs(bare, { rows: [], more: false }), bare, "no field, no new snap")
 	assert.equal(fold_runs(bare, null), bare)
 	const one = fold_runs(bare, { runs: [ROW()] })
-	assert.equal(fold_runs(one, { rows: [], more: false }), one, "page two never un-lands page one")
-	assert.deepEqual(fold_runs(one, { rows: [] }).runs, one.runs)
+	assert.equal(fold_runs(one, {}), one, "a body without the field never un-lands it")
+	assert.deepEqual(fold_runs(one, {}).runs, one.runs)
 })
 
-test("a page that repeats the field replaces it — the box recomputes every ask", () => {
+test("a repeated run view replaces it — the door recomputes every ask", () => {
 	const one = fold_runs({}, { runs: [ROW()] })
 	const two = fold_runs(one, { runs: [ROW({ files: 3413 })] })
 	assert.equal(two.runs[0].files, 3413)
@@ -174,7 +174,7 @@ test("the window is seconds, not milliseconds: real epoch stamps decide", () => 
 	)
 })
 
-test("a page that repeats a row is not an event; a moved number is", () => {
+test("a repeated row is not an event; a moved number is", () => {
 	const before = seen(ROW(), ROW({ run: "takeout_a_b", files: 2 }))
 	assert.deepEqual(runs_news(before, page(ROW(), ROW({ run: "takeout_a_b", files: 2 })), 2_000), [])
 	assert.deepEqual(
@@ -201,7 +201,7 @@ test("a page that repeats a row is not an event; a moved number is", () => {
 test("the box's own seen re-arms a live run's window; a stale one is no news", () => {
 	const now = 1_790_120_360
 	// records stopped crossing hours ago, but the box heard from the run 20 s
-	// before the page was folded: the verdict is live, so it is news
+	// before the answer was folded: the verdict is live, so it is news
 	const heard = ROW({ run: "ingest_heard_x9y8z7", last: now - 9000, verdict: "live", seen: now - 20 })
 	assert.deepEqual(
 		runs_news(seen(), page(heard), now).map((r) => r.run),
@@ -401,6 +401,19 @@ test("the slow beat is wanted while a run is live, and only then", () => {
 	assert.equal(beat_wanted(page(ROW({ verdict: "sent" }), ROW({ run: "r2", verdict: "stopped" }))), false)
 	assert.equal(beat_wanted([]), false)
 	assert.equal(beat_wanted(undefined), false)
+})
+
+/** The island's own source: the beat's call site is a surface a headless
+ * run cannot mount (`snapshot.test.js`'s store-source idiom). */
+const index_src = readFileSync(new URL("./Index.svelte", import.meta.url), "utf8")
+
+test("the slow beat asks the runs door, never a whole re-pull", () => {
+	assert.match(
+		index_src,
+		/beat_wanted\(rows\) \? setTimeout\(\(\) => db\.maybe_refresh_runs\(\), RUN_BEAT_MS\)/,
+		"the beat asks the run view's own one-ask door — one walk, no places, no pages",
+	)
+	assert.doesNotMatch(index_src, /maybe_refresh_snapshot/, "and never the places walk's wholesale re-pull")
 })
 
 test("the receipt's own name is the last segment of its path", () => {

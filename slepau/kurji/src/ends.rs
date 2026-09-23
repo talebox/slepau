@@ -2238,12 +2238,29 @@ mod tests {
 		headers.insert("x-batch", "drop_t7_plan02".parse().unwrap());
 		let posted = media_post(
 			State(db.clone()),
-			State(tx_resource),
+			State(tx_resource.clone()),
 			State(None),
 			Extension(user("drop_planner")),
 			test_ip(),
 			headers,
 			Body::from(b"unannounced bytes".to_vec()),
+		)
+		.await;
+		assert!(posted.is_ok(), "the upload should be accepted");
+
+		// …and a third whose numbers were zero: not a plan either
+		let mut headers = HeaderMap::new();
+		headers.insert("x-batch", "drop_t7_plan03".parse().unwrap());
+		headers.insert("x-batch-files", "0".parse().unwrap());
+		headers.insert("x-batch-bytes", "0".parse().unwrap());
+		let posted = media_post(
+			State(db.clone()),
+			State(tx_resource),
+			State(None),
+			Extension(user("drop_planner")),
+			test_ip(),
+			headers,
+			Body::from(b"zero bytes".to_vec()),
 		)
 		.await;
 		assert!(posted.is_ok(), "the upload should be accepted");
@@ -2266,6 +2283,14 @@ mod tests {
 		assert!(
 			mute.plan_files.is_none() && mute.plan_bytes.is_none(),
 			"a caller that could not say keeps no denominator"
+		);
+		let zero = runs
+			.iter()
+			.find(|r| r.run == "drop_t7_plan03")
+			.expect("a zero-headed batch is still a run");
+		assert!(
+			zero.plan_files.is_none() && zero.plan_bytes.is_none(),
+			"a zero plan is not a plan — never a made-up denominator"
 		);
 	}
 

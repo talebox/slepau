@@ -264,7 +264,7 @@
 	     and the class is the no-op it is on a door with no machine. -->
 	<div class="head notch-clear">
 		{#if settling_note_r}
-			<span class="note" title="A word-set hasn't landed yet — nothing is excluded meanwhile."
+			<span class="note" title="Nothing is excluded meanwhile."
 				>{settling_note_r}</span
 			>
 		{/if}

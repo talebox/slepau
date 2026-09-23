@@ -769,6 +769,11 @@ export function sentence_of(membership, filter_label) {
  * view — the home view included — says it while its edit is still in the
  * air.
  *
+ * `excluded` is the count the view's own `fence.out` kept back (the
+ * sweep's own `excluded`): the count is the held set, so a subtractive
+ * fence must be said beside it — `everything · 29 · 1 kept out` — never
+ * left reading as the whole corpus over a short count.
+ *
  * - a **saved view**, dirty: `{name} · narrowed — not saved · {n}`;
  * - a **saved view**, settled: its own sentence · the count;
  * - the **`+` scratch** (`view` null, `docs/room.md` §1), blank: silent —
@@ -778,14 +783,15 @@ export function sentence_of(membership, filter_label) {
  *   count. It never says "not saved": there is no record to save it to,
  *   and naming it is the mint.
  */
-export function head_of(view, question, count, dirty = false) {
+export function head_of(view, question, count, dirty = false, excluded = 0) {
 	const blank = !question?.q && is_blank_membership(question?.membership)
 	if (!view && blank) return ""
 	const n = count_word(count)
-	if (view && dirty) return `${view.name} · narrowed — not saved · ${n}`
-	if (view) return `${sentence_of(question.membership, filter_label)} · ${n}`
+	const kept_out = excluded ? ` · ${count_word(excluded)} kept out` : ""
+	if (view && dirty) return `${view.name} · narrowed — not saved · ${n}${kept_out}`
+	if (view) return `${sentence_of(question.membership, filter_label)} · ${n}${kept_out}`
 	const s = sentence_of(question.membership, filter_label)
-	return `${question.q ? `${s} · “${question.q}”` : s} · ${n}`
+	return `${question.q ? `${s} · “${question.q}”` : s} · ${n}${kept_out}`
 }
 
 /**
@@ -794,18 +800,27 @@ export function head_of(view, question, count, dirty = false) {
  * corpus *is*, off the inventory's own words; a narrowed one says what it
  * kept, of what, and what that left out. A snapshot that hasn't landed
  * says `…` rather than a count that would be a claim.
+ *
+ * The count is the **held set's** (`sweep` is handed the view's
+ * `fence.out`, so the same number the grid draws), and a dimension still
+ * settling makes it a lower bound — `…` then, never a number that would
+ * move under the person's eyes (`Views.svelte`'s cards say the same:
+ * `out.settling.length ? null : ids.length`). What the view itself kept
+ * out is said beside the count, the same clause `head_of` wears.
  */
 export function count_line({ sweep, snap, offer, blank }) {
 	if (!sweep) return "…"
+	const n = sweep.settling.length ? "…" : count_word(sweep.total)
+	const kept_out = sweep.excluded ? ` · ${count_word(sweep.excluded)} kept out` : ""
 	if (blank)
 		return [
-			`${count_word(sweep.total)} things`,
+			`${n} things${kept_out}`,
 			...(offer?.vocabulary ?? [])
 				.slice(0, 3)
 				.map((r) => inventory_line(r.filter, r.count)),
 		].join(" · ")
 	return [
-		`${count_word(sweep.total)} of ${count_word(snap?.facts?.size ?? 0)}`,
+		`${n} of ${count_word(snap?.facts?.size ?? 0)}${kept_out}`,
 		`${sweep.spread.places == null ? "…" : count_word(sweep.spread.places)} place${
 			sweep.spread.places === 1 ? "" : "s"
 		}`,

@@ -787,14 +787,16 @@ pub async fn views_counts(
 	}
 	// The membership's meaning half and every candidate's, asked together
 	// in one lanli round trip, with no lock held — the "one request before
-	// the scan" half of one pass.
+	// the scan" half of one pass. A filter this build can't read rides
+	// past lanli entirely (`Filter::unreadable` is its whole answer, and
+	// its count is a `null` with the sentence).
 	let mut asks = meaning_of(&body.membership);
 	for f in body
 		.candidates
 		.iter()
 		.chain(body.ids_for.as_ref().map(|w| &w.filter))
 	{
-		if !f.is_local() && !asks.contains(f) {
+		if !f.is_local() && f.unreadable().is_none() && !asks.contains(f) {
 			asks.push(f.clone());
 		}
 	}

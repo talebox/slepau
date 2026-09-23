@@ -381,9 +381,11 @@ const scored_facet = (v, words) => {
 
 /** A date range: `{from, to, within, clock}`, every key decided once —
  * `{}` is "any date at all" on the taken clock, an empty `to` or `clock`
- * is unreadable, and the two can never share a key again. */
+ * is unreadable, and the two can never share a key again. A `null` value
+ * (or the key absent) is not `{}`: the box's adjacent tag has no content
+ * to read there, so it refuses the clause — never a silent everything. */
 const date_range = (v) => {
-	if (v == null) return known({ from: null, to: null, within: null, clock: "taken" })
+	if (v == null) return unknown()
 	if (typeof v !== "object" || Array.isArray(v)) return unknown()
 	const from = bound(v.from)
 	if (from.unreadable) return from
@@ -492,9 +494,13 @@ export const FILTER_KINDS = [
 		type: "machine",
 		fields: ["value"],
 		key_fields: ["value"],
+		// `hosts/<machine>/` names a machine; `""` names no machine — the
+		// box would walk the whole `hosts/` subtree (`folder_members("hosts/")`),
+		// which is *every* machine, never none. Both sides refuse the
+		// clause rather than answer everything or nothing.
 		normalize: (v) => {
 			const w = word_field(v)
-			return w == null ? unknown() : known(w)
+			return w == null || w === "" ? unknown() : known(w)
 		},
 		judges: "tree",
 		needs_ask: false,
@@ -503,11 +509,14 @@ export const FILTER_KINDS = [
 		type: "counted",
 		fields: ["value"],
 		key_fields: ["value"],
-		// Two faces, one bool: a string `"false"` is not the off face — the
-		// engine's `!!` reads it as on, and the key must say the same thing
-		// the judgement does (`docs/room.md` §3). A missing face is a shape
-		// the wire never had.
-		normalize: (v) => (v == null ? unknown() : known(!!v)),
+		// One bool, two faces: the wire is `Filter::Counted(bool)`, and
+		// nothing else. A `"false"` typed as a string — or a `0`/`1`, or a
+		// missing face — is a shape the box's own decode refuses (it lands
+		// whole in `Filter::Unknown`), so this side may not read it as the
+		// on face `!!` would print, least of all in `none_of`, where a
+		// confident clause excludes. It keys by the spelling it literally
+		// has, so the `"false"` vs `false` collision stays fixed.
+		normalize: (v) => (typeof v === "boolean" ? known(v) : unknown()),
 		judges: "facts",
 		needs_ask: false,
 	},
@@ -633,8 +642,12 @@ export const filter_label = (f) => {
 			return `On ${name}`
 		// The counter chip (`docs/room.md` §5): the old counter-only gallery
 		// as one choice — a custody fact, so the words are the counter's own.
+		// A value that is neither face is a spelling the box refuses, and
+		// the label may not invent the face `!!` would print for it.
 		case "counted":
-			return f.value === false ? "Off the counter" : "On the counter"
+			if (f.value === true) return "On the counter"
+			if (f.value === false) return "Off the counter"
+			return UNREADABLE_LINE
 		case "near": {
 			const seed = f.value?.seed
 			if (seed?.type === "word") return `Like "${seed.value}"`
@@ -673,11 +686,27 @@ export const detent_word = (f) => filter_min(f) ?? "likely"
 export const group_list = (membership, group) =>
 	Array.isArray(membership?.[group]) ? membership[group] : []
 
-/** One folder list, always a list of strings: the tree paths a question
- * unions (`folders`) or subtracts (`folders_out`). A non-list is an empty
- * list, and a path is never nothing but slashes (`trim_folder`). */
+/** One folder list, read: the paths the wire holds, and whether it held
+ * anything of another shape. `Membership`'s two lists are `Vec<String>`
+ * (`slepau/kurji/src/db/views.rs`): a `5` among them is not a path the
+ * box could ever have written — the whole view fails to decode — so it
+ * is reported here, never coerced into the `"5"` nobody named
+ * (`docs/room.md` §5). */
+export const read_folder_list = (membership, key = "folders") => {
+	const raw = Array.isArray(membership?.[key]) ? membership[key] : []
+	return {
+		paths: raw.filter((p) => typeof p === "string").map(trim_folder).filter(Boolean),
+		unreadable: raw.some((p) => typeof p !== "string"),
+	}
+}
+
+/** One folder list, always a list of strings the box could have written:
+ * the tree paths a question unions (`folders`) or subtracts
+ * (`folders_out`). A non-list is an empty list, a path is never nothing
+ * but slashes (`trim_folder`), and an entry that is no path at all is
+ * [`read_folder_list`]'s refusal rather than a coerced one. */
 export const folder_list = (membership, key = "folders") =>
-	(Array.isArray(membership?.[key]) ? membership[key] : []).map(trim_folder).filter(Boolean)
+	read_folder_list(membership, key).paths
 
 /** A tree path without its trailing slashes — one reader, so the union,
  * the subtraction and the walk all compare the same word. */
@@ -685,14 +714,28 @@ export const trim_folder = (p) => String(p ?? "").replace(/\/+$/, "")
 
 /** The membership as the room reads it: three groups and two folder
  * lists, each always a list. Filters are left whole — `read_filter` is
- * what decides whether one can be read at all. */
-export const normalize_membership = (m) => ({
-	all_of: group_list(m, "all_of"),
-	any_of: group_list(m, "any_of"),
-	none_of: group_list(m, "none_of"),
-	folders: folder_list(m, "folders"),
-	folders_out: folder_list(m, "folders_out"),
-})
+ * what decides whether one can be read at all — and a folder list the box
+ * itself couldn't decode carries its refusal beside its paths
+ * ([`read_folder_list`]): the whole view is refused, so the room settles
+ * instead of answering the half of it that could be coerced. */
+export const normalize_membership = (m) => {
+	const folders = read_folder_list(m, "folders")
+	const folders_out = read_folder_list(m, "folders_out")
+	return {
+		all_of: group_list(m, "all_of"),
+		any_of: group_list(m, "any_of"),
+		none_of: group_list(m, "none_of"),
+		folders: folders.paths,
+		folders_out: folders_out.paths,
+		// The refusals ride through a second read: a membership already
+		// normalized (the sweep reads one either way) must not lose the
+		// box's word on the way back in.
+		folders_unreadable: folders.unreadable ? UNREADABLE_LINE : (m?.folders_unreadable ?? null),
+		folders_out_unreadable: folders_out.unreadable
+			? UNREADABLE_LINE
+			: (m?.folders_out_unreadable ?? null),
+	}
+}
 
 /** One side of a fence, always a list of ids: a fence's `out`/`in` the
  * wire has, whatever shape it arrived in (`apply_fence`, the sweep's own

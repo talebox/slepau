@@ -281,6 +281,24 @@ test("folders before places settle — they exclude nothing and say so", () => {
 	assert.deepEqual(out.settling, ["folders"])
 })
 
+test("a folder list the box refused settles the sweep and keeps no number", () => {
+	const snap = snap_of({ places: PLACES })
+	// A non-string entry is a `Membership` the box cannot decode at all:
+	// the paths beside it are not a half-answer this side may give.
+	const mixed = sweep(
+		snap,
+		Q({ membership: { all_of: [], any_of: [], none_of: [], folders: ["hosts/anna/Pictures", 5], folders_out: [] } }),
+	)
+	assert.equal(mixed.total, 5, "settling includes, it never subtracts")
+	assert.ok(mixed.settling.includes("folders"))
+	assert.equal(mixed.why.folders, UNREADABLE_LINE)
+	// The subtractive twin subtracts nothing: the coerced `5` is no path.
+	const out = sweep(snap, Q({ membership: { all_of: [], any_of: [], none_of: [], folders: [], folders_out: [5] } }))
+	assert.equal(out.total, 5)
+	assert.ok(out.settling.includes("folders"))
+	assert.equal(out.why.folders, UNREADABLE_LINE)
+})
+
 // ── machine: the tree's word ──────────────────────────────────────────────
 
 test("a machine filter is a hosts/<machine>/ prefix once places land", () => {

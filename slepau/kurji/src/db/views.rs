@@ -425,6 +425,13 @@ impl<'de> Deserialize<'de> for Filter {
 	}
 }
 
+/// The box's one sentence for a clause — or a whole membership — it can't
+/// read: [`Filter::unreadable`]'s words, in one place so no surface restates
+/// them, and the room mirrors them verbatim (`web/apps/kurji/views.js`'s
+/// `UNREADABLE_LINE`, pinned by the membership parity corpus).
+pub const UNREADABLE_LINE: &str =
+	"Part of this view was written by a newer Talebox — I can't read it from here.";
+
 impl Filter {
 	/// Whether media can judge this filter alone, off its own facts. The
 	/// meaning filters never are — lanli owns meaning, and this is the
@@ -445,22 +452,18 @@ impl Filter {
 	}
 
 	/// Why this filter can't be answered here, if it can't — the
-	/// honest-absent line, one sentence, in the house voice. One reason
-	/// is left: something in it is spelled in a language this build
-	/// doesn't speak — a newer box wrote it. (`Near` used to be the
-	/// second; lanli answers it now.)
+	/// honest-absent line, one sentence, in the house voice. Two reasons
+	/// are left: something in it is spelled in a language this build
+	/// doesn't speak — a newer box wrote it — or it names nothing that can
+	/// be named, an empty `machine` (`hosts/` is *every* machine's tree,
+	/// never none, so the clause is refused rather than answered
+	/// "everything"). (`Near` used to be the third; lanli answers it now.)
 	///
 	/// [`DB::resolve_membership`] checks this **first**, before a single
 	/// record is looked at, so an unreadable filter can never read as
 	/// "nothing matched".
 	pub fn unreadable(&self) -> Option<String> {
-		let newer = || {
-			Some(
-				"Part of this view was written by a newer Talebox — I can't read it from \
-				 here."
-					.to_string(),
-			)
-		};
+		let newer = || Some(UNREADABLE_LINE.to_string());
 		if matches!(self.min(), Some(Detent::Unknown(_))) {
 			return newer();
 		}
@@ -474,6 +477,7 @@ impl Filter {
 			{
 				newer()
 			},
+			Filter::Machine(name) if name.is_empty() => newer(),
 			// lanli resolves this one now (`POST /lanli/closest`, and the
 			// `near` clause on `/members`). What's left unreadable is a
 			// seed *kind* a newer box named — never a `Near` as such.
@@ -2074,11 +2078,7 @@ fn invert_filter(filter: &Filter, media: &Media, local: &Local) -> Invert {
 				shelf: Some(shelf.to_string()),
 				..Default::default()
 			}),
-			None => Invert::Refuse(
-				"Part of this view was written by a newer Talebox — I can't read it from \
-				 here."
-					.into(),
-			),
+			None => Invert::Refuse(UNREADABLE_LINE.into()),
 		},
 		Filter::Text(q) => Invert::Refuse(format!(
 			"I can't put words in it. Want to tag it {} instead?",
@@ -2093,10 +2093,7 @@ fn invert_filter(filter: &Filter, media: &Media, local: &Local) -> Invert {
 				.into(),
 		),
 		// Caught by `unreadable()` above; here so the match stays total.
-		Filter::Unknown(_) => Invert::Refuse(
-			"Part of this view was written by a newer Talebox — I can't read it from here."
-				.into(),
-		),
+		Filter::Unknown(_) => Invert::Refuse(UNREADABLE_LINE.into()),
 	}
 }
 
@@ -6756,6 +6753,12 @@ mod tests {
 	/// The same rule one level down: an unrecognized **value** inside a
 	/// filter type this build does know — a ninth kind, a fourth clock, a
 	/// window nobody named yet — is unreadable too, never a quiet "no".
+	///
+	/// The corpus's refused filter spellings — the ones no writer produces —
+	/// sit here too (`config/view_membership_vectors.json`): a machine naming
+	/// no machine (`hosts/` would be *every* machine's tree, never none), a
+	/// counted face that isn't the wire's bool, and a `date_range` whose
+	/// content the wire never had.
 	#[test]
 	fn an_unknown_value_inside_a_known_filter_is_unreadable_too() {
 		let cases = [
@@ -6764,6 +6767,10 @@ mod tests {
 			serde_json::json!({"type": "date_range", "value": {"within": "45d"}}),
 			serde_json::json!({"type": "label", "value": {"name": "dog", "min": "sure"}}),
 			serde_json::json!({"type": "shelf", "value": "attic"}),
+			serde_json::json!({"type": "machine", "value": ""}),
+			serde_json::json!({"type": "counted", "value": "false"}),
+			serde_json::json!({"type": "date_range", "value": null}),
+			serde_json::json!({"type": "date_range"}),
 		];
 		for case in cases {
 			let f: Filter = serde_json::from_value(case.clone()).unwrap();

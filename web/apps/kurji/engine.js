@@ -199,6 +199,10 @@ export const question_key = (question) => {
 		group_sig(m.none_of),
 		folder_sig(m.folders),
 		folder_sig(m.folders_out),
+		// A folder list the box refused reads as no paths here, so its own
+		// refusal is what tells it apart from an empty list.
+		String(m.folders_unreadable ?? ""),
+		String(m.folders_out_unreadable ?? ""),
 		exclude_sig(Array.isArray(question?.exclude) ? question.exclude : []),
 		fold(String(question?.q ?? "").trim()),
 		String(question?.clock ?? "taken"),
@@ -447,6 +451,13 @@ export function sweep_cold(snap, question) {
 	// The facts walk itself: a page short is a question answered over the
 	// wrong corpus — every number in this sweep is a partial one.
 	if (facts_in !== "landed") say("facts", source_refusal(snap, "facts"))
+
+	// A folder list holding anything but a path is a question the box itself
+	// refused to decode (`Membership`'s `Vec<String>`): the room settles and
+	// says what the box said, never answers over the paths it *could* have
+	// coerced (`docs/room.md` §3's guards).
+	if (membership.folders_unreadable) say("folders", membership.folders_unreadable)
+	if (membership.folders_out_unreadable) say("folders", membership.folders_out_unreadable)
 
 	// ── compile: each filter judged once, read back per dimension ─────────
 	// A settling condition is vacuous for its group's polarity — true
@@ -731,10 +742,23 @@ export function sweep_cold(snap, question) {
 		for (let i = 0; i < nones.length; i++)
 			hitsNone[i] = nones[i].settling ? false : nones[i].match(rec)
 		const paths = places_in === "landed" ? paths_of(places, rec.id) : null
-		// Folders the tree hasn't shipped yet exclude nothing: unreadable
-		// inclusion includes, unreadable subtraction subtracts nothing.
-		in_f = folders.length ? (paths ? under_any(paths, folders) : true) : false
-		in_out = folders_out.length ? (paths ? under_any(paths, folders_out) : false) : false
+		// Folders the tree hasn't shipped yet exclude nothing, and neither
+		// does a list the box refused: unreadable inclusion includes,
+		// unreadable subtraction subtracts nothing.
+		in_f = membership.folders_unreadable
+			? true
+			: folders.length
+				? paths
+					? under_any(paths, folders)
+					: true
+				: false
+		in_out = membership.folders_out_unreadable
+			? false
+			: folders_out.length
+				? paths
+					? under_any(paths, folders_out)
+					: false
+				: false
 		const is_member = judge(null)
 		// The view holds exactly what its question answers, minus
 		// `fence.out`; `member_ids` stays the question's own set because

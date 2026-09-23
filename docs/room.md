@@ -719,6 +719,20 @@ when that side's number moves — `Near::cut`'s lanli copy by a direct
 equality assertion instead, because the resolve never applies it. The
 corpus's own `doc` array is the contract text.
 
+**Four spellings no writer in the tree produces are refused, and each is a
+corpus case**: a `counted` value that is not a bool
+(`{"type":"counted","value":"false"}`) is unreadable, never the on face a
+`!!` would print; a `date_range` with no content
+(`{"type":"date_range","value":null}`, or the `value` key absent) is
+unreadable, never "any date at all"; a `machine` naming no machine
+(`{"type":"machine","value":""}`) is unreadable — `hosts/` is *every*
+machine's tree, never none, so the clause is refused rather than answered
+"everything" or "nothing"; and a non-string entry in `folders`/`folders_out`
+is a `Membership` this box cannot decode at all — the view is kept verbatim
+and never served — so the room refuses the question instead of coercing a
+`5` into a path. The box's reading is the authority: where the box refuses,
+the room settles with the box's own sentence and produces no number.
+
 ## 6. The head and the search box
 
 The head reads play's line: `{count} of {total} · {places} places · {loose}

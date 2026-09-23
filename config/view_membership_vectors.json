@@ -82,8 +82,12 @@
     "many from the membership's own answer through fence_out. declined: the",
     "server answers Err and the client reports settling; neither may produce a",
     "held set or a count. `why` names the layer that declined:",
-    "  unreadable     — a clause in a language this build doesn't speak; both",
-    "                   sides say `line`, Filter::unreadable's sentence, verbatim.",
+    "  unreadable     — a clause this build doesn't speak, a shape the wire",
+    "                   never had (a counted value that is not a bool, a",
+    "                   date_range with no content, a machine naming no",
+    "                   machine), or a membership that can't decode at all (a",
+    "                   non-string folder entry); both sides say `line`,",
+    "                   Filter::unreadable's sentence, verbatim.",
     "  lanli          — the stub has no answer for a meaning filter: the server",
     "                   is honestly absent, the client settles.",
     "  near_unaskable — the seed points at a record or folder this box can't ask",
@@ -3664,6 +3668,478 @@
         "ids": [],
         "count": 0,
         "excluded": 1
+      }
+    },
+    {
+      "name": "counted_string_false_declines",
+      "why": "A counted value that is not a bool — 'false' typed as a string — is a shape the wire never had: the box fails the bool and refuses the clause, so the room may not read it as the on face.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "drop.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": false,
+          "arrival": {
+            "how": "drop"
+          }
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "promoted.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "arrival": {
+            "how": "ingest",
+            "batch": "b1"
+          }
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "run.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": false,
+          "arrival": {
+            "how": "ingest",
+            "batch": "b1"
+          }
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "counted",
+            "value": "false"
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "counted_string_false_in_none_of_declines",
+      "why": "The same refused spelling under none_of: an unreadable clause excludes nothing — read as the off face it would take the whole library.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "drop.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": false,
+          "arrival": {
+            "how": "drop"
+          }
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "promoted.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "arrival": {
+            "how": "ingest",
+            "batch": "b1"
+          }
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "run.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": false,
+          "arrival": {
+            "how": "ingest",
+            "batch": "b1"
+          }
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [
+          {
+            "type": "counted",
+            "value": "false"
+          }
+        ],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "date_range_null_declines",
+      "why": "A date_range whose value is null is a shape the wire never had — `{}` is any date at all, a refused content is not; the box refuses the clause and the room may not read it as every date.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "taken": 1000
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "taken": 2000
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "date_range",
+            "value": null
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "date_range_without_a_value_declines",
+      "why": "The same refusal with the value key absent, under none_of — where 'every date' read as false would return the whole library.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "taken": 1000
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "taken": 2000
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [
+          {
+            "type": "date_range"
+          }
+        ],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "machine_empty_names_no_machine_declines",
+      "why": "An empty machine name names no machine: `hosts/` is every machine's whole tree, not none, so both sides refuse the clause — never 'everything' and never 'nothing'.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Downloads/a.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/bob/backup/b.mp4"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.png",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/c.png"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "d.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "machine",
+            "value": ""
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "machine_empty_in_none_of_declines",
+      "why": "The same empty machine name under none_of: an unreadable clause may not read as false — which would return the whole library.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Downloads/a.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/bob/backup/b.mp4"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.png",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/c.png"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "d.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [
+          {
+            "type": "machine",
+            "value": ""
+          }
+        ],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "folder_entry_that_is_not_a_string_declines",
+      "why": "A folders entry that is not a string (a `5`) is a shape `Membership`'s `Vec<String>` never had: the box fails to decode the whole view, so the room refuses the question instead of coercing a path nobody named — the valid path beside it answers nothing on its own.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "photo.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/2019/photo.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "clip.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/clip.mp4"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "song.mp3",
+          "kind": "audio",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Downloads/song.mp3"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "notes.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [],
+        "folders": [
+          "hosts/anna/Pictures",
+          5
+        ],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "folders_out_entry_that_is_not_a_string_declines",
+      "why": "The subtractive twin: a non-string entry in folders_out refuses the whole membership too, so neither side subtracts a path it would have coerced.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "photo.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/2019/photo.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "clip.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/clip.mp4"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "song.mp3",
+          "kind": "audio",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Downloads/song.mp3"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "notes.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": [
+          5
+        ]
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
       }
     }
   ]

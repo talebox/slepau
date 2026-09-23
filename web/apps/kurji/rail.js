@@ -423,8 +423,8 @@ export function strips_cold(sw, offer, question, sel = {}, snap = null) {
 	const membership = normalize_membership(question?.membership)
 	const q = String(question?.q ?? "").trim()
 	const clock = question?.clock ?? "taken"
-	const asked = !!sw
-	const settling = Array.isArray(sw?.settling) ? sw.settling : []
+	const asked = Array.isArray(sw?.settling)
+	const settling = asked ? sw.settling : []
 	// The marks' own state: a settled question can still have unknown
 	// strips — a local filter on a box whose librarian never answered. The
 	// four strips the marks feed read `…` rather than a confident zero, and
@@ -868,8 +868,11 @@ export function head_of(view, question, count, dirty = false, excluded = 0) {
  * `head_of` wears.
  */
 export function count_line({ sweep, snap, offer, blank }) {
-	if (!sweep) return "…"
-	const settling = Array.isArray(sweep.settling) ? sweep.settling : []
+	// No sweep at all, and a sweep-shaped object that carries no settling
+	// list, both answer the waiting line: a sweep that answered nothing may
+	// not print a zero (`docs/room.md` §6).
+	if (!sweep || !Array.isArray(sweep.settling)) return "…"
+	const settling = sweep.settling
 	const settled = !settling.length
 	const n = settled ? count_word(sweep.total) : "…"
 	const kept_out = sweep.excluded ? ` · ${count_word(sweep.excluded)} kept out` : ""

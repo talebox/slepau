@@ -759,9 +759,21 @@ test("a group with an entry that isn't a filter is a shape, never a crash", () =
 	assert.doesNotThrow(() => head_of({ name: "library" }, Q({ membership: m }), 1))
 })
 
-test("a sweep in the wrong shape reads as a wait, never a crash", () => {
-	assert.doesNotThrow(() => strips_from({}, offer(snap_of()), Q(), {}, snap_of()))
-	assert.doesNotThrow(() => count_line({ sweep: {}, snap: snap_of(), offer: null, blank: false }))
+test("a sweep in the wrong shape reads as a wait, never a crash or a zero", () => {
+	const snap = snap_of()
+	const q = Q()
+	assert.doesNotThrow(() => strips_from({}, offer(snap), q, {}, snap))
+	const strips = strips_from({}, offer(snap), q, {}, snap)
+	for (const s of strips)
+		for (const c of s.chips ?? []) {
+			if (c.bare) continue // the When presets and blank slots carry no number
+			assert.equal(c.n, null, `${s.key} chip reads …`)
+			assert.equal(c.settling, true)
+		}
+	assert.equal(count_line({ sweep: {}, snap, offer: null, blank: false }), "…")
+	assert.equal(count_line({ sweep: { settling: 5, spread: 5 }, snap, offer: null, blank: false }), "…")
+	assert.equal(count_line({ sweep: {}, snap, offer: null, blank: true }), "…")
+	assert.equal(count_line({ sweep: { settling: 5 }, snap, offer: null, blank: true }), "…")
 	assert.doesNotThrow(() => offer(null))
 	assert.deepEqual(offer(null), { vocabulary: [], machines: [], people: [] })
 })

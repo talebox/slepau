@@ -99,12 +99,19 @@
 	// pre-save value. Cleared once the view confirms our hash.
 	let last_sent_was_save = false;
 
-	// Subscribe to the view, for value reconciliation via value_hash
+	// Subscribe to the view. The page renders `fields_of(view)` in **both**
+	// doors and its value-hash heal below reads `view.value_hash`, so asking
+	// for it is the page's own business — the raw door mounts no
+	// `FieldEditor`, and leaving the ask to a child is what put `undefined` in
+	// that door's pane. `"undefined"` asks exactly when the store holds no
+	// view yet; it must not be `false`, because a resource keeps its *first*
+	// subscriber's options (`socket.ts`'s `if (!sub)`), and a `false` created
+	// here would leave the field door's resource with no asker at all.
 	// …and asked for again on every reconnect: a diff lost while the socket was
 	// down is caught by the hash heal below, but only when a fresh view arrives,
 	// which nothing guaranteed until somebody's next edit (WEB-5)
 	$: view$ = _id
-		? db.subscribeTo(`chunks/${_id}`, { request_on: false, request_on_reconnect: true })
+		? db.subscribeTo(`chunks/${_id}`, { request_on: "undefined", request_on_reconnect: true })
 		: undefined;
 	$: view = view$ ? $view$ : undefined;
 
@@ -181,7 +188,11 @@
 			const shown = raw ? (view ? fields_of(view) : undefined) : fields;
 			preview_title = shown?.title ?? seed?.title;
 			const body = shown?.body ?? seed?.body ?? "";
-			preview_html = raw ? raw_body_html(body) : bodyToHtml(body);
+			// Always a string: `bodyToHtml("")` is `null` (SSR prints "null", the
+			// browser renders it empty) and `raw_body_html("")` is `undefined`
+			// (the client's `innerHTML` prints the word). The pane's empty state
+			// is an empty pane.
+			preview_html = (raw ? raw_body_html(body) : bodyToHtml(body)) ?? "";
 		}
 	}
 

@@ -34,7 +34,12 @@
  *   screen.
  * - **Settling is `…`, never a guess.** A dimension the snapshot can't
  *   answer yet (`sweep.settling`, or no sweep at all) renders its numbers
- *   as `…` — the honest "still asking" — and keeps every slot.
+ *   as `…` — the honest "still asking" — and keeps every slot. Where the
+ *   reason is not a wait the line says **the box's own sentence**
+ *   (`sweep.why`, `settling_line`), and a read that failed
+ *   (`sweep.sources`) makes its own strips read `…` too: a failure must
+ *   never read as a wait, and never as a confident zero (`docs/room.md`
+ *   §2/§6).
  *
  * Nothing here talks to the network, and nothing here owns state:
  * `strips_from` shapes one sweep, `chip_ids` and `resolve_rows` are the
@@ -42,6 +47,7 @@
  */
 import { q_key, question_key, sweep } from "./engine.js"
 import { bar_of } from "./correlation.js"
+import { facts_state, marks_state, places_state } from "./snapshot.js"
 import {
 	CLOCKS,
 	KIND_FACETS,
@@ -60,6 +66,8 @@ import {
 	filters_in,
 	filters_of,
 	find_filter,
+	folder_list,
+	group_list,
 	inventory_line,
 	is_blank_membership,
 	is_scored_type,
@@ -68,6 +76,7 @@ import {
 	make_filter,
 	near_cut,
 	near_word,
+	normalize_membership,
 	toggle_filter,
 	widens,
 	word_of,
@@ -88,6 +97,22 @@ export const SLOTS = { words: 12, people: 12, places: 20, machine: 6 }
 
 /** How many slabs a folded strip's bar draws before the tail. */
 export const SLABS = 8
+
+/** The four dimensions the marks answer — the strips that read `…` while
+ * the librarian hasn't (`docs/room.md` §2: a failed read is unanswered). */
+export const MARKS_DIMS = ["label", "person", "event", "shelf"]
+
+/** The dimensions in a screen's own words, for the settling note. */
+export const DIM_WORDS = {
+	text: "words",
+	near: "similar",
+	machine: "machines",
+	date_range: "touched",
+	folders: "folders",
+	facts: "the library",
+	places: "places",
+	marks: "the librarian",
+}
 
 /** The When strip's columns — the engine's own 48. */
 export const BUCKETS = 48
@@ -235,7 +260,10 @@ export function chip_ids(snap, filter) {
  * "nowhere".
  */
 export function resolve_rows(snap, word) {
-	if (!snap?.places) return null
+	// A partial walk is not a smaller tree: a row's folders are only
+	// readable off a walk that landed, or the resolve readout would draw a
+	// place count out of half the box (`docs/room.md` §2).
+	if (places_state(snap) !== "landed") return null
 	const entry = snap.marks?.get(`label:${word}`)
 	const by_path = new Map()
 	for (const [id, m] of entry?.marks ?? []) {
@@ -392,11 +420,22 @@ const wordless = (question) => {
 /** The fold itself — pure, so a memo hit and a cold run are one answer. */
 export function strips_cold(sw, offer, question, sel = {}, snap = null) {
 	const { vocabulary = [], machines = [], people = [] } = offer ?? {}
-	const membership = question?.membership ?? {}
+	const membership = normalize_membership(question?.membership)
 	const q = String(question?.q ?? "").trim()
 	const clock = question?.clock ?? "taken"
-	const asked = !!sw
-	const settling = sw?.settling ?? []
+	const asked = Array.isArray(sw?.settling)
+	const settling = asked ? sw.settling : []
+	// The marks' own state: a settled question can still have unknown
+	// strips — a local filter on a box whose librarian never answered. The
+	// four strips the marks feed read `…` rather than a confident zero, and
+	// the Words row says the box's sentence when there is one. A sweep
+	// that carries no `sources` (a hand-built one) reads as landed.
+	const marks_in = sw ? (sw.sources?.marks ?? "landed") !== "landed" : false
+	const why_of = (dim) => sw?.why?.[dim] ?? ""
+	const marks_still = (dim) => marks_in && MARKS_DIMS.includes(dim)
+	// The facts walk is the library itself: while it is short, every count
+	// over it is short (`docs/room.md` §6).
+	const facts_half = settling.includes("facts")
 
 	const srow = (dim, word) => sw?.strips?.get(dim)?.get(word)
 	// The bar's fold, over the question's other dimensions only (see
@@ -407,7 +446,11 @@ export function strips_cold(sw, offer, question, sel = {}, snap = null) {
 	const chip = (filter, label, extra = {}) => {
 		const dim = dimension_of(filter)
 		const chosen = chosen_here(filter)
-		const still = !asked || settling.includes(dim)
+		// Every count here rides the sweep's own answer, so a partial facts
+		// walk — the library itself, half pulled — blanks them all: the
+		// count line says `… of …` and a chip beside it may not print a
+		// number from half a library (`docs/room.md` §6).
+		const still = !asked || facts_half || settling.includes(dim) || marks_still(dim)
 		const { n, plus } = still
 			? { n: null, plus: false }
 			: chip_number(srow(dim, filter_name(filter)) ?? { count: 0, add: 0 }, {
@@ -423,6 +466,7 @@ export function strips_cold(sw, offer, question, sel = {}, snap = null) {
 			plus,
 			asked,
 			settling: still,
+			why: why_of(dim),
 			...extra,
 		}
 	}
@@ -447,12 +491,15 @@ export function strips_cold(sw, offer, question, sel = {}, snap = null) {
 		live,
 		// The live tail gates literal-first the moment it's typed and is
 		// never "settling" — its numbers widen when the box's set lands.
-		settling: !asked || (!live && settling.includes(dim)),
+		// A detent row is a number like any other: it waits on its own
+		// dimension, on the marks, and on the whole facts walk.
+		settling: !asked || facts_half || (!live && (settling.includes(dim) || marks_still(dim))),
+		why: why_of(dim),
 		detents: detent_row(sw?.detents?.get(key) ?? [null, null, null]),
 	})
 	const tuning_of = (dim) => {
 		const mine = filters_in(membership, dim).filter(({ filter }) =>
-			is_scored_type(filter.type),
+			is_scored_type(filter?.type),
 		)
 		if (!mine.length) return undefined
 		const picked = mine.find(({ filter }) => filter_key(filter) === sel[dim])
@@ -512,7 +559,7 @@ export function strips_cold(sw, offer, question, sel = {}, snap = null) {
 			name_of: name_reader(snap),
 			field,
 		})
-		const corpus = snap?.facts?.size ?? null
+		const corpus = facts_state(snap) === "landed" ? snap?.facts?.size ?? null : null
 		// The fold's second population, said only when the question holds
 		// anything besides this word: alone, the field *is* the word, and the
 		// number would be a tautology (`correlation.js`'s `line_of`).
@@ -541,18 +588,21 @@ export function strips_cold(sw, offer, question, sel = {}, snap = null) {
 
 	// A folded strip's readout: every word of the dimension at its scoped
 	// count — the *share* of what the rest of the question left standing.
+	// A partial facts walk leaves the shares unknown (`null`): the words
+	// stay, the numbers say `…` (`Bar.svelte`).
 	const bar_rows = (rows, dim) =>
 		rows.map((r) => ({
 			key: filter_key(r.filter),
 			filter: r.filter,
 			label: r.name,
-			n: srow(dim, r.name)?.count ?? 0,
+			n: facts_half ? null : (srow(dim, r.name)?.count ?? 0),
 		}))
 
 	const df = date_filter_of(membership)?.filter
 	// The machine strip keeps blank slots until the tree has answered —
-	// `spread.places` is null exactly that long (`engine.js`).
-	const machines_landed = asked && sw.spread?.places != null
+	// `sources.places` is `landed` exactly that long; a partial walk is not
+	// a partial list of machines, it is no list (`docs/room.md` §2).
+	const machines_landed = asked && (sw.sources?.places ?? "landed") === "landed"
 
 	return [
 		{
@@ -570,7 +620,7 @@ export function strips_cold(sw, offer, question, sel = {}, snap = null) {
 			key: "people",
 			title: "People",
 			dimension: "person",
-			legend: `${people.length} named`,
+			legend: marks_in ? "… named" : `${people.length} named`,
 			chips: pin(persons, (r) => chosen_here(r.filter), SLOTS.people).map((r) =>
 				chip(r.filter, r.name, { corpus: r.corpus }),
 			),
@@ -581,13 +631,13 @@ export function strips_cold(sw, offer, question, sel = {}, snap = null) {
 			key: "places",
 			title: "Places",
 			dimension: "label",
-			legend: `${labels.length} words`,
+			legend: marks_in ? "… words" : `${labels.length} words`,
 			chips: pin(labels, (r) => chosen_here(r.filter), SLOTS.places).map((r) =>
 				chip(r.filter, r.name, { corpus: r.corpus }),
 			),
 			bar: slab_bar(bar_rows(labels, "label")),
-			folders: membership.folders ?? [],
-			folders_out: membership.folders_out ?? [],
+			folders: membership.folders,
+			folders_out: membership.folders_out,
 			tuning: tuning_of("label"),
 		},
 		{
@@ -740,18 +790,20 @@ export const clock_gaps = (undated) =>
 
 /**
  * The question, in the person's own words — one line, and the thing
- * being built, so it is the last thing a narrow screen sheds.
+ * being built, so it is the last thing a narrow screen sheds. A group
+ * that isn't a list reads as an empty group here too: the label may not
+ * be the one place a shape the wire never had takes a room down.
  */
 export function sentence_of(membership, filter_label) {
 	const said = []
 	for (const group of ["all_of", "any_of"]) {
-		const words = (membership?.[group] ?? []).map(filter_label)
+		const words = group_list(membership, group).map(filter_label)
 		if (!words.length) continue
 		said.push(group === "any_of" ? words.join(" or ") : words.join(" · "))
 	}
-	const without = (membership?.none_of ?? []).map(filter_label)
+	const without = group_list(membership, "none_of").map(filter_label)
 	if (without.length) said.push(`not ${without.join(", ")}`)
-	for (const path of membership?.folders ?? []) said.push(path)
+	for (const path of folder_list(membership, "folders")) said.push(path)
 	return said.length ? said.join(" · ") : "everything"
 }
 
@@ -786,7 +838,10 @@ export function sentence_of(membership, filter_label) {
 export function head_of(view, question, count, dirty = false, excluded = 0) {
 	const blank = !question?.q && is_blank_membership(question?.membership)
 	if (!view && blank) return ""
-	const n = count_word(count)
+	// `count` is `null` while the sweep settles: the held set is a superset,
+	// so it is a `…`, never a number that would move under the person's eyes
+	// (`Room.svelte` hands `null`; the shelf's cards say the same).
+	const n = count == null ? "…" : count_word(count)
 	const kept_out = excluded ? ` · ${count_word(excluded)} kept out` : ""
 	if (view && dirty) return `${view.name} · narrowed — not saved · ${n}${kept_out}`
 	if (view) return `${sentence_of(question.membership, filter_label)} · ${n}${kept_out}`
@@ -798,33 +853,84 @@ export function head_of(view, question, count, dirty = false, excluded = 0) {
  * The head's count line, and the phone field bar's (`Room.svelte`'s
  * build pose) — one rule, two screens. The blank question says what the
  * corpus *is*, off the inventory's own words; a narrowed one says what it
- * kept, of what, and what that left out. A snapshot that hasn't landed
- * says `…` rather than a count that would be a claim.
+ * kept, of what, and what that left out.
  *
- * The count is the **held set's** (`sweep` is handed the view's
- * `fence.out`, so the same number the grid draws), and a dimension still
- * settling makes it a lower bound — `…` then, never a number that would
- * move under the person's eyes (`Views.svelte`'s cards say the same:
- * `out.settling.length ? null : ids.length`). What the view itself kept
- * out is said beside the count, the same clause `head_of` wears.
+ * **No number here comes from a settling sweep** (`docs/room.md` §6). The
+ * sweep's count is a superset while any dimension settles, so it — and
+ * every clause that counts off it: the places, `added by hand` and
+ * `undated` numbers, and the inventory rows' own — reads `…`. The
+ * denominator is the walk's own: the facts door states no total
+ * (`facts.rs`'s `MinePage`), so a pull that stopped short is `…`, never
+ * "of N" sold as the whole library. Where the librarian hasn't answered
+ * the blank line says so instead of printing a row nobody counted.
+ *
+ * What the view itself kept out is said beside the count, the same clause
+ * `head_of` wears.
  */
 export function count_line({ sweep, snap, offer, blank }) {
-	if (!sweep) return "…"
-	const n = sweep.settling.length ? "…" : count_word(sweep.total)
+	// No sweep at all, and a sweep-shaped object that carries no settling
+	// list, both answer the waiting line: a sweep that answered nothing may
+	// not print a zero (`docs/room.md` §6).
+	if (!sweep || !Array.isArray(sweep.settling)) return "…"
+	const settling = sweep.settling
+	const settled = !settling.length
+	const n = settled ? count_word(sweep.total) : "…"
 	const kept_out = sweep.excluded ? ` · ${count_word(sweep.excluded)} kept out` : ""
-	if (blank)
-		return [
-			`${n} things${kept_out}`,
-			...(offer?.vocabulary ?? [])
-				.slice(0, 3)
-				.map((r) => inventory_line(r.filter, r.count)),
-		].join(" · ")
+	if (blank) {
+		const rows = offer?.vocabulary ?? []
+		const inventory = rows.length
+			? rows.slice(0, 3).map((r) => inventory_line(r.filter, settled ? r.count : null))
+			: marks_state(snap) === "landed"
+				? []
+				: ["… about the librarian's words"]
+		return [`${n} things${kept_out}`, ...inventory].join(" · ")
+	}
+	const of = settled && facts_state(snap) === "landed" ? count_word(snap?.facts?.size ?? 0) : "…"
+	const spread = sweep.spread ?? {}
+	const places_n = spread.places
+	const places = settled && places_n != null ? count_word(places_n) : "…"
+	const loose = settled
+		? spread.loose
+			? `${count_word(spread.loose)} added by hand`
+			: ""
+		: "… added by hand"
+	const undated = settled
+		? spread.undated
+			? `${count_word(spread.undated)} undated`
+			: ""
+		: "… undated"
 	return [
-		`${n} of ${count_word(snap?.facts?.size ?? 0)}${kept_out}`,
-		`${sweep.spread.places == null ? "…" : count_word(sweep.spread.places)} place${
-			sweep.spread.places === 1 ? "" : "s"
-		}`,
-		...(sweep.spread.loose ? [`${count_word(sweep.spread.loose)} added by hand`] : []),
-		...(sweep.spread.undated ? [`${count_word(sweep.spread.undated)} undated`] : []),
+		`${n} of ${of}${kept_out}`,
+		`${places} place${places_n === 1 ? "" : "s"}`,
+		...(loose ? [loose] : []),
+		...(undated ? [undated] : []),
 	].join(" · ")
+}
+
+/**
+ * The one line a settling sweep owes a screen — the browse split's pill
+ * (`Room.svelte`) and the build field's note (`Field.svelte`, in the same
+ * words). **A wait and a failure must not read alike**: while every reason
+ * is a wait it says what a wait is, and where the box refused or a clause
+ * can't be read it says **the box's own sentence**, verbatim — never
+ * "still asking the librarian" over a thing nobody is asking about any
+ * more (`docs/room.md` §6). Pure.
+ */
+export const settling_line = (settling = [], why = {}) => {
+	if (!settling.length) return ""
+	const said = [...new Set(settling.map((d) => why?.[d]).filter(Boolean))]
+	if (said.length) return said.join(" ")
+	// The wait names what it is waiting on — "still asking the librarian"
+	// over a folders walk was K6 of `docs/ui/audit_kurji.md`.
+	return `Still asking — ${settling.map((d) => DIM_WORDS[d] ?? d).join(" · ")} — nothing left out meanwhile.`
+}
+
+/** `settling_line`'s build-mode twin: the dimensions in the strips' own
+ * words while they wait, the box's sentence when one of them isn't
+ * waiting any more. */
+export const settling_note = (settling = [], why = {}) => {
+	if (!settling.length) return ""
+	const said = [...new Set(settling.map((d) => why?.[d]).filter(Boolean))]
+	if (said.length) return said.join(" ")
+	return `still settling: ${settling.map((d) => DIM_WORDS[d] ?? d).join(" · ")}`
 }

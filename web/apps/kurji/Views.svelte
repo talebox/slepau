@@ -80,8 +80,9 @@
 	/**
 	 * One local sweep per card — total and the first three facts — memoized
 	 * per (views-list, snap) identity so a re-render never re-sweeps. A
-	 * membership still settling (a semantic word with no set on hand)
-	 * says `…` rather than a number that would move.
+	 * membership still settling (a semantic word with no set on hand, or a
+	 * read the box didn't land — the sweep carries it in `settling`) says
+	 * `…` rather than a number that would move.
 	 *
 	 * The **rows**, not ids: the strip hands Media a real record
 	 * (`lens.js`'s `strip_tile`), so a member with no picture draws its own

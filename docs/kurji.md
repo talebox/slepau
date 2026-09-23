@@ -1050,6 +1050,30 @@ phrase**: `embed("music and audio")` is the same 256 floats on every box,
 forever. The legend printed once stays true by construction rather than
 by each box clustering and hoping.
 
+**2026-09-23, what the room says when the box didn't answer.** The client
+half of the same honesty rule (`docs/room.md` §2/§3/§6). Three places the
+web had to be taught to read this document's own refusals rather than
+improvise around them. **`Filter::unreadable`'s sentence is the room's**,
+verbatim: a kind, window, clock, seed kind or detent this build doesn't
+speak — or a payload in a shape the wire never had, which the box keeps as
+`Filter::Unknown` rather than refusing — makes the whole question
+unanswerable locally too, in all three groups, with the sentence where a
+number would have been (`web/apps/kurji/views.js`'s `UNREADABLE_LINE`).
+The client's one read of the wire is a per-kind table (`FILTER_KINDS`: the
+fields, the normalization, `judges: facts|marks|ask|tree`, whether a
+`/lanli/members` ask is owed) — every key, every cache and the engine's
+judgement ride it, which is what both sides of a future cross-language
+parity fixture (one vector file of filters and their canonical reads) are
+to be written against. **`GET /kurji/facts/mine` states no total** (`MinePage` carries
+`rows`, `more` and the first page's `arriving`/`runs` only), so the room
+never sells the pages it pulled as "of N" the library: a walk that stopped
+early is a `partial` state with the door's words, not a denominator.
+**A failed `GET /lanli/marks` is unanswered, not an empty vocabulary**: the
+marks-judged clauses settle and every marks-fed strip reads `…`, because a
+read that failed is not a library with no labels in it. A refused
+`POST /lanli/members` is a state of its own (`{refused: <sentence>}`),
+distinct from the `null` that means an ask is still out.
+
 ## What lanli is, under this design
 
 lanli's engine survives whole — the floor, groups by provenance,
@@ -1762,7 +1786,9 @@ door for a poster it can never be served (the dev box's
 `fopuz_bopom_tinuf_junod` answered 400 to 5 GETs and 5 HEADs across four
 visits, each painting “Couldn't load — retry”).
 
-**Owed from the read-side pass.** K5–K17 stay as the audit has them. The
+**Owed from the read-side pass.** K5–K17 stay as the audit has them (K6's
+waiting line was closed later, by `web/apps/kurji/rail.js`'s
+`settling_line` — `docs/room.md` §6). The
 visible half of K1/K2 — the sentences above — is held by nothing below lane
 3: `store.js` is not node-testable and no pure test mounts a component, so
 what is pinned is the pure rule (`snapshot.test.js`), the sentence builders

@@ -21,6 +21,7 @@
  */
 import { MIXED_CSS, anchor_css, person_css } from "./anchors.js"
 import { conf_of } from "./engine.js"
+import { places_state } from "./snapshot.js"
 import { kind_of, poster_q } from "../../common/utils/media.js"
 
 /** The eight kinds' hues and chromas — one table, chips and grid agree
@@ -305,6 +306,14 @@ export const clock_ts = (fact, clock = "taken", places = null) => {
 	return t != null && t.ts >= 0 ? t.ts : undefined
 }
 
+/** The tree's word, and only the **whole** of it: a walk that stopped
+ * short is not a smaller clock — a partial `places` map would date some
+ * records and call the rest "no date", which is a different claim
+ * (`docs/room.md` §2). Callers hand `clock_ts` this, never `snap.places`
+ * raw. */
+export const tree_of = (snap) =>
+	places_state(snap) === "landed" ? (snap?.places ?? null) : null
+
 /** The rendered slice's own span on one clock — the ramp is relative to
  * what appears, not to the corpus, so a narrowed question re-reads its
  * own years. `undefined` only when nothing rendered is dated at all. */
@@ -312,7 +321,7 @@ export function span_of(snap, ids = [], clock = "taken") {
 	let lo
 	let hi
 	for (const id of ids) {
-		const t = clock_ts(snap?.facts?.get(id), clock, snap?.places)
+		const t = clock_ts(snap?.facts?.get(id), clock, tree_of(snap))
 		if (t == null) continue
 		if (lo == null || t < lo) lo = t
 		if (hi == null || t > hi) hi = t
@@ -373,13 +382,13 @@ export function cell_paint(snap, id, lens, ctx = {}) {
 	const wash = (css) => ({ css, a: ctx.tint ?? TINT_BUILD })
 	switch (lens.type) {
 		case "date": {
-			const ts = clock_ts(fact, ctx.clock ?? "taken", snap.places)
+			const ts = clock_ts(fact, ctx.clock ?? "taken", tree_of(snap))
 			if (ts == null) return { dim: 1, cap: "no date" }
 			const css = date_css(ts, ctx.span)
 			return css ? { ...wash(css), cap: fmt_when(ts) } : { dim: 1, cap: fmt_when(ts) }
 		}
 		case "blank":
-			return clock_ts(fact, ctx.clock ?? "taken", snap.places) == null
+			return clock_ts(fact, ctx.clock ?? "taken", tree_of(snap)) == null
 				? wash(MIXED_CSS)
 				: { dim: 1 }
 		case "kind":

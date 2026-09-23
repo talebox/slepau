@@ -11,6 +11,14 @@
  * wording, and the debounce that keeps a keystroke from becoming a
  * request. Nothing here decides *when* to show a near-miss; that's the
  * component's job (the builder asks `/edge`, the view page never does).
+ *
+ * **One read of a filter** (2026-09-23): `FILTER_KINDS` is the per-kind
+ * table and `read_filter` is the one door — the grammar's own fields, how
+ * a payload normalizes, which part of the snapshot judges it, whether a
+ * `/lanli/members` ask is owed — and every key (`filter_key` for a chip,
+ * `filter_sig` for the question) and every cache rides it. A kind or a
+ * word this build can't read is unreadable, with the box's own sentence
+ * (`UNREADABLE_LINE`), never false and never vacuously true.
  */
 // The network layer, loaded only when a door is actually called: this
 // module runs under plain `node --test` too (`albums.js`'s own precedent),
@@ -309,21 +317,276 @@ export const word_of = (f) =>
 			? String(f.value.seed.value ?? "")
 			: ""
 
-/** A stable key for one filter — chip identity, `{#each}` keying, and
- * the "is this one already in the question" test. The detent is *not*
- * part of it: tuning a chip must not make it a different chip, or it
- * would move out from under the finger that tuned it. */
+// ── one read of a filter — the table every key, cache and judge rides ────
+//
+// A filter arrives in several spellings (`docs/kurji.md`'s wire: a bare
+// word or `{name, min}`, absent keys or empty ones, a bool or the string
+// it was typed as), and every consumer used to read it its own way: the
+// chip key, the question key, the `/lanli/members` cache and the engine's
+// judgement each decoded the payload by hand. Two spellings of one
+// question got two keys, and — worse — two questions got one: a `near`
+// word seed carrying `x:y` and a seed kind named `word:x` carrying `y`
+// both keyed `near:word:x:y`.
+//
+// The read is therefore **one door** and **one table** (`read_filter`,
+// `FILTER_KINDS`): one row per kind the wire carries
+// (`slepau/kurji/src/db/views.rs`'s `Filter`), naming its fields, how the
+// payload normalizes, which part of the snapshot judges it, whether it
+// needs a `/lanli/members` ask, and whether it is a chip's *identity*
+// (the detent aside) or the question's (the detent included). A kind or a
+// word this build can't read is **unreadable, never false and never
+// vacuously true** — the box's own refusal sentence, so the room can say
+// the same thing the door would (`docs/room.md` §3).
+
+/** The box's own sentence for a clause this build can't read — a newer
+ * Talebox's kind, window, clock, seed, detent, or a payload in a shape the
+ * wire never had. `slepau/kurji/src/db/views.rs`'s `Filter::unreadable`
+ * says it verbatim when `resolve_membership` refuses the view, and the
+ * room may never answer a question the box refused (`docs/room.md` §3). */
+export const UNREADABLE_LINE =
+	"Part of this view was written by a newer Talebox — I can't read it from here."
+
+/** What one row of the table answers: the canonical payload, or the one
+ * sentence of a clause nobody here can read. */
+const known = (value) => ({ value })
+const unknown = () => ({ unreadable: UNREADABLE_LINE })
+
+/** One word field, coerced once — and a missing word stays missing, so an
+ * absent name can never key like the empty one it would print as. */
+const word_field = (v) => (v == null ? null : String(v))
+
+/** One date bound: the wire is a non-negative integer or absent. A `""`,
+ * a float or a negative number is not `0` — it is a shape this build
+ * can't read, and silently flooring it would answer a question nobody
+ * asked. */
+const bound = (v) => {
+	if (v == null) return known(null)
+	return typeof v === "number" && Number.isInteger(v) && v >= 0 ? known(v) : unknown()
+}
+
+/** A scored payload: the bare word (untuned) or `{name, min}`. Absent
+ * means `likely` — what the index does when nobody has tuned anything —
+ * and a detent word this build doesn't know is unreadable, never a quiet
+ * fall back to the default (`Detent::Unknown`). */
+const scored = (v) => {
+	if (v == null) return unknown()
+	if (typeof v === "string" || typeof v === "number" || typeof v === "boolean")
+		return known({ name: String(v), min: "likely" })
+	if (Array.isArray(v)) return unknown()
+	const min = v.min ?? null
+	if (min != null && !DETENTS.includes(min)) return unknown()
+	return known({ name: String(v.name ?? ""), min: min ?? "likely" })
+}
+
+/** A date range: `{from, to, within, clock}`, every key decided once —
+ * `{}` is "any date at all" on the taken clock, an empty `to` or `clock`
+ * is unreadable, and the two can never share a key again. */
+const date_range = (v) => {
+	if (v == null) return known({ from: null, to: null, within: null, clock: "taken" })
+	if (typeof v !== "object" || Array.isArray(v)) return unknown()
+	const from = bound(v.from)
+	if (from.unreadable) return from
+	const to = bound(v.to)
+	if (to.unreadable) return to
+	const within = v.within ?? null
+	if (within != null && !WINDOWS.some(([, w]) => w === within)) return unknown()
+	const clock = v.clock ?? null
+	if (clock != null && !CLOCKS.some((c) => c.key === clock)) return unknown()
+	return known({ from: from.value, to: to.value, within, clock: clock ?? "taken" })
+}
+
+/** A `near` clause: a seed this build knows (`word`, `item`, `place` —
+ * anything else is a newer box's) and the optional cut. The seed's own
+ * value is a word, an id or a path; it is carried verbatim. */
+const near = (v) => {
+	if (v == null || typeof v !== "object" || Array.isArray(v)) return unknown()
+	const seed = v.seed
+	if (seed == null || typeof seed !== "object" || Array.isArray(seed)) return unknown()
+	if (!NEAR_SEEDS.includes(seed.type)) return unknown()
+	const threshold = v.threshold ?? null
+	if (threshold != null && !(typeof threshold === "number" && Number.isFinite(threshold)))
+		return unknown()
+	return known({
+			seed: { type: seed.type, value: String(seed.value ?? "") },
+			threshold,
+		})
+}
+
+/** The seed kinds a `near` clause can carry (`near.rs`'s `Seed`). */
+export const NEAR_SEEDS = ["word", "item", "place"]
+
+/**
+ * The per-kind table — **one row per filter kind the wire carries**, in
+ * the wire's own order, and the one place a later cross-language parity
+ * fixture (one vector file of filters and their canonical reads, run by a
+ * Rust test and a JS test) is written against.
+ *
+ * Each row:
+ *
+ * - `type` — the wire's `type` tag, verbatim;
+ * - `fields` — the payload fields the *question* keys, in their own order
+ *   (`filter_sig`); a filter's question is what the engine judges, detent
+ *   and cut included;
+ * - `key_fields` — the subset that names the *chip* (`filter_key`): a
+ *   tuned chip is the chip that was tapped, never a second one;
+ * - `normalize(value)` — the canonical payload, or `{unreadable}`;
+ * - `judges` — which part of the snapshot answers it: `facts` (the
+ *   record's own row), `marks` (the librarian's own scores), `ask` (the
+ *   `/lanli/members` set), `tree` (`facts/places`);
+ * - `needs_ask` — whether a `/lanli/members` ask has to land before it
+ *   can be judged (the settling dimension `snapshot.js`'s `need_sets`
+ *   feeds).
+ */
+export const FILTER_KINDS = [
+	{
+		type: "kind",
+		fields: ["value"],
+		key_fields: ["value"],
+		normalize: (v) => {
+			const w = word_field(v)
+			return w != null && KIND_FACETS.includes(w) ? known(w) : unknown()
+		},
+		judges: "facts",
+		needs_ask: false,
+	},
+	{
+		type: "date_range",
+		fields: ["from", "to", "within", "clock"],
+		key_fields: ["from", "to", "within", "clock"],
+		normalize: date_range,
+		// The record's own row answers `taken` and `created`; only the
+		// `mtime` clock reads the tree, and the engine settles it there.
+		judges: "facts",
+		needs_ask: false,
+	},
+	{
+		type: "arrival",
+		fields: ["value"],
+		key_fields: ["value"],
+		normalize: (v) => {
+			const w = word_field(v)
+			return w != null && ARRIVALS.includes(w) ? known(w) : unknown()
+		},
+		judges: "facts",
+		needs_ask: false,
+	},
+	{
+		type: "batch",
+		fields: ["value"],
+		key_fields: ["value"],
+		normalize: (v) => {
+			const w = word_field(v)
+			return w == null ? unknown() : known(w)
+		},
+		judges: "facts",
+		needs_ask: false,
+	},
+	{ type: "label", fields: ["name", "min"], key_fields: ["name"], normalize: scored, judges: "marks", needs_ask: false },
+	{ type: "person", fields: ["name", "min"], key_fields: ["name"], normalize: scored, judges: "marks", needs_ask: false },
+	{ type: "event", fields: ["name", "min"], key_fields: ["name"], normalize: scored, judges: "marks", needs_ask: false },
+	{ type: "text", fields: ["name", "min"], key_fields: ["name"], normalize: scored, judges: "ask", needs_ask: true },
+	{ type: "shelf", fields: ["name", "min"], key_fields: ["name"], normalize: scored, judges: "marks", needs_ask: false },
+	{
+		type: "machine",
+		fields: ["value"],
+		key_fields: ["value"],
+		normalize: (v) => {
+			const w = word_field(v)
+			return w == null ? unknown() : known(w)
+		},
+		judges: "tree",
+		needs_ask: false,
+	},
+	{
+		type: "counted",
+		fields: ["value"],
+		key_fields: ["value"],
+		// Two faces, one bool: a string `"false"` is not the off face — the
+		// engine's `!!` reads it as on, and the key must say the same thing
+		// the judgement does (`docs/room.md` §3). A missing face is a shape
+		// the wire never had.
+		normalize: (v) => (v == null ? unknown() : known(!!v)),
+		judges: "facts",
+		needs_ask: false,
+	},
+	{ type: "near", fields: ["seed", "threshold"], key_fields: ["seed"], normalize: near, judges: "ask", needs_ask: true },
+]
+
+/** The table by its own type tag — how a type is decided. */
+export const FILTER_KIND = Object.fromEntries(FILTER_KINDS.map((r) => [r.type, r]))
+
+/** A filter's canonical JSON, keys sorted so two spellings of one object
+ * are one key — the encoding under `filter_key`/`filter_sig`. */
+const canon_json = (v) => {
+	if (Array.isArray(v)) return `[${v.map(canon_json).join(",")}]`
+	if (v && typeof v === "object")
+		return `{${Object.keys(v)
+			.sort()
+			.map((k) => `${JSON.stringify(k)}:${canon_json(v[k])}`)
+			.join(",")}}`
+	return JSON.stringify(v ?? null)
+}
+
+/**
+ * One filter, read once: `{type, value}` in canonical form, or
+ * `{unreadable}` — the box's own sentence for a kind, a word, a window, a
+ * clock, a seed or a detent this build doesn't speak. **Never a throw**: a
+ * null filter, a string where an object belongs, a group that isn't a
+ * list — all of it is a read, and this is where the shape is decided
+ * (`docs/room.md` §3). Pure. */
+export const read_filter = (f) => {
+	const type = f?.type
+	if (typeof type !== "string") return { type: null, unreadable: UNREADABLE_LINE }
+	const row = FILTER_KIND[type]
+	if (!row) return { type, unreadable: UNREADABLE_LINE }
+	const value = row.normalize(f?.value)
+	return value.unreadable ? { type, unreadable: value.unreadable } : { type: row.type, value: value.value }
+}
+
+/** The canonical filter, or `null` when it can't be read. */
+export const normalize_filter = (f) => {
+	const read = read_filter(f)
+	return read.unreadable ? null : read
+}
+
+/** Why this filter can't be answered, or `null` when it can — the one
+ * place a surface reaches for the box's sentence. */
+export const filter_unreadable = (f) => read_filter(f).unreadable ?? null
+
+/** The canonical JSON under one key — `fields` picked off the canonical
+ * payload, in the row's own order. */
+const encode = (read, fields) => {
+	const v = read.value ?? null
+	const value =
+		fields.length === 1 && fields[0] === "value"
+			? v
+			: Object.fromEntries(fields.map((field) => [field, v?.[field] ?? null]))
+	return `${read.type}\u0000${canon_json({ type: read.type, value })}`
+}
+
+/**
+ * A stable key for one filter — chip identity, `{#each}` keying, the
+ * `/lanli/members` cache key and the "is this one already in the
+ * question" test. The detent is **not** part of it (tuning a chip must
+ * not move it out from under the finger that tuned it), and neither is a
+ * `near` cut — the ask is one per word, the cut slides locally. Two
+ * filters key alike exactly when they are the same chip; an unreadable
+ * one keys by what it literally says, so no two questions ever share an
+ * answer. */
 export const filter_key = (f) => {
-	if (!f?.type) return "filter"
-	if (f.type === "date_range") {
-		const v = f.value ?? {}
-		return `date_range:${v.within ?? ""}:${v.from ?? ""}:${v.to ?? ""}:${v.clock ?? ""}`
-	}
-	if (f.type === "near") {
-		const seed = f.value?.seed ?? {}
-		return `near:${seed.type ?? ""}:${seed.value ?? ""}`
-	}
-	return `${f.type}:${filter_name(f)}`
+	const read = read_filter(f)
+	if (read.unreadable) return `unreadable\u0000${canon_json(f ?? null)}`
+	const row = FILTER_KIND[read.type]
+	return encode(read, row.key_fields)
+}
+
+/** The question's own identity for one filter — every field the engine
+ * reads, the detent and the cut included (`engine.js`'s `question_key`).
+ * Two filters are one question exactly when this agrees. */
+export const filter_sig = (f) => {
+	const read = read_filter(f)
+	if (read.unreadable) return `unreadable\u0000${canon_json(f ?? null)}`
+	return encode(read, FILTER_KIND[read.type].fields)
 }
 
 /** Two filters are the same question when they ask the same thing of the
@@ -400,6 +663,41 @@ export const detent_word = (f) => filter_min(f) ?? "likely"
 
 // ── membership editing — the builder's one job ────────────────────────────
 
+/** One group, always a list: the wire holds three lists of filters
+ * (`Membership`), and a shape that isn't one — a string where a group
+ * belongs, an object where a list does — is an **empty group**, never a
+ * crash and never a filter quietly skipped into a different meaning
+ * (`docs/room.md` §3's guards). */
+export const group_list = (membership, group) =>
+	Array.isArray(membership?.[group]) ? membership[group] : []
+
+/** One folder list, always a list of strings: the tree paths a question
+ * unions (`folders`) or subtracts (`folders_out`). A non-list is an empty
+ * list, and a path is never nothing but slashes (`trim_folder`). */
+export const folder_list = (membership, key = "folders") =>
+	(Array.isArray(membership?.[key]) ? membership[key] : []).map(trim_folder).filter(Boolean)
+
+/** A tree path without its trailing slashes — one reader, so the union,
+ * the subtraction and the walk all compare the same word. */
+export const trim_folder = (p) => String(p ?? "").replace(/\/+$/, "")
+
+/** The membership as the room reads it: three groups and two folder
+ * lists, each always a list. Filters are left whole — `read_filter` is
+ * what decides whether one can be read at all. */
+export const normalize_membership = (m) => ({
+	all_of: group_list(m, "all_of"),
+	any_of: group_list(m, "any_of"),
+	none_of: group_list(m, "none_of"),
+	folders: folder_list(m, "folders"),
+	folders_out: folder_list(m, "folders_out"),
+})
+
+/** One side of a fence, always a list of ids: a fence's `out`/`in` the
+ * wire has, whatever shape it arrived in (`apply_fence`, the sweep's own
+ * exclusion). `[]` for anything that isn't a list — an id set is not a
+ * string to iterate character by character. */
+export const fence_ids = (fence, side = "out") => (Array.isArray(fence?.[side]) ? fence[side] : [])
+
 export const empty_membership = () => ({ all_of: [], any_of: [], none_of: [], folders: [] })
 
 /** The totally-empty shape means "everything" (`docs/kurji.md`'s settled
@@ -408,23 +706,25 @@ export const empty_membership = () => ({ all_of: [], any_of: [], none_of: [], fo
  * `folders_out` counts as said too: a question that subtracts a folder
  * is not showing everything (`docs/room.md` §5's subtractive twin). */
 export const is_blank_membership = (m) =>
-	GROUPS.every((g) => !(m?.[g]?.length)) && !m?.folders?.length && !m?.folders_out?.length
+	GROUPS.every((g) => !group_list(m, g).length) &&
+	!folder_list(m, "folders").length &&
+	!folder_list(m, "folders_out").length
 
 export const add_filter = (membership, group, filter) => ({
 	...membership,
-	[group]: [...(membership[group] || []), filter],
+	[group]: [...group_list(membership, group), filter],
 })
 
 export const remove_filter = (membership, group, index) => ({
 	...membership,
-	[group]: (membership[group] || []).filter((_, i) => i !== index),
+	[group]: group_list(membership, group).filter((_, i) => i !== index),
 })
 
 /** Every filter in a membership, all three groups, with where it sits —
  * `filters_of`'s shape, plus the address an edit needs. */
 export const filters_of = (membership) =>
 	GROUPS.flatMap((group) =>
-		(membership?.[group] ?? []).map((filter, index) => ({ group, index, filter })),
+		group_list(membership, group).map((filter, index) => ({ group, index, filter })),
 	)
 
 /** Where a filter already sits, or `undefined`. Matches on the question,
@@ -464,7 +764,7 @@ export const is_choice_dimension = (d) => !CONDITION_DIMENSIONS.includes(d)
  */
 export const or_mode = (membership, dimension) => {
 	if (!is_choice_dimension(dimension)) return false
-	const any = membership?.any_of ?? []
+	const any = group_list(membership, "any_of")
 	return any.length > 0 && any.every((f) => dimension_of(f) === dimension)
 }
 
@@ -477,7 +777,7 @@ export const group_for = (membership, filter) => {
 	const mine = filters_in(membership, dim)
 	if (!mine.length) return "all_of"
 	if (or_mode(membership, dim)) return "any_of"
-	const any = membership?.any_of ?? []
+	const any = group_list(membership, "any_of")
 	return any.length ? "all_of" : "any_of"
 }
 
@@ -507,7 +807,7 @@ export const toggle_filter = (membership, filter) => {
 		let next = membership
 		for (const m of moving.slice().reverse())
 			next = remove_filter(next, m.group, m.index)
-		next = { ...next, any_of: [...(next.any_of ?? []), ...moving.map((m) => m.filter)] }
+		next = { ...next, any_of: [...group_list(next, "any_of"), ...moving.map((m) => m.filter)] }
 		return add_filter(next, "any_of", filter)
 	}
 	return add_filter(membership, group, filter)
@@ -534,7 +834,7 @@ export const swap_filter = (membership, at, filter) => {
 /** The one date filter a strips-shaped question carries, if any — the
  * When strip edits this and nothing else. */
 export const date_filter_of = (membership) =>
-	filters_of(membership).find(({ filter }) => filter.type === "date_range")
+	filters_of(membership).find(({ filter }) => filter?.type === "date_range")
 
 /** Which clock the question is asking on. A date filter's own clock wins;
  * then the caller's `fallback` — the record's own `clock` field when
@@ -577,26 +877,26 @@ export const can_order_closest = (membership) =>
 	)
 
 export const add_folder = (membership, path) =>
-	!path || membership.folders?.includes(path)
+	!path || folder_list(membership, "folders").includes(path)
 		? membership
-		: { ...membership, folders: [...(membership.folders || []), path] }
+		: { ...membership, folders: [...folder_list(membership, "folders"), path] }
 
 export const remove_folder = (membership, path) => ({
 	...membership,
-	folders: (membership.folders || []).filter((p) => p !== path),
+	folders: folder_list(membership, "folders").filter((p) => p !== path),
 })
 
 /** `folders`' subtractive twin (`docs/room.md` §5): a real tree path
  * whose records leave the view whatever else says they're in — the
  * resolve readout's × writes this. Same shape, same manners. */
 export const add_folder_out = (membership, path) =>
-	!path || membership.folders_out?.includes(path)
+	!path || folder_list(membership, "folders_out").includes(path)
 		? membership
-		: { ...membership, folders_out: [...(membership.folders_out || []), path] }
+		: { ...membership, folders_out: [...folder_list(membership, "folders_out"), path] }
 
 export const remove_folder_out = (membership, path) => ({
 	...membership,
-	folders_out: (membership.folders_out || []).filter((p) => p !== path),
+	folders_out: folder_list(membership, "folders_out").filter((p) => p !== path),
 })
 
 // ── layout — a spec, not a place ──────────────────────────────────────────
@@ -671,7 +971,9 @@ export const kind_word = (k) => KIND_PLURAL[k] ?? k
  * `{filter, count}` shape, same rendering, one fewer round trip each.
  */
 export const inventory_line = (filter, count) => {
-	const n = count_word(count)
+	// `null` is "a settling sweep's number": the row keeps its shape and
+	// says `…` rather than a count nothing answered (`docs/room.md` §6).
+	const n = count == null ? "…" : count_word(count)
 	const name = filter_name(filter)
 	switch (filter?.type) {
 		case "kind":
@@ -873,7 +1175,7 @@ export const fence_refusals = (result) => (result?.refused ?? []).map((r) => r.w
  */
 export const apply_fence = (ids, fence) => {
 	if (!ids || !fence) return ids
-	const out = new Set(fence.out ?? [])
+	const out = new Set(fence_ids(fence, "out"))
 	return out.size ? ids.filter((id) => !out.has(id)) : ids
 }
 
@@ -1242,71 +1544,6 @@ export const fence_view = async (id, verbs = {}) => {
 export const edge_of = async (id) => {
 	const { fetchE } = await net()
 	return fetchE(`/kurji/views/${id}/edge`).then((v) => v.json())
-}
-
-/** At most this many chips one counts request may price — the door's own
- * `MAX_CANDIDATES` (`slepau/kurji/src/views.rs`). A rail is sixty. */
-export const MAX_CANDIDATES = 256
-
-/** At most this many records one `ids_for` may name — the door's own
- * `MAX_CANDIDATE_IDS` (`slepau/kurji/src/db/views.rs`), past which it is
- * a `400`. A page is ninety-six. */
-export const MAX_IDS_FOR = 1000
-
-/**
- * `POST /kurji/views/counts` — **the door the whole feel depends on**
- * (item 6). One request, one pass: every candidate filter's count *given
- * the rest of the question*, the `add` it would bring, what each clock
- * costs, and the When strip's shape.
- *
- * It reads and never writes — the builder it replaced PATCHed the real
- * view once per candidate, eight spine writes to read seven counts, which
- * is why a rail of sixty chips was never going to work. `quiet` because
- * a POST that is really a read must not put a notification in anyone's
- * face when it can't be answered; the rail says so itself.
- *
- * `counts` comes back **in request order, index for index** — that, and
- * not a match on the echoed filter, is how a caller reads it back: the
- * server writes absent fields out of a filter, so what it echoes is not
- * byte-for-byte what was sent.
- */
-export const view_counts = async ({ membership, candidates, buckets, ids_for }) => {
-	const { fetchJson } = await net()
-	return fetchJson("/kurji/views/counts", {
-		quiet: true,
-		body: {
-			membership,
-			candidates: (candidates ?? []).slice(0, MAX_CANDIDATES),
-			...(buckets ? { buckets } : {}),
-			...(ids_for
-				? { ids_for: { filter: ids_for.filter, of: (ids_for.of ?? []).slice(0, MAX_IDS_FOR) } }
-				: {}),
-		},
-	}).then((v) => v.json())
-}
-
-/**
- * **What a chip would paint** (item 7's first half). `ids_for` names one
- * candidate and the records the grid is holding; the answer's `ids` is
- * exactly what that chip's `count` counts, collected in the same pass as
- * the number, so a paint can never disagree with its own pill.
- *
- * Three rules, all of them the difference between a lens and a lie:
- *
- * - **`null` is "couldn't ask"**, and the caller paints *nothing* — an
- *   empty set drawn as a paint reads as "none of these", which is a
- *   different claim.
- * - **Paint from `ids`, never `add`.** With `of` set to the page, `add`
- *   is empty by construction: what a chip would *add* is off that page,
- *   always.
- * - **Match the row by its filter, never by index.** A candidate that
- *   wasn't in `candidates` is priced anyway and its row is *appended*,
- *   so `counts` can be one longer than the rail.
- */
-export const ids_painted = (counts, filter) => {
-	const row = counts?.ids
-	if (!row || !same_filter(row.filter, filter)) return undefined
-	return Array.isArray(row.ids) ? new Set(row.ids) : undefined
 }
 
 /**

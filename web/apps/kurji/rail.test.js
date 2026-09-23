@@ -21,6 +21,8 @@ import {
 	pin,
 	resolve_rows,
 	sentence_of,
+	settling_line,
+	settling_note,
 	slab_bar,
 	strips_cold,
 	strips_from,
@@ -32,9 +34,11 @@ import {
 import { offer, q_key, sweep } from "./engine.js"
 import {
 	KIND_FACETS,
+	UNREADABLE_LINE,
 	empty_membership,
 	filter_key,
 	filter_label,
+	date_filter_of,
 	make_filter,
 	near_word,
 	set_date_filter,
@@ -319,6 +323,17 @@ test("what has no honest local set paints nothing at all — never an empty clai
 
 test("the resolve readout is null until the tree answers", () => {
 	assert.equal(resolve_rows(snap_of(), "dog"), null)
+	// a walk that stopped short is not a smaller tree — the readout waits
+	// for the whole of it, however many rows landed (`docs/room.md` §2)
+	const half = {
+		...snap_of({ places: PLACES }),
+		sources: {
+			facts: { state: "landed", why: "" },
+			places: { state: "partial", why: "429 slow down" },
+			marks: { state: "landed", why: "" },
+		},
+	}
+	assert.equal(resolve_rows(half, "dog"), null)
 })
 
 test("a word resolves to the folders its members live in, biggest first", () => {
@@ -705,6 +720,64 @@ test("a bar of nothing is empty rather than a row of zero-width slabs", () => {
 	})
 })
 
+test("a partial facts walk blanks every chip and the folded bars", () => {
+	const snap = snap_of({ places: PLACES })
+	const half = {
+		...snap,
+		sources: {
+			facts: { state: "partial", why: "429 slow down" },
+			places: { state: "landed", why: "" },
+			marks: { state: "landed", why: "" },
+		},
+	}
+	const sw = sweep(half, Q())
+	assert.deepEqual(sw.settling, ["facts"], "the library itself is half pulled")
+	const strips = strips_from(sw, offer(half), Q(), {}, half)
+	const kind = strips.find((s) => s.key === "kind")
+	assert.deepEqual(
+		kind.chips.map((c) => c.n),
+		kind.chips.map(() => null),
+		"no chip prints a number counted over half a library",
+	)
+	const people = strips.find((s) => s.key === "people")
+	assert.deepEqual(people.bar.slabs, [], "and no folded bar stands behind a share it can't count")
+	// A chosen filter's detent row is a number like any other: it waits too.
+	const chosen = strips.find((s) => s.key === "kind")
+	assert.deepEqual(chosen.chips.map((c) => c.settling), chosen.chips.map(() => true))
+	const dog = Q({ membership: toggle_filter(empty_membership(), make_filter("label", "dog")) })
+	const tuned = strips_from(sweep(half, dog), offer(half), dog, {}, half).find((s) => s.key === "places")
+	assert.equal(tuned.tuning.settling, true, "a tuning row's numbers wait with the library")
+})
+
+test("a group with an entry that isn't a filter is a shape, never a crash", () => {
+	const m = { all_of: ["dog", null], none_of: [null], folders: null }
+	const snap = snap_of({ places: PLACES })
+	assert.doesNotThrow(() => sentence_of(m, filter_label))
+	assert.doesNotThrow(() => date_filter_of(m))
+	assert.equal(date_filter_of(m), undefined)
+	assert.doesNotThrow(() => strips_from(sweep(snap, Q({ membership: m })), offer(snap), Q({ membership: m }), {}, snap))
+	assert.doesNotThrow(() => head_of({ name: "library" }, Q({ membership: m }), 1))
+})
+
+test("a sweep in the wrong shape reads as a wait, never a crash or a zero", () => {
+	const snap = snap_of()
+	const q = Q()
+	assert.doesNotThrow(() => strips_from({}, offer(snap), q, {}, snap))
+	const strips = strips_from({}, offer(snap), q, {}, snap)
+	for (const s of strips)
+		for (const c of s.chips ?? []) {
+			if (c.bare) continue // the When presets and blank slots carry no number
+			assert.equal(c.n, null, `${s.key} chip reads …`)
+			assert.equal(c.settling, true)
+		}
+	assert.equal(count_line({ sweep: {}, snap, offer: null, blank: false }), "…")
+	assert.equal(count_line({ sweep: { settling: 5, spread: 5 }, snap, offer: null, blank: false }), "…")
+	assert.equal(count_line({ sweep: {}, snap, offer: null, blank: true }), "…")
+	assert.equal(count_line({ sweep: { settling: 5 }, snap, offer: null, blank: true }), "…")
+	assert.doesNotThrow(() => offer(null))
+	assert.deepEqual(offer(null), { vocabulary: [], machines: [], people: [] })
+})
+
 // ── the When strip's shape ───────────────────────────────────────────────
 
 const hist = { clock: "taken", from: 1_000_000, to: 2_000_000, buckets: [1, 2, 3] }
@@ -831,17 +904,76 @@ test("a place count the tree can't answer is a `…`, not a zero", () => {
 	assert.match(line, /· … places ·/, `the places count says it can't read rather than 0: ${line}`)
 })
 
-test("a settling dimension is a `…` on both heads, never a count that would move", () => {
+test("a settling dimension is a `…` on both heads, and takes every clause with it", () => {
 	const snap = snap_of()
 	// The mtime clock with no tree on hand dates nothing: the total is a
-	// lower bound, so it is a `…` (the shelf's cards say the same).
+	// superset, so it is a `…` — and so is every clause counted off the
+	// same sweep (the shelf's cards say the same).
 	const settling = Q({ clock: "mtime" })
 	const line = count_line({ sweep: sweep(snap, settling), snap, offer: offer(snap), blank: false })
-	assert.match(line, /^… of 5 · /, `the count waits on the tree: ${line}`)
-	assert.match(
+	assert.equal(
+		line,
+		"… of … · … places · … added by hand · … undated",
+		`no number may come from a settling sweep: ${line}`,
+	)
+	assert.equal(
 		count_line({ sweep: sweep(snap, settling), snap, offer: offer(snap), blank: true }),
-		/^… things · /,
-		"and the blank question's own count waits too",
+		"… things · … about “dog” · … with anna · … about “finances/receipts”",
+		"and the blank question's own count and inventory wait too",
+	)
+})
+
+test("a partial facts pull is not `of N` the whole library", () => {
+	const snap = snap_of({ places: PLACES })
+	const half = {
+		...snap,
+		sources: {
+			facts: { state: "partial", why: "Couldn't finish loading the library. 429 slow down" },
+			places: { state: "landed", why: "" },
+			marks: { state: "landed", why: "" },
+		},
+	}
+	const out = sweep(half, Q())
+	assert.deepEqual(out.settling, ["facts"], "the question's numbers are a superset")
+	const line = count_line({ sweep: out, snap: half, offer: offer(half), blank: false })
+	assert.match(line, /^… of … · … places/, `the denominator says it can't count the whole library: ${line}`)
+	assert.equal(out.why.facts, "Couldn't finish loading the library. 429 slow down")
+})
+
+test("a failed marks read reads as `…` in the strips and the inventory, never a zero", () => {
+	const snap = snap_of({ places: PLACES })
+	const dry = {
+		...snap,
+		marks: new Map(),
+		colours: new Map(),
+		sources: {
+			facts: { state: "landed", why: "" },
+			places: { state: "landed", why: "" },
+			marks: { state: "failed", why: "Couldn't read the librarian's words. 502 bad gateway" },
+		},
+	}
+	const sw = sweep(dry, Q({ membership: M({ all_of: [make_filter("shelf", "keep")] }) }))
+	assert.deepEqual(sw.settling, ["shelf"], "a marks-judged clause is unanswerable")
+	assert.equal(sw.why.shelf, "Couldn't read the librarian's words. 502 bad gateway")
+	const line = count_line({
+		sweep: sweep(dry, Q()),
+		snap: dry,
+		offer: offer(dry),
+		blank: true,
+	})
+	assert.equal(
+		line,
+		"5 things · … about the librarian's words",
+		"an empty vocabulary is never drawn as 'no words'",
+	)
+	const strips = strips_from(sweep(dry, Q()), offer(dry), Q(), {}, dry)
+	const people = strips.find((s) => s.key === "people")
+	assert.equal(people.legend, "… named", "the legend doesn't claim nobody is named")
+	const shelf = strips.find((s) => s.key === "shelf")
+	assert.deepEqual(
+		shelf.chips.map((c) => c.n),
+		[null, null, null],
+		"every shelf chip reads `…`, never a confident 0",
 	)
 })
 
@@ -911,4 +1043,54 @@ test("a saved view whose question has drifted says so — the home view included
 	// A rename rides the record: the line wears whatever the view is called
 	// now, never a hardcoded word.
 	assert.equal(head_of({ name: "all of it" }, narrowed, 3, true), "all of it · narrowed — not saved · 3")
+})
+
+test("a settling sweep's count is a `…` on the head line, never a number", () => {
+	const v = { name: "library" }
+	assert.equal(head_of(v, Q(), null), "everything · …")
+	assert.equal(
+		head_of(v, Q({ q: "guitar" }), null, true, 1),
+		"library · narrowed — not saved · … · 1 kept out",
+	)
+	assert.equal(head_of(null, Q({ q: "guitar" }), null), "everything · “guitar” · …", "the `+` scratch too")
+})
+
+// ── waiting vs failed must not read alike (docs/room.md §6) ─────────────
+
+test("the settling pill says a wait while it is one, and the box's own sentence when it isn't", () => {
+	assert.equal(settling_line([]), "")
+	assert.equal(settling_line(["text"]), "Still asking — words — nothing left out meanwhile.")
+	assert.equal(
+		settling_line(["text", "machine"]),
+		"Still asking — words · machines — nothing left out meanwhile.",
+	)
+	assert.equal(
+		settling_line(["marks"]),
+		"Still asking — the librarian — nothing left out meanwhile.",
+		"K6: the line names what is actually being asked",
+	)
+	assert.equal(
+		settling_line(["text"], { text: "429 slow down" }),
+		"429 slow down",
+		"a refusal is not a wait",
+	)
+	assert.equal(
+		settling_line(["text", "marks"], { marks: UNREADABLE_LINE }),
+		UNREADABLE_LINE,
+		"waiting beside a failure still says the failure — one sentence, once",
+	)
+	assert.equal(
+		settling_line(["text", "near"], { near: "429 slow down", text: "429 slow down" }),
+		"429 slow down",
+		"the same sentence twice is said once",
+	)
+})
+
+test("the build note names what is settling while it waits, and the sentence when it can't", () => {
+	assert.equal(settling_note([]), "")
+	assert.equal(settling_note(["text", "machine"]), "still settling: words · machines")
+	assert.equal(settling_note(["near"]), "still settling: similar")
+	assert.equal(settling_line(["near"]), "Still asking — similar — nothing left out meanwhile.")
+	assert.equal(settling_note(["facts"], { facts: "429 slow down" }), "429 slow down")
+	assert.notEqual(settling_note(["near"]), settling_note(["near"], { near: "429 slow down" }))
 })

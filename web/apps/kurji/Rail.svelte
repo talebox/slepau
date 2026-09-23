@@ -48,6 +48,7 @@
 	import Media from "./Media.svelte";
 	import { person_hues, word_colours, word_css } from "./anchors";
 	import { poster_q } from "@utils/media";
+	import { source_refusal } from "./snapshot";
 	import {
 		BUCKETS,
 		KIND_HUE,
@@ -139,8 +140,10 @@
 	let open = { people: false, places: false };
 	let hovered = {};
 	/** The resolve readout: `{word, rows}` — rows `null` until the tree
-	 * answers. Floats outside the drawer's flow. */
+	 * answers, with the door's own sentence beside an answer that never
+	 * came (`resolve_for_note`). Floats outside the drawer's flow. */
 	let resolve_for = null;
+	let resolve_for_note = "";
 
 	$: membership = question?.membership ?? empty_membership();
 	$: q = question?.q ?? "";
@@ -408,6 +411,7 @@
 		if (resolve) {
 			const word = filter_name(chip.filter);
 			resolve_for = { word, rows: resolve_rows(snap, word) };
+			resolve_for_note = source_refusal(snap, "places");
 		}
 	}
 	const chip_leave = (back) => () => {
@@ -423,7 +427,10 @@
 	const slab_in = (k, lens_of) => (s) => {
 		hovered = { ...hovered, [k]: s };
 		on_lens(lens_of(s));
-		if (k === "places") resolve_for = { word: s.word, rows: resolve_rows(snap, s.word) };
+		if (k === "places") {
+			resolve_for = { word: s.word, rows: resolve_rows(snap, s.word) };
+			resolve_for_note = source_refusal(snap, "places");
+		}
 	};
 	const slab_out = (k, back) => () => {
 		hovered = { ...hovered, [k]: undefined };
@@ -928,7 +935,10 @@
 			{/if}
 		</div>
 		{#if !resolve_for.rows}
-			<small class="resolve-foot">the tree hasn't answered yet</small>
+			<!-- A walk that stopped short says the box's own sentence; a walk
+			     that is simply still out says it is waiting (`docs/room.md`
+			     §2 — a failure must not read as a wait) -->
+			<small class="resolve-foot">{resolve_for_note || "the tree hasn't answered yet"}</small>
 		{:else}
 			{#each resolve_for.rows.slice(0, 14) as r (r.path)}
 				{@const dropped = (membership.folders_out ?? []).includes(r.path)}

@@ -24,6 +24,7 @@ import {
 	prime,
 	pull_open,
 	pull_state,
+	same_corpus,
 } from "./snapshot"
 
 export const editing_id$ = writable()
@@ -109,14 +110,23 @@ const publish_pull = () =>
 /**
  * Pull the whole snapshot (facts → marks → places), progressively: facts
  * pages land on `snap$` as they fold when nothing is on screen yet, so
- * first paint doesn't wait for the last page. A re-pull keeps the landed
- * member sets — stale beats blank, and the next ask refreshes them.
+ * first paint doesn't wait for the last page.
+ *
+ * **A fresh pull is a fresh corpus** (`docs/room.md` §2): the landed snap
+ * is adopted as it came — no old word-sets ride over it, because they
+ * were answered against a library this pull may have changed; the
+ * settling loop re-asks the question's own words. The pages of a pull
+ * never prime the cache, so an ask in flight is never handed a
+ * half-pulled snapshot, and **the token is re-checked after every
+ * await** — a pull the room stopped waiting for must not land, neither
+ * its facts nor its places, over the one that replaced it.
  *
  * A failed pull leaves `snap$` alone, says so on `pull$` and **does not
  * latch**; neither does one that never settles — past `PULL_DEADLINE_MS`
  * the room stops waiting on it (the sentence is `PULL_TIMEOUT_LINE`) and
- * the next ask may pull. A late answer still lands when it is still the
- * current pull.
+ * the next ask may pull. A partial library is not a failure: it lands
+ * with `sources.facts: partial` and its own sentence, and `pull_state`
+ * says `ready`.
  */
 export async function pull_snapshot() {
 	const started = Date.now()
@@ -135,15 +145,28 @@ export async function pull_snapshot() {
 	}, PULL_DEADLINE_MS)
 	try {
 		const old = get(snap$)
-		let snap = await load_snapshot((partial) => {
+		const fresh = await load_snapshot((partial) => {
 			if (n !== pull_n || old) return
 			snap$.set(partial)
 			publish_pull()
 		})
 		if (n !== pull_n) return
-		if (old?.sets?.size) snap = prime({ ...snap, sets: old.sets })
-		snap$.set(snap)
-		snap$.set(await load_places(snap))
+		snap$.set(prime(fresh))
+		const placed = await load_places(fresh)
+		if (n !== pull_n) return
+		// The places walk is a long await: a `/lanli/members` answer may
+		// have landed on this very corpus while it ran, and `placed` shares
+		// the same `facts`/`marks` maps — so its landed sets ride along
+		// (`docs/room.md` §2). A cache that has moved to another corpus is
+		// not this snapshot's to keep.
+		const live = cached()
+		snap$.set(
+			prime(
+				live && live.sets?.size && same_corpus(live, fresh)
+					? { ...placed, sets: live.sets }
+					: placed,
+			),
+		)
 	} catch (err) {
 		console.error("snapshot", err)
 		if (n !== pull_n) return

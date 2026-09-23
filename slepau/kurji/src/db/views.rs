@@ -71,6 +71,20 @@ pub struct View {
 	/// as [`Order::Newest`], which is what it always was.
 	#[serde(default)]
 	pub order: Order,
+	/// Which clock the question reads **when its membership names none** —
+	/// the record's half of `docs/room.md` §3's
+	/// `question = {membership, q, clock, order, layout}`. A date range
+	/// carries its own clock ([`Filter::DateRange`]) and that one wins
+	/// where it exists; this is the fallback a When-clock pick with no date
+	/// filter needs, so a choice that changes the reading — the
+	/// histogram's clock, the undated counts, the display order — is in the
+	/// record instead of resetting on reload. Never a filter: it resolves
+	/// nothing and changes no membership.
+	///
+	/// `#[serde(default)]` is [`Clock::Taken`], which is what every view
+	/// meant before the field existed.
+	#[serde(default)]
+	pub clock: Clock,
 	#[serde(default)]
 	pub fence: Fence,
 	/// The **edit generation**: how many times this view has been written,
@@ -132,6 +146,28 @@ impl View {
 			other => other,
 		}
 	}
+}
+
+/// What one `PATCH` asks the store to change — every field optional
+/// (absent leaves the record's own), carried as one value so the version
+/// guard and the fields it guards can't drift apart. The door's
+/// `ViewEdit` body maps straight onto it.
+#[derive(Default, Clone, Debug)]
+pub struct Edit {
+	/// The [`View::edits`] the question was written from. `Some(gen)`
+	/// refuses the whole write when the view has moved since —
+	/// [`VIEW_MOVED`], answered `409` by the door, the fence's own shape
+	/// ([`DB::fence_commit`]). `None` is an older client's PATCH, and means
+	/// exactly what every PATCH meant before the field existed:
+	/// last-writer-wins, making no claim about what the writer holds.
+	pub at: Option<u64>,
+	pub name: Option<String>,
+	pub membership: Option<Membership>,
+	pub layout: Option<Layout>,
+	pub order: Option<Order>,
+	/// The question's clock, when its membership names none
+	/// ([`View::clock`]).
+	pub clock: Option<Clock>,
 }
 
 /// A query over the whole corpus: `all of / any of / none of` groups of
@@ -2536,6 +2572,7 @@ impl DB {
 				name: NameScheme::Given,
 			},
 			order: Order::default(),
+			clock: Clock::default(),
 			fence: Fence::default(),
 			edits: 0,
 			created: get_secs(),
@@ -2578,6 +2615,7 @@ impl DB {
 				membership,
 				layout,
 				order: Order::default(),
+				clock: Clock::default(),
 				fence: Fence::default(),
 				edits: 0,
 				created: get_secs(),
@@ -2731,6 +2769,9 @@ impl DB {
 		self.views.get(&id).filter(|v| v.owner == owner).cloned()
 	}
 
+	/// The blank-clock mint — [`DB::create_view_with_clock`] with
+	/// [`Clock::default`]: what the home view, the starter set and every
+	/// test want. The door's own mint is the clocked one (`views_post`).
 	pub fn create_view(
 		&mut self,
 		owner: String,
@@ -2739,6 +2780,24 @@ impl DB {
 		layout: Layout,
 		order: Order,
 	) -> View {
+		self.create_view_with_clock(owner, name, membership, layout, order, Clock::default())
+	}
+
+	/// [`DB::create_view`] with the question's clock named — the door's own
+	/// mint (`views_post`): a `+` scratch may read a clock no date filter
+	/// names, and that choice has to be in the record or it resets on
+	/// reload (the audit's item 4b). The plain [`DB::create_view`] is this
+	/// with [`Clock::default`], which is what every other mint wants — the
+	/// home view, the starter set, every test.
+	pub fn create_view_with_clock(
+		&mut self,
+		owner: String,
+		name: String,
+		membership: Membership,
+		layout: Layout,
+		order: Order,
+		clock: Clock,
+	) -> View {
 		let view = View {
 			id: self.new_view_id(),
 			name,
@@ -2746,6 +2805,7 @@ impl DB {
 			membership,
 			layout,
 			order,
+			clock,
 			fence: Fence::default(),
 			edits: 0,
 			created: get_secs(),
@@ -2755,32 +2815,38 @@ impl DB {
 		self.persist_view(&view)
 	}
 
-	/// Edits membership/layout/order/name — `None` leaves a field
-	/// untouched. Errors name the door a stranger or a typo actually hit,
-	/// never leaking whether someone else's id exists.
+	/// Edits membership/layout/order/clock/name — `None` leaves a field
+	/// untouched. A write written from a question the view has moved past
+	/// is refused **before anything is written** (`VIEW_MOVED`, the fence's
+	/// own `at`), so a stale `PATCH` can never replace a newer question.
+	/// Errors name the door a stranger or a typo actually hit, never
+	/// leaking whether someone else's id exists.
 	pub fn edit_view(
 		&mut self,
 		id: ViewId,
 		owner: &str,
-		name: Option<String>,
-		membership: Option<Membership>,
-		layout: Option<Layout>,
-		order: Option<Order>,
+		edit: Edit,
 	) -> Result<View, String> {
 		let mut view = self
 			.get_view(id, owner)
 			.ok_or_else(|| "No view like that — it may have been deleted.".to_string())?;
-		if let Some(name) = name {
+		if edit.at.is_some_and(|at| at != view.edits) {
+			return Err(VIEW_MOVED.into());
+		}
+		if let Some(name) = edit.name {
 			view.name = name;
 		}
-		if let Some(membership) = membership {
+		if let Some(membership) = edit.membership {
 			view.membership = membership;
 		}
-		if let Some(layout) = layout {
+		if let Some(layout) = edit.layout {
 			view.layout = layout;
 		}
-		if let Some(order) = order {
+		if let Some(order) = edit.order {
 			view.order = order;
+		}
+		if let Some(clock) = edit.clock {
+			view.clock = clock;
 		}
 		Ok(self.persist_view(&view))
 	}
@@ -4714,6 +4780,23 @@ mod tests {
 		});
 		let view: View = serde_json::from_value(old).expect("an old view blob loads");
 		assert!(!view.root, "absent means false: no blob gains a home view");
+		assert_eq!(
+			view.clock,
+			Clock::Taken,
+			"absent clock means taken, what every view meant before the field"
+		);
+		// …and a blob that names one keeps it.
+		let named = serde_json::json!({
+			"id": "babab_dabab_babab_dabab",
+			"name": "mine",
+			"owner": "john",
+			"membership": {},
+			"layout": {"shape": "flat", "name": "given"},
+			"created": 7,
+			"clock": "mtime",
+		});
+		let named: View = serde_json::from_value(named).expect("a clocked view blob loads");
+		assert_eq!(named.clock, Clock::Mtime);
 
 		let mut db = test_db();
 		let home = db
@@ -4746,8 +4829,11 @@ mod tests {
 		);
 		assert!(db.get_view(view.id, "mallory").is_none());
 		assert!(
-			db.edit_view(view.id, "mallory", Some("stolen".into()), None, None, None)
-				.is_err()
+			db.edit_view(view.id, "mallory", Edit {
+				name: Some("stolen".into()),
+				..Default::default()
+			})
+			.is_err()
 		);
 		assert!(db.delete_view(view.id, "mallory").is_err());
 		assert!(
@@ -4773,22 +4859,127 @@ mod tests {
 		);
 		assert!(!view.starter);
 		let edited = db
-			.edit_view(
-				view.id,
-				"john",
-				Some("quicker".into()),
-				Some(Membership {
+			.edit_view(view.id, "john", Edit {
+				name: Some("quicker".into()),
+				membership: Some(Membership {
 					all_of: vec![Filter::Kind(KindFacet::Image)],
 					..Default::default()
 				}),
-				None,
-				None,
-			)
+				..Default::default()
+			})
 			.unwrap();
 		assert_eq!(edited.name, "quicker");
 		assert_eq!(edited.layout.shape, Shape::Flat, "untouched field stays");
 		db.delete_view(view.id, "john").unwrap();
 		assert!(db.get_view(view.id, "john").is_none());
+	}
+
+	/// The audit's first loss, at the store: two clones of one view, one
+	/// `PATCH`; the other sends the `edits` it still holds → refused with
+	/// [`VIEW_MOVED`], and the newer membership is intact. The membership
+	/// door never looked at the version before this — it assigned
+	/// `membership` wholesale, and the stale write replaced the newer
+	/// question silently.
+	#[test]
+	fn a_stale_patch_refuses_instead_of_replacing_a_newer_question() {
+		let mut db = test_db();
+		let view = db.create_view(
+			"john".into(),
+			"mine".into(),
+			Membership::default(),
+			Layout {
+				shape: Shape::Flat,
+				name: NameScheme::Given,
+			},
+			Order::default(),
+		);
+		let held = view.edits; // the generation both tabs hold
+
+		// One tab re-asks the question…
+		let newer = db
+			.edit_view(view.id, "john", Edit {
+				at: Some(held),
+				membership: Some(Membership {
+					all_of: vec![Filter::Kind(KindFacet::Image)],
+					..Default::default()
+				}),
+				..Default::default()
+			})
+			.unwrap();
+		assert_eq!(newer.edits, held + 1);
+
+		// …the other, still holding the old generation, sends its own.
+		let why = db
+			.edit_view(view.id, "john", Edit {
+				at: Some(held),
+				membership: Some(Membership {
+					all_of: vec![Filter::Kind(KindFacet::Video)],
+					..Default::default()
+				}),
+				..Default::default()
+			})
+			.unwrap_err();
+		assert_eq!(why, VIEW_MOVED);
+		let stored = db.get_view(view.id, "john").unwrap();
+		assert_eq!(
+			stored.membership.all_of,
+			vec![Filter::Kind(KindFacet::Image)],
+			"the newer question is intact"
+		);
+		assert_eq!(stored.edits, held + 1, "a refused write writes nothing");
+
+		// Asking again from the generation now held lands.
+		let landed = db
+			.edit_view(view.id, "john", Edit {
+				at: Some(stored.edits),
+				membership: Some(Membership {
+					all_of: vec![Filter::Kind(KindFacet::Video)],
+					..Default::default()
+				}),
+				..Default::default()
+			})
+			.unwrap();
+		assert_eq!(
+			landed.membership.all_of,
+			vec![Filter::Kind(KindFacet::Video)],
+			"a write from the question it now holds is not stale"
+		);
+	}
+
+	/// An older client knows nothing of `at`, and its `PATCH` still lands —
+	/// it means exactly what every `PATCH` meant before the field existed:
+	/// last-writer-wins, making no claim about what the writer holds. (The
+	/// version guard is a claim; a writer that holds nothing can't be
+	/// refused.)
+	#[test]
+	fn a_patch_without_at_still_lands_like_it_always_did() {
+		let mut db = test_db();
+		let view = db.create_view(
+			"john".into(),
+			"mine".into(),
+			Membership::default(),
+			Layout {
+				shape: Shape::Flat,
+				name: NameScheme::Given,
+			},
+			Order::default(),
+		);
+		let landed = db
+			.edit_view(view.id, "john", Edit {
+				membership: Some(Membership {
+					all_of: vec![Filter::Kind(KindFacet::Image)],
+					..Default::default()
+				}),
+				..Default::default()
+			})
+			.unwrap();
+		assert_eq!(landed.membership.all_of, vec![Filter::Kind(
+			KindFacet::Image
+		)]);
+		assert_eq!(
+			landed.edits, 2,
+			"`create_view` landed at 1, this PATCH at 2"
+		);
 	}
 
 	// ── the fence (seam 3) ──────────────────────────────────────────────
@@ -4800,6 +4991,7 @@ mod tests {
 			owner: "john".into(),
 			membership,
 			order: Order::default(),
+			clock: Clock::default(),
 			layout: Layout {
 				shape: Shape::Flat,
 				name: NameScheme::Given,
@@ -5189,17 +5381,13 @@ mod tests {
 
 		// …and while the tolds were in flight, the person re-asked the
 		// question from another tab.
-		db.edit_view(
-			view.id,
-			"john",
-			None,
-			Some(Membership {
+		db.edit_view(view.id, "john", Edit {
+			membership: Some(Membership {
 				all_of: vec![Filter::Kind(KindFacet::Image)],
 				..Default::default()
 			}),
-			None,
-			None,
-		)
+			..Default::default()
+		})
 		.unwrap();
 
 		let why = db

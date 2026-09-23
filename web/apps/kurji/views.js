@@ -536,10 +536,13 @@ export const swap_filter = (membership, at, filter) => {
 export const date_filter_of = (membership) =>
 	filters_of(membership).find(({ filter }) => filter.type === "date_range")
 
-/** Which clock the question is asking on. Absent is `taken`, which is
- * exactly what every date range meant before the field existed. */
-export const clock_of = (membership) =>
-	date_filter_of(membership)?.filter?.value?.clock ?? "taken"
+/** Which clock the question is asking on. A date filter's own clock wins;
+ * then the caller's `fallback` — the record's own `clock` field when
+ * `Room`'s `question_of` reads a saved view (`docs/room.md` §3's clock is
+ * part of the question), `taken` otherwise, which is exactly what every
+ * date range meant before the field existed. */
+export const clock_of = (membership, fallback = "taken") =>
+	date_filter_of(membership)?.filter?.value?.clock ?? fallback
 
 /**
  * The When strip's one edit: replace the date filter with this one, or
@@ -801,8 +804,11 @@ export const refusal_sentence = (err) => {
 /** The status a refusal carries: `fetchE` attaches the answer's `status`
  * to the rejection (`web/common/utils/network.ts`'s `refused`), and a
  * rejection made anywhere else spells it as the leading code. `undefined`
- * when neither did — a transport failure is no HTTP answer at all. */
-const refusal_status = (err) => {
+ * when neither did — a transport failure is no HTTP answer at all.
+ *
+ * Exported for the write path (`save.js`'s `moved`: only a `409` is the
+ * record moving under the question), which must not re-derive the rule. */
+export const refusal_status = (err) => {
 	if (err?.status != null) return Number(err.status)
 	const m = /^\s*(\d{3})\b/.exec(String(err ?? ""))
 	return m ? Number(m[1]) : undefined
@@ -1162,16 +1168,31 @@ export const get_view = async (id, { count = true } = {}) => {
 	)
 }
 
-export const create_view = async ({ name, membership, layout, order }) => {
+export const create_view = async ({ name, membership, layout, order, clock }) => {
 	const { fetchJson } = await net()
 	return fetchJson("/kurji/views", {
-		body: { name, membership, layout, ...(order ? { order } : {}) },
+		body: {
+			name,
+			membership,
+			layout,
+			...(order ? { order } : {}),
+			...(clock ? { clock } : {}),
+		},
 	}).then((v) => v.json())
 }
 
-export const patch_view = async (id, patch) => {
+/**
+ * `PATCH /kurji/views/{id}` — the body rides as given, `at` included: the
+ * version the question was written from (`docs/room.md` §1's autosave;
+ * `save.js`'s `write_plan` builds it). `keepalive` is for the flush that
+ * rides a `pagehide` — a close mid-debounce must still leave the write on
+ * the wire (`fetch`'s own keepalive, passed through by `fetchJson`).
+ */
+export const patch_view = async (id, patch, { keepalive = false } = {}) => {
 	const { fetchJson } = await net()
-	return fetchJson(`/kurji/views/${id}`, { method: "PATCH", body: patch }).then((v) => v.json())
+	return fetchJson(`/kurji/views/${id}`, { method: "PATCH", body: patch, keepalive }).then(
+		(v) => v.json(),
+	)
 }
 
 export const delete_view = async (id) => {

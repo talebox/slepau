@@ -1290,6 +1290,7 @@ mod tests {
 				name: NameScheme::Given,
 			},
 			order: Default::default(),
+			clock: Default::default(),
 			fence: Default::default(),
 			edits: 0,
 			created: 0,

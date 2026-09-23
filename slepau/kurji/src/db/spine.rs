@@ -1680,7 +1680,7 @@ mod test {
 	/// — and survives create, edit and a reload through the real spine.
 	#[test]
 	fn views_survive_create_edit_and_the_spine() {
-		use crate::db::views::{Layout, Membership, NameScheme, Order, Shape};
+		use crate::db::views::{Edit, Layout, Membership, NameScheme, Order, Shape};
 
 		test_env::init();
 		let dir = tmp("views");
@@ -1700,8 +1700,11 @@ mod test {
 			},
 			Order::default(),
 		);
-		db.edit_view(view.id, "anna", Some("renamed".into()), None, None, None)
-			.unwrap();
+		db.edit_view(view.id, "anna", Edit {
+			name: Some("renamed".into()),
+			..Default::default()
+		})
+		.unwrap();
 		drop(db);
 
 		let mut db = load(spine_at(&dir));
@@ -2292,7 +2295,7 @@ mod test {
 	fn a_views_blob_from_a_newer_box_loads_and_keeps_every_view_it_can_read() {
 		use std::collections::BTreeSet;
 
-		use crate::db::views::{Filter, Layout, Membership, NameScheme, Order, Shape};
+		use crate::db::views::{Edit, Filter, Layout, Membership, NameScheme, Order, Shape};
 
 		test_env::init();
 		let dir = tmp("views_forward");
@@ -2376,14 +2379,10 @@ mod test {
 
 		// …and editing the *other* view doesn't flatten it on the way back
 		// to disk.
-		db.edit_view(
-			readable.id,
-			"anna",
-			Some("renamed".into()),
-			None,
-			None,
-			None,
-		)
+		db.edit_view(readable.id, "anna", Edit {
+			name: Some("renamed".into()),
+			..Default::default()
+		})
 		.unwrap();
 		drop(db);
 		let mut db = load(spine_at(&dir));
@@ -2408,7 +2407,7 @@ mod test {
 	/// loss read as "freshly healthy" rather than "lost".
 	#[test]
 	fn an_undecodable_view_survives_a_later_write() {
-		use crate::db::views::{Layout, Membership, NameScheme, Order, Shape};
+		use crate::db::views::{Edit, Layout, Membership, NameScheme, Order, Shape};
 
 		test_env::init();
 		let dir = tmp("views_unread_kept");
@@ -2457,8 +2456,11 @@ mod test {
 			"the undecodable view is salvaged *and kept*, not only counted"
 		);
 		// The next write is another owner's, and it restates the whole map.
-		db.edit_view(ours.id, "anna", Some("renamed".into()), None, None, None)
-			.unwrap();
+		db.edit_view(ours.id, "anna", Edit {
+			name: Some("renamed".into()),
+			..Default::default()
+		})
+		.unwrap();
 		// The export shape carries the same half, so a checkpoint, a savefile
 		// or a repair fold cannot drop what the blob kept.
 		assert_eq!(DBData::from(&db).unread_views.len(), 1);

@@ -101,6 +101,17 @@
 		shape_of,
 		view_room_path,
 	} from "./views";
+	// The write path's pure half — the decisions the autosave makes, pinned
+	// without a DOM (`save.js`/`save.test.js`).
+	import {
+		asked_shape,
+		landed,
+		mint_membership,
+		moved,
+		save_line,
+		saved_shape,
+		write_plan,
+	} from "./save";
 
 	/** The route params: `v/{id}`'s id when there is one, and `new` when
 	 * this is the `+` scratch question. Neither — the bare route — is **the
@@ -123,11 +134,14 @@
 	let saving = ""; // "" | "saving" | "saved" | "error"
 	let stamp = 0;
 
-	/** The question a saved record asks (`docs/room.md` §1). */
+	/** The question a saved record asks (`docs/room.md` §1). The clock is
+	 * a date filter's own when one names it, the record's `clock` field
+	 * otherwise (`views.js`'s `clock_of`) — the same reading `save.js`'s
+	 * `saved_shape` makes, so "saved" can't mean two things. */
 	const question_of = (v) => ({
 		membership: v.membership,
 		q: "",
-		clock: clock_of(v.membership) ?? "taken",
+		clock: clock_of(v.membership, v.clock ?? "taken"),
 		order: v.order ?? "newest",
 		layout: shape_of(v.layout),
 		group: group_of(v.layout),
@@ -305,65 +319,116 @@
 	$: if (snap && question) ask_settling();
 
 	// ── loop 2: persistence (800 ms, saved view only) ───────────────────
-	// (`store.js`'s `pending_q` is the exact question that scheduled it:
-	// the island's unmount — and Tabs' `+`, which nulls `view_id$` and
-	// blanks `question$` together — can blank the store *before* this
-	// room's teardown, and a flush that re-read it would save a blank
-	// membership over the view.)
-	let pending_q = null;
-	const persist = debounce_trailing(() => {
-		const q = pending_q;
-		pending_q = null;
-		if (q) save_patch(view, q);
-	}, 800);
-	const saved_shape = (v) =>
-		JSON.stringify({
-			membership: v.membership,
-			shape: shape_of(v.layout),
-			group: group_of(v.layout),
-			order: v.order ?? "newest",
-		});
-	const asked_shape = (q) =>
-		JSON.stringify({
-			membership: q.membership,
-			shape: q.layout,
-			group: q.group ?? "",
-			order: q.order ?? "newest",
-		});
+	// The decisions are `save.js`'s, pure and pinned: one write at a time,
+	// each carrying the record version the question was written from (`at`),
+	// so a stale PATCH is refused with `409` instead of replacing a newer
+	// question. A refusal says why (its line is what Rail's error word and
+	// the notification carry) and leaves the person's question pending
+	// ("narrowed — not saved") — a `409` re-reads, says the door's sentence
+	// and never re-sends (the plan goes `stale` until the next edit re-bases
+	// it), while weather (429/5xx) is retried **once** by this loop, on its
+	// own beat, never by a keystroke.
+	// (`store.js`'s `pending_q` is the exact question that scheduled it: the
+	// island's unmount — and Tabs' `+`, which nulls `view_id$` and blanks
+	// `question$` together — can blank the store *before* this room's
+	// teardown, and a flush that re-read it would save a blank membership
+	// over the view.)
+	let pending_q = null; // the question this loop owes a write
+	let in_flight = false; // one PATCH at a time (a second would 409 itself)
+	let sent = null; // the generation the owed question is written from
+	let retry_owed = false; // the loop's one retry, spent on this refusal
+	let refused_for = null; // the question a refusal was answered for
+	let save_notice; // one notification slot: replaced, never stacked
+	const persist = debounce_trailing(() => save_now(), 800);
 	// `$view_id$ === view.id` guards the same-flush race with Tabs' `+`
 	// tap: it blanks the question *and* nulls `view_id$` together (the
 	// route then follows to `BASE/new`), and this must never read that
 	// blank as an edit to save.
 	$: if (view && !gone && $view_id$ === view.id && asked_shape(question) !== saved_shape(view)) {
+		if (pending_q !== question) {
+			// A fresh edit is a fresh write: written from the record this
+			// room holds, and owing its own retry.
+			retry_owed = false;
+			refused_for = null;
+			sent = view.edits ?? 0;
+		}
 		pending_q = question;
 		persist();
 	}
-	async function save_patch(v, q) {
-		if (!v || !q) return;
-		const patch = {
-			membership: q.membership,
-			layout: layout_wire(q.layout, q.group, v.layout?.name),
-			order: q.order ?? "newest",
-		};
+	/** The loop's body: at most one write in the air, written from the
+	 * version this room holds, skipped when the record already says it. */
+	async function save_now(keepalive = false) {
+		const v = view;
+		const q = pending_q;
+		if (!v || !q || gone || $view_id$ !== v.id) return;
+		if (refused_for === q && retry_owed) return; // given up: pending, and said why
+		const plan = write_plan({ view: v, question: q, sent: { at: sent, in_flight } });
+		if (plan.skip) return; // unchanged, in the air, or the record moved past the question
+		if (refused_for === q) retry_owed = true; // the one retry, and this is it
+		pending_q = null;
+		in_flight = true;
 		saving = "saving";
 		try {
-			await patch_view(v.id, patch);
-			if (view?.id === v.id) {
-				view = { ...view, ...patch };
-				saving = "saved";
-				load_edge();
+			const answer = await patch_view(v.id, plan.patch, { keepalive });
+			if (view?.id !== v.id) return;
+			view = landed(view, answer);
+			// What is on screen is now written from the record we hold,
+			// whether or not it was this PATCH's own question.
+			sent = view.edits ?? sent;
+			refused_for = null;
+			retry_owed = false;
+			saving = "saved";
+			load_edge();
+		} catch (e) {
+			const line = save_line(e);
+			// The reason reaches the screen even with the rail closed — the
+			// head's "narrowed — not saved" says *that*, this says *why* — and
+			// even when the person has moved to another view meanwhile (the
+			// audit's item 2: a switched view used to swallow the refusal).
+			save_notice = notifications.add({ id: save_notice, value: line, timeout: 6000 });
+			if (view?.id !== v.id) return;
+			refused_for = q;
+			saving = `error:${line}`;
+			if (moved(e)) {
+				// The record moved under the question: re-read, and **never
+				// re-send** — the plan goes `stale` and the question stays
+				// pending, visibly, until the person's next edit re-bases it.
+				// The door's sentence is the "try again"; answering it with a
+				// PATCH would replace the newer question.
+				await refresh_record(v.id);
+			} else if (!retry_owed) {
+				// Weather (a 429, a 5xx, a transport): the write is still
+				// written from what we hold, and the loop owes it one retry
+				// on its own beat — never a keystroke.
+				pending_q = pending_q ?? get(question$);
+				persist();
 			}
-		} catch {
-			if (view?.id === v.id) saving = "error";
+		} finally {
+			in_flight = false;
 		}
 	}
-	/** A trailing PATCH must not be lost with the room — fire it now,
-	 * with the question it was scheduled for. */
-	function flush_patch() {
+	/** Re-read the loaded record after a refusal that moved it (`409`), so
+	 * the room holds what is newer than the question's base — the plan goes
+	 * `stale`, nothing is re-sent, and the person's next edit writes from
+	 * this record. A failed read changes nothing: the question stays
+	 * pending, and the sentence already said why. */
+	async function refresh_record(id) {
+		const fresh = await get_view(id, { count: false }).catch(() => null);
+		if (fresh && view?.id === id) view = landed(view, fresh);
+		return fresh;
+	}
+	/** A trailing PATCH must not be lost with the room — or with the page:
+	 * fire it now, with the question it was scheduled for. `keepalive` is
+	 * the `pagehide` half, so a close mid-debounce still leaves the write
+	 * on the wire. */
+	function flush_patch({ keepalive = false } = {}) {
 		const q = pending_q;
 		pending_q = null;
 		persist.cancel();
-		if (q && view && !gone && asked_shape(q) !== saved_shape(view)) save_patch(view, q);
+		if (q && view && !gone && asked_shape(q) !== saved_shape(view)) {
+			pending_q = q;
+			save_now(keepalive);
+		}
 	}
 
 	// ── loop 3: the edge (saved view + rail open only) ──────────────────
@@ -398,19 +463,29 @@
 		const q = get(question$);
 		if (view) {
 			try {
-				await patch_view(view.id, { name });
-				if (view) view = { ...view, name };
+				// The rename travels with the version the record is at, the
+				// same guard the question's writes carry: a rename written
+				// from a record another tab has moved past is refused, never
+				// laid over the newer question.
+				view = landed(view, await patch_view(view.id, { at: view.edits ?? 0, name }));
 			} catch (e) {
 				notifications.add({ value: refusal_line("Couldn't save the name", e), timeout: 6000 });
+				if (moved(e)) await refresh_record(view.id);
 			}
 			return;
 		}
 		try {
+			// **Naming mints what the head counted**: the typed tail
+			// crystallized into the librarian's own words (`mint_membership`)
+			// and the clock the question reads — a mint that dropped either
+			// would make the count jump at the naming gesture, or reset the
+			// reading on reload (the audit's item 4).
 			const made = await create_view({
 				name,
-				membership: q.membership,
+				membership: mint_membership(q),
 				layout: layout_wire(q.layout, q.group),
 				order: q.order ?? "newest",
+				clock: q.clock ?? "taken",
 			});
 			view_id$.set(made.id);
 			navigate(at(view_room_path(made.id)));
@@ -661,6 +736,13 @@
 	onMount(() => {
 		ro = new ResizeObserver(maybe_grow);
 		if (scroller) ro.observe(scroller);
+		// The debounce's tail must not die with the page: a close, a reload
+		// or a phone's app-switch flushes the pending question now, and
+		// `keepalive` lets the write outlive the document (the audit's item
+		// 3 — a close inside the 800 ms window used to lose the tail).
+		const bye = () => flush_patch({ keepalive: true });
+		addEventListener("pagehide", bye);
+		return () => removeEventListener("pagehide", bye);
 	});
 	onDestroy(() => {
 		ro?.disconnect();

@@ -43,6 +43,7 @@
 		refusal_line,
 		view_room_path,
 	} from "./views";
+	import { moved } from "./save";
 
 	/** The route's splat: empty = the shelf; anything else redirects. */
 	export let rest = "";
@@ -129,10 +130,16 @@
 		renaming = undefined;
 		if (!name || name === view.name) return;
 		try {
-			await patch_view(view.id, { name });
+			// The version the card was read at rides the rename: a rename
+			// written from a record another tab has moved past is refused
+			// (`409`), never laid over the newer question.
+			await patch_view(view.id, { at: view.edits ?? 0, name });
 			// The `views` ping refreshes the list; nothing else to do.
 		} catch (e) {
 			notifications.add({ value: refusal_line("Couldn't rename this view", e), timeout: 6000 });
+			// The card on screen is the stale copy now — re-ask the listing
+			// instead of leaving the old name editable forever.
+			if (moved(e)) db.maybe_request_views();
 		}
 	}
 	function rename_key(ev, view) {

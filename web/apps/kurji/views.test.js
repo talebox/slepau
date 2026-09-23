@@ -949,6 +949,13 @@ test("the date filter is replaced in place, never stacked", () => {
 test("clock_of is taken when nothing says otherwise — what it always meant", () => {
 	assert.equal(clock_of(empty_membership()), "taken")
 	assert.equal(clock_of(set_date_filter(empty_membership(), { within: "7d" })), "taken")
+	// …and a caller with a record of its own to read (the view's `clock`
+	// field) names it as the fallback — a filter's own clock still wins.
+	assert.equal(clock_of(empty_membership(), "mtime"), "mtime")
+	assert.equal(
+		clock_of(set_date_filter(empty_membership(), { within: "7d", clock: "created" }), "mtime"),
+		"created",
+	)
 })
 
 // ── item 9: closest is disabled, never silently equal to newest ──────────

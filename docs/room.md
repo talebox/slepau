@@ -98,14 +98,32 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
 - **`+`** goes to **`BASE/new`** — a blank question, the rail open, and
   **no server mint until the person names it** (the name input in the rail
   head is the save affordance: `create_view`, then `navigate(v/{id})`).
-  The `is_fresh_untouched` mint-on-New dance and the abandoned-draft
-  courtesy delete are gone. `BASE/new` is the **only** place
-  `view_id$ === null` (`store.js`): the scratch question, nothing loaded,
-  nothing saved. While it is on screen no saved view is, so the `+` box
-  wears the active mark.
+  **Naming mints what the head counted** (2026-09-23): a typed tail is a
+  filter the moment it is typed (`engine.js`), so the mint crystallizes
+  it into the librarian's own words — the same condition Enter writes
+  (`views.js`'s `type_words`), deduped by `word_of`'s lower case — and
+  the clock the question reads rides the record (`View.clock`), so the
+  count cannot jump at the naming gesture and a When-clock pick cannot
+  read as saved and reset on reload. The `is_fresh_untouched` mint-on-New
+  dance and the abandoned-draft courtesy delete are gone. `BASE/new` is
+  the **only** place `view_id$ === null` (`store.js`): the scratch
+  question, nothing loaded, nothing saved. While it is on screen no saved
+  view is, so the `+` box wears the active mark.
 - A **saved view auto-saves**: edits PATCH on one trailing debounce (800 ms).
   The debounce is persistence etiquette only — nothing on screen waits for it.
-  The home view is a saved view like any other here: membership, layout,
+  **Every write carries the version it was written from** (`at`,
+  `View.edits`) and a view that moved under it refuses the whole PATCH
+  with `409` and one sentence — *"The view moved while we were asking —
+  try again."* — never laid over a newer question. A `409` re-reads and
+  says so, and **never re-sends**: the question stays pending as
+  *narrowed — not saved* until the person's next edit writes it from the
+  record the re-read holds. Weather (a 429, a 5xx, a transport) is
+  retried **once** by the loop that owns it, never by a keystroke. The
+  refusal's sentence reaches the person in words (the rail's line, and a
+  notification even if they have already moved to another view). A close
+  or reload inside the debounce flushes on `pagehide`, `keepalive` on the
+  wire, so the tail is not lost with the page. The
+  home view is a saved view like any other here: membership, layout,
   order and the fence all persist, and the ✎/name field is the record's own.
   The only thing it cannot do is be deleted — `DELETE` answers the door's
   **409** sentence, shown as given if it ever reaches a screen, and the

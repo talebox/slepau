@@ -365,6 +365,19 @@ is visible when nothing goes wrong:
   door every view write goes through). `DB::fence_plan` hands it back;
   `DB::fence_commit` refuses a stale one. Told-then-commit became
   told-then-verify-commit.
+- **And so does every membership write** (2026-09-23): `PATCH
+  /kurji/views/{id}` takes `at` — the `edits` the question was written
+  from — and a view that has moved since refuses the whole write with
+  `409` and `VIEW_MOVED`, nothing written. The room's 800 ms autosave
+  sends the generation of the record it holds, and a `409` re-reads and
+  says so — never re-sending, so a stale PATCH from a second tab can
+  never replace a newer question; weather refusals (a 429, a 5xx) are
+  retried once by the loop itself. A body with no `at` is an older
+  client: last-writer-wins, exactly what every PATCH meant before the
+  field existed. The question's clock rides the record too (`View.clock`; a
+  date filter's own clock still wins where one exists), so a When-clock
+  pick with no date filter is saved instead of reading as saved and
+  resetting on reload.
 - **A stale commit is a `409`**, with one sentence — "The view moved
   while we were asking — try again." — and it is a *conflict*, not a
   missing view, because the thing to do about it is the thing the
@@ -384,7 +397,9 @@ is visible when nothing goes wrong:
 
 Gates: `a_stale_fence_plan_refuses_instead_of_applying`,
 `a_refused_commit_unsays_its_tolds`,
-`fence_ids_that_arent_yours_dont_land`.
+`fence_ids_that_arent_yours_dont_land`,
+`slepau/kurji/src/db/views.rs:a_stale_patch_refuses_instead_of_replacing_a_newer_question`,
+`slepau/kurji/src/views.rs:a_stale_patch_answers_409_and_leaves_the_newer_question`.
 
 ### Two renderers, one spec
 

@@ -20,7 +20,7 @@ use crate::db::{
 	DB, MediaId,
 	facts::MAX_PAGE,
 	views::{
-		Buckets, Edge, FenceInResult, Filter, HOME_VIEW_STAYS, IdsFor, Layout,
+		Buckets, Clock, Edge, Edit, FenceInResult, Filter, HOME_VIEW_STAYS, IdsFor, Layout,
 		MAX_CANDIDATE_IDS, Membership, Order, Refusal, Told, VIEW_MOVED, View, ViewId,
 		answered, auth_cookie, lanli_resolve, lanli_say, lanli_unsay, meaning_of,
 		meaning_of_edge,
@@ -204,6 +204,10 @@ pub struct ViewCreate {
 	/// every view was before the field existed.
 	#[serde(default)]
 	order: Order,
+	/// Which clock the question reads when its membership names none
+	/// (`docs/room.md` §3's `clock`) — absent is `taken`, the same default.
+	#[serde(default)]
+	clock: Option<Clock>,
 }
 
 fn clean_name(name: &str) -> Result<String, Response> {
@@ -214,8 +218,9 @@ fn clean_name(name: &str) -> Result<String, Response> {
 	Ok(name.to_string())
 }
 
-/// `POST /kurji/views` — create; `{name, membership, layout}`. Mints the
-/// home view and the starter set first, on a person who has neither
+/// `POST /kurji/views` — create; `{name, membership, layout, order,
+/// clock}`, every field after the name optional. Mints the home view and
+/// the starter set first, on a person who has neither
 /// ([`DB::mint_views`]); a created view is never the home view — the flag
 /// is the room's to set, never a body's.
 pub async fn views_post(
@@ -237,12 +242,13 @@ pub async fn views_post(
 		// owner — it is the one view whose absence is never a state this
 		// room serves.
 		db.mint_views(&user.user);
-		db.create_view(
+		db.create_view_with_clock(
 			user.user.clone(),
 			name,
 			body.membership,
 			body.layout,
 			body.order,
+			body.clock.unwrap_or_default(),
 		)
 	};
 	Ok(Json(view))
@@ -251,19 +257,37 @@ pub async fn views_post(
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct ViewEdit {
+	/// The [`View::edits`] this question was written from. `Some` refuses
+	/// the write when the view has moved since — `409` with
+	/// [`VIEW_MOVED`], the fence's own two-phase guard
+	/// (`DB::fence_plan`/`DB::fence_commit`), because a stale `PATCH`
+	/// overwriting a newer question is exactly what that guard is for.
+	/// `None` is an older client, which knows nothing of the version: it
+	/// means last-writer-wins, exactly as before the field existed.
+	at: Option<u64>,
 	name: Option<String>,
 	membership: Option<Membership>,
 	layout: Option<Layout>,
 	/// The mode the person picks and the view remembers — never a side
 	/// effect of tapping a chip.
 	order: Option<Order>,
+	/// The question's clock when its membership names none (`View::clock`).
+	clock: Option<Clock>,
 }
 
-/// `PATCH /kurji/views/{id}` — edit membership/layout/name; absent
-/// fields are untouched, exactly like `media_patch`. Broadcasts `views`
-/// (scoped to the owner — a view is one person's, `CONTRACT-views.md`) so
-/// a second tab or the mount re-asks instead of showing a stale rename or
-/// membership.
+/// `PATCH /kurji/views/{id}` — edit membership/layout/order/clock/name;
+/// absent fields are untouched, exactly like `media_patch`. Broadcasts
+/// `views` (scoped to the owner — a view is one person's,
+/// `CONTRACT-views.md`) so a second tab or the mount re-asks instead of
+/// showing a stale rename or membership.
+///
+/// **A version the writer holds travels with every write.** `at` is the
+/// [`View::edits`] the question was written from; a view that has moved
+/// since refuses the whole `PATCH` — nothing is written — with `409` and
+/// [`VIEW_MOVED`], the same answer [`views_fence`] gives a stale plan.
+/// A body with no `at` is an older client and lands as it always did
+/// (last-writer-wins), because a writer that makes no claim can't be
+/// refused.
 pub async fn views_patch(
 	Path(id): Path<ViewId>,
 	State(db): State<LockedAtomic<DB>>,
@@ -280,15 +304,24 @@ pub async fn views_patch(
 	};
 	let view = db
 		.wlock()
-		.edit_view(
-			id,
-			&user.user,
+		.edit_view(id, &user.user, Edit {
+			at: body.at,
 			name,
-			body.membership,
-			body.layout,
-			body.order,
-		)
-		.map_err(not_found)?;
+			membership: body.membership,
+			layout: body.layout,
+			order: body.order,
+			clock: body.clock,
+		})
+		.map_err(|why| {
+			// A view that moved is a conflict with a sentence, never a
+			// missing view: the thing to do about it is the thing the
+			// person was already doing.
+			if why == VIEW_MOVED {
+				refuse(StatusCode::CONFLICT, why)
+			} else {
+				not_found(why)
+			}
+		})?;
 	tx_resource
 		.send(("views", [user.user.clone()].into()).into())
 		.ok();
@@ -879,6 +912,7 @@ mod tests {
 				membership: Membership::default(),
 				layout: flat_layout(),
 				order: Default::default(),
+				clock: None,
 			}),
 		)
 		.await
@@ -934,6 +968,7 @@ mod tests {
 				membership: Membership::default(),
 				layout: flat_layout(),
 				order: Default::default(),
+				clock: None,
 			}),
 		)
 		.await
@@ -1197,6 +1232,7 @@ mod tests {
 				membership: Membership::default(),
 				layout: flat_layout(),
 				order: Default::default(),
+				clock: None,
 			}),
 		)
 		.await
@@ -1472,7 +1508,10 @@ mod tests {
 			self
 				.db
 				.wlock()
-				.edit_view(self.view, "john", Some("renamed".into()), None, None, None)
+				.edit_view(self.view, "john", Edit {
+					name: Some("renamed".into()),
+					..Default::default()
+				})
 				.unwrap();
 			Ok(Some("told_1".into()))
 		}
@@ -1550,6 +1589,168 @@ mod tests {
 				.in_
 				.is_empty(),
 			"and nothing joined the fence"
+		);
+	}
+
+	/// The audit's first loss, at the door: a `PATCH` written from a question
+	/// another tab has already moved past is refused with `409` and the
+	/// sentence, never applied over the newer question. `at` is the
+	/// [`View::edits`] the patch was written from — the shape the fence door
+	/// already had (`DB::fence_plan`/`DB::fence_commit`).
+	#[tokio::test]
+	async fn a_stale_patch_answers_409_and_leaves_the_newer_question() {
+		let db = test_db();
+		let tx = resource_tx();
+		let mut rx = tx.subscribe();
+		let view = db.wlock().create_view(
+			"john".into(),
+			"mine".into(),
+			Membership::default(),
+			flat_layout(),
+			Order::default(),
+		);
+		// Two clones of one view: tab A and tab B both hold this generation.
+		let at = view.edits;
+
+		// Tab A re-asks the question.
+		let body: ViewEdit = serde_json::from_value(json!({
+			"at": at,
+			"membership": {"all_of": [{"type": "kind", "value": "image"}]},
+		}))
+		.unwrap();
+		let first = views_patch(
+			Path(view.id),
+			State(db.clone()),
+			State(tx.clone()),
+			Extension(user("john")),
+			Json(body),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap();
+		assert_eq!(first.status(), StatusCode::OK);
+		assert_eq!(
+			body_json(first).await["edits"],
+			2,
+			"the write moves the view on (`create_view` landed at 1)"
+		);
+
+		// Tab B's patch was written from the same generation.
+		let body: ViewEdit = serde_json::from_value(json!({
+			"at": at,
+			"membership": {"all_of": [{"type": "kind", "value": "video"}]},
+		}))
+		.unwrap();
+		let stale = views_patch(
+			Path(view.id),
+			State(db.clone()),
+			State(tx.clone()),
+			Extension(user("john")),
+			Json(body),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap_err();
+		assert_eq!(
+			stale.status(),
+			StatusCode::CONFLICT,
+			"the view exists; the write is what's refused"
+		);
+		let body = to_bytes(stale.into_body(), usize::MAX).await.unwrap();
+		assert_eq!(String::from_utf8_lossy(&body), VIEW_MOVED);
+		let stored = db.rlock().get_view(view.id, "john").unwrap();
+		assert_eq!(
+			stored.membership.all_of,
+			vec![Filter::Kind(crate::db::view::KindFacet::Image)],
+			"the newer question is intact"
+		);
+		assert_eq!(stored.edits, 2, "a refused write writes nothing");
+		assert!(rx.try_recv().is_ok(), "tab A's write pings");
+		assert!(rx.try_recv().is_err(), "the refused one pings nobody");
+	}
+
+	/// An older client knows nothing of `at`: a versionless `PATCH` means
+	/// exactly what every `PATCH` meant before the field existed —
+	/// last-writer-wins, with no claim about what the writer holds. It still
+	/// lands, and that is said rather than assumed.
+	#[tokio::test]
+	async fn a_patch_without_at_still_lands_like_it_always_did() {
+		let db = test_db();
+		let tx = resource_tx();
+		let view = db.wlock().create_view(
+			"john".into(),
+			"mine".into(),
+			Membership::default(),
+			flat_layout(),
+			Order::default(),
+		);
+		let body: ViewEdit = serde_json::from_value(json!({
+			"membership": {"all_of": [{"type": "kind", "value": "image"}]},
+		}))
+		.unwrap();
+		let edited = views_patch(
+			Path(view.id),
+			State(db.clone()),
+			State(tx.clone()),
+			Extension(user("john")),
+			Json(body),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap();
+		assert_eq!(edited.status(), StatusCode::OK);
+		let stored = db.rlock().get_view(view.id, "john").unwrap();
+		assert_eq!(stored.membership.all_of.len(), 1);
+		assert_eq!(stored.edits, 2, "`create_view` landed at 1, the PATCH at 2");
+	}
+
+	/// The clock is part of the question (`docs/room.md` §3's
+	/// `{membership, q, clock, order, layout}`), so it rides the record: a
+	/// When-clock pick with no date filter used to read as "saved" and
+	/// reset on reload (the audit's item 4b). A date filter's own clock
+	/// still wins when one exists — this is the fallback the question reads
+	/// when nothing names a clock.
+	#[tokio::test]
+	async fn the_questions_clock_rides_the_record() {
+		let db = test_db();
+		let tx = resource_tx();
+		let created: ViewCreate = serde_json::from_value(json!({
+			"name": "clocks",
+			"membership": {},
+			"layout": {"shape": "flat", "name": "given"},
+			"clock": "mtime",
+		}))
+		.unwrap();
+		let made = views_post(State(db.clone()), Extension(user("john")), Json(created))
+			.await
+			.map(IntoResponse::into_response)
+			.unwrap();
+		let made = body_json(made).await;
+		assert_eq!(
+			made["clock"], "mtime",
+			"the mint keeps the clock it was named with"
+		);
+		let id = ViewId::from_quint(made["id"].as_str().unwrap()).unwrap();
+
+		let body: ViewEdit = serde_json::from_value(json!({
+			"at": made["edits"].as_u64(),
+			"clock": "created",
+		}))
+		.unwrap();
+		let edited = views_patch(
+			Path(id),
+			State(db.clone()),
+			State(tx.clone()),
+			Extension(user("john")),
+			Json(body),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap();
+		assert_eq!(body_json(edited).await["clock"], "created");
+		assert_eq!(
+			serde_json::to_value(db.rlock().get_view(id, "john").unwrap()).unwrap()["clock"],
+			"created"
 		);
 	}
 

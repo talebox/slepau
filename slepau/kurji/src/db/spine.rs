@@ -1590,7 +1590,7 @@ mod test {
 	/// — and survives create, edit and a reload through the real spine.
 	#[test]
 	fn views_survive_create_edit_and_the_spine() {
-		use crate::db::views::{Layout, Membership, NameScheme, Order, Shape};
+		use crate::db::views::{Edit, Layout, Membership, NameScheme, Order, Shape};
 
 		test_env::init();
 		let dir = tmp("views");
@@ -1610,8 +1610,11 @@ mod test {
 			},
 			Order::default(),
 		);
-		db.edit_view(view.id, "anna", Some("renamed".into()), None, None, None)
-			.unwrap();
+		db.edit_view(view.id, "anna", Edit {
+			name: Some("renamed".into()),
+			..Default::default()
+		})
+		.unwrap();
 		drop(db);
 
 		let mut db = load(spine_at(&dir));
@@ -2202,7 +2205,7 @@ mod test {
 	fn a_views_blob_from_a_newer_box_loads_and_keeps_every_view_it_can_read() {
 		use std::collections::BTreeSet;
 
-		use crate::db::views::{Filter, Layout, Membership, NameScheme, Order, Shape};
+		use crate::db::views::{Edit, Filter, Layout, Membership, NameScheme, Order, Shape};
 
 		test_env::init();
 		let dir = tmp("views_forward");
@@ -2286,14 +2289,10 @@ mod test {
 
 		// …and editing the *other* view doesn't flatten it on the way back
 		// to disk.
-		db.edit_view(
-			readable.id,
-			"anna",
-			Some("renamed".into()),
-			None,
-			None,
-			None,
-		)
+		db.edit_view(readable.id, "anna", Edit {
+			name: Some("renamed".into()),
+			..Default::default()
+		})
 		.unwrap();
 		drop(db);
 		let mut db = load(spine_at(&dir));

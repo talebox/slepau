@@ -3008,6 +3008,9 @@ mod tests {
 	/// gigabyte on a slow disk froze `stat`, `ls` and `open` under
 	/// `kurji/` until it finished. The bytes never touch the lock now: the
 	/// drainer takes it to learn a path and streams from the file.
+	///
+	/// A real concurrency test: the birth is genuinely on the wire — a door
+	/// that accepted the dial and never answers — while the stats below run.
 	#[test]
 	fn a_birth_on_its_way_never_freezes_the_room() {
 		// A node that accepts and never answers: the pass is in flight for
@@ -3030,23 +3033,49 @@ mod tests {
 		r.release(meta.ino)
 			.expect("the close commits and nudges the dock");
 
-		let began = Instant::now();
-		let mut worst = Duration::ZERO;
-		let mut stats = 0u32;
-		while began.elapsed() < Duration::from_millis(300) {
-			let at = Instant::now();
+		// The dial happens on the courier's thread: wait on the door's own
+		// signal — it accepted the connection, so the birth is *on the wire*
+		// — rather than on a clock.
+		assert!(
+			until(Duration::from_secs(10), || door.stalls() > 0),
+			"the birth is on the wire"
+		);
+
+		// Every syscall here begins with `settle()`, which takes the queue's
+		// lock — and the drainer is inside the send, parked on a node that
+		// never answers. The lock must be free *now*: the drainer learned its
+		// path and let go before a byte moved. `try_lock` is the ask; it
+		// fails at once where the old drainer would have held the lock for
+		// the whole read (which no budget on a wall clock can distinguish
+		// from the machine's own scheduling — under a concurrent
+		// `cargo check --workspace`, 2 of 30 runs failed on "only 38 stats
+		// got through in 300 ms", none of them on the wait). A hundred
+		// stats, because one proves a moment, not a discipline.
+		for _ in 0..100 {
+			let free = r
+				.room
+				.queue
+				.try_lock()
+				.expect("a syscall's lock stays free while the birth crosses");
+			drop(free);
 			r.attr(meta.ino)
 				.expect("a stat, while the photo is crossing");
-			worst = worst.max(at.elapsed());
-			stats += 1;
-			std::thread::yield_now();
 		}
-		assert!(stats > 50, "only {stats} stats got through in 300 ms");
-		assert!(
-			worst < Duration::from_millis(50),
-			"a stat waited {worst:?} behind the drainer"
-		);
 		assert_eq!(r.pending_count(), 1, "…and the photo really was on its way");
+	}
+
+	/// Waits for `f`, up to `patience` — something on another thread has
+	/// happened by then or it hasn't. A ceiling on a busy box, never a claim
+	/// about latency.
+	fn until(patience: Duration, mut f: impl FnMut() -> bool) -> bool {
+		let began = Instant::now();
+		while began.elapsed() < patience {
+			if f() {
+				return true;
+			}
+			std::thread::sleep(Duration::from_millis(10));
+		}
+		false
 	}
 
 	/// The trait `fs.rs` will dispatch through answers a *page*, not the

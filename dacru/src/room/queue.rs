@@ -479,11 +479,17 @@ mod tests {
 		wake
 	}
 
-	/// Waits for `f`, up to a second and a half — a pass on another thread
-	/// has landed by then or something is wrong.
+	/// How long an effect on another thread gets to show up in the queue: a
+	/// pass a test can see has landed by then or something is wrong. The
+	/// budget is a ceiling on a busy box, never what a test asserts about
+	/// the queue's discipline — that is asserted on the lock itself, where
+	/// no clock decides (`a_slow_spool_read_never_blocks_a_syscall`).
+	const SETTLE: Duration = Duration::from_secs(5);
+
+	/// Waits for `f`, up to [`SETTLE`].
 	fn until(mut f: impl FnMut() -> bool) -> bool {
 		let began = Instant::now();
-		while began.elapsed() < Duration::from_millis(1500) {
+		while began.elapsed() < SETTLE {
 			if f() {
 				return true;
 			}
@@ -492,16 +498,29 @@ mod tests {
 		false
 	}
 
-	/// A carry whose send does what a real one does — reads the bytes off the
-	/// path it was handed — and takes a slow disk's time about it.
-	struct Slow {
-		starts: Arc<AtomicU64>,
+	/// A carry that says it has started and then **parks inside the send**
+	/// until the test lets it go — then reads the bytes off the spool the way
+	/// a slow disk would.
+	///
+	/// A parked send is what a slow disk *is*, from the queue's side: a send
+	/// future in flight on the drainer's thread. Parking it on a channel
+	/// makes that state something the test *knows*, instead of something it
+	/// infers from a wall clock — the old shape's 600 ms sleep and 400 ms
+	/// budget measured the machine's scheduling as much as the queue's
+	/// discipline (under a concurrent `cargo check --workspace`, 11 of 30
+	/// runs failed on "only 33–72 syscalls got through in 400 ms" — none of
+	/// them on the wait itself). The read is still a real `fs::read` of the
+	/// whole spool, on the drainer's thread.
+	struct Parked {
+		/// Sent from inside the send, once, before it parks.
+		started: mpsc::Sender<()>,
+		/// The test's go-ahead: in the product the wait is a disk's.
+		go: Arc<Mutex<mpsc::Receiver<()>>>,
 		read: Arc<AtomicU64>,
-		took: Duration,
 	}
 
-	impl Carry for Slow {
-		const WHO: &'static str = "slow";
+	impl Carry for Parked {
+		const WHO: &'static str = "parked";
 
 		type Item = Note;
 
@@ -511,14 +530,19 @@ mod tests {
 			spool: Option<&Path>,
 		) -> impl Future<Output = Result<Reply, String>> + Send {
 			let path = spool.map(Path::to_path_buf);
-			let starts = self.starts.clone();
+			let started = self.started.clone();
+			let go = self.go.clone();
 			let read = self.read.clone();
-			let took = self.took;
 			async move {
-				starts.fetch_add(1, Ordering::SeqCst);
 				let path = path.ok_or("a line with bytes names them")?;
-				// A gigabyte off a cold disk, in the time a test can wait
-				std::thread::sleep(took);
+				started.send(()).ok();
+				// Parked: the drainer is inside the send, past every lock hold,
+				// until the test says a disk answered. The timeout is a leak
+				// guard for a test that died before its go-ahead, not a budget.
+				go.lock()
+					.unwrap()
+					.recv_timeout(SETTLE)
+					.expect("the test lets the read go");
 				let bytes = fs::read(&path).map_err(|e| e.to_string())?;
 				read.store(bytes.len() as u64, Ordering::SeqCst);
 				Ok(Reply::Done {
@@ -536,7 +560,8 @@ mod tests {
 	/// a path and lets it go before a byte moves.
 	///
 	/// A real concurrency test: the send is genuinely in flight on the
-	/// drainer's thread while this one measures what a syscall would wait.
+	/// drainer's thread — parked there by the test's own channel — while
+	/// this one asks what a syscall would wait.
 	#[test]
 	fn a_slow_spool_read_never_blocks_a_syscall() {
 		let (_dir, queue) = queue_at("slow_read");
@@ -549,42 +574,39 @@ mod tests {
 				spool: Some(up.file.clone()),
 			})
 			.expect("a birth");
-		let starts = Arc::new(AtomicU64::new(0));
 		let read = Arc::new(AtomicU64::new(0));
-		let _wake = drainer(queue.clone(), Slow {
-			starts: starts.clone(),
+		let (started, started_rx) = mpsc::channel();
+		let (go, go_rx) = mpsc::channel();
+		let _wake = drainer(queue.clone(), Parked {
+			started,
+			go: Arc::new(Mutex::new(go_rx)),
 			read: read.clone(),
-			took: Duration::from_millis(600),
 		});
-		assert!(
-			until(|| starts.load(Ordering::SeqCst) > 0),
-			"the pass starts"
-		);
+		// The send is genuinely in flight before the first question is
+		// asked: it said so, and it stays parked until let go. A wait on
+		// that signal — the send is on the drainer's thread, not a clock's.
+		started_rx
+			.recv_timeout(SETTLE)
+			.expect("the pass reaches its send");
 
-		// The send is in flight. This is a syscall's question — `settle()`
-		// takes exactly this lock — asked as fast as a file manager asks it.
-		let began = Instant::now();
-		let mut worst = Duration::ZERO;
-		let mut asks = 0u32;
-		while began.elapsed() < Duration::from_millis(400) {
-			let at = Instant::now();
-			let _pending = queue.lock().unwrap().pending_count();
-			worst = worst.max(at.elapsed());
-			asks += 1;
-			std::thread::yield_now();
+		// The read is in flight. This is a syscall's question — `settle()`
+		// takes exactly this lock — and it must be answerable *now*: the
+		// drainer took the lock to learn a path and let it go before a byte
+		// moved. `try_lock` fails the assertion at once instead of parking
+		// the test on a lock a buggy drainer would hold for the whole read;
+		// a hundred takes, because one proves a moment, not a discipline.
+		for _ in 0..100 {
+			let pending = queue
+				.try_lock()
+				.expect("a syscall's lock stays free while the read is in flight")
+				.pending_count();
+			assert_eq!(pending, 1, "…and it really was still sending");
 		}
-		assert!(asks > 100, "only {asks} syscalls got through in 400 ms");
-		assert!(
-			worst < Duration::from_millis(50),
-			"a syscall waited {worst:?} behind the drainer's read"
-		);
-		assert_eq!(
-			queue.lock().unwrap().pending_count(),
-			1,
-			"…and it really was still sending"
-		);
 
-		// And it lands whole: the bytes were there to be streamed
+		// The disk answers: the bytes are read off the spool, on the
+		// drainer's thread, and must land whole.
+		go.send(())
+			.expect("the send is parked, waiting for the go-ahead");
 		assert!(
 			until(|| queue.lock().unwrap().pending_count() == 0),
 			"the birth lands"
@@ -595,9 +617,11 @@ mod tests {
 			matches!(&settled[..], [Settled::Landed { id, .. }] if id == "babab_dabab"),
 			"one birth, landed: {settled:?}"
 		);
-		assert_eq!(
-			queue.lock().unwrap().spooled(),
-			0,
+		// The sweep is its own step at the pass's end — wait for it to show,
+		// rather than assume it beat this thread to the look (it won the
+		// race to `pending_count() == 0`, which is not that one).
+		assert!(
+			until(|| queue.lock().unwrap().spooled() == 0),
 			"acked: the spool is swept"
 		);
 	}

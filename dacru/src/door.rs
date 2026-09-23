@@ -19,7 +19,10 @@
 use std::{
 	io::{self, Read, Write},
 	net::{TcpListener, TcpStream},
-	sync::{Arc, Mutex},
+	sync::{
+		Arc, Mutex,
+		atomic::{AtomicU64, Ordering},
+	},
 };
 
 use client::conn::Config;
@@ -104,6 +107,10 @@ pub(crate) fn answer(stream: &mut TcpStream, status: u16, body: &[u8]) -> io::Re
 pub(crate) struct Door {
 	pub port: u16,
 	asked: Arc<Mutex<Vec<String>>>,
+	/// Connections an `Answer::Stall` has accepted. The signal a test waits
+	/// on to know a request is *on the wire* rather than merely queued —
+	/// the wire's own "asked", for a door that never gets to read one.
+	stalls: Arc<AtomicU64>,
 }
 
 /// What one accepted connection does.
@@ -141,6 +148,8 @@ impl Door {
 		let port = listener.local_addr().unwrap().port();
 		let asked = Arc::new(Mutex::new(Vec::new()));
 		let asked_ = asked.clone();
+		let stalls = Arc::new(AtomicU64::new(0));
+		let stalls_ = stalls.clone();
 		std::thread::spawn(move || {
 			// The stalled connections, kept open until the door is dropped
 			let mut held = Vec::new();
@@ -151,6 +160,7 @@ impl Door {
 				let (status, body) = match answer {
 					Answer::Reply(s, b) => (s, b),
 					Answer::Stall => {
+						stalls_.fetch_add(1, Ordering::SeqCst);
 						held.push(stream);
 						continue;
 					},
@@ -161,11 +171,19 @@ impl Door {
 				self::answer(&mut stream, status, body.as_bytes()).ok();
 			}
 		});
-		Self { port, asked }
+		Self {
+			port,
+			asked,
+			stalls,
+		}
 	}
 
 	/// The paths asked so far, in order.
 	pub fn asked(&self) -> Vec<String> { self.asked.lock().unwrap().clone() }
+
+	/// How many connections a stalled door has accepted — a request that is
+	/// in flight and unanswered. Zero on a door that answers.
+	pub fn stalls(&self) -> u64 { self.stalls.load(Ordering::SeqCst) }
 
 	/// A media-door config pointed at this door.
 	pub fn config(&self) -> Config {

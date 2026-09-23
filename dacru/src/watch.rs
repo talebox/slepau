@@ -486,6 +486,13 @@ pub fn run(data: &Path, dirs: Vec<PathBuf>, every: u64, once: bool) -> i32 {
 			Ok(SendReport::of(&o.rows, stats))
 		};
 		let pass = pass_all(data, &list, first, &run, &mut ground, &mut sender);
+		// The cycle's end, when it really ended: something crossed and nothing
+		// stopped the look. A quiet cycle has no records and nothing to say; a
+		// cycle that errored or left a file home did not reach its end — its
+		// lease converges to `stopped`, which is the honest word.
+		if pass.flowed > 0 && !pass.errored {
+			send::announce_end(&cfg, Some(&token), &run);
+		}
 		bump_status(
 			data,
 			list.len(),

@@ -1,10 +1,32 @@
 /**
  * The editor's keystroke logic that has no DOM in it, so `node --test` can
  * hold it (like `autosave.js`).
+ *
+ * The splice below is shared by both doors (`docs/notes.md`, "The touch
+ * editor"): the raw textarea's `editor_typeout` and the field editor's
+ * `typeout` put words at the caret by this one rule, so an emoji or a media
+ * embed lands the same way whichever editor is open.
  */
 
 /** What one Shift+Tab takes off a line: a tab, or up to four spaces */
 const OUTDENT = /^(\t| {1,4})/
+
+/**
+ * **What a typeout does to the text.** The selection, when there is one,
+ * goes; the words land where it was; and the words that just landed come
+ * back selected — the raw `editor_typeout`'s own rule, where the caret's end
+ * grows by the insert's length until it covers the insert. `v` is the whole
+ * text, `[s0, s1]` the selection, `insert` the words, and the return is
+ * `[next, [s0, s0 + insert.length]]`.
+ *
+ * Pure string work on purpose, no import: `editor.test.js` loads this
+ * module straight from node, where a `@utils/` alias would not resolve.
+ */
+export const splice_selection = (v, [s0, s1], insert) => {
+	const kept = s1 > s0 ? v.slice(0, s0) + v.slice(s1) : v
+	const next = kept.slice(0, s0) + insert + kept.slice(s0)
+	return [next, [s0, s0 + insert.length]]
+}
 
 /**
  * Tab with a selection: every line the selection touches steps in by one

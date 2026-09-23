@@ -23,7 +23,6 @@
 		REGEX_MEDIA,
 		REGEX_VIDEO,
 		str_insert,
-		str_remove,
 	} from "@utils/utils";
 	import { share_origin } from "@utils/origin";
 	import { after_rejection } from "./autosave";
@@ -41,7 +40,7 @@
 	import UserPhotos from "../comps/UserPhotos.svelte";
 	import AllBasic from "../../../common/comps/AllSelectable.svelte";
 	import { navigate } from "routing";
-	import { indent_selection } from "./editor";
+	import { indent_selection, splice_selection } from "./editor";
 	export let id = undefined;
 	let editor, fileInput;
 
@@ -50,13 +49,18 @@
 	/**
 	 * **Which editor** (`docs/notes.md`, "The touch editor"). The field
 	 * editor is the one the web and the app get: a title, parent chips and a
-	 * plain body, saved as a *patch* — nothing it hides can be lost, because
-	 * it never assembles a value. The raw textarea stays for power users, and
-	 * the mount remains the one place a human sees the whole note with its
-	 * block (`docs/dacru.md`). A device-local knob, like the other view
-	 * settings here — toggled in place, on this button.
+	 * body, saved as a *patch* — nothing it hides can be lost, because it
+	 * never assembles a value. The raw textarea stays for power users, where
+	 * the block is text and the file is the interface, but it is **a device
+	 * setting, not a door on the screen**: chosen in chunk's drawer
+	 * (`comps/Drawer.svelte`), off the hot path, and never offered to a phone
+	 * (owner's ruling, 2026-09-24). So this is the setting *and* the pose: the
+	 * stored preference is left alone, a phone simply cannot open the raw
+	 * door, and a resize across the 768px line swaps doors on its own
+	 * (`is_phone$` hears the resize) — `swap_door` below is what keeps either
+	 * swap from losing a half-second of typing.
 	 */
-	$: raw = !!$local_settings$?.raw_editor;
+	$: raw = !!$local_settings$?.raw_editor && !$is_phone$;
 
 	/**
 	 * A create opens on the fields it was made with (`store.js`'s
@@ -179,13 +183,41 @@
 	 * is set by its own debounce (`update_value_debounce`); the field editor
 	 * keeps its own and is asked to flush. Called before anything that moves
 	 * the page — a close, a route change — because the timer belongs to the
-	 * note it was typed into.
+	 * note it was typed into. The door is named by the caller, not read from
+	 * `raw`: a swap is leaving one and the pose already names the other.
 	 */
 	let raw_save_now = undefined;
-	let update_value_hastly = (on_success) => {
-		if (!raw && field_editor) return field_editor.flush(on_success);
+	const save_now = (raw_door, on_success) => {
+		if (!raw_door) return field_editor?.flush(on_success);
 		raw_save_now ? raw_save_now(on_success) : on_success?.();
 	};
+	let update_value_hastly = (on_success) => save_now(raw, on_success);
+
+	/**
+	 * **A door swap is a save boundary.** `raw` is a pose as much as a
+	 * preference: `$is_phone$` turns it off for a phone, and a resize across
+	 * the 768px line turns it back on — the door can change under the writer
+	 * without anybody touching the setting. The outgoing editor's words must
+	 * land before it unmounts: the field editor clears its own autosave on
+	 * destroy without flushing it, and the textarea's timer belongs to a note
+	 * the pose may have just hidden. Reactive statements run before the
+	 * fragment patch, so the outgoing editor is still the one that answers.
+	 * `undefined` is the first cycle *opening* a door, not leaving one.
+	 */
+	let open_door = undefined;
+	$: swap_door(raw);
+
+	function swap_door(now) {
+		if (open_door === undefined) {
+			open_door = now;
+			return;
+		}
+		if (now === open_door) return;
+		const left = open_door;
+		open_door = now;
+		save_now(left);
+	}
+
 	function close() {
 		if (all_off()) {
 			return;
@@ -395,32 +427,37 @@
 		_editor.selectionStart = selection[0];
 		_editor.selectionEnd = selection[1];
 	}
+	/**
+	 * **A typeout, whichever door is open.** The emoji picker and the media
+	 * insert both come through here: the raw textarea types at its own caret
+	 * (and its whole-value save follows), the field editor types at its
+	 * body's (`FieldEditor.typeout`, which dirties the patch autosave). Same
+	 * text, same rule — `./editor.js`'s `splice_selection` — the only
+	 * difference is where the caret lives, so an emoji or an embed written
+	 * here lands exactly where the raw door would have put it.
+	 */
 	function editor_typeout(value) {
 		if (typeof value !== "string") return;
+		if (!raw) return field_editor?.typeout(value);
 		let [v, selection] = get_editor();
-
-		// Remove what's selected
-		if (selection[1] > selection[0]) {
-			v = str_remove(v, selection[0], selection[1]);
-			selection[1] = selection[0];
-		}
-		// Insert what we want, and increase selection
-		{
-			v = str_insert(v, selection[0], value);
-			selection[1] += value.length;
-		}
-
-		set_editor(undefined, [v, selection]);
-		update_value_debounce(v);
+		const [next, caret] = splice_selection(v, selection, value);
+		set_editor(undefined, [next, caret]);
+		update_value_debounce(next);
+	}
+	/** The open door's selection — what a media insert may replace */
+	function open_selection() {
+		if (!raw) return field_editor?.body_selection();
+		const [, selection] = get_editor();
+		return selection;
 	}
 	function add_media_from_selected(items) {
-		let [v, selection] = get_editor();
+		const selection = open_selection();
 		// If only 1 file selected, and there is a textarea selection, then replace with path, instead of markdown images :)
 		// This one types a *url* into the note, not the `(media/<id>)` embed
 		// syntax the branch below writes — so it is a route living in note
 		// content, and it moved with the rename (K5). Notes written before
 		// then hold `/media/<id>` and no longer resolve.
-		if (items.length === 1 && selection[1] > selection[0]) {
+		if (items.length === 1 && selection && selection[1] > selection[0]) {
 			editor_typeout(`/kurji/${items[0].id}`);
 		} else {
 			editor_typeout(
@@ -721,55 +758,45 @@
 						</svg>
 					</button>
 				{/if}
-				<!-- The two editors, one switch: the field editor is the door the
-				     web and the app get, and the raw textarea is the power door
-				     (`docs/notes.md`). Device-local, like the other view knobs. -->
+				<!-- Emoji and media are **not** the raw door's: they type
+				     through `editor_typeout`, which asks whichever door is open
+				     — the textarea's caret, or the field editor's body
+				     (`FieldEditor.typeout`). The raw door left this column for a
+				     device setting in chunk's drawer (owner's ruling,
+				     2026-09-24), so these are the two the column keeps for both. -->
 				<button
 					class="action icon"
-					title={raw ? "The field editor" : "Raw text — the whole note, block and all"}
-					on:click={() => ($local_settings$.raw_editor = !raw)}
+					title="Insert Emoji"
+					on:click={() => {
+						showing_emojis = !showing_emojis;
+					}}
 				>
 					<svg fill="currentColor" viewBox="0 0 16 16">
 						<path
-							d="M5.854 4.854a.5.5 0 1 0-.708-.708l-3.5 3.5a.5.5 0 0 0 0 .708l3.5 3.5a.5.5 0 0 0 .708-.708L2.707 8l3.147-3.146zm4.292 0a.5.5 0 0 1 .708-.708l3.5 3.5a.5.5 0 0 1 0 .708l-3.5 3.5a.5.5 0 0 1-.708-.708L13.293 8l-3.147-3.146z"
+							d="M8 15A7 7 0 1 1 8 1a7 7 0 0 1 0 14zm0 1A8 8 0 1 0 8 0a8 8 0 0 0 0 16z"
+						/>
+						<path
+							d="M4.285 9.567a.5.5 0 0 1 .683.183A3.498 3.498 0 0 0 8 11.5a3.498 3.498 0 0 0 3.032-1.75.5.5 0 1 1 .866.5A4.498 4.498 0 0 1 8 12.5a4.498 4.498 0 0 1-3.898-2.25.5.5 0 0 1 .183-.683zM7 6.5C7 7.328 6.552 8 6 8s-1-.672-1-1.5S5.448 5 6 5s1 .672 1 1.5zm4 0c0 .828-.448 1.5-1 1.5s-1-.672-1-1.5S9.448 5 10 5s1 .672 1 1.5z"
 						/>
 					</svg>
 				</button>
-				{#if raw}
-					<button
-						class="action icon"
-						title="Insert Emoji"
-						on:click={() => {
-							showing_emojis = !showing_emojis;
-						}}
-					>
-						<svg fill="currentColor" viewBox="0 0 16 16">
-							<path
-								d="M8 15A7 7 0 1 1 8 1a7 7 0 0 1 0 14zm0 1A8 8 0 1 0 8 0a8 8 0 0 0 0 16z"
-							/>
-							<path
-								d="M4.285 9.567a.5.5 0 0 1 .683.183A3.498 3.498 0 0 0 8 11.5a3.498 3.498 0 0 0 3.032-1.75.5.5 0 1 1 .866.5A4.498 4.498 0 0 1 8 12.5a4.498 4.498 0 0 1-3.898-2.25.5.5 0 0 1 .183-.683zM7 6.5C7 7.328 6.552 8 6 8s-1-.672-1-1.5S5.448 5 6 5s1 .672 1 1.5zm4 0c0 .828-.448 1.5-1 1.5s-1-.672-1-1.5S9.448 5 10 5s1 .672 1 1.5z"
-							/>
-						</svg>
-					</button>
-					<button
-						class="action icon"
-						title="Insert media"
-						on:click={() => {
-							media_selected = [];
-							showing_media = !showing_media;
-						}}
-					>
-						<svg fill="currentColor" viewBox="0 0 16 16">
-							<path
-								d="M8 15A7 7 0 1 1 8 1a7 7 0 0 1 0 14m0 1A8 8 0 1 0 8 0a8 8 0 0 0 0 16"
-							/>
-							<path
-								d="M10 8a2 2 0 1 1-4 0 2 2 0 0 1 4 0M8 4a4 4 0 0 0-4 4 .5.5 0 0 1-1 0 5 5 0 0 1 5-5 .5.5 0 0 1 0 1m4.5 3.5a.5.5 0 0 1 .5.5 5 5 0 0 1-5 5 .5.5 0 0 1 0-1 4 4 0 0 0 4-4 .5.5 0 0 1 .5-.5"
-							/>
-						</svg>
-					</button>
-				{/if}
+				<button
+					class="action icon"
+					title="Insert media"
+					on:click={() => {
+						media_selected = [];
+						showing_media = !showing_media;
+					}}
+				>
+					<svg fill="currentColor" viewBox="0 0 16 16">
+						<path
+							d="M8 15A7 7 0 1 1 8 1a7 7 0 0 1 0 14m0 1A8 8 0 1 0 8 0a8 8 0 0 0 0 16"
+						/>
+						<path
+							d="M10 8a2 2 0 1 1-4 0 2 2 0 0 1 4 0M8 4a4 4 0 0 0-4 4 .5.5 0 0 1-1 0 5 5 0 0 1 5-5 .5.5 0 0 1 0 1m4.5 3.5a.5.5 0 0 1 .5.5 5 5 0 0 1-5 5 .5.5 0 0 1 0-1 4 4 0 0 0 4-4 .5.5 0 0 1 .5-.5"
+						/>
+					</svg>
+				</button>
 				<button
 					class="action icon"
 					title="Toggle Details"
@@ -886,6 +913,9 @@
 				{/if}
 			</button>
 		{/if}
+		<!-- The pickers are viewport-fixed (the `.emojis`/`.media` rules below),
+		     so they open over whichever column is in front — the field editor a
+		     phone sees gets them without an anchor of its own. -->
 		{#if showing_emojis}
 			<div class="emojis">
 				<Emojis
@@ -1035,6 +1065,10 @@
 		}
 	}
 
+	/* The emoji picker and the media list are fixed to the viewport, centered:
+	   they were written over the raw textarea, and they read the same from the
+	   field column — the door a phone gets — because they never belonged to
+	   either editor's box. */
 	.emojis,
 	.media {
 		left: calc(50vw - (min(400px, 100vw) / 2));

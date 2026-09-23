@@ -317,6 +317,27 @@ filter kind, always. Every surface that describes a view — the server's
 `resolve_view`, the mount, the room's grid, its head, the rail's count
 line, the shelf's card — counts that same set.
 
+**The reading is pinned by one corpus both languages answer to — built
+2026-09-23.** `config/view_membership_vectors.json` is the membership's
+`config/note_vectors.json`: cases of records, a question, the stub
+librarian's answers and the held set, run by the server's own resolve
+(`slepau/kurji/src/db/parity.rs`, `DB::resolve_membership` /
+`DB::resolve_view`) and by the room's sweep
+(`web/apps/kurji/parity.test.js`, `sweep`/`sweep_cold`). A case either
+answers — both sides must produce exactly its held ids — or declines,
+and then neither side may produce a number: a clause this build can't
+read makes both say the box's own sentence, and a librarian that didn't
+answer settles the room while the server is honestly absent. The
+fixture is the matrix — every filter kind, both folder lists, the fence
+subtraction and every word a newer box can write has a case — and the
+constants that exist twice (a window's span, a detent's floor, a `near`
+seed's own cut) are pinned **by behaviour**, with a record exactly on
+the edge and one just outside it, so moving either side's copy alone
+fails the fixture. The one copy a kurji runner cannot see move —
+`Near::cut` in lanli, because kurji applies no cut to a `near` — is
+asserted against the corpus's own cut table directly, in lanli's test.
+The corpus's own `doc` array is the contract text.
+
 **Built 2026-09-08 — the write-semantics table.** The parked question
 below this section used to ask which filters a drop can invert; here
 is the answer, one row per filter kind, and the rule underneath it:

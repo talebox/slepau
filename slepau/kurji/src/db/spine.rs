@@ -228,11 +228,13 @@ pub(super) fn views_bytes<'a>(
 		}
 	}
 	for (id, raw) in unread {
-		if all.insert(id.to_string(), raw.clone()).is_some() {
+		if all.contains_key(id.to_string().as_str()) {
 			// Can't happen — the salvage splits the blob by decodability —
 			// and if it ever does, the readable copy is the one to keep.
 			error!("A view is both readable and unreadable ({id}); the readable one wins.");
+			continue;
 		}
+		all.insert(id.to_string(), raw.clone());
 	}
 	serde_json::to_vec(&serde_json::Value::Object(all))
 		.map_err(|e| {

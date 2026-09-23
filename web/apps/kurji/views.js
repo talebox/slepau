@@ -255,7 +255,9 @@ export const with_min = (f, min) =>
 /** The cosine a `near` clause cuts at, by seed kind, when the filter names
  * no threshold — lanli's own defaults, pinned here so the bar's handle and
  * the engine's local cut land where the door would (`near.rs:436`'s
- * `Near::cut`, `NEAR_WORD` 0.10 and `NEAR_LIKE` 0.55). */
+ * `Near::cut`, `NEAR_WORD` 0.10 and `NEAR_LIKE` 0.55), and pinned to the
+ * membership parity corpus's own `near_cuts` table by
+ * `config/view_membership_vectors.json`'s near cases. */
 export const NEAR_CUT = { word: 0.1, item: 0.55, place: 0.55 }
 
 /** The cut a `near` filter actually answers at: the number the person
@@ -366,6 +368,17 @@ const scored = (v) => {
 	return known({ name: String(v.name ?? ""), min: min ?? "likely" })
 }
 
+/** [`scored`] whose word is one of a fixed set. A shelf is a facet this
+ * build speaks (`ShelfFacet`) rather than a free word: a shelf a newer
+ * box wrote is unreadable — the box refuses the whole view
+ * (`Filter::unreadable`) and this side may not answer a number for it,
+ * least of all in `none_of`, where "false" reads as "everything". */
+const scored_facet = (v, words) => {
+	const read = scored(v)
+	if (read.unreadable) return read
+	return words.includes(read.value.name) ? read : unknown()
+}
+
 /** A date range: `{from, to, within, clock}`, every key decided once —
  * `{}` is "any date at all" on the taken clock, an empty `to` or `clock`
  * is unreadable, and the two can never share a key again. */
@@ -405,9 +418,10 @@ export const NEAR_SEEDS = ["word", "item", "place"]
 
 /**
  * The per-kind table — **one row per filter kind the wire carries**, in
- * the wire's own order, and the one place a later cross-language parity
- * fixture (one vector file of filters and their canonical reads, run by a
- * Rust test and a JS test) is written against.
+ * the wire's own order, and the one place the membership parity corpus
+ * (`config/view_membership_vectors.json`, run by
+ * `slepau/kurji/src/db/parity.rs` and `parity.test.js`) is written
+ * against — the one read of a filter, on this side.
  *
  * Each row:
  *
@@ -473,7 +487,7 @@ export const FILTER_KINDS = [
 	{ type: "person", fields: ["name", "min"], key_fields: ["name"], normalize: scored, judges: "marks", needs_ask: false },
 	{ type: "event", fields: ["name", "min"], key_fields: ["name"], normalize: scored, judges: "marks", needs_ask: false },
 	{ type: "text", fields: ["name", "min"], key_fields: ["name"], normalize: scored, judges: "ask", needs_ask: true },
-	{ type: "shelf", fields: ["name", "min"], key_fields: ["name"], normalize: scored, judges: "marks", needs_ask: false },
+	{ type: "shelf", fields: ["name", "min"], key_fields: ["name"], normalize: (v) => scored_facet(v, SHELF_FACETS), judges: "marks", needs_ask: false },
 	{
 		type: "machine",
 		fields: ["value"],

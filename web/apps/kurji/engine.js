@@ -6,7 +6,10 @@
  * snapshot can't hold (semantic text, `near`).
  *
  * **The parity contract.** The local answer and `views/{id}/paged` must
- * agree, so this mirrors the server line for line:
+ * agree, so this mirrors the server line for line — and the whole of it is
+ * pinned by one corpus both languages answer to,
+ * `config/view_membership_vectors.json` (`parity.test.js` here and
+ * `slepau/kurji/src/db/parity.rs` on the server's side):
  *
  * - grammar (`kurji/db/views.rs` `resolve_membership`, ~2368): `all_of`
  *   AND · `any_of` OR, vacuously true when empty · `none_of` NOT-any ·
@@ -473,7 +476,12 @@ export function sweep_cold(snap, question) {
 				break
 			}
 			case "batch": {
-				c.match = (r) => r.arrival != null && r.arrival.batch === v
+				// `Media::arrival.batch` verbatim, and an arrival always carries
+				// a batch — empty when nobody sent one. The box's row omits the
+				// empty one (`skip_serializing_if`), so the two spellings of
+				// "no batch" must read alike or the empty clause means two
+				// different things on the two sides.
+				c.match = (r) => r.arrival != null && (r.arrival.batch ?? "") === v
 				break
 			}
 			case "counted": {

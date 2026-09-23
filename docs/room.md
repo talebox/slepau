@@ -440,6 +440,22 @@ exclude  = fence.out    // the view's own subtraction: a view holds its question
   superset (a wait is not a failure: no cell is hidden), `none_of` never
   becomes "the whole library" as a *number*, and `why` carries the box's
   sentence. It applies to all three groups.
+- **The reading is pinned by one corpus both languages answer to**
+  (2026-09-23). `config/view_membership_vectors.json` — the pattern
+  `config/note_vectors.json` set for the note format — holds cases of
+  records, a question, a stub librarian's answers and the held set;
+  `web/apps/kurji/parity.test.js` runs it through `sweep`/`sweep_cold`
+  and the server's own resolve runs the same file through
+  `DB::resolve_membership`/`DB::resolve_view`
+  (`slepau/kurji/src/db/parity.rs`). Every case must answer identically
+  on both sides; a declined one must settle here — with the box's own
+  sentence where the clause can't be read — and may not produce a number
+  on either side. The constants this file and the server keep twice
+  (`WINDOW_SECS`, `FLOORS`, `NEAR_CUT`) are pinned by behaviour, never by
+  a copied number: a case puts a record exactly on the edge and one just
+  outside it. (`NEAR_CUT`'s Rust copy is lanli's, and is asserted against
+  the corpus's cut table directly there — kurji applies no cut to a
+  `near`.) The corpus's own `doc` array is the contract text.
 - **Settling carries why** (2026-09-23). `settling` is the list of words a
   screen names — `settling_line`'s own table: words · similar · machines ·
   touched · folders · the library · places · the librarian; `why` is the
@@ -686,6 +702,22 @@ derives in the same walk. Unchanged: `POST /lanli/members` (the settling
 path), `views` CRUD, the counts door (other callers), `views/{id}/paged`
 (dacru, compat), the timeline door (compat). **No per-record score rides the
 paged answer** — the open question resolves client-side via marks.
+
+**The membership's reading is pinned by one corpus both languages answer
+to** (2026-09-23): `config/view_membership_vectors.json`, read by the
+Rust parity test (`slepau/kurji/src/db/parity.rs`, through
+`DB::resolve_membership`/`DB::resolve_view` with a stub librarian built
+from the case's own answers) and by the room's own
+(`web/apps/kurji/parity.test.js`, through `sweep`/`sweep_cold`) — the
+same way `config/note_vectors.json` pins the note format. Every filter
+kind, both folder lists, the `fence.out` subtraction and every word a
+newer box can write has a case; a case answers identically on both sides
+or declines on both, and the constants the two sides keep twice
+(`Window::secs`/`WINDOW_SECS`, `Detent::floor`/`FLOORS`,
+`Near::cut`/`NEAR_CUT`) are each pinned by a case whose held set moves
+when that side's number moves — `Near::cut`'s lanli copy by a direct
+equality assertion instead, because the resolve never applies it. The
+corpus's own `doc` array is the contract text.
 
 ## 6. The head and the search box
 

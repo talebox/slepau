@@ -1,7 +1,11 @@
 //! The reference registry's first customer (`docs/anchor.md`, M0d).
 //!
-//! Notes embed media as `(media|image|video)/<id>` — the same shapes
-//! [`crate::format`] renders. Media holds the registry that keeps those
+//! Notes reference media as `(media|image|video)/<id>` embeds — the same
+//! shapes [`crate::format`] renders — and as the routes `/kurji/<id>` and
+//! `/media/<id>`: the field editor's media button types the first into the
+//! body when a selection stands, and every note written before
+//! `docs/kurji.md`'s seam 5 spells the second. The service renamed; what
+//! people already wrote did not. Media holds the registry that keeps those
 //! bytes alive, answers "who points here", and refuses to lose a file a
 //! note still shows. This module keeps the two in step: a background task
 //! watches the same resource pings the apps do, re-derives every note's
@@ -56,9 +60,24 @@ const RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 const SWEEP: std::time::Duration = std::time::Duration::from_secs(300);
 
 lazy_static! {
-	/// The same shapes `format.rs` renders — one grammar, two readers.
-	static ref REGEX_REFS: Regex =
-		Regex::new(&format!(r"\((?:media|image|video)/({REGEX_PROQUINT})\)")).unwrap();
+	/// Every shape a note references media by — one grammar, two readers
+	/// (`format.rs` renders the embeds; the raw door types the route):
+	///
+	/// - `(media|image|video)/<id>` — the embeds, the same shapes
+	///   [`crate::format`] renders;
+	/// - `/kurji/<id>` — the route the field editor's media button types
+	///   into the body when there is a text selection
+	///   (`web/apps/chunk/pages/Edit.svelte`'s `add_media_from_selected`);
+	/// - `/media/<id>` — the same route under the service's old name, and
+	///   forever: notes are markdown on disk, and every one written before
+	///   `docs/kurji.md`'s seam 5 spells it that way. The service renamed;
+	///   what people already wrote did not — the reasoning
+	///   `slepau/tavla/src/claims.rs` states for conversations, which are
+	///   markdown on disk too.
+	static ref REGEX_REFS: Regex = Regex::new(&format!(
+		r"(?:/(?:kurji|media)/|\((?:media|image|video)/)({REGEX_PROQUINT})"
+	))
+	.unwrap();
 }
 
 /// The media ids a value references.
@@ -552,6 +571,38 @@ mod tests {
 		);
 	}
 
+	/// **A route is a reference.** The field editor's media button types
+	/// `/kurji/<id>` into the body when a text selection stands
+	/// (`web/apps/chunk/pages/Edit.svelte`'s `add_media_from_selected`), and
+	/// every note written before `docs/kurji.md`'s seam 5 spells the route
+	/// `/media/<id>`. Neither is an embed, and a note holding one used to state
+	/// nothing: the note never appeared in a statement (`snapshot` skips notes
+	/// with no references), so a guest's page 404'd the picture — and a file the
+	/// note still shows did not keep its bytes alive. There is no false positive
+	/// to guard against here: a route in prose *is* a reference, which is
+	/// exactly what the registry is for.
+	#[test]
+	fn a_media_route_is_a_reference_like_an_embed() {
+		let value = "\
+			# Trip\n\n\
+			Pack socks\n\n\
+			/kurji/hobab_dabab_kizuz_bogab\n\
+			and the same id again as a route (/kurji/hobab_dabab_kizuz_bogab),\n\
+			the legacy /media/hobab_dabab_kizuz_bodab,\n\
+			(image/hobab_dabab_kizuz_bozab) is still an embed,\n\
+			a chunk link (chunk/babab_dabab) stays out,\n\
+			/kurji/babab is too short to be a media id";
+		assert_eq!(
+			refs_in(value),
+			[
+				"hobab_dabab_kizuz_bogab".to_string(),
+				"hobab_dabab_kizuz_bodab".to_string(),
+				"hobab_dabab_kizuz_bozab".to_string(),
+			]
+			.into()
+		);
+	}
+
 	#[test]
 	fn a_statement_says_only_what_changed_and_what_vanished() {
 		let sent: Notes = [
@@ -679,12 +730,13 @@ mod tests {
 
 	/// A loaded DB is the whole world a `full` statement claims: the
 	/// spine round-trip a boot does, with a note in it, arrives at the set
-	/// the registry would be told.
+	/// the registry would be told — both reference shapes, embed and route.
 	#[test]
 	fn a_loaded_db_is_the_world_it_states() {
 		let dir = TmpDir::new("chunk_claims", "world");
 		let spine = db::spine::Spine::open(&dir.join("chunk.spine.redb")).unwrap();
-		let note = crate::test_env::note("Trip").body("(image/hobab_dabab_kizuz_bogab)\n");
+		let note = crate::test_env::note("Trip")
+			.body("/kurji/hobab_dabab_kizuz_bogab\n(image/hobab_dabab_kizuz_bodab)\n");
 		let mut source = DB::default();
 		source.set_chunk(note.chunk("john"), "john").unwrap();
 		spine.import(&DBData::from(&source)).unwrap();
@@ -693,8 +745,15 @@ mod tests {
 		let notes = snapshot(&db);
 		assert_eq!(
 			notes.get(&note.id().to_quint()),
-			Some(&(["hobab_dabab_kizuz_bogab".to_string()].into(), false)),
-			"the note's reference is what this box would state"
+			Some(&(
+				[
+					"hobab_dabab_kizuz_bogab".to_string(),
+					"hobab_dabab_kizuz_bodab".to_string()
+				]
+				.into(),
+				false
+			)),
+			"the note's references — route and embed — are what this box would state"
 		);
 	}
 }

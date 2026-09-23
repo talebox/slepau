@@ -741,6 +741,11 @@ test("a re-pull carries no word-set over its fresh corpus", () => {
 	assert.ok(pull_src.length > 0, "the pull is where we think it is")
 	assert.ok(!/old\?\.sets/.test(pull_src), "the old sets are not transplanted — a fresh read is a new corpus")
 	assert.ok(/prime\(/.test(pull_src), "the answer is adopted (prime) by the pull, once it is still current")
+	assert.match(
+		pull_src,
+		/same_corpus\(live, fresh\)/,
+		"and a set that landed on this corpus while the places walk ran rides along — not lost",
+	)
 })
 
 test("every await in the pull is followed by its own token check", () => {

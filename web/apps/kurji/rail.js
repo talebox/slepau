@@ -66,6 +66,8 @@ import {
 	filters_in,
 	filters_of,
 	find_filter,
+	folder_list,
+	group_list,
 	inventory_line,
 	is_blank_membership,
 	is_scored_type,
@@ -441,7 +443,11 @@ export function strips_cold(sw, offer, question, sel = {}, snap = null) {
 	const chip = (filter, label, extra = {}) => {
 		const dim = dimension_of(filter)
 		const chosen = chosen_here(filter)
-		const still = !asked || settling.includes(dim) || marks_still(dim)
+		// Every count here rides the sweep's own answer, so a partial facts
+		// walk — the library itself, half pulled — blanks them all: the
+		// count line says `… of …` and a chip beside it may not print a
+		// number from half a library (`docs/room.md` §6).
+		const still = !asked || sw?.settling.includes("facts") || settling.includes(dim) || marks_still(dim)
 		const { n, plus } = still
 			? { n: null, plus: false }
 			: chip_number(srow(dim, filter_name(filter)) ?? { count: 0, add: 0 }, {
@@ -488,7 +494,7 @@ export function strips_cold(sw, offer, question, sel = {}, snap = null) {
 	})
 	const tuning_of = (dim) => {
 		const mine = filters_in(membership, dim).filter(({ filter }) =>
-			is_scored_type(filter.type),
+			is_scored_type(filter?.type),
 		)
 		if (!mine.length) return undefined
 		const picked = mine.find(({ filter }) => filter_key(filter) === sel[dim])
@@ -577,12 +583,15 @@ export function strips_cold(sw, offer, question, sel = {}, snap = null) {
 
 	// A folded strip's readout: every word of the dimension at its scoped
 	// count — the *share* of what the rest of the question left standing.
+	// A partial facts walk leaves the shares unknown (`null`): the words
+	// stay, the numbers say `…` (`Bar.svelte`).
+	const facts_half = !!sw?.settling.includes("facts")
 	const bar_rows = (rows, dim) =>
 		rows.map((r) => ({
 			key: filter_key(r.filter),
 			filter: r.filter,
 			label: r.name,
-			n: srow(dim, r.name)?.count ?? 0,
+			n: facts_half ? null : (srow(dim, r.name)?.count ?? 0),
 		}))
 
 	const df = date_filter_of(membership)?.filter
@@ -777,18 +786,20 @@ export const clock_gaps = (undated) =>
 
 /**
  * The question, in the person's own words — one line, and the thing
- * being built, so it is the last thing a narrow screen sheds.
+ * being built, so it is the last thing a narrow screen sheds. A group
+ * that isn't a list reads as an empty group here too: the label may not
+ * be the one place a shape the wire never had takes a room down.
  */
 export function sentence_of(membership, filter_label) {
 	const said = []
 	for (const group of ["all_of", "any_of"]) {
-		const words = (membership?.[group] ?? []).map(filter_label)
+		const words = group_list(membership, group).map(filter_label)
 		if (!words.length) continue
 		said.push(group === "any_of" ? words.join(" or ") : words.join(" · "))
 	}
-	const without = (membership?.none_of ?? []).map(filter_label)
+	const without = group_list(membership, "none_of").map(filter_label)
 	if (without.length) said.push(`not ${without.join(", ")}`)
-	for (const path of membership?.folders ?? []) said.push(path)
+	for (const path of folder_list(membership, "folders")) said.push(path)
 	return said.length ? said.join(" · ") : "everything"
 }
 
@@ -854,7 +865,8 @@ export function head_of(view, question, count, dirty = false, excluded = 0) {
  */
 export function count_line({ sweep, snap, offer, blank }) {
 	if (!sweep) return "…"
-	const settled = !sweep.settling.length
+	const settling = Array.isArray(sweep.settling) ? sweep.settling : []
+	const settled = !settling.length
 	const n = settled ? count_word(sweep.total) : "…"
 	const kept_out = sweep.excluded ? ` · ${count_word(sweep.excluded)} kept out` : ""
 	if (blank) {

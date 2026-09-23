@@ -24,6 +24,7 @@ import {
 	prime,
 	pull_open,
 	pull_state,
+	same_corpus,
 } from "./snapshot"
 
 export const editing_id$ = writable()
@@ -153,7 +154,19 @@ export async function pull_snapshot() {
 		snap$.set(prime(fresh))
 		const placed = await load_places(fresh)
 		if (n !== pull_n) return
-		snap$.set(prime(placed))
+		// The places walk is a long await: a `/lanli/members` answer may
+		// have landed on this very corpus while it ran, and `placed` shares
+		// the same `facts`/`marks` maps — so its landed sets ride along
+		// (`docs/room.md` §2). A cache that has moved to another corpus is
+		// not this snapshot's to keep.
+		const live = cached()
+		snap$.set(
+			prime(
+				live && live.sets?.size && same_corpus(live, fresh)
+					? { ...placed, sets: live.sets }
+					: placed,
+			),
+		)
 	} catch (err) {
 		console.error("snapshot", err)
 		if (n !== pull_n) return

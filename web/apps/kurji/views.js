@@ -812,7 +812,7 @@ export const swap_filter = (membership, at, filter) => {
 /** The one date filter a strips-shaped question carries, if any — the
  * When strip edits this and nothing else. */
 export const date_filter_of = (membership) =>
-	filters_of(membership).find(({ filter }) => filter.type === "date_range")
+	filters_of(membership).find(({ filter }) => filter?.type === "date_range")
 
 /** Which clock the question is asking on. Absent is `taken`, which is
  * exactly what every date range meant before the field existed. */

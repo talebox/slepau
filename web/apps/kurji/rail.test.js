@@ -38,6 +38,7 @@ import {
 	empty_membership,
 	filter_key,
 	filter_label,
+	date_filter_of,
 	make_filter,
 	near_word,
 	set_date_filter,
@@ -717,6 +718,39 @@ test("a bar of nothing is empty rather than a row of zero-width slabs", () => {
 		total: 0,
 		words: 0,
 	})
+})
+
+test("a partial facts walk blanks every chip and the folded bars", () => {
+	const snap = snap_of({ places: PLACES })
+	const half = {
+		...snap,
+		sources: {
+			facts: { state: "partial", why: "429 slow down" },
+			places: { state: "landed", why: "" },
+			marks: { state: "landed", why: "" },
+		},
+	}
+	const sw = sweep(half, Q())
+	assert.deepEqual(sw.settling, ["facts"], "the library itself is half pulled")
+	const strips = strips_from(sw, offer(half), Q(), {}, half)
+	const kind = strips.find((s) => s.key === "kind")
+	assert.deepEqual(
+		kind.chips.map((c) => c.n),
+		kind.chips.map(() => null),
+		"no chip prints a number counted over half a library",
+	)
+	const people = strips.find((s) => s.key === "people")
+	assert.deepEqual(people.bar.slabs, [], "and no folded bar stands behind a share it can't count")
+})
+
+test("a group with an entry that isn't a filter is a shape, never a crash", () => {
+	const m = { all_of: ["dog", null], none_of: [null], folders: null }
+	const snap = snap_of({ places: PLACES })
+	assert.doesNotThrow(() => sentence_of(m, filter_label))
+	assert.doesNotThrow(() => date_filter_of(m))
+	assert.equal(date_filter_of(m), undefined)
+	assert.doesNotThrow(() => strips_from(sweep(snap, Q({ membership: m })), offer(snap), Q({ membership: m }), {}, snap))
+	assert.doesNotThrow(() => head_of({ name: "library" }, Q({ membership: m }), 1))
 })
 
 // ── the When strip's shape ───────────────────────────────────────────────

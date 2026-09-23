@@ -299,6 +299,7 @@ export function conf_of(snap, id, filter) {
  */
 const OFFERS = new WeakMap()
 export function offer(snap) {
+	if (!snap || typeof snap !== "object") return offer_cold(snap)
 	const got = OFFERS.get(snap)
 	if (got) return got
 	const out = offer_cold(snap)
@@ -355,6 +356,9 @@ export function sweep(snap, question, exclude) {
 	const base =
 		question?.now == null ? { ...question, now: Math.floor(Date.now() / 1000) } : question
 	const q = exclude == null ? base : { ...base, exclude }
+	// A snapshot that isn't an object can't key a WeakMap; it still answers
+	// an empty room rather than a crash (`docs/room.md` §3's guards).
+	if (!snap || typeof snap !== "object") return sweep_cold(snap, q)
 	const key = question_key(q)
 	let memo = SWEEPS.get(snap)
 	if (!memo) SWEEPS.set(snap, (memo = new Map()))

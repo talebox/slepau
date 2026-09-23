@@ -1395,6 +1395,19 @@ test("the shelf's cards count the same held set the room draws", () => {
 	)
 })
 
+test("the resolve readout says the box's sentence over a walk that stopped short", () => {
+	assert.match(
+		rail_src,
+		/resolve_for_note = source_refusal\(snap, "places"\)/,
+		"the tooltip's why comes from the walk's own state",
+	)
+	assert.match(
+		rail_src,
+		/\{resolve_for_note \|\| "the tree hasn't answered yet"\}/,
+		"a failure must not read as a wait (docs/room.md §2)",
+	)
+})
+
 test("both drop-in paths re-read the marks before the next sweep", () => {
 	assert.match(
 		room_src,

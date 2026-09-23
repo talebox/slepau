@@ -189,14 +189,26 @@ needed one, with three constraints that are not negotiable:
 
 ## The touch editor
 
-The raw textarea stays for power users **on the mount**, where the block is
-text and the file is the interface. The web and the app get the field editor:
-title input, parent chips, plain body. Nothing it hides can be lost on save,
-because the editor never assembles a value — it sends the fields it changed
-and the server keeps the block. Candidate parents come from `views/notes`
-(cached, offline-safe) first, then search while typing, then the graph for
-"around me"; the ids the chips need already ride `props.parents`. Offline, a
-field edit queues like any other op and is assembled on drain.
+The raw textarea is **the mount's editor**, where the block is text and the
+file is the interface — and in an island it is a **device setting**, tucked
+into chunk's drawer (`web/apps/chunk/comps/Drawer.svelte`) and never offered
+to a phone: the toggle is hidden there, and the pose itself refuses to open
+the door (`Edit.svelte`'s `raw` is `local_settings$.raw_editor &&
+!is_phone$`, so a resize across the 768px line swaps doors by itself when the
+setting is on). What every screen opens is the field editor: title input,
+parent chips, and a body that takes emoji and media like the raw door always
+could. That is honest
+because **the body is the note's body**: `(image/<id>)`, `(video/<id>)` and
+`/kurji/<id>` are body text, and the server splices the fields into the note
+that is there — the same words, typed at the body's own caret, land exactly
+where the raw textarea would have put them, and the syntax does not change.
+
+Nothing the field editor hides can be lost on save, because it never
+assembles a value — it sends the fields it changed and the server keeps the
+block. Candidate parents come from `views/notes` (cached, offline-safe)
+first, then search while typing, then the graph for "around me"; the ids the
+chips need already ride `props.parents`. Offline, a field edit queues like
+any other op and is assembled on drain.
 
 A diff stays raw on purpose — it is a repair tool and should show the
 whole truth, block included.

@@ -66,6 +66,29 @@
 >   which is not the seam it is about.
 > - **CH-3** and **CH-6** — untouched; still the owner's calls (§9).
 
+> **Since fixed** (2026-09-24, `mush/103`). The owner's rulings on the two
+> items that were theirs to make (§9, items 3 and 4); the findings above stay
+> as read.
+>
+> - **CH-3** — answered: the raw door leaves the hot path. The `<>` toggle is
+>   gone from the editor's side column (`Edit.svelte`), and the whole-note
+>   textarea is a device setting in chunk's drawer (`comps/Drawer.svelte`) — a
+>   labelled row with its state in words, **hidden on a phone** (`is_phone$`).
+>   `Edit.svelte`'s `raw` is the setting *and* the pose
+>   (`$local_settings$.raw_editor && !$is_phone$`), so the door a phone opens
+>   is the field editor, which renders no block: the `id:` line is only ever
+>   seen by someone who asked the drawer for the whole note.
+> - **CH-6** — partly answered. The raw toggle's missing words are moot on a
+>   phone: the phone is never offered the door, and a resize across the 768px
+>   line swaps doors on its own (the outgoing editor is flushed first —
+>   `Edit.svelte`'s `swap_door`). The field editor — the only door a phone
+>   gets — now carries the emoji and media affordances that were `{#if raw}`:
+>   `Edit.svelte`'s `editor_typeout` routes to `FieldEditor.typeout`, which
+>   types into the body at its caret by the same rule the raw textarea uses
+>   (`pages/editor.js`'s `splice_selection`), and the ordinary patch autosave
+>   carries the words. The eye toggle still has no words on a phone; that half
+>   of CH-6 stands.
+
 ## 1. The answer in five lines
 
 1. **The field editor never takes the box's answer for a note a create opened

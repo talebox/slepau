@@ -7,9 +7,14 @@
 //! folded in by set arithmetic. **Seam 2** built membership + layout +
 //! the starter set, read-only. **Seam 3** gives the fence its two verbs
 //! (`DB::fence_view`) and the honesty line (`DB::view_edge`) — both live
-//! on `DB::resolve_view`, which folds the fence on top of
-//! `DB::resolve_membership` so a mount and a web listing can never
-//! disagree.
+//! on `DB::resolve_view`.
+//!
+//! **The question is the whole rule.** `resolve_view` is
+//! `resolve_membership` minus `fence.out`, and nothing else: a `fence.in_`
+//! entry is the record of a drop's told, never a membership claim exempt
+//! from the filters (the owner's ruling). That is why a drop asks the
+//! question again after its commit — a mount and a web listing can never
+//! disagree because both read the same answer.
 //!
 //! **Built 2026-09-08 — the grammar the builder wanted** (`docs/kurji.md`,
 //! "What the builder wanted and the grammar can't say"): a window that
@@ -1053,8 +1058,9 @@ pub enum NameScheme {
 }
 
 /// The view's accumulated human words (`docs/kurji.md`, "The fence"),
-/// written by [`DB::fence_view`]'s two verbs and folded on top of
-/// [`DB::resolve_membership`] by [`DB::resolve_view`].
+/// written by [`DB::fence_view`]'s two verbs. One of them changes the
+/// answer: `out`, which [`DB::resolve_view`] subtracts from the
+/// membership's own result. The other does not — see `in_`'s own doc.
 ///
 /// Both lists hold each id at most once and neither grows past
 /// [`FENCE_CAP`] — [`DB::fence_commit`] is the only door that appends,
@@ -1062,10 +1068,18 @@ pub enum NameScheme {
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(default)]
 pub struct Fence {
-	/// Hand-added — a drop-in's told, and the id that made it true.
+	/// The record of a drop-in's told: which ids the person dropped into
+	/// this view, and therefore what they grew. It is **not** membership
+	/// and nothing reads it that way — a view holds exactly what its
+	/// question answers, minus `out`, so the drop is in only when its told
+	/// made the question true (`crate::views::views_fence` asks once more
+	/// after the commit). This list is what `unin` erases, what the
+	/// `FENCE_CAP` ceiling counts, and the record the undo toast answers
+	/// from.
 	#[serde(rename = "in")]
 	pub in_: Vec<MediaId>,
-	/// Hand-removed — the built-in `none of`.
+	/// Hand-removed — the built-in `none of`, and the only fence part that
+	/// changes what a view holds.
 	pub out: Vec<MediaId>,
 }
 
@@ -1609,9 +1623,10 @@ pub fn rank_by_closest(
 /// drop true — the view would hold its member by fence alone and nothing
 /// else in the house would ever agree.
 ///
-/// The same rule holds for a person and an event, and for the same
-/// reason: the words "Rosa is in this one." are not something
-/// `POST /lanli/resolve {person: "Rosa"}` can ever find again.
+/// The same rule holds for a person, an event and a shelf, and for the
+/// same reason: the words "Rosa is in this one." are not something
+/// `POST /lanli/resolve {person: "Rosa"}` can ever find again, and a
+/// shelf's own reader reads told rows' `shelf` field, never labels.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Told {
 	pub text: String,
@@ -1622,6 +1637,10 @@ pub struct Told {
 	pub person: Option<String>,
 	/// Sent as `event`, and read back by `POST /lanli/resolve {event}`.
 	pub event: Option<String>,
+	/// Sent as `shelf`, and read back by `POST /lanli/resolve {shelf}`
+	/// (lanli's `CorrectBody` has carried the field all along; kurji used
+	/// to send a shelf as a `label` instead, which no shelf reader reads).
+	pub shelf: Option<String>,
 }
 
 /// A drop-in's told, written *as the person* — never kurji's own service
@@ -1632,9 +1651,9 @@ pub struct Told {
 pub type TellLanli<'a> = dyn Fn(&[String], &Told) -> Result<(), String> + 'a;
 
 /// The real door: `POST {lanli}/correct {b3s, text, label?, person?,
-/// event?} → the row` — this side only cares that it landed, not what
-/// lanli read out of it (`docs/lanli.md`: lanli holds no pen; the
-/// sentence itself is the whole ask). The three structured fields are
+/// event?, shelf?} → the row` — this side only cares that it landed, not
+/// what lanli read out of it (`docs/lanli.md`: lanli holds no pen; the
+/// sentence itself is the whole ask). The four structured fields are
 /// the part that survives a box with no model: a field is sent only when
 /// the filter named it, never as `null`. Async, and called with no lock
 /// held, for [`lanli_resolve`]'s reasons exactly.
@@ -1702,14 +1721,15 @@ pub async fn lanli_unsay(token: &str, told_id: &str) -> Result<(), String> {
 
 /// [`lanli_say`]'s wire, alone, so it can be read without a lanli to
 /// answer: `{b3s, text}` always, plus whichever of `label` / `person` /
-/// `event` the filter named — a field absent means "not part of this
-/// told", which is not the same thing as `null`.
+/// `event` / `shelf` the filter named — a field absent means "not part of
+/// this told", which is not the same thing as `null`.
 fn correct_body(b3s: &[String], told: &Told) -> serde_json::Value {
 	let mut body = serde_json::json!({ "b3s": b3s, "text": told.text });
 	for (field, value) in [
 		("label", &told.label),
 		("person", &told.person),
 		("event", &told.event),
+		("shelf", &told.shelf),
 	] {
 		if let Some(value) = value {
 			body[field] = serde_json::json!(value);
@@ -1847,13 +1867,15 @@ fn invert_filter(filter: &Filter, media: &Media, local: &Local) -> Invert {
 			..Default::default()
 		}),
 		// A shelf is a judgment, so it is tellable — the sentence is the
-		// whole ask, and lanli's reader files the shelf out of it. It rides
-		// across as words alone because `POST /correct` has no `shelf`
-		// field; the label keeps a model-less box in step.
+		// whole ask, and lanli's shelf reader files the shelf out of the
+		// structured `shelf` field it has always accepted. A label would
+		// not do: the shelf resolution reads told rows' `shelf`, and a
+		// shelf sent as a label is a drop nothing else in the house ever
+		// agrees with.
 		Filter::Shelf(s) => match s.name.word() {
 			Some(shelf) => Invert::Told(Told {
 				text: format!("This belongs on the {shelf} shelf."),
-				label: Some(shelf.to_string()),
+				shelf: Some(shelf.to_string()),
 				..Default::default()
 			}),
 			None => Invert::Refuse(
@@ -2012,9 +2034,11 @@ impl DropIn {
 	}
 }
 
-/// One `POST .../fence`'s drop-in half: which ids landed, and why the
-/// rest didn't — never a silent no-op, and one id's refusal never blocks
-/// another's success.
+/// One `POST .../fence`'s drop-in half: which ids **the view holds** and
+/// why the rest didn't — never a silent no-op, and one id's refusal never
+/// blocks another's success. An id whose told is said and whose fence
+/// entry is written, but whose question still leaves it out, is not
+/// `added`: it answers in `refused` with [`ON_RECORD_NOT_HELD`].
 #[derive(Default, Serialize, Debug, PartialEq)]
 pub struct FenceInResult {
 	pub added: Vec<MediaId>,
@@ -2035,6 +2059,15 @@ pub const FENCE_CAP: usize = 4096;
 /// the door can answer it as the conflict it is (`409`) rather than
 /// dressing a race up as a missing view.
 pub const VIEW_MOVED: &str = "The view moved while we were asking — try again.";
+
+/// What a drop-in is told when its told is said and its `fence.in_` entry
+/// is written, but the view's question still leaves it out — the honest
+/// gap an exemption used to paper over. The told is **not** unsaid: it is
+/// the record of what the person said, and `unin` is the verb that takes
+/// the fence entry back. This sentence refuses the *membership claim*,
+/// nothing else.
+pub const ON_RECORD_NOT_HELD: &str =
+	"That's on record now, but the question still leaves it out — this view won't hold it.";
 
 /// What [`DB::delete_view`] says about the home view ([`View::root`]) —
 /// one sentence, and the only thing to do about it is nothing: the
@@ -2495,6 +2528,12 @@ impl DB {
 	/// not `now - 30 days` frozen at mint time: "the last 30 days" is a
 	/// standing question, and a starter that answered it once on the day
 	/// it was made was a snapshot pretending to be one.
+	///
+	/// **"added by hand" asks `Arrival(Drop) | Counted(true)`** — what its
+	/// name always meant: a record the person dropped in, or one a hand
+	/// put on the counter. The `counted` half is the record's own fact,
+	/// read by the question like any other filter; the fence is not a
+	/// place a promotion gets recorded ([`DB::put_on_the_counter`]).
 	fn starter_set() -> [(&'static str, Membership, Layout); 3] {
 		[
 			("timeline", Membership::default(), Layout {
@@ -2504,7 +2543,7 @@ impl DB {
 			(
 				"added by hand",
 				Membership {
-					all_of: vec![Filter::Arrival(Arrived::Drop)],
+					any_of: vec![Filter::Arrival(Arrived::Drop), Filter::Counted(true)],
 					..Default::default()
 				},
 				Layout {
@@ -3119,13 +3158,24 @@ impl DB {
 	}
 
 	/// The door every renderer should call — [`DB::resolve_membership`]'s
-	/// query, with the fence folded on top: hand-added ids join, hand-
-	/// removed ids drop, so a mount listing and a web listing can never
-	/// disagree (`docs/kurji.md`, "The fence"; the phase 7 view contract).
-	/// `resolve_membership` alone is the query's own answer, unfenced —
-	/// this is the fenced one, and the one every caller (the REST doors,
-	/// the socket's `views/{id}/paged`, dacru's mount) should use from
-	/// here on.
+	/// query, then the one fence part that changes the answer: `out`
+	/// subtracts. **The question is the whole rule** — a view holds
+	/// exactly what its question answers, minus `fence.out` — so a
+	/// `fence.in_` entry never widens it. That entry is the record of a
+	/// told: the sentence the person said, the thing they grew, the entry
+	/// `unin` takes back. It is not a membership claim exempt from the
+	/// filters, and it is not consulted here.
+	///
+	/// A record a drop wrote a told about is in the view exactly when that
+	/// told made the question true, on the same terms as every other
+	/// member — which is why a drop's answer must ask the question again
+	/// afterwards ([`DB::fence_view`], `crate::views::fence_flow`).
+	///
+	/// `resolve_membership` alone is the query's own answer; this is the
+	/// one every caller (the REST doors, the socket's `views/{id}/paged`,
+	/// dacru's mount) should use, so a mount listing and a web listing can
+	/// never disagree (`docs/kurji.md`, "The fence"; the phase 7 view
+	/// contract).
 	pub fn resolve_view(
 		&self,
 		owner: &str,
@@ -3133,15 +3183,6 @@ impl DB {
 		ask_lanli: &AskLanli,
 	) -> Result<BTreeSet<MediaId>, String> {
 		let mut ids = self.resolve_membership(owner, &view.membership, ask_lanli)?;
-		if !view.fence.in_.is_empty()
-			&& let Some(owned) = self.owner_ids(owner)
-		{
-			// Still owner-checked here, even though `fence_view` only ever
-			// writes ids `owner` held at the time — a deleted record's
-			// stale fence entry must never resurrect a phantom row. Off the
-			// owner index (wave 0a), never rebuilt per resolve.
-			ids.extend(view.fence.in_.iter().filter(|id| owned.contains(id)));
-		}
 		for id in &view.fence.out {
 			ids.remove(id);
 		}
@@ -3158,6 +3199,17 @@ impl DB {
 	/// identity), and only then does the id join `fence.in_`. Each id gets
 	/// its own outcome; one's refusal never blocks another's success.
 	///
+	/// **`added` is a claim about the view, not about the fence** (the
+	/// owner's ruling: the filters interact, and nothing — not even a
+	/// drop-in — is exempt from the question). After the commit the
+	/// question is asked once more over the committed view, and an id it
+	/// still leaves out is answered for in words
+	/// ([`ON_RECORD_NOT_HELD`]): its told stays said and its `fence.in_`
+	/// entry stays written, because both are the record of what the person
+	/// did, and neither is a membership claim. An id the resolve can't
+	/// prove anything about — a lanli that doesn't answer — stays `added`:
+	/// this door may not report a denial it can't stand behind.
+	///
 	/// `Err` is reserved for the view itself being unreachable (deleted, or
 	/// not `owner`'s) — every per-id refusal lands in the `Ok` answer's
 	/// [`FenceInResult`], one sentence each, never a silent no-op.
@@ -3172,6 +3224,7 @@ impl DB {
 		in_ids: &[MediaId],
 		out_ids: &[MediaId],
 		tell: &TellLanli,
+		ask: &AskLanli,
 	) -> Result<(View, FenceInResult), String> {
 		let mut result = FenceInResult::default();
 		for outcome in self.fence_plan(owner, id, in_ids)?.drops {
@@ -3191,6 +3244,30 @@ impl DB {
 		// The committed view is the one authority on what landed.
 		result.added.retain(|id| view.fence.in_.contains(id));
 		result.refused.extend(refused);
+		// …and the question is the other authority. A `fence.in_` entry is
+		// the record of a told, not a membership claim, so `added` may
+		// only name ids the committed view actually holds. An id the
+		// question still leaves out is answered for in words; its told
+		// stays said and its entry stays written — the person did say it,
+		// and `unin`, not this door, takes the entry back. An ask that
+		// can't answer proves nothing, so those ids stay `added`:
+		// honest-absent is not a denial.
+		if !result.added.is_empty()
+			&& let Ok(held) = self.resolve_view(owner, &view, ask)
+		{
+			let mut kept: Vec<MediaId> = Vec::new();
+			for id in std::mem::take(&mut result.added) {
+				if held.contains(&id) {
+					kept.push(id);
+				} else {
+					result.refused.push(Refusal {
+						id,
+						why: ON_RECORD_NOT_HELD.into(),
+					});
+				}
+			}
+			result.added = kept;
+		}
 		Ok((view, result))
 	}
 
@@ -3856,64 +3933,52 @@ impl DB {
 		}
 	}
 
-	/// The counted bridge's migration (`docs/kurji.md`'s write-semantics
-	/// table, seam 3): every owner with a hand-promoted record from before
-	/// the fence existed — `counted: true` that isn't itself an
-	/// `Arrival::Drop` match, the exact case `DB::on_the_counter`'s old
-	/// `||` covered — gets it folded into their "added by hand" starter's
-	/// `fence.in_`, so a view-based renderer (a mount, a view's `/edge`)
-	/// agrees with the legacy gallery from day one. Additive (an id
-	/// already fenced in is skipped) and safe to call every boot: once
-	/// folded, a record's next pass finds nothing left to add. Mints the
-	/// starter set for an owner who has never asked for their views yet —
-	/// the one deviation from "starters mint lazily, on first ask" this
-	/// migration needs, so a box that predates the arrival stamp doesn't
-	/// wait for a UI visit to keep its old promotions visible to a view.
+	/// The counted bridge's migration is a **question upgrade** (`docs/
+	/// kurji.md`'s write-semantics table, seam 3, rebuilt): a box from
+	/// before "added by hand" learned to read the counter stored the old
+	/// mint — `Arrival(Drop)` alone — in its starter, and a legacy hand
+	/// promotion (`counted: true` on an ingested record, the exact case
+	/// `DB::on_the_counter`'s old `||` covered) was invisible to it. The
+	/// starter's question today is `Arrival(Drop) | Counted(true)`, so
+	/// every *starter* still carrying the old mint gets the new question,
+	/// and the record's own `counted` — the fact the question reads — is
+	/// what makes the promotion show.
+	///
+	/// **The fence is never written again.** An entry already sitting in
+	/// `fence.in_` is the person's record, not the migration's to touch,
+	/// and no entry is a membership claim any more ([`DB::resolve_view`]).
+	///
+	/// Only `starter: true` views, and only by name, exactly like
+	/// [`DB::migrate_rolling_starters`]: a person's own hand-made
+	/// `Arrival(Drop)` view is their question, and rewriting it would
+	/// answer something they didn't ask. Idempotent — a view already
+	/// asking the new question matches nothing here — and it mints
+	/// nothing: an owner who has never asked for their views has no
+	/// starter to upgrade, and the ones [`DB::starter_set`] mints for them
+	/// are born with the new question.
 	pub fn migrate_hand_promotions(&mut self) {
-		// One pass over the rows, not one per owner over their records
-		// (docs/ram.md, K5): this runs at every boot, and asking `owned`
-		// per household name would fault the whole corpus into the record
-		// cache to learn a fact that is on each record.
-		let mut hand: BTreeSet<MediaId> = BTreeSet::new();
-		self.for_each_record_lossy(|m| {
-			if m.counted && !Filter::Arrival(Arrived::Drop).matches_local(m, &Local::default())
-			{
-				hand.insert(m.id);
-			}
-		});
-		if hand.is_empty() {
+		let Some((name, upgraded, _)) = Self::starter_set()
+			.into_iter()
+			.find(|(name, ..)| *name == "added by hand")
+		else {
 			return;
-		}
-		let owners: Vec<String> = self.known_users().into_iter().collect();
-		for owner in owners {
-			let hand_ids: Vec<MediaId> = self
-				.owner_ids(&owner)
-				.into_iter()
-				.flatten()
-				.filter(|id| hand.contains(id))
-				.copied()
-				.collect();
-			if hand_ids.is_empty() {
-				continue;
-			}
-			self.ensure_starters(&owner);
-			let Some(mut view) = self
-				.views
-				.values()
-				.find(|v| v.owner == owner && v.starter && v.name == "added by hand")
-				.cloned()
-			else {
-				continue;
-			};
-			let existing: BTreeSet<MediaId> = view.fence.in_.iter().cloned().collect();
-			let new: Vec<MediaId> = hand_ids
-				.into_iter()
-				.filter(|id| !existing.contains(id))
-				.collect();
-			if new.is_empty() {
-				continue;
-			}
-			view.fence.in_.extend(new);
+		};
+		let stale: Vec<View> = self
+			.views
+			.values()
+			.filter(|v| v.starter && v.name == name)
+			.filter(|v| {
+				matches!(v.membership.all_of.as_slice(), [Filter::Arrival(
+					Arrived::Drop
+				)]) && v.membership.any_of.is_empty()
+					&& v.membership.none_of.is_empty()
+					&& v.membership.folders.is_empty()
+					&& v.membership.folders_out.is_empty()
+			})
+			.cloned()
+			.collect();
+		for mut view in stale {
+			view.membership = upgraded.clone();
 			self.persist_view(&view);
 		}
 	}
@@ -3961,8 +4026,9 @@ mod tests {
 		);
 	}
 
-	/// `all_of: [Arrival(Drop)]` is "added by hand", exactly — the tier's
-	/// old meaning job, done as a filter over a provenance fact.
+	/// `all_of: [Arrival(Drop)]` is the arrival half of "added by hand"
+	/// — the tier's old meaning job, done as a filter over a provenance
+	/// fact (the other half is `Counted(true)`, the hand's own verb).
 	#[test]
 	fn arrival_drop_matches_only_hand_drops() {
 		let mut db = test_db();
@@ -4202,9 +4268,24 @@ mod tests {
 			.rlock()
 			.id;
 		db.add(
-			media(2, Some(Arrival::ingested("run")), None),
+			Media {
+				counted: false,
+				..media(2, Some(Arrival::ingested("run")), None)
+			},
 			"john".into(),
 		);
+		// A hand promotion: on the counter, which is the starter
+		// question's other half.
+		let promoted = db
+			.add(
+				Media {
+					counted: true,
+					..media(3, Some(Arrival::ingested("run")), None)
+				},
+				"john".into(),
+			)
+			.rlock()
+			.id;
 
 		// The home view is minted too — first, by `views_of`'s own order
 		// — so the worked examples are the three starters, not the four
@@ -4226,13 +4307,22 @@ mod tests {
 			second.iter().map(|v| v.id).collect::<Vec<_>>()
 		);
 
-		// "added by hand" is exactly the old curated wing's filter
+		// "added by hand" is drop-arrived **or** on the counter — the
+		// question the starter always meant.
 		let added_by_hand = first.iter().find(|v| v.name == "added by hand").unwrap();
+		assert_eq!(added_by_hand.membership, Membership {
+			any_of: vec![Filter::Arrival(Arrived::Drop), Filter::Counted(true),],
+			..Default::default()
+		});
 		let ask = |_: &[Filter]| -> Result<BTreeSet<MediaId>, String> { Ok(BTreeSet::new()) };
 		let ids = db
 			.resolve_membership("john", &added_by_hand.membership, &ask)
 			.unwrap();
-		assert_eq!(ids, [dropped].into());
+		assert_eq!(
+			ids,
+			[dropped, promoted].into(),
+			"the drop and the hand promotion, and nothing merely ingested"
+		);
 
 		// A starter deletes like any other, and nothing breaks
 		db.delete_view(added_by_hand.id, "john").unwrap();
@@ -4657,6 +4747,212 @@ mod tests {
 		|_: &[String], _: &Told| Ok(())
 	}
 
+	/// **The question is the whole rule** — the owner's ruling, at its
+	/// sharpest. A `fence.in_` entry is the record of a told (the undo
+	/// takes the entry back; the person's sentence stands as its own
+	/// record); it is not a membership claim exempt from the filters. A
+	/// view whose question matches nothing answers nothing, whatever the
+	/// fence remembers.
+	#[test]
+	fn a_fence_in_entry_never_widens_a_question_that_matches_nothing() {
+		let mut db = test_db();
+		let id = db.add(media(1, None, None), "john".into()).rlock().id;
+		let view = db.create_view(
+			"john".into(),
+			"dogs".into(),
+			Membership {
+				all_of: vec![Filter::Label("dog".into())],
+				..Default::default()
+			},
+			flat(Membership::default()).layout,
+			Order::default(),
+		);
+		// A drop whose told is on record — the fence holds it, the way it
+		// holds every drop-in.
+		let (view, refused) = db
+			.fence_commit("john", view.id, None, &[id], &[], &[], &[])
+			.unwrap();
+		assert!(refused.is_empty());
+		assert_eq!(view.fence.in_, vec![id]);
+		// The question still answers nothing (no lanli here says "dog"),
+		// so the view holds nothing: the fence entry is a record, never a
+		// way around the filters.
+		assert!(
+			db.resolve_view("john", &view, &no_ask())
+				.unwrap()
+				.is_empty(),
+			"a fence entry must not put a record in a view its question denies"
+		);
+	}
+
+	/// The same rule with a partial match in play: two records fenced in,
+	/// a question that answers one — the view holds the answered one, and
+	/// only that one.
+	#[test]
+	fn a_fence_in_entry_cannot_add_what_the_question_doesnt_match() {
+		let mut db = test_db();
+		let matched = db
+			.add(media(1, Some(Arrival::dropped("b1")), None), "john".into())
+			.rlock()
+			.id;
+		let other = db
+			.add(media(2, Some(Arrival::ingested("r1")), None), "john".into())
+			.rlock()
+			.id;
+		let view = db.create_view(
+			"john".into(),
+			"hand".into(),
+			Membership {
+				all_of: vec![Filter::Arrival(Arrived::Drop)],
+				..Default::default()
+			},
+			flat(Membership::default()).layout,
+			Order::default(),
+		);
+		let (view, _) = db
+			.fence_commit("john", view.id, None, &[matched, other], &[], &[], &[])
+			.unwrap();
+		assert_eq!(view.fence.in_, vec![matched, other], "both are recorded");
+		assert_eq!(
+			db.resolve_view("john", &view, &no_ask()).unwrap(),
+			[matched].into(),
+			"and only the one the question answers is in"
+		);
+	}
+
+	/// …and the ruling takes nothing away from the drops that were always
+	/// true: a record the question already satisfies lands, is `added`,
+	/// and is in the view.
+	#[test]
+	fn a_drop_the_question_already_answers_still_lands() {
+		let mut db = test_db();
+		let id = db
+			.add(media(1, Some(Arrival::dropped("b1")), None), "john".into())
+			.rlock()
+			.id;
+		let view = db.create_view(
+			"john".into(),
+			"hand".into(),
+			Membership {
+				all_of: vec![Filter::Arrival(Arrived::Drop)],
+				..Default::default()
+			},
+			flat(Membership::default()).layout,
+			Order::default(),
+		);
+		let (view, result) = db
+			.fence_view("john", view.id, &[id], &[], &no_tell(), &no_ask())
+			.unwrap();
+		assert_eq!(result.added, vec![id], "{:?}", result.refused);
+		assert_eq!(view.fence.in_, vec![id]);
+		assert!(
+			db.resolve_view("john", &view, &no_ask())
+				.unwrap()
+				.contains(&id),
+			"the question was already true; the drop is in"
+		);
+	}
+
+	/// `added` is a claim about the *view*, not about the fence: a drop
+	/// whose told is said and whose fence entry is written is still
+	/// refused in words when the question leaves it out — and the told is
+	/// **not** unsaid. The fence entry is the record of what the person
+	/// did; `unin` is the verb that takes it back, and this door is not a
+	/// second one.
+	#[test]
+	fn an_added_id_the_question_leaves_out_is_refused_honestly() {
+		let mut db = test_db();
+		let id = db.add(media(1, None, None), "john".into()).rlock().id;
+
+		// Case one: the question denies on a meaning `none_of` — there is
+		// nothing to tell, and the fence entry is the only record.
+		let view = db.create_view(
+			"john".into(),
+			"no dogs".into(),
+			Membership {
+				none_of: vec![Filter::Label("dog".into())],
+				..Default::default()
+			},
+			flat(Membership::default()).layout,
+			Order::default(),
+		);
+		let dog = |f: &[Filter]| -> Result<BTreeSet<MediaId>, String> {
+			assert_eq!(f, [Filter::Label("dog".into())]);
+			Ok([id].into())
+		};
+		let (view, result) = db
+			.fence_view("john", view.id, &[id], &[], &no_tell(), &dog)
+			.unwrap();
+		assert!(
+			result.added.is_empty(),
+			"the question denies it: {:?}",
+			result.added
+		);
+		assert_eq!(view.fence.in_, vec![id], "the fence entry is written");
+		assert_eq!(result.refused.len(), 1);
+		assert_eq!(result.refused[0].id, id);
+		assert_eq!(result.refused[0].why, ON_RECORD_NOT_HELD);
+
+		// Case two: a told *is* said (the `all_of` half) while the
+		// `none_of` half still denies — the sentence stays said, the
+		// entry stays written, and the membership claim is refused.
+		let view = db.create_view(
+			"john".into(),
+			"wedding, no dogs".into(),
+			Membership {
+				all_of: vec![Filter::Label("wedding".into())],
+				none_of: vec![Filter::Label("dog".into())],
+				..Default::default()
+			},
+			flat(Membership::default()).layout,
+			Order::default(),
+		);
+		let calls: std::cell::RefCell<Vec<Told>> = Default::default();
+		let tell = |_: &[String], told: &Told| -> Result<(), String> {
+			calls.borrow_mut().push(told.clone());
+			Ok(())
+		};
+		let denied = |f: &[Filter]| -> Result<BTreeSet<MediaId>, String> {
+			if f == [Filter::Label("dog".into())] {
+				Ok([id].into())
+			} else {
+				Ok(BTreeSet::new())
+			}
+		};
+		let (view, result) = db
+			.fence_view("john", view.id, &[id], &[], &tell, &denied)
+			.unwrap();
+		assert_eq!(calls.borrow().len(), 1, "the wedding told is said");
+		assert_eq!(view.fence.in_, vec![id], "and its entry is written");
+		assert!(result.added.is_empty(), "{:?}", result.added);
+		assert_eq!(result.refused[0].why, ON_RECORD_NOT_HELD);
+		assert_eq!(
+			db.get_view(view.id, "john").unwrap().fence.in_,
+			vec![id],
+			"nothing here unsays the told or erases the entry"
+		);
+
+		// …and this door may not report a denial it can't prove: an ask
+		// that won't answer leaves the id `added`.
+		let view = db.create_view(
+			"john".into(),
+			"no dogs either".into(),
+			Membership {
+				none_of: vec![Filter::Label("dog".into())],
+				..Default::default()
+			},
+			flat(Membership::default()).layout,
+			Order::default(),
+		);
+		let deaf = |_: &[Filter]| -> Result<BTreeSet<MediaId>, String> {
+			Err("lanli didn't answer.".into())
+		};
+		let (_, result) = db
+			.fence_view("john", view.id, &[id], &[], &no_tell(), &deaf)
+			.unwrap();
+		assert_eq!(result.added, vec![id], "no proof, no refusal");
+	}
+
 	/// The seam's gate, half one: a drag-out always works, for a filter
 	/// kind that isn't even in the membership, and the view's next fresh
 	/// resolution (a "re-sweep") still leaves it out — `fence.out` is
@@ -4684,7 +4980,7 @@ mod tests {
 			"in before the drag-out"
 		);
 		let (view, result) = db
-			.fence_view("john", view.id, &[], &[id], &no_tell())
+			.fence_view("john", view.id, &[], &[id], &no_tell(), &no_ask())
 			.unwrap();
 		assert!(result.added.is_empty());
 		assert!(result.refused.is_empty());
@@ -4782,7 +5078,7 @@ mod tests {
 			Order::default(),
 		);
 		let (view, result) = db
-			.fence_view("john", view.id, &[id], &[], &no_tell())
+			.fence_view("john", view.id, &[id], &[], &no_tell(), &no_ask())
 			.unwrap();
 		assert!(result.added.is_empty());
 		assert_eq!(result.refused.len(), 1);
@@ -5011,7 +5307,7 @@ mod tests {
 			Order::default(),
 		);
 		let (_, result) = db
-			.fence_view("john", view.id, &[id], &[], &no_tell())
+			.fence_view("john", view.id, &[id], &[], &no_tell(), &no_ask())
 			.unwrap();
 		assert_eq!(result.added.len(), 0);
 		let why = &result.refused[0].why;
@@ -5038,7 +5334,7 @@ mod tests {
 			Order::default(),
 		);
 		let (_, result) = db
-			.fence_view("john", view.id, &[id], &[], &no_tell())
+			.fence_view("john", view.id, &[id], &[], &no_tell(), &no_ask())
 			.unwrap();
 		assert_eq!(
 			result.refused[0].why,
@@ -5047,10 +5343,11 @@ mod tests {
 	}
 
 	/// Label/event/person are tellable: a drop-in writes the told, as the
-	/// person, and the id joins `fence.in_` — visible *now*, whatever
-	/// lanli's own index (faked absent here) still thinks.
+	/// person, and `fence.in_` records it — the view holds the record
+	/// exactly when the told made the question true, never because the
+	/// fence exempts it from the question.
 	#[test]
-	fn label_person_event_drops_write_a_told_and_land_at_once() {
+	fn label_person_event_drops_write_a_told_and_land_when_the_question_answers() {
 		let mut db = test_db();
 		let id = db.add(media(1, None, None), "john".into()).rlock().id;
 		let view = db.create_view(
@@ -5063,20 +5360,37 @@ mod tests {
 			flat(Membership::default()).layout,
 			Order::default(),
 		);
+		// A librarian that writes the told down as it is said — the real
+		// lanli reads `/correct` at once, so its next answer knows.
+		let answers: std::cell::RefCell<MeaningAnswers> = Default::default();
 		let calls: std::cell::RefCell<Vec<(Vec<String>, Told)>> = Default::default();
 		let tell = |b3s: &[String], told: &Told| -> Result<(), String> {
 			calls.borrow_mut().push((b3s.to_vec(), told.clone()));
+			answers
+				.borrow_mut()
+				.push((Filter::Label("wedding".into()), [(id, 1.0)].into()));
 			Ok(())
 		};
-		let ask = no_ask(); // lanli's index knows nothing about it yet
+		let ask = |f: &[Filter]| -> Result<BTreeSet<MediaId>, String> {
+			Ok(
+				answers
+					.borrow()
+					.iter()
+					.find(|(seen, _)| std::slice::from_ref(seen) == f)
+					.map(|(_, scores)| scores.keys().copied().collect())
+					.unwrap_or_default(),
+			)
+		};
 		assert!(
 			!db.resolve_view("john", &view, &ask).unwrap().contains(&id),
 			"not a member before the drop"
 		);
-		let (view, result) = db.fence_view("john", view.id, &[id], &[], &tell).unwrap();
-		assert_eq!(result.added, vec![id]);
+		let (view, result) = db
+			.fence_view("john", view.id, &[id], &[], &tell, &ask)
+			.unwrap();
+		assert_eq!(result.added, vec![id], "{:?}", result.refused);
 		assert!(result.refused.is_empty());
-		assert_eq!(view.fence.in_, vec![id]);
+		assert_eq!(view.fence.in_, vec![id], "the drop is recorded");
 		let told = calls.borrow();
 		assert_eq!(told.len(), 1);
 		assert_eq!(told[0].1.text, "This wears the wedding label.");
@@ -5088,7 +5402,16 @@ mod tests {
 		);
 		assert!(
 			db.resolve_view("john", &view, &ask).unwrap().contains(&id),
-			"the fence makes it visible now, before lanli's next pass"
+			"the told made the question true: the view holds it"
+		);
+		// …and the fence alone never does: an ask that hasn't seen the
+		// told leaves the record out, fence entry or no.
+		assert!(
+			!db
+				.resolve_view("john", &view, &no_ask())
+				.unwrap()
+				.contains(&id),
+			"the fence is the record of the told, not an exemption from the question"
 		);
 	}
 
@@ -5119,7 +5442,12 @@ mod tests {
 				calls.borrow_mut().push(told.clone());
 				Ok(())
 			};
-			let (_, result) = db.fence_view("john", view.id, &[id], &[], &tell).unwrap();
+			// The told made the question true — the answer the real
+			// lanli's next interpretation gives.
+			let known = |_: &[Filter]| -> Result<BTreeSet<MediaId>, String> { Ok([id].into()) };
+			let (_, result) = db
+				.fence_view("john", view.id, &[id], &[], &tell, &known)
+				.unwrap();
 			assert_eq!(result.added, vec![id], "{:?}", result.refused);
 			let told = calls.borrow().first().cloned().expect("one told said");
 			told
@@ -5186,12 +5514,14 @@ mod tests {
 				Order::default(),
 			);
 			let calls: std::cell::RefCell<Vec<Told>> = Default::default();
+			let known = |_: &[Filter]| -> Result<BTreeSet<MediaId>, String> { Ok([id].into()) };
 			let (_, result) = {
 				let tell = |_: &[String], told: &Told| -> Result<(), String> {
 					calls.borrow_mut().push(told.clone());
 					Ok(())
 				};
-				db.fence_view("john", view.id, &[id], &[], &tell).unwrap()
+				db.fence_view("john", view.id, &[id], &[], &tell, &known)
+					.unwrap()
 			};
 			(result, calls.into_inner())
 		};
@@ -5241,7 +5571,7 @@ mod tests {
 			Order::default(),
 		);
 		let (_, result) = db
-			.fence_view("john", view.id, &[id], &[], &no_tell())
+			.fence_view("john", view.id, &[id], &[], &no_tell(), &no_ask())
 			.unwrap();
 		let why = &result.refused[0].why;
 		assert!(why.contains("can't put words in it"), "{why}");
@@ -5266,7 +5596,7 @@ mod tests {
 			Order::default(),
 		);
 		let (_, result) = db
-			.fence_view("john", view.id, &[id], &[], &no_tell())
+			.fence_view("john", view.id, &[id], &[], &no_tell(), &no_ask())
 			.unwrap();
 		assert!(result.added.is_empty());
 		assert!(result.refused[0].why.contains("folder"));
@@ -5284,7 +5614,7 @@ mod tests {
 			Order::default(),
 		);
 		assert!(
-			db.fence_view("mallory", view.id, &[], &[], &no_tell())
+			db.fence_view("mallory", view.id, &[], &[], &no_tell(), &no_ask())
 				.is_err()
 		);
 	}
@@ -5302,18 +5632,21 @@ mod tests {
 			Order::default(),
 		);
 		let (_, result) = db
-			.fence_view("john", view.id, &[theirs], &[], &no_tell())
+			.fence_view("john", view.id, &[theirs], &[], &no_tell(), &no_ask())
 			.unwrap();
 		assert!(result.added.is_empty());
 		assert_eq!(result.refused[0].id, theirs);
 	}
 
-	/// The counted bridge's migration: a legacy hand promotion —
-	/// `counted: true` on an ingested record, from before the fence
-	/// existed — folds into "added by hand"'s `fence.in_`, additively and
-	/// idempotently, without needing the person to ever open their views.
+	/// The counted bridge's migration is a **question upgrade** now: a
+	/// starter still carrying the old `Arrival(Drop)`-alone mint gets
+	/// today's question — drop-arrived or on the counter — so a legacy
+	/// hand promotion is visible through the record's own `counted`,
+	/// which is the fact the question reads. The fence is never written
+	/// again: an entry already there is the person's record, not the
+	/// migration's to touch.
 	#[test]
-	fn migrate_hand_promotions_folds_old_counted_records_in() {
+	fn migrate_hand_promotions_upgrades_the_starter_question() {
 		let mut db = test_db();
 		let hand = db
 			.add(
@@ -5336,28 +5669,65 @@ mod tests {
 			)
 			.rlock()
 			.id;
-		db.migrate_hand_promotions();
-		let view = db
+		let starter = db
 			.views_of("john")
 			.into_iter()
 			.find(|v| v.name == "added by hand")
 			.unwrap();
-		assert_eq!(view.fence.in_, vec![hand]);
-		assert!(!view.fence.in_.contains(&untouched));
-		// Idempotent: running it again adds nothing new
+		// A box from before the upgrade: the stored starter still carries
+		// the old mint, and a fence entry of its own the migration must
+		// leave exactly where it is.
+		let mut old = db.get_view(starter.id, "john").unwrap();
+		old.membership = Membership {
+			all_of: vec![Filter::Arrival(Arrived::Drop)],
+			..Default::default()
+		};
+		old.fence.in_ = vec![untouched];
+		db.persist_view(&old);
+
 		db.migrate_hand_promotions();
-		let view = db
-			.views_of("john")
-			.into_iter()
-			.find(|v| v.name == "added by hand")
-			.unwrap();
-		assert_eq!(view.fence.in_, vec![hand]);
+		let view = db.get_view(starter.id, "john").unwrap();
+		assert_eq!(
+			view.membership,
+			Membership {
+				any_of: vec![Filter::Arrival(Arrived::Drop), Filter::Counted(true),],
+				..Default::default()
+			},
+			"the migration upgrades the stored starter question"
+		);
+		assert_eq!(
+			view.fence.in_,
+			vec![untouched],
+			"and never writes the fence"
+		);
+
+		// The legacy hand promotion is visible *through the question* —
+		// the record's own `counted` — and a fenced id is not in merely
+		// because the fence remembers it.
+		let ids = db.resolve_view("john", &view, &no_ask()).unwrap();
+		assert!(
+			ids.contains(&hand),
+			"a legacy hand promotion shows through `Counted(true)`"
+		);
+		assert!(
+			!ids.contains(&untouched),
+			"an upgrade is not a membership claim"
+		);
+
+		// Idempotent: a second pass has nothing left to rewrite.
+		db.migrate_hand_promotions();
+		assert_eq!(
+			db.get_view(starter.id, "john").unwrap().membership,
+			view.membership
+		);
 	}
 
-	/// `put_on_the_counter` mirrors its flip into the fence too, so a
-	/// view-based renderer agrees with the legacy toggle at once.
+	/// The counter flip is the record's own fact now: it moves no fence
+	/// entry, and the "added by hand" starter reads it through its own
+	/// question — `Counted(true)` lets the promotion in, and stowing it
+	/// again drops it out.
 	#[test]
-	fn put_on_the_counter_mirrors_into_the_fence() {
+	fn put_on_the_counter_moves_no_fence_and_the_question_reads_it() {
 		let mut db = test_db();
 		let id = db
 			.add(
@@ -5369,20 +5739,92 @@ mod tests {
 			)
 			.rlock()
 			.id;
+		let starter = db
+			.views_of("john")
+			.into_iter()
+			.find(|v| v.name == "added by hand")
+			.unwrap();
+		let ask = no_ask();
+		assert!(
+			!db
+				.resolve_view("john", &starter, &ask)
+				.unwrap()
+				.contains(&id),
+			"stowed before the flip"
+		);
+
 		db.put_on_the_counter(id, true).unwrap();
-		let view = db
-			.views_of("john")
-			.into_iter()
-			.find(|v| v.name == "added by hand")
-			.unwrap();
-		assert!(view.fence.in_.contains(&id));
+		let view = db.get_view(starter.id, "john").unwrap();
+		assert!(view.fence.in_.is_empty(), "the flip writes no fence");
+		assert!(
+			db.resolve_view("john", &view, &ask).unwrap().contains(&id),
+			"on the counter, in the view"
+		);
+
 		db.put_on_the_counter(id, false).unwrap();
-		let view = db
+		let view = db.get_view(starter.id, "john").unwrap();
+		assert!(view.fence.out.is_empty(), "and none on the way back");
+		assert!(
+			!db.resolve_view("john", &view, &ask).unwrap().contains(&id),
+			"back in the attic, out of the view"
+		);
+	}
+
+	/// A drop into the new "added by hand" starter reads both halves of
+	/// its question: the arrival half is already true for a dropped record,
+	/// so nothing is told and it lands; an attic ingest gets the `Counted`
+	/// refusal, naming the verb that works ([`DB::put_on_the_counter`]).
+	#[test]
+	fn a_drop_into_added_by_hand_reads_both_halves_of_its_question() {
+		let mut db = test_db();
+		let dropped = db
+			.add(media(1, Some(Arrival::dropped("b1")), None), "john".into())
+			.rlock()
+			.id;
+		let stowed = db
+			.add(
+				Media {
+					counted: false,
+					..media(2, Some(Arrival::ingested("r1")), None)
+				},
+				"john".into(),
+			)
+			.rlock()
+			.id;
+		let starter = db
 			.views_of("john")
 			.into_iter()
 			.find(|v| v.name == "added by hand")
 			.unwrap();
-		assert!(!view.fence.in_.contains(&id));
+		let calls: std::cell::RefCell<Vec<Told>> = Default::default();
+		let tell = |_: &[String], told: &Told| -> Result<(), String> {
+			calls.borrow_mut().push(told.clone());
+			Ok(())
+		};
+
+		let (view, result) = db
+			.fence_view("john", starter.id, &[dropped], &[], &tell, &no_ask())
+			.unwrap();
+		assert_eq!(result.added, vec![dropped], "{:?}", result.refused);
+		assert!(result.refused.is_empty(), "{:?}", result.refused);
+		assert!(
+			calls.borrow().is_empty(),
+			"the arrival half is already true — nothing to tell"
+		);
+		assert!(
+			db.resolve_view("john", &view, &no_ask())
+				.unwrap()
+				.contains(&dropped)
+		);
+
+		let (_, result) = db
+			.fence_view("john", starter.id, &[stowed], &[], &tell, &no_ask())
+			.unwrap();
+		assert!(result.added.is_empty(), "the attic half refuses it");
+		assert_eq!(
+			result.refused[0].why,
+			"That's in the attic. Put it on the counter and it'll show up here."
+		);
 	}
 
 	// ── the honesty line ─────────────────────────────────────────────────
@@ -6813,7 +7255,7 @@ mod tests {
 				Order::default(),
 			);
 			let (_, result) = db
-				.fence_view("john", view.id, &[id], &[], &no_tell())
+				.fence_view("john", view.id, &[id], &[], &no_tell(), &no_ask())
 				.unwrap();
 			assert!(result.added.is_empty(), "this one must refuse");
 			result.refused[0].why.clone()
@@ -6911,7 +7353,7 @@ mod tests {
 				Order::default(),
 			);
 			let (_, result) = db
-				.fence_view("john", view.id, &[id], &[], &no_tell())
+				.fence_view("john", view.id, &[id], &[], &no_tell(), &no_ask())
 				.unwrap();
 			assert!(result.added.is_empty(), "this one must refuse");
 			result.refused[0].why.clone()
@@ -6938,9 +7380,10 @@ mod tests {
 		assert!(promoted.contains("Take it off"), "{promoted}");
 	}
 
-	/// A shelf is a judgment, so a drop into one is a told — the same row
-	/// a label sits on, and it rides across structured so a box with no
-	/// model agrees with the view.
+	/// A shelf is a judgment, so a drop into one is a told — and it rides
+	/// across **structured**: `POST /correct` has a `shelf` field, and
+	/// lanli's shelf reader reads told rows' `shelf`, never labels, so a
+	/// box with no model agrees with the view.
 	#[test]
 	fn a_shelf_drop_is_a_told_because_a_shelf_is_a_judgment() {
 		let mut db = test_db();
@@ -6963,11 +7406,70 @@ mod tests {
 			calls.borrow_mut().push(told.clone());
 			Ok(())
 		};
-		let (_, result) = db.fence_view("john", view.id, &[id], &[], &tell).unwrap();
+		// lanli's shelf resolution, answered: the told made `Tuck` true.
+		let tuck = |f: &[Filter]| -> Result<BTreeSet<MediaId>, String> {
+			assert_eq!(f, [Filter::Shelf(ShelfFacet::Tuck.into())]);
+			Ok([id].into())
+		};
+		let (_, result) = db
+			.fence_view("john", view.id, &[id], &[], &tell, &tuck)
+			.unwrap();
 		assert_eq!(result.added, vec![id], "{:?}", result.refused);
 		let told = calls.borrow()[0].clone();
 		assert_eq!(told.text, "This belongs on the tuck shelf.");
-		assert_eq!(told.label.as_deref(), Some("tuck"));
+		assert_eq!(
+			told.shelf.as_deref(),
+			Some("tuck"),
+			"the shelf rides across as a shelf — a label is not what the shelf reader reads"
+		);
+		assert_eq!(told.label, None, "and it is not smuggled in as a label");
+		assert_eq!(
+			correct_body(&["b3".to_string()], &told),
+			serde_json::json!({
+				"b3s": ["b3"],
+				"text": "This belongs on the tuck shelf.",
+				"shelf": "tuck",
+			})
+		);
+	}
+
+	/// …and the reason it matters under the new rule: the view holds the
+	/// dropped record because the question answers `Filter::Shelf`, not
+	/// because the fence remembers the drop.
+	#[test]
+	fn a_shelf_drop_lands_because_the_question_answers_the_shelf() {
+		let mut db = test_db();
+		let id = db.add(media(1, None, None), "john".into()).rlock().id;
+		let view = db.create_view(
+			"john".into(),
+			"tucked".into(),
+			Membership {
+				all_of: vec![Filter::Shelf(ShelfFacet::Tuck.into())],
+				..Default::default()
+			},
+			flat(Membership::default()).layout,
+			Order::default(),
+		);
+		let calls: std::cell::RefCell<Vec<Told>> = Default::default();
+		let tell = |_: &[String], told: &Told| -> Result<(), String> {
+			calls.borrow_mut().push(told.clone());
+			Ok(())
+		};
+		// lanli's shelf resolution, answered: the told made `Tuck` true.
+		let tuck = |f: &[Filter]| -> Result<BTreeSet<MediaId>, String> {
+			assert_eq!(f, [Filter::Shelf(ShelfFacet::Tuck.into())]);
+			Ok([id].into())
+		};
+		let (view, result) = db
+			.fence_view("john", view.id, &[id], &[], &tell, &tuck)
+			.unwrap();
+		assert_eq!(result.added, vec![id], "{:?}", result.refused);
+		assert_eq!(view.fence.in_, vec![id], "the drop is recorded");
+		assert_eq!(calls.borrow()[0].shelf.as_deref(), Some("tuck"));
+		assert!(
+			db.resolve_view("john", &view, &tuck).unwrap().contains(&id),
+			"the question answers the shelf the told wrote"
+		);
 	}
 
 	/// **A drag-out always works, for every filter kind, always** — the
@@ -7022,7 +7524,7 @@ mod tests {
 				Order::default(),
 			);
 			let (view, result) = db
-				.fence_view("john", view.id, &[], &[id], &no_tell())
+				.fence_view("john", view.id, &[], &[id], &no_tell(), &no_ask())
 				.unwrap();
 			assert!(
 				result.refused.is_empty(),

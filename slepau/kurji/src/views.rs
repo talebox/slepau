@@ -21,9 +21,9 @@ use crate::db::{
 	facts::MAX_PAGE,
 	views::{
 		Buckets, Edge, FenceInResult, Filter, HOME_VIEW_STAYS, IdsFor, Layout,
-		MAX_CANDIDATE_IDS, Membership, Order, Refusal, Told, VIEW_MOVED, View, ViewId,
-		answered, auth_cookie, lanli_resolve, lanli_say, lanli_unsay, meaning_of,
-		meaning_of_edge,
+		MAX_CANDIDATE_IDS, MeaningAnswers, Membership, ON_RECORD_NOT_HELD, Order, Refusal,
+		Told, VIEW_MOVED, View, ViewId, answered, auth_cookie, lanli_resolve,
+		lanli_resolve_now, lanli_say, lanli_unsay, meaning_of, meaning_of_edge,
 	},
 };
 
@@ -349,6 +349,11 @@ pub struct FenceBody {
 ///
 /// - `in` — drop-in. Tells lanli what would make the membership true,
 ///   as the person, and refuses one sentence at a time when nothing can.
+///   The told is recorded in `fence.in_`, but the **question is the whole
+///   rule**: `added` names only ids the view actually holds afterwards,
+///   and one the question still leaves out is answered in `refused` (its
+///   told stays said, its entry stays written — `unin` is the undo, not
+///   an unsay).
 /// - `out` — drag-out. Always works, for every filter kind, always.
 /// - `unout` — **undo of a drag-out**: erases the entry, so the record
 ///   goes back to whatever the membership says. Nothing is told, and no
@@ -361,9 +366,11 @@ pub struct FenceBody {
 ///   membership's own terms afterwards. See [`DB::fence_commit`].
 ///
 /// Answers `{view, added, refused, out, unin, unout}`: `added` are the
-/// ids that landed, `refused` is `[{id, why}]` with one sentence each
-/// (never a silent no-op), and the last three echo what was asked so a
-/// caller can pair a toast with its undo.
+/// ids that landed **and the question holds** — a `fence.in_` entry is
+/// the record of a told, never a membership claim — `refused` is
+/// `[{id, why}]` with one sentence each (never a silent no-op), and the
+/// last three echo what was asked so a caller can pair a toast with its
+/// undo.
 ///
 /// **Every verb can be refused, one id at a time**, and `refused` is
 /// where all four of them answer. A drag-out for something that isn't
@@ -417,6 +424,14 @@ trait Pen {
 	) -> impl Future<Output = Result<Option<String>, String>> + Send;
 	/// [`Pen::say`]'s inverse: takes one told back off lanli.
 	fn unsay(&self, told_id: &str) -> impl Future<Output = Result<(), String>> + Send;
+	/// Asks the membership's meaning filters, the way a resolve does —
+	/// but **after** a fence commit, because `added` is a claim about
+	/// the view and the question is the only thing that can answer it
+	/// ([`crate::db::views::ON_RECORD_NOT_HELD`]).
+	fn resolve(
+		&self,
+		filters: &[Filter],
+	) -> impl Future<Output = Result<MeaningAnswers, String>> + Send;
 }
 
 /// The real pair — lanli's own doors, reached with the person's own
@@ -429,6 +444,9 @@ impl Pen for Lanli {
 	}
 	async fn unsay(&self, told_id: &str) -> Result<(), String> {
 		lanli_unsay(&self.0, told_id).await
+	}
+	async fn resolve(&self, filters: &[Filter]) -> Result<MeaningAnswers, String> {
+		lanli_resolve_now(&self.0, filters)
 	}
 }
 
@@ -457,6 +475,14 @@ struct Said {
 /// membership that never happened — so every told this flow wrote that
 /// nothing came of is **taken back** ([`unsay_all`]), and what can't be
 /// taken back is logged loud.
+///
+/// …and a commit that *did* land is not the last word on membership: the
+/// question is asked once more over the committed view, because `added`
+/// is a claim about the view while `fence.in_` is only the record of the
+/// told. An id the question still leaves out is refused in words
+/// ([`ON_RECORD_NOT_HELD`]) and keeps its told — the person said it, and
+/// `unin` is the verb that takes the entry back. A lanli that can't
+/// answer leaves the claim standing: honest-absent is not a denial.
 async fn fence_flow<P: Pen>(
 	db: LockedAtomic<DB>,
 	tx_resource: ResourceSender,
@@ -532,6 +558,36 @@ async fn fence_flow<P: Pen>(
 	said.retain(|s| !view.fence.in_.contains(&s.media));
 	unsay_all(pen, id, &said).await;
 	result.refused.extend(refused);
+	// **`added` is a claim about the view, not about the fence** (the
+	// owner's ruling: the filters interact, and a drop-in is not an
+	// exemption). The question is asked once more over the committed
+	// view, and an id it still leaves out is answered for in words — its
+	// told stays said, because that told is the record of what the person
+	// grew (`unsay_all` above only takes back sentences whose id never
+	// joined the fence at all). A lanli that can't answer proves nothing:
+	// those ids stay `added`, because honest-absent is not a denial. A
+	// call that added nothing — a drag-out, an undo — asks nothing.
+	if !result.added.is_empty() {
+		match pen.resolve(&meaning_of(&view.membership)).await {
+			Err(_) => {},
+			Ok(answers) => {
+				if let Ok(held) = db.rlock().resolve_view(user, &view, &answered(&answers)) {
+					let mut kept: Vec<MediaId> = Vec::new();
+					for id in std::mem::take(&mut result.added) {
+						if held.contains(&id) {
+							kept.push(id);
+						} else {
+							result.refused.push(Refusal {
+								id,
+								why: ON_RECORD_NOT_HELD.into(),
+							});
+						}
+					}
+					result.added = kept;
+				}
+			},
+		}
+	}
 	tx_resource
 		.send(("views", [user.to_string()].into()).into())
 		.ok();
@@ -1480,6 +1536,10 @@ mod tests {
 			self.unsaid.mlock().push(told_id.to_string());
 			Ok(())
 		}
+		// The commit refuses this view before any resolve is reached.
+		async fn resolve(&self, _: &[Filter]) -> Result<MeaningAnswers, String> {
+			Ok(Vec::new())
+		}
 	}
 
 	/// The told-then-commit gap, closed (S2). A drop-in says its sentence
@@ -1551,6 +1611,139 @@ mod tests {
 				.is_empty(),
 			"and nothing joined the fence"
 		);
+	}
+
+	/// A pen that says the told and then answers the question the way
+	/// lanli does after reading `/correct` — here, the view's own
+	/// `none_of` still denies the record. The async half of the honest
+	/// `added`: the sentence stays said, the fence entry stays written,
+	/// and the answer refuses the membership.
+	struct Denying {
+		said: std::sync::Mutex<Vec<String>>,
+		unsaid: std::sync::Mutex<Vec<String>>,
+		answers: Result<MeaningAnswers, String>,
+	}
+
+	impl Pen for Denying {
+		async fn say(&self, _: &[String], told: &Told) -> Result<Option<String>, String> {
+			self.said.mlock().push(told.text.clone());
+			Ok(Some("told_1".into()))
+		}
+		async fn unsay(&self, told_id: &str) -> Result<(), String> {
+			self.unsaid.mlock().push(told_id.to_string());
+			Ok(())
+		}
+		async fn resolve(&self, _: &[Filter]) -> Result<MeaningAnswers, String> {
+			self.answers.clone()
+		}
+	}
+
+	/// `added` is a claim about the view, not about the fence — the async
+	/// flow's half of the same rule ([`crate::db::views::fence_view`] pins
+	/// the sync one). A drop whose told made half the question true, into
+	/// a view whose other half still denies it, comes back refused in
+	/// words: the told is *not* unsaid (it is the record of what the
+	/// person grew), and the fence entry stays written.
+	#[tokio::test]
+	async fn a_drop_the_question_denies_is_refused_and_its_told_stays_said() {
+		let db = test_db();
+		let tx = resource_tx();
+		let media_id: MediaId = 1u64.into();
+		db.wlock().add(
+			crate::db::Media {
+				id: media_id,
+				meta: crate::db::meta::FileMeta::from(&vec![1u8]),
+				..Default::default()
+			},
+			"john".into(),
+		);
+		let view = db.wlock().create_view(
+			"john".into(),
+			"wedding, no dogs".into(),
+			Membership {
+				all_of: vec![Filter::Label("wedding".into())],
+				none_of: vec![Filter::Label("dog".into())],
+				..Default::default()
+			},
+			flat_layout(),
+			Order::default(),
+		);
+		let pen = Denying {
+			said: Default::default(),
+			unsaid: Default::default(),
+			answers: Ok(vec![
+				// The told landed: lanli answers the wedding alone.
+				(Filter::Label("wedding".into()), [(media_id, 1.0)].into()),
+				// …and the view's own `none_of` still denies the record.
+				(Filter::Label("dog".into()), [(media_id, 1.0)].into()),
+			]),
+		};
+
+		let answer = fence_flow(
+			db.clone(),
+			tx.clone(),
+			"john",
+			view.id,
+			FenceBody {
+				in_: vec![media_id],
+				..Default::default()
+			},
+			&pen,
+		)
+		.await
+		.expect("the view is reachable");
+
+		assert_eq!(
+			answer["added"],
+			json!([]),
+			"the question leaves it out: {answer:#}"
+		);
+		assert_eq!(
+			answer["refused"][0]["why"].as_str(),
+			Some(ON_RECORD_NOT_HELD)
+		);
+		assert_eq!(
+			answer["view"]["fence"]["in"],
+			json!([media_id.to_quint()]),
+			"the fence entry is the record of the told, and it stays"
+		);
+		assert_eq!(
+			pen.said.mlock().as_slice(),
+			["This wears the wedding label."],
+			"the told landed"
+		);
+		assert!(
+			pen.unsaid.mlock().is_empty(),
+			"and nothing took it back — the person did say it"
+		);
+
+		// …and an ask that can't answer proves nothing: the same drop
+		// against a lanli that refuses to answer stays `added` —
+		// honest-absent is not a denial.
+		let deaf = Denying {
+			said: Default::default(),
+			unsaid: Default::default(),
+			answers: Err("lanli didn't answer.".into()),
+		};
+		let answer = fence_flow(
+			db.clone(),
+			tx,
+			"john",
+			view.id,
+			FenceBody {
+				in_: vec![media_id],
+				..Default::default()
+			},
+			&deaf,
+		)
+		.await
+		.expect("the view is reachable");
+		assert_eq!(
+			answer["added"],
+			json!([media_id.to_quint()]),
+			"no proof, no refusal: {answer:#}"
+		);
+		assert_eq!(answer["refused"], json!([]));
 	}
 
 	/// A stranger's edit/delete never touches someone else's view, and

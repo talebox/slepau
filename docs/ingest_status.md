@@ -1,55 +1,58 @@
 # Ingest status — one card per run
 
-> **Status: phase 1 built, 2026-09-23.** The web card (two-lane bar, 60 s
-> of silence) and the Rust half (the run view on `facts/mine`'s first
-> page, the plan riding `X-Batch`) are on `master`; phase 2 (the small
-> door) and phase 3 (the receipt) are not. **Amended 2026-09-23:** the
-> browser's own drop announces its batch's plan on every file too
-> (`media.ts`'s `plan_headers`), and the room's upload card reads
-> `landed / announced` instead of summing the parts. The honest open ends
-> are at the bottom of §6's phase 1. It answers the
-> owner's question — how does a person see an ingest from `dacru`
-> happening, live — and it names what cannot honestly be shown: a
-> *percentage* is not one of the things this box knows. Read beside
-> `docs/dacru.md` (the door's truth: integration by observation, never
-> embedding), `docs/anchor.md` §The ingest (the pipeline), `docs/room.md`
-> §2 (the snapshot doors and the `arriving` count), `docs/ui/chrome.md`
-> (the machine is the only *ambient* status surface; words arrive as
-> cards) and `docs/notifications.md` (a notification is a projection of
-> domain state, never a stored row).
+> **Status: built 2026-09-23 — the run's end state is the box's own.** The
+> card (two lanes, the verdict's own words), the run view on
+> `facts/mine`'s first page (with the box's clock beside it), the plan, the
+> **end door** (`POST /kurji/ingest/end`), the run's stored state
+> (`slepau/kurji/src/db/plans.rs`) and dacru's end calls are all on the
+> branch. **Ruled 2026-09-23: a run is a lease, and the end request is a
+> cheap, optional accelerator** — a lost end costs time, never truth
+> (§4c). The study's three runs (two killed mid-stream, one finished
+> with its receipt) are what the ruling was read from. The old
+> phase 2 (a separate runs door) is **not built and this design does not
+> need it**: the ingest ping's whole-snapshot re-pull is still the room's
+> cost, named in §7. It answers the owner's question — how does a person
+> see an ingest from `dacru` happening, and how do they know it ended — and
+> it names what cannot honestly be shown: a *percentage* is not one of the
+> things this box knows. Read beside `docs/dacru.md` (the door's truth:
+> integration by observation, never embedding), `docs/anchor.md` §The
+> ingest (the pipeline), `docs/room.md` §2 (the snapshot doors, the
+> `arriving` count and the run rows) and `docs/notifications.md` (a
+> notification is a projection of domain state, never a stored row).
 
 ## The answer in five lines
 
 1. **The unit is the run.** Every `dacru` verb stamps one run id —
    `ingest_<ts>_<6 rand>`, `takeout_<ts>_<6 rand>` (`client/src/batch.rs:69-84`)
    — on every call it makes, and the box keeps it per record as
-   `arrival.batch` (`slepau/kurji/src/db/mod.rs:294-306`). Lanli already
-   named the run the **arrival** — "the thing the settle line and the
-   arrivals shelf speak about" (`docs/lanli.md:235-239`). One run, one
-   card.
+   `arrival.batch` (`slepau/kurji/src/db/mod.rs:294-306`). The run id keys
+   the box's own small state too, one entry per run
+   (`slepau/kurji/src/db/plans.rs`). Lanli already named the run the
+   **arrival** — "the thing the settle line and the arrivals shelf speak
+   about" (`docs/lanli.md:235-239`). One run, one card.
 2. **The event is traffic the box already announces.** The ingest doors
    broadcast a bare `ingest/blobs` once per landed batch and
    `ingest/tree` once per journal call — **per request, never per file**
    (`slepau/kurji/src/ingest.rs:700`, `:1076`, `:1305`). The client
    already hears them (`web/apps/kurji/resource_ping.js:20-25`).
-3. **The content is a view, not a counter.** A run's files, bytes and
-   how-many-are-still-crossing are derivable from the records the box
-   already holds. The same whole-corpus pass that computes `arriving`
-   already runs for `GET /kurji/facts/mine`'s first page
-   (`slepau/kurji/src/db/facts_mine.rs:151-157`); the run rows ride it.
-   Nothing is stored, so nothing can go stale.
-4. **The end is `dacru`'s receipt** — "the promise that nothing was
-   skipped silently" (`dacru/src/receipt.rs:1-10`). A one-shot `ingest`
-   already converges it to the node as one immutable blob and one tree
-   entry under `hosts/<host>/.receipts/<out_key>.txt`
-   (`dacru/src/send.rs:547-586`); that landing is the only honest "the
-   run ended" the box will ever see, and the only place the *why* of a
-   refusal exists.
-5. **The surface is one card** in the bottom-left stack the islands
+3. **The content is a view, not a counter.** A run's files, bytes,
+   how-many-are-still-crossing **and its verdict** are derived from the
+   box's own state on every read. The same whole-corpus pass that computes
+   `arriving` already runs for `GET /kurji/facts/mine`'s first page
+   (`slepau/kurji/src/db/facts_mine.rs`); the run rows ride it, and the
+   page carries the box's clock (`now`) so no client ever subtracts its
+   own. Nothing derived is stored, so nothing can go stale.
+4. **The end is a lease with three words, and a receipt outranks them
+   all.** The box heard from a run on every door call carrying its
+   `X-Batch` (`seen`); the caller can *say* it is done
+   (`POST /kurji/ingest/end`, `ended`); dacru's tail files the receipt
+   (`receipt`) — the only artefact that carries *what was skipped and
+   why*. A lost end costs time, never truth: the lease ages out to
+   `stopped` on its own.
+5. **The surface is one card**, in the bottom-left stack the islands
    already render (`web/common/comps/Notifications.svelte:6-18`), updated
-   in place by id (`web/common/stores/notifications.ts:16-42`) — exactly
-   the shape the browser's own upload uses today
-   (`web/common/stores/media.ts:40-67`). Not a badge, not a strip: the
+   in place by id (`web/common/stores/notifications.ts:16-42`), wearing
+   the box's verdict in its own words (§4c). Not a badge, not a strip: the
    doctrine spends no ambient pixels on status (`docs/ui/chrome.md:275-279`)
    and a fact that needs *reading* arrives as a card (`:290-292`).
 
@@ -80,12 +83,12 @@ knows what*, and what crosses. The four doors' route constants are
 
 | verb | who walks and sends | the wire, in order | the run | on the box at the end |
 |---|---|---|---|---|
-| `dacru ingest <dir>` | one CLI process: local half `ingest::ingest` (`dacru/src/ingest.rs:244`), wire half `send::run` (`dacru/src/send.rs:122`) | `POST …/ingest/have` (`dacru/src/send.rs:246`) → `…/ingest/blobs` → `…/ingest/blob/<hash>` for what outgrows a batch → `…/ingest/tree` (`:339`) → the receipt (`:155`) | one, per invocation (`dacru/src/send.rs:131`) | records under `arrival.batch`; the receipt as a tree entry under `hosts/<host>/.receipts/` |
-| `dacru watch <dirs>` | one poll loop, one pass over every folder (`dacru/src/watch.rs:399-497`) | the same four doors per folder, plus `have` for the receipt | **one per cycle**, shared by every folder (`dacru/src/watch.rs:452`) | records; **no receipt** — the rolling one stays local (`dacru/src/watch.rs:283`) |
-| `dacru adopt <dir>` | `ingest::run_local` + `send::send` + a second `have` audit (`dacru/src/adopt.rs:405-460`) | as ingest | one (`dacru/src/adopt.rs:405`) | records |
-| `dacru takeout <dir>` | a Takeout reader | `…/ingest/have` → `POST /kurji/kurji` per photo (a **drop**, with `X-Path`) | one, `takeout_…` (`dacru/src/takeout/mod.rs:657`) | named records — the door carries the filename (`slepau/kurji/src/ends.rs:1615-1617`) |
+| `dacru ingest <dir>` | one CLI process: local half `ingest::ingest` (`dacru/src/ingest.rs:244`), wire half `send::run` (`dacru/src/send.rs:122`) | `POST …/ingest/have` (`dacru/src/send.rs:246`) → `…/ingest/blobs` → `…/ingest/blob/<hash>` for what outgrows a batch → `…/ingest/tree` (`:339`) → the receipt (`:155`) → `POST …/ingest/end` (`dacru/src/send.rs`'s `announce_end`) | one, per invocation (`dacru/src/send.rs:131`) | records under `arrival.batch`; the receipt as a tree entry under `hosts/<host>/.receipts/`, **kept with the run** (the card's `done`); the end stamp as `ended` |
+| `dacru watch <dirs>` | one poll loop, one pass over every folder (`dacru/src/watch.rs:399-497`) | the same four doors per folder, plus `have` for the receipt, plus one `…/ingest/end` per cycle that carried something and did not error | **one per cycle**, shared by every folder (`dacru/src/watch.rs:452`) | records; **no receipt** — the rolling one stays local (`dacru/src/watch.rs:283`) — and the cycle's end, so a finished cycle reads `sent` instead of waiting out the lease |
+| `dacru adopt <dir>` | `ingest::run_local` + `send::send` + a second `have` audit (`dacru/src/adopt.rs:405-460`) | as ingest, then the end only on the path that verified everything is on the node | one (`dacru/src/adopt.rs:405`) | records; the end stamp when the move is verified (a refusal or a wire failure says nothing — `stopped` after the lease, the honest word) |
+| `dacru takeout <dir>` | a Takeout reader | `…/ingest/have` → `POST /kurji/kurji` per photo (a **drop**, with `X-Path`) → `…/ingest/end` when the import reached its end | one, `takeout_…` (`dacru/src/takeout/mod.rs:657`) | named records — the door carries the filename (`slepau/kurji/src/ends.rs:1615-1617`) — and the end stamp |
 | the live mount | the client core's spool/journal, per op | `/kurji/tree/*` and the upload spool doors, `run = None` | none (empty batch) | records with an empty `arrival.batch` |
-| the web's own drop | the browser | `POST /kurji/kurji` per file, `X-Batch = drop_<ts>_<rand>` and the batch's own plan (`X-Batch-Files`/`X-Batch-Bytes`) | one per drop (`web/common/stores/media.ts:7-8,40-46`) | named records; the run row draws the announced whole |
+| the web's own drop | the browser | `POST /kurji/kurji` per file, `X-Batch = drop_<ts>_<rand>` and the batch's own plan (`X-Batch-Files`/`X-Batch-Bytes`), then one fire-and-forget `…/ingest/end` after a whole batch drains (`web/common/stores/media.ts`) | one per drop (`web/common/stores/media.ts:7-8,40-46`) | named records; the run row draws the announced whole; the end stamp turns the row `sent` without waiting out the lease |
 
 Three facts about the ingest lane decide this whole design.
 
@@ -109,6 +112,13 @@ Three facts about the ingest lane decide this whole design.
   the refusal to *dacru* by name (`client/src/batch.rs:114-130`) and
   counts only what landed in its log row (`slepau/kurji/src/ingest.rs:687-693`);
   the receipt is the only artefact that remembers it.
+- **The run's own end state is small, and it is kept with the run.** One
+  entry per run id (`slepau/kurji/src/db/plans.rs`), written whole on the
+  rare write and mirrored in memory: the plan, `seen` (the server clock at
+  the run's last door call carrying its `X-Batch`), `ended` (the end door)
+  and `receipt` (the `.receipts` tree leg). Everything else the card draws
+  is still derived per read; this is the four facts the records cannot
+  carry, and **none of them is progress**.
 
 ## 2. What is live today, and what it costs the room
 
@@ -169,8 +179,9 @@ It is the librarian's *reading* clock, not the box's *arriving* one.
 | files landed, bytes landed | the box, from its own records | counts, summed sizes, per `arrival.batch` | — |
 | still without a name | the box (`still_arriving`) | how many are crossing | "still working" — a dead run's crossing records stay counted (`slepau/kurji/src/db/facts_mine.rs:88-97`) |
 | names, places | the box, at the tree leg | a record left the crossing count | "filed" before the tree leg lands |
-| the run ended | `dacru` | the receipt's landing is the box's only end signal | "done" inferred from silence |
-| refused, skipped, and why | only the receipt | nothing on the wire today | "N failed" from the box; refusals are not recorded server-side |
+| the run ended | the caller (the end door) and `dacru` (the receipt) | four words, derived per read: `done` (a receipt landed), `sent` (the caller said so, or the plan is met), `stopped` (the lease ran out), else `live` | "done" inferred from silence — the lease answers `stopped`; an age from the browser's clock |
+| refused, skipped, and why | dacru's receipt, and only the receipt | the receipt is kept with the run (`receipt`: host, path, hash, size) so the card can say `done` and open it | "N failed" from the box; refusals are not recorded server-side, and the box never guesses them |
+| when the run was last heard from | the box, on every door call | `seen`, the server clock, shipped with the row | the browser's own clock as a stand-in for the box's |
 
 Two consequences worth writing down before any code:
 
@@ -187,7 +198,7 @@ Two consequences worth writing down before any code:
 
 ## 4. The decision
 
-**One card per run, fed by a run view, resolved by the receipt.**
+**One card per run, fed by a run view, resolved by the box's own verdict.**
 
 - **Why a card, and not a badge or a strip.** The chrome's doctrine is
   decided and dated: "the machine is the only status surface … no
@@ -218,15 +229,20 @@ Two consequences worth writing down before any code:
 - **Why the receipt for the end.** It is dacru's own words, it is
   already durable and content-addressed on the node for the one-shot
   ingest, and it is the only place "12 skipped, 1 refused, and here is
-  why" exists (`dacru/src/receipt.rs:1-10`).
+  why" exists (`dacru/src/receipt.rs:1-10`). It is the **rich** end:
+  the verdict prefers it over every other word, and the card can open its
+  bytes through the owner-gated blob door.
 - **The card's lifecycle.** Open on a run that is news; hold its id
-  (the run's own id) so every update replaces the same node; resolve
-  when the run's crossing is empty and its newest record has stopped
-  moving; fade in 10 s like the browser's own upload card
-  (`web/common/stores/media.ts:62-66`). A socket that missed everything
-  shows a dot, not a bubble: open only when `crossing > 0` or the run's
-  last record is within the news window (`docs/notifications.md:256-261`
-  is the budget this borrows).
+  (the run's own id) so every update replaces the same node; the 60 s
+  clock is re-armed by the box hearing from the run (`seen`) as well as
+  by its numbers moving, so a live card lasts as long as the run keeps
+  talking. A socket that missed everything shows a dot, not a bubble:
+  open a first-seen run only when the box heard from it within the news
+  window (`web/apps/kurji/ingest.js`'s `is_news`, measured on the
+  **box's** clock — `docs/notifications.md:256-261` is the budget this
+  borrows). While any listed run is live the island re-pulls on a slow
+  beat (`Index.svelte`'s `RUN_BEAT_MS`), so the turn to
+  `sent`/`done`/`stopped` is *seen* in a room that otherwise went quiet.
 - **Its own drop stays the page's.** The browser's upload card already
   narrates a drop the page started (`web/common/stores/media.ts:40-67`),
   and the id it mints is the same string the box keeps as
@@ -289,6 +305,72 @@ pass-through" — so every phase below takes the cheapest path that shows the
 true number, and no phase adds machinery for the title, a percentage, a
 rate or a graph.
 
+### 4c. The ruling, 2026-09-23: the end state is a lease, and the box owns the verdict
+
+Owner, verbatim: **"the end state should work for both drag and drops and
+ingestions"**, and **"it should be a request that announces end (almost
+like a DB transaction, but we also have to handle ends that never arrived,
+network failures etc.)"**.
+
+The data that ruled it (the owner's own box, read 2026-09-23): three runs —
+one **finished** (1078 records, 86 s, a receipt filed) and two **killed**
+(126 and 135 records, cut mid-stream, largest gaps 7–8 s). The only long
+silence belonged to the *finished* run (41 s between its last file and its
+receipt). **Silence is not a kill symptom**, and **a `crossing` count is
+never a gate**: dacru files the naming leg last by design (p50 33 s, hours
+in a big run), so a killed run and a finished one look alike from the
+records alone — and a `done` run can still have hundreds of unnamed
+records.
+
+So the design is three small moving parts converging on one derived word:
+
+1. **One small stored record per run** (`slepau/kurji/src/db/plans.rs`): the
+   plan it already held, plus `seen` (the **server** clock at the run's
+   last door call carrying its `X-Batch` — every door: the four
+   `ingest/*` doors, the drop door and the end door), `ended` (the server
+   clock the caller said it was done), and `receipt` (host, path, hash,
+   size — filed when the `.receipts` tree leg lands). A later call
+   **clears** `ended`: the last word wins, and a run that speaks again is
+   live again. `seen` is persisted cheaply — a door call moves the mirror
+   every time, the spine write is debounced to a minute
+   (`plans::SEEN_FLUSH_SECS`) — and a crash losing that minute only makes
+   `seen` conservative, because a run's records carry the floor the
+   verdict falls back to.
+2. **The end door** (`POST /kurji/ingest/end`, `X-Batch`, empty body,
+   logged-in): stamps `ended`. Idempotent; a later request re-opens. The
+   callers that can say it, say it: the browser after a whole drop's queue
+   drains (one fire-and-forget `keepalive` call — safe to lose, safe to
+   duplicate), and dacru at the end of `ingest`, `adopt`, a `watch` cycle
+   and `takeout`. The doors that cannot (a mount write-through: no run id)
+   say nothing and are not runs.
+3. **The verdict is derived per read, never stored** (`slepau/kurji/src/db/plans.rs`'s
+   `verdict`, attached in `facts_mine.rs`'s `fold_runs`): `done` when a
+   receipt landed; else `sent` when `ended` is set **or** the plan is met
+   (`plan_files` present and `files >= plan_files`); else `stopped` when
+   `now − seen > W`; else `live`. `crossing` is drawn as a number the
+   whole time and is never an input. The page carries the box's `now`, so
+   no client ever subtracts its own clock again.
+
+**`W` is a box knob** (`plans::DEFAULT_RUN_QUIET_SECS`, `KURJI_RUN_QUIET_SECS`
+/ `RUN_QUIET_SECS` by the house's `Conf::var` rule), **default 15
+minutes**. It must cover the worst single in-flight request a run can make
+— one 128 MiB slice-lane body plus drain and fsync is a single call that
+can take ~17 minutes on a slow uplink — so a box on a slow uplink should
+raise it; two minutes only ever covered a LAN. A shorter window is never a
+lie, only an earlier `stopped`, and the run re-opens the moment it speaks
+again. *(Pinned: `plans::DEFAULT_RUN_QUIET_SECS == 900`. The study's
+17-minute worst case sits above the 15-minute default; that tension is
+recorded here deliberately, and the knob is the answer.)*
+
+**The words the card wears** (the client draws the box's verdict, never its
+own): `live` → today's card, and "quiet for 4m" once the box has not heard
+from it for a minute; `sent` → "All sent — no receipt filed."; `done` →
+"Done — everything's on your node.", opening the receipt's bytes through
+`/kurji/blob/<hash>`; `stopped` with a plan → "Stopped — 1,240 of 5,000
+files (184 MB of 2.1 GB).", without one → "Stopped — 126 files (1.0 GB)."
+No percentage, never "failed". The 24 h view window and the 8-run cap are
+unchanged — `stopped`/`done` are what a row *says* while listed.
+
 ## 5. The shapes
 
 **Phase 1 — the run view rides the snapshot's first page** (additive,
@@ -306,21 +388,27 @@ cannot notice):
     "last": 1758095998 }            // created of the newest — the client's liveness read
 ```
 
+(The row's own end-state fields — `verdict`, `seen`, `receipt` — ride it
+too, below; the page carries the box's `now` beside the list.)
+
 - **Minted** in `slepau/kurji/src/db/facts_mine.rs`'s `facts_mine_page`:
   the first page already makes one pass over `owned(owner)` for
-  `arriving` (`:151-157`) — that `.count()` becomes a fold that yields
-  both. A record whose `arrival.batch` is empty is not a run (the
-  mount's write-through); the fold keeps only runs with a record newer
-  than a window (proposal: 24 h) and at most a handful (proposal: 8),
-  newest first, so an old box's map cannot grow with its history.
-- **Consumed** by a new pure module beside `resource_ping.js` (proposed
-  name `ingest.js`): `fold_runs(snap, page)` in `snapshot.js`'s
-  page-one-only idiom (`web/apps/kurji/snapshot.js:87-93` — a page that
-  omits the field leaves the snap alone, which is what keeps a line from
-  flickering), with the diff, the words and the lifecycle beside it, so
-  `node --test` can hold all of it without a socket.
+  `arriving` — that `.count()` becomes a fold that yields both. A record
+  whose `arrival.batch` is empty is not a run (the mount's
+  write-through); the fold keeps only runs with a record newer than a
+  window (24 h) and at most a handful (8), newest first, so an old box's
+  map cannot grow with its history.
+- **Consumed** by a new pure module beside `resource_ping.js`
+  (`web/apps/kurji/ingest.js`): `fold_runs(snap, page)` in `snapshot.js`'s
+  page-one-only idiom (`web/apps/kurji/snapshot.js` — a page that omits
+  the field leaves the snap alone, which is what keeps a line from
+  flickering), with the canonical row, the news rule, the box's words
+  (`state_line`, `quiet_line`) and the lifecycle beside it, so
+  `node --test` can hold all of it without a socket. The page's `now`
+  folds on (`fold_now`) and the island's `card_runs` measures every age
+  against it.
 
-**Phase 1 — the plan rides `X-Batch`** (the ruling in §4's amendment;
+**Phase 1 — the plan rides `X-Batch`** (the ruling in §4b;
 additive, and absent-safe in both directions):
 
 - `client/src/batch.rs` stamps two more headers beside `X-Batch` on every
@@ -329,84 +417,96 @@ additive, and absent-safe in both directions):
   caller that cannot say omits them; an older client never sends them.
 - The ingest door reads them beside `X-Batch` and keeps them **with the
   run**, never with each record: one entry per run id, written once, so
-  nothing about a run's *progress* is ever stored. Where that entry lives
-  is the implementer's call — whichever of the box's own tables already
-  keys by run id — and it is not a file, a sidecar or a cache.
+  nothing about a run's *progress* is ever stored. It lives in the box's
+  own run state (`slepau/kurji/src/db/plans.rs`, §4c) — not a file, a
+  sidecar or a cache.
 - **The browser's own drop announces it too** (owner's report,
   2026-09-23): `web/common/stores/media.ts`'s `plan_headers` stamps the
   two numbers on every file of a `post_many` drop, and the drop door
   (`slepau/kurji/src/ends.rs`'s `media_post`) keeps them with the run the
   same first-sight way the ingest doors do — one helper
-  (`crate::ingest::note_plan`), both doors. A single-file `post` sends no
+  (`crate::ingest::note_run`), both doors. A single-file `post` sends no
   `X-Batch` and carries no plan; zero and malformed numbers still read as
   "the caller could not say". The drop's `files` is what the person set
   out to send: content-hash dedup can land fewer records, and the run row
   then shows fewer files landed against the announced whole — the same
-  asymmetry the daemon lane has.
-- The run row grows two optional fields; an old box's row is what it was:
+  asymmetry the daemon lane has. **Amended 2026-09-23 (the end state):**
+  that helper is also where a run is *heard from* — every call carrying
+  its `X-Batch` moves `seen` — and the row now carries the box's verdict,
+  its clock and the receipt when one landed.
+- The run row grows what the box knows beyond the counts; an old box's
+  row is what it was, and an old client reads the additions as nothing:
 
 ```jsonc
 "plan_files": 3412,          // omitted when the caller could not say
-"plan_bytes": 138412032000
+"plan_bytes": 138412032000,
+"verdict": "live",           // "live" | "sent" | "done" | "stopped"
+"seen": 1758095998,          // the box clock at the run's last door call; omitted pre-fix
+"receipt": {                  // omitted until one lands
+  "host": "anna-laptop",
+  "path": "hosts/anna-laptop/.receipts/1a2b3c.txt",
+  "hash": "<64hex blake3 of the receipt's bytes>",
+  "size": 111
+}
 ```
 
+- …and **the page carries the box's clock** (`"now": 1758096000`, page
+  one only, beside `arriving` and `runs`): every stamp in the rows is in
+  that clock's unit, so the card's news window and its "quiet for 4m"
+  are subtractions of two box readings, never the browser's clock.
 - **The client's bar** draws `landed / plan` when both are present, and its
   "so far" fallback (counts, no denominator) when they are not.
 
-**Phase 2 — the small door** (the cost fix, not a new truth):
+**Built 2026-09-23 — the end door** (the lease's accelerator, not its
+truth):
 
 ```jsonc
-// GET /kurji/ingest/runs   (owner-scoped, GET, no body)
-{ "now": 1758096000, "runs": [ /* the same rows as above */ ] }
+// POST /kurji/ingest/end   (logged-in, `X-Batch: <run>`, empty body)
+{ "run": "ingest_1a2b3c_x9y8z7", "ended": 1758096000 }
 ```
 
-- One pass over `owned(user)`, no rows, no marks, no places — the walk
-  `arriving` already pays once per snapshot pull. Rate: the client asks
-  at most once per coalescing window while `ingest/*` pings arrive.
-- With it, an ingest ping stops re-pulling the whole snapshot: the facts
-  (and marks) refresh stays, the **places walk drops out of the ingest
-  trigger** (`store.js:139`) — a crossing record has no place by
-  definition (`docs/room.md:257-266`), and a newly named one keeps its
-  place until the run resolves.
+- **Stamps `ended`** with the server's clock (`slepau/kurji/src/ingest.rs`'s
+  `end`, `slepau/kurji/src/db/plans.rs`'s `note_run_end`). Idempotent — a
+  duplicate is a no-op on the state — and a later call of the run
+  re-opens it, so an end must be a run's last call. An empty `X-Batch` is
+  a 400: there is nothing to end and the box never guesses.
+- **The callers that can say it, say it.** The browser, once after a whole
+  drop's queue drains (`web/common/stores/media.ts`'s `on_done`, one
+  fire-and-forget `keepalive` call via `uploads.js`'s `end_call`); dacru
+  at the end of `ingest` (`dacru/src/send.rs`'s `announce_end`), `adopt`
+  (the verified path), a `watch` cycle (`pass.flowed > 0 && !pass.errored`)
+  and `takeout` (an import that reached its end). A verb cut short on the
+  wire says nothing and lets its lease converge.
+- **Nothing is required of it.** A lost end costs the box time, never
+  truth: the lease runs out and the run reads `stopped`, which is the
+  same word a finished-but-silent run gets — and a run that speaks again
+  after its lease ran out is `live` again at once.
 
-**Phase 3 — the receipt is the ending** (one ping, at the boundary, and
-the bytes that are already on the node):
-
-```jsonc
-// a broadcast addressed to the run's owner:
-// ResourceMessage::from((resource, users, value)) — common/src/socket.rs:139-152
-{ "resource": "ingest/receipt",
-  "value": { "run": "ingest_1a2b3c_x9y8z7",
-             "host": "anna-laptop",
-             "path": "hosts/anna-laptop/.receipts/<out_key>.txt",
-             "hash": "<64hex blake3 of the receipt's bytes>",
-             "size": 4123 } }
-```
+**Built 2026-09-23 — the receipt is kept with the run** (the rich end, and
+the bytes are already on the node):
 
 - **Minted** in the tree door's `.receipts` branch
-  (`slepau/kurji/src/ingest.rs:1291-1299`), where the request's `X-Batch`
-  (`:821`), the host and the user are already in hand, and the address
-  precedent is the drop lane's own `media/<id>` ping
-  (`slepau/kurji/src/ends.rs:1190-1194`). It carries no counts: the
-  content is the receipt.
-- **Consumed** by the card module, which fetches
-  `GET /kurji/blob/<hash>?name=<out_key>.txt` — the attic's owner-gated
-  blob door (`slepau/kurji/src/attic.rs:564-631`), already there — and
-  folds it with a pure `receipt_summary(text)` reader. The reader must
-  be pinned against the same fixture lines the Rust tests use
-  (`dacru/src/receipt.rs:527-535`), because the receipt is a seam with
-  three readers already (`:1-10`), and for a watcher's **rolling**
-  receipt the summary is the newest `sync` line with matching `run`
-  (`dacru/src/receipt.rs:112-133`) and the lines after it.
-- If the receipt cannot be read, the card still resolves, with where the
-  receipt is — never silence, never a red banner.
+  (`slepau/kurji/src/ingest.rs`), where the request's `X-Batch`, the host,
+  the entry's hash and size are already in hand: the run's `receipt`
+  (host, path, hash, size) is written with the run
+  (`DB::note_run_receipt`). It carries no counts — the content is the
+  receipt — and the call's first hashed entry wins: one run converges one
+  receipt (`dacru/src/send.rs`'s `converge_receipt`).
+- **Consumed** by the card, which reads it off the run row and, on `done`,
+  links `GET /kurji/blob/<hash>?name=<file>` — the attic's owner-gated
+  blob door (`slepau/kurji/src/attic.rs:564-631`), already there. No
+  client-side receipt parser, no `receipt_summary`, no new ping: the
+  *what was skipped and why* is in the bytes, one click away, and the
+  terminal still says the refusals.
+- A run whose receipt has not landed (or never will) still resolves —
+  `sent` or `stopped` — with no link and no silence.
 
 **What stays untouched.** No stored notification, no run table, no
 dacru status file (`dacru/src/status.rs:8-14`), no change to
-`facts/mine`'s rows, no new client socket, no `lanli` door, and nothing
-about the ingest doors' request/response shapes.
+`facts/mine`'s record rows, no new client socket, no `lanli` door, and
+nothing about the ingest doors' request/response shapes.
 
-## 6. The phases
+## 6. What was built, and what stays open
 
 ### Phase 1 — one card, per run, from the box's own count
 
@@ -428,9 +528,9 @@ run's identity, drawn where a fact that must be read already goes.*
   and no new message. Where they are absent the card draws counts with no
   denominator.
 - **The bar.** The card's own markup (the two lanes, the two ends, the
-  fixed widths) and a pure `bar_fraction(files, bytes, plan)` shaper in
-  `ingest.js`, so the arithmetic and the `bytes_to_pretty` traps are held
-  by `node --test` rather than by a template.
+  fixed widths) and a pure `bar_of` shaper in `ingest.js`, so the
+  arithmetic and the `bytes_to_pretty` traps are held by `node --test`
+  rather than by a template.
 - **Risk.** `facts_mine` is load-bearing and cost-pinned; the new field
   must be optional, absent-able and page-one-only, and the fold must
   leave an old snap alone.
@@ -441,22 +541,28 @@ run's identity, drawn where a fact that must be read already goes.*
   integer adds that a release build inlines away. The assertion allows
   4× + 50 ms, so it passes; the claim worth keeping honest is *"the same
   pass, no second corpus pass"*, not "no more than the count".
-- **Where the plan lives** (the implementer's call, §5): the box has no
-  run table, so the two numbers are one whole-restated JSON map under a
-  new spine key `K_INGEST_PLANS` (`slepau/kurji/src/db/plans.rs`),
-  written once per run, pruned at two run windows, mirrored in memory
-  like the views. Not a file, not a sidecar — the spine is the truth.
+- **Where the run's state lives** (the implementer's call, §5): the box
+  has no run table, so the plan and the three clocks are one
+  whole-restated JSON map under the existing spine key `K_INGEST_PLANS`
+  (`slepau/kurji/src/db/plans.rs`), written on the rare write (a plan's
+  first sight, an end, a receipt, or a debounced `seen`), pruned at two
+  run windows, mirrored in memory like the views. Not a file, not a
+  sidecar — the spine is the truth. The key and the savefile field keep
+  the name the plan map landed under; the entries have outgrown it.
 - **Still owed, phase 1, 2026-09-23.** `slepau/talebox/tests/it/takeout.rs`
   asserts `arriving == 0` on its `facts_mine` answer and now also sees a
   run row; an end-to-end cell that a plan really rides the door
-  (`slepau/talebox/tests/it/ingest.rs`) is unwritten; and the plan-store
+  (`slepau/talebox/tests/it/ingest.rs`) is unwritten; the plan-store
   round trip through export/import is seeded in `populated_box` but not
-  yet pinned by its own assertion. Quieting `ingest/` removes today's only
-  visible signal — acceptable only because the card replaces it (an
-  older client stops ticking and shows nothing; name that trade when
-  shipping). The card's words are new user-facing copy; the repo has a
-  voice audit (`docs/voice_audit_2026-09-12.md`) and §8 leaves the
-  wording to the owner.
+  yet pinned by its own assertion; and the drop door and the ingest door
+  are pinned to the same run shape only in `kurji`'s unit tests
+  (`a_drop_and_an_ingest_produce_the_same_run_shape`), never through the
+  real front door. Quieting `ingest/` removes today's only visible
+  signal — acceptable only because the card replaces it (an older client
+  stops ticking and shows nothing; name that trade when shipping). The
+  card's words are new user-facing copy; the repo has a voice audit
+  (`docs/voice_audit_2026-09-12.md`) and §4c records the words this wave
+  shipped.
 - **Measure.** One ingest of ~5k files, room open, dev lane: the card's
   final count must equal the CLI's own "Sending N files" line; the
   nginx log's `facts/mine` page asks and `/lanli/marks` asks before/after
@@ -464,73 +570,122 @@ run's identity, drawn where a fact that must be read already goes.*
   (zero after the quiet declaration); a person watching says whether the
   count *moves* legibly (it should step per batch, not flicker).
 
-### Phase 2 — the cost under the card
+### Built — the end state, 2026-09-23
 
-*Independent of the notification: an ingest currently costs the room a
+*The lease, the end door, the verdict and the card's words: §4c's ruling,
+built. All of it is on the branch; the red-before-green transcripts live
+in the wave's report, and the gates are §7.*
+
+- **Server.** `slepau/kurji/src/db/plans.rs` (the run state, `verdict`,
+  `quiet_secs`/`DEFAULT_RUN_QUIET_SECS`, the whole-map persistence and
+  prune); `slepau/kurji/src/db/facts_mine.rs` (`RunRow`'s `verdict`,
+  `seen`, `receipt`; `MinePage.now`; the fold's one look-up per row; its
+  tests `a_receipt_is_done_however_many_records_are_still_crossing` and
+  `the_page_carries_the_boxes_clock_and_its_verdicts`);
+  `slepau/kurji/src/ingest.rs` (`note_run`, the end door, the tree leg's
+  receipt capture, its tests
+  `the_end_door_stamps_the_run_and_a_later_call_reopens_it`,
+  `a_receipt_landing_is_the_runs_rich_end` and
+  `a_drop_and_an_ingest_produce_the_same_run_shape`);
+  `slepau/kurji/src/ends.rs` (the drop door hears from its run too);
+  `slepau/kurji/src/serve.rs` (the route); the spine/def plumbing
+  (`run_states`, wire-renamed to `run_plans` so an old savefile still
+  reads).
+- **Client.** `web/apps/kurji/ingest.js` (`verdict`/`seen`/`receipt` on
+  the canonical row, `state_line`, `quiet_line`, `duration_word`,
+  `beat_wanted`, `receipt_name`, and the news rule on the box's clock);
+  `web/apps/kurji/Ingest.svelte` (the line, the receipt link);
+  `web/apps/kurji/Index.svelte` (the box's `now`, the slow beat);
+  `web/apps/kurji/snapshot.js` (`fold_now`);
+  `web/common/utils/uploads.js` (`end_call`) and
+  `web/common/stores/media.ts` (the fire-and-forget goodbye after a whole
+  batch).
+- **dacru/client.** `client/src/batch.rs` (`END`, `end()`, the ingest
+  lane's patience) and the four dacru verbs' `announce_end` call sites
+  (`send`, `adopt`, `watch`, `takeout`), each only on its own completed
+  path.
+- **The words** are §4c's; the card draws them from the row, never from
+  its own arithmetic.
+
+### Still open — the cost under the card
+
+*Independent of the end state: an ingest still costs the room a
 whole-snapshot re-pull every two seconds, places walk included.*
 
 - **Files.** `slepau/kurji/src/serve.rs` (one route beside
-  `facts/mine`'s, `:582-585`), a handler beside `views.rs`'s `facts_mine`
-  reusing the phase-1 fold; `web/apps/kurji/resource_ping.js` (route an
-  `ingest/*` ping to the runs ask, and say in the pure rule whether it
-  is a *snapshot* trigger); `web/apps/kurji/store.js` (the ingest ping
-  no longer fires `maybe_refresh_snapshot`, or fires it without the
-  places walk).
+  `facts/mine`'s), a handler beside `views.rs`'s `facts_mine` reusing the
+  fold; `web/apps/kurji/resource_ping.js` (route an `ingest/*` ping to
+  the runs ask, and say in the pure rule whether it is a *snapshot*
+  trigger); `web/apps/kurji/store.js` (the ingest ping no longer fires
+  `maybe_refresh_snapshot`, or fires it without the places walk).
 - **Risk.** Two sources for one number during a transition; the room must
   still show newly named records (keep the facts refresh; only the
   places walk and the page count shrink); a new owner-scoped door is a
-  new gate to keep honest (login required, no cross-member rows).
+  new gate to keep honest (login required, no cross-member rows). The
+  old phase-2 shape (`GET /kurji/ingest/runs`) is **not built**; the end
+  state did not need it, and this cost is still paid.
 - **Measure.** The same 5k ingest, before/after: requests and bytes per
   ingest with the room open, `facts/mine` page count, `/lanli/marks`
   count, places pages (should fall out), and the box's pass cost per ask
   (one `owned()` walk — the same one `arriving` pays).
 
-### Phase 3 — the receipt ends it
+### Still open — the watcher's rolling receipt
 
-*The run's own words, once, at the boundary — and the watcher gains the
-one thing it lacks.*
+*The one-shot verbs converge their receipt and get `done`; a watcher's
+rolling receipt stays local, so its cycles read `sent` (the end door) or
+`stopped` (the lease on a cycle cut short). The receipt's own lines are
+still only on the machine.*
 
-- **Files.** `slepau/kurji/src/ingest.rs` (the `.receipts` ping, addressed
-  and valued); a pure `receipt_summary` beside the card module and its
-  test; the card's resolve branch; `dacru/src/watch.rs` (converge the
-  rolling receipt after a pass that carried something, as
-  `dacru/src/send.rs:155` already does for a one-shot ingest).
-- **Risk.** The receipt's format is a seam with three readers — the JS
-  reader must be pinned to the Rust fixtures and must tolerate unknown
-  line kinds. The watcher's rolling receipt grows forever and would be
+- **Files.** `dacru/src/watch.rs` (converge the rolling receipt after a
+  pass that carried something, as `dacru/src/send.rs:155` already does
+  for a one-shot ingest).
+- **Risk.** The watcher's rolling receipt grows forever and would be
   re-uploaded per changing pass (bounded by its size; a tail-only
-  convergence is the alternative if it is ever a problem). The done
-  event is best-effort by the notification doctrine: a socket that
-  missed it shows nothing new and the receipt is still walkable in the
-  Attic. And a *failed* convergence is dacru's own problem, already said
-  on its terminal (`dacru/src/send.rs:155-165`).
-- **Measure.** On a real run with a refusal: the card's summary equals
-  the receipt's own totals, the refusal's `why` is readable through the
-  card's click-through, and a watch pass's card (once convergence lands)
-  names its own numbers. The fixture is the Rust test's own lines, so a
-  format drift fails a test rather than a person.
+  convergence is the alternative if it is ever a problem).
+- **Measure.** A real watch pass with a refusal: the cycle's card reads
+  `done`, and the refusal's `why` is readable through the card's link —
+  the receipt's format is a seam with three readers already
+  (`dacru/src/receipt.rs:1-10`), and the blob is the third's own bytes.
 
 ## 7. What I ran, and what I did not verify
 
-Nothing here was executed against a live box. This is a read of the tree
-at `e39c248a`, file by file, plus three cheap things: the doc gate
-(`nu -c 'use scripts/agent.nu *; agent guards'` — all four lanes green),
-the pure routing suite `node --test web/apps/kurji/resource_ping.test.js`
-(5/5), and the one-liner it pins, `ping_effects('ingest/blobs')` →
-`{views: false, snapshot: true}` — the claim in §2 that an ingest ping
-reaches the snapshot refresh with no subscription. No build, no dev
-lane, no browser and no socket was opened; every latency and cost number
-in this doc is either read off a constant in the tree
-(`INGEST_IN_FLIGHT` = 4, `SNAP_COALESCE_MS` = 2000, `MAX_PARTS` = 1000)
-or is a *proposal*, and no request counts were measured. The two cost
-claims a fix must confirm first are §2's snapshot re-pull (facts + marks
-+ places per 2 s window) and §6's pass cost per runs ask.
+**This wave (2026-09-23), on the merged branch.** `agent test kurji` —
+**529 passed / 8 skipped** (baseline 520/8); `agent test client` — test
+OK, plus `cargo nextest run -p client --features conn` — 288 passed (the
+wire tests live behind `conn`, which `cargo test -p client` alone does
+not enable; dacru's build unifies the feature on); `agent test dacru` —
+**383 passed, 1 failed**, the failure being
+`world::tests::the_incremental_rebuild_lands_where_the_full_one_does`, a
+pre-existing mount/rebuild red on this machine (the file is untouched by
+this wave — reproduce at `dacru/src/world.rs:3336`);
+`cd web && node --test "common/**/*.test.js" "apps/**/*.test.js"
+lint_islands.test.js` — **1261 passed / 0 fail** (baseline 1248/0);
+`cargo fmt --all --check`; `agent guards`; `agent atlas check` — all
+green.
+
+**Nothing here was executed against a live box.** No dev lane, no
+browser, no socket, no integration suite (`slepau/talebox/tests/it/`) was
+run; the study's three runs were read from the owner's own box, not
+replayed. The cost claims are still §2's (the ingest ping's whole-snapshot
+re-pull per 2 s window, places walk included) and §6's — no request
+counts were measured, and the end state did not change them. What was
+*not* verified end to end: the drop's fire-and-forget end call against a
+real door (`media.ts` is a thin shell, held at the pure level only), the
+`done` click-through in a browser, and a watcher's cycle reading `sent`
+against a real box.
+
+**The earlier read** (kept as the study's own record): a read of the tree
+at `e39c248a`, plus the doc gate, the pure routing suite
+`node --test web/apps/kurji/resource_ping.test.js` (5/5), and the
+one-liner it pins, `ping_effects('ingest/blobs')` →
+`{views: false, snapshot: true}`.
 
 ## 8. Open questions — the owner's to rule
 
-1. **Voice.** The bar carries the status, so no three-state prose is
-   needed (owner, 2026-09-23: minimal). Any words that survive must not
-   invent a verb the room uses differently ("filed" is lanli's,
+1. **Voice.** The bar carries the status and the verdict's own line
+   carries the end (§4c's words), so no three-state prose is needed
+   beyond it (owner, 2026-09-23: minimal). Any words that survive must
+   not invent a verb the room uses differently ("filed" is lanli's,
    `docs/kurji.md:1595-1605`; "Still on its way" is the mount's,
    `web/apps/kurji/Attic.svelte:345`).
 2. **Reach.** The card lives in the island that renders the stack
@@ -546,17 +701,28 @@ claims a fix must confirm first are §2's snapshot re-pull (facts + marks
    should `takeout_…` runs (dacru, but a drop on the wire) card too, or
    are they imports that deserve their own sentence?
 5. **Window and cadence.** Ruled in part (2026-09-23): the card hides
-   **60 s after the last event** (§4b). Still open: how long a run stays
-   in the view (proposal: 24 h), how many (proposal: 8), how often the
-   card may ask (proposal: the 2 s window the pings already imply).
-6. **The click.** Should the resolved card open the receipt (the Attic
-   walk at `hosts/<host>/.receipts/`, or the blob directly), and does the
-   card name the machine at all in phase 1–2 (the host is only knowable
-   from the tree leg today)?
-7. **Watched folders.** Phase 3 converges the rolling receipt per
-   changing pass. A receipt names paths; a watcher's receipt names the
-   folders a person keeps — a standing file. Ruling wanted before it
-   ships, even though one-shot ingests already converge theirs.
+   **60 s after the last event** (§4b), the view keeps a run for **24 h**
+   and lists at most **8**, and a live run is re-asked on a **60 s beat**
+   (`web/apps/kurji/Index.svelte`'s `RUN_BEAT_MS`, built) so its turn to
+   `sent`/`done`/`stopped` is seen. Still open: whether the beat should
+   be shorter near the lease's edge (`W` is 15 min by default), and
+   whether the card should say the machine's name at all (the host is
+   only knowable from the tree leg today).
+6. **The click.** **Ruled and built, 2026-09-23:** a `done` card's line
+   links the receipt's own bytes (`GET /kurji/blob/<hash>?name=<file>`,
+   the owner-gated blob door). Whether the card should name the machine
+   it came from is open (see 5).
+7. **Watched folders.** The rolling receipt still stays local
+   (dacru/src/watch.rs`), so a watcher's cycles read `sent` (the end
+   door) or `stopped` (a cycle cut short), never `done`. Converging it
+   needs a ruling first: a receipt names paths, and a watcher's receipt
+   names the folders a person keeps — a standing file that would be
+   re-uploaded per changing pass (see §6's "Still open").
 8. **A fraction, ever?** **Ruled, 2026-09-23: yes** — files and bytes
    landed of their total, off the plan that rides the run's first request
    (§4b). A *percentage in words* stays out; the bar is the fraction.
+9. **The words.** Shipped 2026-09-23 (§4c) and the owner's to overrule:
+   "All sent — no receipt filed.", "Done — everything's on your node.",
+   "Stopped — 1,240 of 5,000 files (184 MB of 2.1 GB).", "quiet for
+   4m". They avoid lanli's "filed", the mount's "on its way"
+   (`web/apps/kurji/Attic.svelte:345`) and every percentage.

@@ -5,7 +5,9 @@
 //! Two pages, both owner-scoped and cursored **by media id**, ascending —
 //! [`DB::facts_mine_page`] is every owned record's local facts,
 //! [`DB::facts_places_page`] is where those records sit in the trees and
-//! when a machine last wrote them. The librarian's own feed
+//! when a machine last wrote them — and one small door beside them,
+//! [`DB::runs_page`], the runs the person's records belong to
+//! (`docs/ingest_status.md` §6). The librarian's own feed
 //! (`super::facts`) stays what it was: whole-box, by hash, behind the
 //! librarian's gate — these two answer an ordinary login about nobody but
 //! themselves.
@@ -79,15 +81,6 @@ pub struct MinePage {
 	/// said (`web/apps/kurji/snapshot.js`, `fold_arriving`).
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub arriving: Option<u64>,
-	/// The runs the person's records belong to — **the first page only**,
-	/// like [`MinePage::arriving`], and absent from every page after it.
-	/// These are not stored counters: [`fold_runs`] derives each row from
-	/// the records themselves on the pass `arriving` already pays, which
-	/// is what keeps a run's numbers from ever going stale. An old box
-	/// sends no such key (the field skips when absent) and an old client
-	/// cannot notice one.
-	#[serde(skip_serializing_if = "Option::is_none")]
-	pub runs: Option<Vec<RunRow>>,
 	/// **The box's clock**, unix seconds — **the first page only**, and
 	/// absent from every page after it. It is the clock every stamp in
 	/// these rows is in (`first`, `last`, `seen`), so a client can age a
@@ -103,11 +96,11 @@ pub struct MinePage {
 /// what it has landed, what it announced, and the box's own verdict about
 /// whether it is still going.
 ///
-/// Every count is derived from [`DB::facts_mine_page`]'s one pass over
-/// the owner's records — never accumulated, never stored — so a request
-/// that arrives mid-run, after a socket gap or on a fresh page, reads
-/// the same truth as every other. The verdict is derived with them, from
-/// the run's state ([`plans::RunState`]) and that same pass.
+/// Every count is derived from [`DB::runs_page`]'s one pass over the
+/// owner's records — never accumulated, never stored — so a request that
+/// arrives mid-run, after a socket gap or on a fresh page, reads the same
+/// truth as every other. The verdict is derived with them, from the run's
+/// state ([`plans::RunState`]) and that same pass.
 #[derive(Serialize, Deserialize, Default, Debug, PartialEq, Eq)]
 pub struct RunRow {
 	/// `arrival.batch`, the run's own id
@@ -172,6 +165,28 @@ impl From<&plans::Receipt> for ReceiptRow {
 	}
 }
 
+/// The run view alone, as its own door serves it (`docs/ingest_status.md`
+/// §6): the card's ask, where first pages of [`DB::facts_mine_page`] used
+/// to carry the same rows among the facts.
+///
+/// One ask, one walk — [`fold_runs`] over the asker's own records, no
+/// records page, no cursor, no places walk, no marks. A room watching an
+/// ingest asks this on the lane's pings instead of re-pulling the whole
+/// snapshot for a card; the rows and the clock are the same ones the
+/// facts door's first page used to answer with.
+#[derive(Serialize, Deserialize, Default, Debug)]
+#[serde(default)]
+pub struct RunsPage {
+	/// One row per run the asker's records belong to, newest first, at most
+	/// [`MAX_RUNS`] — see [`RunRow`] for what each number means.
+	pub runs: Vec<RunRow>,
+	/// **The box's clock**, unix seconds — the unit of every stamp in the
+	/// rows, so the card's news window and its "quiet for 4m" are
+	/// subtractions of two box readings, never the browser's
+	/// ([`MinePage::now`]'s own rule).
+	pub now: u64,
+}
+
 /// How far back the run view reaches, in seconds (`docs/ingest_status.md`
 /// §5's window, frozen at the proposal: a day). A run with a record newer
 /// than this is news; everything older is history the room has stopped
@@ -179,9 +194,9 @@ impl From<&plans::Receipt> for ReceiptRow {
 /// history.
 pub(super) const RUN_WINDOW_SECS: u64 = 24 * 60 * 60;
 
-/// At most this many runs on page one, newest [`RunRow::last`] first. The
-/// view is a card stack, not a ledger: a busy box's eighth-newest run is
-/// older than the window on any load a person watches.
+/// At most this many runs on the runs door, newest [`RunRow::last`] first.
+/// The view is a card stack, not a ledger: a busy box's eighth-newest run
+/// is older than the window on any load a person watches.
 const MAX_RUNS: usize = 8;
 
 /// When the working map is swept of runs older than two windows — see
@@ -205,14 +220,30 @@ fn still_arriving(m: &Media) -> bool {
 	m.name.is_empty() && m.arrival.as_ref().is_some_and(|a| a.how == Arrived::Ingest)
 }
 
-/// The page-one pass, in one place: `owner`'s records in, `arriving` and
-/// the run view out.
+/// Owned records still crossing — the facts door's own first-page
+/// question ([`MinePage::arriving`]), and the count the run view rode
+/// until it got its own door ([`DB::runs_page`], `docs/ingest_status.md`
+/// §6). One walk of everything the asker owns.
+fn count_arriving(owned: &[LockedAtomic<Media>]) -> u64 {
+	owned
+		.iter()
+		.filter(|locked| {
+			let m = locked.rlock();
+			still_arriving(&m)
+		})
+		.count() as u64
+}
+
+/// The run view, in one place: one walk of `owner`'s records in, a row per
+/// distinct non-empty `arrival.batch` out.
 ///
-/// **One walk, the one `.count()` already paid.** The first page used to
-/// make exactly this pass to count [`still_arriving`] and nothing else;
-/// the fold rides it — an `arrival` look-up and two integer adds per
-/// record, no record read it did not already take — so the question the
-/// run view asks costs the door no second corpus pass.
+/// **One walk, and nothing stored.** Every count is derived on this pass —
+/// an `arrival` look-up and two integer adds per record — so a run's
+/// numbers can never go stale and a request that arrives mid-run reads the
+/// same truth as every other. The first page of the facts door made this
+/// same pass for [`still_arriving`] alone before the runs got their own
+/// door; the count it still makes is [`count_arriving`]'s, and neither
+/// door pays for the other.
 ///
 /// **The working map cannot grow with the box's history.** A run is
 /// counted per distinct non-empty `arrival.batch`, and an old box holds
@@ -238,8 +269,7 @@ fn fold_runs(
 	owned: &[LockedAtomic<Media>],
 	now: u64,
 	states: &plans::RunStates,
-) -> (u64, Vec<RunRow>) {
-	let mut arriving = 0u64;
+) -> Vec<RunRow> {
 	let mut runs: Vec<RunRow> = Vec::new();
 	// run id → its row in `runs`, the one owner of the id's string
 	let mut at: std::collections::HashMap<String, usize> = Default::default();
@@ -255,9 +285,6 @@ fn fold_runs(
 		// still crossing, and which run does it belong to
 		let arrival = m.arrival.as_deref();
 		let crossing = m.name.is_empty() && arrival.is_some_and(|a| a.how == Arrived::Ingest);
-		if crossing {
-			arriving += 1;
-		}
 		// An empty batch is the mount's write-through, not a run — and a
 		// record with no arrival at all is older than the stamp
 		let Some(batch) = arrival.map(|a| a.batch.as_str()).filter(|b| !b.is_empty()) else {
@@ -324,7 +351,7 @@ fn fold_runs(
 		}
 		row.verdict = plans::verdict(state, now, row.files, row.last, quiet);
 	}
-	(arriving, runs)
+	runs
 }
 
 /// [`fold_runs`]'s sweep: forget every run that has been silent for two
@@ -403,11 +430,11 @@ impl DB {
 	/// One walk of the cursor index's range, `limit` rows deep and then
 	/// one id further to know whether to say `more` — the ids are already
 	/// ascending, so there is nothing to materialize and nothing to sort.
-	/// `arriving` and the run view are the whole-corpus questions here, and
-	/// both are asked on the first page only, off one shared pass
-	/// ([`fold_runs`] — see [`MinePage::runs`]) — and with them the box's
-	/// clock ([`MinePage::now`]), so every stamp and verdict in that answer
-	/// speaks in one time.
+	/// `arriving` is the whole-corpus question here and it is asked on the
+	/// first page only ([`count_arriving`]) — with the box's clock
+	/// ([`MinePage::now`]), so every stamp in that answer speaks in one
+	/// time. **The runs are not on this page**: they have their own small
+	/// door ([`DB::runs_page`], `docs/ingest_status.md` §6).
 	pub fn facts_mine_page(
 		&self,
 		owner: &str,
@@ -416,16 +443,14 @@ impl DB {
 	) -> MinePage {
 		let limit = limit.clamp(1, MAX_PAGE);
 		let first = after.is_none();
-		// One clock for the whole page: the run view's verdicts and the
-		// page's own `now` are the same reading, so a client can't be told
-		// two different "now"s in one answer.
+		// One clock for the page: `now` and every stamp in the runs door's
+		// answer are readings of this same box clock, never a client's.
 		let now = get_secs();
-		let (arriving, runs) = if first {
-			let (arriving, runs) = fold_runs(&self.owned(owner), now, &self.run_states);
-			(Some(arriving), Some(runs))
-		} else {
-			(None, None)
-		};
+		// The first page's whole-corpus question: how many of the asker's
+		// records are still crossing. One walk; every page after pays none
+		// of it, and the runs are not asked for here at all (they have their
+		// own door, `docs/ingest_status.md` §6).
+		let arriving = first.then(|| count_arriving(&self.owned(owner)));
 		let mut rows: Vec<MineRow> = Vec::new();
 		let mut more = false;
 		for id in self.owner_ids_after(owner, after) {
@@ -463,8 +488,26 @@ impl DB {
 			rows,
 			more,
 			arriving,
-			runs,
 			now: first.then_some(now),
+		}
+	}
+
+	/// The asker's runs, and nothing else: one walk of `owner`'s records
+	/// ([`fold_runs`]) answers the run view — no records page, no cursor,
+	/// no places walk, no marks. The card's own door, where a snapshot
+	/// re-pull used to pay every facts page and the whole places walk for
+	/// the same numbers (`docs/ingest_status.md` §6).
+	///
+	/// Owner-scoped like [`DB::facts_mine_page`]: every row is derived from
+	/// `owner`'s own records, and the run's stored state ([`plans`]) is
+	/// looked up per row — a run id only ever appears under the owner whose
+	/// records carry it, and the lookup hands over that owner's own plan,
+	/// clock and receipt.
+	pub fn runs_page(&self, owner: &str) -> RunsPage {
+		let now = get_secs();
+		RunsPage {
+			runs: fold_runs(&self.owned(owner), now, &self.run_states),
+			now,
 		}
 	}
 
@@ -617,19 +660,6 @@ mod test {
 		assert!(!whole.more);
 		assert_eq!(whole.arriving, Some(2), "the two still crossing, counted");
 
-		// …and the run view rides that same page-one pass: anna's records
-		// are one run (id 23 carries no arrival stamp at all), two of them
-		// still crossing, sizes summed, the span from `created`
-		let runs = whole.runs.as_ref().expect("page one carries the runs");
-		assert_eq!(runs.len(), 1, "one run id, one row");
-		assert_eq!(runs[0].run, "run");
-		assert_eq!(runs[0].files, 49, "every record that rode the run");
-		assert_eq!(runs[0].crossing, 2, "of those, the nameless two");
-		assert_eq!(runs[0].bytes, 49 * 8, "8 synthetic bytes each");
-		assert!(runs[0].first <= runs[0].last, "a span, oldest to newest");
-		assert_eq!(runs[0].plan_files, None, "nobody announced a plan");
-		assert_eq!(runs[0].plan_bytes, None);
-
 		// …and the same answer, ten at a time
 		let mut paged: Vec<MediaId> = Vec::new();
 		let mut after = None;
@@ -637,12 +667,12 @@ mod test {
 		loop {
 			let page = db.facts_mine_page("anna", after, 10);
 			pages += 1;
+			// …and the runs are not this door's at all: they have their own
+			// (`runs_page`), so no page of the facts carries them.
 			if pages == 1 {
 				assert_eq!(page.arriving, Some(2), "page one counts");
-				assert!(page.runs.is_some(), "and carries the run view");
 			} else {
 				assert_eq!(page.arriving, None, "and nobody after it does");
-				assert_eq!(page.runs, None, "nor the run view");
 			}
 			assert!(page.rows.len() <= 10);
 			paged.extend(page.rows.iter().map(|r| r.id));
@@ -671,14 +701,94 @@ mod test {
 		let nobody = db.facts_mine_page("nina", None, 10);
 		assert!(nobody.rows.is_empty() && !nobody.more);
 		assert_eq!(nobody.arriving, Some(0));
-		assert_eq!(nobody.runs, Some(Vec::new()), "no records, no runs");
+	}
+
+	/// The runs have their own door (`docs/ingest_status.md` §6): one ask
+	/// answers the run view off one walk — no records, no cursor, no places
+	/// walk — and it is owner-scoped like the facts pages. The rows are the
+	/// asker's own records' runs, and a run id another owner's records also
+	/// carry is answered from **his** records, never theirs.
+	#[test]
+	fn the_runs_door_answers_one_owners_run_view_without_a_page() {
+		let mut db = DB::default();
+		for id in 1..=50u64 {
+			match id {
+				7 | 19 => seed(&mut db, id, "", "anna"),
+				23 => {
+					db.add(
+						Media {
+							id: id.into(),
+							name: "hashless.bin".into(),
+							meta: FileMeta::default(),
+							..Default::default()
+						},
+						"anna".into(),
+					);
+					id.into()
+				},
+				_ => seed(&mut db, id, &format!("{id}.bin"), "anna"),
+			};
+		}
+		// bob's own run, under his own id: the same door, his counts
+		let now = get_secs();
+		for id in 100..=150u64 {
+			db.add(
+				Media {
+					id: id.into(),
+					name: format!("{id}.bin"),
+					meta: FileMeta::from(&id.to_le_bytes().to_vec()),
+					arrival: Some(Box::new(Arrival::ingested("bob_run"))),
+					..Default::default()
+				},
+				"bob".into(),
+			)
+			.wlock()
+			.created = now - 10;
+		}
+		db.run_states.insert("run".into(), plans::RunState {
+			files: Some(60),
+			bytes: Some(600),
+			at: now - 30,
+			seen: now - 5,
+			..Default::default()
+		});
+
+		// anna's: one row — id 23 carries no arrival stamp at all — two of
+		// its records still crossing, sizes summed, the span from `created`,
+		// her plan attached and the box's clock beside it
+		let page = db.runs_page("anna");
+		assert!(page.now.abs_diff(now) <= 1, "a box clock, not a guess");
+		assert_eq!(page.runs.len(), 1, "one run id, one row");
+		let row = &page.runs[0];
+		assert_eq!(row.run, "run");
+		assert_eq!(row.files, 49, "every record that rode the run");
+		assert_eq!(row.crossing, 2, "of those, the nameless two");
+		assert_eq!(row.bytes, 49 * 8, "8 synthetic bytes each");
+		assert!(row.first <= row.last, "a span, oldest to newest");
+		assert_eq!((row.plan_files, row.plan_bytes), (Some(60), Some(600)));
+		assert_eq!(row.verdict, plans::Verdict::Live, "heard from, plan unmet");
+		assert_eq!(row.seen, Some(now - 5));
+
+		// bob's row is his own records under his own id — his counts, and no
+		// plan he never announced (the state attaches by id, per owner)
+		let bobs = db.runs_page("bob");
+		assert_eq!(bobs.runs.len(), 1, "his id, his row");
+		assert_eq!(bobs.runs[0].run, "bob_run");
+		assert_eq!((bobs.runs[0].files, bobs.runs[0].crossing), (51, 0));
+		assert!(bobs.runs[0].plan_files.is_none(), "nobody announced one");
+
+		// and a person with no records gets an empty view, honestly, with
+		// the clock the card ages its rows by
+		let nobody = db.runs_page("nina");
+		assert!(nobody.runs.is_empty());
+		assert!(nobody.now > 0);
 	}
 
 	/// The run view is the records folded, never a counter: the arithmetic
 	/// (`files`, `crossing`, `bytes`, `first`, `last`), the window, the
-	/// order (newest first) and the cap (8) all fall out of page one's one
-	/// pass — and an empty `arrival.batch` is not a run at all
-	/// (`docs/ingest_status.md` §5, phase 1).
+	/// order (newest first) and the cap (8) all fall out of the runs door's
+	/// one pass ([`DB::runs_page`]) — and an empty `arrival.batch` is not a
+	/// run at all (`docs/ingest_status.md` §5).
 	#[test]
 	fn the_run_view_folds_the_records_with_a_window_and_a_cap() {
 		let mut db = DB::default();
@@ -731,9 +841,13 @@ mod test {
 		});
 
 		let owned = db.owned("anna");
-		let (arriving, runs) = fold_runs(&owned, now, &db.run_states);
+		let runs = fold_runs(&owned, now, &db.run_states);
 
-		assert_eq!(arriving, 3, "two crossing in run_span, one write-through");
+		assert_eq!(
+			count_arriving(&owned),
+			3,
+			"two crossing in run_span, one write-through"
+		);
 		assert_eq!(
 			runs.iter().map(|r| r.run.as_str()).collect::<Vec<_>>(),
 			vec![
@@ -780,7 +894,7 @@ mod test {
 		let mut edge = DB::default();
 		seed_at(&mut edge, 1, "run_in", now - RUN_WINDOW_SECS + 1, "in.bin");
 		seed_at(&mut edge, 2, "run_out", now - RUN_WINDOW_SECS, "out.bin");
-		let (_, runs) = fold_runs(&edge.owned("anna"), now, &edge.run_states);
+		let runs = fold_runs(&edge.owned("anna"), now, &edge.run_states);
 		assert_eq!(runs.len(), 1);
 		assert_eq!(runs[0].run, "run_in");
 	}
@@ -813,8 +927,12 @@ mod test {
 				}),
 				..Default::default()
 			});
-		let (arriving, runs) = fold_runs(&db.owned("anna"), now, &db.run_states);
-		assert_eq!(arriving, 702, "the nameless are still counted");
+		let runs = fold_runs(&db.owned("anna"), now, &db.run_states);
+		assert_eq!(
+			count_arriving(&db.owned("anna")),
+			702,
+			"the nameless are still counted by the page that asks"
+		);
 		let row = &runs[0];
 		assert_eq!((row.files, row.crossing), (1078, 702));
 		assert_eq!(row.verdict, plans::Verdict::Done, "…and the row is done");
@@ -831,12 +949,11 @@ mod test {
 		assert_eq!(json["receipt"]["size"], 111);
 	}
 
-	/// The row's verdicts and the page's clock, through the door: one `now`
-	/// serves every row, page two carries neither, and the three rows read
-	/// as the box's own words — live, sent, stopped — never as a client's
-	/// arithmetic on its own clock.
+	/// The runs door's clock and its verdicts: one `now` serves every row,
+	/// and the three rows read as the box's own words — live, sent, stopped —
+	/// never as a client's arithmetic on its own clock.
 	#[test]
-	fn the_page_carries_the_boxes_clock_and_its_verdicts() {
+	fn the_runs_door_carries_the_boxes_clock_and_its_verdicts() {
 		let mut db = DB::default();
 		let now = get_secs();
 		seed_at(&mut db, 1, "run_live", now - 20, "a.bin");
@@ -860,11 +977,9 @@ mod test {
 			..Default::default()
 		});
 
-		let page = db.facts_mine_page("anna", None, 10);
-		let at = page.now.expect("page one carries the box's clock");
-		assert!(at.abs_diff(now) <= 1, "a clock, not a made-up number");
-		let runs = page.runs.as_ref().unwrap();
-		let by_run = |run: &str| runs.iter().find(|r| r.run == run).unwrap();
+		let page = db.runs_page("anna");
+		assert!(page.now.abs_diff(now) <= 1, "a clock, not a made-up number");
+		let by_run = |run: &str| page.runs.iter().find(|r| r.run == run).unwrap();
 		assert_eq!(by_run("run_live").verdict, plans::Verdict::Live);
 		assert_eq!(by_run("run_live").seen, Some(now - 4));
 		assert_eq!(
@@ -873,17 +988,36 @@ mod test {
 			"a met plan is sent"
 		);
 		assert_eq!(by_run("run_stopped").verdict, plans::Verdict::Stopped);
+	}
 
-		// Page two says none of it: one clock, one run view, one first page
+	/// The facts page keeps its own clock and its own count, and **none of
+	/// the runs**: they have their own door (`DB::runs_page`,
+	/// `docs/ingest_status.md` §6), so page one carries no `runs` key at all
+	/// and page two carries neither the clock nor the count.
+	#[test]
+	fn the_facts_page_carries_its_clock_and_none_of_the_runs() {
+		let mut db = DB::default();
+		let now = get_secs();
+		seed_at(&mut db, 1, "run_live", now - 20, "a.bin");
+
+		let page = db.facts_mine_page("anna", None, 10);
+		let at = page.now.expect("page one carries the box's clock");
+		assert!(at.abs_diff(now) <= 1, "a clock, not a made-up number");
+		assert_eq!(page.arriving, Some(0), "the record is named; none cross");
+		let json = serde_json::to_value(&page).unwrap();
+		assert!(
+			json.get("runs").is_none(),
+			"the runs have one door: {json:#}"
+		);
+
+		// Page two says none of it: one clock, one count, one first page
 		let two = db.facts_mine_page("anna", Some(1u64.into()), 10);
 		assert_eq!(two.now, None);
-		assert!(two.runs.is_none());
+		assert_eq!(two.arriving, None);
 	}
 
 	/// The wire shape, pinned: the plan's fields are **omitted** when absent
-	/// — never a zero, which the room would draw as a finished run — and a
-	/// page with nothing to say carries no `runs` key at all, which is what
-	/// lets an old box's answer pass an old client by.
+	/// — never a zero, which the room would draw as a finished run.
 	#[test]
 	fn a_run_row_omits_the_plan_it_does_not_have() {
 		let bare = RunRow {
@@ -934,22 +1068,28 @@ mod test {
 			})
 		);
 
-		// A default page says nothing the old clients did not already hear
+		// A default page says nothing the old clients did not already hear,
+		// and the runs door's own default says nothing about anybody
 		assert_eq!(
 			serde_json::to_value(MinePage::default()).unwrap(),
 			serde_json::json!({ "rows": [], "more": false })
 		);
+		assert_eq!(
+			serde_json::to_value(RunsPage::default()).unwrap(),
+			serde_json::json!({ "runs": [], "now": 0 })
+		);
 	}
 
-	/// The fold must not cost more than the `.count()` it replaced
-	/// (`docs/ingest_status.md` §5's risk). A second, not a benchmark — the
-	/// assert is there to fail loudly if a whole-box pass ever creeps back
-	/// into the first page, not to measure it. `#[ignore]`d like the places
-	/// cliff — run it with
+	/// The runs door's fold must not cost more than the count beside it
+	/// (`docs/ingest_status.md` §6's measure: one `owned()` walk, the same
+	/// one `arriving` pays — never a second corpus pass). A second, not a
+	/// benchmark — the assert is there to fail loudly if a whole-box pass
+	/// ever creeps back into the door, not to measure it. `#[ignore]`d like
+	/// the places cliff — run it with
 	/// `cargo test -p kurji facts_mine:: -- --ignored --nocapture`.
 	#[test]
 	#[ignore]
-	fn the_run_fold_stays_within_the_count_it_replaced() {
+	fn the_runs_doors_fold_stays_within_the_count_beside_it() {
 		use std::time::{Duration, Instant};
 
 		let records = 200_000u64;
@@ -972,26 +1112,22 @@ mod test {
 		let owned = db.owned("anna");
 		let now = 1_600_000_000 + records * 10;
 
-		// The count the first page used to pay, on the same owned vec
+		// The count the facts page still pays, on the same owned vec
 		let asked = Instant::now();
-		let counted = owned
-			.iter()
-			.filter(|locked| still_arriving(&locked.rlock()))
-			.count() as u64;
+		let counted = count_arriving(&owned);
 		let count_took = asked.elapsed();
 
 		let asked = Instant::now();
-		let (arriving, runs) = fold_runs(&owned, now, &db.run_states);
+		let runs = fold_runs(&owned, now, &db.run_states);
 		let fold_took = asked.elapsed();
 		println!(
 			"count: {count_took:?} ({counted}), fold: {fold_took:?} ({} run(s))",
 			runs.len()
 		);
-		assert_eq!(arriving, counted, "the same pass, the same count");
 		assert!(
 			fold_took < count_took * 4 + Duration::from_millis(50),
-			"the run fold took {fold_took:?} against the count's {count_took:?} — \
-			 something beyond the pass is paying for itself on page one"
+			"the runs door's fold took {fold_took:?} against the count's {count_took:?} — \
+			 something beyond the pass is paying for itself on every ask"
 		);
 	}
 

@@ -772,6 +772,30 @@ pub async fn facts_mine(
 	)))
 }
 
+/// `GET /kurji/ingest/runs` — the asker's runs, and nothing else
+/// (`docs/ingest_status.md` §6): one row per run their records belong to,
+/// off **one** walk of those records (`DB::runs_page`) — no facts pages,
+/// no cursor, no places walk. Ordinary login and owner-scoped, like the
+/// facts doors: the row's plan, clock and receipt ride the run's own
+/// stored state, looked up per row, and the counts are the asker's
+/// records' own.
+///
+/// This is the card's ask on an ingest lane's pings: a batch or a naming
+/// leg that pinged used to re-pull the whole snapshot for a number the
+/// card draws, places walk included. The answer is the same shape the
+/// facts door's first page used to carry — `runs` and the box's `now` —
+/// and the runs now live here alone, so a client can never be handed two
+/// versions of the same row from two roads.
+pub async fn ingest_runs(
+	State(db): State<LockedAtomic<DB>>,
+	Extension(user): Extension<UserClaims>,
+) -> Result<impl IntoResponse, Response> {
+	if let Some(r) = login_required(&user) {
+		return Err(r);
+	}
+	Ok(Json(db.rlock().runs_page(&user.user)))
+}
+
 /// `GET /kurji/facts/places?after=<id>&limit=` — where the asker's
 /// records live and when a machine last wrote them (`docs/room.md` §2):
 /// the tree layout, the machine strip, the mtime clock and the resolve
@@ -2218,6 +2242,60 @@ mod tests {
 		.await
 		.map(IntoResponse::into_response)
 		.unwrap_err();
+		assert_eq!(err.status(), StatusCode::UNAUTHORIZED);
+	}
+
+	/// `GET /ingest/runs`: the runs door (`docs/ingest_status.md` §6) — the
+	/// asker's own runs and the box's clock beside them, off one walk, and
+	/// nobody else's rows. The card's ask on an ingest's pings; the facts
+	/// page no longer carries the runs at all.
+	#[tokio::test]
+	async fn ingest_runs_answers_one_owners_runs_and_the_boxes_clock() {
+		let db = snapshot_db();
+		let ask = |who: &'static str| {
+			let db = db.clone();
+			async move {
+				let r = ingest_runs(State(db), Extension(user(who)))
+					.await
+					.map(IntoResponse::into_response)
+					.unwrap();
+				body_json(r).await
+			}
+		};
+
+		let v = ask("john").await;
+		assert!(
+			v["now"].as_u64().unwrap() > 0,
+			"the box's clock rides it: {v:#}"
+		);
+		let runs = v["runs"].as_array().unwrap();
+		assert_eq!(runs.len(), 2, "one row per run id john's records carry");
+		let by_run = |run: &str| runs.iter().find(|r| r["run"] == run).unwrap();
+		let drop = by_run("b1");
+		assert_eq!(
+			(drop["files"].as_u64(), drop["crossing"].as_u64()),
+			(Some(1), Some(0)),
+			"the drop landed named"
+		);
+		assert_eq!(drop["verdict"], "live", "no end, no plan, just landed");
+		let ingest = by_run("r1");
+		assert_eq!(
+			(ingest["files"].as_u64(), ingest["crossing"].as_u64()),
+			(Some(1), Some(0)),
+			"the tree leg named the ingest's record"
+		);
+
+		// bob owns no record that ever carried a batch: an empty run view
+		// (his record is the mount's write-through), never john's rows
+		let bobs = ask("bob").await;
+		assert!(bobs["runs"].as_array().unwrap().is_empty(), "{bobs:#}");
+		assert!(bobs["now"].as_u64().unwrap() > 0);
+
+		// …and the logged-out see nothing at all
+		let err = ingest_runs(State(db), Extension(user("public")))
+			.await
+			.map(IntoResponse::into_response)
+			.unwrap_err();
 		assert_eq!(err.status(), StatusCode::UNAUTHORIZED);
 	}
 

@@ -590,6 +590,15 @@ fn user_routes(prefix: &str) -> Router<AppState> {
 			&format!("{prefix}/facts/places"),
 			get(views::facts_places).layer(short_timeout()),
 		)
+		// …and the runs' own small door beside them (`docs/ingest_status.md`
+		// §6): the asker's runs, one walk, no facts pages and no places walk
+		// — what a room watching an ingest asks on the lane's pings instead
+		// of re-pulling the whole snapshot for a card. A GET, so a pen move
+		// never costs the card its numbers (reads answer, writes 409).
+		.route(
+			&format!("{prefix}/ingest/runs"),
+			get(views::ingest_runs).layer(short_timeout()),
+		)
 		// The ingest doors (docs/anchor.md M1): the have-protocol, batched
 		// blob landing, the hosts/ tree journal. Logged-in users, like the
 		// uploads — dacru speaks them with its owner's token.
@@ -844,6 +853,7 @@ mod test {
 		for (method, uri, body) in [
 			("GET", "/kurji/timeline", ""),
 			("GET", "/kurji/facts/mine", ""),
+			("GET", "/kurji/ingest/runs", ""),
 			("GET", "/kurji/views", ""),
 			("POST", "/kurji/refs", r#"{"ids":[]}"#),
 		] {
@@ -870,6 +880,7 @@ mod test {
 			("GET", "/views", ""),
 			("GET", "/facts/mine", ""),
 			("GET", "/facts/places", ""),
+			("GET", "/ingest/runs", ""),
 			("GET", "/breakdown", ""),
 			("POST", "/refs", r#"{"ids":[]}"#),
 			("POST", "/ingest/have", r#"{"hashes":[]}"#),

@@ -1885,10 +1885,10 @@ mod tests {
 		assert_eq!(receipt.size, bytes.len() as u64);
 
 		// …and the row says done, with the receipt on it
-		let page = db.rlock().facts_mine_page("keeper", None, 10);
-		let row = page
+		let row = db
+			.rlock()
+			.runs_page("keeper")
 			.runs
-			.unwrap()
 			.into_iter()
 			.find(|r| r.run == run)
 			.expect("the run's own row");
@@ -1941,8 +1941,7 @@ mod tests {
 		}))
 		.await;
 
-		let page = db.rlock().facts_mine_page("same_shape", None, 10);
-		let runs = page.runs.expect("page one carries the runs");
+		let runs = db.rlock().runs_page("same_shape").runs;
 		let drop = runs
 			.iter()
 			.find(|r| r.run == drop_run)

@@ -2923,9 +2923,24 @@ fn heal(media: &mut Media) {
  * of the same state must be the same bytes — the seal's chunker
  * (`super::spine`) dedups on that. Same JSON, stable order; the hot
  * in-memory maps stay hashed.
+ *
+ * **`views` is read one entry at a time, and that is the whole reason
+ * the read is spelled out by hand** ([`DBDataWire`]): a view this build
+ * can't decode — a value shape no catch-all covers, not an unknown
+ * filter type, which `Filter::Unknown` reads whole — is kept **verbatim**
+ * in `unread_views` while every readable view stays in `views`, instead
+ * of failing the whole parse. Where that parse bites is the boot road
+ * (`serve`'s `db::spine::boot` → `common::spine::boot`'s recovery
+ * ladder): its savefile rung is `common::init::read_db::<DBData>`, which
+ * logs and answers `None` on any decode error and walks on to the pool
+ * head or an empty world — so one bad view used to discard the box's
+ * whole savefile — and a sealed pool head goes through the same shape in
+ * `seal::fold_pool_head`, where a decode error refuses the boot outright.
+ * `adopt` writes what this read produced; it never re-parses it.
+ * [`spine::views_bytes`]'s per-view salvage is the same rule at the store
+ * blob.
  */
-#[derive(Serialize, Deserialize, Default)]
-#[serde(default)]
+#[derive(Serialize, Default)]
 pub struct DBData {
 	pub(crate) allow_public_post: bool,
 	pub(crate) media: Vec<Media>,
@@ -2966,6 +2981,94 @@ pub struct DBData {
 	/// `fold_over` refuses rather than folds wrongly).
 	#[serde(default, skip_serializing_if = "super::fold::Witness::is_empty")]
 	pub(crate) witness: super::fold::Witness,
+}
+
+/// [`DBData`]'s wire — **one field per field of it, all ten spelled out**
+/// (`FilterWire`/`ShapeWire`'s mirror, one shape up), and the read is by
+/// hand for exactly one reason: `views` holds raw JSON values, so a view
+/// this build can't decode is a value to salvage rather than an error
+/// that costs the whole savefile ([`From<DBDataWire> for DBData`]).
+///
+/// **Nothing here may be omitted.** A mirror that forgets a field
+/// silently drops that field's state on every load — this is the shape
+/// the savefile, a checkpoint and a repair all travel — so the list is
+/// written out in full on purpose, and an unknown *future* field is
+/// ignored exactly as the derived read ignored it.
+///
+/// `#[serde(default)]` is [`DBData`]'s own courtesy, moved here with the
+/// read: every field absent means `Default`, so `"{}"` still parses as
+/// an empty world. The `rename` keeps a decode error naming `DBData`,
+/// which is the name the ladder's log line has always carried.
+#[derive(Deserialize, Default)]
+#[serde(default, rename = "DBData")]
+struct DBDataWire {
+	allow_public_post: bool,
+	media: Vec<Media>,
+	by_owner: BTreeMap<String, BTreeSet<MediaId>>,
+	claims: BTreeMap<MediaId, BTreeSet<ClaimSource>>,
+	public_sources: BTreeSet<ClaimSource>,
+	tree: tree::Tree,
+	/// The one field whose type differs from [`DBData`]'s: raw JSON, so
+	/// an undecodable view is a value this build keeps rather than a
+	/// parse error that costs every other view too.
+	views: BTreeMap<views::ViewId, serde_json::Value>,
+	unread_views: BTreeMap<views::ViewId, serde_json::Value>,
+	run_plans: BTreeMap<String, super::plans::RunPlan>,
+	witness: super::fold::Witness,
+}
+
+/// The salvage, per view — [`spine::views_from_bytes`]'s rule at the
+/// savefile's own shape. Readable views into `views`; undecodable ones
+/// **verbatim**, by id, into `unread_views`; a duplicated id settles the
+/// way [`spine::views_bytes`] says (a readable view wins). The `error!`
+/// names every id and its decode error, the same breath
+/// `views_from_bytes` uses.
+impl From<DBDataWire> for DBData {
+	fn from(wire: DBDataWire) -> Self {
+		let mut views = BTreeMap::new();
+		let mut unread_views = wire.unread_views;
+		let mut lost: Vec<String> = Vec::new();
+		for (id, value) in wire.views {
+			match serde_json::from_value::<views::View>(value.clone()) {
+				Ok(view) => {
+					// A view that reads wins for a duplicated id, wherever
+					// the payload said it belonged.
+					unread_views.remove(&id);
+					views.insert(id, view);
+				},
+				Err(why) => {
+					lost.push(format!("{id}: {why}"));
+					unread_views.entry(id).or_insert(value);
+				},
+			}
+		}
+		if !lost.is_empty() {
+			log::error!(
+				"{} view(s) in the savefile didn't decode: {}. Kept them **verbatim**, \
+				 by id — every road that restates this DBData puts them back.",
+				lost.len(),
+				lost.join("; ")
+			);
+		}
+		DBData {
+			allow_public_post: wire.allow_public_post,
+			media: wire.media,
+			by_owner: wire.by_owner,
+			claims: wire.claims,
+			public_sources: wire.public_sources,
+			tree: wire.tree,
+			views,
+			unread_views,
+			run_plans: wire.run_plans,
+			witness: wire.witness,
+		}
+	}
+}
+
+impl<'de> Deserialize<'de> for DBData {
+	fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+		Ok(DBDataWire::deserialize(d)?.into())
+	}
 }
 
 /// A [`DB`] under construction, fed one row at a time (docs/ram.md, K3).
@@ -4258,6 +4361,83 @@ mod test {
 		let legacy: DBData = serde_json::from_str("{}").unwrap();
 		let db = DB::from(legacy);
 		assert!(db.claims.is_empty());
+	}
+
+	/// **One bad view costs one view, never the whole savefile.**
+	/// `DBData`'s `views` map is read entry by entry: a view this build
+	/// genuinely can't decode — a `membership` that isn't a query, not an
+	/// unknown filter type (which `Filter::Unknown` reads whole) — lands
+	/// **verbatim** in `unread_views` while every readable view stays in
+	/// `views`. Re-serializing emits both, so no road that restates a
+	/// `DBData` (export, checkpoint, repair, import) can drop it. The
+	/// whole-parse failure this replaces is the ladder's savefile rung:
+	/// `common::init::read_db::<DBData>` answers `None` on any decode
+	/// error, so one bad view in `media.db.json` discarded the box's whole
+	/// savefile and fell through to the pool head or an empty world.
+	#[test]
+	fn one_undecodable_view_does_not_cost_the_savefile() {
+		test_env::init();
+		let good: views::View = serde_json::from_value(serde_json::json!({
+			"id": views::ViewId::from(1u64),
+			"name": "ours",
+			"owner": "anna",
+			"membership": {"all_of": [{"type": "kind", "value": "image"}]},
+			"layout": {"shape": "flat", "name": "given"},
+			"created": 1,
+		}))
+		.unwrap();
+		let bad_id = views::ViewId::from(2u64);
+		// A newer box's view this build can't decode *at all*. An unknown
+		// filter type is a different case — `Filter::Unknown` reads it — so
+		// the failure sits in the membership itself.
+		let bad = serde_json::json!({
+			"id": bad_id,
+			"name": "theirs",
+			"owner": "bob",
+			"membership": 7,
+			"layout": {"shape": "flat", "name": "given"},
+			"created": 1,
+		});
+
+		let mut wire = serde_json::Map::new();
+		wire.insert(good.id.to_string(), serde_json::to_value(&good).unwrap());
+		wire.insert(bad_id.to_string(), bad.clone());
+		let text = serde_json::to_string(&serde_json::json!({ "views": wire })).unwrap();
+		let data: DBData = serde_json::from_str(&text)
+			.expect("one undecodable view must not cost the whole savefile");
+
+		assert_eq!(data.views.len(), 1, "the readable view is kept");
+		assert_eq!(data.views[&good.id], good);
+		assert_eq!(data.unread_views.len(), 1, "and the unreadable one too");
+		assert_eq!(
+			data.unread_views[&bad_id], bad,
+			"kept verbatim, by id — not a stub, not a hole"
+		);
+
+		// Nothing is lost on the way back out.
+		let back = serde_json::to_value(&data).unwrap();
+		assert_eq!(
+			back["views"][good.id.to_string()],
+			serde_json::to_value(&good).unwrap()
+		);
+		assert_eq!(back["unread_views"][bad_id.to_string()], bad);
+
+		// A readable view wins for a duplicated id — `views_bytes`' own
+		// rule, so a payload that says both never loses the one that reads.
+		let mut unread = serde_json::Map::new();
+		unread.insert(good.id.to_string(), bad.clone());
+		let mut readable = serde_json::Map::new();
+		readable.insert(good.id.to_string(), serde_json::to_value(&good).unwrap());
+		let data: DBData = serde_json::from_value(serde_json::json!({
+			"views": readable,
+			"unread_views": unread,
+		}))
+		.unwrap();
+		assert_eq!(data.views.len(), 1);
+		assert!(
+			data.unread_views.is_empty(),
+			"the view that reads is the one kept, whatever the payload said"
+		);
 	}
 
 	/// M0a's one-time migration: a record from before the blob store (flat

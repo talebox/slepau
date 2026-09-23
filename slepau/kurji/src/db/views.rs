@@ -45,11 +45,13 @@
 //!
 //! And, underneath all of it, the rule that makes adding any of them
 //! safe: **anything this build can't read resolves honest-absent.** An
-//! unrecognized filter type, kind, clock, window or detent becomes its
-//! type's `Unknown`, never vacuously true and never silently dropped —
-//! because `K_VIEWS` is one blob holding every owner's views, and a hard
-//! decode error in one of them used to reset the box's whole view set to
-//! empty with nothing said.
+//! unrecognized filter type, kind, clock, window, detent or seed kind
+//! becomes its type's `Unknown` — the word it was written in where the
+//! type is a word, **the JSON it arrived as** where it isn't — never
+//! vacuously true and never silently dropped — because `K_VIEWS` is one
+//! blob holding every owner's views, and a hard decode error in one of
+//! them used to reset the box's whole view set to empty with nothing
+//! said.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -476,7 +478,7 @@ impl Filter {
 			// `near` clause on `/members`). What's left unreadable is a
 			// seed *kind* a newer box named — never a `Near` as such.
 			Filter::Near {
-				seed: Seed::Unknown,
+				seed: Seed::Unknown(_),
 				..
 			} => newer(),
 			_ => None,
@@ -966,8 +968,18 @@ impl From<ShelfFacet> for String {
 /// What a `Near` filter is near: an item, a word, or a whole place
 /// (item 10). Adjacently tagged exactly like lanli's own `Seed`, so it
 /// re-serializes into a lanli request with no mapping at all.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
-#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+///
+/// **Read by hand, and [`Filter`]'s reason one level down.** serde's own
+/// `#[serde(other)]` on an adjacently tagged enum is a hard error for the
+/// shape a newer box writes — `{"type":"hologram","value":{"x":1}}`
+/// answers *"invalid type: map, expected unit variant `Seed::Unknown`"* —
+/// so a `Near` whose seed kind is newer was swallowed **whole** by
+/// [`Filter::Unknown`]: lossless on disk, but the view no longer said it
+/// was a near question at all (its dimension, its chip, and any ask built
+/// from it read `unknown`). [`SeedWire`] carries the kinds this build
+/// knows, and [`Seed::Unknown`] keeps the JSON it arrived as — written
+/// back out verbatim, so a pass through an older box costs nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Seed {
 	/// One record — "more like this one".
 	Item(MediaId),
@@ -976,8 +988,61 @@ pub enum Seed {
 	Word(String),
 	/// A whole folder, by tree path — "more like what's in here".
 	Place(String),
-	#[serde(other)]
-	Unknown,
+	/// A seed kind a newer Talebox knows and this one doesn't — **the
+	/// JSON it arrived as**, kept ([`Shape::Unknown`]'s rule). It rides
+	/// back out byte for byte, it is never sent to lanli
+	/// ([`meaning_of`]), and it resolves no membership
+	/// ([`Filter::unreadable`]).
+	Unknown(serde_json::Value),
+}
+/// [`Seed`]'s wire, for the kinds this build knows — the derive that does
+/// the real reading and writing. `Seed::Unknown` has no row here on
+/// purpose: it is everything this enum *can't* say.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+enum SeedWire {
+	Item(MediaId),
+	Word(String),
+	Place(String),
+}
+// Both directions are exhaustive matches, so a variant added to one and
+// forgotten in the other doesn't compile — `FilterWire`'s own rule.
+impl From<SeedWire> for Seed {
+	fn from(w: SeedWire) -> Self {
+		match w {
+			SeedWire::Item(id) => Seed::Item(id),
+			SeedWire::Word(word) => Seed::Word(word),
+			SeedWire::Place(path) => Seed::Place(path),
+		}
+	}
+}
+impl Serialize for Seed {
+	fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+		match self {
+			Seed::Item(id) => SeedWire::Item(*id).serialize(s),
+			Seed::Word(word) => SeedWire::Word(word.clone()).serialize(s),
+			Seed::Place(path) => SeedWire::Place(path.clone()).serialize(s),
+			// The one that isn't a variant: it goes back as it came.
+			Seed::Unknown(raw) => raw.serialize(s),
+		}
+	}
+}
+impl<'de> Deserialize<'de> for Seed {
+	fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+		/// Known first; anything else — an unknown `type`, or a known one
+		/// whose `value` this build can't read — is kept whole rather than
+		/// refused.
+		#[derive(Deserialize)]
+		#[serde(untagged)]
+		enum Wire {
+			Known(SeedWire),
+			Unknown(serde_json::Value),
+		}
+		Ok(match Wire::deserialize(d)? {
+			Wire::Known(w) => w.into(),
+			Wire::Unknown(raw) => Seed::Unknown(raw),
+		})
+	}
 }
 
 /// What comes first (item 9). Part of the *question*, not the layout: a
@@ -1234,12 +1299,19 @@ pub fn filters_of(membership: &Membership) -> impl Iterator<Item = &Filter> {
 		.chain(&membership.none_of)
 }
 
-/// Every meaning filter a membership carries, once each — what a door has
-/// to have lanli answer before it may resolve the view.
+/// Every meaning filter a membership carries, once each, that this build
+/// can read — what a door has to have lanli answer before it may resolve
+/// the view. [`Filter::unreadable`] is honest-absent's own line: a filter
+/// that can't be read is never sent, the positive-list rule
+/// [`Filter::is_local`] states, applied to the value-level unknowns
+/// `is_local` alone can't catch.
 pub fn meaning_of(membership: &Membership) -> Vec<Filter> {
 	let mut out: Vec<Filter> = Vec::new();
 	for f in filters_of(membership) {
-		if !f.is_local() && !out.contains(f) {
+		// A filter this build can't read is honest-absent by itself
+		// ([`Filter::unreadable`]) — asking lanli about it would send
+		// words neither side can answer, so it is never carried.
+		if !f.is_local() && f.unreadable().is_none() && !out.contains(f) {
 			out.push(f.clone());
 		}
 	}
@@ -3329,8 +3401,10 @@ impl DB {
 		};
 		match seed {
 			// A word has no lookup to miss, and an unknown seed kind is
-			// already `unreadable()`'s to say.
-			Seed::Word(_) | Seed::Unknown => None,
+			// already `unreadable()`'s to say — never this line's, and
+			// never a reason to ask lanli ([`meaning_of`] drops it before
+			// any ask).
+			Seed::Word(_) | Seed::Unknown(_) => None,
 			Seed::Item(id) => {
 				// The cheap half first: a record nobody holds at all costs
 				// one lookup, and that is the case a stale view actually
@@ -3929,7 +4003,12 @@ impl DB {
 		};
 		let answers: Vec<(&Filter, Result<BTreeSet<MediaId>, String>)> = every
 			.iter()
-			.filter(|f| !f.is_local())
+			// A filter this build can't read is never asked: `Judged::plan`
+			// answers it `Cant` off `unreadable()` alone, so an ask would
+			// send a newer box's words to lanli for nothing — and the
+			// positive-list rule [`Filter::is_local`] states applies to the
+			// value-level unknowns too.
+			.filter(|f| !f.is_local() && f.unreadable().is_none())
 			.map(|f| match self.near_unaskable(owner, f) {
 				// lanli answers an empty set for a seed it never found,
 				// which reads as "nothing is like this" — the one place its
@@ -7252,12 +7331,159 @@ mod tests {
 		// be read here — never a `near` as such.
 		assert!(
 			Filter::Near {
-				seed: Seed::Unknown,
+				seed: Seed::Unknown(serde_json::json!({"type": "hologram", "value": 7})),
 				threshold: None,
 			}
 			.unreadable()
 			.is_some()
 		);
+	}
+
+	/// **A seed kind a newer box named keeps the JSON it came in as.**
+	/// `Seed` is adjacently tagged exactly like `Filter`, and serde's own
+	/// `#[serde(other)]` is a hard error there — *"invalid type: map,
+	/// expected unit variant `Seed::Unknown`"* — so a `Near` whose seed
+	/// kind is newer used to be swallowed **whole** by
+	/// [`Filter::Unknown`]: lossless on disk, but the view no longer said
+	/// it was a near question at all (its dimension and its chip read
+	/// `unknown`). It keeps its seed now — the JSON it arrived as — and it
+	/// still answers honest-absent: never a silent everything, never a
+	/// reason to lose the view it sits in, never sent to lanli.
+	#[test]
+	fn an_unknown_seed_keeps_the_json_it_came_in_as() {
+		let seed = serde_json::json!({"type": "hologram", "value": {"x": 1}});
+		// The seed on its own: a kind this build doesn't know is a value it
+		// keeps, not a decode failure.
+		let read: Seed = serde_json::from_value(seed.clone())
+			.expect("a seed kind this build doesn't know is not a decode failure");
+		assert_eq!(read, Seed::Unknown(seed.clone()));
+		assert_eq!(
+			serde_json::to_value(&read).unwrap(),
+			seed,
+			"and it goes back out as the JSON it came in as — never the literal \
+			 `unknown`, never dropped"
+		);
+
+		let raw = serde_json::json!({
+			"type": "near",
+			"value": {"seed": seed.clone(), "threshold": 0.5},
+		});
+		let f: Filter = serde_json::from_value(raw.clone())
+			.expect("a near is a filter this build reads, whatever its seed kind");
+		assert_eq!(
+			f,
+			Filter::Near {
+				seed: Seed::Unknown(seed.clone()),
+				threshold: Some(0.5),
+			},
+			"a newer seed kind keeps the near a near — not a whole unknown filter"
+		);
+		assert_eq!(
+			serde_json::to_value(&f).unwrap(),
+			raw,
+			"the seed goes back to disk as the JSON it came in as"
+		);
+		assert_eq!(
+			f.unreadable().as_deref(),
+			Some(
+				"Part of this view was written by a newer Talebox — I can't read it \
+				 from here."
+			),
+			"honest-absent, in the house's one sentence"
+		);
+
+		// …and the whole view rides through an older box, seed included.
+		let view = serde_json::json!({
+			"id": ViewId::default(),
+			"name": "newer",
+			"owner": "john",
+			"membership": {"all_of": [raw.clone()]},
+			"layout": {"shape": "flat", "name": "given"},
+			"created": 1,
+		});
+		let read: View = serde_json::from_value(view).unwrap();
+		let back = serde_json::to_value(&read).unwrap();
+		assert_eq!(
+			back["membership"]["all_of"][0], raw,
+			"a pass through an older box costs the seed nothing"
+		);
+
+		// The membership refuses rather than resolving vacuously: a filter
+		// dropped out of `all_of` would match everything and one dropped
+		// out of `none_of` would match nothing, and both would be lies.
+		let mut db = test_db();
+		db.add(media(1, None, None), "john".into());
+		let membership = Membership {
+			all_of: vec![f.clone()],
+			..Default::default()
+		};
+		for group in [membership.clone(), Membership {
+			none_of: vec![f.clone()],
+			..Default::default()
+		}] {
+			let err = db
+				.resolve_membership("john", &group, &no_ask())
+				.expect_err("an unreadable seed never resolves");
+			assert!(err.contains("newer Talebox"), "{err}");
+		}
+		// An unknown seed kind is `unreadable()`'s to say, never this
+		// line's, and never lanli's to guess at.
+		assert_eq!(db.near_unaskable("john", &f), None);
+		// Nothing unreadable is ever sent to the librarian: not by the
+		// page's pre-ask…
+		assert!(
+			meaning_of(&membership).is_empty(),
+			"an unreadable filter is never carried to lanli"
+		);
+		// …and not by the rail, where the chip goes dark with the sentence
+		// rather than counting a zero nobody asked for.
+		let asked = std::cell::RefCell::new(Vec::new());
+		let ask = |fs: &[Filter]| -> Result<BTreeSet<MediaId>, String> {
+			asked.borrow_mut().extend_from_slice(fs);
+			Ok(BTreeSet::new())
+		};
+		let counts = db.view_counts("john", &membership, &[f.clone()], None, None, &ask);
+		assert!(
+			asked.borrow().is_empty(),
+			"the rail never hands a filter this build can't read to lanli"
+		);
+		assert_eq!(
+			counts.counts[0].count, None,
+			"the near chip goes dark — never a zero"
+		);
+		assert!(counts.reason.unwrap().contains("newer Talebox"));
+	}
+
+	/// **The seed kinds this build knows write the bytes they always
+	/// wrote.** The hand-written codec ([`SeedWire`]) is the only path a
+	/// known seed takes now, so the three old wire spellings are pinned
+	/// byte for byte — a fixed round trip would be a silent migration of
+	/// every `near` question on every box.
+	#[test]
+	fn a_known_seed_round_trips_byte_for_byte() {
+		for wire in [
+			serde_json::json!({
+				"type": "near",
+				"value": {"seed": {"type": "word", "value": "invoices"}},
+			}),
+			serde_json::json!({
+				"type": "near",
+				"value": {
+					"seed": {"type": "item", "value": MediaId::from(1u64).to_quint()},
+					"threshold": 0.7f32,
+				},
+			}),
+			serde_json::json!({
+				"type": "near",
+				"value": {
+					"seed": {"type": "place", "value": "hosts/laptop/Documents"},
+				},
+			}),
+		] {
+			let f: Filter = serde_json::from_value(wire.clone()).unwrap();
+			assert_eq!(serde_json::to_value(&f).unwrap(), wire, "{wire}");
+			assert_eq!(f.unreadable(), None, "a kind this build knows is readable");
+		}
 	}
 
 	/// **A cosine is not a detent, and the wire's one float cannot mean

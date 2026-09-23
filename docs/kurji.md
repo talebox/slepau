@@ -854,6 +854,36 @@ was given. Gates: `slepau/kurji/src/db/spine.rs:an_undecodable_view_survives_a_l
 `slepau/kurji/src/db/views.rs:an_unknown_window_keeps_its_words`, and
 the client pin in `web/apps/kurji/views.test.js`.
 
+**Two gaps left after those, closed 2026-09-23.** (a) **`Seed` was
+not lossless.** It is adjacently tagged like `Filter`, and serde's own
+`#[serde(other)]` is a hard error there — *"invalid type: map, expected
+unit variant `Seed::Unknown`"* — so a `Near` whose seed kind a newer
+box named was swallowed **whole** by `Filter::Unknown`: the JSON
+survived on disk, but the view stopped saying it was a near question at
+all (its dimension and its chip read `unknown`, and the seed's own kind
+was no longer anywhere in the answer). `Seed` now carries
+`Unknown(serde_json::Value)` over a `SeedWire` mirror, keeps **the JSON
+it arrived as**, and writes it back byte for byte; a seed kind this
+build can't read is still `Filter::unreadable`'s one sentence, and it
+is never sent to lanli — `meaning_of` and `view_counts` skip every
+filter that answers `unreadable()`, so the positive-list rule
+`Filter::is_local` states holds at the value-level unknowns too. (b)
+**One undecodable view cost the whole savefile.** `DBData` held `views:
+BTreeMap<ViewId, View>` under a derived read, so one view whose shape no
+catch-all covers failed the *entire* parse — and that parse is the
+recovery ladder's savefile rung (`common::init::read_db::<DBData>`),
+which logs and answers `None` on any decode error and walks on to the
+pool head or an empty world; a sealed head goes through the same shape
+in `seal::fold_pool_head`, where a decode error refuses the boot
+outright. `DBData` now reads through a full field mirror
+(`DBDataWire`, `views` as raw JSON) and decodes one view at a time: the
+readable ones into `views`, the undecodable ones **verbatim** into
+`unread_views`, a loud `error!` naming every id and its decode error,
+and a readable view winning a duplicated id. Gates:
+`slepau/kurji/src/db/views.rs:an_unknown_seed_keeps_the_json_it_came_in_as`
+and
+`slepau/kurji/src/db/def.rs:one_undecodable_view_does_not_cost_the_savefile`.
+
 **1. A window rolls.** `Filter::DateRange` gains `within`
 (`"7d" | "30d" | "90d" | "365d"`), resolved at read time and never at
 mint time; when set it wins over `from`/`to`. `ensure_starters` mints

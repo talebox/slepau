@@ -383,7 +383,9 @@ is visible when nothing goes wrong:
 - **A view carries an edit generation** (`View.edits`, bumped by the one
   door every view write goes through). `DB::fence_plan` hands it back;
   `DB::fence_commit` refuses a stale one. Told-then-commit became
-  told-then-verify-commit.
+  told-then-verify-commit. (Since 2026-09-23 that refusal is the
+  *adding* half's alone — `out`/`unin`/`unout` are never stale; see the
+  dated entry below.)
 - **And so does every membership write** (2026-09-23): `PATCH
   /kurji/views/{id}` takes `at` — the `edits` the question was written
   from — and a view that has moved since refuses the whole write with
@@ -396,7 +398,8 @@ is visible when nothing goes wrong:
   field existed. The question's clock rides the record too (`View.clock`; a
   date filter's own clock still wins where one exists), so a When-clock
   pick with no date filter is saved instead of reading as saved and
-  resetting on reload.
+  resetting on reload. (A body that asks for nothing is not a write at
+  all, and pings nobody — see the dated entry below.)
 - **A stale commit is a `409`**, with one sentence — "The view moved
   while we were asking — try again." — and it is a *conflict*, not a
   missing view, because the thing to do about it is the thing the
@@ -419,6 +422,44 @@ Gates: `a_stale_fence_plan_refuses_instead_of_applying`,
 `fence_ids_that_arent_yours_dont_land`,
 `slepau/kurji/src/db/views.rs:a_stale_patch_refuses_instead_of_replacing_a_newer_question`,
 `slepau/kurji/src/views.rs:a_stale_patch_answers_409_and_leaves_the_newer_question`.
+
+**Adjusted 2026-09-23 — an unchanged save is not a write, and an undo is
+never stale.** Two edges of the generation rule above, both about a
+write that changed nothing being treated as one:
+
+- **A `PATCH` that asks for what the record already holds writes
+  nothing.** Every field it names is compared against the record —
+  `name`, `membership`, `layout`, `order`, `clock` — structurally, on
+  the decoded values, so a membership re-serialized into an equal one is
+  equal and equal means no write; a body that names no field at all asks
+  for nothing too. Such an edit does not bump `edits` and does not ping
+  `views`; the door answers that same record back. The `at` guard still
+  runs first, so a *stale* body is refused `409` whether or not it is
+  unchanged: the claim it makes about what the writer holds is the thing
+  that moved. The spurious conflict it removes: a second tab's 800 ms
+  autosave used to bump the generation on every tick, and the first
+  tab's next real write was refused `VIEW_MOVED` for a question nobody
+  had changed.
+- **The fence's `at` guards the adding half only.** `out`, `unin` and
+  `unout` erase from the view's own record, so a plan whose generation
+  moved still applies: a drag-out is never stale, and neither is the
+  taking-back of a drop-in. `in` keeps the two-phase guard whole — a
+  call carrying `added` ids and a stale `at` is refused as a call, its
+  erasing ids included, because the tolds are aimed at the question the
+  plan read and there is no honest half of a plan. `fence_flow` stays
+  its own answer: an erasure-only commit (the body erased something, or
+  every told it tried to say failed) answers `{view, added: [], refused:
+  [...], out/unin/unout: ...}` and pings, while a stale `in` unsays
+  every told and answers the `409`.
+
+Gates: `slepau/kurji/src/db/views.rs:an_unchanged_patch_writes_nothing_and_leaves_the_generation`,
+`slepau/kurji/src/db/views.rs:an_unchanged_save_does_not_refuse_the_other_tabs_next_write`,
+`slepau/kurji/src/views.rs:an_unchanged_patch_answers_the_record_and_pings_nobody`,
+`slepau/kurji/src/db/views.rs:a_stale_drag_out_still_lands`,
+`slepau/kurji/src/db/views.rs:a_stale_undo_of_a_drop_in_still_lands`,
+`slepau/kurji/src/db/views.rs:a_stale_undo_of_a_drag_out_still_lands`,
+`slepau/kurji/src/db/views.rs:a_stale_commit_that_adds_is_refused_whole`,
+`slepau/kurji/src/views.rs:a_failed_tell_does_not_take_the_drag_out_with_it`.
 
 ### Two renderers, one spec
 
@@ -1243,7 +1284,9 @@ both in `slepau/lanli/src/pass.rs`:
    doomed id never costs a sentence). See "The fence" above; gates
    `a_stale_fence_plan_refuses_instead_of_applying`,
    `a_refused_commit_unsays_its_tolds`,
-   `fence_ids_that_arent_yours_dont_land`.
+   `fence_ids_that_arent_yours_dont_land`. Since 2026-09-23 that `409`
+   is the *adding* half's alone: an erasure-only commit applies against
+   whatever the view has become.
    **Ruled 2026-09-22 — the question is the whole rule.** The owner,
    on a view whose fence held 23 hand-added ids and whose draft
    question matched nothing: *"ALL the filters interact with one

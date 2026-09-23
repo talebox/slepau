@@ -2,18 +2,24 @@
 //!
 //! Two doors ask for a build the box has not made yet, and both have to
 //! decide what to do with the connection while it happens —
-//! `ends::media_get`'s versioned path (the browse flow: one picture a
-//! person is looking at, worth holding on for) and `attic::thumb` (a grid
-//! cell: one of hundreds sharing the same six connections, worth nothing
-//! held, however fast the build is). The queueing, the caller's own
-//! callback, and the answers a delete or a service that is going away leave
-//! the waiter are the same in both doors, so they live here; [`Wait`] is
-//! the one thing the two disagree about.
+//! `ends::media_get`'s versioned path (a picture a person opened: worth
+//! holding on for, when it is the *stage's* own look) and `attic::thumb` (a
+//! grid cell: one of hundreds sharing the same six connections, worth nothing
+//! held, however fast the build is). The queueing, the caller's own callback,
+//! and the answers a delete or a service that is going away leave the waiter
+//! are the same in both doors, so they live here; [`Wait`] is the one thing
+//! the two disagree about — and even that disagreement is the ask's own
+//! (`docs/room.md` §6: a grid cell never holds a connection, the viewer door
+//! is the only place a person waits on a build).
 
 use common::utils::{DbError, LockRecover, LockedAtomic};
 use tokio::sync::{mpsc, oneshot};
 
-use super::{DB, plan, task::Task, version::VersionReference};
+use super::{
+	DB, plan,
+	task::Task,
+	version::{Max, Version, VersionReference},
+};
 
 /// How long a door will hold a connection for a cold build.
 ///
@@ -25,7 +31,8 @@ pub enum Wait {
 	/// A viewer of one picture: hold the connection for a build predicted
 	/// under [`plan::LONG_BUILD_SECS`]; a longer one is queued and answered
 	/// `202 + Retry-After` instead of holding toward the route's 600 s
-	/// timeout. `media_get`'s rule, unchanged.
+	/// timeout. The *stage's* own looks — the bare default, a video stage's
+	/// `1000_2` — are these ([`media_wait`]).
 	Viewer,
 	/// A cell in a dense grid: hold nothing. One cell is one of hundreds on
 	/// the same six connections, so every cold ask is queued at a viewer's
@@ -33,7 +40,9 @@ pub enum Wait {
 	/// again. The predicted build is a *second* here, not the minutes
 	/// `LONG_BUILD_SECS` guards against — but waiting even that second per
 	/// cell is what turns a two-hundred-cell window into a minute of blank
-	/// cells, and the queue behind it is what a browser cannot see.
+	/// cells, and the queue behind it is what a browser cannot see. Every ask
+	/// at the thumb door is one of these, and so is every grid rung at the
+	/// media door ([`media_wait`], `web/common/utils/media.js`'s `POSTER_Q`).
 	Cell,
 }
 
@@ -45,6 +54,39 @@ impl Wait {
 			Wait::Viewer => plan::LONG_BUILD_SECS,
 			Wait::Cell => 0.,
 		}
+	}
+}
+
+/// The gallery's own rung, as a side in pixels: `500_2` — what the room's
+/// poster asks name (`web/common/utils/media.js`'s `POSTER_Q`: the tile, the
+/// strip, the mini) and the biggest look a grid ever paints. It is the line
+/// between a grid's ask and a stage's, at the media door.
+pub const GRID_RUNG: usize = 500;
+
+/// Is this version a *grid's* ask? The rung decides, the way every ask at the
+/// thumb door is a grid's (`attic::thumb` never holds): `max=N_2` is an area
+/// bound whose side `N` walks the planner's ladder, so the gallery's own rung
+/// is where a tile asks — the bare default, a video stage's `1000_2` and an
+/// image's `2000_2` are above it, and those are the looks a person opened.
+fn grid_sized(version: &Version) -> bool {
+	match version.max {
+		Some(Max::Area(a)) => (a as f64).sqrt() <= GRID_RUNG as f64,
+		// A `WxH` bound: the longer side is what walks the rungs, so it is
+		// the one the line is read off
+		Some(Max::Absolute(x, y)) => x.max(y).is_none_or(|side| side <= GRID_RUNG),
+		None => false,
+	}
+}
+
+/// Which wait a *versioned* ask at the media door gets — the ask's own
+/// business, the thumb door's rule applied to the other door. A grid rung
+/// (the gallery's 500 and below) queues; anything above it is the stage's own
+/// look and holds, exactly as `media_get` always did.
+pub fn media_wait(version: &Version) -> Wait {
+	if grid_sized(version) {
+		Wait::Cell
+	} else {
+		Wait::Viewer
 	}
 }
 

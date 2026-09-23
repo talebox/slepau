@@ -199,22 +199,58 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
   own, and `Near` keeps every mounted cell's picture honest at the seam —
   a cell that mounts asks, and one that scrolls out does not ask again
   until it is back.
-- **A derive is not a failure.** `Media`'s placeholder is `lens.js`'s
-  **`tile_wait`** (pure, pinned by `lens.test.js`): `deriving…` while the door
-  is building it (`building` — its `202` + `Retry-After`) or the wait has
-  outlasted `SLOW_MS` (400 ms), the member's own tile under the word and no
-  spinner; in `grid` the sheet is transparent, so the word *is* the wait — the
-  mark holds the tile's centre and the word takes its foot, the two claims on
-  their own pixels. At the field's 34–46px cells there is no room for both:
-  the tile is its own mark and the word is dropped (`Media`'s
-  `:global(.field)` rule) — the field says its state in the head line. A cell
-  that has not asked yet is its own tile and nothing else: a record outside
-  the flow's rendered slice is not on screen at all, and one that scrolls in
-  wears the mark (with the placeholder silent for the first `SLOW_MS`)
-  until its picture lands. `Couldn't load — retry` is kept for the one thing
-  it is for: a door whose last word was a real refusal. **A slow answer may
-  never wear the failure sentence** — the same order of branches the shelf
-  learned in K4 of `docs/ui/audit_kurji.md`.
+- **A derive is not a failure, and a grid cell never holds a connection.**
+  `Media`'s placeholder is `lens.js`'s **`tile_wait`** (pure, pinned by
+  `lens.test.js`): a wait while the door is building it (`building` — its
+  `202` + `Retry-After`) or one that outlasted `SLOW_MS` (400 ms), the
+  member's own tile under it and no spinner; in `grid` the sheet is
+  transparent and the state is **motion, not a word** — the house's arrival
+  sweep across the tile (`docs/ui/interiors.md`: form carries the meaning). At
+  the field's 34–46px cells there is no motion at all: the tile is its own
+  mark and the field says its state in the head line — hundreds of tiny
+  sweeps are noise and paint for nothing. A cell that has not asked yet is
+  its own tile and nothing else: a record outside the flow's rendered slice
+  is not on screen at all, and one that scrolls in wears the mark (with the
+  placeholder silent for the first `SLOW_MS`) until its picture lands.
+  `Couldn't load — retry` is kept for the one thing it is for: a door whose
+  last word was a real refusal. **A slow answer may never wear the failure
+  sentence** — the same order of branches the shelf learned in K4 of
+  `docs/ui/audit_kurji.md`.
+- **A grid cell asks the rung its box lands on, and the thumb door never
+  holds** (the owner's cold-scroll report, `docs/matrix.md` 2026-09-23). The
+  attic wing's picture is a `Thumb` (`Room.svelte`), which measures its own
+  box and asks `thumb_href` at `attic.js`'s **`thumb_max`** — the side of the
+  square with the cell's own area at the screen's density, snapped down the
+  planner's ladder (125/250/500) — so a 170px phone cell asks a 250 build
+  where the door's default made every cell wait on 500², and the widest legal
+  cell asks the gallery's own 500. Cold looks **queue**: `attic::thumb` is a
+  grid's door and every one of its asks answers `202 + Retry-After`
+  (`Wait::Cell`), the probe honours that header exactly and is bounded by
+  45 asks / 90 s, and the cell shows a coming picture as *motion* — the
+  glyph plus the arrival sweep, no word (`docs/ui/interiors.md`). The
+  viewer's own hold lives at `media_get` only (`dbs`'s `wait::media_wait`): a
+  *grid rung* there — the gallery's `500_2` and below, what every poster ask
+  names — queues too; the stage's own looks (the bare default's `2000_2`, a
+  video stage's `1000_2`) are one picture a person opened and hold, exactly
+  as they always did. An `<img>` is never handed the door's URL: the probe
+  fetches, and only a `200` becomes an element (`alt=""`), so the browser's
+  torn glyph and the file name as a failure message cannot be painted at all.
+  A `204` is the glyph *still* (silence is the claim), a `404` empties the
+  cell, a refusal shades it — ruled by `Thumb` and painted by the cell's own
+  elements, **zero added nodes per cell**.
+- **The browse flow is windowed too** (same wave). `shown_count` still grows
+  by `FLOW_STEP` as the scroller nears its bottom (the feel the flow always
+  had), and the rows that leave the top collapse into the flow's own
+  `padding-top` — exactly their measured height (`lens.js`'s **`flow_step`**,
+  pure, `lens.test.js`) — mounted again, newest block first, when the hand
+  comes back. The field's `window_of` is the precedent; the flow's rows are
+  the DOM's own (a justified row has no column count to compute), so the
+  measurement is the DOM's and the rule is pure. A 1,085-tile scroll ends
+  with ~306 mounted cells, not the library: no jumping (the spacer is the
+  rows it replaced), no re-asking a settled tile (the component's session
+  map keeps a `204`/`404`; a picture comes back from the browser's HTTP
+  cache), and the mounted cells carry the only observers and decodes there
+  are.
 - **A drop is its own demand signal.** A file that arrives by hand queues the
   record's own policy rungs the moment it lands (`socket::prewarm_page` in
   `media_post`; `docs/kurji.md` seam 1's 2026-09-22 amendment), so a fresh

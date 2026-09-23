@@ -600,22 +600,29 @@
      there's something to show. Opaque on the stage (an unloaded <img> would
      otherwise leak its alt text through), theme-coloured, and quiet — a slow
      sweep, and a spinner only once slow is honest. In `grid` it is see-through
-     (`lens.js`'s `tile_wait`): the member's own tile is what a wait shows. -->
+     and *wordless*: the member's own tile plus the arrival sweep is the claim
+     (`lens.js`'s `tile_wait` says which state it is; `docs/ui/interiors.md`:
+     form carries the meaning; words are for what a person must read), where
+     the stage keeps its sentences — a person there is reading, not scanning
+     a grid. -->
 {#if warming}
 	<span class="ring holding" aria-hidden="true"></span>
 {/if}
 
 {#if wait !== "none"}
-	<div class="place" class:grid={g} class:sweep={wait === "quiet" && !g}>
+	<div
+		class="place"
+		class:grid={g}
+		class:sweep={g ? wait === "deriving" : wait === "quiet"}
+		aria-hidden={g && wait !== "refused" ? "true" : undefined}
+	>
 		{#if wait === "refused"}
 			<button class="hint retry" on:click|stopPropagation={retry}>
 				Couldn't load — retry
 			</button>
-		{:else if g}
-			{#if wait === "deriving"}<span class="hint">deriving…</span>{/if}
-		{:else if building}
+		{:else if !g && building}
 			<span class="hint">Building…</span>
-		{:else if slow}
+		{:else if !g && slow}
 			<span class="ring" aria-hidden="true"></span>
 		{/if}
 	</div>
@@ -745,6 +752,13 @@
 	}
 	:global(.field) .place.grid .hint {
 		display: none;
+	}
+	/* The field is hundreds of 34–46px cells on screen at once (`Field.svelte`'s
+	   window): motion there is noise and paint for nothing — the static glyph
+	   *is* the claim, and the field says its state in the head line. */
+	:global(.field) .place.grid.sweep::before {
+		animation: none;
+		opacity: 0;
 	}
 	.place.sweep::before {
 		content: "";

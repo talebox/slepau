@@ -15,8 +15,12 @@
  * - `GET /kurji/tree/{id}/lookup?name=` — one child
  * - `GET /kurji/blob/{64hex}` — the original bytes
  * - `GET /kurji/blob/{64hex}/thumb?max=` — a small look at them, derived
- *   on the first ask and cached; `204` when the kind has no thumb.
- *   `max` is how wide the look is wanted — a grid asks for its own size
+ *   on the first ask and cached. The door is a *grid's* own: a cold look is
+ *   queued and answered `202 + Retry-After` (`Wait::Cell`, `attic::thumb`)
+ *   — never a held connection — `200` is the picture, `204` is "this kind
+ *   has no thumb", `404` is "the bytes are gone". `max` is the rung the
+ *   cell's own box lands on ([`thumb_max`]); without it the door answers
+ *   its own 500 and queues that build the same way.
  *
  * Dependency- and DOM-free, like `file_icons.js` (the failure sentences
  * come from `views.js`, itself plain — the distinction must be spelled
@@ -192,11 +196,44 @@ export function preview_kind(name) {
  * thumb_version`). */
 export const THUMB_SMALL = 125
 
+/** The biggest look the thumb door makes — the door's own cap
+ * (`attic::THUMB_MAX`, the gallery's key), mirrored so an ask can't name a
+ * rung the door would only clamp. */
+export const THUMB_MAX = 500
+
+/** The planner's rungs a thumbnail ask can land on, below the door's cap —
+ * the same ladder the door itself snaps down (`plan::rung_at_most`), whose
+ * bottom rung is `THUMB_SMALL`. The client names one of these, never a raw
+ * pixel count, so a cell's ask is a key the rest of the system shares. */
+export const THUMB_RUNGS = [125, 250, 500]
+
+/** What a cell's box needs of a look: the side of the square with the box's
+ * own area, at the screen's density — `max=N_2` is an area bound
+ * (`plan::Max::Area`), so a wide cell is its area, not its width. Density is
+ * clamped at 2: past that the rungs cannot tell, and the room's own
+ * `THUMB_SMALL` already assumes a retina cell. */
+export const thumb_need = (w, h, dpr = 2) =>
+	Math.sqrt(Math.max(1, w) * Math.max(1, h)) * Math.min(2, Math.max(1, dpr))
+
+/** The rung a `w`×`h` cell's look lands on, snapped **down** to the
+ * planner's ladder (never above the door's cap, never below the smallest
+ * rung the door makes) — so a 170px phone row asks 250 where the door's
+ * default used to make every cell wait on a 500² build, and the widest
+ * legal cell still asks the gallery's own 500. */
+export const thumb_max = (w, h, dpr = 2) => {
+	const px = thumb_need(w, h, dpr)
+	let rung = THUMB_RUNGS[0]
+	for (const r of THUMB_RUNGS) if (r <= px) rung = r
+	return rung
+}
+
 /** The thumb door, by content hash — derived server-side on first ask,
- * cached after; a `204` means "no thumb", and the `<img>`'s error event
- * is the glyph's cue. `max` is how wide the look is wanted (see
- * [THUMB_SMALL]); without it the door answers the browse flow's own
- * 500², which is what its 170–270px rows actually paint. */
+ * cached after; a `204` means "no thumb", a `404` means "the bytes are
+ * gone", and a `202` means "queued — come back", which is the *ordinary*
+ * cold answer now: the door is a grid's own and never holds a connection
+ * (`attic::thumb`, `Wait::Cell`). `max` is the rung the cell's box lands on
+ * ([`thumb_max`]); without it the door answers its own 500 and queues that
+ * build the same way. */
 export const thumb_href = (e, max) =>
 	`/kurji/blob/${e.blake3}/thumb${max ? `?max=${max}` : ""}`
 
@@ -244,25 +281,87 @@ export function pretty_mtime(ns, locale = undefined, now = new Date()) {
 	return d.toLocaleDateString(locale, opts)
 }
 
-/** How many times a cell asks again after a "come back" before it shows
- * its glyph for now — and how long each wait is, our own backoff grown off
- * the door's `Retry-After`: 2s, 4s, 8s … capped at 20s, ~90s of asking in
- * all. The door's eta predicts one build, not the queue in front of it,
- * and the queue is a few cells a second — a two-hundred-cell window can
- * take a minute or two to drain, so a retry or two would strand most of
- * it. Never baked — `no_thumb` stays for a real `204` only: the cell
- * claims nothing about the file, and a fresh mount of the view asks again. */
-export const THUMB_PROBES = 8
+/** How many "come back"s a cell honours before it keeps its glyph for now,
+ * and the clock it honours them on: the door's own `Retry-After` asked again
+ * ([`thumb_wait_ms`]) — the queue in front of a build can be a minute or two,
+ * so the two bounds together are roughly that (at the door's 2 s beat, 45
+ * asks are ~90 s; a shorter eta runs into the ask cap first, a longer one
+ * into the clock). Never baked — a real `204` stays terminal (`none`), a
+ * `202` the cell gave up on claims nothing: a fresh mount asks again. */
+export const THUMB_PROBES = 45
+export const THUMB_BUDGET_MS = 90_000
 
-export const thumb_wait_ms = (header, probe) => {
+/** The wait the door asked for, in ms — its own `Retry-After`, honoured as
+ * said (no doubling, no blind backoff), floored at a second and capped at
+ * twenty so a nonsense header can't spin or sleep a cell away. */
+export const thumb_wait_ms = (header) => {
 	const secs = Number(header)
 	const door = Number.isFinite(secs) && secs > 0 ? secs * 1000 : 2000
-	return Math.min(20_000, Math.max(1000, door * 2 ** (probe - 1)))
+	return Math.min(20_000, Math.max(1000, door))
+}
+
+/** The cell's words for a 404: the record is there, its bytes are not — the
+ * same sentence the Attic's own walk says for a folder that moved, in the
+ * cell's own width. A browser would paint its broken glyph and the file name
+ * here; the room says what happened instead. */
+export const THUMB_GONE = "This file is gone — it may have been moved or removed."
+
+/**
+ * Ask the thumb door for one look, and keep asking while it says to.
+ *
+ * The door's answers, each said plainly (`attic::thumb`): `200` is the
+ * picture; `202` is *queued* — the cold answer now, the build is behind the
+ * queue in front of it and the door says when to come back; `204` is *no
+ * thumb* for this kind; `404` is *gone* (the bytes this record points at
+ * aren't there, or aren't the asker's). Anything else is a refusal.
+ *
+ * Returns `{said, blob?}` with `said` one of `"ready" | "none" | "gone" |
+ * "waiting" | "failed"` — `waiting` is the bounded give-up: the cell keeps
+ * its glyph for now and claims nothing about the file.
+ *
+ * `on_state("deriving")` fires on every `202`, so a wait is *visible* — the
+ * cell says it is coming instead of wearing a hole; `stop()` is asked before
+ * every probe (an element that left the document has nobody to paint for);
+ * `signal` aborts the fetch itself. `fetch`, `sleep` and `now` inject for
+ * tests; the defaults are the browser's own.
+ */
+export async function thumb_probe(href, opts = {}) {
+	const fetch_impl = opts.fetch ?? fetch
+	const sleep =
+		opts.sleep ?? ((ms) => new Promise((yes) => setTimeout(yes, ms)))
+	const now = opts.now ?? (() => Date.now())
+	const started = now()
+	for (let probe = 1; ; probe++) {
+		if (opts.stop?.()) return { said: "waiting" }
+		let r
+		try {
+			r = await fetch_impl(href, opts.signal ? { signal: opts.signal } : undefined)
+		} catch {
+			return { said: "failed" }
+		}
+		if (r.status === 204) return { said: "none" }
+		if (r.status === 404) return { said: "gone" }
+		if (r.status !== 202) {
+			if (!r.ok) return { said: "failed" }
+			try {
+				return { said: "ready", blob: await r.blob() }
+			} catch {
+				return { said: "failed" }
+			}
+		}
+		// Queued. Say so, and come back when the door said to — bounded by
+		// asks *and* by the clock, so a deep queue can never spin a cell.
+		opts.on_state?.("deriving")
+		const wait = thumb_wait_ms(r.headers.get("retry-after"))
+		if (probe >= THUMB_PROBES || now() - started + wait > THUMB_BUDGET_MS)
+			return { said: "waiting" }
+		await sleep(wait)
+	}
 }
 
 /**
  * The `<img>` asked for its thumb and got nothing. An `<img>` cannot read a
- * status or a header, so this is the one caller that can: a small `fetch`
+ * status or a header, so this is the one caller that can: [`thumb_probe`]
  * tells a real `204` ("this file has no thumb") from a `202` ("building,
  * come back in N") — and when the build lands, the same request brings the
  * bytes, so the element paints them from an object URL with no second ask.
@@ -273,51 +372,34 @@ export const thumb_wait_ms = (header, probe) => {
  * browser cut (scrolled away mid-build): the probe finds the artifact and
  * paints it.
  *
- * `opts` injects `fetch`, `sleep` and `make_url` for tests; the defaults
- * are the browser's own. Returns what the door said, so the caller can
- * mark its cell: `"ready"` (the picture is on its way to the element),
+ * `opts` injects `fetch`, `sleep`, `make_url` and `stop` for tests; the
+ * defaults are the browser's own. Returns what the door said, so the caller
+ * can mark its cell: `"ready"` (the picture is on its way to the element),
  * `"none"` (a real `204` — bake it into the page session's no-thumb set),
- * `"waiting"` (out of probes: show the glyph *for now*) or `"failed"`
- * (the probe itself couldn't reach the door).
+ * `"gone"` (a `404` — the file isn't there), `"waiting"` (out of probes:
+ * show the glyph *for now*) or `"failed"` (the probe itself couldn't reach
+ * the door).
  */
 export async function thumb_missed(event, opts = {}) {
 	const img = event?.target
 	const href = img?.src ?? img?.getAttribute?.("src")
 	if (!href) return "failed"
-	const fetch_impl = opts.fetch ?? fetch
-	const sleep =
-		opts.sleep ?? ((ms) => new Promise((yes) => setTimeout(yes, ms)))
 	const make_url = opts.make_url ?? ((blob) => URL.createObjectURL(blob))
 	// A failed image paints the browser's broken-image mark (or its alt
 	// text) — not what "still coming" looks like. Hide while we find out
 	// which nothing this is; a `ready` un-hides with the picture on it.
 	if (img?.style) img.style.visibility = "hidden"
-	for (let probe = 1; probe <= THUMB_PROBES; probe++) {
-		// The cell can leave the document between probes (a walk, a facet
-		// switch): stop asking — the build is queued anyway and the next
-		// visitor gets it free. (Svelte reuses elements by key, so a
-		// re-render of the same cell does not detach it.)
-		if (img.isConnected === false) return "waiting"
-		let r
+	const stop =
+		opts.stop ?? (() => (img.isConnected === undefined ? false : !img.isConnected))
+	const said = await thumb_probe(href, { ...opts, stop })
+	if (said.said === "ready") {
 		try {
-			r = await fetch_impl(href)
-		} catch {
-			return "failed"
-		}
-		if (r.status === 204) return "none"
-		if (r.status === 202) {
-			if (probe === THUMB_PROBES) return "waiting"
-			await sleep(thumb_wait_ms(r.headers.get("retry-after"), probe))
-			continue
-		}
-		if (!r.ok) return "failed"
-		try {
-			img.src = make_url(await r.blob())
+			img.src = make_url(said.blob)
 			if (img.style) img.style.visibility = ""
 			return "ready"
 		} catch {
 			return "failed"
 		}
 	}
-	return "waiting"
+	return said.said
 }

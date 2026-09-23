@@ -266,6 +266,92 @@ export const window_of = ({
 }
 
 /**
+ * The browse flow's growth step, in cells: the room renders another slice of
+ * the question when the scroller comes near its bottom (`maybe_grow`), which
+ * is what keeps the flow's *feel* — no jumping, the pictures already in hand —
+ * while the data is all local. Pure, so the window below and the component
+ * share one spelling.
+ */
+export const FLOW_STEP = 240
+
+/**
+ * The browse flow's window state — **which of the rendered cells are in the
+ * DOM**, and what stands in for the rest (`docs/room.md` §1's window rule,
+ * FEEL-3's `window_of` is the field's own cut).
+ *
+ * The flow is justified rows, so its layout is not a function of a column
+ * count the way the field's is: the only honest measure of a row is the DOM's
+ * own. `flow_window` is therefore just the state, and `flow_step` is fed the
+ * rows the component measured — one call per scroll, one pure decision.
+ *
+ * - `lo` — how many of the flow's items above the window were let go.
+ * - `head` — how tall they were, in px: the flow wears it as `padding-top`,
+ *   so the cells below sit exactly where they would unwindowed.
+ * - `blocks` — the row runs let go, oldest first, each `{count, px}` measured
+ *   when it was dropped, so scrolling back up mounts them again at their own
+ *   height (a row's height is its aspect ratios' — nothing re-flows).
+ */
+export const flow_window = ({ lo = 0, head = 0, blocks = [] } = {}) => ({
+	lo,
+	head,
+	blocks,
+})
+
+/**
+ * One scroll's worth of the browse flow's window — **pure**, so the rule that
+ * a long view mounts a window instead of the library can be held without a
+ * DOM.
+ *
+ * `rows` are the mounted rows as the component measured them: `{count, top,
+ * bottom}` in scroller px, in order, the first row at `head` (the flow's own
+ * padding). `top`/`view` are the viewport's own (`scrollTop`/`clientHeight`).
+ *
+ * Two moves, with room between them so they cannot flap:
+ *
+ * - **put back** — while the collapsed head still stands more than one screen
+ *   above the viewport, mount blocks again, newest first. A cell the person
+ *   scrolls back to is a cell again.
+ * - **collapse** — whole rows that sit entirely more than two screens above
+ *   the viewport are let go into one block. Cutting on row boundaries is what
+ *   keeps the scroll: a spacer of exactly the rows' height replaces them, so
+ *   every cell below keeps its own y and nothing jumps.
+ *
+ * A row's cells are never split (the block starts on a row boundary), and the
+ * last mounted row is never let go — a scroller with nothing in it is not a
+ * window.
+ */
+export function flow_step(win, { rows = [], top = 0, view = 0 } = {}) {
+	let { lo = 0, head = 0, blocks = [] } = win
+	const screen = Math.max(1, view)
+	// Put back: one screen of grace above the viewport, never past the start.
+	// A step that puts a block back does not also collapse (the two together
+	// is the flap the hysteresis exists to stop) — the next step, if the hand
+	// is still going down, collapses what it needs to.
+	while (blocks.length && head > top - screen) {
+		const b = blocks[blocks.length - 1]
+		blocks = blocks.slice(0, -1)
+		lo -= b.count
+		head -= b.px
+	}
+	if (lo !== win.lo) return { lo, head, blocks }
+	// Collapse: two screens below the grace, so a restore cannot undo it.
+	const line = top - screen * 2
+	let k = 0
+	let count = 0
+	while (k < rows.length - 1 && rows[k].bottom <= line) {
+		count += rows[k].count
+		k++
+	}
+	if (k > 0) {
+		const px = rows[k].top - rows[0].top
+		head += px
+		lo += count
+		blocks = [...blocks, { count, px }]
+	}
+	return { lo, head, blocks }
+}
+
+/**
  * What a grid tile says while its picture isn't up yet — **pure**, so the
  * one rule a slow answer may never cross is pinned in a test: a derive in
  * progress is not a failure.

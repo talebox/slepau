@@ -1098,3 +1098,175 @@ fill at the queue's rate. Any claim beyond the ask — "the grid loads faster"
   `generate_js_fixtures` tests); the kurji JS tests
   are 17/17 green, `node --test` with the main checkout's `node_modules`
   linked in.
+
+## The grid loads honestly: placeholders, right-size asks, a bounded flow (2026-09-23)
+
+**Asked.** Scrolling a long view (1,085 tiles) is very slow, and as tiles
+scroll in many first appear as one of two ugly states: a wall of the browser's
+torn-image glyph with the truncated `alt` file name on each cell, and the same
+inside the widest cells (a wide record's ~800×330 px cell, 2–3 per screen,
+where the name is legible at the top-left over an empty dark box). The audit
+pinned the mechanism: the browse cell was a bare
+`<img class="t-thumb" src={thumb_href({blake3})} alt={fact_label(...)}>`
+(`Room.svelte`), `thumb_href` sent **no `max`**, and the thumb door's wait
+policy (`attic.rs`, landed 2026-09-21) read the *rung* as the ask's class —
+`thumb_rung(max) < THUMB_MAX` → `Wait::Cell`, else `Wait::Viewer` — so a browse
+cell took the viewer's hold (1–3 s in the dev profile) while the door's own
+comment says a cell is "one of hundreds on the same six connections". Nothing
+pre-warms the rung (`INITIAL_VERSIONS` builds `2000_2`/`1000_2`; bulk ingest
+mints nothing), so every tile's first look was a cold derive at the box's
+~3.1–3.7 builds/s. And the flow's `shown_count` grew by 240 whenever the
+scroller neared its bottom, so a full scroll ended with all 1,085 cells, their
+observers and any mounted decodes in the DOM (`content-visibility: auto` keeps
+off-screen cells out of paint only).
+
+**Fixed — four rules, one per face of the defect.**
+
+1. **The ask's class, not its rung, is the wait's own business**
+   (`slepau/kurji/src/db/wait.rs`). `attic::thumb` is a *grid's* door: every
+   ask it serves comes from a tile, a row, a mini, and its cold answer is
+   `Wait::Cell` — queued (`202 + Retry-After`), never held, at every rung
+   including the door's own 500 default. The viewer's own holds stay at
+   `media_get`, and there they now read the ask too (`wait::media_wait`): a
+   **grid rung** — the gallery's `500_2` and below, what every poster ask names
+   (`web/common/utils/media.js`'s `POSTER_Q`) — queues; a look above it (the
+   bare default's `2000_2`, a video stage's `1000_2`) is one picture a person
+   opened and holds, exactly as it always did. *A grid cell never holds a
+   connection; the viewer door is the only place a person waits on a build.*
+2. **A cell asks the rung its box lands on** (`web/apps/kurji/attic.js`'s
+   `thumb_need`/`thumb_max`). The ask names the side of the square with the
+   cell's own measured area at the screen's density, snapped **down** the
+   planner's ladder and capped at the door's own `THUMB_MAX`: a 170px phone row
+   asks a `250` build where the door's default made every cell wait on `500²`;
+   a 270px desktop row asks `500`; the field's 34–46px cells ask `125`
+   (`THUMB_SMALL`'s own rung — `thumb_max(46, 46, 2)` comes out `125`). Every
+   rung is one the door's own doc already names (`125_2`, `250_2`, `500_2`),
+   and none is above what the door built before. The numbers behind "smallest
+   honest rung": a cold `500_2` of a 4032×3024 phone JPEG measured 4.58 s
+   before the dev-profile decode fix and 1.14 s after, with the *decode*
+   (2.95 s) dominating the resample+encode (1.46 s) — so a smaller rung buys
+   the resample, not the decode. `125` on a 540-pixel look would be an
+   upscale (the K17 mush, inverted); the cell's own area at DPR 2 is the
+   smallest rung that is not a lie about the pixels.
+3. **The browser never paints a state** (`web/apps/kurji/Thumb.svelte`). The
+   attic cell's picture is no longer an `<img src={door URL}>`: `thumb_probe`
+   (pure, `attic.js`) fetches, reads the status, and only a `200` becomes an
+   `<img>` — from an object URL, `alt=""`, so no torn glyph and no
+   `alt`-as-message can ever paint. The field's dense cells keep their own
+   `<img>` (their rung is `THUMB_SMALL`'s `125`, and `thumb_missed` hides a
+   failed ask while it finds out which nothing it is) and drop the `alt` for
+   the same reason: a cell's name is its tooltip, never a failure message.
+   `202` is *coming*, `204` is *no thumb*,
+   `404` is *gone*, anything else is a refusal; the probe honours the door's
+   `Retry-After` exactly (no doubling), bounded by `THUMB_PROBES = 45` asks
+   and a 90 s clock, and never spins. The component renders **no box of its
+   own** (`{#if url}<img>` and nothing else) — the placeholder is form, not
+   extra nodes: the member's kind glyph (already in the cell) plus the near
+   wrapper's `::before` running the house's arrival sweep (transform only,
+   1.6 s, reduced-motion refused), and terminal is tone — a `204` is the glyph
+   *still*, a `404` empties the cell, a refusal shades it. One `Map` per room
+   holds the states (`Room.svelte`), so a state change is a class toggle, not
+   a re-mount. The counter wing follows the same rule through `Media.svelte`'s
+   grid placeholder: the word `deriving…` became the sweep, and the field's
+   34–46px cells stay *still* (`:global(.field) … { animation: none }`) —
+   hundreds of tiny sweeps are noise and paint for nothing, and the field says
+   its state in the head line.
+4. **The browse flow stops growing without bound** (`web/apps/kurji/lens.js`'s
+   `flow_step`, pure; `Room.svelte`'s `recycle_flow`). The window still grows
+   by `FLOW_STEP` when the scroller nears the bottom (the feel the flow always
+   had); the rows that leave the top now collapse into the flow's own
+   `padding-top` — exactly their measured height — and are mounted again,
+   newest block first, when the hand comes back. The spacer is *size-neutral*,
+   so a tile that stays mounted never moves (the "no jumping" half), and the
+   cut is on row boundaries (justified rows re-justify if split). The
+   observers, the decodes and the DOM go with the cells.
+
+**Measured.** *Node, the window's own arithmetic* (`lens.test.js`'s
+simulation of a 1,085-tile flow at the desktop pitch, 6 a row, 1000px
+viewport): the mounted set peaks at **306 cells** (head `46,854px` in 94
+measured blocks) against 1,085 unwindowed; the worst moment is at the first
+screen-and-a-half, where the window is 240 (`FLOW_STEP`) + the visible rows,
+and it *stops following the library there* — 10× the corpus would still mount
+~306. Tile 600's own y is asserted unchanged at every step, and the growth
+still reaches `TOTAL`. *Rust, the ask's own shape* (the two new cells, red
+first): `ends::a_grid_rung_ask_queues_where_a_stage_look_holds` — the `500_2`
+ask answered `202` in ~1 ms where the unpatched tree answered `200` after
+holding the build; the `2000_2` stage ask still holds and answers `200` with
+bytes. `attic::a_grid_ask_at_the_galleries_rung_queues_too` — the door's own
+default (no `max`) `202`s and queues. *DOM*: **0 added nodes per cell**; the
+attic wing's placeholder is the cell's existing glyph and two pseudo-elements,
+the picture path is at most the one `<img>` it always was, and the counter
+wing's placeholder is `Media`'s existing `.place` div (its word retired). Not
+measured here: frame-time in a real browser (the brief forbids booting one;
+this box's dev stack is the owner's), so the animation's cost is stated as
+technique — `transform` only, gated on `Near`'s latch, off-screen cells
+skipped by `content-visibility` — not as a number.
+
+**What a person sees on a cold scroll, in words.** The grid fills with
+tiles, not holes: each cell shows the kind's glyph (a film clapper, a photo,
+a page), and the cold ones wear a slow band of light across them — that is
+"coming", and it is the only thing moving. As the box's queue drains
+(~3.1–3.7 builds/s, so a 1,085-record library is ~5 minutes of fills), each
+band stops and the picture fades in over the glyph, one tile at a time, in
+queue order. Nothing the browser paints can appear: no torn glyph, no file
+name as a failure. A file the door has nothing for (a `204`) keeps the glyph,
+still and quiet; a record whose bytes are gone (`404`) darkens, and its
+tooltip says so; a refused ask dims more shallowly, and a fresh look (scroll
+away, back) asks again. The scrollbar stops growing past a window: 1,085
+tiles, ~306 mounted, and the scroll itself is the flow you had — no jumps, no
+re-asks of a settled tile.
+
+**The known flake: verdict.** `attic::tests::a_cold_grid_ask_comes_back_instead_of_holding`
+lives on this seam, and it was the *test*, not the door. Its first-ask
+assertions are deterministic (`Wait::Cell` sheds at `eta > 0`, and every raster
+predicts 2 s), so the failure had to be in the retry helper: it re-asked every
+25 ms, and each `202` queues a build (merged, but still a queue entry), so
+under a full suite's load the last of its own merged re-asks could still be in
+the queue at `tasks_len() == 0`, and a starved per-test conversion service
+could outlast the 400 × 25 ms (10 s) budget. The helper now re-asks on the
+door's own `Retry-After` (the client's rule) with a 60 s wall clock, and the
+queue is allowed to drain before the last assertion — the seam's contract (a
+cold grid ask comes back, the build is queued, the retry is the picture) is
+asserted unchanged.
+
+**Two cells that read the old hold.**
+`attic::tests::a_kept_thumb_derives_on_demand_and_caches` and
+`the_grids_look_is_its_own_far_lighter_rung` each asked the door once and read
+`200`. Both now come back on the door's own `Retry-After` (the same
+`thumb_after_build` the cells above use), and the shared `drained` lets the
+service take the poll loops' merged re-asks off the queue before their
+`tasks_len` assertions. Their subjects are unchanged — derive on demand and
+cache, and the `125`-vs-`500` byte ratio.
+
+**Carried.**
+
+- **No warmer, by the owner's ruling.** Import CPU is never spent pre-building
+  rungs: imports can be millions of files, and 3.1–3.7 builds/s is the box's
+  own rate — this wave makes the wait honest and non-blocking, never shorter.
+  (If a heuristic is ever wanted it is the smallest rung only, never a page or
+  a ladder; named here, not built.)
+- **The client's probe is still bounded but not visibility-aware.** A `Thumb`
+  that unmounts mid-wait aborts its fetch (`AbortController`), but a mounted
+  cell's probe still spends its budget while the queue drains. The socket's
+  `media/{id}` broadcast is the honest replacement — a cell keyed by b3 could
+  stop probing on the build's own announcement — and it is its own seam (the
+  attic rows are keyed by hash, the counter's by id).
+- **The media door's grid line is a rung, not a flag.** It reads the ask's
+  `max` (the gallery's `500_2` and below queue); a future grid look that
+  legitimately wants a 1000 rung would hold. The honest fix then is an
+  explicit ask class, the way the wait itself is per-ask; the rung is what
+  every current grid ask names.
+- **The browse window's scene reset re-mounts.** A new question (or a fresh
+  snapshot for the same one) resets the window to the top, so a scroll deep in
+  a long view mounts the rows above it again — size-neutral, invisible, and
+  the DOM cost is one re-mount of the window, not of the library.
+- **`attic.rs` is past 2,400 lines.** Still true (the 2026-09-21 entry said
+  it); this wave adds a cell and its harness only.
+
+**Gates.** `node --test "common/**/*.test.js" "apps/**/*.test.js"
+lint_islands.test.js` — 1,262 tests (baseline 1,248 + 14 new), 0 fail;
+`cargo fmt --all --check`; `agent test kurji`; `agent guards`; `agent atlas
+check`. Red first, both sides: the client's new cells failed on the unpatched
+modules (no `THUMB_BUDGET_MS`/`FLOW_STEP` — the exports the tests name), and
+the two Rust cells failed with `left: 200, right: 202` — the held connection
+the entry above describes.

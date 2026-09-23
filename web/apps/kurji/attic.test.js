@@ -1,5 +1,7 @@
 import test from "node:test"
 import assert from "node:assert"
+import { readFileSync } from "node:fs"
+import { compile } from "svelte/compiler"
 import {
 	PAGE,
 	ATTIC_PATH,
@@ -18,11 +20,17 @@ import {
 	row_emoji,
 	pretty_mtime,
 	THUMB_SMALL,
+	THUMB_MAX,
+	THUMB_GONE,
 	thumb_href,
+	thumb_max,
 	thumb_missed,
+	thumb_need,
+	thumb_probe,
 	thumb_wait_ms,
 	wants_thumb,
 	THUMB_PROBES,
+	THUMB_BUDGET_MS,
 	WALK_GONE,
 	walk_failure,
 } from "./attic.js"
@@ -293,8 +301,8 @@ test("a building thumb is asked again, and paints when the bytes land", async ()
 	// …and hidden while it waited, so a slow build never flashes the
 	// browser's broken-image mark over a cell
 	assert.equal(img.target.style.visibility, "")
-	// The door's eta, then our backoff grown off it
-	assert.deepEqual(waits, [2000, 4000])
+	// The door's eta, asked again exactly when it said to
+	assert.deepEqual(waits, [2000, 2000])
 	assert.equal(seen.length, 3)
 })
 
@@ -345,15 +353,232 @@ test("a cell that left the document stops asking: the build is queued anyway", a
 	assert.equal(asked, 0, "not even one probe for an element nobody can see")
 })
 
-test("the retry wait grows off the door's eta and never becomes a sleeper", () => {
-	assert.equal(thumb_wait_ms("2", 1), 2000)
-	assert.equal(thumb_wait_ms("2", 2), 4000)
-	// No Retry-After (or a nonsense one) still gets a beat
-	assert.equal(thumb_wait_ms(null, 1), 2000)
-	assert.equal(thumb_wait_ms("soon", 1), 2000)
+test("the retry wait is the door's own answer, clamped and never a sleeper", () => {
+	// The door's `Retry-After` is the wait — asked again when it says to,
+	// not our own backoff grown off it.
+	assert.equal(thumb_wait_ms("2"), 2000)
+	assert.equal(thumb_wait_ms("7.5"), 7500)
+	// No Retry-After (or a nonsense one) still gets the door's own beat
+	assert.equal(thumb_wait_ms(null), 2000)
+	assert.equal(thumb_wait_ms("soon"), 2000)
 	// Never quicker than a second, never longer than twenty
-	assert.equal(thumb_wait_ms("0.2", 1), 1000)
-	assert.equal(thumb_wait_ms("2", 6), 20_000)
+	assert.equal(thumb_wait_ms("0.2"), 1000)
+	assert.equal(thumb_wait_ms("600"), 20_000)
+})
+
+// ── the ask's size: the cell's own box, on the planner's ladder ──────────
+
+/** One grid cell's box, as `Thumb` measures it: `w`×`h` CSS px at `dpr`.
+ * The need is the side of the square with the box's own area (the door's
+ * `max` is an area bound: `plan::Max::Area`), the rung is the biggest
+ * planner rung at or below it, capped at the door's own `THUMB_MAX`. */
+test("a cell asks the rung its box lands on, never the door's 500 default", () => {
+	const b3 = "ab".repeat(32)
+	// A phone flow cell, retina: √(170²) × 2 = 340 → 250 (half the old 500²)
+	assert.equal(thumb_need(170, 170, 2), 340)
+	assert.equal(thumb_max(170, 170, 2), 250)
+	assert.equal(
+		thumb_href({ blake3: b3 }, thumb_max(170, 170, 2)),
+		`/kurji/blob/${b3}/thumb?max=250`
+	)
+	// A desktop row: 270 × 2 = 540 → 500, the gallery's own rung
+	assert.equal(thumb_max(270, 270, 2), 500)
+	// The largest legal cell (a wide record, ~800×330): held at the cap
+	assert.equal(thumb_max(800, 330, 2), THUMB_MAX)
+	// The field's own cells: the smallest rung, which is `THUMB_SMALL`
+	assert.equal(thumb_max(46, 46, 2), THUMB_SMALL)
+	// A non-retina screen asks the smaller rung, never a bigger one
+	assert.equal(thumb_max(170, 170, 1), 125)
+	assert.equal(thumb_max(270, 270, 1), 250)
+	// Ratio is the door's: a 2.5:1 cell is its own area, not its width
+	assert.equal(thumb_max(250, 100, 2), 250)
+	// Density above 2 is clamped (the rungs cannot tell), and a degenerate
+	// box never goes below the smallest rung the door makes
+	assert.equal(thumb_max(100, 100, 4), thumb_max(100, 100, 2))
+	assert.equal(thumb_max(0, 0, 0), THUMB_SMALL)
+})
+
+// ── the probe: 200 / 202 / 204 / 404, each said plainly ─────────────────
+
+/** The door's own answers, one after another (`202` repeats when the queue
+ * runs out), and the hrefs the probe fetched. */
+const door = (answers) => {
+	const seen = []
+	const fetch_impl = async (href) => {
+		const a = answers.shift() ?? { status: 202, retry: "2" }
+		seen.push(href)
+		return {
+			status: a.status,
+			ok: a.status >= 200 && a.status < 300,
+			headers: {
+				get: (h) => (h.toLowerCase() === "retry-after" ? (a.retry ?? null) : null),
+			},
+			blob: async () => a.body ?? {},
+		}
+	}
+	return { fetch_impl, seen }
+}
+
+test("the door's Retry-After is honoured exactly — the wait is the door's, not a backoff", async () => {
+	const { fetch_impl, seen } = door([
+		{ status: 202, retry: "2" },
+		{ status: 202, retry: "7" },
+		{ status: 200, body: "the bytes" },
+	])
+	const waits = []
+	const said = await thumb_probe("/kurji/blob/abc/thumb?max=250", {
+		fetch: fetch_impl,
+		sleep: (ms) => (waits.push(ms), Promise.resolve()),
+	})
+	assert.equal(said.said, "ready")
+	assert.equal(said.blob, "the bytes")
+	// The door's own numbers, nothing doubled or grown
+	assert.deepEqual(waits, [2000, 7000])
+	assert.equal(seen.length, 3)
+})
+
+test("a 202 says the cell is coming, and the probe says it out loud", async () => {
+	const { fetch_impl } = door([{ status: 202, retry: "2" }, { status: 200, body: {} }])
+	const states = []
+	await thumb_probe("x", {
+		fetch: fetch_impl,
+		sleep: async () => {},
+		on_state: (s) => states.push(s),
+	})
+	assert.deepEqual(states, ["deriving"], "the wait is visible from the first 202")
+})
+
+test("204 is no thumb, 404 is a gone file, a refusal is a refusal", async () => {
+	const answer = (status) => door([{ status }])
+	assert.equal(
+		(await thumb_probe("x", { fetch: answer(204).fetch_impl })).said,
+		"none",
+		"a real 204 is final: show the glyph"
+	)
+	assert.equal(
+		(await thumb_probe("x", { fetch: answer(404).fetch_impl })).said,
+		"gone",
+		"a 404 is the file's absence, not a wait"
+	)
+	assert.equal(
+		(await thumb_probe("x", { fetch: answer(410).fetch_impl })).said,
+		"failed",
+		"anything else is a refusal the room can offer to retry"
+	)
+	assert.equal(
+		(await thumb_probe("x", {
+			fetch: async () => {
+				throw new Error("offline")
+			},
+		})).said,
+		"failed"
+	)
+})
+
+test("the probe is bounded in asks and in clock: a queue can never spin it", async () => {
+	let clock = 0
+	const { fetch_impl, seen } = door(
+		Array.from({ length: 500 }, () => ({ status: 202, retry: "1" }))
+	)
+	const said = await thumb_probe("x", {
+		fetch: fetch_impl,
+		sleep: (ms) => ((clock += ms), Promise.resolve()),
+		now: () => clock,
+	})
+	assert.equal(said.said, "waiting", "the cell keeps its glyph for now, claiming nothing")
+	assert.ok(seen.length <= THUMB_PROBES, `asks: ${seen.length}`)
+	assert.ok(clock <= THUMB_BUDGET_MS, `clock: ${clock}`)
+})
+
+test("a cell that left the document stops asking before the next probe", async () => {
+	let asked = 0
+	let live = true
+	const { fetch_impl } = door([{ status: 202, retry: "2" }, { status: 200, body: {} }])
+	const said = await thumb_probe("x", {
+		stop: () => !live,
+		fetch: async (href) => (asked++, live = false, fetch_impl(href)),
+		sleep: async () => {},
+	})
+	assert.equal(said.said, "waiting")
+	assert.equal(asked, 1, "no second ask for an element nobody can see")
+})
+
+test("the cell's gone is said in the room's words, never the door's number", () => {
+	// The sentence rides the cell's accessible label (and its tooltip); it is
+	// never painted — the 404 reads as the cell's own dimmed state.
+	assert.equal(THUMB_GONE, "This file is gone — it may have been moved or removed.")
+	assert.ok(!THUMB_GONE.includes("404"))
+})
+
+// ── the cell's own component: form, and no box of its own ───────────────
+
+const src_of = (f) => readFileSync(new URL(f, import.meta.url), "utf8")
+/** The template only — the scripts (module and instance) and the
+ * stylesheet out of the way. */
+const markup_of = (s) => {
+	const after_scripts = s.slice(s.lastIndexOf("</script>") + "</script>".length)
+	return after_scripts.split("<style>")[0]
+}
+
+test("the cell's picture renders no box of its own", () => {
+	const markup = markup_of(src_of("./Thumb.svelte"))
+	const tags = [...markup.matchAll(/<([a-z][a-z0-9-]*)/gi)].map((m) => m[1])
+	assert.deepEqual(
+		[...new Set(tags)],
+		["img"],
+		`a cell buys no wrapper, no per-cell <svg>, no text node: ${tags.join(", ")}`
+	)
+	assert.equal(tags.length, 1, "and at most one of them")
+	assert.match(markup, /alt=""/, "the picture's alt is empty by construction")
+	assert.ok(!/thumb_href/.test(markup), "the door's URL never reaches an element")
+})
+
+test("the placeholder states are the cell's existing paint: pseudo-elements and tone", () => {
+	const room = src_of("./Room.svelte")
+	// The arriving state is the house's sweep, drawn by the near wrapper's
+	// existing box — no node is added for it
+	assert.match(room, /\.thumb-coming :global\(\.near\.ask\)::before/)
+	assert.match(room, /animation: sweep 1\.6s ease-in-out infinite/)
+	// Compositor-only: the sweep moves by transform, never width/height/filter
+	assert.match(room, /@keyframes sweep \{\s*to \{\s*transform: translateX\(100%\);\s*\}/)
+	assert.match(room, /prefers-reduced-motion: reduce/)
+	// Terminal is tone, not motion: the still glyph (204) has no rule at all,
+	// the 404 empties the cell, a refusal shades it
+	assert.match(room, /\.thumb-gone :global\(\.near\.ask\)::after/)
+	assert.match(room, /\.thumb-failed :global\(\.near\.ask\)::after/)
+	// …and only a cell the observer opened animates (`Near`'s latch)
+	const near = src_of("./Near.svelte")
+	assert.match(near, /class:ask=\{near\}/, "the latch is the animation's gate")
+	assert.match(near, /role=\{said \? "img" : undefined\}/, "the picture box has a name")
+})
+
+test("Room's attic wing asks through Thumb, and no bare <img> can fail on screen", () => {
+	const room = src_of("./Room.svelte")
+	assert.match(room, /<Thumb \{box\} b3=\{item\.fact\.b3\} on:state=\{on_thumb_state\} \/>/)
+	assert.match(room, /<Near said=\{picture_said\(item\.fact\)\} let:box>/)
+	assert.ok(!room.includes("t-thumb"), "the bare img.t-thumb is gone")
+	assert.ok(!/src=\{thumb_href/.test(room), "and so is room-held door URL")
+})
+
+test("a grid's placeholder is wordless; the field's is the still glyph", () => {
+	const media = src_of("./Media.svelte")
+	assert.ok(
+		!/deriving…/.test(markup_of(media)),
+		"a grid cell's wait is the sweep, not a word"
+	)
+	assert.match(media, /class:sweep=\{g \? wait === "deriving" : wait === "quiet"\}/)
+	// Hundreds of 34–46px cells: no animation at all there
+	assert.match(media, /:global\(\.field\) \.place\.grid\.sweep::before \{\s*animation: none;/)
+})
+
+test("Thumb and Room still compile", () => {
+	for (const f of ["./Thumb.svelte", "./Room.svelte", "./Near.svelte", "./Media.svelte"]) {
+		const { warnings } = compile(src_of(f), { generate: "dom", filename: f })
+		assert.ok(
+			!warnings.some((w) => w.code === "unused-export-let"),
+			`${f}: ${warnings.map((w) => w.message).join("; ")}`
+		)
+	}
 })
 
 test("a failed walk says why, and only a refusal gets a retry", () => {

@@ -64,7 +64,7 @@ use plan::{Line, Photo, Plan};
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinSet;
 
-use crate::{atomic, fmt, hashing, manifest, paths, receipt, rules, session, walk};
+use crate::{atomic, fmt, hashing, manifest, paths, receipt, rules, send, session, walk};
 
 // ── the manifest ────────────────────────────────────────────────────────
 
@@ -698,6 +698,12 @@ pub fn run(data: &Path, dir: &Path) -> i32 {
 			fmt::count(carried.dated)
 		);
 	}
+	// The import reached its end — refusals included. A `Stop::SignedOut` or
+	// a `Stop::Wire` stopped it mid-run: nothing is said, and the box's own
+	// lease converging to `stopped` is the honest word then.
+	if carried.stopped.is_none() {
+		send::announce_end(&cfg, Some(&token), &run);
+	}
 	match carried.stopped {
 		// Nobody is signed in here any more. Every remaining photo would
 		// answer the same, so the run stopped instead of carrying them all
@@ -927,6 +933,9 @@ mod tests {
 						.collect();
 					(200, serde_json::json!({ "missing": missing }).to_string())
 				},
+				// The box's run's-end door: the cheapest ask there is, and a
+				// no-op however often it's made
+				("POST", "/kurji/ingest/end") => (200, "{}".into()),
 				("POST", "/kurji/kurji") => {
 					match self.mood {
 						Mood::SignedOut => {
@@ -1235,8 +1244,8 @@ mod tests {
 		assert_eq!(run(&data, &fixture()), 0, "the second run finishes clean");
 		assert_eq!(
 			node.asks()[first..],
-			["POST /kurji/ingest/have"],
-			"the have-check, and not one byte after it"
+			["POST /kurji/ingest/have", "POST /kurji/ingest/end"],
+			"the have-check and the run's end, and not one byte after them"
 		);
 		assert_eq!(
 			node.records().len(),

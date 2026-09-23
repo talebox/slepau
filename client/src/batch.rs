@@ -14,6 +14,10 @@
 //!   node's acked offset (a 409 answers where to pick up).
 //! - `tree` — the manifest's entries upserted under `hosts/<host>/…`,
 //!   ≤[`MAX_HASHES`] per call.
+//! - `end` — the run's end, announced ([`END`]): one cheap `POST` with
+//!   the run's `X-Batch` and an empty body. Best-effort by design — a
+//!   lost end costs the box time, never truth (its own lease converges to
+//!   `stopped`), and a duplicate is a no-op.
 //!
 //! The splitting ([`split`]) and framing ([`multipart`]) are pure and
 //! tested here without a server; the senders retry on [`RetryPolicy`]'s
@@ -42,6 +46,14 @@ pub const BLOBS: &str = "/kurji/ingest/blobs";
 /// One blob in slices: `POST {BLOB}/<hash>?size=…&offset=…`, raw bytes
 pub const BLOB: &str = "/kurji/ingest/blob";
 pub const TREE: &str = "/kurji/ingest/tree";
+/// The run's end, said to the box: `POST {END}` with the run's
+/// [`X_BATCH`] and an empty body. The cheap accelerator that lets the box
+/// call a finished run `sent` now instead of after its quiet window —
+/// **safe to lose** (the box's own lease converges to `stopped`) and
+/// **safe to duplicate** (a duplicate is a no-op). A receipt that landed
+/// outranks it, and a later call of the run re-opens it — so an end must
+/// be the run's last call.
+pub const END: &str = "/kurji/ingest/end";
 
 /// Blob bytes per request. Parts add ~150 bytes of framing each, so even
 /// a full request stays well under nginx's 200M body cap.
@@ -482,16 +494,21 @@ pub(crate) mod wire {
 	/// minutes under a home ingest while moving almost nothing of its own.
 	/// The door is busy, not silent. [`conn::upload_timeout`] is calibrated
 	/// to the bytes the *client* carries, which is not the work this lane
-	/// does, so every door on it — `have`, `tree`, the batch and the sliced
-	/// lane — takes the larger of the two. Every other door keeps the size
-	/// formula, where a stall is a stall and the retry ladder should have it.
+	/// does, so every door on it — `have`, `tree`, the batch, the sliced
+	/// lane and the run's own end — takes the larger of the two. Every other
+	/// door keeps the size formula, where a stall is a stall and the retry
+	/// ladder should have it.
 	const INGEST_PATIENCE: Duration = Duration::from_secs(5 * 60);
 
 	/// One request's patience, in one place: the size-scaled formula, floored
 	/// for the ingest lane that seals before it answers.
 	fn patience_for(endpoint: &str, len: usize) -> Duration {
 		let scaled = conn::upload_timeout(len);
-		if endpoint == HAVE || endpoint == TREE || endpoint.starts_with(BLOB) {
+		if endpoint == HAVE
+			|| endpoint == TREE
+			|| endpoint == END
+			|| endpoint.starts_with(BLOB)
+		{
 			scaled.max(INGEST_PATIENCE)
 		} else {
 			scaled
@@ -889,6 +906,38 @@ pub(crate) mod wire {
 		Ok((created, updated))
 	}
 
+	/// Announces the run's end: `POST /kurji/ingest/end` with the run's
+	/// `X-Batch` and an empty body — the cheap accelerator that lets the box
+	/// say `sent` now instead of after its quiet window. Best-effort by
+	/// design: a lost end costs the box time, never truth (its own lease
+	/// converges to `stopped`), a duplicate is a no-op, and a receipt that
+	/// landed outranks both. `Run { id: None }` has nothing to announce and
+	/// sends no request at all.
+	pub async fn end(
+		cfg: &Config,
+		token: Option<&str>,
+		run: Run<'_>,
+	) -> Result<(), String> {
+		let stamp = stamp(run);
+		if stamp.is_empty() {
+			return Ok(());
+		}
+		let headers = stamped(&stamp);
+		call(
+			cfg,
+			"POST",
+			END,
+			token,
+			&headers,
+			"application/json",
+			conn::Body::Bytes(b""),
+			&RetryPolicy::default(),
+		)
+		.await
+		.map_err(|e| e.why)
+		.map(|_| ())
+	}
+
 	#[cfg(test)]
 	mod tests {
 		use std::{
@@ -909,6 +958,7 @@ pub(crate) mod wire {
 			assert_eq!(patience_for("/chunk/stream", 0), Duration::from_secs(30));
 			assert_eq!(patience_for(HAVE, 0), INGEST_PATIENCE);
 			assert_eq!(patience_for(TREE, 0), INGEST_PATIENCE);
+			assert_eq!(patience_for(END, 0), INGEST_PATIENCE);
 			assert_eq!(patience_for(BLOBS, 0), INGEST_PATIENCE);
 			assert_eq!(
 				patience_for(&format!("{BLOB}/abc?size=1"), 0),
@@ -1371,11 +1421,55 @@ pub(crate) mod wire {
 			let head = head_of(&asked);
 			assert!(!head.contains("X-Batch"), "{head}");
 		}
+
+		/// The run's end: one `POST /kurji/ingest/end`, the run's `X-Batch`
+		/// and an empty body — no plan headers, which are the plan's and not
+		/// the end's. A call that isn't a run has nothing to announce, so it
+		/// sends no request at all (the door would have to answer an ask
+		/// nobody made).
+		#[tokio::test]
+		async fn the_end_is_one_empty_post_and_a_non_run_says_nothing() {
+			let (cfg, asked) = script_door(vec![(200, r#"{}"#)]);
+			end(&cfg, Some("tok"), Run::of("ingest_t1h69s_theend"))
+				.await
+				.expect("the end is taken");
+			let asked = asked.mlock();
+			assert_eq!(asked.len(), 1, "exactly one request");
+			let (path, body, head) = &asked[0];
+			assert_eq!(path.as_str(), END);
+			assert!(
+				head.starts_with("POST /kurji/ingest/end HTTP/1.1\r\n"),
+				"{head}"
+			);
+			assert!(
+				head.contains("\r\nX-Batch: ingest_t1h69s_theend\r\n"),
+				"{head}"
+			);
+			assert!(!head.contains("X-Batch-Files"), "no plan on an end: {head}");
+			assert!(!head.contains("X-Batch-Bytes"), "no plan on an end: {head}");
+			assert!(
+				head.contains("\r\ncontent-length: 0\r\n"),
+				"an empty body, announced as such: {head}"
+			);
+			assert!(body.is_empty(), "nothing rode: {body:?}");
+
+			// A call that isn't a run: nothing to say, so no request at all.
+			// The one scripted answer stays unanswered — a request would
+			// appear in the door's record.
+			let (cfg, asked) = script_door(vec![(200, r#"{}"#)]);
+			end(&cfg, Some("tok"), Run::default())
+				.await
+				.expect("nothing to announce is not a failure");
+			assert!(
+				asked.mlock().is_empty(),
+				"a non-run's end is no request at all"
+			);
+		}
 	}
 }
 
 #[cfg(feature = "conn")]
-pub use wire::{have, send_blob_sliced, send_blobs, tree};
+pub use wire::{end, have, send_blob_sliced, send_blobs, tree};
 
 #[cfg(test)]
 mod tests {

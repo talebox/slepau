@@ -115,9 +115,18 @@ export const rejection_of = (reason, { retried = false } = {}) => {
  * `TypeError: can't access property "fields", draft is undefined`, thrown
  * out of the editor's own reactive seed (owner, 2026-09-23). A real draft
  * and a real id, or nothing.
+ *
+ * **The seed is a value of its own** (`snapshot_of`). `FieldEditor` aliases
+ * it as the `fields` its two `bind:value` controls write *in place*
+ * (`fields.body = this.value`), so a seed that were the draft's own object
+ * would let a keystroke into a freshly opened editor rewrite `draft$.fields`
+ * while the draft stands — the same trap `snapshot_of` closed in the editor
+ * (2026-09-24), one layer out. Nothing re-reads the draft today
+ * (`store.js`'s `draft_answered` retires it on the first view); the copy is
+ * what keeps that true.
  */
 export const seed_of = (draft, id) =>
-	draft && id != null && draft.id === id ? draft.fields : undefined
+	draft && id != null && draft.id === id ? snapshot_of(draft.fields) : undefined
 
 /** A parent chip's words: the id, and the title when some row has told us one */
 export const chip_label = (id, titles) => ({ id, title: titles?.get(id) ?? undefined })

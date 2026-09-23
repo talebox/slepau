@@ -114,8 +114,25 @@ test("a rejected save: a give-up goes again, a refusal stands", () => {
 })
 
 test("a note's own draft is the seed; another note's is not", () => {
-	const draft = { id: "babab_dabab", fields: { title: "T", body: "b", parents: [] } }
-	assert.deepEqual(seed_of(draft, "babab_dabab"), draft.fields)
+	const draft = {
+		id: "babab_dabab",
+		fields: { title: "T", body: "b", parents: ["losab_badub"] },
+	}
+	const seed = seed_of(draft, "babab_dabab")
+	assert.deepEqual(seed, draft.fields)
+	// **The seed is a copy, not the draft's own object.** `FieldEditor` aliases
+	// it (`export let fields = seed ?? …`) and its two editable controls are
+	// `bind:value`, an *in-place* write (`fields.body = this.value`): a seed
+	// that were `draft$.fields` itself would let one keystroke into a freshly
+	// opened editor rewrite the draft while it stands — the same trap
+	// `snapshot_of` closed in the editor, one layer out. Nothing re-reads the
+	// draft today; the copy is what keeps that true.
+	assert.notEqual(seed, draft.fields, "a value of its own")
+	seed.title = "T "
+	seed.body = "and a map"
+	seed.parents.push("kajad_dokot")
+	assert.deepEqual(draft.fields, { title: "T", body: "b", parents: ["losab_badub"] })
+	assert.notEqual(seed.parents, draft.fields.parents, "a copy all the way down")
 	// `Edit.svelte`'s gate is `value || view || seed`: a draft for a different
 	// id must not open this note on someone else's words
 	assert.equal(seed_of(draft, "kajad_dokot"), undefined)

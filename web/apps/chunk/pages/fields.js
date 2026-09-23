@@ -25,6 +25,29 @@ export const fields_of = (view) => ({
 	parents: parents_of(view),
 })
 
+/**
+ * **A copy of the fields, for the one thing that must never move.** The
+ * editor's two editable controls are `bind:value`, which Svelte compiles into
+ * an *in-place* write (`fields.body = this.value`) — so the object the editor
+ * holds is the live one, and "what the server last confirmed" has to be a
+ * value of its own. A confirmation that aliased the fields would mutate with
+ * the next keystroke, and `dirty()` — a value comparison — would read the
+ * typing and the confirmation as the same fields and send nothing at all
+ * (2026-09-24: `bind:value` landed over snapshots that assumed the whole
+ * object was assigned, and no save reached the door).
+ *
+ * The three keys and their normalization mirror `fields_of`, with one
+ * difference that is the whole point: `parents` is *copied*, never filtered
+ * or sorted. A snapshot that dropped an entry the live fields hold would
+ * leave `same_fields` false for good — an editor permanently dirty, saving
+ * on every keystroke.
+ */
+export const snapshot_of = (fields) => ({
+	title: String(fields?.title ?? ""),
+	body: typeof fields?.body === "string" ? fields.body : "",
+	parents: [...(Array.isArray(fields?.parents) ? fields.parents : [])],
+})
+
 /** Are these the same fields, in the same order? (Parents are text order.) */
 export const same_fields = (a, b) =>
 	!!a &&

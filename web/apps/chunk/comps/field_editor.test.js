@@ -33,12 +33,35 @@
  *
  * `node --test apps/chunk/comps/field_editor.test.js` — test 2 was the red
  * pin; it and its neighbours are green with the fix.
+ *
+ * ## The lane that can type (2026-09-24)
+ *
+ * SSR renders no control to type into, and the repo has no DOM lane — which is
+ * why CH-4's `bind:value` was pinned as a compiled *shape* while the save it
+ * feeds was pinned nowhere. That was the hole the owner fell into: the binding
+ * writes `fields.body = this.value` **in place**, and every snapshot the editor
+ * kept (`saved = fields`) aliased the live object. After a note opened,
+ * `saved === fields`, so one keystroke mutated the confirmation along with the
+ * fields, `dirty()` (a value comparison) stayed false, and `save()` returned at
+ * its own gate. Nothing was ever sent — neither by the debounced autosave nor
+ * by `flush()`. The preview still followed (Svelte invalidates an object even
+ * when its identity hasn't changed), so it *looked* like it worked.
+ *
+ * So this file brings the smallest DOM that can type: the same component
+ * compiled `generate: "dom"`, mounted on a few nodes that implement exactly
+ * what `svelte/internal` calls (`createElement`, `createTextNode`,
+ * `appendChild`, `insertBefore`, `setAttribute`, `addEventListener`).
+ * `Fake_node.type()` is the keystroke: by the time an `input` event fires, the
+ * browser has already put the character in the control's `value`, and Svelte's
+ * own binding handler reads it off `this.value` — so the write comes first,
+ * then every handler the component registered, in order.
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { registerHooks } from "node:module"
 import { readFileSync, existsSync } from "node:fs"
 import { compile } from "svelte/compiler"
+import { bind } from "svelte/internal"
 
 const root = new URL("../../../", import.meta.url) // web/
 const aliases = {
@@ -65,6 +88,8 @@ const with_extension = (href) => {
 globalThis.__field_editor_views = new Map()
 /** The ids the editor retired a draft for (`store.js`'s `draft_answered`) */
 globalThis.__field_editor_answered = []
+/** Every write the editor has handed the fake box (`db.send_promise`) */
+globalThis.__field_editor_sends = []
 
 /**
  * `FieldEditor`'s two seams: `../store` (a socket, a bridge, an island's
@@ -89,6 +114,13 @@ export const db = {
 		}
 	},
 	maybe_request_update() {},
+	// The door a save goes through. The shape is the real db's — one
+	// argument, a resource and a value — and the call is recorded, because
+	// "did a keystroke reach the box" is the question no render can answer.
+	send_promise(args) {
+		globalThis.__field_editor_sends.push(args)
+		return Promise.resolve(["ok"])
+	},
 	status: 0,
 }
 export const actions = { chunks: { search: () => Promise.resolve([]) } }
@@ -110,17 +142,23 @@ registerHooks({
 		return next(spec, ctx)
 	},
 	load(url, ctx, next) {
-		if (!url.endsWith(".svelte")) return next(url, ctx)
-		const source = readFileSync(new URL(url), "utf8")
+		const file = new URL(url)
+		if (!file.pathname.endsWith(".svelte")) return next(url, ctx)
+		file.search = ""
+		const source = readFileSync(file, "utf8")
 		const { js } = compile(source, {
-			filename: new URL(url).pathname,
-			generate: "ssr",
+			filename: file.pathname,
+			// `./FieldEditor.svelte?dom` is the same component for the DOM:
+			// a query keeps the two compiles apart in the module cache while
+			// still resolving `../store` and the aliases against the real file.
+			generate: new URL(url).searchParams.has("dom") ? "dom" : "ssr",
 		})
 		return { format: "module", source: js.code, shortCircuit: true }
 	},
 })
 
 const FieldEditor = (await import("./FieldEditor.svelte")).default
+const FieldEditor_dom = (await import("./FieldEditor.svelte?dom")).default
 
 /** The note the owner wrote in the raw editor, as the box holds it */
 const ID = "riguh_habuf"
@@ -207,4 +245,226 @@ test("both editable controls are bound, not written back by hand", () => {
 	assert.match(js.code, /set_input_value\(input, \/\*fields\*\/ ctx\[\d+\]\.title\)/)
 	assert.match(js.code, /set_input_value\(textarea, \/\*fields\*\/ ctx\[\d+\]\.body\)/)
 	assert.match(js.code, /fields\.body = this\.value/)
+})
+
+// ── the lane that can type ───────────────────────────────────────────────
+/**
+ * **A node with just enough Node in it.** `svelte/internal`'s DOM runtime
+ * asks the document for elements and text, inserts them, sets attributes and
+ * registers listeners; the compiler's `p()` asks for the same again. That is
+ * the whole list, which is why this can live here instead of behind a
+ * dependency the repo does not have (`docs/app_testing.md`'s lane 3 is still
+ * a plan, and no DOM shim is installed).
+ */
+class Fake_node {
+	constructor(document, tag) {
+		this.ownerDocument = document
+		this.tag = tag
+		this.childNodes = []
+		this.parentNode = null
+		this.attributes = {}
+		this.listeners = new Map()
+		// `set_data` writes `data` on a text node, `set_input_value` writes
+		// `value` on a control, `append_styles` writes `textContent` on a
+		// style — plain properties, like the element API they stand for.
+		this.data = ""
+		this.value = ""
+		this.textContent = ""
+	}
+	appendChild(node) {
+		node.parentNode = this
+		this.childNodes.push(node)
+		return node
+	}
+	insertBefore(node, anchor) {
+		const at = anchor ? this.childNodes.indexOf(anchor) : -1
+		if (at === -1) return this.appendChild(node)
+		node.parentNode = this
+		this.childNodes.splice(at, 0, node)
+		return node
+	}
+	removeChild(node) {
+		const at = this.childNodes.indexOf(node)
+		if (at !== -1) this.childNodes.splice(at, 1)
+		node.parentNode = null
+		return node
+	}
+	getAttribute(name) {
+		return name in this.attributes ? this.attributes[name] : null
+	}
+	setAttribute(name, value) {
+		this.attributes[name] = String(value)
+	}
+	removeAttribute(name) {
+		delete this.attributes[name]
+	}
+	addEventListener(type, handler) {
+		if (!this.listeners.has(type)) this.listeners.set(type, [])
+		this.listeners.get(type).push(handler)
+	}
+	removeEventListener(type, handler) {
+		const list = this.listeners.get(type) ?? []
+		const at = list.indexOf(handler)
+		if (at !== -1) list.splice(at, 1)
+	}
+	/** This node and everything under it, in document order */
+	nodes(out = []) {
+		out.push(this)
+		for (const child of this.childNodes) child.nodes(out)
+		return out
+	}
+	/**
+	 * **A keystroke.** What a browser has already done by the time an `input`
+	 * event fires: the control holds the new text, and the listener Svelte
+	 * compiled for the binding reads it off `this.value`. So the write comes
+	 * first, then every handler registered for `input`, in the order they were
+	 * registered — the binding's own, then `on:input={touched}`.
+	 */
+	type(value) {
+		this.value = value
+		for (const handler of this.listeners.get("input") ?? [])
+			handler.call(this, { type: "input", target: this, currentTarget: this })
+	}
+}
+
+/** A document: a `head` to hang styles off, and nothing else a page has */
+const fake_document = () => {
+	const document = {
+		head: undefined,
+		createElement: (tag) => new Fake_node(document, tag),
+		createTextNode: (data) => {
+			const node = new Fake_node(document, "#text")
+			node.data = String(data)
+			return node
+		},
+		// `append_styles` asks the root for the sheet it already has. Nothing
+		// here has one, which is the same as a first mount every time.
+		getElementById: () => undefined,
+	}
+	document.head = new Fake_node(document, "head")
+	return document
+}
+
+/** Mount the real component over that document, and hand back its controls */
+const mount = (props) => {
+	const document = fake_document()
+	globalThis.document = document
+	const target = new Fake_node(document, "body")
+	const component = new FieldEditor_dom({ target, props })
+	return {
+		component,
+		control: (tag) => target.nodes().find((node) => node.tag === tag),
+	}
+}
+
+/**
+ * The autosave is debounced (`AUTOSAVE_MS`, 500 ms — `FieldEditor.svelte`), so
+ * a keystroke reaches the door a beat later. Watched for rather than guessed:
+ * the wait ends the moment the write is there, and a write that never comes
+ * times out into a legible failure instead of a hang.
+ */
+const sends_within = async (n, ms = 3000) => {
+	const until = Date.now() + ms
+	while (globalThis.__field_editor_sends.length < n && Date.now() < until)
+		await new Promise((resume) => setTimeout(resume, 25))
+	return globalThis.__field_editor_sends
+}
+
+test("an in-place write still tells the parent bound to the fields", () => {
+	// **Why the regression was invisible.** `Edit.svelte:706` binds
+	// `bind:fields` — `bind(FieldEditor, "fields", …)` — and its preview
+	// reads what it holds (`fields?.title`, `fields?.body`, `:170`). Svelte's
+	// `safe_not_equal` calls an object changed even when it is the *same*
+	// object (`svelte/internal/utils.js`), so the binding's own write
+	// (`fields.body = this.value`) invalidates `fields` and the preview
+	// follows the typing: it looks like everything works, while `dirty()` — a
+	// value comparison — sees nothing. Pinned because losing this silently is
+	// CH-2 over again (a frozen right pane while the editor types).
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	const { component, control } = mount({ id: ID })
+	const seen = []
+	bind(component, "fields", (value) => seen.push(value))
+	assert.equal(seen.length, 1, "bind() hands the parent the value it holds")
+	control("textarea").type("typed")
+	assert.equal(seen.length, 2, "and the in-place write still notifies it")
+	// That keystroke armed the autosave. Save it here and now (`flush`), so
+	// the debounced one half a second later finds nothing dirty and no write
+	// from this component can land in a later test's window.
+	component.flush()
+	component.$destroy()
+})
+
+test("a keystroke is dirty: the save reaches the door", async () => {
+	// The owner's report in one line: "writing here doesn't actually change the
+	// note". The preview followed the typing (Svelte invalidates an object the
+	// binding writes into), so nothing *looked* broken — but `saved` aliased
+	// `fields`, `dirty()` compared the object with itself, and `save()`
+	// returned at its own gate before a write was ever assembled. This is the
+	// assertion that was missing: not the shape of the binding (the test above
+	// holds that), but that a person's keystroke makes the editor dirty and a
+	// save leaves the editor.
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	globalThis.__field_editor_sends = []
+	const { component, control } = mount({ id: ID })
+
+	const title = control("input")
+	const body = control("textarea")
+	assert.ok(title && body, "both editable controls are mounted")
+	// Sanity, and what makes the rest a *save* pin: the editor opened on the
+	// box's fields, so what follows is a keystroke over a note that is here.
+	assert.equal(title.value, "New Chunk")
+	assert.equal(body.value, WORDS)
+
+	title.type("New Chunk, renamed")
+	body.type(`${WORDS} And one more thing.`)
+
+	const sends = await sends_within(1)
+	assert.equal(
+		sends.length,
+		1,
+		"one keystroke must dirty the editor: half a second later the autosave sends",
+	)
+	assert.equal(sends[0].resource, `chunks/${ID}/patch`)
+	assert.deepEqual(JSON.parse(sends[0].value), {
+		title: "New Chunk, renamed",
+		body: `${WORDS} And one more thing.`,
+		parents: [],
+		// The version the fields were read at, so this lands as an edit of the
+		// note the box answered with — not as a second note.
+		base: "8811",
+	})
+
+	component.$destroy()
+})
+
+test("a keystroke after a confirmed save is dirty again", async () => {
+	// The other half of the same mechanism, in the flow a person actually
+	// writes in: type, wait for the save, type again. `saved = sent` on
+	// success has to confirm a *snapshot* — if it confirmed the live object
+	// (the pre-fix shape), the next keystroke would mutate the confirmation
+	// too, and the second thought would never be sent.
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	globalThis.__field_editor_sends = []
+	const { component, control } = mount({ id: ID })
+	const body = control("textarea")
+
+	body.type("pack socks")
+	const first = await sends_within(1)
+	assert.equal(first.length, 1, "the first keystroke is saved")
+
+	// The reply has landed (`saved = sent`, `typed = false`): nothing is owed,
+	// so nothing more is sent.
+	await new Promise((resume) => setTimeout(resume, 100))
+	assert.equal(
+		globalThis.__field_editor_sends.length,
+		1,
+		"a confirmed save is not saved again",
+	)
+
+	body.type("pack socks\nand a map")
+	const sends = await sends_within(2)
+	assert.equal(sends.length, 2, "the second keystroke is dirty again")
+	assert.equal(JSON.parse(sends[1].value).body, "pack socks\nand a map")
+
+	component.$destroy()
 })

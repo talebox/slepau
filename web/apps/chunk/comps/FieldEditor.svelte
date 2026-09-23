@@ -25,6 +25,7 @@
 		patch_of,
 		rejection_of,
 		same_fields,
+		snapshot_of,
 		titles_of,
 	} from "../pages/fields.js";
 
@@ -41,9 +42,12 @@
 	 * preview binds them: a `bind:` to a name the child never exports is a
 	 * silent no-op, and that is exactly why the right pane never followed the
 	 * editor (the 2026-09-23 audit, CH-2). Its edits assign a whole new object
-	 * (or go through a `bind:`, which invalidates the variable for the parent
-	 * bound to it) — never a bare field write, which would move the object
-	 * without telling the parent that reads it.
+	 * or write through a `bind:` — and a `bind:value` writes *in place*
+	 * (`fields.body = this.value`), which still invalidates the object for the
+	 * parent bound to it (`svelte/internal`'s `safe_not_equal` calls any
+	 * object changed, `field_editor.test.js`). Which is exactly why a snapshot
+	 * of these fields is a copy and never the live object
+	 * (`pages/fields.js`'s `snapshot_of`).
 	 */
 	export let fields = seed ?? { title: "", body: "", parents: [] };
 
@@ -61,8 +65,17 @@
 	$: around$ = id ? db.subscribeTo(CHUNK.view_graph(id)) : undefined;
 	$: around = id ? descendants_of($around$) : [];
 
-	/** What the server last confirmed: what a save is compared against */
-	let saved = fields;
+	/**
+	 * What the server last confirmed: what a save is compared against, kept as
+	 * a **snapshot**, never the live object. Both editable controls are
+	 * `bind:value`, which Svelte compiles into an in-place write (CH-4), so an
+	 * alias here would mutate with the very next keystroke: `dirty()` would
+	 * compare the fields with themselves and no save would ever leave the
+	 * editor (2026-09-24). A create's seed is already confirmed — its patch
+	 * went out in `actions.chunks.new` — and the snapshot holds the same
+	 * *value*, so `dirty()` still opens clean on it.
+	 */
+	let saved = snapshot_of(fields);
 	/** The version those fields were read at — the base a patch carries */
 	let base = undefined;
 	/** The version the box has already shown us, so an echo isn't a move */
@@ -95,7 +108,7 @@
 				opened = hash;
 				base = hash;
 				fields = fields_of(view);
-				saved = fields;
+				saved = snapshot_of(fields);
 			}
 		} else if (!base && hash) {
 			// A create the box has just answered for: the writer's words stay
@@ -198,7 +211,12 @@
 	 */
 	function save(on_success) {
 		if (!id || !dirty()) return on_success?.();
-		const sent = fields;
+		// A snapshot, for two reasons: a keystroke during the flight must not
+		// rewrite what was sent (the reread below compares the box's answer
+		// against `sent`), and the confirmation that lands on success is this
+		// same object — a confirmation that still aliased the fields would
+		// swallow the next keystroke too.
+		const sent = snapshot_of(fields);
 		const patch = patch_of(sent, base);
 		setStatus(
 			report(

@@ -17,6 +17,7 @@ import {
 	row_title,
 	same_fields,
 	seed_of,
+	snapshot_of,
 	titles_of,
 } from "./fields.js"
 
@@ -46,6 +47,30 @@ test("the same fields are the same fields, order included", () => {
 	assert.ok(!same_fields(a, fields_of(view("T ", "b", ["x", "y"]))))
 	assert.ok(!same_fields(a, fields_of(view("T", "b\n", ["x", "y"]))))
 	assert.ok(!same_fields(undefined, a))
+})
+
+test("a snapshot is a value: a keystroke must not move it", () => {
+	const live = fields_of(view("Trip", "pack socks\n", ["babab_dabab"]))
+	const snapshot = snapshot_of(live)
+	// The editor's two editable controls are `bind:value`, which Svelte
+	// compiles into an in-place write (`fields.body = this.value` — the audit's
+	// CH-4), so the object an editor holds *is* the live one. A "what the
+	// server last confirmed" that aliased it would move with the next
+	// keystroke, and `dirty()` — the value comparison above — would never see
+	// one: it would compare the fields with themselves and send nothing.
+	live.title = "Trip "
+	live.body = "pack socks\nand a map"
+	live.parents.push("kajad_dokot")
+	assert.deepEqual(snapshot, {
+		title: "Trip",
+		body: "pack socks\n",
+		parents: ["babab_dabab"],
+	})
+	assert.ok(!same_fields(live, snapshot), "a keystroke makes the editor dirty")
+	// A copy all the way down: the array is the snapshot's own
+	assert.notEqual(snapshot.parents, live.parents)
+	// Absent fields normalize like `fields_of`'s
+	assert.deepEqual(snapshot_of(undefined), { title: "", body: "", parents: [] })
 })
 
 test("a patch carries every field, and the base only when there is one", () => {

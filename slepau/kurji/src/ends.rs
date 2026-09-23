@@ -36,7 +36,7 @@ use crate::db::{
 	probe, taken,
 	task::Task,
 	version::{ReadResolved, Version, VersionReference},
-	wait::{self, Unbuilt, Wait, Waited},
+	wait::{self, Unbuilt, Waited},
 };
 
 /// The header that hands a resolved file to nginx's `sendfile()`.

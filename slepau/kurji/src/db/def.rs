@@ -15,8 +15,8 @@ use pool::Pool;
 use serde::{Deserialize, Serialize};
 
 use super::{
-	Arrived, Breakdown, ClaimSource, DB, DEFAULT_VERSION, INITIAL_VERSIONS, MachineUse,
-	Media, MediaId, MediaStats, PersonUse, VersionInfo, blobs, cache,
+	Breakdown, ClaimSource, DB, DEFAULT_VERSION, INITIAL_VERSIONS, MachineUse, Media,
+	MediaId, MediaStats, PersonUse, VersionInfo, blobs, cache,
 	oplog::Op,
 	plan::{self, Plan, VERSIONS_CAP},
 	probe::SourceKind,
@@ -931,16 +931,15 @@ impl DB {
 	/// ([`crate::socket::prewarm_page`]), not this flag. `shared` is a fact
 	/// of its own and never moves with it.
 	///
-	/// **The fence's write-time half of the promotion, too** (`docs/
-	/// kurji.md`'s write-semantics table): every current owner's "added by
-	/// hand" starter gets `id` fenced in (or out) right alongside the flag
-	/// — a hand promotion has somewhere to record itself that a
-	/// view-based renderer (a mount, a view's `/edge`) can see, not only
-	/// the legacy gallery predicate. `on_the_counter` itself still reads
-	/// `counted` (it's exercised as a bare-`Media`, DB-free predicate
-	/// elsewhere — see its own doc), so this keeps the two in step rather
-	/// than retiring one; ids `owner` no longer holds are skipped, same as
-	/// [`DB::resolve_view`]'s own guard.
+	/// **Nothing else moves, and deliberately no fence.** A view's
+	/// question reads the record's own `counted` — "added by hand" is
+	/// `Arrival(Drop) | Counted(true)` ([`DB::starter_set`]) — so the flip
+	/// is visible to every view-based renderer through the question itself.
+	/// Writing an entry into that starter's `fence.in_` used to stand in
+	/// for this, and it was a second, silent membership claim: a record
+	/// whose owner's question didn't answer for it kept showing up. The
+	/// fence is the person's hand-corrections to a question; the counter
+	/// flag is the record's, and it is the flag a view reads.
 	pub fn put_on_the_counter(
 		&mut self,
 		id: MediaId,
@@ -956,43 +955,6 @@ impl DB {
 			let mut rows = Rows::default();
 			rows.records_put.push(media.rlock().clone());
 			self.spine_commit(rows, vec![op], "", true);
-		}
-		for owner in self.owners_of(id) {
-			self.ensure_starters(&owner);
-			let Some(mut view) = self
-				.views
-				.values()
-				.find(|v| v.owner == owner && v.starter && v.name == "added by hand")
-				.cloned()
-			else {
-				continue;
-			};
-			let mut changed = false;
-			if counted {
-				if !view.fence.in_.contains(&id) {
-					view.fence.in_.push(id);
-					changed = true;
-				}
-				if view.fence.out.contains(&id) {
-					view.fence.out.retain(|x| *x != id);
-					changed = true;
-				}
-			} else {
-				if view.fence.in_.contains(&id) {
-					view.fence.in_.retain(|x| *x != id);
-					changed = true;
-				}
-				if views::Filter::Arrival(Arrived::Drop)
-					.matches_local(&media.rlock(), &views::Local::default())
-					&& !view.fence.out.contains(&id)
-				{
-					view.fence.out.push(id);
-					changed = true;
-				}
-			}
-			if changed {
-				self.persist_view(&view);
-			}
 		}
 		Ok(())
 	}

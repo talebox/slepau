@@ -1,8 +1,11 @@
 <script>
 	/**
 	 * **The field editor** (`docs/notes.md`, "The touch editor"): a title
-	 * input, parent chips, a plain body. `Edit.svelte` mounts it in place of
-	 * the raw textarea unless a setting says otherwise.
+	 * input, parent chips, and a body that takes emoji and media insertion
+	 * like the raw door always could (`typeout` below types into the body by
+	 * the raw editor's own rule). `Edit.svelte` mounts it in place of the raw
+	 * textarea — the door a phone always gets, and the default everywhere
+	 * else.
 	 *
 	 * It never assembles a value. A save sends the fields it holds and the
 	 * base they were read at (`pages/fields.js`), and the server splices them
@@ -18,6 +21,7 @@
 	import notifications from "@stores/notifications";
 	import { report } from "@stores/chrome";
 	import { setStatus } from "@stores/status";
+	import { splice_selection } from "../pages/editor.js";
 	import {
 		candidates,
 		descendants_of,
@@ -304,6 +308,63 @@
 		save(on_success);
 	}
 
+	// ── the imperative seams ───────────────────────────────────────────────
+	/** The body control — what the seams below read and write. */
+	let body_el;
+	/**
+	 * Has the writer ever focused the body? A textarea nobody has touched
+	 * reports its caret at 0, so a typeout with no writer's caret yet belongs
+	 * at the **end** of the body, where reading stopped, not at its start.
+	 */
+	let body_focused = false;
+
+	/** Where a typeout lands: the control's selection, once it has one */
+	const body_caret = (text) => {
+		const [s0, s1] = [body_el?.selectionStart ?? 0, body_el?.selectionEnd ?? 0];
+		return body_focused || s1 > s0 ? [s0, s1] : [text.length, text.length];
+	};
+
+	/**
+	 * **Type into the note's body** — the field door's `editor_typeout`
+	 * (`Edit.svelte`). The words land at the body's caret, the selection
+	 * replaced by the one shared rule (`pages/editor.js`'s
+	 * `splice_selection`), and the words that just landed come back selected —
+	 * exactly what the raw textarea's typeout leaves behind, so the two doors
+	 * are the same edit with a different caret. The control's value and
+	 * selection are written back, so Svelte's own update finds the value
+	 * already there (a textarea's setter ignores an equal value) and the
+	 * caret holds; the edit is marked dirty through `touched()`, so the
+	 * ordinary autosave sends it.
+	 *
+	 * This is not a proxy for the raw door: **the body is the note's body.**
+	 * `(image/<id>)`, `(video/<id>)` and `/kurji/<id>` are body text, and the
+	 * server splices the editor's fields into the note that is there — so an
+	 * emoji or an embed written here lands exactly where the raw textarea
+	 * would have put it. The syntax does not change.
+	 */
+	export function typeout(text) {
+		if (typeof text !== "string") return;
+		const body = String(fields.body ?? "");
+		const [next, caret] = splice_selection(body, body_caret(body), text);
+		fields = { ...fields, body: next };
+		if (body_el) {
+			body_el.value = next;
+			body_el.selectionStart = caret[0];
+			body_el.selectionEnd = caret[1];
+		}
+		touched();
+	}
+
+	/**
+	 * The body control's selection, or `null` when there is no body element.
+	 * `Edit.svelte`'s media door asks: one file over a selection becomes a
+	 * `/kurji/<id>` route, anything else lands as an embed.
+	 */
+	export function body_selection() {
+		if (!body_el) return null;
+		return [body_el.selectionStart ?? 0, body_el.selectionEnd ?? 0];
+	}
+
 	/** Put the caret where the question is, when the picker opens */
 	const focus = (node) => {
 		node.focus();
@@ -384,6 +445,8 @@
 		spellcheck="false"
 		autocapitalize="off"
 		autocorrect="off"
+		bind:this={body_el}
+		on:focus={() => (body_focused = true)}
 		bind:value={fields.body}
 		on:input={touched}
 	/>

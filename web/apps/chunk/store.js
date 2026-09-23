@@ -451,7 +451,10 @@ export const store = {
 			// chips and a body, saved as a patch. The textarea is the whole note
 			// with its block, and writing it is writing a value — the mount's
 			// own kind of edit, offered here because a laptop is not a phone.
-			// Toggled in place, like the other view knobs.
+			// Chosen in chunk's drawer, off the hot path — and a phone is never
+			// offered it at all: `Edit.svelte`'s `raw` is this setting *and* the
+			// pose (`&& !is_phone$`), so the door simply does not open there
+			// (owner's ruling, 2026-09-24).
 			raw_editor: false,
 		}
 		function get_settings() {

@@ -62,6 +62,7 @@ import { registerHooks } from "node:module"
 import { readFileSync, existsSync } from "node:fs"
 import { compile } from "svelte/compiler"
 import { bind } from "svelte/internal"
+import { tick } from "svelte"
 
 const root = new URL("../../../", import.meta.url) // web/
 const aliases = {
@@ -466,5 +467,136 @@ test("a keystroke after a confirmed save is dirty again", async () => {
 	assert.equal(sends.length, 2, "the second keystroke is dirty again")
 	assert.equal(JSON.parse(sends[1].value).body, "pack socks\nand a map")
 
+	component.$destroy()
+})
+
+// ── the doors that type for you (2026-09-24) ─────────────────────────────
+/**
+ * **An emoji or a media embed does not care which editor is open.**
+ * `Edit.svelte`'s `editor_typeout` routes to the raw textarea's caret, or to
+ * `FieldEditor.typeout` — the body's own caret, by the same one rule
+ * (`pages/editor.js`'s `splice_selection`, which `editor.test.js` holds by
+ * itself). These pin the field door's half: the words land where the caret
+ * was, a selection is replaced rather than appended to, the words that just
+ * landed come back *selected* (the raw `editor_typeout` grows the caret's
+ * end by the insert's length, and this is that same rule), an insert the
+ * writer never typed still dirties the editor, and the ordinary autosave
+ * carries the new body — which is the whole path `/kurji/<id>` and
+ * `(image/<id>)` take now, since the emoji and media buttons left
+ * `{#if raw}`.
+ *
+ * The caret itself has no lane here (fake nodes keep no browser cursor);
+ * what *is* pinned is that the control's value and the editor's fields agree
+ * after the write, and that Svelte's own `bind:value` update — which runs on
+ * the next tick — writes the same string back. A textarea's `value` setter
+ * does nothing when the value is equal (HTML spec), so the caret the write
+ * put back is not reset by the update; on a real browser that is the whole
+ * reason the write and the binding can coexist.
+ */
+
+/** The handler `on:focus` compiled into, as a browser would run it */
+const focus = (node) => {
+	for (const handler of node.listeners.get("focus") ?? [])
+		handler.call(node, { type: "focus", target: node, currentTarget: node })
+}
+
+/** The body control as a *focused* one, with its caret where a writer left it */
+const with_caret = (body, at) => {
+	body.selectionStart = at
+	body.selectionEnd = at
+	focus(body)
+	return body
+}
+
+test("a typeout lands at the body's caret and the autosave sends it", async () => {
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	globalThis.__field_editor_sends = []
+	const { component, control } = mount({ id: ID })
+	const body = with_caret(control("textarea"), 5) // just after "With "
+	const EMOJI = "😀"
+
+	component.typeout(EMOJI)
+
+	const expected = `${WORDS.slice(0, 5)}${EMOJI}${WORDS.slice(5)}`
+	assert.equal(body.value, expected, "the emoji is in the body, at the caret")
+	// The raw door's rule, kept: the insert is the selection afterwards.
+	assert.deepEqual(
+		[body.selectionStart, body.selectionEnd],
+		[5, 5 + EMOJI.length],
+		"the emoji comes back selected, as the raw textarea leaves it",
+	)
+
+	// Svelte's `bind:value` update runs on the next tick. It writes
+	// `fields.body` — the same string the write above already put there — so
+	// nothing moves.
+	await tick()
+	assert.equal(body.value, expected, "the binding's update leaves the write alone")
+	assert.deepEqual([body.selectionStart, body.selectionEnd], [5, 5 + EMOJI.length])
+
+	const sends = await sends_within(1)
+	assert.equal(sends.length, 1, "an insert is a keystroke: the autosave sends")
+	assert.equal(sends[0].resource, `chunks/${ID}/patch`)
+	assert.deepEqual(JSON.parse(sends[0].value), {
+		title: "New Chunk",
+		body: expected,
+		parents: [],
+		base: "8811",
+	})
+
+	component.$destroy()
+})
+
+test("a selection in the body is replaced, not appended to", async () => {
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	globalThis.__field_editor_sends = []
+	const { component, control } = mount({ id: ID })
+	const body = control("textarea")
+	// Where the writer dragged over "draft" — the one-file media rule turns
+	// a selection plus one file into `/kurji/<id>`, and either way the words
+	// go *in its place*.
+	const at = WORDS.indexOf("draft")
+	body.selectionStart = at
+	body.selectionEnd = at + "draft".length
+	focus(body)
+	const EMBED = "(image/abcd_efgh_ijkl_mnop)"
+
+	component.typeout(EMBED)
+
+	const expected = WORDS.replace("draft", EMBED)
+	assert.equal(body.value, expected, "the selection is gone, the embed is where it was")
+	assert.deepEqual([body.selectionStart, body.selectionEnd], [at, at + EMBED.length])
+
+	const sends = await sends_within(1)
+	assert.equal(JSON.parse(sends[0].value).body, expected)
+
+	component.$destroy()
+})
+
+test("a typeout before anyone has touched the body lands at its end", () => {
+	// A textarea nobody has focused reports its caret at 0; inserting an
+	// emoji at the *start* of a note the writer has not touched yet would be
+	// the wrong end of the sentence, so the end is the rule.
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	globalThis.__field_editor_sends = []
+	const { component, control } = mount({ id: ID })
+	const body = control("textarea")
+
+	component.typeout("🙂")
+
+	assert.equal(body.value, `${WORDS}🙂`)
+	assert.deepEqual([body.selectionStart, body.selectionEnd], [WORDS.length, WORDS.length + 2])
+	component.$destroy()
+})
+
+test("body_selection hands the media door the body's selection", () => {
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	const { component, control } = mount({ id: ID })
+	const body = control("textarea")
+	// Never focused: no selection, so the one-file rule takes the embed
+	// branch instead of the `/kurji/<id>` one.
+	assert.deepEqual(component.body_selection(), [0, 0])
+	body.selectionStart = 2
+	body.selectionEnd = 7
+	assert.deepEqual(component.body_selection(), [2, 7])
 	component.$destroy()
 })

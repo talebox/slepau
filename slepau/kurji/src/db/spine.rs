@@ -2505,7 +2505,7 @@ mod test {
 			.add(test_media(2, &vec![4u8, 5]), "bob".into())
 			.rlock()
 			.id;
-		old.put_on_the_counter(b, false).unwrap();
+		old.put_on_the_counter(b, false, "bob").unwrap();
 		old.set_claims(claim("babab_dabab"), [a].into());
 		let dir_id = old
 			.tree_mut()
@@ -2579,14 +2579,20 @@ mod test {
 			.rlock()
 			.id;
 		db.add_owner(a, "bob".into());
-		db.patch(a, Some("sunset.jpg".into()), Some(true), None)
+		db.patch(a, Some("sunset.jpg".into()), Some(true), None, "alice")
 			.unwrap();
 		// The hand-set date: told, then cleared back onto the ladder (the
 		// name rung, once the name carries one) — both ride the journal
-		db.patch(a, None, None, Some(taken::told(1_700_000_000)))
+		db.patch(a, None, None, Some(taken::told(1_700_000_000)), "alice")
 			.unwrap();
-		db.patch(a, Some("IMG-20190712-WA0001.jpg".into()), None, Some(None))
-			.unwrap();
+		db.patch(
+			a,
+			Some("IMG-20190712-WA0001.jpg".into()),
+			None,
+			Some(None),
+			"alice",
+		)
+		.unwrap();
 		assert_eq!(
 			db.get(a).unwrap().rlock().taken.map(|t| t.confidence),
 			Some(Confidence::Name)
@@ -2595,7 +2601,7 @@ mod test {
 			.add(test_media(2, &vec![4u8, 5]), "bob".into())
 			.rlock()
 			.id;
-		db.put_on_the_counter(b, false).unwrap();
+		db.put_on_the_counter(b, false, "bob").unwrap();
 		let base = db
 			.tree_mut()
 			.ensure_path(Tree::root(), ["hosts", "laptop", "docs"], "alice")
@@ -3131,6 +3137,389 @@ mod test {
 			marks.get("anna"),
 			3,
 			"the head's two facts, then the one this box committed"
+		);
+	}
+
+	// ── the names the fold drops (2026-09-23) ─────────────────────────
+
+	/// **Run A's shape**: records born under the person, their names patched
+	/// in the client's newest-first order. A record's birth and its name
+	/// must share one counter stream — both authored by the person — so the
+	/// fold keeps every name. Before the fix the name patches were authored
+	/// `""`, and the two counter streams crossed in the middle of the run:
+	/// every name below the crossing folded away. The run is a hundred and
+	/// twenty records rather than run A's thousand and eighty so the suite
+	/// pays seconds, not minutes: the crossing is the same shape, and
+	/// `the_run_a_shape_a_boot_repairs` replays the full thousand at once.
+	#[test]
+	fn every_name_survives_the_fold_after_a_newest_first_run() {
+		test_env::init();
+		let dir = tmp("run_a_names");
+		let mut db = DB::default();
+		adopt(&mut db, spine_at(&dir));
+		const N: u64 = 120;
+		for id in 1..=N {
+			db.add(test_media(id, &id.to_le_bytes().to_vec()), "rubend".into());
+		}
+		// The client sends newest first: the last record's name is written
+		// first, so the naming stream runs the other way across the adds.
+		for id in (1..=N).rev() {
+			db.patch_with(
+				id.into(),
+				Some(format!("file_{id}.jpg")),
+				None,
+				None,
+				false,
+				"rubend",
+			)
+			.unwrap();
+		}
+		db.persist_barrier();
+		let folded = db.spine().unwrap().fold();
+		let missing: Vec<u64> = folded
+			.media
+			.iter()
+			.filter(|m| m.name != format!("file_{}.jpg", m.id.inner()))
+			.map(|m| m.id.inner())
+			.collect();
+		assert!(
+			missing.is_empty(),
+			"{} of {N} names folded away; first missing: {:?}",
+			missing.len(),
+			missing.first()
+		);
+	}
+
+	/// **An old rename must not come back on a re-added record** — and
+	/// today it does: the rename rode the service's stream (`""`), whose
+	/// counters ran long enough to out-sort the record's own re-add. With
+	/// one stream the order is the person's: birth, rename, delete, re-add,
+	/// and the re-add states the record whole.
+	#[test]
+	fn an_old_rename_does_not_revive_on_a_readded_record() {
+		test_env::init();
+		let dir = tmp("readd_stale");
+		let mut db = DB::default();
+		adopt(&mut db, spine_at(&dir));
+		let id = db
+			.add(test_media(1, &vec![1, 2, 3]), "rubend".into())
+			.rlock()
+			.id;
+		// The rename and a few later ones: the stream that carries them is
+		// longer than the record's own, which is the shape that revived it.
+		for _ in 0..10 {
+			db.patch_with(id, Some("stale.jpg".into()), None, None, false, "rubend")
+				.unwrap();
+		}
+		db.del_named(id, "rubend").unwrap();
+		let again = db
+			.add(test_media(1, &vec![1, 2, 3]), "rubend".into())
+			.rlock()
+			.id;
+		assert_eq!(again, id, "the same bytes, the same record");
+		db.persist_barrier();
+		let folded = db.spine().unwrap().fold();
+		let name = folded
+			.media
+			.iter()
+			.find(|m| m.id == id)
+			.map(|m| m.name.clone());
+		assert_eq!(
+			name.as_deref(),
+			Some("file_1.bin"),
+			"the re-add's own name stands; the old rename must not revive"
+		);
+	}
+
+	/// **A rename after a re-add must land.** The person renamed the
+	/// freshly re-added record; with the rename authored by them it sits
+	/// above the re-add in their own stream and the fold keeps it. Today it
+	/// is authored `""` with a counter below the re-add and folds away.
+	#[test]
+	fn a_rename_after_a_readd_lands() {
+		test_env::init();
+		let dir = tmp("readd_rename");
+		let mut db = DB::default();
+		adopt(&mut db, spine_at(&dir));
+		let id = db
+			.add(test_media(1, &vec![1, 2, 3]), "rubend".into())
+			.rlock()
+			.id;
+		db.del_named(id, "rubend").unwrap();
+		let again = db
+			.add(test_media(1, &vec![1, 2, 3]), "rubend".into())
+			.rlock()
+			.id;
+		assert_eq!(again, id, "the same bytes, the same record");
+		db.patch_with(id, Some("renamed.jpg".into()), None, None, false, "rubend")
+			.unwrap();
+		db.persist_barrier();
+		let folded = db.spine().unwrap().fold();
+		let name = folded
+			.media
+			.iter()
+			.find(|m| m.id == id)
+			.map(|m| m.name.clone());
+		assert_eq!(
+			name.as_deref(),
+			Some("renamed.jpg"),
+			"the rename came after the re-add and must stand"
+		);
+	}
+
+	/// **One historical lane**: replay `ops` onto the state and commit them
+	/// under `actor` in one batch, the rows the batch implies riding the
+	/// same commit (what every door's own `spine_commit` writes). This is
+	/// how the pre-fix naming lane's facts got their counters — the shape
+	/// the repair exists for.
+	fn commit_lane(db: &mut DB, actor: &str, ops: Vec<Op>) {
+		let mut rows = Rows::default();
+		for op in &ops {
+			db.apply(op);
+			match op {
+				Op::MediaAdd { media, owner } => {
+					rows.records_put.push((**media).clone());
+					rows.owners_put.push((owner.clone(), media.id));
+				},
+				Op::OwnerAdd { id, owner } => rows.owners_put.push((owner.clone(), *id)),
+				Op::OwnerDel { id, owner } => rows.owners_del.push((owner.clone(), *id)),
+				Op::MediaDel { id } => rows.records_del.push(*id),
+				Op::MediaPatch { id, .. } | Op::CounterSet { id, .. } => {
+					if let Some(media) = db.get(*id) {
+						rows.records_put.push(media.rlock().clone());
+					}
+				},
+				_ => {},
+			}
+		}
+		db.spine_commit(rows, ops, actor, false);
+	}
+
+	/// The records a fold names differently from the tree leg's own name.
+	fn lost_names(folded: &DBData) -> Vec<u64> {
+		folded
+			.media
+			.iter()
+			.filter(|m| m.name != format!("file_{}.jpg", m.id.inner()))
+			.map(|m| m.id.inner())
+			.collect()
+	}
+
+	/// The records a fold dates differently from the naming lane's rung —
+	/// the date the patch carried beside the name.
+	fn lost_dates(folded: &DBData) -> Vec<u64> {
+		folded
+			.media
+			.iter()
+			.filter(|m| m.taken != Some(naming_date(m.id.inner())))
+			.map(|m| m.id.inner())
+			.collect()
+	}
+
+	/// The date the naming lane's patch carried for one record.
+	fn naming_date(id: u64) -> Taken {
+		Taken {
+			ts: 1_700_000_000 + id as i64,
+			confidence: Confidence::Name,
+		}
+	}
+
+	/// One record's materialized name, or `None` when the fold took it.
+	fn folded_name(folded: &DBData, id: MediaId) -> Option<String> {
+		folded
+			.media
+			.iter()
+			.find(|m| m.id == id)
+			.map(|m| m.name.clone())
+	}
+
+	/// **Run A's shape, and the repair a boot runs.** A thousand and eighty
+	/// records born under one author with ascending counters, their names
+	/// patched under the service (`""`) in the client's newest-first order —
+	/// the facts run A left behind, in the batches the old lane wrote them
+	/// in. The fold drops every name whose patch sorts below its add; the
+	/// rows still hold them; [`DB::repair_dropped_names`] restates them
+	/// under the person, and both a whole fold and a fold over a base land
+	/// every name. The second run restates nothing.
+	#[test]
+	fn the_run_a_shape_a_boot_repairs() {
+		use common::spine::Fold as _;
+		test_env::init();
+		let dir = tmp("run_a_repair");
+		let mut db = DB::default();
+		adopt(&mut db, spine_at(&dir));
+		const N: u64 = 1080;
+		fn record(id: u64) -> Media { test_media(id, &id.to_le_bytes().to_vec()) }
+		fn patched(id: u64) -> Op {
+			Op::MediaPatch {
+				id: id.into(),
+				name: Some(format!("file_{id}.jpg")),
+				shared: None,
+				// The naming lane's patch stated the name rung's date beside
+				// the name, as `DB::patch_with` computes it.
+				taken: Some(Some(naming_date(id))),
+				pool: None,
+			}
+		}
+		// The births: one commit, counters ascending.
+		let adds: Vec<Op> = (1..=N)
+			.map(|id| Op::MediaAdd {
+				media: Box::new(record(id)),
+				owner: "rubend".into(),
+			})
+			.collect();
+		commit_lane(&mut db, "rubend", adds);
+		// The client sends newest first: record N is named first.
+		let names: Vec<Op> = (1..=N).rev().map(patched).collect();
+		commit_lane(&mut db, "", names);
+		db.persist_barrier();
+
+		// A boot: the rows come back from redb, the fold from the log.
+		drop(db);
+		let mut db = load(spine_at(&dir));
+		let before = lost_names(&db.spine().unwrap().fold());
+		assert_eq!(
+			before.len(),
+			(N / 2) as usize,
+			"the shape loses half its names to the fold"
+		);
+		assert_eq!(
+			lost_dates(&db.spine().unwrap().fold()).len(),
+			(N / 2) as usize,
+			"and the dates the same patches carried"
+		);
+		let restated = db.repair_dropped_names();
+		assert_eq!(
+			restated,
+			before.len(),
+			"every dropped name is restated as the person's own"
+		);
+		let folded = db.spine().unwrap().fold();
+		assert!(lost_names(&folded).is_empty(), "every name comes back");
+		assert!(
+			lost_dates(&folded).is_empty(),
+			"and so does every date the naming lane stated"
+		);
+
+		// The fold-over-base path (`Fold::fold_over`) lands every name too.
+		let facts = db.spine().unwrap().facts();
+		let (prefix, tail) = facts.split_at(facts.len() / 3);
+		let base = KurjiSchema::fold(prefix);
+		let over =
+			KurjiSchema::fold_over(&base, tail).expect("kurji folds over its own base");
+		assert!(
+			lost_names(&over).is_empty(),
+			"a tail folded over a base drops them"
+		);
+		assert_eq!(db.repair_dropped_names(), 0, "idempotent");
+	}
+
+	/// **The repair reads the room, not the resurrected old rename.** A
+	/// record deleted and re-added after a service-authored rename still
+	/// folds to the old name (the facts are the old shape) while its row
+	/// says what the re-add stated: the repair restates the row's name under
+	/// the person, so a later refold keeps the re-add's word — the repair
+	/// does not undo the delete/re-add rule it exists beside. The person
+	/// here keeps uploading past the re-add, as run A's rubend did (2163
+	/// facts against the service's 1078), so their next counter out-sorts
+	/// the stale write.
+	#[test]
+	fn the_repair_reads_the_readds_name_not_a_resurrected_rename() {
+		test_env::init();
+		let dir = tmp("readd_repair");
+		let mut db = DB::default();
+		adopt(&mut db, spine_at(&dir));
+		let id = db
+			.add(test_media(1, &vec![1, 2, 3]), "rubend".into())
+			.rlock()
+			.id;
+		// The old lane's rename, and enough of them that its stream outlives
+		// the record's own — the shape that revives it past a re-add.
+		let rename = Op::MediaPatch {
+			id,
+			name: Some("stale.jpg".into()),
+			shared: None,
+			taken: None,
+			pool: None,
+		};
+		for _ in 0..10 {
+			commit_lane(&mut db, "", vec![rename.clone()]);
+		}
+		db.del_named(id, "rubend").unwrap();
+		let again = db
+			.add(test_media(1, &vec![1, 2, 3]), "rubend".into())
+			.rlock()
+			.id;
+		assert_eq!(again, id, "the same bytes, the same record");
+		// The library behind the person, written after the re-add, so their
+		// stream is the long one at repair time.
+		for spare in 100..126u64 {
+			db.add(
+				test_media(spare, &spare.to_le_bytes().to_vec()),
+				"rubend".into(),
+			);
+		}
+		db.persist_barrier();
+		let folded = db.spine().unwrap().fold();
+		assert_eq!(
+			folded_name(&folded, id).as_deref(),
+			Some("stale.jpg"),
+			"the old shape still revives the rename"
+		);
+		assert_eq!(
+			db.get(id).unwrap().rlock().name,
+			"file_1.bin",
+			"the row says what the re-add stated"
+		);
+		assert_eq!(db.repair_dropped_names(), 1);
+		assert_eq!(
+			folded_name(&db.spine().unwrap().fold(), id).as_deref(),
+			Some("file_1.bin"),
+			"the re-add's word stands after the repair"
+		);
+		assert_eq!(db.repair_dropped_names(), 0, "idempotent");
+	}
+
+	/// **A name no owner's stream can lift is left alone.** The same shape
+	/// without the library behind the person: the stale service write is
+	/// longer than anything their own run can mint, so the repair leaves the
+	/// record to the fold's answer rather than mint a fact that loses — and
+	/// the second pass writes nothing, so the log never grows chasing a race
+	/// it cannot win.
+	#[test]
+	fn a_name_no_owner_stream_can_lift_is_left_alone() {
+		test_env::init();
+		let dir = tmp("readd_residue");
+		let mut db = DB::default();
+		adopt(&mut db, spine_at(&dir));
+		let id = db
+			.add(test_media(1, &vec![1, 2, 3]), "rubend".into())
+			.rlock()
+			.id;
+		let rename = Op::MediaPatch {
+			id,
+			name: Some("stale.jpg".into()),
+			shared: None,
+			taken: None,
+			pool: None,
+		};
+		for _ in 0..10 {
+			commit_lane(&mut db, "", vec![rename.clone()]);
+		}
+		db.del_named(id, "rubend").unwrap();
+		db.add(test_media(1, &vec![1, 2, 3]), "rubend".into());
+		db.persist_barrier();
+		let log = db.spine().unwrap().facts().len();
+		assert_eq!(db.repair_dropped_names(), 0, "nothing the repair can lift");
+		assert_eq!(
+			db.repair_dropped_names(),
+			0,
+			"and no growth on the next pass"
+		);
+		assert_eq!(
+			db.spine().unwrap().facts().len(),
+			log,
+			"the repair never restates a fact that would lose"
 		);
 	}
 }

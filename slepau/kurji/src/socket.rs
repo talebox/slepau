@@ -985,7 +985,7 @@ mod tests {
 		// answers from either wing — the librarian's hits are attic photos
 		// as often as not
 		let attic = add_media(&db, 6, "Autumn forest", "john", 6);
-		db.wlock().put_on_the_counter(attic, false).unwrap();
+		db.wlock().put_on_the_counter(attic, false, "john").unwrap();
 		assert_eq!(
 			names(CursorQuery {
 				search: Some("autumn".into()),

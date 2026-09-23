@@ -2594,7 +2594,14 @@ mod tests {
 		// The tree leg lands and names one: it joins on the next ask, and
 		// the count comes down with it.
 		db.wlock()
-			.patch_with(4u64.into(), Some("landed.txt".into()), None, None, false)
+			.patch_with(
+				4u64.into(),
+				Some("landed.txt".into()),
+				None,
+				None,
+				false,
+				"john",
+			)
 			.unwrap();
 		let v = ask(None, None).await;
 		let named: Vec<&str> = v["rows"]

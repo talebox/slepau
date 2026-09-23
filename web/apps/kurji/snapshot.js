@@ -8,11 +8,18 @@
  * - `GET /kurji/facts/mine` — every owned record's local facts, paged
  *   id-ascending; `on_page` fires per landed page so first paint doesn't
  *   wait for the last one. The **first page** also carries the box's own
- *   counts — the records still crossing (`arriving`), one row per live
- *   run (`runs`, `docs/ingest_status.md` §5) — and its own clock (`now`,
- *   unix seconds, what the run card measures the rows' ages against).
- *   Each is folded only when the page actually holds it, so an older
- *   box's page leaves the snap alone.
+ *   count of the records still crossing (`arriving`) and its own clock
+ *   (`now`, unix seconds, what the run card measures the rows' ages
+ *   against). Each is folded only when the page actually holds it, so an
+ *   older box's page leaves the snap alone. The page **no longer carries
+ *   the run view**: the runs have exactly one door of their own, and one
+ *   number never has two sources (`docs/ingest_status.md` §6).
+ * - `GET /kurji/ingest/runs` — the run view's own one-ask door
+ *   (`docs/ingest_status.md` §6): one row per live run, newest first, and
+ *   the box's clock beside them, one pass over the asker's own records —
+ *   no facts pages, no places walk, no marks. An ingest pings; the card
+ *   asks this and nothing else. A box too old to have the door 404s, and
+ *   the room simply has no run card.
  * - `GET /lanli/marks` — the librarian's own scores, word-major, floored
  *   at 0.01. **Succeeding and failing are two different snapshots**
  *   (`docs/room.md` §2): a failed read is *unanswered*, never an empty
@@ -81,6 +88,10 @@ const empty_snap = () => ({
 	marks: new Map(),
 	colours: new Map(),
 	places: null,
+	// Until the runs door answers (`GET /kurji/ingest/runs`); an old box has
+	// no such door, and `null` is how the card tells "no run view" from a
+	// door that answered an empty view.
+	runs: null,
 	sets: new Map(),
 	// The `/lanli/members` bookkeeping (`docs/room.md` §2): key →
 	// `{at, tries}`, the deadline a wait is bounded by (`expire_asks`) and
@@ -192,13 +203,15 @@ export const fold_places_page = (snap, rows) => {
 export const fold_arriving = (snap, page) =>
 	page?.arriving == null ? snap : { ...snap, arriving: page.arriving }
 
-/** The **box's clock** off a `facts/mine` page (`docs/ingest_status.md` §5)
- * — unix seconds, sent page one only, beside `arriving` and `runs`. The run
- * card measures every age against it (`apps/kurji/ingest.js`'s `runs_news`
- * and `quiet_line`): the row's stamps are the box's, so the browser's clock
- * never enters the subtraction. A page without one leaves the snap as it
- * stands, same object and all — an explicit `null` included — so nothing
- * flickers and an old box's room keeps behaving as it did. */
+/** The **box's clock** off a door's answer (`docs/ingest_status.md` §5) —
+ * unix seconds, beside `arriving` on `facts/mine`'s first page and beside
+ * the rows in the runs door's own answer (`GET /kurji/ingest/runs`, §6).
+ * The run card measures every age against it (`apps/kurji/ingest.js`'s
+ * `runs_news` and `quiet_line`): the row's stamps are the box's, so the
+ * browser's clock never enters the subtraction. A body without one leaves
+ * the snap as it stands, same object and all — an explicit `null`
+ * included — so nothing flickers and an old box's room keeps behaving as
+ * it did. */
 export const fold_now = (snap, page) =>
 	page?.now == null ? snap : { ...snap, now: Number(page.now) }
 
@@ -269,9 +282,9 @@ export const prime = (snap) => {
 // ── the doors ──────────────────────────────────────────────────────────────
 
 /**
- * Pull one whole snapshot: facts pages and marks in parallel, `places`
- * left for its own walk (`load_places`). `on_page(snap)` fires per landed
- * facts page for progressive first paint.
+ * Pull one whole snapshot: the facts pages, marks and the runs door in
+ * parallel, `places` left for its own walk (`load_places`). `on_page(snap)`
+ * fires per landed facts page for progressive first paint.
  *
  * Every answer carries its **source state** (`docs/room.md` §2): the walk
  * ends `facts: landed`; a page that failed after some landed is `partial`,
@@ -279,7 +292,9 @@ export const prime = (snap) => {
  * pretending the pages it has are the whole of it. Nothing landed at all
  * throws — the pull's own failure (`store.js`'s `pull_state`). The marks
  * leg is answered the same way, `failed` with the door's words instead of
- * a silently empty vocabulary.
+ * a silently empty vocabulary. A runs failure is tolerated **silently**:
+ * an old box has no such door, and the room then simply has no run card.
+ * Neither narrow door may take the whole pull down with it.
  *
  * **No page primes the module cache** (`docs/room.md` §2's ask rules): a
  * mid-pull ask must not be handed a half-pulled snapshot. The caller
@@ -287,45 +302,22 @@ export const prime = (snap) => {
  * current one (`store.js`'s token check).
  */
 export async function load_snapshot(on_page) {
-	const { fetchE } = await net()
-	let snap = mark_source(mark_source(empty_snap(), "facts", "loading"), "marks", "loading")
-	// The librarian's read runs beside the walk and lands as a state of its
-	// own: a refusal is an unanswered question, never an empty vocabulary
-	// (`docs/room.md` §2). The failure rides along rather than rejecting, so
-	// one dead leg can't take the whole pull down with it.
+	// Both narrow doors run beside the facts pages and land as states of
+	// their own: a refusal is an unanswered question, never an empty
+	// vocabulary or a missing run view (`docs/room.md` §2). The failures
+	// ride along rather than rejecting, so one dead leg can't take the
+	// whole pull down with it.
 	const marks_p = marks_door().then(
 		(body) => ({ body }),
 		(err) => ({ err }),
 	)
-	let after
-	try {
-		for (;;) {
-			const page = await fetchE("/kurji/facts/mine", {
-				query: { limit: PAGE, ...(after != null ? { after } : {}) },
-			}).then((v) => v.json())
-			const rows = Array.isArray(page?.rows) ? page.rows : []
-			snap = fold_arriving(snap, page)
-			snap = fold_now(snap, page)
-			snap = fold_runs(snap, page)
-			if (rows.length) {
-				snap = fold_facts_page(snap, rows)
-				after = rows[rows.length - 1]?.id
-				on_page?.(snap)
-			}
-			if (!page?.more || !rows.length) break
-		}
-		snap = mark_source(snap, "facts", "landed")
-	} catch (err) {
-		if (!snap.facts.size) throw err
-		snap = mark_source(
-			snap,
-			"facts",
-			"partial",
-			refusal_line("Couldn't finish loading the library", err),
-		)
-	}
+	const runs_p = runs_door().then(
+		(body) => ({ body }),
+		() => ({ err: true }),
+	)
+	let snap = await walk_facts(mark_source(empty_snap(), "marks", "loading"), facts_door, on_page)
 	const marks = await marks_p
-	return marks.err
+	snap = marks.err
 		? mark_source(
 				snap,
 				"marks",
@@ -333,6 +325,30 @@ export async function load_snapshot(on_page) {
 				refusal_line("Couldn't read the librarian's words", marks.err),
 			)
 		: mark_source(fold_marks(snap, marks.body), "marks", "landed")
+	// The run view's own answer, folded whole — its rows and the box's clock
+	// beside them. A dead runs door leaves the snap exactly as it stands.
+	const runs = await runs_p
+	return runs.err ? snap : fold_now(fold_runs(snap, runs.body), runs.body)
+}
+
+/** `GET /kurji/facts/mine` — one page of the library, `after` the box's own
+ * cursor (the id-ascending pages `fold_facts_page` folds). The same query
+ * the pull has always built; `load_snapshot` and `refresh_facts` share it. */
+const facts_door = async (after) => {
+	const { fetchE } = await net()
+	return fetchE("/kurji/facts/mine", {
+		query: { limit: PAGE, ...(after != null ? { after } : {}) },
+	}).then((v) => v.json())
+}
+
+/** `GET /kurji/ingest/runs` — the run view's own one-ask door
+ * (`docs/ingest_status.md` §6): the asker's own runs, newest first, and the
+ * box's clock beside them, one pass over the asker's records — no facts
+ * pages, no places walk, no marks. Quiet: the run card is the room's extra,
+ * never news for the corner gear. */
+const runs_door = async () => {
+	const { fetchE } = await net()
+	return fetchE("/kurji/ingest/runs", { quiet: true }).then((v) => v.json())
 }
 
 /** `GET /lanli/marks` — the librarian's own scores, the one door
@@ -396,6 +412,141 @@ export async function refresh_marks(get_marks = marks_door) {
 	// carried across would spend the one re-ask a *new* ask is owed
 	// (`ASK_TRIES` counts per corpus, like the answers themselves).
 	return prime({ ...fresh, sets: new Map(), asks: new Map() })
+}
+
+/**
+ * The naming leg's refresh (`resource_ping.js`'s `facts`): reads the facts
+ * pages and folds them onto the **live cached snapshot**, so places, marks,
+ * sets, asks and runs all survive — the naming leg is the one ping that
+ * makes records newly visible, and it must not cost the room a places walk
+ * or a marks read (`docs/ingest_status.md` §6). Never asks marks, never
+ * asks places, and pulls nothing when nothing is cached.
+ *
+ * A landed read **is a fresh facts map**, which is a new corpus for
+ * `same_corpus`, exactly as a fresh facts read always is (`docs/room.md`
+ * §2): every answer asked against the library that was replaced may be
+ * stale by what the naming leg just landed, so the room re-asks.
+ *
+ * **The answer is primed only while the cache it started from is still
+ * the live one**: the walk takes pages, and a newer snapshot adopted
+ * meanwhile (a whole pull, another refresh) must not be overwritten by
+ * this older read — the live cache is handed back instead. A failed walk
+ * is a state, not a no-op: `partial`/`failed` with the box's sentence is
+ * primed over the library it kept — stale beats blank, and says so
+ * (`refresh_marks`' precedent).
+ *
+ * Takes its door as an argument (defaulting to the real one) so `node
+ * --test` can hold it without a wire — `walk_places`' `get_page`
+ * precedent.
+ */
+export async function refresh_facts(get_page = facts_door) {
+	const old = cached()
+	if (!old) return old
+	let fresh
+	try {
+		fresh = await walk_facts(old, get_page)
+	} catch (err) {
+		// Nothing landed and the snapshot held no facts to keep either:
+		// the walk's own failure, said in the room's sentence.
+		fresh = mark_source(
+			old,
+			"facts",
+			"failed",
+			refusal_line("Couldn't finish loading the library", err),
+		)
+	}
+	const cur = cached()
+	return cur === old ? prime(fresh) : cur
+}
+
+/**
+ * The run view's own one ask (`resource_ping.js`'s `runs`, `Index.svelte`'s
+ * slow beat): reads `GET /kurji/ingest/runs` and folds its rows and the
+ * box's clock onto the live snapshot (`fold_runs` + `fold_now`) — one
+ * request, no facts pages, no places walk, no marks. The card's numbers
+ * come from this door and nowhere else (`docs/ingest_status.md` §6).
+ *
+ * **A failed ask leaves the snapshot untouched and silent** — no source
+ * state, no sentence: the run view is the room's extra, an old box has no
+ * such door, and the card simply doesn't move — the box's own truth is
+ * re-asked on the next ping or beat. The same cache-identity guard as
+ * `refresh_facts`: an answer that lands after a newer snapshot was adopted
+ * is discarded, and the live cache is handed back.
+ *
+ * Takes its door as an argument (defaulting to the real one) so `node
+ * --test` can hold it without a wire — `refresh_marks`' precedent.
+ */
+export async function refresh_runs(get_runs = runs_door) {
+	const old = cached()
+	if (!old) return old
+	let body = null
+	try {
+		body = await get_runs()
+	} catch {
+		return cached() ?? old
+	}
+	const fresh = fold_now(fold_runs(old, body), body)
+	const cur = cached()
+	return cur === old ? prime(fresh) : cur
+}
+
+/**
+ * The facts walk itself, over any page source — `get_page(after)` answers
+ * one page — so `node --test` can hold it without a network. The sibling
+ * of `walk_places`, and the facts leg of `load_snapshot`.
+ *
+ * Folds each page onto the snap it was given: the first page's `arriving`
+ * count and the box's `now` (`fold_arriving`/`fold_now`, both no-ops when
+ * the page doesn't carry them), and the rows keyed by id
+ * (`fold_facts_page`), which pages off the last row's own id. `on_page`
+ * fires after a page with rows, for progressive first paint — the same
+ * progressive walk `load_snapshot`'s caller has always driven. The walk
+ * ends when a page says no more or hands back no rows to page from (no
+ * box, however confused, gets to spin this forever) and the `facts` source
+ * then reads `landed`.
+ *
+ * **The runs are not this walk's to fold** (`docs/ingest_status.md` §6):
+ * the facts page no longer carries them, and a page that carries a `runs`
+ * field anyway is another door's answer, left alone.
+ *
+ * A page that throws ends the walk as a state: `partial` with the box's
+ * sentence when a page already landed (the rows that did stay), `failed`
+ * the same way when the very first page died over a snap that already held
+ * a library (`refresh_facts`'s stale-beats-blank — the library stays, the
+ * source says the read failed). It **rethrows only when not one fact
+ * landed and the accumulated snap has no facts at all**: the room's first
+ * load, where that throw is what makes a dead first pull `pull_state`'s
+ * `failed`. Nothing here primes the cache (`docs/room.md` §2's ask rules).
+ */
+export async function walk_facts(snap, get_page, on_page) {
+	let cur = mark_source(snap, "facts", "loading")
+	let after
+	let pages = 0
+	for (;;) {
+		let page
+		try {
+			page = await get_page(after)
+		} catch (err) {
+			if (!cur.facts.size) throw err
+			return mark_source(
+				cur,
+				"facts",
+				pages ? "partial" : "failed",
+				refusal_line("Couldn't finish loading the library", err),
+			)
+		}
+		pages++
+		const rows = Array.isArray(page?.rows) ? page.rows : []
+		cur = fold_arriving(cur, page)
+		cur = fold_now(cur, page)
+		if (rows.length) {
+			cur = fold_facts_page(cur, rows)
+			after = rows[rows.length - 1]?.id
+			on_page?.(cur)
+		}
+		if (!page?.more || !rows.length) break
+	}
+	return mark_source(cur, "facts", "landed")
 }
 
 /**

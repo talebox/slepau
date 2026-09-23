@@ -6,20 +6,22 @@
  * shells that render what this decides.
  *
  * The unit is the run (§1): every `dacru` verb stamps one id on every call it
- * makes — `arrival.batch` — and the box ships one row per run on
- * `GET /kurji/facts/mine`'s **first page** (§5). The card holds the run's own
- * id, so an update **replaces** the same notification node, and it is hidden
- * 60 s after the last event; every event re-arms that clock (owner,
- * 2026-09-23). Nothing here counts anything: the view is the box's own count,
- * recomputed per request, so a missed ping self-heals on the next pull.
+ * makes — `arrival.batch` — and the box ships one row per run from the run
+ * view's own one-ask door, `GET /kurji/ingest/runs` (§5's row shape, §6's
+ * door). The card holds the run's own id, so an update **replaces** the same
+ * notification node, and it is hidden 60 s after the last event; every event
+ * re-arms that clock (owner, 2026-09-23). Nothing here counts anything: the
+ * view is the box's own count, recomputed per request, so a missed ping
+ * self-heals on the next ask.
  *
  * **The box's clock, never the browser's.** A new box sends a `verdict` it
  * has already decided (`live`/`sent`/`done`/`stopped`), the box clock at the
- * run's last door call (`seen`) and the receipt when one landed; page one
- * also carries the box's own `now` (`snapshot.js`'s `fold_now`). Every age
- * the card draws — the news window, the quiet line — is a subtraction of two
- * box stamps; an old box sends none of it and the card reads its rows
- * exactly as it did before (`verdict: "live"`, `seen: null`, no receipt).
+ * run's last door call (`seen`) and the receipt when one landed; the runs
+ * door also carries the box's own `now` beside the rows (`snapshot.js`'s
+ * `fold_now`). Every age the card draws — the news window, the quiet line —
+ * is a subtraction of two box stamps; an old box sends none of it and the
+ * card reads its rows exactly as it did before (`verdict: "live"`,
+ * `seen: null`, no receipt).
  */
 import { count_word } from "./views.js"
 
@@ -37,11 +39,11 @@ export const RUN_TIMEOUT_MS = 60_000
  * before the page even opened, so a room opened onto yesterday's finished run
  * does not pull a card out of nothing. Two minutes — **in unix seconds**,
  * the unit of the row's own `seen`/`last` and of `now`, which is now the
- * **box's** clock, not the browser's (the page's `now`, `runs_news`'s third
- * argument; the row's stamps are all in the box's unit and the browser's
- * clock has no business in the subtraction): wider than the pull's own 2 s
- * coalescing window, narrow enough that a finished run is not news. (A
- * milliseconds value here was 33 h — wider than the box's whole 24 h run
+ * **box's** clock, not the browser's (the runs door's `now`, `runs_news`'s
+ * third argument; the row's stamps are all in the box's unit and the
+ * browser's clock has no business in the subtraction): wider than the pull's
+ * own 2 s coalescing window, narrow enough that a finished run is not news.
+ * (A milliseconds value here was 33 h — wider than the box's whole 24 h run
  * view, so every listed run carded on every reload.) */
 export const RUN_NEWS_SECS = 120
 
@@ -105,12 +107,14 @@ export const run_row = (r) => ({
 
 const runs_of = (rows) => (rows ?? []).filter((r) => r?.run).map(run_row)
 
-/** A `facts/mine` page in: the run view onto the snap. **The first page
- * only**, `fold_arriving`'s idiom (`snapshot.js`): every later page omits the
- * field, and so does every page of a box too old to have runs — both leave
- * the snap as it stands, same object and all, which is what keeps a line from
- * flickering. `runs: []` is a page that *did* answer: the box, on its own
- * request, currently sees no run. */
+/** The runs door's answer in (`GET /kurji/ingest/runs`,
+ * `docs/ingest_status.md` §6): the whole run view onto the snap. One body,
+ * folded whole — the door recomputes the view per ask, so a repeated field
+ * replaces it. A body without one — a shape the door never sends, and an
+ * old box that never has the door — leaves the snap as it stands, same
+ * object and all, which is what keeps a line from flickering. `runs: []` is
+ * a door that *did* answer: the box, on its own request, currently sees no
+ * run. */
 export const fold_runs = (snap, page) =>
 	page?.runs == null ? snap : { ...snap, runs: runs_of(page.runs) }
 
@@ -156,13 +160,13 @@ const is_news = (r, now) => {
 	return heard != null && now - heard <= RUN_NEWS_SECS
 }
 
-/** Which rows on this page are **news**: a run the last look never saw (and
- * the box heard from inside the window), or a run whose own numbers moved
- * since. `seen` is the last look's `runs_index`; `now` is the **box's**
- * clock (`snap.now`, page one; `null` when the page carried none) — the
- * browser's clock is never consulted, because the row's stamps are the
- * box's and a skew must not invent or erase an event. A page that repeats a
- * row is not an event, so a snapshot pull that changed nothing does not
+/** Which rows in this run view are **news**: a run the last look never saw
+ * (and the box heard from inside the window), or a run whose own numbers
+ * moved since. `seen` is the last look's `runs_index`; `now` is the **box's**
+ * clock (`snap.now`, the runs door's answer; `null` when the answer carried
+ * none) — the browser's clock is never consulted, because the row's stamps
+ * are the box's and a skew must not invent or erase an event. An ask that
+ * repeats a row is not an event, so one that changed nothing does not
  * restart the card's 60 s clock. Pure, so the lifecycle is held by a test
  * rather than by the store. */
 export const runs_news = (seen, rows, now) =>
@@ -196,7 +200,7 @@ export const title_of = (row) => "Ingestion"
 
 /** How long a live run may go without the box hearing from it before the
  * card says so — `docs/ingest_status.md` §4b's "stalled line", read off the
- * row's own `seen` and the page's `now`, both the box's clock. Below it the
+ * row's own `seen` and the runs door's `now`, both the box's clock. Below it the
  * moving bar is the whole ask; at it the card says the wait out loud. */
 export const QUIET_AFTER_SECS = 60
 
@@ -240,7 +244,7 @@ export const state_line = (row, pretty) => {
 /** How long a live card has been quiet, or `null` — the second line a live
  * run wears when the box has not heard from it (`QUIET_AFTER_SECS`). Both
  * stamps are the box's own: `row.seen` is what the box last heard, `now`
- * the page's clock, so a browser clock skew can never invent a stall. */
+ * the runs door's clock, so a browser clock skew can never invent a stall. */
 export const quiet_line = (row, now) =>
 	row?.verdict !== "live" || now == null || row.seen == null || now - row.seen < QUIET_AFTER_SECS
 		? null

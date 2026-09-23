@@ -181,20 +181,22 @@
 
 	// ── the ingest's own card (`docs/ingest_status.md` §4b) ──────────────────
 	/**
-	 * One card per run, off the box's own view. The first page of `facts/mine`
-	 * carries a row per live run (`snapshot.js`'s `fold_runs`), and this island
-	 * draws it — the unit is the run, because a run is the only thing with an
+	 * One card per run, off the box's own view. The runs arrive from
+	 * `GET /kurji/ingest/runs` and `snapshot.js`'s fold (`fold_runs`) — their
+	 * own one-ask door, never a page of `facts/mine` — and this island draws
+	 * them: the unit is the run, because a run is the only thing with an
 	 * identity and an end.
 	 *
 	 * The lifecycle is the diff's (`ingest.js`'s `runs_news`): a run the room
 	 * has not seen (while it is still live), or one whose numbers moved, is an
 	 * **event**. Every event replaces the same notification by the run's own id
-	 * and re-arms its 60 s timeout; a pull that repeats the page is not an
+	 * and re-arms its 60 s timeout; an ask that repeats the rows is not an
 	 * event, so the card does not flicker or outstay 60 s of silence. Nothing
 	 * here counts anything — the row is the box's own count, recomputed per
-	 * ask, so a pull that missed a ping self-heals on the next one. The
-	 * clock the diff measures against is the **box's own** (`snap.now`, page
-	 * one): a browser clock skew must not invent or erase an event.
+	 * ask, so an ask that missed a ping self-heals on the next one. The
+	 * clock the diff measures against is the **box's own** (`snap.now`, the
+	 * runs door's answer): a browser clock skew must not invent or erase an
+	 * event.
 	 */
 	/** The runs the last look carded, by id — what makes a refresh an event
 	 * only when something moved. */
@@ -209,17 +211,18 @@
 	 * last event: without this, the turn to `sent`/`done`/`stopped` (and
 	 * the quiet line's own clock) would never be *seen* in a room that went
 	 * otherwise quiet, and the card would just fade on its 60 s timeout
-	 * still saying live. While any row is live, ask the box again every
-	 * `RUN_BEAT_MS`; the beat only *schedules* a re-pull — `pull_open` still
-	 * decides whether one leaves, and the next snap re-arms or drops the
-	 * beat on its own (`beat_wanted`, off the box's verdict).
+	 * still saying live. While any row is live, ask the run view's own door
+	 * again every `RUN_BEAT_MS` — one request, no places walk, no pages
+	 * (`snapshot.js`'s `refresh_runs`, coalesced by the store) — and the
+	 * next snap re-arms or drops the beat on its own (`beat_wanted`, off the
+	 * box's verdict).
 	 */
 	const RUN_BEAT_MS = 60_000;
 	let run_beat;
 
 	function card_runs(snap) {
 		const rows = snap.runs;
-		// An old box's page carries no run view at all: fold_runs left the snap
+		// An old box's answer carries no run view at all: fold_runs left the snap
 		// where it was, and the picture stays where it is too.
 		if (!rows) return;
 		const news = runs_news(runs_seen, rows, snap.now ?? null);
@@ -230,7 +233,7 @@
 			notifications.add({ ...run_notice(row), card: "ingest" });
 		}
 		clearTimeout(run_beat);
-		run_beat = beat_wanted(rows) ? setTimeout(() => db.maybe_refresh_snapshot(), RUN_BEAT_MS) : undefined;
+		run_beat = beat_wanted(rows) ? setTimeout(() => db.maybe_refresh_runs(), RUN_BEAT_MS) : undefined;
 	}
 
 	$: if ($snap$) card_runs($snap$);

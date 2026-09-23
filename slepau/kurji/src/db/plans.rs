@@ -5,10 +5,10 @@
 //! view's read pass.
 //!
 //! **Nothing here is progress.** The files, bytes and crossing a card
-//! draws are derived from the records on every read
-//! ([`DB::facts_mine_page`]); the plan is the *denominator* the box can
-//! never derive, because only the caller knew it. An entry is the two
-//! numbers and the wall clocks they rode in on.
+//! draws are derived from the records on every read ([`DB::runs_page`]);
+//! the plan is the *denominator* the box can never derive, because only
+//! the caller knew it. An entry is the two numbers and the wall clocks
+//! they rode in on.
 //!
 //! **A run is a lease, and the end is a cheap accelerator.** The box
 //! hears from a run on every door call that carries its `X-Batch`

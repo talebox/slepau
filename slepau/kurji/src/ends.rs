@@ -2388,8 +2388,7 @@ mod tests {
 		.await;
 		assert!(posted.is_ok(), "the upload should be accepted");
 
-		let page = db.rlock().facts_mine_page("drop_planner", None, 50);
-		let runs = page.runs.expect("page one carries the runs");
+		let runs = db.rlock().runs_page("drop_planner").runs;
 		let planned = runs
 			.iter()
 			.find(|r| r.run == "drop_t7_plan01")

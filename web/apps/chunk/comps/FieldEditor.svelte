@@ -46,11 +46,11 @@
 	 * preview binds them: a `bind:` to a name the child never exports is a
 	 * silent no-op, and that is exactly why the right pane never followed the
 	 * editor (the 2026-09-23 audit, CH-2). Its edits assign a whole new object
-	 * or write through a `bind:` — and a `bind:value` writes *in place*
-	 * (`fields.body = this.value`), which still invalidates the object for the
-	 * parent bound to it (`svelte/internal`'s `safe_not_equal` calls any
-	 * object changed, `field_editor.test.js`). Which is exactly why a snapshot
-	 * of these fields is a copy and never the live object
+	 * — the body's `input` handler and `touched()` below, the title's
+	 * `bind:value` (which writes *in place* but still invalidates the object
+	 * for the parent bound to it, `svelte/internal`'s `safe_not_equal` calls
+	 * any object changed, `field_editor.test.js`). Which is exactly why a
+	 * snapshot of these fields is a copy and never the live object
 	 * (`pages/fields.js`'s `snapshot_of`).
 	 */
 	export let fields = seed ?? { title: "", body: "", parents: [] };
@@ -71,13 +71,13 @@
 
 	/**
 	 * What the server last confirmed: what a save is compared against, kept as
-	 * a **snapshot**, never the live object. Both editable controls are
-	 * `bind:value`, which Svelte compiles into an in-place write (CH-4), so an
-	 * alias here would mutate with the very next keystroke: `dirty()` would
-	 * compare the fields with themselves and no save would ever leave the
-	 * editor (2026-09-24). A create's seed is already confirmed — its patch
-	 * went out in `actions.chunks.new` — and the snapshot holds the same
-	 * *value*, so `dirty()` still opens clean on it.
+	 * a **snapshot**, never the live object. The title's `bind:value` writes
+	 * *in place* (`fields.title = this.value`), so an alias here would mutate
+	 * with the very next keystroke: `dirty()` would compare the fields with
+	 * themselves and no save would ever leave the editor (2026-09-24). A
+	 * create's seed is already confirmed — its patch went out in
+	 * `actions.chunks.new` — and the snapshot holds the same *value*, so
+	 * `dirty()` still opens clean on it.
 	 */
 	let saved = snapshot_of(fields);
 	/** The version those fields were read at — the base a patch carries */
@@ -89,8 +89,10 @@
 	 * but **a seed is not typing** (`!!seed` was the bug): a create's seed is
 	 * the fields the *box* was handed, not words the writer stood behind, so
 	 * the note's own view replaces them (the 2026-09-23 audit, CH-1).
-	 * `touched()` is the only thing that sets this, and a confirmed save is
-	 * the one thing that clears it.
+	 * `touched()` is the only thing that sets this, and only a confirmed save
+	 * of the very fields the writer still holds clears it — a save that
+	 * confirms *older* words leaves this standing, so its echo cannot replace
+	 * the words that arrived while it was in flight.
 	 */
 	let typed = false;
 
@@ -229,8 +231,18 @@
 		).then(
 			() => {
 				retried = false;
+				// The box confirmed `sent`, so `sent` is what it holds — but that
+				// says nothing about what the writer holds *now*. A keystroke that
+				// landed while the save was in flight is still theirs: retiring
+				// `typed` unconditionally would hand the next view echo — the
+				// box's copy of `sent`, without that keystroke — the right to
+				// replace it, and `dirty()` would then read the fields and the
+				// confirmation as equal, so the words would never be sent at all
+				// (the owner's word-loss race, 2026-09-25). A confirmation
+				// retires `typed` only when the writer is still on what it
+				// confirmed.
 				saved = sent;
-				typed = false;
+				if (same_fields(fields, sent)) typed = false;
 				setStatus(Promise.resolve("Saved"));
 				on_success?.();
 			},
@@ -308,9 +320,46 @@
 		save(on_success);
 	}
 
-	// ── the imperative seams ───────────────────────────────────────────────
-	/** The body control — what the seams below read and write. */
+	// ── the body control ───────────────────────────────────────────────────
+	/** The body control — what the action and the seams below read and write. */
 	let body_el;
+	/**
+	 * **The body's DOM writer for the update pass, and its guard.** A pass that
+	 * changes nothing must not touch the control: `fields.body` lives in JS,
+	 * and assigning the *same* string to a textarea is, per the HTML spec, no
+	 * change at all — but "no change" is a promise only some engines keep
+	 * when the value is re-assigned, and the owner reports the caret moving
+	 * down a line at the end of an edit (CH-4, 2026-09-25). So the body is
+	 * not a bound control: this action is what writes it on a pass, and it
+	 * writes only when the value really differs, which makes a caret move over
+	 * an unchanged value impossible. The first call seeds the control, which
+	 * is what the binding's initial `set_input_value` used to do; `typeout`
+	 * below writes the control itself (by the same rule, plus the selection),
+	 * and a view echo assigns `fields` and lands here like any other write —
+	 * equal after a typeout (the control already holds the words), and a real
+	 * change for somebody else's edit, which is the one honest caret move.
+	 */
+	const keep_value = (node, value) => {
+		const write = (v) => {
+			const next = String(v ?? "");
+			if (node.value !== next) node.value = next;
+		};
+		write(value);
+		return { update: write };
+	};
+	/**
+	 * A keystroke in the body is a whole new `fields` object and a touch of
+	 * the autosave — never a write into the live object the preview and the
+	 * snapshot hold. The control already has the character (the browser put
+	 * it there before the event fired), so `keep_value`'s next update finds
+	 * the value equal and writes nothing back over it.
+	 */
+	const body_input = (e) => {
+		fields = { ...fields, body: e.target.value };
+		touched();
+	};
+
+	// ── the imperative seams ───────────────────────────────────────────────
 	/**
 	 * Has the writer ever focused the body? A textarea nobody has touched
 	 * reports its caret at 0, so a typeout with no writer's caret yet belongs
@@ -331,9 +380,10 @@
 	 * `splice_selection`), and the words that just landed come back selected —
 	 * exactly what the raw textarea's typeout leaves behind, so the two doors
 	 * are the same edit with a different caret. The control's value and
-	 * selection are written back, so Svelte's own update finds the value
-	 * already there (a textarea's setter ignores an equal value) and the
-	 * caret holds; the edit is marked dirty through `touched()`, so the
+	 * selection are written back — the value only when it really differs, the
+	 * same one rule the action above follows — and the action's next update
+	 * then finds the value equal and writes nothing, so the caret the write
+	 * put there holds; the edit is marked dirty through `touched()`, so the
 	 * ordinary autosave sends it.
 	 *
 	 * This is not a proxy for the raw door: **the body is the note's body.**
@@ -348,7 +398,7 @@
 		const [next, caret] = splice_selection(body, body_caret(body), text);
 		fields = { ...fields, body: next };
 		if (body_el) {
-			body_el.value = next;
+			if (body_el.value !== next) body_el.value = next;
 			body_el.selectionStart = caret[0];
 			body_el.selectionEnd = caret[1];
 		}
@@ -373,15 +423,14 @@
 </script>
 
 <div class="fields">
-	<!-- Both editable controls are `bind:value`, and both tell the phone not
-	     to guess: the raw textarea has said `autocapitalize`/`autocorrect`
-	     off since forever (`Edit.svelte`), and the field editor — the one
-	     the phone gets — said neither. The caret jump the owner reported
-	     could not be reproduced: chromium 152 keeps the caret through the
-	     identical write (2026-09-23 audit, sections 2.3 and 8), and WebKit —
-	     the phone's and the app's engine — is not on this machine. So
-	     this is the shape the audit asked for, not a claimed fix for a
-	     symptom nobody measured. -->
+	<!-- Both editable controls tell the phone not to guess: the raw textarea
+	     has said `autocapitalize`/`autocorrect` off since forever
+	     (`Edit.svelte`), and the field editor — the one the phone gets — said
+	     neither (the audit's CH-4). The **title** stays `bind:value`: Svelte
+	     gives a text input a guarded write, so the title cannot jump. The
+	     **body** is written only by `keep_value` above (see its doc): Svelte
+	     gives a textarea no such guard, and a pass that changes nothing must
+	     not touch the control, whatever engine is holding the caret. -->
 	<input
 		class="title"
 		type="text"
@@ -447,8 +496,8 @@
 		autocorrect="off"
 		bind:this={body_el}
 		on:focus={() => (body_focused = true)}
-		bind:value={fields.body}
-		on:input={touched}
+		use:keep_value={fields.body}
+		on:input={body_input}
 	/>
 </div>
 

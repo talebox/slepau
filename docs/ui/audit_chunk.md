@@ -89,6 +89,45 @@
 >   carries the words. The eye toggle still has no words on a phone; that half
 >   of CH-6 stands.
 
+> **Since fixed** (2026-09-25, `mush/104`). The owner's caret report, taken as
+> the measurement the audit did not have; the findings above stay as read.
+>
+> - **CH-4** — the guard is in. The body is no longer a `bind:value` control:
+>   `FieldEditor.svelte`'s `keep_value` action writes it on an update pass,
+>   and only when the value really differs (`typeout` writes it too, by the
+>   same rule, plus the selection). So a pass that changes nothing cannot
+>   write the control, which makes **a caret move over an unchanged value
+>   impossible on any engine** — the title never jumped for the same reason
+>   (Svelte guards a text input's write with `input.value !== …`; a textarea
+>   gets no such guard, which is what CH-4 flagged). `typeout` and a real
+>   external edit still write the control: a change is a change, and its caret
+>   move is honest. This is **not** a claim that the owner's engine was
+>   measured — WebKit is still not on this machine; what is measured is that
+>   the unchanged-value write is gone. `field_editor.test.js` pins both halves
+>   (a counting setter sees no write on a no-op pass; an echo with different
+>   words still lands), and the same rule holds through a typeout.
+>   `Edit.svelte`'s raw textarea needed nothing: it carries no bound value at
+>   all, and every write of its `.value` was already conditional (initial
+>   fill, hash-heal, diff).
+>
+> Not audit items, but the same session pinned the other caret routes the
+> audit had not traced. **The field body carried the format's frame newline**:
+> a view's `body` is the value's body *region* and ends with the terminator
+> `build`/`set_body` owe the last body line (`config/note_vectors.json`'s
+> `plain_note`: `"# Trip\n\nPack socks\n"` reads back as `"Pack socks\n"`),
+> so the echo of every save was a *real* value change to a control holding the
+> writer's own text — and a real change moves a caret to the end, down one
+> line, on an engine that keeps an equal write still (the owner's).
+> `fields_of` now takes exactly one trailing newline off (`pages/fields.js`),
+> which the server's own framing makes byte-neutral, pinned pure in
+> `fields.test.js` and behaviourally in the DOM lane. And a save's confirmation
+> retired `typed` unconditionally, so a keystroke that landed while its save
+> was in flight could be replaced by the save's own echo (a real value change
+> — the caret goes to the end — and, since the fields and the confirmation
+> then read equal, the words were never sent). The confirmation now retires
+> `typed` only when the writer is still on what it confirmed
+> (`FieldEditor.svelte`'s `save`), pinned by the race test in the same file.
+
 ## 1. The answer in five lines
 
 1. **The field editor never takes the box's answer for a note a create opened

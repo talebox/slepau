@@ -144,9 +144,14 @@ because there is nothing in JS that could drift. Four things make that true:
 
 - **Views carry the fields.** `ChunkView` already carries `props.title` and
   `props.parents` (the parent ids). It grows **`body`** — the note with the
-  title line and the block removed — and `value_short` becomes a *body*
-  excerpt, so a card, a search row and a notification render without the
-  block ever being in their hands.
+  title line and the block removed, the terminator the last body line owes the
+  block included — and `value_short` becomes a *body* excerpt, so a card, a
+  search row and a notification render without the block ever being in their
+  hands. That terminator is the *frame's*, not the writer's: a field editor
+  takes exactly one newline off it (`pages/fields.js`'s `fields_of`), because
+  `build`/`set_body` write it back for a body whose last line has none — so a
+  save of the stripped body changes no byte of the value, while echoing the
+  frame would be a real change to a control the writer is typing in.
 - **Writes are field-shaped.** The resource table grows one row under
   `chunks/{id}/`: a patch (`title?`, `body?`, `parents?`, `base`) that the
   server assembles into a value with the note's own block kept intact —

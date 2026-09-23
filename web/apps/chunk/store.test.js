@@ -119,10 +119,15 @@ const view = () => ({
 	body: "- contact paper\n",
 	value_hash: NODE_HASH,
 })
-/** A save the socket hasn't carried yet: what `SocketDB.messages` holds offline */
+/**
+ * A save the socket hasn't carried yet: what `SocketDB.messages` holds offline.
+ * The body is the writer's own text — the field editor holds it with the
+ * frame's terminator off (`pages/fields.js`'s `fields_of`), and the server
+ * puts that terminator back where the bytes are.
+ */
 const queued = JSON.stringify({
 	title: "THINGS TO DO!",
-	body: "- contact paper\n- milk\n",
+	body: "- contact paper\n- milk",
 	parents: ["losab_badub", "kajad_dokot"],
 	base: NODE_HASH,
 })
@@ -143,7 +148,7 @@ test("a read answers the patch's fields, and the base stays the node's", () => {
 	const read = view_with_patch(view(), queued_patch(waiting(), ID))
 	assert.deepEqual(fields_of(read), {
 		title: "THINGS TO DO!",
-		body: "- contact paper\n- milk\n",
+		body: "- contact paper\n- milk",
 		parents: ["losab_badub", "kajad_dokot"],
 	})
 	// **Never a hash of the patched text**: the version of record is what the
@@ -203,7 +208,7 @@ test("the read path itself: re-opening the editor answers with the queued patch"
 	db.subscribeTo(CHUNK.note(ID))
 	assert.deepEqual(fields_of(note()), {
 		title: "THINGS TO DO!",
-		body: "- contact paper\n- milk\n",
+		body: "- contact paper\n- milk",
 		parents: ["losab_badub", "kajad_dokot"],
 	})
 	assert.equal(note().value_hash, NODE_HASH)

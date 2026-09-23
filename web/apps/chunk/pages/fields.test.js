@@ -31,7 +31,10 @@ const view = (title, body, parents = [], hash = "h1") => ({
 test("a view's fields are what an editor opens on", () => {
 	assert.deepEqual(fields_of(view("Trip", "pack socks\n", ["babab_dabab"])), {
 		title: "Trip",
-		body: "pack socks\n",
+		// The view's body is the value's body *region*, terminator and all
+		// (`plain_note`: `"# Trip\n\nPack socks\n"` reads back as
+		// `"Pack socks\n"`); the editor holds the writer's text.
+		body: "pack socks",
 		parents: ["babab_dabab"],
 	})
 	// A note with no parents carries no `parents` prop at all
@@ -40,30 +43,62 @@ test("a view's fields are what an editor opens on", () => {
 	assert.deepEqual(parents_of({ props: { parents: ["a", 3, ""] } }), ["a"])
 })
 
+test("the body's frame newline comes off — exactly one", () => {
+	// `notci/src/note.rs`'s `layout` ends the body region at the blank line
+	// that sets the block off, so the last body line's own terminator rides in
+	// the view's body. It is the frame's, not the writer's: `build` and
+	// `set_body` write it back for a body whose last line has none.
+	assert.equal(fields_of(view("Trip", "Pack socks\n")).body, "Pack socks")
+	// No terminator: untouched
+	assert.equal(fields_of(view("Trip", "Pack socks")).body, "Pack socks")
+	// A deliberate blank line at the end is the body's, and keeps all but the
+	// frame's one newline
+	assert.equal(fields_of(view("Trip", "Pack socks\n\n")).body, "Pack socks\n")
+	// An empty body has no frame newline to take
+	assert.equal(fields_of(view("Trip", "")).body, "")
+	assert.equal(fields_of(view("Trip", undefined)).body, "")
+})
+
+test("the fields a save sends come back the same from the box's view", () => {
+	// The round trip the box makes: the editor's body — the writer's own text —
+	// goes out in a patch, `write_body` frames it, and the view it echoes
+	// carries the frame newline, which `fields_of` takes off again. So the
+	// writer's own save is never a value change in their control, and `dirty()`
+	// reads clean after it.
+	const opened = fields_of(view("Trip", "Pack socks\n"))
+	const sent = patch_of(opened, "h1")
+	assert.equal(sent.body, "Pack socks")
+	const echoed = fields_of(view("Trip", `${sent.body}\n`, [], "h2"))
+	assert.deepEqual(echoed, opened)
+	assert.ok(same_fields(echoed, opened), "a save's own echo leaves the editor clean")
+})
+
 test("the same fields are the same fields, order included", () => {
 	const a = fields_of(view("T", "b", ["x", "y"]))
 	assert.ok(same_fields(a, fields_of(view("T", "b", ["x", "y"]))))
 	assert.ok(!same_fields(a, fields_of(view("T", "b", ["y", "x"]))), "text order")
 	assert.ok(!same_fields(a, fields_of(view("T ", "b", ["x", "y"]))))
-	assert.ok(!same_fields(a, fields_of(view("T", "b\n", ["x", "y"]))))
+	assert.ok(!same_fields(a, fields_of(view("T", "b c", ["x", "y"]))))
+	// The frame newline is not a field difference: `"b\n"` opens on `"b"`
+	assert.ok(same_fields(a, fields_of(view("T", "b\n", ["x", "y"]))))
 	assert.ok(!same_fields(undefined, a))
 })
 
 test("a snapshot is a value: a keystroke must not move it", () => {
 	const live = fields_of(view("Trip", "pack socks\n", ["babab_dabab"]))
 	const snapshot = snapshot_of(live)
-	// The editor's two editable controls are `bind:value`, which Svelte
-	// compiles into an in-place write (`fields.body = this.value` — the audit's
-	// CH-4), so the object an editor holds *is* the live one. A "what the
-	// server last confirmed" that aliased it would move with the next
-	// keystroke, and `dirty()` — the value comparison above — would never see
-	// one: it would compare the fields with themselves and send nothing.
+	// The editor's title is `bind:value`, which Svelte compiles into an
+	// in-place write (`fields.title = this.value` — the audit's CH-4), so the
+	// object an editor holds *is* the live one. A "what the server last
+	// confirmed" that aliased it would move with the next keystroke, and
+	// `dirty()` — the value comparison above — would never see one: it would
+	// compare the fields with themselves and send nothing.
 	live.title = "Trip "
 	live.body = "pack socks\nand a map"
 	live.parents.push("kajad_dokot")
 	assert.deepEqual(snapshot, {
 		title: "Trip",
-		body: "pack socks\n",
+		body: "pack socks",
 		parents: ["babab_dabab"],
 	})
 	assert.ok(!same_fields(live, snapshot), "a keystroke makes the editor dirty")
@@ -121,12 +156,12 @@ test("a note's own draft is the seed; another note's is not", () => {
 	const seed = seed_of(draft, "babab_dabab")
 	assert.deepEqual(seed, draft.fields)
 	// **The seed is a copy, not the draft's own object.** `FieldEditor` aliases
-	// it (`export let fields = seed ?? …`) and its two editable controls are
-	// `bind:value`, an *in-place* write (`fields.body = this.value`): a seed
-	// that were `draft$.fields` itself would let one keystroke into a freshly
-	// opened editor rewrite the draft while it stands — the same trap
-	// `snapshot_of` closed in the editor, one layer out. Nothing re-reads the
-	// draft today; the copy is what keeps that true.
+	// it (`export let fields = seed ?? …`) and its title is `bind:value`, an
+	// *in-place* write (`fields.title = this.value`): a seed that were
+	// `draft$.fields` itself would let one keystroke into a freshly opened
+	// editor rewrite the draft while it stands — the same trap `snapshot_of`
+	// closed in the editor, one layer out. Nothing re-reads the draft today;
+	// the copy is what keeps that true.
 	assert.notEqual(seed, draft.fields, "a value of its own")
 	seed.title = "T "
 	seed.body = "and a map"

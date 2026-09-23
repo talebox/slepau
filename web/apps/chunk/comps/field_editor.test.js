@@ -38,9 +38,10 @@
  *
  * SSR renders no control to type into, and the repo has no DOM lane — which is
  * why CH-4's `bind:value` was pinned as a compiled *shape* while the save it
- * feeds was pinned nowhere. That was the hole the owner fell into: the binding
- * writes `fields.body = this.value` **in place**, and every snapshot the editor
- * kept (`saved = fields`) aliased the live object. After a note opened,
+ * feeds was pinned nowhere. That was the hole the owner fell into: the body
+ * binding wrote `fields.body = this.value` **in place**, and every snapshot
+ * the editor kept (`saved = fields`) aliased the live object. After a note
+ * opened,
  * `saved === fields`, so one keystroke mutated the confirmation along with the
  * fields, `dirty()` (a value comparison) stayed false, and `save()` returned at
  * its own gate. Nothing was ever sent — neither by the debounced autosave nor
@@ -52,9 +53,26 @@
  * what `svelte/internal` calls (`createElement`, `createTextNode`,
  * `appendChild`, `insertBefore`, `setAttribute`, `addEventListener`).
  * `Fake_node.type()` is the keystroke: by the time an `input` event fires, the
- * browser has already put the character in the control's `value`, and Svelte's
- * own binding handler reads it off `this.value` — so the write comes first,
- * then every handler the component registered, in order.
+ * browser has already put the character in the control's `value`, and the
+ * handler the component registered reads it off `this.value` — so the write
+ * comes first, then every handler the component registered, in order.
+ *
+ * ## The caret, and the race under it (2026-09-25)
+ *
+ * Three more pins, from the owner's report that *"sometimes at the end of
+ * editing a line the caret will jump down 1 line"*. A pass that changes
+ * nothing must write nothing (the body's `bind:value` was unguarded, CH-4, and
+ * is now the `keep_value` action — a counting setter proves the pass writes no
+ * more). The echo of the writer's own save must not rewrite the control: a
+ * view's body carries the format's frame newline (`notci`'s `build`),
+ * `fields_of` takes exactly one off, and without that a save echoed back is a
+ * *real* value change — the caret to the end, down one line. And a save's
+ * confirmation must not disown keystrokes that arrived while it was in flight
+ * (or its echo replaces the newer words and `dirty()` then reads them as
+ * saved). The fake `db` grew a subscriber registry and a holdable
+ * `send_promise` for these: `echo()` pushes a view down a live subscription,
+ * `hold_saves()`/`release_save()` put the box's reply where a typing finger
+ * can overtake it.
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
@@ -87,10 +105,15 @@ const with_extension = (href) => {
 
 /** The view the box answered with, per resource — what the fake `db` hands out */
 globalThis.__field_editor_views = new Map()
+/** Live subscribers per resource, so a test can push an echo down one */
+globalThis.__field_editor_subs = new Map()
 /** The ids the editor retired a draft for (`store.js`'s `draft_answered`) */
 globalThis.__field_editor_answered = []
 /** Every write the editor has handed the fake box (`db.send_promise`) */
 globalThis.__field_editor_sends = []
+/** Are saves held for release? (`hold_saves`/`release_save` below) */
+globalThis.__field_editor_hold = false
+globalThis.__field_editor_pending = []
 
 /**
  * `FieldEditor`'s two seams: `../store` (a socket, a bridge, an island's
@@ -101,6 +124,7 @@ globalThis.__field_editor_sends = []
 const STORE = `data:text/javascript,${encodeURIComponent(`
 export const db = {
 	subscribeTo(resource, opts) {
+		const subs = globalThis.__field_editor_subs
 		return {
 			subscribe(fn) {
 				const views = globalThis.__field_editor_views
@@ -110,7 +134,9 @@ export const db = {
 					  ? opts.init_with
 					  : undefined
 				fn(v)
-				return () => {}
+				if (!subs.has(resource)) subs.set(resource, new Set())
+				subs.get(resource).add(fn)
+				return () => subs.get(resource)?.delete(fn)
 			},
 		}
 	},
@@ -118,8 +144,14 @@ export const db = {
 	// The door a save goes through. The shape is the real db's — one
 	// argument, a resource and a value — and the call is recorded, because
 	// "did a keystroke reach the box" is the question no render can answer.
+	// A test that needs the writer to type *during* the flight holds the
+	// reply (hold_saves) and lands it when it says so (release_save).
 	send_promise(args) {
 		globalThis.__field_editor_sends.push(args)
+		if (globalThis.__field_editor_hold)
+			return new Promise((resolve, reject) =>
+				globalThis.__field_editor_pending.push({ resolve, reject })
+			)
 		return Promise.resolve(["ok"])
 	},
 	status: 0,
@@ -175,25 +207,29 @@ const seed = () => ({ title: "New Chunk", body: "", parents: [] })
 
 const render = (props) => FieldEditor.render(props).html
 
-const body_of = (html) => /<textarea[^>]*>([\s\S]*?)<\/textarea>/.exec(html)?.[1]
 const title_of = (html) => /<input[^>]*class="title[^"]*"[^>]*value="([^"]*)"/.exec(html)?.[1]
 
 test("a note the box has answered for opens on the box's fields", () => {
 	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
 	const html = render({ id: ID })
 	assert.equal(title_of(html), "New Chunk", "the title field is the view's title")
-	assert.equal(body_of(html), WORDS, "the body field is the view's body")
+	// The body is no longer a bound control (the caret guard, 2026-09-25): SSR
+	// renders it empty and the `keep_value` action seeds it on mount, so the
+	// body's words are read from the mounted control instead.
+	const { component, control } = mount({ id: ID })
+	assert.equal(control("textarea").value, WORDS, "the body control is the view's body")
+	component.$destroy()
 })
 
 test("a create's seed does not freeze the editor on the create's fields", () => {
 	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
 	globalThis.__field_editor_answered = []
-	const html = render({ id: ID, seed: seed() })
 	// store.js: "the editor opens on those fields at once, and the view
 	// replaces them when the box answers". The writer typed nothing here, so
 	// there is nothing of theirs to protect — the box's words are the note's.
+	const { component, control } = mount({ id: ID, seed: seed() })
 	assert.equal(
-		body_of(html),
+		control("textarea").value,
 		WORDS,
 		"the view's body replaces the create's empty one",
 	)
@@ -201,6 +237,7 @@ test("a create's seed does not freeze the editor on the create's fields", () => 
 	// being a draft (`store.js`'s `draft_answered`): a seed left standing is
 	// how the empty editor stayed empty minutes later (the audit's CH-5).
 	assert.deepEqual(globalThis.__field_editor_answered, [ID])
+	component.$destroy()
 })
 
 test("the seeded editor retires the draft the box has answered for", () => {
@@ -233,19 +270,33 @@ test("the phone is told not to guess at either editable field", () => {
 	}
 })
 
-test("both editable controls are bound, not written back by hand", () => {
+test("the title is bound, the body is written only by the guarded action", () => {
 	// The caret itself has no lane here — chromium measures no jump for the
 	// identical write, and WebKit, the engine the phone and the app use, is
-	// not on this machine (the audit, sections 2.3 and 8) — so the pin is the
-	// shape the audit asked for: `bind:value` on both controls, which compiles
-	// to `set_input_value` and the binding's own handler.
+	// not on this machine (the audit, sections 2.3 and 8) — so the compiled
+	// shape is the pin: the title keeps Svelte's guarded `bind:value`, and
+	// the body has no write of Svelte's at all. Its one writer is the
+	// `keep_value` action, whose own guard is what makes a caret move over a
+	// value that did not change impossible, whatever engine holds it
+	// (2026-09-25).
 	const { js } = compile(
 		readFileSync(new URL("./FieldEditor.svelte", import.meta.url), "utf8"),
 		{ generate: "dom", filename: "FieldEditor.svelte" },
 	)
+	// The title is bound: `set_input_value` inside Svelte's own
+	// `input.value !== …` guard, so the title cannot jump.
 	assert.match(js.code, /set_input_value\(input, \/\*fields\*\/ ctx\[\d+\]\.title\)/)
-	assert.match(js.code, /set_input_value\(textarea, \/\*fields\*\/ ctx\[\d+\]\.body\)/)
-	assert.match(js.code, /fields\.body = this\.value/)
+	assert.match(js.code, /input\.value !== \/\*fields\*\/ ctx\[\d+\]\.title/)
+	// The body is not: no `set_input_value` for the textarea, and no bare
+	// `textarea.value = …` in the fragment's update pass.
+	assert.doesNotMatch(js.code, /set_input_value\(textarea/)
+	assert.doesNotMatch(js.code, /textarea\.value\s*=/)
+	// …it is the action's guarded write, and the guard is the point.
+	assert.match(
+		js.code,
+		/keep_value_action\.update\.call\(null, \/\*fields\*\/ ctx\[\d+\]\.body\)/,
+	)
+	assert.match(js.code, /if \(node\.value !== next\) node\.value = next;/)
 })
 
 // ── the lane that can type ───────────────────────────────────────────────
@@ -316,10 +367,11 @@ class Fake_node {
 	}
 	/**
 	 * **A keystroke.** What a browser has already done by the time an `input`
-	 * event fires: the control holds the new text, and the listener Svelte
-	 * compiled for the binding reads it off `this.value`. So the write comes
+	 * event fires: the control holds the new text, and the listener the
+	 * component registered reads it off `this.value` — the binding's own for
+	 * the title, the body's `body_input` for the textarea. So the write comes
 	 * first, then every handler registered for `input`, in the order they were
-	 * registered — the binding's own, then `on:input={touched}`.
+	 * registered.
 	 */
 	type(value) {
 		this.value = value
@@ -371,16 +423,41 @@ const sends_within = async (n, ms = 3000) => {
 	return globalThis.__field_editor_sends
 }
 
-test("an in-place write still tells the parent bound to the fields", () => {
+/** Hold every save the fake box is handed (`db.send_promise`) until released */
+const hold_saves = () => {
+	globalThis.__field_editor_hold = true
+	globalThis.__field_editor_pending = []
+}
+
+/** Land a held save as the box's `Ok`, and let later saves answer at once */
+const release_save = (n = 0) => {
+	globalThis.__field_editor_hold = false
+	const [pending] = globalThis.__field_editor_pending.splice(n, 1)
+	pending?.resolve(["ok"])
+}
+
+/**
+ * **The box pushing a view down a live subscription** — the echo of an edit,
+ * our own or somebody else's. The fake's `subscribeTo` keeps its subscribers,
+ * so this is what a real `db` does when the resource changes.
+ */
+const echo = (resource, v) => {
+	globalThis.__field_editor_views.set(resource, v)
+	for (const run of globalThis.__field_editor_subs.get(resource) ?? []) run(v)
+}
+
+test("a keystroke still tells the parent bound to the fields", () => {
 	// **Why the regression was invisible.** `Edit.svelte:706` binds
 	// `bind:fields` — `bind(FieldEditor, "fields", …)` — and its preview
 	// reads what it holds (`fields?.title`, `fields?.body`, `:170`). Svelte's
 	// `safe_not_equal` calls an object changed even when it is the *same*
-	// object (`svelte/internal/utils.js`), so the binding's own write
-	// (`fields.body = this.value`) invalidates `fields` and the preview
-	// follows the typing: it looks like everything works, while `dirty()` — a
-	// value comparison — sees nothing. Pinned because losing this silently is
-	// CH-2 over again (a frozen right pane while the editor types).
+	// object (`svelte/internal/utils.js`), so a write that reached the live
+	// fields in place (the old body binding) invalidated them — and the new
+	// object the body's `input` handler assigns invalidates them too. Either
+	// way the preview follows the typing: it looks like everything works,
+	// while `dirty()` — a value comparison — sees nothing. Pinned because
+	// losing this silently is CH-2 over again (a frozen right pane while the
+	// editor types).
 	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
 	const { component, control } = mount({ id: ID })
 	const seen = []
@@ -470,6 +547,192 @@ test("a keystroke after a confirmed save is dirty again", async () => {
 	component.$destroy()
 })
 
+// ── the caret, and the race under it (2026-09-25) ────────────────────────
+/**
+ * **The owner's report**: *"sometimes at the end of editing a line the caret
+ * will jump down 1 line."* Three mechanisms can move a caret the writer did
+ * not move, and these pins hold all three shut.
+ *
+ * 1. **A pass that changes nothing wrote the control anyway.** The body was
+ *    `bind:value`, and Svelte guards that write for a text input
+ *    (`if (input.value !== …)`) but not for a textarea: the compiled pass
+ *    re-assigned `fields.body` to the control on every update where the
+ *    fields had moved — every keystroke. An equal assignment is supposed to
+ *    leave the selection alone, and chromium 152 measured no jump (the
+ *    audit, §2.3), but the owner's engine is not that one. The body is now
+ *    written by the `keep_value` action, whose one rule is *write only when
+ *    the value really differs* — which makes a caret move over an unchanged
+ *    value impossible on any engine. The pin is behavioural: a counting
+ *    `value` setter, a keystroke, the update pass, and not one write back.
+ *    Its contrary half is pinned too — somebody else's edit is a real
+ *    change, and the action must still land it — so the pin cannot be
+ *    satisfied by never writing at all.
+ * 2. **The view's body carried the format's frame newline.** A view's `body`
+ *    is the value's body *region* and ends with the terminator `build` owes
+ *    the last body line, while the writer typed the body without it. So the
+ *    echo of every save was a real value change to the control (the caret to
+ *    the end, down one line, on an engine that keeps an equal write still).
+ *    `pages/fields.js`'s `fields_of` takes exactly one newline off, which
+ *    the server's own framing makes byte-neutral; the pin here types, waits
+ *    for the save, lands the box's echo of exactly that save, and asks the
+ *    control to be untouched.
+ * 3. **A save's confirmation disowned keystrokes that arrived while it was
+ *    in flight.** `save()`'s success path retired `typed` unconditionally,
+ *    so: type, the autosave goes, type one more word, the box confirms the
+ *    first words and its echo — carrying the first words alone — replaces
+ *    the editor's fields. The newer words vanish from the control (a real
+ *    change, so the caret goes to the end, every engine), and `dirty()` then
+ *    reads fields and confirmation as equal, so they are never sent. The
+ *    confirmation now retires `typed` only when the writer is still on what
+ *    it confirmed.
+ */
+
+/** Count every write to a node's `value`, whoever makes it */
+const count_writes = (node) => {
+	let value = node.value
+	let writes = 0
+	Object.defineProperty(node, "value", {
+		configurable: true,
+		get: () => value,
+		set(next) {
+			writes += 1
+			value = next
+		},
+	})
+	return { count: () => writes }
+}
+
+test("a pass that changes nothing does not write the body control", async () => {
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	globalThis.__field_editor_sends = []
+	globalThis.__field_editor_hold = false
+	const { component, control } = mount({ id: ID })
+	const body = control("textarea")
+	const spy = count_writes(body)
+
+	// What a keystroke is by the time any handler runs: the browser has put
+	// the character in the control, and that write is the writer's, not the
+	// component's.
+	body.type(`${WORDS}!`)
+	assert.equal(spy.count(), 1, "the keystroke's own write is the browser's")
+
+	// The update pass Svelte runs for that keystroke — the one that used to
+	// write `fields.body` back over the control. `tick()` is the pass.
+	await tick()
+	assert.equal(body.value, `${WORDS}!`, "the control holds the writer's words")
+	assert.equal(
+		spy.count(),
+		1,
+		"the update pass wrote nothing back over a value that did not change",
+	)
+
+	component.$destroy()
+})
+
+test("a real external change still lands in the body control", async () => {
+	// The contrary half, so the pin above cannot be satisfied by never
+	// writing at all: somebody else's edit arrives as a view, the editor
+	// adopts it, and the control really changes. That is the one caret move
+	// that is honest.
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	const { component, control } = mount({ id: ID })
+	const body = control("textarea")
+	const spy = count_writes(body)
+
+	echo(`chunks/${ID}`, { ...view(), body: "somebody else's words", value_hash: "9900" })
+	await tick()
+
+	assert.equal(
+		body.value,
+		"somebody else's words",
+		"the external edit lands in the control",
+	)
+	assert.equal(spy.count(), 1, "…as the action's one write, not a pass rewriting for free")
+	component.$destroy()
+})
+
+test("the echo of the writer's own save does not rewrite the control", async () => {
+	// **The caret report's likeliest route.** A view's body is the value's
+	// body *region* and carries the terminator the format owes the last body
+	// line (`notci/src/note.rs`'s `build`), while the editor holds the
+	// writer's own text (`fields_of` takes the frame's one newline off).
+	// Before that strip, every save's echo was a *real* change to the control
+	// — a frame newline the writer never typed — and a real change moves the
+	// caret to the end: down one line, on an engine that keeps an equal write
+	// still (the owner's engine honours the spec here). The writer types, the
+	// save lands, and the box's echo of exactly that save arrives; the
+	// control must not be touched.
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	globalThis.__field_editor_sends = []
+	globalThis.__field_editor_hold = false
+	const { component, control } = mount({ id: ID })
+	const body = control("textarea")
+	const spy = count_writes(body)
+
+	const typed = `${WORDS} and a map`
+	body.type(typed)
+	await sends_within(1)
+	// The reply has landed (`saved = sent`, `typed` retired): nothing newer is
+	// held, so the echo below is adopted — as the same fields.
+	await tick()
+
+	// What the box echoes: the same body, with `build`'s frame terminator.
+	echo(`chunks/${ID}`, { ...view(), body: `${typed}\n`, value_hash: "9944" })
+	await tick()
+
+	assert.equal(body.value, typed, "the echo's frame newline is not the writer's text")
+	assert.equal(spy.count(), 1, "…and the control was not written for it")
+	component.$destroy()
+})
+
+test("a save's confirmation does not disown keystrokes from its flight", async () => {
+	// The race, in the flow a person writes in: type, the autosave goes, one
+	// more word lands while it is in flight, the box confirms the first words,
+	// and its echo — the version that save created — arrives without the
+	// newer word. The confirmation must not retire `typed` here (the writer
+	// is not on what was confirmed any more), so the echo may not replace
+	// their words, and what they still hold must reach the door.
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	globalThis.__field_editor_sends = []
+	hold_saves()
+	const { component, control } = mount({ id: ID })
+	const body = control("textarea")
+
+	body.type("pack socks")
+	const first = await sends_within(1)
+	assert.equal(first.length, 1, "the first words are saved")
+
+	// One more word while the write is in flight.
+	body.type("pack socks\nand a map")
+
+	// The box confirms the first save, and then its echo lands — the version
+	// the save created, which has the first words only (framed as the format
+	// writes a body: the view's region carries the terminator).
+	release_save()
+	await tick()
+	echo(`chunks/${ID}`, { ...view(), body: "pack socks\n", value_hash: "9922" })
+	await tick()
+
+	assert.equal(
+		body.value,
+		"pack socks\nand a map",
+		"the echo does not replace the words that arrived while the save was in flight",
+	)
+
+	// …and those words are owed: the next autosave carries them, not the text
+	// the box echoed over the writer.
+	const sends = await sends_within(2)
+	assert.equal(sends.length, 2, "the keystroke during the flight is dirty again")
+	assert.equal(
+		JSON.parse(sends[1].value).body,
+		"pack socks\nand a map",
+		"the newer words are sent, not the first save's text",
+	)
+
+	component.$destroy()
+	globalThis.__field_editor_hold = false
+})
+
 // ── the doors that type for you (2026-09-24) ─────────────────────────────
 /**
  * **An emoji or a media embed does not care which editor is open.**
@@ -487,11 +750,10 @@ test("a keystroke after a confirmed save is dirty again", async () => {
  *
  * The caret itself has no lane here (fake nodes keep no browser cursor);
  * what *is* pinned is that the control's value and the editor's fields agree
- * after the write, and that Svelte's own `bind:value` update — which runs on
- * the next tick — writes the same string back. A textarea's `value` setter
- * does nothing when the value is equal (HTML spec), so the caret the write
- * put back is not reset by the update; on a real browser that is the whole
- * reason the write and the binding can coexist.
+ * after the write, and — since the caret's own pin below — that the
+ * `keep_value` action's next update (which runs on the next tick) finds the
+ * value equal and writes nothing back, so the caret the write put there is
+ * not reset. That is the whole reason the write and the action coexist.
  */
 
 /** The handler `on:focus` compiled into, as a browser would run it */

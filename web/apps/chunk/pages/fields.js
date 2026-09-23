@@ -18,23 +18,49 @@ export const parents_of = (view) =>
 		? view.props.parents.filter((v) => typeof v === "string" && v)
 		: []
 
-/** The fields a view carries, as an editor holds them. */
-export const fields_of = (view) => ({
-	title: String(view?.props?.title ?? ""),
-	body: typeof view?.body === "string" ? view.body : "",
-	parents: parents_of(view),
-})
+/**
+ * The fields a view carries, as an editor holds them.
+ *
+ * **The body's frame newline comes off, exactly one of them.** A view's `body`
+ * is the value's body *region*, and `notci/src/note.rs`'s `layout` ends that
+ * region at the blank line that sets the block off — the last body line's own
+ * terminator included. `config/note_vectors.json`'s `plain_note` is
+ * `"# Trip\n\nPack socks\n"` and its body reads back as `"Pack socks\n"`;
+ * the writer typed `Pack socks`. That newline is the frame's, not the words':
+ * `build` and `set_body` write it back for a body whose last line has none
+ * ("a body whose last line has no terminator gets one"), so a save handed the
+ * stripped body changes **no byte of the value**. What it does change is the
+ * editor: a control holding `"Pack socks\n"` while the writer's text is
+ * `Pack socks` is handed a real value change by the echo of every save, and a
+ * real change moves a caret to the end — down one line, on the engine the
+ * owner writes on (2026-09-25). Exactly one comes off, so a deliberate blank
+ * line at the body's end survives (`"Pack socks\n\n"` opens on
+ * `"Pack socks\n"`), and a body with no terminator is untouched.
+ *
+ * A value with **no block** ends at its body (`body_end = value.len()`), so
+ * there is no frame newline for `layout` to include — and no view of one
+ * either: every note the box holds carries its own `id:` claim, so every note
+ * a view can be is one with a block (`slepau/chunk`'s `claim_error`).
+ */
+export const fields_of = (view) => {
+	const body = typeof view?.body === "string" ? view.body : ""
+	return {
+		title: String(view?.props?.title ?? ""),
+		body: body.endsWith("\n") ? body.slice(0, -1) : body,
+		parents: parents_of(view),
+	}
+}
 
 /**
  * **A copy of the fields, for the one thing that must never move.** The
- * editor's two editable controls are `bind:value`, which Svelte compiles into
- * an *in-place* write (`fields.body = this.value`) — so the object the editor
- * holds is the live one, and "what the server last confirmed" has to be a
- * value of its own. A confirmation that aliased the fields would mutate with
- * the next keystroke, and `dirty()` — a value comparison — would read the
- * typing and the confirmation as the same fields and send nothing at all
- * (2026-09-24: `bind:value` landed over snapshots that assumed the whole
- * object was assigned, and no save reached the door).
+ * editor's title is `bind:value`, which Svelte compiles into an *in-place*
+ * write (`fields.title = this.value`) — so the object the editor holds is the
+ * live one, and "what the server last confirmed" has to be a value of its
+ * own. A confirmation that aliased the fields would mutate with the next
+ * keystroke, and `dirty()` — a value comparison — would read the typing and
+ * the confirmation as the same fields and send nothing at all (2026-09-24:
+ * an in-place binding landed over snapshots that assumed the whole object was
+ * assigned, and no save reached the door).
  *
  * The three keys and their normalization mirror `fields_of`, with one
  * difference that is the whole point: `parents` is *copied*, never filtered
@@ -117,8 +143,8 @@ export const rejection_of = (reason, { retried = false } = {}) => {
  * and a real id, or nothing.
  *
  * **The seed is a value of its own** (`snapshot_of`). `FieldEditor` aliases
- * it as the `fields` its two `bind:value` controls write *in place*
- * (`fields.body = this.value`), so a seed that were the draft's own object
+ * it as the `fields` its title `bind:value` writes *in place*
+ * (`fields.title = this.value`), so a seed that were the draft's own object
  * would let a keystroke into a freshly opened editor rewrite `draft$.fields`
  * while the draft stands — the same trap `snapshot_of` closed in the editor
  * (2026-09-24), one layer out. Nothing re-reads the draft today

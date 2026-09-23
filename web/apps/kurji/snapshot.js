@@ -502,7 +502,6 @@ export function need_sets(snap, question) {
  * open, and nothing re-asks off a keystroke (`ask_wake_ms` says when). */
 export function owed_sets(snap, question) {
 	const sets = snap?.sets ?? new Map()
-	const asks = snap?.asks ?? new Map()
 	const membership = question?.membership ?? {}
 	const out = []
 	const seen = new Set()
@@ -511,7 +510,7 @@ export function owed_sets(snap, question) {
 		const key = filter_key(f)
 		const got = sets.get(key)
 		if (seen.has(key) || got?.again !== true) return
-		if ((asks.get(key)?.tries ?? ASK_TRIES) >= ASK_TRIES) return
+		if (ask_tries_left(snap, key) <= 0) return
 		seen.add(key)
 		out.push(f)
 	}
@@ -545,20 +544,21 @@ export const ask_expired = (ask, now) =>
 	ask != null && now - (ask.at ?? 0) >= ASK_DEADLINE_MS
 
 /** Whether an ask may be stamped again (a fresh ask or the one owed
- * re-ask): `tries` counts every ask a key has cost. */
+ * re-ask): `tries` counts every ask a key has cost, and the ceiling is
+ * `ASK_TRIES`. Pure. */
 export const ask_tries_left = (snap, key) =>
 	ASK_TRIES - (snap?.asks?.get(key)?.tries ?? 0)
 
 /**
  * The deadline's own pass: every in-flight ask (`sets` holds `null`) whose
  * stamp has outlived `ASK_DEADLINE_MS` becomes a **definite answer** —
- * `{refused: ASK_TIMEOUT_LINE, again: true}`, the box's sentence, so no
- * surface prints a wait that will never end — while its try count stays on
- * `snap.asks` so `owed_sets` can still tell the one owed re-ask from a
- * spent one. A late answer that lands anyway is not undone here (the entry
- * is a Map by then); the snap this came from is untouched. Pure, and
- * answers the same snap when nothing expired — identity is what a
- * component re-renders on.
+ * `{refused: ASK_TIMEOUT_LINE, again: true}`, the room's own sentence for a
+ * wait that will not end, so no surface prints `…` forever — while its
+ * try count stays on `snap.asks` so `owed_sets` can still tell the one owed
+ * re-ask from a spent one. A late answer that lands anyway is not undone
+ * here (the entry is a Map by then); the snap this came from is untouched.
+ * Pure, and answers the same snap when nothing expired — identity is what
+ * a component re-renders on.
  */
 export const expire_asks = (snap, now = Date.now()) => {
 	const sets = snap?.sets

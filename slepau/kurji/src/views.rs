@@ -447,8 +447,10 @@ pub struct FenceBody {
 /// answers `Ok` with `{view, added: [], refused: [...], out/unin/unout:
 /// ...}`.
 /// Broadcasts `views`, same as [`views_patch`], so a drop-in, drag-out
-/// or undo reaches a second tab or the mount without a re-ask — only when
-/// a write happened, for `views_patch`'s reason.
+/// or undo reaches a second tab or the mount without a re-ask. A flow
+/// that answered at all pings — a per-id refusal is an answer too, and
+/// the caller re-reads either way; only a no-op `PATCH` writes nothing
+/// and pings nobody (`views_patch`'s own rule).
 pub async fn views_fence(
 	Path(id): Path<ViewId>,
 	State(db): State<LockedAtomic<DB>>,

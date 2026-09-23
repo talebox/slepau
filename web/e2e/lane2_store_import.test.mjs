@@ -36,9 +36,24 @@
  * component — hand `notifications.add` the *name* of a renderer the stack
  * owns (`common/comps/Notifications.svelte` already switches on `card`),
  * which keeps a shared store free of view imports.
+ *
+ * **One more thing the import needs: the globals a webview has.** Chunk's
+ * store constructs its db at module scope (`new ChunkDB()` → `SocketDB`'s
+ * `window.location`) and asks `window.matchMedia` whether it is a phone, so
+ * with the `.svelte` edge gone the import still stops at `window is not
+ * defined` — not the seam this pin is about. `webview.test.js` installs the
+ * same four globals before the very same import, and this pin does now too;
+ * the extension error still lands first when a store names a view, so the
+ * pin stays red for the breakage it was written for.
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
+
+// The globals `webview.test.js` hands the same import.
+globalThis.addEventListener = () => {}
+globalThis.window = globalThis
+globalThis.location = new URL("http://tauri.localhost/app/chunk")
+globalThis.matchMedia = () => ({ matches: false })
 
 // The import `web/e2e/webview.test.js:335` makes, spelled the same way.
 test("lane 2 can load chunk's store — the store whose drop minted a card", async () => {

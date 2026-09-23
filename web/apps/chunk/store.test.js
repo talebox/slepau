@@ -86,12 +86,6 @@ registerHooks({
 					"export default { said, add(v) { said.push(['add', v]) }, addError(v) { said.push(['error', v]) } }",
 				ctx,
 			)
-		// A shared store may name a Svelte card renderer (`media.ts`'s upload
-		// card — `Notifications.svelte`'s card seam): node can't load a
-		// `.svelte`, and this test never mounts one, so the stub is what a
-		// build would hand `notifications.add`.
-		if (spec.endsWith(".svelte"))
-			return next("data:text/javascript,export default class {}", ctx)
 		const aliased = alias_of(spec)
 		if (aliased) return next((with_extension(aliased.href) ?? aliased).href, ctx)
 		// An extensionless relative import (Parcel's, and every module here
@@ -111,7 +105,7 @@ registerHooks({
 })
 
 const { db, queued_patch, view_id, view_with_patch } = await import("./store.js")
-const { actions, draft$, editing_id$ } = await import("./store.js")
+const { actions, draft$, editing_id$, draft_answered } = await import("./store.js")
 /** The recording notifications stand-in: `['error', {id, value}]` per call */
 const { said } = await import("@stores/notifications")
 
@@ -308,4 +302,27 @@ test("a refused create says which note was not made, and keeps the fields", asyn
 	assert.deepEqual(said.slice(cards), [
 		["error", { id: "create", value: "Couldn't make the note — no access" }],
 	])
+})
+
+test("a draft retires when the box answers with the note's view (audit CH-5)", (t) => {
+	quiet(t)
+	// **The answer.** The note's own view has landed (`FieldEditor`'s reactive
+	// view), so the fields the create opened on are the note's now — and a
+	// seed left standing is how a note that opened empty stayed empty for the
+	// page's life. A *refused* create has no view to reach here; that draft
+	// keeps its words (the two tests above).
+	const fields = { title: "New Chunk", body: "", parents: [] }
+	draft$.set({ id: "riguh_habuf", fields })
+	draft_answered("riguh_habuf")
+	assert.equal(get(draft$), undefined, "the answered draft is no draft")
+
+	// Only its own: another note's answer is not this draft's.
+	draft$.set({ id: "riguh_habuf", fields })
+	draft_answered("losab_badub")
+	assert.equal(get(draft$)?.id, "riguh_habuf", "another note's view retires nothing")
+
+	// …and a view with no draft behind it (the ordinary note) is no error.
+	draft$.set(undefined)
+	draft_answered("riguh_habuf")
+	assert.equal(get(draft$), undefined)
 })

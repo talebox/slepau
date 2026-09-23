@@ -135,14 +135,14 @@ test("the upload card replaces by the batch's id, and the sentence clears it", (
 		id: batch,
 		value: upload_row({ done: 0, left: 3, failed: 0 }, PLAN),
 		timeout: 0,
-		card: () => {},
+		card: "upload",
 	})
 	assert.deepEqual(live(), [batch], "the batch's id is the node's key")
 	notifications.add({
 		id: batch,
 		value: upload_row({ done: 1, left: 2, failed: 0, progress: { loaded: 512 } }, PLAN),
 		timeout: 0,
-		card: () => {},
+		card: "upload",
 	})
 	assert.equal(live().length, 1, "a second event replaces the same card")
 	assert.deepEqual(get(notifications)[batch].value.files, 1)

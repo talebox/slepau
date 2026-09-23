@@ -13,7 +13,7 @@
 	 */
 	import { CHUNK } from "@stores/resources/chunk.ts";
 	import { onDestroy } from "svelte";
-	import { actions, db } from "../store";
+	import { actions, db, draft_answered } from "../store";
 	import { debounce, debounce_clear } from "@utils/timeout";
 	import notifications from "@stores/notifications";
 	import { report } from "@stores/chrome";
@@ -36,6 +36,16 @@
 	 * already here: its fields come from the view.
 	 */
 	export let seed = undefined;
+	/**
+	 * **The fields the editor holds.** Exported because `Edit.svelte`'s
+	 * preview binds them: a `bind:` to a name the child never exports is a
+	 * silent no-op, and that is exactly why the right pane never followed the
+	 * editor (the 2026-09-23 audit, CH-2). Its edits assign a whole new object
+	 * (or go through a `bind:`, which invalidates the variable for the parent
+	 * bound to it) — never a bare field write, which would move the object
+	 * without telling the parent that reads it.
+	 */
+	export let fields = seed ?? { title: "", body: "", parents: [] };
 
 	/** The view — the fields, and the `value_hash` a save is measured against */
 	$: view$ = id ? db.subscribeTo(CHUNK.note(id)) : undefined;
@@ -51,16 +61,21 @@
 	$: around$ = id ? db.subscribeTo(CHUNK.view_graph(id)) : undefined;
 	$: around = id ? descendants_of($around$) : [];
 
-	/** The fields as the editor holds them — its own state, not the view's */
-	let fields = seed ?? { title: "", body: "", parents: [] };
 	/** What the server last confirmed: what a save is compared against */
 	let saved = fields;
 	/** The version those fields were read at — the base a patch carries */
 	let base = undefined;
 	/** The version the box has already shown us, so an echo isn't a move */
 	let opened = undefined;
-	/** Has the writer typed into this note? An echo must not eat their words */
-	let typed = !!seed;
+	/**
+	 * Has the writer typed into this note? An echo must not eat their words —
+	 * but **a seed is not typing** (`!!seed` was the bug): a create's seed is
+	 * the fields the *box* was handed, not words the writer stood behind, so
+	 * the note's own view replaces them (the 2026-09-23 audit, CH-1).
+	 * `touched()` is the only thing that sets this, and a confirmed save is
+	 * the one thing that clears it.
+	 */
+	let typed = false;
 
 	// A view arriving opens the editor on it. It never takes words nobody has
 	// saved (`typed` is cleared by a save, not by a view): while the writer
@@ -70,6 +85,11 @@
 	// overwrite.
 	$: if (view) {
 		const hash = view.value_hash;
+		// The box has answered for this note, whatever branch below it takes:
+		// the create's draft has done its job and stops being a draft
+		// (`store.js`'s `draft_answered`). A create that was refused has no
+		// view to reach here, so its words stay (`actions.chunks.new`).
+		draft_answered(id);
 		if (!typed) {
 			if (hash !== opened) {
 				opened = hash;
@@ -274,16 +294,24 @@
 </script>
 
 <div class="fields">
+	<!-- Both editable controls are `bind:value`, and both tell the phone not
+	     to guess: the raw textarea has said `autocapitalize`/`autocorrect`
+	     off since forever (`Edit.svelte`), and the field editor — the one
+	     the phone gets — said neither. The caret jump the owner reported
+	     could not be reproduced: chromium 152 keeps the caret through the
+	     identical write (2026-09-23 audit, sections 2.3 and 8), and WebKit —
+	     the phone's and the app's engine — is not on this machine. So
+	     this is the shape the audit asked for, not a claimed fix for a
+	     symptom nobody measured. -->
 	<input
 		class="title"
 		type="text"
 		placeholder="Title"
 		spellcheck="false"
-		value={fields.title}
-		on:input={(e) => {
-			fields = { ...fields, title: e.target.value };
-			touched();
-		}}
+		autocapitalize="off"
+		autocorrect="off"
+		bind:value={fields.title}
+		on:input={touched}
 	/>
 
 	<div class="chips">
@@ -336,11 +364,10 @@
 		class="body"
 		placeholder="Write it down…"
 		spellcheck="false"
-		value={fields.body}
-		on:input={(e) => {
-			fields = { ...fields, body: e.target.value };
-			touched();
-		}}
+		autocapitalize="off"
+		autocorrect="off"
+		bind:value={fields.body}
+		on:input={touched}
 	/>
 </div>
 

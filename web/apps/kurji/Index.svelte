@@ -36,6 +36,7 @@
 	import { actions, db, editing_id$, view_list$, question$, view_id$, rail_open$, snap$, blank_question, own_drops } from "./store";
 	import Details from "./Details.svelte";
 	import Ingest from "./Ingest.svelte";
+	import { register_card } from "@comps/cards.js";
 	import notifications from "@stores/notifications";
 	import { drop_id } from "@stores/media";
 	import Drawer from "./Drawer.svelte";
@@ -47,6 +48,12 @@
 	import { Filing } from "./librarian";
 	import { lanli, may_poll, paced, is_refusal, wait_ms_of } from "./lanli";
 	import { fetchE } from "@utils/network";
+
+	// The run card is this island's own renderer, registered by name — a card
+	// is never carried on the notification (`@comps/cards.js`). This runs at
+	// the top of the instance script, before the `$: if ($snap$)
+	// card_runs($snap$)` below can add the first notification for it.
+	register_card("ingest", Ingest);
 
 	/**
 	 * **The line rides the librarian's own state, never the converter queue.**
@@ -204,7 +211,7 @@
 		for (const row of news) {
 			if (is_own_drop(row.run, own_drops)) continue;
 			carded.add(row.run);
-			notifications.add({ ...run_notice(row), card: Ingest });
+			notifications.add({ ...run_notice(row), card: "ingest" });
 		}
 	}
 

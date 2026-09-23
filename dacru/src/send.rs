@@ -158,7 +158,7 @@ pub fn run(data: &Path, root: &Path, out: &Outcome, token: &str) -> i32 {
 				&cfg,
 				Some(token),
 				batch::Run::of(&run),
-				root,
+				&manifest::out_key(root),
 				&out.receipt,
 			)) {
 				eprintln!(
@@ -591,19 +591,25 @@ pub(crate) fn announce_end(cfg: &Config, token: Option<&str>, run: &str) {
 
 /// The receipt converges (`docs/anchor.md` §seam census — "Receipts are
 /// bytes"): one immutable blob in the anchor, one tree entry under
-/// `hosts/<host>/.receipts/<root-key>.txt` pointing at it. Keyed on
-/// content and upserted — a re-run with an identical receipt moves
-/// nothing, which is the same idempotence the send itself rests on.
+/// `hosts/<host>/.receipts/<entry>.txt` pointing at it. Keyed on content
+/// and upserted — a re-run with an identical receipt moves nothing, which
+/// is the same idempotence the send itself rests on.
 ///
 /// `run` is the stamp its calls carry — the ingest run the receipt
 /// belongs to, when there is one — and never a plan: the receipt is not
 /// part of what the run set out to send ([`batch::Run::of`]), and the
 /// door keeps a run's plan from its first sight.
+///
+/// `entry` names the receipt in the node's audit trail, and only the
+/// caller knows what the receipt is about: the one-shot verbs pass the
+/// folder's [`manifest::out_key`] — the root the receipt is about — and
+/// the watcher's rolling receipt, which spans every folder, passes its
+/// own key (`watch::receipt_key`).
 pub(crate) async fn converge_receipt(
 	cfg: &Config,
 	token: Option<&str>,
 	run: batch::Run<'_>,
-	root: &Path,
+	entry: &str,
 	receipt: &Path,
 ) -> Result<(), String> {
 	let bytes = fs::read(receipt).map_err(|e| e.to_string())?;
@@ -627,7 +633,7 @@ pub(crate) async fn converge_receipt(
 		.unwrap_or(0);
 	batch::tree(cfg, token, run, &session::hostname(), ".receipts", &[
 		TreeEntry {
-			path: format!("{}.txt", manifest::out_key(root)),
+			path: format!("{entry}.txt"),
 			kind: "file".into(),
 			size,
 			mtime,
@@ -1291,10 +1297,10 @@ mod tests {
 
 	/// The receipt converges too (`docs/anchor.md` §seam census): its bytes
 	/// land as one blob and one tree entry under
-	/// `hosts/<host>/.receipts/<root-key>.txt`. Its first test — and it
-	/// pins the two things a re-run rests on: the blob is asked about
-	/// before it is sent, and the tree entry is keyed on the root, not on
-	/// the receipt's own name.
+	/// `hosts/<host>/.receipts/<entry>.txt`. Its first test — and it pins
+	/// the two things a re-run rests on: the blob is asked about before it
+	/// is sent, and the entry is named by the caller's key (for a one-shot,
+	/// the root's), never by the receipt file's own name.
 	#[test]
 	fn the_receipt_converges_as_one_blob_and_one_tree_entry() {
 		let tmp = TmpDir::new("dacru_send", "converge");
@@ -1302,6 +1308,7 @@ mod tests {
 		fs::create_dir_all(&root).unwrap();
 		let at = tmp.join("receipt.txt");
 		fs::write(&at, "total\t7\n").unwrap();
+		let key = manifest::out_key(&root);
 		let hash = blake3::hash(b"total\t7\n").to_hex().to_string();
 		let door = Door::open(vec![
 			(200, leak(format!(r#"{{"missing":["{hash}"]}}"#))),
@@ -1313,11 +1320,21 @@ mod tests {
 			&door.config(),
 			Some("t"),
 			batch::Run::of("ingest_t1h69s_test06"),
-			&root,
+			&key,
 			&at,
 		))
 		.unwrap();
 		assert_eq!(door.asked(), vec![batch::HAVE, batch::BLOBS, batch::TREE]);
+		// The tree call files it where the mount browses receipts, under the
+		// key the caller named — the run's stamp rides the same call
+		let tree = door
+			.asked_bodies()
+			.into_iter()
+			.find(|(path, _)| path == batch::TREE)
+			.expect("the tree leg went");
+		let body: serde_json::Value = serde_json::from_slice(&tree.1).unwrap();
+		assert_eq!(body["root"], ".receipts");
+		assert_eq!(body["entries"][0]["path"], format!("{key}.txt"));
 
 		// The second run: the node already holds those bytes, so only the
 		// upsert goes — which is the idempotence the whole lane rests on
@@ -1329,7 +1346,7 @@ mod tests {
 			&door.config(),
 			Some("t"),
 			batch::Run::of("ingest_t1h69s_test07"),
-			&root,
+			&key,
 			&at,
 		))
 		.unwrap();
@@ -1345,7 +1362,7 @@ mod tests {
 				&door.config(),
 				Some("t"),
 				batch::Run::default(),
-				&root,
+				&key,
 				&tmp.join("gone.txt"),
 			))
 			.is_err()

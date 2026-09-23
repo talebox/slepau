@@ -741,6 +741,12 @@ test("a partial facts walk blanks every chip and the folded bars", () => {
 	)
 	const people = strips.find((s) => s.key === "people")
 	assert.deepEqual(people.bar.slabs, [], "and no folded bar stands behind a share it can't count")
+	// A chosen filter's detent row is a number like any other: it waits too.
+	const chosen = strips.find((s) => s.key === "kind")
+	assert.deepEqual(chosen.chips.map((c) => c.settling), chosen.chips.map(() => true))
+	const dog = Q({ membership: toggle_filter(empty_membership(), make_filter("label", "dog")) })
+	const tuned = strips_from(sweep(half, dog), offer(half), dog, {}, half).find((s) => s.key === "places")
+	assert.equal(tuned.tuning.settling, true, "a tuning row's numbers wait with the library")
 })
 
 test("a group with an entry that isn't a filter is a shape, never a crash", () => {
@@ -751,6 +757,13 @@ test("a group with an entry that isn't a filter is a shape, never a crash", () =
 	assert.equal(date_filter_of(m), undefined)
 	assert.doesNotThrow(() => strips_from(sweep(snap, Q({ membership: m })), offer(snap), Q({ membership: m }), {}, snap))
 	assert.doesNotThrow(() => head_of({ name: "library" }, Q({ membership: m }), 1))
+})
+
+test("a sweep in the wrong shape reads as a wait, never a crash", () => {
+	assert.doesNotThrow(() => strips_from({}, offer(snap_of()), Q(), {}, snap_of()))
+	assert.doesNotThrow(() => count_line({ sweep: {}, snap: snap_of(), offer: null, blank: false }))
+	assert.doesNotThrow(() => offer(null))
+	assert.deepEqual(offer(null), { vocabulary: [], machines: [], people: [] })
 })
 
 // ── the When strip's shape ───────────────────────────────────────────────

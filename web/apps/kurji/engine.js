@@ -312,7 +312,7 @@ export function offer(snap) {
 export function offer_cold(snap) {
 	const vocabulary = []
 	const people = []
-	for (const e of (snap.marks ?? new Map()).values()) {
+	for (const e of (snap?.marks ?? new Map()).values()) {
 		if (e.kind === "label" || e.kind === "person" || e.kind === "event")
 			vocabulary.push({ filter: make_filter(e.kind, e.word), count: e.marks.size })
 		if (e.kind === "person") people.push(e.word)

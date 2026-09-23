@@ -424,7 +424,7 @@ export function strips_cold(sw, offer, question, sel = {}, snap = null) {
 	const q = String(question?.q ?? "").trim()
 	const clock = question?.clock ?? "taken"
 	const asked = !!sw
-	const settling = sw?.settling ?? []
+	const settling = Array.isArray(sw?.settling) ? sw.settling : []
 	// The marks' own state: a settled question can still have unknown
 	// strips — a local filter on a box whose librarian never answered. The
 	// four strips the marks feed read `…` rather than a confident zero, and
@@ -433,6 +433,9 @@ export function strips_cold(sw, offer, question, sel = {}, snap = null) {
 	const marks_in = sw ? (sw.sources?.marks ?? "landed") !== "landed" : false
 	const why_of = (dim) => sw?.why?.[dim] ?? ""
 	const marks_still = (dim) => marks_in && MARKS_DIMS.includes(dim)
+	// The facts walk is the library itself: while it is short, every count
+	// over it is short (`docs/room.md` §6).
+	const facts_half = settling.includes("facts")
 
 	const srow = (dim, word) => sw?.strips?.get(dim)?.get(word)
 	// The bar's fold, over the question's other dimensions only (see
@@ -447,7 +450,7 @@ export function strips_cold(sw, offer, question, sel = {}, snap = null) {
 		// walk — the library itself, half pulled — blanks them all: the
 		// count line says `… of …` and a chip beside it may not print a
 		// number from half a library (`docs/room.md` §6).
-		const still = !asked || sw?.settling.includes("facts") || settling.includes(dim) || marks_still(dim)
+		const still = !asked || facts_half || settling.includes(dim) || marks_still(dim)
 		const { n, plus } = still
 			? { n: null, plus: false }
 			: chip_number(srow(dim, filter_name(filter)) ?? { count: 0, add: 0 }, {
@@ -488,7 +491,9 @@ export function strips_cold(sw, offer, question, sel = {}, snap = null) {
 		live,
 		// The live tail gates literal-first the moment it's typed and is
 		// never "settling" — its numbers widen when the box's set lands.
-		settling: !asked || (!live && (settling.includes(dim) || marks_still(dim))),
+		// A detent row is a number like any other: it waits on its own
+		// dimension, on the marks, and on the whole facts walk.
+		settling: !asked || facts_half || (!live && (settling.includes(dim) || marks_still(dim))),
 		why: why_of(dim),
 		detents: detent_row(sw?.detents?.get(key) ?? [null, null, null]),
 	})
@@ -585,7 +590,6 @@ export function strips_cold(sw, offer, question, sel = {}, snap = null) {
 	// count — the *share* of what the rest of the question left standing.
 	// A partial facts walk leaves the shares unknown (`null`): the words
 	// stay, the numbers say `…` (`Bar.svelte`).
-	const facts_half = !!sw?.settling.includes("facts")
 	const bar_rows = (rows, dim) =>
 		rows.map((r) => ({
 			key: filter_key(r.filter),
@@ -879,16 +883,17 @@ export function count_line({ sweep, snap, offer, blank }) {
 		return [`${n} things${kept_out}`, ...inventory].join(" · ")
 	}
 	const of = settled && facts_state(snap) === "landed" ? count_word(snap?.facts?.size ?? 0) : "…"
-	const places_n = sweep.spread.places
+	const spread = sweep.spread ?? {}
+	const places_n = spread.places
 	const places = settled && places_n != null ? count_word(places_n) : "…"
 	const loose = settled
-		? sweep.spread.loose
-			? `${count_word(sweep.spread.loose)} added by hand`
+		? spread.loose
+			? `${count_word(spread.loose)} added by hand`
 			: ""
 		: "… added by hand"
 	const undated = settled
-		? sweep.spread.undated
-			? `${count_word(sweep.spread.undated)} undated`
+		? spread.undated
+			? `${count_word(spread.undated)} undated`
 			: ""
 		: "… undated"
 	return [

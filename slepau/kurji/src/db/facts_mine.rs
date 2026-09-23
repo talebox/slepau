@@ -88,16 +88,26 @@ pub struct MinePage {
 	/// cannot notice one.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub runs: Option<Vec<RunRow>>,
+	/// **The box's clock**, unix seconds — **the first page only**, and
+	/// absent from every page after it. It is the clock every stamp in
+	/// these rows is in (`first`, `last`, `seen`), so a client can age a
+	/// run without ever subtracting its own clock: the verdict below is
+	/// the box's, and "quiet for 4m" is a subtraction between two of the
+	/// box's own readings.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub now: Option<u64>,
 }
 
-/// One run as the room reads it (`docs/ingest_status.md` §5, phase 1): a
-/// run's own id (`arrival.batch`, empty means the record is not a run at
-/// all), what it has landed and what it announced.
+/// One run as the room reads it (`docs/ingest_status.md` §5): a run's
+/// own id (`arrival.batch`, empty means the record is not a run at all),
+/// what it has landed, what it announced, and the box's own verdict about
+/// whether it is still going.
 ///
 /// Every count is derived from [`DB::facts_mine_page`]'s one pass over
 /// the owner's records — never accumulated, never stored — so a request
 /// that arrives mid-run, after a socket gap or on a fresh page, reads
-/// the same truth as every other.
+/// the same truth as every other. The verdict is derived with them, from
+/// the run's state ([`plans::RunState`]) and that same pass.
 #[derive(Serialize, Deserialize, Default, Debug, PartialEq, Eq)]
 pub struct RunRow {
 	/// `arrival.batch`, the run's own id
@@ -121,6 +131,45 @@ pub struct RunRow {
 	/// …and their bytes, likewise
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub plan_bytes: Option<u64>,
+	/// The box's verdict for this run (`docs/ingest_status.md` §5):
+	/// `done` when a [`ReceiptRow`] landed, `sent` when the caller announced
+	/// the end or the plan is met, `stopped` once the box has not heard
+	/// from the run for its quiet window, else `live`. Derived on every
+	/// read — never stored — from the records above and the run's
+	/// [`plans::RunState`].
+	pub verdict: plans::Verdict,
+	/// The **box's** clock at the run's last door call, unix seconds —
+	/// absent on a row from before the stamp. What "quiet for 4m" is
+	/// measured from; the client never uses its own clock.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub seen: Option<u64>,
+	/// The receipt that landed for the run, when one did — where it sits,
+	/// its hash and size. The one artefact that carries what was skipped and
+	/// why, so a `done` card has somewhere to send a person.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub receipt: Option<ReceiptRow>,
+}
+
+/// The receipt a run's own card points at, as the wire carries it: a
+/// [`plans::Receipt`] minus the clock only the store reads.
+#[derive(Serialize, Deserialize, Default, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct ReceiptRow {
+	pub host: String,
+	pub path: String,
+	pub hash: String,
+	pub size: u64,
+}
+
+impl From<&plans::Receipt> for ReceiptRow {
+	fn from(receipt: &plans::Receipt) -> Self {
+		Self {
+			host: receipt.host.clone(),
+			path: receipt.path.clone(),
+			hash: receipt.hash.clone(),
+			size: receipt.size,
+		}
+	}
 }
 
 /// How far back the run view reaches, in seconds (`docs/ingest_status.md`
@@ -181,10 +230,14 @@ fn still_arriving(m: &Media) -> bool {
 /// so a run's older records are met before its newer ones, and a
 /// single-window sweep could forget a live run mid-fold and count it
 /// from its second half.
+///
+/// The runs' own state (`states`) attaches at the very end, one look-up
+/// per listed row: the plan, the box's clock (`seen`), the receipt, and
+/// the verdict those plus the counts derive ([`plans::verdict`]).
 fn fold_runs(
 	owned: &[LockedAtomic<Media>],
 	now: u64,
-	plans: &plans::Plans,
+	states: &plans::RunStates,
 ) -> (u64, Vec<RunRow>) {
 	let mut arriving = 0u64;
 	let mut runs: Vec<RunRow> = Vec::new();
@@ -224,6 +277,9 @@ fn fold_runs(
 						last: 0,
 						plan_files: None,
 						plan_bytes: None,
+						verdict: plans::Verdict::Live,
+						seen: None,
+						receipt: None,
 					});
 					at.insert(batch.to_owned(), runs.len() - 1);
 					if at.len() >= sweep_at {
@@ -252,11 +308,21 @@ fn fold_runs(
 	// second answer in a stable order on every request
 	runs.sort_by(|a, b| b.last.cmp(&a.last).then_with(|| a.run.cmp(&b.run)));
 	runs.truncate(MAX_RUNS);
+	// The verdict is derived here, per read, from the records above and the
+	// run's own state ([`plans::verdict`]) — never stored, so a box that
+	// missed an end or a receipt can't serve a stale word. `crossing` is
+	// deliberately not part of it: a `done` run whose naming leg hasn't
+	// landed yet is the normal shape, not a broken one.
+	let quiet = plans::quiet_secs();
 	for row in runs.iter_mut() {
-		if let Some(plan) = plans.get(&row.run) {
-			row.plan_files = plan.files;
-			row.plan_bytes = plan.bytes;
+		let state = states.get(&row.run);
+		if let Some(state) = state {
+			row.plan_files = state.files;
+			row.plan_bytes = state.bytes;
+			row.seen = (state.seen > 0).then_some(state.seen);
+			row.receipt = state.receipt.as_ref().map(ReceiptRow::from);
 		}
+		row.verdict = plans::verdict(state, now, row.files, row.last, quiet);
 	}
 	(arriving, runs)
 }
@@ -339,7 +405,9 @@ impl DB {
 	/// ascending, so there is nothing to materialize and nothing to sort.
 	/// `arriving` and the run view are the whole-corpus questions here, and
 	/// both are asked on the first page only, off one shared pass
-	/// ([`fold_runs`] — see [`MinePage::runs`]).
+	/// ([`fold_runs`] — see [`MinePage::runs`]) — and with them the box's
+	/// clock ([`MinePage::now`]), so every stamp and verdict in that answer
+	/// speaks in one time.
 	pub fn facts_mine_page(
 		&self,
 		owner: &str,
@@ -347,8 +415,13 @@ impl DB {
 		limit: usize,
 	) -> MinePage {
 		let limit = limit.clamp(1, MAX_PAGE);
-		let (arriving, runs) = if after.is_none() {
-			let (arriving, runs) = fold_runs(&self.owned(owner), get_secs(), &self.run_plans);
+		let first = after.is_none();
+		// One clock for the whole page: the run view's verdicts and the
+		// page's own `now` are the same reading, so a client can't be told
+		// two different "now"s in one answer.
+		let now = get_secs();
+		let (arriving, runs) = if first {
+			let (arriving, runs) = fold_runs(&self.owned(owner), now, &self.run_states);
 			(Some(arriving), Some(runs))
 		} else {
 			(None, None)
@@ -391,6 +464,7 @@ impl DB {
 			more,
 			arriving,
 			runs,
+			now: first.then_some(now),
 		}
 	}
 
@@ -639,13 +713,25 @@ mod test {
 			);
 		}
 
-		// Where a plan was announced it attaches, whole or half; nowhere
-		// else does a row grow one
-		db.note_run_plan("run_span", Some(9), Some(900));
-		db.note_run_plan("run_00", None, Some(4096));
+		// Where a run was heard from its plan and clock attach, whole or half;
+		// nowhere else does a row grow one. `seen` sits inside the quiet
+		// window here, so both rows read live.
+		db.run_states.insert("run_span".into(), plans::RunState {
+			files: Some(9),
+			bytes: Some(900),
+			at: now - 100,
+			seen: now - 50,
+			..Default::default()
+		});
+		db.run_states.insert("run_00".into(), plans::RunState {
+			bytes: Some(4096),
+			at: now - 60,
+			seen: now - 60,
+			..Default::default()
+		});
 
 		let owned = db.owned("anna");
-		let (arriving, runs) = fold_runs(&owned, now, &db.run_plans);
+		let (arriving, runs) = fold_runs(&owned, now, &db.run_states);
 
 		assert_eq!(arriving, 3, "two crossing in run_span, one write-through");
 		assert_eq!(
@@ -682,15 +768,116 @@ mod test {
 		// Half a plan stays half, and no plan grows no fields
 		assert_eq!((runs[1].plan_files, runs[1].plan_bytes), (None, Some(4096)));
 		assert_eq!((runs[3].plan_files, runs[3].plan_bytes), (None, None));
+		// …and the verdict rides the same look-up: heard from inside the
+		// window, no end, plan unmet — live, and `seen` is the box's clock
+		assert_eq!(span.verdict, plans::Verdict::Live);
+		assert_eq!(span.seen, Some(now - 50));
+		assert_eq!(runs[3].verdict, plans::Verdict::Live, "no entry at all");
+		assert_eq!(runs[3].seen, None, "and no clock to age it by");
 
 		// The window's edge, on its own: a record one second inside
 		// survives, one at the boundary does not
 		let mut edge = DB::default();
 		seed_at(&mut edge, 1, "run_in", now - RUN_WINDOW_SECS + 1, "in.bin");
 		seed_at(&mut edge, 2, "run_out", now - RUN_WINDOW_SECS, "out.bin");
-		let (_, runs) = fold_runs(&edge.owned("anna"), now, &edge.run_plans);
+		let (_, runs) = fold_runs(&edge.owned("anna"), now, &edge.run_states);
 		assert_eq!(runs.len(), 1);
 		assert_eq!(runs[0].run, "run_in");
+	}
+
+	/// The study's run A, whole and by name: 1078 records, 702 of them
+	/// still crossing names, a 111 B receipt — and the row reads **done**.
+	/// `crossing` is a number here, never a gate: dacru files the naming
+	/// leg last by design, so a finished run with hundreds of unnamed
+	/// records is the normal shape, not a broken one.
+	#[test]
+	fn a_receipt_is_done_however_many_records_are_still_crossing() {
+		let mut db = DB::default();
+		let now = 1_790_120_000u64;
+		for id in 1..=1078u64 {
+			let name = if id <= 702 { "" } else { "photo.jpg" };
+			seed_at(&mut db, id, "ingest_run_a", now - 86, name);
+		}
+		db.run_states
+			.insert("ingest_run_a".into(), plans::RunState {
+				files: Some(1078),
+				bytes: Some(111_000_000),
+				at: now - 86,
+				seen: now - 41,
+				receipt: Some(plans::Receipt {
+					host: "anna-laptop".into(),
+					path: "hosts/anna-laptop/.receipts/run_a.txt".into(),
+					hash: "ab".repeat(32),
+					size: 111,
+					at: now - 41,
+				}),
+				..Default::default()
+			});
+		let (arriving, runs) = fold_runs(&db.owned("anna"), now, &db.run_states);
+		assert_eq!(arriving, 702, "the nameless are still counted");
+		let row = &runs[0];
+		assert_eq!((row.files, row.crossing), (1078, 702));
+		assert_eq!(row.verdict, plans::Verdict::Done, "…and the row is done");
+		assert_eq!(row.seen, Some(now - 41));
+		let receipt = row.receipt.as_ref().expect("the receipt rides the row");
+		assert_eq!((receipt.host.as_str(), receipt.size), ("anna-laptop", 111));
+		// The wire says it whole — the client draws the word, not a guess
+		let json = serde_json::to_value(row).unwrap();
+		assert_eq!(json["verdict"], "done");
+		assert_eq!(
+			json["receipt"]["path"],
+			"hosts/anna-laptop/.receipts/run_a.txt"
+		);
+		assert_eq!(json["receipt"]["size"], 111);
+	}
+
+	/// The row's verdicts and the page's clock, through the door: one `now`
+	/// serves every row, page two carries neither, and the three rows read
+	/// as the box's own words — live, sent, stopped — never as a client's
+	/// arithmetic on its own clock.
+	#[test]
+	fn the_page_carries_the_boxes_clock_and_its_verdicts() {
+		let mut db = DB::default();
+		let now = get_secs();
+		seed_at(&mut db, 1, "run_live", now - 20, "a.bin");
+		seed_at(&mut db, 2, "run_sent", now - 20, "b.bin");
+		seed_at(&mut db, 3, "run_stopped", now - 20, "c.bin");
+		db.run_states.insert("run_live".into(), plans::RunState {
+			at: now - 20,
+			seen: now - 4,
+			..Default::default()
+		});
+		db.run_states.insert("run_sent".into(), plans::RunState {
+			files: Some(1),
+			bytes: Some(8),
+			at: now - 20,
+			seen: now - 4,
+			..Default::default()
+		});
+		db.run_states.insert("run_stopped".into(), plans::RunState {
+			at: now - 20,
+			seen: now - plans::DEFAULT_RUN_QUIET_SECS - 1,
+			..Default::default()
+		});
+
+		let page = db.facts_mine_page("anna", None, 10);
+		let at = page.now.expect("page one carries the box's clock");
+		assert!(at.abs_diff(now) <= 1, "a clock, not a made-up number");
+		let runs = page.runs.as_ref().unwrap();
+		let by_run = |run: &str| runs.iter().find(|r| r.run == run).unwrap();
+		assert_eq!(by_run("run_live").verdict, plans::Verdict::Live);
+		assert_eq!(by_run("run_live").seen, Some(now - 4));
+		assert_eq!(
+			by_run("run_sent").verdict,
+			plans::Verdict::Sent,
+			"a met plan is sent"
+		);
+		assert_eq!(by_run("run_stopped").verdict, plans::Verdict::Stopped);
+
+		// Page two says none of it: one clock, one run view, one first page
+		let two = db.facts_mine_page("anna", Some(1u64.into()), 10);
+		assert_eq!(two.now, None);
+		assert!(two.runs.is_none());
 	}
 
 	/// The wire shape, pinned: the plan's fields are **omitted** when absent
@@ -708,6 +895,9 @@ mod test {
 			last: 20,
 			plan_files: None,
 			plan_bytes: None,
+			verdict: plans::Verdict::Live,
+			seen: None,
+			receipt: None,
 		};
 		assert_eq!(
 			serde_json::to_value(&bare).unwrap(),
@@ -718,12 +908,14 @@ mod test {
 				"bytes": 30,
 				"first": 10,
 				"last": 20,
+				"verdict": "live",
 			})
 		);
 
 		let planned = RunRow {
 			plan_files: Some(3412),
 			plan_bytes: Some(138412032000u64),
+			seen: Some(1_758_096_000),
 			..bare
 		};
 		assert_eq!(
@@ -737,6 +929,8 @@ mod test {
 				"last": 20,
 				"plan_files": 3412,
 				"plan_bytes": 138412032000u64,
+				"verdict": "live",
+				"seen": 1_758_096_000,
 			})
 		);
 
@@ -787,7 +981,7 @@ mod test {
 		let count_took = asked.elapsed();
 
 		let asked = Instant::now();
-		let (arriving, runs) = fold_runs(&owned, now, &db.run_plans);
+		let (arriving, runs) = fold_runs(&owned, now, &db.run_states);
 		let fold_took = asked.elapsed();
 		println!(
 			"count: {count_took:?} ({counted}), fold: {fold_took:?} ({} run(s))",

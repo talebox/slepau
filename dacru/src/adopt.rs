@@ -500,6 +500,11 @@ pub fn run_with(data: &Path, dir: &Path, undo: bool, mount: Option<PathBuf>) -> 
 			return 1;
 		},
 	}
+	// The run got all the way here — the send, the refusal check, the have
+	// audit and the settle all passed: say so, so the box can call it `sent`
+	// now instead of after its quiet window. The refusal path above said
+	// nothing (nothing was moved) and neither do the wire errors.
+	send::announce_end(&cfg, Some(&token), &run);
 	println!(
 		"Verified — all {} files ({}) are on your node (run {run}).",
 		fmt::count(audited.files),

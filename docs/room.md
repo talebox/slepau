@@ -285,7 +285,7 @@ debounced, on `media` resource pings and told writes):
 
 | door | serves | shape |
 |---|---|---|
-| `GET /kurji/facts/mine?after&limit` | every owned record's local facts, bar the ones still crossing | rows `{id, b3, name, kind, size, created, taken?{ts,confidence}, arrival?{how,batch?,path?}, counted, w?, h?, dur?}`, paged ~10k, `more`, `arriving?` (first page only) |
+| `GET /kurji/facts/mine?after&limit` | every owned record's local facts, bar the ones still crossing | rows `{id, b3, name, kind, size, created, taken?{ts,confidence}, arrival?{how,batch?,path?}, counted, w?, h?, dur?}`, paged ~10k, `more`, and — **first page only** — `arriving?` (records still crossing), `runs?` (one row per run, `docs/ingest_status.md` §5) and `now?` (the box's clock, unix seconds) |
 | `GET /kurji/facts/places?after&limit` | where those records sit, pulled lazily (tree layout, machine strip, mtime clock, the resolve readout) | rows `{id, paths:[..], mtime?}`, `more`, `next?` |
 | `GET /lanli/marks` | the librarian's own scores, word-major | `{words: [{word, kind: label\|person\|event\|shelf, marks: [[id, score, told]]}], colours: [[id, anchor, purity]]}` — owner-scoped, floored at 0.01, scores 2 dp |
 
@@ -346,6 +346,27 @@ its content after the fact.
 This is the same idiom the door already had for a record that doesn't know
 its full hash yet: sit out until you can answer, rather than answer with
 nothing.
+
+**A run's own end state rides the same first page.** One row per distinct
+`arrival.batch` — `{run, files, crossing, bytes, first, last, plan_files?,
+plan_bytes?, verdict, seen?, receipt?{host,path,hash,size}?}` — with the
+counts derived from the records on that same pass and the verdict derived
+from the box's small per-run state (`slepau/kurji/src/db/plans.rs`):
+`done` when a receipt landed, `sent` when the caller announced its end
+(`POST /kurji/ingest/end`) or the announced plan is met, `stopped` once
+the box has not heard from the run for its quiet window (15 min by
+default, `slepau/kurji/src/db/plans.rs`'s `DEFAULT_RUN_QUIET_SECS`), else
+`live`. **`crossing` is never a gate** — a `done` run with hundreds of
+unnamed records is the normal shape, because dacru files the naming leg
+last. The page's `now` is the **box's** clock: every stamp above is in
+that unit, so the card's news window and its "quiet for 4m" are
+subtractions of two box readings, never the browser's clock. An old box
+sends none of this, and an old client cannot notice it.
+
+An ownership note that is also a truth note: the rows are derived from
+the **asker's own** records, and the receipt's bytes are openable through
+the owner-gated blob door (`/kurji/blob/<hash>`) — so a "Done" card can
+say where the receipt is without opening anybody else's business.
 
 **Honesty rule.** Local evaluation must equal the server's answer for
 everything it evaluates: same grammar (flat three groups + folders), same

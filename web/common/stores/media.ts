@@ -2,7 +2,7 @@ import { fetchE, post_progress, disposition_for } from "../utils/network"
 import { batch_upload } from "../utils/utils"
 import notifications from "./notifications"
 import { setStatus } from "./status"
-import { batch_bytes, file_bytes, upload_row, uploaded_line } from "../utils/uploads"
+import { batch_bytes, end_call, file_bytes, upload_row, uploaded_line } from "../utils/uploads"
 
 /** A drop's id — unique enough for one person's uploads, readable in a log.
  * Exported because the island must know the batch id it is about to mint: the
@@ -92,14 +92,24 @@ const media = {
 					// lane 2 stops loading (`comps/cards.js`)
 					card: "upload",
 				}),
-			(results: any[], failed: any[] = []) =>
+			(results: any[], failed: any[] = []) => {
+				// The drop is over whole: say goodbye at the run's own end door
+				// (`uploads.js`'s `end_call`) so the box's row turns to
+				// `sent`/`done` now, not after its quiet window. A batch that
+				// failed something says nothing — the run is left to the box's
+				// quiet window, which is the honest word.
+				if (!failed.length) {
+					const [path, init] = end_call(batch)
+					fetchE(path, init).catch(() => {})
+				}
 				notifications.add({
 					id: batch,
 					timeout: 10000,
 					value: uploaded_line(results ?? [], failed),
 					// back to the plain toast: the wait is over
 					card: undefined,
-				}),
+				})
+			},
 			batch,
 		))
 	},

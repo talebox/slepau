@@ -655,14 +655,21 @@ pub struct DB {
 	/// [`DB::persist_view`] puts them back, verbatim, on every write.
 	unread_views: BTreeMap<views::ViewId, serde_json::Value>,
 
-	/// The plans runs announced (`docs/ingest_status.md` §5, phase 1):
-	/// run id → the files/bytes its caller set out to send, one entry per
-	/// run, written once by the door that first saw the headers. Small,
-	/// short-lived, and never progress — the run view's counts come off
-	/// the records themselves. The on-disk truth is one config row
+	/// The runs' own state (`docs/ingest_status.md` §5): run id → the plan
+	/// its caller announced, the server clock the box last heard from it,
+	/// the end it announced and the receipt it left. Small, short-lived
+	/// (two run windows), and never progress — the counts come off the
+	/// records themselves. The on-disk truth is one config row
 	/// (`db::spine`'s `K_INGEST_PLANS`); this map is its hot mirror, kept
-	/// by [`plans::DB::note_run_plan`] and loaded at boot like the views.
-	run_plans: plans::Plans,
+	/// by [`plans::DB::note_run_call`] and its two ends and loaded at boot
+	/// like the views.
+	run_states: plans::RunStates,
+	/// When [`DB::run_states`] was last written to the spine — `seen`'s
+	/// debounce ([`plans::SEEN_FLUSH_SECS`]): every door call moves the
+	/// mirror, but a whole-map commit is paid at most once a minute, and a
+	/// crash losing the last minute only makes `seen` conservative (a run's
+	/// records carry the floor [`plans::verdict`] falls back to).
+	run_states_flushed: u64,
 
 	task_queue: VecDeque<task::Task>,
 	/// What `task_queue` holds, by reference — the merge test, in O(1).

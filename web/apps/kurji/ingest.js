@@ -12,6 +12,14 @@
  * 60 s after the last event; every event re-arms that clock (owner,
  * 2026-09-23). Nothing here counts anything: the view is the box's own count,
  * recomputed per request, so a missed ping self-heals on the next pull.
+ *
+ * **The box's clock, never the browser's.** A new box sends a `verdict` it
+ * has already decided (`live`/`sent`/`done`/`stopped`), the box clock at the
+ * run's last door call (`seen`) and the receipt when one landed; page one
+ * also carries the box's own `now` (`snapshot.js`'s `fold_now`). Every age
+ * the card draws — the news window, the quiet line — is a subtraction of two
+ * box stamps; an old box sends none of it and the card reads its rows
+ * exactly as it did before (`verdict: "live"`, `seen: null`, no receipt).
  */
 import { count_word } from "./views.js"
 
@@ -23,12 +31,15 @@ export const RUN_TIMEOUT_MS = 60_000
 
 /** How old a run's newest record may be when the card first sees it for the
  * run still to count as news — the "news window" of §4: a socket that missed
- * everything shows a dot, not a bubble. A run with records still crossing is
- * live whatever the clock; this is for the run whose last record landed
+ * everything shows a dot, not a bubble. A run the box has heard from inside
+ * the window (`seen`, or its newest record when the box cannot say) is live
+ * whatever the verdict, and this is for the run whose last event landed
  * before the page even opened, so a room opened onto yesterday's finished run
  * does not pull a card out of nothing. Two minutes — **in unix seconds**,
- * the unit of `r.last` and `now` (`Index.svelte`'s `now_secs`, the row's own
- * stamps, the Rust fold's `RUN_WINDOW_SECS`): wider than the pull's own 2 s
+ * the unit of the row's own `seen`/`last` and of `now`, which is now the
+ * **box's** clock, not the browser's (the page's `now`, `runs_news`'s third
+ * argument; the row's stamps are all in the box's unit and the browser's
+ * clock has no business in the subtraction): wider than the pull's own 2 s
  * coalescing window, narrow enough that a finished run is not news. (A
  * milliseconds value here was 33 h — wider than the box's whole 24 h run
  * view, so every listed run carded on every reload.) */
@@ -40,8 +51,8 @@ export const RUN_NEWS_SECS = 120
  * count is not a crash, it is nothing landed yet. */
 const count = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0)
 
-/** A unix second off the wire, or `null` — the row's own `first`/`last`
- * (`docs/ingest_status.md` §5). Zero is not a record's stamp. */
+/** A unix second off the wire, or `null` — the row's own `first`/`last` and
+ * the box's `seen` (`docs/ingest_status.md` §5). Zero is not a stamp. */
 const stamp = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : null)
 
 /** The plan's own number, or `null` when the caller could not say. An
@@ -49,10 +60,35 @@ const stamp = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 
  * denominator, it is a made-up shape — and §4b rules out a zero total. */
 const planned = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : null)
 
+/** The box's verdict on a run, quietly canonical: one of the four words, or
+ * `live` for anything else — an absent field, a word no writer produces, an
+ * old box that has no verdict to send. Silently wrong is not live: an
+ * unrecognised verdict is not a licence to claim the run ended, and the
+ * card's words for the four are `state_line`'s. */
+const VERDICTS = new Set(["live", "sent", "done", "stopped"])
+const verdict_of = (v) => (VERDICTS.has(v) ? v : "live")
+
+/** The receipt that landed for a run, or `null` — **the stored path is its
+ * identity**: no path and there is no receipt to link, whatever else the
+ * row carries. `host`/`hash` are strings (the empty word when the box could
+ * not say), `size` a number (`0` when unreadable). */
+const receipt_of = (v) =>
+	typeof v?.path === "string" && v.path
+		? {
+				host: typeof v.host === "string" ? v.host : "",
+				path: v.path,
+				hash: typeof v.hash === "string" ? v.hash : "",
+				size: Number.isFinite(Number(v.size)) ? Number(v.size) : 0,
+			}
+		: null
+
 /** One row of the box's run view (§5), canonical: the card reads only these
  * fields, so "the same run" is a plain comparison even though every pull
  * builds new objects. `fold_runs` keeps only rows that carry a run id — a row
- * with none is not a run. */
+ * with none is not a run. The box's end state rides the row now: `verdict`
+ * (the box's own decision, never the browser's inference), `seen` (the box
+ * clock at the run's last door call) and the `receipt` once one landed. An
+ * old box sends none of the three and behaves exactly as it did. */
 export const run_row = (r) => ({
 	run: String(r?.run),
 	files: count(r?.files),
@@ -62,6 +98,9 @@ export const run_row = (r) => ({
 	last: stamp(r?.last),
 	plan_files: planned(r?.plan_files),
 	plan_bytes: planned(r?.plan_bytes),
+	verdict: verdict_of(r?.verdict),
+	seen: stamp(r?.seen),
+	receipt: receipt_of(r?.receipt),
 })
 
 const runs_of = (rows) => (rows ?? []).filter((r) => r?.run).map(run_row)
@@ -82,31 +121,54 @@ export const fold_runs = (snap, page) =>
 export const runs_index = (rows) => new Map((rows ?? []).map((r) => [r.run, r]))
 
 /** The card-visible fields of a run — what "moved" means. A field the card
- * never draws moving is not news. */
-const MOVED = ["files", "crossing", "bytes", "first", "last", "plan_files", "plan_bytes"]
+ * never draws moving is not news. `verdict` is here because the turn from
+ * `live` to `sent`/`done`/`stopped` **is** the event the card exists for;
+ * `seen` is here because the box hearing from a run again re-arms its 60 s
+ * clock (a live card must not outlive the run it narrates), and a row whose
+ * `seen` moved is the box saying so. */
+const MOVED = [
+	"files",
+	"crossing",
+	"bytes",
+	"first",
+	"last",
+	"plan_files",
+	"plan_bytes",
+	"verdict",
+	"seen",
+]
 const same_run = (a, b) => MOVED.every((k) => a?.[k] === b?.[k])
 
-/** Whether a run the card has not seen before is still live enough to be
- * news: its newest record landed inside `RUN_NEWS_SECS` seconds — the same
- * unit as `r.last` and `now`, so the age is a subtraction, no conversion.
- * **A crossing count
- * alone is not liveness.** A killed ingest leaves its records nameless
- * forever, so `crossing > 0` resurrected those runs' cards on every reload —
- * an "empty ingestion" with no plan to fill either lane (owner,
- * 2026-09-23). Crossing still keeps a card alive once the run has moved:
- * an update is news by its own numbers, never by this first-sight test. */
-const still_live = (r, now) => r.last != null && now != null && now - r.last <= RUN_NEWS_SECS
+/** Whether the box heard from a run inside the news window — measured on
+ * the box's own clock, the only clock the row's stamps are in. `seen` is
+ * the box's own word about the run's last door call; a row without it (an
+ * old box) falls back to its newest record. There is no browser clock
+ * anywhere in this rule: `now == null` (a page that carried none) is not a
+ * guess, it is nothing is fresh. **A crossing count alone is not
+ * liveness.** A killed ingest leaves its records nameless forever, so
+ * `crossing > 0` resurrected those runs' cards on every reload — an "empty
+ * ingestion" with no plan to fill either lane (owner, 2026-09-23). Crossing
+ * still keeps a card alive once the run has moved: an update is news by its
+ * own numbers, never by this first-sight test. */
+const is_news = (r, now) => {
+	if (now == null) return false
+	const heard = r.seen ?? r.last
+	return heard != null && now - heard <= RUN_NEWS_SECS
+}
 
 /** Which rows on this page are **news**: a run the last look never saw (and
- * still live), or a run whose own numbers moved since. `seen` is the last
- * look's `runs_index`; `now` is seconds since the epoch, the box's own unit.
- * A page that repeats a row is not an event, so a snapshot pull that changed
- * nothing does not restart the card's 60 s clock. Pure, so the lifecycle is
- * held by a test rather than by the store. */
+ * the box heard from inside the window), or a run whose own numbers moved
+ * since. `seen` is the last look's `runs_index`; `now` is the **box's**
+ * clock (`snap.now`, page one; `null` when the page carried none) — the
+ * browser's clock is never consulted, because the row's stamps are the
+ * box's and a skew must not invent or erase an event. A page that repeats a
+ * row is not an event, so a snapshot pull that changed nothing does not
+ * restart the card's 60 s clock. Pure, so the lifecycle is held by a test
+ * rather than by the store. */
 export const runs_news = (seen, rows, now) =>
 	(rows ?? []).filter((r) => {
 		const before = seen?.get(r.run)
-		if (!before) return still_live(r, now)
+		if (!before) return is_news(r, now)
 		return !same_run(before, r)
 	})
 
@@ -129,6 +191,73 @@ export const is_own_drop = (run, own) => !!run && !!own?.has?.(run)
  * the noun alone — this is the one place that grows when a row can say where
  * the run came from. */
 export const title_of = (row) => "Ingestion"
+
+// ── the run's end, in the box's own words ─────────────────────────────────
+
+/** How long a live run may go without the box hearing from it before the
+ * card says so — `docs/ingest_status.md` §4b's "stalled line", read off the
+ * row's own `seen` and the page's `now`, both the box's clock. Below it the
+ * moving bar is the whole ask; at it the card says the wait out loud. */
+export const QUIET_AFTER_SECS = 60
+
+/** A span of seconds in the room's words: `45s` under a minute, `4m` under
+ * an hour, `1h 2m` above — never zero-padded, and the minutes dropped
+ * when there are none (`2h`, never `2h 0m`). The only denominator it divides into comes off the box's own clock (`quiet_line`). */
+export const duration_word = (secs) => {
+	const s = Math.max(0, Math.floor(Number(secs) || 0))
+	if (s < 60) return `${s}s`
+	if (s < 3600) return `${Math.floor(s / 60)}m`
+	const m = Math.floor((s % 3600) / 60)
+	return m ? `${Math.floor(s / 3600)}h ${m}m` : `${Math.floor(s / 3600)}h`
+}
+
+/** The sentence the card wears once the box has decided the run's end: the
+ * verdict's own words, or `null` for a live run (the bar is the whole ask
+ * there) and for a verdict outside the four (a hand-built row, never the
+ * wire — `run_row` canonicalises). A `stopped` run names what landed
+ * against the plan it was given, in the four shapes a plan can be: both
+ * halves, files alone, bytes alone, or no plan at all — counts are
+ * `count_word`'s, bytes the caller's `bytes_to_pretty` (the same hand-off
+ * `bar_of` takes), with the module's own `pretty_bytes` for the zero trap.
+ * Crossing is never a gate: a done run with records still nameless still
+ * says done. */
+export const state_line = (row, pretty) => {
+	const verdict = row?.verdict
+	if (verdict === "sent") return "All sent — no receipt filed."
+	if (verdict === "done") return "Done — everything's on your node."
+	if (verdict !== "stopped") return null
+	const files = count_word(count(row?.files))
+	const bytes = pretty_bytes(count(row?.bytes), pretty)
+	const plan_files = planned(row?.plan_files)
+	const plan_bytes = planned(row?.plan_bytes)
+	if (plan_files != null && plan_bytes != null)
+		return `Stopped — ${files} of ${count_word(plan_files)} files (${bytes} of ${pretty_bytes(plan_bytes, pretty)}).`
+	if (plan_files != null) return `Stopped — ${files} of ${count_word(plan_files)} files (${bytes}).`
+	if (plan_bytes != null) return `Stopped — ${files} files (${bytes} of ${pretty_bytes(plan_bytes, pretty)}).`
+	return `Stopped — ${files} files (${bytes}).`
+}
+
+/** How long a live card has been quiet, or `null` — the second line a live
+ * run wears when the box has not heard from it (`QUIET_AFTER_SECS`). Both
+ * stamps are the box's own: `row.seen` is what the box last heard, `now`
+ * the page's clock, so a browser clock skew can never invent a stall. */
+export const quiet_line = (row, now) =>
+	row?.verdict !== "live" || now == null || row.seen == null || now - row.seen < QUIET_AFTER_SECS
+		? null
+		: `quiet for ${duration_word(now - row.seen)}`
+
+/** Whether the island should ask the box again on a slow beat: any run
+ * still live may turn to `sent`/`done`/`stopped` between pings, and the
+ * room must see the turn while it is open. */
+export const beat_wanted = (rows) => (rows ?? []).some((r) => r?.verdict === "live")
+
+/** The receipt's own name: its path's last segment, for the download the
+ * card links (`?name=`). Empty in, empty out. */
+export const receipt_name = (path) =>
+	String(path ?? "")
+		.split("/")
+		.filter(Boolean)
+		.pop() ?? ""
 
 // ── the bar ────────────────────────────────────────────────────────────────
 

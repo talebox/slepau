@@ -166,6 +166,11 @@ pub fn run(data: &Path, root: &Path, out: &Outcome, token: &str) -> i32 {
 					out.receipt.display()
 				);
 			}
+			// The run ran to its end, refusals and all (those are the
+			// receipt's business): say so, so the box can call it `sent` now
+			// instead of after its quiet window. The `Err(why)` arm says
+			// nothing — a send that died on the wire never reached its end.
+			announce_end(&cfg, Some(token), &run);
 			if stats.refused.is_empty() {
 				println!(
 					"All done — everything's on your node. Receipt: {} (run {run})",
@@ -573,6 +578,15 @@ pub(crate) fn receipt_refusals(
 		})
 		.collect();
 	receipt::append(at, &lines)
+}
+
+/// The run's end, said to the node (`client::batch::end`): the cheap
+/// accelerator that lets the box call a finished run `sent` now instead of
+/// after its quiet window. Best-effort and silent — a lost end costs time,
+/// never truth (the box's lease converges to `stopped`), and a receipt that
+/// landed outranks it. One line at each verb's exit that reached its own end.
+pub(crate) fn announce_end(cfg: &Config, token: Option<&str>, run: &str) {
+	let _ = session::block_on(batch::end(cfg, token, batch::Run::of(run)));
 }
 
 /// The receipt converges (`docs/anchor.md` §seam census — "Receipts are

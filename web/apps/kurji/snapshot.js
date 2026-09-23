@@ -8,10 +8,11 @@
  * - `GET /kurji/facts/mine` — every owned record's local facts, paged
  *   id-ascending; `on_page` fires per landed page so first paint doesn't
  *   wait for the last one. The **first page** also carries the box's own
- *   counts — the records still crossing (`arriving`) and one row per live
- *   run (`runs`, `docs/ingest_status.md` §5) — and each is folded only
- *   when the page actually holds it, so an older box's page leaves the
- *   snap alone.
+ *   counts — the records still crossing (`arriving`), one row per live
+ *   run (`runs`, `docs/ingest_status.md` §5) — and its own clock (`now`,
+ *   unix seconds, what the run card measures the rows' ages against).
+ *   Each is folded only when the page actually holds it, so an older
+ *   box's page leaves the snap alone.
  * - `GET /lanli/marks` — the librarian's own scores, word-major, floored
  *   at 0.01. **Succeeding and failing are two different snapshots**
  *   (`docs/room.md` §2): a failed read is *unanswered*, never an empty
@@ -191,6 +192,16 @@ export const fold_places_page = (snap, rows) => {
 export const fold_arriving = (snap, page) =>
 	page?.arriving == null ? snap : { ...snap, arriving: page.arriving }
 
+/** The **box's clock** off a `facts/mine` page (`docs/ingest_status.md` §5)
+ * — unix seconds, sent page one only, beside `arriving` and `runs`. The run
+ * card measures every age against it (`apps/kurji/ingest.js`'s `runs_news`
+ * and `quiet_line`): the row's stamps are the box's, so the browser's clock
+ * never enters the subtraction. A page without one leaves the snap as it
+ * stands, same object and all — an explicit `null` included — so nothing
+ * flickers and an old box's room keeps behaving as it did. */
+export const fold_now = (snap, page) =>
+	page?.now == null ? snap : { ...snap, now: Number(page.now) }
+
 // ── the pull's own state (K2) ─────────────────────────────────────────────
 
 /** How long one pull may go unanswered before the room stops believing a
@@ -294,6 +305,7 @@ export async function load_snapshot(on_page) {
 			}).then((v) => v.json())
 			const rows = Array.isArray(page?.rows) ? page.rows : []
 			snap = fold_arriving(snap, page)
+			snap = fold_now(snap, page)
 			snap = fold_runs(snap, page)
 			if (rows.length) {
 				snap = fold_facts_page(snap, rows)

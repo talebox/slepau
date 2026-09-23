@@ -114,7 +114,7 @@ Always on (root + everything every screen drags in):
 - comps/ChunkDetails.svelte — socket: `chunks/{id}`
 - pages/Edit.svelte — socket: `chunks/{_id}/value`, `chunks/{_id}/value/diff`, `chunks/{_id}` · links: `BASE/edit/{cid}`, `BASE/history/{_id}`
 - anchors.js — http: `POST /lanli/colours`, `GET /lanli/anchors`
-- snapshot.js — http: `GET /lanli/marks`, `GET /kurji/facts/mine`, `GET /kurji/facts/places`, `POST /lanli/members`
+- snapshot.js — http: `GET /kurji/facts/mine`, `GET /lanli/marks`, `GET /kurji/facts/places`, `POST /lanli/members`
 - store.js — http: `DELETE /kurji/kurji/{id}`, `PATCH /kurji/kurji/{id}`, `GET /kurji/kurji/{id}/refs`, `POST /kurji/refs`, `GET /kurji/kurji/{id}/spots`
 - views.js — http: `GET /kurji/views`, `GET /kurji/views/{id}`, `POST /kurji/views`, `PATCH /kurji/views/{id}`, `DELETE /kurji/views/{id}`, `POST /kurji/views/{id}/fence`, `GET /kurji/views/{id}/edge`, `POST /kurji/views/counts`, `GET /lanli/vocabulary`, `GET /lanli/devices`
 - @comps/AllSelectable.svelte — socket: `views/all/paged`
@@ -167,7 +167,7 @@ Always on (root + everything every screen drags in):
 - Index.svelte — gate: logged_in · http: `GET /lanli/stats`
 - Inspector.svelte — http: `POST /lanli/when`, `POST /lanli/correct`, `POST /lanli/told`, `DELETE /lanli/told/{told_id}`, `PATCH /kurji/kurji/{media.id}` · links: `/app/chunk/edit/{n.id}`, `/kurji/kurji/{media.id}?raw=true`
 - anchors.js — http: `POST /lanli/colours`, `GET /lanli/anchors`
-- snapshot.js — http: `GET /lanli/marks`, `GET /kurji/facts/mine`, `GET /kurji/facts/places`, `POST /lanli/members`
+- snapshot.js — http: `GET /kurji/facts/mine`, `GET /lanli/marks`, `GET /kurji/facts/places`, `POST /lanli/members`
 - store.js — http: `DELETE /kurji/kurji/{id}`, `PATCH /kurji/kurji/{id}`, `GET /kurji/kurji/{id}/refs`, `POST /kurji/refs`, `GET /kurji/kurji/{id}/spots`
 - views.js — http: `GET /kurji/views`, `GET /kurji/views/{id}`, `POST /kurji/views`, `PATCH /kurji/views/{id}`, `DELETE /kurji/views/{id}`, `POST /kurji/views/{id}/fence`, `GET /kurji/views/{id}/edge`, `POST /kurji/views/counts`, `GET /lanli/vocabulary`, `GET /lanli/devices`
 - @comps/Gate.svelte — links: `/app/auth/account`

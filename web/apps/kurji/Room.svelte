@@ -93,7 +93,7 @@
 	import { need_sets, ask_sets, ask_wake_ms, cached, expire_asks, owed_sets, prime, refresh_marks } from "./snapshot";
 	import { lanli } from "./lanli";
 	import { KIND_GLYPH, KIND_HUE, FLOW_STEP, cell_sizes, ext_word, fact_label, fact_title, flow_step, flow_window, media_of } from "./lens";
-	import { count_line, head_of, settling_line } from "./rail";
+	import { count_line, head_parts, head_text, settling_line } from "./rail";
 	import { create_album, album_path, ALBUM_FALLBACK } from "./albums";
 	import Thumb from "./Thumb.svelte";
 	import { THUMB_GONE } from "./attic";
@@ -927,26 +927,36 @@
 	});
 
 	// ── the head — one quiet line saying the narrowing, and the count ───
-	// The rule is `rail.js`'s `head_of` (pure, pinned by `rail.test.js`),
-	// and `dirty` is the very comparison the persistence loop makes: the
-	// head can never call a question saved that the PATCH hasn't written,
-	// nor the other way round. This is `docs/ui/audit_views.md`'s K1 closed
-	// by construction — the home view is an ordinary view now, with a
-	// record to compare against, so it says "narrowed — not saved" like
-	// any other (it used to be unreachable for the Library).
+	// The rule is `rail.js`'s `head_parts`/`head_text` (pure, pinned by
+	// `rail.test.js`), and `dirty` is the very comparison the persistence
+	// loop makes: the head can never call a question saved that the PATCH
+	// hasn't written, nor the other way round. This is
+	// `docs/ui/audit_views.md`'s K1 closed by construction — the home view
+	// is an ordinary view now, with a record to compare against, so it says
+	// "narrowed — not saved" like any other (it used to be unreachable for
+	// the Library). The split keeps the count its own element: while the
+	// sweep settles it is a `…` that pulses (`.count.pulse`), and a pure
+	// wait owes no sentence at all (`settling_line`).
 	$: dirty = !!view && (!!question.q || asked_shape(question) !== saved_shape(view));
 	// `swept.excluded` is the question-matching records `fence.out` kept
 	// back — the head says them beside the count rather than calling the
 	// held set "everything" (rail.js's own clause). A settling sweep's held
 	// set is a superset, so the count is handed in as `null` and the line
-	// reads `…` (`rail.js`'s `head_of` says the same).
-	$: head_line = head_of(
+	// reads `…` (`rail.js`'s `head_parts` says the same).
+	$: head_parts_r = head_parts(
 		view,
 		question,
 		settling.length ? null : ordered_ids.length,
 		dirty,
 		swept?.excluded ?? 0,
 	);
+	$: head_line = head_text(head_parts_r);
+	/** The second quiet line: the box's own sentence when the sweep isn't a
+	 * pure wait — a refusal, or a clause that can't be read — and `""`
+	 * while it is one (`rail.js`'s `settling_line`; the count's `…` is the
+	 * wait's carrier, so a sentence would be words over a thing already
+	 * said). */
+	$: settling_sentence = settling_line(settling, swept?.why);
 	/** What the phone's field bar wears when `head_line` is empty — the
 	 * untouched `+` scratch, the one question the room says nothing above
 	 * the grid about. `rail.js`'s own `count_line`, so the two heads can't
@@ -1338,21 +1348,25 @@
 		     the gear. Only these lines move — the cells below stay
 		     full-bleed, and a standalone door (no machine, so no vars) sees
 		     the class as the no-op it is. -->
-		{#if head_line || layout_line || settling.length}
+		{#if head_parts_r.said || layout_line || settling_sentence}
 			<div class="head-lines notch-clear">
-				{#if head_line}
-					<p class="quiet-line">{head_line}</p>
+				{#if head_parts_r.said}
+					<!-- The count is its own element so a settling sweep's `…` can
+					     pulse — the wait's carrier, no sentence owed (`rail.js`'s
+					     `head_parts`, `settling_line`). -->
+					<p class="quiet-line">{head_parts_r.said} · <span class="count" class:pulse={settling.length}>{head_parts_r.n}</span>{head_parts_r.kept_out}</p>
 				{/if}
 				{#if layout_line}
 					<p class="quiet-line">{layout_line}</p>
 				{/if}
-				{#if settling.length}
+				{#if settling_sentence}
 					<!-- Waiting and failed must not read alike: while every reason
-					     is a wait this is the asking line, and where the box
-					     refused (or a clause can't be read) it is the box's own
-					     sentence — `rail.js`'s `settling_line` -->
+					     is a wait the line is silent (the count's `…` pulses in
+					     its place — `rail.js`'s `settling_line`), and where the box
+					     refused (or a clause can't be read) this is the box's own
+					     sentence, verbatim. -->
 					<p class="quiet-line" transition:slide={{ duration: 150 }}>
-						{settling_line(settling, swept?.why)}
+						{settling_sentence}
 					</p>
 				{/if}
 			</div>
@@ -1375,10 +1389,12 @@
 			/>
 		{:else if !ordered_ids.length}
 			{#if view}
-				<Empty
-					title="Nothing in this view yet — drop a file here, or narrow it in the rail."
-					emoji="🗂️"
-				/>
+				<!-- The card's furniture carries the invitation — its dashed
+				     drop-zone and its plus already say *add*, so the sentence
+				     and the folder glyph would only repeat them. The
+				     refusal-shaped empties below keep their words: a card
+				     cannot draw "no results". -->
+				<Empty drag={true} {on_add} />
 			{:else if question.q}
 				<div class="scroll-hint">No results for "{question.q}".</div>
 			{:else if narrowed}
@@ -1472,10 +1488,12 @@
 				{/each}
 			</div>
 			{#if more_left > 0}
-				<div class="scroll-hint">
-					---------------------- <br />
-					Scroll for more 👇
-				</div>
+				<!-- Nothing is fetching here: the extra items are already in
+				     hand and `maybe_grow` widens the render window as the
+				     scroller nears the bottom — so a spinner would be a lie.
+				     The soft foot fade does the work instead: it softens the
+				     half-visible row at the fold, static, no words. -->
+				<div class="foot-fade" aria-hidden="true"></div>
 			{/if}
 		{/if}
 	{/if}
@@ -1560,6 +1578,22 @@
 		margin: 6px 4px 2px;
 		font-size: 0.85em;
 		color: var(--text-muted);
+	}
+	/* A settling count's `…` pulses: the wait's carrier, so no sentence is
+	   owed (`rail.js`'s `settling_line`). The grid wave's own reduced-motion
+	   refusal — the `…` still sits there, it just doesn't move. */
+	.count.pulse {
+		animation: count-pulse 1.4s ease-in-out infinite;
+	}
+	@keyframes count-pulse {
+		50% {
+			opacity: 0.3;
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.count.pulse {
+			animation: none;
+		}
 	}
 
 	/* ── build: the field and the rail, two panes ─────────────────────── */
@@ -1724,6 +1758,20 @@
 		text-align: center;
 		font-size: 1.4em;
 		font-weight: bold;
+	}
+	/* The browse foot's soft fade, when the render window has rows left to
+	   grow into (`more_left`). Nothing is fetching — the items are in hand
+	   and `maybe_grow` widens the window as the scroller nears the bottom —
+	   so the half-visible row at the fold is softened by the page's own
+	   ground rather than told to scroll. Static, so nothing to gate on
+	   reduced motion. */
+	.foot-fade {
+		position: sticky;
+		bottom: 0;
+		height: 3.5em;
+		margin-top: -3.5em;
+		pointer-events: none;
+		background: linear-gradient(to bottom, transparent, var(--background));
 	}
 	.clickable {
 		cursor: pointer;

@@ -815,8 +815,13 @@ export function sentence_of(membership, filter_label) {
 }
 
 /**
- * The room's one quiet head line — the browse split's `<p class="quiet-line">`
- * and the phone's field bar (`Room.svelte`).
+ * The head line split into its parts, so a screen can render the count as
+ * its own element: `Room.svelte`'s browse head puts `n` in a `<span>` that
+ * pulses while the sweep settles — a pure wait owes no sentence
+ * (`settling_line`), and the `…` *is* the wait's carrier. `said` is the
+ * sentence half, `n` the count, `kept_out` the fence's clause; the blank
+ * `+` scratch is blank in every part, so `head_text` of it is the silence
+ * it has always been.
  *
  * `dirty` is the caller's own comparison of the question on screen against
  * the record it was loaded from — the same one the persistence loop makes
@@ -842,18 +847,30 @@ export function sentence_of(membership, filter_label) {
  *   count. It never says "not saved": there is no record to save it to,
  *   and naming it is the mint.
  */
-export function head_of(view, question, count, dirty = false, excluded = 0) {
+export function head_parts(view, question, count, dirty = false, excluded = 0) {
 	const blank = !question?.q && is_blank_membership(question?.membership)
-	if (!view && blank) return ""
+	if (!view && blank) return { said: "", n: "", kept_out: "" }
 	// `count` is `null` while the sweep settles: the held set is a superset,
 	// so it is a `…`, never a number that would move under the person's eyes
 	// (`Room.svelte` hands `null`; the shelf's cards say the same).
 	const n = count == null ? "…" : count_word(count)
 	const kept_out = excluded ? ` · ${count_word(excluded)} kept out` : ""
-	if (view && dirty) return `${view.name} · narrowed — not saved · ${n}${kept_out}`
-	if (view) return `${sentence_of(question.membership, filter_label)} · ${n}${kept_out}`
+	if (view && dirty) return { said: `${view.name} · narrowed — not saved`, n, kept_out }
+	if (view) return { said: sentence_of(question.membership, filter_label), n, kept_out }
 	const s = sentence_of(question.membership, filter_label)
-	return `${question.q ? `${s} · “${question.q}”` : s} · ${n}${kept_out}`
+	return { said: question.q ? `${s} · “${question.q}”` : s, n, kept_out }
+}
+
+/** The parts as the one line `head_of` has always been. */
+export const head_text = ({ said, n, kept_out }) => (said ? `${said} · ${n}${kept_out}` : "")
+
+/**
+ * The room's one quiet head line — the browse split's `<p class="quiet-line">`
+ * and the phone's field bar (`Room.svelte`): `head_text` of `head_parts`,
+ * unchanged in what it spells.
+ */
+export function head_of(view, question, count, dirty = false, excluded = 0) {
+	return head_text(head_parts(view, question, count, dirty, excluded))
 }
 
 /**
@@ -915,21 +932,20 @@ export function count_line({ sweep, snap, offer, blank }) {
 }
 
 /**
- * The one line a settling sweep owes a screen — the browse split's pill
- * (`Room.svelte`) and the build field's note (`Field.svelte`, in the same
- * words). **A wait and a failure must not read alike**: while every reason
- * is a wait it says what a wait is, and where the box refused or a clause
- * can't be read it says **the box's own sentence**, verbatim — never
- * "still asking the librarian" over a thing nobody is asking about any
- * more (`docs/room.md` §6). Pure.
+ * The one line a settling sweep owes a screen — the browse split's second
+ * head line (`Room.svelte`) and the build field's note (`Field.svelte`, in
+ * the same words). **A wait and a failure must not read alike**: a pure
+ * wait owes *no sentence* — the head's count is already a `…`, and
+ * `Room.svelte` pulses that `…` (`.count.pulse`, the wait's carrier), so
+ * this returns `""` while every reason is a wait. Where the box refused or
+ * a clause can't be read it says **the box's own sentence**, verbatim —
+ * never "still asking the librarian" over a thing nobody is asking about
+ * any more (`docs/room.md` §6). Pure.
  */
 export const settling_line = (settling = [], why = {}) => {
 	if (!settling.length) return ""
 	const said = [...new Set(settling.map((d) => why?.[d]).filter(Boolean))]
-	if (said.length) return said.join(" ")
-	// The wait names what it is waiting on — "still asking the librarian"
-	// over a folders walk was K6 of `docs/ui/audit_kurji.md`.
-	return `Still asking — ${settling.map((d) => DIM_WORDS[d] ?? d).join(" · ")} — nothing left out meanwhile.`
+	return said.join(" ")
 }
 
 /** `settling_line`'s build-mode twin: the dimensions in the strips' own

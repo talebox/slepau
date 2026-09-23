@@ -115,6 +115,8 @@
        get (`Edit.svelte`'s `raw` is the setting alone). -->
   <button
     class="menu device"
+    role="switch"
+    aria-checked={$local_settings$.raw_editor}
     title="The raw textarea — the whole note, block and all"
     on:click={() => ($local_settings$.raw_editor = !$local_settings$.raw_editor)}
   >
@@ -124,7 +126,7 @@
       />
     </svg>
     Raw editor
-    <span class="state">{$local_settings$.raw_editor ? "on" : "off"}</span>
+    <span class="switch" aria-hidden="true"><span class="thumb" aria-hidden="true"></span></span>
   </button>
   <slot slot="drawer_actions">
     <button class="fullscreen" on:click={toggle_fullscreen}>
@@ -163,15 +165,45 @@
     color: #000;
   }
   /* A device setting, kept apart from the doors: it changes the editor, not
-     the page you are on. */
+     the page you are on. The row is a real switch (`role`/`aria-checked` on
+     the button itself): the thumb's position and the track's colour carry
+     the setting, and the button's own "Raw editor" is the name. */
   .device {
     margin-top: 0.6em;
     padding-top: 0.6em;
     border-top: 1px solid var(--border);
   }
-  .state {
+  .switch {
     margin-left: auto;
-    font-size: 0.8em;
-    opacity: 0.7;
+    width: 2.2em;
+    height: 1.2em;
+    border-radius: 99px;
+    background: var(--border);
+    position: relative;
+  }
+  .thumb {
+    position: absolute;
+    top: 0.15em;
+    left: 0.15em;
+    width: 0.9em;
+    height: 0.9em;
+    border-radius: 50%;
+    background: var(--text-muted);
+    transition:
+      transform 0.15s ease,
+      background 0.15s ease;
+  }
+  [aria-checked="true"] .switch {
+    background: var(--selection);
+  }
+  [aria-checked="true"] .thumb {
+    transform: translateX(1em);
+    background: var(--background);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .switch,
+    .thumb {
+      transition: none;
+    }
   }
 </style>

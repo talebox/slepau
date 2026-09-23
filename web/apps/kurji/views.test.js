@@ -73,6 +73,8 @@ import {
 	needs_home,
 	pin_home,
 } from "./views.js"
+import { sweep } from "./engine.js"
+import { count_line, head_of } from "./rail.js"
 
 // ── membership editing ────────────────────────────────────────────────────
 
@@ -1081,64 +1083,177 @@ test("a membership that only subtracts a folder is not blank — it isn't everyt
 	assert.equal(is_blank_membership(m), false)
 })
 
-// ── the fence, applied locally (docs/room.md §1 — Room lays it on the sweep) ─
+// ── the fence, applied locally (docs/room.md §1 — a view holds exactly
+// what its question answers, minus `fence.out`) ──────────────────────────
+//
+// `fence.in` is not an exemption: a dropped-in record is in the view
+// because the drop's told made the question true, so `apply_fence` is a
+// subtraction and nothing else. The told's own freshness is the marks
+// re-read (`snapshot.js`'s `refresh_marks`), wired into the room's two
+// drop-in paths and pinned below.
 
-// Created seconds mirror engine.test.js's fixture: fabab 300 ·
-// dabab/habab tied at 200 (id ascending breaks it) · babab 100.
-const fence_snap = () => ({
-	facts: new Map(
-		[
-			["babab", 100],
-			["dabab", 200],
-			["fabab", 300],
-			["habab", 200],
-		].map(([id, created]) => [id, { id, created }]),
-	),
-})
-
-test("no fence, an empty fence, and no snap all leave the swept ids exactly as given", () => {
-	assert.deepEqual(apply_fence(["a", "b"], undefined, fence_snap()), ["a", "b"])
-	assert.deepEqual(apply_fence(["a", "b"], { in: [], out: [] }, fence_snap()), ["a", "b"])
-	assert.deepEqual(apply_fence(["a", "b"], { in: ["babab"] }, null), ["a", "b"])
-	assert.equal(apply_fence(undefined, { in: ["babab"] }, fence_snap()), undefined)
+test("no fence, an empty fence, and no ids all leave the swept list exactly as given", () => {
+	assert.deepEqual(apply_fence(["a", "b"], undefined), ["a", "b"])
+	assert.deepEqual(apply_fence(["a", "b"], { in: [], out: [] }), ["a", "b"])
+	assert.equal(apply_fence(undefined, { in: ["babab"] }), undefined)
 })
 
 test("fence.out subtracts, and the rest keep the swept order untouched", () => {
-	// No union happened, so even a non-newest (closest) order survives.
-	assert.deepEqual(
-		apply_fence(["babab", "fabab", "dabab"], { out: ["fabab"] }, fence_snap()),
-		["babab", "dabab"],
-	)
-})
-
-test("fence.in unions only what the snap owns, re-sorted by the newest key", () => {
-	// babab (created 100) fences into a list holding fabab (300): the
-	// union lands where its date says — created desc — not at the end;
-	// an id the snap doesn't own is dropped, never a ghost cell.
-	assert.deepEqual(
-		apply_fence(["babab"], { in: ["fabab", "lost_lost"] }, fence_snap()),
-		["fabab", "babab"],
-	)
-	// dabab and habab tie at 200 — id ascending breaks it, the engine's own tie.
-	assert.deepEqual(apply_fence(["habab"], { in: ["dabab"] }, fence_snap()), [
+	// The union used to re-sort the merged list by `created`; the
+	// subtraction never does, so even a non-newest (closest) order survives.
+	assert.deepEqual(apply_fence(["babab", "fabab", "dabab"], { out: ["fabab"] }), [
+		"babab",
 		"dabab",
-		"habab",
 	])
 })
 
-test("an id already swept in is not doubled, and the order stands", () => {
-	// The fence named a record the filters already matched: nothing to
-	// add, so nothing re-sorts — a closest order keeps its rank.
-	assert.deepEqual(
-		apply_fence(["babab", "fabab"], { in: ["fabab"] }, fence_snap()),
-		["babab", "fabab"],
+test("fence.in is inert — a drop-in is never an exemption from the filters", () => {
+	// The record the fence names is not in the swept list: it stays out
+	// until the question itself answers it (the drop's told landing in the
+	// marks the sweep reads), and an id already swept in is not doubled.
+	assert.deepEqual(apply_fence(["babab"], { in: ["fabab"] }), ["babab"])
+	assert.deepEqual(apply_fence(["babab", "fabab"], { in: ["fabab"] }), ["babab", "fabab"])
+	// `in` beside `out` changes nothing about what `out` subtracts.
+	assert.deepEqual(apply_fence(["fabab"], { in: ["babab"], out: ["babab"] }), ["fabab"])
+	assert.deepEqual(apply_fence(["fabab"], { in: ["babab"], out: ["fabab"] }), [])
+})
+
+// ── the owner's case: a fence never makes a question true ────────────────
+//
+// "if I move When after I select something from How it came it HAS to
+// work" — and at the floor: a question that matches nothing stays empty
+// however full its fence is. Every surface reads the sweep's held set, so
+// the grid, the head, a shelf card and the count line all say zero; before
+// the union's death the fence made grid, head and card non-zero.
+
+/** Two records, neither named by anyone: the librarian's marks are empty. */
+const owner_snap = (marks = new Map()) => ({
+	facts: new Map([
+		["babab", { id: "babab", kind: "image", created: 100, taken: { ts: 1000 } }],
+		["dabab", { id: "dabab", kind: "image", created: 200, taken: { ts: 2000 } }],
+	]),
+	marks,
+	colours: new Map(),
+	places: null,
+	sets: new Map(),
+})
+const owner_q = () => ({
+	membership: { ...empty_membership(), all_of: [make_filter("label", "dog")] },
+	q: "",
+	clock: "taken",
+	order: "newest",
+	layout: "flat",
+})
+const told_dog = () =>
+	new Map([
+		[
+			"label:dog",
+			{ kind: "label", word: "dog", marks: new Map([["babab", { s: 1, told: true }]]) },
+		],
+	])
+
+/** `Views.svelte`'s `previews_of` count, exactly: the sweep, then the
+ * held ids; a settling dimension says `…` (null), never a number. */
+const card_count = (snap, v) => {
+	const out = sweep(
+		snap,
+		{ membership: v.membership, q: "", clock: "taken", order: "newest" },
+		v.fence?.out,
+	)
+	const ids = apply_fence(out.ids, v.fence) ?? []
+	return out.settling.length ? null : ids.length
+}
+
+test("a question that matched nothing + a fence holding ids is 0 everywhere", () => {
+	const snap = owner_snap()
+	const question = owner_q()
+	const fence = { in: ["babab", "dabab"], out: [] }
+	const swept = sweep(snap, question, fence.out)
+	assert.deepEqual(swept.ids, [], "a label nobody told is nobody")
+	assert.deepEqual(apply_fence(swept.ids, fence), [], "the grid")
+	assert.equal(
+		head_of({ name: "library" }, question, apply_fence(swept.ids, fence).length),
+		'Label "dog" · 0',
+		"the head",
+	)
+	assert.equal(card_count(snap, { membership: question.membership, fence }), 0, "the card")
+	assert.equal(
+		count_line({ sweep: swept, snap, offer: null, blank: false }),
+		"0 of 2 · … places",
+		"the count line",
 	)
 })
 
-test("out beats in — subtraction is applied after the union", () => {
-	assert.deepEqual(
-		apply_fence(["fabab"], { in: ["babab"], out: ["babab"] }, fence_snap()),
-		["fabab"],
+test("a question that matched some keeps only its own answer, fence or no fence", () => {
+	const snap = owner_snap(told_dog())
+	const question = owner_q()
+	const fence = { in: ["dabab"], out: [] }
+	const swept = sweep(snap, question, fence.out)
+	assert.deepEqual(swept.ids, ["babab"], "the fence's own id is no exemption")
+	assert.deepEqual(apply_fence(swept.ids, fence), ["babab"])
+	assert.equal(head_of({ name: "library" }, question, 1), 'Label "dog" · 1')
+	assert.equal(card_count(snap, { membership: question.membership, fence }), 1)
+	assert.equal(count_line({ sweep: swept, snap, offer: null, blank: false }), "1 of 2 · … places")
+	// and `fence.out` is the one thing that does subtract: the same question
+	// with the answered record kept out holds nothing.
+	const out_only = sweep(snap, question, ["babab"])
+	assert.deepEqual(out_only.ids, [])
+	assert.equal(out_only.excluded, 1, "and the sweep counts what it kept back")
+	assert.equal(
+		count_line({ sweep: out_only, snap, offer: null, blank: false }),
+		"0 of 2 · 1 kept out · … places",
+	)
+})
+
+// The two surfaces that only exist in a `.svelte` are pinned as text
+// (`node --test` cannot mount a component — this file's own idiom).
+test("the room's grid and head read the one held set, fence.out and all", () => {
+	assert.match(
+		room_src,
+		/sweep\(snap, question, view\?\.fence\?\.out\)/,
+		"the view's own subtraction is folded into the sweep, not laid over it",
+	)
+	assert.match(
+		room_src,
+		/apply_fence\(swept\?\.ids, view\?\.fence\)/,
+		"and the applier takes no snap — `fence.in` unions nothing",
+	)
+	assert.match(
+		room_src,
+		/head_of\(view, question, ordered_ids\.length, dirty, swept\?\.excluded \?\? 0\)/,
+		"the head counts the held set and says what the view kept out",
+	)
+})
+
+test("the shelf's cards count the same held set the room draws", () => {
+	assert.match(
+		views_src,
+		/sweep\(\s*snap,[\s\S]{0,400}?v\.fence\?\.out,?\s*\)/,
+		"a card sweeps with the fence's own subtraction",
+	)
+	assert.match(views_src, /apply_fence\(out\.ids, v\.fence\)/, "and applies the same one")
+	assert.match(
+		views_src,
+		/total: out\.settling\.length \? null : ids\.length/,
+		"the card's count is the held set's, `…` while a dimension settles",
+	)
+})
+
+test("both drop-in paths re-read the marks before the next sweep", () => {
+	assert.match(
+		room_src,
+		/import \{[^}]*refresh_marks[^}]*\} from "\.\/snapshot"/,
+		"the seam is snapshot.js's own marks read",
+	)
+	assert.match(
+		room_src,
+		/if \(landed && verb === "in"\) snap\$\.set\(await refresh_marks\(\)\)/,
+		"the rail's In button — and only a drop-in changes the marks",
+	)
+	assert.match(
+		room_src,
+		/if \(landed\) snap\$\.set\(await refresh_marks\(\)\)/,
+		"and the view's own drop, after its `in` call",
 	)
 })
 

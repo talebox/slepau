@@ -831,6 +831,44 @@ test("a place count the tree can't answer is a `…`, not a zero", () => {
 	assert.match(line, /· … places ·/, `the places count says it can't read rather than 0: ${line}`)
 })
 
+test("a settling dimension is a `…` on both heads, never a count that would move", () => {
+	const snap = snap_of()
+	// The mtime clock with no tree on hand dates nothing: the total is a
+	// lower bound, so it is a `…` (the shelf's cards say the same).
+	const settling = Q({ clock: "mtime" })
+	const line = count_line({ sweep: sweep(snap, settling), snap, offer: offer(snap), blank: false })
+	assert.match(line, /^… of 5 · /, `the count waits on the tree: ${line}`)
+	assert.match(
+		count_line({ sweep: sweep(snap, settling), snap, offer: offer(snap), blank: true }),
+		/^… things · /,
+		"and the blank question's own count waits too",
+	)
+})
+
+test("a view that keeps records out says how many, never `everything` over a short count", () => {
+	const v = { name: "library" }
+	assert.equal(head_of(v, Q(), 29, false, 1), "everything · 29 · 1 kept out")
+	assert.equal(
+		head_of(v, Q({ q: "guitar" }), 29, true, 1),
+		"library · narrowed — not saved · 29 · 1 kept out",
+		"a drifting view says both things at once",
+	)
+	assert.equal(head_of(v, Q(), 29), "everything · 29", "no fence, no clause")
+	// The count line wears the same clause, on both its faces: the build
+	// head has no `head_of` beside it, and the held number must still say
+	// what the view itself left out.
+	const snap = snap_of({ places: PLACES })
+	assert.equal(
+		count_line({ sweep: sweep(snap, Q(), ["gabab"]), snap, offer: offer(snap), blank: true }),
+		"4 things · 1 kept out · 5 about “dog” · 2 with anna · 1 about “finances/receipts”",
+	)
+	const dog = Q({ membership: toggle_filter(empty_membership(), make_filter("label", "dog")) })
+	assert.equal(
+		count_line({ sweep: sweep(snap, dog, ["dabab"]), snap, offer: offer(snap), blank: false }),
+		"2 of 5 · 1 kept out · 2 places · 1 undated",
+	)
+})
+
 // ── the head line: one rule for the room and the phone's field bar ───────
 // `head_of` is the room's quiet line (`Room.svelte`), and **the rule K1 of
 // `docs/ui/audit_views.md` was about**: a question that has drifted from

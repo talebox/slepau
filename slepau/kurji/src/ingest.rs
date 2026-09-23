@@ -79,12 +79,19 @@ pub struct HaveOut {
 /// numbers, and only the first sight of them matters. Nothing about a
 /// run's *progress* is ever kept, here or anywhere.
 ///
+/// The four ingest doors call it, and so does the drop door
+/// (`crate::ends::media_post`): a browser's own drop announces the same
+/// two numbers on every file of its batch
+/// (`web/common/stores/media.ts`), and one helper keeps both lanes'
+/// plans the same way.
+///
 /// A caller that cannot say omits the headers (a mount's write-through, a
-/// `watch` cycle's per-folder send, an older client) and an empty run id
-/// is not a run: both leave the map alone, and the run row omits its plan
-/// fields — counts "so far", never a zero denominator. Garbage reads as
-/// absence too ([`crate::db::plans::plan_of`]).
-fn note_plan(db: &LockedAtomic<DB>, headers: &axum::http::HeaderMap) {
+/// `watch` cycle's per-folder send, an older client, a single-file
+/// `post` that carries no `X-Batch` at all) and an empty run id is not a
+/// run: both leave the map alone, and the run row omits its plan fields —
+/// counts "so far", never a zero denominator. Garbage reads as absence
+/// too ([`crate::db::plans::plan_of`]).
+pub(crate) fn note_plan(db: &LockedAtomic<DB>, headers: &axum::http::HeaderMap) {
 	let run = crate::db::Arrival::batch_of(headers);
 	if run.is_empty() {
 		return;

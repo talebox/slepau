@@ -674,7 +674,8 @@ mod test {
 			"the plan attached where it was announced"
 		);
 
-		// The browser's own drop is its batch's run, with no plan of its own
+		// The browser's own drop is its batch's run; a plan rides it only
+		// when a file announced one, and this seeded one never did
 		assert_eq!(runs[0].run, "drop_t1_ab12");
 		assert_eq!((runs[0].files, runs[0].crossing), (1, 0));
 		assert!(runs[0].plan_files.is_none() && runs[0].plan_bytes.is_none());

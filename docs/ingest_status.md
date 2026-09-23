@@ -3,8 +3,11 @@
 > **Status: phase 1 built, 2026-09-23.** The web card (two-lane bar, 60 s
 > of silence) and the Rust half (the run view on `facts/mine`'s first
 > page, the plan riding `X-Batch`) are on `master`; phase 2 (the small
-> door) and phase 3 (the receipt) are not. The honest open ends are at
-> the bottom of §6's phase 1. It answers the
+> door) and phase 3 (the receipt) are not. **Amended 2026-09-23:** the
+> browser's own drop announces its batch's plan on every file too
+> (`media.ts`'s `plan_headers`), and the room's upload card reads
+> `landed / announced` instead of summing the parts. The honest open ends
+> are at the bottom of §6's phase 1. It answers the
 > owner's question — how does a person see an ingest from `dacru`
 > happening, live — and it names what cannot honestly be shown: a
 > *percentage* is not one of the things this box knows. Read beside
@@ -50,10 +53,13 @@
    doctrine spends no ambient pixels on status (`docs/ui/chrome.md:275-279`)
    and a fact that needs *reading* arrives as a card (`:290-292`).
 
-**What the box cannot know on its own: the run's *plan*.** Only the
-CLI knows how many files and bytes it set out to send
-(`dacru/src/ingest.rs:244-255`, `dacru/src/send.rs:266-280`); the box only
-ever learns what landed.
+**What the box cannot know on its own: the run's *plan*.** The caller
+that announces it knows how many files and bytes it set out to send: the
+daemon's CLI (`dacru/src/ingest.rs:244-255`, `dacru/src/send.rs:266-280`)
+and the browser's own drop, which stamps the same two numbers on every
+file of its batch (`web/common/stores/media.ts:27-38`); the box only ever
+learns what landed. A caller that cannot say (a mount write, an older
+client, a single-file `post`) announces nothing.
 
 **Ruled by the owner, 2026-09-23: a fraction is wanted, and it rides the
 simplest pass-through there is.** The plan goes on the run's *first*
@@ -79,7 +85,7 @@ knows what*, and what crosses. The four doors' route constants are
 | `dacru adopt <dir>` | `ingest::run_local` + `send::send` + a second `have` audit (`dacru/src/adopt.rs:405-460`) | as ingest | one (`dacru/src/adopt.rs:405`) | records |
 | `dacru takeout <dir>` | a Takeout reader | `…/ingest/have` → `POST /kurji/kurji` per photo (a **drop**, with `X-Path`) | one, `takeout_…` (`dacru/src/takeout/mod.rs:657`) | named records — the door carries the filename (`slepau/kurji/src/ends.rs:1615-1617`) |
 | the live mount | the client core's spool/journal, per op | `/kurji/tree/*` and the upload spool doors, `run = None` | none (empty batch) | records with an empty `arrival.batch` |
-| the web's own drop | the browser | `POST /kurji/kurji` per file, `X-Batch = drop_<ts>_<rand>` | one per drop (`web/common/stores/media.ts:7-8,40-46`) | named records |
+| the web's own drop | the browser | `POST /kurji/kurji` per file, `X-Batch = drop_<ts>_<rand>` and the batch's own plan (`X-Batch-Files`/`X-Batch-Bytes`) | one per drop (`web/common/stores/media.ts:7-8,40-46`) | named records; the run row draws the announced whole |
 
 Three facts about the ingest lane decide this whole design.
 
@@ -159,7 +165,7 @@ It is the librarian's *reading* clock, not the box's *arriving* one.
 
 | the state | who knows it | what the box can say | what would be a lie |
 |---|---|---|---|
-| the run started, and how big it will be | only the CLI (`dacru/src/ingest.rs:244-255`) | nothing until the first record lands; never the total | any percentage, any "N of M", any ETA |
+| the run started, and how big it will be | the caller that announces it: the CLI (`dacru/src/ingest.rs:244-255`) or the browser's own drop (`web/common/stores/media.ts:27-38`) | the announced plan, kept with the run (`slepau/kurji/src/db/plans.rs`) | a denominator the caller never announced, a percentage the plan cannot give, any ETA |
 | files landed, bytes landed | the box, from its own records | counts, summed sizes, per `arrival.batch` | — |
 | still without a name | the box (`still_arriving`) | how many are crossing | "still working" — a dead run's crossing records stay counted (`slepau/kurji/src/db/facts_mine.rs:88-97`) |
 | names, places | the box, at the tree leg | a record left the crossing count | "filed" before the tree leg lands |
@@ -168,10 +174,10 @@ It is the librarian's *reading* clock, not the box's *arriving* one.
 
 Two consequences worth writing down before any code:
 
-- **No percentage, ever, from the box.** If a fraction is ever wanted,
-  it has to come from dacru announcing its plan — a new client→box
-  message and server-side run state, which `docs/notifications.md:35-53`
-  argues against and this doc does not propose.
+- **No percentage, ever, from the box.** A fraction rides the caller's
+  announced plan (§4's ruling): a denominator the caller said, never a
+  rate the box guessed from the clock. Without a plan the card counts
+  "so far" and says no total at all.
 - **Silence is not success.** A run whose content the box already holds
   creates no records at all — `record_landed` joins the existing record
   and stamps nothing (`slepau/kurji/src/ingest.rs:244-268`) — so a
@@ -262,6 +268,17 @@ axis height, so the room keeps one bar language
   (owner, 2026-09-23). Every event refreshes the card and restarts its
   timer; 60 s of silence and it leaves. No separate "quiet" copy, no
   animated fill, no sound, no badge.
+- **The browser card's own lane — amended 2026-09-23.** The drop's own
+  card (`web/common/utils/uploads.js`'s `upload_row`) drew its files
+  denominator as `done + left + failed`, but `batch_upload` splices the
+  in-flight file out of its queue before awaiting it
+  (`web/common/utils/utils.js`), so a three-file drop read `0 / 2` at the
+  first progress report. The lane now reads `landed / announced`:
+  `batch_upload` stamps the batch's whole (`files.length`, the same number
+  `X-Batch-Files` carries) on every status event, so the denominator never
+  shrinks — a failed file leaves it whole, and the files lane honestly
+  stops short at `2 / 3`. The byte lane is unchanged: it already added the
+  batch's real byte total to the in-flight `loaded`.
 - **Everything else is optional** — a click-through to the receipt, a
   "crossing" shade, a stalled line — only where it falls out of data
   already in hand. This is a minimal status in the UI.
@@ -315,6 +332,17 @@ additive, and absent-safe in both directions):
   nothing about a run's *progress* is ever stored. Where that entry lives
   is the implementer's call — whichever of the box's own tables already
   keys by run id — and it is not a file, a sidecar or a cache.
+- **The browser's own drop announces it too** (owner's report,
+  2026-09-23): `web/common/stores/media.ts`'s `plan_headers` stamps the
+  two numbers on every file of a `post_many` drop, and the drop door
+  (`slepau/kurji/src/ends.rs`'s `media_post`) keeps them with the run the
+  same first-sight way the ingest doors do — one helper
+  (`crate::ingest::note_plan`), both doors. A single-file `post` sends no
+  `X-Batch` and carries no plan; zero and malformed numbers still read as
+  "the caller could not say". The drop's `files` is what the person set
+  out to send: content-hash dedup can land fewer records, and the run row
+  then shows fewer files landed against the announced whole — the same
+  asymmetry the daemon lane has.
 - The run row grows two optional fields; an old box's row is what it was:
 
 ```jsonc

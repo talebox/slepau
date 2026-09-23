@@ -780,7 +780,17 @@ when that side's number moves — `Near::cut`'s lanli copy by a direct
 equality assertion instead, because the resolve never applies it. The
 corpus's own `doc` array is the contract text.
 
-**Four spellings no writer in the tree produces are refused, and each is a
+**How a missing answer is read is part of the corpus, not a code detail.**
+A clause with no `answers` row models the door above it not answering, and
+which door depends on who judges the clause: a `label`/`person`/`event`/
+`shelf` clause with no row is the marks read not answering — the client
+marks that source failed, the server's stub is honestly absent — and a
+`text`/`near` one a `/lanli/members` set that never landed. Both settle;
+neither answers an empty set that would read as "this view is empty" —
+`a_meaning_clause_the_stub_cannot_answer_declines` is that decision on the
+record.
+
+**Spellings no writer in the tree produces are refused, and each is a
 corpus case**: a `counted` value that is not a bool
 (`{"type":"counted","value":"false"}`) is unreadable, never the on face a
 `!!` would print; a `date_range` with no content
@@ -788,11 +798,20 @@ corpus case**: a `counted` value that is not a bool
 unreadable, never "any date at all"; a `machine` naming no machine
 (`{"type":"machine","value":""}`) is unreadable — `hosts/` is *every*
 machine's tree, never none, so the clause is refused rather than answered
-"everything" or "nothing"; and a non-string entry in `folders`/`folders_out`
-is a `Membership` this box cannot decode at all — the view is kept verbatim
-and never served — so the room refuses the question instead of coercing a
-`5` into a path. The box's reading is the authority: where the box refuses,
-the room settles with the box's own sentence and produces no number.
+"everything" or "nothing"; a word-valued clause whose word is not a string
+(`{"type":"batch","value":5}`, `{"type":"machine","value":5}`,
+`{"type":"label","value":5}` or `{"name":5}`) is not the word `"5"` — the
+box's `String`/`Scored`/`SeedWire` decode fails the whole clause into
+`Filter::Unknown`, so `word_field`/`scored`/`near` refuse it too; and a
+non-string or blank entry in `folders`/`folders_out`, or a folder list that
+isn't a list, is a `Membership` this box cannot decode at all — the view is
+kept verbatim and never served — so the room refuses the question instead
+of coercing a `5` into a path or dropping `""` and reading "nothing said".
+(`""` is the tree's own root: the box's walk under it is *every* record the
+tree names, the same "everything" the empty machine name refuses, so both
+sides refuse rather than answer it.) The box's reading is the authority:
+where the box refuses, the room settles with the box's own sentence and
+produces no number.
 
 ## 6. The head and the search box
 

@@ -196,13 +196,12 @@ needed one, with three constraints that are not negotiable:
 
 The raw textarea is **the mount's editor**, where the block is text and the
 file is the interface — and in an island it is a **device setting**, tucked
-into chunk's drawer (`web/apps/chunk/comps/Drawer.svelte`) and never offered
-to a phone: the toggle is hidden there, and the pose itself refuses to open
-the door (`Edit.svelte`'s `raw` is `local_settings$.raw_editor &&
-!is_phone$`, so a resize across the 768px line swaps doors by itself when the
-setting is on). What every screen opens is the field editor: title input,
-parent chips, and a body that takes emoji and media like the raw door always
-could. That is honest
+into chunk's drawer (`web/apps/chunk/comps/Drawer.svelte`) and offered on
+every screen, the phone included (owner's ruling, 2026-09-25): that row is the
+backdoor from any device, and `Edit.svelte`'s `raw` is the setting alone — no
+width turns it off. What every screen opens unless you ask for the textarea is
+the field editor: title input, parent chips, and a body that takes emoji and
+media like the raw door always could. That is honest
 because **the body is the note's body**: `(image/<id>)`, `(video/<id>)` and
 `/kurji/<id>` are body text, and the server splices the fields into the note
 that is there — the same words, typed at the body's own caret, land exactly

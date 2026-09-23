@@ -128,6 +128,22 @@
 > `typed` only when the writer is still on what it confirmed
 > (`FieldEditor.svelte`'s `save`), pinned by the race test in the same file.
 
+> **Since fixed** (2026-09-25, `master`, a direct commit on the owner's
+> report). One of the rulings above is reversed by the owner, in their words:
+> the drawer's raw-editor row *"should never be gated (that's the backdoor
+> from any device)"*, and gating it by width was *"FORCING the field editor
+> onto the user"*.
+>
+> - **CH-3 / CH-6, the phone half — undone.** `comps/Drawer.svelte` offers the
+>   row on every screen (`is_phone$` no longer hides it, and the import is
+>   gone), and `Edit.svelte`'s `raw` is the setting alone: the width decides
+>   nothing about which editor you get. What the 2026-09-24 ruling took for a
+>   design — "a phone is never offered the door" — read to the owner as a bug:
+>   the stored preference is the writer's, and a small screen must not silently
+>   overrule it. `swap_door` stays, and is now simpler to justify: the drawer
+>   row is the only thing that can flip the door, and the outgoing editor's
+>   words still land before it unmounts.
+
 ## 1. The answer in five lines
 
 1. **The field editor never takes the box's answer for a note a create opened

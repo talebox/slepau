@@ -53,14 +53,15 @@
 	 * never assembles a value. The raw textarea stays for power users, where
 	 * the block is text and the file is the interface, but it is **a device
 	 * setting, not a door on the screen**: chosen in chunk's drawer
-	 * (`comps/Drawer.svelte`), off the hot path, and never offered to a phone
-	 * (owner's ruling, 2026-09-24). So this is the setting *and* the pose: the
-	 * stored preference is left alone, a phone simply cannot open the raw
-	 * door, and a resize across the 768px line swaps doors on its own
-	 * (`is_phone$` hears the resize) — `swap_door` below is what keeps either
-	 * swap from losing a half-second of typing.
+	 * (`comps/Drawer.svelte`), off the hot path, and offered on every screen —
+	 * the phone included (owner's ruling, 2026-09-25). So this is the setting,
+	 * *width-blind*: the drawer row is the backdoor from any device, and the
+	 * screen must not decide which editor you get (`&& !$is_phone$` did: it
+	 * silently forced the field editor on the phone that had asked for the
+	 * textarea). The one thing a change of door owes is the outgoing editor's
+	 * words — `swap_door` below.
 	 */
-	$: raw = !!$local_settings$?.raw_editor && !$is_phone$;
+	$: raw = !!$local_settings$?.raw_editor;
 
 	/**
 	 * A create opens on the fields it was made with (`store.js`'s
@@ -203,7 +204,8 @@
 	 * keeps its own and is asked to flush. Called before anything that moves
 	 * the page — a close, a route change — because the timer belongs to the
 	 * note it was typed into. The door is named by the caller, not read from
-	 * `raw`: a swap is leaving one and the pose already names the other.
+	 * `raw`: a swap has already flipped the pose by the time the flush runs, so
+	 * the door being *left* is the caller's to name.
 	 */
 	let raw_save_now = undefined;
 	const save_now = (raw_door, on_success) => {
@@ -213,14 +215,12 @@
 	let update_value_hastly = (on_success) => save_now(raw, on_success);
 
 	/**
-	 * **A door swap is a save boundary.** `raw` is a pose as much as a
-	 * preference: `$is_phone$` turns it off for a phone, and a resize across
-	 * the 768px line turns it back on — the door can change under the writer
-	 * without anybody touching the setting. The outgoing editor's words must
-	 * land before it unmounts: the field editor clears its own autosave on
-	 * destroy without flushing it, and the textarea's timer belongs to a note
-	 * the pose may have just hidden. Reactive statements run before the
-	 * fragment patch, so the outgoing editor is still the one that answers.
+	 * **A door swap is a save boundary.** The door changes only by the writer's
+	 * own hand (the drawer's row), and the outgoing editor's words must land
+	 * before it unmounts: the field editor clears its own autosave on destroy
+	 * without flushing it, and the textarea's timer belongs to a note the swap
+	 * may have just hidden. Reactive statements run before the fragment patch,
+	 * so the outgoing editor is still the one that answers.
 	 * `undefined` is the first cycle *opening* a door, not leaving one.
 	 */
 	let open_door = undefined;

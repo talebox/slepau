@@ -450,11 +450,11 @@ export const store = {
 			// by default (`pages/Edit.svelte`, `docs/notes.md`): a title, parent
 			// chips and a body, saved as a patch. The textarea is the whole note
 			// with its block, and writing it is writing a value — the mount's
-			// own kind of edit, offered here because a laptop is not a phone.
-			// Chosen in chunk's drawer, off the hot path — and a phone is never
-			// offered it at all: `Edit.svelte`'s `raw` is this setting *and* the
-			// pose (`&& !is_phone$`), so the door simply does not open there
-			// (owner's ruling, 2026-09-24).
+			// own kind of edit, offered here because it is a device setting.
+			// Chosen in chunk's drawer, off the hot path, and offered on every
+			// screen — the width decides nothing, so a phone that asks for the
+			// textarea gets it (`Edit.svelte`'s `raw` is this setting alone;
+			// owner's ruling, 2026-09-25).
 			raw_editor: false,
 		}
 		function get_settings() {

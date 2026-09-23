@@ -279,3 +279,36 @@ test("the page creates the note's view subscription, asking when the store has n
 	assert.equal(view_sub.options.request_on, "undefined", "asks when the store has no view")
 	assert.equal(view_sub.options.request_on_reconnect, true, "and again on every reconnect (WEB-5)")
 })
+
+test("the raw door is not gated by width — a phone opens the setting it asked for", () => {
+	// The owner's ruling (2026-09-25): the drawer's row (`comps/Drawer.svelte`)
+	// is the backdoor from any device, so `raw` is the setting alone. `&&
+	// !$is_phone$` used to force the field editor onto a phone that had asked
+	// for the textarea — the writer's own preference overruled by a resize —
+	// which is the bug this pins. The doors are told apart by their markup: the
+	// raw door is the only one with the textarea (`FieldEditor` is a stub here).
+	settings(true)
+	globalThis.__edit_views.set(`chunks/${ID}`, VIEW)
+	globalThis.__edit_views.set(`chunks/${ID}/value`, VALUE)
+	try {
+		globalThis.__edit_phone.set(true)
+		assert.match(
+			Edit.render({ id: ID }).html,
+			/<textarea class="textarea[ "]/,
+			"a phone that asked for the raw door is in the raw door",
+		)
+		globalThis.__edit_phone.set(false)
+		assert.match(
+			Edit.render({ id: ID }).html,
+			/<textarea class="textarea[ "]/,
+			"and a desktop is in the same door — the width decides nothing",
+		)
+		settings(false)
+		assert.ok(
+			!/<textarea/.test(Edit.render({ id: ID }).html),
+			"with the setting off, the field door is the one that opens",
+		)
+	} finally {
+		globalThis.__edit_phone.set(false)
+	}
+})

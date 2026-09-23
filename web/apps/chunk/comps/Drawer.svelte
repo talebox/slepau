@@ -9,7 +9,7 @@
    */
   import { at } from "../base"
   import { navigate } from "routing"
-  import { conflicts$, local_settings$, is_phone$ } from "../store"
+  import { conflicts$, local_settings$ } from "../store"
   import Drawer from "@comps/Drawer.svelte"
 
   $: conflict_count = Array.isArray($conflicts$) ? $conflicts$.length : 0
@@ -107,27 +107,25 @@
     Trash</button
   >
 
-  <!-- **The raw door, off the hot path** (owner's ruling, 2026-09-24). The
-       editor that opens is the field one; this whole-note textarea is a
-       device setting, chosen here in the drawer, never on the editor screen.
-       A phone is not offered it at all — `Edit.svelte`'s `raw` is the setting
-       *and* the pose (`&& !$is_phone$`), so the setting a laptop picked is
-       simply not a door a phone can open. -->
-  {#if !$is_phone$}
-    <button
-      class="menu device"
-      title="The raw textarea — the whole note, block and all"
-      on:click={() => ($local_settings$.raw_editor = !$local_settings$.raw_editor)}
-    >
-      <svg fill="currentColor" viewBox="0 0 16 16" class="icon">
-        <path
-          d="M5.854 4.854a.5.5 0 1 0-.708-.708l-3.5 3.5a.5.5 0 0 0 0 .708l3.5 3.5a.5.5 0 0 0 .708-.708L2.707 8l3.147-3.146zm4.292 0a.5.5 0 0 1 .708-.708l3.5 3.5a.5.5 0 0 1 0 .708l-3.5 3.5a.5.5 0 0 1-.708-.708L13.293 8l-3.147-3.146z"
-        />
-      </svg>
-      Raw editor
-      <span class="state">{$local_settings$.raw_editor ? "on" : "off"}</span>
-    </button>
-  {/if}
+  <!-- **The raw door, off the hot path.** The editor that opens is the field
+       one; this whole-note textarea is a device setting, chosen here in the
+       drawer, never on the editor screen. It is offered on every screen — the
+       phone included (owner's ruling, 2026-09-25): this row is the backdoor
+       from any device, and the width decides nothing about which editor you
+       get (`Edit.svelte`'s `raw` is the setting alone). -->
+  <button
+    class="menu device"
+    title="The raw textarea — the whole note, block and all"
+    on:click={() => ($local_settings$.raw_editor = !$local_settings$.raw_editor)}
+  >
+    <svg fill="currentColor" viewBox="0 0 16 16" class="icon">
+      <path
+        d="M5.854 4.854a.5.5 0 1 0-.708-.708l-3.5 3.5a.5.5 0 0 0 0 .708l3.5 3.5a.5.5 0 0 0 .708-.708L2.707 8l3.147-3.146zm4.292 0a.5.5 0 0 1 .708-.708l3.5 3.5a.5.5 0 0 1 0 .708l-3.5 3.5a.5.5 0 0 1-.708-.708L13.293 8l-3.147-3.146z"
+      />
+    </svg>
+    Raw editor
+    <span class="state">{$local_settings$.raw_editor ? "on" : "off"}</span>
+  </button>
   <slot slot="drawer_actions">
     <button class="fullscreen" on:click={toggle_fullscreen}>
       <svg fill="currentColor" viewBox="0 0 16 16" class="icon">

@@ -354,7 +354,7 @@ counts derived from the records on that same pass and the verdict derived
 from the box's small per-run state (`slepau/kurji/src/db/plans.rs`):
 `done` when a receipt landed, `sent` when the caller announced its end
 (`POST /kurji/ingest/end`) or the announced plan is met, `stopped` once
-the box has not heard from the run for its quiet window (15 min by
+the box has not heard from the run for its quiet window (20 min by
 default, `slepau/kurji/src/db/plans.rs`'s `DEFAULT_RUN_QUIET_SECS`), else
 `live`. **`crossing` is never a gate** — a `done` run with hundreds of
 unnamed records is the normal shape, because dacru files the naming leg

@@ -322,6 +322,17 @@ test("what has no honest local set paints nothing at all — never an empty clai
 
 test("the resolve readout is null until the tree answers", () => {
 	assert.equal(resolve_rows(snap_of(), "dog"), null)
+	// a walk that stopped short is not a smaller tree — the readout waits
+	// for the whole of it, however many rows landed (`docs/room.md` §2)
+	const half = {
+		...snap_of({ places: PLACES }),
+		sources: {
+			facts: { state: "landed", why: "" },
+			places: { state: "partial", why: "429 slow down" },
+			marks: { state: "landed", why: "" },
+		},
+	}
+	assert.equal(resolve_rows(half, "dog"), null)
 })
 
 test("a word resolves to the folders its members live in, biggest first", () => {

@@ -258,7 +258,10 @@ export function chip_ids(snap, filter) {
  * "nowhere".
  */
 export function resolve_rows(snap, word) {
-	if (!snap?.places) return null
+	// A partial walk is not a smaller tree: a row's folders are only
+	// readable off a walk that landed, or the resolve readout would draw a
+	// place count out of half the box (`docs/room.md` §2).
+	if (places_state(snap) !== "landed") return null
 	const entry = snap.marks?.get(`label:${word}`)
 	const by_path = new Map()
 	for (const [id, m] of entry?.marks ?? []) {

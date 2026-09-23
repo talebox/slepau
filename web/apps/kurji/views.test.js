@@ -1049,6 +1049,7 @@ test("every kind reads its own wire spelling, and a newer word is unreadable", (
 		{ from: null, to: null, within: "30d", clock: "taken" },
 	)
 	ok({ type: "label", value: "dog" }, { name: "dog", min: "likely" })
+	ok({ type: "label", value: "" }, { name: "", min: "likely" }, "the empty word is still a word")
 	ok({ type: "label", value: { name: "dog", min: "certain" } }, { name: "dog", min: "certain" })
 	ok({ type: "near", value: { seed: { type: "place", value: "hosts/anna" } } }, {
 		seed: { type: "place", value: "hosts/anna" },
@@ -1076,6 +1077,19 @@ test("every kind reads its own wire spelling, and a newer word is unreadable", (
 		{ type: "kind" },
 		{ type: "date_range", value: "dog" },
 		{ type: "near", value: { seed: 7 } },
+		// A word-valued clause whose word is not a string: the box's own
+		// `String`/`Scored`/`SeedWire` decode fails the whole clause into
+		// `Filter::Unknown`, and the room may not read the number as the
+		// word `"5"` — nor `{}` as the empty word nobody named.
+		{ type: "kind", value: 5 },
+		{ type: "arrival", value: 5 },
+		{ type: "batch", value: 5 },
+		{ type: "machine", value: 5 },
+		{ type: "label", value: 5 },
+		{ type: "label", value: { name: 5 } },
+		{ type: "label", value: {} },
+		{ type: "near", value: { seed: { type: "word", value: 5 } } },
+		{ type: "near", value: { seed: { type: "place", value: 5 } } },
 		// The refused filter spellings no writer in the tree produces
 		// (`config/view_membership_vectors.json`): a counted face that
 		// isn't a bool, a date range with no content, a machine that names
@@ -1122,11 +1136,14 @@ test("a membership in any shape reads as the five lists the grammar has", () => 
 		folders_unreadable: null,
 		folders_out_unreadable: null,
 	})
-	const odd = { all_of: [{ type: "kind", value: "image" }, 7, null], folders: ["a/", "", "b"] }
+	const odd = { all_of: [{ type: "kind", value: "image" }, 7, null], folders: ["a/", "b"] }
 	assert.equal(filters_of(odd).length, 3, "every entry is a filter slot — read_filter decides the rest")
 	assert.deepEqual(folder_list(odd, "folders"), ["a", "b"], "a path is never nothing but slashes")
 	assert.equal(is_blank_membership({ all_of: "dog" }), true, "a broken group is an empty group")
-	assert.equal(is_blank_membership({ folders: "dogs" }), true)
+	// A folder list that isn't a list is a refusal, not an empty list: the
+	// box fails the whole view's decode, and "no list" would read as a
+	// blank question — everything.
+	assert.equal(is_blank_membership({ folders: "dogs" }), false)
 	assert.deepEqual(
 		normalize_membership({ all_of: "dog", none_of: { type: "kind" }, folders: "dogs" }),
 		{
@@ -1135,7 +1152,7 @@ test("a membership in any shape reads as the five lists the grammar has", () => 
 			none_of: [],
 			folders: [],
 			folders_out: [],
-			folders_unreadable: null,
+			folders_unreadable: UNREADABLE_LINE,
 			folders_out_unreadable: null,
 		},
 	)
@@ -1150,8 +1167,23 @@ test("a folder list the box refused is a refusal, never a coerced path", () => {
 	assert.deepEqual(out.folders_out, [])
 	assert.equal(out.folders_out_unreadable, UNREADABLE_LINE)
 	assert.equal(out.folders_unreadable, null)
-	assert.deepEqual(read_folder_list({ folders: ["a/", "", "b"] }), { paths: ["a", "b"], unreadable: false })
-	assert.deepEqual(read_folder_list({ folders: "dogs" }), { paths: [], unreadable: false }, "a non-list is still an empty list")
+	// A blank entry names no folder: `""` is the tree's own root, which is
+	// *every* record the tree names — the box refuses the view rather than
+	// answer everything, and the room may not drop it and read "nothing
+	// said".
+	assert.deepEqual(read_folder_list({ folders: ["a/", "", "b"] }), {
+		paths: ["a", "b"],
+		unreadable: true,
+	})
+	assert.deepEqual(read_folder_list({ folders: ["///"] }), { paths: [], unreadable: true })
+	assert.equal(is_blank_membership({ folders: [""] }), false, "a refused list is not nothing said")
+	// A list that isn't a list is a shape the box can't decode at all —
+	// never silently no list, and never a coerced one. An absent list is
+	// still no list: the box's own default.
+	assert.deepEqual(read_folder_list({ folders: "dogs" }), { paths: [], unreadable: true })
+	assert.deepEqual(read_folder_list({ folders: { path: "dogs" } }), { paths: [], unreadable: true })
+	assert.deepEqual(read_folder_list({ folders: null }), { paths: [], unreadable: true })
+	assert.deepEqual(read_folder_list({}), { paths: [], unreadable: false })
 })
 
 test("a fence side that isn't a list moves no id, and never throws", () => {
@@ -1382,6 +1414,17 @@ test("the counter chip speaks the counter's own words, and is its own dimension"
 		UNREADABLE_LINE,
 		"a spelled value is neither face, so the label may not invent one",
 	)
+	// The same rule for every word the box's decode refuses: a number is
+	// never printed as the word `"5"`, and a newer word is never read.
+	for (const f of [
+		{ type: "batch", value: 5 },
+		{ type: "machine", value: 5 },
+		{ type: "label", value: 5 },
+		{ type: "label", value: { name: 5 } },
+		{ type: "near", value: { seed: { type: "word", value: 5 } } },
+		{ type: "kind", value: "hologram" },
+	])
+		assert.equal(filter_label(f), UNREADABLE_LINE, JSON.stringify(f))
 	assert.equal(dimension_of(make_filter("counted", true)), "counted")
 })
 

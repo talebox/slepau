@@ -341,9 +341,15 @@ export const UNREADABLE_LINE =
 const known = (value) => ({ value })
 const unknown = () => ({ unreadable: UNREADABLE_LINE })
 
-/** One word field, coerced once — and a missing word stays missing, so an
- * absent name can never key like the empty one it would print as. */
-const word_field = (v) => (v == null ? null : String(v))
+/** One word field, read the way the box's own decode reads it: a word is
+ * a JSON string and nothing else. A `5`, a `true` or an object is not the
+ * word `"5"` — `Filter::Batch(String)`, `Filter::Machine(String)`, a
+ * `KindFacet` or an `Arrived` all fail the whole clause into
+ * `Filter::Unknown` — so it is unreadable here too, never a coerced word
+ * (`slepau/kurji/src/db/views.rs`'s `FilterWire`). A missing word stays
+ * missing, so an absent name can never key like the empty one it would
+ * print as. */
+const word_field = (v) => (typeof v === "string" ? v : null)
 
 /** One date bound: the wire is a non-negative integer or absent. A `""`,
  * a float or a negative number is not `0` — it is a shape this build
@@ -354,18 +360,23 @@ const bound = (v) => {
 	return typeof v === "number" && Number.isInteger(v) && v >= 0 ? known(v) : unknown()
 }
 
-/** A scored payload: the bare word (untuned) or `{name, min}`. Absent
- * means `likely` — what the index does when nobody has tuned anything —
- * and a detent word this build doesn't know is unreadable, never a quiet
- * fall back to the default (`Detent::Unknown`). */
+/** A scored payload: the bare word (untuned) or `{name, min}` — the two
+ * shapes `Scored`'s own reader takes, and nothing else. The word is a JSON
+ * string: a `5` is not the word `"5"`, and a payload with no `name` at all
+ * is not the empty word — the box fails both into `Filter::Unknown`, so
+ * this side refuses them rather than inventing a word nobody named
+ * (`slepau/kurji/src/db/views.rs`'s `ScoredWire`). Absent means `likely` —
+ * what the index does when nobody has tuned anything — and a detent word
+ * this build doesn't know is unreadable, never a quiet fall back to the
+ * default (`Detent::Unknown`). */
 const scored = (v) => {
 	if (v == null) return unknown()
-	if (typeof v === "string" || typeof v === "number" || typeof v === "boolean")
-		return known({ name: String(v), min: "likely" })
-	if (Array.isArray(v)) return unknown()
+	if (typeof v === "string") return known({ name: v, min: "likely" })
+	if (typeof v !== "object" || Array.isArray(v)) return unknown()
 	const min = v.min ?? null
 	if (min != null && !DETENTS.includes(min)) return unknown()
-	return known({ name: String(v.name ?? ""), min: min ?? "likely" })
+	if (typeof v.name !== "string") return unknown()
+	return known({ name: v.name, min: min ?? "likely" })
 }
 
 /** [`scored`] whose word is one of a fixed set. A shelf is a facet this
@@ -400,19 +411,21 @@ const date_range = (v) => {
 
 /** A `near` clause: a seed this build knows (`word`, `item`, `place` —
  * anything else is a newer box's) and the optional cut. The seed's own
- * value is a word, an id or a path; it is carried verbatim. */
+ * value is a word, an id or a path, and the box's own decode wants it as
+ * a JSON string (`SeedWire`); a `5` is not the word, id or path `"5"`, so
+ * it is unreadable here too, never a coerced one. (An item's string is
+ * further a proquint the box parses — this reader carries the string and
+ * leaves that check to the door it asks.) */
 const near = (v) => {
 	if (v == null || typeof v !== "object" || Array.isArray(v)) return unknown()
 	const seed = v.seed
 	if (seed == null || typeof seed !== "object" || Array.isArray(seed)) return unknown()
 	if (!NEAR_SEEDS.includes(seed.type)) return unknown()
+	if (typeof seed.value !== "string") return unknown()
 	const threshold = v.threshold ?? null
 	if (threshold != null && !(typeof threshold === "number" && Number.isFinite(threshold)))
 		return unknown()
-	return known({
-			seed: { type: seed.type, value: String(seed.value ?? "") },
-			threshold,
-		})
+	return known({ seed: { type: seed.type, value: seed.value }, threshold })
 }
 
 /** The seed kinds a `near` clause can carry (`near.rs`'s `Seed`). */
@@ -618,8 +631,14 @@ const WINDOW_WORD = Object.fromEntries(WINDOWS.map(([word, wire]) => [wire, word
 
 /** A filter, in the person's own words — the builder's chip label.
  * Reaches through a tuned filter's `{name, min}` for the word: rendering
- * the object itself is where `Label "[object Object]"` came from. */
+ * the object itself is where `Label "[object Object]"` came from.
+ *
+ * A clause this build can't read has no words to print: `filter_name`
+ * would coerce a `5` into the word `"5"` — `Batch "5"` for a batch
+ * nobody named, a confident answer to a question the box refused — so the
+ * label is the box's own sentence, never the coerced word. */
 export const filter_label = (f) => {
+	if (filter_unreadable(f)) return UNREADABLE_LINE
 	const name = filter_name(f)
 	switch (f?.type) {
 		case "kind":
@@ -688,23 +707,34 @@ export const group_list = (membership, group) =>
 
 /** One folder list, read: the paths the wire holds, and whether it held
  * anything of another shape. `Membership`'s two lists are `Vec<String>`
- * (`slepau/kurji/src/db/views.rs`): a `5` among them is not a path the
- * box could ever have written — the whole view fails to decode — so it
- * is reported here, never coerced into the `"5"` nobody named
- * (`docs/room.md` §5). */
+ * (`slepau/kurji/src/db/views.rs`): a `5` among them, or a list that
+ * isn't a list at all, is not a shape the box could have decoded — the
+ * whole view is kept verbatim and never served — so it is reported here,
+ * never coerced into the `"5"` nobody named, and never read as no list at
+ * all (`docs/room.md` §5). */
 export const read_folder_list = (membership, key = "folders") => {
-	const raw = Array.isArray(membership?.[key]) ? membership[key] : []
+	const present = !!membership && typeof membership === "object" && key in membership
+	const raw = present ? membership[key] : []
+	if (present && !Array.isArray(raw)) return { paths: [], unreadable: true }
+	const list = Array.isArray(raw) ? raw : []
 	return {
-		paths: raw.filter((p) => typeof p === "string").map(trim_folder).filter(Boolean),
-		unreadable: raw.some((p) => typeof p !== "string"),
+		paths: list.filter((p) => typeof p === "string").map(trim_folder).filter(Boolean),
+		// A path that names no folder is not a path: `""` (or `"///"`) is
+		// the tree's own root, and the box's walk would hold *every* record
+		// the tree names — `resolve_tree_path` drops the empty segments.
+		// That is the same "everything" the empty machine name refuses, so
+		// a membership that names nothing is refused rather than answered
+		// everything or nothing.
+		unreadable: list.some((p) => typeof p !== "string" || trim_folder(p) === ""),
 	}
 }
 
 /** One folder list, always a list of strings the box could have written:
  * the tree paths a question unions (`folders`) or subtracts
- * (`folders_out`). A non-list is an empty list, a path is never nothing
- * but slashes (`trim_folder`), and an entry that is no path at all is
- * [`read_folder_list`]'s refusal rather than a coerced one. */
+ * (`folders_out`). A list the box wouldn't decode reads as no paths, with
+ * its refusal beside them ([`read_folder_list`]); a path is never nothing
+ * but slashes (`trim_folder`), and a shape that is no path at all is that
+ * refusal rather than a coerced one. */
 export const folder_list = (membership, key = "folders") =>
 	read_folder_list(membership, key).paths
 
@@ -749,8 +779,15 @@ export const empty_membership = () => ({ all_of: [], any_of: [], none_of: [], fo
  * rule) — the same test the server uses to tell "nothing said yet" from
  * "folders only" apart, so the builder can show the same honest label.
  * `folders_out` counts as said too: a question that subtracts a folder
- * is not showing everything (`docs/room.md` §5's subtractive twin). */
+ * is not showing everything (`docs/room.md` §5's subtractive twin) — and
+ * a folder list the box refused is **not** nothing said either: an
+ * unreadable inclusion includes and an unreadable subtraction subtracts
+ * nothing, so the question may not wear everything's label. */
 export const is_blank_membership = (m) =>
+	!m?.folders_unreadable &&
+	!m?.folders_out_unreadable &&
+	!read_folder_list(m, "folders").unreadable &&
+	!read_folder_list(m, "folders_out").unreadable &&
 	GROUPS.every((g) => !group_list(m, g).length) &&
 	!folder_list(m, "folders").length &&
 	!folder_list(m, "folders_out").length

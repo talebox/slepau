@@ -63,7 +63,10 @@
     "               `filter` is the clause **exactly as it stands in the",
     "               membership** and `scores` is id -> score. A filter with no",
     "               row is one the box cannot answer — the runners model that",
-    "               refusal, never an empty set.",
+    "               refusal, never an empty set: a label/person/event/shelf",
+    "               clause with no row means **the marks door didn't answer**,",
+    "               and a text/near one a `/lanli/members` set that never",
+    "               landed.",
     "  clock      — the view's own clock (the question's fallback reading; a",
     "               date_range carries its own). Absent is taken.",
     "  order      — newest|closest. It moves the render, never the membership.",
@@ -85,8 +88,10 @@
     "  unreadable     — a clause this build doesn't speak, a shape the wire",
     "                   never had (a counted value that is not a bool, a",
     "                   date_range with no content, a machine naming no",
-    "                   machine), or a membership that can't decode at all (a",
-    "                   non-string folder entry); both sides say `line`,",
+    "                   machine, a word-valued clause whose word is not a",
+    "                   string), or a membership that can't decode at all (a",
+    "                   non-string or blank folder entry, a folder list that",
+    "                   isn't a list); both sides say `line`,",
     "                   Filter::unreadable's sentence, verbatim.",
     "  lanli          — the stub has no answer for a meaning filter: the server",
     "                   is honestly absent, the client settles.",
@@ -3460,7 +3465,7 @@
     },
     {
       "name": "a_meaning_clause_the_stub_cannot_answer_declines",
-      "why": "A meaning clause the box cannot answer is honest-absent, never an empty set that reads as 'this view is empty'.",
+      "why": "A marks-judged clause with no `answers` row is the corpus modelling **the marks door itself not answering** — never 'nothing matched': the label is honest-absent, so both sides settle instead of answering an empty set that would read as 'this view is empty'.",
       "records": [
         {
           "id": "babab_babab_babab_babab",
@@ -4132,6 +4137,470 @@
         "folders_out": [
           5
         ]
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "batch_value_that_is_not_a_string_declines",
+      "why": "`Filter::Batch(String)` wants the run's own id as a string: a `5` is not the batch `\"5\"`, and the box fails the whole clause into `Filter::Unknown` — so the room refuses it rather than answering a batch nobody named.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "batch",
+            "value": 5
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "machine_value_that_is_not_a_string_declines",
+      "why": "`Filter::Machine(String)` wants a machine's name as a string: a `5` is not the machine `\"5\"` — the box fails the whole clause into `Filter::Unknown`, so the room refuses it rather than reading a machine nobody named.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "machine",
+            "value": 5
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "arrival_value_that_is_not_a_string_declines",
+      "why": "`Filter::Arrival(Arrived)` wants one of two words as a string: a `5` fails the whole clause into `Filter::Unknown`, so the room refuses it — the number is never the word `\"5\"`.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "arrival",
+            "value": 5
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "scored_word_that_is_not_a_string_declines",
+      "why": "`Scored`'s bare word is a string: a `5` is not the word `\"5\"`, and the box fails the whole clause into `Filter::Unknown` — the room refuses it rather than answering the label `\"5\"` nobody named.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "label",
+            "value": 5
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "scored_name_that_is_not_a_string_declines",
+      "why": "A tuned `Scored` payload's `name` is a string: `{\"name\": 5}` is not the label `\"5\"` — the box fails the whole clause into `Filter::Unknown`, so the room refuses it.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "label",
+            "value": {
+              "name": 5,
+              "min": "certain"
+            }
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "scored_payload_without_a_word_declines",
+      "why": "A tuned `Scored` payload must carry its `name`: `{}` is not the empty word — the box fails the whole clause into `Filter::Unknown`, and the room may not read it as a label named `\"\"`.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "label",
+            "value": {}
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "near_seed_value_that_is_not_a_string_declines",
+      "why": "A `near` seed's value is a JSON string — a word, an id or a path, one for every seed kind: a `5` fails the seed into `Seed::Unknown`, so the box refuses the whole clause and the room may not read the word `\"5\"` (`SeedWire`).",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "near",
+            "value": {
+              "seed": {
+                "type": "word",
+                "value": 5
+              }
+            }
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "folder_entry_that_names_no_folder_declines",
+      "why": "A `folders` entry of `\"\"` names no folder: `resolve_tree_path` drops the empty segments and hands back the tree's own root, so the walk would hold *every* record the tree names — the box refuses the whole membership rather than answer 'everything' (the empty machine name's rule one level down).",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "photo.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/photo.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "clip.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/clip.mp4"
+          ],
+          "mtime": null
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [],
+        "folders": [
+          ""
+        ],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "folders_out_entry_that_names_no_folder_declines",
+      "why": "The subtractive twin: a `\"\"` in `folders_out` would shut *every* tree record out of the view — 'nothing' answered as a confident empty view — so the box refuses the whole membership, never nothing subtracted.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "photo.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/photo.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "clip.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/clip.mp4"
+          ],
+          "mtime": null
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": [
+          ""
+        ]
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "folders_that_is_not_a_list_declines",
+      "why": "A `folders` that is not a list (a `5`) is a `Membership` the box cannot decode at all — the view is kept verbatim and never served — so the room refuses the question rather than reading it as no list, which would answer 'everything'.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "photo.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/photo.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "clip.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/clip.mp4"
+          ],
+          "mtime": null
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [],
+        "folders": 5,
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "folders_out_that_is_not_a_list_declines",
+      "why": "The subtractive twin: a `folders_out` that is not a list is the same `Membership` the box cannot decode — the room refuses the question instead of subtracting nothing as though it were no subtraction at all.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "photo.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/photo.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "clip.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/clip.mp4"
+          ],
+          "mtime": null
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": 5
       },
       "clock": "taken",
       "order": "newest",

@@ -214,6 +214,17 @@ impl Edit {
 /// A query over the whole corpus: `all of / any of / none of` groups of
 /// flat filters, one level of nesting — never a `Filter` holding another
 /// `Membership` — plus the user's real folders, held whole, by reference.
+///
+/// **A folder entry is a real path or the view doesn't decode**, the same
+/// refusal `Vec<String>` gives a `5` one level down. `""` — or `"///"` —
+/// is not "no path": [`DB::resolve_tree_path`] drops the empty segments
+/// and hands back the tree's own root, so the walk under it would hold
+/// **every** record the tree names, and `subtract_folders_out` would shut
+/// every one of them out. No writer mints one, and "everything" is the
+/// worse of the two wrong answers (`docs/room.md` §5's empty machine name
+/// is the same rule one level down), so the whole view is refused at the
+/// door rather than answered with a superset. A list that isn't a list is
+/// the derive's own refusal.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct Membership {
@@ -223,11 +234,35 @@ pub struct Membership {
 	/// Real tree paths (`docs/anchor.md`'s tree — `hosts/<machine>/…`
 	/// until M3's canonical `tree/` lands), by reference: the actual
 	/// folder, whole, never copied.
+	#[serde(default, deserialize_with = "folder_paths")]
 	pub folders: Vec<String>,
 	/// `folders`' subtractive twin (`docs/room.md` §5): a record with any
 	/// tree path under one of these sits outside the view entirely,
 	/// whatever the groups and `folders` said — the resolve readout's ×.
+	#[serde(default, deserialize_with = "folder_paths")]
 	pub folders_out: Vec<String>,
+}
+
+/// One folder list off the wire — `Vec<String>`, and every entry a path
+/// that names a folder. `""` and `"///"` name the tree's own root
+/// instead: [`DB::resolve_tree_path`] skips the empty segments, so the
+/// walk under it is **every** record the tree names, never none. That is
+/// the same "everything" [`Filter::Machine`]'s empty name refuses one
+/// level down, and no writer in the tree mints one — so the shape is
+/// refused rather than answered ([`db::spine::load_views`] keeps the view
+/// verbatim and never serves it). Missing the field is still no list:
+/// `#[serde(default)]` on the fields answers it here.
+fn folder_paths<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+	D: serde::Deserializer<'de>,
+{
+	let paths = Vec::<String>::deserialize(deserializer)?;
+	if paths.iter().any(|p| p.trim_matches('/').is_empty()) {
+		return Err(serde::de::Error::custom(
+			"a folder path that names no folder",
+		));
+	}
+	Ok(paths)
 }
 
 ///
@@ -3991,6 +4026,43 @@ mod tests {
 		.unwrap();
 		assert_eq!(m.all_of, vec![Filter::Arrival(Arrived::Drop)]);
 		assert!(m.folders_out.is_empty());
+	}
+
+	/// A folder path that names no folder is refused at the door — never
+	/// walked as the tree's own root (every record the tree names), and
+	/// never read as "no list". The same spellings `docs/room.md` §5's
+	/// empty machine name refuses one level down, and each is a corpus
+	/// case (`config/view_membership_vectors.json`).
+	#[test]
+	fn a_folder_path_that_names_no_folder_is_refused_at_the_door() {
+		for paths in [
+			serde_json::json!([""]),
+			serde_json::json!(["///"]),
+			serde_json::json!(["hosts/laptop", ""]),
+		] {
+			for raw in [
+				serde_json::json!({"folders": paths.clone()}),
+				serde_json::json!({"folders_out": paths.clone()}),
+			] {
+				assert!(
+					serde_json::from_value::<Membership>(raw.clone()).is_err(),
+					"{raw} must not decode — it names the whole tree, never none"
+				);
+			}
+		}
+		// A trailing slash on a real path still decodes: the empty segments
+		// the tree walk drops are its own tolerance, and only a path with
+		// **nothing but** them is the root.
+		let m: Membership = serde_json::from_value(serde_json::json!({
+			"folders": ["hosts/laptop/research/"],
+			"folders_out": ["hosts/laptop/cache/"],
+		}))
+		.unwrap();
+		assert_eq!(m.folders, vec!["hosts/laptop/research/"]);
+		assert_eq!(m.folders_out, vec!["hosts/laptop/cache/"]);
+		// …and a missing list is still no list.
+		let m: Membership = serde_json::from_value(serde_json::json!({})).unwrap();
+		assert!(m.folders.is_empty() && m.folders_out.is_empty());
 	}
 
 	/// The starter set mints once, is a worked example (no code assumes it

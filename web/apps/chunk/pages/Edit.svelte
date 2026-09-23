@@ -26,7 +26,7 @@
 	} from "@utils/utils";
 	import { share_origin } from "@utils/origin";
 	import { after_rejection } from "./autosave";
-	import { seed_of } from "./fields.js";
+	import { fields_of, seed_of } from "./fields.js";
 	import ChunkDetails from "../comps/ChunkDetails.svelte";
 	import FieldEditor from "../comps/FieldEditor.svelte";
 	import Emojis from "@comps/Emojis.svelte";
@@ -153,27 +153,35 @@
 	// Update preview if enabled
 	$: showing_preview = $local_settings$.wants_preview || !$is_phone$;
 
-	// The whole text the raw editor holds is what the raw preview renders;
-	// the field editor's preview comes from the fields above.
+	// **Both doors' previews are the same reader's view** (`docs/notes.md`):
+	// line 1 is the title, set as the page's heading, and the body goes through
+	// the same renderer the public page uses. The field door renders the fields
+	// it holds; the raw door's textarea holds a whole note *unsaved*, so its
+	// regions come from the box's view instead — `fields_of(view)`, the title
+	// and the body the server's own extraction read where the bytes are — and
+	// the trailing block never reaches the pane. The raw textarea still shows
+	// the whole note: the block is the door's nature (CH-3), not the preview's.
+	// A create with no view yet falls back to its seed, like the field door.
+	// The *diff* is what stays raw on purpose — a repair tool shows the whole
+	// truth, block included.
 
 	let preview_html;
 	let preview_title;
-	// **The preview is fields in field mode**: the title it holds, rendered as
-	// the page's heading, and its body through the same renderer the public
-	// page uses. In raw mode it is the whole text the textarea holds — line 1
-	// and the block included, which is the honest picture of a text editor
-	// whose file *is* the interface.
+	/**
+	 * The raw door's body renderer: the same body → HTML as `bodyToHtml`,
+	 * except chunk links point at this editor (`at('/edit/<id>)`) rather than
+	 * the public page — the raw branch's one difference, kept.
+	 */
+	const raw_body_html = (body) => {
+		const v = body ? bodyTransform(body) : undefined;
+		return v && mdToHtml(v.replace(REGEX_CHUNK, (m, cid) => `(${at(`/edit/${cid}`)})`));
+	};
 	$: {
 		if (id || showing_preview) {
-			if (raw) {
-				preview_title = undefined;
-				const v = value ? bodyTransform(value) : undefined;
-				preview_html =
-					v && mdToHtml(v.replace(REGEX_CHUNK, (m, cid) => `(${at(`/edit/${cid}`)})`));
-			} else {
-				preview_title = fields?.title ?? seed?.title;
-				preview_html = bodyToHtml(fields?.body ?? seed?.body ?? "");
-			}
+			const shown = raw ? (view ? fields_of(view) : undefined) : fields;
+			preview_title = shown?.title ?? seed?.title;
+			const body = shown?.body ?? seed?.body ?? "";
+			preview_html = raw ? raw_body_html(body) : bodyToHtml(body);
 		}
 	}
 
@@ -840,8 +848,8 @@
 		<div class="preview-c" class:showing_preview>
 			<div class="preview">
 				<div class="page" use:diagrams use:resolve_links={Resolve}>
-					<!-- The heading in field mode is the title *field* — line 1's words,
-					     set as prose rather than re-parsed out of the body. -->
+					<!-- The heading is the title *field* in both doors — line 1's
+					     words, set as prose rather than read out of the text. -->
 					{#if preview_title}<h1>{preview_title}</h1>{/if}
 					{@html preview_html}
 				</div>

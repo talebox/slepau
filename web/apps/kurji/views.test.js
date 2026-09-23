@@ -44,6 +44,7 @@ import {
 	filter_unreadable,
 	filters_of,
 	folder_list,
+	read_folder_list,
 	fence_ids,
 	normalize_filter,
 	normalize_membership,
@@ -976,10 +977,16 @@ test("a word seed's ':' is not the seed kind's ':' — the delimiter is gone", (
 	assert.equal(filter_unreadable(word), null)
 })
 
-test("the counted chip's two faces never share a key — and 'false' is never off", () => {
-	const on = { type: "counted", value: "false" }
-	assert.notEqual(filter_key(on), filter_key({ type: "counted", value: false }))
-	assert.equal(read_filter(on).value, true, "a non-empty string is the on face, exactly as `!!` reads it")
+test("the counted chip's two faces never share a key — and a spelled 'false' is refused", () => {
+	const spelled = { type: "counted", value: "false" }
+	assert.notEqual(filter_key(spelled), filter_key({ type: "counted", value: false }))
+	assert.equal(
+		filter_unreadable(spelled),
+		UNREADABLE_LINE,
+		"the box's bool fails a string — so this side declines, never the on face `!!` would print",
+	)
+	assert.equal(filter_unreadable({ type: "counted", value: 1 }), UNREADABLE_LINE, "and a 1 is not the on face")
+	assert.equal(filter_unreadable({ type: "counted", value: 0 }), UNREADABLE_LINE)
 	assert.equal(read_filter({ type: "counted", value: false }).value, false)
 })
 
@@ -1069,6 +1076,15 @@ test("every kind reads its own wire spelling, and a newer word is unreadable", (
 		{ type: "kind" },
 		{ type: "date_range", value: "dog" },
 		{ type: "near", value: { seed: 7 } },
+		// The refused filter spellings no writer in the tree produces
+		// (`config/view_membership_vectors.json`): a counted face that
+		// isn't a bool, a date range with no content, a machine that names
+		// no machine.
+		{ type: "counted", value: "false" },
+		{ type: "counted", value: 1 },
+		{ type: "date_range", value: null },
+		{ type: "date_range" },
+		{ type: "machine", value: "" },
 		{},
 		null,
 		"kind",
@@ -1103,6 +1119,8 @@ test("a membership in any shape reads as the five lists the grammar has", () => 
 		none_of: [],
 		folders: [],
 		folders_out: [],
+		folders_unreadable: null,
+		folders_out_unreadable: null,
 	})
 	const odd = { all_of: [{ type: "kind", value: "image" }, 7, null], folders: ["a/", "", "b"] }
 	assert.equal(filters_of(odd).length, 3, "every entry is a filter slot — read_filter decides the rest")
@@ -1111,8 +1129,29 @@ test("a membership in any shape reads as the five lists the grammar has", () => 
 	assert.equal(is_blank_membership({ folders: "dogs" }), true)
 	assert.deepEqual(
 		normalize_membership({ all_of: "dog", none_of: { type: "kind" }, folders: "dogs" }),
-		{ all_of: [], any_of: [], none_of: [], folders: [], folders_out: [] },
+		{
+			all_of: [],
+			any_of: [],
+			none_of: [],
+			folders: [],
+			folders_out: [],
+			folders_unreadable: null,
+			folders_out_unreadable: null,
+		},
 	)
+})
+
+test("a folder list the box refused is a refusal, never a coerced path", () => {
+	const mixed = normalize_membership({ folders: ["hosts/anna/Pictures", 5] })
+	assert.deepEqual(mixed.folders, ["hosts/anna/Pictures"], "the paths it can read stay paths")
+	assert.equal(mixed.folders_unreadable, UNREADABLE_LINE, "a 5 is not a path — the whole view fails to decode")
+	assert.equal(mixed.folders_out_unreadable, null)
+	const out = normalize_membership({ folders_out: [null] })
+	assert.deepEqual(out.folders_out, [])
+	assert.equal(out.folders_out_unreadable, UNREADABLE_LINE)
+	assert.equal(out.folders_unreadable, null)
+	assert.deepEqual(read_folder_list({ folders: ["a/", "", "b"] }), { paths: ["a", "b"], unreadable: false })
+	assert.deepEqual(read_folder_list({ folders: "dogs" }), { paths: [], unreadable: false }, "a non-list is still an empty list")
 })
 
 test("a fence side that isn't a list moves no id, and never throws", () => {
@@ -1338,6 +1377,11 @@ test("tree is on the layout picker, and it is the wire's own word", () => {
 test("the counter chip speaks the counter's own words, and is its own dimension", () => {
 	assert.equal(filter_label(make_filter("counted", true)), "On the counter")
 	assert.equal(filter_label(make_filter("counted", false)), "Off the counter")
+	assert.equal(
+		filter_label({ type: "counted", value: "false" }),
+		UNREADABLE_LINE,
+		"a spelled value is neither face, so the label may not invent one",
+	)
 	assert.equal(dimension_of(make_filter("counted", true)), "counted")
 })
 

@@ -13,8 +13,11 @@
 //! lanli cuts (`Near::cut`).
 //!
 //! A failure names its case, and the case's rule is in its `why`. The
-//! fixture's completeness is asserted too: every filter variant the enum can
-//! carry has to appear somewhere in the corpus.
+//! case's membership is decoded with [`Membership`]'s own reader, never
+//! around it: a shape it can't read (a non-string entry in `folders`) is
+//! the box refusing the whole view, and the case must expect exactly that
+//! refusal. The fixture's completeness is asserted too: every filter
+//! variant the enum can carry has to appear somewhere in the corpus.
 //!
 //! **Two of the three constants that exist twice are pinned here by
 //! behaviour**, not by a copied number — a case's expected set moves when its
@@ -40,7 +43,7 @@ use super::{
 	view::KindFacet,
 	views::{
 		Clock, Fence, Filter, Layout, MeaningAnswers, Membership, NameScheme, Order,
-		ScoredSet, Seed, Shape, View, ViewId, Window, answered,
+		ScoredSet, Seed, Shape, UNREADABLE_LINE, View, ViewId, Window, answered,
 	},
 };
 
@@ -71,7 +74,11 @@ struct Case {
 	name: String,
 	why: String,
 	records: Vec<Record>,
-	membership: Membership,
+	/// The membership **verbatim** — [`Membership`]'s own decode is part of
+	/// the reading under test, so a shape it can't read (a non-string entry
+	/// in `folders`, say) arrives whole here and [`membership_of`] refuses
+	/// it.
+	membership: serde_json::Value,
 	#[serde(default)]
 	fence_out: Vec<String>,
 	#[serde(default)]
@@ -135,10 +142,21 @@ fn parse_id(case: &str, what: &str, id: &str) -> MediaId {
 		.unwrap_or_else(|e| panic!("case {case}: {what} id {id:?} is not a proquint: {e}"))
 }
 
+/// The case's membership as the box reads it: [`Membership`]'s own wire,
+/// with no coercion anywhere. A shape it can't decode — a non-string inside
+/// `folders`/`folders_out` is the one in the corpus — is the box refusing
+/// the whole view (its loader salvages it verbatim rather than guess), and
+/// the sentence it refuses a blob it can't read with is
+/// [`UNREADABLE_LINE`]. A case expecting an answer from such a membership
+/// fails in [`check`], loudly.
+fn membership_of(case: &Case) -> Result<Membership, String> {
+	serde_json::from_value(case.membership.clone()).map_err(|_| UNREADABLE_LINE.to_string())
+}
+
 /// Whether this case rolls a window — the one reading that depends on the
 /// wall clock, and so the one whose exact edge a fixture stamp can land on.
-fn rolls(case: &Case) -> bool {
-	super::views::filters_of(&case.membership).any(|f| {
+fn rolls(membership: &Membership) -> bool {
+	super::views::filters_of(membership).any(|f| {
 		matches!(
 			f,
 			Filter::DateRange {
@@ -160,10 +178,10 @@ fn rolls(case: &Case) -> bool {
 /// against comes back too: [`DB::resolve_membership`] reads it again a moment
 /// later (`Local::now`), and while the second turns under an exact window edge
 /// the read is not the one the fixture describes.
-fn build(case: &Case, owner: &str) -> (DB, u64) {
+fn build(case: &Case, owner: &str, roll: bool) -> (DB, u64) {
 	let mut db = DB::default();
 	let now = get_secs();
-	let shift = if rolls(case) {
+	let shift = if roll {
 		now as i64 - case.now as i64
 	} else {
 		0
@@ -250,13 +268,19 @@ fn build(case: &Case, owner: &str) -> (DB, u64) {
 /// it answers. `answered` turns this back into the [`AskLanli`] the
 /// resolvers ask through, so the floors are applied by the real code and
 /// only the near cut is the corpus's.
-fn stub(case: &Case, cuts: &NearCuts) -> MeaningAnswers {
+fn stub(case: &Case, cuts: &NearCuts, membership: Option<&Membership>) -> MeaningAnswers {
 	let mut out = MeaningAnswers::new();
 	for row in &case.answers {
+		let membership = membership.unwrap_or_else(|| {
+			panic!(
+				"case {}: an answer row under a membership this build can't read",
+				case.name
+			)
+		});
 		let filter: Filter = serde_json::from_value(row.filter.clone())
 			.unwrap_or_else(|e| panic!("case {}: answer filter: {e}", case.name));
 		assert!(
-			super::views::filters_of(&case.membership).any(|f| *f == filter),
+			super::views::filters_of(membership).any(|f| *f == filter),
 			"case {}: an answer row names a filter the membership doesn't carry: {}",
 			case.name,
 			serde_json::to_string(&filter).unwrap_or_default()
@@ -284,12 +308,12 @@ fn stub(case: &Case, cuts: &NearCuts) -> MeaningAnswers {
 	out
 }
 
-fn view_of(case: &Case, owner: &str) -> View {
+fn view_of(case: &Case, membership: &Membership, owner: &str) -> View {
 	View {
 		id: ViewId::from(0u64),
 		name: case.name.clone(),
 		owner: owner.into(),
-		membership: case.membership.clone(),
+		membership: membership.clone(),
 		layout: Layout {
 			shape: Shape::Flat,
 			name: NameScheme::Given,
@@ -321,14 +345,26 @@ fn view_of(case: &Case, owner: &str) -> View {
 /// and a wrong answer is never accepted.
 fn run(case: &Case, corpus: &Corpus) {
 	let owner = corpus.owner.as_str();
+	// The membership's own decode first: a shape `Membership` can't read is
+	// the box refusing the blob itself, and both reads answer that sentence
+	// (`check` holds a case expecting an answer to account for this).
+	let read = membership_of(case);
+	let roll = read.as_ref().map(rolls).unwrap_or(false);
 	for _ in 0..8 {
-		let (db, built_at) = build(case, owner);
-		let answers = stub(case, &corpus.near_cuts);
+		let (db, built_at) = build(case, owner, roll);
+		let answers = stub(case, &corpus.near_cuts, read.as_ref().ok());
 		let ask = answered(&answers);
-		let view = view_of(case, owner);
-		let membership = db.resolve_membership(owner, &case.membership, &ask);
-		let held = db.resolve_view(owner, &view, &ask);
-		if rolls(case) && get_secs() != built_at {
+		let (membership, held) = match &read {
+			Ok(membership) => {
+				let view = view_of(case, membership, owner);
+				(
+					db.resolve_membership(owner, membership, &ask),
+					db.resolve_view(owner, &view, &ask),
+				)
+			},
+			Err(why) => (Err(why.clone()), Err(why.clone())),
+		};
+		if roll && get_secs() != built_at {
 			continue;
 		}
 		check(case, membership, held);
@@ -474,7 +510,11 @@ fn the_corpus_covers_every_filter_variant() {
 	let corpus = corpus();
 	let mut seen: BTreeSet<&'static str> = BTreeSet::new();
 	for case in &corpus.cases {
-		for f in super::views::filters_of(&case.membership) {
+		// A membership this build can't decode carries no filter to cover.
+		let Ok(membership) = membership_of(case) else {
+			continue;
+		};
+		for f in super::views::filters_of(&membership) {
 			seen.insert(variant_name(f));
 		}
 	}

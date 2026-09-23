@@ -1199,9 +1199,11 @@ export const load_line = (what, err) =>
  * `{id, why}` in `refused` — never a silent no-op, never a thrown error
  * (`slepau/kurji/src/views.rs`'s `views_fence`). Either side of the fence
  * is capped at `FENCE_CAP` (4096), and hitting it is refused the same
- * way. This is that sentence, ready for a notification, one per refused
- * id; the whole call only throws when the view is gone or moved
- * (`refusal_sentence` above).
+ * way. These are the door's words, one per refused id; the room folds them
+ * into the **one** sentence a call owes (`common/utils/uploads.js`'s
+ * `fence_line` — a partial refusal names itself against the whole, so a
+ * landed majority is never buried under a pile of toasts). The whole call
+ * only throws when the view is gone or moved (`refusal_sentence` above).
  */
 export const fence_refusals = (result) => (result?.refused ?? []).map((r) => r.why)
 

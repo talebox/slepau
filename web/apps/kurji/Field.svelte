@@ -71,6 +71,7 @@
 		media_of,
 		on_counter,
 		span_of,
+		tree_of,
 		window_of,
 	} from "./lens";
 	import { settling_note } from "./rail";
@@ -218,7 +219,7 @@
 	// The chip-hover override wins per cell; the lens paints the rest.
 	$: style_of = (id) => paint?.(id) ?? (lens ? cell_style(snap, id, lens, ctx) : "");
 	$: tree_paint = (fact) => style_of(fact.id);
-	$: cap_of = (fact) => fmt_when(clock_ts(fact, clock, snap?.places));
+	$: cap_of = (fact) => fmt_when(clock_ts(fact, clock, tree_of(snap)));
 	const open_fact = (fact) => on_open?.(fact.id);
 
 	const title_of = (fact) => fact_title(fact, bytes_to_pretty);

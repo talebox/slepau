@@ -32,6 +32,7 @@ import {
 	str_css,
 	strip_tile,
 	tile_wait,
+	tree_of,
 	word_conf_css,
 } from "./lens.js"
 import { POSTER_Q, VIDEO_POSTER_Q } from "../../common/utils/media.js"
@@ -200,6 +201,13 @@ test("mtime is the tree's word, absent until the walk lands", () => {
 	const places = new Map([["a", { paths: ["hosts/pc/x/a.bin"], mtime: 777 }]])
 	assert.equal(clock_ts(f, "mtime", places), 777)
 	assert.equal(clock_ts(fact("b"), "mtime", places), undefined, "the walk never named it")
+})
+
+test("the tree's word is read only when the whole walk landed", () => {
+	const places = new Map([["a", { paths: ["hosts/pc/x/a.bin"], mtime: 777 }]])
+	const snap = { ...snap_of(), places, sources: { marks: { state: "landed", why: "" }, facts: { state: "landed", why: "" }, places: { state: "partial", why: "429 slow down" } } }
+	assert.equal(tree_of(snap), null, "half a walk is not a smaller clock")
+	assert.equal(tree_of({ ...snap, sources: { ...snap.sources, places: { state: "landed", why: "" } } }), places)
 })
 
 test("the span is the rendered slice's, not the corpus's", () => {

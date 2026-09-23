@@ -110,6 +110,21 @@
     "and against the room's copy (NEAR_CUT) by",
     "`web/apps/kurji/parity.test.js`.",
     "",
+    "An item seed's value is a proquint (`SeedWire::Item` is `MediaId`):",
+    "`u64::from_quint` reads exactly 23 characters of consonant/vowel/`_`/`-`",
+    "summing to exactly 64 bits, and a value it can't read lands in",
+    "`Seed::Unknown` — unreadable, never an ask, the same refusal a newer",
+    "seed `type` gets. A spelling it *can* read (a `-`, separators moved off",
+    "the writer's places) is the id it decodes to, in the one spelling",
+    "`u64::to_quint` writes; the item-seed cases pin both halves.",
+    "",
+    "A folder path is read the way `resolve_tree_path` walks it: `/`-separated",
+    "segments with the empty ones dropped, so `\"/hosts/x\"` and `\"hosts//x\"`",
+    "name `hosts/x` on both sides. A path with no segment at all (`\"\"`,",
+    "`\"///\"`) names the tree's own root instead — every record — and is",
+    "refused, never answered; the folder cases pin the read, and the blank",
+    "entry cases the refusal.",
+    "",
     "Refusing on the client side is modelled per source (`docs/room.md` §2): a",
     "text or near clause with no answer has no /lanli/members set, so the engine",
     "settles; a label, person, event or shelf clause with no answer means the",
@@ -293,6 +308,138 @@
       }
     },
     {
+      "name": "folder_path_with_a_leading_slash_answers_the_folder",
+      "why": "`resolve_tree_path` splits a path on `/` and drops the empty segments, so `/hosts/anna/Pictures` walks the same folder as the canonical spelling — a leading slash names the folder, and both sides must answer the same members.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "photo.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/2019/photo.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "clip.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/clip.mp4"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "song.mp3",
+          "kind": "audio",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Downloads/song.mp3"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "notes.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [],
+        "folders": [
+          "/hosts/anna/Pictures"
+        ],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab",
+          "babab_babab_babab_babad"
+        ],
+        "count": 2
+      }
+    },
+    {
+      "name": "folder_path_with_a_doubled_slash_answers_the_folder",
+      "why": "The empty segments in `hosts//anna///Pictures/` are exactly the ones `resolve_tree_path` drops when it splits the path, so the walk is the folder `hosts/anna/Pictures` — the client must read the path the box reads, never compare the spelling the box never compares.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "photo.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/2019/photo.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "clip.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/clip.mp4"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "song.mp3",
+          "kind": "audio",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Downloads/song.mp3"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "notes.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [],
+        "folders": [
+          "hosts//anna///Pictures/"
+        ],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab",
+          "babab_babab_babab_babad"
+        ],
+        "count": 2
+      }
+    },
+    {
       "name": "folders_out_subtracts_from_a_blank_question",
       "why": "folders_out is folders' subtractive twin: a record under it sits outside the view whatever the question said.",
       "records": [
@@ -356,6 +503,135 @@
           "babab_babab_babab_babag"
         ],
         "count": 2
+      }
+    },
+    {
+      "name": "folders_out_path_with_a_leading_slash_subtracts",
+      "why": "`folders_out` reads the same walk as `folders` (`subtract_folders_out` over `folder_members`), so its leading-slash spelling subtracts the folder's members and nothing else.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "photo.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/2019/photo.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "clip.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/clip.mp4"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "song.mp3",
+          "kind": "audio",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Downloads/song.mp3"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "notes.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": [
+          "/hosts/anna/Pictures"
+        ]
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babaf",
+          "babab_babab_babab_babag"
+        ],
+        "count": 2
+      }
+    },
+    {
+      "name": "a_sloppy_folder_path_that_names_nothing_answers_empty",
+      "why": "Canonicalising is not widening: `//hosts/nobody//nowhere/` names the folder `hosts/nobody/nowhere`, which the tree doesn't have, and an unknown folder is honestly nothing on both sides — never 'everything'.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "photo.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/2019/photo.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "clip.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/clip.mp4"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "song.mp3",
+          "kind": "audio",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Downloads/song.mp3"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "notes.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [],
+        "folders": [
+          "//hosts/nobody//nowhere/"
+        ],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [],
+        "count": 0
       }
     },
     {
@@ -3587,6 +3863,230 @@
         "state": "declined",
         "why": "near_unaskable",
         "line": "\"Like this\" points at a file I don't have. Pick another one."
+      }
+    },
+    {
+      "name": "near_item_seed_with_hyphen_separators_answers",
+      "why": "`u64::from_quint` reads `-` anywhere a `_` may sit (23 characters, 64 bits of consonant/vowel), so a hyphen spelling is the id `babab_babab_babab_babab` — and the answer row spells that id the writer's canonical way, so both sides must read the two spellings as one question.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "near",
+            "value": {
+              "seed": {
+                "type": "item",
+                "value": "babab-babab-babab-babab"
+              }
+            }
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "answers": [
+        {
+          "filter": {
+            "type": "near",
+            "value": {
+              "seed": {
+                "type": "item",
+                "value": "babab_babab_babab_babab"
+              }
+            }
+          },
+          "scores": {
+            "babab_babab_babab_babab": 0.6,
+            "babab_babab_babab_babad": 0.55,
+            "babab_babab_babab_babaf": 0.5
+          }
+        }
+      ],
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab",
+          "babab_babab_babab_babad"
+        ],
+        "count": 2
+      }
+    },
+    {
+      "name": "near_item_seed_with_moved_separators_answers",
+      "why": "The parser reads separators anywhere — `from_quint` skips them and counts bits — so `___bababbababbababbabab` is the id `babab_babab_babab_babab` too, a spelling no writer in the tree mints and the box still reads.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "near",
+            "value": {
+              "seed": {
+                "type": "item",
+                "value": "___bababbababbababbabab"
+              }
+            }
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "answers": [
+        {
+          "filter": {
+            "type": "near",
+            "value": {
+              "seed": {
+                "type": "item",
+                "value": "babab_babab_babab_babab"
+              }
+            }
+          },
+          "scores": {
+            "babab_babab_babab_babab": 0.6,
+            "babab_babab_babab_babad": 0.55,
+            "babab_babab_babab_babaf": 0.5
+          }
+        }
+      ],
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab",
+          "babab_babab_babab_babad"
+        ],
+        "count": 2
+      }
+    },
+    {
+      "name": "near_item_seed_that_is_not_a_proquint_declines",
+      "why": "An item seed the parser can't read never became `Seed::Item` on the box: `SeedWire` fails, the untagged `Seed` keeps the JSON as `Seed::Unknown`, and `Filter::unreadable` refuses the view. The room may not carry the string to lanli and answer a question the box declined.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "near",
+            "value": {
+              "seed": {
+                "type": "item",
+                "value": "not-a-proquint"
+              }
+            }
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "answers": [],
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "near_item_seed_short_of_its_bits_declines",
+      "why": "Length is not the rule: `impl_from_quint!(64, 23)` wants 23 characters **and** exactly 64 bits, so a 23-character spelling whose last quint carries 14 (`babab_babab_babab_babai`) is unreadable too — exactly as a value with a letter the proquint alphabet doesn't have.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "near",
+            "value": {
+              "seed": {
+                "type": "item",
+                "value": "babab_babab_babab_babai"
+              }
+            }
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "answers": [],
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
       }
     },
     {

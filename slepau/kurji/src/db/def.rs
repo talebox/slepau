@@ -2600,17 +2600,20 @@ impl DB {
 			));
 		}
 		let mut restated = 0;
-		let mut left: Vec<MediaId> = Vec::new();
+		let mut left = 0usize;
+		let mut left_first: Option<MediaId> = None;
 		for (actor, mut names) in by_actor {
 			names.sort_by_key(|(ceiling, id, _, _)| (*ceiling, *id));
+			let total = names.len();
 			let mut counter = marks.get(&actor);
 			let mut ops: Vec<Op> = Vec::new();
-			for (ceiling, id, name, taken) in names {
+			for (done, (ceiling, id, name, taken)) in names.into_iter().enumerate() {
 				let next = counter + 1;
 				if next <= ceiling {
 					// Sorted ascending: every later ceiling is at least this
 					// one, so nothing left can be lifted either.
-					left.push(id);
+					left += total - done;
+					left_first.get_or_insert(id);
 					break;
 				}
 				counter = next;
@@ -2637,11 +2640,10 @@ impl DB {
 		if restated > 0 {
 			info!("Re-stated {restated} name(s) the old naming lane would have folded away.");
 		}
-		if let Some(first) = left.first() {
+		if let Some(first) = left_first {
 			log::warn!(
-				"{} name(s) the fold drops are left alone — no owner's stream can out-sort \
-				 them (first: {first}).",
-				left.len()
+				"{left} name(s) the fold drops are left alone — no owner's stream can out-sort \
+				 them (first: {first})."
 			);
 		}
 		restated

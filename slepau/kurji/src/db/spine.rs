@@ -3492,22 +3492,30 @@ mod test {
 		let dir = tmp("readd_residue");
 		let mut db = DB::default();
 		adopt(&mut db, spine_at(&dir));
-		let id = db
-			.add(test_media(1, &vec![1, 2, 3]), "rubend".into())
-			.rlock()
-			.id;
-		let rename = Op::MediaPatch {
-			id,
-			name: Some("stale.jpg".into()),
-			shared: None,
-			taken: None,
-			pool: None,
-		};
-		for _ in 0..10 {
-			commit_lane(&mut db, "", vec![rename.clone()]);
+		for media_id in 1..=2u64 {
+			let id = db
+				.add(
+					test_media(media_id, &vec![media_id as u8, 2, 3]),
+					"rubend".into(),
+				)
+				.rlock()
+				.id;
+			let rename = Op::MediaPatch {
+				id,
+				name: Some(format!("stale_{media_id}.jpg")),
+				shared: None,
+				taken: None,
+				pool: None,
+			};
+			for _ in 0..10 {
+				commit_lane(&mut db, "", vec![rename.clone()]);
+			}
+			db.del_named(id, "rubend").unwrap();
+			db.add(
+				test_media(media_id, &vec![media_id as u8, 2, 3]),
+				"rubend".into(),
+			);
 		}
-		db.del_named(id, "rubend").unwrap();
-		db.add(test_media(1, &vec![1, 2, 3]), "rubend".into());
 		db.persist_barrier();
 		let log = db.spine().unwrap().facts().len();
 		assert_eq!(db.repair_dropped_names(), 0, "nothing the repair can lift");

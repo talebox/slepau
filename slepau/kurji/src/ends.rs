@@ -369,12 +369,17 @@ pub async fn media_get(get: MediaGet) -> Result<impl IntoResponse, Response> {
 			// resolve carries the sentence out, so nothing re-resolves for it.
 			ReadResolved::Failed(e) => return Err(version_error(e)),
 			ReadResolved::NeedsBuild(_ref) => {
-				// The one wait, shared with the thumb door ([`wait`]): queued and
-				// held when the build is quick, queued with an honest "come back"
-				// when the planner predicts minutes — a cold build of a long video
-				// risks spending the route's 600 s timeout and *still* answering an
-				// error.
-				match wait::build_or_come_back(&db, &task_tx, _ref.clone(), Wait::Viewer).await {
+				// The one wait, shared with the thumb door ([`wait`]), and the
+				// *ask's* own (the thumb door's rule, applied here): a grid rung
+				// — the gallery's `500_2` and below, what every poster and tile
+				// ask names — is one of hundreds on the same six connections
+				// and queues with an honest "come back"; the stage's own look
+				// (the bare default, a video stage's `1000_2`, an image's
+				// `2000_2`) is one picture a person opened and holds for its
+				// build, as it always did. A build the planner predicts in
+				// minutes queues either way.
+				let wait = wait::media_wait(&version);
+				match wait::build_or_come_back(&db, &task_tx, _ref.clone(), wait).await {
 					Ok(Waited::ComeBack(eta)) => return Err(building_response(eta)),
 					Ok(Waited::Built) => {},
 					Err(Unbuilt::NoService) => {
@@ -1782,6 +1787,116 @@ mod tests {
 			raw: None,
 			version: VersionString::from(v).to_version().unwrap(),
 		}
+	}
+
+	/// A real (tiny) png, so a versioned ask has something to build from.
+	fn tiny_png() -> Vec<u8> {
+		let mut bytes = std::io::Cursor::new(Vec::new());
+		image::ImageBuffer::from_pixel(96, 64, image::Rgb([12u8, 180, 90]))
+			.write_to(&mut bytes, image::ImageFormat::Png)
+			.unwrap();
+		bytes.into_inner()
+	}
+
+	/// A record owned by `alice` with real bytes on disk, so a versioned ask
+	/// can really be built for it.
+	fn seeded_png(db: &LockedAtomic<DB>, id: u64) -> MediaId {
+		crate::test_env::init();
+		crate::test_env::log_db();
+		let data = tiny_png();
+		let media = db.wlock().add(
+			Media {
+				id: id.into(),
+				meta: FileMeta::from(&data),
+				..Default::default()
+			},
+			"alice".into(),
+		);
+		let id = media.rlock().id;
+		let path = db.rlock().original_path(id);
+		fs::create_dir_all(path.parent().unwrap()).unwrap();
+		fs::write(&path, &data).unwrap();
+		id
+	}
+
+	/// One versioned ask at the real door, with a live conversion service
+	/// behind it.
+	async fn ask(
+		db: &LockedAtomic<DB>,
+		task_tx: &mpsc::Sender<Task>,
+		id: MediaId,
+		q: &str,
+	) -> Response {
+		let uri = format!("/kurji/kurji/{id}?{q}").parse().unwrap();
+		media_get(MediaGet {
+			id,
+			range: None,
+			ip: test_ip(),
+			request_headers: HeaderMap::new(),
+			query: version(q),
+			uri,
+			user_claims: user("alice"),
+			db: db.clone(),
+			pool: None,
+			task_tx: task_tx.clone(),
+		})
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap_or_else(|e| e)
+	}
+
+	/// The wait is the ask's own business at this door too (`docs/room.md`
+	/// §6, the thumb door's own rule): a *grid rung* — the gallery's 500 and
+	/// below, what every poster and tile ask names — is one of hundreds on the
+	/// same six connections and queues (`202 + Retry-After`); a stage's own
+	/// look (the bare default, a 1000/2000 rung) is one picture a person
+	/// opened, and holds for its build as it always did.
+	#[tokio::test]
+	async fn a_grid_rung_ask_queues_where_a_stage_look_holds() {
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let id = seeded_png(&db, 77);
+		let (task_tx, task_rx) = mpsc::channel(64);
+		let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(());
+		let (resource_tx, _) = tokio::sync::broadcast::channel(16);
+		tokio::spawn(crate::db::task::conversion_service(
+			db.clone(),
+			shutdown_rx,
+			resource_tx,
+			task_rx,
+			crate::db::task::swept(),
+		));
+
+		// The gallery's own rung — the key every tile's poster ask names.
+		let res = ask(&db, &task_tx, id, "type=image/webp&max=500_2").await;
+		assert_eq!(
+			res.status(),
+			StatusCode::ACCEPTED,
+			"a tile's look is queued, never held"
+		);
+		assert!(
+			res.headers().contains_key(header::RETRY_AFTER),
+			"and says when to come back"
+		);
+		assert_eq!(
+			res.headers().get(header::CACHE_CONTROL).unwrap(),
+			"no-store",
+			"a not-yet must never be cached"
+		);
+
+		// The stage's own look — the rung the bare default resolves to: one
+		// picture a person opened, so it waits for its build.
+		let res = ask(&db, &task_tx, id, "type=image/webp&max=2000_2").await;
+		assert_eq!(
+			res.status(),
+			StatusCode::OK,
+			"a viewer's own look waits for its build, as it always did"
+		);
+		let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+			.await
+			.unwrap()
+			.len();
+		assert!(bytes > 0, "and the wait ends in the picture");
+		shutdown_tx.send(()).ok();
 	}
 
 	/// A document's own length rides every response for it.

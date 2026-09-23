@@ -35,6 +35,23 @@
 	 * while a lightbox is up. Drop-to-fence (`ViewPage`'s semantics)
 	 * fires only when a view is loaded — the `+` scratch's drop bubbles to
 	 * the island's own body-drop and just uploads.
+	 *
+	 * Two rules the browse flow lives by (2026-09-23, `docs/room.md` §1):
+	 *
+	 * - **A cell asks its box's rung, and the browser never paints a
+	 *   state.** The attic wing's picture is `Thumb.svelte`'s, asked from
+	 *   the cell's own measured box (`attic.js`'s `thumb_max`) against a
+	 *   door that queues every cold look (`202`); the states are the cell's
+	 *   own form — glyph, arrival sweep, terminal tone — never a word and
+	 *   never an `<img>` pointed at the door. The doctrine is the room's
+	 *   (`docs/ui/interiors.md`): *form carries the meaning; words are for
+	 *   what a person must read* — the name lives in the cell's tooltip and
+	 *   `Near`'s `aria-label`, which is what assistive tech gets.
+	 * - **The flow's render window is bounded.** `shown_count` grows by
+	 *   `FLOW_STEP` near the bottom (the feel it always had), and the rows
+	 *   that leave the top collapse into the flow's own `padding-top` —
+	 *   exactly their measured height, so nothing jumps (`lens.js`'s
+	 *   `flow_step`, pure) — mounted again when the hand comes back.
 	 */
 	import { afterUpdate, onMount, onDestroy, tick } from "svelte";
 	import { get } from "svelte/store";
@@ -75,10 +92,11 @@
 	import { sweep, offer } from "./engine";
 	import { need_sets, ask_sets, ask_wake_ms, cached, expire_asks, owed_sets, prime, refresh_marks } from "./snapshot";
 	import { lanli } from "./lanli";
-	import { KIND_GLYPH, KIND_HUE, cell_sizes, ext_word, fact_label, fact_title, media_of } from "./lens";
+	import { KIND_GLYPH, KIND_HUE, FLOW_STEP, cell_sizes, ext_word, fact_label, fact_title, flow_step, flow_window, media_of } from "./lens";
 	import { count_line, head_of, settling_line } from "./rail";
 	import { create_album, album_path, ALBUM_FALLBACK } from "./albums";
-	import { thumb_href, thumb_missed } from "./attic";
+	import Thumb from "./Thumb.svelte";
+	import { THUMB_GONE } from "./attic";
 	import { delete_shape } from "./refs";
 	import { drops_from_data_transfer, picked } from "./drop_paths";
 	import {
@@ -242,7 +260,8 @@
 		if (same) return;
 		vt_wanted = true;
 		to_top = true;
-		shown_count = STEP;
+		shown_count = FLOW_STEP;
+		flow_win = flow_window();
 		question$.set(question_of(v));
 	}
 
@@ -258,7 +277,8 @@
 		reset_room();
 		vt_wanted = true;
 		to_top = true;
-		shown_count = STEP;
+		shown_count = FLOW_STEP;
+		flow_win = flow_window();
 		navigate(at("/new"));
 	}
 
@@ -594,7 +614,8 @@
 	function home() {
 		vt_wanted = true;
 		to_top = true;
-		shown_count = STEP;
+		shown_count = FLOW_STEP;
+		flow_win = flow_window();
 		question$.set(view ? question_of(view) : blank_question());
 	}
 	/** Field's own "clear this" — home without touching the rail. */
@@ -651,11 +672,26 @@
 		);
 
 	// ── the browse flow, windowed (review §4.1: local ids, windowed render) ─
-	const STEP = 240;
-	let shown_count = STEP;
+	// The render window grows by `FLOW_STEP` when the scroller nears its
+	// bottom (`maybe_grow`) — the feel the flow always had — and the rows that
+	// leave the top collapse into the flow's own padding (`lens.js`'s
+	// `flow_step`, pure): a 1,085-tile view mounts a window, not the library.
+	let shown_count = FLOW_STEP;
+	let flow_win = flow_window();
+	/** True while a collapse/restore re-render is in flight: a window move is
+	 * the same scene, so it takes no view transition (`schedule_items`). */
+	let windowing = false;
 	$: ordered_ids = snap ? order_for_display(ids, snap, question) : [];
-	$: slice_ids = field_mode ? [] : ordered_ids.slice(0, shown_count);
-	$: more_left = field_mode ? 0 : ordered_ids.length - slice_ids.length;
+	// Another question, another snapshot: the window starts over at the top
+	// (`ids` is the reactive dependency; the window is the scene's, and this
+	// scene is gone).
+	$: reset_flow_window(ordered_ids);
+	function reset_flow_window(ids) {
+		if (!ids || flow_win.lo || flow_win.head || flow_win.blocks.length)
+			flow_win = flow_window();
+	}
+	$: slice_ids = field_mode ? [] : ordered_ids.slice(flow_win.lo, shown_count);
+	$: more_left = field_mode ? 0 : Math.max(0, ordered_ids.length - shown_count);
 
 	/** What the lightbox walks with ←/→ — the display's own order, kept
 	 * fed on every sweep while a lightbox is up (the one writer). */
@@ -751,6 +787,12 @@
 			vt_wanted = false;
 			return;
 		}
+		if (windowing) {
+			// A window move (`recycle_flow`) is the same scene: the cells
+			// that stay mounted must not morph through a transition.
+			items_r = next;
+			return;
+		}
 		if (!loaded_once) {
 			// The first answer isn't a scene *change* — cut straight to it.
 			items_r = next;
@@ -820,10 +862,50 @@
 		if (transitioning || field_mode || !scroller || !more_left) return;
 		if (scroller.scrollTop + scroller.clientHeight + 30 <= scroller.scrollHeight) return;
 		appending = true;
-		shown_count += STEP;
+		shown_count += FLOW_STEP;
 		tick().then(() => (appending = false));
 	}
-	const on_scroll = () => maybe_grow();
+	/** The browse flow's window, moved on scroll: the rows that leave the top
+	 * collapse into the flow's own head (`lens.js`'s `flow_step`, pure) and
+	 * the pictures go with them — observers, decodes, DOM alike. The move is
+	 * size-neutral (a spacer of exactly the rows' height), so the scroll
+	 * position is an unwindowed flow's, and a row that stays mounted never
+	 * moves. */
+	function recycle_flow() {
+		if (field_mode || transitioning || !flow_el || !scroller) return;
+		const s_top = scroller.getBoundingClientRect().top;
+		const top = scroller.scrollTop;
+		const line = top - scroller.clientHeight * 2;
+		// The mounted rows, as the flow lays them out: consecutive cells with
+		// the same top are one row (a header spans its own line). Only the
+		// rows near the collapse line are measured — once a row is below it
+		// the pure rule has all it reads.
+		const rows = [];
+		for (const el of flow_el.children) {
+			const r = el.getBoundingClientRect();
+			const y = r.top - s_top + top;
+			const bottom = r.bottom - s_top + top;
+			const last = rows[rows.length - 1];
+			if (last && Math.abs(y - last.top) < 1) {
+				last.count++;
+				last.bottom = bottom;
+				continue;
+			}
+			rows.push({ count: 1, top: y, bottom });
+			// One row past the collapse line is all the rule reads; the rest
+			// of the window is neither collapsed nor measured.
+			if (bottom > line) break;
+		}
+		const next = flow_step(flow_win, { rows, top, view: scroller.clientHeight });
+		if (next.lo === flow_win.lo && next.head === flow_win.head) return;
+		windowing = true;
+		flow_win = next;
+		tick().then(() => (windowing = false));
+	}
+	const on_scroll = () => {
+		maybe_grow();
+		recycle_flow();
+	};
 	afterUpdate(maybe_grow);
 	let ro;
 	onMount(() => {
@@ -990,19 +1072,41 @@
 	// The attic wing renders the machines' thumb door by content hash,
 	// with the glyph when there's no thumb to have (All :746–759).
 	const on_counter = (fact) => fact.arrival?.how === "drop" || !!fact.counted;
-	/** Hashes whose thumb answered "nothing to show": keep the glyph. */
-	let no_thumb = new Set();
-	/** Hashes whose thumb is still building (`202`) — or whose probe ran
-	 * out: the glyph for now. Never in `no_thumb`: the cell claims nothing
-	 * about the file, and a fresh mount of the room asks again. */
-	let missed = new Set();
-	/** The cell's own ask said nothing *final*: a real `204` is the glyph
-	 * for the session, a `202`/probe that ran out is the glyph for now. */
-	const thumb_miss = async (event, b3) => {
-		const said = await thumb_missed(event);
-		if (said === "none") no_thumb = new Set(no_thumb).add(b3);
-		else if (said !== "ready") missed = new Set(missed).add(b3);
+	/** What each picture's ask last said, by content hash (`Thumb`
+	 * dispatches the transitions — a handful a second, never per frame). The
+	 * cell's own classes and its label read it; nothing here is per-frame. */
+	let thumb_said = new Map();
+	const said_of = (b3) => thumb_said.get(b3);
+	/** Arriving: the door said `202` (or the wait outlasted a beat). The
+	 * cell's sweep is the claim; "none" is silence and the terminal states
+	 * are tone (`docs/ui/interiors.md`). */
+	const thumb_coming = (b3) => {
+		const s = said_of(b3);
+		return s === "deriving" || s === "waiting";
 	};
+	function on_thumb_state(event) {
+		const { b3, said } = event.detail;
+		if (thumb_said.get(b3) === said) return;
+		thumb_said = new Map(thumb_said).set(b3, said);
+	}
+	/** What assistive tech hears about this cell's picture — the state, said
+	 * deliberately (`Near`'s `said`), never the browser's fallback to the
+	 * file's name. */
+	function picture_said(fact) {
+		if (!fact?.b3) return "";
+		switch (said_of(fact.b3)) {
+			case "ready":
+				return `Preview of ${fact_label(fact)}`;
+			case "none":
+				return "No preview for this file";
+			case "gone":
+				return THUMB_GONE;
+			case "failed":
+				return "The preview couldn't be loaded";
+			default:
+				return "A preview is being derived";
+		}
+	}
 	/** The cell's shape off the fact's own w/h — `aspect_of`'s clamps,
 	 * read from the snapshot instead of the probe. */
 	function ar_of(fact) {
@@ -1285,8 +1389,11 @@
 		{:else}
 			<!-- Justified rows: each cell's width is its aspect ratio × the
 			     row height, one scale factor per row (All's flow, ported).
-			     `data-vt` is the cell's identity across a swap. -->
-			<div class="flow" bind:this={flow_el}>
+			     `data-vt` is the cell's identity across a swap. The inline
+			     `padding-top` is the window's head: the rows that scrolled
+			     out of the top, as exactly their own height, so every cell
+			     below keeps its y (`recycle_flow`). -->
+			<div class="flow" bind:this={flow_el} style="padding-top: {flow_win.head}px">
 				{#each items_r as item (item.key)}
 					<div
 						style={item.fact
@@ -1301,6 +1408,10 @@
 						class:selectable={item.fact &&
 							selected &&
 							!selected.includes(item.fact.id)}
+						class:thumb-coming={item.fact && thumb_coming(item.fact.b3)}
+						class:thumb-gone={item.fact && said_of(item.fact.b3) === "gone"}
+						class:thumb-failed={item.fact && said_of(item.fact.b3) === "failed"}
+						title={item.fact ? fact_title(item.fact, bytes_to_pretty) : undefined}
 						on:click={() => item.fact && on_click(item.fact)}
 					>
 						{#if item.month}
@@ -1337,20 +1448,16 @@
 										grid
 									/>
 								</Near>
-							{:else if item.fact.b3 && item.fact.kind !== "audio" && !no_thumb.has(item.fact.b3) && !missed.has(item.fact.b3)}
+							{:else if item.fact.b3 && item.fact.kind !== "audio"}
 								<!-- The attic wing: the machines' thumb door by content
-								     hash, asked for when the cell comes near. The name
-								     strip below is for the cells the door really has
-								     nothing for (a `204`), not for a wait. -->
-								<Near>
-									<img
-										class="t-thumb"
-										src={thumb_href({ blake3: item.fact.b3 })}
-										alt={fact_label(item.fact)}
-										title={fact_title(item.fact, bytes_to_pretty)}
-										loading="lazy"
-										on:error={(event) => thumb_miss(event, item.fact.b3)}
-									/>
+								     hash, asked for when the cell comes near — and asked *by
+								     `Thumb`*, from the cell's own box, so a cold look is
+								     queued (`202`) and says so with a sweep, never with
+								     the browser's torn glyph or its alt. A real `204`
+								     is the still glyph (the door has nothing for this
+								     kind); a `404` dims the cell. -->
+								<Near said={picture_said(item.fact)} let:box>
+									<Thumb {box} b3={item.fact.b3} on:state={on_thumb_state} />
 								</Near>
 							{:else}
 								<span
@@ -1644,14 +1751,59 @@
 		transform: scale(0.94);
 		border-radius: 8px;
 	}
-	/* Attic-wing cells: the fact may carry no shape, so they sit square. */
-	img.t-thumb {
+	/* Attic-wing cells draw through `Thumb.svelte` — the picture lands there
+	   from the bytes the probe fetched, never from an `<img src>` of its
+	   own. */
+	/* ── the picture's own states, painted by the cell it already has ─────
+	   Form carries the meaning; words are for what a person must read
+	   (`docs/ui/interiors.md`) — a grid cell buys no wrapper, no `<svg>`, no
+	   text node for its state. The arrival sweep and the terminal veils are
+	   the near wrapper's pseudo-elements (`Thumb` dispatches the state), and
+	   only a cell the observer has actually asked (`Near`'s `.ask`) wears
+	   them: a cell outside the near window is a static glyph, and the sweep
+	   animates `transform` alone (compositor-only, never width/height/filter,
+	   never style recalc). */
+	.thumb-coming :global(.near.ask)::before {
+		content: "";
 		position: absolute;
 		inset: 0;
-		width: 100%;
-		height: 100%;
-		object-fit: cover;
-		background: var(--background-alt);
+		color: var(--text-muted);
+		background: linear-gradient(
+			105deg,
+			transparent 30%,
+			currentColor 50%,
+			transparent 70%
+		);
+		opacity: 0.18;
+		transform: translateX(-100%);
+		animation: sweep 1.6s ease-in-out infinite;
+	}
+	/* Terminal is tone, not motion: a `204` is the glyph *still* (nothing
+	   here — silence is the claim), a `404` empties the cell, a refusal
+	   shades it without claiming the file is gone. */
+	.thumb-gone :global(.near.ask)::after,
+	.thumb-failed :global(.near.ask)::after {
+		content: "";
+		position: absolute;
+		inset: 0;
+		background: var(--background);
+	}
+	.thumb-gone :global(.near.ask)::after {
+		opacity: 0.72;
+	}
+	.thumb-failed :global(.near.ask)::after {
+		opacity: 0.45;
+	}
+	@keyframes sweep {
+		to {
+			transform: translateX(100%);
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.thumb-coming :global(.near.ask)::before {
+			animation: none;
+			opacity: 0;
+		}
 	}
 	/* The member's own tile — every fact cell carries it, underneath
 	   whatever picture is (or isn't) there: the kind's own hue, faintly,

@@ -65,7 +65,6 @@
 		cell_style,
 		clock_ts,
 		ext_word,
-		fact_label,
 		fact_title,
 		fmt_when,
 		media_of,
@@ -332,7 +331,7 @@
 									<img
 										class="thumb"
 										src={thumb_href({ blake3: fact.b3 }, THUMB_SMALL)}
-										alt={fact_label(fact)}
+										alt=""
 										loading="lazy"
 										on:error={(event) => thumb_miss(event, fact)}
 									/>

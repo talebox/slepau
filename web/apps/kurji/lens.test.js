@@ -21,6 +21,9 @@ import {
 	date_css,
 	ext_word,
 	window_of,
+	flow_step,
+	flow_window,
+	FLOW_STEP,
 	fact_label,
 	fact_title,
 	fmt_when,
@@ -568,4 +571,102 @@ test("cell_sizes mirrors the flow's own row heights, so the two cannot drift", (
 		cell_sizes(1.5).endsWith("255px"),
 		"a phone is told the phone row, not the `ar × 320px` over-claim K17 named",
 	)
+})
+
+// ── the browse flow's window: the mounted cells stop following the library ──
+
+test("flow_step collapses whole rows into the head, and puts them back on the way up", () => {
+	// Four rows of six, the desktop pitch (270px cells + the flow's 4px gap).
+	const rows = [
+		{ count: 6, top: 0, bottom: 270 },
+		{ count: 6, top: 274, bottom: 544 },
+		{ count: 6, top: 548, bottom: 818 },
+		{ count: 6, top: 822, bottom: 1092 },
+	]
+	// Two screens below: the first two rows sit wholly above the drop line
+	// (`top - 2 × view` = 600), and collapse to a spacer of exactly their
+	// height — the next row stays where it was.
+	const down = flow_step(flow_window(), { rows, top: 1600, view: 500 })
+	assert.equal(down.lo, 12)
+	assert.equal(down.head, 548)
+	assert.deepEqual(down.blocks, [{ count: 12, px: 548 }])
+	assert.equal(down.head + 0, rows[2].top, "row 3 keeps its own y")
+
+	// Scrolled back up, the block mounts again at its measured height.
+	const up = flow_step(down, { rows: [], top: 300, view: 500 })
+	assert.deepEqual(up, { lo: 0, head: 0, blocks: [] })
+
+	// …but not until the hand is back: between the drop line and the grace
+	// line nothing moves (the hysteresis that stops a drop/restore flap).
+	const between = flow_step(down, { rows: [], top: 1200, view: 500 })
+	assert.deepEqual(between, down)
+
+	// A window that never filled the scroller collapses nothing.
+	const short = flow_step(flow_window(), {
+		rows: [{ count: 10, top: 0, bottom: 270 }],
+		top: 0,
+		view: 1000,
+	})
+	assert.deepEqual(short, { lo: 0, head: 0, blocks: [] })
+})
+
+test("a scroll to the end of a 1,085-tile flow mounts a window, not the library", () => {
+	// The flow's own shape — six cells a row at the desktop row, 270px boxes
+	// with the flow's 4px gap — and the scroll the owner's report describes.
+	const PER_ROW = 6
+	const PITCH = 274
+	const CELL_H = 270
+	const VIEW = 1000
+	const TOTAL = 1085
+
+	/** The mounted rows, as the component measures them: in scroller-content
+	 * px, the first row at the head the window already carries. */
+	const rows_of = (win, shown) => {
+		const out = []
+		for (let i = win.lo; i < shown; i += PER_ROW)
+			out.push({
+				count: Math.min(PER_ROW, shown - i),
+				top: win.head + ((i - win.lo) / PER_ROW) * PITCH,
+				bottom: win.head + ((i - win.lo) / PER_ROW) * PITCH + CELL_H,
+			})
+		return out
+	}
+	/** A tile's own y in the scroller, when it is mounted at all. */
+	const y_of = (win, i) => win.head + Math.floor((i - win.lo) / PER_ROW) * PITCH
+
+	let win = flow_window()
+	let shown = FLOW_STEP
+	let top = 0
+	let worst = 0
+	let worst_at = 0
+	let last_y = y_of(win, 600)
+	let steps = 0
+	const end = () => win.head + rows_of(win, shown).length * PITCH
+	while (steps++ < 400) {
+		// `maybe_grow`: near the bottom, another STEP of the flow is rendered
+		if (top + VIEW + 30 > end() && shown < TOTAL)
+			shown = Math.min(TOTAL, shown + FLOW_STEP)
+		const next = flow_step(win, { rows: rows_of(win, shown), top, view: VIEW })
+		// A tile that stays mounted never moves: the spacer is exactly the
+		// rows it replaced, so this is an unwindowed flow's scroll position
+		if (600 >= win.lo && 600 < shown) {
+			assert.equal(y_of(next, 600), last_y, `tile 600 moved at step ${steps}`)
+			last_y = y_of(next, 600)
+		}
+		win = next
+		if (shown - win.lo > worst) {
+			worst = shown - win.lo
+			worst_at = top
+		}
+		if (shown >= TOTAL && top + VIEW >= end()) break
+		top += 500
+	}
+	assert.ok(worst < TOTAL, `the whole library was mounted at once (${worst})`)
+	assert.ok(
+		worst <= 3 * FLOW_STEP,
+		`the mounted window must not follow the library: ${worst} tiles at scrollTop ${worst_at}`
+	)
+	assert.ok(worst > 2 * PER_ROW, `and something is mounted: ${worst}`)
+	assert.equal(shown, TOTAL, "the growth still reached the end (feel kept)")
+	assert.equal(win.lo > 0, true, "and the head of the flow was let go")
 })

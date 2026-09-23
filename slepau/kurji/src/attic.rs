@@ -725,15 +725,17 @@ fn no_thumb() -> Response {
 /// the asker hangs up mid-build, the build still finishes and caches —
 /// the next visitor gets it free.
 ///
-/// The ask itself holds only when it is a browse row's: a grid cell is one
-/// of hundreds on the same six connections, so a cold small look is queued
-/// and answered `202 + Retry-After` ([`Wait::Cell`]) for the client to ask
-/// again — the grid's felt wait is the queue, and a held connection cannot
-/// show it.
+/// The ask itself never holds: a grid cell is one of hundreds on the same
+/// six connections, so *every* cold look — the door's own 500 default
+/// included — is queued and answered `202 + Retry-After` ([`Wait::Cell`])
+/// for the client to ask again. The grid's felt wait is the queue, and a
+/// held connection cannot show it; a picture a person opened waits at
+/// `media_get` instead ([`db::wait::media_wait`]).
 ///
 /// Kinds without a thumb answer `204` ([`no_thumb`]); so does a failed
 /// build — for a thumbnail, "couldn't" and "won't" both mean "show the
-/// glyph".
+/// glyph". A record whose bytes aren't there (or aren't the asker's)
+/// stays the blob door's bare `404`.
 pub async fn thumb(
 	Path(hash): Path<String>,
 	Query(query): Query<ThumbQuery>,
@@ -777,16 +779,15 @@ pub async fn thumb(
 	let Some(version) = thumb_version(kind, query.max) else {
 		return Ok(no_thumb());
 	};
-	// Which wait this ask gets is the ask's own business. The dense
-	// surfaces name a rung *below* the door's default (`THUMB_SMALL` — a
-	// grid cell, a mini) and those never hold a connection; a browse row
-	// asking for the door's own look is one picture, and waits like
-	// `media_get` does.
-	let wait = if thumb_rung(query.max) < THUMB_MAX as usize {
-		Wait::Cell
-	} else {
-		Wait::Viewer
-	};
+	// **The door is a grid's own, at every rung.** A browse cell, a field
+	// tile, an attic row, a mini: one ask each, hundreds of them sharing the
+	// browser's six connections. So no ask here ever holds a connection for
+	// its build — the one wait is `Wait::Cell` ([`wait`]): the build is
+	// queued at a viewer's priority and the cold answer is
+	// `202 + Retry-After`, which the client (and `docs/room.md` §6) expects.
+	// The widest cell's look (the door's own `THUMB_MAX` default) queues like
+	// the smallest; a picture a person opened waits at `media_get` instead.
+	let wait = Wait::Cell;
 
 	let _ref = VersionReference::from((media_id, version));
 	// Bound first so the read guard drops before any await (media_get's rule)
@@ -1483,10 +1484,12 @@ mod tests {
 	}
 
 	/// The planner's second customer, end to end (docs/anchor.md, M2b): an
-	/// off-the-counter file's thumb derives on the first ask, caches for
-	/// the second — and the record never enters a pre-warm queue or the
-	/// quota on the way (`docs/kurji.md`'s seam 1: conversion is
-	/// demand-driven, never a schedule).
+	/// off-the-counter file's thumb derives on demand — the first ask is
+	/// queued (`202 + Retry-After`, the grid door's own answer), the ask
+	/// behind the door's eta is the picture — and it caches for the ask
+	/// after that. The record never enters a pre-warm queue or the quota on
+	/// the way (`docs/kurji.md`'s seam 1: conversion is demand-driven,
+	/// never a schedule).
 	#[tokio::test]
 	async fn a_kept_thumb_derives_on_demand_and_caches() {
 		let db = new_db();
@@ -1500,11 +1503,18 @@ mod tests {
 
 		let (task_tx, _shutdown) = service(&db);
 		let r = get_thumb(&db, &task_tx, "anna", &b3.hex()).await.unwrap();
-		assert_eq!(r.status(), StatusCode::OK);
-		assert_eq!(r.headers().get(header::CONTENT_TYPE).unwrap(), "image/webp");
-		assert!(!body_of(r).await.is_empty());
+		assert_eq!(
+			r.status(),
+			StatusCode::ACCEPTED,
+			"a cold ask is queued, never held — the door is a grid's own"
+		);
+		let (status, bytes) = thumb_after_build(&db, &task_tx, &b3.hex(), None).await;
+		assert_eq!(status, StatusCode::OK);
+		assert!(bytes > 0, "the ask behind the door's eta is the picture");
 
-		// The one build was this request's, and it's done
+		// The one build was this ask's, and it's done (`drained`: the polls
+		// above can leave a merged re-ask behind for a moment)
+		drained(&db).await;
 		assert_eq!(db.rlock().tasks_len(), 0);
 		// Still off the counter: a reload still finds nothing to warm…
 		assert_eq!(reload(&db).tasks_len(), 0, "on demand is not a tick");
@@ -1518,6 +1528,8 @@ mod tests {
 		// Cached: the second ask is a plain read, nothing queues behind it
 		let r = get_thumb(&db, &task_tx, "anna", &b3.hex()).await.unwrap();
 		assert_eq!(r.status(), StatusCode::OK);
+		assert_eq!(r.headers().get(header::CONTENT_TYPE).unwrap(), "image/webp");
+		assert!(!body_of(r).await.is_empty(), "and it is still the picture");
 		assert_eq!(db.rlock().tasks_len(), 0, "a cache hit schedules nothing");
 
 		// The blob door's gate, unchanged: strangers see nothing
@@ -1618,12 +1630,19 @@ mod tests {
 			StatusCode::ACCEPTED,
 			"the grid's ask comes back instead of holding"
 		);
-		let (status, small) = thumb_after_build(&db, &task_tx, &b3.hex()).await;
+		let (status, small) = thumb_after_build(&db, &task_tx, &b3.hex(), Some(125)).await;
 		assert_eq!(status, StatusCode::OK);
 
+		// The gallery's own rung, asked by a grid, is a cell's look too — it
+		// queues like the rest (only the viewer's door holds, `media_get`).
 		let r = get_thumb(&db, &task_tx, "anna", &b3.hex()).await.unwrap();
-		assert_eq!(r.status(), StatusCode::OK);
-		let flow = body_of(r).await.len();
+		assert_eq!(
+			r.status(),
+			StatusCode::ACCEPTED,
+			"the flow's own rung queues where a browse cell asks it"
+		);
+		let (status, flow) = thumb_after_build(&db, &task_tx, &b3.hex(), None).await;
+		assert_eq!(status, StatusCode::OK);
 		assert!(
 			small * 4 < flow,
 			"the grid's look is a fraction of the flow's: {small} B vs {flow} B"
@@ -1647,8 +1666,9 @@ mod tests {
 		assert_eq!(keys.len(), 2, "{keys:?}");
 		assert!(keys.iter().any(|k| k.contains("125_2")), "{keys:?}");
 		assert!(keys.iter().any(|k| k.contains("500_2")), "{keys:?}");
-		let (status, _) = thumb_after_build(&db, &task_tx, &b3.hex()).await;
+		let (status, _) = thumb_after_build(&db, &task_tx, &b3.hex(), Some(125)).await;
 		assert_eq!(status, StatusCode::OK, "a cache hit serves bytes");
+		drained(&db).await;
 		assert_eq!(db.rlock().tasks_len(), 0, "a cache hit schedules nothing");
 	}
 
@@ -1695,10 +1715,57 @@ mod tests {
 
 		// The client comes back when the door said to: the bytes are there,
 		// and the ask was a plain read.
-		let (status, bytes) = thumb_after_build(&db, &task_tx, &b3.hex()).await;
+		let (status, bytes) = thumb_after_build(&db, &task_tx, &b3.hex(), Some(125)).await;
 		assert_eq!(status, StatusCode::OK);
 		assert!(bytes > 0, "the retry is the picture");
+		// The retry queues nothing; the *polls* leave merged re-asks behind,
+		// so let the service drain them before saying the queue is empty —
+		// this is the tail the old 25 ms spin produced: under load its own
+		// last ask was still in the queue when the assertion ran.
+		drained(&db).await;
 		assert_eq!(db.rlock().tasks_len(), 0, "and nothing queues behind it");
+	}
+
+	/// The door is a *grid's* own at every rung: the 500² the browse flow's
+	/// widest cells paint is a cell's look like any other, so its cold ask is
+	/// queued (`202 + Retry-After`) too, never held. The viewer's own holds
+	/// live at `media_get`, where a person opens one picture.
+	#[tokio::test]
+	async fn a_grid_ask_at_the_galleries_rung_queues_too() {
+		let db = new_db();
+		let b3 = ingested(&db, "anna", &noisy_png(320, 240));
+		let (task_tx, _shutdown) = service(&db);
+
+		// The door's own default — what a browse cell asked by silence.
+		let r = get_thumb_max(&db, &task_tx, "anna", &b3.hex(), None)
+			.await
+			.unwrap();
+		assert_eq!(
+			r.status(),
+			StatusCode::ACCEPTED,
+			"the widest cell's look is a cell's look: it comes back, never holds"
+		);
+		let secs: u64 = r
+			.headers()
+			.get(header::RETRY_AFTER)
+			.and_then(|v| v.to_str().ok())
+			.and_then(|v| v.parse().ok())
+			.expect("and says when to come back");
+		assert!(secs >= 1, "an honest eta, not a bare 'later': {secs}s");
+		assert_eq!(
+			r.headers().get(header::CACHE_CONTROL).unwrap(),
+			"no-store",
+			"a not-yet must never be cached"
+		);
+		assert!(
+			db.rlock().tasks_len() > 0,
+			"and the build is queued anyway — saying 'later' is not dropping it"
+		);
+
+		// The client comes back on the door's own beat: the bytes are there.
+		let (status, bytes) = thumb_after_build(&db, &task_tx, &b3.hex(), None).await;
+		assert_eq!(status, StatusCode::OK);
+		assert!(bytes > 0, "the retry is the picture");
 	}
 
 	/// A failed thumb stays a real `204`: "show the glyph" is final, and a
@@ -1722,7 +1789,7 @@ mod tests {
 		}
 		let (task_tx, _shutdown) = service(&db);
 
-		let (status, bytes) = thumb_after_build(&db, &task_tx, &b3.hex()).await;
+		let (status, bytes) = thumb_after_build(&db, &task_tx, &b3.hex(), Some(125)).await;
 		assert_eq!(
 			status,
 			StatusCode::NO_CONTENT,
@@ -1732,24 +1799,48 @@ mod tests {
 	}
 
 	/// Ask until the door hands bytes or a final answer: the client's own
-	/// retry, one place for the tests that want the artifact and not the
-	/// wait. Answers the last response's status and body length.
+	/// retry — the door's `Retry-After` honoured (not a fixed 25 ms spin,
+	/// whose own merged re-asks were the tail this helper left under load),
+	/// bounded by a wall clock generous enough that a starved build names
+	/// itself as the failure instead of timing the test out.
 	async fn thumb_after_build(
 		db: &LockedAtomic<DB>,
 		task_tx: &tokio::sync::mpsc::Sender<Task>,
 		hash: &str,
+		max: Option<u32>,
 	) -> (StatusCode, usize) {
-		for _ in 0..400 {
-			let r = get_thumb_max(db, task_tx, "anna", hash, Some(125))
-				.await
-				.unwrap();
+		let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+		loop {
+			let r = get_thumb_max(db, task_tx, "anna", hash, max).await.unwrap();
 			let status = r.status();
 			if status != StatusCode::ACCEPTED {
 				return (status, body_of(r).await.len());
 			}
+			let wait = r
+				.headers()
+				.get(header::RETRY_AFTER)
+				.and_then(|v| v.to_str().ok())
+				.and_then(|v| v.parse::<u64>().ok())
+				.unwrap_or(1)
+				.clamp(1, 20);
+			if std::time::Instant::now() >= deadline {
+				return (status, body_of(r).await.len());
+			}
+			tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+		}
+	}
+
+	/// Let the conversion service drain whatever a poll loop above left
+	/// behind, so "the queue is empty" is not read off a merge in flight:
+	/// an ask that lands while its build is still going is merged into it,
+	/// and the service takes the pair off the queue a beat later.
+	async fn drained(db: &LockedAtomic<DB>) {
+		for _ in 0..200 {
+			if db.rlock().tasks_len() == 0 {
+				return;
+			}
 			tokio::time::sleep(std::time::Duration::from_millis(25)).await;
 		}
-		(StatusCode::ACCEPTED, 0)
 	}
 
 	#[tokio::test]

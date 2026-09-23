@@ -128,11 +128,13 @@
 > `typed` only when the writer is still on what it confirmed
 > (`FieldEditor.svelte`'s `save`), pinned by the race test in the same file.
 
-> **Since fixed** (2026-09-25, `master`, a direct commit on the owner's
-> report). One of the rulings above is reversed by the owner, in their words:
+> **Since fixed** (2026-09-25, `master`, direct commits on the owner's
+> report). Two of the rulings above are reversed by the owner, in their words:
 > the drawer's raw-editor row *"should never be gated (that's the backdoor
 > from any device)"*, and gating it by width was *"FORCING the field editor
-> onto the user"*.
+> onto the user"*. Asked about the preview pane — the same width-decides call,
+> one function over — they answered with a device setting,
+> `explicit_preview`.
 >
 > - **CH-3 / CH-6, the phone half — undone.** `comps/Drawer.svelte` offers the
 >   row on every screen (`is_phone$` no longer hides it, and the import is
@@ -143,6 +145,15 @@
 >   overrule it. `swap_door` stays, and is now simpler to justify: the drawer
 >   row is the only thing that can flip the door, and the outgoing editor's
 >   words still land before it unmounts.
+> - **CH-6's eye, and the pane behind it.** The preview pane was the wide
+>   screen's by default (`wants_preview || !is_phone$`): forced open on a
+>   desktop, shut on a phone, and the eye that flips it was offered to phones
+>   alone because nowhere else could turn it *off*. It is a device setting now
+>   — `local_settings$.explicit_preview`, default off — read by `Edit.svelte`'s
+>   `showing_preview` and nothing else; the eye is rendered on every screen,
+>   and a wide screen with the pane down is one full-width column rather than
+>   a half column with a blank half (`.container.previewing`).
+>   `edit_preview.test.js` pins both poses on both screens.
 
 ## 1. The answer in five lines
 

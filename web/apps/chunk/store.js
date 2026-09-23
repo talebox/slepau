@@ -435,7 +435,16 @@ export const draft_answered = (id) => {
 export const store = {
 	local_settings$: (() => {
 		const _default = {
-			wants_preview: false,
+			// **The preview pane, on the device's own word only.** It used to be
+			// the wide screen's (`wants_preview || !is_phone$` in
+			// `pages/Edit.svelte`): forced open on a desktop, shut on a phone,
+			// neither of them asked. It is a device setting now, like the raw
+			// door below, and `showing_preview` reads this and nothing else —
+			// the width decides nothing (owner's ruling, 2026-09-25). A device
+			// that never touched it shows no pane, and the eye in the editor
+			// (offered on every screen, it used to be a phone's alone) is what
+			// asks for one.
+			explicit_preview: false,
 			editing_id: undefined,
 			showing_details: false,
 			zoom: 1,

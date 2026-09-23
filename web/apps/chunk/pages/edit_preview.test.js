@@ -103,7 +103,7 @@ globalThis.__edit_live = new Map()
 globalThis.__edit_sends = []
 globalThis.__edit_settings = writable({
 	raw_editor: true,
-	wants_preview: true,
+	explicit_preview: true,
 	showing_details: false,
 })
 globalThis.__edit_editing_id = writable(undefined)
@@ -514,8 +514,17 @@ const VIEW = {
 /** What a create opened the editor on (`store.js`'s `actions.chunks.new`) */
 const DRAFT = { id: ID, fields: { title: "Trip", body: "Pack socks", parents: ["nivid_barop"] } }
 
-const settings = (raw) =>
-	globalThis.__edit_settings.set({ raw_editor: raw, wants_preview: true, showing_details: false })
+/**
+ * The device's settings: the door (`raw_editor`) and the pane
+ * (`explicit_preview`) — both the device's own word, neither the width's. The
+ * preview defaults to on here so the tests that read the pane read it.
+ */
+const settings = (raw, preview = true) =>
+	globalThis.__edit_settings.set({
+		raw_editor: raw,
+		explicit_preview: preview,
+		showing_details: false,
+	})
 
 /** The preview pane's own markup — the `.page` a reader reads */
 const preview_of = (html) => {
@@ -806,4 +815,41 @@ test("a switch mid-sentence carries none of A's words into B, and A's land in A"
 		base: VIEW_A.value_hash,
 	})
 	component.$destroy()
+})
+
+test("the preview pane is the device's explicit call — not the width's", () => {
+	// `explicit_preview` replaced `wants_preview || !$is_phone$`, which forced
+	// the pane open on a wide screen and shut on a phone without either asking
+	// (owner's ruling, 2026-09-25: the drawer's row is the backdoor from any
+	// device, and the width decides nothing). The pane is `display: none`
+	// without the `showing_preview` class, so the class is what tells them
+	// apart — and the eye that flips the setting is offered on both poses now,
+	// because a desktop could not turn the pane off before.
+	globalThis.__edit_views.set(`chunks/${ID}`, VIEW)
+	globalThis.__edit_views.set(`chunks/${ID}/value`, VALUE)
+	const pane_class = () =>
+		/<div class="(preview-c[^"]*)"/.exec(Edit.render({ id: ID }).html)?.[1] ?? "(no pane)"
+	const pane_up = () => /showing_preview/.test(pane_class())
+	try {
+		settings(false, false)
+		globalThis.__edit_phone.set(false)
+		assert.equal(pane_up(), false, `a desktop that never asked shows no pane: ${pane_class()}`)
+		globalThis.__edit_phone.set(true)
+		assert.equal(
+			pane_up(),
+			false,
+			`and neither does a phone — width decides nothing: ${pane_class()}`,
+		)
+		assert.match(
+			Edit.render({ id: ID }).html,
+			/class="preview-btn/,
+			"the eye is offered on every screen, not a phone's alone",
+		)
+		settings(false, true)
+		assert.equal(pane_up(), true, `a phone that asked for the pane gets it: ${pane_class()}`)
+		globalThis.__edit_phone.set(false)
+		assert.equal(pane_up(), true, `and so does a desktop — the same setting: ${pane_class()}`)
+	} finally {
+		globalThis.__edit_phone.set(false)
+	}
 })

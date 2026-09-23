@@ -231,7 +231,16 @@
 	}
 
 	// Update preview if enabled
-	$: showing_preview = $local_settings$.wants_preview || !$is_phone$;
+	/**
+	 * **The preview pane answers to this device, not to its width.** It used to
+	 * be the wide screen's by default (`wants_preview || !$is_phone$`), which
+	 * forced it open on a desktop and shut on a phone — the same width-decides
+	 * call the raw door had, in the same file (owner's ruling, 2026-09-25).
+	 * `explicit_preview` is that device's own word, kept in `local_settings$`
+	 * like the door, and the eye below flips it from *any* screen (it used to
+	 * be offered to phones only, because the pane was never off anywhere else).
+	 */
+	$: showing_preview = !!$local_settings$?.explicit_preview;
 
 	// **Both doors' previews are the same reader's view** (`docs/notes.md`):
 	// line 1 is the title, set as the page's heading, and the body goes through
@@ -795,6 +804,7 @@
 	{#key _id}
 	<div
 		class="container"
+		class:previewing={showing_preview}
 		style:display={!_id ? "none" : "initial"}
 		on:dragover={dragover}
 		on:drop={drop}
@@ -976,33 +986,37 @@
 			</button>
 		{/if}
 
-		{#if $is_phone$}
-			<button
-				class="preview-btn icon"
-				on:click={() =>
-					($local_settings$.wants_preview = !$local_settings$.wants_preview)}
-			>
-				{#if showing_preview}
-					<svg fill="currentColor" viewBox="0 0 16 16">
-						<path
-							d="M5 4a.5.5 0 0 0 0 1h6a.5.5 0 0 0 0-1H5zm-.5 2.5A.5.5 0 0 1 5 6h6a.5.5 0 0 1 0 1H5a.5.5 0 0 1-.5-.5zM5 8a.5.5 0 0 0 0 1h6a.5.5 0 0 0 0-1H5zm0 2a.5.5 0 0 0 0 1h3a.5.5 0 0 0 0-1H5z"
-						/>
-						<path
-							d="M2 2a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V2zm10-1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1z"
-						/>
-					</svg>
-				{:else}
-					<svg fill="currentColor" viewBox="0 0 16 16">
-						<path
-							d="M14 7.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0ZM2.5 6a.5.5 0 0 0 0 1h4a.5.5 0 0 0 0-1h-4Zm0 2a.5.5 0 0 0 0 1h4a.5.5 0 0 0 0-1h-4Z"
-						/>
-						<path
-							d="M0 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2 1 1 0 0 1-1 1h-1a1 1 0 0 1-1-1H5a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1 2 2 0 0 1-2-2V6Zm2-1a1 1 0 0 0-1 1v3a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1H2Z"
-						/>
-					</svg>
-				{/if}
-			</button>
-		{/if}
+		<!-- The eye is the pane's own control and it is offered on every screen
+		     (`explicit_preview`): it used to live behind `{#if $is_phone$}`
+		     because a desktop could not turn the pane off — the width decided.
+		     Off a phone it sits in the edit column's bottom corner, which is
+		     where the pane's edge is when the pane is up. -->
+		<button
+			class="preview-btn icon"
+			title="Preview"
+			on:click={() =>
+				($local_settings$.explicit_preview = !$local_settings$.explicit_preview)}
+		>
+			{#if showing_preview}
+				<svg fill="currentColor" viewBox="0 0 16 16">
+					<path
+						d="M5 4a.5.5 0 0 0 0 1h6a.5.5 0 0 0 0-1H5zm-.5 2.5A.5.5 0 0 1 5 6h6a.5.5 0 0 1 0 1H5a.5.5 0 0 1-.5-.5zM5 8a.5.5 0 0 0 0 1h6a.5.5 0 0 0 0-1H5zm0 2a.5.5 0 0 0 0 1h3a.5.5 0 0 0 0-1H5z"
+					/>
+					<path
+						d="M2 2a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V2zm10-1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1z"
+					/>
+				</svg>
+			{:else}
+				<svg fill="currentColor" viewBox="0 0 16 16">
+					<path
+						d="M14 7.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0ZM2.5 6a.5.5 0 0 0 0 1h4a.5.5 0 0 0 0-1h-4Zm0 2a.5.5 0 0 0 0 1h4a.5.5 0 0 0 0-1h-4Z"
+					/>
+					<path
+						d="M0 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2 1 1 0 0 1-1 1h-1a1 1 0 0 1-1-1H5a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1 2 2 0 0 1-2-2V6Zm2-1a1 1 0 0 0-1 1v3a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1H2Z"
+					/>
+				</svg>
+			{/if}
+		</button>
 		<!-- The pickers are viewport-fixed (the `.emojis`/`.media` rules below),
 		     so they open over whichever column is in front — the field editor a
 		     phone sees gets them without an anchor of its own. -->
@@ -1147,8 +1161,11 @@
 	}
 
 	@media (min-width: 768px) {
-		.preview-c,
-		.edit {
+		/* The editor keeps the whole column until the pane is asked for: with
+		   `explicit_preview` off, a wide screen is one column, not a half
+		   column with the other half blank. */
+		.container.previewing .edit,
+		.preview-c {
 			width: 50%;
 		}
 		.preview-c {

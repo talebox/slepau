@@ -54,6 +54,8 @@ const with_extension = (href) => {
 
 /** The view the box answered with, per resource — what the fake `db` hands out */
 globalThis.__edit_views = new Map()
+/** Every `subscribeTo` the page made, in order — what the page asked the box for */
+globalThis.__edit_subs = []
 globalThis.__edit_settings = writable({
 	raw_editor: true,
 	wants_preview: true,
@@ -73,7 +75,8 @@ globalThis.__edit_phone = writable(false)
 const STORE = `data:text/javascript,${encodeURIComponent(`
 const views = globalThis.__edit_views
 export const db = {
-	subscribeTo(resource) {
+	subscribeTo(resource, options) {
+		globalThis.__edit_subs.push({ resource, options })
 		return { subscribe(fn) { fn(views.get(resource)); return () => {} } }
 	},
 	send() {}, send_promise() { return Promise.resolve(["ok"]) },
@@ -227,4 +230,52 @@ test("a create with no view yet previews its seed, as the field door does", () =
 	const preview = preview_of(Edit.render({ id: ID }).html)
 	assert.match(preview, /<h1>Trip<\/h1>/, preview)
 	assert.match(preview, /<p>Pack socks<\/p>/, preview)
+})
+
+test("the raw door with a value but no view yet shows an empty pane, not the word undefined", () => {
+	// The owner's `riguh_habuf`, exactly: an existing note, the raw door, the
+	// preview on. Nothing has answered with the note's view — nobody asked for
+	// it, the raw door mounts no `FieldEditor` — and no create seeded the editor
+	// either, so the pane has neither `fields_of(view)` nor a seed. The body it
+	// renders is "" and `raw_body_html("")` is `undefined`; SSR prints
+	// `{@html undefined}` verbatim, and a DOM build prints the same word through
+	// an `innerHTML` assignment (`p.innerHTML = ctx[0]`; the
+	// `[LegacyNullToEmptyString]` coercion maps only null). The pane's empty
+	// state is an empty pane.
+	settings(true)
+	globalThis.__edit_subs.length = 0
+	// The note as the box holds it arrives (the page requests `…/value`), but
+	// nothing ever asked for the view
+	globalThis.__edit_views.set(`chunks/${ID}/value`, VALUE)
+	globalThis.__edit_views.delete(`chunks/${ID}`)
+	globalThis.__edit_draft.set(undefined)
+	const preview = preview_of(Edit.render({ id: ID }).html)
+	assert.ok(
+		!preview.includes("undefined"),
+		`the pane printed the word 'undefined': ${preview}`,
+	)
+	assert.ok(!preview.includes("null"), `the pane printed the word 'null': ${preview}`)
+	assert.equal(preview.trim(), "", `the empty pane is empty: ${preview}`)
+})
+
+test("the page creates the note's view subscription, asking when the store has none", () => {
+	// The raw door mounts no `FieldEditor` for the child's ask, and the page
+	// renders `fields_of(view)` and reads `view.value_hash` for the heal, so the
+	// ask has to be the page's own. `"undefined"` asks only when the store holds
+	// no view yet; it must not be `false`, because a resource keeps its first
+	// subscriber's options (`socket.ts`'s `if (!sub)`), and in the field door a
+	// `false` created first would leave the resource with no asker at all.
+	// What the socket does with the ask is pinned in `common/stores/socket.test.js`;
+	// what the page owns — and what this pins — is making it.
+	settings(true)
+	globalThis.__edit_subs.length = 0
+	globalThis.__edit_views.set(`chunks/${ID}/value`, VALUE)
+	Edit.render({ id: ID })
+	const view_sub = globalThis.__edit_subs.find((s) => s.resource === `chunks/${ID}`)
+	assert.ok(
+		view_sub,
+		`the page subscribed to the note's view: ${JSON.stringify(globalThis.__edit_subs)}`,
+	)
+	assert.equal(view_sub.options.request_on, "undefined", "asks when the store has no view")
+	assert.equal(view_sub.options.request_on_reconnect, true, "and again on every reconnect (WEB-5)")
 })

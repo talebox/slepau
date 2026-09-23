@@ -72,7 +72,7 @@
 		pull_snapshot,
 	} from "./store";
 	import { sweep, offer } from "./engine";
-	import { need_sets, ask_sets, cached } from "./snapshot";
+	import { need_sets, ask_sets, cached, refresh_marks } from "./snapshot";
 	import { KIND_GLYPH, KIND_HUE, cell_sizes, ext_word, fact_label, fact_title, media_of } from "./lens";
 	import { count_line, head_of } from "./rail";
 	import { create_album, album_path, ALBUM_FALLBACK } from "./albums";
@@ -248,8 +248,14 @@
 	// ── the reactive graph (docs/room.md §3 — synchronous, every change) ─
 	$: snap = $snap$;
 	$: question = $question$;
-	$: swept = snap ? sweep(snap, question) : null;
-	$: ids = apply_fence(swept?.ids, view?.fence, snap) ?? [];
+	// The view's own subtraction is folded into the sweep (`fence.out`):
+	// the grid, the head and the rail's count line all read this one held
+	// set. `fence.in` is not a union — a dropped-in record is here because
+	// its told made the question true, and the drop-in paths re-read the
+	// marks before the next sweep (`do_fence`/`drop` below), never because
+	// it is exempt from the filters.
+	$: swept = snap ? sweep(snap, question, view?.fence?.out) : null;
+	$: ids = apply_fence(swept?.ids, view?.fence) ?? [];
 	$: offer_r = snap ? offer(snap) : { vocabulary: [], machines: [], people: [] };
 	$: settling = swept?.settling ?? [];
 
@@ -379,14 +385,21 @@
 	async function do_fence(verb, mid) {
 		const v = view;
 		if (!v) return;
+		let landed = false;
 		try {
 			const result = await fence_view(v.id, { [verb]: [mid] });
+			landed = true;
 			for (const why of fence_refusals(result))
 				notifications.add({ value: why, timeout: 6000 });
 		} catch (e) {
 			notifications.add({ value: refusal_line("Couldn't change the fence", e), timeout: 6000 });
 		}
 		if (view?.id !== v.id) return;
+		// A drop-in is a told (`docs/kurji.md`, “the fence”): the sweep reads
+		// it off the marks, and the snapshot's own copy may be older than the
+		// fence call — re-read them before the fresh record re-sweeps, or the
+		// file lands server-side and stays invisible here.
+		if (landed && verb === "in") snap$.set(await refresh_marks());
 		// The fence changed under the sweep — fresh record, fresh edge.
 		const fresh = await get_view(v.id, { count: false }).catch(() => null);
 		if (fresh && view?.id === v.id) view = fresh;
@@ -677,7 +690,10 @@
 	// record to compare against, so it says "narrowed — not saved" like
 	// any other (it used to be unreachable for the Library).
 	$: dirty = !!view && (!!question.q || asked_shape(question) !== saved_shape(view));
-	$: head_line = head_of(view, question, ordered_ids.length, dirty);
+	// `swept.excluded` is the question-matching records `fence.out` kept
+	// back — the head says them beside the count rather than calling the
+	// held set "everything" (rail.js's own clause).
+	$: head_line = head_of(view, question, ordered_ids.length, dirty, swept?.excluded ?? 0);
 	/** What the phone's field bar wears when `head_line` is empty — the
 	 * untouched `+` scratch, the one question the room says nothing above
 	 * the grid about. `rail.js`'s own `count_line`, so the two heads can't
@@ -890,9 +906,11 @@
 		// The fence door answers 200 even on a refusal — one sentence per id
 		// that couldn't be made true.
 		const ids = uploaded_ids(results);
+		let landed = false;
 		if (ids.length) {
 			try {
 				const result = await fence_view(v.id, { in: ids });
+				landed = true;
 				for (const why of fence_refusals(result))
 					notifications.add({ value: why, timeout: 6000 });
 			} catch (e) {
@@ -903,6 +921,12 @@
 			}
 		}
 		if (view?.id !== v.id) return;
+		// The drop-in is a told (`docs/kurji.md`, “the fence”): the sweep
+		// holds the file through the question's own marks, and the pull
+		// that carries the new facts may have read them before the told
+		// landed — re-read them here, past the pull's latch, so the next
+		// sweep already sees what the fence said.
+		if (landed) snap$.set(await refresh_marks());
 		const fresh = await get_view(v.id, { count: false }).catch(() => null);
 		if (fresh && view?.id === v.id) view = fresh;
 		pull_snapshot();

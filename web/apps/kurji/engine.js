@@ -14,6 +14,13 @@
  *   everything owned; folders-only is just the folders. `folders_out`
  *   subtracts last (the subtractive twin, `docs/room.md` §5 — coded to
  *   contract, the server half lands in the same wave).
+ * - the fence (`views.rs`'s `views_fence`/`fence_plan`): a view holds
+ *   exactly what its question answers, minus `fence.out` — the exclusion
+ *   is the sweep's third argument (`Room.svelte`), subtracted in the
+ *   same pass, so the local answer is the server's held set. `fence.in`
+ *   is no exemption from a filter: a drop-in is a told that makes the
+ *   question true, and the local sweep reads it through the marks
+ *   (`snapshot.js`'s `refresh_marks`), never by unioning an id on.
  * - floors (`Detent::floor`, ~687; `answered`, ~1105): certain 0.80 ·
  *   likely 0.60 · maybe 0.01, inclusive `>=`; `min` absent = likely.
  *   `near` carries no detent and never did — a cosine is a distance
@@ -114,6 +121,10 @@ const on_counter = (rec) => rec.arrival?.how === "drop" || !!rec.counted
 // - the clock and the order (`newest` vs `closest`).
 // - the pinned `now`, or the wall clock's own second when the question
 //   names none — exactly the reading an unpinned sweep would take.
+// - the view's own exclusion (`fence.out`, handed in by `Room.svelte` and
+//   `Views.svelte`), sorted: the sweep reads it as a set, and a record
+//   the view keeps out is not a member, so the answer moves with it. A
+//   reordered fence is not a new question.
 //
 // It deliberately does **not** carry `layout` or `group`: `sweep` never
 // reads either. They are the field's and the rail's, and a key that grew to
@@ -130,6 +141,9 @@ const filter_sig = (f) => {
 }
 const group_sig = (list) => (list ?? []).map(filter_sig).sort().join("\n")
 const folder_sig = (list) => (list ?? []).map(trim_folder).filter(Boolean).sort().join("\n")
+/** The view's subtraction as one key part: ids as a set, in a stable
+ * order — `fence.out` is a set of ids, not a list. */
+const exclude_sig = (ids) => [...new Set((ids ?? []).map(String))].sort().join("\n")
 
 /**
  * The canonical key behind the sweep's memo — one string, one answer
@@ -144,6 +158,7 @@ export const question_key = (question) => {
 		group_sig(m.none_of),
 		folder_sig(m.folders),
 		folder_sig(m.folders_out),
+		exclude_sig(question?.exclude),
 		fold(String(question?.q ?? "").trim()),
 		String(question?.clock ?? "taken"),
 		String(question?.order ?? "newest"),
@@ -294,25 +309,36 @@ export function offer_cold(snap) {
 
 /**
  * One pass over everything owned. `question = {membership, q, clock,
- * order, layout}` — `q` is the live tail, a text filter the moment it's
- * typed: it gates the grid literal-first, carries its own detent row
+ * order, layout}`, plus the view's own `exclude` (`fence.out`, the ids
+ * the view keeps out) — `q` is the live tail, a text filter the moment
+ * it's typed: it gates the grid literal-first, carries its own detent row
  * under `q_key(q)`, prices every strip, and joins the rank; Enter
  * (component-side) only buys it a durable pill.
  *
+ * `exclude` is the view's own subtraction (`fence.out`, the record the
+ * local answer must carry): the view holds exactly what its question
+ * answers, minus that set, so the exclusion is folded into the sweep
+ * itself — one pass over the held set, `total`/`spread`/`strength`/`ids`
+ * alike. `fence.in` is not an exemption and adds nothing here: a
+ * dropped-in record is held because the question's own evidence (a told,
+ * fresh `snap.marks`) makes it true.
+ *
  * **Memoized per snap, keyed by the question's own parts**
- * (`question_key`): the parity contract is untouched — a changed tail, a
- * changed fence (the fence is applied *over* the sweep), a new snap page
- * or a different question all miss the memo and derive again — but a
- * settled question is derived once, and a gesture that comes back to one
- * (a fence edit, a re-render, a cut dragged back to where it was) reuses
- * the answer instead of re-walking the corpus (FEEL-3). The returned
- * object is shared: read it, never write it.
+ * (`question_key`, the exclusion included): the parity contract is
+ * untouched — a changed tail, a changed exclusion, a new snap page or a
+ * different question all miss the memo and derive again — but a settled
+ * question is derived once, and a gesture that comes back to one (a
+ * re-render, a cut dragged back to where it was) reuses the answer
+ * instead of re-walking the corpus (FEEL-3). The returned object is
+ * shared: read it, never write it.
  */
-export function sweep(snap, question) {
+export function sweep(snap, question, exclude) {
 	// The key and the sweep must read the clock once, together: an unpinned
 	// question is pinned to the wall clock's second here, and the memo's key
 	// carries that same second.
-	const q = question?.now == null ? { ...question, now: Math.floor(Date.now() / 1000) } : question
+	const base =
+		question?.now == null ? { ...question, now: Math.floor(Date.now() / 1000) } : question
+	const q = exclude == null ? base : { ...base, exclude }
 	const key = question_key(q)
 	let memo = SWEEPS.get(snap)
 	if (!memo) SWEEPS.set(snap, (memo = new Map()))
@@ -341,6 +367,11 @@ export function sweep_cold(snap, question) {
 	const membership = question?.membership ?? {}
 	const clock = question?.clock ?? "taken"
 	const now = question?.now ?? Math.floor(Date.now() / 1000)
+	// The view's own subtraction (`fence.out`, `sweep`'s third argument):
+	// the answer is the held set — the question's membership minus these
+	// ids — while the strips keep pricing the question itself, since no
+	// tap can undo the fence.
+	const exclude = new Set(question?.exclude ?? [])
 
 	const settling = []
 	const say = (dim) => {
@@ -599,6 +630,7 @@ export function sweep_cold(snap, question) {
 	const und = { taken: 0, created: 0, mtime: 0 }
 	let loose = 0
 	let sp_undated = 0
+	let excluded_n = 0
 	const place_set = new Set()
 	const sc = {}
 
@@ -613,9 +645,14 @@ export function sweep_cold(snap, question) {
 		in_f = folders.length ? (places ? under_any(paths, folders) : true) : false
 		in_out = folders_out.length ? (places ? under_any(paths, folders_out) : false) : false
 		const is_member = judge(null)
+		// The view holds exactly what its question answers, minus
+		// `fence.out`; `member_ids` stays the question's own set because
+		// its only reader is the strips' `add` (what a tap would bring).
+		const held = is_member && !exclude.has(rec.id)
+		if (is_member && !held) excluded_n++
 		for (const d of dims) sc[d] = judge(d)
 
-		if (is_member) {
+		if (held) {
 			matched.push(rec)
 			member_ids.add(rec.id)
 			if (rec.arrival?.how === "drop") loose++
@@ -745,6 +782,7 @@ export function sweep_cold(snap, question) {
 	return {
 		ids: matched.map((r) => r.id),
 		total: matched.length,
+		excluded: excluded_n,
 		settling,
 		strips,
 		detents,

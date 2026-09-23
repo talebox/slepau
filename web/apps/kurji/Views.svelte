@@ -94,14 +94,21 @@
 		if (memo && memo.shelf === shelf && memo.snap === snap) return memo.map;
 		const map = new Map();
 		for (const v of shelf) {
-			const out = sweep(snap, {
-				membership: v.membership,
-				q: "",
-				clock: "taken",
-				order: "newest",
-				layout: "flat",
-			});
-			const ids = apply_fence(out.ids, v.fence, snap) ?? [];
+			const out = sweep(
+				snap,
+				{
+					membership: v.membership,
+					q: "",
+					clock: "taken",
+					order: "newest",
+					layout: "flat",
+				},
+				v.fence?.out,
+			);
+			// `fence.in` is inert here — the card's count and its strip are the
+			// held set the sweep just answered (`out.ids`, the view's `out`
+			// already folded), the same set the room draws.
+			const ids = apply_fence(out.ids, v.fence) ?? [];
 			map.set(v.id, {
 				total: out.settling.length ? null : ids.length,
 				facts: ids.slice(0, 3).map((id) => snap.facts.get(id)).filter(Boolean),

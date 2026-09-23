@@ -110,6 +110,16 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
   The only thing it cannot do is be deleted — `DELETE` answers the door's
   **409** sentence, shown as given if it ever reaches a screen, and the
   shelf renders no Delete control for its card.
+- **A view holds its question** (the owner's ruling, 2026-09-22):
+  exactly what the membership answers, minus the fence's `out`. Every
+  filter keeps its say — no filter is above another, and the fence least
+  of all. `fence.in` is the **record** of a drop (the told the drop
+  wrote, the sentence the person got, `unin`), never an exemption; a
+  dropped-in file is in the view because the drop made the question
+  true. A drop whose view still denies the file is answered with a
+  sentence, never a silent nothing. The grid, the head, the rail's
+  count line and the shelf's card are one set, and it is the server's
+  `resolve_view` too.
 - **Getting "everything" back** (the home view can be narrowed like any
   other, so the gestures have to exist, and they are the ordinary ones):
   tapping the **active tab's name** reloads the *stored* question
@@ -319,9 +329,10 @@ because the marks a client holds are the librarian's own numbers.
 One synchronous sweep, the play prototype's, over the real grammar:
 
 ```js
-sweep(snap, question) → {
-  ids,                    // matched, ordered (newest | closest)
+sweep(snap, question, exclude) → {
+  ids,                    // held, ordered (newest | closest) — the question's answer minus `exclude`
   total, settling,        // settling: dimensions awaiting a word-set
+  excluded,               // question-matching records the view's `fence.out` kept back
   strips,                 // per dimension: word → {count, add} scoped all-but-own-dimension
   detents,                // filter_key → [n≥0.80, n≥0.60, n≥0.01] cumulative, scoped
   hist,                   // {from, to, buckets[48]} scoped all-but-date, per clock
@@ -331,6 +342,7 @@ sweep(snap, question) → {
   spread,                 // {places|null, loose, undated}
 }
 question = { membership, q, clock, order, layout }   // q = the live tail, transient
+exclude  = fence.out    // the view's own subtraction: a view holds its question, minus this
 ```
 
 - **The grammar is `views.js`'s, exactly**: `all_of` AND, one `any_of` OR
@@ -346,22 +358,25 @@ question = { membership, q, clock, order, layout }   // q = the live tail, trans
 - A chosen filter whose word-set hasn't landed **excludes nothing and says
   so** (`settling`), exactly as the server's `complete:false` refuses a
   subset.
-- **One answer per question** (FEEL-3): `sweep` is memoized per snapshot,
-  keyed by the question's own parts — **`question_key`**, exported and the
-  same key `rail.js`'s strips memoize under. The key carries the membership's
-  three groups and two folder lists (each filter's type, word, detent and
-  payload: a near seed's threshold, a date window's clock/from/to/within),
-  the typed tail, the clock and the order, and the pinned `now` — the wall
-  clock's own second when the question names none, i.e. exactly the reading
-  an unpinned sweep would take. The groups' and folders' *order* is sorted
-  out of it because no judgement reads order (AND/OR/NOT over a set,
+- **One answer per question** (FEEL-3): `sweep(snap, question, exclude)` is
+  memoized per snapshot, keyed by the question's own parts — **`question_key`**,
+  exported and the same key `rail.js`'s strips memoize under. The key carries
+  the membership's three groups and two folder lists (each filter's type,
+  word, detent and payload: a near seed's threshold, a date window's
+  clock/from/to/within), the typed tail, the clock and the order, the pinned
+  `now` — the wall clock's own second when the question names none, i.e.
+  exactly the reading an unpinned sweep would take — and the view's own
+  `exclude` (`fence.out`, an id set, sorted). The groups' and folders' *order*
+  is sorted out of it because no judgement reads order (AND/OR/NOT over a set,
   `under_any` over a list), and `layout`/`group` are **not** in it because
   the sweep never reads them — the field and the rail do. A memo that
   answered a changed tail, a changed cut, another clock or a new snapshot is
   a wrong answer, not a slow path: `engine.test.js` holds every memoized row
   against `sweep_cold` (the sweep's own pure body) over questions that
-  differ in exactly one part, and pins that a fence applied *over* a shared
-  sweep reads it without writing it. The snapshot's immutability
+  differ in exactly one part, and pins that the view's own `exclude`
+  (`fence.out`) is one of the sweep's key parts — a fence never adds a row
+  the question didn't answer, and a shared sweep is never written. The
+  snapshot's immutability
   (`snapshot.js`: every fold a new object) is what makes the per-snap
   `WeakMap` safe — the same contract `literal_set`/`machines_in` already
   lean on. `offer` is memoized per snap the same way; the returned objects
@@ -578,7 +593,11 @@ paged answer** — the open question resolves client-side via marks.
 The head reads play's line: `{count} of {total} · {places} places · {loose}
 added by hand · {undated} undated`, with the inventory sentence on the blank
 question, and it says when a narrowing is transient — "wedding · narrowed —
-not saved" — until the PATCH lands. The rule is `rail.js`'s **`head_of`**
+not saved" — until the PATCH lands. The count is the **held set's** (the
+view's own answer), so a view whose `fence.out` keeps records back says so
+beside it — `everything · 29 · 1 kept out`, never "everything" over a short
+count — and a dimension still settling reads `…` rather than a number that
+would move under the person's eyes. The rule is `rail.js`'s **`head_of`**
 (pure, pinned by `rail.test.js`), and the `dirty` flag it is handed is the
 persistence loop's own comparison (`Room.svelte`: `asked_shape(question) !=
 saved_shape(view)`, plus a typed tail, which never persists) — so the line
@@ -798,7 +817,8 @@ on a new cut **1.15 / 2.23 → 0.84 / 1.84 ms**, one letter on a new tail
 per snapshot by `engine.js`'s **`question_key`** (§3): the membership's three
 groups and two folder lists (each filter's type, word, detent and payload —
 a near seed's threshold, a date window's clock/from/to/within), the typed
-tail (case-folded the way the engine folds it), the clock, the order, and the
+tail (case-folded the way the engine folds it), the clock, the order, the
+view's own `exclude` (`fence.out`, sorted as a set), and the
 pinned `now` (the wall clock's own second when the question names none,
 which is exactly the reading an unpinned sweep would take). Group and folder
 *order* is sorted out because no judgement reads order, and **`layout` and
@@ -806,7 +826,8 @@ which is exactly the reading an unpinned sweep would take). Group and folder
 rail do. A changed tail, a changed cut, another clock, another order or a new
 snapshot therefore all miss and derive again; the memo holds 8 questions per
 snap (a working set, not a history) and hands back shared, read-only objects
-(the fence is applied *over* the sweep, never into it). `rail.js`'s strips
+(the view's `fence.out` is one of the sweep's own key parts, never a second
+list laid over the answer). `rail.js`'s strips
 memoize under the same key plus the rail's own `sel`, and `correlation.js`'s
 `bar_of` memoizes its cut-independent analysis — the bucketing and each hit's
 `lifted` name fold — per `(scores map, width, word, name reader)`, so the cut

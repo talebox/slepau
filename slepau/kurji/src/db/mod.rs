@@ -123,11 +123,14 @@ pub struct Media {
 	/// whether an album, a share or an explicit promotion touched this
 	/// record. Defaults to `true` — what every record before this fact
 	/// existed was, and what a freshly-constructed one with no arrival
-	/// stamp still is; an ingest always states its own `false`. Since
-	/// seam 3, `put_on_the_counter` mirrors every flip into the owner's
-	/// "added by hand" view fence too (`docs/kurji.md`'s write-semantics
-	/// table) — this field stays the fast, DB-free half `on_the_counter`
-	/// reads; the fence is the half a view-based renderer reads.
+	/// stamp still is; an ingest always states its own `false`.
+	///
+	/// **This is the fact a view reads.** "Added by hand" is
+	/// `Arrival(Drop) | Counted(true)` ([`DB::starter_set`]), so a flip
+	/// here moves that view's membership through its own question — no
+	/// fence entry is written and none is needed (`docs/kurji.md`'s
+	/// write-semantics table). The bare, DB-free read stays this field's
+	/// job: [`DB::on_the_counter`] answers without an owner or a `DB`.
 	pub counted: bool,
 	pub meta: meta::FileMeta,
 	#[serde(serialize_with = "sorted_versions")]
@@ -706,22 +709,20 @@ impl DB {
 	/// ([`views::Filter::Arrival`]) — one predicate, not two copies of it
 	/// drifting apart.
 	///
-	/// **Seam 3 gave the hand-promotion half a second home, not a
-	/// replacement.** A view's fence (`Fence::in_`/`out`) is now the
-	/// write-time truth `DB::put_on_the_counter` records into — every
-	/// current owner's "added by hand" starter, kept in step alongside
-	/// `counted` — so a view-based renderer (a mount, a view's `/edge`)
-	/// sees a hand promotion too, not only this predicate. This function
-	/// stays a bare-`Media`, DB-free read of `counted` on purpose: it's
-	/// exercised that way (`a_savefile_from_before_the_counter_loads_
-	/// unchanged`, `MediaStats`/`Entry::of`/`breakdown`'s per-record
-	/// scans, none of which carry an owner or a `DB`), and turning it into
-	/// a fence lookup would need both at every one of those call sites —
-	/// a larger seam than this one. `DB::migrate_hand_promotions` folds
-	/// every *already*-`counted: true` record (that isn't itself an
-	/// `Arrival::Drop` match) into its owners' fences once, so an old box
-	/// agrees with both readings from boot, not just this one. Behaviour
-	/// here is unchanged; nothing about its callers moves.
+	/// **And the hand-promotion half is the same predicate's own second
+	/// clause, not a fence.** The "added by hand" question is
+	/// `Arrival(Drop) | Counted(true)` ([`DB::starter_set`]), so a view, a
+	/// mount or the edge line reads a hand promotion off the record's
+	/// `counted` — the fact this function reads — and [`DB::put_on_the_counter`]
+	/// writes nothing else. The fence is the person's hand-corrections to a
+	/// question (`fence.out` subtracts; a `fence.in_` entry is the record
+	/// of a told), never a membership override, so a view-based renderer
+	/// and this predicate can't disagree. This function stays a bare-`Media`,
+	/// DB-free read on purpose: it's exercised that way
+	/// (`a_savefile_from_before_the_counter_loads_unchanged`,
+	/// `MediaStats`/`Entry::of`/`breakdown`'s per-record scans, none of
+	/// which carry an owner or a `DB`). Behaviour here is unchanged;
+	/// nothing about its callers moves.
 	pub fn on_the_counter(media: &Media) -> bool {
 		views::Filter::Arrival(Arrived::Drop).matches_local(media, &views::Local::default())
 			|| media.counted

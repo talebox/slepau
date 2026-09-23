@@ -14,8 +14,10 @@ import {
 	pull_open,
 	pull_expired,
 	pull_state,
+	refresh_marks,
 	walk_places,
 } from "./snapshot.js"
+import { sweep } from "./engine.js"
 import { empty_membership, filter_key, make_filter, debounce_trailing, near_word, with_near_cut } from "./views.js"
 import { Bucket, is_refusal, lanli, paced, wait_ms_of } from "./lanli.js"
 
@@ -513,4 +515,45 @@ test("the room's debounce asks a settled word once — and never again", async (
 	} finally {
 		t.mock.timers.reset()
 	}
+})
+
+// ── the drop-in's own freshness ───────────────────────────────────────────
+//
+// A fence `in` is a told (`docs/kurji.md`, "the fence"): the record is in
+// the view because the question's own evidence answers it, and the sweep
+// reads that evidence off `snap.marks`. The snapshot the room holds may
+// predate the told — a pull already out read its marks before the fence
+// was called, and `store.js` may refuse or coalesce a new one — so a
+// successful drop-in re-reads the door itself and the next sweep holds the
+// file.
+
+test("a drop-in lands → the next sweep holds the file", async () => {
+	invalidate()
+	const q = Q({ membership: M({ all_of: [make_filter("label", "dog")] }) })
+	// The room before the seam: the record's facts are in, the label is not.
+	const stale = prime(fold_facts_page(empty(), [{ id: "babab", kind: "image", created: 1 }]))
+	assert.deepEqual(sweep(stale, q).ids, [], "pre-told marks — nothing here answers the question")
+	// The door the moment the told folded: the label now names the file.
+	const door = async () => ({
+		words: [{ kind: "label", word: "dog", marks: [["babab", 1, true]] }],
+		colours: [],
+	})
+	const fresh = await refresh_marks(door)
+	assert.deepEqual(sweep(fresh, q).ids, ["babab"], "the next sweep holds the file")
+	assert.equal(cached(), fresh, "and the room's cache is the fresh snap")
+	assert.equal(fresh.facts.get("babab").kind, "image", "the facts it held are not touched")
+	assert.equal(stale.marks.size, 0, "the snap it was folded from is untouched")
+})
+
+test("a marks read that fails leaves the snap exactly as it stands", async () => {
+	invalidate()
+	const snap = prime(empty())
+	const refused = await refresh_marks(async () => {
+		throw new Error("429 slow down")
+	})
+	assert.equal(refused, snap, "stale beats blank — the refusal changes nothing, not even identity")
+	assert.equal(cached(), snap)
+	// With no snap yet there is nothing to refresh.
+	invalidate()
+	assert.equal(await refresh_marks(async () => ({ words: [], colours: [] })), null)
 })

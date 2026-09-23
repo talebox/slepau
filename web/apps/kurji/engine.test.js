@@ -660,15 +660,38 @@ test("a changed tail, cut, clock, order or membership is never served the old an
 	assert.equal(sweep(snap, base), lead)
 })
 
-test("a fence rides over a memoized sweep: it reads the answer, never writes it", () => {
+test("a fence reads the memoized sweep, never writes it: in does nothing, out subtracts", () => {
 	const snap = snap_of()
 	const out = sweep(snap, Q())
 	const before = out.ids.slice()
-	const in_fence = apply_fence(out.ids, { in: ["gabab"] }, snap)
-	const out_fence = apply_fence(out.ids, { out: ["gabab"] }, snap)
-	assert.notDeepEqual(in_fence, out_fence, "the fence's own answer moves with the fence")
+	// `fence.in` is not an exemption — the union it used to do is gone, and
+	// nothing the fence names is added to the answer.
+	assert.deepEqual(apply_fence(out.ids, { in: ["gabab"] }), before)
+	const out_fence = apply_fence(out.ids, { out: ["gabab"] })
+	assert.deepEqual(out_fence, before.filter((id) => id !== "gabab"))
 	assert.deepEqual(out.ids, before, "neither fence moved the memo's own answer")
-	assert.equal(sweep(snap, Q()), out, "and the room's next read is still that object")
+	assert.deepEqual(sweep(snap, Q()).ids, before, "and the room's next read is the same held set")
+})
+
+test("the view's exclusion is one of the question's own parts", () => {
+	const snap = snap_of()
+	const q = Q()
+	const held = sweep(snap, q, ["gabab"])
+	// the memo's answer is a cold sweep's, exclusion and all
+	assert.deepEqual(held, sweep_cold(snap, { ...q, exclude: ["gabab"] }))
+	const full = sweep(snap, q)
+	assert.deepEqual(held.ids, full.ids.filter((id) => id !== "gabab"))
+	assert.equal(held.total, full.total - 1, "one pass, one held set")
+	assert.equal(held.excluded, 1, "and the count of what was kept back")
+	// a fence is a set: its order is not a new question
+	assert.equal(sweep(snap, q, ["habab", "gabab"]), sweep(snap, q, ["gabab", "habab"]))
+	assert.notEqual(sweep(snap, q, ["gabab"]), sweep(snap, q, ["habab"]))
+	// the exclusion moves the spreads with the ids: one pass over the held set
+	const with_places = snap_of({ places: PLACES })
+	assert.deepEqual(
+		sweep(with_places, q, ["dabab"]).spread,
+		sweep_cold(with_places, { ...q, exclude: ["dabab"] }).spread,
+	)
 })
 
 test("a new snap page is a new room: the old memo never answers for it", () => {

@@ -276,11 +276,13 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 				// facts (a stored probe date, a dated name) get their `taken`
 				// without re-reading a byte; the rest wait for the probe sweep
 				db::taken::backfill(&scan_db);
-				// The counted bridge's migration (`docs/kurji.md`'s
-				// write-semantics table, seam 3): a hand promotion from
-				// before the fence existed folds into "added by hand" now,
-				// additively and idempotently, so an old box's view-based
-				// renderers agree with its gallery from this boot on
+				// The counted bridge's question upgrade (`docs/kurji.md`'s
+				// write-semantics table): a starter still carrying the old
+				// `Arrival(Drop)`-alone mint gets today's question —
+				// drop-arrived or on the counter — so an old box's legacy
+				// hand promotions show through the record's own `counted`
+				// from this boot on. The fence is never written: it is the
+				// person's record, not a membership override.
 				scan_db.wlock().migrate_hand_promotions();
 				// The rolling window's migration (`docs/kurji.md`, item 1):
 				// a "recent arrivals" starter frozen at `now - 30 days` on

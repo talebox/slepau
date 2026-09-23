@@ -827,31 +827,21 @@ export const fence_refusals = (result) => (result?.refused ?? []).map((r) => r.w
 
 /**
  * A view's fence laid over a swept id list (`docs/room.md` §1 — the
- * room's local answer must carry the fence the server's would):
- * `fence.in` unions — only ids the snap actually owns; a fence can name
- * a record that's gone — and a union that really added something
- * re-sorts the merged list by the engine's own newest key (`created`
- * desc, id-asc tie), so a fenced-in record lands where its date says,
- * not at the end. `fence.out` subtracts last, so out beats in. No
- * fence, no snap, or nothing to lay → `ids` unchanged — a `closest`
- * order survives an out-only fence untouched. Pure.
+ * room's local answer must carry the fence the server's would): **a view
+ * holds exactly what its question answers, minus `fence.out`**. A
+ * `fence.in` id is no exemption — a dropped-in record is in the view
+ * because the drop's told made the question true, so the room finds it
+ * through the question's own evidence (fresh `snap.marks`,
+ * `snapshot.js`'s `refresh_marks`), never by being unioned on here. The
+ * subtraction is therefore the whole of this function, and `fence.in`
+ * moving no id is the right answer, not a missing branch. No fence, no
+ * `out`, or nothing to lay → `ids` unchanged — a `closest` order
+ * survives untouched. Pure.
  */
-export const apply_fence = (ids, fence, snap) => {
-	if (!ids || !snap?.facts || !fence) return ids
-	let merged = ids
-	const owned = (fence.in ?? []).filter((id) => snap.facts.has(id))
-	if (owned.length) {
-		const seen = new Set(ids)
-		const added = owned.filter((id) => !seen.has(id))
-		if (added.length) {
-			const key = (id) => snap.facts.get(id)?.created ?? 0
-			merged = [...ids, ...added].sort(
-				(a, b) => key(b) - key(a) || (a < b ? -1 : a > b ? 1 : 0),
-			)
-		}
-	}
+export const apply_fence = (ids, fence) => {
+	if (!ids || !fence) return ids
 	const out = new Set(fence.out ?? [])
-	return out.size ? merged.filter((id) => !out.has(id)) : merged
+	return out.size ? ids.filter((id) => !out.has(id)) : ids
 }
 
 // ── the debounce every stacking filter needs ──────────────────────────────

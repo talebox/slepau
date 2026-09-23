@@ -172,9 +172,7 @@ export const prime = (snap) => {
 export async function load_snapshot(on_page) {
 	const { fetchE } = await net()
 	// No lanli is an empty vocabulary, not an error in the room's face.
-	const marks_p = fetchE("/lanli/marks", { quiet: true })
-		.then((v) => v.json())
-		.catch(() => null)
+	const marks_p = marks_door().catch(() => null)
 	let snap = empty_snap()
 	let after
 	for (;;) {
@@ -194,6 +192,39 @@ export async function load_snapshot(on_page) {
 	const body = await marks_p
 	if (body) snap = fold_marks(snap, body)
 	return prime(snap)
+}
+
+/** `GET /lanli/marks` — the librarian's own scores, the one door
+ * `load_snapshot` and the drop-in's freshness seam read. */
+const marks_door = async () => {
+	const { fetchE } = await net()
+	return fetchE("/lanli/marks", { quiet: true }).then((v) => v.json())
+}
+
+/**
+ * Re-read `/lanli/marks` and fold it onto the cached snap — the drop-in's
+ * freshness seam (`Room.svelte`'s `drop` and `do_fence` called it after a
+ * fence `in`). A drop-in is a told (`docs/kurji.md`, "the fence"): the
+ * view holds the record through the question's own evidence, so the
+ * moment the told is committed the room must re-read the marks or the
+ * file lands server-side and stays invisible here — `load_snapshot`
+ * reads the same door, but as one leg of a whole pull, which may be
+ * refused by the latch or coalesced behind a ping (`store.js`'s
+ * `pull_open`), and a pull already out read its marks before the fence
+ * was even called. Nothing else is re-read: the new record's own facts
+ * arrive with their pull, and this seam is the marks. A read that fails
+ * leaves the snap exactly as it stands — stale beats blank.
+ *
+ * Takes its door as an argument (defaulting to the real one) so `node
+ * --test` can hold the seam without a wire — `walk_places`' `get_page`
+ * precedent. Answers the new snap, also adopted as the module cache.
+ */
+export async function refresh_marks(get_marks = marks_door) {
+	const old = cached()
+	if (!old) return old
+	const body = await get_marks().catch(() => null)
+	if (!body) return cached() ?? old
+	return prime(fold_marks(cached() ?? old, body))
 }
 
 /**

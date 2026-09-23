@@ -44,7 +44,7 @@
 	import { user_assert_logged_in, user_claims } from "@stores/user";
 	import { bytes_to_pretty } from "@utils/utils";
 	import { drops_from_data_transfer } from "./drop_paths";
-	import { is_own_drop, run_notice, runs_index, runs_news } from "./ingest";
+	import { beat_wanted, is_own_drop, run_notice, runs_index, runs_news } from "./ingest";
 	import { Filing } from "./librarian";
 	import { lanli, may_poll, paced, is_refusal, wait_ms_of } from "./lanli";
 	import { fetchE } from "@utils/network";
@@ -192,7 +192,9 @@
 	 * and re-arms its 60 s timeout; a pull that repeats the page is not an
 	 * event, so the card does not flicker or outstay 60 s of silence. Nothing
 	 * here counts anything — the row is the box's own count, recomputed per
-	 * ask, so a pull that missed a ping self-heals on the next one.
+	 * ask, so a pull that missed a ping self-heals on the next one. The
+	 * clock the diff measures against is the **box's own** (`snap.now`, page
+	 * one): a browser clock skew must not invent or erase an event.
 	 */
 	/** The runs the last look carded, by id — what makes a refresh an event
 	 * only when something moved. */
@@ -201,18 +203,34 @@
 	 * with it — a card may outlive its room otherwise. */
 	const carded = new Set();
 
+	/**
+	 * The slow beat. The news diff only runs when a snap lands, and a snap
+	 * lands when something pings — but a live run's last ping may be its
+	 * last event: without this, the turn to `sent`/`done`/`stopped` (and
+	 * the quiet line's own clock) would never be *seen* in a room that went
+	 * otherwise quiet, and the card would just fade on its 60 s timeout
+	 * still saying live. While any row is live, ask the box again every
+	 * `RUN_BEAT_MS`; the beat only *schedules* a re-pull — `pull_open` still
+	 * decides whether one leaves, and the next snap re-arms or drops the
+	 * beat on its own (`beat_wanted`, off the box's verdict).
+	 */
+	const RUN_BEAT_MS = 60_000;
+	let run_beat;
+
 	function card_runs(snap) {
 		const rows = snap.runs;
 		// An old box's page carries no run view at all: fold_runs left the snap
 		// where it was, and the picture stays where it is too.
 		if (!rows) return;
-		const news = runs_news(runs_seen, rows, now_secs());
+		const news = runs_news(runs_seen, rows, snap.now ?? null);
 		runs_seen = runs_index(rows);
 		for (const row of news) {
 			if (is_own_drop(row.run, own_drops)) continue;
 			carded.add(row.run);
 			notifications.add({ ...run_notice(row), card: "ingest" });
 		}
+		clearTimeout(run_beat);
+		run_beat = beat_wanted(rows) ? setTimeout(() => db.maybe_refresh_snapshot(), RUN_BEAT_MS) : undefined;
 	}
 
 	$: if ($snap$) card_runs($snap$);
@@ -247,6 +265,7 @@
 		rail_open$.set(false);
 		view_list$.set([]);
 		clearTimeout(ask_timer);
+		clearTimeout(run_beat);
 		filing = undefined;
 		if (not_id) notifications.remove(not_id);
 		// The ingest cards are this island's too: 60 s of silence would take them

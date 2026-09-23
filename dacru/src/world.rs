@@ -753,6 +753,14 @@ impl World {
 	/// Yesterday's names that today's listing dropped become grace names —
 	/// resolvable, not listed — unless an unlink said otherwise. Whether any
 	/// of them moved.
+	///
+	/// The table this writes is input to the listing [`Self::project`] just
+	/// built, so a reservation that really moves marks the dir stale: the
+	/// next rebuild projects it again, the way the full rebuild the
+	/// incremental one is judged against re-projects every dir every time.
+	/// Without that, a listing computed off the old table would stay — and a
+	/// stale reservation is a name handed out twice, or a suffix that never
+	/// lifts.
 	fn diff_into_grace(
 		&mut self,
 		dir: &Dir,
@@ -782,12 +790,25 @@ impl World {
 				None if self.locals.contains_key(&e.ino) => {},
 				None => {
 					if let Some(id) = self.ino_id.get(&e.ino) {
-						self.grace.insert(key, Grace {
+						let fresh = Grace {
 							id: id.clone(),
 							ino: e.ino,
 							is_dir: e.is_dir,
 							expires: t + GRACE_TTL,
-						});
+						};
+						// A reservation that appears, re-points at another note or
+						// (below) goes away is input to the listing `project` built a
+						// moment ago, against the table as it stood then. The full
+						// rebuild this one replaced sees the new table on its next
+						// pass; the incremental rebuild only looks at dirs it was
+						// told moved, so it has to be told — otherwise the listing
+						// sits stale, handing out a stem the table now reserves.
+						if self.grace.get(&key).is_none_or(|old| {
+							old.id != fresh.id || old.ino != fresh.ino || old.is_dir != fresh.is_dir
+						}) {
+							self.stale.insert(dir.clone());
+						}
+						self.grace.insert(key, fresh);
 						changed = true;
 					}
 				},
@@ -812,6 +833,9 @@ impl World {
 			.collect();
 		for key in reclaimed {
 			self.grace.remove(&key);
+			// A freed stem is listing input too: the member that wore the
+			// suffix may take the clean name back at the next rebuild
+			self.stale.insert(dir.clone());
 			changed = true;
 		}
 		changed
@@ -1506,6 +1530,8 @@ impl World {
 			.is_some_and(|l| l.get(name).is_some())
 		{
 			self.grace.remove(&key);
+			// Freeing the stem moves the listing that was reserving it
+			self.stale.insert(dir.clone());
 			self.save_grace();
 			return Ok(vec![]);
 		}
@@ -1563,6 +1589,8 @@ impl World {
 			true => Err(libc::ENOTEMPTY),
 			false => {
 				let dir = self.dir_of_ino(dir_ino).ok_or(libc::ENOTDIR)?;
+				// Freeing the stem moves the listing that was reserving it
+				self.stale.insert(dir.clone());
 				self.grace.remove(&(dir, name.to_string()));
 				self.save_grace();
 				Ok(())
@@ -3348,6 +3376,86 @@ mod tests {
 		assert!(done > 2900, "only {done} steps compared");
 		assert!(log.len() > 2000, "only {} ops ran", log.len());
 		assert!(fast.tree.len() >= 1, "the run left a tree to compare");
+	}
+
+	/// The one stale-listing shape P1's equivalence sweep actually found
+	/// (2026-09-23): `diff_into_grace` writes the grace table *after*
+	/// `project` read it, so a rebuild could reserve a stem a listing had
+	/// already handed out, or hand one out it had just reserved — and
+	/// nothing restirred the dir, so the stale row sat until somebody's
+	/// file was missing. Five ops reproduce it, driven through both worlds
+	/// by hand:
+	///
+	/// `ddddd` sits at `eeeee`'s `trip`, with `bbbbb` arrived beside it as
+	/// `trip_bbbbb`; then `ddddd` is retitled `groceries` and leaves the
+	/// dir. That rebuild's projection is built off the grace table as it
+	/// stood, and the diff that follows graces `trip` back to `ddddd` — so
+	/// the world must land where the full rebuild does: `bbbbb` wears
+	/// `trip_bbbbb`, and `trip` stays resolvable for whoever held `ddddd`
+	/// open.
+	#[test]
+	fn a_grace_that_moves_restales_the_listing_it_reserved() {
+		let mut fast = World::new();
+		let mut whole = oracle_world();
+		let step = |fast: &mut World, whole: &mut World, n: Note| {
+			fast.tree.upsert(n.clone());
+			whole.tree.upsert(n.clone());
+			fast.rebuild();
+			whole.rebuild();
+			assert_eq!(
+				projection(fast),
+				projection(whole),
+				"incremental vs full after {}",
+				n.id
+			);
+		};
+		let at = |id: &str, r#ref: &str, parents: &[&str], created: u64| {
+			let mut n = note(id, r#ref, parents);
+			n.created = created;
+			n
+		};
+		step(&mut fast, &mut whole, at("eeeee", "cabin", &[], 1));
+		step(
+			&mut fast,
+			&mut whole,
+			at("ddddd", "trip", &["aaaaa", "eeeee"], 2),
+		);
+		step(
+			&mut fast,
+			&mut whole,
+			at("bbbbb", "trip", &["aaaaa", "ccccc", "ddddd", "eeeee"], 1),
+		);
+		// The retitle that drops `trip` out of the child dir and the arrival
+		// that claims it are one rebuild apart: the diff of the first is what
+		// the second's projection was missing
+		step(
+			&mut fast,
+			&mut whole,
+			at("ddddd", "groceries", &["aaaaa"], 0),
+		);
+		fast.clear_dirty(&["aaaaa".to_string()]);
+		whole.clear_dirty(&["aaaaa".to_string()]);
+		fast.rebuild();
+		whole.rebuild();
+		assert_eq!(projection(&fast), projection(&whole), "after the clear");
+
+		// The person-visible shape: the reserved stem is not handed out
+		// twice, and the name an open editor holds still resolves
+		let dir = fast.lookup(ROOT_INO, "cabin").expect("the parent's dir");
+		assert!(dir.is_dir);
+		assert_eq!(
+			names(&fast, dir.ino),
+			["trip_bbbbb.md"],
+			"the arrival wears the suffix; the clean stem is the leftover's"
+		);
+		let leftover = fast
+			.lookup(dir.ino, "trip")
+			.expect("the graced name still resolves");
+		assert!(leftover.is_dir);
+		assert_eq!(
+			leftover.ino, fast.inos["ddddd"].1,
+			"the leftover name is still the note it always was"
+		);
 	}
 
 	/// The other half of P1: a quiet event really is quiet. A ping that

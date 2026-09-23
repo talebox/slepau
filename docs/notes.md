@@ -5,8 +5,10 @@
 > (`notci`) that every Rust consumer links, and the tales' own copies under
 > `docs/tales/` moved to the block, pinned by
 > `slepau/talebox/tests/it/tales.rs`. `agent test`, the web suite and
-> `app check` are green but for one pre-existing dacru failure
-> (`world::tests::the_incremental_rebuild_lands_where_the_full_one_does`).
+> `app check` are green — the one dacru failure this line carried
+> (`world::tests::the_incremental_rebuild_lands_where_the_full_one_does`)
+> was the incremental rebuild leaving a listing built against a grace
+> name that moved in the same rebuild; fixed 2026-09-23.
 > Supersedes the line-1 grammar in `docs/dacru.md` §The chunk room (title,
 > props and parents all move; the mount contract and the syscall table are
 > rewritten there to match). Nothing is deployed with real data, so there is

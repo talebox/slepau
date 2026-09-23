@@ -556,6 +556,12 @@ When a note's canonical (dir, name) changes, the old entry becomes a
 - **Rename-on-quiescence:** the canonical rename applies on last
   close, so a save session never races its own rename.
 
+The reservation and the listing move together: a grace name that
+appears, re-points or goes away is input to the directory projection,
+so it marks that directory for projection again — a listing built
+against a table that has already moved hands a stem out twice
+(2026-09-23, `dacru/src/world.rs::diff_into_grace`).
+
 Residual hard case, named: the offline name race (two devices create
 `trip.md`, sync converges) is exactly what per-device incumbency above
 protects — the losing device's open editor keeps meaning the note it

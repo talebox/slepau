@@ -729,10 +729,11 @@ still only on the machine.*
 OK, plus `cargo nextest run -p client --features conn` — 288 passed (the
 wire tests live behind `conn`, which `cargo test -p client` alone does
 not enable; dacru's build unifies the feature on); `agent test dacru` —
-**383 passed, 1 failed**, the failure being
-`world::tests::the_incremental_rebuild_lands_where_the_full_one_does`, a
-pre-existing mount/rebuild red on this machine (the file is untouched by
-this wave — reproduce at `dacru/src/world.rs:3336`);
+**383 passed, 1 failed** at the time, the failure being
+`world::tests::the_incremental_rebuild_lands_where_the_full_one_does` —
+the mount/rebuild red this machine had carried since 2026-09-11 (the file
+is untouched by this wave): a listing built against a grace name that
+moved under it, fixed the same day (`docs/timeline.md` §Health);
 `cd web && node --test "common/**/*.test.js" "apps/**/*.test.js"
 lint_islands.test.js` — **1261 passed / 0 fail** (baseline 1248/0);
 `cargo fmt --all --check`; `agent guards`; `agent atlas check` — all

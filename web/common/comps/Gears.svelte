@@ -1270,8 +1270,8 @@
 	   have their own scopes, and a scoped `text` rule would not reach them.
 	   Written as one global inside `.gears` rather than scoped-and-repeated,
 	   *and* deliberately left at one class of specificity: everything that
-	   overrides it does so with a single class of its own (.tag, .label,
-	   .rim-sub), and a scoped `.gears text` would outweigh all of them. */
+	   overrides it does so with a single class of its own (.tag, .label),
+	   and a scoped `.gears text` would outweigh all of them. */
 	:global(.gears text) {
 		fill: var(--text-main);
 		stroke: none;

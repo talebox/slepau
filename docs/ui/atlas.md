@@ -222,7 +222,7 @@ Always on (root + everything every screen drags in):
 - Strips.svelte — links: `/play`
 
 Shared by several screens:
-- @comps/gears/Rim.svelte — links: `#rim-top`, `#rim-bottom`
+- @comps/gears/Rim.svelte — links: `#rim-top`
 - @stores/user.ts — http: `GET /auth/user`
 
 ## samn
@@ -262,7 +262,7 @@ Always on (root + everything every screen drags in):
 - Home.svelte — links: `/app/chunk/conflicts`, `/app/auth`, `/`
 - Safety.svelte — links: `/app/vreji`
 - @comps/Identity.svelte — links: `/#change-node`, `/app/auth/account`
-- @comps/gears/Rim.svelte — links: `#rim-top`, `#rim-bottom`
+- @comps/gears/Rim.svelte — links: `#rim-top`
 - @stores/user.ts — http: `GET /auth/user`
 - @utils/updates.js — http: `GET /release/latest`
 - @utils/utils.js — http: `GET /auth/logout`
@@ -291,7 +291,7 @@ Always on (root + everything every screen drags in):
 - Safety.svelte — links: `/app/vreji`
 - @comps/Identity.svelte — links: `/#change-node`, `/app/auth/account`
 - @comps/Machine.svelte — links: `#{arc_id}`
-- @comps/gears/Rim.svelte — links: `#rim-top`, `#rim-bottom`
+- @comps/gears/Rim.svelte — links: `#rim-top`
 - @stores/socket.ts — socket: `user` · http: `GET /auth/user`
 - @stores/user.ts — http: `GET /auth/user`
 - @utils/updates.js — http: `GET /release/latest`

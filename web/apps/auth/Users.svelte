@@ -442,13 +442,17 @@
 	</div>
 
 	{#if !done}
-		{#if fetching_more}
-			<div class="scroll-hint">
-				<Loading size="48px" />
-			</div>
-		{:else}
-			<div class="scroll-hint" use:watch_end>Scroll for more 👇</div>
-		{/if}
+		<!-- The spinner is the whole foot. The observer watches this element, so
+		     it must stay mounted while another page is possible — that mount is
+		     what fetches it — and keying it on the fetch re-arms the watch: a
+		     page that lands while a person is still at the end asks for the
+		     next one instead of leaving a spinner with nothing behind it.
+		     What is left to say is the wait itself, and the glyph says it with
+		     no instruction; the padding below keeps the trigger at the true end
+		     of the list, where a person has run out. -->
+		{#key fetching_more}
+			<div class="scroll-hint" use:watch_end><Loading size="48px" /></div>
+		{/key}
 	{/if}
 </div>
 
@@ -558,15 +562,20 @@
 		flex-wrap: wrap;
 		font-size: 0.9em;
 	}
+	/* The end of the list, watched: 20vh of padding below the spinner, so the
+	   observer only fires once a person has actually run out of list. */
 	.scroll-hint {
-		margin-block: 1em;
 		padding-block: 20vh;
 		padding-top: 0em;
 		margin: auto;
 		text-align: center;
-		font-size: 1.4em;
-		font-weight: bold;
-		/* height: 30vh; */
+	}
+	/* A still glyph is still the loading mark: someone who asked for no motion
+	   keeps the mark, and loses only the spin. */
+	@media (prefers-reduced-motion: reduce) {
+		.scroll-hint :global(.loading) {
+			animation: none;
+		}
 	}
 	button.icon {
 		width: 2.4em;

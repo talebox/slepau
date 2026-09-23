@@ -325,15 +325,16 @@ header {
 		gap: 0.4rem;
 	}
 
-	.thinking-select {
-		background: transparent;
+	// The effort meter: the rung as shape, its word said once
+	// (`docs/ui/interiors.md` §The vocabulary). A radio group underneath, so
+	// the control is real — Tab, the arrows, and the level announced.
+	.thinking-meter {
+		display: flex;
+		align-items: center;
+		gap: 0.35rem;
+		padding: 0.2rem 0.4rem;
 		border: 1px solid var(--border, #526980);
-		color: inherit;
-		font-size: 0.8rem;
-		padding: 0.3rem 0.4rem;
-		margin: 0;
 		border-radius: 0.4rem;
-		cursor: pointer;
 		opacity: 0.8;
 
 		&:hover {
@@ -345,6 +346,88 @@ header {
 		&.changed {
 			border-color: #d0a34c;
 			opacity: 1;
+		}
+	}
+
+	.meter-name {
+		font-size: 0.8rem;
+		opacity: 0.85;
+	}
+
+	// A rung is one segment of the meter: click it and the meter fills to the
+	// level it names. Every rung stands the same height, so the segments share
+	// one baseline and the ascending shape stays a staircase.
+	.rung {
+		position: relative;
+		display: flex;
+		align-items: flex-end;
+		justify-content: center;
+		height: 1em;
+		padding: 0.2rem 1px;
+		border-radius: 0.25rem;
+		cursor: pointer;
+
+		// Pointing at a rung lightens the segment itself — the bar is the target.
+		&:hover i {
+			opacity: 0.75;
+		}
+
+		&:hover i.lit {
+			opacity: 1;
+		}
+
+		// The input is the control; the segment is its face. Invisible, but it
+		// keeps its focus, its radio group and its name.
+		input {
+			position: absolute;
+			width: 1px;
+			height: 1px;
+			opacity: 0;
+		}
+
+		// …and the name is read, not painted: whoever listens hears the rung.
+		.said {
+			position: absolute;
+			width: 1px;
+			height: 1px;
+			overflow: hidden;
+			clip-path: inset(50%);
+			white-space: nowrap;
+		}
+
+		// An empty segment stays drawn: off must still show the whole range the
+		// meter could fill.
+		i {
+			box-sizing: border-box;
+			width: 0.28rem;
+			border: 1px solid currentColor;
+			border-radius: 1px;
+			opacity: 0.45;
+		}
+
+		&.off i {
+			height: 0.4em;
+		}
+
+		&.high i {
+			height: 0.7em;
+		}
+
+		&.max i {
+			height: 1em;
+		}
+
+		// A lit segment is the setting's own shape: the level in force fills the
+		// meter to itself — none for off, two for high, all three for max.
+		i.lit {
+			background: currentColor;
+			opacity: 0.9;
+		}
+
+		input:focus-visible ~ i {
+			outline: 2px solid #d0a34c;
+			outline-offset: 2px;
+			border-radius: 2px;
 		}
 	}
 }
@@ -432,6 +515,27 @@ header {
 		p {
 			margin: 0;
 			font-size: 0.95rem;
+		}
+
+		// The threshold of a brand-new chat: the answer shapes themselves,
+		// faint — a picture, a chart, a weather tile — instead of a sentence
+		// listing what the box can do (`docs/ui/interiors.md` §The vocabulary).
+		.answer-shapes {
+			display: flex;
+			align-items: flex-end;
+			gap: 0.55rem;
+			margin-top: 0.5rem;
+			opacity: 0.5;
+
+			svg {
+				width: 1.6rem;
+				height: 1.6rem;
+				fill: none;
+				stroke: currentColor;
+				stroke-width: 1.5;
+				stroke-linecap: round;
+				stroke-linejoin: round;
+			}
 		}
 	}
 }

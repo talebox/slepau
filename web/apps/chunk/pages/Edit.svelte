@@ -73,6 +73,59 @@
 	let fields = undefined;
 	/** The field editor itself — a close asks it to flush */
 	let field_editor;
+	/** The preview pane's words, recomputed below — per note, like `fields` */
+	let preview_html;
+	let preview_title;
+
+	/**
+	 * **A note change resets everything this page holds *for* a note.** The
+	 * child's own per-note state (`fields`, `base`, `typed`) dies with the
+	 * `{#key _id}` below, but `fields` here is a *copy* of it — bound back
+	 * with `bind:fields` — and it outlives the editor that filled it: a fresh
+	 * `FieldEditor` receives it as its initial prop, over its own default
+	 * (`seed ?? …`, which applies only to `undefined`). A create then opened
+	 * on the *previous* note's fields and the preview rendered the same
+	 * stranger's words (the owner's flash, 2026-09-25).
+	 * `last_sent_value`/`last_sent_was_save` are the same kind of fact — what
+	 * *this* note's box confirmed — and belong to the note as much as the
+	 * fields do.
+	 */
+	let held_id = undefined;
+	$: if (held_id !== _id) {
+		held_id = _id;
+		fields = undefined;
+		preview_title = undefined;
+		preview_html = undefined;
+		last_sent_value = "";
+		last_sent_was_save = false;
+	}
+
+	/**
+	 * **A move to another note flushes the field editor being left.** Its
+	 * per-note state — `fields`, `base`, `typed`, and the autosave debounce
+	 * keyed to the note — unmounts with the `{#key}` below, and that child's
+	 * `onDestroy` clears its timer without sending it: the words typed in the
+	 * last half-second before the click would leave with the child. The flush
+	 * below happens while the child is still the one bound, so it clears its
+	 * own timer and saves the fields it holds against the id it was typed
+	 * into. Only a move *to* another note: a close has its own flush
+	 * (`close`, `open_history`), and sending a second patch on a base the
+	 * first one has already moved would earn a conflict copy, not a save. The
+	 * raw textarea needs no help — its debounce lives on this page and
+	 * already carries the id it was typed into (`update_value_debounce`).
+	 */
+	let open_note = undefined;
+	$: swap_note(_id);
+	function swap_note(now) {
+		if (open_note === undefined) {
+			open_note = now;
+			return;
+		}
+		if (now === open_note) return;
+		open_note = now;
+		if (now) field_editor?.flush();
+	}
+
 	// Clear editor when opening new view
 	$: if (_id && editor) editor.value = "";
 
@@ -114,6 +167,25 @@
 		? db.subscribeTo(`chunks/${_id}`, { request_on: "undefined", request_on_reconnect: true })
 		: undefined;
 	$: view = view$ ? $view$ : undefined;
+
+	/**
+	 * **The door opens on this note's own message, and on nothing else.** The
+	 * field editor renders *fields*, and its fields are the view's
+	 * (`fields_of(view)`) — or, for a create, the draft's own seed. The raw
+	 * textarea's text *is* the note's value: nothing in JS assembles a note
+	 * out of fields, so no seed-shaped substitute for the value exists, and
+	 * the raw door is ready when the value is. The seed is kept in both
+	 * doors because a create is an instant (`store.js`'s `actions.chunks.new`:
+	 * the editor opens on those fields at once) — the raw door's pane shows
+	 * it; it is never the textarea's text.
+	 *
+	 * `value` arriving while the field door was open used to open it on
+	 * whatever fields the page still held from the note before — the owner's
+	 * flash: a note's value is not the field editor's message (2026-09-25).
+	 * Nothing renders until the note's own message is here; an unknown note
+	 * is not an open editor.
+	 */
+	$: open = raw ? !!(value || seed) : !!(view || seed);
 
 	// Heal editor desync: if a diff got lost (lag, reconnect), the hash of
 	// our value won't match the server's. Only trust this when the editor
@@ -172,8 +244,6 @@
 	// The *diff* is what stays raw on purpose — a repair tool shows the whole
 	// truth, block included.
 
-	let preview_html;
-	let preview_title;
 	/**
 	 * The raw door's body renderer: the same body → HTML as `bodyToHtml`,
 	 * except chunk links point at this editor (`at('/edit/<id>)`) rather than
@@ -711,17 +781,18 @@
 	}}
 />
 
-{#if value || view || seed}
+{#if open}
 	<!-- The editor is the screen while it is open, so the machine takes a berth
-	     (docs/ui/chrome.md) instead of sitting on the first line you type. It
-	     does *not* go away: this is where the autosave lands, and the tick that
+	     (docs/ui/chrome.md) instead of sitting on the first line you type. It does
+	     *not* go away: this is where the autosave lands, and the tick that
 	     reports it is the one thing the machine is for. The house default berth
-	     until somebody picks this surface's own bare corner. On `_id` and not on
-	     `value`: the box below is kept mounted and merely hidden between notes,
-	     and a hidden takeover is not one. -->
+	     until somebody picks this surface's own bare corner. The berth and the
+	     box both wait for the note's own message (the gate above) — and
+	     `{#key _id}` is what keeps either from outliving the note. -->
 	{#if _id}
 		<Takeover />
 	{/if}
+	{#key _id}
 	<div
 		class="container"
 		style:display={!_id ? "none" : "initial"}
@@ -1000,6 +1071,7 @@
 			</div>
 		{/if}
 	</div>
+	{/key}
 {/if}
 
 <!-- <div></div> -->

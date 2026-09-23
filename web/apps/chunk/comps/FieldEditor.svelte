@@ -33,7 +33,13 @@
 		titles_of,
 	} from "../pages/fields.js";
 
-	/** The note this editor is over */
+	/**
+	 * The note this editor is over. **One editor per note**: `Edit.svelte` keys
+	 * this component on the id (`{#key _id}`), so a note change is a fresh
+	 * mount — none of the per-note state below (`fields`, `base`, `typed`)
+	 * can cross into another note, and the page flushes this one before the
+	 * key swaps it out.
+	 */
 	export let id;
 	/**
 	 * The fields a create opens on, before the box has answered for the note

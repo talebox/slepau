@@ -125,6 +125,16 @@
     "refused, never answered; the folder cases pin the read, and the blank",
     "entry cases the refusal.",
     "",
+    "A machine name is read the same way, one level down: the box builds",
+    "`hosts/<name>` and resolves it with the same walk, so a spelling with",
+    "empty segments (`\"/anna\"`, `\"//anna/\"`, `\"//anna//Pictures/\"`) lands",
+    "on the same machine or folder the canonical spelling names, and both",
+    "sides answer the same members. A name with no segment at all (`\"\"`,",
+    "`\"//\"`) names the whole `hosts/` root instead — *every* machine, never",
+    "none — and is refused, exactly like the folder path whose walk it is;",
+    "the machine spelling cases pin the read, and the nameless cases the",
+    "refusal.",
+    "",
     "Refusing on the client side is modelled per source (`docs/room.md` §2): a",
     "text or near clause with no answer has no /lanli/members set, so the engine",
     "settles; a label, person, event or shelf clause with no answer means the",
@@ -4715,6 +4725,371 @@
         ],
         "any_of": [],
         "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "machine_leading_slash_names_the_machine",
+      "why": "The box builds `hosts/<name>` and resolves it with `resolve_tree_path`, which drops the empty segments — so `\"/anna\"` walks the machine `anna`, and the client must read the spelling the box reads, never compare it literally.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Downloads/a.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/bob/backup/b.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.png",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/c.png"
+          ],
+          "mtime": null
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "machine",
+            "value": "/anna"
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab",
+          "babab_babab_babab_babaf"
+        ],
+        "count": 2
+      }
+    },
+    {
+      "name": "machine_doubled_and_trailing_slashes_name_the_machine",
+      "why": "Empty segments before and after the name are exactly the ones the walk drops, so `\"//anna/\"` is the machine `anna` — one machine, named once, on both sides.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Downloads/a.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/bob/backup/b.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.png",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/c.png"
+          ],
+          "mtime": null
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "machine",
+            "value": "//anna/"
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab",
+          "babab_babab_babab_babaf"
+        ],
+        "count": 2
+      }
+    },
+    {
+      "name": "machine_nested_path_with_doubled_slashes_names_the_folder",
+      "why": "A machine value with a real segment after the first names the folder under `hosts/` (`\"//anna//Pictures/\"` walks `hosts/anna/Pictures`), never a machine literally called `//anna//Pictures` — the client reads the path, not the spelling.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Downloads/a.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/bob/backup/b.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.png",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/c.png"
+          ],
+          "mtime": null
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "machine",
+            "value": "//anna//Pictures/"
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babaf"
+        ],
+        "count": 1
+      }
+    },
+    {
+      "name": "machine_spelling_in_none_of_excludes_its_machine",
+      "why": "A machine spelling read the box's way excludes that machine under `none_of` too: read literally it would exclude nothing and answer the whole library, so the canonical read is the only honest one.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Downloads/a.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/bob/backup/b.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.png",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/c.png"
+          ],
+          "mtime": null
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [
+          {
+            "type": "machine",
+            "value": "//bob/"
+          }
+        ],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab",
+          "babab_babab_babab_babaf"
+        ],
+        "count": 2
+      }
+    },
+    {
+      "name": "machine_all_slashes_names_no_machine_declines",
+      "why": "A machine name with no segment at all (`\"//\"`) resolves to the whole `hosts/` root — *every* machine, never none — so it is refused exactly like the empty name it canonicalises to.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Downloads/a.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/bob/backup/b.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.png",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/c.png"
+          ],
+          "mtime": null
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "machine",
+            "value": "//"
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "machine_all_slashes_in_none_of_declines",
+      "why": "The same nameless machine spelling under `none_of`: an unreadable clause may not read as false — which would return the whole library.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Downloads/a.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/bob/backup/b.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.png",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/c.png"
+          ],
+          "mtime": null
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [
+          {
+            "type": "machine",
+            "value": "///"
+          }
+        ],
         "folders": [],
         "folders_out": []
       },

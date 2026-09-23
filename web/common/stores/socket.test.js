@@ -183,7 +183,17 @@ test("request_on 'undefined' skips the request when a value exists", (t) => {
 	assert.equal(socket.sent.length, 0)
 })
 
-test("an unanswered subscription is re-requested, a bounded number of times", async (t) => {
+test("an unanswered subscription is re-requested, a bounded number of times", (t) => {
+	// The invariant is a count, not a deadline: the request plus two retries,
+	// then quiet, however long the box takes to have them — each retry a reply's
+	// worth of silence after the last. A wall clock turns that count into a race
+	// the machine can win: under a Rust compile this read 2, of 100 runs 20
+	// times, because one stall of the event loop delivers the first retry's
+	// 15 ms timer after the 100 ms the test was willing to wait (and the second
+	// retry then hasn't happened yet). So the clock is driven here: ticking past
+	// the reply windows *is* the elapsed time, and only the store's own timers
+	// move it — nothing below can be rushed or delayed by the machine.
+	t.mock.timers.enable({ apis: ["setTimeout"] })
 	const [db, socket] = makeDb(t)
 	db.reply_timeout_ms = 15
 	socket.open()
@@ -193,9 +203,20 @@ test("an unanswered subscription is re-requested, a bounded number of times", as
 	// No reply ever arrives — and in the app the bridge socket never closes,
 	// so the close → reconnect → re-request recovery can't run. This timer
 	// path is the only one.
-	await sleep(100)
-	const asks = socket.sent.filter((s) => JSON.parse(s).resource === "chunks")
-	assert.equal(asks.length, 3, "the request plus two retries, then quiet")
+	const asks = () =>
+		socket.sent.filter((s) => JSON.parse(s).resource === "chunks").length
+	assert.equal(asks(), 1, "the request, at once")
+
+	t.mock.timers.tick(14)
+	assert.equal(asks(), 1, "still inside the reply window: quiet")
+	t.mock.timers.tick(1)
+	assert.equal(asks(), 2, "a reply's worth of silence: ask again")
+	t.mock.timers.tick(15)
+	assert.equal(asks(), 3, "and once more")
+
+	// Two retries is the bound — well past both windows, it stays quiet
+	t.mock.timers.tick(10000)
+	assert.equal(asks(), 3, "then quiet: no third retry, however long it waits")
 })
 
 test("a value arriving makes the retry timer a no-op", async (t) => {

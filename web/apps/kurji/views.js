@@ -490,6 +490,16 @@ const near = (v) => {
 /** The seed kinds a `near` clause can carry (`near.rs`'s `Seed`). */
 export const NEAR_SEEDS = ["word", "item", "place"]
 
+/** A path read the way the box's own walk reads it —
+ * `resolve_tree_path` splits on `/` and drops the empty segments, so
+ * `"/hosts/x"` and `"hosts//x"` are the path `hosts/x`: the same folder,
+ * named once. One reader, so the union, the subtraction, the machine
+ * clause and the walk all compare the same word; a path whose segments
+ * are all empty names the tree's own root instead, which is *every*
+ * record the tree names, and the caller refuses it rather than answering
+ * that. */
+export const canon_folder = (p) => String(p ?? "").split("/").filter(Boolean).join("/")
+
 /**
  * The per-kind table — **one row per filter kind the wire carries**, in
  * the wire's own order, and the one place the membership parity corpus
@@ -566,13 +576,22 @@ export const FILTER_KINDS = [
 		type: "machine",
 		fields: ["value"],
 		key_fields: ["value"],
-		// `hosts/<machine>/` names a machine; `""` names no machine — the
-		// box would walk the whole `hosts/` subtree (`folder_members("hosts/")`),
-		// which is *every* machine, never none. Both sides refuse the
-		// clause rather than answer everything or nothing.
+		// `hosts/<machine>/` names a machine, and the box builds exactly
+		// that path and walks it through `resolve_tree_path` — which drops
+		// the empty segments — so `"//anna"`, `"/anna"` and `"anna/"`
+		// are the machine `anna`, while a value with a real segment after
+		// it (`"anna//Pictures"`) names the folder under it. The value is
+		// read the same way here ([`canon_folder`]) and the engine
+		// compares the canonical path, never the spelling. A value whose
+		// segments are *all* empty — `""`, `"//"` — names the whole
+		// `hosts/` root (`folder_members("hosts/")`), which is *every*
+		// machine, never none. Both sides refuse that clause rather than
+		// answer everything or nothing.
 		normalize: (v) => {
 			const w = word_field(v)
-			return w == null || w === "" ? unknown() : known(w)
+			if (w == null) return unknown()
+			const m = canon_folder(w)
+			return m === "" ? unknown() : known(m)
 		},
 		judges: "tree",
 		needs_ask: false,
@@ -717,7 +736,11 @@ export const filter_label = (f) => {
 		case "shelf":
 			return `Shelf: ${name}`
 		case "machine":
-			return `On ${name}`
+			// The read above canonicalises the spelling the box's own walk
+			// drops empty segments from, so `"//anna"` is the machine
+			// `anna`: the label says the machine the clause reads as, never
+			// the spelling no writer in the tree produces.
+			return `On ${read_filter(f).value}`
 		// The counter chip (`docs/room.md` §5): the old counter-only gallery
 		// as one choice — a custody fact, so the words are the counter's own.
 		// A value that is neither face is a spelling the box refuses, and
@@ -782,9 +805,9 @@ export const read_folder_list = (membership, key = "folders") => {
 		// A path that names no folder is not a path: `""` (or `"///"`) is
 		// the tree's own root, and the box's walk would hold *every* record
 		// the tree names — `resolve_tree_path` drops the empty segments.
-		// That is the same "everything" the empty machine name refuses, so
-		// a membership that names nothing is refused rather than answered
-		// everything or nothing.
+		// That is the same "everything" the machine name that names no
+		// machine refuses, so a membership that names nothing is refused
+		// rather than answered everything or nothing.
 		unreadable: list.some((p) => typeof p !== "string" || canon_folder(p) === ""),
 	}
 }
@@ -797,15 +820,6 @@ export const read_folder_list = (membership, key = "folders") => {
  * refusal rather than a coerced one. */
 export const folder_list = (membership, key = "folders") =>
 	read_folder_list(membership, key).paths
-
-/** A tree path read the way the box's own walk reads it —
- * `resolve_tree_path` splits on `/` and drops the empty segments, so
- * `"/hosts/x"` and `"hosts//x"` are the path `hosts/x`: the same folder,
- * named once. One reader, so the union, the subtraction and the walk all
- * compare the same word; a path whose segments are all empty names the
- * tree's own root instead, which is *every* record the tree names, and
- * the caller refuses it rather than answering that. */
-export const canon_folder = (p) => String(p ?? "").split("/").filter(Boolean).join("/")
 
 /** The membership as the room reads it: three groups and two folder
  * lists, each always a list. Filters are left whole — `read_filter` is

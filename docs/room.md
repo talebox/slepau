@@ -799,9 +799,11 @@ corpus case**: a `counted` value that is not a bool
 `!!` would print; a `date_range` with no content
 (`{"type":"date_range","value":null}`, or the `value` key absent) is
 unreadable, never "any date at all"; a `machine` naming no machine
-(`{"type":"machine","value":""}`) is unreadable — `hosts/` is *every*
-machine's tree, never none, so the clause is refused rather than answered
-"everything" or "nothing"; a word-valued clause whose word is not a string
+(`{"type":"machine","value":""}` or an all-slash spelling like `"//"` —
+the box's walk drops the empty segments, so `hosts/<name>` is the whole
+`hosts/` root) is unreadable — `hosts/` is *every* machine's tree, never
+none, so the clause is refused rather than answered "everything" or
+"nothing"; a word-valued clause whose word is not a string
 (`{"type":"batch","value":5}`, `{"type":"machine","value":5}`,
 `{"type":"label","value":5}` or `{"name":5}`) is not the word `"5"` — the
 box's `String`/`Scored`/`SeedWire` decode fails the whole clause into
@@ -811,8 +813,9 @@ isn't a list, is a `Membership` this box cannot decode at all — the view is
 kept verbatim and never served — so the room refuses the question instead
 of coercing a `5` into a path or dropping `""` and reading "nothing said".
 (`""` is the tree's own root: the box's walk under it is *every* record the
-tree names, the same "everything" the empty machine name refuses, so both
-sides refuse rather than answer it.) The box's reading is the authority:
+tree names, the same "everything" a machine name that names no machine
+refuses, so both sides refuse rather than answer it.) The box's reading is
+the authority:
 where the box refuses, the room settles with the box's own sentence and
 produces no number.
 

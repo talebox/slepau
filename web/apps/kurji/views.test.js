@@ -1042,6 +1042,14 @@ test("every kind reads its own wire spelling, and a newer word is unreadable", (
 	ok({ type: "arrival", value: "drop" }, "drop")
 	ok({ type: "batch", value: "b1" }, "b1")
 	ok({ type: "machine", value: "anna" }, "anna")
+	// The box builds `hosts/<name>` and resolves it with `resolve_tree_path`,
+	// which drops the empty segments: so the empty segments around a name
+	// never change the machine it names, and a real segment after the first
+	// is the folder under it (`canon_folder`). A name whose segments are all
+	// empty is the whole `hosts/` root and is refused, below.
+	ok({ type: "machine", value: "//anna" }, "anna")
+	ok({ type: "machine", value: "/anna/" }, "anna")
+	ok({ type: "machine", value: "anna//Pictures" }, "anna/Pictures")
 	ok({ type: "counted", value: false }, false)
 	ok({ type: "counted", value: true }, true)
 	ok(
@@ -1107,6 +1115,10 @@ test("every kind reads its own wire spelling, and a newer word is unreadable", (
 		{ type: "date_range", value: null },
 		{ type: "date_range" },
 		{ type: "machine", value: "" },
+		// …and the all-slash spellings that canonicalise to the same
+		// nameless root (`"//"` and `"/"` are `hosts/` to the box's walk).
+		{ type: "machine", value: "//" },
+		{ type: "machine", value: "/" },
 		{},
 		null,
 		"kind",
@@ -1259,6 +1271,12 @@ test("filter_label says the rolling window and the clock it means", () => {
 	)
 	assert.equal(filter_label(make_filter("shelf", "tuck")), "Shelf: tuck")
 	assert.equal(filter_label(make_filter("machine", "anna-laptop")), "On anna-laptop")
+	// …read through the box's own walk: the label says the machine the
+	// clause names, never the empty segments around it.
+	assert.equal(
+		filter_label({ type: "machine", value: "//anna-laptop/" }),
+		"On anna-laptop",
+	)
 })
 
 // ── the groups: a choice widens, a condition narrows ─────────────────────

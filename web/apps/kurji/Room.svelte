@@ -56,7 +56,7 @@
 	import { drop_id } from "@stores/media";
 	import { bytes_to_pretty } from "@utils/utils";
 	import { AR_MIN, AR_MAX, poster_q } from "@utils/media";
-	import { uploaded_ids } from "@utils/uploads";
+	import { fence_line, uploaded_ids } from "@utils/uploads";
 	import {
 		actions,
 		db,
@@ -506,8 +506,16 @@
 		try {
 			const result = await fence_view(v.id, { [verb]: [mid] });
 			landed = true;
-			for (const why of fence_refusals(result))
-				notifications.add({ value: why, timeout: 6000 });
+			// One folded sentence, not one toast per id: `do_fence`'s verbs are
+			// `in` and `out` (the rail's buttons, `take_out`), so the act reads
+			// in the room's own words — and a landed majority is never buried
+			// under a pile of refusals.
+			const folded = fence_line(
+				1,
+				fence_refusals(result),
+				verb === "out" ? "be taken out of this view" : "be put in this view",
+			);
+			if (folded) notifications.add({ value: folded, timeout: 6000 });
 		} catch (e) {
 			notifications.add({ value: refusal_line("Couldn't change the fence", e), timeout: 6000 });
 		}
@@ -1034,8 +1042,8 @@
 	 *   ingest run card leaves it alone (`ingest.js`'s `is_own_drop`,
 	 *   `docs/ingest_status.md` §4 — one arrival, one voice);
 	 * - the ids that landed fence into this view in **one** call — the door
-	 *   takes a list, and one sentence comes back per id that couldn't be
-	 *   made true, never a silent no-op;
+	 *   takes a list, and its refusals fold into **one** sentence (`fence_line`)
+	 *   that names a landed majority against the whole, never a silent no-op;
 	 * - a drop-in is a told (`docs/kurji.md`, “the fence”), so the marks are
 	 *   re-read: the sweep holds the file through the question's own marks,
 	 *   and the pull that carries the new facts may have read them before
@@ -1060,16 +1068,16 @@
 				timeout: 6000,
 			});
 		}
-		// The fence door answers 200 even on a refusal — one sentence per id
-		// that couldn't be made true.
+		// The fence door answers 200 even on a refusal — the refused ids fold
+		// into one sentence that still says what landed.
 		const ids = uploaded_ids(results);
 		let landed = false;
 		if (v && ids.length) {
 			try {
 				const result = await fence_view(v.id, { in: ids });
 				landed = true;
-				for (const why of fence_refusals(result))
-					notifications.add({ value: why, timeout: 6000 });
+				const folded = fence_line(ids.length, fence_refusals(result));
+				if (folded) notifications.add({ value: folded, timeout: 6000 });
 			} catch (e) {
 				notifications.add({
 					value: refusal_line("Couldn't drop those files into this view", e),

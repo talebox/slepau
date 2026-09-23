@@ -9,6 +9,13 @@
 //! the two numbers and the wall clock they rode in on, which is the
 //! prune's clock and nothing else's.
 //!
+//! **The callers that can say announce it the same way.** The daemon's
+//! CLI stamps every call of its run (`client/src/batch.rs`), and the
+//! browser's own drop stamps every file of its batch
+//! (`web/common/stores/media.ts`); both reach this map through
+//! `crate::ingest::note_plan`. A mount's write-through, a single-file
+//! `post` and any caller that cannot say announce nothing at all.
+//!
 //! **Where it lives.** The box keeps a run nowhere but `arrival.batch`
 //! on its records — there is no run table, and minting one for two
 //! optional numbers would be a table, a row type, an import count and a

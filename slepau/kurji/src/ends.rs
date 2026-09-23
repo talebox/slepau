@@ -1296,6 +1296,14 @@ impl Drop for TempGuard {
 
 /// Body arrives, we write to disk and return id
 ///
+/// A browser's own drop announces its batch's plan on every file it sends
+/// (`X-Batch-Files`/`X-Batch-Bytes` beside `X-Batch`,
+/// `web/common/stores/media.ts`), and this door keeps it with the run
+/// exactly the way the four ingest doors do
+/// ([`crate::ingest::note_plan`]): first sight wins, absence stays
+/// absence. A single-file `post` carries no `X-Batch`, so it is not a run
+/// and has no plan.
+///
 /// Conversion happens after.
 pub async fn media_post(
 	State(db): State<LockedAtomic<DB>>,
@@ -1320,6 +1328,12 @@ pub async fn media_post(
 			"Public isn't allowed to upload.".to_string(),
 		));
 	}
+
+	// The drop's own plan, when its headers carried one — after the auth
+	// check, like every ingest door's (`crate::ingest::note_plan`), and
+	// before any record exists, so a batch with nothing to land still
+	// leaves only an entry the prune forgets.
+	crate::ingest::note_plan(&db, &headers);
 
 	let path = std::path::Path::new(MEDIA_FOLDER.as_str());
 	if !path.exists() {
@@ -2183,6 +2197,100 @@ mod tests {
 		assert!(
 			!blobs::legacy_path(media.id).exists(),
 			"nothing lands flat anymore"
+		);
+	}
+
+	/// The drop's own plan: the browser announces its batch's whole on every
+	/// file it sends (`X-Batch-Files`/`X-Batch-Bytes` beside `X-Batch`,
+	/// `web/common/stores/media.ts`), and the drop door keeps it with the run
+	/// exactly the way the four ingest doors do ([`crate::ingest::note_plan`])
+	/// — first sight wins, absence stays absence. A drop's run row then draws
+	/// `files / plan_files` like a daemon run's; a drop that cannot say keeps
+	/// no denominator, never a zero (owner's report, 2026-09-23: the card
+	/// read `0 / 2` for three files).
+	#[tokio::test]
+	async fn a_drop_keeps_the_plan_its_headers_announced() {
+		crate::test_env::init();
+		crate::test_env::log_db();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let (tx_resource, _rx) =
+			tokio::sync::broadcast::channel::<common::socket::ResourceMessage>(4);
+
+		// The drop's whole rides every one of its files; one of them lands here
+		let mut headers = HeaderMap::new();
+		headers.insert("x-batch", "drop_t7_plan01".parse().unwrap());
+		headers.insert("x-batch-files", "3".parse().unwrap());
+		headers.insert("x-batch-bytes", "30".parse().unwrap());
+		let posted = media_post(
+			State(db.clone()),
+			State(tx_resource.clone()),
+			State(None),
+			Extension(user("drop_planner")),
+			test_ip(),
+			headers,
+			Body::from(b"planned bytes".to_vec()),
+		)
+		.await;
+		assert!(posted.is_ok(), "the upload should be accepted");
+
+		// A second drop whose caller could not say: a run, with no numbers
+		let mut headers = HeaderMap::new();
+		headers.insert("x-batch", "drop_t7_plan02".parse().unwrap());
+		let posted = media_post(
+			State(db.clone()),
+			State(tx_resource.clone()),
+			State(None),
+			Extension(user("drop_planner")),
+			test_ip(),
+			headers,
+			Body::from(b"unannounced bytes".to_vec()),
+		)
+		.await;
+		assert!(posted.is_ok(), "the upload should be accepted");
+
+		// …and a third whose numbers were zero: not a plan either
+		let mut headers = HeaderMap::new();
+		headers.insert("x-batch", "drop_t7_plan03".parse().unwrap());
+		headers.insert("x-batch-files", "0".parse().unwrap());
+		headers.insert("x-batch-bytes", "0".parse().unwrap());
+		let posted = media_post(
+			State(db.clone()),
+			State(tx_resource),
+			State(None),
+			Extension(user("drop_planner")),
+			test_ip(),
+			headers,
+			Body::from(b"zero bytes".to_vec()),
+		)
+		.await;
+		assert!(posted.is_ok(), "the upload should be accepted");
+
+		let page = db.rlock().facts_mine_page("drop_planner", None, 50);
+		let runs = page.runs.expect("page one carries the runs");
+		let planned = runs
+			.iter()
+			.find(|r| r.run == "drop_t7_plan01")
+			.expect("the announced drop is a run");
+		assert_eq!(
+			(planned.plan_files, planned.plan_bytes),
+			(Some(3), Some(30)),
+			"the drop's plan rides the run row"
+		);
+		let mute = runs
+			.iter()
+			.find(|r| r.run == "drop_t7_plan02")
+			.expect("a batch with no numbers is still a run");
+		assert!(
+			mute.plan_files.is_none() && mute.plan_bytes.is_none(),
+			"a caller that could not say keeps no denominator"
+		);
+		let zero = runs
+			.iter()
+			.find(|r| r.run == "drop_t7_plan03")
+			.expect("a zero-headed batch is still a run");
+		assert!(
+			zero.plan_files.is_none() && zero.plan_bytes.is_none(),
+			"a zero plan is not a plan — never a made-up denominator"
 		);
 	}
 

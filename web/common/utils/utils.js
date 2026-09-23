@@ -216,10 +216,17 @@ export function login() {
 
 const UPLOADS = {}
 /**
+ * Upload a batch of files, one at a time.
+ *
+ * The batch's whole is known when its queue opens: `total` is stamped on
+ * **every** `status_callback` payload — the initial one, each per-file
+ * progress report, the success and the failure — so a lane drawing
+ * `{done, left, failed}` can put the count against the batch's own whole
+ * instead of a sum that shrinks while a file is in flight.
  *
  * @param {*} files The file glob array
  * @param {*} upload_callback Callback (file) => Promise
- * @param {*} status_callback Gets {result (from Promise), done, left}
+ * @param {*} status_callback Gets {result (from Promise), done, left, total}
  * @param {*} done_callback Gets array of results [data,data]
  * @param {*} key
  */
@@ -241,21 +248,28 @@ export async function batch_upload(
 		return
 	}
 
+	// The batch's whole, known when its queue opens. Every event below carries
+	// it, so a lane's denominator never shrinks while a file is in flight
+	// (`uploads.js`'s `upload_row`).
+	const total = store.queue.length
+
 	status_callback({
 		result: undefined,
 		done: store.done.length,
 		left: store.queue.length,
+		total,
 	})
 	while (store.queue.length) {
 		const file = store.queue.splice(0, 1)[0]
 		try {
 			// upload_callback may report per-file progress via the second argument
-			let result = await upload_callback(file, (loaded, total) =>
+			let result = await upload_callback(file, (loaded, file_total) =>
 				status_callback({
 					result: undefined,
 					done: store.done.length,
 					left: store.queue.length,
-					progress: { loaded, total },
+					total,
+					progress: { loaded, total: file_total },
 				})
 			)
 			store.done.push(result)
@@ -263,6 +277,7 @@ export async function batch_upload(
 				result,
 				done: store.done.length,
 				left: store.queue.length,
+				total,
 			})
 		} catch (err) {
 			store.failed.push(err?.toString?.() ?? "Unknown error")
@@ -270,6 +285,7 @@ export async function batch_upload(
 				result: undefined,
 				done: store.done.length,
 				left: store.queue.length,
+				total,
 				failed: store.failed.length,
 			})
 		}

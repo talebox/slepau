@@ -1172,7 +1172,7 @@ pub async fn media_patch(
 		.or(media_patch.tier.map(|kind| kind == TierKind::Curated));
 	if let Some(counted) = counted {
 		db.wlock()
-			.put_on_the_counter(id, counted)
+			.put_on_the_counter(id, counted, &user_claims.user)
 			.map_err(IntoResponse::into_response)?;
 	}
 
@@ -1185,6 +1185,7 @@ pub async fn media_patch(
 			media_patch.name.map(|v| sanitize_filename(&v)),
 			media_patch.shared,
 			taken,
+			&user_claims.user,
 		)
 		.map_err(IntoResponse::into_response)?;
 	// The rows are durable already; this wakes the debounced seal
@@ -1491,7 +1492,13 @@ pub async fn media_post(
 		// the journal see it too.
 		let filled_name = if !name.is_empty() && existing.rlock().name.is_empty() {
 			db.wlock()
-				.patch(existing_id, Some(name.clone()), None, None)
+				.patch(
+					existing_id,
+					Some(name.clone()),
+					None,
+					None,
+					&user_claims.user,
+				)
 				.is_ok()
 		} else {
 			false

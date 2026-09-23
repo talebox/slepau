@@ -212,9 +212,10 @@ mod tests {
 		let a_to_b = union(&a.spine().unwrap(), &b.spine().unwrap());
 		b.absorb_facts(&a_to_b).unwrap();
 
-		a.patch(id, Some("anna's later".into()), None, None)
+		a.patch(id, Some("anna's later".into()), None, None, "anna")
 			.unwrap();
-		b.patch(id, Some("bob's".into()), None, None).unwrap();
+		b.patch(id, Some("bob's".into()), None, None, "bob")
+			.unwrap();
 		let a_to_b = union(&a.spine().unwrap(), &b.spine().unwrap());
 		let b_to_a = union(&b.spine().unwrap(), &a.spine().unwrap());
 		a.absorb_facts(&b_to_a).unwrap();

@@ -17,6 +17,17 @@
 //! | views | `ViewSet` whole, `ViewDel` a tombstone |
 //! | the tree | one register per entry id and one per slot `(parent, name)`, written by each op in `(counter, author, op_id)` order |
 //!
+//! **A field write is authored by the person it belongs to.** A record's
+//! birth (`MediaAdd`) and every later field write — a rename, a share, a
+//! date, a `CounterSet` — commit under the person, so they share one
+//! counter stream and the rule below (`write.order > exist`) compares
+//! that person's order against itself. `(counter, author, op_id)` is a
+//! *total* order over the whole set, but a clock only within an author's
+//! stream: a write authored by the service (`""` — where the naming lane
+//! used to put its patches, fixed 2026-09-23) set against a person's
+//! birth says nothing about which came first. One stream per record is
+//! what makes the comparison mean what the rule says.
+//!
 //! **Why not [`DB::apply`](super::DB::apply)**: that is the replay reader
 //! — it walks ops in the writer's own order and maintains derived indexes
 //! along the way, and it panics on states a set can present (an
@@ -160,6 +171,29 @@ impl Witness {
 			&& self.views.is_empty()
 			&& self.entries.is_empty()
 			&& self.slots.is_empty()
+	}
+
+	/// The order of one record's newest existence fact as `(counter,
+	/// author)` — what [`super::DB::repair_dropped_names`] needs to mint a
+	/// name fact that beats it. `None` for a record no existence fact has
+	/// reached (a field write with no birth yet).
+	pub(crate) fn exist_of(&self, id: MediaId) -> Option<(u64, &str)> {
+		self
+			.records
+			.get(&id)
+			.and_then(|held| held.exist.as_ref())
+			.map(|order| (order.counter, order.author.as_str()))
+	}
+
+	/// The order of one record's newest `name` write as `(counter,
+	/// author)` — the standing write a repair has to out-sort to restate
+	/// the name the rows hold. `None` when no patch has named the record.
+	pub(crate) fn name_of(&self, id: MediaId) -> Option<(u64, &str)> {
+		self
+			.records
+			.get(&id)
+			.and_then(|held| held.fields.name.as_ref())
+			.map(|write| (write.order.counter, write.order.author.as_str()))
 	}
 }
 
@@ -1111,6 +1145,41 @@ mod tests {
 			patch("bob", 1, 7, Some("too late")),
 		]);
 		assert!(folded.media.is_empty());
+	}
+
+	/// **An old rename does not revive on a re-added record** — the reason
+	/// `write.order > exist` exists, and the reason a rename must be
+	/// authored by the record's own person: one stream, and the rule
+	/// compares that person's order against itself. Birth (1), rename (2),
+	/// tombstone (3), re-add (4): the rename is below the re-add and loses;
+	/// the re-add states the record whole.
+	#[test]
+	fn an_old_rename_does_not_revive_on_a_readded_record() {
+		let folded = fold_kurji(&[
+			added("anna", 1, 7, "anna", "original"),
+			patch("anna", 2, 7, Some("renamed")),
+			fact("anna", 3, Op::MediaDel { id: 7.into() }),
+			added("anna", 4, 7, "anna", "back"),
+		]);
+		assert_eq!(folded.media.len(), 1);
+		assert_eq!(
+			folded.media[0].name, "back",
+			"the old rename must not revive"
+		);
+	}
+
+	/// **A rename after a re-add lands** — the same rule read the other
+	/// way: above the re-add in the record's own stream, the person's newest
+	/// word stands.
+	#[test]
+	fn a_rename_after_a_readd_lands() {
+		let folded = fold_kurji(&[
+			added("anna", 1, 7, "anna", "original"),
+			fact("anna", 2, Op::MediaDel { id: 7.into() }),
+			added("anna", 3, 7, "anna", "back"),
+			patch("anna", 4, 7, Some("renamed")),
+		]);
+		assert_eq!(folded.media[0].name, "renamed");
 	}
 
 	/// Claims are LWW per `(service, referrer)`; a losing statement never

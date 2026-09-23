@@ -883,7 +883,9 @@ impl DB {
 			let existing_id = existing.rlock().id;
 			// An empty name fills from the newcomer, as the doors' fast path does
 			if !media.name.is_empty() && existing.rlock().name.is_empty() {
-				self.patch(existing_id, Some(media.name), None, None).ok();
+				self
+					.patch(existing_id, Some(media.name), None, None, &owner)
+					.ok();
 			}
 			return self.own(existing, owner);
 		}
@@ -940,10 +942,17 @@ impl DB {
 	/// whose owner's question didn't answer for it kept showing up. The
 	/// fence is the person's hand-corrections to a question; the counter
 	/// flag is the record's, and it is the flag a view reads.
+	///
+	/// `actor` is the person whose hand flips it: `CounterSet` is a field
+	/// write like a rename, and a field write is authored by the person it
+	/// belongs to (see [`super::fold`] — one counter stream per record is
+	/// what makes the fold's `write.order > exist` comparison the person's
+	/// own order).
 	pub fn put_on_the_counter(
 		&mut self,
 		id: MediaId,
 		counted: bool,
+		actor: &str,
 	) -> Result<(), DbError> {
 		let media = self.get(id).ok_or(DbError::NotFound)?;
 		if media.rlock().counted == counted {
@@ -954,7 +963,7 @@ impl DB {
 		if self.spine.is_some() {
 			let mut rows = Rows::default();
 			rows.records_put.push(media.rlock().clone());
-			self.spine_commit(rows, vec![op], "", true);
+			self.spine_commit(rows, vec![op], actor, true);
 		}
 		Ok(())
 	}
@@ -978,14 +987,21 @@ impl DB {
 	/// puts the record back on the ladder (capture metadata, the name,
 	/// else undated). A rename alone re-runs the name rung on a record
 	/// that is undated or name-dated — never over an EXIF or told date.
+	///
+	/// `actor` is the person whose patch it is — the uploader, the namer,
+	/// the hand that set the date — and is the fact's author. A field write
+	/// belongs to the person it is about (see [`super::fold`]): authored
+	/// under them, the patch and the record's birth share one counter
+	/// stream, and the fold's per-field race means what it says.
 	pub fn patch(
 		&mut self,
 		id: MediaId,
 		name: Option<String>,
 		shared: Option<bool>,
 		taken: Option<Option<Taken>>,
+		actor: &str,
 	) -> Result<Media, DbError> {
-		self.patch_with(id, name, shared, taken, true)
+		self.patch_with(id, name, shared, taken, true, actor)
 	}
 
 	/// [`DB::patch`] with the durability named — the batch lane's spelling,
@@ -1003,6 +1019,7 @@ impl DB {
 		shared: Option<bool>,
 		taken: Option<Option<Taken>>,
 		durable: bool,
+		actor: &str,
 	) -> Result<Media, DbError> {
 		let media = self.get(id).ok_or(DbError::NotFound)?;
 		// **The whole outcome is decided before anything moves** (docs/
@@ -1091,12 +1108,12 @@ impl DB {
 		// shows the old name rather than a rename that only ever
 		// existed in RAM until the next reboot silently undid it.
 		if durable {
-			if let Err(e) = self.commit_acked(rows, vec![op], "") {
+			if let Err(e) = self.commit_acked(rows, vec![op], actor) {
 				self.apply(&undo);
 				return Err(e);
 			}
 		} else {
-			self.spine_commit(rows, vec![op], "", false);
+			self.spine_commit(rows, vec![op], actor, false);
 		}
 		Ok(snapshot)
 	}
@@ -2484,6 +2501,153 @@ impl DB {
 			}
 		}
 	}
+
+	/// **The names the fold drops, restated as the person's own** — the
+	/// one-time repair for the accidentally two-streamed naming lane
+	/// (2026-09-23; [`DB::patch`] and `docs/family_services.md`, kurji,
+	/// "one counter stream per record").
+	///
+	/// Before the fix a name patch was committed under the service (`""`),
+	/// whose counter stream is not the record's: the fold's per-field race
+	/// (`write.order > exist`, [`super::fold`]) dropped names that arrived
+	/// *after* the birth but sort below it. The rows are written on arrival
+	/// and still show the name, so nothing is lost today — but a refold, an
+	/// export or a union materializes the fold and would erase it.
+	///
+	/// This walks the fold and the rows once: where the fold names a record
+	/// differently from its row, the row is what the person saw, so the
+	/// row's name is restated as a new `MediaPatch` under an owner whose
+	/// stream out-sorts both the record's existence fact and the standing
+	/// name write — the person's own stream, which is what the fold's
+	/// comparison means. The patch carries the row's date too, when it has
+	/// one: the naming lane's own patch stated the name rung's date beside
+	/// the name, and a refold that dropped one would drop the other. The
+	/// restated facts never touch `shared` or `counted`; those rows stay
+	/// exactly as they are.
+	///
+	/// **Idempotent**: the new fact is above everything that raced it, so
+	/// the next fold names the record as the row does, and the next run of
+	/// this finds nothing to restate. A name no owner's stream can lift —
+	/// an old service write longer than every owner's run — is left to the
+	/// fold's answer and named in one warning: minting a fact that loses
+	/// would grow the log on every boot. **Gated on the service author**:
+	/// no fact authored `""` (the surviving log and the trim's dropped
+	/// marks both count) means no name can have been dropped by the
+	/// two-stream comparison, so a box born after the fix never folds here.
+	/// Answers how many names were restated.
+	pub fn repair_dropped_names(&mut self) -> usize {
+		let Some(spine) = self.spine.clone() else {
+			return 0;
+		};
+		let marks = spine.marks();
+		// The service author is the bug's signature: only a fact authored
+		// `""` could have raced a person's birth across streams. `marks`
+		// carries the trimmed authors too, so a trimmed prefix still counts.
+		if marks.get("") == 0 {
+			return 0;
+		}
+		let data = spine.fold();
+		// One commit per author, its ops numbered consecutively from the
+		// author's next counter — so a record's place in the batch is the
+		// counter its fact will get. Order by the ceiling that fact has to
+		// clear: the standing name write and the existence fact.
+		let mut by_actor: BTreeMap<String, Vec<(u64, MediaId, String, Option<Taken>)>> =
+			BTreeMap::new();
+		for folded in &data.media {
+			let Some(live) = self.get(folded.id) else {
+				continue;
+			};
+			let (live_name, live_taken) = {
+				let m = live.rlock();
+				(m.name.clone(), m.taken)
+			};
+			if live_name.is_empty() || live_name == folded.name {
+				continue;
+			}
+			let Some((exist_counter, exist_author)) = data
+				.witness
+				.exist_of(folded.id)
+				.map(|(counter, author)| (counter, author.to_owned()))
+			else {
+				continue;
+			};
+			let name_counter = data
+				.witness
+				.name_of(folded.id)
+				.map(|(counter, _)| counter)
+				.unwrap_or(0);
+			let owners = self.owners_of(folded.id);
+			// The person the record's existence fact is authored by, when
+			// they still own it — the birth's own stream, guaranteed above
+			// the birth. Otherwise the owner whose stream is longest, which
+			// is the closest this repair can come to the same thing.
+			let actor = if owners.iter().any(|owner| owner == &exist_author) {
+				exist_author.clone()
+			} else {
+				let Some(actor) = owners
+					.iter()
+					.max_by_key(|owner| (marks.get(owner), (*owner).clone()))
+				else {
+					continue;
+				};
+				actor.clone()
+			};
+			by_actor.entry(actor).or_default().push((
+				exist_counter.max(name_counter),
+				folded.id,
+				live_name,
+				live_taken,
+			));
+		}
+		let mut restated = 0;
+		let mut left = 0usize;
+		let mut left_first: Option<MediaId> = None;
+		for (actor, mut names) in by_actor {
+			names.sort_by_key(|(ceiling, id, _, _)| (*ceiling, *id));
+			let total = names.len();
+			let mut counter = marks.get(&actor);
+			let mut ops: Vec<Op> = Vec::new();
+			for (done, (ceiling, id, name, taken)) in names.into_iter().enumerate() {
+				let next = counter + 1;
+				if next <= ceiling {
+					// Sorted ascending: every later ceiling is at least this
+					// one, so nothing left can be lifted either.
+					left += total - done;
+					left_first.get_or_insert(id);
+					break;
+				}
+				counter = next;
+				ops.push(Op::MediaPatch {
+					id,
+					name: Some(name),
+					shared: None,
+					// The naming lane's patch stated the name rung's date
+					// beside the name; leaving it behind would let the same
+					// refold drop the timeline's dates. `None` for a row with
+					// no date says nothing, and never clears one.
+					taken: taken.map(Some),
+					pool: None,
+				});
+			}
+			if ops.is_empty() {
+				continue;
+			}
+			restated += ops.len();
+			// Rows stay as they are: the rows already say this, and it is
+			// the log that has to catch up.
+			self.spine_commit(Rows::default(), ops, &actor, true);
+		}
+		if restated > 0 {
+			info!("Re-stated {restated} name(s) the old naming lane would have folded away.");
+		}
+		if let Some(first) = left_first {
+			log::warn!(
+				"{left} name(s) the fold drops are left alone — no owner's stream can out-sort \
+				 them (first: {first})."
+			);
+		}
+		restated
+	}
 }
 
 /// One commit's ops, each with the author's next counter beside its body —
@@ -3469,7 +3633,7 @@ mod test {
 		media.counted = false;
 		let id = db.add(media, "alice".into()).rlock().id;
 
-		let refused = db.patch(id, Some("after.png".into()), Some(true), None);
+		let refused = db.patch(id, Some("after.png".into()), Some(true), None, "alice");
 		assert!(
 			matches!(refused, Err(DbError::Refused(_))),
 			"sharing an attic record is refused"
@@ -5472,7 +5636,7 @@ mod test {
 		));
 
 		let original = db.original_path(id);
-		db.put_on_the_counter(id, true).unwrap();
+		db.put_on_the_counter(id, true, "alice").unwrap();
 		assert_eq!(db.tasks_len(), 0, "promotion doesn't schedule either");
 		assert!(DB::on_the_counter(&db.get(id).unwrap().rlock()));
 		assert_eq!(db.original_path(id), original, "zero bytes moved");
@@ -5480,7 +5644,7 @@ mod test {
 		// Taking it back off the counter doesn't touch `shared` — they're
 		// independent facts now
 		db.get(id).unwrap().wlock().shared = true;
-		db.put_on_the_counter(id, false).unwrap();
+		db.put_on_the_counter(id, false, "alice").unwrap();
 		assert!(!DB::on_the_counter(&db.get(id).unwrap().rlock()));
 		assert!(
 			db.is_shared(id),

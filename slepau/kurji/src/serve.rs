@@ -298,6 +298,15 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 				if unfiled > 0 {
 					scan_db.wlock().flush_tree("");
 				}
+				// The names the fold drops (2026-09-23): the pre-fix naming
+				// lane authored its patches under the service, whose counter
+				// stream is not the record's, so names that arrived after a
+				// birth can sort below it and fold away. The rows still show
+				// them; this restates each (its date rung too) as a fact under
+				// an owner, above the record's existence fact and the standing
+				// name write. Idempotent — a second run finds the log and the
+				// rows agreeing and writes nothing.
+				scan_db.wlock().repair_dropped_names();
 				db::def::cache_sweep(&scan_db.rlock(), since);
 				// The blob store's half (MEDIA-4): blobs no record holds are
 				// counted, and collected past the history window

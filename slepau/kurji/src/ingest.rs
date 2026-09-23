@@ -331,8 +331,10 @@ async fn record_landed(
 				if !filename.is_empty() && db.get(id).is_some_and(|m| m.rlock().name.is_empty()) {
 					// Through `DB::patch`, so the spine and the journal see it too
 					// — and non-durably: this door's promise is thousands of parts
-					// and one fsync, which a durable patch per part would break
-					db.patch_with(id, Some(filename.clone()), None, None, false)
+					// and one fsync, which a durable patch per part would break.
+					// Authored by the uploader: the name is their word about the
+					// bytes, and it has to sort in their own stream.
+					db.patch_with(id, Some(filename.clone()), None, None, false, user)
 						.ok();
 				}
 				db.add_owner(id, user.to_string())
@@ -1351,7 +1353,10 @@ pub async fn tree(
 			if db.get(id).is_some_and(|m| m.rlock().name.is_empty()) {
 				// Through `DB::patch`, so the spine, the journal and the date
 				// ladder's name rung all see it — same lane as the blob doors'
-				db.patch_with(id, Some(leaf), None, None, false).ok();
+				// — and authored by the person whose tree leg named the bytes,
+				// so the name sorts in the record's own stream.
+				db.patch_with(id, Some(leaf), None, None, false, &user_claims.user)
+					.ok();
 			}
 		}
 		// One commit for the whole batch — and on a refusal too: what landed
@@ -2610,7 +2615,7 @@ mod tests {
 		);
 
 		// Promote it, ingest the same bytes again — the gallery keeps it
-		db.wlock().put_on_the_counter(id, true).unwrap();
+		db.wlock().put_on_the_counter(id, true, "first").unwrap();
 		let curated_data = data;
 		post_blobs(&db, "third", &[(&hex, None, curated_data)]).await;
 		let db = db.rlock();
@@ -2836,7 +2841,7 @@ mod tests {
 		// A second leg for the same bytes doesn't rename it, and neither
 		// does a later filing over a name a person chose
 		db.wlock()
-			.patch(id, Some("dusk.jpg".into()), None, None)
+			.patch(id, Some("dusk.jpg".into()), None, None, "bob")
 			.unwrap();
 		post_tree(
 			&db,

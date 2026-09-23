@@ -391,6 +391,27 @@ Tree: each op replayed in `(counter, author)` order; a slot
 pointing at the entry — visible, never silent loss. Re-ingest stays
 idempotent by hash, so re-delivery is a no-op.
 
+**Authorship is the clock** (2026-09-23). Every fact that writes a
+record's fields is authored by the person it belongs to — the uploader
+for `MediaAdd`, the person whose hand renames, shares or dates it for
+`MediaPatch` (the tree leg that names the bytes included), the same
+person for `CounterSet` — so a record's birth and its later fields share
+one counter stream and the fold's per-field rule (`write.order > exist`)
+compares that person's order against itself. `(counter, author, op_id)`
+is a total order over the whole fact set, but a clock only within an
+author's stream. The pre-fix tree naming lane authored its patches under
+the service (`""`), so run A's newest-first ingest (2026-09-21; 1078
+records, adds 4…2163 under `rubend`, names 1…1078 under `""`) crossed two
+streams in one comparison: a fold of its own log kept 376 of the 1078
+names. The rows were never wrong — they are written on arrival, and the
+room still shows every name — but a `refold`, an export or a union
+materializes the fold and would have erased 702. The lane is fixed, and
+`DB::repair_dropped_names`, which the boot sweep runs after the log has
+loaded, restates a differently-named record as a new `MediaPatch`
+authored by the person and sorting above its existence fact and its
+standing name write; it is idempotent, reads only rows the box already
+holds, and is gated on the presence of a `""`-authored fact.
+
 **Materialize. Migrate.** The fold writes the six tables in one
 transaction. Conservative rule, chunk's: only ids the log can speak for
 are touched; a row no fact accounts for survives. A tombstone never

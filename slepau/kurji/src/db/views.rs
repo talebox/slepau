@@ -6407,7 +6407,7 @@ mod tests {
 			"stowed before the flip"
 		);
 
-		db.put_on_the_counter(id, true).unwrap();
+		db.put_on_the_counter(id, true, "john").unwrap();
 		let view = db.get_view(starter.id, "john").unwrap();
 		assert!(view.fence.in_.is_empty(), "the flip writes no fence");
 		assert!(
@@ -6415,7 +6415,7 @@ mod tests {
 			"on the counter, in the view"
 		);
 
-		db.put_on_the_counter(id, false).unwrap();
+		db.put_on_the_counter(id, false, "john").unwrap();
 		let view = db.get_view(starter.id, "john").unwrap();
 		assert!(view.fence.out.is_empty(), "and none on the way back");
 		assert!(

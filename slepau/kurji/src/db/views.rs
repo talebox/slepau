@@ -221,10 +221,10 @@ impl Edit {
 /// and hands back the tree's own root, so the walk under it would hold
 /// **every** record the tree names, and `subtract_folders_out` would shut
 /// every one of them out. No writer mints one, and "everything" is the
-/// worse of the two wrong answers (`docs/room.md` §5's empty machine name
-/// is the same rule one level down), so the whole view is refused at the
-/// door rather than answered with a superset. A list that isn't a list is
-/// the derive's own refusal.
+/// worse of the two wrong answers (`docs/room.md` §5's machine name that
+/// names no machine is the same rule one level down), so the whole view is
+/// refused at the door rather than answered with a superset. A list that
+/// isn't a list is the derive's own refusal.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct Membership {
@@ -247,11 +247,11 @@ pub struct Membership {
 /// that names a folder. `""` and `"///"` name the tree's own root
 /// instead: [`DB::resolve_tree_path`] skips the empty segments, so the
 /// walk under it is **every** record the tree names, never none. That is
-/// the same "everything" [`Filter::Machine`]'s empty name refuses one
-/// level down, and no writer in the tree mints one — so the shape is
-/// refused rather than answered ([`db::spine::load_views`] keeps the view
-/// verbatim and never serves it). Missing the field is still no list:
-/// `#[serde(default)]` on the fields answers it here.
+/// the same "everything" [`Filter::Machine`]'s nameless spelling
+/// refuses one level down, and no writer in the tree mints one — so the
+/// shape is refused rather than answered ([`db::spine::load_views`] keeps
+/// the view verbatim and never serves it). Missing the field is still no
+/// list: `#[serde(default)]` on the fields answers it here.
 fn folder_paths<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
 where
 	D: serde::Deserializer<'de>,
@@ -314,6 +314,13 @@ pub enum Filter {
 	/// media resolves — which machine's tree these bytes arrived on, off
 	/// the `hosts/<machine>/…` path the tree already keys everything by.
 	/// A fact about how it got here, so a drop can't rewrite it.
+	///
+	/// The name is read the way every other path is: [`DB::resolve_tree_path`]
+	/// drops the empty segments, so `"//anna"`, `"/anna"` and `"anna/"`
+	/// all name the machine `anna`, and a value with a real segment after
+	/// the first (`"anna//Pictures"`) names that folder under it. A name
+	/// with no segment at all (`""`, `"//"`) is the whole `hosts/` root
+	/// instead — every machine's tree — and is refused ([`Filter::unreadable`]).
 	Machine(String),
 	/// media resolves — [`DB::on_the_counter`]'s word: `true` is the
 	/// counter (the gallery), `false` is the attic. The old counter-only
@@ -490,9 +497,11 @@ impl Filter {
 	/// honest-absent line, one sentence, in the house voice. Two reasons
 	/// are left: something in it is spelled in a language this build
 	/// doesn't speak — a newer box wrote it — or it names nothing that can
-	/// be named, an empty `machine` (`hosts/` is *every* machine's tree,
-	/// never none, so the clause is refused rather than answered
-	/// "everything"). (`Near` used to be the third; lanli answers it now.)
+	/// be named: a `machine` whose name has no segment at all (`""`,
+	/// `"//"` — the walk drops the empty ones, so `hosts/<name>` is the
+	/// whole `hosts/` root, *every* machine's tree, never none, and the
+	/// clause is refused rather than answered "everything"). (`Near` used
+	/// to be the third; lanli answers it now.)
 	///
 	/// [`DB::resolve_membership`] checks this **first**, before a single
 	/// record is looked at, so an unreadable filter can never read as
@@ -512,7 +521,7 @@ impl Filter {
 			{
 				newer()
 			},
-			Filter::Machine(name) if name.is_empty() => newer(),
+			Filter::Machine(name) if name.trim_matches('/').is_empty() => newer(),
 			// lanli resolves this one now (`POST /lanli/closest`, and the
 			// `near` clause on `/members`). What's left unreadable is a
 			// seed *kind* a newer box named — never a `Near` as such.
@@ -4030,9 +4039,9 @@ mod tests {
 
 	/// A folder path that names no folder is refused at the door — never
 	/// walked as the tree's own root (every record the tree names), and
-	/// never read as "no list". The same spellings `docs/room.md` §5's
-	/// empty machine name refuses one level down, and each is a corpus
-	/// case (`config/view_membership_vectors.json`).
+	/// never read as "no list". The same rule `docs/room.md` §5's machine
+	/// name that names no machine follows one level up, and each spelling
+	/// is a corpus case (`config/view_membership_vectors.json`).
 	#[test]
 	fn a_folder_path_that_names_no_folder_is_refused_at_the_door() {
 		for paths in [
@@ -6271,9 +6280,10 @@ mod tests {
 	///
 	/// The corpus's refused filter spellings — the ones no writer produces —
 	/// sit here too (`config/view_membership_vectors.json`): a machine naming
-	/// no machine (`hosts/` would be *every* machine's tree, never none), a
-	/// counted face that isn't the wire's bool, and a `date_range` whose
-	/// content the wire never had.
+	/// no machine (`""` or an all-slash spelling like `"//"` — the walk
+	/// drops the empty segments, so `hosts/` would be *every* machine's
+	/// tree, never none), a counted face that isn't the wire's bool, and a
+	/// `date_range` whose content the wire never had.
 	#[test]
 	fn an_unknown_value_inside_a_known_filter_is_unreadable_too() {
 		let cases = [
@@ -6283,6 +6293,8 @@ mod tests {
 			serde_json::json!({"type": "label", "value": {"name": "dog", "min": "sure"}}),
 			serde_json::json!({"type": "shelf", "value": "attic"}),
 			serde_json::json!({"type": "machine", "value": ""}),
+			serde_json::json!({"type": "machine", "value": "//"}),
+			serde_json::json!({"type": "machine", "value": "/"}),
 			serde_json::json!({"type": "counted", "value": "false"}),
 			serde_json::json!({"type": "date_range", "value": null}),
 			serde_json::json!({"type": "date_range"}),

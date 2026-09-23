@@ -45,8 +45,9 @@ opened the same wrong way and nobody had words for it.
   and a quiet motion cue, the motion being what separates *coming* from
   *won't come* — never the browser's broken-image mark with the file
   name standing in as `alt` (`docs/room.md`, "A derive is not a
-  failure"). Its current offenders are anchored in
-  `docs/ui/audit_noise.md`.
+  failure"). Its anchored offenders live in
+  `docs/ui/audit_noise.md` — all fixed as of 2026-09-26 — and its
+  load-bearing list says what the term is not a licence to strip.
 - **Scent.** Cues on an item that tell you what's behind it before
   you click — name, kind, date, lineage. **Rhythm** is scent at grid
   scale: if every cell has equal weight, the eye can only wade.

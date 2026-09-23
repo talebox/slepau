@@ -4,12 +4,14 @@
 > places where text is doing a visual's job: the evidence under
 > **Show, don't tell.** (`docs/ui/interiors.md` §The vocabulary; rule 5 of
 > `docs/ui/plan.md`). Every `path:line` was read at `bec7f143`; nothing was
-> built, run or probed, and no row is fixed here — row 1 is already in
-> flight with the grid wave, the rest wait for a later one. Rows are ordered
+> built, run or probed at the time, and no row was fixed by it — row 1 was
+> already in flight with the grid wave, the rest waited. Rows are ordered
 > by how much noise a person actually meets: a screen's first paint before a
 > state behind a scroll, a hover or a tap. A fixed row is deleted
-> (`docs/best_practices.md` §9: delete, don't archive), so this stays a
-> worklist and not a museum.
+> (`docs/best_practices.md` §9: delete, don't archive), so this was a
+> worklist and is now a record: **all twelve rows were fixed on
+> 2026-09-26** — row 1 by the grid wave, rows 2–12 by the noise wave
+> (kurji + chunk; tavla + auth + gears).
 
 ## The test
 
@@ -25,20 +27,19 @@ doing, what can I do*; reading is for when the person chooses it.
 
 ## The offenders, worst first
 
-| # | where | what it says now | the carrier that would mean it |
-|---|---|---|---|
-| 4 | `web/apps/tavla/App.svelte:700` | `The model can search the web, run commands, generate images & charts, check the weather…` — a capability list under the `h2` of every brand-new chat | Nothing (the `h2` already extends the invitation), or one faint strip of real answer shapes — an image, a chart, a weather tile — as the room's threshold |
-| 7 | `web/apps/tavla/App.svelte:632` | `Thinking: Off` / `Thinking: High` / `Thinking: Max` — the label repeated in every option of the header's one control | A three-segment effort meter as the control's face, the level as shape, the word *Thinking* said once |
-| 8 | `web/apps/auth/Desk.svelte:265` | Under `Nobody's waiting on you.`, a hint: `Boxes asking to join, and links about to lapse, land here.` | The desk's two bands drawn empty in place — the knock and the torn ticket, auth's own ceremony marks; the bold verdict stays and is the whole text |
-| 9 | `web/common/comps/gears/Rim.svelte:60` | `your story`, the tagline, etched on the gear's lower rim (twins `:66`, `:77`, `:100`) beside the family name | The bare rim: the name is the name, and the finish already carries the machine's texture. A slogan is prose cut into metal |
-| 11 | `web/apps/auth/Users.svelte:450` | `Scroll for more 👇` at the list's foot, where the fetching branch two lines up mounts a spinner (the kurji twin is fixed: `Room.svelte`'s browse foot is a soft fade now, no words) | Motion, not an instruction: the spinner the fetching branch already has, or a soft foot fade with a half-visible row |
+The table that stood here is empty on purpose: **all twelve rows were fixed on
+2026-09-26** — row 1 by the grid wave, rows 2–12 by the noise wave (kurji +
+chunk; tavla + auth + gears). A fixed row is deleted, not archived
+(`docs/best_practices.md` §9); a row that comes back is a new row with its own
+evidence. What stays below is the method and the load-bearing list — they are
+what the next audit is read against.
 
 ## Load-bearing, deliberately not listed
 
 These look wordy and are not noise; a wave that strips them breaks a promise
 the screen made. Named so the list is a test of judgment, not a licence:
 
-- **A name.** A note's title (`web/apps/chunk/comps/ChunkCard.svelte:60`), a
+- **A name.** A note's title (`web/apps/chunk/comps/ChunkCard.svelte:57`), a
   person's name in a room (`web/apps/tavla/UserMessage.svelte`'s `who` row).
 - **A date or a count the person came for.** `deleted <PassedSince/> ago`
   (`web/apps/chunk/pages/Trash.svelte:59`), vreji's story counts and backup
@@ -46,13 +47,13 @@ the screen made. Named so the list is a test of judgment, not a licence:
   (`web/apps/kurji/rail.js`'s `head_of`/`sentence_of` — with the rail closed
   it is the only statement of the narrowing).
 - **A refusal's why, and its retry.** `Couldn't load — retry`
-  (`web/apps/kurji/Media.svelte:621`), `This view is gone — it may have been
-  deleted.` (`web/apps/kurji/Room.svelte:1265`), login's
+  (`web/apps/kurji/Media.svelte:612`), `This view is gone — it may have been
+  deleted.` (`web/apps/kurji/Room.svelte:1151`), login's
   `This link doesn't work anymore…` (`web/apps/login/Invite.svelte:33`),
   `Not saved — ${reason}.` (`web/apps/chunk/pages/Edit.svelte:456`).
 - **One-time teaching at the gesture.** `Drop to add to “{view?.name}” 📥`
   (`web/apps/kurji/Room.svelte:1549`), `Drop files to attach them`
-  (`web/apps/tavla/App.svelte:725`), `This signs a note saying that box may
+  (`web/apps/tavla/App.svelte:769`), `This signs a note saying that box may
   sign. It sends nothing.` (`web/apps/auth/RootKey.svelte:83`), the install
   warning (`web/apps/talebox/Run.svelte:87`). These decay with competence or
   never fire again; deleting them deletes the scaffolding, not the noise.

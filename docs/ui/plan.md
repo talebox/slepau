@@ -55,7 +55,8 @@ everywhere:
    shape, size, position, colour, motion — and words are only for what a
    person must actually read; a label repeating what the visual already
    says is noise. `docs/ui/interiors.md` §The vocabulary owns the term,
-   `docs/ui/audit_noise.md` the current offenders.
+   `docs/ui/audit_noise.md`
+   the audited offenders (all fixed 2026-09-26) and the load-bearing list.
 
 ## The shape — shell + islands
 

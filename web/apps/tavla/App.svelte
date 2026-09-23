@@ -14,6 +14,7 @@
 	import { autoscroll } from "./lib/autoscroll.js"
 	import { autogrow } from "./lib/autogrow.js"
 	import { touch } from "./lib/env.js"
+	import { EFFORT_LEVELS, EFFORT_WORD, effort_bars, effort_said } from "./lib/effort.js"
 	import { clean, latest, step, split } from "./lib/search.js"
 	import { and_names, faces_of, mention_hint, named_room, NEW_CHAT } from "./lib/rooms.js"
 	import { in_front } from "./lib/read.js"
@@ -81,8 +82,6 @@
 		dragging = 0
 		on_files(e.dataTransfer.files)
 	}
-
-	const thinking_labels = { off: "Off", high: "High", max: "Max" }
 
 	// Narrow, the sidebar is a drawer over the chat — a takeover, so the
 	// corner gear steps aside (docs/ui/chrome.md). Wide, it is a column
@@ -619,20 +618,37 @@
 				/>
 			</div>
 			<div class="header-right">
-				<select
-					class="thinking-select"
+				<!-- The effort control: one meter, three segments, the level as
+				     shape (`docs/ui/interiors.md` §The vocabulary). A segment is a
+				     rung — clicking it fills the meter to it: none lit is off, two
+				     is high, all three is max — and the word Thinking is said once.
+				     Underneath is a real radio group, so Tab and the arrows work
+				     and the level is announced. -->
+				<div
+					class="thinking-meter"
 					class:changed={$thinking_changed}
-					value={$thinking}
-					disabled={$busy}
-					on:change={(e) => set_thinking(e.target.value)}
+					role="radiogroup"
+					aria-labelledby="thinking-label"
 					title={$current_id
 						? "Reasoning effort for this conversation, on every device. Changing it mid-chat makes the model re-read the whole conversation."
 						: "Reasoning effort new chats start at."}
 				>
-					<option value="off">Thinking: Off</option>
-					<option value="high">Thinking: High</option>
-					<option value="max">Thinking: Max</option>
-				</select>
+					<span class="meter-name" id="thinking-label">Thinking</span>
+					{#each EFFORT_LEVELS as level, n}
+						<label class="rung {level}" title={EFFORT_WORD[level]}>
+							<input
+								type="radio"
+								name="thinking-effort"
+								value={level}
+								disabled={$busy}
+								checked={$thinking === level}
+								on:change={() => set_thinking(level)}
+							/>
+							<span class="said">{effort_said(level)}</span>
+							<i class:lit={effort_bars($thinking) > n}></i>
+						</label>
+					{/each}
+				</div>
 				{#if exportable}
 					<!-- The transcript leaving the page: the file itself, and the
 					     same bytes on the clipboard. Quiet until the header is
@@ -670,7 +686,7 @@
 
 		{#if $thinking_changed}
 			<div class="thinking-notice">
-				Thinking set to <b>{thinking_labels[$thinking] ?? $thinking}</b> for this chat — the next
+				Thinking set to <b>{EFFORT_WORD[$thinking] ?? $thinking}</b> for this chat — the next
 				reply re-reads the whole conversation, so the first token will take a while.
 			</div>
 		{/if}
@@ -697,7 +713,35 @@
 							{/if}
 						{:else}
 							<h2>Ask {model} anything</h2>
-							<p>The model can search the web, run commands, generate images &amp; charts, check the weather…</p>
+							<!-- What the box can answer, drawn rather than listed: the
+							     threshold of a brand-new chat is a faint strip of the
+							     answer shapes themselves — a picture, a chart, a weather
+							     tile — not a sentence naming them
+							     (`docs/ui/interiors.md` §The vocabulary). -->
+							<div class="answer-shapes" aria-hidden="true">
+								<svg viewBox="0 0 24 24">
+									<rect x="2.5" y="4.5" width="19" height="15" rx="2" />
+									<circle cx="8.2" cy="9.6" r="1.7" />
+									<path d="M4.5 17.5l4-5 3 3.2 4-5.4 4.5 7.2" />
+								</svg>
+								<svg viewBox="0 0 24 24">
+									<path d="M3.5 19.5h17" />
+									<rect x="5.5" y="13.5" width="3" height="6" rx="1" />
+									<rect x="10.5" y="10" width="3" height="9.5" rx="1" />
+									<rect x="15.5" y="6" width="3" height="13.5" rx="1" />
+								</svg>
+								<svg viewBox="0 0 24 24">
+									<circle cx="8" cy="8" r="2.7" />
+									<path
+										d="M8 2.5v1.4M8 12.1v1.4M2.5 8h1.4M12.1 8h1.4M4.1 4.1l1 1M10.9 10.9l1 1M11.9 4.1l-1 1M5.1 10.9l-1 1"
+									/>
+									<path
+										d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"
+										stroke-width="2.1"
+										transform="translate(7.6 8.2) scale(0.66)"
+									/>
+								</svg>
+							</div>
 						{/if}
 					</div>
 				{/if}

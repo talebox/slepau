@@ -15,6 +15,12 @@
 	 *                with the soonest to lapse at the top.
 	 *   The house  — the passive roster, and the named doors into it.
 	 *
+	 * When both queues are empty the desk still draws those first two bands —
+	 * *empty*: their own marks over dashed outlines, nothing to read. The
+	 * question is still "who's waiting on me?", and with nobody at the desk
+	 * the answer is the picture of the desk itself, not a sentence about it
+	 * (docs/ui/interiors.md, "Show, don't tell").
+	 *
 	 * **No approve button here.** A signature comes with a map, an attestation
 	 * and an aftermath, and that furniture stays on its own page — the desk's
 	 * job is that you cannot miss the knock. Revoking a link *is* desk work: it
@@ -261,9 +267,30 @@
 	{#if quiet}
 		<div class="slice verdict">
 			<b>Nobody's waiting on you.</b>
-			<p class="hint">
-				Boxes asking to join, and links about to lapse, land here.
-			</p>
+			<!-- The two bands, drawn empty: each mark heads its own dashed
+			     outline, and the waiting band keeps its warning edge. The
+			     quiet desk is the shape of what it would show, wordless. -->
+			<div class="idle-bands" aria-hidden="true">
+				<div class="idle-band waiting">
+					<svg class="knock" viewBox="9 1.5 14 13" aria-hidden="true">
+						<path class="paper" d="M9 1.5h14L16 8L23 14.5H9L16 8Z" />
+						<path class="knob" d="M12.5 14.5h7L16 11.5Z" />
+					</svg>
+				</div>
+				<div class="idle-band">
+					<svg class="ticket" viewBox="0 0 32 16" aria-hidden="true">
+						<path class="trail" d="M1 5h5M2.5 8h6M1 11h4" />
+						<path
+							class="paper"
+							d="M13 3.5A1.5 1.5 0 0 1 14.5 2h16A1.5 1.5 0 0 1 32 3.5v9A1.5 1.5 0 0 1 30.5 14h-16A1.5 1.5 0 0 1 13 12.5Z"
+						/>
+						<path
+							class="flap"
+							d="M13 4l9.5 6.4L32 4v-.5A1.5 1.5 0 0 0 30.5 2h-16A1.5 1.5 0 0 0 13 3.5Z"
+						/>
+					</svg>
+				</div>
+			</div>
 		</div>
 	{/if}
 
@@ -319,6 +346,37 @@
 
 	.grow {
 		flex-grow: 1;
+	}
+	/* The quiet desk's picture of its two bands: shallow rows, dashed in the
+	   house tone, each headed by the mark its band wears. Declared here,
+	   before `.waiting`, so the waiting band's own warning edge — the rule
+	   below — keeps the left border. */
+	.idle-bands {
+		display: flex;
+		flex-flow: column;
+		gap: 0.45em;
+		margin-top: 1.2em;
+	}
+	.idle-band {
+		display: flex;
+		align-items: center;
+		padding: 0.7em 1em;
+		border: 1px dashed var(--border);
+		border-radius: 8px;
+	}
+	/* A band with no words owes its mark a little more room than a heading
+	   needs. */
+	.idle-band .knock {
+		width: 1.15em;
+		height: 1.05em;
+	}
+	.idle-band .ticket {
+		width: 2.4em;
+		height: 1.2em;
+	}
+	/* The marks are at rest, not absent: half-there, like the desk. */
+	.idle-band svg {
+		opacity: 0.5;
 	}
 	/* The knock is the one thing that must not be missable. */
 	.waiting {

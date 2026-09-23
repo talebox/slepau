@@ -11,8 +11,8 @@
 	 *     ring's own `--turn`, on the *unbounded* fraction: a machine cycle is a
 	 *     whole number of teeth, so a gear may wrap there, but a word wrapped
 	 *     per cycle would snap home mid-spin.
-	 *   - **train** — it travels, down each rack's own gutter, each rack its own
-	 *     way, at the teeth's speed (see Conveyor).
+	 *   - **train** — it travels, down its rack's gutter, at the teeth's speed
+	 *     (see Conveyor); the other rack carries no word.
 	 *
 	 * The etch is the same cut in both: the wall above, the floor, the wall
 	 * below — three copies of the word a whisker either side of each other,
@@ -72,36 +72,28 @@
 				><tspan dy={TEXT_DY}>{word}</tspan></textPath
 			>
 		</text>
-		<text font-size={sol.font} class="rim-sub" class:etched={etch}>
-			<textPath href="#rim-bottom" startOffset="50%"
-				><tspan dy={TEXT_DY}>your story</tspan></textPath
-			>
-		</text>
 	</g>
 {:else}
-	<!-- the two racks carry a word each, and they are the same word twice over:
-	     one copy travelling the rack's whole length, wrapping around the end.
-	     Here a plain `y` does carry the cut — these are not on a path, and the
-	     rotation is shared, so the offset lands in the letters' own down. -->
-	{#each [0, 1] as k}
-		<Conveyor slide={conveyor.slides[k]} D={conveyor.D} let:dy>
-			{#each etch ? [-1, 1, 0] : [0] as b}
-				<text
-					class:rim-name={!k}
-					class:rim-sub={!!k}
-					class:etched={etch}
-					class:bevel={b > 0}
-					class:wall={b < 0}
-					font-size={sol.rim.font}
-					dy={TEXT_DY}
-					transform="rotate({k ? 90 : -90} {sol.rim.x[k]} {conveyor.y0 + dy})"
-					x={sol.rim.x[k]}
-					y={conveyor.y0 + dy + b * sol.rim.font * cut - (k ? 0.2 : 0)}
-					>{k ? "your story" : word}</text
-				>
-			{/each}
-		</Conveyor>
-	{/each}
+	<!-- one rack carries the word — one copy travelling the rack's whole length,
+	     wrapping around the end — and the other is bare metal, as the ring's far
+	     rim is. Here a plain `y` does carry the cut — this is not on a path, and
+	     the rotation is fixed, so the offset lands in the letters' own down. -->
+	<Conveyor slide={conveyor.slides[0]} D={conveyor.D} let:dy>
+		{#each etch ? [-1, 1, 0] : [0] as b}
+			<text
+				class="rim-name"
+				class:etched={etch}
+				class:bevel={b > 0}
+				class:wall={b < 0}
+				font-size={sol.rim.font}
+				dy={TEXT_DY}
+				transform="rotate(-90 {sol.rim.x[0]} {conveyor.y0 + dy})"
+				x={sol.rim.x[0]}
+				y={conveyor.y0 + dy + b * sol.rim.font * cut}
+				>{word}</text
+			>
+		{/each}
+	</Conveyor>
 {/if}
 
 <style>
@@ -122,12 +114,6 @@
 	}
 	.rim-name {
 		font-weight: bold;
-	}
-	.rim-sub {
-		fill: var(--text-muted);
-	}
-	.rim-name,
-	.rim-sub {
 		letter-spacing: 0.02em; /* em, not unitless — unitless is invalid CSS */
 		word-spacing: 0.2em;
 	}
@@ -152,11 +138,11 @@
 	   Every tone here is one number off --rim-l, so the relationship survives any
 	   retune of the metal, and /web/hue turns all of them.
 
-	   Both lines take the one fill and the one weight. "your story" as muted,
-	   unbolded text was a second-class citizen at ink contrast and simply gone at
-	   etch contrast. */
-	.rim-name.etched,
-	.rim-sub.etched {
+	   The name takes the one fill and the one weight. The muted, unbolded second
+	   line the rim used to carry under it read as a second-class citizen at ink
+	   contrast and simply vanished at etch contrast; the name is the whole of the
+	   rim's type now. */
+	.rim-name.etched {
 		fill: oklch(var(--etch-floor-l) var(--etch-c) var(--rim-h));
 		font-weight: bold;
 	}

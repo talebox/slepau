@@ -51,6 +51,11 @@ everywhere:
 4. **Green is quiet, red is the only loud color.** Holds for screens
    exactly as the plan's notification table holds for pushes. A healthy
    system is one line; detail is a tap away, not a default.
+5. **Show, don't tell.** The screen says things with form — picture,
+   shape, size, position, colour, motion — and words are only for what a
+   person must actually read; a label repeating what the visual already
+   says is noise. `docs/ui/interiors.md` §The vocabulary owns the term,
+   `docs/ui/audit_noise.md` the current offenders.
 
 ## The shape — shell + islands
 

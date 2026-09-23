@@ -28,6 +28,24 @@ opened the same wrong way and nobody had words for it.
   an instrument on a verdict, a front desk on the queue.
 - **Verdict-first.** Shneiderman: overview first, zoom and filter,
   details on demand. The menu is never the headline.
+- **Show, don't tell.** A screen says things with form — the picture,
+  the shape, the size, the position, the colour, the motion, the
+  arrangement itself — and spends words only on what a person must
+  actually read: a name, a date, a sentence they asked for, a refusal's
+  reason, a number they came for, the one teaching sentence at the
+  gesture. Text as decoration, as status, as explanation, or as a label
+  repeating what the visual already says is **noise**; the fix is the
+  carrier that means it, never a better sentence. Glyphs are not
+  automatically better — a symbol nobody can read is noise in another
+  costume — so the test is whether the person *sees* the meaning without
+  reading. The aspiration is the glance: *what is this, what is it
+  doing, what can I do*, with reading saved for when the person chooses
+  it. The worked example is the owner's ruling of 2026-09-25: a grid
+  cell with no picture shows its **own** placeholder — the kind's glyph,
+  `deriving…` — never the browser's broken-image mark with the file
+  name standing in as `alt` (`docs/room.md`, "A derive is not a
+  failure"). Its current offenders are anchored in
+  `docs/ui/audit_noise.md`.
 - **Scent.** Cues on an item that tell you what's behind it before
   you click — name, kind, date, lineage. **Rhythm** is scent at grid
   scale: if every cell has equal weight, the eye can only wade.

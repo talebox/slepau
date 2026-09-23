@@ -214,7 +214,11 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
   until its picture lands. `Couldn't load — retry` is kept for the one thing
   it is for: a door whose last word was a real refusal. **A slow answer may
   never wear the failure sentence** — the same order of branches the shelf
-  learned in K4 of `docs/ui/audit_kurji.md`.
+  learned in K4 of `docs/ui/audit_kurji.md`. The principle standing over
+  this bullet is **Show, don't tell.** (`docs/ui/interiors.md` §The
+  vocabulary, the owner's ruling 2026-09-25): a cell with no picture shows
+  its own placeholder — the kind's glyph — never the browser's broken-image
+  mark with the file name standing in as `alt`.
 - **A drop is its own demand signal.** A file that arrives by hand queues the
   record's own policy rungs the moment it lands (`socket::prewarm_page` in
   `media_post`; `docs/kurji.md` seam 1's 2026-09-22 amendment), so a fresh

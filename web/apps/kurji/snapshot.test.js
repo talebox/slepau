@@ -13,6 +13,7 @@ import {
 	fold_arriving,
 	fold_facts_page,
 	fold_marks,
+	fold_now,
 	fold_places_page,
 	invalidate,
 	mark_source,
@@ -114,6 +115,29 @@ test("a box that never counts what's still crossing leaves the snap alone", () =
 	assert.equal(fold_arriving(snap, { rows: [], more: false }), snap)
 	assert.equal(fold_arriving(snap, null), snap)
 	assert.equal(snap.arriving, undefined, "no number is not zero — the box never said")
+})
+
+// ── the box's own clock ───────────────────────────────────────────────────
+
+// The page clock the run card's ages are measured against: the row's stamps
+// are the box's, so the browser's clock must never enter the subtraction
+// (`apps/kurji/ingest.js`'s `runs_news`/`quiet_line`). Like `arriving`, it
+// rides page one only — but the fold is "the page answered": whatever it
+// lands is a new snap, and a page without it leaves the snap *identical*.
+test("the box's clock folds off the page, and a page without one changes nothing", () => {
+	const before = empty()
+	const one = fold_now(before, { rows: [], more: true, now: 1758096000 })
+	assert.equal(one.now, 1758096000)
+	assert.equal(before.now, undefined, "the caller's snap is untouched")
+	assert.notEqual(one, before, "an answered page is a new snap — reactivity keys off identity")
+	assert.equal(fold_now(one, { rows: [], more: false }), one, "no field, same object, no flicker")
+	assert.equal(fold_now(one, null), one)
+	assert.equal(fold_now(one, { now: null }), one, "an explicit null is the box saying nothing")
+	assert.equal(
+		fold_now(one, { rows: [], more: false, now: 1758096060 }).now,
+		1758096060,
+		"page two carrying it again lands it — the fold is 'the page answered'",
+	)
 })
 
 // ── the pull's own state (K2) ─────────────────────────────────────────────

@@ -5,6 +5,8 @@ import { get } from "svelte/store"
 import notifications from "../../common/stores/notifications.ts"
 import {
 	batch_bytes,
+	END_PATH,
+	end_call,
 	fence_line,
 	file_bytes,
 	upload_bar,
@@ -233,6 +235,30 @@ test("nothing refused says nothing, and no asked means the refused count is the 
 		fence_line(undefined, ["That one's gone.", "The view is full.", "Third."]),
 		"3 files are on record, but this view won't hold them — That one's gone.",
 	)
+})
+
+// ── the drop's own end ────────────────────────────────────────────────────
+
+// A finished batch tells the run's own end door, so the box's run row turns
+// to `sent`/`done` without waiting out its quiet window. Best-effort by
+// construction: the call is quiet (it must not tick the chrome's gear for a
+// bookkeeping line the upload card already narrated) and keepalive (a page
+// that navigates away still delivers it). Losing it is safe — the box's
+// quiet window converges — and sending it twice is safe too.
+test("a finished drop says goodbye at the end door: its own batch, quietly", () => {
+	assert.equal(END_PATH, "/kurji/ingest/end")
+	assert.deepEqual(end_call("drop_mf3k_a1b2c3"), [
+		"/kurji/ingest/end",
+		{
+			method: "POST",
+			headers: { "X-Batch": "drop_mf3k_a1b2c3" },
+			keepalive: true,
+			quiet: true,
+		},
+	])
+	const [path, init] = end_call("")
+	assert.equal(path, END_PATH)
+	assert.deepEqual(init.headers, { "X-Batch": "" }, "an empty batch string still sends the header as sent")
 })
 
 // ── the card in the stack ─────────────────────────────────────────────────

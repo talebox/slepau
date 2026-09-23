@@ -14,7 +14,10 @@
  * batch's sum. The run card draws a box's counts and this one draws the
  * browser's own upload — both through the same two-lane shape
  * (`{frac, label}` per lane, `bar_of`'s in `apps/kurji/ingest.js`),
- * because a drop and an ingest are one wait with two voices.
+ * because a drop and an ingest are one wait with two voices. It also holds
+ * the drop's own goodbye (`end_call`) — the door a batch that finished
+ * whole knocks on, so the box's run row can turn `sent` without waiting out
+ * its quiet window.
  */
 
 /** One file's bytes, `0` when the caller couldn't say (a bare `File`
@@ -115,6 +118,23 @@ export const uploaded_line = (results = [], failed = []) =>
  * test rather than by the room's drop. */
 export const uploaded_ids = (results) =>
 	(results ?? []).map((r) => r?.id).filter((id) => id != null)
+
+/** The tiny door a finished drop says goodbye at (`docs/ingest_status.md`):
+ * the box's own run row turns to `sent` — or `done`, once the receipt has
+ * landed — instead of the card waiting out the quiet window for a run the
+ * page itself knows is over. Best-effort by construction: safe to lose (the
+ * box's quiet window converges anyway) and safe to duplicate (the door is a
+ * stamp on the run's own row). */
+export const END_PATH = "/kurji/ingest/end"
+
+/** The call that says it, as a `[path, init]` pair for `fetchE`: the run's
+ * own id in `X-Batch`, `keepalive` so a page that navigates away still
+ * delivers it, and `quiet: true` so it does not tick the chrome's save
+ * gear for a bookkeeping line the upload card already narrated. */
+export const end_call = (batch) => [
+	END_PATH,
+	{ method: "POST", headers: { "X-Batch": String(batch) }, keepalive: true, quiet: true },
+]
 
 /**
  * The one sentence a fence call owes when the door refused some of its ids

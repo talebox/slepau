@@ -5,14 +5,21 @@ import { get } from "svelte/store"
 import notifications from "../../common/stores/notifications.ts"
 import {
 	bar_of,
+	beat_wanted,
+	duration_word,
 	fold_runs,
 	is_own_drop,
 	pretty_bytes,
+	quiet_line,
+	QUIET_AFTER_SECS,
+	receipt_name,
 	run_notice,
+	run_row,
 	runs_index,
 	runs_news,
 	RUN_NEWS_SECS,
 	RUN_TIMEOUT_MS,
+	state_line,
 	title_of,
 } from "./ingest.js"
 import { count_word } from "./views.js"
@@ -64,6 +71,10 @@ test("a first page's run view folds onto the snap, canonical and whole", () => {
 			last: 1758095998,
 			plan_files: null,
 			plan_bytes: null,
+			// an old box says none of these: live until it says otherwise
+			verdict: "live",
+			seen: null,
+			receipt: null,
 		},
 		{
 			run: "takeout_a_b",
@@ -74,6 +85,9 @@ test("a first page's run view folds onto the snap, canonical and whole", () => {
 			last: null,
 			plan_files: null,
 			plan_bytes: null,
+			verdict: "live",
+			seen: null,
+			receipt: null,
 		},
 	])
 	assert.equal(before.runs, undefined, "the caller's snap is untouched")
@@ -184,6 +198,44 @@ test("a page that repeats a row is not an event; a moved number is", () => {
 	)
 })
 
+test("the box's own seen re-arms a live run's window; a stale one is no news", () => {
+	const now = 1_790_120_360
+	// records stopped crossing hours ago, but the box heard from the run 20 s
+	// before the page was folded: the verdict is live, so it is news
+	const heard = ROW({ run: "ingest_heard_x9y8z7", last: now - 9000, verdict: "live", seen: now - 20 })
+	assert.deepEqual(
+		runs_news(seen(), page(heard), now).map((r) => r.run),
+		[heard.run],
+		"a fresh seen is the box's own word that the run is still going",
+	)
+	// seen stale: the box has not heard from it inside the window
+	const stale_seen = ROW({ run: "ingest_seen_x9y8z7", last: now - 9000, verdict: "live", seen: now - RUN_NEWS_SECS - 1 })
+	// seen absent: the newest record is all the box can say, and it is old
+	const stale_last = ROW({ run: "ingest_last_x9y8z7", last: now - 9000 })
+	assert.deepEqual(runs_news(seen(), page(stale_seen, stale_last), now), [])
+	assert.deepEqual(runs_news(seen(), page(heard), null), [], "no box clock, nothing is fresh")
+	// an old box's row (no seen) is still judged by its newest record
+	const old_box = ROW({ run: "ingest_oldbox_x9y8z7", last: now - 30 })
+	assert.deepEqual(runs_news(seen(), page(old_box), now).map((r) => r.run), [old_box.run])
+})
+
+test("a verdict that turned and a seen that moved are events; the same row is not", () => {
+	const now = 1_790_120_360
+	const live = page(ROW({ verdict: "live", seen: now - 30 }))[0]
+	const before = seen(live)
+	assert.deepEqual(runs_news(before, page(live), now), [], "the box repeated its page")
+	assert.deepEqual(
+		runs_news(before, page({ ...live, verdict: "done" }), now).map((r) => r.verdict),
+		["done"],
+		"live → done is the event the card exists for",
+	)
+	assert.deepEqual(
+		runs_news(before, page({ ...live, seen: now - 29 }), now).map((r) => r.seen),
+		[now - 29],
+		"the box heard from the run again",
+	)
+})
+
 test("one event, one notice: the run's own id, replacing, 60 s after the last", () => {
 	const row = page(ROW())[0]
 	assert.equal(RUN_TIMEOUT_MS, 60_000, "the owner's clock, 2026-09-23")
@@ -206,6 +258,156 @@ test("the stack replaces by id, and hides the card 60 s after its last event", (
 })
 
 // ── the page's own drop ────────────────────────────────────────────────────
+
+// ── the row the box's verdict rides ───────────────────────────────────────
+
+test("an old box's row canonicalises to live, and its silence stays silent", () => {
+	const r = run_row(ROW())
+	assert.equal(r.verdict, "live", "no verdict is an old box: live until the box says otherwise")
+	assert.equal(r.seen, null)
+	assert.equal(r.receipt, null)
+	assert.equal(run_row(ROW({ verdict: "nonsense", seen: "junk" })).verdict, "live")
+	assert.equal(run_row(ROW({ seen: 0 })).seen, null, "zero is not a stamp")
+	assert.equal(
+		run_row(ROW({ receipt: { host: "anna" } })).receipt,
+		null,
+		"no path, no receipt — the path is its identity",
+	)
+})
+
+test("a new box's row canonicalises whole: verdict, seen and the receipt's fields", () => {
+	const hash = "ab".repeat(32)
+	const r = run_row(
+		ROW({
+			verdict: "done",
+			seen: 1758095998,
+			receipt: { host: "anna-laptop", path: "hosts/anna-laptop/.receipts/1a2b3c.txt", hash, size: 111 },
+		}),
+	)
+	assert.deepEqual([r.verdict, r.seen], ["done", 1758095998])
+	assert.deepEqual(r.receipt, {
+		host: "anna-laptop",
+		path: "hosts/anna-laptop/.receipts/1a2b3c.txt",
+		hash,
+		size: 111,
+	})
+	// host/hash unreadable are the empty word, an unreadable size is zero
+	const bare = run_row(ROW({ verdict: "sent", receipt: { path: "hosts/x/.receipts/a.txt" } }))
+	assert.deepEqual(bare.receipt, { host: "", path: "hosts/x/.receipts/a.txt", hash: "", size: 0 })
+})
+
+test("the verdict, seen and the receipt ride the fold onto the snap", () => {
+	const [r] = fold_runs(
+		{},
+		{
+			runs: [
+				ROW({
+					verdict: "done",
+					seen: 1758095998,
+					receipt: { host: "anna-laptop", path: "hosts/anna-laptop/.receipts/1a2b3c.txt", hash: "ab".repeat(32), size: 111 },
+				}),
+			],
+		},
+	).runs
+	assert.deepEqual([r.verdict, r.seen, r.receipt.size], ["done", 1758095998, 111])
+})
+
+// ── the card's line ───────────────────────────────────────────────────────
+
+test("the verdict picks the sentence: sent, done, stopped in each language", () => {
+	const row = (over) => page(ROW(over))[0]
+	assert.equal(state_line(row({ verdict: "sent" }), bytes_to_pretty), "All sent — no receipt filed.")
+	assert.equal(
+		state_line(row({ verdict: "done" }), bytes_to_pretty),
+		"Done — everything's on your node.",
+	)
+	// the stop's four shapes: both plans, files alone, bytes alone, neither
+	assert.equal(
+		state_line(
+			row({ verdict: "stopped", files: 1240, bytes: 184 * MB, plan_files: 5000, plan_bytes: 2.1 * GB }),
+			bytes_to_pretty,
+		),
+		"Stopped — 1,240 of 5,000 files (184 MB of 2.1 GB).",
+	)
+	assert.equal(
+		state_line(row({ verdict: "stopped", files: 1240, bytes: 184 * MB, plan_files: 5000 }), bytes_to_pretty),
+		"Stopped — 1,240 of 5,000 files (184 MB).",
+	)
+	assert.equal(
+		state_line(row({ verdict: "stopped", files: 126, bytes: 1 * GB, plan_bytes: 2.1 * GB }), bytes_to_pretty),
+		"Stopped — 126 files (1.0 GB of 2.1 GB).",
+	)
+	assert.equal(
+		state_line(row({ verdict: "stopped", files: 126, bytes: 1 * GB }), bytes_to_pretty),
+		"Stopped — 126 files (1.0 GB).",
+	)
+	assert.equal(state_line(row({ verdict: "live" }), bytes_to_pretty), null, "a live run says nothing: the bar is the ask")
+	assert.equal(state_line({ verdict: "weird" }, bytes_to_pretty), null, "no verdict in the room's four, no words")
+})
+
+test("a done run is done whatever crossed — the receipt and crossing never gate it", () => {
+	// the study's run A: 1,078 files, 702 still nameless, a 111 B receipt
+	const row = page(
+		ROW({
+			run: "ingest_runA_x9y8z7",
+			files: 1078,
+			crossing: 702,
+			verdict: "done",
+			seen: 1758095998,
+			receipt: {
+				host: "anna-laptop",
+				path: "hosts/anna-laptop/.receipts/1a2b3c.txt",
+				hash: "ab".repeat(32),
+				size: 111,
+			},
+		}),
+	)[0]
+	assert.equal(row.crossing, 702)
+	assert.equal(row.receipt.size, 111)
+	assert.equal(state_line(row, bytes_to_pretty), "Done — everything's on your node.")
+})
+
+test("a live card gone quiet says how long, on the box's clock", () => {
+	const now = 1_790_120_360
+	const live = (seen) => page(ROW({ verdict: "live", seen }))[0]
+	assert.equal(QUIET_AFTER_SECS, 60)
+	assert.equal(quiet_line(live(now - 240), now), "quiet for 4m")
+	assert.equal(quiet_line(live(now - 60), now), "quiet for 1m", "the boundary speaks")
+	assert.equal(quiet_line(live(now - 59), now), null, "inside the window the moving bar is the whole ask")
+	assert.equal(quiet_line(live(null), now), null, "no seen, no age")
+	assert.equal(quiet_line(live(now - 240), null), null, "no box clock, no truth")
+	for (const verdict of ["sent", "done", "stopped"])
+		assert.equal(
+			quiet_line(page(ROW({ verdict, seen: now - 240 }))[0], now),
+			null,
+			`${verdict} already has its own sentence`,
+		)
+})
+
+test("duration_word: seconds, minutes, hours — no padding, no empty minutes", () => {
+	assert.equal(duration_word(45), "45s")
+	assert.equal(duration_word(59), "59s")
+	assert.equal(duration_word(60), "1m")
+	assert.equal(duration_word(240), "4m")
+	assert.equal(duration_word(3599), "59m")
+	assert.equal(duration_word(3600), "1h")
+	assert.equal(duration_word(3720), "1h 2m")
+	assert.equal(duration_word(7200), "2h")
+})
+
+test("the slow beat is wanted while a run is live, and only then", () => {
+	assert.equal(beat_wanted(page(ROW({ verdict: "live" }))), true)
+	assert.equal(beat_wanted(page(ROW({ verdict: "live" }), ROW({ run: "r2", verdict: "done" }))), true)
+	assert.equal(beat_wanted(page(ROW({ verdict: "sent" }), ROW({ run: "r2", verdict: "stopped" }))), false)
+	assert.equal(beat_wanted([]), false)
+	assert.equal(beat_wanted(undefined), false)
+})
+
+test("the receipt's own name is the last segment of its path", () => {
+	assert.equal(receipt_name("hosts/x/.receipts/a b.txt"), "a b.txt")
+	assert.equal(receipt_name("plain.txt"), "plain.txt")
+	assert.equal(receipt_name(""), "")
+})
 
 test("the page's own drop is not narrated twice", () => {
 	const own = new Set(["drop_mf3k_a1b2c3"])

@@ -23,13 +23,54 @@
  *
  * The *diff* stays raw on purpose (`docs/notes.md`) — it is a repair tool
  * and shows the whole truth. The preview never was the metadata's to show.
+ *
+ * ## The sequence lane (2026-09-25)
+ *
+ * SSR renders one pass and cannot say *when* a door opened. The owner's
+ * report — *"why aren't we waiting for a message before we open the chunk
+ * editor (I'm getting a flash of the previous editor's contents/chunk)"* —
+ * is a sequence in time, so this file also mounts the page for the DOM (the
+ * lane `comps/field_editor.test.js` established: a `?dom` compile, a
+ * `Fake_node` document) and drives it: open A, switch to B with B's messages
+ * held back, land them one at a time and read what the screen holds at each
+ * step. The fake `db` is the same double, extended — it now keeps its live
+ * subscribers so a test can land a message late, and records the writes the
+ * field save hands it.
+ *
+ * What the measurements said (before the fix):
+ *
+ * - **The field door opened on B's *value*.** The page requests
+ *   `chunks/<id>/value` itself, and the gate was `value || view || seed`, so
+ *   the value — a message the field door does not render — opened the editor;
+ *   the *view* (what `fields_of(view)` and the field editor render) had not
+ *   arrived.
+ * - **The page's `fields` still held A's.** It is bound back from the child
+ *   (`bind:fields`) and outlived the editor that filled it; a fresh
+ *   `FieldEditor` takes it as its initial prop, over its own `seed ?? …`
+ *   default. A note switched to on a value-first answer showed A's title,
+ *   body and preview; a **create** after any other note opened on the
+ *   previous note's fields outright.
+ * - **A mounted `FieldEditor` kept its per-note state.** Its `fields`,
+ *   `base`, `typed` survive an `id` change, and with `typed` set (a switch
+ *   inside the autosave window) and a base in hand the view branch takes no
+ *   branch at all: A's words stayed under B's id — and the next save would
+ *   carry them to B.
+ *
+ * The fix these pins hold: `{#if open}` opens the field door on this note's
+ * `view` (or its create `seed`) and the raw door on this note's `value` (the
+ * seed keeps a create's instant in both — the pane shows it; it is never the
+ * textarea's text); `{#key _id}` remounts the editor subtree per note; the
+ * page-level copies (`fields`, `preview_*`, `last_sent_*`) reset with the
+ * note; and a switch flushes the field editor being left, so a save typed
+ * into A still lands on A.
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { registerHooks } from "node:module"
 import { readFileSync, existsSync } from "node:fs"
 import { compile } from "svelte/compiler"
-import { writable } from "svelte/store"
+import { writable, get } from "svelte/store"
+import { tick } from "svelte"
 
 const root = new URL("../../../", import.meta.url) // web/
 const aliases = {
@@ -56,6 +97,10 @@ const with_extension = (href) => {
 globalThis.__edit_views = new Map()
 /** Every `subscribeTo` the page made, in order — what the page asked the box for */
 globalThis.__edit_subs = []
+/** Live subscriber callbacks per resource, so a test can land a message later */
+globalThis.__edit_live = new Map()
+/** Every write the fake box was handed (`db.send_promise`) — the field save's door */
+globalThis.__edit_sends = []
 globalThis.__edit_settings = writable({
 	raw_editor: true,
 	wants_preview: true,
@@ -70,33 +115,74 @@ globalThis.__edit_phone = writable(false)
  * resource's view (no socket, no bridge), the five stores the page reads, and
  * nothing else. The store double is `data:`-shaped on purpose
  * (`field_editor.test.js`): it imports nothing, so the loader cannot stub
- * itself.
+ * itself. It serves `init_with` the way the real store does (the field
+ * editor's `views/notes` asks for `[]`) and keeps its subscribers, so
+ * `echo` below can land a message the way a socket does.
  */
 const STORE = `data:text/javascript,${encodeURIComponent(`
 const views = globalThis.__edit_views
+const live = globalThis.__edit_live
 export const db = {
-	subscribeTo(resource, options) {
+	subscribeTo(resource, options = {}) {
 		globalThis.__edit_subs.push({ resource, options })
-		return { subscribe(fn) { fn(views.get(resource)); return () => {} } }
+		return {
+			subscribe(fn) {
+				fn(views.has(resource) ? views.get(resource) : options?.init_with)
+				if (!live.has(resource)) live.set(resource, new Set())
+				live.get(resource).add(fn)
+				return () => live.get(resource)?.delete(fn)
+			},
+		}
 	},
-	send() {}, send_promise() { return Promise.resolve(["ok"]) },
-	maybe_request_views() {}, status: 0,
+	send() {},
+	// The field save's door. The call is recorded — "do A's words reach A"
+	// is not a render — and the shape is the real db's, a resource and a
+	// value.
+	send_promise(args) {
+		globalThis.__edit_sends.push(args)
+		return Promise.resolve(["ok"])
+	},
+	maybe_request_views() {}, maybe_request_update() {}, status: 0,
 }
 export const local_settings$ = globalThis.__edit_settings
 export const editing_id$ = globalThis.__edit_editing_id
 export const draft$ = globalThis.__edit_draft
 export const is_phone$ = globalThis.__edit_phone
+export const draft_answered = (id) => {
+	let draft
+	const unsubscribe = globalThis.__edit_draft.subscribe((v) => (draft = v))
+	unsubscribe()
+	if (draft && draft.id === id) globalThis.__edit_draft.set(undefined)
+}
 export const actions = { chunks: { search: () => Promise.resolve([]), new() {} } }
-export default { db, local_settings$, editing_id$, draft$, is_phone$, actions }
+export default { db, local_settings$, editing_id$, draft$, is_phone$, actions, draft_answered }
 `)}`
 
 /**
- * Every component `Edit.svelte` mounts, as an empty SSR component: the
- * preview lives in the page's own script, and the children would only drag
- * their own worlds in (kurji's store behind the media picker, the user
- * store behind the photo row).
+ * Every component `Edit.svelte` mounts that is not under test, as a stub that
+ * compiles both ways: SSR calls its static `$$render`, and the DOM lane
+ * `new`s it and reads `$$.fragment` (the berth, `Takeover`, takes that path
+ * on every open). The preview lives in the page's own script, and the
+ * children would only drag their own worlds in (kurji's store behind the
+ * media picker, the user store behind the photo row). `FieldEditor` is the
+ * one exception: the DOM lane mounts the *real* one — its contents are half
+ * of what this file is about.
  */
-const STUB_COMPONENT = `data:text/javascript,export default { $$render: () => '' }`
+const STUB_COMPONENT = `data:text/javascript,${encodeURIComponent(`
+const fragment = { c() {}, m() {}, p() {}, d() {}, i() {}, o() {} }
+export default class Stub {
+	static $$render() { return "" }
+	constructor() {
+		this.$$ = {
+			fragment,
+			ctx: [], props: {}, bound: {},
+			on_mount: [], on_destroy: [], after_update: [],
+		}
+	}
+	$destroy() {}
+	$set() {}
+}
+`)}`
 
 registerHooks({
 	resolve(spec, ctx, next) {
@@ -117,25 +203,43 @@ registerHooks({
 		if (/autosave$/.test(spec))
 			return next("data:text/javascript,export const after_rejection = () => ({})", ctx)
 		if (spec.startsWith("url:")) return next("data:text/javascript,export default ''", ctx)
-		// The one component under test; every other `.svelte` is a stub.
-		if (spec.endsWith(".svelte") && !spec.endsWith("Edit.svelte"))
-			return next(STUB_COMPONENT, ctx)
+		if (spec.endsWith(".svelte")) {
+			// The DOM lane mounts the real field editor next to the real page:
+			// its contents are the half of the editor the flash showed, and the
+			// half a per-note state leak lived in. Every other child is a stub.
+			if (spec.endsWith("FieldEditor.svelte") && ctx.parentURL?.includes("Edit.svelte?dom"))
+				return next(new URL("../comps/FieldEditor.svelte?dom", ctx.parentURL).href, ctx)
+			// The one component under test; every other `.svelte` is a stub.
+			if (!spec.endsWith("Edit.svelte")) return next(STUB_COMPONENT, ctx)
+		}
 		const aliased = alias_of(spec)
 		if (aliased) return next((with_extension(aliased.href) ?? aliased).href, ctx)
-		// A relative import with no extension (`./editor`), as a bundler reads it
-		if (spec.startsWith(".") && !/\.\w+$/.test(spec) && ctx.parentURL?.startsWith("file:")) {
-			const file = with_extension(new URL(spec, ctx.parentURL).href)
-			if (file) return next(file.href, ctx)
+		// A relative import with no extension (`./editor`), as a bundler reads
+		// it — with any query (`Edit.svelte?dom`, the DOM lane's second compile
+		// of the same component) riding along.
+		if (spec.startsWith(".") && ctx.parentURL?.startsWith("file:")) {
+			const url = new URL(spec, ctx.parentURL)
+			const query = url.search
+			url.search = ""
+			const href = /\.\w+$/.test(url.pathname) ? url.href : with_extension(url.href)?.href
+			if (href) return next(href + query, ctx)
 		}
 		return next(spec, ctx)
 	},
 	load(url, ctx, next) {
 		if (!url.startsWith("file:")) return next(url, ctx)
 		const file = new URL(url)
-		if (!file.pathname.endsWith("Edit.svelte")) return next(url, ctx)
+		if (!file.pathname.endsWith(".svelte")) return next(url, ctx)
+		// `./Edit.svelte?dom` / `./FieldEditor.svelte?dom` are the same
+		// components compiled for the DOM: the query keeps the two compiles
+		// apart in the module cache while the file resolves as itself.
+		const dom = file.searchParams.has("dom")
 		file.search = ""
 		const source = readFileSync(file, "utf8")
-		const { js } = compile(source, { filename: file.pathname, generate: "ssr" })
+		const { js } = compile(source, {
+			filename: file.pathname,
+			generate: dom ? "dom" : "ssr",
+		})
 		return { format: "module", source: js.code, shortCircuit: true }
 	},
 })
@@ -147,6 +251,255 @@ for (const [, name, value] of toml.matchAll(/^(\w+) = ['"](.*)['"]$/gm))
 	process.env[`REGEX_${name}`] ??= value
 
 const Edit = (await import("./Edit.svelte")).default
+
+/**
+ * The DOM lane's world. `svelte:window` listens on svelte/internal's
+ * `globals`, which in node is `globalThis` — so `window` has to exist before
+ * the DOM compile is imported (the component destructures `globals.window`
+ * at module evaluation) and both listeners have to answer. The preview's
+ * `use:` actions (`diagrams`, `resolve_links`) observe through a
+ * `MutationObserver`; nothing in this lane asks for a diagram or a resolvable
+ * link, so it only has to exist.
+ */
+globalThis.window = globalThis
+globalThis.addEventListener ??= () => {}
+globalThis.removeEventListener ??= () => {}
+globalThis.MutationObserver ??= class {
+	observe() {}
+	disconnect() {}
+}
+
+const Edit_dom = (await import("./Edit.svelte?dom")).default
+
+/**
+ * **A node with just enough Node in it** — the lane `comps/field_editor.test.js`
+ * established, kept here because the page is what these pins drive. `set_data`
+ * writes a text node's `data`, `set_input_value` a control's `value`, the
+ * guarded body action a textarea's `value`; `innerHTML` is where `{@html}`
+ * lands (`HtmlTag`), modelled as a text child so the pane's own words can be
+ * read back — the HTML string *is* the pane's text for these assertions.
+ */
+class Fake_node {
+	constructor(document, tag) {
+		this.ownerDocument = document
+		this.tag = tag
+		this.childNodes = []
+		this.parentNode = null
+		this.attributes = {}
+		this.listeners = new Map()
+		this.data = ""
+		this.value = ""
+		this.textContent = ""
+		this.style = {
+			_set: new Map(),
+			setProperty(name, value) {
+				this._set.set(name, value)
+			},
+			removeProperty(name) {
+				this._set.delete(name)
+			},
+		}
+		this.classList = {
+			_set: new Set(),
+			add(c) {
+				this._set.add(c)
+			},
+			remove(c) {
+				this._set.delete(c)
+			},
+			toggle(c, on) {
+				on ? this._set.add(c) : this._set.delete(c)
+			},
+			contains(c) {
+				return this._set.has(c)
+			},
+		}
+		let html = ""
+		Object.defineProperty(this, "innerHTML", {
+			configurable: true,
+			get: () => html,
+			set: (next) => {
+				html = String(next ?? "")
+				for (const child of [...this.childNodes]) this.removeChild(child)
+				if (html) this.appendChild(this.ownerDocument.createTextNode(html))
+			},
+		})
+	}
+	get nodeName() {
+		return this.tag === "#text" ? "#text" : this.tag.toUpperCase()
+	}
+	get tagName() {
+		return this.nodeName
+	}
+	appendChild(node) {
+		node.parentNode = this
+		this.childNodes.push(node)
+		return node
+	}
+	insertBefore(node, anchor) {
+		const at = anchor ? this.childNodes.indexOf(anchor) : -1
+		if (at === -1) return this.appendChild(node)
+		node.parentNode = this
+		this.childNodes.splice(at, 0, node)
+		return node
+	}
+	removeChild(node) {
+		const at = this.childNodes.indexOf(node)
+		if (at !== -1) this.childNodes.splice(at, 1)
+		node.parentNode = null
+		return node
+	}
+	getAttribute(name) {
+		return name in this.attributes ? this.attributes[name] : null
+	}
+	setAttribute(name, value) {
+		this.attributes[name] = String(value)
+	}
+	removeAttribute(name) {
+		delete this.attributes[name]
+	}
+	addEventListener(type, handler) {
+		if (!this.listeners.has(type)) this.listeners.set(type, [])
+		this.listeners.get(type).push(handler)
+	}
+	removeEventListener(type, handler) {
+		const list = this.listeners.get(type) ?? []
+		const at = list.indexOf(handler)
+		if (at !== -1) list.splice(at, 1)
+	}
+	querySelectorAll() {
+		return []
+	}
+	focus() {}
+	/** This node and everything under it, in document order */
+	nodes(out = []) {
+		out.push(this)
+		for (const child of this.childNodes) child.nodes(out)
+		return out
+	}
+	/**
+	 * **A keystroke.** The browser has put the character in the control
+	 * before the `input` event fires, and the handler reads it off `this.value`
+	 * — the field editor's title binding and its `body_input` alike.
+	 */
+	type(value) {
+		this.value = value
+		for (const handler of this.listeners.get("input") ?? [])
+			handler.call(this, { type: "input", target: this, currentTarget: this })
+	}
+}
+
+const fake_document = () => {
+	const document = {
+		head: undefined,
+		createElement: (tag) => new Fake_node(document, tag),
+		createElementNS: (ns, tag) => new Fake_node(document, tag),
+		createTextNode: (data) => {
+			const node = new Fake_node(document, "#text")
+			node.data = String(data)
+			return node
+		},
+		// `append_styles` asks the root for the sheet it already has. Nothing
+		// here has one, which is the same as a first mount every time.
+		getElementById: () => undefined,
+	}
+	document.head = new Fake_node(document, "head")
+	return document
+}
+
+/** Mount the real page over that document, and hand back the screen */
+const mount = (props = {}) => {
+	const document = fake_document()
+	globalThis.document = document
+	const target = new Fake_node(document, "body")
+	const component = new Edit_dom({ target, props })
+	return { component, target }
+}
+
+const has_class = (node, name) =>
+	String(node.attributes?.class ?? "")
+		.split(/\s+/)
+		.includes(name)
+
+/** Every text node's data under a node, in document order */
+const text_of = (node, out = []) => {
+	if (node.tag === "#text") out.push(node.data)
+	for (const child of node.childNodes) text_of(child, out)
+	return out.join("")
+}
+
+/**
+ * What the screen holds right now: whether the door is open (the page's own
+ * container), the field editor's controls, the raw textarea, and the preview
+ * pane's words. This is the "dump the rendered text at each step" the
+ * sequence pins assert on — a note's contents can only be somewhere in here.
+ */
+const shot = (target) => {
+	const nodes = target.nodes()
+	const title = nodes.find((n) => has_class(n, "title"))
+	const textarea = nodes.find((n) => n.tag === "textarea")
+	const page = nodes.find((n) => has_class(n, "page"))
+	return {
+		open: nodes.some((n) => has_class(n, "container")),
+		title: title?.value,
+		body: textarea?.value,
+		preview: page ? text_of(page) : undefined,
+	}
+}
+
+/** Nothing of the word list is anywhere on the screen (control or pane) */
+const shows_none = (screen, ...words) => {
+	const dump = JSON.stringify(screen)
+	for (const word of words) assert.ok(!dump.includes(word), `'${word}' is on screen: ${dump}`)
+}
+
+/** The box pushing a message down a live subscription — an answer arriving */
+const echo = (resource, value) => {
+	globalThis.__edit_views.set(resource, value)
+	for (const run of globalThis.__edit_live.get(resource) ?? []) run(value)
+}
+
+/** A clean world: no messages cached, no note open, no draft standing */
+const reset_world = () => {
+	globalThis.__edit_views.clear()
+	globalThis.__edit_live.clear()
+	globalThis.__edit_subs.length = 0
+	globalThis.__edit_sends.length = 0
+	globalThis.__edit_editing_id.set(undefined)
+	globalThis.__edit_draft.set(undefined)
+}
+
+/** The notes the sequence opens, and the one the create mints */
+const A = "riguh_habuf"
+const B = "nivid_barop"
+const C = "tinab_lorop"
+
+const view_of = (id, title, body) => ({
+	id,
+	props: { title, parents: [] },
+	body: `${body}\n`,
+	value_hash: `${id}-hash`,
+})
+const value_of = (id, title, body) => `# ${title}\n\n${body}\n\nid: ${id}\n`
+const VIEW_A = view_of(A, "A Title", "A body")
+const VALUE_A = value_of(A, "A Title", "A body")
+const VIEW_B = view_of(B, "B Title", "B body")
+const VALUE_B = value_of(B, "B Title", "B body")
+
+/** Open A — its view and value answered, the editor showing A's own words */
+const open_A = async (raw) => {
+	settings(raw)
+	reset_world()
+	globalThis.__edit_views.set(`chunks/${A}`, VIEW_A)
+	globalThis.__edit_views.set(`chunks/${A}/value`, VALUE_A)
+	globalThis.__edit_editing_id.set(A)
+	const mounted = mount()
+	await tick()
+	return mounted
+}
+
+/** The page's own `$draft$`, read the way the tests need it */
+const draft_now = () => get(globalThis.__edit_draft)
 
 const ID = "riguh_habuf"
 /** The note as the box holds it: the block is real, and a reader never sees it */
@@ -311,4 +664,146 @@ test("the raw door is not gated by width — a phone opens the setting it asked 
 	} finally {
 		globalThis.__edit_phone.set(false)
 	}
+})
+
+// ── the sequence: what the screen holds, step by step ────────────────────
+
+test("the field door waits for the note's own view — a switch shows nothing of the note before", async () => {
+	// The owner's flash, measured. A was open; B is switched to; the box
+	// answers B's *value* first — a message the field editor does not render at
+	// all — and before the fix the page opened the editor on the fields it
+	// still held from A: controls and preview both showed the note before.
+	const { component, target } = await open_A(false)
+	assert.equal(shot(target).title, "A Title", "A is open on A's words")
+
+	// B, with nothing answered for it yet
+	globalThis.__edit_editing_id.set(B)
+	await tick()
+	assert.equal(shot(target).open, false, "no message, no editor")
+	shows_none(shot(target), "A Title", "A body")
+
+	// B's value arrives — not the field door's message
+	echo(`chunks/${B}/value`, VALUE_B)
+	await tick()
+	assert.equal(shot(target).open, false, "a note's value is not the field editor's message")
+	shows_none(shot(target), "A Title", "A body")
+
+	// B's own view arrives: B's words, in the controls and in the pane
+	echo(`chunks/${B}`, VIEW_B)
+	await tick()
+	assert.deepEqual(shot(target), {
+		open: true,
+		title: "B Title",
+		body: "B body",
+		preview: "B Title <p>B body</p>\n",
+	})
+	component.$destroy()
+})
+
+test("the raw door waits for the note's own value — a view fills the pane, never the textarea", async () => {
+	const { component, target } = await open_A(true)
+	assert.equal(shot(target).body, VALUE_A, "the textarea is A's own value")
+
+	globalThis.__edit_editing_id.set(B)
+	await tick()
+	assert.equal(shot(target).open, false, "no value, no raw door")
+	shows_none(shot(target), "A Title", "A body")
+
+	// B's view arrives first: it is the pane's message, not the textarea's
+	echo(`chunks/${B}`, VIEW_B)
+	await tick()
+	assert.equal(shot(target).open, false, "a view is not the raw door's message")
+
+	// B's value arrives: the raw door's text, and the pane the view gave it
+	echo(`chunks/${B}/value`, VALUE_B)
+	await tick()
+	const screen = shot(target)
+	assert.equal(screen.open, true, "the value is the raw door's message")
+	assert.equal(screen.body, VALUE_B, "the textarea is B's value, whole")
+	assert.ok(screen.preview.includes("B Title"), screen.preview)
+	assert.ok(screen.preview.includes("B body"), screen.preview)
+	shows_none(screen, "A Title", "A body")
+	component.$destroy()
+})
+
+test("a create opens at once on its seed, in both doors — never on the note before", async () => {
+	const seed = { title: "C Title", body: "C body", parents: [] }
+
+	// The field door, after another note held the page: A is open, so the
+	// page's bound `fields` copy is A's — the object a fresh child took as its
+	// own before the fix, over its `seed ?? …` default.
+	const field = await open_A(false)
+	assert.equal(shot(field.target).title, "A Title")
+
+	// `store.js`'s `actions.chunks.new`: the draft names C and the editor opens
+	// on it at once — nothing at all has answered for C
+	globalThis.__edit_draft.set({ id: C, fields: seed })
+	globalThis.__edit_editing_id.set(C)
+	await tick()
+	assert.deepEqual(shot(field.target), {
+		open: true,
+		title: "C Title",
+		body: "C body",
+		preview: "C Title <p>C body</p>\n",
+	})
+
+	// The box answers with C's view: C's fields stand, and the draft retires
+	echo(`chunks/${C}`, view_of(C, "C Title", "C body"))
+	await tick()
+	assert.equal(draft_now(), undefined, "the answered draft is no draft")
+	field.component.$destroy()
+
+	// The raw door: the seed keeps the create's instant — the pane shows the
+	// writer's own words — but the textarea's text is the note's *value*, and
+	// nothing here assembles one out of fields (2026-09-25)
+	const raw = await open_A(true)
+	globalThis.__edit_draft.set({ id: C, fields: seed })
+	globalThis.__edit_editing_id.set(C)
+	await tick()
+	const screen = shot(raw.target)
+	assert.equal(screen.open, true, "a create is an instant in the raw door too")
+	assert.equal(screen.body, "", "the seed is not the textarea's text")
+	assert.ok(screen.preview.includes("C Title"), screen.preview)
+	assert.ok(screen.preview.includes("C body"), screen.preview)
+	shows_none(screen, "A Title", "A body")
+	raw.component.$destroy()
+})
+
+test("a switch mid-sentence carries none of A's words into B, and A's land in A", async () => {
+	const { component, target } = await open_A(false)
+	// B's view is already cached — the well's card asked the box for the row it
+	// drew — which is the switch the old gate never even closed on: the field
+	// editor stayed mounted and took its per-note state (`typed`, `base`, the
+	// fields) along to B.
+	globalThis.__edit_views.set(`chunks/${B}`, VIEW_B)
+	const title = target.nodes().find((n) => has_class(n, "title"))
+	title.type("A Title, typed into")
+	await tick()
+	assert.equal(shot(target).title, "A Title, typed into")
+	// The switch lands inside the half-second autosave window: no save has gone
+	// out yet — the words are only in the editor that is about to leave
+	assert.equal(globalThis.__edit_sends.length, 0, "the autosave has not fired")
+
+	globalThis.__edit_editing_id.set(B)
+	await tick()
+	assert.deepEqual(shot(target), {
+		open: true,
+		title: "B Title",
+		body: "B body",
+		preview: "B Title <p>B body</p>\n",
+	})
+	shows_none(shot(target), "A Title, typed into")
+
+	// …and the words typed into A went to A: one patch, A's fields, A's own
+	// base. Left in the mounted child, the next save would have carried them to
+	// B — a conflict copy of the wrong note at best.
+	const [send] = globalThis.__edit_sends
+	assert.equal(send?.resource, `chunks/${A}/patch`, `A's own door: ${JSON.stringify(send)}`)
+	assert.deepEqual(JSON.parse(send.value), {
+		title: "A Title, typed into",
+		body: "A body",
+		parents: [],
+		base: VIEW_A.value_hash,
+	})
+	component.$destroy()
 })

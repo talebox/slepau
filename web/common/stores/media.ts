@@ -27,8 +27,10 @@ const path_headers = (path?: string) =>
 /** One drop's own plan, beside its id — `X-Batch-Files`/`X-Batch-Bytes`,
  * the two headers `dacru` announces a run's plan with and the box reads
  * (`slepau/kurji/src/db/plans.rs`), so a browser drop's run row carries the
- * same denominator a daemon run's does. Without them, the ingest card that
- * opens after a reload drew two empty lanes for a run that had finished
+ * same denominator a daemon run's does. The file count is what the person
+ * **set out to send** — the drop's own count; content-hash dedup can land
+ * fewer records, and that asymmetry is honest. Without them, the ingest card
+ * that opens after a reload drew two empty lanes for a run that had finished
  * (owner, 2026-09-23). Zero is not a plan — the box drops it — so an
  * unreadable size leaves the card saying "so far" instead of inventing a
  * total. */
@@ -59,9 +61,11 @@ const media = {
 	// drop arriving while this one crosses gets its own card and its own
 	// queue instead of landing in this one's, and the card's two lanes are
 	// fed from this upload's own progress (`utils/uploads.js`,
-	// `comps/Upload.svelte`) — no box round trip, no new endpoint. A
-	// finished batch answers with the plain sentence the toast always said
-	// (`uploaded_line`), 10 s.
+	// `comps/Upload.svelte`) — no box round trip, no new endpoint. The count
+	// lane's denominator is the batch's announced whole (`batch_upload`'s
+	// `total`), never the `done + left + failed` sum. A finished batch
+	// answers with the plain sentence the toast always said (`uploaded_line`),
+	// 10 s.
 	post_many: (v_array: Drop[], batch = drop_id()) => {
 		const drops = Array.isArray(v_array) ? v_array.map(drop_of) : v_array
 		// What has really crossed: each file's own size, added as its

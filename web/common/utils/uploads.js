@@ -1,16 +1,19 @@
 /**
  * The upload card's own half (`common/stores/media.ts`'s `post_many`): what
  * one `batch_upload` progress event means as the bar's inputs, what a
- * finished batch says, and which of its records a saved view may fence. No
- * DOM, no store, no network — `node --test` holds all of it
- * (`uploads.test.js`), and `media.ts`/`Upload.svelte` are the thin shells
- * that use it.
+ * finished batch says, which of its records a saved view may fence, and the
+ * one sentence a refused fence owes. No DOM, no store, no network —
+ * `node --test` holds all of it (`uploads.test.js`), and
+ * `media.ts`/`Upload.svelte` are the thin shells that use it.
  *
  * The bar is the room's own language (`apps/kurji/Ingest.svelte`,
  * `docs/ingest_status.md` §4b): files on top, bytes below, each lane filling
- * left→right against its own total. The run card draws a box's counts and
- * this one draws the browser's own upload — both through the same two-lane
- * shape (`{frac, label}` per lane, `bar_of`'s in `apps/kurji/ingest.js`),
+ * left→right against its own total — the count against the batch's announced
+ * whole (`batch_upload`'s `total`, stamped on every event, because the
+ * in-flight file is in neither `done` nor `left`), the bytes against the
+ * batch's sum. The run card draws a box's counts and this one draws the
+ * browser's own upload — both through the same two-lane shape
+ * (`{frac, label}` per lane, `bar_of`'s in `apps/kurji/ingest.js`),
  * because a drop and an ingest are one wait with two voices.
  */
 
@@ -63,19 +66,22 @@ const lane = (n, plan, word) =>
  * as the card's row: `{files, plan_files, bytes, plan_bytes}` — the same
  * fields the run row wears, so the two cards draw through one bar.
  *
- * `done` is what **landed**, against the whole batch the queue is
- * holding (`done + left + failed`) — a failed file never lands, so its
- * lane honestly stops short of its end. Bytes are `landed` (the completed
- * files' own sizes, accumulated by the caller as each upload resolves)
- * plus the file in flight's `loaded`; an event that only reports a file
- * finished (no `progress`) still moves the lane. `plan` is the batch's
- * own byte total up front: `{bytes, landed}`.
+ * `done` is what **landed**, against `total` — the batch's announced whole,
+ * stamped on every event so the denominator never shrinks while a file is in
+ * flight (the queue splices the in-flight file out before awaiting it, so
+ * `done + left` is short by one exactly then). A failed file never lands,
+ * so its lane honestly stops short of its end. An absent or zero `total` is
+ * no denominator: the lane says the count alone, never a sum dressed up as a
+ * whole. Bytes are `landed` (the completed files' own sizes, accumulated by
+ * the caller as each upload resolves) plus the file in flight's `loaded`; an
+ * event that only reports a file finished (no `progress`) still moves the
+ * lane. `plan` is the batch's own byte total up front: `{bytes, landed}`.
  */
 export const upload_row = (event, plan = {}) => {
-	const { done = 0, left = 0, failed = 0, progress } = event ?? {}
+	const { done = 0, total, progress } = event ?? {}
 	return {
 		files: done,
-		plan_files: done + left + failed,
+		plan_files: Number(total) > 0 ? Number(total) : 0,
 		bytes: (Number(plan.landed) > 0 ? Number(plan.landed) : 0) + loaded_bytes(progress),
 		plan_bytes: Number(plan.bytes) > 0 ? Number(plan.bytes) : 0,
 	}
@@ -109,3 +115,32 @@ export const uploaded_line = (results = [], failed = []) =>
  * test rather than by the room's drop. */
 export const uploaded_ids = (results) =>
 	(results ?? []).map((r) => r?.id).filter((id) => id != null)
+
+/**
+ * The one sentence a fence call owes when the door refused some of its ids
+ * (`apps/kurji/views.js`'s `fence_refusals` hands over its words) — what the
+ * call asked for against what it got, never losing the fact that the rest
+ * landed.
+ *
+ * `asked` is how many ids the call named; `whys` are the door's per-id
+ * reasons, one per refused id; `what` is the act in the room's own words,
+ * reading after "couldn't" (`"be put in this view"`). Nothing refused →
+ * `null`, and the caller says nothing. A partial refusal names itself against
+ * the whole (`1 of 3 …`), so a landed majority is never buried under the
+ * refusal; when the reasons differ only the **first** is quoted — the count
+ * already says the rest are refusals too, and one reason repeated is the
+ * common case this fold exists for. All refused, in the plural, is the drop
+ * path's sentence ("on record" is true of a drop: the upload landed, the
+ * view refused it), and a one-id call takes the singular. Pure, so the
+ * wording is held by a test rather than by a toast.
+ */
+export const fence_line = (asked, whys, what = "be put in this view") => {
+	const n = (whys ?? []).length
+	if (!n) return null
+	const first = whys[0] ?? ""
+	const total = Math.max(Number(asked) || n, n)
+	if (n < total) return `${n} of ${total} files couldn't ${what} — ${first}`
+	return total === 1
+		? `That one couldn't ${what} — ${first}`
+		: `${total} files are on record, but this view won't hold them — ${first}`
+}

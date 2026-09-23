@@ -110,6 +110,16 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
   The only thing it cannot do is be deleted — `DELETE` answers the door's
   **409** sentence, shown as given if it ever reaches a screen, and the
   shelf renders no Delete control for its card.
+- **A view holds its question** (the owner's ruling, 2026-09-22):
+  exactly what the membership answers, minus the fence's `out`. Every
+  filter keeps its say — no filter is above another, and the fence least
+  of all. `fence.in` is the **record** of a drop (the told the drop
+  wrote, the sentence the person got, `unin`), never an exemption; a
+  dropped-in file is in the view because the drop made the question
+  true. A drop whose view still denies the file is answered with a
+  sentence, never a silent nothing. The grid, the head, the rail's
+  count line and the shelf's card are one set, and it is the server's
+  `resolve_view` too.
 - **Getting "everything" back** (the home view can be narrowed like any
   other, so the gestures have to exist, and they are the ordinary ones):
   tapping the **active tab's name** reloads the *stored* question

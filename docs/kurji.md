@@ -247,9 +247,9 @@ nothing breaks. They mint on a person's first touch of their views,
 the listing or a create alike.
 
 Two lines of that are precise, not loose. The middle starter is
-**added by hand** (`arrival: drop` — the tier's meaning job, and what
-`DB::ensure_starters` builds); "people" was a typo for a view nothing
-mints. And `view(everything, layout: by-date)` is the *starter*, not
+**added by hand** — `arrival: drop` **or on the counter**, the hand's
+two ways in, and what `DB::ensure_starters` builds; "people" was a typo
+for a view nothing mints. And `view(everything, layout: by-date)` is the *starter*, not
 the legacy `GET /kurji/timeline` door — both of which serve the whole
 corpus, attic included (`timeline.rs`: "a view *for the owner*, not a
 listing others see"); it is the *gallery* listing (`views/all/paged`
@@ -303,8 +303,19 @@ view first pins its first tab itself.
 forever: dropping a file in is a told that makes the filter true;
 dragging one out is a negative told (exceptions matter as much as
 additions); a filter a drop can't make true — a date range over an
-undated file — refuses with a sentence, never silently lies. The
-query is the seed; the fence is what the user grew.
+undated file — refuses with a sentence, never silently lies.
+
+**The question is the whole rule** (the owner's ruling, 2026-09-22). A
+view holds exactly what its membership answers, minus `fence.out`. No
+filter is above another — not even the fence: `fence.in_` is not an
+exemption, it is the **record** of a drop (the told behind it, the
+sentence the person got, `unin` to take it back). A dropped-in file is
+in the view because the drop made the question true, never because it
+outranks the filters. `fence.out` is the one entry that changes the
+answer: it is subtracted last, and dragging a file out works for every
+filter kind, always. Every surface that describes a view — the server's
+`resolve_view`, the mount, the room's grid, its head, the rail's count
+line, the shelf's card — counts that same set.
 
 **Built 2026-09-08 — the write-semantics table.** The parked question
 below this section used to ask which filters a drop can invert; here
@@ -338,12 +349,20 @@ it has four verbs: drop in, drag out, and the undo of each. A drop-in
 runs the table above per filter in the view's membership, writes the
 told it needs through lanli's `POST /correct` **as the person** (their
 own token, never kurji's service identity), and only then joins
-`fence.in_` — visible at once, before lanli's next pass ever folds the
-told in. A label rides across as a *label*
+`fence.in_` — the record of the drop, not a claim that outranks the
+question. The told is a fact of record *before* that commit, so the
+very next resolve — the server's, the mount's, the room's — already
+holds the file, on the question the drop made true; nothing waits on
+lanli's next extraction pass. A label rides across as a *label*
 (`POST /correct {b3s, text, label}`), not only as the sentence: the
 reader that pulls a topic out of words needs a model, and "always
 invertible" has to hold on a box that has none — otherwise the drop
-lands in the fence and no other room in the house ever agrees. The
+would be a sentence no other room in the house could find again. A
+shelf rides across as a `shelf` (`POST /correct {b3s, text, shelf}`),
+for the same reason: a shelf is a judgment lanli resolves off its own
+judgments, and words alone leave it where it was — a drop into a shelf
+view would vanish the moment the fence stopped outranking the question.
+The
 island's own word field obeys the same rule where it can: a sentence
 naming a word the box already knows is sent structured — no model,
 nothing to sharpen — and a sentence naming nothing the box holds stays
@@ -1134,8 +1153,10 @@ both in `slepau/lanli/src/pass.rs`:
    (`views::fake_lanli`) was built for this gate.
 3. **The fence — built 2026-09-08.** Drop-in/drag-out as tolds,
    refusals with a sentence, the honesty line. `DB::resolve_view`
-   folds the fence on top of `DB::resolve_membership` so a mount and a
-   web listing can never disagree; `DB::fence_plan`/`DB::fence_commit`
+   answers `DB::resolve_membership` minus `fence.out` (the 2026-09-22
+   ruling below — before it, `fence.in_` was folded on top), so a
+   mount and a web listing can never disagree;
+   `DB::fence_plan`/`DB::fence_commit`
    are the verbs (`DB::fence_view` is the both-in-one wrapper the
    in-crate callers still use), `DB::view_edge` the honesty line
    (`slepau/kurji/src/db/views.rs`).
@@ -1162,6 +1183,21 @@ both in `slepau/lanli/src/pass.rs`:
    `a_stale_fence_plan_refuses_instead_of_applying`,
    `a_refused_commit_unsays_its_tolds`,
    `fence_ids_that_arent_yours_dont_land`.
+   **Ruled 2026-09-22 — the question is the whole rule.** The owner,
+   on a view whose fence held 23 hand-added ids and whose draft
+   question matched nothing: *"ALL the filters interact with one
+   another (one isn't higher than the other)."* `DB::resolve_view` no
+   longer unions `fence.in_` over the membership — it is
+   `resolve_membership` minus `fence.out`, full stop — and the web
+   room's local sweep does the same. `fence.in_` stays the record of a
+   drop (the told, the sentence, `unin`), and the two writers that had
+   used it as membership retire: `put_on_the_counter`'s mirror and
+   `migrate_hand_promotions`' fold. The "added by hand" starter's
+   question now says what the hand's two ways in are — `arrival: drop`
+   **or on the counter** — so a promotion shows up because the question
+   holds it, not because the fence outvoted the filters. A drop-in
+   whose question still denies the file is answered honestly: the told
+   is recorded, and `added`/`refused` say the question doesn't hold it.
 4. **The mount contract — built 2026-09-08.** `tree/` door retires
    into the root; views render under `kurji/`; the single-view
    collapse with both forms resolving. Gate: a fresh mount lists

@@ -632,9 +632,19 @@
 		<h3>
 			<i class="sdot" />People
 			<small>{strip.people.legend}</small>
-			<button class="fold" class:up={open.people} on:click={() => flip("people")}
-				>{open.people ? "fold" : "open"}</button
+			<button
+				class="fold"
+				class:up={open.people}
+				aria-expanded={open.people}
+				aria-label="People"
+				on:click={() => flip("people")}
 			>
+				<svg class="chev" aria-hidden="true" fill="currentColor" viewBox="0 0 16 16">
+					<path
+						d="M4.646 6.146a.5.5 0 0 1 .708 0L8 8.793l2.646-2.647a.5.5 0 0 1 .708.708l-3 3a.5.5 0 0 1-.708 0l-3-3a.5.5 0 0 1 0-.708z"
+					/>
+				</svg>
+			</button>
 		</h3>
 		{#if open.people}
 			<div class="row two people">
@@ -679,9 +689,19 @@
 		<h3>
 			<i class="sdot" />Places
 			<small>{strip.places.legend}</small>
-			<button class="fold" class:up={open.places} on:click={() => flip("places")}
-				>{open.places ? "fold" : "open"}</button
+			<button
+				class="fold"
+				class:up={open.places}
+				aria-expanded={open.places}
+				aria-label="Places"
+				on:click={() => flip("places")}
 			>
+				<svg class="chev" aria-hidden="true" fill="currentColor" viewBox="0 0 16 16">
+					<path
+						d="M4.646 6.146a.5.5 0 0 1 .708 0L8 8.793l2.646-2.647a.5.5 0 0 1 .708.708l-3 3a.5.5 0 0 1-.708 0l-3-3a.5.5 0 0 1 0-.708z"
+					/>
+				</svg>
+			</button>
 		</h3>
 		{#if open.places}
 			<div class="row two scroll">
@@ -1270,6 +1290,8 @@
 	}
 	/* the fold: a strip is a readout at rest and a picker when asked */
 	.fold {
+		display: inline-flex;
+		align-items: center;
 		margin: 0 0 0 0.5em;
 		padding: 0 0.5em;
 		height: 1.5em;
@@ -1286,6 +1308,24 @@
 	.fold.up {
 		color: var(--text-bright);
 		border-color: color-mix(in srgb, var(--sc) 60%, var(--border));
+	}
+	/* The state *is* the control: the chevron points down while the strip is
+	   open and right while it is folded, and the `h3`'s visible word is the
+	   name (`aria-expanded` carries the state). The flip still happens under
+	   reduced motion — it just arrives without animating. */
+	.fold .chev {
+		display: block;
+		width: 1em;
+		height: 1em;
+		transition: transform 0.15s ease;
+	}
+	.fold:not(.up) .chev {
+		transform: rotate(-90deg);
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.fold .chev {
+			transition: none;
+		}
 	}
 
 	/* the ask: one input, and the words it says *are* the words. No kept-word

@@ -5,6 +5,7 @@
 	import { navigate } from "routing";
 	import { bodyToHtml } from "@utils/formatting";
 	import { passed_since_pretty, stringToColour } from "@utils/utils";
+	import { freshness } from "./freshness";
 
 	import UserPhotos from "./UserPhotos.svelte";
 	import PendingCheck from "./PendingCheck.svelte";
@@ -43,7 +44,10 @@
 
 <div
 	class={"chunk"}
-	style={`border-radius: ${chunk?.children ? "2em" : ".7em"};`}
+	style={`border-radius: ${chunk?.children
+		? "2em"
+		: ".7em"}; --fresh: ${freshness(modified)};`}
+	title={mstring ? `modified ${mstring} ago` : undefined}
 	class:selected
 	class:selectable
 	class:conflict={conflict_of}
@@ -124,9 +128,12 @@
 				{/if}
 			</div>
 		{/if}
-		<div class="tag icon" style="white-space: nowrap;">
-			{mstring}
-		</div>
+		<!-- The age used to sit here as an unlabeled code (`4 d`, `2.4 M`).
+		     The card's edge carries it now (`--fresh`), and the sentence stays
+		     for the people who must read it — a tooltip and a screen reader. -->
+		{#if mstring}
+			<span class="said">modified {mstring} ago</span>
+		{/if}
 	</div>
 </div>
 
@@ -134,6 +141,18 @@
 	.chunk {
 		background: var(--background-alt);
 		border-radius: 2em;
+
+		/* Freshness is the card's own edge: a hairline of the accent whose
+		   alpha is the write's age (`freshness(modified)`, 0..1) — the same
+		   value the well sorts by, said without a word. At 0 it is a fully
+		   transparent border, so a cold card adds no line. Static on purpose:
+		   the edge is a state, not a motion. */
+		border: 1px solid
+			color-mix(
+				in srgb,
+				var(--selection) calc(var(--fresh, 0) * 70%),
+				transparent
+			);
 
 		/* white-space: nowrap; */
 
@@ -226,6 +245,17 @@
 	}
 	.tag.icon {
 		padding: 8px;
+	}
+	/* The age, said rather than shown: the edge already carries it, the
+	   `title` repeats it at the pointer, and this is what a screen reader
+	   gets. The standard clip recipe — a node a person never sees. */
+	.said {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
 	}
 	/* The tags row ignores the pointer; this one wants it */
 	.conflict-tag {

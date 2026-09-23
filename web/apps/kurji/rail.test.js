@@ -14,6 +14,8 @@ import {
 	count_line,
 	frac_at,
 	head_of,
+	head_parts,
+	head_text,
 	has_span,
 	matching,
 	month_word,
@@ -1088,19 +1090,70 @@ test("a settling sweep's count is a `…` on the head line, never a number", () 
 	assert.equal(head_of(null, Q({ q: "guitar" }), null), "everything · “guitar” · …", "the `+` scratch too")
 })
 
+// The split exists so the browse head can pulse the count alone
+// (`Room.svelte`'s `.count.pulse`): `said · n · kept_out`, with the `…` and
+// the fence's clause their own parts — `head_text` spells exactly what
+// `head_of` always did.
+test("the head line splits into its parts, so the count can be its own element", () => {
+	const v = { name: "library" }
+	assert.deepEqual(head_parts(v, Q(), 12), { said: "everything", n: "12", kept_out: "" })
+	assert.deepEqual(
+		head_parts(v, Q(), null),
+		{ said: "everything", n: "…", kept_out: "" },
+		"the `…` is the count's own part — that is the one a screen pulses",
+	)
+	assert.deepEqual(
+		head_parts(v, Q(), 29, false, 1),
+		{ said: "everything", n: "29", kept_out: " · 1 kept out" },
+		"the fence's clause stays beside the count, its own part",
+	)
+	assert.deepEqual(head_parts(v, Q(), null, true, 1), {
+		said: "library · narrowed — not saved",
+		n: "…",
+		kept_out: " · 1 kept out",
+	})
+	assert.deepEqual(
+		head_parts(null, Q({ q: "guitar" }), 2),
+		{ said: "everything · “guitar”", n: "2", kept_out: "" },
+		"the typed tail rides `said`, never the count",
+	)
+	assert.deepEqual(
+		head_parts(null, Q(), 0),
+		{ said: "", n: "", kept_out: "" },
+		"the blank `+` scratch is blank in every part",
+	)
+
+	// The parts, spelled as always: every `head_of` answer round-trips.
+	for (const [view, q, n, dirty, excluded] of [
+		[v, Q(), 12, false, 0],
+		[v, Q(), null, false, 0],
+		[v, Q(), 29, false, 1],
+		[v, Q(), null, true, 1],
+		[null, Q({ q: "guitar" }), 2, false, 0],
+		[null, Q(), 0, false, 0],
+	]) {
+		assert.equal(
+			head_text(head_parts(view, q, n, dirty, excluded)),
+			head_of(view, q, n, dirty, excluded),
+			`head_of is head_text of head_parts: ${JSON.stringify({ n, dirty, excluded })}`,
+		)
+	}
+	assert.equal(head_text(head_parts(null, Q(), 0)), "", "and the blank scratch is silent")
+})
+
 // ── waiting vs failed must not read alike (docs/room.md §6) ─────────────
 
-test("the settling pill says a wait while it is one, and the box's own sentence when it isn't", () => {
+test("the settling line says a wait with no sentence, and the box's own sentence when it isn't", () => {
+	// A pure wait's carrier is the head's own count: `Room.svelte` pulses the
+	// `…` while the sweep settles, so the sentence is empty — words returned
+	// to silence, never a prose line over the grid.
 	assert.equal(settling_line([]), "")
-	assert.equal(settling_line(["text"]), "Still asking — words — nothing left out meanwhile.")
-	assert.equal(
-		settling_line(["text", "machine"]),
-		"Still asking — words · machines — nothing left out meanwhile.",
-	)
+	assert.equal(settling_line(["text"]), "", "a wait is the pulsing `…`, not a sentence")
+	assert.equal(settling_line(["text", "machine"]), "", "one `…` carries every waiting dimension")
 	assert.equal(
 		settling_line(["marks"]),
-		"Still asking — the librarian — nothing left out meanwhile.",
-		"K6: the line names what is actually being asked",
+		"",
+		"K6: the dimension still settles — the count waits, nothing is said",
 	)
 	assert.equal(
 		settling_line(["text"], { text: "429 slow down" }),
@@ -1123,7 +1176,11 @@ test("the build note names what is settling while it waits, and the sentence whe
 	assert.equal(settling_note([]), "")
 	assert.equal(settling_note(["text", "machine"]), "still settling: words · machines")
 	assert.equal(settling_note(["near"]), "still settling: similar")
-	assert.equal(settling_line(["near"]), "Still asking — similar — nothing left out meanwhile.")
+	assert.equal(
+		settling_line(["near"]),
+		"",
+		"and the room's own line stays wordless while it waits — the `…` pulses",
+	)
 	assert.equal(settling_note(["facts"], { facts: "429 slow down" }), "429 slow down")
 	assert.notEqual(settling_note(["near"]), settling_note(["near"], { near: "429 slow down" }))
 })

@@ -1536,8 +1536,8 @@ test("the room's grid and head read the one held set, fence.out and all", () => 
 	)
 	assert.match(
 		room_src,
-		/head_of\(\s*view,\s*question,\s*settling\.length \? null : ordered_ids\.length,\s*dirty,\s*swept\?\.excluded \?\? 0,?\s*\)/,
-		"the head counts the held set and says what the view kept out — `…` while it settles",
+		/head_parts\(\s*view,\s*question,\s*settling\.length \? null : ordered_ids\.length,\s*dirty,\s*swept\?\.excluded \?\? 0,?\s*\)/,
+		"the head counts the held set and says what the view kept out — `…` while it settles, split so the count can pulse",
 	)
 })
 

@@ -24,7 +24,7 @@
 	// than dead: `request_sub` re-asks a view that still holds `undefined`
 	// (`@stores/socket`), which is the one net the app's bridge socket has,
 	// and a `null` seed would switch it off. `{#if nodes}` is the guard that
-	// keeps "No chunks here" off the screen either way.
+	// keeps the empty well's ghost off the screen either way.
 	$: view$ = db.subscribeTo(CHUNK.view_well(id || null));
 
 	$: {
@@ -125,17 +125,17 @@
 				</div>
 			</Chunks>
 		{:else}
-			<div class="tip fc">
-				<span>
-					No chunks here <br />😲
-				</span>
-				<button on:click={on_add} class="f fac"
-					>Add one
-					<svg
-						fill="currentColor"
-						viewBox="0 0 16 16"
-						style="width: 1.5em;height:1.5em; margin-left: .4em"
-					>
+			<!-- An empty well is one ghost card in the cards' own grid: the well's
+			     shape drawn dashed, the plus where a card's picture would be. The
+			     shape is the invitation; the label is for those who cannot see it
+			     (`docs/ui/interiors.md`). -->
+			<div style="gap: 20px;" class="grid-r">
+				<button
+					class="ghost"
+					on:click={on_add}
+					aria-label="Write the first note"
+				>
+					<svg aria-hidden="true" fill="currentColor" viewBox="0 0 16 16">
 						<path
 							fill-rule="evenodd"
 							d="M8 2a.5.5 0 0 1 .5.5v5h5a.5.5 0 0 1 0 1h-5v5a.5.5 0 0 1-1 0v-5h-5a.5.5 0 0 1 0-1h5v-5A.5.5 0 0 1 8 2Z"
@@ -222,5 +222,29 @@
 	}
 	.container {
 		padding-top: 80px;
+	}
+	/* An empty well wears the well's own card, undrawn: dashed, a plus where
+	   a card's picture would be — the door into writing the first note. The
+	   measurements are `Chunks.svelte`'s `.chunk` (min 200px / max 270px),
+	   so the ghost sits in the grid at exactly a card's size. */
+	.ghost {
+		min-height: 200px;
+		max-height: 270px;
+		width: 100%;
+		display: grid;
+		place-items: center;
+		border: 2px dashed var(--border);
+		border-radius: 2em;
+		background: none;
+		color: var(--text-muted);
+		cursor: pointer;
+	}
+	.ghost:hover {
+		border-color: var(--text-muted);
+		color: var(--text-main);
+	}
+	.ghost svg {
+		width: 2em;
+		height: 2em;
 	}
 </style>

@@ -1103,6 +1103,43 @@ mod tests {
 	use super::*;
 	use crate::{db::b3, judge::Judged};
 
+	/// **The cut table's Rust copy is pinned to the membership parity
+	/// corpus.** `Near::cut`'s numbers exist twice — here and in the room's
+	/// `NEAR_CUT` (`web/apps/kurji/views.js`) — and both answer to
+	/// `config/view_membership_vectors.json`: the room cuts locally at its
+	/// copy, and the corpus's `near_cuts` is what the stub librarian cuts
+	/// at, so the corpus's own `near` cases move when either copy moves.
+	///
+	/// This half is a **direct equality assertion**, and deliberately so: a
+	/// behavioural pin through the corpus's Rust runner is impossible,
+	/// because kurji never applies this cut — lanli applies it before a
+	/// `near` answer is returned (`loose` aside), and kurji's
+	/// `Filter::floor` for a `Near` is deliberately `0.0` so nothing is cut
+	/// twice. The number has to be read where it lives.
+	#[test]
+	fn the_cut_table_is_the_membership_corpus_pair() {
+		let corpus: serde_json::Value =
+			serde_json::from_str(include_str!("../../../config/view_membership_vectors.json"))
+				.expect("the membership parity corpus parses");
+		let cuts = &corpus["near_cuts"];
+		for (seed, key) in [
+			(Seed::Word("x".into()), "word"),
+			(Seed::Item("x".into()), "item"),
+			(Seed::Place("x".into()), "place"),
+		] {
+			let cut = Near {
+				seed,
+				threshold: None,
+			}
+			.cut();
+			assert_eq!(
+				cut,
+				cuts[key].as_f64().expect("a number") as f32,
+				"Near::cut for a {key} seed vs config/view_membership_vectors.json"
+			);
+		}
+	}
+
 	/// **A word has an anchor, so a label slab can wear the basis.** One
 	/// embed against the ten frozen phrases, and the five here land where
 	/// a person would put them — at purities of 0.99 and up, which is the

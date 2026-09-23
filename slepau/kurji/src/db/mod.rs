@@ -27,6 +27,8 @@ pub(crate) mod fixture;
 pub mod fold;
 pub mod meta;
 pub mod oplog;
+#[cfg(test)]
+mod parity;
 pub mod plan;
 pub mod plans;
 pub mod probe;

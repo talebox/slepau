@@ -483,17 +483,15 @@ fn media_timeout() -> TimeoutLayer {
 	TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, Duration::from_secs(600))
 }
 
-/// The two reads that arrive as POST, mounted **outside** the fence.
+/// The read that arrives as POST, mounted **outside** the fence.
 ///
 /// `docs/talebox_plan.md` §Write plane: *"serve reads, refuse writes"*
-/// (`Err(Fenced)`). Both of these read and nothing else — they
-/// are POSTs because their question doesn't fit a query string, not
-/// because they change anything — so a 409 here turns a pen move into a
-/// broken page on a box holding every byte the answer needs: the view
-/// builder prices no chip, the gallery draws no backlinks strip.
-/// `views/counts` is the sharper of the two, since it *was* a PATCH of a
-/// real view once per chip until it was made a read (`docs/kurji.md`, item
-/// 6); refusing it hands that cost straight back.
+/// (`Err(Fenced)`). It reads and nothing else — it is a POST because its
+/// question doesn't fit a query string, not because it changes anything —
+/// so a 409 here turns a pen move into a broken page on a box holding
+/// every byte the answer needs: the gallery draws no backlinks strip.
+/// (`POST /kurji/views/counts` rode here too until its retirement,
+/// 2026-09-26 — it had no caller, and it priced the membership alone.)
 ///
 /// `ingest/have` reads too and is deliberately **not** here: it is the
 /// first step of a write flow, and its refusal carries the owner's
@@ -506,12 +504,6 @@ fn reads_as_posts(prefix: &str) -> Router<AppState> {
 		.route(
 			&format!("{prefix}/refs"),
 			post(ends::media_refs_batch).layer(short_timeout()),
-		)
-		// Live counts, one door (`docs/kurji.md`, item 6): every candidate
-		// filter's count given the rest of the question, in one pass.
-		.route(
-			&format!("{prefix}/views/counts"),
-			post(views::views_counts).layer(short_timeout()),
 		)
 }
 
@@ -842,8 +834,8 @@ mod test {
 	/// (`Err(Fenced)`) — so a pen move must never cost the
 	/// gallery a page it could still draw.
 	///
-	/// The two POSTs are the ones that matter, and the reason
-	/// [`reads_as_posts`] exists: they were inside the blanket
+	/// The POST read is the one that matters, and the reason
+	/// [`reads_as_posts`] exists: it was inside the blanket
 	/// `fence_writes` and answered 409 on a fenced box, which is this
 	/// promise broken by the one thing that can't tell a read from a write
 	/// — the method.
@@ -853,11 +845,6 @@ mod test {
 			("GET", "/kurji/timeline", ""),
 			("GET", "/kurji/facts/mine", ""),
 			("GET", "/kurji/views", ""),
-			(
-				"POST",
-				"/kurji/views/counts",
-				r#"{"membership":{},"candidates":[]}"#,
-			),
 			("POST", "/kurji/refs", r#"{"ids":[]}"#),
 		] {
 			assert_ne!(
@@ -873,19 +860,14 @@ mod test {
 	/// nginx and the front door strip `/kurji/`, a direct dev port doesn't.
 	///
 	/// Building the router at all is half the value — a route that collides
-	/// with another (`views/counts` against `views/{id}`, say) panics at
-	/// insert time, on a real box, at boot. Driving it is the other half:
-	/// a door mounted under one spelling only builds perfectly well.
+	/// with another panics at insert time, on a real box, at boot. Driving
+	/// it is the other half: a door mounted under one spelling only builds
+	/// perfectly well.
 	#[tokio::test]
 	async fn every_door_answers_in_both_spellings() {
 		for (method, uri, body) in [
 			("GET", "/timeline", ""),
 			("GET", "/views", ""),
-			(
-				"POST",
-				"/views/counts",
-				r#"{"membership":{},"candidates":[]}"#,
-			),
 			("GET", "/facts/mine", ""),
 			("GET", "/facts/places", ""),
 			("GET", "/breakdown", ""),
@@ -898,10 +880,9 @@ mod test {
 				let got =
 					status_of(Fence::solo("north", "north/media"), method, &uri, body).await;
 				assert_ne!(got, StatusCode::NOT_FOUND, "{method} {uri} isn't mounted");
-				// …and mounted for *this* method. `views/counts` is the one
-				// that could drift: it is a static path living beside
-				// `views/{id}`, which takes no POST, so a merge that let the
-				// wildcard win would answer 405 and pass the check above.
+				// …and mounted for *this* method: a path that matched a
+				// route taking another method would answer 405 and pass the
+				// check above.
 				assert_ne!(
 					got,
 					StatusCode::METHOD_NOT_ALLOWED,

@@ -354,7 +354,7 @@ counts derived from the records on that same pass and the verdict derived
 from the box's small per-run state (`slepau/kurji/src/db/plans.rs`):
 `done` when a receipt landed, `sent` when the caller announced its end
 (`POST /kurji/ingest/end`) or the announced plan is met, `stopped` once
-the box has not heard from the run for its quiet window (15 min by
+the box has not heard from the run for its quiet window (20 min by
 default, `slepau/kurji/src/db/plans.rs`'s `DEFAULT_RUN_QUIET_SECS`), else
 `live`. **`crossing` is never a gate** — a `done` run with hundreds of
 unnamed records is the normal shape, because dacru files the naming leg
@@ -760,9 +760,12 @@ and neither door walks the tree or the corpus. `GET /lanli/marks` (lanli) is
 the `vocabulary()` walk floored at 0.01, answering `(id, score, told)` per
 word plus the colours block; person is told-only by construction, shelf
 derives in the same walk. Unchanged: `POST /lanli/members` (the settling
-path), `views` CRUD, the counts door (other callers), `views/{id}/paged`
-(dacru, compat), the timeline door (compat). **No per-record score rides the
-paged answer** — the open question resolves client-side via marks.
+path), `views` CRUD, `views/{id}/paged` (dacru, compat), the timeline
+door (compat). (The counts door was listed here — `other callers` — until
+its retirement, 2026-09-26: it had no client caller since the engine
+landed, and a view's price is its resolve, one door.) **No per-record
+score rides the paged answer** — the open question resolves client-side
+via marks.
 
 **The membership's reading is pinned by one corpus both languages answer
 to** (2026-09-23): `config/view_membership_vectors.json`, read by the

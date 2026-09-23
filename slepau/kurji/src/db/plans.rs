@@ -90,12 +90,15 @@ pub(super) const SEEN_FLUSH_SECS: u64 = 60;
 /// one 128 MiB slice-lane body plus drain and fsync is a single call that
 /// can take ~17 minutes on a slow uplink.
 ///
-/// Fifteen minutes is the shipped default — two minutes cover a LAN and
-/// nothing more — so a box on a slow uplink should raise it
+/// Twenty minutes is the shipped default (the owner's ruling,
+/// 2026-09-26): the study's ≈17-minute worst call sits under it with
+/// room, where the old fifteen could call a live-but-slow run `stopped`
+/// and then flip it back once the word arrived. Two minutes only ever
+/// covered a LAN, so a box on a slower uplink should still raise it
 /// (`KURJI_RUN_QUIET_SECS`, or `RUN_QUIET_SECS`). A shorter window is
 /// never a lie, only an earlier `stopped`; a later call re-opens the run
 /// the moment it speaks again.
-pub const DEFAULT_RUN_QUIET_SECS: u64 = 15 * 60;
+pub const DEFAULT_RUN_QUIET_SECS: u64 = 20 * 60;
 
 /// [`DEFAULT_RUN_QUIET_SECS`] as configured — the constant unless the box
 /// said otherwise, read per call like lanli's settle window
@@ -537,8 +540,15 @@ mod test {
 	fn the_verdict_reads_the_state_and_never_the_crossing_count() {
 		let now = 1_790_120_000u64;
 		let quiet = DEFAULT_RUN_QUIET_SECS;
-		assert_eq!(quiet, 900, "the shipped window: fifteen minutes");
-		assert_eq!(DEFAULT_RUN_QUIET_SECS, 900, "the default itself, pinned");
+		assert_eq!(
+			quiet, 1200,
+			"the shipped window: twenty minutes — the owner's ruling, 2026-09-26, \
+			 over the study's ~17-minute worst call"
+		);
+		assert_eq!(
+			DEFAULT_RUN_QUIET_SECS, 1200,
+			"the default itself, pinned — the ruling, not the measurement, is why"
+		);
 
 		// The study's run A: 1078 records, 702 still crossing, a receipt
 		let receipt = Receipt {

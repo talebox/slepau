@@ -352,15 +352,19 @@ So the design is three small moving parts converging on one derived word:
    no client ever subtracts its own clock again.
 
 **`W` is a box knob** (`plans::DEFAULT_RUN_QUIET_SECS`, `KURJI_RUN_QUIET_SECS`
-/ `RUN_QUIET_SECS` by the house's `Conf::var` rule), **default 15
-minutes**. It must cover the worst single in-flight request a run can make
-— one 128 MiB slice-lane body plus drain and fsync is a single call that
-can take ~17 minutes on a slow uplink — so a box on a slow uplink should
-raise it; two minutes only ever covered a LAN. A shorter window is never a
-lie, only an earlier `stopped`, and the run re-opens the moment it speaks
-again. *(Pinned: `plans::DEFAULT_RUN_QUIET_SECS == 900`. The study's
-17-minute worst case sits above the 15-minute default; that tension is
-recorded here deliberately, and the knob is the answer.)*
+/ `RUN_QUIET_SECS` by the house's `Conf::var` rule), **default 20
+minutes** — the owner's ruling, 2026-09-26. It must cover the worst single
+in-flight request a run can make — one 128 MiB slice-lane body plus drain
+and fsync is a single call that can take ~17 minutes on a slow uplink — so
+the shipped default is that measurement with room to spare; the 15-minute
+default it replaced could call a live-but-slow run `stopped` and then flip
+it back when the word finally arrived. Two minutes only ever covered a
+LAN, so a box on a slower uplink should still raise it. A shorter window
+is never a lie, only an earlier `stopped`, and the run re-opens the moment
+it speaks again. *(Pinned: `plans::DEFAULT_RUN_QUIET_SECS == 1200`. The
+study's ≈17-minute worst case sits above the old 15-minute default and
+under the shipped 20-minute one; that is the ruling the measurement
+bought.)*
 
 **The words the card wears** (the client draws the box's verdict, never its
 own): `live` → today's card, and "quiet for 4m" once the box has not heard
@@ -706,7 +710,7 @@ one-liner it pins, `ping_effects('ingest/blobs')` →
    and lists at most **8**, and a live run is re-asked on a **60 s beat**
    (`web/apps/kurji/Index.svelte`'s `RUN_BEAT_MS`, built) so its turn to
    `sent`/`done`/`stopped` is seen. Still open: whether the beat should
-   be shorter near the lease's edge (`W` is 15 min by default), and
+   be shorter near the lease's edge (`W` is 20 min by default), and
    whether the card should say the machine's name at all (the host is
    only knowable from the tree leg today).
 6. **The click.** **Ruled and built, 2026-09-23:** a `done` card's line

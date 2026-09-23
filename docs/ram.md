@@ -909,7 +909,9 @@ Bugs the work found that nothing was looking for:
   `POST /kurji/refs`), breaking the promise that a fenced node serves
   reads (`docs/family.md`, "What this supersedes, and what stays").
   Found by P1's first oneshot test, which is
-  the whole argument for P1.
+  the whole argument for P1. *(The counts door was retired 2026-09-26 — no
+  caller, and it priced the membership alone, so it could disagree with
+  `resolve_view`; the incident itself is unchanged.)*
 - **Two mutexes taken in a `Drop`** (`lasna::Pending`, `tavla::TurnState`)
   — a panic while already unwinding aborts the process, not the request.
 - **A refused share renamed the record anyway**, in RAM, on no row and in

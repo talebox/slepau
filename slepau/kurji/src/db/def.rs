@@ -2972,7 +2972,11 @@ pub struct DBData {
 	/// announced and the receipt it left. Small and short-lived (two run
 	/// windows), so it rides the savefile whole, same courtesy as `views`.
 	/// The wire field keeps the name the plan map landed under.
-	#[serde(default, rename = "run_plans", skip_serializing_if = "BTreeMap::is_empty")]
+	#[serde(
+		default,
+		rename = "run_plans",
+		skip_serializing_if = "BTreeMap::is_empty"
+	)]
 	pub(crate) run_states: BTreeMap<String, super::plans::RunState>,
 	/// **The fold's ordering keys** — [`super::fold::Witness`], carried by a
 	/// base so a tail can fold onto it ([`common::spine::Fold::fold_over`]).

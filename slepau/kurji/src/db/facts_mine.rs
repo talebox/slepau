@@ -798,20 +798,21 @@ mod test {
 			let name = if id <= 702 { "" } else { "photo.jpg" };
 			seed_at(&mut db, id, "ingest_run_a", now - 86, name);
 		}
-		db.run_states.insert("ingest_run_a".into(), plans::RunState {
-			files: Some(1078),
-			bytes: Some(111_000_000),
-			at: now - 86,
-			seen: now - 41,
-			receipt: Some(plans::Receipt {
-				host: "anna-laptop".into(),
-				path: "hosts/anna-laptop/.receipts/run_a.txt".into(),
-				hash: "ab".repeat(32),
-				size: 111,
-				at: now - 41,
-			}),
-			..Default::default()
-		});
+		db.run_states
+			.insert("ingest_run_a".into(), plans::RunState {
+				files: Some(1078),
+				bytes: Some(111_000_000),
+				at: now - 86,
+				seen: now - 41,
+				receipt: Some(plans::Receipt {
+					host: "anna-laptop".into(),
+					path: "hosts/anna-laptop/.receipts/run_a.txt".into(),
+					hash: "ab".repeat(32),
+					size: 111,
+					at: now - 41,
+				}),
+				..Default::default()
+			});
 		let (arriving, runs) = fold_runs(&db.owned("anna"), now, &db.run_states);
 		assert_eq!(arriving, 702, "the nameless are still counted");
 		let row = &runs[0];

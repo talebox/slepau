@@ -267,17 +267,23 @@ impl DB {
 	/// first sight, a re-opened run and the two ends below write at once.
 	/// The prune rides every write, so the map can never grow with a box's
 	/// history.
-	pub(crate) fn note_run_call(&mut self, run: &str, files: Option<u64>, bytes: Option<u64>) {
+	pub(crate) fn note_run_call(
+		&mut self,
+		run: &str,
+		files: Option<u64>,
+		bytes: Option<u64>,
+	) {
 		let now = get_secs();
 		let fresh = !self.run_states.contains_key(run);
 		let reopened = self.run_states.get(run).is_some_and(|s| s.ended.is_some());
 		let plan_kept = {
-			let entry = self.run_states.entry(run.to_owned()).or_insert_with(|| {
-				RunState {
+			let entry = self
+				.run_states
+				.entry(run.to_owned())
+				.or_insert_with(|| RunState {
 					at: now,
 					..Default::default()
-				}
-			});
+				});
 			let keeps = entry.files.is_none()
 				&& entry.bytes.is_none()
 				&& (files.is_some() || bytes.is_some());
@@ -304,12 +310,13 @@ impl DB {
 		let fresh = !self.run_states.contains_key(run);
 		let stamped = self.run_states.get(run).is_some_and(|s| s.ended.is_some());
 		{
-			let entry = self.run_states.entry(run.to_owned()).or_insert_with(|| {
-				RunState {
+			let entry = self
+				.run_states
+				.entry(run.to_owned())
+				.or_insert_with(|| RunState {
 					at: now,
 					..Default::default()
-				}
-			});
+				});
 			entry.seen = now;
 			if !stamped {
 				entry.ended = Some(now);
@@ -330,12 +337,13 @@ impl DB {
 	pub(crate) fn note_run_receipt(&mut self, run: &str, receipt: Receipt) {
 		let now = get_secs();
 		{
-			let entry = self.run_states.entry(run.to_owned()).or_insert_with(|| {
-				RunState {
+			let entry = self
+				.run_states
+				.entry(run.to_owned())
+				.or_insert_with(|| RunState {
 					at: now,
 					..Default::default()
-				}
-			});
+				});
 			entry.seen = now;
 			entry.receipt = Some(receipt);
 		}
@@ -361,7 +369,9 @@ impl DB {
 	/// window onto the map, and the shape [`verdict`] reads. `None` is a
 	/// run the box has records of but never heard a call from.
 	#[cfg(test)]
-	pub(crate) fn run_state(&self, run: &str) -> Option<&RunState> { self.run_states.get(run) }
+	pub(crate) fn run_state(&self, run: &str) -> Option<&RunState> {
+		self.run_states.get(run)
+	}
 }
 
 #[cfg(test)]
@@ -555,7 +565,10 @@ mod test {
 			ended: Some(now - 10),
 			..Default::default()
 		};
-		assert_eq!(verdict(Some(&ended), now, 12, now - 600, quiet), Verdict::Sent);
+		assert_eq!(
+			verdict(Some(&ended), now, 12, now - 600, quiet),
+			Verdict::Sent
+		);
 		let plan_met = RunState {
 			files: Some(1240),
 			bytes: Some(184),
@@ -609,7 +622,10 @@ mod test {
 			Verdict::Live,
 			"a run the box has records of but never heard a call from"
 		);
-		assert_eq!(verdict(None, now, 3, now - quiet - 1, quiet), Verdict::Stopped);
+		assert_eq!(
+			verdict(None, now, 3, now - quiet - 1, quiet),
+			Verdict::Stopped
+		);
 		let pre_fix = RunState::default();
 		assert_eq!(
 			verdict(Some(&pre_fix), now, 3, now - 30, quiet),

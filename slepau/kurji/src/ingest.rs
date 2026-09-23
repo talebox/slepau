@@ -1802,11 +1802,16 @@ mod tests {
 		);
 
 		// …and a run that speaks again is live again
-		post_tree_with(&db, "keeper", call(run), serde_json::json!({
-			"host": "laptop",
-			"root": "/x",
-			"entries": [{"path": "a.bin", "kind": "file", "size": 1, "mtime": 0}],
-		}))
+		post_tree_with(
+			&db,
+			"keeper",
+			call(run),
+			serde_json::json!({
+				"host": "laptop",
+				"root": "/x",
+				"entries": [{"path": "a.bin", "kind": "file", "size": 1, "mtime": 0}],
+			}),
+		)
 		.await;
 		assert_eq!(
 			db.rlock().run_state(run).cloned().unwrap().ended,
@@ -1841,19 +1846,29 @@ mod tests {
 
 		// A record for the run, so its row exists at all
 		let data = b"receipt: one part";
-		post_blobs_with(&db, "keeper", headers.clone(), &[(&hex_of(data), None, data)]).await;
+		post_blobs_with(&db, "keeper", headers.clone(), &[(
+			&hex_of(data),
+			None,
+			data,
+		)])
+		.await;
 
-		let out = post_tree_with(&db, "keeper", headers, serde_json::json!({
-			"host": "laptop",
-			"root": "/.receipts",
-			"entries": [{
-				"path": "run_a.txt",
-				"kind": "file",
-				"size": bytes.len(),
-				"mtime": 0,
-				"blake3": receipt_hex,
-			}],
-		}))
+		let out = post_tree_with(
+			&db,
+			"keeper",
+			headers,
+			serde_json::json!({
+				"host": "laptop",
+				"root": "/.receipts",
+				"entries": [{
+					"path": "run_a.txt",
+					"kind": "file",
+					"size": bytes.len(),
+					"mtime": 0,
+					"blake3": receipt_hex,
+				}],
+			}),
+		)
 		.await;
 		assert_eq!(out.created, 1);
 

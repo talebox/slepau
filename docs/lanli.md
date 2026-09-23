@@ -1193,9 +1193,11 @@ committed baseline.
   `failing` one-warning latch, the five `log_node` meters, all of
   `watch_service`, and the nudge path joined end to end (the tests
   construct `Nudges` by hand).
-- **4.7 — dead and vestigial things.** `FILTER_TYPES`
-  (`web/apps/kurji/views.js`) is exported and referenced nowhere, and
-  still missing `shelf`, `machine` and `near`; and five files cite
+- **4.7 — dead and vestigial things.** The `FILTER_TYPES`
+  (`web/apps/kurji/views.js`) half is closed — the stale offer table (8 of
+  the 12 kinds, `batch` without a strip, consumed by nothing) is deleted,
+  and `FILTER_KINDS` is the one table a kind is keyed off. What stands: five
+  files cite
   `CONTRACT-views.md` / "the phase 7 brief", which are not in the tree.
   Two halves of this closed after 2026-09-09 (`inventory_line` is wired
   into `Rail.svelte`, and `sections_of` routes every grouping shape) —

@@ -137,6 +137,31 @@ export const write_plan = ({ view, question, sent = null } = {}) => {
 export const landed = (view, answer) =>
 	answer && (answer.edits ?? 0) > (view?.edits ?? 0) ? answer : view
 
+/**
+ * The record a fresh `views` listing offers this room, or the record on
+ * hand — how a second tab's edit, or another window's fence, reaches this
+ * one **before** a write is refused.
+ *
+ * A view write broadcasts `views` (`views_patch`, `views_fence`), and the
+ * listing that follows carries the moved record. The record's own version
+ * decides, exactly as a PATCH answer's does (`landed`: `edits` is the one
+ * door every write bumps), so a listing that crossed this room's own write
+ * can never rewind it; a listing that doesn't name the view, or a body
+ * that isn't a list, changes nothing.
+ *
+ * `owed` is whether this room holds a question the record doesn't: an edit
+ * not yet written, a write in the air, or a question left pending by a
+ * `409`. The listing is then **not** adopted — the person's question stays
+ * exactly as it is, and the "narrowed — not saved" line stands until their
+ * next edit writes it from the record a refusal re-read. The caller hands
+ * the same question the head calls `dirty`.
+ */
+export const listed_record = (view, list, owed) => {
+	if (!view || owed) return view
+	const fresh = (Array.isArray(list) ? list : []).find((v) => v?.id === view.id)
+	return fresh ? landed(view, fresh) : view
+}
+
 /** Whether a refusal was the record moving under the question — `409`,
  * `VIEW_MOVED`. The loop re-reads and says the door's sentence when it
  * was, and **never re-sends**: the plan goes `stale` and the question
@@ -146,7 +171,6 @@ export const moved = (err) => refusal_status(err) === 409
 /** The word a refused save owes: the act, then the door's own sentence
  * (`refusal_line`) — never bare "error", which says nothing. */
 export const save_line = (err) => refusal_line("Couldn't save this view", err)
-
 /**
  * The membership a `+` scratch mints with: the question's membership, plus
  * the typed tail crystallized into `text` filters — the same condition

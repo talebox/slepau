@@ -749,6 +749,39 @@ test("a partial facts walk blanks every chip and the folded bars", () => {
 	assert.equal(tuned.tuning.settling, true, "a tuning row's numbers wait with the library")
 })
 
+test("a sweep settling anywhere prints no strip's number anywhere", () => {
+	const snap = snap_of() // the tree hasn't answered
+	const q = Q({ clock: "mtime" }) // so the date dimension settles
+	const sw = sweep(snap, q)
+	assert.deepEqual(sw.settling, ["date_range"], "the mtime clock waits on the tree")
+	const strips = strips_from(sw, offer(snap), q, {}, snap)
+	// Every strip is scoped all-but-its-own-dimension, so the kind strip's
+	// count rides a date clause that settles: it excludes nothing yet, and
+	// the count can only fall when the tree lands. That is an upper bound,
+	// and the owner's ruling is blunt — no number derived from a settling
+	// sweep prints anything but `…` — so the strip keeps its slots and its
+	// numbers wait for the sweep.
+	const kind = strip_of(strips, "kind")
+	assert.deepEqual(
+		kind.chips.map((c) => c.n),
+		kind.chips.map(() => null),
+		"a strip in another dimension prints no number while any dimension waits",
+	)
+	assert.deepEqual(kind.chips.map((c) => c.plus), kind.chips.map(() => false))
+	assert.deepEqual(kind.chips.map((c) => c.settling), kind.chips.map(() => true))
+	// the folded bars are shares of the same sweep: no numbers behind them
+	assert.deepEqual(strip_of(strips, "people").bar.slabs, [])
+	assert.deepEqual(strip_of(strips, "places").bar.slabs, [])
+	// and a chosen pill's detent row is a number like any other
+	const dog = Q({
+		clock: "mtime",
+		membership: toggle_filter(empty_membership(), make_filter("label", "dog")),
+	})
+	const tuned = strip_of(strips_from(sweep(snap, dog), offer(snap), dog, {}, snap), "places").tuning
+	assert.equal(tuned.settling, true, "a tuning row waits with the sweep")
+	assert.deepEqual(tuned.detents.map((d) => d.n), [null, null, null])
+})
+
 test("a group with an entry that isn't a filter is a shape, never a crash", () => {
 	const m = { all_of: ["dog", null], none_of: [null], folders: null }
 	const snap = snap_of({ places: PLACES })

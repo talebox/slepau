@@ -2,8 +2,13 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import {
+	ASK_DEADLINE_MS,
+	ASK_TIMEOUT_LINE,
+	ASK_TRIES,
 	ask_sets,
+	ask_wake_ms,
 	cached,
+	expire_asks,
 	facts_state,
 	fold_arriving,
 	fold_facts_page,
@@ -13,6 +18,8 @@ import {
 	mark_source,
 	marks_state,
 	need_sets,
+	next_ask_due,
+	owed_sets,
 	PULL_DEADLINE_MS,
 	places_state,
 	prime,
@@ -292,6 +299,7 @@ test("a fresh marks read retires every word-set and settles the reader", async (
 	prime({
 		...empty(),
 		sets: new Map([[text_key("horse"), new Map([["babab", 1]])]]),
+		asks: new Map([[text_key("horse"), { at: 0, tries: 1 }]]),
 		sources: { facts: { state: "landed" }, places: { state: "idle" }, marks: { state: "failed", why: "429 slow down" } },
 	})
 	const fresh = await refresh_marks(async () => ({
@@ -301,7 +309,109 @@ test("a fresh marks read retires every word-set and settles the reader", async (
 	assert.equal(marks_state(fresh), "landed", "the librarian answered this time")
 	assert.equal(source_refusal(fresh, "marks"), "")
 	assert.equal(fresh.sets.size, 0, "a new corpus retires every answer asked before it")
+	assert.equal(fresh.asks.size, 0, "and starts the ask bookkeeping over — one re-ask per corpus")
 	assert.equal(fresh.marks.get("label:dog").marks.get("babab").told, true)
+})
+
+// ── the stuck ask: a wait that ends, and one re-ask ───────────────────────
+// `need_sets` skips a key whose ask is out, and #127 kept `{refused}` as a
+// state of its own — but nothing bounded the *wait*: an ask that never
+// landed left the room saying `…` forever. A deadline turns the wait into a
+// definite answer (the box's sentence), and one re-ask rides the bucket.
+
+test("an ask past its deadline reads as un-answered, not a wait", () => {
+	const f = make_filter("text", "horse")
+	const key = text_key("horse")
+	const q = Q({ membership: M({ all_of: [f] }) })
+	const asked = {
+		...empty(),
+		sets: new Map([[key, null]]),
+		asks: new Map([[key, { at: 1_000, tries: 1 }]]),
+	}
+	assert.equal(set_answer(asked, key), null)
+	assert.equal(set_refusal(asked, key), "", "inside the deadline the wait is honest")
+	assert.equal(expire_asks(asked, 1_000 + ASK_DEADLINE_MS - 1), asked, "not one millisecond early")
+	const late = expire_asks(asked, 1_000 + ASK_DEADLINE_MS)
+	assert.notEqual(late, asked, "the deadline is a new snap")
+	assert.equal(set_answer(late, key), null, "no answer")
+	assert.equal(set_refusal(late, key), ASK_TIMEOUT_LINE, "but a sentence, not a wait")
+	assert.equal(asked.sets.get(key), null, "and the snap it came from is untouched")
+	assert.deepEqual(need_sets(late, q), [], "a definite state, not a new ask")
+	assert.deepEqual(owed_sets(late, q), [f], "one re-ask is owed")
+	assert.equal(next_ask_due(late), null, "and nothing is in flight to wake for")
+})
+
+test("the one re-ask is stamped, and spent exactly once", async () => {
+	invalidate()
+	const f = make_filter("text", "horse")
+	const key = text_key("horse")
+	const q = Q({ membership: M({ all_of: [f] }) })
+	let calls = 0
+	const ask = () => {
+		calls++
+		return Promise.resolve({ sets: [[["babab", 1]]] })
+	}
+	// One corpus: the flight and the re-ask are the same room's, as the
+	// snapshot's own `same_corpus` demands.
+	const base = empty()
+	const first = await ask_sets(base, [f], ask, 1_000)
+	assert.equal(calls, 1)
+	assert.equal(first.asks.get(key).tries, 1, "the ask is stamped")
+	// In flight: not a new ask, not a re-ask, and the loop knows when to
+	// wake for the deadline.
+	const flight = {
+		...base,
+		sets: new Map([[key, null]]),
+		asks: new Map([[key, { at: 1_000, tries: 1 }]]),
+	}
+	assert.deepEqual(need_sets(flight, q), [], "in flight is not a new ask")
+	assert.deepEqual(owed_sets(flight, q), [], "and the deadline hasn't passed")
+	assert.equal(next_ask_due(flight), 1_000 + ASK_DEADLINE_MS, "the loop knows when to wake")
+	// The deadline passes: the state says the sentence, and the re-ask is
+	// owed on the owed list only — a keystroke's own list stays empty.
+	const late = expire_asks(flight, 1_000 + ASK_DEADLINE_MS)
+	assert.deepEqual(need_sets(late, q), [], "a keystroke may not re-ask it")
+	assert.deepEqual(owed_sets(late, q), [f], "the owed re-ask is its own list")
+	const again = await ask_sets(late, [f], ask, 1_000 + ASK_DEADLINE_MS)
+	assert.equal(calls, 2, "one re-ask")
+	assert.equal(again.asks.get(key).tries, 2, "stamped as the second")
+	// A second deadline is final: the sentence stands, nothing loops.
+	const spent = expire_asks(
+		{ ...again, sets: new Map([[key, null]]) },
+		1_000 + 2 * ASK_DEADLINE_MS,
+	)
+	assert.equal(set_refusal(spent, key), ASK_TIMEOUT_LINE, "the sentence stands")
+	assert.deepEqual(owed_sets(spent, q), [], "the one re-ask is spent")
+	assert.deepEqual(need_sets(spent, q), [])
+	assert.equal(next_ask_due(spent), null, "nothing left to wake for")
+})
+
+test("the owed re-ask rides the bucket, and a marked map is not the wait's own", () => {
+	const f = make_filter("text", "horse")
+	const key = text_key("horse")
+	const q = Q({ membership: M({ all_of: [f] }) })
+	const late = expire_asks(
+		{ ...empty(), sets: new Map([[key, null]]), asks: new Map([[key, { at: 0, tries: 1 }]]) },
+		ASK_DEADLINE_MS,
+	)
+	// The door is closed for 5s: the wake waits it out, then the re-ask goes.
+	assert.equal(ask_wake_ms(late, q, 5_000, ASK_DEADLINE_MS), 5_000)
+	assert.equal(ask_wake_ms(late, q, 0, ASK_DEADLINE_MS), 0, "an open door asks on the loop's own beat")
+	// Nothing owed and nothing in flight: no wake at all.
+	assert.equal(ask_wake_ms({ ...empty() }, q, 5_000), null)
+	// A live ask wakes at its own deadline, even while the bucket is closed.
+	const flight = {
+		...empty(),
+		sets: new Map([[key, null]]),
+		asks: new Map([[key, { at: 1_000, tries: 1 }]]),
+	}
+	assert.equal(ask_wake_ms(flight, q, 5_000, 1_000), ASK_DEADLINE_MS)
+	// A door refusal is terminal — a refusal is not a wait, and no re-ask is
+	// owned for it (the states must not read alike).
+	const refused = { ...empty(), sets: new Map([[key, { refused: "429 slow down" }]]) }
+	assert.deepEqual(owed_sets(refused, q), [])
+	assert.deepEqual(need_sets(refused, q), [])
+	assert.equal(ask_wake_ms(refused, q, 5_000), null)
 })
 
 // ── what wants a /lanli/members ask ───────────────────────────────────────
@@ -654,14 +764,36 @@ test("a drop-in lands → the next sweep holds the file", async () => {
 	assert.equal(stale.marks.size, 0, "the snap it was folded from is untouched")
 })
 
-test("a marks read that fails leaves the snap exactly as it stands", async () => {
+test("a marks read that fails says so, and keeps the stale words it has", async () => {
 	invalidate()
-	const snap = prime(empty())
-	const refused = await refresh_marks(async () => {
+	const snap = prime(
+		fold_marks(empty(), {
+			words: [{ kind: "label", word: "dog", marks: [["babab", 1]] }],
+			colours: [],
+		}),
+	)
+	const failed = await refresh_marks(async () => {
 		throw new Error("429 slow down")
 	})
-	assert.equal(refused, snap, "stale beats blank — the refusal changes nothing, not even identity")
-	assert.equal(cached(), snap)
+	// A failed re-read is a state, not a silent no-op: `sources.marks` is
+	// the room's one answer state per read (`docs/room.md` §2), and the same
+	// door can say `failed` elsewhere in the same session — the two must
+	// agree about what the room is showing.
+	assert.notEqual(failed, snap, "a failed read is a new snap, the way identity is read")
+	assert.equal(marks_state(failed), "failed", "the source says the read failed")
+	assert.match(source_refusal(failed, "marks"), /librarian/, "with the door's sentence")
+	assert.equal(
+		failed.marks.get("label:dog").marks.get("babab").s,
+		1,
+		"the words it has stay — stale beats blank, and now say they are stale",
+	)
+	assert.equal(failed.facts, snap.facts, "and nothing else about the snap moved")
+	assert.equal(failed.sets, snap.sets, "a failed read is not a new corpus — no set is retired")
+	assert.equal(cached(), failed, "the room's cache is the state")
+	// A read that lands clears the failure and retires the old sets.
+	const fresh = await refresh_marks(async () => ({ words: [], colours: [] }))
+	assert.equal(marks_state(fresh), "landed")
+	assert.equal(source_refusal(fresh, "marks"), "")
 	// With no snap yet there is nothing to refresh.
 	invalidate()
 	assert.equal(await refresh_marks(async () => ({ words: [], colours: [] })), null)
@@ -745,6 +877,11 @@ test("a re-pull carries no word-set over its fresh corpus", () => {
 		pull_src,
 		/same_corpus\(live, fresh\)/,
 		"and a set that landed on this corpus while the places walk ran rides along — not lost",
+	)
+	assert.match(
+		pull_src,
+		/sets: live\.sets, asks: live\.asks/,
+		"with the ask stamps those sets answer to: a carried `null` without its stamp is an unbounded wait",
 	)
 })
 

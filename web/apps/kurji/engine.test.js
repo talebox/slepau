@@ -5,6 +5,7 @@ import {
 	apply_fence,
 	empty_membership,
 	filter_key,
+	filter_sig,
 	make_filter,
 	near_word,
 	toggle_filter,
@@ -724,6 +725,21 @@ const QUESTIONS = () => [
 	Q({ membership: M({ all_of: [make_filter("kind", "image")] }) }),
 	Q({ membership: M({ folders: ["hosts/anna/Pictures"] }) }),
 	Q({ membership: M({ none_of: [make_filter("label", "cat")] }) }),
+	// the subtractive folder list, on its own and beside the additive one
+	Q({ membership: M({ folders_out: ["hosts/anna/Downloads"] }) }),
+	Q({ membership: M({ folders: ["hosts/anna/Pictures"], folders_out: ["hosts/anna/Downloads"] }) }),
+	// a date payload, every way the sweep reads one: a rolling window,
+	// the range's own bounds, and the clock it is asked against
+	Q({ membership: M({ all_of: [make_filter("date_range", { within: "30d" })] }) }),
+	Q({ membership: M({ all_of: [make_filter("date_range", { from: 1000, to: 3000 })] }) }),
+	Q({ membership: M({ all_of: [make_filter("date_range", { from: 1000, to: 3000, clock: "created" })] }) }),
+	Q({ membership: M({ all_of: [make_filter("date_range", { within: "7d", clock: "created" })] }) }),
+	// a detent is part of the question (the cut is what the engine floors at)
+	Q({ membership: M({ all_of: [make_filter("label", { name: "dog", min: "certain" })] }) }),
+	Q({ membership: M({ all_of: [make_filter("label", { name: "dog", min: "maybe" })] }) }),
+	// a filter type this build can't read — two of them are two questions
+	Q({ membership: M({ all_of: [{ type: "hologram", value: { x: 1 } }] }) }),
+	Q({ membership: M({ all_of: [{ type: "hologram", value: { x: 2 } }] }) }),
 ]
 
 test("the memo answers exactly what a cold sweep answers, question for question", () => {
@@ -819,23 +835,65 @@ test("a layout or a grouping the sweep never reads is not a new question", () =>
 	assert.equal(sweep(snap, { ...Q(), layout: { shape: "tree" } }), out, "even a shape with no name")
 })
 
-test("an unpinned question is pinned to the wall clock's own second", () => {
+test("the wall clock is part of the question only when a window rolls", () => {
 	const snap = snap_of()
+	// A question that rolls no window does not read the clock: the same
+	// question in the next second, and the memo may not turn its working
+	// set over once a second (`question_key`'s rule).
+	const plain = Q()
+	assert.equal(
+		question_key({ ...plain, now: NOW }),
+		question_key({ ...plain, now: NOW + 1 }),
+		"a settled question is not a new question a second later",
+	)
 	const real = Date.now
 	Date.now = () => 1_700_000_000_500
 	try {
 		const q = { ...Q(), now: undefined }
 		const a = sweep(snap, q)
-		assert.equal(sweep(snap, { ...q }), a, "the same second is the same entry")
-		assert.deepEqual(a, sweep_cold(snap, { ...q, now: 1_700_000_000 }), "pinned to that second")
-		// the next second is a new question, never the old answer
 		Date.now = () => 1_700_000_001_500
-		const b = sweep(snap, { ...q })
-		assert.notEqual(a, b, "another second is another entry")
-		assert.deepEqual(b, sweep_cold(snap, { ...q, now: 1_700_000_001 }))
+		assert.equal(sweep(snap, { ...q }), a, "the next second is the same entry")
+		assert.deepEqual(a, sweep_cold(snap, { ...q, now: 1_700_000_000 }), "read once, the cold way")
 	} finally {
 		Date.now = real
 	}
+	// A rolling window does read it — the bounds roll against `now` — so
+	// the reading is in the key and a new second is a new question.
+	const windowed = (now) =>
+		Q({
+			now,
+			membership: M({ all_of: [make_filter("date_range", { within: "7d", clock: "created" })] }),
+		})
+	assert.notEqual(
+		question_key(windowed(NOW)),
+		question_key(windowed(NOW + 1)),
+		"a rolling window is asked against a clock, so the clock is its own part",
+	)
+	// …and the reading reaches the answer: the window's own edge moves with
+	// it (created 100–400 in the fixtures, so the two edges pick different
+	// records), while the memo still answers what a cold sweep answers.
+	const wide = sweep(snap, windowed(605_000))
+	const narrow = sweep(snap, windowed(605_200))
+	assert.deepEqual(wide, sweep_cold(snap, windowed(605_000)))
+	assert.deepEqual(narrow, sweep_cold(snap, windowed(605_200)))
+	assert.notDeepEqual(wide.ids, narrow.ids, "a second can move a rolling window's edge")
+})
+
+test("a filter this build can't read is a question of its own, raw payload and all", () => {
+	const snap = snap_of()
+	const unread = (value) => Q({ membership: M({ all_of: [{ type: "hologram", value }] }) })
+	const one = unread({ x: 1 })
+	const two = unread({ x: 2 })
+	const read = filter_sig(one.membership.all_of[0])
+	assert.match(read, /\{"type":"hologram","value":\{"x":1\}\}/, "the raw JSON is the signature")
+	assert.notEqual(read, filter_sig(two.membership.all_of[0]), "two unknowns are two signatures")
+	assert.notEqual(question_key(one), question_key(two))
+	assert.notEqual(sweep(snap, one), sweep(snap, two), "and the memo never serves one for the other")
+	// it settles, with the box's own sentence, in its own dimension
+	const out = sweep(snap, one)
+	assert.deepEqual(out, sweep_cold(snap, one))
+	assert.ok(out.settling.includes("hologram"), "the unknown type is its own settling dimension")
+	assert.equal(out.why.hologram, UNREADABLE_LINE)
 })
 test("the offer is one per snap, and it is the cold offer", () => {
 	const snap = snap_of({ places: PLACES })

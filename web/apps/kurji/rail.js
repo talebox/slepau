@@ -32,12 +32,14 @@
  *   scored chip cumulatively at `certain`/`likely`/`maybe`; `detent_row`
  *   differences them into `+N`. The number behind them never reaches a
  *   screen.
- * - **Settling is `…`, never a guess.** A dimension the snapshot can't
- *   answer yet (`sweep.settling`, or no sweep at all) renders its numbers
- *   as `…` — the honest "still asking" — and keeps every slot. Where the
- *   reason is not a wait the line says **the box's own sentence**
- *   (`sweep.why`, `settling_line`), and a read that failed
- *   (`sweep.sources`) makes its own strips read `…` too: a failure must
+ * - **Settling is `…`, never a guess.** A sweep that is settling at all —
+ *   any dimension, or a read that failed — renders **every** strip's
+ *   numbers as `…`, its own dimension's and every other's alike: a strip
+ *   is scoped all-but-its-own-dimension, so a count read while a clause
+ *   still settles is an upper bound, and a bound is not the answer. Every
+ *   slot stays. Where the reason is not a wait the line says **the box's
+ *   own sentence** (`sweep.why`, `settling_line`), and a read that failed
+ *   (`sweep.sources`) silences the strips with the rest: a failure must
  *   never read as a wait, and never as a confident zero (`docs/room.md`
  *   §2/§6).
  *
@@ -97,10 +99,6 @@ export const SLOTS = { words: 12, people: 12, places: 20, machine: 6 }
 
 /** How many slabs a folded strip's bar draws before the tail. */
 export const SLABS = 8
-
-/** The four dimensions the marks answer — the strips that read `…` while
- * the librarian hasn't (`docs/room.md` §2: a failed read is unanswered). */
-export const MARKS_DIMS = ["label", "person", "event", "shelf"]
 
 /** The dimensions in a screen's own words, for the settling note. */
 export const DIM_WORDS = {
@@ -316,7 +314,9 @@ export const when_line = (filter) => {
  * Numbers speak `views.js`'s grammar exactly: a chosen chip shows its own
  * scoped count, an unchosen one whose tap would land in `any_of` shows
  * `+add` (`widens`/`chip_number` still say when), a word worth nothing
- * goes quiet in its slot, and a settling dimension says `…`.
+ * goes quiet in its slot, and **a settling sweep silences every one of
+ * them** — a strip in another dimension included, because its scope holds
+ * the settling clause and its count is then a bound (`strips_cold`).
  *
  * **Memoized on what it folds** (FEEL-3): the strips are a pure function
  * of the sweep, the offer, the question and the component's own `sel`, so
@@ -432,10 +432,16 @@ export function strips_cold(sw, offer, question, sel = {}, snap = null) {
 	// that carries no `sources` (a hand-built one) reads as landed.
 	const marks_in = sw ? (sw.sources?.marks ?? "landed") !== "landed" : false
 	const why_of = (dim) => sw?.why?.[dim] ?? ""
-	const marks_still = (dim) => marks_in && MARKS_DIMS.includes(dim)
-	// The facts walk is the library itself: while it is short, every count
-	// over it is short (`docs/room.md` §6).
-	const facts_half = settling.includes("facts")
+	// **A settling sweep prints no derived number anywhere.** Every strip is
+	// scoped all-but-its-own-dimension, so a number read while *any*
+	// dimension still waits rides a clause that excludes nothing yet — the
+	// count can only fall when the clause lands. That is an upper bound, and
+	// an upper bound is not the answer, so every chip, every folded share
+	// and every detent row reads `…` until the sweep has settled (each strip
+	// keeps its slots and says its own reason). A failed or partial read is
+	// a settling source too, which is why `marks_in` blanks with the rest
+	// (`docs/room.md` §4/§6).
+	const still = !asked || settling.length > 0 || marks_in
 
 	const srow = (dim, word) => sw?.strips?.get(dim)?.get(word)
 	// The bar's fold, over the question's other dimensions only (see
@@ -446,11 +452,10 @@ export function strips_cold(sw, offer, question, sel = {}, snap = null) {
 	const chip = (filter, label, extra = {}) => {
 		const dim = dimension_of(filter)
 		const chosen = chosen_here(filter)
-		// Every count here rides the sweep's own answer, so a partial facts
-		// walk — the library itself, half pulled — blanks them all: the
-		// count line says `… of …` and a chip beside it may not print a
-		// number from half a library (`docs/room.md` §6).
-		const still = !asked || facts_half || settling.includes(dim) || marks_still(dim)
+		// Every count here rides the sweep's own answer, so a settling sweep —
+		// its own dimension's or any other's — blanks them all: the count
+		// line says `… of …` and no chip beside it may print a number read
+		// from a still-moving question (`docs/room.md` §6).
 		const { n, plus } = still
 			? { n: null, plus: false }
 			: chip_number(srow(dim, filter_name(filter)) ?? { count: 0, add: 0 }, {
@@ -490,12 +495,14 @@ export function strips_cold(sw, offer, question, sel = {}, snap = null) {
 		word,
 		live,
 		// The live tail gates literal-first the moment it's typed and is
-		// never "settling" — its numbers widen when the box's set lands.
-		// A detent row is a number like any other: it waits on its own
-		// dimension, on the marks, and on the whole facts walk.
-		settling: !asked || facts_half || (!live && (settling.includes(dim) || marks_still(dim))),
+		// never "settling" *by itself* — its numbers widen when the box's set
+		// lands. But a number read while another dimension settles is an
+		// upper bound like every other strip's, so a live row waits with the
+		// sweep too; only its own ask is not a reason to blank it.
+		// A detent row is a number like any other.
+		settling: still,
 		why: why_of(dim),
-		detents: detent_row(sw?.detents?.get(key) ?? [null, null, null]),
+		detents: still ? detent_row() : detent_row(sw?.detents?.get(key) ?? [null, null, null]),
 	})
 	const tuning_of = (dim) => {
 		const mine = filters_in(membership, dim).filter(({ filter }) =>
@@ -588,14 +595,14 @@ export function strips_cold(sw, offer, question, sel = {}, snap = null) {
 
 	// A folded strip's readout: every word of the dimension at its scoped
 	// count — the *share* of what the rest of the question left standing.
-	// A partial facts walk leaves the shares unknown (`null`): the words
-	// stay, the numbers say `…` (`Bar.svelte`).
+	// A settling sweep leaves every share a bound (`null`): the words stay,
+	// the numbers say `…` (`Bar.svelte`).
 	const bar_rows = (rows, dim) =>
 		rows.map((r) => ({
 			key: filter_key(r.filter),
 			filter: r.filter,
 			label: r.name,
-			n: facts_half ? null : (srow(dim, r.name)?.count ?? 0),
+			n: still ? null : (srow(dim, r.name)?.count ?? 0),
 		}))
 
 	const df = date_filter_of(membership)?.filter

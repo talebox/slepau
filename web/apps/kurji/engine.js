@@ -73,7 +73,10 @@
  *
  * `question.now` (seconds) pins the clock a rolling window rolls
  * against — read once per sweep, like the server's `Local.now`; absent
- * means the wall clock.
+ * means the wall clock. It is part of the question's identity only when
+ * some chosen filter rolls a window (`question_key`): `taken`, `created`
+ * and `mtime` are stored stamps, so a question that names no `within`
+ * answers the same thing in every second.
  */
 import {
 	ARRIVALS,
@@ -131,8 +134,13 @@ const on_counter = (rec) => rec?.arrival?.how === "drop" || !!rec?.counted
 // - the typed tail, case-folded the way the engine folds it before it
 //   matches. Two tails that differ only in case are one answer.
 // - the clock and the order (`newest` vs `closest`).
-// - the pinned `now`, or the wall clock's own second when the question
-//   names none — exactly the reading an unpinned sweep would take.
+// - the pinned `now` **only when the question rolls a window**: a
+//   `date_range` carrying `within` is the one reading in the sweep that
+//   depends on the wall clock (`sweep_cold`'s `now - WINDOW_SECS[within]`).
+//   The record clocks — `taken`, `created` — are stored stamps and `mtime`
+//   is the tree's own; none of them rolls, so a question that names none of
+//   them is the same question in the next second, and its settled answer
+//   must not turn over with the clock.
 // - the view's own exclusion (`fence.out`, handed in by `Room.svelte` and
 //   `Views.svelte`), sorted: the sweep reads it as a set, and a record
 //   the view keeps out is not a member, so the answer moves with it. A
@@ -153,14 +161,36 @@ const folder_sig = (list) => list.slice().sort().join("\n")
  * order — `fence.out` is a set of ids, not a list. */
 const exclude_sig = (ids) => [...new Set(ids.map(String))].sort().join("\n")
 
+/** Whether one group holds a filter that reads the wall clock. Exactly one
+ * kind does: a `date_range` with a rolling `within` bound, whose edge is
+ * `now - WINDOW_SECS[within]` (`sweep_cold`). A clause nobody here can
+ * read settles whatever it says, so it reads no clock; `mtime` reads the
+ * tree's stamp, not the wall's. */
+const rolls = (list) =>
+	list.some((f) => {
+		const read = read_filter(f)
+		return !read.unreadable && read.type === "date_range" && read.value?.within != null
+	})
+/** Whether a question reads `now` at all — the one condition under which
+ * the wall clock is part of its identity. */
+const reads_now = (m) => rolls(m.all_of) || rolls(m.any_of) || rolls(m.none_of)
+
 /**
  * The canonical key behind the sweep's memo — one string, one answer
  * (`docs/room.md` §3). Exported so `rail.js`'s strips can memoize on the
  * same rule instead of inventing a second one.
+ *
+ * `now` is a part of the key **only when the question rolls a window**
+ * (`reads_now`): every other reading is a stored stamp, so pinning the
+ * wall clock into every question would give the memo an eight-question
+ * working set that turns over every second — a settled question re-walked
+ * for no new answer (`docs/room.md` §3). The pinned `now`, or the wall
+ * clock's own second when the question names none, is what an unpinned
+ * sweep would read; both are the same *question* here.
  */
 export const question_key = (question) => {
 	const m = normalize_membership(question?.membership)
-	return [
+	const parts = [
 		group_sig(m.all_of),
 		group_sig(m.any_of),
 		group_sig(m.none_of),
@@ -170,8 +200,9 @@ export const question_key = (question) => {
 		fold(String(question?.q ?? "").trim()),
 		String(question?.clock ?? "taken"),
 		String(question?.order ?? "newest"),
-		String(question?.now ?? Math.floor(Date.now() / 1000)),
-	].join("\u0001")
+	]
+	if (reads_now(m)) parts.push(String(question?.now ?? Math.floor(Date.now() / 1000)))
+	return parts.join("\u0001")
 }
 
 /** How many questions one snap remembers. A drag makes one question per

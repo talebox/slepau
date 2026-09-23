@@ -305,6 +305,18 @@ dragging one out is a negative told (exceptions matter as much as
 additions); a filter a drop can't make true — a date range over an
 undated file — refuses with a sentence, never silently lies.
 
+**In plain terms.** A view is a question plus a fence; the fence is the
+person's own corrections, four verbs — `in` (drop a file in), `out`
+(drag it out), `unin` (take a drop back), `unout` (take a drag-out
+back). `out` is the one entry that changes the answer: subtracted last,
+it works for every kind, always. `in` is a receipt, not an exemption —
+the drop first says a word in the person's own voice that makes the
+question true, and only then records the drop, which is why a drop
+re-asks the question and is refused with a sentence when the question
+still says no. And that is why the edit generation guards the adding
+half only: an add is aimed at the question the plan read, an erase is
+aimed at the view's own record and is never stale.
+
 **The question is the whole rule** (the owner's ruling, 2026-09-22). A
 view holds exactly what its membership answers, minus `fence.out`. No
 filter is above another — not even the fence: `fence.in_` is not an
@@ -467,11 +479,15 @@ write that changed nothing being treated as one:
   taking-back of a drop-in. `in` keeps the two-phase guard whole — a
   call carrying `added` ids and a stale `at` is refused as a call, its
   erasing ids included, because the tolds are aimed at the question the
-  plan read and there is no honest half of a plan. `fence_flow` stays
-  its own answer: an erasure-only commit (the body erased something, or
-  every told it tried to say failed) answers `{view, added: [], refused:
-  [...], out/unin/unout: ...}` and pings, while a stale `in` unsays
-  every told and answers the `409`.
+  plan read and there is no honest half of a plan. **Ratified
+  2026-09-26 (the owner's ruling):** erasures alone always apply, and a
+  call that also adds is refused whole — erasures included — because
+  one gesture is one plan, and a half-applied plan has no honest
+  sentence to show. `fence_flow` stays its own answer: an erasure-only
+  commit (the body erased something, or every told it tried to say
+  failed) answers `{view, added: [], refused: [...], out/unin/unout:
+  ...}` and pings, while a stale `in` unsays every told and answers the
+  `409`.
 
 Gates: `slepau/kurji/src/db/views.rs:an_unchanged_patch_writes_nothing_and_leaves_the_generation`,
 `slepau/kurji/src/db/views.rs:an_unchanged_save_does_not_refuse_the_other_tabs_next_write`,
@@ -917,10 +933,10 @@ minted. A person's own absolute range is their question, and a trip
 meaning `taken`, which is what every blob written before the field
 meant. There is deliberately **no ladder inside a filter** — a ladder
 makes "when do I *not* know?" unanswerable, which was the whole
-complaint — so the cost is reported instead: the counts door answers
+complaint — so the cost is reported instead: the counts door answered
 `undated: {taken, created, mtime}` over the membership as it stands,
-before anyone picks. An absent date still isn't in a range; it is no
-longer *invisible*.
+before anyone picks (retired 2026-09-26, item 6). An absent date still
+isn't in a range; it is no longer *invisible*.
 
 **3. A shelf and a machine.** `Filter::Shelf(keep|tuck|system)`
 resolves through lanli, because it is a judgment — and being a
@@ -954,6 +970,12 @@ in that the question doesn't already hold. It reads and never writes —
 the builder it replaces PATCHed the real view once per candidate, eight
 spine writes to read seven counts. A chip lanli couldn't answer is
 `null` with a reason, and the rest of the rail still answers.
+
+*Retired 2026-09-26 (the owner's ruling). The door is gone: it had no
+client caller — the rail has priced its own chips off the sweep since the
+engine landed (`docs/room.md` §4) — and it could disagree with
+`resolve_view`, because it priced the membership alone: no `fence.out`,
+no `folders_out`. A view's price must be its resolve; one door.*
 
 **7. The rule labels — a bug, fixed.** `camera`, `screenshot`,
 `whatsapp` and `download` reach the index at last, at score **1.0**: a
@@ -1117,10 +1139,12 @@ folder picker and there never will be.
 whole tree: hue is the dominant anchor, chroma is the purity, folders
 that disagree go grey, and a folder the box said nothing about gets no
 colour at all. **A chip paints**: hovering one lights the records behind
-its own number via the counts door's `ids_for`, collected in the same
-pass as the number so the paint and the pill cannot disagree — and a list
-the box couldn't get paints nothing and says nothing, because an empty
-set drawn as a paint reads as "none of these". **A label's slab wears the
+its own number — the counts door's `ids_for` until that door's
+2026-09-26 retirement, the rail's own sweep since the engine landed
+(`docs/room.md` §4) — collected in the same pass as the number so the
+paint and the pill cannot disagree, and a list the box couldn't get
+paints nothing and says nothing, because an empty set drawn as a paint
+reads as "none of these". **A label's slab wears the
 basis**, since a bare word can be placed now; a person's name keeps its
 distinguisher, because a person is not a topic and every name in a
 household would land on `family`, which would paint the People bar one

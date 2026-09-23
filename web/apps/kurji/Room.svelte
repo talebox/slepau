@@ -19,8 +19,9 @@
 	 * Three async loops, each on its own debounce, none in the feel path:
 	 *
 	 * - **settling** (~300 ms): `need_sets` → `ask_sets` → `snap$` — the
-	 *   librarian's word-sets fold in when they land; a failed ask
-	 *   reverted its keys, so the next edit simply asks again.
+	 *   librarian's word-sets fold in when they land; a refusal leaves the
+	 *   box's sentence on the keys (`{refused}`), which the room publishes
+	 *   so the rail can say it instead of waiting forever.
 	 * - **persistence** (800 ms, a loaded view only): membership, layout or
 	 *   order drifting from the loaded record PATCHes — etiquette only,
 	 *   nothing on screen waits for it. The **`+` scratch persists
@@ -74,7 +75,7 @@
 	import { sweep, offer } from "./engine";
 	import { need_sets, ask_sets, cached, refresh_marks } from "./snapshot";
 	import { KIND_GLYPH, KIND_HUE, cell_sizes, ext_word, fact_label, fact_title, media_of } from "./lens";
-	import { count_line, head_of } from "./rail";
+	import { count_line, head_of, settling_line } from "./rail";
 	import { create_album, album_path, ALBUM_FALLBACK } from "./albums";
 	import { thumb_href, thumb_missed } from "./attic";
 	import { delete_shape } from "./refs";
@@ -305,7 +306,13 @@
 		try {
 			snap$.set(await ask_sets(s, wanted));
 		} catch {
-			// ask_sets reverted its keys — the next edit re-asks.
+			// The refusal is a state on the keys (`{refused: <sentence>}`),
+			// not a revert to ask again: publish the snap it landed on, so
+			// the rail can say the box's sentence instead of pretending to
+			// wait (`docs/room.md` §2). A later pull, or a word asked again,
+			// clears it.
+			const live = cached();
+			if (live) snap$.set(live);
 		}
 	}, 300);
 	$: if (snap && question) ask_settling();
@@ -692,8 +699,16 @@
 	$: dirty = !!view && (!!question.q || asked_shape(question) !== saved_shape(view));
 	// `swept.excluded` is the question-matching records `fence.out` kept
 	// back — the head says them beside the count rather than calling the
-	// held set "everything" (rail.js's own clause).
-	$: head_line = head_of(view, question, ordered_ids.length, dirty, swept?.excluded ?? 0);
+	// held set "everything" (rail.js's own clause). A settling sweep's held
+	// set is a superset, so the count is handed in as `null` and the line
+	// reads `…` (`rail.js`'s `head_of` says the same).
+	$: head_line = head_of(
+		view,
+		question,
+		settling.length ? null : ordered_ids.length,
+		dirty,
+		swept?.excluded ?? 0,
+	);
 	/** What the phone's field bar wears when `head_line` is empty — the
 	 * untouched `+` scratch, the one question the room says nothing above
 	 * the grid about. `rail.js`'s own `count_line`, so the two heads can't
@@ -1001,6 +1016,7 @@
 					{paint}
 					strength={swept?.strength}
 					{settling}
+					why={swept?.why ?? {}}
 					layout_note={layout_line}
 					on_open={open_media}
 					on_remove={view ? take_out : null}
@@ -1055,8 +1071,12 @@
 					<p class="quiet-line">{layout_line}</p>
 				{/if}
 				{#if settling.length}
+					<!-- Waiting and failed must not read alike: while every reason
+					     is a wait this is the asking line, and where the box
+					     refused (or a clause can't be read) it is the box's own
+					     sentence — `rail.js`'s `settling_line` -->
 					<p class="quiet-line" transition:slide={{ duration: 150 }}>
-						Still asking the librarian — nothing left out meanwhile.
+						{settling_line(settling, swept?.why)}
 					</p>
 				{/if}
 			</div>
@@ -1072,6 +1092,7 @@
 				{paint}
 				strength={swept?.strength}
 				{settling}
+				why={swept?.why ?? {}}
 				on_open={open_media}
 				on_remove={view ? take_out : null}
 				on_clear={clear_question}

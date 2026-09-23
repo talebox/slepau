@@ -54,7 +54,10 @@
 	 *   (`correlation.js`'s `line_of`), and the row's height never moves.
 	 * - **A wait is said, never just shown.** While the box is answering
 	 *   (`row.settling`) the line reads `… asking` — the `…` stays, and the
-	 *   word beside it is what the wait is (FEEL-4).
+	 *   word beside it is what the wait is (FEEL-4). Where the sweep carries
+	 *   the box's own sentence (`row.why` — a refused set, an unreadable
+	 *   clause) the line says that instead: a failure must not read as a
+	 *   wait (`docs/room.md` §6).
 	 * - **A sparse bucket shows its hits one by one; a dense one is its
 	 *   colour.** `correlation.js`'s `TICK_MAX` decides — past eight hits
 	 *   in a bucket, dashes would smear into a texture that lies about

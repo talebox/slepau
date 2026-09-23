@@ -51,15 +51,25 @@
  *
  * What the snapshot can't answer is **settling, never guessed**
  * (`docs/room.md` §2): a chosen text/near before its `/lanli/members`
- * set lands, machine/mtime/folders before `facts/places`. A settling
- * dimension **excludes nothing and says so** — the engine's shape of the
- * server's `complete: false`, never a silent subset. The one exception
+ * set lands, machine/mtime/folders before `facts/places`, a marks-judged
+ * clause before the librarian's own read, and any clause nobody here can
+ * read at all. A settling dimension **excludes nothing and says so** —
+ * the engine's shape of the server's `complete: false`, never a silent
+ * subset — and `why` carries the box's own sentence where the reason is
+ * not a wait (`sources` carries each read's state). The one exception
  * is the live tail: §3 ratifies that it *gates the grid* on the literal
  * claim the moment it's typed, and the box's set widens it when it
  * lands. And one deliberate widening rides on top of parity: **literal
  * beats near** — a text filter scores 1.0 on a case-folded substring of
  * the name or the record's own mark-words (§2's rule; lanli's `Text` is
  * meaning-only and never sees names).
+ *
+ * **A clause this build can't read settles the whole question**
+ * (`docs/room.md` §3): the server refuses a view carrying one
+ * (`Filter::unreadable` → `count: null`), so the room may not judge a
+ * member false — not in `all_of`, and least of all in `none_of`, where
+ * "false" used to mean the whole library. `views.js`'s `read_filter`
+ * decides; this file never decodes a payload by hand.
  *
  * `question.now` (seconds) pins the clock a rolling window rolls
  * against — read once per sweep, like the server's `Local.now`; absent
@@ -71,14 +81,17 @@ import {
 	SHELF_FACETS,
 	dimension_of,
 	filter_key,
-	filter_min,
 	filter_name,
+	filter_sig,
 	is_scored_type,
 	is_word_filter,
 	make_filter,
 	near_cut,
+	normalize_membership,
+	read_filter,
 	word_of,
 } from "./views.js"
+import { facts_state, marks_state, places_state, set_answer, set_refusal, source_refusal } from "./snapshot.js"
 
 /** The three floors, pinned to `Detent::floor` and nowhere else. */
 const FLOORS = { certain: 0.8, likely: 0.6, maybe: 0.01 }
@@ -99,8 +112,7 @@ const EMPTY_PATHS = []
 export const q_key = (q) => `q:${String(q ?? "").trim().toLowerCase()}`
 
 const fold = (s) => String(s ?? "").toLowerCase()
-const floor_of = (f) => FLOORS[filter_min(f) ?? "likely"]
-const on_counter = (rec) => rec.arrival?.how === "drop" || !!rec.counted
+const on_counter = (rec) => rec?.arrival?.how === "drop" || !!rec?.counted
 
 // ── the question's own identity — the memo's key ────────────────────────
 //
@@ -130,20 +142,16 @@ const on_counter = (rec) => rec.arrival?.how === "drop" || !!rec.counted
 // reads either. They are the field's and the rail's, and a key that grew to
 // name them would miss for a change that cannot move an answer.
 
-/** One filter's identity: type, and the payload fields the sweep reads. */
-const filter_sig = (f) => {
-	const t = String(f?.type ?? "")
-	const v = f?.value
-	if (v == null || typeof v !== "object") return `${t}\u0000${String(v ?? "")}`
-	if (v.seed) return `${t}\u0000seed=${v.seed.type ?? ""}:${v.seed.value ?? ""}\u0000cut=${v.threshold ?? ""}`
-	if (v.name != null || v.min != null) return `${t}\u0000word=${v.name ?? ""}\u0000min=${v.min ?? ""}`
-	return `${t}\u0000date=${v.from ?? ""}:${v.to ?? ""}:${v.within ?? ""}:${v.clock ?? ""}`
-}
-const group_sig = (list) => (list ?? []).map(filter_sig).sort().join("\n")
-const folder_sig = (list) => (list ?? []).map(trim_folder).filter(Boolean).sort().join("\n")
+/** One filter's identity in the *question's* own key (`filter_sig`,
+ * `views.js`'s canonical read — the detent and the cut included), and the
+ * folder lists as trimmed word sets. The signature carries every field the
+ * sweep reads, so a changed tail, cut, clock or word is always a new
+ * question; nothing more (`docs/room.md` §3). */
+const group_sig = (list) => list.map(filter_sig).sort().join("\n")
+const folder_sig = (list) => list.slice().sort().join("\n")
 /** The view's subtraction as one key part: ids as a set, in a stable
  * order — `fence.out` is a set of ids, not a list. */
-const exclude_sig = (ids) => [...new Set((ids ?? []).map(String))].sort().join("\n")
+const exclude_sig = (ids) => [...new Set(ids.map(String))].sort().join("\n")
 
 /**
  * The canonical key behind the sweep's memo — one string, one answer
@@ -151,14 +159,14 @@ const exclude_sig = (ids) => [...new Set((ids ?? []).map(String))].sort().join("
  * same rule instead of inventing a second one.
  */
 export const question_key = (question) => {
-	const m = question?.membership ?? {}
+	const m = normalize_membership(question?.membership)
 	return [
 		group_sig(m.all_of),
 		group_sig(m.any_of),
 		group_sig(m.none_of),
 		folder_sig(m.folders),
 		folder_sig(m.folders_out),
-		exclude_sig(question?.exclude),
+		exclude_sig(Array.isArray(question?.exclude) ? question.exclude : []),
 		fold(String(question?.q ?? "").trim()),
 		String(question?.clock ?? "taken"),
 		String(question?.order ?? "newest"),
@@ -175,19 +183,22 @@ const SWEEPS = new WeakMap()
 
 /** One clock's reading, in seconds, or `null` for the honest "I don't
  * know when this is from" (`Clock::of`, views.rs ~631). `mtime` is the
- * tree's word and reads nothing until `facts/places` lands. */
+ * tree's word and reads nothing until the whole walk has landed (a
+ * partial walk is not a partial clock — `docs/room.md` §2). */
 const clock_ts = (snap, rec, clock) => {
-	if (clock === "created") return rec.created ?? null
-	if (clock === "mtime") return snap.places ? (snap.places.get(rec.id)?.mtime ?? null) : null
-	const t = rec.taken
+	if (clock === "created") return rec?.created ?? null
+	if (clock === "mtime")
+		return places_state(snap) === "landed" ? (snap.places.get(rec?.id)?.mtime ?? null) : null
+	const t = rec?.taken
 	return t != null && t.ts >= 0 ? t.ts : null
 }
 
 /** A `/lanli/members` answer read either way: a `Map<id, score>` (what
- * `snapshot.js` folds) answers its score, a plain `Set<id>` answers 1. */
+ * `snapshot.js` folds) answers its score, a plain `Set<id>` answers 1 —
+ * and an in-flight `null` or a refused `{refused}` answers nothing. */
 const set_score = (set, id) =>
 	typeof set.get === "function" ? set.get(id) : set.has(id) ? 1 : undefined
-const set_of = (snap, key) => snap.sets?.get(key) ?? null
+const set_of = (snap, key) => set_answer(snap, key)
 
 // Literal claims, computed once per (snap, word): substring over the
 // name and the record's own mark-words. Keyed by the snap's identity —
@@ -201,9 +212,9 @@ const literal_set = (snap, name) => {
 	if (got) return got
 	got = new Set()
 	if (q) {
-		for (const [id, rec] of snap.facts) if (fold(rec.name).includes(q)) got.add(id)
+		for (const [id, rec] of snap.facts) if (fold(rec?.name).includes(q)) got.add(id)
 		for (const entry of (snap.marks ?? new Map()).values())
-			if (fold(entry.word).includes(q))
+			if (fold(entry?.word).includes(q))
 				for (const id of entry.marks.keys()) if (snap.facts.has(id)) got.add(id)
 	}
 	per.set(q, got)
@@ -218,12 +229,12 @@ const machine_of = (path) => {
 }
 const MACHINES = new WeakMap()
 const machines_in = (snap) => {
-	if (!snap.places) return []
+	if (places_state(snap) !== "landed") return []
 	let got = MACHINES.get(snap)
 	if (!got) {
 		const seen = new Set()
 		for (const p of snap.places.values())
-			for (const path of p.paths ?? []) {
+			for (const path of Array.isArray(p?.paths) ? p.paths : []) {
 				const m = machine_of(path)
 				if (m) seen.add(m)
 			}
@@ -233,7 +244,12 @@ const machines_in = (snap) => {
 	return got
 }
 
-const trim_folder = (p) => String(p ?? "").replace(/\/+$/, "")
+/** One record's tree paths, always a list — a row whose `paths` isn't one
+ * was never named anywhere (`docs/room.md` §3's guards). */
+const paths_of = (places, id) => {
+	const paths = places?.get?.(id)?.paths
+	return Array.isArray(paths) ? paths : EMPTY_PATHS
+}
 const under_any = (paths, dirs) =>
 	paths.some((p) => dirs.some((d) => p === d || p.startsWith(d + "/")))
 
@@ -364,58 +380,76 @@ export function sweep_cold(snap, question) {
 	const facts = snap?.facts ?? new Map()
 	const marks = snap?.marks ?? new Map()
 	const places = snap?.places ?? null
-	const membership = question?.membership ?? {}
+	const membership = normalize_membership(question?.membership)
 	const clock = question?.clock ?? "taken"
 	const now = question?.now ?? Math.floor(Date.now() / 1000)
 	// The view's own subtraction (`fence.out`, `sweep`'s third argument):
 	// the answer is the held set — the question's membership minus these
 	// ids — while the strips keep pricing the question itself, since no
 	// tap can undo the fence.
-	const exclude = new Set(question?.exclude ?? [])
+	const exclude = new Set(Array.isArray(question?.exclude) ? question.exclude : [])
+	// Which of the three reads the box owes us have landed **wholly** — a
+	// partial walk or a refused door is not a smaller answer, it is no
+	// answer (`docs/room.md` §2). A snap with no `sources` (a hand-built
+	// one, a test's) reads as landed, which is what its own fields say.
+	const facts_in = facts_state(snap)
+	const places_in = places_state(snap)
+	const marks_in = marks_state(snap)
 
 	const settling = []
-	const say = (dim) => {
+	/** A dimension nothing here can answer yet, and — when the box said
+	 * why, or a clause is in a language this build doesn't speak — the
+	 * sentence a screen owes the person instead of "still asking". */
+	const why = {}
+	const say = (dim, line = "") => {
 		if (!settling.includes(dim)) settling.push(dim)
+		if (line && !why[dim]) why[dim] = line
 	}
+
+	// The facts walk itself: a page short is a question answered over the
+	// wrong corpus — every number in this sweep is a partial one.
+	if (facts_in !== "landed") say("facts", source_refusal(snap, "facts"))
 
 	// ── compile: each filter judged once, read back per dimension ─────────
 	// A settling condition is vacuous for its group's polarity — true
 	// where it must hold, false where it must not — which is exactly
-	// "excludes nothing" in all three groups.
+	// "excludes nothing" in all three groups. A clause nobody here can
+	// read (`views.js`'s `read_filter`) settles the same way: the server
+	// refuses the whole view rather than answer, and the room must show
+	// the honest superset while it says the box's own sentence — never a
+	// confident zero, and never `none_of` read as "everything".
 	const cond_of = (f, live = false) => {
-		const type = f?.type
+		const read = read_filter(f)
+		const type = read.type
 		const c = { f, dim: dimension_of(f), live, settling: false, match: () => false, score: null }
+		if (read.unreadable) {
+			c.settling = true
+			say(c.dim, read.unreadable)
+			return c
+		}
+		const v = read.value
 		switch (type) {
 			case "kind": {
-				const v = filter_name(f)
 				c.match = (r) => r.kind === v
 				break
 			}
 			case "arrival": {
-				const v = filter_name(f)
 				c.match = (r) => r.arrival?.how === v
 				break
 			}
 			case "batch": {
-				const v = filter_name(f)
 				c.match = (r) => r.arrival != null && r.arrival.batch === v
 				break
 			}
 			case "counted": {
-				const v = !!f.value
 				c.match = (r) => on_counter(r) === v
 				break
 			}
 			case "date_range": {
-				const v = f.value ?? {}
-				const fclock = v.clock ?? "taken"
-				const known = fclock === "taken" || fclock === "created" || fclock === "mtime"
-				// A newer box's window or clock is never vacuously true
-				// (`matches_local` ~409) — the record simply doesn't match.
-				if (!known || (v.within != null && WINDOW_SECS[v.within] == null)) break
-				if (fclock === "mtime" && !places) {
+				const fclock = v.clock
+				if (fclock === "mtime" && places_in !== "landed") {
 					c.settling = true
-					say(DIM_DATE)
+					say(DIM_DATE, source_refusal(snap, "places"))
 					break
 				}
 				// `within` wins over from/to — same field, asked two ways,
@@ -429,23 +463,26 @@ export function sweep_cold(snap, question) {
 				break
 			}
 			case "machine": {
-				if (!places) {
+				if (places_in !== "landed") {
 					c.settling = true
-					say("machine")
+					say("machine", source_refusal(snap, "places"))
 					break
 				}
-				const head = `hosts/${filter_name(f)}`
+				const head = `hosts/${v}`
 				const pre = head + "/"
-				c.match = (r) =>
-					(places.get(r.id)?.paths ?? EMPTY_PATHS).some((p) => p === head || p.startsWith(pre))
+				c.match = (r) => paths_of(places, r.id).some((p) => p === head || p.startsWith(pre))
 				break
 			}
 			case "label":
 			case "person":
 			case "event":
 			case "shelf": {
-				const entry = marks.get(`${type}:${filter_name(f)}`)
-				const flo = floor_of(f)
+				const entry = marks.get(`${type}:${v.name}`)
+				const flo = FLOORS[v.min]
+				if (marks_in !== "landed") {
+					c.settling = true
+					say(type, source_refusal(snap, "marks"))
+				}
 				c.score = (r) => entry?.marks.get(r.id)?.s
 				c.match = (r) => {
 					const s = entry?.marks.get(r.id)?.s
@@ -454,15 +491,18 @@ export function sweep_cold(snap, question) {
 				break
 			}
 			case "text": {
-				const lit = literal_set(snap, filter_name(f))
-				const set = set_of(snap, filter_key(f))
-				const flo = floor_of(f)
+				const lit = literal_set(snap, v.name)
+				const key = filter_key(f)
+				const set = set_of(snap, key)
+				const refusal = set_refusal(snap, key)
+				const flo = FLOORS[v.min]
 				// A chosen pill excludes nothing while its set settles; the
 				// live tail gates literal-first the moment it's typed and
 				// widens when the set lands (`docs/room.md` §3's two bullets).
+				// A set the box *refused* is not a wait: the sentence says so.
 				if (!set && !live) {
 					c.settling = true
-					say("text")
+					say("text", refusal)
 				}
 				c.score = (r) => (lit.has(r.id) ? 1 : set ? set_score(set, r.id) : undefined)
 				c.match = (r) => lit.has(r.id) || (set != null && (set_score(set, r.id) ?? 0) >= flo)
@@ -473,12 +513,14 @@ export function sweep_cold(snap, question) {
 				// `lanli_clause` sends threshold 0), so the floor slides locally
 				// with no new ask — `near_cut` is the number the person
 				// dragged, or the seed kind's own 0.10/0.55.
-				const set = set_of(snap, filter_key(f))
+				const key = filter_key(f)
+				const set = set_of(snap, key)
+				const refusal = set_refusal(snap, key)
 				const cut = near_cut(f)
 				const word = word_of(f)
 				if (!set) {
 					c.settling = true
-					say("near")
+					say("near", refusal)
 				}
 				c.score = (r) => (set ? set_score(set, r.id) : undefined)
 				// A name-literal hit is a member whatever its cosine — the
@@ -494,10 +536,12 @@ export function sweep_cold(snap, question) {
 				}
 				break
 			}
-			// An unknown filter is never vacuously true — the server refuses
-			// the whole view here; locally it matches nothing.
-			default:
-				break
+			// Every kind the wire carries has a row in `FILTER_KINDS`; this
+			// is belt to `read_filter`'s braces.
+			default: {
+				c.settling = true
+				say(c.dim, read.unreadable ?? undefined)
+			}
 		}
 		return c
 	}
@@ -523,10 +567,11 @@ export function sweep_cold(snap, question) {
 	const nones = chosen("none_of").map((f) => cond_of(f))
 	if (q_cond) alls.push(q_cond)
 
-	const folders = (membership.folders ?? []).map(trim_folder).filter(Boolean)
-	const folders_out = (membership.folders_out ?? []).map(trim_folder).filter(Boolean)
-	if ((folders.length || folders_out.length) && !places) say("folders")
-	if (clock === "mtime" && !places) say(DIM_DATE)
+	const folders = membership.folders
+	const folders_out = membership.folders_out
+	if ((folders.length || folders_out.length) && places_in !== "landed")
+		say("folders", source_refusal(snap, "places"))
+	if (clock === "mtime" && places_in !== "landed") say(DIM_DATE, source_refusal(snap, "places"))
 
 	// ── the strips' words, seeded so an empty row still has its slot ──────
 	const strips = new Map()
@@ -571,7 +616,10 @@ export function sweep_cold(snap, question) {
 	for (const c of [...alls, ...anys, ...nones]) {
 		const t = c.f?.type
 		if (!(t === "near" || is_scored_type(t))) continue
-		const k = c.live ? q_key(tail) : `${filter_key(c.f)}|${filter_min(c.f) ?? ""}`
+		// An unreadable clause has no score to rank by — it already settled
+		// the question; a `score` that isn't a function would be a crash.
+		if (typeof c.score !== "function") continue
+		const k = c.live ? q_key(tail) : `${filter_key(c.f)}|${read_filter(c.f).value?.min ?? ""}`
 		if (seen_cl.has(k)) continue
 		seen_cl.add(k)
 		clauses.push(c.score)
@@ -639,11 +687,11 @@ export function sweep_cold(snap, question) {
 		for (let i = 0; i < anys.length; i++) hitsAny[i] = anys[i].settling || anys[i].match(rec)
 		for (let i = 0; i < nones.length; i++)
 			hitsNone[i] = nones[i].settling ? false : nones[i].match(rec)
-		const paths = places ? (places.get(rec.id)?.paths ?? EMPTY_PATHS) : null
+		const paths = places_in === "landed" ? paths_of(places, rec.id) : null
 		// Folders the tree hasn't shipped yet exclude nothing: unreadable
 		// inclusion includes, unreadable subtraction subtracts nothing.
-		in_f = folders.length ? (places ? under_any(paths, folders) : true) : false
-		in_out = folders_out.length ? (places ? under_any(paths, folders_out) : false) : false
+		in_f = folders.length ? (paths ? under_any(paths, folders) : true) : false
+		in_out = folders_out.length ? (paths ? under_any(paths, folders_out) : false) : false
 		const is_member = judge(null)
 		// The view holds exactly what its question answers, minus
 		// `fence.out`; `member_ids` stays the question's own set because
@@ -730,7 +778,7 @@ export function sweep_cold(snap, question) {
 			}
 			if (clock_ts(snap, rec, "taken") == null) und.taken++
 			if (clock_ts(snap, rec, "created") == null) und.created++
-			if (places && clock_ts(snap, rec, "mtime") == null) und.mtime++
+			if (clock_ts(snap, rec, "mtime") == null) und.mtime++
 		}
 	}
 
@@ -784,11 +832,21 @@ export function sweep_cold(snap, question) {
 		total: matched.length,
 		excluded: excluded_n,
 		settling,
+		// Why each settling dimension is settling — the box's own sentence
+		// when it refused or a clause can't be read, absent while it is a
+		// plain wait. What a screen says instead of "still asking the
+		// librarian" (`docs/room.md` §6).
+		why,
+		// The three reads' own states, carried so a strip can say its
+		// numbers are unknown without a second look at the snapshot (a
+		// settled *question* can still have unknown strips — a local filter
+		// on a box whose librarian never answered).
+		sources: { facts: facts_in, places: places_in, marks: marks_in },
 		strips,
 		detents,
 		hist,
-		undated: { taken: und.taken, created: und.created, mtime: places ? und.mtime : null },
+		undated: { taken: und.taken, created: und.created, mtime: places_in === "landed" ? und.mtime : null },
 		strength: rankable ? strength : null,
-		spread: { places: places ? place_set.size : null, loose, undated: sp_undated },
+		spread: { places: places_in === "landed" ? place_set.size : null, loose, undated: sp_undated },
 	}
 }

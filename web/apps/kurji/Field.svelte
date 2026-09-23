@@ -25,6 +25,8 @@
 	 *   over the lens per cell
 	 * - `strength` — the sweep's `Map<id, s>`, for the strength lens
 	 * - `settling` — the sweep's list; a one-line quiet note, never a jump
+	 * - `why` — the box's own sentence per settling dimension, for the
+	 *   reasons that are not a wait (`rail.js`'s `settling_note`)
 	 * - `on_open(id)` / `on_remove(id)` (null = no ×) / `on_clear()`
 	 *
 	 * The grid is measured, never guessed (the play room's `:935–941`):
@@ -71,6 +73,8 @@
 		span_of,
 		window_of,
 	} from "./lens";
+	import { settling_note } from "./rail";
+	import { places_state, source_refusal } from "./snapshot";
 	import { build_tree, tree_line } from "./tree";
 
 	export let snap;
@@ -81,6 +85,10 @@
 	export let paint = undefined;
 	export let strength = null;
 	export let settling = [];
+	/** Why each settling dimension is settling — the box's own sentence
+	 * when it refused or a clause can't be read (`engine.js`'s `sweep.why`),
+	 * so the head note never calls a failure a wait (`docs/room.md` §6). */
+	export let why = {};
 	/** What the shape on the picker isn't doing, when nobody above us is
 	 * saying it (`views.js`'s `layout_notice`). The browse split has head
 	 * lines of its own and passes `""`; the build split has none, and the
@@ -110,9 +118,13 @@
 	// from the rail's `Flat ▾` select, in the one place the room can't
 	// afford two answers. Browse (rail closed) reads; build writes.
 	$: mode = question?.layout === "tree" ? "tree" : "flat";
-	// Asked for the tree before `facts/places` landed: the flat field and
-	// a quiet word, never an empty pretend-tree.
-	$: treeless = mode === "tree" && !snap?.places;
+	// Asked for the tree before `facts/places` landed, **wholly** — a
+	// partial walk is not a smaller tree, it is no tree (`docs/room.md`
+	// §2): the flat field and a quiet word, never a pretend-tree drawn from
+	// half the box. The word is the door's own sentence when the walk
+	// failed or stopped short.
+	$: treeless = mode === "tree" && places_state(snap) !== "landed";
+	$: treeless_note = source_refusal(snap, "places") || "the tree hasn't answered yet";
 
 	// ── the render window: what is on screen, not what the question holds ─
 	// Flat, the field is one row of `cols` cells at a time, so only the rows
@@ -140,9 +152,7 @@
 	// sampling keeps their texture bounded; only the loose cells beside
 	// them ride the render limit.
 	$: tree =
-		mode === "tree" && snap?.places
-			? build_tree(facts_of(ids), snap.places, { cols, row_px })
-			: undefined;
+		mode === "tree" && !treeless ? build_tree(facts_of(ids), snap.places, { cols, row_px }) : undefined;
 	$: line = tree ? tree_line(tree) : "";
 	$: all_cells = tree ? tree.cells.slice(0, limit) : facts_of(ids);
 
@@ -236,9 +246,10 @@
 		else if (said !== "ready") missed = new Set(missed).add(fact.b3);
 	};
 
-	// The settling word, in the strips' own vocabulary.
-	const DIM_WORDS = { text: "words", near: "similar", machine: "machines", date_range: "touched" };
-	$: settling_note = (settling ?? []).map((d) => DIM_WORDS[d] ?? d).join(" · ");
+	// The settling note, in the rail's own rule (`rail.js`'s `settling_note`):
+	// the dimensions while they wait, the box's sentence when one can't be
+	// answered at all.
+	$: settling_note_r = settling_note(settling, why);
 
 	const show_more = () => (limit = Math.min(total, limit * 2));
 </script>
@@ -252,13 +263,13 @@
 	     same discipline Room's own head lines wear (docs/ui/chrome.md),
 	     and the class is the no-op it is on a door with no machine. -->
 	<div class="head notch-clear">
-		{#if settling_note}
+		{#if settling_note_r}
 			<span class="note" title="A word-set hasn't landed yet — nothing is excluded meanwhile."
-				>still settling: {settling_note}</span
+				>{settling_note_r}</span
 			>
 		{/if}
 		{#if treeless}
-			<span class="note">the tree hasn't answered yet</span>
+			<span class="note">{treeless_note}</span>
 		{/if}
 		{#if layout_note}
 			<span class="note">{layout_note}</span>

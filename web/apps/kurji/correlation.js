@@ -311,7 +311,9 @@ export const line_of = (
 	{ idle = "", drag = null, count = count_word } = {},
 ) => {
 	if (!row) return idle
-	if (row.settling) return ASKING
+	// A settling row is a wait, or — when the sweep carries the box's own
+	// sentence — the refusal itself: a failure must not read as "… asking".
+	if (row.settling) return row.why || ASKING
 	const bar = row.bar ?? { kept: 0, hits: 0 }
 	const bar_line = `${count(bar.kept)} of ${count(bar.hits)} kept`
 	// what the rest of the question leaves of the kept — a second

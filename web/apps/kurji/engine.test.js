@@ -8,6 +8,7 @@ import {
 	make_filter,
 	near_word,
 	toggle_filter,
+	UNREADABLE_LINE,
 	widens,
 	with_min,
 	with_near_cut,
@@ -198,7 +199,7 @@ test("a scored filter floors at its detent, inclusive, and told is 1.0", () => {
 
 test("a chosen pill's detent row is cumulative and scoped to everything but its dimension", () => {
 	const out = sweep(snap_of(), Q({ membership: M({ all_of: [make_filter("label", "dog")] }) }))
-	assert.deepEqual(out.detents.get("label:dog"), [2, 3, 5])
+	assert.deepEqual(out.detents.get(filter_key(make_filter("label", "dog"))), [2, 3, 5])
 })
 
 // ── the choice: any_of OR, and what a tap would add ───────────────────────
@@ -310,9 +311,9 @@ test("a chosen text pill excludes nothing until its set lands, and says so", () 
 	const early = sweep(snap_of(), Q({ membership: M({ all_of: [filter] }) }))
 	assert.equal(early.total, 5, "never a silent subset — the server's complete:false, locally")
 	assert.deepEqual(early.settling, ["text"])
-	assert.deepEqual(early.detents.get("text:sunset"), [0, 0, 0], "no literal claim yet")
+	assert.deepEqual(early.detents.get(filter_key(make_filter("text", "sunset"))), [0, 0, 0], "no literal claim yet")
 	const landed = sweep(
-		snap_of({ sets: [["text:sunset", new Map([["fabab", 1]])]] }),
+		snap_of({ sets: [[filter_key(make_filter("text", "sunset")), new Map([["fabab", 1]])]] }),
 		Q({ membership: M({ all_of: [filter] }) }),
 	)
 	assert.deepEqual(landed.ids, ["fabab"])
@@ -322,7 +323,7 @@ test("a chosen text pill excludes nothing until its set lands, and says so", () 
 test("a settling pill in none_of subtracts nothing yet, then subtracts", () => {
 	const q = Q({ membership: M({ none_of: [make_filter("text", "sunset")] }) })
 	assert.equal(sweep(snap_of(), q).total, 5)
-	const landed = sweep(snap_of({ sets: [["text:sunset", new Map([["fabab", 1]])]] }), q)
+	const landed = sweep(snap_of({ sets: [[filter_key(make_filter("text", "sunset")), new Map([["fabab", 1]])]] }), q)
 	assert.deepEqual(landed.ids, ["gabab", "dabab", "habab", "babab"])
 })
 
@@ -338,7 +339,7 @@ test("the live tail gates the grid literal-first, the moment it's typed", () => 
 	// and the question now includes the tail.
 	assert.deepEqual(row(early, "kind", "image"), { count: 1, add: 0 })
 	assert.deepEqual(row(early, "kind", "video"), { count: 0, add: 0 })
-	const landed = sweep(snap_of({ sets: [["text:beach", new Map([["fabab", 1]])]] }), Q({ q: "beach" }))
+	const landed = sweep(snap_of({ sets: [[filter_key(make_filter("text", "beach")), new Map([["fabab", 1]])]] }), Q({ q: "beach" }))
 	assert.deepEqual(landed.ids, ["fabab", "dabab"], "literal ∪ the landed set")
 	assert.deepEqual(landed.detents.get(q_key("beach")), [2, 2, 2])
 })
@@ -352,11 +353,11 @@ test("the tail's literal claim covers the record's own mark-words", () => {
 test("a tail that equals a chosen pill is one condition, answering under both keys", () => {
 	const membership = M({ all_of: [make_filter("text", "beach")] })
 	const out = sweep(
-		snap_of({ sets: [["text:beach", new Map()]] }),
+		snap_of({ sets: [[filter_key(make_filter("text", "beach")), new Map()]] }),
 		Q({ membership, q: "beach" }),
 	)
 	assert.deepEqual(out.ids, ["dabab"], "the literal claim, not a doubled gate")
-	assert.deepEqual(out.detents.get("text:beach"), [1, 1, 1])
+	assert.deepEqual(out.detents.get(filter_key(make_filter("text", "beach"))), [1, 1, 1])
 	assert.deepEqual(out.detents.get(q_key("beach")), [1, 1, 1], "the row under the box stays")
 })
 
@@ -496,7 +497,7 @@ test("spread: places null until the tree answers, then distinct top places; loos
 })
 
 test("conf_of is the best claim, and undefined is no claim — never zero", () => {
-	const snap = snap_of({ sets: [["text:sunset", new Map([["fabab", 0.44]])]] })
+	const snap = snap_of({ sets: [[filter_key(make_filter("text", "sunset")), new Map([["fabab", 0.44]])]] })
 	assert.equal(conf_of(snap, "babab", make_filter("label", "dog")), 1)
 	assert.equal(conf_of(snap, "gabab", make_filter("label", "dog")), 0.3)
 	assert.equal(conf_of(snap, "fabab", make_filter("person", "anna")), undefined)
@@ -518,17 +519,116 @@ test("conf_of reads a near clause through its cut, and keeps a name-literal unde
 	assert.equal(conf_of(snap, "gabab", near(0.9)), undefined, "a pure cosine under it is not kept")
 })
 
-test("a filter this build can't read matches nothing — never vacuously true", () => {
+// ── an unanswerable question answers nothing (docs/room.md §3) ───────────
+// The server refuses the whole view when a filter is written in a language
+// this build doesn't speak (`Filter::unreadable` → `resolve_membership`
+// Errs → `count: null`, `members: null`). Locally the clause used to be
+// judged **false** — a confident zero for `all_of`, and worse, a vacuously
+// true `none_of` handing back the whole library. Now it settles the whole
+// question, vacuous for its group (the honest superset the grid may show),
+// with the box's own sentence in `why` — never a number.
+
+const UNREADABLE = { type: "wormhole", value: "later" }
+const unreadable_total = (out) => {
+	assert.ok(out.settling.includes("wormhole"), `settling: ${out.settling}`)
+	assert.equal(out.why.wormhole, UNREADABLE_LINE)
+}
+
+test("a filter this build can't read settles the question — never vacuously true", () => {
+	const out = sweep(snap_of(), Q({ membership: M({ all_of: [UNREADABLE] }) }))
+	unreadable_total(out)
+	assert.equal(out.total, 5, "the grid stays the honest superset — a wait is not a failure")
+})
+
+test("the same unknown clause in none_of is unanswerable too, never the whole library", () => {
+	const out = sweep(snap_of(), Q({ membership: M({ none_of: [UNREADABLE] }) }))
+	unreadable_total(out)
+	assert.equal(out.total, 5, "nothing is subtracted — but as a superset, not a confident answer")
+})
+
+test("an unknown window, clock, kind, detent or seed word is unreadable, one sentence each", () => {
+	const cases = [
+		["window", make_filter("date_range", { within: "99d" })],
+		["clock", make_filter("date_range", { clock: "warped" })],
+		["kind", { type: "kind", value: "hologram" }],
+		["detent", { type: "label", value: { name: "dog", min: "guessed" } }],
+		["seed", { type: "near", value: { seed: { type: "vibe", value: "dog" } } }],
+	]
+	for (const [what, f] of cases) {
+		for (const g of ["all_of", "any_of", "none_of"]) {
+			const out = sweep(snap_of(), Q({ membership: M({ [g]: [f] }) }))
+			assert.ok(out.settling.length, `${what} in ${g} settles`)
+			assert.equal(Object.values(out.why)[0], UNREADABLE_LINE, `${what} in ${g} says the box's own words`)
+			assert.equal(out.total, 5, `${what} in ${g} answers nothing`)
+		}
+	}
+})
+
+test("a text filter with a refused set says the box's sentence, not a wait", () => {
+	const filter = make_filter("text", "sunset")
+	const snap = {
+		...snap_of(),
+		sets: new Map([[filter_key(filter), { refused: "429 slow down" }]]),
+	}
+	const out = sweep(snap, Q({ membership: M({ all_of: [filter] }) }))
+	assert.deepEqual(out.settling, ["text"])
+	assert.equal(out.why.text, "429 slow down", "a refusal is not 'still asking'")
+	const waiting = sweep(snap_of(), Q({ membership: M({ all_of: [filter] }) }))
+	assert.deepEqual(waiting.settling, ["text"])
+	assert.equal(waiting.why.text, undefined, "an ask still out has no sentence")
+})
+
+// ── guards: a shape the wire never had never crashes a room ─────────────
+// One normalization door decides what a filter, a membership and a fence
+// payload is (`docs/room.md` §3) — a group that isn't a list is an empty
+// group, a filter in a shape the wire never had is unreadable, and a
+// fence that isn't an id set subtracts nothing.
+
+test("the sweep survives a question in any shape", () => {
+	const snap = snap_of({ places: PLACES })
+	const shapes = [
+		null,
+		undefined,
+		{},
+		{ membership: { all_of: "dog", none_of: { type: "kind" }, any_of: 7 } },
+		{ membership: { all_of: [{ type: "date_range", value: "dog" }, { type: "counted", value: {} }] } },
+		{ membership: { folders: "dogs", folders_out: 7 } },
+		{ membership: M({ all_of: ["dog", null, 7] }) },
+	]
+	for (const q of shapes) {
+		const out = sweep(snap, q)
+		assert.ok(Array.isArray(out.ids))
+		assert.equal(out.total, out.ids.length)
+	}
+	// `{all_of: "dog"}` is an empty group, and `{all_of: ["dog"]}` a
+	// clause nobody can read — both are answers, neither is a crash
+	assert.equal(sweep(snap, { membership: { all_of: "dog" } }).total, 5)
+	assert.equal(sweep(snap, { membership: M({ all_of: ["dog"] }) }).total, 5)
+	assert.deepEqual(sweep(snap, { membership: M({ all_of: ["dog"] }) }).settling, ["unknown"])
+	// a fence side that isn't a list of ids moves no record
+	assert.equal(sweep(snap, Q(), 5).total, 5)
+	assert.equal(sweep(snap, Q(), "gabab").total, 5, "a string is not an id set to iterate")
+})
+
+test("the sweep carries each read's own state, and why a dimension isn't answering", () => {
+	const dry = {
+		...snap_of(),
+		sources: {
+			facts: { state: "partial", why: "429 slow down" },
+			places: { state: "failed", why: "502 bad gateway" },
+			marks: { state: "failed", why: "503 no librarian" },
+		},
+	}
 	const out = sweep(
-		snap_of(),
-		Q({ membership: M({ all_of: [{ type: "wormhole", value: "later" }] }) }),
+		dry,
+		Q({ membership: M({ all_of: [make_filter("label", "dog"), make_filter("shelf", "keep")] }) }),
 	)
-	assert.equal(out.total, 0)
-	assert.equal(
-		sweep(snap_of(), Q({ membership: M({ all_of: [make_filter("date_range", { within: "99d" })] }) })).total,
-		0,
-		"an unknown window is not 'any date at all'",
-	)
+	assert.deepEqual(out.sources, { facts: "partial", places: "failed", marks: "failed" })
+	assert.equal(out.why.facts, "429 slow down")
+	assert.equal(out.why.label, "503 no librarian", "a marks-judged clause says the marks' own sentence")
+	assert.equal(out.why.shelf, "503 no librarian")
+	assert.equal(out.why.places, undefined, "nothing asked the tree, so nothing says 502")
+	assert.equal(dry.sources.facts.state, "partial", "the sweep never writes a snap")
 })
 
 test("an empty snapshot answers an empty room, not a crash", () => {

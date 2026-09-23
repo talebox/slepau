@@ -36,6 +36,7 @@ import {
 } from "./lens.js"
 import { POSTER_Q, VIDEO_POSTER_Q } from "../../common/utils/media.js"
 import { person_hues } from "./anchors.js"
+import { filter_key, make_filter } from "./views.js"
 
 // ── the fixture: a hand snapshot, `snapshot.js`'s shape ───────────────────
 
@@ -403,7 +404,9 @@ test("token: a literal hit wears gold, a set score draws as a gradient", () => {
 	// No claim at all — the set hasn't landed and nothing literal matches.
 	assert.deepEqual(cell_paint(snap, "doc", lit, ctx_of()), { dim: 1 })
 	// A landed set scores doc at 0.42: the gradient, no ring.
-	const scored = snap_of({ sets: new Map([["text:sunset", new Map([["doc", 0.42]])]]) })
+	const scored = snap_of({
+		sets: new Map([[filter_key(make_filter("text", "sunset")), new Map([["doc", 0.42]])]]),
+	})
 	const tok = { type: "token", filter: { type: "text", value: "sunset" } }
 	assert.deepEqual(cell_paint(scored, "doc", tok, ctx_of()), { css: str_css(0.42), a: 0.85 })
 	// A told label through the same lens: marks answer 1 — gold again.

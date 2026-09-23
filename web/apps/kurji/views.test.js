@@ -35,6 +35,20 @@ import {
 	layout_notice,
 	sections_of,
 	KIND_FACETS,
+	ARRIVALS,
+	WINDOWS,
+	NEAR_SEEDS,
+	FILTER_KIND,
+	FILTER_KINDS,
+	filter_sig,
+	filter_unreadable,
+	filters_of,
+	folder_list,
+	fence_ids,
+	normalize_filter,
+	normalize_membership,
+	read_filter,
+	UNREADABLE_LINE,
 	UNGROUPED,
 	FRESH_NAME,
 	is_fresh_untouched,
@@ -63,7 +77,6 @@ import {
 	detent_row,
 	undated_line,
 	counts_gap,
-	ids_painted,
 	apply_fence,
 	fence_body,
 	FENCE_VERBS,
@@ -820,22 +833,187 @@ test("with_min at likely writes the bare word back out", () => {
 
 test("a filter's key ignores its detent — tuning must not make it a new chip", () => {
 	const bare = make_filter("label", "dog")
-	assert.equal(filter_key(bare), "label:dog")
-	assert.equal(filter_key(with_min(bare, "maybe")), "label:dog")
+	assert.equal(filter_key(bare), filter_key(with_min(bare, "maybe")))
+	assert.equal(filter_key(bare), filter_key(with_min(bare, "certain")))
 	assert.equal(same_filter(bare, with_min(bare, "certain")), true)
 	assert.equal(same_filter(bare, make_filter("label", "cat")), false)
 	assert.equal(same_filter(bare, make_filter("event", "dog")), false, "dimension counts")
 })
 
 test("a date range's key carries the window and the clock", () => {
-	assert.equal(
-		filter_key(make_filter("date_range", { within: "30d", clock: "created" })),
-		"date_range:30d:::created",
-	)
 	assert.notEqual(
 		filter_key(make_filter("date_range", { within: "30d", clock: "taken" })),
 		filter_key(make_filter("date_range", { within: "30d", clock: "created" })),
 	)
+	assert.notEqual(
+		filter_key(make_filter("date_range", { within: "30d" })),
+		filter_key(make_filter("date_range", { within: "90d" })),
+	)
+})
+
+// ── one key per question: the measured collisions (docs/room.md §3) ───────
+// Three independent key derivations used to read the same payload and
+// disagree: a chip key, the engine's question key, the `/lanli/members`
+// cache path. Each pair below shared one key on the unfixed source — so
+// one filter's answer could be handed to another — and each is a
+// red-before pin.
+
+test("a word seed's ':' is not the seed kind's ':' — the delimiter is gone", () => {
+	const word = { type: "near", value: { seed: { type: "word", value: "x:y" } } }
+	// a newer box's seed kind, spelled so the old flat join read the same
+	const newer = { type: "near", value: { seed: { type: "word:x", value: "y" } } }
+	assert.notEqual(filter_key(word), filter_key(newer))
+	assert.equal(filter_unreadable(newer), UNREADABLE_LINE, "and the newer kind is unreadable")
+	assert.equal(filter_unreadable(word), null)
+})
+
+test("the counted chip's two faces never share a key — and 'false' is never off", () => {
+	const on = { type: "counted", value: "false" }
+	assert.notEqual(filter_key(on), filter_key({ type: "counted", value: false }))
+	assert.equal(read_filter(on).value, true, "a non-empty string is the on face, exactly as `!!` reads it")
+	assert.equal(read_filter({ type: "counted", value: false }).value, false)
+})
+
+test("an empty date range, an empty `to` and an empty clock are three keys", () => {
+	const any = { type: "date_range", value: {} }
+	const empty_to = { type: "date_range", value: { to: "" } }
+	const empty_clock = { type: "date_range", value: { clock: "" } }
+	assert.notEqual(filter_key(any), filter_key(empty_to))
+	assert.notEqual(filter_key(empty_to), filter_key(empty_clock))
+	assert.equal(filter_unreadable(any), null, "{} is any date at all on the taken clock")
+	assert.deepEqual(read_filter(any).value, { from: null, to: null, within: null, clock: "taken" })
+	assert.equal(filter_unreadable(empty_to), UNREADABLE_LINE, "an empty bound is a shape, not a 0")
+	assert.equal(filter_unreadable(empty_clock), UNREADABLE_LINE, "an empty clock is not the default")
+})
+
+// ── the table, and what one read of a filter says ────────────────────────
+
+test("the per-kind table names every kind once, with its fields and its judge", () => {
+	const types = FILTER_KINDS.map((r) => r.type)
+	assert.deepEqual([...types].sort(), [...new Set(types)].sort(), "one row per type, no duplicates")
+	assert.deepEqual(types, [
+		"kind",
+		"date_range",
+		"arrival",
+		"batch",
+		"label",
+		"person",
+		"event",
+		"text",
+		"shelf",
+		"machine",
+		"counted",
+		"near",
+	])
+	for (const row of FILTER_KINDS) {
+		assert.equal(typeof row.normalize, "function", `${row.type} normalizes`)
+		assert.ok(row.fields.length > 0, `${row.type} names its fields`)
+		assert.ok(Array.isArray(row.key_fields) && row.key_fields.length, `${row.type} names its chip fields`)
+		assert.ok(["facts", "marks", "ask", "tree"].includes(row.judges), `${row.type} says who judges`)
+		assert.equal(typeof row.needs_ask, "boolean")
+	}
+	assert.equal(FILTER_KIND.near.needs_ask, true, "only the two word kinds need an ask")
+	assert.equal(FILTER_KIND.text.needs_ask, true)
+	assert.deepEqual(
+		FILTER_KINDS.filter((r) => r.needs_ask).map((r) => r.type),
+		["text", "near"],
+	)
+})
+
+test("every kind reads its own wire spelling, and a newer word is unreadable", () => {
+	const ok = (f, value) => assert.deepEqual(read_filter(f).value, value, JSON.stringify(f))
+	ok({ type: "kind", value: "image" }, "image")
+	ok({ type: "arrival", value: "drop" }, "drop")
+	ok({ type: "batch", value: "b1" }, "b1")
+	ok({ type: "machine", value: "anna" }, "anna")
+	ok({ type: "counted", value: false }, false)
+	ok({ type: "counted", value: true }, true)
+	ok(
+		{ type: "date_range", value: { within: "30d" } },
+		{ from: null, to: null, within: "30d", clock: "taken" },
+	)
+	ok({ type: "label", value: "dog" }, { name: "dog", min: "likely" })
+	ok({ type: "label", value: { name: "dog", min: "certain" } }, { name: "dog", min: "certain" })
+	ok({ type: "near", value: { seed: { type: "place", value: "hosts/anna" } } }, {
+		seed: { type: "place", value: "hosts/anna" },
+		threshold: null,
+	})
+	// every word the box's own tables have reads; every word they don't is
+	// the box's refusal sentence, never a quiet fall back
+	for (const word of KIND_FACETS) assert.ok(normalize_filter({ type: "kind", value: word }))
+	for (const word of ARRIVALS) assert.ok(normalize_filter({ type: "arrival", value: word }))
+	for (const [word, within] of WINDOWS)
+		assert.ok(normalize_filter({ type: "date_range", value: { within } }), word)
+	for (const clock of ["taken", "created", "mtime"])
+		assert.ok(normalize_filter({ type: "date_range", value: { clock } }), clock)
+	assert.ok(normalize_filter({ type: "label", value: { name: "dog", min: "maybe" } }))
+	for (const seed of NEAR_SEEDS)
+		assert.ok(normalize_filter({ type: "near", value: { seed: { type: seed, value: "x" } } }))
+	for (const f of [
+		{ type: "kind", value: "hologram" },
+		{ type: "arrival", value: "teleport" },
+		{ type: "date_range", value: { within: "99d" } },
+		{ type: "date_range", value: { clock: "warped" } },
+		{ type: "label", value: { name: "dog", min: "guessed" } },
+		{ type: "near", value: { seed: { type: "vibe", value: "x" } } },
+		{ type: "wormhole", value: "later" },
+		{ type: "kind" },
+		{ type: "date_range", value: "dog" },
+		{ type: "near", value: { seed: 7 } },
+		{},
+		null,
+		"kind",
+	])
+		assert.equal(filter_unreadable(f), UNREADABLE_LINE, JSON.stringify(f))
+	// `read_filter` never throws and always answers one of the two shapes
+	for (const f of [null, 7, [], { type: "label", value: [] }, { type: "near" }]) {
+		const read = read_filter(f)
+		assert.ok(read.unreadable || read.value !== undefined)
+	}
+})
+
+test("the question key keeps the detent and the cut the chip key drops", () => {
+	const bare = make_filter("text", "horse")
+	assert.equal(filter_key(bare), filter_key(with_min(bare, "certain")), "one chip")
+	assert.notEqual(filter_sig(bare), filter_sig(with_min(bare, "certain")), "two questions")
+	const gentle = near_word("horse")
+	assert.equal(filter_key(gentle), filter_key(with_near_cut(gentle, 0.7)), "one chip")
+	assert.notEqual(filter_sig(gentle), filter_sig(with_near_cut(gentle, 0.7)), "two questions")
+})
+
+// ── the guards: a shape that isn't one never crashes a room ─────────────
+// One normalization door decides what a filter, a membership and a fence
+// payload is (`docs/room.md` §3). A group that isn't a list is an empty
+// group; a filter whose shape the wire never had is unreadable; a fence
+// side that isn't a list is no fence at all.
+
+test("a membership in any shape reads as the five lists the grammar has", () => {
+	assert.deepEqual(normalize_membership(null), {
+		all_of: [],
+		any_of: [],
+		none_of: [],
+		folders: [],
+		folders_out: [],
+	})
+	const odd = { all_of: [{ type: "kind", value: "image" }, 7, null], folders: ["a/", "", "b"] }
+	assert.equal(filters_of(odd).length, 3, "every entry is a filter slot — read_filter decides the rest")
+	assert.deepEqual(folder_list(odd, "folders"), ["a", "b"], "a path is never nothing but slashes")
+	assert.equal(is_blank_membership({ all_of: "dog" }), true, "a broken group is an empty group")
+	assert.equal(is_blank_membership({ folders: "dogs" }), true)
+	assert.deepEqual(
+		normalize_membership({ all_of: "dog", none_of: { type: "kind" }, folders: "dogs" }),
+		{ all_of: [], any_of: [], none_of: [], folders: [], folders_out: [] },
+	)
+})
+
+test("a fence side that isn't a list moves no id, and never throws", () => {
+	const ids = ["a", "b"]
+	assert.deepEqual(apply_fence(ids, { out: "b", in: "a" }), ids)
+	assert.deepEqual(apply_fence(ids, { out: 5 }), ids)
+	assert.deepEqual(apply_fence(ids, { out: ["b"] }), ["a"])
+	assert.deepEqual(fence_ids({ out: ["b"] }), ["b"])
+	assert.deepEqual(fence_ids({ out: null }), [])
+	assert.deepEqual(fence_ids(undefined), [])
 })
 
 test("filter_label says the rolling window and the clock it means", () => {
@@ -1027,33 +1205,11 @@ test("counts_gap says what couldn't be asked, and nothing when the rail is whole
 
 // ── what a chip would paint (item 7) ─────────────────────────────────────
 
-const dog = make_filter("label", "dog")
-
-test("a chip's paint is the ids behind its own number", () => {
-	const answer = {
-		counts: [{ filter: dog, count: 2, add: 0 }],
-		ids: { filter: dog, ids: ["losab_barub", "dabab_zajob"], add: [] },
-	}
-	assert.deepEqual([...ids_painted(answer, dog)], ["losab_barub", "dabab_zajob"])
-})
-
-// `null` is "couldn't ask", never "none": an empty set drawn as a paint
-// reads as "none of these", which is a different claim and a false one.
-test("a list the box couldn't get paints nothing at all", () => {
-	assert.equal(ids_painted({ ids: { filter: dog, ids: null, add: null } }, dog), undefined)
-	assert.equal(ids_painted({ counts: [] }, dog), undefined, "nobody asked")
-	assert.equal(ids_painted(undefined, dog), undefined)
-})
-
-// The row is matched on the *question*, not on where it landed: a
-// candidate that wasn't in the rail is priced anyway and its row joins
-// the end, so `counts` can come back one longer than it went out.
-test("a paint is matched by its filter, never by an index", () => {
-	const other = make_filter("kind", "image")
-	assert.equal(ids_painted({ ids: { filter: other, ids: ["a"] } }, dog), undefined)
-	// the server writes absent fields out, so the echo is not byte-for-byte
-	assert.ok(ids_painted({ ids: { filter: { type: "label", value: "dog" }, ids: [] } }, dog))
-})
+// ── what a chip would paint (item 7) ─────────────────────────────────────
+// The counts door's own preview helpers (`view_counts`, `ids_painted`,
+// `MAX_CANDIDATES`, `MAX_IDS_FOR`) are **gone** (`docs/room.md` §4): the
+// room prices every chip off its own sweep since the engine landed, and
+// nothing has consumed the door's client half since.
 
 test("tree is on the layout picker, and it is the wire's own word", () => {
 	assert.ok(SHAPES.some((s) => s.value === "tree"))
@@ -1220,8 +1376,8 @@ test("the room's grid and head read the one held set, fence.out and all", () => 
 	)
 	assert.match(
 		room_src,
-		/head_of\(view, question, ordered_ids\.length, dirty, swept\?\.excluded \?\? 0\)/,
-		"the head counts the held set and says what the view kept out",
+		/head_of\(\s*view,\s*question,\s*settling\.length \? null : ordered_ids\.length,\s*dirty,\s*swept\?\.excluded \?\? 0,?\s*\)/,
+		"the head counts the held set and says what the view kept out — `…` while it settles",
 	)
 })
 

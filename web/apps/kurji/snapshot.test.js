@@ -1,20 +1,29 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import {
 	ask_sets,
 	cached,
+	facts_state,
 	fold_arriving,
 	fold_facts_page,
 	fold_marks,
 	fold_places_page,
 	invalidate,
+	mark_source,
+	marks_state,
 	need_sets,
 	PULL_DEADLINE_MS,
+	places_state,
 	prime,
 	pull_open,
 	pull_expired,
 	pull_state,
 	refresh_marks,
+	same_corpus,
+	set_answer,
+	set_refusal,
+	source_refusal,
 	walk_places,
 } from "./snapshot.js"
 import { sweep } from "./engine.js"
@@ -201,6 +210,100 @@ test("a page that claims more with nothing to page from ends the walk", async ()
 	assert.equal(d.asked.length, 1, "no next, no rows — there is nowhere to walk to")
 })
 
+// ── one answer state per source (docs/room.md §2) ────────────────────────
+//
+// A wait is not a failure and a failure is not an empty library: every
+// read the snapshot is made of answers landed, partial, failed — with the
+// box's own sentence — or still out, and a surface prints only what
+// landed. The states are folds, so `node --test` holds them with no wire.
+
+test("a source state is read back as what it says, and a bare snap reads whole", () => {
+	const bare = empty()
+	assert.equal(facts_state(bare), "landed", "a hand-built snap is as whole as its fields")
+	assert.equal(places_state(bare), "idle", "no places on it is no tree read")
+	assert.equal(marks_state(bare), "landed")
+	assert.equal(places_state({ ...bare, places: new Map() }), "landed")
+	const half = mark_source(mark_source(bare, "places", "partial", "429 slow down"), "facts", "changing")
+	assert.equal(facts_state(half), "changing", "the state is a word, not a whitelist")
+	assert.equal(places_state(half), "partial")
+	assert.equal(source_refusal(half, "facts"), "", "a plain wait has no sentence")
+	assert.equal(source_refusal(half, "places"), "429 slow down")
+	assert.equal(source_refusal(half, "marks"), "", "landed sources have nothing to excuse")
+	assert.equal(bare.sources, undefined, "a fold never touches the input")
+})
+
+test("a walk that dies leaves places null and says why — never a zero count", async () => {
+	const died = await walk_places(empty(), async () => {
+		throw Object.assign(new Error("429 slow down"), { status: 429 })
+	})
+	assert.equal(died.places, null, "nothing named is not '0 places'")
+	assert.equal(places_state(died), "failed")
+	assert.match(source_refusal(died, "places"), /Couldn't read where these live/)
+	// a page that landed and a later one that didn't: partial, rows kept
+	const asked = []
+	const half = await walk_places(empty(), async (after) => {
+		asked.push(after)
+		if (asked.length === 1) return { rows: [row("babab", "hosts/anna/Pictures")], more: true, next: "zabab" }
+		throw new Error("500 boom")
+	})
+	assert.equal(places_state(half), "partial")
+	assert.equal(half.places.get("babab").paths[0], "hosts/anna/Pictures", "what landed stays")
+	assert.match(source_refusal(half, "places"), /Couldn't read where these live/)
+})
+
+test("a completed walk is landed — even one that named nothing", async () => {
+	const snap = await walk_places(empty(), door([{ rows: [], more: false }]).get_page)
+	assert.equal(places_state(snap), "landed")
+	assert.equal(source_refusal(snap, "places"), "")
+	assert.ok(snap.places instanceof Map, "a completed walk is a Map, never null")
+})
+
+// ── one source of truth for asks (docs/room.md §2) ───────────────────────
+
+test("the corpus is the facts and the marks; any fresh read is a different one", () => {
+	const a = empty()
+	assert.equal(same_corpus(a, { ...a }), true, "a fold that keeps the maps is the same corpus")
+	assert.equal(same_corpus(a, { ...a, facts: new Map() }), false)
+	assert.equal(same_corpus(a, { ...a, marks: new Map() }), false)
+	assert.equal(same_corpus(a, { ...a, places: new Map(), sets: new Map([[1, 2]]) }), true, "places and sets are not the corpus")
+	assert.equal(same_corpus(a, null), false)
+	assert.equal(same_corpus(null, a), false)
+})
+
+test("a refused ask is a state of its own — not in flight, and not an answer", async () => {
+	invalidate()
+	prime(empty())
+	const f = make_filter("text", "horse")
+	const key = text_key("horse")
+	const err = await ask_sets(cached(), [f], () => Promise.reject(refusal(429))).catch((e) => e)
+	assert.equal(err?.status, 429, "the refusal still throws")
+	assert.equal(set_answer(cached(), key), null, "no answer")
+	assert.match(set_refusal(cached(), key), /librarian/, "and the sentence is the state")
+	assert.notEqual(cached().sets.get(key), null, "distinct from in flight — a surface can say the sentence")
+	assert.deepEqual(need_sets(cached(), Q({ q: "horse" })), [], "and the same word isn't hammered again")
+	// a retry that lands replaces the refusal
+	const fresh = await ask_sets(cached(), [f], () => Promise.resolve({ sets: [[["babab", 1]]] }))
+	assert.ok(set_answer(fresh, key) instanceof Map)
+	assert.equal(set_refusal(fresh, key), "")
+})
+
+test("a fresh marks read retires every word-set and settles the reader", async () => {
+	invalidate()
+	prime({
+		...empty(),
+		sets: new Map([[text_key("horse"), new Map([["babab", 1]])]]),
+		sources: { facts: { state: "landed" }, places: { state: "idle" }, marks: { state: "failed", why: "429 slow down" } },
+	})
+	const fresh = await refresh_marks(async () => ({
+		words: [{ kind: "label", word: "dog", marks: [["babab", 1, true]] }],
+		colours: [],
+	}))
+	assert.equal(marks_state(fresh), "landed", "the librarian answered this time")
+	assert.equal(source_refusal(fresh, "marks"), "")
+	assert.equal(fresh.sets.size, 0, "a new corpus retires every answer asked before it")
+	assert.equal(fresh.marks.get("label:dog").marks.get("babab").told, true)
+})
+
 // ── what wants a /lanli/members ask ───────────────────────────────────────
 
 test("need_sets asks for chosen semantic text and near, and nothing local", () => {
@@ -316,7 +419,8 @@ test("a held bucket means the settling ask never leaves the client", async () =>
 	assert.equal(err?.status, 429, "the on-the-spot refusal has the door's own shape")
 	assert.equal(wait_ms_of(err), 3000)
 	assert.equal(wire.length, 0, "the ask never left")
-	assert.equal(cached().sets.has(text_key("held")), false, "no in-flight mark is left behind")
+	assert.equal(set_answer(cached(), text_key("held")), null, "and no answer is left behind")
+	assert.match(set_refusal(cached(), text_key("held")), /librarian/, "the refusal says so")
 	// The wait is out: the same word goes, once
 	t += 3000
 	await ask_sets(cached(), [f], door)
@@ -371,10 +475,12 @@ test("a refusal holds every lanli ask for the wait the door named", async () => 
 	assert.equal(is_refusal(err2), true)
 	assert.equal(wait_ms_of(err2), 2000)
 	assert.equal(wire.length, 1, "no ask left while the door was refusing")
-	assert.equal(cached().sets.has(text_key("second")), false)
+	assert.equal(set_answer(cached(), text_key("second")), null)
+	assert.match(set_refusal(cached(), text_key("second")), /librarian/)
 	t += 2000
 	await ask_sets(cached(), [make_filter("text", "second")], door)
 	assert.equal(wire.length, 2, "the wait is out, the ask goes")
+	assert.ok(set_answer(cached(), text_key("second")) instanceof Map, "and lands")
 })
 
 test("the log's sequence: a refused walk holds the typed word's ask", async () => {
@@ -447,21 +553,24 @@ test("a superseded answer for the same word is a no-op — the newer one stays",
 	assert.equal(out.sets.get(key), newer)
 })
 
-test("facts that landed after the ask are not rewound by its answer", async () => {
+test("a fresh facts read retires the ask: the answer is discarded, never re-parented", async () => {
 	invalidate()
 	prime(empty())
 	let release
 	const door = () => new Promise((r) => (release = r))
 	const asking = ask_sets(cached(), [make_filter("text", "later")], door)
-	// a `media` ping's re-pull lands fresh facts while the ask is out
-	prime({
+	// a `media` ping's re-pull lands fresh facts while the ask is out — a
+	// new corpus, so the word was never asked about this library
+	const fresh = prime({
 		...empty(),
 		facts: new Map([["babab", { id: "babab", name: "x.jpg" }]]),
 	})
 	release({ sets: [[["babab", 1]]] })
 	const out = await asking
-	assert.equal(out.facts.get("babab")?.name, "x.jpg", "the answer lands on the live cache")
-	assert.ok(out.sets.get(text_key("later")) instanceof Map)
+	assert.equal(out, fresh, "the live snapshot is handed back untouched")
+	assert.equal(out.facts.get("babab")?.name, "x.jpg", "and it is never rewound")
+	assert.equal(set_answer(out, text_key("later")), null, "the stale answer landed nowhere")
+	assert.equal(out.sets.has(text_key("later")), false, "not even a mark — the settling loop re-asks")
 })
 
 test("a refusal doesn't un-land an answer another ask delivered", async () => {
@@ -556,4 +665,98 @@ test("a marks read that fails leaves the snap exactly as it stands", async () =>
 	// With no snap yet there is nothing to refresh.
 	invalidate()
 	assert.equal(await refresh_marks(async () => ({ words: [], colours: [] })), null)
+})
+
+// ── guards: a shape the wire never had never crashes a room ─────────────
+// One normalization door decides what a filter, a membership and a fence
+// payload is (`docs/room.md` §3); the folds guard their own page shapes.
+// Every one of these took a crash on the unfixed source.
+
+test("a facts page that isn't an array folds nothing", () => {
+	assert.equal(fold_facts_page(empty(), 5).facts.size, 0)
+	assert.equal(fold_facts_page(empty(), "rows").facts.size, 0, "nor a string, char by char")
+	assert.equal(fold_facts_page(empty(), null).facts.size, 0)
+})
+
+test("a places page that isn't an array folds nothing", () => {
+	assert.equal(fold_places_page(empty(), 5).places.size, 0)
+	assert.equal(fold_places_page(empty(), { paths: 5 }).places.size, 0)
+})
+
+test("a marks body in any wrong shape folds an empty vocabulary", () => {
+	const snap = fold_marks(empty(), { words: 5, colours: 7 })
+	assert.equal(snap.marks.size, 0)
+	assert.equal(snap.colours.size, 0)
+	const rows = fold_marks(empty(), { words: [{ word: "dog", kind: "label", marks: 5 }] })
+	assert.equal(rows.marks.get("label:dog").marks.size, 0)
+})
+
+test("a walk over pages in the wrong shape still ends", async () => {
+	const snap = await walk_places(empty(), async () => ({ rows: 5, more: true }))
+	assert.ok(snap.places instanceof Map, "nowhere to walk to, and it still lands")
+	assert.equal(places_state(snap), "landed")
+})
+
+test("need_sets over a membership whose groups aren't lists asks nothing", () => {
+	const asks = need_sets(empty(), Q({ membership: { all_of: "dog", none_of: { type: "text" } } }))
+	assert.deepEqual(asks, [])
+})
+
+test("a clause nobody can read is never asked", async () => {
+	const odd = { type: "near", value: { seed: { type: "vibe", value: "x" } } }
+	const asks = need_sets(
+		empty(),
+		Q({ membership: { all_of: [odd, make_filter("text", "horse")] } }),
+	)
+	assert.deepEqual(asks.map((f) => f.type), ["text"], "the newer seed kind has no clause to send")
+	const snap = empty()
+	let wired = false
+	assert.equal(
+		await ask_sets(snap, [odd], () => ((wired = true), Promise.resolve({ sets: [] }))),
+		snap,
+		"and handed one anyway, no ask leaves and the caller's snap comes back",
+	)
+	assert.equal(wired, false)
+})
+
+// ── the ask's own bookkeeping, pinned where a wire can't reach ──────────
+// `store.js`'s pull and the doors' adoptions aren't node-testable (a
+// socket, a fetch), so their *shape* is held as source — `views.test.js`'s
+// own idiom for the surfaces a headless run cannot mount.
+
+const store_src = readFileSync(new URL("./store.js", import.meta.url), "utf8")
+const pull_src = store_src.slice(
+	store_src.indexOf("export async function pull_snapshot"),
+	store_src.indexOf("/** The mounting room's move"),
+)
+const snapshot_src = readFileSync(new URL("./snapshot.js", import.meta.url), "utf8")
+/** One function's own body: from its `export` to the first line that is
+ * just `}` — enough to hold what it does and doesn't do. */
+const body_of = (name) => {
+	const src = snapshot_src.slice(snapshot_src.indexOf(`export async function ${name}`))
+	return src.slice(0, src.indexOf("\n}") + 2)
+}
+
+test("a re-pull carries no word-set over its fresh corpus", () => {
+	assert.ok(pull_src.length > 0, "the pull is where we think it is")
+	assert.ok(!/old\?\.sets/.test(pull_src), "the old sets are not transplanted — a fresh read is a new corpus")
+	assert.ok(/prime\(/.test(pull_src), "the answer is adopted (prime) by the pull, once it is still current")
+})
+
+test("every await in the pull is followed by its own token check", () => {
+	const lines = pull_src.split("\n")
+	lines.forEach((line, i) => {
+		if (!/[^.]await /.test(line) || /\/\//.test(line)) return
+		assert.ok(
+			/n !== pull_n/.test(lines.slice(i, i + 3).join("\n")),
+			`an await without a token check: ${line.trim()}`,
+		)
+	})
+})
+
+test("a pull's own pages never prime the cache mid-pull", () => {
+	const load = body_of("load_snapshot")
+	assert.ok(load.length > 0 && load.length < snapshot_src.length / 2)
+	assert.ok(!/prime\(/.test(load), "load_snapshot answers; the store adopts (docs/room.md §2)")
+	assert.ok(!/prime\(/.test(body_of("walk_places")), "and the walk, inside it, primes nothing either")
 })

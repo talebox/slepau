@@ -316,9 +316,46 @@ snapshot cannot answer is **settling, never guessed**:
   not answer sat at 0.088 and the weakest that must at 0.131 — which is
   the whole reason the floor is a hand on a distribution and not a number
   shipped in a constant.
-- **mtime clock / machine / tree / places spread**: absent until
-  `facts/places` lands; the When strip's Touched clock says it can't read
-  rather than reading another clock.
+- **mtime clock / machine / tree / places spread**: absent until the
+  whole `facts/places` walk lands; the When strip's Touched clock says it
+  can't read rather than reading another clock. A walk that stopped short
+  — a failed page, an early end — is a **state with the door's sentence**
+  (`snap.sources.places`), never a zero count and never a silent "0
+  places".
+- **One answer state per source** (2026-09-23). `snap.sources` says, of
+  each of the three reads, whether it **landed** (wholly), is **loading**,
+  came back **partial**, or **failed** — with the box's own sentence
+  beside the last two. `facts` is the paging walk's own end: the
+  `facts/mine` door states **no total** (`facts.rs`'s `MinePage`), so a
+  pull that stopped early is `partial` and the count line's `of N` is
+  `…` rather than the pages this session happened to pull; a walk whose
+  very first page died is the pull's own failure (`store.js`'s
+  `pull_state`). `marks` is `GET /lanli/marks` succeeding vs failing:
+  **a failed read is unanswered, not an empty vocabulary** — the
+  marks-judged clauses settle, the rail's People/Places/Shelf strips read
+  `…`, and a surface says the door's sentence, never a confident zero for
+  every label, person, event or shelf. `places` is the tree walk above.
+  A read that failed after something landed is a state on the snapshot —
+  the honest part of the library with the sentence attached, never a
+  throw over it.
+- **One state per word-set, too.** `snap.sets` holds a `Map` when the
+  answer landed, `null` while the ask is out, and `{refused: <the door's
+  sentence>}` when a refusal is past which the ask never landed. The two
+  last must not read alike: a wait says what it is waiting on, a refusal
+  says the box's words (`rail.js`'s `settling_line`). The re-ask/deadline
+  machinery is a later wave's; the states and the words are this one's.
+- **An unreadable clause answers nothing** (§3): a kind, window, clock,
+  seed or detent word this build doesn't speak — or a payload in a shape
+  the wire never had — is the box's own sentence (`views.rs`'s
+  `Filter::unreadable`, verbatim), never false and never vacuously true.
+- **One source of truth for asks** (2026-09-23). A `/lanli/members`
+  answer is about a **corpus** — the snapshot's own `facts` and `marks`
+  maps (`snapshot.js`'s `same_corpus`). It lands only while that corpus is
+  still the live one; a fresh facts page or marks read retires every
+  answer asked before it (the settling loop re-asks the question's own
+  words), a re-pull carries no old sets over its new corpus, and no page
+  of a pull primes the module cache — so an ask in flight is never handed
+  a half-pulled snapshot, and a landing can never rewind one.
 
 `docs/kurji.md:684–686` ("per-record strength is absent and not faked")
 updates, not inverts: strength is still never *invented* — it is now *read*,
@@ -331,7 +368,9 @@ One synchronous sweep, the play prototype's, over the real grammar:
 ```js
 sweep(snap, question, exclude) → {
   ids,                    // held, ordered (newest | closest) — the question's answer minus `exclude`
-  total, settling,        // settling: dimensions awaiting a word-set
+  total, settling,        // settling: every dimension (and read) that answered nothing
+  why,                    // settling dim → the box's own sentence, where it isn't a wait
+  sources,                // {facts, places, marks} — each read's own state: landed | loading | partial | failed
   excluded,               // question-matching records the view's `fence.out` kept back
   strips,                 // per dimension: word → {count, add} scoped all-but-own-dimension
   detents,                // filter_key → [n≥0.80, n≥0.60, n≥0.01] cumulative, scoped
@@ -357,7 +396,32 @@ exclude  = fence.out    // the view's own subtraction: a view holds its question
   one order.
 - A chosen filter whose word-set hasn't landed **excludes nothing and says
   so** (`settling`), exactly as the server's `complete:false` refuses a
-  subset.
+  subset. A set the box **refused** is not a wait: `why` carries the door's
+  sentence, and a surface says it rather than "still asking".
+- **A clause nobody here can read settles the whole question**
+  (2026-09-23, `views.js`'s `read_filter` + `FILTER_KINDS`). The server
+  refuses a view whose membership holds a filter this build can't read
+  (`Filter::unreadable` → `count: null, members: null`), so the room may
+  not judge a member false: an unknown kind, window, clock, seed kind or
+  detent — or a payload in a shape the wire never had — settles its
+  dimension, vacuous for its group's polarity. The grid stays the honest
+  superset (a wait is not a failure: no cell is hidden), `none_of` never
+  becomes "the whole library" as a *number*, and `why` carries the box's
+  sentence. It applies to all three groups.
+- **Settling carries why** (2026-09-23). `settling` is the list of words a
+  screen names — `settling_line`'s own table: words · similar · machines ·
+  touched · folders · the library · places · the librarian; `why` is the
+  sentence for the ones that are not a wait. A settled sweep still carries
+  `sources`: a local filter can be answered while the librarian never was,
+  and the marks-fed strips say `…` all the same.
+- **One read of a filter** (2026-09-23). `views.js`'s `read_filter` (the
+  `FILTER_KINDS` table, one row per kind: its fields, how its payload
+  normalizes, which part of the snapshot judges it, whether it needs a
+  `/lanli/members` ask) is the one door every key and every cache goes
+  through — `filter_key` (chip identity, the detent and the cut aside),
+  `filter_sig` (`question_key`'s part, the detent and the cut included),
+  the `/lanli/members` cache key and `need_sets`' skip. Two spellings of
+  one question are one key; two questions are never one key.
 - **One answer per question** (FEEL-3): `sweep(snap, question, exclude)` is
   memoized per snapshot, keyed by the question's own parts — **`question_key`**,
   exported and the same key `rail.js`'s strips memoize under. The key carries
@@ -596,9 +660,17 @@ question, and it says when a narrowing is transient — "wedding · narrowed —
 not saved" — until the PATCH lands. The count is the **held set's** (the
 view's own answer), so a view whose `fence.out` keeps records back says so
 beside it — `everything · 29 · 1 kept out`, never "everything" over a short
-count — and a dimension still settling reads `…` rather than a number that
-would move under the person's eyes. The rule is `rail.js`'s **`head_of`**
-(pure, pinned by `rail.test.js`), and the `dirty` flag it is handed is the
+count — and **no number on either head comes from a settling sweep**
+(2026-09-23): a dimension still settling makes every count a superset, so
+the count *and* every clause counted off the same sweep — the places,
+`added by hand` and `undated` numbers, and the blank line's inventory rows
+— reads `…`, and the denominator does too: the facts door states no total
+(§2), so a pull that stopped short is `…`, never "of N" sold as the whole
+library. Where the librarian hasn't answered, the blank line says so
+(`… about the librarian's words`) instead of printing a row nobody counted,
+and the rail's marks-fed strips read `…` too. The rule is `rail.js`'s
+**`head_of`** (pure, pinned by `rail.test.js`; it takes `count` as `null`
+when the sweep settles), and the `dirty` flag it is handed is the
 persistence loop's own comparison (`Room.svelte`: `asked_shape(question) !=
 saved_shape(view)`, plus a typed tail, which never persists) — so the line
 and the PATCH can never disagree about what is saved, and **every saved
@@ -609,7 +681,16 @@ from. `rail.js`'s `count_line` remains the other half — the blank question's
 inventory line, which **two screens wear**: the rail's head, and the phone's
 field bar (the build pose above) — so the two poses of one builder can't
 drift into two counts of one question. A snapshot that hasn't landed is `…`,
-never a count. Those lines sit in the top-left band the parked gear owns, so
+never a count.
+
+**Waiting and failed must not read alike** (2026-09-23, K6 of
+`docs/ui/audit_kurji.md`). The one quiet line a settling room owes is
+`rail.js`'s **`settling_line`**: while every reason is a wait it *names what
+it is waiting on* (`Still asking — folders — nothing left out meanwhile.`),
+and where the box refused or a clause can't be read it is that sentence,
+verbatim — never "still asking the librarian" over a thing nobody is asking
+about any more. The build pose's head note (`Field.svelte`) is the same rule
+in the same words. Those lines sit in the top-left band the parked gear owns, so
 the three of them clear the corner as one `.notch-clear` block
 (`Room.svelte`: the shell's own `--gear-notch-w` plus its 12px of air) — a
 fixed inset would be wrong because the gear's width is the shell's number,
@@ -667,8 +748,9 @@ shelf's whole ask — the member's own row, the pre-warmed poster key,
 `grid` — so a record with no picture draws its own tile instead of asking
 the conversion door for a poster it can never be served.
 
-Owed from that pass, named rather than implied: K5–K17 stay open in the
-audit, and the visible half of K1/K2 — the sentences — is held by nothing
+Owed from that pass, named rather than implied: K5 and K7–K17 stay open
+in the audit (K6's line is closed by §6's `settling_line`, 2026-09-23),
+and the visible half of K1/K2 — the sentences — is held by nothing
 below lane 3 (`store.js` is not node-testable, and no pure test can mount a
 component); the pure rules and the call shapes are pinned, the words are
 not.
@@ -873,3 +955,85 @@ pane, because a hidden box gives the component no signal it can trust
 (`bind:clientWidth` does not move for it — the one experiment this wave
 reverted, rather than ship a field that could render nothing when the ▤
 brings it back); and FEEL-4's wait-in-words is untouched.
+
+**The 2026-09-23 honesty wave — every surface says only what was
+answered.** The owner's ruling (2026-09-22: "every surface must say only
+what was actually answered; a wait is not a failure, a failed read is not
+an empty library, an unreadable question must not read as a confident
+zero") is the doctrine above; this is the client half landing. Four
+things moved.
+
+**One answer state per read.** `snap.sources` carries `facts`, `places`
+and `marks` as `idle | loading | landed | partial | failed` with the box's
+own sentence beside the last two (`snapshot.js`'s `mark_source`, read back
+by `facts_state`/`places_state`/`marks_state`/`source_refusal`). The
+facts walk's end is the walk's own (`load_snapshot`), and since the door
+states no total a short pull is `partial` — the shelf's cards, the count
+line's denominator and the engine's `settling` all say `…` rather than
+this session's page count. `walk_places` catches its own failing page and
+answers a `partial`/`failed` snap (rows kept, `places: null` when nothing
+was named, the door's sentence on the source) instead of throwing to a
+caller that swallowed it; `load_places`'s error path is a state now, not
+a silence. A failed `GET /lanli/marks` is the sharpest: it used to read
+as an empty vocabulary — a confident zero for every label, person, event
+and shelf question. Now the marks-judged clauses settle, the rail's
+People/Places/Shelf strips and legends read `…`, the blank count line
+says `… about the librarian's words`, and `why` carries the sentence.
+Each word-set has a state of its own too: a `Map` landed, `null` in
+flight, `{refused: <the door's sentence>}` refused — the re-ask/deadline
+machinery is a later wave's, the words are this one's.
+
+**One rule at every surface: no number or detail from a settling sweep.**
+`sweep` now carries `why` (the box's sentence per settling dimension,
+absent while it is a plain wait) and `sources`. `count_line`'s count, its
+inventory rows, its places/`added by hand`/`undated` clauses and its
+denominator are all `…` while the sweep settles or the facts walk hasn't
+landed; `head_of` takes `null` for a count and reads `…`; the rail's
+chips, rows and legends read `…`; the grid is unchanged — still the
+honest superset, never a hidden cell. `rail.js`'s new `settling_line` is
+the one quiet line: it names what is settling while it is a wait
+(`Still asking — folders — nothing left out meanwhile.`, which is K6 of
+`docs/ui/audit_kurji.md` finally closed) and says the box's sentence,
+verbatim, when it isn't — a failed read never reads as a wait.
+
+**An unanswerable question answers nothing.** `views.js`'s `read_filter`
+/ `FILTER_KINDS` is the one read of a filter — one row per kind: its
+fields, how its payload normalizes, which part of the snapshot judges it,
+whether it needs a `/lanli/members` ask. A kind, window, clock, seed kind
+or detent this build doesn't speak, or a payload in a shape the wire
+never had, is **unreadable** — the box's own sentence
+(`Filter::unreadable`, verbatim) — and settles its dimension in all three
+groups. The `none_of` case was the dangerous one (vacuously true, the
+whole library, where the box refuses the view); `all_of` used to answer a
+confident 0. Both now settle the question, show the honest superset, and
+put the sentence where a number would have been. Every key and every
+cache rides the same read: `filter_key` (chip identity: the detent and
+the cut aside), `filter_sig` (the question's own part, detent and cut
+included, behind `question_key`), the `/lanli/members` cache key and
+`need_sets`' skip. The three measured collisions are gone with it —
+`near`/word seeds carrying `:` vs a seed kind named `word:x`, `counted`'s
+`"false"` vs `false` (and `"false"` never means off), and a date range's
+`{}` vs `{to:""}` vs `{clock:""}` — each a red-before pin in
+`views.test.js`. The dead counts-door preview (`view_counts`,
+`ids_painted` and its caps) is deleted; the rail has priced its own chips
+off the sweep since the engine landed.
+
+**One source of truth for asks.** An answer is about a corpus (the
+snapshot's `facts` and `marks` maps, `same_corpus`): it lands only while
+that corpus is still live — and on the live snapshot, never on the stale
+`asking` object — and a fresh facts page or marks read retires every
+answer asked before it. `store.js`'s re-pull carries no old sets over its
+new corpus, no page of a pull primes the module cache, and the pull
+re-checks its token after every await (places included). What that trades
+is named: a re-pull during an ingest settles the question's word filters
+for one ask's round trip, which is the price of never printing a set the
+fresh library may have changed.
+
+Left for later waves, named rather than implied: the stuck-ask deadline
+and re-ask (`need_sets` skips a refused word — a fresh pull is what
+clears it), `question_key`'s `now`-pinning accuracy, the cross-language
+parity fixture the `FILTER_KINDS` table was shaped for — one vector file
+of filters and their canonical reads, run by a Rust test and a JS test —
+and `refresh_marks`' failed read, which still keeps the old marks and
+their landed state exactly as they stand (stale beats blank) rather than
+marking the source failed.

@@ -395,6 +395,11 @@ impl World {
 	/// Every listing, from scratch — the shape [`Self::rebuild`] had before
 	/// P1. Kept as the oracle the incremental one is judged against: the two
 	/// must leave the world in the same state after any sequence of ops.
+	///
+	/// Every dir goes through [`Self::settle_dir`], the same one the
+	/// incremental rebuild calls only for the dirs it was told moved, so the
+	/// oracle differs from it in *which* dirs it visits, never in what one
+	/// visit does.
 	#[cfg(test)]
 	fn rebuild_all(&mut self) {
 		let t = clock::now_secs();
@@ -406,16 +411,27 @@ impl World {
 		self.stale.clear();
 		self.stale_rows.clear();
 
+		// Yesterday, for every dir — the one base each settle below diffs
+		// against. Taken here and never overwritten: a settle that projects
+		// again must still be diffing against the listing the person saw.
 		let was = std::mem::take(&mut self.dirs);
 		self.dir_note.clear();
 		self.nlink.clear();
 		let scratched = self.scratched_dirs();
+		let mut graced = false;
+		let mut settled: HashSet<u64> = HashSet::from([ROOT_INO, BY_ID_INO]);
 
 		// The mount root: `.by-id` + parentless notes
 		let roots = self.tree.root_ids();
-		let mut rows = vec![Self::by_id_row()];
-		rows.extend(self.project(&Dir::Root, &roots, &scratched));
-		self.dirs.insert(ROOT_INO, Listing::new(rows));
+		graced |= self.settle_dir(
+			&Dir::Root,
+			ROOT_INO,
+			&roots,
+			&scratched,
+			true,
+			was.get(&ROOT_INO),
+			t,
+		);
 
 		// Every derived dir: children (or a local inside) made it exist
 		let mut parents: HashSet<Id> = self
@@ -432,10 +448,17 @@ impl World {
 		);
 		for id in parents {
 			let children = self.tree.child_ids(&id);
-			let rows = self.project(&Dir::Note(id.clone()), &children, &scratched);
 			let (_, dir_ino) = self.inos_of(&id);
-			self.dirs.insert(dir_ino, Listing::new(rows));
-			self.dir_note.insert(dir_ino, id);
+			settled.insert(dir_ino);
+			graced |= self.settle_dir(
+				&Dir::Note(id.clone()),
+				dir_ino,
+				&children,
+				&scratched,
+				true,
+				was.get(&dir_ino),
+				t,
+			);
 		}
 
 		// `.by-id/`: the only place a filename is an id, and there it is
@@ -453,14 +476,16 @@ impl World {
 		rows.sort_by(|a, b| a.name.cmp(&b.name));
 		self.dirs.insert(BY_ID_INO, Listing::new(rows));
 
-		// Yesterday's names, against today's, over every dir either knew
-		let inos: HashSet<u64> = was.keys().chain(self.dirs.keys()).copied().collect();
-		let mut graced = false;
-		for ino in inos {
-			let Some(dir) = self.dir_of_ino(ino) else {
+		// Dirs yesterday had and today doesn't: every name in them is a
+		// leftover, exactly as if the last member had left one listing
+		for (ino, listing) in &was {
+			if settled.contains(ino) {
+				continue;
+			}
+			let Some(dir) = self.dir_of_ino(*ino) else {
 				continue; // `.by-id` names are ids; they never move
 			};
-			graced |= self.diff_into_grace(&dir, ino, was.get(&ino), t);
+			graced |= self.settle_dir(&dir, *ino, &[], &scratched, false, Some(listing), t);
 		}
 		self.settle_grace(graced);
 	}
@@ -599,9 +624,9 @@ impl World {
 		self.dirs.entry(BY_ID_INO).or_default();
 	}
 
-	/// One directory, projected again: out with the rows it had, in with the
-	/// rows it has, and yesterday's names diffed into grace. Whether any
-	/// grace name moved.
+	/// One directory a change can have moved: out with the rows it had, in
+	/// with the rows it has, and yesterday's names settled into grace
+	/// ([`Self::settle_dir`]). Whether any grace name moved.
 	fn reproject(&mut self, dir: &Dir, t: u64) -> bool {
 		let scratched = self.scratched_dirs();
 		let (dir_ino, members, lives) = match dir {
@@ -625,20 +650,96 @@ impl World {
 				self.uncount(e.ino);
 			}
 		}
-		if lives {
-			let mut rows = match dir {
-				Dir::Root => vec![Self::by_id_row()],
-				Dir::Note(_) => vec![],
-			};
-			rows.extend(self.project(dir, &members, &scratched));
-			self.dirs.insert(dir_ino, Listing::new(rows));
-			if let Dir::Note(id) = dir {
-				self.dir_note.insert(dir_ino, id.clone());
-			}
-		} else {
+		if !lives {
 			self.dir_note.remove(&dir_ino);
 		}
-		self.diff_into_grace(dir, dir_ino, was.as_ref(), t)
+		self.settle_dir(dir, dir_ino, &members, &scratched, lives, was.as_ref(), t)
+	}
+
+	/// One dir's grace rows, canonically — what [`Self::settle_dir`] compares
+	/// between passes to tell whether a diff really moved the table. Keyed by
+	/// name and holder; `expires` is left out, since a refresh is not a move.
+	fn grace_snapshot(&self, dir: &Dir) -> Vec<(String, Id, u64, bool)> {
+		let mut out: Vec<(String, Id, u64, bool)> = self
+			.grace
+			.iter()
+			.filter(|((d, _), _)| d == dir)
+			.map(|((_, name), g)| (name.clone(), g.id.clone(), g.ino, g.is_dir))
+			.collect();
+		out.sort();
+		out
+	}
+
+	/// One directory settled: projected, yesterday's names diffed into grace,
+	/// and projected again while that diff moves a reservation the listing
+	/// reads. Whether any grace name really moved.
+	///
+	/// A grace entry is input to [`Self::project`], and
+	/// [`Self::diff_into_grace`] derives entries from the rows a rebuild just
+	/// published, so one pass can hand out a stem the table it is writing has
+	/// already reserved — and the *next* rebuild, diffing against that
+	/// half-settled listing, hands it back: one name flipping on every quiet
+	/// rebuild (P1's residual, 2026-09-23). The loop is that correction taken
+	/// now, in the rebuild that caused it: every pass diffs against the
+	/// listing the person last saw (`was`), never against the transient rows
+	/// of the pass before, so a name only enters grace for the note that
+	/// really held it.
+	fn settle_dir(
+		&mut self,
+		dir: &Dir,
+		dir_ino: u64,
+		members: &[Id],
+		scratched: &HashSet<Id>,
+		lives: bool,
+		was: Option<&Listing>,
+		t: u64,
+	) -> bool {
+		let before = self.grace_snapshot(dir);
+		// A pass repeats only because a reservation moved, and the moves are
+		// keyed by names — the ones `was` published plus the leftovers the
+		// table already holds. More passes than that is the wheel turning
+		// twice on one name: a regression should stop and say so, not hang
+		// the mount.
+		let mut budget = was.map(|l| l.rows.len()).unwrap_or(0) + before.len() + 2;
+		let mut settled = true;
+		loop {
+			if lives {
+				let mut rows = match dir {
+					Dir::Root => vec![Self::by_id_row()],
+					Dir::Note(_) => vec![],
+				};
+				rows.extend(self.project(dir, members, scratched));
+				self.dirs.insert(dir_ino, Listing::new(rows));
+				if let Dir::Note(id) = dir {
+					self.dir_note.insert(dir_ino, id.clone());
+				}
+			}
+			let pass = self.grace_snapshot(dir);
+			self.diff_into_grace(dir, dir_ino, was, t);
+			if pass == self.grace_snapshot(dir) {
+				break;
+			}
+			// The table moved, so the rows just published were built off the
+			// one before it: take them down and project again
+			if let Some(old) = self.dirs.remove(&dir_ino) {
+				for e in old.rows.iter().filter(|e| !e.is_dir) {
+					self.uncount(e.ino);
+				}
+			}
+			budget -= 1;
+			if budget == 0 {
+				log::error!(
+					"the grace table under {dir:?} never settles; a name may flip until the next event"
+				);
+				settled = false;
+				break;
+			}
+		}
+		if settled {
+			// The loop just did what the diff's stale marks asked for
+			self.stale.remove(dir);
+		}
+		self.grace_snapshot(dir) != before
 	}
 
 	/// One fewer directory entry pointing at a file inode. The count is the
@@ -754,13 +855,12 @@ impl World {
 	/// resolvable, not listed — unless an unlink said otherwise. Whether any
 	/// of them moved.
 	///
-	/// The table this writes is input to the listing [`Self::project`] just
-	/// built, so a reservation that really moves marks the dir stale: the
-	/// next rebuild projects it again, the way the full rebuild the
-	/// incremental one is judged against re-projects every dir every time.
-	/// Without that, a listing computed off the old table would stay — and a
-	/// stale reservation is a name handed out twice, or a suffix that never
-	/// lifts.
+	/// The table this writes is input to the listing [`Self::project`] built
+	/// a moment ago, so a reservation that really moves marks the dir stale:
+	/// [`Self::settle_dir`] projects the dir again right there, and only a dir
+	/// that never settles leaves the mark for a rebuild to retry. Without
+	/// that, a listing computed off the old table would stay — and a stale
+	/// reservation is a name handed out twice, or a suffix that never lifts.
 	fn diff_into_grace(
 		&mut self,
 		dir: &Dir,
@@ -798,11 +898,9 @@ impl World {
 						};
 						// A reservation that appears, re-points at another note or
 						// (below) goes away is input to the listing `project` built a
-						// moment ago, against the table as it stood then. The full
-						// rebuild this one replaced sees the new table on its next
-						// pass; the incremental rebuild only looks at dirs it was
-						// told moved, so it has to be told — otherwise the listing
-						// sits stale, handing out a stem the table now reserves.
+						// moment ago, against the table as it stood then: the settle
+						// loop has to hear about it, or a listing would go out
+						// handing out a stem the table now reserves.
 						if self.grace.get(&key).is_none_or(|old| {
 							old.id != fresh.id || old.ino != fresh.ino || old.is_dir != fresh.is_dir
 						}) {
@@ -834,7 +932,8 @@ impl World {
 		for key in reclaimed {
 			self.grace.remove(&key);
 			// A freed stem is listing input too: the member that wore the
-			// suffix may take the clean name back at the next rebuild
+			// suffix may take the clean name back — the settle loop projects
+			// the dir again with it gone
 			self.stale.insert(dir.clone());
 			changed = true;
 		}
@@ -3205,7 +3304,9 @@ mod tests {
 	/// The bug that would live here is a listing left stale — invisible until
 	/// somebody's file is missing — so the incremental rebuild is judged
 	/// against the full one it replaced, op for op, over a few thousand
-	/// random ops. Seeded, so a failure reproduces.
+	/// random ops. Seeded, so a failure reproduces. Every step is also
+	/// rebuilt a second time with nothing between, and neither world may
+	/// move: a rebuild is a fixed point, and the two must agree on that too.
 	#[test]
 	fn the_incremental_rebuild_lands_where_the_full_one_does() {
 		let ids = ["aaaaa", "bbbbb", "ccccc", "ddddd", "eeeee"];
@@ -3358,6 +3459,22 @@ mod tests {
 			whole.rebuild();
 			done += 1;
 			let (a, b) = (projection(&fast), projection(&whole));
+			// And P1's own fixed point, checked the same way: a rebuild with
+			// nothing to rebuild must move neither world — the residual this
+			// closed flipped a stem here on every other rebuild, on both
+			// sides at once
+			fast.rebuild();
+			whole.rebuild();
+			assert_eq!(
+				projection(&fast),
+				a,
+				"step {step}: a quiet rebuild moved the incremental world"
+			);
+			assert_eq!(
+				projection(&whole),
+				b,
+				"step {step}: a quiet rebuild moved the oracle"
+			);
 			if a != b {
 				let tail: Vec<&String> = log.iter().rev().take(10).collect();
 				for (line, (x, y)) in a.lines().zip(b.lines()).enumerate() {
@@ -3393,6 +3510,14 @@ mod tests {
 	/// the world must land where the full rebuild does: `bbbbb` wears
 	/// `trip_bbbbb`, and `trip` stays resolvable for whoever held `ddddd`
 	/// open.
+	///
+	/// The fix that closed the red was a stale mark, and it left a residual:
+	/// the correction landed on the *next* rebuild, and that rebuild diffed
+	/// against the half-settled listing — so a quiet rebuild flipped one
+	/// stem (`trip.md`/`trip_bbbbb.md`), on both sides, forever.
+	/// [`World::settle_dir`] now projects until the listing stops moving, so
+	/// the retitle's own rebuild publishes the settled listing and the quiet
+	/// rebuilds below have nothing to do.
 	#[test]
 	fn a_grace_that_moves_restales_the_listing_it_reserved() {
 		let mut fast = World::new();
@@ -3456,6 +3581,104 @@ mod tests {
 			leftover.ino, fast.inos["ddddd"].1,
 			"the leftover name is still the note it always was"
 		);
+
+		// …and the fixed point the red was closed against: a rebuild with
+		// nothing to rebuild moves nothing, in either world
+		assert_quiet_rebuilds_hold(&mut fast, &mut whole);
+	}
+
+	/// The residual `a_grace_that_moves_restales_the_listing_it_reserved`
+	/// left behind (2026-09-23): once the dir had settled, an extra quiet
+	/// rebuild flipped `bbbbb` between
+	/// `trip_bbbbb.md` and `trip.md` — and the full rebuild flipped with it,
+	/// so it was the grace/claim machinery, not the incremental projection.
+	///
+	/// This is the same shape through the wire's own ops, with none of the
+	/// fixture's hand-built corners: every op is `tree.upsert` + `rebuild`
+	/// (the way `a_wire_retitle_leaves_a_grace_name_resolvable_but_unlisted`
+	/// drives another device's edit), `created` is the mint's, the retitle
+	/// keeps `ddddd`'s parents, and nothing unlinks a leftover. Two notes
+	/// share a title — `bbbbb` is `ddddd`'s own child, so `ddddd` has a
+	/// derived dir to leave behind too — and the wire retitles `ddddd`
+	/// away from it. A person's listing must come out of that rebuild
+	/// settled: `bbbbb` keeps the suffix, and both of the names `ddddd`
+	/// left behind still resolve to it.
+	#[test]
+	fn a_freed_stem_holds_still_across_quiet_rebuilds() {
+		let mut fast = World::new();
+		let mut whole = oracle_world();
+		let step = |fast: &mut World, whole: &mut World, n: Note| {
+			fast.tree.upsert(n.clone());
+			whole.tree.upsert(n.clone());
+			fast.rebuild();
+			whole.rebuild();
+			assert_eq!(projection(fast), projection(whole), "after {}", n.id);
+		};
+		step(&mut fast, &mut whole, note("eeeee", "cabin", &[]));
+		step(&mut fast, &mut whole, note("ddddd", "trip", &["eeeee"]));
+		step(
+			&mut fast,
+			&mut whole,
+			note("bbbbb", "trip", &["ddddd", "eeeee"]),
+		);
+		// The wire retitles `ddddd` in place: same parents, same created
+		step(
+			&mut fast,
+			&mut whole,
+			note("ddddd", "groceries", &["eeeee"]),
+		);
+
+		// The retitle's own rebuild already published the settled listing —
+		// no transient name for the next event to undo
+		let dir = fast.lookup(ROOT_INO, "cabin").expect("the parent's dir");
+		let held: Vec<String> = fast
+			.entries(dir.ino)
+			.unwrap()
+			.iter()
+			.map(|e| e.name.clone())
+			.collect();
+		assert_eq!(held, ["groceries", "groceries.md", "trip_bbbbb.md"]);
+
+		// …and the quiet rebuilds leave it exactly there, in both worlds
+		assert_quiet_rebuilds_hold(&mut fast, &mut whole);
+
+		// The names the retitle took away still resolve to `ddddd` — the
+		// promise the grace name is for, file and derived dir both
+		for (name, is_dir) in [("trip", true), ("trip.md", false)] {
+			let leftover = fast
+				.lookup(dir.ino, name)
+				.expect("the leftover name still resolves");
+			assert_eq!(leftover.is_dir, is_dir, "{name}");
+			let (file_ino, dir_ino) = fast.inos["ddddd"];
+			assert_eq!(
+				leftover.ino,
+				if is_dir { dir_ino } else { file_ino },
+				"{name}"
+			);
+		}
+	}
+
+	/// Every quiet rebuild leaves both worlds exactly where the last op's
+	/// rebuild did: a rebuild is a fixed point. The projection is compared in
+	/// full, so a moved stem, a re-stirred dir or a rewritten grace row all
+	/// count.
+	fn assert_quiet_rebuilds_hold(fast: &mut World, whole: &mut World) {
+		let (a, b) = (projection(fast), projection(whole));
+		assert_eq!(a, b, "the worlds start equal");
+		for round in 0..3 {
+			fast.rebuild();
+			whole.rebuild();
+			assert_eq!(
+				projection(fast),
+				a,
+				"quiet rebuild {round} moved the incremental world"
+			);
+			assert_eq!(
+				projection(whole),
+				b,
+				"quiet rebuild {round} moved the oracle"
+			);
+		}
 	}
 
 	/// The other half of P1: a quiet event really is quiet. A ping that

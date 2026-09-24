@@ -81,7 +81,8 @@ re-uses the previous tree and its step is flat — the dormant tail, honest.
 
 The figure's header names the generating date and the HEAD sha; the
 overall panel carries tests-as-%-of-code on a right axis, the maturation
-curve (the share, not the size).
+curve (the share, not the size), and an inset that draws the same stack
+again over the push alone — eight samples instead of 1.5% of the width.
 
 Flags: --out PATH (default .tmp/loc_history.png, relative to the repo
 root), --no-plot (summary only), --repo PATH (default: the repo of the
@@ -411,15 +412,17 @@ def blob_counts(data, kind):
 def bucket_ends(first, head_date):
     """Monthly bucket ends up to the switch, weekly ends after, then HEAD."""
     out = []
+    cut = min(SWITCH, head_date - dt.timedelta(days=1))
     d = dt.date(first.year + (first.month == 12), first.month % 12 + 1, 1)
-    while d <= SWITCH:
+    while d <= cut:
         out.append(d)
         d = dt.date(d.year + (d.month == 12), d.month % 12 + 1, 1)
     d = SWITCH + dt.timedelta(days=7)
     while d < head_date:
         out.append(d)
         d += dt.timedelta(days=7)
-    out.append(head_date)
+    if not out or out[-1] != head_date:
+        out.append(head_date)              # HEAD itself is always the last sample
     return out
 
 
@@ -450,7 +453,7 @@ def collect(repo, subsample=1, quiet=False):
             keep.append(points[-1])
         points = keep
     raw_cache, samples = {}, []          # (oid, kind) -> content-only counts
-    blobs_read = bytes_read = counted_total = skipped = files_at_head = 0
+    blobs_read = bytes_read = skipped = files_at_head = 0
     for n, (date, rev) in enumerate(points, 1):
         counted, agg = [], {}
         for oid, path in tree_of(repo, rev):
@@ -522,8 +525,9 @@ def summary(samples, stats, out=sys.stdout):
     w("talebox LOC history — %s — HEAD %s · %s commits, %s → %s\n"
       % (dt.date.today().isoformat(), stats["head"][:9], stats["total_commits"],
          stats["first"], stats["head_date"]))
-    w("sampling: monthly bucket ends → %s, weekly after (+HEAD) · %d samples · "
-      "%d blobs read (%.0f MiB) · %d counted files at HEAD\n\n"
+    w("sampling: monthly bucket ends → %s, weekly after (+HEAD) · %d samples (a month with no "
+      "commit re-uses the previous tree and is folded) · %d blobs read (%.0f MiB) · "
+      "%d counted files at HEAD\n\n"
       % (SWITCH, stats["samples"], stats["blobs"], stats["bytes"] / 2**20, stats["files"]))
     w("%-16s %9s %9s %9s %9s %10s %7s %7s\n"
       % ("panel", "prod", "tests", "comment", "empty", "total", "test%", "cmt%"))
@@ -721,6 +725,9 @@ def render(samples, stats, out_path, dpi=150):
         "panels — the current seams; every other path (root files, scripts/, config/, container/, "
         "dead crates, the legacy roots) folds into `other`. %s counted files at HEAD, %s lines."
         % ("{:,}".format(stats["files"]), "{:,}".format(totals_at(final, OVERALL)[4])),
+        "the overall panel's inset is that panel's own last 53 days at sample resolution: the push "
+        "is 1.5%% of the x-axis but %d%% of the commits, and a sliver cannot be read."
+        % round(100.0 * stats["push_commits"] / stats["total_commits"]),
     ]
     fig.text(0.045, 0.006, "\n".join(foot), fontsize=9, color="#4a5568", va="bottom",
              ha="left", linespacing=1.55)

@@ -66,23 +66,34 @@ extension set.
 
 Bucketing: monthly, then weekly — and why
 -----------------------------------------
-1528 commits span 2017-11-28 → HEAD, but 1277 of them (84%) land in the
-last 53 days: the architecture push of 2026-08/09 rebuilt the whole tree.
-Monthly buckets over the full range give the entire living project ~2
-points; daily buckets would walk 3000 trees to draw a flat line for eight
-years. So the density follows the commits: monthly bucket ends from the
-first commit to the switch (2026-08-01), weekly bucket ends after it, plus
-HEAD itself — eight points across the push, each a jump of tens of
-thousands of lines. The switch is a faint rule on every panel and is named
-in the footer. A sample is the tree of the last commit before its bucket
-end and the series are drawn `step='post'`, so the stretch between two
-samples shows the state the tree actually held; a month with no commits
-re-uses the previous tree and its step is flat — the dormant tail, honest.
+The numbers here are the 2026-09-24 snapshot (HEAD c75812f5): 1528 commits
+span 2017-11-28 → HEAD, but 1277 of them (84%) land in the last 53 days —
+the architecture push of 2026-08/09 that rebuilt the whole tree. Monthly
+buckets over the full range give the entire living project ~2 points;
+daily buckets would walk 3000 trees to draw a flat line for eight years.
+So the density follows the commits: monthly bucket ends from the first
+commit to the switch (2026-08-01), weekly bucket ends after it, plus HEAD
+itself — eight points across the push, each a jump of tens of thousands of
+lines. Both counts are recomputed from the repo on every run (the figure
+and the summary print the live ones), so this paragraph only fixes the
+shape that motivated the scheme. The switch is a faint rule on every panel
+and is named in the footer. A sample is the tree of the last commit before
+its bucket end and the series are drawn `step='post'`, so the stretch
+between two samples shows the state the tree actually held; a month with
+no commits re-uses the previous tree and its step is flat — the dormant
+tail, honest.
 
 The figure's header names the generating date and the HEAD sha; the
 overall panel carries tests-as-%-of-code on a right axis, the maturation
 curve (the share, not the size), and an inset that draws the same stack
 again over the push alone — eight samples instead of 1.5% of the width.
+
+Checking it
+-----------
+`--explain PATH` prints one file's split, the rust test-body line ranges
+it brace-matched, and an example line per category. A panel's total equals
+`git ls-files <dir> | xargs wc -l` over the counted files exactly: both
+count a file whose last line carries no newline (`wc -l` does not).
 
 Flags: --out PATH (default .tmp/loc_history.png, relative to the repo
 root), --no-plot (summary only), --repo PATH (default: the repo of the

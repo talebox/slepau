@@ -31,8 +31,12 @@ Categories, per line, at each sampled revision
            Rust/JS/TS/Svelte/CSS/Kotlin, `#` in .toml/.nu/.py/.sh, `<!--`
            in .html/.svelte. Block state is carried across lines, so the
            bare `*` and `*/` lines of a `/* ... */` block count as
-           comments too (a `*` opening a line outside an open block is
-           left as code — in Rust that is a deref, not prose).
+           comments too. Rust is read through a mask that blanks comment
+           bodies and literal contents alike (newlines kept, so line
+           numbers survive): a `*` opening a line outside an open block is
+           left as code — in Rust that is a deref, not prose — and a line
+           whose first token is string content, like the lines of a
+           multi-line `format!("…")`, is code and never a comment.
   code     everything else, split by role:
     tests  a path with a `tests/`, `test/` or `e2e/` component; a basename
            matching `*.test.{js,mjs,cjs,ts,svelte}`, `*.spec.*`, or
@@ -250,19 +254,31 @@ RAW_RE = re.compile(r"(?:b?r|br)(#*)\"")
 LIFETIME_RE = re.compile(r"'(?:[A-Za-z_][A-Za-z0-9_]*)")
 
 
-def mask_rust(src):
-    out, n, i = list(src), len(src), 0
+def mask_rust(src, reasons=False):
+    """Blank out comments and literal contents, newlines kept — same length,
+    so offsets and line numbers survive.
 
-    def blank(a, b):
+    Each branch consumes its own text, so a `"` inside a comment is never
+    read as the start of a string and a `//` inside a string is never read
+    as a comment. With `reasons`, a same-length string tagging every blanked
+    char comes back too: 'c' inside a comment, 's' inside a literal. That is
+    what lets the line classifier tell a comment line from a line of string
+    content without a lexer of its own."""
+    out, n, i = list(src), len(src), 0
+    tags = ["\n" if ch == "\n" else " " for ch in src] if reasons else None
+
+    def blank(a, b, tag):
         for k in range(a, min(b, n)):
             if out[k] != "\n":
                 out[k] = " "
+                if tags is not None and tags[k] == " ":
+                    tags[k] = tag
 
     while i < n:
         c = src[i]
         if c == "/" and src.startswith("//", i):
             j = src.find("\n", i)
-            blank(i, n if j < 0 else j)
+            blank(i, n if j < 0 else j, "c")
             i = n if j < 0 else j
         elif c == "/" and src.startswith("/*", i):
             depth, j = 1, i + 2            # rust block comments nest
@@ -273,7 +289,7 @@ def mask_rust(src):
                     depth, j = depth - 1, j + 2
                 else:
                     j += 1
-            blank(i, j)
+            blank(i, j, "c")
             i = j
         elif c == "r" or (c == "b" and src.startswith(('r"', 'r#'), i + 1)):
             m = RAW_RE.match(src, i)
@@ -281,7 +297,7 @@ def mask_rust(src):
                 close = '"' + m.group(1)
                 j = src.find(close, m.end())
                 j = n if j < 0 else j + len(close)
-                blank(i, j)
+                blank(i, j, "s")
                 i = j
             else:
                 i += 1
@@ -295,7 +311,7 @@ def mask_rust(src):
                     j += 1
                     break
                 j += 1
-            blank(i, j)
+            blank(i, j, "s")
             i = j
         elif c == "'":
             m = LIFETIME_RE.match(src, i)
@@ -311,11 +327,11 @@ def mask_rust(src):
                     j += 1
                     break
                 j += 1
-            blank(i, j)
+            blank(i, j, "s")
             i = j
         else:
             i += 1
-    return "".join(out)
+    return ("".join(out), "".join(tags)) if reasons else "".join(out)
 
 
 RUST_TRIGGER = re.compile(
@@ -359,50 +375,68 @@ def rust_test_lines(src):
     return lines
 
 
-def line_kinds(text, kind, test_lines, path_is_test):
+def line_kinds(text, kind, test_lines, path_is_test, masked=None, tags=None):
     """The kind index of every line: 0 empty, 1 comment, 2 prod, 3 test.
 
     Empty and comment are line kinds and win outright; the code lines that
     remain split prod/tests (`test_lines` is only consulted for rust).
     Block-comment state is carried from line to line, so the `*` and `*/`
-    lines of a `/* … */` block count as comments."""
+    lines of a `/* … */` block count as comments.
+
+    `masked`/`tags` (rust only) are the blanked text and its per-char
+    reason. A line whose first non-space char is string content is code — a
+    `//` or a `*` inside a multi-line `format!("…")` is not a comment; a
+    line that starts inside a comment stays one."""
+    lines = text.splitlines()
+    mlines = masked.splitlines() if masked is not None else None
+    rlines = tags.splitlines() if tags is not None else None
     line_markers = LINE_MARKERS[kind]
     blocks = BLOCK_MARKERS[kind]
     open_block = None
-    for idx, raw in enumerate(text.splitlines()):
-        s = raw.strip()
-        if not s:
-            k = 0
-        elif open_block:
-            op, cl = open_block
-            j = s.find(cl)
-            if j < 0:
-                k = 1
-            else:
-                open_block = None
-                rest = s[j + len(cl):].strip()
-                k = 1 if (not rest or rest.startswith("*") or rest.startswith(op)
-                          or any(rest.startswith(m) for m in line_markers)) else 2
-        else:
-            k = 2
-            for op, cl in blocks:
-                if s.startswith(op):
+    for idx, raw in enumerate(lines):
+        if not raw.strip():
+            yield 0
+            continue
+        k = None
+        if rlines is not None:
+            first = len(raw) - len(raw.lstrip())
+            tag = rlines[idx][first] if first < len(rlines[idx]) else " "
+            if tag == "s":                     # string content, not prose
+                k = 2
+            elif tag == "c":                   # inside a comment already
+                k = 1 if not mlines[idx].strip() else 2
+        if k is None:
+            s = (mlines[idx] if mlines is not None else raw).strip()
+            if open_block:
+                op, cl = open_block
+                j = s.find(cl)
+                if j < 0:
                     k = 1
-                    if s.count(op) > s.count(cl):
-                        open_block = (op, cl)
-                    break
+                else:
+                    open_block = None
+                    rest = s[j + len(cl):].strip()
+                    k = 1 if (not rest or rest.startswith("*") or rest.startswith(op)
+                              or any(rest.startswith(m) for m in line_markers)) else 2
             else:
-                if s.startswith("*/") or any(s.startswith(m) for m in line_markers):
-                    k = 1
+                k = 2
+                for op, cl in blocks:
+                    if s.startswith(op):
+                        k = 1
+                        if s.count(op) > s.count(cl):
+                            open_block = (op, cl)
+                        break
+                else:
+                    if s.startswith("*/") or any(s.startswith(m) for m in line_markers):
+                        k = 1
         if k == 2 and not path_is_test and idx in test_lines:
             k = 3
         yield k
 
 
-def classify(text, kind, test_lines, path_is_test):
+def classify(text, kind, test_lines, path_is_test, masked=None, tags=None):
     """(empty, comment, prod, test) for one decoded file."""
     counts = [0, 0, 0, 0]
-    for k in line_kinds(text, kind, test_lines, path_is_test):
+    for k in line_kinds(text, kind, test_lines, path_is_test, masked, tags):
         counts[k] += 1
     return tuple(counts)
 
@@ -413,8 +447,10 @@ def blob_counts(data, kind):
     if b"\0" in data[:8192]:
         return None
     text = data.decode("utf-8", errors="replace")
-    test_lines = rust_test_lines(text) if kind == "rust" else frozenset()
-    return classify(text, kind, test_lines, False)
+    if kind == "rust":
+        masked, tags = mask_rust(text, reasons=True)
+        return classify(text, kind, rust_test_lines(text), False, masked, tags)
+    return classify(text, kind, frozenset(), False)
 
 
 # ---------------------------------------------------------------- sampling
@@ -597,10 +633,12 @@ def render(samples, stats, out_path, dpi=150):
         "axes.linewidth": 0.6, "font.family": "DejaVu Sans",
     })
     SHARE_C = "#c53030"
+    HOLD = dt.timedelta(days=10)      # the last sample holds to the right spine
     dates = [dt.datetime.combine(s[0], dt.time(12, 0)) for s in samples]
     switch_at = dt.datetime.combine(SWITCH, dt.time(12, 0))
     final = samples[-1][2]
     sizes = {p: totals_at(final, p)[4] for p in PANELS}
+    at_switch = [s for s in samples if s[0] <= SWITCH][-1][2]
     order = sorted([p for p in PANELS if p != "other"], key=lambda p: -sizes[p]) + ["other"]
     panes = [OVERALL] + order
 
@@ -635,15 +673,18 @@ def render(samples, stats, out_path, dpi=150):
     for idx, name in enumerate(panes):
         ax = fig.add_subplot(gs[0, :] if name == OVERALL else
                              gs[1 + (idx - 1) // ncols, (idx - 1) % ncols])
-        prod, test, comment, empty = series_of(samples, name)
-        ymax = max(p + t + c + e for p, t, c, e in zip(prod, test, comment, empty)) or 1
-        ax.stackplot(dates, prod, test, comment, empty, colors=COLORS, step="post",
+        # the last sample is held to the spine: without it `step='post'` draws
+        # the final rise as a zero-width tick and today's state is invisible.
+        xs = dates + [dates[-1] + HOLD]
+        prod, test, comment, empty = [v + [v[-1]] for v in series_of(samples, name)]
+        totals = [p + t + c + e for p, t, c, e in zip(prod, test, comment, empty)]
+        ymax = max(totals) or 1
+        ax.stackplot(xs, prod, test, comment, empty, colors=COLORS, step="post",
                      linewidth=0, baseline="zero", zorder=2)
-        ax.step(dates, [p + t + c + e for p, t, c, e in zip(prod, test, comment, empty)],
-                where="post", color="#4a5568", lw=0.8, zorder=4)
+        ax.step(xs, totals, where="post", color="#4a5568", lw=0.8, zorder=4)
         ax.set_axisbelow(True)
         ax.grid(axis="y", color="#e2e8f0", lw=0.5)
-        ax.set_xlim(dates[0], dates[-1] + dt.timedelta(days=10))
+        ax.set_xlim(dates[0], xs[-1])
         ax.set_ylim(0, ymax * 1.14)
         ax.yaxis.set_major_formatter(ticker.FuncFormatter(kfmt))
         ax.yaxis.set_major_locator(ticker.MaxNLocator(4, integer=(ymax < 2000)))
@@ -662,10 +703,23 @@ def render(samples, stats, out_path, dpi=150):
                 round(100.0 * test_i / code) if code else 0)
         ax.set_title(title, fontweight="bold", pad=5)
 
+        if name != OVERALL and sizes[name] and not totals_at(at_switch, name)[4]:
+            # a crate born in the push: 13 of the 21 panels hold not one line
+            # before the switch, so their whole history is a few pixels wide.
+            first = next(s[0] for i, s in enumerate(samples) if totals[i])
+            ax.text(0.5, 0.5,
+                    "no line before the switch — the whole panel is the last %d days "
+                    "(%.1f%% of this axis)" % ((stats["head_date"] - first).days,
+                                               100.0 * (stats["head_date"] - first).days /
+                                               (stats["head_date"] - stats["first"]).days),
+                    transform=ax.transAxes, ha="center", va="center", fontsize=9.5,
+                    color="#718096", zorder=7)
+
         if name == OVERALL:
-            share = [100.0 * t / (p + t) if (p + t) else 0.0 for p, t in zip(prod, test)]
+            share = [100.0 * t / (p + t) if (p + t) else 0.0 for p, t in zip(prod[:-1], test[:-1])]
             ax2 = ax.twinx()
-            ax2.plot(dates, share, color=SHARE_C, lw=1.3, ls=(0, (5, 2)), zorder=6)
+            ax2.plot([*dates, xs[-1]], [*share, share[-1]], color=SHARE_C, lw=1.3,
+                     ls=(0, (5, 2)), zorder=6)
             ax2.set_ylim(0, max(10.0, max(share) * 1.45))
             ax2.set_ylabel("tests as % of code", color=SHARE_C, fontsize=9.5)
             ax2.tick_params(axis="y", colors=SHARE_C, labelsize=9)
@@ -678,12 +732,13 @@ def render(samples, stats, out_path, dpi=150):
                 # again at its own resolution, in the empty legacy half.
                 ins = ax.inset_axes([0.055, 0.26, 0.42, 0.46])
                 pdates = [dt.datetime.combine(s[0], dt.time(12, 0)) for s in push]
-                ps = series_of(push, OVERALL)
-                ins.stackplot(pdates, *ps, colors=COLORS, step="post", linewidth=0,
+                ixs = pdates + [pdates[-1] + dt.timedelta(days=3)]
+                ps = [v + [v[-1]] for v in series_of(push, OVERALL)]
+                ins.stackplot(ixs, *ps, colors=COLORS, step="post", linewidth=0,
                               baseline="zero")
-                ins.step(pdates, [sum(v) for v in zip(*ps)], where="post",
+                ins.step(ixs, [sum(v) for v in zip(*ps)], where="post",
                          color="#4a5568", lw=0.8)
-                ins.set_xlim(pdates[0], pdates[-1] + dt.timedelta(days=4))
+                ins.set_xlim(pdates[0], ixs[-1])
                 ins.set_ylim(0, max(sum(v) for v in zip(*ps)) * 1.16)
                 ins.set_title("the push, at sample resolution — %s → HEAD, weekly" % SWITCH,
                               fontsize=10, pad=3.5)
@@ -706,11 +761,13 @@ def render(samples, stats, out_path, dpi=150):
                     transform=ax.transAxes, va="top", ha="left", fontsize=9.5,
                     color="#4a5568", zorder=7)
             ax.text(0.012, 0.895,
-                    "the push: %s commits (%d%% of the history) in the last %d days → sampled weekly, "
-                    "and the last eight steps are the tree at the far right."
+                    "the push: %s commits (%d%% of the history) in the last %d days → sampled weekly; "
+                    "%d of the %d panels hold not one line before it."
                     % ("{:,}".format(stats["push_commits"]),
                        round(100.0 * stats["push_commits"] / stats["total_commits"]),
-                       (stats["head_date"] - SWITCH).days),
+                       (stats["head_date"] - SWITCH).days,
+                       sum(1 for p in PANELS if sizes[p] and not totals_at(at_switch, p)[4]),
+                       len(PANELS)),
                     transform=ax.transAxes, va="top", ha="left", fontsize=9.5,
                     color="#4a5568", zorder=7)
 
@@ -793,7 +850,10 @@ def explain(repo, path, rev):
         print("  rust test bodies: " + ", ".join("%d-%d" % (a + 1, b + 1) for a, b in runs[:12])
               + (" (+%d more)" % (len(runs) - 12) if len(runs) > 12 else ""))
     seen = {}
-    for idx, k in enumerate(line_kinds(text, kind, test_lines, test_path)):
+    mask = tags = None
+    if kind == "rust":
+        mask, tags = mask_rust(text, reasons=True)
+    for idx, k in enumerate(line_kinds(text, kind, test_lines, test_path, mask, tags)):
         seen.setdefault(3 if (test_path and k == 2) else k, []).append(idx)
     for i, cat in enumerate(LABELS):        # prod, tests, comments, empty
         picks = seen.get((2, 3, 1, 0)[i], [])[:3]

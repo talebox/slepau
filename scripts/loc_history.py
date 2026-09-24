@@ -88,9 +88,15 @@ no commits re-uses the previous tree and its step is flat — the dormant
 tail, honest.
 
 The figure's header names the generating date and the HEAD sha; the
-overall panel carries tests-as-%-of-code on a right axis, the maturation
-curve (the share, not the size), and an inset that draws the same stack
-again over the push alone — eight samples instead of 1.5% of the width.
+overall panel carries tests-as-%-of-code on a right axis — the maturation
+curve (the share, not the size). Every panel, the overall one included,
+carries an inset that draws its own stack again over the push alone — the
+push at sample resolution instead of the sliver the main axis gives it, y
+autoscaled, so a seam born in the push reads as well as the biggest crate.
+The inset runs from the first weekly sample after the switch (the dormant
+2026-02 → 2026-08 stretch folds into the one before it) to HEAD, and sits
+in the flat legacy run; a panel whose lines before the switch fall inside
+it (`other`) lifts the inset above their step.
 
 Checking it
 -----------
@@ -101,8 +107,10 @@ count a file whose last line carries no newline (`wc -l` does not).
 
 Flags: --out PATH (default .tmp/loc_history.png, relative to the repo
 root), --no-plot (summary only), --repo PATH (default: the repo of the
-cwd), --dpi N, --subsample N (every Nth bucket, for a fast preview), and
---explain PATH [--rev REV] to print how one file's lines were classified.
+cwd), --dpi N, --subsample N (every Nth bucket, for a fast preview),
+--window push (the per-seam panels over the push window alone: the panel
+is then the inset, so no inset is drawn), and --explain PATH [--rev REV]
+to print how one file's lines were classified.
 """
 import argparse, bisect, datetime as dt, os, re, subprocess, sys
 from collections import OrderedDict
@@ -609,6 +617,11 @@ def summary(samples, stats, out=sys.stdout):
 # ------------------------------------------------------------ the picture
 
 
+def fmt_day(d):
+    """`Aug 1` — the compact date the inset labels use (no leading zero)."""
+    return "%s %d" % (d.strftime("%b"), d.day)
+
+
 def kfmt(v, _pos=None):
     if v >= 10000:
         return "%.0fk" % (v / 1000.0)
@@ -617,7 +630,7 @@ def kfmt(v, _pos=None):
     return "%d" % v
 
 
-def render(samples, stats, out_path, dpi=150):
+def render(samples, stats, out_path, dpi=150, window="full"):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.dates as mdates
@@ -642,6 +655,39 @@ def render(samples, stats, out_path, dpi=150):
     order = sorted([p for p in PANELS if p != "other"], key=lambda p: -sizes[p]) + ["other"]
     panes = [OVERALL] + order
 
+    # The push — 2026-08-01 → HEAD, weekly: the one slice every panel zooms.
+    # It is under 2% of the main x-axis but most of the commits; a three-day
+    # hold after HEAD, as on the main plots, so the last step is a band and
+    # not a zero-width tick.
+    push_window = window == "push"
+    push = [s for s in samples if s[0] >= SWITCH]
+    push_dates = [dt.datetime.combine(s[0], dt.time(12, 0)) for s in push]
+    push_x = push_dates + [push_dates[-1] + dt.timedelta(days=3)]
+    push_ins_x, push_ins_w, push_ins_top = 0.07, 0.475, 0.84
+
+    def draw_push_inset(ax, name, box, title, title_fs, tick_fs, xloc=None):
+        """The push at its own resolution: same four bands, y autoscaled."""
+        ins = ax.inset_axes(box)
+        ps = [v + [v[-1]] for v in series_of(push, name)]
+        ins.stackplot(push_x, ps[0], ps[1], ps[2], ps[3], colors=COLORS, step="post",
+                      linewidth=0, baseline="zero")
+        ins.step(push_x, [sum(v) for v in zip(*ps)], where="post", color="#4a5568", lw=0.8)
+        ins.set_xlim(push_dates[0], push_x[-1])
+        ins.set_ylim(0, max(sum(v) for v in zip(*ps)) * 1.16)
+        ins.set_title(title, fontsize=title_fs, pad=3.5)
+        ins.set_axisbelow(True)
+        ins.grid(axis="y", color="#e2e8f0", lw=0.5)
+        ins.yaxis.set_major_formatter(ticker.FuncFormatter(kfmt))
+        ins.yaxis.set_major_locator(ticker.MaxNLocator(3))
+        ins.xaxis.set_major_locator(xloc or mdates.AutoDateLocator())
+        ins.xaxis.set_major_formatter(mdates.DateFormatter("%b %d"))
+        ins.tick_params(labelsize=tick_fs, length=3)
+        ins.patch.set_facecolor("white")
+        for sp in ins.spines.values():
+            sp.set_color("#94a3b8")
+        ins.axvline(switch_at, color="#4a5568", lw=0.8, ls="--", alpha=0.45)
+        return ins
+
     ncols = 3
     nrows = (len(order) + ncols - 1) // ncols
     panel_h, overall_h, header_h, footer_h = 2.35, 3.6, 1.25, 1.75
@@ -658,8 +704,10 @@ def render(samples, stats, out_path, dpi=150):
     fig.text(0.045, 1 - 0.52 / height,
              "generated %s · HEAD %s · %s commits, %s → %s   |   "
              "sampling: monthly bucket ends → %s, weekly after, HEAD last (faint rule on every panel)"
+             "%s"
              % (dt.date.today().isoformat(), stats["head"][:9], stats["total_commits"],
-                stats["first"], stats["head_date"], SWITCH),
+                stats["first"], stats["head_date"], SWITCH,
+                "   |   --window push: the seam panels are the push alone" if push_window else ""),
              fontsize=11, color="#4a5568", va="top", ha="left")
     handles = [plt.Rectangle((0, 0), 1, 1, fc=c, ec="none") for c in COLORS]
     handles.append(Line2D([], [], color="#4a5568", lw=0.9))
@@ -671,12 +719,16 @@ def render(samples, stats, out_path, dpi=150):
                fontsize=10)
 
     for idx, name in enumerate(panes):
+        # `--window push`: a per-seam panel *is* the push at its own
+        # resolution, so it gets no inset — the two would be one picture.
+        zoom = push_window and name != OVERALL
+        src, base = (push, push_dates) if zoom else (samples, dates)
         ax = fig.add_subplot(gs[0, :] if name == OVERALL else
                              gs[1 + (idx - 1) // ncols, (idx - 1) % ncols])
         # the last sample is held to the spine: without it `step='post'` draws
         # the final rise as a zero-width tick and today's state is invisible.
-        xs = dates + [dates[-1] + HOLD]
-        prod, test, comment, empty = [v + [v[-1]] for v in series_of(samples, name)]
+        xs = base + [base[-1] + (dt.timedelta(days=3) if zoom else HOLD)]
+        prod, test, comment, empty = [v + [v[-1]] for v in series_of(src, name)]
         totals = [p + t + c + e for p, t, c, e in zip(prod, test, comment, empty)]
         ymax = max(totals) or 1
         ax.stackplot(xs, prod, test, comment, empty, colors=COLORS, step="post",
@@ -684,14 +736,18 @@ def render(samples, stats, out_path, dpi=150):
         ax.step(xs, totals, where="post", color="#4a5568", lw=0.8, zorder=4)
         ax.set_axisbelow(True)
         ax.grid(axis="y", color="#e2e8f0", lw=0.5)
-        ax.set_xlim(dates[0], xs[-1])
+        ax.set_xlim(base[0], xs[-1])
         ax.set_ylim(0, ymax * 1.14)
         ax.yaxis.set_major_formatter(ticker.FuncFormatter(kfmt))
         ax.yaxis.set_major_locator(ticker.MaxNLocator(4, integer=(ymax < 2000)))
-        ax.xaxis.set_major_locator(mdates.YearLocator())
-        ax.xaxis.set_major_formatter(mdates.DateFormatter("%Y"))
+        if zoom:                # 54 days: weekly ticks with month-day labels
+            ax.xaxis.set_major_locator(mdates.AutoDateLocator())
+            ax.xaxis.set_major_formatter(mdates.DateFormatter("%b %d"))
+        else:
+            ax.xaxis.set_major_locator(mdates.YearLocator())
+            ax.xaxis.set_major_formatter(mdates.DateFormatter("%Y"))
+            ax.axvline(switch_at, color="#4a5568", lw=0.9, ls="--", alpha=0.45, zorder=5)
         ax.tick_params(axis="x", which="both", length=3)
-        ax.axvline(switch_at, color="#4a5568", lw=0.9, ls="--", alpha=0.45, zorder=5)
         prod_i, test_i, com_i, emp_i = totals_at(final, name)[:4]
         code = prod_i + test_i
         title = "%s — %s LOC" % (name, kfmt(prod_i + test_i + com_i + emp_i))
@@ -701,19 +757,23 @@ def render(samples, stats, out_path, dpi=150):
             title = "talebox — all %d panels — %s LOC · %d%% tests" % (
                 len(PANELS), kfmt(prod_i + test_i + com_i + emp_i),
                 round(100.0 * test_i / code) if code else 0)
+        if zoom:
+            title += " — the push, weekly"
         ax.set_title(title, fontweight="bold", pad=5)
 
-        if name != OVERALL and sizes[name] and not totals_at(at_switch, name)[4]:
+        if name != OVERALL and not zoom and sizes[name] and not totals_at(at_switch, name)[4]:
             # a crate born in the push: 13 of the 21 panels hold not one line
             # before the switch, so their whole history is a few pixels wide.
+            # The note runs along the x-axis, right of the inset and clear of
+            # the last sample's step, which stands at the right spine.
             first = next(s[0] for i, s in enumerate(samples) if totals[i])
-            ax.text(0.5, 0.5,
-                    "no line before the switch — the whole panel is the last %d days "
-                    "(%.1f%% of this axis)" % ((stats["head_date"] - first).days,
-                                               100.0 * (stats["head_date"] - first).days /
-                                               (stats["head_date"] - stats["first"]).days),
-                    transform=ax.transAxes, ha="center", va="center", fontsize=9.5,
-                    color="#718096", zorder=7)
+            ax.text(0.965, 0.025,
+                    "no line before the switch:\nall %d days are in the inset (%.1f%% of this axis)"
+                    % ((stats["head_date"] - first).days,
+                       100.0 * (stats["head_date"] - first).days /
+                       (stats["head_date"] - stats["first"]).days),
+                    transform=ax.transAxes, ha="right", va="bottom", fontsize=8.5,
+                    color="#718096", zorder=7, linespacing=1.35)
 
         if name == OVERALL:
             share = [100.0 * t / (p + t) if (p + t) else 0.0 for p, t in zip(prod[:-1], test[:-1])]
@@ -726,33 +786,12 @@ def render(samples, stats, out_path, dpi=150):
             ax2.set_zorder(ax.get_zorder() + 1)
             ax2.patch.set_visible(False)
             ax.axvspan(dates[0], switch_at, color="#eef2f7", zorder=0)
-            push = [s for s in samples if s[0] >= SWITCH]
             if len(push) > 2:
-                # the push is 1.5% of the x-axis, so the same stack is drawn
-                # again at its own resolution, in the empty legacy half.
-                ins = ax.inset_axes([0.055, 0.26, 0.42, 0.46])
-                pdates = [dt.datetime.combine(s[0], dt.time(12, 0)) for s in push]
-                ixs = pdates + [pdates[-1] + dt.timedelta(days=3)]
-                ps = [v + [v[-1]] for v in series_of(push, OVERALL)]
-                ins.stackplot(ixs, *ps, colors=COLORS, step="post", linewidth=0,
-                              baseline="zero")
-                ins.step(ixs, [sum(v) for v in zip(*ps)], where="post",
-                         color="#4a5568", lw=0.8)
-                ins.set_xlim(pdates[0], ixs[-1])
-                ins.set_ylim(0, max(sum(v) for v in zip(*ps)) * 1.16)
-                ins.set_title("the push, at sample resolution — %s → HEAD, weekly" % SWITCH,
-                              fontsize=10, pad=3.5)
-                ins.set_axisbelow(True)
-                ins.grid(axis="y", color="#e2e8f0", lw=0.5)
-                ins.yaxis.set_major_formatter(ticker.FuncFormatter(kfmt))
-                ins.yaxis.set_major_locator(ticker.MaxNLocator(3))
-                ins.xaxis.set_major_locator(mdates.AutoDateLocator())
-                ins.xaxis.set_major_formatter(mdates.DateFormatter("%b %d"))
-                ins.tick_params(labelsize=9, length=3)
-                ins.patch.set_facecolor("white")
-                for sp in ins.spines.values():
-                    sp.set_color("#94a3b8")
-                ins.axvline(switch_at, color="#4a5568", lw=0.8, ls="--", alpha=0.45)
+                # the push is a sliver of the x-axis, so the same stack is
+                # drawn again at its own resolution, in the empty legacy half.
+                draw_push_inset(ax, OVERALL, [0.055, 0.26, 0.42, 0.46],
+                                "the push, at sample resolution — %s → HEAD, weekly" % SWITCH,
+                                10.0, 9.0)
             ax.text(0.012, 0.975,
                     "the legacy tail: %s commits over %s days — the 2017 JS, 2022 and 2023 roots. "
                     "Monthly samples: every flat step is a month nothing landed in."
@@ -770,6 +809,25 @@ def render(samples, stats, out_path, dpi=150):
                        len(PANELS)),
                     transform=ax.transAxes, va="top", ha="left", fontsize=9.5,
                     color="#4a5568", zorder=7)
+
+        elif name != OVERALL and not zoom and len(push) > 2:
+            # Every other panel zooms the push too, inside the flat legacy run
+            # it is born out of; `other`, which does have lines before the
+            # switch inside the inset's span, lifts the inset above their step.
+            cover, span = 0.0, (xs[-1] - xs[0]).total_seconds()
+            for s, tot in zip(samples, totals):
+                if s[0] >= SWITCH or not tot:
+                    continue
+                at = (dt.datetime.combine(s[0], dt.time(12, 0)) - xs[0]).total_seconds() / span
+                if at <= push_ins_x + push_ins_w:
+                    cover = max(cover, tot / (ymax * 1.14) + 0.13)
+            y0 = min(0.34, max(0.16, cover))
+            # ticks on the samples themselves (every other one), so a tick and
+            # a step are the same date and the labels never run past HEAD.
+            draw_push_inset(ax, name, [push_ins_x, y0, push_ins_w, push_ins_top - y0],
+                            "the push, weekly — %s → %s"
+                            % (fmt_day(SWITCH), fmt_day(stats["head_date"])), 9.5, 8.5,
+                            xloc=ticker.FixedLocator(mdates.date2num(push_dates[::2])))
 
     foot = [
         "categories — empty: whitespace only. comment: the first non-space token opens a comment — "
@@ -793,9 +851,12 @@ def render(samples, stats, out_path, dpi=150):
         "panels — the current seams; every other path (root files, scripts/, config/, container/, "
         "dead crates, the legacy roots) folds into `other`. %s counted files at HEAD, %s lines."
         % ("{:,}".format(stats["files"]), "{:,}".format(totals_at(final, OVERALL)[4])),
-        "the overall panel's inset is that panel's own last 53 days at sample resolution: the push "
-        "is 1.5%% of the x-axis but %d%% of the commits, and a sliver cannot be read."
-        % round(100.0 * stats["push_commits"] / stats["total_commits"]),
+        "insets — every panel zooms its own push (%s → HEAD, weekly, y autoscaled) into the same "
+        "four bands: the push is %.1f%% of the main x-axis but %d%% of the commits, and a sliver "
+        "cannot be read."
+        % (SWITCH, 100.0 * (stats["head_date"] - SWITCH).days /
+           max(1, (stats["head_date"] - stats["first"]).days),
+           round(100.0 * stats["push_commits"] / stats["total_commits"])),
     ]
     fig.text(0.045, 0.006, "\n".join(foot), fontsize=9, color="#4a5568", va="bottom",
              ha="left", linespacing=1.55)
@@ -872,6 +933,8 @@ def main(argv=None):
     ap.add_argument("--dpi", type=int, default=150)
     ap.add_argument("--no-plot", action="store_true", help="print the summary only")
     ap.add_argument("--subsample", type=int, default=1, help="every Nth bucket (fast preview)")
+    ap.add_argument("--window", choices=("full", "push"), default="full",
+                    help="per-seam panels over the full history (default) or the push alone")
     ap.add_argument("--quiet", action="store_true", help="no per-bucket progress")
     ap.add_argument("--explain", metavar="PATH", help="print how one file is classified")
     ap.add_argument("--rev", default="HEAD", help="revision for --explain")
@@ -897,7 +960,7 @@ def main(argv=None):
              stats["samples"]))
     summary(samples, stats)
     if not args.no_plot:
-        path = render(samples, stats, out, dpi=args.dpi)
+        path = render(samples, stats, out, dpi=args.dpi, window=args.window)
         print("wrote %s (%.0f KiB) in %.1fs"
               % (path, os.path.getsize(path) / 1024.0,
                  (dt.datetime.now() - t0).total_seconds()))

@@ -111,6 +111,7 @@ pub(crate) struct Door {
 	/// on to know a request is *on the wire* rather than merely queued —
 	/// the wire's own "asked", for a door that never gets to read one.
 	stalls: Arc<AtomicU64>,
+	bodies: Arc<Mutex<Vec<(String, Vec<u8>)>>>,
 }
 
 /// What one accepted connection does.
@@ -150,6 +151,8 @@ impl Door {
 		let asked_ = asked.clone();
 		let stalls = Arc::new(AtomicU64::new(0));
 		let stalls_ = stalls.clone();
+		let bodies = Arc::new(Mutex::new(Vec::new()));
+		let bodies_ = bodies.clone();
 		std::thread::spawn(move || {
 			// The stalled connections, kept open until the door is dropped
 			let mut held = Vec::new();
@@ -166,6 +169,10 @@ impl Door {
 					},
 				};
 				if let Ok(request) = read_request(&mut stream) {
+					bodies_
+						.lock()
+						.unwrap()
+						.push((request.path.clone(), request.body));
 					asked_.lock().unwrap().push(request.path);
 				}
 				self::answer(&mut stream, status, body.as_bytes()).ok();
@@ -175,6 +182,7 @@ impl Door {
 			port,
 			asked,
 			stalls,
+			bodies,
 		}
 	}
 
@@ -184,6 +192,13 @@ impl Door {
 	/// How many connections a stalled door has accepted — a request that is
 	/// in flight and unanswered. Zero on a door that answers.
 	pub fn stalls(&self) -> u64 { self.stalls.load(Ordering::SeqCst) }
+
+	/// The requests asked so far, path and body — for the seams a body
+	/// carries (a tree entry's name), which [`asked`](Self::asked) alone
+	/// can't tell apart.
+	pub fn asked_bodies(&self) -> Vec<(String, Vec<u8>)> {
+		self.bodies.lock().unwrap().clone()
+	}
 
 	/// A media-door config pointed at this door.
 	pub fn config(&self) -> Config {

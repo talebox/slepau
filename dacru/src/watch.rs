@@ -362,6 +362,55 @@ pub(crate) fn pass_all(
 	pass
 }
 
+/// A cycle's closing move: the rolling receipt converges — the cycle's own
+/// account of what crossed and what stayed home — and then the run's end is
+/// announced. `converge` is the wire's seam (the real call in [`run`], a
+/// closure in the tests), and it goes first because the end must be the
+/// run's last word: a later call carrying the run's id re-opens it
+/// (`slepau/kurji/src/db/plans.rs`'s `note_run_call`).
+///
+/// Only a cycle that carried something *and* reached its end honestly
+/// closes: a quiet cycle has no lines and nothing to file, and a cycle a
+/// folder's error cut short did not reach its end — its lease converges to
+/// `stopped`, which is the honest word. Like the one-shot verb's
+/// convergence (`send::run`), this is best-effort: a receipt that couldn't
+/// cross is said out loud and the end still goes — the bytes are safe on
+/// this machine, and the next pass that carries something converges them
+/// then.
+///
+/// Returns whether the cycle closed.
+fn close_cycle(
+	pass: &PassSummary,
+	receipt: &Path,
+	converge: &mut dyn FnMut(&Path) -> Result<(), String>,
+	end: &mut dyn FnMut(),
+) -> bool {
+	if pass.flowed == 0 || pass.errored {
+		return false;
+	}
+	if let Err(why) = converge(receipt) {
+		println!(
+			"Couldn't file the receipt on your node ({why}) — it's still at {}.",
+			receipt.display()
+		);
+	}
+	end();
+	true
+}
+
+/// The rolling receipt's name in the node's audit trail
+/// (`hosts/<host>/.receipts/<key>.txt`). No root names it — it spans every
+/// folder the watcher walks — so it is keyed on its own file, in
+/// [`manifest::out_key`]'s spelling: a name for humans, a path hash for
+/// uniqueness, so two data dirs' receipts never share one pointer. The
+/// name is fixed and the extension left off — the entry is already a
+/// `.txt`, and `out_key` on the filename would read `watch-receipt.txt_…`.
+pub(crate) fn receipt_key(data: &Path) -> String {
+	let at = paths::watch_receipt(data);
+	let hex = blake3::hash(at.to_string_lossy().as_bytes()).to_hex();
+	format!("watch-receipt_{}", &hex.as_str()[..8])
+}
+
 /// Is this folder still one `watch` should look at?
 ///
 /// A window (what `adopt` leaves behind) and a wall are permanent answers
@@ -426,6 +475,9 @@ pub fn run(data: &Path, dirs: Vec<PathBuf>, every: u64, once: bool) -> i32 {
 			n => format!("{n} folders"),
 		}
 	);
+	// The rolling receipt's name in the node's audit trail, once — the
+	// cycle's closing move files it (see [`close_cycle`])
+	let key = receipt_key(data);
 	let mut first = true;
 	// The door's "too big" is remembered across passes: a capped blob is
 	// re-refused by name each pass — receipts and status stay honest —
@@ -486,13 +538,23 @@ pub fn run(data: &Path, dirs: Vec<PathBuf>, every: u64, once: bool) -> i32 {
 			Ok(SendReport::of(&o.rows, stats))
 		};
 		let pass = pass_all(data, &list, first, &run, &mut ground, &mut sender);
-		// The cycle's end, when it really ended: something crossed and nothing
-		// stopped the look. A quiet cycle has no records and nothing to say; a
-		// cycle that errored or left a file home did not reach its end — its
-		// lease converges to `stopped`, which is the honest word.
-		if pass.flowed > 0 && !pass.errored {
-			send::announce_end(&cfg, Some(&token), &run);
-		}
+		// The cycle's end, when it really ended: its rolling receipt is filed
+		// on the node and its end is announced — both only for a cycle that
+		// carried something and nothing stopped the look (see [`close_cycle`]).
+		close_cycle(
+			&pass,
+			&paths::watch_receipt(data),
+			&mut |at| {
+				rt.block_on(send::converge_receipt(
+					&cfg,
+					Some(&token),
+					client::batch::Run::of(&run),
+					&key,
+					at,
+				))
+			},
+			&mut || send::announce_end(&cfg, Some(&token), &run),
+		);
 		bump_status(
 			data,
 			list.len(),
@@ -547,6 +609,7 @@ mod tests {
 	use common::test_env::TmpDir;
 
 	use super::*;
+	use crate::door::Door;
 
 	/// The workspace's one guard (docs/dedup_2026-08-30.md 2.16) — this
 	/// module's copy kept the folder on panic *silently*; the shared one
@@ -555,6 +618,10 @@ mod tests {
 
 	/// A house with no walls — most passes here are about the sent mark
 	fn nowhere() -> Ground { Ground::of(House::new(Path::new("/nonexistent/dacru"), &[])) }
+
+	/// The Door's script wants `'static` bodies; the hashes are computed.
+	/// Leaked, like the Door's own thread — gone with the test process.
+	fn leak(s: String) -> &'static str { Box::leak(s.into_boxed_str()) }
 
 	fn put(dir: &Path, rel: &str, contents: &str) {
 		let path = dir.join(rel);
@@ -885,6 +952,169 @@ mod tests {
 				.contains(&format!("refused\tbig.mkv\t{hash}\t{why}")),
 			"the line still names path, hash and why"
 		);
+	}
+
+	/// The cycle's closing rule: a pass that carried something converges the
+	/// rolling receipt — the cycle's own account, the only place a refusal's
+	/// `why` lives — and then announces its end. A quiet cycle files nothing
+	/// and says no end; a cycle an error cut short did not reach its end, and
+	/// its lease converges to `stopped` instead. A convergence that failed is
+	/// said and the end still goes: a lost receipt costs the card its link,
+	/// never the run's word.
+	#[test]
+	fn a_carried_cycle_converges_its_rolling_receipt_and_ends() {
+		let tmp = tmp_dir("close");
+		let data = tmp.path().join("data");
+		let at = paths::watch_receipt(&data);
+		let carried = PassSummary {
+			flowed: 3,
+			left_home: 0,
+			errored: false,
+		};
+
+		let mut filed: Vec<PathBuf> = Vec::new();
+		let mut ended = 0;
+		assert!(close_cycle(
+			&carried,
+			&at,
+			&mut |p| {
+				filed.push(p.to_path_buf());
+				Ok(())
+			},
+			&mut || ended += 1,
+		));
+		assert_eq!(
+			filed,
+			vec![at.clone()],
+			"the rolling receipt is what converges"
+		);
+		assert_eq!(ended, 1, "and the end is said after it");
+
+		// A quiet cycle: no records, nothing to file, no end to say
+		let mut filed: Vec<PathBuf> = Vec::new();
+		let mut ended = 0;
+		assert!(!close_cycle(
+			&PassSummary {
+				flowed: 0,
+				left_home: 0,
+				errored: false,
+			},
+			&at,
+			&mut |p| {
+				filed.push(p.to_path_buf());
+				Ok(())
+			},
+			&mut || ended += 1,
+		));
+		assert!(filed.is_empty() && ended == 0);
+
+		// Cut short: a folder crossed, another errored — the run did not
+		// reach its end, and no receipt claims it did
+		let mut filed: Vec<PathBuf> = Vec::new();
+		let mut ended = 0;
+		assert!(!close_cycle(
+			&PassSummary {
+				flowed: 2,
+				left_home: 1,
+				errored: true,
+			},
+			&at,
+			&mut |p| {
+				filed.push(p.to_path_buf());
+				Ok(())
+			},
+			&mut || ended += 1,
+		));
+		assert!(filed.is_empty() && ended == 0, "no end, no receipt");
+
+		// The receipt couldn't cross: the end is not its hostage
+		let mut ended = 0;
+		assert!(close_cycle(
+			&carried,
+			&at,
+			&mut |_| Err("no wire".into()),
+			&mut || ended += 1,
+		));
+		assert_eq!(ended, 1);
+	}
+
+	/// The rolling receipt's name in the node's audit trail: its own file,
+	/// not a folder's. One watcher per data dir gets a stable
+	/// `watch-receipt_….txt`, and two data dirs never share one pointer.
+	#[test]
+	fn the_rolling_receipt_is_keyed_on_itself() {
+		let tmp = tmp_dir("key");
+		let key = receipt_key(&tmp.path().join("one"));
+		assert!(key.starts_with("watch-receipt_"), "{key}");
+		assert_eq!(
+			key,
+			receipt_key(&tmp.path().join("one")),
+			"stable pass after pass"
+		);
+		assert_ne!(
+			key,
+			receipt_key(&tmp.path().join("two")),
+			"one pointer per data dir"
+		);
+	}
+
+	/// The convergence is the one-shot lane's own (`send::converge_receipt`):
+	/// the rolling receipt's bytes are asked about, cross once, and are filed
+	/// as one tree entry under `.receipts/` — named by the watcher's key and
+	/// stamped with the cycle's run, so the box files it with the run
+	/// (`slepau/kurji/src/ingest.rs`'s `.receipts` leg) and the card can read
+	/// `done`.
+	#[test]
+	fn the_rolling_receipt_crosses_the_same_doors_a_one_shot_does() {
+		let tmp = tmp_dir("crosses");
+		let data = tmp.path().join("data");
+		fs::create_dir_all(&data).unwrap();
+		let at = paths::watch_receipt(&data);
+		let root = Path::new("/home/anna/Photos");
+		let lines = format!(
+			"{}\n{}\n",
+			receipt::synced("2026-09-23 19:00:00", root, 2, 1, 0, 1, RUN),
+			receipt::refused_pass(
+				"2026-09-23 19:00:00",
+				root,
+				"big.mkv",
+				"too big to send in one piece — it stayed home"
+			)
+		);
+		fs::write(&at, &lines).unwrap();
+		let hash = blake3::hash(lines.as_bytes()).to_hex().to_string();
+		let door = Door::open(vec![
+			(200, leak(format!(r#"{{"missing":["{hash}"]}}"#))),
+			(200, leak(format!(r#"{{"landed":["{hash}"]}}"#))),
+			(200, r#"{"created":1,"updated":0}"#),
+		]);
+		let rt = tokio::runtime::Runtime::new().unwrap();
+		rt.block_on(send::converge_receipt(
+			&door.config(),
+			Some("t"),
+			client::batch::Run::of(RUN),
+			&receipt_key(&data),
+			&at,
+		))
+		.unwrap();
+		assert_eq!(door.asked(), vec![
+			client::batch::HAVE,
+			client::batch::BLOBS,
+			client::batch::TREE
+		]);
+
+		// The tree call files it where the mount browses receipts, under the
+		// watcher's own key
+		let entry = format!("{}.txt", receipt_key(&data));
+		assert!(entry.starts_with("watch-receipt_"), "{entry}");
+		let tree = door
+			.asked_bodies()
+			.into_iter()
+			.find(|(path, _)| path == client::batch::TREE)
+			.expect("the tree leg went");
+		let body: serde_json::Value = serde_json::from_slice(&tree.1).unwrap();
+		assert_eq!(body["root"], ".receipts");
+		assert_eq!(body["entries"][0]["path"], entry);
 	}
 
 	/// `watch --once` answers like `ingest` does: nonzero when a folder

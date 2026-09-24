@@ -88,7 +88,7 @@ knows what*, and what crosses. The four doors' route constants are
 | verb | who walks and sends | the wire, in order | the run | on the box at the end |
 |---|---|---|---|---|
 | `dacru ingest <dir>` | one CLI process: local half `ingest::ingest` (`dacru/src/ingest.rs:244`), wire half `send::run` (`dacru/src/send.rs:122`) | `POST …/ingest/have` (`dacru/src/send.rs:246`) → `…/ingest/blobs` → `…/ingest/blob/<hash>` for what outgrows a batch → `…/ingest/tree` (`:339`) → the receipt (`:155`) → `POST …/ingest/end` (`dacru/src/send.rs`'s `announce_end`) | one, per invocation (`dacru/src/send.rs:131`) | records under `arrival.batch`; the receipt as a tree entry under `hosts/<host>/.receipts/`, **kept with the run** (the card's `done`); the end stamp as `ended` |
-| `dacru watch <dirs>` | one poll loop, one pass over every folder (`dacru/src/watch.rs:399-497`) | the same four doors per folder, plus `have` for the receipt, plus one `…/ingest/end` per cycle that carried something and left nothing home | **one per cycle**, shared by every folder (`dacru/src/watch.rs:452`) | records; **no receipt** — the rolling one stays local (`dacru/src/watch.rs:283`) — and the cycle's end, so a finished cycle reads `sent` instead of waiting out the lease |
+| `dacru watch <dirs>` | one poll loop, one pass over every folder (`dacru/src/watch.rs:448`) | the same four doors per folder, plus `have` for the receipt, plus the rolling receipt's convergence and one `…/ingest/end` per cycle that carried something and reached its end | **one per cycle**, shared by every folder (`dacru/src/watch.rs:504`) | records; the rolling receipt converges with the cycle, so a finished cycle reads `done` — `sent` only if the receipt couldn't cross — instead of waiting out the lease |
 | `dacru adopt <dir>` | `ingest::run_local` + `send::send` + a second `have` audit (`dacru/src/adopt.rs:405-460`) | as ingest, then the end only on the path that verified everything is on the node | one (`dacru/src/adopt.rs:405`) | records; the end stamp when the move is verified (a refusal or a wire failure says nothing — `stopped` after the lease, the honest word) |
 | `dacru takeout <dir>` | a Takeout reader | `…/ingest/have` → `POST /kurji/kurji` per photo (a **drop**, with `X-Path`) → `…/ingest/end` when the import reached its end with nothing refused | one, `takeout_…` (`dacru/src/takeout/mod.rs:657`) | named records — the door carries the filename (`slepau/kurji/src/ends.rs:1615-1617`) — and the end stamp |
 | the live mount | the client core's spool/journal, per op | `/kurji/tree/*` and the upload spool doors, `run = None` | none (empty batch) | records with an empty `arrival.batch` |
@@ -704,23 +704,66 @@ entirely.*
   `/lanli/marks` count (zero off the lane now), places pages (zero), and
   whether the card's count still moves legibly.
 
-### Still open — the watcher's rolling receipt
+### Built — the watcher's rolling receipt, 2026-09-23
 
-*The one-shot verbs converge their receipt and get `done`; a watcher's
-rolling receipt stays local, so its cycles read `sent` (the end door) or
-`stopped` (the lease on a cycle cut short). The receipt's own lines are
-still only on the machine.*
+*The rolling receipt was the last end that stayed on the machine: a cycle
+that carried something got its end announced (`sent`) or its lease drained
+(`stopped`), never `done`, because the box had no receipt to prefer. A
+cycle now converges it after a pass that carried something and reached its
+end honestly — the same move `send::run` makes for a one-shot ingest: one
+content-addressed blob in the anchor, one tree entry under
+`hosts/<host>/.receipts/` — and the box's verdict, which already prefers a
+landed receipt, does the rest.*
 
-- **Files.** `dacru/src/watch.rs` (converge the rolling receipt after a
-  pass that carried something, as `dacru/src/send.rs:155` already does
-  for a one-shot ingest).
-- **Risk.** The watcher's rolling receipt grows forever and would be
-  re-uploaded per changing pass (bounded by its size; a tail-only
-  convergence is the alternative if it is ever a problem).
-- **Measure.** A real watch pass with a refusal: the cycle's card reads
-  `done`, and the refusal's `why` is readable through the card's link —
-  the receipt's format is a seam with three readers already
-  (`dacru/src/receipt.rs:1-10`), and the blob is the third's own bytes.
+- **Files.** `dacru/src/watch.rs` (`close_cycle`, the cycle's closing
+  move, and `receipt_key`, its name in the audit trail; tests
+  `a_carried_cycle_converges_its_rolling_receipt_and_ends`,
+  `the_rolling_receipt_is_keyed_on_itself` and
+  `the_rolling_receipt_crosses_the_same_doors_a_one_shot_does`);
+  `dacru/src/send.rs` (`converge_receipt` is handed the entry's name
+  instead of deriving it from a root — the one-shot verbs pass
+  `manifest::out_key(root)`, the watcher has no one root and passes its
+  own key); `dacru/src/door.rs` (`asked_bodies`, so a test holds the tree
+  entry's own name, not only the route it rode).
+- **The rule.** Converge and end exactly when `flowed > 0 && !errored` —
+  the gate the end door already had. A quiet cycle has no lines and files
+  nothing; a cycle a folder's error cut short did not reach its end, and
+  its lease still converges to `stopped`, the honest word. The
+  convergence goes **before** the end, because the end must be the run's
+  last word (`plans::note_run_call` clears `ended` on any later call) and
+  the receipt outranks it anyway. Best-effort like the one-shot verb's: a
+  receipt that couldn't cross is said out loud and the end still goes —
+  the bytes are safe on the machine, and the next carrying pass converges
+  them then.
+- **The name.** A one-shot receipt is keyed `manifest::out_key(root)` —
+  the folder it is about. The rolling receipt spans every folder a person
+  watches, so it is keyed on its own file:
+  `hosts/<host>/.receipts/watch-receipt_<hash8>.txt` — stable pass after
+  pass, and distinct per data dir, so two watchers on one machine never
+  fight over one pointer.
+- **Chosen — the whole receipt, not a tail.** The rolling receipt crosses
+  complete, exactly as a one-shot's does, so the node's copy stays *the*
+  receipt: one file in the format its three readers already share
+  (`dacru/src/receipt.rs:1-10`), no local offset to lose, no fragment to
+  mistake for the whole. Content addressing makes an unchanged receipt
+  cost one `have` ask and one upsert; only a changed one re-crosses, and
+  a changed receipt is by construction a pass that carried something (one
+  ~100-byte `sync` line per such pass). The growth is real and bounded by
+  that line count; if a slow uplink ever minds it, the tail-only variant
+  is the named escape hatch — the seam it needs (an entry name and the
+  receipt's own bytes) is the one this change opened.
+- **Still only a live pass can confirm.** A real watch pass with a
+  refusal: the cycle's card reads `done` and the refusal's `why` opens
+  through the card's link. The tests pin the closing rule and the three
+  door calls (`have` → `blobs` → `tree`); the server half is the
+  `.receipts` → `note_run_receipt` → `verdict` path the one-shot verbs
+  already ride. Nothing here was run against a box.
+- **Gates.** `cargo fmt --all --check` green; `agent test dacru` — the
+  three new tests pass every time. The lane's reds when this landed were
+  this machine's wall-clock tests — the pre-existing `world` mount/rebuild
+  one and the "never freezes"/"never blocks" timing ones — none in a file
+  this change touched; both were fixed later the same day (#171's settle,
+  #172's signal-waiting tests), and the rebased lane is green — see §7.
 
 ## 7. What I ran, and what I did not verify
 
@@ -764,11 +807,28 @@ not one request count was taken with a room open. §6's Measure — the same
 5k ingest against a real box — is what closes it. What was *not*
 verified end to end: the drop's fire-and-forget end call against a real
 door (`media.ts` is a thin shell, held at the pure level only), the
-`done` click-through in a browser, a watcher's cycle reading `sent`
-against a real box, the runs door through a live login (its owner scoping
-is pinned in the handler tests and its mounting/fence posture through the
-real router, never a live box), and the naming leg's facts refresh
-against a real ingest.
+`done` click-through in a browser, a watcher's cycle's end word against a
+real box (this wave leaves it `sent`; §6's receipt convergence, later the
+same day, makes the owed check `done`), the runs door through a live
+login (its owner scoping is pinned in the handler tests and its
+mounting/fence posture through the real router, never a live box), and
+the naming leg's facts refresh against a real ingest.
+
+**The watcher's rolling receipt (2026-09-23, later the same day).**
+`cargo fmt --all --check` green; `agent test dacru` — the three new tests
+passing every time. The lane's reds at the time were this machine's
+wall-clock tests, none in a file this change touched: the pre-existing
+`world` mount/rebuild red
+(`dacru/src/world.rs:the_incremental_rebuild_lands_where_the_full_one_does`)
+and `room::queue::tests::a_slow_spool_read_never_blocks_a_syscall` /
+`kurji::tests::a_birth_on_its_way_never_freezes_the_room` — 400 ms-budget
+tests that failed intermittently even run solo; the queue one failed 2 of
+8 solo runs at the base commit (`e589ba02`) the same way. Both reds were
+fixed later the same day (#171's settle, #172's signal-waiting tests), so
+the rebased lane — the one that landed — is green. Named rather than
+hidden. Nothing was run against a box here either: the live check still
+owed is a real watch pass with a refusal, where the cycle's card reads
+`done` and the refusal's `why` opens through the card's link (§6).
 
 **The earlier read** (kept as the study's own record): a read of the tree
 at `e39c248a`, plus the doc gate, the pure routing suite
@@ -810,12 +870,13 @@ one-liner it pins, `ping_effects('ingest/blobs')` →
    links the receipt's own bytes (`GET /kurji/blob/<hash>?name=<file>`,
    the owner-gated blob door). Whether the card should name the machine
    it came from is open (see 5).
-7. **Watched folders.** The rolling receipt still stays local
-   (dacru/src/watch.rs`), so a watcher's cycles read `sent` (the end
-   door) or `stopped` (a cycle cut short), never `done`. Converging it
-   needs a ruling first: a receipt names paths, and a watcher's receipt
-   names the folders a person keeps — a standing file that would be
-   re-uploaded per changing pass (see §6's "Still open").
+7. **Watched folders.** **Ruled and built, 2026-09-23:** a watch cycle
+   that carried something converges its rolling receipt — whole, under
+   `watch-receipt_<hash8>.txt` — so its card reads `done` with the receipt
+   linkable (§6). The privacy trade is taken knowingly: the receipt names
+   the folders a person keeps, and it crosses per changing pass, bounded
+   by one line per carried pass — the tail-only change is named if it ever
+   bites.
 8. **A fraction, ever?** **Ruled, 2026-09-23: yes** — files and bytes
    landed of their total, off the plan that rides the run's first request
    (§4b). A *percentage in words* stays out; the bar is the fraction.

@@ -90,12 +90,13 @@ tail, honest.
 The figure's header names the generating date and the HEAD sha; the
 overall panel carries tests-as-%-of-code on a right axis — the maturation
 curve (the share, not the size). Every panel, the overall one included,
-carries an inset that draws its own stack again over the push alone: nine
-weekly samples instead of the sliver the main axis gives them, y
-autoscaled, so a seam born in the push reads as well as the biggest
-crate. The inset sits in the flat legacy run; a panel that does have
-lines before the switch keeps clear of them (`other`, whose legacy tail is
-tall, gets a shorter inset).
+carries an inset that draws its own stack again over the push alone — the
+push at sample resolution instead of the sliver the main axis gives it, y
+autoscaled, so a seam born in the push reads as well as the biggest crate.
+The inset runs from the first weekly sample after the switch (the dormant
+2026-02 → 2026-08 stretch folds into the one before it) to HEAD, and sits
+in the flat legacy run; a panel whose lines before the switch fall inside
+it (`other`) lifts the inset above their step.
 
 Checking it
 -----------

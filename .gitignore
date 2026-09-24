@@ -1,6 +1,11 @@
 /target*
 /talebox*
 
+# `import`ing a script here (`loc_history` from a scratch checker, say)
+# leaves the interpreter's bytecode beside it: a build artifact, not code.
+__pycache__/
+*.pyc
+
 /container/dist
 *.log
 

@@ -1067,14 +1067,15 @@ export const remove_folder_out = (membership, path) => ({
  * (`docs/kurji.md`, "Two renderers, one spec"): the list surface
  * sections five of them here (`sections_of`), and `tree` is the sixth
  * because the grid draws it — `Room.svelte` hands it to `Field.svelte`,
- * which lays it out off `tree.js` into `TreeBox`. The **mount** doesn't:
- * `tree` reaches the client as an unknown shape and a view wearing it
- * lists flat there, with `.librarian` saying so (`dacru/src/kurji.rs`'s
- * `librarian_text`). `note` is the word the picker wears as a title,
+ * which lays it out off `tree.js` into `TreeBox` — **and the mount draws
+ * it as real directories** (item 5's mount half, 2026-09-25;
+ * `dacru/src/kurji.rs`), off the same `paths` and the same rules, minus
+ * the grid's own caps. `note` is the word the picker wears as a title,
  * `ORDERS`' own idiom: a shape that draws somewhere in particular has
  * to say where, or picking it looks like nothing happened — and a note
  * promising a rendering that doesn't happen is the same lie the other
- * way round.
+ * way round. `tree`'s note says where it draws because a *list* still
+ * can't draw it; it no longer promises less than the mount does.
  */
 export const SHAPES = [
 	{ value: "flat", label: "Flat", note: "one long list" },
@@ -1082,10 +1083,10 @@ export const SHAPES = [
 	{ value: "by-person", label: "By person", note: "one section per person named" },
 	{ value: "by-kind", label: "By kind", note: "pictures, video, notes — eight kinds" },
 	{ value: "group-by", label: "Group by a label", note: "has it, hasn't" },
-	// Where these things live (item 5). Offered only now that the page
-	// can answer `places` — a layout with nothing to build itself from
-	// had no business being in this list (`tree.js`).
-	{ value: "tree", label: "Tree", note: "your folders, here in the grid" },
+	// Where these things live (item 5): the grid draws the boxes, and the
+	// mount draws them as real directories — one spec, `tree.js`, both
+	// renderers. A list still can't (that is why the note says where).
+	{ value: "tree", label: "Tree", note: "your folders, as boxes — grid and mount" },
 ]
 
 /** `shape` is `"flat" | "by-date" | "by-person" | "by-kind" | "group-by"

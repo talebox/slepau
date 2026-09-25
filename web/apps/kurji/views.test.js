@@ -563,24 +563,23 @@ test("a layout this build has never heard of renders flat, and says so out loud"
 	)
 })
 
-// The grid is the *only* renderer of `tree` (`Room.svelte` → `Field.svelte`
-// → `TreeBox`). The mount is not: `tree` reaches the client as an unknown
-// shape and a view wearing it lists flat there, saying so in `.librarian`.
-// So neither the note nor the notice may promise a folder in the mount —
-// a tooltip promising a rendering that doesn't happen is the same lie as a
-// layout that silently does nothing.
-test("tree falls through to flat here, and points at the one renderer that owns it", () => {
+// The grid and the mount both draw `tree` now (item 5's mount half,
+// `dacru/src/kurji.rs`); the *list* surface still can't, which is what
+// `layout_notice` is for. The picker's note says where it shows up — and
+// no claim may promise a rendering that doesn't happen: a tooltip
+// promising a folder no renderer draws is the same lie as a layout that
+// silently does nothing.
+test("tree falls through to flat in the list, and points at the renderers that own it", () => {
 	const medias = [{ id: "a" }]
 	assert.deepEqual(sections_of(layout_wire("tree", ""), medias), flat_sections(medias))
 	const notice = layout_notice(layout_wire("tree", ""))
-	assert.match(notice, /grid/, "it says where it shows up")
+	assert.match(notice, /grid/, "the list's notice says where it shows up")
+	assert.ok(!/mount|folder|drive/i.test(notice), `the list still shows a list: ${notice}`)
+	// The picker's note is the one place that may promise both surfaces —
+	// and it says both, because both really draw it now
 	const note = SHAPES.find((s) => s.value === "tree").note
-	assert.match(note, /grid/, "and the picker says it before anyone picks it")
-	for (const claim of [notice, note])
-		assert.ok(
-			!/Talebox folder|mount|drive/i.test(claim),
-			`the mount draws this one flat — ${claim}`,
-		)
+	assert.match(note, /grid/, "the picker says where it shows up before anyone picks it")
+	assert.match(note, /mount/, "and the mount draws it too, now")
 })
 
 test("a sectioning that is the real thing owes no notice", () => {

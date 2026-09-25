@@ -534,7 +534,7 @@ up to the same words:
 | `by-kind` | the record's own kind word, the eight | the same eight, in the same order |
 | `by-person` | one `ungrouped/` bucket | a section per person named, the rest in `ungrouped` |
 | `group-by-<label>` | one `ungrouped/` bucket | has-it / hasn't, `ungrouped` when nobody answered |
-| `tree` | flat (no renderer yet) | the grid's own Tree (`tree.js`) |
+| `tree` | real directories, folders merged by name (built 2026-09-25) | the grid's own Tree (`tree.js`) |
 
 Three rules hold it together. **The eight kinds are one vocabulary** —
 `smuni::rules::kind_of_parts` decides them, `KindFacet::word_of` puts
@@ -558,10 +558,13 @@ or newer view can never take the whole `kurji/` tier down with it
 `dacru/src/kurji.rs`, `an_unknown_layout_renders_flat_never_eio`,
 `kind_buckets_speak_the_eight_words`,
 `an_unshaped_group_lands_in_ungrouped`). `tree` is offered in the
-builder because the web's grid really draws it (item 5, `tree.js`); the
-mount takes it as a shape it doesn't know yet and lists the members
-flat, which is why the option in the picker says where the shape shows
-up rather than promising it everywhere.
+builder because both renderers really draw it (item 5): the web's grid
+lays it out off `tree.js`, and the mount renders it as real directories
+(`dacru/src/kurji.rs`) — boxes keyed by the lowercased name chain,
+folders merged across machines, corridors skipped, loose cells at the
+view root. The option in the picker still says where the shape shows up
+— a *list* can't draw a tree — and now promises the grid **and** the
+mount, which is all a picker can honestly promise.
 
 ### Honesty — a view that can't lie about its edges
 
@@ -957,8 +960,15 @@ and `code`, and stops deciding them itself: it calls
 caller of too, so `kind/code` means one thing in the whole house.
 `other` means *other*, not *unclassified*.
 
-**5. `tree` is a layout — on the wire.** `Shape` gains `Tree`. The
-renderers own the rest.
+**5. `tree` is a layout — on the wire, and in both renderers.**
+`Shape` gains `Tree`, and a `tree` view's paged rows carry the `paths`
+the snapshot's `facts/places` door names (the same `DB::place_facts_of`
+reading, so the two surfaces cannot disagree). The web draws it
+(`tree.js`, `TreeBox.svelte`); the mount renders it as real directories
+(`dacru/src/kurji.rs`) — the same rules with none of the grid's
+arithmetic: no depth cap, no box cap, nothing folded away, because a
+mount that hid a member would be lying about the corpus (see
+`docs/dacru.md`, the views tier).
 
 **6. Live counts, one door.** `POST /kurji/views/counts` takes
 `{membership, candidates, buckets?}` and answers `{total, counts:

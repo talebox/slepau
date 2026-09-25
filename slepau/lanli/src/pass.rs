@@ -1059,88 +1059,50 @@ async fn judge_pass(
 				} else {
 					stats.judge_calls += 1;
 					let url = format!("{}/v1/chat/completions", upstream.trim_end_matches('/'));
-					let reply = client
-						.post(&url)
-						.json(&judge::request_body(&env.big_model, &c.input))
-						.send()
-						.await;
+					let reply = ask_chat_heard(
+						client,
+						upstream,
+						&judge::request_body(&env.big_model, &c.input),
+					)
+					.await;
 					// The address's last word, for the settings page. A 500 is
 					// still a word; only a silence isn't.
 					match &reply {
 						Ok(_) => dial.answered(),
-						Err(err) => dial.silent(&why(err)),
+						Err(err) if err.answered() => dial.answered(),
+						Err(err) => dial.silent(&err.why()),
 					}
-					let reply = match reply {
-						Err(err) => {
-							// A timeout is the usual shape: the call sat behind
-							// a person's own question. Room, doubling — never
-							// the same queue again next sweep
-							let room = give_room(db, get_secs());
-							warn!(
-								"Couldn't reach the household's big model ({err}); the judgments wait {room}s."
-							);
-							upstream_down = true;
-							None
-						},
-						Ok(res) if !res.status().is_success() => {
-							let status = res.status();
-							match spend_of(status) {
-								// A household box answers 400 to a pile that
-								// overflows its context window — and a queue that
-								// aborts on it hands it back first every sweep, so
-								// the one group that can never be judged is the one
-								// that poisons every judgment behind it (R1)
-								Spend::Refuse => {
-									warn!(
-										"{url}: {status} — that pile is refused by name; the next one is asked."
-									);
-									refuse_group(&c, &wont_take("the big model", status), now, stats);
-									continue;
-								},
-								Spend::Read | Spend::Unwell => {
-									// The same stall wearing a 5xx: a pile the box is unwell
-									// about *every* time leads this queue forever, and the
-									// patience doubling to four hours only makes the wait
-									// longer ([`Spend`], above the table).
-									if stumbled(&c.key, now) {
-										warn!(
-											"{url}: {status} — that pile has failed {STUMBLES_MAX} times now; it cools off and the next one is asked."
-										);
-										refuse_group(&c, &kept_failing("the big model", status), now, stats);
-										continue;
-									}
+					match reply {
+						Err(err) => match stall_of(&err, &c.key, now, "the big model") {
+							// A household box answers 400 to a pile that
+							// overflows its context window — and a queue that
+							// aborts on it hands it back first every sweep, so
+							// the one group that can never be judged is the one
+							// that poisons every judgment behind it (R1)
+							Stall::Refuse(reason) => {
+								warn!("{url}: {reason}; the next one is asked.");
+								refuse_group(&c, &reason, now, stats);
+								continue;
+							},
+							Stall::Wait(why) => {
+								// The same stall wearing a 5xx, or a 200 whose
+								// body was never a reply ([`Spend`], N5): the
+								// queue hands this very pile back first every
+								// sweep after. The door's own failures earn it
+								// room, doubling; a body it answered and we
+								// couldn't read doesn't — the address is plainly
+								// awake.
+								if matches!(err, ChatErr::Body(_)) {
+									warn!("{url}: {why}; the judgments wait.");
+								} else {
 									let room = give_room(db, get_secs());
-									warn!("{url}: {status} — the judgments wait {room}s.");
-									upstream_down = true;
-									None
-								},
-							}
-						},
-						Ok(res) => match reply_within(res).await {
-							Ok(v) => Some(v),
-							Err(err) => {
-								// The stall again, wearing the one status the table
-								// calls fine: a 200 whose body was never a reply
-								// caches nothing, and the queue hands this very pile
-								// back first every sweep after ([`Spend`], N5).
-								if stumbled(&c.key, now) {
-									warn!(
-										"The big model has answered that pile with nothing readable {STUMBLES_MAX} times now ({err}); it cools off and the next one is asked."
-									);
-									refuse_group(&c, &kept_garbling("the big model"), now, stats);
-									continue;
+									warn!("{why} — the judgments wait {room}s.");
 								}
-								warn!(
-									"The big model's reply wasn't JSON at all ({err}); the rest waits."
-								);
 								upstream_down = true;
 								None
 							},
 						},
-					};
-					match reply {
-						None => None,
-						Some(reply) => {
+						Ok(reply) => {
 							room_taken(db);
 							steadied(&c.key);
 							let content = answer_text(&reply);
@@ -1156,9 +1118,10 @@ async fn judge_pass(
 									Some(j)
 								},
 								Err(reason) => {
-									// A reply that won't parse is the same shape as a
-									// door that won't take the question: named, cached,
-									// and the rule owns when it is asked again
+									// A reply that won't parse is the same shape
+									// as a door that won't take the question:
+									// named, cached, and the rule owns when it
+									// is asked again
 									refuse_group(&c, &reason, now, stats);
 									None
 								},
@@ -1391,7 +1354,594 @@ pub(crate) async fn ask_chat(
 		.map_err(|err| err.why())
 }
 
+// ── the budgeted spend loops ────────────────────────────────────────────
+
+/// What the cache says about one candidate, before any spending.
+enum Cached {
+	/// Nothing cached, or a refusal that has cooled: ask it.
+	Ask,
+	/// A good answer stands under its key: count it a hit and skip, free.
+	Hit,
+	/// A refusal still holds it: skip, free.
+	Held,
+}
+
+/// What one candidate's ask came back with, before [`spend_pass`]'s
+/// shared policy reads it — every kind's fetch and every door's word
+/// funnels here.
+enum Asked<R> {
+	/// The door answered: this is the kind's own reading of the reply, for
+	/// [`SpendKind::land`] to parse.
+	Reply(R),
+	/// Nothing more to say about this candidate: a named refusal the kind
+	/// wrote itself ([`hear::REPLY_TOO_BIG`], [`look::TOO_BIG`]…), or a
+	/// fetch the next sweep will retry. Either way the queue carries on.
+	Pass,
+	/// The address spoke, and this is why it gave nothing usable
+	/// ([`ChatErr`]) — [`stall_of`] decides whether that is about this
+	/// candidate or about the door.
+	Failed(ChatErr),
+	/// The kind's own fetch failed and it already warned: the queue waits,
+	/// and the dial — the *model's* address, not kurji's — is untouched.
+	Stopped,
+	/// The door spoke and its answer broke off; the kind warned already.
+	/// The dial keeps the answer the door gave.
+	Broke,
+}
+
+/// What a failed call is about, once the shared policy has read it: this
+/// candidate (a named refusal, and the queue carries on) or the door (the
+/// whole queue waits). What waiting *means* is each caller's — the look
+/// and the listen break, the judgments give the model room
+/// ([`give_room`]).
+enum Stall {
+	/// Refuse this candidate by name — [`wont_take`] for a 4xx,
+	/// [`kept_failing`]/[`kept_garbling`] once it has stumbled
+	/// [`STUMBLES_MAX`] times — and carry on down the queue.
+	Refuse(String),
+	/// The failure is the door's, not this candidate's: wait, and this is
+	/// one line why ([`ChatErr::why`]).
+	Wait(String),
+}
+
+/// [`Stall`]'s table, shared by every kind that spends on a model: a
+/// status the table calls `Refuse` is about *this* candidate and earns its
+/// name; anything else is the door until the same candidate has stumbled
+/// [`STUMBLES_MAX`] times — the same stall wearing a 5xx, or a 200 nobody
+/// could read (N5). One table, so the three kinds can't drift apart.
+fn stall_of(err: &ChatErr, key: &B3, now: u64, who: &str) -> Stall {
+	match err {
+		ChatErr::Status(_, status) if matches!(spend_of(*status), Spend::Refuse) => {
+			Stall::Refuse(wont_take(who, *status))
+		},
+		ChatErr::Status(_, status) => {
+			if stumbled(key, now) {
+				Stall::Refuse(kept_failing(who, *status))
+			} else {
+				Stall::Wait(err.why())
+			}
+		},
+		ChatErr::Body(_) => {
+			if stumbled(key, now) {
+				Stall::Refuse(kept_garbling(who))
+			} else {
+				Stall::Wait(err.why())
+			}
+		},
+		ChatErr::Silence(_) => Stall::Wait(err.why()),
+	}
+}
+
+/// The per-candidate bookkeeping the shared loop and each kind's own fetch
+/// both keep: one more call, one more refusal, the pass's byte counters —
+/// against this candidate's key, in this kind's column of the table.
+struct Meter<'a> {
+	db: &'a LockedAtomic<DB>,
+	stats: &'a mut PassStats,
+	key: &'a B3,
+	model: &'a str,
+	now: u64,
+	called: fn(&mut PassStats),
+	refused: fn(&mut PassStats),
+}
+
+impl Meter<'_> {
+	/// The model's door is being asked: one more call on the table —
+	/// counted here, before the send, so a silence is still a call.
+	fn call(&mut self) { (self.called)(self.stats); }
+
+	/// This candidate is refused by name: one more refusal on the table,
+	/// and one row under its key — what [`SpendKind::cached`] reads to
+	/// hold it back until the reason's own rule lets go.
+	fn say(&mut self, reason: &str) {
+		(self.refused)(self.stats);
+		write_db(self.db).remember(
+			self.key.clone(),
+			judgment::refusal(self.model, reason, self.now),
+		);
+	}
+
+	/// The pass's own table, for a kind's byte counters.
+	fn stats(&mut self) -> &mut PassStats { self.stats }
+}
+
+/// The queue every spend loop shares: this kind's candidates, only what
+/// has settled, nudged first and then the quiet over the churny
+/// (`docs/kurji.md`, "churn queues last") — a build's own output never
+/// beats a quiet photo to the model's budget. Stable, so the candidates'
+/// own order still breaks every tie.
+fn spend_queue(
+	db: &DB,
+	now0: u64,
+	candidates: Vec<B3>,
+	group_of: &std::collections::HashMap<B3, String>,
+	nudged: &std::collections::HashSet<B3>,
+) -> Vec<B3> {
+	let mut queue: Vec<(B3, u64)> = candidates
+		.into_iter()
+		.filter(|b3| db.get(b3).is_some_and(|f| settled(f, now0)))
+		.map(|b3| {
+			let churn = group_of.get(&b3).map_or(0, |g| db.churn_of(g));
+			(b3, churn)
+		})
+		.collect();
+	queue.sort_by(|a, b| {
+		nudged
+			.contains(&b.0)
+			.cmp(&nudged.contains(&a.0))
+			.then(a.1.cmp(&b.1))
+	});
+	queue.into_iter().map(|(b3, _)| b3).collect()
+}
+
+/// One kind of budgeted spend — the look's captions, the listen's words —
+/// as the shared loop ([`spend_pass`]) sees it. Everything a kind does
+/// differently is a method here: where its candidates come from, how one
+/// is keyed, which cached refusals stand, and how a candidate becomes a
+/// call. What the loop does with a refusal, a stumble and a spent budget
+/// is the same for all of them, and lives there.
+trait SpendKind {
+	/// The dial's knob: which address this kind spends ([`Dial::on`]).
+	const KNOB: &'static str;
+	/// How refusals and warnings name this kind's address ([`wont_take`]):
+	/// "the household model", "the transcriber".
+	const WHO: &'static str;
+	/// The model name the cache remembers this kind's answers under — the
+	/// knob a household points somewhere else, not the label the sentences
+	/// use.
+	fn model(env: &PassEnv) -> String;
+	/// The per-sweep cap on this kind's calls.
+	fn budget(env: &PassEnv) -> u64;
+	/// One more call, hit or refusal on the pass's own table.
+	fn called(stats: &mut PassStats);
+	fn hit(stats: &mut PassStats);
+	fn refused(stats: &mut PassStats);
+	/// The calls already made this pass (the budget check).
+	fn calls(stats: &PassStats) -> u64;
+	/// The candidates, in queue order.
+	fn candidates(db: &DB) -> Vec<B3>;
+	/// What a request reads off a fact, snapshotted beside its key under
+	/// one read guard: the look's needs the kind and the words the listen
+	/// heard; the listen's needs nothing.
+	type Snapshot;
+	/// One kind's reading of a reply it got.
+	type Reply;
+	/// The cache key and that snapshot.
+	fn snapshot(db: &DB, b3: &B3) -> (B3, Self::Snapshot);
+	/// What the cache says about this candidate: already answered (a
+	/// hit), held by a refusal that still stands, or a question to ask.
+	/// The kind's own refusal rules live here ([`look::final_refusal`]'s
+	/// cap at today's lease, `NO_PICTURE`'s own TTL).
+	fn cached(env: &PassEnv, db: &DB, b3: &B3, key: &B3, now: u64) -> Cached;
+	/// Does this candidate need kurji's door at all, or does the fact
+	/// already carry the words (the look's heard sound)?
+	fn fetches(snapshot: &Self::Snapshot) -> bool;
+	/// Fetch what the question needs, build it, and put it to this kind's
+	/// door — its own URL, its own cap, its own reading of the reply. The
+	/// fetch half's refusals are the kind's ([`Meter::say`]); the model's
+	/// failures come back as [`Asked::Failed`] for the shared policy.
+	#[allow(clippy::too_many_arguments)]
+	async fn ask(
+		env: &PassEnv,
+		media: &str,
+		base: &str,
+		token: &str,
+		client: &reqwest::Client,
+		db: &LockedAtomic<DB>,
+		b3: &B3,
+		snapshot: &Self::Snapshot,
+		meter: &mut Meter<'_>,
+	) -> Asked<Self::Reply>;
+	/// The kind's own reading of a reply: parse it into a judgment, or say
+	/// why it wasn't one ([`look::parse_reply`], [`hear::parse_reply`]).
+	/// An `Err` is refused by name like any other.
+	fn land(model: &str, reply: Self::Reply, now: u64) -> Result<Judgment, String>;
+}
+
+/// The loop every budgeted spend runs: candidates in queue order, the
+/// cache first (free), the budget next, then the kind's own fetch and its
+/// door. A refusal is named and the queue carries on; a stall waits for
+/// the next sweep; what landed shows at the tail. One loop, so the look
+/// and the listen can't drift apart on what a 4xx, a stumble or a spent
+/// budget means ([`Spend`]).
+///
+/// Never sits on the DB lock across a call.
+#[allow(clippy::too_many_arguments)]
+async fn spend_pass<K: SpendKind>(
+	env: &PassEnv,
+	media: &str,
+	base: &str,
+	token: &str,
+	client: &reqwest::Client,
+	db: &LockedAtomic<DB>,
+	nudged: &std::collections::HashSet<B3>,
+	group_of: &std::collections::HashMap<B3, String>,
+	stats: &mut PassStats,
+) -> bool {
+	let now0 = get_secs();
+	let queue = {
+		let db = read_db(db);
+		spend_queue(&db, now0, K::candidates(&db), group_of, nudged)
+	};
+	let mut landed = false;
+	let mut dial = Dial::on(K::KNOB);
+	// Refusal-producing fetches are spend too ([`FETCH_BUDGET_FACTOR`])
+	let fetch_budget = K::budget(env).saturating_mul(FETCH_BUDGET_FACTOR);
+	let mut fetches = 0u64;
+	// What a person asked for and this pass couldn't afford (R13)
+	let mut unserved: Vec<B3> = Vec::new();
+	let model = K::model(env);
+
+	for b3 in queue {
+		let (key, snapshot) = {
+			let db = read_db(db);
+			K::snapshot(&db, &b3)
+		};
+		let now = get_secs();
+		match {
+			let db = read_db(db);
+			K::cached(env, &db, &b3, &key, now)
+		} {
+			Cached::Hit => {
+				K::hit(stats);
+				continue;
+			},
+			Cached::Held => continue,
+			Cached::Ask => {},
+		}
+		if K::calls(stats) >= K::budget(env) {
+			// Budget spent: the rest waits for the next sweep — and what a
+			// person asked for goes back on the nudge queue (R13)
+			if nudged.contains(&b3) {
+				unserved.push(b3.clone());
+			}
+			continue;
+		}
+		let mut meter = Meter {
+			db,
+			stats,
+			key: &key,
+			model: &model,
+			now,
+			called: K::called,
+			refused: K::refused,
+		};
+		if K::fetches(&snapshot) {
+			if fetches >= fetch_budget {
+				if nudged.contains(&b3) {
+					unserved.push(b3.clone());
+				}
+				break; // the rest keep their place for the next sweep
+			}
+			fetches += 1;
+		}
+		match K::ask(
+			env, media, base, token, client, db, &b3, &snapshot, &mut meter,
+		)
+		.await
+		{
+			Asked::Pass => continue,
+			Asked::Stopped => break, // the kind warned; the rest waits
+			Asked::Broke => {
+				// The door spoke and its answer broke off, below the cap
+				// that would have named it: what landed already still lands.
+				dial.answered();
+				break;
+			},
+			Asked::Reply(reply) => {
+				dial.answered();
+				steadied(&key);
+				match K::land(&model, reply, now) {
+					Ok(judgment) => {
+						write_db(db).remember(key.clone(), judgment);
+						landed = true;
+					},
+					Err(reason) => meter.say(&reason),
+				}
+			},
+			Asked::Failed(err) => {
+				// It spoke and refused, or it never spoke: the page shows
+				// the difference, so record it before we give up on this
+				// sweep.
+				if err.answered() {
+					dial.answered();
+				} else {
+					dial.silent(&err.why());
+				}
+				match stall_of(&err, &key, now, K::WHO) {
+					Stall::Refuse(reason) => {
+						// A named refusal on this content, and the queue
+						// carries on: it is deterministic, so without this
+						// a door that 4xxes one input leads it forever (R2).
+						warn!("{reason}; the next one still gets its turn.");
+						meter.say(&reason);
+						continue;
+					},
+					Stall::Wait(why) => {
+						warn!("Couldn't reach {} ({why}); the rest waits.", K::WHO);
+						break; // what landed already still lands, below
+					},
+				}
+			},
+		}
+	}
+	crate::sweep::requeue_b3s(unserved);
+	// What landed shows now, not next sweep — including the ones that
+	// landed before the model or the byte door went quiet mid-pass. Every
+	// giving up above `break`s here rather than returning, because what a
+	// person could be reading has nothing to do with whichever call came
+	// after it (R18).
+	landed && write_db(db).adopt_looks()
+}
+
 // ── the look ────────────────────────────────────────────────────────────
+
+/// The look's own half of [`SpendKind`]: unseen content to the small
+/// model — kurji's JPEG thumb for anything with a picture, the head of
+/// the bytes for a text, the words the listen heard for sound. A thumb
+/// the door won't give (415) stands as a refusal for a day, one that
+/// won't fit ([`look::THUMB_BYTES_MAX`]) forever; a thumb not there yet
+/// (404), the wrong type, or a reply that isn't the shape cools off and
+/// is asked again.
+struct LookSpend;
+
+/// What a look's own request reads off a fact, snapshotted beside its key
+/// under one read guard: the kind, and the words the listen heard.
+#[derive(Default)]
+struct LookFact {
+	kind: String,
+	name: String,
+	tagged: String,
+	heard: String,
+}
+
+/// One look's chat call as the shared loop reads it: the reply, or why
+/// there wasn't one ([`ChatErr`] → [`Asked::Failed`]). The call counts
+/// before the address is asked ([`Meter::call`]), so a silence is still a
+/// call.
+async fn chat_asked(
+	client: &reqwest::Client,
+	chat: &str,
+	body: &Value,
+	meter: &mut Meter<'_>,
+) -> Asked<Value> {
+	meter.call();
+	match ask_chat_heard(client, chat, body).await {
+		Ok(reply) => Asked::Reply(reply),
+		Err(err) => Asked::Failed(err),
+	}
+}
+
+impl SpendKind for LookSpend {
+	type Snapshot = LookFact;
+	type Reply = Value;
+	const KNOB: &'static str = SMALL;
+	const WHO: &'static str = "the household model";
+
+	fn model(env: &PassEnv) -> String { env.small_model.clone() }
+	fn budget(env: &PassEnv) -> u64 { env.look_budget }
+	fn called(stats: &mut PassStats) { stats.look_calls += 1; }
+	fn hit(stats: &mut PassStats) { stats.look_hits += 1; }
+	fn refused(stats: &mut PassStats) { stats.look_refusals += 1; }
+	fn calls(stats: &PassStats) -> u64 { stats.look_calls }
+	fn candidates(db: &DB) -> Vec<B3> { db.look_candidates() }
+
+	fn snapshot(db: &DB, b3: &B3) -> (B3, LookFact) {
+		let looked = db
+			.get(b3)
+			.map(|f| LookFact {
+				kind: f.kind.clone(),
+				name: f.name.clone(),
+				tagged: f.tagged.clone(),
+				heard: f.heard.clone(),
+			})
+			.unwrap_or_default();
+		(look::key_of(&looked.kind, b3), looked)
+	}
+
+	fn cached(env: &PassEnv, db: &DB, b3: &B3, key: &B3, now: u64) -> Cached {
+		let Some(j) = db.judgment(key) else {
+			return Cached::Ask;
+		};
+		let Some(reason) = j.refused() else {
+			return Cached::Hit;
+		};
+		if look::final_refusal(reason) {
+			return Cached::Held;
+		}
+		if reason == look::READ_TOO_BIG
+			&& db
+				.lease(b3, env.blob_max)
+				.is_some_and(|l| l.why == LEASE_TOO_BIG)
+		{
+			// Final at the cap that produced it, and only while the lease
+			// row at today's cap still says so: a raised `LANLI_BLOB_MAX`
+			// is a new question (the row's `max` is part of the answer)
+			return Cached::Held;
+		}
+		let ttl = if reason == look::NO_PICTURE {
+			NO_PICTURE_TTL_SECS
+		} else {
+			judgment::REFUSAL_TTL_SECS
+		};
+		if j.cooling(now, ttl) {
+			Cached::Held
+		} else {
+			Cached::Ask
+		}
+	}
+
+	fn fetches(snapshot: &LookFact) -> bool { snapshot.kind != "audio" }
+
+	async fn ask(
+		env: &PassEnv,
+		media: &str,
+		chat: &str,
+		token: &str,
+		client: &reqwest::Client,
+		db: &LockedAtomic<DB>,
+		b3: &B3,
+		looked: &LookFact,
+		meter: &mut Meter<'_>,
+	) -> Asked<Value> {
+		if looked.kind == "audio" {
+			// A read of the words the listen heard — no bytes to fetch
+			let body = look::request_body_heard(
+				&env.small_model,
+				&looked.name,
+				&looked.tagged,
+				&looked.heard,
+			);
+			return chat_asked(client, chat, &body, meter).await;
+		}
+		if looked.kind == "text" {
+			// A read: the head of the bytes through the lease
+			let res = client
+				.get(format!("{media}/librarian/blob/{b3}"))
+				.query(&[("max", env.blob_max.to_string())])
+				.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+				.header("x-real-ip", "127.0.0.1")
+				.send()
+				.await;
+			let res = match res {
+				Err(err) => {
+					warn!("Couldn't reach kurji's byte lease ({err}); the rest waits.");
+					return Asked::Stopped;
+				},
+				Ok(res) => res,
+			};
+			match res.status() {
+				reqwest::StatusCode::PAYLOAD_TOO_LARGE => {
+					// The same named skip `lease_pass` caches, so the same
+					// bytes are never asked for twice
+					write_db(db).remember_lease(b3.clone(), Lease {
+						max: env.blob_max,
+						why: LEASE_TOO_BIG.into(),
+						..Default::default()
+					});
+					meter.say(look::READ_TOO_BIG);
+					return Asked::Pass;
+				},
+				reqwest::StatusCode::NOT_FOUND => {
+					meter.say(NO_BYTES);
+					return Asked::Pass;
+				},
+				s if !s.is_success() => return Asked::Pass,
+				_ => {},
+			}
+			// The cap before the buffer, not after it: a door that answers
+			// more than the lease asked for is refused by name rather than
+			// held whole and then measured
+			let bytes = match body_within(res, env.blob_max).await {
+				Ok(bytes) => bytes,
+				Err(BodyErr::TooBig) => {
+					write_db(db).remember_lease(b3.clone(), Lease {
+						max: env.blob_max,
+						why: LEASE_TOO_BIG.into(),
+						..Default::default()
+					});
+					meter.say(look::READ_TOO_BIG);
+					return Asked::Pass;
+				},
+				Err(BodyErr::Broke(_)) => return Asked::Pass,
+			};
+			meter.stats().blob_bytes += bytes.len() as u64;
+			let head =
+				String::from_utf8_lossy(&bytes[..bytes.len().min(READ_HEAD_BYTES)]).into_owned();
+			// One lease, two readers: the read shows the head to the small
+			// model and the recipe embeds it
+			write_db(db).remember_lease(b3.clone(), Lease {
+				max: env.blob_max,
+				head: head.chars().take(LEASE_HEAD).collect(),
+				..Default::default()
+			});
+			let body = look::request_body_text(&env.small_model, &looked.name, &head);
+			return chat_asked(client, chat, &body, meter).await;
+		}
+		// A picture: kurji's thumb
+		let res = client
+			.get(format!("{media}/librarian/thumb/{b3}"))
+			.query(&[("max", look::THUMB_MAX.to_string())])
+			.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+			.header("x-real-ip", "127.0.0.1")
+			.send()
+			.await;
+		let res = match res {
+			Err(err) => {
+				warn!("Couldn't reach kurji's thumbs ({err}); the rest waits.");
+				return Asked::Stopped;
+			},
+			Ok(res) => res,
+		};
+		match res.status() {
+			reqwest::StatusCode::UNSUPPORTED_MEDIA_TYPE => {
+				meter.say(look::NO_PICTURE);
+				return Asked::Pass;
+			},
+			reqwest::StatusCode::NOT_FOUND => {
+				meter.say(look::NO_THUMB);
+				return Asked::Pass;
+			},
+			s if !s.is_success() => return Asked::Pass, // transient: next sweep
+			_ => {},
+		}
+		let mime = res
+			.headers()
+			.get(reqwest::header::CONTENT_TYPE)
+			.and_then(|v| v.to_str().ok())
+			.unwrap_or("image/jpeg")
+			.to_string();
+		if !look::readable(&mime) {
+			// JPEG or PNG, the formats the model reads honestly — anything
+			// else is refused rather than hallucinated over
+			meter.say(look::NOT_A_PICTURE);
+			return Asked::Pass;
+		}
+		// [`look::THUMB_BYTES_MAX`] enforced on the way in — the cap used
+		// to be checked *after* the whole thumb was in memory, which is
+		// no cap at all against a door that answers a gigabyte
+		let bytes = match body_within(res, look::THUMB_BYTES_MAX as u64).await {
+			Ok(bytes) => bytes,
+			Err(BodyErr::TooBig) => {
+				meter.say(look::TOO_BIG);
+				return Asked::Pass;
+			},
+			Err(BodyErr::Broke(_)) => return Asked::Pass,
+		};
+		meter.stats().blob_bytes += bytes.len() as u64;
+		let body = look::request_body(&env.small_model, &mime, &bytes);
+		chat_asked(client, chat, &body, meter).await
+	}
+
+	fn land(model: &str, reply: Value, now: u64) -> Result<Judgment, String> {
+		let content = answer_text(&reply);
+		let tokens = reply["usage"]["total_tokens"].as_u64().unwrap_or(0);
+		content
+			.ok_or("the reply had no content".to_string())
+			.and_then(|c| look::parse_reply(&c))
+			.map(|out| look::judgment_of(model, &out, tokens, now))
+	}
+}
 
 /// Show unseen content to the small model: kurji's JPEG thumb for
 /// anything with a picture, the head of the bytes for a text, the words
@@ -1414,314 +1964,156 @@ async fn look_pass(
 	group_of: &std::collections::HashMap<B3, String>,
 	stats: &mut PassStats,
 ) -> bool {
-	let now0 = get_secs();
-	let mut queue: Vec<(B3, u64)> = {
-		let db = read_db(db);
-		db.look_candidates()
-			.into_iter()
-			.filter(|b3| db.get(b3).is_some_and(|f| settled(f, now0)))
-			.map(|b3| {
-				let churn = group_of.get(&b3).map_or(0, |g| db.churn_of(g));
-				(b3, churn)
-			})
-			.collect()
-	};
-	// Nudged first; among the rest, the quiet over the churny (`docs/
-	// kurji.md`, "churn queues last") — a build's own output never beats a
-	// quiet photo to the small model's budget. Stable, so `look_candidates`'
-	// own order (standing, told, gallery, newest) still breaks every tie.
-	queue.sort_by(|a, b| {
-		nudged
-			.contains(&b.0)
-			.cmp(&nudged.contains(&a.0))
-			.then(a.1.cmp(&b.1))
-	});
-	let queue: Vec<B3> = queue.into_iter().map(|(b3, _)| b3).collect();
-	let mut landed = false;
-	let mut dial = Dial::on(SMALL);
-	// Refusal-producing fetches are spend too ([`FETCH_BUDGET_FACTOR`])
-	let fetch_budget = env.look_budget.saturating_mul(FETCH_BUDGET_FACTOR);
-	let mut fetches = 0u64;
-	// What a person asked for and this pass couldn't afford (R13)
-	let mut unserved: Vec<B3> = Vec::new();
-
-	for b3 in queue {
-		let (kind, name, tagged, heard) = {
-			let db = read_db(db);
-			db.get(&b3)
-				.map(|f| {
-					(
-						f.kind.clone(),
-						f.name.clone(),
-						f.tagged.clone(),
-						f.heard.clone(),
-					)
-				})
-				.unwrap_or_default()
-		};
-		let key = look::key_of(&kind, &b3);
-		let now = get_secs();
-		match { read_db(db).judgment(&key).cloned() } {
-			Some(j) if j.refused().is_some_and(look::final_refusal) => continue,
-			Some(j) if j.refused() == Some(look::READ_TOO_BIG) => {
-				// Final at the cap that produced it, and only while the lease
-				// row at today's cap still says so: a raised `LANLI_BLOB_MAX`
-				// is a new question (the row's `max` is part of the answer)
-				if read_db(db)
-					.lease(&b3, env.blob_max)
-					.is_some_and(|l| l.why == LEASE_TOO_BIG)
-				{
-					continue;
-				}
-			},
-			Some(j)
-				if j.refused() == Some(look::NO_PICTURE)
-					&& now.saturating_sub(j.when) < NO_PICTURE_TTL_SECS =>
-			{
-				continue;
-			},
-			Some(j)
-				if j.refused().is_some()
-					&& j.refused() != Some(look::NO_PICTURE)
-					&& now.saturating_sub(j.when) < judgment::REFUSAL_TTL_SECS =>
-			{
-				continue;
-			},
-			Some(j) if j.refused().is_none() => {
-				// (Candidates are the unseen; a hit here means a look landed
-				// between the snapshot and now.)
-				stats.look_hits += 1;
-				continue;
-			},
-			_ => {},
-		}
-		if stats.look_calls >= env.look_budget {
-			// Budget spent: the rest waits for the next sweep — and what a
-			// person asked for goes back on the nudge queue (R13)
-			if nudged.contains(&b3) {
-				unserved.push(b3.clone());
-			}
-			continue;
-		}
-		let refuse = |reason: &str, stats: &mut PassStats| {
-			stats.look_refusals += 1;
-			write_db(db).remember(
-				key.clone(),
-				judgment::refusal(&env.small_model, reason, now),
-			);
-		};
-		let body = if kind == "audio" {
-			// A read of the words the listen heard — no bytes to fetch
-			look::request_body_heard(&env.small_model, &name, &tagged, &heard)
-		} else if kind == "text" {
-			if fetches >= fetch_budget {
-				if nudged.contains(&b3) {
-					unserved.push(b3.clone());
-				}
-				break; // the rest keep their place for the next sweep
-			}
-			fetches += 1;
-			// A read: the head of the bytes through the lease
-			let res = client
-				.get(format!("{media}/librarian/blob/{b3}"))
-				.query(&[("max", env.blob_max.to_string())])
-				.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-				.header("x-real-ip", "127.0.0.1")
-				.send()
-				.await;
-			let res = match res {
-				Err(err) => {
-					warn!("Couldn't reach kurji's byte lease ({err}); the rest waits.");
-					break; // what landed already still lands, below
-				},
-				Ok(res) => res,
-			};
-			match res.status() {
-				reqwest::StatusCode::PAYLOAD_TOO_LARGE => {
-					// The same named skip `lease_pass` caches, so the same
-					// bytes are never asked for twice
-					write_db(db).remember_lease(b3.clone(), Lease {
-						max: env.blob_max,
-						why: LEASE_TOO_BIG.into(),
-						..Default::default()
-					});
-					refuse(look::READ_TOO_BIG, stats);
-					continue;
-				},
-				reqwest::StatusCode::NOT_FOUND => {
-					refuse(NO_BYTES, stats);
-					continue;
-				},
-				s if !s.is_success() => continue,
-				_ => {},
-			}
-			// The cap before the buffer, not after it: a door that answers
-			// more than the lease asked for is refused by name rather than
-			// held whole and then measured
-			let bytes = match body_within(res, env.blob_max).await {
-				Ok(bytes) => bytes,
-				Err(BodyErr::TooBig) => {
-					write_db(db).remember_lease(b3.clone(), Lease {
-						max: env.blob_max,
-						why: LEASE_TOO_BIG.into(),
-						..Default::default()
-					});
-					refuse(look::READ_TOO_BIG, stats);
-					continue;
-				},
-				Err(BodyErr::Broke(_)) => continue,
-			};
-			stats.blob_bytes += bytes.len() as u64;
-			let head =
-				String::from_utf8_lossy(&bytes[..bytes.len().min(READ_HEAD_BYTES)]).into_owned();
-			// One lease, two readers: the read shows the head to the small
-			// model and the recipe embeds it
-			write_db(db).remember_lease(b3.clone(), Lease {
-				max: env.blob_max,
-				head: head.chars().take(LEASE_HEAD).collect(),
-				..Default::default()
-			});
-			look::request_body_text(&env.small_model, &name, &head)
-		} else {
-			if fetches >= fetch_budget {
-				if nudged.contains(&b3) {
-					unserved.push(b3.clone());
-				}
-				break;
-			}
-			fetches += 1;
-			let res = client
-				.get(format!("{media}/librarian/thumb/{b3}"))
-				.query(&[("max", look::THUMB_MAX.to_string())])
-				.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-				.header("x-real-ip", "127.0.0.1")
-				.send()
-				.await;
-			let res = match res {
-				Err(err) => {
-					warn!("Couldn't reach kurji's thumbs ({err}); the rest waits.");
-					break; // what landed already still lands, below
-				},
-				Ok(res) => res,
-			};
-			match res.status() {
-				reqwest::StatusCode::UNSUPPORTED_MEDIA_TYPE => {
-					refuse(look::NO_PICTURE, stats);
-					continue;
-				},
-				reqwest::StatusCode::NOT_FOUND => {
-					refuse(look::NO_THUMB, stats);
-					continue;
-				},
-				s if !s.is_success() => continue, // transient: next sweep
-				_ => {},
-			}
-			let mime = res
-				.headers()
-				.get(reqwest::header::CONTENT_TYPE)
-				.and_then(|v| v.to_str().ok())
-				.unwrap_or("image/jpeg")
-				.to_string();
-			if !look::readable(&mime) {
-				// JPEG or PNG, the formats the model reads honestly — anything
-				// else is refused rather than hallucinated over
-				refuse(look::NOT_A_PICTURE, stats);
-				continue;
-			}
-			// [`look::THUMB_BYTES_MAX`] enforced on the way in — the cap used
-			// to be checked *after* the whole thumb was in memory, which is
-			// no cap at all against a door that answers a gigabyte
-			let bytes = match body_within(res, look::THUMB_BYTES_MAX as u64).await {
-				Ok(bytes) => bytes,
-				Err(BodyErr::TooBig) => {
-					refuse(look::TOO_BIG, stats);
-					continue;
-				},
-				Err(BodyErr::Broke(_)) => continue,
-			};
-			stats.blob_bytes += bytes.len() as u64;
-			look::request_body(&env.small_model, &mime, &bytes)
-		};
-
-		stats.look_calls += 1;
-		let reply = match ask_chat_heard(client, chat, &body).await {
-			Err(err) => {
-				// It spoke and refused, or it never spoke: the page shows the
-				// difference, so record it before we give up on this sweep.
-				if err.answered() {
-					dial.answered();
-				} else {
-					dial.silent(&err.why());
-				}
-				// It looked and wouldn't take *this* picture: a named refusal
-				// on this content, and the queue carries on. Without it, one
-				// image the model 4xxes on aborts the pass, caches nothing,
-				// and — the queue being deterministic — migrates to the front
-				// of it, blocking every look behind it, every pass, for as
-				// long as the box runs (R2).
-				if let ChatErr::Status(_, status) = err {
-					if matches!(spend_of(status), Spend::Refuse) {
-						warn!(
-							"The household model wouldn't look at this one ({status}); the next one still gets its turn."
-						);
-						refuse(&wont_take("the household model", status), stats);
-						continue;
-					}
-					// The same stall wearing a 5xx: a picture the model is unwell
-					// about every single time leads the queue forever ([`Spend`]).
-					if stumbled(&key, now) {
-						warn!(
-							"The household model has said {status} to this one {STUMBLES_MAX} times now; it cools off and the next one gets its turn."
-						);
-						refuse(&kept_failing("the household model", status), stats);
-						continue;
-					}
-				} else if matches!(err, ChatErr::Body(_)) && stumbled(&key, now) {
-					// …and the same stall wearing a 200: the door answers well
-					// and says nothing readable about this one picture, every
-					// time, and a status-shaped policy never sees it (N5).
-					warn!(
-						"The household model has answered this one with nothing readable {STUMBLES_MAX} times now; it cools off and the next one gets its turn."
-					);
-					refuse(&kept_garbling("the household model"), stats);
-					continue;
-				}
-				warn!(
-					"Couldn't reach the household model ({}); the rest waits.",
-					err.why()
-				);
-				break; // what landed already still lands, below
-			},
-			Ok(reply) => {
-				dial.answered();
-				steadied(&key);
-				reply
-			},
-		};
-		let content = answer_text(&reply);
-		let tokens = reply["usage"]["total_tokens"].as_u64().unwrap_or(0);
-		let judged = content
-			.ok_or("the reply had no content".to_string())
-			.and_then(|c| look::parse_reply(&c));
-		match judged {
-			Ok(out) => {
-				write_db(db)
-					.remember(key, look::judgment_of(&env.small_model, &out, tokens, now));
-				landed = true;
-			},
-			Err(reason) => refuse(&reason, stats),
-		}
-	}
-	crate::sweep::requeue_b3s(unserved);
-	// Captions show now, not next sweep — including the ones that landed
-	// before the model or the byte door went quiet mid-pass. Every giving
-	// up above `break`s here rather than returning, because a caption a
-	// person could be reading has nothing to do with whichever call came
-	// after it (R18).
-	landed && write_db(db).adopt_looks()
+	spend_pass::<LookSpend>(env, media, chat, token, client, db, nudged, group_of, stats)
+		.await
 }
 
 // ── the listen ──────────────────────────────────────────────────────────
+
+/// The listen's own half of [`SpendKind`]: unheard sound to the
+/// transcriber — kurji's first-minute WAV, the words out, cached by
+/// content hash for ever ([`hear::HEAR_VERSION`]). An excerpt the door
+/// won't give (415) and a minute with no words stand as refusals; an
+/// excerpt not there yet (404) or a reply that isn't the shape cools off
+/// and is asked again.
+struct HearSpend;
+
+impl SpendKind for HearSpend {
+	type Snapshot = ();
+	type Reply = String;
+	const KNOB: &'static str = TRANSCRIBER;
+	const WHO: &'static str = "the transcriber";
+
+	fn model(env: &PassEnv) -> String {
+		env
+			.hear_model
+			.clone()
+			.unwrap_or_else(|| "transcriber".into())
+	}
+	fn budget(env: &PassEnv) -> u64 { env.hear_budget }
+	fn called(stats: &mut PassStats) { stats.hear_calls += 1; }
+	fn hit(stats: &mut PassStats) { stats.hear_hits += 1; }
+	fn refused(stats: &mut PassStats) { stats.hear_refusals += 1; }
+	fn calls(stats: &PassStats) -> u64 { stats.hear_calls }
+	fn candidates(db: &DB) -> Vec<B3> { db.hear_candidates() }
+
+	fn snapshot(_db: &DB, b3: &B3) -> (B3, ()) { (hear::input_hash(b3), ()) }
+
+	fn cached(_env: &PassEnv, db: &DB, _b3: &B3, key: &B3, now: u64) -> Cached {
+		match db.judgment(key) {
+			None => Cached::Ask,
+			Some(j) => match j.refused() {
+				None => Cached::Hit,
+				Some(reason) if hear::final_refusal(reason) => Cached::Held,
+				Some(_) if j.cooling(now, judgment::REFUSAL_TTL_SECS) => Cached::Held,
+				Some(_) => Cached::Ask,
+			},
+		}
+	}
+
+	fn fetches(_snapshot: &()) -> bool { true }
+
+	async fn ask(
+		env: &PassEnv,
+		media: &str,
+		door: &str,
+		token: &str,
+		client: &reqwest::Client,
+		_db: &LockedAtomic<DB>,
+		b3: &B3,
+		_snapshot: &(),
+		meter: &mut Meter<'_>,
+	) -> Asked<String> {
+		let res = client
+			.get(format!("{media}/librarian/hear/{b3}"))
+			.query(&[("secs", hear::EXCERPT_SECS.to_string())])
+			.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+			.header("x-real-ip", "127.0.0.1")
+			.send()
+			.await;
+		let res = match res {
+			Err(err) => {
+				warn!("Couldn't reach kurji's excerpts ({err}); the rest waits.");
+				return Asked::Stopped;
+			},
+			Ok(res) => res,
+		};
+		match res.status() {
+			reqwest::StatusCode::UNSUPPORTED_MEDIA_TYPE => {
+				meter.say(hear::NO_SOUND);
+				return Asked::Pass;
+			},
+			reqwest::StatusCode::NOT_FOUND => {
+				meter.say(hear::NO_EXCERPT);
+				return Asked::Pass;
+			},
+			s if !s.is_success() => return Asked::Pass, // transient: next sweep
+			_ => {},
+		}
+		// Same discipline as the thumb: the cap decides before the bytes
+		// are held, never after
+		let bytes = match body_within(res, hear::EXCERPT_BYTES_MAX as u64).await {
+			Ok(bytes) => bytes,
+			Err(BodyErr::TooBig) => {
+				meter.say(hear::TOO_BIG);
+				return Asked::Pass;
+			},
+			Err(BodyErr::Broke(_)) => return Asked::Pass,
+		};
+		meter.stats().blob_bytes += bytes.len() as u64;
+
+		// The transcriber's own multipart: whisper.cpp and OpenAI's door
+		// read the same fields and answer the same `{text}`
+		let part = reqwest::multipart::Part::bytes(bytes)
+			.file_name(format!("{b3}.wav"))
+			.mime_str("audio/wav")
+			.expect("a fixed mime parses");
+		let mut form = reqwest::multipart::Form::new()
+			.part("file", part)
+			.text("response_format", "json");
+		if let Some(m) = &env.hear_model {
+			form = form.text("model", m.clone());
+		}
+		let mut req = client.post(door).multipart(form);
+		if let Some(k) = &env.hear_key {
+			req = req.bearer_auth(k);
+		}
+		meter.call();
+		let res = match req.send().await {
+			Err(err) => return Asked::Failed(ChatErr::Silence(why(&err))),
+			Ok(res) => res,
+		};
+		let status = res.status();
+		if !status.is_success() {
+			// It took the minute of sound and wouldn't have it: a named
+			// refusal on this content, and the listen carries on. The hear
+			// queue is as deterministic as the look's, so without this one
+			// bad file sits at its head and blocks all listening (R3).
+			return Asked::Failed(ChatErr::Status(door.into(), status));
+		}
+		let text = match body_within(res, REPLY_BYTES_MAX).await {
+			Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+			Err(BodyErr::TooBig) => {
+				// Words, not a stream: a minute of speech that arrives as
+				// megabytes is a door misbehaving, and it is about *this*
+				// answer, so it is named and cached like any other refusal
+				// — in its own sentence, and cooling off, never the
+				// excerpt cap's final one
+				meter.say(hear::REPLY_TOO_BIG);
+				return Asked::Pass;
+			},
+			Err(BodyErr::Broke(why)) => {
+				warn!("The transcriber's answer broke off ({why}); the rest waits.");
+				return Asked::Broke;
+			},
+		};
+		Asked::Reply(text)
+	}
+
+	fn land(model: &str, text: String, now: u64) -> Result<Judgment, String> {
+		hear::parse_reply(&text).map(|heard| hear::judgment_of(model, &heard, now))
+	}
+}
 
 /// Send unheard sound to the transcriber: kurji's first-minute WAV for
 /// anything with a soundtrack — the words out, cached by content hash
@@ -1742,199 +2134,8 @@ async fn hear_pass(
 	group_of: &std::collections::HashMap<B3, String>,
 	stats: &mut PassStats,
 ) -> bool {
-	let now0 = get_secs();
-	let mut queue: Vec<(B3, u64)> = {
-		let db = read_db(db);
-		db.hear_candidates()
-			.into_iter()
-			.filter(|b3| db.get(b3).is_some_and(|f| settled(f, now0)))
-			.map(|b3| {
-				let churn = group_of.get(&b3).map_or(0, |g| db.churn_of(g));
-				(b3, churn)
-			})
-			.collect()
-	};
-	// Same discipline as the look's queue: nudge first, then quiet over
-	// churny, ties broken by `hear_candidates`' own order.
-	queue.sort_by(|a, b| {
-		nudged
-			.contains(&b.0)
-			.cmp(&nudged.contains(&a.0))
-			.then(a.1.cmp(&b.1))
-	});
-	let queue: Vec<B3> = queue.into_iter().map(|(b3, _)| b3).collect();
-	let mut landed = false;
-	let mut dial = Dial::on(TRANSCRIBER);
-	// Same discipline as the look's: an excerpt door that answers 415 or
-	// 404 costs a round trip and a refusal row, model or no model
-	let fetch_budget = env.hear_budget.saturating_mul(FETCH_BUDGET_FACTOR);
-	let mut fetches = 0u64;
-	// What a person asked for and this pass couldn't afford (R13)
-	let mut unserved: Vec<B3> = Vec::new();
-	let model = env
-		.hear_model
-		.clone()
-		.unwrap_or_else(|| "transcriber".into());
-
-	for b3 in queue {
-		let key = hear::input_hash(&b3);
-		let now = get_secs();
-		match { read_db(db).judgment(&key).cloned() } {
-			Some(j) if j.refused().is_some_and(hear::final_refusal) => continue,
-			Some(j)
-				if j.refused().is_some()
-					&& now.saturating_sub(j.when) < judgment::REFUSAL_TTL_SECS =>
-			{
-				continue;
-			},
-			Some(j) if j.refused().is_none() => {
-				stats.hear_hits += 1;
-				continue;
-			},
-			_ => {},
-		}
-		if stats.hear_calls >= env.hear_budget {
-			if nudged.contains(&b3) {
-				unserved.push(b3.clone());
-			}
-			continue; // budget spent: the rest waits for the next sweep
-		}
-		let refuse = |reason: &str, stats: &mut PassStats| {
-			stats.hear_refusals += 1;
-			write_db(db).remember(key.clone(), judgment::refusal(&model, reason, now));
-		};
-
-		if fetches >= fetch_budget {
-			if nudged.contains(&b3) {
-				unserved.push(b3.clone());
-			}
-			break; // the rest keep their place for the next sweep
-		}
-		fetches += 1;
-		let res = client
-			.get(format!("{media}/librarian/hear/{b3}"))
-			.query(&[("secs", hear::EXCERPT_SECS.to_string())])
-			.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-			.header("x-real-ip", "127.0.0.1")
-			.send()
-			.await;
-		let res = match res {
-			Err(err) => {
-				warn!("Couldn't reach kurji's excerpts ({err}); the rest waits.");
-				break; // what landed already still lands, below
-			},
-			Ok(res) => res,
-		};
-		match res.status() {
-			reqwest::StatusCode::UNSUPPORTED_MEDIA_TYPE => {
-				refuse(hear::NO_SOUND, stats);
-				continue;
-			},
-			reqwest::StatusCode::NOT_FOUND => {
-				refuse(hear::NO_EXCERPT, stats);
-				continue;
-			},
-			s if !s.is_success() => continue, // transient: next sweep
-			_ => {},
-		}
-		// Same discipline as the thumb: the cap decides before the bytes
-		// are held, never after
-		let bytes = match body_within(res, hear::EXCERPT_BYTES_MAX as u64).await {
-			Ok(bytes) => bytes,
-			Err(BodyErr::TooBig) => {
-				refuse(hear::TOO_BIG, stats);
-				continue;
-			},
-			Err(BodyErr::Broke(_)) => continue,
-		};
-		stats.blob_bytes += bytes.len() as u64;
-
-		// The transcriber's own multipart: whisper.cpp and OpenAI's door
-		// read the same fields and answer the same `{text}`
-		let part = reqwest::multipart::Part::bytes(bytes)
-			.file_name(format!("{b3}.wav"))
-			.mime_str("audio/wav")
-			.expect("a fixed mime parses");
-		let mut form = reqwest::multipart::Form::new()
-			.part("file", part)
-			.text("response_format", "json");
-		if let Some(m) = &env.hear_model {
-			form = form.text("model", m.clone());
-		}
-		let mut req = client.post(door).multipart(form);
-		if let Some(k) = &env.hear_key {
-			req = req.bearer_auth(k);
-		}
-		stats.hear_calls += 1;
-		let res = match req.send().await {
-			Err(err) => {
-				dial.silent(&why(&err));
-				warn!("Couldn't reach the transcriber ({err}); the rest waits.");
-				break; // what landed already still lands, below
-			},
-			Ok(res) => {
-				// It is there, whatever it thinks of this minute of sound.
-				dial.answered();
-				res
-			},
-		};
-		let status = res.status();
-		if !status.is_success() {
-			// It took the minute of sound and wouldn't have it: a named
-			// refusal on this content, and the listen carries on. The hear
-			// queue is as deterministic as the look's, so without this one
-			// bad file sits at its head and blocks all listening (R3).
-			if matches!(spend_of(status), Spend::Refuse) {
-				warn!(
-					"The transcriber wouldn't take this one ({status}); the next one still gets its turn."
-				);
-				refuse(&wont_take("the transcriber", status), stats);
-				continue;
-			}
-			// …and the other half of R3: a door that is unwell about this
-			// one minute of sound *every* time is the same stall wearing a
-			// 5xx ([`Spend`], above the table).
-			if stumbled(&key, now) {
-				warn!(
-					"The transcriber has said {status} to {b3} {STUMBLES_MAX} times now; it cools off and the next one gets its turn."
-				);
-				refuse(&kept_failing("the transcriber", status), stats);
-				continue;
-			}
-			warn!("The transcriber said {status} to {b3}; the rest waits.");
-			break; // what landed already still lands, below
-		}
-		let text = match body_within(res, REPLY_BYTES_MAX).await {
-			Ok(bytes) => {
-				steadied(&key);
-				String::from_utf8_lossy(&bytes).into_owned()
-			},
-			Err(BodyErr::TooBig) => {
-				// Words, not a stream: a minute of speech that arrives as
-				// megabytes is a door misbehaving, and it is about *this*
-				// answer, so it is named and cached like any other refusal
-				// — in its own sentence, and cooling off, never the
-				// excerpt cap's final one
-				refuse(hear::REPLY_TOO_BIG, stats);
-				continue;
-			},
-			Err(BodyErr::Broke(why)) => {
-				warn!("The transcriber's answer broke off ({why}); the rest waits.");
-				break; // what landed already still lands, below
-			},
-		};
-		match hear::parse_reply(&text) {
-			Ok(heard) => {
-				write_db(db).remember(key, hear::judgment_of(&model, &heard, now));
-				landed = true;
-			},
-			Err(reason) => refuse(&reason, stats),
-		}
-	}
-	crate::sweep::requeue_b3s(unserved);
-	// The words show now, not next sweep — same rule as the look's tail:
-	// what a transcriber already answered lands whatever the next call did
-	landed && write_db(db).adopt_looks()
+	spend_pass::<HearSpend>(env, media, door, token, client, db, nudged, group_of, stats)
+		.await
 }
 
 // ── tier 3 ──────────────────────────────────────────────────────────────

@@ -24,6 +24,7 @@ pub mod sonnerie;
 pub mod spine;
 pub mod stage;
 pub mod test_env;
+pub mod tls;
 pub mod utils;
 pub mod vreji;
 pub mod wire;

@@ -1485,34 +1485,54 @@ pub async fn media_post(
 	// temp it still has. Note: bound first so the read guard drops before
 	// any await
 	let existing = db.rlock().get_by_hash(&b3);
+	// `"public"` is one identity every logged-out visitor shares, and
+	// [`DB::is_owner`] is the only gate on PATCH and DELETE — so the dedup
+	// *join* must never mint it onto a record a member holds: possession
+	// of bytes is not a title to somebody else's record
+	// (`docs/kurji.md`, "The household stance"). A guest that already
+	// owns the record — its own earlier upload — joins as before, and a
+	// guest bringing new bytes still births its own record below with
+	// `"public"` as its owner.
+	let join_is_a_stranger = existing.as_ref().is_some_and(|existing| {
+		user_claims.user == "public" && !db.rlock().is_owner(existing.rlock().id, "public")
+	});
 	let joined = if let Some(existing) = existing {
 		let existing_id = existing.rlock().id;
 		// Fill an empty name from this upload's filename — don't overwrite a
 		// name an owner already set. Through `DB::patch`, so the spine and
-		// the journal see it too.
-		let filled_name = if !name.is_empty() && existing.rlock().name.is_empty() {
-			db.wlock()
-				.patch(
-					existing_id,
-					Some(name.clone()),
-					None,
-					None,
-					&user_claims.user,
-				)
-				.is_ok()
+		// the journal see it too. A stranger writes nothing: a rename is
+		// the same escalation the join would be.
+		let filled_name =
+			if !join_is_a_stranger && !name.is_empty() && existing.rlock().name.is_empty() {
+				db.wlock()
+					.patch(
+						existing_id,
+						Some(name.clone()),
+						None,
+						None,
+						&user_claims.user,
+					)
+					.is_ok()
+			} else {
+				false
+			};
+		if join_is_a_stranger {
+			// The bytes already belong to that record; hand it back
+			// without joining it.
+			Some((existing_id, existing, false))
 		} else {
-			false
-		};
-		db.wlock()
-			.add_owner(existing_id, user_claims.user.clone())
-			.map(|media| (existing_id, media, filled_name))
+			db.wlock()
+				.add_owner(existing_id, user_claims.user.clone())
+				.map(|media| (existing_id, media, filled_name))
+		}
 	} else {
 		None
 	};
 	if let Some((existing_id, media, filled_name)) = joined {
-		// The blob is that record's, and this upload co-owns it now: no
-		// last-owner delete can reach it, and the temp has nothing to add —
-		// the guard takes it on the way out.
+		// The blob is that record's, and a joining upload co-owns it now:
+		// no last-owner delete can reach it, and the temp has nothing to
+		// add — the guard takes it on the way out. A stranger joins
+		// nothing (above); the bytes are already held either way.
 		//
 		// Unless the store hasn't got the bytes. A record whose blob went
 		// missing (a wiped folder, a half-run restore) is exactly what
@@ -1627,26 +1647,42 @@ pub async fn media_post(
 	let taken = crate::db::taken::derive(&meta, &name);
 	let media = {
 		let mut db = db.wlock();
-		let id = db
-			.id_for_hash(&b3)
-			.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-		let media = db.add(
-			Media {
-				id,
-				name,
-				meta,
-				taken,
-				// What it came in with: one drag-and-drop is one batch — what
-				// "came in together" means to the librarian — and, for a dropped
-				// folder, where in it this file sat
-				arrival: Some(Box::new(
-					crate::db::Arrival::dropped(crate::db::Arrival::batch_of(&headers))
-						.along(crate::db::Arrival::path_of(&headers)),
-				)),
-				..Default::default()
+		// The guest lane's refusal again, under the guard `DB::add`'s own
+		// dedup re-check runs in: somebody else's record for these bytes
+		// can have appeared between the door's look-up and here, and the
+		// re-check would otherwise join the shared `"public"` identity to
+		// it. Answer that record; join nothing.
+		let stranger = if user_claims.user == "public" {
+			db.get_by_hash(&b3)
+				.filter(|held| !db.is_owner(held.rlock().id, "public"))
+		} else {
+			None
+		};
+		let media = match stranger {
+			Some(held) => held,
+			None => {
+				let id = db
+					.id_for_hash(&b3)
+					.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+				db.add(
+					Media {
+						id,
+						name,
+						meta,
+						taken,
+						// What it came in with: one drag-and-drop is one batch — what
+						// "came in together" means to the librarian — and, for a dropped
+						// folder, where in it this file sat
+						arrival: Some(Box::new(
+							crate::db::Arrival::dropped(crate::db::Arrival::batch_of(&headers))
+								.along(crate::db::Arrival::path_of(&headers)),
+						)),
+						..Default::default()
+					},
+					user_claims.user.clone(),
+				)
 			},
-			user_claims.user.clone(),
-		);
+		};
 		// The store's last word, under the same guard as the record
 		// (MEDIA-1b): the kept temp steps in where the blob went, or goes
 		if let Err(e) = blobs::settle(&landed) {
@@ -3021,6 +3057,69 @@ mod tests {
 		let media = media.expect("the upload made a record");
 		assert!(DB::on_the_counter(&media), "an upload always stamps Drop");
 		assert!(!media.shared);
+	}
+
+	/// A guest's upload that dedups to bytes a member already holds joins
+	/// nothing: `"public"` is one identity every logged-out visitor shares,
+	/// and ownership is the only gate on PATCH — so the join would hand
+	/// publish (`shared`), hide (`counted`) and rename over that record to
+	/// the whole unauthenticated world (`docs/kurji.md`, "The household
+	/// stance"). The bytes are answered; no owner, and no name, is written.
+	#[tokio::test]
+	async fn a_guest_upload_does_not_join_somebody_elses_record() {
+		crate::test_env::init();
+		crate::test_env::log_db();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		db.wlock().allow_public_post = true;
+		let (tx, _rx) = tokio::sync::broadcast::channel(4);
+		// alice's record, its bytes already in the store
+		let id = seed(&db, 51, false);
+		let mut headers = HeaderMap::new();
+		headers.insert(
+			header::CONTENT_DISPOSITION,
+			"attachment; filename=\"guest.jpg\"".parse().unwrap(),
+		);
+
+		let posted = media_post(
+			State(db.clone()),
+			State(tx.clone()),
+			State(None),
+			Extension(user("public")),
+			test_ip(),
+			headers,
+			Body::from(vec![51u8, 1, 2, 3]),
+		)
+		.await;
+		assert!(posted.is_ok(), "the box said the public may post");
+		assert!(
+			!db.rlock().is_owner(id, "public"),
+			"possession of the bytes conferred no ownership"
+		);
+		assert!(
+			db.rlock().get_all("public").is_empty(),
+			"and no second record was minted for one blob"
+		);
+		assert!(
+			db.rlock().get(id).unwrap().rlock().name.is_empty(),
+			"a stranger's filename must not rename the record either"
+		);
+
+		// What ownership was the gate for: the patch the join would have
+		// opened
+		let patch = media_patch(
+			Path(id),
+			State(db.clone()),
+			State(tx),
+			Extension(user("public")),
+			None,
+			Json(MediaPatch {
+				shared: Some(true),
+				..Default::default()
+			}),
+		)
+		.await;
+		assert!(patch.is_err(), "the logged-out world cannot publish it");
+		assert!(!db.rlock().is_shared(id));
 	}
 
 	#[tokio::test]

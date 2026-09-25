@@ -6,7 +6,7 @@
 //! The look and the listen are reads *out* of this table, which is why
 //! they live here and not with the facts they end up on.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use serde_json::Value;
 use smuni::judgment::Judgment;
@@ -14,7 +14,7 @@ use smuni::judgment::Judgment;
 use super::{B3, DB, DirInfo, Facts, spine};
 use crate::{
 	hear::{self, Listened},
-	judge::{self, Verdict},
+	judge::Verdict,
 	look::{self, Look, Looked},
 	tier2,
 };
@@ -155,173 +155,6 @@ impl DB {
 			vec![spine::Op::JudgmentCached { key, judgment }],
 			crate::db::SWEEP_AUTHOR,
 		);
-	}
-
-	// ── the live-key GC ─────────────────────────────────────────
-
-	/// Every key anything on this box still reads a judgment under,
-	/// recomposed from the corpus as it stands. What is **not** in here is
-	/// a row nothing can ever ask for again: a caption for content that
-	/// left, a directory answer for a folder nobody walks, a pile that
-	/// scattered. Nothing pruned any of it before, so the table only ever
-	/// grew — for the life of the box (R7).
-	///
-	/// **Every namespace that writes into `judgments` must be named
-	/// here.** A missing one is not a leak, it is a *loss*: the GC would
-	/// drop rows that cost real tokens and answer for free forever after.
-	/// The five, and who reads each:
-	///
-	/// | namespace | the key | who reads it |
-	/// |---|---|---|
-	/// | the look and the read | [`look::key_of`], [`look::standing_keys_of`] | [`Self::look_of`], [`Self::look_candidates`] |
-	/// | the listen | [`hear::input_hash`] | [`Self::heard_of`] |
-	/// | the byte lease's cooling refusal | [`crate::pass::lease_key`] | `crate::pass::lease_pass` |
-	/// | tier 2's directory answer | the `tier2_keys` memo | [`Self::tier2_standing`] |
-	/// | a group's own judgment | every key a [`crate::judge::Judged`] row names, plus [`judge::input_hash`]/[`judge::standing_hashes`] over [`judge::canonical_input`] | [`Self::group_judgment`], `crate::pass::judge_pass` |
-	///
-	/// **Standing versions are the point, not an afterthought.** A key
-	/// under a `PREVIOUS_VERSIONS` entry is not stale — it is the answer
-	/// the standing rule exists to keep, borrowed for free until a fresh
-	/// one is paid for. So every namespace contributes its older
-	/// versions' keys too.
-	///
-	/// **The one thing it does not do is compose every group's input.**
-	/// [`judge::canonical_input`] is a subtree walk, a member table and a
-	/// blake3 over tens of kilobytes, and paying it per group per pass
-	/// would put back exactly the cost P3 took out. It is built only for
-	/// the groups the re-judgment rule says the standing answer no longer
-	/// covers — which in a settled corpus is almost none of them. For a
-	/// **covered** group the row it stands on is the one its
-	/// [`crate::judge::Judged`] memory names, which is retained by name a
-	/// few lines above, and the older-version keys of that same input are
-	/// dead by construction: had the group been re-judged since the bump,
-	/// its memory would name the fresh key instead.
-	fn live_judgment_keys(&self, blob_max: u64) -> HashSet<B3> {
-		let mut live: HashSet<B3> = HashSet::with_capacity(self.facts.len() * 2);
-		for (b3, f) in &self.facts {
-			// Both by kind, because the key is: a read and a look are two
-			// contracts, and what a read may still be standing on is not
-			// what a picture may (C5, [`look::standing_keys_of`]).
-			live.insert(look::key_of(&f.kind, b3));
-			live.extend(look::standing_keys_of(&f.kind, b3));
-			if hear::hears(&f.kind) {
-				live.insert(hear::input_hash(b3));
-			}
-			if f.kind == "text" {
-				live.insert(crate::pass::lease_key(b3, blob_max));
-			}
-		}
-		for (key, older) in self.tier2_keys.values() {
-			live.insert(*key);
-			live.extend(older.iter().copied());
-		}
-		// Every key a re-judgment memory names — the description a person
-		// is looking at right now, and the refusal holding the next ask
-		// back beside it (C3). Rows for group ids that are not live are
-		// kept too, deliberately: `follow_regrouping` leaves a row whose
-		// pile merely scattered exactly where it is, "a person's words are
-		// not ours to tidy away on a guess", and the answer that row names
-		// is not ours either.
-		// A [`Judged`] row keeps its keys as the hex it was written with —
-		// `refused_key`'s emptiness is how the row says "no refusal", and
-		// there is no empty hash. So they are parsed here, and a row with no
-		// refusal simply names nothing.
-		for then in self.judged.values() {
-			live.extend(B3::parse(&then.key));
-			live.extend(B3::parse(&then.refused_key));
-		}
-		for g in self.groups.values() {
-			let covered = self.judged.get(&g.id).is_some_and(|then| {
-				B3::parse(&then.key)
-					.ok()
-					.and_then(|key| self.judgments.get(&key))
-					.is_some_and(|j| j.refused().is_none())
-					&& !judge::wants_rejudge(then, &judge::Marks::of(self, g))
-			});
-			if covered {
-				continue;
-			}
-			let parent = g
-				.parent
-				.as_deref()
-				.and_then(|p| self.groups.get(p))
-				.and_then(|p| self.group_judgment(p))
-				.map(|(j, _)| j);
-			let input = judge::canonical_input(self, g, parent);
-			live.insert(judge::input_hash(&input));
-			live.extend(judge::standing_hashes(&input));
-		}
-		live
-	}
-
-	/// The cached answers nothing can reach any more, named — the read
-	/// half of the GC. [`Self::live_judgment_keys`] is the whole of the
-	/// rule and carries the reasoning.
-	///
-	/// **A spined DB collects nothing.** The plan's conservative rule
-	/// (`docs/family_services.md`, lanli): a `JudgmentCached` whose fact set
-	/// has since moved is still a row — the cache is a cache, and the sweep
-	/// re-derives only what it must. Deletes have no tombstone in the
-	/// vocabulary, so a GC'd row would come back on the next adoption
-	/// anyway; the box that holds the log holds the rows, and the price of
-	/// a token paid once is a row of a few hundred bytes.
-	///
-	/// `blob_max` is the byte lease's current cap: half of its own cache
-	/// key, since a raised cap is a new question and the rows taken at the
-	/// old one answer a question nobody asks any more.
-	///
-	/// **It is a list of keys, not a retention predicate, and that is the
-	/// point.** Recomposing the live set is a hundred milliseconds at
-	/// sixty thousand records — three blake3s and a string per record —
-	/// and doing it behind the *write* guard would make every door on the
-	/// box wait through the whole of it, once a pass, to collect nothing
-	/// most of the time. Named here under the read guard, dropped by name
-	/// under the write one ([`Self::forget_judgments`]), the writer's
-	/// share is one removal per row that actually goes. It is also the
-	/// safe way round: a judgment written between the two is not on the
-	/// list, so it cannot be collected before anyone has read it.
-	pub fn doomed_judgments(&self, blob_max: u64) -> Vec<B3> {
-		if self.spine.is_some() {
-			return Vec::new();
-		}
-		let live = self.live_judgment_keys(blob_max);
-		self
-			.judgments
-			.keys()
-			.filter(|key| !live.contains(*key))
-			.cloned()
-			.collect()
-	}
-
-	/// …and the write half: drops the rows [`Self::doomed_judgments`]
-	/// named, and answers how many went.
-	///
-	/// A **pure retention** — nothing is rewritten, nothing is re-keyed,
-	/// and a row that survives means exactly what it meant. What leaves is
-	/// only ever re-derivable at the price it was first paid, which is the
-	/// cache's own promise read backwards. A spined DB collects nothing
-	/// here either, for the reason [`Self::doomed_judgments`] spells out.
-	pub fn forget_judgments(&mut self, doomed: &[B3]) -> usize {
-		if self.spine.is_some() {
-			return 0;
-		}
-		let mut gone = 0;
-		for key in doomed {
-			gone += self.judgments.remove(key).is_some() as usize;
-		}
-		if gone > 0 {
-			// A tier-2 answer that left is a shelf that moved
-			self.shelves_moved();
-		}
-		gone
-	}
-
-	/// Both halves, for a caller holding the whole DB anyway — the tests
-	/// and nothing else. The pass takes the two guards separately.
-	#[cfg(test)]
-	pub fn gc_judgments(&mut self, blob_max: u64) -> usize {
-		let doomed = self.doomed_judgments(blob_max);
-		self.forget_judgments(&doomed)
 	}
 
 	/// How many answers are borrowed from an older prompt version right

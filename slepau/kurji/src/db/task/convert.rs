@@ -351,6 +351,10 @@ fn raster_pass_with(
 	_ref: VersionReference,
 	decoded: Option<DynamicImage>,
 ) -> Converted {
+	// A stale `.part` from an earlier attempt is not this pass's output:
+	// clear it before the encoder writes, so a build that dies on the way can
+	// never have the previous attempt's bytes renamed in as its own
+	std::fs::remove_file(path_part).ok();
 	let mut format = format_in;
 	let reused = decoded.is_some();
 	// Three instants, one `debug!`: the profile harness
@@ -1127,6 +1131,11 @@ fn run_tool(
 			.into(),
 		)
 	};
+	// A stale `.part` from an earlier attempt must not stand in for what
+	// this tool writes: clear it before the spawn, so a tool that exits 0
+	// having written nothing (ffmpeg's `-frames:v 1` past EOF does) leaves
+	// nothing behind for `finish` to rename in
+	std::fs::remove_file(path_part).ok();
 	match tool::run(command, timeout) {
 		Ok(out) if out.status.success() => Ok(()),
 		Ok(out) => Err(fail(
@@ -1146,7 +1155,8 @@ fn run_tool(
 /// rename and the data hitting the platter used to pin a truncated file
 /// under a URL nothing would ever re-check. `sync_all` on the `.part`,
 /// then the rename, then an fsync of the directory that now carries the
-/// name.
+/// name — and a build that produced nothing never reaches the rename at
+/// all: the row gets an error instead of a name.
 ///
 /// `probe` is what the pass that built the file already knows about it;
 /// `None` falls back to reading the output, which is what a container
@@ -1158,6 +1168,24 @@ fn finish(
 	is_link: bool,
 	probe: Option<Probe>,
 ) -> Converted {
+	// An exit status is not an artifact: `-ss` past the end makes ffmpeg
+	// exit 0 having written nothing at all, and a truncated leftover from an
+	// earlier attempt in this boot is not this build's output either.
+	// Publish neither — and say what actually happened, rather than what
+	// `rename` made of a name that was never written.
+	let size = match std::fs::metadata(path_part) {
+		Ok(m) => m.len(),
+		Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+		Err(e) => {
+			return Err((
+				_ref.clone(),
+				format!("Couldn't stat the output: {e}").into(),
+			));
+		},
+	};
+	if size == 0 {
+		return Err((_ref.clone(), "The tool produced nothing.".into()));
+	}
 	match std::fs::File::open(path_part) {
 		Ok(f) => {
 			if let Err(e) = f.sync_all() {
@@ -2091,5 +2119,112 @@ mod test {
 		let (_, _, path) = converted.expect("sprite failed");
 		// 10×10 tiles of a 160-wide scale of a 320×240 source
 		assert_eq!(dims_of(&path), (1600, 1200));
+	}
+
+	/// An exit status is not an artifact. The finish path is the one place
+	/// every writer publishes through, and it refuses a `.part` that is
+	/// missing or empty — with a sentence that says so, not a rename error
+	/// about a name nobody wrote.
+	#[test]
+	fn a_build_that_produced_nothing_is_never_published() {
+		kurji::test_env::init();
+		let dir = temp_dir("produced_nothing");
+		let part = dir.join("out.part");
+		let out = dir.join("out");
+
+		// A write truncated by ENOSPC, a caught panic: a zero-byte part is
+		// not an artifact
+		std::fs::write(&part, b"").unwrap();
+		let err = finish(&part, &out, VersionReference::default(), false, None)
+			.expect_err("an empty part must not publish");
+		assert!(err.1.to_string().contains("produced nothing"), "{err:?}");
+		assert!(!out.exists(), "nothing was published");
+
+		// …and the same when the writer never made the file at all
+		// (`ffmpeg -frames:v 1` past EOF exits 0 writing nothing)
+		std::fs::remove_file(&part).unwrap();
+		let err = finish(&part, &out, VersionReference::default(), false, None)
+			.expect_err("a missing part must not publish");
+		assert!(err.1.to_string().contains("produced nothing"), "{err:?}");
+		assert!(!out.exists(), "nothing was published");
+	}
+
+	/// A `.part` left behind by an earlier attempt in this boot is not an
+	/// input. Every writer clears it before it starts, so a build that dies
+	/// on the way leaves no leftovers for a later build to rename in.
+	#[test]
+	fn a_stale_part_is_cleared_before_the_writer_starts() {
+		let dir = temp_dir("stale_part");
+		let part = dir.join("out.part");
+		let out = dir.join("out");
+		std::fs::write(&part, b"truncated leftovers").unwrap();
+		// The source is gone, so this pass dies before it encodes anything —
+		// and the stale file goes with it rather than becoming a later
+		// build's "success"
+		let err = raster_pass(
+			&dir.join("missing.png"),
+			ImageFormat::Png,
+			None,
+			&version("type=image/webp&max=32_2"),
+			&part,
+			&out,
+			VersionReference::default(),
+		)
+		.expect_err("a missing source must fail the pass");
+		assert!(!out.exists(), "nothing was published: {err:?}");
+		assert!(
+			!part.exists(),
+			"the stale part is gone, not left for a rename"
+		);
+	}
+
+	/// Measured: `ffmpeg -ss` past EOF with `-frames:v 1 -c:v png` exits **0**
+	/// and writes nothing (n9.0.2). A tool that produced nothing must not
+	/// publish the `.part` an earlier attempt left, and the row must not
+	/// report a rename error about a name the tool never wrote. Asserted by
+	/// outcome, so an ffmpeg version that fails loudly passes too.
+	#[test]
+	fn a_tool_that_writes_nothing_never_publishes() {
+		let dir = temp_dir("wrote_nothing");
+		let video = dir.join("v.mp4");
+		if !ffmpeg_makes(
+			&[
+				"-f",
+				"lavfi",
+				"-i",
+				"testsrc=duration=2:size=320x240:rate=10",
+				"-c:v",
+				"libx264",
+				"-pix_fmt",
+				"yuv420p",
+			],
+			&video,
+		) {
+			return;
+		}
+		let mut meta = FileMeta::from_path(&video);
+		meta.probe = probe::probe_path(&video, &meta._type, None).map(Box::new);
+		let part = dir.join("out.part");
+		let out = dir.join("out");
+		// An earlier attempt (ENOSPC, a caught panic) left a truncated file
+		// where this build's artifact would go
+		std::fs::write(&part, b"truncated leftovers").unwrap();
+		// 99 s of seek on a 2 s source: no frame to grab
+		let err = transcode_video(
+			&meta,
+			&version("type=image/png&ss=99"),
+			&video,
+			&part,
+			&out,
+			VersionReference::default(),
+			1,
+		)
+		.expect_err("no frame must not publish");
+		assert!(!out.exists(), "nothing was published: {err:?}");
+		assert!(!part.exists(), "no stale part is left for a later build");
+		assert!(
+			!err.1.to_string().contains("Rename error"),
+			"the row says what happened, not what rename made of it: {err:?}"
+		);
 	}
 }

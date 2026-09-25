@@ -45,6 +45,18 @@ pub const PAGE: usize = 100;
 #[cfg(feature = "conn")]
 const MAX_PAGES: usize = 1_000;
 
+/// How many fresh walks one listing may spend when the cursor it was
+/// resuming from leaves the order under it — the record deleted,
+/// atticked, or re-resolved away between two pages. kurji answers that
+/// page `complete: false` and empty (it has no cursor to resume from
+/// either), and the walk that takes it for an end hands back a truncated
+/// listing wearing a whole one's shape. One restart absorbs the ordinary
+/// race; a counter that loses its cursor twice is a listing that will not
+/// hold still, and this is then a fetch that failed rather than a short
+/// answer that lied.
+#[cfg(feature = "conn")]
+const RESTARTS: usize = 1;
+
 /// What a record's bytes are — kurji's own `meta`.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 pub struct Meta {
@@ -208,10 +220,13 @@ fn kind_from_name(name: &str) -> Option<&'static str> {
 }
 
 /// One page of the counter's view — or a view's own. `complete` and
-/// `reason` only ever carry meaning on a view's page (`views/{id}/paged`,
-/// `slepau/kurji/src/socket.rs::get_view_paged`); the root listing never
-/// sets them, so they default true/absent — the honest shape for a
-/// listing that never needed lanli in the first place.
+/// `reason` are the honesty half, and they ride either page: a meaning
+/// filter lanli couldn't resolve (`views/{id}/paged`,
+/// `slepau/kurji/src/socket.rs::get_view_paged`), or a cursor that left
+/// the order between two pages — the root listing carries them for that
+/// one too, because the `[] complete: true` it used to answer reads as a
+/// listing that ended. A page that needs neither omits both, and the
+/// defaults are the honest shape for a listing nothing had to qualify.
 ///
 /// The rows stay **unread** here on purpose: a page parsed whole is only
 /// as readable as its worst row, and one row nobody can read must never
@@ -677,6 +692,17 @@ mod wire {
 	/// quietly stops early. A row the counter sends that this build can't
 	/// read is left off the page the same way ([`read_page`]) and comes
 	/// back through those same two fields, never as a plausible whole.
+	///
+	/// **A short page mid-walk is not an end.** The cursor the last page
+	/// ended on can leave the order between two pages — deleted, atticked,
+	/// re-resolved away — and the counter answers that page `complete:
+	/// false` and empty: it has nothing to resume from, and neither does
+	/// this walk. Read as an end it is a truncated listing wearing a whole
+	/// one's shape (the root listing's `complete` is read here too, not
+	/// only a view's), so the question starts over from the top
+	/// ([`RESTARTS`]) — what a person re-opening the folder would do. A
+	/// counter that loses its cursor that many times is a fetch that
+	/// failed, which the room shows, rather than a short answer that lies.
 	pub async fn records_of(
 		cfg: &Config,
 		token: Option<&str>,
@@ -697,48 +723,71 @@ mod wire {
 		let resource = page_resource(view);
 		let mut asking = within(patience, Asking::open(cfg, token)).await?;
 		let mut out: Vec<Record> = Vec::new();
-		let mut after: Option<String> = None;
 		let mut complete = true;
 		let mut reason = None;
 		let mut dropped = 0usize;
-		// Whether the counter itself ended the walk, or we walled it
-		let mut ended = false;
-		for _ in 0..MAX_PAGES {
-			let body = page_query(after.as_deref(), PAGE);
-			let asked = within(patience, asking.ask(&resource, Some(body))).await;
-			let answer = match asked {
-				Ok(Some(answer)) => answer,
-				Ok(None) => {
-					asking.close().await;
-					return Err(format!("the counter wouldn't answer {resource}"));
-				},
-				// This page sat there past its patience, or the socket broke
-				// under it: that is a door that stopped talking, and it is
-				// the one thing here the room reads as "gave up"
-				Err(why) => {
-					asking.close().await;
-					return Err(why);
-				},
-			};
-			let page = read_page(&answer, after.as_deref())?;
-			complete = page.complete;
-			reason = page.reason;
-			dropped += page.dropped;
-			out.extend(page.records);
-			// The door added nothing more — or nothing it added could be
-			// resumed from, which is a stop rather than an end, and one
-			// `dropped` has already counted.
-			let Some(last) = page.after else {
-				ended = true;
-				break;
-			};
-			after = Some(last);
-		}
-		asking.close().await;
-		// A door that pages forever must not become a mount that lists
-		// forever — and the listing it leaves may not look like the whole
-		// library either, or a person is reading a plausible subset
-		if !ended {
+		// Fresh walks spent on lost cursors ([`RESTARTS`]).
+		let mut restarts = 0usize;
+		'walk: loop {
+			// No cursor: a walk starts at the top of the question, and a
+			// page answered with nothing to resume from is the end of one —
+			// unless it says it is short, which only a lost cursor does.
+			let mut after: Option<String> = None;
+			for _ in 0..MAX_PAGES {
+				let body = page_query(after.as_deref(), PAGE);
+				let asked = within(patience, asking.ask(&resource, Some(body))).await;
+				let answer = match asked {
+					Ok(Some(answer)) => answer,
+					Ok(None) => {
+						asking.close().await;
+						return Err(format!("the counter wouldn't answer {resource}"));
+					},
+					// This page sat there past its patience, or the socket
+					// broke under it: that is a door that stopped talking,
+					// and it is the one thing here the room reads as "gave
+					// up"
+					Err(why) => {
+						asking.close().await;
+						return Err(why);
+					},
+				};
+				let page = read_page(&answer, after.as_deref())?;
+				if !page.complete {
+					// Short is short wherever it happened: a later whole
+					// page may not unsay an earlier short one.
+					complete = false;
+					reason = page.reason.clone().or(reason);
+				}
+				dropped += page.dropped;
+				out.extend(page.records);
+				let Some(last) = page.after else {
+					// An honest end, or a page that says it is short — and a
+					// short page here, mid-walk, is the cursor the last page
+					// ended on leaving the order. The rows in hand end at a
+					// place the counter can no longer speak to, so they are
+					// not a listing: start over.
+					if !page.complete && after.is_some() {
+						if restarts < RESTARTS {
+							restarts += 1;
+							out.clear();
+							dropped = 0;
+							complete = true;
+							reason = None;
+							continue 'walk;
+						}
+						asking.close().await;
+						return Err(format!(
+							"the counter's {resource} listing moved while I read it"
+						));
+					}
+					break 'walk;
+				};
+				after = Some(last);
+			}
+			// The wall: a door that pages forever must not become a mount
+			// that lists forever — and the listing it leaves may not look
+			// like the whole library either, or a person is reading a
+			// plausible subset
 			log::warn!(
 				"The counter is still paging after {MAX_PAGES} pages ({} records); \
 				 stopping here.",
@@ -749,7 +798,9 @@ mod wire {
 				"there are more than {} of these; this listing stops here",
 				out.len()
 			));
+			break;
 		}
+		asking.close().await;
 		Ok(honest(out, complete, reason, dropped))
 	}
 
@@ -1280,6 +1331,108 @@ mod tests {
 			(cfg, asked)
 		}
 
+		/// A counter that **loses cursors**: the first `losses` asks that
+		/// carry one find their cursor gone from the listing and answer
+		/// kurji's honest short page (`complete: false`, empty, a reason);
+		/// every other ask is served the rows that remain. Answers
+		/// `(cfg, asks, fresh asks)`, so a test can tell a restart from a
+		/// stop.
+		async fn cursor_losing_door(
+			losses: usize,
+		) -> (Config, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+			let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+			let port = listener.local_addr().unwrap().port();
+			let asked = Arc::new(AtomicUsize::new(0));
+			let fresh = Arc::new(AtomicUsize::new(0));
+			let counted = asked.clone();
+			let fresh_counted = fresh.clone();
+			tokio::spawn(async move {
+				while let Ok((tcp, _)) = listener.accept().await {
+					let counted = counted.clone();
+					let fresh_counted = fresh_counted.clone();
+					tokio::spawn(async move {
+						let Ok(mut ws) = accept_async(tcp).await else {
+							return;
+						};
+						// The listing, walking towards older entries.
+						let mut ids: Vec<String> = (0..5).map(|i| format!("babab_{i:05}")).collect();
+						let mut lost = 0usize;
+						while let Some(Ok(frame)) = ws.next().await {
+							let Message::Text(text) = frame else { continue };
+							let Some(asked) = proto::from_text(&text) else {
+								continue;
+							};
+							counted.fetch_add(1, Ordering::SeqCst);
+							let after = asked
+								.value
+								.as_deref()
+								.and_then(|v| serde_json::from_str::<serde_json::Value>(v).ok())
+								.and_then(|v| Some(v.get("cursor")?.get("after")?.as_str()?.to_owned()));
+							if after.is_none() {
+								fresh_counted.fetch_add(1, Ordering::SeqCst);
+							}
+							let (data, short): (Vec<serde_json::Value>, bool) = match &after {
+								Some(id) if lost < losses => {
+									lost += 1;
+									ids.retain(|x| x != id);
+									(Vec::new(), true)
+								},
+								_ => {
+									let at = after
+										.as_deref()
+										.and_then(|id| ids.iter().position(|x| x == id))
+										.unwrap_or(0);
+									let page = ids[at..(at + 2).min(ids.len())]
+										.iter()
+										.map(|id| {
+											serde_json::json!({
+												"id": id, "name": format!("{id}.jpg"),
+												"created": 1,
+												"meta": {"size": 1, "type": "image/jpeg"},
+											})
+										})
+										.collect();
+									(page, false)
+								},
+							};
+							let value = if short {
+								serde_json::json!({
+									"query": {},
+									"data": [],
+									"complete": false,
+									"reason": "The record the last page ended on isn't in the listing any more.",
+								})
+							} else {
+								serde_json::json!({"query": {}, "data": data})
+							};
+							let reply = SocketMessage {
+								id: asked.id,
+								_type: Some(MessageType::Ok),
+								resource: asked.resource,
+								value: Some(value.to_string()),
+								..Default::default()
+							};
+							if ws
+								.send(Message::Text(proto::to_text(&reply).into()))
+								.await
+								.is_err()
+							{
+								break;
+							}
+						}
+					});
+				}
+			});
+			let cfg = Config::at(
+				format!("http://127.0.0.1:{port}"),
+				crate::counter::STREAM,
+				false,
+				false,
+			)
+			.unwrap();
+			(cfg, asked, fresh)
+		}
+
 		/// **P5, the one a person feels**: the patience is *per page*, not
 		/// per walk.
 		///
@@ -1358,6 +1511,55 @@ mod tests {
 				!listing.complete && listing.reason.is_some(),
 				"a listing that stops early may never look whole: {listing:?}"
 			);
+		}
+
+		/// The cursor a walk resumes from can leave the order between two
+		/// pages — deleted, atticked, re-resolved away — and kurji answers
+		/// that page `complete: false` and empty. Read as an end it is a
+		/// truncated listing wearing a whole one's shape, so the walk starts
+		/// the question over: the fresh walk answers the listing as it now
+		/// stands, and not one record the person can still see is lost from
+		/// it.
+		#[tokio::test]
+		async fn a_cursor_that_left_the_order_is_re_walked_not_read_as_the_end() {
+			let (cfg, asked, fresh) = cursor_losing_door(1).await;
+			let listing = records_within(&cfg, None, None, Duration::from_secs(5))
+				.await
+				.expect("a moving counter is not a broken one");
+			assert!(listing.complete, "the re-walk answers whole: {listing:?}");
+			assert_eq!(
+				listing.records.len(),
+				4,
+				"every record the listing still holds: {listing:?}"
+			);
+			assert_eq!(
+				fresh.load(Ordering::SeqCst),
+				2,
+				"the walk really started over"
+			);
+			assert!(
+				asked.load(Ordering::SeqCst) > 4,
+				"the short page was asked, and the walk went on: {}",
+				asked.load(Ordering::SeqCst)
+			);
+		}
+
+		/// …and a counter that loses its cursor every time is a listing that
+		/// will not hold still: one restart, then a failure the room shows —
+		/// never the short listing served as a whole one.
+		#[tokio::test]
+		async fn a_counter_that_loses_every_cursor_is_a_failure_not_a_short_listing() {
+			let (cfg, asked, fresh) = cursor_losing_door(usize::MAX).await;
+			let why = records_within(&cfg, None, None, Duration::from_secs(5))
+				.await
+				.expect_err("a listing that will not hold still is a failure");
+			assert!(why.contains("listing"), "{why}");
+			assert_eq!(
+				fresh.load(Ordering::SeqCst),
+				2,
+				"one fresh walk, not a loop"
+			);
+			assert_eq!(asked.load(Ordering::SeqCst), 4, "no endless re-asking");
 		}
 	}
 

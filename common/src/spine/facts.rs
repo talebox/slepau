@@ -321,7 +321,17 @@ pub trait Fold: Schema {
 	/// It need not be an author-minted proquint: a schema whose ops don't
 	/// carry one yet can name the op by its canonical bytes, as long as the
 	/// name is stable across the replicas that must agree.
-	fn op_id(op: &Self::Op) -> String;
+	///
+	/// **The default is that canonical spelling**: blake3 over the op's own
+	/// serialized bytes, counter and all. It is a function of the op alone,
+	/// so two replicas name one fact the same way with no shared clock and
+	/// no shared table; a schema with an author-minted id overrides it with
+	/// that id.
+	fn op_id(op: &Self::Op) -> String {
+		blake3::hash(&serde_json::to_vec(op).expect("a folded op is JSON"))
+			.to_hex()
+			.to_string()
+	}
 
 	/// **The fold**: a set of facts to state, with no dependence on arrival
 	/// order, wall time, or local history.

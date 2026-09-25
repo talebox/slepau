@@ -13,6 +13,7 @@ import {
 	duration_pretty,
 	fit_width,
 	kind_of,
+	landed,
 	poster_q,
 	poster_url,
 	scrub_note,
@@ -183,4 +184,16 @@ test("the scrub strip says why it has no previews, and only then", () => {
 	assert.equal(scrub_note(), no_length)
 	// …and it outranks a failed sheet, which has nothing to have failed on
 	assert.equal(scrub_note({ duration: 0, failed: true }), no_length)
+})
+
+test("a broken image is complete, and never a landing", () => {
+	// `decode()` rejects for content that renders (SVG on WebKit), so a
+	// settled load is the landing…
+	assert.equal(landed(true, 46), true)
+	// …but a failed fetch is `complete` too: `naturalWidth` is the tell, and
+	// a broken base must stay cold, or a *named* <img> wears Firefox's
+	// torn-image glyph and the file's name over the tile
+	assert.equal(landed(true, 0), false)
+	assert.equal(landed(false, 0), false)
+	assert.equal(landed(undefined, undefined), false)
 })

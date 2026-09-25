@@ -50,6 +50,7 @@
 		next_query,
 		apply_page,
 		preview_kind,
+		preview_miss_note,
 		row_emoji,
 		pretty_mtime,
 		THUMB_SMALL,
@@ -95,6 +96,9 @@
 	/** What's open in the viewer: `{ entry, kind, href }`, or nothing. */
 	let preview = null;
 	let preview_text;
+	/** The door's answer when the preview's own bytes wouldn't load — a
+	 * sentence, or nothing while a picture is up (see `preview_miss`). */
+	let preview_said;
 	const TEXT_CAP = 64 * 1024;
 
 	/**
@@ -225,6 +229,7 @@
 	async function show_preview(e, kind) {
 		preview = { entry: e, kind, href: blob_href(e) };
 		preview_text = undefined;
+		preview_said = undefined;
 		if (kind !== "text") return;
 		if (!e.size) {
 			preview_text = "";
@@ -240,6 +245,16 @@
 		} catch (err) {
 			if (preview?.entry === e) preview_text = String(err);
 		}
+	}
+	/** The preview's own door ask, for bytes that wouldn't load: hide the
+	 * element while the answer is read (`thumb_missed` hides it and paints
+	 * the blob it lands), then say what happened — a real `404` in the
+	 * room's gone words, a refusal as itself (`preview_miss_note`). A
+	 * landed picture un-hides and needs no words. */
+	async function preview_miss(event, open) {
+		const said = await thumb_missed(event);
+		if (preview !== open) return;
+		preview_said = preview_miss_note(said);
 	}
 </script>
 
@@ -376,7 +391,17 @@
 		<div class="preview fc">
 			<h3 class="pv-name">{preview.entry.name}</h3>
 			{#if preview.kind === "image"}
-				<img src={preview.href} alt={preview.entry.name} />
+				<!-- The original bytes, asked for the way the rows' thumbs are:
+				     a failed load hides the element and asks the door why
+				     (`thumb_missed` reads the status and paints the bytes when
+				     they land) — never the browser's torn glyph and the file's
+				     name over the modal. -->
+				<img
+					src={preview.href}
+					alt={preview.entry.name}
+					on:error={(event) => preview_miss(event, preview)}
+				/>
+				{#if preview_said}<span class="pv-note">{preview_said}</span>{/if}
 			{:else if preview.kind === "video"}
 				<!-- The original bytes carry whatever they carry; there are no
 				     captions to offer. -->

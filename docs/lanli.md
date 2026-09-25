@@ -464,7 +464,9 @@ told: ToldId → { b3s | group, text?, date?, label?, person?,
   caption, tags, seen text, told text, labels — scoped to the asker.
   A hit in what a person said outranks a hit in a name. `GET
   /search?q=` and `GET /about?b3=` remain the escape hatch of last
-  resort.
+  resort — and the chrome's overlay asks this door first now (kurji's
+  source, `web/apps/kurji/store.js`): the ids it names ride on to
+  kurji's paged view, which unions them into the page.
 
 ## Corrections — every room, its own verbs
 

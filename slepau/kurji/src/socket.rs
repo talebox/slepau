@@ -30,6 +30,16 @@ use crate::{
 /// Don't let clients ask for unbounded pages
 const MAX_PAGE_LIMIT: usize = 100;
 
+/// The reason a page carries when the cursor it was asked to resume from
+/// left the order between two pages — the record deleted, put away to
+/// the attic, or re-resolved away ([`page_of`]). The listing the walk is
+/// reading is not the one it started on, so the page is `complete:
+/// false` with this, never `[] complete: true`: a truncated listing that
+/// reads as the end is the one thing the honesty half exists to stop
+/// (`docs/kurji.md`, "What must not happen").
+const CURSOR_LEFT: &str =
+	"The record the last page ended on isn't in the listing any more.";
+
 /// How many views one socket remembers a resolution for. A person
 /// scrolls one view at a time and flips between a handful; past that the
 /// oldest goes, because a client that names a thousand views must not
@@ -170,7 +180,11 @@ impl ViewPages {
 	///
 	/// Answers the page's ids, the order it is actually in, and the
 	/// reason it isn't the one asked for. `Err` is the honesty line: a
-	/// meaning filter needed lanli and it couldn't answer.
+	/// meaning filter needed lanli and it couldn't answer, or the cursor
+	/// the page was to resume from left the order between two pages
+	/// ([`CURSOR_LEFT`]) — either way the page about to be answered is
+	/// short of the whole listing, and says so rather than answering an
+	/// empty one as the end.
 	fn page(
 		&mut self,
 		db: &LockedAtomic<DB>,
@@ -207,7 +221,8 @@ impl ViewPages {
 			held.cut = recut;
 		}
 		Ok((
-			page_of(&held.cut.order, &held.cut.by_id, query),
+			page_of(&held.cut.order, &held.cut.by_id, query)
+				.ok_or_else(|| CURSOR_LEFT.to_string())?,
 			held.ordered.clone(),
 			held.order_reason.clone(),
 		))
@@ -308,18 +323,24 @@ fn cut_of(
 	}
 }
 
-/// The slice of `order` a cursor query names.
+/// The slice of `order` a cursor query names, or `None` when the cursor
+/// isn't in it at all.
 ///
 /// The cursor is **inclusive** and it always has been (`After(b)` on
-/// `[c, b, a]` answers `[b, a]`, `Before(b)` answers `[b, c]`), and a
-/// cursor naming an id this order doesn't hold answers nothing — both
-/// exactly as the `skip_while` walk this replaces. `by_id` turns finding
-/// it from a walk of the whole list into a binary search.
+/// `[c, b, a]` answers `[b, a]`, `Before(b)` answers `[b, c]`) — but a
+/// cursor naming an id this order doesn't hold is not an empty page at
+/// the end of a listing: the order the walk started on isn't the one in
+/// hand any more (a record deleted, atticked, or re-resolved away between
+/// two pages), so what remains to serve is *short* of the whole, and
+/// `None` is how the caller hears that — the page answers
+/// `complete: false` with a reason rather than an end ([`CURSOR_LEFT`]).
+/// `by_id` turns finding the cursor from a walk of the whole list into a
+/// binary search.
 fn page_of(
 	order: &[MediaId],
 	by_id: &[(MediaId, usize)],
 	query: &CursorQuery,
-) -> Vec<MediaId> {
+) -> Option<Vec<MediaId>> {
 	let limit = query.limit.min(MAX_PAGE_LIMIT);
 	let at = |id: MediaId| {
 		by_id
@@ -328,16 +349,14 @@ fn page_of(
 			.and_then(|i| by_id.get(i).map(|(_, at)| *at))
 	};
 	match query.cursor {
-		Some(Cursor::After(id)) => match at(id) {
-			Some(i) => order[i..].iter().take(limit).copied().collect(),
-			None => Vec::new(),
+		Some(Cursor::After(id)) => {
+			at(id).map(|i| order[i..].iter().take(limit).copied().collect())
 		},
 		// Backwards from the cursor, towards the newer end
-		Some(Cursor::Before(id)) => match at(id) {
-			Some(i) => order[..=i].iter().rev().take(limit).copied().collect(),
-			None => Vec::new(),
+		Some(Cursor::Before(id)) => {
+			at(id).map(|i| order[..=i].iter().rev().take(limit).copied().collect())
 		},
-		None => order.iter().take(limit).copied().collect(),
+		None => Some(order.iter().take(limit).copied().collect()),
 	}
 }
 
@@ -493,20 +512,41 @@ fn dispatch(
 					})
 			})
 			.collect::<Vec<_>>();
-		let iter = items.iter();
-		let data = match query.cursor {
-			Some(Cursor::Before(id)) => iter
+		// Where this page resumes from is a fact about **this** listing, and
+		// a cursor it no longer holds — the record deleted, atticked, or
+		// filtered away between two pages — names no record to resume at.
+		// The empty page that would answer it reads as the end of a
+		// listing that is really short, so answer the honesty half
+		// instead ([`CURSOR_LEFT`]): the same one a view's own page
+		// carries, and the client's walk knows a short page from an end.
+		let at = query.cursor.as_ref().and_then(|cursor| {
+			let id = match cursor {
+				Cursor::After(id) | Cursor::Before(id) => *id,
+			};
+			items.iter().position(|v| v.rlock().id == id)
+		});
+		if query.cursor.is_some() && at.is_none() {
+			return json!({
+				"query": query,
+				"data": Vec::<Media>::new(),
+				"complete": false,
+				"reason": CURSOR_LEFT,
+			});
+		}
+		let data = match (query.cursor.as_ref(), at) {
+			(Some(Cursor::Before(_)), Some(at)) => items[..=at]
+				.iter()
 				.rev()
-				.skip_while(|v| v.rlock().id != id)
 				.take(limit)
 				.map(|f| f.rlock().clone())
 				.collect::<Vec<_>>(),
-			Some(Cursor::After(id)) => iter
-				.skip_while(|v| v.rlock().id != id)
+			(Some(Cursor::After(_)), Some(at)) => items[at..]
+				.iter()
 				.take(limit)
 				.map(|f| f.rlock().clone())
 				.collect::<Vec<_>>(),
-			None => iter
+			_ => items
+				.iter()
 				.take(limit)
 				.map(|f| f.rlock().clone())
 				.collect::<Vec<_>>(),
@@ -524,9 +564,11 @@ fn dispatch(
 	// every door reads (`docs/kurji.md`'s seam 2), then paged with the
 	// gallery's own cursor/limit/sort/kind/search — `CursorQuery`'s shape
 	// stays one protocol, per the ratified view contract. `complete: false` is the honesty line: a meaning
-	// filter needed lanli and it couldn't answer, so `data` is empty
-	// rather than a plausible subset (`docs/kurji.md`, "What must not
-	// happen").
+	// filter needed lanli and it couldn't answer, or the cursor this page
+	// was to resume from left the order between two pages ([`CURSOR_LEFT`])
+	// — either way `data` is empty rather than a plausible subset, and
+	// never an empty page presented as the end (`docs/kurji.md`, "What
+	// must not happen").
 	//
 	// Two fields ride beside the records, both about *this page* and
 	// neither on the record itself:
@@ -1134,6 +1176,117 @@ mod tests {
 				..Default::default()
 			}),
 			[b.to_quint(), c.to_quint()]
+		);
+	}
+
+	/// **A cursor that left the order is a short page, never an end.** A
+	/// walk pages with `{cursor: {after: <last id>}}`; between two pages a
+	/// delete, an attic move or a ping's re-resolve can take that id out of
+	/// the order, and the page that finds no cursor used to answer `[]` —
+	/// `complete: true` on a view's page, no honesty half at all on the
+	/// gallery's — so a truncated listing read as the whole of it. Both
+	/// paged doors answer `complete: false` with a reason instead, and the
+	/// client's walk re-walks rather than taking it for an end
+	/// (`client::counter`'s
+	/// `a_cursor_that_left_the_order_is_re_walked_not_read_as_the_end`).
+	#[test]
+	fn a_cursor_that_left_the_order_is_short_not_an_end() {
+		let db = test_db();
+		let a = add_media(&db, 1, "A", "john", 1);
+		let b = add_media(&db, 2, "B", "john", 2);
+		add_media(&db, 3, "C", "john", 3);
+		// Created sort is descending: [C, B, A]
+
+		// The gallery's own listing, two pages: the first ends on `b`, and
+		// `b` leaves the listing (deleted, atticked, re-resolved away — all
+		// the same to the cursor) before the walk resumes past it.
+		let gallery = |cursor: Option<Cursor>| {
+			let r = dispatch(
+				paged_msg(&CursorQuery {
+					cursor,
+					limit: 2,
+					..Default::default()
+				}),
+				&db,
+				"john",
+			)
+			.unwrap()
+			.unwrap();
+			value_json(&r)
+		};
+		let first = gallery(None);
+		assert!(
+			first["complete"].is_null(),
+			"a whole gallery page carries no honesty half: {first}"
+		);
+		let last = first["data"].as_array().unwrap().last().unwrap()["id"]
+			.as_str()
+			.unwrap()
+			.to_string();
+		let last = MediaId::from_quint(&last).unwrap();
+		assert_eq!(last, b, "the page really ended on it");
+		db.wlock().put_on_the_counter(b, false, "john").unwrap();
+		let second = gallery(Some(Cursor::After(last)));
+		assert_eq!(
+			second["complete"], false,
+			"a cursor that left the order is not an end"
+		);
+		assert!(second["data"].as_array().unwrap().is_empty());
+		assert!(
+			second["reason"].as_str().unwrap().contains("listing"),
+			"{second}"
+		);
+
+		// A view's own page, the same walk and the same answer. `Counted` is
+		// the counter's own wing, so the atticked `b` is out of this
+		// membership from the start and `a` is the id that leaves between
+		// this listing's two pages.
+		let view = db.wlock().create_view(
+			"john".into(),
+			"everything".into(),
+			Membership {
+				all_of: vec![Filter::Counted(true)],
+				..Default::default()
+			},
+			flat_layout(),
+			Order::default(),
+		);
+		let view_page = |cursor: Option<Cursor>| {
+			let r = dispatch(
+				SocketMessage {
+					resource: format!("views/{}/paged", view.id.to_quint()),
+					value: Some(
+						serde_json::to_string(&CursorQuery {
+							cursor,
+							limit: 2,
+							..Default::default()
+						})
+						.unwrap(),
+					),
+					..Default::default()
+				},
+				&db,
+				"john",
+			)
+			.unwrap()
+			.unwrap();
+			value_json(&r)
+		};
+		let first = view_page(None);
+		assert_eq!(first["complete"], true);
+		let last = first["data"].as_array().unwrap().last().unwrap()["id"]
+			.as_str()
+			.unwrap()
+			.to_string();
+		let last = MediaId::from_quint(&last).unwrap();
+		assert_eq!(last, a, "the page really ended on it");
+		db.wlock().put_on_the_counter(a, false, "john").unwrap();
+		let second = view_page(Some(Cursor::After(last)));
+		assert_eq!(second["complete"], false);
+		assert!(second["data"].as_array().unwrap().is_empty());
+		assert!(
+			second["reason"].as_str().unwrap().contains("listing"),
+			"{second}"
 		);
 	}
 

@@ -1156,7 +1156,8 @@ fn run_tool(
 /// under a URL nothing would ever re-check. `sync_all` on the `.part`,
 /// then the rename, then an fsync of the directory that now carries the
 /// name — and a build that produced nothing never reaches the rename at
-/// all: the row gets an error instead of a name.
+/// all, nor does one whose bytes would not sync: the row gets an error
+/// instead of a name.
 ///
 /// `probe` is what the pass that built the file already knows about it;
 /// `None` falls back to reading the output, which is what a container
@@ -1190,9 +1191,18 @@ fn finish(
 		Ok(f) => {
 			if let Err(e) = f.sync_all() {
 				warn!("Couldn't sync {_ref}'s output: {e}");
+				// A failed sync must not publish: the row is committed durably
+				// the moment this returns and its URL is immutable, so a file
+				// that may not have reached the platter would stay truncated
+				// for ever, invisibly. Treat it exactly like a failed build —
+				// no rename, the failure in the row.
+				return Err((_ref.clone(), format!("Sync error: {e}").into()));
 			}
 		},
-		Err(e) => warn!("Couldn't open {_ref}'s output to sync it: {e}"),
+		Err(e) => {
+			warn!("Couldn't open {_ref}'s output to sync it: {e}");
+			return Err((_ref.clone(), format!("Sync error: {e}").into()));
+		},
 	}
 	std::fs::rename(path_part, path_out)
 		.map_err(|e| (_ref.clone(), format!("Rename error: {e}").into()))?;
@@ -2226,5 +2236,35 @@ mod test {
 			!err.1.to_string().contains("Rename error"),
 			"the row says what happened, not what rename made of it: {err:?}"
 		);
+	}
+
+	/// A build whose bytes can't be made durable must not publish either: the
+	/// version row is committed durably the moment this returns and the name
+	/// it carries is immutable, so a file that may never have reached the
+	/// platter would stay truncated for ever, invisibly.
+	///
+	/// There is no seam to force a `sync_all` failure, so this drives the
+	/// gate through the open-before-sync branch — the same return, and the
+	/// same no-rename, as a failed sync.
+	#[cfg(unix)]
+	#[test]
+	fn a_build_that_cannot_be_synced_is_not_published() {
+		use std::os::unix::fs::PermissionsExt;
+		kurji::test_env::init();
+		let dir = temp_dir("unsyncable");
+		let part = dir.join("out.part");
+		let out = dir.join("out");
+		std::fs::write(&part, b"real bytes").unwrap();
+		std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o000)).unwrap();
+		if std::fs::File::open(&part).is_ok() {
+			// A root (or exotic) box opens a 000 file anyway; nothing to force
+			std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o600)).ok();
+			return;
+		}
+		let err = finish(&part, &out, VersionReference::default(), false, None)
+			.expect_err("an unsyncable part must not publish");
+		assert!(err.1.to_string().contains("Sync error"), "{err:?}");
+		assert!(!out.exists(), "nothing was published");
+		std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o600)).ok();
 	}
 }

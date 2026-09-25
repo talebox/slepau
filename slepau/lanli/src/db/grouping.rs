@@ -3,8 +3,9 @@
 //! A group is what the librarian judges: a walked directory, a drop, a
 //! chain of files that arrived together (`crate::groups`). It is derived
 //! from the facts and the dirs the moment either lands, so nothing here
-//! is persisted; what *is* keyed (a `Judged` row) rides by group id,
-//! which is why a re-key has to be migrated rather than forgotten.
+//! is persisted; what *is* keyed (a `Judged` row, a told row's group
+//! target) rides by group id, which is why a re-key has to be migrated
+//! rather than forgotten.
 
 use std::{
 	collections::{BTreeMap, BTreeSet},
@@ -154,38 +155,54 @@ impl DB {
 	}
 
 	/// Follows what the ids did: a group whose id no longer derives takes
-	/// its re-judgment memory with it, onto the
-	/// group now holding a **plurality of its members**.
+	/// its re-judgment memory — and every word a person said about it —
+	/// with it, onto the group now holding a **plurality of its members**.
 	///
 	/// Ids here are derived, not assigned — `chain/<owners>/<first
 	/// created>` re-keys the moment an older member syncs in late, and
 	/// D4's owner-set bucketing re-keys every multi-owner chain on the
 	/// first boot after it lands. Nothing followed that: `judged` stayed
 	/// under an id that no longer derives, so the re-judgment rule forgot
-	/// what it had asked (and paid to ask again). Deliberately blind to
+	/// what it had asked (and paid to ask again) — and a told row's
+	/// `group` stayed there too, so a person's correction went silent
+	/// everywhere at once (every reader resolves that target live:
+	/// `told`/`resolve`/`human`/`search`/`judge`). Deliberately blind to
 	/// what an id *looks* like — only the members decide, so the next id
 	/// shape costs nothing here.
 	///
-	/// Three things it will not do:
+	/// Four things it will not do:
 	/// - **Touch a row whose old group it never saw.** After a load the
 	///   groups are empty and every id is "gone"; a row nothing can be
 	///   reasoned about is left exactly where it is.
 	/// - **Overwrite.** A group with a memory of its own keeps it — an
-	///   orphan is the weaker claim.
-	/// - **Prune anything still there.** A row is dropped only when every
-	///   member of the group it was about has left the facts. A pile that
-	///   scattered without landing anywhere may well come back next sweep,
-	///   and what it was judged on is not ours to throw away on a guess.
+	///   orphan is the weaker claim. (A word has no such guard: its
+	///   target is a name, and only the rows that pointed at the gone
+	///   group move.)
+	/// - **Prune anything still there.** A `judged` row is dropped only
+	///   when every member of the group it was about has left the facts. A
+	///   pile that scattered without landing anywhere may well come back
+	///   next sweep, and what it was judged on is not ours to throw away
+	///   on a guess.
+	/// - **Drop a word.** A told row is never removed, not even when every
+	///   member has left the facts: nothing here can re-derive it, and a
+	///   pile that comes back derives its id again with the word still
+	///   standing under it. Only the target moves — the text, the author
+	///   and the when are the person's.
 	fn follow_regrouping(&mut self, was: &BTreeMap<String, Group>) {
 		if was.is_empty() {
 			return;
 		}
 		// Only rows that have something to lose, and only where the group
-		// they were about is one this very call watched disappear
+		// they were about is one this very call watched disappear. Two
+		// tables point at groups: the re-judgment memory and every told
+		// row's target.
 		let orphans: Vec<&String> = self
 			.judged
 			.keys()
+			.chain(self.told.values().filter_map(|t| t.group.as_ref()))
 			.filter(|id| !self.groups.contains_key(*id) && was.contains_key(*id))
+			.collect::<BTreeSet<_>>()
+			.into_iter()
 			.collect();
 		if orphans.is_empty() {
 			return;
@@ -225,6 +242,7 @@ impl DB {
 			}
 		}
 		let mut moved = false;
+		let mut renamed: BTreeMap<String, String> = BTreeMap::new();
 		for (from, onto) in moves {
 			let judged = self.judged.remove(&from);
 			moved |= judged.is_some();
@@ -232,8 +250,20 @@ impl DB {
 			if let Some(row) = judged
 				&& !self.judged.contains_key(&onto)
 			{
-				self.judged.insert(onto, row);
+				self.judged.insert(onto.clone(), row);
 			}
+			renamed.insert(from, onto);
+		}
+		// The word follows the members exactly as the memory does: every
+		// reader resolves a told row's `group` against the live groups, so
+		// a row left under an id nothing derives answers nothing anywhere.
+		// Only the target moves; the text, the author and the minute the
+		// person said it are theirs.
+		for t in self.told.values_mut() {
+			let Some(onto) = t.group.as_deref().and_then(|g| renamed.get(g)) else {
+				continue;
+			};
+			t.group = Some(onto.clone());
 		}
 		// A row taken out or put back is the re-judgment memory moving
 		// (`db::LocalMoved`)
@@ -426,3 +456,136 @@ impl DB {
 /// Is this walked path the household's own tree (never judged, never
 /// proposed into again)?
 pub fn is_tree(path: &str) -> bool { path == "tree" || path.starts_with("tree/") }
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::{
+		db::{Facts, b3},
+		told::Said,
+	};
+
+	/// A loose arrival — no walked dir, no drop stamp, a clock: what
+	/// `crate::groups` chains by, and what re-keys when an older one
+	/// lands.
+	fn loose(name: &str, created: u64, owner: &str) -> Facts {
+		Facts {
+			kind: "image".into(),
+			name: name.into(),
+			media: format!("id_{name}"),
+			owners: [owner.to_string()].into(),
+			created,
+			..Default::default()
+		}
+	}
+
+	fn one_group(db: &DB) -> String {
+		let ids: Vec<&String> = db.groups().keys().collect();
+		assert_eq!(ids.len(), 1, "{ids:?}");
+		ids[0].clone()
+	}
+
+	/// **D5's told half.** The re-key migration followed `judged` and left
+	/// every told row's `group` behind under an id nothing derives — and
+	/// every reader resolves that target live, so a correction aimed at a
+	/// pile (the 27-scan gate) went permanently silent the moment the
+	/// pile's id moved: the date stopped dissolving, the shelf stopped
+	/// covering. The row follows the members now, like the memory, and
+	/// only its target moves.
+	#[test]
+	fn a_chain_that_re_keys_carries_the_words_said_about_it() {
+		let t = 1_700_000_000;
+		let (a, b, early) = (b3("aa"), b3("bb"), b3("11"));
+		let mut db = DB::default();
+		db.replace_facts(
+			[
+				(a.clone(), loose("a.jpg", t, "anna")),
+				(b.clone(), loose("b.jpg", t + 30, "anna")),
+			]
+			.into(),
+		);
+		let old_id = one_group(&db);
+		assert!(old_id.starts_with("chain/"), "{old_id}");
+
+		// The gate: one word aimed at the whole pile, naming none of it
+		let row = db
+			.correct(
+				"anna",
+				&[],
+				Some(&old_id),
+				"summer 1999 at the lake",
+				Said::default(),
+				7,
+			)
+			.expect("the pile is anna's to tell about");
+		for b3 in [&a, &b] {
+			assert_eq!(
+				db.told_for("anna", b3).len(),
+				1,
+				"{b3}: the word reaches it"
+			);
+		}
+
+		// An older record syncs in, and the chain re-keys off it
+		db.replace_facts(
+			[
+				(a.clone(), loose("a.jpg", t, "anna")),
+				(b.clone(), loose("b.jpg", t + 30, "anna")),
+				(early.clone(), loose("early.jpg", t - 30, "anna")),
+			]
+			.into(),
+		);
+		let new_id = one_group(&db);
+		assert_ne!(new_id, old_id, "the id really did move");
+
+		let moved = &db.told()[&row.id];
+		assert_eq!(
+			moved.group.as_deref(),
+			Some(new_id.as_str()),
+			"the target followed"
+		);
+		assert_eq!(moved.text, row.text, "the sentence is the person's");
+		assert_eq!(moved.by, row.by, "so is the author");
+		assert_eq!(moved.when, row.when, "and the minute");
+		// …and it reaches every member of the group it now names,
+		// including the late arrival that re-keyed it
+		for b3 in [&a, &b, &early] {
+			assert_eq!(db.told_for("anna", b3).len(), 1, "{b3}: still heard");
+		}
+	}
+
+	/// A word is never pruned. A `judged` row is let go only when nothing
+	/// it was about is left; a told row is the one table no sweep can
+	/// re-derive, so it stays exactly where it is — if the pile ever
+	/// derives its id again, the word is still standing under it.
+	#[test]
+	fn a_word_about_a_pile_that_scattered_is_not_thrown_away() {
+		let t = 1_700_000_000;
+		let (a, b) = (b3("aa"), b3("bb"));
+		let mut db = DB::default();
+		db.replace_facts(
+			[
+				(a.clone(), loose("a.jpg", t, "anna")),
+				(b.clone(), loose("b.jpg", t + 30, "anna")),
+			]
+			.into(),
+		);
+		let id = one_group(&db);
+		db.correct("anna", &[], Some(&id), "at the lake", Said::default(), 7)
+			.unwrap();
+
+		// The content itself leaves: there is nothing left to cover
+		db.replace_facts([(b3("cc"), loose("c.jpg", t, "bob"))].into());
+		assert_eq!(db.told_len(), 1, "a person's word stays on the record");
+		assert!(
+			db.told()
+				.values()
+				.all(|t| t.group.as_deref() == Some(id.as_str())),
+			"under the pile it was said about"
+		);
+		assert!(
+			db.told_for("anna", &b3("cc")).is_empty(),
+			"and covers nothing of bob's"
+		);
+	}
+}

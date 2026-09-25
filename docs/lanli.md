@@ -864,8 +864,9 @@ by `tests/it/lanli.rs`:
    nothing`).
 3. **Built, 2026-09-08.** `POST /correct` (`told.rs`/`ends.rs`): `told`
    gained structure (`b3s | group`, `date?`, `label?`, `person?`,
-   `hand?`) additively — old rows still load and mean what they meant
-   (`told::an_old_told_with_no_structure_still_loads`); the reader
+   `hand?`) additively — the shape is a floor now (`docs/timeline.md`'s
+   clean cut): a row missing one still reads at its default
+   (`told::a_told_row_missing_one_field_still_reads`); the reader
    (`/when`) sits behind it, reused not forked
    (`ends::read_sentence`); date/label changes ride back to the
    caller as `members: [{b3, media}]` to PATCH, never applied here;

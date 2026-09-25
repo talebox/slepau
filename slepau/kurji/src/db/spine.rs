@@ -39,6 +39,7 @@ use common::{
 		Fact, Schema, boot::sign_facts, config_get_txn, config_put_raw_txn, config_put_txn,
 		json,
 	},
+	utils::err_string as err,
 };
 use kurji::MEDIA_FOLDER;
 use log::{error, info};
@@ -320,40 +321,80 @@ pub struct Rows {
 }
 
 impl Rows {
+	/// Whether this diff has nothing to write at all.
+	///
+	/// **The destructuring pattern is the point, and it has no `..`**: a
+	/// row kind added to [`Rows`] stops this compiling until it is
+	/// answered for. The hand-written list this replaces had the opposite
+	/// failure — a field nobody listed made a touched commit read as an
+	/// untouched one, silently.
 	fn is_empty(&self) -> bool {
-		self.records_put.is_empty()
-			&& self.records_del.is_empty()
-			&& self.owners_put.is_empty()
-			&& self.owners_del.is_empty()
-			&& self.claims_put.is_empty()
-			&& self.claims_del.is_empty()
-			&& self.entries_put.is_empty()
-			&& self.entries_del.is_empty()
-			&& self.children_put.is_empty()
-			&& self.children_del.is_empty()
-			&& self.taken_put.is_empty()
-			&& self.taken_del.is_empty()
-			&& self.public_put.is_none()
-			&& self.views_put.is_none()
+		let Rows {
+			records_put,
+			records_del,
+			owners_put,
+			owners_del,
+			claims_put,
+			claims_del,
+			entries_put,
+			entries_del,
+			children_put,
+			children_del,
+			taken_put,
+			taken_del,
+			public_put,
+			views_put,
+		} = self;
+		records_put.is_empty()
+			&& records_del.is_empty()
+			&& owners_put.is_empty()
+			&& owners_del.is_empty()
+			&& claims_put.is_empty()
+			&& claims_del.is_empty()
+			&& entries_put.is_empty()
+			&& entries_del.is_empty()
+			&& children_put.is_empty()
+			&& children_del.is_empty()
+			&& taken_put.is_empty()
+			&& taken_del.is_empty()
+			&& public_put.is_none()
+			&& views_put.is_none()
 	}
 
 	/// How many row changes this diff carries — the count [`materialize`]
-	/// answers with.
+	/// answers with. The same exhaustive pattern, so a row kind missing
+	/// from the sum is a compile error and never an undercount.
 	fn touched(&self) -> usize {
-		self.records_put.len()
-			+ self.records_del.len()
-			+ self.owners_put.len()
-			+ self.owners_del.len()
-			+ self.claims_put.len()
-			+ self.claims_del.len()
-			+ self.entries_put.len()
-			+ self.entries_del.len()
-			+ self.children_put.len()
-			+ self.children_del.len()
-			+ self.taken_put.len()
-			+ self.taken_del.len()
-			+ self.public_put.iter().count()
-			+ self.views_put.iter().count()
+		let Rows {
+			records_put,
+			records_del,
+			owners_put,
+			owners_del,
+			claims_put,
+			claims_del,
+			entries_put,
+			entries_del,
+			children_put,
+			children_del,
+			taken_put,
+			taken_del,
+			public_put,
+			views_put,
+		} = self;
+		records_put.len()
+			+ records_del.len()
+			+ owners_put.len()
+			+ owners_del.len()
+			+ claims_put.len()
+			+ claims_del.len()
+			+ entries_put.len()
+			+ entries_del.len()
+			+ children_put.len()
+			+ children_del.len()
+			+ taken_put.len()
+			+ taken_del.len()
+			+ public_put.iter().count()
+			+ views_put.iter().count()
 	}
 }
 
@@ -420,7 +461,6 @@ impl Schema for KurjiSchema {
 		if crate::db::def::test_counters::rows_refused() {
 			return Err("test: the rows write said no".into());
 		}
-		let err = |e: &dyn std::fmt::Display| e.to_string();
 		let mut records = txn.open_table(RECORDS).map_err(|e| err(&e))?;
 		for id in &rows.records_del {
 			records.remove(id.inner()).map_err(|e| err(&e))?;
@@ -495,7 +535,6 @@ impl Schema for KurjiSchema {
 	/// match aborts the whole transaction — no marker, nothing
 	/// half-adopted, the savefile intact.
 	fn import(txn: &WriteTransaction, data: &DBData) -> Result<(), String> {
-		let err = |e: &dyn std::fmt::Display| e.to_string();
 		let mut records = txn.open_table(RECORDS).map_err(|e| err(&e))?;
 		for media in &data.media {
 			records
@@ -603,7 +642,6 @@ impl Schema for KurjiSchema {
 	/// [`DB::from`] then rebuilds the derived indexes exactly as a
 	/// savefile load always has.
 	fn export(txn: &ReadTransaction) -> Result<DBData, String> {
-		let err = |e: &dyn std::fmt::Display| e.to_string();
 		let mut data = DBData {
 			allow_public_post: config_get_txn(txn, K_PUBLIC_POST).unwrap_or(false),
 			..Default::default()
@@ -678,7 +716,6 @@ impl Schema for KurjiSchema {
 		txn: &ReadTransaction,
 		out: &mut dyn std::io::Write,
 	) -> Result<(), String> {
-		let err = |e: &dyn std::fmt::Display| e.to_string();
 		// serde_json writes a token at a time, so an unbuffered `out` would
 		// be a syscall per brace. The seal lane hands us a `BufWriter`
 		// already — this layer is then a memcpy, and a caller that forgets
@@ -841,7 +878,6 @@ impl Schema for KurjiSchema {
 	}
 
 	fn table_len(txn: &ReadTransaction, name: &str) -> Result<u64, String> {
-		let err = |e: &dyn std::fmt::Display| e.to_string();
 		match name {
 			"records" => txn.open_table(RECORDS).map_err(|e| err(&e))?.len(),
 			"owners" => txn.open_table(OWNERS).map_err(|e| err(&e))?.len(),
@@ -857,7 +893,6 @@ impl Schema for KurjiSchema {
 	/// `cat <id>`: a media record by its quint, else a tree entry — the
 	/// two tables a human asks about by id.
 	fn cat(txn: &ReadTransaction, id: &str) -> Result<Option<serde_json::Value>, String> {
-		let err = |e: &dyn std::fmt::Display| e.to_string();
 		let Ok(id) = id.parse::<MediaId>() else {
 			return Err(format!("'{id}' isn't an id I recognize."));
 		};
@@ -889,7 +924,6 @@ impl Schema for KurjiSchema {
 /// `Ok(None)` is "no such row", which for an id the cache says exists is
 /// a spine that lost a row, not a record that was never here.
 pub(crate) fn read_record(spine: &Spine, id: MediaId) -> Result<Option<Media>, String> {
-	let err = |e: &dyn std::fmt::Display| e.to_string();
 	let txn = spine.read_txn()?;
 	let records = txn.open_table(RECORDS).map_err(|e| err(&e))?;
 	match records.get(id.inner()).map_err(|e| err(&e))? {
@@ -907,7 +941,6 @@ pub(crate) fn read_records(
 	spine: &Spine,
 	ids: impl IntoIterator<Item = MediaId>,
 ) -> Result<Vec<Media>, String> {
-	let err = |e: &dyn std::fmt::Display| e.to_string();
 	let txn = spine.read_txn()?;
 	let records = txn.open_table(RECORDS).map_err(|e| err(&e))?;
 	let mut out = Vec::new();
@@ -927,7 +960,6 @@ pub(crate) fn scan_records(
 	spine: &Spine,
 	mut f: impl FnMut(MediaId, &mut dyn FnMut() -> Result<Media, String>) -> Result<(), String>,
 ) -> Result<(), String> {
-	let err = |e: &dyn std::fmt::Display| e.to_string();
 	let txn = spine.read_txn()?;
 	let records = txn.open_table(RECORDS).map_err(|e| err(&e))?;
 	for row in records.range::<u64>(..).map_err(|e| err(&e))? {
@@ -1054,7 +1086,6 @@ pub fn load(spine: Spine) -> DB {
 /// anyway, and this plan deletes producers, never readers.
 /// `a_streamed_load_is_the_buffered_one` pins the two against each other.
 fn read_db(spine: &Spine) -> Result<DB, String> {
-	let err = |e: &dyn std::fmt::Display| e.to_string();
 	let txn = spine.read_txn()?;
 	let mut build = def::DBBuild::default();
 
@@ -1244,7 +1275,6 @@ impl RowDerived {
 /// stand before this adoption writes them, and only for the ids the fresh
 /// facts touch (`wanted`).
 fn current_rows_txn(txn: &WriteTransaction, wanted: &Spoken) -> Result<Current, String> {
-	let err = |e: &dyn std::fmt::Display| e.to_string();
 	let mut current = Current::default();
 	let records = txn.open_table(RECORDS).map_err(|e| err(&e))?;
 	for id in &wanted.media {
@@ -1573,6 +1603,57 @@ mod test {
 	};
 
 	fn tmp(test: &str) -> TmpDir { TmpDir::new("spine", test) }
+
+	/// **One row of any kind is a touched commit.** `is_empty` and
+	/// `touched` restate the field list by name — as destructuring
+	/// patterns with no `..`, so a row kind nobody answers for stops the
+	/// build. This is the behavior half, every field in turn: one row
+	/// landed, of any kind, is not empty and counts as exactly one change.
+	#[test]
+	fn one_row_of_any_kind_is_a_touched_commit() {
+		let none = Rows::default();
+		assert!(none.is_empty(), "nothing landed, nothing to write");
+		assert_eq!(none.touched(), 0, "and nothing to count");
+
+		let one = |what: &str, set: &dyn Fn(&mut Rows)| {
+			let mut rows = Rows::default();
+			set(&mut rows);
+			assert!(!rows.is_empty(), "{what} landed");
+			assert_eq!(rows.touched(), 1, "{what} is one change");
+		};
+		one("a record", &|rows| {
+			rows.records_put.push(test_media(1, &vec![1u8]))
+		});
+		one("a record's removal", &|rows| {
+			rows.records_del.push(1.into())
+		});
+		one("an owner", &|rows| {
+			rows.owners_put.push(("anna".into(), 1.into()))
+		});
+		one("an owner's removal", &|rows| {
+			rows.owners_del.push(("anna".into(), 1.into()))
+		});
+		one("a claim", &|rows| rows.claims_put.push((1.into(), vec![1])));
+		one("a claim's removal", &|rows| rows.claims_del.push(1.into()));
+		one("an entry", &|rows| rows.entries_put.push(Entry::default()));
+		one("an entry's removal", &|rows| {
+			rows.entries_del.push(1.into())
+		});
+		one("a child", &|rows| {
+			rows.children_put.push((1.into(), "a".into(), 2.into()))
+		});
+		one("a child's removal", &|rows| {
+			rows.children_del.push((1.into(), "a".into()))
+		});
+		one("a taken date", &|rows| {
+			rows.taken_put.push(("anna".into(), 7, 1.into()))
+		});
+		one("a taken date's removal", &|rows| {
+			rows.taken_del.push(("anna".into(), 7, 1.into()))
+		});
+		one("the grants set", &|rows| rows.public_put = Some(vec![1]));
+		one("the views map", &|rows| rows.views_put = Some(vec![1]));
+	}
 
 	fn spine_at(dir: &std::path::Path) -> Spine {
 		Spine::open(&dir.join("spine.redb")).unwrap()

@@ -30,15 +30,16 @@
 //! lanli holds no pen (`docs/lanli.md`'s refusals; `docs/kurji.md`'s
 //! write-semantics table).
 
-use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{
-	db::{B3, DB, quint_of, spine},
-	groups::Group,
-};
+use crate::db::{B3, DB, quint_of, spine};
+#[cfg(test)]
+use crate::groups::Group;
 
 /// The most a person can say in one row, chars.
 pub const TEXT_MAX: usize = 2000;
@@ -133,16 +134,9 @@ impl Told {
 		json!({ "text": self.text, "by": self.by, "when": self.when })
 	}
 
-	/// Does this row say something about `b3` — named directly, or as a
-	/// member of the group it targets (resolved live: a group grows, and
-	/// the word it stands under still covers the new arrivals)?
-	///
-	/// A pure predicate over the row and the piles — and household-wide,
-	/// like the index that replaced it in the hot paths
-	/// ([`DB::told_reaching`]). Who owns what lives in `facts`, so both
-	/// the asker's scope and Ruling 3's author-owned reach are joins the
-	/// door makes ([`DB::told_for`]), never something a row answers about
-	/// itself.
+	// The index's proof in `db::tests` is the only caller now — the
+	// predicate's own reasoning lives beside it there.
+	#[cfg(test)]
 	pub fn covers(&self, b3: &B3, groups: &BTreeMap<String, Group>) -> bool {
 		if self.b3s.iter().any(|h| h == b3) {
 			return true;
@@ -968,34 +962,48 @@ mod tests {
 		assert_eq!(told[0].id, row.id);
 	}
 
+	/// The clean cut's floor, pinned from this build's own output
+	/// (`docs/timeline.md`, "the clean-install rule"): a field the reader
+	/// fills in later stays optional — a row missing it still reads, that
+	/// field `None` and the words whole.
 	#[test]
-	fn an_old_told_with_no_structure_still_loads() {
-		// Format 6's `told` table before seam 3 — no group/date/label/
-		// person/hand at all. serde's defaults must still read it.
+	fn a_told_row_missing_one_field_still_reads() {
+		let mut db = db();
 		let a = b3("aa");
-		let old = format!(
-			r#"{{"format":6,"told":{{"tid_1":{{
-				"id":"tid_1","b3s":["{a}"],
-				"text":"grandma's lake trip","by":"anna","when":7
-			}}}}}}"#
-		);
-		let mut db: DB = serde_json::from_str(&old).unwrap();
-		// told_for needs the fact to exist and be owned to answer at all
-		let mut facts = BTreeMap::new();
-		facts.insert(a.clone(), Facts {
-			kind: "image".into(),
-			name: "a.jpg".into(),
-			media: "id_a".into(),
-			owners: ["anna".to_string()].into(),
-			..Default::default()
-		});
-		db.replace_facts(facts);
-		let told = db.told_for("anna", &a);
+		let row = db
+			.correct(
+				"anna",
+				&[a.clone()],
+				None,
+				"summer at the lake",
+				Said {
+					label: Some("finances/taxes"),
+					..Default::default()
+				},
+				7,
+			)
+			.unwrap();
+		// The reader sharpens the row first, so `date` is in the shape this
+		// build writes — an empty note, so the words themselves stand.
+		db.read_into("anna", &row.id, reading(Some("1999"), None, ""))
+			.unwrap();
+
+		let mut json = serde_json::to_value(&db).unwrap();
+		let told = json["told"].as_object_mut().unwrap();
+		let row_json = told.get_mut(&row.id).unwrap().as_object_mut().unwrap();
+		assert_eq!(row_json.remove("date"), Some(json!("1999")));
+
+		let loaded: DB = serde_json::from_value(json).unwrap();
+		let told = loaded.told_for("anna", &a);
 		assert_eq!(told.len(), 1);
-		assert_eq!(told[0].text, "grandma's lake trip");
-		assert_eq!(told[0].date, None, "no structure, none invented");
-		assert_eq!(told[0].group, None);
-		assert_eq!(told[0].event, None, "a field that didn't exist then");
+		let t = &told[0];
+		assert_eq!(t.id, row.id, "the id is data, not re-derived");
+		assert_eq!(t.date, None, "a missing field is its default");
+		assert_eq!(t.text, "summer at the lake");
+		assert_eq!(t.label.as_deref(), Some("finances/taxes"));
+		assert_eq!(t.b3s, vec![a.clone()]);
+		assert_eq!(t.by, "anna");
+		assert_eq!(t.when, 7);
 	}
 
 	// ── R16: told hygiene ───────────────────────────────────────────────

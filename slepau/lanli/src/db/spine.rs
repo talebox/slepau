@@ -37,6 +37,7 @@ use std::{
 use common::{
 	conf::Conf,
 	spine::{Fact, Schema, boot::sign_facts, json},
+	utils::err_string as err,
 };
 use log::{error, info, warn};
 use redb::{
@@ -128,16 +129,34 @@ pub struct Rows {
 }
 
 impl Rows {
+	/// Whether this diff has nothing to write at all.
+	///
+	/// **The destructuring pattern is the point, and it has no `..`**: a
+	/// row kind added to [`Rows`] stops this compiling until it is
+	/// answered for. The hand-written list this replaces had the opposite
+	/// failure — a field nobody listed made a touched commit read as an
+	/// untouched one, silently.
 	fn is_empty(&self) -> bool {
-		self.facts_put.is_empty()
-			&& self.facts_del.is_empty()
-			&& self.judgments_put.is_empty()
-			&& self.judgments_del.is_empty()
-			&& self.told_put.is_empty()
-			&& self.told_del.is_empty()
-			&& self.profile_put.is_empty()
-			&& self.profile_del.is_empty()
-			&& self.local.is_none()
+		let Rows {
+			facts_put,
+			facts_del,
+			judgments_put,
+			judgments_del,
+			told_put,
+			told_del,
+			profile_put,
+			profile_del,
+			local,
+		} = self;
+		facts_put.is_empty()
+			&& facts_del.is_empty()
+			&& judgments_put.is_empty()
+			&& judgments_del.is_empty()
+			&& told_put.is_empty()
+			&& told_del.is_empty()
+			&& profile_put.is_empty()
+			&& profile_del.is_empty()
+			&& local.is_none()
 	}
 }
 
@@ -204,7 +223,6 @@ impl Schema for LanliSchema {
 	fn rows_empty(rows: &Rows) -> bool { rows.is_empty() }
 
 	fn apply_rows(txn: &WriteTransaction, rows: &Rows) -> Result<(), String> {
-		let err = |e: &dyn std::fmt::Display| e.to_string();
 		let mut facts = txn.open_table(FACTS).map_err(|e| err(&e))?;
 		for b3 in &rows.facts_del {
 			facts.remove(b3.hex().as_ref()).map_err(|e| err(&e))?;
@@ -266,7 +284,6 @@ impl Schema for LanliSchema {
 	/// verified before returning. A count that doesn't match aborts the
 	/// whole transaction — no marker, nothing half-adopted.
 	fn import(txn: &WriteTransaction, data: &DBData) -> Result<(), String> {
-		let err = |e: &dyn std::fmt::Display| e.to_string();
 		let mut facts = txn.open_table(FACTS).map_err(|e| err(&e))?;
 		for (b3, row) in &data.facts {
 			facts
@@ -330,7 +347,6 @@ impl Schema for LanliSchema {
 	/// dirs, groups, labels, clusters) never rides: [`DB::from`] rebuilds
 	/// it exactly as a load always has.
 	fn export(txn: &ReadTransaction) -> Result<DBData, String> {
-		let err = |e: &dyn std::fmt::Display| e.to_string();
 		let mut data = DBData::default();
 		let facts = txn.open_table(FACTS).map_err(|e| err(&e))?;
 		for row in facts.range::<&str>(..).map_err(|e| err(&e))? {
@@ -387,7 +403,6 @@ impl Schema for LanliSchema {
 	}
 
 	fn table_len(txn: &ReadTransaction, name: &str) -> Result<u64, String> {
-		let err = |e: &dyn std::fmt::Display| e.to_string();
 		match name {
 			"facts" => txn.open_table(FACTS).map_err(|e| err(&e))?.len(),
 			"judgments" => txn.open_table(JUDGMENTS).map_err(|e| err(&e))?.len(),
@@ -406,7 +421,6 @@ impl Schema for LanliSchema {
 	/// told id or a profile note's id then get their turn — the things a
 	/// human asks a stopped librarian about.
 	fn cat(txn: &ReadTransaction, id: &str) -> Result<Option<serde_json::Value>, String> {
-		let err = |e: &dyn std::fmt::Display| e.to_string();
 		if let Ok(b3) = B3::parse(id) {
 			let hex = b3.hex();
 			let facts = txn.open_table(FACTS).map_err(|e| err(&e))?;
@@ -459,7 +473,6 @@ fn rows_for(
 	fresh: &[Fact<Stamped>],
 	data: &DBData,
 ) -> Result<Rows, String> {
-	let err = |e: &dyn std::fmt::Display| e.to_string();
 	let want = touched(fresh);
 	let mut rows = Rows::default();
 
@@ -719,6 +732,51 @@ mod tests {
 	use crate::db::{DirInfo, b3::b3};
 
 	fn tmp(test: &str) -> TmpDir { TmpDir::new("lanli_spine", test) }
+
+	/// **One row of any kind is a commit with something in it.**
+	///
+	/// `is_empty` restates the field list by name — as a destructuring
+	/// pattern with no `..`, so a row kind nobody answers for stops the
+	/// build. This is the behavior half, one field at a time, so a field
+	/// wired to the wrong question fails here instead.
+	#[test]
+	fn one_row_of_any_kind_is_a_commit_to_write() {
+		assert!(
+			Rows::default().is_empty(),
+			"nothing landed, nothing to write"
+		);
+
+		let one = |what: &str, set: &dyn Fn(&mut Rows)| {
+			let mut rows = Rows::default();
+			set(&mut rows);
+			assert!(!rows.is_empty(), "{what} landed");
+		};
+		one("a fact", &|rows| {
+			rows.facts_put.push((b3("aa"), Facts::default()))
+		});
+		one("a fact's removal", &|rows| rows.facts_del.push(b3("aa")));
+		one("a judgment", &|rows| {
+			rows.judgments_put.push((b3("aa"), Judgment::default()))
+		});
+		one("a judgment's removal", &|rows| {
+			rows.judgments_del.push(b3("aa"))
+		});
+		one("a told row", &|rows| rows.told_put.push(Told::default()));
+		one("a told row's removal", &|rows| {
+			rows.told_del.push("tid".into())
+		});
+		one("a profile note", &|rows| {
+			rows
+				.profile_put
+				.push(("anna".into(), crate::profile::ProfileNote::default()))
+		});
+		one("a profile note's removal", &|rows| {
+			rows.profile_del.push("anna".into())
+		});
+		one("the box-local rows", &|rows| {
+			rows.local = Some(Local::default())
+		});
+	}
 
 	/// **The old savefile is deleted, not read.** The bytes it held are
 	/// never parsed — the plan's cut says so, and names the loss on the way

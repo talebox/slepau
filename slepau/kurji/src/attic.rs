@@ -137,6 +137,17 @@ pub(crate) fn could_not_read(e: std::io::Error) -> (StatusCode, String) {
 	)
 }
 
+/// The blake3 a byte door read off its path: one parse, one sentence for
+/// what isn't one.
+fn hash_of(hash: &str) -> Result<BlobHash, (StatusCode, String)> {
+	hash.parse().map_err(|_| {
+		(
+			StatusCode::BAD_REQUEST,
+			"Send the file's blake3 — 64 hex characters.".into(),
+		)
+	})
+}
+
 /// Open a file for a read door and take its size in the same breath. A
 /// file that isn't there is the caller's own refusal to say
 /// (`open_error`): `nothing` for a cache artifact, the door's own name
@@ -580,12 +591,7 @@ pub async fn blob(
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Response, (StatusCode, String)> {
 	logged_in(&user_claims, "browse your files")?;
-	let b3: BlobHash = hash.parse().map_err(|_| {
-		(
-			StatusCode::BAD_REQUEST,
-			"Send the file's blake3 — 64 hex characters.".into(),
-		)
-	})?;
+	let b3 = hash_of(&hash)?;
 
 	// The dedup index is keyed on the full hash (M0b) — a hit is exact by
 	// construction, no post-check needed.
@@ -745,12 +751,7 @@ pub async fn thumb(
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Response, (StatusCode, String)> {
 	logged_in(&user_claims, "browse your files")?;
-	let b3: BlobHash = hash.parse().map_err(|_| {
-		(
-			StatusCode::BAD_REQUEST,
-			"Send the file's blake3 — 64 hex characters.".into(),
-		)
-	})?;
+	let b3 = hash_of(&hash)?;
 
 	let owned = {
 		let db = db.rlock();

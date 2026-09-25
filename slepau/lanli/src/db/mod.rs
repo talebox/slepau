@@ -263,6 +263,15 @@ pub struct DB {
 	/// Vector offset maps, per model — box-local rows, never facts: a
 	/// replica re-embeds or reads numbers (`db::fold`).
 	vectors: BTreeMap<String, VecIndex>,
+	/// Which of the box-local three have moved since the last durable
+	/// write. [`DB::persist_local`] reads it, and the list of writers is
+	/// on [`LocalMoved`].
+	local_moved: LocalMoved,
+	/// How many times the box-local rows were written to the spine. The
+	/// mark's own meter, so "an untouched cycle writes nothing" is a
+	/// promise with a witness — `cfg(test)` like [`Self::rebuilds`].
+	#[cfg(test)]
+	local_writes: u64,
 	/// What the byte lease answered, by content hash. A box-local row:
 	/// re-derivable, but only by asking kurji for every text file again.
 	leases: BTreeMap<B3, Lease>,
@@ -305,6 +314,48 @@ impl DB {
 
 	/// Group re-derivations so far.
 	pub(crate) fn regroups(&self) -> u64 { self.regroups }
+
+	/// Durable writes of the box-local rows so far — [`LocalMoved`]'s
+	/// meter: a cycle that changed nothing must not appear here.
+	pub(crate) fn local_writes(&self) -> u64 { self.local_writes }
+}
+
+/// Which of the box-local three — `judged`, `leases`, `vectors` — has
+/// moved since the last durable write.
+///
+/// The three are written *whole*, and until this mark existed a pass and
+/// every sweep that landed a fact cloned, serialized and committed all of
+/// them whether or not anything in them had moved — at a full corpus tens
+/// of megabytes of JSON per cycle, under the write guard every door on
+/// the box queues behind. [`DB::persist_local`] reads the mark and
+/// writes only what it names. The rows themselves are unchanged: same
+/// three keys, same JSON.
+///
+/// **Every writer of the three raises it, and they are all here:**
+///
+/// - `judged`: [`DB::judged_mut`] — raised on the *ask*, because a `&mut`
+///   handed out cannot be watched, and over-marking is the only honest
+///   side to be wrong on — and `DB::retire_orphans`' row moves
+///   (`db/grouping.rs`);
+/// - `leases`: [`DB::remember_lease`] and [`DB::retain_live`]'s prune;
+/// - `vectors`: [`DB::add_vector`], [`DB::set_offsets`], [`DB::set_gen`],
+///   [`DB::reconcile_sidecar`]'s drop and [`DB::retain_live`]'s prune.
+///
+/// A missed mark is a row lost at the next boot, so a new writer belongs
+/// on that list. The prunes raise it only where they actually dropped
+/// something: a sweep that found nothing new must not mark them. A *load*
+/// (`DB::from`, `spine::load`, `spine::adopt`) seeds the mark clean:
+/// memory there is exactly the row on disk.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+struct LocalMoved {
+	judged: bool,
+	leases: bool,
+	vectors: bool,
+}
+
+impl LocalMoved {
+	/// Nothing moved: the row on disk is the row in memory.
+	fn clean(&self) -> bool { !(self.judged || self.leases || self.vectors) }
 }
 
 /// One group's churn mark — see [`DB::mark_churn`].

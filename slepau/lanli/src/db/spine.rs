@@ -45,7 +45,7 @@ use redb::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{B3, DB, DBData, Facts, Judged, Judgment, Lease, Told, VecIndex};
+use super::{B3, DB, DBData, Facts, Judged, Judgment, Lease, LocalMoved, Told, VecIndex};
 
 /// lanli's spine: the generic core carrying [`LanliSchema`].
 pub type Spine = common::spine::Spine<LanliSchema>;
@@ -102,12 +102,13 @@ fn touched(fresh: &[Fact<Stamped>]) -> Touched {
 }
 
 /// The three box-local tables, whole — what `local` holds and what
-/// [`DB::persist_local`] writes in one row each.
+/// [`DB::persist_local`] writes in one row each, and only where the row
+/// has moved since the last write (`db::LocalMoved`).
 #[derive(Default)]
 pub struct Local {
-	pub judged: BTreeMap<String, Judged>,
-	pub leases: BTreeMap<B3, Lease>,
-	pub vectors: BTreeMap<String, VecIndex>,
+	pub judged: Option<BTreeMap<String, Judged>>,
+	pub leases: Option<BTreeMap<B3, Lease>>,
+	pub vectors: Option<BTreeMap<String, VecIndex>>,
 }
 
 /// The row-level half of one commit. Deletes apply before puts, per
@@ -242,15 +243,21 @@ impl Schema for LanliSchema {
 		}
 		if let Some(local) = &rows.local {
 			let mut table = txn.open_table(LOCAL).map_err(|e| err(&e))?;
-			table
-				.insert("judged", json(&local.judged)?.as_slice())
-				.map_err(|e| err(&e))?;
-			table
-				.insert("leases", json(&local.leases)?.as_slice())
-				.map_err(|e| err(&e))?;
-			table
-				.insert("vectors", json(&local.vectors)?.as_slice())
-				.map_err(|e| err(&e))?;
+			if let Some(judged) = &local.judged {
+				table
+					.insert("judged", json(judged)?.as_slice())
+					.map_err(|e| err(&e))?;
+			}
+			if let Some(leases) = &local.leases {
+				table
+					.insert("leases", json(leases)?.as_slice())
+					.map_err(|e| err(&e))?;
+			}
+			if let Some(vectors) = &local.vectors {
+				table
+					.insert("vectors", json(vectors)?.as_slice())
+					.map_err(|e| err(&e))?;
+			}
 		}
 		Ok(())
 	}
@@ -577,24 +584,41 @@ impl DB {
 	/// Never facts: no union adoption touches these rows, and no other box
 	/// sees them.
 	///
+	/// **Only what moved is written.** The three are whole maps, and at a
+	/// full corpus `vectors` alone is megabytes of JSON; cloning,
+	/// serializing and committing them on every pass and every sweep that
+	/// landed a fact was a write per cycle whether or not anything in them
+	/// had moved, inside the write guard every door queues behind. The mark
+	/// ([`LocalMoved`]) names the writers, and is cleared only where the
+	/// commit landed, so a disk that says no keeps it and the next write
+	/// carries the rows again.
+	///
 	/// Answers `false` only where a spine is here and the write did not
 	/// land. Callers that ignore it get the swallowing behaviour the box
 	/// always had; the one that does not is the compaction, which has just
 	/// moved a file out from under the row and has to know whether the row
 	/// followed (`crate::pass::compact_sidecar`).
 	pub(crate) fn persist_local(&mut self) -> bool {
-		if self.spine.is_none() {
+		if self.spine.is_none() || self.local_moved.clean() {
 			return true;
 		}
 		let rows = Rows {
 			local: Some(Local {
-				judged: self.judged().clone(),
-				leases: self.leases.clone(),
-				vectors: self.vectors.clone(),
+				judged: self.local_moved.judged.then(|| self.judged().clone()),
+				leases: self.local_moved.leases.then(|| self.leases.clone()),
+				vectors: self.local_moved.vectors.then(|| self.vectors.clone()),
 			}),
 			..Default::default()
 		};
-		self.commit(rows, Vec::new(), "lanli").is_ok()
+		let landed = self.commit(rows, Vec::new(), "lanli").is_ok();
+		if landed {
+			self.local_moved = LocalMoved::default();
+			#[cfg(test)]
+			{
+				self.local_writes += 1;
+			}
+		}
+		landed
 	}
 }
 
@@ -709,6 +733,57 @@ mod tests {
 		// A boot with no old file is a shrug, not an error.
 		forget_the_old_world(path.to_str().unwrap());
 		forget_the_old_world("");
+	}
+
+	/// **The box-local rows are written when they moved, and only then.**
+	/// The three maps are written whole — at a full corpus `vectors` alone
+	/// is megabytes of JSON — and a pass wrote them on every cycle whether
+	/// or not anything had moved, inside the write guard every door queues
+	/// behind (`db::LocalMoved`). The meter and the boot together: an
+	/// untouched cycle writes nothing, and a change to any one of the three
+	/// survives it.
+	#[test]
+	fn a_box_local_write_hands_over_only_what_moved() {
+		let dir = tmp("local_moved");
+		let spine = Spine::open(&dir.join("lanli.spine.redb")).unwrap();
+		spine.import(&DBData::default()).unwrap();
+		let mut db = DB::from(DBData::default());
+		db.spine = Some(Arc::new(spine));
+		let content = b3("aa");
+
+		// Nothing moved: nothing is cloned, serialized or committed
+		db.persist_local();
+		assert_eq!(db.local_writes(), 0, "an untouched cycle writes nothing");
+
+		// …the re-judgment memory…
+		db.judged_mut().insert("hosts/laptop".into(), Judged {
+			key: "the key".into(),
+			when: 7,
+			..Default::default()
+		});
+		db.persist_local();
+		assert_eq!(db.local_writes(), 1);
+		// …the lease answers…
+		db.remember_lease(content.clone(), Lease {
+			max: 10,
+			head: "the head".into(),
+			..Default::default()
+		});
+		db.persist_local();
+		assert_eq!(db.local_writes(), 2);
+		// …and the vector offsets
+		db.add_vector("m", 4, content.clone(), 0, Some(7)).unwrap();
+		db.persist_local();
+		assert_eq!(db.local_writes(), 3);
+		db.persist_local();
+		assert_eq!(db.local_writes(), 3, "nothing new moved");
+
+		// And a boot reads all three back
+		drop(db);
+		let again = load(Spine::open(&dir.join("lanli.spine.redb")).unwrap());
+		assert!(again.judged().contains_key("hosts/laptop"));
+		assert_eq!(again.lease(&content, 10).unwrap().head, "the head");
+		assert_eq!(again.vec_index("m").unwrap().offsets[&content], 0);
 	}
 
 	/// A second boot reads back everything the first one committed: the

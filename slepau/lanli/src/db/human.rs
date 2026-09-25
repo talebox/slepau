@@ -90,9 +90,13 @@ impl DB {
 	/// The re-judgment memory, open for writing. Marks the shelf verdicts
 	/// moved on the *ask*, not on the write: a handle out is a write as
 	/// far as anything memoizing off [`DB::shelves_mark`] is concerned,
-	/// and over-invalidating is the only honest side to be wrong on.
+	/// and over-invalidating is the only honest side to be wrong on. The
+	/// same ask raises the box-local table's mark ([`LocalMoved`]), for
+	/// the same reason: a `&mut` out cannot be watched, and a row written
+	/// without the mark is a row lost at the next boot.
 	pub(crate) fn judged_mut(&mut self) -> &mut BTreeMap<String, Judged> {
 		self.shelves_mark += 1;
+		self.local_moved.judged = true;
 		&mut self.judged
 	}
 }

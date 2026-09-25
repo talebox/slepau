@@ -261,12 +261,25 @@ impl DB {
 	/// simply unread, which is the sidecar's own promise.
 	pub(super) fn retain_live(&mut self) {
 		let facts = &self.facts;
+		let held = self.leases.len();
 		self.leases.retain(|b3, _| facts.contains_key(b3));
+		if self.leases.len() != held {
+			self.local_moved.leases = true;
+		}
+		let mut moved = false;
 		for index in self.vectors.values_mut() {
 			if index.offsets.keys().any(|b3| !facts.contains_key(b3)) {
 				Arc::make_mut(&mut index.offsets).retain(|b3, _| facts.contains_key(b3));
+				moved = true;
 			}
+			let marked = index.stamps.len();
 			index.stamps.retain(|b3, _| facts.contains_key(b3));
+			moved |= index.stamps.len() != marked;
+		}
+		// Only where rows actually left: a sweep that found nothing new
+		// must not mark the vectors (`db::LocalMoved`)
+		if moved {
+			self.local_moved.vectors = true;
 		}
 	}
 
@@ -300,6 +313,7 @@ impl DB {
 		index.stamps.retain(|b3, _| offsets.contains_key(b3));
 		index.offsets = Arc::new(offsets);
 		index.generation = Some(generation);
+		self.local_moved.vectors = true;
 	}
 
 	/// Records which file the row addresses, without touching the
@@ -308,6 +322,7 @@ impl DB {
 	pub(crate) fn set_gen(&mut self, model: &str, mark: Gen) {
 		if let Some(index) = self.vectors.get_mut(model) {
 			index.generation = Some(mark);
+			self.local_moved.vectors = true;
 		}
 	}
 
@@ -347,6 +362,7 @@ impl DB {
 		index.offsets = Arc::new(BTreeMap::new());
 		index.stamps.clear();
 		index.generation = Some(Gen::of(path, reach));
+		self.local_moved.vectors = true;
 		false
 	}
 
@@ -360,6 +376,7 @@ impl DB {
 
 	pub fn remember_lease(&mut self, b3: B3, lease: Lease) {
 		self.leases.insert(b3, lease);
+		self.local_moved.leases = true;
 	}
 
 	pub fn leases_len(&self) -> usize { self.leases.len() }
@@ -404,6 +421,7 @@ impl DB {
 			Some(mark) => mark.len = mark.len.max(end),
 			None => index.generation = Some(Gen { len: end, ino: 0 }),
 		}
+		self.local_moved.vectors = true;
 		Ok(())
 	}
 

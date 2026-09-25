@@ -49,11 +49,13 @@ use redb::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-	ClaimSource, DB, Media, MediaId,
+	ClaimSource, DB, Media, MediaId, VersionInfo,
 	def::{self, DBData},
 	oplog::Op,
 	plans,
+	probe::Probe,
 	tree::{Entry, EntryId, Tree, TreeData},
+	version::VersionString,
 	views::{View, ViewId},
 };
 
@@ -1115,9 +1117,11 @@ struct Spoken {
 	slots: BTreeSet<(EntryId, String)>,
 }
 
-/// The ids and slots this log's facts can speak for. Takes ops rather than
-/// facts because the union receiver reads them from a write transaction
-/// ([`rows_for`]) and the repair path from [`Spine::facts`].
+/// The ids and slots these facts can speak for. Takes ops rather than
+/// facts because the union receiver reads them from the transaction's
+/// fresh arrivals ([`rows_for`]) and the repair path from the whole log
+/// ([`materialize`]) — the union's diff is scoped to the registers its
+/// cargo names, and the repair's to everything.
 fn spoken_for<'a>(ops: impl Iterator<Item = &'a Op>) -> Spoken {
 	let mut spoken = Spoken::default();
 	for op in ops {
@@ -1190,8 +1194,17 @@ fn spoken_for<'a>(ops: impl Iterator<Item = &'a Op>) -> Spoken {
 /// row no fact accounts for survives.
 #[derive(Default)]
 struct Current {
+	/// The derived half of the standing record rows, for the ids the diff
+	/// touches. The fold's fields are the facts'; the rest of a row — its
+	/// `versions`, its probe — is derived data no fact speaks for, and
+	/// restating the record from the fold alone would erase it.
+	records: BTreeMap<MediaId, RowDerived>,
 	owners: BTreeMap<String, BTreeSet<MediaId>>,
 	taken: BTreeMap<MediaId, Vec<(String, i64)>>,
+	/// One claim row per id — the reverse of the `(service, referrer)`
+	/// statements, so a statement that loses a referrer's ids can name them
+	/// without walking the log.
+	claims: BTreeMap<MediaId, BTreeSet<ClaimSource>>,
 	views: BTreeMap<ViewId, View>,
 	/// The other half of the views row: kept verbatim, so the whole-map
 	/// write `rows_against` builds puts them back.
@@ -1199,11 +1212,38 @@ struct Current {
 	public_sources: BTreeSet<ClaimSource>,
 }
 
+/// The part of a standing record row no fact can restate — built versions
+/// and the probe — carried through a `records_put` the way views and
+/// grants are merged (`docs/family_services.md`, kurji's merge table).
+#[derive(Default)]
+struct RowDerived {
+	versions: HashMap<VersionString, VersionInfo>,
+	probe: Option<Box<Probe>>,
+}
+
+impl RowDerived {
+	fn of(media: &Media) -> Self {
+		Self {
+			versions: media.versions.clone(),
+			probe: media.meta.probe.clone(),
+		}
+	}
+}
+
 /// [`Current`] read from the transaction's own tables — the rows as they
-/// stand before this adoption writes them.
-fn current_rows_txn(txn: &WriteTransaction) -> Result<Current, String> {
+/// stand before this adoption writes them, and only for the ids the fresh
+/// facts touch (`wanted`).
+fn current_rows_txn(txn: &WriteTransaction, wanted: &Spoken) -> Result<Current, String> {
 	let err = |e: &dyn std::fmt::Display| e.to_string();
 	let mut current = Current::default();
+	let records = txn.open_table(RECORDS).map_err(|e| err(&e))?;
+	for id in &wanted.media {
+		if let Some(row) = records.get(id.inner()).map_err(|e| err(&e))? {
+			let media: Media = serde_json::from_slice(row.value()).map_err(|e| err(&e))?;
+			current.records.insert(*id, RowDerived::of(&media));
+		}
+	}
+	drop(records);
 	let owners = txn.open_table(OWNERS).map_err(|e| err(&e))?;
 	for row in owners.range::<(&str, u64)>(..).map_err(|e| err(&e))? {
 		let (k, _) = row.map_err(|e| err(&e))?;
@@ -1226,6 +1266,15 @@ fn current_rows_txn(txn: &WriteTransaction) -> Result<Current, String> {
 			.push((owner.to_string(), ts));
 	}
 	drop(taken);
+	let claims = txn.open_table(CLAIMS).map_err(|e| err(&e))?;
+	for row in claims.range::<u64>(..).map_err(|e| err(&e))? {
+		let (k, v) = row.map_err(|e| err(&e))?;
+		current.claims.insert(
+			k.value().into(),
+			serde_json::from_slice(v.value()).map_err(|e| err(&e))?,
+		);
+	}
+	drop(claims);
 	let config = txn.open_table(CONFIG).map_err(|e| err(&e))?;
 	if let Ok(Some(row)) = config.get(K_VIEWS) {
 		let (views, unread) = views_from_bytes(row.value());
@@ -1242,7 +1291,13 @@ fn current_rows_txn(txn: &WriteTransaction) -> Result<Current, String> {
 /// ([`materialize`]), where the rows are already a value.
 fn current_of(data: &DBData) -> Current {
 	let mut current = Current {
+		records: data
+			.media
+			.iter()
+			.map(|media| (media.id, RowDerived::of(media)))
+			.collect(),
 		owners: data.by_owner.clone(),
+		claims: data.claims.clone(),
 		views: data.views.clone(),
 		unread_views: data.unread_views.clone(),
 		public_sources: data.public_sources.clone(),
@@ -1295,11 +1350,32 @@ fn rows_against(spoken: &Spoken, data: &DBData, current: &Current) -> Rows {
 			}
 		}
 		if let Some(media) = records.get(id) {
-			rows.records_put.push((*media).clone());
+			// The fold speaks for the record's *facts*; what a row carries
+			// besides them — the built versions, the probe — is derived data
+			// no fact can restate, and erasing it here erases it on every
+			// box (the artifact files stay on disk with nobody pointing at
+			// them, and the next boot's sweep deletes them). So the standing
+			// row's derived half rides through the put, exactly as the views
+			// and grants below merge rather than restate. A record with no
+			// row — a birth, a revive after a delete — has nothing to carry.
+			let mut media = (*media).clone();
+			if let Some(row) = current.records.get(id) {
+				media.versions.extend(
+					row
+						.versions
+						.iter()
+						.map(|(key, info)| (key.clone(), info.clone())),
+				);
+				if row.probe.is_some() {
+					media.meta.probe.clone_from(&row.probe);
+				}
+			}
+			let taken = media.taken;
+			rows.records_put.push(media);
 			for (owner, ids) in &data.by_owner {
 				if ids.contains(id) {
 					rows.owners_put.push((owner.clone(), *id));
-					if let Some(taken) = media.taken {
+					if let Some(taken) = taken {
 						rows.taken_put.push((owner.clone(), taken.ts, *id));
 					}
 				}
@@ -1356,18 +1432,41 @@ fn rows_against(spoken: &Spoken, data: &DBData, current: &Current) -> Rows {
 
 /// [`Spine::union_facts_with`]'s rows half: the same diff [`materialize`]
 /// builds, off the transaction's own tables — the rows as they stand before
-/// `apply_rows`, and the log as the transaction made it, the fresh facts
-/// already in it. The ids come from the whole log, not only the new
-/// arrivals: a fact that landed in an earlier cargo still speaks for its
-/// rows.
+/// `apply_rows`, and the registers the fresh facts **actually touch**, not
+/// the whole log's. A register is written by the facts that name it, so an
+/// id no fresh fact names is already what the fold says about it; walking
+/// the whole log per cargo restates every record a box has ever heard of,
+/// which is how a cargo used to erase the derived rows of records it said
+/// nothing about (and how every union re-probed the corpus). [`materialize`]
+/// still walks the whole log: that is the repair entry point.
 fn rows_for(
 	txn: &WriteTransaction,
-	_fresh: &[Fact<Stamped>],
+	fresh: &[Fact<Stamped>],
 	data: &DBData,
 ) -> Result<Rows, String> {
-	let entries = Spine::oplog_since_txn(txn, 0, usize::MAX)?;
-	let spoken = spoken_for(entries.iter().map(|entry| &entry.op.op));
-	let current = current_rows_txn(txn)?;
+	let mut spoken = spoken_for(fresh.iter().map(|fact| &fact.op.op));
+	let current = current_rows_txn(txn, &spoken)?;
+	// A statement that loses `(service, referrer)` drops the ids it used to
+	// name, and those rows are the statement's own — the current rows are
+	// where the losing half is read from (the fresh fact carries the new
+	// half only).
+	for fact in fresh {
+		let Op::ClaimsSet {
+			service, referrer, ..
+		} = &fact.op.op
+		else {
+			continue;
+		};
+		let source = ClaimSource {
+			service: service.clone(),
+			id: referrer.clone(),
+		};
+		for (id, sources) in &current.claims {
+			if sources.contains(&source) {
+				spoken.claims.insert(*id);
+			}
+		}
+	}
 	Ok(rows_against(&spoken, data, &current))
 }
 

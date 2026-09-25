@@ -61,6 +61,7 @@ use crate::{
 	federation::{Doc, Fed},
 	fenced::Fence,
 	socket::{ResourceMessage, ResourceSender},
+	spine::{Fact, Fold, Schema, Spine, admit_fact, cargo_json},
 	stage::{Reach, Stage},
 	utils::LockRecover,
 	wire::{Ping, WireHandle},
@@ -503,6 +504,142 @@ pub trait Intake: Send + Sync {
 		Err(crate::error::Error::refused(
 			"This box doesn't fold that dataset.",
 		))
+	}
+}
+
+/// **The facts half of [`Intake`], spelled once for a spine-backed
+/// service.**
+///
+/// lanli's and kurji's faces were the same function twice: the same offer
+/// lookup, the same carriage, the same parse-verify-adopt-fold-materialize
+/// loop, the same refusal of a box with no spine, and the same one ping
+/// for a cargo that landed. What actually differs is a service's own
+/// arithmetic — where its spine lives, how its DB takes the fold, what its
+/// fanout is called, and what it is called in a sentence — so those are
+/// the seam, and everything above it is here.
+///
+/// The seam is three calls and two names:
+///
+/// - [`FactsFace::spine`]: this box's log, or `None` on a box that folds
+///   nothing.
+/// - [`FactsFace::landed`]: adopt a parsed and admitted cargo into the DB,
+///   under one guard across the transaction and the swap, and answer how
+///   many facts were new.
+/// - [`FactsFace::fanout`]: the channel a landed cargo pings, with
+///   [`FactsFace::PING`] the word it carries.
+/// - [`FactsFace::SERVICE`]: the name the one parse refusal says.
+///
+/// The four facts answers are named for the spine's own vocabulary
+/// ([`FactsFace::has_fact`], [`FactsFace::held`], [`FactsFace::cargo`],
+/// [`FactsFace::adopt`]) rather than for [`Intake`]'s spelling of them, so
+/// a type may implement both traits without an ambiguous method call at a
+/// use site. A crate keeps only its [`Intake::take`] sentence and forwards
+/// the four:
+///
+/// ```ignore
+/// impl Intake for Relay {
+/// 	fn seen(&self, user: &str, op: &str) -> bool {
+/// 		FactsFace::has_fact(self, user, op)
+/// 	}
+/// 	// ... held, cargo and adopt, the same way ...
+/// }
+/// ```
+///
+/// **Nothing about the wire changes with it.** The JSON shape, the
+/// admission check and the ack contract are [`crate::spine`]'s, and this
+/// is only the body the services were already running.
+///
+/// [`FactsFace::spine`] is asked once before [`FactsFace::landed`] takes
+/// the DB, and the two cannot disagree: a DB's spine is attached at boot
+/// and never leaves it, so the guard's own lookup would answer the same
+/// thing.
+pub trait FactsFace: Send + Sync {
+	/// The schema whose log this face speaks for.
+	type Schema: Fold;
+
+	/// This box's spine, or `None` when it folds nothing — the one shape
+	/// [`FactsFace::held`] answers `None` for.
+	fn spine(&self) -> Option<Arc<Spine<Self::Schema>>>;
+
+	/// **Adopt a parsed and admitted cargo**: fold it, materialize the
+	/// rows, and swap in what the rows now say — one guard across the
+	/// transaction and the swap, so a door write that slipped between them
+	/// cannot be overwritten. Answers how many facts were new.
+	fn landed(&self, facts: &[Fact<<Self::Schema as Schema>::Op>])
+	-> Result<usize, String>;
+
+	/// The fanout a landed cargo pings: the views that re-request off it
+	/// see everything the transaction landed.
+	fn fanout(&self) -> &ResourceSender;
+
+	/// The service's own name, as the parse refusal says it.
+	const SERVICE: &'static str;
+
+	/// The word one landed cargo's ping carries.
+	const PING: &'static str;
+
+	/// The fold-lane answer to the union verb's offer question: does this
+	/// log already hold `(user, op)`? The same lookup [`FactsFace::held`]
+	/// answers in bulk.
+	fn has_fact(&self, user: &str, op: &str) -> bool {
+		self.spine().is_some_and(|spine| spine.has_fact(user, op))
+	}
+
+	/// The whole log, as union names. `None` is "this box has no spine and
+	/// can't fold" — the only shape that gets one, so `Some(vec![])` stays
+	/// what it means: a real log with nothing in it yet.
+	fn held(&self) -> Option<Vec<Held>> { Some(self.spine()?.held()) }
+
+	/// The facts `want` names, as JSON `Fact<O>` values — the carriage
+	/// half. A fact that doesn't serialize drops the whole answer rather
+	/// than riding half-formed: the caller keeps every one it already had
+	/// and asks again next tick.
+	fn cargo(&self, want: &[Held]) -> Option<Vec<serde_json::Value>> {
+		cargo_json(self.spine()?.cargo(want))
+	}
+
+	/// **Parse, verify, adopt, fold, materialize** — the receiver's one call
+	/// for a whole cargo, refused whole when anything in it is wrong.
+	fn adopt(&self, facts: &[serde_json::Value]) -> Result<usize, crate::error::Error> {
+		if facts.is_empty() {
+			return Ok(0);
+		}
+		// Parse and verify the whole cargo before a single row is written: a
+		// malformed or forged fact refuses the cargo, not just itself. The
+		// record in force is asked once, for the whole cargo: enrollment is
+		// the record's question, and only a record can answer it — a box with
+		// no doc in force, or no plane at all, cannot say who may sign, and
+		// guessing yes is the one answer that would take a stranger's fact.
+		let doc = Plane::current().and_then(|plane| plane.doc());
+		let mut cargo = Vec::with_capacity(facts.len());
+		for value in facts {
+			let fact: Fact<<Self::Schema as Schema>::Op> =
+				serde_json::from_value(value.clone()).map_err(|err| {
+					crate::error::Error::invalid(format!(
+						"A fact for {}'s spine didn't parse: {err}",
+						Self::SERVICE
+					))
+				})?;
+			admit_fact(&fact, doc.as_deref())?;
+			cargo.push(fact);
+		}
+
+		// The guard lives in [`FactsFace::landed`], around the transaction
+		// and the state swap; the parse above needs none.
+		if self.spine().is_none() {
+			return Err(crate::error::Error::refused(
+				"This box has no spine, so there is nowhere to fold those facts.",
+			));
+		}
+		let landed = self.landed(&cargo).map_err(crate::error::Error::invalid)?;
+		if landed == 0 {
+			// A replay: nothing new to read back and nobody to tell.
+			return Ok(0);
+		}
+		// One ping for the whole cargo: the views that re-request off it see
+		// everything the transaction landed, and a replay returned above.
+		let _ = self.fanout().send(ResourceMessage::from(Self::PING));
+		Ok(landed)
 	}
 }
 

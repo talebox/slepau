@@ -36,7 +36,8 @@ use std::{
 use common::{
 	conf::Conf,
 	spine::{
-		Fact, FactKey, Schema, config_get_txn, config_put_raw_txn, config_put_txn, json,
+		Fact, Schema, boot::sign_facts, config_get_txn, config_put_raw_txn, config_put_txn,
+		json,
 	},
 };
 use kurji::MEDIA_FOLDER;
@@ -1418,23 +1419,6 @@ pub fn reload(spine: &Arc<Spine>) -> Result<DB, String> {
 	let mut db = read_db(spine)?;
 	db.attach_spine_arc(Arc::clone(spine));
 	Ok(db)
-}
-
-/// Installs this box's fact key, when it has one, so every op committed
-/// from here on carries a proof (`docs/replication.md`, "Idempotence").
-///
-/// **No `K_NODE` in reach is the test shape**, and a keyless spine takes
-/// unsigned facts on purpose; production always has the key, minted at
-/// pool open. A key file that is there and unreadable is neither shape, and
-/// carrying on would silently return to signing nothing — so that one is
-/// fatal, like a spine that won't open.
-fn sign_facts(spine: &Spine) {
-	let path = Path::new(pool::K_NODE.as_str());
-	match FactKey::load(path) {
-		Ok(key) => spine.sign_facts_with(key),
-		Err(pool::PoolError::NotFound(_)) => {},
-		Err(e) => panic!("Couldn't load the node key at {path:?}: {e}"),
-	}
 }
 
 /// A `DB` already in hand, written into a fresh spine in one

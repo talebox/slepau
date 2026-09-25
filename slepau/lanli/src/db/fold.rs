@@ -39,20 +39,7 @@ use super::{
 	spine::{LanliSchema, Op, Stamped},
 };
 
-/// **The op's stable name under its author** — the canonical bytes
-/// hashed, auth's, progra's and zarci's spelling. `(author, op_id)` is the
-/// fact's whole identity, and the counter rides inside the hash, so two
-/// structurally identical rows minted at different counters stay two
-/// facts.
-pub fn op_id(op: &Stamped) -> String {
-	blake3::hash(&serde_json::to_vec(op).expect("a lanli op is JSON"))
-		.to_hex()
-		.to_string()
-}
-
 impl Fold for LanliSchema {
-	fn op_id(op: &Self::Op) -> String { crate::db::fold::op_id(op) }
-
 	fn fold(facts: &[Fact<Self::Op>]) -> Self::Data { fold_lanli(facts) }
 }
 
@@ -74,7 +61,7 @@ pub fn fold_lanli(facts: &[Fact<Stamped>]) -> DBData {
 	let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
 	let mut keyed: Vec<(Order, &Fact<Stamped>)> = Vec::new();
 	for fact in facts {
-		let id = op_id(&fact.op);
+		let id = LanliSchema::op_id(&fact.op);
 		if seen.insert((fact.author.clone(), id.clone())) {
 			keyed.push((
 				Order {
@@ -253,9 +240,9 @@ mod tests {
 	fn the_same_op_at_two_counters_is_two_facts() {
 		let one = fact("anna", 1, Op::ToldUnset { id: "t1".into() });
 		let two = fact("anna", 2, Op::ToldUnset { id: "t1".into() });
-		assert_ne!(op_id(&one.op), op_id(&two.op));
+		assert_ne!(LanliSchema::op_id(&one.op), LanliSchema::op_id(&two.op));
 		let round = serde_json::from_str(&serde_json::to_string(&one.op).unwrap()).unwrap();
-		assert_eq!(op_id(&round), op_id(&one.op));
+		assert_eq!(LanliSchema::op_id(&round), LanliSchema::op_id(&one.op));
 	}
 
 	/// `FactSet` rows are registers too: a later sweep wins, and the map is

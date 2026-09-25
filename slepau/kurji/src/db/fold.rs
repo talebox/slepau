@@ -67,19 +67,7 @@ use super::{
 	views::{View, ViewId},
 };
 
-/// **The op's stable name under its author** — the canonical bytes,
-/// hashed, as auth's and progra's are. The counter rides inside the hash,
-/// so two structurally identical writes are two facts when their counters
-/// differ; `(author, op_id)` is the whole identity.
-pub fn op_id(op: &Stamped) -> String {
-	blake3::hash(&serde_json::to_vec(op).expect("a kurji op is JSON"))
-		.to_hex()
-		.to_string()
-}
-
 impl Fold for KurjiSchema {
-	fn op_id(op: &Self::Op) -> String { crate::db::fold::op_id(op) }
-
 	fn fold(facts: &[Fact<Self::Op>]) -> DBData { fold_kurji(facts) }
 
 	/// **The tail half** — the fold of a base's prefix with the facts after
@@ -114,7 +102,7 @@ fn order(fact: &Fact<Stamped>) -> Order {
 	Order {
 		counter: fact.op.counter,
 		author: fact.author.clone(),
-		op: op_id(&fact.op),
+		op: KurjiSchema::op_id(&fact.op),
 	}
 }
 
@@ -400,7 +388,7 @@ impl Registers {
 		let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
 		let mut unique: Vec<(&Fact<Stamped>, Order)> = Vec::new();
 		for fact in facts {
-			let id = op_id(&fact.op);
+			let id = KurjiSchema::op_id(&fact.op);
 			if seen.insert((fact.author.clone(), id.clone())) {
 				unique.push((fact, order(fact)));
 			}
@@ -1334,7 +1322,7 @@ mod tests {
 		let fact = added("anna", 3, 7, "anna", "wired");
 		let json = serde_json::to_value(&fact).unwrap();
 		let back: Fact<Stamped> = serde_json::from_value(json).unwrap();
-		assert_eq!(op_id(&fact.op), op_id(&back.op));
+		assert_eq!(KurjiSchema::op_id(&fact.op), KurjiSchema::op_id(&back.op));
 	}
 
 	// ── the fold over a base ──────────────────────────────────────────

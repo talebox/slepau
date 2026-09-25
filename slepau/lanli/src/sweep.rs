@@ -982,7 +982,7 @@ pub async fn sweep_service(
 					r = sweep_once(&client, &base, &db, &pass_env) => r,
 				};
 				match swept {
-					Ok((stats, vectored, folded)) => {
+					Ok((stats, _vectored, folded)) => {
 						if stats.changed > 0 || folded {
 							// Facets moved — open views re-request off this
 							resource_tx.send("facets".into()).ok();
@@ -1012,18 +1012,9 @@ pub async fn sweep_service(
 							_ = shutdown_rx.changed() => break,
 							r = pass::pass_once(&pass_env, &token, &client, &db, &nudges) => r,
 						};
-						// Written down while it's fresh: a pass's judgments were
-						// paid for in model calls, and a told fact can't be
-						// recomputed at all — neither waits for a shutdown
-						// The vectors ride the savefile too, and a pass that only
-						// embedded still has something that cost CPU to lose
-						let spent = p.look_calls
-							+ p.hear_calls + p.judge_calls
-							+ p.embedded + p.vectored
-							+ vectored;
-						if stats.changed > 0 || moved || folded || spent > 0 {
-							common::init::save_db(crate::serve::conf(), &db, false);
-						}
+						// Nothing to write down here: the pass's judgments, leases
+						// and box-local tables all ride the spine, which commits
+						// each of them before the call that took it returns
 						if moved {
 							resource_tx.send("facets".into()).ok();
 						}

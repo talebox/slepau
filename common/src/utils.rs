@@ -94,6 +94,18 @@ pub fn gen_proquint32() -> String { random::<u32>().to_quint() }
 pub fn gen_proquint64() -> String { random::<u64>().to_quint() }
 pub fn gen_64() -> u64 { random::<u64>() }
 
+/// One error's own words — `e.to_string()`, as a named function.
+///
+/// Every redb and serde call in kurji's and lanli's row appliers had to
+/// become a `Result<_, String>`, and each one wrote the same closure to
+/// do it. The shape has one owner here; the spines import it under the
+/// name their call sites already used (`err(&e)`), so no boundary moved
+/// and no error's sentence changed.
+///
+/// `&dyn Display` because that is what those errors are at the site: the
+/// question is what the error *says*, never what it is.
+pub fn err_string(e: &dyn std::fmt::Display) -> String { e.to_string() }
+
 /// The proquint grammar as a *pattern*, not a compiled regex: chunk and
 /// tavla splice it into bigger shapes (`\(media/(…)\)`), and a `Regex`
 /// can't be spliced. This is the one place it is baked — before
@@ -575,9 +587,19 @@ mod tests {
 	use serde_json::json;
 
 	use super::{
-		DbError, LockRecover, MutexRecover, default_pool_folder, diff_calc, fnv1a,
-		pool_dataset, standardize,
+		DbError, LockRecover, MutexRecover, default_pool_folder, diff_calc, err_string,
+		fnv1a, pool_dataset, standardize,
 	};
+
+	/// **An error's words, not its debug.** The helper every row applier
+	/// imports is `Display` all the way — a door's sentence must be the
+	/// one the error itself wrote, never a struct dump.
+	#[test]
+	fn an_errors_words_are_what_it_says() {
+		let e = std::io::Error::other("the disk said no");
+		assert_eq!(err_string(&e), "the disk said no");
+		assert!(!err_string(&e).contains("Custom"), "never the Debug form");
+	}
 
 	/// **What every door answers, variant by variant.** The bodies are
 	/// parsed by clients (`web`'s `fetchE` renders `${status} ${body}`,

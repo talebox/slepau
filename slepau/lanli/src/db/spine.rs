@@ -37,6 +37,7 @@ use std::{
 use common::{
 	conf::Conf,
 	spine::{Fact, Schema, boot::sign_facts, json},
+	utils::err_string as err,
 };
 use log::{error, info, warn};
 use redb::{
@@ -222,7 +223,6 @@ impl Schema for LanliSchema {
 	fn rows_empty(rows: &Rows) -> bool { rows.is_empty() }
 
 	fn apply_rows(txn: &WriteTransaction, rows: &Rows) -> Result<(), String> {
-		let err = |e: &dyn std::fmt::Display| e.to_string();
 		let mut facts = txn.open_table(FACTS).map_err(|e| err(&e))?;
 		for b3 in &rows.facts_del {
 			facts.remove(b3.hex().as_ref()).map_err(|e| err(&e))?;
@@ -284,7 +284,6 @@ impl Schema for LanliSchema {
 	/// verified before returning. A count that doesn't match aborts the
 	/// whole transaction — no marker, nothing half-adopted.
 	fn import(txn: &WriteTransaction, data: &DBData) -> Result<(), String> {
-		let err = |e: &dyn std::fmt::Display| e.to_string();
 		let mut facts = txn.open_table(FACTS).map_err(|e| err(&e))?;
 		for (b3, row) in &data.facts {
 			facts
@@ -348,7 +347,6 @@ impl Schema for LanliSchema {
 	/// dirs, groups, labels, clusters) never rides: [`DB::from`] rebuilds
 	/// it exactly as a load always has.
 	fn export(txn: &ReadTransaction) -> Result<DBData, String> {
-		let err = |e: &dyn std::fmt::Display| e.to_string();
 		let mut data = DBData::default();
 		let facts = txn.open_table(FACTS).map_err(|e| err(&e))?;
 		for row in facts.range::<&str>(..).map_err(|e| err(&e))? {
@@ -405,7 +403,6 @@ impl Schema for LanliSchema {
 	}
 
 	fn table_len(txn: &ReadTransaction, name: &str) -> Result<u64, String> {
-		let err = |e: &dyn std::fmt::Display| e.to_string();
 		match name {
 			"facts" => txn.open_table(FACTS).map_err(|e| err(&e))?.len(),
 			"judgments" => txn.open_table(JUDGMENTS).map_err(|e| err(&e))?.len(),
@@ -424,7 +421,6 @@ impl Schema for LanliSchema {
 	/// told id or a profile note's id then get their turn — the things a
 	/// human asks a stopped librarian about.
 	fn cat(txn: &ReadTransaction, id: &str) -> Result<Option<serde_json::Value>, String> {
-		let err = |e: &dyn std::fmt::Display| e.to_string();
 		if let Ok(b3) = B3::parse(id) {
 			let hex = b3.hex();
 			let facts = txn.open_table(FACTS).map_err(|e| err(&e))?;
@@ -477,7 +473,6 @@ fn rows_for(
 	fresh: &[Fact<Stamped>],
 	data: &DBData,
 ) -> Result<Rows, String> {
-	let err = |e: &dyn std::fmt::Display| e.to_string();
 	let want = touched(fresh);
 	let mut rows = Rows::default();
 

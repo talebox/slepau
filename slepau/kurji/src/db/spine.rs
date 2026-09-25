@@ -39,6 +39,7 @@ use common::{
 		Fact, Schema, boot::sign_facts, config_get_txn, config_put_raw_txn, config_put_txn,
 		json,
 	},
+	utils::err_string as err,
 };
 use kurji::MEDIA_FOLDER;
 use log::{error, info};
@@ -460,7 +461,6 @@ impl Schema for KurjiSchema {
 		if crate::db::def::test_counters::rows_refused() {
 			return Err("test: the rows write said no".into());
 		}
-		let err = |e: &dyn std::fmt::Display| e.to_string();
 		let mut records = txn.open_table(RECORDS).map_err(|e| err(&e))?;
 		for id in &rows.records_del {
 			records.remove(id.inner()).map_err(|e| err(&e))?;
@@ -535,7 +535,6 @@ impl Schema for KurjiSchema {
 	/// match aborts the whole transaction — no marker, nothing
 	/// half-adopted, the savefile intact.
 	fn import(txn: &WriteTransaction, data: &DBData) -> Result<(), String> {
-		let err = |e: &dyn std::fmt::Display| e.to_string();
 		let mut records = txn.open_table(RECORDS).map_err(|e| err(&e))?;
 		for media in &data.media {
 			records
@@ -643,7 +642,6 @@ impl Schema for KurjiSchema {
 	/// [`DB::from`] then rebuilds the derived indexes exactly as a
 	/// savefile load always has.
 	fn export(txn: &ReadTransaction) -> Result<DBData, String> {
-		let err = |e: &dyn std::fmt::Display| e.to_string();
 		let mut data = DBData {
 			allow_public_post: config_get_txn(txn, K_PUBLIC_POST).unwrap_or(false),
 			..Default::default()
@@ -718,7 +716,6 @@ impl Schema for KurjiSchema {
 		txn: &ReadTransaction,
 		out: &mut dyn std::io::Write,
 	) -> Result<(), String> {
-		let err = |e: &dyn std::fmt::Display| e.to_string();
 		// serde_json writes a token at a time, so an unbuffered `out` would
 		// be a syscall per brace. The seal lane hands us a `BufWriter`
 		// already — this layer is then a memcpy, and a caller that forgets
@@ -881,7 +878,6 @@ impl Schema for KurjiSchema {
 	}
 
 	fn table_len(txn: &ReadTransaction, name: &str) -> Result<u64, String> {
-		let err = |e: &dyn std::fmt::Display| e.to_string();
 		match name {
 			"records" => txn.open_table(RECORDS).map_err(|e| err(&e))?.len(),
 			"owners" => txn.open_table(OWNERS).map_err(|e| err(&e))?.len(),
@@ -897,7 +893,6 @@ impl Schema for KurjiSchema {
 	/// `cat <id>`: a media record by its quint, else a tree entry — the
 	/// two tables a human asks about by id.
 	fn cat(txn: &ReadTransaction, id: &str) -> Result<Option<serde_json::Value>, String> {
-		let err = |e: &dyn std::fmt::Display| e.to_string();
 		let Ok(id) = id.parse::<MediaId>() else {
 			return Err(format!("'{id}' isn't an id I recognize."));
 		};
@@ -929,7 +924,6 @@ impl Schema for KurjiSchema {
 /// `Ok(None)` is "no such row", which for an id the cache says exists is
 /// a spine that lost a row, not a record that was never here.
 pub(crate) fn read_record(spine: &Spine, id: MediaId) -> Result<Option<Media>, String> {
-	let err = |e: &dyn std::fmt::Display| e.to_string();
 	let txn = spine.read_txn()?;
 	let records = txn.open_table(RECORDS).map_err(|e| err(&e))?;
 	match records.get(id.inner()).map_err(|e| err(&e))? {
@@ -947,7 +941,6 @@ pub(crate) fn read_records(
 	spine: &Spine,
 	ids: impl IntoIterator<Item = MediaId>,
 ) -> Result<Vec<Media>, String> {
-	let err = |e: &dyn std::fmt::Display| e.to_string();
 	let txn = spine.read_txn()?;
 	let records = txn.open_table(RECORDS).map_err(|e| err(&e))?;
 	let mut out = Vec::new();
@@ -967,7 +960,6 @@ pub(crate) fn scan_records(
 	spine: &Spine,
 	mut f: impl FnMut(MediaId, &mut dyn FnMut() -> Result<Media, String>) -> Result<(), String>,
 ) -> Result<(), String> {
-	let err = |e: &dyn std::fmt::Display| e.to_string();
 	let txn = spine.read_txn()?;
 	let records = txn.open_table(RECORDS).map_err(|e| err(&e))?;
 	for row in records.range::<u64>(..).map_err(|e| err(&e))? {
@@ -1094,7 +1086,6 @@ pub fn load(spine: Spine) -> DB {
 /// anyway, and this plan deletes producers, never readers.
 /// `a_streamed_load_is_the_buffered_one` pins the two against each other.
 fn read_db(spine: &Spine) -> Result<DB, String> {
-	let err = |e: &dyn std::fmt::Display| e.to_string();
 	let txn = spine.read_txn()?;
 	let mut build = def::DBBuild::default();
 
@@ -1284,7 +1275,6 @@ impl RowDerived {
 /// stand before this adoption writes them, and only for the ids the fresh
 /// facts touch (`wanted`).
 fn current_rows_txn(txn: &WriteTransaction, wanted: &Spoken) -> Result<Current, String> {
-	let err = |e: &dyn std::fmt::Display| e.to_string();
 	let mut current = Current::default();
 	let records = txn.open_table(RECORDS).map_err(|e| err(&e))?;
 	for id in &wanted.media {

@@ -929,8 +929,10 @@ ships in the same binary as the backend and the savefile copy was the one
 thing that could (and did) make them disagree. They're `lazy_static`s in
 `db/mod.rs` now; the spine drops its stale rows at the next load. Every
 deployment tracks the shipped defaults: a retune converges existing libraries
-at the next boot (`tick_all` queues only what's missing — niced, low-priority,
-once). Old cached artifacts stay valid either way — the ½-floor serves legacy
+on their next page (`socket::prewarm_page` queues only what's missing —
+background priority, once per record; a birth, a boot and an ingest mint
+nothing since 2026-09-08, no `tick_all` since then either). Old cached
+artifacts stay valid either way — the ½-floor serves legacy
 `1600_2` artifacts for new `2000_2` bounds instead of stampede-rebuilding.
 One residual, named (2026-09-07): `allow_public_post` (a setting) and the
 public-claim grants `public_sources` (journaled like claims) still ride the
@@ -1348,9 +1350,12 @@ dismissed. What we skip, and what would change our mind:
   encoder downscales as a backstop; never hand libwebp a raw decode.
 - **Cache headers are safe**: responses cache for a year, but version URLs
   are content-hashed (`hash(id:version)`) — any param change is a new URL.
-- **`tick_all()` runs at every load** and clears the queue — initial
-  versions re-queue at boot until built; combined with boot error-clearing
-  this is the retry mechanism (bounded: once per boot).
+- **There is no `tick_all`** (the pass went demand-driven on 2026-09-08,
+  "Pre-warm turned demand-driven" above): a boot clears recorded failures
+  and heals bad probes, and the next page's own pre-warm
+  (`socket::prewarm_page`) re-queues what is genuinely missing — the retry
+  is the page's ask, bounded by what it requests, and never a sweep of the
+  corpus.
 - **ffmpeg default stream selection** (best-v + best-a) is intentional —
   `-map 0` would drag `tmcd`/`gpmd` data streams into mp4 muxing failures.
 - **Failed probes record an empty `Probe` (kind Unknown)** — see the boot

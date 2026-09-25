@@ -2118,7 +2118,7 @@ mod tests {
 
 		// And a page's own demand signal queues it for the ids about to be
 		// shown — beside the record's other policy rungs. The 1920×1080 probe
-		// keeps all three rungs genuine, distinct builds.
+		// keeps all four rungs genuine, distinct builds.
 		dispatch(paged_msg(&CursorQuery::default()), &db, "john")
 			.unwrap()
 			.unwrap();
@@ -2167,7 +2167,7 @@ mod tests {
 
 		// And a page's own demand signal queues it for the ids about to be shown
 		// — beside the record's other policy rungs (the 1920×1080 probe keeps all
-		// three rungs genuine, distinct builds).
+		// four rungs genuine, distinct builds).
 		dispatch(paged_msg(&CursorQuery::default()), &db, "john")
 			.unwrap()
 			.unwrap();

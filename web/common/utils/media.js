@@ -14,12 +14,15 @@
  * The image widths a `srcset` may offer: the gallery's own `500_2`, the
  * retina grid's `1000_2`, and the image default's `2000_2`.
  *
- * All three are **pre-warmed** — the image policy's own rungs
- * (`slepau/kurji/src/db/mod.rs`'s `INITIAL_VERSIONS`: the tile's `500_2`
- * first, the `1000_2` a retina srcset pick lands on, and `2000_2`, the bare
- * URL's default). A `srcset` built from exactly these therefore offers no
- * candidate that is a cold derive: every rung a browser can pick is one the
- * page's own pre-warm (`socket::prewarm_page`) already queues. Offering
+ * All three are **pre-warmed** — they are the image policy's own rungs
+ * (`slepau/kurji/src/db/mod.rs`'s `INITIAL_VERSIONS`: the tile's `500_2`, the
+ * `1000_2` a retina srcset pick lands on, and `2000_2`, the bare URL's
+ * default; the entry also carries the thumb door's own `125_2`, which leads
+ * it because an attic *cell* asks that one in far greater numbers — 125 is
+ * not a `srcset` candidate, so the ladder below is untouched by it). A
+ * `srcset` built from exactly these therefore offers no candidate that is a
+ * cold derive: every rung a browser can pick is one the page's own pre-warm
+ * (`socket::prewarm_page`) already queues. Offering
  * steps *outside* this set would quietly mint extra ones, the opposite of
  * what the ladder is for.
  *

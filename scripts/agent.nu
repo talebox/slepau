@@ -182,8 +182,8 @@ export def "agent nginx" [] {
 # Non-destructive — the render lands under `.tmp/atlas` — and current →
 # `atlas.md is current`, then `atlas OK`; stale → non-zero with the diff
 # summary. Needs `web/node_modules` (a missing toolchain says so).
-# Deliberately not folded into `agent guards` or `test web`: both must stay
-# fast and cargo/node_modules-free.
+# Deliberately not folded into `agent guards` or `dev web test`: both must
+# stay fast and cargo/node_modules-free.
 export def "agent atlas check" [] {
 	atlas check
 	print "atlas OK"

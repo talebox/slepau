@@ -1060,9 +1060,9 @@ const DIMS = {
  * `Documents/taxes/2019` really does come back as tax paperwork.
  *
  * A label only reaches the vocabulary at confidence ≥ 0.6
- * (`tier2::LABEL_CONFIDENCE`), which is why the low-confidence rows are here
- * on purpose: they exist, they explain themselves, and they put no word in
- * the builder's inventory.
+ * (`LABEL_CONFIDENCE`, `slepau/lanli/src/judge.rs`), which is why the
+ * low-confidence rows are here on purpose: they exist, they explain
+ * themselves, and they put no word in the builder's inventory.
  */
 const PLACARDS = {
 	home: [

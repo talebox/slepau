@@ -250,7 +250,8 @@
 	// inherited from — `finances/receipts` on the folder itself is not
 	// the same statement as the same word three folders above you.
 	const UP_DECAY = 0.85;
-	// 0.6 is the real gate (`tier2::LABEL_CONFIDENCE`), so `likely` is
+	// 0.6 is the real gate (`LABEL_CONFIDENCE`,
+	// `slepau/lanli/src/judge.rs`), so `likely` is
 	// exactly what the index will show you and the other two detents are
 	// the room either side of it.
 	const CHIP_FLOOR = { certain: 0.8, likely: 0.6, maybe: 0.01 };

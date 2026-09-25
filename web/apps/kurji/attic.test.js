@@ -560,6 +560,28 @@ test("Room's attic wing asks through Thumb, and no bare <img> can fail on screen
 	assert.ok(!/src=\{thumb_href/.test(room), "and so is room-held door URL")
 })
 
+test("the field's attic wing asks through the same Thumb, and no bare <img> can fail there", () => {
+	const field = src_of("./Field.svelte")
+	// The one ask path, the same shape Room uses: Near's own box handed to
+	// Thumb — so the door's `202` is a wait the cell already knows how to
+	// wear, never an element's error the browser gets to paint
+	assert.match(field, /<Near let:box>\s*<Thumb \{box\} b3=\{fact\.b3\} \/>\s*<\/Near>/)
+	assert.ok(!/src=\{thumb_href/.test(field), "the door's URL never reaches an element")
+	// The template, not the prose: no bare <img> the browser could paint a
+	// torn-image mark into
+	assert.ok(!/<img/.test(markup_of(field)), "the field's own template mounts no bare <img>")
+	assert.ok(!/thumb_missed/.test(field), "nor the older hide-on-error idiom")
+	// The wait is the cell's existing glyph: the field keeps no state set of
+	// its own (the settled answer is Thumb's module map), paints no word,
+	// and asks for no label
+	assert.match(field, /class="glyph"/)
+	assert.ok(!/no_thumb|thumb_said|on:state=/.test(field), "the session memory is Thumb's")
+	// The ask's rung is what the raw img asked — the cells are 34–46px, so
+	// the measured box lands on the ladder's smallest rung, THUMB_SMALL
+	assert.equal(thumb_max(46, 46, 2), THUMB_SMALL)
+	assert.equal(thumb_max(34, 34, 2), THUMB_SMALL)
+})
+
 test("a grid's placeholder is wordless; the field's is the still glyph", () => {
 	const media = src_of("./Media.svelte")
 	assert.ok(
@@ -571,8 +593,8 @@ test("a grid's placeholder is wordless; the field's is the still glyph", () => {
 	assert.match(media, /:global\(\.field\) \.place\.grid\.sweep::before \{\s*animation: none;/)
 })
 
-test("Thumb and Room still compile", () => {
-	for (const f of ["./Thumb.svelte", "./Room.svelte", "./Near.svelte", "./Media.svelte"]) {
+test("Thumb, Room and the field still compile", () => {
+	for (const f of ["./Thumb.svelte", "./Room.svelte", "./Near.svelte", "./Media.svelte", "./Field.svelte"]) {
 		const { warnings } = compile(src_of(f), { generate: "dom", filename: f })
 		assert.ok(
 			!warnings.some((w) => w.code === "unused-export-let"),

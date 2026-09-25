@@ -924,7 +924,17 @@ pub async fn media_delete(
 		// record's own commit above
 		Some(media) => {
 			let media = Media::from(media);
-			remove_media_files(&db, &media, pool).await?;
+			// The record is durable already; the unlink is a post-commit
+			// step and must not turn a delete that happened into a 500. An
+			// already-absent copy is the outcome anyway (S3's eviction —
+			// `docs/family_services.md`: "a cache miss, not a loss"), and
+			// anything else is the store's to report, in the log.
+			if let Err(e) = remove_media_files(&db, &media, pool).await {
+				log::error!(
+					"Couldn't release the files of deleted record {}: {e}",
+					media.id
+				);
+			}
 			Ok(Json(MediaDeleted {
 				media,
 				removed: true,
@@ -2044,6 +2054,41 @@ mod tests {
 		.await;
 		assert!(deleted.is_ok(), "bob's delete is answered");
 		assert!(!blob.exists(), "nobody holds them now");
+	}
+
+	/// A delete whose bytes the store has already lost answers its delete:
+	/// the record's commit is durable before the unlink runs, so a
+	/// post-commit step must never turn it into a 500. S3's eviction is the
+	/// designed way the store loses a copy a live record names —
+	/// `docs/family_services.md` calls the state "a cache miss, not a
+	/// loss" — and `release_blob`'s unlink then finds nothing.
+	#[tokio::test]
+	async fn a_delete_of_an_already_evicted_blob_is_still_a_delete() {
+		crate::test_env::init();
+		crate::test_env::log_db();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let id = seed(&db, 53, false);
+		let b3 = db.rlock().get(id).unwrap().rlock().meta.b3().unwrap();
+		assert!(blobs::path(&b3).exists(), "the bytes start out here");
+		// The designed absence: the store's copy went while the record stayed
+		fs::remove_file(blobs::path(&b3)).unwrap();
+		assert!(!blobs::path(&b3).exists());
+
+		let (tx, _rx) = tokio::sync::broadcast::channel(4);
+		let deleted = media_delete(
+			Path(id),
+			test_ip(),
+			Extension(user("alice")),
+			State(db.clone()),
+			State(tx),
+			State(None),
+		)
+		.await;
+		assert!(
+			deleted.is_ok(),
+			"the delete happened; it must not answer a server fault"
+		);
+		assert!(db.rlock().get(id).is_none(), "and the record is gone");
 	}
 
 	/// **S2's materialize arm, at the door.** The record names a sealed

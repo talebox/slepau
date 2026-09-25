@@ -1261,9 +1261,16 @@ impl DB {
 		{
 			return Ok(false);
 		}
-		std::fs::remove_file(blobs::path(b3))
-			.map(|_| true)
-			.map_err(|_| DbError::from("File not found"))
+		match std::fs::remove_file(blobs::path(b3)) {
+			Ok(()) => Ok(true),
+			// Already gone is the outcome asked for, not a fault: S3's
+			// eviction and the boot verify both leave the store without a
+			// copy a record still names ([`blobs::verify`]), and
+			// `docs/family_services.md` calls that state "a cache miss,
+			// not a loss".
+			Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+			Err(e) => Err(DbError::from(format!("Couldn't release the blob: {e}"))),
+		}
 	}
 
 	/// May the store's copies of `b3s` go? Answers the subset whose bytes
@@ -4045,9 +4052,10 @@ mod test {
 		assert!(matches!(db.del(id, "alice"), Ok(Some(_))));
 		assert_eq!(db.release_blob(&b3, None), Ok(true), "the last tenant left");
 		assert!(!path.exists());
-		assert!(
-			db.release_blob(&b3, None).is_err(),
-			"nothing there to release is said, not hidden"
+		assert_eq!(
+			db.release_blob(&b3, None),
+			Ok(true),
+			"already gone is the outcome asked for, not a fault"
 		);
 	}
 

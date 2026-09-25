@@ -411,6 +411,15 @@ impl Schema for KurjiSchema {
 	fn rows_empty(rows: &Rows) -> bool { rows.is_empty() }
 
 	fn apply_rows(txn: &WriteTransaction, rows: &Rows) -> Result<(), String> {
+		// The commit-failure seam the R7 door tests arm: a refusal here is
+		// what a full disk gives the spine — the transaction aborts,
+		// `Spine::commit_failures` counts it, the door gets the error.
+		// One-shot and test-only, so production has no seam and pays
+		// nothing (see `db::def::test_counters`).
+		#[cfg(test)]
+		if crate::db::def::test_counters::rows_refused() {
+			return Err("test: the rows write said no".into());
+		}
 		let err = |e: &dyn std::fmt::Display| e.to_string();
 		let mut records = txn.open_table(RECORDS).map_err(|e| err(&e))?;
 		for id in &rows.records_del {
@@ -1684,6 +1693,44 @@ mod test {
 		for path in paths {
 			std::fs::remove_file(path).ok();
 		}
+	}
+
+	/// **A refused record birth is refused out loud** (the hardening plan's
+	/// R7): the spine counts the failure as always, and the acknowledged
+	/// spelling hands the refusal back with memory put back the way disk has
+	/// it — no record in RAM, no ownership, no row on the box.
+	#[test]
+	fn a_refused_add_hands_back_the_refusal() {
+		test_env::init();
+		let dir = tmp("refused_add");
+		let mut db = DB::default();
+		adopt(&mut db, spine_at(&dir));
+		let id: MediaId = 41u64.into();
+		let media = test_media(41, &vec![1u8, 2, 3]);
+
+		// The disk says no on the next row write, the way a full one does
+		crate::db::def::test_counters::refuse_rows();
+		let refused = match db.add_with(media, "anna".into(), true) {
+			Ok(_) => panic!("a refused commit must not be an ack"),
+			Err(e) => e,
+		};
+		assert_eq!(refused.to_string(), crate::db::def::COMMIT_REFUSED);
+		assert_eq!(
+			db.spine().unwrap().commit_failures(),
+			1,
+			"the spine counted the refusal, as it always did"
+		);
+		assert!(db.get(id).is_none(), "memory went back: no record");
+		assert!(!db.is_owner(id, "anna"), "…and no ownership");
+		assert!(
+			db.get_all("anna").is_empty(),
+			"the owner's index is back where disk has it"
+		);
+
+		// The next boot is the other judge: the row never landed
+		drop(db);
+		let reloaded = load(spine_at(&dir));
+		assert!(reloaded.get(id).is_none(), "no row on disk either");
 	}
 
 	/// The date ladder and the public-claim grants ride the spine: the

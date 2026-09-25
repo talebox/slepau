@@ -79,6 +79,20 @@ pub(crate) mod test_counters {
 		/// Planner runs that happened *inside* an eviction pass. The plan's
 		/// P1 gate: this must stay zero.
 		pub(crate) static PLANNER_IN_EVICTION: Cell<usize> = const { Cell::new(0) };
+		/// Every [`super::stamp`] that minted a counter — i.e. every commit
+		/// that carried an op and asked the spine for
+		/// [`common::spine::Spine::next_counter`]. The rows-only commits (the
+		/// hit flusher's every five seconds, the boot backfill) must not move
+		/// it.
+		pub(crate) static COUNTERS: Cell<usize> = const { Cell::new(0) };
+		/// **The commit-failure seam**: while set, the next row write a
+		/// commit asks this schema for is refused, which is the failure a
+		/// full disk gives the spine — same transaction, same abort, same
+		/// [`common::spine::Spine::commit_failures`] bump, same `error!`.
+		/// It is how the R7 door tests watch a door refuse instead of
+		/// acking; one-shot, so a test can't leak a refusal into the next
+		/// commit.
+		pub(crate) static REFUSE_ROWS: Cell<bool> = const { Cell::new(false) };
 	}
 
 	pub(crate) fn get(c: &'static std::thread::LocalKey<Cell<usize>>) -> usize {
@@ -88,6 +102,11 @@ pub(crate) mod test_counters {
 		c.with(|c| c.set(c.get() + n));
 	}
 	pub(crate) fn bump(c: &'static std::thread::LocalKey<Cell<usize>>) { add(c, 1) }
+	/// Arms [`REFUSE_ROWS`] on this thread — the test's half of the seam.
+	pub(crate) fn refuse_rows() { REFUSE_ROWS.with(|c| c.set(true)) }
+	/// Takes the armed refusal, if any: what the schema asks before it
+	/// writes its rows.
+	pub(crate) fn rows_refused() -> bool { REFUSE_ROWS.with(|c| c.replace(false)) }
 }
 
 /// One blob's row in the dedup index: the record a hash lookup answers
@@ -100,6 +119,21 @@ pub(crate) mod test_counters {
 pub(crate) struct Tenancy {
 	pub id: MediaId,
 	pub others: u32,
+}
+
+/// What a record birth or join does when the spine can't land its write.
+///
+/// [`DB::add`]/[`DB::own`] swallow: the spine logged and counted it, and
+/// memory stays ahead of disk, which is the write-through's own rule for
+/// a write nobody's request is waiting on. [`DB::add_with`],
+/// [`DB::add_owner_with`] and the doors they serve refuse: the caller
+/// gets the failure back and memory goes back to what disk says (the
+/// hardening plan's R7). Two spellings of one body, so the dedup join and
+/// the birth can't drift apart.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Commit {
+	Swallow,
+	Acked,
 }
 
 /// One more record for `b3`: the row's record when the blob is new to
@@ -872,7 +906,52 @@ impl DB {
 	/// maintained in one place rather than here and again in the replay.
 	/// What stays here is what a replay must never do — mint a `created`
 	/// stamp, decide the dedup join, write rows, journal.
-	pub fn add(&mut self, mut media: Media, owner: String) -> LockedAtomic<Media> {
+	///
+	/// **This is the swallowing spelling.** A commit the spine can't land
+	/// is logged and counted ([`common::spine::Spine::commit_failures`])
+	/// and memory stays ahead of disk, which is the right trade for a
+	/// corpus builder nobody's request is waiting on: the tests' fixtures
+	/// and any future in-process builder. Every door that acknowledges a
+	/// record takes [`DB::add_with`], whose refusal a person reads (the
+	/// hardening plan's R7).
+	pub fn add(&mut self, media: Media, owner: String) -> LockedAtomic<Media> {
+		self
+			.add_inner(media, owner, Commit::Swallow, false)
+			.expect("a swallowing add never refuses")
+	}
+
+	/// [`DB::add`] with the spine's refusal handed back instead of
+	/// swallowed — the acknowledged spelling, for a record a door is
+	/// about to tell a client is done (the hardening plan's R7). On `Err`
+	/// memory is put back the way disk has it — the record, its hash row
+	/// and its ownership arc all gone — so the person's next read doesn't
+	/// show a record that only ever lived in RAM until the next reboot
+	/// silently undid it.
+	///
+	/// `durable` is the lane's own flag, like [`DB::patch_with`]'s: the
+	/// hand's upload ends its own request and fsyncs (`true`); a batch
+	/// door recording thousands of parts rides the batch lane (`false`)
+	/// and ends with [`DB::try_persist_barrier`], which is where its ack
+	/// waits.
+	pub(crate) fn add_with(
+		&mut self,
+		media: Media,
+		owner: String,
+		durable: bool,
+	) -> Result<LockedAtomic<Media>, DbError> {
+		self.add_inner(media, owner, Commit::Acked, durable)
+	}
+
+	/// The one body behind [`DB::add`] and [`DB::add_with`]: `commit`
+	/// names what happens when the spine can't land the write (see
+	/// [`Commit`]).
+	fn add_inner(
+		&mut self,
+		mut media: Media,
+		owner: String,
+		commit: Commit,
+		durable: bool,
+	) -> Result<LockedAtomic<Media>, DbError> {
 		let is_new = !self.media.contains(media.id);
 		// The insert is the check (MEDIA-1): the doors look the hash up
 		// under a read guard, then land and probe across awaits before they
@@ -885,13 +964,17 @@ impl DB {
 			&& let Some(existing) = self.get_by_hash(&b3)
 		{
 			let existing_id = existing.rlock().id;
-			// An empty name fills from the newcomer, as the doors' fast path does
+			// An empty name fills from the newcomer, as the doors' fast
+			// path does. Best effort on purpose: the fill is a field write
+			// the upload stated, and a refusal here would refuse an upload
+			// whose bytes and record are both fine — the retry re-states
+			// the name, and the door's own fast path does too.
 			if !media.name.is_empty() && existing.rlock().name.is_empty() {
 				self
 					.patch(existing_id, Some(media.name), None, None, &owner)
 					.ok();
 			}
-			return self.own(existing, owner);
+			return self.own_inner(existing, owner, commit, durable);
 		}
 		if !is_new {
 			let Some(held) = self.get(media.id) else {
@@ -900,9 +983,9 @@ impl DB {
 				// copy of a record that exists is the one thing that must
 				// not happen here, so this one goes back unindexed and the
 				// door's own error path takes it.
-				return LockedAtomic::new(RwLock::new(media));
+				return Ok(LockedAtomic::new(RwLock::new(media)));
 			};
-			return self.own(held, owner);
+			return self.own_inner(held, owner, commit, durable);
 		}
 
 		media.created = get_secs();
@@ -925,10 +1008,39 @@ impl DB {
 			if let Some(ts) = taken_ts {
 				rows.taken_put.push((owner.clone(), ts, id));
 			}
-			self.spine_commit(rows, vec![op], &owner, false);
+			self.commit_added(rows, vec![op], &owner, commit, durable, Op::MediaDel { id })?;
 		}
 
-		_media
+		Ok(_media)
+	}
+
+	/// The commit step [`DB::add_inner`] and [`DB::own_inner`] share:
+	/// [`DB::spine_commit`]'s swallow, or the fallible twin with memory put
+	/// back the way disk has it. `undo` is the op that takes the in-memory
+	/// mutation off again — [`Op::MediaDel`] for a birth,
+	/// [`Op::OwnerDel`] for a join.
+	fn commit_added(
+		&mut self,
+		rows: Rows,
+		ops: Vec<Op>,
+		actor: &str,
+		commit: Commit,
+		durable: bool,
+		undo: Op,
+	) -> Result<(), DbError> {
+		match commit {
+			Commit::Swallow => {
+				self.spine_commit(rows, ops, actor, durable);
+				Ok(())
+			},
+			Commit::Acked => match self.commit_acked_with(rows, ops, actor, durable) {
+				Ok(_) => Ok(()),
+				Err(e) => {
+					self.apply(&undo);
+					Err(e)
+				},
+			},
+		}
 	}
 	/// The hand's verb (`docs/kurji.md`: "the record was put there by a
 	/// hand"): sets [`Media::counted`], one of the two facts
@@ -1129,14 +1241,52 @@ impl DB {
 		Some(self.own(media, owner))
 	}
 
+	/// [`DB::add_owner`] with the spine's refusal handed back — the join
+	/// half of [`DB::add_with`], for a door's dedup join. `Ok(None)` is a
+	/// record `add_owner` wouldn't have found either; `Err` is a join disk
+	/// never heard of, and memory goes back the way disk has it (nobody is
+	/// an owner memory alone says they are).
+	pub(crate) fn add_owner_with(
+		&mut self,
+		id: MediaId,
+		owner: String,
+		durable: bool,
+	) -> Result<Option<LockedAtomic<Media>>, DbError> {
+		match self.get(id) {
+			Some(media) => Ok(Some(self.own_inner(
+				media,
+				owner,
+				Commit::Acked,
+				durable,
+			)?)),
+			None => Ok(None),
+		}
+	}
+
 	/// [`DB::add_owner`] with the record already in hand — the half that
 	/// never looks anything up. [`DB::add`]'s dedup join found the record by
 	/// hash and calls straight through, so there is no second lookup to
 	/// miss and nothing to assert about (the hardening plan's R1).
+	///
+	/// The swallowing spelling, like [`DB::add`]; a door that acknowledges
+	/// the join takes [`DB::add_owner_with`].
 	fn own(&mut self, media: LockedAtomic<Media>, owner: String) -> LockedAtomic<Media> {
+		self
+			.own_inner(media, owner, Commit::Swallow, false)
+			.expect("a swallowing own never refuses")
+	}
+
+	/// The one body behind [`DB::own`] and [`DB::add_owner_with`].
+	fn own_inner(
+		&mut self,
+		media: LockedAtomic<Media>,
+		owner: String,
+		commit: Commit,
+		durable: bool,
+	) -> Result<LockedAtomic<Media>, DbError> {
 		let id = media.rlock().id;
 		if self.owns(&owner, id) {
-			return media;
+			return Ok(media);
 		}
 		let taken_ts = media.rlock().taken.map(|t| t.ts);
 		let op = Op::OwnerAdd {
@@ -1149,8 +1299,11 @@ impl DB {
 		if let Some(ts) = taken_ts {
 			rows.taken_put.push((owner.clone(), ts, id));
 		}
-		self.spine_commit(rows, vec![op], &owner, false);
-		media
+		self.commit_added(rows, vec![op], &owner, commit, durable, Op::OwnerDel {
+			id,
+			owner: owner.clone(),
+		})?;
+		Ok(media)
 	}
 	/// Finds media by its full content hash, for upload deduplication.
 	/// Exact by construction since M0b — the key is the whole blake3, so a
@@ -2145,11 +2298,25 @@ impl DB {
 		ops: Vec<Op>,
 		actor: &str,
 	) -> Result<Vec<u64>, DbError> {
+		self.commit_acked_with(rows, ops, actor, true)
+	}
+
+	/// [`DB::commit_acked`] on either lane: `durable` names whether this is
+	/// the commit the door's ack waits on (the hand's upload fsyncs here) or
+	/// the batch lane's, whose ack waits on [`DB::try_persist_barrier`].
+	/// The refusal is the same sentence either way.
+	fn commit_acked_with(
+		&self,
+		rows: Rows,
+		ops: Vec<Op>,
+		actor: &str,
+		durable: bool,
+	) -> Result<Vec<u64>, DbError> {
 		// `Custom` on purpose: this is a 500, not a refusal — we broke, the
 		// person did nothing wrong, and the sentence is what they read
 		// (`DbError::into_response` sends `Custom`'s string as the body).
 		self
-			.try_spine_commit(rows, ops, actor, true)
+			.try_spine_commit(rows, ops, actor, durable)
 			.map_err(|_| DbError::Custom(COMMIT_REFUSED.into()))
 	}
 
@@ -2339,11 +2506,27 @@ impl DB {
 
 	/// One durable, empty commit — a door's end-of-request fsync for the
 	/// batch lane. A no-op without a spine.
-	pub fn persist_barrier(&self) {
+	///
+	/// **The swallowing spelling**, for the callers that are not a door's
+	/// ack: the shutdown save and the budget's own bookkeeping, where a
+	/// lost sync costs a hint and nothing a person was told. A door that
+	/// answers somebody after its barrier wants
+	/// [`DB::try_persist_barrier`].
+	pub fn persist_barrier(&self) { let _ = self.try_persist_barrier(); }
+
+	/// [`DB::persist_barrier`] with the failure handed back — for the doors
+	/// whose batch lane ends in this one fsync (the ingest doors' thousands
+	/// of parts, a claims statement): a refusal here means nothing the lane
+	/// wrote is guaranteed on disk, so the door refuses instead of acking
+	/// over it (the hardening plan's R7).
+	pub(crate) fn try_persist_barrier(&self) -> Result<(), DbError> {
 		#[cfg(test)]
 		test_counters::bump(&test_counters::BARRIERS);
-		if let Some(spine) = &self.spine {
-			spine.barrier();
+		match &self.spine {
+			Some(spine) => spine
+				.try_barrier()
+				.map_err(|_| DbError::Custom(COMMIT_REFUSED.into())),
+			None => Ok(()),
 		}
 	}
 
@@ -2719,6 +2902,15 @@ impl DB {
 /// author the log already holds; a batch numbers its ops consecutively, so
 /// a commit's order inside itself is the order it was made.
 fn stamp(spine: &super::spine::Spine, actor: &str, ops: Vec<Op>) -> Vec<Stamped> {
+	// **An empty batch mints nothing** — no op, no counter, and, the point,
+	// no walk of the op-log for a counter nobody reads. The hit flusher's
+	// rows-only commit ran every five seconds and parsed the whole log
+	// each time; the rows and the barrier are the whole of that write.
+	if ops.is_empty() {
+		return Vec::new();
+	}
+	#[cfg(test)]
+	test_counters::bump(&test_counters::COUNTERS);
 	let mut counter = spine.next_counter(actor);
 	ops
 		.into_iter()
@@ -5864,5 +6056,46 @@ mod test {
 		assert!(db.public_readable(id));
 		db.set_claims(claim("note1"), Default::default());
 		assert!(!db.public_readable(id), "a grant dies with its claim");
+	}
+
+	/// **A rows-only commit mints no counter** — and so never walks the
+	/// op-log for one. The hit flusher's write every five seconds and the
+	/// boot backfill are rows alone; `stamp` must not ask the spine for a
+	/// counter it has no op to spend it on (the fix that took the full-log
+	/// parse out of that path).
+	#[test]
+	fn a_rows_only_commit_mints_no_counter() {
+		test_env::init();
+		let dir = crate::db::fixture::tmp("def", "rows_only");
+		let mut db = crate::db::fixture::adopted(&dir);
+
+		let held = LockedAtomic::new(RwLock::new(test_media(9, &vec![1u8, 2, 3])));
+		let commits = test_counters::get(&test_counters::COMMITS);
+		let counters = test_counters::get(&test_counters::COUNTERS);
+		db.persist_media(&held, false);
+		assert_eq!(
+			test_counters::get(&test_counters::COMMITS),
+			commits + 1,
+			"the rows did commit"
+		);
+		assert_eq!(
+			test_counters::get(&test_counters::COUNTERS),
+			counters,
+			"…but nothing was stamped, so no counter was minted"
+		);
+
+		// A commit that carries an op does mint one — the seam counts real
+		// work, not a call that never happens
+		db.spine_commit(
+			Rows::default(),
+			vec![Op::MediaDel { id: 9u64.into() }],
+			"anna",
+			true,
+		);
+		assert_eq!(
+			test_counters::get(&test_counters::COUNTERS),
+			counters + 1,
+			"one op, one counter"
+		);
 	}
 }

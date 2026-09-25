@@ -314,9 +314,13 @@ async fn record_landed(
 		if !mine {
 			return Ok(Some(SEND_THE_BYTES));
 		}
-		let joined = db
-			.id_by_hash(&b3)
-			.and_then(|id| {
+		// The join and the birth are the batch lane's, but they are not
+		// swallowed: a commit that can't land refuses the call, and the
+		// door's closing barrier is the other half (R7). A refusal here
+		// aborts the whole batch — the caller re-sends, and every part is
+		// idempotent by content address.
+		let joined = match db.id_by_hash(&b3) {
+			Some(id) => {
 				if !filename.is_empty() && db.get(id).is_some_and(|m| m.rlock().name.is_empty()) {
 					// Through `DB::patch`, so the spine and the journal see it too
 					// — and non-durably: this door's promise is thousands of parts
@@ -326,9 +330,12 @@ async fn record_landed(
 					db.patch_with(id, Some(filename.clone()), None, None, false, user)
 						.ok();
 				}
-				db.add_owner(id, user.to_string())
-			})
-			.is_some();
+				db.add_owner_with(id, user.to_string(), false)
+					.map_err(|_| crate::db::commit_refused())?
+					.is_some()
+			},
+			None => false,
+		};
 		let recorded = joined
 			|| match meta {
 				// The store has them — this door's own land, settled, or a
@@ -338,7 +345,7 @@ async fn record_landed(
 						if let Some(address) = pool {
 							meta.set_pool(address);
 						}
-						db.add(
+						db.add_with(
 							Media {
 								id,
 								name: filename,
@@ -348,7 +355,9 @@ async fn record_landed(
 								..Default::default()
 							},
 							user.to_string(),
-						);
+							false,
+						)
+						.map_err(|_| crate::db::commit_refused())?;
 						true
 					},
 					Err(e) => {
@@ -744,8 +753,11 @@ pub async fn blobs(
 
 	// The batch lane's promise: thousands of parts, one round of fsyncs and
 	// one commit — durable before the answer says "landed" — and a nudge so
-	// the debounced seal follows in seconds
-	db.rlock().persist_barrier();
+	// the debounced seal follows in seconds. The barrier is the ack's own
+	// half, so its failure refuses the call (R7).
+	db.rlock()
+		.try_persist_barrier()
+		.map_err(|_| crate::db::commit_refused())?;
 	crate::serve::conf().notify_saved();
 
 	// One row per call — a batch can be thousands of parts; the id column
@@ -933,7 +945,9 @@ pub async fn blob_slice(
 		if let Some(why) = why {
 			return answer(StatusCode::OK, false, 0, Some(why.into()));
 		}
-		db.rlock().persist_barrier();
+		db.rlock()
+			.try_persist_barrier()
+			.map_err(|_| crate::db::commit_refused())?;
 		crate::serve::conf().notify_saved();
 		return answer(StatusCode::OK, true, slice.size, None);
 	}
@@ -1136,7 +1150,9 @@ pub async fn blob_slice(
 			log::warn!("The claim hop went down: {e}");
 		}
 	}
-	db.rlock().persist_barrier();
+	db.rlock()
+		.try_persist_barrier()
+		.map_err(|_| crate::db::commit_refused())?;
 	crate::serve::conf().notify_saved();
 	log_actor_id_bytes("media_ingest_blob", ip.0, &user_claims.user, 1, slice.size);
 	crate::db::probe::nudge();

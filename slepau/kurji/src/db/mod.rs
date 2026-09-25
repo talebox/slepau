@@ -511,8 +511,14 @@ impl Media {
 }
 
 lazy_static! {
-	/// What every upload pre-warms, keyed by mime-prefix criteria — executed
-	/// per media by `_tick`; `tick_all()` ticks all media at every load.
+	/// What every page and every drop pre-warms, keyed by mime-prefix
+	/// criteria — executed per media by the doors' own demand signal
+	/// ([`crate::socket::prewarm_page`]: a page about to render, or a drop
+	/// that just landed), never at birth and never at boot (`docs/kurji.md`,
+	/// seam 1). The same table is what the cache's eviction pass reads for a
+	/// record's protected keys ([`DB::protected_keys`]): a rung named here is
+	/// exempt, because dropping one just means rebuilding it on the very next
+	/// view of that media, forever.
 	///
 	/// Policy, not data: it lives in code and ships with the binary, because
 	/// the frontend's `IMAGE_LADDER` is its compile-time mirror and a savefile
@@ -522,16 +528,25 @@ lazy_static! {
 	/// ever costs the builds that are genuinely missing.
 	pub(crate) static ref INITIAL_VERSIONS: HashMap<TaskCriteria, Vec<TaskQuery>> =
 		serde_json::from_value(json!({
-			// The tile's own rung first, because every picture's tile asks it
-			// (`web/common/utils/media.js`'s `poster_q`) and a page's
-			// pre-warm queues in list order: without it every image's first
-			// look was a cold derive, one cell at a time down the scroll,
-			// with a sibling rung standing in until it landed. Then the
-			// middle rung a retina grid cell picks when its need passes the
-			// 500 — without it the browser's only honest choice was 2000²,
-			// 4× the pixels, for every such cell on every phone — and the
-			// stage's key, also the bare-URL default.
+			// The thumb door's own small rung first (`attic::THUMB_SMALL`,
+			// `max=125`): a picture the counter doesn't hold is a field cell
+			// whose picture *is* `GET /blob/{b3}/thumb?max=125`
+			// (`Field.svelte`'s attic wing, `Attic.svelte`'s rows, the tree's
+			// minis), the hottest key in a library that grew by ingest — and
+			// a page's pre-warm queues in list order, so it lands first. Then
+			// the tile's own rung, because every picture's tile asks it
+			// (`web/common/utils/media.js`'s `poster_q`) — without it every
+			// image's first *counter* look was a cold derive, one cell at a
+			// time down the scroll, with a sibling rung standing in until it
+			// landed — then the middle rung a retina grid cell picks when its
+			// need passes the 500 (without it the browser's only honest
+			// choice was 2000², 4× the pixels, for every such cell on every
+			// phone), and the stage's key, also the bare-URL default. Before
+			// the 125 was a policy rung, every attic cell of a library that
+			// grew by ingest paid a cold derive the first time anything
+			// looked at it, and the rung it built was evictable besides.
 			"image": [
+				{"version": "type=image/webp&max=125_2"},
 				{"version": "type=image/webp&max=500_2"},
 				{"version": "type=image/webp&max=1000_2"},
 				{"version": "type=image/webp&max=2000_2"}
@@ -545,6 +560,11 @@ lazy_static! {
 				// The plain `500_2` is deliberately *not* here: nothing asks
 				// for it, and a black tile is not an answer.
 				{"version": "type=image/webp&max=500_2&ss=1"},
+				// …and the thumb door's own small rung (`attic::thumb_version`,
+				// `THUMB_SMALL`): the `ss=1` frame a dense cell asks for a
+				// video, the video half of the image entry's 125 above — the
+				// other rung a *cell* asks, before the stage's own looks.
+				{"version": "type=image/webp&max=125_2&ss=1"},
 				// …and the stage's: the same frame with room for a player
 				{"version": "type=image/webp&max=1000_2&ss=1"},
 				{"version": "type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k"}
@@ -554,7 +574,10 @@ lazy_static! {
 			// that exact key is what gets pre-warmed: an audio waveform, and a pdf's
 			// first page (browsers render the pdf itself natively, so there's
 			// nothing else worth building). A picture's own tiles ask the same key;
-			// its entry above carries it beside the rungs it already had.
+			// its entry above carries it beside the rungs it already had. Neither
+			// kind has a *thumb* — `attic::thumb_version` answers `None` for both
+			// (a waveform and a first page stay glyphs in the attic), so the thumb
+			// door's own 125 is deliberately absent here.
 			"audio": [{"version": "type=image/webp&max=500_2"}],
 			"application/pdf": [{"version": "type=image/webp&max=500_2"}]
 		}))

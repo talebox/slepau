@@ -3175,7 +3175,8 @@ mod tests {
 
 		// One ask — a view rendering a page, or a mount faulting in — mints
 		// exactly what was asked for: the picture's own three policy
-		// versions ([`INITIAL_VERSIONS`]'s "image" entry), nothing about
+		// versions ([`INITIAL_VERSIONS`]'s "image" entry, the thumb door's
+		// own small rung among them), nothing about
 		// the other nineteen home files or the gallery photo
 		let (asked_hex, _) = home.last().unwrap();
 		let asked_id = db
@@ -3190,7 +3191,7 @@ mod tests {
 		crate::socket::prewarm_page(&db, &[asked_id]);
 		assert_eq!(
 			db.rlock().tasks_len(),
-			3,
+			4,
 			"exactly this record's own policy versions, nothing else"
 		);
 	}

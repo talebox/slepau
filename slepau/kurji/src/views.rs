@@ -951,17 +951,27 @@ pub struct FactsMineQuery {
 /// the asker owns, off one shared pass, and the client keeps what page one
 /// said. An old box's answer simply has no `runs` key and an old client
 /// cannot notice it.
+///
+/// **The page's own demand signal** rides it too, and is not in the body:
+/// the field draws a cell per row, and a cell the counter doesn't hold asks
+/// this box's thumb door for that row's bytes (`Field.svelte`'s attic wing
+/// — `attic::prewarm_thumbs`, the door's own rung, the pre-warm's lane).
+/// It runs per page on the ids about to render, so a page of a hundred
+/// cells is a hundred rungs queued — never a whole-library sweep, and never
+/// a build the page didn't name.
 pub async fn facts_mine(
 	Query(query): Query<FactsMineQuery>,
 	State(db): State<LockedAtomic<DB>>,
 	Extension(user): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, Response> {
 	let limit = query.limit.unwrap_or(MAX_PAGE);
-	Ok(Json(db.rlock().facts_mine_page(
-		&user.user,
-		query.after,
-		limit,
-	)))
+	let page = db.rlock().facts_mine_page(&user.user, query.after, limit);
+	// Read first, then the queue: the page's records with the read guard
+	// scoped to the walk, and the writer's side taken only if something is
+	// genuinely missing ([`prewarm_thumbs`]'s own discipline).
+	let ids: Vec<MediaId> = page.rows.iter().map(|row| row.id).collect();
+	crate::attic::prewarm_thumbs(&db, &ids);
+	Ok(Json(page))
 }
 
 /// `GET /kurji/ingest/runs` — the asker's runs, and nothing else
@@ -1022,7 +1032,11 @@ mod tests {
 	use tower::ServiceExt;
 
 	use super::*;
-	use crate::db::views::{Filter, NameScheme, Shape};
+	use crate::db::{
+		probe::SourceKind,
+		version::{VersionReference, VersionString},
+		views::{Filter, NameScheme, Shape},
+	};
 
 	fn user(name: &str) -> UserClaims {
 		UserClaims {
@@ -2772,6 +2786,91 @@ mod tests {
 		)
 		.await;
 		assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+	}
+
+	/// **The field's door is a demand signal too.** `facts/mine` is the snapshot
+	/// the room's engine renders its cells from (`docs/room.md` §2), and a cell
+	/// the counter doesn't hold is a picture asked of the thumb door by content
+	/// hash at `THUMB_SMALL` (`Field.svelte`'s attic wing). So the page queues
+	/// that rung for the ids it is about to render — `attic::prewarm_thumbs`,
+	/// the door's own key and the pre-warm's lane — and only for the rows whose
+	/// kind the door serves: a song or a paper keeps its glyph, and a rung that
+	/// is already built is not work.
+	#[tokio::test]
+	async fn facts_mine_prewarms_the_thumb_rung_its_attic_cells_ask() {
+		use crate::db::Media;
+
+		let db = test_db();
+		// Four rows, one per shape the field draws a cell for: a picture (warm
+		// below), a clip, and the two kinds the thumb door has no thumb of
+		// (`attic::thumb_version` answers `None` for both).
+		let row = |id: u64, mime: &str| {
+			let media = Media {
+				id: id.into(),
+				name: "cell".into(),
+				meta: crate::db::meta::FileMeta::from(&vec![id as u8]),
+				..Default::default()
+			};
+			let locked = db.wlock().add(media, "john".into());
+			locked.wlock().meta._type = mime.into();
+		};
+		row(9_401, "image/png");
+		row(9_402, "video/mp4");
+		row(9_403, "audio/mpeg");
+		row(9_404, "application/pdf");
+
+		let page = |limit: usize| {
+			let db = db.clone();
+			async move {
+				facts_mine(
+					Query(FactsMineQuery {
+						after: None,
+						limit: Some(limit),
+					}),
+					State(db),
+					Extension(user("john")),
+				)
+				.await
+				.map(IntoResponse::into_response)
+				.unwrap();
+			}
+		};
+
+		// The keys are the door's own (`attic::thumb_version` at its
+		// `THUMB_SMALL`) — the page queues them for the rows about to render,
+		// and nothing for the kinds that keep their glyph.
+		let keys = [
+			VersionString::from("type=image/webp&max=125_2"),
+			VersionString::from("type=image/webp&max=125_2&ss=1"),
+		];
+		assert_eq!(
+			crate::attic::thumb_version(SourceKind::Raster, Some(crate::attic::THUMB_SMALL)),
+			Some(keys[0].clone()),
+			"the picture's ask is the door's own rung"
+		);
+		page(10).await;
+		assert_eq!(
+			db.rlock().tasks_len(),
+			2,
+			"the two rows with a thumb queued (the picture's 125, the clip's \
+			 125&ss=1) — a waveform and a first page stay glyphs"
+		);
+
+		// Built, one at a time: the same page queues nothing more — the read
+		// pass finds no work, so the writer's side is never taken
+		// (`prewarm_thumbs`'s discipline, `socket::prewarm_page`'s own).
+		for (id, key) in [(9_401u64, &keys[0]), (9_402, &keys[1])] {
+			let path = VersionReference::from((id.into(), key.clone())).path_out();
+			std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+			std::fs::write(&path, b"artifact").unwrap();
+			page(10).await;
+			assert_eq!(
+				db.rlock().tasks_len(),
+				2,
+				"an already-built rung queues nothing: the same two tasks, no more"
+			);
+			std::fs::remove_file(path).ok();
+		}
 	}
 
 	/// `GET /ingest/runs`: the runs door (`docs/ingest_status.md` §6) — the

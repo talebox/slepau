@@ -149,7 +149,9 @@ warms it, the gallery shows it, `shared` becomes possible. Zero bytes
 move. The cross-service promotion machinery of the sorcu draft
 evaporates — this was the decisive elegance.
 
-What the attic wing refuses, by design: no pre-warm, no public tier,
+What the attic wing refuses, by design: no pre-warm of its own — an ingest
+mints nothing, and the only rungs its records ever get are the ones a page
+about to render them asks for (`docs/kurji.md` seam 1) — no public tier,
 no deletion by inference — "garbage" is a demotion from views, never a
 byte operation; the only skips happen at ingest, by rule, with a
 receipt.

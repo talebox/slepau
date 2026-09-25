@@ -5213,8 +5213,10 @@ mod test {
 	#[test]
 	fn tick_resolves_built_artifacts() {
 		test_env::init();
-		// Every rung the image pre-warm asks for, already on disk
+		// Every rung the image pre-warm asks for, already on disk — the thumb
+		// door's own 125 among them
 		let paths = [
+			"max=125_2&type=image/webp",
 			"max=500_2&type=image/webp",
 			"max=1000_2&type=image/webp",
 			"max=2000_2&type=image/webp",

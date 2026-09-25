@@ -1286,6 +1286,12 @@ both in `slepau/lanli/src/pass.rs`:
    request, pre-warm what views render or a drop brings, probe budgeted
    attention-first). Gate: a whole-home ingest leaves the gallery view
    identical and mints zero thumbs until a view or mount asks.
+   **Amended 2026-09-25 — a page of facts is an ask.** `GET /facts/mine`'
+   rows are the field's cells (`docs/room.md` §2), so the snapshot door
+   queues the thumb door's own small rung for the ids it is about to render
+   (`attic::prewarm_thumbs`, background priority, only what is genuinely
+   missing) — a page's demand signal, bounded by the page, never a sweep of
+   the attic. Nothing on the ingest side moves.
    **Amended 2026-09-22 — a drop is its own demand signal.** `media_post`
    queues the record's own policy rungs (`INITIAL_VERSIONS`) the moment
    the file lands, through the same one door the pages use

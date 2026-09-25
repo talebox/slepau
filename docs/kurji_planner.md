@@ -856,9 +856,16 @@ candidate a DPR-2 grid cell actually picks — without it the browser's only
 honest choice ≥ its need was the 2000² artifact, 4× the pixels, for every cell
 on every phone) **and — since 2026-09-25 — the tile's own `500_2`**, the key
 every picture's tile asks (`poster_q`; before it, a fresh image's first look
-was a cold derive per cell, with a sibling rung standing in meanwhile); video
-poster `type=image/webp&max=1000_2` (+`ss=1` in P4) + video default, and —
-since 2026-09-22 — the gallery's own rung for a video,
+was a cold derive per cell, with a sibling rung standing in meanwhile) **and
+the thumb door's own small rung** (`attic::THUMB_SMALL`, `max=125_2`, and
+`max=125_2&ss=1` for a video): the key a *field cell* asks, by content hash,
+for a picture the counter doesn't hold (`GET /blob/{b3}/thumb?max=125`,
+`Field.svelte`'s attic wing). Before it was a policy rung, every attic cell of
+a library that grew by ingest paid a cold derive the first time anything
+looked at the grid, and the rung it built was evictable besides: a key no
+record's policy names is the first thing the cache's LRU takes. Video poster
+`type=image/webp&max=1000_2` (+`ss=1` in P4) + video default, and — since
+2026-09-22 — the gallery's own rung for a video,
 `type=image/webp&max=500_2&ss=1`: a tile is not a stage (500 is the rung the
 gallery asks, and the attic door's own video thumb key), and the `ss=1` is what
 keeps the tile from being a plain, routinely-black frame 0. Normalization makes
@@ -882,13 +889,27 @@ missing), so the tile a freshly dropped file becomes paints from a
 pre-warmed rung instead of waiting out a cold derive. Birth, boot,
 promotion and the whole-home ingest still mint nothing on their own.
 
+*(2026-09-25)* — and the **facts door** is one too: `GET /facts/mine` is the
+room's snapshot (`docs/room.md` §2), one row per cell the field draws, and a
+row the counter doesn't hold is the thumb door's own client. So the page
+queues the small rung for the ids it is about to render
+(`attic::prewarm_thumbs` — the door's key, the pre-warm's lane, priority `0`)
+instead of leaving each cell to a cold ask. It is the *page's* pre-warm and
+never a sweep: a page of a hundred rows queues a hundred rungs, and one whose
+rungs are all built takes no write lock at all. The whole-home ingest is
+still silent — this is the ask a rendered page already is.
+
 *(P5)* Kinds with no viewing default of their own still appear in the gallery,
 which asks **every** media for its poster rung — so `type=image/webp&max=500_2`
 is what gets pre-warmed for audio (waveform) and pdf (first page) — and, since
 2026-09-25, for a picture's own tiles (its entry above gained the same key) —
 and *(2026-09-22)* for a video that same rung's `ss=1` frame, because a video's
 plain frame 0 is routinely black: the gallery's ask is per kind
-(`poster_q`), and the table pre-warms exactly what it asks.
+(`poster_q`), and the table pre-warms exactly what it asks. Neither an audio
+nor a pdf has a *thumb* — `attic::thumb_version` answers `None` for both (a
+waveform and a first page stay glyphs in the attic) — so the thumb door's own
+`125` is deliberately absent from their entries and a facts page queues
+nothing for them.
 Matching the gallery's key rather than inventing a poster size is the entire
 reason those uploads become first-class gallery items with **zero frontend
 change**: a pdf and an mp3 used to render as a broken `<img>` with a retry
@@ -908,8 +929,10 @@ ships in the same binary as the backend and the savefile copy was the one
 thing that could (and did) make them disagree. They're `lazy_static`s in
 `db/mod.rs` now; the spine drops its stale rows at the next load. Every
 deployment tracks the shipped defaults: a retune converges existing libraries
-at the next boot (`tick_all` queues only what's missing — niced, low-priority,
-once). Old cached artifacts stay valid either way — the ½-floor serves legacy
+on their next page (`socket::prewarm_page` queues only what's missing —
+background priority, once per record; a birth, a boot and an ingest mint
+nothing since 2026-09-08, no `tick_all` since then either). Old cached
+artifacts stay valid either way — the ½-floor serves legacy
 `1600_2` artifacts for new `2000_2` bounds instead of stampede-rebuilding.
 One residual, named (2026-09-07): `allow_public_post` (a setting) and the
 public-claim grants `public_sources` (journaled like claims) still ride the
@@ -1038,8 +1061,11 @@ pre-warm queued `2000_2` and `1000_2` while the *tile* asks `500_2`
 always paid a cold `NeedsBuild` — the video's policy gained its tile rung
 on 2026-09-22 (see "Defaults, retuned") and the image's followed on
 2026-09-25, so the `srcset` bullet under Gotchas and the table agree now.
-And a drop decodes its source once per rung, where the probe's decode is
-thrown away — still open.
+The thumb door's own `125_2` — the rung an off-counter cell asks — joined
+the same day, first in the entry, beside the facts door's own pre-warm
+(`attic::prewarm_thumbs`), so an attic cell is warm before the grid mounts
+too. And a drop decodes its source once per rung, where the probe's decode
+is thrown away — still open.
 
 ## File types: extractor registry + capability check *(P5, as built)*
 
@@ -1324,9 +1350,12 @@ dismissed. What we skip, and what would change our mind:
   encoder downscales as a backstop; never hand libwebp a raw decode.
 - **Cache headers are safe**: responses cache for a year, but version URLs
   are content-hashed (`hash(id:version)`) — any param change is a new URL.
-- **`tick_all()` runs at every load** and clears the queue — initial
-  versions re-queue at boot until built; combined with boot error-clearing
-  this is the retry mechanism (bounded: once per boot).
+- **There is no `tick_all`** (the pass went demand-driven on 2026-09-08,
+  "Pre-warm turned demand-driven" above): a boot clears recorded failures
+  and heals bad probes, and the next page's own pre-warm
+  (`socket::prewarm_page`) re-queues what is genuinely missing — the retry
+  is the page's ask, bounded by what it requests, and never a sweep of the
+  corpus.
 - **ffmpeg default stream selection** (best-v + best-a) is intentional —
   `-map 0` would drag `tmcd`/`gpmd` data streams into mp4 muxing failures.
 - **Failed probes record an empty `Probe` (kind Unknown)** — see the boot

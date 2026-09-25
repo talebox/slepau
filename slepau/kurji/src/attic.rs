@@ -35,7 +35,11 @@
 //!   and answered `202 + Retry-After` — a cell never holds a connection
 //!   for its build. Same gate as the blob door. `max` is roughly how wide
 //!   the look should be, for a grid that paints its thumbs tiny. See
-//!   [`thumb`] and [`thumb_version`].
+//!   [`thumb`] and [`thumb_version`]. A page of *facts* — the room's
+//!   field, whose cells are this door's clients — queues the smallest
+//!   rung for the ids it is about to render before the grid asks
+//!   ([`prewarm_thumbs`]), so the common look is warm rather than a cold
+//!   derive per cell.
 //!
 //! Shaped for a FUSE client on purpose: a listing row carries everything
 //! `readdir` *and* the `stat`s behind it need, so a file manager opening
@@ -62,7 +66,7 @@ use tokio_util::io::ReaderStream;
 
 use crate::{
 	db::{
-		DB, MediaId, blobs as store,
+		DB, Media, MediaId, blobs as store,
 		meta::BlobHash,
 		plan,
 		probe::SourceKind,
@@ -685,6 +689,16 @@ pub(crate) fn thumb_version(kind: SourceKind, max: Option<u32>) -> Option<Versio
 /// gallery's key, which is what this door always answered.
 const THUMB_MAX: u32 = 500;
 
+/// The bottom rung of the ladder, and the one a dense cell asks —
+/// `web/apps/kurji/attic.js`'s `THUMB_SMALL`, mirrored: the field's 34–46px
+/// cells (`Field.svelte`), the attic's own rows (`Attic.svelte`) and the
+/// tree's minis ask `thumb?max=125`. Named here because the pre-warm names
+/// it too — the facts door queues it for the ids a page is about to render
+/// ([`prewarm_thumbs`]) and the policy carries it as a rung of its own
+/// (`db::INITIAL_VERSIONS`), so the cell's ask is warm rather than a cold
+/// derive the first time anything looks at the cell.
+pub(crate) const THUMB_SMALL: u32 = 125;
+
 /// The ladder rung an ask's `max` lands on, in pixels — snapped *down* to
 /// the planner's own ladder ([`plan::rung_at_most`]) and never above the
 /// door's default, so an ask can't be talked into minting a key nothing
@@ -692,6 +706,70 @@ const THUMB_MAX: u32 = 500;
 /// did.
 fn thumb_rung(max: Option<u32>) -> usize {
 	plan::rung_at_most(max.unwrap_or(THUMB_MAX).min(THUMB_MAX) as usize)
+}
+
+/// What kind of source these bytes are — the probe's verdict when the sweep
+/// has been by, the mime otherwise. The door's own decision ([`thumb`]),
+/// shared with the pre-warm so the two can't disagree about whether a thumb
+/// exists at all.
+fn kind_of(media: &Media) -> SourceKind {
+	media
+		.meta
+		.probe
+		.as_ref()
+		.map(|p| p.kind)
+		.unwrap_or_else(|| SourceKind::from_mime(&media.meta._type))
+}
+
+/// Queue the smallest rung for the ids a page is about to render — this
+/// door's own pre-warm, and the one door that sends it is the facts door
+/// ([`crate::views::facts_mine`]): the room's snapshot is the field's every
+/// cell, and a cell the counter doesn't hold is a picture asked of this
+/// door, by content hash, at [`THUMB_SMALL`] (`web/apps/kurji/Field.svelte`).
+///
+/// **On demand is not a tick.** The page answer is the demand signal, the ids
+/// are the ones about to be on screen, and the key is the door's own
+/// ([`thumb_version`] at [`THUMB_SMALL`]) — the very ask the cell is about to
+/// make, so the two can't drift. Nothing is built here: a reference enters
+/// the queue only where the planner says the artifact is missing, and at the
+/// pre-warm's own priority (priority `0` — nobody is waiting; the cell's own
+/// ask merges into that task and promotes it, [`DB::queue`]). A page whose
+/// rungs are all built takes no write lock at all
+/// ([`crate::socket::prewarm_page`]'s discipline, and its test).
+///
+/// A record with no thumb for its kind (audio, a document — [`thumb_version`]
+/// answers `None`) and one whose bytes no hash names (the door's URL is
+/// `/blob/{b3}/thumb`, and a cell hides itself without a `b3`) are skipped
+/// rather than queued: neither would ever be asked for.
+pub(crate) fn prewarm_thumbs(db: &LockedAtomic<DB>, ids: &[MediaId]) {
+	let mut queue: Vec<VersionReference> = Vec::new();
+	{
+		let db = db.rlock();
+		for id in ids {
+			// Which rung applies is decided up front, with the record's own
+			// read guard scoped to that decision.
+			let wanted = db.get(*id).and_then(|media| {
+				let m = media.rlock();
+				m.meta
+					.b3()
+					.and_then(|_| thumb_version(kind_of(&m), Some(THUMB_SMALL)))
+			});
+			let Some(version) = wanted else { continue };
+			// Not readily servable, so this is the reference to build — the
+			// planner's own, never the asker's string, since a request
+			// normalizes into the key the artifact lands under.
+			if let VersionPath::Queue(_ref) = db.version_path((*id, version).into()) {
+				queue.push(_ref);
+			}
+		}
+	}
+	if queue.is_empty() {
+		return;
+	}
+	let mut db = db.wlock();
+	for _ref in queue {
+		db.queue_build(0, _ref);
+	}
 }
 
 #[derive(Deserialize, Default)]
@@ -722,14 +800,16 @@ fn no_thumb() -> Response {
 /// regenerable, and — like everything on a `kept` record — invisible to
 /// the quota.
 ///
-/// On demand is not a tick: nothing here pre-warms and the record enters
-/// no background queue — the one build queued is the one this request
-/// asked for, at a viewer's priority, through the service's wake channel
-/// so a browsed dir warms what it shows now rather than at the next
-/// poll. Bursts stay polite by the service's own discipline: the queue
-/// merges same asks and only what fits the cpu budget runs at once. If
-/// the asker hangs up mid-build, the build still finishes and caches —
-/// the next visitor gets it free.
+/// On demand is not a tick: the door itself pre-warms nothing and the
+/// record enters no background queue from an ask — the one build queued is
+/// the one this request asked for, at a viewer's priority, through the
+/// service's wake channel so a browsed dir warms what it shows now rather
+/// than at the next poll. (The *door's* rung does get pre-warmed, but by the
+/// page that is about to show the cells — [`prewarm_thumbs`], sent by the
+/// facts door — never by this one.) Bursts stay polite by the service's own
+/// discipline: the queue merges same asks and only what fits the cpu budget
+/// runs at once. If the asker hangs up mid-build, the build still finishes
+/// and caches — the next visitor gets it free.
 ///
 /// The ask itself never holds: a grid cell is one of hundreds on the same
 /// six connections, so *every* cold look — the door's own 500 default
@@ -764,18 +844,14 @@ pub async fn thumb(
 	};
 
 	// What the file is decides whether a thumb even exists: the probe when
-	// the sweep has been by, the mime otherwise
+	// the sweep has been by, the mime otherwise ([`kind_of`], the pre-warm's
+	// rule too)
 	let kind = {
 		let db = db.rlock();
 		let Some(media) = db.get(media_id) else {
 			return Err(nothing());
 		};
-		let m = media.rlock();
-		m.meta
-			.probe
-			.as_ref()
-			.map(|p| p.kind)
-			.unwrap_or_else(|| SourceKind::from_mime(&m.meta._type))
+		kind_of(&media.rlock())
 	};
 	let Some(version) = thumb_version(kind, query.max) else {
 		return Ok(no_thumb());
@@ -1597,6 +1673,96 @@ mod tests {
 		);
 		// And a kind with no picture still has none
 		assert_eq!(thumb_version(Audio, Some(128)), None);
+	}
+
+	/// **The door's own pre-warm, in one pass** — the rung a dense cell asks,
+	/// queued for the ids a page is about to render (`prewarm_thumbs`, sent by
+	/// the facts door: the field draws a cell per row, and a cell the counter
+	/// doesn't hold is this door's own client).
+	///
+	/// Three cases, and the two *absences* are the point: a kind the door has
+	/// no thumb of answers `None` (`thumb_version`) and a record no hash names
+	/// has no URL to be asked at, so neither may queue anything; and a rung
+	/// that is already built is not work — the page's own read pass finds it.
+	/// The second pre-warm below is the warm case, and it is the one the write
+	/// lock's discipline rests on (`socket::prewarm_page`'s own test).
+	#[test]
+	fn a_page_prewarms_the_small_rung_its_cells_ask() {
+		use crate::db::meta::FileMeta;
+
+		let db = new_db();
+		// A picture with real bytes behind it, and a record per kind a page
+		// of facts can hold. `ingested` reads the mime off the bytes, so a
+		// clip, a song and a paper state theirs.
+		let picture = ingested(&db, "anna", &noisy_png(800, 600));
+		let clipper = |bytes: &[u8], mime: &str| {
+			// The store's own guard first: `ingested` lands bytes under the
+			// global write lock, and `RwLock` is not reentrant.
+			let b3 = ingested(&db, "anna", bytes);
+			let id = db.rlock().get_by_hash(&b3).unwrap().rlock().id;
+			db.rlock().get(id).unwrap().wlock().meta._type = mime.into();
+			id
+		};
+		let clip = clipper(b"a clip's bytes", "video/mp4");
+		let song = clipper(b"a song's bytes", "audio/mpeg");
+		let paper = clipper(b"a paper's bytes", "application/pdf");
+		let picture = db.rlock().get_by_hash(&picture).unwrap().rlock().id;
+		// No blob hash: the door is reached by one (`/blob/{b3}/thumb`), so
+		// no cell can ask for these bytes at all.
+		let unhashed = {
+			let mut meta = FileMeta::default();
+			meta._type = "image/png".into();
+			db.wlock()
+				.add(
+					Media {
+						id: 9_311u64.into(),
+						meta,
+						..Default::default()
+					},
+					"anna".into(),
+				)
+				.rlock()
+				.id
+		};
+
+		prewarm_thumbs(&db, &[picture, clip, song, paper, unhashed]);
+		assert_eq!(
+			db.rlock().tasks_len(),
+			2,
+			"the picture's 125 and the clip's 125&ss=1 — the door's own rung, \
+			 and nothing else (a song and a paper have no thumb, and nothing \
+			 can ask for a record with no hash)"
+		);
+
+		// Built, for real: a page whose cells are all warm queues nothing at
+		// all — the read pass finds no work, so the writer's side is never
+		// taken.
+		let built: Vec<std::path::PathBuf> = [picture, clip]
+			.into_iter()
+			.map(|id| {
+				let version = thumb_version(
+					kind_of(&db.rlock().get(id).unwrap().rlock()),
+					Some(THUMB_SMALL),
+				)
+				.unwrap();
+				let path = VersionReference::from((id, version)).path_out();
+				fs::create_dir_all(path.parent().unwrap()).unwrap();
+				fs::write(&path, b"artifact").unwrap();
+				path
+			})
+			.collect();
+		prewarm_thumbs(&db, &[picture, clip, song, paper]);
+		assert_eq!(
+			db.rlock().tasks_len(),
+			2,
+			"an already-built rung queues nothing: the same two tasks, no more"
+		);
+
+		// Only the artifacts this test made: the cache folder is shared with
+		// every other test in the process (see `test_env::init`).
+		for path in built {
+			fs::remove_file(path).ok();
+		}
 	}
 
 	/// The dense grids' own look, end to end: its own rung, a fraction of

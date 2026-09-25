@@ -2542,8 +2542,9 @@ mod tests {
 	}
 
 	/// A drop is a person's act, and the tile it becomes asks this record's own
-	/// policy rungs (`INITIAL_VERSIONS`: for an image, the tile's `…&max=500_2`,
-	/// the retina srcset's `…&max=1000_2` and the stage's
+	/// policy rungs (`INITIAL_VERSIONS`: for an image, the thumb door's own
+	/// `type=image/webp&max=125_2` — what an attic cell asks — beside the tile's
+	/// `…&max=500_2`, the retina srcset's `…&max=1000_2` and the stage's
 	/// `type=image/webp&max=2000_2`) — so the drop door queues exactly those, at
 	/// background priority, instead of making the fresh tile wait out a cold
 	/// derive. Bulk ingest still mints nothing on its own (`docs/kurji.md`,
@@ -2579,8 +2580,8 @@ mod tests {
 		assert!(posted.is_ok(), "the upload should be accepted");
 		assert_eq!(
 			db.rlock().tasks_len(),
-			3,
-			"the image policy's own three rungs, queued at the door — nothing else"
+			4,
+			"the image policy's own four rungs, queued at the door — nothing else"
 		);
 	}
 

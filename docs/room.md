@@ -252,6 +252,14 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
   A `204` is the glyph *still* (silence is the claim), a `404` empties the
   cell, a refusal shades it — ruled by `Thumb` and painted by the cell's own
   elements, **zero added nodes per cell**.
+  *(2026-09-25)* The rung the cells ask is **warmed before the grid mounts**:
+  the snapshot door the room draws those cells from (`GET /kurji/facts/mine`)
+  queues `attic::THUMB_SMALL` for the ids it is about to answer
+  (`attic::prewarm_thumbs`, the door's own key, background priority) — the
+  page's demand signal, the same shape `socket::prewarm_page` has, never a
+  whole-library sweep. Before it, every attic cell of a library that grew by
+  ingest was one cold derive at `INITIAL_VERSIONS`' image entry not naming
+  the key.
 - **The browse flow is windowed too** (same wave). `shown_count` still grows
   by `FLOW_STEP` as the scroller nears its bottom (the feel the flow always
   had), and the rows that leave the top collapse into the flow's own

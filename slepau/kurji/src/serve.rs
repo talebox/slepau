@@ -507,6 +507,67 @@ fn reads_as_posts(prefix: &str) -> Router<AppState> {
 		)
 }
 
+/// The view doors and the snapshot doors beside them: every one of them
+/// is a logged-in person's, so they hang off one router and
+/// [`views::login_required`] is mounted once, as a layer, instead of
+/// being carried by each handler.
+///
+/// The doors: list/one/create/edit/delete over membership + layout
+/// (`docs/kurji.md`'s seam 2 — read-only resolution against the asker's
+/// own corpus), the fence and the edge (seam 3), the asker's own facts
+/// and places (`docs/room.md` §2), and the runs' small door beside them
+/// (`docs/ingest_status.md` §6).
+fn view_routes(prefix: &str) -> Router<AppState> {
+	Router::new()
+		.route(
+			&format!("{prefix}/views"),
+			get(views::views_list)
+				.post(views::views_post)
+				.layer(short_timeout()),
+		)
+		.route(
+			&format!("{prefix}/views/{{id}}"),
+			get(views::views_get)
+				.patch(views::views_patch)
+				.delete(views::views_delete)
+				.layer(short_timeout()),
+		)
+		// The fence (seam 3): the two verbs, and the honesty line —
+		// `docs/kurji.md`'s write-semantics table.
+		.route(
+			&format!("{prefix}/views/{{id}}/fence"),
+			post(views::views_fence).layer(short_timeout()),
+		)
+		.route(
+			&format!("{prefix}/views/{{id}}/edge"),
+			get(views::views_edge).layer(short_timeout()),
+		)
+		// The snapshot doors (`docs/room.md` §2): the asker's own facts and
+		// places, paged by id — ordinary logins, like the views; the
+		// librarian's whole-box `/facts` keeps its own service gate.
+		.route(
+			&format!("{prefix}/facts/mine"),
+			get(views::facts_mine).layer(short_timeout()),
+		)
+		.route(
+			&format!("{prefix}/facts/places"),
+			get(views::facts_places).layer(short_timeout()),
+		)
+		// …and the runs' own small door beside them (`docs/ingest_status.md`
+		// §6): the asker's runs, one walk, no facts pages and no places walk
+		// — what a room watching an ingest asks on the lane's pings instead
+		// of re-pulling the whole snapshot for a card. A GET, so a pen move
+		// never costs the card its numbers (reads answer, writes 409).
+		.route(
+			&format!("{prefix}/ingest/runs"),
+			get(views::ingest_runs).layer(short_timeout()),
+		)
+		// The one gate for all of them — a view is one person's, and
+		// `public` has none — outside each door's timeout, so a
+		// logged-out ask is refused without waiting for one.
+		.layer(from_fn(views::login_required))
+}
+
 /// Every door but `/stream`, `/stats`, `/claims/{service}` and
 /// [`reads_as_posts`], once per spelling: nginx and the front door strip
 /// `/kurji/`, a direct dev port doesn't. lanli's shape, for lanli's reason.
@@ -553,52 +614,9 @@ fn user_routes(prefix: &str) -> Router<AppState> {
 			&format!("{prefix}/breakdown"),
 			get(ends::breakdown).layer(short_timeout()),
 		)
-		// The view doors (`docs/kurji.md`'s seam 2): list/one/create/edit/
-		// delete over membership + layout — read-only resolution against
-		// the asker's own corpus, logged-in like the timeline.
-		.route(
-			&format!("{prefix}/views"),
-			get(views::views_list)
-				.post(views::views_post)
-				.layer(short_timeout()),
-		)
-		.route(
-			&format!("{prefix}/views/{{id}}"),
-			get(views::views_get)
-				.patch(views::views_patch)
-				.delete(views::views_delete)
-				.layer(short_timeout()),
-		)
-		// The fence (seam 3): the two verbs, and the honesty line —
-		// `docs/kurji.md`'s write-semantics table.
-		.route(
-			&format!("{prefix}/views/{{id}}/fence"),
-			post(views::views_fence).layer(short_timeout()),
-		)
-		.route(
-			&format!("{prefix}/views/{{id}}/edge"),
-			get(views::views_edge).layer(short_timeout()),
-		)
-		// The snapshot doors (`docs/room.md` §2): the asker's own facts and
-		// places, paged by id — ordinary logins, like the views; the
-		// librarian's whole-box `/facts` below keeps its own gate.
-		.route(
-			&format!("{prefix}/facts/mine"),
-			get(views::facts_mine).layer(short_timeout()),
-		)
-		.route(
-			&format!("{prefix}/facts/places"),
-			get(views::facts_places).layer(short_timeout()),
-		)
-		// …and the runs' own small door beside them (`docs/ingest_status.md`
-		// §6): the asker's runs, one walk, no facts pages and no places walk
-		// — what a room watching an ingest asks on the lane's pings instead
-		// of re-pulling the whole snapshot for a card. A GET, so a pen move
-		// never costs the card its numbers (reads answer, writes 409).
-		.route(
-			&format!("{prefix}/ingest/runs"),
-			get(views::ingest_runs).layer(short_timeout()),
-		)
+		// The view doors and the snapshot doors beside them: one login gate
+		// over all of them, in [`view_routes`].
+		.merge(view_routes(prefix))
 		// The ingest doors (docs/anchor.md M1): the have-protocol, batched
 		// blob landing, the hosts/ tree journal. Logged-in users, like the
 		// uploads — dacru speaks them with its owner's token.
@@ -864,6 +882,46 @@ mod test {
 				 outage"
 			);
 		}
+	}
+
+	/// The view doors' gate is the router's ([`views::login_required`],
+	/// mounted once in [`view_routes`]): a logged-out ask is refused with
+	/// the one sentence, before any handler runs — in both spellings.
+	#[tokio::test]
+	async fn a_logged_out_view_ask_is_refused_at_the_router() {
+		for uri in [
+			"/views",
+			"/views/babab_babab",
+			"/views/babab_babab/edge",
+			"/facts/mine",
+			"/facts/places",
+			"/ingest/runs",
+		] {
+			for uri in [uri.to_string(), format!("/kurji{uri}")] {
+				let res = app(Fence::solo("north", "north/media"))
+					.oneshot(req("GET", &uri, ""))
+					.await
+					.unwrap();
+				assert_eq!(
+					res.status(),
+					StatusCode::UNAUTHORIZED,
+					"{uri} is a view door; the gate is the router's"
+				);
+			}
+		}
+
+		// …and it is the same refusal sentence the doors always gave
+		let res = app(Fence::solo("north", "north/media"))
+			.oneshot(req("GET", "/kurji/views", ""))
+			.await
+			.unwrap();
+		let refused = axum::body::to_bytes(res.into_body(), usize::MAX)
+			.await
+			.unwrap();
+		assert_eq!(
+			std::str::from_utf8(&refused).unwrap(),
+			"You need to be logged in to see your views."
+		);
 	}
 
 	/// Every door, in both spellings, through the stack that serves them:

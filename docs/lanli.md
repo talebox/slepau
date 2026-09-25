@@ -1208,8 +1208,11 @@ committed baseline.
   only "budget respected / never twice" is asserted, so a flipped
   `kept` would send the attic to the front of a budgeted queue forever,
   silently.
-- **4.6 — `sweep_service`'s save condition is untested.** Get it wrong
-  and a pass that spent real model tokens is lost on SIGKILL. Also
+- **4.6 — `sweep_service`'s save condition is gone.** The sweep's
+  `save_db` call was deleted (2026-09-25): after the spine, nothing read
+  the plaintext savefile, and every judgment, lease and tell the pass
+  wrote commits through redb before the call that took it returns — so a
+  pass that spent real model tokens has nothing to lose on SIGKILL. Also
   untested there: `DEBOUNCE` coalescing, `RETRY` vs `period()`, the
   `failing` one-warning latch, the five `log_node` meters, all of
   `watch_service`, and the nudge path joined end to end (the tests

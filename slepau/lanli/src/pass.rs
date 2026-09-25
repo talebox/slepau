@@ -305,9 +305,10 @@ fn why(err: &reqwest::Error) -> String {
 /// a bigger context window has every right to a fresh answer within the
 /// hour. And the input is half the cache key, so a group whose members
 /// changed is re-asked the moment it changes, cooling or not. The only
-/// refusals that stand for good are the ones about the *bytes* — a thumb
-/// that outweighs the cap will outweigh it forever
-/// ([`look::final_refusal`]).
+/// refusals that stand for good are the ones about the *bytes* at a cap
+/// that cannot move — a thumb that outweighs the cap will outweigh it
+/// forever ([`look::final_refusal`]), while a read past the byte lease's
+/// cap is asked again when that cap rises.
 enum Spend {
 	/// It answered well: read the body.
 	Read,
@@ -1462,6 +1463,17 @@ async fn look_pass(
 		let now = get_secs();
 		match { read_db(db).judgment(&key).cloned() } {
 			Some(j) if j.refused().is_some_and(look::final_refusal) => continue,
+			Some(j) if j.refused() == Some(look::READ_TOO_BIG) => {
+				// Final at the cap that produced it, and only while the lease
+				// row at today's cap still says so: a raised `LANLI_BLOB_MAX`
+				// is a new question (the row's `max` is part of the answer)
+				if read_db(db)
+					.lease(&b3, env.blob_max)
+					.is_some_and(|l| l.why == LEASE_TOO_BIG)
+				{
+					continue;
+				}
+			},
 			Some(j)
 				if j.refused() == Some(look::NO_PICTURE)
 					&& now.saturating_sub(j.when) < NO_PICTURE_TTL_SECS =>
@@ -1533,7 +1545,7 @@ async fn look_pass(
 						why: LEASE_TOO_BIG.into(),
 						..Default::default()
 					});
-					refuse(look::TOO_BIG, stats);
+					refuse(look::READ_TOO_BIG, stats);
 					continue;
 				},
 				reqwest::StatusCode::NOT_FOUND => {
@@ -1554,7 +1566,7 @@ async fn look_pass(
 						why: LEASE_TOO_BIG.into(),
 						..Default::default()
 					});
-					refuse(look::TOO_BIG, stats);
+					refuse(look::READ_TOO_BIG, stats);
 					continue;
 				},
 				Err(BodyErr::Broke(_)) => continue,
@@ -1901,7 +1913,9 @@ async fn hear_pass(
 				// Words, not a stream: a minute of speech that arrives as
 				// megabytes is a door misbehaving, and it is about *this*
 				// answer, so it is named and cached like any other refusal
-				refuse(hear::TOO_BIG, stats);
+				// — in its own sentence, and cooling off, never the
+				// excerpt cap's final one
+				refuse(hear::REPLY_TOO_BIG, stats);
 				continue;
 			},
 			Err(BodyErr::Broke(why)) => {
@@ -3947,6 +3961,60 @@ mod tests {
 		std::fs::remove_dir_all(&dir).ok();
 	}
 
+	/// **A raised read cap is a new question.** The look's read of a text
+	/// goes through the byte lease, and its refusal is final only at the
+	/// cap that produced it: the lease row that says "too big" rides the
+	/// cap it was asked at, so raising `LANLI_BLOB_MAX` re-asks the read
+	/// instead of leaving the text unread for ever — and the sentence the
+	/// person reads is the read's own, never the picture look's.
+	#[tokio::test]
+	async fn a_read_the_lease_refused_is_re_asked_when_the_blob_max_rises() {
+		let up = Arc::new(Upstream::default()); // no blobs: every lease answers 413
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("read413");
+		let mut env = env_at(&base, &dir);
+		env.upstream = None; // the look's read alone
+		let db = db_with(vec![("hosts/a/notes", 1)]);
+		let client = reqwest::Client::new();
+
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!((p.look_calls, p.look_refusals), (0, 1), "{p:?}");
+		assert_eq!(up.lease_calls.load(Ordering::SeqCst), 1, "the read fetched");
+		let (key, why) = {
+			let db = db.rlock();
+			let b3 = db.facts_iter().next().expect("one record").0.clone();
+			(
+				look::key_of("text", &b3),
+				db.lease(&b3, env.blob_max).map(|l| l.why.clone()),
+			)
+		};
+		assert_eq!(
+			db.rlock().judgment(&key).unwrap().refused(),
+			Some(look::READ_TOO_BIG),
+			"the read's own sentence, not the picture look's"
+		);
+		assert_eq!(
+			why.as_deref(),
+			Some(LEASE_TOO_BIG),
+			"and the lease row that answers for it carries the cap"
+		);
+
+		// The next pass at the same cap doesn't fetch again…
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!((p.look_calls, p.look_refusals), (0, 0), "{p:?}");
+		assert_eq!(
+			up.lease_calls.load(Ordering::SeqCst),
+			1,
+			"asked exactly once"
+		);
+
+		// …but a raised cap is a new question
+		env.blob_max *= 2;
+		pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(up.lease_calls.load(Ordering::SeqCst), 2);
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
 	/// **A box with nothing configured embeds anyway** — the whole of
 	/// `docs/smuni.md`'s seam 4. No chat, no household box, no
 	/// transcriber, and every record still gets a vector, from a model
@@ -4670,6 +4738,53 @@ mod tests {
 				.unwrap()
 				.refused(),
 			Some(hear::NOTHING_HEARD)
+		);
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// **The reply's cap is not the excerpt's.** A transcriber that answers
+	/// a minute of sound with a body past [`REPLY_BYTES_MAX`] is refused by
+	/// name — and the name is the reply's own, cooling off, not the excerpt
+	/// cap's final sentence: the door gets another go rather than the sound
+	/// being written off for ever.
+	#[tokio::test]
+	async fn an_oversized_transcriber_reply_is_refused_by_its_own_name() {
+		let up = Arc::new(Upstream {
+			hear_reply: RwLock::new("x".repeat(REPLY_BYTES_MAX as usize + 1)),
+			..Default::default()
+		});
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("hear_reply_big");
+		let mut env = env_at(&base, &dir);
+		(env.upstream, env.chat) = (None, None);
+		let b_talk = b3("44");
+		let mut db = DB::default();
+		let mut facts = BTreeMap::new();
+		facts.insert(b_talk.clone(), fact("audio", "hearing.mp3", 1000));
+		db.replace_facts(facts);
+		let db = Arc::new(RwLock::new(db));
+		up.sounds
+			.wlock()
+			.insert(b_talk.to_string(), b"RIFF....WAVEfmt ".to_vec());
+		let client = reqwest::Client::new();
+
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!((p.hear_calls, p.hear_refusals), (1, 1), "{p:?}");
+		let why = db
+			.rlock()
+			.judgment(&hear::input_hash(&b_talk))
+			.unwrap()
+			.refused()
+			.map(str::to_string);
+		assert_eq!(
+			why.as_deref(),
+			Some(hear::REPLY_TOO_BIG),
+			"the reply's own sentence"
+		);
+		assert_ne!(why.as_deref(), Some(hear::TOO_BIG), "never the excerpt's");
+		assert!(
+			!hear::final_refusal(why.as_deref().unwrap()),
+			"…and it cools off, so the door may answer better next time"
 		);
 		std::fs::remove_dir_all(&dir).ok();
 	}

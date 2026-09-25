@@ -21,10 +21,12 @@
 //! - **budgeted** — `librarian.looks_per_sweep` looks per sweep,
 //!   curated before kept, newest first; metered as `lanli_look`.
 //! - **refusals are named** — no picture to look at ([`NO_PICTURE`]: the
-//!   thumb door said 415), too big to look at ([`TOO_BIG`]) — both final;
-//!   a thumb that isn't there yet (404) or a reply that isn't the shape
-//!   cools off for [`smuni::judgment::REFUSAL_TTL_SECS`] and is asked
-//!   again. Never a made-up caption.
+//!   thumb door said 415) cools off; a picture past the look's own cap
+//!   ([`TOO_BIG`]) is final; a read's head past the byte lease's cap
+//!   ([`READ_TOO_BIG`]) is final *at that cap* and asked again when it
+//!   rises. A thumb that isn't there yet (404) or a reply that isn't the
+//!   shape cools off for [`smuni::judgment::REFUSAL_TTL_SECS`] and is
+//!   asked again. Never a made-up caption.
 //! - **JPEG, never WebP** — the llama.cpp image loader can't decode WebP
 //!   and hallucinates silently; kurji's thumb door is JPEG by contract
 //!   and a reply with another content type is refused ([`NOT_A_PICTURE`]).
@@ -69,6 +71,14 @@ pub const NO_PICTURE: &str = "not a picture — nothing to look at";
 
 /// The final refusal: the thumb outweighs [`THUMB_BYTES_MAX`].
 pub const TOO_BIG: &str = "the picture is too big to look at";
+
+/// The refusal for a **read** the byte lease wouldn't hand over at its
+/// cap: final at that cap, and a raised cap is a new question — the lease
+/// row that carries the answer rides the cap it was asked at
+/// ([`crate::pass::LEASE_TOO_BIG`]), so the read is asked again above it.
+/// Its own sentence, because what was refused is a text's head, not a
+/// picture.
+pub const READ_TOO_BIG: &str = "the head of this file is too big to read";
 
 /// The cooling-off refusal: the thumb wasn't there (404) — a record mid-GC,
 /// a media without the door yet. Asked again after the TTL.
@@ -526,6 +536,10 @@ mod tests {
 		assert_eq!(j.look(), None, "a refusal never captions");
 		assert!(!final_refusal(NO_PICTURE), "a box can gain a converter");
 		assert!(final_refusal(TOO_BIG));
+		assert!(
+			!final_refusal(READ_TOO_BIG),
+			"the byte lease's cap can rise, so the read is asked again"
+		);
 		assert!(!final_refusal(NO_THUMB), "a missing thumb is asked again");
 		assert!(!final_refusal(NOT_A_PICTURE));
 		assert!(!final_refusal("the reply wasn't JSON"));

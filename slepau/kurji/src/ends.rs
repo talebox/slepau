@@ -2318,7 +2318,9 @@ mod tests {
 		);
 		assert_eq!(media.original_path(), blob);
 		assert!(
-			!blobs::legacy_path(media.id).exists(),
+			!std::path::Path::new(MEDIA_FOLDER.as_str())
+				.join(media.id.to_quint())
+				.exists(),
 			"nothing lands flat anymore"
 		);
 	}

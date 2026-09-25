@@ -135,11 +135,6 @@ scope = "service"
 about = "whether kurji asks the GPU to transcode"
 
 [[name]]
-name = "MEDIA_LEGACY_OWNER"
-scope = "service"
-about = "who owns the records an import found no owner for"
-
-[[name]]
 name = "HISTORY_WINDOW_SECS"
 scope = "service"
 about = "how far back kurji's history view reaches"

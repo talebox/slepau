@@ -33,10 +33,6 @@ lazy_static! {
 	/// rebuilds them.
 	pub static ref CACHE_FOLDER: String =
 		var("CACHE_FOLDER").unwrap_or_else(|| "cache".into());
-	/// Owner assigned to media files discovered on disk that the DB doesn't know about
-	/// (e.g. after a crash where the DB wasn't saved). Defaults to the historical behavior.
-	pub static ref MEDIA_LEGACY_OWNER: String =
-		var("MEDIA_LEGACY_OWNER").unwrap_or_else(|| "rubend".into());
 	/// The history window, in seconds (default 90 days): op-log entries
 	/// older than this are trimmed at boot (`db::spine`). The anchor's
 	/// invariant — **blob GC's grace period ≥ this window** — lives here:

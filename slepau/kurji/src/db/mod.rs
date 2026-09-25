@@ -494,15 +494,16 @@ impl From<(MediaId, &PathBuf)> for Media {
 }
 
 impl Media {
-	/// The original's on-disk home: the blob store when the record knows
-	/// its full hash, the legacy flat file until the boot migration fills
-	/// it in — see [`blobs`].
+	/// The original's on-disk home: the blob store, named by the record's
+	/// own full hash — see [`blobs`]. A record from before the store knows
+	/// no hash and names no path; opening the empty one is the 404 it
+	/// already was.
 	pub fn original_path(&self) -> PathBuf {
 		self
 			.meta
 			.b3()
 			.map(|b3| blobs::path(&b3))
-			.unwrap_or_else(|| blobs::legacy_path(self.id))
+			.unwrap_or_default()
 	}
 }
 

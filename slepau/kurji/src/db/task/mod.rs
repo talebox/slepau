@@ -802,17 +802,23 @@ mod test {
 	async fn a_delete_mid_conversion_cleans_up_the_artifact() {
 		crate::test_env::init();
 		let db = LockedAtomic::new(std::sync::RwLock::new(DB::default()));
-		// A record from before the store, so its original is its own flat file
+		// Into the blob store, the way an upload lands: the record knows its
+		// bytes' full hash and the original sits in the fanout
 		let id = MediaId::from(5000u64);
-		let original = crate::db::blobs::legacy_path(id);
-		std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+		let dir = crate::test_env::TmpDir::new("media_delete", "mid_conversion");
+		let staged = dir.join("still.png");
 		image::RgbImage::new(STILL, STILL)
-			.save_with_format(&original, image::ImageFormat::Png)
+			.save_with_format(&staged, image::ImageFormat::Png)
 			.unwrap();
+		let b3 = crate::db::blobs::hash_file(&staged).unwrap();
+		let mut meta = raster_meta(SourceKind::Raster, STILL, STILL);
+		meta.set_b3(b3);
+		let original = crate::db::blobs::path(&b3);
+		crate::db::blobs::stage(&staged, &b3).unwrap();
 		db.wlock().add(
 			Media {
 				id,
-				meta: raster_meta(SourceKind::Raster, STILL, STILL),
+				meta,
 				counted: false,
 				..Default::default()
 			},

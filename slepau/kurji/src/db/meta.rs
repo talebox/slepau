@@ -15,7 +15,6 @@ use super::probe::Probe;
 /// probe/convert paths take a transient look ([`Exif::transient_from_path`]).
 pub const EXIF_RETAIN_MAX: usize = 1 << 20;
 
-// type my_engine = base64::engine::general_purpose;
 #[derive(Default, Serialize, Deserialize, Clone, Debug)]
 pub struct Exif(String);
 impl Exif {
@@ -120,9 +119,9 @@ impl<'de> Deserialize<'de> for BlobHash {
 pub struct FileMeta {
 	hash: Proquint<u64>,
 	/// Full blake3 of the content — where the original lives in the blob
-	/// store. `None` only on records from before the store existed, until
-	/// the boot migration ([`super::def::migrate_legacy`]) rehashes their
-	/// flat files and fills it in.
+	/// store. `None` only on records from before the store existed; this
+	/// build mints every record with it, and a record without one has no
+	/// original to name.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	b3: Option<BlobHash>,
 	/// The sealed original in the pool: the manifest address

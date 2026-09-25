@@ -263,32 +263,25 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 			let scan_db = db.clone();
 			tokio::task::spawn_blocking(move || {
 				// The DB is the truth about what exists — no folder scan at
-				// boot (`load_existing` demoted to a repair tool). What's
-				// left is cheap at any scale: crashed uploads' leftovers,
-				// the one-time move of pre-fanout originals into the blob
-				// store, cache and blob orphans. Anything written from here
+				// boot. What's left is cheap at any scale: crashed uploads'
+				// leftovers, cache and blob orphans. Anything written from here
 				// on is live work — the doors are open — and the sweeps
 				// leave it.
 				let since = SystemTime::now();
 				db::def::clean_parts(since);
-				db::def::migrate_legacy(&scan_db);
 				// The date ladder's backfill: records already carrying the
 				// facts (a stored probe date, a dated name) get their `taken`
 				// without re-reading a byte; the rest wait for the probe sweep
 				db::taken::backfill(&scan_db);
-				// The counted bridge's question upgrade (`docs/kurji.md`'s
-				// write-semantics table): a starter still carrying the old
-				// `Arrival(Drop)`-alone mint gets today's question —
-				// drop-arrived or on the counter — so an old box's legacy
-				// hand promotions show through the record's own `counted`
-				// from this boot on. The fence is never written: it is the
-				// person's record, not a membership override.
-				scan_db.wlock().migrate_hand_promotions();
-				// The rolling window's migration (`docs/kurji.md`, item 1):
-				// a "recent arrivals" starter frozen at `now - 30 days` on
-				// the day it was minted starts rolling. Starters only — a
-				// person's own absolute range is their question
-				scan_db.wlock().migrate_rolling_starters();
+				// The starters' one reconcile (`docs/kurji.md`'s write-semantics
+				// table, item 1): a stored starter still carrying an older mint
+				// of its question — the `Arrival(Drop)`-alone "added by hand",
+				// the "recent arrivals" frozen at `now - 30 days` — gets today's,
+				// so an old box's hand promotions and rolling window read right
+				// from this boot on. Starters only, and only by name: a person's
+				// own same-named view is their question, and the fence is never
+				// written.
+				scan_db.wlock().reconcile_starters();
 				// D8's reconcile: names under `tree/` for bytes no record
 				// holds and the store doesn't have — what a delete that
 				// crashed between its commit and the door's unfiling left

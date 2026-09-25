@@ -86,12 +86,6 @@ const TAKEN: TableDefinition<(&str, i64, u64), ()> = TableDefinition::new("taken
 /// `talebox spine media config allow_public_post true` still turns it; the
 /// settings page takes over the moment anybody saves there.
 const K_PUBLIC_POST: &str = "allow_public_post";
-/// Legacy rows: the version policies used to be stamped in at import,
-/// freezing the initializing binary's defaults into every box — policy is
-/// code now (`INITIAL_VERSIONS`/`DEFAULT_VERSION`), and these keys exist
-/// only so [`drop_policy_rows`] can delete them.
-const K_INITIAL_VERSIONS: &str = "initial_versions";
-const K_DEFAULT_VERSION: &str = "default_version";
 /// The public-claim grants (`DB::public_sources`), whole — the set is
 /// small (one row per publicly shared referrer).
 const K_PUBLIC_SOURCES: &str = "public_sources";
@@ -933,17 +927,6 @@ pub(crate) fn scan_records(
 	Ok(())
 }
 
-/// One-time heal: spines initialized before policy moved back into code
-/// carry the stamping binary's `initial_versions`/`default_version` —
-/// rows nothing reads anymore. Deleted so nobody ever mistakes them for
-/// config again; a no-op (nothing written) once they're gone.
-fn drop_policy_rows(spine: &Spine) -> Result<(), String> {
-	if spine.config_del(&[K_INITIAL_VERSIONS, K_DEFAULT_VERSION])? {
-		info!("Dropped the spine's stale policy rows — policy is code now.");
-	}
-	Ok(())
-}
-
 /// The whole spine as savefile-shaped JSON — a stopped box's state, for
 /// whoever used to read `media.db.json` (talebox's `it` suite does).
 /// Needs the box stopped: redb holds its file exclusively.
@@ -1034,10 +1017,6 @@ fn import(data: &DBData, spine: &Spine) {
 /// benchmark, and the named v1 tradeoff: correctness and the fixed API
 /// over a lazy read path.
 pub fn load(spine: Spine) -> DB {
-	if let Err(e) = drop_policy_rows(&spine) {
-		// Dead rows are harmless; the load must not be
-		error!("Couldn't drop the stale policy rows: {e}");
-	}
 	let mut db =
 		read_db(&spine).unwrap_or_else(|e| panic!("Couldn't read the spine back: {e}"));
 	info!(

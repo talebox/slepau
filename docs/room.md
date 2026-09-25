@@ -174,7 +174,7 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
   tiles — and mounting every tile's picture asked the picture door ~142 times
   before a person could look around (the owner's own box: 356 asks in one
   second). A cell's picture now mounts only when the cell comes near the
-  screen: `Near.svelte` holds a tile's `Media`/attic `<img>` back until an
+  screen: `Near.svelte` holds a tile's `Media`/attic `Thumb` back until an
   `IntersectionObserver` at `ASK_MARGIN` (`lens.js`: `"100% 0px"`, one screen
   each way) says it is near, then latches — and until then the cell wears
   **the member's own tile**: the kind's glyph on the kind's own quiet ground,
@@ -232,12 +232,12 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
   mark with the file name standing in as `alt`.
 - **A grid cell asks the rung its box lands on, and the thumb door never
   holds** (the owner's cold-scroll report, `docs/matrix.md` 2026-09-23). The
-  attic wing's picture is a `Thumb` (`Room.svelte`), which measures its own
-  box and asks `thumb_href` at `attic.js`'s **`thumb_max`** — the side of the
-  square with the cell's own area at the screen's density, snapped down the
-  planner's ladder (125/250/500) — so a 170px phone cell asks a 250 build
-  where the door's default made every cell wait on 500², and the widest legal
-  cell asks the gallery's own 500. Cold looks **queue**: `attic::thumb` is a
+  attic wing's picture is a `Thumb` (`Room.svelte`, `Field.svelte`), which
+  measures its own box and asks `thumb_href` at `attic.js`'s **`thumb_max`** —
+  the side of the square with the cell's own area at the screen's density,
+  snapped down the planner's ladder (125/250/500) — so a 170px phone cell asks
+  a 250 build where the door's default made every cell wait on 500², and the
+  widest legal cell asks the gallery's own 500. Cold looks **queue**: `attic::thumb` is a
   grid's door and every one of its asks answers `202 + Retry-After`
   (`Wait::Cell`), the probe honours that header exactly and is bounded by
   45 asks / 90 s, and the cell shows a coming picture as *motion* — the
@@ -1018,15 +1018,24 @@ records this wave adds are `Near.svelte`, `ASK_MARGIN`/`tile_wait` in
 `lens.js` (pure, `lens.test.js`), `Media.svelte`'s wait block, and
 `socket::prewarm_page` on the drop door (`ends.rs`, its own test).
 
-Named, not fixed, so the next wave starts honest: the **attic wing's own
-`<img loading="lazy" src={thumb_href(…)}>`** still asks through the browser's
-lazy heuristic once `Near` has mounted it (the asks are windowed, the
-heuristic inside the window is still the browser's — reviewed 2026-09-22 and
-left as it is: the window already bounds the *count*, and inside it `lazy`
-only turns a cell the hand scrolled past into one that never asks at all);
-and the client's **`warm_many` warms nothing** — it PATCHes the record onto
-the counter (`db/def.rs`'s own test says so), so the drop's warmth is the
-server's (`media_post`), never the client's.
+Named, not fixed by that wave — and closed since on the grids it measured:
+the **attic wing's own `<img loading="lazy" src={thumb_href(…)}>`** still
+asked through the browser's lazy heuristic once `Near` had mounted it (the
+asks were windowed, the heuristic inside the window was the browser's —
+reviewed 2026-09-22 and left as it was: the window already bounds the
+*count*, and inside it `lazy` only turned a cell the hand scrolled past into
+one that never asks at all). The browse flow's cells moved to `Thumb.svelte`
+first; the field's attic wing followed (the owner's cold tile in the view
+editor, the browser's torn-image glyph over a thumb the door had merely
+queued), so no grid hands an element the door's URL any more — the cell's own
+glyph is the wait, a `204`/`404` is that same still glyph, and the rung is
+the cell's own measured box. What still asks by a bare `<img>` is outside
+those grids: the tree's minis (`TreeBox.svelte`) and the attic walk's rows
+(`Attic.svelte`), both on `thumb_missed`'s older hide-on-error-then-probe
+idiom. Not fixed by that wave, and still open: the client's **`warm_many`
+warms nothing** — it PATCHes the record onto the counter (`db/def.rs`'s own
+test says so), so the drop's warmth is the server's (`media_post`), never the
+client's.
 
 The **2026-09-22 poster-key pass** took the video half of that gap (K17's
 first nit). The kind→key rule now lives once, in `utils/media.js`'s pure
@@ -1039,7 +1048,10 @@ with the rule instead of the other way round: `INITIAL_VERSIONS`' video entry
 gained that exact rung, so a video that lands is warm for the tile that will
 look at it (the drop door queues it — `socket.rs`'s own cell, beside the
 image's in `ends.rs`), and the client's key and the pre-warm table cannot
-drift again. Every poster ask reads the one function: the field's counter
+drift again. The image half followed on 2026-09-25: its entry gained the plain
+`500_2` its own tiles ask, which until then was built on demand the first time
+a cell looked at it (`docs/kurji_planner.md`'s pre-warm note). Every poster ask
+reads the one function: the field's counter
 cells (`Room.svelte`, `Field.svelte`), the shelf's strip (`strip_tile`), the
 tree's minis, the rail's near-misses, the picker, the albums' cells, and
 `Media.svelte`'s own poster URLs — whose video *stage* keeps the 1000 rung.

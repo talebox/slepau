@@ -534,17 +534,22 @@ lazy_static! {
 			// (`Field.svelte`'s attic wing, `Attic.svelte`'s rows, the tree's
 			// minis), the hottest key in a library that grew by ingest — and
 			// a page's pre-warm queues in list order, so it lands first. Then
-			// the stage's key (also the bare-URL default) and the middle rung
-			// a retina grid cell picks from the srcset — without which the
-			// browser's only honest choice was 2000², 4× the pixels, for
-			// every cell on every phone. Before the 125 was a policy rung,
-			// every one of those field cells paid a cold derive the first
-			// time anything looked at it, and the rung it built was
-			// evictable besides.
+			// the tile's own rung, because every picture's tile asks it
+			// (`web/common/utils/media.js`'s `poster_q`) — without it every
+			// image's first *counter* look was a cold derive, one cell at a
+			// time down the scroll, with a sibling rung standing in until it
+			// landed — then the middle rung a retina grid cell picks when its
+			// need passes the 500 (without it the browser's only honest
+			// choice was 2000², 4× the pixels, for every such cell on every
+			// phone), and the stage's key, also the bare-URL default. Before
+			// the 125 was a policy rung, every attic cell of a library that
+			// grew by ingest paid a cold derive the first time anything
+			// looked at it, and the rung it built was evictable besides.
 			"image": [
 				{"version": "type=image/webp&max=125_2"},
-				{"version": "type=image/webp&max=2000_2"},
-				{"version": "type=image/webp&max=1000_2"}
+				{"version": "type=image/webp&max=500_2"},
+				{"version": "type=image/webp&max=1000_2"},
+				{"version": "type=image/webp&max=2000_2"}
 			],
 			"video": [
 				// The gallery's own rung, `ss=1` because frame 0 of real-world
@@ -568,10 +573,11 @@ lazy_static! {
 			// gallery, which asks every media for `type=image/webp&max=500_2` — so
 			// that exact key is what gets pre-warmed: an audio waveform, and a pdf's
 			// first page (browsers render the pdf itself natively, so there's
-			// nothing else worth building). Neither kind has a *thumb* —
-			// `attic::thumb_version` answers `None` for both, so the thumb door's
-			// own 125 is deliberately absent here (`attic.rs`'s module docs: a
-			// waveform and a first page stay glyphs in the attic).
+			// nothing else worth building). A picture's own tiles ask the same key;
+			// its entry above carries it beside the rungs it already had. Neither
+			// kind has a *thumb* — `attic::thumb_version` answers `None` for both
+			// (a waveform and a first page stay glyphs in the attic), so the thumb
+			// door's own 125 is deliberately absent here.
 			"audio": [{"version": "type=image/webp&max=500_2"}],
 			"application/pdf": [{"version": "type=image/webp&max=500_2"}]
 		}))

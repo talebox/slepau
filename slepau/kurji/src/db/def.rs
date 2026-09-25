@@ -5217,8 +5217,9 @@ mod test {
 		// door's own 125 among them
 		let paths = [
 			"max=125_2&type=image/webp",
-			"max=2000_2&type=image/webp",
+			"max=500_2&type=image/webp",
 			"max=1000_2&type=image/webp",
+			"max=2000_2&type=image/webp",
 		]
 		.map(|key| {
 			VersionReference::from((4u64.into(), VersionString::from(key))).path_out()

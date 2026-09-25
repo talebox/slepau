@@ -3191,7 +3191,7 @@ mod tests {
 		crate::socket::prewarm_page(&db, &[asked_id]);
 		assert_eq!(
 			db.rlock().tasks_len(),
-			3,
+			4,
 			"exactly this record's own policy versions, nothing else"
 		);
 	}

@@ -1113,12 +1113,17 @@ policy (`attic.rs`, landed 2026-09-21) read the *rung* as the ask's class —
 `thumb_rung(max) < THUMB_MAX` → `Wait::Cell`, else `Wait::Viewer` — so a browse
 cell took the viewer's hold (1–3 s in the dev profile) while the door's own
 comment says a cell is "one of hundreds on the same six connections". Nothing
-pre-warms the rung (`INITIAL_VERSIONS` builds `2000_2`/`1000_2`; bulk ingest
-mints nothing), so every tile's first look was a cold derive at the box's
-~3.1–3.7 builds/s. **The pre-warm half landed 2026-09-25** — the thumb door's
-own `max=125_2` joined `INITIAL_VERSIONS` and the facts door queues it for the
-ids a page is about to render (`attic::prewarm_thumbs`) — so the rule below is
-about the *wait*: a cold ask still comes back instead of holding. And the flow's `shown_count` grew by 240 whenever the
+pre-warms the rung (`INITIAL_VERSIONS` built `2000_2`/`1000_2` then — the
+image entry gained the tile's own `500_2` on 2026-09-25, closing the cold-derive
+half, `docs/kurji_planner.md`'s pre-warm note; bulk ingest mints nothing), so
+every tile's first look was a cold derive at the box's
+~3.1–3.7 builds/s. **The thumb door's own `max=125_2` joined the same day**
+(`attic::THUMB_SMALL`, the key a *field* cell asks) and the **facts door**
+queues it for the ids a page is about to render (`attic::prewarm_thumbs`) — so
+the attic cells' pre-warm half is closed too, and the rule below is about the
+*wait*: a cold ask still comes back instead of holding. And the flow's
+`shown_count` grew by 240 whenever the
+scroller neared its bottom, so a full scroll ended with all 1,085 cells, their
 scroller neared its bottom, so a full scroll ended with all 1,085 cells, their
 observers and any mounted decodes in the DOM (`content-visibility: auto` keeps
 off-screen cells out of paint only).

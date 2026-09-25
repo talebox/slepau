@@ -441,7 +441,9 @@ is visible when nothing goes wrong:
   told lanli named, through the same `/correct` door that said it;
   where no inverse exists the failure is logged loud with the view id
   and the told's text, because a word in somebody's voice that nobody
-  can retract is the one thing worth shouting about.
+  can retract is the one thing worth shouting about. **A flow that is
+  dropped mid-told — the route's timeout, a closed tab — takes them
+  back too**, from a task of its own (the dated entry below).
 - **Every verb refuses per id, and neither side grows forever.** A
   drag-out for something that isn't yours or isn't there, an
   `unin`/`unout` for an id on neither list, an id past the
@@ -1377,6 +1379,23 @@ both in `slepau/lanli/src/pass.rs`:
    holds it, not because the fence outvoted the filters. A drop-in
    whose question still denies the file is answered honestly: the told
    is recorded, and `added`/`refused` say the question doesn't hold it.
+   **Fixed 2026-09-25 — a dropped flow still takes back what it said.**
+   The route's 30 s timeout (`slepau/kurji/src/serve.rs`'s
+   `short_timeout`) and a closed tab both drop the handler future, and a
+   dropped future runs none of the take-back — so a multi-file drop could
+   leave sentences standing in the person's voice for a membership that
+   never happened, with no `409`, no log and no trace. Every sentence
+   that lands now goes into an `Escrow` (`slepau/kurji/src/views.rs`):
+   the committed `fence.in_` releases its told — the record of what the
+   person grew — everything else is taken back, and a drop with
+   sentences still held hands them to a task of its own through the
+   pen's `detached` handle, so neither the flow's own death nor a second
+   timeout interrupts the taking back. The intent of each told is logged
+   *before* the say, because a `/correct` in flight when the future died
+   leaves no id here to name it by. Gates:
+   `slepau/kurji/src/views.rs:a_dropped_fence_flow_still_takes_its_tolds_back`,
+   `slepau/kurji/src/views.rs:a_dropped_fence_flow_keeps_the_tolds_its_commit_landed`,
+   `slepau/kurji/src/views.rs:a_dropped_fence_flow_does_not_cancel_a_take_back_under_way`.
 4. **The mount contract — built 2026-09-08.** `tree/` door retires
    into the root; views render under `kurji/`; the single-view
    collapse with both forms resolving. Gate: a fresh mount lists

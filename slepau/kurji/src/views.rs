@@ -8,8 +8,16 @@
 //! it names already holds that value ([`DB::edit_view`]), and the fence's
 //! erasing verbs (`out`/`unin`/`unout`) answer `Ok` even when the view
 //! moved under the plan — taking something back can never be stale. Only
-//! a commit that carries `added` ids keeps the `409`
-//! ([`fence_flow`]).
+//! a commit that carries `added` ids keeps the `409` ([`fence_flow`]).
+//!
+//! **A fence flow that is dropped mid-told still takes its tolds back**
+//! (2026-09-25): the route's own timeout and a closed tab drop the
+//! handler future, and a dropped future runs none of the take-back — so
+//! every sentence that landed is held in an [`Escrow`] until the flow
+//! accounts for it, and what is still held when the future dies is
+//! taken back from a task of its own.
+
+use std::{pin::Pin, sync::Arc};
 
 use auth::UserClaims;
 use axum::{
@@ -456,6 +464,15 @@ pub async fn views_fence(
 		.map(Json)
 }
 
+/// A [`Pen`]'s reach past its own call: a `'static`, cloneable handle
+/// that takes one told back — the person's cookie is already in it — for
+/// the only work a fence flow owes after its future is gone ([`Escrow`]).
+type Unsayer = Arc<
+	dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>>
+		+ Send
+		+ Sync,
+>;
+
 /// The two lanli doors a fence flow needs, behind one seam — the same
 /// reason `crate::db::views::TellLanli` is a closure on the synchronous
 /// side: this crate's own tests have no librarian to answer them, and the
@@ -482,6 +499,15 @@ trait Pen {
 		&self,
 		filters: &[Filter],
 	) -> impl Future<Output = Result<MeaningAnswers, String>> + Send;
+	/// The take-back's other half: a handle to this same pen that a task
+	/// outliving the call can use ([`Escrow`]). The real [`Lanli`] hands
+	/// over a closure carrying the person's own cookie, which is what
+	/// makes a dropped request's sentences recoverable at all. `None` —
+	/// the default — means this pen is only reachable while the call that
+	/// borrowed it lives: the crate's own test pens, whose take-back stays
+	/// inline, and whose cancelled flows can then do no more than say what
+	/// they couldn't take back.
+	fn detached(&self) -> Option<Unsayer> { None }
 }
 
 /// The real pair — lanli's own doors, reached with the person's own
@@ -498,16 +524,153 @@ impl Pen for Lanli {
 	async fn resolve(&self, filters: &[Filter]) -> Result<MeaningAnswers, String> {
 		lanli_resolve_now(&self.0, filters)
 	}
+	fn detached(&self) -> Option<Unsayer> {
+		let token = self.0.clone();
+		Some(Arc::new(move |told: String| {
+			let token = token.clone();
+			Box::pin(async move { lanli_unsay(&token, &told).await })
+		}))
+	}
 }
 
 /// One sentence this flow put into lanli in the person's voice, and the
 /// handle to take it back with. `told` is `None` when lanli didn't name
 /// the row — the one case nothing here can undo, and therefore the one
 /// case that has to be said out loud.
+#[derive(Clone)]
 struct Said {
 	media: MediaId,
 	told: Option<String>,
 	text: String,
+}
+
+/// Every sentence a fence flow has put into lanli in the person's voice
+/// and not yet accounted for, held **outside the request's own future**.
+///
+/// A told is a network hop, and this flow can be dropped on it: the
+/// route's own timeout (`crate::serve::short_timeout`, 30 s) drops the
+/// handler future, and a closed tab does the same. A dropped future runs
+/// none of the lines after the await it was sitting on — so a plan's
+/// first tolds would stand in the person's voice for a membership that
+/// never happened, with no commit, no take-back and no log. That is the
+/// one failure this half of the flow exists to prevent, and
+/// [`Drop`] is the only place that can still prevent it.
+///
+/// So every landed told goes in here as it lands: the flow takes out what
+/// it can account for ([`Escrow::keep`] for the committed ids,
+/// [`Escrow::untell`] for the rest), and whatever is still held when this
+/// drops — the timeout's own doing, or the client's — is handed to
+/// [`Pen::detached`]'s handle and taken back from a task of its own.
+///
+/// One escrow per flow, one spawned task at most, and only for the tolds
+/// that flow itself got to say: nothing here is unbounded by the plan it
+/// was built from, and a call that ends well spawns nothing at all.
+///
+/// The honest limit, and it cannot be closed from this side: a sentence
+/// whose `/correct` was in flight when the future died has no id kurji
+/// ever saw, so nothing can name it to take it back — the intent line
+/// logged before the say is its only receipt.
+struct Escrow {
+	/// The view the sentences are about — what the loud line names.
+	view: ViewId,
+	/// The handle a dropped flow's take-back rides, or `None` for a pen
+	/// reachable only while the call that borrowed it lives: the crate's
+	/// own test pens, and the honest limit that a cancelled flow can then
+	/// do no more than say them loud.
+	detached: Option<Unsayer>,
+	/// Said, and not yet accounted for: neither kept nor taken back.
+	armed: Vec<Said>,
+}
+
+impl Escrow {
+	fn new(view: ViewId, detached: Option<Unsayer>) -> Self {
+		Self {
+			view,
+			detached,
+			armed: Vec::new(),
+		}
+	}
+
+	/// One sentence that landed: it stands in the person's voice until this
+	/// escrow hears what became of the drop it was said for.
+	fn hold(&mut self, said: Said) { self.armed.push(said); }
+
+	/// The sentences whose drops did land — the committed `fence.in_` is
+	/// the one authority on that ([`DB::fence_commit`]) — and nothing will
+	/// ever take those back: the told *is* the record of what the person
+	/// grew, and only `unin` takes that record back.
+	fn keep(&mut self, in_: &[MediaId]) { self.armed.retain(|s| !in_.contains(&s.media)); }
+
+	/// Takes back every sentence still held, saying each that can't be
+	/// taken back loud. With a detached handle the whole list goes to a
+	/// task of its own **before the first await**: this future may be
+	/// dropped while the taking back is owed — the same timeout can land
+	/// twice — and the task is what survives that. The flow still waits on
+	/// it while it lives, so a door that answered at all answered about a
+	/// take-back it watched; a door that was dropped left the task running.
+	async fn untell<P: Pen>(&mut self, pen: &P) {
+		let Some(detached) = self.detached.clone() else {
+			// No handle outlives this call: take each back inline, and leave
+			// the list the escrow's own while it happens — a drop in the
+			// middle of this leaves the rest to `Drop`, which can only say
+			// them loud.
+			while let Some(said) = self.armed.first().cloned() {
+				unsay_one(
+					self.view,
+					&said,
+					said.told.as_ref().map(|told| pen.unsay(told)),
+				)
+				.await;
+				self.armed.remove(0);
+			}
+			return;
+		};
+		if self.armed.is_empty() {
+			return;
+		}
+		let armed = std::mem::take(&mut self.armed);
+		let _ = tokio::spawn(unsay_all(detached, self.view, armed)).await;
+	}
+}
+
+impl Drop for Escrow {
+	/// The flow is gone with sentences still held — the route's timeout, or
+	/// a tab that closed. What it still holds was said for a drop that
+	/// never committed, so it is taken back here, from a task that does not
+	/// share this future's fate; a pen with no detached handle can only be
+	/// said loud.
+	fn drop(&mut self) {
+		if self.armed.is_empty() {
+			return;
+		}
+		let armed = std::mem::take(&mut self.armed);
+		let Some(detached) = self.detached.clone() else {
+			for said in &armed {
+				lost(
+					self.view,
+					said,
+					"the flow was dropped before it could take it back",
+				);
+			}
+			return;
+		};
+		if tokio::runtime::Handle::try_current().is_ok() {
+			log::warn!(
+				"View {}'s fence flow was dropped with {} told(s) still held — taking them back.",
+				self.view,
+				armed.len()
+			);
+			tokio::spawn(unsay_all(detached, self.view, armed));
+		} else {
+			for said in &armed {
+				lost(
+					self.view,
+					said,
+					"there is no runtime left to take it back on",
+				);
+			}
+		}
+	}
 }
 
 /// [`views_fence`]'s whole flow, with lanli behind [`Pen`].
@@ -524,8 +687,17 @@ struct Said {
 /// commit that still carries additions, the tolds' half. A refusal then
 /// leaves sentences standing in the person's own voice for a membership
 /// that never happened — so every told this flow wrote that nothing came
-/// of is **taken back** ([`unsay_all`]), and what can't be taken back is
-/// logged loud.
+/// of is **taken back** ([`Escrow::untell`]), and what can't be taken back
+/// is logged loud.
+///
+/// …and the same gap has a second, worse edge: this future itself can be
+/// **dropped** while a told is in flight — the route's own timeout, a tab
+/// that closes — and a dropped future runs none of the lines below. Every
+/// sentence a flow says is therefore held in an [`Escrow`], which takes
+/// back what the flow never accounted for even after the flow is gone; and
+/// the intent of each told reaches the log *before* the say, because a
+/// sentence whose `/correct` was in flight when the future died is one no
+/// id here can name again.
 ///
 /// …and an **erasure-only** commit is never refused for a moved
 /// generation: with no `added` ids left (the body erased, or every told
@@ -555,8 +727,10 @@ async fn fence_flow<P: Pen>(
 		.map_err(not_found)?;
 	let mut result = FenceInResult::default();
 	// Every sentence that actually landed, whatever became of its drop —
-	// this is the list the flow has to be able to take back.
-	let mut said: Vec<Said> = Vec::new();
+	// this is the list the flow has to be able to take back, and an
+	// [`Escrow`] holds it because the hop that says it is where this
+	// future can be dropped.
+	let mut escrow = Escrow::new(id, pen.detached());
 	for outcome in plan.drops {
 		match outcome {
 			Err(refusal) => result.refused.push(refusal),
@@ -564,13 +738,29 @@ async fn fence_flow<P: Pen>(
 				let b3s = [drop.b3.clone()];
 				let mut failed = None;
 				for told in &drop.tolds {
+					// The one line a lost future can't take back: the row's id is
+					// lanli's to mint, so if this future dies on the hop below, the
+					// sentence is only ever visible here (`LOG_LEVEL=info` is the
+					// box's default, and `/told` is how the person finds it).
+					log::info!(
+						"view {id}: a told for {} is about to be said — {:?}",
+						drop.id,
+						told.text
+					);
 					match pen.say(&b3s, told).await {
-						Ok(id) => said.push(Said {
+						Ok(told_id) => escrow.hold(Said {
 							media: drop.id,
-							told: id,
+							told: told_id,
 							text: told.text.clone(),
 						}),
 						Err(why) => {
+							// The response was lost or refused. When it was lost the
+							// sentence may well be standing, and no id came back to take
+							// it back by.
+							log::warn!(
+								"A told for view {id} may have landed — {why}. It said: {:?}",
+								told.text
+							);
 							failed = Some(why);
 							break;
 						},
@@ -599,7 +789,7 @@ async fn fence_flow<P: Pen>(
 		Ok(ok) => ok,
 		Err(why) => {
 			// Nothing landed, so nothing anyone said may stand.
-			unsay_all(pen, id, &said).await;
+			escrow.untell(pen).await;
 			let status = if why == VIEW_MOVED {
 				StatusCode::CONFLICT
 			} else {
@@ -613,15 +803,18 @@ async fn fence_flow<P: Pen>(
 	// neither did one this same call then dragged straight back out. What
 	// didn't land isn't `added`, and its sentences are unmeant.
 	result.added.retain(|id| view.fence.in_.contains(id));
-	said.retain(|s| !view.fence.in_.contains(&s.media));
-	unsay_all(pen, id, &said).await;
+	// **Before any await**: a cancellation can only land between polls, so
+	// the sentences the commit just made the record of what the person grew
+	// are out of the escrow's reach the moment the commit returns.
+	escrow.keep(&view.fence.in_);
+	escrow.untell(pen).await;
 	result.refused.extend(refused);
 	// **`added` is a claim about the view, not about the fence** (the
 	// owner's ruling: the filters interact, and a drop-in is not an
 	// exemption). The question is asked once more over the committed
 	// view, and an id it still leaves out is answered for in words — its
 	// told stays said, because that told is the record of what the person
-	// grew (`unsay_all` above only takes back sentences whose id never
+	// grew (`escrow.untell` above only takes back sentences whose id never
 	// joined the fence at all). A lanli that can't answer proves nothing:
 	// those ids stay `added`, because honest-absent is not a denial. A
 	// call that added nothing — a drag-out, an undo — asks nothing.
@@ -659,29 +852,46 @@ async fn fence_flow<P: Pen>(
 	}))
 }
 
-/// Takes back every sentence a fence flow wrote that nothing came of.
-///
-/// A drop-in's told is written in the person's own voice, and a drop that
-/// didn't happen must not leave one behind — that is the whole of it.
-/// What can't be taken back is said **loud** instead, with the view and
-/// the words: `told: None` means lanli never named the row, and a failing
-/// take-back means it can't be reached. Either way there is a sentence in
-/// someone's library that nobody meant, and the only honest thing left is
-/// to make it findable.
-async fn unsay_all<P: Pen>(pen: &P, view: ViewId, said: &[Said]) {
-	for s in said {
-		let why = match &s.told {
-			None => "lanli didn't name it".to_string(),
-			Some(told) => match pen.unsay(told).await {
-				Ok(()) => continue,
-				Err(why) => why,
-			},
-		};
-		log::error!(
-			"Couldn't take a told back off view {view} — {why}. It still says: {:?}",
-			s.text
-		);
+/// Takes back every sentence a fence flow wrote that nothing came of,
+/// one at a time, saying each one it can't loud — the task
+/// [`Escrow::untell`] and [`Escrow::drop`] hand a dropped or refused
+/// flow's sentences to. It owns everything it needs, so the future that
+/// owed the take-back can be gone.
+async fn unsay_all(detached: Unsayer, view: ViewId, armed: Vec<Said>) {
+	for said in armed {
+		let unsay = said.told.as_ref().map(|told| detached(told.clone()));
+		unsay_one(view, &said, unsay).await;
 	}
+}
+
+/// One sentence of a drop that didn't happen, seen through: taken back if
+/// `unsay` can reach it — the id came back from lanli, so the row can be
+/// named — and said **loud** if it can't. `unsay` is `None` exactly when
+/// there is no row here to reach: lanli never named it.
+async fn unsay_one<Fut>(view: ViewId, said: &Said, unsay: Option<Fut>)
+where
+	Fut: Future<Output = Result<(), String>>,
+{
+	match unsay {
+		Some(fut) => {
+			if let Err(why) = fut.await {
+				lost(view, said, &why);
+			}
+		},
+		None => lost(view, said, "lanli didn't name it"),
+	}
+}
+
+/// One sentence still standing after a take-back was owed, said **loud**:
+/// `told: None` means lanli never named the row, and a failing take-back
+/// means it can't be reached. Either way there is a sentence in someone's
+/// library that nobody meant, and the only honest thing left is to make it
+/// findable.
+fn lost(view: ViewId, said: &Said, why: &str) {
+	log::error!(
+		"Couldn't take a told back off view {view} — {why}. It still says: {:?}",
+		said.text
+	);
 }
 
 /// `GET /kurji/views/{id}/edge` — the honesty line: `{in, close, near}`.
@@ -1833,6 +2043,324 @@ mod tests {
 			"no proof, no refusal: {answer:#}"
 		);
 		assert_eq!(answer["refused"], json!([]));
+	}
+
+	/// A pen with a handle that outlives the call ([`Pen::detached`] — the
+	/// shape the real [`Lanli`] hands over), which records what it says and
+	/// unsays, can hang on any of its three hops, and can move the view out
+	/// from under the plan. Everything a dropped fence flow needs to show
+	/// itself with.
+	struct Slow {
+		inner: Arc<Slowness>,
+	}
+
+	struct Slowness {
+		said: std::sync::Mutex<Vec<String>>,
+		unsaid: std::sync::Mutex<Vec<String>>,
+		/// The hop a test is waiting on: the pen says so here the moment it
+		/// hangs, so the flow can be dropped exactly there.
+		started: tokio::sync::mpsc::UnboundedSender<String>,
+		/// Where each take-back lands, so a test can wait for one that runs
+		/// **after** the flow's own future is gone.
+		gone: tokio::sync::mpsc::UnboundedSender<String>,
+		/// The 0-based say to hang on — the told in flight when the future
+		/// dies.
+		hangs: Option<usize>,
+		/// Hangs in `unsay` until a permit is added.
+		hang_unsay: bool,
+		release: Arc<tokio::sync::Semaphore>,
+		/// Renames the view while the told is in flight, so the commit
+		/// refuses ([`VIEW_MOVED`]) and the take-back is owed.
+		moving: Option<(LockedAtomic<DB>, ViewId)>,
+		/// Hangs in `resolve`, after the commit has landed.
+		hang_resolve: bool,
+	}
+
+	impl Slowness {
+		async fn unsay(&self, told_id: &str) -> Result<(), String> {
+			if self.hang_unsay {
+				self.started.send("unsay".into()).ok();
+				self.release.acquire().await.ok();
+			}
+			self.unsaid.mlock().push(told_id.to_string());
+			self.gone.send(told_id.to_string()).ok();
+			Ok(())
+		}
+	}
+
+	impl Pen for Slow {
+		async fn say(&self, _: &[String], told: &Told) -> Result<Option<String>, String> {
+			if let Some((db, view)) = &self.inner.moving {
+				db.wlock()
+					.edit_view(*view, "john", Edit {
+						name: Some("renamed".into()),
+						..Default::default()
+					})
+					.unwrap();
+			}
+			let n = {
+				let mut said = self.inner.said.mlock();
+				said.push(told.text.clone());
+				said.len() - 1
+			};
+			if self.inner.hangs == Some(n) {
+				self.inner.started.send(format!("say {}", n + 1)).ok();
+				return std::future::pending().await;
+			}
+			Ok(Some(format!("told_{}", n + 1)))
+		}
+		async fn unsay(&self, told_id: &str) -> Result<(), String> {
+			self.inner.unsay(told_id).await
+		}
+		async fn resolve(&self, _: &[Filter]) -> Result<MeaningAnswers, String> {
+			if self.inner.hang_resolve {
+				self.inner.started.send("resolve".into()).ok();
+				return std::future::pending().await;
+			}
+			Ok(Vec::new())
+		}
+		fn detached(&self) -> Option<Unsayer> {
+			let inner = self.inner.clone();
+			Some(Arc::new(move |told: String| {
+				let inner = inner.clone();
+				Box::pin(async move { inner.unsay(&told).await })
+			}))
+		}
+	}
+
+	/// Answers the two ids a dropped-flow test drops, with a view for them to
+	/// drop into.
+	fn dropping_into(db: &LockedAtomic<DB>) -> (MediaId, MediaId, ViewId) {
+		let first: MediaId = 1u64.into();
+		let second: MediaId = 2u64.into();
+		{
+			let mut db = db.wlock();
+			for (id, byte) in [(first, 1u8), (second, 2u8)] {
+				db.add(
+					crate::db::Media {
+						id,
+						meta: crate::db::meta::FileMeta::from(&vec![byte]),
+						..Default::default()
+					},
+					"john".into(),
+				);
+			}
+		}
+		let view = db.wlock().create_view(
+			"john".into(),
+			"wedding".into(),
+			Membership {
+				all_of: vec![Filter::Label("wedding".into())],
+				..Default::default()
+			},
+			flat_layout(),
+			Order::default(),
+		);
+		(first, second, view.id)
+	}
+
+	/// Dropping a fence flow runs none of the lines it was sitting on: the
+	/// route's own timeout drops the handler future exactly this way, and a
+	/// closed tab does too. What landed before the drop is still a sentence
+	/// in the person's voice, so the [`Escrow`] — not the flow, which is
+	/// gone — takes it back, from a task of its own.
+	#[tokio::test]
+	async fn a_dropped_fence_flow_still_takes_its_tolds_back() {
+		let db = test_db();
+		let tx = resource_tx();
+		let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
+		let (gone_tx, mut gone_rx) = tokio::sync::mpsc::unbounded_channel();
+		let pen = Slow {
+			inner: Arc::new(Slowness {
+				said: Default::default(),
+				unsaid: Default::default(),
+				started: started_tx,
+				gone: gone_tx,
+				hangs: Some(1),
+				hang_unsay: false,
+				release: Arc::new(tokio::sync::Semaphore::new(0)),
+				moving: None,
+				hang_resolve: false,
+			}),
+		};
+		let (first, second, view) = dropping_into(&db);
+
+		// The second say hangs — the told in flight when the route's 30 s
+		// timeout (or a tab that closes) drops the flow. The future is
+		// dropped here on purpose, mid-await, the way the timeout drops it.
+		let mut flow = Box::pin(fence_flow(
+			db.clone(),
+			tx,
+			"john",
+			view,
+			FenceBody {
+				in_: vec![first, second],
+				..Default::default()
+			},
+			&pen,
+		));
+		tokio::select! {
+			_ = &mut flow => panic!("the fence answered; the pen was supposed to hang"),
+			Some(reached) = started_rx.recv() => assert_eq!(reached, "say 2"),
+		}
+		drop(flow);
+
+		// The sentence that landed is taken back by the escrow's own task,
+		// **after** the future that said it is gone.
+		let back = tokio::time::timeout(std::time::Duration::from_secs(5), gone_rx.recv())
+			.await
+			.expect("the take-back outlives the flow")
+			.expect("a told came back");
+		assert_eq!(back, "told_1");
+		assert_eq!(pen.inner.unsaid.mlock().as_slice(), ["told_1"]);
+		assert_eq!(
+			pen.inner.said.mlock().as_slice(),
+			[
+				"This wears the wedding label.",
+				"This wears the wedding label."
+			],
+			"the second say hung, so only the first ever landed"
+		);
+		assert!(
+			db.rlock()
+				.get_view(view, "john")
+				.unwrap()
+				.fence
+				.in_
+				.is_empty(),
+			"the commit never happened, so nothing joined the fence"
+		);
+	}
+
+	/// The other half of the same rule: a sentence whose drop **did** commit
+	/// is never taken back — not by the flow, and not by a drop. The commit's
+	/// `fence.in_` is the record of what the person grew, and the flow is
+	/// dropped on the question's second ask, after that commit landed.
+	#[tokio::test]
+	async fn a_dropped_fence_flow_keeps_the_tolds_its_commit_landed() {
+		let db = test_db();
+		let tx = resource_tx();
+		let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
+		let (gone_tx, mut gone_rx) = tokio::sync::mpsc::unbounded_channel();
+		let pen = Slow {
+			inner: Arc::new(Slowness {
+				said: Default::default(),
+				unsaid: Default::default(),
+				started: started_tx,
+				gone: gone_tx,
+				hangs: None,
+				hang_unsay: false,
+				release: Arc::new(tokio::sync::Semaphore::new(0)),
+				moving: None,
+				hang_resolve: true,
+			}),
+		};
+		let (first, _, view) = dropping_into(&db);
+
+		let mut flow = Box::pin(fence_flow(
+			db.clone(),
+			tx,
+			"john",
+			view,
+			FenceBody {
+				in_: vec![first],
+				..Default::default()
+			},
+			&pen,
+		));
+		tokio::select! {
+			_ = &mut flow => panic!("the fence answered; the pen was supposed to hang"),
+			Some(reached) = started_rx.recv() => assert_eq!(reached, "resolve"),
+		}
+		drop(flow);
+
+		// Nothing was owed a take-back, so nothing may be taken back: the
+		// told is the record of a drop that landed, and only `unin` takes
+		// that record back.
+		assert!(
+			tokio::time::timeout(std::time::Duration::from_millis(200), gone_rx.recv())
+				.await
+				.is_err(),
+			"a told that committed was taken back"
+		);
+		assert!(
+			pen.inner.unsaid.mlock().is_empty(),
+			"nothing took the committed told back"
+		);
+		assert_eq!(
+			db.rlock().get_view(view, "john").unwrap().fence.in_,
+			vec![first],
+			"the commit landed before the future was dropped"
+		);
+		assert_eq!(pen.inner.said.mlock().len(), 1, "the told landed");
+	}
+
+	/// A drop that lands **while the take-back is under way** doesn't cancel
+	/// it: the take-back runs from a task of its own, and the flow only waits
+	/// on it — so the timeout that started the trouble cannot skip the work
+	/// either.
+	#[tokio::test]
+	async fn a_dropped_fence_flow_does_not_cancel_a_take_back_under_way() {
+		let db = test_db();
+		let tx = resource_tx();
+		let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
+		let (gone_tx, mut gone_rx) = tokio::sync::mpsc::unbounded_channel();
+		let release = Arc::new(tokio::sync::Semaphore::new(0));
+		let (first, _, view) = dropping_into(&db);
+		let pen = Slow {
+			inner: Arc::new(Slowness {
+				said: Default::default(),
+				unsaid: Default::default(),
+				started: started_tx,
+				gone: gone_tx,
+				hangs: None,
+				hang_unsay: true,
+				release: release.clone(),
+				// A rename while the told is in flight: the commit refuses,
+				// and the take-back is owed.
+				moving: Some((db.clone(), view)),
+				hang_resolve: false,
+			}),
+		};
+
+		let mut flow = Box::pin(fence_flow(
+			db.clone(),
+			tx,
+			"john",
+			view,
+			FenceBody {
+				in_: vec![first],
+				..Default::default()
+			},
+			&pen,
+		));
+		tokio::select! {
+			_ = &mut flow => panic!("the fence answered; the pen was supposed to hang"),
+			Some(reached) = started_rx.recv() => assert_eq!(reached, "unsay"),
+		}
+		drop(flow);
+		assert!(
+			pen.inner.unsaid.mlock().is_empty(),
+			"the take-back is still waiting, not lost"
+		);
+
+		// The task is not the future that was dropped: released, it finishes
+		// the job on its own.
+		release.add_permits(1);
+		let back = tokio::time::timeout(std::time::Duration::from_secs(5), gone_rx.recv())
+			.await
+			.expect("the take-back outlives the flow")
+			.expect("a told came back");
+		assert_eq!(back, "told_1");
+		assert!(
+			db.rlock()
+				.get_view(view, "john")
+				.unwrap()
+				.fence
+				.in_
+				.is_empty(),
+			"and the fence never took the drop"
+		);
 	}
 
 	/// The audit's first loss, at the door: a `PATCH` written from a question

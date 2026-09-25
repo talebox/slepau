@@ -936,16 +936,24 @@ pub async fn media_delete(
 }
 
 /// The backlinks read: what still points at `id`. Owner-only, like every
-/// other question about an unshared record.
+/// other question about an unshared record — and a miss and somebody
+/// else's id are one answer, so nobody can ask an id's existence
+/// (`attic::spots`'s own rule, and `media_get`'s 404).
 pub async fn media_refs(
 	Path(id): Path<MediaId>,
 	Extension(user_claims): Extension<UserClaims>,
 	State(db): State<LockedAtomic<DB>>,
 ) -> Result<impl IntoResponse, DbError> {
-	let db = db.rlock();
-	db.get(id).ok_or(DbError::NotFound)?;
-	if !db.is_owner(id, &user_claims.user) {
+	// The logged-out world has no backlinks to ask about; the batched door
+	// next door keeps the same gate (`media_refs_batch`).
+	if user_claims.user == "public" {
 		return Err(DbError::AuthError);
+	}
+	let db = db.rlock();
+	// One refusal for both: whether an id exists at all is its owner's
+	// business, so a miss must not be told from a record that isn't yours.
+	if !db.is_owner(id, &user_claims.user) {
+		return Err(DbError::NotFound);
 	}
 	Ok(Json(db.referenced_by(id)))
 }
@@ -3391,6 +3399,47 @@ mod tests {
 		let too_many: Vec<MediaId> = (0..600u64).map(Into::into).collect();
 		let r = ask(too_many, "alice").await.map(|_| ()).unwrap_err();
 		assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+	}
+
+	/// The single backlinks read is the owner's alone, and a miss and
+	/// somebody else's record are *one* answer: whether an id exists is its
+	/// owner's business, so a logged-in caller must not be able to ask the
+	/// two apart (`media_get`'s own 404 doctrine). The logged-out have no
+	/// backlinks to ask about at all, and the gate answers before any id is
+	/// looked at.
+	#[tokio::test]
+	async fn refs_are_the_owners_alone_and_a_miss_is_one_answer() {
+		crate::test_env::init();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let id = seed(&db, 52, false);
+		let ask = |as_user: &str, id: MediaId| {
+			let db = db.clone();
+			let user = user(as_user);
+			async move {
+				media_refs(Path(id), Extension(user), State(db))
+					.await
+					.map(|_| ())
+			}
+		};
+
+		// Logged out: the gate, whatever id the ask names
+		let anonymous = ask("public", 404u64.into()).await.unwrap_err();
+		assert_eq!(anonymous.clone().body(), r#""AuthError""#);
+		assert_eq!(anonymous.into_response().status(), StatusCode::FORBIDDEN);
+
+		// A member asking about a miss and about a stranger's record gets
+		// one and the same answer
+		let theirs = ask("mallory", id).await.unwrap_err();
+		let missing = ask("mallory", 999u64.into()).await.unwrap_err();
+		assert_eq!(
+			theirs.clone().body(),
+			missing.body(),
+			"a miss is not told apart"
+		);
+		assert_eq!(theirs.into_response().status(), StatusCode::FORBIDDEN);
+
+		let owner = ask("alice", id).await;
+		assert!(owner.is_ok(), "the owner reads their own backlinks");
 	}
 
 	/// The breakdown door is the caretaker's alone.

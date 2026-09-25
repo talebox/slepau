@@ -57,6 +57,14 @@ base64.workspace = true
 # The pusher's one outbound call (`common::push`): an empty POST to a
 # distributor the device chose. Already in the tree through lanli and tavla.
 reqwest.workspace = true
+# The process's one TLS provider (`common::tls`): rustls with ring, the
+# same pick tokio-rustls makes. reqwest's `rustls-no-provider` has no
+# fallback and panics until a default is installed.
+rustls.workspace = true
+# …and the install has to happen before `main`, because the binaries that
+# need it most (nextest's, one process per test) have a `main` nobody here
+# writes. Build-time only: `[ctor]` is a proc macro.
+ctor = { version = "0.8", default-features = false, features = ["proc_macro"] }
 # The boundary vocabulary (`common::error`): five kinds, one `Display` per
 # sentence, so a door renders the house's words instead of a debug print.
 thiserror.workspace = true

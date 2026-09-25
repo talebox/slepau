@@ -99,8 +99,26 @@ fuser = "0.18"
 futures = "0.3"
 futures-util = "0.3"
 # tavla's outward half: the SSE proxy loop to the LLM upstream, and the
-# blocking tool client (weather, ComfyUI, the image POST to media).
-reqwest = { version = "0.13", features = ["json", "query", "stream", "blocking", "multipart"] }
+# blocking tool client (weather, ComfyUI, the image POST to media). TLS is
+# rustls with **no provider**: reqwest's `default-tls` would enable
+# rustls's `aws-lc-rs` (C + assembly + cmake, the slowest single build
+# here) and feature unification would then build both providers for every
+# crate in the graph. The provider is ring, installed once in
+# `common::tls` — the same pick tokio-rustls makes below.
+# `default-features = false` must not cost anything but the provider, so
+# the three non-TLS defaults are spelled back out: charset decoding,
+# HTTP/2, and the system proxy.
+reqwest = { version = "0.13", default-features = false, features = [
+	"json",
+	"query",
+	"stream",
+	"blocking",
+	"multipart",
+	"rustls-no-provider",
+	"charset",
+	"http2",
+	"system-proxy",
+] }
 # Client-side websocket + TLS (the app's one connection home).
 # Version pinned to axum's, so the tree stays shared.
 tokio-tungstenite = "0.29"
@@ -108,6 +126,16 @@ tokio-rustls = { version = "0.26", default-features = false, features = [
 	"ring",
 	"logging",
 	"tls12",
+] }
+# The provider itself, for the one process-wide install (`common::tls`):
+# rustls 0.23 ships none of its own, and reqwest's `rustls-no-provider`
+# panics until one is installed. Same features as the app's `rustls` line,
+# so the shell and the core disagree about nothing.
+rustls = { version = "0.23", default-features = false, features = [
+	"ring",
+	"logging",
+	"tls12",
+	"std",
 ] }
 webpki-roots = "1"
 # What a dialed peer socket wears (`slepau/talebox/src/fed/transport.rs`,

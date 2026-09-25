@@ -511,27 +511,77 @@ pub fn rooted(dir: &Path, verb: &str, house: &House) -> Result<PathBuf, String> 
 
 /// Where your mount is standing, if one is — the one answer to that
 /// question, for everybody who needs it. `adopt` points a window here,
-/// `status` says it out loud, and the walls above are built from the same
-/// [`live_mounts`], so no two verbs can disagree about whether a mount is
-/// up.
+/// `status` says it out loud, and `daemon` asks before it starts a second
+/// one. Whatever it answers is one of [`live_mounts`]' walls, so no two
+/// verbs can disagree about whether a mount is up.
+///
+/// The kernel's table alone can't say *whose* mount is whose: every dacru
+/// mount wears the same source, so "the first fuse mount of ours" is
+/// somebody's mount — and answering it for whichever data dir asked is
+/// how `adopt` used to point a window at a stranger's. What attributes a
+/// mount is the marker the mount itself leaves at
+/// [`crate::paths::mountpoint`], written once the kernel has it and
+/// cleared at teardown (`main.rs`), so the question is asked the other
+/// way round: the marker names the spot, and the kernel's table has to
+/// agree a dacru mount really stands there.
 ///
 /// A room has to be open, not just a name in a table: `hosts/` under it
 /// is the cheap tell, and it is also what makes a mount the kernel forgot
 /// to tear down (`ENOTCONN` on every stat) answer honestly — no.
 pub fn mount_here(data: &Path) -> Option<PathBuf> {
-	live_mounts(data)
-		.into_iter()
-		.find(|at| at.join(crate::hosts::HOSTS_NAME).is_dir())
+	let table = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+	own_mount(&table, data)
 }
 
-/// Where dacru is mounted right now. The kernel's own table first — it
-/// forgets an unmount by itself, and it sees mounts this data dir never
-/// wrote down — then the marker a running mount leaves, honored only
-/// while that spot really is a mount, so a marker left behind by a crash
-/// can never turn somebody's folder into a wall.
+/// The one mount a data dir owns, if one is up: the spot its own marker
+/// names, confirmed by the kernel's table. `None` when the marker names
+/// nothing — a crash left it behind, or the mount never managed to write
+/// one — or when no dacru mount stands where it points.
+///
+/// Two mounts of one data dir can't both be answered: the marker is one
+/// line, written by whichever of them started last, so the answer is the
+/// newest — never a stale sibling. And when the marker names no mount the
+/// kernel can confirm, the answer is `None` rather than another live dacru
+/// mount: guessing between ours is exactly the global scan this rule
+/// exists to refuse.
+///
+/// Separated from [`mount_here`] so the rule is testable against a table
+/// handed in: no suite here puts a real FUSE session in the loop, and a
+/// mount is an ordinary folder to a test.
+fn own_mount(table: &str, data: &Path) -> Option<PathBuf> {
+	let marker = fs::read_to_string(crate::paths::mountpoint(data)).ok()?;
+	let named = PathBuf::from(marker.trim());
+	if named.as_os_str().is_empty() {
+		return None;
+	}
+	// Device and inode, never the spelling: the marker holds the mount's
+	// own canonical path, the table holds the path the mount was given,
+	// and a symlinked route to one mountpoint must not read as two — the
+	// test [`Wall`] matches by. A mount that is really gone answers
+	// neither stat, and that `ENOTCONN` is an answer too.
+	let md = fs::metadata(&named).ok()?;
+	let at = ours(table).into_iter().find(|at| {
+		fs::metadata(at)
+			.is_ok_and(|kernel| kernel.dev() == md.dev() && kernel.ino() == md.ino())
+	})?;
+	// And the window needs a room behind it: the root holds `hosts/`.
+	at.join(crate::hosts::HOSTS_NAME).is_dir().then_some(at)
+}
+
+/// Every dacru mount standing right now, whosever data dir started it —
+/// what the walls are made of. The kernel's own table first: it forgets an
+/// unmount by itself, and it sees mounts this data dir never wrote down.
+/// Then the marker a running mount leaves, honored only while that spot
+/// really is a mount, so a marker left behind by a crash can never turn
+/// somebody's folder into a wall.
+///
+/// The walls want them all — R6 is about any live render of the node, and
+/// walking somebody else's dacru mount files the node back into itself
+/// just the same. [`mount_here`] is the narrower question, *this* data
+/// dir's own mount, and the marker is what answers that one.
 fn live_mounts(data: &Path) -> Vec<PathBuf> {
 	let table = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
-	let marker = fs::read_to_string(data.join("mountpoint"))
+	let marker = fs::read_to_string(crate::paths::mountpoint(data))
 		.ok()
 		.map(|v| PathBuf::from(v.trim()))
 		.filter(|p| !p.as_os_str().is_empty() && mounted(p));
@@ -936,7 +986,7 @@ mod tests {
 		let stale = t.path().join("tale");
 		fs::create_dir_all(&data).unwrap();
 		fs::create_dir_all(&stale).unwrap();
-		fs::write(data.join("mountpoint"), stale.to_string_lossy().as_bytes()).unwrap();
+		leave_marker(&data, &stale);
 
 		// Nothing is mounted there anymore: the folder is a folder, and its
 		// files are somebody's to carry
@@ -950,6 +1000,84 @@ mod tests {
 		assert_eq!(house.wall(&data).unwrap().which, Which::Data);
 	}
 
+	/// One `mountinfo` line for a dacru mount standing at `at`, the way the
+	/// kernel writes one: spaces escaped, filesystem type, then the source
+	/// every dacru mount wears.
+	fn mount_line(at: &Path) -> String {
+		format!(
+			"41 36 0:44 / {} rw,nosuid,nodev,relatime shared:1 - fuse dacru rw,user_id=1000",
+			at.to_string_lossy().replace(' ', "\\040")
+		)
+	}
+
+	/// The marker a mount leaves in the data dir it was started from —
+	/// [`crate::paths::mountpoint`]'s one line, written once the kernel has
+	/// the mount.
+	fn leave_marker(data: &Path, at: &Path) {
+		fs::write(
+			crate::paths::mountpoint(data),
+			at.to_string_lossy().as_bytes(),
+		)
+		.unwrap();
+	}
+
+	/// The kernel's table can't say whose mount is whose — two dacru data
+	/// dirs on one box write the same source into it, and the rule that
+	/// scanned for the first of them answered somebody else's mount for
+	/// whichever data dir asked. The marker the mount leaves in *its own*
+	/// data dir is what attributes one, and only that data dir is asked.
+	#[test]
+	fn a_mount_is_ours_only_when_our_own_marker_names_it() {
+		let t = tmp_dir("attribution");
+		let data = t.path().join("data");
+		let mine = t.path().join("my tale");
+		let theirs = t.path().join("their tale");
+		fs::create_dir_all(&data).unwrap();
+		for at in [&mine, &theirs] {
+			fs::create_dir_all(at.join("hosts")).unwrap();
+		}
+		// Two dacru mounts live on the box, and the marker names ours: the
+		// table's order decides nothing.
+		let table = format!("{}\n{}", mount_line(&theirs), mount_line(&mine));
+		leave_marker(&data, &mine);
+		assert_eq!(own_mount(&table, &data).as_deref(), Some(mine.as_path()));
+		// The marker is one line: a second mount of this data dir rewrites
+		// it, and the newest claim — not the table's order, and never the
+		// older mount still listed — is the answer.
+		leave_marker(&data, &theirs);
+		assert_eq!(own_mount(&table, &data).as_deref(), Some(theirs.as_path()));
+	}
+
+	/// Asking a data dir with no mount answers none — never the first dacru
+	/// mount the kernel happens to list. That is the live lane beside this
+	/// suite: its mount is not this data dir's mount, and a window must not
+	/// point at it.
+	#[test]
+	fn a_foreign_mount_is_never_this_data_dirs_answer() {
+		let t = tmp_dir("foreign");
+		let data = t.path().join("data");
+		let foreign = t.path().join("tale");
+		fs::create_dir_all(&data).unwrap();
+		fs::create_dir_all(foreign.join("hosts")).unwrap();
+		let table = mount_line(&foreign);
+
+		// No marker at all: this data dir has no mount to point a window at.
+		assert_eq!(own_mount(&table, &data), None);
+		// A marker left by a crash names a plain folder: the live foreign
+		// mount must not fill in for it.
+		let stale = t.path().join("stale");
+		fs::create_dir_all(stale.join("hosts")).unwrap();
+		leave_marker(&data, &stale);
+		assert_eq!(own_mount(&table, &data), None);
+		// A marker naming a dacru mount with no room behind it is no window
+		// either — the half-torn mount answers `ENOTCONN` where `hosts/`
+		// should be.
+		let torn = t.path().join("torn");
+		fs::create_dir_all(&torn).unwrap();
+		leave_marker(&data, &torn);
+		assert_eq!(own_mount(&mount_line(&torn), &data), None);
+	}
+
 	#[test]
 	fn a_crashed_mount_is_nowhere_to_point_a_window() {
 		let t = tmp_dir("here");
@@ -959,8 +1087,11 @@ mod tests {
 		// Everything the old check looked at: the marker, and a `hosts/`
 		// under it. Nothing is mounted there, and that is the whole point —
 		// a window pointed here would point at somebody's plain folder.
+		// This one reads the box's real table, so it is also what fails
+		// when a live dacru mount somewhere else on the machine is allowed
+		// to answer for a data dir it was never started from.
 		fs::create_dir_all(stale.join("hosts")).unwrap();
-		fs::write(data.join("mountpoint"), stale.to_string_lossy().as_bytes()).unwrap();
+		leave_marker(&data, &stale);
 		assert_eq!(mount_here(&data), None, "the marker alone proves nothing");
 	}
 

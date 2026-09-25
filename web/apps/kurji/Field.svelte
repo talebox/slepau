@@ -425,8 +425,6 @@
 		background: hsl(var(--kh, 220) 30% 45% / 0.25);
 		box-shadow: 0 0 0 2px var(--ring, transparent);
 		opacity: calc(1 - var(--dim, 0) * 0.7);
-		/* 400 cells stay cheap: offscreen ones skip paint entirely */
-		content-visibility: auto;
 		transition:
 			opacity 200ms ease,
 			box-shadow 120ms ease;

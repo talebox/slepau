@@ -2459,7 +2459,7 @@ impl DB {
 	/// racing on the door's write lock — the check is the mint, and there
 	/// is no state between them. `starter: false` is deliberate: it is no
 	/// worked example, and no migration may treat it as one
-	/// ([`DB::migrate_rolling_starters`]).
+	/// ([`DB::reconcile_starters`]).
 	pub fn ensure_home(&mut self, owner: &str) {
 		if self.views.values().any(|v| v.owner == owner && v.root) {
 			return;
@@ -2575,41 +2575,31 @@ impl DB {
 		]
 	}
 
-	/// The rolling window's migration (item 1), run at boot beside
-	/// [`DB::migrate_hand_promotions`]: a *starter* whose "recent
-	/// arrivals" still carries the absolute range it was frozen with gets
-	/// the rolling one instead, so a box made before this stops answering
-	/// about the month it was set up in.
+	/// The starters' boot reconcile: a stored *starter* still carrying an
+	/// older mint of its question gets today's, so a box made before the
+	/// rolling window or before "added by hand" learned to read the
+	/// record's own `counted` answers like a fresh one from this boot on.
+	/// One function and not one per seam: [`DB::starter_set`] is the only
+	/// list of what a starter asks, so the next change to it upgrades old
+	/// boxes without a new migration.
 	///
 	/// **Only `starter: true` views, and only by name.** A person's own
-	/// hand-made absolute range is their question — a trip *is* a real
-	/// range — and rewriting it would be answering something they didn't
-	/// ask. Idempotent: a view already rolling has nothing to change.
-	pub fn migrate_rolling_starters(&mut self) {
-		let Some((name, rolling, _)) = Self::starter_set()
-			.into_iter()
-			.find(|(name, ..)| *name == "recent arrivals")
-		else {
-			return;
-		};
-		let stale: Vec<View> = self
-			.views
-			.values()
-			.filter(|v| v.starter && v.name == name)
-			.filter(|v| {
-				matches!(v.membership.all_of.as_slice(), [Filter::DateRange {
-					within: None,
-					..
-				}]) && v.membership.any_of.is_empty()
-					&& v.membership.none_of.is_empty()
-					&& v.membership.folders.is_empty()
-					&& v.membership.folders_out.is_empty()
-			})
-			.cloned()
-			.collect();
-		for mut view in stale {
-			view.membership = rolling.clone();
-			self.persist_view(&view);
+	/// hand-made view — an absolute range that is a real trip, an
+	/// `Arrival(Drop)` of their own — is their question, and rewriting it
+	/// would answer something they didn't ask. Idempotent: a starter
+	/// already carrying today's membership has nothing to change.
+	pub fn reconcile_starters(&mut self) {
+		for (name, membership, _) in Self::starter_set() {
+			let stale: Vec<View> = self
+				.views
+				.values()
+				.filter(|v| v.starter && v.name == name && v.membership != membership)
+				.cloned()
+				.collect();
+			for mut view in stale {
+				view.membership = membership.clone();
+				self.persist_view(&view);
+			}
 		}
 	}
 
@@ -3710,56 +3700,6 @@ impl DB {
 			| Filter::Unknown(_) => {},
 		}
 		Ok(())
-	}
-
-	/// The counted bridge's migration is a **question upgrade** (`docs/
-	/// kurji.md`'s write-semantics table, seam 3, rebuilt): a box from
-	/// before "added by hand" learned to read the counter stored the old
-	/// mint — `Arrival(Drop)` alone — in its starter, and a legacy hand
-	/// promotion (`counted: true` on an ingested record, the exact case
-	/// `DB::on_the_counter`'s old `||` covered) was invisible to it. The
-	/// starter's question today is `Arrival(Drop) | Counted(true)`, so
-	/// every *starter* still carrying the old mint gets the new question,
-	/// and the record's own `counted` — the fact the question reads — is
-	/// what makes the promotion show.
-	///
-	/// **The fence is never written again.** An entry already sitting in
-	/// `fence.in_` is the person's record, not the migration's to touch,
-	/// and no entry is a membership claim any more ([`DB::resolve_view`]).
-	///
-	/// Only `starter: true` views, and only by name, exactly like
-	/// [`DB::migrate_rolling_starters`]: a person's own hand-made
-	/// `Arrival(Drop)` view is their question, and rewriting it would
-	/// answer something they didn't ask. Idempotent — a view already
-	/// asking the new question matches nothing here — and it mints
-	/// nothing: an owner who has never asked for their views has no
-	/// starter to upgrade, and the ones [`DB::starter_set`] mints for them
-	/// are born with the new question.
-	pub fn migrate_hand_promotions(&mut self) {
-		let Some((name, upgraded, _)) = Self::starter_set()
-			.into_iter()
-			.find(|(name, ..)| *name == "added by hand")
-		else {
-			return;
-		};
-		let stale: Vec<View> = self
-			.views
-			.values()
-			.filter(|v| v.starter && v.name == name)
-			.filter(|v| {
-				matches!(v.membership.all_of.as_slice(), [Filter::Arrival(
-					Arrived::Drop
-				)]) && v.membership.any_of.is_empty()
-					&& v.membership.none_of.is_empty()
-					&& v.membership.folders.is_empty()
-					&& v.membership.folders_out.is_empty()
-			})
-			.cloned()
-			.collect();
-		for mut view in stale {
-			view.membership = upgraded.clone();
-			self.persist_view(&view);
-		}
 	}
 }
 
@@ -5816,88 +5756,88 @@ mod tests {
 		assert_eq!(result.refused[0].id, theirs);
 	}
 
-	/// The counted bridge's migration is a **question upgrade** now: a
-	/// starter still carrying the old `Arrival(Drop)`-alone mint gets
-	/// today's question — drop-arrived or on the counter — so a legacy
-	/// hand promotion is visible through the record's own `counted`,
-	/// which is the fact the question reads. The fence is never written
-	/// again: an entry already there is the person's record, not the
-	/// migration's to touch.
+	/// The starters' boot reconcile, table-driven: a stored starter still
+	/// carrying an older mint of its question gets today's, and a person's
+	/// own view of the same name and question is left exactly alone —
+	/// rewriting that one would answer something they didn't ask.
+	/// Idempotent.
 	#[test]
-	fn migrate_hand_promotions_upgrades_the_starter_question() {
-		let mut db = test_db();
-		let hand = db
-			.add(
-				Media {
-					counted: true,
-					..media(1, Some(Arrival::ingested("r1")), None)
-				},
-				"john".into(),
-			)
-			.rlock()
-			.id;
-		// Never touched by hand: stays out.
-		let untouched = db
-			.add(
-				Media {
-					counted: false,
-					..media(2, Some(Arrival::ingested("r1")), None)
-				},
-				"john".into(),
-			)
-			.rlock()
-			.id;
-		let starter = db
-			.views_of("john")
-			.into_iter()
-			.find(|v| v.name == "added by hand")
-			.unwrap();
-		// A box from before the upgrade: the stored starter still carries
-		// the old mint, and a fence entry of its own the migration must
-		// leave exactly where it is.
-		let mut old = db.get_view(starter.id, "john").unwrap();
-		old.membership = Membership {
-			all_of: vec![Filter::Arrival(Arrived::Drop)],
-			..Default::default()
-		};
-		old.fence.in_ = vec![untouched];
-		db.persist_view(&old);
-
-		db.migrate_hand_promotions();
-		let view = db.get_view(starter.id, "john").unwrap();
-		assert_eq!(
-			view.membership,
-			Membership {
-				any_of: vec![Filter::Arrival(Arrived::Drop), Filter::Counted(true),],
+	fn reconcile_starters_upgrades_old_mints_and_touches_nothing_else() {
+		// The mints a box from before the rolling window / the counted
+		// bridge can hold: the frozen absolute range, `Arrival(Drop)` alone
+		let old_mints = [
+			("added by hand", Membership {
+				all_of: vec![Filter::Arrival(Arrived::Drop)],
 				..Default::default()
-			},
-			"the migration upgrades the stored starter question"
-		);
-		assert_eq!(
-			view.fence.in_,
-			vec![untouched],
-			"and never writes the fence"
-		);
+			}),
+			("recent arrivals", Membership {
+				all_of: vec![Filter::DateRange {
+					from: Some(1_000),
+					to: None,
+					within: None,
+					clock: None,
+				}],
+				..Default::default()
+			}),
+		];
+		let mut db = test_db();
+		db.ensure_starters("john");
+		let mut views = vec![];
+		for (name, old) in &old_mints {
+			// Freeze the stored starter back to the mint this box holds
+			let mut starter = db
+				.views_of("john")
+				.into_iter()
+				.find(|v| v.name == *name)
+				.unwrap();
+			starter.membership = old.clone();
+			db.persist_view(&starter);
+			// A hand-made view of the person's own — same name and same
+			// question, but no starter, so no migration may touch it
+			let mine = db.create_view(
+				"john".into(),
+				(*name).into(),
+				old.clone(),
+				flat(Membership::default()).layout,
+				Order::default(),
+			);
+			views.push((starter.id, mine.id));
+		}
 
-		// The legacy hand promotion is visible *through the question* —
-		// the record's own `counted` — and a fenced id is not in merely
-		// because the fence remembers it.
-		let ids = db.resolve_view("john", &view, &no_ask()).unwrap();
-		assert!(
-			ids.contains(&hand),
-			"a legacy hand promotion shows through `Counted(true)`"
-		);
-		assert!(
-			!ids.contains(&untouched),
-			"an upgrade is not a membership claim"
-		);
+		db.reconcile_starters();
+
+		for ((name, old), (starter, mine)) in old_mints.iter().zip(&views) {
+			let today = DB::starter_set()
+				.into_iter()
+				.find(|(n, ..)| n == name)
+				.unwrap()
+				.1;
+			assert_eq!(
+				db.get_view(*starter, "john").unwrap().membership,
+				today,
+				"the stored {name} starter gets today's question"
+			);
+			assert_eq!(
+				db.get_view(*mine, "john").unwrap().membership,
+				*old,
+				"a person's own {name} is their question — untouched"
+			);
+		}
 
 		// Idempotent: a second pass has nothing left to rewrite.
-		db.migrate_hand_promotions();
-		assert_eq!(
-			db.get_view(starter.id, "john").unwrap().membership,
-			view.membership
-		);
+		db.reconcile_starters();
+		for ((name, ..), (starter, _)) in old_mints.iter().zip(&views) {
+			let today = DB::starter_set()
+				.into_iter()
+				.find(|(n, ..)| n == name)
+				.unwrap()
+				.1;
+			assert_eq!(
+				db.get_view(*starter, "john").unwrap().membership,
+				today,
+				"a second reconcile leaves the {name} starter where it is"
+			);
+		}
 	}
 
 	/// The counter flip is the record's own fact now: it moves no fence
@@ -6455,60 +6395,6 @@ mod tests {
 		assert!(
 			!f.matches_local(&m.rlock(), &later),
 			"a year on, five-days-ago is not in the last 30 days"
-		);
-	}
-
-	/// …and the migration that gets an old box there: a **starter** frozen
-	/// at `now - 30 days` starts rolling, and a person's own absolute range
-	/// is left exactly alone. Rewriting that one would be answering a
-	/// question they didn't ask.
-	#[test]
-	fn the_rolling_migration_touches_starters_and_nothing_else() {
-		let mut db = test_db();
-		db.ensure_starters("john");
-		// Freeze it back, the way a box minted before this seam has it.
-		let mut frozen = db
-			.views_of("john")
-			.into_iter()
-			.find(|v| v.name == "recent arrivals")
-			.unwrap();
-		frozen.membership = Membership {
-			all_of: vec![Filter::DateRange {
-				from: Some(1_000),
-				to: None,
-				within: None,
-				clock: None,
-			}],
-			..Default::default()
-		};
-		db.persist_view(&frozen);
-		// A hand-made view of the person's own, with the same shape and
-		// even the same name — but not a starter.
-		let mine = db.create_view(
-			"john".into(),
-			"recent arrivals".into(),
-			frozen.membership.clone(),
-			flat(Membership::default()).layout,
-			Order::default(),
-		);
-
-		db.migrate_rolling_starters();
-
-		let after = db.get_view(frozen.id, "john").unwrap();
-		assert_eq!(
-			after.membership.all_of,
-			vec![Filter::DateRange {
-				from: None,
-				to: None,
-				within: Some(Window::D30),
-				clock: None,
-			}],
-			"the starter rolls now"
-		);
-		assert_eq!(
-			db.get_view(mine.id, "john").unwrap().membership,
-			frozen.membership,
-			"a person's own range is their question — untouched"
 		);
 	}
 

@@ -53,6 +53,17 @@ pub const JUDGE_VERSION: &str = "lanli-judge-v5";
 pub const PREVIOUS_VERSIONS: &[&str] =
 	&["lanli-judge-v4", "lanli-judge-v3", "lanli-judge-v2"];
 
+/// The confidence gate: at or above, a judgment renders as a `label/…`
+/// facet; below, it stays cached evidence for the readers that ask lower.
+pub const LABEL_CONFIDENCE: f64 = 0.6;
+
+/// The same gate, as a score (`docs/kurji.md`'s item 8): the index keeps
+/// every label it renders, whatever its confidence, and a filter that
+/// names no `min` floors here — which is exactly this gate, so the
+/// default answer is the one people already see. Ask lower
+/// (`crate::resolve::Filter::min`) and the half below comes back too.
+pub const LABEL_FLOOR: f32 = LABEL_CONFIDENCE as f32;
+
 /// The most members the input lists — deterministically the first N by
 /// name; the counts say how many there really are. (`LANLI_LISTING_CAP`
 /// tunes it.)
@@ -469,8 +480,7 @@ pub fn request_body(model: &str, input: &str) -> Value {
 
 /// The old card design's verdicts — `judge_group`'s vocabulary before seam
 /// 2. Retired from every fresh judgment (`describe_group` has none), but
-/// tier2's directory-listing prompt (`crate::tier2`) still speaks it, and
-/// an old directory judgment cached under it still stands
+/// an old directory judgment cached under one still stands
 /// (`crate::db::DB::group_judgment`'s back-compat fallback) — this type
 /// is what keeps that fallback compiling and correct.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -579,6 +589,27 @@ fn row_of(v: &Value) -> Option<u64> {
 	v.as_u64().or_else(|| v.as_str()?.trim().parse().ok())
 }
 
+/// Drops one wrapping markdown code fence, if present. The look's parser
+/// tolerates the same one layer.
+pub(crate) fn strip_fence(text: &str) -> &str {
+	let Some(rest) = text.strip_prefix("```") else {
+		return text;
+	};
+	let rest = rest.split_once('\n').map(|(_, body)| body).unwrap_or(rest);
+	rest.strip_suffix("```").map(str::trim_end).unwrap_or(text)
+}
+
+/// A label is a path fragment: keep clean segments, drop empties and any
+/// attempt to walk up.
+pub fn clean_label(label: &str) -> String {
+	label
+		.split('/')
+		.map(str::trim)
+		.filter(|s| !s.is_empty() && *s != ".." && *s != ".")
+		.collect::<Vec<_>>()
+		.join("/")
+}
+
 /// Strict parse of the model's reply, against the listing it was asked
 /// on: `names` is [`listed_names`]'s row order, and a part's `rows`
 /// resolve to member names here — a row the listing never printed
@@ -586,7 +617,7 @@ fn row_of(v: &Value) -> Option<u64> {
 /// whole. One markdown fence layer is tolerated; everything else
 /// non-conforming is a **named** refusal.
 pub fn parse_reply(text: &str, names: &[String]) -> Result<JudgeOut, String> {
-	let text = crate::tier2::strip_fence(text.trim());
+	let text = strip_fence(text.trim());
 	let v: Value =
 		serde_json::from_str(text).map_err(|_| "the reply wasn't JSON".to_string())?;
 	let shelf = v["shelf"]
@@ -598,10 +629,7 @@ pub fn parse_reply(text: &str, names: &[String]) -> Result<JudgeOut, String> {
 		.map(|w| cap(w, 200))
 		.filter(|w| !w.is_empty())
 		.ok_or("the reply said nothing about what these are")?;
-	let label = v["label"]
-		.as_str()
-		.map(crate::tier2::clean_label)
-		.unwrap_or_default();
+	let label = v["label"].as_str().map(clean_label).unwrap_or_default();
 	let event = v["event"].as_str().map(|e| cap(e, 120)).unwrap_or_default();
 	let confidence = v["confidence"]
 		.as_f64()
@@ -643,10 +671,7 @@ pub fn parse_reply(text: &str, names: &[String]) -> Result<JudgeOut, String> {
 			Some(Part {
 				names: part_names,
 				shelf,
-				label: p["label"]
-					.as_str()
-					.map(crate::tier2::clean_label)
-					.unwrap_or_default(),
+				label: p["label"].as_str().map(clean_label).unwrap_or_default(),
 				event: p["event"].as_str().map(|e| cap(e, 120)).unwrap_or_default(),
 			})
 		})
@@ -1091,15 +1116,10 @@ mod tests {
 		)
 		.unwrap();
 		assert_eq!(out.when_guess.as_deref(), Some("1990s"));
-		assert!(out.confidence < tier2_label_confidence());
+		assert!(out.confidence < LABEL_CONFIDENCE);
 		let j = judgment_of("big", &out, 5, 1);
 		assert_eq!(j.when_guess(), Some("1990s"));
 	}
-
-	/// A small stand-in so this module doesn't depend on `crate::tier2`'s
-	/// constant directly in a doc example — kept honest by the assertion
-	/// above using the real threshold.
-	fn tier2_label_confidence() -> f64 { crate::tier2::LABEL_CONFIDENCE }
 
 	#[test]
 	fn a_parts_answer_speaks_in_its_parents_prompt_and_marks_it() {

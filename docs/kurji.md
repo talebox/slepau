@@ -749,7 +749,7 @@ is worth.
 And it has teeth beyond the filter, because **the index throws the
 low-confidence half away before a view can ask for it**:
 `pass.rs::render_labels` only files a label at `conf >= 0.6`
-(`tier2::LABEL_CONFIDENCE`), so a `min` below 0.6 would have nothing
+(`judge::LABEL_CONFIDENCE`), so a `min` below 0.6 would have nothing
 to find. Two detents of the three are reachable today; the third needs
 the index to keep what it currently drops. Never show the number,
 though — 0.62 means one thing for a face and another for a placard's

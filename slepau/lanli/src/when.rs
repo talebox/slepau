@@ -158,7 +158,7 @@ pub fn parse_reply(text: &str) -> Result<Reading, String> {
 	};
 	let place = v["place"]
 		.as_str()
-		.map(crate::tier2::clean_label)
+		.map(crate::judge::clean_label)
 		.filter(|p| !p.is_empty() && !p.eq_ignore_ascii_case("null") && p.len() <= 120);
 	let note = v["note"].as_str().unwrap_or_default().trim().to_string();
 	Ok(Reading { date, place, note })

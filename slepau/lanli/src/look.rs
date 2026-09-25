@@ -344,7 +344,7 @@ pub struct Look {
 /// Strict-JSON parse of the model's reply. One markdown fence layer is
 /// tolerated; no caption is a **named** refusal — never a made-up one.
 pub fn parse_reply(text: &str) -> Result<Look, String> {
-	let text = crate::tier2::strip_fence(text.trim());
+	let text = crate::judge::strip_fence(text.trim());
 	let v: Value =
 		serde_json::from_str(text).map_err(|_| "the reply wasn't JSON".to_string())?;
 	let caption = v["caption"]

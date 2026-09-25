@@ -159,7 +159,7 @@ impl DB {
 				continue;
 			}
 			for (b3, score) in members {
-				if *score >= crate::tier2::LABEL_FLOOR {
+				if *score >= crate::judge::LABEL_FLOOR {
 					labels.entry(b3).or_default().push(label);
 				}
 			}

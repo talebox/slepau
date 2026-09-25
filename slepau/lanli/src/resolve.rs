@@ -12,7 +12,7 @@
 //! A rule fired and a person's word are 1.0; a placard is worth the
 //! confidence it carried, weaker the further down a tree it was
 //! inherited. A clause that names no `min` floors at
-//! [`tier2::LABEL_FLOOR`] — exactly the gate the facets have always shown
+//! [`judge::LABEL_FLOOR`] — exactly the gate the facets have always shown
 //! — and a looser one reaches the half the index used to throw away.
 //! Where two things must both hold, the answer is worth its weakest half:
 //! min of max.
@@ -36,9 +36,9 @@ use serde_json::{Value, json};
 
 use crate::{
 	db::{B3, DB},
-	judge::Shelf,
+	judge::{LABEL_FLOOR, Shelf},
 	near::{Near, Vectors, anchor_of},
-	search, tier2,
+	search,
 };
 
 /// What a person's own word is worth, and a rule's: nothing in the box is
@@ -73,7 +73,7 @@ pub struct Filter {
 	/// needed a model and no longer does.
 	pub near: Option<Near>,
 	/// The weakest score this clause will answer with, in `(0.0, 1.0]`.
-	/// Absent floors at [`tier2::LABEL_FLOOR`] — the gate the index has
+	/// Absent floors at [`judge::LABEL_FLOOR`] — the gate the index has
 	/// always shown, so a caller that names no `min` gets exactly today's
 	/// answer. kurji spells the three detents a person sees
 	/// (certain · likely · maybe) and sends the floor; the number never
@@ -90,7 +90,7 @@ impl Filter {
 	fn floor(&self) -> f32 {
 		self
 			.min
-			.unwrap_or(tier2::LABEL_FLOOR)
+			.unwrap_or(LABEL_FLOOR)
 			.clamp(f32::MIN_POSITIVE, 1.0)
 	}
 }
@@ -574,7 +574,7 @@ impl DB {
 	/// (`web/apps/kurji/views.js`'s `make_filter`/`filter_label` shape),
 	/// empty names and zero counts never surfacing.
 	///
-	/// **Counted at the default floor** ([`tier2::LABEL_FLOOR`]), which is
+	/// **Counted at the default floor** ([`judge::LABEL_FLOOR`]), which is
 	/// what tapping the chip actually returns. A count answered at the
 	/// widest detent would promise members that the filter it mints does
 	/// not hold, and every number in the builder would be a small lie; a
@@ -617,8 +617,7 @@ impl DB {
 				.filter(|(kind, name)| *kind != "shelf" && !name.is_empty()),
 		);
 		for (kind, name) in names {
-			let members =
-				self.word_scored(kind, name, tier2::LABEL_FLOOR, named.members(kind, name));
+			let members = self.word_scored(kind, name, LABEL_FLOOR, named.members(kind, name));
 			push(kind, name, &members);
 		}
 		out.sort_by(|a, b| {

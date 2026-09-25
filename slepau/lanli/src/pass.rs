@@ -1195,7 +1195,7 @@ async fn judge_pass(
 /// item 8: a placard's guess is "weaker the further up the tree it was
 /// inherited from"). One factor per hop, so two directories down is
 /// `0.85²` of the ancestor's own confidence — and around the third hop it
-/// slips under [`crate::tier2::LABEL_FLOOR`] and stops answering the default
+/// slips under [`crate::judge::LABEL_FLOOR`] and stops answering the default
 /// question, which is the honest end of a guess that was never about this
 /// folder.
 pub const UP_DECAY: f32 = 0.85;
@@ -3929,7 +3929,7 @@ mod tests {
 			assert_eq!(j.when_guess(), Some("1990s"));
 			assert_eq!(j.what().as_deref(), Some("a pile of scans with no date"));
 			assert!(
-				j.confidence().unwrap() < tier2::LABEL_CONFIDENCE,
+				j.confidence().unwrap() < judge::LABEL_CONFIDENCE,
 				"humble, not sure — and never a question"
 			);
 			assert!(

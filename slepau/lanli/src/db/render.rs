@@ -351,7 +351,7 @@ impl DB {
 			}
 		}
 		// The index is the *default* question's answer: a scored facet
-		// files here at or above `tier2::LABEL_FLOOR`, which is the gate
+		// files here at or above `judge::LABEL_FLOOR`, which is the gate
 		// the facets have always shown. What falls below still lives in
 		// `labels`/`events` whole, and a filter that asks lower finds it
 		// (`crate::resolve`) — kept, not shown.
@@ -359,7 +359,7 @@ impl DB {
 			for (key, members) in map {
 				let above = members
 					.iter()
-					.filter(|(_, score)| **score >= crate::tier2::LABEL_FLOOR)
+					.filter(|(_, score)| **score >= crate::judge::LABEL_FLOOR)
 					.map(|(b3, _)| b3.clone());
 				let entry = self.index.entry(format!("{prefix}/{key}")).or_default();
 				entry.extend(above);
@@ -430,7 +430,7 @@ impl DB {
 
 	/// How much of one facet the asker owns — counted off the index, so a
 	/// facet's headline is exactly what its listing adds up to (a scored
-	/// label below [`crate::tier2::LABEL_FLOOR`] is in neither).
+	/// label below [`crate::judge::LABEL_FLOOR`] is in neither).
 	fn owned_under(&self, user: &str, facet: &str) -> usize {
 		let prefix = format!("{facet}/");
 		self

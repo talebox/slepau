@@ -377,7 +377,7 @@ say where the receipt is without opening anybody else's business.
 **Honesty rule.** Local evaluation must equal the server's answer for
 everything it evaluates: same grammar (flat three groups + folders), same
 floors (`certain 0.80 · likely 0.60 · maybe 0.01` — `kurji/db/views.rs:674`,
-`lanli/tier2.rs:57`), same scores (lanli's own, told/rule = 1.0). What the
+`lanli/judge.rs:65`), same scores (lanli's own, told/rule = 1.0). What the
 snapshot cannot answer is **settling, never guessed**:
 
 - **Semantic text / near**: the live grid gates on the literal claim first

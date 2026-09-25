@@ -475,11 +475,21 @@
 		letter-spacing: 0.02em;
 		color: var(--text-muted);
 	}
-	/* the lens's wash: over the picture, never instead of it — a photo
-	   you can't see is not a lens, it's a swatch */
+	/* The lens's marks — the wash, the person dot, the date caption — ride
+	   **over** the picture, never under it: a photo you can't see is not a
+	   lens, it's a swatch, and a mark you can't see says even less. The
+	   picture arrives inside `Near`'s wrapper, which is a positioned layer
+	   of its own (`z-index: 1` — the member's own tile is the ground the
+	   picture lands on); a mark left at `z-index: auto` paints *under* that
+	   layer. That is how a cell whose picture had landed wore the photo
+	   bare — the tree's loose rows, beside the boxes' wrapper-less minis,
+	   which lit. The wrapper's number is `Near.svelte`'s and these are
+	   `Field.svelte`'s, so `lens.test.js` reads both files back and fails
+	   if the two drift. */
 	.wash {
 		position: absolute;
 		inset: 0;
+		z-index: 2;
 		pointer-events: none;
 		background: var(--lens, transparent);
 		opacity: var(--lens-a, 0);
@@ -492,6 +502,7 @@
 		position: absolute;
 		top: 3px;
 		right: 3px;
+		z-index: 2;
 		width: 6px;
 		height: 6px;
 		border-radius: 50%;
@@ -502,6 +513,7 @@
 		bottom: 1px;
 		left: 0;
 		right: 0;
+		z-index: 2;
 		text-align: center;
 		font-size: 0.6em;
 		color: #fff;

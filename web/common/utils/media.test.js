@@ -135,7 +135,8 @@ test("poster_q asks each kind for a key the box pre-warms", () => {
 	})
 
 	// The gallery's rung, for every kind whose still is a plain build — the
-	// key `initial_versions` pre-warms for a waveform and a pdf page
+	// key `initial_versions` pre-warms for a picture's tile, a waveform and a
+	// pdf page
 	for (const m of [pic, song, pdf]) assert.equal(poster_q(m), POSTER_Q)
 
 	// A video's still is a frame grab, and frame 0 of real-world video is

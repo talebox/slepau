@@ -522,13 +522,19 @@ lazy_static! {
 	/// ever costs the builds that are genuinely missing.
 	pub(crate) static ref INITIAL_VERSIONS: HashMap<TaskCriteria, Vec<TaskQuery>> =
 		serde_json::from_value(json!({
-			// The stage's key (also the bare-URL default), plus the middle
-			// rung a retina grid cell actually picks from the srcset —
-			// without it the browser's only honest choice was 2000², 4× the
-			// pixels, for every cell on every phone
+			// The tile's own rung first, because every picture's tile asks it
+			// (`web/common/utils/media.js`'s `poster_q`) and a page's
+			// pre-warm queues in list order: without it every image's first
+			// look was a cold derive, one cell at a time down the scroll,
+			// with a sibling rung standing in until it landed. Then the
+			// middle rung a retina grid cell picks when its need passes the
+			// 500 — without it the browser's only honest choice was 2000²,
+			// 4× the pixels, for every such cell on every phone — and the
+			// stage's key, also the bare-URL default.
 			"image": [
-				{"version": "type=image/webp&max=2000_2"},
-				{"version": "type=image/webp&max=1000_2"}
+				{"version": "type=image/webp&max=500_2"},
+				{"version": "type=image/webp&max=1000_2"},
+				{"version": "type=image/webp&max=2000_2"}
 			],
 			"video": [
 				// The gallery's own rung, `ss=1` because frame 0 of real-world
@@ -547,7 +553,8 @@ lazy_static! {
 			// gallery, which asks every media for `type=image/webp&max=500_2` — so
 			// that exact key is what gets pre-warmed: an audio waveform, and a pdf's
 			// first page (browsers render the pdf itself natively, so there's
-			// nothing else worth building)
+			// nothing else worth building). A picture's own tiles ask the same key;
+			// its entry above carries it beside the rungs it already had.
 			"audio": [{"version": "type=image/webp&max=500_2"}],
 			"application/pdf": [{"version": "type=image/webp&max=500_2"}]
 		}))

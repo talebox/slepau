@@ -14,21 +14,19 @@
  * The image widths a `srcset` may offer: the gallery's own `500_2`, the
  * retina grid's `1000_2`, and the image default's `2000_2`.
  *
- * Two of the three are **pre-warmed** — the image policy's own rungs
- * (`slepau/kurji/src/db/mod.rs`'s `INITIAL_VERSIONS`: `2000_2`, the bare
- * URL's default, and the `1000_2` below it). The 500 is not one of them:
- * it is the gallery's rung, the key every poster ask names (`poster_q`),
- * built on demand the first time a tile wants it — a small webp, cheap at
- * that size — with an already-built rung of the same family standing in
- * until it lands (`db::build_or_standin`). A `srcset` built from exactly
- * these therefore costs at most that one small build; offering steps
- * *outside* this set would quietly mint extra ones, the opposite of what
- * the ladder is for.
+ * All three are **pre-warmed** — the image policy's own rungs
+ * (`slepau/kurji/src/db/mod.rs`'s `INITIAL_VERSIONS`: the tile's `500_2`
+ * first, the `1000_2` a retina srcset pick lands on, and `2000_2`, the bare
+ * URL's default). A `srcset` built from exactly these therefore offers no
+ * candidate that is a cold derive: every rung a browser can pick is one the
+ * page's own pre-warm (`socket::prewarm_page`) already queues. Offering
+ * steps *outside* this set would quietly mint extra ones, the opposite of
+ * what the ladder is for.
  *
  * 1000 earned its place by traffic: a DPR-2 grid cell needs more pixels than
  * the 500 rung has, so without a middle candidate the browser's only honest
  * pick was the 2000² artifact — 4× the pixels — for every cell on every
- * phone. Media that predate the rung get it at their box's next boot.
+ * phone. Media that predate the rung get it on their page's next view.
  */
 export const IMAGE_LADDER = [500, 1000, 2000]
 
@@ -57,9 +55,9 @@ export function kind_of(media) {
 
 /**
  * The poster key the gallery asks a record for — the rung `initial_versions`
- * pre-warms for the kinds with no viewing default of their own (an audio
- * waveform, a pdf's first page), and the rung a raster's own ladder is
- * anchored on.
+ * pre-warms for a raster's own tiles and for the kinds with no viewing
+ * default of their own (an audio waveform, a pdf's first page), and the rung
+ * a raster's own ladder is anchored on.
  */
 export const POSTER_Q = "type=image/webp&max=500_2"
 

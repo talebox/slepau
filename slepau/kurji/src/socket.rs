@@ -1964,18 +1964,22 @@ mod tests {
 		let built: Vec<VersionReference> = ids
 			.iter()
 			.flat_map(|id| {
-				["type=image/webp&max=2000_2", "type=image/webp&max=1000_2"]
-					.iter()
-					.filter_map(|v| {
-						match db
-							.rlock()
-							.version_path(((*id).into(), VersionString::from(*v)).into())
-						{
-							VersionPath::Queue(_ref) => Some(_ref),
-							_ => None,
-						}
-					})
-					.collect::<Vec<_>>()
+				[
+					"type=image/webp&max=2000_2",
+					"type=image/webp&max=1000_2",
+					"type=image/webp&max=125_2",
+				]
+				.iter()
+				.filter_map(|v| {
+					match db
+						.rlock()
+						.version_path(((*id).into(), VersionString::from(*v)).into())
+					{
+						VersionPath::Queue(_ref) => Some(_ref),
+						_ => None,
+					}
+				})
+				.collect::<Vec<_>>()
 			})
 			.collect();
 		assert!(!built.is_empty(), "there was something to build");
@@ -2047,15 +2051,81 @@ mod tests {
 			db.rlock().wants(id, &gallery),
 			"the record's policy has to pre-warm the key a video's tiles ask"
 		);
+		// …and the thumb door's own small rung, the key a dense cell asks of a
+		// video off the counter (`attic::thumb_version` at `THUMB_SMALL`) —
+		// the same `ss=1` frame, one rung down.
+		let cell =
+			crate::attic::thumb_version(SourceKind::Video, Some(crate::attic::THUMB_SMALL))
+				.expect("a video has a thumb");
+		assert_eq!(cell, VersionString::from("type=image/webp&max=125_2&ss=1"));
+		assert!(
+			db.rlock().wants(id, &cell),
+			"and the field's attic cells ask the thumb door at 125: the policy has \
+			 to pre-warm that key too"
+		);
 
 		// And the door queues it. The mp4 default collapses to the original
-		// (h264/aac inside the 2M/128k policy), so the two webp grabs are the
-		// whole queue — the tile's rung and the stage poster's.
+		// (h264/aac inside the 2M/128k policy), so the three webp grabs are
+		// the whole queue — the tile's rung, the stage poster's, and the
+		// thumb door's own small one.
 		prewarm_page(&db, &[id]);
 		assert_eq!(
 			db.rlock().tasks_len(),
-			2,
-			"a video's two still rungs, queued at the door"
+			3,
+			"a video's three still rungs, queued at the door"
+		);
+	}
+
+	/// **The thumb door's own rung is a policy rung too** — the *attic* twin of
+	/// the tile test above, and the key the owner's field cells ask.
+	///
+	/// A picture the counter doesn't hold is a field cell whose picture *is*
+	/// the thumb door, asked by content hash at `THUMB_SMALL`
+	/// (`Field.svelte`'s attic wing; `attic.js`'s mirror of the constant lives
+	/// in `attic.rs`), and the key it asks — `type=image/webp&max=125_2` — is
+	/// the same planner key every other rung is. Until the policy named it,
+	/// every one of those cells paid a cold derive the first time anything
+	/// looked at the grid, and the rung it built was evictable besides: a key
+	/// no record's policy names is the first thing the cache's LRU (and the
+	/// per-media cap) may take. The key the door's cells ask has to be one the
+	/// record's own policy pre-warms, or the next look rebuilds it forever.
+	#[test]
+	fn a_pictures_policy_prewarms_the_thumb_doors_small_rung() {
+		crate::test_env::init();
+		let db = test_db();
+		let id = add_media(&db, 9_301, "kept.png", "john", 1);
+		edit_meta(&db, id, |m| {
+			m._type = "image/png".into();
+			m.probe = Some(Box::new(Probe {
+				width: Some(1920),
+				height: Some(1080),
+				kind: SourceKind::Raster,
+				..Default::default()
+			}));
+		});
+
+		// The door's own derivation, and the policy it has to meet: the
+		// cell's ask is the rung `attic::thumb_version` answers with.
+		let cell =
+			crate::attic::thumb_version(SourceKind::Raster, Some(crate::attic::THUMB_SMALL))
+				.expect("a raster has a thumb");
+		assert_eq!(cell, VersionString::from("type=image/webp&max=125_2"));
+		assert!(
+			db.rlock().wants(id, &cell),
+			"the record's policy has to pre-warm the key a field cell's thumb asks"
+		);
+
+		// And a page's own demand signal queues it for the ids about to be
+		// shown — beside the record's other policy rungs. The 1920×1080 probe
+		// keeps all three rungs genuine, distinct builds.
+		dispatch(paged_msg(&CursorQuery::default()), &db, "john")
+			.unwrap()
+			.unwrap();
+		assert_eq!(
+			db.rlock().tasks_len(),
+			3,
+			"the image policy's three rungs — the thumb door's 125 among them — \
+			 queued for the page"
 		);
 	}
 

@@ -5213,8 +5213,14 @@ mod test {
 	#[test]
 	fn tick_resolves_built_artifacts() {
 		test_env::init();
-		// Every rung the image pre-warm asks for, already on disk
-		let paths = ["max=2000_2&type=image/webp", "max=1000_2&type=image/webp"].map(|key| {
+		// Every rung the image pre-warm asks for, already on disk — the thumb
+		// door's own 125 among them
+		let paths = [
+			"max=125_2&type=image/webp",
+			"max=2000_2&type=image/webp",
+			"max=1000_2&type=image/webp",
+		]
+		.map(|key| {
 			VersionReference::from((4u64.into(), VersionString::from(key))).path_out()
 		});
 		for path in &paths {

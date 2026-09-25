@@ -2542,11 +2542,12 @@ mod tests {
 	}
 
 	/// A drop is a person's act, and the tile it becomes asks this record's own
-	/// policy rungs (`INITIAL_VERSIONS`: for an image, `type=image/webp&max=2000_2`
-	/// and `…&max=1000_2`) — so the drop door queues exactly those, at background
-	/// priority, instead of making the fresh tile wait out a cold derive. Bulk
-	/// ingest still mints nothing on its own (`docs/kurji.md`, seam 1): that is
-	/// the tree's door (`ingest::blobs`), not the hand's.
+	/// policy rungs (`INITIAL_VERSIONS`: for an image, `type=image/webp&max=125_2`
+	/// — the thumb door's own small rung, which an attic cell asks — beside
+	/// `…&max=2000_2` and `…&max=1000_2`) — so the drop door queues exactly
+	/// those, at background priority, instead of making the fresh tile wait out
+	/// a cold derive. Bulk ingest still mints nothing on its own (`docs/kurji.md`,
+	/// seam 1): that is the tree's door (`ingest::blobs`), not the hand's.
 	#[tokio::test]
 	async fn an_upload_queues_its_own_policy_rungs() {
 		crate::test_env::init();
@@ -2577,8 +2578,8 @@ mod tests {
 		assert!(posted.is_ok(), "the upload should be accepted");
 		assert_eq!(
 			db.rlock().tasks_len(),
-			2,
-			"the image policy's own two rungs, queued at the door — nothing else"
+			3,
+			"the image policy's own three rungs, queued at the door — nothing else"
 		);
 	}
 

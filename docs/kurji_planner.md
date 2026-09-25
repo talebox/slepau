@@ -854,7 +854,14 @@ Pre-warm (`initial_versions`) mirrors the defaults so a viewer never eats the
 full original: image default **plus the `1000_2` middle rung** (the srcset
 candidate a DPR-2 grid cell actually picks — without it the browser's only
 honest choice ≥ its need was the 2000² artifact, 4× the pixels, for every cell
-on every phone); video poster `type=image/webp&max=1000_2` (+`ss=1` in P4) +
+on every phone) **and — since 2026-09-25 — the thumb door's own small rung**
+(`attic::THUMB_SMALL`, `max=125_2`, and `max=125_2&ss=1` for a video): the key
+a *field cell* asks, by content hash, for a picture the counter doesn't hold
+(`GET /blob/{b3}/thumb?max=125`, `Field.svelte`'s attic wing). Before it was a
+policy rung, every attic cell of a library that grew by ingest paid a cold
+derive the first time anything looked at the grid, and the rung it built was
+evictable besides: a key no record's policy names is the first thing the
+cache's LRU takes. Video poster `type=image/webp&max=1000_2` (+`ss=1` in P4) +
 video default, and — since 2026-09-22 — the gallery's own rung for a video,
 `type=image/webp&max=500_2&ss=1`: a tile is not a stage (500 is the rung the
 gallery asks, and the attic door's own video thumb key), and the `ss=1` is what
@@ -879,12 +886,26 @@ missing), so the tile a freshly dropped file becomes paints from a
 pre-warmed rung instead of waiting out a cold derive. Birth, boot,
 promotion and the whole-home ingest still mint nothing on their own.
 
+*(2026-09-25)* — and the **facts door** is one too: `GET /facts/mine` is the
+room's snapshot (`docs/room.md` §2), one row per cell the field draws, and a
+row the counter doesn't hold is the thumb door's own client. So the page
+queues the small rung for the ids it is about to render
+(`attic::prewarm_thumbs` — the door's key, the pre-warm's lane, priority `0`)
+instead of leaving each cell to a cold ask. It is the *page's* pre-warm and
+never a sweep: a page of a hundred rows queues a hundred rungs, and one whose
+rungs are all built takes no write lock at all. The whole-home ingest is
+still silent — this is the ask a rendered page already is.
+
 *(P5)* Kinds with no viewing default of their own still appear in the gallery,
 which asks **every** media for its poster rung — so `type=image/webp&max=500_2`
 is what gets pre-warmed for audio (waveform) and pdf (first page), and
 *(2026-09-22)* for a video that same rung's `ss=1` frame, because a video's
 plain frame 0 is routinely black: the gallery's ask is per kind
-(`poster_q`), and the table pre-warms exactly what it asks.
+(`poster_q`), and the table pre-warms exactly what it asks. Neither an audio
+nor a pdf has a *thumb* — `attic::thumb_version` answers `None` for both (a
+waveform and a first page stay glyphs in the attic) — so the thumb door's own
+`125` is deliberately absent from their entries and a facts page queues
+nothing for them.
 Matching the gallery's key rather than inventing a poster size is the entire
 reason those uploads become first-class gallery items with **zero frontend
 change**: a pdf and an mp3 used to render as a broken `<img>` with a retry
@@ -1029,8 +1050,11 @@ whole-profile `opt-level = 1` measurement above is what it would buy);
 named for the owner, not taken.
 
 Two smaller things stay open, both named rather than implied: an image's
-pre-warm queues `2000_2` and `1000_2` while the *tile* asks `500_2`
-(`web/common/utils/media.js`'s `poster_q`), so a fresh image's first look
+pre-warm queues `2000_2` and `1000_2` — plus, since 2026-09-25, the thumb
+door's own `125_2`, the rung its off-counter cells ask — while the *tile*
+asks `500_2`
+(`web/common/utils/media.js`'s `poster_q`), so a fresh image's first *counter*
+look
 always pays a cold `NeedsBuild` — the video's policy gained its tile rung
 on 2026-09-22 (see "Defaults, retuned"), the image's has not, and the
 `srcset` bullet under Gotchas is one rung ahead of the code; and a drop

@@ -28,12 +28,6 @@ pub fn path(b3: &BlobHash) -> PathBuf {
 	dir().join(&hex[0..2]).join(&hex[2..4]).join(&hex)
 }
 
-/// Where a pre-fanout original lives: flat in `MEDIA_FOLDER`, named by
-/// media id. Only the migration and its 404-preserving fallbacks look here.
-pub fn legacy_path(id: MediaId) -> PathBuf {
-	Path::new(MEDIA_FOLDER.as_str()).join(id.to_quint())
-}
-
 /// Full blake3 of a file, streamed — no full-file buffering.
 pub fn hash_file(path: &Path) -> std::io::Result<BlobHash> {
 	let mut file = std::fs::File::open(path)?;

@@ -120,9 +120,9 @@ impl<'de> Deserialize<'de> for BlobHash {
 pub struct FileMeta {
 	hash: Proquint<u64>,
 	/// Full blake3 of the content — where the original lives in the blob
-	/// store. `None` only on records from before the store existed, until
-	/// the boot migration ([`super::def::migrate_legacy`]) rehashes their
-	/// flat files and fills it in.
+	/// store. `None` only on records from before the store existed; this
+	/// build mints every record with it, and a record without one has no
+	/// original to name.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	b3: Option<BlobHash>,
 	/// The sealed original in the pool: the manifest address

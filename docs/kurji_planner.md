@@ -1376,8 +1376,8 @@ dismissed. What we skip, and what would change our mind:
   intermediate's path *minus* `.png` as its prefix. Give it the full filename
   and you get `x.part.png.png`.
 - **`dcraw_emu` writes next to the *input*** unless `-Z <file>` says otherwise
-  — which would put a stray tiff in `MEDIA_FOLDER`, where `load_existing` would
-  eventually adopt it as a media file.
+  — which would put a stray tiff in `MEDIA_FOLDER`, junk that no record owns
+  and nothing ever adopts.
 - **Extraction intermediates are `<out>.part.<ext>`** — deleted on both paths,
   and named so that a crash mid-extraction leaves something `cache_sweep`
   reaps and nothing that looks like a final artifact (those are bare hashes).

@@ -9,7 +9,7 @@ use common::{
 	utils::{DbError, LockRecover, LockedAtomic, get_secs},
 	vreji::log_node,
 };
-use kurji::{CACHE_FOLDER, MEDIA_FOLDER, MEDIA_HISTORY_WINDOW_SECS, MEDIA_LEGACY_OWNER};
+use kurji::{CACHE_FOLDER, MEDIA_FOLDER, MEDIA_HISTORY_WINDOW_SECS};
 use log::info;
 use pool::Pool;
 use serde::{Deserialize, Serialize};
@@ -377,15 +377,15 @@ impl DB {
 		}
 	}
 
-	/// Where media `id`'s original bytes live: the blob store when the
-	/// record knows its full hash, the legacy flat file until the boot
-	/// migration fills it in. Unknown ids resolve to the legacy path —
-	/// which won't exist, so opening it stays the 404 it always was.
+	/// Where media `id`'s original bytes live: the blob store, named by the
+	/// record's own full hash. An id the box doesn't hold — or a record from
+	/// before the store, which knows no hash — resolves to an empty path,
+	/// and opening that stays the 404 it always was.
 	pub fn original_path(&self, id: MediaId) -> PathBuf {
 		self
 			.get(id)
 			.map(|m| m.rlock().original_path())
-			.unwrap_or_else(|| blobs::legacy_path(id))
+			.unwrap_or_default()
 	}
 
 	/// The version an empty request resolves to for this media, if any.
@@ -2785,109 +2785,6 @@ pub fn clean_parts_in(folder: &Path, since: SystemTime) {
 	}
 }
 
-/// The one-time move of pre-fanout originals into the blob store: every
-/// record that doesn't know its full hash gets its flat file rehashed,
-/// linked into the fanout and updated. Driven by the records — no folder
-/// scan — so once everyone has moved this is a no-op and boot is instant
-/// at any scale.
-pub fn migrate_legacy(db: &LockedAtomic<DB>) {
-	let pending: Vec<LockedAtomic<Media>> = {
-		let db = db.rlock();
-		let mut ids = vec![];
-		db.for_each_record_lossy(|m| {
-			if m.meta.b3().is_none() {
-				ids.push(m.id);
-			}
-		});
-		db.get_many(ids)
-	};
-	if pending.is_empty() {
-		return;
-	}
-	let mut moved = 0usize;
-	for media in pending {
-		let (id, old_hash) = {
-			let m = media.rlock();
-			(m.id, m.meta.hash())
-		};
-		let flat = blobs::legacy_path(id);
-		// Nothing on disk to move: the record keeps answering the 404 it
-		// already did, and `load_existing` stays the repair tool for strays
-		let Ok(b3) = blobs::hash_file(&flat) else {
-			continue;
-		};
-		if b3.quint() != old_hash {
-			log::warn!(
-				"Legacy original {id} hashes to {} — its record disagreed; the file wins.",
-				b3.hex()
-			);
-		}
-		// Into the store first, record second, flat file last — no window
-		// where a request can see neither file
-		if let Err(e) = blobs::stage(&flat, &b3) {
-			log::warn!("Couldn't move legacy original {id} into the blob store: {e}");
-			continue;
-		}
-		{
-			// The record learns its full hash; the dedup index (keyed by it
-			// since M0b, so the record wasn't in it yet) gains its row
-			let mut db = db.wlock();
-			let mut m = media.wlock();
-			m.meta.set_b3(b3);
-			// …possibly as a tenant: a legacy file that hashes to bytes some
-			// record already holds shares that blob from here on
-			db.index_hash(b3, id);
-		}
-		// A learned hash is derived from the bytes themselves — the row
-		// updates on the batch lane, no journal entry
-		db.rlock().persist_media(&media, false);
-		std::fs::remove_file(&flat).ok();
-		moved += 1;
-	}
-	db.rlock().persist_barrier();
-	info!("Moved {moved} legacy original(s) into the blob store.");
-}
-
-/// The repair tool the boot scan demoted into (docs/anchor.md M0a): adopts
-/// originals sitting flat in `MEDIA_FOLDER` that the DB doesn't know — a
-/// crash that lost the savefile, a hand-copied file. Not run at boot; the
-/// DB is the truth about what exists.
-pub fn load_existing(db: LockedAtomic<DB>) {
-	clean_parts(SystemTime::now());
-	let path = std::path::Path::new(MEDIA_FOLDER.as_str());
-	if let Ok(entries) = std::fs::read_dir(path) {
-		for entry in entries.flatten() {
-			let name = entry.file_name();
-			let Some(name) = name.to_str() else { continue };
-			let Ok(id) = MediaId::from_quint(name) else {
-				continue;
-			};
-			// Known ids are `migrate_legacy`'s, below
-			if db.rlock().get(id).is_some() {
-				continue;
-			}
-			let media = Media::from((id, &entry.path()));
-			let Some(b3) = media.meta.b3() else { continue };
-			// Same order as the migration: store, record, then the flat file
-			if blobs::stage(&entry.path(), &b3).is_err() {
-				continue;
-			}
-			{
-				let mut db = db.wlock();
-				// Bytes already on record need no record of their own: the
-				// stray file was a copy, and the store holds the one blob
-				if db.get_by_hash(&b3).is_none() {
-					db.add(media, MEDIA_LEGACY_OWNER.clone());
-				}
-			}
-			std::fs::remove_file(entry.path()).ok();
-		}
-	}
-	// Known records still pointing at flat files come along too
-	migrate_legacy(&db);
-	db.rlock().persist_barrier();
-}
-
 /// Removes cache files that no media version references anymore
 /// (orphans left by crashes, hash changes, ...) — the ones written
 /// before `since`; a younger one is a conversion finishing right now.
@@ -4609,59 +4506,6 @@ mod test {
 			data.unread_views.is_empty(),
 			"the view that reads is the one kept, whatever the payload said"
 		);
-	}
-
-	/// M0a's one-time migration: a record from before the blob store (flat
-	/// file named by id, no full hash) gets rehashed, moved into the fanout
-	/// and taught its full hash — once; the next boot has nothing to do.
-	#[test]
-	fn legacy_originals_move_into_the_blob_store_once() {
-		test_env::init();
-		let data = b"legacy bytes".to_vec();
-		// A record as an old savefile would hold it: quint hash only, no `b3`
-		let media: Media = serde_json::from_value(serde_json::json!({
-			"id": MediaId::from(77u64).to_quint(),
-			"meta": {
-				"hash": hash_stable(&data).to_quint(),
-				"size": data.len(),
-				"type": "image/png",
-			},
-		}))
-		.unwrap();
-		let id = media.id;
-		assert!(media.meta.b3().is_none(), "the savefile predates the store");
-
-		let db = Arc::new(RwLock::new(DB::default()));
-		db.wlock().add(media, "alice".into());
-		// …with its original sitting flat in `MEDIA_FOLDER`, named by id
-		let flat = blobs::legacy_path(id);
-		std::fs::create_dir_all(flat.parent().unwrap()).unwrap();
-		std::fs::write(&flat, &data).unwrap();
-		assert_eq!(
-			db.rlock().original_path(id),
-			flat,
-			"until the migration runs, the record points at the flat file"
-		);
-
-		migrate_legacy(&db);
-
-		let b3 = {
-			let media = db.rlock().get(id).unwrap();
-			let b3 = media.rlock().meta.b3();
-			b3.expect("the record learned its full hash")
-		};
-		assert_eq!(b3, BlobHash::from(blake3::hash(&data)));
-		let blob = blobs::path(&b3);
-		assert_eq!(std::fs::read(&blob).unwrap(), data);
-		assert!(!flat.exists(), "the flat file moved, not copied");
-		assert_eq!(db.rlock().original_path(id), blob);
-		// A record that predates the store is dedup-invisible until the
-		// migration teaches it its full hash — then the index knows it
-		assert!(db.rlock().get_by_hash(&b3).is_some());
-
-		// A second run is the no-op that makes boot instant
-		migrate_legacy(&db);
-		assert_eq!(std::fs::read(&blob).unwrap(), data);
 	}
 
 	/// MEDIA-2: a sweep reaps what an earlier life left behind, never what

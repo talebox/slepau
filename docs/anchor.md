@@ -164,8 +164,8 @@ underwater. Any UI string that needs the word "tier" is wrong.
 
 **Blobs.** Content-addressed by full blake3, fanout dirs
 (`blobs/ab/cd/<hash>`), write-once, verified on land. The boot
-`read_dir` sweep (`load_existing`) dies: the DB is the truth about
-what exists, and the folder scan demotes to a repair tool. Small-file
+`read_dir` sweep dies: the DB is the truth about what exists — a stray
+file is nobody's record, never adopted. Small-file
 packing (borg/git-style) is a real lever for the million-tiny-files
 case and is **deferred, named**: fanout carries v1; packing
 complicates delete and serve for a gain not yet measured as needed.
@@ -599,7 +599,8 @@ lands; the risk is named where it lives.
 
 1. **M0a — blobs grow up.** Fanout dirs, full blake3 on records
    (boot sweep rehashes; `digest_to_quint` stays for filenames), boot
-   scan demoted to repair tool. kurji boots instantly at any scale.
+   scan retired — the repair tool it was first demoted into is gone
+   too. kurji boots instantly at any scale.
    Gate: `agent test kurji`; existing uploads/serving unchanged.
 2. **M0b — the spine transplant.** redb behind the existing `DB` API;
    savefile imported on first boot. The mutation log rides the

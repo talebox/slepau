@@ -263,15 +263,12 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 			let scan_db = db.clone();
 			tokio::task::spawn_blocking(move || {
 				// The DB is the truth about what exists — no folder scan at
-				// boot (`load_existing` demoted to a repair tool). What's
-				// left is cheap at any scale: crashed uploads' leftovers,
-				// the one-time move of pre-fanout originals into the blob
-				// store, cache and blob orphans. Anything written from here
+				// boot. What's left is cheap at any scale: crashed uploads'
+				// leftovers, cache and blob orphans. Anything written from here
 				// on is live work — the doors are open — and the sweeps
 				// leave it.
 				let since = SystemTime::now();
 				db::def::clean_parts(since);
-				db::def::migrate_legacy(&scan_db);
 				// The date ladder's backfill: records already carrying the
 				// facts (a stored probe date, a dated name) get their `taken`
 				// without re-reading a byte; the rest wait for the probe sweep

@@ -170,6 +170,31 @@ fn photo(name: &str, media: &str, owner: &str) -> Facts {
 	}
 }
 
+/// Records a look with one caption under the current key — what the
+/// lender in the borrow tests is wearing.
+fn looked_at(db: &mut DB, b3: &B3, text: &str) {
+	db.remember(
+		crate::look::input_hash(b3),
+		crate::look::judgment_of(
+			"m",
+			&crate::look::Look {
+				caption: text.into(),
+				..Default::default()
+			},
+			0,
+			1,
+		),
+	);
+}
+
+/// A photo carrying a raster hash — what the near-dup budget measures.
+/// The same value twice is one exact hash (a locked-off burst); bits
+/// apart, a retake still inside `HAMMING_BITS`.
+fn raster(mut f: Facts, phash: u64) -> Facts {
+	f.phash = Some(phash);
+	f
+}
+
 /// **Seam 8's gate, both halves.** A burst of twelve near-identical
 /// shots is one row on the timeline — the budget saving — and every
 /// one of the twelve still answers on its own hash: folding is a
@@ -182,7 +207,10 @@ fn a_burst_of_twelve_is_one_row_on_the_timeline_and_all_twelve_still_answer() {
 		let b3 = b3(&format!("{i:02}"));
 		new.insert(
 			b3.clone(),
-			photo(&format!("IMG_{i:04}.jpg"), &format!("id_{i}"), "anna"),
+			raster(
+				photo(&format!("IMG_{i:04}.jpg"), &format!("id_{i}"), "anna"),
+				0,
+			),
 		);
 	}
 	db.replace_facts(new);
@@ -298,8 +326,8 @@ fn a_near_dup_borrows_its_representatives_look_and_never_queues_for_its_own() {
 	let mut db = DB::default();
 	let mut new = BTreeMap::new();
 	let (rep, other) = (b3("aa"), b3("bb"));
-	new.insert(rep.clone(), photo("a.jpg", "id_a", "anna"));
-	new.insert(other.clone(), photo("b.jpg", "id_b", "anna"));
+	new.insert(rep.clone(), raster(photo("a.jpg", "id_a", "anna"), 0));
+	new.insert(other.clone(), raster(photo("b.jpg", "id_b", "anna"), 0b111));
 	db.replace_facts(new);
 	let cluster: BTreeSet<B3> = [rep.clone(), other.clone()].into();
 	db.set_clusters(vec![cluster]);
@@ -347,33 +375,18 @@ fn a_near_dup_borrows_its_representatives_look_and_never_queues_for_its_own() {
 /// open, and the one that still bites.
 #[test]
 fn a_housemates_caption_never_surfaces_on_a_photo_they_cant_see() {
-	fn caption(db: &mut DB, b3: &B3, text: &str) {
-		db.remember(
-			crate::look::input_hash(b3),
-			crate::look::judgment_of(
-				"m",
-				&crate::look::Look {
-					caption: text.into(),
-					..Default::default()
-				},
-				0,
-				1,
-			),
-		);
-	}
-
 	// Uphill: the representative is anna's alone, the member is hers
 	// *and* bob's
 	let mut db = DB::default();
 	let (rep, shared) = (b3("aa"), b3("bb"));
 	let mut new = BTreeMap::new();
-	new.insert(rep.clone(), photo("a.jpg", "id_a", "anna"));
+	new.insert(rep.clone(), raster(photo("a.jpg", "id_a", "anna"), 0));
 	let mut both = photo("b.jpg", "id_b", "anna");
 	both.owners.insert("bob".into());
-	new.insert(shared.clone(), both);
+	new.insert(shared.clone(), raster(both, 0b1111));
 	db.replace_facts(new);
 	assert!(db.set_clusters(vec![[rep.clone(), shared.clone()].into()]));
-	caption(&mut db, &rep, "a lake");
+	looked_at(&mut db, &rep, "a lake");
 
 	assert!(
 		db.look_of("image", &shared).is_none(),
@@ -389,11 +402,11 @@ fn a_housemates_caption_never_surfaces_on_a_photo_they_cant_see() {
 	let mut new = BTreeMap::new();
 	let mut both = photo("a.jpg", "id_a", "anna");
 	both.owners.insert("bob".into());
-	new.insert(rep.clone(), both);
-	new.insert(hers.clone(), photo("b.jpg", "id_b", "anna"));
+	new.insert(rep.clone(), raster(both, 0));
+	new.insert(hers.clone(), raster(photo("b.jpg", "id_b", "anna"), 0b1111));
 	db.replace_facts(new);
 	assert!(db.set_clusters(vec![[rep.clone(), hers.clone()].into()]));
-	caption(&mut db, &rep, "a lake");
+	looked_at(&mut db, &rep, "a lake");
 
 	assert_eq!(
 		db.look_of("image", &hers).unwrap().caption,
@@ -401,6 +414,99 @@ fn a_housemates_caption_never_surfaces_on_a_photo_they_cant_see() {
 		"everyone who owns hers owns the one it borrows from"
 	);
 	assert!(!db.look_candidates().contains(&hers), "so it never queues");
+}
+
+/// **The loan is direct.** A cut is the transitive closure of
+/// near-dups, not a burst: A~B and B~C each sit inside
+/// `HAMMING_BITS`, and A~C sits at twice that, well outside it. A
+/// lends to B; C resembles neither A nor anything else in the cut, so
+/// it borrows nothing and goes back in the queue to pay for its own
+/// look — the 2026-09-25 wall photo's fix in miniature (`docs/lanli.md`,
+/// seam 8).
+#[test]
+fn a_chained_cut_lends_no_further_than_its_own_budget() {
+	let mut db = DB::default();
+	let (a, b, c) = (b3("11"), b3("22"), b3("33"));
+	let mut new = BTreeMap::new();
+	// 0, ten bits, twenty bits: A~B = B~C = 10, A~C = 20
+	new.insert(a.clone(), raster(photo("a.jpg", "id_a", "anna"), 0));
+	new.insert(b.clone(), raster(photo("b.jpg", "id_b", "anna"), 0x3ff));
+	new.insert(c.clone(), raster(photo("c.jpg", "id_c", "anna"), 0xfffff));
+	db.replace_facts(new);
+	assert!(db.set_clusters(vec![[a.clone(), b.clone(), c.clone()].into()]));
+	looked_at(&mut db, &a, "a wall");
+
+	// B is the representative's near-dup and borrows its caption…
+	assert_eq!(db.look_of("image", &b).unwrap().caption, "a wall");
+	assert!(!db.look_candidates().contains(&b), "so it never queues");
+
+	// …C is ten bits past B and twenty past the lender, and the
+	// chain must not reach it
+	assert!(db.look_of("image", &c).is_none(), "a chain is not a lens");
+	assert!(
+		!db.borrows_a_look(&c),
+		"so the queue keeps asking for its own look"
+	);
+	let queue = db.look_candidates();
+	assert!(queue.contains(&c), "{queue:?}");
+}
+
+/// Between two cuts that both offer a lender, the nearer one wins. The
+/// cut whose name sorts first is the *far* one on purpose: first-wins
+/// (`find_map`) would wear "a far picture", and the member would get
+/// whichever answer a map handed over first rather than the one about
+/// the picture it most resembles.
+#[test]
+fn the_nearest_lender_wins() {
+	let mut db = DB::default();
+	let (far, near, x) = (b3("11"), b3("22"), b3("33"));
+	let mut new = BTreeMap::new();
+	new.insert(far.clone(), raster(photo("aaa.jpg", "id_a", "anna"), 0x3ff));
+	new.insert(
+		near.clone(),
+		raster(photo("zzz.jpg", "id_b", "anna"), 0b111),
+	);
+	new.insert(x.clone(), raster(photo("x.jpg", "id_x", "anna"), 0));
+	db.replace_facts(new);
+	assert!(db.set_clusters(vec![
+		[far.clone(), x.clone()].into(),
+		[near.clone(), x.clone()].into(),
+	]));
+	looked_at(&mut db, &far, "a far picture");
+	looked_at(&mut db, &near, "a near picture");
+
+	assert_eq!(db.look_of("image", &x).unwrap().caption, "a near picture");
+}
+
+/// A member with no `phash` has nothing the near-dup budget can measure
+/// against — it borrows nothing, whichever side of the pair lacks the
+/// raster — and it too goes back in the queue.
+#[test]
+fn a_member_with_no_phash_borrows_nothing() {
+	// The borrower has no raster of its own
+	let mut db = DB::default();
+	let (lender, x) = (b3("11"), b3("22"));
+	let mut new = BTreeMap::new();
+	new.insert(lender.clone(), raster(photo("a.jpg", "id_a", "anna"), 0));
+	new.insert(x.clone(), photo("b.jpg", "id_b", "anna"));
+	db.replace_facts(new);
+	assert!(db.set_clusters(vec![[lender.clone(), x.clone()].into()]));
+	looked_at(&mut db, &lender, "a lake");
+	assert!(db.look_of("image", &x).is_none());
+	assert!(!db.borrows_a_look(&x));
+	assert!(db.look_candidates().contains(&x));
+
+	// The lender has none to measure the borrower against
+	let mut db = DB::default();
+	let mut new = BTreeMap::new();
+	new.insert(lender.clone(), photo("a.jpg", "id_a", "anna"));
+	new.insert(x.clone(), raster(photo("b.jpg", "id_b", "anna"), 0));
+	db.replace_facts(new);
+	assert!(db.set_clusters(vec![[lender.clone(), x.clone()].into()]));
+	looked_at(&mut db, &lender, "a lake");
+	assert!(db.look_of("image", &x).is_none());
+	assert!(!db.borrows_a_look(&x));
+	assert!(db.look_candidates().contains(&x));
 }
 
 /// **S1's gate.** `dup_count` is exactly what the asker's own

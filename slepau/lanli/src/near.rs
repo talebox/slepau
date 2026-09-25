@@ -43,8 +43,8 @@ use smuni::{
 use crate::{
 	db::{B3, DB, Facts, VecIndex},
 	groups::{Group, Provenance},
-	judge::Placard,
-	search, tier2,
+	judge::{LABEL_FLOOR, Placard},
+	search,
 	told::Told,
 };
 
@@ -507,7 +507,7 @@ pub const NEAR_DUP_COSINE: f32 = 0.88;
 /// match as exactly 1.0 flattens the whole top of the list into a tie.
 /// So a literal hit is a **floor**, at the same number a likely label
 /// answers at, and closeness lifts it from there.
-pub const LITERAL_FLOOR: f32 = tier2::LABEL_FLOOR;
+pub const LITERAL_FLOOR: f32 = LABEL_FLOOR;
 
 /// A floor with closeness on top of it: the floor is where a record
 /// *starts*, never where it stops. Nothing clamps — two records that both
@@ -761,7 +761,7 @@ impl DB {
 		// member: one judged directory may cover a thousand records
 		let mut what: HashMap<&str, String> = HashMap::new();
 		for (id, g) in groups {
-			if let Some(w) = self.group_judgment(g).and_then(|(j, _)| j.what()) {
+			if let Some(w) = self.group_judgment(g).and_then(|j| j.what()) {
 				what.insert(id.as_str(), w);
 			}
 		}
@@ -855,7 +855,7 @@ impl DB {
 		let mut member_of: HashMap<&B3, &str> = HashMap::new();
 		let mut placed_in: HashMap<&B3, &str> = HashMap::new();
 		for (id, g) in self.groups() {
-			if let Some(w) = self.group_judgment(g).and_then(|(j, _)| j.what()) {
+			if let Some(w) = self.group_judgment(g).and_then(|j| j.what()) {
 				what.insert(id.as_str(), w);
 			}
 			let path = place_path(g);
@@ -954,7 +954,7 @@ fn believed(from: &BTreeMap<String, BTreeMap<B3, f32>>) -> HashMap<&B3, BTreeSet
 	let mut into: HashMap<&B3, BTreeSet<&str>> = HashMap::new();
 	for (name, members) in from {
 		for (b3, score) in members {
-			if *score >= tier2::LABEL_FLOOR {
+			if *score >= LABEL_FLOOR {
 				into.entry(b3).or_default().insert(name.as_str());
 			}
 		}

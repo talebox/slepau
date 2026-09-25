@@ -2,14 +2,13 @@
 //! arrival order, wall time, or local history (`docs/replication.md`,
 //! "The engine"; `docs/family_services.md`, lanli).
 //!
-//! Five registers, one merge rule:
+//! Four registers, one merge rule:
 //!
 //! | register | key | the fact |
 //! |---|---|---|
 //! | facts | b3 | [`Op::FactSet`] |
 //! | judgments | input hash | [`Op::JudgmentCached`] |
 //! | told | the row's own id | [`Op::ToldSet`] / [`Op::ToldUnset`] |
-//! | answers | group id | [`Op::AnswerSet`] |
 //! | profile | note id | [`Op::ProfileSet`] / [`Op::ProfileUnset`] |
 //!
 //! Every write is a register move, **last writer wins by `(counter,
@@ -20,11 +19,11 @@
 //!
 //! **ToldUnset and ProfileUnset are tombstones**, and a later set under
 //! the same id revives — "later" meaning a higher counter, per the rule
-//! above, never an arrival. The other three registers have no unset in
+//! above, never an arrival. The other two registers have no unset in
 //! the vocabulary on purpose: a fact row is the sweep's derivation of
-//! content kurji holds, a judgment is a cache (a `JudgmentCached` whose
+//! content kurji holds, and a judgment is a cache (a `JudgmentCached` whose
 //! fact set has since moved is still a row — the sweep re-derives only
-//! what it must), and no door deletes an answer.
+//! what it must).
 //!
 //! **Vectors are never facts.** The f16 sidecar is derived and stays
 //! where the bytes are; a replica re-embeds or reads numbers. The leases,
@@ -111,9 +110,6 @@ fn land(data: &mut DBData, op: &Op) {
 		Op::ToldUnset { id } => {
 			data.told.remove(id);
 		},
-		Op::AnswerSet { key, answer } => {
-			data.answers.insert(key.clone(), answer.clone());
-		},
 		Op::ProfileSet { key, note } => {
 			data.profile.insert(key.clone(), note.clone());
 		},
@@ -129,7 +125,7 @@ mod tests {
 
 	use super::*;
 	use crate::{
-		db::{Facts, GroupAnswer, b3},
+		db::{Facts, b3},
 		profile::ProfileNote,
 		told::Told,
 	};
@@ -232,8 +228,7 @@ mod tests {
 		assert!(before["told"]["t1"].is_null(), "a lower counter cannot");
 	}
 
-	/// The profile's delete is a tombstone like told's, and the answer
-	/// register has no unset at all.
+	/// The profile's delete is a tombstone like told's.
 	#[test]
 	fn a_profile_unset_tombstones_too() {
 		let note = ProfileNote {
@@ -247,17 +242,9 @@ mod tests {
 				key: "p1".into(),
 				note: note.clone(),
 			}),
-			fact("anna", 2, Op::AnswerSet {
-				key: "hosts/pics".into(),
-				answer: GroupAnswer {
-					text: "left alone".into(),
-					..Default::default()
-				},
-			}),
 			fact("anna", 3, Op::ProfileUnset { key: "p1".into() }),
 		]);
 		assert!(data.profile.is_empty());
-		assert_eq!(data.answers["hosts/pics"].text, "left alone");
 	}
 
 	/// The op's bytes are its identity: the same op at two counters is two

@@ -120,31 +120,17 @@ impl Facts {
 	}
 }
 
-/// One child of a walked directory — tier 2's raw material: a name, a
-/// size, a date. Never a byte of content.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct DirEntry {
-	pub name: String,
-	pub size: u64,
-	pub mtime_secs: u64,
-	pub dir: bool,
-}
-
 /// One walked directory — derived by every sweep, never persisted.
 #[derive(Clone, Debug, Default)]
 pub struct DirInfo {
-	/// The listing sample: first [`crate::tier2::LISTING_CAP`] children,
-	/// name-sorted — what the prompt sees.
-	pub entries: Vec<DirEntry>,
 	pub subdirs: u64,
 	pub total_files: u64,
-	/// Every direct hashed child — a judged label applies to all of them,
-	/// not just the sampled ones.
+	/// Every direct hashed child — a judged label applies to all of them.
 	pub files: BTreeSet<B3>,
 }
 
 /// Tiers 0–1 placed this content confidently: a date better than mtime,
-/// or any label. What's left is what tier 2 exists for.
+/// or any label. What's left is what the model's judgment exists for.
 pub fn confident(f: &Facts) -> bool {
 	f.source != DateSource::Mtime || !f.labels.is_empty()
 }

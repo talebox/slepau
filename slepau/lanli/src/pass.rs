@@ -930,8 +930,7 @@ async fn judge_pass(
 				.parent
 				.as_deref()
 				.and_then(|p| db.groups().get(p))
-				.and_then(|p| db.group_judgment(p))
-				.map(|(j, _)| j);
+				.and_then(|p| db.group_judgment(p));
 			let input = judge::canonical_input(&db, g, parent);
 			let key = judge::input_hash(&input);
 			match db.judgment_standing(&key, &judge::standing_hashes(&input)) {
@@ -1191,7 +1190,7 @@ async fn judge_pass(
 /// item 8: a placard's guess is "weaker the further up the tree it was
 /// inherited from"). One factor per hop, so two directories down is
 /// `0.85²` of the ancestor's own confidence — and around the third hop it
-/// slips under [`crate::tier2::LABEL_FLOOR`] and stops answering the default
+/// slips under [`crate::judge::LABEL_FLOOR`] and stops answering the default
 /// question, which is the honest end of a guess that was never about this
 /// folder.
 pub const UP_DECAY: f32 = 0.85;
@@ -1240,7 +1239,7 @@ pub fn render_labels(
 		if left.beneath(id) {
 			continue;
 		}
-		let own = db.group_judgment(g).map(|(j, _)| j);
+		let own = db.group_judgment(g);
 		// How sure the model was about this pile — the one number every
 		// facet it renders is worth. A judgment with no confidence field
 		// said nothing about how sure it is, so it claims nothing.
@@ -2781,10 +2780,7 @@ mod tests {
 	use serde_json::json;
 
 	use super::*;
-	use crate::{
-		db::{DirEntry, DirInfo, Facts, b3},
-		tier2,
-	};
+	use crate::db::{DirInfo, Facts, b3};
 
 	/// What the fake upstreams count and say — the wire, observable.
 	#[derive(Default)]
@@ -3034,12 +3030,6 @@ mod tests {
 			let name = format!("{prefix}_{i}.txt");
 			facts.insert(b3.clone(), fact("text", &name, 100 + i as u64));
 			info.files.insert(b3);
-			info.entries.push(DirEntry {
-				name,
-				size: 100 + i as u64,
-				mtime_secs: 0,
-				dir: false,
-			});
 		}
 		(facts, info)
 	}
@@ -3067,7 +3057,7 @@ mod tests {
 	/// The judgment a group stands on right now, by id.
 	fn judgment_of_group(db: &DB, id: &str) -> Option<Judgment> {
 		let g = db.groups().get(id)?;
-		db.group_judgment(g).map(|(j, _)| j.clone())
+		db.group_judgment(g).cloned()
 	}
 
 	const GOOD: &str = r#"{"what": "scans of tax letters", "shelf": "keep", "label": "home/taxes", "confidence": 0.9, "reason": "Scans of tax letters."}"#;
@@ -3158,12 +3148,6 @@ mod tests {
 				let name = format!("new_{i}.txt");
 				facts.insert(b3.clone(), fact("text", &name, 500));
 				info.files.insert(b3);
-				info.entries.push(DirEntry {
-					name,
-					size: 500,
-					mtime_secs: 0,
-					dir: false,
-				});
 			}
 			db.replace_facts(facts);
 			db.set_dirs(dirs);
@@ -3753,79 +3737,6 @@ mod tests {
 		std::fs::remove_dir_all(&dir).ok();
 	}
 
-	/// The old directory prompt's answer keeps standing for an ingested
-	/// dir until the judgment replaces it: same facet, same card, and it
-	/// goes to the front of the budget so the fresh answer lands first.
-	#[tokio::test]
-	async fn an_old_answer_stands_until_the_new_prompt_replaces_it() {
-		let up = Arc::new(Upstream {
-			chat_reply: RwLock::new(GOOD.into()),
-			..Default::default()
-		});
-		let base = fake_box(up.clone()).await;
-		let dir = scratch("standing");
-		let mut env = env_at(&base, &dir);
-		env.chat = None;
-		// "old" was judged under the directory prompt; "new" is bigger and
-		// never judged
-		let db = db_with(vec![("hosts/a/old", 4), ("hosts/a/new", 6)]);
-		let client = reqwest::Client::new();
-		{
-			let mut db_w = db.wlock();
-			let listing = {
-				let info = db_w.dirs().get("hosts/a/old").unwrap();
-				tier2::canonical_listing("hosts/a/old", info)
-			};
-			db_w.remember(tier2::input_hash(&listing), Judgment {
-				model: "old".into(),
-				output: json!({ "verdict": "file", "label": "home/taxes", "confidence": 0.9,
-						"reason": "Scans of tax letters." }),
-				tokens: 1,
-				when: 1,
-			});
-		}
-
-		// No budget at all: the old answer still renders as a facet
-		env.judge_budget = 0;
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
-		assert_eq!(p.judge_calls, 0);
-		assert_eq!(
-			p.standing, 1,
-			"one answer borrowed from the old prompt: {p:?}"
-		);
-		{
-			let db = db.rlock();
-			let facet = db.facet("anna", "label/home/taxes").unwrap();
-			assert_eq!(facet["files"].as_array().unwrap().len(), 4, "{facet}");
-			// …and the group itself says its evidence stands on an older
-			// prompt — the tier2 back-compat fallback (docs/lanli.md, seam 2)
-			let g = db.groups().get("hosts/a/old").unwrap();
-			let (j, standing) = db.group_judgment(g).unwrap();
-			assert_eq!(j.reason(), Some("Scans of tax letters."));
-			assert!(standing, "borrowed from the old directory prompt");
-		}
-
-		// One call's worth of budget: it goes to "old" — cheapest to lose,
-		// and the person sees continuity — not to the bigger "new"
-		env.judge_budget = 1;
-		let (p, _moved) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
-		assert_eq!(p.judge_calls, 1);
-		assert_eq!(p.standing, 0, "the fresh answer replaced the borrowed one");
-		let db_r = db.rlock();
-		assert!(db_r.judged().contains_key("hosts/a/old"));
-		assert!(!db_r.judged().contains_key("hosts/a/new"));
-		let g = db_r.groups().get("hosts/a/old").unwrap();
-		let (_, standing) = db_r.group_judgment(g).unwrap();
-		assert!(!standing, "the fresh describe_group answer replaced it");
-		let facet = db_r.facet("anna", "label/home/taxes").unwrap();
-		assert_eq!(
-			facet["files"].as_array().unwrap().len(),
-			4,
-			"the same four files, freshly described: {facet}"
-		);
-		std::fs::remove_dir_all(&dir).ok();
-	}
-
 	/// The librarian may describe a pile as `shelf: system` — and that
 	/// covers the place whole: nothing beneath is separately described,
 	/// nothing beneath ever rides a label facet. The old root-leave guard
@@ -3855,7 +3766,7 @@ mod tests {
 		{
 			let db = db.rlock();
 			let root = db.groups().get("hosts/a").unwrap();
-			let (j, _) = db.group_judgment(root).unwrap();
+			let j = db.group_judgment(root).unwrap();
 			assert_eq!(j.shelf(), Some(judge::Shelf::System));
 			assert!(
 				judgment_of_group(&db, "hosts/a/code/proj").is_none(),
@@ -3908,11 +3819,11 @@ mod tests {
 		{
 			let db = db.rlock();
 			let g = db.groups().get("drop/drop_one").unwrap();
-			let (j, _) = db.group_judgment(g).unwrap();
+			let j = db.group_judgment(g).unwrap();
 			assert_eq!(j.when_guess(), Some("1990s"));
 			assert_eq!(j.what().as_deref(), Some("a pile of scans with no date"));
 			assert!(
-				j.confidence().unwrap() < tier2::LABEL_CONFIDENCE,
+				j.confidence().unwrap() < judge::LABEL_CONFIDENCE,
 				"humble, not sure — and never a question"
 			);
 			assert!(
@@ -3951,7 +3862,7 @@ mod tests {
 		{
 			let db = db.rlock();
 			let g = db.groups().get("drop/drop_two").unwrap();
-			let (j, _) = db.group_judgment(g).unwrap();
+			let j = db.group_judgment(g).unwrap();
 			let parts = j.parts();
 			assert_eq!(parts.len(), 2, "{parts:?}");
 			let photo = parts
@@ -5028,8 +4939,8 @@ mod tests {
 			db.fill_looks(&mut again);
 			assert_eq!(db.replace_facts(again), 0, "regenerable, exactly");
 		}
-		// Search finds it in the model's words, and nothing tier-2-shaped
-		// was ever asked
+		// Search finds it in the model's words — the small model's; no
+		// judgment call was ever made
 		let hits = db.rlock().search("anna", "paddle", 10);
 		let names: Vec<&str> = hits.iter().map(|h| h["name"].as_str().unwrap()).collect();
 		assert_eq!(
@@ -5618,6 +5529,25 @@ mod tests {
 		);
 	}
 
+	/// Attach a judgment to a group the way the pass does — under its own
+	/// input's key, with the `Judged` memory that names it. The render
+	/// tests need a group's placard without running a pass (and without a
+	/// model), which is what the retired directory prompt's fallback used
+	/// to lend them.
+	fn judge_group_now(db: &mut DB, id: &str, when: u64, output: serde_json::Value) {
+		let g = db.groups().get(id).expect("the group").clone();
+		let input = judge::canonical_input(db, &g, None);
+		let key = judge::input_hash(&input);
+		db.remember(key.clone(), Judgment {
+			model: "big".into(),
+			output,
+			tokens: 1,
+			when,
+		});
+		let memory = judge::Marks::of(db, &g).judged(&key, when);
+		db.judged_mut().insert(id.to_string(), memory);
+	}
+
 	/// **Item 8's decay.** A label inherited down a tree gets weaker with
 	/// every directory it falls through — the number `docs/kurji.md` has
 	/// been describing all along and the render carried as a bare string.
@@ -5632,20 +5562,13 @@ mod tests {
 			("hosts/a/proj/src", 1),
 			("hosts/a/proj/src/deep", 1),
 		]);
-		{
-			let mut db_w = db.wlock();
-			let listing = {
-				let info = db_w.dirs().get("hosts/a/proj").unwrap();
-				tier2::canonical_listing("hosts/a/proj", info)
-			};
-			db_w.remember(tier2::input_hash(&listing), Judgment {
-				model: "big".into(),
-				output: json!({ "what": "a checkout", "shelf": "keep",
-						"label": "code", "confidence": 0.8, "reason": "" }),
-				tokens: 1,
-				when: 1,
-			});
-		}
+		judge_group_now(
+			&mut db.wlock(),
+			"hosts/a/proj",
+			1,
+			json!({ "what": "a checkout", "shelf": "keep",
+				"label": "code", "confidence": 0.8, "reason": "" }),
+		);
 		let (labels, _) = render_labels(&db.rlock());
 		let code = labels.get("code").expect("the ancestor filed one");
 		let score = |dir: &str| {
@@ -5699,22 +5622,15 @@ mod tests {
 	#[test]
 	fn a_part_named_member_wears_the_parts_occasion_and_not_the_groups() {
 		let db = db_with(vec![("hosts/a/scans", 3)]);
-		{
-			let mut db_w = db.wlock();
-			let listing = {
-				let info = db_w.dirs().get("hosts/a/scans").unwrap();
-				tier2::canonical_listing("hosts/a/scans", info)
-			};
-			db_w.remember(tier2::input_hash(&listing), Judgment {
-				model: "big".into(),
-				output: json!({ "what": "the lake trip", "shelf": "keep",
-						"event": "the lake trip", "confidence": 0.9, "reason": "",
-						"parts": [ { "names": ["scans_0.txt"], "what": "the receipts",
-							"shelf": "keep", "label": "finances", "event": "tax season" } ] }),
-				tokens: 1,
-				when: 1,
-			});
-		}
+		judge_group_now(
+			&mut db.wlock(),
+			"hosts/a/scans",
+			1,
+			json!({ "what": "the lake trip", "shelf": "keep",
+				"event": "the lake trip", "confidence": 0.9, "reason": "",
+				"parts": [ { "names": ["scans_0.txt"], "what": "the receipts",
+					"shelf": "keep", "label": "finances", "event": "tax season" } ] }),
+		);
 		let db_r = db.rlock();
 		let (_, events) = render_labels(&db_r);
 		let named = db_r.groups()["hosts/a/scans"]
@@ -5745,22 +5661,15 @@ mod tests {
 	#[test]
 	fn an_event_and_a_parts_label_are_worth_what_the_judgment_was_worth() {
 		let db = db_with(vec![("hosts/a/scans", 2)]);
-		{
-			let mut db_w = db.wlock();
-			let listing = {
-				let info = db_w.dirs().get("hosts/a/scans").unwrap();
-				tier2::canonical_listing("hosts/a/scans", info)
-			};
-			db_w.remember(tier2::input_hash(&listing), Judgment {
-				model: "big".into(),
-				output: json!({ "what": "a lake trip, maybe", "shelf": "keep",
-						"event": "the lake trip", "confidence": 0.45, "reason": "",
-						"parts": [ { "names": ["scans_0.txt"], "what": "the receipts",
-							"shelf": "keep", "label": "finances" } ] }),
-				tokens: 1,
-				when: 1,
-			});
-		}
+		judge_group_now(
+			&mut db.wlock(),
+			"hosts/a/scans",
+			1,
+			json!({ "what": "a lake trip, maybe", "shelf": "keep",
+				"event": "the lake trip", "confidence": 0.45, "reason": "",
+				"parts": [ { "names": ["scans_0.txt"], "what": "the receipts",
+					"shelf": "keep", "label": "finances" } ] }),
+		);
 		let (labels, events) = render_labels(&db.rlock());
 		assert!(
 			events["the lake trip"].values().all(|s| *s == 0.45),

@@ -7,14 +7,14 @@
 //! `lanli:read`), runs the deterministic rules of tiers 0–1 over them,
 //! and serves the result back as facet views any app can render —
 //! `by-date/`, `by-kind/` — scoped at query time to what the asker's own
-//! token can read. Tiers 2–3 sit on top, still zero cloud: ambiguous
-//! directory *listings* (never contents) go to the household model,
-//! text goes — through kurji's size-capped byte lease, the one narrow
-//! exception to "never holds a byte", counted and size-capped — to the
-//! household embeddings endpoint, and near-dups cluster by stem and
-//! cosine. Every judgment is cached by input hash, every call budgeted
-//! and metered. The look shows each photo once to the small model for a
-//! caption and tags; told facts keep what people said in their own words;
+//! token can read. The look, the listen and the big model's descriptions
+//! sit on top, still zero cloud: text goes — through kurji's size-capped
+//! byte lease, the one narrow exception to "never holds a byte", counted
+//! and size-capped — to the household embeddings endpoint, and near-dups
+//! cluster by stem and cosine. Every judgment is cached by input hash,
+//! every call budgeted and metered. The look shows each photo once to the
+//! small model for a caption and tags; told facts keep what people said in
+//! their own words;
 //! search ranks the asker's contents over all of it. Everything it
 //! derives is recomputable: a lost savefile is a re-sweep plus one
 //! semantic pass, never a loss — except what people told it, which rides
@@ -54,7 +54,6 @@ pub mod socket;
 pub mod sweep;
 #[cfg(test)]
 pub(crate) mod test_env;
-pub mod tier2;
 pub mod told;
 pub mod when;
 

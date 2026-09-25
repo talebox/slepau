@@ -43,8 +43,8 @@ use crate::db::B3;
 pub const LOOK_VERSION: &str = "lanli-look-v2";
 
 /// The versions whose cached looks still stand while the current one
-/// re-looks — newest first (`crate::tier2::PREVIOUS_VERSIONS` tells the
-/// rule): a caption a person already saw stays until the fresh one lands.
+/// re-looks — newest first: a caption a person already saw stays until
+/// the fresh one lands.
 pub const PREVIOUS_VERSIONS: &[&str] = &["lanli-look-v1"];
 
 /// The thumb's longest side, pixels — what the model sees. Part of the
@@ -344,7 +344,7 @@ pub struct Look {
 /// Strict-JSON parse of the model's reply. One markdown fence layer is
 /// tolerated; no caption is a **named** refusal — never a made-up one.
 pub fn parse_reply(text: &str) -> Result<Look, String> {
-	let text = crate::tier2::strip_fence(text.trim());
+	let text = crate::judge::strip_fence(text.trim());
 	let v: Value =
 		serde_json::from_str(text).map_err(|_| "the reply wasn't JSON".to_string())?;
 	let caption = v["caption"]

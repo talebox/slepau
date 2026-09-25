@@ -746,8 +746,8 @@ fn labels_and_events_land_together_in_one_rebuild() {
 fn dir_of(files: &[&B3], subdirs: u64) -> DirInfo {
 	DirInfo {
 		files: files.iter().copied().copied().collect(),
-		// The listing tier 2 is asked about counts the children, so a dir
-		// that gained or lost one is a different question
+		// A dir that gained or lost a child is a different place to
+		// group, so the count rides along
 		total_files: files.len() as u64,
 		subdirs,
 		..Default::default()
@@ -1045,59 +1045,6 @@ fn the_told_index_answers_what_the_table_scan_answered() {
 	assert!(db.told_reaching(&b).is_empty());
 }
 
-// ── P9's state half: the tier-2 keys, and the shelf stamp ────────────
-
-/// **P9's memo, the half that lives here.** The keys tier 2 files a
-/// walked dir's judgment under come off the memo, and they are the very
-/// keys deriving the listing by hand produces — the thing every shelf
-/// question asked for once per group, three times over, per request.
-#[test]
-fn a_walked_dirs_tier2_keys_come_off_the_memo_and_say_the_same_thing() {
-	let (a, b) = (b3("aa"), b3("bb"));
-	let mut db = DB::default();
-	db.absorb_sweep(
-		[
-			(a.clone(), row("image", JULY4, "lake.jpg", "id_a", "anna")),
-			(b.clone(), row("text", JUNE13, "notes.txt", "id_b", "anna")),
-		]
-		.into(),
-		a_walk(&[&a, &b]),
-	);
-
-	// Nothing judged yet: both ways answer nothing, and agree about it
-	assert!(db.tier2_standing(PICS).is_none());
-	let dir = db.dirs()[PICS].clone();
-	assert!(db.tier2_judgment(PICS, &dir).is_none());
-
-	// A judgment lands under the key the listing derives…
-	let listing = crate::tier2::canonical_listing(PICS, &dir);
-	let key = crate::tier2::input_hash(&listing);
-	db.remember(key.clone(), smuni::judgment::Judgment {
-		output: serde_json::json!({ "label": "pics", "confidence": 0.9 }),
-		..Default::default()
-	});
-
-	// …and the memo finds it, exactly as deriving the listing would
-	let memoed = db.tier2_standing(PICS).expect("the memo answers");
-	let derived = db.tier2_judgment(PICS, &dir).expect("the listing answers");
-	assert_eq!(memoed.0.output, derived.0.output);
-	assert_eq!(memoed.1, derived.1);
-
-	// A path nobody walked has no keys — never a guess
-	assert!(db.tier2_standing("hosts/laptop/nowhere").is_none());
-
-	// And the memo follows the walk: the same dir with a file gone is a
-	// different listing, so the old answer no longer stands
-	db.absorb_sweep(
-		[(a.clone(), row("image", JULY4, "lake.jpg", "id_a", "anna"))].into(),
-		a_walk(&[&a]),
-	);
-	assert!(
-		db.tier2_standing(PICS).is_none(),
-		"a changed dir is a new question"
-	);
-}
-
 /// The shelf stamp is what a memo of the verdicts has to check itself
 /// against, so every write that could move one has to bump it — and a
 /// read never may.
@@ -1110,7 +1057,7 @@ fn every_write_a_shelf_verdict_rests_on_bumps_the_stamp() {
 	assert_eq!(db.facets("anna"), db.facets("anna"));
 	assert_eq!(db.shelves_mark(), mark, "reading moves nothing");
 
-	for step in 0..5 {
+	for step in 0..4 {
 		let before = db.shelves_mark();
 		match step {
 			0 => db.remember(b3("k"), smuni::judgment::Judgment::default()),
@@ -1119,11 +1066,8 @@ fn every_write_a_shelf_verdict_rests_on_bumps_the_stamp() {
 				db.told_mut()
 					.insert("t1".into(), said("t1", 1, &[&a], None));
 			},
-			3 => {
-				db.judged_mut();
-			},
 			_ => {
-				db.answers_mut();
+				db.judged_mut();
 			},
 		}
 		assert!(
@@ -1151,12 +1095,12 @@ fn one_group(db: &DB) -> String {
 }
 
 /// **D5's gate.** A chain's id is derived from its earliest member, so a
-/// record syncing in late re-keys the whole chain. The re-judgment
-/// memory and a person's own answer used to stay behind under an id
-/// nothing derives any more — the rule forgot what it had asked, and
-/// the words went quiet. They follow the members now.
+/// record syncing in late re-keys the whole chain. The re-judgment memory
+/// used to stay behind under an id nothing derives any more — the rule
+/// forgot what it had asked (and paid to ask again). It follows the
+/// members now.
 #[test]
-fn a_chain_that_re_keys_carries_its_answer_with_it() {
+fn a_chain_that_re_keys_carries_its_memory_with_it() {
 	let t = 1_700_000_000;
 	let (a, b, early) = (b3("aa"), b3("bb"), b3("11"));
 	let mut db = DB::default();
@@ -1175,12 +1119,6 @@ fn a_chain_that_re_keys_carries_its_answer_with_it() {
 		members: 2,
 		..Default::default()
 	});
-	db.answers_mut().insert(old_id.clone(), GroupAnswer {
-		text: "the trip".into(),
-		by: "anna".into(),
-		when: 1,
-		..Default::default()
-	});
 
 	// An older record syncs in, and the chain re-keys off it
 	db.replace_facts(
@@ -1195,18 +1133,16 @@ fn a_chain_that_re_keys_carries_its_answer_with_it() {
 	assert_ne!(new_id, old_id, "the id really did move");
 
 	assert!(!db.judged().contains_key(&old_id), "nothing left behind");
-	assert!(!db.answers().contains_key(&old_id));
 	assert_eq!(
 		db.judged()[&new_id].key,
 		b3("k").to_string(),
 		"the memory followed"
 	);
-	assert_eq!(db.answers()[&new_id].text, "the trip", "so did the words");
 }
 
 /// Rows are let go only when there is nothing left they were ever
 /// about. A pile that merely scattered keeps them: it may well be back
-/// next sweep, and a person's words are not ours to tidy away on a
+/// next sweep, and what it was judged on is not ours to throw away on a
 /// guess.
 #[test]
 fn rows_go_only_when_nothing_they_were_about_is_left() {
@@ -1227,15 +1163,11 @@ fn rows_go_only_when_nothing_they_were_about_is_left() {
 			key: b3("k").to_string(),
 			..Default::default()
 		});
-		db.answers_mut().insert(id.to_string(), GroupAnswer {
-			text: "mine".into(),
-			..Default::default()
-		});
 	};
 	mark(&mut db, &id);
 
 	// The files are still here, they just sit in no group any more —
-	// keep the words
+	// keep the memory
 	let unowned: BTreeMap<B3, Facts> = chained()
 		.into_iter()
 		.map(|(b3, mut f)| {
@@ -1245,8 +1177,7 @@ fn rows_go_only_when_nothing_they_were_about_is_left() {
 		.collect();
 	db.replace_facts(unowned);
 	assert!(db.groups().is_empty(), "nothing groups a file nobody owns");
-	assert!(db.answers().contains_key(&id), "the words wait for it");
-	assert!(db.judged().contains_key(&id));
+	assert!(db.judged().contains_key(&id), "the memory waits for it");
 
 	// Now the content itself leaves: there is nothing to wait for
 	let mut db = DB::default();
@@ -1255,7 +1186,6 @@ fn rows_go_only_when_nothing_they_were_about_is_left() {
 	mark(&mut db, &id);
 	db.replace_facts([(b3("cc"), loose("c.jpg", t, "bob"))].into());
 	assert!(!db.judged().contains_key(&id), "{:?}", db.judged().keys());
-	assert!(!db.answers().contains_key(&id));
 }
 
 /// **R7's map half.** What leaves with the facts takes its vector
@@ -1317,12 +1247,6 @@ fn full() -> DB {
 		key: b3("k").to_string(),
 		..Default::default()
 	});
-	db.answers_mut().insert("g".into(), GroupAnswer {
-		text: "mine".into(),
-		by: "anna".into(),
-		when: 2,
-		..Default::default()
-	});
 	db.tell_profile("anna", "I file by year", 3).unwrap();
 	db
 }
@@ -1343,13 +1267,13 @@ fn borrowing_the_savefile_writes_the_same_bytes_as_cloning_it() {
 
 /// **The shape still carries everything people said.** The format-7
 /// savefile is gone (`db::data`, `db::spine::boot`), but the export the
-/// spine checkpoints with is the same table shape — told, answers and
-/// profile included, because those are the rows no re-sweep can rebuild.
+/// spine checkpoints with is the same table shape — told and profile
+/// included, because those are the rows no re-sweep can rebuild.
 #[test]
 fn the_crossing_carries_the_tables_people_cannot_lose() {
 	let db = full();
 	let json = serde_json::to_string(&db).unwrap();
-	for table in ["\"told\"", "\"answers\"", "\"profile\"", "\"judged\""] {
+	for table in ["\"told\"", "\"profile\"", "\"judged\""] {
 		assert!(json.contains(table), "the shape carries {table}: {json}");
 	}
 	let loaded: DB = serde_json::from_str(&json).unwrap();
@@ -1361,7 +1285,9 @@ fn the_crossing_carries_the_tables_people_cannot_lose() {
 /// field this build neither writes nor gates on (the format-7 reader is
 /// deleted, not ported) — serde simply drops it, and the tables had
 /// better arrive keyed by the hash rather than by sixty-four characters
-/// that happen to look like one.
+/// that happen to look like one. The shape also carries two things this
+/// build no longer knows: an `answers` table (the register is retired)
+/// and a `Judged` row's old `answer` mark — both simply drop.
 #[test]
 fn an_old_shape_with_its_format_field_still_reads() {
 	const SAVED: &str = concat!(

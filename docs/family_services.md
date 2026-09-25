@@ -640,15 +640,15 @@ unset (the derived name works — rename-safety only).
 
 **Vocabulary.** `FactSet { b3, facts }` (the deterministic tier's row),
 `JudgmentCached { key, judgment }`, `ToldSet { told }` / `ToldUnset { id }`,
-`AnswerSet { key, answer }`, `ProfileSet { key, note }`. Authors: the
-sweep is the box's (its own derivation, box-key proof); told, answers and
+`ProfileSet { key, note }`. Authors: the
+sweep is the box's (its own derivation, box-key proof); told and
 profiles are people's (session and envelope proof). `op_id`/counter ride
 every fact; a judgment key already names the input, so a re-judgment of
 an unchanged input is one fact.
 
 **Merge.** Registers, LWW by `(counter, author)` per key — facts per b3,
 judgments per key (the model is not deterministic; the last word wins,
-deterministically by counter), told/answers/profile per their own ids.
+deterministically by counter), told/profile per their own ids.
 `ToldUnset` is a tombstone (the author's `DELETE /told/{id}`); a later
 `ToldSet` under the same id revives. Vectors are **never facts**: f16
 sidecars are derived, stay where the bytes are, and a replica re-embeds

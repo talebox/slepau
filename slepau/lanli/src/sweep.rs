@@ -26,10 +26,9 @@ use smuni::rules;
 use tokio::sync::{Notify, watch};
 
 use crate::{
-	db::{B3, DB, DirEntry, DirInfo, Facts, SweepStats, read_db, write_db},
+	db::{B3, DB, DirInfo, Facts, SweepStats, read_db, write_db},
 	kurji_url,
 	pass::{self, Nudges, PassEnv},
-	tier2::LISTING_CAP,
 };
 
 /// A burst of pings (or nudges) is one pass.
@@ -121,8 +120,8 @@ impl<T: Ord + Clone> Names<T> {
 	}
 }
 
-/// The two queues the nudge door fills — paths for tier 2, hashes for
-/// the embedder.
+/// The two queues the nudge door fills — paths for the judgment's queue,
+/// hashes for the embedder.
 #[derive(Default)]
 struct NudgeQueue {
 	paths: Names<String>,
@@ -144,7 +143,7 @@ fn nudged() -> std::sync::MutexGuard<'static, NudgeQueue> {
 /// fire-and-forget `nudge` door and the media watcher both land here.
 pub fn nudge() { NUDGE.notify_one(); }
 
-/// A named nudge: this tree path's dirs jump tier 2's queue.
+/// A named nudge: this tree path's dirs jump the judgment queue.
 pub fn nudge_path(path: &str) {
 	let path = path.trim_matches('/');
 	// A name of nothing names nothing — the tree's root is every group,
@@ -355,7 +354,6 @@ struct TreeRowIn {
 	name: String,
 	id: String,
 	kind: String,
-	size: u64,
 	mtime: u64,
 	blake3: Option<String>,
 }
@@ -389,7 +387,7 @@ struct Walked {
 	/// names its own by index. A household's tree has thousands of these,
 	/// never billions, so `u32` is the honest width.
 	chains: Vec<Vec<String>>,
-	/// Path → the listing tier 2 is asked about.
+	/// Path → the walked directory, for grouping.
 	dirs: BTreeMap<String, DirInfo>,
 	/// Tree files seen — the stats' own column.
 	files: u64,
@@ -543,10 +541,10 @@ async fn fetch_facts(
 
 /// Walks the whole tree, keeping one deterministic [`Spot`] per hash
 /// (smallest path wins — "lanli picks one for display and heals it on the
-/// next ping"), and one [`DirInfo`] per directory — tier 2's raw material:
-/// names, sizes, dates, subdir counts. Never a byte of content. Returns
-/// the spots, the dirs, how many files it saw, and the hashes it met only
-/// under hidden paths.
+/// next ping"), and one [`DirInfo`] per directory — the grouping's raw
+/// material: hashed children, subdir and file counts. Never a byte of
+/// content. Returns the spots, the dirs, how many files it saw, and the
+/// hashes it met only under hidden paths.
 ///
 /// `hosts/<host>/.receipts/` is machine matter — the ingest's audit
 /// trail, converged (anchor §seam census) — auditable through the mount,
@@ -602,12 +600,6 @@ async fn walk_tree(client: &reqwest::Client, base: &str) -> Result<Walked, Strin
 							continue;
 						}
 						info.subdirs += 1;
-						info.entries.push(DirEntry {
-							name: row.name.clone(),
-							size: 0,
-							mtime_secs: 0,
-							dir: true,
-						});
 					},
 					"file" => {
 						// The hash is parsed here and nowhere else: kurji's doors
@@ -627,12 +619,6 @@ async fn walk_tree(client: &reqwest::Client, base: &str) -> Result<Walked, Strin
 						}
 						files += 1;
 						info.total_files += 1;
-						info.entries.push(DirEntry {
-							name: row.name.clone(),
-							size: row.size,
-							mtime_secs: row.mtime / 1_000_000_000,
-							dir: false,
-						});
 						let Some(b3) = b3 else { continue };
 						info.files.insert(b3);
 						let path = format!("{dir_path}/{}", row.name);
@@ -669,10 +655,6 @@ async fn walk_tree(client: &reqwest::Client, base: &str) -> Result<Walked, Strin
 		if dark {
 			continue;
 		}
-		// The listing sample is the first N sorted — deterministic, so the
-		// same dir on the second machine hashes to the same tier-2 question
-		info.entries.sort_by(|a, b| a.name.cmp(&b.name));
-		info.entries.truncate(LISTING_CAP);
 		dirs.insert(dir_path, info);
 	}
 	if unreadable > 0 {
@@ -1538,7 +1520,7 @@ mod tests {
 		);
 		assert!(
 			crate::db::confident(t),
-			"a person's word is better than mtime, so tier 2 has nothing to add"
+			"a person's word is better than mtime, so the judgment has nothing to add"
 		);
 
 		// The probe's own EXIF still outranks it and is still the

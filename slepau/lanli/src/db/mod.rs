@@ -8,11 +8,12 @@
 //!   `name`/`entry`/`media` are denormalized from kurji's tree at
 //!   derivation time and healed on the next sweep.
 //! - **`judgments`** — the model-output cache, keyed by the input's hash:
-//!   tier 2 rows under blake3(prompt-version ‖ canonical listing), tier
-//!   3's skip rows under blake3(embed-version ‖ cap ‖ content hash). Same
-//!   input, same judgment, zero tokens, on any machine. Refusals are rows
-//!   too — named, so a malformed reply is never re-asked every sweep and
-//!   never a made-up label.
+//!   a group's description under [`crate::judge::input_hash`], a look
+//!   under [`crate::look::key_of`], a listen under
+//!   [`crate::hear::input_hash`], the byte lease's cooling refusals under
+//!   `crate::pass::lease_key`. Same input, same judgment, zero tokens, on
+//!   any machine. Refusals are rows too — named, so a malformed reply is
+//!   never re-asked every sweep and never a made-up label.
 //! - **`vectors`** — the offset maps only. The floats live in the flat
 //!   f16 sidecars (`smuni::vectors`), never in a row.
 //! - **`told`** — what people said about content, in their words
@@ -77,9 +78,9 @@ pub(crate) use b3::b3;
 pub use b3::{B3, Hex};
 pub use cache::Card;
 pub use data::{DBData, DBStats};
-pub use facts::{DirEntry, DirInfo, Facts, confident};
+pub use facts::{DirInfo, Facts, confident};
 pub use grouping::{LeftPlaces, is_tree};
-pub use human::{AnswerState, GroupAnswer, ToldIndex};
+pub use human::ToldIndex;
 pub use render::{quint_of, quint_suffixed};
 pub use vectors::{Lease, VecIndex};
 
@@ -242,13 +243,6 @@ pub struct DB {
 	/// per thumbnail, per word. Maintained on every told write and on
 	/// [`DB::regroup`]; derived, never persisted.
 	told_index: ToldIndex,
-	/// Tier 2's cache keys per walked dir path: the current prompt's hash
-	/// and the older ones an answer may still stand under. Deriving them
-	/// is a sort, a ~10 KB canonical listing and up to four blake3s, and
-	/// every shelf question asked for them once per group, three times
-	/// over, per request. Rebuilt whenever `dirs` lands
-	/// ([`DB::reindex_tier2`]); derived, never persisted.
-	tier2_keys: BTreeMap<String, (B3, Vec<B3>)>,
 	/// Bumped whenever anything a shelf verdict is derived from moves —
 	/// see [`DB::shelves_mark`], which names every hook.
 	shelves_mark: u64,
@@ -277,13 +271,6 @@ pub struct DB {
 	/// What each group was judged on, last time (`crate::judge::Judged`),
 	/// by group id — the re-judgment rule's memory. A box-local row.
 	judged: BTreeMap<String, Judged>,
-	/// A person's word on a group (`GroupAnswer`), by group id — no door
-	/// writes here since the inbox retired (seam 4); it is a register on
-	/// the fact lane (`spine::Op::AnswerSet`) as memory
-	/// `judge::answer_mark`/`canonical_input` still read into the next
-	/// judgment's prompt, and it is where a correction (seam 3, not yet
-	/// built) would land its own words.
-	answers: BTreeMap<String, GroupAnswer>,
 	/// What a person said about *themselves* — how they like things filed,
 	/// named, dated (`crate::profile`). Told data like `told`, and like it,
 	/// non-regenerable: a register on the fact lane, deletable only by its
@@ -418,7 +405,6 @@ impl DB {
 			self.persist_local();
 		}
 		self.dirs = dirs;
-		self.reindex_tier2();
 		self.regroup();
 		changed
 	}

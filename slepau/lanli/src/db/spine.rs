@@ -2,9 +2,9 @@
 //! API — lanli's [`Schema`] over the generic core, as chunk's, auth's,
 //! progra's and zarci's are.
 //!
-//! **The registers are the rows.** Five keyed tables — facts by content
-//! hash, judgments by input hash, told by the row's own id, answers by
-//! group id, profile by note id — and one `local` table holding the three
+//! **The registers are the rows.** Four keyed tables — facts by content
+//! hash, judgments by input hash, told by the row's own id, profile by
+//! note id — and one `local` table holding the three
 //! tables that are the box's own and never a fact: the re-judgment memory
 //! (`judged`), the byte lease's answers, and the vector offset maps. The
 //! offsets ride because they address files on this box's disk; the fact
@@ -45,9 +45,7 @@ use redb::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{
-	B3, DB, DBData, Facts, GroupAnswer, Judged, Judgment, Lease, Told, VecIndex,
-};
+use super::{B3, DB, DBData, Facts, Judged, Judgment, Lease, Told, VecIndex};
 
 /// lanli's spine: the generic core carrying [`LanliSchema`].
 pub type Spine = common::spine::Spine<LanliSchema>;
@@ -58,8 +56,6 @@ const FACTS: TableDefinition<&str, &[u8]> = TableDefinition::new("facts");
 const JUDGMENTS: TableDefinition<&str, &[u8]> = TableDefinition::new("judgments");
 /// `told id → Told` — what people said, tombstones excluded.
 const TOLD: TableDefinition<&str, &[u8]> = TableDefinition::new("told");
-/// `group id → GroupAnswer`.
-const ANSWERS: TableDefinition<&str, &[u8]> = TableDefinition::new("answers");
 /// `note id → ProfileNote`.
 const PROFILE: TableDefinition<&str, &[u8]> = TableDefinition::new("profile");
 /// The box-local tables, whole under three keys: `judged`, `leases`,
@@ -83,7 +79,6 @@ struct Touched {
 	facts: BTreeSet<String>,
 	judgments: BTreeSet<String>,
 	told: BTreeSet<String>,
-	answers: BTreeSet<String>,
 	profile: BTreeSet<String>,
 }
 
@@ -98,7 +93,6 @@ fn touched(fresh: &[Fact<Stamped>]) -> Touched {
 			Op::JudgmentCached { key, .. } => out.judgments.insert(key.hex().to_string()),
 			Op::ToldSet { told } => out.told.insert(told.id.clone()),
 			Op::ToldUnset { id } => out.told.insert(id.clone()),
-			Op::AnswerSet { key, .. } => out.answers.insert(key.clone()),
 			Op::ProfileSet { key, .. } | Op::ProfileUnset { key } => {
 				out.profile.insert(key.clone())
 			},
@@ -127,7 +121,6 @@ pub struct Rows {
 	pub judgments_del: Vec<B3>,
 	pub told_put: Vec<Told>,
 	pub told_del: Vec<String>,
-	pub answers_put: Vec<(String, GroupAnswer)>,
 	pub profile_put: Vec<(String, crate::profile::ProfileNote)>,
 	pub profile_del: Vec<String>,
 	pub local: Option<Local>,
@@ -141,7 +134,6 @@ impl Rows {
 			&& self.judgments_del.is_empty()
 			&& self.told_put.is_empty()
 			&& self.told_del.is_empty()
-			&& self.answers_put.is_empty()
 			&& self.profile_put.is_empty()
 			&& self.profile_del.is_empty()
 			&& self.local.is_none()
@@ -163,8 +155,6 @@ pub enum Op {
 	ToldSet { told: Told },
 	/// The author's `DELETE /told/{id}` — a tombstone, not an absence.
 	ToldUnset { id: String },
-	/// A person's word on a group.
-	AnswerSet { key: String, answer: GroupAnswer },
 	/// A person's word about themselves (`crate::profile`).
 	ProfileSet {
 		key: String,
@@ -200,7 +190,7 @@ impl Stamped {
 	pub fn new(counter: u64, op: Op) -> Self { Self { counter, op } }
 }
 
-/// lanli's [`Schema`]: the five register tables plus `local`, the whole
+/// lanli's [`Schema`]: the four register tables plus `local`, the whole
 /// [`DBData`] as the import/export shape, and the [`Stamped`] vocabulary.
 pub struct LanliSchema;
 
@@ -239,12 +229,6 @@ impl Schema for LanliSchema {
 		for row in &rows.told_put {
 			told
 				.insert(row.id.as_str(), json(row)?.as_slice())
-				.map_err(|e| err(&e))?;
-		}
-		let mut answers = txn.open_table(ANSWERS).map_err(|e| err(&e))?;
-		for (key, answer) in &rows.answers_put {
-			answers
-				.insert(key.as_str(), json(answer)?.as_slice())
 				.map_err(|e| err(&e))?;
 		}
 		let mut profile = txn.open_table(PROFILE).map_err(|e| err(&e))?;
@@ -294,12 +278,6 @@ impl Schema for LanliSchema {
 				.insert(row.id.as_str(), json(row)?.as_slice())
 				.map_err(|e| err(&e))?;
 		}
-		let mut answers = txn.open_table(ANSWERS).map_err(|e| err(&e))?;
-		for (key, answer) in &data.answers {
-			answers
-				.insert(key.as_str(), json(answer)?.as_slice())
-				.map_err(|e| err(&e))?;
-		}
 		let mut profile = txn.open_table(PROFILE).map_err(|e| err(&e))?;
 		for (key, note) in &data.profile {
 			profile
@@ -324,11 +302,6 @@ impl Schema for LanliSchema {
 				data.judgments.len(),
 			),
 			("told", told.len().map_err(|e| err(&e))?, data.told.len()),
-			(
-				"answers",
-				answers.len().map_err(|e| err(&e))?,
-				data.answers.len(),
-			),
 			(
 				"profile",
 				profile.len().map_err(|e| err(&e))?,
@@ -374,14 +347,6 @@ impl Schema for LanliSchema {
 			let row: Told = serde_json::from_slice(value.value()).map_err(|e| err(&e))?;
 			data.told.insert(row.id.clone(), row);
 		}
-		let answers = txn.open_table(ANSWERS).map_err(|e| err(&e))?;
-		for row in answers.range::<&str>(..).map_err(|e| err(&e))? {
-			let (key, value) = row.map_err(|e| err(&e))?;
-			data.answers.insert(
-				key.value().to_string(),
-				serde_json::from_slice(value.value()).map_err(|e| err(&e))?,
-			);
-		}
 		let profile = txn.open_table(PROFILE).map_err(|e| err(&e))?;
 		for row in profile.range::<&str>(..).map_err(|e| err(&e))? {
 			let (key, value) = row.map_err(|e| err(&e))?;
@@ -411,7 +376,7 @@ impl Schema for LanliSchema {
 	}
 
 	fn tables() -> &'static [&'static str] {
-		&["facts", "judgments", "told", "answers", "profile", "local"]
+		&["facts", "judgments", "told", "profile", "local"]
 	}
 
 	fn table_len(txn: &ReadTransaction, name: &str) -> Result<u64, String> {
@@ -420,7 +385,6 @@ impl Schema for LanliSchema {
 			"facts" => txn.open_table(FACTS).map_err(|e| err(&e))?.len(),
 			"judgments" => txn.open_table(JUDGMENTS).map_err(|e| err(&e))?.len(),
 			"told" => txn.open_table(TOLD).map_err(|e| err(&e))?.len(),
-			"answers" => txn.open_table(ANSWERS).map_err(|e| err(&e))?.len(),
 			"profile" => txn.open_table(PROFILE).map_err(|e| err(&e))?.len(),
 			"local" => match txn.open_table(LOCAL) {
 				Ok(table) => table.len(),
@@ -432,8 +396,8 @@ impl Schema for LanliSchema {
 	}
 
 	/// `cat <id>`: a content hash names its fact row, else its judgment; a
-	/// told id, an answer's group id or a profile note's id then get their
-	/// turn — the things a human asks a stopped librarian about.
+	/// told id or a profile note's id then get their turn — the things a
+	/// human asks a stopped librarian about.
 	fn cat(txn: &ReadTransaction, id: &str) -> Result<Option<serde_json::Value>, String> {
 		let err = |e: &dyn std::fmt::Display| e.to_string();
 		if let Ok(b3) = B3::parse(id) {
@@ -453,12 +417,6 @@ impl Schema for LanliSchema {
 		}
 		let told = txn.open_table(TOLD).map_err(|e| err(&e))?;
 		if let Some(row) = told.get(id).map_err(|e| err(&e))? {
-			return serde_json::from_slice(row.value())
-				.map(Some)
-				.map_err(|e| err(&e));
-		}
-		let answers = txn.open_table(ANSWERS).map_err(|e| err(&e))?;
-		if let Some(row) = answers.get(id).map_err(|e| err(&e))? {
 			return serde_json::from_slice(row.value())
 				.map(Some)
 				.map_err(|e| err(&e));
@@ -530,14 +488,6 @@ fn rows_for(
 				rows.told_del.push(id.clone())
 			},
 			None => {},
-		}
-	}
-
-	// An answer never leaves: there is no unset in the vocabulary, and a
-	// key the fold lacks simply is not touched.
-	for key in &want.answers {
-		if let Some(row) = data.answers.get(key) {
-			rows.answers_put.push((key.clone(), row.clone()));
 		}
 	}
 

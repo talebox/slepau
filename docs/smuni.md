@@ -60,7 +60,7 @@ From `slepau/lanli/src/`, whole and with their tests:
 What stays in lanli, because it *is* the household: `sweep`, `groups`,
 `arrivals`, `told`, `resolve`, `search`, `pass` (the budgets and the
 HTTP halves), `profile`/`rhythm`, and every prompt contract
-(`look`/`hear`/`tier2`/`judge`/`when` keep their versions and their
+(`look`/`hear`/`judge`/`when` keep their versions and their
 tools — they key their caches through smuni's judgment module, that's
 all). lanli's imports update at the move; no re-export shim, the crate
 is workspace-internal.

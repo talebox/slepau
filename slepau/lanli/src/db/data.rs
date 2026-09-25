@@ -10,17 +10,15 @@
 //! **The format-7 savefile is not read.** It was a pre-`family.md`
 //! spelling (docs/family_services.md, lanli): the spine is the truth now,
 //! and boot deletes the old file rather than importing it
-//! ([`super::spine::boot`]). What that costs — `told`, `answers` and
-//! `profile` are gone with the old world — is named there, where the
-//! deletion happens.
+//! ([`super::spine::boot`]). What that costs — `told` and `profile` are
+//! gone with the old world — is named there, where the deletion happens.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
 use super::{
-	B3, DB, Facts, GroupAnswer, Judged, Judgment, Lease, PassStats, SweepStats, Told,
-	VecIndex,
+	B3, DB, Facts, Judged, Judgment, Lease, PassStats, SweepStats, Told, VecIndex,
 };
 
 #[derive(Serialize)]
@@ -54,8 +52,8 @@ impl From<&DB> for DBStats {
 /// [`DB`] as the spine hands it back: the tables, nothing derived. The
 /// index, dirs, labels and clusters never ride — they are rebuilt by
 /// [`DB::from`] and the next sweep + pass. Of the vectors, only the offset
-/// maps ride; the floats stay in the flat sidecars. `answers` and
-/// everything people told it are non-derivable, so they ride whole.
+/// maps ride; the floats stay in the flat sidecars. `told` and everything
+/// people said is non-derivable, so it rides whole.
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct DBData {
@@ -65,7 +63,6 @@ pub struct DBData {
 	pub(super) leases: BTreeMap<B3, Lease>,
 	pub(super) told: BTreeMap<String, Told>,
 	pub(super) judged: BTreeMap<String, Judged>,
-	pub(super) answers: BTreeMap<String, GroupAnswer>,
 	pub(super) profile: BTreeMap<String, crate::profile::ProfileNote>,
 }
 impl From<DBData> for DB {
@@ -77,7 +74,6 @@ impl From<DBData> for DB {
 			leases: data.leases,
 			told: data.told,
 			judged: data.judged,
-			answers: data.answers,
 			profile: data.profile,
 			..Default::default()
 		};
@@ -106,7 +102,6 @@ struct DBDataRef<'a> {
 	leases: &'a BTreeMap<B3, Lease>,
 	told: &'a BTreeMap<String, Told>,
 	judged: &'a BTreeMap<String, Judged>,
-	answers: &'a BTreeMap<String, GroupAnswer>,
 	profile: &'a BTreeMap<String, crate::profile::ProfileNote>,
 }
 impl<'a> From<&'a DB> for DBDataRef<'a> {
@@ -118,7 +113,6 @@ impl<'a> From<&'a DB> for DBDataRef<'a> {
 			leases: &db.leases,
 			told: &db.told,
 			judged: &db.judged,
-			answers: &db.answers,
 			profile: &db.profile,
 		}
 	}
@@ -135,7 +129,6 @@ impl From<&DB> for DBData {
 			leases: db.leases.clone(),
 			told: db.told.clone(),
 			judged: db.judged.clone(),
-			answers: db.answers.clone(),
 			profile: db.profile.clone(),
 		}
 	}
@@ -222,13 +215,6 @@ mod tests {
 			when: 9,
 			..Default::default()
 		});
-		let mut answers = BTreeMap::new();
-		answers.insert("g1".into(), GroupAnswer {
-			text: "these are ours".into(),
-			by: "anna".into(),
-			when: 9,
-			..Default::default()
-		});
 		let mut profile = BTreeMap::new();
 		profile.insert("p1".into(), ProfileNote {
 			id: "p1".into(),
@@ -250,7 +236,6 @@ mod tests {
 				leases,
 				told,
 				judged,
-				answers,
 				profile,
 			},
 		]

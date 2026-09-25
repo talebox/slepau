@@ -46,12 +46,22 @@ use crate::{
 pub const JUDGE_VERSION: &str = "lanli-judge-v5";
 
 /// The versions whose cached descriptions still stand while the current
-/// one re-describes — newest first (`crate::tier2::PREVIOUS_VERSIONS` is
-/// the precedent): a description a person already saw stays until the
-/// fresh one lands, and a group nobody has touched since v2 spends
-/// nothing under v5.
+/// one re-describes — newest first: a description a person already saw
+/// stays until the fresh one lands, and a group nobody has touched since
+/// v2 spends nothing under v5.
 pub const PREVIOUS_VERSIONS: &[&str] =
 	&["lanli-judge-v4", "lanli-judge-v3", "lanli-judge-v2"];
+
+/// The confidence gate: at or above, a judgment renders as a `label/…`
+/// facet; below, it stays cached evidence for the readers that ask lower.
+pub const LABEL_CONFIDENCE: f64 = 0.6;
+
+/// The same gate, as a score (`docs/kurji.md`'s item 8): the index keeps
+/// every label it renders, whatever its confidence, and a filter that
+/// names no `min` floors here — which is exactly this gate, so the
+/// default answer is the one people already see. Ask lower
+/// (`crate::resolve::Filter::min`) and the half below comes back too.
+pub const LABEL_FLOOR: f32 = LABEL_CONFIDENCE as f32;
 
 /// The most members the input lists — deterministically the first N by
 /// name; the counts say how many there really are. (`LANLI_LISTING_CAP`
@@ -218,13 +228,7 @@ pub fn canonical_input(db: &DB, g: &Group, parent: Option<&Judgment>) -> String 
 		let what = p
 			.what()
 			.unwrap_or_else(|| p.reason().unwrap_or_default().to_string());
-		let shelf = p.shelf().unwrap_or_else(|| {
-			if p.verdict() == Some(Verdict::Leave) {
-				Shelf::System
-			} else {
-				Shelf::Keep
-			}
-		});
+		let shelf = p.shelf().unwrap_or(Shelf::Keep);
 		out.push_str(&format!(
 			"parent: {} — {}\n",
 			shelf_word(shelf),
@@ -246,23 +250,6 @@ pub fn canonical_input(db: &DB, g: &Group, parent: Option<&Judgment>) -> String 
 	let subtree = crate::rhythm::subtree_members(db.groups(), &g.id);
 	if let Some(line) = crate::rhythm::rhythm_line(db, &subtree) {
 		out.push_str(&format!("rhythm: {line}\n"));
-	}
-	// The people's answers: on the group itself, and on the cards its
-	// judgment produced (a part, a flag) — those ride by the group's id,
-	// so they still speak once the parts have moved
-	for (card, a) in db.answers() {
-		if card != &g.id && a.judged != g.id {
-			continue;
-		}
-		let line = match a.text.trim() {
-			"" => a.state.word().to_string(),
-			t => format!("{} \"{}\"", a.state.word(), cap(t, LINE_CAP)),
-		};
-		if card == &g.id || a.about.is_empty() {
-			out.push_str(&format!("answered: {line}\n"));
-		} else {
-			out.push_str(&format!("answered ({}): {line}\n", cap(&a.about, 60)));
-		}
 	}
 	if !g.children.is_empty() {
 		let dirs: Vec<String> = g
@@ -467,36 +454,6 @@ pub fn request_body(model: &str, input: &str) -> Value {
 	})
 }
 
-/// The old card design's verdicts — `judge_group`'s vocabulary before seam
-/// 2. Retired from every fresh judgment (`describe_group` has none), but
-/// tier2's directory-listing prompt (`crate::tier2`) still speaks it, and
-/// an old directory judgment cached under it still stands
-/// (`crate::db::DB::group_judgment`'s back-compat fallback) — this type
-/// is what keeps that fallback compiling and correct.
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default, Debug)]
-#[serde(rename_all = "lowercase")]
-pub enum Verdict {
-	#[default]
-	File,
-	Ask,
-	Leave,
-	Tuck,
-	Split,
-}
-
-impl Verdict {
-	pub fn parse(s: &str) -> Option<Self> {
-		Some(match s.trim() {
-			"file" => Self::File,
-			"ask" => Self::Ask,
-			"leave" => Self::Leave,
-			"tuck" => Self::Tuck,
-			"split" => Self::Split,
-			_ => return None,
-		})
-	}
-}
-
 /// Where a pile sits relative to the lenses — `describe_group`'s one
 /// placard field that used to be a verdict. Never an instruction: nothing
 /// moves a file because of what this says.
@@ -579,6 +536,27 @@ fn row_of(v: &Value) -> Option<u64> {
 	v.as_u64().or_else(|| v.as_str()?.trim().parse().ok())
 }
 
+/// Drops one wrapping markdown code fence, if present. The look's parser
+/// tolerates the same one layer.
+pub(crate) fn strip_fence(text: &str) -> &str {
+	let Some(rest) = text.strip_prefix("```") else {
+		return text;
+	};
+	let rest = rest.split_once('\n').map(|(_, body)| body).unwrap_or(rest);
+	rest.strip_suffix("```").map(str::trim_end).unwrap_or(text)
+}
+
+/// A label is a path fragment: keep clean segments, drop empties and any
+/// attempt to walk up.
+pub fn clean_label(label: &str) -> String {
+	label
+		.split('/')
+		.map(str::trim)
+		.filter(|s| !s.is_empty() && *s != ".." && *s != ".")
+		.collect::<Vec<_>>()
+		.join("/")
+}
+
 /// Strict parse of the model's reply, against the listing it was asked
 /// on: `names` is [`listed_names`]'s row order, and a part's `rows`
 /// resolve to member names here — a row the listing never printed
@@ -586,7 +564,7 @@ fn row_of(v: &Value) -> Option<u64> {
 /// whole. One markdown fence layer is tolerated; everything else
 /// non-conforming is a **named** refusal.
 pub fn parse_reply(text: &str, names: &[String]) -> Result<JudgeOut, String> {
-	let text = crate::tier2::strip_fence(text.trim());
+	let text = strip_fence(text.trim());
 	let v: Value =
 		serde_json::from_str(text).map_err(|_| "the reply wasn't JSON".to_string())?;
 	let shelf = v["shelf"]
@@ -598,10 +576,7 @@ pub fn parse_reply(text: &str, names: &[String]) -> Result<JudgeOut, String> {
 		.map(|w| cap(w, 200))
 		.filter(|w| !w.is_empty())
 		.ok_or("the reply said nothing about what these are")?;
-	let label = v["label"]
-		.as_str()
-		.map(crate::tier2::clean_label)
-		.unwrap_or_default();
+	let label = v["label"].as_str().map(clean_label).unwrap_or_default();
 	let event = v["event"].as_str().map(|e| cap(e, 120)).unwrap_or_default();
 	let confidence = v["confidence"]
 		.as_f64()
@@ -643,10 +618,7 @@ pub fn parse_reply(text: &str, names: &[String]) -> Result<JudgeOut, String> {
 			Some(Part {
 				names: part_names,
 				shelf,
-				label: p["label"]
-					.as_str()
-					.map(crate::tier2::clean_label)
-					.unwrap_or_default(),
+				label: p["label"].as_str().map(clean_label).unwrap_or_default(),
 				event: p["event"].as_str().map(|e| cap(e, 120)).unwrap_or_default(),
 			})
 		})
@@ -720,8 +692,7 @@ impl Placard for Judgment {
 			.map(String::from)
 	}
 
-	/// `None` for a judgment with no such field (a look, a refusal, or an
-	/// old tier2-style directory judgment, which speaks `verdict` instead).
+	/// `None` for a judgment with no such field (a look or a refusal).
 	fn shelf(&self) -> Option<Shelf> {
 		self
 			.output
@@ -730,9 +701,7 @@ impl Placard for Judgment {
 			.and_then(Shelf::parse)
 	}
 
-	/// The same JSON key as the old card design's `label`, so an old
-	/// directory-level judgment (`crate::tier2`, still standing) reads
-	/// through this too.
+	/// The tree fragment the placard named.
 	fn topic(&self) -> Option<&str> {
 		self
 			.output
@@ -777,9 +746,6 @@ pub struct Judged {
 	/// looked at once more; the cache answers for free if nothing really
 	/// moved.
 	pub told_mark: u64,
-	/// The mark of the person's answer on the group at the time
-	/// ([`answer_mark`]) — a dismissal is a word too.
-	pub answer: u64,
 	/// The members' names at the time ([`names_mark`]): a rename is new
 	/// evidence. 0 on rows from before the mark existed — unknown, not
 	/// changed.
@@ -857,7 +823,6 @@ pub struct Marks {
 	/// count alone could never see the words change once the cap was
 	/// full.
 	pub told_mark: u64,
-	pub answer: u64,
 	pub names: u64,
 }
 
@@ -871,7 +836,6 @@ impl Marks {
 			evidence: evidence_count(db, &g.members),
 			told: told.len() as u64,
 			told_mark: told_mark(&told),
-			answer: answer_mark(db, &g.id),
 			names: names_mark(db, &g.members),
 		}
 	}
@@ -885,7 +849,6 @@ impl Marks {
 			evidence: self.evidence,
 			told: self.told,
 			told_mark: self.told_mark,
-			answer: self.answer,
 			names: self.names,
 			when,
 			refused_key: String::new(),
@@ -945,46 +908,18 @@ pub fn told_mark(texts: &[String]) -> u64 {
 	u64::from_le_bytes(hex.as_bytes()[..8].try_into().expect("8 of 32")).max(1)
 }
 
-/// A person's answers on a group — its own, and its cards' — as one
-/// number the rule can compare: 0 when nobody answered, else a hash of
-/// each state, the words and when.
-pub fn answer_mark(db: &DB, group: &str) -> u64 {
-	let mut h = blake3::Hasher::new();
-	let mut any = false;
-	for (card, a) in db.answers() {
-		if card.as_str() != group && a.judged != group {
-			continue;
-		}
-		any = true;
-		h.update(card.as_bytes())
-			.update(b"\x00")
-			.update(a.state.word().as_bytes())
-			.update(b"\x00")
-			.update(a.text.as_bytes())
-			.update(b"\x00")
-			.update(&a.when.to_le_bytes())
-			.update(b"\x01");
-	}
-	if !any {
-		return 0;
-	}
-	let hex = h.finalize();
-	u64::from_le_bytes(hex.as_bytes()[..8].try_into().expect("8 of 32")).max(1)
-}
-
 /// The rule: a standing judgment covers new members until the group's
 /// membership has grown by [`REJUDGE_GROWTH`] or a fifth, a person told
-/// or answered something about it (a dismissal included — and *changed*
-/// as much as added, which is what [`told_mark`] is for), evidence
-/// landed on its members that the judgment never saw, or a member was
-/// renamed (a bare upload named a second later). A new file alone
-/// re-asks nothing. A nudge steps around the rule and re-reads the group
-/// as it stands — the cache is by input, so the same input still answers
-/// for free; only a changed one costs a call.
+/// something about it (and *changed* as much as added, which is what
+/// [`told_mark`] is for), evidence landed on its members that the
+/// judgment never saw, or a member was renamed (a bare upload named a
+/// second later). A new file alone re-asks nothing. A nudge steps around
+/// the rule and re-reads the group as it stands — the cache is by input,
+/// so the same input still answers for free; only a changed one costs a
+/// call.
 pub fn wants_rejudge(then: &Judged, now: &Marks) -> bool {
 	if now.told != then.told
 		|| now.told_mark != then.told_mark
-		|| now.answer != then.answer
 		|| now.evidence > then.evidence
 	{
 		return true;
@@ -1091,58 +1026,9 @@ mod tests {
 		)
 		.unwrap();
 		assert_eq!(out.when_guess.as_deref(), Some("1990s"));
-		assert!(out.confidence < tier2_label_confidence());
+		assert!(out.confidence < LABEL_CONFIDENCE);
 		let j = judgment_of("big", &out, 5, 1);
 		assert_eq!(j.when_guess(), Some("1990s"));
-	}
-
-	/// A small stand-in so this module doesn't depend on `crate::tier2`'s
-	/// constant directly in a doc example — kept honest by the assertion
-	/// above using the real threshold.
-	fn tier2_label_confidence() -> f64 { crate::tier2::LABEL_CONFIDENCE }
-
-	#[test]
-	fn a_parts_answer_speaks_in_its_parents_prompt_and_marks_it() {
-		use crate::{
-			db::{AnswerState, DB, GroupAnswer},
-			groups::{Group, Provenance},
-		};
-		let mut db = DB::default();
-		let g = Group {
-			id: "drop/b".into(),
-			kind: Provenance::Drop {
-				batch: "b".into(),
-				path: String::new(),
-			},
-			owners: Default::default(),
-			members: vec![],
-			parent: None,
-			children: vec![],
-			total_files: 0,
-			depth: 0,
-			created: 0,
-		};
-		assert_eq!(answer_mark(&db, "drop/b"), 0, "nobody answered");
-		db.answers_mut().insert("part/x".into(), GroupAnswer {
-			state: AnswerState::Answered,
-			text: "put it in resumes".into(),
-			by: "anna".into(),
-			when: 9,
-			judged: "drop/b".into(),
-			about: "A resume for Anna".into(),
-			..Default::default()
-		});
-		assert_ne!(
-			answer_mark(&db, "drop/b"),
-			0,
-			"a part's answer marks its parent"
-		);
-		assert_eq!(answer_mark(&db, "drop/other"), 0, "and nobody else");
-		let input = canonical_input(&db, &g, None);
-		assert!(
-			input.contains("answered (A resume for Anna): answered \"put it in resumes\""),
-			"{input}"
-		);
 	}
 
 	/// **The pin on the evidence lines.** `profile:` and `rhythm:` are
@@ -1277,45 +1163,36 @@ mod tests {
 			members: 30,
 			evidence: 20,
 			told: 0,
-			answer: 0,
 			names: 5,
 			when: 1,
 			..Default::default()
 		};
-		let now = |members, evidence, told, answer, names| Marks {
+		let now = |members, evidence, told, names| Marks {
 			members,
 			evidence,
 			told,
 			told_mark: then.told_mark,
-			answer,
 			names,
 		};
-		assert!(!wants_rejudge(&then, &now(31, 20, 0, 0, 5)), "one new file");
+		assert!(!wants_rejudge(&then, &now(31, 20, 0, 5)), "one new file");
+		assert!(!wants_rejudge(&then, &now(35, 20, 0, 5)), "five of thirty");
+		assert!(wants_rejudge(&then, &now(36, 20, 0, 5)), "a fifth");
+		assert!(wants_rejudge(&then, &now(40, 20, 0, 5)), "ten");
+		assert!(wants_rejudge(&then, &now(30, 21, 0, 5)), "a look landed");
 		assert!(
-			!wants_rejudge(&then, &now(35, 20, 0, 0, 5)),
-			"five of thirty"
-		);
-		assert!(wants_rejudge(&then, &now(36, 20, 0, 0, 5)), "a fifth");
-		assert!(wants_rejudge(&then, &now(40, 20, 0, 0, 5)), "ten");
-		assert!(wants_rejudge(&then, &now(30, 21, 0, 0, 5)), "a look landed");
-		assert!(
-			wants_rejudge(&then, &now(30, 20, 1, 0, 5)),
+			wants_rejudge(&then, &now(30, 20, 1, 5)),
 			"someone said something"
 		);
 		assert!(
-			wants_rejudge(&then, &now(30, 20, 0, 7, 5)),
-			"someone answered — a no is a word too"
-		);
-		assert!(
-			wants_rejudge(&then, &now(30, 20, 0, 0, 6)),
+			wants_rejudge(&then, &now(30, 20, 0, 6)),
 			"a member was renamed"
 		);
 		assert!(
-			!wants_rejudge(&then, &now(31, 20, 0, 0, 6)),
+			!wants_rejudge(&then, &now(31, 20, 0, 6)),
 			"one new file changes the names too — still nothing"
 		);
 		assert!(
-			!wants_rejudge(&then, &now(29, 20, 0, 0, 5)),
+			!wants_rejudge(&then, &now(29, 20, 0, 5)),
 			"shrinking is nothing"
 		);
 		let old = Judged {
@@ -1323,7 +1200,7 @@ mod tests {
 			..then.clone()
 		};
 		assert!(
-			!wants_rejudge(&old, &now(30, 20, 0, 0, 6)),
+			!wants_rejudge(&old, &now(30, 20, 0, 6)),
 			"a row from before the mark knows no names: unknown, not changed"
 		);
 	}

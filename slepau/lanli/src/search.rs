@@ -140,7 +140,7 @@ impl DB {
 			return Vec::new();
 		}
 		let limit = limit.clamp(1, LIMIT_MAX);
-		// The words people said, and the tier-2 labels, by content — built
+		// The words people said, and the rendered labels, by content — built
 		// once per query; both are small next to facts.
 		let told = self.told_texts();
 		// Labels rank at the facets' own floor: a rendered label the box is
@@ -159,7 +159,7 @@ impl DB {
 				continue;
 			}
 			for (b3, score) in members {
-				if *score >= crate::tier2::LABEL_FLOOR {
+				if *score >= crate::judge::LABEL_FLOOR {
 					labels.entry(b3).or_default().push(label);
 				}
 			}

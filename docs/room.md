@@ -180,28 +180,35 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
   **the member's own tile**: the kind's glyph on the kind's own quiet ground,
   or, for the kinds with no glyph of their own, the name's extension. A cell
   that has not asked is itself, never a hole.
-- **The flat field renders what is on screen** (FEEL-3,
+- **The flat field renders a band around the screen** (FEEL-3,
   `docs/ui/audit_feel.md` §4). Build's field used to mount a fixed 400 cells
   of whatever the question held, and every keystroke and every cut frame
   re-rendered all of them; at 449 records that was the drag's stutter. The
-  field is **windowed** now: the rows within a screen of the pane's own
-  scroll — one row of grace each way, so a half-seen row is never blank —
-  are the DOM, and two full-row spacers carry the rest as tracks. The rule
-  is `lens.js`'s **`window_of`** (pure, `lens.test.js`), and it is cut on
-  row boundaries on purpose: the columns, the row height, the grid's scroll
-  height and the row every visible cell lands on are exactly an unwindowed
-  field's, so nothing about the layout is approximated. The whole list is
-  reachable by scrolling, so the flat field has **no `show more`** left to
-  offer; the tree keeps its own (its boxes span tracks up and down the grid,
-  and its cells are the boxes' own sampling). What does *not* change: the
-  lightbox walks the question's own order (`Room`'s `display_ids`, not the
-  window), a cell's click and the drag/drop targets are the cell's own,
-  and `Near` keeps every mounted cell's picture honest at the seam —
-  a cell that mounts asks, and one that scrolls out does not ask again
-  until it is back. Taking a record out of a view **is not the cell's
-  verb**: the per-cell × sat under every picture (`.near`'s z-index) and
-  read as noise, so it is gone — removal is asked for on purpose, through
-  the rail's fence and the browse selection's own `SelectedButtons`.
+  field is **windowed** now: the rows within a band of the pane's own scroll
+  — `WINDOW_GRACE` (2) screens of it each way — are the DOM, and two
+  full-row spacers carry the rest as tracks. The rule is `lens.js`'s
+  **`window_step`** (pure, `lens.test.js`; the cut itself is `window_of`),
+  and the band is **held**: it is laid again only when the viewport comes
+  near its edge, a `WINDOW_STEP` (half a screen) at a time, so a full screen
+  of scrolling moves the slice once or twice, never once a row — and the
+  rows the hand is about to reach are already mounted (the owner's scroll
+  report: blank → glyph → picture read as three phases because every cell
+  was mounted exactly as it became visible, and blanked by
+  `content-visibility` until it painted). It is cut on row boundaries on
+  purpose: the columns, the row height, the grid's scroll height and the row
+  every visible cell lands on are exactly an unwindowed field's, so nothing
+  about the layout is approximated. The whole list is reachable by scrolling,
+  so the flat field has **no `show more`** left to offer; the tree keeps its
+  own (its boxes span tracks up and down the grid, and its cells are the
+  boxes' own sampling). What does *not* change: the lightbox walks the
+  question's own order (`Room`'s `display_ids`, not the window), a cell's
+  click and the drag/drop targets are the cell's own, and `Near` keeps every
+  mounted cell's picture honest at the seam — a cell that mounts asks, and
+  one that scrolls out does not ask again until it is back. Taking a record
+  out of a view **is not the cell's verb**: the per-cell × sat under every
+  picture (`.near`'s z-index) and read as noise, so it is gone — removal is
+  asked for on purpose, through the rail's fence and the browse selection's
+  own `SelectedButtons`.
 - **A derive is not a failure, and a grid cell never holds a connection.**
   `Media`'s placeholder is `lens.js`'s **`tile_wait`** (pure, pinned by
   `lens.test.js`): a wait while the door is building it (`building` — its
@@ -250,9 +257,10 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
   had), and the rows that leave the top collapse into the flow's own
   `padding-top` — exactly their measured height (`lens.js`'s **`flow_step`**,
   pure, `lens.test.js`) — mounted again, newest block first, when the hand
-  comes back. The field's `window_of` is the precedent; the flow's rows are
-  the DOM's own (a justified row has no column count to compute), so the
-  measurement is the DOM's and the rule is pure. A 1,085-tile scroll ends
+  comes back. The field's held window (`window_step`) is the precedent; the
+  flow's rows are the DOM's own (a justified row has no column count to
+  compute), so the measurement is the DOM's and the rule is pure. A
+  1,085-tile scroll ends
   with ~306 mounted cells, not the library: no jumping (the spacer is the
   rows it replaced), no re-asking a settled tile (the component's session
   map keeps a `204`/`404`; a picture comes back from the browser's HTTP
@@ -1114,13 +1122,17 @@ cap, not a screenful**: it mounted 400 cells at every sheet alike, hid the
 rest behind `N more match — show more`, and at 1600×1000 that left ~56 cells
 that fitted on screen unmounted; `show more` doubled the cap (400 → 800 →
 1,600 → the corpus), which is where the old cost really followed the library.
-So the window mounts *more* than 400 at 1600 alone, and only because every
-one of those cells is on screen; at every other sheet it mounts fewer. The
-rule itself is `lens.js`'s **`window_of`** (pure, `lens.test.js`: the window
-covers the visible rows with one row of grace each way, the two spacers plus
-the window always add up to the whole list, and the window is cut on row
-boundaries so every visible cell lands on the row it would have had
-unwindowed).
+So the window mounts *more* than 400 at 1600 alone; at every other sheet it
+mounts fewer. The rule itself is `lens.js`'s **`window_step`** (pure,
+`lens.test.js`; the cut is `window_of`): the rows within `WINDOW_GRACE` (2)
+screens of the pane's own scroll, held until the viewport comes near the
+band's edge and then laid again a `WINDOW_STEP` (half a screen) at a time —
+the two spacers plus the window always add up to the whole list, and the
+window is cut on row boundaries so every visible cell lands on the row it
+would have had unwindowed. The 439 and 306 above are still that corpus's
+whole list (19 and 23 rows against a band of ~95 and ~75), so the numbers
+stand; a larger library mounts up to five screens of rows — the band, still
+never the list.
 
 **The honest limit, named rather than smoothed over.** The memo does *not*
 shrink a **new** question's sweep: a keystroke and a dragged cut are both new
@@ -1132,7 +1144,8 @@ at ~7 ms script and ~30–46 ms layout), which is exactly why the field window
 is the half a person feels and the memo is the half that keeps repeated
 questions honest and free. The 439-fact cap is the lane's, not the product's:
 the owner's 1,077 could not be measured here, and the window's own bound —
-the pane's rows, wherever the pane is — is the claim that carries to it. Left
+the band around the pane's rows, wherever the pane is — is the claim that
+carries to it. Left
 for the next wave: the tree branch keeps its own render limit (its boxes span
 tracks up and down the grid and its cells are the boxes' own sampling); the
 phone's rail-up pose still mounts the field's window into a `display: none`

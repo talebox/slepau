@@ -35,20 +35,27 @@
 	 * The tree branch lays out the **whole** membership (§4.1's fix); the
 	 * DOM stays bounded by the render limit and the boxes' own sampling.
 	 *
-	 * **The flat field renders what is on screen** (`docs/room.md` §6,
+	 * **The flat field renders a band around the screen** (`docs/room.md` §6,
 	 * FEEL-3): a question can hold the whole library, and it used to mount a
 	 * fixed 400 cells of it — every one of them re-derived on every
-	 * keystroke and every cut drag. Now the rows within a screen of the
+	 * keystroke and every cut drag. Now the rows within a band of the
 	 * viewport are the DOM, with two full-row spacers carrying the rest as
 	 * tracks: the grid's columns, its row height, its scroll height and the
 	 * row each visible cell lands on are exactly what an unwindowed field
 	 * would have shown, so nothing about the field's own layout is
-	 * approximated. The whole list is reachable by scrolling, so the flat
-	 * field has no `show more` left to offer (the tree keeps its own — its
-	 * boxes span tracks and its cells are the boxes' sampling). Jumping the
-	 * window is the one thing scroll churn may do: a screen of grace above
-	 * and below the viewport, and `Near` is what keeps the pictures honest
-	 * at the seam (a cell that mounts asks; `.near` still latches per cell).
+	 * approximated. The band is ±`WINDOW_GRACE` screens and **held**
+	 * (`lens.js`'s `window_step`, pure and pinned there): it only moves when
+	 * the viewport comes near its edge, a half-screen step at a time, so a
+	 * scroll re-slices the grid twice a screen at most instead of once a row
+	 * — and the cells the hand is about to reach are already mounted, `Near`
+	 * has already asked for their pictures, so a scroll is not a page of
+	 * blanks. The whole list is reachable by scrolling, so the flat field has
+	 * no `show more` left to offer (the tree keeps its own — its boxes span
+	 * tracks and its cells are the boxes' sampling). Taking a record out of
+	 * the view is not the field's verb: the per-cell × sat under every
+	 * picture (`.near`'s z-index) and made every cell a trap; removal lives
+	 * where it is asked for on purpose (the rail's fence and the browse
+	 * selection's own `SelectedButtons`).
 	 */
 	import { onMount } from "svelte";
 	import Media from "./Media.svelte";
@@ -71,7 +78,7 @@
 		on_counter,
 		span_of,
 		tree_of,
-		window_of,
+		window_step,
 	} from "./lens";
 	import { settling_note } from "./rail";
 	import { places_state, source_refusal } from "./snapshot";
@@ -155,9 +162,11 @@
 	$: line = tree ? tree_line(tree) : "";
 	$: all_cells = tree ? tree.cells.slice(0, limit) : facts_of(ids);
 
-	// How many rows the whole list makes, and which of them the screen (plus
-	// a row of grace each way, so a half-seen row is never blank) wants —
-	// the rule is `lens.js`'s `window_of`, pure and pinned there.
+	// How many rows the whole list makes, and **which of them the field
+	// mounts**: a band of the viewport plus two screens each way, laid and
+	// held by `lens.js`'s `window_step` (pure, pinned there) — the band only
+	// moves when the viewport comes near its edge, so a scroll does not
+	// re-slice the grid row by row.
 	let measured = false;
 	let scroller = null;
 	let top = 0;
@@ -165,17 +174,26 @@
 	const ROW_GAP = 3;
 	$: row_h = row_px + ROW_GAP;
 	$: view_h = vh || (typeof innerHeight === "number" ? innerHeight : 900);
-	$: win = window_of({
-		len: all_cells.length,
-		cols,
-		row_h,
-		top,
-		view: view_h,
-		ready: measured,
-		head: FLAT_HEAD,
-	});
-	$: start = tree ? 0 : win.start;
-	$: end = tree ? all_cells.length : win.end;
+	// `win` is the band itself: `window_step` hands back the same object
+	// while the rule holds it, so a plain scroll runs the rule and changes
+	// nothing — and Svelte's each-block leaves every mounted cell alone.
+	let win = null;
+	function move_win(len, per, h, t, v, ready) {
+		const next = window_step(win, {
+			len,
+			cols: per,
+			row_h: h,
+			top: t,
+			view: v,
+			ready,
+			head: FLAT_HEAD,
+		});
+		if (next !== win) win = next;
+	}
+	// The arguments are the scene's own: a keystroke, a resize, a scroll.
+	$: move_win(all_cells.length, cols, row_h, top, view_h, measured);
+	$: start = tree ? 0 : win ? win.start : 0;
+	$: end = tree ? all_cells.length : win ? win.end : 0;
 	$: cells = all_cells.slice(start, end);
 	$: hidden = tree ? tree.cells.length - all_cells.length : 0;
 

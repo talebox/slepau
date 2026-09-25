@@ -230,14 +230,15 @@ export const ASK_MARGIN = "100% 0px"
  *
  * The grid is measured out of `cols` columns of `row_h` px (the track plus
  * its gap); a question of `len` cells is `rows` rows of them. The window is
- * the rows the viewport covers, `top` … `top + view`, with **one row of
- * grace** above and below so a half-seen row at the seam is never blank.
- * `start`/`end` are the cells that window holds, and they are cut on row
- * boundaries (`start === first * cols`) on purpose: the cells that render
- * land on the very rows they would have had unwindowed, so a spacer of
- * `first` rows above and `rows - last` rows below carries the rest as
- * tracks and the grid's height and scroll position are an unwindowed
- * field's, exactly. The three parts always add up to `rows`.
+ * the rows the viewport covers, `top` … `top + view`, with `grace` px of
+ * slack above and below — **one row by default**, so a half-seen row at the
+ * seam is never blank; `window_step` is the field's own caller and lays a
+ * whole band of screens with it. `start`/`end` are the cells that window
+ * holds, and they are cut on row boundaries (`start === first * cols`) on
+ * purpose: the cells that render land on the very rows they would have had
+ * unwindowed, so a spacer of `first` rows above and `rows - last` rows below
+ * carries the rest as tracks and the grid's height and scroll position are an
+ * unwindowed field's, exactly. The three parts always add up to `rows`.
  *
  * `ready: false` is the pane before it has been measured: the window is the
  * list's own `head` — the render limit the field always had — never a guess
@@ -251,6 +252,7 @@ export const window_of = ({
 	view = 0,
 	ready = false,
 	head = 400,
+	grace = row_h,
 } = {}) => {
 	const per = Math.max(1, cols)
 	const h = Math.max(1, row_h)
@@ -260,9 +262,115 @@ export const window_of = ({
 		const end = Math.min(len, Math.max(0, head))
 		return { first: 0, last: Math.ceil(end / per), rows, start: 0, end }
 	}
-	const first = Math.max(0, Math.min(rows, Math.floor(top / h) - 1))
-	const last = Math.max(first, Math.min(rows, Math.ceil((top + view) / h) + 1))
+	const first = Math.max(0, Math.min(rows, Math.floor((top - grace) / h)))
+	const last = Math.max(first, Math.min(rows, Math.ceil((top + view + grace) / h)))
 	return { first, last, rows, start: first * per, end: Math.min(len, last * per) }
+}
+
+/** How much of the pane's own height the held band keeps mounted beyond each
+ * edge, in screens: half a screen of scrolling drags in rows that are already
+ * there, and `Near` has already asked for their pictures. */
+export const WINDOW_GRACE = 2
+
+/** How far the band advances when it moves, in screens. Half a screen means
+ * the moves come as few and as large as the grace allows: a full screen of
+ * scrolling re-lays the window once or twice, never once per row. */
+export const WINDOW_STEP = 0.5
+
+/**
+ * The flat field's render window, **held** (`docs/room.md` §6, FEEL-3) —
+ * `window_of`'s rows, but laid only when the rule says so.
+ *
+ * The field used to re-slice `window_of` on every scroll event: one row of
+ * grace meant a screen of scrolling destroyed and rebuilt ~20 rows one at a
+ * time, and every freshly mounted cell was blank until its own picture
+ * landed (the owner's three-phase scroll: blank → glyph → picture, the ×
+ * over it). A person scrolling down does not want a new grid, they want the
+ * one they have to keep going — so the band is *held*:
+ *
+ * - **lay** — no window yet (or the pane was just measured): the rows the
+ *   viewport covers, plus `WINDOW_GRACE` screens of slack on each side.
+ * - **hold** — while the viewport stays `WINDOW_GRACE - WINDOW_STEP` screens
+ *   inside the band, the window is returned *as it is*: the same object, so
+ *   Svelte's keyed each-block leaves every mounted cell alone.
+ * - **move** — once the viewport comes within that of an edge, the band is
+ *   laid again, centred, so the move is one `WINDOW_STEP` and the grace is
+ *   whole again. A half-screen scroll cannot reach it; a full one moves the
+ *   slice once or twice.
+ *
+ * The band is `window_of`'s cut at every step, so the spacers still add up to
+ * `rows` exactly: laid and held alike, the grid's height, the scroll position
+ * and the row every visible cell lands on are an unwindowed field's. The DOM
+ * is bounded by the band — never the list, never more than
+ * `2 * WINDOW_GRACE + 1` screens of rows, and never re-sliced row by row.
+ *
+ * `prev` is the last call's window (or nothing, on the first); `len`/`cols`/
+ * `row_h`/`top`/`view`/`ready`/`head` are `window_of`'s own. A list that
+ * shrank under the band is cut to it, a band that no longer holds the
+ * viewport is laid afresh, and an unmeasured pane still gets the head.
+ */
+export function window_step(
+	prev,
+	{ len = 0, cols = 1, row_h = 1, top = 0, view = 0, ready = false, head = 400 } = {},
+) {
+	// The same five fields is the same window: handing `prev` back means
+	// "nothing moved" to the caller's own `next !== prev`, so a slice is
+	// only ever re-sliced when its rows really changed.
+	const same = (win) =>
+		win &&
+		win.first === prev?.first &&
+		win.last === prev?.last &&
+		win.rows === prev?.rows &&
+		win.start === prev?.start &&
+		win.end === prev?.end
+	if (!len || !ready) {
+		const head_win = window_of({ len, cols, row_h, top, view, ready: false, head })
+		return same(head_win) ? prev : head_win
+	}
+	const per = Math.max(1, cols)
+	const h = Math.max(1, row_h)
+	const rows = Math.max(1, Math.ceil(len / per))
+	const screen = Math.max(0, view)
+	if (prev) {
+		// The band the last call laid, cut to the list as it is now (a
+		// keystroke may have shortened it under a window that was fine then).
+		const first = Math.max(0, Math.min(rows, prev.first))
+		const last = Math.max(first, Math.min(rows, prev.last))
+		const slack = (WINDOW_GRACE - WINDOW_STEP) * screen
+		// A side the band is pinned to (the list's own first or last row) has
+		// no slack to keep: the scroll has nowhere further to go that way, and
+		// asking for slack there would move the window on every event.
+		// A band taller than the rule's own — a resize changed the glass under
+		// it — is laid again, so the DOM bound is the rule's own, always.
+		const held =
+			(last - first) * h <= (2 * WINDOW_GRACE + 1) * screen + 2 * h &&
+			(first === 0 || top - first * h >= slack) &&
+			(last === rows || last * h - (top + screen) >= slack)
+		if (held) {
+			const start = first * per
+			const end = Math.min(len, last * per)
+			if (
+				first === prev.first &&
+				last === prev.last &&
+				rows === prev.rows &&
+				start === prev.start &&
+				end === prev.end
+			)
+				return prev
+			return { first, last, rows, start, end }
+		}
+	}
+	// Lay the band, centred: `WINDOW_GRACE` screens of slack on each side.
+	const laid = window_of({
+		len,
+		cols,
+		row_h,
+		top,
+		view: screen,
+		ready: true,
+		grace: WINDOW_GRACE * screen,
+	})
+	return same(laid) ? prev : laid
 }
 
 /**

@@ -1305,7 +1305,6 @@
 					why={swept?.why ?? {}}
 					layout_note={layout_line}
 					on_open={open_media}
-					on_remove={view ? take_out : null}
 					on_clear={clear_question}
 				/>
 			</div>
@@ -1384,7 +1383,6 @@
 				{settling}
 				why={swept?.why ?? {}}
 				on_open={open_media}
-				on_remove={view ? take_out : null}
 				on_clear={clear_question}
 			/>
 		{:else if !ordered_ids.length}

@@ -21,6 +21,9 @@ import {
 	date_css,
 	ext_word,
 	window_of,
+	window_step,
+	WINDOW_GRACE,
+	WINDOW_STEP,
 	flow_step,
 	flow_window,
 	FLOW_STEP,
@@ -497,11 +500,14 @@ test("cell_style hands the paint to CSS, in the vars the cell reads", () => {
 
 // ── FEEL-3: the flat field's render window ───────────────────────────────
 // The rule that a field renders *what is on screen*: the rows the viewport
-// covers, one row of grace each way, the rest carried as tracks. The three
-// parts (the rows above, the window, the rows below) must always add up to
-// the whole list, and the window must be cut on row boundaries — that is
-// what keeps a windowed grid's height, scroll position and cell rows
-// exactly a whole field's.
+// covers, one row of grace each way by default, the rest carried as tracks.
+// The three parts (the rows above, the window, the rows below) must always
+// add up to the whole list, and the window must be cut on row boundaries —
+// that is what keeps a windowed grid's height, scroll position and cell rows
+// exactly a whole field's. `window_step` is the field's own caller: the same
+// cut, but *held* — laid as a band of `WINDOW_GRACE` screens and moved only
+// when the viewport comes near its edge, so a scroll does not re-slice the
+// grid row by row.
 
 test("the window is the rows the viewport covers, one row of grace each way", () => {
 	// 1,000 cells, 10 columns, 50px rows: rows 0…99; a 500px viewport at
@@ -552,6 +558,111 @@ test("an empty question is no window at all, and a bad viewport is never a crash
 	assert.ok(past.start <= past.end && past.end <= 50)
 	const weird = window_of({ len: 50, cols: 0, row_h: 0, top: -20, view: -5, ready: true })
 	assert.ok(weird.last <= weird.rows && weird.start <= weird.end)
+})
+
+// ── the held band: window_step ─────────────────────────────────────────
+
+test("window_step lays a band of WINDOW_GRACE screens each side, spacers exact", () => {
+	// 1,000 cells, 10 columns, 50px rows: rows 0…99. At the top the band is
+	// pinned to row 0 and keeps its two screens *below*; mid-list it gets
+	// both sides, and every outcome is `window_of`'s cut: rows above +
+	// window + rows below === rows, start on a row boundary.
+	const top_win = window_step(null, { len: 1000, cols: 10, row_h: 50, top: 0, view: 500, ready: true })
+	assert.equal(top_win.first, 0)
+	assert.equal(top_win.last, Math.ceil((500 + WINDOW_GRACE * 500) / 50))
+	assert.equal(top_win.end, top_win.last * 10)
+	const mid = window_step(null, { len: 1000, cols: 10, row_h: 50, top: 2000, view: 500, ready: true })
+	assert.ok(mid.first * 50 <= 2000 - WINDOW_GRACE * 500, "two screens above the viewport")
+	assert.ok(mid.last * 50 >= 2000 + 500 + WINDOW_GRACE * 500, "and two screens below")
+	for (const win of [top_win, mid]) {
+		assert.equal(win.first + (win.last - win.first) + (win.rows - win.last), win.rows)
+		assert.equal(win.start, win.first * 10, "cut on a row boundary")
+		assert.equal(win.end, Math.min(1000, win.last * 10))
+		assert.ok(win.first <= win.last && win.last <= win.rows)
+	}
+})
+
+test("a half-screen scroll does not move the held window; past its edge does, centred", () => {
+	const opts = { len: 1_000_000, cols: 24, row_h: 49, view: 930, ready: true }
+	const top = 100 * 930
+	const laid = window_step(null, { ...opts, top })
+	// Half a screen of scrolling: the very same object, so Svelte's each-block
+	// never even re-diffs the slice.
+	const held = window_step(laid, { ...opts, top: top + 930 / 2 })
+	assert.equal(held, laid, "half a screen: nothing to re-slice")
+	assert.equal(window_step(held, { ...opts, top: top + 930 / 2 }).first, laid.first)
+	// Past the held edge: the band is laid again, re-centred, so the grace is
+	// whole on both sides (rounded out to whole rows).
+	const moved = window_step(held, { ...opts, top: top + 620 })
+	assert.notEqual(moved, held)
+	assert.ok(moved.first * 49 <= top + 620 - WINDOW_GRACE * 930, "the grace is whole above")
+	assert.ok(moved.last * 49 >= top + 620 + 930 + WINDOW_GRACE * 930, "and below")
+})
+
+test("the band moves a half screen at a time, so a full screen is one or two moves", () => {
+	const opts = { len: 1_000_000, cols: 24, row_h: 49, view: 930, ready: true }
+	const top = 100 * 930
+	let win = window_step(null, { ...opts, top })
+	const steps = []
+	let moves = 0
+	for (let px = 1; px <= 20 * 930; px += 1) {
+		const next = window_step(win, { ...opts, top: top + px })
+		if (next !== win) {
+			moves += 1
+			steps.push((next.first - win.first) / (930 / 49))
+		}
+		win = next
+	}
+	// ~2 a screen: a full screen is one or two moves, and the old rule's
+	// ~19-a-screen (one per row) is gone for good.
+	assert.ok(moves >= 20 && moves <= 40, `twenty screens moved the window ${moves} times`)
+	// Every move is one `WINDOW_STEP`, give or take the row the edge rounds on.
+	for (const step of steps)
+		assert.ok(
+			step >= WINDOW_STEP - 0.1 && step <= WINDOW_STEP + 0.2,
+			`a move stepped ${step.toFixed(2)} screens`,
+		)
+})
+
+test("every window_step outcome keeps the spacers exact, and a shorter list is cut to it", () => {
+	const opts = { len: 1000, cols: 10, row_h: 50, view: 500, ready: true }
+	let win = window_step(null, { ...opts, top: 0 })
+	const seen = new Set()
+	for (let px = 0; px <= 6000; px += 7) {
+		win = window_step(win, { ...opts, top: px })
+		assert.equal(win.first + (win.last - win.first) + (win.rows - win.last), win.rows)
+		assert.equal(win.start, win.first * 10)
+		assert.equal(win.end, Math.min(1000, win.last * 10))
+		assert.ok(win.first <= win.last && win.last <= win.rows)
+		seen.add(`${win.first}:${win.last}`)
+	}
+	assert.ok(seen.size > 1, "and the trace really moved the window")
+	// A keystroke that shortens the list under the band: the band is cut to
+	// the new rows, and at the top it is laid around the viewport again —
+	// with its two screens of slack below, the rest carried as tracks.
+	const shrunk = window_step(win, { ...opts, len: 500, top: 0 })
+	assert.equal(shrunk.rows, 50)
+	assert.deepEqual([shrunk.first, shrunk.last], [0, 30], "a band around the viewport, not the list")
+	assert.equal(shrunk.first + (shrunk.last - shrunk.first) + (shrunk.rows - shrunk.last), shrunk.rows)
+})
+
+test("an unmeasured pane still gets the list's own head, and holds it", () => {
+	const head = { len: 1000, cols: 10, row_h: 50, top: 0, view: 0, ready: false, head: 400 }
+	const win = window_step(null, head)
+	assert.deepEqual(win, { first: 0, last: 40, rows: 100, start: 0, end: 400 })
+	assert.equal(window_step(win, head), win, "nothing to move before the pane is seen")
+})
+
+test("a resize under the held band re-lays it instead of growing the DOM", () => {
+	const opts = { len: 1_000_000, cols: 24, row_h: 49, view: 930, ready: true }
+	const laid = window_step(null, { ...opts, top: 100 * 930 })
+	// The same 95 rows at four times the row height would be twenty screens of
+	// DOM: a band taller than the rule's own is not a held band, it is laid
+	// again for the glass it is really in — the bound is `2 * WINDOW_GRACE + 1`
+	// screens of rows, plus the rows the edges round on.
+	const tall = window_step(laid, { ...opts, row_h: 196 })
+	assert.notEqual(tall, laid)
+	assert.ok((tall.last - tall.first) * 196 <= (2 * WINDOW_GRACE + 1) * 930 + 2 * 196)
 })
 
 test("cell_sizes mirrors the flow's own row heights, so the two cannot drift", () => {

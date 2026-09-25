@@ -40,6 +40,19 @@ const MAX_PAGE_LIMIT: usize = 100;
 const CURSOR_LEFT: &str =
 	"The record the last page ended on isn't in the listing any more.";
 
+/// How many ids one paged ask may name. The same ceiling a batched refs
+/// ask carries (`crate::ends`'s `REFS_BATCH_CAP`), and for the same
+/// reason: a page's sieve tests every record it lists against the list,
+/// so an unbounded one is the caller's frame times the corpus, walked
+/// synchronously in the socket task ([`paged_query`]).
+const MAX_PAGE_IDS: usize = 512;
+
+/// How long the `search` one paged ask carries may be, in characters —
+/// the same ceiling this crate keeps on a key's own text
+/// (`DB::path_of`'s 512). A name or an id is short; past this the sieve's
+/// per-record substring test is the caller's string walking the corpus.
+const MAX_SEARCH_LEN: usize = 512;
+
 /// How many views one socket remembers a resolution for. A person
 /// scrolls one view at a time and flips between a handful; past that the
 /// oldest goes, because a client that names a thousand views must not
@@ -464,6 +477,36 @@ pub async fn websocket_handler(
 	)
 }
 
+/// The `CursorQuery` a paged ask carries — parsed, and **bounded**.
+///
+/// A paged ask is caller-authored, and two of its fields size the work
+/// directly: every record in the corpus is tested against `ids` and
+/// against `search`, row by row, in the socket's own task. An unbounded
+/// list or an essay of a search is one frame that pins a runtime worker
+/// for minutes, so both are refused at this door, at the ceilings the
+/// crate already keeps ([`MAX_PAGE_IDS`], [`MAX_SEARCH_LEN`]). A
+/// well-formed ask is untouched: the fields mean what they always meant,
+/// and an absent or unparseable value still falls back to the default
+/// query.
+fn paged_query(value: Option<&str>) -> Result<CursorQuery, String> {
+	let query = value
+		.and_then(|value| serde_json::from_str::<CursorQuery>(value).ok())
+		.unwrap_or_default();
+	if query.ids.len() > MAX_PAGE_IDS {
+		return Err(format!("At most {MAX_PAGE_IDS} ids per ask."));
+	}
+	if query
+		.search
+		.as_ref()
+		.is_some_and(|search| search.chars().count() > MAX_SEARCH_LEN)
+	{
+		return Err(format!(
+			"At most {MAX_SEARCH_LEN} characters of search per ask."
+		));
+	}
+	Ok(query)
+}
+
 /// Resource dispatch: turns a request into a reply, or an error reason
 fn dispatch(
 	m: SocketMessage,
@@ -485,11 +528,15 @@ fn dispatch(
 			.as_deref()
 			.map(str::to_lowercase)
 			.filter(|s| !s.is_empty());
+		// The ids the librarian named, as a set: the sieve tests every
+		// listed record against them, and `Vec::contains` there is the
+		// corpus times the list.
+		let named_ids: BTreeSet<MediaId> = query.ids.iter().copied().collect();
 		// The attic is invisible to every listing — but a search that names
 		// ids (the librarian's hits) is not a listing: a named record the
 		// caller owns answers from either wing. Ids without a search still
 		// change nothing.
-		let naming = search.is_some() && !query.ids.is_empty();
+		let naming = search.is_some() && !named_ids.is_empty();
 		let mut chunks: MediaVec = if naming {
 			db.rlock().owned(user).into()
 		} else {
@@ -502,7 +549,7 @@ fn dispatch(
 			.iter()
 			.filter(|v| {
 				let m = v.rlock();
-				let named = naming && query.ids.contains(&m.id);
+				let named = naming && named_ids.contains(&m.id);
 				(DB::on_the_counter(&m) || named)
 					&& query.kind.as_ref().map_or(true, |k| k.matches(&m))
 					&& search.as_ref().map_or(true, |s| {
@@ -698,11 +745,7 @@ fn dispatch(
 					None | Some("search") if res.is_empty() => {},
 					_ => return unknown(),
 				}
-				let cursor_query = m
-					.value
-					.as_deref()
-					.and_then(|value| serde_json::from_str::<CursorQuery>(value).ok())
-					.unwrap_or_default();
+				let cursor_query = paged_query(m.value.as_deref())?;
 				return Ok(Some((&get_paged(cursor_query)).into()));
 			}
 			if piece.is_some() {
@@ -721,11 +764,7 @@ fn dispatch(
 		let Some(view) = db.rlock().get_view(id, user) else {
 			return Err(format!("View '{piece:?}' not recognized"));
 		};
-		let cursor_query = m
-			.value
-			.as_deref()
-			.and_then(|value| serde_json::from_str::<CursorQuery>(value).ok())
-			.unwrap_or_default();
+		let cursor_query = paged_query(m.value.as_deref())?;
 		return Ok(Some((&get_view_paged(&view, cursor_query, pages)).into()));
 	} else if piece == Some("user") {
 		if !res.is_empty() {
@@ -1053,6 +1092,87 @@ mod tests {
 			4,
 			"ids without a search still change nothing"
 		);
+	}
+
+	/// **A paged ask is bounded at the door.** `ids` and `search` are
+	/// tested against every record in the corpus, row by row, in the
+	/// socket's own task — so the ceilings ([`MAX_PAGE_IDS`],
+	/// [`MAX_SEARCH_LEN`]) are a refusal, not a clamp: one frame past
+	/// either is told no rather than served slowly. At the ceiling the ask
+	/// is the ask it always was, and the ids still union into the sieve.
+	#[test]
+	fn a_paged_ask_is_bounded_at_the_door() {
+		let db = test_db();
+		add_media(&db, 1, "Cat Picture", "john", 1);
+		let ids = |n: usize| (0..n as u64).map(MediaId::from).collect::<Vec<_>>();
+
+		// At both ceilings: served, and `MediaId::from(1)` — the cat — is
+		// named by the list, so the union is doing its job
+		let r = dispatch(
+			paged_msg(&CursorQuery {
+				search: Some("c".repeat(MAX_SEARCH_LEN)),
+				ids: ids(MAX_PAGE_IDS),
+				..Default::default()
+			}),
+			&db,
+			"john",
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(value_json(&r)["data"].as_array().unwrap().len(), 1);
+
+		// One past the id ceiling: refused, never served
+		let err = dispatch(
+			paged_msg(&CursorQuery {
+				search: Some("cat".into()),
+				ids: ids(MAX_PAGE_IDS + 1),
+				..Default::default()
+			}),
+			&db,
+			"john",
+		)
+		.unwrap_err();
+		assert!(err.contains("ids"), "{err}");
+		assert!(err.contains(&MAX_PAGE_IDS.to_string()), "{err}");
+
+		// One past the search ceiling: the same no
+		let err = dispatch(
+			paged_msg(&CursorQuery {
+				search: Some("c".repeat(MAX_SEARCH_LEN + 1)),
+				..Default::default()
+			}),
+			&db,
+			"john",
+		)
+		.unwrap_err();
+		assert!(err.contains("search"), "{err}");
+		assert!(err.contains(&MAX_SEARCH_LEN.to_string()), "{err}");
+
+		// A view's own page reads the same door and gets the same no
+		let view = db.wlock().create_view(
+			"john".into(),
+			"everything".into(),
+			Membership::default(),
+			flat_layout(),
+			Order::default(),
+		);
+		let err = dispatch(
+			SocketMessage {
+				resource: format!("views/{}/paged", view.id.to_quint()),
+				value: Some(
+					serde_json::to_string(&CursorQuery {
+						ids: ids(MAX_PAGE_IDS + 1),
+						..Default::default()
+					})
+					.unwrap(),
+				),
+				..Default::default()
+			},
+			&db,
+			"john",
+		)
+		.unwrap_err();
+		assert!(err.contains("ids"), "{err}");
 	}
 
 	#[test]

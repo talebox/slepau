@@ -320,40 +320,80 @@ pub struct Rows {
 }
 
 impl Rows {
+	/// Whether this diff has nothing to write at all.
+	///
+	/// **The destructuring pattern is the point, and it has no `..`**: a
+	/// row kind added to [`Rows`] stops this compiling until it is
+	/// answered for. The hand-written list this replaces had the opposite
+	/// failure — a field nobody listed made a touched commit read as an
+	/// untouched one, silently.
 	fn is_empty(&self) -> bool {
-		self.records_put.is_empty()
-			&& self.records_del.is_empty()
-			&& self.owners_put.is_empty()
-			&& self.owners_del.is_empty()
-			&& self.claims_put.is_empty()
-			&& self.claims_del.is_empty()
-			&& self.entries_put.is_empty()
-			&& self.entries_del.is_empty()
-			&& self.children_put.is_empty()
-			&& self.children_del.is_empty()
-			&& self.taken_put.is_empty()
-			&& self.taken_del.is_empty()
-			&& self.public_put.is_none()
-			&& self.views_put.is_none()
+		let Rows {
+			records_put,
+			records_del,
+			owners_put,
+			owners_del,
+			claims_put,
+			claims_del,
+			entries_put,
+			entries_del,
+			children_put,
+			children_del,
+			taken_put,
+			taken_del,
+			public_put,
+			views_put,
+		} = self;
+		records_put.is_empty()
+			&& records_del.is_empty()
+			&& owners_put.is_empty()
+			&& owners_del.is_empty()
+			&& claims_put.is_empty()
+			&& claims_del.is_empty()
+			&& entries_put.is_empty()
+			&& entries_del.is_empty()
+			&& children_put.is_empty()
+			&& children_del.is_empty()
+			&& taken_put.is_empty()
+			&& taken_del.is_empty()
+			&& public_put.is_none()
+			&& views_put.is_none()
 	}
 
 	/// How many row changes this diff carries — the count [`materialize`]
-	/// answers with.
+	/// answers with. The same exhaustive pattern, so a row kind missing
+	/// from the sum is a compile error and never an undercount.
 	fn touched(&self) -> usize {
-		self.records_put.len()
-			+ self.records_del.len()
-			+ self.owners_put.len()
-			+ self.owners_del.len()
-			+ self.claims_put.len()
-			+ self.claims_del.len()
-			+ self.entries_put.len()
-			+ self.entries_del.len()
-			+ self.children_put.len()
-			+ self.children_del.len()
-			+ self.taken_put.len()
-			+ self.taken_del.len()
-			+ self.public_put.iter().count()
-			+ self.views_put.iter().count()
+		let Rows {
+			records_put,
+			records_del,
+			owners_put,
+			owners_del,
+			claims_put,
+			claims_del,
+			entries_put,
+			entries_del,
+			children_put,
+			children_del,
+			taken_put,
+			taken_del,
+			public_put,
+			views_put,
+		} = self;
+		records_put.len()
+			+ records_del.len()
+			+ owners_put.len()
+			+ owners_del.len()
+			+ claims_put.len()
+			+ claims_del.len()
+			+ entries_put.len()
+			+ entries_del.len()
+			+ children_put.len()
+			+ children_del.len()
+			+ taken_put.len()
+			+ taken_del.len()
+			+ public_put.iter().count()
+			+ views_put.iter().count()
 	}
 }
 
@@ -1573,6 +1613,57 @@ mod test {
 	};
 
 	fn tmp(test: &str) -> TmpDir { TmpDir::new("spine", test) }
+
+	/// **One row of any kind is a touched commit.** `is_empty` and
+	/// `touched` restate the field list by name — as destructuring
+	/// patterns with no `..`, so a row kind nobody answers for stops the
+	/// build. This is the behavior half, every field in turn: one row
+	/// landed, of any kind, is not empty and counts as exactly one change.
+	#[test]
+	fn one_row_of_any_kind_is_a_touched_commit() {
+		let none = Rows::default();
+		assert!(none.is_empty(), "nothing landed, nothing to write");
+		assert_eq!(none.touched(), 0, "and nothing to count");
+
+		let one = |what: &str, set: &dyn Fn(&mut Rows)| {
+			let mut rows = Rows::default();
+			set(&mut rows);
+			assert!(!rows.is_empty(), "{what} landed");
+			assert_eq!(rows.touched(), 1, "{what} is one change");
+		};
+		one("a record", &|rows| {
+			rows.records_put.push(test_media(1, &vec![1u8]))
+		});
+		one("a record's removal", &|rows| {
+			rows.records_del.push(1.into())
+		});
+		one("an owner", &|rows| {
+			rows.owners_put.push(("anna".into(), 1.into()))
+		});
+		one("an owner's removal", &|rows| {
+			rows.owners_del.push(("anna".into(), 1.into()))
+		});
+		one("a claim", &|rows| rows.claims_put.push((1.into(), vec![1])));
+		one("a claim's removal", &|rows| rows.claims_del.push(1.into()));
+		one("an entry", &|rows| rows.entries_put.push(Entry::default()));
+		one("an entry's removal", &|rows| {
+			rows.entries_del.push(1.into())
+		});
+		one("a child", &|rows| {
+			rows.children_put.push((1.into(), "a".into(), 2.into()))
+		});
+		one("a child's removal", &|rows| {
+			rows.children_del.push((1.into(), "a".into()))
+		});
+		one("a taken date", &|rows| {
+			rows.taken_put.push(("anna".into(), 7, 1.into()))
+		});
+		one("a taken date's removal", &|rows| {
+			rows.taken_del.push(("anna".into(), 7, 1.into()))
+		});
+		one("the grants set", &|rows| rows.public_put = Some(vec![1]));
+		one("the views map", &|rows| rows.views_put = Some(vec![1]));
+	}
 
 	fn spine_at(dir: &std::path::Path) -> Spine {
 		Spine::open(&dir.join("spine.redb")).unwrap()

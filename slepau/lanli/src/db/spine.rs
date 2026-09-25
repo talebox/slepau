@@ -128,16 +128,34 @@ pub struct Rows {
 }
 
 impl Rows {
+	/// Whether this diff has nothing to write at all.
+	///
+	/// **The destructuring pattern is the point, and it has no `..`**: a
+	/// row kind added to [`Rows`] stops this compiling until it is
+	/// answered for. The hand-written list this replaces had the opposite
+	/// failure — a field nobody listed made a touched commit read as an
+	/// untouched one, silently.
 	fn is_empty(&self) -> bool {
-		self.facts_put.is_empty()
-			&& self.facts_del.is_empty()
-			&& self.judgments_put.is_empty()
-			&& self.judgments_del.is_empty()
-			&& self.told_put.is_empty()
-			&& self.told_del.is_empty()
-			&& self.profile_put.is_empty()
-			&& self.profile_del.is_empty()
-			&& self.local.is_none()
+		let Rows {
+			facts_put,
+			facts_del,
+			judgments_put,
+			judgments_del,
+			told_put,
+			told_del,
+			profile_put,
+			profile_del,
+			local,
+		} = self;
+		facts_put.is_empty()
+			&& facts_del.is_empty()
+			&& judgments_put.is_empty()
+			&& judgments_del.is_empty()
+			&& told_put.is_empty()
+			&& told_del.is_empty()
+			&& profile_put.is_empty()
+			&& profile_del.is_empty()
+			&& local.is_none()
 	}
 }
 
@@ -719,6 +737,51 @@ mod tests {
 	use crate::db::{DirInfo, b3::b3};
 
 	fn tmp(test: &str) -> TmpDir { TmpDir::new("lanli_spine", test) }
+
+	/// **One row of any kind is a commit with something in it.**
+	///
+	/// `is_empty` restates the field list by name — as a destructuring
+	/// pattern with no `..`, so a row kind nobody answers for stops the
+	/// build. This is the behavior half, one field at a time, so a field
+	/// wired to the wrong question fails here instead.
+	#[test]
+	fn one_row_of_any_kind_is_a_commit_to_write() {
+		assert!(
+			Rows::default().is_empty(),
+			"nothing landed, nothing to write"
+		);
+
+		let one = |what: &str, set: &dyn Fn(&mut Rows)| {
+			let mut rows = Rows::default();
+			set(&mut rows);
+			assert!(!rows.is_empty(), "{what} landed");
+		};
+		one("a fact", &|rows| {
+			rows.facts_put.push((b3("aa"), Facts::default()))
+		});
+		one("a fact's removal", &|rows| rows.facts_del.push(b3("aa")));
+		one("a judgment", &|rows| {
+			rows.judgments_put.push((b3("aa"), Judgment::default()))
+		});
+		one("a judgment's removal", &|rows| {
+			rows.judgments_del.push(b3("aa"))
+		});
+		one("a told row", &|rows| rows.told_put.push(Told::default()));
+		one("a told row's removal", &|rows| {
+			rows.told_del.push("tid".into())
+		});
+		one("a profile note", &|rows| {
+			rows
+				.profile_put
+				.push(("anna".into(), crate::profile::ProfileNote::default()))
+		});
+		one("a profile note's removal", &|rows| {
+			rows.profile_del.push("anna".into())
+		});
+		one("the box-local rows", &|rows| {
+			rows.local = Some(Local::default())
+		});
+	}
 
 	/// **The old savefile is deleted, not read.** The bytes it held are
 	/// never parsed — the plan's cut says so, and names the loss on the way

@@ -80,11 +80,7 @@ pub const LEASE_NO_BYTES: &str = "the byte door wouldn't hand these over";
 
 /// The lease refusal's cache key: the content and the cap it was asked
 /// at, since a raised cap is a new question.
-///
-/// `pub(crate)` for one reader outside this file: the judgment cache's
-/// GC ([`crate::db::DB::gc_judgments`]) has to name every namespace that
-/// writes into it, and a namespace it cannot name is one it deletes.
-pub(crate) fn lease_key(b3: &B3, max: u64) -> B3 {
+fn lease_key(b3: &B3, max: u64) -> B3 {
 	B3::of_key(judgment::key(LEASE_VERSION, &format!("{b3}\x00{max}")))
 }
 
@@ -2461,33 +2457,20 @@ fn forget_stale_sidecars(env: &PassEnv, db: &LockedAtomic<DB>) -> usize {
 	gone
 }
 
-/// The pass's tail over the flat files and the judgment cache: rewrite
-/// what has gone mostly dead, drop the sidecars of models nothing names,
-/// and collect the cached answers nothing can reach.
+/// The pass's tail over the flat files: rewrite what has gone mostly
+/// dead and drop the sidecars of models nothing names.
 ///
-/// Last in the pass, on purpose. The folds above read the sidecars and a
-/// compaction moves every offset that addresses them, and the live key
-/// set the GC recomputes is only true of the corpus once this pass's own
-/// looks, listens and judgments have landed in it.
+/// Last in the pass, on purpose: the folds above read the sidecars, and
+/// a compaction moves every offset that addresses them.
 ///
 /// Answers whether anything must reach the savefile before the box may
-/// crash: a compaction, and only a compaction. The GC is a pure
-/// retention — a savefile that misses it simply carries the rows one
-/// pass longer.
+/// crash: a compaction, and only a compaction.
 fn tidy_the_files(env: &PassEnv, db: &LockedAtomic<DB>) -> bool {
 	let mut compacted = false;
 	for model in [near::SIDECAR.to_string(), env.embed_model.clone()] {
 		compacted |= compact_sidecar(env, db, &model);
 	}
 	forget_stale_sidecars(env, db);
-	// Named under the read guard, dropped by name under the write one:
-	// recomposing the live key set is the expensive half and no door
-	// needs to wait through it (see [`DB::doomed_judgments`]).
-	let doomed = { read_db(db).doomed_judgments(env.blob_max) };
-	if !doomed.is_empty() {
-		let dropped = write_db(db).forget_judgments(&doomed);
-		log::info!("Let go of {dropped} cached answers nothing asks for any more.");
-	}
 	compacted
 }
 
@@ -4450,10 +4433,10 @@ mod tests {
 	///
 	/// The four it prints, in the order the plan asks for them: the read
 	/// guard `embed_pass` holds while it composes the queue (P12's gate —
-	/// the hold an `Arc` would buy back), what the GC costs on a corpus
-	/// with nothing to collect (what every pass pays), the savefile before
-	/// and after R7's pruning, and the sidecar before and after the
-	/// compaction.
+	/// the hold an `Arc` would buy back), what an `Arc<BTreeMap<B3,
+	/// Facts>>` costs the moment a writer has to `make_mut`, the savefile
+	/// before and after R7's pruning, and the sidecar before and after
+	/// the compaction.
 	#[test]
 	#[ignore = "a measurement, not a gate — run it with --ignored --nocapture"]
 	fn the_tidying_measured() {
@@ -4517,13 +4500,6 @@ mod tests {
 		let grown_save = serde_json::to_string(&*read_db(&db)).unwrap().len();
 		let grown_vec = std::fs::metadata(&sidecar).unwrap().len();
 
-		// What the GC costs a pass that has nothing to collect — the
-		// number every pass pays, whether or not anything left
-		let at = Instant::now();
-		let idle = read_db(&db).doomed_judgments(env.blob_max);
-		let gc_clean = at.elapsed();
-		assert!(idle.is_empty(), "nothing has left yet");
-
 		// P12's other side: what an `Arc<BTreeMap<B3, Facts>>` costs the
 		// moment a writer has to `make_mut` while a reader holds it
 		let at = Instant::now();
@@ -4536,13 +4512,6 @@ mod tests {
 			usize::from_str_radix(b3.hex().trim_start_matches('0'), 16).unwrap_or(0) < LIVE
 		});
 		write_db(&db).replace_facts(facts);
-		let at = Instant::now();
-		let doomed = read_db(&db).doomed_judgments(env.blob_max);
-		let gc_named = at.elapsed();
-		let at = Instant::now();
-		let dropped = write_db(&db).forget_judgments(&doomed);
-		let gc_dropped = at.elapsed();
-		assert_eq!(dropped, HELD - LIVE);
 		let pruned_save = serde_json::to_string(&*read_db(&db)).unwrap().len();
 
 		let at = Instant::now();
@@ -4554,171 +4523,10 @@ mod tests {
 		println!("\n  {HELD} records held, {LIVE} still there\n");
 		println!("  embed_pass read-guard hold    {hold:?}  (P12's gate)");
 		println!("  one facts clone (make_mut)    {make_mut:?}  (P12's price)");
-		println!("  doomed_judgments, nothing out {gc_clean:?}  (read guard)");
-		println!("  doomed_judgments, two thirds  {gc_named:?}  (read guard)");
-		println!("  forget_judgments              {gc_dropped:?}  (write guard)");
 		println!("  compact_sidecar               {compacted:?}");
 		println!("  savefile   {grown_save} -> {pruned_save} bytes");
 		println!("  sidecar    {grown_vec} -> {pruned_vec} bytes\n");
 		std::fs::remove_dir_all(&dir).ok();
-	}
-
-	/// **R7's judgments half — and the half that costs money to get
-	/// wrong.** A key under a `PREVIOUS_VERSIONS` entry is not stale: it
-	/// is the answer the standing rule exists to keep, borrowed for free
-	/// until a fresh one is paid for. A GC that recomputed only the
-	/// current version's keys would throw every one of them away on its
-	/// first run, and the box would pay the big model all over again for
-	/// answers it already had.
-	#[test]
-	fn the_gc_keeps_an_answer_standing_under_an_older_version() {
-		let db = db_with(vec![("hosts/a/taxes", 3)]);
-		let mut db = write_db(&db);
-		let g = db.groups().values().next().expect("a group").clone();
-		let parent = g
-			.parent
-			.as_deref()
-			.and_then(|p| db.groups().get(p))
-			.and_then(|p| db.group_judgment(p))
-			.map(|(j, _)| j.clone());
-		let input = judge::canonical_input(&db, &g, parent.as_ref());
-		let older = judge::standing_hashes(&input);
-		let standing = older.first().expect("a version to stand under").clone();
-		let out = judge::parse_reply(GOOD, &[]).expect("the fixture parses");
-		db.remember(
-			standing.clone(),
-			judge::judgment_of("fake-big", &out, 0, 1000),
-		);
-		// …beside an answer to a question nobody in this house ever asked
-		let orphan = judge::input_hash("group: a pile that never existed\n");
-		db.remember(
-			orphan.clone(),
-			judge::judgment_of("fake-big", &out, 0, 1000),
-		);
-
-		assert_eq!(
-			db.gc_judgments(DEFAULT_BLOB_MAX),
-			1,
-			"the orphan, and only it"
-		);
-		assert!(
-			db.judgment(&standing).is_some(),
-			"the answer the standing rule is holding for this very group"
-		);
-		assert!(db.judgment(&orphan).is_none());
-		assert!(
-			db.judgment_standing(&judge::input_hash(&input), &older)
-				.is_some_and(|(_, standing)| standing),
-			"and the standing rule still finds it for this group's own input"
-		);
-	}
-
-	/// **C5's other half — a re-key is only safe if the old key stands.**
-	/// A text's head used to be cached under the picture look's contract,
-	/// so a reworded picture prompt re-read every document in the house
-	/// and a reworded read re-looked at every photo. A read is versioned
-	/// apart now, which moves the key every existing head sits at — and
-	/// the whole of what makes that safe is that the read still asks
-	/// under the look's versions too. Nothing a person can already see
-	/// goes dark, and the GC keeps the row that is holding it up.
-	#[test]
-	fn a_head_read_under_the_old_contract_still_answers_and_is_not_collected() {
-		let (facts, info) = seeded_dir("notes", 2);
-		let b3 = facts.keys().next().expect("a record").clone();
-		let mut db = DB::default();
-		db.absorb_sweep(facts, [("hosts/a/notes".to_string(), info)].into());
-		// A read cached the way a box that ran last week cached it
-		let was = look::input_hash(&b3);
-		assert_ne!(was, look::key_of("text", &b3), "the key really moved");
-		let read = look::parse_reply(LOOKED).expect("the fixture parses");
-		db.remember(
-			was.clone(),
-			look::judgment_of("fake-small", &read, 42, 1000),
-		);
-
-		let now = db.look_of("text", &b3).expect("the head still reads back");
-		assert!(now.caption.starts_with("A paddle boat"));
-		assert!(
-			db.judgment_standing(
-				&look::key_of("text", &b3),
-				&look::standing_keys_of("text", &b3)
-			)
-			.is_some_and(|(_, standing)| standing),
-			"borrowed, not current — which is what a re-key means"
-		);
-		// And the honest cost of the move, asserted rather than hoped:
-		// the head is back in the queue, so it is read once more under
-		// its own contract. The caption above stays on screen the whole
-		// time, and standing candidates are the ones the queue takes
-		// first.
-		assert!(
-			db.look_candidates().contains(&b3),
-			"a moved key is re-read once, at the small model's price"
-		);
-		assert_eq!(db.gc_judgments(DEFAULT_BLOB_MAX), 0, "nothing to collect");
-		assert!(
-			db.judgment(&was).is_some(),
-			"the row holding that caption up is not the GC's to take"
-		);
-		// A track's words were never under the look's contract, so nothing
-		// there stands — the read's own version is all there has ever been
-		assert!(look::standing_keys_of("audio", &b3).is_empty());
-	}
-
-	/// Every namespace that writes into the judgment cache has to be one
-	/// the GC can name, because a namespace it cannot name is one it
-	/// deletes — including the byte lease's cooling rows (R18), whose
-	/// loss would put the wedged blobs straight back in the queue.
-	#[test]
-	fn the_gc_keeps_every_live_namespace_and_lets_go_of_what_left() {
-		let (mut facts, info) = seeded_dir("notes", 3);
-		let first = *facts.keys().next().expect("a record");
-		let (film, gone) = (b3("ee"), b3("ff"));
-		facts.insert(film.clone(), fact("video", "birthday.mp4", 900));
-		let mut db = DB::default();
-		db.absorb_sweep(facts, [("hosts/a/notes".to_string(), info.clone())].into());
-		let out = judge::parse_reply(GOOD, &[]).expect("the fixture parses");
-		let good = judge::judgment_of("fake-big", &out, 0, 1000);
-		let cooling = |why: &str| judgment::refusal("kurji", why, 1000);
-
-		// One row per namespace, for content that is here…
-		let live = [
-			look::key_of("text", &first),
-			lease_key(&first, DEFAULT_BLOB_MAX),
-			look::key_of("video", &film),
-			hear::input_hash(&film),
-			tier2::input_hash(&tier2::canonical_listing("hosts/a/notes", &info)),
-		];
-		// …and the same for content that has left, plus two rows about
-		// content that is right here answering a question nobody asks of
-		// it: a lease taken at a cap that has moved, and a listen for a
-		// text file, which has nothing to hear
-		let dead = [
-			look::key_of("text", &gone),
-			hear::input_hash(&gone),
-			lease_key(&gone, DEFAULT_BLOB_MAX),
-			lease_key(&first, DEFAULT_BLOB_MAX * 2),
-			hear::input_hash(&first),
-			tier2::input_hash("path: hosts/a/somewhere-else\n"),
-		];
-		for key in live.iter().chain(dead.iter()) {
-			db.remember(*key, good.clone());
-		}
-		db.remember(lease_key(&first, DEFAULT_BLOB_MAX), cooling(LEASE_NO_BYTES));
-
-		assert_eq!(db.gc_judgments(DEFAULT_BLOB_MAX), dead.len());
-		for key in live {
-			assert!(db.judgment(&key).is_some(), "{key} is still read from");
-		}
-		for key in dead {
-			assert!(db.judgment(&key).is_none(), "{key} is nobody's question");
-		}
-		assert_eq!(
-			db.judgment(&lease_key(&first, DEFAULT_BLOB_MAX))
-				.and_then(|j| j.refused()),
-			Some(LEASE_NO_BYTES),
-			"the byte door's cooling row is the whole of what stops a re-fetch"
-		);
 	}
 
 	#[tokio::test]

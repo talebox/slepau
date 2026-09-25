@@ -64,7 +64,7 @@
 	import Thumb from "./Thumb.svelte";
 	import TreeBox from "./TreeBox.svelte";
 	import { bytes_to_pretty } from "@utils/utils";
-	import { poster_q } from "@utils/media";
+	import { poster_q_box } from "@utils/media";
 	import { person_hues } from "./anchors";
 	import {
 		KIND_GLYPH,
@@ -243,14 +243,17 @@
 
 	// ── the thumbnails: real pixels, honestly asked for ─────────────────
 	// On the counter, the four kinds the pre-warmed poster key serves ride
-	// the Media component (waveforms and first pages included); an attic
-	// image/video asks the machines' thumb door by content hash through
-	// `Thumb` — a 46px cell has no use for a 500² raster, and 400 of them
-	// held decoded is what makes a field crawl. The rung is the cell's own
-	// box, measured by `Thumb` (`attic.js`'s `thumb_max`): at these cells
-	// that is the smallest rung of the planner's ladder, `THUMB_SMALL`
-	// (`attic.test.js` pins it); every other kind wears its glyph and asks
-	// for nothing.
+	// the Media component (waveforms and first pages included), and the key
+	// is the *box's*: `utils/media.js`'s `poster_q_box` scales the rung to
+	// the cell's own size the way `Thumb` scales the thumb door's
+	// (`poster_rung`, the poster path's mirror of `attic.js`'s `thumb_max`)
+	// — at these 34–46px cells that is the policy's bottom rung, `125_2`,
+	// where a tile used to ask the gallery's `500_2`: 30–50× the pixels its
+	// box can paint, and the flat field holds 400 of them decoded. An
+	// attic image/video asks the machines' thumb door by content hash
+	// through `Thumb`, which measures the cell's own box the same way
+	// (`THUMB_SMALL` — `attic.test.js` pins it); every other kind wears its
+	// glyph and asks for nothing.
 	const MEDIA_KINDS = ["image", "video", "audio", "document"];
 	const ATTIC_THUMBS = ["image", "video"];
 	// The door is a *grid's* own (`Wait::Cell`): a cold look queues
@@ -341,9 +344,14 @@
 							{/if}
 							{#if on_counter(fact) && MEDIA_KINDS.includes(fact.kind)}
 								<Near>
+									<!-- The counted tile's ask is its own box's rung
+									     (`poster_q_box`: `cell_px` wide, the measured
+									     `row_px` track tall), with the same `sizes`
+									     the browser lays it out by — so the srcset
+									     climbs from the ask, not from the gallery's. -->
 									<Media
 										media={media_of(fact)}
-										query={poster_q(media_of(fact))}
+										query={poster_q_box(media_of(fact), cell_px, row_px)}
 										sizes="{cell_px}px"
 										grid
 									/>

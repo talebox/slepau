@@ -11,24 +11,35 @@
  */
 
 /**
- * The image widths a `srcset` may offer: the gallery's own `500_2`, the
- * retina grid's `1000_2`, and the image default's `2000_2`.
+ * The image widths a `srcset` may offer, and the rungs a poster ask may name:
+ * the dense tile's `125_2`, the gallery's own `500_2`, the retina grid's
+ * `1000_2`, and the image default's `2000_2`.
  *
- * All three are **pre-warmed** — the image policy's own rungs
- * (`slepau/kurji/src/db/mod.rs`'s `INITIAL_VERSIONS`: the tile's `500_2`
- * first, the `1000_2` a retina srcset pick lands on, and `2000_2`, the bare
- * URL's default). A `srcset` built from exactly these therefore offers no
- * candidate that is a cold derive: every rung a browser can pick is one the
- * page's own pre-warm (`socket::prewarm_page`) already queues. Offering
- * steps *outside* this set would quietly mint extra ones, the opposite of
- * what the ladder is for.
+ * All four are **pre-warmed** — the image policy's own rungs
+ * (`slepau/kurji/src/db/mod.rs`'s `INITIAL_VERSIONS`: the dense tile's
+ * `125_2` first, the `500_2` a gallery cell asks, the `1000_2` a retina
+ * srcset pick lands on, and `2000_2`, the bare URL's default). A `srcset`
+ * built from exactly these therefore offers no candidate that is a cold
+ * derive: every rung a browser can pick is one the page's own pre-warm
+ * (`socket::prewarm_page`) already queues. Offering steps *outside* this set
+ * would quietly mint extra ones, the opposite of what the ladder is for.
  *
- * 1000 earned its place by traffic: a DPR-2 grid cell needs more pixels than
- * the 500 rung has, so without a middle candidate the browser's only honest
- * pick was the 2000² artifact — 4× the pixels — for every cell on every
- * phone. Media that predate the rung get it on their page's next view.
+ * Every value is one of the planner's own ladder values
+ * (`plan::DIM_LADDER`) — a subset, not a second ladder. The `250` between
+ * `125` and `500` is deliberately absent: it is the *attic* thumb door's own
+ * rung, built on demand behind that door's `202 + Retry-After`, and no
+ * poster ask names it — so no candidate a browser can pick is cold.
+ *
+ * 125 earned its place on the counted tile: the field's cells are 34–46px
+ * (`Field.svelte`'s `cell_px`, ≈68–92px at the screen's density), so asking
+ * `500_2` was 30–50× the pixels they paint — dozens of tiles deep, held
+ * decoded for as long as the grid was on screen. 1000 earned its place by
+ * traffic: a DPR-2 grid cell needs more pixels than the 500 rung has, so
+ * without a middle candidate the browser's only honest pick was the 2000²
+ * artifact — 4× the pixels — for every cell on every phone. Media that
+ * predate a rung get it on their page's next view.
  */
-export const IMAGE_LADDER = [500, 1000, 2000]
+export const IMAGE_LADDER = [125, 500, 1000, 2000]
 
 /** Tile width of the storyboard sheets the scrub preview reads. */
 export const SPRITE_TILE = 160
@@ -57,7 +68,9 @@ export function kind_of(media) {
  * The poster key the gallery asks a record for — the rung `initial_versions`
  * pre-warms for a raster's own tiles and for the kinds with no viewing
  * default of their own (an audio waveform, a pdf's first page), and the rung
- * a raster's own ladder is anchored on.
+ * a raster's own ladder is anchored on. It is also the rung a *row's* own box
+ * lands on: the browse flow's cells are 170–270px (`lens.js`'s `cell_sizes`),
+ * so their ask is this key and stays what it was.
  */
 export const POSTER_Q = "type=image/webp&max=500_2"
 
@@ -93,6 +106,68 @@ export const VIDEO_STAGE_Q = "type=image/webp&max=1000_2&ss=1"
 export function poster_q(media) {
 	const kind = kind_of(media)
 	return kind === "video" || kind === "unknown" ? VIDEO_POSTER_Q : POSTER_Q
+}
+
+/**
+ * The biggest rung *no larger* than `px` — the bottom one when `px` sits below
+ * it. The client's mirror of `plan::rung_at_most`: a *cell's* ask snaps down,
+ * because the rungs are a step apart in pixels and a box rounded up pays that
+ * step for pixels it cannot paint ([`poster_rung`], and `attic.js`'s
+ * `thumb_max` over `THUMB_RUNGS` — one rule, two rung lists). The
+ * display-bound caller keeps the other bias: the planner's `quantize` rounds
+ * up, and [`poster_q`] names the gallery's rung outright.
+ */
+export const rung_at_most = (px, rungs) => {
+	let rung = rungs[0]
+	for (const r of rungs) if (r <= px) rung = r
+	return rung
+}
+
+/**
+ * What a cell's box needs of a poster: the side of the square with the box's
+ * own area, at the screen's density — `max=N_2` is an area bound
+ * (`plan::Max::Area`), so a wide box is its area, not its width. Density is
+ * clamped at 2, the same clamp `attic.js`'s `thumb_need` makes: past that the
+ * rungs cannot tell, and a dense cell already assumes a retina screen.
+ */
+export const poster_need = (w, h, dpr = 2) =>
+	Math.sqrt(Math.max(1, w) * Math.max(1, h)) * Math.min(2, Math.max(1, dpr))
+
+/**
+ * The rung a **dense cell's** `w`×`h` box lands on — the same snap-down shape
+ * as `attic.js`'s `thumb_max` (`rung_at_most`, shared with it), over the rungs
+ * a poster may name ([`IMAGE_LADDER`], so the ask is a key the policy
+ * pre-warms). A 34–46px field cell lands on `125`, where a tile used to ask
+ * the gallery's `500_2` — 30–50× the pixels its box can paint.
+ *
+ * The snap is *down*, and the poster rungs have no step between `125` and
+ * `500` (the `250` is the attic thumb door's, built on demand behind its
+ * `202`): a box needing 126–499 device pixels would land on `125` and paint
+ * soft, so only a box at or below the bottom rung may ask this — see
+ * [`poster_q_box`], which is the caller and keeps [`poster_q`] for the rest.
+ */
+export const poster_rung = (w, h, dpr = 2) =>
+	rung_at_most(poster_need(w, h, dpr), IMAGE_LADDER)
+
+/**
+ * The poster key for a record whose tile is a **dense** `w`×`h` box — the
+ * counted cell's ask, where [`poster_q`]'s gallery rung is far above what the
+ * box can paint. A box whose need is at or below the bottom poster rung names
+ * the rung its box lands on ([`poster_rung`]: the field's 34–46px cells need
+ * ≈68–92 device px, so that is exactly them); a bigger box keeps [`poster_q`],
+ * whose own `500` is what the browse flow's 170–270px rows land on and ask
+ * today — the poster rungs have no `250`, so scaling a mid-size box would
+ * name a `125_2` it would paint soft.
+ *
+ * A video (and a record we can't inspect — [`poster_q`]'s "unknown") keeps
+ * its `ss=1` key whatever the box: its still is a frame grab at the rungs its
+ * policy pre-warms, and the box-scaled rule is the plain ladder's.
+ */
+export function poster_q_box(media, w, h, dpr = 2) {
+	const q = poster_q(media)
+	if (q !== POSTER_Q) return q
+	if (poster_need(w, h, dpr) > IMAGE_LADDER[0]) return q
+	return `type=image/webp&max=${poster_rung(w, h, dpr)}_2`
 }
 
 /** The URL a record's poster lives at, from the record (or its id alone). */
@@ -156,6 +231,11 @@ export function fit_width(w, h, side) {
 /**
  * A `srcset` over the pre-warmed sizes, or undefined when there's nothing
  * honest to offer.
+ *
+ * The candidates are the whole ladder from its bottom up, so a dense cell's
+ * `125_2` ask is also the first candidate and a browser whose box needs more
+ * than `125` has the honest steps above it to pick from (`500_2` is the next
+ * one — the poster rungs carry no `250`, see [`IMAGE_LADDER`]).
  *
  * Only for a plain `type=image/webp&max=N_2` request with `N` on the pre-warmed
  * ladder: any transform (`ss`, `crop`, `page`, `sprite`) changes *which* picture

@@ -41,7 +41,7 @@ import {
 	tree_of,
 	word_conf_css,
 } from "./lens.js"
-import { POSTER_Q, VIDEO_POSTER_Q } from "../../common/utils/media.js"
+import { POSTER_Q, VIDEO_POSTER_Q, poster_rung } from "../../common/utils/media.js"
 import { person_hues } from "./anchors.js"
 import { filter_key, make_filter } from "./views.js"
 
@@ -264,9 +264,11 @@ test("strip_tile is the shelf's whole ask: the row, its kind's pre-warmed key, a
 	const tile = strip_tile(odd)
 	assert.equal(tile.media, media_of(odd), "the fact row's own record, memoised")
 	assert.equal(tile.grid, true, "grid is what lets a record with no picture draw its own tile")
-	// The key is `poster_q`'s, per kind — the same answer the field's tiles
-	// and the gallery's cells ask: the plain rung costs nothing, and a video
-	// gets its own `ss=1` frame rather than a black, unbuilt `500_2`.
+	// The key is `poster_q`'s, per kind — the shelf's strip and the gallery's
+	// cells ask it (the field's *dense* tiles scale the rung to their own box
+	// instead: `poster_q_box`, pinned in `media.test.js` and by the call shape
+	// below). The plain rung costs nothing, and a video gets its own `ss=1`
+	// frame rather than a black, unbuilt `500_2`.
 	const pic = fact("pic", { kind: "image", name: "beach.jpg" })
 	assert.equal(strip_tile(pic).query, POSTER_Q, "a picture: the rung the box pre-warms")
 	const clip = fact("clip", { kind: "video", name: "clip.mp4" })
@@ -663,6 +665,28 @@ test("a resize under the held band re-lays it instead of growing the DOM", () =>
 	const tall = window_step(laid, { ...opts, row_h: 196 })
 	assert.notEqual(tall, laid)
 	assert.ok((tall.last - tall.first) * 196 <= (2 * WINDOW_GRACE + 1) * 930 + 2 * 196)
+})
+
+test("the field's counted cell asks the rung its own box lands on", () => {
+	// The box the field paints a counted tile in: `cell_px` wide (34–46), the
+	// measured `row_px` track tall — so the rule lands on the policy's bottom
+	// rung, where the tile used to ask the gallery's `500_2`
+	for (const px of [34, 40, 46]) assert.equal(poster_rung(px, px), 125)
+	// …and this is the call site that asks it, with the same `sizes` the
+	// browser lays the tile out by. A component's props cannot be held by a
+	// pure test, so the call shape is read back — the same mirror discipline
+	// as `cell_sizes` and `Room.svelte`'s CSS.
+	const src = readFileSync(new URL("./Field.svelte", import.meta.url), "utf8")
+	assert.match(
+		src,
+		/<Media\s+media=\{media_of\(fact\)\}\s+query=\{poster_q_box\(media_of\(fact\), cell_px, row_px\)\}\s+sizes="\{cell_px\}px"\s+grid\s*\/>/,
+		"the counted tile asks its box's rung, not the gallery's"
+	)
+	assert.doesNotMatch(
+		src,
+		/query=\{poster_q\(/,
+		"and no field cell asks the gallery's rung outright any more"
+	)
 })
 
 test("cell_sizes mirrors the flow's own row heights, so the two cannot drift", () => {

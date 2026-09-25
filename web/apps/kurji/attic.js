@@ -27,6 +27,7 @@
  * once, not here).
  */
 import { load_line, load_state } from "./views.js"
+import { rung_at_most } from "../../common/utils/media.js"
 
 /** One page of a listing — a comfortable phone screenful times a few,
  * so a 100k-file folder is a few hundred taps of "Show more", not one
@@ -204,7 +205,10 @@ export const THUMB_MAX = 500
 /** The planner's rungs a thumbnail ask can land on, below the door's cap —
  * the same ladder the door itself snaps down (`plan::rung_at_most`), whose
  * bottom rung is `THUMB_SMALL`. The client names one of these, never a raw
- * pixel count, so a cell's ask is a key the rest of the system shares. */
+ * pixel count, so a cell's ask is a key the rest of the system shares. The
+ * `250` here is this door's own (the browse flow's cells) and the reason
+ * `utils/media.js`'s poster rungs skip it: a poster ask may only name a
+ * policy rung, and the poster path has no surface that needs a middle step. */
 export const THUMB_RUNGS = [125, 250, 500]
 
 /** What a cell's box needs of a look: the side of the square with the box's
@@ -216,16 +220,14 @@ export const thumb_need = (w, h, dpr = 2) =>
 	Math.sqrt(Math.max(1, w) * Math.max(1, h)) * Math.min(2, Math.max(1, dpr))
 
 /** The rung a `w`×`h` cell's look lands on, snapped **down** to the
- * planner's ladder (never above the door's cap, never below the smallest
- * rung the door makes) — so a 170px phone row asks 250 where the door's
- * default used to make every cell wait on a 500² build, and the widest
- * legal cell still asks the gallery's own 500. */
-export const thumb_max = (w, h, dpr = 2) => {
-	const px = thumb_need(w, h, dpr)
-	let rung = THUMB_RUNGS[0]
-	for (const r of THUMB_RUNGS) if (r <= px) rung = r
-	return rung
-}
+ * planner's ladder (`rung_at_most` over [`THUMB_RUNGS`] — the client's one
+ * snap rule, shared with the poster path's `poster_rung`; two rung lists,
+ * because a thumb ask is built on demand behind the door's `202` and a
+ * poster ask may only name a policy rung) — never above the door's cap,
+ * never below the smallest rung the door makes. So a 170px phone row asks
+ * 250 where the door's default used to make every cell wait on a 500²
+ * build, and the widest legal cell still asks the gallery's own 500. */
+export const thumb_max = (w, h, dpr = 2) => rung_at_most(thumb_need(w, h, dpr), THUMB_RUNGS)
 
 /** The thumb door, by content hash — derived server-side on first ask,
  * cached after; a `204` means "no thumb", a `404` means "the bytes are

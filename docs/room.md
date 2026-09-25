@@ -237,14 +237,25 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
   the side of the square with the cell's own area at the screen's density,
   snapped down the planner's ladder (125/250/500) — so a 170px phone cell asks
   a 250 build where the door's default made every cell wait on 500², and the
-  widest legal cell asks the gallery's own 500. Cold looks **queue**: `attic::thumb` is a
+  widest legal cell asks the gallery's own 500. The **counter** wing's counted
+  cells, which ride `Media` rather than the thumb door, scale the same way
+  *(2026-09-25)*: their query is `utils/media.js`'s **`poster_q_box`** — the
+  poster path's mirror of `thumb_max` over the rungs a poster may name
+  (`poster_rung` over `IMAGE_LADDER`, 125/500/1000/2000, every one a policy
+  rung) — so the field's 34–46px tiles ask `125_2` where they used to ask the
+  gallery's `500_2` (30–50× the pixels their box can paint, 400 of them held
+  decoded), and the key is warm for the page that is about to ask it. A box
+  past the dense cells keeps `poster_q`: the browse flow's 170–270px rows ask
+  its 500 and their `sizes`-driven srcset picks the same 500/1000 as ever, so
+  nothing there gets blurrier. Cold looks **queue**: `attic::thumb` is a
   grid's door and every one of its asks answers `202 + Retry-After`
   (`Wait::Cell`), the probe honours that header exactly and is bounded by
   45 asks / 90 s, and the cell shows a coming picture as *motion* — the
   glyph plus the arrival sweep, no word (`docs/ui/interiors.md`). The
   viewer's own hold lives at `media_get` only (`dbs`'s `wait::media_wait`): a
-  *grid rung* there — the gallery's `500_2` and below, what every poster ask
-  names — queues too; the stage's own looks (the bare default's `2000_2`, a
+  *grid rung* there — the gallery's `500_2` and below, the dense tile's
+  `125_2` among them, what every poster ask names — queues too; the stage's
+  own looks (the bare default's `2000_2`, a
   video stage's `1000_2`) are one picture a person opened and hold, exactly
   as they always did. An `<img>` is never handed the door's URL: the probe
   fetches, and only a `200` becomes an element (`alt=""`), so the browser's
@@ -1051,10 +1062,15 @@ image's in `ends.rs`), and the client's key and the pre-warm table cannot
 drift again. The image half followed on 2026-09-25: its entry gained the plain
 `500_2` its own tiles ask, which until then was built on demand the first time
 a cell looked at it (`docs/kurji_planner.md`'s pre-warm note). Every poster ask
-reads the one function: the field's counter
-cells (`Room.svelte`, `Field.svelte`), the shelf's strip (`strip_tile`), the
+reads the one kind→key function: the browse flow's
+cells (`Room.svelte`), the shelf's strip (`strip_tile`), the
 tree's minis, the rail's near-misses, the picker, the albums' cells, and
 `Media.svelte`'s own poster URLs — whose video *stage* keeps the 1000 rung.
+The **dense** field's counted cells read the same rule through `poster_q_box`
+(the rung scaled to the cell's own 34–46px box): they ask the policy's bottom
+rung, `125_2`, instead of the gallery's `500_2`, and the image's policy
+pre-warms that rung back *(2026-09-25)* — the counted half of the same wave
+that gave the thumb door `?max=`.
 `srcset_for` refuses to offer a video a ladder of plain rungs at all.
 
 The **2026-09-22 derive profile** took the server half of FEEL-2 the

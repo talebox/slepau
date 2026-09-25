@@ -452,11 +452,17 @@ Ladders (round **up** to the next value; step 5 of normalize):
   *unbound* the request instead of failing visibly at encode time.
 - **fps**: `{5, 10, 15, 24, 30, 60}`.
 
-Why these dimension anchors: the frontend's real queries are `500_2`
+Why these dimension anchors: the frontend's real queries are `125_2`
+(the dense tile's counted cell — `web/common/utils/media.js`'s `poster_q_box`
+scales `poster_q`'s rung to the box's own 34–46px, so `125_2` is the field's
+own key), `500_2`
 (the gallery grid, every kind's poster rung — `web/common/utils/media.js`'s
 `poster_q`) and `1000_2` (the video stage's poster) — the ladder must contain
 them exactly, because they are the highest-volume requests in the system and
-the gallery multiplies its choice by N items per page. A power-of-two ladder
+the gallery multiplies its choice by N items per page. The poster path names
+them as `IMAGE_LADDER` — a *subset* of this ladder (125/500/1000/2000), with
+no `250`: every rung it can name is a policy pre-warm, and the `250` is the
+attic thumb door's own, built on demand behind its `202`. A power-of-two ladder
 anchored elsewhere (e.g. 400/800/1600) would silently bump every gallery
 thumbnail to 800_2 — 2.6× the bytes on the hottest path. Doubling steps keep
 the ladder at 6 values; overshoot is bounded at one step (≤4× pixels, ≤2×
@@ -466,14 +472,17 @@ Why round up and not down: `max` is a display hint. Rounding down degrades
 what the user sees; rounding up costs bytes but browsers downscale
 invisibly. Up preserves intent.
 
-The one caller that wants the rung *under* its number asks for it before
+The callers that want the rung *under* their number ask for it before
 the planner sees a key: the attic's thumb door (`attic::thumb_version`,
-`?max=`), whose surfaces are 40px rows and 34–46px cells. There, up is
+`?max=`) and, for the dense grid's counted tiles, the client's own
+`poster_q_box`/`poster_rung` (`web/common/utils/media.js`, the thumb door's
+`thumb_max` shape over the pre-warmed poster rungs). Their surfaces are 40px
+rows, 34–46px cells and 170–270px rows. There, up is
 the wrong bias — `max=128` would build `250_2`, 4× the pixels the cell
-paints — so the door snaps its ask down with `plan::rung_at_most` and
-never above its own default (`500_2`, the browse flow's own look, which
-is what that door always answered). A door naming rungs, not the ladder
-changing its mind: the keys it mints are `125_2`/`250_2`/`500_2`, which
+paints — so both snap their ask down with `plan::rung_at_most` and
+never above the door's own default (`500_2`, the browse flow's own look, which
+is what the thumb door always answered). A door or a cell naming rungs, not the ladder
+changing its mind: the keys they mint are `125_2`/`250_2`/`500_2`, which
 the rest of the system already shares.
 
 Quantizing before tightening keeps normalize idempotent: ladder values map
@@ -857,13 +866,20 @@ honest choice ≥ its need was the 2000² artifact, 4× the pixels, for every ce
 on every phone) **and — since 2026-09-25 — the tile's own `500_2`**, the key
 every picture's tile asks (`poster_q`; before it, a fresh image's first look
 was a cold derive per cell, with a sibling rung standing in meanwhile) **and
-the thumb door's own small rung** (`attic::THUMB_SMALL`, `max=125_2`, and
-`max=125_2&ss=1` for a video): the key a *field cell* asks, by content hash,
-for a picture the counter doesn't hold (`GET /blob/{b3}/thumb?max=125`,
-`Field.svelte`'s attic wing). Before it was a policy rung, every attic cell of
-a library that grew by ingest paid a cold derive the first time anything
-looked at the grid, and the rung it built was evictable besides: a key no
-record's policy names is the first thing the cache's LRU takes. Video poster
+— the same day — the dense tile's `125_2`**, the rung a *counted* cell's
+own box lands on (`web/common/utils/media.js`'s `poster_q_box`, over the four
+pre-warmed poster rungs; `Field.svelte`'s 34–46px cells), where the gallery's
+`500_2` was 30–50× the pixels the cell can paint — and, for the field's
+*attic* wing, the thumb door's own small rung (`attic::THUMB_SMALL`,
+`max=125_2`, and `max=125_2&ss=1` for a video): the key a cell asks, by
+content hash, for a picture the counter doesn't hold
+(`GET /blob/{b3}/thumb?max=125`). The counted cell's gain is pixels it never
+held; the attic cell's was a cold derive the first time anything looked at the
+grid, and the rung it built was evictable besides: a key no record's policy
+names is the first thing the cache's LRU takes. The poster rungs are exactly
+these four (125/500/1000/2000 — the `250` between them is the attic thumb
+door's on-demand rung, deliberately not pre-warmed, and no poster ask names
+it). Video poster
 `type=image/webp&max=1000_2` (+`ss=1` in P4) + video default, and — since
 2026-09-22 — the gallery's own rung for a video,
 `type=image/webp&max=500_2&ss=1`: a tile is not a stage (500 is the rung the
@@ -1197,7 +1213,8 @@ it runs, and what the frontend does with facts it has had all along.
   - **Real `srcset`**: `max=500_2` is an *area* bound, so the width an artifact
     comes out at depends on the source's aspect — `fit_width` mirrors
     `plan::target_dims` to get the `w` descriptors right. Candidates are
-    **only the pre-warmed sizes** (`IMAGE_LADDER = [500, 1000, 2000]`), so a
+    **only the pre-warmed sizes** (`IMAGE_LADDER = [125, 500, 1000, 2000]` —
+    the dense tile's rung first, then the gallery's), so a
     retina grid cell costs no extra build; and never with a transform in the
     query, because other sizes of another frame is not what `srcset` means.
     The detail stage's bare URL (which resolves to the image default) carries
@@ -1470,8 +1487,10 @@ dismissed. What we skip, and what would change our mind:
   That's the whole reason this lives where the probe is.
 - **`srcset` candidates have to be pre-warmed keys**, and the pre-warm has to
   contain what browsers actually pick *(P6, retuned)*. `IMAGE_LADDER` is
-  `[500, 1000, 2000]` and `INITIAL_VERSIONS` builds all three for images — the
-  tile's own 500 since 2026-09-25: the original `[500, 2000]` set made every
+  `[125, 500, 1000, 2000]` and `INITIAL_VERSIONS` builds all four for images —
+  the tile's own 500 since 2026-09-25 and the dense counted tile's 125 the
+  same day (`poster_q_box`, the field's 34–46px cells), where the original
+  `[500, 2000]` set made every
   DPR-2 grid cell pick 2000² (a 480-CSS-px cell needs ~960 device px; the 500
   rung tops out around 600w), 4× the pixels on the hottest path. Existing
   libraries converge on their next view — the page's own pre-warm

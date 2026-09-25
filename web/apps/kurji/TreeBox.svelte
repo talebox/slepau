@@ -59,9 +59,13 @@
 	// nothing at all for the rest — a request that can only 204 is litter.
 	// A mini is the smallest picture the room ever draws, so the attic's
 	// half asks for the smallest rung the door makes (`THUMB_SMALL`); the
-	// counter's half is stuck at the poster key until the pre-warmed image
-	// ladder grows a small rung of its own — offering one it doesn't have
-	// would queue a build per mini.
+	// counter's half keeps the poster key — the ladder does have a small
+	// rung now (`125_2`, what the field's counted cells ask through
+	// `media.js`'s `poster_q_box`), but a mini's side is a `1fr` track in a
+	// box of tracks and nothing here reads its real pixels, and this ask is
+	// a bare `<img src>` with no srcset to climb: a blind rung would
+	// under-sample every mini the tree draws big. Measuring a mini's own
+	// box (`Thumb`'s pattern) is what would earn it the small rung too.
 	const COUNTER_THUMBS = ["image", "video", "audio", "document"];
 	const ATTIC_THUMBS = ["image", "video"];
 	const thumb = (fact) => {

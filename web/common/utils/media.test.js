@@ -13,7 +13,10 @@ import {
 	duration_pretty,
 	fit_width,
 	kind_of,
+	poster_need,
 	poster_q,
+	poster_q_box,
+	poster_rung,
 	poster_url,
 	scrub_note,
 	sprite_interval,
@@ -78,17 +81,23 @@ test("srcset only offers artifacts that are already pre-warmed", () => {
 	const set = srcset_for(big.id, big, { type: "image/webp", max: "500_2" })
 	assert.equal(
 		set,
-		"/kurji/kurji/babab-babab?type=image/webp&max=500_2 577w, " +
-			"/kurji/kurji/babab-babab?type=image/webp&max=1000_2 1155w, " +
-			"/kurji/kurji/babab-babab?type=image/webp&max=2000_2 2309w"
+		"/kurji/kurji/babab-babab?type=image/webp&max=125_2 144w, " +
+			"/kurji/kurji/babab-babab?type=image/webp&max=500_2 577w, " +
+				"/kurji/kurji/babab-babab?type=image/webp&max=1000_2 1155w, " +
+				"/kurji/kurji/babab-babab?type=image/webp&max=2000_2 2309w"
 	)
 	// Every step is one the service pre-warms
 	IMAGE_LADDER.forEach((step) => assert.ok(set.includes(`max=${step}_2`)))
 
-	// A small source: the bigger step resolves to the same artifact, so there's
-	// nothing to choose between
+	// A small source: the steps above its own size resolve to the same
+	// artifact, so the honest choice below it is the whole ladder — the 125
+	// rung is a real build where the 500 one *is* the original webp
 	const small = raster(400, 300)
-	assert.equal(srcset_for(small.id, small, { type: "image/webp", max: "500_2" }), undefined)
+	assert.equal(
+		srcset_for(small.id, small, { type: "image/webp", max: "500_2" }),
+		"/kurji/kurji/babab-babab?type=image/webp&max=125_2 144w, " +
+			"/kurji/kurji/babab-babab?type=image/webp&max=500_2 400w"
+	)
 
 	// A transform changes *which* picture this is; other sizes are other frames
 	assert.equal(
@@ -120,6 +129,49 @@ test("sprite geometry agrees with the sheet the server builds", () => {
 	assert.deepEqual(tile_at(999, 1000), { index: 99, col: 9, row: 9 })
 	assert.deepEqual(tile_at(5000, 1000), { index: 99, col: 9, row: 9 })
 	assert.deepEqual(tile_at(-5, 1000), { index: 0, col: 0, row: 0 })
+})
+
+test("a dense cell's poster asks the rung its own box lands on", () => {
+	// The field's own cells (`Field.svelte`'s `cell_px`): 34–46px, so ≈68–92
+	// device pixels at the retina density — the policy's bottom rung, where
+	// the tile used to ask `POSTER_Q`'s 500²
+	for (const px of [34, 40, 46]) {
+		assert.equal(poster_need(px, px), px * 2)
+		assert.equal(poster_rung(px, px), 125, `${px}px cell`)
+	}
+	// Density is clamped at 2, the same clamp the thumb door makes: a DPR-3
+	// phone asks what a retina one asks, and an unmeasured box is a cell
+	assert.equal(poster_rung(46, 46, 3), poster_rung(46, 46, 2))
+	assert.equal(poster_rung(0, 0, 0), 125)
+
+	// The key: a dense box names the rung it lands on …
+	const pic = raster(4000, 3000)
+	assert.equal(poster_q_box(pic, 46, 46), "type=image/webp&max=125_2")
+	assert.equal(poster_q_box(pic, 34, 46, 3), "type=image/webp&max=125_2")
+	// … and a box past the bottom rung keeps the gallery's own key — the
+	// browse flow's rows ask `poster_q` today, and the poster rungs have no
+	// `250` for a mid-size box to land on rather than a soft `125_2`
+	assert.equal(poster_q_box(pic, 112, 112), POSTER_Q, "a rail-cell-sized box")
+	assert.equal(poster_q_box(pic, 170, 170), POSTER_Q, "a phone row")
+	assert.equal(poster_q_box(pic, 270, 270), POSTER_Q, "the desktop row")
+	// … and a video's or an unmeasurable record's own key whatever the box
+	const clip = media({
+		type: "video/mp4",
+		probe: { kind: "video", width: 1920, height: 1080, duration: 30 },
+	})
+	assert.equal(poster_q_box(clip, 46, 46), VIDEO_POSTER_Q, "video untouched")
+	assert.equal(poster_q_box({ id: "babab-babab" }, 46, 46), VIDEO_POSTER_Q)
+
+	// A small ask still gets the climb: the first candidate *is* the ask, and
+	// the honest steps above it are the pre-warmed ones
+	const set = srcset_for(pic.id, pic, { type: "image/webp", max: "125_2" })
+	assert.ok(set.startsWith("/kurji/kurji/babab-babab?type=image/webp&max=125_2 144w, "))
+	assert.ok(set.endsWith("max=2000_2 2309w"))
+
+	// The client's rungs are the planner's own (`plan::DIM_LADDER`): a subset,
+	// never a second ladder
+	const planner = [125, 250, 500, 1000, 2000, 4000]
+	IMAGE_LADDER.forEach((r) => assert.ok(planner.includes(r)))
 })
 
 test("poster_q asks each kind for a key the box pre-warms", () => {

@@ -2870,6 +2870,59 @@ mod test {
 		assert!(after.by_owner["anna"].contains(&3u64.into()));
 	}
 
+	/// **Silence withholds at boot too** — the seal lane's doctrine
+	/// (`common::init::backup`'s `live_floor_with`, pinned by its
+	/// `a_member_with_no_live_floor_keeps_its_facts`), applied to kurji's own
+	/// boot trim. A box with a record in force gets an **empty** floor: a peer
+	/// that is off — or simply not yet heard from, which is how a boot sweep
+	/// always starts — may still be owed every fact behind this box's
+	/// checkpoint, and the union lane has no other road to them
+	/// (`db::union`; `docs/replication.md`, "Author marks").
+	///
+	/// [`DB::trim_oplog_at`] is the federation-of-zero road (`None`, the
+	/// checkpoint gate alone); the boot's [`DB::trim_oplog`] asks
+	/// [`DB::boot_floor_with`] for the member half. What this cannot drive
+	/// in-process is the plane itself: `common::node::doc()` reads a
+	/// process-global `Plane` (`OnceLock`), one per process and not per test,
+	/// so the wiring into `node::doc()` is read, not exercised — the floor
+	/// argument it hands the gate is what is pinned here.
+	#[test]
+	fn a_members_boot_trim_withholds_every_author() {
+		test_env::init();
+		let dir = tmp("boot_trim_withholds");
+		let mut db = DB::default();
+		adopt(&mut db, spine_at(&dir));
+		db.add(test_media(1, &vec![1u8, 2]), "anna".into());
+		db.add(test_media(2, &vec![3u8, 4]), "bob".into());
+		let spine = db.spine().unwrap();
+
+		// The same shape the seal lane's trim runs in: a base covers the
+		// folded prefix, so the gate *could* drop everything the window is
+		// past — the floor is the only thing that stops it.
+		let base = spine.fold();
+		let cut = spine.oplog_end();
+		spine.install_base(cut, &base).unwrap();
+
+		// A box with a record in force: the boot floor is the empty one, and
+		// no entry may go however old it is.
+		let doc =
+			common::federation::Doc::bootstrap_at("north", [1u8; 32], "household", vec![]);
+		let floor = DB::boot_floor_with(Some(&doc));
+		assert!(
+			floor.as_ref().is_some_and(Marks::is_empty),
+			"a member box's floor is empty, not absent — silence withholds"
+		);
+		db.trim_oplog_floor(u64::MAX, floor);
+		assert_eq!(spine.held().len(), 2, "nothing went");
+
+		// No record in force is the federation-of-zero answer: `None`, the
+		// checkpoint gate alone — the folded prefix goes, as
+		// [`DB::trim_oplog_at`] drives it.
+		assert!(DB::boot_floor_with(None).is_none());
+		db.trim_oplog_floor(u64::MAX, None);
+		assert!(spine.held().is_empty(), "a federation of zero may trim");
+	}
+
 	/// The attic's `list` door pages with `readdir_after(parent, cursor)` —
 	/// one range scan per page. The transplant must not bend that: a wide
 	/// directory written through the spine and read back from disk pages to

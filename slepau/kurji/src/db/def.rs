@@ -11,7 +11,7 @@ use common::{
 };
 use kurji::{CACHE_FOLDER, MEDIA_FOLDER, MEDIA_HISTORY_WINDOW_SECS};
 use log::info;
-use pool::Pool;
+use pool::{Pool, head::Marks};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -2716,29 +2716,64 @@ impl DB {
 	///
 	/// The window is a time, the gate is a seq, so the boundary comes from
 	/// [`common::spine::Spine::oplog_keep_from`]; the drop itself goes
-	/// through the one trim gate (`Spine::oplog_trim_marks`). Kurji is not
-	/// on the wire yet, so there is no live floor to consult and `None` (no
-	/// peers) applies — the checkpoint gate alone. When kurji grows a fact
-	/// lane, this becomes the same `live_floor` the seal lane passes.
+	/// through the one trim gate (`Spine::oplog_trim_marks`). But the gate's
+	/// other half is the **live floor** — the oldest fact every live peer's
+	/// seal still covers (`docs/replication.md`, "Author marks";
+	/// `docs/persistence.md`, "Checkpoints, deltas, trim") — and this call is
+	/// the boot sweep. Kurji is on the wire: its facts face is registered
+	/// unconditionally ([`common::node::Plane::register_intake`], from
+	/// `serve::build`) and [`super::union`] adopts what arrives, so a peer that
+	/// is off, behind, or simply not yet published — the plane's liveness is
+	/// fresh at boot — would read as "nobody needs these facts" at exactly
+	/// the moment it is owed them. Common's member doctrine is **silence
+	/// withholds**: `common::init::backup`'s `live_floor_with` answers an
+	/// **empty** floor — drop nothing — for a member box whose liveness can't
+	/// be proven, and the seal lane hands that to its own checkpoint trim
+	/// (`spine_backup_service`'s `sealer.set_floor(live_floor(…))`).
+	///
+	/// **This boot trim withholds the same way.** A box with a record in
+	/// force gets [`DB::boot_floor_with`]'s empty floor: the gate drops
+	/// nothing and names every author it kept, and the seal lane's own
+	/// checkpoint trim — which does read the live floor — is where a member
+	/// box's log is bounded. Only a box with **no record in force** (a
+	/// federation of zero, where `live_floor_with` itself answers `None`) may
+	/// let the checkpoint gate alone apply. Deliberately the conservative
+	/// half of that doctrine: nothing here tries to raise the floor toward a
+	/// provable one, so a peer's un-adopted facts can never be dropped for
+	/// good (`docs/family_services.md`, kurji).
 	///
 	/// **A drop needs a base** — the checkpoint's fold, which the seal lane
 	/// installs now that kurji's schema answers [`common::spine::Fold::fold_over`]
 	/// (`db::fold`, its ordering witness). Without one the gate withholds
 	/// every fact: a visible disk cost, never silent loss.
 	pub fn trim_oplog(&self) {
-		self.trim_oplog_at(get_secs().saturating_sub(*kurji::MEDIA_HISTORY_WINDOW_SECS));
+		let cutoff = get_secs().saturating_sub(*kurji::MEDIA_HISTORY_WINDOW_SECS);
+		self.trim_oplog_floor(cutoff, DB::boot_floor_with(common::node::doc().as_deref()));
 	}
 
-	/// **The window entered at its boundary.** [`DB::trim_oplog`] is the
-	/// boot's 90-day rule; a test cannot age a log that far, so this is the
-	/// same road with the boundary in hand — and it is the boundary the
-	/// window *is* once every entry is older than it
-	/// ([`common::spine::Spine::oplog_keep_from`] answers the log's end
-	/// then). Nothing else differs: the gate, the base that makes a drop
-	/// safe, and the marks that survive it are all [`DB::trim_oplog`]'s.
-	pub(crate) fn trim_oplog_at(&self, cutoff: u64) {
+	/// **The window entered at its boundary, with no floor — the tests'
+	/// road.** [`DB::trim_oplog`] is the boot's 90-day rule; a test cannot age
+	/// a log that far, so this is the same road with the boundary in hand —
+	/// and it is the boundary the window *is* once every entry is older than
+	/// it ([`common::spine::Spine::oplog_keep_from`] answers the log's end
+	/// then). The floor is `None` here — the federation-of-zero road, where
+	/// the checkpoint gate alone applies — so a test drives the gate itself;
+	/// the boot's member half goes through [`DB::trim_oplog_floor`] with
+	/// [`DB::boot_floor_with`]'s floor. Nothing else differs: the gate and the
+	/// base that makes a drop safe are all [`DB::trim_oplog`]'s. `#[cfg(test)]`
+	/// because that is the only caller left: production reaches the same walk
+	/// through [`DB::trim_oplog`].
+	#[cfg(test)]
+	pub(crate) fn trim_oplog_at(&self, cutoff: u64) { self.trim_oplog_floor(cutoff, None); }
+
+	/// The one place the trim gate is called, with the floor handed in: the
+	/// boot's `None`-or-withholding floor and the tests' own go through the
+	/// same walk. A withheld author is not an error — the seal lane logs the
+	/// same lines (`common::spine::seal::Sealer::trim`) — so this stays an
+	/// `info!` and the facts stay.
+	pub(crate) fn trim_oplog_floor(&self, cutoff: u64, floor: Option<Marks>) {
 		if let Some(spine) = &self.spine {
-			let trimmed = spine.oplog_trim_marks(spine.oplog_keep_from(cutoff), None);
+			let trimmed = spine.oplog_trim_marks(spine.oplog_keep_from(cutoff), floor.as_ref());
 			if trimmed.dropped > 0 {
 				info!(
 					"Trimmed {} op-log entries past the history window.",
@@ -2746,6 +2781,18 @@ impl DB {
 				);
 			}
 		}
+	}
+
+	/// [`DB::trim_oplog`]'s floor, with the record in force handed in —
+	/// `common::init::backup`'s `live_floor_with` member half, stated where a
+	/// test can pin it without a plane. A record in force is a member box
+	/// whose peers may still be owed every fact behind this box's checkpoint,
+	/// and at boot the liveness that would prove otherwise is not in yet:
+	/// silence withholds, so the floor is **empty** and the gate drops
+	/// nothing. No record in force is a federation of zero, whose floor is
+	/// `None` by the same doctrine — there the checkpoint gate alone applies.
+	pub(crate) fn boot_floor_with(doc: Option<&common::federation::Doc>) -> Option<Marks> {
+		doc.is_some().then(Marks::default)
 	}
 
 	/// **The names the fold drops, restated as the person's own** — the

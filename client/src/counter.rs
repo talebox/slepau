@@ -101,6 +101,21 @@ pub struct Record {
 	/// what a renderer asks either way.
 	#[serde(default)]
 	pub kind: Option<String>,
+	/// Where this record lives, one `hosts/<machine>/<folder>/…/<leaf>`
+	/// slash path per place — several when the same bytes sit on several
+	/// machines or in several folders.
+	///
+	/// **A view's paged rows only, and a `tree` layout only**
+	/// (`slepau/kurji/src/socket.rs`'s `get_view_paged`, item 5): the door
+	/// fills them off `DB::place_facts_of`, the very source the snapshot's
+	/// `facts/places` door answers from, so the mount's tree and the web's
+	/// cannot disagree about where a thing is — and a flat grid pays
+	/// nothing for a question it doesn't ask. Sparse exactly like a places
+	/// row: a record no tree names carries no key at all, which reads here
+	/// as empty — a loose cell, never an empty lie. An older door's row
+	/// simply has none, and the same tolerance holds.
+	#[serde(default)]
+	pub paths: Vec<String>,
 }
 
 /// The eight words a kind comes in (`docs/kurji.md`, item 4) — decided in
@@ -257,11 +272,17 @@ pub enum Shape {
 	ByKind,
 	/// `group-by-<label>` — the label named, not the word "label".
 	GroupBy(String),
-	/// A shape this renderer can't draw — one a newer Talebox knows, and
-	/// `tree` (`slepau/kurji/src/db/views.rs`'s `Shape::Tree`) until the
-	/// mount grows a renderer for it. **Degrades to [`Shape::Flat`]**, the
-	/// server's own rule: a layout is a render, so a view never vanishes
-	/// — and never takes the whole list with it — over one.
+	/// *Where these things live* (item 5) — a box per folder, boxes
+	/// inside boxes, one box for the same folder name on several
+	/// machines, loose cells for what's in no folder. The mount renders
+	/// it as real directories (`dacru/src/kurji.rs`); the web draws it
+	/// (`web/apps/kurji/tree.js`), off the same `paths` and the same
+	/// rules. Same membership, same fence, both renderers.
+	Tree,
+	/// A shape this renderer can't draw — one a newer Talebox knows.
+	/// **Degrades to [`Shape::Flat`]**, the server's own rule: a layout
+	/// is a render, so a view never vanishes — and never takes the whole
+	/// list with it — over one.
 	Unknown,
 }
 
@@ -290,6 +311,7 @@ impl<'de> Deserialize<'de> for Shape {
 				"by-date" => Shape::ByDate,
 				"by-person" => Shape::ByPerson,
 				"by-kind" => Shape::ByKind,
+				"tree" => Shape::Tree,
 				_ => Shape::Unknown,
 			},
 			ShapeWire::Group { group_by } => Shape::GroupBy(group_by),
@@ -953,7 +975,9 @@ mod tests {
 
 	/// A shape this build can't draw is a shape, not a broken view: the
 	/// server's own tolerance, mirrored (`db/views.rs`'s `ShapeWire`).
-	/// `tree` lives here until the mount grows a renderer for it.
+	/// `tree` is a shape this build *does* draw now (the mount renders it
+	/// as directories, `dacru/src/kurji.rs`) — so it reads as itself, and
+	/// the catch-all keeps its work for the words nobody knows.
 	#[test]
 	fn a_shape_this_build_cant_draw_still_reads() {
 		let shape = |s: &str| -> Shape {
@@ -964,7 +988,7 @@ mod tests {
 			.layout
 			.shape
 		};
-		assert_eq!(shape(r#""tree""#), Shape::Unknown);
+		assert_eq!(shape(r#""tree""#), Shape::Tree);
 		assert_eq!(shape(r#""unknown""#), Shape::Unknown);
 		assert_eq!(shape(r#""by-hologram""#), Shape::Unknown);
 		// Not a word at all, and the tagged object nobody knows
@@ -979,6 +1003,36 @@ mod tests {
 			shape(r#"{"group-by":"trip"}"#),
 			Shape::GroupBy("trip".into())
 		);
+	}
+
+	/// Stage 1 of item 5's mount half: a view's paged row may carry the
+	/// places `facts/places` names, and one that doesn't — an older door,
+	/// a flat layout, a record no tree names — reads as no place at all.
+	#[test]
+	fn a_row_carries_its_places_when_the_door_sends_them() {
+		let r: Record = serde_json::from_str(
+			r#"{"id":"babab_dabab","name":"a.bin","meta":{"size":3},
+			    "created":9,"paths":["hosts/desktop/Downloads/a.bin",
+			    "hosts/laptop/Documents/copy.bin"]}"#,
+		)
+		.unwrap();
+		assert_eq!(r.paths, [
+			"hosts/desktop/Downloads/a.bin",
+			"hosts/laptop/Documents/copy.bin"
+		]);
+
+		// An older door's row simply has none — and empty means no place,
+		// never a failure to parse.
+		let r: Record = serde_json::from_str(
+			r#"{"id":"babab_dabab","meta":{"size":3,"type":""},"created":9}"#,
+		)
+		.unwrap();
+		assert!(r.paths.is_empty());
+		let r: Record = serde_json::from_str(
+			r#"{"id":"babab_dabab","paths":[],"meta":{"size":3},"created":9}"#,
+		)
+		.unwrap();
+		assert!(r.paths.is_empty(), "an empty list is the same answer");
 	}
 
 	/// One view nobody can read is one view missing — never the list, and
@@ -1001,9 +1055,9 @@ mod tests {
 			"the two readable ones stand; the layout-less and the \
 			 unknown-name-scheme ones are dropped, not the list"
 		);
-		// The tree one reads whole — its shape is just one this build
-		// draws flat
-		assert_eq!(views[1].layout.shape, Shape::Unknown);
+		// The tree one reads whole too — a shape this build *does* draw,
+		// as real directories at the mount
+		assert_eq!(views[1].layout.shape, Shape::Tree);
 		assert_eq!(views[1].layout.name, NameScheme::Given);
 		// An answer that isn't a list at all is still an error
 		assert!(read_views("{\"id\":\"babab_dabab\"}").is_err());

@@ -22,7 +22,7 @@ use crate::{
 		DB, INITIAL_VERSIONS, Media, MediaId,
 		version::{VersionPath, VersionReference},
 		view::{Cursor, CursorQuery, KindFacet, MediaVec, SortType},
-		views::{self, Order, View, ViewId},
+		views::{self, Order, Shape, View, ViewId},
 	},
 	serve::socket_opts,
 };
@@ -624,7 +624,11 @@ fn dispatch(
 	//   several per record when the same bytes sit on several machines
 	//   (item 5's tree layout, `DB::places_of`). Only when the query asks:
 	//   the answer costs one lookup per record in the tree's blob index
-	//   and a flat grid wants none of it.
+	//   and a flat grid wants none of it. A `tree` layout's rows also
+	//   carry the same readings **on the row** (`paths`), because the
+	//   mount walks a page per ask and has no `Map<id, …>` to hand a
+	//   renderer: the snapshot's `facts/places` vocabulary, filled from
+	//   the same `place_facts_of`, so the two renderers cannot disagree.
 	// - `order` and, when it fell back, `reason` — what the page is
 	//   *actually* sorted in. A `closest` that couldn't reach the
 	//   librarian is newest and says so, with the reason attached;
@@ -667,15 +671,31 @@ fn dispatch(
 		// asked: one point lookup per record in the tree's own
 		// `blob → entry` index, never a walk of the tree (wave 0a gave it
 		// that index; `DB::places_of` used to invert the whole thing per
-		// call).
-		let places = query.places.then(|| db.rlock().places_of(user, &warm));
+		// call). A `tree` layout asks implicitly — that is the render
+		// that needs it — and the reading lands on each row as `paths`,
+		// the snapshot's own vocabulary (`facts/places`' rows, off the
+		// same `place_facts_of`), sparse for exactly the records no tree
+		// names: a loose cell, never an empty lie.
+		let asked = query.places;
+		let tree = matches!(view.layout.shape, Shape::Tree);
+		let places = (asked || tree).then(|| db.rlock().places_of(user, &warm));
+		let data: Vec<serde_json::Value> = data
+			.into_iter()
+			.map(|m| {
+				let mut row = json!(m);
+				if tree && let Some(paths) = places.as_ref().and_then(|p| p.get(&m.id)) {
+					row["paths"] = json!(paths);
+				}
+				row
+			})
+			.collect();
 		let mut answer = json!({
 			"query": query,
 			"data": data,
 			"complete": true,
 			"order": String::from(ordered),
 		});
-		if let Some(places) = places {
+		if asked && let Some(places) = places {
 			answer["places"] = json!(places);
 		}
 		// A fallback with no reason is a fallback nobody can act on: the
@@ -1807,6 +1827,144 @@ mod tests {
 		assert!(
 			places.get("dabab_zajob").is_none() && places.as_object().unwrap().len() == 2,
 			"a record no tree names is absent — a loose cell, never an empty lie"
+		);
+	}
+
+	/// **Item 5's mount half: a `tree` layout's paged rows carry where they
+	/// live.** The web reads places from the snapshot's own door
+	/// (`GET /kurji/facts/places`); the mount walks one view's page at a
+	/// time and has no second door to dial, so the same readings ride each
+	/// row as `paths` — filled off the same `DB::place_facts_of` the
+	/// places door answers from. Asserted *against* the places door's own
+	/// rows, so the two renderers cannot disagree.
+	#[test]
+	fn a_tree_views_rows_carry_the_places_the_places_door_names() {
+		let db = test_db();
+		let travelling = add_blobbed(&db, 1, "a.bin", "john");
+		let home = add_blobbed(&db, 2, "b.bin", "john");
+		add_blobbed(&db, 3, "loose.bin", "john"); // no tree names it
+		let b3 = |id: MediaId| db.rlock().get(id).unwrap().rlock().meta.b3().unwrap();
+		for (machine, dir, name, id) in [
+			("laptop", "Downloads", "a.bin", travelling),
+			("desktop", "Downloads", "a.bin", travelling),
+			("laptop", "Documents", "copy.bin", travelling),
+			("laptop", "Documents", "b.bin", home),
+		] {
+			// The blob first, out of the write statement's way (see the
+			// places test above: `RwLock` is not reentrant).
+			let blob = Some(b3(id));
+			let parent = db
+				.wlock()
+				.tree_mut()
+				.ensure_path(
+					crate::db::tree::Tree::root(),
+					["hosts", machine, dir],
+					"john",
+				)
+				.unwrap();
+			db.wlock()
+				.tree_mut()
+				.upsert(
+					parent,
+					name,
+					crate::db::tree::Stat {
+						kind: crate::db::tree::EntryKind::File,
+						blob,
+						size: 1,
+						mtime: 1,
+					},
+					"john",
+				)
+				.unwrap();
+		}
+		let tree = db.wlock().create_view(
+			"john".into(),
+			"library".into(),
+			Membership::default(),
+			Layout {
+				shape: Shape::Tree,
+				name: NameScheme::Given,
+			},
+			Order::default(),
+		);
+		let flat = db.wlock().create_view(
+			"john".into(),
+			"flat".into(),
+			Membership::default(),
+			flat_layout(),
+			Order::default(),
+		);
+		let page = |view: &View, places: bool| {
+			let r = dispatch(
+				SocketMessage {
+					resource: format!("views/{}/paged", view.id.to_quint()),
+					value: Some(
+						serde_json::to_string(&CursorQuery {
+							limit: 50,
+							places,
+							..Default::default()
+						})
+						.unwrap(),
+					),
+					..Default::default()
+				},
+				&db,
+				"john",
+			)
+			.unwrap()
+			.unwrap();
+			value_json(&r)
+		};
+		let row = |v: &Value, id: MediaId| -> Value {
+			v["data"]
+				.as_array()
+				.unwrap()
+				.iter()
+				.find(|row| row["id"] == json!(id.to_quint()))
+				.unwrap_or_else(|| panic!("{id:?} is not on the page"))
+				.clone()
+		};
+
+		// The tree layout's rows carry the readings without being asked:
+		// that is the render that needs them.
+		let v = page(&tree, false);
+		assert_eq!(
+			row(&v, travelling)["paths"],
+			json!([
+				"hosts/desktop/Downloads/a.bin",
+				"hosts/laptop/Documents/copy.bin",
+				"hosts/laptop/Downloads/a.bin",
+			]),
+			"three places, one record, smallest first"
+		);
+		assert_eq!(
+			row(&v, home)["paths"],
+			json!(["hosts/laptop/Documents/b.bin"])
+		);
+		assert!(
+			row(&v, MediaId::from(3)).get("paths").is_none(),
+			"a record no tree names is sparse on the row — a loose cell, never []"
+		);
+
+		// The same ids, the same paths the places door names — one source,
+		// two doors, no room to disagree.
+		let door = db.rlock().facts_places_page("john", None, 50);
+		for row_of in &door.rows {
+			assert_eq!(
+				row(&v, row_of.id)["paths"],
+				json!(row_of.paths),
+				"the row and the places door must say the same thing"
+			);
+		}
+
+		// A layout that doesn't draw places pays nothing and says nothing,
+		// even when the query asks for the page's map — the map and the
+		// rows are different answers to different questions.
+		let v = page(&flat, true);
+		assert!(v.get("places").is_some());
+		assert!(
+			row(&v, travelling).get("paths").is_none(),
+			"paths are a tree layout's own vocabulary"
 		);
 	}
 

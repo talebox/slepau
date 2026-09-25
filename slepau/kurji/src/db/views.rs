@@ -823,10 +823,8 @@ impl Clock {
 			Self::Unknown(_) => None,
 		}
 	}
-
-	/// The three, in the order a person meets them.
-	pub const ALL: [Clock; 3] = [Clock::Taken, Clock::Created, Clock::Mtime];
 }
+
 impl From<String> for Clock {
 	fn from(s: String) -> Self {
 		match s.as_str() {

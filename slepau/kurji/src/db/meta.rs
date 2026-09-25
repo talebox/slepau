@@ -15,7 +15,6 @@ use super::probe::Probe;
 /// probe/convert paths take a transient look ([`Exif::transient_from_path`]).
 pub const EXIF_RETAIN_MAX: usize = 1 << 20;
 
-// type my_engine = base64::engine::general_purpose;
 #[derive(Default, Serialize, Deserialize, Clone, Debug)]
 pub struct Exif(String);
 impl Exif {

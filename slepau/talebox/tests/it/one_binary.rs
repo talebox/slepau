@@ -451,28 +451,22 @@ fn a_notes_image_survives_the_gallery_and_collects_when_the_note_lets_go() {
 		cookie,
 	);
 	assert_eq!(status, 200, "{text}");
+	// Wait on the bytes themselves: `/refs` used to tell an
+	// unowned-but-live record (`AuthError`) from a collected one
+	// (`NotFound`), but that two-answer shape was closed on purpose
+	// (`a8b7e17b`, "a backlinks miss is one answer") — a non-owner gets
+	// one refusal whether or not the id exists, so the door can no longer
+	// say "collected" for the owner who just let go. The bytes are what
+	// this test asserts, and only a collected record's own delete releases
+	// them.
 	let deadline = Instant::now() + Duration::from_secs(30);
-	loop {
-		// While the record lives (unowned, claimed) this reads `AuthError`;
-		// once collected, `NotFound`. Both arrive as 403 — `DbError` renders
-		// every refusal that way — so the body is the distinguisher.
-		let (status, text) = node::request(
-			node.ports.kurji,
-			"GET",
-			&format!("/{media_id}/refs"),
-			None,
-			cookie,
-		);
-		if status == 404 || text.contains("NotFound") {
-			break;
-		}
+	while blob.exists() {
 		assert!(
 			Instant::now() < deadline,
-			"the orphaned record never collected ({status}): {text}"
+			"the orphaned record's bytes never collected"
 		);
 		std::thread::sleep(Duration::from_millis(250));
 	}
-	assert!(!blob.exists(), "the bytes collected with the record");
 }
 
 #[test]

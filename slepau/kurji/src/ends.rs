@@ -780,6 +780,23 @@ fn accel_uri_with(prefix: &str, path: &std::path::Path) -> Option<String> {
 	Some(format!("{prefix}{rel}"))
 }
 
+/// The doors are for people, not for the logged-out world; `what` is the
+/// door's own verb phrase — "browse your files" on the tree reads,
+/// "organize your files" on its writes, "ingest" on the uploads — so the
+/// sentence stays each door's, word for word.
+pub(crate) fn logged_in(
+	user_claims: &UserClaims,
+	what: &str,
+) -> Result<(), (StatusCode, String)> {
+	if user_claims.user == "public" {
+		return Err((
+			StatusCode::FORBIDDEN,
+			format!("You need to be logged in to {what}."),
+		));
+	}
+	Ok(())
+}
+
 /// A build we predict will take a while: queued, with an honest "come back in N".
 ///
 /// `202` and not `503`: the request is fine, the answer just isn't ready. The

@@ -14,8 +14,9 @@
 use auth::UserClaims;
 use axum::{
 	Extension, Json,
-	extract::{Path, Query, State},
+	extract::{Path, Query, Request, State},
 	http::{HeaderMap, StatusCode},
+	middleware::Next,
 	response::{IntoResponse, Response},
 };
 use common::{
@@ -40,16 +41,21 @@ fn refuse(status: StatusCode, msg: impl Into<String>) -> Response {
 }
 
 /// Every door here needs a login — a view is one person's, and `public`
-/// has none.
-fn login_required(user: &UserClaims) -> Option<Response> {
-	if user.user == "public" {
-		Some(refuse(
+/// has none. Mounted once on the view routes ([`crate::serve::view_routes`])
+/// as a middleware: no handler carries it, so the refusal is said once
+/// and no door can forget it.
+pub async fn login_required(req: Request, next: Next) -> Response {
+	if req
+		.extensions()
+		.get::<UserClaims>()
+		.is_some_and(|c| c.user == "public")
+	{
+		return refuse(
 			StatusCode::UNAUTHORIZED,
 			"You need to be logged in to see your views.",
-		))
-	} else {
-		None
+		);
 	}
+	next.run(req).await
 }
 
 fn not_found(e: String) -> Response { refuse(StatusCode::NOT_FOUND, e) }
@@ -69,9 +75,6 @@ pub async fn views_list(
 	State(db): State<LockedAtomic<DB>>,
 	Extension(user): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, Response> {
-	if let Some(r) = login_required(&user) {
-		return Err(r);
-	}
 	let listed = db.rlock().views_of_read(&user.user);
 	Ok(Json(match listed {
 		Some(views) => views,
@@ -150,9 +153,6 @@ pub async fn views_get(
 	headers: HeaderMap,
 	Query(query): Query<ViewGetQuery>,
 ) -> Result<impl IntoResponse, Response> {
-	if let Some(r) = login_required(&user) {
-		return Err(r);
-	}
 	// The view first, under a lock that is dropped before lanli is asked
 	// anything: the meaning half is resolved over the network, and no DB
 	// lock may be held across that (the blind hunt's first red).
@@ -236,9 +236,6 @@ pub async fn views_post(
 	Extension(user): Extension<UserClaims>,
 	Json(body): Json<ViewCreate>,
 ) -> Result<impl IntoResponse, Response> {
-	if let Some(r) = login_required(&user) {
-		return Err(r);
-	}
 	let name = clean_name(&body.name)?;
 	let view = {
 		let mut db = db.wlock();
@@ -308,9 +305,6 @@ pub async fn views_patch(
 	Extension(user): Extension<UserClaims>,
 	Json(body): Json<ViewEdit>,
 ) -> Result<impl IntoResponse, Response> {
-	if let Some(r) = login_required(&user) {
-		return Err(r);
-	}
 	let name = match body.name {
 		Some(n) => Some(clean_name(&n)?),
 		None => None,
@@ -362,9 +356,6 @@ pub async fn views_delete(
 	State(tx_resource): State<ResourceSender>,
 	Extension(user): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, Response> {
-	if let Some(r) = login_required(&user) {
-		return Err(r);
-	}
 	db.wlock().delete_view(id, &user.user).map_err(|why| {
 		if why == HOME_VIEW_STAYS {
 			refuse(StatusCode::CONFLICT, why)
@@ -459,9 +450,6 @@ pub async fn views_fence(
 	headers: HeaderMap,
 	Json(body): Json<FenceBody>,
 ) -> Result<impl IntoResponse, Response> {
-	if let Some(r) = login_required(&user) {
-		return Err(r);
-	}
 	let pen = Lanli(auth_cookie(&headers).unwrap_or_default());
 	fence_flow(db, tx_resource, &user.user, id, body, &pen)
 		.await
@@ -715,9 +703,6 @@ pub async fn views_edge(
 	Extension(user): Extension<UserClaims>,
 	headers: HeaderMap,
 ) -> Result<impl IntoResponse, Response> {
-	if let Some(r) = login_required(&user) {
-		return Err(r);
-	}
 	let view = db
 		.rlock()
 		.get_view(id, &user.user)
@@ -761,9 +746,6 @@ pub async fn facts_mine(
 	State(db): State<LockedAtomic<DB>>,
 	Extension(user): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, Response> {
-	if let Some(r) = login_required(&user) {
-		return Err(r);
-	}
 	let limit = query.limit.unwrap_or(MAX_PAGE);
 	Ok(Json(db.rlock().facts_mine_page(
 		&user.user,
@@ -790,9 +772,6 @@ pub async fn ingest_runs(
 	State(db): State<LockedAtomic<DB>>,
 	Extension(user): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, Response> {
-	if let Some(r) = login_required(&user) {
-		return Err(r);
-	}
 	Ok(Json(db.rlock().runs_page(&user.user)))
 }
 
@@ -810,9 +789,6 @@ pub async fn facts_places(
 	State(db): State<LockedAtomic<DB>>,
 	Extension(user): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, Response> {
-	if let Some(r) = login_required(&user) {
-		return Err(r);
-	}
 	let limit = query.limit.unwrap_or(MAX_PAGE);
 	Ok(Json(db.rlock().facts_places_page(
 		&user.user,
@@ -825,9 +801,15 @@ pub async fn facts_places(
 mod tests {
 	use std::sync::{Arc, RwLock};
 
-	use axum::body::to_bytes;
+	use axum::{
+		Router,
+		body::{Body, to_bytes},
+		middleware::from_fn,
+		routing::get,
+	};
 	use common::utils::MutexRecover;
 	use serde_json::{Value, json};
+	use tower::ServiceExt;
 
 	use super::*;
 	use crate::db::views::{Filter, NameScheme, Shape};
@@ -840,6 +822,25 @@ mod tests {
 	}
 
 	fn test_db() -> LockedAtomic<DB> { Arc::new(RwLock::new(DB::default())) }
+
+	/// The gate the view routes mount ([`crate::serve::view_routes`]): an
+	/// ask from `public` — the claims `authenticate` leaves behind — is
+	/// refused by the layer, before any handler runs. The door's own
+	/// refusal, said once, at the router.
+	async fn gate_refuses(
+		uri: &str,
+		route: Router<LockedAtomic<DB>>,
+		db: LockedAtomic<DB>,
+	) -> Response {
+		let mut req = Request::builder().uri(uri).body(Body::empty()).unwrap();
+		req.extensions_mut().insert(user("public"));
+		route
+			.with_state(db)
+			.layer(from_fn(login_required))
+			.oneshot(req)
+			.await
+			.unwrap()
+	}
 
 	async fn body_json(r: Response) -> Value {
 		let bytes = to_bytes(r.into_body(), usize::MAX).await.unwrap();
@@ -889,11 +890,11 @@ mod tests {
 			home[0]["membership"]
 		);
 
-		let err = views_list(State(db), Extension(user("public")))
-			.await
-			.map(IntoResponse::into_response)
-			.unwrap_err();
-		assert_eq!(err.status(), StatusCode::UNAUTHORIZED);
+		// The gate is the router's now ([`crate::serve::view_routes`]): a
+		// `public` ask is refused before the listing runs.
+		let refused =
+			gate_refuses("/views", Router::new().route("/views", get(views_list)), db).await;
+		assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
 	}
 
 	/// …and a person whose *first* act is building a view of their own
@@ -2234,15 +2235,15 @@ mod tests {
 		assert_eq!(rows[0]["id"], json!(MediaId::from(3u64).to_quint()));
 
 		// …and the logged-out see nothing at all.
-		let err = facts_mine(
-			Query(FactsMineQuery::default()),
-			State(db),
-			Extension(user("public")),
+		// The gate is the router's now ([`crate::serve::view_routes`]): a
+		// `public` ask is refused before the door runs.
+		let refused = gate_refuses(
+			"/facts/mine",
+			Router::new().route("/facts/mine", get(facts_mine)),
+			db,
 		)
-		.await
-		.map(IntoResponse::into_response)
-		.unwrap_err();
-		assert_eq!(err.status(), StatusCode::UNAUTHORIZED);
+		.await;
+		assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
 	}
 
 	/// `GET /ingest/runs`: the runs door (`docs/ingest_status.md` §6) — the
@@ -2292,11 +2293,15 @@ mod tests {
 		assert!(bobs["now"].as_u64().unwrap() > 0);
 
 		// …and the logged-out see nothing at all
-		let err = ingest_runs(State(db), Extension(user("public")))
-			.await
-			.map(IntoResponse::into_response)
-			.unwrap_err();
-		assert_eq!(err.status(), StatusCode::UNAUTHORIZED);
+		// The gate is the router's now ([`crate::serve::view_routes`]): a
+		// `public` ask is refused before the door runs.
+		let refused = gate_refuses(
+			"/ingest/runs",
+			Router::new().route("/ingest/runs", get(ingest_runs)),
+			db,
+		)
+		.await;
+		assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
 	}
 
 	/// A run's bytes cross first and its paths last, so mid-ingest a record

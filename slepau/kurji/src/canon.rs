@@ -46,23 +46,15 @@ use common::{
 use hyper::StatusCode;
 use serde::{Deserialize, Serialize};
 
-use crate::db::{
-	DB, blobs as store,
-	meta::BlobHash,
-	oplog::{Op, OpEntry},
-	tree::{EntryId, EntryKind, Stat, Tree},
+use crate::{
+	db::{
+		DB, blobs as store,
+		meta::BlobHash,
+		oplog::{Op, OpEntry},
+		tree::{EntryId, EntryKind, Stat, Tree},
+	},
+	ends::logged_in,
 };
-
-/// The write doors are for people, not for the logged-out world.
-fn logged_in(user_claims: &UserClaims) -> Result<(), (StatusCode, String)> {
-	if user_claims.user == "public" {
-		return Err((
-			StatusCode::FORBIDDEN,
-			"You need to be logged in to organize your files.".into(),
-		));
-	}
-	Ok(())
-}
 
 fn bad(msg: impl Into<String>) -> (StatusCode, String) {
 	(StatusCode::BAD_REQUEST, msg.into())
@@ -149,7 +141,7 @@ pub async fn mkdir(
 	State(tx_resource): State<ResourceSender>,
 	Json(body): Json<MkdirIn>,
 ) -> Result<Json<Done>, (StatusCode, String)> {
-	logged_in(&user_claims)?;
+	logged_in(&user_claims, "organize your files")?;
 	let (id, seqs) = {
 		let mut db = db.wlock();
 		let user = user_claims.user.clone();
@@ -186,7 +178,7 @@ pub async fn mv(
 	State(tx_resource): State<ResourceSender>,
 	Json(body): Json<MvIn>,
 ) -> Result<Json<Done>, (StatusCode, String)> {
-	logged_in(&user_claims)?;
+	logged_in(&user_claims, "organize your files")?;
 	let (id, seqs, witnesses) = {
 		let mut db = db.wlock();
 		let user = user_claims.user.clone();
@@ -235,7 +227,7 @@ pub async fn rm(
 	State(tx_resource): State<ResourceSender>,
 	Json(body): Json<RmIn>,
 ) -> Result<Json<Done>, (StatusCode, String)> {
-	logged_in(&user_claims)?;
+	logged_in(&user_claims, "organize your files")?;
 	let (id, seqs) = {
 		let mut db = db.wlock();
 		let user = user_claims.user.clone();
@@ -292,7 +284,7 @@ pub async fn link(
 	State(tx_resource): State<ResourceSender>,
 	Json(body): Json<LinkIn>,
 ) -> Result<Json<Done>, (StatusCode, String)> {
-	logged_in(&user_claims)?;
+	logged_in(&user_claims, "organize your files")?;
 	let size = std::fs::metadata(store::path(&body.blake3))
 		.map(|m| m.len())
 		.map_err(|_| bad("Those bytes aren't here yet — send them first."))?;
@@ -503,7 +495,7 @@ pub async fn undo(
 	State(pool): State<Option<&'static pool::Pool>>,
 	Json(body): Json<UndoIn>,
 ) -> Result<Json<Undone>, (StatusCode, String)> {
-	logged_in(&user_claims)?;
+	logged_in(&user_claims, "organize your files")?;
 	let mut wanted = body.seqs;
 	wanted.extend(body.seq);
 	wanted.sort_unstable();

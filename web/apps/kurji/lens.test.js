@@ -684,6 +684,30 @@ test("cell_sizes mirrors the flow's own row heights, so the two cannot drift", (
 	)
 })
 
+// The cell's picture arrives inside `Near`'s wrapper, which is a positioned
+// layer of its own (`z-index: 1`) — and a mark left at `z-index: auto` paints
+// *under* a positioned layer, whatever the DOM order. So the day the wrapper
+// got its layer, every cell whose picture had landed started wearing the photo
+// bare: the tree's loose rows read as unlit beside the boxes' minis, which hold
+// no wrapper (`TreeBox.svelte` paints its `<img>` straight into `.mini`). The
+// rule is `Field.svelte`'s own ("over the picture, never instead of it"); both
+// numbers live in two files, so read them back — the same mirror discipline as
+// `cell_sizes` of Room's row heights.
+test("the lens's marks out-rank the layer the picture rides in", () => {
+	const field = readFileSync(new URL("./Field.svelte", import.meta.url), "utf8")
+	const near = readFileSync(new URL("./Near.svelte", import.meta.url), "utf8")
+	const z_of = (src, rule) => {
+		const body = new RegExp(`\\${rule}\\s*\\{([^}]*)\\}`).exec(src)?.[1] ?? ""
+		return Number(/z-index:\s*(-?\d+)/.exec(body)?.[1] ?? 0)
+	}
+	const layer = z_of(near, ".near")
+	assert.ok(layer > 0, "the wrapper the picture rides in is a positioned layer")
+	// Every mark the cell paints over its picture — not just the wash the
+	// report named: the person dot and the date caption are the same family.
+	for (const mark of [".wash", ".dot", ".when"])
+		assert.ok(z_of(field, mark) > layer, `${mark} paints over the picture`)
+})
+
 // ── the browse flow's window: the mounted cells stop following the library ──
 
 test("flow_step collapses whole rows into the head, and puts them back on the way up", () => {

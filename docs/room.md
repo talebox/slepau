@@ -180,6 +180,17 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
   **the member's own tile**: the kind's glyph on the kind's own quiet ground,
   or, for the kinds with no glyph of their own, the name's extension. A cell
   that has not asked is itself, never a hole.
+- **The lens's marks ride over the picture, and the picture rides in a
+  layer of its own** (2026-09-25). `Near.svelte`'s wrapper says
+  `z-index: 1`, so the member's own tile stays the ground the picture
+  lands on — and a mark the lens paints on the cell (the wash, the person
+  dot, the date caption) is a plain positioned sibling of that layer, so
+  it paints *under* the picture unless it out-ranks it (`Field.svelte`'s
+  `z-index: 2`). It did not, and the owner saw the shape of it in the
+  tree: the loose rows — records with no place, so the field's own cells —
+  showed their photos bare while the same folder's minis lit, because a
+  mini has no wrapper to hide behind. Both numbers live in two files;
+  `lens.test.js` reads them back and fails if the two drift.
 - **The flat field renders a band around the screen** (FEEL-3,
   `docs/ui/audit_feel.md` §4). Build's field used to mount a fixed 400 cells
   of whatever the question held, and every keystroke and every cut frame

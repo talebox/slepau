@@ -15,18 +15,23 @@
 //! facts). So [`Relay::take`] refuses, out loud, rather than pretending a
 //! shape this service has never had.
 
+use std::sync::Arc;
+
 use client::{
 	journal::Entry,
 	union::{Held, Took},
 };
 use common::{
-	node::{Intake, Plane},
-	socket::{ResourceMessage, ResourceSender},
-	spine::{Fact, admit_fact, cargo_json},
+	node::{FactsFace, Intake},
+	socket::ResourceSender,
+	spine::Fact,
 	utils::{LockRecover, LockedAtomic},
 };
 
-use crate::db::{self, spine::Stamped};
+use crate::db::{
+	self,
+	spine::{LanliSchema, Spine, Stamped},
+};
 
 /// The registers' facts face, holding exactly what an adoption needs: the
 /// `DB` the fold lands in, and the fanout the rest of the box reads its
@@ -42,17 +47,26 @@ impl Relay {
 	}
 }
 
+impl FactsFace for Relay {
+	type Schema = LanliSchema;
+
+	fn spine(&self) -> Option<Arc<Spine>> { self.db.rlock().spine() }
+
+	fn landed(&self, facts: &[Fact<Stamped>]) -> Result<usize, String> {
+		self.db.wlock().absorb_facts(facts)
+	}
+
+	fn fanout(&self) -> &ResourceSender { &self.tx_resource }
+
+	const SERVICE: &'static str = "lanli";
+	const PING: &'static str = "facets";
+}
+
 impl Intake for Relay {
 	/// The fold-lane answer to the union verb's offer question: does this
 	/// log already hold `(user, op)`? The same lookup [`Intake::facts_held`]
 	/// answers in bulk.
-	fn seen(&self, user: &str, op: &str) -> bool {
-		self
-			.db
-			.rlock()
-			.spine()
-			.is_some_and(|spine| spine.has_fact(user, op))
-	}
+	fn seen(&self, user: &str, op: &str) -> bool { FactsFace::has_fact(self, user, op) }
 
 	/// **Not a shape lanli has.** A carried entry is a client journal's
 	/// write; lanli's doors are HTTP, and every one of its writes is a fact.
@@ -73,68 +87,19 @@ impl Intake for Relay {
 		)))
 	}
 
-	/// The whole log, as union names. `None` is "this box has no spine and
-	/// can't fold" — the only shape that gets one, so `Some(vec![])` stays
-	/// what it means: a real log with nothing in it yet.
-	fn facts_held(&self) -> Option<Vec<Held>> { Some(self.db.rlock().spine()?.held()) }
+	/// The facts half is [`common::node::FactsFace`]'s, forwarded whole —
+	/// only the entry lane is lanli's own.
+	fn facts_held(&self) -> Option<Vec<Held>> { FactsFace::held(self) }
 
-	/// The facts `want` names, as JSON `Fact<Stamped>` values — the
-	/// carriage half. A fact that doesn't serialize drops the whole answer
-	/// rather than riding half-formed: the caller keeps every one it already
-	/// had and asks again next tick.
 	fn facts_cargo(&self, want: &[Held]) -> Option<Vec<serde_json::Value>> {
-		let spine = self.db.rlock().spine()?;
-		cargo_json(spine.cargo(want))
+		FactsFace::cargo(self, want)
 	}
 
-	/// **Parse, verify, adopt, fold, materialize** — the receiver's one call
-	/// for a whole cargo, refused whole when anything in it is wrong.
 	fn adopt_facts(
 		&self,
 		facts: &[serde_json::Value],
 	) -> Result<usize, common::error::Error> {
-		if facts.is_empty() {
-			return Ok(0);
-		}
-		// Parse and verify the whole cargo before a single row is written: a
-		// malformed or forged fact refuses the cargo, not just itself. The
-		// record in force is asked once, for the whole cargo: enrollment is
-		// the record's question, and only a record can answer it — a box with
-		// no doc in force, or no plane at all, cannot say who may sign, and
-		// guessing yes is the one answer that would take a stranger's fact.
-		let doc = Plane::current().and_then(|plane| plane.doc());
-		let mut cargo = Vec::with_capacity(facts.len());
-		for value in facts {
-			let fact: Fact<Stamped> = serde_json::from_value(value.clone()).map_err(|err| {
-				common::error::Error::invalid(format!(
-					"A fact for lanli's spine didn't parse: {err}"
-				))
-			})?;
-			admit_fact(&fact, doc.as_deref())?;
-			cargo.push(fact);
-		}
-
-		// One guard for the whole adoption: a door write that slipped
-		// between the transaction and the state swap would otherwise be
-		// overwritten by the swap. The parse above needs no guard.
-		let mut guard = self.db.wlock();
-		if guard.spine().is_none() {
-			return Err(common::error::Error::refused(
-				"This box has no spine, so there is nowhere to fold those facts.",
-			));
-		}
-		let landed = guard
-			.absorb_facts(&cargo)
-			.map_err(common::error::Error::invalid)?;
-		if landed == 0 {
-			// A replay: nothing new to read back and nobody to tell.
-			return Ok(0);
-		}
-		drop(guard);
-		// One ping for the whole cargo: the views that re-request off it see
-		// everything the transaction landed, and a replay returned above.
-		let _ = self.tx_resource.send(ResourceMessage::from("facets"));
-		Ok(landed)
+		FactsFace::adopt(self, facts)
 	}
 }
 
@@ -146,7 +111,7 @@ mod tests {
 		sync::{Arc, RwLock},
 	};
 
-	use common::test_env::TmpDir;
+	use common::{socket::ResourceMessage, test_env::TmpDir};
 	use tokio::sync::broadcast;
 
 	use super::*;

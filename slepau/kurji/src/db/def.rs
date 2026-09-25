@@ -79,6 +79,12 @@ pub(crate) mod test_counters {
 		/// Planner runs that happened *inside* an eviction pass. The plan's
 		/// P1 gate: this must stay zero.
 		pub(crate) static PLANNER_IN_EVICTION: Cell<usize> = const { Cell::new(0) };
+		/// Every [`super::stamp`] that minted a counter — i.e. every commit
+		/// that carried an op and asked the spine for
+		/// [`common::spine::Spine::next_counter`]. The rows-only commits (the
+		/// hit flusher's every five seconds, the boot backfill) must not move
+		/// it.
+		pub(crate) static COUNTERS: Cell<usize> = const { Cell::new(0) };
 		/// **The commit-failure seam**: while set, the next row write a
 		/// commit asks this schema for is refused, which is the failure a
 		/// full disk gives the spine — same transaction, same abort, same
@@ -2844,6 +2850,15 @@ impl DB {
 /// author the log already holds; a batch numbers its ops consecutively, so
 /// a commit's order inside itself is the order it was made.
 fn stamp(spine: &super::spine::Spine, actor: &str, ops: Vec<Op>) -> Vec<Stamped> {
+	// **An empty batch mints nothing** — no op, no counter, and, the point,
+	// no walk of the op-log for a counter nobody reads. The hit flusher's
+	// rows-only commit ran every five seconds and parsed the whole log
+	// each time; the rows and the barrier are the whole of that write.
+	if ops.is_empty() {
+		return Vec::new();
+	}
+	#[cfg(test)]
+	test_counters::bump(&test_counters::COUNTERS);
 	let mut counter = spine.next_counter(actor);
 	ops
 		.into_iter()
@@ -5989,5 +6004,46 @@ mod test {
 		assert!(db.public_readable(id));
 		db.set_claims(claim("note1"), Default::default());
 		assert!(!db.public_readable(id), "a grant dies with its claim");
+	}
+
+	/// **A rows-only commit mints no counter** — and so never walks the
+	/// op-log for one. The hit flusher's write every five seconds and the
+	/// boot backfill are rows alone; `stamp` must not ask the spine for a
+	/// counter it has no op to spend it on (the fix that took the full-log
+	/// parse out of that path).
+	#[test]
+	fn a_rows_only_commit_mints_no_counter() {
+		test_env::init();
+		let dir = crate::db::fixture::tmp("def", "rows_only");
+		let mut db = crate::db::fixture::adopted(&dir);
+
+		let held = LockedAtomic::new(RwLock::new(test_media(9, &vec![1u8, 2, 3])));
+		let commits = test_counters::get(&test_counters::COMMITS);
+		let counters = test_counters::get(&test_counters::COUNTERS);
+		db.persist_media(&held, false);
+		assert_eq!(
+			test_counters::get(&test_counters::COMMITS),
+			commits + 1,
+			"the rows did commit"
+		);
+		assert_eq!(
+			test_counters::get(&test_counters::COUNTERS),
+			counters,
+			"…but nothing was stamped, so no counter was minted"
+		);
+
+		// A commit that carries an op does mint one — the seam counts real
+		// work, not a call that never happens
+		db.spine_commit(
+			Rows::default(),
+			vec![Op::MediaDel { id: 9u64.into() }],
+			"anna",
+			true,
+		);
+		assert_eq!(
+			test_counters::get(&test_counters::COUNTERS),
+			counters + 1,
+			"one op, one counter"
+		);
 	}
 }

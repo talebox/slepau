@@ -280,6 +280,36 @@ pub struct Spine<S: Schema> {
 	/// [`K_MARKS_DROPPED`] at open and raised in the trim's transaction, so a
 	/// reopen remembers.
 	dropped: Mutex<Marks>,
+	/// **The cached per-author counters** [`Spine::next_counter`] answers
+	/// from — so numbering a commit never walks the op-log. A walk there
+	/// was O(n) per write and O(n²) per ingest, and a full parse every
+	/// five seconds through the rows-only commits the hit flusher makes.
+	///
+	/// `None` until the first read: the seed is one `marks()` walk *then*,
+	/// not at open — the CLI's verbs open spines they never write to, and
+	/// a box that mints no fact should never pay for the corpus. From that
+	/// point it must stay **exactly** equal to `marks()`, and four places
+	/// move the two halves of that sum (the log; the dropped ledger):
+	///
+	/// - [`Spine::commit_txn`] — local ops appended: raised by the batch's
+	///   own count.
+	/// - [`Spine::apply_facts`]/[`Spine::union_facts_with`] — foreign facts
+	///   absorbed: raised per fresh fact's author.
+	/// - [`Spine::try_trim_marks`] — facts move from the log into the
+	///   dropped ledger, so the sum *cannot* move; the cache is thrown away
+	///   anyway, because the two halves move in one commit and a reader
+	///   must never see them split.
+	/// - [`Spine::seed_marks`] — the ledger jumps against a restored head:
+	///   the cache is thrown away with it.
+	///
+	/// A raise takes this lock *before* the commit that lands the facts and
+	/// holds it through the raise, and the seed walks under it, so a seed
+	/// can never slip between the two — either it sees the log without the
+	/// ops and the raise lands after it, or it sees them and the raise
+	/// follows a fresh walk. A divergence would be a wire bug, not a
+	/// caching trade: the counter must answer exactly what
+	/// `marks().get(author)` does, at every commit.
+	counters: Mutex<Option<Marks>>,
 	_schema: PhantomData<S>,
 }
 
@@ -330,6 +360,7 @@ impl<S: Schema> Spine<S> {
 			commit_failures: AtomicU64::new(0),
 			facts_key: Mutex::new(None),
 			dropped: Mutex::new(dropped),
+			counters: Mutex::new(None),
 			_schema: PhantomData,
 		})
 	}
@@ -602,7 +633,13 @@ impl<S: Schema> Spine<S> {
 				self.next_seq.store(seq, Ordering::Relaxed);
 			}
 		}
+		// The cached counters move with the log: the lock is taken *before*
+		// the commit lands and held through the raise, so a seed (which
+		// walks under the same lock) can never sit between the two — see
+		// [`Spine::counters`].
+		let mut counters = self.counters.mlock();
 		txn.commit().map_err(|e| err(&e))?;
+		Self::raise_counters(&mut counters, actor, seqs.len() as u64);
 		Ok(seqs)
 	}
 
@@ -828,6 +865,8 @@ impl<S: Schema> Spine<S> {
 	/// stops the walk with the reason, having handed over every entry before
 	/// it.
 	fn oplog_for_each(&self, mut visit: impl FnMut(OpEntry<S::Op>)) -> Result<(), String> {
+		#[cfg(test)]
+		OPLOG_WALKS.with(|walks| walks.set(walks.get() + 1));
 		let err = |e: &dyn std::fmt::Display| e.to_string();
 		let txn = self.db.begin_read().map_err(|e| err(&e))?;
 		let table = match txn.open_table(OPLOG) {
@@ -939,10 +978,19 @@ impl<S: Schema> Spine<S> {
 			}
 			withheld = kept.into_iter().collect();
 		}
+		// The log and the dropped ledger move together here — the counter
+		// cache reads both, so the lock is taken before the commit and held
+		// through the ledger's half, and a trim that dropped anything throws
+		// the cache away rather than adjusting it: one fresh walk on the
+		// next commit is cheaper than an answer read across a half-moved
+		// log (see [`Spine::counters`]).
+		let mut counters = self.counters.mlock();
 		txn.commit().map_err(|e| err(&e))?;
 		if dropped > 0 {
 			*self.dropped.mlock() = base;
+			*counters = None;
 		}
+		drop(counters);
 		Ok(Trimmed { dropped, withheld })
 	}
 
@@ -978,6 +1026,11 @@ impl<S: Schema> Spine<S> {
 	/// that is resident, so the seal lane's every-seal call never
 	/// materializes the corpus (docs/ram.md's rule, `best_practices.md` §6;
 	/// the 2026-09-11 review, Q4).
+	///
+	/// **This stays a walk on purpose.** The write path's numbering reads
+	/// the cached counters (`Spine`'s `counters`, [`Spine::next_counter`]),
+	/// but a seal's coverage claim is the number this box is prepared to
+	/// stand behind, and it is derived from the log every time it is made.
 	pub fn marks(&self) -> Marks {
 		let mut marks = self.dropped_marks();
 		if let Err(e) = self.oplog_for_each(|entry| {
@@ -1024,8 +1077,14 @@ impl<S: Schema> Spine<S> {
 		let mut txn = self.db.begin_write().map_err(|e| err(&e))?;
 		txn.set_durability(Durability::Immediate).ok();
 		config_put_txn(&txn, K_MARKS_DROPPED, &dropped)?;
+		// The ledger jumped: the cache's number is short of the truth now,
+		// and the lock keeps a seed from reading the two halves split (see
+		// [`Spine::counters`]). The next read walks once.
+		let mut counters = self.counters.mlock();
 		txn.commit().map_err(|e| err(&e))?;
 		*self.dropped.mlock() = dropped;
+		*counters = None;
+		drop(counters);
 		Ok(())
 	}
 
@@ -1105,7 +1164,46 @@ impl<S: Schema> Spine<S> {
 	pub fn read_txn(&self) -> Result<ReadTransaction, String> {
 		self.db.begin_read().map_err(|e| e.to_string())
 	}
+
+	/// **The counter cache's write side**: one author's mark, raised by `n`
+	/// facts that just landed. The guard is the caller's, and it is taken
+	/// *before* the commit that lands them — see [`Spine::counters`] for
+	/// why a seed must not slip between the two.
+	fn raise_counters(counters: &mut Option<Marks>, author: &str, n: u64) {
+		if n == 0 {
+			return;
+		}
+		if let Some(marks) = counters.as_mut() {
+			let next = marks.get(author) + n;
+			marks.raise(author, next);
+		}
+	}
+
+	/// [`Spine::raise_counters`] for a freshly landed batch, grouped by
+	/// author — one transaction can carry several authors' facts.
+	fn raise_counters_for(counters: &mut Option<Marks>, facts: &[facts::Fact<S::Op>]) {
+		let mut per: BTreeMap<&str, u64> = BTreeMap::new();
+		for fact in facts {
+			*per.entry(fact.author.as_str()).or_insert(0) += 1;
+		}
+		for (author, n) in per {
+			Self::raise_counters(counters, author, n);
+		}
+	}
 }
+
+/// How many times this thread has walked the op-log ([`Spine::oplog_for_each`])
+/// — the counter cache's own instrument, `cfg(test)` only, so a release
+/// build carries neither the cell nor the increment. The pin it exists for:
+/// after the seed, [`Spine::next_counter`] must answer without moving it.
+#[cfg(test)]
+thread_local! {
+	static OPLOG_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// [`OPLOG_WALKS`], for the tests that pin the counter cache.
+#[cfg(test)]
+pub(crate) fn oplog_walks() -> usize { OPLOG_WALKS.with(|walks| walks.get()) }
 
 /// A row's JSON bytes — the encoding every table speaks (law 5:
 /// transactional container, greppable rows, swappable encoding).
@@ -1461,6 +1559,86 @@ mod tests {
 		let a = Spine::<Tally>::open(&dir.join("a.redb")).unwrap();
 		assert_eq!(a.marks().get("anna"), 3);
 		assert_eq!(a.marks().get("john"), 1);
+	}
+
+	/// **A trim does not move an author's counter.** The facts it drops go
+	/// from the log into the dropped ledger in one commit — a sum that cannot
+	/// move — and the cached counters must still answer what the walk does,
+	/// on either side of it. A commit after the trim numbers from there.
+	#[test]
+	fn a_trim_leaves_the_counter_where_marks_does() {
+		let dir = tmp("counter_trim");
+		let a = Spine::<Tally>::open(&dir.join("a.redb")).unwrap();
+		a.import(&TallyData::default()).unwrap();
+		for (author, by) in [("anna", 1i64), ("anna", 2), ("john", 4)] {
+			a.commit(
+				TallyRows::default(),
+				vec![TallyOp::Add {
+					key: format!("{author}{by}"),
+					by,
+				}],
+				author,
+				true,
+			);
+		}
+		assert_eq!(a.next_counter("anna"), 3, "the seed sees both of anna's");
+
+		// A base covers the cut, so the trim may drop the whole front
+		let (data, seq) = a.fold_with_seq().unwrap();
+		a.install_base(seq, &data).unwrap();
+		let trimmed = a.oplog_trim_marks(seq, None);
+		assert_eq!(trimmed.dropped, 3, "everything the base covers");
+		let marks = a.marks();
+		assert_eq!(marks.get("anna"), 2, "the marks did not fall");
+		assert_eq!(marks.get("john"), 1);
+		for author in ["anna", "john"] {
+			assert_eq!(a.next_counter(author), marks.get(author) + 1, "{author}");
+		}
+
+		// …and the next fact numbers after the trim, not before it
+		a.commit(
+			TallyRows::default(),
+			vec![TallyOp::Add {
+				key: "anna9".into(),
+				by: 9,
+			}],
+			"anna",
+			true,
+		);
+		assert_eq!(a.next_counter("anna"), 4);
+		assert_eq!(a.next_counter("anna"), a.marks().get("anna") + 1);
+	}
+
+	/// A restored head's marks raise the dropped ledger
+	/// ([`Spine::seed_marks`]); the counter cache must ride that jump rather
+	/// than keep a number the walk no longer agrees with.
+	#[test]
+	fn a_seeded_head_raises_the_counter_cache() {
+		let dir = tmp("counter_seed");
+		let a = spine_at(&dir);
+		a.import(&ToyData::default()).unwrap();
+		a.commit(Default::default(), vec![op(1, "a")], "anna", true);
+		assert_eq!(a.next_counter("anna"), 2, "seeded by the commit's own read");
+
+		// The head says anna has four facts: two the log never carried
+		let mut head = Marks::default();
+		head.raise("anna", 4);
+		a.seed_marks(&head).unwrap();
+		assert_eq!(
+			a.next_counter("anna"),
+			5,
+			"the head's coverage is the floor"
+		);
+		assert_eq!(
+			a.marks().get("anna") + 1,
+			5,
+			"…and that is what the walk says"
+		);
+		assert_eq!(
+			a.next_counter("john"),
+			1,
+			"an author the head is silent about"
+		);
 	}
 
 	/// The log's surviving authors, in seq order — enough to see which facts

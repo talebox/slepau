@@ -629,7 +629,14 @@ impl<S: Fold> Spine<S> {
 				return Ok(0);
 			},
 		};
+		// The cached counters move with the log: the lock is taken *before*
+		// the commit lands and held through the raise, so a seed (which
+		// walks under the same lock) can never sit between the two — see
+		// [`Spine::counters`].
+		let mut counters = self.counters.mlock();
 		txn.commit().map_err(|e| err(&e))?;
+		Spine::<S>::raise_counters_for(&mut counters, &fresh);
+		drop(counters);
 		// Only now, when the seqs are on disk, does the in-memory counter
 		// admit they exist.
 		self
@@ -703,7 +710,14 @@ impl<S: Fold> Spine<S> {
 		};
 		let rows = rows_for(&txn, &fresh, &data)?;
 		S::apply_rows(&txn, &rows)?;
+		// The cached counters move with the log: the lock is taken *before*
+		// the commit lands and held through the raise, so a seed (which
+		// walks under the same lock) can never sit between the two — see
+		// [`Spine::counters`].
+		let mut counters = self.counters.mlock();
 		txn.commit().map_err(|e| err(&e))?;
+		Spine::<S>::raise_counters_for(&mut counters, &fresh);
+		drop(counters);
 		// Only now, when the seqs are on disk, does the in-memory counter
 		// admit they exist.
 		self
@@ -729,9 +743,20 @@ impl<S: Fold> Spine<S> {
 	/// have to. Under the fold contract an author's counters are the
 	/// ordinals of their run — dense from 1, no gaps, no reuse — so the
 	/// highest counter is the count of their facts, which is the mark
-	/// [`Spine::marks`] already computes. A schema that ever mints gappy
-	/// counters would have to teach the spine how to read one.
-	pub fn next_counter(&self, author: &str) -> u64 { self.marks().get(author) + 1 }
+	/// [`Spine::marks`] computes. A schema that ever mints gappy counters
+	/// would have to teach the spine how to read one.
+	///
+	/// **This reads the cached counters, never the log** (see `Spine`'s
+	/// `counters`): the first call here seeds them with one `marks()` walk,
+	/// and every append, absorb and trim after that keeps them exactly
+	/// equal — so numbering a commit is one map lookup, where a walk per
+	/// commit was O(n) per write, O(n²) per ingest, and a full parse every
+	/// five seconds through the rows-only commits.
+	pub fn next_counter(&self, author: &str) -> u64 {
+		let mut counters = self.counters.mlock();
+		let marks = counters.get_or_insert_with(|| self.marks());
+		marks.get(author) + 1
+	}
 
 	/// [`Spine::facts`] in the canonical order the fold is handed:
 	/// sorted by `(author, op_id)`, deduped by the same pair.
@@ -1363,6 +1388,113 @@ mod tests {
 		assert_eq!(spine.next_counter("anna"), 3);
 		assert_eq!(spine.next_counter("john"), 2);
 		assert_eq!(spine.next_counter("nobody"), 1);
+	}
+
+	/// **The counter cache answers what the walk would, and stops walking.**
+	/// A commit numbers its ops from [`Spine::next_counter`]; after the one
+	/// seeding walk every answer must equal a from-scratch [`Spine::marks`]
+	/// — author for author — and must not touch the op-log at all.
+	#[test]
+	fn the_counter_cache_matches_marks_and_stops_walking() {
+		let dir = tmp("counter_cache");
+		let spine = spine_at(&dir);
+		assert_eq!(spine.next_counter("anna"), 1, "the seed's own answer");
+
+		let walks = crate::spine::oplog_walks();
+		spine.commit(
+			Default::default(),
+			vec![
+				ToyOp::Put {
+					id: 1,
+					text: "a".into(),
+				},
+				ToyOp::Put {
+					id: 2,
+					text: "b".into(),
+				},
+			],
+			"anna",
+			true,
+		);
+		spine.commit(
+			Default::default(),
+			vec![ToyOp::Put {
+				id: 3,
+				text: "c".into(),
+			}],
+			"john",
+			true,
+		);
+		// A rows-only commit mints no counter and moves nothing
+		spine.commit(ToyRows::default(), Vec::new(), "anna", true);
+		assert_eq!(spine.next_counter("anna"), 3);
+		assert_eq!(spine.next_counter("john"), 2);
+		assert_eq!(spine.next_counter("nobody"), 1, "an author with no facts");
+		assert_eq!(
+			crate::spine::oplog_walks(),
+			walks,
+			"every answer came from the cache"
+		);
+
+		// …and each answer is exactly the walk's
+		let marks = spine.marks();
+		for author in ["anna", "john", "nobody"] {
+			assert_eq!(
+				spine.next_counter(author),
+				marks.get(author) + 1,
+				"{author}"
+			);
+		}
+	}
+
+	/// The cache rides the union lanes too: a cargo absorbed through
+	/// [`Spine::apply_facts`] (the repair half) and one landed through
+	/// [`Spine::union_facts_with`] (the receiver's one transaction) both
+	/// raise each carrying author's counter.
+	#[test]
+	fn absorbed_and_adopted_facts_raise_the_counter_cache() {
+		let (dir_a, dir_b) = (tmp("counter_absorb_a"), tmp("counter_absorb_b"));
+		let (a, b) = (spine_at(&dir_a), spine_at(&dir_b));
+		a.commit(
+			Default::default(),
+			vec![ToyOp::Put {
+				id: 1,
+				text: "a".into(),
+			}],
+			"anna",
+			true,
+		);
+		let cargo = a.facts();
+
+		// An absorb, on a box seeded before the cargo lands
+		assert_eq!(b.next_counter("anna"), 1);
+		assert_eq!(b.apply_facts(&cargo).unwrap(), 1);
+		assert_eq!(b.next_counter("anna"), 2, "the absorbed author moved");
+		assert_eq!(b.marks().get("anna") + 1, 2, "…exactly as the walk says");
+
+		// An adopt, on a fresh box
+		let (dir_c, dir_d) = (tmp("counter_adopt_c"), tmp("counter_adopt_d"));
+		let (c, d) = (spine_at(&dir_c), spine_at(&dir_d));
+		c.commit(
+			Default::default(),
+			vec![ToyOp::Put {
+				id: 2,
+				text: "b".into(),
+			}],
+			"zoe",
+			true,
+		);
+		let cargo = c.facts();
+		assert_eq!(d.next_counter("zoe"), 1);
+		let (landed, _) = d
+			.union_facts_with(&cargo, |_, fresh, data| {
+				assert_eq!(fresh.len(), 1, "the fresh fact rides to `rows_for`");
+				Ok(rows_for(data))
+			})
+			.unwrap();
+		assert_eq!(landed, 1);
+		assert_eq!(d.next_counter("zoe"), 2, "the adopted author moved");
+		assert_eq!(d.marks().get("zoe") + 1, 2);
 	}
 
 	/// **One transaction**: after `union_facts_with`, the rows already say

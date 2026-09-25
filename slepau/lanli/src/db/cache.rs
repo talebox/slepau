@@ -393,6 +393,17 @@ impl DB {
 	/// what [`Self::borrows_a_look`] takes off the look queue can never
 	/// disagree.
 	///
+	/// **The loan is direct: the lender is a near-dup of `b3` by the
+	/// ladder's own budget** —
+	/// `(b3.phash ^ rep.phash).count_ones() <= clusters::HAMMING_BITS`.
+	/// A cut is a union of near-dups, not a burst: the chain can walk from
+	/// a chat screenshot to a wall photo (2026-09-25 — a 592-member
+	/// component whose hash-smallest representative was a screenshot, its
+	/// fifth hop 33 bits away, `docs/lanli.md` seam 8). Lending across the
+	/// chain dressed photos in a caption written about none of them. A
+	/// member with no `phash` has nothing to be measured by, so it borrows
+	/// nothing and pays for its own look.
+	///
 	/// **A caption is lent downhill only: `rep.owners ⊇ b3.owners`** — the
 	/// fold's own rule (`DB::rebuild_index`), applied to the borrow.
 	/// 0.88 cosine and ten Hamming bits admit crops, overlays and
@@ -407,19 +418,33 @@ impl DB {
 	/// when there is a legal one at all — is a member of every one of
 	/// them. The owners are read off this same generation of `facts`, the
 	/// one the cuts were made from, so the rule is never applied against a
-	/// set the ladder never saw.
+	/// set the ladder never saw. Among the cuts that offer a lender, the
+	/// nearest one wins — by Hamming bits, then the cut's name, then the
+	/// lending row — so the caption a member wears never depends on which
+	/// cut a map happened to hand over first.
 	fn borrowed_look(&self, b3: &B3) -> Option<&Judgment> {
-		let owners = &self.facts.get(b3)?.owners;
-		self.dups_of(b3).find_map(|(_, members)| {
-			let rep = members.first().filter(|rep| *rep != b3)?;
-			self
-				.facts
-				.get(rep)
-				.filter(|r| owners.is_subset(&r.owners))?;
-			let (j, _) =
-				self.judgment_standing(&look::input_hash(rep), &look::standing_hashes(rep))?;
-			j.look().is_some().then_some(j)
-		})
+		let facts = self.facts.get(b3)?;
+		// Nothing to measure a near-dup with: no raster, no loan.
+		let phash = facts.phash?;
+		let owners = &facts.owners;
+		self
+			.dups_of(b3)
+			.filter_map(|(cut, members)| {
+				let rep = members.first().filter(|rep| *rep != b3)?;
+				let lender = self.facts.get(rep)?;
+				let bits = (phash ^ lender.phash?).count_ones();
+				if bits > smuni::clusters::HAMMING_BITS {
+					return None;
+				}
+				if !owners.is_subset(&lender.owners) {
+					return None;
+				}
+				let (j, _) =
+					self.judgment_standing(&look::input_hash(rep), &look::standing_hashes(rep))?;
+				j.look().is_some().then_some((bits, cut, rep, j))
+			})
+			.min_by_key(|(bits, cut, rep, _)| (*bits, *cut, *rep))
+			.map(|(_, _, _, j)| j)
 	}
 
 	/// The words a transcriber heard in this content, from the cache.

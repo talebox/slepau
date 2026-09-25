@@ -383,10 +383,14 @@ Properties, each load-bearing:
     the alternative, a bare `dup_<quint>`, would cost every person
     a readable name in their own URL forever to buy back a link
     nobody bookmarks.
-  - **A caption is lent downhill only.** A cluster's representative
-    lends its look to the rest, and only where its owners cover the
-    member's — the fold's own rule. Refused, the member pays for a
-    look of its own rather than sitting captionless.
+  - **A caption is lent downhill only, and only by a near-dup.** A
+    cluster's representative lends its look to a member only where
+    its owners cover the member's *and* its own `phash` sits within
+    `HAMMING_BITS` of the member's — the ladder's own budget, checked
+    at the borrow: a cut is a chain, and the loan must not reach
+    through it. The nearest eligible cut wins. Refused, the member
+    pays for a look of its own rather than sitting captionless or
+    wearing a stranger's.
   - **A headline is what its own cells add up to.** `date/` counts
     the rows the timeline actually stands: a burst of twelve is one
     row there and one in the count.
@@ -918,24 +922,42 @@ by `tests/it/lanli.rs`:
    carried something, asking again later never changes it) and
    `arrivals::tests::an_arrival_settles_only_once_the_quiet_window_
    has_passed`.
-8. **Built, 2026-09-08.** Near-dups: the Hamming rung
-   (`clusters::HAMMING_BITS`, keyed per owner) joins the stem/cosine
-   ladder in `clusters.rs`'s one union-find, over `phash` from kurji
-   (ask #5). A cluster folds to one row on the timeline
-   (`db/render.rs`'s `rebuild_index` drops every member but the hash-smallest
-   from `date/…`) while every member keeps answering its own `kind/…`,
-   its `dups/<cluster>/` listing and `/about?b3=` — folding is a
-   render, never a hiding. The look pass borrows the representative's
-   caption for the rest (`DB::look_of`, `DB::borrows_a_look`) — where
-   its owners cover theirs, downhill only — so a burst spends one
-   look, never twelve. Gate: a burst of twelve is one
-   row, and all twelve are still found by `/about` — proven by
+8. **Built, 2026-09-08; the loan made direct, 2026-09-25.** Near-dups:
+   the Hamming rung (`clusters::HAMMING_BITS`, keyed per owner) joins
+   the stem/cosine ladder in `clusters.rs`'s one union-find, over
+   `phash` from kurji (ask #5). A cluster folds to one row on the
+   timeline (`db/render.rs`'s `rebuild_index` drops every member but the
+   hash-smallest from `date/…`) while every member keeps answering its
+   own `kind/…`, its `dups/<cluster>/` listing and `/about?b3=` —
+   folding is a render, never a hiding. The look pass borrows the
+   representative's caption for the rest (`DB::look_of`,
+   `DB::borrows_a_look`) — where its owners cover theirs, downhill only
+   — so a burst spends one look, never twelve. **The loan is direct**:
+   the lender must sit within `HAMMING_BITS` of the borrower's own
+   `phash`, the nearest eligible cut wins (ties by cut name, then row),
+   and a member with no `phash` borrows nothing. A cut is a chain, not a
+   burst, and the transitivity the fold is built on was reaching through
+   it. Owner-reported 2026-09-25: a Hamming chain of 592 images had a
+   chat screenshot as its hash-smallest member, and the wall photo
+   `2026-05-28T10:42:33-04:00.png` sat at its fifth hop, **33 bits** from
+   that representative, wearing its caption "A screenshot of a chat
+   application interface with a console panel showing a connection
+   error." — 528 facts in the corpus carried that caption, and the
+   repair cleared it from 462 of them; those went back in the look queue
+   (64 a sweep) and pay for their own look. The fold's union semantics
+   and every member's own render are untouched. Gate: a burst of twelve
+   is one row, and all twelve are still found by `/about` — proven by
    `db::tests::a_burst_of_twelve_is_one_row_on_the_timeline_and_all_
    twelve_still_answer`; the one-look budget saving by
    `db::tests::a_near_dup_borrows_its_representatives_look_and_never_
    queues_for_its_own`; the owner rule by
    `db::tests::a_housemates_caption_never_surfaces_on_a_photo_they_
-   cant_see`.
+   cant_see`; and the direct loan — a chain's far end borrows nothing,
+   the nearest of two lenders wins, a `phash`-less member borrows
+   nothing — by
+   `db::tests::a_chained_cut_lends_no_further_than_its_own_budget`,
+   `db::tests::the_nearest_lender_wins` and
+   `db::tests::a_member_with_no_phash_borrows_nothing`.
 9. **Built, 2026-09-08 — `shelves` superseded by kurji's `views`
    (`docs/kurji.md`).** tavla's tools (`slepau/tavla/src/tools/`):
    `find_photos` already was `search` over `GET /search` and stands as

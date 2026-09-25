@@ -1110,23 +1110,30 @@ fn run_tool(
 	_ref: &VersionReference,
 	timeout: Duration,
 ) -> Result<(), (VersionReference, DbError)> {
-	let fail = |msg: String| {
+	let fail = |msg: String, truncated: bool| {
 		error!("{tool_name} failed for {}: {}", _ref, msg);
 		// Don't keep a partial/corrupt output file around
 		std::fs::remove_file(path_part).ok();
 		(
 			_ref.clone(),
 			format!(
-				"{tool_name} failed: '{}'.",
-				msg.chars().take(500).collect::<String>()
+				"{tool_name} failed: '{}'{}.",
+				msg.chars().take(500).collect::<String>(),
+				// Only a prefix of a long stream was kept
+				// ([`tool::OUT_CAP`]), so the sentence must not read as the
+				// tool's whole complaint
+				if truncated { " (output truncated)" } else { "" }
 			)
 			.into(),
 		)
 	};
 	match tool::run(command, timeout) {
 		Ok(out) if out.status.success() => Ok(()),
-		Ok(out) => Err(fail(String::from_utf8_lossy(&out.stderr).to_string())),
-		Err(err) => Err(fail(err)),
+		Ok(out) => Err(fail(
+			String::from_utf8_lossy(&out.stderr).to_string(),
+			out.truncated,
+		)),
+		Err(err) => Err(fail(err, false)),
 	}
 }
 

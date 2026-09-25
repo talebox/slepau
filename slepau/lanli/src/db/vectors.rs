@@ -8,11 +8,76 @@
 //! knows. Losing either half is a rebuild at inference cost, never a
 //! loss, and [`VecIndex::wants`] is what makes that true.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 
 use super::{B3, DB};
+
+/// The sidecar's generation: which file the offsets beside it were
+/// written against.
+///
+/// The durable row and the floats are two files written separately, and
+/// only one order survives a power cut ([`crate::pass`]'s
+/// `compact_sidecar`): the row names the file its offsets are true of,
+/// then the file moves, then the row names the new one. A crash in
+/// between leaves a row naming a file that is no longer at the path —
+/// and an offset into a *rewritten* file lands in range as often as not,
+/// so nothing about the offset itself can say it is stale. This can: a
+/// rewrite is a fresh file (the compaction renames one into place), and
+/// a fresh file has a fresh identity.
+///
+/// `None` on a row written before the mark existed: not proof of a
+/// rewrite, so [`VecIndex::generation_stands`] answers true and the
+/// older length-and-bounds rule ([`VecIndex::wants`]) stands alone —
+/// but the pass's own [`DB::reconcile_sidecar`] treats an unmarked row
+/// with offsets in it as unprovable and re-embeds it once, so no box
+/// keeps carrying offsets it cannot name.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default, Debug)]
+#[serde(default)]
+pub(crate) struct Gen {
+	/// The sidecar's byte length when these offsets were last written
+	/// down. An offset whose row ends past it was never written down.
+	pub(crate) len: u64,
+	/// The identity — the inode — of the file the offsets went into. `0`
+	/// where nothing could say: a platform without one, or a file that
+	/// was not there to be named.
+	pub(crate) ino: u64,
+}
+
+impl Gen {
+	/// The generation of the file at `path`: its byte length `len` and
+	/// whatever identity the platform can give it.
+	pub(crate) fn of(path: &Path, len: u64) -> Self {
+		Self {
+			len,
+			ino: ino_of(path),
+		}
+	}
+}
+
+/// A file's identity — its inode — or `0` where the platform cannot say
+/// (or there is no file). The mark is never a *proof* of content: it is
+/// one bit of evidence that a path still names the file it named, which
+/// is exactly the question a rewritten sidecar turns on (see [`Gen`]).
+/// `0` on such a platform is why an unmarked row is *not* distrusted by
+/// [`VecIndex::generation_stands`] — there would never be a mark to
+/// match, and distrusting it would re-embed the whole corpus every pass.
+#[cfg(unix)]
+pub(crate) fn ino_of(path: &Path) -> u64 {
+	use std::os::unix::fs::MetadataExt;
+	std::fs::metadata(path).map(|meta| meta.ino()).unwrap_or(0)
+}
+
+/// No inode to be had: every mark is `0`, so marks carry no identity and
+/// [`VecIndex::generation_stands`] has nothing to compare:
+/// [`VecIndex::reconcile_sidecar`] proves nothing on such a platform and
+/// leaves the offsets alone. The conservative reading — distrusting what
+/// cannot be checked — would re-embed the whole corpus on every pass,
+/// which is worse than the hole it closes (a rewrite that keeps the
+/// offsets in range).
+#[cfg(not(unix))]
+pub(crate) fn ino_of(_path: &Path) -> u64 { 0 }
 
 /// The vector sidecar's offset map — the half the box keeps. The floats
 /// themselves live beside it (`smuni::vectors::VectorFile`).
@@ -46,6 +111,12 @@ pub struct VecIndex {
 	/// Empty for the household door's own sidecar, whose input lanli does
 	/// not compose.
 	pub stamps: BTreeMap<B3, u64>,
+	/// Which file the offsets above were written against — see [`Gen`].
+	/// Not a wire or savefile field anybody else reads: it crosses the
+	/// spine's `local` row beside the offsets, and a row from before the
+	/// mark existed simply has none.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) generation: Option<Gen>,
 }
 
 /// The offset map on the wire is the bare map, refcount or not — the
@@ -88,11 +159,43 @@ impl VecIndex {
 	/// forever, where the sidecar's own promise is that "losing either
 	/// half is a rebuild at inference cost, never a loss"
 	/// (`smuni::vectors`).
+	///
+	/// **The row's own generation bounds it too.** An offset whose row
+	/// ends past the length the offsets were written down at was never
+	/// written down — whatever the file at the path reaches now — so it
+	/// is no vector either. And where the file is not the one the row
+	/// names at all, *nothing* here is believed: the askers that hold the
+	/// file ask [`VecIndex::generation_stands`] first (`crate::near::Vectors::open`
+	/// on every read door, `recluster`'s fold, the compaction), and the
+	/// two queues are reconciled against it before they are built
+	/// ([`DB::reconcile_sidecar`]).
 	pub fn wants(&self, b3: &B3, reach: u64) -> bool {
-		self
-			.offsets
-			.get(b3)
-			.is_none_or(|o| o + smuni::vectors::row_bytes(self.dim) as u64 > reach)
+		let row = smuni::vectors::row_bytes(self.dim) as u64;
+		let Some(at) = self.offsets.get(b3) else {
+			return true;
+		};
+		let end = at.saturating_add(row);
+		end > reach || self.generation.is_some_and(|mark| end > mark.len)
+	}
+
+	/// Whether the sidecar at `path` is still the file these offsets were
+	/// written against.
+	///
+	/// `false` only where the row names a file — an identity, non-zero —
+	/// and the path holds a different one: a rewrite. An unmarked row and
+	/// a platform that cannot name a file answer `true`, because neither
+	/// is evidence of a rewrite, and [`VecIndex::wants`]'s
+	/// length-and-bounds rule is what there is to go on.
+	///
+	/// **The readers that hold the file ask this first.** An offset that
+	/// still lands *inside* a rewritten file decodes a neighbouring
+	/// record's row as if it were this one's — in bounds, so nothing
+	/// downstream could tell, and no queue would ever ask again.
+	pub fn generation_stands(&self, path: &Path) -> bool {
+		match self.generation {
+			Some(mark) if mark.ino != 0 => ino_of(path) == mark.ino,
+			_ => true,
+		}
 	}
 }
 
@@ -158,12 +261,25 @@ impl DB {
 	/// simply unread, which is the sidecar's own promise.
 	pub(super) fn retain_live(&mut self) {
 		let facts = &self.facts;
+		let held = self.leases.len();
 		self.leases.retain(|b3, _| facts.contains_key(b3));
+		if self.leases.len() != held {
+			self.local_moved.leases = true;
+		}
+		let mut moved = false;
 		for index in self.vectors.values_mut() {
 			if index.offsets.keys().any(|b3| !facts.contains_key(b3)) {
 				Arc::make_mut(&mut index.offsets).retain(|b3, _| facts.contains_key(b3));
+				moved = true;
 			}
+			let marked = index.stamps.len();
 			index.stamps.retain(|b3, _| facts.contains_key(b3));
+			moved |= index.stamps.len() != marked;
+		}
+		// Only where rows actually left: a sweep that found nothing new
+		// must not mark the vectors (`db::LocalMoved`)
+		if moved {
+			self.local_moved.vectors = true;
 		}
 	}
 
@@ -182,12 +298,72 @@ impl DB {
 	/// no reader can map the new file and address it with the old file's
 	/// offsets: `crate::near::Vectors::open` takes the map and the
 	/// offsets together, and the two must be one generation.
-	pub(crate) fn set_offsets(&mut self, model: &str, offsets: BTreeMap<B3, u64>) {
+	///
+	/// The generation rides in with the offsets — one call, one file — so
+	/// the row can never name the new rows under the old file's identity.
+	pub(crate) fn set_offsets(
+		&mut self,
+		model: &str,
+		offsets: BTreeMap<B3, u64>,
+		generation: Gen,
+	) {
 		let Some(index) = self.vectors.get_mut(model) else {
 			return;
 		};
 		index.stamps.retain(|b3, _| offsets.contains_key(b3));
 		index.offsets = Arc::new(offsets);
+		index.generation = Some(generation);
+		self.local_moved.vectors = true;
+	}
+
+	/// Records which file the row addresses, without touching the
+	/// offsets — the write [`crate::pass`]'s compaction makes *before* it
+	/// swaps the file in (`Gen` says why).
+	pub(crate) fn set_gen(&mut self, model: &str, mark: Gen) {
+		if let Some(index) = self.vectors.get_mut(model) {
+			index.generation = Some(mark);
+			self.local_moved.vectors = true;
+		}
+	}
+
+	/// Makes the row and the sidecar at `path` one generation again,
+	/// before anything is believed or appended to.
+	///
+	/// Two states are not provable, and both go: a mark that names a
+	/// *different* file — a compaction whose durable write never landed,
+	/// whose offsets land in rows that moved — and a row carrying offsets
+	/// with no mark at all, written before the mark existed, which cannot
+	/// be told from one a rewrite left behind. An offset that lands in a
+	/// rewritten file decodes a neighbour's row, and no queue would ever
+	/// ask again; so the offsets go, stamps with them, and the next pass
+	/// embeds from nothing — which is the sidecar's own promise ("losing
+	/// either half is a rebuild at inference cost, never a loss"). The
+	/// mark is then the file that is here, which is the file the appends
+	/// that follow go into.
+	///
+	/// Called by the pass with the sidecar open — `embed_pass` and
+	/// `tier3_pass` — ahead of the queue, so a rewritten file is
+	/// re-embedded rather than read, and ahead of any append, so what
+	/// reaches the row is one file's offsets throughout. Answers whether
+	/// the offsets stood.
+	pub(crate) fn reconcile_sidecar(
+		&mut self,
+		model: &str,
+		path: &Path,
+		reach: u64,
+	) -> bool {
+		let Some(index) = self.vectors.get_mut(model) else {
+			return true;
+		};
+		let proven = index.generation.is_some();
+		if index.offsets.is_empty() || (proven && index.generation_stands(path)) {
+			return true;
+		}
+		index.offsets = Arc::new(BTreeMap::new());
+		index.stamps.clear();
+		index.generation = Some(Gen::of(path, reach));
+		self.local_moved.vectors = true;
+		false
 	}
 
 	// ── the byte lease's answers ───────────────────────────────────────
@@ -200,6 +376,7 @@ impl DB {
 
 	pub fn remember_lease(&mut self, b3: B3, lease: Lease) {
 		self.leases.insert(b3, lease);
+		self.local_moved.leases = true;
 	}
 
 	pub fn leases_len(&self) -> usize { self.leases.len() }
@@ -233,6 +410,18 @@ impl DB {
 			Some(mark) => index.stamps.insert(b3, mark),
 			None => index.stamps.remove(&b3),
 		};
+		// The row's own length moves with the append: this row was written
+		// down, and an offset past the recorded length never was
+		// ([`VecIndex::wants`]). The first append plants the mark, with no
+		// identity in it — the platform cannot name a file the caller does
+		// not hold — and it is the compaction that records the identity,
+		// before it swaps a file in (`compact_sidecar`'s two writes).
+		let end = offset.saturating_add(smuni::vectors::row_bytes(dim) as u64);
+		match &mut index.generation {
+			Some(mark) => mark.len = mark.len.max(end),
+			None => index.generation = Some(Gen { len: end, ino: 0 }),
+		}
+		self.local_moved.vectors = true;
 		Ok(())
 	}
 

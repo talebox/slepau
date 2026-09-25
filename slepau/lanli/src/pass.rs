@@ -44,7 +44,7 @@ use smuni::{
 };
 
 use crate::{
-	db::{B3, Card, DB, Lease, PassStats, read_db, write_db},
+	db::{B3, Card, DB, Gen, Lease, PassStats, read_db, write_db},
 	groups::Group,
 	hear,
 	judge::{self, Placard, Shelf},
@@ -2300,6 +2300,11 @@ fn embed_pass(env: &PassEnv, db: &LockedAtomic<DB>, stats: &mut PassStats) {
 	// How far the floats actually reach: an offset past it is a vector
 	// this box no longer holds, whatever the map says.
 	let reach = sidecar.reach();
+	// The row and the file are made one generation before either is
+	// read: a row naming a file the compaction replaced addresses rows
+	// that moved, and an offset that still lands in range would read a
+	// neighbour's floats as this record's.
+	write_db(db).reconcile_sidecar(near::SIDECAR, sidecar.path(), reach);
 	// One streaming walk, not a whole-corpus map: `recipes` composed every
 	// record's recipe text at once — hundreds of megabytes on a full box,
 	// under the read guard every door waits behind — to find the handful
@@ -2364,6 +2369,7 @@ async fn tier3_pass(
 		},
 	};
 	let reach = sidecar.reach();
+	write_db(db).reconcile_sidecar(&env.embed_model, sidecar.path(), reach);
 	let mut queue = { read_db(db).text_candidates(&env.embed_model, reach) };
 	queue.sort_by_key(|b3| !nudges.b3s.contains(b3));
 	queue.truncate(EMBED_BATCH);
@@ -2528,6 +2534,18 @@ fn compact_sidecar(env: &PassEnv, db: &LockedAtomic<DB>, model: &str) -> bool {
 		},
 	};
 	let reach = old.reach();
+	// A file that is not the one these offsets were written against
+	// addresses rows that moved: *every* offset in it is suspect, and
+	// copying the ones that still land in range into a fresh file would
+	// bake somebody else's vector in as this record's, permanently. The
+	// pass re-embeds it before the next compaction
+	// ([`VecIndex::reconcile_sidecar`]); this loop leaves it be.
+	if !index.generation_stands(old.path()) {
+		warn!(
+			"The sidecar for {model} is not the one the offsets were written against; it waits for the next pass to re-embed it."
+		);
+		return false;
+	}
 	// Only the rows the file actually holds are live bytes — an offset
 	// reaching past the end names nothing, and counting it as live would
 	// make a short sidecar look full ([`crate::db::VecIndex::wants`]).
@@ -2593,13 +2611,39 @@ fn compact_sidecar(env: &PassEnv, db: &LockedAtomic<DB>, model: &str) -> bool {
 	drop(fresh);
 	drop(old);
 	let mut db = write_db(db);
+	// **The row names the file its offsets are true of, before the file
+	// moves.** The row and the floats are two files written separately,
+	// and a power cut between the two writes leaves one of two states —
+	// the row naming the old file while the old file is still at the
+	// path, or the row naming the new one after the swap. So the
+	// identity goes down first: it is the one thing that can tell a
+	// rewritten file from a truncated one afterwards
+	// ([`VecIndex::generation_stands`], [`VecIndex::wants`]).
+	db.set_gen(model, Gen::of(&onto, reach));
+	if !db.persist_local() {
+		warn!("Couldn't write the sidecar's generation down; the old file stands.");
+		std::fs::remove_file(&from).ok();
+		return false;
+	}
 	if let Err(err) = std::fs::rename(&from, &onto) {
 		warn!("Couldn't swap the vector sidecar in ({err}); the old one stands.");
 		std::fs::remove_file(&from).ok();
 		return false;
 	}
 	let (was, now) = (reach, moved.len() as u64 * row);
-	db.set_offsets(model, moved);
+	// The new offsets, under the same write guard the rename became
+	// visible under, and **durably**: the pass future is dropped on a
+	// shutdown while this closure runs on to the end, and a boot that
+	// read a row still naming the old file would answer every
+	// in-range offset with a neighbour's row. A crash between the
+	// rename and this write leaves the row naming a file that is gone,
+	// which every reader reads as "no vector" — never as a wrong one.
+	db.set_offsets(model, moved, Gen::of(&onto, now));
+	if !db.persist_local() {
+		warn!(
+			"The sidecar for {model} was swapped but its offsets didn't land; the next pass re-embeds it."
+		);
+	}
 	log::info!("Tidied the vectors for {model}: {was} bytes down to {now}.");
 	true
 }
@@ -2779,7 +2823,17 @@ fn recluster(env: &PassEnv, db: &LockedAtomic<DB>, stats: &mut PassStats) -> boo
 			owners,
 		})
 		.collect();
+	// A file the row's offsets were not written against is nobody's
+	// vectors, the same as it is for a door and for the embed queue: a
+	// fold over neighbour rows would stand as this corpus's answer.
+	let owned = sidecar
+		.as_ref()
+		.zip(index.as_ref())
+		.is_some_and(|(sidecar, index)| index.generation_stands(sidecar.path()));
 	let lookup = |b3: &str| -> Option<Vec<f32>> {
+		if !owned {
+			return None;
+		}
 		let (sidecar, index) = (sidecar.as_ref()?, index.as_ref()?);
 		let mut row = vec![0f32; index.dim as usize];
 		sidecar
@@ -2995,7 +3049,10 @@ mod tests {
 	use serde_json::json;
 
 	use super::*;
-	use crate::db::{DirInfo, Facts, b3};
+	use crate::db::{
+		DBData, DirInfo, Facts, b3,
+		spine::{Spine, load},
+	};
 
 	/// What the fake upstreams count and say — the wire, observable.
 	#[derive(Default)]
@@ -4421,6 +4478,57 @@ mod tests {
 		std::fs::remove_dir_all(&dir).ok();
 	}
 
+	/// **A compaction whose durable half never landed is re-embedded, not
+	/// believed.** The row names the file its offsets were written
+	/// against; a power cut between the swap and the row's own write
+	/// leaves the path holding a *different* file, and every offset in the
+	/// row lands in somebody else's row — in bounds, so nothing downstream
+	/// could tell. The pass reconciles the two before it reads or appends
+	/// anything, so the whole index goes and is embedded again: losing the
+	/// floats is a rebuild, never a wrong answer.
+	#[tokio::test]
+	async fn a_row_that_names_another_file_is_embedded_again() {
+		let up = Arc::new(Upstream::default());
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("stale_generation");
+		let mut env = env_at(&base, &dir);
+		(env.chat, env.upstream, env.hear) = (None, None, None);
+		let mut db = DB::default();
+		let mut facts = BTreeMap::new();
+		facts.insert(b3("aa"), fact("image", "IMG_4021.JPG", 1000));
+		facts.insert(b3("bb"), fact("image", "beach-sunset.jpg", 1100));
+		db.replace_facts(facts);
+		let db = Arc::new(RwLock::new(db));
+		let client = reqwest::Client::new();
+
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(p.vectored, 2, "{p:?}");
+		let file = smuni::vectors::VectorFile::beside(&env.db_path, near::SIDECAR).path;
+		let ino = Gen::of(&file, 0).ino;
+		if ino == 0 {
+			return; // a platform that cannot name a file writes no mark to lose
+		}
+
+		// Exactly the state a crash in the compaction's window leaves: the
+		// row names the file its offsets were written against (here, a file
+		// that is not the one at the path), and the path holds a new one.
+		let other = dir.join("old-sidecar");
+		std::fs::write(&other, b"the file the offsets were written against").unwrap();
+		let len = std::fs::metadata(&file).map(|meta| meta.len()).unwrap_or(0);
+		write_db(&db).set_gen(near::SIDECAR, Gen::of(&other, len));
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(p.vectored, 2, "the whole index, from nothing: {p:?}");
+		assert_eq!(
+			write_db(&db)
+				.vec_index(near::SIDECAR)
+				.and_then(|index| index.generation)
+				.map(|mark| mark.ino),
+			Some(ino),
+			"…and the row names the file that is there again"
+		);
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
 	/// A sidecar with `n` vectors in it and only the first `keep` of them
 	/// still in the facts — the shape every compaction test wants, and
 	/// the one thing about it that costs anything is the embedding.
@@ -4535,6 +4643,103 @@ mod tests {
 		std::fs::remove_dir_all(std::path::Path::new(&env.db_path).parent().unwrap()).ok();
 	}
 
+	/// **The offsets reach the durable row in the step the rename does.**
+	/// The row is what a boot believes; a compaction that only set the new
+	/// offsets in memory leaves a boot naming rows that moved — the
+	/// neighbours now at those offsets would answer as if they were this
+	/// record's, in bounds, forever. The pass's own tail write
+	/// (`pass_once`'s `persist_local`) is exactly what a shutdown race
+	/// drops, so the compaction writes its offsets down itself, and this
+	/// is that write read back: no pass tail, no second `persist_local`.
+	#[test]
+	fn a_compaction_makes_its_offsets_durable_before_the_pass_ends() {
+		let dir = scratch("compact_durable");
+		let env = PassEnv {
+			db_path: dir.join("db.json").to_string_lossy().into_owned(),
+			..Default::default()
+		};
+		let spine_path = dir.join("lanli.spine.redb");
+		let spine = Spine::open(&spine_path).unwrap();
+		spine.import(&DBData::default()).unwrap();
+		let mut db = DB::default();
+		db.spine = Some(Arc::new(spine));
+
+		let live = (COMPACT_DEAD_MIN / 512 + 1) as usize;
+		let row = smuni::vectors::row_bytes(embed("a").len() as u32) as u64;
+		let mut facts = BTreeMap::new();
+		for i in 0..live * 3 {
+			facts.insert(
+				format!("{i:064x}").parse().unwrap(),
+				fact("text", &format!("note_{i}.txt"), 100 + i as u64),
+			);
+		}
+		db.replace_facts(facts.clone());
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(db));
+		let mut stats = PassStats::default();
+		embed_pass(&env, &db, &mut stats);
+		assert_eq!(stats.vectored, live as u64 * 3, "every record embedded");
+
+		// The last third stays: the survivors sit past the file's middle,
+		// so the rewrite has to re-base every offset it keeps.
+		facts.retain(|b3, _| {
+			usize::from_str_radix(b3.hex().trim_start_matches('0'), 16).unwrap_or(0) >= live * 2
+		});
+		assert_eq!(facts.len(), live);
+		write_db(&db).replace_facts(facts);
+		let before: BTreeMap<B3, u64> = {
+			let db = read_db(&db);
+			let index = db.vec_index(near::SIDECAR).unwrap();
+			index.offsets.as_ref().clone()
+		};
+		assert_eq!(before.len(), live);
+		assert!(
+			before.values().min().copied().unwrap() >= live as u64 * 2 * row,
+			"the survivors are the file's tail"
+		);
+		// The row a boot would read if the pass stopped here
+		assert!(write_db(&db).persist_local(), "the old offsets are durable");
+
+		let mut ordered: Vec<(B3, u64)> =
+			before.iter().map(|(b3, at)| (b3.clone(), *at)).collect();
+		ordered.sort_by_key(|(_, at)| *at);
+		let expected: BTreeMap<B3, u64> = ordered
+			.iter()
+			.enumerate()
+			.map(|(i, (b3, _))| (b3.clone(), i as u64 * row))
+			.collect();
+		assert!(
+			expected.values().max().unwrap() < before.values().min().unwrap(),
+			"the rewrite moves every offset it keeps"
+		);
+
+		assert!(compact_sidecar(&env, &db, near::SIDECAR), "worth doing");
+		drop(db);
+
+		// The durable row alone: nothing else wrote after the compaction
+		let again = load(Spine::open(&spine_path).unwrap());
+		let index = again
+			.vec_index(near::SIDECAR)
+			.expect("the offsets rode the spine");
+		assert_eq!(
+			*index.offsets, expected,
+			"the compacted offsets reached the durable row"
+		);
+		let mark = index
+			.generation
+			.expect("the row carries the file's generation");
+		assert_eq!(
+			mark.len,
+			live as u64 * row,
+			"written down at the new length"
+		);
+		let file = smuni::vectors::VectorFile::beside(&env.db_path, near::SIDECAR).path;
+		assert!(
+			index.generation_stands(&file),
+			"and the file at the path is the one it names"
+		);
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
 	/// The rewrite is not free, so a file that is only a little dead is
 	/// left exactly as it is — the share and the floor both have to say
 	/// yes.
@@ -4591,7 +4796,7 @@ mod tests {
 
 		// The facts leave, the offsets go with them (`retain_live`), and
 		// now nothing addresses those floats at all
-		write_db(&db).set_offsets("last-months-model", BTreeMap::new());
+		write_db(&db).set_offsets("last-months-model", BTreeMap::new(), Gen::default());
 		assert_eq!(forget_stale_sidecars(&env, &db), 1);
 		assert!(!last_month.exists());
 		assert!(mine.exists() && theirs.exists(), "the two this box writes");

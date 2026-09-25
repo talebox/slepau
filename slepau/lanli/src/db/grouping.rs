@@ -224,14 +224,21 @@ impl DB {
 				moves.push((id.clone(), Some(onto)));
 			}
 		}
+		let mut moved = false;
 		for (from, onto) in moves {
 			let judged = self.judged.remove(&from);
+			moved |= judged.is_some();
 			let Some(onto) = onto else { continue };
 			if let Some(row) = judged
 				&& !self.judged.contains_key(&onto)
 			{
 				self.judged.insert(onto, row);
 			}
+		}
+		// A row taken out or put back is the re-judgment memory moving
+		// (`db::LocalMoved`)
+		if moved {
+			self.local_moved.judged = true;
 		}
 	}
 

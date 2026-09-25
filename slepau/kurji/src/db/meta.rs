@@ -120,8 +120,11 @@ pub struct FileMeta {
 	hash: Proquint<u64>,
 	/// Full blake3 of the content — where the original lives in the blob
 	/// store. `None` only on records from before the store existed; this
-	/// build mints every record with it, and a record without one has no
-	/// original to name.
+	/// build mints every record with it, and the one producer of the older
+	/// shape left — a savefile imported on first boot — is healed as the
+	/// import lands it (`db::spine`'s landing rehashes a flat original into
+	/// the store and teaches the record its hash). A record the heal
+	/// couldn't land still names its flat original (`Media::original_path`).
 	#[serde(skip_serializing_if = "Option::is_none")]
 	b3: Option<BlobHash>,
 	/// The sealed original in the pool: the manifest address

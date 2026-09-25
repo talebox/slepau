@@ -51,7 +51,7 @@ use redb::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-	ClaimSource, DB, Media, MediaId, VersionInfo,
+	ClaimSource, DB, Media, MediaId, VersionInfo, blobs,
 	def::{self, DBData},
 	oplog::Op,
 	plans,
@@ -997,7 +997,8 @@ pub fn boot(conf: &'static Conf) -> DB {
 	// First boot: the recovery ladder, once
 	// ([`common::spine::boot::ladder_with_marks`]), the head's marks
 	// seeded on the way in.
-	let (data, ops, marks) = common::spine::boot::ladder_with_marks::<KurjiSchema>(conf);
+	let (mut data, ops, marks) =
+		common::spine::boot::ladder_with_marks::<KurjiSchema>(conf);
 	let db = if ops.is_empty() {
 		// **Straight in** (docs/ram.md, D1). A savefile, a legacy backup
 		// or an empty world is already `DBData`, which is already the
@@ -1011,7 +1012,23 @@ pub fn boot(conf: &'static Conf) -> DB {
 		// stamp are a *load*'s job, not an import's — `def::hydrate` runs
 		// them on every record every load, and now on every record read
 		// back afterwards. The count-verified import is untouched.
+		//
+		// The one shape the import itself has to heal: a record from
+		// before the blob store, whose original sits flat under its id
+		// ([`land_flat_originals`]). No door can mint it, so the deleted
+		// boot migration was right about boxes that took the cut — but a
+		// savefile is precisely the crate a pre-fanout box arrives in.
+		let landed = land_flat_originals(&mut data);
 		import(&data, &spine);
+		// The flat copies can go now that the rows naming the store are
+		// durable: the lane's own "store first, record second, flat file
+		// last" — its window here is one boot, not one request. A crash
+		// before the import commits leaves every flat file where it was,
+		// and the next boot heals again (hashing and staging are both
+		// idempotent).
+		for flat in landed {
+			std::fs::remove_file(&flat).ok();
+		}
 		// The head's marks are the last step (auth's `adopt_data` is the
 		// shape): the import's own facts are a fresh count, and seeding
 		// the difference keeps this box's next seal from being refused as
@@ -1039,6 +1056,53 @@ pub fn boot(conf: &'static Conf) -> DB {
 	// delete it, so the pre-transplant original survives verbatim.
 	common::spine::set_aside_savefile(&conf.db_path);
 	db
+}
+
+/// The pre-fanout heal, at the one moment the shape can enter the spine.
+///
+/// A savefile from before the fanout names its original flat in
+/// `MEDIA_FOLDER`, under the record's id, and knows only the short hash.
+/// Every door has hashed its bytes on the way in since M0a, so this is the
+/// only producer left — and here is where the record is healed: the flat
+/// file is rehashed, staged into the blob store under its full hash, and
+/// the record taught it. The flat paths come back for the caller to remove
+/// once the import has committed them, so no window can see neither file.
+/// A record whose flat file is gone (or never was) stays `b3`-less — its
+/// [`Media::original_path`] then names the (absent) flat file, the 404 it
+/// already answered.
+///
+/// The sweep that used to do this on every boot was deleted as dead
+/// machinery (merge #203): no box that took the cut can hold a `b3`-less
+/// record. True — and beside the point, because the transplant is the one
+/// rung that carries one in.
+fn land_flat_originals(data: &mut DBData) -> Vec<PathBuf> {
+	let mut landed = vec![];
+	for media in &mut data.media {
+		if media.meta.b3().is_some() {
+			continue;
+		}
+		let flat = Path::new(MEDIA_FOLDER.as_str()).join(media.id.to_quint());
+		let Ok(b3) = blobs::hash_file(&flat) else {
+			continue;
+		};
+		if b3.quint() != media.meta.hash() {
+			log::warn!(
+				"Legacy original {} hashes to {} — its record disagreed; the file wins.",
+				media.id,
+				b3.hex()
+			);
+		}
+		if let Err(e) = blobs::stage(&flat, &b3) {
+			log::warn!(
+				"Couldn't land the flat original of {} into the blob store: {e}",
+				media.id
+			);
+			continue;
+		}
+		media.meta.set_b3(b3);
+		landed.push(flat);
+	}
+	landed
 }
 
 /// The one-time import, with the sentence a keeper reads. Refusing to
@@ -1674,6 +1738,76 @@ mod test {
 			service: "chunk".into(),
 			id: id.into(),
 		}
+	}
+
+	/// **The transplant's pre-fanout shape.** A savefile from before the
+	/// blob store carries records with no `b3` and their originals flat in
+	/// `MEDIA_FOLDER`, named by id — the shape merge #203 read as dead,
+	/// and rightly: no door mints it. The savefile rung is the producer it
+	/// missed, so the import heals it: the flat file is rehashed into the
+	/// store under its full hash and the record taught it, before its rows
+	/// are written. The move of the flat file is the caller's, after the
+	/// commit — so this test also pins that the heal alone leaves it.
+	#[test]
+	fn a_savefiles_flat_original_lands_in_the_blob_store() {
+		test_env::init();
+		let bytes = b"hello spine".to_vec();
+		let id = MediaId::from(77u64);
+		// A record as a pre-fanout savefile holds it: quint hash only, no `b3`
+		let media: Media = serde_json::from_value(serde_json::json!({
+			"id": id.to_quint(),
+			"meta": {
+				"hash": crate::db::meta::hash_stable(&bytes).to_quint(),
+				"size": bytes.len(),
+				"type": "image/png",
+			},
+		}))
+		.unwrap();
+		assert!(media.meta.b3().is_none(), "the savefile predates the store");
+		// …with its original sitting flat in `MEDIA_FOLDER`, named by id
+		let flat = Path::new(MEDIA_FOLDER.as_str()).join(id.to_quint());
+		std::fs::create_dir_all(flat.parent().unwrap()).unwrap();
+		std::fs::write(&flat, &bytes).unwrap();
+
+		let mut data = DBData {
+			media: vec![media],
+			..Default::default()
+		};
+		let landed = land_flat_originals(&mut data);
+
+		let b3 = data.media[0]
+			.meta
+			.b3()
+			.expect("the record learned its hash");
+		assert_eq!(b3.hex(), blake3::hash(&bytes).to_hex().to_string());
+		assert_eq!(std::fs::read(blobs::path(&b3)).unwrap(), bytes);
+		assert_eq!(data.media[0].original_path(), blobs::path(&b3));
+		assert_eq!(landed, vec![flat.clone()]);
+		assert!(
+			flat.exists(),
+			"the flat copy goes only after the rows commit"
+		);
+		for f in landed {
+			std::fs::remove_file(&f).unwrap();
+		}
+		assert!(!flat.exists(), "and then it is moved, not copied");
+
+		// Nothing on disk to rehash: the record keeps the 404 it already
+		// answered — the heal is not an adoption of strays
+		let mut data = DBData {
+			media: vec![Media {
+				id: MediaId::from(78u64),
+				..Default::default()
+			}],
+			..Default::default()
+		};
+		assert!(land_flat_originals(&mut data).is_empty());
+		assert!(data.media[0].meta.b3().is_none());
+		assert_eq!(
+			data.media[0].original_path(),
+			blobs::legacy_path(MediaId::from(78u64)),
+			"and the record's original is still its flat file"
+		);
 	}
 
 	/// The whole DB as one comparable value: `DBData`'s JSON with its

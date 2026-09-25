@@ -598,9 +598,10 @@ The transplant stages pay for *today's media* even if ingest never
 lands; the risk is named where it lives.
 
 1. **M0a — blobs grow up.** Fanout dirs, full blake3 on records
-   (boot sweep rehashes; `digest_to_quint` stays for filenames), boot
-   scan retired — the repair tool it was first demoted into is gone
-   too. kurji boots instantly at any scale.
+   (a pre-fanout savefile's flat originals are rehashed into the store
+   as the import lands them; `digest_to_quint` stays for filenames),
+   boot scan retired — the repair tool it was first demoted into is
+   gone too. kurji boots instantly at any scale.
    Gate: `agent test kurji`; existing uploads/serving unchanged.
 2. **M0b — the spine transplant.** redb behind the existing `DB` API;
    savefile imported on first boot. The mutation log rides the

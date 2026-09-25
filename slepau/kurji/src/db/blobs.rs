@@ -28,6 +28,16 @@ pub fn path(b3: &BlobHash) -> PathBuf {
 	dir().join(&hex[0..2]).join(&hex[2..4]).join(&hex)
 }
 
+/// Where a pre-fanout original lives: flat in `MEDIA_FOLDER`, named by
+/// media id. One shape reaches it — a record a savefile carried in with no
+/// `b3`, whose file the import could not land (missing at that boot, or a
+/// failed [`stage`]). The import rehashes what it can into the store
+/// (`super::spine`'s landing) and the record then names [`path`]; until
+/// then the flat file *is* the original.
+pub fn legacy_path(id: MediaId) -> PathBuf {
+	Path::new(MEDIA_FOLDER.as_str()).join(id.to_quint())
+}
+
 /// Full blake3 of a file, streamed — no full-file buffering.
 pub fn hash_file(path: &Path) -> std::io::Result<BlobHash> {
 	let mut file = std::fs::File::open(path)?;

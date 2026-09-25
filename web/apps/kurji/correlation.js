@@ -89,7 +89,7 @@ export const TICK_MAX = 8
 
 /** `near.rs`'s `LITERAL_FLOOR`: what a name-literal hit is worth before
  * closeness is added to it — the same number a likely label answers at
- * (`tier2::LABEL_FLOOR`). */
+ * (`LABEL_FLOOR`, `slepau/lanli/src/judge.rs`). */
 export const LIFT_FLOOR = 0.6
 
 /**

@@ -766,8 +766,9 @@ people:     PersonId  → { name, by, when, forgotten? }          (docs/faces.md
 vectors:    per model: flat f16 file, mmap'd; (BlobHash, n) → offset
 ```
 
-Persistence: the savefile pattern (~300k `facts` rows ≈ 40 MB,
-settle under a second; redb behind the same API past ~1M rows).
+Persistence: the spine — redb (`lanli.spine.redb`; ~300k `facts` rows
+≈ 40 MB, settle under a second); the plaintext savefile is gone, deleted
+not read (§4.6).
 `judgments` is the one table whose loss costs real recompute; `told`,
 `profile` and `people` are the ones whose loss costs a person's words,
 so they seal with the rest. Shelves are never stored — they are

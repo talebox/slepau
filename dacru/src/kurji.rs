@@ -51,7 +51,7 @@
 //! poisoned lock is a finding and it should be loud.
 
 use std::{
-	collections::{HashMap, HashSet},
+	collections::{BTreeSet, HashMap, HashSet},
 	path::{Path, PathBuf},
 	sync::{
 		Arc, Mutex,
@@ -1296,6 +1296,33 @@ impl KurjiRoom {
 				d.by_name.clear();
 			}
 		}
+		// A tree layout's boxes come first: every member's landing box has to
+		// exist — and have its stable inode — before a member can be placed
+		// in it. Every other shape groups one level as it walks the listing
+		// (below).
+		let tree = matches!(layout.shape, wire::Shape::Tree);
+		let (tree_boxes, lived) = if tree {
+			tree_shape(&listing)
+		} else {
+			(Vec::new(), HashMap::new())
+		};
+		let mut box_ino: HashMap<String, u64> = HashMap::new();
+		for b in &tree_boxes {
+			box_ino.insert(b.key.clone(), self.group_dir_ino(id, &b.key));
+		}
+		// `(parent dir ino, child dir ino, key, label)` — a tree's rendered
+		// edges, in chain order.
+		let edges: Vec<(u64, u64, &str, &str)> = tree_boxes
+			.iter()
+			.map(|b| {
+				let parent = if b.parent.is_empty() {
+					root_ino
+				} else {
+					box_ino[&b.parent]
+				};
+				(parent, box_ino[&b.key], b.key.as_str(), b.label.as_str())
+			})
+			.collect();
 		// Every member's inode, its base name and which directory it lands
 		// in — worked out once, so the clash rule can be handed each
 		// directory's whole membership at once (which is what frees the name
@@ -1316,6 +1343,34 @@ impl KurjiRoom {
 				wire::NameScheme::Given => file_name(&r.name, &r.id),
 				wire::NameScheme::Datetime => datetime_name(r.mtime_ns(), &r.name),
 			};
+			if tree {
+				// A tree member lands in every box its own paths name, and in
+				// *each* of them once (a second machine saying the same folder
+				// name is the same box, not a second row). A record no place
+				// names — or one that only sits directly under a machine — is
+				// a loose cell at the view root, beside the boxes.
+				match lived.get(&r.id) {
+					Some(keys) => {
+						for key in keys {
+							placed.push(Placed {
+								dir: box_ino[key],
+								ino: member_ino,
+								base: base.clone(),
+								id: r.id.clone(),
+								created: r.created,
+							});
+						}
+					},
+					None => placed.push(Placed {
+						dir: root_ino,
+						ino: member_ino,
+						base,
+						id: r.id.clone(),
+						created: r.created,
+					}),
+				}
+				continue;
+			}
 			let target = match group_key(&layout.shape, r) {
 				None => root_ino,
 				Some(key) => {
@@ -1348,9 +1403,23 @@ impl KurjiRoom {
 		// because two different photos can genuinely share a timestamp and a
 		// number says that plainer than another proquint would
 		// (`docs/kurji.md`: "collisions taking `_2` before the extension").
+		//
+		// A tree names *every* directory it renders, boxes included: relist
+		// wipes a directory's claims down to this listing's members, so the
+		// loop below visits the root and every box, empty ones included —
+		// that is what frees the name of a box or member that left.
 		let mode = if numbered { Mode::Numbered } else { Mode::Ext };
-		let mut names: HashMap<String, String> = HashMap::new();
-		for dir_ino in placed.iter().map(|p| p.dir).collect::<HashSet<u64>>() {
+		let mut names: HashMap<(u64, String), String> = HashMap::new();
+		let mut dirs: Vec<u64> = placed.iter().map(|p| p.dir).collect();
+		dirs.push(root_ino);
+		dirs.extend(
+			edges
+				.iter()
+				.flat_map(|(parent, child, _, _)| [*parent, *child]),
+		);
+		dirs.sort_unstable();
+		dirs.dedup();
+		for dir_ino in dirs {
 			let mut members: Vec<&Placed> =
 				placed.iter().filter(|p| p.dir == dir_ino).collect();
 			members.sort_by(|a, b| a.created.cmp(&b.created).then_with(|| a.id.cmp(&b.id)));
@@ -1358,11 +1427,43 @@ impl KurjiRoom {
 				.into_iter()
 				.map(|p| (p.id.clone(), p.base.clone()))
 				.collect();
-			names.extend(self.claims.relist(&dir_ino, &members, mode));
+			names.extend(
+				self
+					.claims
+					.relist(&dir_ino, &members, mode)
+					.into_iter()
+					.map(|(id, name)| ((dir_ino, id), name)),
+			);
 		}
-		// …and the rows themselves keep the listing's own order
+		// …and a tree's boxes after its files, because the two are one
+		// namespace on a filesystem: a box that clashes wears a plain `_2`
+		// (`Mode::Numbered`'s word, the one `Datetime` already uses for two
+		// photos that genuinely share a timestamp) while a record keeps the
+		// clean name its own file has. A box has no proquint of its own; its
+		// claim id is the chain it stands for, which is stable across a
+		// remount the way a record's id is.
+		let mut box_names: HashMap<(u64, String), String> = HashMap::new();
+		for (parent, _, key, label) in &edges {
+			let name = self
+				.claims
+				.place(parent, label, &format!("dir:{key}"), Mode::Numbered);
+			box_names.insert((*parent, key.to_string()), name);
+		}
+		// …and the rows themselves: a tree's boxes first, in chain order,
+		// then its members in the listing's own order. Every other shape
+		// pushed its group dirs while it walked the listing (above), so this
+		// is a no-op for them.
+		for (parent, child, key, _) in &edges {
+			let name = box_names[&(*parent, key.to_string())].clone();
+			let dir = self.dirs.entry(*parent).or_default();
+			dir.by_name.insert(name.clone(), *child);
+			dir.rows.push((name, *child, true));
+		}
 		for p in &placed {
-			let name = names.get(&p.id).cloned().unwrap_or_else(|| p.base.clone());
+			let name = names
+				.get(&(p.dir, p.id.clone()))
+				.cloned()
+				.unwrap_or_else(|| p.base.clone());
 			let dir = self.dirs.entry(p.dir).or_default();
 			dir.by_name.insert(name.clone(), p.ino);
 			dir.rows.push((name, p.ino, false));
@@ -1624,6 +1725,13 @@ fn shape_of(listing: &wire::Listing) -> [u8; 32] {
 		h.update(&r.mtime_ns().to_le_bytes());
 		h.update(r.meta.mime.as_bytes());
 		h.update(r.meta.b3.as_deref().unwrap_or("").as_bytes());
+		// Where it lives is part of the shape: a tree layout's boxes are
+		// built from these, and a record that only moved folders says the
+		// same id, name, size and date as before.
+		for path in &r.paths {
+			h.update(path.as_bytes());
+			h.update(b"\x1f");
+		}
 		h.update(b"\n");
 	}
 	h.update(&[listing.complete as u8]);
@@ -1647,6 +1755,9 @@ fn librarian_text(name: &str, layout: &wire::Layout, count: usize) -> Vec<u8> {
 		wire::Shape::ByKind => "by-kind".to_string(),
 		wire::Shape::ByPerson => "by-person".to_string(),
 		wire::Shape::GroupBy(label) => format!("group-by-{label}"),
+		// Item 5's own shape: the mount draws it, and the why line says
+		// what it draws rather than apologising for a layout it can't.
+		wire::Shape::Tree => "a tree of folders, merged by name".to_string(),
 		// The degrade says so out loud: a layout drawn flat because this
 		// box can't draw it is not the same thing as a flat view
 		// (`docs/kurji.md`, "Honesty" — degrade visibly, never silently).
@@ -1709,10 +1820,9 @@ fn status_text(count: usize, complete: bool, reason: Option<&str>) -> Vec<u8> {
 ///   door of its own for yet, so everything lands in one `ungrouped/`
 ///   bucket until that door exists — honest-degraded, never a silent
 ///   misgroup.
-/// - a shape this build can't draw ([`wire::Shape::Unknown`], which is
-///   where `tree` lands until the mount renders it) draws **flat**, the
-///   server's own rule for a layout it can't read. A render is never
-///   worth an `EIO`.
+/// - a shape this build can't draw ([`wire::Shape::Unknown`]) draws
+///   **flat**, the server's own rule for a layout it can't read. A render
+///   is never worth an `EIO`.
 fn group_key(shape: &wire::Shape, r: &Record) -> Option<String> {
 	match shape {
 		wire::Shape::Flat | wire::Shape::Unknown => None,
@@ -1726,7 +1836,194 @@ fn group_key(shape: &wire::Shape, r: &Record) -> Option<String> {
 		// mean different things by "document".
 		wire::Shape::ByKind => Some(r.kind_word().to_string()),
 		wire::Shape::ByPerson | wire::Shape::GroupBy(_) => Some("ungrouped".to_string()),
+		// A tree is not one level of grouping at all: it is laid out from
+		// the members' own `paths` ([`tree_shape`]), and never asks this
+		// key — one directory per name chain, not one bucket per view.
+		wire::Shape::Tree => None,
 	}
+}
+
+/// One place path read, in the web's own reading (`web/apps/kurji/
+/// tree.js`'s `place_of`): the folder segments between the machine and
+/// the leaf. `hosts/<machine>/…/<leaf>` is the documented shape; anything
+/// else is read as a plain path rather than refused, since dropping a
+/// real place would be the one thing a tree may not do.
+///
+/// `None` names **no folder at all** — a record directly under a machine
+/// has nowhere to be but beside the boxes, at the view root.
+fn place_dirs(path: &str) -> Option<Vec<&str>> {
+	let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+	if segs.len() < 2 {
+		return None;
+	}
+	let base = if segs[0] == "hosts" { 2 } else { 0 };
+	let end = segs.len() - 1;
+	if end <= base {
+		return None;
+	}
+	Some(segs[base..end].to_vec())
+}
+
+/// A folder name as a directory name: the leaf, no control characters,
+/// never a dot-name — [`file_name`]'s own sanitizing, with the box's key
+/// standing in where a record would wear its id. A folder name off the
+/// wire must never reach a path raw, the same rule `kind_word` keeps for
+/// a bucket.
+fn dir_name(name: &str, key: &str) -> String {
+	file_name(
+		name,
+		&naming::truncate_bytes(&key.replace('/', "-"), naming::NAME_CAP),
+	)
+}
+
+/// One box of a tree layout, as the room needs to draw it: the chain of
+/// folder names it stands for, its label, and the box it hangs inside —
+/// `""` is the view root.
+struct TreeBox {
+	/// The lowercased chain of folder names — the box's identity, never
+	/// its spelling. A box's inode hangs off this key, so the same box
+	/// keeps its inode across a refresh — the dock's rule for every
+	/// directory it mints — and the key itself is stable across a remount,
+	/// the way a record's id is.
+	key: String,
+	/// The first real spelling the page named, sanitized like a record's
+	/// own filename ([`dir_name`]).
+	label: String,
+	/// The `key` of the box this one renders inside; `""` = the view root.
+	parent: String,
+}
+
+/// A tree layout, folded off the page's own `paths` — the mount's half of
+/// `web/apps/kurji/tree.js`, the same rules and none of its arithmetic:
+/// no `MAX_DEPTH`, no `MAX_BOXES`, no `FOLD_UNDER`, no `MAX_ACROSS`. Those
+/// are grid render choices that deliberately fold members away to fit a
+/// screen; a mount that hid a member would be lying about the corpus.
+///
+/// - **Folders merge by name, not by path.** A box is keyed by the
+///   lowercased *chain* of folder names, so three machines' `Downloads`
+///   are one box; the first real spelling the page names wins the label,
+///   so `DCIM` stays `DCIM`.
+/// - **A record lives everywhere it lives.** A record whose paths name two
+///   chains is a member of both boxes — one row per box, one record: the
+///   same inode wherever it lands, like a hardlink, because that is what
+///   it is.
+/// - **A corridor is skipped.** A box holding nothing directly and forking
+///   nowhere is a step on the way, not a place: its child takes its slot,
+///   all the way down to the first box that holds something or forks.
+/// - **No place, or a place directly under a machine, is loose** — the
+///   view root holds it, beside the boxes.
+///
+/// The web also *lifts* a lone top box (everything on screen is already
+/// inside it) and folds small boxes back into cells; the mount draws every
+/// box, because unlike the grid it has room to — and the name of the
+/// folder things live in is not screen furniture. A member is never hidden
+/// and no box is ever nameless.
+///
+/// Answers the boxes — sorted by `(parent, key)`, so a refresh names them
+/// in the same order — and, per record id, the box keys it lives in (key
+/// order). An id absent from the map is loose.
+fn tree_shape(listing: &wire::Listing) -> (Vec<TreeBox>, HashMap<String, Vec<String>>) {
+	/// A node before any corridor is skipped: what it holds directly, and
+	/// what hangs under it.
+	#[derive(Default)]
+	struct Node {
+		label: String,
+		kids: BTreeSet<String>,
+		own: Vec<String>,
+	}
+	let mut nodes: HashMap<String, Node> = HashMap::new();
+	let mut roots: BTreeSet<String> = BTreeSet::new();
+	let mut lived: HashMap<String, Vec<String>> = HashMap::new();
+	for r in &listing.records {
+		// One cell per box: two paths that fold to the same chain of names
+		// are one box, however many disks say so.
+		let mut chains: BTreeSet<String> = BTreeSet::new();
+		for path in &r.paths {
+			let Some(dirs) = place_dirs(path) else {
+				continue;
+			};
+			let mut parent = String::new();
+			for dir in dirs {
+				let mut key = parent.clone();
+				if !key.is_empty() {
+					key.push('/');
+				}
+				key.push_str(&dir.to_lowercase());
+				nodes.entry(key.clone()).or_insert_with(|| Node {
+					label: dir_name(dir, &key),
+					..Node::default()
+				});
+				if parent.is_empty() {
+					roots.insert(key.clone());
+				} else {
+					nodes
+						.entry(parent.clone())
+						.or_default()
+						.kids
+						.insert(key.clone());
+				}
+				parent = key;
+			}
+			chains.insert(parent);
+		}
+		for chain in &chains {
+			nodes
+				.entry(chain.clone())
+				.or_default()
+				.own
+				.push(r.id.clone());
+		}
+		if !chains.is_empty() {
+			lived.insert(r.id.clone(), chains.into_iter().collect());
+		}
+	}
+	// A corridor holds nothing and forks nowhere: its child takes its slot,
+	// all the way to the first box that holds something or forks.
+	let land = |key: &str| -> String {
+		let mut at = key.to_string();
+		loop {
+			let node = &nodes[&at];
+			if !node.own.is_empty() || node.kids.len() != 1 {
+				return at;
+			}
+			at = node.kids.iter().next().expect("one kid").clone();
+		}
+	};
+	// …and every member lands in whatever box its own chain landed in.
+	for keys in lived.values_mut() {
+		for key in keys.iter_mut() {
+			*key = land(key);
+		}
+		keys.sort();
+		keys.dedup();
+	}
+	let mut boxes: Vec<TreeBox> = Vec::new();
+	for child in &roots {
+		boxes.push(TreeBox {
+			key: land(child),
+			label: String::new(),
+			parent: String::new(),
+		});
+	}
+	for (key, node) in &nodes {
+		if land(key) != *key {
+			// A corridor: a step on the way, never a box of its own.
+			continue;
+		}
+		for child in &node.kids {
+			boxes.push(TreeBox {
+				key: land(child),
+				label: String::new(),
+				parent: key.clone(),
+			});
+		}
+	}
+	for b in boxes.iter_mut() {
+		b.label = nodes[&b.key].label.clone();
+	}
+	boxes.sort_by(|a, b| (&a.parent, &a.key).cmp(&(&b.parent, &b.key)));
+	boxes.dedup_by(|a, b| a.parent == b.parent && a.key == b.key);
+	(boxes, lived)
 }
 
 /// `2024_08_01_12_01_01.jpg` — the `Datetime` name scheme
@@ -1804,6 +2101,23 @@ mod tests {
 			created,
 			taken: None,
 			kind: None,
+			paths: Vec::new(),
+		}
+	}
+
+	/// A record that says where it lives — the `paths` a `tree` layout's
+	/// paged rows carry (`client::counter::Record`), in the page's own
+	/// shape: empty for a record no tree names.
+	fn record_at(
+		id: &str,
+		name: &str,
+		bytes: &[u8],
+		created: u64,
+		paths: &[&str],
+	) -> Record {
+		Record {
+			paths: paths.iter().map(|p| p.to_string()).collect(),
+			..record(id, name, bytes, created)
 		}
 	}
 
@@ -2607,22 +2921,22 @@ mod tests {
 		);
 	}
 
-	/// A layout this build can't draw — `tree`, or anything a newer
-	/// Talebox knows — renders **flat** and says so, and never takes the
-	/// tier down with it: a render is not worth an `EIO` for every view in
-	/// `kurji/`. The shape comes off the wire the way the counter sends
-	/// it, so this pins the whole path, not just the enum.
+	/// A layout this build can't draw — anything a newer Talebox knows —
+	/// renders **flat** and says so, and never takes the tier down with it:
+	/// a render is not worth an `EIO` for every view in `kurji/`. The shape
+	/// comes off the wire the way the counter sends it, so this pins the
+	/// whole path, not just the enum.
 	#[test]
 	fn an_unknown_layout_renders_flat_never_eio() {
-		let tree: wire::ViewMeta = serde_json::from_str(
+		let unknown: wire::ViewMeta = serde_json::from_str(
 			r#"{"id":"babab_dabab","name":"trip","owner":"john","membership":{},
-			    "layout":{"shape":"tree","name":"given"},"fence":{},"created":1}"#,
+			    "layout":{"shape":"constellation","name":"given"},"fence":{},"created":1}"#,
 		)
 		.expect("a layout this build can't draw still reads");
-		assert_eq!(tree.layout.shape, wire::Shape::Unknown);
+		assert_eq!(unknown.layout.shape, wire::Shape::Unknown);
 		let mut pages = HashMap::new();
 		pages.insert("babab_dabab".to_string(), complete(two_records()));
-		let mut r = room_with_views("unknown_shape", vec![tree], pages);
+		let mut r = room_with_views("unknown_shape", vec![unknown], pages);
 
 		// The tier stands: the room lists, the view is there, its members
 		// are there — flat, no bucket invented for a shape nobody read.
@@ -2647,6 +2961,228 @@ mod tests {
 		assert!(
 			text.contains("can't draw yet") && text.contains("flat"),
 			"the librarian says which layout it drew: {text}"
+		);
+	}
+
+	/// **Item 5's mount half: a `tree` layout renders as real directories.**
+	/// Folders merge by *name*, never by path — three machines'
+	/// `Downloads` are one box — and a record whose paths name two folders
+	/// is one file in each box: the same inode wherever it lands, like a
+	/// hardlink, because it is one record. What no folder names sits beside
+	/// the boxes at the view root, never hidden.
+	#[test]
+	fn a_tree_view_merges_boxes_by_name_across_machines() {
+		let view = view_meta(
+			"babab_dabab",
+			"library",
+			wire::Shape::Tree,
+			wire::NameScheme::Given,
+			0,
+		);
+		let records = vec![
+			record_at("aaaaa_aaaaa", "a.bin", b"a", 0, &[
+				"hosts/desktop/Downloads/a.bin",
+				"hosts/laptop/downloads/a.bin",
+				"hosts/phone/Download/a.bin",
+				"hosts/laptop/Documents/copy.bin",
+			]),
+			record_at("bbbbb_bbbbb", "b.bin", b"b", 1, &[
+				"hosts/laptop/Documents/b.bin",
+			]),
+			record_at("ccccc_ccccc", "dropped.bin", b"c", 2, &[]),
+			record_at("ddddd_ddddd", "loose.bin", b"d", 3, &[
+				"hosts/laptop/loose.bin",
+			]),
+			// A record that has a box *and* a place directly under a
+			// machine: the box answers, and the machine root is not a cell —
+			// there is no folder there to be one.
+			record_at("eeeee_eeeee", "e.bin", b"e", 4, &[
+				"hosts/laptop/Downloads/e.bin",
+				"hosts/laptop/e.bin",
+			]),
+		];
+		let mut pages = HashMap::new();
+		pages.insert("babab_dabab".to_string(), complete(records));
+		let mut r = room_with_views("tree_merge", vec![view], pages);
+		let root = r.room.root_view_lookup("library").unwrap();
+		let rows = r.room.readdir(root.ino).unwrap();
+		let names: Vec<&str> = rows.iter().map(|e| e.name.as_str()).collect();
+		assert!(names.contains(&"Downloads") && names.contains(&"Documents"));
+		assert!(names.contains(&"dropped.bin") && names.contains(&"loose.bin"));
+		assert!(names.contains(&VIEW_LIBRARIAN) && names.contains(&VIEW_STATUS));
+		assert!(
+			!names.contains(&"e.bin"),
+			"a place under the machine is not a box: {names:?}"
+		);
+
+		let dirs: HashMap<&str, u64> = rows
+			.iter()
+			.filter(|e| e.is_dir)
+			.map(|e| (e.name.as_str(), e.ino))
+			.collect();
+		let downloads = r.room.readdir(dirs["Downloads"]).unwrap();
+		assert_eq!(
+			downloads
+				.iter()
+				.map(|e| (e.name.as_str(), e.is_dir))
+				.collect::<Vec<_>>(),
+			[("a.bin", false), ("e.bin", false)],
+			"three machines, one box, one cell per record"
+		);
+		let documents = r.room.readdir(dirs["Documents"]).unwrap();
+		assert_eq!(
+			documents
+				.iter()
+				.map(|e| (e.name.as_str(), e.is_dir))
+				.collect::<Vec<_>>(),
+			[("a.bin", false), ("b.bin", false)],
+			"nothing nests here, so no box appears; a record wears its own \
+			 name, not the path's leaf"
+		);
+		// One record in two folders: the same inode in both.
+		let a = downloads.iter().find(|e| e.name == "a.bin").unwrap().ino;
+		let copy = documents.iter().find(|e| e.name == "a.bin").unwrap().ino;
+		assert_eq!(a, copy, "one record, two boxes, the same file");
+		assert_eq!(r.room.id_of(a).as_deref(), Some("aaaaa_aaaaa"));
+
+		// The librarian says what it draws instead of apologising for it.
+		let librarian = r.room.lookup(root.ino, VIEW_LIBRARIAN).unwrap();
+		r.room.open(librarian.ino, false, false).unwrap();
+		let text = String::from_utf8(r.room.read(librarian.ino, 0, 4096).unwrap()).unwrap();
+		assert!(text.contains("tree of folders"), "{text}");
+		assert!(!text.contains("can't draw"), "{text}");
+	}
+
+	/// A tree's boxes nest by folder name, and a **corridor** — a folder
+	/// holding nothing directly and forking nowhere — is a step on the
+	/// way, not a place: its child takes its slot. Two boxes that land
+	/// with one name are two boxes (the web draws two frames beside each
+	/// other; a filesystem can't), and the second wears a plain `_2`.
+	#[test]
+	fn a_tree_view_nests_and_skips_corridors() {
+		let view = view_meta(
+			"babab_dabab",
+			"library",
+			wire::Shape::Tree,
+			wire::NameScheme::Given,
+			0,
+		);
+		let records = vec![
+			record_at("aaaaa_aaaaa", "deep.bin", b"a", 0, &[
+				"hosts/m/one/two/deep.bin",
+			]),
+			record_at("bbbbb_bbbbb", "b.bin", b"b", 1, &["hosts/m/other/b.bin"]),
+			record_at("ccccc_ccccc", "u.bin", b"c", 2, &[
+				"hosts/m/three/two/u.bin",
+			]),
+		];
+		let mut pages = HashMap::new();
+		pages.insert("babab_dabab".to_string(), complete(records));
+		let mut r = room_with_views("tree_nest", vec![view], pages);
+		let root = r.room.root_view_lookup("library").unwrap();
+		let rows = r.room.readdir(root.ino).unwrap();
+		assert_eq!(
+			rows
+				.iter()
+				.filter(|e| e.is_dir)
+				.map(|e| e.name.as_str())
+				.collect::<Vec<_>>(),
+			["two", "other", "two_2"],
+			"the corridor `one` is skipped, and the clash wears a number: {rows:?}"
+		);
+		assert_eq!(
+			r.room.lookup(root.ino, "one"),
+			Err(libc::ENOENT),
+			"a step on the way is not a place"
+		);
+		let two = rows.iter().find(|e| e.name == "two").unwrap();
+		let two_2 = rows.iter().find(|e| e.name == "two_2").unwrap();
+		assert_eq!(
+			r.room
+				.readdir(two.ino)
+				.unwrap()
+				.iter()
+				.map(|e| e.name.as_str())
+				.collect::<Vec<_>>(),
+			["deep.bin"]
+		);
+		assert_eq!(
+			r.room
+				.readdir(two_2.ino)
+				.unwrap()
+				.iter()
+				.map(|e| e.name.as_str())
+				.collect::<Vec<_>>(),
+			["u.bin"],
+			"two boxes, one name: neither is dropped"
+		);
+	}
+
+	/// A tree's boxes keep their inodes across a refresh — the key is
+	/// `(view id, chain)`, the same promise a group subdirectory has, and
+	/// the reason an open fd on `library/Documents/` survives the answer
+	/// being rebuilt with one more member in it.
+	#[test]
+	fn a_tree_view_keeps_its_box_inodes_across_a_refresh() {
+		let view = view_meta(
+			"babab_dabab",
+			"library",
+			wire::Shape::Tree,
+			wire::NameScheme::Given,
+			0,
+		);
+		let one = vec![record_at("aaaaa_aaaaa", "a.bin", b"a", 0, &[
+			"hosts/m/Documents/a.bin",
+		])];
+		let mut pages = HashMap::new();
+		pages.insert("babab_dabab".to_string(), complete(one));
+		let mut r = room_with_views("tree_stable", vec![view.clone()], pages.clone());
+		let root = r.room.root_view_lookup("library").unwrap();
+		let before = r.room.readdir(root.ino).unwrap();
+		let docs = before.iter().find(|e| e.name == "Documents").unwrap().ino;
+		let member = r.room.readdir(docs).unwrap()[0].ino;
+
+		// The answer changes — one more member — and comes back
+		let mut two = pages;
+		two.insert(
+			"babab_dabab".to_string(),
+			complete(vec![
+				record_at("aaaaa_aaaaa", "a.bin", b"a", 0, &[
+					"hosts/m/Documents/a.bin",
+				]),
+				record_at("bbbbb_bbbbb", "b.bin", b"b", 1, &[
+					"hosts/m/Documents/b.bin",
+				]),
+			]),
+		);
+		r.room.wire = Box::new(FakeCounter {
+			views: vec![view],
+			view_pages: two,
+			..Default::default()
+		});
+		if let Some(e) = r.room.views.get_mut("babab_dabab") {
+			e.fresh = Some(room::soft_stale(room::FRESH));
+		}
+		let after = r.room.readdir(root.ino).unwrap();
+		assert_eq!(
+			after.iter().find(|e| e.name == "Documents").unwrap().ino,
+			docs,
+			"the same box, the same inode"
+		);
+		assert_eq!(
+			r.room
+				.readdir(docs)
+				.unwrap()
+				.iter()
+				.map(|e| e.name.as_str())
+				.collect::<Vec<_>>(),
+			["a.bin", "b.bin"],
+			"and the new member is in it"
+		);
+		assert_eq!(
+			r.room.readdir(docs).unwrap()[0].ino,
+			member,
+			"no row moved where an fd was"
 		);
 	}
 

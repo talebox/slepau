@@ -275,8 +275,9 @@ axis height, so the room keeps one bar language
   byte lane crawls; one big video does the reverse. The gap between the
   lanes is the shape of the wait, and it needs no sentence.
 - **The lanes are told apart by weight, not colour**: the file lane as the
-  rail's dashes (thin, brighter), the byte lane as the solid ground. Two
-  same-hue halves otherwise read as one dirty bar.
+  rail's dashes (thin, brighter) — a 4px dash every 12px, a whole device
+  pixel at every quarter-step screen zoom (`Lanes.svelte`) — the byte lane
+  as the solid ground. Two same-hue halves otherwise read as one dirty bar.
 - **The numbers sit inside the bar, at its two ends**: files left
   (`1,240 / 5,000`), bytes right (`184 MB / 2.1 GB`), pretty-printed by
   `bytes_to_pretty` (`web/common/utils/utils.js:98`) — with two traps to

@@ -854,8 +854,11 @@ Pre-warm (`initial_versions`) mirrors the defaults so a viewer never eats the
 full original: image default **plus the `1000_2` middle rung** (the srcset
 candidate a DPR-2 grid cell actually picks — without it the browser's only
 honest choice ≥ its need was the 2000² artifact, 4× the pixels, for every cell
-on every phone); video poster `type=image/webp&max=1000_2` (+`ss=1` in P4) +
-video default, and — since 2026-09-22 — the gallery's own rung for a video,
+on every phone) **and — since 2026-09-25 — the tile's own `500_2`**, the key
+every picture's tile asks (`poster_q`; before it, a fresh image's first look
+was a cold derive per cell, with a sibling rung standing in meanwhile); video
+poster `type=image/webp&max=1000_2` (+`ss=1` in P4) + video default, and —
+since 2026-09-22 — the gallery's own rung for a video,
 `type=image/webp&max=500_2&ss=1`: a tile is not a stage (500 is the rung the
 gallery asks, and the attic door's own video thumb key), and the `ss=1` is what
 keeps the tile from being a plain, routinely-black frame 0. Normalization makes
@@ -881,8 +884,9 @@ promotion and the whole-home ingest still mint nothing on their own.
 
 *(P5)* Kinds with no viewing default of their own still appear in the gallery,
 which asks **every** media for its poster rung — so `type=image/webp&max=500_2`
-is what gets pre-warmed for audio (waveform) and pdf (first page), and
-*(2026-09-22)* for a video that same rung's `ss=1` frame, because a video's
+is what gets pre-warmed for audio (waveform) and pdf (first page) — and, since
+2026-09-25, for a picture's own tiles (its entry above gained the same key) —
+and *(2026-09-22)* for a video that same rung's `ss=1` frame, because a video's
 plain frame 0 is routinely black: the gallery's ask is per kind
 (`poster_q`), and the table pre-warms exactly what it asks.
 Matching the gallery's key rather than inventing a poster size is the entire
@@ -1028,14 +1032,14 @@ lever is therefore a dev-profile decision, not a planner one (the
 whole-profile `opt-level = 1` measurement above is what it would buy);
 named for the owner, not taken.
 
-Two smaller things stay open, both named rather than implied: an image's
-pre-warm queues `2000_2` and `1000_2` while the *tile* asks `500_2`
+Two smaller things were named here, both rather than implied. An image's
+pre-warm queued `2000_2` and `1000_2` while the *tile* asks `500_2`
 (`web/common/utils/media.js`'s `poster_q`), so a fresh image's first look
-always pays a cold `NeedsBuild` — the video's policy gained its tile rung
-on 2026-09-22 (see "Defaults, retuned"), the image's has not, and the
-`srcset` bullet under Gotchas is one rung ahead of the code; and a drop
-decodes its source once per rung, where the probe's decode is thrown
-away.
+always paid a cold `NeedsBuild` — the video's policy gained its tile rung
+on 2026-09-22 (see "Defaults, retuned") and the image's followed on
+2026-09-25, so the `srcset` bullet under Gotchas and the table agree now.
+And a drop decodes its source once per rung, where the probe's decode is
+thrown away — still open.
 
 ## File types: extractor registry + capability check *(P5, as built)*
 
@@ -1437,13 +1441,15 @@ dismissed. What we skip, and what would change our mind:
   That's the whole reason this lives where the probe is.
 - **`srcset` candidates have to be pre-warmed keys**, and the pre-warm has to
   contain what browsers actually pick *(P6, retuned)*. `IMAGE_LADDER` is
-  `[500, 1000, 2000]` and `INITIAL_VERSIONS` builds all three for images: the
-  original `[500, 2000]` set made every DPR-2 grid cell pick 2000² (a 480-CSS-px
-  cell needs ~960 device px; the 500 rung tops out around 600w), 4× the pixels on
-  the hottest path. Existing libraries converge at the next boot (`tick_all`
-  queues the missing rung), with the 500 standing in until each build lands —
-  don't "optimize" the rung back out of the pre-warm: on retina it is the
-  highest-volume key in the system.
+  `[500, 1000, 2000]` and `INITIAL_VERSIONS` builds all three for images — the
+  tile's own 500 since 2026-09-25: the original `[500, 2000]` set made every
+  DPR-2 grid cell pick 2000² (a 480-CSS-px cell needs ~960 device px; the 500
+  rung tops out around 600w), 4× the pixels on the hottest path. Existing
+  libraries converge on their next view — the page's own pre-warm
+  (`prewarm_page`) finds the new rung missing and queues it once, background,
+  with a sibling standing in until it lands (pre-warm is demand-driven; no boot
+  pass since 2026-09-08). Don't "optimize" the rung back out of the pre-warm:
+  on retina it is the highest-volume key in the system.
 - **The chunk markdown embeds exist twice** — `chunk/src/format.rs` and
   `web/common/utils/formatting.js` (server render vs. editor preview). Any media
   key in one belongs in the other, and both should name ladder values and stored

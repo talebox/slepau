@@ -1964,18 +1964,22 @@ mod tests {
 		let built: Vec<VersionReference> = ids
 			.iter()
 			.flat_map(|id| {
-				["type=image/webp&max=2000_2", "type=image/webp&max=1000_2"]
-					.iter()
-					.filter_map(|v| {
-						match db
-							.rlock()
-							.version_path(((*id).into(), VersionString::from(*v)).into())
-						{
-							VersionPath::Queue(_ref) => Some(_ref),
-							_ => None,
-						}
-					})
-					.collect::<Vec<_>>()
+				[
+					"type=image/webp&max=500_2",
+					"type=image/webp&max=1000_2",
+					"type=image/webp&max=2000_2",
+				]
+				.iter()
+				.filter_map(|v| {
+					match db
+						.rlock()
+						.version_path(((*id).into(), VersionString::from(*v)).into())
+					{
+						VersionPath::Queue(_ref) => Some(_ref),
+						_ => None,
+					}
+				})
+				.collect::<Vec<_>>()
 			})
 			.collect();
 		assert!(!built.is_empty(), "there was something to build");
@@ -2056,6 +2060,54 @@ mod tests {
 			db.rlock().tasks_len(),
 			2,
 			"a video's two still rungs, queued at the door"
+		);
+	}
+
+	/// **The field's tile key is a policy rung too** — the image's own cell of
+	/// `ends.rs`'s `an_upload_queues_its_own_policy_rungs`, mirroring the video
+	/// test above.
+	///
+	/// Every picture's tile is `poster_q`'s plain `max=500_2`
+	/// (`web/common/utils/media.js`'s `POSTER_Q`; `Field.svelte`'s cells and the
+	/// gallery's `Room.svelte` render `Media` with exactly that query, sized to
+	/// the cell), and a page about to render pre-warms the rungs its records'
+	/// policies name ([`prewarm_page`]). Until the image entry carried this rung,
+	/// every tile was built on demand the first time it was looked at — one cold
+	/// derive per cell, down the scroll — and the 1000/2000 rungs could only
+	/// stand in while it landed. The key the tile asks has to be one the record's
+	/// own policy pre-warms.
+	#[test]
+	fn an_images_policy_prewarms_the_field_tile_key() {
+		crate::test_env::init();
+		let db = test_db();
+		let id = add_media(&db, 9_201, "photo.png", "john", 1);
+		edit_meta(&db, id, |m| {
+			m._type = "image/png".into();
+			m.probe = Some(Box::new(Probe {
+				width: Some(1920),
+				height: Some(1080),
+				kind: SourceKind::Raster,
+				..Default::default()
+			}));
+		});
+
+		// The canonical key (`poster_q`'s picture branch): the gallery's rung.
+		let tile: VersionString = "max=500_2&type=image/webp".into();
+		assert!(
+			db.rlock().wants(id, &tile),
+			"the record's policy has to pre-warm the key a picture's tiles ask"
+		);
+
+		// And a page's own demand signal queues it for the ids about to be shown
+		// — beside the record's other policy rungs (the 1920×1080 probe keeps all
+		// three rungs genuine, distinct builds).
+		dispatch(paged_msg(&CursorQuery::default()), &db, "john")
+			.unwrap()
+			.unwrap();
+		assert_eq!(
+			db.rlock().tasks_len(),
+			3,
+			"the image policy's three rungs — the tile's 500 among them — queued for the page"
 		);
 	}
 

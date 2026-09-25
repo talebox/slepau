@@ -1031,7 +1031,10 @@ with the rule instead of the other way round: `INITIAL_VERSIONS`' video entry
 gained that exact rung, so a video that lands is warm for the tile that will
 look at it (the drop door queues it — `socket.rs`'s own cell, beside the
 image's in `ends.rs`), and the client's key and the pre-warm table cannot
-drift again. Every poster ask reads the one function: the field's counter
+drift again. The image half followed on 2026-09-25: its entry gained the plain
+`500_2` its own tiles ask, which until then was built on demand the first time
+a cell looked at it (`docs/kurji_planner.md`'s pre-warm note). Every poster ask
+reads the one function: the field's counter
 cells (`Room.svelte`, `Field.svelte`), the shelf's strip (`strip_tile`), the
 tree's minis, the rail's near-misses, the picker, the albums' cells, and
 `Media.svelte`'s own poster URLs — whose video *stage* keeps the 1000 rung.

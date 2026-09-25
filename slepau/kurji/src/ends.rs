@@ -2542,11 +2542,12 @@ mod tests {
 	}
 
 	/// A drop is a person's act, and the tile it becomes asks this record's own
-	/// policy rungs (`INITIAL_VERSIONS`: for an image, `type=image/webp&max=2000_2`
-	/// and `…&max=1000_2`) — so the drop door queues exactly those, at background
-	/// priority, instead of making the fresh tile wait out a cold derive. Bulk
-	/// ingest still mints nothing on its own (`docs/kurji.md`, seam 1): that is
-	/// the tree's door (`ingest::blobs`), not the hand's.
+	/// policy rungs (`INITIAL_VERSIONS`: for an image, the tile's `…&max=500_2`,
+	/// the retina srcset's `…&max=1000_2` and the stage's
+	/// `type=image/webp&max=2000_2`) — so the drop door queues exactly those, at
+	/// background priority, instead of making the fresh tile wait out a cold
+	/// derive. Bulk ingest still mints nothing on its own (`docs/kurji.md`,
+	/// seam 1): that is the tree's door (`ingest::blobs`), not the hand's.
 	#[tokio::test]
 	async fn an_upload_queues_its_own_policy_rungs() {
 		crate::test_env::init();
@@ -2554,10 +2555,11 @@ mod tests {
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
 		let (tx_resource, _rx) =
 			tokio::sync::broadcast::channel::<common::socket::ResourceMessage>(4);
-		// A real png, bigger than both policy rungs (`max=2000_2` is 2000²
-		// *pixels*, so 2600×2000 asks for both builds to be genuinely missing —
-		// a 1×1 collapses to the original and queues one). Flat on purpose: it
-		// compresses to a few KB and the policy reads dimensions only.
+		// A real png, bigger than every policy rung (`max=2000_2` is 2000²
+		// *pixels*, so 2600×2000 asks for all three builds to be genuinely
+		// missing — a 1×1 collapses to the original and queues one). Flat on
+		// purpose: it compresses to a few KB and the policy reads dimensions
+		// only.
 		let img = image::DynamicImage::ImageRgb8(image::RgbImage::new(2600, 2000));
 		let mut png: Vec<u8> = Vec::new();
 		img
@@ -2577,8 +2579,8 @@ mod tests {
 		assert!(posted.is_ok(), "the upload should be accepted");
 		assert_eq!(
 			db.rlock().tasks_len(),
-			2,
-			"the image policy's own two rungs, queued at the door — nothing else"
+			3,
+			"the image policy's own three rungs, queued at the door — nothing else"
 		);
 	}
 

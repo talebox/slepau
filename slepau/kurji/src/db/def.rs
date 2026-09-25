@@ -5214,7 +5214,12 @@ mod test {
 	fn tick_resolves_built_artifacts() {
 		test_env::init();
 		// Every rung the image pre-warm asks for, already on disk
-		let paths = ["max=2000_2&type=image/webp", "max=1000_2&type=image/webp"].map(|key| {
+		let paths = [
+			"max=500_2&type=image/webp",
+			"max=1000_2&type=image/webp",
+			"max=2000_2&type=image/webp",
+		]
+		.map(|key| {
 			VersionReference::from((4u64.into(), VersionString::from(key))).path_out()
 		});
 		for path in &paths {

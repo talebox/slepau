@@ -365,7 +365,10 @@ impl DB {
 	/// phash were read ([`probe::Probe::date_read`],
 	/// [`probe::Probe::tags_read`], [`probe::Probe::phash_read`]) — tags
 	/// matter to audio alone and the phash to rasters alone, so only
-	/// their own kind goes back for them.
+	/// their own kind goes back for them. **A half a failed visit never
+	/// settled stays owed**: the sweep marks one done only when the look
+	/// produced it (`probe`'s join rule), so a file that was unreadable at
+	/// its turn is asked again rather than blanked.
 	pub fn unprobed(&self) -> Vec<MediaId> {
 		let mut out = vec![];
 		self.for_each_record_lossy(|m| {

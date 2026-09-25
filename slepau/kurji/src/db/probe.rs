@@ -167,7 +167,9 @@ pub struct Probe {
 	pub phash: Option<u64>,
 	/// Was a phash attempted at all? Same story as `date_read`: a probe
 	/// from before this field existed says nothing, and the sweep
-	/// revisits it once. Absent on old rows, i.e. false.
+	/// revisits it once. Absent on old rows, i.e. false. A raw's half is
+	/// settled by its first rendered raster instead — the probe pass has
+	/// none to compute ([`learn_phash_from_render`]).
 	pub phash_read: bool,
 }
 impl Probe {
@@ -350,6 +352,10 @@ pub(crate) fn learn_phash_from_render(
 		&& let Some(p) = media.wlock().meta.probe.as_mut()
 	{
 		p.phash = Some(hash);
+		// The half is settled now — by the one path that can settle it for
+		// these kinds. Marking it keeps a later sweep visit from reading the
+		// record as never hashed.
+		p.phash_read = true;
 	}
 }
 
@@ -745,7 +751,8 @@ fn wake() -> &'static Notify {
 ///
 /// A record probed before dates were read ([`Probe::date_read`]) gets one
 /// more visit, for the date alone: the facts already on it stand, so a
-/// header read that fails today can't blank what a good look recorded.
+/// header read that fails today can't blank what a good look recorded
+/// (`join` is that rule, and a visit it moves nothing in stays owed).
 pub async fn probe_sweep(
 	db: LockedAtomic<DB>,
 	tx_resource: ResourceSender,
@@ -817,37 +824,11 @@ pub async fn probe_sweep(
 							m.meta.probe = Some(Box::new(probed.unwrap_or_else(Probe::unreadable)));
 							filled = true;
 						},
-						// Probed before anyone looked for a date: the date (and,
-						// where it applies, the phash) joins, nothing else moves
-						Some(old) if !old.date_read => {
-							let fresh = probed.unwrap_or_default();
-							old.taken = fresh.taken;
-							old.title = fresh.title;
-							old.artist = fresh.artist;
-							old.album = fresh.album;
-							old.phash = fresh.phash;
-							old.date_read = true;
-							old.tags_read = true;
-							old.phash_read = true;
-							filled = true;
-						},
-						// Probed before anyone read the tags: those join
-						Some(old) if !old.tags_read => {
-							let fresh = probed.unwrap_or_default();
-							old.title = fresh.title;
-							old.artist = fresh.artist;
-							old.album = fresh.album;
-							old.tags_read = true;
-							filled = true;
-						},
-						// Probed before the phash existed: one pass, Raster only
-						Some(old) if !old.phash_read => {
-							let fresh = probed.unwrap_or_default();
-							old.phash = fresh.phash;
-							old.phash_read = true;
-							filled = true;
-						},
-						Some(_) => {},
+						// A record already probed once: the join rule ([`join`]).
+						// `false` is a visit that moved nothing — a failed re-probe —
+						// and it is not "filled": no row write, no date ladder, no
+						// fanout, and the half stays owed (`DB::unprobed`).
+						Some(old) => filled = join(old, probed),
 					}
 				}
 				if filled {
@@ -879,6 +860,74 @@ pub async fn probe_sweep(
 		}
 		info!("Probe sweep done.");
 	}
+}
+
+/// **The join: what a re-probe may write over the probe an older binary
+/// left.** `true` when anything moved, which is what tells the sweep a
+/// visit was worth persisting and announcing.
+///
+/// Two rules, both about not losing what a good look already recorded:
+///
+/// - **A fact joins only where the fresh look found one.** A visit that
+///   failed at the source (`probed` is `None`: the bytes are gone, the blob
+///   was evicted, a blind holder has none, ffprobe timed out) has nothing
+///   to say, and copying its blanks over a standing title, date or phash
+///   would be a silent loss — with the half then marked read, `unprobed`
+///   would never ask again.
+/// - **A half is marked done only where this visit settled it.** The
+///   probe's own flags say it looked; a failed visit left them `false`, so
+///   `unprobed` asks again next pass. The phash half is settled by a phash
+///   and nothing else: the probe pass never computes one for a raw or heic
+///   — its first rendered raster does ([`learn_phash_from_render`]) — and a
+///   raster whose decode failed here has not been hashed either. Marking
+///   that half on a look that produced none is how a render-learned phash
+///   became unrecoverable the moment a boot sweep walked past it.
+fn join(old: &mut Probe, probed: Option<Probe>) -> bool {
+	let fresh = probed.unwrap_or_default();
+	let before = old.clone();
+	if !old.date_read {
+		// Probed before anyone looked for a date: the date — and, where the
+		// look happened to bring them, the tags and the phash — joins,
+		// nothing else moves
+		if fresh.taken.is_some() {
+			old.taken = fresh.taken;
+		}
+		if fresh.title.is_some() {
+			old.title = fresh.title;
+		}
+		if fresh.artist.is_some() {
+			old.artist = fresh.artist;
+		}
+		if fresh.album.is_some() {
+			old.album = fresh.album;
+		}
+		if fresh.phash.is_some() {
+			old.phash = fresh.phash;
+		}
+		old.date_read |= fresh.date_read;
+		old.tags_read |= fresh.tags_read;
+		old.phash_read |= fresh.phash.is_some();
+	} else if !old.tags_read {
+		// Probed before anyone read the tags: those join
+		if fresh.title.is_some() {
+			old.title = fresh.title;
+		}
+		if fresh.artist.is_some() {
+			old.artist = fresh.artist;
+		}
+		if fresh.album.is_some() {
+			old.album = fresh.album;
+		}
+		old.tags_read |= fresh.tags_read;
+	} else if !old.phash_read && old.kind == SourceKind::Raster {
+		// Probed before the phash existed: one pass, Raster only — a raw's
+		// phash is its render's to learn
+		if fresh.phash.is_some() {
+			old.phash = fresh.phash;
+			old.phash_read = true;
+		}
+	}
+	*old != before
 }
 
 #[cfg(test)]
@@ -1640,5 +1689,204 @@ mod test {
 			None,
 			"a plain raster's phash comes from the probe pass, not this hook"
 		);
+	}
+
+	/// **A failed re-probe keeps the facts and asks again** — the sweep's own
+	/// contract ("the facts already on it stand"), which the join used to
+	/// break: `probe_av` answering `None` (a blob evicted or
+	/// orphan-collected, a blind holder without the bytes, an ffprobe
+	/// timeout) became `Probe::default()` written over the standing tags and
+	/// date, with every half marked read — so `unprobed` never came back and
+	/// the facts were gone for good.
+	#[test]
+	fn a_failed_re_probe_keeps_the_facts_and_asks_again() {
+		use std::sync::{Arc, RwLock};
+
+		crate::test_env::init();
+		crate::test_env::log_db();
+
+		let mut meta = FileMeta::from(&vec![1u8, 2, 3]);
+		meta._type = "audio/mpeg".into();
+		// The probe an older binary recorded: the track's facts, no pass
+		// marked done yet (which is why the sweep owes it a visit)
+		meta.probe = Some(Box::new(Probe {
+			kind: SourceKind::Audio,
+			title: Some("A Song".into()),
+			artist: Some("A Band".into()),
+			album: Some("A Record".into()),
+			taken: Some(1_663_059_384),
+			..Default::default()
+		}));
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let id = db.rlock().new_id().unwrap();
+		db.wlock().add(
+			Media {
+				id,
+				name: "song.mp3".into(),
+				meta,
+				..Default::default()
+			},
+			"anna".into(),
+		);
+		assert_eq!(db.rlock().unprobed(), vec![id], "it's owed a visit");
+
+		// The look that failed at the source: nothing came back at all
+		let m = db.rlock().get(id).unwrap();
+		assert!(
+			!join(m.wlock().meta.probe.as_mut().unwrap(), None),
+			"a failed visit moves nothing"
+		);
+
+		let m = m.rlock();
+		let probe = m.meta.probe.as_ref().unwrap();
+		assert_eq!(probe.taken, Some(1_663_059_384), "the date stands");
+		assert_eq!(probe.title.as_deref(), Some("A Song"), "the tags stand");
+		assert_eq!(probe.artist.as_deref(), Some("A Band"));
+		assert_eq!(probe.album.as_deref(), Some("A Record"));
+		assert!(
+			!probe.date_read && !probe.tags_read,
+			"a visit that read nothing settles no half"
+		);
+		drop(m);
+		assert_eq!(db.rlock().unprobed(), vec![id], "the pass asks again");
+	}
+
+	/// **A raw keeps the phash its render learned** — the upgrade road: the
+	/// old binary learned a raw's phash from its first rendered raster
+	/// ([`learn_phash_from_render`]) but left `phash_read` false, and the
+	/// boot sweep then wrote the probe's own `None` over it (a raw's probe
+	/// never computes one) while marking the half read. The render settles
+	/// that half now, a date visit may not blank what it settled, and the
+	/// phash branch is Raster-only as its comment always claimed.
+	#[test]
+	fn a_raws_render_learned_phash_survives_the_join() {
+		use std::sync::{Arc, RwLock};
+
+		let dir = tmp("raw_phash_join");
+		let rendered = dir.join("thumb.webp");
+		gradient(32, 32).save(&rendered).unwrap();
+
+		// The one road that gives a raw a phash: the render hook
+		let mut meta = FileMeta::from(&vec![1u8, 2, 3]);
+		meta.probe = Some(Box::new(Probe {
+			kind: SourceKind::Raw,
+			..Default::default()
+		}));
+		let learned_from: LockedAtomic<Media> = Arc::new(RwLock::new(Media {
+			meta,
+			..Default::default()
+		}));
+		let mut meta_out = FileMeta::from(&vec![4u8, 5, 6]);
+		meta_out._type = "image/webp".into();
+		learn_phash_from_render(&learned_from, &rendered, &meta_out);
+		let learned = {
+			let m = learned_from.rlock();
+			let probe = m.meta.probe.as_ref().unwrap();
+			assert!(probe.phash_read, "the render settles the half");
+			probe.phash.expect("the render's raster hashes")
+		};
+
+		// The row an updated box carries: the phash learned, the flag the old
+		// binary left it with — and the date the sweep is still owed
+		let mut meta = learned_from.rlock().meta.clone();
+		meta.probe.as_mut().unwrap().phash_read = false;
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let id = db.rlock().new_id().unwrap();
+		db.wlock().add(
+			Media {
+				id,
+				name: "IMG_0001.CR2".into(),
+				meta,
+				..Default::default()
+			},
+			"anna".into(),
+		);
+		assert_eq!(db.rlock().unprobed(), vec![id], "the date is owed");
+
+		// A raw's own look: the header date, and no phash at all
+		let fresh = Probe {
+			kind: SourceKind::Raw,
+			taken: Some(1_663_059_384),
+			date_read: true,
+			tags_read: true,
+			phash_read: true,
+			..Default::default()
+		};
+		let m = db.rlock().get(id).unwrap();
+		assert!(
+			join(m.wlock().meta.probe.as_mut().unwrap(), Some(fresh)),
+			"the date joins"
+		);
+		{
+			let m = m.rlock();
+			let probe = m.meta.probe.as_ref().unwrap();
+			assert_eq!(probe.phash, Some(learned), "the render's phash stands");
+			assert!(!probe.phash_read, "and the look did not claim the half");
+			assert_eq!(probe.taken, Some(1_663_059_384), "the date joined");
+		}
+		assert!(db.rlock().unprobed().is_empty(), "the date half is settled");
+	}
+
+	/// **The sweep's own road over a render-learned phash.** The join above is
+	/// the unit; this drives the pass end to end: a raw that owes a date
+	/// visit, carrying a phash the conversion lane learned from its first
+	/// render, keeps that phash and comes out with the date half settled —
+	/// the phash half never claimed by a probe that cannot compute one.
+	#[tokio::test]
+	async fn the_sweep_keeps_a_raws_render_learned_phash() {
+		use std::sync::{Arc, RwLock};
+
+		crate::test_env::init();
+		crate::test_env::log_db();
+
+		let bytes = cr2_with_taken("2022:09:13 08:56:24");
+		let mut meta = FileMeta::from(&bytes);
+		let blob = crate::db::blobs::path(&meta.b3().unwrap());
+		std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
+		std::fs::write(&blob, &bytes).unwrap();
+		// The probe an older binary recorded: the kind, a phash learned from
+		// a render, and never a date
+		meta.probe = Some(Box::new(Probe {
+			kind: SourceKind::Raw,
+			phash: Some(0x1234_5678_9abc_def0),
+			..Default::default()
+		}));
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let id = db.rlock().new_id().unwrap();
+		db.wlock().add(
+			Media {
+				id,
+				name: "IMG_8930.CR2".into(),
+				meta,
+				..Default::default()
+			},
+			"anna".into(),
+		);
+		assert_eq!(db.rlock().unprobed(), vec![id], "it's owed a date visit");
+
+		let (tx, mut rx) = tokio::sync::broadcast::channel(8);
+		let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(());
+		let sweep = {
+			let db = db.clone();
+			tokio::spawn(async move { probe_sweep(db, tx, &mut shutdown_rx).await })
+		};
+		let heard = tokio::time::timeout(Duration::from_secs(20), rx.recv())
+			.await
+			.expect("the sweep reaches the record")
+			.unwrap();
+		assert_eq!(heard.message.resource, format!("media/{id}"));
+		shutdown_tx.send(()).unwrap();
+		sweep.await.unwrap();
+
+		let m = db.rlock().get(id).unwrap();
+		let m = m.rlock();
+		let probe = m.meta.probe.as_ref().unwrap();
+		assert_eq!(
+			probe.phash,
+			Some(0x1234_5678_9abc_def0),
+			"the render-learned phash stands"
+		);
+		assert!(!probe.phash_read, "no visit claimed the phash half");
+		assert_eq!(probe.taken, Some(1_663_059_384), "the date joined");
 	}
 }

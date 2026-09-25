@@ -80,7 +80,7 @@ pub use cache::Card;
 pub use data::{DBData, DBStats};
 pub use facts::{DirInfo, Facts, confident};
 pub use grouping::{LeftPlaces, is_tree};
-pub use human::{AnswerState, GroupAnswer, ToldIndex};
+pub use human::ToldIndex;
 pub use render::{quint_of, quint_suffixed};
 pub use vectors::{Lease, VecIndex};
 
@@ -271,13 +271,6 @@ pub struct DB {
 	/// What each group was judged on, last time (`crate::judge::Judged`),
 	/// by group id — the re-judgment rule's memory. A box-local row.
 	judged: BTreeMap<String, Judged>,
-	/// A person's word on a group (`GroupAnswer`), by group id — no door
-	/// writes here since the inbox retired (seam 4); it is a register on
-	/// the fact lane (`spine::Op::AnswerSet`) as memory
-	/// `judge::answer_mark`/`canonical_input` still read into the next
-	/// judgment's prompt, and it is where a correction (seam 3, not yet
-	/// built) would land its own words.
-	answers: BTreeMap<String, GroupAnswer>,
 	/// What a person said about *themselves* — how they like things filed,
 	/// named, dated (`crate::profile`). Told data like `told`, and like it,
 	/// non-regenerable: a register on the fact lane, deletable only by its

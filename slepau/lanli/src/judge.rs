@@ -251,23 +251,6 @@ pub fn canonical_input(db: &DB, g: &Group, parent: Option<&Judgment>) -> String 
 	if let Some(line) = crate::rhythm::rhythm_line(db, &subtree) {
 		out.push_str(&format!("rhythm: {line}\n"));
 	}
-	// The people's answers: on the group itself, and on the cards its
-	// judgment produced (a part, a flag) — those ride by the group's id,
-	// so they still speak once the parts have moved
-	for (card, a) in db.answers() {
-		if card != &g.id && a.judged != g.id {
-			continue;
-		}
-		let line = match a.text.trim() {
-			"" => a.state.word().to_string(),
-			t => format!("{} \"{}\"", a.state.word(), cap(t, LINE_CAP)),
-		};
-		if card == &g.id || a.about.is_empty() {
-			out.push_str(&format!("answered: {line}\n"));
-		} else {
-			out.push_str(&format!("answered ({}): {line}\n", cap(&a.about, 60)));
-		}
-	}
 	if !g.children.is_empty() {
 		let dirs: Vec<String> = g
 			.children
@@ -763,9 +746,6 @@ pub struct Judged {
 	/// looked at once more; the cache answers for free if nothing really
 	/// moved.
 	pub told_mark: u64,
-	/// The mark of the person's answer on the group at the time
-	/// ([`answer_mark`]) — a dismissal is a word too.
-	pub answer: u64,
 	/// The members' names at the time ([`names_mark`]): a rename is new
 	/// evidence. 0 on rows from before the mark existed — unknown, not
 	/// changed.
@@ -843,7 +823,6 @@ pub struct Marks {
 	/// count alone could never see the words change once the cap was
 	/// full.
 	pub told_mark: u64,
-	pub answer: u64,
 	pub names: u64,
 }
 
@@ -857,7 +836,6 @@ impl Marks {
 			evidence: evidence_count(db, &g.members),
 			told: told.len() as u64,
 			told_mark: told_mark(&told),
-			answer: answer_mark(db, &g.id),
 			names: names_mark(db, &g.members),
 		}
 	}
@@ -871,7 +849,6 @@ impl Marks {
 			evidence: self.evidence,
 			told: self.told,
 			told_mark: self.told_mark,
-			answer: self.answer,
 			names: self.names,
 			when,
 			refused_key: String::new(),
@@ -931,46 +908,18 @@ pub fn told_mark(texts: &[String]) -> u64 {
 	u64::from_le_bytes(hex.as_bytes()[..8].try_into().expect("8 of 32")).max(1)
 }
 
-/// A person's answers on a group — its own, and its cards' — as one
-/// number the rule can compare: 0 when nobody answered, else a hash of
-/// each state, the words and when.
-pub fn answer_mark(db: &DB, group: &str) -> u64 {
-	let mut h = blake3::Hasher::new();
-	let mut any = false;
-	for (card, a) in db.answers() {
-		if card.as_str() != group && a.judged != group {
-			continue;
-		}
-		any = true;
-		h.update(card.as_bytes())
-			.update(b"\x00")
-			.update(a.state.word().as_bytes())
-			.update(b"\x00")
-			.update(a.text.as_bytes())
-			.update(b"\x00")
-			.update(&a.when.to_le_bytes())
-			.update(b"\x01");
-	}
-	if !any {
-		return 0;
-	}
-	let hex = h.finalize();
-	u64::from_le_bytes(hex.as_bytes()[..8].try_into().expect("8 of 32")).max(1)
-}
-
 /// The rule: a standing judgment covers new members until the group's
 /// membership has grown by [`REJUDGE_GROWTH`] or a fifth, a person told
-/// or answered something about it (a dismissal included — and *changed*
-/// as much as added, which is what [`told_mark`] is for), evidence
-/// landed on its members that the judgment never saw, or a member was
-/// renamed (a bare upload named a second later). A new file alone
-/// re-asks nothing. A nudge steps around the rule and re-reads the group
-/// as it stands — the cache is by input, so the same input still answers
-/// for free; only a changed one costs a call.
+/// something about it (and *changed* as much as added, which is what
+/// [`told_mark`] is for), evidence landed on its members that the
+/// judgment never saw, or a member was renamed (a bare upload named a
+/// second later). A new file alone re-asks nothing. A nudge steps around
+/// the rule and re-reads the group as it stands — the cache is by input,
+/// so the same input still answers for free; only a changed one costs a
+/// call.
 pub fn wants_rejudge(then: &Judged, now: &Marks) -> bool {
 	if now.told != then.told
 		|| now.told_mark != then.told_mark
-		|| now.answer != then.answer
 		|| now.evidence > then.evidence
 	{
 		return true;
@@ -1080,50 +1029,6 @@ mod tests {
 		assert!(out.confidence < LABEL_CONFIDENCE);
 		let j = judgment_of("big", &out, 5, 1);
 		assert_eq!(j.when_guess(), Some("1990s"));
-	}
-
-	#[test]
-	fn a_parts_answer_speaks_in_its_parents_prompt_and_marks_it() {
-		use crate::{
-			db::{AnswerState, DB, GroupAnswer},
-			groups::{Group, Provenance},
-		};
-		let mut db = DB::default();
-		let g = Group {
-			id: "drop/b".into(),
-			kind: Provenance::Drop {
-				batch: "b".into(),
-				path: String::new(),
-			},
-			owners: Default::default(),
-			members: vec![],
-			parent: None,
-			children: vec![],
-			total_files: 0,
-			depth: 0,
-			created: 0,
-		};
-		assert_eq!(answer_mark(&db, "drop/b"), 0, "nobody answered");
-		db.answers_mut().insert("part/x".into(), GroupAnswer {
-			state: AnswerState::Answered,
-			text: "put it in resumes".into(),
-			by: "anna".into(),
-			when: 9,
-			judged: "drop/b".into(),
-			about: "A resume for Anna".into(),
-			..Default::default()
-		});
-		assert_ne!(
-			answer_mark(&db, "drop/b"),
-			0,
-			"a part's answer marks its parent"
-		);
-		assert_eq!(answer_mark(&db, "drop/other"), 0, "and nobody else");
-		let input = canonical_input(&db, &g, None);
-		assert!(
-			input.contains("answered (A resume for Anna): answered \"put it in resumes\""),
-			"{input}"
-		);
 	}
 
 	/// **The pin on the evidence lines.** `profile:` and `rhythm:` are
@@ -1258,45 +1163,36 @@ mod tests {
 			members: 30,
 			evidence: 20,
 			told: 0,
-			answer: 0,
 			names: 5,
 			when: 1,
 			..Default::default()
 		};
-		let now = |members, evidence, told, answer, names| Marks {
+		let now = |members, evidence, told, names| Marks {
 			members,
 			evidence,
 			told,
 			told_mark: then.told_mark,
-			answer,
 			names,
 		};
-		assert!(!wants_rejudge(&then, &now(31, 20, 0, 0, 5)), "one new file");
+		assert!(!wants_rejudge(&then, &now(31, 20, 0, 5)), "one new file");
+		assert!(!wants_rejudge(&then, &now(35, 20, 0, 5)), "five of thirty");
+		assert!(wants_rejudge(&then, &now(36, 20, 0, 5)), "a fifth");
+		assert!(wants_rejudge(&then, &now(40, 20, 0, 5)), "ten");
+		assert!(wants_rejudge(&then, &now(30, 21, 0, 5)), "a look landed");
 		assert!(
-			!wants_rejudge(&then, &now(35, 20, 0, 0, 5)),
-			"five of thirty"
-		);
-		assert!(wants_rejudge(&then, &now(36, 20, 0, 0, 5)), "a fifth");
-		assert!(wants_rejudge(&then, &now(40, 20, 0, 0, 5)), "ten");
-		assert!(wants_rejudge(&then, &now(30, 21, 0, 0, 5)), "a look landed");
-		assert!(
-			wants_rejudge(&then, &now(30, 20, 1, 0, 5)),
+			wants_rejudge(&then, &now(30, 20, 1, 5)),
 			"someone said something"
 		);
 		assert!(
-			wants_rejudge(&then, &now(30, 20, 0, 7, 5)),
-			"someone answered — a no is a word too"
-		);
-		assert!(
-			wants_rejudge(&then, &now(30, 20, 0, 0, 6)),
+			wants_rejudge(&then, &now(30, 20, 0, 6)),
 			"a member was renamed"
 		);
 		assert!(
-			!wants_rejudge(&then, &now(31, 20, 0, 0, 6)),
+			!wants_rejudge(&then, &now(31, 20, 0, 6)),
 			"one new file changes the names too — still nothing"
 		);
 		assert!(
-			!wants_rejudge(&then, &now(29, 20, 0, 0, 5)),
+			!wants_rejudge(&then, &now(29, 20, 0, 5)),
 			"shrinking is nothing"
 		);
 		let old = Judged {
@@ -1304,7 +1200,7 @@ mod tests {
 			..then.clone()
 		};
 		assert!(
-			!wants_rejudge(&old, &now(30, 20, 0, 0, 6)),
+			!wants_rejudge(&old, &now(30, 20, 0, 6)),
 			"a row from before the mark knows no names: unknown, not changed"
 		);
 	}

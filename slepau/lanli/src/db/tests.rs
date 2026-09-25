@@ -951,7 +951,7 @@ fn every_write_a_shelf_verdict_rests_on_bumps_the_stamp() {
 	assert_eq!(db.facets("anna"), db.facets("anna"));
 	assert_eq!(db.shelves_mark(), mark, "reading moves nothing");
 
-	for step in 0..5 {
+	for step in 0..4 {
 		let before = db.shelves_mark();
 		match step {
 			0 => db.remember(b3("k"), smuni::judgment::Judgment::default()),
@@ -960,11 +960,8 @@ fn every_write_a_shelf_verdict_rests_on_bumps_the_stamp() {
 				db.told_mut()
 					.insert("t1".into(), said("t1", 1, &[&a], None));
 			},
-			3 => {
-				db.judged_mut();
-			},
 			_ => {
-				db.answers_mut();
+				db.judged_mut();
 			},
 		}
 		assert!(
@@ -992,12 +989,12 @@ fn one_group(db: &DB) -> String {
 }
 
 /// **D5's gate.** A chain's id is derived from its earliest member, so a
-/// record syncing in late re-keys the whole chain. The re-judgment
-/// memory and a person's own answer used to stay behind under an id
-/// nothing derives any more — the rule forgot what it had asked, and
-/// the words went quiet. They follow the members now.
+/// record syncing in late re-keys the whole chain. The re-judgment memory
+/// used to stay behind under an id nothing derives any more — the rule
+/// forgot what it had asked (and paid to ask again). It follows the
+/// members now.
 #[test]
-fn a_chain_that_re_keys_carries_its_answer_with_it() {
+fn a_chain_that_re_keys_carries_its_memory_with_it() {
 	let t = 1_700_000_000;
 	let (a, b, early) = (b3("aa"), b3("bb"), b3("11"));
 	let mut db = DB::default();
@@ -1016,12 +1013,6 @@ fn a_chain_that_re_keys_carries_its_answer_with_it() {
 		members: 2,
 		..Default::default()
 	});
-	db.answers_mut().insert(old_id.clone(), GroupAnswer {
-		text: "the trip".into(),
-		by: "anna".into(),
-		when: 1,
-		..Default::default()
-	});
 
 	// An older record syncs in, and the chain re-keys off it
 	db.replace_facts(
@@ -1036,18 +1027,16 @@ fn a_chain_that_re_keys_carries_its_answer_with_it() {
 	assert_ne!(new_id, old_id, "the id really did move");
 
 	assert!(!db.judged().contains_key(&old_id), "nothing left behind");
-	assert!(!db.answers().contains_key(&old_id));
 	assert_eq!(
 		db.judged()[&new_id].key,
 		b3("k").to_string(),
 		"the memory followed"
 	);
-	assert_eq!(db.answers()[&new_id].text, "the trip", "so did the words");
 }
 
 /// Rows are let go only when there is nothing left they were ever
 /// about. A pile that merely scattered keeps them: it may well be back
-/// next sweep, and a person's words are not ours to tidy away on a
+/// next sweep, and what it was judged on is not ours to throw away on a
 /// guess.
 #[test]
 fn rows_go_only_when_nothing_they_were_about_is_left() {
@@ -1068,15 +1057,11 @@ fn rows_go_only_when_nothing_they_were_about_is_left() {
 			key: b3("k").to_string(),
 			..Default::default()
 		});
-		db.answers_mut().insert(id.to_string(), GroupAnswer {
-			text: "mine".into(),
-			..Default::default()
-		});
 	};
 	mark(&mut db, &id);
 
 	// The files are still here, they just sit in no group any more —
-	// keep the words
+	// keep the memory
 	let unowned: BTreeMap<B3, Facts> = chained()
 		.into_iter()
 		.map(|(b3, mut f)| {
@@ -1086,8 +1071,7 @@ fn rows_go_only_when_nothing_they_were_about_is_left() {
 		.collect();
 	db.replace_facts(unowned);
 	assert!(db.groups().is_empty(), "nothing groups a file nobody owns");
-	assert!(db.answers().contains_key(&id), "the words wait for it");
-	assert!(db.judged().contains_key(&id));
+	assert!(db.judged().contains_key(&id), "the memory waits for it");
 
 	// Now the content itself leaves: there is nothing to wait for
 	let mut db = DB::default();
@@ -1096,7 +1080,6 @@ fn rows_go_only_when_nothing_they_were_about_is_left() {
 	mark(&mut db, &id);
 	db.replace_facts([(b3("cc"), loose("c.jpg", t, "bob"))].into());
 	assert!(!db.judged().contains_key(&id), "{:?}", db.judged().keys());
-	assert!(!db.answers().contains_key(&id));
 }
 
 /// **R7's map half.** What leaves with the facts takes its vector
@@ -1158,12 +1141,6 @@ fn full() -> DB {
 		key: b3("k").to_string(),
 		..Default::default()
 	});
-	db.answers_mut().insert("g".into(), GroupAnswer {
-		text: "mine".into(),
-		by: "anna".into(),
-		when: 2,
-		..Default::default()
-	});
 	db.tell_profile("anna", "I file by year", 3).unwrap();
 	db
 }
@@ -1184,13 +1161,13 @@ fn borrowing_the_savefile_writes_the_same_bytes_as_cloning_it() {
 
 /// **The shape still carries everything people said.** The format-7
 /// savefile is gone (`db::data`, `db::spine::boot`), but the export the
-/// spine checkpoints with is the same table shape — told, answers and
-/// profile included, because those are the rows no re-sweep can rebuild.
+/// spine checkpoints with is the same table shape — told and profile
+/// included, because those are the rows no re-sweep can rebuild.
 #[test]
 fn the_crossing_carries_the_tables_people_cannot_lose() {
 	let db = full();
 	let json = serde_json::to_string(&db).unwrap();
-	for table in ["\"told\"", "\"answers\"", "\"profile\"", "\"judged\""] {
+	for table in ["\"told\"", "\"profile\"", "\"judged\""] {
 		assert!(json.contains(table), "the shape carries {table}: {json}");
 	}
 	let loaded: DB = serde_json::from_str(&json).unwrap();
@@ -1202,7 +1179,9 @@ fn the_crossing_carries_the_tables_people_cannot_lose() {
 /// field this build neither writes nor gates on (the format-7 reader is
 /// deleted, not ported) — serde simply drops it, and the tables had
 /// better arrive keyed by the hash rather than by sixty-four characters
-/// that happen to look like one.
+/// that happen to look like one. The shape also carries two things this
+/// build no longer knows: an `answers` table (the register is retired)
+/// and a `Judged` row's old `answer` mark — both simply drop.
 #[test]
 fn an_old_shape_with_its_format_field_still_reads() {
 	const SAVED: &str = concat!(

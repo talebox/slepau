@@ -147,9 +147,9 @@ impl DB {
 		// is looking at right now, and the refusal holding the next ask
 		// back beside it (C3). Rows for group ids that are not live are
 		// kept too, deliberately: `follow_regrouping` leaves a row whose
-		// pile merely scattered exactly where it is, "a person's words are
-		// not ours to tidy away on a guess", and the answer that row names
-		// is not ours either.
+		// pile merely scattered exactly where it is, "what it was judged on
+		// is not ours to throw away on a guess", and the answer that row
+		// names is not ours either.
 		// A [`Judged`] row keeps its keys as the hex it was written with —
 		// `refused_key`'s emptiness is how the row says "no refusal", and
 		// there is no empty hash. So they are parsed here, and a row with no

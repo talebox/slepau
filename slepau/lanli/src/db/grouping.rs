@@ -3,9 +3,8 @@
 //! A group is what the librarian judges: a walked directory, a drop, a
 //! chain of files that arrived together (`crate::groups`). It is derived
 //! from the facts and the dirs the moment either lands, so nothing here
-//! is persisted; what *is* keyed (a `Judged` row, an answer) rides by
-//! group id, which is why a re-key has to be migrated rather than
-//! forgotten.
+//! is persisted; what *is* keyed (a `Judged` row) rides by group id,
+//! which is why a re-key has to be migrated rather than forgotten.
 
 use std::{
 	collections::{BTreeMap, BTreeSet},
@@ -155,18 +154,17 @@ impl DB {
 	}
 
 	/// Follows what the ids did: a group whose id no longer derives takes
-	/// its re-judgment memory and a person's answer with it, onto the
+	/// its re-judgment memory with it, onto the
 	/// group now holding a **plurality of its members**.
 	///
 	/// Ids here are derived, not assigned — `chain/<owners>/<first
 	/// created>` re-keys the moment an older member syncs in late, and
 	/// D4's owner-set bucketing re-keys every multi-owner chain on the
-	/// first boot after it lands. Nothing followed that: `judged` and
-	/// `answers` stayed under an id that no longer derives, so the
-	/// re-judgment rule forgot what it had asked (and paid to ask again)
-	/// and a person's own words went quiet. Deliberately blind to what an
-	/// id *looks* like — only the members decide, so the next id shape
-	/// costs nothing here.
+	/// first boot after it lands. Nothing followed that: `judged` stayed
+	/// under an id that no longer derives, so the re-judgment rule forgot
+	/// what it had asked (and paid to ask again). Deliberately blind to
+	/// what an id *looks* like — only the members decide, so the next id
+	/// shape costs nothing here.
 	///
 	/// Three things it will not do:
 	/// - **Touch a row whose old group it never saw.** After a load the
@@ -177,7 +175,7 @@ impl DB {
 	/// - **Prune anything still there.** A row is dropped only when every
 	///   member of the group it was about has left the facts. A pile that
 	///   scattered without landing anywhere may well come back next sweep,
-	///   and a person's words are not ours to tidy away on a guess.
+	///   and what it was judged on is not ours to throw away on a guess.
 	fn follow_regrouping(&mut self, was: &BTreeMap<String, Group>) {
 		if was.is_empty() {
 			return;
@@ -187,10 +185,7 @@ impl DB {
 		let orphans: Vec<&String> = self
 			.judged
 			.keys()
-			.chain(self.answers.keys())
 			.filter(|id| !self.groups.contains_key(*id) && was.contains_key(*id))
-			.collect::<std::collections::BTreeSet<_>>()
-			.into_iter()
 			.collect();
 		if orphans.is_empty() {
 			return;
@@ -231,17 +226,11 @@ impl DB {
 		}
 		for (from, onto) in moves {
 			let judged = self.judged.remove(&from);
-			let answer = self.answers.remove(&from);
 			let Some(onto) = onto else { continue };
 			if let Some(row) = judged
 				&& !self.judged.contains_key(&onto)
 			{
-				self.judged.insert(onto.clone(), row);
-			}
-			if let Some(row) = answer
-				&& !self.answers.contains_key(&onto)
-			{
-				self.answers.insert(onto, row);
+				self.judged.insert(onto, row);
 			}
 		}
 	}
@@ -271,7 +260,7 @@ impl DB {
 	/// judgment), [`DB::regroup`] (the piles moved, and `set_dirs` and
 	/// `absorb_sweep` come through it), the told writes (`ToldWrite` —
 	/// a person's own word wins over any verdict), and asking for write
-	/// access to `judged` or `answers`. The last two bump on the *ask*,
+	/// access to `judged`. The last bumps on the *ask*,
 	/// not on the write: a handle out is a write as far as anything
 	/// memoizing off this is concerned, and over-invalidating is the only
 	/// honest side to be wrong on.

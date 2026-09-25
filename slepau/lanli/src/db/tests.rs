@@ -573,39 +573,36 @@ fn a_dup_count_is_exactly_what_the_askers_own_listing_holds() {
 	}
 }
 
-/// A format-6 savefile predates `phash` and `ingest` — both new,
-/// additive fields must default cleanly, never poison the load.
+/// The clean cut's floor, pinned from this build's own output
+/// (`docs/timeline.md`, "the clean-install rule"): the record this
+/// build writes is what later code may only add fields to, so one
+/// field off a row still reads, that field at its default and its
+/// siblings whole.
 #[test]
-fn an_old_savefile_with_no_phash_or_ingest_still_loads() {
+fn a_facts_row_missing_one_field_still_reads() {
+	let db = seeded();
 	let a = b3("aa");
-	let old = format!(
-		r#"{{"format":6,"facts":{{"{a}":{{
-			"kind":"image","name":"a.jpg","media":"id_a",
-			"owners":["anna"]
-		}}}}}}"#
-	);
-	let db: DB = serde_json::from_str(&old).unwrap();
-	let f = db.get(&a).unwrap();
-	assert_eq!(f.phash, None);
-	assert_eq!(f.ingest, "");
-	assert_eq!(f.name, "a.jpg");
-}
+	let mut json = serde_json::to_value(&db).unwrap();
+	let facts = json["facts"].as_object_mut().unwrap();
+	let row = facts
+		.get_mut(&a.hex().to_string())
+		.unwrap()
+		.as_object_mut()
+		.unwrap();
+	assert_eq!(row.remove("media"), Some(serde_json::json!("id_a")));
 
-/// Format 6 predates the person profile (`crate::profile`, kurji seam
-/// 6) — no `profile` key at all. Additive, like `phash`/`ingest`: an
-/// old savefile simply has nobody's profile yet, never a poisoned load.
-#[test]
-fn a_format_6_savefile_with_no_profile_key_still_loads() {
-	let a = b3("aa");
-	let old = format!(
-		r#"{{"format":6,"facts":{{"{a}":{{
-			"kind":"image","name":"a.jpg","media":"id_a",
-			"owners":["anna"]
-		}}}}}}"#
+	let loaded: DB = serde_json::from_value(json).unwrap();
+	let f = loaded.get(&a).unwrap();
+	assert_eq!(f.media, "", "a missing field is its default");
+	assert_eq!(f.kind, "image");
+	assert_eq!(f.name, "lake.jpg");
+	assert_eq!(f.size, 10);
+	assert!(f.owners.contains("anna"));
+	assert_eq!(
+		loaded.facts_len(),
+		db.facts_len(),
+		"its siblings ride whole"
 	);
-	let db: DB = serde_json::from_str(&old).unwrap();
-	assert_eq!(db.profile_len(), 0);
-	assert_eq!(db.profile_for("anna").len(), 0);
 }
 
 // ── D1: the dup index ────────────────────────────────────────────────

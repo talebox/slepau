@@ -962,34 +962,48 @@ mod tests {
 		assert_eq!(told[0].id, row.id);
 	}
 
+	/// The clean cut's floor, pinned from this build's own output
+	/// (`docs/timeline.md`, "the clean-install rule"): a field the reader
+	/// fills in later stays optional — a row missing it still reads, that
+	/// field `None` and the words whole.
 	#[test]
-	fn an_old_told_with_no_structure_still_loads() {
-		// Format 6's `told` table before seam 3 — no group/date/label/
-		// person/hand at all. serde's defaults must still read it.
+	fn a_told_row_missing_one_field_still_reads() {
+		let mut db = db();
 		let a = b3("aa");
-		let old = format!(
-			r#"{{"format":6,"told":{{"tid_1":{{
-				"id":"tid_1","b3s":["{a}"],
-				"text":"grandma's lake trip","by":"anna","when":7
-			}}}}}}"#
-		);
-		let mut db: DB = serde_json::from_str(&old).unwrap();
-		// told_for needs the fact to exist and be owned to answer at all
-		let mut facts = BTreeMap::new();
-		facts.insert(a.clone(), Facts {
-			kind: "image".into(),
-			name: "a.jpg".into(),
-			media: "id_a".into(),
-			owners: ["anna".to_string()].into(),
-			..Default::default()
-		});
-		db.replace_facts(facts);
-		let told = db.told_for("anna", &a);
+		let row = db
+			.correct(
+				"anna",
+				&[a.clone()],
+				None,
+				"summer at the lake",
+				Said {
+					label: Some("finances/taxes"),
+					..Default::default()
+				},
+				7,
+			)
+			.unwrap();
+		// The reader sharpens the row first, so `date` is in the shape this
+		// build writes — an empty note, so the words themselves stand.
+		db.read_into("anna", &row.id, reading(Some("1999"), None, ""))
+			.unwrap();
+
+		let mut json = serde_json::to_value(&db).unwrap();
+		let told = json["told"].as_object_mut().unwrap();
+		let row_json = told.get_mut(&row.id).unwrap().as_object_mut().unwrap();
+		assert_eq!(row_json.remove("date"), Some(json!("1999")));
+
+		let loaded: DB = serde_json::from_value(json).unwrap();
+		let told = loaded.told_for("anna", &a);
 		assert_eq!(told.len(), 1);
-		assert_eq!(told[0].text, "grandma's lake trip");
-		assert_eq!(told[0].date, None, "no structure, none invented");
-		assert_eq!(told[0].group, None);
-		assert_eq!(told[0].event, None, "a field that didn't exist then");
+		let t = &told[0];
+		assert_eq!(t.id, row.id, "the id is data, not re-derived");
+		assert_eq!(t.date, None, "a missing field is its default");
+		assert_eq!(t.text, "summer at the lake");
+		assert_eq!(t.label.as_deref(), Some("finances/taxes"));
+		assert_eq!(t.b3s, vec![a.clone()]);
+		assert_eq!(t.by, "anna");
+		assert_eq!(t.when, 7);
 	}
 
 	// ── R16: told hygiene ───────────────────────────────────────────────

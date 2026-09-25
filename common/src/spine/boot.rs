@@ -11,10 +11,12 @@
 //! a pre-`family.md` seal, stops the boot rather than walking on to the
 //! empty default ([`ladder`]'s `# Panics`).
 
+use std::path::Path;
+
 use log::{error, info};
 use pool::{Pool, head::Marks};
 
-use super::{OpEntry, Schema, seal};
+use super::{FactKey, OpEntry, Schema, Spine, seal};
 use crate::{conf::Conf, init};
 
 /// First-boot recovery ladder for a spine service: savefile -> pool head
@@ -139,6 +141,25 @@ fn refuse(dataset: &str, seq: u64, err: &seal::HeadError) -> ! {
 	};
 	error!("{message}");
 	panic!("{message}");
+}
+
+/// **Installs the box's fact key, when it has one**, so every op
+/// committed from here on carries a proof (`docs/replication.md`,
+/// "Idempotence") — the one loading half every spine service's boot runs,
+/// spelled here so the services do not each spell it.
+///
+/// **No `K_NODE` in reach is the test shape**, and a keyless spine takes
+/// unsigned facts on purpose; production always has the key, minted at
+/// pool open. A key file that is there and unreadable is neither shape,
+/// and carrying on would silently return to signing nothing — so that one
+/// is fatal, like a spine that won't open.
+pub fn sign_facts<S: Schema>(spine: &Spine<S>) {
+	let path = Path::new(pool::K_NODE.as_str());
+	match FactKey::load(path) {
+		Ok(key) => spine.sign_facts_with(key),
+		Err(pool::PoolError::NotFound(_)) => {},
+		Err(e) => panic!("Couldn't load the node key at {path:?}: {e}"),
+	}
 }
 
 #[cfg(test)]

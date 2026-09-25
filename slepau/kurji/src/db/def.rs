@@ -90,18 +90,6 @@ pub(crate) mod test_counters {
 	pub(crate) fn bump(c: &'static std::thread::LocalKey<Cell<usize>>) { add(c, 1) }
 }
 
-/// The planner's answer for one request, before either public shape puts
-/// its own words on it — [`DB::resolve`]'s return, projected into
-/// [`VersionPath`] for the old callers and [`ReadResolved`] for the
-/// serving doors.
-enum Resolved {
-	/// This file, with the row's own metadata.
-	Serve(PathBuf, super::meta::FileMeta),
-	/// Not on disk. This is the fully-specified reference to build.
-	Build(VersionReference),
-	Failed(DbError),
-}
-
 /// One blob's row in the dedup index: the record a hash lookup answers
 /// with, and how many more records hold the same bytes. Dedup keeps
 /// `others` at zero — known bytes join their record as an owner
@@ -197,19 +185,25 @@ impl DB {
 	/// stand-in and the eta already in hand.
 	pub fn version_path(&self, _ref: VersionReference) -> VersionPath {
 		match self.resolve(&_ref) {
-			Resolved::Serve(path, _) => VersionPath::Ready(path),
-			Resolved::Build(_ref) => VersionPath::Queue(_ref),
-			Resolved::Failed(e) => VersionPath::Failed(e),
+			ReadResolved::Serve(path, _) => VersionPath::Ready(path),
+			ReadResolved::Failed(e) => VersionPath::Failed(e),
+			// `resolve` never stands in for a build, so both "not on disk"
+			// answers are the same queue to this shape.
+			ReadResolved::NeedsBuild(_ref) | ReadResolved::StandIn(_, _, _ref) => {
+				VersionPath::Queue(_ref)
+			},
 		}
 	}
 
 	/// The planner's answer for one request, **read-only**: no redb
 	/// transaction, no queueing, nothing but the DB's read guard and the
 	/// record's own lock (the hardening plan's P2/P3/R5). The shared core
-	/// of [`DB::version_path`] and [`DB::resolve_version_read`].
-	fn resolve(&self, _ref: &VersionReference) -> Resolved {
+	/// of [`DB::version_path`] and [`DB::resolve_version_read`], answering
+	/// in the latter's own shape: it never stands in for a build — that
+	/// half is [`DB::build_or_standin`], and it is the caller's to ask.
+	fn resolve(&self, _ref: &VersionReference) -> ReadResolved {
 		let Some(media) = self.get(_ref.id) else {
-			return Resolved::Failed(format!("Media {} not found", _ref.id).into());
+			return ReadResolved::Failed(format!("Media {} not found", _ref.id).into());
 		};
 
 		// Plan under the read lock, then drop it: resolving a hit bumps the
@@ -220,16 +214,16 @@ impl DB {
 			id = media.id;
 			let request = match _ref.version.to_version() {
 				Ok(v) => v,
-				Err(e) => return Resolved::Failed(e),
+				Err(e) => return ReadResolved::Failed(e),
 			};
 			plan::plan(&media.meta, &request, &media.versions)
 		};
 		match plan {
 			Plan::ServeOriginal => {
 				let m = media.rlock();
-				Resolved::Serve(m.original_path(), m.meta.clone())
+				ReadResolved::Serve(m.original_path(), m.meta.clone())
 			},
-			Plan::Invalid(e) => Resolved::Failed(e),
+			Plan::Invalid(e) => ReadResolved::Failed(e),
 			Plan::ServeExisting(key) => self.resolve_key(&media, id, key),
 			Plan::Remux(v) | Plan::Transcode(v) => self.resolve_key(&media, id, (&v).into()),
 		}
@@ -242,12 +236,15 @@ impl DB {
 	/// [`DB::queue_build`].
 	pub fn resolve_version_read(&self, _ref: &VersionReference) -> ReadResolved {
 		match self.resolve(_ref) {
-			Resolved::Serve(path, meta) => ReadResolved::Serve(path, meta),
-			// The sentence rides along: "No converter for 'application/pdf' on
-			// this server." is a deterministic 400 about the URL, and a bare
-			// "not found" would throw the only useful half of it away
-			Resolved::Failed(e) => ReadResolved::Failed(e),
-			Resolved::Build(_ref) => self.build_or_standin(_ref),
+			// A build that hasn't happened yet is the one answer the planner
+			// leaves to this door: the ladder's stand-in, or the cue to queue.
+			ReadResolved::NeedsBuild(_ref) => self.build_or_standin(_ref),
+			// Everything else is already this shape — the file with the row's
+			// own metadata, or the sentence that rides along ("No converter for
+			// 'application/pdf' on this server." is a deterministic 400 about
+			// the URL, and a bare "not found" would throw the only useful half
+			// of it away).
+			answer => answer,
 		}
 	}
 
@@ -288,14 +285,17 @@ impl DB {
 			return (ReadResolved::Serve(m.original_path(), m.meta.clone()), true);
 		};
 		match self.resolve(&(id, default).into()) {
-			Resolved::Serve(path, meta) => (ReadResolved::Serve(path, meta), true),
+			ReadResolved::Serve(path, meta) => (ReadResolved::Serve(path, meta), true),
 			// A recorded failure is retried at next boot, so it may yet change
-			Resolved::Failed(e) => (ReadResolved::Failed(e), false),
+			ReadResolved::Failed(e) => (ReadResolved::Failed(e), false),
 			// The ladder's promise holds for the default too: for a source
 			// whose original no element can render (an svg or a camera raw —
 			// the kinds whose default *is* a render), an already-built rung is
 			// an answer and the original is not.
-			Resolved::Build(_ref) => (self.build_or_standin(_ref), false),
+			ReadResolved::NeedsBuild(_ref) => (self.build_or_standin(_ref), false),
+			// `resolve` never stands in for anything; were one to arrive its
+			// rung would be no more final than a queued build.
+			answer @ ReadResolved::StandIn(..) => (answer, false),
 		}
 	}
 
@@ -466,20 +466,24 @@ impl DB {
 		};
 
 		match self.resolve(&(id, wanted).into()) {
-			Resolved::Serve(path, meta) => Ok((path, true, Some(meta))),
-			Resolved::Failed(e) => Err(e),
+			ReadResolved::Serve(path, meta) => Ok((path, true, Some(meta))),
+			ReadResolved::Failed(e) => Err(e),
 			// The one branch that matters: not built, and we won't build it.
 			// A rung that already exists still beats the heavyweight original
-			Resolved::Build(_ref) => Ok(match self.standin_path(&_ref) {
-				// Whatever the ladder handed back is typed by the row that
-				// answered for it — the record's own when the original stands
-				// in for its own conversion, the artifact's when it is some
-				// other key's file. The share-link tier is exactly the traffic
-				// the X-Accel offload exists for, and this is the last case
-				// that used to make it reopen and sniff (the plan's P15).
-				Some((path, meta)) => (path, false, Some(meta)),
-				None => (original, false, Some(original_meta)),
-			}),
+			// (`resolve` never stands in for a build — the same answer if it
+			// ever did).
+			ReadResolved::NeedsBuild(_ref) | ReadResolved::StandIn(_, _, _ref) => {
+				Ok(match self.standin_path(&_ref) {
+					// Whatever the ladder handed back is typed by the row that
+					// answered for it — the record's own when the original stands
+					// in for its own conversion, the artifact's when it is some
+					// other key's file. The share-link tier is exactly the traffic
+					// the X-Accel offload exists for, and this is the last case
+					// that used to make it reopen and sniff (the plan's P15).
+					Some((path, meta)) => (path, false, Some(meta)),
+					None => (original, false, Some(original_meta)),
+				})
+			},
 		}
 	}
 
@@ -2186,11 +2190,11 @@ impl DB {
 		media: &LockedAtomic<Media>,
 		id: MediaId,
 		key: VersionString,
-	) -> Resolved {
+	) -> ReadResolved {
 		let _ref = VersionReference::from((id, key));
 		let path = _ref.path_out();
 		if !path.exists() {
-			return Resolved::Build(_ref);
+			return ReadResolved::NeedsBuild(_ref);
 		}
 		let meta = {
 			let mut media = media.wlock();
@@ -2207,7 +2211,7 @@ impl DB {
 			}
 		};
 		self.hits.mark(id);
-		Resolved::Serve(path, meta)
+		ReadResolved::Serve(path, meta)
 	}
 
 	// ── the write-through (M0b) — memory mutates, the spine follows ───────

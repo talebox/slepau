@@ -170,21 +170,12 @@ impl KindFacet {
 
 	/// Which facet a record's own kind names — one call to
 	/// [`smuni::rules::kind_of_parts`], `Other` when it says so, never
-	/// `Unknown` (this build knows all eight of its own words). Not on the
-	/// hot listing path (that's [`KindFacet::matches`] alone); only a
-	/// fence refusal needs to say what a file *is*.
-	pub fn of(media: &Media) -> Self {
-		match Self::word_of(media) {
-			"image" => Self::Image,
-			"video" => Self::Video,
-			"audio" => Self::Audio,
-			"document" => Self::Document,
-			"text" => Self::Text,
-			"archive" => Self::Archive,
-			"code" => Self::Code,
-			_ => Self::Other,
-		}
-	}
+	/// `Unknown`: this build knows all eight of its own words, and
+	/// [`KindFacet::word_of`] answers nothing but those — so the word reads
+	/// back through the same table the wire does. Not on the hot listing
+	/// path (that's [`KindFacet::matches`] alone); only a fence refusal
+	/// needs to say what a file *is*.
+	pub fn of(media: &Media) -> Self { Self::from(Self::word_of(media).to_string()) }
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy)]

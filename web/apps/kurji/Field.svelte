@@ -5,8 +5,9 @@
 	 * thumbnails, and every marker carrying honest information — the wash
 	 * (`--lens`/`--lens-a`), the certainty ring (`--ring`), the person dot
 	 * (`--dot`), the date caption. Everything repaints synchronously from
-	 * the snapshot; **nothing here touches the network** except the
-	 * thumbnails' own `<img>`/`Media` elements.
+	 * the snapshot; **nothing here touches the network** except the two
+	 * picture components a cell mounts — `Thumb` for an attic cell, `Media`
+	 * for a counted one.
 	 *
 	 * The contract (Room and Rail are built against it):
 	 * - `snap` — `snapshot.js`'s shape `{facts, marks, colours, places, sets}`
@@ -60,11 +61,11 @@
 	import { onMount } from "svelte";
 	import Media from "./Media.svelte";
 	import Near from "./Near.svelte";
+	import Thumb from "./Thumb.svelte";
 	import TreeBox from "./TreeBox.svelte";
 	import { bytes_to_pretty } from "@utils/utils";
 	import { poster_q } from "@utils/media";
 	import { person_hues } from "./anchors";
-	import { THUMB_SMALL, thumb_href, thumb_missed } from "./attic";
 	import {
 		KIND_GLYPH,
 		KIND_HUE,
@@ -243,25 +244,25 @@
 	// ── the thumbnails: real pixels, honestly asked for ─────────────────
 	// On the counter, the four kinds the pre-warmed poster key serves ride
 	// the Media component (waveforms and first pages included); an attic
-	// image/video asks the machines' thumb door by content hash, at the
-	// cells' own size (`THUMB_SMALL` — a 46px cell has no use for a 500²
-	// raster, and 400 of them held decoded is what makes a field crawl);
-	// every other kind wears its glyph and asks for nothing.
+	// image/video asks the machines' thumb door by content hash through
+	// `Thumb` — a 46px cell has no use for a 500² raster, and 400 of them
+	// held decoded is what makes a field crawl. The rung is the cell's own
+	// box, measured by `Thumb` (`attic.js`'s `thumb_max`): at these cells
+	// that is the smallest rung of the planner's ladder, `THUMB_SMALL`
+	// (`attic.test.js` pins it); every other kind wears its glyph and asks
+	// for nothing.
 	const MEDIA_KINDS = ["image", "video", "audio", "document"];
 	const ATTIC_THUMBS = ["image", "video"];
-	// The thumb door's 204 lands as an error — remembered, so the glyph
-	// holds and the ask never repeats (All.svelte's idiom). A "come back"
-	// (`202`) is not that: the cell's probe waits it out and the element
-	// paints the bytes when they land; if the queue outlasts the probe
-	// budget the cell wears its glyph for now, claiming nothing about the
-	// file (`no_thumb` stays for a real 204, and a fresh mount asks again).
-	let no_thumb = new Set();
-	let missed = new Set();
-	const thumb_miss = async (event, fact) => {
-		const said = await thumb_missed(event);
-		if (said === "none") no_thumb = new Set(no_thumb).add(fact.b3);
-		else if (said !== "ready") missed = new Set(missed).add(fact.b3);
-	};
+	// The door is a *grid's* own (`Wait::Cell`): a cold look queues
+	// (`202 + Retry-After`), and a bare `<img>` can only answer that with
+	// the browser's torn-image glyph — the "X" over a cell whose picture is
+	// simply not built yet. So no element here is ever pointed at the door:
+	// `Thumb` probes it, honours its `Retry-After`, and only a `200` becomes
+	// an `<img>` of its own (`alt=""`, an object URL). The cell's glyph is
+	// the placeholder while the probe waits, a real `204`/`404` resolves to
+	// that same still glyph, and a settled answer is the page session's
+	// (`Thumb`'s own module map) — the field keeps no set of its own, asks
+	// nothing twice, and buys no node or word for any state.
 
 	// The settling note, in the rail's own rule (`rail.js`'s `settling_note`):
 	// the dimensions while they wait, the box's sentence when one can't be
@@ -322,9 +323,13 @@
 							<!-- The member's own tile, always underneath: the kind's
 							     glyph, or the name's extension when the kind has none.
 							     A picture lands on top of it; a cell whose picture is
-							     late wears `deriving…` over it (`Media`, FEEL-2) — and a
-							     cell whose picture is not asked for yet (not near the
-							     viewport, `Near`) is simply itself. -->
+							     late wears `Media`'s own wait over it — silent at the
+							     field's 34–46px density (`Media`'s `.field` rule; the
+							     state is said in the head line, FEEL-2) — and a cell
+							     whose picture is not asked for yet (not near the
+							     viewport, `Near`) is simply itself. An attic cell's
+							     picture is `Thumb`'s: the door's queued `202` is a
+							     wait the glyph already covers, and nothing paints on it. -->
 							{#if fact.kind !== "other"}
 								<span class="glyph" aria-hidden="true">
 									{KIND_GLYPH[fact.kind] ?? KIND_GLYPH.other}
@@ -343,15 +348,14 @@
 										grid
 									/>
 								</Near>
-							{:else if !on_counter(fact) && ATTIC_THUMBS.includes(fact.kind) && fact.b3 && !no_thumb.has(fact.b3) && !missed.has(fact.b3)}
-								<Near>
-									<img
-										class="thumb"
-										src={thumb_href({ blake3: fact.b3 }, THUMB_SMALL)}
-										alt=""
-										loading="lazy"
-										on:error={(event) => thumb_miss(event, fact)}
-									/>
+							{:else if !on_counter(fact) && ATTIC_THUMBS.includes(fact.kind) && fact.b3}
+								<!-- The attic wing: the machines' thumb door by content
+								     hash, asked *by `Thumb`* from the cell's own box — a
+								     cold look queues (`202`) and the cell keeps its
+								     glyph, never the browser's torn-image mark. A real
+								     `204` is the glyph still; so is a `404`. -->
+								<Near let:box>
+									<Thumb {box} b3={fact.b3} />
 								</Near>
 							{/if}
 						</div>
@@ -437,12 +441,6 @@
 	}
 	.clickable .tap {
 		cursor: pointer;
-	}
-	.thumb {
-		width: 100%;
-		height: 100%;
-		object-fit: cover;
-		display: block;
 	}
 	.glyph {
 		/* the member's own mark sits under the picture, not in the flow:

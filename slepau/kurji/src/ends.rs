@@ -1092,8 +1092,10 @@ pub async fn claims_post(
 		log_actor("media_public_set", ip.0, &service);
 	}
 	// A reconcile is many statements on the batch lane — one fsync here,
-	// and a nudge so the debounced seal follows in seconds
-	db.rlock().persist_barrier();
+	// and a nudge so the debounced seal follows in seconds. The claims are
+	// the door's whole answer, so a barrier that can't land is answered,
+	// not swallowed (R7).
+	db.rlock().try_persist_barrier()?;
 	crate::serve::conf().notify_saved();
 
 	// Records whose last reason to exist was a claim that just went: the
@@ -1556,8 +1558,12 @@ pub async fn media_post(
 			// without joining it.
 			Some((existing_id, existing, false))
 		} else {
+			// The join is durable and its refusal is the person's: they
+			// are this record's owner before the door says the upload is
+			// done, and if disk says no they are told so (R7).
 			db.wlock()
-				.add_owner(existing_id, user_claims.user.clone())
+				.add_owner_with(existing_id, user_claims.user.clone(), true)
+				.map_err(|_| crate::db::commit_refused())?
 				.map(|media| (existing_id, media, filled_name))
 		}
 	} else {
@@ -1594,7 +1600,9 @@ pub async fn media_post(
 			}
 		}
 		let media = media.rlock().clone();
-		db.rlock().persist_barrier();
+		db.rlock()
+			.try_persist_barrier()
+			.map_err(|_| crate::db::commit_refused())?;
 		crate::serve::conf().notify_saved();
 
 		// The drop's own demand signal (`docs/kurji.md`, seam 1): a file a
@@ -1699,7 +1707,10 @@ pub async fn media_post(
 				let id = db
 					.id_for_hash(&b3)
 					.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-				db.add(
+				// Durable and fallible: this record is what the 200 is
+				// about, so it is on disk before the answer or the person
+				// reads why not (R7).
+				db.add_with(
 					Media {
 						id,
 						name,
@@ -1715,7 +1726,9 @@ pub async fn media_post(
 						..Default::default()
 					},
 					user_claims.user.clone(),
+					true,
 				)
+				.map_err(|_| crate::db::commit_refused())?
 			},
 		};
 		// The store's last word, under the same guard as the record
@@ -1730,8 +1743,12 @@ pub async fn media_post(
 	// bytes, and the next boot's sweep is a better judge than this handler.
 	temp_guard.disarm();
 	let media = media.rlock().clone();
-	// The add rode the batch lane — durable before the 200 says so
-	db.rlock().persist_barrier();
+	// The add is durable itself (R7); this barrier is the lane's tail —
+	// nothing else this request wrote rides on, and a refusal here still
+	// means the answer can't promise the batch lane's write stuck.
+	db.rlock()
+		.try_persist_barrier()
+		.map_err(|_| crate::db::commit_refused())?;
 	crate::serve::conf().notify_saved();
 
 	// A freshly recorded original is claimed before the ack: one blocking
@@ -3714,5 +3731,96 @@ mod tests {
 				(at - since).as_secs_f64() * 1000.
 			);
 		}
+	}
+
+	/// **An upload a door acknowledges is durable or the door refuses**
+	/// (the hardening plan's R7): a spine whose commit won't land answers
+	/// the upload with the house's own sentence and a 500 — never a 200
+	/// over a record that only ever lived in RAM.
+	#[tokio::test]
+	async fn an_upload_whose_commit_is_refused_answers_500() {
+		crate::test_env::init();
+		let dir = crate::db::fixture::tmp("ends", "refused_upload");
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(crate::db::fixture::adopted(&dir)));
+		let (tx_resource, _rx) =
+			tokio::sync::broadcast::channel::<common::socket::ResourceMessage>(4);
+
+		// The disk says no on the add's own commit (see
+		// `db::def::test_counters`), one shot
+		crate::db::def::test_counters::refuse_rows();
+		let posted = media_post(
+			State(db.clone()),
+			State(tx_resource),
+			State(None),
+			// Not "alice": the test log is one folder for the whole binary
+			Extension(user("refused_uploader")),
+			test_ip(),
+			HeaderMap::new(),
+			Body::from(b"a refused upload".to_vec()),
+		)
+		.await;
+		let e = match posted {
+			Ok(_) => panic!("a refused commit must not be an ack"),
+			Err(e) => e.into_response(),
+		};
+		assert_eq!(e.status(), StatusCode::INTERNAL_SERVER_ERROR);
+		let body = axum::body::to_bytes(e.into_body(), usize::MAX)
+			.await
+			.unwrap();
+		assert_eq!(
+			String::from_utf8_lossy(&body),
+			crate::db::def::COMMIT_REFUSED,
+			"the person reads the house's own sentence"
+		);
+		assert_eq!(
+			db.rlock().spine().unwrap().commit_failures(),
+			1,
+			"the spine counted the refusal"
+		);
+		assert!(
+			db.rlock().get_all("refused_uploader").is_empty(),
+			"memory went back: no record"
+		);
+	}
+
+	/// The commit-failure count is readable where a caretaker looks: the
+	/// crate's existing status door (`/stats`, [`DBStats`]) carries it —
+	/// zero on a healthy box, one more after a commit the spine couldn't
+	/// land (the hardening plan's R7).
+	#[tokio::test]
+	async fn stats_report_the_spines_commit_failures() {
+		crate::test_env::init();
+		let dir = crate::db::fixture::tmp("ends", "stats_failures");
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(crate::db::fixture::adopted(&dir)));
+
+		// Healthy: the line is there and reads zero
+		let r = stats(State(db.clone())).await.into_response();
+		let bytes = axum::body::to_bytes(r.into_body(), usize::MAX)
+			.await
+			.unwrap();
+		let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+		assert_eq!(v["commit_failures"], 0, "a healthy box has none");
+
+		// One refused commit later, the door says one
+		crate::db::def::test_counters::refuse_rows();
+		let refused = match db.wlock().add_with(
+			Media {
+				id: 51u64.into(),
+				meta: FileMeta::from(&vec![1u8, 2, 3]),
+				..Default::default()
+			},
+			"anna".into(),
+			true,
+		) {
+			Ok(_) => panic!("a refused commit must not be an ack"),
+			Err(e) => e,
+		};
+		assert_eq!(refused.to_string(), crate::db::def::COMMIT_REFUSED);
+		let r = stats(State(db.clone())).await.into_response();
+		let bytes = axum::body::to_bytes(r.into_body(), usize::MAX)
+			.await
+			.unwrap();
+		let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+		assert_eq!(v["commit_failures"], 1, "the refusal is on the door");
 	}
 }

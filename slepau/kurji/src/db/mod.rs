@@ -3,6 +3,7 @@ use std::{
 	path::PathBuf,
 };
 
+use axum::http::StatusCode;
 use common::{
 	proquint::Proquint,
 	utils::{LockRecover, LockedAtomic},
@@ -789,14 +790,37 @@ pub struct DBStats {
 	task_queue: usize,
 	// conversion_current: usize,
 	media: usize,
+	/// **The R7 health line**: write transactions the spine couldn't land
+	/// since it opened ([`common::spine::Spine::commit_failures`]). Zero on
+	/// a healthy box; anything else means a door served over a disk that
+	/// said no, and memory is ahead of the truth on disk until the next
+	/// boot rebuilds the indexes from the rows. A box with no spine (every
+	/// unit test) has no write transactions to lose and reports zero, like
+	/// every number here.
+	commit_failures: u64,
 }
 impl From<&DB> for DBStats {
 	fn from(db: &DB) -> Self {
 		Self {
 			task_queue: db.task_queue.len(),
 			media: db.media.count(),
+			commit_failures: db.spine.as_ref().map_or(0, |s| s.commit_failures()),
 		}
 	}
+}
+
+/// A spine refusal as the pair kurji's doors answer with — the 500 whose
+/// whole body is [`def::COMMIT_REFUSED`], the same bytes
+/// [`common::utils::DbError::Custom`] renders, for the handlers that spell
+/// their error as `(StatusCode, String)` rather than a [`DbError`].
+///
+/// The R7 half a door hands a person when a commit it already decided on
+/// didn't land.
+pub(crate) fn commit_refused() -> (StatusCode, String) {
+	(
+		StatusCode::INTERNAL_SERVER_ERROR,
+		def::COMMIT_REFUSED.to_string(),
+	)
 }
 
 #[cfg(test)]

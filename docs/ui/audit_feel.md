@@ -367,7 +367,13 @@ seconds"; the harnesses are `slepau/kurji`'s `profile_a_cold_derive` and
 measured: the resample and the phash are kurji's own monomorphizations of
 generic pixel code (a whole-profile `opt-level = 1` takes the rung to
 0.11 s — a dev-profile ruling, not a planner change), and an image's
-pre-warm still does not queue the tile's own `500_2` rung.
+pre-warm still does not queue the tile's own `500_2` rung *(fixed
+2026-09-25: the image policy gained it — and, the same day, the dense
+tile's `125_2`: the field's counted cells name the rung their own 34–46px
+box lands on (`web/common/utils/media.js`'s `poster_q_box`, the poster
+path's `thumb_max` shape), where `500_2` was 30–50× the pixels the cell
+could paint and a cold derive besides — `docs/room.md` §6,
+`docs/kurji_planner.md`'s pre-warm note)*.
 
 ### FEEL-3 — every event re-derives the whole room
 

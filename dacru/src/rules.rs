@@ -568,6 +568,34 @@ fn own_mount(table: &str, data: &Path) -> Option<PathBuf> {
 	at.join(crate::hosts::HOSTS_NAME).is_dir().then_some(at)
 }
 
+/// The teardown end of [`own_mount`]: clear the marker a data dir's own
+/// mount left behind — but only while it still names that very mount.
+///
+/// The marker is one line, so two mounts of one data dir share it and
+/// whichever started last holds the claim. An exit that removed it anyway
+/// erased the newer mount's claim, and `mount_here` then answered `None`
+/// with the live mount standing right there — the one failure the marker
+/// exists to prevent. Same compare [`own_mount`] matches a marker with:
+/// device and inode, never the spelling, so the route a person mounted and
+/// the canonical path the marker wrote are one mountpoint.
+pub fn forget_mount(data: &Path, at: &Path) {
+	let marker = crate::paths::mountpoint(data);
+	let Ok(named) = fs::read_to_string(&marker) else {
+		return;
+	};
+	let named = PathBuf::from(named.trim());
+	// Device and inode, never the spelling — a marker that names no mount,
+	// or a mount that is not ours, is somebody else's claim to keep.
+	let Ok(md) = fs::metadata(&named) else {
+		return;
+	};
+	let names_us =
+		fs::metadata(at).is_ok_and(|here| md.dev() == here.dev() && md.ino() == here.ino());
+	if names_us {
+		fs::remove_file(marker).ok();
+	}
+}
+
 /// Every dacru mount standing right now, whosever data dir started it —
 /// what the walls are made of. The kernel's own table first: it forgets an
 /// unmount by itself, and it sees mounts this data dir never wrote down.
@@ -1046,6 +1074,62 @@ mod tests {
 		// older mount still listed — is the answer.
 		leave_marker(&data, &theirs);
 		assert_eq!(own_mount(&table, &data).as_deref(), Some(theirs.as_path()));
+	}
+
+	/// The teardown end of that rule. The marker is one line, so two mounts
+	/// of one data dir share it — the newer mount's write is the claim — and
+	/// the older mount's exit must not erase it: `mount_here` would answer
+	/// `None` while the newer mount stands right there.
+	///
+	/// The real lines this stands for: the `forget_mount` calls are
+	/// `main.rs`'s teardown after `session.run()` (the unconditional
+	/// `std::fs::remove_file(paths::mountpoint(data))` before this fix), the
+	/// two `mount_line`s are `/proc/self/mountinfo` entries of a live pair of
+	/// dacru mounts, and `leave_marker` is the write a mount makes once the
+	/// kernel has it. No suite here puts a real FUSE session in the loop, so
+	/// a teardown is the call, not a process.
+	#[test]
+	fn an_older_mounts_teardown_cannot_erase_the_newer_mounts_claim() {
+		let t = tmp_dir("teardown");
+		let data = t.path().join("data");
+		let older = t.path().join("older tale");
+		let newer = t.path().join("newer tale");
+		fs::create_dir_all(&data).unwrap();
+		for at in [&older, &newer] {
+			fs::create_dir_all(at.join("hosts")).unwrap();
+		}
+		let table = format!("{}\n{}", mount_line(&older), mount_line(&newer));
+		// The newer mount started last, so its path is what the marker says.
+		leave_marker(&data, &newer);
+
+		// The older mount tears down; the newer mount's claim must outlive it
+		forget_mount(&data, &older);
+		assert_eq!(
+			own_mount(&table, &data).as_deref(),
+			Some(newer.as_path()),
+			"the live newer mount is still what this data dir answers"
+		);
+
+		// …and the newer mount's own exit clears the way, because the marker
+		// is its own.
+		forget_mount(&data, &newer);
+		assert_eq!(own_mount(&table, &data), None);
+		assert!(
+			!crate::paths::mountpoint(&data).exists(),
+			"the marker goes when the mount it names is the one leaving"
+		);
+
+		// Device and inode, never the spelling: the marker holds the
+		// canonical path a mount wrote, `main.rs` hands the route a person
+		// typed, and the two are one mountpoint.
+		let route = t.path().join("route");
+		std::os::unix::fs::symlink(&newer, &route).unwrap();
+		leave_marker(&data, &route);
+		forget_mount(&data, &newer);
+		assert!(
+			!crate::paths::mountpoint(&data).exists(),
+			"a symlinked route to the one mountpoint is still that mount's own marker"
+		);
 	}
 
 	/// Asking a data dir with no mount answers none — never the first dacru

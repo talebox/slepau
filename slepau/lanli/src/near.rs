@@ -635,6 +635,11 @@ impl DB {
 	/// `loose` is the *order's* request ([`DB::closest`]): drop the cut
 	/// and answer the whole tail, because the gate has already decided
 	/// who is in.
+	///
+	/// **One clause at a time.** The doors score a whole request through
+	/// [`Self::near_scored_many`], which walks the rows once for all of
+	/// its clauses; this is the per-clause path that batch has to answer
+	/// exactly, kept beside it as the equivalence cell's oracle.
 	pub fn near_scored(
 		&self,
 		near: &Near,
@@ -659,6 +664,8 @@ impl DB {
 		for b3 in vecs.rows() {
 			let Some(f) = self.get(b3) else { continue };
 			let close = if vecs.get_into(b3, &mut row) {
+				#[cfg(test)]
+				scanned(1, 0);
 				cosine(&q, &row)
 			} else {
 				0.0
@@ -680,6 +687,8 @@ impl DB {
 		// of nothing, and a floor is a confidence, so it is above zero.
 		if !asked.is_empty() {
 			for (b3, f) in self.facts_iter() {
+				#[cfg(test)]
+				scanned(0, 1);
 				if !asked.iter().all(|t| search::hits(&f.name, t)) || out.contains_key(b3) {
 					continue;
 				}
@@ -688,7 +697,162 @@ impl DB {
 		}
 		out
 	}
+
+	/// A whole request's `near` clauses, answered by **one pass over the
+	/// rows** — the batching [`Self::near_scored`] pays a pass per clause
+	/// for.
+	///
+	/// `/resolve`, `/members` and `/closest` each accept up to
+	/// [`crate::ends::MAX_FILTERS`] clauses, and every `near` among them
+	/// used to decode every vectored record again (an mmap slice, an f16
+	/// decode and a 256-d cosine apiece) and walk every fact again for a
+	/// `word` seed's literal name hits — all of it synchronous, inside the
+	/// handler, under the DB read guard the sweep's write guard and every
+	/// other door wait behind. Here a record's vector is decoded **once**
+	/// and scored against every distinct seed that asks; a clause keeps its
+	/// own `threshold` and its own `loose` exactly ([`Near::cut`] is read
+	/// per clause, after the walk), and two clauses naming the same seed
+	/// share the walk, never each other's answer. The literal-name walk is
+	/// batched the same way: one pass over the facts, every word seed's
+	/// tokens tested against each name.
+	///
+	/// Answers exactly what [`Self::near_scored`] answers clause for
+	/// clause — the equivalence cell beside it is that promise held — and
+	/// a clause whose seed this box cannot resolve still answers empty,
+	/// alone.
+	pub(crate) fn near_scored_many(
+		&self,
+		nears: &[&Near],
+		loose: bool,
+		vecs: &Vectors,
+	) -> Vec<BTreeMap<B3, f32>> {
+		/// One distinct seed: the vector it becomes, and the words a
+		/// literal name hit asks for (empty for item and place seeds).
+		struct Asked {
+			seed: Seed,
+			q: Vec<f32>,
+			asked: Vec<String>,
+		}
+		let mut out: Vec<BTreeMap<B3, f32>> = nears.iter().map(|_| BTreeMap::new()).collect();
+		let mut seeds: Vec<Asked> = Vec::new();
+		let mut which: Vec<Option<usize>> = vec![None; nears.len()];
+		for (i, near) in nears.iter().enumerate() {
+			// One slot per distinct seed: two clauses that name the same
+			// one share the decode and the cosine, then read it at their
+			// own thresholds — and the seed only resolves once
+			let k = match seeds.iter().position(|s| s.seed == near.seed) {
+				Some(k) => k,
+				None => {
+					let Some(q) = self.seed_vector(&near.seed, vecs) else {
+						log::warn!(
+							"A `near` filter named a seed this box doesn't know; nothing answers."
+						);
+						continue;
+					};
+					let asked = match &near.seed {
+						Seed::Word(w) => search::tokens(w),
+						_ => Vec::new(),
+					};
+					seeds.push(Asked {
+						seed: near.seed.clone(),
+						q,
+						asked,
+					});
+					seeds.len() - 1
+				},
+			};
+			which[i] = Some(k);
+		}
+		// The cut each clause reads, taken before the walk: `loose` drops
+		// it to zero, otherwise the seed's own number stands
+		let cuts: Vec<f32> = nears
+			.iter()
+			.map(|n| if loose { 0.0 } else { n.cut() })
+			.collect();
+		let mut row: Vec<f32> = Vec::with_capacity(vecs.dim().max(embed::DIMS));
+		let mut closes: Vec<f32> = vec![0.0; seeds.len()];
+		for b3 in vecs.rows() {
+			let Some(f) = self.get(b3) else { continue };
+			let have = vecs.get_into(b3, &mut row);
+			#[cfg(test)]
+			{
+				if have {
+					scanned(1, 0);
+				}
+			}
+			for (k, s) in seeds.iter().enumerate() {
+				closes[k] = if have { cosine(&s.q, &row) } else { 0.0 };
+			}
+			for i in 0..nears.len() {
+				let Some(k) = which[i] else { continue };
+				let s = &seeds[k];
+				let close = closes[k];
+				let literal =
+					!s.asked.is_empty() && s.asked.iter().all(|t| search::hits(&f.name, t));
+				let score = if literal {
+					lift(LITERAL_FLOOR, close)
+				} else {
+					close
+				};
+				if (literal || close >= cuts[i]) && score > 0.0 {
+					out[i].insert(b3.clone(), score);
+				}
+			}
+		}
+		// A name that carries every asked word is a member whatever its
+		// cosine — including a record the sweep has embedded nothing for,
+		// the one row the walk above cannot see. One pass answers every
+		// word seed, each in at the floor exactly.
+		if seeds.iter().any(|s| !s.asked.is_empty()) {
+			for (b3, f) in self.facts_iter() {
+				#[cfg(test)]
+				scanned(0, 1);
+				for i in 0..nears.len() {
+					let Some(k) = which[i] else { continue };
+					let s = &seeds[k];
+					if s.asked.is_empty()
+						|| out[i].contains_key(b3)
+						|| !s.asked.iter().all(|t| search::hits(&f.name, t))
+					{
+						continue;
+					}
+					out[i].insert(b3.clone(), LITERAL_FLOOR);
+				}
+			}
+		}
+		out
+	}
 }
+
+// The near scans' meter, `cfg(test)` like the write-lock meters — "32
+// clauses cost one pass" is a promise with no other witness. Counts
+// (rows decoded, facts read) **on this thread**, so parallel tests never
+// see each other's scans.
+#[cfg(test)]
+thread_local! {
+	static SCAN_METER: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Count a scan's work, when the scans are metered at all.
+#[cfg(test)]
+fn scanned(rows: u64, facts: u64) {
+	SCAN_METER.with(|c| {
+		let (r, f) = c.get();
+		c.set((r + rows, f + facts));
+	});
+}
+
+/// Forget the meter — call it before the scan you mean to count.
+#[cfg(test)]
+pub(crate) fn scan_reset() { SCAN_METER.with(|c| c.set((0, 0))); }
+
+/// Rows the near scans have decoded on this thread so far.
+#[cfg(test)]
+pub(crate) fn scan_rows() -> u64 { SCAN_METER.with(|c| c.get().0) }
+
+/// Facts the near scans have read on this thread so far.
+#[cfg(test)]
+pub(crate) fn scan_facts() -> u64 { SCAN_METER.with(|c| c.get().1) }
 
 /// The path a group stands for, `hosts/` stripped. Empty for the two
 /// provenances that have no path: a chain is a clock, and a drop's root
@@ -2551,6 +2715,99 @@ mod tests {
 				)
 				.contains_key(&unswept),
 			"a record seed has no names to carry"
+		);
+	}
+
+	/// **The batch's gate.** `/resolve`, `/members` and `/closest` accept
+	/// up to [`crate::ends::MAX_FILTERS`] clauses, and every `near` among
+	/// them used to walk every embedded record again — a decode and a
+	/// cosine apiece — and every fact again for a word seed's name hits,
+	/// all of it synchronous under the read guard. One pass answers them
+	/// all now, and it must answer **exactly** what the per-clause path
+	/// answered: same members, same scores, each clause at its own
+	/// threshold, the same seed asked twice answered twice, a word seed's
+	/// literal floor included, and a seed the box cannot resolve answering
+	/// empty alone.
+	#[test]
+	fn one_pass_answers_what_a_walk_per_clause_did() {
+		let (db, vecs) = boxed();
+		let me = db
+			.facts_iter()
+			.find(|(_, f)| f.name == "invoice_acme_0342.pdf")
+			.map(|(_, f)| f.media.clone())
+			.unwrap();
+		let near = |seed: Seed, threshold: Option<f32>| Near { seed, threshold };
+		let asks = vec![
+			near(Seed::Item(me.clone()), None),
+			near(Seed::Word("invoice".into()), None),
+			// The same word twice — one walk, two answers
+			near(Seed::Word("invoice".into()), None),
+			// …and again at a floor of its own, which cuts differently
+			near(Seed::Word("invoice".into()), Some(0.2)),
+			near(Seed::Word("money".into()), None),
+			near(Seed::Place("laptop/Documents".into()), None),
+			// A seed this box cannot resolve at all
+			near(Seed::Item("id_nobody".into()), None),
+		];
+		let asked: Vec<&Near> = asks.iter().collect();
+		for loose in [false, true] {
+			let batched = db.near_scored_many(&asked, loose, &vecs);
+			let separate: Vec<BTreeMap<B3, f32>> = asked
+				.iter()
+				.map(|n| db.near_scored(n, loose, &vecs))
+				.collect();
+			assert_eq!(batched, separate, "loose = {loose}");
+		}
+
+		// The shared seed is one answer; the third ask is that answer's
+		// scores cut at a higher floor; an unresolvable seed answers
+		// nothing, alone
+		let batched = db.near_scored_many(&asked, false, &vecs);
+		assert_eq!(batched[1], batched[2], "same seed, same question");
+		assert!(
+			batched[3]
+				.iter()
+				.all(|(b3, s)| batched[1].get(b3) == Some(s)),
+			"a clause's own floor only ever cuts the shared scores"
+		);
+		assert!(batched[6].is_empty(), "a seed nobody knows answers nothing");
+
+		// …and the work is one pass, not one per clause: every row is
+		// decoded once and every fact read once, where the per-clause path
+		// pays the walk again per clause (and the literal walk per word
+		// seed)
+		let rows = vecs.rows().count() as u64;
+		let facts = db.facts_len() as u64;
+		let resolvable = asked
+			.iter()
+			.filter(|n| db.seed_vector(&n.seed, &vecs).is_some())
+			.count() as u64;
+		let words = asked
+			.iter()
+			.filter(|n| matches!(n.seed, Seed::Word(_)))
+			.filter(|n| db.seed_vector(&n.seed, &vecs).is_some())
+			.count() as u64;
+		assert!(
+			rows > 1 && facts > 1 && words > 1,
+			"a fixture worth metering"
+		);
+		scan_reset();
+		db.near_scored_many(&asked, false, &vecs);
+		assert_eq!(scan_rows(), rows, "every row decoded exactly once");
+		assert_eq!(scan_facts(), facts, "every fact read exactly once");
+		scan_reset();
+		for n in &asked {
+			db.near_scored(n, false, &vecs);
+		}
+		assert_eq!(
+			scan_rows(),
+			rows * resolvable,
+			"the per-clause path pays a walk each"
+		);
+		assert_eq!(
+			scan_facts(),
+			facts * words,
+			"once per word seed, for the literal hits"
 		);
 	}
 }

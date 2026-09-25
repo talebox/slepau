@@ -224,9 +224,10 @@ impl DB {
 		if filters.is_empty() {
 			return Vec::new();
 		}
+		let near = self.near_sets(filters, false, vecs);
 		let mut acc: Option<BTreeMap<B3, f32>> = None;
-		for f in filters {
-			let set = self.clause_scores(f, vecs, false);
+		for (i, f) in filters.iter().enumerate() {
+			let set = self.clause_scores(f, vecs, false, near[i].as_ref());
 			acc = Some(match acc.take() {
 				Some(prev) => gate_scores(&prev, &set),
 				None => set,
@@ -256,11 +257,13 @@ impl DB {
 		filters: &[Filter],
 		vecs: &Vectors,
 	) -> Vec<Vec<(String, f32)>> {
+		let near = self.near_sets(filters, false, vecs);
 		filters
 			.iter()
-			.map(|f| {
+			.enumerate()
+			.map(|(i, f)| {
 				let mut out: Vec<(String, f32)> = self
-					.clause_scores(f, vecs, false)
+					.clause_scores(f, vecs, false, near[i].as_ref())
 					.into_iter()
 					.filter_map(|(b3, score)| {
 						self
@@ -275,6 +278,40 @@ impl DB {
 			.collect()
 	}
 
+	/// A request's `near` clauses, all answered in **one pass over the
+	/// rows** — see [`DB::near_scored_many`], which owns the walk. Without
+	/// this, a request's clauses are scored one at a time and a structured
+	/// ask with 32 `near` clauses scans every embedded record 32 times,
+	/// synchronously, under the read guard.
+	///
+	/// Indexed by filter; `None` wherever the filter carries no `near`.
+	/// Every clause keeps its own `threshold` and `loose` — the batch only
+	/// shares the decode and the cosine.
+	fn near_sets(
+		&self,
+		filters: &[Filter],
+		loose: bool,
+		vecs: &Vectors,
+	) -> Vec<Option<BTreeMap<B3, f32>>> {
+		let mut out: Vec<Option<BTreeMap<B3, f32>>> = filters.iter().map(|_| None).collect();
+		let at: Vec<(usize, &Near)> = filters
+			.iter()
+			.enumerate()
+			.filter_map(|(i, f)| f.near.as_ref().map(|n| (i, n)))
+			.collect();
+		if at.is_empty() {
+			return out;
+		}
+		let asks: Vec<&Near> = at.iter().map(|(_, n)| *n).collect();
+		for ((i, _), set) in at
+			.into_iter()
+			.zip(self.near_scored_many(&asks, loose, vecs))
+		{
+			out[i] = Some(set);
+		}
+		out
+	}
+
 	/// One clause, scored and floored: whatever it names is ANDed, and the
 	/// answer is worth its weakest part. Household-wide — the owner join
 	/// is the caller's, the same way `facet()` scopes at query time.
@@ -282,37 +319,50 @@ impl DB {
 	/// detent, because the gate has already removed everything below it
 	/// and the tail is precisely what an order is for (`docs/kurji.md`,
 	/// item 11's third lesson).
-	fn clause_scores(&self, f: &Filter, vecs: &Vectors, loose: bool) -> BTreeMap<B3, f32> {
+	///
+	/// `near` is the request's own batch's answer for this clause, when the
+	/// caller made one ([`Self::near_sets`]); `None` falls back to
+	/// [`DB::near_scored`] and walks alone.
+	fn clause_scores(
+		&self,
+		f: &Filter,
+		vecs: &Vectors,
+		loose: bool,
+		near: Option<&BTreeMap<B3, f32>>,
+	) -> BTreeMap<B3, f32> {
 		let floor = if loose { WIDEST } else { f.floor() };
 		let mut acc: Option<BTreeMap<B3, f32>> = None;
 		// Text is the one filter shaped like a whole query, so it is
 		// tokenized and matched once, cheaply — see `text_members`
-		let mut meet = |set: BTreeMap<B3, f32>| {
+		let mut meet = |set: &BTreeMap<B3, f32>| {
 			acc = Some(match acc.take() {
-				Some(prev) => gate_scores(&prev, &set),
-				None => set,
+				Some(prev) => gate_scores(&prev, set),
+				None => set.clone(),
 			});
 		};
 		if let Some(v) = &f.label {
-			meet(self.label_scored(v, floor));
+			meet(&self.label_scored(v, floor));
 		}
 		if let Some(v) = &f.event {
-			meet(self.event_scored(v, floor));
+			meet(&self.event_scored(v, floor));
 		}
 		if let Some(v) = &f.person {
-			meet(self.person_scored(v));
+			meet(&self.person_scored(v));
 		}
 		if let Some(v) = &f.text {
-			meet(self.text_scored(v));
+			meet(&self.text_scored(v));
 		}
 		if let Some(v) = &f.shelf {
-			meet(self.shelf_scored(v, floor));
+			meet(&self.shelf_scored(v, floor));
 		}
 		// `near` reads its own floor: the clause's `min` is a detent over
 		// a judgment's confidence, and a cosine is a different quantity
 		// with the same name
 		if let Some(v) = &f.near {
-			meet(self.near_scored(v, loose, vecs));
+			match near {
+				Some(set) => meet(set),
+				None => meet(&self.near_scored(v, loose, vecs)),
+			}
 		}
 		acc.unwrap_or_default()
 	}
@@ -339,9 +389,11 @@ impl DB {
 		filters: &[Filter],
 		vecs: &Vectors,
 	) -> Vec<(String, f32)> {
+		let near = self.near_sets(filters, true, vecs);
 		let sets: Vec<BTreeMap<B3, f32>> = filters
 			.iter()
-			.map(|f| self.clause_scores(f, vecs, true))
+			.enumerate()
+			.map(|(i, f)| self.clause_scores(f, vecs, true, near[i].as_ref()))
 			.collect();
 		let mut out: Vec<(String, f32)> = rank_scores(&sets)
 			.into_iter()
@@ -2100,6 +2152,128 @@ mod tests {
 			people.words.iter().all(|w| w.kind >= "person"),
 			"{:?}",
 			flat(&people)
+		);
+	}
+
+	/// **One request's `near` clauses, through the doors.** The doors gather
+	/// a request's `near` clauses and score them in one pass
+	/// ([`DB::near_sets`] → `near_scored_many`); each filter's answer must
+	/// still come back in request order, at its own threshold, and be the
+	/// very set the clause answered alone — and the two reducers over those
+	/// sets (the gate's AND and the order's weighted mean) must see the same
+	/// ones.
+	#[test]
+	fn several_near_clauses_answer_what_each_clause_answered_alone() {
+		let mut db = DB::default();
+		let mut facts = BTreeMap::new();
+		let mut held = BTreeMap::new();
+		for (i, (name, text)) in [
+			(
+				"invoice_acme_0342.pdf",
+				"Invoice 0342. Acme Supply Co, 14 Mill Lane. Billed to the studio.",
+			),
+			(
+				"statement_2024_03.pdf",
+				"Statement of account for March 2024. Opening balance 120.00.",
+			),
+			(
+				"01 - Intro.mp3",
+				"Chapter one. The house on Calle Mayor had been empty all winter.",
+			),
+		]
+		.into_iter()
+		.enumerate()
+		{
+			let b3 = b3(&format!("{i:02x}"));
+			facts.insert(b3.clone(), Facts {
+				kind: "document".into(),
+				name: name.into(),
+				media: format!("id_{i}"),
+				owners: ["anna".to_string()].into(),
+				..Default::default()
+			});
+			held.insert(b3, smuni::embed::embed(text));
+		}
+		db.replace_facts(facts);
+		let vecs = Vectors::held(held);
+		let invoice = db
+			.facts_iter()
+			.find(|(_, f)| f.name == "invoice_acme_0342.pdf")
+			.map(|(b3, _)| b3.clone())
+			.unwrap();
+		let word = |w: &str, threshold: Option<f32>| Filter {
+			near: Some(Near {
+				seed: crate::near::Seed::Word(w.into()),
+				threshold,
+			}),
+			..Default::default()
+		};
+		// The same word twice (one must answer exactly the other's set),
+		// the same word at a floor of its own, a record, and a word nobody
+		// wrote down
+		let filters = vec![
+			word("invoice", None),
+			word("invoice", None),
+			word("invoice", Some(0.2)),
+			Filter {
+				near: Some(Near {
+					seed: crate::near::Seed::Item(invoice.to_string()),
+					threshold: None,
+				}),
+				..Default::default()
+			},
+			word("money", None),
+		];
+		let clause = |n: &Near, loose: bool| db.near_scored(n, loose, &vecs);
+		let media = |set: BTreeMap<B3, f32>, sorted: bool| -> Vec<(String, f32)> {
+			let mut out: Vec<(String, f32)> = set
+				.into_iter()
+				.filter_map(|(b3, score)| {
+					db.get(&b3)
+						.filter(|f| f.owners.contains("anna"))
+						.map(|f| (f.media.clone(), score))
+				})
+				.collect();
+			if sorted {
+				out.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+			}
+			out
+		};
+
+		// `/members`: one set per filter, in request order
+		let sets = db.members("anna", &filters, &vecs);
+		assert_eq!(sets.len(), filters.len());
+		for (nth, f) in filters.iter().enumerate() {
+			let want = media(clause(f.near.as_ref().unwrap(), false), true);
+			assert_eq!(sets[nth], want, "filter {nth}");
+		}
+
+		// `/resolve`: the gate's AND over those sets
+		let mut acc: Option<BTreeMap<B3, f32>> = None;
+		for f in &filters {
+			let set = clause(f.near.as_ref().unwrap(), false);
+			acc = Some(match acc {
+				Some(prev) => gate_scores(&prev, &set),
+				None => set,
+			});
+		}
+		assert_eq!(
+			db.resolve("anna", &filters, &vecs),
+			media(acc.unwrap_or_default(), false)
+				.into_iter()
+				.map(|(id, _)| id)
+				.collect::<Vec<_>>()
+		);
+
+		// `/closest`: the order's rank over the same clauses at the widest
+		// floor
+		let loose: Vec<BTreeMap<B3, f32>> = filters
+			.iter()
+			.map(|f| clause(f.near.as_ref().unwrap(), true))
+			.collect();
+		assert_eq!(
+			db.closest("anna", &filters, &vecs),
+			media(rank_scores(&loose), true)
 		);
 	}
 }

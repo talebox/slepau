@@ -195,10 +195,13 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
   offer; the tree keeps its own (its boxes span tracks up and down the grid,
   and its cells are the boxes' own sampling). What does *not* change: the
   lightbox walks the question's own order (`Room`'s `display_ids`, not the
-  window), a cell's click, its × and the drag/drop targets are the cell's
-  own, and `Near` keeps every mounted cell's picture honest at the seam —
+  window), a cell's click and the drag/drop targets are the cell's own,
+  and `Near` keeps every mounted cell's picture honest at the seam —
   a cell that mounts asks, and one that scrolls out does not ask again
-  until it is back.
+  until it is back. Taking a record out of a view **is not the cell's
+  verb**: the per-cell × sat under every picture (`.near`'s z-index) and
+  read as noise, so it is gone — removal is asked for on purpose, through
+  the rail's fence and the browse selection's own `SelectedButtons`.
 - **A derive is not a failure, and a grid cell never holds a connection.**
   `Media`'s placeholder is `lens.js`'s **`tile_wait`** (pure, pinned by
   `lens.test.js`): a wait while the door is building it (`building` — its

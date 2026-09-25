@@ -27,7 +27,7 @@
 	 * - `settling` — the sweep's list; a one-line quiet note, never a jump
 	 * - `why` — the box's own sentence per settling dimension, for the
 	 *   reasons that are not a wait (`rail.js`'s `settling_note`)
-	 * - `on_open(id)` / `on_remove(id)` (null = no ×) / `on_clear()`
+	 * - `on_open(id)` / `on_clear()`
 	 *
 	 * The grid is measured, never guessed (the play room's `:935–941`):
 	 * 34/40/46 px cells by real width, square rows to the pixel, `row
@@ -97,7 +97,6 @@
 	 * a degrade may not do. */
 	export let layout_note = "";
 	export let on_open = undefined;
-	export let on_remove = undefined;
 	export let on_clear = undefined;
 
 	// ── density: measured, never guessed ────────────────────────────────
@@ -341,15 +340,6 @@
 						{#if lens || paint}<i class="wash" />{/if}
 						{#if lens?.type === "person"}<i class="dot" />{/if}
 						{#if lens?.type === "date"}<span class="when">{cap_of(fact)}</span>{/if}
-						{#if on_remove}
-							<button
-								class="remove"
-								title="Take this out of the view"
-								on:click|stopPropagation={() => on_remove(fact.id)}
-							>
-								×
-							</button>
-						{/if}
 					</div>
 				{/each}
 				{#if !tree && end < all_cells.length}
@@ -515,24 +505,5 @@
 		margin: 4px 2px 8px;
 		color: var(--text-muted);
 		font-size: 0.85em;
-	}
-	.remove {
-		position: absolute;
-		top: 2px;
-		right: 2px;
-		width: 18px;
-		height: 18px;
-		line-height: 16px;
-		text-align: center;
-		border-radius: 999px;
-		border: none;
-		background: rgba(0, 0, 0, 0.55);
-		color: #fff;
-		cursor: pointer;
-		padding: 0;
-		font-size: 12px;
-	}
-	.remove:hover {
-		background: rgba(0, 0, 0, 0.8);
 	}
 </style>

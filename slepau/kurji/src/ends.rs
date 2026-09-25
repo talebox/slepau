@@ -941,7 +941,17 @@ pub async fn media_delete(
 		// record's own commit above
 		Some(media) => {
 			let media = Media::from(media);
-			remove_media_files(&db, &media, pool).await?;
+			// The record is durable already; the unlink is a post-commit
+			// step and must not turn a delete that happened into a 500. An
+			// already-absent copy is the outcome anyway (S3's eviction —
+			// `docs/family_services.md`: "a cache miss, not a loss"), and
+			// anything else is the store's to report, in the log.
+			if let Err(e) = remove_media_files(&db, &media, pool).await {
+				log::error!(
+					"Couldn't release the files of deleted record {}: {e}",
+					media.id
+				);
+			}
 			Ok(Json(MediaDeleted {
 				media,
 				removed: true,
@@ -953,16 +963,24 @@ pub async fn media_delete(
 }
 
 /// The backlinks read: what still points at `id`. Owner-only, like every
-/// other question about an unshared record.
+/// other question about an unshared record — and a miss and somebody
+/// else's id are one answer, so nobody can ask an id's existence
+/// (`attic::spots`'s own rule, and `media_get`'s 404).
 pub async fn media_refs(
 	Path(id): Path<MediaId>,
 	Extension(user_claims): Extension<UserClaims>,
 	State(db): State<LockedAtomic<DB>>,
 ) -> Result<impl IntoResponse, DbError> {
-	let db = db.rlock();
-	db.get(id).ok_or(DbError::NotFound)?;
-	if !db.is_owner(id, &user_claims.user) {
+	// The logged-out world has no backlinks to ask about; the batched door
+	// next door keeps the same gate (`media_refs_batch`).
+	if user_claims.user == "public" {
 		return Err(DbError::AuthError);
+	}
+	let db = db.rlock();
+	// One refusal for both: whether an id exists at all is its owner's
+	// business, so a miss must not be told from a record that isn't yours.
+	if !db.is_owner(id, &user_claims.user) {
+		return Err(DbError::NotFound);
 	}
 	Ok(Json(db.referenced_by(id)))
 }
@@ -1502,34 +1520,54 @@ pub async fn media_post(
 	// temp it still has. Note: bound first so the read guard drops before
 	// any await
 	let existing = db.rlock().get_by_hash(&b3);
+	// `"public"` is one identity every logged-out visitor shares, and
+	// [`DB::is_owner`] is the only gate on PATCH and DELETE — so the dedup
+	// *join* must never mint it onto a record a member holds: possession
+	// of bytes is not a title to somebody else's record
+	// (`docs/kurji.md`, "The household stance"). A guest that already
+	// owns the record — its own earlier upload — joins as before, and a
+	// guest bringing new bytes still births its own record below with
+	// `"public"` as its owner.
+	let join_is_a_stranger = existing.as_ref().is_some_and(|existing| {
+		user_claims.user == "public" && !db.rlock().is_owner(existing.rlock().id, "public")
+	});
 	let joined = if let Some(existing) = existing {
 		let existing_id = existing.rlock().id;
 		// Fill an empty name from this upload's filename — don't overwrite a
 		// name an owner already set. Through `DB::patch`, so the spine and
-		// the journal see it too.
-		let filled_name = if !name.is_empty() && existing.rlock().name.is_empty() {
-			db.wlock()
-				.patch(
-					existing_id,
-					Some(name.clone()),
-					None,
-					None,
-					&user_claims.user,
-				)
-				.is_ok()
+		// the journal see it too. A stranger writes nothing: a rename is
+		// the same escalation the join would be.
+		let filled_name =
+			if !join_is_a_stranger && !name.is_empty() && existing.rlock().name.is_empty() {
+				db.wlock()
+					.patch(
+						existing_id,
+						Some(name.clone()),
+						None,
+						None,
+						&user_claims.user,
+					)
+					.is_ok()
+			} else {
+				false
+			};
+		if join_is_a_stranger {
+			// The bytes already belong to that record; hand it back
+			// without joining it.
+			Some((existing_id, existing, false))
 		} else {
-			false
-		};
-		db.wlock()
-			.add_owner(existing_id, user_claims.user.clone())
-			.map(|media| (existing_id, media, filled_name))
+			db.wlock()
+				.add_owner(existing_id, user_claims.user.clone())
+				.map(|media| (existing_id, media, filled_name))
+		}
 	} else {
 		None
 	};
 	if let Some((existing_id, media, filled_name)) = joined {
-		// The blob is that record's, and this upload co-owns it now: no
-		// last-owner delete can reach it, and the temp has nothing to add —
-		// the guard takes it on the way out.
+		// The blob is that record's, and a joining upload co-owns it now:
+		// no last-owner delete can reach it, and the temp has nothing to
+		// add — the guard takes it on the way out. A stranger joins
+		// nothing (above); the bytes are already held either way.
 		//
 		// Unless the store hasn't got the bytes. A record whose blob went
 		// missing (a wiped folder, a half-run restore) is exactly what
@@ -1644,26 +1682,42 @@ pub async fn media_post(
 	let taken = crate::db::taken::derive(&meta, &name);
 	let media = {
 		let mut db = db.wlock();
-		let id = db
-			.id_for_hash(&b3)
-			.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-		let media = db.add(
-			Media {
-				id,
-				name,
-				meta,
-				taken,
-				// What it came in with: one drag-and-drop is one batch — what
-				// "came in together" means to the librarian — and, for a dropped
-				// folder, where in it this file sat
-				arrival: Some(Box::new(
-					crate::db::Arrival::dropped(crate::db::Arrival::batch_of(&headers))
-						.along(crate::db::Arrival::path_of(&headers)),
-				)),
-				..Default::default()
+		// The guest lane's refusal again, under the guard `DB::add`'s own
+		// dedup re-check runs in: somebody else's record for these bytes
+		// can have appeared between the door's look-up and here, and the
+		// re-check would otherwise join the shared `"public"` identity to
+		// it. Answer that record; join nothing.
+		let stranger = if user_claims.user == "public" {
+			db.get_by_hash(&b3)
+				.filter(|held| !db.is_owner(held.rlock().id, "public"))
+		} else {
+			None
+		};
+		let media = match stranger {
+			Some(held) => held,
+			None => {
+				let id = db
+					.id_for_hash(&b3)
+					.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+				db.add(
+					Media {
+						id,
+						name,
+						meta,
+						taken,
+						// What it came in with: one drag-and-drop is one batch — what
+						// "came in together" means to the librarian — and, for a dropped
+						// folder, where in it this file sat
+						arrival: Some(Box::new(
+							crate::db::Arrival::dropped(crate::db::Arrival::batch_of(&headers))
+								.along(crate::db::Arrival::path_of(&headers)),
+						)),
+						..Default::default()
+					},
+					user_claims.user.clone(),
+				)
 			},
-			user_claims.user.clone(),
-		);
+		};
 		// The store's last word, under the same guard as the record
 		// (MEDIA-1b): the kept temp steps in where the blob went, or goes
 		if let Err(e) = blobs::settle(&landed) {
@@ -2017,6 +2071,41 @@ mod tests {
 		.await;
 		assert!(deleted.is_ok(), "bob's delete is answered");
 		assert!(!blob.exists(), "nobody holds them now");
+	}
+
+	/// A delete whose bytes the store has already lost answers its delete:
+	/// the record's commit is durable before the unlink runs, so a
+	/// post-commit step must never turn it into a 500. S3's eviction is the
+	/// designed way the store loses a copy a live record names —
+	/// `docs/family_services.md` calls the state "a cache miss, not a
+	/// loss" — and `release_blob`'s unlink then finds nothing.
+	#[tokio::test]
+	async fn a_delete_of_an_already_evicted_blob_is_still_a_delete() {
+		crate::test_env::init();
+		crate::test_env::log_db();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let id = seed(&db, 53, false);
+		let b3 = db.rlock().get(id).unwrap().rlock().meta.b3().unwrap();
+		assert!(blobs::path(&b3).exists(), "the bytes start out here");
+		// The designed absence: the store's copy went while the record stayed
+		fs::remove_file(blobs::path(&b3)).unwrap();
+		assert!(!blobs::path(&b3).exists());
+
+		let (tx, _rx) = tokio::sync::broadcast::channel(4);
+		let deleted = media_delete(
+			Path(id),
+			test_ip(),
+			Extension(user("alice")),
+			State(db.clone()),
+			State(tx),
+			State(None),
+		)
+		.await;
+		assert!(
+			deleted.is_ok(),
+			"the delete happened; it must not answer a server fault"
+		);
+		assert!(db.rlock().get(id).is_none(), "and the record is gone");
 	}
 
 	/// **S2's materialize arm, at the door.** The record names a sealed
@@ -3042,6 +3131,69 @@ mod tests {
 		assert!(!media.shared);
 	}
 
+	/// A guest's upload that dedups to bytes a member already holds joins
+	/// nothing: `"public"` is one identity every logged-out visitor shares,
+	/// and ownership is the only gate on PATCH — so the join would hand
+	/// publish (`shared`), hide (`counted`) and rename over that record to
+	/// the whole unauthenticated world (`docs/kurji.md`, "The household
+	/// stance"). The bytes are answered; no owner, and no name, is written.
+	#[tokio::test]
+	async fn a_guest_upload_does_not_join_somebody_elses_record() {
+		crate::test_env::init();
+		crate::test_env::log_db();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		db.wlock().allow_public_post = true;
+		let (tx, _rx) = tokio::sync::broadcast::channel(4);
+		// alice's record, its bytes already in the store
+		let id = seed(&db, 51, false);
+		let mut headers = HeaderMap::new();
+		headers.insert(
+			header::CONTENT_DISPOSITION,
+			"attachment; filename=\"guest.jpg\"".parse().unwrap(),
+		);
+
+		let posted = media_post(
+			State(db.clone()),
+			State(tx.clone()),
+			State(None),
+			Extension(user("public")),
+			test_ip(),
+			headers,
+			Body::from(vec![51u8, 1, 2, 3]),
+		)
+		.await;
+		assert!(posted.is_ok(), "the box said the public may post");
+		assert!(
+			!db.rlock().is_owner(id, "public"),
+			"possession of the bytes conferred no ownership"
+		);
+		assert!(
+			db.rlock().get_all("public").is_empty(),
+			"and no second record was minted for one blob"
+		);
+		assert!(
+			db.rlock().get(id).unwrap().rlock().name.is_empty(),
+			"a stranger's filename must not rename the record either"
+		);
+
+		// What ownership was the gate for: the patch the join would have
+		// opened
+		let patch = media_patch(
+			Path(id),
+			State(db.clone()),
+			State(tx),
+			Extension(user("public")),
+			None,
+			Json(MediaPatch {
+				shared: Some(true),
+				..Default::default()
+			}),
+		)
+		.await;
+		assert!(patch.is_err(), "the logged-out world cannot publish it");
+		assert!(!db.rlock().is_shared(id));
+	}
+
 	#[tokio::test]
 	async fn sharing_is_an_owner_only_patch() {
 		crate::test_env::init();
@@ -3311,6 +3463,47 @@ mod tests {
 		let too_many: Vec<MediaId> = (0..600u64).map(Into::into).collect();
 		let r = ask(too_many, "alice").await.map(|_| ()).unwrap_err();
 		assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+	}
+
+	/// The single backlinks read is the owner's alone, and a miss and
+	/// somebody else's record are *one* answer: whether an id exists is its
+	/// owner's business, so a logged-in caller must not be able to ask the
+	/// two apart (`media_get`'s own 404 doctrine). The logged-out have no
+	/// backlinks to ask about at all, and the gate answers before any id is
+	/// looked at.
+	#[tokio::test]
+	async fn refs_are_the_owners_alone_and_a_miss_is_one_answer() {
+		crate::test_env::init();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let id = seed(&db, 52, false);
+		let ask = |as_user: &str, id: MediaId| {
+			let db = db.clone();
+			let user = user(as_user);
+			async move {
+				media_refs(Path(id), Extension(user), State(db))
+					.await
+					.map(|_| ())
+			}
+		};
+
+		// Logged out: the gate, whatever id the ask names
+		let anonymous = ask("public", 404u64.into()).await.unwrap_err();
+		assert_eq!(anonymous.clone().body(), r#""AuthError""#);
+		assert_eq!(anonymous.into_response().status(), StatusCode::FORBIDDEN);
+
+		// A member asking about a miss and about a stranger's record gets
+		// one and the same answer
+		let theirs = ask("mallory", id).await.unwrap_err();
+		let missing = ask("mallory", 999u64.into()).await.unwrap_err();
+		assert_eq!(
+			theirs.clone().body(),
+			missing.body(),
+			"a miss is not told apart"
+		);
+		assert_eq!(theirs.into_response().status(), StatusCode::FORBIDDEN);
+
+		let owner = ask("alice", id).await;
+		assert!(owner.is_ok(), "the owner reads their own backlinks");
 	}
 
 	/// The breakdown door is the caretaker's alone.

@@ -79,12 +79,20 @@ fn tree_base(tree: &mut Tree, user: &str) -> Result<EntryId, (StatusCode, String
 /// An entry named by id or by `/`-path under `tree/` (`""`/`"/"` is the
 /// base itself). Paths resolve strictly — every component must exist —
 /// which is what makes a journal replay deterministic.
+///
+/// The id arm is strict (`Proquint::from_quint`, never
+/// `Proquint::from_str`, which falls back to a decimal `u64`): a
+/// top-level name of digits — a year folder, `tree/2019` — is a *name*,
+/// and used to be swallowed here as `EntryId(2019)` and answered 404
+/// without the path walk ever being tried (deeper paths like
+/// `2019/photo.jpg` worked, which is what made the bare form's refusal
+/// accidental).
 fn resolve(
 	tree: &Tree,
 	base: EntryId,
 	spec: &str,
 ) -> Result<EntryId, (StatusCode, String)> {
-	if let Ok(id) = spec.parse::<EntryId>() {
+	if let Ok(id) = EntryId::from_quint(spec) {
 		if tree.stat(id).is_some() {
 			return Ok(id);
 		}
@@ -1068,6 +1076,58 @@ mod tests {
 		let base = tree.lookup(Tree::root(), "tree").unwrap();
 		assert_eq!(tree.lookup(base, "pictures"), Some(dir));
 		assert_eq!(tree.lookup(dir, "img.jpg"), Some(child));
+	}
+
+	/// A top-level name of digits is a *name*, not an entry id: a year
+	/// folder like `tree/2019` must be filed into, renamed and removed by
+	/// the path walk. `resolve` tried `Proquint::from_str` first, whose
+	/// decimal fallback turned "2019" into `EntryId(2019)`, found nothing
+	/// and answered 404 — while a deeper path (`2019/photo.jpg`) walked
+	/// fine, which is what made the bare form's refusal accidental.
+	#[tokio::test]
+	async fn an_all_digit_top_level_name_is_a_path_not_an_id() {
+		let db = new_db();
+		let b3 = land(b"a photo in the year folder");
+
+		// Filed into…
+		let folder = call(&db, "anna", "mkdir", json!({"parent": "", "name": "2019"}))
+			.await
+			.expect("2019 is a name");
+		let child = call(
+			&db,
+			"anna",
+			"link",
+			json!({"parent": "2019", "name": "photo.jpg", "blake3": b3}),
+		)
+		.await
+		.expect("2019 is a path a link is filed under");
+
+		// …removed by its own name…
+		call(&db, "anna", "rm", json!({"id": child.to_quint()}))
+			.await
+			.unwrap();
+		call(&db, "anna", "rm", json!({"id": "2019"}))
+			.await
+			.expect("2019 is a path a folder is removed by");
+		assert!(db.rlock().tree().stat(folder).is_none());
+
+		// …and renamed
+		let again = call(&db, "anna", "mkdir", json!({"parent": "", "name": "2019"}))
+			.await
+			.unwrap();
+		let renamed = call(
+			&db,
+			"anna",
+			"mv",
+			json!({"id": "2019", "new_parent": "", "new_name": "2020"}),
+		)
+		.await
+		.expect("2019 is a path a folder is renamed by");
+		assert_eq!(renamed, again);
+		let db = db.rlock();
+		let tree = db.tree();
+		let base = tree.lookup(Tree::root(), "tree").unwrap();
+		assert_eq!(tree.lookup(base, "2020"), Some(again));
 	}
 
 	/// media #7 — a hand move is a told, and a told has an author: the

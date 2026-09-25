@@ -30,15 +30,16 @@
 //! lanli holds no pen (`docs/lanli.md`'s refusals; `docs/kurji.md`'s
 //! write-semantics table).
 
-use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{
-	db::{B3, DB, quint_of, spine},
-	groups::Group,
-};
+use crate::db::{B3, DB, quint_of, spine};
+#[cfg(test)]
+use crate::groups::Group;
 
 /// The most a person can say in one row, chars.
 pub const TEXT_MAX: usize = 2000;
@@ -133,16 +134,9 @@ impl Told {
 		json!({ "text": self.text, "by": self.by, "when": self.when })
 	}
 
-	/// Does this row say something about `b3` — named directly, or as a
-	/// member of the group it targets (resolved live: a group grows, and
-	/// the word it stands under still covers the new arrivals)?
-	///
-	/// A pure predicate over the row and the piles — and household-wide,
-	/// like the index that replaced it in the hot paths
-	/// ([`DB::told_reaching`]). Who owns what lives in `facts`, so both
-	/// the asker's scope and Ruling 3's author-owned reach are joins the
-	/// door makes ([`DB::told_for`]), never something a row answers about
-	/// itself.
+	// The index's proof in `db::tests` is the only caller now — the
+	// predicate's own reasoning lives beside it there.
+	#[cfg(test)]
 	pub fn covers(&self, b3: &B3, groups: &BTreeMap<String, Group>) -> bool {
 		if self.b3s.iter().any(|h| h == b3) {
 			return true;

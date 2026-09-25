@@ -139,6 +139,7 @@ impl DB {
 	/// Answers whether facets moved. Scores ride in with the members:
 	/// everything the pass rendered is kept, and the floor is a reader's
 	/// question, not a writer's.
+	#[cfg(test)]
 	pub fn set_labels(&mut self, labels: BTreeMap<String, BTreeMap<B3, f32>>) -> bool {
 		if labels == self.labels {
 			return false;
@@ -149,7 +150,8 @@ impl DB {
 	}
 
 	/// Replaces the rendered event names wholesale — same lifecycle as
-	/// [`Self::set_labels`], one placard field over.
+	/// `set_labels`, one placard field over.
+	#[cfg(test)]
 	pub fn set_events(&mut self, events: BTreeMap<String, BTreeMap<B3, f32>>) -> bool {
 		if events == self.events {
 			return false;
@@ -166,7 +168,7 @@ impl DB {
 	/// the write guard, where every door on the box waits for it.
 	///
 	/// The pair each keep their own entry point for one phase while the
-	/// pass moves over ([`Self::set_labels`], [`Self::set_events`]).
+	/// pass moves over (`set_labels`, `set_events`).
 	pub fn set_labels_events(
 		&mut self,
 		labels: BTreeMap<String, BTreeMap<B3, f32>>,

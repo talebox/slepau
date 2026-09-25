@@ -1012,6 +1012,17 @@ fn a_media_id_finds_its_content_without_walking_the_corpus() {
 /// What every caller did before the index: a walk of the whole told
 /// table, asking each row whether it covers this content — and `covers`
 /// walking the targeted group's members linearly to answer.
+///
+/// Does this row say something about `b3` — named directly, or as a
+/// member of the group it targets (resolved live: a group grows, and
+/// the word it stands under still covers the new arrivals)?
+///
+/// A pure predicate over the row and the piles — and household-wide,
+/// like the index that replaced it in the hot paths
+/// ([`DB::told_reaching`]). Who owns what lives in `facts`, so both
+/// the asker's scope and Ruling 3's author-owned reach are joins the
+/// door makes ([`DB::told_for`]), never something a row answers about
+/// itself.
 fn scanned_told(db: &DB, b3: &B3) -> Vec<String> {
 	let groups = db.groups();
 	let mut rows: Vec<&Told> = db

@@ -771,7 +771,7 @@ mod tests {
 	/// tests that don't ask "like this" say so once, here.
 	fn nil() -> Vectors { Vectors::default() }
 
-	/// One rendered facet, the shape [`DB::set_labels`] takes: a name, its
+	/// One rendered facet, the shape `set_labels` takes: a name, its
 	/// members and how sure the pass was of them.
 	fn rendered<const N: usize>(
 		name: &str,

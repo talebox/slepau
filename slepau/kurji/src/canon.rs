@@ -60,6 +60,23 @@ fn bad(msg: impl Into<String>) -> (StatusCode, String) {
 	(StatusCode::BAD_REQUEST, msg.into())
 }
 
+/// What a tree door does once its rows are down: wake the debounced
+/// seal, journal the actor, then ping the tree's listeners — in that
+/// order. `msg` is the door's own resource message (`"tree"` where the
+/// tree itself moved, the witnesses' one for `mv`).
+fn tree_committed(
+	tx_resource: &ResourceSender,
+	ip: ClientIp,
+	user: &str,
+	name: &'static str,
+	id: EntryId,
+	msg: ResourceMessage,
+) {
+	crate::serve::conf().notify_saved();
+	log_actor_id(name, ip.0, user, id.inner());
+	tx_resource.send(msg).ok();
+}
+
 /// The root contract, in one line.
 fn wrong_root() -> (StatusCode, String) {
 	(
@@ -163,10 +180,14 @@ pub async fn mkdir(
 		let seqs = db.flush_tree(&user);
 		(id, seqs)
 	};
-	// The rows are durable already; this wakes the debounced seal
-	crate::serve::conf().notify_saved();
-	log_actor_id("media_tree_mkdir", ip.0, &user_claims.user, id.inner());
-	tx_resource.send("tree".into()).ok();
+	tree_committed(
+		&tx_resource,
+		ip,
+		&user_claims.user,
+		"media_tree_mkdir",
+		id,
+		"tree".into(),
+	);
 	Ok(Json(Done { id, seqs }))
 }
 
@@ -207,15 +228,14 @@ pub async fn mv(
 		let witnesses: HashSet<String> = db.known_users();
 		(id, seqs, witnesses)
 	};
-	crate::serve::conf().notify_saved();
-	log_actor_id("media_tree_mv", ip.0, &user_claims.user, id.inner());
-	tx_resource
-		.send(ResourceMessage::from((
-			"tree",
-			witnesses,
-			&user_claims.user,
-		)))
-		.ok();
+	tree_committed(
+		&tx_resource,
+		ip,
+		&user_claims.user,
+		"media_tree_mv",
+		id,
+		ResourceMessage::from(("tree", witnesses, &user_claims.user)),
+	);
 	Ok(Json(Done { id, seqs }))
 }
 
@@ -266,9 +286,14 @@ pub async fn rm(
 		let seqs = db.flush_tree(&user);
 		(id, seqs)
 	};
-	crate::serve::conf().notify_saved();
-	log_actor_id("media_tree_rm", ip.0, &user_claims.user, id.inner());
-	tx_resource.send("tree".into()).ok();
+	tree_committed(
+		&tx_resource,
+		ip,
+		&user_claims.user,
+		"media_tree_rm",
+		id,
+		"tree".into(),
+	);
 	Ok(Json(Done { id, seqs }))
 }
 
@@ -319,9 +344,14 @@ pub async fn link(
 		let seqs = db.flush_tree(&user);
 		(id, seqs)
 	};
-	crate::serve::conf().notify_saved();
-	log_actor_id("media_tree_link", ip.0, &user_claims.user, id.inner());
-	tx_resource.send("tree".into()).ok();
+	tree_committed(
+		&tx_resource,
+		ip,
+		&user_claims.user,
+		"media_tree_link",
+		id,
+		"tree".into(),
+	);
 	Ok(Json(Done { id, seqs }))
 }
 

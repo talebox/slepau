@@ -131,6 +131,30 @@ fn note_exist(held: &mut BTreeMap<String, Order>, stamp: &Order) {
 	}
 }
 
+/// **The author of a record's newest `MediaAdd`** — the stream the record's
+/// existence is stated in, and so the one a collected orphan's `MediaDel`
+/// must be written in ([`super::DB::set_claims`]): a tombstone under the
+/// service's own counter compares two unrelated clocks, and a birth at a
+/// higher counter out-sorts it, so the next fold resurrects the record.
+/// `None` when no add for the id is in `facts` — a row no fact can speak
+/// for, or one whose add a checkpoint has trimmed behind it.
+pub(crate) fn newest_add_author(facts: &[Fact<Stamped>], id: MediaId) -> Option<String> {
+	let mut newest: Option<(Order, String)> = None;
+	for fact in facts {
+		let Op::MediaAdd { media, .. } = &fact.op.op else {
+			continue;
+		};
+		if media.id != id {
+			continue;
+		}
+		let order = order(fact);
+		if newest.as_ref().is_none_or(|(held, _)| order > *held) {
+			newest = Some((order, fact.author.clone()));
+		}
+	}
+	newest.map(|(_, author)| author)
+}
+
 /// **What a base-aware fold needs and the state cannot carry**: the
 /// ordering key behind every decision the walk makes. A base is the fold of
 /// a prefix, and a tail folded over it must land exactly where the whole
@@ -208,6 +232,20 @@ impl Witness {
 			.get(&id)
 			.and_then(|held| held.fields.name.as_ref())
 			.map(|write| (write.order.counter, write.order.author.as_str()))
+	}
+
+	/// The author of one record's newest existence fact, when that fact is
+	/// an add — the stream [`super::DB::set_claims`] mints a collected
+	/// orphan's `MediaDel` in when the log no longer holds the add itself
+	/// (a checkpoint's trim put it behind the base). `None` for a
+	/// tombstone, or a record no existence fact has reached.
+	pub(crate) fn add_author_of(&self, id: MediaId) -> Option<String> {
+		self
+			.records
+			.get(&id)
+			.filter(|held| held.alive)
+			.and_then(|held| held.exist.as_ref())
+			.map(|order| order.author.clone())
 	}
 }
 

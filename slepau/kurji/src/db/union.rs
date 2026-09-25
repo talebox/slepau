@@ -353,6 +353,66 @@ mod tests {
 		assert!(b.get(factless_id).is_some(), "still there after a refold");
 	}
 
+	/// **A collected orphan's tombstone out-sorts the birth it undoes.**
+	/// The record's last owner lets go while a note still claims it
+	/// (`del_named` keeps it); the note later drops the claim and the
+	/// collection commits a `MediaDel`. Authored under the service's own
+	/// counter stream — as it was — that tombstone compares two unrelated
+	/// clocks, and a birth at a higher counter out-sorts it: the next
+	/// `refold`, and every box that absorbs the tombstone, brings the record
+	/// back owner-less (`docs/family_services.md`, "Authorship is the
+	/// clock"). The tombstone is authored in the birth's own stream, so it
+	/// lands above the birth and both folds keep it dead.
+	#[test]
+	fn a_collected_orphans_tombstone_out_sorts_the_birth_it_undoes() {
+		test_env::init();
+		let (_dir_a, mut a) = box_at("orphan_a");
+		let (_dir_b, mut b) = box_at("orphan_b");
+		// Anna's box has done a pile of ops before the doomed record: her
+		// counters sit well above the service's two claims statements, which
+		// is what makes a service-authored tombstone lose the race.
+		for n in 0..8u64 {
+			born(
+				&mut a,
+				format!("anna's noise {n}").as_bytes(),
+				"noise.jpg",
+				"anna",
+			);
+		}
+		let (_b3, id) = born(&mut a, b"the orphan's bytes", "doomed.jpg", "anna");
+		let a_to_b = union(&a.spine().unwrap(), &b.spine().unwrap());
+		b.absorb_facts(&a_to_b).unwrap();
+		assert!(b.get(id).is_some(), "b holds it before the delete");
+
+		// A note claims the bytes; anna lets go — the claim is the only
+		// reason it still exists, and it stays.
+		let note = ClaimSource {
+			service: "chunk".into(),
+			id: "note-1".into(),
+		};
+		a.set_claims(note.clone(), [id].into());
+		assert!(
+			a.del(id, "anna").unwrap().is_none(),
+			"the claim keeps it alive"
+		);
+		assert!(a.get(id).is_some());
+
+		// The note drops the claim: the orphan is collected, and its
+		// tombstone rides the same reconcile.
+		let removed = a.set_claims(note, Default::default());
+		assert_eq!(removed.len(), 1, "the orphan was collected");
+		assert!(a.get(id).is_none(), "and gone from memory");
+
+		// A repair pass over the same log must not resurrect it…
+		a.refold().unwrap();
+		assert!(a.get(id).is_none(), "the refold keeps it deleted");
+		// …and neither may a box that folds the tombstone in.
+		let a_to_b = union(&a.spine().unwrap(), &b.spine().unwrap());
+		b.absorb_facts(&a_to_b).unwrap();
+		assert!(b.get(id).is_none(), "b's fold keeps it deleted");
+		assert_eq!(b.record_count(), 8, "only the noise records remain");
+	}
+
 	/// **A cargo restates a record's facts; it never erases the derived
 	/// rows those facts cannot speak for.** A box has built a version and
 	/// probed a record; a peer's patch about that record lands, and the

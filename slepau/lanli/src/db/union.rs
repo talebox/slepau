@@ -79,7 +79,10 @@ mod tests {
 	use smuni::judgment::Judgment;
 
 	use super::*;
-	use crate::db::{B3, DBData, Facts, b3, spine::Spine};
+	use crate::{
+		db::{B3, DBData, Facts, b3, spine::Spine},
+		told::Said,
+	};
 
 	fn tmp(test: &str) -> TmpDir { TmpDir::new("lanli_union", test) }
 
@@ -127,6 +130,14 @@ mod tests {
 
 	fn photo_id(name: &str) -> B3 { b3(name) }
 
+	/// The one group a two-file chain derives — the pile a word is aimed
+	/// at, and the id a late arrival moves.
+	fn one_group(db: &DB) -> String {
+		let ids: Vec<&String> = db.groups().keys().collect();
+		assert_eq!(ids.len(), 1, "{ids:?}");
+		ids[0].clone()
+	}
+
 	/// One word said at a box, unioned: the other box answers with it, in
 	/// its author's own scope, and both tables are one.
 	#[test]
@@ -149,6 +160,71 @@ mod tests {
 		assert_eq!(answers.len(), 1, "the word crossed: {answers:?}");
 		assert_eq!(answers[0].text, "the lake");
 		assert_eq!(answers[0].by, "anna");
+		assert_eq!(canonical(&a), canonical(&b), "one fold, two boxes");
+	}
+
+	/// **A re-key is a fact, so a peer's fold carries it.** Box A's chain
+	/// re-keys while A holds a word aimed at the pile, and A writes the
+	/// move down in the word's own stream. B never watched the old id
+	/// vanish — after a load the groups are empty, so the migration has
+	/// nothing to reason about — and only the fold can land the word under
+	/// the new group. That is what the fact buys.
+	#[test]
+	fn a_re_keyed_word_folds_under_the_new_group_at_the_other_box() {
+		let t = 1_700_000_000;
+		let (_dir_a, mut a) = box_at("rekey_a");
+		let (_dir_b, mut b) = box_at("rekey_b");
+		let (x, y, early) = (photo_id("a1"), photo_id("a2"), photo_id("early"));
+		// A loose arrival — no walked dir, no drop stamp, a clock: what a
+		// chain keys on, and what re-keys when an older one lands
+		let loose = |name: &str, created: u64| Facts {
+			created,
+			..photo("anna", name, &format!("id_{name}"))
+		};
+		a.absorb_sweep(
+			BTreeMap::from([
+				(x.clone(), loose("a.jpg", t)),
+				(y.clone(), loose("b.jpg", t + 30)),
+			]),
+			BTreeMap::new(),
+		);
+		let old_id = one_group(&a);
+		assert!(old_id.starts_with("chain/"), "{old_id}");
+		let row = a
+			.correct(
+				"anna",
+				&[],
+				Some(&old_id),
+				"at the lake",
+				Said::default(),
+				7,
+			)
+			.unwrap();
+
+		a.absorb_sweep(
+			BTreeMap::from([
+				(x.clone(), loose("a.jpg", t)),
+				(y.clone(), loose("b.jpg", t + 30)),
+				(early.clone(), loose("early.jpg", t - 30)),
+			]),
+			BTreeMap::new(),
+		);
+		let new_id = one_group(&a);
+		assert_ne!(new_id, old_id, "the id really did move");
+
+		let cargo = union(&a.spine().unwrap(), &b.spine().unwrap());
+		b.absorb_facts(&cargo).unwrap();
+
+		assert_eq!(
+			b.told()[&row.id].group.as_deref(),
+			Some(new_id.as_str()),
+			"the peer's fold lands the move"
+		);
+		assert_eq!(
+			b.told_for("anna", &early).len(),
+			1,
+			"and the word reaches the late arrival at the other box"
+		);
 		assert_eq!(canonical(&a), canonical(&b), "one fold, two boxes");
 	}
 

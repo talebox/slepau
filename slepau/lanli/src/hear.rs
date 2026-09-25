@@ -15,11 +15,12 @@
 //!   sweep, spoken-about first, the gallery before the attic, newest
 //!   first; metered as `lanli_hear`.
 //! - **refusals are named** — nothing to hear ([`NO_SOUND`]: the door
-//!   said 415) and words that never came ([`NOTHING_HEARD`]: silence, or
-//!   an instrumental minute) are final; an excerpt that isn't there yet
-//!   (404) or a reply that isn't the shape cools off for
-//!   [`smuni::judgment::REFUSAL_TTL_SECS`] and is asked again. Never a
-//!   made-up transcript.
+//!   said 415), words that never came ([`NOTHING_HEARD`]: silence, or an
+//!   instrumental minute) and an excerpt past [`EXCERPT_BYTES_MAX`] are
+//!   final; an excerpt that isn't there yet (404), a transcriber's answer
+//!   past the reply's own cap ([`REPLY_TOO_BIG`]) or a reply that isn't
+//!   the shape cools off for [`smuni::judgment::REFUSAL_TTL_SECS`] and is
+//!   asked again. Never a made-up transcript.
 //! - **the door is the transcriber's own** — whisper.cpp's `POST
 //!   /inference` and OpenAI's `/v1/audio/transcriptions` take the same
 //!   multipart (`file`, `response_format=json`, a `model` when one is
@@ -57,6 +58,12 @@ pub const NOTHING_HEARD: &str = "no words in the first minute";
 
 /// The final refusal: the excerpt outweighs [`EXCERPT_BYTES_MAX`].
 pub const TOO_BIG: &str = "the excerpt is too big to send";
+
+/// The cooling-off refusal: the transcriber answered a minute of sound
+/// with a body past [`crate::pass::REPLY_BYTES_MAX`] — a door misbehaving
+/// about *this* answer, not a fact about the sound, so it cools off and is
+/// asked again rather than wearing the excerpt cap's final sentence.
+pub const REPLY_TOO_BIG: &str = "the transcriber's answer was too big to keep";
 
 /// The cooling-off refusal: the excerpt wasn't there (404) — a record
 /// mid-GC, a media without the door yet. Asked again after the TTL.
@@ -189,6 +196,12 @@ mod tests {
 		assert_eq!(row.heard().unwrap().text, "hello");
 		assert!(refusal("whisper", NO_SOUND, 5).heard().is_none());
 		assert!(final_refusal(NO_SOUND) && final_refusal(NOTHING_HEARD));
+		assert!(final_refusal(TOO_BIG), "past the excerpt cap, for good");
+		assert!(
+			!final_refusal(REPLY_TOO_BIG),
+			"an oversized answer is the door's, not the excerpt's — asked again"
+		);
+		assert_ne!(TOO_BIG, REPLY_TOO_BIG);
 		assert!(!final_refusal(NO_EXCERPT));
 		assert_ne!(input_hash(&b3("aa")), input_hash(&b3("ab")));
 		assert!(hears("audio") && hears("video") && !hears("image"));

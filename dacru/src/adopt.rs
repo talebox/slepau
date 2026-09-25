@@ -302,9 +302,11 @@ fn yes() -> bool {
 
 /// `dacru adopt <dir>` / `dacru adopt --undo <dir>`.
 ///
-/// The window has to point at a mount that is really up, so the mount
-/// comes from [`crate::rules::mount_here`] — the kernel's answer, not the
-/// marker a crash can leave behind pointing at a folder nobody serves.
+/// The window has to point at *this* data dir's own mount, really up: the
+/// marker this data dir's mount left behind, confirmed by the kernel's
+/// table ([`crate::rules::mount_here`]) — never the marker a crash can
+/// leave pointing at a folder nobody serves, and never a dacru mount
+/// another data dir started.
 pub fn run(data: &Path, dir: &Path, undo: bool) -> i32 {
 	run_with(data, dir, undo, crate::rules::mount_here(data))
 }

@@ -38,7 +38,7 @@ use dacru::{
 	ingest,
 	kurji::{KurjiRoom, NodeCounter},
 	lock::LockOk,
-	outbox, paths, pin, rehearse, session, status, sync, takeout, watch,
+	outbox, paths, pin, rehearse, rules, session, status, sync, takeout, watch,
 	world::World,
 };
 use fs::DacruFs;
@@ -582,8 +582,10 @@ fn mount(data: &std::path::Path, dir: &std::path::Path) -> i32 {
 		);
 	}
 	world.lock_ok().clear_grace();
-	// …and the mount is no longer a wall the other verbs walk around
-	std::fs::remove_file(paths::mountpoint(data)).ok();
+	// …and the mount is no longer a wall the other verbs walk around —
+	// unless the marker now names a newer mount of this data dir, whose
+	// claim must outlive ours (`rules::forget_mount` says why).
+	rules::forget_mount(data, dir);
 	match ran {
 		Ok(()) => 0,
 		Err(err) => {

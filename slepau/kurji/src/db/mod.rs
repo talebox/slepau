@@ -497,14 +497,16 @@ impl From<(MediaId, &PathBuf)> for Media {
 impl Media {
 	/// The original's on-disk home: the blob store, named by the record's
 	/// own full hash — see [`blobs`]. A record from before the store knows
-	/// no hash and names no path; opening the empty one is the 404 it
-	/// already was.
+	/// no hash: its original is still flat in `MEDIA_FOLDER`, named by id,
+	/// and it names that. The savefile import rehashes and lands what it
+	/// can (`crate::db::spine`), so this fallback covers the record the
+	/// import couldn't heal — nothing on disk yet, or a failed stage.
 	pub fn original_path(&self) -> PathBuf {
 		self
 			.meta
 			.b3()
 			.map(|b3| blobs::path(&b3))
-			.unwrap_or_default()
+			.unwrap_or_else(|| blobs::legacy_path(self.id))
 	}
 }
 

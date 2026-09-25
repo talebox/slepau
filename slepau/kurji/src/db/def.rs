@@ -415,9 +415,11 @@ impl DB {
 	}
 
 	/// Where media `id`'s original bytes live: the blob store, named by the
-	/// record's own full hash. An id the box doesn't hold — or a record from
-	/// before the store, which knows no hash — resolves to an empty path,
-	/// and opening that stays the 404 it always was.
+	/// record's own full hash; a record from before the store names its flat
+	/// file instead ([`Media::original_path`], and `db::spine`'s landing
+	/// moves what it can into the store). An id the box doesn't hold
+	/// resolves to an empty path, and opening that stays the 404 it always
+	/// was.
 	pub fn original_path(&self, id: MediaId) -> PathBuf {
 		self
 			.get(id)

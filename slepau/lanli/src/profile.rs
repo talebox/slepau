@@ -213,7 +213,7 @@ impl DB {
 				let machine = g.id.strip_prefix("hosts/").unwrap_or(&g.id).to_string();
 				let mut row = json!({ "machine": machine, "id": g.id });
 				let obj = row.as_object_mut().unwrap();
-				if let Some((j, _)) = self.group_judgment(g) {
+				if let Some(j) = self.group_judgment(g) {
 					if let Some(what) = j.what() {
 						obj.insert("what".into(), json!(what));
 					}

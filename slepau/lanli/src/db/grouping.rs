@@ -17,14 +17,13 @@ use smuni::judgment::Judgment;
 use super::{B3, Card, Churn, DB, DirInfo};
 use crate::{
 	groups::{self, Group},
-	judge::{Placard, Shelf, Verdict},
+	judge::{Placard, Shelf},
 };
 
-/// The places the librarian describes as out of the way (`shelf: system`,
-/// current or standing) — every walked dir whose judgment says so. A
-/// system place covers its whole subtree: the unit a person recognizes is
-/// the place, not the file, so nothing beneath is separately judged or
-/// labeled.
+/// The places the librarian describes as out of the way (`shelf: system`) —
+/// every walked dir whose judgment says so. A system place covers its
+/// whole subtree: the unit a person recognizes is the place, not the
+/// file, so nothing beneath is separately judged or labeled.
 #[derive(Default, Debug, Clone)]
 pub struct LeftPlaces {
 	dirs: BTreeSet<String>,
@@ -114,19 +113,18 @@ impl DB {
 
 	// ── left places ───────────────────────────────────────────────────
 
-	/// Every group whose judgment — current or standing — describes it as
-	/// `shelf: system` (or, from a directory that stands on the old tier-2
-	/// prompt, the old `leave` verdict): out of the default lenses, and its
-	/// subtree not separately judged or labeled. No root guard: nothing
-	/// files by itself now, so nothing needs a person's yes to cover a
-	/// place (`crate::judge::describe_group`, seam 2).
+	/// Every group whose judgment describes it as `shelf: system`: out of
+	/// the default lenses, and its subtree not separately judged or
+	/// labeled. No root guard: nothing files by itself now, so nothing
+	/// needs a person's yes to cover a place (`crate::judge::describe_group`,
+	/// seam 2).
 	pub fn left_places(&self) -> LeftPlaces {
 		let mut left = LeftPlaces::default();
 		for (id, g) in &self.groups {
-			let Some((j, _)) = self.group_judgment(g) else {
+			let Some(j) = self.group_judgment(g) else {
 				continue;
 			};
-			if j.shelf() == Some(Shelf::System) || j.verdict() == Some(Verdict::Leave) {
+			if j.shelf() == Some(Shelf::System) {
 				left.insert(id);
 			}
 		}
@@ -138,7 +136,6 @@ impl DB {
 	/// The sweep's other product: what the tree looked like, per dir.
 	pub fn set_dirs(&mut self, dirs: BTreeMap<String, DirInfo>) {
 		self.dirs = dirs;
-		self.reindex_tier2();
 		self.regroup();
 	}
 
@@ -257,20 +254,14 @@ impl DB {
 	pub(crate) fn dirs(&self) -> &BTreeMap<String, DirInfo> { &self.dirs }
 
 	/// The judgment a group stands on: the one it was last judged under
-	/// (`judged`), else — for an ingested directory — the old directory
-	/// prompt's answer, still standing. `true` when borrowed from an
-	/// older prompt.
-	pub fn group_judgment(&self, g: &crate::groups::Group) -> Option<(&Judgment, bool)> {
-		if let Some(then) = self.judged.get(&g.id)
-			&& let Some(j) = then.answered().and_then(|key| self.judgments.get(&key))
-			&& j.refused().is_none()
-		{
-			return Some((j, false));
-		}
-		if let crate::groups::Provenance::Dir { path } = &g.kind {
-			return self.tier2_standing(path).map(|(j, _)| (j, true));
-		}
-		None
+	/// (`judged`). `None` until a fresh description lands — the old
+	/// directory prompt's answer no longer stands, because the prompt is
+	/// retired and no box under the clean-install rule holds a row under
+	/// its keys.
+	pub fn group_judgment(&self, g: &crate::groups::Group) -> Option<&Judgment> {
+		let then = self.judged.get(&g.id)?;
+		let j = then.answered().and_then(|key| self.judgments.get(&key))?;
+		j.refused().is_none().then_some(j)
 	}
 
 	/// Something a shelf verdict is derived from moved — the stamp every
@@ -309,12 +300,11 @@ impl DB {
 	///
 	/// **Derived once per stamp.** One `/marks` asks three shelf
 	/// questions and a view sends one per shelf clause; each used to walk
-	/// every group again, clone every shelved member again, and pay a
-	/// canonical listing and a hash again for every dir standing on an
-	/// older prompt. [`Self::shelves_mark`] names every write a verdict
-	/// rests on, so the answer stands until one of them moves — and it
-	/// marks on the *ask* for a write handle, which leaves this wrong
-	/// only in the direction of deriving once more.
+	/// every group again and clone every shelved member again.
+	/// [`Self::shelves_mark`] names every write a verdict rests on, so the
+	/// answer stands until one of them moves — and it marks on the *ask*
+	/// for a write handle, which leaves this wrong only in the direction
+	/// of deriving once more.
 	///
 	/// The rows come back behind an `Arc`: a reader carries a refcount
 	/// out, not a copy of the map. Two readers on a cold memo both derive
@@ -343,9 +333,9 @@ impl DB {
 		let left = self.left_places();
 		let mut out: BTreeMap<B3, (Shelf, f32)> = BTreeMap::new();
 		let sure = |j: &Judgment| (j.confidence().unwrap_or(0.0) as f32).clamp(0.0, 1.0);
-		// A place's own confidence, once per place: a directory judgment
-		// standing on the old prompt costs a canonical listing and a hash
-		// to look up, and one system tree may cover a thousand groups
+		// A place's own confidence, once per place: one system tree may
+		// cover a thousand groups, and each would otherwise read the same
+		// judgment again
 		let mut places: BTreeMap<&str, f32> = BTreeMap::new();
 		for (id, g) in self.groups() {
 			if let Some(place) = left.place_of(id) {
@@ -355,14 +345,14 @@ impl DB {
 						.groups()
 						.get(place)
 						.and_then(|p| self.group_judgment(p))
-						.map_or(0.0, |(j, _)| sure(j))
+						.map_or(0.0, sure)
 				});
 				for b3 in &g.members {
 					out.insert(b3.clone(), (Shelf::System, score));
 				}
 				continue;
 			}
-			let Some((j, _)) = self.group_judgment(g) else {
+			let Some(j) = self.group_judgment(g) else {
 				continue;
 			};
 			if j.shelf() == Some(Shelf::Tuck) {

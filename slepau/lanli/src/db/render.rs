@@ -132,7 +132,7 @@ impl DB {
 			.map(|(name, members)| (name.as_str(), members))
 	}
 
-	// ── tier 2/3 output → facets ────────────────────────────────
+	// ── the pass's output → facets ──────────────────────────────
 
 	/// Replaces the rendered topic labels wholesale (the pass re-derives
 	/// them from the judgment cache — regenerable by construction).

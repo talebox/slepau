@@ -13,9 +13,9 @@
 //!
 //! And the one door that isn't a view: `nudge`, fire-and-forget (no `id`),
 //! "judge this next". A bare nudge brings the whole sweep sooner; a value
-//! naming a `path` puts that subtree at tier 2's front, a `b3` embeds
-//! first — the attic feels organized long before the corpus is fully
-//! judged, because the parts someone looks at are judged first.
+//! naming a `path` puts that subtree at the judgment queue's front, a `b3`
+//! embeds first — the attic feels organized long before the corpus is
+//! fully judged, because the parts someone looks at are judged first.
 //!
 //! That door is open to anyone with a socket, so it is also the only one
 //! here that guards what it hears (R13): a value it can't read, a path

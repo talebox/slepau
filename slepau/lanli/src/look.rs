@@ -43,8 +43,8 @@ use crate::db::B3;
 pub const LOOK_VERSION: &str = "lanli-look-v2";
 
 /// The versions whose cached looks still stand while the current one
-/// re-looks — newest first (`crate::tier2::PREVIOUS_VERSIONS` tells the
-/// rule): a caption a person already saw stays until the fresh one lands.
+/// re-looks — newest first: a caption a person already saw stays until
+/// the fresh one lands.
 pub const PREVIOUS_VERSIONS: &[&str] = &["lanli-look-v1"];
 
 /// The thumb's longest side, pixels — what the model sees. Part of the

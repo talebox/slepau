@@ -54,7 +54,6 @@ pub mod socket;
 pub mod sweep;
 #[cfg(test)]
 pub(crate) mod test_env;
-pub mod tier2;
 pub mod told;
 pub mod when;
 

@@ -46,10 +46,9 @@ use crate::{
 pub const JUDGE_VERSION: &str = "lanli-judge-v5";
 
 /// The versions whose cached descriptions still stand while the current
-/// one re-describes — newest first (`crate::tier2::PREVIOUS_VERSIONS` is
-/// the precedent): a description a person already saw stays until the
-/// fresh one lands, and a group nobody has touched since v2 spends
-/// nothing under v5.
+/// one re-describes — newest first: a description a person already saw
+/// stays until the fresh one lands, and a group nobody has touched since
+/// v2 spends nothing under v5.
 pub const PREVIOUS_VERSIONS: &[&str] =
 	&["lanli-judge-v4", "lanli-judge-v3", "lanli-judge-v2"];
 
@@ -229,13 +228,7 @@ pub fn canonical_input(db: &DB, g: &Group, parent: Option<&Judgment>) -> String 
 		let what = p
 			.what()
 			.unwrap_or_else(|| p.reason().unwrap_or_default().to_string());
-		let shelf = p.shelf().unwrap_or_else(|| {
-			if p.verdict() == Some(Verdict::Leave) {
-				Shelf::System
-			} else {
-				Shelf::Keep
-			}
-		});
+		let shelf = p.shelf().unwrap_or(Shelf::Keep);
 		out.push_str(&format!(
 			"parent: {} — {}\n",
 			shelf_word(shelf),
@@ -478,35 +471,6 @@ pub fn request_body(model: &str, input: &str) -> Value {
 	})
 }
 
-/// The old card design's verdicts — `judge_group`'s vocabulary before seam
-/// 2. Retired from every fresh judgment (`describe_group` has none), but
-/// an old directory judgment cached under one still stands
-/// (`crate::db::DB::group_judgment`'s back-compat fallback) — this type
-/// is what keeps that fallback compiling and correct.
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default, Debug)]
-#[serde(rename_all = "lowercase")]
-pub enum Verdict {
-	#[default]
-	File,
-	Ask,
-	Leave,
-	Tuck,
-	Split,
-}
-
-impl Verdict {
-	pub fn parse(s: &str) -> Option<Self> {
-		Some(match s.trim() {
-			"file" => Self::File,
-			"ask" => Self::Ask,
-			"leave" => Self::Leave,
-			"tuck" => Self::Tuck,
-			"split" => Self::Split,
-			_ => return None,
-		})
-	}
-}
-
 /// Where a pile sits relative to the lenses — `describe_group`'s one
 /// placard field that used to be a verdict. Never an instruction: nothing
 /// moves a file because of what this says.
@@ -745,8 +709,7 @@ impl Placard for Judgment {
 			.map(String::from)
 	}
 
-	/// `None` for a judgment with no such field (a look, a refusal, or an
-	/// old tier2-style directory judgment, which speaks `verdict` instead).
+	/// `None` for a judgment with no such field (a look or a refusal).
 	fn shelf(&self) -> Option<Shelf> {
 		self
 			.output
@@ -755,9 +718,7 @@ impl Placard for Judgment {
 			.and_then(Shelf::parse)
 	}
 
-	/// The same JSON key as the old card design's `label`, so an old
-	/// directory-level judgment (`crate::tier2`, still standing) reads
-	/// through this too.
+	/// The tree fragment the placard named.
 	fn topic(&self) -> Option<&str> {
 		self
 			.output

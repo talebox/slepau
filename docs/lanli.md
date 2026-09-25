@@ -13,7 +13,7 @@
 > corrections — `docs/lanli.md` §Corrections, below). Read `docs/kurji.md`
 > first for the render layer, the mount contract, views, profiles and
 > the watch discipline; read on here for the engine. The code today is
-> `slepau/lanli/src/{sweep,groups,judge,pass,near,tier2,look,hear,
+> `slepau/lanli/src/{sweep,groups,judge,pass,near,look,hear,
 > told,resolve,search,about,when,arrivals,profile,rhythm,relay}.rs` plus
 > `db/` (facts, grouping, human, render, cache, vectors, b3, data,
 > fold, spine, union — the savefile ladder folded away 2026-09-11);
@@ -1139,9 +1139,8 @@ nothing" catches a re-judge rule that thrashes.
 **Behaviour cells** (red = a bug): the walk keeps `.receipts` out and an
 ordinary dot-folder in; a hash at two paths takes the smaller one; a
 directory over one page walks whole (`PAGE = 3` in the bench env); the
-listing sample is the first N sorted and the key is stable; the facts
-feed pages and every row lands; a phone's day of one-file drops is one
-group; the look queue is standing → told → gallery → biggest; the
+facts feed pages and every row lands; a phone's day of one-file drops is
+one group; the look queue is standing → told → gallery → biggest; the
 corpus quiesces in four sweeps; a second bench from the same corpus
 holds identical facets; and dropping the derived tables and
 re-materializing rebuilds identical shelves (the regeneration promise,
@@ -1173,14 +1172,12 @@ committed baseline.
 
 - **4.4 — `walk_tree` has no unit coverage**, because `fake_kurji`
   answers `{"entries": [], "more": false}` for every id
-  (`sweep.rs`). Five silent failure modes live there: `.receipts`
+  (`sweep.rs`). Four silent failure modes live there: `.receipts`
   darkening, smallest-path-wins spot selection (which decides the shown
   name, the labels a rule sees, and the mtime `settled()` gates on),
-  pagination (first bites at `PAGE = 5000` in one directory),
-  `LISTING_CAP` truncation and sort (wrong order means a different
-  `input_hash`, so every cached judgment misses and the model is
-  re-spent), and the `subdirs`/`total_files` accounting that feeds the
-  placard prompt. `fetch_facts` has the same paging blind spot, and
+  pagination (first bites at `PAGE = 5000` in one directory), and the
+  `subdirs`/`total_files` accounting that feeds the placard prompt.
+  `fetch_facts` has the same paging blind spot, and
   `tests/it/lanli.rs` is the only exercise either gets.
 - **4.5 — the look and hear queue orders are unasserted.** Both encode
   a five-key sort (standing → told → kept → pixels → created → hash);
@@ -1325,10 +1322,10 @@ committed baseline.
   name_date` had no sanity bounds at all, so `19750304.dat` was undated
   in kurji and filed under `date/1975/03` here, and `20991231.dat` the
   same at the other end. `confident()` is true for a dated record, so
-  **tier 2 never looked at a record dated off a bogus year** — the
-  disagreement hid things rather than merely looking untidy. Both crates
-  now share `name_date_plausible` (1990-01-01 ..< 2050-01-01, absolute
-  because smuni reads no clock).
+  **the old tier 2 never looked at a record dated off a bogus year** —
+  the disagreement hid things rather than merely looking untidy. Both
+  crates now share `name_date_plausible` (1990-01-01 ..< 2050-01-01,
+  absolute because smuni reads no clock).
 
   The other half is a real decision nobody has made. kurji's
   `Confidence::Name` dates are **dropped at the wire** (`sweep.rs` trusts

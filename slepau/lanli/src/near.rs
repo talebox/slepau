@@ -761,7 +761,7 @@ impl DB {
 		// member: one judged directory may cover a thousand records
 		let mut what: HashMap<&str, String> = HashMap::new();
 		for (id, g) in groups {
-			if let Some(w) = self.group_judgment(g).and_then(|(j, _)| j.what()) {
+			if let Some(w) = self.group_judgment(g).and_then(|j| j.what()) {
 				what.insert(id.as_str(), w);
 			}
 		}
@@ -855,7 +855,7 @@ impl DB {
 		let mut member_of: HashMap<&B3, &str> = HashMap::new();
 		let mut placed_in: HashMap<&B3, &str> = HashMap::new();
 		for (id, g) in self.groups() {
-			if let Some(w) = self.group_judgment(g).and_then(|(j, _)| j.what()) {
+			if let Some(w) = self.group_judgment(g).and_then(|j| j.what()) {
 				what.insert(id.as_str(), w);
 			}
 			let path = place_path(g);

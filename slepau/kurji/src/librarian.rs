@@ -99,6 +99,23 @@ fn librarian_only(
 	))
 }
 
+/// Every lease opens the same way: the librarian's gate, then the blake3
+/// off the URL — one sentence for a hash that isn't one. The query and
+/// the answer behind it (bytes, wav, jpeg) are each door's own.
+fn lease_open(
+	hash: &str,
+	user_claims: &UserClaims,
+	headers_in: &HeaderMap,
+) -> Result<BlobHash, (StatusCode, String)> {
+	librarian_only(user_claims, headers_in)?;
+	hash.parse().map_err(|_| {
+		(
+			StatusCode::BAD_REQUEST,
+			"Send the file's blake3 — 64 hex characters.".into(),
+		)
+	})
+}
+
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct FactsQuery {
@@ -144,13 +161,7 @@ pub async fn blob_lease(
 	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Response, (StatusCode, String)> {
-	librarian_only(&user_claims, &headers_in)?;
-	let b3: BlobHash = hash.parse().map_err(|_| {
-		(
-			StatusCode::BAD_REQUEST,
-			"Send the file's blake3 — 64 hex characters.".into(),
-		)
-	})?;
+	let b3: BlobHash = lease_open(&hash, &user_claims, &headers_in)?;
 	let path = store::path(&b3);
 	let (file, file_size) = open_sized(&path, nothing).await?;
 	if let Some(max) = query.max
@@ -255,13 +266,7 @@ pub async fn hear_lease(
 	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Response, (StatusCode, String)> {
-	librarian_only(&user_claims, &headers_in)?;
-	let b3: BlobHash = hash.parse().map_err(|_| {
-		(
-			StatusCode::BAD_REQUEST,
-			"Send the file's blake3 — 64 hex characters.".into(),
-		)
-	})?;
+	let b3: BlobHash = lease_open(&hash, &user_claims, &headers_in)?;
 	let secs = query.secs.unwrap_or(HEAR_SECS).clamp(1, HEAR_CAP);
 
 	let (media_id, kind, has_audio, mime, original) = {
@@ -372,13 +377,7 @@ pub async fn thumb_lease(
 	State(task_tx): State<tokio::sync::mpsc::Sender<Task>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Response, (StatusCode, String)> {
-	librarian_only(&user_claims, &headers_in)?;
-	let b3: BlobHash = hash.parse().map_err(|_| {
-		(
-			StatusCode::BAD_REQUEST,
-			"Send the file's blake3 — 64 hex characters.".into(),
-		)
-	})?;
+	let b3: BlobHash = lease_open(&hash, &user_claims, &headers_in)?;
 	// The record behind the content, and what kind of thing it is: the
 	// probe when the sweep has been by, the mime otherwise
 	let (media_id, kind, mime) = {

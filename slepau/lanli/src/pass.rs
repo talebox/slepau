@@ -1059,88 +1059,50 @@ async fn judge_pass(
 				} else {
 					stats.judge_calls += 1;
 					let url = format!("{}/v1/chat/completions", upstream.trim_end_matches('/'));
-					let reply = client
-						.post(&url)
-						.json(&judge::request_body(&env.big_model, &c.input))
-						.send()
-						.await;
+					let reply = ask_chat_heard(
+						client,
+						upstream,
+						&judge::request_body(&env.big_model, &c.input),
+					)
+					.await;
 					// The address's last word, for the settings page. A 500 is
 					// still a word; only a silence isn't.
 					match &reply {
 						Ok(_) => dial.answered(),
-						Err(err) => dial.silent(&why(err)),
+						Err(err) if err.answered() => dial.answered(),
+						Err(err) => dial.silent(&err.why()),
 					}
-					let reply = match reply {
-						Err(err) => {
-							// A timeout is the usual shape: the call sat behind
-							// a person's own question. Room, doubling — never
-							// the same queue again next sweep
-							let room = give_room(db, get_secs());
-							warn!(
-								"Couldn't reach the household's big model ({err}); the judgments wait {room}s."
-							);
-							upstream_down = true;
-							None
-						},
-						Ok(res) if !res.status().is_success() => {
-							let status = res.status();
-							match spend_of(status) {
-								// A household box answers 400 to a pile that
-								// overflows its context window — and a queue that
-								// aborts on it hands it back first every sweep, so
-								// the one group that can never be judged is the one
-								// that poisons every judgment behind it (R1)
-								Spend::Refuse => {
-									warn!(
-										"{url}: {status} — that pile is refused by name; the next one is asked."
-									);
-									refuse_group(&c, &wont_take("the big model", status), now, stats);
-									continue;
-								},
-								Spend::Read | Spend::Unwell => {
-									// The same stall wearing a 5xx: a pile the box is unwell
-									// about *every* time leads this queue forever, and the
-									// patience doubling to four hours only makes the wait
-									// longer ([`Spend`], above the table).
-									if stumbled(&c.key, now) {
-										warn!(
-											"{url}: {status} — that pile has failed {STUMBLES_MAX} times now; it cools off and the next one is asked."
-										);
-										refuse_group(&c, &kept_failing("the big model", status), now, stats);
-										continue;
-									}
+					match reply {
+						Err(err) => match stall_of(&err, &c.key, now, "the big model") {
+							// A household box answers 400 to a pile that
+							// overflows its context window — and a queue that
+							// aborts on it hands it back first every sweep, so
+							// the one group that can never be judged is the one
+							// that poisons every judgment behind it (R1)
+							Stall::Refuse(reason) => {
+								warn!("{url}: {reason}; the next one is asked.");
+								refuse_group(&c, &reason, now, stats);
+								continue;
+							},
+							Stall::Wait(why) => {
+								// The same stall wearing a 5xx, or a 200 whose
+								// body was never a reply ([`Spend`], N5): the
+								// queue hands this very pile back first every
+								// sweep after. The door's own failures earn it
+								// room, doubling; a body it answered and we
+								// couldn't read doesn't — the address is plainly
+								// awake.
+								if matches!(err, ChatErr::Body(_)) {
+									warn!("{url}: {why}; the judgments wait.");
+								} else {
 									let room = give_room(db, get_secs());
-									warn!("{url}: {status} — the judgments wait {room}s.");
-									upstream_down = true;
-									None
-								},
-							}
-						},
-						Ok(res) => match reply_within(res).await {
-							Ok(v) => Some(v),
-							Err(err) => {
-								// The stall again, wearing the one status the table
-								// calls fine: a 200 whose body was never a reply
-								// caches nothing, and the queue hands this very pile
-								// back first every sweep after ([`Spend`], N5).
-								if stumbled(&c.key, now) {
-									warn!(
-										"The big model has answered that pile with nothing readable {STUMBLES_MAX} times now ({err}); it cools off and the next one is asked."
-									);
-									refuse_group(&c, &kept_garbling("the big model"), now, stats);
-									continue;
+									warn!("{why} — the judgments wait {room}s.");
 								}
-								warn!(
-									"The big model's reply wasn't JSON at all ({err}); the rest waits."
-								);
 								upstream_down = true;
 								None
 							},
 						},
-					};
-					match reply {
-						None => None,
-						Some(reply) => {
+						Ok(reply) => {
 							room_taken(db);
 							steadied(&c.key);
 							let content = answer_text(&reply);
@@ -1156,9 +1118,10 @@ async fn judge_pass(
 									Some(j)
 								},
 								Err(reason) => {
-									// A reply that won't parse is the same shape as a
-									// door that won't take the question: named, cached,
-									// and the rule owns when it is asked again
+									// A reply that won't parse is the same shape
+									// as a door that won't take the question:
+									// named, cached, and the rule owns when it
+									// is asked again
 									refuse_group(&c, &reason, now, stats);
 									None
 								},

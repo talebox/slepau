@@ -25,8 +25,11 @@
 //! *total* order over the whole set, but a clock only within an author's
 //! stream: a write authored by the service (`""` — where the naming lane
 //! used to put its patches, fixed 2026-09-23) set against a person's
-//! birth says nothing about which came first. One stream per record is
-//! what makes the comparison mean what the rule says.
+//! birth says nothing about which came first. [`FieldWitness::apply`] is
+//! the rule stated once: a write is measured against its *own* author's
+//! newest existence fact, and an author who has none — a co-owner who
+//! never uploaded these bytes — against the record's, the comparison the
+//! single-stream case has always made.
 //!
 //! **Why not [`DB::apply`](super::DB::apply)**: that is the replay reader
 //! — it walks ops in the writer's own order and maintains derived indexes
@@ -106,6 +109,40 @@ fn order(fact: &Fact<Stamped>) -> Order {
 	}
 }
 
+/// One author's newest statement about a record's existence — their newest
+/// `MediaAdd` or `MediaDel`. This is the order a field write of theirs is
+/// measured against ([`FieldWitness::apply`]): the same stream's newest
+/// word on whether the record is there, never another author's.
+fn note_exist(held: &mut BTreeMap<String, Order>, stamp: &Order) {
+	if newer(held.get(&stamp.author), stamp) {
+		held.insert(stamp.author.clone(), stamp.clone());
+	}
+}
+
+/// **The author of a record's newest `MediaAdd`** — the stream the record's
+/// existence is stated in, and so the one a collected orphan's `MediaDel`
+/// must be written in ([`super::DB::set_claims`]): a tombstone under the
+/// service's own counter compares two unrelated clocks, and a birth at a
+/// higher counter out-sorts it, so the next fold resurrects the record.
+/// `None` when no add for the id is in `facts` — a row no fact can speak
+/// for, or one whose add a checkpoint has trimmed behind it.
+pub(crate) fn newest_add_author(facts: &[Fact<Stamped>], id: MediaId) -> Option<String> {
+	let mut newest: Option<(Order, String)> = None;
+	for fact in facts {
+		let Op::MediaAdd { media, .. } = &fact.op.op else {
+			continue;
+		};
+		if media.id != id {
+			continue;
+		}
+		let order = order(fact);
+		if newest.as_ref().is_none_or(|(held, _)| order > *held) {
+			newest = Some((order, fact.author.clone()));
+		}
+	}
+	newest.map(|(_, author)| author)
+}
+
 /// **What a base-aware fold needs and the state cannot carry**: the
 /// ordering key behind every decision the walk makes. A base is the fold of
 /// a prefix, and a tail folded over it must land exactly where the whole
@@ -130,8 +167,9 @@ fn order(fact: &Fact<Stamped>) -> Order {
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
 #[serde(default)]
 pub(crate) struct Witness {
-	/// One record: its newest existence fact and the newest writer of each
-	/// field while it lives.
+	/// One record: its newest existence fact, the per-author existence keys
+	/// a field write's gate needs, and the newest writer of each field while
+	/// it lives.
 	records: BTreeMap<MediaId, RecordWitness>,
 	/// One `(record, owner)` race.
 	owners: BTreeMap<MediaId, BTreeMap<String, OwnerWitness>>,
@@ -183,6 +221,20 @@ impl Witness {
 			.and_then(|held| held.fields.name.as_ref())
 			.map(|write| (write.order.counter, write.order.author.as_str()))
 	}
+
+	/// The author of one record's newest existence fact, when that fact is
+	/// an add — the stream [`super::DB::set_claims`] mints a collected
+	/// orphan's `MediaDel` in when the log no longer holds the add itself
+	/// (a checkpoint's trim put it behind the base). `None` for a
+	/// tombstone, or a record no existence fact has reached.
+	pub(crate) fn add_author_of(&self, id: MediaId) -> Option<String> {
+		self
+			.records
+			.get(&id)
+			.filter(|held| held.alive)
+			.and_then(|held| held.exist.as_ref())
+			.map(|order| order.author.clone())
+	}
 }
 
 /// One register's newest fact: its order and whether that fact carries a
@@ -200,9 +252,18 @@ struct LifeWitness {
 /// along — a write is a value plus its order, and a value no state row
 /// carries (a patch that beat the add, or one whose record is not there
 /// yet) cannot be recomputed later.
+///
+/// `exist_by` is [`FieldWitness::apply`]'s per-author half: the newest
+/// existence fact of every author whose own is not `exist`. The one that
+/// *is* `exist` is left out — the gate's fallback is the record's own
+/// register — so a single-stream record's witness keeps its exact old
+/// spelling, and so does a base from before the key existed (whose empty
+/// map folds back into exactly the rule that wrote it).
 #[derive(Serialize, Deserialize, Clone, Debug)]
 struct RecordWitness {
 	exist: Option<Order>,
+	#[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+	exist_by: BTreeMap<String, Order>,
 	alive: bool,
 	fields: FieldWitness,
 }
@@ -254,31 +315,34 @@ impl FieldWitness {
 	}
 
 	/// The record as its newest existence add left it, with every field write
-	/// above that order applied — the per-field race, resolved.
-	fn apply(&self, media: &mut Media, exist: &Order) {
-		if let Some(write) = &self.name
-			&& write.order > *exist
-		{
+	/// that stands applied — the per-field race, resolved.
+	///
+	/// **A write is measured against its own author's existence fact**, not
+	/// the record's (`docs/family_services.md`, "Authorship is the clock"):
+	/// `(counter, author, op_id)` is a total order, but a counter is a clock
+	/// only within one author's stream, so a rename by bob cannot be asked to
+	/// out-sort anna's birth of the same bytes — a comparison across two
+	/// streams that would drop every cross-author rename whose counter is
+	/// lower. `exist_by` names the authors whose own newest existence fact is
+	/// not the record's; for everyone else — a single-stream record, a
+	/// co-owner whose add *is* the record's existence, and every base from
+	/// before the key existed — the record's own `exist` is that author's
+	/// key, which is exactly the rule the split generalizes.
+	fn apply(&self, media: &mut Media, exist: &Order, exist_by: &BTreeMap<String, Order>) {
+		let stands = |order: &Order| order > exist_by.get(&order.author).unwrap_or(exist);
+		if let Some(write) = self.name.as_ref().filter(|write| stands(&write.order)) {
 			media.name = write.value.clone();
 		}
-		if let Some(write) = &self.shared
-			&& write.order > *exist
-		{
+		if let Some(write) = self.shared.as_ref().filter(|write| stands(&write.order)) {
 			media.shared = write.value;
 		}
-		if let Some(write) = &self.taken
-			&& write.order > *exist
-		{
+		if let Some(write) = self.taken.as_ref().filter(|write| stands(&write.order)) {
 			media.taken = write.value;
 		}
-		if let Some(write) = &self.pool
-			&& write.order > *exist
-		{
+		if let Some(write) = self.pool.as_ref().filter(|write| stands(&write.order)) {
 			media.meta.set_pool(write.value);
 		}
-		if let Some(write) = &self.counted
-			&& write.order > *exist
-		{
+		if let Some(write) = self.counted.as_ref().filter(|write| stands(&write.order)) {
 			media.counted = write.value;
 		}
 	}
@@ -349,6 +413,10 @@ struct Registers {
 #[derive(Default)]
 struct RecordReg {
 	exist: Option<Order>,
+	/// The newest existence fact of each author the walk has seen — the
+	/// full shape of [`RecordWitness::exist_by`], which keeps all but the
+	/// one `exist` holds.
+	exist_by: BTreeMap<String, Order>,
 	alive: bool,
 	media: Option<Media>,
 	fields: FieldWitness,
@@ -416,6 +484,7 @@ impl Registers {
 					.or_default()
 					.note_add(stamp);
 				let reg = self.records.entry(media.id).or_default();
+				note_exist(&mut reg.exist_by, stamp);
 				if newer(reg.exist.as_ref(), stamp) {
 					reg.exist = Some(stamp.clone());
 					reg.alive = true;
@@ -442,6 +511,7 @@ impl Registers {
 			},
 			Op::MediaDel { id } => {
 				let reg = self.records.entry(*id).or_default();
+				note_exist(&mut reg.exist_by, stamp);
 				// A tombstone takes the record, not its field registers: a
 				// revive at a lower order than a patch this walk has already
 				// seen must still lose the field to it.
@@ -618,7 +688,7 @@ impl Registers {
 			let Some(whole) = &reg.media else { continue };
 			let Some(exist) = &reg.exist else { continue };
 			let mut media = whole.clone();
-			reg.fields.apply(&mut media, exist);
+			reg.fields.apply(&mut media, exist, &reg.exist_by);
 			for (owner, race) in self.owners.get(id).into_iter().flatten() {
 				if race.holds() {
 					data.by_owner.entry(owner.clone()).or_default().insert(*id);
@@ -683,8 +753,18 @@ impl Registers {
 			if reg.exist.is_none() && reg.fields.is_empty() {
 				continue;
 			}
+			// The author whose existence fact `exist` holds needs no entry:
+			// the gate falls back to `exist` itself, which is their own
+			// newest statement. Everyone else's key rides along.
+			let mut exist_by = BTreeMap::new();
+			for (author, order) in &reg.exist_by {
+				if reg.exist.as_ref() != Some(order) {
+					exist_by.insert(author.clone(), order.clone());
+				}
+			}
 			witness.records.insert(*id, RecordWitness {
 				exist: reg.exist.clone(),
+				exist_by,
 				alive: reg.alive,
 				fields: reg.fields.clone(),
 			});
@@ -764,8 +844,19 @@ impl Registers {
 				true => Some(media.remove(id)?.clone()),
 				false => None,
 			};
+			// The one key the witness omits is the holder of `exist` — its
+			// own newest existence fact, which the fact itself rebuilds
+			// here. A base from before the key existed has no others, and
+			// the gate's fallback keeps exactly the rule that wrote it.
+			let mut exist_by = held.exist_by.clone();
+			if let Some(exist) = &held.exist {
+				exist_by
+					.entry(exist.author.clone())
+					.or_insert_with(|| exist.clone());
+			}
 			regs.records.insert(*id, RecordReg {
 				exist: held.exist.clone(),
+				exist_by,
 				alive: held.alive,
 				media: value,
 				fields: held.fields.clone(),
@@ -1093,6 +1184,62 @@ mod tests {
 		// (anna, 2) sorts above (bob, 1): the higher counter wins whatever
 		// the author.
 		assert_eq!(winner, "anna's later");
+	}
+
+	/// **A co-owner's rename is measured against the co-owner's own stream**
+	/// (`docs/family_services.md`, "Authorship is the clock"). Anna and bob
+	/// upload the same bytes, so the fold dedupes them into one record with
+	/// two owners; anna's box has done two thousand ops and bob's rename is
+	/// his next write. `(5, bob) > (2000, anna)` is false — but that
+	/// comparison crosses two clocks, and the per-field rule is within one:
+	/// bob's rename is above *bob's* add, so it stands over the record's
+	/// whole statement, and a fold that erased it (restating the row from
+	/// the fold on every union) is the defect this pins shut.
+	#[test]
+	fn a_co_owners_rename_out_sorts_only_his_own_stream() {
+		let told = Taken {
+			ts: 1_700_000_000,
+			confidence: Confidence::Told,
+		};
+		let facts = [
+			added("anna", 2000, 7, "anna", "anna's name"),
+			added("bob", 1, 7, "bob", "bob's name"),
+			fact("bob", 5, Op::MediaPatch {
+				id: 7.into(),
+				name: Some("bob's rename".into()),
+				shared: Some(true),
+				taken: Some(Some(told)),
+				pool: None,
+			}),
+			fact("bob", 6, Op::CounterSet {
+				id: 7.into(),
+				counted: false,
+			}),
+		];
+		let folded = fold_kurji(&facts);
+		assert_eq!(folded.media.len(), 1, "one record, not two");
+		assert_eq!(folded.by_owner["anna"], [7u64.into()].into());
+		assert_eq!(folded.by_owner["bob"], [7u64.into()].into());
+		assert_eq!(
+			folded.media[0].name, "bob's rename",
+			"bob's write beats his own add, whatever anna's counter says"
+		);
+		assert!(folded.media[0].shared, "and so does a share");
+		assert_eq!(folded.media[0].taken, Some(told), "and a told date");
+		assert!(!folded.media[0].counted, "and a counter set");
+
+		// The fold is a function of the set, whichever order the facts
+		// arrive in…
+		let mut reversed = facts.to_vec();
+		reversed.reverse();
+		assert_eq!(state(&reversed), state(&facts));
+		// …and bob's write survives the split a checkpoint makes: the same
+		// three facts folded over the two adds' base land where the whole
+		// set does, which is what keeps the witness honest.
+		let base = fold_kurji(&facts[..2]);
+		let over =
+			KurjiSchema::fold_over(&base, &facts[2..]).expect("kurji folds over its own base");
+		assert_eq!(serde_json::to_value(&over).unwrap(), state(&facts));
 	}
 
 	/// A tombstone beats an older set, and a newer re-add revives the

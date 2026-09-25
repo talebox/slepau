@@ -1797,30 +1797,82 @@ impl DB {
 		let old = self.by_claim.get(&source).cloned().unwrap_or_default();
 		let removed = self.set_claims_mem(source.clone(), ids.clone());
 		if self.spine.is_some() {
-			let mut rows = Rows::default();
+			let mut claims = Rows::default();
 			for id in old.union(&ids) {
 				match self.claims.get(id) {
-					Some(sources) => rows
+					Some(sources) => claims
 						.claims_put
 						.push((*id, serde_json::to_vec(sources).unwrap_or_default())),
-					None => rows.claims_del.push(*id),
+					None => claims.claims_del.push(*id),
 				}
 			}
-			let mut ops = vec![Op::ClaimsSet {
-				service: source.service.clone(),
-				referrer: source.id.clone(),
-				ids,
-			}];
-			for media in &removed {
-				let id = media.rlock().id;
+			// **A collected orphan's tombstone is authored by the stream that
+			// owns the record** — its newest `MediaAdd`'s author — so it lands
+			// above the birth it undoes. A `MediaDel` under the service's own
+			// counter stream compares two unrelated clocks: a birth at a
+			// higher counter out-sorts it, and every later fold or union
+			// resurrects the record owner-less
+			// (`docs/family_services.md`, "Authorship is the clock"). A row
+			// no add can speak for keeps the service, the only stream left.
+			// The spine mints one actor's counters per batch, so the
+			// tombstones group by author and the claims statement, the
+			// service's own, rides its own commit — tombstones first, so a
+			// half-landed batch leaves an over-deleted record (repaired by
+			// the next fold), never a resurrected one.
+			let collected: Vec<MediaId> = removed.iter().map(|m| m.rlock().id).collect();
+			let authors = self.tombstone_authors(&collected);
+			let mut tombstones: BTreeMap<String, (Rows, Vec<Op>)> = BTreeMap::new();
+			for id in collected {
+				let author = authors
+					.get(&id)
+					.cloned()
+					.unwrap_or_else(|| source.service.clone());
+				let (rows, ops) = tombstones.entry(author).or_default();
 				rows.records_del.push(id);
 				ops.push(Op::MediaDel { id });
 			}
+			for (actor, (rows, ops)) in tombstones {
+				self.spine_commit(rows, ops, &actor, false);
+			}
 			// The batch lane: a full reconcile is many statements, and the
 			// claims door ends with one barrier
-			self.spine_commit(rows, ops, &source.service, false);
+			self.spine_commit(
+				claims,
+				vec![Op::ClaimsSet {
+					service: source.service.clone(),
+					referrer: source.id.clone(),
+					ids,
+				}],
+				&source.service,
+				false,
+			);
 		}
 		removed
+	}
+
+	/// The author each collected orphan's `MediaDel` is minted under: the
+	/// newest `MediaAdd` of the record, from the log first and from an
+	/// installed checkpoint's witness next — a trim can put the add behind
+	/// the base while the record still lives. Ids with no add anywhere are
+	/// absent, and [`DB::set_claims`] falls back to the collecting service.
+	fn tombstone_authors(&self, ids: &[MediaId]) -> BTreeMap<MediaId, String> {
+		let mut authors = BTreeMap::new();
+		let Some(spine) = &self.spine else {
+			return authors;
+		};
+		let facts = spine.facts();
+		let mut base: Option<Option<DBData>> = None;
+		for id in ids {
+			if let Some(author) = super::fold::newest_add_author(&facts, *id) {
+				authors.insert(*id, author);
+				continue;
+			}
+			let base = base.get_or_insert_with(|| spine.base().ok().flatten().map(|(_, d)| d));
+			if let Some(author) = base.as_ref().and_then(|d| d.witness.add_author_of(*id)) {
+				authors.insert(*id, author);
+			}
+		}
+		authors
 	}
 
 	/// [`DB::set_claims`]'s memory half — also the replay path

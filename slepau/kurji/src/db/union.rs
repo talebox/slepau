@@ -75,12 +75,13 @@ mod tests {
 	use super::*;
 	use crate::{
 		db::{
-			Media, MediaId,
+			ClaimSource, Media, MediaId, VersionInfo,
 			def::DBData,
 			fixture::{adopt_signed, adopted, key, signed, tmp},
 			meta::{BlobHash, FileMeta},
 			oplog::Op,
-			spine::{Spine, load, materialize},
+			probe::Probe,
+			spine::{Rows, Spine, load, materialize},
 			tree::{EntryKind, Stat, Tree},
 		},
 		test_env,
@@ -352,6 +353,166 @@ mod tests {
 		assert!(b.get(factless_id).is_some(), "still there after a refold");
 	}
 
+	/// **A collected orphan's tombstone out-sorts the birth it undoes.**
+	/// The record's last owner lets go while a note still claims it
+	/// (`del_named` keeps it); the note later drops the claim and the
+	/// collection commits a `MediaDel`. Authored under the service's own
+	/// counter stream — as it was — that tombstone compares two unrelated
+	/// clocks, and a birth at a higher counter out-sorts it: the next
+	/// `refold`, and every box that absorbs the tombstone, brings the record
+	/// back owner-less (`docs/family_services.md`, "Authorship is the
+	/// clock"). The tombstone is authored in the birth's own stream, so it
+	/// lands above the birth and both folds keep it dead.
+	#[test]
+	fn a_collected_orphans_tombstone_out_sorts_the_birth_it_undoes() {
+		test_env::init();
+		let (_dir_a, mut a) = box_at("orphan_a");
+		let (_dir_b, mut b) = box_at("orphan_b");
+		// Anna's box has done a pile of ops before the doomed record: her
+		// counters sit well above the service's two claims statements, which
+		// is what makes a service-authored tombstone lose the race.
+		for n in 0..8u64 {
+			born(
+				&mut a,
+				format!("anna's noise {n}").as_bytes(),
+				"noise.jpg",
+				"anna",
+			);
+		}
+		let (_b3, id) = born(&mut a, b"the orphan's bytes", "doomed.jpg", "anna");
+		let a_to_b = union(&a.spine().unwrap(), &b.spine().unwrap());
+		b.absorb_facts(&a_to_b).unwrap();
+		assert!(b.get(id).is_some(), "b holds it before the delete");
+
+		// A note claims the bytes; anna lets go — the claim is the only
+		// reason it still exists, and it stays.
+		let note = ClaimSource {
+			service: "chunk".into(),
+			id: "note-1".into(),
+		};
+		a.set_claims(note.clone(), [id].into());
+		assert!(
+			a.del(id, "anna").unwrap().is_none(),
+			"the claim keeps it alive"
+		);
+		assert!(a.get(id).is_some());
+
+		// The note drops the claim: the orphan is collected, and its
+		// tombstone rides the same reconcile.
+		let removed = a.set_claims(note, Default::default());
+		assert_eq!(removed.len(), 1, "the orphan was collected");
+		assert!(a.get(id).is_none(), "and gone from memory");
+
+		// A repair pass over the same log must not resurrect it…
+		a.refold().unwrap();
+		assert!(a.get(id).is_none(), "the refold keeps it deleted");
+		// …and neither may a box that folds the tombstone in.
+		let a_to_b = union(&a.spine().unwrap(), &b.spine().unwrap());
+		b.absorb_facts(&a_to_b).unwrap();
+		assert!(b.get(id).is_none(), "b's fold keeps it deleted");
+		assert_eq!(b.record_count(), 8, "only the noise records remain");
+	}
+
+	/// **A cargo restates a record's facts; it never erases the derived
+	/// rows those facts cannot speak for.** A box has built a version and
+	/// probed a record; a peer's patch about that record lands, and the
+	/// fold's row diff restates it — the versions map and the probe ride
+	/// through the put. Erased, the artifact files stayed on disk with
+	/// nobody pointing at them (the next boot's sweep deleted them) and
+	/// `probe_sweep`/`tick_all` re-probed and re-converted the corpus on
+	/// every union.
+	#[test]
+	fn a_restated_record_keeps_its_versions_and_probe() {
+		test_env::init();
+		let (_dir_a, mut a) = box_at("derived_a");
+		let (_dir_b, mut b) = box_at("derived_b");
+		let (_b3, id) = born(&mut a, b"the bytes", "original.jpg", "anna");
+		let a_to_b = union(&a.spine().unwrap(), &b.spine().unwrap());
+		b.absorb_facts(&a_to_b).unwrap();
+
+		// b builds a version and probes the record — derived rows no fact
+		// speaks for.
+		let mut artifact = VersionInfo::default();
+		artifact.meta.size = 4096;
+		b.record_version(id, "type=image/webp".into(), artifact);
+		let media = b.get(id).unwrap();
+		media.wlock().meta.probe = Some(Box::new(Probe::default()));
+		b.persist_media(&media, true);
+		assert_eq!(b.get(id).unwrap().rlock().versions.len(), 1);
+
+		// A peer's fact about the record lands: the fold restates its facts
+		// over the standing row, and the derived half rides along.
+		a.patch(id, Some("renamed.jpg".into()), None, None, "anna")
+			.unwrap();
+		let a_to_b = union(&a.spine().unwrap(), &b.spine().unwrap());
+		b.absorb_facts(&a_to_b).unwrap();
+
+		let media = b.get(id).unwrap();
+		let media = media.rlock();
+		assert_eq!(media.name, "renamed.jpg", "the fact landed");
+		assert_eq!(media.versions.len(), 1, "the versions map rode the put");
+		assert!(media.meta.probe.is_some(), "and so did the probe");
+	}
+
+	/// **An unrelated cargo leaves a record's row exactly where it was.**
+	/// The union's row diff is scoped to the registers the fresh facts name;
+	/// a record no fact in the cargo mentions is not restated, so its row
+	/// (derived data included) keeps whatever it holds. The repair path —
+	/// [`DB::refold`] — still walks the whole log, which is what restores a
+	/// row the fold disagrees with.
+	#[test]
+	fn an_unrelated_cargo_leaves_a_records_row_alone() {
+		test_env::init();
+		let (_dir_a, mut a) = box_at("scoped_a");
+		let (_dir_b, mut b) = box_at("scoped_b");
+		let (_b3, touched) = born(&mut a, b"touched bytes", "touched.jpg", "anna");
+		let (_b3, untouched) = born(&mut a, b"untouched bytes", "untouched.jpg", "anna");
+		let a_to_b = union(&a.spine().unwrap(), &b.spine().unwrap());
+		b.absorb_facts(&a_to_b).unwrap();
+
+		// Plant a row the fold disagrees with (as if the box were behind):
+		// b's memory still holds the fold's name, the row is the stale one.
+		let mut stale = b.get(untouched).unwrap().rlock().clone();
+		stale.name = "stale.jpg".into();
+		b.spine()
+			.unwrap()
+			.try_commit(
+				Rows {
+					records_put: vec![stale],
+					..Default::default()
+				},
+				vec![],
+				"",
+				true,
+			)
+			.unwrap();
+		assert_eq!(b.get(untouched).unwrap().rlock().name, "untouched.jpg");
+
+		// anna renames the *other* record and b folds the cargo in.
+		a.patch(touched, Some("renamed.jpg".into()), None, None, "anna")
+			.unwrap();
+		let a_to_b = union(&a.spine().unwrap(), &b.spine().unwrap());
+		b.absorb_facts(&a_to_b).unwrap();
+		assert_eq!(
+			b.get(touched).unwrap().rlock().name,
+			"renamed.jpg",
+			"the touched record moved"
+		);
+		assert_eq!(
+			b.get(untouched).unwrap().rlock().name,
+			"stale.jpg",
+			"no fact named it, so the row was not restated"
+		);
+
+		// The repair pass is the half that still walks the whole log.
+		b.refold().unwrap();
+		assert_eq!(
+			b.get(untouched).unwrap().rlock().name,
+			"untouched.jpg",
+			"a refold restates what the cargo left alone"
+		);
+	}
+
 	/// **One transaction, then the rows are the truth**: after adoption the
 	/// spine can be reopened and read back with no materialize call, and a
 	/// re-materialize of the same fold is idempotent.
@@ -399,5 +560,45 @@ mod tests {
 		let second = materialize(&db.spine().unwrap(), &again).unwrap();
 		assert_eq!(first, second, "re-materializing is idempotent");
 		assert_eq!(canonical(&db), before);
+	}
+
+	/// **A losing statement's dropped ids are read from the rows.** The
+	/// union's row diff is scoped to the registers the fresh facts name; for
+	/// a `ClaimsSet`, the ids that lose are exactly the ones the *standing*
+	/// statement named — the fresh fact carries the new half only, and the
+	/// rows are where the losing half lives. The dropped id's claim row goes
+	/// with the statement, or a record whose last referrer let go would stay
+	/// pinned by a row nothing says anymore.
+	#[test]
+	fn a_claims_statement_drops_the_ids_it_no_longer_names() {
+		test_env::init();
+		let (_dir_a, mut a) = box_at("claims_a");
+		let (_dir_b, mut b) = box_at("claims_b");
+		let (_b3, first) = born(&mut a, b"claimed bytes", "claimed.jpg", "anna");
+		let (_b3, second) = born(&mut a, b"released bytes", "released.jpg", "anna");
+		let note = ClaimSource {
+			service: "chunk".into(),
+			id: "note-1".into(),
+		};
+		a.set_claims(note.clone(), [first, second].into());
+		let a_to_b = union(&a.spine().unwrap(), &b.spine().unwrap());
+		b.absorb_facts(&a_to_b).unwrap();
+		assert_eq!(b.referenced_by(first).len(), 1);
+		assert_eq!(b.referenced_by(second).len(), 1);
+
+		// The standing statement loses its second id; the cargo carries the
+		// new statement only, and the row for the id it no longer names goes.
+		a.set_claims(note, [first].into());
+		let a_to_b = union(&a.spine().unwrap(), &b.spine().unwrap());
+		b.absorb_facts(&a_to_b).unwrap();
+		assert_eq!(b.referenced_by(first).len(), 1, "the named id stays");
+		assert!(
+			b.referenced_by(second).is_empty(),
+			"the dropped id's claim row went with it"
+		);
+		assert!(
+			b.get(second).is_some(),
+			"the record itself was not a claim's"
+		);
 	}
 }

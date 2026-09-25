@@ -276,12 +276,28 @@ impl Vectors {
 	/// The sidecar beside a savefile. An absent file, an empty one, or a
 	/// model this box has never embedded under all read the same: no
 	/// vectors, which is honestly nothing rather than an error.
+	///
+	/// **A file that is not the one the offsets were written against is no
+	/// vectors either.** A compaction writes a fresh file and renames it
+	/// in; if the row's own write never landed, the offsets name the old
+	/// file's rows — and one that still lands in range decodes a
+	/// neighbour's row as if it were this record's, in bounds, so nothing
+	/// downstream could tell. The row carries the file's identity for
+	/// exactly this question (`VecIndex::generation_stands`), and the
+	/// pass re-embeds what it drops (`VecIndex::reconcile_sidecar`).
 	pub fn open(db_path: &str, index: Option<&VecIndex>) -> Self {
 		let Some(index) = index else {
 			return Self::default();
 		};
+		let file = VectorFile::beside(db_path, SIDECAR);
+		if !index.generation_stands(&file.path) {
+			return Self {
+				dim: index.dim,
+				..Default::default()
+			};
+		}
 		Self {
-			map: VectorFile::beside(db_path, SIDECAR).map(),
+			map: file.map(),
 			dim: index.dim,
 			offsets: index.offsets.clone(),
 			held: BTreeMap::new(),
@@ -1101,7 +1117,10 @@ pub fn anchor_of(v: &[f32]) -> Option<Placement> {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::{db::b3, judge::Judged};
+	use crate::{
+		db::{Gen, b3},
+		judge::Judged,
+	};
 
 	/// **The cut table's Rust copy is pinned to the membership parity
 	/// corpus.** `Near::cut`'s numbers exist twice — here and in the room's
@@ -2075,6 +2094,67 @@ mod tests {
 			db.unvectored(SIDECAR, &recipes, 0).len(),
 			recipes.len(),
 			"a savefile restored without its floats rebuilds them all"
+		);
+	}
+
+	/// **A file that is not the row's own is nobody's vectors.** A
+	/// compaction writes every live row into a fresh file and renames it
+	/// into place; if the row's own write never lands — a power cut between
+	/// the two, the one window the compaction's two writes leave — the
+	/// offsets name the *old* file's rows, and one that still lands in
+	/// range decodes a neighbour's row as if it were this record's: in
+	/// bounds, with the stamp still saying the vector stands, so nothing
+	/// downstream could tell and no pass would ever ask again. So the row
+	/// carries the file's identity, and a path holding another file
+	/// answers no vector at all.
+	#[test]
+	fn a_sidecar_that_is_not_the_rows_own_is_nobody_s_vectors() {
+		let dir = common::test_env::TmpDir::new("lanli_near", "generation");
+		let db_path = dir.path().join("db.json").to_string_lossy().into_owned();
+		let file = VectorFile::beside(&db_path, SIDECAR).path;
+		// Two rows of floats, as a rewritten sidecar would hold them; the
+		// offsets below are the ones the *old* file held, and both land in
+		// range of this one.
+		let (one, two) = (vec![0.5f32; 4], vec![-0.25f32; 4]);
+		std::fs::write(
+			&file,
+			[smuni::vectors::encode(&one), smuni::vectors::encode(&two)].concat(),
+		)
+		.unwrap();
+		let row = row_bytes(4) as u64;
+		let mut index = VecIndex {
+			dim: 4,
+			..Default::default()
+		};
+		Arc::make_mut(&mut index.offsets).insert(b3("aa"), 0);
+		Arc::make_mut(&mut index.offsets).insert(b3("bb"), row);
+		// The identity the row would have written down before a swap: a
+		// file that is not this one. Only a platform that can name a file
+		// can tell them apart — the others have no mark to compare.
+		#[cfg(unix)]
+		{
+			let other = dir.path().join("other.vec");
+			std::fs::write(&other, b"not this file").unwrap();
+			index.generation = Some(Gen::of(&other, 2 * row));
+			let stale = Vectors::open(&db_path, Some(&index));
+			assert!(
+				stale.get(&b3("aa")).is_none() && stale.get(&b3("bb")).is_none(),
+				"the row names a file that is not there any more"
+			);
+		}
+		// The same row, naming the file that is here: every offset reads
+		// its own floats back
+		index.generation = Some(Gen::of(&file, 2 * row));
+		let fresh = Vectors::open(&db_path, Some(&index));
+		assert_eq!(fresh.get(&b3("aa")), Some(one));
+		assert_eq!(fresh.get(&b3("bb")), Some(two));
+		// A row from before the mark existed has nothing to compare and
+		// reads by the length-and-bounds rule alone, as it always did.
+		index.generation = None;
+		assert!(
+			Vectors::open(&db_path, Some(&index))
+				.get(&b3("bb"))
+				.is_some()
 		);
 	}
 

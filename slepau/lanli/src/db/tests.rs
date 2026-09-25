@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use smuni::rules::DateSource;
 
 use super::{DBData, *};
@@ -926,6 +928,58 @@ fn the_offset_map_still_rides_the_savefile_as_a_bare_map() {
 	let loaded: DB = serde_json::from_str(&json).unwrap();
 	assert_eq!(loaded.vec_index("m"), db.vec_index("m"));
 	assert_eq!(serde_json::to_string(&loaded).unwrap(), json);
+}
+
+/// **The row's own length bounds what it believes** (`VecIndex::wants`).
+/// The file's reach is the first bound — an offset past the end is no
+/// vector. The length the offsets were written down at is the second: an
+/// offset past it was never written down, whatever the file reaches now.
+#[test]
+fn an_offset_past_what_the_row_wrote_down_is_not_a_vector() {
+	let mut index = VecIndex {
+		dim: 4,
+		..Default::default()
+	};
+	Arc::make_mut(&mut index.offsets).insert(b3("aa"), 0);
+	Arc::make_mut(&mut index.offsets).insert(b3("bb"), 8);
+	// No mark: the file's own reach is the bound, as it always was
+	assert!(!index.wants(&b3("aa"), 16));
+	assert!(index.wants(&b3("aa"), 7));
+	// A mark: the last row written down bounds it too
+	index.generation = Some(Gen { len: 8, ino: 0 });
+	assert!(!index.wants(&b3("aa"), 16));
+	assert!(
+		index.wants(&b3("bb"), 16),
+		"a row past the marked length was never written down"
+	);
+}
+
+/// **A row no mark can prove is re-embedded, not believed.** Two rows are
+/// unprovable and both go: a mark naming a different file (a compaction
+/// whose durable write never landed — `pass::tests` drives that one end to
+/// end) and a row carrying offsets with no mark at all, written before the
+/// mark existed; nothing in it can be told from a row a rewrite left
+/// behind. What is left is the file that is here, and the next pass embeds
+/// it from nothing.
+#[test]
+fn a_row_no_mark_can_prove_is_re_embedded_once() {
+	let dir = common::test_env::TmpDir::new("lanli_db", "reconcile");
+	let file = dir.path().join("db.json.vec.m");
+	std::fs::write(&file, vec![0u8; 8]).unwrap();
+	let mut db = DB::default();
+	db.vectors.insert("m".into(), VecIndex {
+		dim: 4,
+		..Default::default()
+	});
+	Arc::make_mut(&mut db.vectors.get_mut("m").unwrap().offsets).insert(b3("aa"), 0);
+	assert_eq!(db.vectors_len(), 1);
+
+	// The offsets go, once, and the row is given the file that is here
+	assert!(!db.reconcile_sidecar("m", &file, 8));
+	assert_eq!(db.vectors_len(), 0);
+	assert!(db.vec_index("m").unwrap().generation.is_some());
+	// …and from here on the row proves itself: nothing to re-embed
+	assert!(db.reconcile_sidecar("m", &file, 8));
 }
 
 /// **P8's map half.** A record named by the route to its bytes is a

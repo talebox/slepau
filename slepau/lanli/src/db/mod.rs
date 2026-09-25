@@ -82,6 +82,7 @@ pub use facts::{DirInfo, Facts, confident};
 pub use grouping::{LeftPlaces, is_tree};
 pub use human::ToldIndex;
 pub use render::{quint_of, quint_suffixed};
+pub(crate) use vectors::Gen;
 pub use vectors::{Lease, VecIndex};
 
 /// What one sweep did — the honesty row. `blob_bytes` is the cost promise

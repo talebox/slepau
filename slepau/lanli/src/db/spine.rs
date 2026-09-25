@@ -576,22 +576,25 @@ impl DB {
 	/// the re-judgment memory, the lease answers and the vector offsets.
 	/// Never facts: no union adoption touches these rows, and no other box
 	/// sees them.
-	pub(crate) fn persist_local(&mut self) {
+	///
+	/// Answers `false` only where a spine is here and the write did not
+	/// land. Callers that ignore it get the swallowing behaviour the box
+	/// always had; the one that does not is the compaction, which has just
+	/// moved a file out from under the row and has to know whether the row
+	/// followed (`crate::pass::compact_sidecar`).
+	pub(crate) fn persist_local(&mut self) -> bool {
 		if self.spine.is_none() {
-			return;
+			return true;
 		}
-		self.commit_soon(
-			Rows {
-				local: Some(Local {
-					judged: self.judged().clone(),
-					leases: self.leases.clone(),
-					vectors: self.vectors.clone(),
-				}),
-				..Default::default()
-			},
-			Vec::new(),
-			"lanli",
-		);
+		let rows = Rows {
+			local: Some(Local {
+				judged: self.judged().clone(),
+				leases: self.leases.clone(),
+				vectors: self.vectors.clone(),
+			}),
+			..Default::default()
+		};
+		self.commit(rows, Vec::new(), "lanli").is_ok()
 	}
 }
 

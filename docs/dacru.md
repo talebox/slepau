@@ -276,7 +276,11 @@ walked in through.
   onto `client::counter::records_of` rather than a second protocol.
   Content fetches lazily, the first time a syscall actually descends
   into a view — the root listing's own held-or-`EAGAIN` shape, once
-  per view.
+  per view. A `tree` layout's page carries where each row lives on the
+  row itself (`paths`), read off the same `DB::place_facts_of` the
+  snapshot's `facts/places` door answers from: the mount walks a page at
+  a time and has no second door to dial, and the same source means the
+  two renderers cannot disagree about where a thing is.
 - **The single-view collapse.** With exactly one view, its members
   also answer straight at `kurji/`'s own top (`root_view_lookup`/
   `root_view_rows`) — both forms resolve at once. A second view's
@@ -334,6 +338,45 @@ walked in through.
   had said nothing — derived like any other row, landing in `other` —
   rather than minting a directory nobody asked for
   (`kind_buckets_speak_the_eight_words`).
+- **A `tree` layout is real directories** (item 5's mount half, built
+  2026-09-25). `Shape::Tree` was on the wire with nothing here to draw
+  it, and the tolerance below is why it could wait. Now a tree view's
+  members land in directories whose names are the folders' own:
+
+  - **Boxes are keyed by the lowercased *name chain*, never by path** —
+    so three machines' `Downloads` are one box, which is the headline.
+    The key is what a box's inode hangs off, so a refresh keeps it (and
+    the key itself is stable across a remount, the way a record's id is);
+    the label is the first real spelling the page named, so `DCIM` stays
+    `DCIM`, sanitized like a record's own filename (`dir_name` is
+    `file_name`'s own cleaning).
+  - **A record lives everywhere it lives** — a record whose paths name
+    two chains is a file in both boxes, the same inode in each (a
+    hardlink, which is what it is), one row per box.
+  - **A corridor is skipped** — a folder holding nothing directly and
+    forking nowhere is a step on the way, not a place: its child takes
+    its slot, all the way to the first box that holds something or
+    forks. Two boxes that land with one name are two boxes (the web
+    draws two frames; a filesystem can't), and the second wears a plain
+    `_2`.
+  - **No place, or a place directly under a machine, is loose** — the
+    view root holds it, beside the boxes. `.librarian` and `.status` stay
+    at the view root as before, and `.librarian` says what it draws ("a
+    tree of folders, merged by name") instead of apologising.
+
+  **The grid's own arithmetic is deliberately not copied.**
+  `web/apps/kurji/tree.js`'s `MAX_DEPTH`, `MAX_BOXES`, `FOLD_UNDER` and
+  `MAX_ACROSS` are render choices that fold members away to fit a
+  screen, and the lone-top-box lift is one too; a mount that hid a
+  member would be lying about the corpus, and a directory has room for
+  every box the grid hasn't. The rules are the web's; the folding is not.
+  (`a_tree_view_merges_boxes_by_name_across_machines`,
+  `a_tree_view_nests_and_skips_corridors`,
+  `a_tree_view_keeps_its_box_inodes_across_a_refresh`; the wire half is
+  `a_tree_views_rows_carry_the_places_the_places_door_names` in
+  `slepau/kurji/src/socket.rs` and
+  `a_row_carries_its_places_when_the_door_sends_them` in
+  `client/src/counter.rs`.)
 - **A layout this build can't draw lists flat** (2026-09-09, kurji's
   hardening, S1 — `docs/kurji.md`, "Hardening (2026-09-09)"). The
   client's `Shape` had five variants and no
@@ -348,13 +391,11 @@ walked in through.
   (`an_unknown_layout_renders_flat_never_eio`,
   `one_unreadable_view_doesnt_take_the_list_down`).
 
-  **There is deliberately no `Tree` variant on this side.** The server
-  has one (`Shape::Tree`, the wire half of item 5) and the web offers
-  and persists it, which is exactly why the tolerance had to exist
-  first: `"tree"` parses here as `Unknown` and lists flat, and it stays
-  that way until the mount actually renders trees. Adding the variant
-  before the renderer would only move the lie from the parse to the
-  listing.
+  **`tree` is no longer one of those words** (2026-09-25): the client
+  knows the variant and the dock draws it (the bullet above), while the
+  tolerance stays exactly as it was for a shape nobody has heard of —
+  `"tree"` used to land here, and a layout a newer Talebox mints will
+  land here next.
 - **`.librarian` and `.status`, per view root** (dacru asks #3, #4 —
   re-aimed at views): `.librarian` explains the view itself (name,
   layout, member count) the way a shelf explains its inference;

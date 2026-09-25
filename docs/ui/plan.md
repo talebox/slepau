@@ -223,7 +223,8 @@ one gesture to widen to everything. Day one sources: chunk title
 search (`actions.chunks.search` exists) and kurji filename search;
 results grouped by app, every hit a `/x/{id}` universal link so results
 keep working when a resource's owner is another node. lanli's semantic
-layer slots in behind the same input later; the input never changes.
+layer now sits behind the same input (**built 2026-09-24**, below); the
+input never changed.
 
 **Built (2026-09-07).** `web/common/comps/Search.svelte`, mounted once
 by the shell: Ctrl-F anywhere in it, or the field the launcher shows —
@@ -239,14 +240,21 @@ an island you haven't visited costs its bundle once. chunk's source
 (`apps/chunk/search.js`) is the old `actions.chunks.search` — a quiet
 POST, the server's regex over every note you can read — named by the
 title field the row carries (`props.title`), else its id; kurji's
-(`store.js`'s `search`) asks its paged socket view once by id, under a
-resource tail the grid never subscribes to, and lets the socket go after.
-Results group by
+(`store.js`'s `search`) asks `/lanli/search` first and hands the ids it
+names to its paged socket view in the same one-off ask, under a resource
+tail the grid never subscribes to, and lets the socket go after. A
+librarian that is absent, refusing or slow is no failure — the view is
+asked with no ids, exactly as it was before there was one — and every row
+is titled by the field that accounted for the query
+(`apps/kurji/search_rows.js`): the filename when the name accounts, the
+librarian's caption when that is what matched. Results group by
 app, the island's own first, ↑/↓/Enter walk them, and every row is an
 `<a href="/x/{id}">` — Enter clicks it, so a middle-click and the
 shell's delegator see the same link. The rules — scope, grouping, the
 cursor, which ask counts — are `@utils/search` under `search.test.js`,
-which also holds the manifest and the seams together. It is a takeover
+which also holds the manifest and the seams together; kurji's side —
+both legs and the title choice — is `apps/kurji/search_rows.js` under
+`search_rows.test.js`. It is a takeover
 (the machine berths; docs/ui/chrome.md). Back closes it the launcher's
 way — push on open, `popstate` reads it (SHELL-6, 2026-09-21); Escape,
 the × or a row close in place. (A media row's

@@ -1,10 +1,11 @@
 /**
- * `store.js`'s one pure sentence: the delete toast's progress line.
- * `store.js` itself reaches for `@utils/network`, the `.ts` stores and
- * Svelte at the top, so plain `node --test` cannot import it — the
- * sentence lives in `remove_line.js` (the split `uploads.js` gave
- * `uploaded_line`), and the call site below is held to it by the store's
- * own source.
+ * `store.js`'s pure splinters, held by its own source: the delete toast's
+ * progress line, and the chrome overlay's two-leg search. `store.js`
+ * itself reaches for `@utils/network`, the `.ts` stores and Svelte at the
+ * top, so plain `node --test` cannot import it — the sentences live in
+ * `remove_line.js` (the split `uploads.js` gave `uploaded_line`) and
+ * `search_rows.js` (under `search_rows.test.js`), and the call sites below
+ * are held to them by the store's own source.
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
@@ -36,4 +37,25 @@ test("remove_many wears the batch's own length, and keeps its goodbye", () => {
 	// the success line, a partial one names the failures.
 	assert.match(STORE, /Removed \$\{results\.length\} item\(s\), \$\{failed\.length\} failed\./)
 	assert.match(STORE, /Removed \$\{results\.length\} items successfully!/)
+})
+
+test("the overlay's search asks the librarian first, then the page with its ids", () => {
+	// lanli's own door, through the island's one bucket (`lanli.js`), so a
+	// walk's `/lanli/about` and this ask draw on the same per-IP budget.
+	assert.match(STORE, /paced\(lanli, \(query\) =>/)
+	assert.match(STORE, /\/lanli\/search/)
+	assert.match(STORE, /q: query, limit: SEARCH_LIMIT/)
+	// …and the page's ask carries those ids, under the resource tail the
+	// grid never subscribes to and the same one-screenful limit.
+	assert.match(STORE, /resource: "views\/all\/paged\/search"/)
+	assert.match(STORE, /JSON\.stringify\(\{ search: query, ids, limit: SEARCH_LIMIT \}\)/)
+	assert.match(STORE, /const SEARCH_LIMIT = 20/)
+})
+
+test("the store's search is the pure two-leg ask, never a second implementation", () => {
+	assert.match(STORE, /import \{ rows_for \} from "\.\/search_rows"/)
+	assert.match(STORE, /rows_for\(text, \{ lanli: lanli_search, media: paged_search \}\)/)
+	// One resource, one ask: the grid's page is never asked under its own
+	// resource, and nothing here subscribes to the tail it is asked under.
+	assert.doesNotMatch(STORE, /resource: "views\/all\/paged",/)
 })

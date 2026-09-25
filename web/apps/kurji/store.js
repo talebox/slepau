@@ -10,6 +10,11 @@ import { setStatus } from "../../common/stores/status"
 import { title_of } from "./refs"
 import { ping_effects } from "./resource_ping"
 import { removed_line } from "./remove_line"
+import { rows_for } from "./search_rows"
+// The one bucket every lanli ask in this island shares (`lanli.js`): the
+// overlay's search is one more asker of the same door, so it is paced like
+// the rest rather than spending what a walk's `/lanli/about` needs.
+import { lanli, paced } from "./lanli.js"
 // The one thing kurji asks a note: its name. A title is a field on chunk's
 // view, so this is chunk's socket and chunk's store — deliberately the same
 // object chunk's island uses, not a second connection to the same stream
@@ -487,9 +492,57 @@ export const actions = {
 	},
 }
 
+/** One screenful for both legs — the overlay's group shows twenty
+ * (`@utils/search`'s `PER_GROUP`), and the paged view caps a page at 100. */
+const SEARCH_LIMIT = 20
+
+/** `GET /lanli/search?q=&limit=` — the librarian's own words for a record
+ * (`slepau/lanli/src/search.rs`): the weighted walk over told, caption,
+ * tags, seen text, labels and name, scoped to the asker. Through the
+ * island's one bucket (`lanli.js`), because every view of the service draws
+ * on one per-IP budget in the server too (`slepau/lanli/src/serve.rs`):
+ * while the bucket is closed the ask never leaves the client, and a 429
+ * holds it for the wait the door named. `rows_for` reads any refusal as an
+ * absent librarian and falls back to the name ask. */
+const lanli_search = paced(lanli, (query) =>
+	fetchE("/lanli/search", { query: { q: query, limit: SEARCH_LIMIT }, quiet: true }).then((v) =>
+		v.json()
+	)
+)
+
+/** One page of the socket's paged view: `{search, ids, limit}` out, the
+ * page's media rows back. `ids` is the librarian's answer joining the
+ * name hits — the server unions a *named, owned* id into the sieve
+ * (`slepau/kurji/src/socket.rs`, `cut_of`), attic included; an empty list
+ * is the old filename-only ask. Same resource tail as ever (below). */
+const paged_search = (query, ids) =>
+	db
+		.send_promise({
+			resource: "views/all/paged/search",
+			value: JSON.stringify({ search: query, ids, limit: SEARCH_LIMIT }),
+		})
+		.then(([answer]) => (Array.isArray(answer?.data) ? answer.data : []))
+
 /**
- * Filename search for the chrome's overlay (`@utils/search`, loaded through
- * `island.js`): `[{id, title}]`, newest first, one screenful.
+ * Kurji's source for the chrome's overlay (`@utils/search`, loaded through
+ * `island.js`): `[{id, title}]` — the librarian's hits and the name hits in
+ * one page.
+ *
+ * **Two legs, and the page is the second one.** `GET /lanli/search` names
+ * the records the question reached — a caption, a tag, a word someone told
+ * the box, not just a filename — and the ids that land ride into the
+ * socket's paged view as `CursorQuery.ids`, which unions a *named, owned*
+ * record into its sieve: an attic record answers a query that matched it,
+ * though a plain search never lists the attic (`slepau/kurji/src/socket.rs`,
+ * `cut_of`). The page is what answers — it holds the record and its name,
+ * while lanli only names it — and `search_rows.js` joins the two and
+ * chooses each row's title from the field that accounted for the query.
+ *
+ * **The librarian is optional; the names are not.** A door not carried, a
+ * refusal, a 400 on a query it cannot cut: the lanli leg is `[]` and the
+ * view goes out with no ids, exactly the ask that was made before there was
+ * a librarian. A partial answer beats none — the overlay would otherwise
+ * blank the filename hits behind a service that is allowed to be missing.
  *
  * Media has no HTTP door for names — the search lives in the socket's paged
  * view, the one the grid watches with the facets on screen. So this asks the
@@ -504,15 +557,4 @@ export const actions = {
  * chunk, say. Nothing watches it afterwards, so it is let go the way a view's
  * last watcher lets it go: after the grace, not for the page's life.
  */
-export const search = (text) =>
-	db
-		.send_promise({
-			resource: "views/all/paged/search",
-			value: JSON.stringify({ search: text, limit: 20 }),
-		})
-		.then(([answer]) =>
-			(Array.isArray(answer?.data) ? answer.data : []).map((m) => ({
-				id: m.id,
-				title: m.name,
-			}))
-		)
+export const search = (text) => rows_for(text, { lanli: lanli_search, media: paged_search })

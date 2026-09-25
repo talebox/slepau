@@ -17,6 +17,8 @@ import {
 	next_query,
 	apply_page,
 	preview_kind,
+	preview_miss_note,
+	PREVIEW_REFUSED,
 	row_emoji,
 	pretty_mtime,
 	THUMB_SMALL,
@@ -510,6 +512,20 @@ test("the cell's gone is said in the room's words, never the door's number", () 
 	assert.ok(!THUMB_GONE.includes("404"))
 })
 
+test("a preview whose bytes wouldn't load says so, and never the door's number", () => {
+	// A picture landed (the probe painted the blob): no words
+	assert.equal(preview_miss_note("ready"), null)
+	// A real 404 is the room's own gone sentence…
+	assert.equal(preview_miss_note("gone"), THUMB_GONE)
+	// …and a refusal — including the probe's bounded give-up — is named as
+	// itself: nothing about the file is claimed that isn't known
+	assert.equal(preview_miss_note("failed"), PREVIEW_REFUSED)
+	assert.equal(preview_miss_note("waiting"), PREVIEW_REFUSED)
+	assert.equal(preview_miss_note("none"), PREVIEW_REFUSED)
+	for (const said of ["gone", "failed", "waiting", "none"])
+		assert.ok(!/\b(202|204|403|404|500)\b/.test(preview_miss_note(said)), said)
+})
+
 // ── the cell's own component: form, and no box of its own ───────────────
 
 const src_of = (f) => readFileSync(new URL(f, import.meta.url), "utf8")
@@ -591,6 +607,55 @@ test("a grid's placeholder is wordless; the field's is the still glyph", () => {
 	assert.match(media, /class:sweep=\{g \? wait === "deriving" : wait === "quiet"\}/)
 	// Hundreds of 34–46px cells: no animation at all there
 	assert.match(media, /:global\(\.field\) \.place\.grid\.sweep::before \{\s*animation: none;/)
+})
+
+test("the preview's own image asks the door instead of wearing the mark", () => {
+	const attic = src_of("./Attic.svelte")
+	const markup = markup_of(attic)
+	// The inline preview's <img> hands its failure to the same probe the rows'
+	// thumbs use: it hides the element, reads the status, and paints the
+	// bytes when they land — a *named* alt never gets to paint Firefox's
+	// torn-image glyph and the file's name over the modal
+	assert.match(markup, /on:error=\{\(event\) => preview_miss\(event, preview\)\}/)
+	assert.match(attic, /const said = await thumb_missed\(event\);/)
+	// …and the room says what happened, instead of an empty box
+	assert.match(markup, /\{#if preview_said\}<span class="pv-note">\{preview_said\}<\/span>\{\/if\}/)
+})
+
+test("every picture Media mounts hides itself until its own bytes are up", () => {
+	const media = src_of("./Media.svelte")
+	const markup = markup_of(media)
+	// Prose is not markup — these comments name `<img>` too
+	const tags = markup.replace(/<!--[\s\S]*?-->/g, "")
+	const imgs = [...tags.matchAll(/<img\b[\s\S]*?\/>/g)].map((m) => m[0])
+	assert.equal(imgs.length, 4, "raster, waveform, still, the reader's fallback")
+	for (const img of imgs) {
+		const where = img.slice(0, 64).replace(/\s+/g, " ")
+		// A content image keeps the file's name — that alt belongs there —
+		// and every one answers for its own failure
+		assert.match(img, /alt=/, `${where}: keeps the file's name`)
+		assert.match(img, /on:error=/, `${where}: a failure is answered for`)
+	}
+	// The three that paint a picture are the `fade` pattern, and the ask's
+	// own latch is what shows them
+	assert.equal(imgs.filter((i) => /class="fade"/.test(i)).length, 3)
+	assert.equal(imgs.filter((i) => /class:shown/.test(i)).length, 3)
+	assert.equal([...tags.matchAll(/class:shown(?!\s*=)/g)].length, 2, "audio + still latch")
+	assert.match(tags, /class:shown=\{loaded\}/, "the raster's is the tile's")
+	// A failed raster is no longer up (the placeholder says the wait), and
+	// the hide is instant: a fading-out mark is still a mark
+	assert.match(media, /if \(as === "image"\) loaded = false;/)
+	assert.match(media, /shown = false;/)
+	assert.match(
+		media,
+		/img\.fade:not\(\.shown\) \{\s*opacity: 0;\s*\/\*[\s\S]*?\*\/\s*transition: none;\s*\}/
+	)
+	// The door is asked about the ask the element *really* made (a srcset
+	// candidate, a document's own page): the base URL can answer 200 while
+	// the rung the browser picked is still queued
+	assert.match(media, /const asked = event\?\.target\?\.currentSrc \|\| event\?\.target\?\.src \|\| src;/)
+	// …and a broken warm landing stays cold (a broken image is `complete`)
+	assert.match(media, /landed\(im\.complete, im\.naturalWidth\) \? yes\(\) : no\(\)/)
 })
 
 test("Thumb, Room and the field still compile", () => {

@@ -173,6 +173,17 @@ export function poster_q_box(media, w, h, dpr = 2) {
 /** The URL a record's poster lives at, from the record (or its id alone). */
 export const poster_url = (media) => `/kurji/kurji/${media?.id}?${poster_q(media)}`
 
+/**
+ * Did a warm-up `<img>` land? `decode()` rejects for some content that
+ * renders fine (SVG on WebKit), so a settled load wins — but a *broken*
+ * image is `complete` too, and `naturalWidth` is the tell every other
+ * landed check here uses (`Media`'s own `settled`). A broken landing must
+ * stay cold: that is the difference between a picture and a mark — a
+ * *named* `<img>` left broken is Firefox's torn-image glyph and the file's
+ * name over the tile.
+ */
+export const landed = (complete, natural_width) => !!complete && natural_width > 0
+
 /** Display-space dimensions (EXIF already applied server-side), or undefined. */
 export function dims_of(media) {
 	const probe = probe_of(media)

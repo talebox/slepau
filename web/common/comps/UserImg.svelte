@@ -58,9 +58,18 @@
 
 	$: mark = mark_of(subject.user ?? "");
 	$: hue = hue_of(subject.user ?? "");
+	/**
+	 * The photo id whose bytes wouldn't come — keyed on the id, so a new
+	 * photo is cold by construction. A photo the door won't serve (a cold
+	 * rung's `202`, bytes gone, a refusal) shows your *mark* instead: the
+	 * disc is never the browser's torn-image glyph with your username over
+	 * it, and "no photo" and "no photo yet" read the same, which is the
+	 * whole point of the mark.
+	 */
+	let missed;
 </script>
 
-{#if subject.photo}
+{#if subject.photo && missed !== subject.photo}
 	<!--
 	  Sizes are ladder values (125/250/500), not the CSS pixel sizes they serve:
 	  bounds quantize *up*, so `max=80_2` named an artifact the service never
@@ -75,6 +84,7 @@
 		srcset={`/kurji/kurji/${subject.photo}?max=125_2,
 			/kurji/kurji/${subject.photo}?max=250_2 2x,
 			/kurji/kurji/${subject.photo}?max=500_2 3x`}
+		on:error={() => (missed = subject.photo)}
 	/>
 {:else}
 	<svg

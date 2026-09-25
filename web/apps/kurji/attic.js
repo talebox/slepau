@@ -308,6 +308,20 @@ export const thumb_wait_ms = (header) => {
  * here; the room says what happened instead. */
 export const THUMB_GONE = "This file is gone — it may have been moved or removed."
 
+/** The preview's refusal, for a door that answered anything but a real
+ * `404` — the Download link beside it is the way through either way. */
+export const PREVIEW_REFUSED = "Couldn't show this one — download it instead."
+
+/** What the Attic's inline preview says when the door wouldn't serve the
+ * bytes: the gone sentence for a real `404`, the refusal above for anything
+ * else, and `null` once a picture is up (`thumb_missed`'s `ready`).
+ *
+ * An `<img>` that failed would paint the browser's torn-image glyph and the
+ * file's name over the modal; the preview asks the door instead
+ * ([`thumb_missed`]) and says what happened. */
+export const preview_miss_note = (said) =>
+	said === "ready" ? null : said === "gone" ? THUMB_GONE : PREVIEW_REFUSED
+
 /**
  * Ask the thumb door for one look, and keep asking while it says to.
  *

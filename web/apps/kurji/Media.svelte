@@ -46,6 +46,7 @@
 		dims_of,
 		duration_pretty,
 		kind_of,
+		landed,
 		poster_q,
 		probe_of,
 		srcset_for,
@@ -170,7 +171,19 @@
 	$: poster = poster_of(m);
 
 	const dispatch = createEventDispatcher();
+	// The raster's own bytes-up latch — and the tile's placeholder flag:
+	// `wait` says its wait, and a failure puts the element down with it.
 	let loaded = tile_of(media, query, grid) !== "image";
+	/**
+	 * The picture element's own latch for the tiles whose content is *not*
+	 * the tile's picture: an audio's waveform (its player stays usable while
+	 * a cold one builds) and a document's still (the reader button is the
+	 * tile's state, and no placeholder may cover it). Set by the element's
+	 * `load`, cleared by its `error` — and by the tile's turn (`commit`,
+	 * `retry`) — so a failed ask hides its element instead of wearing the
+	 * browser's torn-image mark and the file's name.
+	 */
+	let shown = false;
 	let error;
 	let building = false;
 	let attempt = 0;
@@ -228,14 +241,15 @@
 			if (!changed) return;
 			error = undefined;
 			building = false;
+			shown = false;
 			attempt = 0;
 			clearTimeout(timer);
 			clearTimeout(upgrade_timer);
 			upgrades = 0;
 			standin_url = undefined;
 			// A warm landing paints on ready bytes — no placeholder over the
-			// swap. Cold ones (timed out or failed) keep it for images;
-			// video/audio/document have their own first frame to show.
+			// swap. A cold one keeps its placeholder for the raster; a player
+			// and a document's still latch per element (`shown`).
 			loaded = warmed || tile_of(next, next_q, next_g) !== "image";
 			doc_opened = false;
 		};
@@ -302,11 +316,14 @@
 			im.src = a === "video" ? video_poster_of(next.id) : poster_of(next);
 		}
 		// decode() rejects for some content that renders fine (SVG on WebKit,
-		// say) — trust the load events before calling the landing cold.
+		// say) — trust the load events before calling the landing cold. A
+		// *broken* image is `complete` too: `landed` is the tell, so a failed
+		// ask stays cold rather than painting the browser's torn mark.
 		return im.decode().catch(
 			() =>
 				new Promise((yes, no) => {
-					if (im.complete) return yes();
+					if (im.complete)
+						return landed(im.complete, im.naturalWidth) ? yes() : no();
 					im.onload = yes;
 					im.onerror = no;
 				}),
@@ -328,6 +345,7 @@
 
 	function on_load(e) {
 		loaded = true;
+		shown = true;
 		building = false;
 		// Grid thumbs are the pre-warmed rungs themselves — a HEAD per cell
 		// would be a hundred pointless round trips. The stage is one element.
@@ -427,9 +445,18 @@
 	 * An element only ever says "error". Ask the server why: a build it predicts
 	 * will be slow answers `202` + `Retry-After` rather than holding the
 	 * connection, and that's a "not yet", not a failure.
+	 *
+	 * The question is the ask the element *really* made — a srcset candidate,
+	 * a document's own first page — never the tile's base URL: the door can
+	 * answer `200` for the base while the rung the browser picked is still
+	 * queued. And a raster that failed is no longer up (`loaded` is its
+	 * latch; the placeholder then says the wait), while a waveform and a
+	 * still put their own element down (`shown`).
 	 */
-	async function on_error() {
-		const wait = attempt < 20 ? await retry_after(src) : undefined;
+	async function on_error(event) {
+		const asked = event?.target?.currentSrc || event?.target?.src || src;
+		if (as === "image") loaded = false;
+		const wait = attempt < 20 ? await retry_after(asked) : undefined;
 		if (!wait) {
 			building = false;
 			error = true;
@@ -447,6 +474,7 @@
 	function retry() {
 		error = undefined;
 		building = false;
+		shown = false;
 		loaded = as !== "image";
 		doc_opened = false;
 		// Recreates the element so the browser refetches
@@ -483,7 +511,22 @@
 		<!-- What `<video>` gets from a poster, `<audio>` has to be given: the
 		     waveform (or the file's own cover art) sits behind the controls. -->
 		<div class="audio">
-			<img alt={m?.name ?? ""} src={poster} loading="lazy" />
+			<!-- The player is the tile's own state; the waveform is its
+			     backdrop, `shown` its own bytes-up latch — a failed poster
+			     hides itself rather than painting the browser's torn mark
+			     over the tile. -->
+			<img
+				class="fade"
+				class:shown
+				alt={m?.name ?? ""}
+				src={poster}
+				loading="lazy"
+				on:load={on_load}
+				on:error={(event) => {
+					shown = false;
+					on_error(event);
+				}}
+			/>
 			<audio controls preload="none" title={m?.name ?? ""} src={src} on:error={on_error}>
 			</audio>
 		</div>
@@ -494,7 +537,15 @@
 			<!-- The native reader, on demand only: it renders every page, so it's
 			     not something to spring on each ←/→ landing. -->
 			<object data={src} type={m?.meta?.type} title={m?.name ?? ""}>
-				<img alt={m?.name ?? ""} src={poster} loading="lazy" />
+				<!-- The reader couldn't open: back to the still, whose own
+				     machinery says why — the fallback image must never be the
+				     browser's torn glyph and the file's name. -->
+				<img
+					alt={m?.name ?? ""}
+					src={poster}
+					loading="lazy"
+					on:error={() => (doc_opened = false)}
+				/>
 			</object>
 		{:else}
 			<!-- First page as a still, from the pre-warmed thumb up the image
@@ -506,11 +557,13 @@
 				on:click|stopPropagation={() => (doc_opened = true)}
 			>
 				<img
-					use:settled={[doc_up ?? doc_src, loaded]}
-					on:error={on_error}
+					on:error={(event) => {
+						shown = false;
+						on_error(event);
+					}}
 					on:load={on_load}
 					class="fade"
-					class:shown={loaded}
+					class:shown
 					alt={m?.name ?? ""}
 					src={doc_up ?? doc_src}
 					srcset={doc_up ? undefined : doc_srcset}
@@ -722,6 +775,10 @@
 	}
 	img.fade:not(.shown) {
 		opacity: 0;
+		/* No transition on the way down: a failed ask must not fade out —
+		   a half-painted torn-image mark is still a mark. The landing still
+		   eases in (the `.shown` side owns the transition). */
+		transition: none;
 	}
 	/* `--place-bg`/`--place-fg` let a host pick the placeholder's key: the
 	   grid takes the page's, the lightbox's black stage its own. */

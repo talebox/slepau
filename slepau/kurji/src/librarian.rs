@@ -63,13 +63,16 @@ use hyper::StatusCode;
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
-use crate::db::{
-	DB, blobs as store,
-	facts::FactsPage,
-	meta::BlobHash,
-	probe::SourceKind,
-	task::Task,
-	version::{VersionPath, VersionReference, VersionString},
+use crate::{
+	attic::{could_not_read, nothing, open_sized},
+	db::{
+		DB, blobs as store,
+		facts::FactsPage,
+		meta::BlobHash,
+		probe::SourceKind,
+		task::Task,
+		version::{VersionPath, VersionReference, VersionString},
+	},
 };
 
 /// The one name the interim service token may carry.
@@ -148,19 +151,8 @@ pub async fn blob_lease(
 			"Send the file's blake3 — 64 hex characters.".into(),
 		)
 	})?;
-	let file = tokio::fs::File::open(store::path(&b3))
-		.await
-		.map_err(|_| (StatusCode::NOT_FOUND, "Nothing there.".to_string()))?;
-	let file_size = file
-		.metadata()
-		.await
-		.map_err(|e| {
-			(
-				StatusCode::INTERNAL_SERVER_ERROR,
-				format!("Couldn't read the file: {e}"),
-			)
-		})?
-		.len();
+	let path = store::path(&b3);
+	let (file, file_size) = open_sized(&path, nothing).await?;
 	if let Some(max) = query.max
 		&& file_size > max
 	{
@@ -270,7 +262,6 @@ pub async fn hear_lease(
 			"Send the file's blake3 — 64 hex characters.".into(),
 		)
 	})?;
-	let nothing = || (StatusCode::NOT_FOUND, "Nothing there.".to_string());
 	let secs = query.secs.unwrap_or(HEAR_SECS).clamp(1, HEAR_CAP);
 
 	let (media_id, kind, has_audio, mime, original) = {
@@ -316,17 +307,7 @@ pub async fn hear_lease(
 		}
 	}
 
-	let file = tokio::fs::File::open(&path).await.map_err(|_| nothing())?;
-	let file_size = file
-		.metadata()
-		.await
-		.map_err(|e| {
-			(
-				StatusCode::INTERNAL_SERVER_ERROR,
-				format!("Couldn't read the file: {e}"),
-			)
-		})?
-		.len();
+	let (file, file_size) = open_sized(&path, nothing).await?;
 	let mut headers = HeaderMap::new();
 	headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("audio/wav"));
 	crate::attic::stream_blob(file, file_size, None, headers, |bytes| {
@@ -398,8 +379,6 @@ pub async fn thumb_lease(
 			"Send the file's blake3 — 64 hex characters.".into(),
 		)
 	})?;
-	let nothing = || (StatusCode::NOT_FOUND, "Nothing there.".to_string());
-
 	// The record behind the content, and what kind of thing it is: the
 	// probe when the sweep has been by, the mime otherwise
 	let (media_id, kind, mime) = {
@@ -454,17 +433,7 @@ pub async fn thumb_lease(
 		},
 	};
 
-	let mut file = tokio::fs::File::open(&path).await.map_err(|_| nothing())?;
-	let file_size = file
-		.metadata()
-		.await
-		.map_err(|e| {
-			(
-				StatusCode::INTERNAL_SERVER_ERROR,
-				format!("Couldn't read the file: {e}"),
-			)
-		})?
-		.len();
+	let (mut file, file_size) = open_sized(&path, nothing).await?;
 	// Artifacts are bare hashes on disk, and a small jpeg original stands
 	// for its own look — sniff what's really there, and hold the promise:
 	// jpeg or png leave, nothing else does
@@ -481,12 +450,7 @@ pub async fn thumb_lease(
 			"Couldn't make a picture the model can read of that one.".into(),
 		));
 	};
-	file.rewind().await.map_err(|e| {
-		(
-			StatusCode::INTERNAL_SERVER_ERROR,
-			format!("Couldn't read the file: {e}"),
-		)
-	})?;
+	file.rewind().await.map_err(could_not_read)?;
 	let mut headers = HeaderMap::new();
 	headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
 	crate::attic::stream_blob(file, file_size, None, headers, |bytes| {

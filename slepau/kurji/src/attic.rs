@@ -71,22 +71,11 @@ use crate::{
 		version::{VersionPath, VersionReference, VersionString},
 		wait::{self, Wait, Waited},
 	},
-	ends::building_response,
+	ends::{building_response, logged_in},
 };
 
 /// Rows per `list` page, and its cap — one bite, like the ingest doors.
 const MAX_PAGE: usize = 10_000;
-
-/// The read doors are for people, not for the logged-out world.
-fn logged_in(user_claims: &UserClaims) -> Result<(), (StatusCode, String)> {
-	if user_claims.user == "public" {
-		return Err((
-			StatusCode::FORBIDDEN,
-			"You need to be logged in to browse your files.".into(),
-		));
-	}
-	Ok(())
-}
 
 /// The tree walk's gate: a person, or the librarian (`docs/lanli.md`,
 /// ask #1) — lanli reads the same views a mount does, read-only, and
@@ -100,7 +89,7 @@ fn reader<'a>(
 ) -> Result<Asker<'a>, (StatusCode, String)> {
 	let librarian = crate::librarian::is_librarian(user_claims, headers);
 	if !librarian {
-		logged_in(user_claims)?;
+		logged_in(user_claims, "browse your files")?;
 	}
 	Ok(Asker {
 		user: &user_claims.user,
@@ -135,7 +124,33 @@ impl Asker<'_> {
 }
 
 /// 404, and nothing more: whether an entry exists is its owner's business.
-fn nothing() -> (StatusCode, String) { (StatusCode::NOT_FOUND, "Nothing there.".into()) }
+pub(crate) fn nothing() -> (StatusCode, String) {
+	(StatusCode::NOT_FOUND, "Nothing there.".into())
+}
+
+/// The one "couldn't read it" for a file already open — metadata, a
+/// seek, a rewind: every read door's 500.
+pub(crate) fn could_not_read(e: std::io::Error) -> (StatusCode, String) {
+	(
+		StatusCode::INTERNAL_SERVER_ERROR,
+		format!("Couldn't read the file: {e}"),
+	)
+}
+
+/// Open a file for a read door and take its size in the same breath. A
+/// file that isn't there is the caller's own refusal to say
+/// (`open_error`): `nothing` for a cache artifact, the door's own name
+/// for anything else.
+pub(crate) async fn open_sized(
+	path: &std::path::Path,
+	open_error: impl FnOnce() -> (StatusCode, String),
+) -> Result<(tokio::fs::File, u64), (StatusCode, String)> {
+	let file = tokio::fs::File::open(path)
+		.await
+		.map_err(|_| open_error())?;
+	let size = file.metadata().await.map_err(could_not_read)?.len();
+	Ok((file, size))
+}
 
 /// `{id}`: a quint, or `root` — so a client can start walking without
 /// knowing how the root spells itself.
@@ -361,7 +376,7 @@ pub async fn spots(
 	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Json<Spots>, (StatusCode, String)> {
-	logged_in(&user_claims)?;
+	logged_in(&user_claims, "browse your files")?;
 	let db = db.rlock();
 	if !db.is_owner(id, &user_claims.user) {
 		return Err(nothing());
@@ -532,12 +547,7 @@ pub(crate) async fn stream_blob(
 			file
 				.seek(std::io::SeekFrom::Start(start))
 				.await
-				.map_err(|e| {
-					(
-						StatusCode::INTERNAL_SERVER_ERROR,
-						format!("Couldn't read the file: {e}"),
-					)
-				})?;
+				.map_err(could_not_read)?;
 			headers.insert(
 				header::CONTENT_RANGE,
 				HeaderValue::from_str(&format!("bytes {start}-{end}/{file_size}"))
@@ -569,7 +579,7 @@ pub async fn blob(
 	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Response, (StatusCode, String)> {
-	logged_in(&user_claims)?;
+	logged_in(&user_claims, "browse your files")?;
 	let b3: BlobHash = hash.parse().map_err(|_| {
 		(
 			StatusCode::BAD_REQUEST,
@@ -590,17 +600,7 @@ pub async fn blob(
 	};
 
 	let path = store::path(&b3);
-	let file = tokio::fs::File::open(&path).await.map_err(|_| nothing())?;
-	let file_size = file
-		.metadata()
-		.await
-		.map_err(|e| {
-			(
-				StatusCode::INTERNAL_SERVER_ERROR,
-				format!("Couldn't read the file: {e}"),
-			)
-		})?
-		.len();
+	let (file, file_size) = open_sized(&path, nothing).await?;
 
 	let mut headers = HeaderMap::new();
 	// A blob is addressed by its content — the type is the caller's to
@@ -744,7 +744,7 @@ pub async fn thumb(
 	State(task_tx): State<tokio::sync::mpsc::Sender<Task>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Response, (StatusCode, String)> {
-	logged_in(&user_claims)?;
+	logged_in(&user_claims, "browse your files")?;
 	let b3: BlobHash = hash.parse().map_err(|_| {
 		(
 			StatusCode::BAD_REQUEST,
@@ -815,17 +815,7 @@ pub async fn thumb(
 		},
 	};
 
-	let mut file = tokio::fs::File::open(&path).await.map_err(|_| nothing())?;
-	let file_size = file
-		.metadata()
-		.await
-		.map_err(|e| {
-			(
-				StatusCode::INTERNAL_SERVER_ERROR,
-				format!("Couldn't read the file: {e}"),
-			)
-		})?
-		.len();
+	let (mut file, file_size) = open_sized(&path, nothing).await?;
 
 	// Artifacts are bare hashes on disk, and a small-enough original can
 	// stand for its own thumb — sniff the type like media_get does
@@ -835,12 +825,7 @@ pub async fn thumb(
 		.await
 		.ok()
 		.and_then(|_| infer::get(&buf));
-	file.rewind().await.map_err(|e| {
-		(
-			StatusCode::INTERNAL_SERVER_ERROR,
-			format!("Couldn't read the file: {e}"),
-		)
-	})?;
+	file.rewind().await.map_err(could_not_read)?;
 	let mut headers = HeaderMap::new();
 	headers.insert(
 		header::CONTENT_TYPE,

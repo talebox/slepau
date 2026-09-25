@@ -50,22 +50,11 @@ use crate::{
 		meta::{BlobHash, FileMeta},
 		tree::{EntryId, EntryKind, Stat, Tree},
 	},
-	ends::sanitize_filename,
+	ends::{logged_in, sanitize_filename},
 };
 
 /// One call is one bite: hashes for `have`, entries for `tree`.
 const MAX_BATCH: usize = 10_000;
-
-/// The ingest doors are for people, not for the logged-out world.
-fn logged_in(user_claims: &UserClaims) -> Result<(), (StatusCode, String)> {
-	if user_claims.user == "public" {
-		return Err((
-			StatusCode::FORBIDDEN,
-			"You need to be logged in to ingest.".into(),
-		));
-	}
-	Ok(())
-}
 
 #[derive(Deserialize)]
 pub struct HaveIn {
@@ -125,7 +114,7 @@ pub async fn have(
 	headers: axum::http::HeaderMap,
 	Json(body): Json<HaveIn>,
 ) -> Result<Json<HaveOut>, (StatusCode, String)> {
-	logged_in(&user_claims)?;
+	logged_in(&user_claims, "ingest")?;
 	note_run(&db, &headers);
 	if body.hashes.len() > MAX_BATCH {
 		return Err((
@@ -183,7 +172,7 @@ pub async fn end(
 	Extension(user_claims): Extension<UserClaims>,
 	headers: axum::http::HeaderMap,
 ) -> Result<Json<EndOut>, (StatusCode, String)> {
-	logged_in(&user_claims)?;
+	logged_in(&user_claims, "ingest")?;
 	let run = crate::db::Arrival::batch_of(&headers);
 	if run.is_empty() {
 		return Err((
@@ -461,7 +450,7 @@ pub async fn blobs(
 	headers: axum::http::HeaderMap,
 	mut multipart: Multipart,
 ) -> Result<Json<BlobsOut>, (StatusCode, String)> {
-	logged_in(&user_claims)?;
+	logged_in(&user_claims, "ingest")?;
 	// An ingest run, wholesale — never a person's drop
 	let arrival = crate::db::Arrival::ingested(crate::db::Arrival::batch_of(&headers));
 	note_run(&db, &headers);
@@ -887,7 +876,7 @@ pub async fn blob_slice(
 ) -> Result<(StatusCode, Json<BlobOut>), (StatusCode, String)> {
 	use futures::StreamExt;
 
-	logged_in(&user_claims)?;
+	logged_in(&user_claims, "ingest")?;
 	let Ok(b3) = hash.parse::<BlobHash>() else {
 		return Err((
 			StatusCode::BAD_REQUEST,
@@ -1231,7 +1220,7 @@ pub async fn tree(
 	headers: axum::http::HeaderMap,
 	Json(body): Json<TreeIn>,
 ) -> Result<Json<TreeOut>, (StatusCode, String)> {
-	logged_in(&user_claims)?;
+	logged_in(&user_claims, "ingest")?;
 	if body.entries.len() > MAX_BATCH {
 		return Err((
 			StatusCode::BAD_REQUEST,

@@ -233,7 +233,11 @@ created>` back, and a co-owner's file joining takes `<owners>` from
 `anna` to `anna+bob`. So a chain re-keys, and re-keying must not be a
 forgetting — the judgment and the people's answers follow the members
 onto the group now holding most of them (`DB::regroup`), rather than
-staying behind on an id nothing derives any more. An ingest run is stamped (`ingest_<ts>_<rand>`, dacru
+staying behind on an id nothing derives any more. The judgment's move is
+box-local (a re-judgment is a cache, re-derived on demand); a person's
+word is written down — the row committed again as its own `ToldSet`, in
+the stream of the person who said it — so the next boot reads it back
+and the union lane carries it to the other boxes. An ingest run is stamped (`ingest_<ts>_<rand>`, dacru
 ask #1, landed) — the directory stays the judgment unit, and the run
 is the **arrival**: the thing the settle line and the arrivals shelf
 speak about.

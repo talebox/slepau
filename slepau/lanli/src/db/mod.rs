@@ -442,22 +442,28 @@ impl DB {
 				.collect()
 		};
 		let changed = (derived.len() + dropped.len()) as u64;
+		let mut landed: Vec<(B3, Facts)> = Vec::new();
 		if changed > 0 {
 			for b3 in dropped {
 				self.facts.remove(&b3);
 			}
-			let landed: Vec<(B3, Facts)> = derived
+			landed = derived
 				.iter()
 				.map(|(b3, f)| (b3.clone(), f.clone()))
 				.collect();
 			self.facts.extend(derived);
 			self.retain_live();
 			self.rebuild_index();
-			self.facts_landed(landed);
 			self.persist_local();
 		}
 		self.dirs = dirs;
 		self.regroup();
+		// The facts land **after** the regroup, so the words a re-key moved
+		// (`db::grouping`'s `rekey_told`) are on disk first: a crash between
+		// the two writes leaves a word under a group the next sweep derives
+		// again, where the other order would leave it under an id nothing
+		// can ever derive again. A fact row is re-derivable either way.
+		self.facts_landed(landed);
 		changed
 	}
 

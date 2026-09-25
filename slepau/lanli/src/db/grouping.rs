@@ -5,7 +5,8 @@
 //! from the facts and the dirs the moment either lands, so nothing here
 //! is persisted; what *is* keyed (a `Judged` row, a told row's group
 //! target) rides by group id, which is why a re-key has to be migrated
-//! rather than forgotten.
+//! rather than forgotten — box-locally for the memory, and as a fact for
+//! the words ([`DB::rekey_told`], a [`crate::told::Told`]'s own register).
 
 use std::{
 	collections::{BTreeMap, BTreeSet},
@@ -14,7 +15,7 @@ use std::{
 
 use smuni::judgment::Judgment;
 
-use super::{B3, Card, Churn, DB, DirInfo};
+use super::{B3, Card, Churn, DB, DirInfo, Told, spine};
 use crate::{
 	groups::{self, Group},
 	judge::{Placard, Shelf},
@@ -188,6 +189,11 @@ impl DB {
 	///   pile that comes back derives its id again with the word still
 	///   standing under it. Only the target moves — the text, the author
 	///   and the when are the person's.
+	///
+	/// **A moved word is written down** ([`Self::rekey_told`]): a `judged`
+	/// row is box-local, but a told row is a fact, and a move only memory
+	/// holds is undone by the next boot — on load the groups are empty, so
+	/// no migration runs and the word sits under an id nothing derives.
 	fn follow_regrouping(&mut self, was: &BTreeMap<String, Group>) {
 		if was.is_empty() {
 			return;
@@ -259,16 +265,64 @@ impl DB {
 		// a row left under an id nothing derives answers nothing anywhere.
 		// Only the target moves; the text, the author and the minute the
 		// person said it are theirs.
+		let mut rekeyed: Vec<Told> = Vec::new();
 		for t in self.told.values_mut() {
 			let Some(onto) = t.group.as_deref().and_then(|g| renamed.get(g)) else {
 				continue;
 			};
 			t.group = Some(onto.clone());
+			rekeyed.push(t.clone());
 		}
+		self.rekey_told(rekeyed);
 		// A row taken out or put back is the re-judgment memory moving
 		// (`db::LocalMoved`)
 		if moved {
 			self.local_moved.judged = true;
+		}
+	}
+
+	/// [`Self::follow_regrouping`]'s durable half: each re-keyed word is
+	/// committed again as the register move it is — [`spine::Op::ToldSet`]
+	/// carrying the row with its new `group`, one transaction per author —
+	/// so a boot reads the word under the group its members are in, and a
+	/// peer's fold lands it there too.
+	///
+	/// **Minted in the word's own stream**, never the box's: the counter is
+	/// the author's own ordinal ([`DB::commit`] numbers from
+	/// `Spine::next_counter`), so the move sorts above the word it re-keys
+	/// and above everything else that author has said — where a
+	/// service-authored [`spine::Op::ToldSet`] under the sweep's counter
+	/// would be out-sorted by the person's own facts and leave the old
+	/// target standing on every fold. That is the class of bug kurji's
+	/// collected tombstone closed: a rewrite in the wrong stream compares
+	/// two clocks (`docs/family_services.md`, "Authorship is the clock").
+	///
+	/// Swallowing, like the sweep's rows it rides beside
+	/// ([`DB::commit_soon`]): a disk that says no keeps the box serving
+	/// under the group its members are in, and the spine logs and counts
+	/// the failure with every other.
+	fn rekey_told(&mut self, rows: Vec<Told>) {
+		if rows.is_empty() {
+			return;
+		}
+		let mut by_author: BTreeMap<String, Vec<Told>> = BTreeMap::new();
+		for row in rows {
+			by_author.entry(row.by.clone()).or_default().push(row);
+		}
+		for (author, rows) in by_author {
+			let ops: Vec<spine::Op> = rows
+				.iter()
+				.cloned()
+				.map(|told| spine::Op::ToldSet { told })
+				.collect();
+			self.commit_soon(
+				spine::Rows {
+					told_put: rows,
+					..Default::default()
+				},
+				ops,
+				&author,
+			);
 		}
 	}
 
@@ -459,9 +513,17 @@ pub fn is_tree(path: &str) -> bool { path == "tree" || path.starts_with("tree/")
 
 #[cfg(test)]
 mod tests {
+	use std::sync::Arc;
+
+	use common::test_env::TmpDir;
+
 	use super::*;
 	use crate::{
-		db::{Facts, b3},
+		db::{
+			DBData, Facts, b3,
+			fold::fold_lanli,
+			spine::{self, Spine, load},
+		},
 		told::Said,
 	};
 
@@ -587,5 +649,169 @@ mod tests {
 			db.told_for("anna", &b3("cc")).is_empty(),
 			"and covers nothing of bob's"
 		);
+	}
+
+	/// **The move is a fact, so a boot and a peer read it back.** A re-key
+	/// that only memory holds is undone by the next boot: the groups load
+	/// from the facts, so the id it left behind derives no more — and the
+	/// boot's own regroup cannot repair it, because after a load `was` is
+	/// empty and the migration has nothing to reason about. The move is
+	/// committed in the **word's own stream** ([`DB::rekey_told`]), and the
+	/// counters below are arranged so a box-authored `ToldSet` under the
+	/// sweep's counter would be out-sorted by anna's own facts and leave the
+	/// old target standing on every fold.
+	#[test]
+	fn a_re_key_is_a_fact_the_next_boot_and_a_peer_read_back() {
+		let t = 1_700_000_000;
+		let (a, b, early) = (b3("aa"), b3("bb"), b3("11"));
+		let dir = TmpDir::new("lanli_grouping", "rekey_durable");
+		let spine = Spine::open(&dir.join("lanli.spine.redb")).unwrap();
+		spine.import(&DBData::default()).unwrap();
+		let mut db = DB::from(DBData::default());
+		db.spine = Some(Arc::new(spine));
+		db.absorb_sweep(
+			[
+				(a.clone(), loose("a.jpg", t, "anna")),
+				(b.clone(), loose("b.jpg", t + 30, "anna")),
+			]
+			.into(),
+			BTreeMap::new(),
+		);
+		let old_id = one_group(&db);
+		assert!(old_id.starts_with("chain/"), "{old_id}");
+
+		// Four words first, so anna's stream runs ahead of the sweep's
+		// before the one aimed at the pile (her fifth fact).
+		for (nth, b3) in [&a, &b, &a, &b].into_iter().enumerate() {
+			db.tell("anna", std::slice::from_ref(b3), "a word", nth as u64 + 1)
+				.unwrap();
+		}
+		let row = db
+			.correct(
+				"anna",
+				&[],
+				Some(&old_id),
+				"at the lake",
+				Said::default(),
+				5,
+			)
+			.unwrap();
+
+		// An older record syncs in, and the chain re-keys off it
+		db.absorb_sweep(
+			[
+				(a.clone(), loose("a.jpg", t, "anna")),
+				(b.clone(), loose("b.jpg", t + 30, "anna")),
+				(early.clone(), loose("early.jpg", t - 30, "anna")),
+			]
+			.into(),
+			BTreeMap::new(),
+		);
+		let new_id = one_group(&db);
+		assert_ne!(new_id, old_id, "the id really did move");
+		assert_eq!(db.told()[&row.id].group.as_deref(), Some(new_id.as_str()));
+
+		// The move is a fact, in the word's own stream and above every word
+		// of hers — where the counter the box would have minted is below
+		// hers, which is the whole reason it is not the box's to mint.
+		let facts = db.spine().unwrap().facts();
+		let newest = facts
+			.iter()
+			.filter(|f| matches!(&f.op.op, spine::Op::ToldSet { told } if told.id == row.id))
+			.max_by_key(|f| f.op.counter)
+			.expect("the word is a fact");
+		assert_eq!(newest.author, "anna", "minted in the word's own stream");
+		assert!(matches!(&newest.op.op, spine::Op::ToldSet { told }
+			if told.group.as_deref() == Some(new_id.as_str())));
+		assert!(
+			db.spine().unwrap().next_counter("lanli") < newest.op.counter,
+			"the box's own counter really was behind the word's"
+		);
+		drop(db);
+
+		// A boot reads the move back from the spine's rows…
+		let again = load(Spine::open(&dir.join("lanli.spine.redb")).unwrap());
+		assert_eq!(
+			again.told()[&row.id].group.as_deref(),
+			Some(new_id.as_str()),
+			"the word came back under the group its members are in"
+		);
+		assert_eq!(
+			again.told_for("anna", &early).len(),
+			1,
+			"…still reaching the late arrival"
+		);
+		// …and so does a peer's fold, which is the only thing that can carry
+		// the move onto a box that never watched the old id leave.
+		let folded = fold_lanli(&again.spine().unwrap().facts());
+		assert_eq!(
+			folded.told[&row.id].group.as_deref(),
+			Some(new_id.as_str()),
+			"a peer's fold lands the move"
+		);
+	}
+
+	/// **Once, and no loop.** The move lands as one fact and the row now
+	/// names a live group, so the next regroup finds no orphan to follow:
+	/// nothing is written again, nothing re-keys again, and the word keeps
+	/// the one target the members are in.
+	#[test]
+	fn a_re_key_lands_once_and_the_next_regroup_finds_nothing() {
+		let t = 1_700_000_000;
+		let (a, b, early) = (b3("aa"), b3("bb"), b3("11"));
+		let dir = TmpDir::new("lanli_grouping", "rekey_once");
+		let spine = Spine::open(&dir.join("lanli.spine.redb")).unwrap();
+		spine.import(&DBData::default()).unwrap();
+		let mut db = DB::from(DBData::default());
+		db.spine = Some(Arc::new(spine));
+		db.absorb_sweep(
+			[
+				(a.clone(), loose("a.jpg", t, "anna")),
+				(b.clone(), loose("b.jpg", t + 30, "anna")),
+			]
+			.into(),
+			BTreeMap::new(),
+		);
+		let old_id = one_group(&db);
+		let row = db
+			.correct(
+				"anna",
+				&[],
+				Some(&old_id),
+				"at the lake",
+				Said::default(),
+				7,
+			)
+			.unwrap();
+		db.absorb_sweep(
+			[
+				(a.clone(), loose("a.jpg", t, "anna")),
+				(b.clone(), loose("b.jpg", t + 30, "anna")),
+				(early.clone(), loose("early.jpg", t - 30, "anna")),
+			]
+			.into(),
+			BTreeMap::new(),
+		);
+		let new_id = one_group(&db);
+		assert_ne!(new_id, old_id, "the id really did move");
+
+		let moves = |db: &DB| -> usize {
+			db.spine()
+				.unwrap()
+				.facts()
+				.iter()
+				.filter(|f| matches!(&f.op.op, spine::Op::ToldSet { told } if told.id == row.id))
+				.count()
+		};
+		assert_eq!(moves(&db), 2, "the word, and its one move");
+		db.regroup();
+		db.regroup();
+		assert_eq!(moves(&db), 2, "a second regroup mints nothing");
+		assert_eq!(
+			db.told()[&row.id].group.as_deref(),
+			Some(new_id.as_str()),
+			"and does not re-key again"
+		);
+		assert_eq!(one_group(&db), new_id, "the groups stand");
 	}
 }

@@ -248,19 +248,17 @@ export def "app stack" [
 }
 
 
-# Release bundle for this desktop (deb + AppImage, per tauri.conf.json).
+# The release binary for this desktop. No deb/AppImage: `bundle.active` is
+# false (`tauri.conf.json`, since the app became an Arch package), so cargo
+# tauri only makes the executable `release publish --desktop` wraps with
+# app/pkg/PKGBUILD.
 export def "app build" [] {
 	load_env_dev
 	app_dist
 
 	cd app/src-tauri
-	# NO_STRIP: linuxdeploy ships its own (old) `strip`, which chokes on the
-	# `.relr.dyn` sections modern toolchains emit ("unknown type [0x13]") and
-	# fails the whole AppImage. The app's profile keeps its symbol table on
-	# purpose (`debug = 0`, `strip = "debuginfo"` — app/Cargo.toml), and
-	# linuxdeploy's strip would take it.
-	with-env {NO_STRIP: "true"} { cargo tauri build }
-	print "App bundled under app/target/release/bundle/."
+	cargo tauri build
+	print "Release binary: app/target/release/talebox-app."
 }
 
 # The Android toolchain, pinned. cmdline-tools + platform-tools + one

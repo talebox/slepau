@@ -87,11 +87,11 @@ fn cap_media_range(method: &str, path: &str, headers: &mut [(String, String)]) {
 		return;
 	}
 	for (k, v) in headers {
-		if k.eq_ignore_ascii_case("range") {
-			if let Some(capped) = capped_range(v) {
-				debug!("{path}: range '{v}' capped to '{capped}'.");
-				*v = capped;
-			}
+		if k.eq_ignore_ascii_case("range")
+			&& let Some(capped) = capped_range(v)
+		{
+			debug!("{path}: range '{v}' capped to '{capped}'.");
+			*v = capped;
 		}
 	}
 }

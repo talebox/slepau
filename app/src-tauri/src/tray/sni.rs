@@ -129,7 +129,9 @@ fn pixmaps<R: Runtime>(app: &AppHandle<R>) -> Vec<Icon> {
 		.map(|&size| {
 			let rgba = super::icon::rounded(src, size);
 			let data = rgba
-				.chunks_exact(4)
+				.as_chunks::<4>()
+				.0
+				.iter()
 				.flat_map(|px| {
 					let a = px[3] as u32;
 					let pm = |c: u8| ((c as u32 * a + 127) / 255) as u8;

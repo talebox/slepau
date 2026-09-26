@@ -240,10 +240,10 @@ fn sources(at: Option<&str>) -> Vec<Box<dyn RecordSource>> {
 	if let Some(at) = at {
 		sources.push(Box::new(AtBase::with_fetch(at, Arc::new(TlsFetch))));
 	}
-	if let Ok(path) = std::env::var("TALEBOX_RECORD") {
-		if !path.trim().is_empty() {
-			sources.push(Box::new(File::new(path.trim())));
-		}
+	if let Ok(path) = std::env::var("TALEBOX_RECORD")
+		&& !path.trim().is_empty()
+	{
+		sources.push(Box::new(File::new(path.trim())));
 	}
 	let configured = std::env::var("TALEBOX_DIRECTORY").ok();
 	let bases = bases_from(configured.as_deref());
@@ -365,10 +365,10 @@ impl Shell {
 			boot_off_thread(self.store.clone(), root, sources(spec.at.as_deref())).await?;
 		// The invite's `at` is the first road even when the record names
 		// others — how a phone with no WAN joins a door on the tent LAN.
-		if let Some(at) = spec.at.as_deref() {
-			if let Ok(target) = Target::parse(at) {
-				cell.answered(&target);
-			}
+		if let Some(at) = spec.at.as_deref()
+			&& let Ok(target) = Target::parse(at)
+		{
+			cell.answered(&target);
 		}
 		// The new family's leaves first: a cache that can't open leaves the
 		// old family running as if we were never asked.

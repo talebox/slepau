@@ -160,10 +160,8 @@ pub async fn forward<R: Runtime>(
 			out = out.header(k, v);
 		}
 		// One token, for the one family, presented the way auth sets it
-		if !has_cookie {
-			if let Some(token) = shell.token().get() {
-				out = out.header("cookie", format!("auth={token}"));
-			}
+		if !has_cookie && let Some(token) = shell.token().get() {
+			out = out.header("cookie", format!("auth={token}"));
 		}
 		if let Some(bytes) = &body {
 			out = out.body(bytes.clone());
@@ -232,10 +230,8 @@ pub async fn forward<R: Runtime>(
 	if let Some(term) = search_term {
 		return Ok(local_search(shell, &term, &reason));
 	}
-	if whoami {
-		if let Some(reply) = cached_whoami(shell, &reason) {
-			return Ok(reply);
-		}
+	if whoami && let Some(reply) = cached_whoami(shell, &reason) {
+		return Ok(reply);
 	}
 	Err(format!("Couldn't reach your family's boxes: {reason}"))
 }
@@ -343,7 +339,7 @@ fn take_headers(shell: &Arc<Shell>, reply: &reqwest::Response) -> Vec<(String, S
 pub(crate) async fn enroll(shell: Arc<Shell>, token: String) {
 	let device = shell.device();
 	let push = crate::wake::registered(shell.data());
-	let body = enroll_body(&device.public(), push.as_ref());
+	let body = enroll_body(device.public(), push.as_ref());
 	let mut last = None;
 	for target in shell.targets() {
 		let Ok(url) = resolve(&target, DEVICE_ENROLL) else {

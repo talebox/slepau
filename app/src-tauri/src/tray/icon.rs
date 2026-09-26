@@ -176,7 +176,13 @@ mod tests {
 		let size = 64;
 		let once = rounded(&solid(256), size);
 		let twice = rounded(&Image::new_owned(once.clone(), size, size), size);
-		let shape = |px: &[u8]| px.chunks_exact(4).map(|p| p[3]).collect::<Vec<_>>();
+		let shape = |px: &[u8]| {
+			px.as_chunks::<4>()
+				.0
+				.iter()
+				.map(|p| p[3])
+				.collect::<Vec<_>>()
+		};
 		assert_eq!(
 			shape(&once),
 			shape(&twice),
@@ -190,7 +196,7 @@ mod tests {
 		// colour that was never in the source.
 		let (w, h) = (8u32, 8u32);
 		let mut src = vec![0u8; (w as usize) * (h as usize) * 4];
-		for (i, px) in src.chunks_exact_mut(4).enumerate() {
+		for (i, px) in src.as_chunks_mut::<4>().0.iter_mut().enumerate() {
 			let left = (i as u32 % w) < w / 2;
 			px.copy_from_slice(&[if left { 200 } else { 40 }, 0, 0, 255]);
 		}
@@ -199,7 +205,7 @@ mod tests {
 		assert_eq!(out[0], 200, "left half stays light");
 		assert_eq!(out[3 * 4], 40, "right half stays dark");
 		assert!(
-			out.chunks_exact(4).all(|p| p[3] == 255),
+			out.as_chunks::<4>().0.iter().all(|p| p[3] == 255),
 			"opaque throughout"
 		);
 	}

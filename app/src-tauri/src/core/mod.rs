@@ -644,7 +644,7 @@ impl Shell {
 			else {
 				continue;
 			};
-			if let Some(view) = serde_json::from_str::<serde_json::Value>(view).ok() {
+			if let Ok(view) = serde_json::from_str::<serde_json::Value>(view) {
 				push(
 					id,
 					view
@@ -1963,10 +1963,8 @@ mod tests {
 		// The member typed offline, and the queue holds it: the fields an editor
 		// opens on now, and the base it opens them at — a patch's `base` names the
 		// version it was edited from, which is the node's `value_hash`
-		let patch = format!(
-			r#"{{"title":"THINGS TO DO!","body":"- contact paper\n- milk\n","parents":["babab_dabab","kajad_dokot"],"base":"8811"}}"#
-		);
-		shell.cache_set(&format!("chunks/{id}/patch"), &patch);
+		let patch = r#"{"title":"THINGS TO DO!","body":"- contact paper\n- milk\n","parents":["babab_dabab","kajad_dokot"],"base":"8811"}"#;
+		shell.cache_set(&format!("chunks/{id}/patch"), patch);
 		shell.set_queue(1, vec![format!("chunks/{id}/patch")]);
 
 		let read: serde_json::Value =

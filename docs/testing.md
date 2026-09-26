@@ -179,30 +179,22 @@ Nextest gives every test its own process, and that is not a detail:
   "num-cpus"` with every test in a `capped` group (`max-threads = 128`) is
   `min(num-cpus, 128)`: nextest's `test-threads` has no arithmetic, and a
   group is the only place it takes a max. That cap is also what keeps a
-  384-core box inside the 1024 soft fd limit.
+  384-core box inside the 1024 soft fd limit. One set of cells takes less:
+  the `fed::tests::matrix::` cells are in-process CPU-bound simulations, so
+  a first-matching override gives them their own `matrix = { max-threads =
+  4 }` group (`.config/nextest.toml`) — run next to the real-process suites,
+  the firehose cell alone took longer than the whole rest of the suite.
 - **`-p <crate>` can silently skip tests.** A feature-gated module is only
   compiled when something in the *build* turns the feature on, and one
-  package's build does not see the other members: `client`'s `conn` half (71
+  package's build does not see the other members: `client`'s `conn` half (76
   tests, the websocket and its deadlines) is `#[cfg(feature = "conn")]`, so
-  `agent test client` runs 212 of that crate's 283 tests where a
-  `--workspace` run runs them all. samn's suite is the same trap one level
-  down — its whole lib and its 23 tests sit behind `radio`
+  `agent test client` runs 215 of that crate's 291 tests where a
+  `--workspace` run runs them all (counted with `cargo nextest list
+  --message-format json`, 2026-09-26). samn's suite is the same trap one
+  level down — its whole lib and its 23 tests sit behind `radio`
   (`slepau/samn/Cargo.toml`) — so `agent test samn` and `test unit samn`
   name the feature themselves, and a `--workspace` run prints a note that
   the suite is outside it rather than reporting a pass over nothing.
-
-### Known red: lanli's second sweep
-
-`tests/it/lanli.rs::the_look_remembers_and_answers_in_your_words`
-asserts, at `lanli.rs:934`, that a later sweep re-reads nothing
-(`last_pass.look_calls == 0`). Under `cargo nextest` — one process per
-test — it reproducibly observes `1`, and the librarian's stub upstream
-really was asked once more. It passes under one-process `cargo test`,
-which is why it was green until the runner changed; the suspicion is a
-sweep that starts between the first `look` and its cache write, so the
-next pass doesn't see the entry yet. **The promise is right and the test
-is right to be red until that window is closed** — found 2026-09-11,
-unfixed.
 
 ### Web unit tests
 

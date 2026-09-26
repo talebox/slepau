@@ -17,7 +17,6 @@ pub mod serve;
 pub mod socket;
 #[cfg(test)]
 pub mod test_env;
-pub mod timeline;
 pub mod views;
 
 /// `KURJI_<NAME>`, else `<NAME>` — [`common::conf::Conf`]'s rule, for the

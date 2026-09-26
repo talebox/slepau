@@ -30,7 +30,7 @@ use pool::{MarkSource, Pool, PoolError, PoolResult, seal::Address};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tower_http::timeout::TimeoutLayer;
 
-use crate::{attic, canon, db, ends, ingest, librarian, relay, socket, timeline, views};
+use crate::{attic, canon, db, ends, ingest, librarian, relay, socket, views};
 
 pub const SERVICE: &str = "kurji";
 pub const GREETING: &str = "\
@@ -607,12 +607,6 @@ fn user_routes(prefix: &str) -> Router<AppState> {
 			&format!("{prefix}/{{id}}/spots"),
 			get(attic::spots).layer(short_timeout()),
 		)
-		// The timeline: the caller's media by capture date (the date
-		// ladder), plus its undated shelf — see `crate::timeline`
-		.route(
-			&format!("{prefix}/timeline"),
-			get(timeline::timeline).layer(short_timeout()),
-		)
 		// The caretaker's numbers: household bytes by place, person and
 		// machine. Admin-gated inside.
 		.route(
@@ -897,7 +891,7 @@ mod test {
 	#[tokio::test]
 	async fn a_fenced_node_still_serves_every_read() {
 		for (method, uri, body) in [
-			("GET", "/kurji/timeline", ""),
+			("GET", "/kurji/machines", ""),
 			("GET", "/kurji/facts/mine", ""),
 			("GET", "/kurji/ingest/runs", ""),
 			("GET", "/kurji/views", ""),
@@ -962,7 +956,7 @@ mod test {
 	#[tokio::test]
 	async fn every_door_answers_in_both_spellings() {
 		for (method, uri, body) in [
-			("GET", "/timeline", ""),
+			("GET", "/tree/babab_babab/list", ""),
 			("GET", "/views", ""),
 			("GET", "/facts/mine", ""),
 			("GET", "/facts/places", ""),

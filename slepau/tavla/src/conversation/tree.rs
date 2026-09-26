@@ -32,16 +32,17 @@ pub struct ClientMetrics {
 	/// Key of the node the conversation currently ends at: the leaf every
 	/// device sees, and the one the next turn continues from. Forks and
 	/// dropped messages move it; the branches they leave behind stay in the
-	/// tree. `None` on files from before heads existed — resolved to the
-	/// newest leaf by [`ConversationTree::head_idx`].
+	/// tree. `None` when nothing has recorded one — a tree nobody has saved a
+	/// head for, or a head cleared by dropping the visible conversation empty
+	/// — resolved to the newest leaf by [`ConversationTree::head_idx`].
 	pub head: Option<String>,
 	/// A name the user gave the conversation. `None` = the sidebar shows
 	/// the first thing they asked ([`crate::conversation::view::title`]).
 	pub title: Option<String>,
 	/// **The room's people** (`docs/tavla.md` §1) — the `MembersSet` the log
-	/// last holds, in the canonical order (sorted, no duplicates). `None` —
-	/// a file from before rooms, or a tree nobody has set — reads as the
-	/// special case: the owner alone, box in ([`ClientMetrics::room`]).
+	/// last holds, in the canonical order (sorted, no duplicates). `None` — a
+	/// tree nobody has set, which is a one-to-one — reads as the special case:
+	/// the owner alone, box in ([`ClientMetrics::room`]).
 	pub members: Option<Vec<String>>,
 	/// Whether the box is in the room: it answers a mention when it is
 	/// (`docs/tavla.md` §0). `None` reads as the special case, `true`.
@@ -55,9 +56,8 @@ pub struct ClientMetrics {
 impl ClientMetrics {
 	/// **The room this file says** (`docs/tavla.md` §1), resolved: the people
 	/// in the canonical order, and the box's place among them. A file that
-	/// says nothing about a room — every file from before rooms, and every
-	/// tree nobody has set — reads as the special case: `owner` alone, with
-	/// the box in it.
+	/// says nothing about a room — a one-to-one, and every tree nobody has set
+	/// — reads as the special case: `owner` alone, with the box in it.
 	pub fn room(&self, owner: &str) -> Room {
 		let fallback = Room::of(owner);
 		Room {
@@ -118,11 +118,11 @@ pub struct ConversationNode {
 	/// the node so a room reads who said what without the log, and the file
 	/// carries it ([`super::markdown::to_markdown`]) so the file does too.
 	///
-	/// Empty is the honest "nobody said": a line from before authors (every
-	/// pre-room file) reads as the conversation's owner for a person and as
-	/// the box for an answer ([`super::manager::load_conversation`]), and a
-	/// node a door has just added is filled in by the save
-	/// ([`super::spine::commit`]).
+	/// Empty is the honest "nobody said": a node a door has just added is
+	/// filled in by the save ([`super::spine::commit`]), and a box with no log
+	/// writes the box's own words unsigned. Every other line is signed — a
+	/// person's by the door that took it — and a file that leaves a person's
+	/// line nameless is not read at all ([`super::markdown::from_markdown`]).
 	#[serde(default)]
 	pub author: String,
 	pub message: Message,
@@ -429,7 +429,7 @@ impl ConversationTree {
 	}
 
 	/// The newest leaf: from the newest root, the newest child all the way
-	/// down. What a file from before heads existed means by "the end".
+	/// down. What a tree with no head recorded means by "the end".
 	pub fn newest_leaf(&self) -> Option<usize> {
 		let mut curr = self
 			.nodes

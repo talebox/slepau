@@ -391,11 +391,23 @@ mod tests {
 	fn search_finds_the_members_own_words_and_nobody_elses() {
 		let (mine, theirs) = ("socket_search_tester", "socket_search_other");
 		let id = crate::conversation::u32_to_proquint(0x5EA4C0DE);
+		// A dead run may have left these behind, and a save refuses a file it
+		// cannot parse (`save_conversation`).
+		for user in [mine, theirs] {
+			let _ = std::fs::remove_file(
+				crate::config::data_dir()
+					.join("conversations")
+					.join(user)
+					.join(format!("{id}.md")),
+			);
+		}
 		let mut tree = ConversationTree::new(id.clone(), Default::default());
-		tree.add_node(None, crate::types::Message::user("the lake photo please"));
+		let node = tree.add_node(None, crate::types::Message::user("the lake photo please"));
+		tree.nodes[node].author = mine.to_string();
 		crate::conversation::save_conversation(None, mine, &mut tree).unwrap();
 		let mut other = ConversationTree::new(id.clone(), Default::default());
-		other.add_node(None, crate::types::Message::user("the lake photo please"));
+		let node = other.add_node(None, crate::types::Message::user("the lake photo please"));
+		other.nodes[node].author = theirs.to_string();
 		crate::conversation::save_conversation(None, theirs, &mut other).unwrap();
 
 		let turns = Turns::new();

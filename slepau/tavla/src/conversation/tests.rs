@@ -125,24 +125,41 @@ fn markdown_roundtrip() {
 	}
 }
 
-/// **A line from before authors** (`docs/tavla.md` §0): the file says nothing
-/// about who spoke. A person's line reads as the conversation's owner — this
-/// copy's member, which is who a pre-room file belongs to — and an answer's
-/// reads as the box, which the view names without an author to compare to.
+/// **A person's line carries their name** (`docs/tavla.md` §0). The doors sign
+/// the asker's message and the fold puts every fact's author on its node, so a
+/// user line nobody signed is not this build's shape: the file is not read
+/// back, and the reader never guesses an owner for somebody's words. The box's
+/// own words need no name — a box with no log has none to sign them with, and
+/// the role is what reads an answer as the box's.
 #[test]
-fn a_line_from_before_authors_reads_as_the_owner_and_the_box() {
+fn a_person_s_line_without_a_name_is_not_read() {
 	let user = "pre_author_tester";
+	// A dead run may have left these behind, and the save refuses a file it
+	// cannot parse (`save_conversation`).
+	let _ =
+		std::fs::remove_dir_all(crate::config::data_dir().join("conversations").join(user));
 	let id = super::u32_to_proquint(0x0A47_0001);
 	let mut tree = ConversationTree::new(id.clone(), mock_metrics());
-	let u = tree.add_node(None, make_msg(Role::User, Some("hello")));
-	tree.add_node(Some(u), make_msg(Role::Assistant, Some("hi")));
+	tree.add_node(None, make_msg(Role::User, Some("hello")));
+	tree.add_node(None, make_msg(Role::Assistant, Some("hi")));
 	super::save_conversation(None, user, &mut tree).expect("the file lands");
 
-	let loaded = super::load_conversation(user, &id).expect("the file loads");
 	assert_eq!(
-		loaded.nodes[0].author, user,
-		"a person's unattributed line is the owner's"
+		super::load_conversation(user, &id).unwrap_err().kind(),
+		std::io::ErrorKind::InvalidData,
+		"a person's line with no name is not read"
 	);
+
+	// Signed the way a door signs it, the file reads back — the person by
+	// their name, the answer by its role, and nothing else moved.
+	let id = super::u32_to_proquint(0x0A47_0002);
+	let mut signed = ConversationTree::new(id.clone(), mock_metrics());
+	let u = said(&mut signed, None, make_msg(Role::User, Some("hello")));
+	signed.add_node(Some(u), make_msg(Role::Assistant, Some("hi")));
+	super::save_conversation(None, user, &mut signed).expect("the file lands");
+
+	let loaded = super::load_conversation(user, &id).expect("the file loads");
+	assert_eq!(loaded.nodes[0].author, "a_door");
 	assert_eq!(
 		loaded.nodes[1].author, "",
 		"an answer's is nobody's to name — the role makes it the box's"
@@ -154,16 +171,17 @@ fn a_line_from_before_authors_reads_as_the_owner_and_the_box() {
 	);
 
 	// A file that says who spoke keeps saying it, member and all.
-	let mut said = ConversationTree::new(id.clone(), mock_metrics());
-	let s = said.add_node(None, make_msg(Role::User, Some("hello")));
-	for node in &mut said.nodes {
+	let id = super::u32_to_proquint(0x0A47_0003);
+	let mut named = ConversationTree::new(id.clone(), mock_metrics());
+	let s = named.add_node(None, make_msg(Role::User, Some("hello")));
+	for node in &mut named.nodes {
 		node.author = if node.id == s {
 			"anna".into()
 		} else {
 			"lyra".into()
 		};
 	}
-	super::save_conversation(None, user, &mut said).expect("the file lands");
+	super::save_conversation(None, user, &mut named).expect("the file lands");
 	let loaded = super::load_conversation(user, &id).expect("the file loads");
 	assert_eq!(loaded.nodes[0].author, "anna");
 
@@ -210,6 +228,17 @@ fn a_replayed_tail_keeps_who_said_it() {
 
 fn make_msg(role: Role, content: Option<&str>) -> Message {
 	Message::new(role, content.map(|s| s.to_string()))
+}
+
+/// A node in a tree built by hand, signed the way a door leaves one: a
+/// person's line carries their name, the box's own words need none.
+fn said(tree: &mut ConversationTree, parent: Option<usize>, message: Message) -> usize {
+	let role = message.role;
+	let idx = tree.add_node(parent, message);
+	if role == Role::User {
+		tree.nodes[idx].author = "a_door".to_string();
+	}
+	idx
 }
 
 fn make_tool_call_msg(id: &str, func_name: &str) -> Message {
@@ -441,10 +470,14 @@ fn test_node_keys_and_branch_links_survive_reload() {
 	// branch that is written to the file before the branch holding its parent.
 	let mut tree = ConversationTree::new("reload_test".to_string(), mock_metrics());
 
-	let n1 = tree.add_node(None, make_msg(Role::User, Some("hello")));
+	let n1 = said(&mut tree, None, make_msg(Role::User, Some("hello")));
 	let n2 = tree.add_node(Some(n1), make_tool_call_msg("call_1", "web_search"));
 	tree.add_node(Some(n2), make_tool_resp_msg("call_1", "{}"));
-	let n4 = tree.add_node(Some(n1), make_msg(Role::User, Some("actually, this")));
+	let n4 = said(
+		&mut tree,
+		Some(n1),
+		make_msg(Role::User, Some("actually, this")),
+	);
 	let n5 = tree.add_node(Some(n4), make_msg(Role::Assistant, Some("sure")));
 	let n6 = tree.add_node(Some(n4), make_msg(Role::Assistant, Some("alternatively")));
 
@@ -544,9 +577,13 @@ fn test_extra_roots_are_not_dropped_on_save() {
 	// is worse than keeping a detached thread around.
 	let mut tree = ConversationTree::new("roots_test".to_string(), mock_metrics());
 
-	let a = tree.add_node(None, make_msg(Role::User, Some("first thread")));
+	let a = said(&mut tree, None, make_msg(Role::User, Some("first thread")));
 	tree.add_node(Some(a), make_msg(Role::Assistant, Some("hi")));
-	let b = tree.add_node(None, make_msg(Role::User, Some("orphaned thread")));
+	let b = said(
+		&mut tree,
+		None,
+		make_msg(Role::User, Some("orphaned thread")),
+	);
 	tree.add_node(Some(b), make_msg(Role::Assistant, Some("also hi")));
 
 	let parsed = from_markdown(&to_markdown(&tree)).expect("parse markdown");
@@ -577,6 +614,7 @@ fn test_overwrite_prevention() {
 #[test]
 fn test_persistence_with_metrics() {
 	// 1. Create and populate
+	let _ = std::fs::remove_file(user_file("tester", "persist_test"));
 	let mut tree = ConversationTree::new("persist_test".to_string(), ClientMetrics {
 		from: Some("1.2.3.4 + TestAgent".to_string()),
 		to: Some("localhost".to_string()),
@@ -589,7 +627,7 @@ fn test_persistence_with_metrics() {
 	});
 
 	let m1 = make_msg(Role::User, Some("hello"));
-	tree.add_node(None, m1.clone());
+	said(&mut tree, None, m1.clone());
 
 	// 2. Save: each one is a new version
 	save_conversation(None, "tester", &mut tree).expect("Save failed");
@@ -626,7 +664,7 @@ fn test_get_or_create_conversation_matching() {
 
 	// Add only user message (no system - that's handled separately)
 	let m_user = make_msg(Role::User, Some(init_msg));
-	tree.add_node(None, m_user);
+	said(&mut tree, None, m_user);
 
 	save_conversation(None, "tester", &mut tree).unwrap();
 
@@ -731,7 +769,7 @@ fn a_save_lands_whole_and_leaves_no_tmp() {
 	let path = user_file("atomic_tester", "babab_dabab");
 	let mut tree =
 		ConversationTree::new("babab_dabab".to_string(), ClientMetrics::default());
-	tree.add_node(None, make_msg(Role::User, Some("hello")));
+	said(&mut tree, None, make_msg(Role::User, Some("hello")));
 	save_conversation(None, "atomic_tester", &mut tree).unwrap();
 	assert!(path.exists());
 	let mut tmp = path.clone().into_os_string();

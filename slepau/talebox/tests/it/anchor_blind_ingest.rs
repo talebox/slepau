@@ -1419,3 +1419,84 @@ fn a_restore_brings_the_old_bytes_back_and_is_itself_a_version() {
 	let again = under_host(&box_, &cookie, &file).unwrap();
 	assert_eq!(again["blake3"], jval!(b3(second)));
 }
+
+/// PROMISE (docs/dacru.md §History): the verbs a person types.
+/// `dacru versions <path>` lists the pins — the stamp first, since that is
+/// what you copy — and `dacru restore <path>@<pin>` puts one back and says
+/// what landed. Driven through the real binary against the real doors; the
+/// entry id stands in for the mounted path a person names (a path resolves
+/// by its `user.talebox.id` badge, which is `history::id_of`'s other half).
+#[test]
+fn the_verbs_rewind_a_file_the_way_a_person_types_it() {
+	let box_ = node::founded("rewind_verbs", "verbs", &[]);
+	let data = dacru_login(&box_);
+
+	let dir = src_dir(&box_, "rewind_verbs_src");
+	let file = dir.join("notes.txt");
+	let first = b"the first telling";
+	let second = b"the second telling, longer than the first";
+	std::fs::write(&file, first).unwrap();
+	dacru_ingest(&data, &dir);
+	let cookie = node::login_super(&box_);
+	let entry = under_host(&box_, &cookie, &file).unwrap()["id"]
+		.as_str()
+		.unwrap()
+		.to_owned();
+	std::fs::write(&file, second).unwrap();
+	dacru_ingest(&data, &dir);
+
+	// The listing: step 0's pin, and the address of what it displaced
+	let (ok, listed) = run_dacru(&data, &["versions", &entry], None);
+	assert!(ok, "dacru versions:\n{listed}");
+	let line = listed
+		.lines()
+		.find(|l| l.starts_with("  0  "))
+		.unwrap_or_else(|| panic!("a step 0 line in:\n{listed}"))
+		.to_owned();
+	let stamp = line.split_whitespace().nth(1).expect("a stamp").to_owned();
+	assert_eq!(
+		stamp.len(),
+		15,
+		"a stamp, as `dacru history` prints: {line}"
+	);
+	assert!(
+		line.contains(&b3(first)[..12]),
+		"the front of the displaced bytes: {line}"
+	);
+	assert!(
+		listed.contains("dacru restore") && listed.contains("@<stamp|b3>"),
+		"and the way back:\n{listed}"
+	);
+
+	// `restore <path>@<stamp>` — the write the listing pointed at…
+	let (ok, out) = run_dacru(&data, &["restore", &format!("{entry}@{stamp}")], None);
+	assert!(ok, "dacru restore @{stamp}:\n{out}");
+	assert!(out.contains("is what it was"), "says what landed:\n{out}");
+	let back = under_host(&box_, &cookie, &file).expect("still in the tree");
+	assert_eq!(back["blake3"], jval!(b3(first)), "the old bytes are back");
+
+	// …and it is a write: the state it displaced is step 0 now, so a restore
+	// by that front is the undo of the undo.
+	let (ok, listed) = run_dacru(&data, &["versions", &entry], None);
+	assert!(ok, "dacru versions, again:\n{listed}");
+	assert!(
+		listed.contains(&b3(second)[..12]),
+		"the bytes the restore displaced are listed now:\n{listed}"
+	);
+	let front = &b3(second)[..12];
+	let (ok, out) = run_dacru(&data, &["restore", &format!("{entry}@{front}")], None);
+	assert!(ok, "dacru restore @{front}:\n{out}");
+	let again = under_host(&box_, &cookie, &file).unwrap();
+	assert_eq!(again["blake3"], jval!(b3(second)), "the undo of the undo");
+
+	// A pin nothing answers is said, not written
+	let (ok, out) = run_dacru(&data, &["restore", &format!("{entry}@deadbeef")], None);
+	assert!(
+		!ok,
+		"a front nothing here answers:
+{out}"
+	);
+	assert!(out.contains("No version on"), "{out}");
+	let untouched = under_host(&box_, &cookie, &file).unwrap();
+	assert_eq!(untouched["blake3"], jval!(b3(second)), "nothing moved");
+}

@@ -152,7 +152,15 @@ chrono = "0.4"
 pasetors = "0.8"
 base64 = "0.23"
 blake3 = "1"
-samn-common = { path = "samn-common", features = ["std"] }
+# The record schema, not the antenna: `common` links this crate for
+# `node`'s serde types and the key grammar (`common/src/samn.rs`,
+# `sonnerie/retention.rs`) and never for the radio, so the declaration
+# asks for `serde` alone. `std` is the bundle that would drag the drivers
+# (`cc1101`, `nrf24`, their `embedded-hal`/`nb`, the git `postcard`) into
+# every build; `samn` spells that half itself, on the one line where the
+# radio lives (`slepau/samn/Cargo.toml`'s `radio` forwards
+# `samn-common/std`).
+samn-common = { path = "samn-common", features = ["serde"] }
 # Pool: sealed, content-addressed storage (`pool/`). Deliberately absent
 # from `client`'s tree — the app never seals.
 #

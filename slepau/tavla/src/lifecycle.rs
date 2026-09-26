@@ -411,17 +411,31 @@ fn row(v: &Value, id: &str) -> Value {
 		.clone()
 }
 
-/// Poll until the conversation is free, or say what it was doing.
-async fn settled(app: &AppState, id: &str) {
+/// Poll a member's sidebar until the room's newest word is `answer` — the
+/// turn is over **and the save that ended it has landed**, which is the
+/// state the cells below read.
+///
+/// `pending: null` (or `!Turn::is_running`) alone is not it: `TurnState::finish`
+/// takes the turn off the registry a hair before the finishing save does, so a
+/// fetch in that gap answers the state the conversation was in *before* the
+/// turn — the ask in `messages`, `pending: null` — stale, not false. The
+/// save's own ping settles everyone; a cell waits for the state it is about to
+/// assert (`sync_contract.rs`'s `the_finish_gap_answers_the_state_before_the_turn`;
+/// the blind suite's `settled(box, cookie, id, answer)` is the same shape).
+async fn settled(app: &AppState, user: &str, id: &str, answer: &str) {
 	for _ in 0..600 {
-		if !app.turns.is_running(id) {
+		let r = row(&sidebar(app, user), id);
+		if r["last"]["preview"]
+			.as_str()
+			.is_some_and(|word| word.contains(answer))
+		{
 			return;
 		}
 		tokio::time::sleep(Duration::from_millis(5)).await;
 	}
 	panic!(
-		"the turn never ended; the view says:\n{}",
-		fetch(&app.turns, id)
+		"the room's newest word never became {answer:?}; the row says:\n{}",
+		row(&sidebar(app, user), id)
 	);
 }
 
@@ -585,8 +599,12 @@ async fn thinking_a_client_sends_never_reaches_the_model() {
 	);
 
 	// …and nothing of it is on disk either: the transcript keeps the box's
-	// thinking, and the box never thought this.
-	let v = view_when(&app, &id, |v| v["pending"].is_null()).await;
+	// thinking, and the box never thought this. (The state to wait for is the
+	// one asserted: the three replay frames saved, nothing pending.)
+	let v = view_when(&app, &id, |v| {
+		v["pending"].is_null() && v["messages"].as_array().is_some_and(|m| m.len() == 3)
+	})
+	.await;
 	assert_eq!(v["messages"].as_array().unwrap().len(), 3);
 	let tree = conversation::load_conversation(USER, &id).unwrap();
 	assert!(
@@ -661,8 +679,8 @@ async fn a_turns_own_thinking_goes_back_upstream() {
 		1,
 		"the step being continued, and nothing older:\n{second}"
 	);
-
-	settled(&app, &id).await;
+	// The script is out, so the answer is empty: the finishing save adds no
+	// word to the view, and this cell asserts only what went upstream.
 }
 
 // ============================================================================
@@ -702,7 +720,7 @@ async fn a_client_that_hangs_up_mid_answer_still_gets_it_saved() {
 	drop(tx2);
 	let res = send(&app, &id, "and now?", true, true).await;
 	assert_eq!(res.status(), StatusCode::ACCEPTED);
-	settled(&app, &id).await;
+	settled(&app, USER, &id, "ok").await;
 }
 
 /// An attachment reaches the model as content, and the transcript keeps the
@@ -780,8 +798,13 @@ async fn an_attachment_reaches_the_model_and_the_transcript_keeps_it() {
 	);
 
 	// The device sees a message with its file, and the file on disk says so
-	// too — which is what keeps the bytes out of GC's reach.
-	let v = view_when(&app, &id, |v| v["pending"].is_null()).await;
+	// too — which is what keeps the bytes out of GC's reach. (The ask's save
+	// carries the file; the turn's answer here is empty, so the state to wait
+	// for is the ask itself.)
+	let v = view_when(&app, &id, |v| {
+		v["pending"].is_null() && v["messages"][0]["attachments"][0]["name"] == "cat.png"
+	})
+	.await;
 	let attached = &v["messages"][0]["attachments"];
 	assert_eq!(attached[0]["name"], "cat.png");
 	assert_eq!(attached[0]["url"], format!("/kurji/{PIC}"));
@@ -1086,7 +1109,7 @@ async fn the_openai_door_carries_the_room_a_new_chat_is_born_with() {
 	)
 	.await;
 	assert_eq!(res.status(), StatusCode::ACCEPTED);
-	settled(&app, &id).await;
+	settled(&app, anna, &id, "Morning, both.").await;
 	for who in [anna, bob] {
 		let mine = row(&sidebar(&app, who), &id);
 		assert_eq!(

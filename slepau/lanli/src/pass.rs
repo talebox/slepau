@@ -818,11 +818,11 @@ pub fn derive_free(env: &PassEnv, db: &LockedAtomic<DB>, settled: bool) -> (u64,
 struct Candidate {
 	group: Group,
 	input: String,
-	/// The listing's names in row order ([`judge::listed_names`]) — what
-	/// a reply's row spans resolve against. Snapshotted beside `input`
-	/// under the same guard, so the listing the reply answers is the one
-	/// it was asked on.
-	names: Vec<String>,
+	/// The listing's rows in order ([`judge::listed`]) — what a reply's
+	/// row spans resolve against. Snapshotted beside `input` under the
+	/// same guard, so the listing the reply answers is the one it was
+	/// asked on.
+	listed: Vec<judge::Listed>,
 	key: B3,
 	/// Borrowed from an older prompt (the old directory answer, or a
 	/// judgment this group stood on before the rule re-asked).
@@ -955,7 +955,7 @@ async fn judge_pass(
 					queue.push(Candidate {
 						group: g.clone(),
 						input,
-						names: judge::listed_names(&db, g),
+						listed: judge::listed(&db, g),
 						key,
 						standing,
 						nudged,
@@ -973,7 +973,7 @@ async fn judge_pass(
 			queue.push(Candidate {
 				group: g.clone(),
 				input,
-				names: judge::listed_names(&db, g),
+				listed: judge::listed(&db, g),
 				key,
 				standing,
 				nudged,
@@ -1112,7 +1112,7 @@ async fn judge_pass(
 							let tokens = reply["usage"]["total_tokens"].as_u64().unwrap_or(0);
 							let judged = content
 								.ok_or("the reply had no content".to_string())
-								.and_then(|text| judge::parse_reply(&text, &c.names));
+								.and_then(|text| judge::parse_reply(&text, &c.listed));
 							match judged {
 								Ok(out) => {
 									let j = judge::judgment_of(&env.big_model, &out, tokens, now);
@@ -1229,27 +1229,21 @@ pub fn render_labels(
 		let mut named: BTreeSet<B3> = BTreeSet::new();
 		if let Some(j) = &own {
 			if !j.parts().is_empty() {
-				let by_name = names_of(db, g);
 				for part in j.parts() {
 					let part_label = match part.shelf {
 						Shelf::Tuck => Some("tucked".to_string()),
 						_ if !part.label.is_empty() => Some(part.label.clone()),
 						_ => None,
 					};
-					for name in &part.names {
-						let Some(b3s) = by_name.get(name) else {
-							continue;
-						};
-						named.extend(b3s.iter().cloned());
-						for b3 in b3s {
-							// A part carries no confidence of its own — it is one
-							// clause of the judgment that named it, worth the same
-							if let Some(part_label) = &part_label {
-								file(&mut labels, part_label, b3, sure);
-							}
-							if !part.event.is_empty() {
-								file(&mut events, &part.event, b3, sure);
-							}
+					for b3 in judge::claimed(db, g, &part) {
+						named.insert(b3);
+						// A part carries no confidence of its own — it is one
+						// clause of the judgment that named it, worth the same
+						if let Some(part_label) = &part_label {
+							file(&mut labels, part_label, &b3, sure);
+						}
+						if !part.event.is_empty() {
+							file(&mut events, &part.event, &b3, sure);
 						}
 					}
 				}
@@ -1279,17 +1273,6 @@ pub fn render_labels(
 		}
 	}
 	(labels, events)
-}
-
-/// A group's members by name — how a part or a flag names them.
-pub fn names_of(db: &DB, g: &Group) -> BTreeMap<String, Vec<B3>> {
-	let mut out: BTreeMap<String, Vec<B3>> = BTreeMap::new();
-	for b3 in &g.members {
-		if let Some(f) = db.get(b3) {
-			out.entry(f.name.clone()).or_default().push(*b3);
-		}
-	}
-	out
 }
 
 pub fn answer_text(reply: &Value) -> Option<String> {
@@ -4157,6 +4140,118 @@ mod tests {
 			assert!(photo.label.is_empty(), "an undated photo is never filed");
 			let facet = db.facet("anna", "label/notes").unwrap();
 			assert_eq!(facet["files"].as_array().unwrap().len(), 1);
+		}
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// lanli-bugs #12 / lanli-f7 #7: a part claims a **row**, not a name.
+	/// Two members of one group share `IMG_0001.JPG`; the model claims row
+	/// 1, and only that row's content is filed — the same-named sibling the
+	/// model never saw keeps its own shelf.
+	#[tokio::test]
+	async fn a_part_claims_the_row_it_named_not_every_member_with_the_name() {
+		let up = Arc::new(Upstream {
+			chat_reply: RwLock::new(
+				r#"{"what": "two views of one day", "shelf": "keep", "confidence": 0.8, "reason": "", "parts": [{"rows": [1], "shelf": "tuck"}]}"#
+					.into(),
+			),
+			..Default::default()
+		});
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("part_row");
+		let mut env = env_at(&base, &dir);
+		env.chat = None;
+		let mut db = DB::default();
+		let mut facts = BTreeMap::new();
+		// One drop, two contents, one name: the listing prints two
+		// `IMG_0001.JPG` rows, ordered by name and then by hash
+		facts.insert(b3("1a"), dropped("image", "IMG_0001.JPG", "dupe", 1000));
+		facts.insert(b3("2b"), dropped("image", "IMG_0001.JPG", "dupe", 2000));
+		db.replace_facts(facts);
+		let db = Arc::new(RwLock::new(db));
+		no_embeddings(&db);
+		let client = reqwest::Client::new();
+
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(p.judge_calls, 1, "the one group is asked once: {p:?}");
+		let db = db.rlock();
+		let (first, second) = (b3("1a"), b3("2b"));
+		assert!(first < second, "the fixture's row order");
+		let shelved = db.shelved();
+		assert_eq!(
+			shelved.get(&first).map(|(s, _)| *s),
+			Some(judge::Shelf::Tuck),
+			"the claimed row is tucked"
+		);
+		assert!(
+			!shelved.contains_key(&second),
+			"the same-named row the model never claimed is not"
+		);
+		let facet = db.facet("anna", "label/tucked").unwrap();
+		assert_eq!(
+			facet["files"].as_array().unwrap().len(),
+			1,
+			"and the label facet holds exactly the claimed row: {facet}"
+		);
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// The other half of the v6 shape change: a judgment cached under
+	/// `lanli-judge-v5` — parts with names only — still stands after the
+	/// bump (no re-ask), and its names resolve the old way, widened to
+	/// every member wearing one. The fallback exists for exactly these
+	/// rows; a v6 row never uses it.
+	#[tokio::test]
+	async fn a_v5_answer_with_name_only_parts_still_stands_after_the_bump() {
+		let up = Arc::new(Upstream::default()); // no calls at all
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("v5_stands");
+		let mut env = env_at(&base, &dir);
+		env.chat = None;
+		let mut db = DB::default();
+		let mut facts = BTreeMap::new();
+		facts.insert(b3("1a"), dropped("image", "IMG_0001.JPG", "dupe", 1000));
+		facts.insert(b3("2b"), dropped("image", "IMG_0001.JPG", "dupe", 2000));
+		db.replace_facts(facts);
+		let db = Arc::new(RwLock::new(db));
+		no_embeddings(&db);
+		// Seed the v5-keyed answer for this exact group, with no `Judged`
+		// row: only the version-standing fallback can find it.
+		let key_v5 = {
+			let db = db.rlock();
+			let g = db.groups().get("drop/dupe").unwrap().clone();
+			let input = judge::canonical_input(&db, &g, None);
+			judge::input_hash_versioned("lanli-judge-v5", &input)
+		};
+		db.wlock().remember(key_v5, Judgment {
+			model: "old".into(),
+			output: json!({
+				"what": "two views of one day", "shelf": "keep", "confidence": 0.8,
+				"reason": "", "parts": [{"names": ["IMG_0001.JPG"], "shelf": "tuck"}],
+			}),
+			tokens: 1,
+			when: 5,
+		});
+		let client = reqwest::Client::new();
+
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(
+			p.judge_calls, 0,
+			"a v5 answer is borrowed, never re-asked: {p:?}"
+		);
+		assert_eq!(
+			up.chat_calls.load(Ordering::SeqCst),
+			0,
+			"the box was never asked"
+		);
+		let db = db.rlock();
+		let shelved = db.shelved();
+		for b3 in [b3("1a"), b3("2b")] {
+			assert_eq!(
+				shelved.get(&b3).map(|(s, _)| *s),
+				Some(judge::Shelf::Tuck),
+				"the v5 row's own rule: the name it printed widens to both"
+			);
 		}
 		std::fs::remove_dir_all(&dir).ok();
 	}

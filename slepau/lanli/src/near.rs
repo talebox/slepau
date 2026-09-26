@@ -2731,7 +2731,7 @@ mod tests {
 			.map(|(_, f)| f.media.clone())
 			.unwrap();
 		let near = |seed: Seed, threshold: Option<f32>| Near { seed, threshold };
-		let asks = vec![
+		let asks = [
 			near(Seed::Item(me.clone()), None),
 			near(Seed::Word("invoice".into()), None),
 			// The same word twice — one walk, two answers

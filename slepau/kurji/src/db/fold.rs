@@ -722,12 +722,14 @@ impl Registers {
 			.iter()
 			.filter_map(|(id, reg)| reg.view.as_ref().map(|view| (*id, view.clone())))
 			.collect();
-		let mut rows = TreeData::default();
-		rows.entries = self
-			.entries
-			.values()
-			.filter_map(|reg| reg.entry.clone())
-			.collect();
+		let mut rows = TreeData {
+			entries: self
+				.entries
+				.values()
+				.filter_map(|reg| reg.entry.clone())
+				.collect(),
+			..Default::default()
+		};
 		rows.entries.sort_unstable_by_key(|entry| entry.id);
 		rows.children = self
 			.slots

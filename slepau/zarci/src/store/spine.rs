@@ -609,8 +609,10 @@ mod tests {
 			"the actor rides every entry"
 		);
 
-		let mut fresh = Store::default();
-		fresh.creation_time = db.creation_time;
+		let mut fresh = Store {
+			creation_time: db.creation_time,
+			..Default::default()
+		};
 		for entry in &ops {
 			fresh.apply(&entry.op);
 		}

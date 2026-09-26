@@ -419,7 +419,7 @@ fn query_compute(q: &QueryParams) -> Value {
 			.iter()
 			.map(|(name, g)| (name.clone(), g.count))
 			.collect::<Vec<_>>();
-		by_count.sort_unstable_by(|a, b| b.1.cmp(&a.1));
+		by_count.sort_unstable_by_key(|a| std::cmp::Reverse(a.1));
 		let keep = by_count
 			.into_iter()
 			.take(top)
@@ -708,7 +708,7 @@ fn records_compute(q: &RecordsParams) -> Value {
 		})
 		.collect::<Vec<_>>();
 	// The DB yields oldest first, consumers want the newest records.
-	records.sort_unstable_by(|a, b| b.time.cmp(&a.time));
+	records.sort_unstable_by_key(|r| std::cmp::Reverse(r.time));
 	records.truncate(q.limit.clamp(1, 1000));
 	json!(records)
 }

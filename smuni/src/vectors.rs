@@ -130,7 +130,7 @@ pub fn decode(bytes: &[u8]) -> Vec<f32> {
 /// it throws away. One buffer, reused, costs none of that.
 pub fn decode_into(bytes: &[u8], out: &mut [f32]) -> usize {
 	let mut n = 0;
-	for (slot, b) in out.iter_mut().zip(bytes.chunks_exact(2)) {
+	for (slot, b) in out.iter_mut().zip(bytes.as_chunks::<2>().0) {
 		*slot = f16_to_f32(u16::from_le_bytes([b[0], b[1]]));
 		n += 1;
 	}
@@ -410,16 +410,16 @@ pub fn normalize(v: &mut [f32]) -> bool {
 }
 
 /// Dot product, wearing [`cosine`]'s refusals: 0 for mismatched or
-/// empty inputs. Eight running sums over `chunks_exact`, so LLVM may
+/// empty inputs. Eight running sums over `as_chunks`, so LLVM may
 /// vectorize — float addition doesn't reassociate on its own.
 pub fn dot(a: &[f32], b: &[f32]) -> f32 {
 	if a.len() != b.len() || a.is_empty() {
 		return 0.0;
 	}
-	let (ca, cb) = (a.chunks_exact(8), b.chunks_exact(8));
-	let (ra, rb) = (ca.remainder(), cb.remainder());
+	let (ca, ra) = a.as_chunks::<8>();
+	let (cb, rb) = b.as_chunks::<8>();
 	let mut acc = [0.0f32; 8];
-	for (xs, ys) in ca.zip(cb) {
+	for (xs, ys) in ca.iter().zip(cb) {
 		for ((slot, x), y) in acc.iter_mut().zip(xs).zip(ys) {
 			*slot += x * y;
 		}

@@ -581,7 +581,7 @@ pub async fn undo(
 			}
 		}
 		// Newest first: a batch unwinds like a stack
-		entries.sort_by(|a, b| b.seq.cmp(&a.seq));
+		entries.sort_by_key(|a| std::cmp::Reverse(a.seq));
 
 		let base = db
 			.tree()

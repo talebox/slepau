@@ -946,11 +946,11 @@ pub struct FactsMineQuery {
 /// network. Ordinary login, like the views — the librarian's own feed
 /// (`GET /facts`) stays whole-box and gated.
 ///
-/// `arriving` and the run view (`runs`, `docs/ingest_status.md` §5, phase
-/// 1) ride the **first** page only — both are questions about everything
-/// the asker owns, off one shared pass, and the client keeps what page one
-/// said. An old box's answer simply has no `runs` key and an old client
-/// cannot notice it.
+/// `arriving` and the run view (`runs`, `docs/ingest_status.md` §5,
+/// phase 1) ride the **first** page only — both are questions about
+/// everything the asker owns, off one shared pass, and the client keeps
+/// what page one said. An old box's answer simply has no `runs` key and an
+/// old client cannot notice it.
 ///
 /// **The page's own demand signal** rides it too, and is not in the body:
 /// the field draws a cell per row, and a cell the counter doesn't hold asks

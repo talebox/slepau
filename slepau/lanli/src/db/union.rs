@@ -95,8 +95,10 @@ mod tests {
 		let dir = tmp(test);
 		let spine = spine_at(&dir);
 		spine.import(&DBData::default()).unwrap();
-		let mut db = DB::default();
-		db.spine = Some(Arc::new(spine));
+		let db = DB {
+			spine: Some(Arc::new(spine)),
+			..Default::default()
+		};
 		(dir, db)
 	}
 

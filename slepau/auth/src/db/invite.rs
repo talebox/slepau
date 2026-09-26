@@ -550,7 +550,7 @@ impl DBAuth {
 		// person setting a fresh password (idempotent by username). A taken
 		// name still loses to nobody — the one field a link writes is its own
 		// named user's password.
-		let held = self.users.get(&user).is_some();
+		let held = self.users.contains_key(&user);
 		match invite.kind {
 			InviteKind::Enroll => match &invite.claim {
 				// A fresh link. An open link whose name someone already holds

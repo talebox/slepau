@@ -307,7 +307,7 @@ const HEAD: u64 = 2;
 /// every room re-cloned its whole listing per page and this file
 /// enumerated it from zero with `.skip(offset)`, making one `ls` of a
 /// large folder quadratic in its length (P3). Now a source is asked only
-/// for the rows the kernel doesn't have ([`Self::from_after`]), the rows
+/// for the rows the kernel doesn't have ([`Self::ask_from`]), the rows
 /// before them are counted and never built ([`Self::skipped`]), and the
 /// numbering still comes out the same.
 struct Page<R: Rows> {
@@ -333,7 +333,7 @@ impl<R: Rows> Page<R> {
 	/// in front of it — the `.`/`..` always, and at the mount root the
 	/// four doors too. This is why a room's `from` is not the kernel's
 	/// offset.
-	fn from_after(&self, ours: u64) -> i64 { self.from.saturating_sub(ours) as i64 }
+	fn ask_from(&self, ours: u64) -> i64 { self.from.saturating_sub(ours) as i64 }
 
 	/// Rows a source skipped on our behalf: never built, but they still
 	/// hold their places in the numbering.
@@ -1268,7 +1268,7 @@ impl Filesystem for DacruFs {
 			} else {
 				Vec::new()
 			};
-			let from = page.from_after(HEAD + extra.len() as u64);
+			let from = page.ask_from(HEAD + extra.len() as u64);
 			let rows = self.room(bit, |room| room.readdir(at, from));
 			let rows = match rows {
 				Ok(rows) => rows,
@@ -1295,7 +1295,7 @@ impl Filesystem for DacruFs {
 			// ([`shadow_root_name`]). One tree lock answers the page and every
 			// shadowed name in it — and no world lock at all, which is what
 			// retires the mount's one nested pair.
-			let from = page.from_after(HEAD + doors.len() as u64);
+			let from = page.ask_from(HEAD + doors.len() as u64);
 			let rows = self.room(Bit::Tree, |room| {
 				room
 					.readdir(canon::TREE_ROOT_INO, from)
@@ -1328,7 +1328,7 @@ impl Filesystem for DacruFs {
 		// parent, and the kernel resolves `..` itself on real path walks
 		// anyway. The door's own `..` is the mount root.
 		let up = if at == ROOT_INO { ROOT_INO } else { CHUNKS_INO };
-		let from = page.from_after(HEAD).max(0) as usize;
+		let from = page.ask_from(HEAD).max(0) as usize;
 		let world = self.world.lock_ok();
 		match world.entries(at) {
 			Some(entries) => {
@@ -1732,7 +1732,7 @@ mod tests {
 				},
 				offset,
 			);
-			let from = page.from_after(HEAD);
+			let from = page.ask_from(HEAD);
 			asked.push(from);
 			page.head(1, 1);
 			page.skipped(from);
@@ -1777,7 +1777,7 @@ mod tests {
 				},
 				offset,
 			);
-			let from = page.from_after(HEAD);
+			let from = page.ask_from(HEAD);
 			page.head(1, 1);
 			page.skipped(from);
 			page.page(all.iter().skip(from.max(0) as usize).cloned());
@@ -1804,7 +1804,7 @@ mod tests {
 				},
 				offset,
 			);
-			let from = page.from_after(HEAD + doors);
+			let from = page.ask_from(HEAD + doors);
 			page.head(1, 1);
 			let mut full = false;
 			for door in 0..doors {

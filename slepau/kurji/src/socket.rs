@@ -175,11 +175,8 @@ impl ViewPages {
 			return;
 		};
 		let mut moved = false;
-		loop {
-			match pings.try_recv() {
-				Ok(_) | Err(TryRecvError::Lagged(_)) => moved = true,
-				Err(TryRecvError::Empty | TryRecvError::Closed) => break,
-			}
+		while let Ok(_) | Err(TryRecvError::Lagged(_)) = pings.try_recv() {
+			moved = true;
 		}
 		if moved {
 			self.views.clear();

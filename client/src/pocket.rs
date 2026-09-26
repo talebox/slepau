@@ -5,9 +5,9 @@
 //! moving and handed over wherever it lands:
 //!
 //! - **registers** (D5): the record, the newest signed head per
-//!   dataset, auth's signed revocation watermark. All signed + monotonic
-//!   + high-watered, so a stale or malicious carrier can *delay* them,
-//!   never rewind them — the verification lives at the receiving node
+//!   dataset, auth's signed revocation watermark. All signed + monotonic +
+//!   high-watered, so a stale or malicious carrier can *delay* them, never
+//!   rewind them — the verification lives at the receiving node
 //!   (`common::gossip`), never here.
 //! - **mint-requests and envelopes** (D7): signed asks and sealed
 //!   answers. A pocket holds ciphertext it cannot spend.

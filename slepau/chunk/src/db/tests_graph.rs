@@ -76,7 +76,7 @@ fn a_writer_relinking_under_a_listing_never_panics() {
 		thread::spawn(move || {
 			let mut n = 0u32;
 			while !stop.load(Ordering::Relaxed) {
-				let target = if n % 2 == 0 { id_p } else { id_q };
+				let target = if n.is_multiple_of(2) { id_p } else { id_q };
 				n += 1;
 				db.wlock()
 					.set_chunk(

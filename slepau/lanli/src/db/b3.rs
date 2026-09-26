@@ -72,7 +72,7 @@ impl B3 {
 		if hex.len() != HEX_LEN {
 			return Err(refusal(hex));
 		}
-		for (byte, pair) in raw.iter_mut().zip(hex.as_bytes().chunks_exact(2)) {
+		for (byte, pair) in raw.iter_mut().zip(hex.as_bytes().as_chunks::<2>().0) {
 			let (Some(hi), Some(lo)) = (nibble(pair[0]), nibble(pair[1])) else {
 				return Err(refusal(hex));
 			};

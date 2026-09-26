@@ -508,9 +508,9 @@ async fn pump(
 		if w.loss > 0.0 && rng.chance(w.loss) {
 			wait += 200 + 2 * w.latency_ms;
 		}
-		if w.rate_kbps > 0 {
-			// serialization time at the cap, in ms
-			wait += n * 8 / w.rate_kbps;
+		// serialization time at the cap, in ms
+		if let Some(ms) = (n * 8).checked_div(w.rate_kbps) {
+			wait += ms;
 		}
 		if nap(wait, &mut die_rx).await {
 			return;

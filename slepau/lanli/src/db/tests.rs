@@ -768,7 +768,6 @@ fn dir_of(files: &[&B3], subdirs: u64) -> DirInfo {
 		// group, so the count rides along
 		total_files: files.len() as u64,
 		subdirs,
-		..Default::default()
 	}
 }
 

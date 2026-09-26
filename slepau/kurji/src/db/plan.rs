@@ -604,9 +604,11 @@ fn build(meta: &FileMeta, mut v: Version) -> Plan {
 	}
 	match kind {
 		SourceKind::Raster => {
-			if v._type.is_some() && !targets_image {
+			if let Some(wanted) = &v._type
+				&& !targets_image
+			{
 				return Plan::Invalid(
-					format!("Can't turn '{}' into '{}'.", meta._type, v._type.unwrap()).into(),
+					format!("Can't turn '{}' into '{}'.", meta._type, wanted).into(),
 				);
 			}
 			// A raster keeps its own format when the request doesn't name one

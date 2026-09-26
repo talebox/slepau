@@ -166,7 +166,7 @@ impl From<(&Graph, &Arc<DBChunk>, &str, ViewType)> for ChunkView {
 
 					access: db_chunk
 						.highest_access(user)
-						.and_then(|a| if a == Access::Owner { None } else { Some(a) }),
+						.filter(|a| a != &Access::Owner),
 					value_hash: None,
 					conflict_of,
 					staged: false,
@@ -194,7 +194,7 @@ impl From<(&Graph, &Arc<DBChunk>, &str, ViewType)> for ChunkView {
 
 					access: db_chunk
 						.highest_access(user)
-						.and_then(|a| if a == Access::Owner { None } else { Some(a) }),
+						.filter(|a| a != &Access::Owner),
 					conflict_of,
 					..Default::default()
 				},

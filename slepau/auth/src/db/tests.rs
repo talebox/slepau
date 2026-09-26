@@ -482,7 +482,7 @@ fn deletion_revokes_and_the_name_is_not_reusable() {
 	crate::revoke::publish(Default::default());
 
 	db.del_user("john12", "grandma").unwrap();
-	assert!(db.users.get("grandma").is_none());
+	assert!(!db.users.contains_key("grandma"));
 	assert!(
 		db.revocations().get("grandma").copied().unwrap_or(0) > 0,
 		"the watermark outlives the record — deletion used to *remove* it"
@@ -686,7 +686,6 @@ fn redeeming_the_same_secret_and_key_twice_books_one_join() {
 			node_pk: pk.clone(),
 			at: vec!["https://first.example:4000".into()],
 			household: "east".into(),
-			..Default::default()
 		})
 		.unwrap();
 	let second = db
@@ -695,7 +694,6 @@ fn redeeming_the_same_secret_and_key_twice_books_one_join() {
 			node_pk: pk.clone(),
 			at: vec!["https://moved.example:4000".into()],
 			household: "east".into(),
-			..Default::default()
 		})
 		.expect("the same box re-claiming is idempotent");
 

@@ -151,13 +151,14 @@ impl Graph {
 		// links stay exactly as they are, cut ones included, and nothing is
 		// walked
 		let relink = old.is_none() || self.names.get(&id) != Some(&named);
-		if relink && old.is_some() {
-			if let Some(hit) = self.loops_from(&named, id) {
-				warn!("Refused a save of {id}: linking it under {hit} loops back to it.");
-				return Err(DbError::Custom(format!(
-					"{hit} is already below this note — linking under it makes a loop."
-				)));
-			}
+		if relink
+			&& old.is_some()
+			&& let Some(hit) = self.loops_from(&named, id)
+		{
+			warn!("Refused a save of {id}: linking it under {hit} loops back to it.");
+			return Err(DbError::Custom(format!(
+				"{hit} is already below this note — linking under it makes a loop."
+			)));
 		}
 
 		let stored = Arc::new(chunk);
@@ -405,11 +406,11 @@ impl Graph {
 		let mut stack = vec![id];
 		while let Some(id) = stack.pop() {
 			for child_id in self.children.get(&id).into_iter().flatten() {
-				if let Some(child) = self.visible(*child_id, Some(ua)) {
-					if seen.insert(*child_id) {
-						newest = newest.max(child.chunk().modified);
-						stack.push(*child_id);
-					}
+				if let Some(child) = self.visible(*child_id, Some(ua))
+					&& seen.insert(*child_id)
+				{
+					newest = newest.max(child.chunk().modified);
+					stack.push(*child_id);
 				}
 			}
 		}

@@ -164,14 +164,14 @@ fn pickup(
 	// note becomes two.
 	let has: HashSet<&Held> = offer.held.iter().collect();
 	let want = journal
-		.held_for(user, &may_read)
+		.held_for(user, may_read)
 		.into_iter()
 		.filter(|held| !has.contains(held))
 		.take(UNION_MAX)
 		.collect::<Vec<_>>();
 	// `cargo_for` re-asks the rule rather than trusting the list it handed
 	// out: an asker that names an op it was never offered gets nothing back.
-	let entries = journal.cargo_for(user, &want, &may_read);
+	let entries = journal.cargo_for(user, &want, may_read);
 	if !entries.is_empty() {
 		info!(
 			"[union] Handed {user} {} write(s) for '{dataset}'.",

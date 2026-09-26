@@ -2172,9 +2172,10 @@ impl DB {
 		}
 		self.set_public_mem(service, next.clone());
 		if self.spine.is_some() {
-			let mut rows = Rows::default();
-			rows.public_put =
-				Some(serde_json::to_vec(&self.public_sources).unwrap_or_default());
+			let rows = Rows {
+				public_put: Some(serde_json::to_vec(&self.public_sources).unwrap_or_default()),
+				..Default::default()
+			};
 			self.spine_commit(
 				rows,
 				vec![Op::PublicSet {
@@ -5261,8 +5262,10 @@ mod test {
 		media.meta._type = "video/mp4".into();
 		// A transient ffprobe failure records an empty probe
 		media.meta.probe = Some(Box::new(Probe::default()));
-		let mut failed = VersionInfo::default();
-		failed.error = Some("disk full".into());
+		let failed = VersionInfo {
+			error: Some("disk full".into()),
+			..Default::default()
+		};
 		media
 			.versions
 			.insert(VersionString::from("max=100x100"), failed);
@@ -5277,16 +5280,14 @@ mod test {
 			"contradictory probe is forgotten"
 		);
 		assert!(
-			media
+			!media
 				.versions
-				.get(&VersionString::from("max=100x100"))
-				.is_none()
+				.contains_key(&VersionString::from("max=100x100"))
 		);
 		assert!(
 			media
 				.versions
-				.get(&VersionString::from("max=200x200"))
-				.is_some()
+				.contains_key(&VersionString::from("max=200x200"))
 		);
 
 		// An svg sniffed as Vector while its mime says text/plain isn't a

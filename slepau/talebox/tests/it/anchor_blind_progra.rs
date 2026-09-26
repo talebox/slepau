@@ -209,10 +209,7 @@ fn req_bytes(
 fn dechunk(body: &[u8]) -> Vec<u8> {
 	let mut out = Vec::new();
 	let mut rest = body;
-	loop {
-		let Some(nl) = rest.windows(2).position(|w| w == b"\r\n") else {
-			break;
-		};
+	while let Some(nl) = rest.windows(2).position(|w| w == b"\r\n") {
 		let size = usize::from_str_radix(
 			String::from_utf8_lossy(&rest[..nl])
 				.trim()

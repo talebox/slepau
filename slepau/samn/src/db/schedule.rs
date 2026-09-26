@@ -352,7 +352,7 @@ mod tests {
 	fn test_time_parsing() {
 		assert_eq!(EventTime::new_hr_min(12, 20), "12:20".parse().unwrap());
 		assert_eq!(EventTime::new_hr_min(12, 20), "0:20pm".parse().unwrap());
-		assert_eq!(EventTime::new_hr_min(22, 01), "10:01pm".parse().unwrap());
+		assert_eq!(EventTime::new_hr_min(22, 1), "10:01pm".parse().unwrap());
 	}
 	#[test]
 	fn test_schedule_parser() {
@@ -434,9 +434,11 @@ mod tests {
 
 		// …and a boot restates the file from the register it read back.
 		db.set_schedule("at 8pm for sonoh_giguk set light on".into());
-		let mut db = DB::default();
-		db.schedule_raw = raw.into();
-		db.schedule = raw.into();
+		let mut db = DB {
+			schedule_raw: raw.into(),
+			schedule: raw.into(),
+			..Default::default()
+		};
 		db.restate_schedule(path.clone());
 		assert_eq!(fs::read_to_string(&path).unwrap(), raw);
 		assert_eq!(db.schedule.events.len(), 1);

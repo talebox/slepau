@@ -511,8 +511,8 @@ fn lines(value: &str) -> Vec<Line> {
 	let bytes = value.as_bytes();
 	let mut out = Vec::new();
 	let mut start = 0;
-	for at in 0..bytes.len() {
-		if bytes[at] == b'\n' {
+	for (at, byte) in bytes.iter().enumerate() {
+		if *byte == b'\n' {
 			out.push(line(value, start, at, at + 1));
 			start = at + 1;
 		}

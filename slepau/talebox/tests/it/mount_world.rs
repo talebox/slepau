@@ -362,7 +362,7 @@ fn a_note_born_here_lands_on_the_node_and_the_ack_clears_it() {
 	// given.
 	assert_eq!(
 		mount.ids(),
-		[id.clone()],
+		std::slice::from_ref(&id),
 		"the mount let go of the note it made: {:?}",
 		mount.names()
 	);

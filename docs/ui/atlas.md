@@ -209,6 +209,7 @@ Routes:
 - `BASE/atoms` → AtomsPlay
 - `BASE/fed` → FedPlay
 - `BASE/marks` → Marks
+- `BASE/pieces` → Pieces
 - `BASE/strips` → Strips
 - `BASE` → Door
 
@@ -217,6 +218,15 @@ Always on (root + everything every screen drags in):
 
 **Hue** — `BASE/hue`
 - Hue.svelte — links: `#top`
+
+**Pieces** — `BASE/pieces`
+- store.js — socket: `views/conflicts` · http: `DELETE /chunk/chunks`, `POST /chunk/search`, `GET /auth/user/{user}/photo`
+- snapshot.js — http: `GET /kurji/facts/mine`, `GET /kurji/ingest/runs`, `GET /lanli/marks`, `GET /kurji/facts/places`, `POST /lanli/members`
+- store.js — http: `DELETE /kurji/kurji/{id}`, `PATCH /kurji/kurji/{id}`, `GET /kurji/kurji/{id}/refs`, `POST /kurji/refs`, `GET /kurji/kurji/{id}/spots`, `GET /lanli/search`
+- views.js — http: `GET /kurji/views`, `GET /kurji/views/{id}`, `POST /kurji/views`, `PATCH /kurji/views/{id}`, `DELETE /kurji/views/{id}`, `POST /kurji/views/{id}/fence`, `GET /kurji/views/{id}/edge`, `GET /lanli/vocabulary`, `GET /lanli/devices`
+- @stores/media.ts — http: `POST /kurji/kurji`
+- @stores/socket.ts — socket: `user` · http: `GET /auth/user`
+- @utils/utils.js — http: `GET /auth/logout`
 
 **Strips** — `BASE/strips`
 - Strips.svelte — links: `/play`

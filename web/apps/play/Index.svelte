@@ -24,6 +24,7 @@
 	import Hue from "./Hue.svelte";
 	import FedPlay from "./FedPlay.svelte";
 	import Marks from "./Marks.svelte";
+	import Pieces from "./Pieces.svelte";
 	import Strips from "./Strips.svelte";
 	import Door from "./Door.svelte";
 
@@ -33,6 +34,7 @@
 		["atoms", "Atoms", "The islands' motion — thresholds, the identity animation."],
 		["fed", "Fed", "The family map — the doc on knobs, and the morph by hand."],
 		["marks", "Marks", "The no-photo face — four marks, a wheel of hues, one hash."],
+		["pieces", "Pieces", "The workbench — any piece of talebox, one section each, out to be fiddled with."],
 		["strips", "Strips", "The view builder as filter strips — hover is a lens, touch commits."],
 	];
 
@@ -61,6 +63,7 @@
 	<Route path="atoms" component={AtomsPlay} />
 	<Route path="fed" component={FedPlay} />
 	<Route path="marks" component={Marks} />
+	<Route path="pieces" component={Pieces} />
 	<Route path="strips" component={Strips} />
 	<Route component={Door} {rooms} />
 </Router>

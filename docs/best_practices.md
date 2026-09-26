@@ -89,7 +89,7 @@ is listed with an owner and a count that only falls.
   `router(deps) -> Router` so the real layer stack is oneshot-testable
   in-crate (chunk's `serve.rs` is the model, tavla's `AppState` the
   template). A missing layer must be a compile error, not a runtime 500.
-- `Extension` is for per-request values only (`UserClaims`, `ForUser`).
+- `Extension` is for per-request values only (`UserClaims`).
 - **No new process-global singletons.** A handle belongs in state or in a
   parameter; the plane global (`Plane::current`) is being retired (N1 —
   `docs/ram.md` owns its count). A global tests cannot install ships untested.

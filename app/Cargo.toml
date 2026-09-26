@@ -74,12 +74,15 @@ tauri-plugin-fs = "2"
 notify-rust = "4"
 
 [profile.release]
-# Matches the root workspace: thin LTO, no DWARF in the shipped binary —
-# frames keep their names, they just lose file:line.
+# Thin LTO and no DWARF match the root workspace; the root's 2026-09-25
+# `strip = "symbols"` is not followed yet — the app keeps its symbol table,
+# so frames keep their names and lose only file:line.
 lto = "thin"
 debug = 0
 strip = "debuginfo"
 
-# Matches the root workspace.
+# Not the root workspace's dev profile (`debug = 0` + `strip = "debuginfo"`
+# since 2026-09-25): the app keeps line tables until the owner decides
+# whether it follows.
 [profile.dev]
 debug = "line-tables-only"

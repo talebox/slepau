@@ -17,9 +17,9 @@
 //! in a loop, which is the correct behavior and a useless test.
 //!
 //! `<dir>/talebox` is a **symlink** to the binary under test, so a
-//! promote/rollback rename moves a symlink instead of copying a
-//! quarter-gigabyte debug build. `rename` and `is_file()` behave
-//! identically either way, which is all the supervisor touches.
+//! promote/rollback rename moves a symlink instead of copying a ~160 MB
+//! debug build. `rename` and `is_file()` behave identically either way,
+//! which is all the supervisor touches.
 
 use std::{
 	fs,
@@ -102,9 +102,10 @@ fn node_command(dir: &Path, ports: &Ports) -> Command {
 ///
 /// The promote tests crash the node on purpose (`POOL_FLIP_CRASH_AFTER`)
 /// and this box is `ulimit -c unlimited` with systemd-coredump: dumping the
-/// 276 MB debug binary's core takes ~25 s, which `wait_for_exit` then spent
-/// waiting for a process that had already died. A crash the test asked for
-/// is not a crash anyone post-mortems.
+/// debug binary's core took ~25 s when the link was 276 MB (158 MB under
+/// the current dev profile), which `wait_for_exit` then spent waiting for a
+/// process that had already died. A crash the test asked for is not a crash
+/// anyone post-mortems.
 fn no_core_dumps(cmd: &mut Command) {
 	use std::os::unix::process::CommandExt;
 	// SAFETY: pre_exec runs between fork and exec, so only async-signal-safe

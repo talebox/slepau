@@ -1277,3 +1277,23 @@ check`. Red first, both sides: the client's new cells failed on the unpatched
 modules (no `THUMB_BUDGET_MS`/`FLOW_STEP` — the exports the tests name), and
 the two Rust cells failed with `left: 200, right: 202` — the held connection
 the entry above describes.
+
+## The load-flaky tail (2026-09-25)
+
+`docs/timeline.md` §2 names the tail; the 2026-09-25 runs on `0be192d3`
+added two cells, each green alone and red only beside the suite:
+
+- `slepau/talebox/tests/it/lanli.rs::the_attic_reads_organized_without_a_byte_fetched`
+  — red at its own 120 s settle (`SETTLE`) under the suite's load, green
+  alone; #269's measurement.
+- `slepau/samn/src/socket.rs::socket::tests::views_nodes_single` — the cell
+  seeds one limb for node 16 through the test-log DB
+  (`common::test_env::log_db`) and reads the node view straight back.
+  `slepau/samn/src/views.rs`'s `node_previews` dropoff keeps a lone record
+  with certainty only while the read lands in the seed's own wall-clock
+  second; one second on, it survives with ~1 % luck. Green alone; under
+  the suite's load the seed/read gap is usually past that second, and it
+  reads red — #289's and #287's runs.
+
+Neither is classified further: both were measured red under load and green
+alone.

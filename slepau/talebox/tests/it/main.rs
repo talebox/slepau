@@ -11,8 +11,9 @@
 //!   one binary, so the only way to overlap `join_ceremony` with `recovery`
 //!   is to make them modules of the same one.
 //! - **thirteen links.** Each binary linked the whole dependency tree with
-//!   `debug = true` (~400 MB apiece), and eight of them each recompiled the
-//!   `node` harness. Now: one link, one harness.
+//!   full debug info (~400 MB apiece then; ~160 MB under the current
+//!   `debug = 0` + `strip = "debuginfo"` profile), and eight of them each
+//!   recompiled the `node` harness. Now: one link, one harness.
 //!
 //! So the files are modules, `mod node;`/`mod tmp;` is declared once here
 //! instead of per file, and libtest names become `revocation::…` — which is

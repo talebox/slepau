@@ -31,8 +31,10 @@ depends=(
 optdepends=(
 	'fuse3: dacru — your notes mounted as plain files'
 )
-# The release profile keeps full debug info on purpose (root Cargo.toml);
-# !debug so makepkg doesn't try to split a -debug package out of it.
+# The app's release profile keeps its symbol table on purpose (app/Cargo.toml,
+# `strip = "debuginfo"` — the root's `strip = "symbols"` is not followed here
+# yet) and `debug = 0` leaves no DWARF to split: !strip so makepkg takes no
+# symbol table, !debug so it makes no -debug package.
 options=('!strip' '!debug')
 source=('talebox-app' 'talebox.desktop' 'talebox-autostart.desktop' 'talebox-app.png' 'dacru' 'dacru.service')
 # Local files staged by scripts/release.nu in the same breath — the release

@@ -82,6 +82,18 @@ export def "agent check" [package?: string, --warnings] {
 	}
 }
 
+# The features a package's suite needs that the manifest default does not
+# carry. samn's whole lib — and every one of its tests — sits behind `radio`
+# (`slepau/samn/Cargo.toml`): a bare `cargo nextest run -p samn` compiles an
+# empty crate, runs 0 tests and exits 0, a green lane over nothing, which is
+# worse than no lane at all. Same spelling as `dev up`'s `samn/radio`.
+def test_features [package: string]: nothing -> list<string> {
+	match $package {
+		"samn" => [--features radio]
+		_ => []
+	}
+}
+
 # `cargo nextest` — the workspace, or one package, or one module of it:
 # `agent test`, `agent test common`, `agent test talebox first_boot::`.
 # One process per test (docs/testing.md): a suite cannot share a process's
@@ -97,27 +109,34 @@ export def "agent test" [package?: string, filter?: string, --warnings] {
 	agent_env
 	require_nextest
 	let pkg = if ($package | is-empty) { ["--workspace"] } else { ["-p" $package] }
+	let feats = if ($package | is-empty) { [] } else { test_features $package }
 	let wanted = if ($filter | is-empty) { [] } else { [$filter] }
 	let scope = if ($package | is-empty) { "workspace" } else if ($filter | is-empty) { $package } else { $"($package) ($filter)" }
+	if ($package | is-empty) {
+		# A workspace run carries one feature set, so a package's gated suite
+		# is outside it — say so rather than let `test OK (workspace)` read
+		# as "everything ran". Samn's is the one such suite in the tree.
+		print "note: samn's suite is behind `radio` — a workspace run skips it; `agent test samn` carries the flag"
+	}
 	if $warnings {
-		let build = (do { cargo test ...$pkg --no-run } out+err>| complete)
+		let build = (do { cargo test ...$pkg ...$feats --no-run } out+err>| complete)
 		if ($build.stdout | is-not-empty) { print --no-newline $build.stdout }
 		if $build.exit_code != 0 { exit $build.exit_code }
-		let run = (do { cargo nextest run ...$pkg --no-fail-fast ...$wanted } out+err>| complete)
+		let run = (do { cargo nextest run ...$pkg ...$feats --no-fail-fast ...$wanted } out+err>| complete)
 		if ($run.stdout | is-not-empty) { print --no-newline $run.stdout }
 		if $run.exit_code != 0 { exit $run.exit_code }
-		doctests $pkg $wanted
+		doctests $pkg $wanted $feats
 		print $"test OK \(($scope)\)"
 	} else {
 		# Compile first, through the JSON filter: nextest's own build output
 		# is cargo's prose, and a compile error should read like one.
-		cargo_errors [test ...$pkg --no-run --quiet --message-format json]
+		cargo_errors [test ...$pkg ...$feats --no-run --quiet --message-format json]
 		# One line before the long, captured run: a nextest pass prints
 		# nothing until it ends, and silence over a real suite reads as a
 		# wedge.
 		print $"testing ($scope)…"
-		quiet_run { cargo nextest run ...$pkg --no-fail-fast ...$wanted }
-		doctests $pkg $wanted
+		quiet_run { cargo nextest run ...$pkg ...$feats --no-fail-fast ...$wanted }
+		doctests $pkg $wanted $feats
 		print $"test OK \(($scope)\)"
 	}
 }
@@ -142,9 +161,9 @@ def quiet_run [run: closure] {
 # for a package with no library target (`lasna` is a bare binary): cargo
 # refuses the whole command there rather than answering zero doctests, which
 # is not a red test.
-def doctests [pkg: list<string>, wanted: list<string>] {
+def doctests [pkg: list<string>, wanted: list<string>, feats: list<string>] {
 	if ($wanted | is-not-empty) { return }
-	let r = (do { cargo test ...$pkg --doc --quiet } out+err>| complete)
+	let r = (do { cargo test ...$pkg ...$feats --doc --quiet } out+err>| complete)
 	if $r.exit_code == 0 { return }
 	let why = (($r | get -o stdout | default "") + ($r | get -o stderr | default ""))
 	if ($why | str contains "no library targets found") { return }

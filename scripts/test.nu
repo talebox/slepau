@@ -84,25 +84,30 @@ def node_tests [
 
 # `cargo nextest run -p <package>`, then the doctests nextest deliberately
 # doesn't run. One process per test, a hang killed and named on
-# `.config/nextest.toml`'s clock (docs/testing.md).
-export def "test unit" [package: string] {
+# `.config/nextest.toml`'s clock (docs/testing.md). `--features` names a
+# suite the manifest default does not carry (`test unit tavla --features
+# web-search`); `samn` carries its own below, because without `radio` the
+# lane would report success over zero tests (slepau/samn/Cargo.toml).
+export def "test unit" [package: string, --features: string = ""] {
 	load_env_dev
 	no_incremental
 	require_nextest
 
-	run_unit [-p $package] []
+	let feats = if ($features | is-empty) and $package == "samn" { "radio" } else { $features }
+	run_unit [-p $package] [] $feats
 }
 
 # The one shape the unit command runs in: nextest first, its transcript kept
 # (a dev typed this), doctests after — only when no filter was given, since
 # a doctest carries no module path for one to match.
-def run_unit [pkg: list<string>, wanted: list<string>] {
+def run_unit [pkg: list<string>, wanted: list<string>, features: string] {
 	cap_tokio_workers
-	let run = (do { cargo nextest run ...$pkg --no-fail-fast ...$wanted } out+err>| complete)
+	let feats = if ($features | is-empty) { [] } else { [--features $features] }
+	let run = (do { cargo nextest run ...$pkg ...$feats --no-fail-fast ...$wanted } out+err>| complete)
 	if ($run.stdout | is-not-empty) { print --no-newline $run.stdout }
 	if $run.exit_code != 0 { exit $run.exit_code }
 	if ($wanted | is-empty) {
-		let docs = (do { cargo test ...$pkg --doc --quiet ...$wanted } out+err>| complete)
+		let docs = (do { cargo test ...$pkg ...$feats --doc --quiet ...$wanted } out+err>| complete)
 		if ($docs.stdout | is-not-empty) { print --no-newline $docs.stdout }
 		if $docs.exit_code != 0 { exit $docs.exit_code }
 	}

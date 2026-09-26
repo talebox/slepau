@@ -305,14 +305,13 @@ fn old_user_claims_still_deserialize() {
 #[tokio::test]
 async fn revoked_before_the_watermark_stops_authenticating() {
 	let _guard = test_env::revoked_guard();
-	let path = revoke::REVOKED_PATH.as_str();
 
 	let old = mint_aged("grandma", 60 * 60);
 	let fresh = mint("grandma", "talebox", 60 * 60);
 	assert_eq!(resolve(Some(&old)).await.user, "grandma");
 
 	// Watermark lands between the two.
-	std::fs::write(path, json!({ "grandma": get_secs() - 60 }).to_string()).unwrap();
+	seed_revoked(json!({ "grandma": get_secs() - 60 }));
 	revoke::refresh();
 
 	assert_eq!(
@@ -346,7 +345,6 @@ async fn revoked_before_the_watermark_stops_authenticating() {
 #[tokio::test]
 async fn a_live_connections_own_check_is_the_one_the_door_uses() {
 	let _guard = test_env::revoked_guard();
-	let path = revoke::REVOKED_PATH.as_str();
 	revoke::publish(Default::default());
 
 	let old = resolve(Some(&mint_aged("grandma", 60 * 60))).await;
@@ -361,7 +359,7 @@ async fn a_live_connections_own_check_is_the_one_the_door_uses() {
 
 	// The closure is a live question, not a snapshot: these were built before
 	// the watermark existed, and they have to notice it.
-	std::fs::write(path, json!({ "grandma": get_secs() - 60 }).to_string()).unwrap();
+	seed_revoked(json!({ "grandma": get_secs() - 60 }));
 	revoke::refresh();
 
 	assert!(!old(), "a revoked member's socket has to close");
@@ -441,10 +439,9 @@ async fn a_token_the_box_cant_read_is_a_401_not_a_panic() {
 #[tokio::test]
 async fn a_revoked_token_is_public_before_its_shape_is_read() {
 	let _guard = test_env::revoked_guard();
-	let path = revoke::REVOKED_PATH.as_str();
 	let bad = mint_shaped("grandma", get_secs() - 60 * 60, &[("photo", json!(5))]);
 
-	std::fs::write(path, json!({ "grandma": get_secs() - 60 }).to_string()).unwrap();
+	seed_revoked(json!({ "grandma": get_secs() - 60 }));
 	revoke::refresh();
 	assert_eq!(
 		resolve(Some(&bad)).await.user,
@@ -467,6 +464,18 @@ fn revoked_on_disk() -> std::collections::BTreeMap<String, u64> { on_disk().tabl
 fn on_disk() -> common::gossip::Revoked {
 	common::gossip::Revoked::read(std::path::Path::new(revoke::REVOKED_PATH.as_str()))
 		.unwrap()
+}
+
+/// Seeds `revoked.json` in **today's shape** — the register's counter beside
+/// the table. The pre-counter bare table is not read (the compatibility
+/// rule, `docs/timeline.md`), so a seed that means "this table is in force"
+/// has to spell the counter.
+fn seed_revoked(table: serde_json::Value) {
+	std::fs::write(
+		revoke::REVOKED_PATH.as_str(),
+		json!({ "counter": get_secs(), "table": table }).to_string(),
+	)
+	.unwrap();
 }
 
 /// **Every write that changes the table is a new register**, whatever the
@@ -523,12 +532,11 @@ impl Drop for Tidy {
 #[tokio::test]
 async fn a_watermark_only_gossip_delivered_survives_a_boot_republish() {
 	let _guard = test_env::revoked_guard();
-	let path = revoke::REVOKED_PATH.as_str();
 	let mark = get_secs() - 60;
 	let old = mint_aged("grandma", 60 * 60);
 
 	// What gossip leaves behind: the same map, written by another process.
-	std::fs::write(path, json!({ "grandma": mark }).to_string()).unwrap();
+	seed_revoked(json!({ "grandma": mark }));
 	revoke::refresh();
 	assert_eq!(resolve(Some(&old)).await.user, "public");
 
@@ -562,10 +570,9 @@ async fn a_watermark_only_gossip_delivered_survives_a_boot_republish() {
 #[tokio::test]
 async fn a_boots_own_newer_watermark_still_wins_the_max() {
 	let _guard = test_env::revoked_guard();
-	let path = revoke::REVOKED_PATH.as_str();
 	let now = get_secs();
 
-	std::fs::write(path, json!({ "grandma": now - 600 }).to_string()).unwrap();
+	seed_revoked(json!({ "grandma": now - 600 }));
 	revoke::merge([("grandma".to_owned(), now - 60)].into());
 	assert_eq!(
 		revoked_on_disk().get("grandma"),
@@ -735,7 +742,11 @@ async fn a_file_that_comes_back_readable_under_the_same_mtime_is_read_again() {
 	// Readable again, under the very same mtime: nobody is revoked now.
 	std::fs::remove_dir(path).unwrap();
 	let tmp = format!("{path}.swap");
-	std::fs::write(&tmp, "{}").unwrap();
+	std::fs::write(
+		&tmp,
+		json!({ "counter": get_secs(), "table": {} }).to_string(),
+	)
+	.unwrap();
 	std::fs::File::options()
 		.write(true)
 		.open(&tmp)

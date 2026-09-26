@@ -821,8 +821,9 @@ mod tests {
 	}
 
 	/// A watermark an older pen signed named the register `secs`. That shape
-	/// is not read (the compatibility rule, `docs/timeline.md`): the bytes do
-	/// not parse, so nothing folds from them.
+	/// is not read (the compatibility rule, `docs/timeline.md`): the field is
+	/// unknown, the counter defaults to zero, and the signature — which
+	/// covers the number — no longer verifies.
 	#[test]
 	fn a_watermark_under_the_old_field_name_is_not_read() {
 		let pen = key(1);
@@ -831,9 +832,11 @@ mod tests {
 			.unwrap()
 			.replace("\"counter\"", "\"secs\"");
 		assert!(old.contains("\"secs\""), "{old}");
+		let parsed: SignedWatermark = serde_json::from_str(&old).unwrap();
+		assert_eq!(parsed.counter, 0, "the old field name is not the counter");
 		assert!(
-			serde_json::from_str::<SignedWatermark>(&old).is_err(),
-			"the old field name does not parse"
+			!parsed.verified_by(&pen.verifying_key().to_bytes()),
+			"and the signature does not cover a zero counter"
 		);
 	}
 

@@ -32,7 +32,7 @@ pub enum SortType {
 	Size,
 }
 
-/// The counter's kind facets (docs/ui/interiors.md, "media — the
+/// The counter's kind facets (`docs/ui/plan.md` §Interiors, "media — the
 /// warehouse") — **eight since 2026-09-08** (`docs/kurji.md`, item 4).
 /// Text, archive and code used to collapse into "other files", which on
 /// any machine with a checkout on it is the biggest, blindest pile in the

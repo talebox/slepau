@@ -561,7 +561,7 @@ impl DB {
 	/// word by the same rule, and there is only one rule.
 	///
 	/// **The author's own, because a group is owned by any member's
-	/// owner** (Ruling 3 / S2, `docs/lanli_smuni_hardening.md`): a shared
+	/// owner** (Ruling 3 / S2, `docs/lanli.md` §Corrections): a shared
 	/// machine's directory holds housemates' files, and a word aimed at
 	/// the pile otherwise put anna's label — and her shelf, and her
 	/// event — on bob's photos, which he never asked her about.

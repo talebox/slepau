@@ -3,7 +3,7 @@
 //!
 //! One table, one baker: `common/build.rs` and `dacru/build.rs` used to read
 //! the same file for two hand-written twins that had to agree byte for byte
-//! (`docs/notes.md`, "One grammar, Rust twice, and nothing in JS" — the
+//! (`docs/notes.md` §"One grammar, Rust once, and nothing in JS" — the
 //! twice is once). `common` still bakes the whole table, because its `utils`
 //! compiles `USERNAME`, `PASSWORD` and the rest; Parcel inlines the same rows
 //! for the web. This crate bakes the three its own code reaches, so the

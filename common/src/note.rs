@@ -5,7 +5,7 @@
 //! one grammar (`config/regex.toml`, which all three baked) and one corpus
 //! holding them together (`config/note_vectors.json`). The extraction left
 //! one implementation and three consumers (`docs/notes.md` §"One grammar,
-//! Rust twice, and nothing in JS" — the twice is once).
+//! Rust once, and nothing in JS").
 //!
 //! Every `common::note::…` path still resolves — chunk's write path, its
 //! graph, its conflict copy, its tidier and the tests all name this one —

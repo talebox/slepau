@@ -175,8 +175,8 @@ pub fn remint(resource: &str, value: &str) -> Option<(String, String)> {
 ///
 /// The splice itself is [`notci::note::set_claim`] now: the note's text is
 /// one implementation shared by the services, the mount and this crate
-/// (`docs/notes.md` §"One grammar, Rust twice, and nothing in JS" — the
-/// twice is once). It used to be spelled out here because this was the one
+/// (`docs/notes.md` §"One grammar, Rust once, and nothing in JS"). It used
+/// to be spelled out here because this was the one
 /// crate that could not reach `common`: `common` depends on *these* wire
 /// types, so a re-mint could only use its `note` by going in a circle —
 /// and this crate's grain is a client that builds for Android.

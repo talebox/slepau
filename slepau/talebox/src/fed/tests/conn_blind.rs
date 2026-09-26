@@ -375,7 +375,7 @@ async fn a_restored_owner_still_refuses_the_replay() {
 /// machine merges your words — an edit made against a version the world
 /// moved past comes back as a *named copy*, the original keeps the words
 /// that won, and nothing is silently lost. (promises.toml n=6;
-/// docs/offline.md, "What still needs the node": a copy is made at the
+/// docs/offline.md §"What still needs a box": a copy is made at the
 /// owner.)
 #[tokio::test]
 async fn a_stale_base_lands_beside_the_note_never_on_it() {

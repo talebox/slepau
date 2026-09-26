@@ -2435,70 +2435,33 @@ impl DB {
 		self.unread_views.remove(&id);
 	}
 
-	/// The room's own home view — `library` (`docs/kurji.md`, "Where views
-	/// are born, and live"): exactly one per owner, minted on the first
-	/// ask for their views whether or not they already had any, so a box
-	/// that predates the marker gets one too. Its content is the blank
-	/// question — [`Membership::default`], flat, given names, newest
-	/// first, no fence — and it is started **before** the starter set so
-	/// that, on a fresh owner, it is minted first (`created` carries whole
-	/// seconds, so both mints landing in one second tie and
-	/// [`DB::views_of_read`]'s sort leaves those ties in `HashMap` order —
-	/// nothing here pretends to break that tie; a tab row that wants the
-	/// library first pins it itself).
+	/// The views at birth, in **one pass and one list** (`docs/kurji.md`,
+	/// "The starter set"): the room's own **home view** — `library`, the
+	/// blank question, `root: true` — and the two worked examples, `added`
+	/// and `recent`. Called the first time a person touches their views at
+	/// all, the listing *or* a create ([`DB::views_of`], `views_post`): a
+	/// person who already holds a view of their own still meets the home
+	/// view, and nothing else.
 	///
 	/// Idempotence is the contract: a second call, a restart, two callers
 	/// racing on the door's write lock — the check is the mint, and there
-	/// is no state between them.
-	pub fn ensure_home(&mut self, owner: &str) {
-		if self.views.values().any(|v| v.owner == owner && v.root) {
-			return;
-		}
-		let view = View {
-			id: self.new_view_id(),
-			name: HOME_VIEW_NAME.into(),
-			owner: owner.into(),
-			membership: Membership::default(),
-			layout: Layout {
-				shape: Shape::Flat,
-				name: NameScheme::Given,
-			},
-			order: Order::default(),
-			clock: Clock::default(),
-			fence: Fence::default(),
-			edits: 0,
-			created: get_secs(),
-			root: true,
-		};
-		self.persist_view(&view);
-	}
-
-	/// The starter set (`docs/kurji.md`, "The starter set"): two worked
-	/// examples, minted once per person the first time they touch their
-	/// views at all — the listing *or* a create (`views_post` asks first),
-	/// because a person whose first act was building their own view used
-	/// to get none of the worked examples, ever. Nothing else checks for
-	/// their presence — deleting one is exactly as safe as deleting any
-	/// other.
-	///
-	/// The guard asks whether a view is *there*, and the home view counts:
-	/// [`DB::mint_views`] asks the same question **before** it mints the
-	/// home view, which is why a fresh owner still meets the worked
-	/// examples ([`DB::mint_starters`] is that call, without the guard).
-	pub fn ensure_starters(&mut self, owner: &str) {
-		if self.views.values().any(|v| v.owner == owner) {
-			return;
-		}
-		self.mint_starters(owner);
-	}
-
-	/// [`DB::ensure_starters`] without the guard — the two worked
-	/// examples, minted, whatever the owner already holds. Only
-	/// [`DB::mint_views`] calls it, and only after asking its own
-	/// question: *did this person hold a view before the room minted
-	/// them one?*
-	fn mint_starters(&mut self, owner: &str) {
-		for (name, membership, layout) in Self::starter_set() {
+	/// is no state between them. **The person's own views are read before
+	/// anything is minted**, and they have to be: the home view is a view
+	/// the room holds *for* a person, not one they made, so asking after
+	/// the mint would hand every person who deleted the worked examples a
+	/// fresh set on their next ask. The home view is first in the list, so
+	/// on a fresh owner it is minted first (`created` carries whole
+	/// seconds, so the three mints landing in one second tie and
+	/// [`DB::views_of_read`]'s sort leaves those ties in `HashMap` order —
+	/// nothing here pretends to break that tie; a tab row that wants the
+	/// library first pins it itself).
+	pub fn mint_views(&mut self, owner: &str) {
+		let first_touch = !self.views.values().any(|v| v.owner == owner);
+		let home = self.views.values().any(|v| v.owner == owner && v.root);
+		for (name, membership, layout, root) in Self::birth_set() {
+			if (root && home) || (!root && !first_touch) {
+				continue;
+			}
 			let view = View {
 				id: self.new_view_id(),
 				name: name.into(),
@@ -2510,25 +2473,35 @@ impl DB {
 				fence: Fence::default(),
 				edits: 0,
 				created: get_secs(),
-				root: false,
+				root,
 			};
 			self.persist_view(&view);
 		}
 	}
 
-	/// The two worked examples, as they are minted today. **`recent` is a
-	/// rolling window** ([`Window::D30`]) since 2026-09-08, not `now - 30
-	/// days` frozen at mint time: "the last 30 days" is a standing
-	/// question, and a starter that answered it once on the day it was
-	/// made was a snapshot pretending to be one.
+	/// The views a person is born with: the room's own `library`
+	/// (`root`), then the two worked examples. **`recent` is a rolling
+	/// window** ([`Window::D30`]) since 2026-09-08, not `now - 30 days`
+	/// frozen at mint time: "the last 30 days" is a standing question, and
+	/// a view that answered it once on the day it was made was a snapshot
+	/// pretending to be one.
 	///
 	/// **`added` asks `Arrival(Drop) | Counted(true)`** — what its name
 	/// always meant: a record the person dropped in, or one a hand put on
 	/// the counter. The `counted` half is the record's own fact, read by
 	/// the question like any other filter; the fence is not a place a
 	/// promotion gets recorded ([`DB::put_on_the_counter`]).
-	fn starter_set() -> [(&'static str, Membership, Layout); 2] {
+	fn birth_set() -> [(&'static str, Membership, Layout, bool); 3] {
 		[
+			(
+				HOME_VIEW_NAME,
+				Membership::default(),
+				Layout {
+					shape: Shape::Flat,
+					name: NameScheme::Given,
+				},
+				true,
+			),
 			(
 				"added",
 				Membership {
@@ -2539,6 +2512,7 @@ impl DB {
 					shape: Shape::Flat,
 					name: NameScheme::Given,
 				},
+				false,
 			),
 			(
 				"recent",
@@ -2555,6 +2529,7 @@ impl DB {
 					shape: Shape::ByDate,
 					name: NameScheme::Given,
 				},
+				false,
 			),
 		]
 	}
@@ -2563,27 +2538,6 @@ impl DB {
 	pub fn views_of(&mut self, owner: &str) -> Vec<View> {
 		self.mint_views(owner);
 		self.views_of_read(owner).unwrap_or_default()
-	}
-
-	/// The minting half of [`DB::views_of`]: the room's home view for
-	/// every owner, the starter set for a person who holds none — home
-	/// first, so on a fresh owner it is the oldest view, then the
-	/// starters.
-	///
-	/// **The freshness is read before the home view is minted**, and it
-	/// has to be: [`DB::ensure_starters`]'s rule is "a person who already
-	/// holds a view has met the worked examples", and the home view is a
-	/// view the room holds *for* a person, not one they made. Read after
-	/// the mint, that rule would hand every existing box the starters
-	/// again — and a household that deleted them would meet them again,
-	/// home view or no home view. Read before it, nothing about the
-	/// starter set changes: no views, no starters; any view, no starters.
-	pub fn mint_views(&mut self, owner: &str) {
-		let first_touch = !self.views.values().any(|v| v.owner == owner);
-		self.ensure_home(owner);
-		if first_touch {
-			self.mint_starters(owner);
-		}
 	}
 
 	/// [`DB::views_of`] without the minting: `None` — never an empty
@@ -6499,7 +6453,7 @@ mod tests {
 			media(2, None, Some((now - 200 * day) as i64)),
 			"john".into(),
 		);
-		db.ensure_starters("john");
+		db.mint_views("john");
 		let view = db
 			.views_of("john")
 			.into_iter()

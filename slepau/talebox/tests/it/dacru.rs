@@ -22,9 +22,21 @@ use std::{
 /// The profile dir is the ancestor above this binary's `build/`: this cargo
 /// nightly has no `deps/` and parks each fingerprint's artifacts under
 /// `<target>/<profile>/build/<pkg>/<hash>/` (AGENTS.md, Gotchas), so the dir
-/// is named, not counted. Built on demand when a bare `cargo test -p talebox`
-/// never produced one, into that same dir by spelling out the target dir
-/// rather than trusting the env to match.
+/// is named, not counted.
+///
+/// **Cargo answers freshness on every call.** A binary that merely *exists*
+/// is not this run's binary: it can be the build of a tree that has since
+/// moved, and a suite that drives it tests an old client while reading
+/// green — a sibling crate's binary is not a dependency of this one, so
+/// nothing else in the run rebuilds it. Reported 2026-09-26: after #66's
+/// sources landed, `target/debug/dacru` was still the pre-slice build, and
+/// `dacru_machines_rename_relabels_without_moving_entries` failed on a tree
+/// that was green the moment the binary was rebuilt — the path was right,
+/// the bytes were old. A warm `cargo build` over this run's own target dir
+/// is a fingerprint check (measured: ~135 ms), so the helper asks on every
+/// call rather than guessing at freshness from a file's presence; the target
+/// dir is spelled out rather than trusting the env to match. Routine
+/// chatter is dropped, a failing build is not.
 pub fn dacru_bin() -> PathBuf {
 	let exe = std::env::current_exe().expect("this test binary knows itself");
 	let profile = exe
@@ -33,22 +45,29 @@ pub fn dacru_bin() -> PathBuf {
 		.and_then(Path::parent)
 		.unwrap_or_else(|| panic!("no cargo artifact dir (`build`) above {exe:?}"));
 	let bin = profile.join("dacru");
-	if !bin.is_file() {
-		let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-		let ok = Command::new("cargo")
-			.args(["build", "-p", "dacru"])
-			.env(
-				"CARGO_TARGET_DIR",
-				profile.parent().expect("a profile dir has a parent"),
-			)
-			.current_dir(&workspace)
-			.status()
-			.map(|s| s.success())
-			.unwrap_or(false);
-		assert!(
-			ok && bin.is_file(),
-			"no dacru binary at {bin:?} and `cargo build -p dacru` did not produce one"
-		);
-	}
+	// The sources are this checkout's (`CARGO_MANIFEST_DIR` is
+	// `slepau/talebox`): build from the tree this test binary came from, in
+	// the dir it came from.
+	let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+	let built = Command::new("cargo")
+		.args(["build", "-p", "dacru"])
+		.env(
+			"CARGO_TARGET_DIR",
+			profile.parent().expect("a profile dir has a parent"),
+		)
+		.current_dir(&workspace)
+		.output()
+		.unwrap_or_else(|e| panic!("`cargo build -p dacru` could not start: {e}"));
+	assert!(
+		built.status.success(),
+		"`cargo build -p dacru` failed ({}):\n{}{}",
+		built.status,
+		String::from_utf8_lossy(&built.stdout),
+		String::from_utf8_lossy(&built.stderr),
+	);
+	assert!(
+		bin.is_file(),
+		"`cargo build -p dacru` succeeded, but no binary landed at {bin:?}"
+	);
 	bin
 }

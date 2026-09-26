@@ -26,7 +26,7 @@ use std::{
 	net::TcpStream,
 	path::{Component, Path, PathBuf},
 	process::{Command, Stdio},
-	time::Duration,
+	time::{Duration, SystemTime},
 };
 
 use serde_json::{Value, json as jval};
@@ -151,6 +151,39 @@ fn the_dacru_binary_comes_from_this_runs_target_dir() {
 		bin.starts_with(&target),
 		"the dacru this run drives must come from its own target dir \
 		 {target:?}, but the lookup answered {bin:?}"
+	);
+}
+
+/// …and it must answer with the binary those sources *built*: a presence
+/// check (`is_file`) hands back the build of a tree that has since moved,
+/// and every cell here then reads green off a client nobody has. Cargo
+/// decides freshness by mtime, so a nudge with the bytes untouched is an
+/// edit as far as the lookup is concerned — and the next lookup must hand
+/// back a binary cargo rebuilt after that.
+#[test]
+fn the_dacru_binary_is_rebuilt_when_its_sources_move() {
+	// `main.rs` is the bin target's own source (`lib.rs` and its modules are
+	// the library this test binary links), so nudging it dirties exactly the
+	// binary the suite drives — the next run's compile does not relink.
+	let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dacru/src/main.rs");
+	// The binary first, so the nudge lands after it: "older than the source"
+	// then means stale, not missing.
+	crate::dacru::dacru_bin();
+	std::fs::File::options()
+		.append(true)
+		.open(&src)
+		.expect("the dacru source is writable")
+		.set_modified(SystemTime::now())
+		.expect("the source takes a new mtime");
+	let bin = crate::dacru::dacru_bin();
+	let (bin_at, src_at) = (
+		std::fs::metadata(&bin).unwrap().modified().unwrap(),
+		std::fs::metadata(&src).unwrap().modified().unwrap(),
+	);
+	assert!(
+		bin_at > src_at,
+		"{bin:?} is older than {src:?}: the lookup answered with a stale \
+		 build instead of asking cargo"
 	);
 }
 

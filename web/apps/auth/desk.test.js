@@ -1,5 +1,5 @@
 /**
- * The quiet desk (docs/ui/interiors.md, "Show, don't tell").
+ * The quiet desk (docs/ui/plan.md, "Show, don't tell").
  *
  * `Desk.svelte`'s quiet branch used to explain itself in a sentence —
  * "Boxes asking to join, and links about to lapse, land here." The words are

@@ -155,7 +155,7 @@
 	 * (`solve_curve`'s `side`) — or "right", the thumb's edge. "left" is the
 	 * shipped default: `Shell.svelte` passes it unless `localStorage` names the
 	 * runner-up. (This declaration used to say "right" while the shell shipped
-	 * "left" — docs/ui/audit_shell.md, SHELL-12.)
+	 * "left" — docs/ui/plan.md §Owed, SHELL-12.)
 	 *
 	 * **The parked corner does not move with it.** The top-left is reserved by
 	 * decree (docs/ui/chrome.md, "the notch discipline") and it is where the
@@ -1678,7 +1678,7 @@
 		mode === "closing" ||
 		(mode === "dive" && !home);
 
-	/** The dive's stage material (docs/ui/interiors.md, "the dialect"): while
+	/** The dive's stage material (docs/ui/plan.md, "the dialect"): while
 	 *  the screen is the gear, the island being entered plays its atoms on the
 	 *  face, in its own hue — the same tuned choreography the shell's slab plays
 	 *  for plain crossings. Cover only: the grow is too fast to read anything,

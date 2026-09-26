@@ -1,6 +1,6 @@
 <script>
 	/**
-	 * The playground's front door — `docs/ui/interiors.md`, "The motion layer".
+	 * The playground's front door — `docs/ui/plan.md`, "The motion layer".
 	 *
 	 * Three sandboxes live here, one per vocabulary the design docs are settled
 	 * in: **hue** (the palette), **gears** (the chrome's motion), and **atoms**

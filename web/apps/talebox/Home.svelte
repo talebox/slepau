@@ -170,7 +170,7 @@
 	$: faces = people.slice(0, FACES);
 	$: faces_over = Math.max(0, people.length - faces.length);
 	/**
-	 * The boxes, in the map's language (`FedMap`, docs/ui/federation.md): a
+	 * The boxes, in the map's language (`FedMap`, docs/ui/plan.md): a
 	 * box is a circle with a window — lit when it can read what it keeps,
 	 * dark when it can't — and this box wears a ring. Miniature, so no
 	 * labels, no households, no pen: at strip height the window is the only

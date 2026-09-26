@@ -326,7 +326,7 @@ header {
 	}
 
 	// The effort meter: the rung as shape, its word said once
-	// (`docs/ui/interiors.md` §The vocabulary). A radio group underneath, so
+	// (`docs/ui/plan.md` §The vocabulary). A radio group underneath, so
 	// the control is real — Tab, the arrows, and the level announced.
 	.thinking-meter {
 		display: flex;
@@ -519,7 +519,7 @@ header {
 
 		// The threshold of a brand-new chat: the answer shapes themselves,
 		// faint — a picture, a chart, a weather tile — instead of a sentence
-		// listing what the box can do (`docs/ui/interiors.md` §The vocabulary).
+		// listing what the box can do (`docs/ui/plan.md` §The vocabulary).
 		.answer-shapes {
 			display: flex;
 			align-items: flex-end;

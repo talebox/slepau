@@ -88,7 +88,7 @@
 	//
 	// The decision itself is `lens.js`'s `as_of` — pure, and pinned there,
 	// because a *shelf* hands this component its props and has to be able to
-	// hold what those props mean (K4 of `docs/ui/audit_kurji.md` §3). This
+	// hold what those props mean (K4 of `docs/ui/plan.md` §Owed). This
 	// file only parses the query string out of the wire's shape.
 	const tile_of = (media, query, grid) => as_of(media, query_from_uri(query) ?? {}, grid);
 	$: q = query_from_uri(mq) ?? {};
@@ -654,7 +654,7 @@
      otherwise leak its alt text through), theme-coloured, and quiet — a slow
      sweep, and a spinner only once slow is honest. In `grid` it is see-through
      and *wordless*: the member's own tile plus the arrival sweep is the claim
-     (`lens.js`'s `tile_wait` says which state it is; `docs/ui/interiors.md`:
+     (`lens.js`'s `tile_wait` says which state it is; `docs/ui/plan.md`:
      form carries the meaning; words are for what a person must read), where
      the stage keeps its sentences — a person there is reading, not scanning
      a grid. -->

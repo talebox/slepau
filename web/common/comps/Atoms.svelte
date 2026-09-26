@@ -1,7 +1,7 @@
 <script>
 	/**
 	 * The islands' atoms — one renderer, five dialects (`@utils/atoms`;
-	 * docs/ui/interiors.md, "The motion layer").
+	 * docs/ui/plan.md, "The motion layer").
 	 *
 	 * Atoms live at thresholds only: the guest-door hero, the empty state,
 	 * a loading moment. The empty state *is* the identity animation —

@@ -44,7 +44,7 @@
 	 *   door that queues every cold look (`202`); the states are the cell's
 	 *   own form — glyph, arrival sweep, terminal tone — never a word and
 	 *   never an `<img>` pointed at the door. The doctrine is the room's
-	 *   (`docs/ui/interiors.md`): *form carries the meaning; words are for
+	 *   (`docs/ui/plan.md`): *form carries the meaning; words are for
 	 *   what a person must read* — the name lives in the cell's tooltip and
 	 *   `Near`'s `aria-label`, which is what assistive tech gets.
 	 * - **The flow's render window is bounded.** `shown_count` grows by
@@ -931,7 +931,7 @@
 	// `rail.test.js`), and `dirty` is the very comparison the persistence
 	// loop makes: the head can never call a question saved that the PATCH
 	// hasn't written, nor the other way round. This is
-	// `docs/ui/audit_views.md`'s K1 closed by construction — the home view
+	// K1 of `docs/ui/plan.md` §Owed closed by construction — the home view
 	// is an ordinary view now, with a record to compare against, so it says
 	// "narrowed — not saved" like any other (it used to be unreachable for
 	// the Library). The split keeps the count its own element: while the
@@ -1089,7 +1089,7 @@
 	const said_of = (b3) => thumb_said.get(b3);
 	/** Arriving: the door said `202` (or the wait outlasted a beat). The
 	 * cell's sweep is the claim; "none" is silence and the terminal states
-	 * are tone (`docs/ui/interiors.md`). */
+	 * are tone (`docs/ui/plan.md`). */
 	const thumb_coming = (b3) => {
 		const s = said_of(b3);
 		return s === "deriving" || s === "waiting";
@@ -1802,7 +1802,7 @@
 	   own. */
 	/* ── the picture's own states, painted by the cell it already has ─────
 	   Form carries the meaning; words are for what a person must read
-	   (`docs/ui/interiors.md`) — a grid cell buys no wrapper, no `<svg>`, no
+	   (`docs/ui/plan.md`) — a grid cell buys no wrapper, no `<svg>`, no
 	   text node for its state. The arrival sweep and the terminal veils are
 	   the near wrapper's pseudo-elements (`Thumb` dispatches the state), and
 	   only a cell the observer has actually asked (`Near`'s `.ask`) wears

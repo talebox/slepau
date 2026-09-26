@@ -1,5 +1,5 @@
 /**
- * The federation, solved (docs/ui/federation.md, "The one visualization").
+ * The federation, solved (docs/ui/plan.md, "The one visualization").
  *
  * `FedMap.svelte` draws what this returns and owns nothing else. There is
  * exactly one renderer, because the record *is* the state and an epoch
@@ -377,7 +377,7 @@ export const EXAMPLE_MOBILE = with_node(EXAMPLE, {
 });
 
 /**
- * **The teaching loop**, as data (docs/ui/federation.md). Three states of one
+ * **The teaching loop**, as data (docs/ui/plan.md). Three states of one
  * fictional photo: placed, at risk, safe again. It teaches copies, spread,
  * households and why a blind holder is useful, all at once — and it is the
  * same morph mechanism every ceremony uses, driven by fictional input, so it

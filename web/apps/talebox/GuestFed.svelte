@@ -1,6 +1,6 @@
 <script>
 	/**
-	 * The guest-door still (docs/ui/federation.md, "the guest door").
+	 * The guest-door still (docs/ui/plan.md, "the guest door").
 	 *
 	 * The one map, standing still: the example family — home, and the
 	 * cousin's — drawn by the same renderer every ceremony uses, with made-up

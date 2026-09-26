@@ -4,7 +4,7 @@
  * each is called when it has to be read aloud, and the shape each is drawn
  * as.
  *
- * **The level is a shape before it is a word** (`docs/ui/interiors.md`
+ * **The level is a shape before it is a word** (`docs/ui/plan.md`
  * §The vocabulary; `docs/ui/plan.md` rule 5). The control used to be a
  * `<select>` whose every option said `Thinking: …` — the same two words
  * three times over, and the one thing a person is choosing (how much

@@ -32,8 +32,9 @@ Suspended-flush covers it), live dark-mode toggle, predictive-back
 animation with the back callback, real half-open window length on
 cellular, the SAF save sheet on a real download, an external link
 opening the system browser, a pasted invite link landing on the invite
-page, `versionCode` in the next release's merged manifest (7004-class,
-not 1), `readelf -l` showing `Align 0x4000` on the release `.so`,
+page, `versionCode` in the next release's merged manifest (`app android`'s
+formula — `app/Cargo.toml`'s version through `v0*10⁶+v1*10³+v2` — not gradle's
+fallback 1), `readelf -l` showing `Align 0x4000` on the release `.so`,
 the stripped APK's actual size (C4's ndkVersion pin), video playback
 through the capped media range window (§3.2 — first play should start
 promptly and re-request 206 windows), and #7's redirect delivery.
@@ -64,7 +65,7 @@ promptly and re-request 206 windows), and #7's redirect delivery.
   (`src-tauri/src/notify.rs`, `notify-rust`), so the webview gets no new
   IPC and the ACL stays `core:default`. The desktop no longer duplicates
   the honesty widget either — it stays up behind a tray
-  (`src-tauri/src/tray.rs`), so a notice is about something that happened
+  (`src-tauri/src/tray/mod.rs`), so a notice is about something that happened
   while nobody was looking. And the phone's old "Never, until background
   work exists" is answered: the work is a **wake**, not a service —
   UnifiedPush delivers an empty POST, the app starts briefly, re-reads its

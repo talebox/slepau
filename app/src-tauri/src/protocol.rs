@@ -283,8 +283,9 @@ fn spa_route(path: &str) -> &str {
 }
 
 /// The embedded bundle, resolved exactly the way Tauri's own handler does
-/// (`path` → `path.html` → `path/index.html` → `index.html`), which is why
-/// `/chunk/app` resolves and an unknown path lands on the shell's screen.
+/// (`path` → `path.html` → `path/index.html` → `index.html`), which is why a
+/// deep link like `/app/chunk/babab_dabab` resolves and an unknown path lands
+/// on the shell's screen.
 async fn from_bundle<R: Runtime>(
 	app: &AppHandle<R>,
 	path: &str,

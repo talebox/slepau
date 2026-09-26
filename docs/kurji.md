@@ -163,13 +163,12 @@ arrivals` — minted for a person the first time they are asked for, marked
 `starter: true`, deletable: a few pre-made views that are worked examples, not
 fixtures. The middle one is **added by hand** — `arrival: drop` **or on the
 counter**, the hand's two ways in (`DB::ensure_starters`; "people" was a typo
-for a view nothing mints). `view(everything, layout: by-date)` is the
-*starter*, not the legacy `GET /kurji/timeline` door — both serve the whole
-corpus, attic included (`timeline.rs`: "a view *for the owner*, not a listing
-others see"); the *gallery* listing (`views/all/paged` → `get_all`) is the
-counter's own and never sees the attic, and the web room renders the one
-universe locally, with "on the counter" an ordinary chip (`Filter::Counted`,
-`docs/room.md`).
+for a view nothing mints). The `timeline` starter is
+`view(everything, layout: by-date)` — a view *for the owner*, not a listing
+others see, so it serves the whole corpus, attic included; the *gallery*
+listing (`views/all/paged` → `get_all`) is the counter's own and never sees
+the attic, and the web room renders the one universe locally, with "on the
+counter" an ordinary chip (`Filter::Counted`, `docs/room.md`).
 
 **The room's own view — `library`, built 2026-09-22.** The owner's ruling:
 *the Library is an ordinary stored view* — the blank question saved. Every

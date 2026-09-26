@@ -950,6 +950,42 @@ mod tests {
 		}
 	}
 
+	/// The asker's home view — the room's floor, the one row of the `views`
+	/// list marked `root` (`library` at birth). A listing is a view's own
+	/// answer now, and this is the view whose question is "everything you
+	/// own, both wings".
+	fn home_view(db: &LockedAtomic<DB>, user: &str) -> View {
+		db.wlock()
+			.views_of(user)
+			.into_iter()
+			.find(|v| v.root)
+			.expect("every owner has a home view")
+	}
+
+	/// A paged ask on one view — the one listing door.
+	fn view_page(view: &View, query: &CursorQuery) -> SocketMessage {
+		SocketMessage {
+			resource: format!("views/{}/paged", view.id.to_quint()),
+			value: Some(serde_json::to_string(query).unwrap()),
+			..Default::default()
+		}
+	}
+
+	/// [`view_page`] for the home view: the listing every surface renders.
+	fn home_page(db: &LockedAtomic<DB>, user: &str, query: &CursorQuery) -> SocketMessage {
+		view_page(&home_view(db, user), query)
+	}
+
+	/// The names one page answered, in the order it answered them.
+	fn page_names(r: &SocketMessage) -> Vec<String> {
+		value_json(r)["data"]
+			.as_array()
+			.unwrap()
+			.iter()
+			.map(|m| m["name"].as_str().unwrap().to_string())
+			.collect()
+	}
+
 	#[test]
 	fn views_all_returns_only_own_media() {
 		let db = test_db();
@@ -1148,6 +1184,119 @@ mod tests {
 			.len(),
 			4,
 			"ids without a search still change nothing"
+		);
+	}
+
+	/// **The killed road, pinned by its absence.** `views/all/paged` was a
+	/// second listing beside the views — the counter-only one — and a
+	/// listing is a view's own answer now: the home view when the question
+	/// is "everything". Neither spelling is a resource.
+	#[test]
+	fn the_counter_only_listing_road_is_refused() {
+		let db = test_db();
+		add_media(&db, 1, "Cat Picture", "john", 1);
+		for resource in ["views/all", "views/all/paged", "views/all/paged/search"] {
+			let err = dispatch(msg(resource), &db, "john").expect_err(resource);
+			assert!(err.contains("all"), "{resource}: {err}");
+		}
+	}
+
+	/// **The split, pinned so the kill has a witness.** One corpus, asked
+	/// both ways: the counter-only road leaves the attic record out, and
+	/// the home view holds it — the home view's question is "everything
+	/// you own", and the attic is part of that answer.
+	#[test]
+	fn the_counter_only_road_excludes_the_attic_and_the_home_view_holds_it() {
+		let db = test_db();
+		add_media(&db, 1, "Cat Picture", "john", 1);
+		add_media(&db, 2, "Dog Photo", "john", 2);
+		let attic = add_media(&db, 3, "Autumn forest", "john", 3);
+		db.wlock().put_on_the_counter(attic, false, "john").unwrap();
+
+		let counter_road = dispatch(paged_msg(&CursorQuery::default()), &db, "john")
+			.unwrap()
+			.unwrap();
+		assert_eq!(
+			page_names(&counter_road),
+			["Dog Photo", "Cat Picture"],
+			"the counter-only road never shows the attic"
+		);
+
+		let home =
+			dispatch(home_page(&db, "john", &CursorQuery::default()), &db, "john")
+				.unwrap()
+				.unwrap();
+		assert_eq!(
+			page_names(&home),
+			["Autumn forest", "Dog Photo", "Cat Picture"],
+			"the home view holds everything, the attic included"
+		);
+	}
+
+	/// **A named record joins a view's search.** The librarian's hits ride
+	/// the view's own sieve (`CursorQuery.ids`): a named, owned record
+	/// answers even when the view's membership leaves it out — the
+	/// counter chip is the case, and the attic's photos are what it is for.
+	/// A plain search lists the view's members and nothing else, and ids
+	/// without a search are not a sieve.
+	#[test]
+	fn a_named_record_joins_a_views_search() {
+		let db = test_db();
+		add_media(&db, 1, "Cat Picture", "john", 1);
+		let attic = add_media(&db, 2, "Autumn forest", "john", 2);
+		db.wlock().put_on_the_counter(attic, false, "john").unwrap();
+		let theirs = add_media(&db, 3, "Cat Nap", "jane", 3);
+		// The counter chip as a question (`docs/room.md` §5): the attic
+		// record is out of this membership.
+		let chip = db.wlock().create_view(
+			"john".into(),
+			"the counter".into(),
+			Membership {
+				all_of: vec![Filter::Counted(true)],
+				..Default::default()
+			},
+			flat_layout(),
+			Order::default(),
+		);
+		let names = |query: CursorQuery| {
+			let r = dispatch(view_page(&chip, &query), &db, "john")
+				.unwrap()
+				.unwrap();
+			page_names(&r)
+		};
+		assert_eq!(
+			names(CursorQuery {
+				search: Some("autumn".into()),
+				..Default::default()
+			}),
+			Vec::<String>::new(),
+			"a plain search lists the view's members, and the attic is not one"
+		);
+		assert_eq!(
+			names(CursorQuery {
+				search: Some("autumn".into()),
+				ids: vec![attic],
+				..Default::default()
+			}),
+			["Autumn forest"],
+			"the librarian named it: a named, owned record answers from either wing"
+		);
+		assert_eq!(
+			names(CursorQuery {
+				ids: vec![attic],
+				..Default::default()
+			}),
+			["Cat Picture"],
+			"ids with no search are not a sieve"
+		);
+		// Someone else's id never joins, whatever the librarian said
+		assert_eq!(
+			names(CursorQuery {
+				search: Some("cat".into()),
+				ids: vec![theirs],
+				..Default::default()
+			}),
+			["Cat Picture"]
 		);
 	}
 

@@ -70,7 +70,8 @@ it costs animation, never the message.
   its story: while it runs, `pending` is the answer so far, shaped
   exactly like the message it will become — same parts, its `node`, the
   `reasoning` so far — and the box pings `conversations/<id>` at most
-  ~4/s while it grows (the turn-end save's own ping settles everyone).
+  ~4/s while it grows (the turn-end save's ping and the pen's release,
+  right after it, settle everyone).
   There is no event vocabulary on the wire to the UI, and the box never
   shows the same node in `messages` and `pending` at once. The UI sends
   `detach: true` and gets `202 {conversation, seq}` back before the

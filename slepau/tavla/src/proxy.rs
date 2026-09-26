@@ -281,9 +281,10 @@ impl TurnState {
 	/// registry, `messages` still cut at its anchor and the answer rides
 	/// `pending`, so nothing is shown twice and no fetch is answered the
 	/// state *before* the turn (the ask alone, `pending: null` — a device
-	/// reads that as "done" and offers the ✕). The save's own ping is what
-	/// settles every device onto the saved answer; the fetch that follows it
-	/// finds the answer in `messages` and `pending: null`.
+	/// reads that as "done" and offers the ✕). The pen is released right
+	/// after the save and its release is pinged, so a device is answered the
+	/// live turn or the settled answer (`messages`, `pending: null`) — the
+	/// save's own ping went out with the turn still on the record.
 	///
 	/// A turn that had already been let go (reaped, or stopped past the
 	/// grace) records nothing: it lost the pen with its place on the
@@ -334,8 +335,25 @@ impl TurnState {
 		}
 		// Only now is the conversation free for another pen: the write above
 		// landed under this turn's own, so a door refused during it was
-		// refused for a state a person can still act on, never undone.
-		self.app.turns.finish(&self.turn);
+		// refused for a state a person can still act on, never undone. The
+		// release is news of its own — the save's ping went out with the turn
+		// still `pending`, so a fetch already in flight can land on the turn
+		// and nothing else would say the answer settled — and it goes to the
+		// same room and the same two resources the save pings.
+		if self.app.turns.finish(&self.turn) {
+			socket::ping_room(
+				self.app.writer.as_ref(),
+				&self.tree.id,
+				&self.user,
+				"conversations",
+			);
+			socket::ping_room(
+				self.app.writer.as_ref(),
+				&self.tree.id,
+				&self.user,
+				&format!("conversations/{}", self.tree.id),
+			);
+		}
 		self.turn.end();
 		// After `end`, so the pen is free for the turn the chain rule starts.
 		chain_after_turn(&self.app, &self.turn, self.ip);

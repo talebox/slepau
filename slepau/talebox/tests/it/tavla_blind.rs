@@ -137,10 +137,11 @@ fn listed(v: &Value, id: &str) -> bool { rows(v).iter().any(|r| r["id"] == j!(id
 /// The turn rides `pending` until its finishing save is durable
 /// (`TurnState::finish` — the pen covers the last write), so the answer and
 /// the turn's end arrive together and a fetch is never answered the state
-/// before the turn (`docs/tavla_sync.md`, Views); the save's own ping is
-/// what settles every device (Pings). A cell still waits for the settled
-/// state it is about to assert, because a fetch can always be behind a save
-/// it has not heard about — the box's own gate does the same
+/// before the turn (`docs/tavla_sync.md`, Views); the save's ping and the
+/// pen's release right after it settle every device (Pings). A cell still
+/// waits for the settled state it is about to assert, because a fetch can
+/// always be behind a save it has not heard about — the box's own gate does
+/// the same
 /// (`slepau/tavla/src/sync_contract.rs`: `pending.is_null() && v["seq"] == 3`
 /// at "NATURAL END", and
 /// `a_drop_under_a_finishing_turn_is_refused_until_the_save_lands` holds the

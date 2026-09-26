@@ -41,7 +41,7 @@ never the message. No device is special: asking and watching run the same path.*
   turn's own save (`slepau/tavla`'s
   `sync_contract::a_drop_under_a_finishing_turn_is_refused_until_the_save_lands`
   holds the window open). A fetch can still be behind a save it has not
-  heard about: the save's own ping is what settles every device.
+  heard about: the save's ping and the pen's release settle every device.
 - A well-formed id the box doesn't know yet answers the empty
   transcript `{seq: 0, messages: [], pending: null}` — a chat exists
   once its first send saves.
@@ -54,8 +54,9 @@ never the message. No device is special: asking and watching run the same path.*
   `conversations/<id>` and `conversations`.
 - While a turn streams, the box pings `conversations/<id>` at most
   ~4/s — throttled, leading edge immediate, trailing edge covered by
-  the turn-end save's own ping. Pings carry no value; a ping means
-  "refetch".
+  the turn-end save's ping and the pen's release right after it (the
+  save pings with the turn still `pending`, the release with the answer
+  settled). Pings carry no value; a ping means "refetch".
 
 ### Send
 

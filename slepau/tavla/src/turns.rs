@@ -9,8 +9,9 @@
 //!
 //! There is no event vocabulary to devices: a change to `pending` sends a
 //! bare `conversations/<id>` ping, throttled to [`PING_EVERY`] (leading
-//! edge immediate; the turn-end save's own ping settles the tail), and
-//! whoever heard it refetches the whole view. The one live tap left is
+//! edge immediate; the turn-end save's ping and the pen's release, right
+//! after it, settle the tail), and whoever heard it refetches the whole
+//! view. The one live tap left is
 //! [`Turn::follow`] — SSE frames for a plain OpenAI client still holding
 //! the POST that started the turn. No replay, no indices: that reader
 //! subscribes before the first token.
@@ -259,8 +260,8 @@ impl Turn {
 	}
 
 	/// Tell the user's devices `pending` changed — at most once per
-	/// [`PING_EVERY`], first change at once. The turn-end save's own ping
-	/// settles everyone, so nothing trails.
+	/// [`PING_EVERY`], first change at once. The turn-end save's ping and the
+	/// pen's release right after it settle everyone, so nothing trails.
 	fn ping(&self) {
 		if self.ping_gate.open(PING_EVERY) {
 			socket::ping(&self.user, &format!("conversations/{}", self.conversation));

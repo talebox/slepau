@@ -63,6 +63,7 @@ pub mod facets;
 pub mod family;
 pub mod hosts;
 pub mod journal;
+pub mod machines;
 pub mod pocket;
 pub mod reach;
 pub mod record;

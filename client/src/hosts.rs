@@ -23,7 +23,10 @@ pub const ROOT: &str = "root";
 pub const PAGE: usize = 10_000;
 
 /// One entry as the doors answer it. `name` is the edge's — empty on a
-/// stat by id.
+/// stat by id. `label` is the *display* name the node puts on a machine
+/// root (docs/anchor.md, "The machine is a key"): the tree is keyed by the
+/// device id, the hostname is only the nice name, and this is where the
+/// mount reads it.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct Row {
 	#[serde(default)]
@@ -37,9 +40,22 @@ pub struct Row {
 	pub mtime: u64,
 	#[serde(default)]
 	pub blake3: Option<String>,
+	/// The nice name of a machine root — absent on everything else.
+	#[serde(default)]
+	pub label: Option<String>,
 }
 impl Row {
 	pub fn is_dir(&self) -> bool { self.kind == "dir" }
+
+	/// What a person should see for this row: the machine's nice name when
+	/// the node gave one, the edge's name otherwise.
+	pub fn present_name(&self) -> String {
+		self
+			.label
+			.clone()
+			.filter(|l| !l.is_empty())
+			.unwrap_or_else(|| self.name.clone())
+	}
 }
 
 /// One page of a directory.
@@ -190,5 +206,23 @@ mod tests {
 			serde_json::from_str(r#"{"id":"babab_dabab","kind":"dir","size":0,"mtime":0}"#)
 				.unwrap();
 		assert!(row.is_dir() && row.name.is_empty() && row.blake3.is_none());
+	}
+
+	/// The machine root: the node keys it by the device id and hands the
+	/// nice name beside it (`docs/anchor.md`), and the mount shows the name.
+	/// Everything else presents the edge's name.
+	#[test]
+	fn a_machine_root_presents_its_label_and_everything_else_its_name() {
+		let row: Row = serde_json::from_str(
+			r#"{"name":"babab_dabab","label":"laptop","id":"babab_dabab","kind":"dir","size":0,"mtime":0}"#,
+		)
+		.unwrap();
+		assert_eq!(row.present_name(), "laptop");
+		assert_eq!(row.id, "babab_dabab", "the entry stays keyed by the id");
+		let row: Row = serde_json::from_str(
+			r#"{"name":"a.txt","id":"babab_dabab","kind":"file","size":1,"mtime":0}"#,
+		)
+		.unwrap();
+		assert_eq!(row.present_name(), "a.txt");
 	}
 }

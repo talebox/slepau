@@ -2,7 +2,7 @@
 //! content belongs to one group by **provenance**: the drop it came in
 //! with (kurji's `X-Batch` stamp, and the folder inside the drop when a
 //! whole folder was dropped), the ingested directory it sits in, or — for
-//! records that predate the stamp, and for one-file drops — a chain on
+//! records with no stamp at all, and for one-file drops — a chain on
 //! the clock. No minimum size, no kind filter: the judgment decides what
 //! it is looking at; the grouping does not pre-decide.
 //!
@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::db::{B3, DB, is_tree};
 
-/// The clock chain's gap for records from before the stamp: one owner's
+/// The clock chain's gap for records with no stamp: one owner's
 /// gallery drops whose `created` sit this close chain. A drop lands in
 /// seconds; a minute apart is a different drop. (`LANLI_GROUP_GAP_SECS`
 /// tunes it.)

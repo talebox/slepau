@@ -27,12 +27,12 @@ use super::{B3, DB};
 /// rewrite is a fresh file (the compaction renames one into place), and
 /// a fresh file has a fresh identity.
 ///
-/// `None` on a row written before the mark existed: not proof of a
-/// rewrite, so [`VecIndex::generation_stands`] answers true and the
-/// older length-and-bounds rule ([`VecIndex::wants`]) stands alone —
-/// but the pass's own [`DB::reconcile_sidecar`] treats an unmarked row
-/// with offsets in it as unprovable and re-embeds it once, so no box
-/// keeps carrying offsets it cannot name.
+/// `None` where no mark was written down: not proof of a rewrite, so
+/// [`VecIndex::generation_stands`] answers true and the length-and-bounds
+/// rule ([`VecIndex::wants`]) stands alone — but the pass's own
+/// [`DB::reconcile_sidecar`] treats an unmarked row with offsets in it as
+/// unprovable and re-embeds it once, so no box keeps carrying offsets it
+/// cannot name.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default, Debug)]
 #[serde(default)]
 pub(crate) struct Gen {
@@ -113,8 +113,8 @@ pub struct VecIndex {
 	pub stamps: BTreeMap<B3, u64>,
 	/// Which file the offsets above were written against — see [`Gen`].
 	/// Not a wire or savefile field anybody else reads: it crosses the
-	/// spine's `local` row beside the offsets, and a row from before the
-	/// mark existed simply has none.
+	/// spine's `local` row beside the offsets, and a row with no mark
+	/// written down simply has none.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub(crate) generation: Option<Gen>,
 }
@@ -332,8 +332,8 @@ impl DB {
 	/// Two states are not provable, and both go: a mark that names a
 	/// *different* file — a compaction whose durable write never landed,
 	/// whose offsets land in rows that moved — and a row carrying offsets
-	/// with no mark at all, written before the mark existed, which cannot
-	/// be told from one a rewrite left behind. An offset that lands in a
+	/// with no mark at all, which cannot be told from one a rewrite left
+	/// behind. An offset that lands in a
 	/// rewritten file decodes a neighbour's row, and no queue would ever
 	/// ask again; so the offsets go, stamps with them, and the next pass
 	/// embeds from nothing — which is the sidecar's own promise ("losing

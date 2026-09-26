@@ -1038,21 +1038,20 @@ mod tests {
 		assert_eq!(db.told_len(), 3);
 	}
 
-	/// **R16's other half.** An id is data the moment it lands, never
-	/// re-derived — so a row written before the hash learned its field
-	/// names keeps the id it was told under, and every door that names a
-	/// row by id goes on finding it: the reader's second pass and the
-	/// author's delete alike.
+	/// **An id is data the moment it lands, never re-derived.** A row
+	/// keeps the id it was told under, and every door that names a row by
+	/// id goes on finding it: the reader's second pass and the author's
+	/// delete alike.
 	#[test]
-	fn an_id_written_under_the_old_hash_still_answers() {
+	fn an_id_is_data_and_is_never_re_derived() {
 		let a = b3("aa");
-		let old = format!(
-			r#"{{"format":7,"told":{{"lusab_ludab":{{
+		let saved = format!(
+			r#"{{"told":{{"lusab_ludab":{{
 				"id":"lusab_ludab","b3s":["{a}"],"person":"Rosa",
 				"text":"Rosa is in this one","by":"anna","when":7
 			}}}}}}"#
 		);
-		let mut db: DB = serde_json::from_str(&old).unwrap();
+		let mut db: DB = serde_json::from_str(&saved).unwrap();
 		let mut facts = BTreeMap::new();
 		facts.insert(a, Facts {
 			kind: "image".into(),

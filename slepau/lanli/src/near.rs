@@ -2419,8 +2419,8 @@ mod tests {
 		let fresh = Vectors::open(&db_path, Some(&index));
 		assert_eq!(fresh.get(&b3("aa")), Some(one));
 		assert_eq!(fresh.get(&b3("bb")), Some(two));
-		// A row from before the mark existed has nothing to compare and
-		// reads by the length-and-bounds rule alone, as it always did.
+		// A row with no mark written down has nothing to compare and
+		// reads by the length-and-bounds rule alone.
 		index.generation = None;
 		assert!(
 			Vectors::open(&db_path, Some(&index))
@@ -2553,6 +2553,7 @@ mod tests {
 		});
 		db.judged_mut().insert("hosts/laptop/pics".into(), Judged {
 			key: b3("a_key").to_string(),
+			version: crate::judge::JUDGE_VERSION.into(),
 			..Default::default()
 		});
 		// One word about a record, one about the whole pile

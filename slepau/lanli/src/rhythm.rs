@@ -67,8 +67,8 @@ pub fn active_years(db: &DB, members: &[B3]) -> BTreeMap<i64, u64> {
 /// hyphen — asks the big model the same question again for every group
 /// the box holds, and asks it under a key nothing is standing at.
 /// Changing the wording is changing the contract: bump
-/// [`crate::judge::JUDGE_VERSION`] with it, so the old answers stand
-/// while the new ones land. `rhythm_lines_render_a_span_or_a_single_
+/// [`crate::judge::JUDGE_VERSION`] with it, so the corpus is asked the
+/// new question. `rhythm_lines_render_a_span_or_a_single_
 /// year_or_nothing_at_all` and `judge`'s own pin are what make that
 /// deliberate rather than discovered.
 pub fn rhythm_line(db: &DB, members: &[B3]) -> Option<String> {

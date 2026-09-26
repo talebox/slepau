@@ -54,7 +54,8 @@ pub struct Facts {
 	pub kept: bool,
 	/// How it arrived — `drop` (a person, by hand) or `ingest` — and the
 	/// drop it came with (kurji's `X-Batch`): what "came in together"
-	/// means. Empty on records from before the stamp; the clock stands in.
+	/// means. Empty when kurji's record carries no stamp; the clock stands
+	/// in.
 	#[serde(skip_serializing_if = "String::is_empty")]
 	pub arrived: String,
 	#[serde(skip_serializing_if = "String::is_empty")]
@@ -67,8 +68,8 @@ pub struct Facts {
 	/// The ingest run this arrived with (kurji's `X-Batch`, dacru's stamp,
 	/// `ingest_<ts>_<rand>`) when `arrived == "ingest"` — the arrivals
 	/// shelf's own unit (`crate::arrivals`, seam 7), distinct from the
-	/// directory, which stays the judgment unit (`crate::groups`). Empty on
-	/// records from before the stamp; the clock chain stands in for those.
+	/// directory, which stays the judgment unit (`crate::groups`). Empty
+	/// when kurji's record carries no stamp; the clock chain stands in.
 	#[serde(skip_serializing_if = "String::is_empty")]
 	pub ingest: String,
 	/// What the file says about itself: an audio track's tags, as one
@@ -98,8 +99,8 @@ pub struct Facts {
 	pub look_kind: String,
 	/// The probe's 64-bit dHash (kurji's `FactsRow::phash`, ask #5) — the
 	/// Hamming rung's whole input (`smuni::clusters`, seam 8). `None` for
-	/// anything with no raster to hash, or probed before the field existed;
-	/// never retried forever, same story as kurji's own `phash_read`.
+	/// anything with no raster to hash, or when kurji's probe carries
+	/// none; never retried forever, same story as kurji's own `phash_read`.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub phash: Option<u64>,
 }

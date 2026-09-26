@@ -972,10 +972,9 @@ fn an_offset_past_what_the_row_wrote_down_is_not_a_vector() {
 /// **A row no mark can prove is re-embedded, not believed.** Two rows are
 /// unprovable and both go: a mark naming a different file (a compaction
 /// whose durable write never landed — `pass::tests` drives that one end to
-/// end) and a row carrying offsets with no mark at all, written before the
-/// mark existed; nothing in it can be told from a row a rewrite left
-/// behind. What is left is the file that is here, and the next pass embeds
-/// it from nothing.
+/// end) and a row carrying offsets with no mark at all; nothing in it can
+/// be told from a row a rewrite left behind. What is left is the file that
+/// is here, and the next pass embeds it from nothing.
 #[test]
 fn a_row_no_mark_can_prove_is_re_embedded_once() {
 	let dir = common::test_env::TmpDir::new("lanli_db", "reconcile");
@@ -1357,49 +1356,4 @@ fn the_crossing_carries_the_tables_people_cannot_lose() {
 	let loaded: DB = serde_json::from_str(&json).unwrap();
 	assert_eq!(loaded.told_len(), db.told_len());
 	assert_eq!(loaded.profile_len(), db.profile_len());
-}
-
-/// **A shape written by the old savefile era still reads.** `format` is a
-/// field this build neither writes nor gates on (the format-7 reader is
-/// deleted, not ported) — serde simply drops it, and the tables had
-/// better arrive keyed by the hash rather than by sixty-four characters
-/// that happen to look like one. The shape also carries two things this
-/// build no longer knows: an `answers` table (the register is retired)
-/// and a `Judged` row's old `answer` mark — both simply drop.
-#[test]
-fn an_old_shape_with_its_format_field_still_reads() {
-	const SAVED: &str = concat!(
-		r#"{"format":7,"facts":{"#,
-		r#""6161616161616161616161616161616161616161616161616161616161616161":"#,
-		r#"{"kind":"image","date":1562198400,"source":"name","name":"lake.jpg","#,
-		r#""media":"id_a","size":10,"mtime":1562198400000000000,"owners":["anna"]},"#,
-		r#""6262626262626262626262626262626262626262626262626262626262626262":"#,
-		r#"{"kind":"text","date":1623542400,"source":"name","name":"notes.txt","#,
-		r#""media":"id_b","size":10,"mtime":1623542400000000000,"owners":["anna"]}},"#,
-		r#""judgments":{"6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b":"#,
-		r#"{"model":"small","output":{"caption":"a lake"},"tokens":12,"when":9}},"#,
-		r#""vectors":{"m":{"dim":4,"offsets":"#,
-		r#"{"6161616161616161616161616161616161616161616161616161616161616161":512},"#,
-		r#""stamps":{"6161616161616161616161616161616161616161616161616161616161616161":7}}},"#,
-		r#""leases":{"6262626262626262626262626262626262626262626262626262626262626262":"#,
-		r#"{"max":10,"head":"the head"}},"#,
-		r#""told":{"t1":{"id":"t1","b3s":"#,
-		r#"["6161616161616161616161616161616161616161616161616161616161616161"],"#,
-		r#""text":"grandma rowing","by":"anna","when":9}},"#,
-		r#""judged":{"hosts/laptop/pics":"#,
-		r#"{"key":"6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b","#,
-		r#""members":2,"evidence":0,"told":0,"told_mark":0,"answer":0,"names":0,"#,
-		r#""when":1,"refused_key":"","refused_when":0}},"#,
-		r#""answers":{},"profile":{}}"#,
-	);
-	let db: DB = serde_json::from_str(SAVED).expect("an old shape still parses");
-	// …and the tables really arrived, keyed by the hash rather than by
-	// sixty-four characters that happen to look like one
-	assert_eq!(db.facts_len(), 2);
-	assert_eq!(db.get(&b3("aa")).unwrap().name, "lake.jpg");
-	assert!(db.judgment(&b3("k")).is_some());
-	assert_eq!(db.lease(&b3("bb"), 10).unwrap().head, "the head");
-	assert_eq!(db.vec_index("m").unwrap().offsets[&b3("aa")], 512);
-	assert_eq!(db.told()["t1"].b3s, vec![b3("aa")]);
-	assert_eq!(db.judged()["hosts/laptop/pics"].answered(), Some(b3("k")));
 }

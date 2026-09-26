@@ -149,9 +149,6 @@ pub struct PassStats {
 	pub hear_calls: u64,
 	pub hear_hits: u64,
 	pub hear_refusals: u64,
-	/// Judgments currently borrowed from an older prompt version — the
-	/// answers that keep standing until the fresh ones land.
-	pub standing: u64,
 	pub ms: u64,
 	/// Seconds since epoch.
 	pub when: u64,
@@ -530,18 +527,16 @@ impl DB {
 		out.into_iter().map(|(b3, _)| *b3).collect()
 	}
 
-	/// The look's queue: images the current prompt hasn't seen — the ones
-	/// standing on an older look first (the caption a person sees stays
-	/// while the fresh one comes), then curated before kept, newest
-	/// `created` first, hash as the tie. A near-dup cluster's
-	/// non-representative members drop out the moment the representative
-	/// has a look — [`Self::look_of`] already answers for them, so nothing
-	/// here is ever a look worth asking for (seam 8's budget saving).
-	/// Cloned on purpose: the caller looks over the network and must not
-	/// sit on the lock.
+	/// The look's queue: images the current contract hasn't seen — curated
+	/// before kept, newest `created` first, hash as the tie. A near-dup
+	/// cluster's non-representative members drop out the moment the
+	/// representative has a look — [`Self::look_of`] already answers for
+	/// them, so nothing here is ever a look worth asking for (seam 8's
+	/// budget saving). Cloned on purpose: the caller looks over the
+	/// network and must not sit on the lock.
 	pub fn look_candidates(&self) -> Vec<B3> {
 		let told: BTreeSet<&B3> = self.told.values().flat_map(|t| t.b3s.iter()).collect();
-		let mut out: Vec<(&B3, &Facts, bool)> = self
+		let mut out: Vec<(&B3, &Facts)> = self
 			.facts
 			.iter()
 			.filter(|(b3, f)| {
@@ -554,16 +549,14 @@ impl DB {
 						.is_none()
 					&& !self.borrows_a_look(b3)
 			})
-			.map(|(b3, f)| (b3, f, self.look_standing(&f.kind, b3)))
 			.collect();
-		// Standing first (a caption someone saw, refreshed), then what a
-		// person spoke about, the gallery before the attic, the biggest
-		// pictures before the icons, newest first — an order for *when*;
-		// nothing is left out
+		// What a person spoke about first, then the gallery before the
+		// attic, the biggest pictures before the icons, newest first — an
+		// order for *when*; nothing is left out
 		out.sort_by(|a, b| {
-			b.2
-				.cmp(&a.2)
-				.then(told.contains(b.0).cmp(&told.contains(a.0)))
+			told
+				.contains(b.0)
+				.cmp(&told.contains(a.0))
 				.then(a.1.kept.cmp(&b.1.kept))
 				.then(b.1.pixels.cmp(&a.1.pixels))
 				.then(b.1.created.cmp(&a.1.created))

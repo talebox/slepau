@@ -269,6 +269,10 @@ def front_host [ctx: record]: nothing -> string {
 		$blocks = ($blocks | append (page_block $page.matcher $page.file $ctx.web))
 	}
 
+	# [front].slepau, rendered as written: the `optional` marker does not
+	# filter this (config/routes.toml's header) — a service this box doesn't
+	# carry 502s here, and for lanli and progra that is the documented
+	# honest answer.
 	mut has_kurji = false
 	for name in ($front | get -o slepau | default []) {
 		let svc = ($ctx.routes.slepau | get $name)

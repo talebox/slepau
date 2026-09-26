@@ -168,7 +168,7 @@ test("kurji's stream rides the core, and the two never cross", async () => {
 	assert.equal(photos.stream, "/kurji/stream")
 
 	calls.length = 0
-	photos.send('{"id":1,"resource":"views/all"}')
+	photos.send('{"id":1,"resource":"views"}')
 	notes.send('{"id":1,"resource":"views/notes"}')
 	await tick()
 	assert.deepEqual(
@@ -176,7 +176,7 @@ test("kurji's stream rides the core, and the two never cross", async () => {
 		[
 			[
 				"socket_send",
-				{ text: '{"id":1,"resource":"views/all"}', stream: "/kurji/stream" },
+				{ text: '{"id":1,"resource":"views"}', stream: "/kurji/stream" },
 			],
 			[
 				"socket_send",
@@ -187,9 +187,9 @@ test("kurji's stream rides the core, and the two never cross", async () => {
 	)
 
 	// Same id, two answers: each reaches exactly the socket that asked
-	deliver("/kurji/stream", '{"id":1,"type":"Ok","resource":"views/all"}')
+	deliver("/kurji/stream", '{"id":1,"type":"Ok","resource":"views"}')
 	deliver("/chunk/stream", '{"id":1,"type":"Ok","resource":"views/notes"}')
-	assert.deepEqual(heard.photos, ['{"id":1,"type":"Ok","resource":"views/all"}'])
+	assert.deepEqual(heard.photos, ['{"id":1,"type":"Ok","resource":"views"}'])
 	assert.deepEqual(heard.notes, ['{"id":1,"type":"Ok","resource":"views/notes"}'])
 
 	// A broadcast on one stream is not news on the other
@@ -222,7 +222,7 @@ test("tavla's stream is carried too, on its own connection", async () => {
 		],
 	])
 	// An answer on kurji's stream with the same id is not this socket's
-	deliver("/kurji/stream", '{"id":1,"type":"Ok","resource":"views/all"}')
+	deliver("/kurji/stream", '{"id":1,"type":"Ok","resource":"views"}')
 	deliver("/tavla/stream", '{"id":1,"type":"Ok","resource":"conversations"}')
 	assert.deepEqual(heard, ['{"id":1,"type":"Ok","resource":"conversations"}'])
 })

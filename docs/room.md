@@ -475,21 +475,28 @@ settles with the box's own sentence and produces no number.
 The head reads play's line: `{count} of {total} · {places} places · {loose} added by hand ·
 {undated} undated`, with the inventory sentence on the blank question, and it says when a narrowing
 is transient — "wedding · narrowed — not saved" — until the PATCH lands. The count is the **held
-set's**, so a view whose `fence.out` keeps records back says so beside it.
+set's**, so a view whose `fence.out` keeps records back says so beside it. A record with bytes and
+no name is a member of no view (§2), so the held set is only what the box can describe: the head
+also says how many owned records are still crossing — `everything · 1,111 · 247 of yours still
+crossing` — off the box's own `arriving` (`snap.arriving`, folded once from page one, §2), never
+off the sweep. The clause says **of yours** on purpose: the box counts every owned record still
+crossing, a house fact and not a subset of the view on screen.
 
 **No number on either head comes from a settling sweep.** A settling dimension makes every count a
 superset, so the count *and* every clause counted off the same sweep — places, `added by hand`,
 `undated`, the blank line's inventory rows — reads `…`, and the denominator too (the facts door
-states no total, §2). Where the librarian hasn't answered the blank line says `… about the
-librarian's words`, and the rail's strips read `…` too — **every** strip's numbers: a strip is
-scoped all-but-its-own-dimension (§3), so a settling clause can only cut its count when it lands,
-and a bound is not the answer. The rule is `rail.js`'s **`head_of`** (pure, `rail.test.js`;
-`count` arrives as `null` when the sweep settles), and the `dirty` flag it is handed is the
-persistence loop's own comparison (`asked_shape(question) != saved_shape(view)`, plus a typed
-tail) — so the line and the PATCH can never disagree, and **every saved view, the home view
-included, wears it**. The blank `+` scratch says nothing; `rail.js`'s `count_line` is the other
-half — the blank question's inventory line, **two screens wear it**: the rail's head and the
-phone's field bar.
+states no total, §2). The crossing count is the exception: it is the box's own (`snap.arriving`),
+not the sweep's, so it prints beside a settling `…` — and when the box said nothing, or nobody is
+crossing, it adds nothing, never a zero. Where the librarian hasn't answered the blank line says
+`… about the librarian's words`, and the rail's strips read `…` too — **every** strip's numbers: a
+strip is scoped all-but-its-own-dimension (§3), so a settling clause can only cut its count when
+it lands, and a bound is not the answer. The rule is `rail.js`'s **`head_of`** (pure,
+`rail.test.js`; `count` arrives as `null` when the sweep settles), and the `dirty` flag it is
+handed is the persistence loop's own comparison (`asked_shape(question) != saved_shape(view)`,
+plus a typed tail) — so the line and the PATCH can never disagree, and **every saved view, the
+home view included, wears it**. The blank `+` scratch says nothing; `rail.js`'s `count_line` is
+the other half — the blank question's inventory line, **two screens wear it**: the rail's head and
+the phone's field bar.
 
 **Waiting and failed must not read alike.** A pure wait owes **no sentence**: `rail.js`'s
 **`settling_line`** answers `""` while every reason is a wait — the head's count is already a `…`

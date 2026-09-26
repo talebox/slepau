@@ -46,7 +46,7 @@ pub struct DB {
 	/// The steps back each note keeps — undo's window, and the trash
 	history: History,
 	/// redb write-through (docs/persistence.md, step 3) — `None` is the
-	/// unit tests' DB, and exactly what a savefile-era DB was.
+	/// unit tests' DB.
 	spine: Option<Arc<spine::Spine>>,
 }
 

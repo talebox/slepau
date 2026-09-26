@@ -11,8 +11,8 @@
 //!
 //! **The [`OpRing`] moves into its real home.** It rides the `op_ring`
 //! table — one row per user, the row *is* the replay-dedupe truth — so it
-//! exports inside [`DBData`] at checkpoint time exactly as it always rode
-//! the savefile, and a restored owner still refuses to double-apply.
+//! exports inside [`DBData`] at checkpoint time, and a restored owner
+//! still refuses to double-apply.
 //!
 //! **Ring changes ride the op-log too**, as [`Op::RingRecord`] — the
 //! *delta* (one recorded outcome), not the whole row. Replaying it through
@@ -29,13 +29,14 @@
 //! [`Op::ChunkDel`] names the id, whose note went for the audit trail, and
 //! the value hash it took.
 //!
-//! **Boot.** [`boot`] opens the spine beside the savefile. Initialized →
-//! it is the truth and the savefile is ignored — which closes the old bug
-//! where a boot preferred a 2-hour-old db.json over a newer pool head: the
-//! ladder only runs before the one-time import, and after it the spine is
-//! write-through. Not yet → the recovery ladder (savefile → pool head →
-//! empty) is read one last time and imported in a single transaction; a
-//! crash mid-import leaves no marker and the next boot imports again.
+//! **Boot.** [`boot`] opens the spine beside the box's db path.
+//! Initialized → it is the truth and the ladder is never read again —
+//! which closes the old bug where a boot preferred a 2-hour-old db.json
+//! over a newer pool head: the ladder only runs before the one-time
+//! import, and after it the spine is write-through. Not yet → the recovery
+//! ladder ([`common::spine::boot`]) is read one last time and imported in a
+//! single transaction; a crash mid-import leaves no marker and the next
+//! boot imports again.
 
 use std::{
 	collections::BTreeSet,
@@ -83,8 +84,8 @@ const OP_RING: TableDefinition<&str, &[u8]> = TableDefinition::new("op_ring");
 /// ring; no op of its own, because it folds out of `ChunkSet`/`ChunkDel`.
 const HISTORY: TableDefinition<u32, &[u8]> = TableDefinition::new("history");
 
-/// Where the spine lives: beside the savefile the box used to write —
-/// `CHUNK_DB_PATH`'s folder, `chunk.spine.redb`.
+/// Where the spine lives: beside the box's db path — `CHUNK_DB_PATH`'s
+/// folder, `chunk.spine.redb`.
 pub fn path(conf: &Conf) -> PathBuf {
 	Path::new(&conf.db_path)
 		.parent()
@@ -171,8 +172,7 @@ pub enum Op {
 
 impl DB {
 	/// The write-through: one durable transaction of row changes plus
-	/// their ops. A no-op without a spine — the unit tests' DB, and
-	/// exactly what a savefile-era DB was.
+	/// their ops. A no-op without a spine — the unit tests' DB.
 	pub(crate) fn commit(&self, rows: Rows, ops: Vec<Op>, actor: &str) {
 		if let Some(spine) = &self.spine {
 			spine.commit(rows, ops, actor, true);
@@ -251,9 +251,8 @@ impl DBData {
 	}
 }
 
-/// Chunk's [`Schema`]: two state tables, savefile-shaped [`DBData`]
-/// (unchanged serde — pool and canon compatibility), the [`Op`]
-/// vocabulary above.
+/// Chunk's [`Schema`]: three state tables, the whole-state [`DBData`]
+/// (the checkpoint and canon serde), the [`Op`] vocabulary above.
 pub struct ChunkSchema;
 
 impl Schema for ChunkSchema {
@@ -293,10 +292,10 @@ impl Schema for ChunkSchema {
 		Ok(())
 	}
 
-	/// The one-time import: both state tables written from the savefile's
-	/// shape, counts verified before returning. A count that doesn't
+	/// The one-time import: every state table written from the ladder's
+	/// data, counts verified before returning. A count that doesn't
 	/// match aborts the whole transaction — no marker, nothing
-	/// half-adopted, the savefile intact.
+	/// half-adopted, the data intact.
 	fn import(txn: &WriteTransaction, data: &DBData) -> Result<(), String> {
 		let err = |e: &dyn std::fmt::Display| e.to_string();
 		let mut chunks = txn.open_table(CHUNKS).map_err(|e| err(&e))?;
@@ -337,16 +336,15 @@ impl Schema for ChunkSchema {
 		for (table, got, expected) in verify {
 			if got != expected as u64 {
 				return Err(format!(
-					"The import lost rows: {table} holds {got}, the savefile said {expected}."
+					"The import lost rows: {table} holds {got}, the data said {expected}."
 				));
 			}
 		}
 		Ok(())
 	}
 
-	/// Everything back out, savefile-shaped — one range scan per table.
-	/// `DB::from` then rebuilds (links included) exactly as a savefile
-	/// load always has.
+	/// Everything back out in [`DBData`]'s shape — one range scan per table.
+	/// `DB::from` then rebuilds (links included) whole.
 	fn export(txn: &ReadTransaction) -> Result<DBData, String> {
 		let err = |e: &dyn std::fmt::Display| e.to_string();
 		export_tables(
@@ -450,9 +448,8 @@ fn export_txn(txn: &WriteTransaction) -> Result<DBData, String> {
 	)
 }
 
-/// The whole spine as savefile-shaped JSON — a stopped box's state, for
-/// whoever used to read `chunk.db.json`. Needs the box stopped: redb
-/// holds its file exclusively.
+/// The whole spine as [`DBData`] JSON — a stopped box's state, whole.
+/// Needs the box stopped: redb holds its file exclusively.
 pub fn export_json(path: &Path) -> Result<serde_json::Value, String> {
 	common::spine::export_json::<ChunkSchema>(path)
 }
@@ -467,9 +464,10 @@ pub fn export_json(path: &Path) -> Result<serde_json::Value, String> {
 /// **Only the ids this spine's log can speak for are touched.** For every
 /// id a fact names, the main row and the history row come from `data`, and
 /// the copies the fold derives replace whatever copy rows sat beside it.
-/// A row no fact can account for — a note a savefile import carried in, a
-/// copy from before op ids — is left exactly as it was: a fold over a
-/// partial log must not delete state it cannot reproduce. The ring rows of
+/// A row no fact can account for — a note a pool-head import carried in,
+/// whose facts live in the head's log and not this box's — is left exactly
+/// as it was: a fold over a partial log must not delete state it cannot
+/// reproduce. The ring rows of
 /// users with [`Op::RingRecord`] facts are restated the same way (there is
 /// no ring delete; a row no fact names stays, which is the conservative
 /// direction for dedupe memory).
@@ -628,7 +626,7 @@ fn sign_facts(spine: &Spine) {
 }
 
 /// chunk's boot: the spine when it's the truth, the recovery ladder
-/// (savefile → pool head → empty) imported once when it isn't.
+/// imported once when it isn't.
 pub fn boot(conf: &'static Conf) -> DB {
 	let path = path(conf);
 	let spine = Spine::open(&path).unwrap_or_else(|e| {
@@ -637,23 +635,23 @@ pub fn boot(conf: &'static Conf) -> DB {
 		panic!("Couldn't open the spine at {path:?}: {e}");
 	});
 	// The fact key goes in before anything can commit: a box that signs its
-	// heads signs its facts with the same key, and the savefile imported
-	// below — or the log already on disk — has its next ops signed too.
+	// heads signs its facts with the same key, and the data imported below
+	// — or the log already on disk — has its next ops signed too.
 	sign_facts(&spine);
 	if spine.initialized() {
 		load(spine)
 	} else {
 		let (mut db, marks) = ladder(conf);
 		adopt_with_marks(&mut db, spine, marks);
-		// The savefile is imported and verified — set it aside rather than
-		// delete it, so the pre-transplant original survives verbatim.
+		// The file the ladder read is imported and verified — set it aside
+		// rather than delete it, so the pre-import original survives verbatim.
 		common::spine::set_aside_savefile(&conf.db_path);
 		db
 	}
 }
 
-/// Second boot onward: the spine is the truth, loaded whole into the same
-/// in-memory shape a savefile load always built — links and all.
+/// Second boot onward: the spine is the truth, loaded whole into the
+/// in-memory shape `DB::from` builds — links and all.
 pub fn load(spine: Spine) -> DB {
 	let data = spine
 		.export()
@@ -677,9 +675,9 @@ pub fn load(spine: Spine) -> DB {
 	db
 }
 
-/// First boot: whatever the ladder found — a real savefile, a pool head,
-/// or an empty world — goes into the spine in one transaction, counts
-/// verified before the commit, and the savefile is never read again.
+/// First boot: whatever the recovery ladder found goes into the spine in
+/// one transaction, counts verified before the commit, and the ladder is
+/// never read again.
 pub fn adopt(db: &mut DB, spine: Spine) { adopt_with_marks(db, spine, Marks::default()); }
 
 /// [`adopt`] with the coverage a restored pool head advertised. The marks
@@ -689,15 +687,15 @@ pub fn adopt(db: &mut DB, spine: Spine) { adopt_with_marks(db, spine, Marks::def
 /// already published.
 fn adopt_with_marks(db: &mut DB, spine: Spine, marks: Marks) {
 	// A caller that builds a spine here rather than through [`boot`] — the
-	// tests, the CLI's import path — gets the box key installed the same
-	// way, so the re-imported log's next ops are signed.
+	// tests — gets the box key installed the same way, so the re-imported
+	// log's next ops are signed.
 	sign_facts(&spine);
 	let data = DBData::from(&*db);
 	spine
 		.import(&data)
-		.unwrap_or_else(|e| panic!("Couldn't import the savefile into the spine: {e}"));
+		.unwrap_or_else(|e| panic!("Couldn't import the recovered data into the spine: {e}"));
 	info!(
-		"Imported the savefile into the spine ({} chunk(s), counts verified) — redb is \
+		"Imported the recovered data into the spine ({} chunk(s), counts verified) — redb is \
 		 the truth now.",
 		data.chunks.len()
 	);
@@ -1016,13 +1014,14 @@ mod tests {
 	/// **The fold is the authority for replicated state.** Two spines adopt
 	/// the same facts in different orders; `adopt_facts` folds and
 	/// materializes on each, and the rows come out identical — arrival order
-	/// chose nothing. A row no fact can speak for survives: a savefile
-	/// import is not deleted by a fold that never saw it.
+	/// chose nothing. A row no fact can speak for survives: an imported row
+	/// is not deleted by a fold that never saw it.
 	#[test]
 	fn adopting_facts_materializes_the_fold_whatever_the_order() {
 		let (dir_a, dir_b) = (tmp("adopt_a"), tmp("adopt_b"));
 		let (a, b) = (spine_at(&dir_a), spine_at(&dir_b));
-		// A savefile-era row with no fact behind it, on both boxes.
+		// A row with no fact behind it — the shape a pool-head import leaves —
+		// on both boxes.
 		let factless: ChunkId = "dabab_babab".parse().unwrap();
 		let mut old = DBData::default();
 		old.chunks.push(Chunk {

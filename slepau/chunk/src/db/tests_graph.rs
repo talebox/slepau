@@ -271,7 +271,7 @@ fn a_persisted_loop_boots_with_one_link_cut_and_a_record() {
 		"chunks": [
 			record(a, note("A").under(a).parent(b).value()),
 			record(b, note("B").under(b).parent(a).value()),
-			// A note naming itself: the other loop a savefile can hold
+			// A note naming itself: the other loop stored data can hold
 			record(c, note("C").under(c).parent(c).value()),
 		]
 	})
@@ -329,8 +329,8 @@ fn a_persisted_loop_boots_with_one_link_cut_and_a_record() {
 	let named: HashSet<u64> = cuts.iter().map(|r| r[0]).collect();
 	assert!(named.contains(&u64::from(c.inner())));
 
-	// Nothing was rewritten on the way in: the savefile it would write back
-	// is the one it read
+	// Nothing was rewritten on the way in: the shape it would write back is
+	// the one it read
 	let back = serde_json::to_value(&db).unwrap();
 	assert_eq!(back["chunks"].as_array().unwrap().len(), 3);
 }

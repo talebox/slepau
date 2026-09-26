@@ -89,7 +89,6 @@ sentence = "A service account's bread and butter. On a person these are rare —
 options = [
 	{ name = "status:read", sentence = "Sees the safety screen." },
 	{ name = "lanli:read", sentence = "Reads the librarian's facts." },
-	{ name = "lanli:file", sentence = "Files as the librarian, for a member." },
 ]
 
 # ── theirs ──────────────────────────────────────────────────────────────────

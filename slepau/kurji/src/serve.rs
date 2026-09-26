@@ -61,8 +61,8 @@ pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
 /// the DB asks for the DB rather than for everything.
 ///
 /// **Per-request values stay extensions**, which is what extensions are
-/// for: `auth::UserClaims` (who is asking) and [`librarian::ForUser`] (who
-/// they are asking *for*) arrive per request and belong nowhere near here.
+/// for: `auth::UserClaims` (who is asking) arrives per request and belongs
+/// nowhere near here.
 /// So does the [`Fence`], for a different reason — `common::fenced::
 /// fence_writes` is shared middleware, and shared middleware can only
 /// reach a request extension.
@@ -565,11 +565,10 @@ fn view_routes(prefix: &str) -> Router<AppState> {
 /// [`reads_as_posts`], once per spelling: nginx and the front door strip
 /// `/kurji/`, a direct dev port doesn't. lanli's shape, for lanli's reason.
 fn user_routes(prefix: &str) -> Router<AppState> {
-	// The librarian's hand (`librarian::for_user`): on the tree's write
-	// doors and the record patch — those and nothing else — a request
-	// naming who it's for (`X-For`) runs as that member. A per-handler
-	// layer, so the GET and DELETE sharing a route never see it.
-	let hand = || from_fn(librarian::for_user);
+	// The hand that used to run a tree write as the member named in an
+	// `X-For` header (`librarian::for_user`) was retired at seam 4
+	// (`docs/lanli.md`): no per-handler layer here, and the GET and DELETE
+	// sharing a route never saw one anyway.
 
 	// The upload door. `/` unprefixed, and the bare prefix otherwise: axum
 	// keeps `/kurji` and `/kurji/` apart, and the callers post to the first.
@@ -579,7 +578,7 @@ fn user_routes(prefix: &str) -> Router<AppState> {
 		.route(
 			&format!("{prefix}/{{id}}"),
 			get(ends::media_get)
-				.patch(ends::media_patch.layer(hand()))
+				.patch(ends::media_patch)
 				.delete(ends::media_delete)
 				.layer(media_timeout()),
 		)
@@ -651,26 +650,26 @@ fn user_routes(prefix: &str) -> Router<AppState> {
 		// short — every op is one or two B-tree rows.
 		.route(
 			&format!("{prefix}/tree/mkdir"),
-			post(canon::mkdir.layer(hand())).layer(short_timeout()),
+			post(canon::mkdir).layer(short_timeout()),
 		)
 		.route(
 			&format!("{prefix}/tree/mv"),
-			post(canon::mv.layer(hand())).layer(short_timeout()),
+			post(canon::mv).layer(short_timeout()),
 		)
 		.route(
 			&format!("{prefix}/tree/rm"),
-			post(canon::rm.layer(hand())).layer(short_timeout()),
+			post(canon::rm).layer(short_timeout()),
 		)
 		.route(
 			&format!("{prefix}/tree/link"),
-			post(canon::link.layer(hand())).layer(short_timeout()),
+			post(canon::link).layer(short_timeout()),
 		)
 		// The history window, cashed in (docs/anchor.md M5): invert op-log
 		// rows — what makes accepting a librarian proposal safe. Logged-in,
 		// and gated inside on the row's own actor.
 		.route(
 			&format!("{prefix}/tree/undo"),
-			post(canon::undo.layer(hand())).layer(short_timeout()),
+			post(canon::undo).layer(short_timeout()),
 		)
 		// The mount's read doors (docs/anchor.md M2): the tree walk dacru's
 		// hosts/ room readdirs and stats through, and the blob fetch its

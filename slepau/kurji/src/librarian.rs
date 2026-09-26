@@ -32,18 +32,11 @@
 //! - `/stream` — the librarian holds a client socket for resource pings
 //!   (the wire's first fanout customer), beside logged-in members.
 //!
-//! And one write, scoped (`docs/lanli.md`, receipts; ask #4): the
-//! librarian's hand, `lanli:file` ([`auth::CAP_LANLI_FILE`]). A request
-//! on the tree's write doors (`/tree/{mkdir,link,mv,rm,undo}`) or the
-//! record patch (`PATCH /kurji/{id}`) that names who it is for (`X-For:
-//! <user>`) runs exactly as that member would have sent it — the claims
-//! are swapped at one gate ([`for_user`]), so ownership, the journal's
-//! actor, the seqs answered and the undo all see the member — and vreji
-//! writes it down as the librarian's (`lanli_file`, actor `lanli`, the
-//! member as subject). The patch takes `taken` alone (a date, or `null`)
-//! that way; anything else is refused. A card a person accepts still runs
-//! with the person's own token — this is only for what the librarian does
-//! by itself and receipts.
+//! And no write at all: the librarian's hand — the `lanli:file` cap,
+//! `X-For`, the one scoped write on the tree doors and the record patch —
+//! is **retired** (`docs/lanli.md`, seam 4). The cap is gone from
+//! `config/claims.toml`, nothing sends the header, and the interim service
+//! token carries `lanli:read` alone: every door in this module reads.
 
 use auth::UserClaims;
 use axum::{
@@ -56,8 +49,8 @@ use axum::{
 use axum_extra::{TypedHeader, headers};
 use common::{
 	client_ip::ClientIp,
-	utils::{DbError, LockRecover, LockedAtomic, REGEX_USERNAME},
-	vreji::{log_actor_id_bytes, log_actor_subject},
+	utils::{DbError, LockRecover, LockedAtomic},
+	vreji::log_actor_id_bytes,
 };
 use hyper::StatusCode;
 use serde::Deserialize;
@@ -476,76 +469,12 @@ pub async fn stream_auth(mut req: Request, next: Next) -> Result<Response, DbErr
 	if auth::service::from_headers(req.headers()).as_deref() == Some(LIBRARIAN) {
 		req.extensions_mut().insert(UserClaims {
 			user: LIBRARIAN.into(),
-			caps: [
-				auth::CAP_LANLI_READ.to_string(),
-				auth::CAP_LANLI_FILE.to_string(),
-			]
-			.into(),
+			caps: [auth::CAP_LANLI_READ.to_string()].into(),
 			..Default::default()
 		});
 		return Ok(next.run(req).await);
 	}
 	Err(DbError::AuthError)
-}
-
-/// Who a request is for — the member named in `X-For`, once [`for_user`]
-/// has let it through. Handlers that must treat the librarian's hand
-/// differently from the member's own (the patch, which takes a date and
-/// nothing else that way) read it as an `Option<Extension<ForUser>>`.
-#[derive(Clone, Debug)]
-pub struct ForUser(pub String);
-
-/// The librarian's write hand, at one gate: a request carrying `X-For:
-/// <user>` from a bearer of `lanli:file` (the cap on a token — admins
-/// short-circuit, like every cap — or the lanli service token) goes on
-/// with `<user>`'s claims in place of its own, so the door behind runs it
-/// exactly as that member would have: ownership checks, the journal's
-/// actor, the seqs answered, the undo. When the door says yes, vreji gets
-/// `lanli_file` — actor `lanli`, the member as subject — beside the door's
-/// own line. `X-For` from anyone else is 403; a request without it passes
-/// untouched (a service token then reads as `public`, and the doors refuse
-/// that themselves).
-pub async fn for_user(
-	ip: ClientIp,
-	mut req: Request,
-	next: Next,
-) -> Result<Response, (StatusCode, String)> {
-	let Some(raw) = req.headers().get("x-for") else {
-		return Ok(next.run(req).await);
-	};
-	let user = raw
-		.to_str()
-		.ok()
-		.map(str::trim)
-		.filter(|u| REGEX_USERNAME.is_match(u))
-		.ok_or((
-			StatusCode::BAD_REQUEST,
-			"X-For names a member — one username, nothing else.".to_string(),
-		))?
-		.to_string();
-	let own = req
-		.extensions()
-		.get::<UserClaims>()
-		.cloned()
-		.unwrap_or_default();
-	let hand = own.can(auth::CAP_LANLI_FILE)
-		|| auth::service::from_headers(req.headers()).as_deref() == Some(LIBRARIAN);
-	if !hand {
-		return Err((
-			StatusCode::FORBIDDEN,
-			"Acting for someone is the librarian's hand.".into(),
-		));
-	}
-	req.extensions_mut().insert(UserClaims {
-		user: user.clone(),
-		..Default::default()
-	});
-	req.extensions_mut().insert(ForUser(user.clone()));
-	let res = next.run(req).await;
-	if res.status().is_success() {
-		log_actor_subject("lanli_file", ip.0, LIBRARIAN, &user);
-	}
-	Ok(res)
 }
 
 #[cfg(test)]
@@ -554,10 +483,10 @@ mod tests {
 
 	use super::*;
 
-	// The *service token* half of the gate needs the box's PASETO keys and
-	// is proven where they exist: auth's own `service` tests (only lanli's
-	// name passes `from_headers`) and the talebox `lanli::` it-suite (the
-	// real librarian against real doors). Here: the cap half, and the
+	// The *service token* half of the read gate needs the box's PASETO keys
+	// and is proven where they exist: auth's own `service` tests (only
+	// lanli's name passes `from_headers`) and the talebox `lanli::` it-suite
+	// (the real librarian against real doors). Here: the cap half, and the
 	// refusals — which never dereference a key.
 
 	fn member(user: &str) -> UserClaims {
@@ -1003,24 +932,13 @@ mod tests {
 	fn doors(db: &LockedAtomic<DB>, claims: UserClaims) -> axum::Router {
 		use axum::{
 			Router,
-			handler::Handler,
-			middleware::from_fn,
 			routing::{patch, post},
 		};
 		let (tx, _) = tokio::sync::broadcast::channel::<common::socket::ResourceMessage>(8);
 		Router::new()
-			.route(
-				"/tree/link",
-				post(crate::canon::link.layer(from_fn(for_user))),
-			)
-			.route(
-				"/tree/undo",
-				post(crate::canon::undo.layer(from_fn(for_user))),
-			)
-			.route(
-				"/kurji/{id}",
-				patch(crate::ends::media_patch.layer(from_fn(for_user))),
-			)
+			.route("/tree/link", post(crate::canon::link))
+			.route("/tree/undo", post(crate::canon::undo))
+			.route("/kurji/{id}", patch(crate::ends::media_patch))
 			// Who is asking stays an extension; what the doors are wired to
 			// is the router's state, so a door needing more than this says
 			// so at compile time.
@@ -1064,16 +982,44 @@ mod tests {
 		c
 	}
 
-	/// The hand files under a member's tree, as the member: the journal's
-	/// actor is theirs, the seqs come back, the member can undo it, and
-	/// vreji says who really did it. Without `X-For` a service token is
-	/// `public` and refused; a member can't borrow the header; a member
-	/// without it is untouched.
+	/// **The hand is retired** (`docs/lanli.md`, seam 4): `X-For` is a
+	/// header nothing reads. The bearer that used to make it a hand — a
+	/// service-shaped one carrying `lanli:file`, which reads at a door as
+	/// `public` — is refused by the door itself, and nothing is logged as
+	/// the librarian's.
 	#[tokio::test]
-	async fn the_librarians_hand_files_for_a_member_and_only_with_x_for() {
+	async fn an_x_for_request_has_no_hand_behind_it() {
 		crate::test_env::init();
 		let since = common::test_env::log_db_since();
-		let dir = crate::test_env::TmpDir::new("librarian_hand", "files");
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let b3 = kept(&db, b"a photo nobody filed for");
+		// A bearer still carrying the retired cap, in the shape a service
+		// token takes here: `public`.
+		let stale = doors(&db, with_cap("public", "lanli:file"));
+		let (status, done) = knock(
+			&stale,
+			"POST",
+			"/tree/link",
+			Some("anna"),
+			serde_json::json!({"parent": "", "name": "a.jpg", "blake3": b3.hex()}),
+		)
+		.await;
+		assert_eq!(status, StatusCode::FORBIDDEN, "{done}");
+		assert!(
+			common::test_env::logged_since("lanli_file", since).is_empty(),
+			"nothing logs the librarian's hand: no hand exists"
+		);
+	}
+
+	/// `X-For` impersonates nobody: bob's request carrying `anna` runs as
+	/// bob — the journal's actor is his — and no header hands a request to
+	/// someone else. (The hand that once did is retired; the cell above says
+	/// what a service-shaped bearer gets.)
+	#[tokio::test]
+	async fn x_for_borrows_no_hand() {
+		crate::test_env::init();
+		let since = common::test_env::log_db_since();
+		let dir = crate::test_env::TmpDir::new("x_for_no_hand", "files");
 		let db: LockedAtomic<DB> = {
 			let mut db = DB::default();
 			let spine = crate::db::spine::Spine::open(&dir.join("spine.redb")).unwrap();
@@ -1084,158 +1030,19 @@ mod tests {
 		let link =
 			|name: &str| serde_json::json!({"parent": "", "name": name, "blake3": b3.hex()});
 
-		// The hand, for anna
-		let hand = doors(&db, with_cap("lanli", auth::CAP_LANLI_FILE));
-		let (status, done) =
-			knock(&hand, "POST", "/tree/link", Some("anna"), link("a.jpg")).await;
-		assert_eq!(status, StatusCode::OK, "{done}");
-		let seqs: Vec<u64> = serde_json::from_value(done["seqs"].clone()).unwrap();
-		assert!(
-			!seqs.is_empty(),
-			"the journal rows come back, like anna's own would"
-		);
-		{
-			let db = db.rlock();
-			let base = db
-				.tree()
-				.lookup(crate::db::tree::Tree::root(), "tree")
-				.unwrap();
-			assert!(
-				db.tree().lookup(base, "a.jpg").is_some(),
-				"filed under tree/"
-			);
-			let rows = db.spine().unwrap().oplog_since(0, usize::MAX);
-			assert!(!rows.is_empty());
-			assert!(
-				rows.iter().all(|e| e.actor == "anna"),
-				"the journal's actor is the member: {rows:?}"
-			);
-		}
-		let logged = common::test_env::logged_since("lanli_file", since);
-		assert!(
-			logged
-				.iter()
-				.any(|r| r.user.as_deref() == Some(LIBRARIAN)
-					&& r.subject.as_deref() == Some("anna")),
-			"vreji names the librarian's hand and whose tree: {logged:?}"
-		);
-
-		// …and anna can take it back herself: it was hers to make
-		let anna = doors(&db, member("anna"));
-		let (status, undone) = knock(
-			&anna,
-			"POST",
-			"/tree/undo",
-			None,
-			serde_json::json!({"seqs": seqs}),
-		)
-		.await;
-		assert_eq!(status, StatusCode::OK, "{undone}");
-
-		// A service token with no X-For reads as public, and the door
-		// refuses public — with the header, public has no hand either
-		let public = doors(&db, member("public"));
-		let (status, _) = knock(&public, "POST", "/tree/link", None, link("b.jpg")).await;
-		assert_eq!(status, StatusCode::FORBIDDEN);
-		let (status, _) =
-			knock(&public, "POST", "/tree/link", Some("anna"), link("b.jpg")).await;
-		assert_eq!(status, StatusCode::FORBIDDEN);
-		// The read cap alone is not the hand
-		let reader = doors(&db, with_cap("lanli", auth::CAP_LANLI_READ));
-		let (status, _) =
-			knock(&reader, "POST", "/tree/link", Some("anna"), link("b.jpg")).await;
-		assert_eq!(status, StatusCode::FORBIDDEN);
-		// A member can't borrow the header to file in someone else's tree…
 		let bob = doors(&db, member("bob"));
-		let (status, _) =
+		let (status, done) =
 			knock(&bob, "POST", "/tree/link", Some("anna"), link("b.jpg")).await;
-		assert_eq!(status, StatusCode::FORBIDDEN);
-		// …and without it is exactly who they were
-		let (status, done) = knock(&bob, "POST", "/tree/link", None, link("mine.jpg")).await;
 		assert_eq!(status, StatusCode::OK, "{done}");
-		// A header that isn't a username is a bad request, hand or not
-		let (status, _) = knock(
-			&hand,
-			"POST",
-			"/tree/link",
-			Some("not a user!"),
-			link("c.jpg"),
-		)
-		.await;
-		assert_eq!(status, StatusCode::BAD_REQUEST);
-		// Refusals log nothing: bob was named twice and never filed for
+		let rows = db.rlock().spine().unwrap().oplog_since(0, usize::MAX);
 		assert!(
-			common::test_env::logged_since("lanli_file", since)
-				.iter()
-				.all(|r| r.subject.as_deref() != Some("bob")),
+			rows.iter().all(|e| e.actor == "bob"),
+			"the request is bob's own — `X-For` names nobody: {rows:?}"
 		);
-	}
-
-	/// The hand dates a member's record — a date or `null`, on the
-	/// member's own ownership — and nothing else that way.
-	#[tokio::test]
-	async fn the_librarians_hand_sets_dates_and_nothing_else() {
-		crate::test_env::init();
-		crate::test_env::log_db();
-		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
-		let b3 = kept(&db, b"anna's undated scan");
-		let id = db.rlock().get_by_hash(&b3).unwrap().rlock().id;
-		let uri = format!("/kurji/{id}");
-		let taken = || db.rlock().get(id).unwrap().rlock().taken;
-		let hand = doors(&db, with_cap("lanli", auth::CAP_LANLI_FILE));
-
-		let (status, _) = knock(
-			&hand,
-			"PATCH",
-			&uri,
-			Some("anna"),
-			serde_json::json!({"taken": {"ts": 1_562_243_400}}),
-		)
-		.await;
-		assert_eq!(status, StatusCode::OK);
-		assert_eq!(
-			taken().map(|t| (t.ts, t.confidence)),
-			Some((1_562_243_400, crate::db::taken::Confidence::Told))
+		assert!(
+			common::test_env::logged_since("lanli_file", since).is_empty(),
+			"nothing logs the librarian's hand"
 		);
-		// A name, a share, a counted flip (either spelling): not the
-		// hand's to set, date or no date
-		for body in [
-			serde_json::json!({"name": "renamed.jpg"}),
-			serde_json::json!({"taken": null, "name": "renamed.jpg"}),
-			serde_json::json!({"taken": null, "shared": true}),
-			serde_json::json!({"tier": "curated"}),
-			serde_json::json!({"counted": true}),
-			serde_json::json!({}),
-		] {
-			let (status, _) = knock(&hand, "PATCH", &uri, Some("anna"), body.clone()).await;
-			assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-		}
-		assert_eq!(
-			db.rlock().get(id).unwrap().rlock().name,
-			"",
-			"nothing else moved"
-		);
-		// Ownership is the named member's: bob doesn't own it
-		let (status, _) = knock(
-			&hand,
-			"PATCH",
-			&uri,
-			Some("bob"),
-			serde_json::json!({"taken": {"ts": 1_562_243_400}}),
-		)
-		.await;
-		assert_eq!(status, StatusCode::FORBIDDEN);
-		// `null` is the undo of a receipt: back on the ladder
-		let (status, _) = knock(
-			&hand,
-			"PATCH",
-			&uri,
-			Some("anna"),
-			serde_json::json!({"taken": null}),
-		)
-		.await;
-		assert_eq!(status, StatusCode::OK);
-		assert_eq!(taken(), None);
 	}
 
 	/// The keys a look rides: jpeg always and strictly, the side defaulted

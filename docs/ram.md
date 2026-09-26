@@ -237,7 +237,7 @@ Measured 2026-09-10 after waves 0–3, re-measured 2026-09-21 and 2026-09-26; a 
 - **raw guard unwraps: 0**, gated by `agent guards`
   (`scripts/gates/guard_scan.py`); clippy was measured and refused (G2).
 - **`: Extension<` params: 126 at 2026-09-26**, every one
-  `UserClaims`/`ForUser` — per-request, which is the pin (P2).
+  `UserClaims` — per-request, which is the pin (P2).
 - **`Result<_, String>`: 319 at 2026-09-10** (not the ~96 first counted); the
   shape greps 400 at 2026-09-21 and 430 at 2026-09-26 — the count grew with
   the tree, which is the row's point. The measure that moved is **places
@@ -303,7 +303,7 @@ Measured 2026-09-10 after waves 0–3, re-measured 2026-09-21 and 2026-09-26; a 
 - **P2. Typed `AppState` per service.** tavla is the template; the layered
   singletons — db, cache, resource_tx, shutdown_rx, fence, staging, task_tx,
   hits, saver, anchor, ceremony, radio_tx — become struct fields;
-  `UserClaims`/`ForUser` stay request extensions. After P2 a missing
+  `UserClaims` stays a request extension. After P2 a missing
   dependency is a compile error, and the next cross-cutting handle is a field,
   not a layer plus N extractor edits. Claim: 126 `: Extension<` params at
   2026-09-26, every one per-request — the pin.

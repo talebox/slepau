@@ -431,7 +431,7 @@ mod test {
 		]);
 		// The cursor is exclusive
 		let page: Vec<MediaId> = db
-			.dated_desc("john", Some(1_600_000_000))
+			.dated_desc("john", Some((1_600_000_000, None)))
 			.map(|m| m.rlock().id)
 			.collect();
 		assert_eq!(page, vec![1u64.into()]);

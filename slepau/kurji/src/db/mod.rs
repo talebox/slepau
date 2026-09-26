@@ -689,14 +689,15 @@ pub struct DB {
 	/// [`DB::persist_view`] puts them back, verbatim, on every write.
 	unread_views: BTreeMap<views::ViewId, serde_json::Value>,
 
-	/// The runs' own state (`docs/ingest_status.md` §5): run id → the plan
-	/// its caller announced, the server clock the box last heard from it,
-	/// the end it announced and the receipt it left. Small, short-lived
-	/// (two run windows), and never progress — the counts come off the
-	/// records themselves. The on-disk truth is one config row
-	/// (`db::spine`'s `K_INGEST_PLANS`); this map is its hot mirror, kept
-	/// by [`plans::DB::note_run_call`] and its two ends and loaded at boot
-	/// like the views.
+	/// The runs' own state (`docs/ingest_status.md` §5): `(owner, run)` →
+	/// the plan its caller announced, the server clock the box last heard
+	/// from it, the end it announced and the receipt it left. Small,
+	/// short-lived (two run windows, and capped — [`plans::MAX_RUN_STATES`]),
+	/// and never progress — the counts come off the records themselves. The
+	/// on-disk truth is one config row (`db::spine`'s `K_INGEST_PLANS`) plus
+	/// one receipt row per run (`K_RUN_RECEIPT`); this map is their hot
+	/// mirror, kept by [`plans::DB::note_run_call`] and its two ends and
+	/// loaded at boot like the views.
 	run_states: plans::RunStates,
 	/// When [`DB::run_states`] was last written to the spine — `seen`'s
 	/// debounce ([`plans::SEEN_FLUSH_SECS`]): every door call moves the

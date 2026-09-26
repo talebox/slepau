@@ -85,13 +85,17 @@ pub struct HaveOut {
 /// id is not a run: both leave the map alone — the run row omits its plan
 /// fields and counts "so far", never a zero denominator. Garbage reads as
 /// absence too ([`crate::db::plans::plan_of`]).
-pub(crate) fn note_run(db: &LockedAtomic<DB>, headers: &axum::http::HeaderMap) {
+pub(crate) fn note_run(
+	db: &LockedAtomic<DB>,
+	headers: &axum::http::HeaderMap,
+	owner: &str,
+) {
 	let run = crate::db::Arrival::batch_of(headers);
 	if run.is_empty() {
 		return;
 	}
 	let (files, bytes) = crate::db::plans::plan_of(headers);
-	db.wlock().note_run_call(&run, files, bytes);
+	db.wlock().note_run_call(owner, &run, files, bytes);
 }
 
 /// The have-protocol: which of these hashes aren't anchored here yet?
@@ -116,7 +120,7 @@ pub async fn have(
 	Json(body): Json<HaveIn>,
 ) -> Result<Json<HaveOut>, (StatusCode, String)> {
 	logged_in(&user_claims, "ingest")?;
-	note_run(&db, &headers);
+	note_run(&db, &headers, &user_claims.user);
 	if body.hashes.len() > MAX_BATCH {
 		return Err((
 			StatusCode::BAD_REQUEST,
@@ -181,7 +185,7 @@ pub async fn end(
 			"Tell me which run ends — its X-Batch, please.".into(),
 		));
 	}
-	let ended = db.wlock().note_run_end(&run);
+	let ended = db.wlock().note_run_end(&user_claims.user, &run);
 	Ok(Json(EndOut { run, ended }))
 }
 
@@ -469,7 +473,7 @@ pub async fn blobs(
 	logged_in(&user_claims, "ingest")?;
 	// An ingest run, wholesale — never a person's drop
 	let arrival = crate::db::Arrival::ingested(crate::db::Arrival::batch_of(&headers));
-	note_run(&db, &headers);
+	note_run(&db, &headers, &user_claims.user);
 
 	let folder = std::path::Path::new(MEDIA_FOLDER.as_str());
 	if !folder.exists() {
@@ -920,7 +924,7 @@ pub async fn blob_slice(
 	};
 	// An ingest run, wholesale — never a person's drop
 	let arrival = crate::db::Arrival::ingested(crate::db::Arrival::batch_of(&headers));
-	note_run(&db, &headers);
+	note_run(&db, &headers, &user_claims.user);
 	let answer = |status, landed, offset, refused| {
 		Ok((
 			status,
@@ -1267,7 +1271,7 @@ pub async fn tree(
 			format!("That's a lot — send up to {MAX_BATCH} entries per call."),
 		));
 	}
-	note_run(&db, &headers);
+	note_run(&db, &headers, &user_claims.user);
 	let host = body.host.trim();
 	if host.is_empty() || host.contains('/') {
 		return Err((
@@ -1409,6 +1413,7 @@ pub async fn tree(
 	);
 	// Receipts converge with an event pointing at each one (docs/anchor.md
 	// §seam census) — the audit trail is content-addressed end to end.
+	let mut receipt_lost: Option<String> = None;
 	if is_receipts {
 		for entry in &body.entries {
 			if let Some(hash) = &entry.blake3 {
@@ -1438,7 +1443,12 @@ pub async fn tree(
 				})
 			};
 			if let Some(receipt) = receipt {
-				db.wlock().note_run_receipt(&run, receipt);
+				if let Err(e) = db
+					.wlock()
+					.note_run_receipt(&user_claims.user, &run, receipt)
+				{
+					receipt_lost = Some(e);
+				}
 			}
 		}
 	}
@@ -1447,6 +1457,19 @@ pub async fn tree(
 		// The tree moved — the librarian's watcher re-sweeps off this ping.
 		// Unscoped: it carries a fact's *name*, never a fact.
 		tx_resource.send("ingest/tree".into()).ok();
+	}
+	if let Some(e) = receipt_lost {
+		// The tree leg landed and is durable; what couldn't be kept is the
+		// run's own pointer to the receipt. A 200 here would be the lie the
+		// audit's finding 13 names — say so and let the caller send the leg
+		// again.
+		return Err((
+			StatusCode::INTERNAL_SERVER_ERROR,
+			format!(
+				"The receipt landed, but the box couldn't keep it with the run: {e} — \
+				 send the leg again."
+			),
+		));
 	}
 
 	Ok(Json(TreeOut { created, updated }))
@@ -1741,7 +1764,11 @@ mod tests {
 		};
 
 		post_blobs_with(&db, "keeper", headers("2", "8"), &[(&hex, None, data)]).await;
-		let state = db.rlock().run_state(run).cloned().expect("the run's state");
+		let state = db
+			.rlock()
+			.run_state("keeper", run)
+			.cloned()
+			.expect("the run's state");
 		assert_eq!((state.files, state.bytes), (Some(2), Some(8)));
 		assert!(state.seen > 0, "the call is on the box's own clock");
 		assert_eq!(state.ended, None);
@@ -1754,7 +1781,7 @@ mod tests {
 			&more_hex, None, more,
 		)])
 		.await;
-		let state = db.rlock().run_state(run).cloned().unwrap();
+		let state = db.rlock().run_state("keeper", run).cloned().unwrap();
 		assert_eq!(
 			(state.files, state.bytes),
 			(Some(2), Some(8)),
@@ -1769,7 +1796,7 @@ mod tests {
 		post_blobs_with(&db, "keeper", bare, &[(&hex, None, data)]).await;
 		let state = db
 			.rlock()
-			.run_state("ingest_old_client")
+			.run_state("keeper", "ingest_old_client")
 			.cloned()
 			.expect("a heard-from run");
 		assert_eq!(
@@ -1785,7 +1812,7 @@ mod tests {
 		stray.insert("x-batch-files", "5".parse().unwrap());
 		stray.insert("x-batch-bytes", "50".parse().unwrap());
 		post_blobs_with(&db, "keeper", stray, &[(&hex, None, data)]).await;
-		assert!(db.rlock().run_state("").is_none());
+		assert!(db.rlock().run_state("keeper", "").is_none());
 
 		// Garbage is absence, not a denominator
 		let mut junk = axum::http::HeaderMap::new();
@@ -1793,7 +1820,11 @@ mod tests {
 		junk.insert("x-batch-files", "not a number".parse().unwrap());
 		junk.insert("x-batch-bytes", "99999999999999999999999".parse().unwrap());
 		post_blobs_with(&db, "keeper", junk, &[(&hex, None, data)]).await;
-		let state = db.rlock().run_state("ingest_t1_junk").cloned().unwrap();
+		let state = db
+			.rlock()
+			.run_state("keeper", "ingest_t1_junk")
+			.cloned()
+			.unwrap();
 		assert_eq!((state.files, state.bytes), (None, None));
 	}
 
@@ -1813,14 +1844,14 @@ mod tests {
 		// A call first, like any run: the box has heard from it
 		let data = b"end: one part";
 		post_blobs_with(&db, "keeper", call(run), &[(&hex_of(data), None, data)]).await;
-		let heard = db.rlock().run_state(run).cloned().unwrap().seen;
+		let heard = db.rlock().run_state("keeper", run).cloned().unwrap().seen;
 
 		let Json(out) = end(State(db.clone()), Extension(user("keeper")), call(run))
 			.await
 			.unwrap();
 		assert_eq!(out.run, run);
 		assert!(out.ended >= heard, "the end is stamped at the box's clock");
-		let state = db.rlock().run_state(run).cloned().unwrap();
+		let state = db.rlock().run_state("keeper", run).cloned().unwrap();
 		assert_eq!(state.ended, Some(out.ended));
 
 		// A duplicate is a no-op on the state (the call still moves the
@@ -1830,7 +1861,7 @@ mod tests {
 			.unwrap();
 		assert!(again.ended >= out.ended);
 		assert_eq!(
-			db.rlock().run_state(run).cloned().unwrap().ended,
+			db.rlock().run_state("keeper", run).cloned().unwrap().ended,
 			Some(out.ended),
 			"a duplicate end changes nothing"
 		);
@@ -1848,7 +1879,7 @@ mod tests {
 		)
 		.await;
 		assert_eq!(
-			db.rlock().run_state(run).cloned().unwrap().ended,
+			db.rlock().run_state("keeper", run).cloned().unwrap().ended,
 			None,
 			"the later call re-opened the run"
 		);
@@ -1906,7 +1937,7 @@ mod tests {
 		.await;
 		assert_eq!(out.created, 1);
 
-		let state = db.rlock().run_state(run).cloned().unwrap();
+		let state = db.rlock().run_state("keeper", run).cloned().unwrap();
 		let receipt = state.receipt.expect("the receipt rides the run");
 		assert_eq!(receipt.host, "laptop");
 		assert_eq!(receipt.path, "hosts/laptop/.receipts/run_a.txt");

@@ -1505,15 +1505,18 @@ impl DB {
 	// ── the date ladder's index (super::taken) ───────────────────────
 
 	/// One owner's dated records, newest capture first; `before` is an
-	/// exclusive bound on the timestamp — the timeline's cursor.
+	/// exclusive bound on the `(ts, id)` pair — the timeline's cursor. A
+	/// missing id is the **start of that second**: every id above it at
+	/// that `ts` is excluded, which is what a bare-timestamp cursor has
+	/// always meant.
 	pub fn dated_desc<'a>(
 		&'a self,
 		user: &str,
-		before: Option<i64>,
+		before: Option<(i64, Option<MediaId>)>,
 	) -> impl Iterator<Item = LockedAtomic<Media>> + 'a {
 		use std::ops::Bound::{Excluded, Unbounded};
 		let upper = match before {
-			Some(b) => Excluded((b, MediaId::from(u64::MIN))),
+			Some((ts, id)) => Excluded((ts, id.unwrap_or(MediaId::from(u64::MIN)))),
 			None => Unbounded,
 		};
 		self.by_taken.get(user).into_iter().flat_map(move |set| {
@@ -3342,17 +3345,19 @@ pub struct DBData {
 	/// view erased by this one.
 	#[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
 	pub(crate) unread_views: BTreeMap<super::views::ViewId, serde_json::Value>,
-	/// The runs' own state (`docs/ingest_status.md` §5) — run id → the plan
-	/// its caller announced, the clocks the box heard from it, the end it
-	/// announced and the receipt it left. Small and short-lived (two run
-	/// windows), so it rides the savefile whole, same courtesy as `views`.
-	/// The wire field keeps the name the plan map landed under.
+	/// The runs' own state (`docs/ingest_status.md` §5) — `(owner, run)` →
+	/// the plan its caller announced, the clocks the box heard from it, the
+	/// end it announced and the receipt it left. Small and short-lived (two
+	/// run windows, at most [`super::plans::MAX_RUN_STATES`] entries), so it
+	/// rides the savefile whole, same courtesy as `views`. The wire field
+	/// keeps the name the plan map landed under, and the type also reads the
+	/// legacy flat `{run: state}` shape (`db::plans::RunStates`).
 	#[serde(
 		default,
 		rename = "run_plans",
-		skip_serializing_if = "BTreeMap::is_empty"
+		skip_serializing_if = "super::plans::RunStates::is_empty"
 	)]
-	pub(crate) run_states: BTreeMap<String, super::plans::RunState>,
+	pub(crate) run_states: super::plans::RunStates,
 	/// **The fold's ordering keys** — [`super::fold::Witness`], carried by a
 	/// base so a tail can fold onto it ([`common::spine::Fold::fold_over`]).
 	/// The fold's own output carries it; a savefile export and every row
@@ -3394,7 +3399,7 @@ struct DBDataWire {
 	views: BTreeMap<views::ViewId, serde_json::Value>,
 	unread_views: BTreeMap<views::ViewId, serde_json::Value>,
 	#[serde(rename = "run_plans")]
-	run_states: BTreeMap<String, super::plans::RunState>,
+	run_states: super::plans::RunStates,
 	witness: super::fold::Witness,
 }
 
@@ -3637,7 +3642,7 @@ impl From<DBData> for DB {
 			data.tree,
 			data.views.into_iter().collect(),
 			data.unread_views,
-			data.run_states.into_iter().collect(),
+			data.run_states,
 		)
 	}
 }
@@ -3752,11 +3757,7 @@ impl From<&DB> for DBData {
 			tree: db.tree.clone(),
 			views: db.views.iter().map(|(id, v)| (*id, v.clone())).collect(),
 			unread_views: db.unread_views.clone(),
-			run_states: db
-				.run_states
-				.iter()
-				.map(|(run, state)| (run.clone(), state.clone()))
-				.collect(),
+			run_states: db.run_states.clone(),
 			// A live `DB`'s state is rows, not a fold: no ordering keys.
 			witness: Default::default(),
 		}

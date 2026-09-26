@@ -193,8 +193,19 @@ redb = "4"
 thiserror = "2"
 
 [profile.release]
-# Thin LTO: most of the benefit of full LTO, parallelized and much faster.
+# Thin LTO stays for now; fat is parked, not removed. The measured fat win
+# is the **pair** `lto = "fat"` + `codegen-units = 1` — fat with cargo's
+# default 16 CGUs was never measured, so flipping `lto` alone would buy
+# less than this number. Against the stripped binary this profile now
+# builds: released dacru 11.58 -> 9.56 MB (−17.4 %); the price is +116 %
+# release wall (283 -> 611 s cold, more for a heavy service). The
+# 2026-09-25 size audit's headline −26.5 % (14.70 -> 10.81 MB) is the same
+# pair measured before `strip = "symbols"` landed. To take it, flip both:
+# `lto = "fat"` and the parked `codegen-units = 1` below. `opt-level` stays
+# at cargo's default 3 (release prefers runtime speed; the size lever is
+# LTO, not opt-level).
 lto = "thin"
+# codegen-units = 1
 # No DWARF and no names: `debug = 0` stops rustc emitting debug info at
 # all (generating it for `strip` to take back was wasted build time —
 # debug = 0 and line-tables-only produce byte-identical binaries here), and

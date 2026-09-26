@@ -54,7 +54,6 @@ FILES.append(os.path.join(ROOT, "AGENTS.md"))
 # record has to be added deliberately and out loud.
 RECORDS = {
 	"docs/dedup_2026-08-30.md": "dated record: executed 2026-08-31",
-	"docs/voice_audit_2026-09-12.md": "dated record: audit of 2026-09-12",
 }
 
 # Paths a doc may name that a fresh tree legitimately does not have, keyed

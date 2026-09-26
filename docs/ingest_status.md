@@ -1,7 +1,8 @@
 # Ingest status — one card per run
 
-> **Status: built 2026-09-23 — the run's end state is the box's own; the
-> cost under the card is paid 2026-09-26.** The card (two lanes, the
+> **Status: built 2026-09-23 (swept 2026-09-26 at `c79826f0`) — the run's
+> end state is the box's own; the cost under the card is paid
+> 2026-09-26.** The card (two lanes, the
 > verdict's own words), the run view on its own small door
 > (`GET /kurji/ingest/runs`, §6, with the box's clock beside it), the plan,
 > the **end door** (`POST /kurji/ingest/end`), the run's stored state
@@ -26,9 +27,9 @@
 ## The answer in five lines
 
 1. **The unit is the run.** Every `dacru` verb stamps one run id —
-   `ingest_<ts>_<6 rand>`, `takeout_<ts>_<6 rand>` (`client/src/batch.rs:69-84`)
-   — on every call it makes, and the box keeps it per record as
-   `arrival.batch` (`slepau/kurji/src/db/mod.rs:294-306`). The run id keys
+   `ingest_<ts>_<6 rand>`, `takeout_<ts>_<6 rand>` (`client/src/batch.rs`'s
+   `run_id_for`) — on every call it makes, and the box keeps it per record
+   as `arrival.batch` (`slepau/kurji/src/db/mod.rs`'s `Arrival`). The run id keys
    the box's own small state too, one entry per run
    (`slepau/kurji/src/db/plans.rs`). Lanli already named the run the
    **arrival** — "the thing the settle line and the arrivals shelf speak
@@ -36,8 +37,9 @@
 2. **The event is traffic the box already announces.** The ingest doors
    broadcast a bare `ingest/blobs` once per landed batch and
    `ingest/tree` once per journal call — **per request, never per file**
-   (`slepau/kurji/src/ingest.rs:700`, `:1076`, `:1305`). The client
-   already hears them (`web/apps/kurji/resource_ping.js:20-25`).
+   (`slepau/kurji/src/ingest.rs`'s two `ingest/blobs` sends and its
+   `ingest/tree`). The client already hears them
+   (`web/apps/kurji/resource_ping.js`'s `ping_effects`).
 3. **The content is a view, not a counter.** A run's files, bytes,
    how-many-are-still-crossing **and its verdict** are derived from the
    box's own state on every read. The run view has its own small door
@@ -64,14 +66,14 @@
 that announces it knows how many files and bytes it set out to send: the
 daemon's CLI (`dacru/src/ingest.rs:244-255`, `dacru/src/send.rs:266-280`)
 and the browser's own drop, which stamps the same two numbers on every
-file of its batch (`web/common/stores/media.ts:27-38`); the box only ever
+file of its batch (`web/common/stores/media.ts`'s `plan_headers`); the box only ever
 learns what landed. A caller that cannot say (a mount write, an older
 client, a single-file `post`) announces nothing.
 
 **Ruled by the owner, 2026-09-23: a fraction is wanted, and it rides the
 simplest pass-through there is.** The plan goes on the run's *first*
 request — the same call that already mints `X-Batch`
-(`client/src/batch.rs:69-84`) — as two numbers, `files` and `bytes`. No new
+(`client/src/batch.rs`'s `run_id`) — as two numbers, `files` and `bytes`. No new
 endpoint, no new resource, no stored run state, no status file: one
 addition to machinery that already crosses, forwarded with the run row the
 box already computes. Where a caller cannot say (a mount write, an older
@@ -83,38 +85,39 @@ to counts alone — "so far", never a made-up denominator.
 The pipeline is deterministic and already documented (`docs/anchor.md`
 §The ingest, `docs/dacru.md` §Shape); what matters here is *which process
 knows what*, and what crosses. The four doors' route constants are
-`client/src/batch.rs:40-44`.
+`client/src/batch.rs`'s `HAVE`/`BLOBS`/`BLOB`/`TREE`.
 
 | verb | who walks and sends | the wire, in order | the run | on the box at the end |
 |---|---|---|---|---|
-| `dacru ingest <dir>` | one CLI process: local half `ingest::ingest` (`dacru/src/ingest.rs:244`), wire half `send::run` (`dacru/src/send.rs:122`) | `POST …/ingest/have` (`dacru/src/send.rs:246`) → `…/ingest/blobs` → `…/ingest/blob/<hash>` for what outgrows a batch → `…/ingest/tree` (`:339`) → the receipt (`:155`) → `POST …/ingest/end` (`dacru/src/send.rs`'s `announce_end`) | one, per invocation (`dacru/src/send.rs:131`) | records under `arrival.batch`; the receipt as a tree entry under `hosts/<host>/.receipts/`, **kept with the run** (the card's `done`); the end stamp as `ended` |
+| `dacru ingest <dir>` | one CLI process: local half `ingest::ingest` (`dacru/src/ingest.rs:244`), wire half `send::run` (`dacru/src/send.rs:122`) | `POST …/ingest/have` (`dacru/src/send.rs`'s `batch::have`) → `…/ingest/blobs` → `…/ingest/blob/<hash>` for what outgrows a batch → `…/ingest/tree` (`batch::tree`) → the receipt (`converge_receipt`) → `POST …/ingest/end` (`dacru/src/send.rs`'s `announce_end`) | one, per invocation (`dacru/src/send.rs:131`) | records under `arrival.batch`; the receipt as a tree entry under `hosts/<host>/.receipts/`, **kept with the run** (the card's `done`); the end stamp as `ended` |
 | `dacru watch <dirs>` | one poll loop, one pass over every folder (`dacru/src/watch.rs:448`) | the same four doors per folder, plus `have` for the receipt, plus the rolling receipt's convergence and one `…/ingest/end` per cycle that carried something and reached its end | **one per cycle**, shared by every folder (`dacru/src/watch.rs:504`) | records; the rolling receipt converges with the cycle, so a finished cycle reads `done` — `sent` only if the receipt couldn't cross — instead of waiting out the lease |
-| `dacru adopt <dir>` | `ingest::run_local` + `send::send` + a second `have` audit (`dacru/src/adopt.rs:405-460`) | as ingest, then the end only on the path that verified everything is on the node | one (`dacru/src/adopt.rs:405`) | records; the end stamp when the move is verified (a refusal or a wire failure says nothing — `stopped` after the lease, the honest word) |
-| `dacru takeout <dir>` | a Takeout reader | `…/ingest/have` → `POST /kurji/kurji` per photo (a **drop**, with `X-Path`) → `…/ingest/end` when the import reached its end with nothing refused | one, `takeout_…` (`dacru/src/takeout/mod.rs:657`) | named records — the door carries the filename (`slepau/kurji/src/ends.rs:1615-1617`) — and the end stamp |
+| `dacru adopt <dir>` | `ingest::run_local` + `send::send` + a second `have` audit (`dacru/src/adopt.rs`'s `run`) | as ingest, then the end only on the path that verified everything is on the node | one (`dacru/src/adopt.rs`'s `run`) | records; the end stamp when the move is verified (a refusal or a wire failure says nothing — `stopped` after the lease, the honest word) |
+| `dacru takeout <dir>` | a Takeout reader | `…/ingest/have` → `POST /kurji/kurji` per photo (a **drop**, with `X-Path`) → `…/ingest/end` when the import reached its end with nothing refused | one, `takeout_…` (`dacru/src/takeout/mod.rs:657`) | named records — the door carries the filename (`slepau/kurji/src/ends.rs`'s `media_post`) — and the end stamp |
 | the live mount | the client core's spool/journal, per op | `/kurji/tree/*` and the upload spool doors, `run = None` | none (empty batch) | records with an empty `arrival.batch` |
-| the web's own drop | the browser | `POST /kurji/kurji` per file, `X-Batch = drop_<ts>_<rand>` and the batch's own plan (`X-Batch-Files`/`X-Batch-Bytes`), then one fire-and-forget `…/ingest/end` after a whole batch drains (`web/common/stores/media.ts`) | one per drop (`web/common/stores/media.ts:7-8,40-46`) | named records; the run row draws the announced whole; the end stamp turns the row `sent` without waiting out the lease |
+| the web's own drop | the browser | `POST /kurji/kurji` per file, `X-Batch = drop_<ts>_<rand>` and the batch's own plan (`X-Batch-Files`/`X-Batch-Bytes`), then one fire-and-forget `…/ingest/end` after a whole batch drains (`web/common/stores/media.ts`) | one per drop (`web/common/stores/media.ts`'s `drop_id`/`post_many`) | named records; the run row draws the announced whole; the end stamp turns the row `sent` without waiting out the lease |
 
 Three facts about the ingest lane decide this whole design.
 
 - **The box's only durable fact is a record**, minted per landed part and
-  per finished slice by `record_landed` (`slepau/kurji/src/ingest.rs:187`,
-  `:633-641`, `:857`), durable before the door answers. On the ingest
+  per finished slice by `record_landed` (`slepau/kurji/src/ingest.rs`),
+  durable before the door answers. On the ingest
   doors the filename is empty — the batch lane's parts carry none
-  (`client/src/batch.rs:278-286`) and the slice lane passes
-  `String::new()` (`slepau/kurji/src/ingest.rs:857`). An
+  (`client/src/batch.rs`'s `multipart`) and the slice lane passes
+  `String::new()` (`slepau/kurji/src/ingest.rs`'s `blob_slice`). An
   `arrival.how == Ingest` record with an empty `name` therefore means
   exactly "the bytes are here, the path isn't yet"
-  (`slepau/kurji/src/db/facts_mine.rs:88-97`).
+  (`slepau/kurji/src/db/facts_mine.rs`'s `still_arriving`).
 - **A name arrives only at the tree leg.** The tree door's naming pass
   fills an empty name from the leaf path the caller journals
-  (`slepau/kurji/src/ingest.rs:1174-1176`, `:1257-1272`). dacru sends
+  (`slepau/kurji/src/ingest.rs`'s `naming` pass). dacru sends
   content first and paths last (`docs/anchor.md` §The ingest), so a run's
   whole blobs phase is nameless on the box, and the names land in the
   last phase. A run that never reaches its tree leg leaves nameless
   records — and they stay counted (see §3).
 - **A refused blob leaves no server-side trace.** The blobs door answers
-  the refusal to *dacru* by name (`client/src/batch.rs:114-130`) and
-  counts only what landed in its log row (`slepau/kurji/src/ingest.rs:687-693`);
+  the refusal to *dacru* by name (`client/src/batch.rs`'s `Refusal`) and
+  counts only what landed in its log row (`slepau/kurji/src/ingest.rs`'s
+  `media_ingest_blobs` row);
   the receipt is the only artefact that remembers it.
 - **The run's own end state is small, and it is kept with the run.** One
   entry per run id (`slepau/kurji/src/db/plans.rs`), written whole on the
@@ -128,47 +131,52 @@ Three facts about the ingest lane decide this whole design.
 
 **The pings exist and are per batch.** The ingest lane sends two
 unaddressed, value-less pings: `ingest/blobs` after a batch (or a slice)
-is durable (`slepau/kurji/src/ingest.rs:700`, `:1076`) and `ingest/tree`
-when a journal call moved anything (`:1305`). Nothing announces a run
-starting, a record being named, or `arriving` changing (`:1291-1299`
-logs the receipt but pings nothing of its own). This is *already* the
+is durable (the two `ingest/blobs` sends) and `ingest/tree`
+when a journal call moved anything (both in `slepau/kurji/src/ingest.rs`).
+Nothing announces a run starting, a record being named, or `arriving`
+changing (the `.receipts` branch logs the receipt under
+`media_ingest_receipt` and pings nothing of its own). This is *already* the
 coalescing the owner asked for: a thousand-file batch is one ping, not a
 thousand — unlike the drop lane, which pings `media` once per uploaded
-file (`slepau/kurji/src/ends.rs:1657-1659`, `:1529-1541`).
+file (`slepau/kurji/src/ends.rs`'s `media_post` pings).
 
-**The client already routes them, and pulls a lot behind them.**
-`MediaDB.on_message` (`web/apps/kurji/store.js:231-243`) hands every bare
-ping to `ping_effects` (`web/apps/kurji/resource_ping.js:20-25`):
-`ingest/*` sets `snapshot: true`, which coalesces into one *whole-snapshot
-re-pull* per 2 s window (`store.js:169`, `:218-229`). That pull is the
-facts pages plus `/lanli/marks` (`web/apps/kurji/snapshot.js:167-190`)
-**and the places walk** (`store.js:139`, `snapshot.js:226-233`) — every
-page, from the start, every time. On a large box that is real work per
-2 s during an ingest, and it is what the room currently pays for a
-number it never draws.
+**The client already routes them, and used to pull a lot behind them.**
+`MediaDB.on_message` (`web/apps/kurji/store.js`'s `on_message`) hands
+every bare ping to `ping_effects` (`web/apps/kurji/resource_ping.js`'s
+same): an `ingest/*` ping used to set `snapshot: true`, which coalesced
+into one *whole-snapshot re-pull* per 2 s window (the `coalesce` in
+`store.js`). That pull is the facts pages plus `/lanli/marks`
+(`web/apps/kurji/snapshot.js`'s `load_snapshot`/`walk_facts`) **and the
+places walk** (`store.js`'s `pull_snapshot`, `snapshot.js`'s
+`load_places`) — every page, from the start, every time. On a large box
+that was real work per 2 s during an ingest, and it is what the room used
+to pay for a number it never draws. **The cost wave (§6) is what removed
+it; this paragraph is its before-read.**
 
 **The count is already here and nobody draws it.** `MinePage.arriving`
 is the number of owned records with bytes and no name, computed on the
-first page only (`slepau/kurji/src/db/facts_mine.rs:71-80`, `:151-157`);
-the client folds it (`web/apps/kurji/snapshot.js:87-93`) and **nothing
+first page only (`slepau/kurji/src/db/facts_mine.rs`'s
+`MinePage::arriving`, `count_arriving`);
+the client folds it (`web/apps/kurji/snapshot.js`'s `fold_arriving`) and **nothing
 renders it** — `docs/ui/audit_kurji.md:195-210` (K5) recorded that gap
 and where its line belongs. Two things K5 did not have: the number is
 box-wide (all runs at once, no identity), and it can be a permanent
 state, not a live one.
 
 **The one visible signal today is unnamed.** `ingest/` is not in the
-socket's `quiet_resources` (`web/apps/kurji/store.js:180-185` declares
+socket's `quiet_resources` (`web/apps/kurji/store.js` declares
 only `media/`), so every ingest ping turns the corner gear
 (`web/common/stores/socket.ts:713-715`). A large ingest is hours of
 gear-pitches about a wait nothing names — precisely the state
 `docs/ui/chrome.md:327-341` calls "stuck rather than ambient", and
 precisely the thing the repo's own rule is about: a wait the screen
 never names is a wait a person reads as broken
-(`web/apps/kurji/correlation.js:231-234`, `docs/room.md:466-469`).
+(`web/apps/kurji/correlation.js`'s `ASKING`, `docs/room.md` §4's
+FEEL-4).
 
 **The librarian's line does not cover it.** "Librarian: still reading…"
 opens only for a drop the page itself watched
-(`web/apps/kurji/Index.svelte:59-70`, `:163-167`), so a terminal or
+(`web/apps/kurji/Index.svelte`'s `Filing`, opened by `read_drop`), so a terminal or
 watched-folder ingest gets no line at all. And `GET /lanli/arrivals`
 rows an ingest run by `arrival.batch` with `files`/`reading`/`settled`
 (`slepau/lanli/src/arrivals.rs:62-84`) is pull-only, settles by a

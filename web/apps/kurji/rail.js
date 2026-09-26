@@ -815,13 +815,31 @@ export function sentence_of(membership, filter_label) {
 }
 
 /**
+ * How many of the person's records are still crossing, as the clause that
+ * sits beside a count: ` · 247 of yours still crossing`, or nothing.
+ *
+ * It is the **box's own number** (`snap.arriving`, `facts/mine`'s first
+ * page — `docs/room.md` §2), folded once by `snapshot.js`'s
+ * `fold_arriving`, so it is not the sweep's and may print beside a settling
+ * `…`. The box counts **every owned record still crossing** — a house fact,
+ * not a subset of the view on screen — so the clause says whose they are
+ * (`of yours`); a bare `247 still crossing` beside a narrowed count could
+ * read as "of these". The box not saying (`undefined`) and nobody crossing
+ * (`0`) both say nothing: no number is not zero, and a zero is no clause at
+ * all.
+ */
+const crossing_clause = (arriving) =>
+	Number(arriving) > 0 ? ` · ${count_word(arriving)} of yours still crossing` : ""
+
+/**
  * The head line split into its parts, so a screen can render the count as
  * its own element: `Room.svelte`'s browse head puts `n` in a `<span>` that
  * pulses while the sweep settles — a pure wait owes no sentence
  * (`settling_line`), and the `…` *is* the wait's carrier. `said` is the
- * sentence half, `n` the count, `kept_out` the fence's clause; the blank
- * `+` scratch is blank in every part, so `head_text` of it is the silence
- * it has always been.
+ * sentence half, `n` the count, `kept_out` the fence's clause, `crossing`
+ * the box's own count of records still crossing; the blank `+` scratch is
+ * blank in every part, so `head_text` of it is the silence it has always
+ * been.
  *
  * `dirty` is the caller's own comparison of the question on screen against
  * the record it was loaded from — the same one the persistence loop makes
@@ -838,6 +856,12 @@ export function sentence_of(membership, filter_label) {
  * fence must be said beside it — `everything · 29 · 1 kept out` — never
  * left reading as the whole corpus over a short count.
  *
+ * `arriving` is the box's own count of the person's records still crossing
+ * (`snap.arriving`, `crossing_clause`): the held set is only what the box
+ * can describe, so a box with records still crossing must say how many sit
+ * beside the count — `everything · 1,111 · 247 of yours still crossing` —
+ * rather than read as the whole corpus.
+ *
  * - a **saved view**, dirty: `{name} · narrowed — not saved · {n}`;
  * - a **saved view**, settled: its own sentence · the count;
  * - the **`+` scratch** (`view` null, `docs/room.md` §1), blank: silent —
@@ -847,30 +871,32 @@ export function sentence_of(membership, filter_label) {
  *   count. It never says "not saved": there is no record to save it to,
  *   and naming it is the mint.
  */
-export function head_parts(view, question, count, dirty = false, excluded = 0) {
+export function head_parts(view, question, count, dirty = false, excluded = 0, arriving = null) {
 	const blank = !question?.q && is_blank_membership(question?.membership)
-	if (!view && blank) return { said: "", n: "", kept_out: "" }
+	if (!view && blank) return { said: "", n: "", kept_out: "", crossing: "" }
 	// `count` is `null` while the sweep settles: the held set is a superset,
 	// so it is a `…`, never a number that would move under the person's eyes
 	// (`Room.svelte` hands `null`; the shelf's cards say the same).
 	const n = count == null ? "…" : count_word(count)
 	const kept_out = excluded ? ` · ${count_word(excluded)} kept out` : ""
-	if (view && dirty) return { said: `${view.name} · narrowed — not saved`, n, kept_out }
-	if (view) return { said: sentence_of(question.membership, filter_label), n, kept_out }
+	const crossing = crossing_clause(arriving)
+	if (view && dirty) return { said: `${view.name} · narrowed — not saved`, n, kept_out, crossing }
+	if (view) return { said: sentence_of(question.membership, filter_label), n, kept_out, crossing }
 	const s = sentence_of(question.membership, filter_label)
-	return { said: question.q ? `${s} · “${question.q}”` : s, n, kept_out }
+	return { said: question.q ? `${s} · “${question.q}”` : s, n, kept_out, crossing }
 }
 
 /** The parts as the one line `head_of` has always been. */
-export const head_text = ({ said, n, kept_out }) => (said ? `${said} · ${n}${kept_out}` : "")
+export const head_text = ({ said, n, kept_out, crossing = "" }) =>
+	said ? `${said} · ${n}${kept_out}${crossing}` : ""
 
 /**
  * The room's one quiet head line — the browse split's `<p class="quiet-line">`
  * and the phone's field bar (`Room.svelte`): `head_text` of `head_parts`,
  * unchanged in what it spells.
  */
-export function head_of(view, question, count, dirty = false, excluded = 0) {
-	return head_text(head_parts(view, question, count, dirty, excluded))
+export function head_of(view, question, count, dirty = false, excluded = 0, arriving = null) {
+	return head_text(head_parts(view, question, count, dirty, excluded, arriving))
 }
 
 /**
@@ -889,7 +915,11 @@ export function head_of(view, question, count, dirty = false, excluded = 0) {
  * the blank line says so instead of printing a row nobody counted.
  *
  * What the view itself kept out is said beside the count, the same clause
- * `head_of` wears.
+ * `head_of` wears — and so is the box's own count of records still crossing
+ * (`snap.arriving`, `crossing_clause`): the head counts the held set, and a
+ * box with records still crossing must not read as the whole corpus. That
+ * one is **not** the sweep's number, so a settling `…` does not take it
+ * away.
  */
 export function count_line({ sweep, snap, offer, blank }) {
 	// No sweep at all, and a sweep-shaped object that carries no settling
@@ -900,6 +930,7 @@ export function count_line({ sweep, snap, offer, blank }) {
 	const settled = !settling.length
 	const n = settled ? count_word(sweep.total) : "…"
 	const kept_out = sweep.excluded ? ` · ${count_word(sweep.excluded)} kept out` : ""
+	const crossing = crossing_clause(snap?.arriving)
 	if (blank) {
 		const rows = offer?.vocabulary ?? []
 		const inventory = rows.length
@@ -907,7 +938,7 @@ export function count_line({ sweep, snap, offer, blank }) {
 			: marks_state(snap) === "landed"
 				? []
 				: ["… about the librarian's words"]
-		return [`${n} things${kept_out}`, ...inventory].join(" · ")
+		return [`${n} things${kept_out}${crossing}`, ...inventory].join(" · ")
 	}
 	const of = settled && facts_state(snap) === "landed" ? count_word(snap?.facts?.size ?? 0) : "…"
 	const spread = sweep.spread ?? {}
@@ -924,7 +955,7 @@ export function count_line({ sweep, snap, offer, blank }) {
 			: ""
 		: "… undated"
 	return [
-		`${n} of ${of}${kept_out}`,
+		`${n} of ${of}${kept_out}${crossing}`,
 		`${places} place${places_n === 1 ? "" : "s"}`,
 		...(loose ? [loose] : []),
 		...(undated ? [undated] : []),

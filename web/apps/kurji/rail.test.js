@@ -1091,51 +1091,59 @@ test("a settling sweep's count is a `…` on the head line, never a number", () 
 })
 
 // The split exists so the browse head can pulse the count alone
-// (`Room.svelte`'s `.count.pulse`): `said · n · kept_out`, with the `…` and
-// the fence's clause their own parts — `head_text` spells exactly what
-// `head_of` always did.
+// (`Room.svelte`'s `.count.pulse`): `said · n · kept_out · crossing`, with
+// the `…`, the fence's clause and the box's crossing count their own parts —
+// `head_text` spells exactly what `head_of` always did.
 test("the head line splits into its parts, so the count can be its own element", () => {
 	const v = { name: "library" }
-	assert.deepEqual(head_parts(v, Q(), 12), { said: "everything", n: "12", kept_out: "" })
+	assert.deepEqual(head_parts(v, Q(), 12), { said: "everything", n: "12", kept_out: "", crossing: "" })
 	assert.deepEqual(
 		head_parts(v, Q(), null),
-		{ said: "everything", n: "…", kept_out: "" },
+		{ said: "everything", n: "…", kept_out: "", crossing: "" },
 		"the `…` is the count's own part — that is the one a screen pulses",
 	)
 	assert.deepEqual(
 		head_parts(v, Q(), 29, false, 1),
-		{ said: "everything", n: "29", kept_out: " · 1 kept out" },
+		{ said: "everything", n: "29", kept_out: " · 1 kept out", crossing: "" },
 		"the fence's clause stays beside the count, its own part",
 	)
 	assert.deepEqual(head_parts(v, Q(), null, true, 1), {
 		said: "library · narrowed — not saved",
 		n: "…",
 		kept_out: " · 1 kept out",
+		crossing: "",
 	})
 	assert.deepEqual(
 		head_parts(null, Q({ q: "guitar" }), 2),
-		{ said: "everything · “guitar”", n: "2", kept_out: "" },
+		{ said: "everything · “guitar”", n: "2", kept_out: "", crossing: "" },
 		"the typed tail rides `said`, never the count",
 	)
 	assert.deepEqual(
+		head_parts(v, Q(), 1111, false, 0, 247),
+		{ said: "everything", n: "1,111", kept_out: "", crossing: " · 247 of yours still crossing" },
+		"the box's crossing count is its own part, after the fence's clause",
+	)
+	assert.deepEqual(
 		head_parts(null, Q(), 0),
-		{ said: "", n: "", kept_out: "" },
+		{ said: "", n: "", kept_out: "", crossing: "" },
 		"the blank `+` scratch is blank in every part",
 	)
 
 	// The parts, spelled as always: every `head_of` answer round-trips.
-	for (const [view, q, n, dirty, excluded] of [
+	for (const [view, q, n, dirty, excluded, arriving] of [
 		[v, Q(), 12, false, 0],
 		[v, Q(), null, false, 0],
 		[v, Q(), 29, false, 1],
 		[v, Q(), null, true, 1],
+		[v, Q(), 1111, false, 0, 247],
+		[v, Q(), null, false, 0, 247],
 		[null, Q({ q: "guitar" }), 2, false, 0],
 		[null, Q(), 0, false, 0],
 	]) {
 		assert.equal(
-			head_text(head_parts(view, q, n, dirty, excluded)),
-			head_of(view, q, n, dirty, excluded),
-			`head_of is head_text of head_parts: ${JSON.stringify({ n, dirty, excluded })}`,
+			head_text(head_parts(view, q, n, dirty, excluded, arriving)),
+			head_of(view, q, n, dirty, excluded, arriving),
+			`head_of is head_text of head_parts: ${JSON.stringify({ n, dirty, excluded, arriving })}`,
 		)
 	}
 	assert.equal(head_text(head_parts(null, Q(), 0)), "", "and the blank scratch is silent")

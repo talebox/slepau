@@ -34,8 +34,8 @@ test("the room's settling count is the wait's carrier — the prose line is gone
 	)
 	assert.match(
 		room_src,
-		/\{head_parts_r\.said\} · <span class="count" class:pulse=\{settling\.length\}>\{head_parts_r\.n\}<\/span>\{head_parts_r\.kept_out\}/,
-		"said · the pulsing count · the fence's clause — the one line, spelled as before",
+		/\{head_parts_r\.said\} · <span class="count" class:pulse=\{settling\.length\}>\{head_parts_r\.n\}<\/span>\{head_parts_r\.kept_out\}\{head_parts_r\.crossing\}/,
+		"said · the pulsing count · the fence's clause · the box's crossing count — the one line, spelled as before",
 	)
 	assert.match(
 		room_src,

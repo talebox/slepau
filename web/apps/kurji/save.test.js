@@ -29,7 +29,9 @@ import {
 	is_word_filter,
 	layout_wire,
 	make_filter,
+	near_word,
 	set_date_filter,
+	with_near_cut,
 	word_of,
 } from "./views.js"
 
@@ -184,6 +186,160 @@ test("an answer older than the record on hand is refused — the newer question 
 		"an out-of-order answer must not set the record (and 'saved') from the older body",
 	)
 	assert.equal(landed(held, held), held, "the same generation has nothing to adopt")
+})
+
+// ── the box's own reading is the shape ───────────────────────────────────
+// **A save that changed nothing is no write at all** (`DB::edit_view`'s
+// `Edit::is_identity`, `slepau/kurji/src/db/views.rs`): the door compares
+// *decoded* values, so a group the body doesn't name decodes as that group
+// empty, and a `near` clause's `threshold` — `Option<f32>` on the wire —
+// decodes **rounded**. The room's guard must ask the door's own question:
+// on 2026-09-26 `/app/kurji` compared spellings instead, demanded a write
+// the door kept answering as an unchanged record, and PATCHed once a second
+// — forever, the gear turning — until a reload re-seeded the question from
+// the door's own bytes.
+
+/** The box's own reading of a membership — `Edit::is_identity`'s side:
+ * every group present (an unnamed one is empty), a `near` cut at the
+ * `f32` the wire carries (`Filter::Near`'s `threshold`), everything else
+ * as written. */
+const as_the_box_reads_it = (m) => {
+	const filter = (f) =>
+		f?.type === "near" && f.value?.threshold != null
+			? { ...f, value: { ...f.value, threshold: Math.fround(f.value.threshold) } }
+			: f
+	const group = (k) => (m?.[k] ?? []).map(filter)
+	return {
+		all_of: group("all_of"),
+		any_of: group("any_of"),
+		none_of: group("none_of"),
+		folders: m?.folders ?? [],
+		folders_out: m?.folders_out ?? [],
+	}
+}
+
+/** One PATCH, answered by the box: the same record and the same generation
+ * when the body asks for what the record already holds (an identity — no
+ * write, no ping), a new generation when it really changes something
+ * (`DB::edit_view`). */
+const the_box_answers = (view, patch) => {
+	const membership = as_the_box_reads_it(patch.membership)
+	const same =
+		JSON.stringify(membership) === JSON.stringify(as_the_box_reads_it(view.membership)) &&
+		JSON.stringify(patch.layout) === JSON.stringify(view.layout) &&
+		patch.order === view.order &&
+		patch.clock === view.clock
+	if (same) return view
+	return {
+		...view,
+		membership,
+		layout: patch.layout,
+		order: patch.order,
+		clock: patch.clock,
+		edits: view.edits + 1,
+	}
+}
+
+test("a group the question doesn't carry is empty — the door's own reading, not a spelling", () => {
+	// The builder's memberships start from `empty_membership()` (four
+	// groups); every record the door answers spells all five. The door
+	// decodes both to one membership — and so must the room, or the
+	// question reads as unsaved the moment it first lands.
+	const m = add_filter(empty_membership(), "all_of", make_filter("kind", "image"))
+	const held = record({ membership: as_the_box_reads_it(m) })
+	assert.equal(
+		asked_shape(question({ membership: m })),
+		saved_shape(held),
+		"the record already says this question — nothing to write",
+	)
+	assert.equal(write_plan({ view: held, question: question({ membership: m }) }).skip, true)
+})
+
+test("a dragged cut is the wire's f32 — the record's answer is not a new question", () => {
+	// 2026-09-26: the bar's drag handed a cosine at double width, the wire
+	// kept `f32`, and the record answered `0.14396344` — while the room
+	// held `0.1439634412345678` and read the two as two questions. Every
+	// PATCH that followed was one the door answered as an unchanged record.
+	const held = record({
+		membership: add_filter(
+			empty_membership(),
+			"all_of",
+			make_filter("near", {
+				seed: { type: "word", value: "cat" },
+				threshold: 0.14396344,
+			}),
+		),
+	})
+	const q = question({
+		membership: add_filter(
+			empty_membership(),
+			"all_of",
+			with_near_cut(near_word("cat"), 0.1439634412345678),
+		),
+	})
+	assert.equal(
+		asked_shape(q),
+		saved_shape(held),
+		"the box holds this cut — the person's question is saved",
+	)
+	assert.equal(write_plan({ view: held, question: q }).skip, true)
+})
+
+test("an idle room goes quiet: one write, then nothing", () => {
+	// The runaway itself, at the pure level: the room's guard, the write it
+	// demands, and the door's own answer, pass after pass. A question that
+	// differs from the record never settles the loop; the door answers an
+	// identity and the room PATCHes again, once per debounce, forever.
+	const dated = add_filter(
+		empty_membership(),
+		"all_of",
+		make_filter("date_range", { from: 1655008424, to: 1789948800, clock: "taken" }),
+	)
+	const runs = [
+		// the dragged cut (the 478-byte answers, 17:03–17:13)
+		[
+			question({
+				membership: add_filter(
+					empty_membership(),
+					"all_of",
+					with_near_cut(near_word("cat"), 0.1439634412345678),
+				),
+			}),
+			record({ edits: 9 }),
+		],
+		// the rail's clear — `empty_membership()`, four groups (the
+		// 311-byte answers, 17:13:05–17:13:26, until the reload)
+		[question(), record({ edits: 9, membership: dated })],
+	]
+	for (const [q, start] of runs) {
+		let held = start
+		let demanded = 0
+		for (let pass = 0; pass < 5; pass++) {
+			if (asked_shape(q) === saved_shape(held)) break
+			const plan = write_plan({ view: held, question: q, sent: { at: held.edits } })
+			if (plan.skip) break
+			demanded++
+			held = landed(held, the_box_answers(held, plan.patch))
+		}
+		assert.equal(demanded, 1, "one write lands the question; an idle room asks for no second")
+		assert.equal(asked_shape(q), saved_shape(held), "and the room reads as saved")
+		assert.equal(write_plan({ view: held, question: q }).skip, true, "no PATCH is owed")
+	}
+})
+
+test("a cut the wire really moved is still a write", () => {
+	// The other side of the reading: a cut one f32 step away is a different
+	// question, and the loop must still carry it to the door.
+	const held = record({
+		membership: add_filter(
+			empty_membership(),
+			"all_of",
+			with_near_cut(near_word("cat"), 0.14396344),
+		),
+	})
+	const moved = with_near_cut(near_word("cat"), 0.15)
+	const q = question({ membership: add_filter(empty_membership(), "all_of", moved) })
+	assert.equal(write_plan({ view: held, question: q }).skip, false)
 })
 
 // ── what a refusal means, and the word it owes ───────────────────────────

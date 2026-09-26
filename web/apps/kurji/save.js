@@ -17,6 +17,12 @@
  *   question was written from** (`stale`: the write would replace a newer
  *   question, so it is refused and the question stays pending — a `409`
  *   has already re-read and said so; the person's next edit re-bases).
+ *   "The record already says it" is the **door's own reading**, not a
+ *   spelling (`asked_shape`/`saved_shape` below): `Edit::is_identity`
+ *   compares *decoded* values, so a group the body doesn't name is that
+ *   group empty and a `near` cut is an `f32` — and a guard that compared
+ *   the raw objects re-PATCHed a body the door kept answering as an
+ *   unchanged record, once a second, forever (2026-09-26).
  * - `landed` — whether a PATCH's answer may become the record on hand. An
  *   answer that is *not* newer than the record (a body that arrived out of
  *   order) is refused; adopting it would set the room's record — and its
@@ -44,11 +50,15 @@
 import {
 	clock_of,
 	empty_membership,
+	filter_sig,
 	filters_of,
+	folder_list,
+	group_list,
 	group_of,
 	is_word_filter,
 	layout_wire,
 	make_filter,
+	read_filter,
 	refusal_line,
 	refusal_status,
 	shape_of,
@@ -56,28 +66,69 @@ import {
 	word_of,
 } from "./views.js"
 
-/** The question as the record must hold it, one string to compare. `q` is
- * deliberately absent: the live tail is transient (`engine.js`'s
- * `question_key` carries it, this does not) — a tail is not a saved thing
- * until naming crystallizes it (`mint_membership`). */
-export const asked_shape = (q) =>
+/** One condition as the box's own decode reads it — `filter_sig`'s
+ * reading (type, word, detent, payload; keys sorted), with the one field
+ * the wire stores at its own width: a `near` clause's `threshold` is an
+ * **`f32`** (`slepau/kurji/src/db/views.rs`'s `Filter::Near`), so the
+ * record answers the cosine a bar drag handed over *rounded*. A
+ * comparison on the raw `f64` demands a write the door answers as an
+ * unchanged record — forever (`Edit::is_identity` is the door's own
+ * reading, and this is the room's side of it). */
+const wire_filter = (f) => {
+	const read = read_filter(f)
+	const cut = read.type === "near" ? read.value?.threshold : null
+	if (read.unreadable || cut == null) return filter_sig(f)
+	return filter_sig({ ...f, value: { ...read.value, threshold: Math.fround(cut) } })
+}
+
+/** The membership as the wire reads it: the three groups and the two
+ * folder lists, each always a list — a key the question doesn't carry is
+ * that group **empty**, exactly as the door decodes it — and every
+ * condition by [`wire_filter`]. */
+const wire_membership = (m) => ({
+	all_of: group_list(m, "all_of").map(wire_filter),
+	any_of: group_list(m, "any_of").map(wire_filter),
+	none_of: group_list(m, "none_of").map(wire_filter),
+	folders: folder_list(m, "folders"),
+	folders_out: folder_list(m, "folders_out"),
+})
+
+/** One shape, read the same way on both sides — the guard asks the door's
+ * own question ("does the record already say this?", `Edit::is_identity`),
+ * so a *spelling* is never a reason to write. */
+const shape_of_question = ({ membership, shape, group, order, clock }) =>
 	JSON.stringify({
+		membership: wire_membership(membership),
+		shape,
+		group: group ?? "",
+		order: order ?? "newest",
+		clock: clock ?? "taken",
+	})
+
+/** The question as the record must hold it, one string to compare — read
+ * as the wire reads it ([`wire_membership`]), or a question the record
+ * already says would read as unsaved forever. `q` is deliberately absent:
+ * the live tail is transient (`engine.js`'s `question_key` carries it,
+ * this does not) — a tail is not a saved thing until naming crystallizes
+ * it (`mint_membership`). */
+export const asked_shape = (q) =>
+	shape_of_question({
 		membership: q.membership,
 		shape: q.layout,
-		group: q.group ?? "",
-		order: q.order ?? "newest",
-		clock: q.clock ?? "taken",
+		group: q.group,
+		order: q.order,
+		clock: q.clock,
 	})
 
 /** The same reading off the record, exactly as `Room`'s `question_of`
  * builds it: a date filter's clock first, the record's own `clock` field
  * second, `taken` last — the one `Clock`'s absent-default is. */
 export const saved_shape = (v) =>
-	JSON.stringify({
+	shape_of_question({
 		membership: v.membership,
 		shape: shape_of(v.layout),
 		group: group_of(v.layout),
-		order: v.order ?? "newest",
+		order: v.order,
 		clock: clock_of(v.membership, v.clock ?? "taken"),
 	})
 

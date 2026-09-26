@@ -38,7 +38,9 @@
 - **A name arrives only at the tree leg.** The blobs lane's records are
   nameless on the box (`arrival.how == Ingest`, empty `name`); the tree door's
   naming pass fills it. A run that never reached its tree leg leaves nameless
-  records — and they stay counted.
+  records — they stay counted (`facts/mine`'s `arriving`, the run rows'
+  `crossing`), and they are no view's member until a leg names them
+  (`docs/kurji.md`, "A record the box can't describe is not a member yet").
 - **A refusal leaves no server-side trace.** The blobs door answers the
   refusal to dacru by name (`client/src/batch.rs`'s `Refusal`) and counts only
   what landed; the receipt is the only artefact that remembers it.

@@ -196,6 +196,9 @@ AI:
    in bounded slices keeping a stable name, and resume is ask-by-sending (a
    slice at the wrong offset gets 409 with where to pick up).
 5. **Journal the tree entries** under `hosts/<device id>/…`, in batches.
+   This leg is also what **names** the run's records: until it lands they are
+   bytes with no name and no place — counted (`facts/mine`'s `arriving`, the
+   run rows) and members of no view (`docs/kurji.md`, the views seam).
 6. **Write the receipt** — whole (tmp + fsync + rename), every path field
    escaped (`\\`, `\t`, `\n`) so a filename cannot forge a line in the file
    `dacru adopt` and progra both parse; readers unescape

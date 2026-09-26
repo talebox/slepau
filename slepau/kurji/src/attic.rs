@@ -205,6 +205,13 @@ pub struct Row {
 	/// asks who is knocking.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub media_id: Option<MediaId>,
+	/// The nice name a machine root wears (the hostname, never a path) —
+	/// display metadata on the `hosts/` dir entry (docs/anchor.md, "The
+	/// machine is a key"): the tree is keyed by the device id and this is
+	/// the name beside it, which is what the mount shows. Empty — and so
+	/// absent — on everything else.
+	#[serde(default, skip_serializing_if = "String::is_empty")]
+	pub label: String,
 	/// The corridor under a folder, folded: an ingested tree is mostly
 	/// hallway (`home/rubend/Documents/…`), and a folder holding exactly
 	/// one subfolder and nothing else offers no choice — so a listing
@@ -225,6 +232,7 @@ impl Row {
 			mtime: e.mtime,
 			blake3: asker.knows(e, media_id, db).then_some(e.blob).flatten(),
 			media_id,
+			label: e.label.clone(),
 			tail: Vec::new(),
 		}
 	}
@@ -990,6 +998,42 @@ mod tests {
 			.await
 			.unwrap();
 		assert_eq!(looked.media_id, Some(media_id));
+	}
+
+	/// A machine root presents its nice name: the row is the tree entry
+	/// (keyed by the device id, `name`) with the label beside it — where
+	/// the mount reads the name a person sees (`client::hosts::Row`).
+	#[tokio::test]
+	async fn a_machine_root_hands_out_its_label() {
+		let db = new_db();
+		let laptop = {
+			let mut db = db.wlock();
+			db.tree_mut()
+				.note_machine(None, "babab_dabab", "aabb", "laptop", "keeper", 7, None)
+				.unwrap()
+		};
+		let hosts = {
+			let db = db.rlock();
+			db.tree().hosts().unwrap()
+		};
+		let page = list_of(&db, "keeper", &hosts.to_quint(), "", None)
+			.await
+			.unwrap();
+		let row = page.entries.iter().find(|r| r.id == laptop).unwrap();
+		assert_eq!(row.name, "babab_dabab", "the slot carries the id");
+		let json = serde_json::to_value(row).unwrap();
+		assert_eq!(json["label"].as_str(), Some("laptop"), "{json}");
+
+		// A plain entry has no label at all.
+		{
+			let mut db = db.wlock();
+			db.tree_mut().ensure_dir(laptop, "docs", "keeper").unwrap();
+		}
+		let page = list_of(&db, "keeper", &laptop.to_quint(), "", None)
+			.await
+			.unwrap();
+		let json = serde_json::to_value(&page.entries[0]).unwrap();
+		assert!(json.get("label").is_none(), "{json}");
 	}
 
 	/// D1 at the read doors: a row is a path, and a path is no secret —

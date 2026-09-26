@@ -9,8 +9,9 @@
 //!
 //! There is no event vocabulary to devices: a change to `pending` sends a
 //! bare `conversations/<id>` ping, throttled to [`PING_EVERY`] (leading
-//! edge immediate; the turn-end save's own ping settles the tail), and
-//! whoever heard it refetches the whole view. The one live tap left is
+//! edge immediate; the turn-end save's ping and the pen's release, right
+//! after it, settle the tail), and whoever heard it refetches the whole
+//! view. The one live tap left is
 //! [`Turn::follow`] — SSE frames for a plain OpenAI client still holding
 //! the POST that started the turn. No replay, no indices: that reader
 //! subscribes before the first token.
@@ -21,7 +22,10 @@
 //! mention is saved and queued, and the pen is the conversation's, never a
 //! person's (`docs/tavla.md` §4).
 //!
-//! The record is also the pen: only the turn on it writes the file. A
+//! The record is also the pen: only the turn on it writes the file, and it
+//! keeps the record until its last write is durable
+//! (`proxy::TurnState::finish`), so an edit door — a `drop` among them — is
+//! refused for the turn's whole life, its finishing save included. A
 //! loop that panics or is torn down frees it on the way out
 //! (`proxy::TurnState`'s guard); Stop frees it after a grace when nothing
 //! answers the signal; the reaper frees whatever has been silent past
@@ -256,8 +260,8 @@ impl Turn {
 	}
 
 	/// Tell the user's devices `pending` changed — at most once per
-	/// [`PING_EVERY`], first change at once. The turn-end save's own ping
-	/// settles everyone, so nothing trails.
+	/// [`PING_EVERY`], first change at once. The turn-end save's ping and the
+	/// pen's release right after it settle everyone, so nothing trails.
 	fn ping(&self) {
 		if self.ping_gate.open(PING_EVERY) {
 			socket::ping(&self.user, &format!("conversations/{}", self.conversation));
@@ -509,6 +513,11 @@ impl Turns {
 
 	/// Take `turn` off the registry — only if it is still the one there, so
 	/// a slow finish never evicts a successor. Answers whether it was.
+	///
+	/// The caller keeps it on the record until its last write has landed
+	/// (`proxy::TurnState::finish`): the registry is the pen, so an edit door
+	/// is refused for the whole life of the turn, and a drop can never be
+	/// read from a file the turn's own write has not reached yet.
 	pub fn finish(&self, turn: &Arc<Turn>) -> bool {
 		let mut map = self.inner.mlock();
 		if map

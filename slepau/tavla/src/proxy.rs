@@ -263,25 +263,28 @@ impl TurnState {
 		}
 	}
 
-	/// Record the final assistant message (if any), take the turn off the
-	/// registry, save, end the turn, and log completion. Stopped or not,
+	/// Record the final assistant message (if any), save, take the turn off
+	/// the registry, end the turn, and log completion. Stopped or not,
 	/// whatever was said is kept — every device that watched has that text
 	/// and that thinking, so the tree must too.
 	///
-	/// Off the registry *before* the save on purpose: the save pings the
-	/// transcript view, and the view a device then fetches must already say
-	/// `pending: null` with the answer in `messages` — the same node is
-	/// never shown twice.
+	/// **The pen covers the last write.** This turn's tree was loaded at the
+	/// door and held for the whole turn, so a door that edits the
+	/// conversation — `PATCH … drop` — is refused while the turn is on the
+	/// registry (`Turns::is_running`): it would read a file the answer has
+	/// not reached yet and write the drop back out, and the write below would
+	/// then put the dropped message back under a newer `seq` — the flash-back
+	/// the web saw. So the turn is taken off the registry *after* its last
+	/// save is durable, never before.
 	///
-	/// The other side of that order is a window, and a fetch that does *not*
-	/// come from the save's own ping — a reconnect, a poll — can still land
-	/// in it: it answers the state *before* the turn, the ask in `messages`
-	/// and `pending: null`, at the version the ask's save left. Stale, not
-	/// false (that state is the one between the ask's save and this turn's
-	/// registration, and nothing is shown twice); the save's ping is what
-	/// settles everyone. A reader waits for the save, never for
-	/// `pending: null` — `sync_contract`'s
-	/// `the_finish_gap_answers_the_state_before_the_turn` holds the gap open.
+	/// The view stays honest in that window too: while the turn is on the
+	/// registry, `messages` still cut at its anchor and the answer rides
+	/// `pending`, so nothing is shown twice and no fetch is answered the
+	/// state *before* the turn (the ask alone, `pending: null` — a device
+	/// reads that as "done" and offers the ✕). The pen is released right
+	/// after the save and its release is pinged, so a device is answered the
+	/// live turn or the settled answer (`messages`, `pending: null`) — the
+	/// save's own ping went out with the turn still on the record.
 	///
 	/// A turn that had already been let go (reaped, or stopped past the
 	/// grace) records nothing: it lost the pen with its place on the
@@ -294,7 +297,7 @@ impl TurnState {
 	/// for somebody to press something.
 	fn finish(&mut self, content: Option<String>, reasoning: Option<String>) {
 		self.closed = true;
-		if self.app.turns.finish(&self.turn) {
+		if self.app.turns.holds(&self.turn) {
 			let message =
 				Message::assistant(content.filter(|c| !c.is_empty())).with_reasoning(reasoning);
 			// A step that only thought still happened: every watching device
@@ -328,6 +331,27 @@ impl TurnState {
 				"conversation {}: the turn was let go before it finished; its last \
 				 words are dropped",
 				self.tree.id
+			);
+		}
+		// Only now is the conversation free for another pen: the write above
+		// landed under this turn's own, so a door refused during it was
+		// refused for a state a person can still act on, never undone. The
+		// release is news of its own — the save's ping went out with the turn
+		// still `pending`, so a fetch already in flight can land on the turn
+		// and nothing else would say the answer settled — and it goes to the
+		// same room and the same two resources the save pings.
+		if self.app.turns.finish(&self.turn) {
+			socket::ping_room(
+				self.app.writer.as_ref(),
+				&self.tree.id,
+				&self.user,
+				"conversations",
+			);
+			socket::ping_room(
+				self.app.writer.as_ref(),
+				&self.tree.id,
+				&self.user,
+				&format!("conversations/{}", self.tree.id),
 			);
 		}
 		self.turn.end();

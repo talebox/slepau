@@ -29,17 +29,19 @@ never the message. No device is special: asking and watching run the same path.*
   record's own type decides what the model is handed,
   `slepau/tavla/src/attachments.rs`). The bytes never ride a view, a save or a
   fact.
-- The box never shows the same node twice: if the finishing save has
-  already landed in `messages`, that fetch answers `pending: null`. That
-  dedup is the box's job, never a device's.
-- **The save and the turn are two moments**: a fetch in the gap between a
-  send's save and the turn's registration answers the pre-turn state —
-  the ask in `messages`, `pending: null`, the answer not yet saved — and it
-  is not "the turn is over": a device polls to the **save** (the answer in
-  `messages`), never to `pending: null` alone
-  (`slepau/tavla`'s
-  `sync_contract::the_finish_gap_answers_the_state_before_the_turn` pins
-  the gap).
+- The box never shows the same node twice: while a turn is on the record,
+  `messages` cut at its anchor and the answer rides `pending`; the fetch
+  that follows the finishing save finds the answer in `messages` and
+  answers `pending: null`. That dedup is the box's job, never a device's.
+- **The turn rides `pending` to its last write** (`TurnState::finish`): it
+  keeps its place on the record until its finishing save is durable, so no
+  fetch is answered the state *before* the turn — the ask in `messages`,
+  `pending: null`, the answer not yet saved — and a `drop` offered in that
+  window is refused (`409`), never accepted and then written over by the
+  turn's own save (`slepau/tavla`'s
+  `sync_contract::a_drop_under_a_finishing_turn_is_refused_until_the_save_lands`
+  holds the window open). A fetch can still be behind a save it has not
+  heard about: the save's ping and the pen's release settle every device.
 - A well-formed id the box doesn't know yet answers the empty
   transcript `{seq: 0, messages: [], pending: null}` — a chat exists
   once its first send saves.
@@ -52,8 +54,9 @@ never the message. No device is special: asking and watching run the same path.*
   `conversations/<id>` and `conversations`.
 - While a turn streams, the box pings `conversations/<id>` at most
   ~4/s — throttled, leading edge immediate, trailing edge covered by
-  the turn-end save's own ping. Pings carry no value; a ping means
-  "refetch".
+  the turn-end save's ping and the pen's release right after it (the
+  save pings with the turn still `pending`, the release with the answer
+  settled). Pings carry no value; a ping means "refetch".
 
 ### Send
 

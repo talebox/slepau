@@ -134,23 +134,18 @@ fn listed(v: &Value, id: &str) -> bool { rows(v).iter().any(|r| r["id"] == j!(id
 /// landed** — `answer` is the text the cell is about to assert is in
 /// `messages` — and hands back that view.
 ///
-/// `pending: null` alone is not "the save landed", and reading it that way is
-/// what made this file flake under a loaded suite. The turn leaves the
-/// registry a hair before the finishing save does (`TurnState::finish`: off
-/// the registry *first*, deliberately, so no fetch can ever show the answer
-/// twice), so a fetch that lands in that gap answers the state the
-/// conversation was in *before* the turn: the ask in `messages`,
-/// `pending: null`, the version the ask's save left. That snapshot is stale,
-/// not false — it is the state the box answered between the ask's save and
-/// the turn's registration — and `docs/tavla_sync.md` (Views) promises only
-/// the other direction ("if the finishing save has already landed in
-/// `messages`, that fetch answers `pending: null`"; "the box never shows the
-/// same node twice"), with the turn-end save's own ping the thing that
-/// settles everyone (Pings). The box's own gate polls to the save the same
-/// way (`slepau/tavla/src/sync_contract.rs`, "NATURAL END":
-/// `pending.is_null() && v["seq"] == 3`, and
-/// `the_finish_gap_answers_the_state_before_the_turn` holds it open). So a
-/// cell waits for the settled state it is about to assert.
+/// The turn rides `pending` until its finishing save is durable
+/// (`TurnState::finish` — the pen covers the last write), so the answer and
+/// the turn's end arrive together and a fetch is never answered the state
+/// before the turn (`docs/tavla_sync.md`, Views); the save's ping and the
+/// pen's release right after it settle every device (Pings). A cell still
+/// waits for the settled state it is about to assert, because a fetch can
+/// always be behind a save it has not heard about — the box's own gate does
+/// the same
+/// (`slepau/tavla/src/sync_contract.rs`: `pending.is_null() && v["seq"] == 3`
+/// at "NATURAL END", and
+/// `a_drop_under_a_finishing_turn_is_refused_until_the_save_lands` holds the
+/// finishing window open).
 fn settled(box_: &Node, cookie: &str, id: &str, answer: &str) -> Value {
 	let name = transcript(id);
 	let mut last = Value::Null;

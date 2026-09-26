@@ -255,6 +255,7 @@ fn build(case: &Case, owner: &str, roll: bool) -> (DB, u64) {
 						// `0` is the hand drop this clock sits out.
 						mtime: r.mtime.map_or(0, |m| (m as i64 + shift).max(0) as u64)
 							* 1_000_000_000,
+						pool: None,
 					},
 					owner,
 				)

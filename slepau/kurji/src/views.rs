@@ -2708,6 +2708,7 @@ mod tests {
 						blob: Some(b3),
 						size: 1,
 						mtime: 7 * 1_000_000_000,
+						pool: None,
 					},
 					"john",
 				)

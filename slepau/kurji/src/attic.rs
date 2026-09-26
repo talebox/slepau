@@ -73,7 +73,7 @@ use crate::{
 		plan,
 		probe::SourceKind,
 		task::Task,
-		tree::{Entry, EntryId, EntryKind, Tree},
+		tree::{Entry, EntryId, EntryKind, Tree, Version},
 		version::{VersionPath, VersionReference, VersionString},
 		wait::{self, Wait, Waited},
 	},
@@ -128,6 +128,21 @@ impl Asker<'_> {
 		self.librarian
 			|| e.provenance == self.user
 			|| media_id.is_some_and(|id| db.is_owner(id, self.user))
+	}
+
+	/// The same scoping for a *prior* state, whose bytes may have left every
+	/// record since. Stricter than the current row's, and deliberately: the
+	/// entry's provenance names who holds it *now*, and the state a write
+	/// displaced was held by [`Version::by`] — so the address rides to
+	/// whoever held it, whoever holds a record for those exact bytes, or
+	/// the librarian. The entry's current writer is not told the bytes they
+	/// never held.
+	fn knows_bytes(&self, version: &Version, db: &DB) -> bool {
+		self.librarian
+			|| version.by == self.user
+			|| db
+				.id_by_hash(&version.blob)
+				.is_some_and(|id| db.is_owner(id, self.user))
 	}
 }
 
@@ -189,7 +204,7 @@ fn entry_id(id: &str) -> Result<EntryId, (StatusCode, String)> {
 /// slot chain up until the parent is the `hosts/` room — O(depth), one
 /// point lookup per hop, never a scan. `None` for everything else,
 /// including `hosts/` itself, which is nobody's machine.
-fn machine_root_of(tree: &Tree, mut id: EntryId) -> Option<EntryId> {
+pub(crate) fn machine_root_of(tree: &Tree, mut id: EntryId) -> Option<EntryId> {
 	let hosts = tree.hosts()?;
 	loop {
 		let (parent, _) = tree.slot_of(id)?;
@@ -309,6 +324,34 @@ fn tail_of(tree: &Tree, mut id: EntryId) -> Vec<Hop> {
 	tail
 }
 
+/// One prior version of an entry's bytes, as the rewind door answers it —
+/// newest first, `n` counted back from now.
+#[derive(Serialize, Debug)]
+pub struct VersionRow {
+	/// Steps back from now: `0` is the newest — what a restore counts by.
+	pub n: usize,
+	/// When the write that displaced it landed, seconds since epoch.
+	pub at: u64,
+	/// Who held that state when it was displaced.
+	pub by: String,
+	pub size: u64,
+	/// Nanoseconds since epoch, as the source machine reported it.
+	pub mtime: u64,
+	/// The bytes' address — scoped like [`Row::blake3`] ([`Asker`]): only to
+	/// an asker who could already name it.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub blake3: Option<BlobHash>,
+}
+
+/// The rewind door's answer (docs/dacru.md §History): what
+/// `dacru versions <path>` lists. `versions` is always an array —
+/// "nothing's replaced it lately" is an empty one, never an absent field.
+#[derive(Serialize, Debug)]
+pub struct Versions {
+	pub id: EntryId,
+	pub versions: Vec<VersionRow>,
+}
+
 /// One point lookup: the entry behind an id.
 pub async fn stat(
 	Path(id): Path<String>,
@@ -325,6 +368,47 @@ pub async fn stat(
 		return Err(nothing());
 	}
 	Ok(Json(Row::of("", entry, &db, &asker)))
+}
+
+/// `GET /tree/{id}/versions` — the prior versions behind one entry's
+/// bytes, newest first (docs/dacru.md §History): the pointers
+/// `dacru versions` lists and `POST /tree/restore` picks from. Empty is
+/// honest — nothing's replaced it lately. Scoped like every tree read:
+/// `hosts/` answers only its machine's owner ([`visible`]), and each
+/// row's address only to an asker who already knows it
+/// ([`Asker::knows_bytes`]).
+#[allow(
+	clippy::unused_async,
+	reason = "every door here is an axum handler, async by the framework's shape"
+)]
+pub async fn versions(
+	Path(id): Path<String>,
+	headers: HeaderMap,
+	State(db): State<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<Json<Versions>, (StatusCode, String)> {
+	let asker = reader(&user_claims, &headers)?;
+	let id = entry_id(&id)?;
+	let db = db.rlock();
+	let tree = db.tree();
+	let entry = tree.stat(id).ok_or_else(nothing)?;
+	if !visible(tree, &asker, id) {
+		return Err(nothing());
+	}
+	let versions = entry
+		.history
+		.iter()
+		.enumerate()
+		.map(|(n, version)| VersionRow {
+			n,
+			at: version.at,
+			by: version.by.clone(),
+			size: version.size,
+			mtime: version.mtime,
+			blake3: asker.knows_bytes(version, &db).then_some(version.blob),
+		})
+		.collect();
+	Ok(Json(Versions { id, versions }))
 }
 
 #[derive(Deserialize, Default)]
@@ -1012,6 +1096,119 @@ mod tests {
 		Arc::new(RwLock::new(DB::default()))
 	}
 
+	/// The rewind door (docs/dacru.md §History): an entry's prior versions
+	/// newest first, with the pin a restore takes — and the scoping every
+	/// tree read has (a `hosts/` tree answers only its owner).
+	#[tokio::test]
+	async fn versions_list_the_prior_pointers_newest_first_and_scoped() {
+		let db = new_db();
+		let first = ingested(&db, "anna", b"the first telling");
+		let second = ingested(&db, "anna", b"the second telling");
+		let id = {
+			let mut db = db.wlock();
+			let tree = db.tree_mut();
+			let dir = tree
+				.ensure_path(Tree::root(), ["hosts", "laptop"], "anna")
+				.unwrap();
+			let (id, _) = tree
+				.upsert(dir, "a.bin", file_stat(17, 1, Some(first)), "anna")
+				.unwrap();
+			tree
+				.upsert(dir, "a.bin", file_stat(19, 2, Some(second)), "anna")
+				.unwrap();
+			id
+		};
+		let out = versions_of(&db, "anna", &id.to_quint()).await.unwrap();
+		assert_eq!(out.versions.len(), 1, "one displaced state");
+		let row = &out.versions[0];
+		assert_eq!(row.n, 0, "newest first; 0 is what a restore counts");
+		assert_eq!(row.blake3, Some(first), "the prior pointer");
+		assert_eq!(row.size, 17);
+		assert_eq!(row.by, "anna");
+		assert!(row.at > 0, "when it was displaced");
+
+		// A machine tree is its owner's: a housemate gets 404, not a list
+		assert!(
+			versions_of(&db, "bob", &id.to_quint()).await.is_err(),
+			"hosts/ lists *your* machines"
+		);
+		// …and an entry nobody has replaced answers empty, honestly
+		let fresh = ingested(&db, "anna", b"never replaced");
+		let fresh_id = {
+			let mut db = db.wlock();
+			let tree = db.tree_mut();
+			let hosts = tree.lookup(Tree::root(), "hosts").unwrap();
+			let laptop = tree.lookup(hosts, "laptop").unwrap();
+			tree
+				.upsert(laptop, "b.bin", file_stat(3, 1, Some(fresh)), "anna")
+				.unwrap()
+				.0
+		};
+		let out = versions_of(&db, "anna", &fresh_id.to_quint())
+			.await
+			.unwrap();
+		assert!(out.versions.is_empty(), "nothing's replaced it lately");
+	}
+
+	/// The address on a row rides only to an asker who could already name
+	/// it — the same rule the listings have ([`Asker`]): in `tree/`, where
+	/// everyone sees the file, a stranger still sees *that* a version
+	/// exists.
+	#[tokio::test]
+	async fn a_version_row_names_its_bytes_only_to_someone_who_knows_them() {
+		let db = new_db();
+		let first = ingested(&db, "anna", b"hers, and hers to name");
+		let second = ingested(&db, "bob", b"his own telling");
+		let id = {
+			let mut db = db.wlock();
+			let tree = db.tree_mut();
+			let dir = tree.ensure_path(Tree::root(), ["tree"], "anna").unwrap();
+			let (id, _) = tree
+				.upsert(dir, "shared.txt", file_stat(21, 1, Some(first)), "anna")
+				.unwrap();
+			// The second write is bob's, over the same slot
+			tree
+				.upsert(dir, "shared.txt", file_stat(15, 2, Some(second)), "bob")
+				.unwrap();
+			id
+		};
+		let hers = versions_of(&db, "anna", &id.to_quint()).await.unwrap();
+		assert_eq!(
+			hers.versions[0].blake3,
+			Some(first),
+			"her bytes, hers to name"
+		);
+		let his = versions_of(&db, "bob", &id.to_quint()).await.unwrap();
+		assert_eq!(
+			his.versions[0].blake3, None,
+			"bob never held those bytes — the row lists, the address is left off"
+		);
+		assert_eq!(his.versions[0].size, 21, "the rest of the row still reads");
+	}
+
+	/// An id nothing is filed under is nothing here either.
+	#[tokio::test]
+	async fn versions_of_nothing_are_nothing() {
+		let db = new_db();
+		assert!(versions_of(&db, "anna", "babab_dabab").await.is_err());
+	}
+
+	async fn versions_of(
+		db: &LockedAtomic<DB>,
+		as_user: &str,
+		id: &str,
+	) -> Result<Versions, StatusCode> {
+		versions(
+			Path(id.to_string()),
+			HeaderMap::new(),
+			State(db.clone()),
+			Extension(user(as_user)),
+		)
+		.await
+		.map(|Json(v)| v)
+		.map_err(|(s, _)| s)
+	}
+
 	/// A listing row names the media record behind its bytes (`media_id`,
 	/// via `by_hash`), and stays quiet where none exists.
 	#[tokio::test]
@@ -1429,6 +1626,7 @@ mod tests {
 			blob,
 			size,
 			mtime,
+			pool: None,
 		}
 	}
 

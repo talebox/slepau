@@ -1805,6 +1805,7 @@ mod tests {
 						blob,
 						size: 1,
 						mtime: 1,
+						pool: None,
 					},
 					who,
 				)
@@ -1909,6 +1910,7 @@ mod tests {
 						blob,
 						size: 1,
 						mtime: 1,
+						pool: None,
 					},
 					"john",
 				)
@@ -2475,6 +2477,7 @@ mod tests {
 						blob: Some(filed_hash),
 						size: 1,
 						mtime: 1,
+						pool: None,
 					},
 					"john",
 				)

@@ -40,7 +40,7 @@ use axum::{Extension, Json, extract::State};
 use common::{
 	client_ip::ClientIp,
 	socket::{ResourceMessage, ResourceSender},
-	utils::{LockRecover, LockedAtomic},
+	utils::{LockRecover, LockedAtomic, get_secs},
 	vreji::log_actor_id,
 };
 use hyper::StatusCode;
@@ -51,7 +51,7 @@ use crate::{
 		DB, blobs as store,
 		meta::BlobHash,
 		oplog::{Op, OpEntry},
-		tree::{EntryId, EntryKind, Stat, Tree},
+		tree::{EntryId, EntryKind, Pick, Stat, Tree},
 	},
 	ends::logged_in,
 };
@@ -324,6 +324,13 @@ pub async fn link(
 	let (id, seqs) = {
 		let mut db = db.wlock();
 		let user = user_claims.user.clone();
+		// The manifest those bytes are sealed under, when this box holds a
+		// record for them — what a later overwrite moves into the version it
+		// displaces (docs/anchor.md, "Rewind is prior pointers").
+		let seal = db
+			.id_by_hash(&body.blake3)
+			.and_then(|id| db.get(id))
+			.and_then(|m| m.rlock().meta.pool());
 		let tree = db.tree_mut();
 		let base = tree_base(tree, &user)?;
 		let parent = resolve(tree, base, &body.parent)?;
@@ -337,6 +344,7 @@ pub async fn link(
 					blob: Some(body.blake3),
 					size,
 					mtime: body.mtime,
+					pool: seal,
 				},
 				&user,
 			)
@@ -349,6 +357,102 @@ pub async fn link(
 		ip,
 		&user_claims.user,
 		"media_tree_link",
+		id,
+		"tree".into(),
+	);
+	Ok(Json(Done { id, seqs }))
+}
+
+// ── the rewind — a prior version, put back ──────────────────────────────
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct RestoreIn {
+	/// The entry — the id the mount's `user.talebox.id` badge carries.
+	id: String,
+	/// Which version, counted back from now (`0`, the newest, is the
+	/// default).
+	to: Option<usize>,
+	/// The version's bytes' address, or the front of it.
+	b3: Option<String>,
+	/// The newest version displaced at or before this time (seconds).
+	at: Option<u64>,
+}
+
+/// May this person rewrite the entry where it sits? `tree/` is the shared
+/// room — any logged-in hand may organize it; `hosts/` is machine-written,
+/// and only its owning account may put a version back. Everything else
+/// (the root, `hosts/` itself, a stranger's machine) refuses.
+fn rewritable(tree: &Tree, id: EntryId, user: &str) -> Result<(), (StatusCode, String)> {
+	if let Some(root) = crate::attic::machine_root_of(tree, id) {
+		let mine = tree.stat(root).is_some_and(|e| e.provenance == user);
+		return mine.then_some(()).ok_or_else(|| {
+			(
+				StatusCode::FORBIDDEN,
+				"That's another account's machine — its files stay as written.".into(),
+			)
+		});
+	}
+	if tree
+		.lookup(Tree::root(), "tree")
+		.is_some_and(|base| tree.is_under(base, id))
+	{
+		return Ok(());
+	}
+	Err((
+		StatusCode::FORBIDDEN,
+		"A hand writes under tree/ or under one of its own machines.".into(),
+	))
+}
+
+/// `POST /tree/restore` — **a restore is itself a normal write**
+/// (docs/dacru.md §History): the picked version's state becomes the
+/// entry's, the state it displaces becomes the newest version, and the
+/// write is the restorer's — so an undo of an undo is where you were, and
+/// the mount hears the ping like any other edit. Which version is a
+/// [`Pick`]: counted back, by the bytes' address (or its front), or by
+/// when the state was current.
+pub async fn restore(
+	ip: ClientIp,
+	State(db): State<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+	State(tx_resource): State<ResourceSender>,
+	Json(body): Json<RestoreIn>,
+) -> Result<Json<Done>, (StatusCode, String)> {
+	logged_in(&user_claims, "put a file back")?;
+	let (id, seqs) = {
+		let mut db = db.wlock();
+		let user = user_claims.user.clone();
+		let id: EntryId = body
+			.id
+			.parse()
+			.map_err(|_| bad(format!("'{}' isn't an entry id.", body.id)))?;
+		let tree = db.tree_mut();
+		let kind = tree
+			.stat(id)
+			.ok_or_else(|| (StatusCode::NOT_FOUND, "Nothing there.".into()))?
+			.kind;
+		if kind != EntryKind::File {
+			return Err(bad("That's a folder — versions are for files."));
+		}
+		rewritable(tree, id, &user)?;
+		let pick = match (&body.b3, body.at) {
+			(Some(prefix), _) => Pick::B3(prefix.clone()),
+			(None, Some(at)) => Pick::When(at),
+			_ => Pick::Back(body.to.unwrap_or(0)),
+		};
+		let n = tree
+			.restore_version(id, &pick, &user, get_secs())
+			.map_err(|e| (StatusCode::CONFLICT, e))?;
+		log::debug!("tree: {user} restored {id} to version {n}");
+		let seqs = db.flush_tree(&user);
+		(id, seqs)
+	};
+	tree_committed(
+		&tx_resource,
+		ip,
+		&user_claims.user,
+		"media_tree_restore",
 		id,
 		"tree".into(),
 	);
@@ -888,6 +992,7 @@ mod tests {
 						blob: None,
 						size: 3,
 						mtime: 1,
+						pool: None,
 					},
 					"anna",
 				)
@@ -1511,6 +1616,268 @@ mod tests {
 			Some(b3),
 			"the name is back on bytes a read can produce"
 		);
+	}
+
+	/// **A restore is a normal write through the door** (docs/dacru.md
+	/// §History): the picked version is current again, the state it displaced
+	/// is the newest version, the entry's provenance names the restorer —
+	/// and a machine tree is only its owner's to put back.
+	#[tokio::test]
+	async fn the_restore_door_puts_a_version_back_as_the_restorers_write() {
+		let (db, _dir) = spined("rewind_door");
+		let one: BlobHash = blake3::hash(b"one").into();
+		let two: BlobHash = blake3::hash(b"two").into();
+		let three: BlobHash = blake3::hash(b"three").into();
+		let file = |blob, size, mtime| Stat {
+			kind: EntryKind::File,
+			blob: Some(blob),
+			size,
+			mtime,
+			pool: None,
+		};
+		let id = {
+			let mut db = db.wlock();
+			let tree = db.tree_mut();
+			let dir = tree.ensure_path(Tree::root(), ["tree"], "anna").unwrap();
+			let (id, _) = tree
+				.upsert(dir, "notes.txt", file(one, 3, 1), "anna")
+				.unwrap();
+			tree
+				.upsert(dir, "notes.txt", file(two, 3, 2), "anna")
+				.unwrap();
+			tree
+				.upsert(dir, "notes.txt", file(three, 5, 3), "anna")
+				.unwrap();
+			let _ = db.flush_tree("anna");
+			id
+		};
+
+		// One step back by the address's front — bob's write, over the
+		// shared room, and the entry says so.
+		let prefix = one.hex()[..8].to_string();
+		let done = restore_call(&db, "bob", json!({"id": id.to_quint(), "b3": prefix}))
+			.await
+			.expect("the door restores");
+		assert_eq!(done.id, id);
+		assert!(!done.seqs.is_empty(), "the restore journaled its own write");
+		let entry = db.rlock().tree().stat(id).unwrap().clone();
+		assert_eq!(entry.blob, Some(one), "the version is current again");
+		assert_eq!(
+			(entry.size, entry.mtime),
+			(3, 1),
+			"…with its size and mtime"
+		);
+		assert_eq!(entry.provenance, "bob", "the write is the restorer's");
+		assert_eq!(entry.history[0].blob, three, "what it displaced is step 0");
+		assert_eq!(
+			entry.history[0].by, "anna",
+			"held by whoever held it, not the restorer"
+		);
+		assert_eq!(entry.history[1].blob, two, "the rest of the stack stands");
+
+		// Counting back works too, and what isn't there refuses politely.
+		restore_call(&db, "bob", json!({"id": id.to_quint(), "to": 1}))
+			.await
+			.expect("one step back");
+		let err = restore_call(&db, "bob", json!({"id": id.to_quint(), "to": 9}))
+			.await
+			.expect_err("past the oldest");
+		assert_eq!(err.0, StatusCode::CONFLICT, "{}", err.1);
+
+		// A machine tree is machine-written: its owner may put a version
+		// back, a housemate may not.
+		let host_id = {
+			let mut db = db.wlock();
+			let tree = db.tree_mut();
+			let dir = tree
+				.ensure_path(Tree::root(), ["hosts", "laptop"], "anna")
+				.unwrap();
+			let (id, _) = tree.upsert(dir, "a.bin", file(one, 3, 1), "anna").unwrap();
+			tree.upsert(dir, "a.bin", file(two, 3, 2), "anna").unwrap();
+			let _ = db.flush_tree("anna");
+			id
+		};
+		let err = restore_call(&db, "bob", json!({"id": host_id.to_quint(), "to": 0}))
+			.await
+			.expect_err("another account's machine");
+		assert_eq!(err.0, StatusCode::FORBIDDEN, "{}", err.1);
+		restore_call(&db, "anna", json!({"id": host_id.to_quint(), "to": 0}))
+			.await
+			.expect("its owner's own yes");
+	}
+
+	async fn restore_call(
+		db: &LockedAtomic<DB>,
+		as_user: &str,
+		body: Value,
+	) -> Result<Done, (StatusCode, String)> {
+		restore(
+			test_ip(),
+			State(db.clone()),
+			Extension(user(as_user)),
+			State(resource_tx()),
+			Json(serde_json::from_value(body).unwrap()),
+		)
+		.await
+		.map(|Json(d)| d)
+	}
+
+	/// **A version pointer keeps its bytes in the pool** (docs/anchor.md,
+	/// "Rewind is prior pointers"): the manifest of a state a write
+	/// displaced is a mark in its own right (`serve::Originals`), so the
+	/// sweep leaves those bytes even after the record that first named the
+	/// manifest is gone. The box's trim is what finally releases them — and
+	/// only then does the pool collect, after the grace.
+	#[test]
+	fn a_version_pointer_keeps_its_bytes_in_the_pool_until_the_trim() {
+		use pool::{MarkSource, Policy};
+
+		crate::test_env::init();
+		crate::test_env::log_db();
+		let dir = crate::test_env::TmpDir::new("canon_rewind", "pool_mark");
+		let pool: &'static pool::Pool = Box::leak(Box::new(
+			pool::Pool::open_at(
+				dir.join("pool"),
+				&dir.join("keys/family.k"),
+				&dir.join("keys/node.k"),
+			)
+			.unwrap(),
+		));
+		// A fresh head, so gc's own freshness gate opens at all
+		pool
+			.snapshot("kurji", &vec![7u8; 1_000], &pool::Budget::unlimited())
+			.unwrap();
+
+		// Two tellings, sealed the way a batch door seals one (S1), each with
+		// a record that names its manifest — and each telling's whole blob set
+		// noted off the store (the manifest and its chunks), so the test can
+		// say exactly what the sweep did.
+		let mut db = DB::default();
+		let mut sealed = Vec::new();
+		for (n, byte) in [1u8, 2u8].into_iter().enumerate() {
+			let data = vec![byte; 40_000];
+			let spool =
+				std::path::Path::new(MEDIA_FOLDER.as_str()).join(format!("rewind_{n}.part"));
+			fs::write(&spool, &data).unwrap();
+			let before: std::collections::BTreeSet<_> =
+				pool.store().addresses().unwrap().into_iter().collect();
+			let (address, _) = store::seal_spool(pool, &spool).unwrap();
+			fs::remove_file(&spool).unwrap();
+			let blobs: Vec<pool::seal::Address> = pool
+				.store()
+				.addresses()
+				.unwrap()
+				.into_iter()
+				.filter(|a| !before.contains(a))
+				.collect();
+			assert!(blobs.contains(&address), "the manifest, with its chunks");
+			assert!(blobs.len() > 1, "an original past `CHUNK_MAX` is several");
+			let b3 = land(&data);
+			let mut meta = crate::db::meta::FileMeta::from(&data);
+			meta.set_b3(b3);
+			meta.set_pool(address);
+			db.add(
+				Media {
+					id: (n as u64 + 1).into(),
+					meta,
+					..Default::default()
+				},
+				"anna".into(),
+			);
+			sealed.push((b3, address, blobs));
+		}
+		let (b3_a, seal_a, blobs_a) = sealed[0].clone();
+		let (b3_b, seal_b, _) = sealed[1].clone();
+
+		// The entry names the first telling, then the second — the write
+		// displaces the first, and its seal moves into the version row.
+		let id = {
+			let tree = db.tree_mut();
+			let dir = tree
+				.ensure_path(Tree::root(), ["hosts", "laptop"], "anna")
+				.unwrap();
+			let (id, _) = tree
+				.upsert(
+					dir,
+					"a.bin",
+					Stat {
+						kind: EntryKind::File,
+						blob: Some(b3_a),
+						size: 40_000,
+						mtime: 1,
+						pool: Some(seal_a),
+					},
+					"anna",
+				)
+				.unwrap();
+			tree
+				.upsert(
+					dir,
+					"a.bin",
+					Stat {
+						kind: EntryKind::File,
+						blob: Some(b3_b),
+						size: 40_000,
+						mtime: 2,
+						pool: Some(seal_b),
+					},
+					"anna",
+				)
+				.unwrap();
+			id
+		};
+		assert_eq!(
+			db.tree().stat(id).unwrap().history[0].pool,
+			Some(seal_a),
+			"the displaced version kept the manifest its bytes were held under"
+		);
+
+		// The first telling's record goes (a last-owner delete): the version
+		// row is now the *only* thing naming its manifest.
+		db.del_named(1u64.into(), "anna").unwrap();
+		assert_eq!(
+			db.tree().stat(id).unwrap().history[0].pool,
+			Some(seal_a),
+			"the pointer outlives the record"
+		);
+
+		// The pool's marks read it
+		let db = Arc::new(RwLock::new(db));
+		let marks = crate::serve::Originals(db.clone()).marks().unwrap();
+		assert!(marks.contains(&seal_a), "the version's manifest is a mark");
+		assert!(marks.contains(&seal_b), "the live record's, as always");
+		pool.set_mark_source(Arc::new(crate::serve::Originals(db.clone())));
+
+		// Age every blob of the displaced telling past the grace, so only the
+		// mark stands between them and the sweep.
+		let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 86_400);
+		for address in &blobs_a {
+			fs::File::options()
+				.append(true)
+				.open(pool.store().path_of(address))
+				.unwrap()
+				.set_modified(old)
+				.unwrap();
+		}
+		assert!(pool.scrub().unwrap().is_clean(), "reachable and present");
+		let swept = pool.gc(&Policy::default(), 86_400).unwrap();
+		assert!(swept.skipped.is_none(), "{swept:?}");
+		assert_eq!(swept.swept, 0, "the version pointer keeps every byte");
+		for address in &blobs_a {
+			assert!(pool.store().has(address), "{address} was marked");
+		}
+
+		// The box's trim drops the row; the mark goes with it, and the sweep
+		// may take the bytes — which have sat past the grace.
+		db.wlock().tree_mut().trim_history(0, 0);
+		db.wlock().flush_tree("anna");
+		let marks = crate::serve::Originals(db.clone()).marks().unwrap();
+		assert!(!marks.contains(&seal_a), "the trimmed pointer releases it");
+		let swept = pool.gc(&Policy::default(), 86_400).unwrap();
+		assert!(swept.swept > 0, "the released bytes are swept: {swept:?}");
+		for address in &blobs_a {
+			assert!(!pool.store().has(address), "{address} was released");
+		}
 	}
 
 	/// **Any holder's answer counts, not the index's first row.** The store's

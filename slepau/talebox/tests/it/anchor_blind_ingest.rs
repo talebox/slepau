@@ -621,11 +621,11 @@ fn receipts_converge_into_the_attic_as_tree_entries() {
 /// PROMISE (anchor §tiers + M0c/M2b gates, `docs/kurji.md`'s seam 1):
 /// ingested files land off the counter (`arrival {how: ingest}`, no hand
 /// involved) — "invisible to the counter's views", and "the gallery still
-/// never shows them." The counter's own question is the `added by hand`
-/// starter (`Arrival(Drop) | Counted(true)`, [`DB::starter_set`]), and it
-/// must answer empty even though the blobs are present. The room's floor
-/// (the home view, `root`) is everything, so the same records are in its
-/// answer: off the counter is not out of the box.
+/// never shows them." The counter's own question is the **added** starter
+/// (`Arrival(Drop) | Counted(true)`, [`DB::starter_set`]), and it must answer
+/// empty even though the blobs are present. The room's floor (the home view,
+/// `root`) is everything, so the same records are in its answer: off the
+/// counter is not out of the box.
 #[test]
 fn ingested_files_stay_off_the_counter() {
 	let box_ = node::founded("anchor_tier", "tier", &[]);
@@ -670,7 +670,7 @@ fn ingested_files_stay_off_the_counter() {
 	let counter = ws_view(
 		box_.ports.kurji,
 		&cookie,
-		&format!("views/{}/paged", id_of("added by hand")),
+		&format!("views/{}/paged", id_of("added")),
 	);
 	let rows = counter["data"].as_array().cloned().unwrap_or_default();
 	assert!(

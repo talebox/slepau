@@ -20,11 +20,11 @@ the docs and the code it points at.
 
 | wave | what landed | where it lives |
 |---|---|---|
-| 0 | the record's vocabulary in code: `Doc`/`Box`, `facts`/`blobs`/`write`/`history`, and `check`'s refusals | `common/src/federation.rs` |
-| 1 | each subsystem reading the new fields: placement counts households, doors versus holders, `doc show` and first boot, the join ceremony, the safety screen | `pool`, `slepau/talebox/src/web`, `slepau/talebox/src/fed`, `slepau/vreji/src/safety.rs` |
-| 2 | the fold contract: the log unions, marks go per author, the fold is pure | `common/src/spine`, `pool/src/head.rs`, `slepau/talebox/src/union.rs` |
-| 3a | chunk: deterministic fold, conflict copies by op id, tombstones | `slepau/chunk/src/db/fold.rs`, `slepau/chunk/src/db/conflict.rs` |
-| 3b | auth: one key per box for sessions, the roster fold, the growing revocation watermark | `slepau/auth/src/db`, `slepau/auth/src/fed.rs` |
+| Wave 0 | the record's vocabulary in code: `Doc`/`Box`, `facts`/`blobs`/`write`/`history`, and `check`'s refusals | `common/src/federation.rs` |
+| Wave 1 | each subsystem reading the new fields: placement counts households, doors versus holders, `doc show` and first boot, the join ceremony, the safety screen | `pool`, `slepau/talebox/src/web`, `slepau/talebox/src/fed`, `slepau/vreji/src/safety.rs` |
+| Wave 2 | the fold contract: the log unions, marks go per author, the fold is pure | `common/src/spine`, `pool/src/head.rs`, `slepau/talebox/src/union.rs` |
+| Wave 3a | chunk: deterministic fold, conflict copies by op id, tombstones | `slepau/chunk/src/db/fold.rs`, `slepau/chunk/src/db/conflict.rs` |
+| Wave 3b | auth: one key per box for sessions, the roster fold, the growing revocation watermark | `slepau/auth/src/db`, `slepau/auth/src/fed.rs` |
 
 The cells that prove waves 2–3 are the engine floors in `test matrix`
 (`docs/testing.md`).

@@ -88,6 +88,8 @@ per-row cosine of **0.999999963** across all 29,528 rows. The weight rows span
 [-52.47, 50.28] and 82 % of the values sit outside [-1, 1] — nothing overflows;
 f16 tops out at 65504.
 
+### The shape on disk and in the binary
+
 `smuni/model/potion-base-8M/` is committed to git — **15,343,901 bytes, once**;
 it changes only on a model swap, and a hermetic offline build is the whole
 point. `weights.f16le` (29,528 rows × 256 × 2, vocab order), `vocab.tsv` (the

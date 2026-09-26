@@ -395,7 +395,7 @@ arrive as they come. A second machine costs almost nothing, and the library
 **ages well**: a model upgrade re-renders everything it ever judged — the one
 property placement can never have.
 
-## Seams — the ledger
+## The seams — a ledger
 
 | # | status | what, and the witness |
 |---|---|---|

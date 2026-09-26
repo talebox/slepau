@@ -17,6 +17,19 @@
 //! the tie two boxes minting one counter for one author can still leave.
 //! No wall clock ever decides a merge.
 //!
+//! **One register ranks before it races: a refusal is not an answer.** A
+//! refusal is a box saying it could not ask — not a statement about the
+//! input — and letting one win a last-writer race against another box's
+//! description hid what a person was already reading for the refusal's
+//! TTL and re-asked a question that was already answered on the wire. An
+//! answer always outranks a refusal in the `judgments` register, whatever
+//! the counters say; answers race answers and refusals race refusals by
+//! the rule above. It is the authorship rule `docs/family_services.md`
+//! ("Authorship is the clock") states for kurji's collected orphan — a
+//! fact that is not a party to the stream it would out-sort does not get
+//! to win — applied where the register's own order cannot tell an answer
+//! from a silence.
+//!
 //! **ToldUnset and ProfileUnset are tombstones**, and a later set under
 //! the same id revives — "later" meaning a higher counter, per the rule
 //! above, never an arrival. The other two registers have no unset in
@@ -89,6 +102,17 @@ fn land(data: &mut DBData, op: &Op) {
 			data.facts.insert(*b3, facts.clone());
 		},
 		Op::JudgmentCached { key, judgment } => {
+			// **A refusal never displaces an answer.** A refusal carries no
+			// word about the input — it is a box that could not ask — so it
+			// does not get to win a race against another box's description
+			// (the authorship rule the collected orphan's tombstone is minted
+			// under, `docs/family_services.md`). Where there is no answer to
+			// displace, the refusal lands and its TTL owns the retry.
+			let held = data.judgments.get(key);
+			if judgment.refused().is_some() && held.is_some_and(|held| held.refused().is_none())
+			{
+				return;
+			}
 			data.judgments.insert(*key, judgment.clone());
 		},
 		Op::ToldSet { told } => {
@@ -232,6 +256,45 @@ mod tests {
 			fact("anna", 3, Op::ProfileUnset { key: "p1".into() }),
 		]);
 		assert!(data.profile.is_empty());
+	}
+
+	/// **A refusal is not an answer.** Two boxes meet one input: one
+	/// describes it, the other could not ask. A refusal minted later — a
+	/// higher counter — used to overwrite the good answer under the same
+	/// key, and the household lost the description for the refusal's TTL
+	/// and re-asked a question that was already answered. The judgment
+	/// register ranks an answer above a refusal now, whatever the order:
+	/// the fold is still a function of the set, and the set's answer wins.
+	#[test]
+	fn a_refusal_never_displaces_an_answer_in_the_fold() {
+		let answer = fact("lanli", 3, Op::JudgmentCached {
+			key: b3("kk"),
+			judgment: Judgment {
+				output: serde_json::json!({ "what": "holiday photos" }),
+				tokens: 12,
+				..Default::default()
+			},
+		});
+		let refusal = fact("lanli", 9, Op::JudgmentCached {
+			key: b3("kk"),
+			judgment: smuni::judgment::refusal("big", "the model came back empty", 5),
+		});
+		for (what, set) in [
+			("answer then refusal", vec![answer.clone(), refusal.clone()]),
+			("refusal then answer", vec![refusal.clone(), answer.clone()]),
+		] {
+			let data = fold_lanli(&set);
+			let row = &data.judgments[&b3("kk")];
+			assert_eq!(row.refused(), None, "{what}: the answer stands");
+			assert_eq!(row.output["what"], "holiday photos", "{what}");
+		}
+		// Where there is no answer to displace, the refusal still stands —
+		// the TTL, not the fold, owns the retry.
+		let data = fold_lanli(&[refusal]);
+		assert_eq!(
+			data.judgments[&b3("kk")].refused(),
+			Some("the model came back empty")
+		);
 	}
 
 	/// The op's bytes are its identity: the same op at two counters is two

@@ -533,9 +533,77 @@ pub fn lift(floor: f32, closeness: f32) -> f32 {
 	floor + (1.0 - floor) * closeness.clamp(0.0, 1.0)
 }
 
+/// The most records one request's `near` clauses may touch.
+///
+/// A `near` filter is a first-class filter — kurji's item 10/11 puts one
+/// on a normal rail or view — and scoring it is a walk of every record
+/// the box has embedded (an mmap slice, an f16 decode and a cosine
+/// apiece), plus a walk of every fact for a `word` seed's literal name
+/// hits. At a hundred thousand records one structured ask with
+/// [`crate::ends::MAX_FILTERS`] clauses is seconds of one core inside the
+/// handler. This is the ceiling instead.
+///
+/// **The vector walk and the literal walk share one budget**, and every
+/// visited row (`Vectors::rows` or `facts_iter`) spends one whether or
+/// not a fact still answers for it — the visit is what the cap counts,
+/// not the answer. A request that runs out of budget answers what it
+/// reached and says so (`near_capped` on the wire), never a silent
+/// "that was all". The walk order is deterministic (`Vectors::rows` is
+/// map order), so a capped answer is the same answer on every box.
+/// (`LANLI_NEAR_SCAN_CAP` tunes it.)
+pub const NEAR_SCAN_CAP: usize = 20_000;
+
+/// The cap as configured — [`NEAR_SCAN_CAP`] unless the household said
+/// otherwise.
+pub fn near_scan_cap() -> usize {
+	crate::var("NEAR_SCAN_CAP")
+		.and_then(|v| v.parse().ok())
+		.unwrap_or(NEAR_SCAN_CAP)
+}
+
+/// One `near` walk's budget, shared by its two walks.
+///
+/// A row costs one whether or not a fact still answers for it: the walk
+/// pays the visit, so that is what the cap counts. `short` is set by the
+/// row *after* the last one spent — the first row the budget turns away —
+/// which is why a corpus smaller than the cap never reads as capped.
+struct Budget {
+	left: usize,
+	short: bool,
+}
+
+impl Budget {
+	fn new(cap: usize) -> Self {
+		Self {
+			left: cap,
+			short: false,
+		}
+	}
+
+	/// Take one for the row about to be visited; `false`, and short, once
+	/// the budget is gone.
+	fn spend(&mut self) -> bool {
+		if self.left == 0 {
+			self.short = true;
+			return false;
+		}
+		self.left -= 1;
+		true
+	}
+}
+
 impl DB {
 	/// The sidecar this box's recipe writes into, mapped for one question.
+	///
+	/// A unit test cannot write a sidecar beside the process's configured
+	/// `DB_PATH`, so under `cfg(test)` a box that was handed rows by
+	/// [`DB::hold_vectors`] answers those instead — the door's own path,
+	/// with the door's own scan walking it.
 	pub fn vectors(&self, db_path: &str) -> Vectors {
+		#[cfg(test)]
+		if let Some(held) = self.held_vectors() {
+			return Vectors::held(held.clone());
+		}
 		Vectors::open(db_path, self.vec_index(SIDECAR))
 	}
 
@@ -636,10 +704,14 @@ impl DB {
 	/// and answer the whole tail, because the gate has already decided
 	/// who is in.
 	///
-	/// **One clause at a time.** The doors score a whole request through
-	/// [`Self::near_scored_many`], which walks the rows once for all of
-	/// its clauses; this is the per-clause path that batch has to answer
-	/// exactly, kept beside it as the equivalence cell's oracle.
+	/// **One clause at a time, capped like the batch.** The doors score a
+	/// whole request through [`Self::near_scored_many`], which walks the
+	/// rows once for all of its clauses; this is the per-clause path that
+	/// batch has to answer exactly, kept beside it as the equivalence
+	/// cell's oracle — so it spends the same [`near_scan_cap`] budget and
+	/// stays that cell's exact oracle below the cap. It returns no flag (a
+	/// single clause has no door to report to); the doors answer from the
+	/// batch.
 	pub fn near_scored(
 		&self,
 		near: &Near,
@@ -656,12 +728,16 @@ impl DB {
 			_ => Vec::new(),
 		};
 		let mut out = BTreeMap::new();
-		// One buffer for the whole scan, and only the rows that can
-		// actually answer: a record with no vector scores 0 and is out
-		// before the cut, so walking every fact to decode nothing was
-		// paying a map lookup per record for it.
+		// One budget for both walks — the rows and the facts — and one
+		// buffer for the whole scan; only the rows that can actually
+		// answer pay a decode, and a row the budget turns away ends the
+		// walk.
+		let mut budget = Budget::new(near_scan_cap());
 		let mut row: Vec<f32> = Vec::with_capacity(vecs.dim().max(embed::DIMS));
 		for b3 in vecs.rows() {
+			if !budget.spend() {
+				break;
+			}
 			let Some(f) = self.get(b3) else { continue };
 			let close = if vecs.get_into(b3, &mut row) {
 				#[cfg(test)]
@@ -687,6 +763,9 @@ impl DB {
 		// of nothing, and a floor is a confidence, so it is above zero.
 		if !asked.is_empty() {
 			for (b3, f) in self.facts_iter() {
+				if !budget.spend() {
+					break;
+				}
 				#[cfg(test)]
 				scanned(0, 1);
 				if !asked.iter().all(|t| search::hits(&f.name, t)) || out.contains_key(b3) {
@@ -720,12 +799,33 @@ impl DB {
 	/// clause — the equivalence cell beside it is that promise held — and
 	/// a clause whose seed this box cannot resolve still answers empty,
 	/// alone.
+	///
+	/// **Bounded.** One request's clauses share one [`near_scan_cap`]
+	/// budget across the vector walk and the literal walk; the second half
+	/// is [`Self::near_scored_many_within`]'s, and the flag it answers
+	/// with says whether a walk was cut short.
 	pub(crate) fn near_scored_many(
 		&self,
 		nears: &[&Near],
 		loose: bool,
 		vecs: &Vectors,
-	) -> Vec<BTreeMap<B3, f32>> {
+	) -> (Vec<BTreeMap<B3, f32>>, bool) {
+		self.near_scored_many_within(nears, loose, vecs, near_scan_cap())
+	}
+
+	/// [`Self::near_scored_many`] at an explicit cap — the parameterized
+	/// walk the cap is tested against, and the one shape every batch
+	/// reads through. `cap` is the most rows the two walks may visit
+	/// between them; the answer's `bool` is **"the cap cut a walk
+	/// short"** — true only when there was another row to visit and the
+	/// budget was gone, so a corpus smaller than the cap answers false.
+	pub(crate) fn near_scored_many_within(
+		&self,
+		nears: &[&Near],
+		loose: bool,
+		vecs: &Vectors,
+		cap: usize,
+	) -> (Vec<BTreeMap<B3, f32>>, bool) {
 		/// One distinct seed: the vector it becomes, and the words a
 		/// literal name hit asks for (empty for item and place seeds).
 		struct Asked {
@@ -771,7 +871,11 @@ impl DB {
 			.collect();
 		let mut row: Vec<f32> = Vec::with_capacity(vecs.dim().max(embed::DIMS));
 		let mut closes: Vec<f32> = vec![0.0; seeds.len()];
+		let mut budget = Budget::new(cap);
 		for b3 in vecs.rows() {
+			if !budget.spend() {
+				break;
+			}
 			let Some(f) = self.get(b3) else { continue };
 			let have = vecs.get_into(b3, &mut row);
 			#[cfg(test)]
@@ -805,6 +909,9 @@ impl DB {
 		// word seed, each in at the floor exactly.
 		if seeds.iter().any(|s| !s.asked.is_empty()) {
 			for (b3, f) in self.facts_iter() {
+				if !budget.spend() {
+					break;
+				}
 				#[cfg(test)]
 				scanned(0, 1);
 				for i in 0..nears.len() {
@@ -820,7 +927,7 @@ impl DB {
 				}
 			}
 		}
-		out
+		(out, budget.short)
 	}
 }
 
@@ -2749,18 +2856,19 @@ mod tests {
 		];
 		let asked: Vec<&Near> = asks.iter().collect();
 		for loose in [false, true] {
-			let batched = db.near_scored_many(&asked, loose, &vecs);
+			let (batched, capped) = db.near_scored_many(&asked, loose, &vecs);
 			let separate: Vec<BTreeMap<B3, f32>> = asked
 				.iter()
 				.map(|n| db.near_scored(n, loose, &vecs))
 				.collect();
 			assert_eq!(batched, separate, "loose = {loose}");
+			assert!(!capped, "this fixture is far under the cap");
 		}
 
 		// The shared seed is one answer; the third ask is that answer's
 		// scores cut at a higher floor; an unresolvable seed answers
 		// nothing, alone
-		let batched = db.near_scored_many(&asked, false, &vecs);
+		let (batched, _) = db.near_scored_many(&asked, false, &vecs);
 		assert_eq!(batched[1], batched[2], "same seed, same question");
 		assert!(
 			batched[3]
@@ -2790,7 +2898,7 @@ mod tests {
 			"a fixture worth metering"
 		);
 		scan_reset();
-		db.near_scored_many(&asked, false, &vecs);
+		let _ = db.near_scored_many(&asked, false, &vecs);
 		assert_eq!(scan_rows(), rows, "every row decoded exactly once");
 		assert_eq!(scan_facts(), facts, "every fact read exactly once");
 		scan_reset();
@@ -2807,5 +2915,55 @@ mod tests {
 			facts * words,
 			"once per word seed, for the literal hits"
 		);
+	}
+
+	/// **The cap is a ceiling, and the answer says when it bit.** One
+	/// request's `near` clauses share one budget across the vector walk and
+	/// the literal walk; a walk the budget stopped answers `true` beside
+	/// its sets (`near_capped` on the wire), and the answer holds only what
+	/// the first `cap` rows could give — deterministic, since `Vectors::rows`
+	/// is map order.
+	#[test]
+	fn the_scan_cap_bounds_the_walk_and_says_so() {
+		let (db, vecs) = boxed();
+		let me = db
+			.facts_iter()
+			.find(|(_, f)| f.name == "invoice_acme_0342.pdf")
+			.map(|(_, f)| f.media.clone())
+			.unwrap();
+		let asks = [
+			Near {
+				seed: Seed::Item(me),
+				threshold: None,
+			},
+			Near {
+				seed: Seed::Word("invoice".into()),
+				threshold: None,
+			},
+		];
+		let asked: Vec<&Near> = asks.iter().collect();
+		let first: Vec<B3> = vecs.rows().take(3).copied().collect();
+
+		scan_reset();
+		let (sets, capped) = db.near_scored_many_within(&asked, false, &vecs, 3);
+		assert!(capped, "a walk the cap stopped says so");
+		assert!(scan_rows() <= 3, "at most the cap's rows were decoded");
+		assert_eq!(sets.len(), asked.len(), "one set per clause");
+		assert!(
+			sets.iter().flatten().all(|(b3, _)| first.contains(b3)),
+			"a capped set holds only what the first 3 rows could give"
+		);
+
+		// A cap above the fixture bites nothing, and answers what the
+		// configured batch answers
+		scan_reset();
+		let (whole, capped) = db.near_scored_many_within(&asked, false, &vecs, usize::MAX);
+		assert!(!capped, "a cap above the corpus cuts nothing");
+		assert_eq!(
+			scan_rows(),
+			vecs.rows().count() as u64,
+			"and the whole vector walk ran"
+		);
+		assert_eq!(whole, db.near_scored_many(&asked, false, &vecs).0);
 	}
 }

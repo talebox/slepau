@@ -16,6 +16,8 @@
 //! a judgment is re-asked by [`wants_rejudge`]'s rule, not by every new
 //! file. Everything here is pure; the HTTP half lives in [`crate::pass`].
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use smuni::{
@@ -43,14 +45,25 @@ use crate::{
 /// answer inside the timeout. The members table changed shape, so no old
 /// key covers a member-bearing group: what a person already sees stands
 /// on its `Judged` row, and the corpus re-asks as the rule reaches it.
-pub const JUDGE_VERSION: &str = "lanli-judge-v5";
+/// v6 makes a part's claim row-unique: the stored `rows` resolve to the
+/// member's own hash ([`Part::b3s`]) instead of a name, so a same-named
+/// sibling the listing never claimed is never filed with it. The input
+/// text itself is unchanged — v5's numbered listing already carried the
+/// row — so a v5 answer still stands ([`PREVIOUS_VERSIONS`]) and its
+/// names are widened the old way ([`claimed`]) until the rule
+/// re-describes the group.
+pub const JUDGE_VERSION: &str = "lanli-judge-v6";
 
 /// The versions whose cached descriptions still stand while the current
 /// one re-describes — newest first: a description a person already saw
 /// stays until the fresh one lands, and a group nobody has touched since
-/// v2 spends nothing under v5.
-pub const PREVIOUS_VERSIONS: &[&str] =
-	&["lanli-judge-v4", "lanli-judge-v3", "lanli-judge-v2"];
+/// v2 spends nothing under v6.
+pub const PREVIOUS_VERSIONS: &[&str] = &[
+	"lanli-judge-v5",
+	"lanli-judge-v4",
+	"lanli-judge-v3",
+	"lanli-judge-v2",
+];
 
 /// The confidence gate: at or above, a judgment renders as a `label/…`
 /// facet; below, it stays cached evidence for the readers that ask lower.
@@ -335,15 +348,26 @@ fn listing_rows<'a>(db: &'a DB, g: &'a Group) -> Vec<(&'a str, &'a B3)> {
 	rows
 }
 
-/// The listed names in row order — row N, 1-based as the table prints
-/// it, is index N-1 here. What a part's `rows` resolve against
-/// ([`parse_reply`]); snapshot it beside [`canonical_input`] under the
+/// One row of the members table exactly as the model saw it: the name it
+/// printed and the content behind it. What a part's `rows` resolve
+/// against ([`parse_reply`]).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Listed {
+	pub name: String,
+	pub b3: B3,
+}
+
+/// The listed rows in row order — row N, 1-based as the table prints it,
+/// is index N-1 here. Snapshot it beside [`canonical_input`] under the
 /// same read guard, so the listing a reply answers is the one it was
 /// asked on.
-pub fn listed_names(db: &DB, g: &Group) -> Vec<String> {
+pub fn listed(db: &DB, g: &Group) -> Vec<Listed> {
 	listing_rows(db, g)
 		.into_iter()
-		.map(|(name, _)| name.to_string())
+		.map(|(name, b3)| Listed {
+			name: name.to_string(),
+			b3: *b3,
+		})
 		.collect()
 }
 
@@ -485,13 +509,23 @@ impl Shelf {
 
 /// One part of a split description — a group of its own. On the wire it
 /// claims `rows` off the numbered listing ([`parse_reply`] resolves
-/// them); the stored row carries the members' names, so a cached
-/// judgment stays readable without the listing that asked it. Old rows
-/// may carry fields v5 dropped (`what`, `when_guess`) — unknown keys,
-/// skipped on read.
+/// them); the stored row claims the members by hash ([`Part::b3s`],
+/// row-unique where a name is not, and what [`claimed`] reads) and keeps
+/// the names the listing printed beside it, so a cached judgment stays
+/// readable without the listing that asked it. A row cached before v6
+/// carries no `b3s`: its names are all it has, and [`claimed`] widens
+/// them the old way. Old rows may also carry fields v5 dropped (`what`,
+/// `when_guess`) — unknown keys, skipped on read.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 #[serde(default)]
 pub struct Part {
+	/// The contents this part claims, by their own hash — serialized as
+	/// hex, like [`crate::told::Told::b3s`]. Empty on rows stored before
+	/// v6 ([`claimed`]'s fallback).
+	pub b3s: Vec<B3>,
+	/// The names the listing printed for those rows, in claim order —
+	/// kept for readability and for readers that predate `b3s`. Two rows
+	/// may share one name; the claim is `b3s`.
 	pub names: Vec<String>,
 	pub shelf: Shelf,
 	pub label: String,
@@ -564,12 +598,13 @@ pub fn clean_label(label: &str) -> String {
 }
 
 /// Strict parse of the model's reply, against the listing it was asked
-/// on: `names` is [`listed_names`]'s row order, and a part's `rows`
-/// resolve to member names here — a row the listing never printed
-/// resolves to nothing, and a part left with nothing real is dropped
-/// whole. One markdown fence layer is tolerated; everything else
-/// non-conforming is a **named** refusal.
-pub fn parse_reply(text: &str, names: &[String]) -> Result<JudgeOut, String> {
+/// on: `listed` is [`listed`]'s rows in order, and a part's `rows`
+/// resolve to those rows here — each keeps the content's hash, so two
+/// rows sharing one name are two different claims. A row the listing
+/// never printed resolves to nothing, and a part left with nothing real
+/// is dropped whole. One markdown fence layer is tolerated; everything
+/// else non-conforming is a **named** refusal.
+pub fn parse_reply(text: &str, listed: &[Listed]) -> Result<JudgeOut, String> {
 	let text = strip_fence(text.trim());
 	let v: Value =
 		serde_json::from_str(text).map_err(|_| "the reply wasn't JSON".to_string())?;
@@ -599,6 +634,7 @@ pub fn parse_reply(text: &str, names: &[String]) -> Result<JudgeOut, String> {
 		.flatten()
 		.filter_map(|p| {
 			let shelf = p["shelf"].as_str().and_then(Shelf::parse)?;
+			let mut part_b3s: Vec<B3> = Vec::new();
 			let mut part_names: Vec<String> = Vec::new();
 			'spans: for span in p["rows"].as_array()? {
 				let Some((first, last)) = span_of(span) else {
@@ -606,22 +642,27 @@ pub fn parse_reply(text: &str, names: &[String]) -> Result<JudgeOut, String> {
 				};
 				// The listing bounds the walk, so a runaway span costs
 				// nothing past it — and there is no row 0.
-				for row in first..=last.min(names.len() as u64) {
-					if part_names.len() >= PART_NAMES_CAP {
+				for row in first..=last.min(listed.len() as u64) {
+					if part_b3s.len() >= PART_NAMES_CAP {
 						break 'spans;
 					}
-					let Some(name) = row.checked_sub(1).and_then(|i| names.get(i as usize)) else {
+					let Some(entry) = row.checked_sub(1).and_then(|i| listed.get(i as usize))
+					else {
 						continue;
 					};
-					if !part_names.contains(name) {
-						part_names.push(name.clone());
+					// Deduped by hash: two rows with one name are two
+					// members, and a repeated row is one claim
+					if !part_b3s.contains(&entry.b3) {
+						part_b3s.push(entry.b3);
+						part_names.push(entry.name.clone());
 					}
 				}
 			}
-			if part_names.is_empty() {
+			if part_b3s.is_empty() {
 				return None;
 			}
 			Some(Part {
+				b3s: part_b3s,
 				names: part_names,
 				shelf,
 				label: p["label"].as_str().map(clean_label).unwrap_or_default(),
@@ -640,6 +681,36 @@ pub fn parse_reply(text: &str, names: &[String]) -> Result<JudgeOut, String> {
 		confidence,
 		reason,
 	})
+}
+
+/// The members one part claims: the stored row-unique `b3s` (v6), or —
+/// for a judgment cached before v6 — the names it printed, widened to
+/// every member carrying one (the rule that let a same-named sibling be
+/// filed; kept only so old rows still resolve).
+pub fn claimed(db: &DB, g: &Group, part: &Part) -> Vec<B3> {
+	if !part.b3s.is_empty() {
+		return part
+			.b3s
+			.iter()
+			.filter(|b3| g.members.contains(b3))
+			.copied()
+			.collect();
+	}
+	let mut by_name: BTreeMap<&str, Vec<B3>> = BTreeMap::new();
+	for b3 in &g.members {
+		if let Some(f) = db.get(b3) {
+			by_name.entry(f.name.as_str()).or_default().push(*b3);
+		}
+	}
+	let mut out: Vec<B3> = Vec::new();
+	for name in &part.names {
+		for b3 in by_name.get(name.as_str()).into_iter().flatten() {
+			if !out.contains(b3) {
+				out.push(*b3);
+			}
+		}
+	}
+	out
 }
 
 /// A good judgment as a cache row.
@@ -978,9 +1049,39 @@ mod tests {
 	use super::*;
 	use crate::db::b3;
 
+	/// A listing for a test: one distinct row per name, hashed by row.
+	fn rows<S: AsRef<str>>(names: &[S]) -> Vec<Listed> {
+		names
+			.iter()
+			.enumerate()
+			.map(|(i, name)| Listed {
+				name: name.as_ref().to_string(),
+				b3: b3(&format!("row{i}")),
+			})
+			.collect()
+	}
+
+	/// One group of the given members, nothing else — enough for
+	/// [`claimed`], which reads only `g.members` and the facts.
+	fn group_of(members: Vec<B3>) -> Group {
+		Group {
+			id: "drop/x".into(),
+			kind: crate::groups::Provenance::Dir {
+				path: "drop/x".into(),
+			},
+			owners: Default::default(),
+			members,
+			parent: None,
+			children: vec![],
+			total_files: 0,
+			depth: 2,
+			created: 0,
+		}
+	}
+
 	#[test]
 	fn a_reply_is_read_strictly_and_a_shelf_is_required() {
-		let names: Vec<String> = ["a.jpg", "b.jpg", "x.txt"].map(String::from).to_vec();
+		let names = rows(&["a.jpg", "b.jpg", "x.txt"]);
 		let out = parse_reply(
 			r#"{"what": "a format test corpus", "shelf": "system", "confidence": 0.9, "reason": "sample files of every format", "when_guess": null}"#,
 			&names,
@@ -1012,19 +1113,24 @@ mod tests {
 		let j = judgment_of("big", &split, 10, 1);
 		assert_eq!(j.shelf(), Some(Shelf::Keep));
 		assert_eq!(j.parts().len(), 2);
+		assert_eq!(
+			j.parts()[0].b3s,
+			[b3("row0"), b3("row1")],
+			"the stored row keeps the claim through the hex wire"
+		);
 		assert_eq!(j.what().as_deref(), Some("two things"));
 	}
 
 	/// The wire's economy: a part claims rows off the printed listing —
 	/// 1-based numbers, `[first, last]` spans inclusive, digits in a
 	/// string taken too — and the stored judgment carries the resolved
-	/// names, so it stays readable without the listing. A row the listing
-	/// never printed resolves to nothing, a runaway span is bounded by the
-	/// listing's own length, and a part that claims nothing real is
-	/// dropped whole.
+	/// rows, hash and name, so it stays readable without the listing. A
+	/// row the listing never printed resolves to nothing, a runaway span
+	/// is bounded by the listing's own length, and a part that claims
+	/// nothing real is dropped whole.
 	#[test]
 	fn rows_resolve_against_the_listing_and_never_past_it() {
-		let names: Vec<String> = (1..=9).map(|i| format!("f{i}.jpg")).collect();
+		let names = rows(&(1..=9).map(|i| format!("f{i}.jpg")).collect::<Vec<_>>());
 		let out = parse_reply(
 			r#"{"what": "piles", "shelf": "keep", "confidence": 0.9, "reason": "", "parts": [
 				{"rows": [[2, 4], 3, "7"], "shelf": "tuck"},
@@ -1045,6 +1151,135 @@ mod tests {
 			out.parts[1].names,
 			["f3.jpg", "f4.jpg", "f5.jpg"],
 			"a backwards span still spans"
+		);
+	}
+
+	/// **lanli-bugs #12 / lanli-f7 #7.** The listing prints two rows with
+	/// one name; a part that claims row 1 claims the *content* on that row,
+	/// and only it — the sibling is a different hash wearing the same name,
+	/// and the two rows are two claims, never one deduped name.
+	#[test]
+	fn a_part_claims_the_row_not_the_name_the_two_rows_share() {
+		let listed = vec![
+			Listed {
+				name: "IMG_0001.JPG".into(),
+				b3: b3("1a"),
+			},
+			Listed {
+				name: "IMG_0001.JPG".into(),
+				b3: b3("2b"),
+			},
+		];
+		let one = parse_reply(
+			r#"{"what": "two views of one day", "shelf": "keep", "confidence": 0.8, "reason": "", "parts": [{"rows": [1], "shelf": "tuck"}]}"#,
+			&listed,
+		)
+		.unwrap();
+		assert_eq!(one.parts[0].b3s, [b3("1a")], "the claim is the row's hash");
+		assert_eq!(
+			one.parts[0].names,
+			["IMG_0001.JPG"],
+			"the name is kept for the reader"
+		);
+		let both = parse_reply(
+			r#"{"what": "two views of one day", "shelf": "keep", "confidence": 0.8, "reason": "", "parts": [{"rows": [[1, 2]], "shelf": "keep"}]}"#,
+			&listed,
+		)
+		.unwrap();
+		assert_eq!(
+			both.parts[0].b3s,
+			[b3("1a"), b3("2b")],
+			"two rows, two claims — a name dedupe would keep only one"
+		);
+		assert_eq!(both.parts[0].names, ["IMG_0001.JPG", "IMG_0001.JPG"]);
+	}
+
+	/// [`claimed`] reads the stored hash first; the names are read only for
+	/// a judgment cached before v6, and then widened the old way. The
+	/// claimed content keeps its claim through a rename, and a row that
+	/// later wears the old name never steals it.
+	#[test]
+	fn claimed_follows_the_hash_and_widens_names_only_for_old_rows() {
+		let two_same_named = || {
+			[(b3("1a"), "IMG_0001.JPG"), (b3("2b"), "IMG_0001.JPG")]
+				.into_iter()
+				.map(|(b3, name)| {
+					(b3, crate::db::Facts {
+						name: name.to_string(),
+						..Default::default()
+					})
+				})
+				.collect::<BTreeMap<B3, crate::db::Facts>>()
+		};
+		let mut db = DB::default();
+		db.replace_facts(two_same_named());
+		let g = group_of(vec![b3("1a"), b3("2b")]);
+		let v6 = Part {
+			b3s: vec![b3("1a")],
+			names: vec!["IMG_0001.JPG".into()],
+			..Default::default()
+		};
+		assert_eq!(claimed(&db, &g, &v6), [b3("1a")], "only the claimed row");
+		let v5 = Part {
+			names: vec!["IMG_0001.JPG".into()],
+			..Default::default()
+		};
+		assert_eq!(
+			claimed(&db, &g, &v5),
+			[b3("1a"), b3("2b")],
+			"an old row widens the name to every member wearing it"
+		);
+		// The re-key: the claimed content took another name, and the other
+		// member now wears the old one. The claim follows the content.
+		let mut rekeyed = two_same_named();
+		rekeyed.get_mut(&b3("1a")).expect("the claimed row").name =
+			"IMG_0001-edited.JPG".into();
+		db.replace_facts(rekeyed);
+		assert_eq!(
+			claimed(&db, &g, &v6),
+			[b3("1a")],
+			"the claim follows the content, never the row now wearing the name"
+		);
+		assert_eq!(
+			claimed(&db, &g, &v5),
+			[b3("2b")],
+			"the old rule follows the name to its new wearer"
+		);
+	}
+
+	/// A judgment cached before v6 carries no `b3s`: its parts still read,
+	/// and [`claimed`] resolves them by name the old way, so the description
+	/// a person already saw keeps standing across the version bump.
+	#[test]
+	fn a_v5_judgment_still_resolves_its_parts_by_name() {
+		let j: Judgment = serde_json::from_value(json!({
+			"model": "big",
+			"output": {"what": "two things", "shelf": "keep", "confidence": 0.7, "reason": "",
+				"parts": [{"names": ["a.jpg", "b.jpg"], "shelf": "tuck"}]},
+			"tokens": 1,
+			"when": 1,
+		}))
+		.unwrap();
+		let parts = j.parts();
+		assert!(parts[0].b3s.is_empty(), "a v5 row claims no hash");
+		assert_eq!(parts[0].names, ["a.jpg", "b.jpg"]);
+		let mut db = DB::default();
+		db.replace_facts(
+			[(b3("aa"), "a.jpg"), (b3("bb"), "b.jpg")]
+				.into_iter()
+				.map(|(b3, name)| {
+					(b3, crate::db::Facts {
+						name: name.to_string(),
+						..Default::default()
+					})
+				})
+				.collect(),
+		);
+		let g = group_of(vec![b3("aa"), b3("bb")]);
+		assert_eq!(
+			claimed(&db, &g, &parts[0]),
+			[b3("aa"), b3("bb")],
+			"the names it printed widen to the members wearing them"
 		);
 	}
 
@@ -1233,7 +1468,7 @@ mod tests {
 	/// that answers ten thousand parts is read up to the cap, not obeyed.
 	#[test]
 	fn a_reply_that_never_stops_talking_is_read_only_up_to_the_caps() {
-		let names: Vec<String> = (1..=5000).map(|i| format!("f{i}.jpg")).collect();
+		let names = rows(&(1..=5000).map(|i| format!("f{i}.jpg")).collect::<Vec<_>>());
 		let parts: Vec<Value> = (1..=1000)
 			.map(|i| json!({ "rows": [i], "shelf": "keep", "label": "x" }))
 			.collect();
@@ -1258,6 +1493,7 @@ mod tests {
 		)
 		.unwrap();
 		assert_eq!(out.parts[0].names.len(), PART_NAMES_CAP);
+		assert_eq!(out.parts[0].b3s.len(), PART_NAMES_CAP);
 	}
 
 	#[test]
@@ -1365,6 +1601,15 @@ mod tests {
 		assert_ne!(
 			input_hash(input),
 			input_hash_versioned("lanli-judge-v2", input)
+		);
+		assert_ne!(
+			input_hash(input),
+			input_hash_versioned("lanli-judge-v5", input),
+			"v6 re-asks what v5 answered"
+		);
+		assert_eq!(
+			PREVIOUS_VERSIONS[0], "lanli-judge-v5",
+			"and the v5 answer still stands while the fresh one lands"
 		);
 		assert_eq!(
 			standing_hashes(input),

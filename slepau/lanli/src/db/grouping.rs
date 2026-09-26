@@ -434,10 +434,9 @@ impl DB {
 			}
 			let parts = j.parts();
 			if parts.iter().any(|p| p.shelf == Shelf::Tuck) {
-				let by_name = crate::pass::names_of(self, g);
 				for part in parts.iter().filter(|p| p.shelf == Shelf::Tuck) {
-					for b3 in part.names.iter().filter_map(|n| by_name.get(n)).flatten() {
-						out.insert(*b3, (Shelf::Tuck, sure(j)));
+					for b3 in crate::judge::claimed(self, g, part) {
+						out.insert(b3, (Shelf::Tuck, sure(j)));
 					}
 				}
 			}

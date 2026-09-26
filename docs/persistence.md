@@ -1,11 +1,13 @@
 # Persistence
 
-> **Status: built** (2026-09-07). `common::spine` carries eight services —
-> auth, chunk, kurji, lanli, progra, samn, tavla and zarci
+> **Status: built** (2026-09-07; services re-counted 2026-09-26 at
+> `c79826f0`). `common::spine` carries nine services — auth, chunk, kurji,
+> lanli, progra, samn, tavla, vreji and zarci
 > (`slepau/*/src/db/spine.rs`, `slepau/zarci/src/store/spine.rs`; tavla's
-> is `slepau/tavla/src/conversation/spine.rs`), and all eight run the
-> spine backup lane (`slepau/*/src/serve.rs`); samn's schedule left the
-> data blob for a spine config row (`schedule.txt` is its view); auth's
+> is `slepau/tavla/src/conversation/spine.rs`), and eight of them run the
+> spine backup lane (`slepau/*/src/serve.rs`) — vreji's is built and
+> deliberately unregistered (`docs/family_services.md`); samn's schedule
+> left the data blob for a spine config row (`schedule.txt` is its view); auth's
 > `max_age`/default claims left it too (spine config rows, no row = the
 > code default); the CLI door is `talebox spine
 > <auth|chunk|kurji|zarci> ls|cat|oplog|export|verify|compact|config`
@@ -190,7 +192,7 @@ and crash windows, not read volume — which is why redb + sonnerie, not sqlite.
 | kurji | 50–500k records — **50–500MB** metadata (blobs separate) | rows + op-log | spine ✅ |
 | zarci | sales/inventory events, unbounded by design | **pure event log**; `Store` is a fold | spine ✅ |
 | samn | sonnerie history + KBs of config | time-series + config | spine ✅ (config; `schedule.txt` is its view) + sonnerie (a year raw, then 5-min means ✅) |
-| vreji | activity records, unbounded | time-series | sonnerie (kept, or `LOG_RETENTION_DAYS` ✅) |
+| vreji | activity records, unbounded | time-series | sonnerie (kept, or `storage.log_keep` in seconds ✅) |
 | lanli | rebuildable facts + f16 sidecars ("a re-sweep, never a loss") | rows + op-log | spine ✅ (the old savefile is deleted, not read; the f16 sidecar stays a file) |
 | lasna | stateless (fed doc is `common::federation`'s) | — | — |
 
@@ -202,9 +204,11 @@ Observations get a shared retention sweep, one implementation
 
 - **vreji: indefinite by default**, configurable. Activity records are small
   and people grep old ones; deleting by default costs more trust than disk.
-  The knob is `LOG_RETENTION_DAYS` (`VREJI_LOG_RETENTION_DAYS` in the one
-  binary): unset or `0` keeps everything, `N` keeps the last N days, never
-  under a day.
+  The knob is `storage.log_keep` (`config/knobs.toml`), counted in
+  **seconds**: `0` — the default — keeps everything. The old
+  `LOG_RETENTION_DAYS` counted days and is deliberately **not** read as this
+  knob, so a box that still sets it keeps everything
+  (`slepau/vreji/src/serve.rs`).
 - **samn: downsample after a year to 5-minute means.** Raw cadence matters for
   a week of debugging, not for last spring's temperature graph. One mean per
   limb per bucket, stamped at the bucket's start, in the wire's own encoding
@@ -229,8 +233,10 @@ lives in the one binary — `talebox` grows subcommands, no new artifact.
 
 One wrinkle decides the design: **redb holds an exclusive lock**, so:
 
-- **Box stopped** → open the spine file directly.
+- **Box stopped** → open the spine file directly. **Built.**
 - **Box running** → same verbs over localhost/unix socket with admin auth.
+  **Owed**: today a running box wins the lock and every verb answers with
+  one line — stop it first (`slepau/talebox/src/spine.rs`).
 
 The verbs:
 
@@ -268,7 +274,9 @@ end no longer applies to any service.
    as `schedule.txt`; auth's `max_age`/default claims took the same cure
    after it (config rows the admin door and `spine auth config` turn, no
    row = the code default, an old savefile's copy lifted at import once).
-5. kurji is done; lanli, vreji, lasna stay as they are.
+5. kurji is done. lanli gained its spine with the record waves (the old
+   savefile is deleted, not read); vreji's is built but deliberately
+   unregistered, and lasna stays stateless (`docs/family_services.md`).
 
 Until a service migrates, the interim rule stands: the boot ladder must
 prefer **the newest of file vs. pool head** (the chunk bug), and mutations to
@@ -278,7 +286,7 @@ precious data call `notify_saved()` at minimum.
 
 - **redb is single-process.** No CLI against a running box's file, no shared
   redb log across processes — that's why sonnerie keeps the shared-append
-  role and why the CLI has two modes.
+  role and why the CLI's running-box mode is still owed.
 - **redb never shrinks.** Trim frees pages for reuse, not disk; `compact` is
   the reclaim story.
 - **A seal is a snapshot too.** Killing db.json doesn't kill O(N)-per-save by

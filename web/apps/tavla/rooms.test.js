@@ -135,7 +135,7 @@ test("the room's people besides you, as faces", () => {
 	// One face is the same rule (a message's author draws theirs this way).
 	assert.deepEqual(face_of("john", roster), { user: "john", photo: undefined })
 	assert.deepEqual(face_of("nobody", roster), { user: "nobody", photo: undefined })
-	// A line from before authors is nobody: no name, no disc.
+	// A line with no name is nobody: no name, no disc.
 	assert.deepEqual(face_of("", roster), { user: "", photo: undefined })
 })
 

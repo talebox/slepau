@@ -1043,7 +1043,7 @@ mod tests {
 		};
 		let line = serde_json::to_string(&link).unwrap();
 		assert!(line.len() < 200, "small bodies: {line}");
-		// A birth doesn't spell the flag; a line from before it read the same
+		// A birth doesn't spell the flag: absent reads as false
 		assert!(!line.contains("rewrite"), "{line}");
 		assert_eq!(serde_json::from_str::<Op>(&line).unwrap(), link);
 		let rewrite = serde_json::to_string(&Op::Link {

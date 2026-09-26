@@ -7,9 +7,8 @@
  * every page holding a gear would ask `/auth/user` on a 2/s door) read the
  * same table.
  *
- * A claim that isn't there is a member. That is the whole migration: a token
- * minted before standings had a name carries neither word, and reads as the
- * resting value until its holder signs in again.
+ * A claim that isn't there is a member — the resting value, for the public
+ * non-token and for a page whose `/auth/user` hasn't answered yet.
  */
 
 /** Ordered, so "at least an admin" is a comparison and not a list. */

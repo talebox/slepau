@@ -4,7 +4,7 @@
 //! 5; the module and every doc comment below still say "the dock" for the
 //! same reason `chunks/` is still `World` underneath.
 //!
-//! Thinner than the others, and mostly reads. The gallery's records with
+//! Thinner than the others, and mostly reads. The counter's records with
 //! their real names, sizes and dates, **flat**: the counter refuses
 //! folders and so does the dock, because hierarchy over matter is chunk's
 //! job — `mkdir` here is `EPERM`, not a limitation but the shape.
@@ -25,7 +25,7 @@
 //! the journal and journals one line naming them
 //! ([`crate::room::queue`], exactly the app's own uploads), and the
 //! syscall answers there — the ack is the journal. The drainer streams it
-//! to the gallery's own drop door and the record comes back with its id.
+//! to the counter's own drop door and the record comes back with its id.
 //! Writing *over* a record isn't a thing the counter sells, so the dock
 //! doesn't either: `EPERM`, with a sentence in the log.
 //!
@@ -33,9 +33,12 @@
 //! other three rooms (D1): the mint, the errand desk, the freshness
 //! ladder, the write buffers, the fault-in, the errnos, the fold of what
 //! the drainer settled, and — with the tree room — the queue and its one
-//! drainer (D2). What's left here is the dock's own: that its entries are
-//! the counter's records, that a write is a birth and nothing else, and
-//! the views tier it renders underneath.
+//! drainer (D2). What's left here is the dock's own: that its floor is the
+//! **home view's** own page — the view the box marks `root` (`library` at
+//! birth) holds everything the person owns that the box can describe, the
+//! attic included — that a write is a birth and nothing else, and the
+//! views tier that renders each view's own answer. A view is a question;
+//! the attic is where bytes without a question wait.
 //!
 //! The room holds no wire (D9): what it can't answer from what it holds
 //! it hands the [`Courier`] and waits bounded — `EAGAIN` past the
@@ -112,7 +115,6 @@ pub fn in_room(ino: u64) -> bool {
 /// reason. `wait` says whether the caller has nothing to answer with and
 /// will hold (bounded) for it, or is refreshing behind an answer it has.
 pub trait Counter: Send {
-	fn records(&mut self, wait: bool) -> Ask<Vec<Record>>;
 	/// The bytes behind a record's full blake3.
 	fn blob(&mut self, hex: &str) -> Ask<Option<Vec<u8>>>;
 	/// The asker's own views, whole — small enough for one ask
@@ -167,16 +169,6 @@ fn one<T>(got: Ask<Landed>, pick: impl FnOnce(Landed) -> Option<T>) -> Ask<T> {
 }
 
 impl Counter for NodeCounter {
-	fn records(&mut self, wait: bool) -> Ask<Vec<Record>> {
-		one(
-			self.errands.errand(Fetch::Records, wait),
-			|landed| match landed {
-				Landed::Records(rows) => Some(rows),
-				_ => None,
-			},
-		)
-	}
-
 	fn blob(&mut self, hex: &str) -> Ask<Option<Vec<u8>>> {
 		one(
 			self.errands.errand(Fetch::Blob(hex.into()), true),
@@ -290,7 +282,7 @@ const ONE_TRY: RetryPolicy = RetryPolicy {
 	retry_429: false,
 };
 
-/// The dock's half of a drain: the gallery's own drop door, streaming.
+/// The dock's half of a drain: the counter's own drop door, streaming.
 pub(crate) struct Dock {
 	cfg: Config,
 	token: watch::Receiver<Option<String>>,
@@ -789,23 +781,43 @@ impl KurjiRoom {
 		self.fresh = Some(Instant::now());
 	}
 
-	/// The room's listing, up the shared ladder ([`room::rung`]): fresh, or
+	/// The room's floor, up the shared ladder ([`room::rung`]): fresh, or
 	/// held and refreshed behind the answer, or — never held — asked for
 	/// now, bounded.
+	///
+	/// The floor is the **home view's** own page (`views/{id}/paged`): the
+	/// one answer that means everything the person owns that the box can
+	/// describe, the attic included. Which view is the home one is a
+	/// question for the views list, so the ladder is walked there first —
+	/// cheap when the list is fresh.
 	fn listing(&mut self) -> Result<(), i32> {
 		let rung = room::rung(self.fresh, room::freshness());
 		if rung == room::Rung::Serve {
 			return Ok(());
 		}
 		let cold = rung == room::Rung::Wait;
-		match self.wire.records(cold) {
-			Ask::Answered(records) => {
+		self.refresh_views()?;
+		let Some(home) = self
+			.views
+			.iter()
+			.find(|(_, v)| v.root)
+			.map(|(id, _)| id.clone())
+		else {
+			let why = "the box has no home view to render";
+			if cold {
+				return Err(room::eio(WHO, why));
+			}
+			log::debug!("dock: {why}; serving what's here.");
+			return Ok(());
+		};
+		match self.wire.view_records(&home, cold) {
+			Ask::Answered(listing) => {
 				self.counted();
 				// What the drainer settled goes in *before* the counter's
 				// answer merges: a birth whose ack is still sitting in the
 				// queue would otherwise be met here as a stranger (R25)
 				self.settle();
-				self.learn(records);
+				self.learn(listing.records);
 				Ok(())
 			},
 			// Still on its way. Cold, that's `EAGAIN` — the fetch keeps
@@ -907,7 +919,7 @@ impl KurjiRoom {
 
 	/// `mkdir` — `EPERM`, always. The counter refuses folders and so does
 	/// the dock: hierarchy over matter is chunk's job (an album is a note
-	/// that embeds media ids, rendered as a gallery).
+	/// that embeds media ids, rendered by the app).
 	pub fn mkdir(&mut self, _parent: u64, _name: &str) -> Result<Meta, i32> {
 		Err(libc::EPERM)
 	}
@@ -977,7 +989,7 @@ impl KurjiRoom {
 		if !self.opened.contains_key(&ino) {
 			return Err(room::no_crawling().unwrap_err());
 		}
-		// An open handle keeps reading even if the gallery deleted the record
+		// An open handle keeps reading even if the box deleted the record
 		// (POSIX): the bytes are cached, and the hash is only what a re-fault
 		// would need if the cache moved under us
 		let hex = self.known.get(&ino).and_then(|k| k.b3.clone());
@@ -1025,7 +1037,7 @@ impl KurjiRoom {
 			}
 			log::warn!(
 				"dock: {name} is already on your node — drop it under another name, or \
-				 change it in the gallery."
+				 change it in the app."
 			);
 			return Err(libc::EPERM);
 		}
@@ -1099,7 +1111,7 @@ impl KurjiRoom {
 		Ok(())
 	}
 
-	/// `unlink` — `EPERM`. Taking a photo off the counter is the gallery's
+	/// `unlink` — `EPERM`. Taking a photo off the counter is the app's
 	/// own gesture (and its trash); the dock only ever adds. Named here so
 	/// nobody files the refusal as a bug.
 	pub fn unlink(&mut self, _parent: u64, _name: &str) -> Result<(), i32> {
@@ -1111,12 +1123,12 @@ impl KurjiRoom {
 	// docs/kurji.md seam 4, second half — the ratified contract at the
 	// phase 7 brief's `CONTRACT-views.md`. A view is membership + layout
 	// + fence; kurji resolves all three and answers the paged result
-	// (`views/{id}/paged`) the exact way the gallery already pages its
-	// own listing (`views/all/paged`) — this tier renders that answer,
+	// (`views/{id}/paged`) — this tier renders each view's own answer,
 	// wholesale, through the same placeholder/open/read machinery the
-	// flat room above already has: a member's inode is the *same*
-	// inode whichever door found it, `known` and the blob cache neither
-	// know nor care that a syscall arrived through a view.
+	// flat room above already has (that room renders the *home* view's
+	// answer, the same door). A member's inode is the *same* inode
+	// whichever door found it, `known` and the blob cache neither know
+	// nor care that a syscall arrived through a view.
 
 	/// Is `ino` a directory this tier minted — a view's own root, or one
 	/// of its group subdirectories? `fs.rs`'s rename guard asks this to
@@ -1678,7 +1690,7 @@ impl Room for KurjiRoom {
 	}
 
 	/// A record's name is the counter's, and renaming it here would be a
-	/// mutation the counter doesn't sell — rename it in the gallery. A view
+	/// mutation the counter doesn't sell — rename it in the app. A view
 	/// directory is the same refusal for a different reason: a view renders
 	/// a query, it doesn't take a drop-in by `mv` (that's the fence's own
 	/// verb, `docs/kurji.md`, not wired to this room yet).
@@ -2090,23 +2102,26 @@ mod tests {
 
 	const LAKE: &[u8] = b"the lake, at noon";
 	const CABIN: &[u8] = b"the cabin";
+	/// The id the fixtures' **home view** wears — the row of the `views`
+	/// resource marked `root`, whose own page is the room's floor.
+	const HOME: &str = "babab_babab";
 
 	fn hex_of(bytes: &[u8]) -> String { blake3::hash(bytes).to_hex().to_string() }
 
-	/// A counter that answers a fixed set of records, counts blob asks,
-	/// and can be told to stall (the wire still on its way) or to fail.
+	/// A counter that answers a fixed floor — the home view and its own
+	/// page — counts blob asks, and can be told to stall (the wire still on
+	/// its way) or to fail.
 	#[derive(Default)]
 	struct FakeCounter {
-		records: Vec<Record>,
 		blobs: HashMap<String, Vec<u8>>,
 		/// How many blob asks are still on their way before one answers
 		stalls: u64,
-		/// …and the same for the listing
+		/// …and the same for the floor's page (the home view's answer)
 		list_stalls: u64,
 		asks: Arc<AtomicU64>,
-		/// The views tier's own fixtures — empty by default, so every
-		/// existing test (which never touches views) still compiles with
-		/// `..Default::default()`.
+		/// The views tier's own fixtures — filled by [`fake_floor`] for the
+		/// flat room, or by a views-tier test directly. Empty by default, so
+		/// `..Default::default()` compiles everywhere.
 		views: Vec<wire::ViewMeta>,
 		view_pages: HashMap<String, wire::Listing>,
 	}
@@ -2156,14 +2171,6 @@ mod tests {
 	}
 
 	impl Counter for FakeCounter {
-		fn records(&mut self, _wait: bool) -> Ask<Vec<Record>> {
-			if self.list_stalls > 0 {
-				self.list_stalls -= 1;
-				return Ask::Wait;
-			}
-			Ask::Answered(self.records.clone())
-		}
-
 		fn blob(&mut self, hex: &str) -> Ask<Option<Vec<u8>>> {
 			if self.stalls > 0 {
 				self.stalls -= 1;
@@ -2178,6 +2185,10 @@ mod tests {
 		}
 
 		fn view_records(&mut self, id: &str, _wait: bool) -> Ask<wire::Listing> {
+			if self.list_stalls > 0 {
+				self.list_stalls -= 1;
+				return Ask::Wait;
+			}
 			Ask::Answered(self.view_pages.get(id).cloned().unwrap_or_default())
 		}
 	}
@@ -2197,6 +2208,21 @@ mod tests {
 		fn deref_mut(&mut self) -> &mut KurjiRoom { &mut self.room }
 	}
 
+	/// The room's floor, as a fake node: the **home view** (`root: true`)
+	/// whose own page is `records` — the one answer that means everything
+	/// the box can describe, the attic included. `list_stalls` is that page
+	/// still on its way.
+	fn fake_floor(records: Vec<Record>, list_stalls: u64) -> FakeCounter {
+		FakeCounter {
+			views: vec![home_meta(HOME, 0)],
+			view_pages: [(HOME.to_string(), complete(records))]
+				.into_iter()
+				.collect(),
+			list_stalls,
+			..Default::default()
+		}
+	}
+
 	#[allow(clippy::too_many_arguments)]
 	fn room_with(
 		test: &str,
@@ -2213,12 +2239,10 @@ mod tests {
 		));
 		let asks = Arc::new(AtomicU64::new(0));
 		let wire = FakeCounter {
-			records,
 			blobs: blobs.iter().map(|b| (hex_of(b), b.to_vec())).collect(),
 			stalls,
-			list_stalls,
 			asks: asks.clone(),
-			..Default::default()
+			..fake_floor(records, list_stalls)
 		};
 		let room =
 			KurjiRoom::with_wire(Box::new(wire), courier, cache, dir.path(), None).unwrap();
@@ -2229,10 +2253,11 @@ mod tests {
 		}
 	}
 
-	/// A room whose views tier is pre-seeded — no courier, no listing
-	/// fetch: the views tier is driven entirely by `FakeCounter`'s own
-	/// `views`/`view_pages` fixtures, the same seam [`room_with`] gives
-	/// the flat listing.
+	/// A room whose views tier is pre-seeded — no courier, no floor fetch:
+	/// the views tier is driven entirely by `FakeCounter`'s own
+	/// `views`/`view_pages` fixtures, the same seam [`room_with`] gives the
+	/// floor. Pass a [`home_meta`] row in `views` (and its page) when the
+	/// room's own top level matters.
 	fn room_with_views(
 		test: &str,
 		views: Vec<wire::ViewMeta>,
@@ -2243,34 +2268,6 @@ mod tests {
 			BlobCache::open(dir.join("blobs"), 1 << 20).expect("a blob cache dir"),
 		));
 		let wire = FakeCounter {
-			views,
-			view_pages,
-			..Default::default()
-		};
-		let room =
-			KurjiRoom::with_wire(Box::new(wire), None, cache, dir.path(), None).unwrap();
-		Room {
-			room,
-			asks: Arc::new(AtomicU64::new(0)),
-			_dir: dir,
-		}
-	}
-
-	/// [`room_with_views`] with a flat listing too — the shape R26 is
-	/// about: a view whose members are not all on the counter's own
-	/// listing (the household's library is bigger than this node's shelf).
-	fn room_with_views_and_records(
-		test: &str,
-		records: Vec<Record>,
-		views: Vec<wire::ViewMeta>,
-		view_pages: HashMap<String, wire::Listing>,
-	) -> Room {
-		let dir = TmpDir::new("dacru_dock", test);
-		let cache = Arc::new(Mutex::new(
-			BlobCache::open(dir.join("blobs"), 1 << 20).expect("a blob cache dir"),
-		));
-		let wire = FakeCounter {
-			records,
 			views,
 			view_pages,
 			..Default::default()
@@ -2354,6 +2351,42 @@ mod tests {
 		assert_eq!(r.readdir(lake.ino), Err(libc::ENOTDIR));
 		assert_eq!(r.lookup(lake.ino, "anything"), Err(libc::ENOTDIR));
 		assert_eq!(r.lookup(KURJI_ROOT_INO, "nope"), Err(libc::ENOENT));
+	}
+
+	/// **The ruling** — a view is a question, and the flat room's floor is
+	/// the **home view's** own page: everything the person owns that the
+	/// box can describe, the attic included. A counter-only listing leaves
+	/// the attic off, and the floor must not be that.
+	///
+	/// The red cell for this (committed before the landing) had a wire
+	/// whose counter-only set was `lake.jpg` alone while the home view's
+	/// page carried `attic.jpg` too — bytes with no question, waiting in
+	/// the attic — and `lookup(KURJI_ROOT_INO, "attic.jpg")` answered
+	/// `ENOENT`. Now the same ask answers, and the attic's bytes read
+	/// behind it.
+	#[test]
+	fn the_flat_room_renders_the_home_views_answer_attic_included() {
+		let mut r = room_with(
+			"home_attic",
+			vec![
+				record("babab_dabab", "lake.jpg", LAKE, 2),
+				record("kolab_domur", "attic.jpg", CABIN, 1),
+			],
+			&[LAKE, CABIN],
+			0,
+			0,
+			1 << 20,
+			None,
+		);
+		let attic = r
+			.lookup(KURJI_ROOT_INO, "attic.jpg")
+			.expect("the home view's page holds the attic");
+		r.open(attic.ino, false, false).unwrap();
+		assert_eq!(
+			r.read(attic.ino, 0, 64).unwrap(),
+			CABIN,
+			"and the attic's bytes read behind it"
+		);
 	}
 
 	/// A crawler earns metadata only: the whole room stats with correct
@@ -2448,12 +2481,8 @@ mod tests {
 				BlobCache::open(dir.join("blobs"), quota).unwrap(),
 			));
 			let wire = FakeCounter {
-				records: two_records(),
 				blobs: [(hex_of(LAKE), LAKE.to_vec())].into_iter().collect(),
-				stalls: 0,
-				list_stalls: 0,
-				asks: Arc::new(AtomicU64::new(0)),
-				..Default::default()
+				..fake_floor(two_records(), 0)
 			};
 			let mut room =
 				KurjiRoom::with_wire(Box::new(wire), None, cache, dir.path(), None).unwrap();
@@ -2466,12 +2495,8 @@ mod tests {
 			BlobCache::open(dir.join("blobs"), quota).unwrap(),
 		));
 		let wire = FakeCounter {
-			records: two_records(),
 			blobs: [(hex_of(CABIN), CABIN.to_vec())].into_iter().collect(),
-			stalls: 0,
-			list_stalls: 0,
-			asks: Arc::new(AtomicU64::new(0)),
-			..Default::default()
+			..fake_floor(two_records(), 0)
 		};
 		let mut room =
 			KurjiRoom::with_wire(Box::new(wire), None, cache, dir.path(), None).unwrap();
@@ -2570,18 +2595,15 @@ mod tests {
 	fn a_cold_listing_is_eagain_and_a_held_one_answers_at_once() {
 		let mut r = room_with("d9", two_records(), &[], 0, 1, 1 << 20, None);
 		assert_eq!(r.readdir(KURJI_ROOT_INO), Err(libc::EAGAIN), "not yet");
-		assert_eq!(r.wire_calls(), 0, "a wait isn't an answer");
+		assert_eq!(
+			r.wire_calls(),
+			1,
+			"the views list landed; the floor's page is still on its way"
+		);
 		assert_eq!(r.readdir(KURJI_ROOT_INO).unwrap().len(), 2, "it landed");
 		// Stale: served from what's here, the refresh behind it. The fake
 		// stalls again, and the held listing stands
-		r.room.wire = Box::new(FakeCounter {
-			records: vec![],
-			blobs: HashMap::new(),
-			stalls: 0,
-			list_stalls: 1,
-			asks: Arc::new(AtomicU64::new(0)),
-			..Default::default()
-		});
+		r.room.wire = Box::new(fake_floor(vec![], 1));
 		r.room.fresh = Some(room::soft_stale(room::FRESH));
 		let t0 = Instant::now();
 		assert_eq!(
@@ -2593,14 +2615,7 @@ mod tests {
 		// …and once the refresh lands, the counter's truth is the room's
 		assert!(r.readdir(KURJI_ROOT_INO).unwrap().is_empty());
 		// A ping says "don't trust what you hold": the next ask waits
-		r.room.wire = Box::new(FakeCounter {
-			records: two_records(),
-			blobs: HashMap::new(),
-			stalls: 0,
-			list_stalls: 1,
-			asks: Arc::new(AtomicU64::new(0)),
-			..Default::default()
-		});
+		r.room.wire = Box::new(fake_floor(two_records(), 1));
 		r.forget();
 		assert_eq!(r.readdir(KURJI_ROOT_INO), Err(libc::EAGAIN));
 	}
@@ -2636,11 +2651,11 @@ mod tests {
 		assert_eq!(r.create(KURJI_ROOT_INO, "lake.jpg"), Err(libc::EPERM));
 		assert_eq!(r.truncate(lake.ino, 0), Err(libc::EPERM));
 		assert_eq!(r.write(lake.ino, 0, b"nope"), Err(libc::EPERM));
-		// …and the counter's own delete is the gallery's gesture, not ours
+		// …and the counter's own delete is the app's gesture, not ours
 		assert_eq!(r.unlink(KURJI_ROOT_INO, "lake.jpg"), Err(libc::EPERM));
 	}
 
-	/// A birth drains into the gallery's own upload door, and the record
+	/// A birth drains into the counter's own upload door, and the record
 	/// the node made comes back as the row's id. The spool is swept once
 	/// the line is acked, and never before.
 	#[test]
@@ -3236,17 +3251,17 @@ mod tests {
 		);
 	}
 
-	/// **R26** — the room's record table is *one* table: the counter's flat
-	/// listing and every rendered view write to it. A member the flat
-	/// listing doesn't carry (the household's library is bigger than this
-	/// node's own shelf) must not lose its metadata when the flat listing
-	/// refreshes: the view still names its inode, and a `stat` under the
-	/// view must go on answering.
+	/// **R26** — the room's record table is *one* table: the floor and every
+	/// rendered view write to it. A member the floor hasn't listed (the view
+	/// answered first, the home view's page came back short, the household's
+	/// library is bigger than this node's own shelf) must not lose its
+	/// metadata when the floor refreshes: the view still names its inode,
+	/// and a `stat` under the view must go on answering.
 	#[test]
-	fn a_view_member_the_flat_listing_lacks_keeps_answering() {
+	fn a_view_member_the_floor_lacks_keeps_answering() {
 		let view = view_meta(
 			"babab_dabab",
-			"library",
+			"places",
 			wire::Shape::Tree,
 			wire::NameScheme::Given,
 			0,
@@ -3256,23 +3271,25 @@ mod tests {
 			"hosts/rubendl/home/rubend/screens/away.bin",
 		]);
 		let mut pages = HashMap::new();
+		// The floor's own page holds only what this node's shelf carries…
+		pages.insert(HOME.to_string(), complete(vec![here.clone()]));
+		// …while the view's answer names a member that lives elsewhere.
 		pages.insert(
 			"babab_dabab".to_string(),
 			complete(vec![here.clone(), away.clone()]),
 		);
-		let mut r =
-			room_with_views_and_records("view_off_counter", vec![here], vec![view], pages);
-		let root = r.room.root_view_lookup("library").unwrap();
+		let mut r = room_with_views("view_off_floor", vec![home_meta(HOME, 0), view], pages);
+		let root = r.room.root_view_lookup("places").unwrap();
 		let rows = r.room.readdir(root.ino).unwrap();
 		let screens = rows.iter().find(|e| e.name == "screens").unwrap().ino;
 		let before = r.room.lookup(screens, "away.bin").unwrap();
 		assert_eq!(before.size, b"b".len() as u64);
 		assert_eq!(r.room.id_of(before.ino).as_deref(), Some("bbbbb_bbbbb"));
 
-		// The counter's own listing refreshes — and it holds only the
-		// record this node's shelf carries.
-		let flat = r.room.readdir(KURJI_ROOT_INO).expect("a cold flat listing");
-		assert_eq!(flat.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), [
+		// The floor refreshes — and it holds only the record this node's
+		// shelf carries.
+		let floor = r.room.readdir(KURJI_ROOT_INO).expect("a cold floor");
+		assert_eq!(floor.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), [
 			"here.bin"
 		]);
 
@@ -3511,7 +3528,7 @@ mod tests {
 		r.room.open(librarian.ino, false, false).unwrap();
 		assert!(!r.room.read(librarian.ino, 0, 4096).unwrap().is_empty());
 
-		// The gallery deletes the view; the next refresh says so
+		// The app deletes the view; the next refresh says so
 		r.room.wire = Box::new(FakeCounter::default());
 		r.room.views_fresh = None;
 		assert_eq!(
@@ -3550,10 +3567,10 @@ mod tests {
 		r.release(meta.ino).expect("the last close commits");
 
 		// The node took it and the counter lists it — before the ack lands
-		r.room.wire = Box::new(FakeCounter {
-			records: vec![record("rusab_gutov", "new.png", b"fresh bytes", 9)],
-			..Default::default()
-		});
+		r.room.wire = Box::new(fake_floor(
+			vec![record("rusab_gutov", "new.png", b"fresh bytes", 9)],
+			0,
+		));
 		r.forget();
 		let rows = r.readdir(KURJI_ROOT_INO).unwrap();
 		assert_eq!(rows.len(), 1, "one photo, one row: {rows:?}");
@@ -3568,12 +3585,12 @@ mod tests {
 		assert_eq!(r.id_of(meta.ino).as_deref(), Some("rusab_gutov"));
 	}
 
-	/// An open fd keeps reading a record the gallery deleted (POSIX). The
+	/// An open fd keeps reading a record the box deleted (POSIX). The
 	/// bytes are cached and the handle is a promise; it used to turn
 	/// `EBADF` the moment the counter stopped listing the record, so a copy
 	/// halfway through a photo failed with the file still open.
 	#[test]
-	fn an_open_photo_keeps_reading_after_the_gallery_deletes_it() {
+	fn an_open_photo_keeps_reading_after_the_box_deletes_it() {
 		let mut r = room_with(
 			"deleted_open",
 			two_records(),
@@ -3587,11 +3604,11 @@ mod tests {
 		r.open(lake.ino, false, false).unwrap();
 		assert_eq!(r.read(lake.ino, 0, 64).unwrap(), LAKE);
 
-		// The gallery takes it off the counter while the file is open
-		r.room.wire = Box::new(FakeCounter {
-			records: vec![record("kolab_domur", "cabin.png", CABIN, 1_600_000_000)],
-			..Default::default()
-		});
+		// The box takes it off the counter while the file is open
+		r.room.wire = Box::new(fake_floor(
+			vec![record("kolab_domur", "cabin.png", CABIN, 1_600_000_000)],
+			0,
+		));
 		r.forget();
 		assert_eq!(
 			r.lookup(KURJI_ROOT_INO, "lake.jpg"),
@@ -3742,7 +3759,11 @@ mod tests {
 				.is_empty(),
 			"past the end is the end"
 		);
-		assert_eq!(r.wire_calls(), 1, "one fetch answered every page");
+		assert_eq!(
+			r.wire_calls(),
+			2,
+			"the views list and the floor's page, once each; every later page is local"
+		);
 		// And the badges the mount hangs on a row
 		assert_eq!(room::Room::badges(&r.room, first[0].ino), Badges {
 			id: Some("id00000".into()),

@@ -435,7 +435,7 @@ impl DB {
 			let parts = j.parts();
 			if parts.iter().any(|p| p.shelf == Shelf::Tuck) {
 				for part in parts.iter().filter(|p| p.shelf == Shelf::Tuck) {
-					for b3 in crate::judge::claimed(self, g, part) {
+					for b3 in crate::judge::claimed(g, part) {
 						out.insert(b3, (Shelf::Tuck, sure(j)));
 					}
 				}

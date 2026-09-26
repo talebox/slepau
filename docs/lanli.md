@@ -143,16 +143,16 @@ hosts trees and renames for free, and never expires.
 ### 4. Judgment — one prompt, one tool, per group
 
 One request per group, one tool call back, cached under blake3(`JUDGE_VERSION`
-‖ canonical input), standing across version bumps (`PREVIOUS_VERSIONS`). The
+‖ canonical input) — the current version only: a bump re-asks, and an answer
+under an older key is not read. The
 prompt carries the group line, the parent's description, told words, the member
 listing to `LISTING_CAP`, a `profile:` line per distinct thing an owning person
 has said about themselves, and the group's own free mtime evidence (`rhythm:`)
 — evidence, never an instruction, same as `told:`. Since v5 the listing is
 numbered and a part claims `rows` off it; since **v6** the stored claim is the
 member's own hash (`Part.b3s`, row-unique where a name is not), with the
-printed `names` kept beside it — a pre-v6 row still resolves by name and keeps
-that widening until the re-judge rule re-describes the group — and the reply is
-capped (`REPLY_MAX_TOKENS`).
+printed `names` kept beside it for a reader's eyes — a row with no hashes
+claims nothing — and the reply is capped (`REPLY_MAX_TOKENS`).
 
 **Out** — the one tool, `describe_group`, `tool_choice: required`. It
 *describes*; it wants nothing:
@@ -489,7 +489,7 @@ corpus settles in four sweeps and a fifth spends nothing".
 
 **Behaviour cells** (red = a bug): the `.receipts` gate both ways; a hash at two
 paths takes the smaller one; a directory over one page walks whole; a phone's
-day of one-file drops is one group; the look queue order is standing → told →
+day of one-file drops is one group; the look queue order is told →
 gallery → biggest; the corpus quiesces in four sweeps; dropping the derived
 tables and re-materializing rebuilds identical shelves. One cell is
 **expected-red on purpose**: the screenshot slice. **The quality report** prints
@@ -512,8 +512,9 @@ a committed baseline.
   labels a rule sees, the mtime `settled()` gates on), pagination, and the
   `subdirs`/`total_files` accounting that feeds the placard prompt.
   `fetch_facts` has the same paging blind spot.
-- **4.5 — the look and hear queue orders are unasserted.** Both encode a five-key
-  sort (standing → told → kept → pixels → created → hash); only "budget
+- **4.5 — the look and hear queue orders are unasserted.** The look's encodes a
+  sort told → kept → pixels → created → hash (the hear's the same without
+  pixels); only "budget
   respected / never twice" is asserted, so a flipped `kept` would send the attic
   to the front of a budgeted queue forever.
 - **4.6 — `sweep_service`'s save condition is gone.** Every write commits through

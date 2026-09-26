@@ -9,14 +9,12 @@
 //! of asking a question.
 //!
 //! The honesty rules, inherited whole: cached by blake3([`JUDGE_VERSION`]
-//! ‖ input), never invalidated by time, and standing across a version
-//! bump ([`PREVIOUS_VERSIONS`]) — an old description is borrowed, never
-//! mixed; a reply that isn't the shape is a **named** refusal, never a
+//! ‖ input) and never invalidated by time — a version bump asks a new
+//! question, and a reply under an older key is simply not read; a reply
+//! that isn't the shape is a **named** refusal, never a
 //! made-up description; `when_guess` is a guess and is never applied; and
 //! a judgment is re-asked by [`wants_rejudge`]'s rule, not by every new
 //! file. Everything here is pure; the HTTP half lives in [`crate::pass`].
-
-use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -48,22 +46,9 @@ use crate::{
 /// v6 makes a part's claim row-unique: the stored `rows` resolve to the
 /// member's own hash ([`Part::b3s`]) instead of a name, so a same-named
 /// sibling the listing never claimed is never filed with it. The input
-/// text itself is unchanged — v5's numbered listing already carried the
-/// row — so a v5 answer still stands ([`PREVIOUS_VERSIONS`]) and its
-/// names are widened the old way ([`claimed`]) until the rule
-/// re-describes the group.
+/// text itself is unchanged, so a group only v5 answered is re-asked:
+/// the old keys are not read.
 pub const JUDGE_VERSION: &str = "lanli-judge-v6";
-
-/// The versions whose cached descriptions still stand while the current
-/// one re-describes — newest first: a description a person already saw
-/// stays until the fresh one lands, and a group nobody has touched since
-/// v2 spends nothing under v6.
-pub const PREVIOUS_VERSIONS: &[&str] = &[
-	"lanli-judge-v5",
-	"lanli-judge-v4",
-	"lanli-judge-v3",
-	"lanli-judge-v2",
-];
 
 /// The confidence gate: at or above, a judgment renders as a `label/…`
 /// facet; below, it stays cached evidence for the readers that ask lower.
@@ -231,10 +216,9 @@ pub fn tool() -> Value {
 /// [`crate::rhythm::rhythm_line`]'s, both embedded verbatim, so their
 /// formats are this module's contract even though their code is not: a
 /// cosmetic edit in either re-asks the big model about every group in
-/// the house, under keys nothing stands at. Both carry the warning at
+/// the house, under a key nothing stands at. Both carry the warning at
 /// their own definition; the rule is the same one the whole file lives
-/// by — change the input's shape, bump [`JUDGE_VERSION`], leave the old
-/// one in [`PREVIOUS_VERSIONS`].
+/// by — change the input's shape, bump [`JUDGE_VERSION`].
 // A tab is not layout here: the block above quotes the text the model is
 // handed, byte for byte, and those tabs are the row's field separators.
 #[allow(
@@ -453,18 +437,9 @@ fn cap(s: &str, max: usize) -> String {
 pub fn input_hash(input: &str) -> B3 { input_hash_versioned(JUDGE_VERSION, input) }
 
 /// [`input_hash`] with the version explicit — what makes "a prompt bump
-/// re-asks, but an old answer stands" testable instead of asserted.
+/// re-asks" testable instead of asserted.
 pub fn input_hash_versioned(version: &str, input: &str) -> B3 {
 	B3::of_key(smuni::judgment::key(version, input))
-}
-
-/// The keys an old description may still stand under — [`PREVIOUS_VERSIONS`],
-/// newest first.
-pub fn standing_hashes(input: &str) -> Vec<B3> {
-	PREVIOUS_VERSIONS
-		.iter()
-		.map(|v| input_hash_versioned(v, input))
-		.collect()
 }
 
 /// The request body — OpenAI-compatible, non-streaming, temperature 0,
@@ -512,20 +487,17 @@ impl Shelf {
 /// them); the stored row claims the members by hash ([`Part::b3s`],
 /// row-unique where a name is not, and what [`claimed`] reads) and keeps
 /// the names the listing printed beside it, so a cached judgment stays
-/// readable without the listing that asked it. A row cached before v6
-/// carries no `b3s`: its names are all it has, and [`claimed`] widens
-/// them the old way. Old rows may also carry fields v5 dropped (`what`,
-/// `when_guess`) — unknown keys, skipped on read.
+/// readable without the listing that asked it.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 #[serde(default)]
 pub struct Part {
 	/// The contents this part claims, by their own hash — serialized as
-	/// hex, like [`crate::told::Told::b3s`]. Empty on rows stored before
-	/// v6 ([`claimed`]'s fallback).
+	/// hex, like [`crate::told::Told::b3s`]. A part that carries none
+	/// claims nothing.
 	pub b3s: Vec<B3>,
 	/// The names the listing printed for those rows, in claim order —
-	/// kept for readability and for readers that predate `b3s`. Two rows
-	/// may share one name; the claim is `b3s`.
+	/// kept so a stored judgment stays readable without the listing that
+	/// asked it. Two rows may share one name; the claim is `b3s`.
 	pub names: Vec<String>,
 	pub shelf: Shelf,
 	pub label: String,
@@ -683,34 +655,16 @@ pub fn parse_reply(text: &str, listed: &[Listed]) -> Result<JudgeOut, String> {
 	})
 }
 
-/// The members one part claims: the stored row-unique `b3s` (v6), or —
-/// for a judgment cached before v6 — the names it printed, widened to
-/// every member carrying one (the rule that let a same-named sibling be
-/// filed; kept only so old rows still resolve).
-pub fn claimed(db: &DB, g: &Group, part: &Part) -> Vec<B3> {
-	if !part.b3s.is_empty() {
-		return part
-			.b3s
-			.iter()
-			.filter(|b3| g.members.contains(b3))
-			.copied()
-			.collect();
-	}
-	let mut by_name: BTreeMap<&str, Vec<B3>> = BTreeMap::new();
-	for b3 in &g.members {
-		if let Some(f) = db.get(b3) {
-			by_name.entry(f.name.as_str()).or_default().push(*b3);
-		}
-	}
-	let mut out: Vec<B3> = Vec::new();
-	for name in &part.names {
-		for b3 in by_name.get(name.as_str()).into_iter().flatten() {
-			if !out.contains(b3) {
-				out.push(*b3);
-			}
-		}
-	}
-	out
+/// The members one part claims: the stored row-unique `b3s`, intersected
+/// with the group's live members. The names a part carries are for a
+/// reader's eyes, never a claim — a part with no hashes claims nothing.
+pub fn claimed(g: &Group, part: &Part) -> Vec<B3> {
+	part
+		.b3s
+		.iter()
+		.filter(|b3| g.members.contains(b3))
+		.copied()
+		.collect()
 }
 
 /// A good judgment as a cache row.
@@ -741,26 +695,13 @@ pub fn judgment_of(model: &str, out: &JudgeOut, tokens: u64, when: u64) -> Judgm
 	}
 }
 
-/// The shelf a cached row names, in whichever vocabulary it was written:
-/// `shelf` since v3, `verdict` before it. A card-era row carries no
-/// `shelf` key at all, and its word still means what
-/// `docs/lanli.md`'s seam-2 mapping says — `leave` is out of the way,
-/// `tuck` is tucked, everything else is the default keep. Those rows are
-/// still standing ([`PREVIOUS_VERSIONS`], `Judged`'s own key), so the old
-/// word is read here rather than quietly answered as `keep`.
+/// The shelf a cached row names. One spelling: the tool's `shelf`. A row
+/// that carries none — a look, a refusal — answers `None`, and the
+/// readers that want a word fall back to [`Shelf::Keep`].
 fn shelf_of(v: &Value) -> Option<Shelf> {
-	if let Some(shelf) = v
-		.get("shelf")
+	v.get("shelf")
 		.and_then(Value::as_str)
 		.and_then(Shelf::parse)
-	{
-		return Some(shelf);
-	}
-	match v.get("verdict").and_then(Value::as_str) {
-		Some("leave") => Some(Shelf::System),
-		Some("tuck") => Some(Shelf::Tuck),
-		_ => None,
-	}
 }
 
 /// The placard `describe_group` wrote, read back off a cached row
@@ -791,8 +732,8 @@ impl Placard for Judgment {
 			.map(String::from)
 	}
 
-	/// `None` for a judgment with no such field (a look, a refusal, a
-	/// card-era row that said neither) — [`shelf_of`] owns the reading.
+	/// `None` for a judgment with no such field (a look, a refusal) —
+	/// [`shelf_of`] owns the reading.
 	fn shelf(&self) -> Option<Shelf> { shelf_of(&self.output) }
 
 	/// The tree fragment the placard named.
@@ -824,8 +765,7 @@ impl Placard for Judgment {
 			.iter()
 			.filter_map(|p| {
 				let mut part: Part = serde_json::from_value(p.clone()).ok()?;
-				// A card-era part has no `shelf`; its own `verdict` is the
-				// word it wrote instead ([`shelf_of`]).
+				// The tool's own word, read as tolerantly as [`Shelf::parse`].
 				if let Some(shelf) = shelf_of(p) {
 					part.shelf = shelf;
 				}
@@ -845,14 +785,14 @@ pub struct Judged {
 	pub members: u64,
 	pub evidence: u64,
 	pub told: u64,
-	/// The told texts as one number ([`told_mark`]) at the time. 0 on
-	/// rows from before the mark existed — unknown, so the group is
-	/// looked at once more; the cache answers for free if nothing really
-	/// moved.
+	/// The told texts as one number ([`told_mark`]) at the time. Never 0
+	/// on a row a current writer wrote; a stored 0 is unknown, so the
+	/// group is looked at once more — the cache answers for free if
+	/// nothing really moved.
 	pub told_mark: u64,
 	/// The members' names at the time ([`names_mark`]): a rename is new
-	/// evidence. 0 on rows from before the mark existed — unknown, not
-	/// changed.
+	/// evidence. Never 0 on a row a current writer wrote; a stored 0 is
+	/// unknown, and unknown is looked at again.
 	pub names: u64,
 	pub when: u64,
 	/// The key of the last **refusal** on this group, and when it landed
@@ -887,26 +827,21 @@ impl Judged {
 /// question been asked and turned down inside the TTL, so it is not
 /// worth asking again yet? `cached` answers the judgment cache.
 ///
-/// **One clock, not two.** The refusal row carries when it landed and
-/// that is the clock the TTL has always run on; `refused_when` is the
-/// fallback for a refusal the cache has since dropped, and a row from
-/// before the sibling fields kept its refusal in `key` itself, which
-/// reads exactly the same way.
+/// **One clock, not two.** The refusal row carries when it landed, and
+/// `refused_when` is the fallback for a refusal the cache has since
+/// dropped; a row with no refusal on it is not cooling off.
 pub fn refusal_cooling<'a>(
 	then: &Judged,
 	now: u64,
 	cached: impl Fn(&B3) -> Option<&'a Judgment>,
 ) -> bool {
-	if let Some(refused) = then.refusal() {
-		return match cached(&refused) {
-			Some(j) => j.cooling(now, judgment::REFUSAL_TTL_SECS),
-			None => now.saturating_sub(then.refused_when) < judgment::REFUSAL_TTL_SECS,
-		};
+	let Some(refused) = then.refusal() else {
+		return false;
+	};
+	match cached(&refused) {
+		Some(j) => j.cooling(now, judgment::REFUSAL_TTL_SECS),
+		None => now.saturating_sub(then.refused_when) < judgment::REFUSAL_TTL_SECS,
 	}
-	then
-		.answered()
-		.and_then(|key| cached(&key))
-		.is_some_and(|j| j.cooling(now, judgment::REFUSAL_TTL_SECS))
 }
 
 /// What a group looks like **right now**, as the re-judgment rule
@@ -1001,8 +936,8 @@ pub fn names_mark(db: &DB, members: &[B3]) -> u64 {
 /// cache was ever consulted and the correction was ignored for good.
 ///
 /// Never 0 for a real answer, the same discipline [`names_mark`] keeps:
-/// a stored 0 is a row from before the mark existed, which means
-/// *unknown*, and unknown is a reason to look again — never a match.
+/// a stored 0 means *unknown*, and unknown is a reason to look again —
+/// never a match.
 pub fn told_mark(texts: &[String]) -> u64 {
 	let mut h = blake3::Hasher::new();
 	for t in texts {
@@ -1029,8 +964,9 @@ pub fn wants_rejudge(then: &Judged, now: &Marks) -> bool {
 		return true;
 	}
 	// The same members under different names: a rename, not growth (the
-	// growth rule owns that; a new file would change the mark too)
-	if then.names != 0 && now.members == then.members && now.names != then.names {
+	// growth rule owns that; a new file would change the mark too). A
+	// stored 0 is unknown, and unknown is not a match.
+	if now.members == then.members && now.names != then.names {
 		return true;
 	}
 	let grown = now.members.saturating_sub(then.members);
@@ -1194,64 +1130,37 @@ mod tests {
 		assert_eq!(both.parts[0].names, ["IMG_0001.JPG", "IMG_0001.JPG"]);
 	}
 
-	/// [`claimed`] reads the stored hash first; the names are read only for
-	/// a judgment cached before v6, and then widened the old way. The
-	/// claimed content keeps its claim through a rename, and a row that
-	/// later wears the old name never steals it.
+	/// [`claimed`] reads the stored hash, never the names. A part with no
+	/// hashes claims nothing — the names a row carries are for a reader's
+	/// eyes — and the claimed content keeps its claim wherever the names
+	/// go.
 	#[test]
-	fn claimed_follows_the_hash_and_widens_names_only_for_old_rows() {
-		let two_same_named = || {
-			[(b3("1a"), "IMG_0001.JPG"), (b3("2b"), "IMG_0001.JPG")]
-				.into_iter()
-				.map(|(b3, name)| {
-					(b3, crate::db::Facts {
-						name: name.to_string(),
-						..Default::default()
-					})
-				})
-				.collect::<BTreeMap<B3, crate::db::Facts>>()
-		};
-		let mut db = DB::default();
-		db.replace_facts(two_same_named());
+	fn claimed_follows_the_hash_never_the_name() {
 		let g = group_of(vec![b3("1a"), b3("2b")]);
 		let v6 = Part {
 			b3s: vec![b3("1a")],
 			names: vec!["IMG_0001.JPG".into()],
 			..Default::default()
 		};
-		assert_eq!(claimed(&db, &g, &v6), [b3("1a")], "only the claimed row");
-		let v5 = Part {
+		assert_eq!(claimed(&g, &v6), [b3("1a")], "only the claimed row");
+		let nameless = Part {
 			names: vec!["IMG_0001.JPG".into()],
 			..Default::default()
 		};
-		assert_eq!(
-			claimed(&db, &g, &v5),
-			[b3("1a"), b3("2b")],
-			"an old row widens the name to every member wearing it"
-		);
-		// The re-key: the claimed content took another name, and the other
-		// member now wears the old one. The claim follows the content.
-		let mut rekeyed = two_same_named();
-		rekeyed.get_mut(&b3("1a")).expect("the claimed row").name =
-			"IMG_0001-edited.JPG".into();
-		db.replace_facts(rekeyed);
-		assert_eq!(
-			claimed(&db, &g, &v6),
-			[b3("1a")],
-			"the claim follows the content, never the row now wearing the name"
-		);
-		assert_eq!(
-			claimed(&db, &g, &v5),
-			[b3("2b")],
-			"the old rule follows the name to its new wearer"
+		assert!(claimed(&g, &nameless).is_empty(), "a name is not a claim");
+		// The hash decides, and only a live member of the group can be it
+		let other = group_of(vec![b3("2b")]);
+		assert!(
+			claimed(&other, &v6).is_empty(),
+			"a hash outside the group is never claimed"
 		);
 	}
 
-	/// A judgment cached before v6 carries no `b3s`: its parts still read,
-	/// and [`claimed`] resolves them by name the old way, so the description
-	/// a person already saw keeps standing across the version bump.
+	/// A part with no hashes — a shape no current writer writes — claims
+	/// nothing: the names it carries are for a reader's eyes, and no member
+	/// is filed under them.
 	#[test]
-	fn a_v5_judgment_still_resolves_its_parts_by_name() {
+	fn a_part_without_hashes_claims_nothing() {
 		let j: Judgment = serde_json::from_value(json!({
 			"model": "big",
 			"output": {"what": "two things", "shelf": "keep", "confidence": 0.7, "reason": "",
@@ -1261,25 +1170,12 @@ mod tests {
 		}))
 		.unwrap();
 		let parts = j.parts();
-		assert!(parts[0].b3s.is_empty(), "a v5 row claims no hash");
+		assert!(parts[0].b3s.is_empty(), "the row carries no hash");
 		assert_eq!(parts[0].names, ["a.jpg", "b.jpg"]);
-		let mut db = DB::default();
-		db.replace_facts(
-			[(b3("aa"), "a.jpg"), (b3("bb"), "b.jpg")]
-				.into_iter()
-				.map(|(b3, name)| {
-					(b3, crate::db::Facts {
-						name: name.to_string(),
-						..Default::default()
-					})
-				})
-				.collect(),
-		);
 		let g = group_of(vec![b3("aa"), b3("bb")]);
-		assert_eq!(
-			claimed(&db, &g, &parts[0]),
-			[b3("aa"), b3("bb")],
-			"the names it printed widen to the members wearing them"
+		assert!(
+			claimed(&g, &parts[0]).is_empty(),
+			"the names widen to no member"
 		);
 	}
 
@@ -1305,7 +1201,7 @@ mod tests {
 	/// this test is where the two formats are actually held. It failing
 	/// does not mean the assertion is stale — it means the corpus is
 	/// about to be re-asked, and the change owes a [`JUDGE_VERSION`] bump
-	/// with the old version left standing in [`PREVIOUS_VERSIONS`].
+	/// so the corpus is asked the new question.
 	#[test]
 	fn the_borrowed_evidence_lines_are_key_bytes_and_are_pinned_here() {
 		use std::collections::BTreeMap;
@@ -1355,9 +1251,7 @@ mod tests {
 		);
 	}
 
-	/// The parent line names the shelf a v3-era (or v4) row carries; the
-	/// card-era half of the same seam — a row whose word was `verdict` —
-	/// is [`a_card_era_verdict_is_read_as_the_shelf_it_meant`].
+	/// The parent line names the shelf the parent's row carries.
 	#[test]
 	fn the_parents_shelf_reaches_the_childs_prompt() {
 		// The prompt line names the parent's shelf, read off the cached row.
@@ -1393,12 +1287,11 @@ mod tests {
 		);
 	}
 
-	/// **The other half of the same seam.** A row written before the key
-	/// was renamed carries `verdict` and no `shelf`, and a box upgrading
-	/// still reads it: `leave` is `system`, `tuck` is `tuck`, everything
-	/// else is the default keep — for the pile and for a split's parts.
+	/// **The old spelling earns nothing.** A row whose word was `verdict`
+	/// carries no `shelf`, and none is invented for it: the pile keeps the
+	/// default, its parts keep theirs, and a child's prompt says `keep`.
 	#[test]
-	fn a_card_era_verdict_is_read_as_the_shelf_it_meant() {
+	fn a_verdict_is_not_a_shelf() {
 		let tuck: Judgment = serde_json::from_value(json!({
 			"model": "big",
 			"output": {"what": "screenshots", "verdict": "tuck", "confidence": 0.8, "reason": "kept"},
@@ -1406,27 +1299,7 @@ mod tests {
 			"when": 1,
 		}))
 		.unwrap();
-		assert_eq!(
-			tuck.shelf(),
-			Some(Shelf::Tuck),
-			"a tucked pile stays tucked"
-		);
-		let leave: Judgment = serde_json::from_value(json!({
-			"model": "big",
-			"output": {"what": "a project checkout", "verdict": "leave", "confidence": 0.9, "reason": ""},
-			"tokens": 1,
-			"when": 1,
-		}))
-		.unwrap();
-		assert_eq!(leave.shelf(), Some(Shelf::System));
-		let filed: Judgment = serde_json::from_value(json!({
-			"model": "big",
-			"output": {"what": "holiday photos", "verdict": "file", "confidence": 0.7, "reason": ""},
-			"tokens": 1,
-			"when": 1,
-		}))
-		.unwrap();
-		assert_eq!(filed.shelf(), None, "the default keep is not a claim");
+		assert_eq!(tuck.shelf(), None, "the old word is not read");
 		// The parent line every child's prompt carries, and the parts a
 		// split's shelf rides on.
 		let db = DB::default();
@@ -1444,23 +1317,23 @@ mod tests {
 			created: 0,
 		};
 		assert!(
-			canonical_input(&db, &g, Some(&tuck)).contains("parent: tuck — screenshots"),
-			"the child is briefed with the word the parent was given"
+			canonical_input(&db, &g, Some(&tuck)).contains("parent: keep — screenshots"),
+			"the child is briefed with the default, not a guess at the old word"
 		);
 		let split: Judgment = serde_json::from_value(json!({
 			"model": "big",
 			"output": {"what": "two things", "verdict": "split", "confidence": 0.6, "reason": "",
 				"parts": [
 					{"names": ["a.jpg"], "what": "scans", "verdict": "tuck"},
-					{"names": ["b.txt"], "what": "notes", "verdict": "file", "label": "notes"}
+					{"rows": [1], "shelf": "tuck", "label": "notes"}
 				]},
 			"tokens": 1,
 			"when": 1,
 		}))
 		.unwrap();
 		let parts = split.parts();
-		assert_eq!(parts[0].shelf, Shelf::Tuck);
-		assert_eq!(parts[1].shelf, Shelf::Keep);
+		assert_eq!(parts[0].shelf, Shelf::Keep, "the old word is not read");
+		assert_eq!(parts[1].shelf, Shelf::Tuck, "the tool's own word still is");
 	}
 
 	/// A reply is bytes off a socket, and every array it carries is a
@@ -1540,8 +1413,8 @@ mod tests {
 			..then.clone()
 		};
 		assert!(
-			!wants_rejudge(&old, &now(30, 20, 0, 6)),
-			"a row from before the mark knows no names: unknown, not changed"
+			wants_rejudge(&old, &now(30, 20, 0, 6)),
+			"a stored 0 names is unknown, and unknown is asked again"
 		);
 	}
 
@@ -1581,21 +1454,21 @@ mod tests {
 			"a person's words reach the librarian past the cap"
 		);
 
-		// And a row from before the mark existed is *unknown*, never a
-		// match — it gets looked at once, and the cache answers for free
-		// if the input really is the same
+		// A stored 0 mark is *unknown*, never a match — it gets looked at
+		// once, and the cache answers for free if the input really is the
+		// same
 		let before = Judged {
 			told_mark: 0,
 			..then.clone()
 		};
 		assert!(
 			wants_rejudge(&before, &marks(&five)),
-			"an old row's zero mark means unknown, not 'still the same'"
+			"a zero mark means unknown, not 'still the same'"
 		);
 	}
 
 	#[test]
-	fn input_hash_moves_with_the_version_and_standing_hashes_names_the_old_ones() {
+	fn input_hash_moves_with_the_version_and_an_old_key_is_not_asked() {
 		let input = "group: x\n";
 		assert_eq!(input_hash(input), input_hash(input));
 		assert_ne!(
@@ -1607,16 +1480,11 @@ mod tests {
 			input_hash_versioned("lanli-judge-v5", input),
 			"v6 re-asks what v5 answered"
 		);
+		// …and the v5 key is simply a different key: nothing reads it.
 		assert_eq!(
-			PREVIOUS_VERSIONS[0], "lanli-judge-v5",
-			"and the v5 answer still stands while the fresh one lands"
-		);
-		assert_eq!(
-			standing_hashes(input),
-			PREVIOUS_VERSIONS
-				.iter()
-				.map(|v| input_hash_versioned(v, input))
-				.collect::<Vec<_>>()
+			input_hash(input),
+			input_hash_versioned(JUDGE_VERSION, input),
+			"the current version is the only key asked"
 		);
 	}
 }

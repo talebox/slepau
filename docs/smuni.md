@@ -173,8 +173,8 @@ the visible error. Search's shape does not change: the door already said "tier
   all 57, cosine ≥ 0.999, the seven zero-vector texts stay zero,
   `IDENTITY = "potion-base-8M-f16"` frozen.
 - **Cache-key bytes are sacred**: any change to `canonical_input`, a prompt,
-  `record_text` or a head cap is a version bump (the old version standing via
-  `PREVIOUS_VERSIONS`) — never a silent re-key.
+  `record_text` or a head cap is a version bump, and the old key is not read —
+  never a silent re-key.
 - **`SIDECAR = "potion-base-8M-f16+r1"`** naming discipline plus the compile-time
   model-prefix assert.
 - **Thresholds are measured, not tuned by eye**: `NEAR_DUP_COSINE` 0.88 inside

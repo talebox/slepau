@@ -32,8 +32,10 @@ doesn't exist on mobile), not a webview — the filesystem *is* the UI.
   (`--json`), `logout`, `pin <path>` (`--off`), `rm <path>` (the explicit
   delete; it refuses any path not wearing the mount's `user.talebox.id`
   badge), `takeout <dir>` (a Takeout into the gallery — albums as `X-Path`),
-  `history`/`undo`/`restore` (§History), and the anchor's folder verbs `ingest
-  <dir>`, `rehearse <dir>` (dry run), `adopt <dir>` (`--undo`; cold folders —
+  `history`/`undo`/`restore` (§History), `machines` (`--json`, `rename
+  <name> <to>`) for this box's machine registry, and the anchor's folder verbs
+  `ingest <dir>` (`--adopt <nice name>`, `--as <name>`), `rehearse <dir>`
+  (dry run), `adopt <dir>` (`--undo`; cold folders —
   a live `~` is `watch`'s job), `trash`, `watch <dirs…>` (`docs/anchor.md`).
 - **UI surface.** Placeholders; badges `user.talebox.id`, `.pending`,
   `.placeholder`, and `.signed_out` on the root (seconds since the node
@@ -50,6 +52,18 @@ doesn't exist on mobile), not a webview — the filesystem *is* the UI.
   processes appending one journal is a locking problem, and two devices
   already work. `fuser` ships Linux first; macOS and Windows stay doors kept
   open by a FUSE-agnostic path map and blob cache.
+- **Ingest presents this install.** The device key (minted once at
+  `device.key`, `0600`, beside the token) is opened for every ingest:
+  `/kurji/ingest/tree` carries `{host, device, key, proof}` — `host` the nice
+  name (the hostname, or `--as <name>`), `device` the proquint of the public
+  half, `key` the public half, `proof` a signature over `device + "\n" + <the
+  run's X-Batch>` — and the tree lands keyed by that id, not the name.
+  `dacru ingest --adopt <nice name>` is the owner's explicit yes: the tree
+  moves to this install and the previous key is revoked. `dacru machines`
+  lists your machines (id, nice name, last seen) and `dacru machines rename
+  <name> <to>` relabels — the tree does not move. A refusal is a sentence
+  with both roads in it, never a silent clobber.
+
 - **Write paths are the client core's, full stop.** Reads = `client::cache` +
   blob cache; writes = `client::journal` or `client::upload::Spool`; anything
   the core can't express, dacru must not do.
@@ -424,6 +438,14 @@ chunk (`slepau/chunk/src/db/history.rs`); dacru adds verbs, no state.
 Left out on purpose: history for the kurji room (the counter sells no
 mutation, nothing to walk back), and an offline undo — the window is the
 owner's, not the cache's.
+
+**Rewind is slice 2 — designed, not built.** An entry will keep prior
+*pointers* — `{b3, size, mtime, who, when}`, never bytes copied: the pool's
+reachability is what keeps them alive, and the bound is a **box-level byte
+budget plus a small per-entry count, oldest-first, no per-file threshold**.
+The verbs will be `dacru versions <path>` and `dacru restore <path> --to
+<n>`, and a restore is itself a normal write — the restored value is the
+next version, so an undo of an undo is where you were.
 
 ## Open questions — parked, not lost
 

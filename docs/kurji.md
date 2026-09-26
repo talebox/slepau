@@ -23,7 +23,7 @@ findability to what the user's own hands did.
 ```
 ~/tale/
   .by-id/     the stable-address room (docs/dacru.md)
-  hosts/      every machine's ingested reality, by its own paths
+  hosts/      your machines' ingested reality, keyed by device id
   chunks/     the notes (docs/dacru.md, the chunk room)
   kurji/      the views — this document
   <anything else at the root is the user's own tree>
@@ -41,6 +41,24 @@ and both teach lanli without lanli writing.
 promotion, no second-class tier waiting to be blessed — views see *through*
 the mess, which is never homework. No door is promotable and nothing else
 joins the four: a person who wants `~/research` at hand makes a symlink.
+
+**The ingest door is where a machine becomes a tree.** Every
+`POST /kurji/ingest/tree` presents the device key — id, public half, and a
+signature over the run (the shape is `docs/dacru.md`'s); the entries land at
+`hosts/<device id>/…`, and the hostname rides as the **label** on the
+machine root entry: display, never a path. The account that first ingested a
+tree owns it — only that account may extend or adopt it, the read doors
+answer *the asker's own* machines, and a super's box-wide view is a possible
+later door, not built. A known key updates in place (label, blob, size,
+mtime); an unknown key whose label is taken refuses — "`laptop` belongs to
+another install. Is this that machine, reinstalled? `dacru ingest --adopt
+laptop`. Otherwise file it as a new machine: `--as laptop-2`." — and
+adoption moves the key, journals the claim, and leaves the old install's
+next ingest refused ("this tree was adopted"). A legacy tree named by
+hostname is claimed by its owner's first keyed ingest and refused to others.
+Renaming is relabelling (`dacru machines rename`): the entry stays keyed by
+its id and nothing moves. **Still owed, named:** tombstones (an ingest never
+removes rows) and rewind (slice 2, `docs/dacru.md`).
 
 The old castes die with the pen: the `curated`/`kept` tier was a meaning claim
 stored as a custody fact, in the wrong service, decided by arrival path.

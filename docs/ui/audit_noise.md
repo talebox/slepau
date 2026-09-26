@@ -1,6 +1,6 @@
 # Text doing a visual's job — an audit
 
-> **Status: report, 2026-09-25.** A read-only audit of the current UI for
+> **Status: report, 2026-09-23.** A read-only audit of the current UI for
 > places where text is doing a visual's job: the evidence under
 > **Show, don't tell.** (`docs/ui/interiors.md` §The vocabulary; rule 5 of
 > `docs/ui/plan.md`). Every `path:line` was read at `bec7f143`; nothing was
@@ -10,7 +10,7 @@
 > state behind a scroll, a hover or a tap. A fixed row is deleted
 > (`docs/best_practices.md` §9: delete, don't archive), so this was a
 > worklist and is now a record: **all twelve rows were fixed on
-> 2026-09-26** — row 1 by the grid wave, rows 2–12 by the noise wave
+> 2026-09-23** — row 1 by the grid wave, rows 2–12 by the noise wave
 > (kurji + chunk; tavla + auth + gears).
 
 ## The test
@@ -28,7 +28,7 @@ doing, what can I do*; reading is for when the person chooses it.
 ## The offenders, worst first
 
 The table that stood here is empty on purpose: **all twelve rows were fixed on
-2026-09-26** — row 1 by the grid wave, rows 2–12 by the noise wave (kurji +
+2026-09-23** — row 1 by the grid wave, rows 2–12 by the noise wave (kurji +
 chunk; tavla + auth + gears). A fixed row is deleted, not archived
 (`docs/best_practices.md` §9); a row that comes back is a new row with its own
 evidence. What stays below is the method and the load-bearing list — they are
@@ -69,7 +69,7 @@ the screen made. Named so the list is a test of judgment, not a licence:
 
 ## Method
 
-Read at `bec7f143`, 2026-09-25, with the read tools alone. Every anchor was
+Read at `bec7f143`, 2026-09-23, with the read tools alone. Every anchor was
 located by searching a distinctive literal and then confirmed against the
 file, so no line number was counted by eye. Two read-only sweeps — kurji +
 chunk, and the rest of `web/apps/**` + `web/common/comps/**` — were merged,

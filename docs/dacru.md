@@ -81,10 +81,12 @@ Not a webview: the filesystem *is* the UI.
   (`user.talebox.id`, `user.talebox.pending`, `user.talebox.placeholder`;
   on the root, `user.talebox.signed_out` — the seconds since the node
   stopped knowing us, absent while signed in), conflict copies as files
-  beside their originals, `ENOSPC`. The talebox app reads dacru's
-  status for the honesty widget by running `dacru status --json` —
-  integration by observation, never embedding: no status file to go stale,
-  and a run that answers is its own proof dacru is installed.
+  beside their originals, `ENOSPC`. `dacru status` answers `--json` for a
+  machine to read — integration by observation, never embedding: no status
+  file to go stale, and a run that answers is its own proof dacru is
+  installed. (The app's own honesty widget is not that reader — it rides
+  the app's `talebox://status`, and nothing under `app/src-tauri/` runs
+  dacru; swept 2026-09-26.)
 - **The session keeps itself alive.** A token is a day long; a mount is
   up for weeks. The client core renews at the home door
   (`POST /auth/refresh`, D7's mint-request without the pocket) at half
@@ -758,8 +760,10 @@ assuming it; carrying the op id would make a replay one entry end to end.
 3. **M2 — writes.** Journal-backed saves, birth (materialize on first
    title, `touch` seeding), clash rule, scratch, grace names,
    rename-on-quiescence, `rm` semantics, `ENOSPC`. Gate: the editor
-   torture script (vim, VSCode, `sed -i`, atomic-save dance, retitle
+   gauntlet by hand (vim, VSCode, `sed -i`, the atomic-save dance, retitle
    between saves) against a real node; kill -9 mid-queue and remount.
+   (Manual: the tree has no editor script — `test drill`'s kill -9 leg,
+   `scripts/test.nu`, is an ingest mid-send, not this.)
 4. **M3 — the kurji room.** Blob cache in `client`, placeholders,
    fault-in on open, `dacru pin`, upload births. **Built 2026-09-07.**
    Gate: in-crate, no kernel and no node — `dacru/src/kurji.rs`'s dock
@@ -774,8 +778,8 @@ assuming it; carrying the op id would make a replay one entry end to end.
    a lazy unmount at stop, so a busy mount detaches rather than stranding),
    `dacru daemon [dir]` / `--off` to install it and turn it on — rendering
    the binary you actually ran, so a `cargo install` works with no package —
-   and `dacru status`, which now says whether your mount is up and answers
-   `--json` for the app's honesty widget to read. **Built 2026-09-07.**
+   and `dacru status`, which now says whether your mount is up, in a line
+   and the same facts as `--json` for a machine to read. **Built 2026-09-07.**
 
 Validation stays in-crate: the path map, clash, grace and inference
 logic are pure and unit-testable; `client` already has the journal's

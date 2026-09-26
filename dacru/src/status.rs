@@ -1,11 +1,13 @@
 //! `dacru status` — the one line, and the same truth as JSON.
 //!
 //! Two readers, one answer. A person at a terminal gets the sentence;
-//! the app's honesty widget runs `dacru status --json` and gets the
-//! sentence *and* the facts under it (`docs/dacru.md` §Shape — the app
-//! may *read* dacru's status, "integration by observation, never
-//! embedding"). Both come out of [`Status::of`], so the gear can never
-//! show a different story than the terminal.
+//! a machine runs `dacru status --json` and gets the sentence *and* the
+//! facts under it (`docs/dacru.md` §Shape — *read* dacru's status,
+//! "integration by observation, never embedding"). Both come out of
+//! [`Status::of`], so a reader can never show a different story than the
+//! terminal. **The app's honesty widget is not this reader (swept
+//! 2026-09-26):** it rides the app's own `talebox://status`, and nothing
+//! under `app/src-tauri/` runs dacru.
 //!
 //! There is deliberately no status *file*. A file a daemon keeps current
 //! is a cache of a cache, and it lies exactly when it matters most: the
@@ -75,7 +77,7 @@ pub struct Facts {
 	pub watching: Option<WatchStatus>,
 }
 
-/// What `dacru status --json` prints, and what the app's gear reads.
+/// What `dacru status --json` prints, for a machine reader.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 pub struct Status {
 	pub session: Session,
@@ -227,8 +229,8 @@ fn notes_at(data: &Path) -> PathBuf { paths::cache(data).with_extension("count")
 
 /// The syncer, saying how many notes the cache now holds (P12).
 ///
-/// `status --json` is polled — by the app's honesty widget, by whatever a
-/// person wires up — and counting the ids meant parsing the whole cache:
+/// `status --json` is polled — by whatever a person wires up — and
+/// counting the ids meant parsing the whole cache:
 /// every note's view *and* its text, to answer a number. So the one place
 /// the list's length changes writes it down. A few notes out of date after
 /// a hard kill costs a slightly wrong count in a sentence; the numbers a

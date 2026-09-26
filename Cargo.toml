@@ -60,7 +60,16 @@ serde_json = { version = "1" }
 toml = { version = "1" }
 log = { version = "0.4" }
 env_logger = "0.11"
-tower-http = { version = "0.7.0", features = ["full"] }
+# Only the two halves this tree calls: `fs` for `common/src/http.rs`'s
+# static service (ServeDir/ServeFile) and `timeout` for the services'
+# TimeoutLayer. `full` also turned on the compression chain
+# (async-compression → compression-codecs → brotli 8 / zstd 0.13 /
+# zstd-safe 7) that nothing here speaks; `brotli 9` (chunk/client/common's
+# socket protocol) and `zstd 0.14` (pool's seal) have their own roots.
+tower-http = { version = "0.7.0", default-features = false, features = [
+	"fs",
+	"timeout",
+] }
 tower = { version = "0.5.3", features = [
 	"limit",
 	"buffer",

@@ -32,9 +32,12 @@ fn gen_system_prompt(probe_host: &str) -> String {
 
 	let public_ip = get_public_ip().unwrap_or_else(|_| "unknown".to_string());
 
-	let hostname_short = hostname::get()
-		.ok()
-		.and_then(|s| s.into_string().ok())
+	// The short hostname is the kernel's own `/proc` node — the same
+	// nodename `hostname::get()` asked `gethostname(2)` for. A read that fails
+	// falls back to the empty string the old `unwrap_or_default()` produced:
+	// this is text for the model, never a panic on the service's path.
+	let hostname_short = fs::read_to_string("/proc/sys/kernel/hostname")
+		.map(|s| s.trim().to_string())
 		.unwrap_or_default();
 	let hostname_fqdn = Command::new("hostname")
 		.arg("-f")
@@ -189,9 +192,24 @@ fn block_devices() -> Vec<String> {
 }
 
 fn distro_info() -> String {
-	let u = sys_info::os_type().unwrap_or_default();
-	let v = sys_info::os_release().unwrap_or_default();
-	format!("{} {}", u, v)
+	// The distribution line `sys_info::os_type()` / `os_release()` gave,
+	// spelled the same way. On Linux that crate read
+	// `/proc/sys/kernel/ostype` and `…/osrelease` itself; the release is still
+	// the latter (its trailing newline trimmed, where the crate `pop`ped it)
+	// and the constant says the sysname (std's "linux", `uname`'s "Linux").
+	// A read that fails (a non-Linux box, a sandbox without `/proc`) falls
+	// back to the empty string the old `unwrap_or_default()` produced: a line
+	// in the snapshot, never a panic.
+	let os_type = match env::consts::OS {
+		"linux" => "Linux",
+		"macos" => "Darwin",
+		"freebsd" => "FreeBSD",
+		other => other,
+	};
+	let os_release = fs::read_to_string("/proc/sys/kernel/osrelease")
+		.map(|s| s.trim().to_string())
+		.unwrap_or_default();
+	format!("{} {}", os_type, os_release)
 }
 
 fn gpu_info() -> Vec<String> {

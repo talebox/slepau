@@ -7,7 +7,8 @@
 > is `slepau/tavla/src/conversation/spine.rs`), and eight of them run the
 > spine backup lane (`slepau/*/src/serve.rs`) — vreji's is built and
 > deliberately unregistered (`docs/family_services.md`); samn's schedule
-> left the data blob for a spine config row (`schedule.txt` is its view); auth's
+> left the data blob for a spine config row (`schedule.txt` is its
+> view); auth's
 > `max_age`/default claims left it too (spine config rows, no row = the
 > code default); the CLI door is `talebox spine
 > <auth|chunk|kurji|zarci> ls|cat|oplog|export|verify|compact|config`

@@ -1004,6 +1004,9 @@ pub async fn blob_slice(
 	// bytes past it, which the next opener cuts back off.
 	let mut file = tokio::fs::OpenOptions::new()
 		.create(true)
+		// No truncate on open: `set_len` below cuts the part back to
+		// exactly the sidecar's acked offset.
+		.truncate(false)
 		.write(true)
 		.open(&part)
 		.await

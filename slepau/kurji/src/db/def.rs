@@ -6126,7 +6126,7 @@ mod test {
 	fn a_rows_only_commit_mints_no_counter() {
 		test_env::init();
 		let dir = crate::db::fixture::tmp("def", "rows_only");
-		let mut db = crate::db::fixture::adopted(&dir);
+		let db = crate::db::fixture::adopted(&dir);
 
 		let held = LockedAtomic::new(RwLock::new(test_media(9, &vec![1u8, 2, 3])));
 		let commits = test_counters::get(&test_counters::COMMITS);

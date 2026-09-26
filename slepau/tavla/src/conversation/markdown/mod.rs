@@ -1,7 +1,5 @@
 use std::collections::HashMap;
 
-use common::proquint::Quintable;
-
 use super::tree::{ClientMetrics, ConversationNode, ConversationTree, Room};
 use crate::types::{Attachment, FunctionCall, Message, Role, ToolCall, media_id};
 

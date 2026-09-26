@@ -776,6 +776,10 @@ mod tests {
 				};
 				hits.fetch_add(1, Ordering::SeqCst);
 				let mut raw = [0u8; 4096];
+				// The stub answers the same status whatever arrived: one read
+				// is enough to let the request land, and whether it was short
+				// or closed is nothing this test asserts on.
+				#[allow(clippy::unused_io_amount)]
 				stream.read(&mut raw).await.ok();
 				let reply = format!(
 					"HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",

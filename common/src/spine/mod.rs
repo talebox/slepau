@@ -1192,10 +1192,13 @@ impl<S: Schema> Spine<S> {
 	}
 }
 
-/// How many times this thread has walked the op-log ([`Spine::oplog_for_each`])
-/// — the counter cache's own instrument, `cfg(test)` only, so a release
-/// build carries neither the cell nor the increment. The pin it exists for:
-/// after the seed, [`Spine::next_counter`] must answer without moving it.
+// How many times this thread has walked the op-log ([`Spine::oplog_for_each`])
+// — the counter cache's own instrument, `cfg(test)` only, so a release
+// build carries neither the cell nor the increment. The pin it exists for:
+// after the seed, [`Spine::next_counter`] must answer without moving it.
+//
+// Plain comment, not `///`: rustdoc generates nothing for a macro
+// invocation, so the doc-comment form is unused.
 #[cfg(test)]
 thread_local! {
 	static OPLOG_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };

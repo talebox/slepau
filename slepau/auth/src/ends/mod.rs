@@ -577,7 +577,7 @@ fn safe_referer<'a>(headers: &'a HeaderMap, host: &str) -> &'a str {
 mod tests {
 	use std::sync::{Arc, RwLock};
 
-	use auth::{CAP_STATUS_READ, db::invite::InviteSet, user::UserSet};
+	use auth::{CAP_STATUS_READ, db::invite::InviteSet};
 	use axum::{
 		Router,
 		body::Body,

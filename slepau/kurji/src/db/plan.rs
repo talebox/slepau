@@ -609,10 +609,8 @@ fn build(meta: &FileMeta, mut v: Version) -> Plan {
 				);
 			}
 			// A raster keeps its own format when the request doesn't name one
-			if let Some(target) = &v._type {
-				if extract::raster_format(target).is_none() {
-					return Plan::Invalid(format!("Can't produce '{target}'.").into());
-				}
+			if let Err(why) = image_target_encodable(&v) {
+				return why;
 			}
 			Plan::Transcode(v)
 		},
@@ -626,6 +624,11 @@ fn build(meta: &FileMeta, mut v: Version) -> Plan {
 		},
 		SourceKind::Video => {
 			if targets_image {
+				// A frame grab ends in the same image encoder a raster source
+				// does, so it refuses on the same list
+				if let Err(why) = image_target_encodable(&v) {
+					return why;
+				}
 				return Plan::Transcode(v);
 			}
 			let container = v._type.clone().unwrap_or_else(|| "video/mp4".into());
@@ -699,6 +702,23 @@ fn build(meta: &FileMeta, mut v: Version) -> Plan {
 		SourceKind::Unknown => {
 			Plan::Invalid(format!("Can't convert from unknown type '{}'.", meta._type).into())
 		},
+	}
+}
+
+/// Is the raster this version names one this box can encode? The `Err` is the
+/// refusal, because a target no encoder can write is the URL's fault, not a
+/// failure to record on the version.
+///
+/// One allowlist for both arms that end in an image encoder — a raster source
+/// and a frame grabbed out of a video — and it is [`extract::raster_format`]'s,
+/// deliberately not `ImageFormat::from_mime_type`'s: that one claims avif,
+/// whose codec isn't compiled in.
+fn image_target_encodable(v: &Version) -> Result<(), Plan> {
+	match v._type.as_deref() {
+		Some(target) if extract::raster_format(target).is_none() => {
+			Err(Plan::Invalid(format!("Can't produce '{target}'.").into()))
+		},
+		_ => Ok(()),
 	}
 }
 
@@ -2541,6 +2561,43 @@ mod test {
 			plan(&m, &request("type=image/webp"), &Default::default()),
 			Plan::Transcode(_)
 		));
+	}
+
+	#[test]
+	fn video_frame_grabs_refuse_unencodable_targets_too() {
+		// A frame grabbed out of a video ends in the same image encoder a raster
+		// source does, so it refuses on the same list: avif has no encoder on
+		// this box, and a worker finding that out would record an error on the
+		// version
+		let m = video_meta("video/mp4", "h264", Some("aac"), 5_000_000);
+		for bad in ["image/avif", "image/svg+xml"] {
+			let ask = format!("type={bad}");
+			let why = match plan(&m, &request(&ask), &Default::default()) {
+				Plan::Invalid(e) => e.to_string(),
+				other => panic!("'{ask}' should be refused up front; got {other:?}"),
+			};
+			assert_eq!(why, format!("Can't produce '{bad}'."));
+		}
+		// A storyboard sheet is an image artifact too: the tile width is the
+		// scale, but the encoder behind it is that same one
+		assert!(matches!(
+			plan(
+				&m,
+				&request("type=image/avif&sprite=160"),
+				&Default::default()
+			),
+			Plan::Invalid(_)
+		));
+		// Every target the box *can* encode keeps building as it did
+		for good in ["type=image/webp", "type=image/png&sprite=160"] {
+			assert!(
+				matches!(
+					plan(&m, &request(good), &Default::default()),
+					Plan::Transcode(_)
+				),
+				"{good} builds a frame grab"
+			);
+		}
 	}
 
 	#[test]

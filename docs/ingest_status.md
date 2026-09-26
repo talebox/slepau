@@ -130,11 +130,11 @@ Three facts about the ingest lane decide this whole design.
 ## 2. What is live today, and what it costs the room
 
 **The pings exist and are per batch.** The ingest lane sends two
-unaddressed, value-less pings: `ingest/blobs` after a batch (or a slice)
-is durable (the two `ingest/blobs` sends) and `ingest/tree`
-when a journal call moved anything (both in `slepau/kurji/src/ingest.rs`).
-Nothing announces a run starting, a record being named, or `arriving`
-changing (the `.receipts` branch logs the receipt under
+unaddressed, value-less pings, both in `slepau/kurji/src/ingest.rs`:
+`ingest/blobs` after a batch (or a slice) is durable — two send sites, the
+batch door and the slice door — and `ingest/tree` when a journal call
+moved anything. Nothing announces a run starting, a record being named,
+or `arriving` changing (the `.receipts` branch logs the receipt under
 `media_ingest_receipt` and pings nothing of its own). This is *already* the
 coalescing the owner asked for: a thousand-file batch is one ping, not a
 thousand — unlike the drop lane, which pings `media` once per uploaded
@@ -230,8 +230,8 @@ Two consequences worth writing down before any code:
   ingest that a person wants to watch needs reading, not telling. An
   Attic badge would also be a place claim an in-flight record cannot
   answer — a crossing record has no place to be counted under
-  (`docs/room.md`'s "Still crossing sits out") — and would need new server paging machinery
-  for a number that already exists.
+  (`docs/room.md`'s "Still crossing sits out") — and would need new
+  server paging machinery for a number that already exists.
 - **Why not the room's head line (K5's placement).** K5 put the
   *`arriving`* count in the room's head because the librarian's line —
   the toast — is another number's voice, and two numbers must not both
@@ -842,7 +842,7 @@ owed is a real watch pass with a refusal, where the cycle's card reads
 **The earlier read** (kept as the study's own record): a read of the tree
 at `e39c248a`, plus the doc gate, the pure routing suite
 `node --test web/apps/kurji/resource_ping.test.js` (5/5), and the
-one-liner it pins, `ping_effects('ingest/blobs')` →
+one-liner it then pinned, `ping_effects('ingest/blobs')` →
 `{views: false, snapshot: true}`.
 
 ## 8. Open questions — the owner's to rule
@@ -860,10 +860,10 @@ one-liner it pins, `ping_effects('ingest/blobs')` →
    first.
 3. **Should an ingest tick the gear at all?** Phase 1 proposes
    `ingest/` be declared quiet (`web/apps/kurji/store.js`'s
-   `quiet_resources`). It is a
-   person's act from another machine, not the box's homework — but it is
-   also an hour of pitches about a wait the card now names. *(Still open
-   after the cost wave, 2026-09-26: `quiet_resources` was left alone; the
+   `quiet_resources`). It is a person's act from another machine, not the
+   box's homework — but it is also an hour of pitches about a wait the
+   card now names. *(Still open after the cost wave, 2026-09-26:
+   `quiet_resources` was left alone; the
    lane's pings still turn the gear.)*
 4. **The suppression list.** The page's own drop is suppressed by id;
    should `takeout_…` runs (dacru, but a drop on the wire) card too, or

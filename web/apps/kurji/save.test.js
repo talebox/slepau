@@ -256,30 +256,20 @@ test("a group the question doesn't carry is empty — the door's own reading, no
 })
 
 test("a dragged cut is the wire's f32 — the record's answer is not a new question", () => {
-	// The bar's drag hands a cosine at double width; `Filter::Near`'s
-	// `threshold` is an `f32`, so the record answers the *rounded* cut.
-	// Comparing the raw doubles reads that as an edit that never lands: the
-	// door answers the same record, `landed` refuses it, the guard re-arms.
-	const dragged = 0.1439634412345678
-	const m = add_filter(
-		empty_membership(),
-		"all_of",
-		with_near_cut(near_word("cat"), dragged),
-	)
-	const held = record({ membership: as_the_box_reads_it(m) })
-	assert.notEqual(Math.fround(dragged), dragged, "the wire really rounds this cosine")
-	assert.equal(
-		asked_shape(question({ membership: m })),
-		saved_shape(held),
-		"the box holds this cut — the person's question is saved",
-	)
-})
-
-test("an idle room goes quiet: one write, then nothing", () => {
-	// The runaway itself, at the pure level: the room's guard, the write it
-	// demands, and the door's own answer, pass after pass. A question that
-	// differs from the record never settles the loop; the door answers an
-	// identity and the room PATCHes again, once per debounce, forever.
+	// 2026-09-26: the bar's drag handed a cosine at double width, the wire
+	// kept `f32`, and the record answered `0.14396344` — while the room
+	// held `0.1439634412345678` and read the two as two questions. Every
+	// PATCH that followed was one the door answered as an unchanged record.
+	const held = record({
+		membership: add_filter(
+			empty_membership(),
+			"all_of",
+			make_filter("near", {
+				seed: { type: "word", value: "cat" },
+				threshold: 0.14396344,
+			}),
+		),
+	})
 	const q = question({
 		membership: add_filter(
 			empty_membership(),
@@ -287,18 +277,54 @@ test("an idle room goes quiet: one write, then nothing", () => {
 			with_near_cut(near_word("cat"), 0.1439634412345678),
 		),
 	})
-	let held = record({ edits: 9 })
-	let demanded = 0
-	for (let pass = 0; pass < 5; pass++) {
-		if (asked_shape(q) === saved_shape(held)) break
-		const plan = write_plan({ view: held, question: q, sent: { at: held.edits } })
-		if (plan.skip) break
-		demanded++
-		held = landed(held, the_box_answers(held, plan.patch))
+	assert.equal(
+		asked_shape(q),
+		saved_shape(held),
+		"the box holds this cut — the person's question is saved",
+	)
+	assert.equal(write_plan({ view: held, question: q }).skip, true)
+})
+
+test("an idle room goes quiet: one write, then nothing", () => {
+	// The runaway itself, at the pure level: the room's guard, the write it
+	// demands, and the door's own answer, pass after pass. A question that
+	// differs from the record never settles the loop; the door answers an
+	// identity and the room PATCHes again, once per debounce, forever.
+	const dated = add_filter(
+		empty_membership(),
+		"all_of",
+		make_filter("date_range", { from: 1655008424, to: 1789948800, clock: "taken" }),
+	)
+	const runs = [
+		// the dragged cut (the 478-byte answers, 17:03–17:13)
+		[
+			question({
+				membership: add_filter(
+					empty_membership(),
+					"all_of",
+					with_near_cut(near_word("cat"), 0.1439634412345678),
+				),
+			}),
+			record({ edits: 9 }),
+		],
+		// the rail's clear — `empty_membership()`, four groups (the
+		// 311-byte answers, 17:13:05–17:13:26, until the reload)
+		[question(), record({ edits: 9, membership: dated })],
+	]
+	for (const [q, start] of runs) {
+		let held = start
+		let demanded = 0
+		for (let pass = 0; pass < 5; pass++) {
+			if (asked_shape(q) === saved_shape(held)) break
+			const plan = write_plan({ view: held, question: q, sent: { at: held.edits } })
+			if (plan.skip) break
+			demanded++
+			held = landed(held, the_box_answers(held, plan.patch))
+		}
+		assert.equal(demanded, 1, "one write lands the question; an idle room asks for no second")
+		assert.equal(asked_shape(q), saved_shape(held), "and the room reads as saved")
+		assert.equal(write_plan({ view: held, question: q }).skip, true, "no PATCH is owed")
 	}
-	assert.equal(demanded, 1, "one write lands the question; an idle room asks for no second")
-	assert.equal(asked_shape(q), saved_shape(held), "and the room reads as saved")
-	assert.equal(write_plan({ view: held, question: q }).skip, true, "no PATCH is owed")
 })
 
 test("a cut the wire really moved is still a write", () => {

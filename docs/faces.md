@@ -15,12 +15,24 @@ told-only, pull-only** — and no LLM is anywhere in identity.
 
 ## Refusals
 
-- **Never names a person the household didn't.** A name comes from a person's word (`told`), never from a model, never from a filename.
-- **No model verifies identity.** A multimodal model describes a face ("an elderly woman, smiling"); it cannot say two faces are one person. The LLM's only role is the one it already has: the reader turns "that's grandma Rosa and uncle Pete on the left" into names.
-- **Embeddings never leave the box** — derived, so the pool never replicates them (`docs/talebox_plan.md`); the biometric vectors stay where the bytes are. Names are `told` and seal with the savefile.
-- **A face can be forgotten.** "Forget this face" is a told-level suppression: the cluster leaves the shelves and the group listing, while the photos stay searchable by everything else — lanli never hides.
-- **Off by default**, on when the sidecar is present *and* the household turns it on (`FACES = on`); a household that never wants it never has a vector on disk.
-- **Never asks.** No name card, no merge card, no "who is this?". An unnamed cluster is a shelf (`by-person/_unknown/<n>/`), named at the point of encounter — whenever, or never, and never is fine.
+- **Never names a person the household didn't.** A name comes from a person's
+  word (`told`), never from a model, never from a filename.
+- **No model verifies identity.** A multimodal model describes a face ("an
+  elderly woman, smiling"); it cannot say two faces are one person. The LLM's
+  only role is the one it already has: the reader turns "that's grandma Rosa
+  and uncle Pete on the left" into names.
+- **Embeddings never leave the box** — derived, so the pool never replicates
+  them (`docs/talebox_plan.md`); the biometric vectors stay where the bytes
+  are. Names are `told` and seal with the savefile.
+- **A face can be forgotten.** "Forget this face" is a told-level suppression:
+  the cluster leaves the shelves and the group listing, while the photos stay
+  searchable by everything else — lanli never hides.
+- **Off by default**, on when the sidecar is present *and* the household turns
+  it on (`FACES = on`); a household that never wants it never has a vector on
+  disk.
+- **Never asks.** No name card, no merge card, no "who is this?". An unnamed
+  cluster is a shelf (`by-person/_unknown/<n>/`), named at the point of
+  encounter — whenever, or never, and never is fine.
 
 ## The pipeline — deterministic end to end
 
@@ -39,9 +51,20 @@ The probe carries `faces: Vec<Face>`, versioned by `FACE_MODEL`: `bbox` in displ
 
 ### lanli's half — clusters and names
 
-- **Clustering is incremental and deterministic.** A new face joins the nearest cluster whose centroid is within `FACE_CLUSTER_COS` (~0.55; a wrong merge costs a person a correction, a missed one a rename), else it starts one; faces below `FACE_MIN_QUALITY` count as "someone" and stay out of clusters. Clusters are **derived** — recomputable from `facts.faces` — so they are never sealed.
-- **Names are `told`.** `people: PersonId → {name, by, when, forgotten?}`; a cluster carries a `PersonId` or nothing. After a `FACE_MODEL` bump every cluster is rebuilt and each named person re-attaches to the cluster nearest their old centroid; if none is close, the clusters surface unnamed on the sorting table like any others — nothing asks.
-- **Children drift.** A child's face across ten years splits into clusters by age; saying "that's Rosa too" — or renaming the cluster onto `by-person/rosa` — is how they rejoin.
+- **Clustering is incremental and deterministic.** A new face joins the
+  nearest cluster whose centroid is within `FACE_CLUSTER_COS` (~0.55; a wrong
+  merge costs a person a correction, a missed one a rename), else it starts
+  one; faces below `FACE_MIN_QUALITY` count as "someone" and stay out of
+  clusters. Clusters are **derived** — recomputable from `facts.faces` — so
+  they are never sealed.
+- **Names are `told`.** `people: PersonId → {name, by, when, forgotten?}`; a
+  cluster carries a `PersonId` or nothing. After a `FACE_MODEL` bump every
+  cluster is rebuilt and each named person re-attaches to the cluster nearest
+  their old centroid; if none is close, the clusters surface unnamed on the
+  sorting table like any others — nothing asks.
+- **Children drift.** A child's face across ten years splits into clusters by
+  age; saying "that's Rosa too" — or renaming the cluster onto
+  `by-person/rosa` — is how they rejoin.
 
 ## Naming — pull-only, three verbs
 
@@ -51,9 +74,12 @@ Names go through the reader like any other told: "Rosa" said about a photo with 
 
 ## What it gives the librarian
 
-- **Names instead of a count** in the group listing: `people: Rosa, Pete, +1 unknown` is far stronger evidence than `people: 3`.
-- **`by-person/`** — `<name>/` and `_unknown/<n>/` sorted by cluster size, derived, read-mostly, regenerable, like every shelf.
-- **Search** — a person's name hits every photo they are in, at told confidence.
+- **Names instead of a count** in the group listing: `people: Rosa, Pete, +1
+  unknown` is far stronger evidence than `people: 3`.
+- **`by-person/`** — `<name>/` and `_unknown/<n>/` sorted by cluster size,
+  derived, read-mostly, regenerable, like every shelf.
+- **Search** — a person's name hits every photo they are in, at told
+  confidence.
 
 ## Models — pick by license first
 
@@ -74,15 +100,36 @@ Size and RAM are not the constraint (the feature is optional and loads only wher
 
 Each pays alone, gated in-crate and by `slepau/talebox/tests/it/lanli.rs` against a real kurji with a stub sidecar (fixed vectors for fixed fixtures — the model is not under test, the plumbing is):
 
-1. **The sidecar** — YuNet + the chosen embedder over JSONL, models as lazily fetched blobs, `FACE_MODEL` in every reply. Gate: a fixture photo yields the expected count, boxes and a stable vector across runs.
-2. **`faces` on the probe** (kurji ask #6) — found on the `PATH` at boot, called after the probe on rasters and posters, recorded once, healed on `FACE_MODEL` change like a contradicted probe; the crop door. Gate: a photo probed twice calls the sidecar once; removing the sidecar adds no faces.
-3. **Clusters and `people`** — the incremental pass, `people` sealed, `by-person/` served over the socket, `people` names in the group listing. Gate: forty stub faces of one person are one cluster; drop the savefile, re-sweep, same clusters; the name survives.
-4. **Naming** — the three verbs, `person` words through the reader, exclusion by known clusters, merge by same name, forget. Gate: "that's Rosa" names the cluster via either verb and `by-person/Rosa/` lists the photos; "forget this face" empties it and `/about` still finds every photo; nothing anywhere asks.
-5. **The model bump** — `FACE_MODEL` changes, every cluster rebuilds, named people re-attach by nearest centroid. Gate: no name lost; a drifted person's clusters sit unnamed on the sorting table, zero questions minted.
+1. **The sidecar** — YuNet + the chosen embedder over JSONL, models as lazily
+   fetched blobs, `FACE_MODEL` in every reply. Gate: a fixture photo yields
+   the expected count, boxes and a stable vector across runs.
+2. **`faces` on the probe** (kurji ask #6) — found on the `PATH` at boot,
+   called after the probe on rasters and posters, recorded once, healed on
+   `FACE_MODEL` change like a contradicted probe; the crop door. Gate: a photo
+   probed twice calls the sidecar once; removing the sidecar adds no faces.
+3. **Clusters and `people`** — the incremental pass, `people` sealed,
+   `by-person/` served over the socket, `people` names in the group listing.
+   Gate: forty stub faces of one person are one cluster; drop the savefile,
+   re-sweep, same clusters; the name survives.
+4. **Naming** — the three verbs, `person` words through the reader, exclusion
+   by known clusters, merge by same name, forget. Gate: "that's Rosa" names
+   the cluster via either verb and `by-person/Rosa/` lists the photos; "forget
+   this face" empties it and `/about` still finds every photo; nothing
+   anywhere asks.
+5. **The model bump** — `FACE_MODEL` changes, every cluster rebuilds, named
+   people re-attach by nearest centroid. Gate: no name lost; a drifted
+   person's clusters sit unnamed on the sorting table, zero questions minted.
 
 ## Open questions
 
-- **Thresholds** — `FACE_CLUSTER_COS` and `FACE_MIN_QUALITY` are model-specific; settle them on the golden set once the embedder is picked.
-- **Video** — the poster frame only, today; faces across a video's frames is a different budget.
-- **Whose faces** — a face is in a photo the photo's owner holds, and the person in it may be another household member: names are scoped to who told them, and whether a name shows in another member's `by-person/` is the household's call, off until asked.
-- **Sync** — clusters are derived and stay home; whether `people` (names) travel with `told` to a second box is the question the wire's chapter answers for every told row.
+- **Thresholds** — `FACE_CLUSTER_COS` and `FACE_MIN_QUALITY` are
+  model-specific; settle them on the golden set once the embedder is picked.
+- **Video** — the poster frame only, today; faces across a video's frames is a
+  different budget.
+- **Whose faces** — a face is in a photo the photo's owner holds, and the
+  person in it may be another household member: names are scoped to who told
+  them, and whether a name shows in another member's `by-person/` is the
+  household's call, off until asked.
+- **Sync** — clusters are derived and stay home; whether `people` (names)
+  travel with `told` to a second box is the question the wire's chapter
+  answers for every told row.

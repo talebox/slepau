@@ -17,10 +17,13 @@ either static web files or a running Rust service.
 
 Core principles:
 
-- **Self-contained services** — each slepau is an independent microservice with minimal external dependencies.
+- **Self-contained services** — each slepau is an independent microservice
+  with minimal external dependencies.
 - **Minimalist design** — prefer lean code over feature-heavy abstractions.
-- **Shared utilities** — common patterns live in the `common/` crate (Rust) and `web/common/` (frontend).
-- **Human-readable IDs** — Proquint encoding for all IDs (e.g. `babab_dabab`; the separator is `_`, never `-`).
+- **Shared utilities** — common patterns live in the `common/` crate (Rust)
+  and `web/common/` (frontend).
+- **Human-readable IDs** — Proquint encoding for all IDs (e.g. `babab_dabab`;
+  the separator is `_`, never `-`).
 - **PASETO over JWT** — token handling uses PASETO v4 (in `auth`).
 - **Time-series logging** — activity is tracked via Sonnerie DB in `vreji`.
 
@@ -54,12 +57,30 @@ Note: `samn-common/` is a git submodule — clone with
 
 When executing a plan with multiple steps or phases (with or without subagents):
 
-- **Subagents block.** When working as Zed, spawning subagents blocks the orchestrator until they finish: batch independent work into one parallel wave rather than dribbling out sequential spawns.
+- **Subagents block.** When working as Zed, spawning subagents blocks the
+  orchestrator until they finish: batch independent work into one parallel
+  wave rather than dribbling out sequential spawns.
 - Autonomously commit after each appropriate seam/step.
-- **Commit before a pause.** A harness that is restarted reaps the worktree of any agent whose branch has no commits, and an agent resumed without its worktree edits the *shared* checkout instead — silently, since its cwd simply falls back there. A commit is what survives; uncommitted edits do not. If you are resumed and `git worktree list` does not show your branch, stop and say so rather than working where you landed.
-- **The safety net is for work, never for scratch.** A reaped worktree is auto-committed for you (`mush <mush@local>`), so a harness, a benchmark, a debug driver or a probe left in the tree rides into history with the work. Keep scratch in `.tmp/` (gitignored) or delete it before the run ends; if an instrument deserves the tree, say so and clean it as a deliberate change — real paths, a header, no throwaway name.
-- **Worktrees are ephemeral.** In a git worktree (`.claude/worktrees/…`, a `worktree-agent-*` branch), commit, then merge into `master` and remove both the worktree and the branch (`git worktree remove <path>`, `git branch -d <branch>`; if the worktree grew submodule clones git refuses — `rm -rf` the path and `git worktree prune`). Never leave a merged worktree lying around, and never do lasting work in one that only lives there.
-- Be efficient but thorough while implementing (this is a fine line, tread it carefully).
+- **Commit before a pause.** A harness that is restarted reaps the worktree of
+  any agent whose branch has no commits, and an agent resumed without its
+  worktree edits the *shared* checkout instead — silently, since its cwd
+  simply falls back there. A commit is what survives; uncommitted edits do
+  not. If you are resumed and `git worktree list` does not show your branch,
+  stop and say so rather than working where you landed.
+- **The safety net is for work, never for scratch.** A reaped worktree is
+  auto-committed for you (`mush <mush@local>`), so a harness, a benchmark, a
+  debug driver or a probe left in the tree rides into history with the work.
+  Keep scratch in `.tmp/` (gitignored) or delete it before the run ends; if an
+  instrument deserves the tree, say so and clean it as a deliberate change —
+  real paths, a header, no throwaway name.
+- **Worktrees are ephemeral.** In a git worktree (`.claude/worktrees/…`, a
+  `worktree-agent-*` branch), commit, then merge into `master` and remove both
+  the worktree and the branch (`git worktree remove <path>`, `git branch -d
+  <branch>`; if the worktree grew submodule clones git refuses — `rm -rf` the
+  path and `git worktree prune`). Never leave a merged worktree lying around,
+  and never do lasting work in one that only lives there.
+- Be efficient but thorough while implementing (this is a fine line, tread it
+  carefully).
 
 ## Websocket Flow
 
@@ -313,24 +334,39 @@ written for LLM consumption. Key points:
 
 ### Rust
 
-- Formatting: **hard tabs** (width 2), max width 90, `blank_lines_upper_bound = 1` (see `rustfmt.toml`).
-- Module layout per service: `main.rs` (a shim), `lib.rs`, `serve.rs` (router + boot), `ends.rs` (axum endpoints), `socket.rs` (resource dispatch), `db/` (with `spine.rs` where the service carries a spine — nine carriers, the eight `common::conf::SEALS` among them; vreji keeps one and runs no lane, zarci's sits under `store/` and tavla's under `conversation/`).
-- Use workspace dependencies — add versions to the root `Cargo.toml` `[workspace.dependencies]`, then reference with `dep.workspace = true`.
-- Common patterns: View/Set/Data structs, `lazy_static` config, `LockedAtomic<T>` for thread-safe state, boxed errors, axum handlers via `axum-macros`.
-- Naming: structs PascalCase, functions/modules snake_case, constants SCREAMING_SNAKE, reserved keywords prefixed with `_` (e.g. `_super`, `_type`).
+- Formatting: **hard tabs** (width 2), max width 90, `blank_lines_upper_bound
+  = 1` (see `rustfmt.toml`).
+- Module layout per service: `main.rs` (a shim), `lib.rs`, `serve.rs` (router +
+  boot), `ends.rs` (axum endpoints), `socket.rs` (resource dispatch), `db/`
+  (with `spine.rs` where the service carries a spine — nine carriers, the
+  eight `common::conf::SEALS` among them; vreji keeps one and runs no lane,
+  zarci's sits under `store/` and tavla's under `conversation/`).
+- Use workspace dependencies — add versions to the root `Cargo.toml`
+  `[workspace.dependencies]`, then reference with `dep.workspace = true`.
+- Common patterns: View/Set/Data structs, `lazy_static` config,
+  `LockedAtomic<T>` for thread-safe state, boxed errors, axum handlers via
+  `axum-macros`.
+- Naming: structs PascalCase, functions/modules snake_case, constants
+  SCREAMING_SNAKE, reserved keywords prefixed with `_` (e.g. `_super`,
+  `_type`).
 
 ### Frontend (Svelte 4 + TS/JS + SCSS)
 
-- Svelte files PascalCase (`Modal.svelte`), stores suffixed with `$` (`editing_id$`), JS functions camelCase, CSS classes kebab-case/abbreviated (`fc`, `fac`).
-- Use Parcel path aliases: `@utils/*`, `@comps/*`, `@stores/*`, `@styles/*`, `@pages/*`, `@deps/*` (mapped to `web/common/`).
+- Svelte files PascalCase (`Modal.svelte`), stores suffixed with `$`
+  (`editing_id$`), JS functions camelCase, CSS classes kebab-case/abbreviated
+  (`fc`, `fac`).
+- Use Parcel path aliases: `@utils/*`, `@comps/*`, `@stores/*`, `@styles/*`,
+  `@pages/*`, `@deps/*` (mapped to `web/common/`).
 - Shared fetch helpers: `fetchE`, `fetchJson` in `web/common/utils/`.
 
 ### Cross-cutting
 
 - All IDs are Proquint-encoded — don't introduce UUIDs or numeric public IDs.
-- Proquints are separated by underscores `_` — e.g. `losab_barub`, never `losab-barub`.
+- Proquints are separated by underscores `_` — e.g. `losab_barub`, never
+  `losab-barub`.
 - Log meaningful events through the vreji integration.
-- Serialization differs between debug and release in places — check `style.md` before changing serde attributes.
+- Serialization differs between debug and release in places — check `style.md`
+  before changing serde attributes.
 
 ### User-facing strings (terminal, prompts, ceremonies, UI, EVERY user-facing string)
 
@@ -339,14 +375,27 @@ aloud, and the gate (`slepau/talebox/src/first_boot.rs`) prints what it says,
 line for line. Where a tale covers a string, the tale wins and the code
 follows it. Match this voice:
 
-- **Warm, casual, terse.** `Welcome to Talebox!` / `Let's set up your tale :)` / `We're live, have fun!` — friendly, not bureaucratic.
-- **"You"/"your", not "this box"/"this node".** The user is a person, not a federated peer. `An admin needs to approve you.`, not `...approve this node.`
-- **No crypto/HTTP jargon verbs.** Not `Polling`, `Posting join`, `pinned`. Use `Waiting for`, `Sending`, `saved`.
-- **Short imperatives for prompts.** `Passphrase:` / `Type 'got it' to continue:` / `Invite:` — label or verb, nothing more. A password prompt echoes nothing (`first_boot::ask_hidden`) and asks twice.
-- **One line for status, not a paragraph.** `Record: signed, epoch 1 — ...` over a narration. Drop internal details (key paths, ports, escrow head ids, bit counts) unless the human must act on them.
-- **Domain terms stay where the user meets them.** "Recovery kit", "household" and "the record" are vocabulary the UI uses too; "exit hatch", "pool's heads" are not. ("Placement doc" was the old name for the record and is retired — `docs/family.md`.)
-- **Emphasis by capitalization, not length.** `Write it on 2 papers... so... TWICE.` — not a six-line preamble.
-- **The ceremony (passphrase, recovery) is the one thing that must not be skimmed.** Cut noise around it, not the ceremony itself.
+- **Warm, casual, terse.** `Welcome to Talebox!` / `Let's set up your tale :)`
+  / `We're live, have fun!` — friendly, not bureaucratic.
+- **"You"/"your", not "this box"/"this node".** The user is a person, not a
+  federated peer. `An admin needs to approve you.`, not `...approve this
+  node.`
+- **No crypto/HTTP jargon verbs.** Not `Polling`, `Posting join`, `pinned`.
+  Use `Waiting for`, `Sending`, `saved`.
+- **Short imperatives for prompts.** `Passphrase:` / `Type 'got it' to
+  continue:` / `Invite:` — label or verb, nothing more. A password prompt
+  echoes nothing (`first_boot::ask_hidden`) and asks twice.
+- **One line for status, not a paragraph.** `Record: signed, epoch 1 — ...`
+  over a narration. Drop internal details (key paths, ports, escrow head ids,
+  bit counts) unless the human must act on them.
+- **Domain terms stay where the user meets them.** "Recovery kit", "household"
+  and "the record" are vocabulary the UI uses too; "exit hatch", "pool's
+  heads" are not. ("Placement doc" was the old name for the record and is
+  retired — `docs/family.md`.)
+- **Emphasis by capitalization, not length.** `Write it on 2 papers... so...
+  TWICE.` — not a six-line preamble.
+- **The ceremony (passphrase, recovery) is the one thing that must not be
+  skimmed.** Cut noise around it, not the ceremony itself.
 
 ## The blind rule (bug hunting)
 
@@ -383,22 +432,65 @@ Hard rules:
 
 ## Gotchas
 
-- **A `rerun-if-changed` on a path that does not exist is a permanent tax.** Cargo treats a missing watched path as always-dirty, so the build script re-runs on every invocation and its crate — and every dependent — rebuilds. Watch only what is there, and give the "it may appear later" case a nudge on a path you *do* watch (`build web` touches `slepau/chunk/page.placeholder.html`, which chunk already watches).
-- The stack only works end-to-end with **Nginx + built web files + the running service(s)** all up; a service alone won't serve the UI (`dev up` is all three).
-- No `/etc/hosts` entries and no sudo for local dev: the doors are `*.localhost` (loopback by RFC 6761) on port 8000.
-- Never hand-edit a rendered nginx config (`.tmp/nginx/<flavor>/`, `out/nginx*`) — change `config/routes.toml` or `config/nginx/parts/` and re-render.
+- **A `rerun-if-changed` on a path that does not exist is a permanent tax.**
+  Cargo treats a missing watched path as always-dirty, so the build script
+  re-runs on every invocation and its crate — and every dependent — rebuilds.
+  Watch only what is there, and give the "it may appear later" case a nudge on
+  a path you *do* watch (`build web` touches
+  `slepau/chunk/page.placeholder.html`, which chunk already watches).
+- The stack only works end-to-end with **Nginx + built web files + the running
+  service(s)** all up; a service alone won't serve the UI (`dev up` is all
+  three).
+- No `/etc/hosts` entries and no sudo for local dev: the doors are
+  `*.localhost` (loopback by RFC 6761) on port 8000.
+- Never hand-edit a rendered nginx config (`.tmp/nginx/<flavor>/`,
+  `out/nginx*`) — change `config/routes.toml` or `config/nginx/parts/` and
+  re-render.
 - `keys/`, `out/`, `.tmp/`, `dist/` are gitignored — never commit secrets.
-- Release profile has `lto = "thin"`, `debug = 0` and `strip = "symbols"`: no DWARF and no symbol table, so a shipped backtrace names addresses, not frames — the `panicked at file:line:col` line is a static string and prints regardless. Dev is `debug = 0` + `strip = "debuginfo"`: backtraces keep frame names (`.symtab` survives) but lose `at file:line`; `CARGO_PROFILE_DEV_DEBUG=2 CARGO_PROFILE_DEV_STRIP=none cargo build …` puts file:line back for one hunt.
-- **`target/` grows fast and nothing prunes it.** This cargo nightly has no `target/debug/deps/`: each build fingerprint gets a full artifact set under `target/debug/build/<pkg>/<hash>/`, and cargo never collects the stale ones (tens of GB in two days). The batch lanes opt out with `no_incremental` (`env.nu`, sets `CARGO_INCREMENTAL=0`); the dev loop keeps it. When it balloons, `cargo clean` is the only prune — this nightly has no `--gc` or age flag.
-- Benchmarks: the dev box is a power-capped battery laptop whose build times swing ×1.2–1.4 run to run, so a saving below ~30 % is unresolvable in one run; the measurement rules (interleaved A/B, matched units, a control thread, the state line) are `docs/ram.md`'s.
+- Release profile has `lto = "thin"`, `debug = 0` and `strip = "symbols"`: no
+  DWARF and no symbol table, so a shipped backtrace names addresses, not
+  frames — the `panicked at file:line:col` line is a static string and prints
+  regardless. Dev is `debug = 0` + `strip = "debuginfo"`: backtraces keep
+  frame names (`.symtab` survives) but lose `at file:line`;
+  `CARGO_PROFILE_DEV_DEBUG=2 CARGO_PROFILE_DEV_STRIP=none cargo build …` puts
+  file:line back for one hunt.
+- **`target/` grows fast and nothing prunes it.** This cargo nightly has no
+  `target/debug/deps/`: each build fingerprint gets a full artifact set under
+  `target/debug/build/<pkg>/<hash>/`, and cargo never collects the stale ones
+  (tens of GB in two days). The batch lanes opt out with `no_incremental`
+  (`env.nu`, sets `CARGO_INCREMENTAL=0`); the dev loop keeps it. When it
+  balloons, `cargo clean` is the only prune — this nightly has no `--gc` or
+  age flag.
+- Benchmarks: the dev box is a power-capped battery laptop whose build times
+  swing ×1.2–1.4 run to run, so a saving below ~30 % is unresolvable in one
+  run; the measurement rules (interleaved A/B, matched units, a control
+  thread, the state line) are `docs/ram.md`'s.
 - ARM cross-compile/deploy flow is documented in `readme.md` ("For arm").
-- Cross-island links should be plain `<a href>` (via `app_href`) — see "Shell & island navigation". `web/lint_islands.js` and `Link`'s dev-time check both print and carry on.
-- **Per-IP rate limits are real in dev.** chunk and auth answer one request per 2 s per IP with a burst of 5 (`common::utils::rate_limit`, `slepau/chunk/src/serve.rs`, `slepau/auth/src/serve.rs`; auth has a relaxed 5/s tier for some routes). Scripts that hit the API back-to-back get 429, and a burst of writes into the dacru mount lands slowly — pace loops, or set `RATE_LIMIT_FACTOR=1000` the way the test lanes do.
-- Raw `cargo` no longer needs `load_env_dev` to *compile* — build scripts bake the grammar (docs/ram.md, T2). It still needs it to *run* anything that reads `config/dev.toml`, and `build web` still needs `REGEX_*` in the shell for Parcel.
-- **`cargo fmt` needs the pinned nightly.** `rustfmt.toml` sets eleven nightly-only options (the hard-tab/width/import-grouping house style). Stable rustfmt doesn't error on them — it warns and formats with the defaults, which reformats the tree. `rust-toolchain.toml` is what keeps everyone on the same one.
-- Nushell is not sh: redirect with `out+err> file` / `out+err>| complete`, never `2>&1`; `error make` is the exception path; a `--` is needed before flags meant for a wrapped binary (`dev dacru -- watch ~/notes --every 30`).
-- `git worktree remove` refuses a worktree that grew submodule clones (`samn-common/`): `rm -rf <path>` then `git worktree prune`.
-- `docs/ui/atlas.md` is generated — `atlas render` after touching routes, stores or links, never by hand.
+- Cross-island links should be plain `<a href>` (via `app_href`) — see "Shell
+  & island navigation". `web/lint_islands.js` and `Link`'s dev-time check both
+  print and carry on.
+- **Per-IP rate limits are real in dev.** chunk and auth answer one request
+  per 2 s per IP with a burst of 5 (`common::utils::rate_limit`,
+  `slepau/chunk/src/serve.rs`, `slepau/auth/src/serve.rs`; auth has a relaxed
+  5/s tier for some routes). Scripts that hit the API back-to-back get 429,
+  and a burst of writes into the dacru mount lands slowly — pace loops, or set
+  `RATE_LIMIT_FACTOR=1000` the way the test lanes do.
+- Raw `cargo` no longer needs `load_env_dev` to *compile* — build scripts bake
+  the grammar (docs/ram.md, T2). It still needs it to *run* anything that
+  reads `config/dev.toml`, and `build web` still needs `REGEX_*` in the shell
+  for Parcel.
+- **`cargo fmt` needs the pinned nightly.** `rustfmt.toml` sets eleven
+  nightly-only options (the hard-tab/width/import-grouping house style).
+  Stable rustfmt doesn't error on them — it warns and formats with the
+  defaults, which reformats the tree. `rust-toolchain.toml` is what keeps
+  everyone on the same one.
+- Nushell is not sh: redirect with `out+err> file` / `out+err>| complete`,
+  never `2>&1`; `error make` is the exception path; a `--` is needed before
+  flags meant for a wrapped binary (`dev dacru -- watch ~/notes --every 30`).
+- `git worktree remove` refuses a worktree that grew submodule clones
+  (`samn-common/`): `rm -rf <path>` then `git worktree prune`.
+- `docs/ui/atlas.md` is generated — `atlas render` after touching routes,
+  stores or links, never by hand.
 
 ## Validation
 

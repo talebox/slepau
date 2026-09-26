@@ -29,12 +29,14 @@
 //! drop or ingest run still lands as one row (everything shares a day),
 //! and a drip gets exactly one row per day it actually carried
 //! something, never a row for a quiet day and never one row open
-//! forever. `SETTLE_SECS` is chosen to sit at or above the chain gaps
+//! forever. `SETTLE_SECS`'s **default** sits at or above the chain gaps
 //! (`crate::groups::gaps`), so a settled row can never regain a member
 //! under the same id — a later file starts a fresh chain, and a day
-//! that ended stays ended. That is what makes "an ingest ends in
-//! exactly one line, and silence after" (the gate) true by construction,
-//! not by care.
+//! that ended stays ended. (An explicit `LANLI_SETTLE_SECS` is the
+//! household's word and is taken as said, below the gap included: the
+//! integration lanes zero it to keep settling out of their subject.)
+//! That is what makes "an ingest ends in exactly one line, and silence
+//! after" (the gate) true by construction, not by care.
 
 use std::collections::BTreeMap;
 
@@ -51,19 +53,22 @@ use crate::{db::DB, groups, judge};
 /// settled row.
 pub const DEFAULT_SETTLE_SECS: u64 = groups::SINGLE_GAP_SECS;
 
-/// `SETTLE_SECS` as configured — the constant unless the household said
-/// otherwise (`LANLI_SETTLE_SECS`) — and **never below the configured
-/// chain gap** ([`groups::gaps`]'s `SINGLE_GAP_SECS`). The constant sits
-/// at or above the gap on purpose ([`DEFAULT_SETTLE_SECS`]'s own doc):
-/// once a chain has been quiet that long the gap has closed it, so a
-/// settled row can never regain a member under the same id. A box that
-/// widened the chains and left the window alone used to break exactly
-/// that — the settle line said twice.
+/// `SETTLE_SECS` as configured: the household's own `LANLI_SETTLE_SECS`
+/// when they said one, and otherwise a **default that sits at or above
+/// the configured chain gap** ([`groups::gaps`]'s `SINGLE_GAP_SECS`).
+/// The default follows the gap on purpose ([`DEFAULT_SETTLE_SECS`]'s own
+/// doc): once a chain has been quiet that long the gap has closed it, so
+/// a settled row can never regain a member under the same id, and a box
+/// that widened the chains and left the window alone no longer says the
+/// settle line twice. An explicit value, though, is the household's word
+/// and is taken as said — below the gap included. The integration lanes
+/// set `LANLI_SETTLE_SECS=0` to keep settling out of their subject, and
+/// that zero is exactly why this door must not "correct" it.
 pub fn settle_secs() -> u64 {
-	let said = crate::var("SETTLE_SECS")
+	let fallback = DEFAULT_SETTLE_SECS.max(groups::gaps().1);
+	crate::var("SETTLE_SECS")
 		.and_then(|v| v.parse().ok())
-		.unwrap_or(DEFAULT_SETTLE_SECS);
-	said.max(groups::gaps().1)
+		.unwrap_or(fallback)
 }
 
 /// One arrival, scoped to the asker — `GET /arrivals`'s one row.
@@ -279,27 +284,49 @@ mod tests {
 		);
 	}
 
-	/// **The window never sits below the gap it is chosen above.** A
-	/// household that widens `LANLI_SINGLE_GAP_SECS` and leaves
+	/// **The default window never sits below the gap it is chosen above.**
+	/// A household that widens `LANLI_SINGLE_GAP_SECS` and leaves
 	/// `LANLI_SETTLE_SECS` alone must not be able to un-settle a row that
 	/// is still gaining members — a settled day would be said twice, the
-	/// one thing the ruling says cannot happen.
+	/// one thing the ruling says cannot happen. An explicit window, though,
+	/// is the household's word and is returned as said — zero included,
+	/// which is exactly what the integration lanes set to keep settling out
+	/// of their subject.
 	#[test]
 	fn the_settle_window_never_sits_below_the_configured_chain_gap() {
-		let key = "LANLI_SINGLE_GAP_SECS";
-		let old = std::env::var(key).ok();
-		// SAFETY: nextest gives this test its own process, and the var is
-		// put back before the test returns.
-		unsafe { std::env::set_var(key, "86400") };
+		let gap_key = "LANLI_SINGLE_GAP_SECS";
+		let settle_key = "LANLI_SETTLE_SECS";
+		let old_gap = std::env::var(gap_key).ok();
+		let old_settle = std::env::var(settle_key).ok();
+		// SAFETY: nextest gives this test its own process, and both vars
+		// are put back before the test returns.
+		unsafe {
+			std::env::set_var(gap_key, "86400");
+			std::env::remove_var(settle_key);
+		}
 		assert_eq!(groups::gaps().1, 86400, "the gap reads what was set");
 		assert_eq!(
 			settle_secs(),
 			86400,
 			"the window rises with the chain gap, never under it"
 		);
-		match old {
-			Some(v) => unsafe { std::env::set_var(key, v) },
-			None => unsafe { std::env::remove_var(key) },
+
+		// …and an explicit `0` stays `0`: a door that "corrects" it holds
+		// every judgment behind a watch window nobody asked for.
+		unsafe { std::env::set_var(settle_key, "0") };
+		assert_eq!(
+			settle_secs(),
+			0,
+			"an explicit window is the household's word, as said"
+		);
+
+		match old_gap {
+			Some(v) => unsafe { std::env::set_var(gap_key, v) },
+			None => unsafe { std::env::remove_var(gap_key) },
+		}
+		match old_settle {
+			Some(v) => unsafe { std::env::set_var(settle_key, v) },
+			None => unsafe { std::env::remove_var(settle_key) },
 		}
 	}
 

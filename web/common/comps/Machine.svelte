@@ -130,7 +130,7 @@
 	export let safety = "ok";
 	/**
 	 * The family this screen belongs to, by its spoken name (`losab_badub`) —
-	 * null in a plain browser, and on a shell older than families. The machine
+	 * null in a plain browser. The machine
 	 * is the one status surface (docs/ui/chrome.md), so the name rides it: the
 	 * parked gear's hover title, with the island's own name beside it.
 	 */

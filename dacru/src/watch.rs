@@ -114,8 +114,7 @@ pub struct WatchStatus {
 	pub day: String,
 	pub files_today: u64,
 	/// Blobs the node refused on the last pass — still home, named in the
-	/// receipts. A status file from before this field reads as 0.
-	#[serde(default)]
+	/// receipts.
 	pub left_home: usize,
 }
 
@@ -1273,10 +1272,14 @@ mod tests {
 		let s = status_of(&data).unwrap();
 		assert_eq!((s.day.as_str(), s.files_today), ("2019-07-05", 5));
 		assert_eq!(s.left_home, 0);
-		// A status file from before `left_home` still reads — as zero
+	}
+
+	/// The status file is written whole, and read whole: a file that doesn't
+	/// carry `left_home` is not a status file, and the next pass writes one.
+	#[test]
+	fn a_status_file_that_is_not_whole_is_not_a_status_file() {
 		let old = r#"{"watching":1,"last_sync":9,"day":"2019-07-04","files_today":2}"#;
-		let s: WatchStatus = serde_json::from_str(old).unwrap();
-		assert_eq!(s.left_home, 0);
+		assert!(serde_json::from_str::<WatchStatus>(old).is_err());
 	}
 
 	/// C2: the registry keeps the same spelling `ingest` does, so one

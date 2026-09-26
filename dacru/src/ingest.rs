@@ -1067,8 +1067,8 @@ mod tests {
 
 	/// R8: a receipt killed mid-write used to suppress the first-ingest
 	/// ceremony forever (its existence *is* the tell) and feed `adopt`'s
-	/// parser half a line. It lands whole now — and a torn one from before
-	/// still reads.
+	/// parser half a line. It lands whole now — and a torn one still reads:
+	/// the parser recovers the whole lines it finds.
 	#[test]
 	fn a_torn_receipt_still_lets_the_ceremony_and_the_parser_recover() {
 		let t = tmp_dir("torn");

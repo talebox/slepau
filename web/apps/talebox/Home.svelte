@@ -154,9 +154,9 @@
 
 	/** How many faces fit before the row is a crowd rather than a family. */
 	const FACES = 6;
-	// `members` is auth's list (name + photo, one request); an older box that
-	// only knows the count still has a strip — the faces are simply absent,
-	// and the marks and the label carry it. Never a placeholder person.
+	// `members` is auth's list (name + photo, one request); a screen whose
+	// `/auth/fed` hasn't answered still has a strip — the faces are simply
+	// absent, and the marks and the label carry it. Never a placeholder person.
 	//
 	// **Everyone but you.** The identity strip directly above *is* your face
 	// and your name; a family row that repeats them is the same person twice

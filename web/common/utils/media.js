@@ -49,8 +49,8 @@ export const SPRITE_COLS = 10
 export const probe_of = (media) => media?.meta?.probe ?? undefined
 
 /**
- * Which family this media belongs to. Mirrors `SourceKind::from_mime` for media
- * that predate probing — the probe is authoritative when it's there.
+ * Which family this media belongs to. Mirrors `SourceKind::from_mime` for a
+ * record with no probe — the probe is authoritative when it's there.
  */
 export function kind_of(media) {
 	const probed = probe_of(media)?.kind

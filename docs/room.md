@@ -1,14 +1,14 @@
 # The room — one place for all of it
 
-> **Status: ratified, built (swept 2026-09-11).** The contract the builder
-> bench asked a human about, carrying the answers given there: the room merge
-> is wanted (the tabs ARE the views), the play room's model is the model (one
-> universe, filters narrow it), and **no round trip may sit inside the feel
+> **Status: ratified, built (swept 2026-09-26 at `51b5c4df`).** The contract the
+> builder bench asked a human about, carrying the answers given there: the room
+> merge is wanted (the tabs ARE the views), the play room's model is the model
+> (one universe, filters narrow it), and **no round trip may sit inside the feel
 > loop** — every hover and tap answers in the same frame, persistence rides a
 > debounce behind it; built means the merge landed — the delete list is done
 > and §5's doors are live — `Filter::Counted`
-> (`slepau/kurji/src/db/views.rs:185`), `/kurji/facts/{mine,places}`
-> (`slepau/kurji/src/serve.rs:583–587`). This document supersedes the
+> (`slepau/kurji/src/db/views.rs`), `/kurji/facts/{mine,places}`
+> (`slepau/kurji/src/serve.rs:542–546`). This document supersedes the
 > un-ratified "fourth room" comments in `Views.svelte`/`Index.svelte` and is
 > the contract those files cite from now on.
 
@@ -101,7 +101,7 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
   **Naming mints what the head counted** (2026-09-23): a typed tail is a
   filter the moment it is typed (`engine.js`), so the mint crystallizes
   it into the librarian's own words — the same condition Enter writes
-  (`views.js`'s `type_words`), deduped by `word_of`'s lower case — and
+  (`Rail.svelte`'s `type_words`), deduped by `word_of`'s lower case — and
   the clock the question reads rides the record (`View.clock`), so the
   count cannot jump at the naming gesture and a When-clock pick cannot
   read as saved and reset on reload. The `is_fresh_untouched` mint-on-New
@@ -170,7 +170,7 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
   meaning you paint). The ✎ on the active tab toggles; the density says which
   activity you're in.
 - **Pictures ask late, and a wait is not a failure** (FEEL-2,
-  `docs/ui/audit_feel.md` §3.2/§3.3). A browse slice is up to `STEP` — 240
+  `docs/ui/audit_feel.md` §3.2/§3.3). A browse slice is up to `FLOW_STEP` — 240
   tiles — and mounting every tile's picture asked the picture door ~142 times
   before a person could look around (the owner's own box: 356 asks in one
   second). A cell's picture now mounts only when the cell comes near the
@@ -417,9 +417,10 @@ say where the receipt is without opening anybody else's business.
 
 **Honesty rule.** Local evaluation must equal the server's answer for
 everything it evaluates: same grammar (flat three groups + folders), same
-floors (`certain 0.80 · likely 0.60 · maybe 0.01` — `kurji/db/views.rs:674`,
-`lanli/judge.rs:65`), same scores (lanli's own, told/rule = 1.0). What the
-snapshot cannot answer is **settling, never guessed**:
+floors (`certain 0.80 · likely 0.60 · maybe 0.01` — `Detent::floor`,
+`slepau/kurji/src/db/views.rs`; lanli's `LABEL_FLOOR`,
+`slepau/lanli/src/judge.rs`), same scores (lanli's own, told/rule = 1.0).
+What the snapshot cannot answer is **settling, never guessed**:
 
 - **Semantic text / near**: the live grid gates on the literal claim first
   (substring over name + the record's own mark-words, score 1.0 — "literal
@@ -436,18 +437,18 @@ snapshot cannot answer is **settling, never guessed**:
   `threshold` is the cut, already a field on the view wire, so a saved view
   remembers it with no new field. The island asks `near` at the widest cut
   it has (`snapshot.js`'s `lanli_clause` sends `threshold: 0`, where a
-  cosine of zero is not a hit — `near.rs:660`'s `score > 0.0`), so the cut
-  slides against the landed map with **no second ask**, exactly the trade
-  `min: 0.01` already made for text. The local floor is the door's own rule:
-  a cosine at or above the cut is in, and a **name-literal hit is in at any
-  cut** (`near.rs:652`'s `literal ||`) — lanli keeps it, so the room must,
-  and both sides read it through the room's literal claim (name + the
-  record's own mark-words). The cut is a cosine, never a detent: `certain`
-  over a word seed would answer nothing (`docs/kurji.md` item 10). And
-  **no fixed cut is right for every word** — the strongest thing that must
-  not answer sat at 0.088 and the weakest that must at 0.131 — which is
-  the whole reason the floor is a hand on a distribution and not a number
-  shipped in a constant.
+  cosine of zero is not a hit — `lanli/near.rs`'s `near_scored` drops it,
+  `score > 0.0`), so the cut slides against the landed map with **no second
+  ask**, exactly the trade `min: 0.01` already made for text. The local floor
+  is the door's own rule: a cosine at or above the cut is in, and a
+  **name-literal hit is in at any cut** (`near_scored`'s `literal ||`,
+  `slepau/lanli/src/near.rs`) — lanli keeps it, so the room must, and both
+  sides read it through the room's literal claim (name + the record's own
+  mark-words). The cut is a cosine, never a detent: `certain` over a word
+  seed would answer nothing (`docs/kurji.md` item 10). And **no fixed cut is
+  right for every word** — the strongest thing that must not answer sat at
+  0.088 and the weakest that must at 0.131 — which is the whole reason the
+  floor is a hand on a distribution and not a number shipped in a constant.
 - **mtime clock / machine / tree / places spread**: absent until the
   whole `facts/places` walk lands; the When strip's Touched clock says it
   can't read rather than reading another clock. A walk that stopped short
@@ -497,8 +498,9 @@ snapshot cannot answer is **settling, never guessed**:
   of a pull primes the module cache — so an ask in flight is never handed
   a half-pulled snapshot, and a landing can never rewind one.
 
-`docs/kurji.md:684–686` ("per-record strength is absent and not faked")
-updates, not inverts: strength is still never *invented* — it is now *read*,
+`docs/kurji.md` ("Per-record *strength* is still never invented — but it is
+no longer absent") updates, not inverts: strength is still never *invented* —
+it is now *read*,
 because the marks a client holds are the librarian's own numbers.
 
 ## 3. The engine — `engine.js`, pure, tested
@@ -564,10 +566,11 @@ exclude  = fence.out    // the view's own subtraction: a view holds its question
   outside it. (`NEAR_CUT`'s Rust copy is lanli's, and is asserted against
   the corpus's cut table directly there — kurji applies no cut to a
   `near`.) The corpus's own `doc` array is the contract text.
-- **Settling carries why** (2026-09-23). `settling` is the list of words a
-  screen names — `settling_line`'s own table: words · similar · machines ·
-  touched · folders · the library · places · the librarian; `why` is the
-  sentence for the ones that are not a wait. A settled sweep still carries
+- **Settling carries why** (2026-09-23). `settling` is the list of
+  dimensions a screen names — `rail.js`'s `DIM_WORDS` (the strips' own
+  words, `settling_note`'s table): words · similar · machines · touched ·
+  folders · the library · places · the librarian; `why` is the sentence for
+  the ones that are not a wait. A settled sweep still carries
   `sources`: a local filter can be answered while the librarian never was,
   and the marks-fed strips say `…` all the same.
 - **One read of a filter** (2026-09-23). `views.js`'s `read_filter` (the
@@ -609,10 +612,11 @@ exclude  = fence.out    // the view's own subtraction: a view holds its question
 
 ## 4. The rail — play's, faithfully, on the engine
 
-`Rail.svelte` is the extraction of `ViewBuilder.svelte:657–996` plus the head,
-re-based on the sweep. Its contract: **takes `question` + `sweep` (+
-snapshot-derived offer), emits `change(question)` — it owns no grid, no
-network.** Everything below is play's spec, carried over at its exact values:
+`Rail.svelte` is the extraction of `ViewBuilder.svelte` (since dissolved, §1)
+plus the head, re-based on the sweep. Its contract: **takes `question` +
+`sweep` (+ snapshot-derived offer), calls `on_change(question)` once per
+commit — it owns no grid, no network.** Everything below is play's spec,
+carried over at its exact values:
 
 **Colour** (§1.8 item 1 — the headline):
 
@@ -643,8 +647,9 @@ maybe`, and the number behind them still never reaches a screen.
   gold literal ring already reads (the client's literal claim: name +
   the record's own mark-words, §2).
 - **`bar` is the correlation itself:** a `near` word clause, whose score is
-  the model's own cosine (`lanli/near.rs`'s `near_scored`). Twenty cells of
-  0.05 over 0 → 1, density as the strip's hue `hsl(50 70% 55%)` — an empty
+  the model's own cosine (`lanli/near.rs`'s `near_scored`). Forty cells of
+  0.025 over 0 → 1 (`correlation.js`'s `CELLS`/`BUCKET`), density as the
+  strip's hue `hsl(50 70% 55%)` — an empty
   cell the axis' faint tint, the busiest bucket full strength. A cell of at
   most **eight** hits draws them as individual dashes at their exact score
   (`correlation.js`'s `TICK_MAX`): a name-literal lift in the colour table's
@@ -679,7 +684,8 @@ type: switching a word between `words` and the bar swaps the clause in
 place, same group, same index, so the question never reshuffles under the
 finger. The distribution costs **one ask per word** and no more — the ask
 goes out at `threshold: 0` (the widest cut; a cosine of zero is never a hit,
-`near.rs:660`) and the floor then slides locally, the same trade
+`slepau/lanli/src/near.rs`'s `near_scored`) and the floor then slides locally,
+the same trade
 `min: 0.01` already made for text.
 
 **Why a cut and not a constant.** Three floors were three points on this
@@ -706,33 +712,28 @@ swung 97–117px before. And while the box is still answering, the line
 *says* the wait — `… asking`, never a bare `…` — with the head's own count
 already on screen. The row's 2.4em holds for every one of those states.
 
-**The ask row is an input, and it is one line tall** (2026-09-23, the
-owner's `and…`; FEEL-6). The row **cannot wrap**: keeping a word used to
-push the input to a second line, and every strip below it down with it, so
-the kept words give way instead — they ellipsize down to their ×, which
-never shrinks — and the input keeps a box and a floor of its own, so
-`and…` is a placeholder in a field and never a chip that lost its count.
-The row's height is its 2.15em whatever it holds, and the classes in it are
-namespaced: a word on the bar side wears `barword`, not a bare `bar` — that
-name matched the histogram's own `.bar` rule (`flex: 1`, `opacity: .3`,
-`pointer-events: none`), so a bar-side word stretched to half the row,
-dimmed, and was deaf to the hand that wanted to drop it. Measured
-2026-09-23 in `web/e2e/pixels/` at 1600x1000, 1100x800, 390x844 and
-320x844: with one, two and three kept words the row is one 2.15em line
-(40.8 / 38.2 / 34.3 / 34.1 px), where the old row grew to 66 / 62.4 /
-34.3 / 56.9 and pushed the vocab row down by 25.1 / 24.3 / 0 / 22.8 px.
+**The ask row is an input, and it is one line tall** (the owner's `and…`;
+FEEL-6). The row **cannot wrap**: the box's text *is* the question's words —
+type to add, backspace to remove — so nothing in it can grow or reflow under
+the hand, and the input keeps a box and a floor of its own inside the row's
+2.15em (`.ask`'s `nowrap` and `min-height`, `Rail.svelte`). The kept-word
+chips the row used to hold — and the `.tok`/`barword` namespacing that made
+room for them, after a bare `bar` matched the histogram's own `.bar` rule —
+went with the field fold (2026-09-22): there is nothing left in the row but
+the input.
 
-**Stillness** (item 4): `.head` rows fixed (top 2.4em, the two lines 1.5em, the modes row 2em, the tip slot 1.4em) and nowrap; vocab row 6.4em, People
-open 6.4em, Places open 10.7em — each a fixed box that scrolls inside
-itself, and the strip hands each **two boxes' worth** (`rail.js`'s `SLOTS`:
-12, 12, 20), so the word a person expected is a scroll away and never
-simply gone (FEEL-8); detent rows 1.9em always rendered
-(the Words row 2.4em — the bar above holds its height for every word,
-every mode, and no word at all);
-histogram always 48 bars (an empty clock is an empty strip, same height);
-Machines strip always present (blank chips until the door answers); `.tip`
-and the group-by input live in a fixed-height slot or float — **no slot may
-appear, grow, or reflow under a finger.**
+**Stillness** (item 4): `.head` rows fixed (top 2.4em, the two lines 1.5em,
+the modes row 2em, the tip slot 1.4em) and nowrap; vocab row 6.4em (folded
+off since 2026-09-23 — `Rail.svelte`'s `SHOW_VOCAB`; the slots and the CSS
+stay), People open 6.4em, Places open 10.7em — each a fixed box that scrolls
+inside itself, and the strip hands each **two boxes' worth** (`rail.js`'s
+`SLOTS`: 12, 12, 20), so the word a person expected is a scroll away and
+never simply gone (FEEL-8); detent rows 1.9em always rendered (the Words row
+2.4em — the bar above holds its height for every word, every mode, and no
+word at all); histogram always 48 bars (an empty clock is an empty strip,
+same height); Machines strip always present (blank chips until the door
+answers); `.tip` and the group-by input live in a fixed-height slot or float
+— **no slot may appear, grow, or reflow under a finger.**
 
 **And the lines in those slots fit — sentence or number** (2026-09-22, the
 owner's `…type to search ev…`). A slot's height is fixed; its prose is not,
@@ -903,13 +904,15 @@ drift into two counts of one question. A snapshot that hasn't landed is `…`,
 never a count.
 
 **Waiting and failed must not read alike** (2026-09-23, K6 of
-`docs/ui/audit_kurji.md`). The one quiet line a settling room owes is
-`rail.js`'s **`settling_line`**: while every reason is a wait it *names what
-it is waiting on* (`Still asking — folders — nothing left out meanwhile.`),
-and where the box refused or a clause can't be read it is that sentence,
-verbatim — never "still asking the librarian" over a thing nobody is asking
-about any more. The build pose's head note (`Field.svelte`) is the same rule
-in the same words. Those lines sit in the top-left band the parked gear owns, so
+`docs/ui/audit_kurji.md`; the wait's words left the screen in the carriers
+wave). A pure wait owes **no sentence**: `rail.js`'s **`settling_line`**
+answers `""` while every reason is a wait — the head's count is already a
+`…`, and `Room.svelte` pulses it — and where the box refused or a clause
+can't be read it is that sentence, verbatim — never "still asking the
+librarian" over a thing nobody is asking about any more. The build pose's
+head note is the same rule in the strips' own words (`Field.svelte` off
+`rail.js`'s `settling_note`: `still settling: words · machines`, or the
+box's sentence). Those lines sit in the top-left band the parked gear owns, so
 the three of them clear the corner as one `.notch-clear` block
 (`Room.svelte`: the shell's own `--gear-notch-w` plus its 12px of air) — a
 fixed inset would be wrong because the gear's width is the shell's number,
@@ -1239,11 +1242,11 @@ landed; `head_of` takes `null` for a count and reads `…`; the rail's
 chips, folded shares and detent rows read `…` in every dimension, not only
 the settling one (a scoped count under a settling clause is an upper bound,
 §4); the grid is unchanged — still the
-honest superset, never a hidden cell. `rail.js`'s new `settling_line` is
-the one quiet line: it names what is settling while it is a wait
-(`Still asking — folders — nothing left out meanwhile.`, which is K6 of
-`docs/ui/audit_kurji.md` finally closed) and says the box's sentence,
-verbatim, when it isn't — a failed read never reads as a wait.
+honest superset, never a hidden cell. `rail.js`'s `settling_line` is the
+one quiet line: a wait answers no sentence at all (the head's own `…`
+carries it — K6 of `docs/ui/audit_kurji.md`), and where the box refused or
+a clause can't be read it says that sentence, verbatim — a failed read
+never reads as a wait.
 
 **An unanswerable question answers nothing.** `views.js`'s `read_filter`
 / `FILTER_KINDS` is the one read of a filter — one row per kind: its
@@ -1277,7 +1280,3 @@ re-checks its token after every await (places included). What that trades
 is named: a re-pull during an ingest settles the question's word filters
 for one ask's round trip, which is the price of never printing a set the
 fresh library may have changed.
-
-Left for later waves, named rather than implied: the cross-language
-parity fixture the `FILTER_KINDS` table was shaped for — one vector file
-of filters and their canonical reads, run by a Rust test and a JS test.

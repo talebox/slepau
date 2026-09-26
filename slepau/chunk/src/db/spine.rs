@@ -761,14 +761,15 @@ mod tests {
 		db.get_chunks(user).iter().map(|c| c.chunk().id).collect()
 	}
 
-	/// The boot-migration gate, in-crate: a savefile built the old way —
-	/// ring row included — imports on first boot; the marker says redb is
-	/// the truth; the second boot reads the spine and never the savefile.
+	/// The first-boot gate, in-crate: the data the recovery ladder found —
+	/// round-tripped through the shape a checkpoint carries, ring row
+	/// included — imports in one transaction; the marker says redb is the
+	/// truth; the second boot reads the spine and never the ladder.
 	#[test]
-	fn a_savefile_imports_once_then_the_spine_is_the_truth() {
+	fn the_ladders_data_imports_once_then_the_spine_is_the_truth() {
 		let dir = tmp("import");
 
-		// The old world, exactly as a savefile-era chunk built it
+		// The world the ladder hands over, whole
 		let mut old = DB::default();
 		old
 			.set_chunk("# Packing list\ntent".into(), "john")
@@ -777,10 +778,10 @@ mod tests {
 			.set_chunk("# Notes\nshare: nina r".into(), "john")
 			.unwrap();
 		old.op_record("anna", "babab_dabab", outcome());
-		let savefile = serde_json::to_string(&old).unwrap();
+		let world = serde_json::to_string(&old).unwrap();
 
 		// First boot: the ladder's parse, then the one-time import
-		let mut db: DB = serde_json::from_str(&savefile).unwrap();
+		let mut db: DB = serde_json::from_str(&world).unwrap();
 		let spine = spine_at(&dir);
 		assert!(!spine.initialized(), "a fresh spine has no marker");
 		adopt(&mut db, spine);
@@ -1124,7 +1125,7 @@ mod tests {
 	/// the stored high-water and the pool refuses it as a rewind — the very
 	/// self-refusal the seed exists to prevent.
 	///
-	/// It runs inside [`a_savefile_imports_once_then_the_spine_is_the_truth`]
+	/// It runs inside [`the_ladders_data_imports_once_then_the_spine_is_the_truth`]
 	/// rather than as a test of its own: the process pool is opened once off
 	/// env (`common::init::pool`), the first deref deciding it for the whole
 	/// process, so the scenario rides a parent that already points it at a

@@ -130,10 +130,9 @@ impl Rows {
 /// carry the record whole (post-state), so [`DBData::apply`] replays any
 /// sequence of these into the state the writer had.
 ///
-/// A new-style op also carries the author's own op id and the `value_hash`
-/// it was written against, which is what a fold needs ([`crate::db::fold`]);
-/// both default, so entries and savefiles from before they existed read
-/// exactly as they did.
+/// Every entry carries the author's own op id, and — a delete always, an
+/// edit when it replaced words — the `value_hash` it was written against,
+/// which is what a fold needs ([`crate::db::fold`]).
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Op {
@@ -141,30 +140,25 @@ pub enum Op {
 	ChunkSet {
 		chunk: Box<Chunk>,
 		/// The author's own name for this write: `(author, op_id)` is the
-		/// fact's identity. Empty on entries from before op ids existed.
-		#[serde(default, skip_serializing_if = "String::is_empty")]
+		/// fact's identity.
 		op_id: String,
-		/// The `value_hash` this write was made against; absent = a create
-		/// or an entry from before bases rode the log.
+		/// The `value_hash` this write was made against; absent = a create.
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		base: Option<String>,
 	},
 	/// A note deleted; the owner rides for the audit trail, and the clock
-	/// so a replay stamps the trash entry the way the writer did. Absent
-	/// from entries written before there was a trash: those fold to a
-	/// step at `0`, which the next sweep lets go.
+	/// so a replay stamps the trash entry the way the writer did.
 	ChunkDel {
 		id: ChunkId,
 		owner: String,
-		#[serde(default)]
+		/// The clock the delete was made at — its trash step and the sweep
+		/// read it.
 		at: u64,
-		/// The author's own name for the delete. Same defaults as
+		/// The author's own name for the delete. Same shape as
 		/// [`Op::ChunkSet::op_id`].
-		#[serde(default, skip_serializing_if = "String::is_empty")]
 		op_id: String,
 		/// The `value_hash` of the words this delete took.
-		#[serde(default, skip_serializing_if = "Option::is_none")]
-		base: Option<String>,
+		base: String,
 	},
 	/// One outcome recorded in a user's dedupe ring — the delta, replayed
 	/// through the same append-and-trim the writer ran.
@@ -201,8 +195,8 @@ impl DBData {
 	/// doesn't it was a loser — it lands beside the original as a conflict
 	/// copy, under the id derived from its own op. That is exactly what the
 	/// live box did with it, so an envelope's checkpoint + ops-since fold
-	/// back to the writer's state. Ops from before bases rode the log have
-	/// no base to check and apply as they always did.
+	/// back to the writer's state. A set with no base is a create: there
+	/// are no words to check it against.
 	pub fn apply(&mut self, op: &Op, actor: &str) {
 		match op {
 			Op::ChunkSet {
@@ -229,12 +223,7 @@ impl DBData {
 				} else if base.is_some() {
 					// A loser: the write lands beside the original, named by its
 					// own op — no merge, and nothing lost (promise 6).
-					let name = if name.is_empty() {
-						super::fold::op_id(op)
-					} else {
-						name.clone()
-					};
-					let copy = conflict::copy_of(chunk, actor, &name);
+					let copy = conflict::copy_of(chunk, actor, name);
 					if !self.chunks.iter().any(|c| c.id == copy.id) {
 						self.chunks.push(copy);
 					}
@@ -242,13 +231,11 @@ impl DBData {
 			},
 			Op::ChunkDel { id, at, base, .. } => {
 				let held = self.chunks.iter().find(|c| c.id == *id);
-				let applies = match base {
-					// An entry from before bases rode the log: a delete of
-					// whatever stands is what it always was.
-					None => held.is_some(),
-					Some(base) => held
-						.is_some_and(|held| *base == common::utils::fnv1a(&held.value).to_string()),
-				};
+				// The words this delete took are the words it may take: a
+				// delete whose base names other words is a loser, not an
+				// "anything standing goes".
+				let applies =
+					held.is_some_and(|held| *base == common::utils::fnv1a(&held.value).to_string());
 				if applies && let Some(at_) = self.chunks.iter().position(|c| c.id == *id) {
 					let was = self.chunks.remove(at_);
 					self.history.delete(was, *at, actor);
@@ -746,7 +733,7 @@ mod tests {
 	use std::collections::HashSet;
 
 	use common::test_env::TmpDir;
-	use serde_json::Value;
+	use serde_json::{Value, json};
 
 	use super::*;
 	use crate::db::ops::{OpOutcome, Outcome};
@@ -942,6 +929,51 @@ mod tests {
 			op_id: op_id.into(),
 			base,
 		})
+	}
+
+	/// **The stored op shape has no optional half.** Every entry a current
+	/// box writes names its own op; a delete also names the clock and the
+	/// words it took. An entry missing one of those is a shape no current
+	/// writer produces — there is nothing to read it as.
+	#[test]
+	fn an_op_missing_its_own_fields_is_not_read() {
+		let id: ChunkId = "lusab_babad".parse().unwrap();
+		let chunk = Chunk {
+			id,
+			value: v2(id, "note"),
+			owner: "john".into(),
+			created: 1,
+			modified: 2,
+		};
+
+		// No op id: the fact has no identity, so the entry has no reader.
+		let mut nameless = json!({"op": "chunk_set", "chunk": chunk, "op_id": "babab_dabab"});
+		nameless.as_object_mut().unwrap().remove("op_id");
+		assert!(
+			serde_json::from_value::<Op>(nameless).is_err(),
+			"an entry with no op id is not read"
+		);
+
+		// A create names no base — that one a box writes today, and reads.
+		let create = json!({"op": "chunk_set", "chunk": chunk, "op_id": "babab_dabab"});
+		assert!(matches!(
+			serde_json::from_value::<Op>(create).unwrap(),
+			Op::ChunkSet { base: None, .. }
+		));
+
+		// A delete names all three, or it is not a delete this build wrote.
+		let del = json!({
+			"op": "chunk_del", "id": id, "owner": "john", "at": 7,
+			"op_id": "babab_dabab", "base": "deadbeef"
+		});
+		for gone in ["at", "op_id", "base"] {
+			let mut torn = del.clone();
+			torn.as_object_mut().unwrap().remove(gone);
+			assert!(
+				serde_json::from_value::<Op>(torn).is_err(),
+				"a delete with no {gone} is not read"
+			);
+		}
 	}
 
 	/// **The fold is the authority for replicated state.** Two spines adopt

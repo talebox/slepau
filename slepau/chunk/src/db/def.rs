@@ -152,7 +152,7 @@ impl DB {
 					owner: record.owner.clone(),
 					at,
 					op_id: common::socket::mint_op(),
-					base: Some(fnv1a(&record.value).to_string()),
+					base: fnv1a(&record.value).to_string(),
 				})
 				.collect();
 			let mut touched: Vec<ChunkId> = to_remove.iter().map(|record| record.id).collect();

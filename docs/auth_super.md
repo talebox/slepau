@@ -233,9 +233,10 @@ behaviour, so the fed lanes are not needed.
 
 # Part 2 — the UI: settings, claims, and who sees what
 
-> **Decided 2026-09-08, not executed.** Four calls were open for an
-> afternoon — one store or three, the family page for admins, tools per
-> person, sealing the knobs — and are made below and in the log.
+> **Decided 2026-09-08; executed — the steps below are the plan as
+> written.** Four calls were open for an afternoon — one store or three,
+> the family page for admins, tools per person, sealing the knobs — and
+> are made below and in the log.
 
 Three things are wrong on the screens today, and they're one thing:
 **the box makes a person type what it already knows.** A dataset is
@@ -384,9 +385,11 @@ the installer's, and appears nowhere on the page.
 | `models.embed_name` | `EMBED_MODEL` | text | `household-embed` | on the big model's card |
 | `models.transcriber` · `_name` · `_key` | `HEAR_URL` · `HEAR_MODEL` · `HEAR_KEY` | url · text · secret | none | same card; the key is write-only, shown as `set` / `not set` |
 | `models.images` | `IMAGE_GEN_URL` | url | none | same card |
+| `models.vision` | *(new)* | bool | off | the `…sees pictures` toggle, drawn attached per the `…` rule: on, an attached picture goes along as a part; off, it is a link the model talks about |
 | **Assistant** | | | | |
 | `assistant.name` | baked into the prompt (`Lyra`) | text | `Lyra` | one field; the built-in prompt names the assistant from here and the box from the doc's `me` — not `Tarak` |
 | `assistant.house_rules` | `data/system_prompt.md` | text, long | empty | a textarea; **appended** to the built-in prompt, so the built-in's Tools section stays true as tools change |
+| `assistant.context` | *(new)* | count | 150000 | a box in tokens — zero means no wall, and the refusal lands before the pen is taken |
 | `assistant.tools` | `TOOL_WHITELIST` | set of `options` — the tool registry (`tools/mod.rs` `TOOLS`), each with a sentence | all | one toggle per tool, every one on; `execute` is not in this list |
 | `assistant.shell` | `execute` named in the whitelist | bool | off | apart from the tools, behind a `Confirm` — *a shell on this box, in the assistant's hands*; even on, the tool exists only for a **super's** turn: a shell is super's (Part 1), so tavla's carried `admin` bool (`tools/mod.rs:145-159`) becomes `is_super()` |
 | `assistant.search_engines` | `SEARCH_ENGINES` | set of `options` | duckduckgo, brave, wikipedia | chips |

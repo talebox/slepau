@@ -21,12 +21,13 @@
 > `history` (`docs/doc_format.toml`; the full mapping is family.md's "What
 > each old field became").
 >
-> **What a node carries since writing:** the artifact is still one binary,
-> but not the whole stack — `slepau/talebox/src/serve.rs`'s table is the
-> witness (auth, chunk, kurji, tavla and vreji always; `samn`, `zarci`,
-> `lanli` and `progra` behind cargo features, and `build node` carries
-> neither samn nor zarci — `config/routes.toml` marks both optional,
-> `scripts/build.nu`'s `NODE_FEATURES`). The sections below stay as written.
+> **What a node carries since writing (swept 2026-09-26 at c79826f0):** the
+> artifact is still one binary, but not the whole stack —
+> `slepau/talebox/src/serve.rs`'s table is the witness (auth, chunk, kurji,
+> tavla and vreji always; `samn`, `zarci`, `lanli` and `progra` behind
+> cargo features, and `build node` carries neither samn nor zarci —
+> `config/routes.toml` marks both optional, `scripts/build.nu`'s
+> `NODE_FEATURES`). The sections below stay as written.
 
 Where slepau is going: from one box behind nginx to a small federation of
 family-owned nodes — without consensus protocols, external databases, or

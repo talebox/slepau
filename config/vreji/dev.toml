@@ -1,8 +1,10 @@
 DB_BACKUP_FOLDER=".tmp/log_back"
 CACHE_PATH=".tmp/log.cache.json"
-# Retention is LOG_RETENTION_DAYS: unset (or 0) keeps every activity record,
-# the default and what this lane runs on; N keeps the last N days, never under
-# one. docs/persistence.md "Retention".
+# Retention is the `storage.log_keep` setting, counted in **seconds**: 0
+# keeps every activity record, the default and what this lane runs on; N
+# keeps the last N seconds, floored at a day. The old `LOG_RETENTION_DAYS`
+# counted days, so it is deliberately not read — a box that ships it keeps
+# everything. docs/persistence.md "Retention".
 
 
 SOCKET="0.0.0.0:4004"

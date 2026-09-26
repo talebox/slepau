@@ -1,6 +1,6 @@
 # The note — its shape, its identity, and the two devices
 
-> **Status: built, 2026-09-16** — the foundation, `chunk`, `dacru`, the
+> **Status: built, 2026-09-16; swept 2026-09-26 at `c79826f0`** — the foundation, `chunk`, `dacru`, the
 > `client`, the app and the web all speak v2, the grammar lives in one crate
 > (`notci`) that every Rust consumer links, and the tales' own copies under
 > `docs/tales/` moved to the block, pinned by

@@ -314,10 +314,11 @@ fixed red-first the same day.
 - Four things with no cell, reported because an ambiguity in a settled doc is
   its own bug: the starter set's middle member was named "people" in
   `docs/kurji.md` and "added by hand" elsewhere; starters minted only on `GET
-  /views`; `GET /kurji/timeline` is counter-only while the doc called
-  `by-date` "just a view over everything"; every dacru-ingested record carried
-  `name: ""` (no `filename=` in the multipart frame) — located, out of scope,
-  left named.
+  /views`; `GET /kurji/timeline` was counter-only while the doc called
+  `by-date` "just a view over everything" (the door was killed 2026-09-26;
+  the `timeline` starter is the view over everything); every dacru-ingested
+  record carried `name: ""` (no `filename=` in the multipart frame) —
+  located, out of scope, left named.
 - **Still untestable through the public surface:** the mount half of seam 4
   (needs a real FUSE mount) and `fs.rs`'s syscall dispatch.
 

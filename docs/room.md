@@ -436,8 +436,7 @@ reading, every machine's entry and receipts included — while listing only the 
 the asker's names: the clock is never asker-scoped, the *row* is. Neither door walks the tree or
 the corpus. `GET /lanli/marks` (lanli) is the `vocabulary()` walk floored at 0.01,
 answering `(id, score, told)` per word plus the colours block; person is told-only, shelf derives in
-the same walk. Unchanged: `POST /lanli/members`, `views` CRUD, `views/{id}/paged` (dacru, compat),
-the timeline door (compat; dated `next` is the pair `"<ts>_<id>"`, and `before` still takes a bare `<ts>`).
+the same walk. Unchanged: `POST /lanli/members`, `views` CRUD, `views/{id}/paged` (dacru, compat).
 The counts door is retired, and **no per-record score rides the paged
 answer** — the open question resolves client-side via marks.
 

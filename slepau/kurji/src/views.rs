@@ -1,7 +1,7 @@
 //! The view doors (`docs/kurji.md`'s seam 2; the ratified contract at
 //! the phase 7 brief's `CONTRACT-views.md`): list/one/create/edit/delete
 //! over [`crate::db::views`] — read-only membership resolution against
-//! the asker's own corpus, gated the same way `timeline`/`breakdown` are.
+//! the asker's own corpus, gated the same way `breakdown` is.
 //!
 //! **A save that changes nothing is not a write** (2026-09-23): `PATCH
 //! /kurji/views/{id}` answers the record and pings nobody when every field
@@ -107,9 +107,9 @@ const MEMBERS_PAGE_LIMIT: usize = 200;
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct ViewGetQuery {
-	/// The last id the previous page ended on — exclusive, like
-	/// `timeline`'s `before`. `resolve_view`'s `BTreeSet` gives a stable
-	/// order to page over without a socket.
+	/// The last id the previous page ended on — exclusive and ascending.
+	/// `resolve_view`'s `BTreeSet` gives a stable order to page over
+	/// without a socket.
 	after: Option<MediaId>,
 	/// `?count=0` (or `false`) — don't resolve the view at all. Absent,
 	/// or anything else, counts as before.
@@ -153,7 +153,7 @@ pub struct ViewAnswer {
 /// membership couldn't be resolved — `0` would read as "empty view",
 /// which is a lie; `members` carries the same honesty. `after` pages a
 /// large view without a socket — ascending id order, exclusive cursor,
-/// same shape as `timeline`'s `before`.
+/// the same shape the socket's `views/all/paged` walks.
 ///
 /// `?count=0` (or `count=false`) is the escape for a caller that only
 /// wants the record — a save, a rename, a fence tap, anything that then
@@ -1236,8 +1236,9 @@ mod tests {
 	}
 
 	/// `after` pages ascending id order without a socket — the same
-	/// exclusive-cursor shape `timeline`'s `before` uses. tavla's HTTP
-	/// tool (no socket) is the caller this earns its keep for.
+	/// exclusive-cursor shape the socket's `views/all/paged` walks.
+	/// tavla's HTTP tool (no socket) is the caller this earns its keep
+	/// for.
 	#[tokio::test]
 	async fn views_get_pages_members_with_after() {
 		let db = test_db();

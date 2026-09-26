@@ -124,33 +124,35 @@ fn an_old_tier_field_folds_and_the_gallery_stays_the_same() {
 	let mut box_ = spawn.start();
 	let cookie = node::super_admin(&box_, "john12", "john12");
 
-	// The gallery, as the owner sees it (`on_display` is `DB::on_the_counter`,
-	// the same predicate the paged gallery view filters on): the old
-	// `curated` record still shows, the old `kept` one still doesn't.
+	// The gallery, as the owner sees it (`counted` is the hand-fact half of
+	// `DB::on_the_counter`, the same predicate the paged gallery view
+	// filters on): the old `curated` record still shows, the old `kept` one
+	// still doesn't. `facts/mine` answers every owned record — both wings —
+	// with the record's own fact.
 	let (status, body) = request(
 		box_.ports.kurji,
 		"GET",
-		"/timeline?undated=true",
+		"/facts/mine",
 		None,
 		Some(&cookie),
 	);
 	assert_eq!(status, 200, "{body}");
-	let timeline: serde_json::Value =
+	let page: serde_json::Value =
 		serde_json::from_str(body.split_once("\r\n\r\n").unwrap().1).expect("a json body");
-	let entries = timeline["entries"].as_array().expect("entries");
-	let on_display = |id: &str| {
-		entries
+	let rows = page["rows"].as_array().expect("rows");
+	let on_counter = |id: &str| {
+		rows
 			.iter()
-			.find(|e| e["id"] == id)
-			.unwrap_or_else(|| panic!("{id} missing from the timeline: {entries:?}"))["on_display"]
+			.find(|r| r["id"] == id)
+			.unwrap_or_else(|| panic!("{id} missing from facts/mine: {rows:?}"))["counted"]
 			.as_bool()
 			.unwrap()
 	};
 	assert!(
-		on_display(&curated_id),
+		on_counter(&curated_id),
 		"the old curated record is on the counter still"
 	);
-	assert!(!on_display(&kept_id), "the old kept record is still off it");
+	assert!(!on_counter(&kept_id), "the old kept record is still off it");
 
 	// The old `shared` bit survived the fold onto the new plain field too
 	let (status, body) = request(

@@ -874,7 +874,11 @@ mod tests {
 		let counter = edit
 			.write(BTreeMap::from([("olu".to_string(), 5)]))
 			.unwrap();
-		assert_eq!(counter, mtime + 1, "the first counted write is above the floor");
+		assert_eq!(
+			counter,
+			mtime + 1,
+			"the first counted write is above the floor"
+		);
 		let edit = RevokedEdit::open_at(&path).unwrap();
 		assert!(matches!(&edit.found, Found::Counted(v) if v.counter == mtime + 1));
 		assert_eq!(edit.table(), BTreeMap::from([("olu".to_string(), 5)]));

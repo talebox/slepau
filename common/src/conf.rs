@@ -93,7 +93,10 @@ pub const SEALS: [&str; 8] = [
 /// "not a channel this box has" rather than guessing: an old spelling, or a
 /// `<node>/<service>` tail, names a channel this box does not carry.
 pub fn service_of_dataset(dataset: &str) -> Option<&'static str> {
-	SERVICES.iter().find(|service| **service == dataset).copied()
+	SERVICES
+		.iter()
+		.find(|service| **service == dataset)
+		.copied()
 }
 
 // ── the declared names ──────────────────────────────────────────────────────
@@ -414,7 +417,8 @@ mod tests {
 	}
 
 	#[test]
-	fn an_empty_prefixed_value_is_no_value() {		// FIXME: Audit that the environment access only happens in single-threaded code.
+	fn an_empty_prefixed_value_is_no_value() {
+		// FIXME: Audit that the environment access only happens in single-threaded code.
 		unsafe { env::set_var("EMPTY_CONFTEST", "shared") };
 		// FIXME: Audit that the environment access only happens in single-threaded code.
 		unsafe { env::set_var("KURJI_EMPTY_CONFTEST", "") };

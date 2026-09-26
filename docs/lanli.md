@@ -2,8 +2,9 @@
 
 > **Status: seams 2, 3, 4, 7, 8 and 9 built 2026-09-08, seams 10 and 11
 > on 2026-09-09; the render layer (seams 1, 5, 6) superseded the same
-> day by `docs/kurji.md`.** The engine below (the floor, groups,
-> evidence, judgment, told, the budgets and caches) stands; what changed is where its output lands: shelves as
+> day by `docs/kurji.md` — swept 2026-09-26 at `c79826f0`.** The engine
+> below (the floor, groups, evidence, judgment, told, the budgets and
+> caches) stands; what changed is where its output lands: shelves as
 > lanli-shaped organization never ship — kurji's user-made views take
 > that job — *lanli writes placards, not shelves* — and the mount
 > contract shrinks to four doors. The judgment now describes
@@ -260,8 +261,8 @@ The big model judges groups; groups are few where files are many.
 One request per group, one tool call back, cached under
 blake3(`JUDGE_VERSION` ‖ canonical input), standing across version
 bumps (`PREVIOUS_VERSIONS`). The prompt carries the same summary as
-before — the group line, owner, parent's description, told words,
-sibling outcomes, the member listing to `LISTING_CAP` — plus, since
+before — the group line, parent's description, told words, the
+member listing to `LISTING_CAP` — plus, since
 `JUDGE_VERSION` v4 (`docs/kurji.md`'s profiles, seam 6, built
 2026-09-08), a `profile:` line per distinct thing an owning person has
 said about themselves and a `rhythm:` line, the group's own free mtime
@@ -443,7 +444,7 @@ is a told authored by the tree:**
 
 ```
 told: ToldId → { b3s | group, text?, date?, label?, person?,
-                 hand?: path, by, when }
+                 event?, shelf?, hand?: path, by, when }
 ```
 
 - **Told** stays the one dataset nobody can re-derive, sealed with
@@ -527,15 +528,16 @@ write-semantics table's non-tellable rows never reach this door at all,
 by construction, not by a refusal branch.
 
 `POST /resolve` (`docs/kurji.md`'s view contract) answers a view's
-meaning filters — `label`, `person`, `event`, `text` — from the index
-and `told` alone, scoped like `/search`, never a model call. Filters in
-one request AND together; an `any_of` group asks once per filter and
-unions the answers itself. Answers media ids (`Facts::media`), matching
-kurji's own `CursorQuery::ids` carve-out.
+meaning filters — `label`, `person`, `event`, `text`, `shelf` — from
+the index and `told` alone, scoped like `/search`, never a model call.
+Filters in one request AND together; an `any_of` group asks once per
+filter and unions the answers itself. Answers media ids (`Facts::media`),
+matching kurji's own `CursorQuery::ids` carve-out.
 
-**All four resolve from the told as well as the index, since
-2026-09-08.** `POST /correct` takes `label`, `person` and `event`
-structured, `DB::correct` writes each to its own `Told` field, and
+**All five resolve from the told as well as the index — `label`,
+`person`, `event` and `text` since 2026-09-08, `shelf` since
+2026-09-09.** `POST /correct` takes `label`, `person`, `event` and
+`shelf` structured, `DB::correct` writes each to its own `Told` field, and
 `person`/`event` union the told with the judgment's facets exactly as
 `label` does. Before that, `person` was honestly empty and `Told` had no
 `event` field at all — which meant a Person or Event drop-in into a view
@@ -764,7 +766,7 @@ facts:      BlobHash  → { kind, taken, labels, name, entry, media, size, clust
                           look_kind, phash, near, faces: [{n, cluster}] }
 judgments:  InputHash → { version, model, output (the tool call), tokens, when }
 told:       ToldId    → { b3s | group, text?, date?, label?, person?,
-                          hand?: path, by, when }
+                          event?, shelf?, hand?: path, by, when }
 profile:    NoteId    → { text, by, when }                (docs/kurji.md, "profiles")
 people:     PersonId  → { name, by, when, forgotten? }          (docs/faces.md)
 vectors:    per model: flat f16 file, mmap'd; (BlobHash, n) → offset
@@ -857,8 +859,9 @@ by `tests/it/lanli.rs`:
    `standing_hashes`); the root-leave guard retired
    (`leave_needs_a_person`, `LEAVE_ASKS_AT_DEPTH`/`SUBDIRS` deleted);
    the re-judgment rule and the nudge hold unchanged.
-   `render_labels`/`render_events` carry the description's own
-   `label`/`event` into the facet index instead of mapping verdicts.
+   `render_labels` carries the description's own `label`/`event` into
+   the facet index instead of mapping verdicts (one function's
+   `(labels, events)` pair, C7).
    Gate: `pass::a_system_shelf_covers_its_whole_subtree_with_nobody_
    asked` (a `shelf: system` at a machine's own root covers its
    subtree with no card, no guard) and

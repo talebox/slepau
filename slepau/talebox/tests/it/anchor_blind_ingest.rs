@@ -16,8 +16,8 @@
 //!
 //! The node is driven through [`crate::node`]; the real `dacru` binary is
 //! driven as a black box (its `--help` surface only). Cells that need it call
-//! [`dacru_bin`], which locates the built binary — run `cargo build -p dacru`
-//! first if a cell reports it missing.
+//! [`crate::dacru::dacru_bin`], which builds this run's own binary on demand
+//! when it is missing.
 
 #![allow(dead_code)]
 
@@ -109,41 +109,9 @@ fn tree_mkdir(b: &Node, cookie: &str, parent: &str, name: &str) -> (u16, Value) 
 
 // ── the dacru binary, as a black box ─────────────────────────────────────
 
-/// Locate the built `dacru` binary. It is a dev-dependency *library* of this
-/// crate (re-exec'd by the `ingest` suite), so its binary is not auto-built by
-/// `cargo test -p talebox` — `cargo build -p dacru` puts it beside the others.
-fn dacru_bin() -> PathBuf {
-	if let Some(p) = option_env!("CARGO_BIN_EXE_dacru") {
-		let pb = PathBuf::from(p);
-		if pb.exists() {
-			return pb;
-		}
-	}
-	// Walk up from the test binary, checking each ancestor for a real,
-	// executable `dacru` — as a sibling and under `target/{debug,release}`.
-	// `is_file` matters: the workspace root has a `dacru/` *source* directory
-	// that would otherwise be picked up and fail to exec.
-	let exe = std::env::current_exe().expect("current exe");
-	for a in exe.ancestors() {
-		for cand in [
-			a.join("dacru"),
-			a.join("target/debug/dacru"),
-			a.join("target/release/dacru"),
-		] {
-			if cand.is_file() {
-				return cand;
-			}
-		}
-	}
-	panic!(
-		"the `dacru` binary was not found next to the test binary — run \
-		 `cargo build -p dacru` and re-run this module"
-	);
-}
-
 /// Run a dacru subcommand to completion, combined output back.
 fn run_dacru(data: &Path, args: &[&str], stdin: Option<&str>) -> (bool, String) {
-	let mut cmd = Command::new(dacru_bin());
+	let mut cmd = Command::new(crate::dacru::dacru_bin());
 	cmd
 		.arg("--data")
 		.arg(data)
@@ -163,6 +131,27 @@ fn run_dacru(data: &Path, args: &[&str], stdin: Option<&str>) -> (bool, String) 
 	let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
 	text.push_str(&String::from_utf8_lossy(&out.stderr));
 	(out.status.success(), text)
+}
+
+/// The lookup must answer with the binary *this run* built. A scratch
+/// `CARGO_TARGET_DIR` is the only cheap way to tell the two apart: the
+/// default dir is shared by every run in the tree, so there is nothing to
+/// pin there. A lookup that climbs the ancestors instead of reading the
+/// run's own profile dir answers with the *main checkout's* binary here,
+/// and every cell in this module then reads green off another run's build.
+#[test]
+fn the_dacru_binary_comes_from_this_runs_target_dir() {
+	let Some(dir) = std::env::var_os("CARGO_TARGET_DIR") else {
+		return; // no scratch dir: this run's build dir is the only one
+	};
+	let target = std::fs::canonicalize(&dir).expect("CARGO_TARGET_DIR resolves");
+	let bin =
+		std::fs::canonicalize(crate::dacru::dacru_bin()).expect("the dacru binary exists");
+	assert!(
+		bin.starts_with(&target),
+		"the dacru this run drives must come from its own target dir \
+		 {target:?}, but the lookup answered {bin:?}"
+	);
 }
 
 /// The key-first invite `--family` reads: the box's root public key (32

@@ -1,21 +1,22 @@
 # dacru — the filesystem door
 
 > **Status: M0–M3 built** (the chunk PR, the mount with writes, clashes,
-> scratch, grace names, `.by-id/`, `ENOSPC`, and the media room — `media/`,
-> placeholders, fault-in on `open()`, `dacru pin`, upload births) **plus
-> §History, the anchor's verbs** (`ingest`, `takeout`, `rehearse`, `adopt`,
-> `trash`, `watch`, the `hosts/`/`tree/`/facet rooms — `docs/anchor.md`)
-> **and the house rule's refusals** (§Shape). **Updated 2026-09-16**
-> (`docs/notes.md`, v2): the note's machine header — `id:`, `parents:`,
-> `conflict_of:`, the `share:` lines, ordinary props — is a block at the
-> tail, set off by a blank line, so line 1 is the title and nothing else
-> and a copy of a note is that note wherever it lands (§The chunk room,
+> scratch, grace names, `.by-id/`, `ENOSPC`, and the kurji room — `media/`
+> then, `kurji/` since seam 4 — placeholders, fault-in on `open()`,
+> `dacru pin`, upload births) **plus §History, the anchor's verbs**
+> (`ingest`, `takeout`, `rehearse`, `adopt`, `trash`, `watch`, the
+> `hosts/`/`tree/`/facet rooms — `docs/anchor.md`) **and the house rule's
+> refusals** (§Shape) — swept 2026-09-26 at `c79826f0`. **Updated
+> 2026-09-16** (`docs/notes.md`, v2): the note's machine header — `id:`,
+> `parents:`, `conflict_of:`, the `share:` lines, ordinary props — is a block
+> at the tail, set off by a blank line, so line 1 is the title and nothing
+> else and a copy of a note is that note wherever it lands (§The chunk room,
 > §Names, §Layout, §Clashes). **Before that, 2026-09-08** (`docs/kurji.md`,
 > seam 4, first half): the mount contract is now four doors — `.by-id/`,
 > `hosts/`, `chunks/`, `kurji/` — the `tree/` door retired into the root
 > itself, and the facet rooms moved under `kurji/`
-> (§The mount contract). **Built since:** M4, the daemon, and seam
-> 4's second half (the `kurji/` views tier) landed 2026-09-07 —
+> (§The mount contract). **Built since:** M4, the daemon (2026-09-07),
+> and seam 4's second half (the `kurji/` views tier, 2026-09-08) —
 > `dacru/src/main.rs` dispatches `Cmd::Daemon` and `dacru/src/kurji.rs`
 > renders the views. **The facet room is retired, not owed:** its verbs
 > landed as kurji's view fence, rendered by `dacru/src/kurji.rs`, and its
@@ -26,7 +27,7 @@
 *A mount, not a screen.* This document records the design settled in the
 2026-08-28 brainstorm: what dacru is, the chunk room's complete mapping,
 the grace-name mechanism that makes editors safe, and the one small PR
-chunk owes it — plus, landed since, the history window that makes a
+chunk owed it — plus, landed since, the history window that makes a
 write to a mounted note something you can walk back (§History).
 
 The parent plans already pinned dacru's identity, and nothing here
@@ -91,7 +92,7 @@ Not a webview: the filesystem *is* the UI.
   `public` — signed by the device key `dacru login` enrolled, so no
   password is asked. Only when the door says no does the mount say
   anything: one line on its terminal, the root badge, and `dacru status`
-  telling the truth: "Signed out since 2 hours ago, 4 edits waiting.
+  telling the truth: "Signed out since 2h ago, 4 edits waiting.
   `dacru login anna` to reconnect." The mount serves the cache and
   queues edits throughout; a `dacru login` from another terminal is
   picked up by the running mount within seconds and the queue drains.
@@ -113,12 +114,13 @@ Not a webview: the filesystem *is* the UI.
 - **The ack is the journal.** `fsync` and the last close answer once
   the save is on disk, never sooner: in `chunks/` the mount's outbox
   (`data/outbox`, replayed at the next mount, before anything else); in
-  `tree/` the room's own journal. A save with nobody to carry it (the
-  wire half gone) is `EIO`, not a silent OK. A rewrite in `tree/` is one
-  journal line — the old entry's `rm` folded into the new `link` — so a
-  full queue refuses the whole of it and the old version stands. An
-  outbox line leaves only once the core's own journal holds the write —
-  no ack ever outruns the disk. (Robustness 2026-09-06 DACRU-3, DACRU-5.)
+  the tree room, mounted at the root, its own journal. A save with
+  nobody to carry it (the wire half gone) is `EIO`, not a silent OK. A
+  rewrite in the tree room is one journal line — the old entry's `rm`
+  folded into the new `link` — so a full queue refuses the whole of it
+  and the old version stands. An outbox line leaves only once the core's
+  own journal holds the write — no ack ever outruns the disk. (Robustness
+  2026-09-06 DACRU-3, DACRU-5.)
 - **The syncer owns the wire; a syscall never does.** fuser answers
   every syscall on one thread, so nothing on it may wait for a node.
   Every room answers from what it holds; what it doesn't hold (a listing
@@ -168,7 +170,7 @@ Not a webview: the filesystem *is* the UI.
   carrying no byte count: the house was never bytes of yours we declined
   to carry, and weighing a live mount means asking the node for every
   listing it has. The shout is not scoped to a `hosts/`-pointed target in
-  the end — a `tree/`-pointed window loses the same bytes.)
+  the end — a window into your own tree at the root loses the same bytes.)
 
 ### Watching from a second box
 
@@ -203,15 +205,16 @@ No server-side "VFS trait." The genres are real
 universal contract would flatten them. The standard surface is the one
 every client already eats: socket resources/views + resource pings,
 and the client core's verbs. Per slepau, dacru holds a **client-side
-`Room`** (`rooms/chunk.rs`, `rooms/kurji.rs`) that maps views to the
-six answers a filesystem needs:
+`Room`** — `dacru/src/room`'s trait, worn by `world.rs` for the notes and
+`kurji.rs` for the counter — which maps views to the six answers a
+filesystem needs:
 
 | question | syscall | chunk | kurji |
 |---|---|---|---|
 | stable id | inode | proquint `ChunkId` | proquint |
 | human name | filename | `ref` = `standardize(title)` | `name` on the record |
 | bytes | `read()` | `value` *is* the file | blob over HTTP, `size` known |
-| hierarchy | `readdir` | `parents` in the tail block | flat (facets are not folders) |
+| hierarchy | `readdir` | `parents` in the tail block | flat at the dock's top; facet rooms and views are folders under it |
 | timestamps | `stat` | `created`/`modified` | `taken` when it's dated, `created` otherwise |
 | write meaning | `write`+`close` | whole-value replace → journal | upload spool; replace, not patch |
 
@@ -310,7 +313,7 @@ walked in through.
   flat room's own naming; `Datetime` renders
   `2024_08_01_12_01_01.jpg` — extension always kept — off `taken`
   (falling back to `created`), with a **plain `_2`** on collision
-  (`with_id`'s suffix-before-extension shape, reused, not a proquint:
+  (`naming::suffixed`'s suffix-before-extension shape, reused, not a proquint:
   two different photos can genuinely share a timestamp). `by-date`
   groups into `YYYY_MM/` subdirectories; `by-person`/`group-by-<label>`
   need meaning data dacru has no door of its own for yet, so everything
@@ -414,7 +417,8 @@ walked in through.
   a view dir refuse (`EPERM`, one sentence logged); `mv` into or out of
   a view is the generic kurji-room rename refusal, extended with a
   line naming the fence as the door that will eventually take a
-  drop-in — not wired this wave, since the fence itself is seam 3.
+  drop-in — not wired in this room, though the fence itself is built
+  (`docs/kurji.md`, seam 3).
 
 Validated in-crate against a fake wire, the same shape M3's dock room
 already uses (`dacru/src/kurji.rs`'s views-tier tests) — a real kernel
@@ -654,7 +658,8 @@ The blob cache itself (content-addressed local store, fault-in,
 pinning under a quota) is **`client`'s to grow, not dacru's**: the app
 wants it for offline media too. Dacru wires `open()` to it. The counter's
 own view is `client::counter` — the gallery's `views/all/paged` walked
-flat over one socket, and `POST /kurji/media` for a birth. kurji serves
+flat over one socket, and the upload door for a birth
+(`client::media::post_file`, `conn::MEDIA_POST`). kurji serves
 no HTTP listing of its records, so the ask had to be a socket ask and
 therefore had to live in `client`; that is a missing client module, the
 twin of `client::facets`, and not a dacru-special door. The discipline
@@ -757,12 +762,12 @@ assuming it; carrying the op id would make a replay one entry end to end.
    between saves) against a real node; kill -9 mid-queue and remount.
 4. **M3 — the kurji room.** Blob cache in `client`, placeholders,
    fault-in on open, `dacru pin`, upload births. **Built 2026-09-07.**
-   Gate: in-crate, no kernel and no node — `dacru/src/kurji.rs`'s thirteen
-   (a flat listing with real sizes and dates, `mkdir` refused, a crawler
-   that moves no bytes, `open()` faulting in once, `EAGAIN` on a slow
-   fetch, `ENOSPC` with the pin holding, a pin outliving the room, the
-   clash rule, a birth spooled and drained, a refusal final and a dead
-   wire patient) plus `client/src/counter.rs`'s four.
+   Gate: in-crate, no kernel and no node — `dacru/src/kurji.rs`'s dock
+   tests (a flat listing with real sizes and dates, `mkdir` refused, a
+   crawler that moves no bytes, `open()` faulting in once, `EAGAIN` on a
+   slow fetch, `ENOSPC` with the pin holding, a pin outliving the room,
+   the clash rule, a birth spooled and drained, a refusal final and a
+   dead wire patient) plus `client/src/counter.rs`'s own.
 5. **M4 — daemon polish.** The systemd user unit
    (`dacru/pkg/dacru.service`: `Type=notify`, so the mount is only "started"
    once the kernel has it; a flap that gives up instead of restart-looping;

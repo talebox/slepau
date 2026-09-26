@@ -25,7 +25,7 @@ use std::{ffi::CString, os::unix::ffi::OsStrExt, path::Path};
 use client::conn::{self, Config};
 use serde::Deserialize;
 
-use crate::{clock, fmt, paths, session};
+use crate::{clock, fmt, session, session::renewed};
 
 /// The badge the mount puts on every note — how a path names its id
 const XATTR_ID: &str = "user.talebox.id";
@@ -75,7 +75,7 @@ pub fn run(data: &Path, what: Option<&Path>) -> i32 {
 		},
 	};
 	session::block_on(async move {
-		let (cfg, token) = match signed_in(data).await {
+		let (cfg, token) = match renewed(data).await {
 			Ok(v) => v,
 			Err(code) => return code,
 		};
@@ -103,7 +103,7 @@ pub fn run(data: &Path, what: Option<&Path>) -> i32 {
 /// `dacru history` with no path: the trash
 fn trash(data: &Path) -> i32 {
 	session::block_on(async move {
-		let (cfg, token) = match signed_in(data).await {
+		let (cfg, token) = match renewed(data).await {
 			Ok(v) => v,
 			Err(code) => return code,
 		};
@@ -148,7 +148,7 @@ pub fn restore(data: &Path, what: &Path, to: usize) -> i32 {
 		},
 	};
 	session::block_on(async move {
-		let (cfg, token) = match signed_in(data).await {
+		let (cfg, token) = match renewed(data).await {
 			Ok(v) => v,
 			Err(code) => return code,
 		};
@@ -328,39 +328,6 @@ pub(crate) fn trash_lines(rows: &[Step], now: u64) -> Vec<String> {
 fn steps_at(id: &str) -> String { format!("/chunk/history/{id}") }
 
 fn step_at(id: &str, n: usize) -> String { format!("/chunk/history/{id}/{n}") }
-
-/// The saved session and the door it belongs to, or the exit code after
-/// the one line that says why there isn't one.
-///
-/// The token is renewed here when it's near its end, so a verb typed
-/// after a long lunch doesn't fail on a session that ran out while
-/// nothing was watching it.
-/// The token to send with, renewed at the answering box when it is due —
-/// the session's home is the active family's leaf when one is booted, the
-/// legacy leaf otherwise, and the renewal writes back to the same place
-/// (`client::conn::keep_fresh_at`; the mount has its own long-running
-/// renewal, this is the one-shot verbs').
-async fn signed_in(data: &Path) -> Result<(Config, String), i32> {
-	if let Err(line) = session::require_token(data) {
-		eprintln!("{line}");
-		return Err(1);
-	}
-	let cfg = session::config(data, None);
-	match conn::keep_fresh_at(
-		&cfg,
-		&session::token_path(data),
-		&paths::device_key(data),
-		|user, why| log::warn!("Couldn't renew {user}'s session: {why}"),
-	)
-	.await
-	{
-		Some(token) => Ok((cfg, token)),
-		None => {
-			eprintln!("{}", fmt::sign_in_line());
-			Err(1)
-		},
-	}
-}
 
 /// One GET, with the node's own reason said out loud and turned into the
 /// exit code the verb answers with. `None` is the node's honest "not

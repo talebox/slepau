@@ -3056,11 +3056,13 @@ impl DB {
 	/// A record can sit in **several** places at once: the same bytes on
 	/// three machines is the play's own headline ("three machines'
 	/// `Downloads` are one box"), so this is a list per record and never a
-	/// scalar. Paths are the tree's own words —
-	/// `hosts/<machine>/<dirs…>/<name>`, the same keying
-	/// [`Filter::Machine`] and a folder reference already read — so a
-	/// renderer splits one string into the machine, the folders and the
-	/// leaf, and a record no tree names is simply absent (a loose cell).
+	/// scalar. Paths are the tree's own words with the machine told the
+	/// way a person knows it — `hosts/<label>/<dirs…>/<name>`, never the
+	/// device id the slot is keyed by ([`DB::named_path`]) — the same
+	/// keying [`Filter::Machine`] and a folder reference already read —
+	/// so a renderer splits one string into the machine, the folders and
+	/// the leaf, and a record no tree names is simply absent (a loose
+	/// cell).
 	///
 	/// **Page-priced, never box-priced.** The tree keeps the
 	/// `blob → entry` direction itself now ([`tree::Tree::entries_of`]), so
@@ -3145,7 +3147,7 @@ impl DB {
 				if path.split('/').any(|seg| seg == ".receipts") {
 					continue;
 				}
-				paths.push(path);
+				paths.push(self.named_path(&path));
 			}
 			paths.sort_by(|a, b| (a.split('/').count(), a).cmp(&(b.split('/').count(), b)));
 			paths.truncate(MAX_PLACES);
@@ -3154,12 +3156,45 @@ impl DB {
 		out
 	}
 
+	/// A tree path with the machine segment told the way a person knows
+	/// it: `hosts/<label>/…`, never the device id the slot is keyed by
+	/// (`docs/kurji.md`, "the hostname rides as the label"). Every other
+	/// segment is the tree's own word; a path outside `hosts/` — and a
+	/// machine with no label, the legacy shape — comes back verbatim.
+	fn named_path(&self, path: &str) -> String {
+		let Some(rest) = path.strip_prefix("hosts/") else {
+			return path.to_string();
+		};
+		let (slot, tail) = rest.split_once('/').unwrap_or((rest, ""));
+		let label = self
+			.tree
+			.hosts()
+			.and_then(|hosts| self.tree.lookup(hosts, slot))
+			.and_then(|root| self.tree.machine_label(root));
+		match label {
+			Some(label) if tail.is_empty() => format!("hosts/{label}"),
+			Some(label) => format!("hosts/{label}/{tail}"),
+			None => path.to_string(),
+		}
+	}
+
 	/// Walks `a/b/c` from the tree's root, one [`tree::Tree::lookup`] per
-	/// segment — `None` the moment a segment doesn't exist.
+	/// segment — `None` the moment a segment doesn't exist. The segment
+	/// right under `hosts/` is the one the tree keys by device id and a
+	/// person names by label (`docs/anchor.md`, "The machine is a key"):
+	/// a slot miss there reads as a label
+	/// ([`tree::Tree::machine_by_label`]), so `hosts/laptop/…` finds the
+	/// machine keyed `hosts/babab_dabab`.
 	fn resolve_tree_path(&self, path: &str) -> Option<tree::EntryId> {
 		let mut cur = tree::Tree::root();
+		let mut under_hosts = false;
 		for seg in path.split('/').filter(|s| !s.is_empty()) {
-			cur = self.tree.lookup(cur, seg)?;
+			cur = match self.tree.lookup(cur, seg) {
+				Some(id) => id,
+				None if under_hosts => self.tree.machine_by_label(seg)?,
+				None => return None,
+			};
+			under_hosts = Some(cur) == self.tree.hosts();
 		}
 		Some(cur)
 	}
@@ -3719,7 +3754,7 @@ mod tests {
 	use crate::db::{
 		Arrival,
 		meta::FileMeta,
-		tree::{EntryKind, Stat},
+		tree::{EntryKind, MachineSpec, Stat},
 	};
 
 	fn test_db() -> DB { DB::default() }
@@ -6526,6 +6561,115 @@ mod tests {
 			)
 			.unwrap();
 		assert!(ids.is_empty());
+	}
+
+	/// **The machine is key not hostname** (`docs/anchor.md`, rule 2): the
+	/// slot is the device id and every user-facing path names the machine
+	/// by its **label** — so a `Filter::Machine("laptop")` and a
+	/// `hosts/laptop/…` folder resolve through the label to the keyed
+	/// tree, with no `hosts/laptop` slot ever existing.
+	#[test]
+	fn a_machine_filter_and_folder_resolve_a_label_to_the_keyed_tree() {
+		let mut db = test_db();
+		let kept = db.add(media(1, None, None), "john".into()).rlock().id;
+		let laptop;
+		{
+			let b3 = db.get(kept).unwrap().rlock().meta.b3().unwrap();
+			let tree = db.tree_mut();
+			laptop = tree
+				.note_machine(
+					None,
+					MachineSpec::new("babab_dabab", "aabb", "laptop", "john", 7),
+					None,
+				)
+				.unwrap();
+			let dir = tree.ensure_dir(laptop, "research", "john").unwrap();
+			tree
+				.upsert(
+					dir,
+					"paper.pdf",
+					Stat {
+						kind: EntryKind::File,
+						blob: Some(b3),
+						size: 1,
+						mtime: 1,
+					},
+					"john",
+				)
+				.unwrap();
+		}
+		assert_eq!(db.tree().machine_of("babab_dabab"), Some(laptop));
+		assert!(
+			db.tree()
+				.lookup(db.tree().hosts().unwrap(), "laptop")
+				.is_none(),
+			"the label is never a slot"
+		);
+		let ids = db
+			.resolve_membership(
+				"john",
+				&Membership {
+					all_of: vec![Filter::Machine("laptop".into())],
+					..Default::default()
+				},
+				&no_ask(),
+			)
+			.unwrap();
+		assert_eq!(ids, [kept].into(), "the label names the keyed tree");
+		let ids = db
+			.resolve_membership(
+				"john",
+				&Membership {
+					folders: vec!["hosts/laptop/research".into()],
+					..Default::default()
+				},
+				&no_ask(),
+			)
+			.unwrap();
+		assert_eq!(ids, [kept].into(), "a folder under it walks the same way");
+	}
+
+	/// **A place is told the way a person knows the machine**: its nice
+	/// name, never the device id the slot is keyed by (`docs/kurji.md`,
+	/// "the hostname rides as the label"). A tree with no label keeps its
+	/// slot name — the legacy shape, unchanged.
+	#[test]
+	fn a_place_names_the_machine_by_its_label() {
+		let mut db = test_db();
+		let kept = db.add(media(1, None, None), "john".into()).rlock().id;
+		{
+			let b3 = db.get(kept).unwrap().rlock().meta.b3().unwrap();
+			let file = Stat {
+				kind: EntryKind::File,
+				blob: Some(b3),
+				size: 1,
+				mtime: 1,
+			};
+			let tree = db.tree_mut();
+			let laptop = tree
+				.note_machine(
+					None,
+					MachineSpec::new("babab_dabab", "aabb", "laptop", "john", 7),
+					None,
+				)
+				.unwrap();
+			let dir = tree.ensure_dir(laptop, "research", "john").unwrap();
+			tree.upsert(dir, "paper.pdf", file, "john").unwrap();
+			// A pre-keying tree: no label, so the slot is the name
+			let old = tree
+				.ensure_path(tree::Tree::root(), ["hosts", "oldpc", "notes"], "john")
+				.unwrap();
+			tree.upsert(old, "paper.pdf", file, "john").unwrap();
+		}
+		let places = db.places_of("john", &[kept]);
+		assert_eq!(
+			places[&kept],
+			[
+				"hosts/laptop/research/paper.pdf",
+				"hosts/oldpc/notes/paper.pdf"
+			],
+			"the label, and the slot name where there is no label"
+		);
 	}
 
 	/// **Item 4: eight kinds, not five.** Text, archive and code used to

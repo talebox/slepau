@@ -87,10 +87,31 @@ that needs the word "tier" is wrong.
 | `mv`/rename | delete one key, insert one — **O(1) even for a directory of 100k files**; children point at the parent's id, which didn't change |
 | dedup check | one `by_hash` point lookup, re-checked under the write lock: one blob, one record; identical bytes join that record as an owner, and a blob's bytes go only with its last record (MEDIA-1, 2026-09-07) |
 
-**Two roots:** `hosts/<host>/…`, provenance trees mirroring each ingested
-machine's real paths (machine-written, read-only, the unjudged backup), and
-**`tree/`**, the canonical tree — human-owned, writable, its entries
-referencing the same blobs (hardlink semantics, content stored once).
+**Two roots:** `hosts/<device id>/…`, provenance trees mirroring each
+ingested machine's real paths (machine-written, read-only, the unjudged
+backup), and **`tree/`**, the canonical tree — human-owned, writable, its
+entries referencing the same blobs (hardlink semantics, content stored
+once).
+
+**The machine is a key, not a hostname.** dacru mints one Ed25519 device key
+per install (its per-user data dir, `0600`, beside the session keys) and
+presents it on every ingest; the machine id is a proquint of the public half
+(`client::secret::device_id`). The tree slot is that id and nothing else —
+**the hostname is the label**, display metadata on the machine root entry
+beside its owner (the account that first ingested it) and its `adoptions` —
+so a hostname change relabels and never mints a second tree. Only the owning
+account may extend or adopt a tree, and `hosts/` lists *your* machines (the
+read doors scope to the asker); a super-only box-wide view is named, not
+built. Same key → normal updates in place: blob, size, mtime, provenance.
+An unknown key meeting a taken label refuses with both roads —
+`dacru ingest --adopt <name>` (the owner's explicit yes: it moves the key to
+this install, revokes the old one, and journals `{at, by, from_id,
+from_key}` on the entry, so a mistaken adopt is visible and re-adoptable) or
+`--as <new name>` (a new tree; nothing auto-suffixes). A pre-keying tree
+(`hosts/<hostname>`, no key) is claimed by its owner's first keyed ingest —
+the slot moves to the id, the claim journaled — and refused to everyone
+else. **Still owed, named:** an ingest never removes rows, so tombstones are
+not built; rewind (prior pointers per entry) is slice 2 (`docs/dacru.md`).
 
 **GC** is mark-and-sweep from both roots plus receipts plus the registry,
 never automatic on unlink: `db::def::orphan_sweep` runs with the boot sweeps,
@@ -156,7 +177,7 @@ AI:
    land, idempotent by content address; a file bigger than one request crosses
    in bounded slices keeping a stable name, and resume is ask-by-sending (a
    slice at the wrong offset gets 409 with where to pick up).
-5. **Journal the tree entries** under `hosts/<host>/…`, in batches.
+5. **Journal the tree entries** under `hosts/<device id>/…`, in batches.
 6. **Write the receipt** — whole (tmp + fsync + rename), every path field
    escaped (`\\`, `\t`, `\n`) so a filename cannot forge a line in the file
    `dacru adopt` and progra both parse; readers unescape
@@ -173,7 +194,8 @@ runs are incremental by the have-protocol.
 Four roots: the **counter** (the gallery's paged view as files, placeholders
 faulting in on `open()`, births through the upload door, `dacru pin` to fetch
 ahead); **`hosts/`** (read-only, fault-in through the client blob cache —
-*your old laptop, grep-able from your new one*); **the tree at the root
+*your old laptop, grep-able from your new one*, each machine under its nice
+name); **the tree at the root
 itself** (writable: `mv`, `mkdir`, `rename` journal tree ops, dropping a file
 is a birth; `ENOSPC` and the placeholder rules inherited verbatim); **facet
 views** (`kurji/by-date/`, `kurji/by-kind/`) — derived, read-only, regenerable

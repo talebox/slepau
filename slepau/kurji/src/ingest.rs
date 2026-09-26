@@ -16,21 +16,62 @@
 //!   name, so a kill is answered by sending again — a slice at the wrong
 //!   offset is told where to pick up (409). Same land, same records,
 //!   same idempotence.
-//! - `POST /ingest/tree` — the journal: entries under `hosts/<host>/…`,
+//! - `POST /ingest/tree` — the journal: entries under a machine root,
 //!   provenance not a referential-integrity gate, upserted in place. The
 //!   `.receipts` leg is also where a run's receipt lands, and with it the
 //!   run's rich end ([`DB::note_run_receipt`]).
+//! - `GET /machines` and `POST /machines/rename` ([`machines`],
+//!   [`machine_rename`]) — the asker's own machines (id, nice name, last
+//!   seen: `dacru machines`) and the relabel that moves nothing.
 //! - `POST /ingest/end` — the run's end, said in one empty request
 //!   ([`end`]): a lease's cheap accelerator, never its truth.
 //!
-//! All five are logged-in-user doors — dacru speaks them with its owner's
-//! token, like any client.
+//! All of them are logged-in-user doors — dacru speaks them with its
+//! owner's token, like any client.
+//!
+//! **The machine is a key, not a hostname** (`docs/anchor.md`, "The
+//! spine"; `docs/kurji.md`, "The mount contract"). dacru mints one device
+//! key per install and presents it on every keyed ingest: the machine id
+//! is a proquint of the public half ([`client::secret::device_id`]), the
+//! tree slot is that id (`hosts/<device id>`), and the hostname rides as
+//! the **label** on the machine root entry — display metadata, never a
+//! path, so a hostname change relabels and never mints a second tree.
+//!
+//! The wire is frozen: the `POST /ingest/tree` body gains optional
+//! `adopt`, `device`, `key` and `proof`. The last three are all-or-nothing
+//! (`device_id(key) == device` and a signature over
+//! `machine_proof_body(device, run)`, where `run` is the call's `X-Batch`
+//! — the one spelling both ends sign and check); a call that presents none
+//! of them is the pre-keying road below. `adopt` is the owner's explicit
+//! yes, and nothing on the wire spells `--as`: that flag just presents a
+//! different `host`.
+//!
+//! The account that first ingested a tree owns it
+//! ([`crate::db::tree::Entry`]'s `provenance`), and only it may extend or
+//! adopt it — `hosts/` lists *your* machines.
+//! A second key meeting a taken label is refused with both roads:
+//! `dacru ingest --adopt <name>` (the owner's yes: it moves the key to this
+//! install, the old install's next ingest is refused by the journaled
+//! [`Adoption`], which records `{at, by, from_id, from_key}` on the entry
+//! and makes a mistaken adopt visible and re-adoptable) or `--as <new
+//! name>` (a new tree; nothing auto-suffixes). A pre-keying tree
+//! (`hosts/<hostname>`, no key) is claimed by its owner's first keyed
+//! ingest — the slot moves to the id, the claim journaled — and refused to
+//! everyone else.
+//!
+//! **Still owed, named:** an ingest never removes rows, so tombstones are
+//! not built — a machine tree and its entries only ever move or update;
+//! rewind (prior pointers per entry) is slice 2 (`docs/dacru.md`).
 
 use auth::UserClaims;
 use axum::{
 	Extension, Json,
 	body::Body,
 	extract::{Multipart, Path, Query, State},
+};
+use client::{
+	batch::machine_proof_body,
+	secret::{device_id, verify},
 };
 use common::{
 	client_ip::ClientIp,
@@ -48,7 +89,7 @@ use crate::{
 	db::{
 		DB, Media, MediaId, blobs as store,
 		meta::{BlobHash, FileMeta},
-		tree::{EntryId, EntryKind, Stat, Tree},
+		tree::{Adoption, EntryId, EntryKind, MachineSpec, Stat, Tree},
 	},
 	ends::{logged_in, sanitize_filename},
 };
@@ -1207,8 +1248,22 @@ pub struct TreeIn {
 	host: String,
 	root: String,
 	entries: Vec<TreeEntryIn>,
+	/// The label to adopt — the owner's explicit yes to taking over the
+	/// tree filed under that name.
+	#[serde(default)]
+	adopt: Option<String>,
+	/// The device identity, all three or none: the machine id (the proquint
+	/// of the public half), the public key hex, and a signature over
+	/// `dacru-machine-v1\n{device}\n{run}` — `run` being the call's
+	/// `X-Batch`.
+	#[serde(default)]
+	device: Option<String>,
+	#[serde(default)]
+	key: Option<String>,
+	#[serde(default)]
+	proof: Option<String>,
 }
-#[derive(Serialize)]
+#[derive(Serialize, Debug)]
 pub struct TreeOut {
 	created: usize,
 	updated: usize,
@@ -1253,9 +1308,251 @@ fn components(path: &str) -> Result<Vec<&str>, (StatusCode, String)> {
 	Ok(comps)
 }
 
-/// The journal: entries land under `hosts/<host>/<root>/…`, implicit dirs
-/// created on the way, existing entries updated in place (the inode keeps
-/// its id; receipts are the history).
+/// The label check — `host` on the ingest door, `to` on the rename door: a
+/// machine's nice name is display metadata, never a path. Trimmed,
+/// non-empty, no separator, no `.`/`..`, no NUL — the same rule the tree's
+/// own names obey, said here so the refusal is a sentence at the door.
+fn machine_name(raw: &str) -> Result<&str, (StatusCode, String)> {
+	let name = raw.trim();
+	if name.is_empty()
+		|| name.contains('/')
+		|| name == "."
+		|| name == ".."
+		|| name.contains('\0')
+	{
+		return Err((
+			StatusCode::BAD_REQUEST,
+			"Tell me which machine this is — a hostname, no slashes.".into(),
+		));
+	}
+	Ok(name)
+}
+
+/// The device identity a keyed ingest presents: `(device, key)`, or `None`
+/// on the pre-keying road (no identity fields at all). The proof is checked
+/// here and never rides on: `device_id(key) == device` and a signature over
+/// [`machine_proof_body`], the one spelling both ends sign and check.
+fn resolve_identity(
+	body: &TreeIn,
+	run: &str,
+) -> Result<Option<(String, String)>, (StatusCode, String)> {
+	let (device, key, proof) = match (
+		body.device.as_deref(),
+		body.key.as_deref(),
+		body.proof.as_deref(),
+	) {
+		(None, None, None) => return Ok(None),
+		(Some(device), Some(key), Some(proof)) => (device.trim(), key.trim(), proof.trim()),
+		_ => {
+			return Err((
+				StatusCode::BAD_REQUEST,
+				"A device key rides whole — send `device`, `key` and `proof` together, or none \
+				 of them."
+					.into(),
+			));
+		},
+	};
+	if run.is_empty() {
+		return Err((
+			StatusCode::BAD_REQUEST,
+			"A keyed call names the run its proof is over — send the `X-Batch` it signs."
+				.into(),
+		));
+	}
+	if device_id(key).as_deref() != Some(device)
+		|| !verify(key, machine_proof_body(device, run).as_bytes(), proof)
+	{
+		return Err((
+			StatusCode::UNAUTHORIZED,
+			"That device key doesn't prove this call — send it again.".into(),
+		));
+	}
+	Ok(Some((device.to_string(), key.to_string())))
+}
+
+/// **Which machine root this call journals under** — the door's decision
+/// table (`docs/kurji.md`, "The ingest door is where a machine becomes a
+/// tree"), frozen. `Ok(Some(id))` is a keyed call's machine root,
+/// `Ok(None)` is the pre-keying road (the label's own `hosts/<host>`, the
+/// migration lane old installs keep), and `Err` is the refusal — status
+/// and sentence — answered after the flush like any other.
+fn machine_root(
+	tree: &mut Tree,
+	identity: Option<(&str, &str)>,
+	adopt: Option<&str>,
+	label: &str,
+	user: &str,
+	now: u64,
+) -> Result<Option<EntryId>, (StatusCode, String)> {
+	let Some((device, key)) = identity else {
+		// The pre-keying road: an old install keeps filing its own legacy
+		// tree, and nothing keyed may be walked into by name.
+		let existing = tree
+			.machine_by_label(label)
+			.or_else(|| tree.machine_of(label));
+		if let Some(id) = existing {
+			let keyed = tree.stat(id).is_some_and(|e| !e.machine.is_empty());
+			if keyed {
+				return Err((
+					StatusCode::CONFLICT,
+					format!(
+						"`{label}` is keyed now. Update dacru on this machine and it'll present \
+						 its key."
+					),
+				));
+			}
+			if tree.stat(id).is_some_and(|e| e.provenance != user) {
+				return Err((
+					StatusCode::FORBIDDEN,
+					format!(
+						"`{label}` is another account's machine here — only its owner can file \
+						 into it."
+					),
+				));
+			}
+		}
+		return Ok(None);
+	};
+	if let Some(id) = tree
+		.machine_of(device)
+		.filter(|id| tree.stat(*id).is_some_and(|e| e.machine == key))
+	{
+		// Rule 4: the same key updates in place — label, and seen below.
+		if tree.stat(id).is_some_and(|e| e.provenance != user) {
+			return Err((
+				StatusCode::FORBIDDEN,
+				"That machine belongs to another account here.".into(),
+			));
+		}
+		if adopt.is_some_and(|name| tree.machine_label(id).as_deref() != Some(name)) {
+			return Err((
+				StatusCode::CONFLICT,
+				"That machine is already yours — `--adopt` is for taking one over.".into(),
+			));
+		}
+		tree.touch_machine(id, label, now);
+		return Ok(Some(id));
+	}
+	// An unknown key: adopt, collide, claim a legacy tree, or be born.
+	match adopt {
+		Some(name) => {
+			let Some(existing) = tree.machine_by_label(name) else {
+				return Err((
+					StatusCode::NOT_FOUND,
+					format!("No machine called `{name}` here — nothing to adopt."),
+				));
+			};
+			if tree.stat(existing).is_some_and(|e| e.provenance != user) {
+				return Err((
+					StatusCode::FORBIDDEN,
+					format!("`{name}` is another account's machine — only its owner can adopt it."),
+				));
+			}
+			if let Some(own) = tree.machine_of(device).filter(|own| *own != existing) {
+				let own_label = tree.machine_label(own).unwrap_or_default();
+				return Err((
+					StatusCode::CONFLICT,
+					format!(
+						"This install already owns `{own_label}` — one key, one tree. `--as \
+						 {label}` files a second one."
+					),
+				));
+			}
+			// The owner's yes: one O(1) move, the claim journaled on the
+			// entry. A legacy tree is a claim (`from_key` empty); anything
+			// else is the rule-6 adoption that revokes the old key.
+			let from_id = tree
+				.slot_of(existing)
+				.map(|(_, name)| name.to_string())
+				.unwrap_or_default();
+			let from_key = tree
+				.stat(existing)
+				.map(|e| e.machine.clone())
+				.unwrap_or_default();
+			let adoption = Adoption {
+				at: now,
+				by: user.into(),
+				from_id,
+				from_key,
+			};
+			tree
+				.note_machine(
+					Some(existing),
+					MachineSpec::new(device, key, label, user, now),
+					Some(adoption),
+				)
+				.map(Some)
+				.map_err(|e| (StatusCode::CONFLICT, e))
+		},
+		None => {
+			if let Some(existing) = tree.machine_by_label(label) {
+				if tree.stat(existing).is_some_and(|e| e.provenance != user) {
+					return Err((
+						StatusCode::FORBIDDEN,
+						format!(
+							"`{label}` is another machine's name here. File yours as a new one: \
+							 `dacru ingest --as {label}-2`."
+						),
+					));
+				}
+				if tree.stat(existing).is_some_and(|e| {
+					e.adoptions
+						.iter()
+						.any(|a| a.from_key == key || a.from_id == device)
+				}) {
+					return Err((
+						StatusCode::CONFLICT,
+						format!(
+							"`{label}` was adopted by another install — this tree was adopted away from \
+							 this key. If this is that machine, run `dacru ingest --adopt {label}` here; \
+							 otherwise file it as a new machine: `--as {label}-2`."
+						),
+					));
+				}
+				if tree.stat(existing).is_some_and(|e| e.machine.is_empty()) {
+					// Rule 8: the owner's first keyed ingest claims the legacy
+					// tree — the same move, `from_key` empty.
+					let from_id = tree
+						.slot_of(existing)
+						.map(|(_, name)| name.to_string())
+						.unwrap_or_default();
+					let adoption = Adoption {
+						at: now,
+						by: user.into(),
+						from_id,
+						from_key: String::new(),
+					};
+					return tree
+						.note_machine(
+							Some(existing),
+							MachineSpec::new(device, key, label, user, now),
+							Some(adoption),
+						)
+						.map(Some)
+						.map_err(|e| (StatusCode::CONFLICT, e));
+				}
+				return Err((
+					StatusCode::CONFLICT,
+					format!(
+						"`{label}` belongs to another install. Is this that machine, reinstalled? \
+						 `dacru ingest --adopt {label}`. Otherwise file it as a new machine: \
+						 `--as {label}-2`."
+					),
+				));
+			}
+			tree
+				.note_machine(None, MachineSpec::new(device, key, label, user, now), None)
+				.map(Some)
+				.map_err(|e| (StatusCode::CONFLICT, e))
+		},
+	}
+}
+
+/// The journal: entries land under a machine root — `hosts/<device id>`
+/// for a keyed ingest, `hosts/<host>` on the pre-keying road — implicit
+/// dirs created on the way, existing entries updated in place (the inode
+/// keeps its id; receipts are the history). Which root that is, and whether
+/// this call may write there at all, is [`machine_root`]'s decision table.
 pub async fn tree(
 	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
@@ -1272,15 +1569,24 @@ pub async fn tree(
 		));
 	}
 	note_run(&db, &headers, &user_claims.user);
-	let host = body.host.trim();
-	if host.is_empty() || host.contains('/') {
+	let host = machine_name(&body.host)?;
+	let adopt = match body.adopt.as_deref().map(str::trim) {
+		Some(name) if !name.is_empty() => Some(machine_name(name)?),
+		_ => None,
+	};
+	if adopt.is_some() && body.device.is_none() {
 		return Err((
 			StatusCode::BAD_REQUEST,
-			"Tell me which machine this is — a hostname, no slashes.".into(),
+			"`--adopt` is the owner's yes to a keyed ingest — send the device key with it."
+				.into(),
 		));
 	}
+	// Identity first, before anything is written: a 400/401 here leaves the
+	// tree exactly as it was.
+	let identity = resolve_identity(&body, &crate::db::Arrival::batch_of(&headers))?;
 	let root_comps = components(&body.root)?;
 	let is_receipts = root_comps.first() == Some(&".receipts");
+	let now = get_secs();
 
 	let (mut created, mut updated) = (0, 0);
 	let mut refused: Option<(StatusCode, String)> = None;
@@ -1295,11 +1601,37 @@ pub async fn tree(
 		let user = user_claims.user.as_str();
 		'journal: {
 			let tree = db.tree_mut();
-			let base = match tree.ensure_path(
-				Tree::root(),
-				["hosts", host].into_iter().chain(root_comps),
+			// The machine root this call journals under — fresh, updated,
+			// claimed or adopted, or the label's own legacy slot on the
+			// pre-keying road. A refusal is the decision table's answer,
+			// flushed below like any other.
+			let machine = match machine_root(
+				tree,
+				identity
+					.as_ref()
+					.map(|(device, key)| (device.as_str(), key.as_str())),
+				adopt,
+				host,
 				user,
+				now,
 			) {
+				Ok(machine) => machine,
+				Err(e) => {
+					refused = Some(e);
+					break 'journal;
+				},
+			};
+			let from = match machine {
+				Some(id) => id,
+				None => match tree.ensure_path(Tree::root(), ["hosts", host], user) {
+					Ok(v) => v,
+					Err(e) => {
+						refused = Some((StatusCode::BAD_REQUEST, e));
+						break 'journal;
+					},
+				},
+			};
+			let base = match tree.ensure_path(from, root_comps.iter().copied(), user) {
 				Ok(v) => v,
 				Err(e) => {
 					refused = Some((StatusCode::BAD_REQUEST, e));
@@ -1474,6 +1806,120 @@ pub async fn tree(
 	Ok(Json(TreeOut { created, updated }))
 }
 
+#[derive(Serialize, Debug)]
+pub struct MachineOut {
+	id: String,
+	name: String,
+	seen: u64,
+}
+#[derive(Serialize, Debug)]
+pub struct MachinesOut {
+	machines: Vec<MachineOut>,
+}
+
+/// `GET /machines` — the asker's own machines: the slot (a device id, or a
+/// legacy tree's hostname), the nice name and when this box last heard from
+/// it. Another account's machines are not here at all — `hosts/` lists
+/// *your* machines (`docs/kurji.md`; a super's box-wide view is named, not
+/// built). Ordered by name then id, the shape `dacru machines` renders;
+/// `name` falls back to the slot when a tree has no label (legacy).
+#[allow(
+	clippy::unused_async,
+	reason = "every door here is an axum handler, async by the framework's shape"
+)]
+pub async fn machines(
+	State(db): State<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<Json<MachinesOut>, (StatusCode, String)> {
+	logged_in(&user_claims, "list your machines")?;
+	let mut machines = Vec::new();
+	{
+		let db = db.rlock();
+		let tree = db.tree();
+		if let Some(hosts) = tree.hosts() {
+			for (slot, entry) in tree.readdir(hosts) {
+				if entry.provenance == user_claims.user && entry.kind == EntryKind::Dir {
+					machines.push(MachineOut {
+						id: slot.to_string(),
+						name: tree
+							.machine_label(entry.id)
+							.unwrap_or_else(|| slot.to_string()),
+						seen: entry.seen,
+					});
+				}
+			}
+		}
+	}
+	machines.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+	Ok(Json(MachinesOut { machines }))
+}
+
+#[derive(Deserialize)]
+pub struct RenameIn {
+	name: String,
+	to: String,
+}
+#[derive(Serialize, Debug)]
+pub struct RenameOut {
+	id: String,
+	name: String,
+}
+
+/// `POST /machines/rename` — relabel a machine root, and nothing else: the
+/// entry stays keyed by its id, the slot and every entry below it stay put
+/// (a label is display metadata, never a path). The asker's own machine
+/// only — another account's machine is invisible here, so a name that isn't
+/// yours answers 404, never 403. A `to` any machine already wears is 409.
+pub async fn machine_rename(
+	State(db): State<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+	ip: ClientIp,
+	Json(body): Json<RenameIn>,
+) -> Result<Json<RenameOut>, (StatusCode, String)> {
+	logged_in(&user_claims, "name your machines")?;
+	let from = machine_name(&body.name)?;
+	let to = machine_name(&body.to)?;
+	let user = user_claims.user.as_str();
+	let (slot, name) = {
+		let mut db = db.wlock();
+		let tree = db.tree_mut();
+		let missing = || {
+			(
+				StatusCode::NOT_FOUND,
+				format!("No machine called `{from}` here — nothing to rename."),
+			)
+		};
+		let Some(hosts) = tree.hosts() else {
+			return Err(missing());
+		};
+		// The asker's own machine only: an invisible one is a 404, never the
+		// 403 that would admit it exists. Labels match, and a legacy tree
+		// answers to its slot too.
+		let found = tree.readdir(hosts).find_map(|(slot, entry)| {
+			(entry.provenance == user
+				&& (entry.label == from || (entry.machine.is_empty() && slot == from)))
+				.then_some((entry.id, slot.to_string()))
+		});
+		let Some((id, slot)) = found else {
+			return Err(missing());
+		};
+		if to != from && tree.machine_by_label(to).is_some() {
+			return Err((
+				StatusCode::CONFLICT,
+				format!("`{to}` is already a machine here — pick another name."),
+			));
+		}
+		// A relabel, not a journal: `seen` stays where it was.
+		let seen = tree.stat(id).map(|e| e.seen).unwrap_or_default();
+		tree.touch_machine(id, to, seen);
+		db.flush_tree(user);
+		(slot, to.to_string())
+	};
+	crate::serve::conf().notify_saved();
+	log_actor_id("media_machine_rename", ip.0, user, 1);
+	Ok(Json(RenameOut { id: slot, name }))
+}
+
 #[cfg(test)]
 mod tests {
 	use std::{
@@ -1634,6 +2080,73 @@ mod tests {
 		.await
 		.map(|Json(v)| v)
 		.expect("the journal should be accepted")
+	}
+
+	/// A minted device key — the machine tests' identity.
+	fn device_key() -> client::secret::DeviceKey { client::secret::DeviceKey::mint() }
+
+	/// One `tree` call with whatever run and body a test hands it — the
+	/// refusal cells' shape, where a refusal is the answer.
+	async fn post_tree_run(
+		db: &LockedAtomic<DB>,
+		as_user: &str,
+		run: &str,
+		body: Value,
+	) -> Result<TreeOut, (StatusCode, String)> {
+		let mut headers = axum::http::HeaderMap::new();
+		if !run.is_empty() {
+			headers.insert("x-batch", run.parse().unwrap());
+		}
+		tree(
+			State(db.clone()),
+			Extension(user(as_user)),
+			State(resource_tx()),
+			test_ip(),
+			headers,
+			Json(serde_json::from_value(body).unwrap()),
+		)
+		.await
+		.map(|Json(v)| v)
+	}
+
+	/// A keyed `tree` call, the client's shape: the device id, the public
+	/// key and a proof over `dacru-machine-v1\n{device}\n{run}`, the run
+	/// riding the `X-Batch` header the proof signs.
+	async fn post_machine(
+		db: &LockedAtomic<DB>,
+		as_user: &str,
+		key: &client::secret::DeviceKey,
+		host: &str,
+		adopt: Option<&str>,
+		entries: Value,
+	) -> Result<TreeOut, (StatusCode, String)> {
+		let run = "machine-run-1";
+		let device = key.id();
+		let mut body = json!({
+			"host": host,
+			"root": "/home/ann",
+			"entries": entries,
+			"device": device,
+			"key": key.public(),
+			"proof": key.sign(client::batch::machine_proof_body(&device, run).as_bytes()),
+		});
+		if let Some(adopt) = adopt {
+			body["adopt"] = json!(adopt);
+		}
+		post_tree_run(db, as_user, run, body).await
+	}
+
+	/// The machine root a device id slots into, through the same db handle
+	/// the door wrote.
+	fn machine_root(db: &LockedAtomic<DB>, id: &str) -> Option<EntryId> {
+		db.rlock().tree().machine_of(id)
+	}
+
+	/// Where `post_machine`'s entries land: the machine root plus the
+	/// request's own `root` (`/home/ann`).
+	fn machine_home(tree: &Tree, root: EntryId) -> EntryId {
+		let home = tree.lookup(root, "home").expect("home/");
+		tree.lookup(home, "ann").expect("home/ann")
 	}
 
 	/// One ask at the sliced door, the client's shape: raw bytes at an
@@ -2074,6 +2587,10 @@ mod tests {
 				host: "laptop".into(),
 				root: "/".into(),
 				entries: vec![],
+				adopt: None,
+				device: None,
+				key: None,
+				proof: None,
 			}),
 		)
 		.await
@@ -3295,6 +3812,613 @@ mod tests {
 			db.rlock().tasks_len(),
 			4,
 			"exactly this record's own policy versions, nothing else"
+		);
+	}
+
+	// ── the machine identity: `hosts/` keyed by device id ─────────────────
+
+	/// The device key rides whole and proves the run it signs: a bad proof,
+	/// a proof over another run, or a device that isn't the key's id is a
+	/// 401, and any one identity field alone is a 400. Nothing is minted.
+	#[tokio::test]
+	async fn a_keyed_call_rides_whole_and_proves_its_run() {
+		let db = new_db();
+		let key = device_key();
+		let run = "machine-run-1";
+		let device = key.id();
+		let entries = json!([{"path": "a.txt", "kind": "file", "size": 1, "mtime": 1}]);
+		let body = |proof: String, device: String| {
+			json!({
+				"host": "laptop",
+				"root": "/home/ann",
+				"entries": entries,
+				"device": device,
+				"key": key.public(),
+				"proof": proof,
+			})
+		};
+
+		let junk = body("00".repeat(64), device.clone());
+		let (status, _) = post_tree_run(&db, "alice", run, junk).await.unwrap_err();
+		assert_eq!(status, StatusCode::UNAUTHORIZED, "a proof that isn't one");
+
+		// A proof over another run never replays onto this one's journal
+		let elsewhere =
+			key.sign(client::batch::machine_proof_body(&device, "another-run").as_bytes());
+		let (status, _) = post_tree_run(&db, "alice", run, body(elsewhere, device.clone()))
+			.await
+			.unwrap_err();
+		assert_eq!(status, StatusCode::UNAUTHORIZED, "another run's proof");
+
+		// The id and the key disagree: no proof can paper over that
+		let proof = key.sign(client::batch::machine_proof_body(&device, run).as_bytes());
+		let (status, _) =
+			post_tree_run(&db, "alice", run, body(proof.clone(), "zuzuz_zuzuz".into()))
+				.await
+				.unwrap_err();
+		assert_eq!(
+			status,
+			StatusCode::UNAUTHORIZED,
+			"device is not the key's id"
+		);
+
+		// Any one of the three alone is a call that doesn't ride whole
+		let (status, _) = post_tree_run(
+			&db,
+			"alice",
+			run,
+			json!({
+				"host": "laptop",
+				"root": "/home/ann",
+				"entries": [],
+				"key": key.public(),
+			}),
+		)
+		.await
+		.unwrap_err();
+		assert_eq!(status, StatusCode::BAD_REQUEST, "only the key");
+
+		// A keyed call names the run its proof is over
+		let (status, _) = post_tree_run(&db, "alice", "", body(proof, device))
+			.await
+			.unwrap_err();
+		assert_eq!(status, StatusCode::BAD_REQUEST, "a keyed call with no run");
+
+		assert!(
+			db.rlock().tree().hosts().is_none(),
+			"nothing was minted by any refusal"
+		);
+	}
+
+	/// Rule 4/5, from the other side: a second key meeting an owned tree is
+	/// refused with both roads, and the tree it met doesn't move a hair.
+	#[tokio::test]
+	async fn a_second_key_cannot_write_an_owned_tree() {
+		let db = new_db();
+		let alice = device_key();
+		let entries = json!([{"path": "a.txt", "kind": "file", "size": 1, "mtime": 1}]);
+		post_machine(&db, "alice", &alice, "laptop", None, entries.clone())
+			.await
+			.expect("alice's first ingest");
+		let root = machine_root(&db, &alice.id()).expect("the machine root");
+		let child = {
+			let db = db.rlock();
+			let tree = db.tree();
+			tree.lookup(machine_home(tree, root), "a.txt").unwrap()
+		};
+
+		let stranger = device_key();
+		let (status, sentence) =
+			post_machine(&db, "alice", &stranger, "laptop", None, entries)
+				.await
+				.expect_err("a second key into an owned tree is refused");
+		assert_eq!(status, StatusCode::CONFLICT);
+		assert_eq!(
+			sentence,
+			"`laptop` belongs to another install. Is this that machine, reinstalled? \
+			 `dacru ingest --adopt laptop`. Otherwise file it as a new machine: `--as laptop-2`."
+		);
+
+		// Nothing moved: no slot for the stranger, the tree where it was,
+		// every child in place.
+		let db = db.rlock();
+		let tree = db.tree();
+		assert!(tree.machine_of(&stranger.id()).is_none());
+		assert_eq!(tree.machine_of(&alice.id()), Some(root));
+		assert_eq!(tree.lookup(machine_home(tree, root), "a.txt"), Some(child));
+		assert_eq!(
+			tree.slot_of(root),
+			Some((tree.hosts().unwrap(), alice.id().as_str()))
+		);
+		assert_eq!(tree.readdir(tree.hosts().unwrap()).count(), 1);
+	}
+
+	/// Rule 4: the same key updates in place — same inode, fresh facts —
+	/// and a new hostname from the same key only relabels: the slot and
+	/// every entry under it stay exactly where they are.
+	#[tokio::test]
+	async fn the_same_key_updates_in_place_and_a_hostname_change_only_relabels() {
+		let db = new_db();
+		let key = device_key();
+		let body = |size: u64| json!([{"path": "a/file.bin", "kind": "file", "size": size, "mtime": size}]);
+		let out = post_machine(&db, "bob", &key, "pc", None, body(1))
+			.await
+			.unwrap();
+		assert_eq!((out.created, out.updated), (1, 0));
+		let root = machine_root(&db, &key.id()).expect("the machine root");
+		let file = {
+			let db = db.rlock();
+			let tree = db.tree();
+			let a = tree.lookup(machine_home(tree, root), "a").unwrap();
+			tree.lookup(a, "file.bin").unwrap()
+		};
+
+		let out = post_machine(&db, "bob", &key, "pc", None, body(2))
+			.await
+			.unwrap();
+		assert_eq!((out.created, out.updated), (0, 1), "an upsert, not a copy");
+		{
+			let db = db.rlock();
+			let tree = db.tree();
+			let entry = tree.stat(file).expect("the inode survived the re-ingest");
+			assert_eq!((entry.size, entry.mtime), (2, 2), "updated in place");
+			assert_eq!(tree.machine_label(root).as_deref(), Some("pc"));
+		}
+
+		// A hostname change: relabel, never a second tree.
+		let out = post_machine(&db, "bob", &key, "pc-2", None, body(2))
+			.await
+			.unwrap();
+		assert_eq!((out.created, out.updated), (0, 1));
+		let db = db.rlock();
+		let tree = db.tree();
+		assert_eq!(tree.machine_of(&key.id()), Some(root), "one tree, one key");
+		assert_eq!(
+			tree.slot_of(root).map(|(_, name)| name),
+			Some(key.id().as_str()),
+			"the slot never moved"
+		);
+		assert_eq!(tree.stat(root).unwrap().label, "pc-2", "the label did");
+		assert_eq!(
+			tree.lookup(
+				tree.lookup(machine_home(tree, root), "a").unwrap(),
+				"file.bin"
+			),
+			Some(file),
+			"and every child kept its id"
+		);
+		assert!(
+			tree.machine_of("pc").is_none() && tree.machine_of("pc-2").is_none(),
+			"a label is never a slot"
+		);
+	}
+
+	/// Rule 6: `--adopt` is the owner's yes — the key moves to this install,
+	/// the claim is journaled on the entry `{at, by, from_id, from_key}`,
+	/// and the old install's next ingest is refused by it.
+	#[tokio::test]
+	async fn adopting_moves_the_key_and_revokes_the_old_one() {
+		let db = new_db();
+		let old = device_key();
+		let entries = json!([{"path": "photo.jpg", "kind": "file", "size": 9, "mtime": 1}]);
+		post_machine(&db, "alice", &old, "laptop", None, entries.clone())
+			.await
+			.unwrap();
+		let root = machine_root(&db, &old.id()).expect("alice's machine");
+		let photo = {
+			let db = db.rlock();
+			let tree = db.tree();
+			tree.lookup(machine_home(tree, root), "photo.jpg").unwrap()
+		};
+
+		// The reinstall: a fresh key, the same label, `--adopt`.
+		let new = device_key();
+		let out = post_machine(&db, "alice", &new, "laptop", Some("laptop"), entries)
+			.await
+			.expect("the owner's yes");
+		assert_eq!((out.created, out.updated), (0, 1), "a claim, never a copy");
+		{
+			let db = db.rlock();
+			let tree = db.tree();
+			assert!(tree.machine_of(&old.id()).is_none(), "the old slot is gone");
+			assert_eq!(
+				tree.machine_of(&new.id()),
+				Some(root),
+				"the same entry, re-keyed"
+			);
+			assert_eq!(
+				tree.slot_of(root).map(|(_, name)| name),
+				Some(new.id().as_str())
+			);
+			assert_eq!(
+				tree.lookup(machine_home(tree, root), "photo.jpg"),
+				Some(photo),
+				"every child keeps its id"
+			);
+			let entry = tree.stat(root).unwrap();
+			assert_eq!(entry.machine, new.public());
+			assert_eq!(entry.label, "laptop");
+			assert_eq!(entry.adoptions.len(), 1, "the claim is the record");
+			let adoption = &entry.adoptions[0];
+			assert_eq!(adoption.by, "alice");
+			assert_eq!(adoption.from_id, old.id());
+			assert_eq!(adoption.from_key, old.public());
+			assert!(adoption.at > 0, "when, too");
+		}
+
+		// The old install's next ingest meets the adoption record.
+		let (status, sentence) = post_machine(&db, "alice", &old, "laptop", None, json!([]))
+			.await
+			.expect_err("the old key is revoked");
+		assert_eq!(status, StatusCode::CONFLICT);
+		assert!(sentence.contains("this tree was adopted"), "{sentence}");
+	}
+
+	/// Rule 3, both verbs: another account can neither write into the
+	/// owner's machine nor adopt it — 403, and nothing minted.
+	#[tokio::test]
+	async fn another_account_cannot_write_or_adopt_a_machine() {
+		let db = new_db();
+		let alice = device_key();
+		let entries = json!([{"path": "a.txt", "kind": "file", "size": 1, "mtime": 1}]);
+		post_machine(&db, "alice", &alice, "laptop", None, entries)
+			.await
+			.unwrap();
+		let root = machine_root(&db, &alice.id()).unwrap();
+
+		let eve = device_key();
+		let (status, sentence) = post_machine(
+			&db,
+			"eve",
+			&eve,
+			"laptop",
+			None,
+			json!([{"path": "steal.txt", "kind": "file", "size": 1, "mtime": 1}]),
+		)
+		.await
+		.expect_err("eve cannot write alice's tree");
+		assert_eq!(status, StatusCode::FORBIDDEN);
+		assert_eq!(
+			sentence,
+			"`laptop` is another machine's name here. File yours as a new one: \
+			 `dacru ingest --as laptop-2`."
+		);
+
+		let (status, sentence) =
+			post_machine(&db, "eve", &eve, "eve-pc", Some("laptop"), json!([]))
+				.await
+				.expect_err("eve cannot adopt alice's tree");
+		assert_eq!(status, StatusCode::FORBIDDEN);
+		assert_eq!(
+			sentence,
+			"`laptop` is another account's machine — only its owner can adopt it."
+		);
+
+		let db = db.rlock();
+		let tree = db.tree();
+		assert!(tree.machine_of(&eve.id()).is_none(), "no tree was minted");
+		assert!(tree.lookup(root, "steal.txt").is_none());
+		assert!(tree.stat(root).unwrap().adoptions.is_empty());
+		assert_eq!(tree.stat(root).unwrap().provenance, "alice");
+	}
+
+	/// Rule 7: a collision is refused with both roads, and `--as <new name>`
+	/// (the label the client presents) files a second, living tree. Nothing
+	/// auto-suffixes.
+	#[tokio::test]
+	async fn a_name_collision_refuses_and_as_files_a_second_tree() {
+		let db = new_db();
+		let first = device_key();
+		let second = device_key();
+		post_machine(
+			&db,
+			"alice",
+			&first,
+			"laptop",
+			None,
+			json!([{"path": "one.txt", "kind": "file", "size": 1, "mtime": 1}]),
+		)
+		.await
+		.unwrap();
+
+		let (status, sentence) = post_machine(
+			&db,
+			"alice",
+			&second,
+			"laptop",
+			None,
+			json!([{"path": "two.txt", "kind": "file", "size": 2, "mtime": 2}]),
+		)
+		.await
+		.expect_err("the taken label refuses");
+		assert_eq!(status, StatusCode::CONFLICT);
+		assert_eq!(
+			sentence,
+			"`laptop` belongs to another install. Is this that machine, reinstalled? \
+			 `dacru ingest --adopt laptop`. Otherwise file it as a new machine: `--as laptop-2`."
+		);
+
+		let out = post_machine(
+			&db,
+			"alice",
+			&second,
+			"laptop-2",
+			None,
+			json!([{"path": "two.txt", "kind": "file", "size": 2, "mtime": 2}]),
+		)
+		.await
+		.expect("`--as` files a new machine");
+		assert_eq!(out.created, 1, "a fresh tree, one entry");
+
+		let db = db.rlock();
+		let tree = db.tree();
+		let one = tree.machine_of(&first.id()).unwrap();
+		let two = tree.machine_of(&second.id()).unwrap();
+		assert_ne!(one, two);
+		assert_eq!(tree.machine_label(one).as_deref(), Some("laptop"));
+		assert_eq!(tree.machine_label(two).as_deref(), Some("laptop-2"));
+		assert!(
+			tree.lookup(machine_home(tree, one), "one.txt").is_some()
+				&& tree.lookup(machine_home(tree, one), "two.txt").is_none(),
+			"the collision wrote nothing"
+		);
+		assert!(
+			tree.lookup(machine_home(tree, two), "two.txt").is_some()
+				&& tree.lookup(machine_home(tree, two), "one.txt").is_none(),
+			"`--as` files its own"
+		);
+	}
+
+	/// Rule 8: a pre-keying tree (`hosts/<hostname>`, no key) is claimed by
+	/// its owner's first keyed ingest — same entry, slot moved to the id,
+	/// label set, the claim journaled `from_key: ""` — and refused to
+	/// everyone else, on either road.
+	#[tokio::test]
+	async fn a_legacy_tree_is_claimed_by_its_owners_first_keyed_ingest() {
+		let db = new_db();
+		post_tree(
+			&db,
+			"alice",
+			json!({
+				"host": "laptop",
+				"root": "/home/ann",
+				"entries": [{"path": "a.txt", "kind": "file", "size": 1, "mtime": 1}],
+			}),
+		)
+		.await;
+		let legacy = machine_root(&db, "laptop").expect("the legacy tree");
+		let child = {
+			let db = db.rlock();
+			let tree = db.tree();
+			tree.lookup(machine_home(tree, legacy), "a.txt").unwrap()
+		};
+		{
+			let db = db.rlock();
+			let tree = db.tree();
+			assert!(tree.stat(legacy).unwrap().machine.is_empty(), "unkeyed");
+			assert!(tree.stat(legacy).unwrap().label.is_empty(), "unlabelled");
+		}
+
+		// A different account, on the same pre-keying road: 403.
+		let (status, _) = post_tree_run(
+			&db,
+			"eve",
+			"",
+			json!({
+				"host": "laptop",
+				"root": "/home/eve",
+				"entries": [{"path": "steal.txt", "kind": "file", "size": 1, "mtime": 1}],
+			}),
+		)
+		.await
+		.expect_err("not eve's tree to file into");
+		assert_eq!(status, StatusCode::FORBIDDEN);
+
+		// The owner's first keyed ingest claims it.
+		let key = device_key();
+		let out = post_machine(
+			&db,
+			"alice",
+			&key,
+			"laptop",
+			None,
+			json!([{"path": "b.txt", "kind": "file", "size": 2, "mtime": 2}]),
+		)
+		.await
+		.expect("the owner's first keyed ingest");
+		assert_eq!(out.created, 1, "one fresh entry, no fresh tree");
+		{
+			let db = db.rlock();
+			let tree = db.tree();
+			assert!(
+				tree.machine_of("laptop").is_none(),
+				"the slot moved to the id"
+			);
+			assert_eq!(tree.machine_of(&key.id()), Some(legacy), "the same entry");
+			assert_eq!(
+				tree.lookup(machine_home(tree, legacy), "a.txt"),
+				Some(child),
+				"children never move"
+			);
+			let entry = tree.stat(legacy).unwrap();
+			assert_eq!(entry.machine, key.public());
+			assert_eq!(entry.label, "laptop");
+			assert_eq!(entry.adoptions.len(), 1);
+			assert_eq!(entry.adoptions[0].by, "alice");
+			assert_eq!(entry.adoptions[0].from_id, "laptop");
+			assert_eq!(entry.adoptions[0].from_key, "", "nobody's key was revoked");
+		}
+
+		// A keyed stranger meets the now-keyed tree: 403.
+		let eve = device_key();
+		let (status, _) = post_machine(&db, "eve", &eve, "laptop", None, json!([]))
+			.await
+			.expect_err("alice's tree is alice's");
+		assert_eq!(status, StatusCode::FORBIDDEN);
+	}
+
+	/// Rule 9: `dacru machines` lists the asker's own machines — keyed and
+	/// legacy alike, by name then id, `name` falling back to the slot — and
+	/// another account's list is its own, never a neighbour's row.
+	#[tokio::test]
+	async fn the_machines_door_lists_the_askers_own() {
+		let db = new_db();
+		let alice = device_key();
+		post_machine(&db, "alice", &alice, "laptop", None, json!([]))
+			.await
+			.unwrap();
+		// A legacy tree: its slot is its name, and it has no `seen` yet.
+		post_tree(
+			&db,
+			"alice",
+			json!({"host": "old-pc", "root": "/home/alice", "entries": []}),
+		)
+		.await;
+		let eve = device_key();
+		post_machine(&db, "eve", &eve, "eve-pc", None, json!([]))
+			.await
+			.unwrap();
+
+		let Json(out) = machines(State(db.clone()), Extension(user("alice")))
+			.await
+			.expect("logged in");
+		let listed: Vec<(String, String)> = out
+			.machines
+			.iter()
+			.map(|m| (m.id.clone(), m.name.clone()))
+			.collect();
+		assert_eq!(
+			listed,
+			vec![
+				(alice.id(), "laptop".to_string()),
+				("old-pc".to_string(), "old-pc".to_string()),
+			],
+			"the asker's own, by name then id"
+		);
+		assert!(out.machines[0].seen > 0, "the keyed machine was heard from");
+		assert!(
+			out.machines.iter().all(|m| m.id != eve.id()),
+			"eve's machine is not alice's business"
+		);
+
+		let Json(eve_out) = machines(State(db.clone()), Extension(user("eve")))
+			.await
+			.unwrap();
+		assert_eq!(eve_out.machines.len(), 1, "eve's list is hers alone");
+		assert_eq!(eve_out.machines[0].id, eve.id());
+		assert_eq!(eve_out.machines[0].name, "eve-pc");
+	}
+
+	/// Rule 2/9: a rename is a relabel — the machine's id, its slot and
+	/// every entry below keep their ids, and the old label is never a slot.
+	#[tokio::test]
+	async fn renaming_relabels_without_moving_anything() {
+		let db = new_db();
+		let key = device_key();
+		post_machine(
+			&db,
+			"alice",
+			&key,
+			"laptop",
+			None,
+			json!([
+				{"path": "docs/todo.md", "kind": "file", "size": 4, "mtime": 4},
+				{"path": "pics", "kind": "dir"},
+			]),
+		)
+		.await
+		.unwrap();
+		let root = machine_root(&db, &key.id()).expect("the machine root");
+		let (docs, todo, slots) = {
+			let db = db.rlock();
+			let tree = db.tree();
+			let hosts = tree.hosts().unwrap();
+			let docs = tree.lookup(machine_home(tree, root), "docs").unwrap();
+			let slots: Vec<(String, EntryId)> = tree
+				.readdir(hosts)
+				.map(|(slot, entry)| (slot.to_string(), entry.id))
+				.collect();
+			(docs, tree.lookup(docs, "todo.md").unwrap(), slots)
+		};
+
+		let Json(out) = machine_rename(
+			State(db.clone()),
+			Extension(user("alice")),
+			test_ip(),
+			Json(RenameIn {
+				name: "laptop".into(),
+				to: "laptop-2".into(),
+			}),
+		)
+		.await
+		.expect("the relabel");
+		assert_eq!(
+			(out.id.as_str(), out.name.as_str()),
+			(key.id().as_str(), "laptop-2")
+		);
+
+		{
+			let db = db.rlock();
+			let tree = db.tree();
+			assert_eq!(
+				tree.machine_of(&key.id()),
+				Some(root),
+				"the slot didn't move"
+			);
+			assert_eq!(tree.machine_label(root).as_deref(), Some("laptop-2"));
+			assert_eq!(
+				tree.lookup(machine_home(tree, root), "docs"),
+				Some(docs),
+				"no entry was rewritten"
+			);
+			assert_eq!(tree.lookup(docs, "todo.md"), Some(todo));
+			assert!(
+				tree.machine_of("laptop").is_none(),
+				"a label is never a slot"
+			);
+			assert!(tree.machine_of("laptop-2").is_none());
+			let after: Vec<(String, EntryId)> = tree
+				.readdir(tree.hosts().unwrap())
+				.map(|(slot, entry)| (slot.to_string(), entry.id))
+				.collect();
+			assert_eq!(after, slots, "hosts/ didn't grow or move");
+		}
+
+		// Another account's machine is invisible: 404, never a 403.
+		let err = machine_rename(
+			State(db.clone()),
+			Extension(user("bob")),
+			test_ip(),
+			Json(RenameIn {
+				name: "laptop-2".into(),
+				to: "mine".into(),
+			}),
+		)
+		.await
+		.unwrap_err();
+		assert_eq!(err.0, StatusCode::NOT_FOUND);
+
+		// A name another machine wears: 409, nothing moves.
+		let second = device_key();
+		post_machine(&db, "alice", &second, "desk", None, json!([]))
+			.await
+			.unwrap();
+		let err = machine_rename(
+			State(db.clone()),
+			Extension(user("alice")),
+			test_ip(),
+			Json(RenameIn {
+				name: "laptop-2".into(),
+				to: "desk".into(),
+			}),
+		)
+		.await
+		.unwrap_err();
+		assert_eq!(err.0, StatusCode::CONFLICT);
+		assert_eq!(
+			machine_root(&db, &key.id()).map(|id| db.rlock().tree().machine_label(id)),
+			Some(Some("laptop-2".into())),
+			"the refused rename changed nothing"
 		);
 	}
 }

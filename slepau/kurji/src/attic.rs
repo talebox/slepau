@@ -15,7 +15,9 @@
 //!   chain below, so a UI can skip the hallways without guessing. Every
 //!   row lists for anyone logged in; the *hash* on it is scoped to
 //!   whoever journaled the entry or holds a record for the bytes
-//!   ([`Asker`]) — a path is no secret, an address is.
+//!   ([`Asker`]) — a path is no secret, an address is. `hosts/` is the
+//!   one room scoped whole ([`visible`]): a machine root answers only
+//!   its owning account (rule 3, `docs/anchor.md`).
 //! - `GET /tree/{id}/lookup?name=x` — one child, by name.
 //! - `GET /{id}/spots` — where a media record's bytes sit in the
 //!   `hosts/` trees: machine, folders, name, entry id — the lightbox's
@@ -104,10 +106,12 @@ fn reader<'a>(
 /// Who is reading a listing — and so which rows get to carry their hash.
 ///
 /// Paths are not the secret here; the hash is the capability (the
-/// hardening plan's D1). A row lists for anyone logged in, and its
-/// `blake3` rides only where it is already known: the entry this person
-/// journaled, or bytes they hold a record for — the same provenance
-/// scoping [`spots`] has always had.
+/// hardening plan's D1). A row in the tree at the mount's root lists for
+/// anyone logged in, and its `blake3` rides only where it is already
+/// known: the entry this person journaled, or bytes they hold a record
+/// for — the same provenance scoping [`spots`] has always had. Under
+/// `hosts/` even the path is scoped: a machine root is its owner's to
+/// read, and [`visible`] is that gate (rule 3, `docs/anchor.md`).
 ///
 /// The librarian is the exception, and not much of one: it reads the
 /// whole tree by design (`docs/lanli.md`, ask #1 — the hashes are how it
@@ -181,6 +185,40 @@ fn entry_id(id: &str) -> Result<EntryId, (StatusCode, String)> {
 	})
 }
 
+/// The machine root an entry sits under, if it sits under one: walk the
+/// slot chain up until the parent is the `hosts/` room — O(depth), one
+/// point lookup per hop, never a scan. `None` for everything else,
+/// including `hosts/` itself, which is nobody's machine.
+fn machine_root_of(tree: &Tree, mut id: EntryId) -> Option<EntryId> {
+	let hosts = tree.hosts()?;
+	loop {
+		let (parent, _) = tree.slot_of(id)?;
+		if parent == hosts {
+			return Some(id);
+		}
+		if parent == Tree::root() {
+			return None;
+		}
+		id = parent;
+	}
+}
+
+/// Whether this asker may read the entry **at all**. `hosts/` lists *your*
+/// machines (rule 3, `docs/anchor.md`, "The machine is a key"): an entry
+/// at or under another account's machine root is [`nothing`] to everyone
+/// but the librarian, who reads the whole tree by design. The rest of the
+/// tree — the user's own root, served by these same doors — stays as it
+/// was: any logged-in asker reads it, hash scoping and all ([`Asker`]).
+fn visible(tree: &Tree, asker: &Asker, id: EntryId) -> bool {
+	if asker.librarian {
+		return true;
+	}
+	match machine_root_of(tree, id) {
+		Some(root) => tree.stat(root).is_some_and(|e| e.provenance == asker.user),
+		None => true,
+	}
+}
+
 /// One entry as a mount reads it: everything `readdir` + `stat` need.
 /// `name` is the edge's, empty on a stat-by-id (names live on edges,
 /// not entries).
@@ -205,6 +243,13 @@ pub struct Row {
 	/// asks who is knocking.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub media_id: Option<MediaId>,
+	/// The nice name a machine root wears (the hostname, never a path) —
+	/// display metadata on the `hosts/` dir entry (docs/anchor.md, "The
+	/// machine is a key"): the tree is keyed by the device id and this is
+	/// the name beside it, which is what the mount shows. Empty — and so
+	/// absent — on everything else.
+	#[serde(default, skip_serializing_if = "String::is_empty")]
+	pub label: String,
 	/// The corridor under a folder, folded: an ingested tree is mostly
 	/// hallway (`home/rubend/Documents/…`), and a folder holding exactly
 	/// one subfolder and nothing else offers no choice — so a listing
@@ -225,6 +270,7 @@ impl Row {
 			mtime: e.mtime,
 			blake3: asker.knows(e, media_id, db).then_some(e.blob).flatten(),
 			media_id,
+			label: e.label.clone(),
 			tail: Vec::new(),
 		}
 	}
@@ -273,7 +319,11 @@ pub async fn stat(
 	let asker = reader(&user_claims, &headers)?;
 	let id = entry_id(&id)?;
 	let db = db.rlock();
-	let entry = db.tree().stat(id).ok_or_else(nothing)?;
+	let tree = db.tree();
+	let entry = tree.stat(id).ok_or_else(nothing)?;
+	if !visible(tree, &asker, id) {
+		return Err(nothing());
+	}
 	Ok(Json(Row::of("", entry, &db, &asker)))
 }
 
@@ -306,15 +356,21 @@ pub async fn list(
 	let db = db.rlock();
 	let tree = db.tree();
 	let dir = tree.stat(id).ok_or_else(nothing)?;
+	if !visible(tree, &asker, id) {
+		return Err(nothing());
+	}
 	if dir.kind != EntryKind::Dir {
 		return Err((
 			StatusCode::BAD_REQUEST,
 			"That's a file, not a folder.".into(),
 		));
 	}
-	// One extra row answers "is there more?" without a count query
+	// One extra row answers "is there more?" without a count query —
+	// and the filter runs before the page is cut, so a hidden machine is
+	// neither a row nor a phantom next page (`hosts/`'s own listing).
 	let mut entries: Vec<Row> = tree
 		.readdir_after(id, &query.after)
+		.filter(|(_, e)| visible(tree, &asker, e.id))
 		.take(limit + 1)
 		.map(|(name, e)| Row::of(name, e, &db, &asker))
 		.collect();
@@ -344,10 +400,11 @@ pub async fn lookup(
 	let id = entry_id(&id)?;
 	let db = db.rlock();
 	let tree = db.tree();
-	let entry = tree
-		.lookup(id, &query.name)
-		.and_then(|child| tree.stat(child))
-		.ok_or_else(nothing)?;
+	let child = tree.lookup(id, &query.name).ok_or_else(nothing)?;
+	let entry = tree.stat(child).ok_or_else(nothing)?;
+	if !visible(tree, &asker, id) || !visible(tree, &asker, child) {
+		return Err(nothing());
+	}
 	Ok(Json(Row::of(&query.name, entry, &db, &asker)))
 }
 
@@ -414,15 +471,20 @@ pub async fn spots(
 			if parts.next() != Some("hosts") {
 				continue;
 			}
-			let Some(host) = parts.next() else { continue };
+			let Some(slot) = parts.next() else { continue };
 			let mut dirs: Vec<String> = parts.map(str::to_string).collect();
 			let Some(name) = dirs.pop() else { continue };
 			// Receipts are the ingest's audit trail, not a place
 			if dirs.iter().any(|d| d == ".receipts") {
 				continue;
 			}
+			// The tree is keyed by the device id; a person names the
+			// machine by its nice name (the slot when there is none).
+			let host = machine_root_of(tree, entry)
+				.and_then(|root| tree.machine_label(root))
+				.unwrap_or_else(|| slot.to_string());
 			spots.push(Spot {
-				host: host.to_string(),
+				host,
 				dirs,
 				name,
 				entry,
@@ -930,7 +992,10 @@ mod tests {
 	use kurji::MEDIA_FOLDER;
 
 	use super::*;
-	use crate::db::{Media, tree::Stat};
+	use crate::db::{
+		Media,
+		tree::{MachineSpec, Stat},
+	};
 
 	fn test_ip() -> ClientIp { ClientIp(IpAddr::V4(Ipv4Addr::LOCALHOST)) }
 
@@ -992,35 +1057,77 @@ mod tests {
 		assert_eq!(looked.media_id, Some(media_id));
 	}
 
+	/// A machine root presents its nice name: the row is the tree entry
+	/// (keyed by the device id, `name`) with the label beside it — where
+	/// the mount reads the name a person sees (`client::hosts::Row`).
+	#[tokio::test]
+	async fn a_machine_root_hands_out_its_label() {
+		let db = new_db();
+		let laptop = {
+			let mut db = db.wlock();
+			db.tree_mut()
+				.note_machine(
+					None,
+					MachineSpec::new("babab_dabab", "aabb", "laptop", "keeper", 7),
+					None,
+				)
+				.unwrap()
+		};
+		let hosts = {
+			let db = db.rlock();
+			db.tree().hosts().unwrap()
+		};
+		let page = list_of(&db, "keeper", &hosts.to_quint(), "", None)
+			.await
+			.unwrap();
+		let row = page.entries.iter().find(|r| r.id == laptop).unwrap();
+		assert_eq!(row.name, "babab_dabab", "the slot carries the id");
+		let json = serde_json::to_value(row).unwrap();
+		assert_eq!(json["label"].as_str(), Some("laptop"), "{json}");
+
+		// A plain entry has no label at all.
+		{
+			let mut db = db.wlock();
+			db.tree_mut().ensure_dir(laptop, "docs", "keeper").unwrap();
+		}
+		let page = list_of(&db, "keeper", &laptop.to_quint(), "", None)
+			.await
+			.unwrap();
+		let json = serde_json::to_value(&page.entries[0]).unwrap();
+		assert!(json.get("label").is_none(), "{json}");
+	}
+
 	/// D1 at the read doors: a row is a path, and a path is no secret —
 	/// but the hash on it is the *address of the bytes*, and that is what
 	/// the blob door and the landing doors answer to. So it rides only to
 	/// someone who could already name it: whoever journaled the entry, or
 	/// whoever holds a record for the content. Everybody else still sees
-	/// the file is there.
+	/// the file is there — in the user's own tree at the mount's root,
+	/// which every logged-in asker may walk. `hosts/` is the exception
+	/// the ruling names (rule 3, `docs/anchor.md`): it lists *your*
+	/// machines, so a housemate never reaches another's at all.
 	#[tokio::test]
 	async fn a_row_lists_for_anyone_and_names_its_bytes_for_their_owner() {
 		let db = new_db();
-		let held = ingested(&db, "anna", b"anna's bytes, on anna's laptop");
+		let held = ingested(&db, "anna", b"anna's bytes, in her own tree");
 		let media_id = db.rlock().get_by_hash(&held).unwrap().rlock().id;
 		// An entry of hers whose bytes this box never landed
 		let unheld = BlobHash::from(blake3::hash(b"bytes nobody here holds"));
-		let (laptop, a_id);
+		let (notes, a_id);
 		{
 			let mut db = db.wlock();
 			let tree = db.tree_mut();
-			laptop = tree
-				.ensure_path(Tree::root(), ["hosts", "anna-laptop"], "anna")
-				.unwrap();
+			// The root tree — the user's own namespace, not a door
+			notes = tree.ensure_path(Tree::root(), ["notes"], "anna").unwrap();
 			a_id = tree
-				.upsert(laptop, "a.bin", file_stat(29, 1, Some(held)), "anna")
+				.upsert(notes, "a.bin", file_stat(29, 1, Some(held)), "anna")
 				.unwrap()
 				.0;
 			tree
-				.upsert(laptop, "b.bin", file_stat(23, 1, Some(unheld)), "anna")
+				.upsert(notes, "b.bin", file_stat(23, 1, Some(unheld)), "anna")
 				.unwrap();
 		}
-		let dir = laptop.to_quint();
+		let dir = notes.to_quint();
 		let named = |page: &Page, name: &str| {
 			page
 				.entries
@@ -1050,6 +1157,26 @@ mod tests {
 			None
 		);
 
+		// The hash is not the only line `hosts/` draws: anna's machine
+		// root is asker-scoped, so bob doesn't even get a page (rule 3)
+		let laptop = {
+			let mut db = db.wlock();
+			db.tree_mut()
+				.note_machine(
+					None,
+					MachineSpec::new("babab_dabab", "aabb", "laptop", "anna", 7),
+					None,
+				)
+				.unwrap()
+		};
+		assert_eq!(
+			list_of(&db, "bob", &laptop.to_quint(), "", None)
+				.await
+				.err(),
+			Some(StatusCode::NOT_FOUND),
+			"`hosts/` lists *your* machines — a housemate gets nothing"
+		);
+
 		// Anna journaled them, so they are hers to name — held or not
 		let page = list_of(&db, "anna", &dir, "", None).await.unwrap();
 		assert_eq!(named(&page, "a.bin"), Some(held));
@@ -1070,6 +1197,151 @@ mod tests {
 		let page = list_as(&db, librarian(), &dir).await.unwrap();
 		assert_eq!(named(&page, "a.bin"), Some(held));
 		assert_eq!(named(&page, "b.bin"), Some(unheld));
+		assert!(
+			list_as(&db, librarian(), &laptop.to_quint()).await.is_ok(),
+			"a machine is in the librarian's tree too, asker-scoping and all"
+		);
+	}
+
+	/// Rule 3 (`docs/anchor.md`, "The machine is a key"): `hosts/` lists
+	/// *your* machines — another account cannot see your trees. So a
+	/// machine root and everything under it answer `nothing` to a
+	/// housemate at every read door, exactly as if it weren't there —
+	/// 404, never a row, and never a 400 that would admit the file exists.
+	#[tokio::test]
+	async fn another_accounts_machine_is_nothing_at_all() {
+		let db = new_db();
+		let (laptop, docs, file);
+		{
+			let mut db = db.wlock();
+			let tree = db.tree_mut();
+			laptop = tree
+				.note_machine(
+					None,
+					MachineSpec::new("babab_dabab", "aabb", "laptop", "anna", 7),
+					None,
+				)
+				.unwrap();
+			docs = tree.ensure_dir(laptop, "docs", "anna").unwrap();
+			file = tree
+				.upsert(docs, "a.bin", file_stat(3, 1, None), "anna")
+				.unwrap()
+				.0;
+		}
+		let hosts = {
+			let db = db.rlock();
+			db.tree().hosts().unwrap()
+		};
+		// Every entry from the machine root down is nothing to bob —
+		// stat, list and lookup alike (list of a file answers 404, not
+		// the 400 it would answer the owner: existence is the owner's).
+		for (what, id) in [
+			("the machine root", laptop),
+			("a folder under it", docs),
+			("a file under it", file),
+		] {
+			let quint = id.to_quint();
+			assert_eq!(
+				stat_of(&db, "bob", &quint).await.err(),
+				Some(StatusCode::NOT_FOUND),
+				"stat of {what}"
+			);
+			assert_eq!(
+				list_of(&db, "bob", &quint, "", None).await.err(),
+				Some(StatusCode::NOT_FOUND),
+				"list of {what}"
+			);
+		}
+		// Lookup reaches in by name too, and is just as quiet — at the
+		// machine root and at `hosts/` itself.
+		assert_eq!(
+			lookup_of(&db, "bob", &laptop.to_quint(), "docs")
+				.await
+				.err(),
+			Some(StatusCode::NOT_FOUND)
+		);
+		assert_eq!(
+			lookup_of(&db, "bob", &hosts.to_quint(), "babab_dabab")
+				.await
+				.err(),
+			Some(StatusCode::NOT_FOUND),
+			"a stranger's machine root is nothing, even from `hosts/`"
+		);
+		// Anna's own machine is hers, whole — and the librarian's.
+		assert!(stat_of(&db, "anna", &laptop.to_quint()).await.is_ok());
+		assert!(
+			list_of(&db, "anna", &laptop.to_quint(), "", None)
+				.await
+				.is_ok()
+		);
+		assert!(
+			list_of(&db, "anna", &docs.to_quint(), "", None)
+				.await
+				.is_ok()
+		);
+		assert!(stat_of(&db, "anna", &file.to_quint()).await.is_ok());
+		assert!(
+			list_as(&db, librarian(), &laptop.to_quint()).await.is_ok(),
+			"lanli reads the whole tree by design"
+		);
+	}
+
+	/// The `hosts/` room itself is any logged-in asker's — it names no
+	/// machine — but its listing carries only *your* machines (rule 3): a
+	/// housemate's tree is omitted from the page, never a 404 for the
+	/// whole room. The librarian, reading the whole tree by design, still
+	/// sees every one.
+	#[tokio::test]
+	async fn the_hosts_listing_shows_only_your_machines() {
+		let db = new_db();
+		let (mine, theirs);
+		{
+			let mut db = db.wlock();
+			let tree = db.tree_mut();
+			mine = tree
+				.note_machine(
+					None,
+					MachineSpec::new("babab_dabab", "aabb", "laptop", "anna", 7),
+					None,
+				)
+				.unwrap();
+			theirs = tree
+				.note_machine(
+					None,
+					MachineSpec::new("dadab_babab", "ccdd", "pc", "bob", 9),
+					None,
+				)
+				.unwrap();
+		}
+		let hosts = {
+			let db = db.rlock();
+			db.tree().hosts().unwrap()
+		};
+		let page = list_of(&db, "anna", &hosts.to_quint(), "", None)
+			.await
+			.unwrap();
+		assert_eq!(
+			page.entries.iter().map(|r| r.id).collect::<Vec<_>>(),
+			[mine],
+			"only anna's machine lists"
+		);
+		assert!(
+			stat_of(&db, "anna", &hosts.to_quint()).await.is_ok(),
+			"the room itself is nobody's machine"
+		);
+		// The hidden machine is not a next page either: the filter runs
+		// before the page is cut.
+		let page = list_of(&db, "anna", &hosts.to_quint(), "", Some(1))
+			.await
+			.unwrap();
+		assert_eq!(page.entries.len(), 1);
+		assert!(!page.more, "one visible machine is the whole page");
+		let page = list_as(&db, librarian(), &hosts.to_quint()).await.unwrap();
+		assert_eq!(
+			page.entries.iter().map(|r| r.id).collect::<Vec<_>>(),
+			[mine, theirs],
+			"lanli reads every machine by design"
+		);
 	}
 
 	/// A dir row folds the hallway below it: `home` holding only `rubend`
@@ -1303,6 +1575,35 @@ mod tests {
 		assert_eq!(spots[1].host, "anna-laptop");
 		assert_eq!(spots[1].dirs, ["Documents", "taxes"]);
 		assert_eq!(spots[1].entry, laptop_entry);
+	}
+
+	/// A spot names the machine the way a person knows it: the nice name
+	/// on the machine root, never the device id the tree is keyed by
+	/// (`docs/anchor.md`, "The machine is a key").
+	#[tokio::test]
+	async fn spots_name_machines_by_their_nice_name() {
+		let db = new_db();
+		let held = ingested(&db, "anna", b"labelled bytes");
+		let media_id = db.rlock().get_by_hash(&held).unwrap().rlock().id;
+		{
+			let mut db = db.wlock();
+			let tree = db.tree_mut();
+			let laptop = tree
+				.note_machine(
+					None,
+					MachineSpec::new("babab_dabab", "aabb", "laptop", "anna", 7),
+					None,
+				)
+				.unwrap();
+			let dir = tree.ensure_dir(laptop, "Documents", "anna").unwrap();
+			tree
+				.upsert(dir, "w2.pdf", file_stat(30, 1, Some(held)), "anna")
+				.unwrap();
+		}
+		let Spots { spots } = spots_of(&db, "anna", media_id).await.unwrap();
+		assert_eq!(spots.len(), 1);
+		assert_eq!(spots[0].host, "laptop", "the nice name, never the id");
+		assert_eq!(spots[0].dirs, ["Documents"]);
 	}
 
 	/// Spots are the owner's business: a housemate's ask 404s, an id

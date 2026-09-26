@@ -103,7 +103,11 @@ fn the_old_laptop_reads_back_and_a_crawler_earns_metadata_only() {
 	let root = root.canonicalize().unwrap();
 	let data = scratch.join("dacru");
 	ingest::sign_in(&data, &box_, &cookie);
-	assert_eq!(dacru::ingest::run(&data, &root), 0, "the ingest lands");
+	assert_eq!(
+		dacru::ingest::run(&data, &root, &dacru::ingest::Options::default()),
+		0,
+		"the ingest lands"
+	);
 
 	let cache_dir = scratch.join("blobcache");
 	let mut room = room_at(&box_, &cookie, &cache_dir, 64 * 1024 * 1024);
@@ -208,7 +212,7 @@ fn a_15k_file_dir_lists_in_a_few_calls() {
 			&cfg,
 			Some(token),
 			batch::Run::default(),
-			"wide-host",
+			&batch::Machine::named("wide-host"),
 			"/",
 			&entries,
 		))

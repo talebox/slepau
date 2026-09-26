@@ -637,6 +637,17 @@ fn user_routes(prefix: &str) -> Router<AppState> {
 			&format!("{prefix}/ingest/tree"),
 			post(ingest::tree).layer(short_timeout()),
 		)
+		// Your machines, and the relabel that moves nothing
+		// (`docs/kurji.md`, the mount contract): `dacru machines`' two
+		// doors, asker-scoped inside.
+		.route(
+			&format!("{prefix}/machines"),
+			get(ingest::machines).layer(short_timeout()),
+		)
+		.route(
+			&format!("{prefix}/machines/rename"),
+			post(ingest::machine_rename).layer(short_timeout()),
+		)
 		// The run's end (`docs/ingest_status.md` §5): one empty authenticated
 		// request with the run's `X-Batch`. A lease's accelerator — small,
 		// idempotent, and safe to lose.

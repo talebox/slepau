@@ -99,12 +99,23 @@ pub struct Outcome {
 /// old rungs. A closure so the tests can fake a node without a wire.
 pub(crate) type Preserve<'a> = &'a dyn Fn(&Path, &GitFacts) -> Option<String>;
 
+/// `dacru ingest`'s two identity flags (`docs/dacru.md`): what to call this
+/// machine, and which tree to claim. Both default to "the hostname, and
+/// nothing to adopt" — the road that has always existed.
+#[derive(Default, Clone)]
+pub struct Options {
+	/// `--as <name>`: present this nice name instead of the hostname.
+	pub as_name: Option<String>,
+	/// `--adopt <name>`: claim the tree already filed under that nice name.
+	pub adopt: Option<String>,
+}
+
 /// The `dacru ingest` subcommand: a root this data dir has never
 /// ingested (no receipt yet — the cheapest tell) gets the first-ingest
 /// ceremony — the rehearsal summary, then one prompt. `--yes` skips it;
 /// repeat runs never see it. The ceremony asks a *human*: piped stdin
 /// (scripts, tests) walks straight in, same as `--yes`.
-pub fn run_cmd(data: &Path, dir: &Path, yes: bool) -> i32 {
+pub fn run_cmd(data: &Path, dir: &Path, yes: bool, opts: &Options) -> i32 {
 	let mut ground = Ground::here(data);
 	// One preamble, one refusal order — pointed at a wall, or at a file, or
 	// at nothing, before the ceremony gets a word in
@@ -131,7 +142,7 @@ pub fn run_cmd(data: &Path, dir: &Path, yes: bool) -> i32 {
 			return 0;
 		}
 	}
-	run_rooted(data, &root, &mut ground)
+	run_rooted(data, &root, &mut ground, opts)
 }
 
 /// Has this data dir ever finished a walk of this root? The receipt is
@@ -143,10 +154,10 @@ pub(crate) fn first_run(data: &Path, root: &Path) -> bool {
 
 /// The ingest pipeline entry: the local half, then — signed in —
 /// the send (`crate::send`). One line per phase.
-pub fn run(data: &Path, dir: &Path) -> i32 {
+pub fn run(data: &Path, dir: &Path, opts: &Options) -> i32 {
 	let mut ground = Ground::here(data);
 	match rules::rooted(dir, "ingest", ground.house()) {
-		Ok(root) => run_rooted(data, &root, &mut ground),
+		Ok(root) => run_rooted(data, &root, &mut ground, opts),
 		Err(why) => {
 			eprintln!("{why}");
 			1
@@ -155,9 +166,23 @@ pub fn run(data: &Path, dir: &Path) -> i32 {
 }
 
 /// [`run`], past the preamble — the root is canonical and is not a wall.
-fn run_rooted(data: &Path, root: &Path, ground: &mut Ground) -> i32 {
+fn run_rooted(data: &Path, root: &Path, ground: &mut Ground, opts: &Options) -> i32 {
 	let out_dir = paths::ingest_dir(data, &manifest::out_key(root));
 	let token = client::secret::FileToken::new(session::token_path(data)).get();
+	// This install's identity, minted once in the data dir (`crate::machine`):
+	// the tree is keyed by it, and the hostname only names it. `--as` names
+	// it differently; `--adopt` claims a tree this box already holds.
+	let machine = match crate::machine::identity(
+		data,
+		opts.as_name.as_deref(),
+		opts.adopt.as_deref(),
+	) {
+		Ok(machine) => machine,
+		Err(why) => {
+			eprintln!("{why}");
+			return 1;
+		},
+	};
 	// The git rule's native path: signed in, whole repos go to progra as
 	// bundles during the walk. Without a token (or without progra) the
 	// ladder's old rungs answer instead — never a failed ingest.
@@ -202,7 +227,7 @@ fn run_rooted(data: &Path, root: &Path, ground: &mut Ground) -> i32 {
 				println!("Kept {} repos safe on your node.", fmt::count(shelf.kept()));
 			}
 			match token {
-				Some(token) => crate::send::run(data, root, &o, &token),
+				Some(token) => crate::send::run(data, root, &o, &token, &machine),
 				None => {
 					println!("Saved to {}.", o.manifest.display());
 					println!("{}", fmt::sign_in_line());

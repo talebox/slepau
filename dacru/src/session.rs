@@ -576,6 +576,37 @@ fn note_at(path: &Path) -> Result<PathBuf, String> {
 	}
 }
 
+/// The saved session and the door it belongs to, renewed when it's due —
+/// or the exit code after the one line that says why there isn't one.
+/// What every one-shot verb that talks HTTP wants first (`history`,
+/// `machines`).
+///
+/// The token's home is the active family's leaf when one is booted, the
+/// legacy leaf otherwise, and the renewal writes back to the same place
+/// (`client::conn::keep_fresh_at`; the mount has its own long-running
+/// renewal, this is the one-shot verbs').
+pub(crate) async fn renewed(data: &Path) -> Result<(Config, String), i32> {
+	if let Err(line) = require_token(data) {
+		eprintln!("{line}");
+		return Err(1);
+	}
+	let cfg = config(data, None);
+	match client::conn::keep_fresh_at(
+		&cfg,
+		&token_path(data),
+		&paths::device_key(data),
+		|user, why| log::warn!("Couldn't renew {user}'s session: {why}"),
+	)
+	.await
+	{
+		Some(token) => Ok((cfg, token)),
+		None => {
+			eprintln!("{}", fmt::sign_in_line());
+			Err(1)
+		},
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use std::{ffi::CString, os::unix::ffi::OsStrExt};

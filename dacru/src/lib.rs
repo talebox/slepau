@@ -64,6 +64,8 @@ pub mod hosts;
 pub mod ingest;
 pub mod kurji;
 pub mod lock;
+pub mod machine;
+pub mod machines;
 pub mod manifest;
 pub mod names;
 pub mod naming;

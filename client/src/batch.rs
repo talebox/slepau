@@ -420,11 +420,98 @@ pub fn have_bodies(hashes: &[String]) -> Vec<String> {
 		.collect()
 }
 
-/// The `tree` upsert, chunked at [`MAX_HASHES`] entries per request
-pub fn tree_bodies(host: &str, root: &str, entries: &[TreeEntry]) -> Vec<String> {
+/// The machine identity an ingest presents (`docs/dacru.md`): the nice name
+/// the tree is displayed under, the device key when this install has one,
+/// and the name of a tree to adopt. A [`Machine::named`] one — no key — is
+/// the pre-keying call: the hostname is the whole identity, and the door
+/// files or updates a legacy tree.
+#[derive(Clone, Default)]
+pub struct Machine {
+	/// The name to present — `--as <name>`, else the hostname.
+	pub host: String,
+	/// `--adopt <name>`: the tree to claim, when the caller asked for one.
+	pub adopt: Option<String>,
+	/// The device key, when this install has one to present.
+	key: Option<std::sync::Arc<crate::secret::DeviceKey>>,
+}
+
+impl Machine {
+	/// The pre-keying identity: a name, no key. What an install whose data
+	/// dir holds no device key falls back to, and what the migration story
+	/// is written around (`docs/anchor.md`).
+	pub fn named(host: impl Into<String>) -> Self {
+		Self {
+			host: host.into(),
+			..Default::default()
+		}
+	}
+
+	/// This install's identity for every ingest: the device key that proves
+	/// who is calling.
+	pub fn of(
+		host: impl Into<String>,
+		key: std::sync::Arc<crate::secret::DeviceKey>,
+	) -> Self {
+		Self {
+			host: host.into(),
+			adopt: None,
+			key: Some(key),
+		}
+	}
+
+	/// …and the tree to adopt, when the caller asked to (`--adopt <name>`).
+	pub fn adopting(mut self, name: impl Into<String>) -> Self {
+		self.adopt = Some(name.into());
+		self
+	}
+
+	/// The machine id the tree is keyed by — the proquint of the public
+	/// half — or empty for a pre-keying identity.
+	pub fn id(&self) -> String { self.key.as_ref().map(|k| k.id()).unwrap_or_default() }
+}
+
+/// **The one spelling a device proof signs and the door checks** — so the
+/// two ends can never drift over a byte. The run is the `X-Batch` the same
+/// call carries, which is what keeps a proof from being replayed onto
+/// another run's journal.
+pub fn machine_proof_body(device: &str, run: &str) -> String {
+	format!("dacru-machine-v1\n{device}\n{run}")
+}
+
+/// The `tree` upsert, chunked at [`MAX_HASHES`] entries per request. A
+/// keyed machine signs the run it is filing under; `run` is the same
+/// `X-Batch` the call's headers carry.
+pub fn tree_bodies(
+	machine: &Machine,
+	run: &str,
+	root: &str,
+	entries: &[TreeEntry],
+) -> Vec<String> {
+	let identity = machine.key.as_ref().map(|key| {
+		let id = key.id();
+		(
+			id.clone(),
+			key.public().to_string(),
+			key.sign(machine_proof_body(&id, run).as_bytes()),
+		)
+	});
 	entries
 		.chunks(MAX_HASHES)
-		.map(|c| serde_json::json!({ "host": host, "root": root, "entries": c }).to_string())
+		.map(|c| {
+			let mut body = serde_json::Map::new();
+			body.insert("host".into(), machine.host.clone().into());
+			if let Some(adopt) = &machine.adopt {
+				body.insert("adopt".into(), adopt.clone().into());
+			}
+			if let Some((device, key, proof)) = &identity {
+				body.insert("device".into(), device.clone().into());
+				body.insert("key".into(), key.clone().into());
+				body.insert("proof".into(), proof.clone().into());
+			}
+			body.insert("root".into(), root.into());
+			body.insert("entries".into(), serde_json::json!(c));
+			serde_json::Value::Object(body).to_string()
+		})
 		.collect()
 }
 
@@ -883,14 +970,14 @@ pub(crate) mod wire {
 		}
 	}
 
-	/// Upserts tree entries under `hosts/<host>/…`, ≤[`MAX_HASHES`] per
+	/// Upserts tree entries under `hosts/<device id>/…`, ≤[`MAX_HASHES`] per
 	/// call. Returns `(created, updated)` summed over the calls. `run`
-	/// stamps the calls like the others'.
+	/// stamps the calls like the others' and is what a device proof signs.
 	pub async fn tree(
 		cfg: &Config,
 		token: Option<&str>,
 		run: Run<'_>,
-		host: &str,
+		machine: &Machine,
 		root: &str,
 		entries: &[TreeEntry],
 	) -> Result<(u64, u64), String> {
@@ -903,8 +990,16 @@ pub(crate) mod wire {
 		}
 		let stamp = stamp(run);
 		let headers = stamped(&stamp);
+		let run_id = run.id.unwrap_or_default();
+		if !machine.id().is_empty() && run_id.is_empty() {
+			return Err(
+				"This install has a device key but this call names no run — \
+				 a keyed ingest signs its run, so there is nothing to prove."
+					.into(),
+			);
+		}
 		let (mut created, mut updated) = (0, 0);
-		for body in tree_bodies(host, root, entries) {
+		for body in tree_bodies(machine, run_id, root, entries) {
 			let text = call(
 				cfg,
 				"POST",
@@ -1857,7 +1952,12 @@ mod tests {
 				blake3: None,
 			},
 		];
-		let bodies = tree_bodies("anna-laptop", "/home/anna", &entries);
+		let bodies = tree_bodies(
+			&Machine::named("anna-laptop"),
+			"run-1",
+			"/home/anna",
+			&entries,
+		);
 		assert_eq!(bodies.len(), 1);
 		let v: serde_json::Value = serde_json::from_str(&bodies[0]).unwrap();
 		assert_eq!(v["host"], "anna-laptop");
@@ -1867,6 +1967,28 @@ mod tests {
 		assert!(
 			v["entries"][1].get("blake3").is_none(),
 			"an absent hash is absent, not null"
+		);
+		assert!(
+			v.get("device").is_none(),
+			"no key, no identity fields — the pre-keying call"
+		);
+		// A keyed call carries the whole identity, proof included
+		let key = std::sync::Arc::new(crate::secret::DeviceKey::mint());
+		let bodies = tree_bodies(
+			&Machine::of("anna-laptop", key.clone()).adopting("anna-laptop"),
+			"run-1",
+			"/home/anna",
+			&entries,
+		);
+		let v: serde_json::Value = serde_json::from_str(&bodies[0]).unwrap();
+		let id = key.id();
+		assert_eq!(v["device"], id.as_str());
+		assert_eq!(v["key"], key.public());
+		assert_eq!(v["adopt"], "anna-laptop");
+		let body = machine_proof_body(&id, "run-1");
+		assert!(
+			crate::secret::verify(key.public(), body.as_bytes(), v["proof"].as_str().unwrap()),
+			"the proof is the key's, over the run the call carries"
 		);
 	}
 

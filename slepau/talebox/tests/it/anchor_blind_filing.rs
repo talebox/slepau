@@ -559,7 +559,9 @@ fn ingest(box_: &Node, cookie: &str, host: &str, files: &[F]) -> Vec<String> {
 			blake3: Some(h.clone()),
 		})
 		.collect();
-	for body in client::batch::tree_bodies(host, "disk", &entries) {
+	for body in
+		client::batch::tree_bodies(&client::batch::Machine::named(host), "", "disk", &entries)
+	{
 		let (status, res) = node::request(
 			box_.ports.kurji,
 			"POST",

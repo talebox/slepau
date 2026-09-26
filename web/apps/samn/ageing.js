@@ -5,7 +5,7 @@
  * wrote `setInterval(update(), 1000)`, which ran the clock once at mount and
  * handed the timer the call's `undefined` return, so the age froze and a node
  * that went quiet an hour ago held green — and the timer outlived the card
- * besides (`Node.svelte:37`; docs/ui/audit_apps.md, S1).
+ * besides (`Node.svelte:37`; docs/ui/plan.md §Owed, S1).
  *
  * Both halves live here, svelte-free, because this lane can hold a pure value
  * and cannot mount a component (`docs/app_testing.md` lane 3 is still a

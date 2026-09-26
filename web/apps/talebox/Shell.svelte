@@ -263,7 +263,7 @@
 	/**
 	 * While a takeover owns the screen the island behind it is out of the tree:
 	 * `inert` takes it out of the tab order and off the screen reader's map in
-	 * one attribute (docs/ui/audit_shell.md, SHELL-7). The shell has two
+	 * one attribute (docs/ui/plan.md §Owed, SHELL-7). The shell has two
 	 * takeovers — the launcher and the search — so this rides both; an island's
 	 * own modal keeps its own books.
 	 */

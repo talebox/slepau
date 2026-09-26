@@ -6,7 +6,7 @@
  * The module outlives the island, so one visit to vreji kept asking the log
  * nine questions every 30 s for the rest of the page's life — while
  * `Index.svelte:14-17` promised the room "costs nothing once the island is
- * gone" (docs/ui/audit_apps.md, V1).
+ * gone" (docs/ui/plan.md §Owed, V1).
  *
  * Two facts, both here rather than in a component, because this lane can hold
  * a pure rule and cannot mount one (`docs/app_testing.md` lane 3 is still a

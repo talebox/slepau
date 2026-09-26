@@ -29,7 +29,7 @@
  *
  * Found by the 2026-09-23 chunk audit's shared-code probe and re-run in the
  * audit's own worktree: 1 pass (the control below), 1 fail (this import).
- * The audit's report is `docs/ui/audit_chunk.md` §6.
+ * The audit's report is `docs/ui/plan.md` §Owed.
  *
  * Fixes worth weighing: give `aliases.mjs` the same stub (a seam, not a lie:
  * the lane never mounts a card), or stop the island's store from naming a

@@ -18,7 +18,7 @@
 	 * left to wake, and an unmounted vreji asks the log nothing at all. Before
 	 * that release existed this line was false, and measurably so: one visit
 	 * kept asking nine questions every 30 s for the page's whole life
-	 * (docs/ui/audit_apps.md, V1).
+	 * (docs/ui/plan.md §Owed, V1).
 	 */
 	// The island's own furniture. Imported here — not by a door's html — so
 	// it rides the island's lazy bundle through the only door there is.

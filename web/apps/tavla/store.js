@@ -194,7 +194,7 @@ const chats = in_app
 // ── Reactive views for the components ──────────────────────────────────
 /** Has the box answered the list yet? `null` is the same "no view and no
  *  seed" the transcript's boot uses — the drawer reads it so a quiet moment
- *  says "Looking…" instead of "Nothing yet" (docs/ui/audit_apps.md, T2). */
+ *  says "Looking…" instead of "Nothing yet" (docs/ui/plan.md §Owed, T2). */
 export const conversations_arrived = derived(conversations_view, ($rows) => $rows !== null)
 
 /** Sidebar rows: `{ id, title, updated (ms), running }`, newest first. */

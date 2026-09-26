@@ -124,7 +124,7 @@ const on_counter = (rec) => rec?.arrival?.how === "drop" || !!rec?.counted
 //
 // `sweep` is a pure function of (snap, question), and a keystroke or a cut
 // drag makes a *new* question for the same snap: every frame re-derived the
-// whole room (`docs/ui/audit_feel.md` FEEL-3). So the sweep is memoized per
+// whole room (`docs/ui/plan.md` §Owed, FEEL-3). So the sweep is memoized per
 // snap, and the key is the question's own parts — nothing more, nothing
 // less than what the sweep below reads (`docs/room.md` §3).
 //

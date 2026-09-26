@@ -21,7 +21,7 @@
   {/each}
 </div>
 
-<!-- First boot used to be a blank page (docs/ui/audit_apps.md, S2). Two
+<!-- First boot used to be a blank page (docs/ui/plan.md §Owed, S2). Two
      different facts, two different lines: `views/nodes` is `undefined` until
      the box's first reply, and an answered-but-empty view means no node has
      checked in — which docs/family_services.md:540-542 calls the designed

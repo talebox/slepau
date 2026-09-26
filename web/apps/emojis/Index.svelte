@@ -8,7 +8,7 @@
 	 * A pick is the page's one act: the emoji goes to the clipboard and the
 	 * page says so. It used to be a no-op — the picker fell back to its
 	 * default `() => {}` handler and nothing said why
-	 * (docs/ui/audit_apps.md, E2).
+	 * (docs/ui/plan.md §Owed, E2).
 	 */
 	function copy(emoji) {
 		const write = navigator.clipboard?.writeText(emoji);

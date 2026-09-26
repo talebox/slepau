@@ -14,7 +14,7 @@
 	 *
 	 *   home      the first strip of the sheet (`Home.svelte`)
 	 *   launcher  beside the search field, so the way out is two taps from any
-	 *             island (`Shell.svelte`; docs/ui/audit_shell.md, SHELL-2)
+	 *             island (`Shell.svelte`; docs/ui/plan.md §Owed, SHELL-2)
 	 *   a door    inline in a standalone app's drawer, which has no chrome to
 	 *             put this in (`Drawer.svelte`)
 	 *

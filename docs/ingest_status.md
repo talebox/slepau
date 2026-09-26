@@ -33,7 +33,7 @@
    the box's own small state too, one entry per run
    (`slepau/kurji/src/db/plans.rs`). Lanli already named the run the
    **arrival** — "the thing the settle line and the arrivals shelf speak
-   about" (`docs/lanli.md:235-239`). One run, one card.
+   about" (`docs/lanli.md:242-243`). One run, one card.
 2. **The event is traffic the box already announces.** The ingest doors
    broadcast a bare `ingest/blobs` once per landed batch and
    `ingest/tree` once per journal call — **per request, never per file**
@@ -197,9 +197,9 @@ per ingest *now*, and what only a live box can confirm, is §7.
 
 | the state | who knows it | what the box can say | what would be a lie |
 |---|---|---|---|
-| the run started, and how big it will be | the caller that announces it: the CLI (`dacru/src/ingest.rs:244-255`) or the browser's own drop (`web/common/stores/media.ts:27-38`) | the announced plan, kept with the run (`slepau/kurji/src/db/plans.rs`) | a denominator the caller never announced, a percentage the plan cannot give, any ETA |
+| the run started, and how big it will be | the caller that announces it: the CLI (`dacru/src/ingest.rs:244-255`) or the browser's own drop (`web/common/stores/media.ts`'s `plan_headers`) | the announced plan, kept with the run (`slepau/kurji/src/db/plans.rs`) | a denominator the caller never announced, a percentage the plan cannot give, any ETA |
 | files landed, bytes landed | the box, from its own records | counts, summed sizes, per `arrival.batch` | — |
-| still without a name | the box (`still_arriving`) | how many are crossing | "still working" — a dead run's crossing records stay counted (`slepau/kurji/src/db/facts_mine.rs:88-97`) |
+| still without a name | the box (`still_arriving`) | how many are crossing | "still working" — a dead run's crossing records stay counted (`slepau/kurji/src/db/facts_mine.rs`) |
 | names, places | the box, at the tree leg | a record left the crossing count | "filed" before the tree leg lands |
 | the run ended | the caller (the end door) and `dacru` (the receipt) | four words, derived per read: `done` (a receipt landed), `sent` (the caller said so, or the plan is met), `stopped` (the lease ran out), else `live` | "done" inferred from silence — the lease answers `stopped`; an age from the browser's clock |
 | refused, skipped, and why | dacru's receipt, and only the receipt | the receipt is kept with the run (`receipt`: host, path, hash, size) so the card can say `done` and open it | "N failed" from the box; refusals are not recorded server-side, and the box never guesses them |
@@ -213,9 +213,9 @@ Two consequences worth writing down before any code:
   "so far" and says no total at all.
 - **Silence is not success.** A run whose content the box already holds
   creates no records at all — `record_landed` joins the existing record
-  and stamps nothing (`slepau/kurji/src/ingest.rs:244-268`) — so a
+  and stamps nothing (`slepau/kurji/src/ingest.rs`'s `record_landed`) — so a
   re-run that moved nothing will card nothing. The CLI says it
-  ("Your node already has every file.", `dacru/src/send.rs:258-262`);
+  ("Your node already has every file.", `dacru/src/send.rs`);
   the box has nothing to say, and saying nothing is correct.
 
 ## 4. The decision
@@ -230,7 +230,7 @@ Two consequences worth writing down before any code:
   ingest that a person wants to watch needs reading, not telling. An
   Attic badge would also be a place claim an in-flight record cannot
   answer — a crossing record has no place to be counted under
-  (`docs/room.md:257-266`) — and would need new server paging machinery
+  (`docs/room.md`'s "Still crossing sits out") — and would need new server paging machinery
   for a number that already exists.
 - **Why not the room's head line (K5's placement).** K5 put the
   *`arriving`* count in the room's head because the librarian's line —
@@ -266,7 +266,7 @@ Two consequences worth writing down before any code:
   beat (`Index.svelte`'s `RUN_BEAT_MS`), so the turn to
   `sent`/`done`/`stopped` is *seen* in a room that otherwise went quiet.
 - **Its own drop stays the page's.** The browser's upload card already
-  narrates a drop the page started (`web/common/stores/media.ts:40-67`),
+  narrates a drop the page started (`web/common/stores/media.ts`'s `post_many`),
   and the id it mints is the same string the box keeps as
   `arrival.batch` — so the card module suppresses any run id the page
   itself minted, and one arrival gets one voice.
@@ -505,8 +505,8 @@ truth):
   re-opens it, so an end must be a run's last call. An empty `X-Batch` is
   a 400: there is nothing to end and the box never guesses.
 - **The callers that can say it, say it.** The browser, once after a whole
-  drop's queue drains (`web/common/stores/media.ts`'s `on_done`, one
-  fire-and-forget `keepalive` call via `uploads.js`'s `end_call`); dacru
+  drop's queue drains (`web/common/stores/media.ts`'s `post_many` results
+  callback, one fire-and-forget `keepalive` call via `uploads.js`'s `end_call`); dacru
   at the end of `ingest` (`dacru/src/send.rs`'s `announce_end`), `adopt`
   (the verified path), a `watch` cycle that flowed and left nothing home,
   and `takeout` (an import that reached its end with nothing refused). A
@@ -529,7 +529,7 @@ the bytes are already on the node):
   receipt (`dacru/src/send.rs`'s `converge_receipt`).
 - **Consumed** by the card, which reads it off the run row and, on `done`,
   links `GET /kurji/blob/<hash>?name=<file>` — the attic's owner-gated
-  blob door (`slepau/kurji/src/attic.rs:564-631`), already there. No
+  blob door (`slepau/kurji/src/attic.rs`'s `blob`), already there. No
   client-side receipt parser, no `receipt_summary`, no new ping: the
   *what was skipped and why* is in the bytes, one click away, and the
   terminal still says the refusals.
@@ -555,9 +555,9 @@ run's identity, drawn where a fact that must be read already goes.*
   doc only); `web/apps/kurji/snapshot.js` (fold + the returned shape);
   a new pure `ingest.js` beside `web/apps/kurji/resource_ping.js` and its
   `node --test` file; the island wires it where the librarian's line
-  lives today (`web/apps/kurji/Index.svelte:115-140`) and cleans it up
-  on destroy (`:194-201`); `web/apps/kurji/store.js:185` gains `ingest/`
-  to `quiet_resources` so the gear stops pitching on every batch.
+  lives today (`web/apps/kurji/Index.svelte`'s `register_card("ingest", …)`)
+  and cleans it up on destroy (its `onDestroy`); `web/apps/kurji/store.js`'s
+  `quiet_resources` gains `ingest/` so the gear stops pitching on every batch.
 - **The plan rides the run's first request** (§4b's ruling):
   `client/src/batch.rs` puts `files` and `bytes` on the run's opening call
   beside `X-Batch`, and the box keeps them with the run row — two numbers
@@ -851,15 +851,16 @@ one-liner it pins, `ping_effects('ingest/blobs')` →
    carries the end (§4c's words), so no three-state prose is needed
    beyond it (owner, 2026-09-23: minimal). Any words that survive must
    not invent a verb the room uses differently ("filed" is lanli's,
-   `docs/kurji.md:1595-1605`; "Still on its way" is the mount's,
-   `web/apps/kurji/Attic.svelte:345`).
+   `docs/lanli.md:674-676`; "Still on its way" is the mount's,
+   `web/apps/kurji/Attic.svelte:360`).
 2. **Reach.** The card lives in the island that renders the stack
-   (`web/apps/kurji/Index.svelte:253`) — visible in the media room, not
+   (`web/apps/kurji/Index.svelte:336`) — visible in the media room, not
    on home or in the editor. Making it page-global means the shell
    rendering the stack, which `docs/ui/chrome.md` would want a ruling on
    first.
 3. **Should an ingest tick the gear at all?** Phase 1 proposes
-   `ingest/` be declared quiet (`web/apps/kurji/store.js:185`). It is a
+   `ingest/` be declared quiet (`web/apps/kurji/store.js`'s
+   `quiet_resources`). It is a
    person's act from another machine, not the box's homework — but it is
    also an hour of pitches about a wait the card now names. *(Still open
    after the cost wave, 2026-09-26: `quiet_resources` was left alone; the
@@ -893,4 +894,4 @@ one-liner it pins, `ping_effects('ingest/blobs')` →
    "All sent — no receipt filed.", "Done — everything's on your node.",
    "Stopped — 1,240 of 5,000 files (184 MB of 2.1 GB).", "quiet for
    4m". They avoid lanli's "filed", the mount's "on its way"
-   (`web/apps/kurji/Attic.svelte:345`) and every percentage.
+   (`web/apps/kurji/Attic.svelte:360`) and every percentage.

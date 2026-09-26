@@ -331,7 +331,6 @@ fn view_of(case: &Case, membership: &Membership, owner: &str) -> View {
 		},
 		edits: 0,
 		created: 0,
-		starter: false,
 		root: false,
 	}
 }

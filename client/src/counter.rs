@@ -346,11 +346,9 @@ pub struct ViewMeta {
 	pub name: String,
 	pub layout: Layout,
 	/// So the mount can order views stably, the way `views_of` already
-	/// does — oldest first, the starter set leading.
+	/// does — oldest first.
 	#[serde(default)]
 	pub created: u64,
-	#[serde(default)]
-	pub starter: bool,
 	/// The room's own home view — `library` (`slepau/kurji/src/db/
 	/// views.rs`'s `View::root`). Every owner has exactly one; the mount
 	/// renders it like any other view, and never blends it into
@@ -940,13 +938,12 @@ mod tests {
 		let v: ViewMeta = serde_json::from_str(
 			r#"{"id":"babab_dabab","name":"wedding","owner":"john",
 			    "membership":{},"layout":{"shape":"by-date","name":"datetime"},
-			    "fence":{},"created":7,"starter":false}"#,
+			    "fence":{},"created":7}"#,
 		)
 		.unwrap();
 		assert_eq!(v.name, "wedding");
 		assert_eq!(v.layout.shape, Shape::ByDate);
 		assert_eq!(v.layout.name, NameScheme::Datetime);
-		assert!(!v.starter);
 		assert!(
 			!v.root,
 			"a row written before the marker existed is no home view"
@@ -956,7 +953,7 @@ mod tests {
 		let v: ViewMeta = serde_json::from_str(
 			r#"{"id":"babab_babab","name":"library","owner":"john",
 			    "membership":{},"layout":{"shape":"flat","name":"given"},
-			    "created":9,"starter":false,"root":true}"#,
+			    "created":9,"root":true}"#,
 		)
 		.unwrap();
 		assert_eq!(v.name, "library");

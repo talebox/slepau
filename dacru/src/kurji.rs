@@ -2299,7 +2299,6 @@ mod tests {
 				name: scheme,
 			},
 			created,
-			starter: false,
 			root: false,
 		}
 	}

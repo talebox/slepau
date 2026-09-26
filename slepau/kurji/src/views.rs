@@ -1108,7 +1108,11 @@ mod tests {
 			"exactly one home view, and it rides the wire"
 		);
 		assert_eq!(home[0]["name"], "library");
-		assert_eq!(home[0]["starter"], false, "no worked example, no migration");
+		assert!(
+			home[0].get("starter").is_none(),
+			"a view is a view: no mark beyond `root`: {}",
+			home[0]
+		);
 		assert!(
 			home[0]["membership"]["all_of"]
 				.as_array()
@@ -1659,7 +1663,7 @@ mod tests {
 			.find(|v| v.root)
 			.cloned()
 			.expect("the minted home view");
-		let starter = views.iter().find(|v| v.starter).cloned().unwrap();
+		let starter = views.iter().find(|v| !v.root).cloned().unwrap();
 
 		let err = views_delete(
 			Path(home.id),

@@ -57,7 +57,6 @@ const record = (over = {}) => ({
 	edits: 3,
 	fence: { in_: [], out: [] },
 	created: 0,
-	starter: false,
 	root: false,
 	...over,
 })

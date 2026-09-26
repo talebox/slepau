@@ -136,7 +136,6 @@ fn with_count(view: &Value, count: Option<u64>) -> Value {
 		"name": view["name"],
 		"membership": view["membership"],
 		"layout": view["layout"],
-		"starter": view["starter"],
 		"count": count,
 	})
 }
@@ -191,11 +190,11 @@ mod tests {
 		match owner {
 			"anna" => json!([
 				{"id": "aaaaa_bbbbb", "name": "Grandma's photos", "owner": "anna",
-				 "membership": {}, "layout": {"shape": "flat", "name": "given"}, "starter": false},
+				 "membership": {}, "layout": {"shape": "flat", "name": "given"}},
 			]),
 			_ => json!([
 				{"id": "ccccc_ddddd", "name": "Tax stuff", "owner": "bob",
-				 "membership": {}, "layout": {"shape": "flat", "name": "given"}, "starter": false},
+				 "membership": {}, "layout": {"shape": "flat", "name": "given"}},
 			]),
 		}
 	}

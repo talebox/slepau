@@ -1500,7 +1500,6 @@ mod tests {
 			fence: Default::default(),
 			edits: 0,
 			created: 0,
-			starter: false,
 			root: false,
 		}
 	}

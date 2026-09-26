@@ -237,9 +237,10 @@ agent's `sh`), wrap commands like this:
 keep output plain (no color, no progress bars) and small: warnings are
 dropped, compile errors and full failure details are kept. Every wrapper
 ends with a one-line verdict — `check OK (what)`, `test OK (scope)`,
-`fmt OK`, `web OK`, `nginx OK`, `guards OK` (that one is four lanes: the
-lock scan, the conflict markers, the doc cites, the script parse) — so a quiet transcript is
-never a question mark. Pass `--warnings` to `agent check`/`agent test` only
+`fmt OK`, `clippy OK (… in our crates; N upstream)`, `web OK`, `nginx OK`,
+`guards OK` (that one is four lanes: the lock scan, the conflict markers,
+the doc cites, the script parse) — so a quiet transcript is never a
+question mark. Pass `--warnings` to `agent check`/`agent test` only
 when the task is actually about warnings:
 
 `agent test` (and `test unit`) run `cargo nextest`, not `cargo test` — one
@@ -255,6 +256,7 @@ nu -c 'source scripts/source.nu; agent test'                        # nextest, o
 nu -c 'source scripts/source.nu; agent test common'                 # …one package
 nu -c 'source scripts/source.nu; agent test talebox first_boot::'   # …one module
 nu -c 'source scripts/source.nu; agent fmt'                         # cargo fmt --check
+nu -c 'source scripts/source.nu; agent clippy'                      # clippy lints in our crates (`cargo clippy` exits 0 *with* warnings)
 nu -c 'source scripts/source.nu; agent web'                         # production web bundles
 nu -c 'source scripts/source.nu; agent nginx'                       # nginx -t on every flavor
 nu -c 'source scripts/source.nu; agent guards'                      # every guard recovers (docs/ram.md, G2)

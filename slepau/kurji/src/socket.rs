@@ -277,6 +277,14 @@ impl ViewPages {
 /// to hang the door). Both asks it makes — the membership's and
 /// `closest`'s rank — happen here, once per resolution rather than once
 /// per page.
+// The question's own parts, one per argument — the door it came through in
+// `db` and `auth_token`, what was asked in `view`/`sort`/`kind`/`search`,
+// and its clock in `now`. A struct would re-spell what the one caller
+// already has in hand.
+#[allow(
+	clippy::too_many_arguments,
+	reason = "the question's own parts, one per argument — the one caller has them all in hand"
+)]
 fn resolve_fresh(
 	db: &LockedAtomic<DB>,
 	user: &str,

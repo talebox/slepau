@@ -31,6 +31,7 @@ can't. Most edits stop at the first two rows.
 | `agent atlas check` | `docs/ui/atlas.md` vs a fresh render of routes, stores and links | routes, stores or links changed |
 | `test matrix` | the engine's floors, in-process (~11 s) | wire, placement, fold work |
 | `agent test` (workspace) | everything in-tree (~1.5 min) | before a seam lands |
+| `agent clippy` | clippy diagnostics in our crates (the pinned `samn-common`'s are upstream, not failures) | after touching many crates; at a seam |
 | `test fed` / `test e2e` / `test app` | the real lanes, many minutes | only at their seam (federation, full stack, the shell) |
 
 - **A wave ends green**, with its docs' status lines flipped and

@@ -179,6 +179,124 @@ export def "agent fmt" [] {
 	ok_when "fmt OK" { cargo fmt --check }
 }
 
+# `cargo clippy` — the sweep's passes, and only *our* crates' diagnostics
+# count. Its exit code is not the answer: cargo exits 0 with warnings, which
+# is how the 2026-09-26 sweep left 0 in our crates with 71 upstream (the
+# pinned `samn-common`) and nothing keeping it there.
+#
+# The passes are §1 of that sweep: the workspace, the three feature sets a
+# workspace run cannot carry, and `app/`'s own workspace (excluded from the
+# root one; skipped, with a note, when a fresh checkout has no generated
+# icons). A site counts once, the way the sweep counted it, and where it
+# lands decides the side it falls on: registry sources and git checkouts
+# arrive absolute, the submodule as `samn-common/…`, generated code under
+# `target/` — all three upstream, reported, never red.
+#
+# `--message-format json` is the reliable read (cargo's own non-JSON lines
+# are dropped); a pass that does not compile is its errors and cargo's exit
+# code, not a lint count. Red prints the first 10 diagnostics and the count.
+# A crate that is not rebuilt still gets a verdict — cargo replays the
+# diagnostics it cached from the compile still current, so a second run with
+# no edit in between is red for a red tree (measured: same transcript, 1.9 s).
+export def "agent clippy" [] {
+	agent_env
+	require_clippy
+	let passes = [
+		{label: "workspace", args: [--workspace --all-targets]}
+		{label: "samn/radio", args: [-p samn --all-targets --features radio]}
+		{label: "tavla/web-search", args: [-p tavla --all-targets --features web-search]}
+		{label: "talebox/web-search", args: [-p talebox --all-targets --features web-search]}
+	]
+	# A `for`, not an `each`: `clippy_pass` exits on a pass that does not
+	# compile (cargo's own code), and `exit` from inside an `each` closure
+	# is a nushell error, not an exit.
+	mut found = []
+	for pass in $passes {
+		$found = ($found | append (clippy_pass $pass.label $pass.args))
+	}
+	$found = ($found | append (clippy_app))
+	let ours = ($found | where {|d| $d.ours })
+	let upstream = ($found | where {|d| not $d.ours })
+	if ($ours | is-not-empty) {
+		let shown = 10
+		print ($ours | first $shown | each {|d| $d.rendered } | str join "\n")
+		let capped = if ($ours | length) > $shown { $" \(($shown) shown\)" } else { "" }
+		print $"clippy: ($ours | length) in our crates($capped); ($upstream | length) upstream"
+		exit 1
+	}
+	print $"clippy OK \(0 in our crates; ($upstream | length) upstream\)"
+}
+
+# `app`'s own workspace, when it can compile at all: its
+# `src-tauri/icons/` is generated and gitignored, so a fresh checkout has
+# none and `generate_context!` fails inside a proc macro — a red the change
+# did not cause. Missing icons skip the pass, and a note says which command
+# puts them back (docs/best_practices.md's fresh-worktree list).
+def clippy_app []: nothing -> list<record> {
+	if not ("app/src-tauri/icons" | path exists) {
+		print "note: app is skipped — `app/src-tauri/icons/` is generated and missing here (`optics render`)"
+		return []
+	}
+	clippy_pass "app" [--manifest-path app/Cargo.toml --workspace --all-targets]
+}
+
+# Clippy ships with the pinned toolchain (`rust-toolchain.toml`), so a
+# missing component is that toolchain's problem — said here, at the top,
+# rather than as a mysterious exit 101 minutes later from a pass that never
+# ran (`require_nextest`'s promise, scripts/env.nu).
+def require_clippy [] {
+	if ((do { cargo clippy --version } | complete).exit_code != 0) {
+		error make { msg: "clippy isn't installed — `rustup component add clippy` (rust-toolchain.toml pins it with the toolchain)" }
+	}
+}
+
+# One clippy pass: cargo's JSON rows in, one row per diagnostic out, tagged
+# with the side of the count it falls on. A pass that does not compile is
+# not a lint count — its errors are printed (or cargo's own words, when the
+# failure never reached a compiler: a dependency's build script, a missing
+# command) and its exit code ends the shell, the promise `cargo_errors`
+# keeps for the build.
+def clippy_pass [label: string, args: list<string>]: nothing -> list<record> {
+	let run = (do { cargo clippy ...$args --message-format json } | complete)
+	let msgs = ($run.stdout | lines | each {|line|
+		let m = (try { $line | from json } catch { null })
+		# Non-JSON lines are cargo's own (a build script's note) — not rows.
+		if ($m | describe | str starts-with "record") and $m.reason? == "compiler-message" { $m.message }
+	} | compact)
+	if $run.exit_code != 0 {
+		let errors = ($msgs | where {|m| ($m.level? | default "") == "error" } | uniq-by rendered)
+		let kept = if ($errors | is-empty) {
+			$run.stderr | str trim
+		} else {
+			$errors | each {|m| $m.rendered | str trim --right --char "\n" } | str join "\n"
+		}
+		if ($kept | is-not-empty) { print $kept }
+		print $"clippy: ($label) did not compile \(exit ($run.exit_code)\)"
+		exit $run.exit_code
+	}
+	$msgs
+	| where {|m| ($m.level? | default "") == "warning" }
+	| uniq-by rendered
+	| each {|m| {rendered: ($m.rendered | str trim --right --char "\n"), ours: (in_our_crates (clippy_file $m))} }
+}
+
+# The file a diagnostic landed in: its primary span's, or the first span's
+# when the compiler marked none primary; empty when it has no span at all.
+def clippy_file [m: record]: nothing -> string {
+	let spans = ($m.spans? | default [])
+	let span = (($spans | where {|s| $s.is_primary? == true } | default $spans) | first)
+	$span | get -o file_name | default ""
+}
+
+# Whether a path is one of our crates. Registry sources and git checkouts are
+# absolute; the submodule and generated code are relative but not ours.
+def in_our_crates [file: string]: nothing -> bool {
+	not (($file | is-empty) or
+		($file | str starts-with "/") or
+		($file | str starts-with "samn-common/") or
+		($file | str starts-with "target/"))
+}
+
 # The production web bundles (`build web`): skip-if-newer, into `web/dist`.
 # The island lint runs first (web/lint_islands.js, inside `build web`) and is
 # advisory: a cross-island <Link>/navigate() prints `file:line: what — rule`

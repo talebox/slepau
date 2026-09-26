@@ -1442,13 +1442,12 @@ pub async fn tree(
 					})
 				})
 			};
-			if let Some(receipt) = receipt {
-				if let Err(e) = db
+			if let Some(receipt) = receipt
+				&& let Err(e) = db
 					.wlock()
 					.note_run_receipt(&user_claims.user, &run, receipt)
-				{
-					receipt_lost = Some(e);
-				}
+			{
+				receipt_lost = Some(e);
 			}
 		}
 	}

@@ -115,9 +115,9 @@ Always on (root + everything every screen drags in):
 - pages/Edit.svelte — socket: `chunks/{_id}/value`, `chunks/{_id}/value/diff`, `chunks/{_id}` · links: `BASE/edit/{cid}`, `BASE/history/{_id}`
 - anchors.js — http: `POST /lanli/colours`, `GET /lanli/anchors`
 - snapshot.js — http: `GET /kurji/facts/mine`, `GET /kurji/ingest/runs`, `GET /lanli/marks`, `GET /kurji/facts/places`, `POST /lanli/members`
-- store.js — http: `DELETE /kurji/kurji/{id}`, `PATCH /kurji/kurji/{id}`, `GET /kurji/kurji/{id}/refs`, `POST /kurji/refs`, `GET /kurji/kurji/{id}/spots`, `GET /lanli/search`
+- store.js — socket: `views` · http: `DELETE /kurji/kurji/{id}`, `PATCH /kurji/kurji/{id}`, `GET /kurji/kurji/{id}/refs`, `POST /kurji/refs`, `GET /kurji/kurji/{id}/spots`, `GET /lanli/search`
 - views.js — http: `GET /kurji/views`, `GET /kurji/views/{id}`, `POST /kurji/views`, `PATCH /kurji/views/{id}`, `DELETE /kurji/views/{id}`, `POST /kurji/views/{id}/fence`, `GET /kurji/views/{id}/edge`, `GET /lanli/vocabulary`, `GET /lanli/devices`
-- @comps/AllSelectable.svelte — socket: `views/all/paged`
+- @comps/AllSelectable.svelte — socket: `views/{asked}/paged`
 
 Shared by several screens:
 - comps/ChunkCard.svelte — links: `BASE/conflicts`
@@ -168,7 +168,7 @@ Always on (root + everything every screen drags in):
 - Inspector.svelte — http: `POST /lanli/when`, `POST /lanli/correct`, `POST /lanli/told`, `DELETE /lanli/told/{told_id}`, `PATCH /kurji/kurji/{media.id}` · links: `/app/chunk/edit/{n.id}`, `/kurji/kurji/{media.id}?raw=true`
 - anchors.js — http: `POST /lanli/colours`, `GET /lanli/anchors`
 - snapshot.js — http: `GET /kurji/facts/mine`, `GET /kurji/ingest/runs`, `GET /lanli/marks`, `GET /kurji/facts/places`, `POST /lanli/members`
-- store.js — http: `DELETE /kurji/kurji/{id}`, `PATCH /kurji/kurji/{id}`, `GET /kurji/kurji/{id}/refs`, `POST /kurji/refs`, `GET /kurji/kurji/{id}/spots`, `GET /lanli/search`
+- store.js — socket: `views` · http: `DELETE /kurji/kurji/{id}`, `PATCH /kurji/kurji/{id}`, `GET /kurji/kurji/{id}/refs`, `POST /kurji/refs`, `GET /kurji/kurji/{id}/spots`, `GET /lanli/search`
 - views.js — http: `GET /kurji/views`, `GET /kurji/views/{id}`, `POST /kurji/views`, `PATCH /kurji/views/{id}`, `DELETE /kurji/views/{id}`, `POST /kurji/views/{id}/fence`, `GET /kurji/views/{id}/edge`, `GET /lanli/vocabulary`, `GET /lanli/devices`
 - @comps/Gate.svelte — links: `/app/auth/account`
 - @comps/Identity.svelte — links: `/#change-node`, `/app/auth/account`
@@ -222,7 +222,7 @@ Always on (root + everything every screen drags in):
 **Pieces** — `BASE/pieces`
 - store.js — socket: `views/conflicts` · http: `DELETE /chunk/chunks`, `POST /chunk/search`, `GET /auth/user/{user}/photo`
 - snapshot.js — http: `GET /kurji/facts/mine`, `GET /kurji/ingest/runs`, `GET /lanli/marks`, `GET /kurji/facts/places`, `POST /lanli/members`
-- store.js — http: `DELETE /kurji/kurji/{id}`, `PATCH /kurji/kurji/{id}`, `GET /kurji/kurji/{id}/refs`, `POST /kurji/refs`, `GET /kurji/kurji/{id}/spots`, `GET /lanli/search`
+- store.js — socket: `views` · http: `DELETE /kurji/kurji/{id}`, `PATCH /kurji/kurji/{id}`, `GET /kurji/kurji/{id}/refs`, `POST /kurji/refs`, `GET /kurji/kurji/{id}/spots`, `GET /lanli/search`
 - views.js — http: `GET /kurji/views`, `GET /kurji/views/{id}`, `POST /kurji/views`, `PATCH /kurji/views/{id}`, `DELETE /kurji/views/{id}`, `POST /kurji/views/{id}/fence`, `GET /kurji/views/{id}/edge`, `GET /lanli/vocabulary`, `GET /lanli/devices`
 - @stores/media.ts — http: `POST /kurji/kurji`
 - @stores/socket.ts — socket: `user` · http: `GET /auth/user`

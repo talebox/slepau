@@ -32,7 +32,8 @@ doesn't exist on mobile), not a webview — the filesystem *is* the UI.
   (`--json`), `logout`, `pin <path>` (`--off`), `rm <path>` (the explicit
   delete; it refuses any path not wearing the mount's `user.talebox.id`
   badge), `takeout <dir>` (a Takeout into the gallery — albums as `X-Path`),
-  `history`/`undo`/`restore` (§History), `machines` (`--json`, `rename
+  `history`/`undo`/`restore` (§History), `versions` (a tree entry's prior
+  versions) and `machines` (`--json`, `rename
   <name> <to>`) for this box's machine registry, and the anchor's folder verbs
   `ingest <dir>` (`--adopt <nice name>`, `--as <name>`), `rehearse <dir>`
   (dry run), `adopt <dir>` (`--undo`; cold folders —
@@ -435,17 +436,28 @@ chunk (`slepau/chunk/src/db/history.rs`); dacru adds verbs, no state.
   verbs talk HTTP (a one-shot process can't share the mount's journal); `dacru
   rm` still asks, and tells the truth: the owner keeps the note thirty days.
 
+**Rewind is built — an entry's prior versions, as pointers.** An update
+whose bytes differ (a re-scan of a changed file) pushes the state it
+displaced onto the entry's `history` — newest first, `{blob, size, mtime,
+by, at}` plus the sealed manifest the bytes were held under, never bytes
+copied (`docs/anchor.md`, "Rewind is prior pointers"; the box's budget is
+there too). `dacru versions <path>` lists them (the pin, how long ago,
+size, the short blake3, who) and `dacru restore <path>@<pin>` puts one
+back — the pin being a version's stamp (`20260926-144110`, as listed) or
+the front of its blake3. Without a pin, `restore` is the note verb above.
+A path is resolved by the mount's `user.talebox.id` badge.
+
+**A restore is itself a normal write.** The state it displaces becomes the
+newest version, the entry's provenance names the restorer, and the journal
+row is an ordinary upsert — so an undo of an undo is where you were, and
+the mount hears the ping like any other edit. The verbs talk HTTP (a
+one-shot process can't share the mount's journal), the same road `history`
+takes; the doors are the tree's own (`GET /kurji/tree/{id}/versions`,
+`POST /kurji/tree/restore`).
+
 Left out on purpose: history for the kurji room (the counter sells no
 mutation, nothing to walk back), and an offline undo — the window is the
 owner's, not the cache's.
-
-**Rewind is slice 2 — designed, not built.** An entry will keep prior
-*pointers* — `{b3, size, mtime, who, when}`, never bytes copied: the pool's
-reachability is what keeps them alive, and the bound is a **box-level byte
-budget plus a small per-entry count, oldest-first, no per-file threshold**.
-The verbs will be `dacru versions <path>` and `dacru restore <path> --to
-<n>`, and a restore is itself a normal write — the restored value is the
-next version, so an undo of an undo is where you were.
 
 ## Open questions — parked, not lost
 

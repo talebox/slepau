@@ -78,7 +78,7 @@ that needs the word "tier" is wrong.
 - **The tree**, filesystem-shaped because it is one — never path strings on
   records: `EntryId = Proquint<u64>`, the inode, stable across renames and the
   route (`/x/{id}`); `entries: EntryId → { kind (dir|file), blob, size, mtime,
-  created, provenance }`; `children: (parent EntryId, name) → EntryId`.
+  created, provenance, history }`; `children: (parent EntryId, name) → EntryId`.
 
 | op | cost |
 |---|---|
@@ -111,13 +111,31 @@ from_key}` on the entry, so a mistaken adopt is visible and re-adoptable) or
 (`hosts/<hostname>`, no key) is claimed by its owner's first keyed ingest —
 the slot moves to the id, the claim journaled — and refused to everyone
 else. **Still owed, named:** an ingest never removes rows, so tombstones are
-not built; rewind (prior pointers per entry) is slice 2 (`docs/dacru.md`).
+not built; rewind is built (`docs/dacru.md` §History).
+
+**Rewind is prior pointers, never bytes.** A write that replaces an entry's
+bytes — a re-scan finding different content, a restore of an older version —
+pushes the state it displaced onto the entry's `history`, newest first: the
+blob's address, its size and mtime, who held it, when it was displaced, and
+the sealed manifest those bytes were held under. A write that says the same
+thing adds no row (**same blob ⇒ no version**, mtime or provenance changes
+included). The bound is the **box's, not the file's**: `REWIND_BUDGET_BYTES`
+(1 GiB) of prior bytes across every entry, plus `REWIND_KEEP` (8) versions
+an entry — oldest evicted first, a tie going to the smaller entry id and then
+to the deeper row; **no per-file size threshold**, and a version bigger than
+the whole budget is simply not kept (the live copy is untouched). Trimming
+rides the tree's own flush barrier and the boot housekeeping — no timer — and
+each trim journals the entries it cut, so the spine and memory agree.
 
 **GC** is mark-and-sweep from both roots plus receipts plus the registry,
 never automatic on unlink: `db::def::orphan_sweep` runs with the boot sweeps,
 a blob no record holds goes only once it has sat past the history window, and
 each pass writes one `media_orphans` row (found, bytes, swept, freed, the
-grace). **Invariant: GC's grace ≥ the history window** (`docs/dacru.md`
+grace). A prior version's sealed manifest is a pool mark in its own right
+(`serve::Originals`, built from the tree's history), so the pool keeps those
+bytes while a pointer stands and may sweep them once the box's trim drops
+the last one — reachability, not a copy. **Invariant: GC's grace ≥ the
+history window** (`docs/dacru.md`
 §History), or a retention-window undo restores a record pointing at collected
 bytes. Referenced things quietly survive their referrer's deletion; true
 orphans wait out the grace, then collect. A record's own delete is the named

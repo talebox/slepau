@@ -32,8 +32,8 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
 
 - **The room's own view is an ordinary stored view.** Every owner's listing
   carries **exactly one** view with `root: true` — `library` at birth, the
-  blank question (everything you own, both wings), flat, newest, `starter:
-  false`; the **marker, never the name**, says so (names are not unique):
+  blank question (everything you own, both wings), flat, newest; the
+  **marker, never the name**, says so (names are not unique):
   `views.js`'s `is_home`/`home_of`/`needs_home`/`pin_home` (`views.test.js`),
   server half in `docs/kurji.md`'s "The room's own view — `library`".
 - **`Tabs.svelte`** is only the tabs: **the room's own view first** (its name

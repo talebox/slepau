@@ -102,7 +102,7 @@ pub struct View {
 	pub fence: Fence,
 	/// The **edit generation**: how many times this view has been written,
 	/// bumped by [`DB::persist_view`] on every write there is — a rename, a
-	/// membership PATCH, a fence commit, a migration. It is what makes the
+	/// membership PATCH, a fence commit. It is what makes the
 	/// fence's two phases honest: [`DB::fence_plan`] reads under a read
 	/// lock, the tolds go over the wire with **no** lock held, and
 	/// [`DB::fence_commit`] refuses if the view moved in between, instead
@@ -119,7 +119,7 @@ pub struct View {
 	pub created: u64,
 	/// **The room's own home view — `library`** ([`HOME_VIEW_NAME`]).
 	/// Exactly one per owner,
-	/// minted for every owner by [`DB::ensure_home`] whether or not they
+	/// minted for every owner by [`DB::mint_views`] whether or not they
 	/// already had views, so an existing box meets it on its next ask
 	/// (`docs/kurji.md`, "Where views are born, and live"). Its content is
 	/// the blank question: [`Membership::default`] (the settled
@@ -2543,8 +2543,8 @@ impl DB {
 	/// [`DB::views_of`] without the minting: `None` — never an empty
 	/// `Vec` — for a person whose views need a mint, which is the **one**
 	/// case that needs the global write lock. Two things need one:
-	/// nothing at all (the starter set), and a view set with no home view
-	/// in it (the migration — a box that predates the marker gets its
+	/// nothing at all (the birth set), and a view set with no home view
+	/// in it (a box that predates the marker gets its
 	/// home view on the next ask, and until then its view set is not the
 	/// one this build promises).
 	///
@@ -4266,7 +4266,7 @@ mod tests {
 	/// The home view (`docs/kurji.md`, "Where views are born, and live"):
 	/// minted for every owner on their first ask, and exactly what its docs
 	/// say it is — the blank question, flat, given names, newest first, no
-	/// fence, no `starter` marker. Minted **before** the starter set, so on
+	/// fence. Minted **before** the two worked examples, so on
 	/// a fresh owner it is the oldest view (`created` carries whole
 	/// seconds; a tie inside one second is real, and this test pins only
 	/// the order of the mints, never a sort).
@@ -4308,10 +4308,10 @@ mod tests {
 		assert_eq!(ids, [a, b].into(), "the library is the whole corpus");
 	}
 
-	/// The migration **is** the ordinary path: an existing box holds views
-	/// and no home view, so the next ask mints exactly one and touches
-	/// nothing else — no starter comes back, no existing view is promoted,
-	/// and another owner's ask is their own.
+	/// The home view's guard **is** the ordinary path: an existing box
+	/// holds views and no home view, so the next ask mints exactly one and
+	/// touches nothing else — no worked example comes back, no existing
+	/// view is promoted, and another owner's ask is their own.
 	#[test]
 	fn an_existing_box_gets_its_library_on_the_next_ask_and_nothing_else() {
 		let mut db = test_db();
@@ -4477,7 +4477,7 @@ mod tests {
 	/// [`DB::views_of_read`]'s contract, exactly: `None` — never an empty
 	/// `Vec` — when a mint is owed (nothing at all, **or** views with no
 	/// home view), and a read that mints nothing. The second case is the
-	/// migration's trigger, so it is pinned here rather than left to the
+	/// mint's other trigger, so it is pinned here rather than left to the
 	/// door tests.
 	#[test]
 	fn views_of_read_says_none_only_when_a_mint_is_owed() {

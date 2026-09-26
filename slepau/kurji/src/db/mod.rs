@@ -129,7 +129,7 @@ pub struct Media {
 	/// stamp still is; an ingest always states its own `false`.
 	///
 	/// **This is the fact a view reads.** The `added` starter is
-	/// `Arrival(Drop) | Counted(true)` ([`DB::starter_set`]), so a flip
+	/// `Arrival(Drop) | Counted(true)`, so a flip
 	/// here moves that view's membership through its own question — no
 	/// fence entry is written and none is needed (`docs/kurji.md`'s
 	/// write-semantics table). The bare, DB-free read stays this field's
@@ -705,7 +705,7 @@ pub struct DB {
 	/// whole map, so before this a view from a newer Talebox that failed to
 	/// decode was erased from the spine by the next write anywhere on the
 	/// box — the salvage's log line its only trace, and a lost home view
-	/// quietly re-minted by [`DB::ensure_home`].
+	/// quietly re-minted by [`DB::mint_views`].
 	/// [`DB::persist_view`] puts them back, verbatim, on every write.
 	unread_views: BTreeMap<views::ViewId, serde_json::Value>,
 
@@ -788,7 +788,7 @@ impl DB {
 	///
 	/// **And the hand-promotion half is the same predicate's own second
 	/// clause, not a fence.** The `added` question is
-	/// `Arrival(Drop) | Counted(true)` ([`DB::starter_set`]), so a view, a
+	/// `Arrival(Drop) | Counted(true)`, so a view, a
 	/// mount or the edge line reads a hand promotion off the record's
 	/// `counted` — the fact this function reads — and [`DB::put_on_the_counter`]
 	/// writes nothing else. The fence is the person's hand-corrections to a

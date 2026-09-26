@@ -158,29 +158,28 @@ spec, not a place:** `flat | by-date | by-person | by-kind | group-by-<label>
 | tree`, plus a naming scheme; `by-date/` is `view(everything, layout:
 by-date)`.
 
-**§The starter set.** Two views — `added`, `recent` — minted for a person the
-first time they are asked for, marked `starter: true`, deletable: a few
-pre-made views that are worked examples, not fixtures. One is **added** —
-`arrival: drop` **or on the counter**, the hand's two ways in
-(`DB::ensure_starters`; "people" was a typo for a view nothing mints). The
-other is **recent** — the rolling thirty-day window (`Window::D30`), rendered
-`by-date`. With the room's own `library` (below) the set is three. The old
-`timeline` starter (`everything, by-date`) is not minted any more and is
-**unmarked, never deleted**, so a box that holds one keeps it as an ordinary
-view — and a rename is a rename **in place** (`DB::reconcile_starters`, boot):
-`added by hand` → `added`, `recent arrivals` → `recent`, id, fence, order,
-clock and layout all kept, because `ensure_starters` mints nothing once a
-person holds any view and an existing box would otherwise never meet the new
-names. The counter-only listing (`views/all/paged`) never sees the attic; a
-view's question reaches it, with "on the counter" an ordinary chip
-(`Filter::Counted`, `docs/room.md`).
+**§The starter set.** The first time a person touches their views — the
+listing *or* a create — they get three views, and that is all: the room's own
+`library` (below) and the two worked examples, **added** and **recent**.
+Nothing is marked as a worked example: a view is a view, editable and
+deletable like any other, and **nothing upgrades anything** — a box is minted
+with this shape, and an older box's stored views stay exactly what they are,
+under whatever names they hold. **added** is `arrival: drop` **or on the
+counter**, the hand's two ways in ("people" was a typo for a view nothing
+mints). **recent** is the rolling thirty-day window (`Window::D30`), rendered
+`by-date`. The mint is `DB::mint_views`, one pass over one list: the home
+view first, then the two examples — and a person who already holds a view of
+their own still meets the home view, and nothing else. The counter-only
+listing (`views/all/paged`) never sees the attic; a view's question reaches
+it, with "on the counter" an ordinary chip (`Filter::Counted`,
+`docs/room.md`).
 
 **The room's own view — `library`, built 2026-09-22.** The owner's ruling:
 *the Library is an ordinary stored view* — the blank question saved. Every
 owner has exactly one **home view**: `root: true` (`View::root`), named
 `library` (`HOME_VIEW_NAME`, lowercase — the name is the dirname under
 `kurji/`), content `Membership::default()`, `flat`, given names, newest first,
-no fence, `starter: false`, minted by `DB::ensure_home` the first time this
+no fence, minted by `DB::mint_views` the first time this
 person's views are asked for **whether or not they already had any**; nothing
 is promoted into it. The flag, never the name, makes a home view: `clean_name`
 only trims, so a person's own view called `library` keeps its question and
@@ -319,7 +318,7 @@ and a stale `at` is refused **whole** — one gesture is one plan. Gates:
 | `clock` | the fallback clock when the membership names none; a date filter's own clock wins |
 | `fence` | `{in_, out}` — the record of drops, and the exceptions |
 | `edits` | the edit generation every write bumps |
-| `created`, `starter`, `root` | whole seconds; a worked example; the room's home view |
+| `created`, `root` | whole seconds; the room's home view |
 
 | door | what |
 |---|---|
@@ -459,8 +458,8 @@ to `flat`. Since 2026-09-23 an undecodable view's **JSON is kept, by id**
 
 **1. A window rolls.** `Filter::DateRange` gains `within` (`"7d" | "30d" |
 "90d" | "365d"`), resolved at read time, never at mint time; set, it wins over
-`from`/`to`. `ensure_starters` mints *recent* with `within: "30d"`, and a boot
-pass unfreezes the ones already on disk (`starter: true` only). A trip *is* a
+`from`/`to`. `DB::mint_views` gives *recent* `within: "30d"`, so the window
+rolls at every read. A trip *is* a
 real range.
 
 **2. A date filter names its clock.** `taken | created | mtime`, absent

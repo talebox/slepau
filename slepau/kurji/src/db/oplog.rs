@@ -108,7 +108,7 @@ pub enum Op {
 		service: String,
 		sources: BTreeSet<String>,
 	},
-	/// A view born, edited, or its `starter` set minted — carried whole,
+	/// A view born or edited — carried whole,
 	/// like [`Op::MediaAdd`] (`docs/kurji.md`'s seam 2: views are small,
 	/// so create and edit both restate the full record).
 	ViewSet { view: View },

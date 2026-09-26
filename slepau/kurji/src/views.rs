@@ -1134,10 +1134,10 @@ mod tests {
 	}
 
 	/// …and a person whose *first* act is building a view of their own
-	/// still meets them: the starters used to mint on the listing alone,
-	/// so anyone who created before they listed never saw a worked
-	/// example again (`ensure_starters` bails the moment a person holds
-	/// any view at all).
+	/// still meets them: the mint asks before the create, because the
+	/// guard is "a person who already holds a view has met the worked
+	/// examples" — and a create is a way to hold one without ever having
+	/// listed. The home view comes in the same breath, for every owner.
 	#[tokio::test]
 	async fn creating_before_ever_listing_still_mints_the_starters() {
 		let db = test_db();

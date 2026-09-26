@@ -110,7 +110,7 @@ pub(super) const K_INGEST_PLANS: &str = "ingest_plans";
 /// `common::spine::config_get_txn` answers `Option<T>` and swallows a
 /// decode error as `None`, which for a blob holding *every owner's views*
 /// meant one unreadable view silently reset the whole box's view set to
-/// empty — and `ensure_starters` then re-minted the starters, so it
+/// empty — and the starters were then re-minted, so it
 /// looked freshly healthy rather than broken. The core's signature is
 /// right for the policy keys it was written for; this is kurji widening
 /// only its own blast radius, exactly where the cost is.
@@ -2678,7 +2678,7 @@ mod test {
 	/// a filter type the running binary didn't know used to be a hard
 	/// decode error — which `config_get_txn` swallowed as `None`, which
 	/// reset the whole box's view set to empty, after which
-	/// `ensure_starters` re-minted the starters and the box looked
+	/// the starters were re-minted and the box looked
 	/// freshly healthy rather than broken.
 	///
 	/// So: a blob written by a newer Talebox **loads**, every view that can
@@ -2797,7 +2797,7 @@ mod test {
 	/// used to exist only in the log line, and `persist_view` restates the
 	/// whole blob on any write by any owner — so the next write anywhere on
 	/// the box erased the newer box's view from the spine. If that view was
-	/// an owner's home view, `ensure_home` then re-minted a fresh one, so the
+	/// an owner's home view, the room then re-minted a fresh one, so the
 	/// loss read as "freshly healthy" rather than "lost".
 	#[test]
 	fn an_undecodable_view_survives_a_later_write() {

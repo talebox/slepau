@@ -452,11 +452,7 @@ fn asking_for_views_the_first_time_mints_the_starter_set() {
 	let (status, again) = get(&box_, &admin, "/views");
 	assert!((200..300).contains(&status), "the list is a door: {status}");
 	let again = again.as_array().cloned().unwrap_or_default();
-	assert_eq!(
-		again.len(),
-		3,
-		"asking again mints nothing:\n{again:?}"
-	);
+	assert_eq!(again.len(), 3, "asking again mints nothing:\n{again:?}");
 	for v in &views {
 		assert!(
 			again.iter().any(|a| a["id"] == v["id"]),

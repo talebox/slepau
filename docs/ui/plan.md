@@ -404,7 +404,7 @@ deleted, one line each: id, what, where. A finding whose fix landed is marked
 - **K7** no push to the mount: a 10 s poll, and `forget()` has no production caller — `dacru/src/kurji.rs`
 - **K8** the mount's root is the counter, not the Library, so "everything you own" has no face — a decision — `dacru/src/kurji.rs`
 - **K9** `.status` and the app can report different counts — `web/apps/kurji/views.js`
-- **K10** dead and dormant code: `FRESH_NAME`, `ViewMeta.starter`, the `datetime` scheme — `client/src/counter.rs`
+- **K10** dead and dormant code: `FRESH_NAME`, the `datetime` scheme — `client/src/counter.rs`
 
 **kurji's read side** (audited 2026-09-21; K1–K4 fixed 2026-09-22, live in `docs/room.md` and `docs/kurji.md`):
 - **K5** still-crossing records are counted, folded and never drawn — `web/apps/kurji/Room.svelte`

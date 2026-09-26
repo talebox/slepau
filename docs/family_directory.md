@@ -214,6 +214,14 @@ found by its name, its boxes stay dialable when they move, and joining costs
 a paste, not a server"* — and its `covers` are reconciled in
 `docs/promises.toml` (`promises.rs` fails otherwise).
 
+## Contradictions found
+
+- **A spoken name is not a lookup key.** `losab_badub` is display-only:
+  two quints cannot verify a signature, so a directory keyed by one could
+  lie — `/f/<key>` takes the full root public key, 64 lowercase hex, the
+  spelling the invite and the client's `Directory` source use, and the
+  caches key by the 32-byte key for the same reason.
+
 ## Open questions
 
 - **The project's default directory URL** (`https://talebox.dev`, assumed

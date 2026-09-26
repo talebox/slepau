@@ -129,13 +129,8 @@ fn an_old_tier_field_folds_and_the_gallery_stays_the_same() {
 	// filters on): the old `curated` record still shows, the old `kept` one
 	// still doesn't. `facts/mine` answers every owned record — both wings —
 	// with the record's own fact.
-	let (status, body) = request(
-		box_.ports.kurji,
-		"GET",
-		"/facts/mine",
-		None,
-		Some(&cookie),
-	);
+	let (status, body) =
+		request(box_.ports.kurji, "GET", "/facts/mine", None, Some(&cookie));
 	assert_eq!(status, 200, "{body}");
 	let page: serde_json::Value =
 		serde_json::from_str(body.split_once("\r\n\r\n").unwrap().1).expect("a json body");

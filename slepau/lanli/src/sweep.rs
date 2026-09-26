@@ -1442,7 +1442,7 @@ mod tests {
 		let d = &facts[&b3("dd")];
 		assert_eq!(d.mtime, 0, "nothing reported an mtime for it");
 		assert!(
-			crate::pass::settled(d, now),
+			crate::pass::settled(d, now, crate::arrivals::settle_secs()),
 			"a drop waits for nothing — it looks, listens and judges at once"
 		);
 		// …and it is still dated the day it arrived, not the epoch
@@ -1458,7 +1458,10 @@ mod tests {
 		let facts = derive(&[facts_row("dd", "sunset.jpg", "image/jpeg", None)], &spots);
 		let d = &facts[&b3("dd")];
 		assert_eq!(d.mtime, now * 1_000_000_000);
-		assert!(!crate::pass::settled(d, now), "just written, still landing");
+		assert!(
+			!crate::pass::settled(d, now, crate::arrivals::settle_secs()),
+			"just written, still landing"
+		);
 	}
 
 	#[test]

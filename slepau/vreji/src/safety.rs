@@ -1024,9 +1024,8 @@ mod tests {
 
 	/// K-health green: every file at policy, *and* a household to spare.
 	///
-	/// Written under the pre-rename name (`fed_khealth`, no underscore, until
-	/// 2026-08) on purpose: the readers union both names, and this is the pin
-	/// that keeps them doing it.
+	/// One key only — `fed_k_health`, the spelling [`FED_K_HEALTH`] writes
+	/// today; a row under any older name is not folded in.
 	#[test]
 	fn k_health_is_green_with_a_household_to_spare() {
 		let dir = test_db();
@@ -1034,7 +1033,7 @@ mod tests {
 			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
 			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
 			// checked, below policy, worst copies, wanted, households
-			("fed_khealth", NOW - 60, [900, 0, 2, 2, 3]),
+			("fed_k_health", NOW - 60, [900, 0, 2, 2, 3]),
 		]);
 
 		let s = read_at(&dir);

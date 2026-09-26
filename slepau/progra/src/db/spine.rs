@@ -207,8 +207,8 @@ impl Schema for PrograSchema {
 	}
 }
 
-/// The whole spine as savefile-shaped JSON — a stopped box's state, for
-/// whoever used to read `progra.db.json`. Needs the box stopped: redb
+/// The whole spine as savefile-shaped JSON — a stopped box's state in one
+/// document, for a keeper's eyes. Needs the box stopped: redb
 /// holds its file exclusively.
 pub fn export_json(path: &Path) -> Result<serde_json::Value, String> {
 	common::spine::export_json::<PrograSchema>(path)

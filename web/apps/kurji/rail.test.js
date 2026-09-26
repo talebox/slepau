@@ -1141,6 +1141,76 @@ test("the head line splits into its parts, so the count can be its own element",
 	assert.equal(head_text(head_parts(null, Q(), 0)), "", "and the blank scratch is silent")
 })
 
+// ── the box's own crossing count — the head must not under-report ────────
+// A record with bytes and no name is a member of no view (`docs/room.md`
+// §2): `facts/mine` leaves it out and counts it in `arriving`. The head
+// counts the held set, so without this clause it says `everything · 1,111`
+// over a box whose own answer is 1,358 — the 247 records still crossing.
+// The number is the **snap's** (`snap.arriving`, folded once off page one —
+// `snapshot.js`'s `fold_arriving`), never the settling sweep's, so it may
+// stand beside a `…`; and an absent page says nothing, never a zero.
+
+const crossing_snap = { ...snap_of({ places: PLACES }), arriving: 247 }
+
+test("the head says how many owned records are still crossing, beside the count", () => {
+	const v = { name: "library" }
+	assert.equal(
+		head_of(v, Q(), 1111, false, 0, 247),
+		"everything · 1,111 · 247 of yours still crossing",
+		"the box counted 247 crossing — the line says so",
+	)
+	const narrowed = Q({
+		membership: toggle_filter(empty_membership(), make_filter("kind", "image")),
+	})
+	assert.equal(
+		head_of(v, narrowed, 3, false, 0, 247),
+		"Kind: image · 3 · 247 of yours still crossing",
+		"beside a narrowed count `of yours` says whose records they are — not these three",
+	)
+	assert.equal(
+		head_of(null, Q({ q: "guitar" }), 2, false, 0, 247),
+		"everything · “guitar” · 2 · 247 of yours still crossing",
+		"the `+` scratch's tailoring wears it too",
+	)
+})
+
+test("a box that said nothing, or nobody still crossing, adds no clause and no zero", () => {
+	const v = { name: "library" }
+	assert.equal(head_of(v, Q(), 1111), "everything · 1,111", "no number is not zero — the box never said")
+	assert.equal(head_of(v, Q(), 1111, false, 0, undefined), "everything · 1,111")
+	assert.equal(head_of(v, Q(), 1111, false, 0, 0), "everything · 1,111", "nobody crossing is no clause")
+})
+
+test("the crossing count prints while the sweep settles — it is the box's, not the sweep's", () => {
+	const v = { name: "library" }
+	assert.equal(
+		head_of(v, Q({ clock: "mtime" }), null, false, 0, 247),
+		"everything · … · 247 of yours still crossing",
+		"the `…` is the settling count; the box's own number is not settling",
+	)
+})
+
+test("the count line carries the crossing number on both its faces", () => {
+	assert.equal(
+		count_line({ sweep: sweep(crossing_snap, Q()), snap: crossing_snap, offer: offer(crossing_snap), blank: true }),
+		"5 things · 247 of yours still crossing · 5 about “dog” · 2 with anna · 1 about “finances/receipts”",
+		"the blank question's own line says it too",
+	)
+	const dog = Q({ membership: toggle_filter(empty_membership(), make_filter("label", "dog")) })
+	assert.equal(
+		count_line({ sweep: sweep(crossing_snap, dog), snap: crossing_snap, offer: offer(crossing_snap), blank: false }),
+		"3 of 5 · 247 of yours still crossing · 2 places · 1 added by hand · 1 undated",
+		"and the narrowed line keeps it beside the count",
+	)
+	// A settling sweep's `…`s stay `…`s — the box's own number is not one
+	// of them, and a tree that hasn't answered cannot take it away.
+	const dry = { ...snap_of(), arriving: 247 }
+	assert.equal(
+		count_line({ sweep: sweep(dry, Q({ clock: "mtime" })), snap: dry, offer: offer(dry), blank: false }),
+		"… of … · 247 of yours still crossing · … places · … added by hand · … undated",
+	)
+})
+
 // ── waiting vs failed must not read alike (docs/room.md §6) ─────────────
 
 test("the settling line says a wait with no sentence, and the box's own sentence when it isn't", () => {

@@ -1,8 +1,8 @@
 # sorcu — the household stock
 
-> **Status: plan, nothing built (swept 2026-09-08).** No `slepau/sorcu`, and zarci's spine
-> (`slepau/zarci/src/store/spine.rs`) has neither `Recount` nor `admit`
-> yet — M0 is where this starts.
+> **Status: plan, nothing built (swept 2026-09-26 at `c79826f0`).** No
+> `slepau/sorcu`, and zarci's spine (`slepau/zarci/src/store/spine.rs`)
+> has neither `Recount` nor `admit` yet — M0 is where this starts.
 
 *This document records the design settled in the 2026-09-01 brainstorm.*
 It began as "can zarci generalize to a pantry?" and ended with a shared
@@ -67,9 +67,9 @@ Three layers, each strictly narrower:
 | `Ledger<D>` | fold-shaped services only: zarci, sorcu, future domains | events-as-truth-rows, the total fold, admit, `Recount` |
 | domain `D` | each consumer | vocabulary, catalog shape, folded shape, admit policy |
 
-chunk, kurji and auth have row-shaped truth — no fold, so nothing to
-admit against and nothing to recount. The kernel belongs to the
-inventory family alone.
+chunk, kurji and auth have row-shaped truth — their truth is rows, not
+events, so nothing to admit against and nothing to recount. The kernel
+belongs to the inventory family alone.
 
 zarci's spine (`slepau/zarci/src/store/spine.rs`, migration step 2)
 already *is* `Ledger<Commerce>` with the types inlined: an `events`
@@ -95,9 +95,11 @@ trait InventoryDomain {
 
 ### admit / fold — validation split from accumulation
 
-If the fold can refuse an event, *history* can refuse to fold — which
-is exactly the wart zarci shipped: a bad historical event and stock
-boots silently empty, events intact, numbers gone. So:
+If the fold can refuse an event, *history* can refuse to fold — a bad
+historical event would leave stock empty, events intact, numbers gone,
+silently. Zarci's fold is total today (`slepau/zarci/src/store/fold.rs`
+clamps at zero and names the units it clamped) and this is the rule that
+keeps it so. So:
 
 - **`fold` is total.** `Consumed 5` when the fold says 3 → stock is 0,
   not an error. Boot cannot fail; a pool head's checkpoint + ops-since
@@ -118,10 +120,10 @@ Properties that fall out: idempotent (a double-tap is harmless),
 drift between recounts is bounded and self-erasing, and every
 correction is an append — history is never edited, which is what
 keeps the ledger auditable and trivially replicable. sorcu uses it as
-the daily healing mechanism; zarci uses the identical event for cycle
-counts and shrinkage. It also retro-fixes zarci's boot wart: a
-history that drifted is corrected by one recount instead of zeroing
-the stock.
+the daily healing mechanism; zarci would use the identical event for
+cycle counts and shrinkage. It is also the honest healing for a history
+that drifted: one recount asserts the shelf outright, where the total
+fold can only clamp at zero and name the units it could not take.
 
 ### One gesture = one batch = one commit = one ack
 
@@ -297,8 +299,8 @@ glance saw the truer shelf. No CRDT, no ceremony.
 ## Milestones — each pays alone
 
 1. **M0 — recount + admit/fold in zarci.** Small, self-contained,
-   fixes the boot wart, lands the first shared brick while the spine
-   work is fresh.
+   lands the recount that heals drift and the door's per-kind gate,
+   the first shared brick while the spine work is fresh.
 2. **M1 — sorcu scaffolded, `Ledger<D>` extracted.** The kernel moves
    out of zarci's spine module; zarci refits as `Ledger<Commerce>`;
    sorcu boots as `Ledger<Household>` with an empty catalog. Routing,

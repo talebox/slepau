@@ -1801,16 +1801,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "exmex"
-version = "0.21.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e9a53dccfc387af263e69c1eb53d13a4e9b26a7134ffdd38398a208374cbf851"
-dependencies = [
- "regex",
- "smallvec",
-]
-
-[[package]]
 name = "fast_image_resize"
 version = "6.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5790,7 +5780,6 @@ dependencies = [
  "common",
  "criterion",
  "env_logger",
- "exmex",
  "futures",
  "lazy_static",
  "log",

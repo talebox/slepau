@@ -13,6 +13,9 @@
 
 pub mod about;
 pub mod basic;
+// `calculate_expression`'s evaluator: not a tool of its own, no schema or
+// runner — `basic` is its only caller, so it is not `pub`.
+mod calc;
 pub mod execute;
 pub mod find_photos;
 pub mod gen_chart;

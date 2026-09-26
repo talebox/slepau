@@ -267,7 +267,7 @@ export def "app build" [] {
 # 17–21 and a newer system JDK will not do.
 const ANDROID_ROOT = "~/Android"
 const ANDROID_NDK = "27.2.12479018"
-const ANDROID_API = "34"
+const ANDROID_API = "36"
 const ANDROID_CLT = "13114758"
 
 # Points ANDROID_HOME/NDK_HOME/JAVA_HOME at ~/Android when they aren't

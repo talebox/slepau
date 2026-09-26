@@ -19,7 +19,15 @@
 > `mobile` and `pin = ["dataset"]`, `[policy.default]` is
 > `[dataset_defaults]`, and `copies`/`spread`/`keep` are `blobs`/`facts`/
 > `history` (`docs/doc_format.toml`; the full mapping is family.md's "What
-> each old field became"). The sections below stay as written.
+> each old field became").
+>
+> **What a node carries since writing (swept 2026-09-26 at c79826f0):** the
+> artifact is still one binary, but not the whole stack —
+> `slepau/talebox/src/serve.rs`'s table is the witness (auth, chunk, kurji,
+> tavla and vreji always; `samn`, `zarci`, `lanli` and `progra` behind
+> cargo features, and `build node` carries neither samn nor zarci —
+> `config/routes.toml` marks both optional, `scripts/build.nu`'s
+> `NODE_FEATURES`). The sections below stay as written.
 
 Where slepau is going: from one box behind nginx to a small federation of
 family-owned nodes — without consensus protocols, external databases, or
@@ -866,7 +874,6 @@ is mark-and-pack, not a subsystem:
 ```
 $ talebox export --out family.tale            # everything, sealed
 $ talebox export --dataset tuvok/chunk ...    # one dataset
-$ talebox export --prefix tuvok ...           # one household
 $ talebox export --as-of 2026-01-01 ...       # point-in-time (retention)
 $ talebox export --decrypt --out ~/exit/      # materialized: plain files
 $ talebox verify family.tale                  # offline, no keys needed
@@ -895,10 +902,10 @@ Three companions:
 - **Bulk import**: drag a folder into kurji/chunk; `by_hash` dedup makes
   re-runs harmless. The named migration is a Google Takeout importer
   (albums, JSON sidecars) — "without Google" begins by moving out
-  cleanly. **Built** as `dacru takeout <dir>` (`dacru/src/takeout.rs`): a
+  cleanly. **Built** as `dacru takeout <dir>` (`dacru/src/takeout/`): a
   folder drop rather than an ingest, so the photos land in the gallery
   with their albums and their dates rather than in the attic.
-- **Drills, CLI-only**: `talebox drill --kit family.tale` materializes
+- **Drills, CLI-only**: `talebox drill family.tale` materializes
   onto a spare disk and prints what the family would actually get back.
   A backup never restored is a hope, not a backup.
 

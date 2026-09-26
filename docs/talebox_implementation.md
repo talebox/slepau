@@ -1,6 +1,6 @@
 # Talebox implementation — one journal, one pen
 
-> **Status: the mechanisms are live and cited by code** (swept 2026-09-21).
+> **Status: the mechanisms are live and cited by code** (swept 2026-09-26 at c79826f0).
 > The client's journal (`client::journal::Journal`), the pen (`pool::head::Pen`,
 > with `Heads::accept` refusing a stage-signed head), the budgeted store
 > (`Journal::with_quota`, `pool::Budget`, `client/src/pocket.rs`), the
@@ -491,7 +491,7 @@ The plan's rule for revisions: weaken nothing silently. Ledger:
   carried class are spent on someone else's data — budget-bounded,
   evicted first, and visible in the store's accounting, but families
   notice battery.
-- **Promises: all 17 kept.** Promise 2 strengthens (more silent backups
+- **Promises: all 18 kept.** Promise 2 strengthens (more silent backups
   before durable-ack). Assumptions 2 and 10 get one clause each ("clients
   journal, carry, and sign — never own, never merge"). Assumption 3 is
   *not* touched — see the edge rule above.
@@ -657,11 +657,10 @@ cost one field — which is the register abstraction paying for itself:
   queue on a stranger's say-so, which is the one failure promise 2 exists
   to refuse — riding inside the head is what makes that unrepresentable
   rather than checked.
-- **A head with no news is chapter 2's head, byte for byte.** An empty set
-  signs *zero* bytes, so every head already on a disk still verifies, and a
-  head that carries news says so in its format (`HEAD_FORMAT_APPLIED`) so
-  that a box which cannot read it refuses a **version** rather than a
-  signature. "Signature does not verify" from an enrolled peer is the
+- **A head with no news carries no news bytes.** An empty set serializes
+  to nothing, so a head with nothing to ack is the plain head, and a head
+  this build cannot read is refused by **version** (`HEAD_FORMAT`, 3 — the
+  clean cut deleted the older layouts) rather than by a signature. "Signature does not verify" from an enrolled peer is the
   scariest line in the log, and it is not being spent on a peer that is
   merely newer.
 

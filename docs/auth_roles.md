@@ -2,7 +2,7 @@
 
 > **Status: executed, 2026-08-28.** The fold, the role field, the
 > first-boot super, the login page and the desk all landed; the DB
-> migration is `auth/src/db/data.rs` (version 1, collisions refuse the
+> migration is `slepau/auth/src/db/data.rs` (version 1, collisions refuse the
 > boot). The "Ground truth" section below describes the code as it *was*
 > — kept as the record of why.
 

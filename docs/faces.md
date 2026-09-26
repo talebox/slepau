@@ -1,11 +1,12 @@
 # faces — people in the library
 
-> **Status: design, 2026-09-05; revised 2026-09-06 for the shelf
-> design. Nothing built.** Companion to `docs/lanli.md` §People; the
-> kurji half is kurji ask #6 there. The revision: **the cluster card
-> never ships** — naming is pull-only, like everything the librarian
-> does now. Off by default, optional forever: a box without the
-> sidecar has no `by-person/` and nothing else changes.
+> **Status: design, 2026-09-05; revised 2026-09-06 for the shelf design.
+> Nothing built (swept 2026-09-26 at `c79826f0`).** Companion to
+> `docs/lanli.md` §People; the kurji half is kurji ask #6 there. The
+> revision: **the cluster card never ships** — naming is pull-only, like
+> everything the librarian does now. Off by default, optional forever: a box
+> without the sidecar has no face clusters and no crop door, and nothing
+> else changes.
 
 Every photo library wants "photos of grandma", and it is the one
 derivation people are right to be careful about. So it gets a document
@@ -207,9 +208,9 @@ runtime is the natural place for them to land.
 
 ## Seams
 
-Each pays alone, gated in-crate and by `tests/it/lanli.rs` against a
-real kurji with a stub sidecar (fixed vectors for fixed fixtures — the
-model is not under test, the plumbing is):
+Each pays alone, gated in-crate and by `slepau/talebox/tests/it/lanli.rs`
+against a real kurji with a stub sidecar (fixed vectors for fixed fixtures —
+the model is not under test, the plumbing is):
 
 1. **The sidecar.** A workspace binary: YuNet + the chosen embedder
    over JSONL, models as lazily fetched blobs, `FACE_MODEL` in every

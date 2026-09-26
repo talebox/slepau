@@ -50,7 +50,7 @@ Status:
   can carry a promotion as a told `fence.in_` instead. `DB::resolve_membership`
   judges kind/date/arrival/batch/folder locally and detours label/person/
   event/text through an injectable `AskLanli` — the production one
-  (`views::lanli_ask`) calls `POST {lanli}/resolve` with the asker's own
+  (`db::views::lanli_resolve`) calls `POST {lanli}/resolve` with the asker's own
   forwarded cookie, and answers `Err` (never a silent subset) when lanli
   is unconfigured or down. New doors: `GET/POST /kurji/views`,
   `GET/PATCH/DELETE /kurji/views/{id}`, socket `views` (the list) and
@@ -66,10 +66,13 @@ Status:
   the told it needs through lanli's `POST /correct` **as the person**
   (their own forwarded token), and only then joins `fence.in_`. Every
   id gets its own outcome (`FenceInResult { added, refused }`); one
-  id's refusal never blocks another's. `DB::resolve_view` folds the
-  fence on top of `DB::resolve_membership` — the door every renderer
-  (the REST doors, the socket's `views/{id}/paged`) now calls, so a
-  drag-out survives a re-sweep by construction. `DB::view_edge`
+  id's refusal never blocks another's. `DB::resolve_view` — the door every
+  renderer (the REST doors, the socket's `views/{id}/paged`) calls —
+  answers `DB::resolve_membership` minus `fence.out` and never folds
+  `fence.in_` on top *(2026-09-22: the question is the whole rule, and
+  `fence.in_` is the record of a told, not an exemption — `docs/kurji.md`,
+  "The fence")*, so a drag-out survives a re-sweep by construction.
+  `DB::view_edge`
   (`GET /kurji/views/{id}/edge` → `{in, close, near}`) is the honesty
   line, a pull surface computed fresh each call: a date range's near
   band is real days past either bound; a label/event/person's near
@@ -81,12 +84,15 @@ Status:
   `DB` in scope (`MediaStats`, `Entry::of`, `breakdown`'s per-record
   scan, and a pinned pre-tier savefile test), and turning it into a
   fence lookup needs both everywhere. Instead `DB::put_on_the_counter`
-  now mirrors every flip into the owner's "added by hand" fence too,
-  and `DB::migrate_hand_promotions` (called at boot, alongside
-  `taken::backfill`) folds every already-`counted: true` non-drop
-  record into that fence once, additively — so a view-based renderer
-  agrees with the legacy gallery predicate from day one, on an old box
-  included, without needing the person to ever open their views UI.
+  shows every flip in the owner's "added by hand" view — through the
+  question, not a fence *(2026-09-22: the flip writes no fence,
+  `put_on_the_counter_moves_no_fence_and_the_question_reads_it`)* — and
+  the boot pass that upgrades an old box's stored starter, beside
+  `taken::backfill`, is `DB::reconcile_starters`
+  (`DB::migrate_hand_promotions` until the two starter migrations became
+  one, 2026-09-25) — so a view-based renderer agrees with the legacy
+  gallery predicate from day one, on an old box included, without needing
+  the person to ever open their views UI.
   Carried finding, fixed alongside: the phash (`db::probe`) was
   raster-only — a HEIC or camera raw never got one, since the probe
   pass never shells out to the external converter those kinds need.
@@ -257,7 +263,7 @@ request space collapses onto ~6 artifacts per media.
 
 ## Pillar 1 — Probe: give the DB eyes *(as built)*
 
-`FileMeta.probe: Option<Probe>` (`db/probe.rs`), captured once:
+`FileMeta.probe: Option<Box<Probe>>` (`db/probe.rs`), captured once:
 
 ```rust
 pub struct Probe {
@@ -734,8 +740,9 @@ implementations of `max` that drift. The intermediate is always deleted, and its
 name can't be mistaken for a final artifact (those are bare hashes), so a crash
 mid-extraction leaves something `cache_sweep` reaps.
 
-Audio waveforms are ffmpeg's `showwavespic=s={w}x{h}`, sized 4:1 from the bound
-(`waveform_size`) — the shape of the thing being drawn — and then held to the
+Audio waveforms are ffmpeg's `showwavespic=s={w}x{h}`, sized 5:2 from the bound
+(`waveform_size`; the gallery's widest tile, `web/common/utils/media.js`'s
+`AR_MAX`) — the shape of the thing being drawn — and then held to the
 bound by the raster pass like everything else. Untrusted-input tools (poppler,
 libraw, ImageMagick) run under the P3 harness: `nice`, no stdin, captured
 stderr, wall-clock kill.
@@ -756,6 +763,7 @@ string-valued:
 | `c_a=none` | silence | format equality | literal string, no new field |
 | `page` | `page=2` (zero-based) | transform | `u32`; `page=0` normalizes away, `page ≥ pages` is `Invalid` |
 | `sprite` | `sprite=160` (tile width) | transform | `u32`; 10×10 scrub-preview grid, interval derived from duration |
+| `strict` | `strict=1` | flag on `type` | `bool`; exactly the `type` asked for, so the original never answers in another format — the librarian's jpeg ask |
 
 One value is *not* a constraint: **`type=auto`** *(P6)* is resolved from the
 request's `Accept` in `media_get` and never reaches a `Version`, because a key
@@ -825,7 +833,7 @@ public API for CPU and disk unless bounded deliberately:
 | Quality request space | ✅ *(P4)* Finite by quantization → **public may trigger builds** (bounded per media by the ladders; the common ones are pre-warmed anyway). Optional refinement: public-triggered builds queue at priority 0 instead of 10. |
 | Transform request space | ✅ *(P4)* Unbounded by nature → **creating** a transform-bearing version requires an authenticated non-`public` user (403 on the `Queue` branch of `media_get`). **Serving** an already-built one stays public — share links keep working because the owner built the artifact by previewing it. Exempt: versions the media's *own* policy wants (`DB::wants` → `protected_keys`), because the `ss=1` poster is a transform we requested, and 403-ing an anonymous viewer who merely arrived before the pre-warm finished is worse than making them wait. |
 | Versions per media | ✅ *(P4)* Hard cap (`plan::VERSIONS_CAP` = 64) as backstop, enforced in `DB::record_version` — the single place a finished conversion lands. On insert past the cap, evict the entry with the lowest `count` (tie: largest bytes — free the most disk), never a default key or the just-inserted one; its cache file comes back to the task loop to be deleted off the runtime. Protected keys are resolved *through the planner* (`protected_keys`), because a stored default (`c_v=h264&…`) and the fully-specified key it builds aren't the same string. **2026-09-08**: the same call also runs `DB::evict_cache_to_budget` — a cache-dir-wide byte budget (`MEDIA_CACHE_MAX_BYTES`, `0` = off), evicting least-recently-hit versions across every record, never a protected key, until back under budget. |
-| `VersionInfo.count` | ✅ Bumped in `resolve_key` — the one path every artifact hit passes through — under the *media's own* write lock (the DB-level lock stays read-only; `_tick`'s once-per-boot resolution noise is negligible). Eviction needs real usage data more than it needs elegance. |
+| `VersionInfo.count` | ✅ Bumped in `resolve_key` — the one path every artifact hit passes through — under the *media's own* write lock (the DB-level lock stays read-only; nothing resolves a key at boot). Eviction needs real usage data more than it needs elegance. |
 | Image decode | ✅ `image::Limits` on every decode (1 GiB alloc, 32k per side; `convert::load_limited`) + source ceiling (>250MP raster → `Invalid` at *plan* time — rejected in the pure layer, not deep in a worker). The ceiling is checked where the plan would *build*, after the artifact search, so serving the original or an already-built version still costs no decode. A 60000×60000 PNG bomb was a process-OOM for every route in the binary. |
 | WebP dimension | ✅ *(MEDIA-6)* libwebp aborts past 16383 px on a side (`plan::WEBP_MAX_DIMENSION`) — a legal panorama well under the pixel ceiling used to take the conversion thread down and be retried, to the same end, every boot. `normalize` fits every `image/webp` target inside it (the fitted `max` is the key, idempotent like every other step); `save_webp_lossy` downscales as a backstop for a source the planner couldn't measure. |
 | Blob orphans | ✅ *(MEDIA-4)* A blob in the fanout no record holds (`by_hash`) is an orphan — a crash between a land and its add. `def::orphan_sweep` runs with the boot sweeps, before the conversion service: counted at once, collected past `MEDIA_HISTORY_WINDOW_SECS` (the anchor's invariant: GC's grace ≥ the history window); an empty index removes nothing (a lost spine, not a store of leftovers); the counts ride a `media_orphans` vreji row. `ingest::have` answers from the index, so an orphan is asked for again and gets its record back on the next run. |
@@ -1340,8 +1348,10 @@ dismissed. What we skip, and what would change our mind:
 - **`serde(flatten)` breaks `deny_unknown_fields`** — transforms stay flat
   fields on `Version`; the single-point comparison is the
   `Version::transform()` tuple, enforced by tests.
-- **`VersionString` ordering** comes from serde_json's BTreeMap (alphabetical)
-  — new fields sort automatically; never enable `preserve_order`.
+- **`VersionString` ordering** is alphabetical by an explicit sort in
+  `From<&Version> for VersionString` (`db/version.rs`), not by serde_json's
+  Map flavour: `preserve_order` unifies in from a sibling crate (tavla) and
+  would otherwise fork equivalent keys. New fields sort automatically.
 - **Hard links need one volume** for `MEDIA_FOLDER`/`CACHE_FOLDER` (true in
   dev/prod layouts); `link_or_copy` falls back to copy. Splitting the two
   folders across volumes *is* the supported storage-tiering story (HDD
@@ -1409,7 +1419,8 @@ dismissed. What we skip, and what would change our mind:
   and then failed inside a worker (a *recorded* error for a request that should
   have been a 400). `extract::raster_format` is an explicit allowlist for
   exactly that reason — add a format there only after checking the crate can
-  both decode *and* encode it with default features.
+  both decode *and* encode it with the features we build (the `image` line in
+  `slepau/kurji/Cargo.toml`, `default-features = false`).
 - **A raster whose dims can't be measured is a `Raw`, not a failure** *(P5)*.
   That's the tool-attempt end of the detection chain and it's how DNG/NEF/ARW
   (all tiff-magic) get routed to libraw. Consequence: a genuinely corrupt png
@@ -1446,7 +1457,7 @@ dismissed. What we skip, and what would change our mind:
   `…,format=nv12,hwupload` — software filters run on the CPU, then the frames
   go to the GPU. Get the order wrong and it either can't find a device or tries
   to run `scale` on hardware frames.
-- **A waveform is 4:1, not square.** `max` is still honoured (the raster pass
+- **A waveform is 5:2, not square.** `max` is still honoured (the raster pass
   fits it), but the *drawn* shape has an aspect of its own; a square waveform
   is just a fat waveform.
 - **A sprite sheet is an image output that costs a video encode.** Task weight

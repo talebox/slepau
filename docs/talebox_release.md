@@ -145,6 +145,7 @@ The on-disk layout, beside the running binary and nowhere else:
 ```text
 <dir>/talebox               the binary the supervisor execs
 <dir>/talebox.next          staged, verified, executable
+<dir>/talebox.next.json     what stage verified: version, digest, length
 <dir>/talebox.prev          the rollback target, kept
 <dir>/talebox.boots.json    boot attempts, healthy mark, poisoned versions
 <dir>/talebox.flip.json     a promote or rollback in progress, until confirmed
@@ -479,6 +480,17 @@ portable, root-signed bundle of the release's artifacts, appended to the
 node binary at build time and served from the running file itself when
 the box has no channel of its own. The seed is the family's release,
 in the binary's pocket.
+
+**Wiring status (swept 2026-09-26 at c79826f0): the container is in the
+tree, the rest of this section is the design of record and is owed.**
+`pool::release::seed` builds, parses and finds the container (`build`,
+`parse`, `from_tail`, `append_to`, pinned by `pool/src/tests_release.rs`),
+and `pool release seed` writes one. Not built: `build node` takes no
+`--seed` (`scripts/build.nu`), `release publish` assembles no seed
+(`scripts/release.nu`), and `slepau/talebox/src/release.rs` answers
+`/release/latest`, `/release/apk`, `/release/artifact/{kind}/{target}` and
+`/release/arch/{file}` off the pool channel with no seed path and no
+`/release/self`. A node binary does not yet carry its release.
 
 **The container** (`pool::release::seed`, little-endian throughout):
 

@@ -1,7 +1,8 @@
 # tavla — the house's chat
 
-> **Status: decided 2026-09-16; built.** P1–P9 of §9 landed 2026-09-16–17,
-> and the generalization with them: the verbs (`MembersSet`, `Seen`), the doors
+> **Status: decided 2026-09-16; built; swept 2026-09-26 at `c79826f0`.** P1–P9
+> of §9 landed 2026-09-16–17, and the generalization with them: the verbs
+> (`MembersSet`, `Seen`), the doors
 > (`/messages`, `/seen`, membership, one pen per room, the mention chain), the
 > views (`members`/`last`/`unread`, `author`/`name`, the prompt's speakers),
 > the web's rooms (the picker, the chips, the composer's door rule) and the
@@ -135,11 +136,11 @@ nothing — that is the same line as everywhere else.
 
 ## 3. The views
 
-`conversations` (the sidebar) grows three fields and keeps its shape —
-today's row is `{id, title, updated, created, effort, running}`:
+`conversations` (the sidebar) grew three fields and kept its shape — the
+row was `{id, title, updated, created, effort, running}`:
 
 ```jsonc
-{ id, title, updated, created, effort, running,
+{ id, title, updated, created, effort, running, assistant,
   members, unread, last: { author, name, preview, at } }
 ```
 
@@ -177,13 +178,12 @@ retrieval") is the seam it leaves open.
 
 ## 4. The box in the room
 
-**One pen per conversation.** `Turns` is keyed by `(user, conversation)`
-today; it becomes keyed by **conversation alone** — two people in a room share
-one pen, and while the box is answering, a second mention is saved and
-queued, never a 409 that loses a message. In a room the second ask through
-the OpenAI door is therefore **saved and answered with the receipt**
-(`202 {conversation, seq}`, the same shape a detached send gets); a plain
-one-to-one keeps today's 409 with nothing saved
+**One pen per conversation.** `Turns` is keyed by **conversation alone** —
+two people in a room share one pen, and while the box is answering, a second
+mention is saved and queued, never a 409 that loses a message. In a room the
+second ask through the OpenAI door is therefore **saved and answered with the
+receipt** (`202 {conversation, seq}`, the same shape a detached send gets); a
+plain one-to-one keeps today's 409 with nothing saved
 (`docs/tavla_sync.md`, Send).
 
 **The plain message door is free.** A person's message is appended to the

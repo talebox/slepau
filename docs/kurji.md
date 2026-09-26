@@ -547,9 +547,9 @@ is visible**: where a surface can't draw a grouping, its members land in
 one bucket the other surface spells the same way (`ungrouped`), and the
 web owes one line saying why — a layout that quietly does nothing is a
 layout that lies. That line is written (`views.js`'s `layout_notice`,
-one sentence per shape) and the room has yet to render it; wiring it
-into the head lines is the follow-up, and the sentence is the part that
-had to be decided. **A layout the renderer has never
+one sentence per shape) and the room renders it — the field's head
+(`Room.svelte`'s `layout_note`, `Field.svelte`) — and the sentence is
+the part that had to be decided. **A layout the renderer has never
 heard of draws flat and never fails**: the client
 mirrors the server's own wire tolerance, an unreadable word parses as
 `Shape::Unknown`, and the views list is parsed per item, so one hostile
@@ -719,13 +719,12 @@ every filter shows what the *rest* of the question left standing —
 "everything but me" counts on every chip, and the date histogram drawn
 the same way, recomputed on every change. `GET /lanli/vocabulary`
 answers whole-corpus counts only, and kurji's per-filter probe
-(`ViewBuilder.svelte`'s `load_inventory` patches the record once per
-candidate) can't carry a rail of sixty chips. One door answers it:
+(one record patch per candidate) can't carry a rail of sixty chips. One door answers it:
 the counts every candidate filter *would* have, given a membership,
 computed in one pass.
 
 **7. The rule labels are unreachable — a bug, not a gap.**
-`rules.rs` sets `camera`, `screenshot`, `whatsapp` and `download` on
+`smuni::rules::judge` sets `camera`, `screenshot`, `whatsapp` and `download` on
 every record's `Facts.labels`, and on a box with no model they are the
 only meaning it has (in the play corpus: 2,093 / 499 / 382 / 262).
 But `pass.rs::render_labels` builds `DB::labels` from judgments and
@@ -956,8 +955,8 @@ chokepoint to maintain an index at.
 
 **4. Eight kinds, one classifier.** `KindFacet` gains `text`, `archive`
 and `code`, and stops deciding them itself: it calls
-`smuni::rules::kind_of_parts`, which lanli's own `kind_of` is now a thin
-caller of too, so `kind/code` means one thing in the whole house.
+`smuni::rules::kind_of_parts`, the one classifier the whole house shares,
+so `kind/code` means one thing in the whole house.
 `other` means *other*, not *unclassified*.
 
 **5. `tree` is a layout — on the wire, and in both renderers.**
@@ -992,7 +991,7 @@ no `folders_out`. A view's price must be its resolve; one door.*
 **7. The rule labels — a bug, fixed.** `camera`, `screenshot`,
 `whatsapp` and `download` reach the index at last, at score **1.0**: a
 rule is deterministic, and nothing in the house is more certain.
-`rules::judge` had been writing them onto `Facts.labels` every sweep
+`smuni::rules::judge` had been writing them onto `Facts.labels` every sweep
 and nothing had ever read them, so the highest-volume meaning on a box
 with no model was invisible to every view, every facet and the room that
 makes them. A rule and a judgment share one namespace on purpose.
@@ -1108,10 +1107,10 @@ a cell is sparse enough to read (`web/apps/kurji/correlation.js`). Two
 things the wave measured, both the next one's business. **The island now
 asks `near` at `threshold: 0`** (`snapshot.js`'s `lanli_clause`), the
 widest cut on the cosine axis, so the cut slides locally with no new ask
-— the trade `min: 0.01` already made for text; a cosine of zero is never a
-hit (`near.rs:660`'s `score > 0.0`), so nothing that could answer is left
-out. And **the recon's raw flag is still the honest gap**: the client can
-only *guess* a name-literal lift (score ≥ 0.6 and the word in the name,
+— the trade `min: 0.01` already made for text; a cosine of zero is never
+hit (`slepau/lanli/src/near.rs`'s `score > 0.0`), so nothing that could
+answer is left out. And **the recon's raw flag is still the honest gap**: the
+client can only *guess* a name-literal lift (score ≥ 0.6 and the word in the name,
 `correlation.js`'s `is_lifted`), a lift whose cosine is negative sits
 below the floor undetected, and a record with no vector is simply absent
 with no word about why. The door ask the next wave owes is one flag on
@@ -1193,7 +1192,7 @@ fields, the normalization, `judges: facts|marks|ask|tree`, whether a
 judgement ride it, which is what both sides of a future cross-language
 parity fixture (one vector file of filters and their canonical reads) are
 to be written against. **`GET /kurji/facts/mine` states no total** (`MinePage` carries
-`rows`, `more` and the first page's `arriving`/`runs` only), so the room
+`rows`, `more` and the first page's `arriving`/`now` only), so the room
 never sells the pages it pulled as "of N" the library: a walk that stopped
 early is a `partial` state with the door's words, not a denominator.
 **A failed `GET /lanli/marks` is unanswered, not an empty vocabulary**: the
@@ -1242,7 +1241,8 @@ Two additions from this settlement, **built 2026-09-08 (seam 6)**:
   line per distinct thing an owner has said, newest first, capped like
   `told:` — evidence for every group they own, never an instruction
   (`judge::SYSTEM_PROMPT` says so explicitly). `JUDGE_VERSION` bumped to
-  v4 for both new evidence lines, v3 (and v2) still standing.
+  v4 for both new evidence lines — v5 since, with v4/v3/v2 still standing
+  (`judge::PREVIOUS_VERSIONS`).
 
   **A small vocabulary door rode along**, carried from the view
   builder's own gap (`docs/kurji.md`'s "Where views are born" promises
@@ -1278,7 +1278,8 @@ both in `slepau/lanli/src/pass.rs`:
   never gated.
 - **Churn queues last.** A path that changed five times today is the
   desk, not the library; it goes to the back of the evidence queue
-  and the front of nobody's. `DB::mark_churn` (`db.rs`) fingerprints
+  and the front of nobody's. `DB::mark_churn`
+  (`slepau/lanli/src/db/grouping.rs`) fingerprints
   every group's member set once a pass and counts how many times it's
   changed since midnight UTC — runtime-only, like `Patience`: a
   restart forgets today's count, which only ever costs a churny place
@@ -1492,16 +1493,17 @@ both in `slepau/lanli/src/pass.rs`:
    (`GET /devices`); the person profile (`POST`/`GET`/`DELETE
    /profile`, `slepau/lanli/src/profile.rs`) briefing every judgment
    and read by tavla; the vocabulary door (`GET /vocabulary`) carried
-   along. `JUDGE_VERSION` v4. Gate: the parlor answers "which machine
+   along. `JUDGE_VERSION` v5 (`judge::PREVIOUS_VERSIONS` holds v4–v2
+   standing). Gate: the parlor answers "which machine
    has my tax stuff" from the profile, scoped to the asker — proven at
    lanli's layer by
    `profile::tests::the_device_profile_names_the_machine_with_tax_stuff_scoped_to_its_owner`
    (a machine's judgment mentioning tax paperwork answers for its owner
    and nobody else); tavla's own reading of the door is agent D2's seam.
 7. **Watch discipline — built 2026-09-08.** `SETTLE_SECS` on evidence
-   (`pass::settled`, gated on `Facts::mtime` not `created`), churn-last
-   ordering (`DB::mark_churn`/`churn_of`) — both in
-   `slepau/lanli/src/pass.rs`. Gate: a `watch ~` under a running build
+   (`pass::settled`, gated on `Facts::mtime` not `created`) and churn-last
+   ordering (`DB::mark_churn`/`churn_of`, `slepau/lanli/src/db/grouping.rs`)
+   — the gates in `slepau/lanli/src/pass.rs`. Gate: a `watch ~` under a running build
    spends zero looks on build artifacts' hashes — proven by
    `pass::tests::a_look_waits_for_a_young_mtime_to_settle` (a hash whose
    mtime is "now" gets zero looks; the same hash once quiet gets
@@ -1745,7 +1747,7 @@ half of P3 has one spelling now:
 the error mapping; `ends.rs`'s versioned path and `attic::thumb` both
 call it. `Wait::Viewer` is `media_get`'s rule, unchanged; `Wait::Cell`
 is the thumb door's for an ask whose snapped rung is below its default
-(`max` < 500 — the grids' `THUMB_SMALL`): never hold, queue at viewer
+(`max` < 500 — `db/wait.rs`'s `GRID_RUNG`): never hold, queue at viewer
 priority `10`, answer `202 + Retry-After`, and let the client's probe
 re-ask. `media_get`'s waiting task now rides the conversion service's
 mpsc (`AppState.task_tx`, through `MediaGet`) instead of
@@ -1834,8 +1836,8 @@ lanli still says nothing; one quiet sentence, never red, never a banner.
 **Fixed 2026-09-22 (the librarian audit's L1) — the line rides lanli's own
 state, and the trigger moved to the ingest.** The delta was the right count
 read off the wrong clock: the run still opened on a `tasks` edge — the
-*webp derive queue* — so a browse of the attic (`slepau/kurji/src/db/task/mod.rs:176` queues
-the listing's thumbs) or a `dacru` ingest ended with a toast about the
+*webp derive queue* — so a browse of the attic (`attic::prewarm_thumbs`, queued
+by the facts page) or a `dacru` ingest ended with a toast about the
 librarian, and "Everything's searchable." was said before anything had been
 read. `Index.svelte` no longer subscribes to `tasks`: a run opens on the one
 ingest a component can witness — a drop (`post_many`) — and closes on
@@ -1857,10 +1859,11 @@ courtesy line). The words, pinned in `web/apps/kurji/librarian.js`
   be said about a box nothing has read; with no drop this page watched, the
   age is said alone.
 
-`ingest/*` pings (`slepau/kurji/src/ingest.rs:700,1076,1305`) carry no
-`value`, so no `subscribeTo` hears them (`web/common/stores/socket.ts`): a
-drop is the one ingest the island can watch, and `dacru`'s arrives as its
-sweeps do. Pacing is unchanged — `lanli.js`'s one bucket, the lightbox
+`ingest/*` pings (`slepau/kurji/src/ingest.rs`'s `"ingest/blobs"` and
+`"ingest/tree"` sends) carry no `value`, so no `subscribeTo` hears them
+(`web/common/stores/socket.ts`): a drop is the one ingest the island can
+watch, and `dacru`'s arrives as its sweeps do. Pacing is unchanged —
+`lanli.js`'s one bucket, the lightbox
 stand-down, the door's own refusal wait — and the cadence follows lanli's
 own clock: 10 s while a sweep or pass is recent, 60 s once it is not.
 
@@ -1953,7 +1956,7 @@ visible half — a member with no picture drawing its own tile, and no request
 leaving for it — wants a corpus that holds such a record, which that lane's
 empty stack does not, so it stays the dev box's to confirm. And K4's own
 twin is left in place, named rather than silent: the album's cells and cover
-(`Albums.svelte:141,163`) also hand `Media` a bare `{id}` with no `grid`,
+(`Albums.svelte`'s own `Media` calls) also hand it a bare `{id}` with no `grid`,
 and the album shelf holds no snapshot to hand a row from — the audit rowed
 the view strip, not this one.
 

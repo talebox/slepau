@@ -2,7 +2,7 @@
 
 > **Status: Parts 1 and 2 decided 2026-09-08 and executed** — the `can()`
 > short-circuit (`slepau/auth/src/lib.rs:219`), the knobs file, and the
-> settings/claims pages are in the tree (swept 2026-09-21). Successor to `docs/auth_roles.md`, which folded sites
+> settings/claims pages are in the tree (swept 2026-09-26 at c79826f0). Successor to `docs/auth_roles.md`, which folded sites
 > away and left three standings. Part 1 says what the two upper standings
 > are *for*, and re-gates the doors that got it wrong. Part 2 is the UI:
 > how the box shows claims, roles and what each standing sees, and the
@@ -261,9 +261,9 @@ control per shape, used everywhere that shape appears.**
 
 | bin | examples (today's env name) | goes |
 |---|---|---|
-| **settings** — household policy | tavla `UPSTREAM_URL`, `UPSTREAM_SMALL_URL`, `IMAGE_GEN_URL`, `TOOL_WHITELIST`, `SEARCH_ENGINES` (`tavla/src/config.rs:151-171`) and its system prompt — a file on the box, or the built-in that says *You are Lyra… you run on Tarak* (`proxy.rs:57-100`); lanli `UPSTREAM_URL`, `UPSTREAM_SMALL_URL`, `HEAR_URL`/`HEAR_MODEL`/`HEAR_KEY`, `SMALL_MODEL`/`JUDGE_MODEL`/`EMBED_MODEL`, `LOOK_BUDGET`/`JUDGE_BUDGET`/`HEAR_BUDGET`, `SWEEP_SECS` (`lanli/src/pass.rs:210-236`, `sweep.rs:80`); vreji `LOG_RETENTION_DAYS` (`vreji/src/serve.rs:47-50`); kurji `allow_public_post` (a spine row with a CLI and **no HTTP door**, `kurji/src/db/spine.rs:304,320`, read at `ends.rs:979`), `CACHE_MAX_BYTES`; pool `POOL_SCRUB_EVERY_SECS`; the release channel `TALEBOX_UPDATE` (`talebox/src/update.rs:59`, read once at boot — a box that shipped `off` stays off until somebody has a shell); auth `max_age`, default claims (already) | the settings page, renamed (§10) |
+| **settings** — household policy | tavla `UPSTREAM_URL`, `UPSTREAM_SMALL_URL`, `IMAGE_GEN_URL`, `TOOL_WHITELIST`, `SEARCH_ENGINES` (`tavla/src/config.rs:151-171`) and its system prompt — a file on the box, or the built-in that says *You are Lyra… you run on Tarak* (`proxy.rs:57-100`); lanli `UPSTREAM_URL`, `UPSTREAM_SMALL_URL`, `HEAR_URL`/`HEAR_MODEL`/`HEAR_KEY`, `SMALL_MODEL`/`JUDGE_MODEL`/`EMBED_MODEL`, `LOOK_BUDGET`/`JUDGE_BUDGET`/`HEAR_BUDGET`, `SWEEP_SECS` (`lanli/src/pass.rs:210-236`, `sweep.rs`'s `SWEEP_EVERY`); vreji `LOG_RETENTION_DAYS` (`vreji/src/serve.rs:47-50`); kurji `allow_public_post` (a spine row with a CLI and **no HTTP door**, now the knob `media.guest_posts` — `kurji/src/lib.rs`'s `guest_posts`, read at `ends.rs`'s upload door), `CACHE_MAX_BYTES`; pool `POOL_SCRUB_EVERY_SECS`; the release channel `TALEBOX_UPDATE` (`talebox/src/update.rs`'s `channel`, asked once a tick — `off` is the default and the loop is always there, so a phone can turn it on); auth `max_age`, default claims (already) | the settings page, renamed (§10) |
 | **plumbing** — where things are | `*_SOCKET`, `*_URL` of the box's own services, `DB_PATH`, `*_FOLDER`, `K_*`, `POOL_FOLDER`, `POCKET_DIR`, `PAGE_TEMPLATE`, `MEDIA_XACCEL`, `MEDIA_HW_ENCODE` (which encoder the hardware has), `TALEBOX_ADDR` (a founding fact, signed into the doc), `POOL_HOUSEHOLD` | env, as now |
-| **tuning** — constants with an escape hatch | `UPSTREAM_CONNECT_SECS`/`IDLE_SECS`, `MAX_ITERATIONS`, `PROBE_HOST`, `LISTING_CAP`, `BLOB_MAX`, `GROUP_GAP_SECS`/`SINGLE_GAP_SECS`, `SETTLE_SECS`, `MEDIA_HISTORY_WINDOW_SECS`, `PUSH_DEBOUNCE_SECS`, `TALEBOX_UPDATE_SECS`, `TALEBOX_HEAL*` (nobody should turn self-repair off from a phone), `POOL_SEAL_*`, `RATE_LIMIT_FACTOR`, `ARGON2_LIGHT`, `MATRIX_*` | code default, env override, **no UI** |
+| **tuning** — constants with an escape hatch | `UPSTREAM_CONNECT_SECS`/`UPSTREAM_IDLE_SECS`, `MAX_ITERATIONS`, `PROBE_HOST`, `LISTING_CAP`, `BLOB_MAX`, `GROUP_GAP_SECS`/`SINGLE_GAP_SECS`, `SETTLE_SECS`, `MEDIA_HISTORY_WINDOW_SECS`, `PUSH_DEBOUNCE_SECS`, `TALEBOX_UPDATE_SECS`, `TALEBOX_HEAL*` (nobody should turn self-repair off from a phone), `POOL_SEAL_*`, `RATE_LIMIT_FACTOR`, `ARGON2_LIGHT`, `MATRIX_*` | code default, env override, **no UI** |
 
 Two observations that shape the mechanism:
 
@@ -330,7 +330,7 @@ survive a restore. §12's picker leaves `knobs` out: a pen on another
 box's choices means nothing.
 
 **One store.** Auth's `max_age`/`claims` config rows (`db/spine.rs:74-96`)
-and kurji's `allow_public_post` row (`kurji/src/db/spine.rs:304,320`) move
+and kurji's `allow_public_post` row (`kurji/src/db/mod.rs`'s `allow_public_post`) move
 into `knobs.json` under their new names; a one-time lift at boot carries a
 turned row over and drops it, the way
 `an_old_savefiles_settings_are_lifted_once_and_survive_a_reboot` lifted the
@@ -393,9 +393,9 @@ the installer's, and appears nowhere on the page.
 | **Librarian** | | | | |
 | `librarian.looks_per_sweep` · `judgments_per_sweep` · `listens_per_sweep` | `LOOK_BUDGET` · `JUDGE_BUDGET` · `HEAR_BUDGET` | count | 64 · 8 · 32 | presets, a box for an odd number |
 | `librarian.sweep_every` | `SWEEP_SECS` | secs | 5 min | `Duration` presets |
-| **kurji** | | | | |
-| `kurji.guest_posts` | `allow_public_post` (CLI only) | bool | off | one toggle: *May guests post media?* |
-| `kurji.cache_max` | `CACHE_MAX_BYTES` | bytes | the binary's | `Size` presets |
+| **Media** | | | | |
+| `media.guest_posts` | `allow_public_post` (CLI only) | bool | off | one toggle: *May guests post media?* |
+| `media.cache_max` | `CACHE_MAX_BYTES` | bytes | the binary's | `Size` presets |
 | **Storage** — the pool and the log | | | | |
 | `storage.log_keep` | `LOG_RETENTION_DAYS` | secs | forever | `forever · 90 d · 1 y`, a box |
 | `storage.scrub_every` | `POOL_SCRUB_EVERY_SECS` | secs | 1 d | `daily · weekly` |
@@ -439,7 +439,7 @@ the record's map only gains a key where a control was turned.
 
 | claim | control | who turns it |
 |---|---|---|
-| `media_limit` | `Size.svelte`, `Duration.svelte`'s sibling: `no limit · 1 GB · 5 GB · 20 GB · 100 GB` and a box that takes `12gb`; shown with `bytes_to_pretty`, stored as the u64 kurji reads (`kurji/src/ends.rs:1008`) | admin / super |
+| `media_limit` | `Size.svelte`, `Duration.svelte`'s sibling: `no limit · 1 GB · 5 GB · 20 GB · 100 GB` and a box that takes `12gb`; shown with `bytes_to_pretty`, stored as the u64 kurji reads (the `media_limit` check at `kurji/src/ends.rs`'s upload door) | admin / super |
 | `tools` — **new** | the assistant's tools, one toggle each, **within the box's ceiling** (`assistant.tools`, §10): a tool the box has off shows disabled, `off for the whole box`. Absent means the box's list; the first toggle off writes the explicit list — the same *empty means all* the box's own knob has. tavla's `allowed()` (`tools/mod.rs:145-151`) reads it as a second filter: box ∩ person. `execute` is never here (§10: `assistant.shell`, and a super's turn). **A person's, never a household default** (`everyone = false` in the table): the box's knob is the one tools list on the settings page — two lists of the same thirteen toggles on one screen is how a keeper turns the wrong one. | admin / super, per person |
 | `caps` | one toggle per known grant, with its sentence — `status:read` *sees the safety screen*, `lanli:read` *reads the librarian's facts*, `lanli:file` *files as the librarian* (`auth/src/lib.rs:32-56`). A service account's bread and butter; on a person they're rare and the section says so. **A person's too** (`everyone = false`): a grant handed to everyone — including whoever is invited next — is a door left open, not a default. | admin / super, per person |
 | `birthday`, `photo` | theirs, on Account (`Account.svelte:60-66`) — shown read-only as `their own` | the member |

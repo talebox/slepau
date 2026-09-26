@@ -5,9 +5,10 @@ everything. This is the design of record for the half of the federation
 chapter that was called ownership and routing: both are replaced by
 replication and one signed file.
 
-> **Status: built in waves, 2026-09-10 → 2026-09-12.** The record, the
-> merge engine and the cutover (C0–C4), discovery (W1–W8) and the client
-> (F0–F7) landed; `docs/timeline.md` §2 names what remains. It supersedes
+> **Status: built in waves, 2026-09-10 → 2026-09-12** (swept 2026-09-26 at
+> `c79826f0`). The record, the merge engine and the cutover (C0–C4),
+> discovery (W1–W8) and the client (F0–F7) landed; `docs/timeline.md` §2
+> names what remains. It supersedes
 > the federation plan's ownership half — owners, prefixes, pens and
 > routing; the
 > wire, the pool, entry union, the join ceremony and the recovery kit
@@ -161,8 +162,8 @@ clean-install rule).
 | `reach` | `at` (the field); a reach card is the box's own update to it |
 | `key_epoch` | gone until re-keying exists |
 
-One key per box, one domain string per job (`talebox-node-v1` for the
-wire, `talebox-seal-v1` for seals, `talebox-session-v1` for sessions,
+One key per box, one domain string per job (`talebox-wire-v1` for the
+wire, `talebox-head-v1` for sealed heads, `talebox-session-v1` for sessions,
 `talebox-reach-v1` for reach cards).
 
 ## Finding a family

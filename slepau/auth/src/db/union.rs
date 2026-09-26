@@ -54,9 +54,8 @@ impl DBAuth {
 		Ok(landed)
 	}
 
-	/// [`DBAuth::absorb_facts`], under the name the matrix roster cell and
-	/// the pre-C2 union door already call it by. One body, so the two cannot
-	/// drift.
+	/// [`DBAuth::absorb_facts`], under the name the federation matrix's
+	/// roster cell calls it by. One body, so the two cannot drift.
 	pub fn absorb(&mut self, facts: &[Fact<Stamped>]) -> Result<usize, String> {
 		self.absorb_facts(facts)
 	}
@@ -173,7 +172,6 @@ impl DBAuth {
 			// leaves a full log — an unset is a row (`value: None`), not an
 			// absence.
 			knobs_put: data.knobs.clone(),
-			..Default::default()
 		}
 	}
 

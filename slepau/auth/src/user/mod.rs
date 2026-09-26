@@ -74,8 +74,8 @@ pub struct Session {
 	pub ip: String,
 	/// What the browser said it was (`User-Agent`) when the token was
 	/// minted — so "your sessions" can say "Firefox on Linux" instead of
-	/// asking a person to recognize an address. Defaulted + skipped so
-	/// records written before it existed still read.
+	/// asking a person to recognize an address. Skipped when there is none
+	/// and defaulted on the way in.
 	#[serde(default, skip_serializing_if = "String::is_empty")]
 	pub device: String,
 }
@@ -117,7 +117,7 @@ pub struct Device {
 	/// and falls off with them: a phone whose key was dropped or revoked is a
 	/// phone nobody can ring either, and there is no second lifetime to keep
 	/// in step. `None` is a device that never registered one, or one that
-	/// withdrew — both are the box exactly as it was before push existed.
+	/// withdrew — the record then carries no `push` key at all.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub push: Option<Push>,
 }
@@ -146,22 +146,22 @@ pub struct User {
 	pub user: String,
 	pass: String,
 	pub active: bool,
-	/// Member | Admin | Super. Defaulted + skipped so a member record reads
-	/// and writes exactly as it did before roles existed.
+	/// Member | Admin | Super. Skipped when it is `member` and defaulted on
+	/// the way in, so a member's record carries no role field.
 	#[serde(default, skip_serializing_if = "Role::is_member")]
 	pub role: Role,
 	pub claims: BTreeMap<String, Value>,
 
 	/// Tokens issued at or before this second are refused, see
-	/// [`crate::revoke`]. Defaulted + skipped so DB records written
-	/// before sessions existed still read.
+	/// [`crate::revoke`]. Skipped while zero and defaulted on the way in: a
+	/// record that never raised a watermark carries no field.
 	#[serde(default, skip_serializing_if = "is_zero")]
 	pub revoked_at: u64,
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub sessions: Vec<Session>,
 
 	/// The keys this member's writes are signed with, oldest first.
-	/// Defaulted + skipped, like everything added after the DB existed.
+	/// Skipped when empty and defaulted on the way in.
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub devices: Vec<Device>,
 }

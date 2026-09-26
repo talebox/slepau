@@ -9,7 +9,7 @@
 > deliberately unregistered (`docs/family_services.md`); samn's schedule
 > left the data blob for a spine config row (`schedule.txt` is its
 > view); auth's
-> `max_age`/default claims left it too (spine config rows, no row = the
+> `max_age`/default claims left it too (`knobs.json`, no row = the
 > code default); the CLI door is `talebox spine
 > <auth|chunk|kurji|zarci> ls|cat|oplog|export|verify|compact|config`
 > (`slepau/talebox/src/spine.rs`), `config` being the knob; the retention

@@ -1,9 +1,9 @@
 # Auth — people, roles, and the one door (decisions)
 
-> **Status: executed, 2026-08-28.** The fold, the role field, the
-> first-boot super, the login page and the desk all landed; the DB
-> migration is `slepau/auth/src/db/data.rs` (version 1, collisions refuse the
-> boot).
+> **Status: executed, 2026-08-28.** The role field, the first-boot super,
+> the login page and the desk all landed; the DB's shape is
+> `slepau/auth/src/db/data.rs` (version 1 — a pre-role blob and a
+> duplicated name both refuse the boot; neither is folded).
 
 The one-line version: **a box is a household, a household has one list of
 people, and a person's role is a field, not a second record.** The first
@@ -23,9 +23,10 @@ placement doc.
 | `allow_admin` | deleted (it was already dead) |
 
 **Version 1 is the one-map household** (`slepau/auth/src/db/data.rs`):
-`users` with a `role` field — admins become `Role::Admin`/`Role::Super`,
-site users `Role::Member`, and the site's `max_age` and `claims` become
-the box settings; two old records holding one name **refuse the boot**.
+`users` with a `role` field. The sites+admins shape is a shape no build
+writes any more and this one does not read: a blob with no `version` key
+**refuses the boot** (docs/timeline.md, "The compatibility rule — not yet
+started").
 
 ## Decision 2 — one record, four standings
 

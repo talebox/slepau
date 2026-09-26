@@ -5,8 +5,8 @@
 > settings/claims pages are in the tree (swept 2026-09-26 at c79826f0). Successor to `docs/auth_roles.md`, which folded sites
 > away and left three standings. Part 1 says what the two upper standings
 > are *for*, and re-gates the doors that got it wrong. Part 2 is the UI:
-> how the box shows claims, roles and what each standing sees, and the
-> settings lift.
+> how the box shows claims, roles and what each standing sees, and the one
+> settings store.
 
 The one-line version: **super has the box, admin runs the people.** The
 ladder (`Member < Admin < Super`) is kept for a reason: could the keeper
@@ -140,9 +140,9 @@ file, and seals it in the pool as the bare `knobs` dataset — placed like
 any other, restored from the newest head when the disk has none, the box's
 *choices*, so this **amends law 4** (`docs/persistence.md`).
 
-**One store.** Auth's `max_age`/`claims` rows and kurji's
-`allow_public_post` row move into `knobs.json` under their new names, a
-one-time lift at boot; **`talebox settings [name [value]] [--unset]`** is
+**One store.** Auth's `max_age`/`claims` and kurji's
+`allow_public_post` live in `knobs.json` under their new names;
+**`talebox settings [name [value]] [--unset]`** is
 the shell's door for a stopped box. **The refusal moves to the turn**:
 tavla with no `models.big` answers one sentence — `No model yet — a super
 sets one up in Settings.` — and lanli idles; the last outcome per address

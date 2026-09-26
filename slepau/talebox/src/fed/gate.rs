@@ -211,10 +211,9 @@ impl Node {
 /// from the new build instead of one download away, and still does not go
 /// in front of the readers whose survival the publisher asked to see.
 ///
-/// One behaviour from before the wave, kept: a node with no wire goes
-/// straight through. The other — a node following no channel growing no
-/// task at all — is gone, because the channel is a setting now: the loop is
-/// always there and ticks to nothing while updates are off, so turning them
+/// **A node with no wire goes straight through**: no beacons to count and no
+/// doc to read an owner out of. The loop is always there and ticks to nothing
+/// while updates are off, because the channel is a setting now — turning them
 /// on from a phone doesn't need a restart to be heard.
 pub fn wave_gate(
 	node: Option<Arc<Node>>,
@@ -222,8 +221,7 @@ pub fn wave_gate(
 	shutdown_rx: watch::Receiver<()>,
 ) -> Vec<JoinHandle<()>> {
 	let Some(node) = node else {
-		// No wire, so no beacons to count and no doc to read an owner out of.
-		// Straight through, exactly as before the wave existed.
+		// No wire, so no wave to wait for.
 		return crate::update::spawn(shutdown_tx, shutdown_rx)
 			.into_iter()
 			.collect();

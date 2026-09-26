@@ -234,7 +234,8 @@ conversation is not precious enough to justify a compat reader.
 carries its author beside its message, and the markdown line carries it:
 `role [stamp key speaker]: …`; a line with no speaker is the
 conversation's owner when a person said it and the box when the answer
-did, which is what every pre-room file means. A save hangs its new nodes
+did — a box with no log writes its own words unsigned, and a keyless line
+is not this shape at all. A save hangs its new nodes
 under **the newest node the log holds**, so an answer never buries a
 message that landed while the box was working. The registers — head,
 title, effort, the room — are written under the conversation's **owner**,

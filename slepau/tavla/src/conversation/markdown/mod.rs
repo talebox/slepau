@@ -43,15 +43,16 @@ mod tests;
 ///
 /// The token after the timestamp is the node key: a stable id branches link to
 /// and clients anchor on. Tool results carry the key *and* the id of the call
-/// they answer. Files written before keys existed (`[timestamp]`, and
-/// `[timestamp tool_id]` for tool results) still parse; keys are minted on load.
+/// they answer. Every line this build writes carries its key; a file spelled
+/// without one is a pre-`family.md` file and is not read at all.
 ///
 /// **The token after the key is the speaker** (`docs/tavla.md` §0): the fact's
 /// author — a person's username, or the box's own name for the assistant's
-/// words. A file written before authors exist carries none, and reads as the
-/// conversation's owner (a person's line) or the box (an answer) —
-/// [`super::manager::load_conversation`] resolves the one, the view names the
-/// other. Not escaped: a username is `[a-z0-9_]` and a box name is a proquint.
+/// words. A person's line always carries one (the doors and the fold are what
+/// name them); the box's own words are unsigned on a box with no log, which
+/// has no name to sign them with, and the role is what reads them as the box's
+/// ([`super::view::speaker_name`]). Not escaped: a username is `[a-z0-9_]`
+/// and a box name is a proquint.
 ///
 ///
 /// `members` and `assistant` are the room (`docs/tavla.md` §1): the people the
@@ -670,8 +671,10 @@ pub fn from_markdown(md: &str) -> Option<ConversationTree> {
 		}
 	}
 
-	// First pass: Main branch, which establishes the root chain.
-	let mut pending: Vec<(String, &Vec<&str>)> = Vec::new();
+	// Every section is parsed before anything is placed: a body line this
+	// build didn't write refuses the whole file, so a pre-key conversation is
+	// neither half-read nor written over (`manager::load_conversation`).
+	let mut sections: Vec<(String, Vec<ParsedNode>)> = Vec::new();
 	for (header, msg_lines) in &branch_sections {
 		let branch_name = header
 			.strip_prefix("## ")
@@ -681,13 +684,27 @@ pub fn from_markdown(md: &str) -> Option<ConversationTree> {
 			.unwrap_or("Main")
 			.to_string();
 
+		// A `Branch N` header names the node it forks from; that key is part
+		// of the line this build writes and a header without one refuses the
+		// file.
+		if branch_name.starts_with("Branch ")
+			&& !branch_link_points.contains_key(&branch_name)
+		{
+			return None;
+		}
+		sections.push((branch_name, parse_branch_messages(msg_lines)?));
+	}
+
+	// First pass: Main branch, which establishes the root chain.
+	let mut pending: Vec<(String, Vec<ParsedNode>)> = Vec::new();
+	for (branch_name, nodes) in sections {
 		if branch_name != "Main" {
-			pending.push((branch_name, msg_lines));
+			pending.push((branch_name, nodes));
 			continue;
 		}
 
 		let mut parent_id: Option<usize> = None;
-		for node in parse_branch_messages(msg_lines) {
+		for node in nodes {
 			parent_id = Some(add_parsed_node(&mut tree, parent_id, node));
 		}
 	}
@@ -700,16 +717,16 @@ pub fn from_markdown(md: &str) -> Option<ConversationTree> {
 		let mut progressed = false;
 		let mut deferred = Vec::new();
 
-		for (branch_name, msg_lines) in pending {
+		for (branch_name, nodes) in pending {
 			let Some(mut current_parent) = branch_link_points
 				.get(&branch_name)
 				.and_then(|link| resolve_branch_parent(&tree, link))
 			else {
-				deferred.push((branch_name, msg_lines));
+				deferred.push((branch_name, nodes));
 				continue;
 			};
 
-			for node in parse_branch_messages(msg_lines) {
+			for node in nodes {
 				current_parent = add_parsed_node(&mut tree, Some(current_parent), node);
 			}
 			progressed = true;
@@ -719,14 +736,14 @@ pub fn from_markdown(md: &str) -> Option<ConversationTree> {
 		if !progressed {
 			// Unresolvable parents (hand-edited or truncated file): keep the
 			// messages rather than dropping them, as a detached root.
-			for (branch_name, msg_lines) in pending {
+			for (branch_name, nodes) in pending {
 				log::warn!(
 					"conversation {}: could not place {}, keeping it as a root",
 					tree.id,
 					branch_name
 				);
 				let mut current_parent = None;
-				for node in parse_branch_messages(msg_lines) {
+				for node in nodes {
 					current_parent = Some(add_parsed_node(&mut tree, current_parent, node));
 				}
 			}
@@ -737,38 +754,42 @@ pub fn from_markdown(md: &str) -> Option<ConversationTree> {
 	Some(tree)
 }
 
-/// How a branch section says where it forked from.
+/// How a branch section says where it forked from: the parent's node key, and
+/// the same node previewed by eye.
 struct BranchLink {
-	/// Key of the parent node (absent in files written before node keys).
-	key: Option<String>,
-	/// `role: preview...` of the parent node, the pre-key way of finding it.
+	/// [`ConversationNode::key`] of the parent node. Every branch header this
+	/// build writes carries one.
+	key: String,
+	/// `role: preview...` of the parent node, for reading the file by eye —
+	/// and the fallback for a key that names no node (a hand-edited or
+	/// truncated file).
 	context: String,
 }
 
 /// Parse `Branch 1 (after babad `assistant: Hi there.`)` into name + link.
-/// The key is optional so pre-key files keep loading.
+/// A header with no key was written before there were keys, and refuses the
+/// file with the rest of that shape.
 fn parse_branch_header(header: &str) -> Option<(String, BranchLink)> {
 	let paren_start = header.find(" (after ")?;
 	let name = header[..paren_start].to_string();
 	let rest = &header[paren_start + " (after ".len()..];
 
-	let (key, rest) = match rest.strip_prefix('`') {
-		Some(rest) => (None, rest),
-		None => {
-			let (key, rest) = rest.split_once(" `")?;
-			(Some(key.trim().to_string()), rest)
-		},
-	};
+	let (key, rest) = rest.split_once(" `")?;
+	let key = key.trim();
+	if key.is_empty() {
+		return None;
+	}
 	let context = rest[..rest.find("`)")?].to_string();
 
-	Some((name, BranchLink { key, context }))
+	Some((name, BranchLink {
+		key: key.to_string(),
+		context,
+	}))
 }
 
 fn resolve_branch_parent(tree: &ConversationTree, link: &BranchLink) -> Option<usize> {
-	link
-		.key
-		.as_deref()
-		.and_then(|key| tree.node_by_key(key))
+	tree
+		.node_by_key(&link.key)
 		.or_else(|| find_node_by_context(tree, &link.context))
 }
 
@@ -790,8 +811,12 @@ fn add_parsed_node(
 }
 
 /// Timestamped insert without a key of its own (one is minted) and without a
-/// speaker — the tests' shape, and the shape of every file from before
-/// authors.
+/// speaker — the tests' shape, and the shape a box with no log writes for the
+/// box's own words.
+/// Timestamped insert without a key of its own (one is minted) — the tests'
+/// shape, a tree no save has landed. A person's line is signed the way a door
+/// signs it; the box's own words stay unsigned, the way a box with no log
+/// writes them.
 #[cfg(test)]
 fn add_node_with_timestamp(
 	tree: &mut ConversationTree,
@@ -799,7 +824,11 @@ fn add_node_with_timestamp(
 	message: Message,
 	timestamp: u64,
 ) -> usize {
-	add_keyed_node(tree, parent_id, message, timestamp, None, String::new())
+	let author = match message.role {
+		Role::User => "a_door".to_string(),
+		_ => String::new(),
+	};
+	add_keyed_node(tree, parent_id, message, timestamp, String::new(), author)
 }
 
 fn add_keyed_node(
@@ -807,7 +836,7 @@ fn add_keyed_node(
 	parent_id: Option<usize>,
 	message: Message,
 	timestamp: u64,
-	key: Option<String>,
+	key: String,
 	author: String,
 ) -> usize {
 	// Check for existing identical child to prevent spurious branching
@@ -831,9 +860,11 @@ fn add_keyed_node(
 
 	let id = tree.nodes.len();
 	// A duplicate key would make anchors ambiguous; mint a fresh one instead.
-	let key = key
-		.filter(|k| !k.is_empty() && tree.node_by_key(k).is_none())
-		.unwrap_or_else(|| tree.mint_key());
+	let key = if key.is_empty() || tree.node_by_key(&key).is_some() {
+		tree.mint_key()
+	} else {
+		key
+	};
 	let node = ConversationNode {
 		id,
 		key,
@@ -893,14 +924,19 @@ fn find_node_by_context(tree: &ConversationTree, context: &str) -> Option<usize>
 struct ParsedNode {
 	message: Message,
 	timestamp: u64,
-	/// Stable key read from the file; `None` for files written before keys.
-	key: Option<String>,
-	/// The speaker read from the file; empty for files written before authors
-	/// (`ConversationNode::author`).
+	/// The node's stable key, read from the line — every line this build
+	/// writes carries one ([`ConversationNode::key`]).
+	key: String,
+	/// The speaker read from the file; empty for a line nobody signed (the
+	/// box's own words from a box with no log, [`ConversationNode::author`]).
 	author: String,
 }
 
-fn parse_branch_messages(lines: &[&str]) -> Vec<ParsedNode> {
+/// One section's nodes, or `None` when a line is not a message line this
+/// build writes: a body line is a message or a branch marker, and anything
+/// else means the file isn't ours — `from_markdown` refuses it whole rather
+/// than reading half of it or writing over it.
+fn parse_branch_messages(lines: &[&str]) -> Option<Vec<ParsedNode>> {
 	let mut results = Vec::new();
 
 	for line in lines {
@@ -915,20 +951,17 @@ fn parse_branch_messages(lines: &[&str]) -> Vec<ParsedNode> {
 			continue;
 		}
 
-		// Parse message line
-		if let Some(parsed) = parse_message_line(line) {
-			results.push(parsed);
-		}
+		results.push(parse_message_line(line)?);
 	}
 
-	results
+	Some(results)
 }
 
 fn parse_message_line(line: &str) -> Option<ParsedNode> {
-	// Format:  "role      [timestamp key author]: content"
-	// Tool:    "role      [timestamp key author tool_id]: content"
-	// Pre-author: "role   [timestamp key]: content" (and the tool forms below)
-	// Legacy:  "role      [timestamp]: content" / "role [timestamp tool_id]: content"
+	// Format:      "role      [timestamp key author]: content"
+	// Tool:        "role      [timestamp key author tool_id]: content"
+	// No speaker:  "role      [timestamp key]: content"
+	//              "role      [timestamp key tool_id]: content"
 
 	let bracket_start = line.find('[')?;
 	let role: Role = line[..bracket_start].trim().parse().ok()?;
@@ -941,31 +974,31 @@ fn parse_message_line(line: &str) -> Option<ParsedNode> {
 
 	let fields: Vec<&str> = bracket_content.split_whitespace().collect();
 	let timestamp: u64 = fields.first()?.parse().ok()?;
-	// The author sits right after the key, so the two old two-field spellings
-	// (a key and nothing else, a tool's call id and nothing else) still read
-	// as what they are: a file written before there was a speaker to name.
-	let (key, author, tool_call_id) = match (role, fields.len()) {
-		(Role::Tool, 4) => (
-			Some(fields[1].to_string()),
-			Some(fields[2].to_string()),
-			Some(fields[3].to_string()),
-		),
-		// Tool results predate node keys with a two-field form, so the middle
-		// field is only a key when the call id follows it.
-		(Role::Tool, 3) => (
-			Some(fields[1].to_string()),
-			None,
-			Some(fields[2].to_string()),
-		),
-		(Role::Tool, 2) => (None, None, Some(fields[1].to_string())),
-		(_, n) if n >= 3 => (
-			Some(fields[1].to_string()),
-			Some(fields[2].to_string()),
-			None,
-		),
-		(_, 2) => (Some(fields[1].to_string()), None, None),
-		_ => (None, None, None),
+	// **The key is the field after the timestamp, and it is never absent.** A
+	// tool result follows it with the id of the call it answers; a speaker
+	// sits between the two when the line has one. A line with no key was
+	// written before there were keys, and is not a line of this file's shape.
+	let key = match (role, fields.len()) {
+		(Role::Tool, n) if n >= 3 => fields[1].to_string(),
+		(Role::Tool, _) => return None,
+		(_, n) if n >= 2 => fields[1].to_string(),
+		(_, _) => return None,
 	};
+	let (author, tool_call_id) = match (role, fields.len()) {
+		(Role::Tool, 4) => (Some(fields[2].to_string()), Some(fields[3].to_string())),
+		(Role::Tool, _) => (None, Some(fields[2].to_string())),
+		(_, 3..) => (Some(fields[2].to_string()), None),
+		(_, _) => (None, None),
+	};
+	// **A person's line is signed** (`docs/tavla.md` §0): the doors put the
+	// asker's name on their message and the fold carries every fact's author,
+	// so nothing this build writes leaves a person's line nameless. A file
+	// that does was written before there were speakers, and is refused with
+	// the rest of that shape. The box's own words may stay unsigned: a box
+	// with no log has no name to sign them with ([`super::tree`]).
+	if role == Role::User && author.is_none() {
+		return None;
+	}
 
 	let (reasoning, content) = if role == Role::Assistant {
 		split_thinking_clause(content)

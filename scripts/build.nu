@@ -56,14 +56,17 @@ export def dacru_out_dir [target: string = ""]: nothing -> string {
 # this from a dev or stack flow is therefore safe — nothing flavor-specific
 # leaks into `$env`.
 # The island lint (web/lint_islands.js): a cross-island <Link>/navigate()
-# bundles fine and blanks the page, so every bundle is refused first — one
-# `file:line: what — rule` per finding, nothing when clean. `yarn test` runs
-# the same lint (web/lint_islands.test.js).
+# is still worth a line — one `file:line: what — rule` per finding — but it
+# no longer blanks a page (the shell swaps on the URL moving), so the lint
+# is **advisory**: it prints and exits 0, and a finding does not stop the
+# build. Only node itself failing (a crash, a missing toolchain) does.
+# `yarn test` runs the same lint (web/lint_islands.test.js).
 def lint_islands [] {
 	let run = (^node web/lint_islands.js out+err>| complete)
 	if $run.exit_code != 0 {
-		print ($run.stdout | str trim)
-		error make --unspanned {msg: "Cross-island links found — fix the lines above."}
+		if ($run.stdout | is-not-empty) { print ($run.stdout | str trim) }
+		if ($run.stderr | is-not-empty) { print --stderr ($run.stderr | str trim) }
+		error make --unspanned {msg: "The island lint didn't run — node's own words above."}
 	}
 }
 

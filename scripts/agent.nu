@@ -180,9 +180,9 @@ export def "agent fmt" [] {
 }
 
 # The production web bundles (`build web`): skip-if-newer, into `web/dist`.
-# The island lint runs first (web/lint_islands.js, inside `build web`): a
-# cross-island <Link>/navigate() prints `file:line: what — rule` and there is
-# no build.
+# The island lint runs first (web/lint_islands.js, inside `build web`) and is
+# advisory: a cross-island <Link>/navigate() prints `file:line: what — rule`
+# and the build carries on (`build web`'s `lint_islands`).
 export def "agent web" [] {
 	agent_env
 	build web

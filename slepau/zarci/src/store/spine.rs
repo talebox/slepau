@@ -15,9 +15,9 @@
 //!
 //! **Boot.** [`boot`] opens the spine beside the savefile. Initialized →
 //! it is the truth and the savefile is ignored. Not yet → the recovery
-//! ladder (savefile → pool head → legacy backups → default) is read one
-//! last time and imported in a single transaction; a crash mid-import
-//! leaves no marker and the next boot simply imports again.
+//! ladder (savefile → pool head → empty) is read one last time and
+//! imported in a single transaction; a crash mid-import leaves no marker
+//! and the next boot simply imports again.
 //!
 //! **The facts face** (`docs/family_services.md`, zarci): on a fold-lane
 //! dataset every member holds the whole log, and this is where a cargo of
@@ -142,14 +142,12 @@ pub enum Op {
 /// by the author's name, then by the fact's own id.
 ///
 /// **The body is flattened**, so an entry keeps the spelling it always had:
-/// `op` is the tag and the body sits beside it. The counter defaults to
-/// zero so an entry a pre-family spine wrote still reads (it is a new
-/// field, and a new field defaults); those entries sort before every
-/// countered fact, which is where unmigrated local history belongs.
+/// `op` is the tag and the body sits beside it. Every fact carries a counter;
+/// a counter-less entry is refused, not read at zero (progra's and samn's own
+/// rule).
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Stamped {
 	/// The author's ordinal for this fact.
-	#[serde(default)]
 	pub counter: u64,
 	#[serde(flatten)]
 	pub op: Op,
@@ -328,8 +326,8 @@ impl Schema for ZarciSchema {
 	}
 }
 
-/// The whole spine as savefile-shaped JSON — a stopped box's state, for
-/// whoever used to read `zarci.db.json`. Needs the box stopped: redb
+/// The whole spine as savefile-shaped JSON — a stopped box's state in one
+/// document, for a keeper's eyes. Needs the box stopped: redb
 /// holds its file exclusively.
 pub fn export_json(path: &Path) -> Result<serde_json::Value, String> {
 	common::spine::export_json::<ZarciSchema>(path)
@@ -429,7 +427,7 @@ fn sign_facts(spine: &Spine) {
 }
 
 /// zarci's boot: the spine when it's the truth, the old recovery ladder
-/// (savefile → pool head → legacy backups) imported once when it isn't.
+/// (savefile → pool head → empty) imported once when it isn't.
 pub fn boot(conf: &'static Conf) -> Store {
 	let path = path(conf);
 	let spine = Spine::open(&path).unwrap_or_else(|e| {
@@ -541,6 +539,21 @@ mod tests {
 	/// The whole store as one comparable value — serde already skips the
 	/// derived `stock` and the spine handle.
 	fn canonical(store: &Store) -> Value { serde_json::to_value(store).unwrap() }
+
+	/// **A fact without a counter is not read.** Every fact this build writes
+	/// carries its author's ordinal; an entry without one was written before
+	/// there were counters, has no place in the order, and is refused rather
+	/// than read at zero (progra's own rule).
+	#[test]
+	fn a_counter_less_fact_is_refused() {
+		let stamped = Stamped::new(3, Op::ProductDel { id: 42u32.into() });
+		let mut body = serde_json::to_value(&stamped).unwrap();
+		body.as_object_mut().unwrap().remove("counter");
+		assert!(
+			serde_json::from_value::<Stamped>(body).is_err(),
+			"a counter-less entry is not read at zero"
+		);
+	}
 
 	/// The boot-migration gate, in-crate: a savefile built the old way —
 	/// `stock` serialized and all — imports on first boot with the stock

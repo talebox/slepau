@@ -477,7 +477,7 @@ Retrying is the point, not the risk. Before each POST the core writes a
 app is told `duplicate` rather than `created` — kurji answers a `by_hash` hit
 exactly as it answers a store, so it can't tell us. The journal's op id rides
 along as `x-talebox-op`, which makes the two attempts one request wherever
-anybody is reading logs. Acceptance item 8 (`web/e2e/media_offline.test.js`)
+anybody is reading logs. Acceptance item 8 (`web/e2e/kurji_offline.test.js`)
 drives the whole thing against a live kurji: airplane mode, kill -9, reconnect,
 retry, one photo.
 
@@ -682,7 +682,7 @@ from the browser.
 - ~~**Blocked on `client::conn`:** the websocket handshake was missing its
   `Connection`/`Upgrade`/`Sec-WebSocket-*` headers, which `tungstenite`
   expects the caller to supply when handed a pre-built `Request`.~~ Fixed in
-  `client/src/conn.rs` (`generate_key()` + four headers) and covered
+  `client/src/conn/mod.rs` (`generate_key()` + four headers) and covered
   end-to-end by `web/e2e/core.test.js`, which drives the same `conn` against
   a live chunk.
 - ~~**Media bytes.** `<img src="/kurji/…">` is an element load, not a `fetch`,

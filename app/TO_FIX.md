@@ -64,7 +64,7 @@ promptly and re-request 206 windows), and #7's redirect delivery.
   (`src-tauri/src/notify.rs`, `notify-rust`), so the webview gets no new
   IPC and the ACL stays `core:default`. The desktop no longer duplicates
   the honesty widget either — it stays up behind a tray
-  (`src-tauri/src/tray.rs`), so a notice is about something that happened
+  (`src-tauri/src/tray/mod.rs`), so a notice is about something that happened
   while nobody was looking. And the phone's old "Never, until background
   work exists" is answered: the work is a **wake**, not a service —
   UnifiedPush delivers an empty POST, the app starts briefly, re-reads its

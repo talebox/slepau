@@ -13,8 +13,8 @@
 //! deliverable: it is a finding to be judged bug-vs-doc, never something to
 //! be talked down by weakening the assertion.
 //!
-//! The doors under test are kurji's view doors (`/views*`, `/kurji`,
-//! `/timeline`) at the box's own media port and, where a cell needs
+//! The doors under test are kurji's view doors (`/views*`, `/kurji`) at
+//! the box's own media port and, where a cell needs
 //! meaning, a real `lanli` child beside the box (`crate::lanli::lanli_at`,
 //! the same re-exec trick `ingest` uses for dacru).
 
@@ -152,68 +152,28 @@ fn post_media(
 	(status, json(&text))
 }
 
-/// One upload, answering the record's id.
+/// One upload, answering the record's id. `POST /kurji` answers the whole
+/// record (`ends::media_post`), so its `id` is the id; an answer without
+/// one is a shape this suite cannot speak and says so.
 fn upload(box_: &Node, cookie: &str, name: &str, bytes: &[u8]) -> String {
 	let (status, body) = post_media(box_.ports.kurji, cookie, name, bytes, None);
 	assert!(
 		(200..300).contains(&status),
 		"uploading {name}: {status}\n{body}"
 	);
-	if let Some(id) = body["id"].as_str() {
-		return id.to_owned();
-	}
-	if let Some(id) = body.as_str() {
-		return id.to_owned();
-	}
-	id_by_name(box_, cookie, name).unwrap_or_else(|| panic!("no id for {name} in {body}"))
+	body["id"]
+		.as_str()
+		.or_else(|| body.as_str())
+		.map(str::to_owned)
+		.unwrap_or_else(|| panic!("uploading {name} answered no record id: {body}"))
 }
 
 /// One record, whole — kurji's own socket resource `media/{id}`, the read
-/// the island does. `GET /kurji/{id}` serves bytes, and `GET /timeline`
-/// only answers the counter's wing, so this is the only door that answers
-/// for an ingested record.
+/// the island does. `GET /kurji/{id}` serves bytes, so this is the only
+/// door that answers a record whole, ingested records included.
 fn record(rt: &tokio::runtime::Runtime, box_: &Node, cookie: &str, id: &str) -> Value {
 	crate::lanli::ask(rt, box_.ports.kurji, cookie, &format!("media/{id}"))
 		.unwrap_or_else(|why| panic!("reading the record {id}: {why}"))
-}
-
-/// Every record on the **counter** — `GET /kurji/timeline`. The attic is
-/// deliberately not here (`docs/anchor.md`: "the counter queries `curated`
-/// and never sees the attic"), so ingested records are found through a
-/// view instead.
-fn records(box_: &Node, cookie: &str) -> Vec<Value> {
-	let mut out = Vec::new();
-	for query in ["?limit=500", "?limit=500&undated=true"] {
-		let (status, body) = get(box_, cookie, &format!("/timeline{query}"));
-		if !(200..300).contains(&status) {
-			continue;
-		}
-		let entries = body["entries"]
-			.as_array()
-			.cloned()
-			.or_else(|| body.as_array().cloned())
-			.unwrap_or_default();
-		for entry in entries {
-			let id = entry["id"].clone();
-			if !out.iter().any(|v: &Value| v["id"] == id) {
-				out.push(entry);
-			}
-		}
-	}
-	out
-}
-
-fn record_of(box_: &Node, cookie: &str, id: &str) -> Option<Value> {
-	records(box_, cookie)
-		.into_iter()
-		.find(|v| v["id"].as_str() == Some(id))
-}
-
-fn id_by_name(box_: &Node, cookie: &str, name: &str) -> Option<String> {
-	records(box_, cookie)
-		.into_iter()
-		.find(|v| v["name"].as_str() == Some(name))
-		.and_then(|v| v["id"].as_str().map(str::to_owned))
 }
 
 fn membership(all_of: Value, none_of: Value, folders: Value) -> Value {
@@ -985,8 +945,8 @@ fn the_attic_wall_refuses_like_a_refusal_and_not_like_a_crash() {
 }
 
 /// One ingested (attic) record: a whole-home `dacru ingest` of one paper,
-/// found through a view because the counter's timeline deliberately never
-/// sees the attic.
+/// found through a view because the counter's own listing deliberately
+/// never sees the attic.
 fn one_ingested_paper(
 	box_: &Node,
 	admin: &str,
@@ -1184,14 +1144,15 @@ fn the_librarian_holds_no_pen_over_a_dated_correction() {
 	);
 
 	// The pen stays with the person: kurji's record must be untouched until
-	// *the client* patches it.
-	let after = poll(Duration::from_secs(5), Duration::from_millis(500), || {
-		record_of(&box_, &admin, &id).filter(|v| !v["taken"].is_null())
+	// *the client* patches it. Read whole off the socket for five seconds,
+	// the record must never grow a `taken`.
+	let rt = tokio::runtime::Runtime::new().unwrap();
+	let dated = poll(Duration::from_secs(5), Duration::from_millis(500), || {
+		(!record(&rt, &box_, &admin, &id)["taken"].is_null()).then_some(())
 	});
 	assert!(
-		after.is_none(),
-		"the librarian dated a record itself — it holds no pen:\n{:?}",
-		after
+		dated.is_none(),
+		"the librarian dated a record itself — it holds no pen"
 	);
 }
 

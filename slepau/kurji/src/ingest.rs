@@ -53,7 +53,8 @@ use crate::{
 	ends::{logged_in, sanitize_filename},
 };
 
-/// One call is one bite: hashes for `have`, entries for `tree`.
+/// One call is one bite: hashes for `have`, entries for `tree`, multipart
+/// parts for `blobs`.
 const MAX_BATCH: usize = 10_000;
 
 #[derive(Deserialize)]
@@ -482,6 +483,9 @@ pub async fn blobs(
 	// normal operation, not a corner) drops this future at an await point
 	// and the destructors take every spool with them.
 	let mut pending: Vec<Pending> = Vec::new();
+	// Everything the drain read, refusals included: the route's byte limit
+	// bounds bytes, not parts, and one call is one bite.
+	let mut drained = 0usize;
 
 	// Phase 1 — drain the multipart: every part streamed to its own
 	// `.part`, hashed on the way, nothing fsynced and nothing named yet.
@@ -491,6 +495,13 @@ pub async fn blobs(
 			format!("Couldn't read the upload: {e}"),
 		)
 	})? {
+		drained += 1;
+		if drained > MAX_BATCH {
+			return Err((
+				StatusCode::BAD_REQUEST,
+				format!("That's a lot — send up to {MAX_BATCH} parts per call."),
+			));
+		}
 		let name = field.name().unwrap_or_default().to_string();
 		let Ok(b3) = name.parse::<BlobHash>() else {
 			refused.push(Refused {
@@ -2401,6 +2412,54 @@ mod tests {
 		let out = post_blobs(&db, "keeper", &[("file", None, b"unnamed")]).await;
 		assert!(out.landed.is_empty());
 		assert_eq!(out.refused[0].hash, "file");
+	}
+
+	/// The route's 200 MB body limit bounds bytes, not parts: with no cap
+	/// here one request of ~1.7 M minimal parts is that many spools, seals
+	/// and records. The cap counts everything the drain read — a part
+	/// refused as a bad name is work the caller still asked for — and it
+	/// refuses before that part gets a spool; what the earlier parts already
+	/// spooled goes with the call.
+	#[tokio::test]
+	async fn a_blob_batch_is_refused_past_max_batch_parts() {
+		let db = new_db();
+		let body = b"cap: the one spool the refusal takes with it".as_slice();
+		let landing = hex_of(body);
+		let mut parts: Vec<(&str, Option<&str>, &[u8])> = vec![(&landing, None, body)];
+		let names: Vec<String> = (0..MAX_BATCH).map(|i| format!("part_{i}")).collect();
+		parts.extend(names.iter().map(|n| (n.as_str(), None, b"".as_slice())));
+
+		let answer = blobs(
+			State(db.clone()),
+			Extension(user("keeper")),
+			State(resource_tx()),
+			State(None),
+			test_ip(),
+			axum::http::HeaderMap::new(),
+			multipart_of(&parts).await,
+		)
+		.await;
+
+		match answer {
+			Ok(Json(out)) => panic!(
+				"a batch past the cap must be refused; the door drained it and \
+				 answered {} landed / {} refused",
+				out.landed.len(),
+				out.refused.len()
+			),
+			Err((status, why)) => {
+				assert_eq!(status, StatusCode::BAD_REQUEST);
+				assert_eq!(
+					why,
+					format!("That's a lot — send up to {MAX_BATCH} parts per call.")
+				);
+				assert!(temps_of(&landing).is_empty(), "the waiting spool is gone");
+				assert!(
+					!store::path(&landing.parse().unwrap()).exists(),
+					"nothing landed: the batch never reached its hop"
+				);
+			},
+		}
 	}
 
 	/// A batch is one hop, not a thousand: every part lands, in the order it

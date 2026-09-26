@@ -230,10 +230,13 @@ re-checked 2026-09-26)
   mirror and the drain order, and raises notifications from Rust; the
   islands, the chrome, the gears and the atlas are built (`docs/ui/*`).
   Owed here: lane 3's pixels and the `--bundled` lane.
-- **Health, honestly.** `cargo check --workspace --all-targets` compiles
-  with **three unused-import warnings** (`tavla`'s
-  `conversation/markdown/mod.rs:3`, `chunk/src/db/dbchunk.rs:8`, `auth`'s
-  `ends/mod.rs:581`) — against `best_practices.md` §9's "fix it or
+- **Health, honestly.** A lib build of the workspace carries **three
+  unused-import warnings** (`tavla`'s `conversation/markdown/mod.rs:3`,
+  `chunk`'s `db/dbchunk.rs:8`, `lanli`'s `db/cache.rs:17`) — read off the
+  `agent test talebox --warnings` transcript (2026-09-26, `c79826f0`);
+  `auth`'s `ends/mod.rs:581`, this bullet's old third name, is a
+  test-module import a lib build never compiles. Against
+  `best_practices.md` §9's "fix it or
   `#[allow]` it with the reason". The workspace suite's one
   deterministic red,
   `dacru world::tests::the_incremental_rebuild_lands_where_the_full_one_does`

@@ -1460,6 +1460,24 @@ mod tests {
 		let past = get(Some(2)).await;
 		assert!(past["members"].as_array().unwrap().is_empty(), "{past:#}");
 
+		// …and the edge counts that same set: two in, nothing close.
+		let edge = views_edge(
+			Path(view.id),
+			State(db.clone()),
+			Extension(user("john")),
+			HeaderMap::new(),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap();
+		let edge = body_json(edge).await;
+		assert_eq!(
+			edge["in"],
+			json!(2),
+			"the edge counts the same set: {edge:#}"
+		);
+		assert_eq!(edge["close"], json!(0), "nothing looks close: {edge:#}");
+
 		db.wlock()
 			.patch_with(
 				4u64.into(),

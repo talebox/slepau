@@ -59,9 +59,11 @@ lazy_static! {
 	/// residency grows to what people are actually looking at, and stops.
 	///
 	/// Lowering it is safe for everything except one access pattern:
-	/// `DB::resolve_view`/`rail` read **every record one person owns**
-	/// per request (`db/views.rs`, "the one branch that has to read each
-	/// record"). Below the size of the largest single library on the
+	/// `DB::resolve_view` reads **every record one person owns** per
+	/// request — a question with filters walks the corpus to match it, and
+	/// the membership's last word (a record still crossing is not a member,
+	/// `Media::still_arriving`) reads back whatever the question held
+	/// (`db/views.rs`). Below the size of the largest single library on the
 	/// box, that turns into a fault storm per view request. Fixing that
 	/// — a facet projection the resolver can answer from, instead of the
 	/// records — is what a smaller default is gated on.

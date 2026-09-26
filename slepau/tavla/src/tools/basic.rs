@@ -121,7 +121,7 @@ pub fn run_calculate_expression(args: Value, _ctx: &ToolContext) -> Value {
 	if expr.trim().is_empty() {
 		return json!({"error": "Missing 'expression'. Pass a math string, e.g. \"2*sin(0.5)+3^2\"."});
 	}
-	match exmex::eval_str::<f64>(expr) {
+	match super::calc::eval(expr) {
 		Ok(num) => json!(num.to_string()),
 		Err(e) => {
 			json!({"error": format!("Could not evaluate '{}': {}. Supported: + - * / ^, parentheses, sin/cos/tan/log/exp/sqrt/abs.", expr, e)})
@@ -159,5 +159,23 @@ mod tests {
 	fn test_calculate_empty_expression_hint() {
 		let out = run_calculate_expression(json!({}), &Default::default());
 		assert!(out["error"].as_str().unwrap().contains("expression"));
+	}
+
+	#[test]
+	fn test_calculate_expression_answers_the_number() {
+		let out = run_calculate_expression(
+			json!({"expression": "1.5 * ((cos(2*π) + 23.0) / 2.0)"}),
+			&Default::default(),
+		);
+		assert_eq!(out.as_str(), Some("18"));
+	}
+
+	#[test]
+	fn test_calculate_expression_refusal_is_the_tool_shape() {
+		let out =
+			run_calculate_expression(json!({"expression": "2**3"}), &Default::default());
+		let err = out["error"].as_str().unwrap();
+		assert!(err.contains("Could not evaluate '2**3'"));
+		assert!(err.contains("Supported: + - * / ^"));
 	}
 }

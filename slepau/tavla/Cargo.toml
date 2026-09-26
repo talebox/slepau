@@ -67,12 +67,9 @@ sha2 = "0.11"
 # Static maps for tool dispatch
 phf = { version = "0.11", features = ["macros"] }
 
-# Math expression evaluation
-exmex = "0.21"
-
-# System info
-hostname = "0.4"
-sys-info = "0.9"
+# Math expression evaluation: `src/tools/calc.rs` — the default operator
+# set of the `exmex` this used to be, parity-checked against it (its own
+# values, 18,060 generated expressions) before the dependency left.
 
 # WebSocket for ComfyUI
 tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }

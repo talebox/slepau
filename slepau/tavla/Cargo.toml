@@ -78,7 +78,10 @@ sys-info = "0.9"
 tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 
 # Chart generation (SVG native, PNG via resvg with `image-encoder`)
-charts-rs = { version = "1", features = ["image-encoder"] }
+# `image-encoder` also turns on `image/avif`, which drags ravif/rav1e in
+# for a format `gen_chart` never emits (it writes svg or png, nothing
+# else): `png` is the whole encoder surface this tool asks for.
+charts-rs = { version = "1", default-features = false, features = ["png"] }
 
 # Embedded metasearch (web_search tool) — our fork, as a git dep like the
 # workspace's sonnerie/proquint forks (it was a path submodule in the old repo)

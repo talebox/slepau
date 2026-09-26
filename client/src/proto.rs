@@ -355,8 +355,11 @@ mod tests {
 		);
 	}
 
+	/// A browser's plain message — no journal fields at all — parses: `op`,
+	/// `base`, `device`, `sig` and `at` are absent for a client that doesn't
+	/// journal, which is a live shape, not an old one.
 	#[test]
-	fn legacy_message_parses_without_op_or_base() {
+	fn a_plain_message_without_op_or_base_parses() {
 		let m = from_text(r#"{"resource":"chunks","value":"1"}"#).unwrap();
 		assert_eq!(m.op, None);
 		assert_eq!(m.base, None);

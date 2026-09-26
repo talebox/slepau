@@ -66,6 +66,15 @@ frontier** — every later change is additive, newer code always reads a
 `family.md`-era record, and older code refuses a newer `format` by name
 (`FromTheFuture`).
 
+**The compatibility rule — not yet started (owner, 2026-09-26).** No
+backwards compatibility anywhere: no code carries a compatibility clause —
+no migration, no grandfathering, no legacy spelling, no reader for a shape
+an older build wrote. When a step needs one — a box in the field that must
+read older data — that step is recorded **here first**, and only then does
+its code read the old shape. Until then a shape change is a clean cut: the
+old shape's data is not read, and the box that holds it re-derives,
+re-asks or drops it.
+
 ---
 
 ## 1. The camping trip — the acceptance
@@ -131,11 +140,11 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
 - **The cutover is complete (C0–C4).** Prefix routing, `foreign()` and
   page-level 307s are gone — `/x/{id}` resolves locally and a blob's holder
   is the only 307 left. One-writer `stage`/`demote` and `common::fenced`
-  **stay**: they are the path `docs/replication.md` step 7 keeps. **One
-  legacy reading survives:** `common::conf::DATASET_ALIASES` (`media` →
-  `kurji`) and the `<node>/<service>` tail in `common::conf::service_of_dataset`,
-  so G1's "refused, not migrated" holds for the record's names and not yet
-  for dataset names.
+  **stay**: they are the path `docs/replication.md` step 7 keeps. **G1's
+  name rule holds everywhere** — a dataset name is its service's bare name,
+  and `media`/`<node>/<service>` are refused like every other retired
+  spelling (the compat sweep of 2026-09-26, `docs/timeline.md`'s
+  compatibility rule).
 - **Discovery landed (W1–W8).** Every box answers `GET /f/<root>` with its
   signed record and takes a successor by the one `Succession` rule; reach
   cards ride beacons and repair a dead seed; the directory carries cards,
@@ -243,9 +252,8 @@ build the camping trip runs.**
 - **G1 — One record, one policy.** The record is the only configuration a
   box, service or client reads: every service derives placement, retention
   and write rights from `Doc`; pre-`family.md` names are refused, not
-  migrated, while the record itself is read forever — **except dataset
-  names** (`DATASET_ALIASES`, §2); `doc show` says what the last sign
-  changed. *Detail:* `docs/family.md`, `docs/doc_format.toml`.
+  migrated, while the record itself is read forever; `doc show` says what
+  the last sign changed. *Detail:* `docs/family.md`, `docs/doc_format.toml`.
 - **G2 — One engine, pure.** Facts replicate by union; every replica folds
   identically; seals carry per-author marks; GC and log trimming are gated
   by live marks; `oplog_trim` refuses to drop what a live mark still needs.

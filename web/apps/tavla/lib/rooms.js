@@ -116,7 +116,7 @@ export const others = (members = [], me = "") => members.filter((name) => name !
  * A person as a face: the username, and the photo auth holds for it when the
  * roster has one (`GET /auth/fed`'s `members`). No photo is the normal state —
  * `UserImg` draws the mark the name itself picks, the same disc that person has
- * in every other room. An empty name is nobody (a file from before authors).
+ * in every other room. An empty name is nobody.
  */
 export const face_of = (user = "", roster = []) => ({
 	user,

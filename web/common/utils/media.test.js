@@ -33,7 +33,7 @@ test("kind comes from the probe, and falls back to the mime", () => {
 	assert.equal(kind_of(raster(100, 100)), "raster")
 	// A camera raw wearing an image mime: only the probe knows
 	assert.equal(kind_of(media({ type: "image/tiff", probe: { kind: "raw" } })), "raw")
-	// Legacy media (no probe) and failed probes (kind unknown) use the mime
+	// Un-probed media and failed probes (kind unknown) use the mime
 	assert.equal(kind_of(media({ type: "video/mp4" })), "video")
 	assert.equal(kind_of(media({ type: "audio/mpeg", probe: { kind: "unknown" } })), "audio")
 	assert.equal(kind_of(media({ type: "application/pdf" })), "document")
@@ -56,7 +56,7 @@ test("a tile's shape is the media's own, clamped at the extremes", () => {
 	)
 	assert.equal(aspect_of(media({ type: "application/zip" })), 1)
 	assert.equal(aspect_of(media({ type: "application/pdf" })), AR_MIN)
-	// Legacy media (no probe) degrade to a square, never to a broken layout
+	// Un-probed media degrades to a square, never to a broken layout
 	assert.equal(aspect_of(media({ type: "image/jpeg" })), 1)
 	assert.equal(aspect_of(undefined), 1)
 })

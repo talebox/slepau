@@ -1,15 +1,13 @@
 //! The reference registry's first customer (`docs/anchor.md`, M0d).
 //!
 //! Notes reference media as `(media|image|video)/<id>` embeds — the same
-//! shapes [`crate::format`] renders — and as the routes `/kurji/<id>` and
-//! `/media/<id>`: the field editor's media button types the first into the
-//! body when a selection stands, and every note written before
-//! `docs/kurji.md`'s seam 5 spells the second. The service renamed; what
-//! people already wrote did not. Media holds the registry that keeps those
-//! bytes alive, answers "who points here", and refuses to lose a file a
-//! note still shows. This module keeps the two in step: a background task
-//! watches the same resource pings the apps do, re-derives every note's
-//! references, and states them to kurji as idempotent per-note sets.
+//! shapes [`crate::format`] renders — and as the route `/kurji/<id>` the
+//! field editor's media button types into the body when a selection
+//! stands. Media holds the registry that keeps those bytes alive, answers
+//! "who points here", and refuses to lose a file a note still shows. This
+//! module keeps the two in step: a background task watches the same
+//! resource pings the apps do, re-derives every note's references, and
+//! states them to kurji as idempotent per-note sets.
 //!
 //! Self-healing by construction rather than by care: a missed ping is
 //! caught by the periodic sweep — a *full* restatement on its own clock,
@@ -68,14 +66,10 @@ lazy_static! {
 	/// - `/kurji/<id>` — the route the field editor's media button types
 	///   into the body when there is a text selection
 	///   (`web/apps/chunk/pages/Edit.svelte`'s `add_media_from_selected`);
-	/// - `/media/<id>` — the same route under the service's old name, and
-	///   forever: notes are markdown on disk, and every one written before
-	///   `docs/kurji.md`'s seam 5 spells it that way. The service renamed;
-	///   what people already wrote did not — the reasoning
-	///   `slepau/tavla/src/claims.rs` states for conversations, which are
-	///   markdown on disk too.
+	///   the retired `/media/<id>` spelling is not one — not a route this
+	///   build writes, and a note holding it states nothing.
 	static ref REGEX_REFS: Regex = Regex::new(&format!(
-		r"(?:/(?:kurji|media)/|\((?:media|image|video)/)({REGEX_PROQUINT})"
+		r"(?:/kurji/|\((?:media|image|video)/)({REGEX_PROQUINT})"
 	))
 	.unwrap();
 }
@@ -573,14 +567,15 @@ mod tests {
 
 	/// **A route is a reference.** The field editor's media button types
 	/// `/kurji/<id>` into the body when a text selection stands
-	/// (`web/apps/chunk/pages/Edit.svelte`'s `add_media_from_selected`), and
-	/// every note written before `docs/kurji.md`'s seam 5 spells the route
-	/// `/media/<id>`. Neither is an embed, and a note holding one used to state
+	/// (`web/apps/chunk/pages/Edit.svelte`'s `add_media_from_selected`).
+	/// A route is not an embed, and a note holding one used to state
 	/// nothing: the note never appeared in a statement (`snapshot` skips notes
 	/// with no references), so a guest's page 404'd the picture — and a file the
 	/// note still shows did not keep its bytes alive. There is no false positive
 	/// to guard against here: a route in prose *is* a reference, which is
-	/// exactly what the registry is for.
+	/// exactly what the registry is for. The retired `/media/<id>` spelling is
+	/// not one: it is not a route this build writes, and a note holding it
+	/// states nothing.
 	#[test]
 	fn a_media_route_is_a_reference_like_an_embed() {
 		let value = "\
@@ -588,15 +583,14 @@ mod tests {
 			Pack socks\n\n\
 			/kurji/hobab_dabab_kizuz_bogab\n\
 			and the same id again as a route (/kurji/hobab_dabab_kizuz_bogab),\n\
-			the legacy /media/hobab_dabab_kizuz_bodab,\n\
 			(image/hobab_dabab_kizuz_bozab) is still an embed,\n\
 			a chunk link (chunk/babab_dabab) stays out,\n\
-			/kurji/babab is too short to be a media id";
+			/kurji/babab is too short to be a media id,\n\
+			the retired /media/hobab_dabab_kizuz_bodab is not a route";
 		assert_eq!(
 			refs_in(value),
 			[
 				"hobab_dabab_kizuz_bogab".to_string(),
-				"hobab_dabab_kizuz_bodab".to_string(),
 				"hobab_dabab_kizuz_bozab".to_string(),
 			]
 			.into()

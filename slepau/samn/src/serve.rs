@@ -114,10 +114,12 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		lazy_static::initialize(&KP);
 	}
 
-	// The old `cache.json`, read once so the seal loop can seed its config
-	// row from it on the first boot after an upgrade (docs/ram.md, D5).
-	// Nothing writes it here any more.
-	let cache = Arc::new(RwLock::new(Cache::init(conf)));
+	// The seal loop's tick seed. Nothing is read off disk for it: an old
+	// `cache.json` — the savefile era's spelling, which nothing writes here
+	// any more — is not read, and the first boot after an upgrade simply
+	// seals once more than a box that had already marked its tick
+	// (`common::init::backup`).
+	let cache = Arc::new(RwLock::new(Cache::default()));
 	// The spine (docs/family_services.md, "samn — the antenna keeps its
 	// pen"): redb is the truth once it exists, and there is no savefile
 	// ladder under it — first boot is empty, and nodes appear when they

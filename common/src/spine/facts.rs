@@ -1361,17 +1361,17 @@ mod tests {
 		);
 	}
 
-	/// **An entry from before this field existed still opens.** `proof`
-	/// defaults to `None`, so a log this build wrote before the envelope
-	/// (C0's own spelling, not a pre-`family.md` one) is read, not refused.
+	/// **A proofless entry opens.** `proof` defaults to `None`, which is the
+	/// shape a keyless spine's own `commit_txn` writes — the bool is whether
+	/// there is a key, not which build wrote the row.
 	#[test]
-	fn an_entry_written_before_the_envelope_still_opens() {
-		// The shape C0's `commit_txn` wrote: the op's tag and fields flattened
-		// beside the entry's own, and no `proof` key at all.
+	fn a_proofless_entry_opens() {
+		// A keyless spine's row: the op's tag and fields flattened beside the
+		// entry's own, and no `proof` key at all.
 		let json = r#"{"seq":7,"time":1,"actor":"anna","op":"put","id":1,"text":"a"}"#;
 		let entry: OpEntry<ToyOp> = serde_json::from_str(json).unwrap();
 		assert_eq!(entry.seq, 7);
-		assert!(entry.proof.is_none(), "an old entry opens with no proof");
+		assert!(entry.proof.is_none(), "the keyless writer wrote no proof");
 	}
 
 	/// The author's next counter is one past their run, and one author's

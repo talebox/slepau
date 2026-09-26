@@ -277,28 +277,24 @@ pub fn open_conversation(
 /// view is read. A pre-`family.md` `.json` beside it is not a fallback —
 /// those savefiles are deleted, not read.
 ///
-/// **A line from before authors** (`docs/tavla.md` §0, `ConversationNode`):
-/// the file says nothing about who spoke. A person's line reads as the
-/// conversation's owner — this very copy's member, which is who a pre-room
-/// file belongs to — and an answer reads as the box, which
-/// [`super::view::speaker_name`] names without an author to compare to.
+/// **A person's line carries their name** (`docs/tavla.md` §0,
+/// `ConversationNode`): the doors sign the asker's message and the fold puts
+/// every fact's author on its node, so a user line nobody signed is not this
+/// shape — `from_markdown` refuses the file rather than guessing an owner for
+/// somebody's words. The box's own words may stay unsigned: a box with no log
+/// has no name to sign them with, and the role already makes an answer the
+/// box's ([`super::view::speaker_name`]).
 pub fn load_conversation(user: &str, id: &str) -> std::io::Result<ConversationTree> {
 	let conv_dir = user_dir(user);
 	let md_path = conv_dir.join(format!("{}.md", id));
 
 	let md_content = fs::read_to_string(&md_path)?;
-	let mut tree = from_markdown(&md_content).ok_or_else(|| {
+	from_markdown(&md_content).ok_or_else(|| {
 		std::io::Error::new(
 			std::io::ErrorKind::InvalidData,
 			"Conversation file doesn't parse",
 		)
-	})?;
-	for node in &mut tree.nodes {
-		if node.author.is_empty() && node.message.role == crate::types::Role::User {
-			node.author = user.to_string();
-		}
-	}
-	Ok(tree)
+	})
 }
 
 /// Generate the "from" string from IP and user agent.

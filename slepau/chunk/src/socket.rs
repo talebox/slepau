@@ -1597,8 +1597,7 @@ mod tests {
 	fn a_node_that_doesnt_seal_promises_nothing() {
 		let (db, ctx, _rx) = test_setup();
 		// No seal loop in this process, so the resource answers `null` and
-		// an outcome carries no sequence — which is exactly the pre-pool
-		// behavior: the client's entry clears at ack
+		// an outcome carries no sequence: the client's entry clears at ack
 		let r = dispatch(msg("sealed"), &ctx, &db, &user("john"), test_ip())
 			.unwrap()
 			.unwrap();

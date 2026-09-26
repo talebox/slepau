@@ -866,7 +866,8 @@ async fn stop_frees_a_turn_that_wont_finish() {
 	// with nothing behind it: whatever drove it is gone.
 	let id = fresh_id(0x5709_0001);
 	let mut tree = conversation::ConversationTree::new(id.clone(), Default::default());
-	tree.add_node(None, Message::user("still there?"));
+	let node = tree.add_node(None, Message::user("still there?"));
+	tree.nodes[node].author = USER.to_string();
 	conversation::save_conversation(None, USER, &mut tree).unwrap();
 	let turn = app
 		.turns

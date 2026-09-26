@@ -60,8 +60,7 @@ export interface TaleboxBridge {
 	on_pending(cb: (v: PendingState) => void): () => void
 	/**
 	 * What build this shell is, and for which machine (a Rust triple).
-	 * Optional: an older shell doesn't carry it, and the update strip
-	 * simply stays quiet without it.
+	 * Optional: a host that doesn't carry it leaves the update strip quiet.
 	 */
 	app_info?(): Promise<{ version: string; target: string }>
 	/** The family the shell is in, or a fresh install's empty answer. */
@@ -88,7 +87,7 @@ const bridge: TaleboxBridge | undefined = globalThis?.["__talebox__"]
 export const in_app = !!bridge
 
 /**
- * Trust the shape, not the sender: a partial or older bridge must not turn
+ * Trust the shape, not the sender: a partial bridge must not turn
  * the widget into a liar, so anything unrecognized reads as "nothing pending".
  */
 export const normalize_pending = (v): PendingState => {
@@ -154,8 +153,8 @@ const bridge_fetch = bridge?.fetch?.bind(bridge)
 export { bridge_fetch as fetch }
 
 /**
- * The build this shell is (`{version, target}`), or `undefined` in a
- * browser / under an older shell. The home island's update strip is the
+ * The build this shell is (`{version, target}`), or `undefined` where no
+ * shell is hosting us. The home island's update strip is the
  * consumer: it compares `version` against the node's `/release/latest`.
  */
 export const app_info = (): Promise<
@@ -166,7 +165,7 @@ export const app_info = (): Promise<
 		: Promise.resolve(undefined)
 
 /**
- * The family the shell is in, or `undefined` in a browser / older shell.
+ * The family the shell is in, or `undefined` where no shell is hosting us.
  * One read per caller at boot is enough: a switch is a full page load (the
  * identity card lands on `/app`), so nothing here has to stay live.
  */
@@ -175,8 +174,8 @@ export const family_info = (): Promise<FamilyInfo | undefined> =>
 
 /**
  * Every family this install holds, display order, the running one marked.
- * Empty in a browser and under a shell older than families — which is what
- * keeps the identity card's switcher away where it means nothing.
+ * Empty where no shell is hosting us — which is what keeps the identity
+ * card's switcher away where it means nothing.
  */
 export const families = (): Promise<FamilyEntry[]> =>
 	bridge?.families ? bridge.families().catch(() => []) : Promise.resolve([])

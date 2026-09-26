@@ -14,8 +14,6 @@
  */
 
 const KEY = "tavla:cache"
-/** Keys from before the box owned the conversations — cleared once. */
-const LEGACY_KEYS = ["tavla:conversations", "tavla:settings"]
 
 /** How many transcripts to keep. */
 export const TRANSCRIPT_CAP = 30
@@ -29,12 +27,18 @@ export const empty_cache = () => ({
 
 export function load_cache() {
 	try {
-		for (const k of LEGACY_KEYS) localStorage.removeItem(k)
 		const raw = localStorage.getItem(KEY)
 		if (!raw) return empty_cache()
 		const c = JSON.parse(raw)
-		if (c && typeof c === "object") delete c.local
-		return { ...empty_cache(), ...(c && typeof c === "object" ? c : {}) }
+		if (!c || typeof c !== "object") return empty_cache()
+		// Today's four fields, and nothing beside them: a blob holding anything
+		// else was not written by this cache, so nothing here reads it.
+		return {
+			conversations: c.conversations ?? [],
+			transcripts: c.transcripts ?? {},
+			user: c.user ?? null,
+			current_id: c.current_id ?? null,
+		}
 	} catch {
 		return empty_cache()
 	}

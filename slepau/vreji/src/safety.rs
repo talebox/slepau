@@ -966,7 +966,7 @@ mod tests {
 			t.add_record(
 				"chunk_conflict",
 				time(at),
-				record(0u32).add("nina").add(42u64),
+				record("1.2.3.4").add("nina").add(42u64),
 			)
 			.unwrap();
 		}
@@ -1024,9 +1024,10 @@ mod tests {
 
 	/// K-health green: every file at policy, *and* a household to spare.
 	///
-	/// Written under the pre-rename name (`fed_khealth`, no underscore, until
-	/// 2026-08) on purpose: the readers union both names, and this is the pin
-	/// that keeps them doing it.
+	/// The pre-rename `fed_khealth` spelling (no underscore, until 2026-08) is
+	/// **not** read (the compatibility rule, `docs/timeline.md`): the row
+	/// under today's name is the one that answers, and the retired spelling
+	/// earns nothing — the pin that keeps the alias dead.
 	#[test]
 	fn k_health_is_green_with_a_household_to_spare() {
 		let dir = test_db();
@@ -1034,13 +1035,21 @@ mod tests {
 			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
 			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
 			// checked, below policy, worst copies, wanted, households
-			("fed_khealth", NOW - 60, [900, 0, 2, 2, 3]),
+			("fed_k_health", NOW - 60, [900, 0, 2, 2, 3]),
 		]);
 
 		let s = read_at(&dir);
 		assert_eq!(s.state, State::Green, "{:?}", s.reasons);
 		let k = s.k_health.unwrap();
 		assert_eq!((k.wanted, k.worst_copies, k.households), (2, 2, 3));
+
+		// The retired spelling is a different key and says nothing.
+		let old = test_db();
+		write(&old, &[("fed_khealth", NOW - 60, [900, 0, 2, 2, 3])]);
+		assert!(
+			read_at(&old).k_health.is_none(),
+			"the pre-rename spelling is not read"
+		);
 	}
 
 	/// **Pinned.** Two households on `copies: 2` is amber, and stays amber.

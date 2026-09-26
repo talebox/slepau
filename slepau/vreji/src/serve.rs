@@ -52,11 +52,9 @@ pub fn retention() -> Sweep { Sweep::vreji(keeping(knobs::secs(LOG_KEEP))) }
 /// worth getting right is pinned by a test rather than by a running box.
 ///
 /// **The knob is seconds; the old spelling was days.** `LOG_RETENTION_DAYS`
-/// lives on only as this knob's installer alias, so a box that says `90`
-/// there now means ninety *seconds* — which the sweep floors at a day
-/// ([`Policy::Window`]) rather than hiding the whole log between two
-/// compactions. Nothing in `config/` ships that spelling set; a box that
-/// does wants `storage.log_keep` in seconds instead.
+/// is not read (the compatibility rule, `docs/timeline.md`): a box that
+/// still sets it keeps everything, which is this knob's own default and the
+/// safe direction to fail in.
 fn keeping(secs: u64) -> Policy {
 	match secs {
 		0 => Policy::Keep,
@@ -220,19 +218,10 @@ mod tests {
 		assert_eq!(keeping(SECS_IN_DAY), window(86_400), "a day");
 	}
 
-	/// The installer's old spelling is an alias now, and it is read as
-	/// **seconds**: a box that ships `LOG_RETENTION_DAYS=90` means a minute
-	/// and a half by it, not three months. Nothing in `config/` sets it —
-	/// this pins what a box that did would get, so the day it bites nobody
-	/// has to guess. A window that short is floored at a day by the sweep
-	/// (`Policy::Window`), which is the only thing between the alias and a
-	/// very bad afternoon.
+	/// **The old spelling counted days and is not read**: a box that still
+	/// sets it keeps everything — this knob's own default, and the safe
+	/// direction to fail in.
 	#[test]
-	/// **The old spelling counted days and this counts seconds**, so it is
-	/// deliberately not an alias: reading it would turn an installer's
-	/// "keep ninety days" into "keep ninety seconds" and eat the log. A box
-	/// that still sets it keeps everything — this knob's own default, and
-	/// the safe direction to fail in.
 	fn the_old_days_spelling_is_not_read_as_seconds() {
 		let (value, origin) = knobs::resolve_from(LOG_KEEP, &BTreeMap::new(), |asked| {
 			(asked == "LOG_RETENTION_DAYS").then(|| "90".to_string())

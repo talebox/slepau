@@ -117,10 +117,10 @@ fn reload(cache: &mut Cache, now: u64, force: bool) {
 	cache.stamp = stamp;
 
 	match fs::read(path) {
-		// Either shape the file has ever had; the counter is the writers'
-		// business, a reader wants the table.
-		Ok(bytes) => match Revoked::parse(&bytes, 0) {
-			Ok((revoked, _)) => {
+		// Today's shape — a counter and a table. The counter is the
+		// writers' business, a reader wants the table.
+		Ok(bytes) => match serde_json::from_slice::<Revoked>(&bytes) {
+			Ok(revoked) => {
 				cache.table = revoked.table.into_iter().collect();
 				cache.loaded = true;
 			},

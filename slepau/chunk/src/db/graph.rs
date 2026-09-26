@@ -52,7 +52,7 @@
 //! links to the parents it names; the names already waiting on it resolve
 //! one by one, and one that would close a loop stays dangling — the newer
 //! block wins, and the caller says so. Data that already holds a loop —
-//! two boxes merging, a savefile from before the walk — boots anyway:
+//! two boxes merging, an imported checkpoint — boots anyway:
 //! [`Graph::build`] keeps every note's words verbatim and cuts one link
 //! per loop so the graph is a forest again. A dangling name resolves the
 //! moment the loop it would close is gone: when the other side's parents
@@ -107,8 +107,8 @@ impl Graph {
 
 	/// Boot: every record in, every name that has a note behind it
 	/// resolved, every loop cut — the cuts handed back for the caller to
-	/// say so. Never refuses, never panics: the savefile is whatever it
-	/// is, and the box has to come up from it.
+	/// say so. Never refuses, never panics: the rows are whatever they
+	/// are, and the box has to come up from them.
 	pub(super) fn build(records: Vec<Chunk>) -> (Self, Vec<Cut>) {
 		let mut graph = Self::default();
 		for record in records {

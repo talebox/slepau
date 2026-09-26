@@ -44,11 +44,6 @@ use crate::db::B3;
 /// word of the prompts or the thumb size must bump this.
 pub const LOOK_VERSION: &str = "lanli-look-v2";
 
-/// The versions whose cached looks still stand while the current one
-/// re-looks — newest first: a caption a person already saw stays until
-/// the fresh one lands.
-pub const PREVIOUS_VERSIONS: &[&str] = &["lanli-look-v1"];
-
 /// The thumb's longest side, pixels — what the model sees. Part of the
 /// contract [`LOOK_VERSION`] versions.
 pub const THUMB_MAX: u32 = 800;
@@ -150,11 +145,10 @@ pub fn reads(kind: &str) -> bool { matches!(kind, "audio" | "text") }
 /// picture look's for a picture.
 ///
 /// **A read is versioned apart from a look** ([`READ_VERSION`]), and
-/// [`reads`] is where the line falls. Before that line existed a text's
-/// head was keyed under [`LOOK_VERSION`], which meant a reworded picture
-/// prompt re-read every text in the house and a reworded read re-looked
-/// at every photo — one contract standing for two, each paying the
-/// other's bumps (C5).
+/// [`reads`] is where the line falls. One contract standing for two meant
+/// a reworded picture prompt re-read every text in the house and a
+/// reworded read re-looked at every photo — each paying the other's
+/// bumps (C5).
 ///
 /// **And a read is keyed apart from the other read.** The head of a
 /// document and a track's transcript are different questions, and the
@@ -163,45 +157,13 @@ pub fn reads(kind: &str) -> bool { matches!(kind, "audio" | "text") }
 /// rename or when a probe arrives, and two boxes can classify one hash
 /// differently while the rows are shared. Keyed together, the first
 /// answer stood for the other question, forever, and only a version bump
-/// could take it back. The old kind-blind spelling stays standing below.
-///
-/// The move is a re-key, so the old keys stay standing:
-/// [`standing_keys_of`] answers a read under every version of the
-/// picture look's contract too, which is where the heads cached before
-/// this actually sit. Nothing a person can see goes dark — the read
-/// simply comes back the next time the queue reaches it.
+/// could take it back. Keys written under either older spelling are not
+/// read: the queue reads the content again under this one.
 pub fn key_of(kind: &str, b3: &B3) -> B3 {
 	if reads(kind) {
 		input_hash_versioned(&format!("{READ_VERSION}/{kind}"), b3)
 	} else {
 		input_hash(b3)
-	}
-}
-
-/// The keys a cached look or read may still be standing under, by kind —
-/// newest first, the order [`smuni::judgment::standing`] reads them in.
-///
-/// Three answers, and each is a different history:
-///
-/// - **a text's head** was keyed under the *picture look's* contract
-///   until [`key_of`] routed it to [`READ_VERSION`], so every version
-///   that contract has ever had is a place a head may still be cached —
-///   the current one first, then [`PREVIOUS_VERSIONS`];
-/// - **a read of either kind** may also be cached under the kind-blind
-///   [`READ_VERSION`] spelling this fix replaced — the same key for both
-///   kinds, which is what made the flip a wrong answer;
-/// - **a track's words** were minted at [`READ_VERSION`] and have never
-///   been anywhere else, so the kind-blind row is all there is;
-/// - **a picture** stands where it always did ([`standing_hashes`]).
-pub fn standing_keys_of(kind: &str, b3: &B3) -> Vec<B3> {
-	match kind {
-		"text" => {
-			let mut older = vec![input_hash_versioned(READ_VERSION, b3), input_hash(b3)];
-			older.extend(standing_hashes(b3));
-			older
-		},
-		"audio" => vec![input_hash_versioned(READ_VERSION, b3)],
-		_ => standing_hashes(b3),
 	}
 }
 
@@ -263,15 +225,6 @@ pub fn input_hash(b3: &B3) -> B3 { input_hash_versioned(LOOK_VERSION, b3) }
 /// [`input_hash`] with the version explicit.
 pub fn input_hash_versioned(version: &str, b3: &B3) -> B3 {
 	B3::of_key(smuni::judgment::key(version, &b3.hex()))
-}
-
-/// The keys an old look may still stand under — [`PREVIOUS_VERSIONS`],
-/// newest first.
-pub fn standing_hashes(b3: &B3) -> Vec<B3> {
-	PREVIOUS_VERSIONS
-		.iter()
-		.map(|v| input_hash_versioned(v, b3))
-		.collect()
 }
 
 /// The request body — OpenAI-compatible, non-streaming, temperature 0, the
@@ -600,23 +553,59 @@ mod tests {
 			key_of("audio", &b3),
 			"…which is the whole point of keeping them apart"
 		);
-		// …and the reads cached before the kind was in the key still stand.
-		// The old spelling is a read's own, and either kind may have written
-		// it, so both kinds read it; a fresh read replaces it under the new
-		// key the first time the queue reaches the content.
-		for kind in ["text", "audio"] {
-			assert!(
-				standing_keys_of(kind, &b3).contains(&input_hash_versioned(READ_VERSION, &b3)),
-				"{kind}'s pre-fix read still stands"
-			);
-		}
-		// …and the read's version is not one of the look's standing ones,
-		// so neither contract can ever borrow the other's answer
-		assert!(!PREVIOUS_VERSIONS.contains(&READ_VERSION));
-		assert!(!PREVIOUS_VERSIONS.contains(&LOOK_VERSION));
-		assert!(
-			!standing_hashes(&b3).contains(&key_of("audio", &b3)),
+		// …and a read is not one of the look's keys, so neither contract
+		// can ever borrow the other's answer
+		assert_ne!(
+			key_of("audio", &b3),
+			input_hash(&b3),
 			"a look never stands on a read"
+		);
+	}
+
+	/// **An older spelling is not read.** A look cached under a previous
+	/// picture contract, or a read cached under the kind-blind key this
+	/// fix replaced, is simply not there: [`crate::db::DB::look_of`] reads
+	/// only the current [`key_of`], and the queue looks the content again.
+	#[test]
+	fn a_look_under_an_older_spelling_is_not_read() {
+		use std::collections::BTreeMap;
+
+		use crate::db::{DB, Facts};
+		let b3 = b3("ab");
+		let mut db = DB::default();
+		db.replace_facts(
+			[(b3, Facts {
+				kind: "image".into(),
+				name: "a.jpg".into(),
+				media: "id_a".into(),
+				owners: ["anna".to_string()].into(),
+				..Default::default()
+			})]
+			.into_iter()
+			.collect::<BTreeMap<_, _>>(),
+		);
+		let look = parse_reply(GOOD).unwrap();
+		db.remember(
+			input_hash_versioned("lanli-look-v1", &b3),
+			judgment_of("small", &look, 1, 1),
+		);
+		assert_eq!(
+			db.look_of("image", &b3),
+			None,
+			"the previous contract's key is not read"
+		);
+		db.remember(
+			input_hash_versioned(READ_VERSION, &b3),
+			judgment_of("small", &look, 1, 1),
+		);
+		assert_eq!(
+			db.look_of("text", &b3),
+			None,
+			"the kind-blind read key is not read"
+		);
+		assert!(
+			db.look_candidates().contains(&b3),
+			"so the queue reaches the content again"
 		);
 	}
 

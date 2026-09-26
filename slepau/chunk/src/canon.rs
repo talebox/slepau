@@ -50,9 +50,9 @@ use crate::db::spine::ChunkSchema;
 /// The bytes are what the seal lane wrote: a spine-seal envelope —
 /// `{"spine_seal":1, "data": <DBData>, "ops": […]}`, checkpoint plus
 /// ops-since, folded here by the same [`DBData::apply`] the boot ladder
-/// replays through. A head with no `spine_seal` is the pre-`family.md`
-/// plain-Data spelling, and [`common::spine::seal::from_pool_head`] refuses
-/// it — so it reads as `None` here, never as an empty world.
+/// replays through. A head with no `spine_seal` is not this build's
+/// envelope, and [`common::spine::seal::from_pool_head`] refuses it — so it
+/// reads as `None` here, never as an empty world.
 ///
 /// [`DBData`] and not [`crate::db::DB`] on purpose: this wants the *stored*
 /// shape, and building the live one would link every parent and child of
@@ -279,12 +279,12 @@ mod tests {
 	fn a_snapshot_that_wont_parse_reads_as_unknown() {
 		assert!(read(b"not json at all").is_none());
 		assert!(read(&[]).is_none());
-		// A head with no `spine_seal` — the pre-`family.md` plain-`DBData`
-		// spelling — is refused by name (`HeadError::Parse`, C0.4), and canon
+		// A head with no `spine_seal` — a plain `DBData` with no envelope —
+		// is refused by name (`HeadError::Parse`, C0.4), and canon
 		// degrades to "I don't know" rather than reading it as an empty world.
 		assert!(
 			read(br#"{"chunks":[]}"#).is_none(),
-			"a pre-`family.md` plain head is a refusal, not an empty DB"
+			"a plain head is a refusal, not an empty DB"
 		);
 		// An empty *envelope* is a different fact and a true one: it parses,
 		// and it holds nothing.

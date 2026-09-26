@@ -5,8 +5,8 @@
 > is sealed into the pool, and a read materializes it or answers a one-hop 307 (`docs/family_services.md` §kurji).** The
 > design answers the question `docs/lanli.md`'s shelf design had no good answer to: *who decides the shape a person's library
 > renders in?* **Annotation over placement, fully committed.** The slepau it names is `media`, renamed for what it evolved
-> into (seam 5); the old spelling survives only as the read-side alias (`DATASET_ALIASES`) and a name's `<node>/<service>`
-> tail. Parents: `docs/anchor.md`, `docs/lanli.md` (meaning), `docs/dacru.md` (the mount).
+> into (seam 5); the old spelling is not read at all — a dataset name is its service's bare name (`docs/timeline.md`, the
+> compatibility rule, 2026-09-26). Parents: `docs/anchor.md`, `docs/lanli.md` (meaning), `docs/dacru.md` (the mount).
 
 **Three refusals, one per dead design.** *A bespoke taxonomy* — lanli derives
 the folder structure and renders it as the mount root — dies of the rug-pull,
@@ -595,8 +595,9 @@ librarian still never asks, never moves, never notifies; now it also never
   `DELETE /profile/{id}` (`lanli/src/profile.rs`, `ProfileNote`).
   `judge::canonical_input` carries a `profile:` line per distinct thing an
   owner has said, newest first, capped like `told:` — evidence, never an
-  instruction (`judge::SYSTEM_PROMPT`). `JUDGE_VERSION` is v6;
-  `judge::PREVIOUS_VERSIONS` holds **v5–v2 standing**.
+  instruction (`judge::SYSTEM_PROMPT`). `JUDGE_VERSION` is v6, and nothing
+  older stands: a bumped contract's answer is re-asked, never borrowed (the
+  compat sweep of 2026-09-26).
 - **A small vocabulary door rode along**: `GET /vocabulary`
   (`resolve.rs::vocabulary`) answers every label/person/event name with a real
   count, scoped to the asker, from the index and `told` alone — one `{filter:
@@ -692,13 +693,13 @@ Gates: `pass::tests::a_look_waits_for_a_young_mtime_to_settle`,
    later, under the clean-install rule (2026-09-11):** D4 named the pool
    dataset outright (`POOL_DATASET`), so `KURJI_DB_PATH` reads
    `node/kurji.db.json` and the pool dataset is `kurji`.
-   `slepau/talebox/tests/it/config_audit.rs` pins the dataset, and
-   `common::conf::DATASET_ALIASES` still reads the retired spelling.
+   `slepau/talebox/tests/it/config_audit.rs` pins the dataset, and the
+   retired `media` spelling is not read.
 6. **Profiles.** Rhythm evidence (`lanli/src/rhythm.rs`) + the device profile
    placard (`GET /devices`); the person profile (`POST`/`GET`/`DELETE
    /profile`) briefing every judgment and read by tavla; the vocabulary door
-   (`GET /vocabulary`) carried along. `JUDGE_VERSION` v6
-   (`judge::PREVIOUS_VERSIONS` holds v5–v2 standing). Gate:
+   (`GET /vocabulary`) carried along. `JUDGE_VERSION` v6 (an older answer is
+   re-asked, never borrowed; the compat sweep of 2026-09-26). Gate:
    `profile::tests::the_device_profile_names_the_machine_with_tax_stuff_scoped_to_its_owner`
    — a machine's judgment mentioning tax paperwork answers for its owner and
    nobody else; tavla's own reading of the door is agent D2's seam.

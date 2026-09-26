@@ -118,9 +118,10 @@ fn capped_range(value: &str) -> Option<String> {
 /// Is this the node's to answer, rather than the bundle's?
 ///
 /// `/<svc>` and `/<svc>/…` for every service in the table are the node's —
-/// including the old member-door urls (`/chunk/app…`), which the node
-/// answers with a `302` to `/app/<svc>…` now that the member UI is a shell
-/// island. `Shell::open` builds the client with `redirect::Policy::none()`
+/// including the member-app urls (`/chunk/app…`), which the node answers
+/// with a `302` to `/app/<svc>…`: the member UI is a shell island, so the
+/// bundle holds no such page. `Shell::open` builds the client with
+/// `redirect::Policy::none()`
 /// (see `core.rs`), so that redirect comes back to us raw — and because a
 /// custom scheme handler's answer is delivered, never followed, [`from_node`]
 /// resolves the hop into the bundle itself (see [`bundle_redirect`]).
@@ -394,9 +395,9 @@ mod tests {
 	}
 
 	#[test]
-	fn the_old_member_doors_go_home_via_the_node() {
+	fn the_member_app_doors_go_home_via_the_node() {
 		// The member UI is a shell island: `/<svc>/app…` is the node's, which
-		// answers 302 to `/app/<svc>…` — the bundle stopped carrying these
+		// answers 302 to `/app/<svc>…` — the bundle holds no such page
 		// (`app_dist`), so claiming them here would land on the wrong screen
 		for svc in routing::APP {
 			assert!(

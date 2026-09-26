@@ -1100,19 +1100,20 @@ mod tests {
 		assert_eq!(res.status(), StatusCode::OK);
 	}
 
-	/// **A row written before the door existed can't brick the box.**
+	/// **A claim that wouldn't read back can't brick the box.**
 	///
-	/// `DBAuth::mod_settings` now refuses a claim that wouldn't read back,
-	/// but a DB written before it did — or a peer's — can still hold one,
-	/// and the token is the wrong place to carry it: every member's next
-	/// login would die in every slepau's middleware, the admin's included,
-	/// and nobody could reach the settings to fix it. So mint keeps it out
-	/// of the token, loudly, and the login goes through.
+	/// The door refuses a claim that wouldn't read back
+	/// (`DBAuth::mod_knobs`), but one can still land in a record past it —
+	/// a peer's fact, a hand-edited row — and the token is the wrong place
+	/// to carry it: every member's next login would die in every slepau's
+	/// middleware, the admin's included, and nobody could reach the
+	/// settings to fix it. So mint keeps it out of the token, loudly, and
+	/// the login goes through.
 	#[tokio::test]
-	async fn a_legacy_claim_that_wouldnt_read_back_stays_out_of_the_token() {
+	async fn a_claim_that_wouldnt_read_back_stays_out_of_the_token() {
 		let _unrevoked = crate::test_env::unrevoked_guard();
 		let db = household();
-		// Straight into the record, past the door — what an older box wrote.
+		// Straight into the record, past the door.
 		db.wlock()
 			.claims
 			.insert("media_limit".into(), json!("10gb"));

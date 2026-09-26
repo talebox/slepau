@@ -12,11 +12,10 @@
 //! names someone.
 //!
 //! So there is no single-use race to lose: two boxes may each redeem the
-//! same secret offline, and the fold agrees on the one it named. What the
-//! old burn bought, the claim bounds differently — the claim fixes *who* the
-//! link names, the expiry bounds how long it is worth anything, and the
-//! admin's withdrawal (a tombstone, [`Op::InviteDel`]) ends it early — and
-//! after a decline the link is spent for everyone.
+//! same secret offline, and the fold agrees on the one it named. The claim
+//! fixes *who* the link names, the expiry bounds how long it is worth
+//! anything, and the admin's withdrawal (a tombstone, [`Op::InviteDel`])
+//! ends it early — and after a decline the link is spent for everyone.
 //!
 //! ## One mechanism, two things it enrolls
 //!
@@ -158,8 +157,8 @@ pub struct Invite {
 	/// Claims — `caps` and `tools` included — the redeemed user starts with.
 	#[serde(default)]
 	pub claims: BTreeMap<String, Value>,
-	/// What a box invite offers. Skipped when it is the default, so a
-	/// member invite still serializes to exactly the bytes it always did.
+	/// What a box invite offers. Skipped when it is the default: a member
+	/// invite carries no offer.
 	#[serde(default, skip_serializing_if = "NodeGrant::is_default")]
 	pub node: NodeGrant,
 	/// Admin that minted it, for the audit trail.
@@ -168,8 +167,8 @@ pub struct Invite {
 	pub expires: u64,
 	/// The redemption this link named, once one has (W6). `None` is an
 	/// outstanding link; `Some` is a pending user — or a closed one.
-	/// Defaulted + skipped so a savefile or fact from before W6 reads, and a
-	/// never-claimed link still serializes to the bytes it always did.
+	/// Skipped when `None`, defaulted on the way in: a never-claimed link
+	/// serializes without the key and reads back unclaimed.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub claim: Option<Claim>,
 }

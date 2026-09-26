@@ -390,7 +390,7 @@ def drill_legs [
 	# Key first, like the app and every lane (F7): the root key names the
 	# family, the lane's signed record is the road (handed over the same
 	# `TALEBOX_RECORD` spelling the e2e suites use), and the session lands
-	# under `families/<hex root>/token` — not the legacy `<data>/token`.
+	# under `families/<hex root>/token` — not the no-family `<data>/token`.
 	with-env {TALEBOX_RECORD: $record} {
 		drill_dacru $dacru $data [login $DRILL_USER --family $root] --stdin $DRILL_PASS | ignore
 	}

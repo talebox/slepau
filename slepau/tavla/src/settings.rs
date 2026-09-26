@@ -106,7 +106,8 @@ mod tests {
 		let back: UserSettings =
 			serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
 		assert_eq!(back, s);
-		// A file from before any setting existed is the defaults.
+		// An empty object — what a default user's own save writes — is the
+		// defaults.
 		let empty: UserSettings = serde_json::from_str("{}").unwrap();
 		assert_eq!(empty, UserSettings::default());
 	}

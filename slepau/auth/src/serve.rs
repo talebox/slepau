@@ -120,8 +120,9 @@ pub fn router(state: AppState) -> Router {
 				// A departed name, handed to its next holder: identity, and
 				// identity is the box's, not the roster's.
 				.route("/users/{id}/reclaim", post(ends::admin::post_reclaim))
-				// The box settings — what the old site's max_age/claims became.
-				// Both halves are household-wide defaults (Decision 5).
+				// The box settings — `signin.lasts` and the household's
+				// default claims. Both halves are household-wide defaults
+				// (Decision 5).
 				.route(
 					"/settings",
 					get(ends::admin::get_settings).put(ends::admin::put_settings),
@@ -278,10 +279,9 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 
 	// **The box's own choices** (docs/auth_super.md, §9), in the one order
 	// they can be done in: bring them back from the pool if this box was
-	// restored and the disk has none, carry an upgrading box's `max_age` and
-	// household claims out of the spine's config rows into the one store,
-	// settle the folded family registers the spine already holds into the
-	// file, then read auth's own two into the fields the mint path uses.
+	// restored and the disk has none, settle the folded family registers the
+	// spine already holds into the file, then read auth's own two into the
+	// fields the mint path uses.
 	//
 	// Before anything serves, because every other service on this box is
 	// already reading `knobs.json` off the disk — and because a login that
@@ -290,7 +290,6 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	crate::knobs::materialize(common::init::pool(), &node);
 	{
 		let mut db = db.wlock();
-		db.lift_settings();
 		crate::knobs::publish(&db, &node);
 		db.read_settings();
 	}

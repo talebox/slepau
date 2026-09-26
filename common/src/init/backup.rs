@@ -260,7 +260,7 @@ pub async fn backup_service<T: Serialize>(
 /// next boot starts from a fresh base.
 pub async fn spine_backup_service<S: crate::spine::Fold>(
 	conf: &'static Conf,
-	cache: LockedAtomic<Cache>,
+	_cache: LockedAtomic<Cache>,
 	spine: std::sync::Arc<crate::spine::Spine<S>>,
 	mut shutdown_rx: watch::Receiver<()>,
 ) where
@@ -275,12 +275,10 @@ pub async fn spine_backup_service<S: crate::spine::Fold>(
 	// threaded through every `serve.rs` — to persist one `u64` — beside a
 	// store that was already keeping this service's durable bookkeeping
 	// three feet away. `Cache` stays for the savefile services, which have
-	// no spine to put it in.
-	//
-	// `cache` is now read exactly once, and only on a box that has one:
-	// see [`K_LAST_BACKUP`].
+	// no spine to put it in; the `_cache` a spine service still passes is
+	// not read (the compatibility rule).
 	let config = spine.clone();
-	let mut last_backup = backup_tick(&config, &cache);
+	let mut last_backup = backup_tick(&config);
 
 	let mut sealer = crate::spine::seal::Sealer::new(spine);
 	// See [`backup_service`]: the interval is a knob, asked every pass.
@@ -362,11 +360,10 @@ pub async fn spine_backup_service<S: crate::spine::Fold>(
 
 /// Where the 2-hourly tick keeps its mark, in the spine's config table.
 ///
-/// **The migration is one read.** A box coming off an older build has a real
-/// `last_backup` in its `cache.json` and no row yet, so the first pass seeds
-/// the row from the `Cache` it was handed and never looks at it again. Losing
-/// the value entirely would cost one extra 2-hourly seal on the first boot
-/// after an upgrade, which is why this is a read and not a ceremony.
+/// The row is the only place the tick lives. A `last_backup` in a
+/// `cache.json` beside it is **not read** (the compatibility rule,
+/// `docs/timeline.md`): a box that never wrote the row starts at zero and
+/// pays one extra 2-hourly seal.
 const K_LAST_BACKUP: &str = "last_backup";
 
 /// Writes the tick's mark, durably, on its own transaction.
@@ -379,18 +376,10 @@ fn note_backup<S: crate::spine::Schema>(spine: &crate::spine::Spine<S>, secs: u6
 	}
 }
 
-/// Where this box's tick stands: the row, or the `cache.json` it is
-/// upgrading from — seeded into the row on the way past, so the file is
-/// never read again.
-fn backup_tick<S: crate::spine::Schema>(
-	spine: &crate::spine::Spine<S>,
-	cache: &LockedAtomic<Cache>,
-) -> u64 {
-	spine.config_get(K_LAST_BACKUP).unwrap_or_else(|| {
-		let secs = cache.rlock().last_backup;
-		note_backup(spine, secs);
-		secs
-	})
+/// Where this box's tick stands: the spine's own row, or zero on a box
+/// that has never sealed.
+fn backup_tick<S: crate::spine::Schema>(spine: &crate::spine::Spine<S>) -> u64 {
+	spine.config_get(K_LAST_BACKUP).unwrap_or(0)
 }
 
 /// Where the last run left off, before anyone can ask.
@@ -952,7 +941,7 @@ fn report_gc(r: &GcResult) {
 
 #[cfg(test)]
 mod tests {
-	use std::sync::{Arc, RwLock};
+	use std::sync::Arc;
 
 	use super::*;
 	use crate::{
@@ -976,41 +965,35 @@ mod tests {
 		assert_eq!(scrub_every(), SECS_IN_DAY, "the pool is read back daily");
 	}
 
-	/// **The 2-hourly tick's mark moved to the spine** (docs/ram.md, D5),
-	/// and a box upgrading brings its old one along: the row is seeded from
-	/// `cache.json` exactly once, and after that the file says nothing.
-	///
-	/// The direction matters more than the value. A stale file that could
-	/// still pull the tick backwards would cost a box a seal it had already
-	/// done, every time it restarted.
+	/// **A `cache.json` tick is not read** (the compatibility rule). The mark
+	/// moved to the spine (docs/ram.md, D5); a file left beside the spine by
+	/// a savefile-era box says nothing — the box starts at zero and pays one
+	/// extra seal, and the row is the only place the tick lives.
 	#[test]
-	fn the_backup_tick_migrates_out_of_cache_json_once() {
+	fn a_cache_json_tick_is_not_read() {
 		let dir = tmp_dir("last_backup_row");
+		let cache_path = dir.join("cache.json").to_string_lossy().into_owned();
+		let conf = crate::conf::Conf::resolve_from("kurji", |name| {
+			(name == "CACHE_PATH").then(|| cache_path.clone())
+		});
 		let spine =
 			crate::spine::Spine::<crate::spine::toy::Toy>::open(&dir.join("toy.redb"))
 				.expect("a spine");
-		assert_eq!(spine.config_get::<u64>(K_LAST_BACKUP), None, "a fresh box");
 
-		let upgrading = Arc::new(RwLock::new(Cache {
+		Cache {
 			last_backup: 1_700_000_000,
-		}));
+		}
+		.save(&conf);
 		assert_eq!(
-			backup_tick(&spine, &upgrading),
-			1_700_000_000,
-			"the upgrade brings its tick along instead of sealing again at boot"
+			backup_tick(&spine),
+			0,
+			"the file's old tick is not the box's tick"
 		);
-		assert_eq!(
-			spine.config_get::<u64>(K_LAST_BACKUP),
-			Some(1_700_000_000),
-			"…and it is in the row now"
-		);
-
 		note_backup(&spine, 1_700_007_200);
-		let stale = Arc::new(RwLock::new(Cache { last_backup: 1 }));
 		assert_eq!(
-			backup_tick(&spine, &stale),
+			backup_tick(&spine),
 			1_700_007_200,
-			"the row is the truth; a file left behind can't pull the tick back"
+			"the row is the only place the tick lives"
 		);
 	}
 

@@ -30,12 +30,11 @@ use super::{
 #[serde(default)]
 pub struct DBData {
 	pub chunks: Vec<Chunk>,
-	/// Omitted while empty, so a db.json from before op ids existed
-	/// round-trips unchanged
+	/// Omitted while empty: a box with no ring writes none
 	#[serde(skip_serializing_if = "OpRing::is_empty")]
 	pub ops: OpRing,
 	/// The steps back each note keeps (`super::history`). Omitted while
-	/// empty for the same reason.
+	/// empty, the same way.
 	#[serde(skip_serializing_if = "History::is_empty")]
 	pub history: History,
 }
@@ -152,7 +151,7 @@ impl DB {
 					owner: record.owner.clone(),
 					at,
 					op_id: common::socket::mint_op(),
-					base: Some(fnv1a(&record.value).to_string()),
+					base: fnv1a(&record.value).to_string(),
 				})
 				.collect();
 			let mut touched: Vec<ChunkId> = to_remove.iter().map(|record| record.id).collect();

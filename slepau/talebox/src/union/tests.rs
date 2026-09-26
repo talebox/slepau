@@ -311,8 +311,7 @@ impl Box_ {
 	}
 
 	/// The dataset name a service's writes live under in these fixtures: the
-	/// bare spelling the clean-install grammar allows, and `media` for kurji
-	/// ([`common::conf::DATASET_ALIASES`] is what joins those two).
+	/// bare name the clean-install grammar allows, so it is the service's own.
 	fn dataset(&self, dataset: &str) -> String { dataset.to_owned() }
 
 	/// A head signed with this box's own key — the very key the doc enrolls.
@@ -357,11 +356,11 @@ async fn pair(test: &str) -> (Box_, Box_) {
 		..Default::default()
 	});
 	// The entry-lane cells need a mailbox, and after the lane split a mailbox
-	// is what the record's `write` says: `vreji` and `media` are written here
+	// is what the record's `write` says: `vreji` and `kurji` are written here
 	// exactly as their own services would write them, so an entry cargo still
 	// takes `Intake::take` on the one writer. What those services do with
 	// their names is their own suites'.
-	for dataset in ["vreji", "media"] {
+	for dataset in ["vreji", "kurji"] {
 		doc.datasets.insert(dataset.into(), DatasetEntry {
 			write: Some(Write::Boxes(vec![north.name.clone()])),
 			..Default::default()
@@ -745,10 +744,10 @@ async fn a_cargo_over_the_ceiling_is_refused() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_refused_landing_leaves_the_write_on_the_carriers_disk() {
 	let (north, south) = pair("refused").await;
-	// The dataset is still spelled `media` and the service is `kurji` —
-	// [`common::conf::DATASET_ALIASES`] is what joins them, and this is the
-	// one cell that would notice if it stopped.
-	let dataset = north.dataset("media");
+	// The dataset's name is the service's (`kurji`), which is what
+	// [`crate::fed::service_of`] answers; the retired `media` spelling is not
+	// a channel (`common::conf::service_of_dataset`).
+	let dataset = north.dataset("kurji");
 	let _pen = pen("kurji", Pen::refusing("that resource has no pen here"));
 	let (_dir, journal) = staged("refused", &[("anna", "a")]);
 

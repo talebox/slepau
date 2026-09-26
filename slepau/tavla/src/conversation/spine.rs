@@ -1053,7 +1053,7 @@ fn stale_head(
 		return false;
 	}
 	// The log's own head, resolved: the register it holds, and the newest leaf
-	// it falls back to (a file from before heads existed).
+	// it falls back to when no head was recorded.
 	let held_head = held.and_then(|owned| {
 		owned
 			.tree

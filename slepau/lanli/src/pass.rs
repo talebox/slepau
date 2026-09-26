@@ -7,8 +7,8 @@
 //! - **every judgment cached by input hash** — a second pass (or a second
 //!   machine with the same groups) re-derives nothing; a live group is
 //!   re-asked by [`crate::judge::wants_rejudge`]'s rule, never by every
-//!   new file — and an old description still stands across a
-//!   [`judge::JUDGE_VERSION`] bump ([`judge::PREVIOUS_VERSIONS`]);
+//!   new file, and a [`judge::JUDGE_VERSION`] bump re-asks — an answer
+//!   under an older key is not read;
 //! - **budgeted** — [`PassEnv::look_budget`] looks and reads,
 //!   [`PassEnv::hear_budget`] listens, [`PassEnv::judge_budget`]
 //!   judgments per sweep, metered to vreji (`lanli_look`, `lanli_hear`,
@@ -761,9 +761,6 @@ pub async fn pass_once(
 		},
 	}
 
-	// What still stands on an older prompt's answer, after this pass
-	stats.standing = read_db(db).standing_count();
-
 	stats.ms = start.elapsed().as_millis() as u64;
 	stats.when = get_secs();
 	{
@@ -824,8 +821,8 @@ struct Candidate {
 	/// asked on.
 	listed: Vec<judge::Listed>,
 	key: B3,
-	/// Borrowed from an older prompt (the old directory answer, or a
-	/// judgment this group stood on before the rule re-asked).
+	/// The group already stood on a good answer when the rule re-asked
+	/// it — the queue's own tie-break, not a cache state.
 	standing: bool,
 	nudged: bool,
 	/// What the group looked like when it was queued — what the rule
@@ -867,14 +864,10 @@ async fn judge_pass(
 	stats: &mut PassStats,
 ) -> bool {
 	let now = get_secs();
-	let (mut queue, mut left, standing_writes) = {
+	let (mut queue, mut left) = {
 		let db = read_db(db);
 		let left = db.left_places();
 		let mut queue: Vec<Candidate> = Vec::new();
-		// Descriptions found only under an older `JUDGE_VERSION`'s key
-		// (`judge::standing_hashes`) — copied to the current key once the
-		// read lock is dropped, so the next check finds them directly.
-		let mut standing_writes: Vec<(B3, Judgment)> = Vec::new();
 		for g in db.groups().values() {
 			if g.members.is_empty() || left.beneath(&g.id) {
 				continue;
@@ -919,15 +912,15 @@ async fn judge_pass(
 					.answered()
 					.and_then(|key| db.judgment(&key))
 					.filter(|j| j.refused().is_none());
-				if standing.is_some() && !judge::wants_rejudge(then, &marks) {
+				if standing.is_some() && then.current() && !judge::wants_rejudge(then, &marks) {
 					stats.judge_hits += 1;
 					continue;
 				}
-				// A refusal on this group, still cooling off. It rides
-				// beside the standing key rather than in place of it (C3),
-				// so only the *asking* waits — the description a person can
-				// already see is untouched.
-				if judge::refusal_cooling(then, now, |k| db.judgment(k)) {
+				// A refusal on this group, still cooling off — and only one
+				// this build wrote. It rides beside the standing key rather
+				// than in place of it (C3), so only the *asking* waits —
+				// the description a person can already see is untouched.
+				if then.current() && judge::refusal_cooling(then, now, |k| db.judgment(k)) {
 					continue;
 				}
 			}
@@ -940,31 +933,24 @@ async fn judge_pass(
 				.and_then(|p| db.group_judgment(p));
 			let input = judge::canonical_input(&db, g, parent);
 			let key = judge::input_hash(&input);
-			match db.judgment_standing(&key, &judge::standing_hashes(&input)) {
-				Some((j, standing)) if j.refused().is_none() => {
+			match db.judgment(&key) {
+				Some(j) if j.refused().is_none() => {
 					// The same input, described before (another machine, a
-					// re-derive, or — standing — the same group under an
-					// older JUDGE_VERSION): borrow it, and remember what it
-					// covers. A version-standing hit is copied to the fresh
-					// key too, so the spending loop below finds it without
-					// walking the old versions again.
+					// re-derive): borrow it, and remember what it covers.
 					stats.judge_hits += 1;
-					if standing {
-						standing_writes.push((key, j.clone()));
-					}
 					queue.push(Candidate {
 						group: g.clone(),
 						input,
 						listed: judge::listed(&db, g),
 						key,
-						standing,
+						standing: false,
 						nudged,
 						marks,
 						churn,
 					});
 					continue;
 				},
-				Some((j, _)) if now.saturating_sub(j.when) < judgment::REFUSAL_TTL_SECS => {
+				Some(j) if now.saturating_sub(j.when) < judgment::REFUSAL_TTL_SECS => {
 					continue;
 				},
 				_ => {},
@@ -981,23 +967,17 @@ async fn judge_pass(
 				churn,
 			});
 		}
-		(queue, left, standing_writes)
+		(queue, left)
 	};
-	if !standing_writes.is_empty() {
-		let mut db = write_db(db);
-		for (key, j) in standing_writes {
-			db.remember(key, j);
-		}
-	}
 	// Two partitions — what a person is looking at, then everything else
 	// — and **depth decides inside each of them**, so a parent is always
 	// asked before its own children and a `system` cover can still spare
 	// the subtree beneath it (C7). Only then the doctrine's own
 	// tie-breaks: the quiet over the churny (`docs/kurji.md`, "churn
 	// queues last" — a busy directory goes to the back of the budget,
-	// never the front of it), what stands on an older answer (cheapest to
-	// lose, and the person sees continuity), then the biggest drops and
-	// directories, newest first.
+	// never the front of it), a pile that already has an answer (the
+	// person sees continuity while the fresh one lands), then the biggest
+	// drops and directories, newest first.
 	queue.sort_by(|a, b| {
 		b.nudged
 			.cmp(&a.nudged)
@@ -1032,6 +1012,7 @@ async fn judge_pass(
 		let standing = db
 			.judged()
 			.get(&c.group.id)
+			.filter(|then| then.current())
 			.and_then(|then| then.answered())
 			.filter(|key| db.judgment(key).is_some_and(|j| j.refused().is_none()));
 		let row = c
@@ -1050,8 +1031,8 @@ async fn judge_pass(
 			_ => {
 				if upstream_down || stats.judge_calls >= env.judge_budget {
 					// Budget spent (or the model away): the rest waits for
-					// the next sweep — cache hits still applied for free,
-					// old answers still standing. A nudge this pass couldn't
+					// the next sweep — cache hits still applied for free.
+					// A nudge this pass couldn't
 					// afford goes back on the queue rather than being dropped
 					// on the floor, which is what "stays nudged for the next"
 					// always claimed and never did (R13).
@@ -1235,7 +1216,7 @@ pub fn render_labels(
 						_ if !part.label.is_empty() => Some(part.label.clone()),
 						_ => None,
 					};
-					for b3 in judge::claimed(db, g, &part) {
+					for b3 in judge::claimed(g, &part) {
 						named.insert(b3);
 						// A part carries no confidence of its own — it is one
 						// clause of the judgment that named it, worth the same
@@ -3949,25 +3930,23 @@ mod tests {
 		std::fs::remove_dir_all(&dir).ok();
 	}
 
-	/// docs/lanli.md, seam 2: "an old description is borrowed, never
-	/// mixed" across a `JUDGE_VERSION` bump. A group whose canonical input
-	/// was already answered under the previous version — but that has no
-	/// `Judged` memory of its own yet (a fresh group, or one dedup found
-	/// the same input for on another machine) — stands on that answer via
-	/// `judge::standing_hashes` instead of spending a fresh call: a
-	/// re-describe of an unchanged group spends nothing, version bump or
-	/// not.
+	/// **An answer under an older version is not read.** A group whose
+	/// canonical input was answered under `lanli-judge-v2` — and has no
+	/// `Judged` memory of its own — is asked again like any other: the
+	/// version bump is a clean cut, not a borrow.
 	#[tokio::test]
-	async fn a_v2_answer_stands_for_an_unjudged_group_after_the_version_bump() {
-		let up = Arc::new(Upstream::default()); // no calls expected at all
+	async fn a_v2_answer_is_not_borrowed_after_the_version_bump() {
+		let up = Arc::new(Upstream {
+			chat_reply: RwLock::new(GOOD.into()),
+			..Default::default()
+		});
 		let base = fake_box(up.clone()).await;
 		let dir = scratch("v2_stands");
 		let mut env = env_at(&base, &dir);
 		env.chat = None;
 		let db = db_with(vec![("hosts/a/taxes", 4)]);
-		// Seed a v2-keyed answer for this exact group, as if it had been
-		// described before this migration — with no `Judged` entry, so the
-		// only path that can find it is the version-standing fallback.
+		// Seed a v2-keyed answer for this exact group — with no `Judged`
+		// entry, the only path that could find it was the version fallback.
 		let key_v2 = {
 			let db = db.rlock();
 			let g = db.groups().get("hosts/a/taxes").unwrap().clone();
@@ -3977,9 +3956,9 @@ mod tests {
 		db.wlock().remember(key_v2, Judgment {
 			model: "old".into(),
 			output: json!({
-				"what": "scans of tax letters", "shelf": "keep",
-				"label": "home/taxes", "confidence": 0.9,
-				"reason": "Scans of tax letters.",
+				"what": "an old description", "shelf": "keep",
+				"label": "old/standing", "confidence": 0.9,
+				"reason": "An old description.",
 			}),
 			tokens: 1,
 			when: 5,
@@ -3988,19 +3967,29 @@ mod tests {
 
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!(
-			p.judge_calls, 0,
-			"a re-describe of an unchanged group spends nothing: {p:?}"
+			p.judge_calls, 1,
+			"the old key does not answer; the group is asked: {p:?}"
 		);
 		assert_eq!(
 			up.chat_calls.load(Ordering::SeqCst),
-			0,
-			"the box was never asked"
+			1,
+			"the box was asked the current question"
 		);
+		{
+			let db = db.rlock();
+			let g = db.groups().get("hosts/a/taxes").unwrap();
+			let j = db.group_judgment(g).expect("the fresh answer stands");
+			assert_eq!(j.topic(), Some("home/taxes"), "the fresh answer, not v2's");
+		}
 		let facet = db.rlock().facet("anna", "label/home/taxes").unwrap();
 		assert_eq!(
 			facet["files"].as_array().unwrap().len(),
 			4,
-			"the v2 answer renders exactly as a fresh v3 one would: {facet}"
+			"and it renders: {facet}"
+		);
+		assert!(
+			db.rlock().facet("anna", "label/old/standing").is_err(),
+			"the v2 answer's label is not read"
 		);
 		std::fs::remove_dir_all(&dir).ok();
 	}
@@ -4197,13 +4186,18 @@ mod tests {
 	}
 
 	/// The other half of the v6 shape change: a judgment cached under
-	/// `lanli-judge-v5` — parts with names only — still stands after the
-	/// bump (no re-ask), and its names resolve the old way, widened to
-	/// every member wearing one. The fallback exists for exactly these
-	/// rows; a v6 row never uses it.
+	/// `lanli-judge-v5` — parts with names only — is not read. The group is
+	/// asked again, and the fresh answer's own rows decide the claims; the
+	/// old names claim nothing.
 	#[tokio::test]
-	async fn a_v5_answer_with_name_only_parts_still_stands_after_the_bump() {
-		let up = Arc::new(Upstream::default()); // no calls at all
+	async fn a_v5_answer_with_name_only_parts_is_not_borrowed() {
+		let up = Arc::new(Upstream {
+			chat_reply: RwLock::new(
+				r#"{"what": "the receipts pile", "shelf": "keep", "label": "home/taxes", "confidence": 0.8, "reason": "", "parts": [{"rows": [1], "shelf": "tuck"}]}"#
+					.into(),
+			),
+			..Default::default()
+		});
 		let base = fake_box(up.clone()).await;
 		let dir = scratch("v5_stands");
 		let mut env = env_at(&base, &dir);
@@ -4216,7 +4210,7 @@ mod tests {
 		let db = Arc::new(RwLock::new(db));
 		no_embeddings(&db);
 		// Seed the v5-keyed answer for this exact group, with no `Judged`
-		// row: only the version-standing fallback can find it.
+		// row: the only path that could find it was the version fallback.
 		let key_v5 = {
 			let db = db.rlock();
 			let g = db.groups().get("drop/dupe").unwrap().clone();
@@ -4232,27 +4226,96 @@ mod tests {
 			tokens: 1,
 			when: 5,
 		});
+		// Which row the current listing prints first — the row the fresh
+		// answer's `[1]` claims
+		let first = {
+			let db = db.rlock();
+			let g = db.groups().get("drop/dupe").unwrap();
+			judge::listed(&db, g)[0].b3
+		};
+		let client = reqwest::Client::new();
+
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(p.judge_calls, 1, "the v5 key does not answer: {p:?}");
+		assert_eq!(
+			up.chat_calls.load(Ordering::SeqCst),
+			1,
+			"the box was asked the current question"
+		);
+		let db = db.rlock();
+		let g = db.groups().get("drop/dupe").unwrap();
+		assert_eq!(
+			db.group_judgment(g)
+				.and_then(|j| j.topic().map(str::to_string)),
+			Some("home/taxes".into()),
+			"the fresh answer stands, not the v5 one"
+		);
+		let shelved = db.shelved();
+		assert_eq!(
+			shelved.get(&first).map(|(s, _)| *s),
+			Some(judge::Shelf::Tuck),
+			"the fresh row's own claim"
+		);
+		for other in [b3("1a"), b3("2b")].into_iter().filter(|b| *b != first) {
+			assert!(
+				!shelved.contains_key(&other),
+				"the v5 row's names claim nothing"
+			);
+		}
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// **A row another contract wrote is not memory.** A `judged` row whose
+	/// key was minted under an older `JUDGE_VERSION` — or that carries no
+	/// version at all, a peer's older payload — does not skip the group: the
+	/// answer it names is not read, and the group is asked again.
+	#[tokio::test]
+	async fn a_judged_row_from_another_contract_is_re_asked() {
+		let up = Arc::new(Upstream {
+			chat_reply: RwLock::new(GOOD.into()),
+			..Default::default()
+		});
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("judged_version");
+		let mut env = env_at(&base, &dir);
+		env.chat = None;
+		let db = db_with(vec![("hosts/a/taxes", 4)]);
+		// A good answer under the **old contract's** key, and a judged row
+		// naming it — nothing stands under the current one
+		let row = {
+			let db_r = db.rlock();
+			let g = db_r.groups().get("hosts/a/taxes").unwrap().clone();
+			let input = judge::canonical_input(&db_r, &g, None);
+			let key = judge::input_hash_versioned("lanli-judge-v5", &input);
+			let mut then = judge::Marks::of(&db_r, &g).judged(&key, 5);
+			then.version = "lanli-judge-v5".into();
+			(key, then)
+		};
+		db.wlock().remember(row.0, Judgment {
+			model: "old".into(),
+			output: json!({
+				"what": "an old description", "shelf": "keep", "confidence": 0.9,
+				"reason": "",
+			}),
+			tokens: 1,
+			when: 5,
+		});
+		db.wlock()
+			.judged_mut()
+			.insert("hosts/a/taxes".into(), row.1);
 		let client = reqwest::Client::new();
 
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!(
-			p.judge_calls, 0,
-			"a v5 answer is borrowed, never re-asked: {p:?}"
+			p.judge_calls, 1,
+			"the old row does not skip the question: {p:?}"
 		);
+		assert_eq!(up.chat_calls.load(Ordering::SeqCst), 1);
 		assert_eq!(
-			up.chat_calls.load(Ordering::SeqCst),
-			0,
-			"the box was never asked"
+			judgment_of_group(&db.rlock(), "hosts/a/taxes").and_then(|j| j.what()),
+			Some("scans of tax letters".into()),
+			"and the fresh answer is what stands"
 		);
-		let db = db.rlock();
-		let shelved = db.shelved();
-		for b3 in [b3("1a"), b3("2b")] {
-			assert_eq!(
-				shelved.get(&b3).map(|(s, _)| *s),
-				Some(judge::Shelf::Tuck),
-				"the v5 row's own rule: the name it printed widens to both"
-			);
-		}
 		std::fs::remove_dir_all(&dir).ok();
 	}
 
@@ -6043,9 +6106,9 @@ mod tests {
 		assert_eq!(up.look_calls.load(Ordering::SeqCst), 1);
 	}
 
-	/// A fact with no mtime at all (a drop with nothing to report, or every
-	/// fixture from before this mattered) is never gated — only real
-	/// evidence of youth can make something too young.
+	/// A fact with no mtime at all (a drop with nothing to report, or a
+	/// fixture with no clock) is never gated — only real evidence of youth
+	/// can make something too young.
 	#[tokio::test]
 	async fn a_hash_with_no_mtime_is_never_gated() {
 		let up = Arc::new(Upstream {
@@ -6254,22 +6317,25 @@ mod tests {
 	#[test]
 	fn a_part_named_member_wears_the_parts_occasion_and_not_the_groups() {
 		let db = db_with(vec![("hosts/a/scans", 3)]);
+		let named = {
+			let db = db.rlock();
+			let g = db.groups().get("hosts/a/scans").unwrap();
+			*g.members
+				.iter()
+				.find(|b3| db.get(b3).unwrap().name == "scans_0.txt")
+				.expect("the part names one of them")
+		};
 		judge_group_now(
 			&mut db.wlock(),
 			"hosts/a/scans",
 			1,
 			json!({ "what": "the lake trip", "shelf": "keep",
 				"event": "the lake trip", "confidence": 0.9, "reason": "",
-				"parts": [ { "names": ["scans_0.txt"], "what": "the receipts",
+				"parts": [ { "b3s": [named.to_string()], "what": "the receipts",
 					"shelf": "keep", "label": "finances", "event": "tax season" } ] }),
 		);
 		let db_r = db.rlock();
 		let (_, events) = render_labels(&db_r);
-		let named = *db_r.groups()["hosts/a/scans"]
-			.members
-			.iter()
-			.find(|b3| db_r.get(b3).unwrap().name == "scans_0.txt")
-			.expect("the part named one of them");
 		assert!(
 			events["tax season"].contains_key(&named),
 			"the part's own occasion: {events:?}"
@@ -6292,13 +6358,21 @@ mod tests {
 	#[test]
 	fn an_event_and_a_parts_label_are_worth_what_the_judgment_was_worth() {
 		let db = db_with(vec![("hosts/a/scans", 2)]);
+		let named = {
+			let db = db.rlock();
+			let g = db.groups().get("hosts/a/scans").unwrap();
+			*g.members
+				.iter()
+				.find(|b3| db.get(b3).unwrap().name == "scans_0.txt")
+				.expect("the part names one of them")
+		};
 		judge_group_now(
 			&mut db.wlock(),
 			"hosts/a/scans",
 			1,
 			json!({ "what": "a lake trip, maybe", "shelf": "keep",
 				"event": "the lake trip", "confidence": 0.45, "reason": "",
-				"parts": [ { "names": ["scans_0.txt"], "what": "the receipts",
+				"parts": [ { "b3s": [named.to_string()], "what": "the receipts",
 					"shelf": "keep", "label": "finances" } ] }),
 		);
 		let (labels, events) = render_labels(&db.rlock());

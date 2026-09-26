@@ -868,7 +868,7 @@ pub fn turned_unread(held: Option<&str>, now: &str) -> Vec<Item> {
 		.iter()
 		.filter_map(|row| {
 			let id = row.get("id").and_then(Value::as_str)?;
-			let unread = row.get("unread").and_then(Value::as_bool).unwrap_or(false);
+			let unread = row.get("unread").and_then(Value::as_bool)?;
 			Some((id, unread))
 		})
 		.collect();
@@ -1406,9 +1406,9 @@ mod tests {
 
 	#[test]
 	fn a_room_this_device_never_held_is_a_dot_never_a_bubble() {
-		// §5's fifty-chat case: a fresh install (or a cache from before the
-		// sidebar carried `unread`) has no idea which rooms it knew, and every
-		// row it meets is a dot. Two of them, so the count would be two.
+		// §5's fifty-chat case: a fresh install has no idea which rooms it
+		// knew, and every row it meets is a dot. Two of them, so the count
+		// would be two.
 		let rows = r#"[
 			{"id":"babab_dabab","title":"Groceries","unread":true,"members":["me"]},
 			{"id":"dabab_babab","title":"the kitchen","unread":true,"members":["me"]}
@@ -1448,6 +1448,16 @@ mod tests {
 		// is a dot too. Neither is a bubble.
 		assert!(!risen.iter().any(|i| i.key == "dabab_babab"));
 		assert!(!risen.iter().any(|i| i.key == "kabab_dabad"));
+	}
+
+	/// A row the device's cache holds without the dot is a room this device
+	/// never really knew (`docs/tavla.md` §5): a dot, never a bubble.
+	#[test]
+	fn a_row_with_no_dot_is_not_a_room_the_device_knew() {
+		let before = r#"[{"id":"babab_dabab","title":"Groceries","members":["me"]}]"#;
+		let now =
+			r#"[{"id":"babab_dabab","title":"Groceries","unread":true,"members":["me"]}]"#;
+		assert!(turned_unread(Some(before), now).is_empty());
 	}
 
 	#[test]

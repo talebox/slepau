@@ -119,7 +119,7 @@ pub fn fold_chunks(facts: &[Fact<Op>]) -> DBData {
 				fact,
 				id,
 				set: None,
-				base: base.as_deref(),
+				base: Some(base),
 				name: op_id.clone(),
 				time: *at,
 			}),
@@ -207,8 +207,9 @@ fn applies(write: &Write<'_>, line: &Option<Chunk>) -> bool {
 		(Some(_), Some(base)) => on_value(line, base),
 		// A delete stands on the words it takes.
 		(None, Some(base)) => on_value(line, base),
-		// A delete that names no words takes whatever stands.
-		(None, None) => line.is_some(),
+		// Not a shape any stored `ChunkDel` has — it always names its base;
+		// a write built without one names no words and takes none.
+		(None, None) => false,
 	}
 }
 
@@ -280,7 +281,7 @@ mod tests {
 			owner: author.into(),
 			at,
 			op_id: op.into(),
-			base: Some(base(value)),
+			base: base(value),
 		})
 	}
 

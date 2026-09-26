@@ -13,7 +13,6 @@ use axum::{
 	Extension, Router,
 	error_handling::HandleErrorLayer,
 	extract::{DefaultBodyLimit, FromRef},
-	handler::Handler,
 	middleware::from_fn,
 	routing::{get, post},
 };

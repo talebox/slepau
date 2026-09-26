@@ -19,6 +19,7 @@ default = []
 radio = [
 	"dep:linux-embedded-hal",
 	"dep:samn-common",
+	"samn-common/std",
 	"dep:embedded-hal",
 	"dep:nb",
 	"dep:postcard",
@@ -54,12 +55,12 @@ rand.workspace = true
 futures-util.workspace = true
 chrono.workspace = true
 # samn's half of the radio: `optional` for the reason `[features]` above
-# gives. Four of the six stay in the workspace graph anyway, because
-# `common` links `samn-common` itself (`common/src/samn.rs`,
-# `sonnerie/retention.rs`): `samn-common` — and so `cc1101`, `nrf24`,
-# `embedded-hal`, `nb` and the git `postcard` — is built whatever this
-# feature says. The two samn alone brings are `linux-embedded-hal` and
-# `bimap`; those are what the gate removes.
+# gives. The workspace's own `samn-common` asks for the schema only
+# (`serde`), so the radio half of that crate — the `cc1101`/`nrf24`
+# drivers, their `embedded-hal`/`nb` and the git `postcard` — is spelled
+# here, where the antenna lives: `radio` forwards `samn-common/std` and
+# feature unification carries it into `common`'s build whenever this
+# feature is on. Off, that subtree is in nobody's graph.
 samn-common = { workspace = true, optional = true }
 linux-embedded-hal = { version = "0.5", features = ["spi"], optional = true }
 postcard = {git = "https://github.com/jamesmunns/postcard.git", features = ["use-std"], optional = true}

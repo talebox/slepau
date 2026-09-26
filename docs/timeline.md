@@ -208,8 +208,17 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   three-box K−1 recovery, cross-box revocation, and the Android/iOS halves
   — exactly the named absences in `docs/promises.toml`.
 - **The voice audit's residue (G8, folded from the voice audit of
-  2026-09-12, 2026-09-26).** Seven sentences are still owed:
-<!-- VOICE-OWED -->
+  2026-09-12, 2026-09-26).** Seven sentences are still owed — each is
+  today's string → the audit's sentence:
+	1. `slepau/auth/src/session.rs` — `Your login carries a claim this box can't read: {why} An admin needs to fix it.` → `Something in your login didn't come through: {why} An admin needs to fix it.`
+	2. `slepau/auth/src/fed.rs` — `This box has no pool open, so there's nowhere for a family to live yet.` → `This box isn't holding a family's storage yet, so there's nowhere for one to live.`
+	3. `slepau/kurji/src/ends.rs` — `Error reading file?` → `Couldn't read that file.`
+	4. `slepau/kurji/src/ends.rs` — `File not found: {err}` → `That file isn't here: {err}`
+	5. `slepau/chunk/src/ends.rs` — `Not found` → `Nothing here.` (renaming the wire word is a protocol change; this body is not it)
+	6. `slepau/talebox/src/status.rs` — the two-line paragraph with `fed/*` and a `{:?}` path → `No activity log yet, so there's nothing to merge. A box that hasn't served yet has none — that's not a fault.`
+	7. `pool/src/main.rs` — `Talebox pool — the exit hatch and escrow object #0` → `Talebox pool — copy your data out, and the family's recovery kit.`
+  Left by the same audit, not in the seven: the tale-conformance gap
+  between `docs/tales/the_exit.md` and `pool/src/exit.rs`'s `ExportReport`.
 - **The reviews.** Pass 1 (F1–F7) and pass 2 (F8–F19) are closed except
   pass 1's **F5** (`blobs::materialize`) and **F6** (no W8 matrix row), and
   Q10's one residual stands — the three oversized files
@@ -345,12 +354,11 @@ the family plans (`family_cutover.md`, `talebox_federation.md`,
 then deleted, each named in `docs/readme.md`.
 
 **The consolidation of 2026-09-26:** the nine UI audit reports folded
-into `docs/ui/plan.md` §Owed;
-`docs/ui/federation.md` and `docs/ui/interiors.md` merged into
-`docs/ui/plan.md`; the voice audit of 2026-09-12 (its owed sentences into
-§2 here), the sorcu plan and the lanli × smuni hardening plan (its rulings
-into `docs/lanli.md`/`docs/smuni.md`) deleted; every other doc condensed to
-its contract. `docs/readme.md` is the map.
+into `docs/ui/plan.md` §Owed; the UI's federation and interiors docs merged
+into `docs/ui/plan.md`; the voice audit of 2026-09-12 (its owed sentences
+into §2 here), the sorcu plan and the lanli × smuni hardening plan (its
+rulings into `docs/lanli.md`/`docs/smuni.md`) deleted; every other doc
+condensed to its contract. `docs/readme.md` is the map.
 
 ---
 

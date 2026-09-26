@@ -10,7 +10,7 @@
 	 *
 	 * So this page owns the narrative and the vocabulary — and it **pays for
 	 * itself by shortening the ceremonies**. The prose lives here once: the
-	 * draft doc it was proofread in (`docs/ui/plan.md` §The vocabulary) is gone, never
+	 * draft doc it was proofread in is gone, never
 	 * having been in this tree, so this file is the one copy.
 	 *
 	 * Everything it shows is drawn by the one renderer (`FedMap`) from the

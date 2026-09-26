@@ -2419,8 +2419,8 @@ mod tests {
 		let fresh = Vectors::open(&db_path, Some(&index));
 		assert_eq!(fresh.get(&b3("aa")), Some(one));
 		assert_eq!(fresh.get(&b3("bb")), Some(two));
-		// A row from before the mark existed has nothing to compare and
-		// reads by the length-and-bounds rule alone, as it always did.
+		// A row with no mark written down has nothing to compare and
+		// reads by the length-and-bounds rule alone.
 		index.generation = None;
 		assert!(
 			Vectors::open(&db_path, Some(&index))

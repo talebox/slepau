@@ -6051,9 +6051,9 @@ mod tests {
 		assert_eq!(up.look_calls.load(Ordering::SeqCst), 1);
 	}
 
-	/// A fact with no mtime at all (a drop with nothing to report, or every
-	/// fixture from before this mattered) is never gated — only real
-	/// evidence of youth can make something too young.
+	/// A fact with no mtime at all (a drop with nothing to report, or a
+	/// fixture with no clock) is never gated — only real evidence of youth
+	/// can make something too young.
 	#[tokio::test]
 	async fn a_hash_with_no_mtime_is_never_gated() {
 		let up = Arc::new(Upstream {

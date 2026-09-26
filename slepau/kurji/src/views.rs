@@ -153,7 +153,7 @@ pub struct ViewAnswer {
 /// membership couldn't be resolved — `0` would read as "empty view",
 /// which is a lie; `members` carries the same honesty. `after` pages a
 /// large view without a socket — ascending id order, exclusive cursor,
-/// the same shape the socket's `views/all/paged` walks.
+/// the same shape the socket's `views/{id}/paged` walks.
 ///
 /// `?count=0` (or `count=false`) is the escape for a caller that only
 /// wants the record — a save, a rename, a fence tap, anything that then
@@ -1236,7 +1236,7 @@ mod tests {
 	}
 
 	/// `after` pages ascending id order without a socket — the same
-	/// exclusive-cursor shape the socket's `views/all/paged` walks.
+	/// exclusive-cursor shape the socket's `views/{id}/paged` walks.
 	/// tavla's HTTP tool (no socket) is the caller this earns its keep
 	/// for.
 	#[tokio::test]

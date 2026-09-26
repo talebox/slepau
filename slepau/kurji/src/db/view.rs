@@ -203,7 +203,7 @@ pub struct CursorQuery {
 	/// half a `tree` layout needs (`docs/kurji.md`, item 5), off by
 	/// default because it costs one walk of the tree's file entries and
 	/// a flat grid has no use for it. Only a view's own page
-	/// (`views/{id}/paged`) answers it; the gallery has no layout to
+	/// (`views/{id}/paged`) answers it; a flat listing has no layout to
 	/// render. Asked-and-empty is a real answer ("no tree names these");
 	/// not asking leaves the key out entirely, which is the same
 	/// "you didn't ask" / "it couldn't be had" line every other door

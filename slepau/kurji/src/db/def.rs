@@ -803,10 +803,12 @@ impl DB {
 			log::error!("Couldn't read every record ({e}) — this answer is short.");
 		}
 	}
-	/// The gallery listing: on the counter only. The rest (`docs/kurji.md`'s
-	/// backdrop) has no listing anywhere yet — its own read-only door is
-	/// M2b — and every existing view goes through here, which is what
-	/// keeps that true.
+	/// The records `user` holds that are on the counter
+	/// ([`DB::on_the_counter`]), read whole. **No listing rides this any
+	/// more** — a listing is a view's own answer ([`DB::resolve_view`], the
+	/// socket's `views/{id}/paged`), and the home view holds the attic too
+	/// — but the counter's own set is a fact, not a door, and the suites
+	/// that want it read it here.
 	pub fn get_all(&self, user: &str) -> Vec<LockedAtomic<Media>> {
 		self
 			.owned(user)
@@ -823,7 +825,8 @@ impl DB {
 	}
 
 	/// Everything `user` owns, both wings — the timeline's population.
-	/// The gallery listings stay [`DB::get_all`] (curated only).
+	/// Nothing lists through this either: the views resolve their own
+	/// membership ([`DB::resolve_view`]).
 	///
 	/// Off the cursor index ([`DB::owner_ids`]), one [`DB::get`] each —
 	/// `by_owner`'s weak refs are gone (docs/ram.md, K5). This is the one

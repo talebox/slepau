@@ -161,8 +161,8 @@ clean-install rule).
 | `reach` | `at` (the field); a reach card is the box's own update to it |
 | `key_epoch` | gone until re-keying exists |
 
-One key per box, one domain string per job (`talebox-node-v1` for the
-wire, `talebox-seal-v1` for seals, `talebox-session-v1` for sessions,
+One key per box, one domain string per job (`talebox-wire-v1` for the
+wire, `talebox-head-v1` for sealed heads, `talebox-session-v1` for sessions,
 `talebox-reach-v1` for reach cards).
 
 ## Finding a family

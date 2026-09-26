@@ -1,7 +1,8 @@
 # smuni — derivable meaning, as a crate
 
 > **Status: designed 2026-09-08; seams 1–4 built 2026-09-09, seam 5
-> (search's semantic rank) deliberately parked.** Parent: `docs/lanli.md` (the
+> (search's semantic rank) deliberately parked — swept 2026-09-26 at
+> `c79826f0`.** Parent: `docs/lanli.md` (the
 > librarian, whose portable half this is). This document settles two questions asked
 > together: *which parts of lanli generalize beyond the household*, and
 > *how a binary can embed text the moment it starts, no matter what or
@@ -48,7 +49,8 @@ The founding sentence, inherited from the librarian and narrowed:
 
 ## What moves — and what stays
 
-From `slepau/lanli/src/`, whole and with their tests:
+From `slepau/lanli/src/`, whole and with their tests (line counts
+at the move, 2026-09-08):
 
 | module | LOC | what it is |
 |---|---|---|
@@ -215,9 +217,10 @@ in ids, in token strings, or in looked-up ids.
 ### The version
 
 The embedder's identity string — `potion-base-8M-f16` — is the cache
-key's model half, exactly as lanli's `EMBED_VERSION` discipline
-demands: swap the model, and every vector re-derives under the new key
-while the old sidecar file simply stops being read. Nothing is ever
+key's model half, exactly as lanli's sidecar-key discipline demands
+(`near::SIDECAR` is the model half plus `near::RECIPE_VERSION`): swap
+the model, and every vector re-derives under the new key while the old
+sidecar file simply stops being read. Nothing is ever
 invalidated by time.
 
 ## What wakes in lanli
@@ -265,10 +268,13 @@ Consequences, each honest:
    beside their contracts (`db::Card`, `judge::Placard`,
    `look::Looked`, `hear::Listened`) — Rust forbids an inherent `impl`
    on a foreign type, and locality is what was worth keeping. Two
-   things stayed behind deliberately: `EMBED_VERSION` and `skip_hash`,
-   a `lanli-`named contract version and a content+cap key, now in
-   `pass.rs` beside the byte lease that is their only caller. Zero
-   behavior change — every byte of every cache key is what it was.
+   things stayed behind deliberately: the sidecar key's own version
+   and the lease's content+cap skip — a `lanli-`named contract version
+   and a content+cap key, now `near::RECIPE_VERSION` and
+   `pass::LEASE_TOO_BIG`, beside the byte lease that is their only
+   caller (the seam-1 names `EMBED_VERSION`/`skip_hash` retired with
+   seam 4, 2026-09-09). Zero behavior change — every byte of every
+   cache key is what it was.
    Gate: `smuni` 22 green, `lanli` 121 green (138 before, 18 moved out,
    1 rehomed), `cargo check --workspace --all-targets` clean.
 2. **The tokenizer — built 2026-09-09.** `smuni/src/tokenizer.rs`
@@ -349,7 +355,8 @@ Consequences, each honest:
    is not the unparking.** kurji's view editor now draws a word's
    correlation itself: the Words strip's `bar` mode is a `near` word
    clause whose `threshold` is a draggable cut, over the landed
-   `Map<id, cosine>` bucketed at 0.05 (`web/apps/kurji/correlation.js`).
+   `Map<id, cosine>` bucketed at 0.025 into forty cells
+   (`web/apps/kurji/correlation.js`).
    It costs the one `/lanli/members` ask the editor already made — sent at
    `threshold: 0`, the widest cut — and the floor then slides locally, so
    the seam is *read* by a person and never a second question. What that

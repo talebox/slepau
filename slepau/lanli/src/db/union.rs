@@ -288,6 +288,49 @@ mod tests {
 		);
 	}
 
+	/// **A refusal from one box cannot overwrite another box's answer.** Box
+	/// A describes an input; box B's model has a bad minute and refuses the
+	/// same one, minting its refusal above A's counter on B's own stream.
+	/// The fold merges rows last-writer-wins, so B's refusal used to land on
+	/// both boxes — the description a person was looking at replaced by "I
+	/// couldn't ask" for the refusal's TTL. The judgment register now ranks
+	/// the answer above the refusal, whichever direction the cargoes cross.
+	#[test]
+	fn a_refusal_never_overwrites_another_boxes_answer() {
+		let (_dir_a, mut a) = box_at("refusal_a");
+		let (_dir_b, mut b) = box_at("refusal_b");
+		let key = b3("kk");
+		a.remember(key, Judgment {
+			output: serde_json::json!({ "what": "holiday photos" }),
+			tokens: 30,
+			..Default::default()
+		});
+		// B's stream mints above A's: one thing first, then the refusal, so
+		// the refusal out-sorts A's answer under the plain last-writer rule
+		b.remember(b3("other"), Judgment {
+			output: serde_json::json!({ "caption": "something else" }),
+			..Default::default()
+		});
+		b.remember(
+			key,
+			smuni::judgment::refusal("big", "the model came back empty", 7),
+		);
+
+		let a_to_b = union(&a.spine().unwrap(), &b.spine().unwrap());
+		let b_to_a = union(&b.spine().unwrap(), &a.spine().unwrap());
+		b.absorb_facts(&a_to_b).unwrap();
+		a.absorb_facts(&b_to_a).unwrap();
+
+		for (who, db) in [("a", &a), ("b", &b)] {
+			assert_eq!(
+				db.judgment(&key).unwrap().refused(),
+				None,
+				"box {who} keeps the description"
+			);
+		}
+		assert_eq!(canonical(&a), canonical(&b), "one fold, two boxes");
+	}
+
 	/// The facets are a function of the folded tables: a box that only
 	/// heard the facts folds them to the same facet answers the box that
 	/// swept them renders.

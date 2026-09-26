@@ -1,13 +1,12 @@
 # Auth — super has the box (decisions)
 
 > **Status: Parts 1 and 2 decided 2026-09-08 and executed** — the `can()`
-> short-circuit (`slepau/auth/src/lib.rs:219`), the knobs file, and the
+> short-circuit (`slepau/auth/src/lib.rs`), the knobs file, and the
 > settings/claims pages are in the tree (swept 2026-09-26 at c79826f0). Successor to `docs/auth_roles.md`, which folded sites
 > away and left three standings. Part 1 says what the two upper standings
 > are *for*, and re-gates the doors that got it wrong. Part 2 is the UI:
 > how the box shows claims, roles and what each standing sees, and the
-> settings lift. Every path:line below was verified against the tree on
-> 2026-09-08.
+> settings lift.
 
 The one-line version: **super has the box, admin runs the people.** The
 ladder (`Member < Admin < Super`) is kept for a reason: could the keeper

@@ -912,15 +912,15 @@ async fn judge_pass(
 					.answered()
 					.and_then(|key| db.judgment(&key))
 					.filter(|j| j.refused().is_none());
-				if standing.is_some() && !judge::wants_rejudge(then, &marks) {
+				if standing.is_some() && then.current() && !judge::wants_rejudge(then, &marks) {
 					stats.judge_hits += 1;
 					continue;
 				}
-				// A refusal on this group, still cooling off. It rides
-				// beside the standing key rather than in place of it (C3),
-				// so only the *asking* waits — the description a person can
-				// already see is untouched.
-				if judge::refusal_cooling(then, now, |k| db.judgment(k)) {
+				// A refusal on this group, still cooling off — and only one
+				// this build wrote. It rides beside the standing key rather
+				// than in place of it (C3), so only the *asking* waits —
+				// the description a person can already see is untouched.
+				if then.current() && judge::refusal_cooling(then, now, |k| db.judgment(k)) {
 					continue;
 				}
 			}
@@ -1012,6 +1012,7 @@ async fn judge_pass(
 		let standing = db
 			.judged()
 			.get(&c.group.id)
+			.filter(|then| then.current())
 			.and_then(|then| then.answered())
 			.filter(|key| db.judgment(key).is_some_and(|j| j.refused().is_none()));
 		let row = c
@@ -4261,6 +4262,60 @@ mod tests {
 				"the v5 row's names claim nothing"
 			);
 		}
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// **A row another contract wrote is not memory.** A `judged` row whose
+	/// key was minted under an older `JUDGE_VERSION` — or that carries no
+	/// version at all, a peer's older payload — does not skip the group: the
+	/// answer it names is not read, and the group is asked again.
+	#[tokio::test]
+	async fn a_judged_row_from_another_contract_is_re_asked() {
+		let up = Arc::new(Upstream {
+			chat_reply: RwLock::new(GOOD.into()),
+			..Default::default()
+		});
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("judged_version");
+		let mut env = env_at(&base, &dir);
+		env.chat = None;
+		let db = db_with(vec![("hosts/a/taxes", 4)]);
+		// A good answer under the **old contract's** key, and a judged row
+		// naming it — nothing stands under the current one
+		let row = {
+			let db_r = db.rlock();
+			let g = db_r.groups().get("hosts/a/taxes").unwrap().clone();
+			let input = judge::canonical_input(&db_r, &g, None);
+			let key = judge::input_hash_versioned("lanli-judge-v5", &input);
+			let mut then = judge::Marks::of(&db_r, &g).judged(&key, 5);
+			then.version = "lanli-judge-v5".into();
+			(key, then)
+		};
+		db.wlock().remember(row.0, Judgment {
+			model: "old".into(),
+			output: json!({
+				"what": "an old description", "shelf": "keep", "confidence": 0.9,
+				"reason": "",
+			}),
+			tokens: 1,
+			when: 5,
+		});
+		db.wlock()
+			.judged_mut()
+			.insert("hosts/a/taxes".into(), row.1);
+		let client = reqwest::Client::new();
+
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(
+			p.judge_calls, 1,
+			"the old row does not skip the question: {p:?}"
+		);
+		assert_eq!(up.chat_calls.load(Ordering::SeqCst), 1);
+		assert_eq!(
+			judgment_of_group(&db.rlock(), "hosts/a/taxes").and_then(|j| j.what()),
+			Some("scans of tax letters".into()),
+			"and the fresh answer is what stands"
+		);
 		std::fs::remove_dir_all(&dir).ok();
 	}
 

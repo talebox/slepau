@@ -325,12 +325,15 @@ impl DB {
 	pub(crate) fn dirs(&self) -> &BTreeMap<String, DirInfo> { &self.dirs }
 
 	/// The judgment a group stands on: the one it was last judged under
-	/// (`judged`). `None` until a fresh description lands — the old
+	/// (`judged`), when that row was written under the current
+	/// [`crate::judge::JUDGE_VERSION`] — a row another contract wrote (or
+	/// none) is not memory, and the group has no standing answer until the
+	/// pass asks again. `None` until a fresh description lands — the old
 	/// directory prompt's answer no longer stands, because the prompt is
 	/// retired and no box under the clean-install rule holds a row under
 	/// its keys.
 	pub fn group_judgment(&self, g: &crate::groups::Group) -> Option<&Judgment> {
-		let then = self.judged.get(&g.id)?;
+		let then = self.judged.get(&g.id).filter(|then| then.current())?;
 		let j = then.answered().and_then(|key| self.judgments.get(&key))?;
 		j.refused().is_none().then_some(j)
 	}

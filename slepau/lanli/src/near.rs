@@ -2553,6 +2553,7 @@ mod tests {
 		});
 		db.judged_mut().insert("hosts/laptop/pics".into(), Judged {
 			key: b3("a_key").to_string(),
+			version: crate::judge::JUDGE_VERSION.into(),
 			..Default::default()
 		});
 		// One word about a record, one about the whole pile

@@ -782,6 +782,13 @@ impl Placard for Judgment {
 pub struct Judged {
 	/// The judgment cache's key it was answered under.
 	pub key: String,
+	/// The [`JUDGE_VERSION`] this row was written under. Empty where no
+	/// version was written down — a key alone cannot say which contract
+	/// minted it — and an older contract's version is not this build's
+	/// question either: both mean no memory, and the group is asked again
+	/// ([`Judged::current`]).
+	#[serde(skip_serializing_if = "String::is_empty")]
+	pub version: String,
 	pub members: u64,
 	pub evidence: u64,
 	pub told: u64,
@@ -810,6 +817,12 @@ pub struct Judged {
 }
 
 impl Judged {
+	/// Is this row's memory of the **current** question? Only a row written
+	/// under [`JUDGE_VERSION`] names a key this build may read: an older
+	/// contract's key, or none written down at all, is not memory. A version
+	/// bump is a clean cut — the key it names is simply not asked again.
+	pub fn current(&self) -> bool { self.version == JUDGE_VERSION }
+
 	/// The cache key this group's description is standing on, as a hash.
 	///
 	/// The row keeps both keys as **hex**, and that is deliberate: the
@@ -884,6 +897,7 @@ impl Marks {
 	pub fn judged(&self, key: &B3, when: u64) -> Judged {
 		Judged {
 			key: key.to_string(),
+			version: JUDGE_VERSION.to_string(),
 			members: self.members,
 			evidence: self.evidence,
 			told: self.told,
@@ -1485,6 +1499,69 @@ mod tests {
 			input_hash(input),
 			input_hash_versioned(JUDGE_VERSION, input),
 			"the current version is the only key asked"
+		);
+	}
+
+	/// **A memory another contract wrote is not memory.** A `Judged` row's
+	/// key cannot say which contract minted it, so the row carries the
+	/// version: only [`JUDGE_VERSION`] stands, and a row with none written
+	/// down (a peer's older payload) is unknown — asked again, not read.
+	#[test]
+	fn a_judged_row_from_another_contract_is_not_memory() {
+		let key = input_hash("group: x\n").to_string();
+		assert!(
+			Judged {
+				key: key.clone(),
+				version: JUDGE_VERSION.into(),
+				..Default::default()
+			}
+			.current()
+		);
+		assert!(
+			!Judged {
+				key: key.clone(),
+				..Default::default()
+			}
+			.current(),
+			"no version written down is not current"
+		);
+		assert!(
+			!Judged {
+				key,
+				version: "lanli-judge-v5".into(),
+				..Default::default()
+			}
+			.current(),
+			"an older contract's key is not this build's question"
+		);
+	}
+
+	/// **Only a refusal cools the asking off.** A row that names a refusal
+	/// in `key` and carries no `refused_key` — the shape a refusal-in-`key`
+	/// row had — is not cooling: the refusal lives beside the standing key,
+	/// and its own fields are the only place it is read.
+	#[test]
+	fn only_a_refusal_cools_the_asking_off() {
+		let refusal = judgment::refusal("big", "the reply wasn't JSON", 10);
+		let cached = |k: &B3| (k == &b3("kk")).then_some(&refusal);
+		let in_key = Judged {
+			key: b3("kk").to_string(),
+			when: 10,
+			..Default::default()
+		};
+		assert!(
+			!refusal_cooling(&in_key, 11, cached),
+			"a key naming a refusal is not a refusal row"
+		);
+		let beside = Judged {
+			key: b3("aa").to_string(),
+			refused_key: b3("kk").to_string(),
+			refused_when: 10,
+			..Default::default()
+		};
+		assert!(
+			refusal_cooling(&beside, 11, cached),
+			"the refusal beside the key is the one that cools"
 		);
 	}
 }

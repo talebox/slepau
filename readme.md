@@ -26,7 +26,7 @@ So for things to work, <b>Nginx</b> has to be running, there have to be some <b>
 <b>The whole thing, in one command</b>
 
 - `dev up` — renders the nginx config, starts `yarn watch`, and brings up
-  auth, chunk, kurji, vreji and tavla in the background, then nginx. The door is
+  auth, chunk, kurji, vreji, tavla and lanli in the background, then nginx. The door is
   <http://talebox.localhost:8000> (and `http://chunk.localhost:8000` &co per
   app). **No sudo and no `/etc/hosts` line**: nginx binds :8000 unprivileged
   and `*.localhost` is loopback by RFC 6761. Pids and logs land in `.tmp/run/`.
@@ -61,8 +61,9 @@ No nginx config is ever edited in place.
 <b>The node</b> (all of them, in one process)
 
 - `dev node` — the `talebox` binary: auth, chunk, kurji, vreji and tavla in
-  one process (lanli, progra, samn and zarci too when built with their
-  features), each still on its own port, plus the web dist on `:4000`.
+  one process (lanli and progra ride by default via `NODE_FEATURES`;
+  samn and zarci are the optional pair, built only with
+  `--features samn,zarci`), each still on its own port, plus the web dist on `:4000`.
 
 This is a *packaging* change, not an architecture one. The services are
 the same crates, the ports are the ones nginx already proxies to, and
@@ -77,7 +78,7 @@ to boot if two carried services would write the same file.
 - `build node` — the release artifact: **one file**, web dist baked in
   (`--features embed-web`, so a dev build needs no `web/dist`). Add
   `--target <triple>` to cross-compile, `--features samn,zarci` for the
-  two optional slepau — samn's flag forwards to its own `samn/radio`
+  two optional slepau (lanli and progra ride by default) — samn's flag forwards to its own `samn/radio`
   (`slepau/samn/Cargo.toml`), so the build that asks for the antenna is
   the only one that compiles `linux-embedded-hal`.
 - `talebox --version`, and `GET :4000/version`, say what a node is

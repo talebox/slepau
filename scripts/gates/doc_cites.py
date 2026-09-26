@@ -62,20 +62,22 @@ RECORDS = {
 # runtime output goes here; the pattern itself is not weakened for it.
 ALLOW = {
 	"target": "cargo output (never committed)",
-	"out": "build/release output (`out/bin_node`, `out/nginx`, …)",
 	"web/dist": "`build web` output (never committed)",
 	"web/common/optics/gen": "generated and gitignored: `optics render`",
-	"web/e2e/pixels": "lane 3 is still a plan (docs/app_testing.md)",
 	"app/src-tauri/icons": "generated and gitignored (app/.gitignore): `optics render` — the shell gate needs it before `app check` can run (docs/best_practices.md §8)",
 	"slepau/lanli/src/bench/mod.rs": "Track C's bench is still open",
 	"slepau/lanli/fixtures": "Track C's bench is still open",
-	"pool/fed/doc.json": "runtime pool data, written by `session_fed`",
 	"keys/push.json": "auth's publication and the device registry beside it: the crates' default `keys/` paths (gitignored `**/keys/**`, never committed), which `config/dev.toml` moves to `.tmp/` in the dev lane, so a fresh tree has them only after a box has run",
 	"keys/devices.json": "the device registry beside `push.json` — the same default `keys/` paths, gitignored `**/keys/**` and moved to `.tmp/` by `config/dev.toml`",
 	"node": "a deployed box's data dir — the paths `config/talebox/prod.toml` names, produced at run time and never committed (the dev box's `node/` holds the folders, not the `.db.json` files)",
 	# No `.tmp/…` entry: `TOKEN` never yields a dot-leading token (first char
 	# in `[A-Za-z0-9_]`, no preceding `.`), so it would be dead config.
 	# AGENTS.md's build-noise band says its `.tmp/` evidence is cited unchecked.
+	# No `out/…` entry: `out/` is built output, but no citation reaches the
+	# checker with it (every `out/…` mention is one segment deep, or follows a
+	# path character, so `TOKEN` makes nothing of it), and a built tree has the
+	# directory anyway. No `web/e2e/pixels`: the harness is tracked now, so its
+	# citations resolve. No `pool/fed/doc.json`: no doc names it.
 }
 
 EXTS = {

@@ -3,9 +3,10 @@
 > **Slepau** (meaning "atoms" in Lojban) is a modular microservices architecture. This document captures the hand-programmed coding style throughout the project for LLM consumption and consistency.
 
 > The code excerpts below are illustrations of *shape*, lifted when auth
-> still had sites and every service kept a `db.json` savefile. Both are
-> gone — auth has one users map with a `role` field (`docs/auth_roles.md`),
-> and auth, chunk, kurji and zarci persist through `common::spine`
+> still had sites and every service kept a `db.json` savefile as its truth.
+> The sites are gone and the spine head is the truth now — the savefile
+> survives as a rung of the boot ladder (`docs/persistence.md`) — and auth,
+> chunk, kurji and zarci persist through `common::spine`
 > (`docs/persistence.md`). The patterns (View/Set/Data, `LockedAtomic`,
 > `lazy_static` config, handler ordering, serde rules) still hold; read
 > the crate for today's names.
@@ -85,11 +86,16 @@ service/src/
 
 ### Import Organization
 
-Group imports in this order:
+Group imports in this order (`rustfmt.toml`'s `group_imports =
+"StdExternalCrate"`):
 
 ```rust
-// 1. Local crate imports
-use auth::validate::KPR;
+// 1. Standard library
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    sync::{Arc, RwLock},
+};
 
 // 2. External crates (alphabetically)
 use axum::{...};
@@ -98,12 +104,8 @@ use hyper::StatusCode;
 use log::{error, info};
 use serde::{Deserialize, Serialize};
 
-// 3. Standard library
-use std::{
-    collections::HashMap,
-    net::SocketAddr,
-    sync::{Arc, RwLock},
-};
+// 3. The crate's own
+use auth::validate::KPR;
 
 // 4. Local modules
 mod db;
@@ -423,7 +425,7 @@ fn users() {
 <script>
     // Imports
     import { onDestroy } from 'svelte';
-    import { db } from '@stores/store';
+    import { socket_status$ } from "@stores/socket";
     
     // Props (export let)
     export let id = undefined;
@@ -563,18 +565,22 @@ export const fetchJson = (input, init = {}) =>
 
 ### SCSS/CSS Patterns
 
-**Theme system with SASS maps:**
+**Theme system with CSS custom properties** — no preprocessor layer
+(`web/common/optics/styles/index.css`, "Plain CSS on purpose"): an
+island's hue is `--hue-offset` on `body` (`web/common/stores/islands.js`),
+and the shared layer's own vars sit on `:root` with a
+`prefers-color-scheme: dark` block beside them.
 
-```scss
-$themes: (
-    default: (
-        colors: (primary: #238dea, secondary: #27af49, warn: #d2b42d, error: #b93737),
-        shades: (default: 0, hover: -1, active: -2),
-    ),
-    dark: (
-        colors: (background: rgb(41, 41, 41)),
-    ),
-);
+```css
+:root {
+  --background-transparent: oklch(0.955 0.024 var(--h) / 0.8);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background-transparent: oklch(0.23 0.024 var(--h) / 0.8);
+  }
+}
 ```
 
 **Utility classes:**
@@ -692,12 +698,12 @@ All services log activity to vreji:
 
 ```rust
 // Logging helpers in common/src/vreji.rs
-pub fn log_ip(name: &str, ip: IpAddr)
-pub fn log_ip_user(name: &str, ip: IpAddr, user: &str)
-pub fn log_ip_user_id(name: &str, ip: IpAddr, user: &str, id: u64)
+pub fn log_actor(name: &str, ip: IpAddr, actor: &str)
+pub fn log_actor_id(name: &str, ip: IpAddr, actor: &str, id: u64)
+pub fn log_actor_id_bytes(name: &str, ip: IpAddr, actor: &str, id: u64, bytes: u64)
 
 // Usage in services
-log_ip_user("auth_login", ip.0, &user.user);
+log_actor_id("progra_repo", ip.0, &user_claims.user, id.inner());
 log_ip_user_id("chunk_get_id", ip.0, &user_claims.user, id.inner().into());
 ```
 
@@ -753,7 +759,7 @@ bounded buffer or a spool file, never a value held whole.
 ```toml
 indent_style = "Block"
 reorder_imports = true
-blank_lines_upper_bound = 2
+blank_lines_upper_bound = 1
 hard_tabs = true
 tab_spaces = 2
 max_width = 90
@@ -797,13 +803,17 @@ fails if a config drifts from it.
 ### Parcel Path Aliases
 
 ```json
-// package.json
+// web/package.json
 {
   "alias": {
-    "@utils/*": "./common/utils/$1",
-    "@comps/*": "./common/comps/$1",
-    "@stores/*": "./common/stores/$1",
-    "@deps/*": "./common/deps/$1"
+    "routing": "./common/routing",
+    "@deps/*": "/deps/$1",
+    "@styles/*": "/common/optics/styles/$1",
+    "@optics/*": "/common/optics/$1",
+    "@comps/*": "/common/comps/$1",
+    "@pages/*": "/common/pages/$1",
+    "@utils/*": "/common/utils/$1",
+    "@stores/*": "/common/stores/$1"
   }
 }
 ```
@@ -880,4 +890,4 @@ setStatus(
 
 ---
 
-*This style guide reflects patterns observed across auth, vreji, chunk, kurji, samn, zarci, lasna, and shared common code as of version 0.7.0.*
+*This style guide reflects patterns observed across auth, vreji, chunk, kurji, samn, zarci, lasna, and shared common code; its citations were re-checked against the tree on 2026-09-26 (`0.7.12`, the root `Cargo.toml`).*

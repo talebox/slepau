@@ -82,8 +82,8 @@ is listed with an owner and a count that only falls.
 - The boundary vocabulary is `common::error::{Error, Kind}`. Code matches
   a `Kind`; it never greps a sentence (`text.contains("NotFound")` is the
   anti-pattern the module doc records).
-- **No new `Result<_, String>` at a boundary.** ~293 remain; that count
-  is a burn-down, not a style to copy.
+- **No new `Result<_, String>` at a boundary.** The residue is a
+  burn-down, not a style to copy — `docs/ram.md`'s E1 owns its count.
 - The house voice is not a refactor's opinion: `AGENTS.md`'s
   "User-facing strings" and the tales win. Sentences live in `Display`
   and are rendered at the door; nothing formats an error with `{:?}`
@@ -97,8 +97,8 @@ is listed with an owner and a count that only falls.
   template). A missing layer must be a compile error, not a runtime 500.
 - `Extension` is for per-request values only (`UserClaims`, `ForUser`).
 - **No new process-global singletons.** A handle belongs in state or in
-  a parameter; the plane global (`Plane::current`) has ~34 read sites in
-  production and is being retired (N1). A global tests cannot install is
+  a parameter; the plane global (`Plane::current`) is being retired
+  (N1 — `docs/ram.md` owns its count). A global tests cannot install is
   a global that ships untested.
 - Locks go through `rlock`/`wlock`/`mlock`; `agent guards` is the gate
   (`docs/ram.md`, G1/G2).
@@ -106,11 +106,13 @@ is listed with an owner and a count that only falls.
 ## 5. Size is a review surface
 
 - A function over ~150 lines needs a reason to grow; past ~300, split
-  before you add. Witnesses: `client::conn::session` (536 lines, 11
-  parameters), `kurji::ends::media_get` (520 — one `MediaGet` extractor
-  since 2026-09-12; the planner ladder is the rest),
-  `lanli::pass::judge_pass` (298).
-- More than five or six parameters is a struct — `session` again.
+  before you add. Witnesses (sizes at 2026-09-26, the `fn` line to its
+  closing brace): `kurji::ends::media_get` (535 — one `MediaGet`
+  extractor since 2026-09-12; the planner ladder is the rest),
+  `lanli::pass::judge_pass` (297).
+- More than five or six parameters is a struct — the eleven-parameter
+  `session` function is `client::conn::session`'s `Session` today
+  (`c71c364a`).
 - A behavior-carrying file past ~1,500 lines splits by seam the next
   time you touch it; don't rewrite for size alone. The largest are
   grandfathered: `kurji/db/views.rs`, `lanli/pass.rs`, `kurji/db/def.rs`.

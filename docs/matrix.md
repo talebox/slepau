@@ -232,7 +232,7 @@ demotes to a fixture.
 | `fork_two_roots` | equal-epoch divergent docs converge deterministically (lower digest wins); a later single-signed epoch still heals | **built**, resolved above |
 | `poison_pill` | non-owner forged head refused by ownership; the ceiling band refused and a wedged high-water self-heals, blast radius held | **built**, resolved above |
 | `epoch_chasm` | a 50-epoch gap closes in one fence, no chain replay; late (lower) docs refused | **built** |
-| `firehose_logic` | writers at A and C, many datasets, hundreds of seals under storm → exactly the final seq everywhere, middleman included | **built** — the named cell runs 8×12 per writer; the soak rolls bigger |
+| `firehose_logic` | writers at A and C, many datasets, hundreds of seals under storm → exactly the final seq everywhere, middleman included | **built** — the named cell runs 2 datasets × 4 rounds per writer (four datasets all told); `--soak` rolls 2–8 × 5–25 |
 | `roaming_journal` | a conn client queues against A, drains against C; op-id idempotence across doors (chunk's per-box `OpRing` — which rides the snapshot a pen-move restore unseals — + the D3 carried-head window over the real fed wire) | **built** — `a_journal_queued_at_one_door_drains_at_its_successor_exactly_once`, plus a driver smoke cell for the first-ever real-client–real-chunk meeting |
 | `watcher_lag` | a slow subscriber against a fast writer: `WIRE_QUEUE` lag skips the oldest with a warning, never a disconnect — heads/docs repaired by the next beacon, pings lost finally | **built**, both halves: the transport (peer sessions, matrix.rs) and the client-facing `handle_socket` lag (conn_driver.rs, `a_client_that_lags_the_fanout_loses_pings_but_never_its_socket`) |
 | `redrain_past_the_ring` | a write acked but not yet sealed when the phone died goes again on reconnect, after the person's other writes pushed it out of chunk's per-user dedupe ring (`RING_SIZE` = `AWAITING_MAX` = 256; CLIENT-7): it must land nowhere new — no second note, no conflict copy of an edit that already landed | **built**, green both legs (2026-09-07) — `a_create_the_ring_forgot_goes_again_and_makes_no_second_note` (the door says `IdTaken`, and a tail entry is never re-minted); `an_edit_the_ring_forgot_goes_again_and_mints_no_copy` was red — the stale base minted a conflict copy of the edit's own content, a visible double landing inside promise 2's letter and outside its spirit — until chunk's `DB::fast_forward` learned that a stale base carrying the note's current words lands as itself: `Applied` with a fresh `seq`, no history step, nobody notified (`a_stale_base_carrying_the_current_words_is_not_a_conflict`) |
@@ -430,11 +430,12 @@ The reds, each the doc's promise against the door's answer:
   sweeps and a nudge on `hosts/oldbox/disk/misc-a`, the box saw no
   further judgment — "still 1 judgments, none since the no". The card
   itself stays closed (that leg is green), but the model is never told
-  the person said no. Contrast the green
-  `an_answer_with_no_date_closes_a_question`: an answer WITH text does
-  re-judge and the prompt carries "random files :/" as told — so it is
+  the person said no. Contrast the (then-green, since retired with the
+  `ask` verdict — `slepau/talebox/tests/it/anchor_blind_filing.rs`)
+  `an_answer_with_no_date_closes_a_question`: an answer WITH text did
+  re-judge and the prompt carried "random files :/" as told — so it was
   the text-less answers (dismiss, and presumably undo/accept) and the
-  nudge-on-judged path that fall through.
+  nudge-on-judged path that fell through.
 
 Named, not asserted: `by-date/` still falls back to an mtime for a file
 with no EXIF and no name date (the `.dat` corpus shows under 2021), while
@@ -536,8 +537,9 @@ contract:
   state machine dies with the card economy (§Memory: "a dismissal loses
   its object when nothing is proposed"; `/proposals*` retires at seam
   4) — the dismissal legs go with it, and answer *texts* folding into
-  told is already pinned green (`an_answer_with_no_date_closes_a_
-  question`). The nudge promise survives verbatim (§Judgment: "A nudge
+  told was pinned green by `an_answer_with_no_date_closes_a_question`,
+  since retired with the `ask` verdict (`slepau/talebox/tests/it/
+  anchor_blind_filing.rs`) — no live cell pins that leg now. The nudge promise survives verbatim (§Judgment: "A nudge
   steps around the rule and re-reads the group as it stands; … an
   unchanged group answers free"), so the cell is re-authored as
   `a_nudge_re_reads_the_group_as_it_stands_and_the_cache_prices_it`:
@@ -591,17 +593,18 @@ that landed with its fourth (the bundle door, the media cap) are
 marked **fixed**; the rest are **open**. Line numbers are from the
 tree at finding time — grep the quoted code, not the number.
 
-- **An oversized blob rides alone into a wall it can never pass — fix
-  in flight.** `client/src/batch.rs::split` (L124-141) gives a blob
+- **An oversized blob rides alone into a wall it can never pass —
+  **fixed**.** `client/src/batch.rs::split` (L124-141) gave a blob
   past `MAX_BYTES` (128 MiB) a request of its own; nginx caps the
   kurji plane at 200M (`config/routes.toml:56` → the rendered
   `media.part`) and axum at 200 MiB (`slepau/kurji/src/serve.rs:341`),
   so the request 413s on every attempt. Worse, the ordering: once the
-  first pass lands the small-file prefix, the missing set *begins*
-  with the oversized blob — from pass 2 onward zero bytes cross for
-  that folder. `an_oversize_file_rides_alone` (`client/src/batch.rs:450`)
-  codifies the ride-alone as intended and never asks whether the
-  request can land.
+  first pass lands the small-file prefix, the missing set *began*
+  with the oversized blob — from pass 2 onward zero bytes crossed for
+  that folder. `client::batch::plan` partitions anything past one
+  request's worth onto the sliced door now, and
+  `the_plan_sends_the_big_ones_to_the_sliced_door`
+  (`client/src/batch.rs`) pins it: nothing rides alone into a wall.
 - **A mid-send 4xx aborts before the tree files — content lands
   nameless, the folder invisible — fix in flight.**
   `dacru/src/send.rs:182`'s `?` returns before `batch::tree`
@@ -728,7 +731,8 @@ fixed around:
   carries an author-local counter that would place the run. So D3's
   `Applied` window remains the only by-name ack, and it still rides every
   marks-bearing head (a phone on last month's build reads the ops
-  unchanged — pinned in `an_old_readers_applied_window_survives_the_marks`).
+  unchanged — pinned in
+  `client/src/pocket.rs:the_applied_set_reads_back_off_a_carried_head`).
   Either the docs should stop promising ack-by-mark, or facts should grow
   an author-local counter and the mark should name a position. Named here,
   deliberately not decided in a spike.

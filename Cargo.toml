@@ -67,7 +67,7 @@ tower = { version = "0.5.3", features = [
 	'timeout',
 	'load-shed',
 ] }
-tower_governor = "0.8.0"
+tower_governor = { version = "0.8.0", default-features = false, features = ["axum"] }
 # `GovernorConfig`'s middleware parameter has no default, so naming the
 # finished config in `common::utils::governor`'s signature means naming
 # the middleware tower_governor itself builds with.

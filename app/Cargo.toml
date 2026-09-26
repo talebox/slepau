@@ -37,7 +37,10 @@ serde_json = "1"
 toml = "1"
 tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
 log = "0.4"
-env_logger = "0.11"
+# Level + style only (`lib.rs`/`headless.rs` call `filter_or` and
+# `write_style_or`, never a `format_timestamp*`): `humantime` would be
+# `jiff`, a ~5 MB rlib nothing in this workspace prints.
+env_logger = { version = "0.11", default-features = false, features = ["auto-color"] }
 # Binary request bodies over the IPC (uploads). Same version the root
 # workspace pins, so the two halves of the repo agree.
 base64 = "0.23"

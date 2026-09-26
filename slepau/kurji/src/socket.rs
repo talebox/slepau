@@ -74,23 +74,28 @@ const REMEMBERED_VIEWS: usize = 4;
 /// to lanli is on the mount's next refresh inside half a minute.
 const VIEW_TTL_SECS: u64 = 30;
 
-/// One cut of a membership: what a page query asked of it, the order that
-/// came out, and where every id sits in that order.
-///
-/// A different sort, kind facet or search re-cuts — off the membership
-/// already in hand, so it costs the records and never the corpus, and
-/// never a second word to the librarian. That is what makes typing into a
-/// view's search box cheap: the question hasn't changed, only the sieve.
-struct Cut {
+/// The sieve a page asks of a membership: what it sorts by, the kind facet,
+/// the search, and the ids a search named (`CursorQuery::ids`). **This is
+/// the cut's own key** — a different sieve is a different cut, and the cut
+/// is re-made for it off the membership already in hand, so it costs the
+/// records and never the corpus, and never a second word to the librarian.
+/// That is what makes typing into a view's search box cheap: the question
+/// hasn't changed, only the sieve.
+#[derive(PartialEq)]
+struct Sieve {
 	sort: SortType,
 	kind: Option<KindFacet>,
 	/// Already lowercased and emptied-to-`None`, exactly as the page
 	/// filter reads it.
 	search: Option<String>,
-	/// The ids a search named (`CursorQuery::ids`), exactly as the ask
-	/// carried them — part of the cut's identity, because a different
-	/// list is a different sieve.
+	/// The ids a search named, exactly as the ask carried them.
 	named: BTreeSet<MediaId>,
+}
+
+/// One cut of a membership: the sieve that made it, the order that came
+/// out, and where every id sits in that order.
+struct Cut {
+	sieve: Sieve,
 	/// The membership, ranked, filtered and sorted. This is the page
 	/// order itself, and every page of it is a slice.
 	order: Vec<MediaId>,
@@ -100,18 +105,7 @@ struct Cut {
 }
 
 impl Cut {
-	fn answers(
-		&self,
-		sort: SortType,
-		kind: Option<KindFacet>,
-		search: &Option<String>,
-		named: &BTreeSet<MediaId>,
-	) -> bool {
-		self.sort == sort
-			&& self.kind == kind
-			&& self.search == *search
-			&& self.named == *named
-	}
+	fn answers(&self, sieve: &Sieve) -> bool { self.sieve == *sieve }
 }
 
 /// One view's resolution, as this socket last made it.
@@ -242,17 +236,19 @@ impl ViewPages {
 		self
 			.views
 			.retain(|c| now.saturating_sub(c.at) < VIEW_TTL_SECS);
-		let sort = query.sort;
-		let kind = query.kind.clone();
-		let search = query
-			.search
-			.as_deref()
-			.map(str::to_lowercase)
-			.filter(|s| !s.is_empty());
-		// The librarian's hits, as the cut's own key: a named record the
-		// asker owns answers even when the view's membership leaves it
-		// out ([`cut_of`]).
-		let named: BTreeSet<MediaId> = query.ids.iter().copied().collect();
+		let sieve = Sieve {
+			sort: query.sort,
+			kind: query.kind.clone(),
+			search: query
+				.search
+				.as_deref()
+				.map(str::to_lowercase)
+				.filter(|s| !s.is_empty()),
+			// The librarian's hits, as the cut's own key: a named record
+			// the asker owns answers even when the view's membership
+			// leaves it out ([`cut_of`]).
+			named: query.ids.iter().copied().collect(),
+		};
 		let held = match self.views.iter().position(|c| c.view == *view) {
 			Some(i) => {
 				// Asked for, so it goes to the front of the queue to be
@@ -261,33 +257,14 @@ impl ViewPages {
 				&mut self.views[0]
 			},
 			None => {
-				let resolved = resolve_fresh(
-					db,
-					user,
-					auth_token,
-					view,
-					sort,
-					kind.clone(),
-					&search,
-					&named,
-					now,
-				)?;
+				let resolved = resolve_fresh(db, user, auth_token, view, &sieve, now)?;
 				self.views.insert(0, resolved);
 				self.views.truncate(REMEMBERED_VIEWS);
 				&mut self.views[0]
 			},
 		};
-		if !held.cut.answers(sort, kind.clone(), &search, &named) {
-			let recut = cut_of(
-				db,
-				user,
-				&held.ids,
-				&held.ranked,
-				sort,
-				kind,
-				search,
-				&named,
-			);
+		if !held.cut.answers(&sieve) {
+			let recut = cut_of(db, user, &held.ids, &held.ranked, &sieve);
 			held.cut = recut;
 		}
 		Ok((
@@ -307,23 +284,12 @@ impl ViewPages {
 /// to hang the door). Both asks it makes — the membership's and
 /// `closest`'s rank — happen here, once per resolution rather than once
 /// per page.
-// The question's own parts, one per argument — the door it came through in
-// `db` and `auth_token`, what was asked in `view`/`sort`/`kind`/`search`,
-// and its clock in `now`. A struct would re-spell what the one caller
-// already has in hand.
-#[allow(
-	clippy::too_many_arguments,
-	reason = "the question's own parts, one per argument — the one caller has them all in hand"
-)]
 fn resolve_fresh(
 	db: &LockedAtomic<DB>,
 	user: &str,
 	auth_token: &str,
 	view: &View,
-	sort: SortType,
-	kind: Option<KindFacet>,
-	search: &Option<String>,
-	named: &BTreeSet<MediaId>,
+	sieve: &Sieve,
 	now: u64,
 ) -> Result<CachedView, String> {
 	let meaning = views::meaning_of(&view.membership);
@@ -344,7 +310,7 @@ fn resolve_fresh(
 		Ok(Default::default())
 	};
 	let (ordered, ranked, order_reason) = views::ordered_page(asked, answered);
-	let cut = cut_of(db, user, &ids, &ranked, sort, kind, search.clone(), named);
+	let cut = cut_of(db, user, &ids, &ranked, sieve);
 	Ok(CachedView {
 		at: now,
 		view: view.clone(),
@@ -363,28 +329,26 @@ fn resolve_fresh(
 /// global lock round trip per member id, which at a hundred thousand
 /// members is a hundred thousand of them for one page.
 ///
-/// `named` is the librarian's own answer (`CursorQuery::ids`): a search
-/// that names ids is not a listing, and a named record the asker owns
-/// answers from either wing even when the view's membership leaves it
-/// out (the chip says "on the counter", and the librarian's hits are
-/// attic photos as often as not). Ids without a search change nothing:
-/// the union is a search's, never a listing's.
+/// `sieve.named` is the librarian's own answer (`CursorQuery::ids`): a
+/// search that names ids is not a listing, and a named record the asker
+/// owns answers from either wing even when the view's membership leaves it
+/// out (the chip says "on the counter", and the librarian's hits are attic
+/// photos as often as not). Ids without a search change nothing: the union
+/// is a search's, never a listing's.
 fn cut_of(
 	db: &LockedAtomic<DB>,
 	user: &str,
 	ids: &BTreeSet<MediaId>,
 	ranked: &HashMap<MediaId, f32>,
-	sort: SortType,
-	kind: Option<KindFacet>,
-	search: Option<String>,
-	named: &BTreeSet<MediaId>,
+	sieve: &Sieve,
 ) -> Cut {
 	// The named ids this asker actually holds, and only then: someone
 	// else's id never joins, whatever the librarian said.
-	let union: BTreeSet<MediaId> = if search.is_some() {
+	let union: BTreeSet<MediaId> = if sieve.search.is_some() {
 		let db = db.rlock();
 		let held = db.owner_ids(user);
-		named
+		sieve
+			.named
 			.iter()
 			.filter(|id| held.is_some_and(|held| held.contains(*id)))
 			.copied()
@@ -401,7 +365,7 @@ fn cut_of(
 			.collect()
 	};
 	let mut chunks: MediaVec = members.into();
-	chunks.sort(sort);
+	chunks.sort(sieve.sort);
 	// Stable, so every record lanli said nothing about keeps the sort
 	// above as its tie-break.
 	views::rank_by_closest(&mut chunks.0, ranked);
@@ -411,8 +375,8 @@ fn cut_of(
 		.filter_map(|v| {
 			let m = v.rlock();
 			let named = union.contains(&m.id);
-			let keep = kind.as_ref().is_none_or(|k| k.matches(&m))
-				&& search.as_ref().is_none_or(|s| {
+			let keep = sieve.kind.as_ref().is_none_or(|k| k.matches(&m))
+				&& sieve.search.as_ref().is_none_or(|s| {
 					named
 						|| m.name.to_lowercase().contains(s.as_str())
 						|| m.id.to_quint().contains(s.as_str())
@@ -424,10 +388,12 @@ fn cut_of(
 		order.iter().enumerate().map(|(i, id)| (*id, i)).collect();
 	by_id.sort_unstable_by_key(|(id, _)| *id);
 	Cut {
-		sort,
-		kind,
-		search,
-		named: named.clone(),
+		sieve: Sieve {
+			sort: sieve.sort,
+			kind: sieve.kind.clone(),
+			search: sieve.search.clone(),
+			named: sieve.named.clone(),
+		},
 		order,
 		by_id,
 	}

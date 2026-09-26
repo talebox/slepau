@@ -82,6 +82,10 @@ Two records at one epoch are a fork, and every box picks the same winner
 (the lower digest). There is no family name field — the name is computed
 from the root key, the way a box's name is computed from its key.
 
+The newest record a box has accepted is **the record in force**: every
+check — enrolment, dialing, reach cards — reads it, and a stale copy
+never displaces it.
+
 **A box.** The table key is the box's name, derived from its key: a name
 that doesn't derive is refused, so no box can answer for another's
 identity. Beyond the fields themselves:

@@ -364,6 +364,34 @@ fn a_near_dup_borrows_its_representatives_look_and_never_queues_for_its_own() {
 	);
 }
 
+/// A document's head and a track's transcript are two questions, even
+/// about one hash: the kind is part of the read's key, so the first
+/// answer cannot stand for the other question when a record's kind flips
+/// (a rename, a probe arriving) or two boxes classify one hash
+/// differently.
+#[test]
+fn a_read_of_one_kind_does_not_answer_for_the_other() {
+	let mut db = DB::default();
+	let b3 = b3("aa");
+	db.remember(
+		crate::look::key_of("text", &b3),
+		crate::look::judgment_of(
+			"m",
+			&crate::look::Look {
+				caption: "a letter".into(),
+				..Default::default()
+			},
+			0,
+			1,
+		),
+	);
+	assert_eq!(db.look_of("text", &b3).unwrap().caption, "a letter");
+	assert!(
+		db.look_of("audio", &b3).is_none(),
+		"a document's caption is not a song's transcript"
+	);
+}
+
 /// **D3's gate.** A caption is lent *downhill* only — from a
 /// representative whose owners cover the member's. A cut is
 /// owner-closed but not owner-*equal*: anna's cut can hold a photo only

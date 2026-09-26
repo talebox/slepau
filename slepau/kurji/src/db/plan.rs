@@ -225,7 +225,7 @@ pub fn normalize(meta: &FileMeta, request: &Version) -> Result<Version, DbError>
 		// redundant link.
 		let kind = SourceKind::from_mime(&meta._type);
 		gate(&mut v, kind, targets_image);
-		quantize(&mut v);
+		quantize(&mut v)?;
 		if kind.scalable() {
 			// The render bound is a real resource bound, so it applies with or
 			// without measurements
@@ -240,7 +240,7 @@ pub fn normalize(meta: &FileMeta, request: &Version) -> Result<Version, DbError>
 		probe,
 		probe.kind == SourceKind::Video && !targets_image,
 	)?;
-	quantize(&mut v);
+	quantize(&mut v)?;
 	tighten(&mut v, probe);
 	fit_webp(&mut v, probe);
 	Ok(v)
@@ -495,11 +495,12 @@ fn clamp_transforms(v: &mut Version, probe: &Probe, video: bool) -> Result<(), D
 /// work. Up and not down because `max` is a display hint — rounding down
 /// degrades what the user sees, rounding up costs bytes the browser downscales
 /// away invisibly.
-fn quantize(v: &mut Version) {
+fn quantize(v: &mut Version) -> Result<(), DbError> {
 	v.max = v.max.take().map(quantize_max);
-	v.b_v = v.b_v.take().map(quantize_bitrate);
-	v.b_a = v.b_a.take().map(quantize_bitrate);
+	v.b_v = v.b_v.take().map(quantize_bitrate).transpose()?;
+	v.b_a = v.b_a.take().map(quantize_bitrate).transpose()?;
 	v.fps = v.fps.map(|f| ladder_up(f, &FPS_LADDER));
+	Ok(())
 }
 
 /// Next ladder value at or above `v`; above the top of the ladder, `v` itself
@@ -532,12 +533,15 @@ fn quantize_max(max: Max) -> Max {
 		},
 	}
 }
-/// Unparseable bitrates pass through: dropping one would silently unbound the
-/// request instead of failing visibly at encode time.
-fn quantize_bitrate(b: String) -> String {
+/// Snaps a bitrate onto the ladder — and an unparseable one is a 400, not a
+/// key. Passing it through (the old rule) minted a fresh artifact space per
+/// spelling on a public endpoint and failed visibly only much later, in
+/// ffmpeg; refusing it here is [`quantize`]'s half of the same invariant
+/// `type=`'s allowlist keeps.
+fn quantize_bitrate(b: String) -> Result<String, DbError> {
 	match parse_bitrate(&b) {
-		Some(n) => format_bitrate(ladder_up(n, &BITRATE_LADDER)),
-		None => b,
+		Some(n) => Ok(format_bitrate(ladder_up(n, &BITRATE_LADDER))),
+		None => Err(format!("'{b}' isn't a bitrate — try 2M or 128k.").into()),
 	}
 }
 
@@ -643,6 +647,12 @@ fn build(meta: &FileMeta, mut v: Version) -> Plan {
 				return Plan::Transcode(v);
 			}
 			let container = v._type.clone().unwrap_or_else(|| "video/mp4".into());
+			// The container is the caller's to name and the box's to gate:
+			// an unlisted one is a 400 here, where it used to become a key and
+			// an ffmpeg invocation.
+			if !video_container_encodable(&container) {
+				return Plan::Invalid(format!("Can't produce '{container}'.").into());
+			}
 			let probe = meta.probe.as_ref();
 			let drop_audio = v.c_a.as_deref() == Some("none");
 			let copy = v.c_v.as_deref() == Some("copy");
@@ -698,6 +708,13 @@ fn build(meta: &FileMeta, mut v: Version) -> Plan {
 		// A waveform: an audio file has no frames, but it has a shape
 		SourceKind::Audio if targets_image => extract_to_image(meta, v),
 		SourceKind::Audio => {
+			// Same gate on the audio arm: only a container this box can mux
+			// is a plan (a `type=video/mp4` on a song is the URL's fault)
+			if let Some(target) = &v._type
+				&& !audio_container_encodable(target)
+			{
+				return Plan::Invalid(format!("Can't produce '{target}'.").into());
+			}
 			if v.c_a.is_none() {
 				v.c_a = Some("aac".into());
 			}
@@ -731,6 +748,30 @@ fn image_target_encodable(v: &Version) -> Result<(), Plan> {
 		},
 		_ => Ok(()),
 	}
+}
+
+/// The containers this box may write a **video** artifact in — an explicit
+/// allowlist, like the raster one above and for the same reason: `type=` is a
+/// request field every caller can spell, and passing it through to ffmpeg
+/// minted a fresh key, a full-size transcode and a diskful per spelling
+/// (`video/avi`, `video/x-flv`, `video/x-matroska`, …). These two are the
+/// planning table's own remux pairs (`docs/kurji_planner.md`, "Remux
+/// legality") and the pair every in-repo caller asks; every other container
+/// is `Invalid`, a deterministic 400 about the URL.
+fn video_container_encodable(container: &str) -> bool {
+	matches!(container, "video/mp4" | "video/webm")
+}
+
+/// The audio containers this box may write, one list for [`build`]'s audio
+/// arm. The five are the mimes the tree itself maps from filenames
+/// (`attic.rs`'s extension table), and the planner's own defaults
+/// (`audio/mpeg`, `audio/mp4`) are on it, so nothing the box builds by
+/// itself is refused.
+fn audio_container_encodable(container: &str) -> bool {
+	matches!(
+		container,
+		"audio/mpeg" | "audio/mp4" | "audio/ogg" | "audio/flac" | "audio/wav"
+	)
 }
 
 /// Kinds whose only possible artifact is an image: documents, vectors, raws and
@@ -1717,8 +1758,84 @@ mod test {
 		assert_eq!(norm(&m, "b_a=100k").b_a.as_deref(), Some("128k"));
 		assert_eq!(norm(&m, "fps=20").fps, Some(24));
 		assert_eq!(norm(&m, "fps=24").fps, Some(24));
-		// A bitrate we can't parse is kept, not silently unbounded
-		assert_eq!(norm(&m, "b_v=banana").b_v.as_deref(), Some("banana"));
+	}
+
+	/// **The reachable artifact space is finite or gated** — `type=` is a
+	/// request field any caller can spell, and the planner used to hand
+	/// whatever container it named straight to ffmpeg: `video/x-matroska`,
+	/// `video/avi`, `video/x-flv` … each one its own key and its own
+	/// full-size transcode. A container off its kind's allowlist is now the
+	/// same kind of 400 the raster arm has always answered, and every kind
+	/// the tree serves still serves.
+	#[test]
+	fn a_container_off_its_kind_s_allowlist_is_refused() {
+		let video = video_meta("video/mp4", "h264", Some("aac"), 1_500_000);
+		for r in [
+			"type=video/x-matroska",
+			"type=video/avi",
+			"type=video/quicktime",
+		] {
+			assert!(
+				matches!(
+					plan(&video, &request(r), &Default::default()),
+					Plan::Invalid(_)
+				),
+				"'{r}' has no place in the artifact space"
+			);
+		}
+		// …and the two the planning table names still plan
+		for r in ["type=video/mp4&c_v=hevc", "type=video/webm"] {
+			assert!(
+				matches!(
+					plan(&video, &request(r), &Default::default()),
+					Plan::Transcode(_)
+				),
+				"'{r}' is a container this box writes"
+			);
+		}
+
+		let audio = audio_meta("audio/mpeg", "mp3", 192_000);
+		for r in ["type=audio/x-ape", "type=video/mp4"] {
+			assert!(
+				matches!(
+					plan(&audio, &request(r), &Default::default()),
+					Plan::Invalid(_)
+				),
+				"'{r}' has no place in the artifact space"
+			);
+		}
+		for r in [
+			"type=audio/mp4&c_a=aac",
+			"type=audio/ogg&c_a=opus",
+			"type=audio/flac&c_a=flac",
+			"type=audio/wav&c_a=pcm_s16le",
+		] {
+			match plan(&audio, &request(r), &Default::default()) {
+				Plan::Transcode(v) => assert_eq!(
+					v._type.as_deref(),
+					Some(r.split('&').next().unwrap().trim_start_matches("type=")),
+					"{r}"
+				),
+				other => panic!("'{r}' is a container this box writes, got {other:?}"),
+			}
+		}
+	}
+
+	/// The typo half of the same invariant: an unparseable bitrate used to
+	/// pass through, so `?b_v=banana` and `?b_v=banana2` were two keys and
+	/// two failed encoders. A bound that can't be read is a 400.
+	#[test]
+	fn an_unparseable_bitrate_is_a_refusal_not_a_key() {
+		let m = video_meta("video/mp4", "h264", Some("aac"), 20_000_000);
+		for r in ["b_v=banana", "b_a=1.5x", "b_v=2.5Q"] {
+			assert!(
+				matches!(plan(&m, &request(r), &Default::default()), Plan::Invalid(_)),
+				"'{r}' isn't a bound"
+			);
+		}
+		// Every spelling that *is* a number still converges on one key
+		assert_eq!(norm(&m, "b_v=2000k").b_v.as_deref(), Some("2M"));
+		assert_eq!(norm(&m, "b_v=2.5M").b_v.as_deref(), Some("3M"));
 	}
 
 	// --- Transforms ---

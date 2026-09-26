@@ -352,9 +352,9 @@ impl Schema for ChunkSchema {
 		export_tables(
 			txn.open_table(CHUNKS).map_err(|e| err(&e))?,
 			txn.open_table(OP_RING).map_err(|e| err(&e))?,
-			// A spine from before there was history has no table; that is an
-			// empty window, not an error
-			txn.open_table(HISTORY).ok(),
+			// A read transaction would refuse a spine without it; this one
+			// creates it, which is the same shape a commit writes.
+			txn.open_table(HISTORY).map_err(|e| err(&e))?,
 		)
 	}
 
@@ -365,10 +365,7 @@ impl Schema for ChunkSchema {
 		match name {
 			"chunks" => txn.open_table(CHUNKS).map_err(|e| err(&e))?.len(),
 			"op_ring" => txn.open_table(OP_RING).map_err(|e| err(&e))?.len(),
-			"history" => match txn.open_table(HISTORY) {
-				Ok(table) => table.len(),
-				Err(_) => return Ok(0),
-			},
+			"history" => txn.open_table(HISTORY).map_err(|e| err(&e))?.len(),
 			_ => return Err(format!("chunk has no table named '{name}'")),
 		}
 		.map_err(|e| err(&e))
@@ -386,8 +383,11 @@ impl Schema for ChunkSchema {
 					.map(Some)
 					.map_err(|e| err(&e));
 			}
-			if let Ok(history) = txn.open_table(HISTORY)
-				&& let Some(row) = history.get(quint.inner()).map_err(|e| err(&e))?
+			if let Some(row) = txn
+				.open_table(HISTORY)
+				.map_err(|e| err(&e))?
+				.get(quint.inner())
+				.map_err(|e| err(&e))?
 			{
 				return serde_json::from_slice(row.value())
 					.map(Some)
@@ -408,11 +408,7 @@ impl Schema for ChunkSchema {
 /// tables: a read transaction's read-only ones, or a write transaction's —
 /// which redb opens for reading too, and which [`rows_for`] must use to see
 /// the state its own commit is about to replace.
-fn export_tables<C, R, H>(
-	chunks: C,
-	ring: R,
-	history: Option<H>,
-) -> Result<DBData, String>
+fn export_tables<C, R, H>(chunks: C, ring: R, history: H) -> Result<DBData, String>
 where
 	C: ReadableTable<u32, &'static [u8]>,
 	R: ReadableTable<&'static str, &'static [u8]>,
@@ -433,14 +429,12 @@ where
 			serde_json::from_slice(v.value()).map_err(|e| err(&e))?,
 		);
 	}
-	if let Some(history) = history {
-		for row in history.range::<u32>(..).map_err(|e| err(&e))? {
-			let (k, v) = row.map_err(|e| err(&e))?;
-			data.history.set_row(
-				ChunkId::from(k.value()),
-				serde_json::from_slice(v.value()).map_err(|e| err(&e))?,
-			);
-		}
+	for row in history.range::<u32>(..).map_err(|e| err(&e))? {
+		let (k, v) = row.map_err(|e| err(&e))?;
+		data.history.set_row(
+			ChunkId::from(k.value()),
+			serde_json::from_slice(v.value()).map_err(|e| err(&e))?,
+		);
 	}
 	Ok(data)
 }
@@ -452,7 +446,7 @@ fn export_txn(txn: &WriteTransaction) -> Result<DBData, String> {
 	export_tables(
 		txn.open_table(CHUNKS).map_err(|e| err(&e))?,
 		txn.open_table(OP_RING).map_err(|e| err(&e))?,
-		txn.open_table(HISTORY).ok(),
+		txn.open_table(HISTORY).map_err(|e| err(&e))?,
 	)
 }
 
@@ -929,6 +923,48 @@ mod tests {
 			op_id: op_id.into(),
 			base,
 		})
+	}
+
+	/// **The `history` table is part of the shape a current box writes.**
+	/// Every import and every commit opens all three tables, so a spine
+	/// holding the other two and not this one is not a spine this build
+	/// made — and its rows are not read as an empty window.
+	#[test]
+	fn a_spine_without_its_history_table_is_not_read() {
+		let dir = tmp("no_history");
+		let path = dir.join("chunk.spine.redb");
+		// A spine from before the window existed: both state tables this
+		// build already had, and no `history`.
+		{
+			let db = redb::Database::create(&path).unwrap();
+			let txn = db.begin_write().unwrap();
+			{
+				let id: ChunkId = "lusab_babad".parse().unwrap();
+				let chunk = Chunk {
+					id,
+					value: v2(id, "note"),
+					owner: "john".into(),
+					created: 1,
+					modified: 2,
+				};
+				let mut chunks = txn.open_table(CHUNKS).unwrap();
+				chunks
+					.insert(id.inner(), json(&chunk).unwrap().as_slice())
+					.unwrap();
+				txn.open_table(OP_RING).unwrap();
+			}
+			txn.commit().unwrap();
+		}
+
+		let spine = Spine::open(&path).unwrap();
+		assert!(
+			spine.export().is_err(),
+			"the rows of a spine with no history table are not read"
+		);
+		assert!(
+			spine.ls().is_err(),
+			"and the table list says it is not this build's shape"
+		);
 	}
 
 	/// **The stored op shape has no optional half.** Every entry a current

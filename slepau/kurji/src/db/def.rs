@@ -1505,15 +1505,18 @@ impl DB {
 	// ── the date ladder's index (super::taken) ───────────────────────
 
 	/// One owner's dated records, newest capture first; `before` is an
-	/// exclusive bound on the timestamp — the timeline's cursor.
+	/// exclusive bound on the `(ts, id)` pair — the timeline's cursor. A
+	/// missing id is the **start of that second**: every id above it at
+	/// that `ts` is excluded, which is what a bare-timestamp cursor has
+	/// always meant.
 	pub fn dated_desc<'a>(
 		&'a self,
 		user: &str,
-		before: Option<i64>,
+		before: Option<(i64, Option<MediaId>)>,
 	) -> impl Iterator<Item = LockedAtomic<Media>> + 'a {
 		use std::ops::Bound::{Excluded, Unbounded};
 		let upper = match before {
-			Some(b) => Excluded((b, MediaId::from(u64::MIN))),
+			Some((ts, id)) => Excluded((ts, id.unwrap_or(MediaId::from(u64::MIN)))),
 			None => Unbounded,
 		};
 		self.by_taken.get(user).into_iter().flat_map(move |set| {

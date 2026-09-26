@@ -4,8 +4,11 @@
 //! attic — this is a *view for the owner*, not a listing others see).
 //!
 //! - Default: dated records, `taken.ts` descending. `before` is an
-//!   exclusive timestamp cursor; the reply's `next` is the timestamp to
-//!   pass back, `null` at the end.
+//!   exclusive cursor on the record's **`(ts, id)` pair**, spelled
+//!   `<ts>_<id>`; a bare `<ts>` (or a `<ts>` with a blank id) is a cursor
+//!   from before the pair and means "start of that second" — the whole
+//!   second excluded, the contract the bare timestamp always had. The
+//!   reply's `next` is the pair to pass back, `null` at the end.
 //! - `undated=true`: the image/video/audio records with no date, in
 //!   stable id order. The cursor is the last id — `next` carries it and
 //!   `before` takes it back (exclusive), same shape.
@@ -37,10 +40,28 @@ const MAX_LIMIT: usize = 1000;
 pub struct TimelineQuery {
 	limit: Option<usize>,
 	/// The cursor: a `taken.ts` (dated) or a media id (undated), both
-	/// exclusive — the echo of the last page's `next`.
+	/// exclusive — the echo of the last page's `next`. A dated cursor is
+	/// `<ts>_<id>`; a bare `<ts>`, or one with a blank id, is read as the
+	/// **start of that second** (the whole second excluded), which is what
+	/// every cursor handed out before the pair meant.
 	before: Option<String>,
 	undated: bool,
 	kind: Option<TimelineKind>,
+}
+
+/// A dated cursor: `(ts, id)` from `<ts>_<id>`, the id absent for a bare
+/// `<ts>` (or a blank one) — "start of that second", the whole second
+/// excluded. The split is on the first `_`: a timestamp never contains
+/// one, so an id's own proquint separator can't be mistaken for it.
+fn parse_dated_cursor(s: &str) -> Option<(i64, Option<MediaId>)> {
+	fn start(ts: &str) -> Option<(i64, Option<MediaId>)> { Some((ts.parse().ok()?, None)) }
+	match s.split_once('_') {
+		Some((ts, id)) if !id.is_empty() => {
+			Some((ts.parse().ok()?, Some(MediaId::from_quint(id).ok()?)))
+		},
+		Some((ts, _)) => start(ts),
+		None => start(s),
+	}
 }
 
 /// The coarse kinds a timeline speaks — the words a person means, not
@@ -183,13 +204,13 @@ pub async fn timeline(
 			}
 		}
 	} else {
-		let before = match &q.before {
-			Some(s) => Some(s.parse::<i64>().map_err(|_| bad_cursor(s))?),
+		let after = match &q.before {
+			Some(s) => Some(parse_dated_cursor(s).ok_or_else(|| bad_cursor(s))?),
 			None => None,
 		};
 		// The (owner, ts) index walks newest-first from the cursor —
 		// never a scan of everything the caller owns
-		for media in db.dated_desc(user, before) {
+		for media in db.dated_desc(user, after) {
 			let m = media.rlock();
 			let Some(kind) = kind_of(&m) else { continue };
 			if q.kind.is_some_and(|k| k != kind) {
@@ -206,7 +227,11 @@ pub async fn timeline(
 	entries.truncate(limit);
 	let next = match (more, entries.last()) {
 		(true, Some(last)) if q.undated => serde_json::json!(last.id),
-		(true, Some(last)) => serde_json::json!(last.taken.unwrap().ts),
+		// The pair, never the bare second: a run of records sharing a `ts`
+		// must survive a page boundary inside it
+		(true, Some(last)) if last.taken.is_some() => {
+			serde_json::json!(format!("{}_{}", last.taken.unwrap().ts, last.id))
+		},
 		_ => serde_json::Value::Null,
 	};
 	Ok(Json(Timeline {
@@ -292,7 +317,11 @@ mod tests {
 
 		let v = ask(&db, "john", q(json!({"limit": 2}))).await;
 		assert_eq!(names(&v), ["new", "mid"], "newest first, any wing");
-		assert_eq!(v["next"], json!(200), "the cursor is the last ts");
+		assert_eq!(
+			v["next"],
+			json!(format!("200_{}", MediaId::from(2u64).to_quint())),
+			"the cursor is the (ts, id) pair"
+		);
 		assert_eq!(
 			v["undated_count"],
 			Value::Null,
@@ -319,6 +348,60 @@ mod tests {
 		// Another user sees their own timeline alone
 		let v = ask(&db, "nina", q(json!({}))).await;
 		assert_eq!(names(&v), ["hers"]);
+	}
+
+	/// **A page boundary inside one second loses nothing and repeats
+	/// nothing.** `taken` has second resolution, and one told date or one
+	/// camera burst can put a whole run of records on the same `ts`; with a
+	/// bare-timestamp cursor the page after the boundary excluded the whole
+	/// second and silently dropped the rest of the run. The cursor is the
+	/// pair — and a bare `ts`, or a `ts` with a blank id, still means "start
+	/// of that second", the old contract, to the letter.
+	#[tokio::test]
+	async fn a_page_boundary_inside_one_second_loses_and_repeats_nothing() {
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		// Five records on one second, one just below it
+		for (id, name) in [(1u64, "a"), (2, "b"), (3, "c"), (4, "d"), (5, "e")] {
+			add(&db, id, name, "john", "image/png", true, Some(500));
+		}
+		add(&db, 6, "older", "john", "image/png", true, Some(400));
+
+		let mut walked: Vec<String> = vec![];
+		let mut before: Option<String> = None;
+		for _ in 0..10 {
+			let mut ask_q = json!({"limit": 2});
+			if let Some(b) = &before {
+				ask_q["before"] = json!(b);
+			}
+			let v = ask(&db, "john", q(ask_q)).await;
+			walked.extend(names(&v).iter().map(|n| n.to_string()));
+			match v["next"].as_str() {
+				Some(next) => before = Some(next.to_string()),
+				None => break,
+			}
+		}
+		let mut got = walked.clone();
+		got.sort();
+		let mut want = vec!["a", "b", "c", "d", "e", "older"];
+		want.sort();
+		assert_eq!(got, want, "no repeats and none lost: {walked:?}");
+
+		// The page resumes *inside* the second, by the pair…
+		let v = ask(&db, "john", q(json!({"limit": 2}))).await;
+		assert_eq!(
+			v["next"],
+			json!(format!("500_{}", MediaId::from(4u64).to_quint())),
+			"the cursor names the pair, not the last second"
+		);
+		// …and a bare ts (a caller from before the pair), or a ts with a
+		// blank id, still means "start of that second": the whole second out.
+		for bare in ["500", "500_"] {
+			assert_eq!(
+				names(&ask(&db, "john", q(json!({"before": bare}))).await),
+				["older"],
+				"'{bare}' is the old cursor's meaning"
+			);
+		}
 	}
 
 	#[tokio::test]

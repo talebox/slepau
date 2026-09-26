@@ -161,9 +161,10 @@ pub type Pending = ViewMessage;
 
 /// The transcript view, `conversations/<id>` on the stream — complete at
 /// any instant: the saved path, and the turn in flight if there is one.
-/// A fetch in the gap between a send's save and the turn's registration
-/// sees the pre-turn state (`pending: null`, the ask alone) — poll for the
-/// answer's save, not for `pending`.
+/// The turn rides `pending` from its registration until its finishing save
+/// is durable, so `pending: null` with the answer in `messages` is the
+/// settled state — the answer and the turn's end arrive together — and a
+/// fetch can still be behind a save it has not heard about.
 #[derive(Debug, Serialize, Clone)]
 pub struct Transcript {
 	pub id: String,

@@ -21,7 +21,10 @@
 //! mention is saved and queued, and the pen is the conversation's, never a
 //! person's (`docs/tavla.md` §4).
 //!
-//! The record is also the pen: only the turn on it writes the file. A
+//! The record is also the pen: only the turn on it writes the file, and it
+//! keeps the record until its last write is durable
+//! (`proxy::TurnState::finish`), so an edit door — a `drop` among them — is
+//! refused for the turn's whole life, its finishing save included. A
 //! loop that panics or is torn down frees it on the way out
 //! (`proxy::TurnState`'s guard); Stop frees it after a grace when nothing
 //! answers the signal; the reaper frees whatever has been silent past
@@ -509,6 +512,11 @@ impl Turns {
 
 	/// Take `turn` off the registry — only if it is still the one there, so
 	/// a slow finish never evicts a successor. Answers whether it was.
+	///
+	/// The caller keeps it on the record until its last write has landed
+	/// (`proxy::TurnState::finish`): the registry is the pen, so an edit door
+	/// is refused for the whole life of the turn, and a drop can never be
+	/// read from a file the turn's own write has not reached yet.
 	pub fn finish(&self, turn: &Arc<Turn>) -> bool {
 		let mut map = self.inner.mlock();
 		if map

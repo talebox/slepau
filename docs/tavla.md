@@ -146,6 +146,16 @@ is saved and queued, never a 409 that loses a message. In a room the second ask
 through the OpenAI door is **saved and answered with the receipt**; a plain 1:1
 keeps today's 409 with nothing saved (`docs/tavla_sync.md`, Send).
 
+**The pen covers the turn's last write.** It is given up only once the
+finishing save is durable, so the edit doors (`PATCH`, a `drop` among them) are
+refused for the turn's whole life. Were the pen free a hair earlier, a drop
+would be read from a file the answer had not reached yet and then written over
+by the turn's own save, under a newer `seq` every device must accept — the
+dropped message flashing back. The turn's place in the view rides its pen:
+`pending` until the save lands, which is why a fetch is never answered the state
+before the turn (`docs/tavla_sync.md`, Views;
+`sync_contract::a_drop_under_a_finishing_turn_is_refused_until_the_save_lands`).
+
 **The plain message door is free.** A person's message is appended to the head
 and saved at once, even mid-turn. The turn's own writes must never move the head
 off a newer message: at `finish` (and at each tool-batch save) the box attaches

@@ -9,12 +9,13 @@
 //! functions the HTTP door and `/tavla/stream` call.
 
 // The writer's spine guard is a process-global lock and it is held across
-// the awaits below on purpose: the gap the test pins is the turn being off
-// the registry while its save has not landed, and the lock is what holds
-// the save back. Dropping it before the await would delete the gap.
+// the awaits below on purpose: the window
+// `a_drop_under_a_finishing_turn_is_refused_until_the_save_lands` pins is
+// the turn's last save on its way, and the lock is what holds the save back.
+// Dropping it before the await would close the window.
 #![allow(
 	clippy::await_holding_lock,
-	reason = "this module pins the finish gap; the held spine lock is what makes the gap happen"
+	reason = "this module holds the spine lock to pin the finishing window; the lock is what holds the save back"
 )]
 
 use std::{
@@ -463,9 +464,9 @@ async fn a_scripted_turn_reads_whole_at_every_point() {
 	);
 
 	// NATURAL END — pending null, the whole answer in `messages`, once.
-	// (The turn leaves the registry a hair before the finishing save lands;
-	// a fetch in that gap is still complete and well-formed — `check` ran
-	// on it — and the save's own ping settles everyone. Poll to the save.)
+	// (The turn rides `pending` until its finishing save is durable, so the
+	// fetch that finds `pending: null` finds the answer saved; `check` ran on
+	// every look, the gap included.)
 	tx2.send(Bytes::from_static(DONE)).unwrap();
 	drop(tx2);
 	let v = view_when(&app.turns, &id, &mut seq, "the settled turn", |v| {
@@ -543,38 +544,42 @@ async fn a_scripted_turn_reads_whole_at_every_point() {
 	drop(tx3);
 }
 
-/// **The finish gap, held open** (`TurnState::finish`): the turn leaves the
-/// registry a hair before its save lands, so a fetch can answer the state the
-/// conversation was in *before* the turn — the ask in `messages`,
-/// `pending: null`, the version the ask's save left. That snapshot is stale,
-/// not false: it is what the view answered between the ask's save and the
-/// turn's registration, the same node is still never shown twice (the one
-/// direction `docs/tavla_sync.md`, Views, promises), and the save's own ping —
-/// emitted after the write — settles everyone. A device, or a cell, that
-/// reads only `pending` has to keep polling to the *save*.
+/// **A drop offered under a finishing turn is refused, never undone**
+/// (`TurnState::finish`): the turn keeps its place on the registry until its
+/// last save is durable, so the window the old order left open is gone. In
+/// that window a device used to be answered the state *before* the turn —
+/// the ask in `messages`, `pending: null` — which made it offer the ✕; a
+/// `drop` that landed there was read from a file the answer had not reached
+/// yet, and the turn's own write then put the dropped message back, under a
+/// newer `seq` every device had to accept. The message flashed back
+/// (`docs/tavla_sync.md`, Views).
 ///
-/// The gap is held open the honest way: the test holds the writer's own write
-/// lock (`spine`), the one the relay takes for an adoption and every save
-/// takes, so the finishing save stops there and the file cannot advance under
-/// the fetch. Nothing else is frozen — the fetch reads the file and the
-/// registry exactly as a device's does (`socket::dispatch`, and no spine lock
-/// on the transcript path).
+/// The window is held open the honest way: the test holds the writer's own
+/// write lock (`spine`), the one the relay takes for an adoption and every
+/// save takes, so the finishing save stops there and the file cannot advance
+/// under the fetch. While it is held the turn is still on the record — the
+/// view shows the answer as `pending`, never the pre-turn state — and the
+/// drop door refuses (409); once the save lands the same drop lands, and
+/// stays. Nothing else is frozen: the fetch reads the file and the registry
+/// exactly as a device's does (`socket::dispatch`, and no spine lock on the
+/// transcript path).
 #[tokio::test(flavor = "multi_thread")]
-async fn the_finish_gap_answers_the_state_before_the_turn() {
+async fn a_drop_under_a_finishing_turn_is_refused_until_the_save_lands() {
 	let _keep_sender_alive = pings();
-	let id = conversation::u32_to_proquint(0x5EED_0003);
+	let id = conversation::u32_to_proquint(0x5EED_0004);
 	conversation::delete_conversation(None, USER, &id).ok();
 
-	// One scripted body, fed by this test: the turn waits on it, so the
-	// finish happens when the test says so.
-	let (tx, rx) = mpsc::unbounded_channel::<Bytes>();
-	let bodies: Bodies = Arc::new(Mutex::new(VecDeque::from([rx])));
+	// Two scripted bodies, one per turn: the first turn's answer, then the
+	// second ask's.
+	let (tx1, rx1) = mpsc::unbounded_channel::<Bytes>();
+	let (tx2, rx2) = mpsc::unbounded_channel::<Bytes>();
+	let bodies: Bodies = Arc::new(Mutex::new(VecDeque::from([rx1, rx2])));
 	let gate = Arc::new(Semaphore::new(0));
 	let mut app = rig(bodies, gate).await;
 
 	// A spine behind the box, so saves go through the writer whose lock is
 	// the holdable one. (The gate's own rig is a keyless box: file-only.)
-	let dir = common::test_env::TmpDir::new("tavla_sync", "finish_gap");
+	let dir = common::test_env::TmpDir::new("tavla_sync", "drop_finish");
 	let spine: LockedAtomic<Arc<conversation::spine::Spine>> = Arc::new(RwLock::new(
 		Arc::new(conversation::spine::boot_at(&dir.join("tavla.spine.redb"))),
 	));
@@ -583,59 +588,124 @@ async fn the_finish_gap_answers_the_state_before_the_turn() {
 		box_name: "box".into(),
 	});
 
-	// SEND — the ask is saved and the turn is on the record before the door
-	// answers (202), and the turn is waiting on this body.
-	let (status, _receipt) = send(&app, &id, "hi").await;
+	// FIRST TURN, settled: "why cats?" and its answer are on the file.
+	let (status, _receipt) = send(&app, &id, "why cats?").await;
 	assert_eq!(status, StatusCode::ACCEPTED);
+	tx1.send(text_delta("The cat sat down.")).unwrap();
+	tx1.send(Bytes::from_static(DONE)).unwrap();
+	drop(tx1);
 	let mut seq = 0u64;
-	let ask = fetch(&app.turns, &id);
-	check(&ask, &mut seq);
-	assert_eq!(ask["messages"].as_array().unwrap().len(), 1, "{ask}");
-	assert!(
-		!ask["pending"].is_null(),
-		"the turn is on the record before it streams:\n{ask}"
-	);
-	let ask_seq = ask["seq"].as_u64().expect("the ask's save");
+	let settled = view_when(&app.turns, &id, &mut seq, "the settled first turn", |v| {
+		v["pending"].is_null() && v["messages"].as_array().unwrap().len() == 2
+	})
+	.await;
+	let ask = settled["messages"][0]["node"]
+		.as_str()
+		.expect("the ask's node")
+		.to_string();
+
+	// SECOND TURN — the ask is saved, the turn is on the record, and it is
+	// waiting on this body.
+	let (status, _receipt) = send(&app, &id, "and dogs?").await;
+	assert_eq!(status, StatusCode::ACCEPTED);
+	let asked_seq = fetch(&app.turns, &id)["seq"]
+		.as_u64()
+		.expect("the ask's save");
 
 	// The writer's lock, held from here: the finishing save stops at it.
 	let held = spine.wlock();
-	tx.send(text_delta("Hello there.")).unwrap();
-	tx.send(Bytes::from_static(DONE)).unwrap();
-	drop(tx);
+	tx2.send(text_delta("Dogs are fine.")).unwrap();
+	tx2.send(Bytes::from_static(DONE)).unwrap();
+	drop(tx2);
 
-	// THE GAP — the turn is off the registry and its save has not landed.
-	let gap = view_when(&app.turns, &id, &mut seq, "the gap", |v| {
-		v["pending"].is_null()
+	// THE WINDOW — the turn is at its last save and the file has not moved.
+	// The view is complete and it is *live*: the answer rides `pending`, so
+	// no device is offered the ✕ by the state before the turn.
+	let window = view_when(&app.turns, &id, &mut seq, "the save on its way", |v| {
+		v["pending"]["content"] == "Dogs are fine."
 	})
 	.await;
+	// Give the loop time to reach the save it is blocked on, then look: the
+	// pen is still the turn's. Under the old order it was gone by now.
+	for _ in 0..20 {
+		tokio::time::sleep(Duration::from_millis(5)).await;
+		assert!(
+			app.turns.is_running(&id),
+			"the turn holds the conversation through its last save:\n{window}"
+		);
+	}
 	assert_eq!(
-		gap["seq"].as_u64(),
-		Some(ask_seq),
-		"the gap answers the version before the turn:\n{gap}"
+		fetch(&app.turns, &id)["seq"].as_u64(),
+		Some(asked_seq),
+		"the save is still held, so the file has not moved"
 	);
-	assert_eq!(
-		gap["messages"].as_array().unwrap().len(),
-		1,
-		"the ask, and the answer in neither place:\n{gap}"
+
+	// A drop offered there is refused — the turn's tree is what will land,
+	// and a drop that landed first would be written over by it.
+	let (status, refusal) = patch(&app, &id, json!({ "drop": ask })).await;
+	assert_eq!(status, StatusCode::CONFLICT, "{refusal}");
+	assert!(
+		refusal.as_str().unwrap().contains("Still answering"),
+		"the refusal says why: {refusal}"
 	);
-	println!("THE FINISH GAP: {gap}");
 
 	// RELEASED — the save lands, the answer joins `messages` once, and the
-	// version bumps.
+	// turn leaves the record.
 	drop(held);
 	let end = view_when(&app.turns, &id, &mut seq, "the save", |v| {
-		v["pending"].is_null() && v["seq"].as_u64().unwrap_or(0) > ask_seq
+		v["pending"].is_null() && v["seq"].as_u64().unwrap_or(0) > asked_seq
 	})
 	.await;
-	let messages = end["messages"].as_array().unwrap();
-	assert_eq!(messages.len(), 2, "the answer landed:\n{end}");
-	assert_eq!(messages[1]["role"], "assistant");
-	assert!(
-		messages[1]["content"]
-			.as_str()
-			.is_some_and(|said| said.contains("Hello there.")),
-		"the whole answer, saved once:\n{end}"
+	assert_eq!(
+		end["messages"].as_array().unwrap().len(),
+		4,
+		"the answer landed:\n{end}"
 	);
+
+	// THE SAME DROP, now that the pen is free: it lands — and it stays, on
+	// the reply and on a fresh fetch alike.
+	let (status, dropped) = patch(&app, &id, json!({ "drop": ask })).await;
+	assert_eq!(status, StatusCode::OK, "{dropped}");
+	let said = |v: &Value| -> Vec<String> {
+		v["messages"]
+			.as_array()
+			.unwrap()
+			.iter()
+			.map(|m| m["content"].as_str().unwrap().to_string())
+			.collect()
+	};
+	let out = said(&dropped);
+	assert!(
+		!out
+			.iter()
+			.any(|s| s.contains("why cats?") || s.contains("The cat sat down.")),
+		"the dropped question and its answer are out:\n{dropped}"
+	);
+	assert!(out.iter().any(|s| s.contains("and dogs?")));
+	assert!(out.iter().any(|s| s.contains("Dogs are fine.")));
+	let v = fetch(&app.turns, &id);
+	check(&v, &mut seq);
+	assert!(
+		!said(&v).iter().any(|s| s.contains("why cats?")),
+		"nothing wrote it back:\n{v}"
+	);
+}
+
+/// The drop door, as a device drives it (`ends::patch_conversation`): the
+/// status and the body it answers with.
+async fn patch(app: &AppState, id: &str, body: Value) -> (StatusCode, Value) {
+	let resp = ends::patch_conversation(
+		State(app.clone()),
+		Extension(claims()),
+		Path(id.to_string()),
+		Json(serde_json::from_value::<ends::ConversationPatch>(body).unwrap()),
+	)
+	.await;
+	let status = resp.status();
+	let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+	let value = serde_json::from_slice(&bytes)
+		.unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
+	(status, value)
 }
 
 #[tokio::test(flavor = "multi_thread")]

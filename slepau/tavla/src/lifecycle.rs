@@ -415,13 +415,13 @@ fn row(v: &Value, id: &str) -> Value {
 /// turn is over **and the save that ended it has landed**, which is the
 /// state the cells below read.
 ///
-/// `pending: null` (or `!Turn::is_running`) alone is not it: `TurnState::finish`
-/// takes the turn off the registry a hair before the finishing save does, so a
-/// fetch in that gap answers the state the conversation was in *before* the
-/// turn — the ask in `messages`, `pending: null` — stale, not false. The
-/// save's own ping settles everyone; a cell waits for the state it is about to
-/// assert (`sync_contract.rs`'s `the_finish_gap_answers_the_state_before_the_turn`;
-/// the blind suite's `settled(box, cookie, id, answer)` is the same shape).
+/// The turn rides `pending` (and the row's `running`) until that save is
+/// durable, so its end and the answer arrive together; a cell still polls to
+/// the state it is about to assert, because a fetch can always be behind a
+/// save it has not heard about. The finishing window is held open by
+/// `sync_contract.rs`'s
+/// `a_drop_under_a_finishing_turn_is_refused_until_the_save_lands`; the
+/// blind suite's `settled(box, cookie, id, answer)` is the same shape.
 async fn settled(app: &AppState, user: &str, id: &str, answer: &str) {
 	for _ in 0..600 {
 		let r = row(&sidebar(app, user), id);
@@ -439,9 +439,10 @@ async fn settled(app: &AppState, user: &str, id: &str, answer: &str) {
 	);
 }
 
-/// Poll the view until `pred` holds. (The turn leaves the registry a hair
-/// before its finishing save lands; a fetch in that gap is complete and
-/// well-formed, but not yet the answer — so a test waits for the save.)
+/// Poll the view until `pred` holds. (The turn leaves the record — and
+/// stops riding `pending` — only once its finishing save is durable, so the
+/// answer and the turn's end arrive together; a test still waits for the
+/// state it is about to assert.)
 async fn view_when(app: &AppState, id: &str, pred: impl Fn(&Value) -> bool) -> Value {
 	for _ in 0..600 {
 		let v = fetch(&app.turns, id);

@@ -76,8 +76,8 @@ pub struct Task {
 	/// plan's P11). Neither the record's probe nor the request moves while
 	/// the task waits, so the number is settled the moment it lands.
 	pub weight: usize,
-	/// The slot budget `weight` was priced against — `num_cpus::get()` in
-	/// every running box, so the cached price is always the right one
+	/// The slot budget `weight` was priced against — `available_cpus()`
+	/// in every running box, so the cached price is always the right one
 	/// there. A caller asking about a *different* budget (the scheduler's
 	/// own tests, which pin the arithmetic at a fixed cpu count) gets a
 	/// fresh price instead of a stale one.
@@ -89,7 +89,7 @@ impl Task {
 	/// [`DB::queue`] the moment the task lands, so the fill loop only ever
 	/// reads the number.
 	pub(crate) fn price(&mut self, db: &DB) {
-		self.priced_for = num_cpus::get();
+		self.priced_for = available_cpus();
 		self.weight = task_weight(db, &self._ref, self.priced_for);
 	}
 }
@@ -127,6 +127,16 @@ impl Hash for Task {
 /// Before this every raster cost one slot: sixteen 2 GB decodes at once,
 /// and the OOM the per-decode limit exists to prevent.
 pub const SLOT_PIXELS: u64 = 16_000_000;
+
+/// The conversion-slot budget: `std::thread::available_parallelism()` is the
+/// std answer to how many threads can run here — it reads the affinity mask
+/// and the cgroup CPU limit, so a container- or taskset-capped box is sized
+/// by what it may really use — and it needs no dependency. It replaces
+/// `num_cpus::get()` (the same logical-cpu question) and keeps the same floor
+/// of one when even std can't size the box.
+fn available_cpus() -> usize {
+	std::thread::available_parallelism().map_or(1, |n| n.get())
+}
 
 /// How many conversion slots a task takes.
 ///
@@ -325,7 +335,7 @@ pub async fn conversion_service(
 	// alongside the result.
 	let mut in_flight: HashMap<VersionReference, usize> = HashMap::new();
 
-	let cpus = num_cpus::get();
+	let cpus = available_cpus();
 	// Rung by `DB::queue` on every direct enqueue (media_get's wait path,
 	// stand-in upgrades, `socket::prewarm_page`'s demand signal) — the producers
 	// that don't go through `task_rx`. The sleep below is only a backstop.
@@ -635,6 +645,25 @@ mod test {
 		// A reference to media we don't have costs nothing to (not) convert
 		let gone = VersionReference::from((9u64.into(), VersionString::default()));
 		assert_eq!(task_weight(&db, &gone, cpus), 1);
+	}
+
+	/// The budget is the std's answer, floored at one — and a task queued
+	/// against it is priced once, for that same budget, so the cache
+	/// `pick_task` reads is always a hit on a running box.
+	#[test]
+	fn the_slot_budget_is_the_std_answer_floored_at_one() {
+		let expected = std::thread::available_parallelism().map_or(1, |n| n.get());
+		assert_eq!(available_cpus(), expected);
+		let (db, id) = db_with_media("image/png");
+		let _ref =
+			VersionReference::from((id, VersionString::from("type=image/webp&max=500_2")));
+		let mut task = Task::from((10, _ref));
+		task.price(&db);
+		assert_eq!(
+			task.priced_for, expected,
+			"priced against the box's real budget"
+		);
+		assert_eq!(task.weight, task_weight(&db, &task._ref, expected));
 	}
 
 	/// A dir listing's worth of on-demand thumbs queues politely: only

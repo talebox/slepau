@@ -960,9 +960,9 @@ where the setting goes when kurji gets the same pass.
 
 ## Performance *(P3–P6, as built)*
 
-1. **Weighted concurrency.** `conversion_service` ran up to `num_cpus`
-   blocking tasks — but ffmpeg self-threads, so N videos ≈ N×cpus threads of
-   oversubscription. Weight: raster/thumbnail = 1, video/audio =
+1. **Weighted concurrency.** `conversion_service` ran up to the box's CPU
+   count blocking tasks — but ffmpeg self-threads, so N videos ≈ N×cpus
+   threads of oversubscription. Weight: raster/thumbnail = 1, video/audio =
    `max(1, cpus/4)` (`task_weight`). It spawns the first unstarted task whose
    weight fits the free budget (anything goes when nothing is running, so a
    heavy task can't starve forever on a small machine) and tracks in-flight

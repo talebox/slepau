@@ -24,8 +24,7 @@ use common::utils::{LockRecover, LockedAtomic, get_secs};
 use serde::{Deserialize, Serialize};
 
 use super::{
-	Arrival, Arrived, DB, Media, MediaId, facts::MAX_PAGE, plans, taken::Taken,
-	view::KindFacet,
+	Arrival, DB, Media, MediaId, facts::MAX_PAGE, plans, taken::Taken, view::KindFacet,
 };
 
 /// One owned record's local facts — everything the room's engine judges
@@ -267,10 +266,10 @@ fn fold_runs(
 	let mut sweep_at = SWEEP_AT;
 	for locked in owned {
 		let m = locked.rlock();
-		// One reading of the record's arrival, for both questions: is it
-		// still crossing, and which run does it belong to
+		// The arrival answers two questions: is the record still crossing
+		// (the one predicate's), and which run does it belong to
 		let arrival = m.arrival.as_deref();
-		let crossing = m.name.is_empty() && arrival.is_some_and(|a| a.how == Arrived::Ingest);
+		let crossing = m.still_arriving();
 		// An empty batch is the mount's write-through, not a run — and a
 		// record with no arrival at all is older than the stamp
 		let Some(batch) = arrival.map(|a| a.batch.as_str()).filter(|b| !b.is_empty()) else {

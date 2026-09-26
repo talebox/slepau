@@ -39,10 +39,17 @@ impl<'de> Deserialize<'de> for Max {
 		let split_x = s.split('x').collect::<Vec<_>>();
 
 		if split_x.len() == 2 {
-			Ok(Self::Absolute(
-				split_x[0].parse().ok(),
-				split_x[1].parse().ok(),
-			))
+			// An empty side is a real "no bound here" (`max=100x`); a
+			// non-empty side that isn't a number is a typo, and swallowing
+			// it as `None` would quietly widen the ask to "no bound at all".
+			fn side<E: serde::de::Error>(s: &str) -> Result<Option<usize>, E> {
+				if s.is_empty() {
+					return Ok(None);
+				}
+				s.parse().map(Some).map_err(|_| E::custom("Max invalid"))
+			}
+
+			Ok(Self::Absolute(side(split_x[0])?, side(split_x[1])?))
 		} else if s.ends_with("_2") {
 			Ok(Self::Area(
 				s.replace("_2", "")
@@ -657,6 +664,21 @@ mod test {
 			"max=100_2&type=img/test",
 			VersionString::from("max=100_2&type=img/test").0,
 			"Should only allow Version key and should reorder alphabetically."
+		);
+	}
+
+	/// A two-part `max` whose sides aren't numbers used to be swallowed:
+	/// both `parse().ok()`s turned into `None`, and the key was rewritten as
+	/// `max=x` — the spelling of "no bound at all" — so a typo asked for
+	/// less than it meant to. An empty side is a real "no bound here"
+	/// (`max=100x`); a non-empty side that doesn't parse is a 400.
+	#[test]
+	fn a_malformed_two_part_max_is_refused_not_read_as_no_bound() {
+		let answer = VersionString::new("max=abcxdef&type=img/test");
+		assert!(
+			answer.is_err(),
+			"a typo'd bound must not answer Ok; got {:?}",
+			answer.map(|v| v.0)
 		);
 	}
 

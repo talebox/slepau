@@ -176,10 +176,10 @@ pub fn save(set: &GroupSet) -> Result<BTreeMap<String, Value>, String> {
 /// the moment they changed — a periodic sealer would be a timer that mostly
 /// re-seals a file nobody touched.
 ///
-/// `node` is this box's name. It is no longer part of the dataset — the name
-/// is bare and ownership is the record's `write` — but an empty one still
-/// means "no record yet", and such a box seals nothing (the test-only
-/// `set_settings` path passes none for exactly that reason).
+/// `node` is this box's name: the dataset name is bare and ownership is the
+/// record's `write`. An empty one means "no record yet", and such a box
+/// seals nothing (the test-only `set_settings` path passes none for exactly
+/// that reason).
 ///
 /// Best-effort, and says so out loud when it fails: the file on disk is
 /// already the truth for every reader on this box, so a pool that refuses the
@@ -242,8 +242,8 @@ pub fn materialize(pool: Option<&'static Pool>, node: &str) {
 /// choices every member box folded through the union — become this box's
 /// `knobs.json` in one atomic write, exactly as a reboot onto the same log
 /// would. The box's own rows are already in the file (the door wrote them
-/// there), and everything the log cannot speak for — a secret, a row from
-/// the pre-fact era — is left alone: the file's other rows survive.
+/// there), and anything the log cannot speak for — a secret among them — is
+/// left alone: the file's other rows survive.
 ///
 /// A `Box` register is applied **only by the box it names**, so a peer's
 /// untravelling row could not land here even if some other road (a restored

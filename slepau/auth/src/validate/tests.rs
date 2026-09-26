@@ -104,7 +104,8 @@ fn mint_aged(user: &str, age: u64) -> String {
 	test_env::signer().sign(&claims).unwrap()
 }
 
-/// Mints the way we minted before the switch: encrypted with a symmetric key.
+/// Mints a cookie this box cannot verify: encrypted with a symmetric key,
+/// not a JWT this box's key signed.
 fn mint_local(user: &str, audience: &str, max_age: usize) -> String {
 	test_env::init();
 	let kpr = SymmetricKey::<V4>::generate().unwrap();
@@ -184,13 +185,13 @@ async fn mint_verify_round_trip() {
 }
 
 #[tokio::test]
-async fn old_local_token_downgrades_to_public() {
+async fn an_unverifiable_cookie_downgrades_to_public() {
 	let token = mint_local("john12", "talebox", 60 * 60);
 
 	assert_eq!(
 		resolve(Some(&token)).await.user,
 		"public",
-		"A pre-switch local token is refused, it doesn't 401"
+		"a cookie this box can't verify is public, not a 401"
 	);
 }
 
@@ -226,7 +227,7 @@ async fn caps_round_trip() {
 
 #[tokio::test]
 async fn caps_default_to_empty() {
-	// A token minted before `caps` existed carries no such claim.
+	// A member with no grants carries no `caps` claim at all.
 	let claims = resolve(Some(&mint_caps("nina", &[]))).await;
 
 	assert!(claims.caps.is_empty());
@@ -266,31 +267,29 @@ async fn only_supers_can_anything() {
 	assert!(granted.can(CAP_STATUS_READ), "…and those, it holds");
 }
 
-/// **A token minted before standings had a name reads as a member.** No
-/// forced revocation, on purpose (docs/auth_super.md, Decision 1): the
-/// person signs in again and the word arrives, and until then the TTL is
-/// the latency it is everywhere else.
+/// **A token with no role claim reads as a member.** The mint path skips
+/// `member` — it is the default — so the commonest token in the tree
+/// carries no standing word at all, and the reader has to supply it.
 #[test]
-fn a_pre_role_token_reads_as_a_member() {
-	let old: UserClaims = serde_json::from_value(json!({
+fn a_token_without_a_role_reads_as_a_member() {
+	let bare: UserClaims = serde_json::from_value(json!({
 		"user": "john12",
-		"admin": true,
-		"super": true,
 		"iat": "2026-01-01T00:00:00Z",
 		"exp": "2026-01-08T00:00:00Z",
 	}))
-	.expect("a pre-role payload still reads");
+	.expect("a token without the word still reads");
 
-	assert!(old.role.is_member(), "the two bools mean nothing now");
-	assert!(!old.is_admin() && !old.is_super());
-	assert!(!old.can(CAP_STATUS_READ));
+	assert!(bare.role.is_member());
+	assert!(!bare.is_admin() && !bare.is_super());
+	assert!(!bare.can(CAP_STATUS_READ));
 }
 
 #[test]
-fn old_user_claims_still_deserialize() {
-	// Exactly what a pre-`caps`, pre-`iat` payload looked like.
-	let old = r#"{"user":"nina","exp":"2030-01-01T00:00:00Z"}"#;
-	let claims: UserClaims = serde_json::from_str(old).unwrap();
+fn a_sparse_token_still_deserializes() {
+	// A token carries only what it sets: every field is defaulted on the way
+	// in and skipped when it holds the default on the way out.
+	let bare = r#"{"user":"nina","exp":"2030-01-01T00:00:00Z"}"#;
+	let claims: UserClaims = serde_json::from_str(bare).unwrap();
 
 	assert_eq!(claims.user, "nina");
 	assert!(claims.caps.is_empty());

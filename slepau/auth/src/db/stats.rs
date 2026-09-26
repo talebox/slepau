@@ -9,8 +9,7 @@ use super::DBAuth;
 /// screen's only view of the auth door.
 #[derive(Serialize, PartialEq, Eq, Debug)]
 pub struct DBAuthStats {
-	/// Everyone with a record — one map, so one number (the old shape
-	/// carried `sites`, `hosts` and a separate `admins` count beside it).
+	/// Everyone with a record — one map, so one number.
 	pub users: usize,
 	/// How many of them hold the desk (admins and supers).
 	pub admins: usize,

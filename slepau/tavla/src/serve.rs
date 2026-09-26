@@ -102,10 +102,12 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// and repairs the markdown files the log already speaks for — the files
 	// are the fold's view, never its input.
 	let (spine, writer) = spine::boot();
-	// The old `cache.json`, read once so the seal loop can seed its config
-	// row from it on the first boot after an upgrade (docs/ram.md, D5).
-	// Nothing writes it here any more.
-	let cache = Arc::new(RwLock::new(Cache::init(conf)));
+	// The seal loop's tick seed. Nothing is read off disk for it: an old
+	// `cache.json` — the savefile era's spelling, which nothing writes here
+	// any more — is not read, and the first boot after an upgrade simply
+	// seals once more than a box that had already marked its tick
+	// (`common::init::backup`).
+	let cache = Arc::new(RwLock::new(Cache::default()));
 	// The seal lane: checkpoint + ops-since into the pool, debounced on
 	// `notify_saved`. redb commits are the log's truth on this box; the seal
 	// is what publishes the dataset's history past it (the zarci lane,

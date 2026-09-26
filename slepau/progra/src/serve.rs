@@ -156,7 +156,12 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		warn!("No KURJI_URL/KURJI_SOCKET; bundles have nowhere to live, pushes will refuse.");
 	}
 
-	let cache = Arc::new(RwLock::new(Cache::init(conf)));
+	// The seal loop's tick seed. Nothing is read off disk for it: an old
+	// `cache.json` — the savefile era's spelling, which nothing writes here
+	// any more — is not read, and the first boot after an upgrade simply
+	// seals once more than a box that had already marked its tick
+	// (`common::init::backup`).
+	let cache = Arc::new(RwLock::new(Cache::default()));
 	// The spine (docs/persistence.md, step 2): redb is the truth once it
 	// exists; the savefile imports into it exactly once. Every repo and
 	// every push is committed durably at ack time — the push is a fact, so

@@ -201,6 +201,17 @@ sentence the person got, `unin` to take it back). Every surface —
 `resolve_view`, the mount, the room's grid, its head, the rail's count line,
 the shelf's card — counts that same set.
 
+**A record the box can't describe is not a member yet** (2026-09-26). An
+ingest sends its content first and its paths last, so in between a record is
+bytes with no name and no place — **crossing**, not membership. It is counted
+by `facts/mine`'s `arriving` and by the run rows' `crossing`; no view holds
+it, no count, page or edge includes it, and it joins the moment its tree leg
+names it — the same view, a count one higher. **A drop is never crossing**: it
+carries its filename at the door, and a nameless record that never arrived is
+not waiting on a leg either. One predicate, one home
+(`Media::still_arriving`, `slepau/kurji/src/db/mod.rs`), read by the resolve's
+last word, so the count and the page can never disagree about it.
+
 **The reading is pinned by one corpus both languages answer to.**
 `config/view_membership_vectors.json` is the membership's
 `config/note_vectors.json`: cases of records, a question, the stub librarian's

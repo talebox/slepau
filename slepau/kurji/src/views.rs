@@ -1389,6 +1389,114 @@ mod tests {
 		assert_eq!(on["count"], json!(1), "anything but 0/false still counts");
 	}
 
+	/// **A crossing record is in no answer a view gives** (2026-09-26).
+	/// An ingest's bytes land before its tree leg names them; between the
+	/// two the record is bytes with no name and no place, and the room
+	/// cannot say what it is. The count and the member page are one
+	/// resolve, so both leave it out; the moment a leg names it, it joins
+	/// — count plus one, one query, nothing else changed.
+	#[tokio::test]
+	async fn a_crossing_record_is_not_counted_and_joins_when_a_leg_names_it() {
+		let db = snapshot_db();
+		{
+			let mut w = db.wlock();
+			for id in [4u64, 5u64] {
+				w.add(
+					crate::db::Media {
+						id: id.into(),
+						meta: crate::db::meta::FileMeta::from(&vec![id as u8]),
+						counted: false,
+						arrival: Some(Box::new(crate::db::Arrival::ingested("r2"))),
+						..Default::default()
+					},
+					"john".into(),
+				);
+			}
+		}
+		let view = db.wlock().create_view(
+			"john".into(),
+			"everything".into(),
+			Membership::default(),
+			flat_layout(),
+			Order::default(),
+		);
+		let get = |after: Option<u64>| {
+			let db = db.clone();
+			async move {
+				let r = views_get(
+					Path(view.id),
+					State(db),
+					Extension(user("john")),
+					HeaderMap::new(),
+					Query(ViewGetQuery {
+						after: after.map(MediaId::from),
+						..Default::default()
+					}),
+				)
+				.await
+				.map(IntoResponse::into_response)
+				.unwrap();
+				body_json(r).await
+			}
+		};
+
+		let v = get(None).await;
+		assert_eq!(
+			v["count"],
+			json!(2),
+			"john's two describable records, never the two crossing: {v:#}"
+		);
+		assert_eq!(
+			v["members"],
+			json!([
+				MediaId::from(1u64).to_quint(),
+				MediaId::from(2u64).to_quint()
+			]),
+			"…and the member page is the same set"
+		);
+
+		// The page door is the same resolve: paging past the describable
+		// records is an honest end, not a page of id-named rows.
+		let past = get(Some(2)).await;
+		assert!(past["members"].as_array().unwrap().is_empty(), "{past:#}");
+
+		// …and the edge counts that same set: two in, nothing close.
+		let edge = views_edge(
+			Path(view.id),
+			State(db.clone()),
+			Extension(user("john")),
+			HeaderMap::new(),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap();
+		let edge = body_json(edge).await;
+		assert_eq!(
+			edge["in"],
+			json!(2),
+			"the edge counts the same set: {edge:#}"
+		);
+		assert_eq!(edge["close"], json!(0), "nothing looks close: {edge:#}");
+
+		db.wlock()
+			.patch_with(
+				4u64.into(),
+				Some("landed.txt".into()),
+				None,
+				None,
+				false,
+				"john",
+			)
+			.unwrap();
+		let v = get(None).await;
+		assert_eq!(v["count"], json!(3), "count plus one");
+		assert_eq!(
+			v["members"].as_array().unwrap().len(),
+			3,
+			"…and the member that joined is the one the leg named: {v:#}"
+		);
+	}
+
 	/// **The honesty line finally says why.** `{in: null, close: null,
 	/// near: []}` reads exactly the same whether nothing came close or
 	/// the librarian couldn't be reached, and an asker who can't tell

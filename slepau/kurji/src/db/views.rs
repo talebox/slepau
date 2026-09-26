@@ -2814,7 +2814,32 @@ impl DB {
 	/// vacuously true and is never silently dropped. Never a plausible
 	/// subset: the caller must not fall back to the local-only match on
 	/// this path.
+	///
+	/// **A record the box can't describe is not a member** (2026-09-26).
+	/// An ingested record whose tree leg hasn't named it yet
+	/// ([`Media::still_arriving`]) has bytes, no name and no place — a
+	/// question can't be *about* it and the door can say nothing about it —
+	/// so the last word here takes it back (`retain_describable`);
+	/// it counts in `facts/mine`'s `arriving` and joins the moment its leg
+	/// names it. One last word, said once, because [`DB::resolve_view`],
+	/// the REST door, the socket's page and the edge all read this answer.
 	pub fn resolve_membership(
+		&self,
+		owner: &str,
+		membership: &Membership,
+		ask_lanli: &AskLanli,
+	) -> Result<BTreeSet<MediaId>, String> {
+		let mut ids = self.membership_of(owner, membership, ask_lanli)?;
+		self.retain_describable(&mut ids);
+		Ok(ids)
+	}
+
+	/// [`DB::resolve_membership`]'s query, with no last word said: the
+	/// answer exactly as the filter groups and the folders have it. The
+	/// public door adds the one thing every caller must agree on — a record
+	/// still crossing is not a member ([`DB::retain_describable`]) — so
+	/// the rule lives on that one path and never again per door.
+	fn membership_of(
 		&self,
 		owner: &str,
 		membership: &Membership,
@@ -2915,6 +2940,27 @@ impl DB {
 		}
 		self.subtract_folders_out(owner, membership, &mut result);
 		Ok(result)
+	}
+
+	/// The membership's last word: a record still crossing
+	/// ([`Media::still_arriving`]) is in no view yet, so it is taken back
+	/// before any caller sees the set — bytes with no name are not
+	/// something the box can be asked about, and a view is a question about
+	/// what the box can say (`docs/kurji.md`, "Views"). One batched read of
+	/// the answer ([`DB::get_many`]): a cold corpus costs one spine
+	/// transaction, and a record already read by the query costs a cache
+	/// look. An id the batch didn't answer stays: the index says it is
+	/// held, and nothing here knows otherwise.
+	fn retain_describable(&self, ids: &mut BTreeSet<MediaId>) {
+		let crossing: BTreeSet<MediaId> = self
+			.get_many(ids.iter().copied())
+			.into_iter()
+			.filter_map(|locked| {
+				let m = locked.rlock();
+				m.still_arriving().then_some(m.id)
+			})
+			.collect();
+		ids.retain(|id| !crossing.contains(id));
 	}
 
 	/// The members of a real tree folder, owner-scoped: every file entry
@@ -3790,6 +3836,80 @@ mod tests {
 		);
 	}
 
+	/// **A record the box can't describe is not a member yet** (2026-09-26).
+	/// An ingest sends its content first and its paths last, so in between
+	/// a record is bytes with no name and no place — a record still
+	/// crossing. It counts in `facts/mine`'s `arriving` and the run rows'
+	/// `crossing`; no question holds it, so no view's count, page or edge
+	/// includes it, and it joins — count plus one, nothing else moving —
+	/// the moment a tree leg names it. A drop carries its filename at the
+	/// door and is never this; a nameless record that never arrived is not
+	/// waiting on a leg either.
+	#[test]
+	fn a_nameless_ingest_is_crossing_and_joins_the_moment_it_is_named() {
+		let mut db = test_db();
+		let named = |id: u64, name: &str, arrival: Option<Arrival>| {
+			let mut m = media(id, arrival, None);
+			m.name = name.into();
+			m
+		};
+		let drop = db
+			.add(
+				named(1, "photo.jpg", Some(Arrival::dropped("d1"))),
+				"john".into(),
+			)
+			.rlock()
+			.id;
+		let landed = db
+			.add(
+				named(2, "run.mp4", Some(Arrival::ingested("r1"))),
+				"john".into(),
+			)
+			.rlock()
+			.id;
+		let crossing = db
+			.add(media(3, Some(Arrival::ingested("r1")), None), "john".into())
+			.rlock()
+			.id;
+		let nameless_drop = db
+			.add(media(4, Some(Arrival::dropped("d2")), None), "john".into())
+			.rlock()
+			.id;
+		let old = db.add(media(5, None, None), "john".into()).rlock().id;
+
+		let view = flat(Membership::default());
+		let held = |db: &DB| db.resolve_view("john", &view, &no_ask()).unwrap();
+		assert_eq!(
+			held(&db),
+			[drop, landed, nameless_drop, old].into(),
+			"the crossing record is not a member: bytes are not a description"
+		);
+		assert_eq!(
+			db.resolve_membership("john", &Membership::default(), &no_ask())
+				.unwrap()
+				.len(),
+			4,
+			"…and the count never includes one"
+		);
+
+		// The tree leg lands and names it: the same view, count plus one,
+		// no other change.
+		db.patch_with(
+			crossing,
+			Some("landed.txt".into()),
+			None,
+			None,
+			false,
+			"john",
+		)
+		.unwrap();
+		assert_eq!(
+			held(&db),
+			[drop, landed, crossing, nameless_drop, old].into(),
+			"the moment its leg names it, it joins"
+		);
+	}
+
 	/// `all_of: [Arrival(Drop)]` is the arrival half of "added by hand"
 	/// — the tier's old meaning job, done as a filter over a provenance
 	/// fact (the other half is `Counted(true)`, the hand's own verb).
@@ -4072,6 +4192,7 @@ mod tests {
 			.id;
 		db.add(
 			Media {
+				name: "stowed.bin".into(),
 				counted: false,
 				..media(2, Some(Arrival::ingested("run")), None)
 			},
@@ -4082,6 +4203,7 @@ mod tests {
 		let promoted = db
 			.add(
 				Media {
+					name: "promoted.jpg".into(),
 					counted: true,
 					..media(3, Some(Arrival::ingested("run")), None)
 				},
@@ -5897,6 +6019,7 @@ mod tests {
 		let id = db
 			.add(
 				Media {
+					name: "promoted.jpg".into(),
 					counted: false,
 					..media(1, Some(Arrival::ingested("r1")), None)
 				},
@@ -6337,13 +6460,13 @@ mod tests {
 		dropped.counted = false; // arrival alone carries a drop
 		let dropped = db.add(dropped, "john".into()).rlock().id;
 		let mut stowed = media(2, Some(Arrival::ingested("r1")), None);
+		stowed.name = "stowed.bin".into();
 		stowed.counted = false;
 		let stowed = db.add(stowed, "john".into()).rlock().id;
 		// …and an ingest a hand later promoted: `counted`, without a drop.
-		let promoted = db
-			.add(media(3, Some(Arrival::ingested("r1")), None), "john".into())
-			.rlock()
-			.id;
+		let mut promoted = media(3, Some(Arrival::ingested("r1")), None);
+		promoted.name = "promoted.jpg".into();
+		let promoted = db.add(promoted, "john".into()).rlock().id;
 
 		let resolve = |want: bool| {
 			db.resolve_membership(

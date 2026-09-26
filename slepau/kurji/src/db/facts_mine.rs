@@ -24,8 +24,7 @@ use common::utils::{LockRecover, LockedAtomic, get_secs};
 use serde::{Deserialize, Serialize};
 
 use super::{
-	Arrival, Arrived, DB, Media, MediaId, facts::MAX_PAGE, plans, taken::Taken,
-	view::KindFacet,
+	Arrival, DB, Media, MediaId, facts::MAX_PAGE, plans, taken::Taken, view::KindFacet,
 };
 
 /// One owned record's local facts — everything the room's engine judges
@@ -71,7 +70,7 @@ pub struct MinePage {
 	pub rows: Vec<MineRow>,
 	/// Another page follows — ask again with `after` = the last `id` here.
 	pub more: bool,
-	/// Owned records still on their way in ([`still_arriving`]) — **the
+	/// Owned records still on their way in ([`Media::still_arriving`]) — **the
 	/// first page only**, and absent from every page after it. The room
 	/// says one quiet line where it would otherwise draw tens of thousands
 	/// of rows that can't answer for themselves; the count is a pass over
@@ -107,7 +106,7 @@ pub struct RunRow {
 	pub run: String,
 	/// My records this run landed — named and still crossing
 	pub files: u64,
-	/// Of those, still without a name ([`still_arriving`])
+	/// Of those, still without a name ([`Media::still_arriving`])
 	pub crossing: u64,
 	/// Their sizes, summed
 	pub bytes: u64,
@@ -204,22 +203,6 @@ const MAX_RUNS: usize = 8;
 /// is amortized one comparison per record.
 const SWEEP_AT: usize = 256;
 
-/// Bytes are here, the path isn't yet.
-///
-/// dacru sends a run's content first and its paths last (`docs/anchor.md`
-/// §ingest) — one `tree` call at the end of a root's walk. Between the
-/// two an ingested record has its bytes and nothing else: no place, and
-/// no name, because the name comes off the tree leg
-/// ([`crate::ingest::tree`]). There is nothing the room can say about
-/// such a row, and on a real home ingest there are tens of thousands of
-/// them at once, so it sits out — and joins the moment its leg names it.
-///
-/// A drop is never this: it carries its filename on the door. Only an
-/// ingest names its content after the fact.
-fn still_arriving(m: &Media) -> bool {
-	m.name.is_empty() && m.arrival.as_ref().is_some_and(|a| a.how == Arrived::Ingest)
-}
-
 /// Owned records still crossing — the facts door's own first-page
 /// question ([`MinePage::arriving`]), and the count the run view rode
 /// until it got its own door ([`DB::runs_page`], `docs/ingest_status.md`
@@ -229,7 +212,7 @@ fn count_arriving(owned: &[LockedAtomic<Media>]) -> u64 {
 		.iter()
 		.filter(|locked| {
 			let m = locked.rlock();
-			still_arriving(&m)
+			m.still_arriving()
 		})
 		.count() as u64
 }
@@ -241,7 +224,7 @@ fn count_arriving(owned: &[LockedAtomic<Media>]) -> u64 {
 /// an `arrival` look-up and two integer adds per record — so a run's
 /// numbers can never go stale and a request that arrives mid-run reads the
 /// same truth as every other. The first page of the facts door made this
-/// same pass for [`still_arriving`] alone before the runs got their own
+/// same pass for [`Media::still_arriving`] alone before the runs got their own
 /// door; the count it still makes is [`count_arriving`]'s, and neither
 /// door pays for the other.
 ///
@@ -283,10 +266,10 @@ fn fold_runs(
 	let mut sweep_at = SWEEP_AT;
 	for locked in owned {
 		let m = locked.rlock();
-		// One reading of the record's arrival, for both questions: is it
-		// still crossing, and which run does it belong to
+		// The arrival answers two questions: is the record still crossing
+		// (the one predicate's), and which run does it belong to
 		let arrival = m.arrival.as_deref();
-		let crossing = m.name.is_empty() && arrival.is_some_and(|a| a.how == Arrived::Ingest);
+		let crossing = m.still_arriving();
 		// An empty batch is the mount's write-through, not a run — and a
 		// record with no arrival at all is older than the stamp
 		let Some(batch) = arrival.map(|a| a.batch.as_str()).filter(|b| !b.is_empty()) else {
@@ -427,7 +410,7 @@ impl DB {
 	/// strictly past `after`. Records that don't know their full hash yet
 	/// sit out until the boot migration fills them in, like the
 	/// librarian's feed — and so do the ones still on their way in
-	/// ([`still_arriving`]), counted into `arriving` instead.
+	/// ([`Media::still_arriving`]), counted into `arriving` instead.
 	///
 	/// One walk of the cursor index's range, `limit` rows deep and then
 	/// one id further to know whether to say `more` — the ids are already
@@ -458,7 +441,7 @@ impl DB {
 		for id in self.owner_ids_after(owner, after) {
 			let Some(locked) = self.get(id) else { continue };
 			let m = locked.rlock();
-			if still_arriving(&m) {
+			if m.still_arriving() {
 				continue;
 			}
 			let Some(b3) = m.meta.b3().map(|b3| b3.hex()) else {
@@ -574,7 +557,7 @@ mod test {
 
 	/// One record with bytes of its own, so nothing dedups into anything
 	/// else. An empty `name` plus an ingest arrival is the "still crossing"
-	/// shape ([`still_arriving`]).
+	/// shape ([`Media::still_arriving`]).
 	fn seed(db: &mut DB, id: u64, name: &str, owner: &str) -> MediaId {
 		let media = Media {
 			id: id.into(),

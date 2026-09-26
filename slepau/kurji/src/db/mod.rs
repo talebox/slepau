@@ -508,6 +508,26 @@ impl Media {
 			.map(|b3| blobs::path(&b3))
 			.unwrap_or_else(|| blobs::legacy_path(self.id))
 	}
+
+	/// **Bytes are here, the path isn't yet.** dacru sends a run's content
+	/// first and its paths last (`docs/anchor.md` §ingest) — one `tree`
+	/// call at the end of a root's walk. Between the two an ingested
+	/// record has its bytes and nothing else: no place, and no name,
+	/// because the name comes off the tree leg ([`crate::ingest::tree`]).
+	/// There is nothing the box can say about such a row, so it is not a
+	/// member of any view ([`DB::resolve_membership`]) — it counts in
+	/// `facts/mine`'s `arriving` and the run rows' `crossing`
+	/// ([`facts_mine`]) — and it joins the view the moment its leg names it.
+	///
+	/// A drop is never this: it carries its filename on the door. Only an
+	/// ingest names its content after the fact.
+	pub fn still_arriving(&self) -> bool {
+		self.name.is_empty()
+			&& self
+				.arrival
+				.as_ref()
+				.is_some_and(|a| a.how == Arrived::Ingest)
+	}
 }
 
 lazy_static! {

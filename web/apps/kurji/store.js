@@ -91,7 +91,7 @@ export const snap$ = writable(cached())
  * failed one carries. Every `!snap` screen reads this, so a spinner can
  * never be the last word: while a pull is out it is "loading", and when
  * one ends with nothing to show it is "failed", says why, and offers the
- * retry. (K2 of `docs/ui/audit_kurji.md` §3.) One writer: `pull_snapshot`.
+ * retry. (K2 of `docs/ui/plan.md` §Owed.) One writer: `pull_snapshot`.
  */
 export const pull$ = writable({ state: "idle", err: "" })
 

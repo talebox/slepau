@@ -827,7 +827,7 @@ export function sentence_of(membership, filter_label) {
  * the record it was loaded from — the same one the persistence loop makes
  * (`asked_shape(question) !== saved_shape(view)`, plus a typed tail, which
  * never persists) — so the line and the PATCH can never disagree about what
- * is saved. **This is the rule `docs/ui/audit_views.md`'s K1 was about**
+ * is saved. **This is the rule K1 of `docs/ui/plan.md` §Owed was about**
  * ("the Library could never say `narrowed — not saved`"): now the home view
  * is an ordinary view with a record to compare against, and every saved
  * view — the home view included — says it while its edit is still in the

@@ -169,7 +169,7 @@ export const media_of = (fact) => {
 /**
  * Which tile a record draws, from the record and the ask — **pure**, moved
  * out of `Media.svelte` so a shelf can pin it (`views.test.js`'s own idiom,
- * and K4 of `docs/ui/audit_kurji.md` §3).
+ * and K4 of `docs/ui/plan.md` §Owed).
  *
  * An ask that wants an image gets an image — except a **binary**: a record
  * we actually hold (`meta`) whose kind nothing can picture, which draws its
@@ -216,7 +216,7 @@ export const strip_tile = (fact) => ({
  * screen above and below, so at most three screens' worth of pictures are
  * ever wanted at once. The room's own number (`docs/room.md` §1/§6): a
  * browse slice is up to `STEP` tiles, and a first screen that paints 25 of
- * them must not ask for 142 (`docs/ui/audit_feel.md` §3.2 — on the owner's
+ * them must not ask for 142 (`docs/ui/plan.md` §Owed — on the owner's
  * box, 356 thumb asks in one second). `Near.svelte` reads it as the
  * `rootMargin` of its observer; a cell outside it keeps its own box and
  * asks nothing until the hand brings it near.
@@ -475,7 +475,7 @@ export function flow_step(win, { rows = [], top = 0, view = 0 } = {}) {
  * The order of the two middle branches *is* the policy: a build the door
  * has admitted to outranks an error the client hit meanwhile (a cut
  * request, a fetch that missed) — the read-side wave's own rule, which the
- * shelf learned in K4 of `docs/ui/audit_kurji.md` and the room lives by
+ * shelf learned in K4 of `docs/ui/plan.md` §Owed and the room lives by
  * here.
  */
 export const tile_wait = ({ loaded, building, slow, error } = {}) => {
@@ -672,7 +672,7 @@ export const CELL_ROWS = [170, 230, 270]
  *
  * The single `ar × 320px` this replaces over-claimed *every* row — 1.9× the
  * default phone row — so a phone picked a rung up and painted 4× the pixels
- * it had room for (`docs/ui/audit_kurji.md`, K17).
+ * it had room for (`docs/ui/plan.md` §Owed, K17).
  */
 export const cell_sizes = (ar) =>
 	[

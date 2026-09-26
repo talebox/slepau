@@ -8,7 +8,7 @@
  * `POST /lanli/resolve {person}` finds again. The inspector's field used
  * to post `POST /lanli/told {b3s, text}` — a body with no structured
  * fields at all — so "Rosa is in this one", typed, was searchable text
- * and nothing else (`docs/ui/audit_librarian.md`, L5).
+ * and nothing else (`docs/ui/plan.md` §Owed, L5).
  *
  * This module is the part of that field that can be held still: what a
  * sentence says, given the words the box already knows. The rule is
@@ -173,7 +173,7 @@ export const is_structured = (body) => KINDS.some((kind) => !!body?.[kind])
 /**
  * What the field will do with these words, one quiet line under the
  * input and before Send, so the two doors are told apart at the moment
- * of the act (`docs/ui/audit_librarian.md`, L5). It reads the same
+ * of the act (`docs/ui/plan.md` §Owed, L5). It reads the same
  * `tell_body` the wire does, so the sentence and the post can never
  * disagree; `""` is for an empty field, where nothing asks.
  */

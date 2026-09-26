@@ -1038,7 +1038,7 @@ test("a view that keeps records out says how many, never `everything` over a sho
 
 // ── the head line: one rule for the room and the phone's field bar ───────
 // `head_of` is the room's quiet line (`Room.svelte`), and **the rule K1 of
-// `docs/ui/audit_views.md` was about**: a question that has drifted from
+// `docs/ui/plan.md` §Owed was about**: a question that has drifted from
 // its record says so rather than showing its count as if it were saved.
 // `dirty` is the persistence loop's own comparison, so the line and the
 // PATCH can never disagree about what is saved.

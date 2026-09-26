@@ -30,7 +30,7 @@
   // `setInterval(update(), 1000)` had called the clock once and handed the
   // timer its `undefined` return, so the age froze at the moment the card
   // mounted and a node quiet for an hour held green — and the timer outlived
-  // the card besides (docs/ui/audit_apps.md, S1: Node.svelte:37). Both halves
+  // the card besides (docs/ui/plan.md §Owed, S1: Node.svelte:37). Both halves
   // are `ageing.js`'s, where `node --test` can hold them.
   let now_s = Math.floor(Date.now() / 1000);
   const clock = create_clock({ on_tick: (s) => (now_s = s) });

@@ -317,7 +317,7 @@ export const sprite_url = (id) =>
  * Why the scrub strip has no previews to show — `""` while it has them.
  * The strip used to drop out of the DOM without a word whenever one of
  * these held (`Scrub.svelte`), which reads as "there never was a timeline"
- * (K17, `docs/ui/audit_kurji.md`). Pure, so `media.test.js` holds it.
+ * (K17, `docs/ui/plan.md` §Owed). Pure, so `media.test.js` holds it.
  *
  * - No known length (`duration` 0: the probe hasn't answered, or the
  *   record has none): there is nothing to build the sheet from, so that is

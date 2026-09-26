@@ -1289,7 +1289,7 @@ export const refusal_status = (err) => {
  *   (5xx), a transport failure. The thing is still the person's, and the
  *   screen has to say so rather than render the failure as a deletion.
  *
- * The distinction is K1 of `docs/ui/audit_kurji.md` §3: **a read that
+ * The distinction is K1 of `docs/ui/plan.md` §Owed: **a read that
  * failed is not a deletion.** Pure, so `views.test.js` holds it. */
 export const load_state = (err) => (refusal_status(err) === 404 ? "gone" : "refused")
 

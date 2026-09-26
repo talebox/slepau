@@ -63,7 +63,7 @@
 	 * (`slepau/kurji/src/db/task/mod.rs:176`), a thousand-photo ingest ran the
 	 * queue 1→0→1 for eight minutes, and either way the line claimed
 	 * `Librarian: N filed. Everything's searchable.` at the end of
-	 * *conversions* it had nothing to do with (docs/ui/audit_librarian.md,
+	 * *conversions* it had nothing to do with (docs/ui/plan.md §Owed,
 	 * L1 — the owner's "weirding me out").
 	 *
 	 * The librarian's state is its own: `GET /lanli/stats` carries `facts`,

@@ -236,7 +236,7 @@
 		grid-area: axis;
 		position: relative;
 		/* its own row, so nothing competes for the width: the whole rail
-		   column is the bar's (`docs/ui/audit_feel.md` §4, FEEL-7 — whose
+		   column is the bar's (`docs/ui/plan.md` §Owed, FEEL-7 — whose
 		   3em floor this supersedes) */
 		height: 2.6em;
 		border: 1px solid var(--border);

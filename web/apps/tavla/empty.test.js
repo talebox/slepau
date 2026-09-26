@@ -1,5 +1,5 @@
 /**
- * A brand-new chat's threshold (`docs/ui/audit_noise.md` row 4).
+ * A brand-new chat's threshold (`docs/ui/plan.md` §The vocabulary row 4).
  *
  * Under `<h2>Ask {model} anything</h2>` there used to stand a capability list
  * — "search the web, run commands, generate images & charts, check the

@@ -16,7 +16,7 @@
     // One rule, in `emoji_search.js`: below the three-character floor the
     // list clears. It used to keep the last query's answer up, so
     // backspacing to a deleted query showed results for words that were not
-    // there any more (docs/ui/audit_apps.md, E1).
+    // there any more (docs/ui/plan.md §Owed, E1).
     $: ({ rows: emojis_filtered, more } = results(filter, emoji_search, max));
     onMount(() => {
         search_input?.focus();

@@ -1,5 +1,5 @@
 /**
- * The shell's surface, pinned where it can be (docs/ui/audit_shell.md):
+ * The shell's surface, pinned where it can be (docs/ui/plan.md §Owed):
  *
  *   SHELL-2   the way out is live, and the launcher is where an island
  *             can reach it

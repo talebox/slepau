@@ -3,7 +3,7 @@
  *
  * The well sorts `Newest first` by `modified` (`slepau/chunk/src/db/view.rs`,
  * `SortVec`), and a card says that same value with its form: a hairline of
- * the accent that fades as the write ages (`docs/ui/interiors.md` — the
+ * the accent that fades as the write ages (`docs/ui/plan.md` — the
  * picture, the shape, the colour; words only for what a person must read).
  * This module is the decay behind that edge — one number, 0..1 — split out
  * so the shape is testable without a DOM (`attic.js`'s idiom).

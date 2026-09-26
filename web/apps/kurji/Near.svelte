@@ -5,7 +5,7 @@
 	 * The room's pictures are one ask per tile, and a browse slice is up to
 	 * `STEP` (240) tiles — so a first screen that paints 25 tiles used to ask
 	 * the picture door ~142 times before the person could look around
-	 * (`docs/ui/audit_feel.md` §3.2; the owner's own box: 356 thumb asks in one
+	 * (`docs/ui/plan.md` §Owed; the owner's own box: 356 thumb asks in one
 	 * second, 5,433 over four days). `Near` is the room's answer: **a cell
 	 * keeps its own box** — the flow's `--ar` and the field's measured tracks
 	 * are the layout, and a cell's picture is not — while the picture itself
@@ -18,7 +18,7 @@
 	 * second, honest line of defence.
 	 *
 	 * The wrapper is also the cell's picture box, and it is the *only* box the
-	 * picture states get (`docs/ui/interiors.md`: form carries the meaning;
+	 * picture states get (`docs/ui/plan.md`: form carries the meaning;
 	 * words are for what a person must read).
 	 * Two hooks, zero extra nodes:
 	 *

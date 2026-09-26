@@ -23,7 +23,7 @@
 	 *
 	 * **Back closes it.** Opening pushes one history entry and `popstate`
 	 * reads it — the launcher's contract (`Shell.svelte`), copied here
-	 * (docs/ui/audit_shell.md, SHELL-6): on a phone the back gesture *is*
+	 * (docs/ui/plan.md §Owed, SHELL-6): on a phone the back gesture *is*
 	 * dismiss, and a takeover that swallows it instead throws you out of the
 	 * island under it.
 	 */

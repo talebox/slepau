@@ -1,6 +1,6 @@
 <script>
 	/**
-	 * The one federation picture (docs/ui/federation.md).
+	 * The one federation picture (docs/ui/plan.md).
 	 *
 	 * The record is the state and an epoch is a transition, so there is
 	 * exactly one visualization — a map of the doc — and every ceremony is that

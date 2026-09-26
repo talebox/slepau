@@ -87,7 +87,7 @@
 	 * The **rows**, not ids: the strip hands Media a real record
 	 * (`lens.js`'s `strip_tile`), so a member with no picture draws its own
 	 * tile instead of asking the image door for a poster it can't serve
-	 * (K4 of `docs/ui/audit_kurji.md` §3).
+	 * (K4 of `docs/ui/plan.md` §Owed).
 	 */
 	let memo;
 	$: previews = previews_of(shelf, $snap$);
@@ -166,7 +166,7 @@
 		} catch (e) {
 			// A refused delete keeps the card and says so — the rename path's
 			// own rule, three lines up. Silence here read as "deleted"
-			// (K1's silent variant, `docs/ui/audit_kurji.md` §3).
+			// (K1's silent variant, `docs/ui/plan.md` §Owed).
 			notifications.add({
 				value: refusal_line(`Couldn't delete “${view.name}”`, e),
 				timeout: 6000,

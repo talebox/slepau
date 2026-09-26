@@ -227,7 +227,7 @@ export def "agent atlas check" [] {
 # heading underline too, and this tree's docs are full of `=` rules. The
 # list is `git ls-files`, so other agents' `.mush/wt/**` checkouts, `target/`
 # and `web/node_modules/` are never read. The night of 2026-09-21 merged
-# eight branches and one such line rode `docs/ui/audit_apps.md` onto master
+# eight branches and one such line rode `docs/ui/plan.md` onto master
 # (`ac4fd066`, deleted in `3c05b07c`). Prints `conflict_scan OK (N tracked
 # text files)`.
 #

@@ -128,7 +128,7 @@
 	/** What an empty-looking view says while the box has not answered: the ask
 	 *  is out, or it cannot be made. Neither is "nothing here" — that is an
 	 *  answer's word, and saying it before the box spoke is how a quiet moment
-	 *  read as an empty room (docs/ui/audit_apps.md, T2). */
+	 *  read as an empty room (docs/ui/plan.md §Owed, T2). */
 	$: unanswered = $socket_status$ ? "Can't reach the box just now." : "Looking…"
 
 	// ── Search (docs/tavla.md §3) ───────────────────────────────────────
@@ -537,7 +537,7 @@
 					<!-- The box has not answered the list yet (or cannot be reached):
 					     "Nothing yet" is only true of an answer, and saying it before
 					     one lands is how a quiet moment reads as an empty room
-					     (docs/ui/audit_apps.md, T2). -->
+					     (docs/ui/plan.md §Owed, T2). -->
 					{#if !$conversations.length}
 						<p class="conv-empty">
 							{#if $conversations_arrived}Nothing yet. Ask something.{:else}{unanswered}{/if}
@@ -619,7 +619,7 @@
 			</div>
 			<div class="header-right">
 				<!-- The effort control: one meter, three segments, the level as
-				     shape (`docs/ui/interiors.md` §The vocabulary). A segment is a
+				     shape (`docs/ui/plan.md` §The vocabulary). A segment is a
 				     rung — clicking it fills the meter to it: none lit is off, two
 				     is high, all three is max — and the word Thinking is said once.
 				     Underneath is a real radio group, so Tab and the arrows work
@@ -717,7 +717,7 @@
 							     threshold of a brand-new chat is a faint strip of the
 							     answer shapes themselves — a picture, a chart, a weather
 							     tile — not a sentence naming them
-							     (`docs/ui/interiors.md` §The vocabulary). -->
+							     (`docs/ui/plan.md` §The vocabulary). -->
 							<div class="answer-shapes" aria-hidden="true">
 								<svg viewBox="0 0 24 24">
 									<rect x="2.5" y="4.5" width="19" height="15" rx="2" />

@@ -7,7 +7,7 @@
 /**
  * Characters before the trie is asked. Below it there is no answer to show:
  * `Emojis.svelte` used to leave the last answer on screen, so backspacing to
- * a deleted query kept its results (docs/ui/audit_apps.md, E1).
+ * a deleted query kept its results (docs/ui/plan.md §Owed, E1).
  */
 export const MIN_QUERY = 3;
 

@@ -1,5 +1,5 @@
 /**
- * The islands' atoms, solved (docs/ui/interiors.md, "The motion layer").
+ * The islands' atoms, solved (docs/ui/plan.md, "The motion layer").
  *
  * Slepau means atoms, and the dots are slepau. chunk's guest door spoke the
  * language first (`chunk/Home.svelte`): seven dots drifting inward to

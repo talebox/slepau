@@ -441,7 +441,7 @@ mod tests {
 			serde_json::from_str(r#"{"user":"anna","admin":true,"endpoint":"https://up.example/anna","kind":"unifiedpush"}"#)
 				.expect("a pre-role row still reads");
 		assert_eq!(old.role, "");
-		assert!(pick(&[old.clone()], &Audience::Admins).is_empty());
+		assert!(pick(std::slice::from_ref(&old), &Audience::Admins).is_empty());
 		assert!(pick(&[old], &Audience::Supers).is_empty());
 	}
 

@@ -95,10 +95,10 @@ fn write_restricted_with(
 		return Err(err);
 	}
 	fs::rename(&tmp, path)?;
-	if let Some(dir) = path.parent() {
-		if let Ok(dir) = fs::File::open(dir) {
-			dir.sync_all().ok();
-		}
+	if let Some(dir) = path.parent()
+		&& let Ok(dir) = fs::File::open(dir)
+	{
+		dir.sync_all().ok();
 	}
 	Ok(())
 }
@@ -262,10 +262,10 @@ impl DeviceKey {
 			Err(_) => {},
 		}
 		let key = Self::mint();
-		if let Some(dir) = path.parent() {
-			if !dir.as_os_str().is_empty() {
-				fs::create_dir_all(dir)?;
-			}
+		if let Some(dir) = path.parent()
+			&& !dir.as_os_str().is_empty()
+		{
+			fs::create_dir_all(dir)?;
 		}
 		write_restricted(path, &key.key.to_bytes())?;
 		info!("Minted device {} at '{}'.", key.id(), path.display());
@@ -390,7 +390,7 @@ mod tests {
 	#[test]
 	fn an_empty_file_is_no_token() {
 		let dir = tmp("empty");
-		let store = FileToken::new(&dir.join("token"));
+		let store = FileToken::new(dir.join("token"));
 		store.set("   \n").unwrap();
 		assert_eq!(store.get(), None);
 	}

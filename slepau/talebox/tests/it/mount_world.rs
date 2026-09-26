@@ -362,7 +362,7 @@ fn a_note_born_here_lands_on_the_node_and_the_ack_clears_it() {
 	// given.
 	assert_eq!(
 		mount.ids(),
-		[id.clone()],
+		std::slice::from_ref(&id),
 		"the mount let go of the note it made: {:?}",
 		mount.names()
 	);
@@ -795,9 +795,8 @@ fn a_wire_retitle_leaves_a_grace_name_that_outlives_a_crash() {
 	}
 	after_crash.mlock().load_grace(paths::grace(&data));
 	after_crash.mlock().rebuild();
-	assert_eq!(
+	assert!(
 		after_crash.mlock().lookup(ROOT_INO, "trip.md").is_some(),
-		true,
 		"the name a crash interrupted still resolves"
 	);
 

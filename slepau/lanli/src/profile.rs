@@ -291,9 +291,8 @@ mod tests {
 		assert_eq!(db.profile_for("bob").len(), 0, "nothing said by bob");
 
 		// Only the author takes it back
-		assert_eq!(
+		assert!(
 			db.untell_profile("bob", &row.id).unwrap_err().0,
-			true,
 			"there, but not bob's"
 		);
 		assert!(db.untell_profile("anna", &row.id).is_ok());
@@ -341,7 +340,7 @@ mod tests {
 	fn seed_machine(db: &mut DB, machine: &str, owner: &str, members: &[&str]) {
 		let mut facts = BTreeMap::new();
 		for m in members {
-			facts.insert(b3(&m), Facts {
+			facts.insert(b3(m), Facts {
 				kind: "document".into(),
 				name: format!("{m}.pdf"),
 				media: format!("id_{m}"),
@@ -349,16 +348,14 @@ mod tests {
 				..Default::default()
 			});
 		}
-		let existing: BTreeMap<B3, Facts> = db
-			.facts_iter()
-			.map(|(b, f)| (b.clone(), f.clone()))
-			.collect();
+		let existing: BTreeMap<B3, Facts> =
+			db.facts_iter().map(|(b, f)| (*b, f.clone())).collect();
 		let mut all = existing;
 		all.extend(facts);
 		db.replace_facts(all);
 		let mut dirs = BTreeMap::new();
 		dirs.insert(format!("hosts/{machine}"), DirInfo {
-			files: members.iter().map(|m| b3(&m)).collect(),
+			files: members.iter().map(|m| b3(m)).collect(),
 			..Default::default()
 		});
 		db.set_dirs(dirs);
@@ -383,7 +380,7 @@ mod tests {
 			label: "home/taxes".into(),
 			..Default::default()
 		};
-		db.remember(key.clone(), crate::judge::judgment_of("big", &out, 10, 1));
+		db.remember(key, crate::judge::judgment_of("big", &out, 10, 1));
 		// `group_judgment` reads the `Judged` memory, not the cache table
 		// directly — the same bookkeeping `pass::judge_pass` writes after a
 		// real call.
@@ -417,12 +414,10 @@ mod tests {
 	#[test]
 	fn a_machine_whose_root_holds_only_folders_still_has_a_placard() {
 		let mut db = db();
-		let mut facts: BTreeMap<B3, Facts> = db
-			.facts_iter()
-			.map(|(b, f)| (b.clone(), f.clone()))
-			.collect();
+		let mut facts: BTreeMap<B3, Facts> =
+			db.facts_iter().map(|(b, f)| (*b, f.clone())).collect();
 		for m in ["t1", "t2"] {
-			facts.insert(b3(&m), Facts {
+			facts.insert(b3(m), Facts {
 				kind: "document".into(),
 				name: format!("{m}.pdf"),
 				media: format!("id_{m}"),
@@ -436,7 +431,7 @@ mod tests {
 		let mut dirs = BTreeMap::new();
 		dirs.insert("hosts/tidy".to_string(), DirInfo::default());
 		dirs.insert("hosts/tidy/Documents".to_string(), DirInfo {
-			files: ["t1", "t2"].iter().map(|m| b3(&m)).collect(),
+			files: ["t1", "t2"].iter().map(|m| b3(m)).collect(),
 			..Default::default()
 		});
 		db.set_dirs(dirs);
@@ -486,12 +481,10 @@ mod tests {
 			let f = db
 				.facts_iter()
 				.find(|(b, _)| **b == b3("r1"))
-				.map(|(b, _)| b.clone())
+				.map(|(b, _)| *b)
 				.unwrap();
-			let mut facts: BTreeMap<B3, Facts> = db
-				.facts_iter()
-				.map(|(b, f)| (b.clone(), f.clone()))
-				.collect();
+			let mut facts: BTreeMap<B3, Facts> =
+				db.facts_iter().map(|(b, f)| (*b, f.clone())).collect();
 			facts.get_mut(&f).unwrap().mtime =
 				smuni::rules::civil_secs(2016, 1, 1).unwrap() * 1_000_000_000;
 			db.replace_facts(facts);
@@ -515,7 +508,7 @@ mod tests {
 			("bb", "hers_too", vec!["anna"], year(2011)),
 			("cc", "shared", vec!["anna", "bob"], year(2021)),
 		] {
-			facts.insert(b3(&hash), Facts {
+			facts.insert(b3(hash), Facts {
 				kind: "document".into(),
 				name: format!("{name}.pdf"),
 				media: format!("id_{name}"),

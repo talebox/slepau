@@ -263,6 +263,11 @@ mod tests {
 		);
 		let b3_hex = blake3::hash(&payload).to_hex().to_string();
 
+		// What the scripted ingest was shown, spelled where the stub keeps it.
+		#[allow(
+			clippy::type_complexity,
+			reason = "the stub's own seen-so-far shapes, spelled where the stub records them"
+		)]
 		let blobs_seen: Arc<Mutex<Option<(String, Vec<u8>)>>> = Default::default();
 		let echo_seen: Arc<Mutex<Option<Vec<u8>>>> = Default::default();
 

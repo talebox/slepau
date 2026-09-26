@@ -49,6 +49,12 @@ pub type OpEntry = common::spine::OpEntry<super::spine::Stamped>;
 
 /// The op body. Small and replayable: [`DB::apply`] takes any sequence of
 /// these into the same state the writer had.
+// The wire's own ops: every service builds and matches these by name, so
+// boxing the big variant would rewrite the constructors for a size hint.
+#[allow(
+	clippy::large_enum_variant,
+	reason = "the wire's own ops, built and matched by name everywhere — boxing a variant respells the constructors"
+)]
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Op {

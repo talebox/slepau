@@ -245,7 +245,7 @@ fn join_ceremony(data_dir: &Path, pool: &Pool) -> PoolResult<()> {
 	join::pin_root(&root)?;
 	println!(
 		"Root key saved: {}",
-		&invite.root.get(..8).unwrap_or(&invite.root)
+		invite.root.get(..8).unwrap_or(&invite.root)
 	);
 
 	// Written before anything is dialed: the secret is what a re-run needs

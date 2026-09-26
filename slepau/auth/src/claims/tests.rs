@@ -101,7 +101,8 @@ fn tools_and_grants_are_a_persons_never_a_household_default() {
 			"{name} is set on a person, not on the household"
 		);
 	}
-	for name in ["media_limit"] {
+	{
+		let name = "media_limit";
 		assert!(
 			table.of(name).unwrap().everyone,
 			"{name} is a household default"

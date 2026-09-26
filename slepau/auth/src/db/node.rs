@@ -291,7 +291,7 @@ impl DBAuth {
 				return Err(DbError::Custom(format!(
 					"That invite already named another box ({}…). A fresh link enrolls \
 					 this one.",
-					&claim.by.get(..8).unwrap_or(&claim.by)
+					claim.by.get(..8).unwrap_or(&claim.by)
 				)));
 			}
 		}

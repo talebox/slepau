@@ -117,10 +117,10 @@ pub fn signed_in(data: &Path) -> Result<(FileToken, String), String> {
 /// answers: the caller's own address when it named one, [`door_url`]'s
 /// family-first ladder otherwise.
 pub fn config(data: &Path, node: Option<String>) -> Config {
-	if node.is_none() {
-		if let Some(cfg) = family_config(data, "/chunk/stream", true, true) {
-			return cfg;
-		}
+	if node.is_none()
+		&& let Some(cfg) = family_config(data, "/chunk/stream", true, true)
+	{
+		return cfg;
 	}
 	door(
 		node.unwrap_or_else(|| door_url(data)),
@@ -328,10 +328,10 @@ fn login_family(data: &Path, user: &str, spec: &str) -> i32 {
 	if let Some(at) = at {
 		sources.push(Box::new(AtBase::with_fetch(at, Arc::new(TlsFetch))));
 	}
-	if let Ok(path) = std::env::var("TALEBOX_RECORD") {
-		if !path.trim().is_empty() {
-			sources.push(Box::new(File::new(path)));
-		}
+	if let Ok(path) = std::env::var("TALEBOX_RECORD")
+		&& !path.trim().is_empty()
+	{
+		sources.push(Box::new(File::new(path)));
 	}
 	let configured = std::env::var("TALEBOX_DIRECTORY").ok();
 	let bases = bases_from(configured.as_deref());

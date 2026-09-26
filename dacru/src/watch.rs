@@ -233,10 +233,10 @@ pub(crate) fn pass_dir(
 			atomic::write(&mark_at, outcome.fingerprint.as_bytes()).ok();
 		}
 	}
-	if changed > 0 || sent > 0 || !deleted.is_empty() || !refused.is_empty() {
-		if let Err(err) = receipt(data, root, run, changed, sent, &deleted, &refused) {
-			println!("Couldn't write down that pass ({err}) — the files still went.");
-		}
+	if (changed > 0 || sent > 0 || !deleted.is_empty() || !refused.is_empty())
+		&& let Err(err) = receipt(data, root, run, changed, sent, &deleted, &refused)
+	{
+		println!("Couldn't write down that pass ({err}) — the files still went.");
 	}
 	Ok(DirOutcome {
 		changed,
@@ -1171,7 +1171,7 @@ mod tests {
 		let data = root.join(".local/share/dacru");
 		put(&data, "token", "v4.local.THE-TOKEN-ITSELF");
 		put(&data, "trash/Photos_20260907-120000/lake.jpg", "water");
-		let mut ground = Ground::of(House::new(&data, &[mount.clone()]));
+		let mut ground = Ground::of(House::new(&data, std::slice::from_ref(&mount)));
 
 		let shipped = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
 		let seen = shipped.clone();
@@ -1278,7 +1278,7 @@ mod tests {
 		fs::create_dir_all(&a).unwrap();
 		fs::create_dir_all(&b).unwrap();
 		register(&data, &[a.clone(), b.clone()]).unwrap();
-		register(&data, &[a.clone()]).unwrap();
+		register(&data, std::slice::from_ref(&a)).unwrap();
 		assert_eq!(registered(&data), vec![
 			a.canonicalize().unwrap(),
 			b.canonicalize().unwrap()
@@ -1298,7 +1298,7 @@ mod tests {
 		// A folder that isn't there yet is remembered by its absolute name —
 		// a drive can be registered before it is plugged in
 		let later = tmp.path().join("usb/Photos");
-		register(&data, &[later.clone()]).unwrap();
+		register(&data, std::slice::from_ref(&later)).unwrap();
 		assert!(registered(&data).contains(&later));
 	}
 }

@@ -95,8 +95,10 @@ mod tests {
 		let dir = tmp(test);
 		let spine = spine_at(&dir);
 		spine.import(&DBData::default()).unwrap();
-		let mut db = DB::default();
-		db.spine = Some(Arc::new(spine));
+		let db = DB {
+			spine: Some(Arc::new(spine)),
+			..Default::default()
+		};
 		(dir, db)
 	}
 
@@ -146,11 +148,11 @@ mod tests {
 		let (_dir_b, mut b) = box_at("told_b");
 		let id = photo_id("a1");
 		a.absorb_sweep(
-			BTreeMap::from([(id.clone(), photo("anna", "lake.jpg", "id_a"))]),
+			BTreeMap::from([(id, photo("anna", "lake.jpg", "id_a"))]),
 			BTreeMap::new(),
 		);
 
-		a.tell("anna", &[id.clone()], "the lake", 7).unwrap();
+		a.tell("anna", &[id], "the lake", 7).unwrap();
 
 		let facts = union(&a.spine().unwrap(), &b.spine().unwrap());
 		assert_eq!(facts.len(), 2, "one fact row, one told row ride");
@@ -182,10 +184,7 @@ mod tests {
 			..photo("anna", name, &format!("id_{name}"))
 		};
 		a.absorb_sweep(
-			BTreeMap::from([
-				(x.clone(), loose("a.jpg", t)),
-				(y.clone(), loose("b.jpg", t + 30)),
-			]),
+			BTreeMap::from([(x, loose("a.jpg", t)), (y, loose("b.jpg", t + 30))]),
 			BTreeMap::new(),
 		);
 		let old_id = one_group(&a);
@@ -203,9 +202,9 @@ mod tests {
 
 		a.absorb_sweep(
 			BTreeMap::from([
-				(x.clone(), loose("a.jpg", t)),
-				(y.clone(), loose("b.jpg", t + 30)),
-				(early.clone(), loose("early.jpg", t - 30)),
+				(x, loose("a.jpg", t)),
+				(y, loose("b.jpg", t + 30)),
+				(early, loose("early.jpg", t - 30)),
 			]),
 			BTreeMap::new(),
 		);
@@ -236,10 +235,10 @@ mod tests {
 		let (_dir_b, mut b) = box_at("untell_b");
 		let id = photo_id("b1");
 		a.absorb_sweep(
-			BTreeMap::from([(id.clone(), photo("anna", "lake.jpg", "id_a"))]),
+			BTreeMap::from([(id, photo("anna", "lake.jpg", "id_a"))]),
 			BTreeMap::new(),
 		);
-		let row = a.tell("anna", &[id.clone()], "the lake", 7).unwrap();
+		let row = a.tell("anna", &[id], "the lake", 7).unwrap();
 		let facts = union(&a.spine().unwrap(), &b.spine().unwrap());
 		b.absorb_facts(&facts).unwrap();
 		assert_eq!(b.told_len(), 1);
@@ -265,11 +264,11 @@ mod tests {
 		let (_dir_a, mut a) = box_at("judge_a");
 		let (_dir_b, mut b) = box_at("judge_b");
 		let key = b3("kk");
-		a.remember(key.clone(), Judgment {
+		a.remember(key, Judgment {
 			output: serde_json::json!({ "caption": "anna's look" }),
 			..Default::default()
 		});
-		b.remember(key.clone(), Judgment {
+		b.remember(key, Judgment {
 			output: serde_json::json!({ "caption": "bob's look" }),
 			..Default::default()
 		});
@@ -299,8 +298,8 @@ mod tests {
 		let (one, two) = (photo_id("c1"), photo_id("c2"));
 		a.absorb_sweep(
 			BTreeMap::from([
-				(one.clone(), photo("anna", "lake.jpg", "id_a")),
-				(two.clone(), photo("anna", "cat.jpg", "id_b")),
+				(one, photo("anna", "lake.jpg", "id_a")),
+				(two, photo("anna", "cat.jpg", "id_b")),
 			]),
 			BTreeMap::new(),
 		);

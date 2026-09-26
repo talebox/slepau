@@ -511,8 +511,8 @@ fn lines(value: &str) -> Vec<Line> {
 	let bytes = value.as_bytes();
 	let mut out = Vec::new();
 	let mut start = 0;
-	for at in 0..bytes.len() {
-		if bytes[at] == b'\n' {
+	for (at, byte) in bytes.iter().enumerate() {
+		if *byte == b'\n' {
 			out.push(line(value, start, at, at + 1));
 			start = at + 1;
 		}
@@ -748,7 +748,7 @@ mod tests {
 		corpus
 	}
 
-	fn arg<'a>(op: &'a Op, at: usize) -> &'a str {
+	fn arg(op: &Op, at: usize) -> &str {
 		op.args
 			.get(at)
 			.unwrap_or_else(|| panic!("{}: no argument {at}", op.name))

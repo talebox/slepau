@@ -340,6 +340,12 @@ fn repair(family: Arc<FamilyCell>, base: String) {
 }
 
 /// What [`dial`] came back with.
+// A dial's own answer, alive for one call: the caller drops it at once, so
+// boxing the socket would buy an allocation per dial and save nothing.
+#[allow(
+	clippy::large_enum_variant,
+	reason = "a dial's own answer, alive for one call — boxing would add an allocation per dial"
+)]
 enum Dialed {
 	Ws(WebSocketStream<Stream>),
 	Failed(String),

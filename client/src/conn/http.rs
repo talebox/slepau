@@ -469,6 +469,11 @@ const STREAM_BUF: usize = 256 * 1024;
 ///
 /// The plan is walked the way [`login`] walks it: a transport failure
 /// steps to the next box, an HTTP answer never does.
+// The request's own shape, one argument per line the wire writes.
+#[allow(
+	clippy::too_many_arguments,
+	reason = "the request's own shape, one argument per line the wire writes"
+)]
 pub(crate) async fn send_body(
 	cfg: &Config,
 	method: &str,
@@ -512,6 +517,10 @@ pub(crate) async fn send_body(
 /// caller's own patience, not the floor — [`send_raw`] and `crate::batch`
 /// both size it to the work they asked for ([`upload_timeout`]), because a
 /// door that is sealing a batch is busy, not silent.
+#[allow(
+	clippy::too_many_arguments,
+	reason = "the request's own shape, one argument per line the wire writes"
+)]
 async fn send_body_at(
 	target: &Target,
 	method: &str,

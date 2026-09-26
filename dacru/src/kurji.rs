@@ -1894,7 +1894,7 @@ fn place_dirs(path: &str) -> Option<Vec<&str>> {
 fn dir_name(name: &str, key: &str) -> String {
 	file_name(
 		name,
-		&naming::truncate_bytes(&key.replace('/', "-"), naming::NAME_CAP),
+		naming::truncate_bytes(&key.replace('/', "-"), naming::NAME_CAP),
 	)
 }
 

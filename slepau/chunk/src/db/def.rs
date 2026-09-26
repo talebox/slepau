@@ -66,7 +66,7 @@ impl DB {
 	) -> Result<HashSet<String>, DbError> {
 		// public assertion
 		if user == "public" {
-			error!("Public tried to delete {:?}", &ids);
+			error!("Public tried to delete {:?}", ids);
 			return Err(DbError::AuthError);
 		}
 
@@ -74,6 +74,13 @@ impl DB {
 		// What each id gets: the record goes (the owner rides the spine's
 		// `ChunkDel` for audit, the whole record goes into history as the
 		// trash entry), or the user's own access comes off it
+		// A local plan for one delete call: both arms are records built here
+		// and consumed here. Boxing would add an allocation per id to shrink a
+		// vector that lives for one request.
+		#[allow(
+			clippy::large_enum_variant,
+			reason = "a local two-arm plan for one call — boxing adds an allocation per id for a size nothing keeps"
+		)]
 		enum Plan {
 			Remove(Chunk),
 			Replace(DBChunk),
@@ -220,10 +227,9 @@ impl DB {
 			return Err(DbError::AuthError);
 		}
 
-		let diff_users;
 		// The record being replaced, whole — history's step back
-		let was;
-		match self.get_chunk_(chunk.chunk().id) {
+
+		let (diff_users, was) = match self.get_chunk_(chunk.chunk().id) {
 			Some(chunk_old) => {
 				// Updating
 
@@ -232,18 +238,19 @@ impl DB {
 					return Err(DbError::AuthError);
 				}
 
-				diff_users = chunk_old.access_diff(Some(&chunk));
-				was = Some(chunk_old.chunk().clone());
+				(
+					chunk_old.access_diff(Some(&chunk)),
+					Some(chunk_old.chunk().clone()),
+				)
 			},
 			_ => {
 				// Creating
 				// If creating a chunk, user has to be same as Chunk owner
 				chunk.set_owner(user.to_owned());
 
-				diff_users = chunk.access_diff(None);
-				was = None;
+				(chunk.access_diff(None), None)
 			},
-		}
+		};
 
 		// The value hash this write was made against: what the fold checks a
 		// later `base` against, and what a conflict copy derives from. `was`

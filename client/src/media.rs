@@ -135,7 +135,7 @@ impl Auth {
 	pub fn new(token: impl Into<String>, data: Option<PathBuf>) -> Self {
 		Self {
 			token: token.into(),
-			data: data.map(Into::into),
+			data,
 			renewals: 0,
 		}
 	}
@@ -331,6 +331,14 @@ fn about_the_session(status: u16, body: &str, token: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+	// The household's guard is a process-global lock and it is held across
+	// the awaits below on purpose: it is what serializes these async tests
+	// against each other. Dropping it before the await — what the lint asks —
+	// is what would let two of them race over one fixture's worth of facts.
+	#![allow(
+		clippy::await_holding_lock,
+		reason = "the fixture's process-global guard is the test isolation; holding it across the await is the point"
+	)]
 	use std::{
 		io::{Read, Write},
 		net::TcpListener,
@@ -471,7 +479,8 @@ mod tests {
 	fn rfc3339_of(secs: u64) -> String {
 		let days = secs / 86_400;
 		let (mut y, mut rest) = (1970u64, days);
-		let leap = |y: u64| y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+		let leap =
+			|y: u64| y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400));
 		loop {
 			let len = if leap(y) { 366 } else { 365 };
 			if rest < len {

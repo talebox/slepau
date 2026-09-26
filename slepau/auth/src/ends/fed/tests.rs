@@ -4,6 +4,15 @@
 //! layer `serve` puts it behind, so a route added to the ceremony set is a
 //! route this gating test covers without anybody remembering to add it.
 
+// The household's guard is a process-global lock and it is held across the
+// awaits below on purpose: it is what serializes these async tests against
+// each other. Dropping it before the await — what the lint asks — is what
+// would let two of them race over one fixture's worth of facts.
+#![allow(
+	clippy::await_holding_lock,
+	reason = "the fixture's process-global guard is the test isolation; holding it across the await is the point"
+)]
+
 use std::{
 	collections::BTreeSet,
 	fs,
@@ -815,10 +824,7 @@ async fn the_flip_door_refuses_what_it_cannot_fence() {
 	let plan = body_json(res).await;
 	assert_eq!(plan["epoch"], json!(epoch + 1));
 	assert_eq!(plan["dead"], json!(true));
-	assert_eq!(
-		ceremony.doc().unwrap().owner_of(&dataset),
-		Some(me.as_str())
-	);
+	assert_eq!(ceremony.doc().unwrap().owner_of(dataset), Some(me.as_str()));
 }
 
 // ── the invite blob, which crosses a language boundary ────────────────

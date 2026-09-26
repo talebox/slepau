@@ -446,7 +446,13 @@ async fn what_the_pen_lacks_rides_over_and_what_it_already_had_clears_for_free()
 	let pen = pen("chunk", Pen::with_seen(&[("john", "b")]));
 	let (_dir, journal) = staged("round_trip", &[("anna", "a"), ("john", "b")]);
 
-	let count = deliver(&south.plane, &[north.addr.clone()], &dataset, &journal).await;
+	let count = deliver(
+		&south.plane,
+		std::slice::from_ref(&north.addr),
+		&dataset,
+		&journal,
+	)
+	.await;
 
 	assert_eq!(count.offered, 2, "both campers' writes were offered");
 	assert_eq!(count.sent, 1, "the pen asked for the one it lacked");
@@ -746,7 +752,13 @@ async fn a_refused_landing_leaves_the_write_on_the_carriers_disk() {
 	let _pen = pen("kurji", Pen::refusing("that resource has no pen here"));
 	let (_dir, journal) = staged("refused", &[("anna", "a")]);
 
-	let count = deliver(&south.plane, &[north.addr.clone()], &dataset, &journal).await;
+	let count = deliver(
+		&south.plane,
+		std::slice::from_ref(&north.addr),
+		&dataset,
+		&journal,
+	)
+	.await;
 
 	assert_eq!(count.sent, 1, "it was wanted, and it went");
 	assert_eq!(count.refused, 1);

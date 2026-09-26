@@ -36,10 +36,10 @@ pub struct Cache {
 impl Cache {
 	pub fn open(path: impl Into<PathBuf>) -> io::Result<Self> {
 		let path = path.into();
-		if let Some(dir) = path.parent() {
-			if !dir.as_os_str().is_empty() {
-				fs::create_dir_all(dir)?;
-			}
+		if let Some(dir) = path.parent()
+			&& !dir.as_os_str().is_empty()
+		{
+			fs::create_dir_all(dir)?;
 		}
 		let values = read(&path);
 		debug!("Cache '{}': {} resources.", path.display(), values.len());
@@ -117,10 +117,10 @@ impl Cache {
 			file.sync_all()?;
 		}
 		fs::rename(&tmp, &self.path)?;
-		if let Some(dir) = self.path.parent() {
-			if let Ok(dir) = File::open(dir) {
-				dir.sync_all().ok();
-			}
+		if let Some(dir) = self.path.parent()
+			&& let Ok(dir) = File::open(dir)
+		{
+			dir.sync_all().ok();
 		}
 		self.dirty = false;
 		Ok(())
@@ -170,7 +170,7 @@ mod tests {
 		let dir = tmp_dir("roundtrip");
 		let path = dir.join("nested/cache.json");
 		let mut c = Cache::open(&path).unwrap();
-		assert!(c.is_empty() && c.len() == 0);
+		assert!(c.is_empty() && c.is_empty());
 		assert_eq!(c.get("chunks/a/value"), None);
 		c.set("chunks/a/value", "1");
 		c.set("chunks/b/value", "2");

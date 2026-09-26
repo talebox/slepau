@@ -280,7 +280,7 @@ pub async fn hear_lease(
 			.map(|p| p.kind)
 			.unwrap_or_else(|| SourceKind::from_mime(&m.meta._type));
 		// Unprobed, a video may still have sound — ffmpeg gets to say
-		let has_audio = probe.map_or(true, |p| p.has_audio || p.kind == SourceKind::Audio);
+		let has_audio = probe.is_none_or(|p| p.has_audio || p.kind == SourceKind::Audio);
 		(
 			m.id,
 			kind,
@@ -842,7 +842,7 @@ mod tests {
 			.arg("sine=frequency=440:duration=3")
 			.arg(&tone_path)
 			.status()
-			.map_or(false, |s| s.success());
+			.is_ok_and(|s| s.success());
 		if !made {
 			return; // no ffmpeg on this box: nothing to render with
 		}

@@ -298,10 +298,8 @@ fn write_batch(jobs: impl Iterator<Item = LogJob>) {
 			Err(err) => error!("Couldn't add log record '{name}': {err:?}"),
 		}
 	}
-	if wrote {
-		if let Err(err) = t.commit() {
-			error!("Couldn't commit log records: {err:?}");
-		}
+	if wrote && let Err(err) = t.commit() {
+		error!("Couldn't commit log records: {err:?}");
 	}
 }
 

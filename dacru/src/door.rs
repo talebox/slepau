@@ -111,6 +111,11 @@ pub(crate) struct Door {
 	/// on to know a request is *on the wire* rather than merely queued —
 	/// the wire's own "asked", for a door that never gets to read one.
 	stalls: Arc<AtomicU64>,
+	// Bodies a stall kept, in arrival order — the field holds the shape.
+	#[allow(
+		clippy::type_complexity,
+		reason = "the stalled bodies the door records, spelled on the field that holds them"
+	)]
 	bodies: Arc<Mutex<Vec<(String, Vec<u8>)>>>,
 }
 

@@ -96,7 +96,7 @@ pub enum Max {
 
 /// Milliseconds as the shortest seconds string that parses back exactly.
 fn fmt_secs(ms: u64) -> String {
-	if ms % 1000 == 0 {
+	if ms.is_multiple_of(1000) {
 		return (ms / 1000).to_string();
 	}
 	format!(
@@ -203,7 +203,7 @@ impl FromStr for Cut {
 		};
 		let start = opt(a)?.unwrap_or(0);
 		let end = opt(b)?;
-		if end.map_or(false, |end| end <= start) {
+		if end.is_some_and(|end| end <= start) {
 			return Err("Cut ends before it starts.".into());
 		}
 		Ok(Self { start, end })

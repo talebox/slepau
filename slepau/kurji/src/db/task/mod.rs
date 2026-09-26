@@ -160,10 +160,10 @@ fn task_weight(db: &DB, _ref: &VersionReference, cpus: usize) -> usize {
 	let targets_image = version
 		.as_ref()
 		.and_then(|v| v._type.as_deref())
-		.map_or(false, |t| t.starts_with("image"));
+		.is_some_and(|t| t.starts_with("image"));
 	// A storyboard sheet's output is one image, but building it decodes the whole
 	// media — it's priced as the encode it really is
-	let sprite = version.map_or(false, |v| v.sprite.is_some());
+	let sprite = version.is_some_and(|v| v.sprite.is_some());
 	match kind {
 		SourceKind::Video | SourceKind::Audio if !targets_image || sprite => {
 			(cpus / 4).max(1)

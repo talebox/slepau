@@ -433,11 +433,11 @@ pub async fn fence_writes(
 	request: Request,
 	next: Next,
 ) -> Response {
-	if let Some(Extension(fence)) = fence {
-		if let Err(fenced) = fence.check(is_write(request.method())) {
-			log::info!("Fenced {} {}: {fenced}", request.method(), request.uri());
-			return fenced.into_response();
-		}
+	if let Some(Extension(fence)) = fence
+		&& let Err(fenced) = fence.check(is_write(request.method()))
+	{
+		log::info!("Fenced {} {}: {fenced}", request.method(), request.uri());
+		return fenced.into_response();
 	}
 	next.run(request).await
 }

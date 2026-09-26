@@ -447,10 +447,7 @@ impl DB {
 			for b3 in dropped {
 				self.facts.remove(&b3);
 			}
-			landed = derived
-				.iter()
-				.map(|(b3, f)| (b3.clone(), f.clone()))
-				.collect();
+			landed = derived.iter().map(|(b3, f)| (*b3, f.clone())).collect();
 			self.facts.extend(derived);
 			self.retain_live();
 			self.rebuild_index();
@@ -477,7 +474,7 @@ impl DB {
 		let ops: Vec<spine::Op> = landed
 			.iter()
 			.map(|(b3, facts)| spine::Op::FactSet {
-				b3: b3.clone(),
+				b3: *b3,
 				facts: facts.clone(),
 			})
 			.collect();
@@ -511,7 +508,7 @@ impl DB {
 				.then(b.1.created.cmp(&a.1.created))
 				.then(a.0.cmp(b.0))
 		});
-		out.into_iter().map(|(b3, _)| b3.clone()).collect()
+		out.into_iter().map(|(b3, _)| *b3).collect()
 	}
 
 	/// The look's queue: images the current prompt hasn't seen — the ones
@@ -553,7 +550,7 @@ impl DB {
 				.then(b.1.created.cmp(&a.1.created))
 				.then(a.0.cmp(b.0))
 		});
-		out.into_iter().map(|(b3, ..)| b3.clone()).collect()
+		out.into_iter().map(|(b3, ..)| *b3).collect()
 	}
 }
 

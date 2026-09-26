@@ -2172,9 +2172,10 @@ impl DB {
 		}
 		self.set_public_mem(service, next.clone());
 		if self.spine.is_some() {
-			let mut rows = Rows::default();
-			rows.public_put =
-				Some(serde_json::to_vec(&self.public_sources).unwrap_or_default());
+			let rows = Rows {
+				public_put: Some(serde_json::to_vec(&self.public_sources).unwrap_or_default()),
+				..Default::default()
+			};
 			self.spine_commit(
 				rows,
 				vec![Op::PublicSet {
@@ -2697,10 +2698,10 @@ impl DB {
 					for (_, e) in self.tree.readdir(dir) {
 						if e.kind == tree::EntryKind::Dir {
 							stack.push(e.id);
-						} else if let Some(b3) = e.blob {
-							if seen.insert(b3) {
-								size += e.size;
-							}
+						} else if let Some(b3) = e.blob
+							&& seen.insert(b3)
+						{
+							size += e.size;
 						}
 					}
 				}
@@ -2849,6 +2850,11 @@ impl DB {
 		// author's next counter — so a record's place in the batch is the
 		// counter its fact will get. Order by the ceiling that fact has to
 		// clear: the standing name write and the existence fact.
+		// The per-author batch: rows keyed by the ceiling their fact must clear.
+		#[allow(
+			clippy::type_complexity,
+			reason = "the per-author batch's rows, spelled where the batch is built"
+		)]
 		let mut by_actor: BTreeMap<String, Vec<(u64, MediaId, String, Option<Taken>)>> =
 			BTreeMap::new();
 		for folded in &data.media {
@@ -3117,11 +3123,12 @@ pub fn cache_sweep_in(cache: &Path, db: &DB, since: SystemTime) {
 	if let Ok(entries) = std::fs::read_dir(cache) {
 		for entry in entries.flatten() {
 			let name = entry.file_name();
-			if let Some(name) = name.to_str() {
-				if !referenced.contains(name) && older_than(&entry, since) {
-					info!("Removing orphaned cache file '{}'", name);
-					std::fs::remove_file(entry.path()).ok();
-				}
+			if let Some(name) = name.to_str()
+				&& !referenced.contains(name)
+				&& older_than(&entry, since)
+			{
+				info!("Removing orphaned cache file '{}'", name);
+				std::fs::remove_file(entry.path()).ok();
 			}
 		}
 	}
@@ -3250,10 +3257,10 @@ fn heal(media: &mut Media) {
 	// permanently downgrade a video to "serve the original raw". When the
 	// recorded kind contradicts the mime type, forget it: the boot sweep
 	// re-probes anything without a probe.
-	if let Some(probe) = &media.meta.probe {
-		if !probe.kind.agrees_with(&media.meta._type) {
-			media.meta.probe = None;
-		}
+	if let Some(probe) = &media.meta.probe
+		&& !probe.kind.agrees_with(&media.meta._type)
+	{
+		media.meta.probe = None;
 	}
 
 	// A camera raw measured by its preview — a DNG's IFD0, which the raster
@@ -3910,7 +3917,7 @@ mod test {
 		db.add(test_media(1, &data), "alice".into());
 		let stat = tree::Stat {
 			kind: tree::EntryKind::File,
-			blob: Some(b3.clone()),
+			blob: Some(b3),
 			size: 3,
 			mtime: 1,
 		};
@@ -5260,8 +5267,10 @@ mod test {
 		media.meta._type = "video/mp4".into();
 		// A transient ffprobe failure records an empty probe
 		media.meta.probe = Some(Box::new(Probe::default()));
-		let mut failed = VersionInfo::default();
-		failed.error = Some("disk full".into());
+		let failed = VersionInfo {
+			error: Some("disk full".into()),
+			..Default::default()
+		};
 		media
 			.versions
 			.insert(VersionString::from("max=100x100"), failed);
@@ -5276,16 +5285,14 @@ mod test {
 			"contradictory probe is forgotten"
 		);
 		assert!(
-			media
+			!media
 				.versions
-				.get(&VersionString::from("max=100x100"))
-				.is_none()
+				.contains_key(&VersionString::from("max=100x100"))
 		);
 		assert!(
 			media
 				.versions
-				.get(&VersionString::from("max=200x200"))
-				.is_some()
+				.contains_key(&VersionString::from("max=200x200"))
 		);
 
 		// An svg sniffed as Vector while its mime says text/plain isn't a
@@ -5412,6 +5419,12 @@ mod test {
 		// be quantized — which is what the cap is a backstop for
 		let crop = |i: usize| VersionString::from(&format!("crop=100x100+{i}+0")[..]);
 
+		// The closure fills two fields of one entry; the literal clippy wants
+		// nests a `super::meta::FileMeta` default for the second of them.
+		#[allow(
+			clippy::field_reassign_with_default,
+			reason = "two fields of a deep struct, filled here — the literal nests a `FileMeta` default for one"
+		)]
 		let entry = |count: usize, size: u64| {
 			let mut info = VersionInfo::default();
 			info.count = count;

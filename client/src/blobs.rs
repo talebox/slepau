@@ -401,7 +401,7 @@ impl BlobCache {
 				(hex, size, last)
 			})
 			.collect();
-		order.sort_by(|a, b| a.2.cmp(&b.2));
+		order.sort_by_key(|a| a.2);
 		self.used = order.iter().map(|(_, size, _)| size).sum();
 		self.tick = order.len() as u64;
 		self.slots = order

@@ -51,7 +51,7 @@ pub async fn read_handshake_line<R: AsyncRead + Unpin>(reader: &mut R) -> Result
 /// Verifies the shared secret before decoding the id, so a peer without the
 /// secret can't probe which ids exist.
 pub fn parse_handshake(line: &str, secret: &str) -> Result<Handshake> {
-	let mut parts = line.trim().split_whitespace();
+	let mut parts = line.split_whitespace();
 	let kind = parts.next().unwrap_or_default();
 	if !matches!(kind, "DEVICE" | "SESSION") {
 		return Err(Error::UnknownHandshake(kind.into()));

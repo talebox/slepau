@@ -321,20 +321,20 @@ fn handle_resource(
 	if message.close_all {
 		return Err(());
 	}
-	if let Some(users) = &message.close_for_users {
-		if users.contains(user) {
-			return Err(());
-		}
+	if let Some(users) = &message.close_for_users
+		&& users.contains(user)
+	{
+		return Err(());
 	}
 	// Skip echoes of messages this socket sent itself
 	if ctx.own_ids.wlock().remove(&message.id) {
 		return Ok(None);
 	}
 	// Only continue if the connected user is part of the list of users in the message
-	if let Some(users) = &message.users {
-		if !users.contains(user) {
-			return Ok(None);
-		}
+	if let Some(users) = &message.users
+		&& !users.contains(user)
+	{
+		return Ok(None);
 	}
 	Ok(Some(serde_json::to_string(&message.message).unwrap()))
 }
@@ -385,6 +385,12 @@ pub async fn handle_socket<F>(
 /// paused clock in the tests below, where a real socket would make "does
 /// the credential get re-checked on a busy connection" a twenty-second
 /// wait with a real clock in it.
+// The socket's whole wiring, handed over once at boot — one argument per
+// end and knob the loop needs, and no caller has two of them.
+#[allow(
+	clippy::too_many_arguments,
+	reason = "the socket's whole wiring, handed over once at boot"
+)]
 async fn run_socket<Tx, Rx, F>(
 	mut tx_socket: Tx,
 	mut rx_socket: Rx,
@@ -457,12 +463,11 @@ async fn run_socket<Tx, Rx, F>(
 									Some(reply(&req_resource, req_id, (MessageType::Error, &err).into()))
 								},
 							};
-							if let Some(v) = out {
-								if tx_socket.send(encode(&v, opts.brotli)).await.is_err() {
+							if let Some(v) = out
+								&& tx_socket.send(encode(&v, opts.brotli)).await.is_err() {
 									info!("Failed sending to {address}, client disconnected");
 									break;
 								};
-							}
 						}
 					},
 					Some(Err(err)) => {
@@ -573,7 +578,7 @@ where
 		+ Send
 		+ 'static,
 {
-	info!("Opening Websocket with {} on {}.", &user, address);
+	info!("Opening Websocket with {} on {}.", user, address);
 	ws.on_upgrade(move |socket| {
 		handle_socket(
 			socket,

@@ -477,10 +477,11 @@ pub(crate) fn mime_of_name(name: &str) -> &'static str {
 /// `filename*` form when the name isn't plain ASCII.
 fn content_disposition(name: &str) -> HeaderValue {
 	let name = crate::ends::sanitize_filename(name);
-	if name.is_ascii() && !name.contains(['"', '\\']) {
-		if let Ok(v) = HeaderValue::from_str(&format!("inline; filename=\"{name}\"")) {
-			return v;
-		}
+	if name.is_ascii()
+		&& !name.contains(['"', '\\'])
+		&& let Ok(v) = HeaderValue::from_str(&format!("inline; filename=\"{name}\""))
+	{
+		return v;
 	}
 	let mut enc = String::with_capacity(name.len() * 3);
 	for b in name.bytes() {

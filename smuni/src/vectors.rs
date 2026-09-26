@@ -113,7 +113,9 @@ pub fn encode(vec: &[f32]) -> Vec<u8> {
 /// half-written row is no float.
 pub fn decode(bytes: &[u8]) -> Vec<f32> {
 	bytes
-		.chunks_exact(2)
+		.as_chunks::<2>()
+		.0
+		.iter()
 		.map(|b| f16_to_f32(u16::from_le_bytes([b[0], b[1]])))
 		.collect()
 }
@@ -128,7 +130,7 @@ pub fn decode(bytes: &[u8]) -> Vec<f32> {
 /// it throws away. One buffer, reused, costs none of that.
 pub fn decode_into(bytes: &[u8], out: &mut [f32]) -> usize {
 	let mut n = 0;
-	for (slot, b) in out.iter_mut().zip(bytes.chunks_exact(2)) {
+	for (slot, b) in out.iter_mut().zip(bytes.as_chunks::<2>().0) {
 		*slot = f16_to_f32(u16::from_le_bytes([b[0], b[1]]));
 		n += 1;
 	}
@@ -408,16 +410,16 @@ pub fn normalize(v: &mut [f32]) -> bool {
 }
 
 /// Dot product, wearing [`cosine`]'s refusals: 0 for mismatched or
-/// empty inputs. Eight running sums over `chunks_exact`, so LLVM may
+/// empty inputs. Eight running sums over `as_chunks`, so LLVM may
 /// vectorize — float addition doesn't reassociate on its own.
 pub fn dot(a: &[f32], b: &[f32]) -> f32 {
 	if a.len() != b.len() || a.is_empty() {
 		return 0.0;
 	}
-	let (ca, cb) = (a.chunks_exact(8), b.chunks_exact(8));
-	let (ra, rb) = (ca.remainder(), cb.remainder());
+	let (ca, ra) = a.as_chunks::<8>();
+	let (cb, rb) = b.as_chunks::<8>();
 	let mut acc = [0.0f32; 8];
-	for (xs, ys) in ca.zip(cb) {
+	for (xs, ys) in ca.iter().zip(cb) {
 		for ((slot, x), y) in acc.iter_mut().zip(xs).zip(ys) {
 			*slot += x * y;
 		}
@@ -522,7 +524,7 @@ mod tests {
 		assert_eq!(s.reach(), 0, "a sidecar with nothing in it reaches nothing");
 		let row = row_bytes(4) as u64;
 		for i in 0..3u64 {
-			let landed = s.append(&vec![i as f32; 4]).unwrap();
+			let landed = s.append(&[i as f32; 4]).unwrap();
 			assert_eq!(landed, i * row, "one row after the last");
 			assert_eq!(s.reach(), (i + 1) * row, "…and reach follows it");
 		}
@@ -540,9 +542,9 @@ mod tests {
 		let model = "potion-base-8M-f16";
 		let mut s = Sidecar::open(&db_path, model).unwrap();
 		let row = row_bytes(4) as u64;
-		s.append(&vec![1.0f32; 4]).unwrap();
-		s.append(&vec![-1.0f32; 4]).unwrap();
-		let cut = s.append(&vec![0.5f32; 4]).unwrap();
+		s.append(&[1.0f32; 4]).unwrap();
+		s.append(&[-1.0f32; 4]).unwrap();
+		let cut = s.append(&[0.5f32; 4]).unwrap();
 		s.sync().unwrap();
 		let path = s.path().to_path_buf();
 		drop(s);
@@ -597,7 +599,7 @@ mod tests {
 		// any other and reads back as what it is
 		let (dir, db_path) = a_dir("zero");
 		let mut s = Sidecar::open(&db_path, "potion-base-8M-f16").unwrap();
-		let off = s.append(&vec![0f32; 6]).unwrap();
+		let off = s.append(&[0f32; 6]).unwrap();
 		assert_eq!((off, s.reach()), (0, row_bytes(6) as u64));
 		let mut out = vec![9f32; 6];
 		assert!(s.get_into(off, &mut out), "the zero row is there");

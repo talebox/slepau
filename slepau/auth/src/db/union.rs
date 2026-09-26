@@ -757,7 +757,7 @@ mod tests {
 				join: Some(Box::new(join)),
 			}),
 		);
-		assert_eq!(a.absorb(&[claim.clone()]).unwrap(), 1);
+		assert_eq!(a.absorb(std::slice::from_ref(&claim)).unwrap(), 1);
 
 		// The receiver's row diff came off the whole fold, not the tail.
 		assert!(

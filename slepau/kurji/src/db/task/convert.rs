@@ -107,13 +107,12 @@ pub fn do_convert(
 	// Re-plan against *no* index at all: that re-enters `build()`, so the version
 	// we produce is exactly the fully-specified one the planner would have
 	// produced — anything else and the key would lie about its contents.
-	if let Plan::ServeExisting(key) = &plan {
-		if !VersionReference::from((_ref.id, key.clone()))
+	if let Plan::ServeExisting(key) = &plan
+		&& !VersionReference::from((_ref.id, key.clone()))
 			.path_out()
 			.exists()
-		{
-			plan = plan::plan(&meta, &request, &Default::default());
-		}
+	{
+		plan = plan::plan(&meta, &request, &Default::default());
 	}
 
 	let id = _ref.id;
@@ -223,7 +222,7 @@ fn remux(
 	let container = v
 		._type
 		.as_deref()
-		.and_then(|t| t.split('/').last())
+		.and_then(|t| t.split('/').next_back())
 		.unwrap_or("mp4");
 	let muxer = ffmpeg_format(container);
 	let mut command = ffmpeg();
@@ -249,6 +248,12 @@ fn remux(
 /// handed on so the raster pass doesn't decode the same file twice (the
 /// hardening plan's P6). Already EXIF-oriented, like the pass's own
 /// decode would be.
+// The decode's own context: what it reads, what it writes, and for which
+// version — a struct would only move these apart.
+#[allow(
+	clippy::too_many_arguments,
+	reason = "the decode's own context: the paths it reads and writes, and for which version"
+)]
 fn transcode(
 	meta: &FileMeta,
 	v: &Version,
@@ -264,7 +269,7 @@ fn transcode(
 		.as_ref()
 		.map(|p| p.kind)
 		.unwrap_or_else(|| SourceKind::from_mime(&meta._type));
-	let targets_image = v._type.as_deref().map_or(false, |t| t.starts_with("image"));
+	let targets_image = v._type.as_deref().is_some_and(|t| t.starts_with("image"));
 	match kind {
 		SourceKind::Video => {
 			transcode_video(meta, v, path_in, path_part, path_out, _ref, threads)
@@ -378,22 +383,21 @@ fn raster_pass_with(
 		.and_then(|e| {
 			e.get_field(exif::Tag::Orientation, exif::In::PRIMARY)
 				.cloned()
-		}) {
-		if let Some(v) = orientation.value.get_uint(0) {
-			if [2, 4].contains(&v) {
-				img = img.fliph();
-			} else if [5, 7].contains(&v) {
-				img = img.flipv();
-			}
-			if [5, 6].contains(&v) {
-				img = img.rotate90();
-			}
-			if [3, 4].contains(&v) {
-				img = img.rotate180();
-			}
-			if [8, 7].contains(&v) {
-				img = img.rotate270();
-			}
+		}) && let Some(v) = orientation.value.get_uint(0)
+	{
+		if [2, 4].contains(&v) {
+			img = img.fliph();
+		} else if [5, 7].contains(&v) {
+			img = img.flipv();
+		}
+		if [5, 6].contains(&v) {
+			img = img.rotate90();
+		}
+		if [3, 4].contains(&v) {
+			img = img.rotate180();
+		}
+		if [8, 7].contains(&v) {
+			img = img.rotate270();
 		}
 	}
 
@@ -706,7 +710,7 @@ fn audio_poster(
 	path_out: &Path,
 	_ref: VersionReference,
 ) -> Converted {
-	if meta.probe.as_ref().map_or(false, |p| p.has_cover) {
+	if meta.probe.as_ref().is_some_and(|p| p.has_cover) {
 		match cover_art(v, path_in, path_part, path_out, _ref.clone()) {
 			Ok(done) => return Ok(done),
 			// An attached picture that won't decode is no reason to have no poster
@@ -869,7 +873,7 @@ fn transcode_video(
 	_ref: VersionReference,
 	threads: usize,
 ) -> Converted {
-	let targets_image = v._type.as_deref().map_or(false, |t| t.starts_with("image"));
+	let targets_image = v._type.as_deref().is_some_and(|t| t.starts_with("image"));
 	let probe = meta.probe.as_deref();
 	// Version keys name codec *families*, so picking the encoder is the executor's
 	// job — and it's the seam hardware acceleration plugs into
@@ -912,7 +916,7 @@ fn transcode_video(
 		// The encoder by the type's subtype — except that ffmpeg's JPEG
 		// encoder answers to `mjpeg`; there is no `jpeg`, and a poster asked
 		// for as image/jpeg (the librarian's strict thumb) used to fail on it
-		let still = match v._type.as_deref().and_then(|t| t.split('/').last()) {
+		let still = match v._type.as_deref().and_then(|t| t.split('/').next_back()) {
 			Some("jpeg") | Some("jpg") => "mjpeg",
 			Some(sub) => sub,
 			None => "webp",
@@ -928,25 +932,25 @@ fn transcode_video(
 
 		// Probe-less legacy fallback: without source dims there was nothing to
 		// scale to, so shrink the grabbed frame after the fact
-		if filters.is_none() {
-			if let (Some(_type), Some(max)) = (v._type.clone(), v.max.clone()) {
-				let format = extract::raster_format(&_type).ok_or_else(|| {
-					(
-						_ref.clone(),
-						DbError::from(format!("Can't produce '{_type}'.")),
-					)
-				})?;
-				let img =
-					load_limited(path_part, format).map_err(|err| (_ref.clone(), err.into()))?;
-				let (tw, th) = plan::target_dims(img.width(), img.height(), &max);
-				let img = resize(&img, tw, th).map_err(|err| (_ref.clone(), err.into()))?;
-				if format == ImageFormat::WebP {
-					save_webp_lossy(&img, path_part).map_err(|err| (_ref.clone(), err.into()))?;
-				} else {
-					img
-						.save_with_format(path_part, format)
-						.map_err(|err| (_ref.clone(), err.to_string().into()))?;
-				}
+		if filters.is_none()
+			&& let (Some(_type), Some(max)) = (v._type.clone(), v.max.clone())
+		{
+			let format = extract::raster_format(&_type).ok_or_else(|| {
+				(
+					_ref.clone(),
+					DbError::from(format!("Can't produce '{_type}'.")),
+				)
+			})?;
+			let img =
+				load_limited(path_part, format).map_err(|err| (_ref.clone(), err.into()))?;
+			let (tw, th) = plan::target_dims(img.width(), img.height(), &max);
+			let img = resize(&img, tw, th).map_err(|err| (_ref.clone(), err.into()))?;
+			if format == ImageFormat::WebP {
+				save_webp_lossy(&img, path_part).map_err(|err| (_ref.clone(), err.into()))?;
+			} else {
+				img
+					.save_with_format(path_part, format)
+					.map_err(|err| (_ref.clone(), err.to_string().into()))?;
 			}
 		}
 	} else {
@@ -973,7 +977,7 @@ fn transcode_video(
 		let container = v
 			._type
 			.as_deref()
-			.and_then(|t| t.split('/').last())
+			.and_then(|t| t.split('/').next_back())
 			.unwrap_or("mp4");
 		let muxer = ffmpeg_format(container);
 		command.args(["-f", muxer]);
@@ -1027,7 +1031,7 @@ fn transcode_audio(
 	let container = v
 		._type
 		.as_deref()
-		.and_then(|t| t.split('/').last())
+		.and_then(|t| t.split('/').next_back())
 		.unwrap_or("mp4");
 	let muxer = ffmpeg_format(container);
 	command.args(["-f", muxer]);
@@ -1504,7 +1508,7 @@ mod test {
 		use std::time::Instant;
 		crate::test_env::init();
 		let dir = TmpDir::new_disk("derive_profile", "corpus");
-		let src = crate::test_env::profile_photo(&dir.path());
+		let src = crate::test_env::profile_photo(dir.path());
 
 		let t = Instant::now();
 		let mut meta = FileMeta::from_path(&src);
@@ -1956,7 +1960,7 @@ mod test {
 			.args(args)
 			.arg(out)
 			.status()
-			.map_or(false, |s| s.success())
+			.is_ok_and(|s| s.success())
 	}
 
 	#[test]
@@ -2019,7 +2023,7 @@ mod test {
 			])
 			.arg(&audio)
 			.status()
-			.map_or(false, |s| s.success());
+			.is_ok_and(|s| s.success());
 		if !made {
 			return;
 		}

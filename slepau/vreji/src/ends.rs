@@ -70,10 +70,10 @@ lazy_static! {
 /// wall-clock wait; the endpoints pass [`QUERY_SEEN`] and [`get_secs`].
 fn coalesce(seen: &LockedAtomic<HashMap<String, u64>>, user: &str, now: u64) -> bool {
 	let mut seen = seen.wlock();
-	if let Some(at) = seen.get(user) {
-		if now.saturating_sub(*at) < QUERY_COALESCE_SECS {
-			return false;
-		}
+	if let Some(at) = seen.get(user)
+		&& now.saturating_sub(*at) < QUERY_COALESCE_SECS
+	{
+		return false;
 	}
 	// Bounded by whoever is reading right now, rather than by everyone who
 	// ever has: a stale entry can only ever answer "write it".
@@ -117,10 +117,10 @@ fn cached_in(
 	compute: impl FnOnce() -> Value,
 ) -> Value {
 	let fresh = |time: u64| now.saturating_sub(time) < CACHE_TTL_SECS;
-	if let Some((time, value)) = cache.rlock().get(key) {
-		if fresh(*time) {
-			return value.clone();
-		}
+	if let Some((time, value)) = cache.rlock().get(key)
+		&& fresh(*time)
+	{
+		return value.clone();
 	}
 	let value = compute();
 	let mut cache = cache.wlock();
@@ -412,26 +412,26 @@ fn query_compute(q: &QueryParams) -> Value {
 	}
 
 	// The long tail folds server-side: N biggest groups + "other".
-	if let Some(top) = q.top.map(|top| top.max(1)) {
-		if groups.len() > top {
-			let mut by_count = groups
-				.iter()
-				.map(|(name, g)| (name.clone(), g.count))
-				.collect::<Vec<_>>();
-			by_count.sort_unstable_by(|a, b| b.1.cmp(&a.1));
-			let keep = by_count
-				.into_iter()
-				.take(top)
-				.map(|(name, _)| name)
-				.collect::<Vec<_>>();
-			let mut other = GroupAgg::default();
-			for name in groups.keys().cloned().collect::<Vec<_>>() {
-				if !keep.contains(&name) {
-					other.merge(groups.remove(&name).unwrap());
-				}
+	if let Some(top) = q.top.map(|top| top.max(1))
+		&& groups.len() > top
+	{
+		let mut by_count = groups
+			.iter()
+			.map(|(name, g)| (name.clone(), g.count))
+			.collect::<Vec<_>>();
+		by_count.sort_unstable_by_key(|a| std::cmp::Reverse(a.1));
+		let keep = by_count
+			.into_iter()
+			.take(top)
+			.map(|(name, _)| name)
+			.collect::<Vec<_>>();
+		let mut other = GroupAgg::default();
+		for name in groups.keys().cloned().collect::<Vec<_>>() {
+			if !keep.contains(&name) {
+				other.merge(groups.remove(&name).unwrap());
 			}
-			groups.insert("other".into(), other);
 		}
+		groups.insert("other".into(), other);
 	}
 
 	json!({
@@ -708,7 +708,7 @@ fn records_compute(q: &RecordsParams) -> Value {
 		})
 		.collect::<Vec<_>>();
 	// The DB yields oldest first, consumers want the newest records.
-	records.sort_unstable_by(|a, b| b.time.cmp(&a.time));
+	records.sort_unstable_by_key(|r| std::cmp::Reverse(r.time));
 	records.truncate(q.limit.clamp(1, 1000));
 	json!(records)
 }

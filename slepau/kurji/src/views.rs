@@ -17,6 +17,14 @@
 //! accounts for it, and what is still held when the future dies is
 //! taken back from a task of its own.
 
+// Every fallible handler in this file answers `Result<_, Response>` — axum's
+// own answer type, the shape `IntoResponse` routes are written in. Boxing it
+// for a size lint would respell every route's signature for a memory hint.
+#![allow(
+	clippy::result_large_err,
+	reason = "the Err half is axum's Response, the door's answer type — boxing it respells every route"
+)]
+
 use std::{pin::Pin, sync::Arc};
 
 use auth::UserClaims;
@@ -946,11 +954,11 @@ pub struct FactsMineQuery {
 /// network. Ordinary login, like the views — the librarian's own feed
 /// (`GET /facts`) stays whole-box and gated.
 ///
-/// `arriving` and the run view (`runs`, `docs/ingest_status.md` §5, phase
-/// 1) ride the **first** page only — both are questions about everything
-/// the asker owns, off one shared pass, and the client keeps what page one
-/// said. An old box's answer simply has no `runs` key and an old client
-/// cannot notice it.
+/// `arriving` and the run view (`runs`, `docs/ingest_status.md` §5,
+/// phase 1) ride the **first** page only — both are questions about
+/// everything the asker owns, off one shared pass, and the client keeps
+/// what page one said. An old box's answer simply has no `runs` key and an
+/// old client cannot notice it.
 ///
 /// **The page's own demand signal** rides it too, and is not in the body:
 /// the field draws a cell per row, and a cell the counter doesn't hold asks

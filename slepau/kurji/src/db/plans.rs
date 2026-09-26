@@ -111,7 +111,7 @@ pub fn quiet_secs() -> u64 {
 
 /// One run's announced plan (`docs/ingest_status.md` §5's `plan_files` /
 /// `plan_bytes`), each number absent when the caller could not say it.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
 pub struct RunState {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub files: Option<u64>,
@@ -137,19 +137,6 @@ pub struct RunState {
 	/// be `done` while its records are still crossing names.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub receipt: Option<Receipt>,
-}
-
-impl Default for RunState {
-	fn default() -> Self {
-		Self {
-			files: None,
-			bytes: None,
-			at: 0,
-			seen: 0,
-			ended: None,
-			receipt: None,
-		}
-	}
 }
 
 /// A receipt that landed under `hosts/<host>/.receipts/…`

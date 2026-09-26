@@ -212,8 +212,8 @@ fn the_tail_redrains_as_duplicate_after_a_kill() {
 		j.ack(&op, Outcome::Created, Some(7)).unwrap();
 		// Nothing to re-drain: this process watched the owner ack it
 		assert!(j.next_redrain().is_none());
-		let value = j.awaiting().next().unwrap().value.clone();
-		value
+
+		j.awaiting().next().unwrap().value.clone()
 	};
 
 	// kill -9 is just a drop with no goodbyes. The write landed, but

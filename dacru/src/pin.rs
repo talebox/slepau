@@ -164,7 +164,7 @@ mod tests {
 		let other = b"the cabin, at dusk!!";
 		assert!(
 			matches!(
-				mount.put(&blake3::hash(other).to_hex().to_string(), other),
+				mount.put(blake3::hash(other).to_hex().as_ref(), other),
 				Err(CacheError::Full)
 			),
 			"the mount refuses rather than evicting what the CLI pinned"

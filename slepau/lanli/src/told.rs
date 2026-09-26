@@ -563,24 +563,16 @@ mod tests {
 		let (a, b, c) = (b3("aa"), b3("bb"), b3("cc"));
 		// Bob's photo and a hash nobody has are dropped silently
 		let row = db
-			.tell(
-				"anna",
-				&[a.clone(), c.clone(), b3("ff"), a.clone()],
-				"  grandma's lake trip  ",
-				7,
-			)
+			.tell("anna", &[a, c, b3("ff"), a], "  grandma's lake trip  ", 7)
 			.unwrap();
-		assert_eq!(row.b3s, [a.clone()], "only anna's, once");
+		assert_eq!(row.b3s, [a], "only anna's, once");
 		assert_eq!(row.text, "grandma's lake trip", "trimmed");
 		assert_eq!((row.by.as_str(), row.when), ("anna", 7));
 		assert!(row.id.contains('_'), "a quint: {}", row.id);
 		// Nothing owned is a refusal, not an empty row
-		assert!(db.tell("anna", &[c.clone()], "not mine", 8).is_err());
-		assert!(db.tell("anna", &[b.clone()], "   ", 8).is_err());
-		assert!(
-			db.tell("anna", &[b.clone()], &"x".repeat(TEXT_MAX + 1), 8)
-				.is_err()
-		);
+		assert!(db.tell("anna", &[c], "not mine", 8).is_err());
+		assert!(db.tell("anna", &[b], "   ", 8).is_err());
+		assert!(db.tell("anna", &[b], &"x".repeat(TEXT_MAX + 1), 8).is_err());
 		assert_eq!(db.told_len(), 1);
 
 		// Reads are scoped the same way
@@ -599,8 +591,8 @@ mod tests {
 	fn the_told_table_answers_its_author_their_own_words_newest_first() {
 		let mut db = db();
 		let (a, c) = (b3("aa"), b3("cc"));
-		db.tell("anna", &[a.clone()], "the lake", 7).unwrap();
-		db.tell("anna", &[a.clone()], "grandma's trip", 9).unwrap();
+		db.tell("anna", &[a], "the lake", 7).unwrap();
+		db.tell("anna", &[a], "grandma's trip", 9).unwrap();
 		db.tell("bob", &[c], "bob's own word", 8).unwrap();
 
 		let mine = db.told_by("anna");
@@ -622,20 +614,19 @@ mod tests {
 	fn only_the_author_takes_it_back_and_it_rides_the_savefile() {
 		let mut db = db();
 		let a = b3("aa");
-		let row = db.tell("anna", &[a.clone()], "the lake", 7).unwrap();
+		let row = db.tell("anna", &[a], "the lake", 7).unwrap();
 		// Through the savefile: the row is still there — it can't be
 		// re-derived from anything
 		let json = serde_json::to_string(&db).unwrap();
 		let mut loaded: DB = serde_json::from_str(&json).unwrap();
 		assert_eq!(loaded.told_for("anna", &a)[0].text, "the lake");
 
-		assert_eq!(
+		assert!(
 			loaded.untell("bob", &row.id).unwrap_err().0,
-			true,
 			"there, but not bob's"
 		);
 		assert!(loaded.untell("anna", &row.id).is_ok());
-		assert_eq!(loaded.untell("anna", &row.id).unwrap_err().0, false);
+		assert!(!loaded.untell("anna", &row.id).unwrap_err().0);
 		assert_eq!(loaded.told_len(), 0);
 	}
 
@@ -657,7 +648,7 @@ mod tests {
 		let mut db = DB::default();
 		let mut new = BTreeMap::new();
 		for id in ["s1", "s2", "s3"] {
-			new.insert(b3(&id), Facts {
+			new.insert(b3(id), Facts {
 				kind: "image".into(),
 				name: format!("{id}.jpg"),
 				media: format!("id_{id}"),
@@ -669,7 +660,7 @@ mod tests {
 		let group_id = "hosts/laptop/scans".to_string();
 		let mut dirs = BTreeMap::new();
 		dirs.insert(group_id.clone(), DirInfo {
-			files: ["s1", "s2", "s3"].iter().map(|s| b3(&s)).collect(),
+			files: ["s1", "s2", "s3"].iter().map(|s| b3(s)).collect(),
 			..Default::default()
 		});
 		db.set_dirs(dirs);
@@ -679,7 +670,7 @@ mod tests {
 	#[test]
 	fn a_group_correction_dates_every_member_by_naming_none_of_them() {
 		let (mut db, group) = db_with_group();
-		let members: Vec<B3> = ["s1", "s2", "s3"].iter().map(|s| b3(&s)).collect();
+		let members: Vec<B3> = ["s1", "s2", "s3"].iter().map(|s| b3(s)).collect();
 		let row = db
 			.correct(
 				"anna",
@@ -729,7 +720,7 @@ mod tests {
 		let row = db
 			.correct(
 				"anna",
-				&[a.clone()],
+				&[a],
 				None,
 				"  grandma's lake trip  ",
 				Said::default(),
@@ -767,7 +758,7 @@ mod tests {
 		let mut db = DB::default();
 		let mut new = BTreeMap::new();
 		for (id, owner) in [("s1", "anna"), ("s2", "anna"), ("s3", "bob")] {
-			new.insert(b3(&id), Facts {
+			new.insert(b3(id), Facts {
 				kind: "image".into(),
 				name: format!("{id}.jpg"),
 				media: format!("id_{id}"),
@@ -779,7 +770,7 @@ mod tests {
 		let group = "hosts/shared/photos".to_string();
 		let mut dirs = BTreeMap::new();
 		dirs.insert(group.clone(), DirInfo {
-			files: ["s1", "s2", "s3"].iter().map(|s| b3(&s)).collect(),
+			files: ["s1", "s2", "s3"].iter().map(|s| b3(s)).collect(),
 			..Default::default()
 		});
 		db.set_dirs(dirs);
@@ -824,7 +815,7 @@ mod tests {
 		let row = db
 			.correct(
 				"anna",
-				&[a.clone()],
+				&[a],
 				None,
 				"summer 1999 at the lake",
 				Said::default(),
@@ -924,7 +915,7 @@ mod tests {
 		let mut db = DB::default();
 		let mut new = BTreeMap::new();
 		for (i, id) in ["s1", "s2", "s3"].iter().enumerate() {
-			new.insert(b3(&id), Facts {
+			new.insert(b3(id), Facts {
 				kind: "image".into(),
 				name: format!("{id}.jpg"),
 				media: format!("id_{id}"),
@@ -973,7 +964,7 @@ mod tests {
 		let row = db
 			.correct(
 				"anna",
-				&[a.clone()],
+				&[a],
 				None,
 				"summer at the lake",
 				Said {
@@ -1001,7 +992,7 @@ mod tests {
 		assert_eq!(t.date, None, "a missing field is its default");
 		assert_eq!(t.text, "summer at the lake");
 		assert_eq!(t.label.as_deref(), Some("finances/taxes"));
-		assert_eq!(t.b3s, vec![a.clone()]);
+		assert_eq!(t.b3s, vec![a]);
 		assert_eq!(t.by, "anna");
 		assert_eq!(t.when, 7);
 	}
@@ -1018,11 +1009,8 @@ mod tests {
 	fn the_same_word_under_two_different_fields_is_two_rows() {
 		let mut db = db();
 		let a = b3("aa");
-		let drop_in = |db: &mut DB, said| {
-			db.correct("anna", &[a.clone()], None, "Rosa", said, 7)
-				.unwrap()
-				.id
-		};
+		let drop_in =
+			|db: &mut DB, said| db.correct("anna", &[a], None, "Rosa", said, 7).unwrap().id;
 		let label = drop_in(&mut db, Said {
 			label: Some("Rosa"),
 			..Default::default()
@@ -1066,7 +1054,7 @@ mod tests {
 		);
 		let mut db: DB = serde_json::from_str(&old).unwrap();
 		let mut facts = BTreeMap::new();
-		facts.insert(a.clone(), Facts {
+		facts.insert(a, Facts {
 			kind: "image".into(),
 			name: "a.jpg".into(),
 			media: "id_a".into(),
@@ -1104,14 +1092,7 @@ mod tests {
 		let mut db = db();
 		let a = b3("aa");
 		let row = db
-			.correct(
-				"anna",
-				&[a.clone()],
-				None,
-				"summer at the lake",
-				Said::default(),
-				7,
-			)
+			.correct("anna", &[a], None, "summer at the lake", Said::default(), 7)
 			.unwrap();
 		let runaway = "x".repeat(TEXT_MAX + 1);
 		let row = db
@@ -1151,7 +1132,7 @@ mod tests {
 			("s2", ["bob"].as_slice()),
 			("s3", ["anna", "bob"].as_slice()),
 		] {
-			new.insert(b3(&id), Facts {
+			new.insert(b3(id), Facts {
 				kind: "image".into(),
 				name: format!("{id}.jpg"),
 				media: format!("id_{id}"),
@@ -1164,7 +1145,7 @@ mod tests {
 		let group = "hosts/shared/photos".to_string();
 		let mut dirs = BTreeMap::new();
 		dirs.insert(group.clone(), DirInfo {
-			files: ["s1", "s2", "s3"].iter().map(|s| b3(&s)).collect(),
+			files: ["s1", "s2", "s3"].iter().map(|s| b3(s)).collect(),
 			..Default::default()
 		});
 		db.set_dirs(dirs);

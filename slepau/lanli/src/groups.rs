@@ -218,6 +218,11 @@ pub fn groups(db: &DB) -> BTreeMap<String, Group> {
 	// the records that predate the stamp: each chains by its own gap. The
 	// bucket is the whole set, never one owner at a time — a co-owned file
 	// belongs to one chain both of them hold, not to one chain each (D4).
+	// The bucket: the loose set plus whether the gap was seen, per owner-pair.
+	#[allow(
+		clippy::type_complexity,
+		reason = "the loose-set bucket, spelled at its one use"
+	)]
 	let mut loose: BTreeMap<(&BTreeSet<String>, bool), Vec<(u64, &B3)>> = BTreeMap::new();
 	for (b3, f) in db.facts_iter() {
 		if f.owners.is_empty() || f.arrived == "ingest" || spotted.contains(b3) {
@@ -254,7 +259,7 @@ pub fn groups(db: &DB) -> BTreeMap<String, Group> {
 		let root = format!("drop/{batch}");
 		let mut by_path: BTreeMap<&str, Vec<B3>> = BTreeMap::new();
 		for (path, b3) in rows {
-			by_path.entry(path).or_default().push(b3.clone());
+			by_path.entry(path).or_default().push(*b3);
 		}
 		// Every folder on the way to a member exists, members or not
 		let mut paths: BTreeSet<String> = BTreeSet::new();
@@ -330,7 +335,7 @@ pub fn groups(db: &DB) -> BTreeMap<String, Group> {
 				return;
 			}
 			let first = run[0].0;
-			let mut members: Vec<B3> = run.iter().map(|(_, b3)| (*b3).clone()).collect();
+			let mut members: Vec<B3> = run.iter().map(|(_, b3)| *(*b3)).collect();
 			members.sort();
 			members.dedup();
 			let id = format!("chain/{key}/{first}");

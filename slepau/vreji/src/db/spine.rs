@@ -246,7 +246,7 @@ mod tests {
 	fn a_replayed_fact_appends_nothing() {
 		let (_dir, spine) = spine_at("replay");
 		let fact = fact("north", 1, "auth_login", 100);
-		assert_eq!(spine.apply_facts(&[fact.clone()]).unwrap(), 1);
+		assert_eq!(spine.apply_facts(std::slice::from_ref(&fact)).unwrap(), 1);
 		assert_eq!(spine.apply_facts(&[fact]).unwrap(), 0, "nothing was new");
 		assert_eq!(spine.facts().len(), 1, "the log did not move");
 		assert_eq!(spine.fold().len(), 1);

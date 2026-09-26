@@ -520,10 +520,10 @@ fn write_under(path: &Path, text: &str) -> io::Result<()> {
 		std::fs::remove_file(&tmp).ok();
 		return Err(err);
 	}
-	if let Some(parent) = path.parent() {
-		if let Err(err) = std::fs::File::open(parent).and_then(|dir| dir.sync_all()) {
-			log::debug!("Couldn't fsync {}: {err}", parent.display());
-		}
+	if let Some(parent) = path.parent()
+		&& let Err(err) = std::fs::File::open(parent).and_then(|dir| dir.sync_all())
+	{
+		log::debug!("Couldn't fsync {}: {err}", parent.display());
 	}
 	Ok(())
 }

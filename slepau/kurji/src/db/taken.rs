@@ -107,24 +107,23 @@ pub fn from_name(name: &str) -> Option<i64> {
 	let ok = smuni::rules::name_date_plausible;
 	let num =
 		|c: &regex::Captures, i: usize| c.get(i).unwrap().as_str().parse::<i64>().unwrap();
-	if let Some(c) = NAME_DATETIME.captures(name) {
-		if let Some(day) = civil_secs(num(&c, 1), num(&c, 2), num(&c, 3)) {
-			let (h, m, s) = (num(&c, 4), num(&c, 5), num(&c, 6));
-			if h < 24 && m < 60 && s < 60 {
-				let ts = day + (h * 3600 + m * 60 + s) as u64;
-				if ok(ts) {
-					return Some(ts as i64);
-				}
+	if let Some(c) = NAME_DATETIME.captures(name)
+		&& let Some(day) = civil_secs(num(&c, 1), num(&c, 2), num(&c, 3))
+	{
+		let (h, m, s) = (num(&c, 4), num(&c, 5), num(&c, 6));
+		if h < 24 && m < 60 && s < 60 {
+			let ts = day + (h * 3600 + m * 60 + s) as u64;
+			if ok(ts) {
+				return Some(ts as i64);
 			}
 		}
 	}
 	for re in [&*NAME_DATE, &*NAME_ISO] {
-		if let Some(c) = re.captures(name) {
-			if let Some(ts) =
+		if let Some(c) = re.captures(name)
+			&& let Some(ts) =
 				civil_secs(num(&c, 1), num(&c, 2), num(&c, 3)).filter(|ts| ok(*ts))
-			{
-				return Some(ts as i64);
-			}
+		{
+			return Some(ts as i64);
 		}
 	}
 	None

@@ -303,6 +303,12 @@ fn staged_ids(staging: &Staging, user: &str) -> HashSet<ChunkId> {
 /// `staged` is the owner this node is holding writes for, when the fence's
 /// verdict was [`Verdict::Staged`] — `None` on every ordinary write, which
 /// is every write on a box that holds its own pen.
+// One argument per fact a socket call rides in with; grouping them would
+// only hide which door needs what.
+#[allow(
+	clippy::too_many_arguments,
+	reason = "one argument per fact a socket call rides in with — the door's own shape"
+)]
 fn dispatch(
 	m: SocketMessage,
 	ctx: &SocketCtx,
@@ -524,7 +530,7 @@ fn dispatch(
 				));
 			}
 			let value = patch.apply(id, current.as_deref())?;
-			return match write_journaled(
+			match write_journaled(
 				Write {
 					id,
 					// The entry as it arrived — the patch, and the proof that
@@ -548,7 +554,7 @@ fn dispatch(
 			)? {
 				Journaled::Landed(outcome) => outcome_reply(&outcome),
 				Journaled::Refused(why) => error_reply(&why),
-			};
+			}
 		},
 
 		// The steps back: `chunks/<id>/history` lists them, `…/<n>` reads
@@ -862,6 +868,11 @@ fn landed(outcome: Outcome, id: ChunkId, conflict_id: Option<ChunkId>) -> OpOutc
 /// An entry that arrived in somebody's pocket rather than on a socket
 /// comes through here too, unchanged ([`crate::relay`]). What it does not
 /// get is a second set of rules.
+// The write's own context, one argument per fact it commits.
+#[allow(
+	clippy::too_many_arguments,
+	reason = "the write's own context, one argument per fact it commits"
+)]
 pub(crate) fn write_journaled(
 	w: Write,
 	ctx: &SocketCtx,
@@ -903,10 +914,10 @@ pub(crate) fn write_journaled(
 	}
 	// The op id ends up in the dedupe ring and in a chunk's title, so it
 	// can't be arbitrary client-supplied text
-	if let Some(op) = &op {
-		if op.parse::<OpId>().is_err() {
-			return Err(format!("'{op}' is not an op id"));
-		}
+	if let Some(op) = &op
+		&& op.parse::<OpId>().is_err()
+	{
+		return Err(format!("'{op}' is not an op id"));
 	}
 
 	// Whose write is this, before we touch anything. The entry has to be
@@ -939,17 +950,17 @@ pub(crate) fn write_journaled(
 
 	// 1. A replay: the recorded outcome, relabelled so the client knows
 	// this attempt changed nothing while still learning where it landed
-	if let Some(op) = &op {
-		if let Some(recorded) = db::read(db).op_seen(user, op) {
-			log_actor_id("chunk_replay", ip.0, user, id.inner().into());
-			// `..recorded` carries the *original* sequence: the replay is a
-			// no-op, so waiting on a fresh one would be waiting on a seal
-			// this write was never going to be in
-			return Ok(Journaled::Landed(OpOutcome {
-				outcome: Outcome::Duplicate,
-				..recorded
-			}));
-		}
+	if let Some(op) = &op
+		&& let Some(recorded) = db::read(db).op_seen(user, op)
+	{
+		log_actor_id("chunk_replay", ip.0, user, id.inner().into());
+		// `..recorded` carries the *original* sequence: the replay is a
+		// no-op, so waiting on a fresh one would be waiting on a seal
+		// this write was never going to be in
+		return Ok(Journaled::Landed(OpOutcome {
+			outcome: Outcome::Duplicate,
+			..recorded
+		}));
 	}
 
 	// **Every stored note names its own id** (`docs/notes.md`, "Identity"),

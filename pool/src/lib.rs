@@ -379,18 +379,10 @@ impl<'de> Deserialize<'de> for Width {
 /// reported state — see [`Durability`] — never an error.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(default)]
+#[derive(Default)]
 pub struct Policy {
 	pub blobs: Width,
 	pub history: Retention,
-}
-
-impl Default for Policy {
-	fn default() -> Self {
-		Self {
-			blobs: Width::default(),
-			history: Retention::default(),
-		}
-	}
 }
 
 /// A placement candidate. Single-node the list is `[pool.self_node()]`;
@@ -679,6 +671,11 @@ pub struct Pool {
 	placement_applied: AtomicBool,
 	/// A hand between the sweep's first look at a blob and its delete —
 	/// where the other process's `put` lands in the TOCTOU test.
+	// The seam a test installs: a boxed callback, spelled on the field.
+	#[allow(
+		clippy::type_complexity,
+		reason = "the TOCTOU seam's boxed callback, spelled on the field a test hands it through"
+	)]
 	#[cfg(test)]
 	sweep_seam: Option<Box<dyn Fn(&Address) + Send + Sync>>,
 }

@@ -117,7 +117,7 @@ pub fn register(data: &Path, registration: Option<&Registration>) {
 /// time the app opens carries it.
 pub async fn remember(data: PathBuf, kind: String, endpoint: String) {
 	let registration =
-		(!endpoint.is_empty() && !kind.is_empty()).then(|| Registration { kind, endpoint });
+		(!endpoint.is_empty() && !kind.is_empty()).then_some(Registration { kind, endpoint });
 	register(&data, registration.as_ref());
 	let Some(shell) = crate::core::live() else {
 		return;

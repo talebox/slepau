@@ -330,15 +330,15 @@ impl Secrets {
 				Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
 				Err(e) => return Err(PoolError::Io(format!("{path:?}: {e}"))),
 			};
-			if let Some(existing) = existing {
-				if existing != bytes.0 {
-					return Err(PoolError::Refused(format!(
-						"{path:?} is already there, with different contents. \
+			if let Some(existing) = existing
+				&& existing != bytes.0
+			{
+				return Err(PoolError::Refused(format!(
+					"{path:?} is already there, with different contents. \
 						 Overwriting a live key can lose everything sealed under it \
 						 \u{2014} move that file away first, or pass --force if this \
 						 kit is the one you trust."
-					)));
-				}
+				)));
 			}
 		}
 		self.overwrite_into(dir)

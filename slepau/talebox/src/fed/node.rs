@@ -349,10 +349,10 @@ impl Node {
 		// In the one binary they are the same directory by construction
 		// ([`open`] passes `pool.root()`), so this guard costs nothing and
 		// refuses the one thing that would be wrong.
-		if let Some(pool) = common::init::pool() {
-			if pool.root() == self.pool_root {
-				pool.heads().stage(owns);
-			}
+		if let Some(pool) = common::init::pool()
+			&& pool.root() == self.pool_root
+		{
+			pool.heads().stage(owns);
 		}
 	}
 

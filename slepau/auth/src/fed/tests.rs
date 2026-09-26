@@ -2,7 +2,11 @@
 //! a real signed doc on disk. Nothing here is mocked, because the thing
 //! being tested is a signature.
 
-use std::{collections::BTreeSet, fs, path::PathBuf};
+use std::{
+	collections::BTreeSet,
+	fs,
+	path::{Path, PathBuf},
+};
 
 use common::{
 	federation::{Doc, Fed, Tier},
@@ -136,7 +140,7 @@ fn reachable(node_pk: [u8; 32], grant: NodeGrant) -> Join {
 
 /// The doc as a *fresh reader* sees it: read off disk and verified against
 /// the root public key, not taken from the cache that just wrote it.
-fn as_verified(dir: &PathBuf) -> std::sync::Arc<Doc> {
+fn as_verified(dir: &Path) -> std::sync::Arc<Doc> {
 	let root = read_key32(&dir.join("root.pub")).unwrap().unwrap();
 	Fed::open(dir, root)
 		.expect("the doc on disk verifies against the root key")
@@ -309,7 +313,7 @@ fn founded_with_keys(
 
 /// A joiner with a pool of its own: the node key it posts, and the minted
 /// family key the household's has to replace.
-fn joiner_pool(dir: &PathBuf, name: &str) -> Pool {
+fn joiner_pool(dir: &Path, name: &str) -> Pool {
 	let keys = dir.join(name);
 	Pool::open_at(
 		keys.join("pool"),

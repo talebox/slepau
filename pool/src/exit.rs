@@ -159,7 +159,7 @@ impl Index {
 				address,
 			})
 			.collect();
-		listed.sort_by(|a, b| a.address.cmp(&b.address));
+		listed.sort_by_key(|a| a.address);
 
 		let secs = now_secs();
 		Ok(Self {

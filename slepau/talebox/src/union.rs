@@ -77,6 +77,14 @@
 //! another door clears the campsite's copy of their write without the two
 //! boxes ever speaking about it.
 
+// The two fallible functions below answer `Result<_, Response>` — axum's own
+// answer type, the shape `IntoResponse` routes are written in. Boxing it for
+// a size lint would respell their signatures for a memory hint.
+#![allow(
+	clippy::result_large_err,
+	reason = "the Err half is axum's Response, the door's answer type — boxing it respells the routes"
+)]
+
 use std::{
 	collections::BTreeSet,
 	sync::{Arc, Mutex},

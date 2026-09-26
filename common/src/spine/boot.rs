@@ -102,6 +102,12 @@ where
 /// back for the caller to replay, and the marks it carried. `None` is **no
 /// head** — a head that is there and can't be folded never comes back as
 /// `None`, see [`refuse`].
+// The fold's own triple — `(data, ops, marks)` is the vocabulary this
+// spine hands its callers; an alias would name it in two places.
+#[allow(
+	clippy::type_complexity,
+	reason = "the fold's own triple (data, ops, marks), spelled where it is handed over"
+)]
 fn pool_head<S: Schema>(
 	pool: &Pool,
 	dataset: &str,

@@ -268,14 +268,14 @@ pub fn parse(container: &[u8]) -> PoolResult<Seed> {
 
 	// Say "from the future" before serde says "missing field": the same
 	// peek `SignedRelease::from_json` does, one layer in.
-	if let Ok(peek) = serde_json::from_slice::<super::FormatPeek>(payload) {
-		if peek.release.format > RELEASE_FORMAT {
-			return Err(PoolError::FromTheFuture {
-				what: "release",
-				found: peek.release.format,
-				understood: RELEASE_FORMAT,
-			});
-		}
+	if let Ok(peek) = serde_json::from_slice::<super::FormatPeek>(payload)
+		&& peek.release.format > RELEASE_FORMAT
+	{
+		return Err(PoolError::FromTheFuture {
+			what: "release",
+			found: peek.release.format,
+			understood: RELEASE_FORMAT,
+		});
 	}
 	let Payload {
 		release: signed,
@@ -334,7 +334,7 @@ pub fn parse(container: &[u8]) -> PoolResult<Seed> {
 			)));
 		}
 		let end = row.offset.checked_add(row.len);
-		if row.offset < payload_end as u64 || end.map_or(true, |end| end > body_len as u64) {
+		if row.offset < payload_end as u64 || end.is_none_or(|end| end > body_len as u64) {
 			return Err(bad(format!(
 				"{} lies at {}..{}, outside the seed's {payload_end}..{body_len} files",
 				row.name,

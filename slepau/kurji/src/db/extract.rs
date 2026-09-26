@@ -63,13 +63,13 @@ lazy_static! {
 pub fn probe_capabilities() { lazy_static::initialize(&AVAILABLE); }
 
 /// Is this converter installed?
-pub fn available(tool: &str) -> bool { AVAILABLE.iter().any(|t| *t == tool) }
+pub fn available(tool: &str) -> bool { AVAILABLE.contains(&tool) }
 
 /// A tiny `which`. Cheaper and less surprising than spawning every candidate
 /// with a `--version` flag it may not have (`dcraw_emu` prints its usage and
 /// exits non-zero).
 fn in_path(tool: &str) -> bool {
-	std::env::var_os("PATH").map_or(false, |paths| {
+	std::env::var_os("PATH").is_some_and(|paths| {
 		std::env::split_paths(&paths).any(|dir| dir.join(tool).is_file())
 	})
 }
@@ -289,7 +289,7 @@ pub fn negotiate_raster(accept: &str) -> &'static str {
 	for mime in OFFERED {
 		let q = quality(mime);
 		// Strictly greater, so the first of equally-acceptable formats wins
-		if q > 0. && chosen.map_or(true, |(_, best)| q > best) {
+		if q > 0. && chosen.is_none_or(|(_, best)| q > best) {
 			chosen = Some((mime, q));
 		}
 	}
@@ -397,7 +397,7 @@ fn test_encode(encoder: &Encoder) -> bool {
 		command.args(["-vf", "format=nv12,hwupload"]);
 	}
 	command.args(["-c:v", &encoder.name, "-f", "null", "-"]);
-	tool::run(command, tool::PROBE).map_or(false, |out| out.status.success())
+	tool::run(command, tool::PROBE).is_ok_and(|out| out.status.success())
 }
 
 #[cfg(test)]

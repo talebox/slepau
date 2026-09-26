@@ -131,7 +131,7 @@ mod tests {
 		facts.insert(b3("bb"), fact(ymd_mtime(2019, 7, 4)));
 		facts.insert(b3("cc"), fact(0)); // no mtime at all
 		db.replace_facts(facts);
-		let members: Vec<B3> = ["aa", "bb", "cc"].iter().map(|s| b3(&s)).collect();
+		let members: Vec<B3> = ["aa", "bb", "cc"].iter().map(|s| b3(s)).collect();
 		assert_eq!(
 			rhythm_line(&db, &members).as_deref(),
 			Some("active 2014-2019")
@@ -151,7 +151,7 @@ mod tests {
 			id: id.into(),
 			kind: Provenance::Dir { path: id.into() },
 			owners: Default::default(),
-			members: members.iter().map(|s| b3(&s)).collect(),
+			members: members.iter().map(|s| b3(s)).collect(),
 			parent: None,
 			children: children.iter().map(|s| s.to_string()).collect(),
 			total_files: 0,
@@ -167,7 +167,7 @@ mod tests {
 		let all: BTreeSet<B3> = subtree_members(&groups, "hosts/a").into_iter().collect();
 		assert_eq!(
 			all,
-			["r1", "r2", "r3"].iter().map(|s| b3(&s)).collect(),
+			["r1", "r2", "r3"].iter().map(|s| b3(s)).collect(),
 			"every level, not just the direct members"
 		);
 	}

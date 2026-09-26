@@ -336,7 +336,7 @@ fn the_wan_coming_back_changes_the_answer_without_a_restart() {
 	let dir = tmp("wan");
 	let (doc, _pi, home) = campsite();
 	let dataset = "chunk";
-	let fed = Arc::new(Fed::open(&*dir, root().public()).unwrap().as_node(key(1)));
+	let fed = Arc::new(Fed::open(&dir, root().public()).unwrap().as_node(key(1)));
 	fed.sign(&root(), &doc).unwrap();
 
 	let up = Arc::new(AtomicBool::new(false));
@@ -370,7 +370,7 @@ fn the_doors_that_cannot_journal_are_unchanged() {
 	let dir = tmp("doors");
 	let (doc, _, home) = campsite();
 	let dataset = "chunk";
-	let fed = Arc::new(Fed::open(&*dir, root().public()).unwrap().as_node(key(1)));
+	let fed = Arc::new(Fed::open(&dir, root().public()).unwrap().as_node(key(1)));
 	fed.sign(&root(), &doc).unwrap();
 	let fence = Fence::of(fed, dataset).with_stage(Stage::on());
 

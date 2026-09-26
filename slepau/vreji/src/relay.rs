@@ -292,7 +292,9 @@ mod tests {
 		let (_sa, _la, spine_a, relay_a) = box_at("materialize_a");
 		let (_sb, log_b, _spine_b, relay_b) = box_at("materialize_b");
 		let observed = fact("north", 1, "auth_login", 100);
-		spine_a.apply_facts(&[observed.clone()]).unwrap();
+		spine_a
+			.apply_facts(std::slice::from_ref(&observed))
+			.unwrap();
 
 		let cargo = union(&relay_a, &relay_b);
 		assert_eq!(relay_b.adopt_facts(&cargo).unwrap(), 1);

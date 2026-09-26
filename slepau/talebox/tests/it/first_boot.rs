@@ -103,7 +103,7 @@ fn a_second_run_finds_what_the_first_made() {
 	// First run: mints everything, refuses at the ceremony
 	let _ = node::fresh_boot(&dir);
 
-	let secret_before = fs::read(&dir.join("secret.k")).unwrap();
+	let secret_before = fs::read(dir.join("secret.k")).unwrap();
 
 	// Second run: same refusal, same keys (not regenerated)
 	let out = node::fresh_boot(&dir);
@@ -118,7 +118,7 @@ fn a_second_run_finds_what_the_first_made() {
 		"gate ran on a setup box: {stdout}"
 	);
 
-	let secret_after = fs::read(&dir.join("secret.k")).unwrap();
+	let secret_after = fs::read(dir.join("secret.k")).unwrap();
 	assert_eq!(
 		secret_before, secret_after,
 		"the signing key is not regenerated on a second run"

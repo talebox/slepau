@@ -132,7 +132,7 @@ impl DB {
 	pub fn guesses(&self, user: &str, b3s: &[B3]) -> BTreeMap<B3, String> {
 		b3s
 			.iter()
-			.filter_map(|b3| Some((b3.clone(), self.when_guess_for(user, b3)?.to_string())))
+			.filter_map(|b3| Some((*b3, self.when_guess_for(user, b3)?.to_string())))
 			.collect()
 	}
 }
@@ -149,7 +149,7 @@ mod tests {
 		let mut db = DB::default();
 		let mut new = BTreeMap::new();
 		let (a, b) = (b3("aa"), b3("bb"));
-		new.insert(a.clone(), Facts {
+		new.insert(a, Facts {
 			kind: "image".into(),
 			name: "IMG_0001.jpg".into(),
 			media: "id_aa".into(),
@@ -162,7 +162,7 @@ mod tests {
 			..Default::default()
 		});
 		// Never looked at — only the hash and the record answer
-		new.insert(b.clone(), Facts {
+		new.insert(b, Facts {
 			kind: "image".into(),
 			name: "bare.jpg".into(),
 			media: "id_bb".into(),
@@ -170,8 +170,8 @@ mod tests {
 			..Default::default()
 		});
 		db.replace_facts(new);
-		db.tell("anna", &[a.clone()], "the lake", 7).unwrap();
-		db.tell("anna", &[a.clone()], "grandma rowing", 9).unwrap();
+		db.tell("anna", &[a], "the lake", 7).unwrap();
+		db.tell("anna", &[a], "grandma rowing", 9).unwrap();
 
 		let v = db.about("anna", &a).unwrap();
 		assert_eq!(v["b3"], a.to_string());
@@ -206,7 +206,7 @@ mod tests {
 		let mut db = DB::default();
 		let mut new = BTreeMap::new();
 		for id in ["s1", "s2", "s3"] {
-			new.insert(b3(&id), Facts {
+			new.insert(b3(id), Facts {
 				kind: "image".into(),
 				name: format!("{id}.jpg"),
 				media: format!("id_{id}"),
@@ -219,7 +219,7 @@ mod tests {
 		let group = "hosts/laptop/scans".to_string();
 		let mut dirs = BTreeMap::new();
 		dirs.insert(group.clone(), DirInfo {
-			files: ["s1", "s2", "s3"].iter().map(|s| b3(&s)).collect(),
+			files: ["s1", "s2", "s3"].iter().map(|s| b3(s)).collect(),
 			..Default::default()
 		});
 		db.set_dirs(dirs);
@@ -288,7 +288,7 @@ mod tests {
 			("s2", ["bob"].as_slice()),
 			("s3", ["anna", "bob"].as_slice()),
 		] {
-			new.insert(b3(&id), Facts {
+			new.insert(b3(id), Facts {
 				kind: "image".into(),
 				name: format!("{id}.jpg"),
 				media: format!("id_{id}"),
@@ -301,11 +301,11 @@ mod tests {
 		let group = "hosts/shared/photos".to_string();
 		let mut dirs = BTreeMap::new();
 		dirs.insert(group.clone(), DirInfo {
-			files: ["s1", "s2", "s3"].iter().map(|s| b3(&s)).collect(),
+			files: ["s1", "s2", "s3"].iter().map(|s| b3(s)).collect(),
 			..Default::default()
 		});
 		db.set_dirs(dirs);
-		let all: Vec<B3> = ["s1", "s2", "s3"].iter().map(|s| b3(&s)).collect();
+		let all: Vec<B3> = ["s1", "s2", "s3"].iter().map(|s| b3(s)).collect();
 
 		let row = db
 			.correct(
@@ -355,7 +355,7 @@ mod tests {
 		}
 		assert_eq!(
 			db.guesses("bob", &all),
-			[(all[1].clone(), "1990s".to_string())].into(),
+			[(all[1], "1990s".to_string())].into(),
 			"his own, still banded"
 		);
 		assert!(db.guesses("anna", &all).is_empty(), "hers are all dated");

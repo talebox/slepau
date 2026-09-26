@@ -135,7 +135,7 @@ mod test {
 		let existing = db.get_by_hash(&b.parse::<crate::db::meta::BlobHash>().unwrap());
 		db.add_owner(existing.unwrap().rlock().id, "bob".into());
 
-		let mut hashes = vec![a.clone(), b.clone()];
+		let mut hashes = [a.clone(), b.clone()];
 		hashes.sort();
 
 		let page = db.facts_page("", 1);

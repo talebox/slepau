@@ -78,11 +78,11 @@ pub(crate) fn decompose_stripped(c: char, out: &mut String) {
 		out.extend(t);
 		return;
 	}
-	if let Ok(i) = DECOMPOSE_ONE.binary_search_by_key(&cp, |&(k, _)| k) {
-		if let Some(d) = char::from_u32(DECOMPOSE_ONE[i].1) {
-			out.push(d);
-			return;
-		}
+	if let Ok(i) = DECOMPOSE_ONE.binary_search_by_key(&cp, |&(k, _)| k)
+		&& let Some(d) = char::from_u32(DECOMPOSE_ONE[i].1)
+	{
+		out.push(d);
+		return;
 	}
 	if let Ok(i) = DECOMPOSE_MANY.binary_search_by_key(&cp, |&(k, _)| k) {
 		out.push_str(DECOMPOSE_MANY[i].1);
@@ -130,189 +130,6 @@ fn in_ranges(table: &[(u32, u32)], c: char) -> bool {
 			}
 		})
 		.is_ok()
-}
-
-#[cfg(test)]
-mod tests {
-	use regex::Regex;
-
-	use super::*;
-
-	/// Every table has to be sorted and disjoint, or the binary searches
-	/// above quietly answer the wrong question.
-	#[test]
-	fn the_tables_are_sorted_and_disjoint() {
-		for (name, t) in [
-			("CONTROL", CONTROL),
-			("CJK", CJK),
-			("MARK", MARK),
-			("PUNCTUATION", PUNCTUATION),
-		] {
-			for w in t.windows(2) {
-				assert!(w[0].0 <= w[0].1, "{name}: backwards range {:?}", w[0]);
-				assert!(w[0].1 < w[1].0, "{name}: {:?} touches {:?}", w[0], w[1]);
-			}
-		}
-		for w in DECOMPOSE_ONE.windows(2) {
-			assert!(w[0].0 < w[1].0, "DECOMPOSE_ONE: unsorted key {:?}", w[1]);
-		}
-		for w in DECOMPOSE_MANY.windows(2) {
-			assert!(w[0].0 < w[1].0, "DECOMPOSE_MANY: unsorted key {:?}", w[1]);
-		}
-	}
-
-	/// The tables came off the reference, not off a Unicode file, so this
-	/// is the independent check: `regex` carries its own category data, and
-	/// every character we drop as a mark had better be one. The exceptions
-	/// are the whole of the disagreement, and both are characters Unicode
-	/// itself reclassified after the reference's tables were cut.
-	#[test]
-	fn everything_we_drop_is_a_nonspacing_mark() {
-		let mn = Regex::new(r"^\p{Mn}$").unwrap();
-		// Hanunoo sign pamudpod and Ahom consonant sign medial ra: both
-		// were Mn when the reference's tables were cut, both are Mc since
-		// Unicode 14.
-		let moved = ['\u{1734}', '\u{1171e}'];
-		let mut skipped = 0;
-		for &(lo, hi) in MARK {
-			for cp in lo..=hi {
-				let Some(c) = char::from_u32(cp) else {
-					continue;
-				};
-				if moved.contains(&c) {
-					skipped += 1;
-					continue;
-				}
-				assert!(
-					mn.is_match(&c.to_string()),
-					"U+{cp:04X} is dropped as a mark but is not \\p{{Mn}}"
-				);
-			}
-		}
-		assert_eq!(skipped, moved.len(), "an exception stopped being one");
-	}
-
-	/// Punctuation, checked the same way. ASCII is decided by
-	/// `is_ascii_punctuation`, so only the non-ASCII table is at issue —
-	/// and again the two exceptions are Unicode's own reclassifications.
-	#[test]
-	fn everything_we_split_is_punctuation() {
-		let p = Regex::new(r"^\p{P}$").unwrap();
-		// Canadian syllabics chi sign, Po until it became a symbol;
-		// Sharada sandhi mark, Po until it became a mark.
-		let moved = ['\u{166d}', '\u{111c9}'];
-		for &(lo, hi) in PUNCTUATION {
-			for cp in lo..=hi {
-				let Some(c) = char::from_u32(cp) else {
-					continue;
-				};
-				if c.is_ascii() || moved.contains(&c) {
-					continue;
-				}
-				assert!(
-					p.is_match(&c.to_string()),
-					"U+{cp:04X} splits as punctuation but is not \\p{{P}}"
-				);
-			}
-		}
-	}
-
-	/// The gap the other way — marks and punctuation Unicode has added
-	/// since the reference's tables were cut — is real and a few hundred
-	/// wide. It costs nothing, and this is why: the vocabulary this
-	/// tokenizer feeds has no mark in any of its 29,528 tokens, because a
-	/// tokenizer that strips accents can never produce one.
-	/// **The fast path has to be the same path.** [`is_punctuation`] skips
-	/// the table for ASCII, and the golden fixtures are the tokenizer's
-	/// contract: if the table classified even one of the 128 ASCII code
-	/// points differently, the shortcut would silently re-tokenize every
-	/// recipe and every id would move. So the shortcut is checked against
-	/// the table it replaces, character by character.
-	#[test]
-	fn the_ascii_shortcut_answers_what_the_table_does() {
-		for cp in 0u8..128 {
-			let c = cp as char;
-			assert_eq!(
-				c.is_ascii_punctuation(),
-				in_ranges(PUNCTUATION, c),
-				"U+{cp:02X} ({c:?}): the shortcut and the table disagree"
-			);
-		}
-	}
-
-	#[test]
-	fn the_frozen_tables_cost_the_vocabulary_nothing() {
-		let mn = Regex::new(r"^\p{Mn}$").unwrap();
-		let behind = (0..0x11_0000u32)
-			.filter_map(char::from_u32)
-			.filter(|c| !in_ranges(MARK, *c) && mn.is_match(&c.to_string()))
-			.count();
-		assert!(
-			behind > 100,
-			"the reference's tables are behind, by {behind}"
-		);
-		let vocab = include_str!("../model/potion-base-8M/vocab.tsv");
-		for line in vocab.lines() {
-			for c in line.chars() {
-				assert!(
-					!mn.is_match(&c.to_string()),
-					"U+{:04X} is a mark, and it is in the vocabulary",
-					c as u32
-				);
-			}
-		}
-	}
-
-	#[test]
-	fn accents_come_off_and_hangul_comes_apart() {
-		let d = |s: &str| {
-			let mut out = String::new();
-			for c in s.chars() {
-				decompose_stripped(c, &mut out);
-			}
-			out
-		};
-		assert_eq!(d("café"), "cafe", "precomposed");
-		assert_eq!(d("cafe\u{301}"), "cafe", "already decomposed");
-		assert_eq!(d("\u{212B}"), "A", "angstrom sign is an A with a ring");
-		assert_eq!(d("e\u{301}\u{308}"), "e", "stacked marks all go");
-		assert_eq!(d("\u{c548}"), "\u{110b}\u{1161}\u{11ab}", "hangul jamo");
-		assert_eq!(
-			d("\u{4f60}\u{597d}"),
-			"\u{4f60}\u{597d}",
-			"han is left alone"
-		);
-		assert_eq!(d("\u{0301}"), "", "a lone accent is nothing");
-	}
-
-	#[test]
-	fn the_classifiers_answer_the_edges() {
-		assert!(is_control('\u{0}') && is_control('\u{7}') && is_control('\u{fffd}'));
-		assert!(
-			is_control('\u{200b}') && is_control('\u{200d}'),
-			"zero width"
-		);
-		assert!(!is_control('\t') && !is_control('\n') && !is_control('\r'));
-		assert!(!is_control('\u{378}'), "unassigned is not a control");
-		assert!(is_cjk('\u{4e00}') && is_cjk('\u{9fff}'));
-		assert!(
-			!is_cjk('\u{3093}') && !is_cjk('\u{c548}'),
-			"kana and hangul"
-		);
-		assert!(
-			!is_cjk('\u{2b820}'),
-			"the reference's range starts at 2B920"
-		);
-		assert!(is_punctuation('!') && is_punctuation('_') && is_punctuation('\u{2014}'));
-		assert!(
-			!is_punctuation('\u{20ac}') && !is_punctuation('\u{221a}'),
-			"symbols"
-		);
-		assert!(
-			is_punctuation('+') && is_punctuation('$'),
-			"ASCII symbols count"
-		);
-	}
 }
 
 // ── generated ───────────────────────────────────────────────────────────
@@ -895,3 +712,186 @@ static PUNCTUATION: &[(u32, u32)] = &[
 	(0x16A6E, 0x16A6F), (0x16AF5, 0x16AF5), (0x16B37, 0x16B3B), (0x16B44, 0x16B44), (0x1BC9F, 0x1BC9F),
 	(0x1DA87, 0x1DA8B),
 ];
+
+#[cfg(test)]
+mod tests {
+	use regex::Regex;
+
+	use super::*;
+
+	/// Every table has to be sorted and disjoint, or the binary searches
+	/// above quietly answer the wrong question.
+	#[test]
+	fn the_tables_are_sorted_and_disjoint() {
+		for (name, t) in [
+			("CONTROL", CONTROL),
+			("CJK", CJK),
+			("MARK", MARK),
+			("PUNCTUATION", PUNCTUATION),
+		] {
+			for w in t.windows(2) {
+				assert!(w[0].0 <= w[0].1, "{name}: backwards range {:?}", w[0]);
+				assert!(w[0].1 < w[1].0, "{name}: {:?} touches {:?}", w[0], w[1]);
+			}
+		}
+		for w in DECOMPOSE_ONE.windows(2) {
+			assert!(w[0].0 < w[1].0, "DECOMPOSE_ONE: unsorted key {:?}", w[1]);
+		}
+		for w in DECOMPOSE_MANY.windows(2) {
+			assert!(w[0].0 < w[1].0, "DECOMPOSE_MANY: unsorted key {:?}", w[1]);
+		}
+	}
+
+	/// The tables came off the reference, not off a Unicode file, so this
+	/// is the independent check: `regex` carries its own category data, and
+	/// every character we drop as a mark had better be one. The exceptions
+	/// are the whole of the disagreement, and both are characters Unicode
+	/// itself reclassified after the reference's tables were cut.
+	#[test]
+	fn everything_we_drop_is_a_nonspacing_mark() {
+		let mn = Regex::new(r"^\p{Mn}$").unwrap();
+		// Hanunoo sign pamudpod and Ahom consonant sign medial ra: both
+		// were Mn when the reference's tables were cut, both are Mc since
+		// Unicode 14.
+		let moved = ['\u{1734}', '\u{1171e}'];
+		let mut skipped = 0;
+		for &(lo, hi) in MARK {
+			for cp in lo..=hi {
+				let Some(c) = char::from_u32(cp) else {
+					continue;
+				};
+				if moved.contains(&c) {
+					skipped += 1;
+					continue;
+				}
+				assert!(
+					mn.is_match(&c.to_string()),
+					"U+{cp:04X} is dropped as a mark but is not \\p{{Mn}}"
+				);
+			}
+		}
+		assert_eq!(skipped, moved.len(), "an exception stopped being one");
+	}
+
+	/// Punctuation, checked the same way. ASCII is decided by
+	/// `is_ascii_punctuation`, so only the non-ASCII table is at issue —
+	/// and again the two exceptions are Unicode's own reclassifications.
+	#[test]
+	fn everything_we_split_is_punctuation() {
+		let p = Regex::new(r"^\p{P}$").unwrap();
+		// Canadian syllabics chi sign, Po until it became a symbol;
+		// Sharada sandhi mark, Po until it became a mark.
+		let moved = ['\u{166d}', '\u{111c9}'];
+		for &(lo, hi) in PUNCTUATION {
+			for cp in lo..=hi {
+				let Some(c) = char::from_u32(cp) else {
+					continue;
+				};
+				if c.is_ascii() || moved.contains(&c) {
+					continue;
+				}
+				assert!(
+					p.is_match(&c.to_string()),
+					"U+{cp:04X} splits as punctuation but is not \\p{{P}}"
+				);
+			}
+		}
+	}
+
+	/// The gap the other way — marks and punctuation Unicode has added
+	/// since the reference's tables were cut — is real and a few hundred
+	/// wide. It costs nothing, and this is why: the vocabulary this
+	/// tokenizer feeds has no mark in any of its 29,528 tokens, because a
+	/// tokenizer that strips accents can never produce one.
+	/// **The fast path has to be the same path.** [`is_punctuation`] skips
+	/// the table for ASCII, and the golden fixtures are the tokenizer's
+	/// contract: if the table classified even one of the 128 ASCII code
+	/// points differently, the shortcut would silently re-tokenize every
+	/// recipe and every id would move. So the shortcut is checked against
+	/// the table it replaces, character by character.
+	#[test]
+	fn the_ascii_shortcut_answers_what_the_table_does() {
+		for cp in 0u8..128 {
+			let c = cp as char;
+			assert_eq!(
+				c.is_ascii_punctuation(),
+				in_ranges(PUNCTUATION, c),
+				"U+{cp:02X} ({c:?}): the shortcut and the table disagree"
+			);
+		}
+	}
+
+	#[test]
+	fn the_frozen_tables_cost_the_vocabulary_nothing() {
+		let mn = Regex::new(r"^\p{Mn}$").unwrap();
+		let behind = (0..0x11_0000u32)
+			.filter_map(char::from_u32)
+			.filter(|c| !in_ranges(MARK, *c) && mn.is_match(&c.to_string()))
+			.count();
+		assert!(
+			behind > 100,
+			"the reference's tables are behind, by {behind}"
+		);
+		let vocab = include_str!("../model/potion-base-8M/vocab.tsv");
+		for line in vocab.lines() {
+			for c in line.chars() {
+				assert!(
+					!mn.is_match(&c.to_string()),
+					"U+{:04X} is a mark, and it is in the vocabulary",
+					c as u32
+				);
+			}
+		}
+	}
+
+	#[test]
+	fn accents_come_off_and_hangul_comes_apart() {
+		let d = |s: &str| {
+			let mut out = String::new();
+			for c in s.chars() {
+				decompose_stripped(c, &mut out);
+			}
+			out
+		};
+		assert_eq!(d("café"), "cafe", "precomposed");
+		assert_eq!(d("cafe\u{301}"), "cafe", "already decomposed");
+		assert_eq!(d("\u{212B}"), "A", "angstrom sign is an A with a ring");
+		assert_eq!(d("e\u{301}\u{308}"), "e", "stacked marks all go");
+		assert_eq!(d("\u{c548}"), "\u{110b}\u{1161}\u{11ab}", "hangul jamo");
+		assert_eq!(
+			d("\u{4f60}\u{597d}"),
+			"\u{4f60}\u{597d}",
+			"han is left alone"
+		);
+		assert_eq!(d("\u{0301}"), "", "a lone accent is nothing");
+	}
+
+	#[test]
+	fn the_classifiers_answer_the_edges() {
+		assert!(is_control('\u{0}') && is_control('\u{7}') && is_control('\u{fffd}'));
+		assert!(
+			is_control('\u{200b}') && is_control('\u{200d}'),
+			"zero width"
+		);
+		assert!(!is_control('\t') && !is_control('\n') && !is_control('\r'));
+		assert!(!is_control('\u{378}'), "unassigned is not a control");
+		assert!(is_cjk('\u{4e00}') && is_cjk('\u{9fff}'));
+		assert!(
+			!is_cjk('\u{3093}') && !is_cjk('\u{c548}'),
+			"kana and hangul"
+		);
+		assert!(
+			!is_cjk('\u{2b820}'),
+			"the reference's range starts at 2B920"
+		);
+		assert!(is_punctuation('!') && is_punctuation('_') && is_punctuation('\u{2014}'));
+		assert!(
+			!is_punctuation('\u{20ac}') && !is_punctuation('\u{221a}'),
+			"symbols"
+		);
+		assert!(
+			is_punctuation('+') && is_punctuation('$'),
+			"ASCII symbols count"
+		);
+	}
+}

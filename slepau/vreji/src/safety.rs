@@ -504,19 +504,19 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 	// Build skew. Amber at worst, on purpose: the release wave promotes one
 	// box at a time, so a version apart is what a working update looks
 	// like from the middle. Worth knowing, never worth alarming.
-	if let Some(b) = &builds {
-		if b.skewed() {
-			worry(
-				"builds",
-				State::Amber,
-				format!(
-					"The boxes aren't all on the same version yet ({}). They update \
+	if let Some(b) = &builds
+		&& b.skewed()
+	{
+		worry(
+			"builds",
+			State::Amber,
+			format!(
+				"The boxes aren't all on the same version yet ({}). They update \
 					one after another, so this is normal for an hour after a \
 					release — and worth a look if it lasts a day.",
-					b.listed()
-				),
-			);
-		}
+				b.listed()
+			),
+		);
 	}
 
 	// The checklist: one row per check there is evidence for, at the worst
@@ -743,10 +743,10 @@ fn cached(
 	now: u64,
 	compute: impl FnOnce() -> Result<Value, DbError>,
 ) -> Result<Value, DbError> {
-	if let Some((at, value)) = cache.rlock().as_ref() {
-		if now.saturating_sub(*at) < SCREEN_TTL_SECS {
-			return Ok(value.clone());
-		}
+	if let Some((at, value)) = cache.rlock().as_ref()
+		&& now.saturating_sub(*at) < SCREEN_TTL_SECS
+	{
+		return Ok(value.clone());
 	}
 	let value = compute()?;
 	*cache.wlock() = Some((now, value.clone()));
@@ -1612,7 +1612,7 @@ mod tests {
 	fn a_missing_log_is_an_error_not_a_panic() {
 		let dir = test_db();
 		let missing = dir.join("gone");
-		let err = screen(&missing, NOW).err().expect("no log, no screen");
+		let err = screen(&missing, NOW).expect_err("no log, no screen");
 		assert!(
 			matches!(err, DbError::Custom(_)),
 			"a 500, not a 403: {err:?}"

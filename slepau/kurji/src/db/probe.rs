@@ -629,10 +629,12 @@ fn tag<'a>(tags: Option<&'a HashMap<String, String>>, name: &str) -> Option<&'a 
 fn iso_secs(s: &str) -> Option<u64> {
 	let field = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
 	let mut secs = civil_secs(field(0..4)?, field(5..7)?, field(8..10)?)?;
-	if let (Some(h), Some(m), Some(sec)) = (field(11..13), field(14..16), field(17..19)) {
-		if h < 24 && m < 60 && sec < 60 {
-			secs += (h * 3600 + m * 60 + sec) as u64;
-		}
+	if let (Some(h), Some(m), Some(sec)) = (field(11..13), field(14..16), field(17..19))
+		&& h < 24
+		&& m < 60
+		&& sec < 60
+	{
+		secs += (h * 3600 + m * 60 + sec) as u64;
 	}
 	Some(secs)
 }

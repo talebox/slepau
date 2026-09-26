@@ -1699,7 +1699,7 @@ fn a_shortfall_is_a_state_not_an_error() {
 
 	// The default policy is deliberately unsatisfiable on one box
 	let d = pool
-		.ensure_durable(&address, &Policy::default(), &[me.clone()])
+		.ensure_durable(&address, &Policy::default(), std::slice::from_ref(&me))
 		.unwrap();
 	assert_eq!((d.copies, d.households, d.wanted), (1, 1, 2));
 	let shortfall = d.shortfall.expect("one household is the amber");
@@ -1712,7 +1712,7 @@ fn a_shortfall_is_a_state_not_an_error() {
 	};
 	assert_eq!(
 		pool
-			.ensure_durable(&address, &one, &[me.clone()])
+			.ensure_durable(&address, &one, std::slice::from_ref(&me))
 			.unwrap()
 			.shortfall,
 		None

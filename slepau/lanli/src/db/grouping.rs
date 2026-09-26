@@ -419,7 +419,7 @@ impl DB {
 						.map_or(0.0, sure)
 				});
 				for b3 in &g.members {
-					out.insert(b3.clone(), (Shelf::System, score));
+					out.insert(*b3, (Shelf::System, score));
 				}
 				continue;
 			}
@@ -428,7 +428,7 @@ impl DB {
 			};
 			if j.shelf() == Some(Shelf::Tuck) {
 				for b3 in &g.members {
-					out.insert(b3.clone(), (Shelf::Tuck, sure(j)));
+					out.insert(*b3, (Shelf::Tuck, sure(j)));
 				}
 				continue;
 			}
@@ -437,7 +437,7 @@ impl DB {
 				let by_name = crate::pass::names_of(self, g);
 				for part in parts.iter().filter(|p| p.shelf == Shelf::Tuck) {
 					for b3 in part.names.iter().filter_map(|n| by_name.get(n)).flatten() {
-						out.insert(b3.clone(), (Shelf::Tuck, sure(j)));
+						out.insert(*b3, (Shelf::Tuck, sure(j)));
 					}
 				}
 			}
@@ -552,8 +552,8 @@ mod tests {
 		let mut db = DB::default();
 		db.replace_facts(
 			[
-				(a.clone(), loose("a.jpg", t, "anna")),
-				(b.clone(), loose("b.jpg", t + 30, "anna")),
+				(a, loose("a.jpg", t, "anna")),
+				(b, loose("b.jpg", t + 30, "anna")),
 			]
 			.into(),
 		);
@@ -582,9 +582,9 @@ mod tests {
 		// An older record syncs in, and the chain re-keys off it
 		db.replace_facts(
 			[
-				(a.clone(), loose("a.jpg", t, "anna")),
-				(b.clone(), loose("b.jpg", t + 30, "anna")),
-				(early.clone(), loose("early.jpg", t - 30, "anna")),
+				(a, loose("a.jpg", t, "anna")),
+				(b, loose("b.jpg", t + 30, "anna")),
+				(early, loose("early.jpg", t - 30, "anna")),
 			]
 			.into(),
 		);
@@ -618,8 +618,8 @@ mod tests {
 		let mut db = DB::default();
 		db.replace_facts(
 			[
-				(a.clone(), loose("a.jpg", t, "anna")),
-				(b.clone(), loose("b.jpg", t + 30, "anna")),
+				(a, loose("a.jpg", t, "anna")),
+				(b, loose("b.jpg", t + 30, "anna")),
 			]
 			.into(),
 		);
@@ -662,8 +662,8 @@ mod tests {
 		db.spine = Some(Arc::new(spine));
 		db.absorb_sweep(
 			[
-				(a.clone(), loose("a.jpg", t, "anna")),
-				(b.clone(), loose("b.jpg", t + 30, "anna")),
+				(a, loose("a.jpg", t, "anna")),
+				(b, loose("b.jpg", t + 30, "anna")),
 			]
 			.into(),
 			BTreeMap::new(),
@@ -691,9 +691,9 @@ mod tests {
 		// An older record syncs in, and the chain re-keys off it
 		db.absorb_sweep(
 			[
-				(a.clone(), loose("a.jpg", t, "anna")),
-				(b.clone(), loose("b.jpg", t + 30, "anna")),
-				(early.clone(), loose("early.jpg", t - 30, "anna")),
+				(a, loose("a.jpg", t, "anna")),
+				(b, loose("b.jpg", t + 30, "anna")),
+				(early, loose("early.jpg", t - 30, "anna")),
 			]
 			.into(),
 			BTreeMap::new(),
@@ -757,8 +757,8 @@ mod tests {
 		db.spine = Some(Arc::new(spine));
 		db.absorb_sweep(
 			[
-				(a.clone(), loose("a.jpg", t, "anna")),
-				(b.clone(), loose("b.jpg", t + 30, "anna")),
+				(a, loose("a.jpg", t, "anna")),
+				(b, loose("b.jpg", t + 30, "anna")),
 			]
 			.into(),
 			BTreeMap::new(),
@@ -776,9 +776,9 @@ mod tests {
 			.unwrap();
 		db.absorb_sweep(
 			[
-				(a.clone(), loose("a.jpg", t, "anna")),
-				(b.clone(), loose("b.jpg", t + 30, "anna")),
-				(early.clone(), loose("early.jpg", t - 30, "anna")),
+				(a, loose("a.jpg", t, "anna")),
+				(b, loose("b.jpg", t + 30, "anna")),
+				(early, loose("early.jpg", t - 30, "anna")),
 			]
 			.into(),
 			BTreeMap::new(),

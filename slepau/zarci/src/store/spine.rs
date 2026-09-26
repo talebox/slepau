@@ -609,8 +609,10 @@ mod tests {
 			"the actor rides every entry"
 		);
 
-		let mut fresh = Store::default();
-		fresh.creation_time = db.creation_time;
+		let mut fresh = Store {
+			creation_time: db.creation_time,
+			..Default::default()
+		};
 		for entry in &ops {
 			fresh.apply(&entry.op);
 		}
@@ -666,8 +668,7 @@ mod tests {
 			}),
 		);
 		let refused = adopt_facts(&spine, std::slice::from_ref(&unsigned))
-			.err()
-			.expect("a signing spine admits no unsigned fact");
+			.expect_err("a signing spine admits no unsigned fact");
 		assert!(
 			refused.contains("carries no proof"),
 			"the refusal names the missing proof: {refused}"

@@ -481,10 +481,10 @@ impl Told {
 		if let Some(dir) = path.parent() {
 			std::fs::create_dir_all(dir).ok();
 		}
-		if let Ok(text) = serde_json::to_string(&self.said) {
-			if let Err(err) = std::fs::write(path, text) {
-				debug!("Couldn't keep the told-set: {err}");
-			}
+		if let Ok(text) = serde_json::to_string(&self.said)
+			&& let Err(err) = std::fs::write(path, text)
+		{
+			debug!("Couldn't keep the told-set: {err}");
 		}
 	}
 }

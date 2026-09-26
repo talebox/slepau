@@ -281,6 +281,12 @@ pub enum Segment {
 impl Segment {
 	/// Exactly what this puts on the wire — a file range answers from the
 	/// plan, not the disk
+	// A byte count, not a collection: there is no empty `Segment` to ask
+	// about, and `is_empty` would be new public API for a lint.
+	#[allow(
+		clippy::len_without_is_empty,
+		reason = "`len` is a byte count on the wire, not a collection's length"
+	)]
 	pub fn len(&self) -> u64 {
 		match self {
 			Segment::Bytes(b) => b.len() as u64,
@@ -301,6 +307,12 @@ pub struct Multipart {
 
 impl Multipart {
 	/// The body's exact weight — the content-length, before any file is read
+	// The same byte count one layer up: a body with no segments is not a
+	// state this type is asked about.
+	#[allow(
+		clippy::len_without_is_empty,
+		reason = "`len` is the body's weight in bytes; a zero-length body is not a question here"
+	)]
 	pub fn len(&self) -> u64 { self.segments.iter().map(Segment::len).sum() }
 
 	/// The whole body in hand — reads every file range back. For the golden
@@ -546,6 +558,12 @@ pub(crate) mod wire {
 	/// segments read off disk — replayable either way, so a retry re-reads
 	/// the files instead of holding them. `Err` carries the refusal or the
 	/// last failure.
+	// The request's own shape: method, endpoint, token, headers, body,
+	// policy — one argument per line the wire writes.
+	#[allow(
+		clippy::too_many_arguments,
+		reason = "the request's own shape, one argument per line the wire writes"
+	)]
 	pub(crate) async fn call(
 		cfg: &Config,
 		method: &str,
@@ -940,6 +958,15 @@ pub(crate) mod wire {
 
 	#[cfg(test)]
 	mod tests {
+		// The household's guard is a process-global lock and it is held
+		// across the awaits below on purpose: it is what serializes these
+		// async tests against each other. Dropping it before the await —
+		// what the lint asks — is what would let two of them race over one
+		// fixture's worth of facts.
+		#![allow(
+			clippy::await_holding_lock,
+			reason = "the fixture's process-global guard is the test isolation; holding it across the await is the point"
+		)]
 		use std::{
 			io::{Read, Write},
 			net::TcpListener,
@@ -1379,6 +1406,12 @@ pub(crate) mod wire {
 		#[tokio::test]
 		async fn a_runs_plan_rides_x_batch_or_nothing_at_all() {
 			let (_dir, blobs) = two_on_disk();
+			// The door's scripted answers, taken whole: the closure asks the
+			// table what it was sent, in the test's own shape.
+			#[allow(
+				clippy::type_complexity,
+				reason = "the scripted door's table, taken whole — an alias would only rename it"
+			)]
 			let head_of =
 				|asked: &Arc<Mutex<Vec<(String, Vec<u8>, String)>>>| asked.mlock()[0].2.clone();
 

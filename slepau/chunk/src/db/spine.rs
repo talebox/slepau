@@ -249,12 +249,10 @@ impl DBData {
 					Some(base) => held
 						.is_some_and(|held| *base == common::utils::fnv1a(&held.value).to_string()),
 				};
-				if applies {
-					if let Some(at_) = self.chunks.iter().position(|c| c.id == *id) {
-						let was = self.chunks.remove(at_);
-						self.history.delete(was, *at, actor);
-						self.history.sweep(*at);
-					}
+				if applies && let Some(at_) = self.chunks.iter().position(|c| c.id == *id) {
+					let was = self.chunks.remove(at_);
+					self.history.delete(was, *at, actor);
+					self.history.sweep(*at);
 				}
 			},
 			Op::RingRecord {

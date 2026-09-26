@@ -122,7 +122,7 @@ impl Sky {
 		match self {
 			Self::Steady(profile) => *profile,
 			Self::Flap { a, b, period } => {
-				if (elapsed.as_millis() / period.as_millis().max(1)) % 2 == 0 {
+				if (elapsed.as_millis() / period.as_millis().max(1)).is_multiple_of(2) {
 					*a
 				} else {
 					*b

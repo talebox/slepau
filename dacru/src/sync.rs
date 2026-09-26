@@ -423,7 +423,7 @@ impl Running {
 					info!("A write conflicted; the owner kept both ({op}).");
 				}
 				if let Some(id) = id {
-					self.world.lock_ok().clear_dirty(&[id.clone()]);
+					self.world.lock_ok().clear_dirty(std::slice::from_ref(&id));
 					self.refresh(&id, None).await;
 					self.world.lock_ok().rebuild();
 				}

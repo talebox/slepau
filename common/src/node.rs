@@ -538,10 +538,10 @@ pub trait Intake: Send + Sync {
 ///
 /// ```ignore
 /// impl Intake for Relay {
-/// 	fn seen(&self, user: &str, op: &str) -> bool {
-/// 		FactsFace::has_fact(self, user, op)
-/// 	}
-/// 	// ... held, cargo and adopt, the same way ...
+///     fn seen(&self, user: &str, op: &str) -> bool {
+///         FactsFace::has_fact(self, user, op)
+///     }
+///     // ... held, cargo and adopt, the same way ...
 /// }
 /// ```
 ///

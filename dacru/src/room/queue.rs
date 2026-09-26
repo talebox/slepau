@@ -815,16 +815,10 @@ mod tests {
 
 		type Item = Note;
 
-		fn send(
-			&self,
-			_item: &Note,
-			_spool: Option<&Path>,
-		) -> impl Future<Output = Result<Reply, String>> + Send {
-			async {
-				Ok(Reply::Done {
-					id: "babab_dabab".into(),
-				})
-			}
+		async fn send(&self, _item: &Note, _spool: Option<&Path>) -> Result<Reply, String> {
+			Ok(Reply::Done {
+				id: "babab_dabab".into(),
+			})
 		}
 
 		fn asked(&self) -> u64 { panic!("a pass went wrong with the lock in hand") }

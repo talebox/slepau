@@ -369,7 +369,7 @@ mod tests {
 			Op::MessageAdded { node, .. } => node.clone(),
 			_ => unreachable!(),
 		};
-		spine_a.apply_facts(&[root.clone()]).unwrap();
+		spine_a.apply_facts(std::slice::from_ref(&root)).unwrap();
 		let cargo = union(&a, &b);
 		assert_eq!(b.adopt_facts(&cargo).unwrap(), 1);
 
@@ -415,7 +415,7 @@ mod tests {
 		let (_dir_a, spine_a, a, _rx_a) = boxed("head_a");
 		let (_dir_b, spine_b, b, _rx_b) = boxed("head_b");
 		let root = ask("anna", 1, "ask", 100);
-		spine_a.apply_facts(&[root.clone()]).unwrap();
+		spine_a.apply_facts(std::slice::from_ref(&root)).unwrap();
 		let cargo = union(&a, &b);
 		b.adopt_facts(&cargo).unwrap();
 

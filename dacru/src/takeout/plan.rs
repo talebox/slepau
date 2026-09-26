@@ -1159,10 +1159,10 @@ mod tests {
 		fs::create_dir_all(&mount).unwrap();
 		fs::write(root.join("IMG_0009.jpg"), "jj").unwrap();
 		fs::write(mount.join("IMG_0010.jpg"), "kk").unwrap();
-		let mut ground =
-			walk::Ground::of(rules::House::new(Path::new("/nonexistent/dacru"), &[
-				mount.clone()
-			]));
+		let mut ground = walk::Ground::of(rules::House::new(
+			Path::new("/nonexistent/dacru"),
+			std::slice::from_ref(&mount),
+		));
 
 		let plan = plan(&root, &mut ground).expect("the export reads");
 		assert_eq!(

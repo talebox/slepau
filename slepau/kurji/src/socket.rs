@@ -175,11 +175,8 @@ impl ViewPages {
 			return;
 		};
 		let mut moved = false;
-		loop {
-			match pings.try_recv() {
-				Ok(_) | Err(TryRecvError::Lagged(_)) => moved = true,
-				Err(TryRecvError::Empty | TryRecvError::Closed) => break,
-			}
+		while let Ok(_) | Err(TryRecvError::Lagged(_)) = pings.try_recv() {
+			moved = true;
 		}
 		if moved {
 			self.views.clear();
@@ -316,8 +313,8 @@ fn cut_of(
 		.iter()
 		.filter_map(|v| {
 			let m = v.rlock();
-			let keep = kind.as_ref().map_or(true, |k| k.matches(&m))
-				&& search.as_ref().map_or(true, |s| {
+			let keep = kind.as_ref().is_none_or(|k| k.matches(&m))
+				&& search.as_ref().is_none_or(|s| {
 					m.name.to_lowercase().contains(s.as_str())
 						|| m.id.to_quint().contains(s.as_str())
 				});
@@ -551,8 +548,8 @@ fn dispatch(
 				let m = v.rlock();
 				let named = naming && named_ids.contains(&m.id);
 				(DB::on_the_counter(&m) || named)
-					&& query.kind.as_ref().map_or(true, |k| k.matches(&m))
-					&& search.as_ref().map_or(true, |s| {
+					&& query.kind.as_ref().is_none_or(|k| k.matches(&m))
+					&& search.as_ref().is_none_or(|s| {
 						m.name.to_lowercase().contains(s.as_str())
 							|| m.id.to_quint().contains(s.as_str())
 							|| named

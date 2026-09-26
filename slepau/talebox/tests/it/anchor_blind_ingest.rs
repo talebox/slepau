@@ -562,7 +562,7 @@ fn the_receipt_accounts_for_every_skipped_byte() {
 			_ => {},
 		}
 	}
-	let total = total.expect(&format!("a total line:\n{text}"));
+	let total = total.unwrap_or_else(|| panic!("a total line:\n{text}"));
 	assert_eq!(
 		total, sum,
 		"the receipt's total skipped bytes must equal the sum of its skip \

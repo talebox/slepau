@@ -42,10 +42,10 @@ pub struct ClientIp(pub IpAddr);
 pub fn resolve(headers: &HeaderMap, peer: Option<IpAddr>) -> Option<IpAddr> {
 	let peer = peer.map(|ip| ip.to_canonical());
 	// Anyone who isn't this box is themselves; their headers are claims.
-	if let Some(peer) = peer {
-		if !peer.is_loopback() {
-			return Some(peer);
-		}
+	if let Some(peer) = peer
+		&& !peer.is_loopback()
+	{
+		return Some(peer);
 	}
 	// A door on this box fed us this request. The rightmost forwarded
 	// entry that isn't another local hop is the client it answered…

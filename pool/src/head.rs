@@ -1320,10 +1320,10 @@ impl Heads {
 	) -> PoolResult<Option<SignedHead>> {
 		let believed = self.believed();
 		for (_, path) in self.head_paths(dataset)?.iter().rev() {
-			if let Some(signed) = self.load(dataset, path, &believed)? {
-				if &signed.node == node {
-					return Ok(Some(signed));
-				}
+			if let Some(signed) = self.load(dataset, path, &believed)?
+				&& &signed.node == node
+			{
+				return Ok(Some(signed));
 			}
 		}
 		Ok(None)
@@ -1405,13 +1405,13 @@ impl Heads {
 		} else {
 			self.high_water(dataset)?.seq + 1
 		};
-		if let Some(want) = want {
-			if want != next {
-				return Err(PoolError::StaleSeq {
-					have: next - 1,
-					got: want,
-				});
-			}
+		if let Some(want) = want
+			&& want != next
+		{
+			return Err(PoolError::StaleSeq {
+				have: next - 1,
+				got: want,
+			});
 		}
 		let signed = sign(next);
 		self.accept_locked(&signed)?;

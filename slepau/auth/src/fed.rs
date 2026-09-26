@@ -1206,11 +1206,9 @@ impl Ceremony {
 			// Root implies member; nothing else to say.
 			entry.root = true;
 		}
-		if stepping_down {
-			if let Some(entry) = next.boxes.get_mut(&me) {
-				// It stays a member: the family key does not come back either.
-				entry.root = false;
-			}
+		if stepping_down && let Some(entry) = next.boxes.get_mut(&me) {
+			// It stays a member: the family key does not come back either.
+			entry.root = false;
 		}
 		let after: Vec<String> = next
 			.boxes

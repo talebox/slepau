@@ -201,10 +201,10 @@ impl Links {
 
 	/// A frame came in on the connection holding `held`.
 	pub(super) fn heard(&self, peer: &str, held: &Held) {
-		if let Some(slot) = self.slots.wlock().get_mut(peer) {
-			if slot.serial == held.serial {
-				slot.heard = time::Instant::now();
-			}
+		if let Some(slot) = self.slots.wlock().get_mut(peer)
+			&& slot.serial == held.serial
+		{
+			slot.heard = time::Instant::now();
 		}
 	}
 
@@ -539,11 +539,10 @@ pub async fn session(node: Arc<Node>, peer: Peer, mut link: Link) {
 					// A sealed key is for exactly one box. Every other session
 					// lets it pass: nobody else could open it, and nobody else
 					// should hold it.
-					if let Wire::Key(key) = &message {
-						if key.to != peer.node_pk {
+					if let Wire::Key(key) = &message
+						&& key.to != peer.node_pk {
 							continue;
 						}
-					}
 					if !send(&link, message, &mut msgs_out).await {
 						alive = false;
 					}
@@ -992,7 +991,7 @@ async fn beacons(node: Arc<Node>, blob: Option<Arc<crate::blob::Plane>>) {
 			let carrying = common::gossip::pocket()
 				.and_then(|p| p.lock().ok().map(|p| p.carrying()))
 				.unwrap_or(0);
-			if carrying > 0 || ticks % GOSSIP_IDLE_TICKS == 0 {
+			if carrying > 0 || ticks.is_multiple_of(GOSSIP_IDLE_TICKS) {
 				crate::union::gossip_sweep(&node, blob).await;
 			}
 		}

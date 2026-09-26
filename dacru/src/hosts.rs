@@ -455,7 +455,7 @@ mod tests {
 		assert_eq!(rows.len(), 1);
 		assert_eq!(room.wire_calls(), 2, "the root's id, then one page");
 		// Fresh: no wire
-		assert_eq!(room.lookup(HOSTS_ROOT_INO, "laptop").unwrap().is_dir, true);
+		assert!(room.lookup(HOSTS_ROOT_INO, "laptop").unwrap().is_dir);
 		assert_eq!(room.lookup(HOSTS_ROOT_INO, "nope"), Err(libc::ENOENT));
 		assert_eq!(room.wire_calls(), 2);
 		// Stale: served from what's here, the refresh behind it (the door is

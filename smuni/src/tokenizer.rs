@@ -206,16 +206,16 @@ fn split_added_tokens(text: &str) -> Vec<Piece<'_>> {
 	let (mut run, mut i) = (0usize, 0usize);
 	while i < text.len() {
 		// safe to scan bytes: `[` cannot appear inside a multi-byte char
-		if text.as_bytes()[i] == b'[' {
-			if let Some(tok) = ADDED_TOKENS.iter().find(|t| text[i..].starts_with(**t)) {
-				if i > run {
-					out.push(Piece::Raw(&text[run..i]));
-				}
-				out.push(Piece::Added(tok));
-				i += tok.len();
-				run = i;
-				continue;
+		if text.as_bytes()[i] == b'['
+			&& let Some(tok) = ADDED_TOKENS.iter().find(|t| text[i..].starts_with(**t))
+		{
+			if i > run {
+				out.push(Piece::Raw(&text[run..i]));
 			}
+			out.push(Piece::Added(tok));
+			i += tok.len();
+			run = i;
+			continue;
 		}
 		i += 1;
 	}

@@ -158,7 +158,7 @@ pub(crate) fn settled(f: &crate::db::Facts, now: u64, window: u64) -> bool {
 fn group_of_map(db: &DB) -> std::collections::HashMap<B3, String> {
 	db.groups()
 		.values()
-		.flat_map(|g| g.members.iter().map(move |b3| (b3.clone(), g.id.clone())))
+		.flat_map(|g| g.members.iter().map(move |b3| (*b3, g.id.clone())))
 		.collect()
 }
 
@@ -1024,10 +1024,7 @@ async fn judge_pass(
 	let refuse_group = |c: &Candidate, reason: &str, now: u64, stats: &mut PassStats| {
 		stats.judge_refusals += 1;
 		let mut db = write_db(db);
-		db.remember(
-			c.key.clone(),
-			judgment::refusal(&env.big_model, reason, now),
-		);
+		db.remember(c.key, judgment::refusal(&env.big_model, reason, now));
 		// Whatever the person can already see stays on screen: `key` keeps
 		// naming the standing description and the refusal rides in its own
 		// fields (C3). Only when this group has never had a good answer
@@ -1119,7 +1116,7 @@ async fn judge_pass(
 							match judged {
 								Ok(out) => {
 									let j = judge::judgment_of(&env.big_model, &out, tokens, now);
-									write_db(db).remember(c.key.clone(), j.clone());
+									write_db(db).remember(c.key, j.clone());
 									landed = true;
 									Some(j)
 								},
@@ -1172,7 +1169,7 @@ fn file(map: &mut BTreeMap<String, BTreeMap<B3, f32>>, key: &str, b3: &B3, score
 	let slot = map
 		.entry(key.to_string())
 		.or_default()
-		.entry(b3.clone())
+		.entry(*b3)
 		.or_insert(score);
 	*slot = slot.max(score);
 }
@@ -1192,6 +1189,11 @@ fn file(map: &mut BTreeMap<String, BTreeMap<B3, f32>>, key: &str, b3: &B3, score
 /// a judgment's own word scores its confidence, an inherited one decays by
 /// [`UP_DECAY`] per directory, and the *reader's* `min` decides what
 /// answers (`crate::resolve`; absent, it is the very same 0.6 gate).
+// The two tables are the vocabulary here: labels by place, events by name.
+#[allow(
+	clippy::type_complexity,
+	reason = "the two returned tables are what the caller reads by name"
+)]
 pub fn render_labels(
 	db: &DB,
 ) -> (
@@ -1284,7 +1286,7 @@ pub fn names_of(db: &DB, g: &Group) -> BTreeMap<String, Vec<B3>> {
 	let mut out: BTreeMap<String, Vec<B3>> = BTreeMap::new();
 	for b3 in &g.members {
 		if let Some(f) = db.get(b3) {
-			out.entry(f.name.clone()).or_default().push(b3.clone());
+			out.entry(f.name.clone()).or_default().push(*b3);
 		}
 	}
 	out
@@ -1461,10 +1463,8 @@ impl Meter<'_> {
 	/// hold it back until the reason's own rule lets go.
 	fn say(&mut self, reason: &str) {
 		(self.refused)(self.stats);
-		write_db(self.db).remember(
-			self.key.clone(),
-			judgment::refusal(self.model, reason, self.now),
-		);
+		write_db(self.db)
+			.remember(*self.key, judgment::refusal(self.model, reason, self.now));
 	}
 
 	/// The pass's own table, for a kind's byte counters.
@@ -1606,10 +1606,11 @@ async fn spend_pass<K: SpendKind>(
 			K::snapshot(&db, &b3)
 		};
 		let now = get_secs();
-		match {
+		let res = {
 			let db = read_db(db);
 			K::cached(env, &db, &b3, &key, now)
-		} {
+		};
+		match res {
 			Cached::Hit => {
 				K::hit(stats);
 				continue;
@@ -1621,7 +1622,7 @@ async fn spend_pass<K: SpendKind>(
 			// Budget spent: the rest waits for the next sweep — and what a
 			// person asked for goes back on the nudge queue (R13)
 			if nudged.contains(&b3) {
-				unserved.push(b3.clone());
+				unserved.push(b3);
 			}
 			continue;
 		}
@@ -1637,7 +1638,7 @@ async fn spend_pass<K: SpendKind>(
 		if K::fetches(&snapshot) {
 			if fetches >= fetch_budget {
 				if nudged.contains(&b3) {
-					unserved.push(b3.clone());
+					unserved.push(b3);
 				}
 				break; // the rest keep their place for the next sweep
 			}
@@ -1661,7 +1662,7 @@ async fn spend_pass<K: SpendKind>(
 				steadied(&key);
 				match K::land(&model, reply, now) {
 					Ok(judgment) => {
-						write_db(db).remember(key.clone(), judgment);
+						write_db(db).remember(key, judgment);
 						landed = true;
 					},
 					Err(reason) => meter.say(&reason),
@@ -1842,7 +1843,7 @@ impl SpendKind for LookSpend {
 				reqwest::StatusCode::PAYLOAD_TOO_LARGE => {
 					// The same named skip `lease_pass` caches, so the same
 					// bytes are never asked for twice
-					write_db(db).remember_lease(b3.clone(), Lease {
+					write_db(db).remember_lease(*b3, Lease {
 						max: env.blob_max,
 						why: LEASE_TOO_BIG.into(),
 						..Default::default()
@@ -1863,7 +1864,7 @@ impl SpendKind for LookSpend {
 			let bytes = match body_within(res, env.blob_max).await {
 				Ok(bytes) => bytes,
 				Err(BodyErr::TooBig) => {
-					write_db(db).remember_lease(b3.clone(), Lease {
+					write_db(db).remember_lease(*b3, Lease {
 						max: env.blob_max,
 						why: LEASE_TOO_BIG.into(),
 						..Default::default()
@@ -1878,7 +1879,7 @@ impl SpendKind for LookSpend {
 				String::from_utf8_lossy(&bytes[..bytes.len().min(READ_HEAD_BYTES)]).into_owned();
 			// One lease, two readers: the read shows the head to the small
 			// model and the recipe embeds it
-			write_db(db).remember_lease(b3.clone(), Lease {
+			write_db(db).remember_lease(*b3, Lease {
 				max: env.blob_max,
 				head: head.chars().take(LEASE_HEAD).collect(),
 				..Default::default()
@@ -2205,7 +2206,7 @@ async fn lease_pass(
 						.judgment(&lease_key(b3, env.blob_max))
 						.is_some_and(|j| j.cooling(now, judgment::REFUSAL_TTL_SECS))
 			})
-			.map(|(b3, _)| b3.clone())
+			.map(|(b3, _)| *b3)
 			.collect()
 	};
 	queue.sort_by_key(|b3| !nudges.b3s.contains(b3));
@@ -2239,7 +2240,7 @@ async fn lease_pass(
 			// The lease said too big: a named skip, cached — not a silent
 			// hole, and never a retry loop
 			stats.embed_skipped += 1;
-			write_db(db).remember_lease(b3.clone(), Lease {
+			write_db(db).remember_lease(b3, Lease {
 				max: env.blob_max,
 				why: LEASE_TOO_BIG.into(),
 				..Default::default()
@@ -2259,7 +2260,7 @@ async fn lease_pass(
 				// named skip a 413 earns, so the same bytes are never asked
 				// for twice
 				stats.embed_skipped += 1;
-				write_db(db).remember_lease(b3.clone(), Lease {
+				write_db(db).remember_lease(b3, Lease {
 					max: env.blob_max,
 					why: LEASE_TOO_BIG.into(),
 					..Default::default()
@@ -2274,7 +2275,7 @@ async fn lease_pass(
 		stats.blob_bytes += bytes.len() as u64;
 		stats.leased += 1;
 		let text = String::from_utf8_lossy(&bytes).into_owned();
-		write_db(db).remember_lease(b3.clone(), Lease {
+		write_db(db).remember_lease(b3, Lease {
 			max: env.blob_max,
 			head: text.chars().take(LEASE_HEAD).collect(),
 			..Default::default()
@@ -2604,7 +2605,7 @@ fn compact_sidecar(env: &PassEnv, db: &LockedAtomic<DB>, model: &str) -> bool {
 		}
 		match fresh.append(&buf) {
 			Ok(landed) => {
-				moved.insert(b3.clone(), landed);
+				moved.insert(*b3, landed);
 			},
 			Err(err) => {
 				warn!("Couldn't write the fresh vector sidecar ({err}); the old one stands.");
@@ -3034,7 +3035,7 @@ mod tests {
 	fn a_lease_answers_for_one_cap_and_one_content() {
 		let (b3, other) = (b3("aa"), b3("bb"));
 		let mut db = DB::default();
-		db.remember_lease(b3.clone(), Lease {
+		db.remember_lease(b3, Lease {
 			max: 1024,
 			head: "the head".into(),
 			..Default::default()
@@ -3314,7 +3315,7 @@ mod tests {
 		for i in 0..n {
 			let b3 = b3(&format!("{prefix}{i:x}"));
 			let name = format!("{prefix}_{i}.txt");
-			facts.insert(b3.clone(), fact("text", &name, 100 + i as u64));
+			facts.insert(b3, fact("text", &name, 100 + i as u64));
 			info.files.insert(b3);
 		}
 		(facts, info)
@@ -3423,16 +3424,14 @@ mod tests {
 		// One more file lands in the dir: the label covers it, no call
 		let grow = |db: &LockedAtomic<DB>, n: usize| {
 			let mut db = db.wlock();
-			let mut facts: BTreeMap<B3, Facts> = db
-				.facts_iter()
-				.map(|(b, f)| (b.clone(), f.clone()))
-				.collect();
+			let mut facts: BTreeMap<B3, Facts> =
+				db.facts_iter().map(|(b, f)| (*b, f.clone())).collect();
 			let mut dirs = db.dirs().clone();
 			let info = dirs.get_mut("hosts/a/taxes").unwrap();
 			for i in 0..n {
 				let b3 = b3(&format!("new{i:x}"));
 				let name = format!("new_{i}.txt");
-				facts.insert(b3.clone(), fact("text", &name, 500));
+				facts.insert(b3, fact("text", &name, 500));
 				info.files.insert(b3);
 			}
 			db.replace_facts(facts);
@@ -3460,7 +3459,7 @@ mod tests {
 		// Someone said something: re-asked
 		{
 			let mut db = db.wlock();
-			let b3 = db.facts_iter().next().unwrap().0.clone();
+			let b3 = *db.facts_iter().next().unwrap().0;
 			db.tell("anna", &[b3], "these are the apartment papers", 5)
 				.unwrap();
 		}
@@ -4209,7 +4208,7 @@ mod tests {
 		assert_eq!(p.blob_bytes, 0, "a 413 carries no content");
 		{
 			let db = db.rlock();
-			let b3 = db.text_candidates("other-model", 0)[0].clone();
+			let b3 = db.text_candidates("other-model", 0)[0];
 			// A named skip, cached where reads live — not among the
 			// judgments, because no model saw it
 			let l = db.lease(&b3, env.blob_max).unwrap();
@@ -4254,7 +4253,7 @@ mod tests {
 		assert_eq!(up.lease_calls.load(Ordering::SeqCst), 1, "the read fetched");
 		let (key, why) = {
 			let db = db.rlock();
-			let b3 = db.facts_iter().next().expect("one record").0.clone();
+			let b3 = *db.facts_iter().next().expect("one record").0;
 			(
 				look::key_of("text", &b3),
 				db.lease(&b3, env.blob_max).map(|l| l.why.clone()),
@@ -4389,8 +4388,8 @@ mod tests {
 		let (a, b) = (b3("aa"), b3("bb"));
 		let mut db = DB::default();
 		let mut facts = BTreeMap::new();
-		facts.insert(a.clone(), fact("image", "IMG_4021.JPG", 1000));
-		facts.insert(b.clone(), fact("image", "beach-sunset.jpg", 1100));
+		facts.insert(a, fact("image", "IMG_4021.JPG", 1000));
+		facts.insert(b, fact("image", "beach-sunset.jpg", 1100));
 		db.replace_facts(facts);
 		let db = Arc::new(RwLock::new(db));
 		let client = reqwest::Client::new();
@@ -4399,7 +4398,7 @@ mod tests {
 		assert_eq!(p.vectored, 2, "{p:?}");
 
 		// A cut nothing derived, planted where a re-fold would sweep it away
-		let bogus: BTreeSet<B3> = [a.clone(), b.clone()].into();
+		let bogus: BTreeSet<B3> = [a, b].into();
 		assert!(db.wlock().set_clusters(vec![bogus]));
 
 		// Nothing embedded, no facts swapped: the standing fold is the
@@ -4419,10 +4418,8 @@ mod tests {
 		// is stale again — the made-up cut goes with the re-derivation
 		{
 			let mut db_w = db.wlock();
-			let mut again: BTreeMap<B3, Facts> = db_w
-				.facts_iter()
-				.map(|(b3, f)| (b3.clone(), f.clone()))
-				.collect();
+			let mut again: BTreeMap<B3, Facts> =
+				db_w.facts_iter().map(|(b3, f)| (*b3, f.clone())).collect();
 			again.insert(b3("cc"), fact("image", "kitchen.png", 900));
 			db_w.replace_facts(again);
 		}
@@ -4607,7 +4604,7 @@ mod tests {
 				.iter()
 				.map(|(b3, at)| {
 					assert!(sidecar.get_into(*at, &mut buf), "{b3} is really there");
-					(b3.clone(), buf.clone())
+					(*b3, buf.clone())
 				})
 				.collect()
 		};
@@ -4713,13 +4710,12 @@ mod tests {
 		// The row a boot would read if the pass stopped here
 		assert!(write_db(&db).persist_local(), "the old offsets are durable");
 
-		let mut ordered: Vec<(B3, u64)> =
-			before.iter().map(|(b3, at)| (b3.clone(), *at)).collect();
+		let mut ordered: Vec<(B3, u64)> = before.iter().map(|(b3, at)| (*b3, *at)).collect();
 		ordered.sort_by_key(|(_, at)| *at);
 		let expected: BTreeMap<B3, u64> = ordered
 			.iter()
 			.enumerate()
-			.map(|(i, (b3, _))| (b3.clone(), i as u64 * row))
+			.map(|(i, (b3, _))| (*b3, i as u64 * row))
 			.collect();
 		assert!(
 			expected.values().max().unwrap() < before.values().min().unwrap(),
@@ -4868,7 +4864,7 @@ mod tests {
 				look::key_of("text", b3),
 				look::judgment_of("fake-small", &looked, 42, 1000),
 			);
-			db.remember_lease(b3.clone(), Lease {
+			db.remember_lease(*b3, Lease {
 				max: env.blob_max,
 				head: "The head of a document, as the lease kept it.".into(),
 				..Default::default()
@@ -4948,7 +4944,7 @@ mod tests {
 		];
 		let mut facts = BTreeMap::new();
 		for (b3, name, size, content) in &rows {
-			facts.insert(b3.clone(), fact("text", name, *size));
+			facts.insert(*b3, fact("text", name, *size));
 			up.blobs
 				.wlock()
 				.insert(b3.to_string(), content.as_bytes().to_vec());
@@ -5069,9 +5065,9 @@ mod tests {
 		let (b_talk, b_mute, b_pic) = (b3("44"), b3("55"), b3("66"));
 		let mut db = DB::default();
 		let mut facts = BTreeMap::new();
-		facts.insert(b_talk.clone(), fact("audio", "hearing.mp3", 1000));
-		facts.insert(b_mute.clone(), fact("audio", "tone.flac", 1000));
-		facts.insert(b_pic.clone(), fact("image", "lake.jpg", 100));
+		facts.insert(b_talk, fact("audio", "hearing.mp3", 1000));
+		facts.insert(b_mute, fact("audio", "tone.flac", 1000));
+		facts.insert(b_pic, fact("image", "lake.jpg", 100));
 		db.replace_facts(facts);
 		let db = Arc::new(RwLock::new(db));
 		up.sounds
@@ -5139,11 +5135,9 @@ mod tests {
 		let b_hum = b3("77");
 		{
 			let mut db = db.wlock();
-			let mut facts: BTreeMap<B3, Facts> = db
-				.facts_iter()
-				.map(|(b3, f)| (b3.clone(), f.clone()))
-				.collect();
-			facts.insert(b_hum.clone(), fact("audio", "hum.ogg", 1000));
+			let mut facts: BTreeMap<B3, Facts> =
+				db.facts_iter().map(|(b3, f)| (*b3, f.clone())).collect();
+			facts.insert(b_hum, fact("audio", "hum.ogg", 1000));
 			db.replace_facts(facts);
 		}
 		up.sounds
@@ -5180,7 +5174,7 @@ mod tests {
 		let b_talk = b3("44");
 		let mut db = DB::default();
 		let mut facts = BTreeMap::new();
-		facts.insert(b_talk.clone(), fact("audio", "hearing.mp3", 1000));
+		facts.insert(b_talk, fact("audio", "hearing.mp3", 1000));
 		db.replace_facts(facts);
 		let db = Arc::new(RwLock::new(db));
 		up.sounds
@@ -5228,8 +5222,8 @@ mod tests {
 		let (b_bad, b_good) = (b3("44"), b3("55"));
 		let mut db = DB::default();
 		let mut facts = BTreeMap::new();
-		facts.insert(b_bad.clone(), fact("audio", "odd.wav", 1000));
-		facts.insert(b_good.clone(), fact("audio", "meeting.mp3", 1000));
+		facts.insert(b_bad, fact("audio", "odd.wav", 1000));
+		facts.insert(b_good, fact("audio", "meeting.mp3", 1000));
 		db.replace_facts(facts);
 		let db = Arc::new(RwLock::new(db));
 		for b3 in [&b_bad, &b_good] {
@@ -5241,7 +5235,7 @@ mod tests {
 		// The nudge names the head of the queue: the minute of sound the
 		// transcriber won't take is the one the rest waits behind
 		let first = Nudges {
-			b3s: vec![b_bad.clone()],
+			b3s: vec![b_bad],
 			..Default::default()
 		};
 
@@ -5289,8 +5283,8 @@ mod tests {
 		let (b_first, b_second) = (b3("44"), b3("55"));
 		let mut db = DB::default();
 		let mut facts = BTreeMap::new();
-		facts.insert(b_first.clone(), fact("audio", "odd.wav", 1000));
-		facts.insert(b_second.clone(), fact("audio", "meeting.mp3", 1000));
+		facts.insert(b_first, fact("audio", "odd.wav", 1000));
+		facts.insert(b_second, fact("audio", "meeting.mp3", 1000));
 		db.replace_facts(facts);
 		let db = Arc::new(RwLock::new(db));
 		for b3 in [&b_first, &b_second] {
@@ -5333,8 +5327,8 @@ mod tests {
 		let (b_stuck, b_good) = (b3("88"), b3("99"));
 		let mut db = DB::default();
 		let mut facts = BTreeMap::new();
-		facts.insert(b_stuck.clone(), fact("audio", "odd.wav", 1000));
-		facts.insert(b_good.clone(), fact("audio", "meeting.mp3", 1000));
+		facts.insert(b_stuck, fact("audio", "odd.wav", 1000));
+		facts.insert(b_good, fact("audio", "meeting.mp3", 1000));
 		db.replace_facts(facts);
 		let db = Arc::new(RwLock::new(db));
 		for b3 in [&b_stuck, &b_good] {
@@ -5346,7 +5340,7 @@ mod tests {
 		// The nudge names the head of the queue: the minute of sound the
 		// transcriber is unwell about is the one the rest waits behind
 		let first = Nudges {
-			b3s: vec![b_stuck.clone()],
+			b3s: vec![b_stuck],
 			..Default::default()
 		};
 
@@ -5413,9 +5407,9 @@ mod tests {
 		newest.created = 500;
 		let mut older = fact("image", "scan.jpg", 100);
 		older.created = 100;
-		facts.insert(b_kept.clone(), kept);
-		facts.insert(b_new.clone(), newest);
-		facts.insert(b_old.clone(), older);
+		facts.insert(b_kept, kept);
+		facts.insert(b_new, newest);
+		facts.insert(b_old, older);
 		db.replace_facts(facts);
 		let db = Arc::new(RwLock::new(db));
 		for b3 in [&b_kept, &b_new] {
@@ -5469,7 +5463,7 @@ mod tests {
 			for (b3, f) in db.facts_iter() {
 				let mut bare = f.clone();
 				bare.set_look(None);
-				again.insert(b3.clone(), bare);
+				again.insert(*b3, bare);
 			}
 			db.fill_looks(&mut again);
 			assert_eq!(db.replace_facts(again), 0, "regenerable, exactly");
@@ -5500,7 +5494,7 @@ mod tests {
 		let b3 = b3("44");
 		let mut db = DB::default();
 		let mut facts = BTreeMap::new();
-		facts.insert(b3.clone(), fact("image", "lake.jpg", 100));
+		facts.insert(b3, fact("image", "lake.jpg", 100));
 		db.replace_facts(facts);
 		let db = Arc::new(RwLock::new(db));
 		up.thumbs.wlock().insert(b3.to_string(), b"jpeg".to_vec());
@@ -5554,7 +5548,7 @@ mod tests {
 		let mut facts = BTreeMap::new();
 		let gone: Vec<B3> = (0..3u8).map(|i| b3(&format!("{i:02x}"))).collect();
 		for (i, b3) in gone.iter().enumerate() {
-			facts.insert(b3.clone(), fact("text", &format!("note_{i}.md"), 100));
+			facts.insert(*b3, fact("text", &format!("note_{i}.md"), 100));
 		}
 		db.replace_facts(facts);
 		let db = Arc::new(RwLock::new(db));
@@ -5652,7 +5646,7 @@ mod tests {
 		let b3 = b3("11");
 		let mut db = DB::default();
 		let mut facts = BTreeMap::new();
-		facts.insert(b3.clone(), fact("image", "huge.jpg", 100));
+		facts.insert(b3, fact("image", "huge.jpg", 100));
 		db.replace_facts(facts);
 		let db = Arc::new(RwLock::new(db));
 		let mut whopper = b"\xFF\xD8\xFF".to_vec();
@@ -5698,8 +5692,8 @@ mod tests {
 		let (b_bad, b_good) = (b3("11"), b3("22"));
 		let mut db = DB::default();
 		let mut facts = BTreeMap::new();
-		facts.insert(b_bad.clone(), fact("image", "odd.jpg", 100));
-		facts.insert(b_good.clone(), fact("image", "lake.jpg", 100));
+		facts.insert(b_bad, fact("image", "odd.jpg", 100));
+		facts.insert(b_good, fact("image", "lake.jpg", 100));
 		db.replace_facts(facts);
 		let db = Arc::new(RwLock::new(db));
 		for b3 in [&b_bad, &b_good] {
@@ -5711,7 +5705,7 @@ mod tests {
 		// The nudge names the head of the queue, so the picture the model
 		// won't take is the one everything else waits behind
 		let first = Nudges {
-			b3s: vec![b_bad.clone()],
+			b3s: vec![b_bad],
 			..Default::default()
 		};
 
@@ -5764,8 +5758,8 @@ mod tests {
 		let (b_bad, b_good) = (b3("ab"), b3("cd"));
 		let mut db = DB::default();
 		let mut facts = BTreeMap::new();
-		facts.insert(b_bad.clone(), fact("image", "odd.jpg", 100));
-		facts.insert(b_good.clone(), fact("image", "lake.jpg", 100));
+		facts.insert(b_bad, fact("image", "odd.jpg", 100));
+		facts.insert(b_good, fact("image", "lake.jpg", 100));
 		db.replace_facts(facts);
 		let db = Arc::new(RwLock::new(db));
 		for b3 in [&b_bad, &b_good] {
@@ -5777,7 +5771,7 @@ mod tests {
 		// The nudge names the head of the queue, so the garbled picture is
 		// the one everything else waits behind
 		let first = Nudges {
-			b3s: vec![b_bad.clone()],
+			b3s: vec![b_bad],
 			..Default::default()
 		};
 
@@ -5836,7 +5830,7 @@ mod tests {
 		let b3 = b3("55");
 		let mut db = DB::default();
 		let mut facts = BTreeMap::new();
-		facts.insert(b3.clone(), fact("text", "Mietvertrag.txt", 100));
+		facts.insert(b3, fact("text", "Mietvertrag.txt", 100));
 		db.replace_facts(facts);
 		let db = Arc::new(RwLock::new(db));
 		up.blobs
@@ -5919,7 +5913,7 @@ mod tests {
 		let mut db = DB::default();
 		let mut facts = BTreeMap::new();
 		let now = get_secs();
-		facts.insert(b3.clone(), Facts {
+		facts.insert(b3, Facts {
 			kind: "image".into(),
 			name: "shot.jpg".into(),
 			media: "id_a".into(),
@@ -5940,7 +5934,7 @@ mod tests {
 		// The same hash, quiet for a while now — it's looked at like anything
 		// else, no different call, no second stamp
 		let mut facts = BTreeMap::new();
-		facts.insert(b3.clone(), Facts {
+		facts.insert(b3, Facts {
 			kind: "image".into(),
 			name: "shot.jpg".into(),
 			media: "id_a".into(),
@@ -5972,7 +5966,7 @@ mod tests {
 		let b3 = b3("aa");
 		let mut db = DB::default();
 		let mut facts = BTreeMap::new();
-		facts.insert(b3.clone(), fact("image", "shot.jpg", 10));
+		facts.insert(b3, fact("image", "shot.jpg", 10));
 		db.replace_facts(facts);
 		let db = Arc::new(RwLock::new(db));
 		up.thumbs
@@ -6004,10 +5998,8 @@ mod tests {
 			let mut db = db.wlock();
 			let now = get_secs();
 			let old = now.saturating_sub(crate::arrivals::settle_secs() + 10) * 1_000_000_000;
-			let mut facts: BTreeMap<B3, Facts> = db
-				.facts_iter()
-				.map(|(b, f)| (b.clone(), f.clone()))
-				.collect();
+			let mut facts: BTreeMap<B3, Facts> =
+				db.facts_iter().map(|(b, f)| (*b, f.clone())).collect();
 			for (i, f) in facts.values_mut().enumerate() {
 				f.mtime = if young && i == 0 {
 					now * 1_000_000_000
@@ -6082,7 +6074,7 @@ mod tests {
 		let g = db.groups().get(id).expect("the group").clone();
 		let input = judge::canonical_input(db, &g, None);
 		let key = judge::input_hash(&input);
-		db.remember(key.clone(), Judgment {
+		db.remember(key, Judgment {
 			model: "big".into(),
 			output,
 			tokens: 1,
@@ -6117,7 +6109,7 @@ mod tests {
 		let code = labels.get("code").expect("the ancestor filed one");
 		let score = |dir: &str| {
 			let db = db.rlock();
-			let b3 = db.groups().get(dir).unwrap().members[0].clone();
+			let b3 = db.groups().get(dir).unwrap().members[0];
 			*code
 				.get(&b3)
 				.unwrap_or_else(|| panic!("{dir} carries none"))
@@ -6177,12 +6169,11 @@ mod tests {
 		);
 		let db_r = db.rlock();
 		let (_, events) = render_labels(&db_r);
-		let named = db_r.groups()["hosts/a/scans"]
+		let named = *db_r.groups()["hosts/a/scans"]
 			.members
 			.iter()
 			.find(|b3| db_r.get(b3).unwrap().name == "scans_0.txt")
-			.expect("the part named one of them")
-			.clone();
+			.expect("the part named one of them");
 		assert!(
 			events["tax season"].contains_key(&named),
 			"the part's own occasion: {events:?}"

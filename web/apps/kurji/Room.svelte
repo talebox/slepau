@@ -942,13 +942,18 @@
 	// back — the head says them beside the count rather than calling the
 	// held set "everything" (rail.js's own clause). A settling sweep's held
 	// set is a superset, so the count is handed in as `null` and the line
-	// reads `…` (`rail.js`'s `head_parts` says the same).
+	// reads `…` (`rail.js`'s `head_parts` says the same). `snap.arriving` is
+	// the box's own count of records still crossing — a member of no view
+	// yet (`docs/room.md` §2) — so the head says it beside the count too:
+	// the box's number, not the sweep's, and it prints beside a settling
+	// `…`.
 	$: head_parts_r = head_parts(
 		view,
 		question,
 		settling.length ? null : ordered_ids.length,
 		dirty,
 		swept?.excluded ?? 0,
+		snap?.arriving,
 	);
 	$: head_line = head_text(head_parts_r);
 	/** The second quiet line: the box's own sentence when the sweep isn't a
@@ -1352,8 +1357,9 @@
 				{#if head_parts_r.said}
 					<!-- The count is its own element so a settling sweep's `…` can
 					     pulse — the wait's carrier, no sentence owed (`rail.js`'s
-					     `head_parts`, `settling_line`). -->
-					<p class="quiet-line">{head_parts_r.said} · <span class="count" class:pulse={settling.length}>{head_parts_r.n}</span>{head_parts_r.kept_out}</p>
+					     `head_parts`, `settling_line`); the box's own crossing
+					     count follows the fence's clause, settling or not. -->
+					<p class="quiet-line">{head_parts_r.said} · <span class="count" class:pulse={settling.length}>{head_parts_r.n}</span>{head_parts_r.kept_out}{head_parts_r.crossing}</p>
 				{/if}
 				{#if layout_line}
 					<p class="quiet-line">{layout_line}</p>

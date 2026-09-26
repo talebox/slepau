@@ -305,6 +305,13 @@ pub struct DB {
 	rebuilds: u64,
 	#[cfg(test)]
 	regroups: u64,
+	/// The rows a door test's corpus wears ([`crate::near::Vectors::held`]).
+	/// A unit test cannot write a sidecar beside the process's configured
+	/// `DB_PATH`, and the ends cells drive the real handlers — so
+	/// [`DB::vectors`] answers these rows when a box was handed any, and
+	/// `cfg(test)` keeps the field out of a running box entirely.
+	#[cfg(test)]
+	held_vectors: BTreeMap<B3, Vec<f32>>,
 }
 
 #[cfg(test)]
@@ -318,6 +325,18 @@ impl DB {
 	/// Durable writes of the box-local rows so far — [`LocalMoved`]'s
 	/// meter: a cycle that changed nothing must not appear here.
 	pub(crate) fn local_writes(&self) -> u64 { self.local_writes }
+
+	/// The held rows this box was handed, if any — see the field. `None`
+	/// is a box with a real sidecar (or none), the production shape.
+	pub(crate) fn held_vectors(&self) -> Option<&BTreeMap<B3, Vec<f32>>> {
+		(!self.held_vectors.is_empty()).then_some(&self.held_vectors)
+	}
+
+	/// Hand a box a corpus with no sidecar behind it — the door cells'
+	/// fixture ([`DB::vectors`] answers it while it stands).
+	pub(crate) fn hold_vectors(&mut self, rows: BTreeMap<B3, Vec<f32>>) {
+		self.held_vectors = rows;
+	}
 }
 
 /// Which of the box-local three — `judged`, `leases`, `vectors` — has

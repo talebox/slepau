@@ -6238,6 +6238,7 @@ mod tests {
 					}],
 					&crate::near::Vectors::default()
 				)
+				.0
 				.len(),
 			3,
 			"kept, not shown — a looser ask reaches the whole tree"

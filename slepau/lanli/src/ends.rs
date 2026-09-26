@@ -499,6 +499,33 @@ pub async fn guesses(
 
 // ── resolve ──────────────────────────────────────────────────────────────
 
+/// One door's read, on a blocking worker.
+///
+/// [`resolve`], [`members`] and [`closest`] score a request's `near`
+/// clauses by walking the corpus — synchronous, CPU-bound work that runs
+/// for hundreds of milliseconds at a full box. Run inline on the async
+/// runtime it holds the worker (and with it the I/O driver): every other
+/// door on the box goes deaf until the walk ends, and the timeout
+/// layer's 408 cannot cancel a future that never yields. `spawn_blocking`
+/// moves the walk to a blocking worker; **the read guard is still taken
+/// inside**, where the tables are read, because the scan is what holds
+/// it. A worker that died is a named refusal of this door's own, never an
+/// unwrap inside a request.
+async fn off_the_workers<T: Send + 'static>(
+	db: LockedAtomic<DB>,
+	work: impl FnOnce(&DB) -> T + Send + 'static,
+) -> Result<T, (StatusCode, String)> {
+	tokio::task::spawn_blocking(move || work(&read_db(&db)))
+		.await
+		.map_err(|err| {
+			log::warn!("A read door's worker didn't finish ({err}); nothing answered.");
+			(
+				StatusCode::INTERNAL_SERVER_ERROR,
+				"the box couldn't finish that read".to_string(),
+			)
+		})
+}
+
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct ResolveBody {
@@ -509,17 +536,24 @@ pub struct ResolveBody {
 /// door kurji's views ask meaning through (the view contract): every
 /// filter must hold (AND), answered from the index and `told` alone,
 /// scoped to the asker like `/search`. Never a model call — this sits on
-/// the render path. Answers `{ids: [<media id>, …]}`.
+/// the render path. Answers `{ids: [<media id>, …], near_capped: <bool>}`
+/// — the flag is the request's `near` honesty
+/// ([`near::near_scan_cap`]): `true` when a scan hit the cap and the
+/// answer is what the budget reached, `false` when the whole corpus was
+/// walked.
 pub async fn resolve(
 	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 	Json(body): Json<ResolveBody>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
 	at_most(body.filters.len(), MAX_FILTERS, "filters")?;
-	let db = read_db(&db);
-	let vecs = db.vectors(&crate::serve::conf().db_path);
-	let ids = db.resolve(&user_claims.user, &body.filters, &vecs);
-	Ok(Json(json!({ "ids": ids })))
+	let (user, filters) = (user_claims.user, body.filters);
+	let (ids, near_capped) = off_the_workers(db, move |db| {
+		let vecs = db.vectors(&crate::serve::conf().db_path);
+		db.resolve(&user, &filters, &vecs)
+	})
+	.await?;
+	Ok(Json(json!({ "ids": ids, "near_capped": near_capped })))
 }
 
 #[derive(Deserialize, Default)]
@@ -532,20 +566,24 @@ pub struct MembersBody {
 /// — `/resolve`'s un-ANDed, scored sibling, and the engine behind kurji's
 /// counts door (`docs/kurji.md`, item 6): every chip on a rail of sixty
 /// needs its own members, and one request per chip is a rate limit
-/// waiting to happen. Answers `{sets: [[[<media id>, <score>], …], …]}` —
-/// **one set per requested filter, in request order, never merged**,
-/// strongest first. Scoped to the asker like `/resolve`, and never a
-/// model call.
+/// waiting to happen. Answers `{sets: [[[<media id>, <score>], …], …],
+/// near_capped: <bool>}` — **one set per requested filter, in request
+/// order, never merged**, strongest first, and `near_capped` the same
+/// request's `near` honesty as [`resolve`]'s. Scoped to the asker like
+/// `/resolve`, and never a model call.
 pub async fn members(
 	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 	Json(body): Json<MembersBody>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
 	at_most(body.filters.len(), MAX_FILTERS, "filters")?;
-	let db = read_db(&db);
-	let vecs = db.vectors(&crate::serve::conf().db_path);
-	let sets = db.members(&user_claims.user, &body.filters, &vecs);
-	Ok(Json(json!({ "sets": sets })))
+	let (user, filters) = (user_claims.user, body.filters);
+	let (sets, near_capped) = off_the_workers(db, move |db| {
+		let vecs = db.vectors(&crate::serve::conf().db_path);
+		db.members(&user, &filters, &vecs)
+	})
+	.await?;
+	Ok(Json(json!({ "sets": sets, "near_capped": near_capped })))
 }
 
 /// `POST /closest` `{filters: […]}` — **the order, never the gate**
@@ -561,19 +599,23 @@ pub async fn members(
 /// widest detent here, because the gate has already removed everything
 /// below and the tail is what an order is for.
 ///
-/// Answers `{closest: [[<media id>, <score>], …]}`. A record it says
-/// nothing about is unranked, not last — the caller keeps its own
-/// tie-break for those.
+/// Answers `{closest: [[<media id>, <score>], …], near_capped: <bool>}`.
+/// A record it says nothing about is unranked, not last — the caller
+/// keeps its own tie-break for those — and `near_capped` is the same
+/// request's `near` honesty as [`resolve`]'s.
 pub async fn closest(
 	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 	Json(body): Json<MembersBody>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
 	at_most(body.filters.len(), MAX_FILTERS, "filters")?;
-	let db = read_db(&db);
-	let vecs = db.vectors(&crate::serve::conf().db_path);
-	let out = db.closest(&user_claims.user, &body.filters, &vecs);
-	Ok(Json(json!({ "closest": out })))
+	let (user, filters) = (user_claims.user, body.filters);
+	let (out, near_capped) = off_the_workers(db, move |db| {
+		let vecs = db.vectors(&crate::serve::conf().db_path);
+		db.closest(&user, &filters, &vecs)
+	})
+	.await?;
+	Ok(Json(json!({ "closest": out, "near_capped": near_capped })))
 }
 
 // ── the anchors ────────────────────────────────────────────────────────────
@@ -1290,5 +1332,142 @@ mod tests {
 		.unwrap_err();
 		assert_eq!(status, StatusCode::BAD_REQUEST);
 		assert!(why.contains(&format!("{MAX_B3S} hashes")), "{why}");
+	}
+
+	/// A box holding `n` identical `dim`-wide vectors, one fact apiece —
+	/// the scan cap counts records, not dimensions. The vectors ride the
+	/// test-only held fixture ([`DB::hold_vectors`]): a unit test cannot
+	/// write a sidecar beside the process's configured `DB_PATH`, and the
+	/// doors still read and walk what a running box's sidecar would hand
+	/// them.
+	fn held_db(n: usize, dim: usize) -> LockedAtomic<DB> {
+		let mut db = DB::default();
+		let mut facts = BTreeMap::new();
+		let mut rows = BTreeMap::new();
+		for i in 0..n {
+			let b3 = b3(&format!("{i:08x}"));
+			facts.insert(b3, Facts {
+				kind: "image".into(),
+				name: format!("IMG_{i:08}.JPG"),
+				media: format!("id_{i}"),
+				owners: ["anna".to_string()].into(),
+				..Default::default()
+			});
+			rows.insert(b3, vec![0.5; dim]);
+		}
+		db.replace_facts(facts);
+		db.hold_vectors(rows);
+		Arc::new(RwLock::new(db))
+	}
+
+	/// One `near` ask through the real door, and the JSON it answers with.
+	async fn ask_filters(db: LockedAtomic<DB>, filters: Vec<resolve::Filter>) -> Value {
+		resolve(
+			State(db),
+			Extension(UserClaims {
+				user: "anna".into(),
+				..Default::default()
+			}),
+			Json(ResolveBody { filters }),
+		)
+		.await
+		.unwrap()
+		.0
+	}
+
+	/// [`ask_filters`] for the one-clause cells.
+	async fn ask_near(db: LockedAtomic<DB>, seed: near::Seed) -> Value {
+		let near = near::Near {
+			seed,
+			threshold: None,
+		};
+		ask_filters(db, vec![resolve::Filter {
+			near: Some(near),
+			..Default::default()
+		}])
+		.await
+	}
+
+	/// The id of the first record a held corpus holds, by construction.
+	fn first_id(db: &LockedAtomic<DB>) -> String {
+		read_db(db)
+			.facts_iter()
+			.find(|(_, f)| f.media == "id_0")
+			.map(|(_, f)| f.media.clone())
+			.expect("a held corpus has an id_0")
+	}
+
+	/// **A request's `near` scan is bounded, and the door says when the
+	/// bound bit.** A corpus one record over the cap answers exactly the
+	/// cap's worth of ids with `near_capped: true`; a corpus that fits
+	/// answers every member with `false`. `Vectors::rows` is map order, so
+	/// a capped answer is the same answer on every box.
+	#[tokio::test]
+	async fn a_capped_near_answers_a_bounded_set_and_says_so() {
+		let cap = near::near_scan_cap();
+
+		// One record over the cap: the walk stops at the cap, and the
+		// answer names the ceiling instead of pretending the corpus ended
+		let db = held_db(cap + 1, 4);
+		let v = ask_near(db.clone(), near::Seed::Item(first_id(&db))).await;
+		assert_eq!(v["near_capped"], json!(true), "the cap cut the walk");
+		assert_eq!(
+			v["ids"].as_array().unwrap().len(),
+			cap,
+			"bounded, and exactly what the budget reached"
+		);
+
+		// A corpus that fits under the cap: every member, no flag raised
+		let db = held_db(3, 4);
+		let v = ask_near(db.clone(), near::Seed::Item(first_id(&db))).await;
+		assert_eq!(v["near_capped"], json!(false));
+		assert_eq!(v["ids"].as_array().unwrap().len(), 3, "every record");
+	}
+
+	/// **The scan is off the async worker.** `#[tokio::test]` is
+	/// current-thread: a scan running inline on the handler keeps the
+	/// worker — and with it the I/O driver — from polling the tiny request
+	/// until the whole walk ends, which is the red this cell was written
+	/// against. With the read on a blocking worker the tiny door answers
+	/// while the big one is still scanning.
+	///
+	/// The big ask carries several distinct item seeds: the cap counts
+	/// records, not clauses, so one pass over 20 000 256-d vectors is
+	/// multiplied by the seeds a request may carry ([`MAX_FILTERS`]) —
+	/// and the scan is comfortably longer than the stub request either way.
+	#[tokio::test]
+	async fn a_slow_near_scan_does_not_deafen_the_door() {
+		let db = held_db(20_000, 256);
+		let seeds: Vec<resolve::Filter> = (0..8)
+			.map(|i| resolve::Filter {
+				near: Some(near::Near {
+					seed: near::Seed::Item(format!("id_{i}")),
+					threshold: None,
+				}),
+				..Default::default()
+			})
+			.collect();
+		let big = tokio::spawn(ask_filters(db.clone(), seeds));
+		tokio::time::sleep(Duration::from_millis(20)).await;
+		// Nothing asked, nothing to scan: this answers at once — unless
+		// the big walk is holding the worker
+		let tiny = resolve(
+			State(db),
+			Extension(UserClaims {
+				user: "anna".into(),
+				..Default::default()
+			}),
+			Json(ResolveBody::default()),
+		)
+		.await
+		.unwrap()
+		.0;
+		assert_eq!(tiny["ids"], json!([]));
+		assert_eq!(tiny["near_capped"], json!(false));
+		assert!(
+			!big.is_finished(),
+			"the tiny door answered while the big scan was still running"
+		);
+		big.await.unwrap();
 	}
 }

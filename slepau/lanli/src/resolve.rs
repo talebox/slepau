@@ -219,12 +219,19 @@ fn round2(score: f32) -> f32 { (score * 100.0).round() / 100.0 }
 impl DB {
 	/// Every media id the asker owns that matches every filter. An empty
 	/// filter list answers empty — "nothing asked, nothing answered",
-	/// `/search`'s own rule.
-	pub fn resolve(&self, user: &str, filters: &[Filter], vecs: &Vectors) -> Vec<String> {
+	/// `/search`'s own rule. The `bool` beside the ids is the request's
+	/// `near` honesty: `true` when [`crate::near::near_scan_cap`] cut a
+	/// walk short, which the door reports as `near_capped`.
+	pub fn resolve(
+		&self,
+		user: &str,
+		filters: &[Filter],
+		vecs: &Vectors,
+	) -> (Vec<String>, bool) {
 		if filters.is_empty() {
-			return Vec::new();
+			return (Vec::new(), false);
 		}
-		let near = self.near_sets(filters, false, vecs);
+		let (near, near_capped) = self.near_sets(filters, false, vecs);
 		let mut acc: Option<BTreeMap<B3, f32>> = None;
 		for (i, f) in filters.iter().enumerate() {
 			let set = self.clause_scores(f, vecs, false, near[i].as_ref());
@@ -233,13 +240,14 @@ impl DB {
 				None => set,
 			});
 		}
-		acc
+		let ids = acc
 			.unwrap_or_default()
 			.into_keys()
 			.filter_map(|b3| self.get(&b3))
 			.filter(|f| f.owners.contains(user))
 			.map(|f| f.media.clone())
-			.collect()
+			.collect();
+		(ids, near_capped)
 	}
 
 	/// `POST /members` — one scored set per requested filter, **in request
@@ -250,15 +258,18 @@ impl DB {
 	/// `/resolve` is, and never a model call.
 	///
 	/// Each set is `[(media id, score)]`, strongest first, ties by id so
-	/// the same corpus answers the same order on any box.
+	/// the same corpus answers the same order on any box. The `bool`
+	/// beside the sets is the batch's `near` honesty, exactly
+	/// [`Self::resolve`]'s: `true` when [`crate::near::near_scan_cap`] cut
+	/// a walk short.
 	pub fn members(
 		&self,
 		user: &str,
 		filters: &[Filter],
 		vecs: &Vectors,
-	) -> Vec<Vec<(String, f32)>> {
-		let near = self.near_sets(filters, false, vecs);
-		filters
+	) -> (Vec<Vec<(String, f32)>>, bool) {
+		let (near, near_capped) = self.near_sets(filters, false, vecs);
+		let sets = filters
 			.iter()
 			.enumerate()
 			.map(|(i, f)| {
@@ -275,7 +286,8 @@ impl DB {
 				out.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
 				out
 			})
-			.collect()
+			.collect();
+		(sets, near_capped)
 	}
 
 	/// A request's `near` clauses, all answered in **one pass over the
@@ -286,13 +298,15 @@ impl DB {
 	///
 	/// Indexed by filter; `None` wherever the filter carries no `near`.
 	/// Every clause keeps its own `threshold` and `loose` — the batch only
-	/// shares the decode and the cosine.
+	/// shares the decode and the cosine. The `bool` beside the sets is the
+	/// batch's own honesty ([`DB::near_scored_many`]'s "the cap cut a walk
+	/// short"), threaded out to the doors' `near_capped`.
 	fn near_sets(
 		&self,
 		filters: &[Filter],
 		loose: bool,
 		vecs: &Vectors,
-	) -> Vec<Option<BTreeMap<B3, f32>>> {
+	) -> (Vec<Option<BTreeMap<B3, f32>>>, bool) {
 		let mut out: Vec<Option<BTreeMap<B3, f32>>> = filters.iter().map(|_| None).collect();
 		let at: Vec<(usize, &Near)> = filters
 			.iter()
@@ -300,16 +314,14 @@ impl DB {
 			.filter_map(|(i, f)| f.near.as_ref().map(|n| (i, n)))
 			.collect();
 		if at.is_empty() {
-			return out;
+			return (out, false);
 		}
 		let asks: Vec<&Near> = at.iter().map(|(_, n)| *n).collect();
-		for ((i, _), set) in at
-			.into_iter()
-			.zip(self.near_scored_many(&asks, loose, vecs))
-		{
+		let (sets, capped) = self.near_scored_many(&asks, loose, vecs);
+		for ((i, _), set) in at.into_iter().zip(sets) {
 			out[i] = Some(set);
 		}
-		out
+		(out, capped)
 	}
 
 	/// One clause, scored and floored: whatever it names is ANDed, and the
@@ -382,14 +394,15 @@ impl DB {
 	///
 	/// The caller intersects with its own membership; a record this
 	/// answers nothing for is simply unranked, and sorts after the ranked
-	/// ones by whatever the caller's tie-break is.
+	/// ones by whatever the caller's tie-break is. The `bool` beside the
+	/// order is `near`'s honesty again: `true` when the scan hit its cap.
 	pub fn closest(
 		&self,
 		user: &str,
 		filters: &[Filter],
 		vecs: &Vectors,
-	) -> Vec<(String, f32)> {
-		let near = self.near_sets(filters, true, vecs);
+	) -> (Vec<(String, f32)>, bool) {
+		let (near, near_capped) = self.near_sets(filters, true, vecs);
 		let sets: Vec<BTreeMap<B3, f32>> = filters
 			.iter()
 			.enumerate()
@@ -405,7 +418,7 @@ impl DB {
 			})
 			.collect();
 		out.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-		out
+		(out, near_capped)
 	}
 
 	/// `label/<name>`'s members with their scores: the rules that fired
@@ -928,11 +941,11 @@ mod tests {
 			..Default::default()
 		});
 		assert!(
-			db.resolve("anna", &ask, &nil()).is_empty(),
+			db.resolve("anna", &ask, &nil()).0.is_empty(),
 			"the gate doesn't hold it"
 		);
 		assert_eq!(
-			db.closest("anna", &ask, &nil()),
+			db.closest("anna", &ask, &nil()).0,
 			vec![("id_b".to_string(), 0.3)],
 			"and the order still ranks it"
 		);
@@ -948,7 +961,7 @@ mod tests {
 				..Default::default()
 			},
 		];
-		let ranked = db.closest("anna", &both, &nil());
+		let ranked = db.closest("anna", &both, &nil()).0;
 		assert_eq!(ranked.len(), 2, "aa answers one of two, bb the other");
 		assert_eq!(ranked[0].0, "id_a", "a whole clause outranks half a one");
 		assert_eq!(ranked[0].1, 1.0 / 2.0, "one clause of two, answered whole");
@@ -957,21 +970,26 @@ mod tests {
 
 	#[test]
 	fn nothing_asked_answers_nothing() {
-		assert_eq!(seeded().resolve("anna", &[], &nil()), Vec::<String>::new());
+		assert_eq!(
+			seeded().resolve("anna", &[], &nil()).0,
+			Vec::<String>::new()
+		);
 	}
 
 	#[test]
 	fn text_matches_the_look_and_the_told_word_never_the_name_or_a_label() {
 		let mut db = seeded();
 		db.tell("anna", &[b3("bb")], "our wedding cake", 7).unwrap();
-		let ids = db.resolve(
-			"anna",
-			&filter(Filter {
-				text: Some("wedding".into()),
-				..Default::default()
-			}),
-			&nil(),
-		);
+		let ids = db
+			.resolve(
+				"anna",
+				&filter(Filter {
+					text: Some("wedding".into()),
+					..Default::default()
+				}),
+				&nil(),
+			)
+			.0;
 		// "wedding" is in aa's caption and in bb's told text, not bb's
 		// caption ("A cake.") and not via the shared "wedding_" filename
 		assert_eq!(ids, vec!["id_a".to_string(), "id_b".to_string()]);
@@ -998,14 +1016,16 @@ mod tests {
 			note: "file it under home/taxes too".into(),
 		})
 		.unwrap();
-		let ids = db.resolve(
-			"anna",
-			&filter(Filter {
-				label: Some("home/taxes".into()),
-				..Default::default()
-			}),
-			&nil(),
-		);
+		let ids = db
+			.resolve(
+				"anna",
+				&filter(Filter {
+					label: Some("home/taxes".into()),
+					..Default::default()
+				}),
+				&nil(),
+			)
+			.0;
 		assert_eq!(ids, vec!["id_a".to_string(), "id_b".to_string()]);
 	}
 
@@ -1041,7 +1061,8 @@ mod tests {
 					..Default::default()
 				}),
 				&nil()
-			),
+			)
+			.0,
 			vec!["id_b".to_string()]
 		);
 	}
@@ -1111,7 +1132,8 @@ mod tests {
 					..Default::default()
 				}),
 				&nil()
-			),
+			)
+			.0,
 			vec!["id_b".to_string()],
 			"a name told is a name the house can look up"
 		);
@@ -1140,7 +1162,8 @@ mod tests {
 					..Default::default()
 				}),
 				&nil()
-			),
+			)
+			.0,
 			vec!["id_a".to_string(), "id_b".to_string()],
 			"the rendered facet and the told word, one answer"
 		);
@@ -1158,14 +1181,16 @@ mod tests {
 		let json = serde_json::to_string(&db).unwrap();
 		let loaded: DB = serde_json::from_str(&json).unwrap();
 		assert_eq!(
-			loaded.resolve(
-				"anna",
-				&filter(Filter {
-					person: Some("Rosa".into()),
-					..Default::default()
-				}),
-				&nil()
-			),
+			loaded
+				.resolve(
+					"anna",
+					&filter(Filter {
+						person: Some("Rosa".into()),
+						..Default::default()
+					}),
+					&nil()
+				)
+				.0,
 			vec!["id_b".to_string()]
 		);
 	}
@@ -1215,7 +1240,8 @@ mod tests {
 					..Default::default()
 				}),
 				&nil()
-			),
+			)
+			.0,
 			Vec::<String>::new(),
 			"honestly empty — nothing names her yet"
 		);
@@ -1226,20 +1252,22 @@ mod tests {
 		let mut db = seeded();
 		db.set_labels(rendered("wedding", [&b3("aa"), &b3("bb")], 1.0));
 		db.tell("anna", &[b3("aa")], "rosa's toast", 7).unwrap();
-		let ids = db.resolve(
-			"anna",
-			&[
-				Filter {
-					label: Some("wedding".into()),
-					..Default::default()
-				},
-				Filter {
-					text: Some("rosa".into()),
-					..Default::default()
-				},
-			],
-			&nil(),
-		);
+		let ids = db
+			.resolve(
+				"anna",
+				&[
+					Filter {
+						label: Some("wedding".into()),
+						..Default::default()
+					},
+					Filter {
+						text: Some("rosa".into()),
+						..Default::default()
+					},
+				],
+				&nil(),
+			)
+			.0;
 		assert_eq!(ids, vec!["id_a".to_string()], "only aa answers both");
 	}
 
@@ -1339,7 +1367,8 @@ mod tests {
 					..Default::default()
 				}),
 				&nil()
-			),
+			)
+			.0,
 			vec!["id_2".to_string()],
 			"the rule's own label resolves, with no model and no pass"
 		);
@@ -1352,7 +1381,8 @@ mod tests {
 					..Default::default()
 				}),
 				&nil()
-			),
+			)
+			.0,
 			vec!["id_bob".to_string()]
 		);
 
@@ -1419,7 +1449,8 @@ mod tests {
 					..Default::default()
 				}),
 				&nil()
-			),
+			)
+			.0,
 			vec!["id_a".to_string(), "id_b".to_string()],
 			"one set, one name"
 		);
@@ -1447,6 +1478,7 @@ mod tests {
 				}),
 				&nil(),
 			)
+			.0
 		};
 		assert_eq!(ask(None), Vec::<String>::new(), "the default is today");
 		assert_eq!(ask(Some(0.6)), Vec::<String>::new(), "likely, still no");
@@ -1474,7 +1506,8 @@ mod tests {
 					..Default::default()
 				}],
 				&nil()
-			),
+			)
+			.0,
 			vec![vec![("id_a".to_string(), 0.4)]],
 		);
 	}
@@ -1505,7 +1538,8 @@ mod tests {
 					..Default::default()
 				}],
 				&nil()
-			),
+			)
+			.0,
 			vec![vec![("id_b".to_string(), 1.0)]],
 		);
 	}
@@ -1534,24 +1568,26 @@ mod tests {
 		)
 		.unwrap();
 
-		let sets = db.members(
-			"anna",
-			&[
-				Filter {
-					label: Some("wedding".into()),
-					..Default::default()
-				},
-				Filter {
-					person: Some("Rosa".into()),
-					..Default::default()
-				},
-				Filter {
-					label: Some("nothing anyone said".into()),
-					..Default::default()
-				},
-			],
-			&nil(),
-		);
+		let sets = db
+			.members(
+				"anna",
+				&[
+					Filter {
+						label: Some("wedding".into()),
+						..Default::default()
+					},
+					Filter {
+						person: Some("Rosa".into()),
+						..Default::default()
+					},
+					Filter {
+						label: Some("nothing anyone said".into()),
+						..Default::default()
+					},
+				],
+				&nil(),
+			)
+			.0;
 		assert_eq!(sets, vec![
 			vec![("id_a".to_string(), 0.9), ("id_b".to_string(), 0.9)],
 			vec![("id_a".to_string(), 1.0)],
@@ -1567,13 +1603,14 @@ mod tests {
 					..Default::default()
 				}],
 				&nil()
-			),
+			)
+			.0,
 			vec![Vec::<(String, f32)>::new()],
 			"bob owns none of anna's wedding photos"
 		);
 		// Nothing asked, nothing answered
 		assert_eq!(
-			db.members("anna", &[], &nil()),
+			db.members("anna", &[], &nil()).0,
 			Vec::<Vec<(String, f32)>>::new()
 		);
 	}
@@ -1595,7 +1632,8 @@ mod tests {
 					..Default::default()
 				}],
 				&nil()
-			),
+			)
+			.0,
 			vec![vec![("id_a".to_string(), 0.7)]],
 		);
 	}
@@ -1660,6 +1698,7 @@ mod tests {
 				}),
 				&nil(),
 			)
+			.0
 		};
 		assert_eq!(
 			ask("system"),
@@ -1681,20 +1720,22 @@ mod tests {
 			"keep is everything the box shelved nowhere else — judged or not"
 		);
 		// The scores are the places' own confidences
-		let scored = db.members(
-			"anna",
-			&[
-				Filter {
-					shelf: Some("system".into()),
-					..Default::default()
-				},
-				Filter {
-					shelf: Some("tuck".into()),
-					..Default::default()
-				},
-			],
-			&nil(),
-		);
+		let scored = db
+			.members(
+				"anna",
+				&[
+					Filter {
+						shelf: Some("system".into()),
+						..Default::default()
+					},
+					Filter {
+						shelf: Some("tuck".into()),
+						..Default::default()
+					},
+				],
+				&nil(),
+			)
+			.0;
 		assert!(scored[0].iter().all(|(_, s)| *s == 0.9), "{scored:?}");
 		assert!(scored[1].iter().all(|(_, s)| *s == 0.7), "{scored:?}");
 		// A word nobody knows is nothing asked, never everything
@@ -1706,7 +1747,8 @@ mod tests {
 					..Default::default()
 				}),
 				&nil()
-			),
+			)
+			.0,
 			Vec::<String>::new()
 		);
 	}
@@ -1738,6 +1780,7 @@ mod tests {
 				}),
 				&nil()
 			)
+			.0
 			.len(),
 			4,
 		);
@@ -1757,7 +1800,8 @@ mod tests {
 					..Default::default()
 				}),
 				&nil()
-			),
+			)
+			.0,
 			vec!["id_a".to_string(), "id_b".to_string()],
 			"anna's two, and no judgment anywhere"
 		);
@@ -1787,6 +1831,7 @@ mod tests {
 				}),
 				&nil(),
 			)
+			.0
 		};
 		assert_eq!(ask("tuck", None), Vec::<String>::new(), "a half-sure tuck");
 		assert_eq!(ask("keep", None).len(), 2, "…so it is still kept");
@@ -1822,6 +1867,7 @@ mod tests {
 				}),
 				&nil(),
 			)
+			.0
 		};
 		assert!(
 			ask("keep").contains(&"id_tu0".to_string()),
@@ -2030,6 +2076,7 @@ mod tests {
 				}),
 				&nil(),
 			)
+			.0
 		};
 		assert_eq!(ask("anna"), ["id_anna".to_string()], "her own wears it");
 		assert_eq!(ask("bob"), Vec::<String>::new(), "his never did");
@@ -2249,7 +2296,7 @@ mod tests {
 		};
 
 		// `/members`: one set per filter, in request order
-		let sets = db.members("anna", &filters, &vecs);
+		let sets = db.members("anna", &filters, &vecs).0;
 		assert_eq!(sets.len(), filters.len());
 		for (nth, f) in filters.iter().enumerate() {
 			let want = media(clause(f.near.as_ref().unwrap(), false), true);
@@ -2266,7 +2313,7 @@ mod tests {
 			});
 		}
 		assert_eq!(
-			db.resolve("anna", &filters, &vecs),
+			db.resolve("anna", &filters, &vecs).0,
 			media(acc.unwrap_or_default(), false)
 				.into_iter()
 				.map(|(id, _)| id)
@@ -2280,7 +2327,7 @@ mod tests {
 			.map(|f| clause(f.near.as_ref().unwrap(), true))
 			.collect();
 		assert_eq!(
-			db.closest("anna", &filters, &vecs),
+			db.closest("anna", &filters, &vecs).0,
 			media(rank_scores(&loose), true)
 		);
 	}

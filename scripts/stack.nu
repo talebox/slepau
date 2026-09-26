@@ -489,7 +489,6 @@ export def "stack up" [
 	--label: string = "stack" # what it calls itself in the log
 	--seed: string # "user:pass" to register as the box's first (super) user
 	--services: string # comma-separated slepau to raise (default auth,chunk,kurji)
-	--extra-bins: list<string> = [] # also build these (e2e wants client_headless)
 	--weather # a tcima shim in front of the door, for suites that want it bad
 ]: nothing -> record {
 	load_env_dev

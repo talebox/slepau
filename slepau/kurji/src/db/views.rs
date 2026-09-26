@@ -4254,6 +4254,273 @@ mod tests {
 		assert_eq!(db.views_of("john").len(), 3);
 	}
 
+	/// A stored starter as an older mint left it: `starter: true`, the name
+	/// that mint carried, and a question of its own. Written straight to the
+	/// record the way the mint itself writes one — no door mints an old name.
+	fn stored_starter(
+		db: &mut DB,
+		owner: &str,
+		name: &str,
+		membership: Membership,
+		layout: Layout,
+	) -> View {
+		let view = View {
+			id: db.new_view_id(),
+			name: name.into(),
+			owner: owner.into(),
+			membership,
+			layout,
+			order: Order::default(),
+			clock: Clock::default(),
+			fence: Fence::default(),
+			edits: 0,
+			created: get_secs(),
+			starter: true,
+			root: false,
+		};
+		db.persist_view(&view)
+	}
+
+	/// The ruling, fresh: the views a box mints for a person are exactly
+	/// three — the room's own `library`, and the two worked examples, `added`
+	/// and `recent`. `timeline` is not among them: the `by-date` layout stays
+	/// a first-class capability, but the starter was only a worked example of
+	/// it, and the set is three.
+	#[test]
+	fn a_fresh_box_mints_the_library_added_and_recent() {
+		let mut db = test_db();
+		let views = db.views_of("john");
+		let names: Vec<&str> = views.iter().map(|v| v.name.as_str()).collect();
+		assert_eq!(
+			views.len(),
+			3,
+			"the library and two worked examples: {views:?}"
+		);
+		for expected in ["library", "added", "recent"] {
+			assert!(
+				names.contains(&expected),
+				"{expected} missing from {names:?}"
+			);
+		}
+		assert!(
+			!names.contains(&"timeline"),
+			"the set no longer mints the by-date starter: {names:?}"
+		);
+		assert_eq!(views.iter().filter(|v| v.starter).count(), 2);
+		assert_eq!(views.iter().filter(|v| v.root).count(), 1);
+	}
+
+	/// The migration is a **rename in place**. A stored starter still
+	/// carrying an old name — `added by hand`, `recent arrivals` — takes
+	/// today's name and today's question at boot, keeping its id, its layout,
+	/// its order, its clock and its fence. Delete-and-re-mint would never
+	/// reach an existing box ([`DB::ensure_starters`] mints nothing once a
+	/// person holds any view), and a re-mint would lose everything a person
+	/// did to the view.
+	#[test]
+	fn an_old_boxs_starters_are_renamed_in_place() {
+		let mut db = test_db();
+		// The mints a box from before the rolling window / the counted
+		// bridge can hold: `Arrival(Drop)` alone, and a frozen range.
+		let added = stored_starter(
+			&mut db,
+			"john",
+			"added by hand",
+			Membership {
+				all_of: vec![Filter::Arrival(Arrived::Drop)],
+				..Default::default()
+			},
+			Layout {
+				shape: Shape::Flat,
+				name: NameScheme::Given,
+			},
+		);
+		let recent = stored_starter(
+			&mut db,
+			"john",
+			"recent arrivals",
+			Membership {
+				all_of: vec![Filter::DateRange {
+					from: Some(1_000),
+					to: None,
+					within: None,
+					clock: None,
+				}],
+				..Default::default()
+			},
+			Layout {
+				shape: Shape::ByDate,
+				name: NameScheme::Datetime,
+			},
+		);
+		// A person's own touches on one of them.
+		let mut touched = db.get_view(added.id, "john").unwrap();
+		touched.order = Order::Closest;
+		touched.clock = Clock::Mtime;
+		touched.fence.in_ = vec![7u64.into()];
+		let touched = db.persist_view(&touched);
+
+		db.reconcile_starters();
+
+		let kept = db.get_view(added.id, "john").unwrap();
+		assert_eq!(kept.name, "added", "the old name is renamed, not left");
+		assert_eq!(kept.id, added.id, "in place — the id survives");
+		assert_eq!(kept.layout, touched.layout, "layout kept");
+		assert_eq!(kept.order, touched.order, "order kept");
+		assert_eq!(kept.clock, touched.clock, "clock kept");
+		assert_eq!(kept.fence, touched.fence, "fence kept");
+		assert_eq!(
+			kept.membership,
+			Membership {
+				any_of: vec![Filter::Arrival(Arrived::Drop), Filter::Counted(true)],
+				..Default::default()
+			},
+			"today's question, reconciled as the existing rule does"
+		);
+		assert!(kept.starter, "still a worked example");
+
+		let kept = db.get_view(recent.id, "john").unwrap();
+		assert_eq!(kept.name, "recent");
+		assert_eq!(kept.id, recent.id);
+		assert_eq!(kept.layout, recent.layout, "layout kept");
+		assert_eq!(
+			kept.membership,
+			Membership {
+				all_of: vec![Filter::DateRange {
+					from: None,
+					to: None,
+					within: Some(Window::D30),
+					clock: None,
+				}],
+				..Default::default()
+			},
+			"today's rolling window"
+		);
+
+		// The box held views, so nothing was minted beside them — only the
+		// library the ask owes, and the two renamed starters.
+		let views = db.views_of("john");
+		assert_eq!(views.len(), 3, "{views:?}");
+		assert!(
+			views
+				.iter()
+				.all(|v| v.name != "added by hand" && v.name != "recent arrivals"),
+			"no old name is left: {views:?}"
+		);
+
+		// A second pass finds nothing to do.
+		db.reconcile_starters();
+		db.reconcile_starters();
+		assert_eq!(db.views_of("john"), views, "idempotent");
+	}
+
+	/// A starter the set no longer mints is **unmarked, never deleted**:
+	/// `timeline` keeps its id, its name, its question and every touch a
+	/// person gave it, loses only `starter: true`, and becomes an ordinary
+	/// view — keepable, editable, deletable in one tap — that no later pass
+	/// touches again. A fresh box never meets it.
+	#[test]
+	fn a_retired_starter_survives_unmarked_and_untouched() {
+		let mut db = test_db();
+		let question = Membership {
+			all_of: vec![Filter::Kind(KindFacet::Image)],
+			..Default::default()
+		};
+		let timeline = stored_starter(
+			&mut db,
+			"john",
+			"timeline",
+			question.clone(),
+			Layout {
+				shape: Shape::ByDate,
+				name: NameScheme::Datetime,
+			},
+		);
+		let mut touched = db.get_view(timeline.id, "john").unwrap();
+		touched.order = Order::Closest;
+		touched.fence.out = vec![7u64.into()];
+		let touched = db.persist_view(&touched);
+
+		db.reconcile_starters();
+
+		let kept = db.get_view(timeline.id, "john").unwrap();
+		assert!(!kept.starter, "unmarked, not deleted");
+		assert_eq!(kept.id, timeline.id, "kept whole");
+		assert_eq!(kept.name, "timeline", "same name");
+		assert_eq!(kept.membership, question, "same contents — nobody rewrote it");
+		assert_eq!(kept.layout, touched.layout);
+		assert_eq!(kept.order, touched.order);
+		assert_eq!(kept.fence, touched.fence);
+		assert!(!kept.root);
+
+		// The ask mints only the library: the owner already held a view, so
+		// no starter comes back, retired or otherwise.
+		let views = db.views_of("john");
+		assert_eq!(
+			views.len(),
+			2,
+			"the unmarked view and the library: {views:?}"
+		);
+		assert_eq!(views.iter().filter(|v| v.starter).count(), 0);
+
+		// …and no later pass touches it again.
+		db.reconcile_starters();
+		db.reconcile_starters();
+		assert_eq!(db.views_of("john"), views, "idempotent");
+	}
+
+	/// The boot pass is idempotent and scoped: after it has renamed,
+	/// upgraded and unmarked, a second run — a restart, a racing caller —
+	/// finds nothing to write; and a person's own views are outside it
+	/// whether they share a starter's old name (`added by hand`), its new one
+	/// (`added`) or the retired one (`timeline`).
+	#[test]
+	fn the_starters_boot_pass_is_idempotent_and_minds_only_starters() {
+		let mut db = test_db();
+		stored_starter(
+			&mut db,
+			"john",
+			"added by hand",
+			Membership::default(),
+			Layout {
+				shape: Shape::Flat,
+				name: NameScheme::Given,
+			},
+		);
+		stored_starter(
+			&mut db,
+			"john",
+			"timeline",
+			Membership::default(),
+			Layout {
+				shape: Shape::ByDate,
+				name: NameScheme::Given,
+			},
+		);
+		let mine = db.create_view(
+			"john".into(),
+			"added by hand".into(),
+			Membership {
+				all_of: vec![Filter::Kind(KindFacet::Image)],
+				..Default::default()
+			},
+			Layout {
+				shape: Shape::Flat,
+				name: NameScheme::Given,
+			},
+			Order::default(),
+		);
+
+		db.reconcile_starters();
+		let settled = db.views_of("john");
+		db.reconcile_starters();
+		db.reconcile_starters();
+		assert_eq!(db.views_of("john"), settled, "nothing left to do");
+
+		let theirs = db.get_view(mine.id, "john").unwrap();
+		assert_eq!(theirs, mine, "a person's own view is never migrated");
+	}
+
 	/// The home view (`docs/kurji.md`, "Where views are born, and live"):
 	/// minted for every owner on their first ask, and exactly what its docs
 	/// say it is — the blank question, flat, given names, newest first, no

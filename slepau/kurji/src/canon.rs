@@ -81,7 +81,7 @@ fn tree_committed(
 fn wrong_root() -> (StatusCode, String) {
 	(
 		StatusCode::FORBIDDEN,
-		"That's not yours to change — hosts/ is machine-written. Organize in tree/.".into(),
+		"That's not yours to change — hosts/ is machine-written. Organize at the root: every other folder is yours.".into(),
 	)
 }
 

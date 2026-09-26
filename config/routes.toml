@@ -25,8 +25,14 @@
 #                  (stack.nu's `node_service_env`) are built from this marker
 #   root_redirect  `/` bounces here instead of proxying (samn, vreji)
 #   kurji          this host also routes kurji (its app embeds photos)
-#   optional       only present behind a cargo feature; kept off the front
-#                  door so a missing service can't 502 the box
+#   optional       a cargo feature gates the service out of the one binary.
+#                  One reader: `slepau/talebox/build.rs`'s `default_ports`,
+#                  which leaves it out of a bare box's DEFAULT_PORTS (the
+#                  sockets first boot points at). It does not filter the
+#                  front door — `[front].slepau` is that list, by hand — so
+#                  an optional service routed there (lanli, progra) answers
+#                  the honest 502 "not here" when its feature is off, and
+#                  every caller degrades to it (scripts/stack.nu).
 #   relay          lasna's wildcard proquint server (server flavor only)
 
 # The node binary's built-in front door (config/talebox/*.toml): the dist,

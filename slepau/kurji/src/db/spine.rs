@@ -244,6 +244,30 @@ pub(super) fn views_bytes<'a>(
 		.ok()
 }
 
+/// The key prefix a run's receipt lives under, one key per `(owner, run)`
+/// — `ingest_receipt\u{1f}<owner>\u{1f}<run>`. A receipt is the one end
+/// that must survive a crash, so it is written at once, on its own, never
+/// through the whole-map blob whose debounce a crash can outrun
+/// ([`plans::DB::note_run_receipt`]); [`load_run_states`] merges the keys
+/// back. The unit separator is never in an owner or a run id (an HTTP
+/// header's `to_str` rejects control characters), so the spelling is
+/// unambiguous.
+pub(super) const K_RUN_RECEIPT: &str = "ingest_receipt";
+
+/// The receipt key for one run ([`K_RUN_RECEIPT`]).
+pub(super) fn receipt_key(owner: &str, run: &str) -> String {
+	format!("{K_RUN_RECEIPT}\u{1f}{owner}\u{1f}{run}")
+}
+
+/// One run's receipt as its own config key carries it: the pair it belongs
+/// to, so a map that is stale or absent can still be rebuilt from it.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct StoredReceipt {
+	pub owner: String,
+	pub run: String,
+	pub receipt: plans::Receipt,
+}
+
 /// The runs' state, read the plain way: the key's absence (a box that never
 /// saw a run, or an old one) is an empty map, and a decode failure is
 /// logged and answered as empty — a lost plan falls back to counts ("so
@@ -252,24 +276,59 @@ pub(super) fn views_bytes<'a>(
 /// salvage is not needed here: an entry is a few optional facts, and there
 /// is no partial truth to rescue. An entry written before `seen`/`ended`/
 /// `receipt` existed decodes as the plan it was (`#[serde(default)]` on
-/// every new field).
-fn load_run_states(txn: &ReadTransaction) -> plans::RunStates {
+/// every new field), and the flat `{run: state}` an owner-blind build
+/// wrote reads as the unowned entries [`plans::RunStates`] documents.
+///
+pub(super) fn load_run_states(txn: &ReadTransaction) -> plans::RunStates {
 	let Ok(table) = txn.open_table(CONFIG) else {
-		return HashMap::new();
+		return plans::RunStates::default();
 	};
-	match table.get(K_INGEST_PLANS) {
-		Ok(Some(row)) => match serde_json::from_slice(row.value()) {
-			Ok(states) => states,
-			Err(e) => {
-				error!(
-					"Couldn't read the runs' state ({K_INGEST_PLANS}): {e}. Nothing was \
-					 lost — it's still on disk."
-				);
-				HashMap::new()
-			},
-		},
-		_ => HashMap::new(),
+	let mut states: plans::RunStates = match table.get(K_INGEST_PLANS) {
+		Ok(Some(row)) => serde_json::from_slice(row.value()).unwrap_or_else(|e| {
+			error!(
+				"Couldn't read the runs' state ({K_INGEST_PLANS}): {e}. Nothing was \
+				 lost — it's still on disk."
+			);
+			plans::RunStates::default()
+		}),
+		_ => plans::RunStates::default(),
+	};
+	// The receipts' own keys: written the moment one landed, so a crash
+	// between that write and the next whole-map write leaves the map stale
+	// and this key the only record of the run's end. Merged here — and an
+	// entry the stale map doesn't hold at all is *created* from the key, or
+	// the receipt would be durable and unreachable.
+	let prefix = format!("{K_RUN_RECEIPT}\u{1f}");
+	if let Ok(rows) = table.range::<&str>(prefix.as_str()..) {
+		for row in rows.flatten() {
+			let (key, value) = row;
+			let Some(_) = key.value().strip_prefix(prefix.as_str()) else {
+				break;
+			};
+			match serde_json::from_slice::<StoredReceipt>(value.value()) {
+				Ok(stored) => {
+					let entry = states.entry(&stored.owner, &stored.run);
+					if entry.at == 0 {
+						entry.at = stored.receipt.at;
+					}
+					entry.seen = entry.seen.max(stored.receipt.at);
+					if entry
+						.receipt
+						.as_ref()
+						.is_none_or(|kept| kept.at <= stored.receipt.at)
+					{
+						entry.receipt = Some(stored.receipt);
+					}
+				},
+				Err(e) => error!(
+					"Couldn't read a run's receipt ({}): {e}. Nothing was lost — \
+					 it's still on disk.",
+					key.value()
+				),
+			}
+		}
 	}
+	states
 }
 
 /// Where the spine lives: under kurji's data folder, beside the blobs.
@@ -650,7 +709,7 @@ impl Schema for KurjiSchema {
 		let (views, unread) = load_views(txn);
 		data.views = views.into_iter().collect();
 		data.unread_views = unread;
-		data.run_states = config_get_txn(txn, K_INGEST_PLANS).unwrap_or_default();
+		data.run_states = load_run_states(txn);
 
 		let records = txn.open_table(RECORDS).map_err(|e| err(&e))?;
 		for row in records.range::<u64>(..).map_err(|e| err(&e))? {
@@ -853,11 +912,14 @@ impl Schema for KurjiSchema {
 		}
 
 		// Same shape as the buffered path: the key stands only when there
-		// are entries, and its order is `DBData`'s (`BTreeMap`, so redb and
-		// serde walk it the same way). The wire name keeps the one the plan
-		// map landed under; the entries have outgrown it.
-		let states: BTreeMap<String, plans::RunState> =
-			config_get_txn(txn, K_INGEST_PLANS).unwrap_or_default();
+		// are entries, and its order is `DBData`'s (a `BTreeMap`, so redb and
+		// serde walk it the same way) — a keystream that drifts from the
+		// buffered path is silent dedup loss. The wire name keeps the one the
+		// plan map landed under; the entries have outgrown it. Read through
+		// [`load_run_states`], not the blob alone: a receipt whose own key
+		// landed after the last whole-map write rides the export too, or a
+		// sealed head would drop the one end the crash rule protects.
+		let states = load_run_states(txn);
 		if !states.is_empty() {
 			lit(out, ",\"run_plans\":")?;
 			val(out, &states)?;
@@ -2198,8 +2260,8 @@ mod test {
 		// A run's state: inside the two windows, so neither export path
 		// prunes it, and with both numbers and one absent — `skip_serializing_if`
 		// on both sides, like `arrival`'s pin above
-		db.note_run_call("ingest_fixture_01", Some(3), Some(30));
-		db.note_run_call("ingest_fixture_02", None, Some(4096));
+		db.note_run_call("anna", "ingest_fixture_01", Some(3), Some(30));
+		db.note_run_call("anna", "ingest_fixture_02", None, Some(4096));
 		adopt(&mut db, spine_at(dir));
 		for (owner, name) in [("anna", "trips"), ("john", "receipts")] {
 			db.create_view(

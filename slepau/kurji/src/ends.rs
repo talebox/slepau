@@ -1386,7 +1386,7 @@ pub async fn media_post(
 	// after the auth check, like every ingest door's
 	// (`crate::ingest::note_run`), and before any record exists, so a batch
 	// with nothing to land still leaves only an entry the prune forgets.
-	crate::ingest::note_run(&db, &headers);
+	crate::ingest::note_run(&db, &headers, &user_claims.user);
 
 	let path = std::path::Path::new(MEDIA_FOLDER.as_str());
 	if !path.exists() {

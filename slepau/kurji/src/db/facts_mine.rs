@@ -263,12 +263,14 @@ fn count_arriving(owned: &[LockedAtomic<Media>]) -> u64 {
 /// from its second half.
 ///
 /// The runs' own state (`states`) attaches at the very end, one look-up
-/// per listed row: the plan, the box's clock (`seen`), the receipt, and
+/// per listed row — `(owner, run)`, the asker's own entry and never
+/// another account's: the plan, the box's clock (`seen`), the receipt, and
 /// the verdict those plus the counts derive ([`plans::verdict`]).
 fn fold_runs(
 	owned: &[LockedAtomic<Media>],
 	now: u64,
 	states: &plans::RunStates,
+	owner: &str,
 ) -> Vec<RunRow> {
 	let mut runs: Vec<RunRow> = Vec::new();
 	// run id → its row in `runs`, the one owner of the id's string
@@ -342,7 +344,7 @@ fn fold_runs(
 	// landed yet is the normal shape, not a broken one.
 	let quiet = plans::quiet_secs();
 	for row in runs.iter_mut() {
-		let state = states.get(&row.run);
+		let state = states.get(owner, &row.run);
 		if let Some(state) = state {
 			row.plan_files = state.files;
 			row.plan_bytes = state.bytes;
@@ -506,7 +508,7 @@ impl DB {
 	pub fn runs_page(&self, owner: &str) -> RunsPage {
 		let now = get_secs();
 		RunsPage {
-			runs: fold_runs(&self.owned(owner), now, &self.run_states),
+			runs: fold_runs(&self.owned(owner), now, &self.run_states, owner),
 			now,
 		}
 	}
@@ -745,7 +747,7 @@ mod test {
 			.wlock()
 			.created = now - 10;
 		}
-		db.run_states.insert("run".into(), plans::RunState {
+		db.run_states.insert("anna", "run", plans::RunState {
 			files: Some(60),
 			bytes: Some(600),
 			at: now - 30,
@@ -826,14 +828,14 @@ mod test {
 		// Where a run was heard from its plan and clock attach, whole or half;
 		// nowhere else does a row grow one. `seen` sits inside the quiet
 		// window here, so both rows read live.
-		db.run_states.insert("run_span".into(), plans::RunState {
+		db.run_states.insert("anna", "run_span", plans::RunState {
 			files: Some(9),
 			bytes: Some(900),
 			at: now - 100,
 			seen: now - 50,
 			..Default::default()
 		});
-		db.run_states.insert("run_00".into(), plans::RunState {
+		db.run_states.insert("anna", "run_00", plans::RunState {
 			bytes: Some(4096),
 			at: now - 60,
 			seen: now - 60,
@@ -841,7 +843,7 @@ mod test {
 		});
 
 		let owned = db.owned("anna");
-		let runs = fold_runs(&owned, now, &db.run_states);
+		let runs = fold_runs(&owned, now, &db.run_states, "anna");
 
 		assert_eq!(
 			count_arriving(&owned),
@@ -894,7 +896,7 @@ mod test {
 		let mut edge = DB::default();
 		seed_at(&mut edge, 1, "run_in", now - RUN_WINDOW_SECS + 1, "in.bin");
 		seed_at(&mut edge, 2, "run_out", now - RUN_WINDOW_SECS, "out.bin");
-		let runs = fold_runs(&edge.owned("anna"), now, &edge.run_states);
+		let runs = fold_runs(&edge.owned("anna"), now, &edge.run_states, "anna");
 		assert_eq!(runs.len(), 1);
 		assert_eq!(runs[0].run, "run_in");
 	}
@@ -913,7 +915,7 @@ mod test {
 			seed_at(&mut db, id, "ingest_run_a", now - 86, name);
 		}
 		db.run_states
-			.insert("ingest_run_a".into(), plans::RunState {
+			.insert("anna", "ingest_run_a", plans::RunState {
 				files: Some(1078),
 				bytes: Some(111_000_000),
 				at: now - 86,
@@ -927,7 +929,7 @@ mod test {
 				}),
 				..Default::default()
 			});
-		let runs = fold_runs(&db.owned("anna"), now, &db.run_states);
+		let runs = fold_runs(&db.owned("anna"), now, &db.run_states, "anna");
 		assert_eq!(
 			count_arriving(&db.owned("anna")),
 			702,
@@ -959,23 +961,24 @@ mod test {
 		seed_at(&mut db, 1, "run_live", now - 20, "a.bin");
 		seed_at(&mut db, 2, "run_sent", now - 20, "b.bin");
 		seed_at(&mut db, 3, "run_stopped", now - 20, "c.bin");
-		db.run_states.insert("run_live".into(), plans::RunState {
+		db.run_states.insert("anna", "run_live", plans::RunState {
 			at: now - 20,
 			seen: now - 4,
 			..Default::default()
 		});
-		db.run_states.insert("run_sent".into(), plans::RunState {
+		db.run_states.insert("anna", "run_sent", plans::RunState {
 			files: Some(1),
 			bytes: Some(8),
 			at: now - 20,
 			seen: now - 4,
 			..Default::default()
 		});
-		db.run_states.insert("run_stopped".into(), plans::RunState {
-			at: now - 20,
-			seen: now - plans::DEFAULT_RUN_QUIET_SECS - 1,
-			..Default::default()
-		});
+		db.run_states
+			.insert("anna", "run_stopped", plans::RunState {
+				at: now - 20,
+				seen: now - plans::DEFAULT_RUN_QUIET_SECS - 1,
+				..Default::default()
+			});
 
 		let page = db.runs_page("anna");
 		assert!(page.now.abs_diff(now) <= 1, "a clock, not a made-up number");
@@ -1118,7 +1121,7 @@ mod test {
 		let count_took = asked.elapsed();
 
 		let asked = Instant::now();
-		let runs = fold_runs(&owned, now, &db.run_states);
+		let runs = fold_runs(&owned, now, &db.run_states, "anna");
 		let fold_took = asked.elapsed();
 		println!(
 			"count: {count_took:?} ({counted}), fold: {fold_took:?} ({} run(s))",

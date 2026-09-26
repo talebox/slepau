@@ -137,15 +137,15 @@ fn read_nudge(value: &str) -> Result<Nudge, String> {
 	let named: Nudge = serde_json::from_str(value)
 		.map_err(|_| "A nudge names a path, a b3, or nothing at all.".to_string())?;
 	// The reasons never quote what came in: they land in this box's log.
-	if let Some(path) = &named.path {
-		if path.len() > MAX_NUDGE_PATH {
-			return Err("That path is too long to nudge.".into());
-		}
+	if let Some(path) = &named.path
+		&& path.len() > MAX_NUDGE_PATH
+	{
+		return Err("That path is too long to nudge.".into());
 	}
-	if let Some(b3) = &named.b3 {
-		if !is_b3(b3) {
-			return Err("That's not a content hash.".into());
-		}
+	if let Some(b3) = &named.b3
+		&& !is_b3(b3)
+	{
+		return Err("That's not a content hash.".into());
 	}
 	Ok(named)
 }

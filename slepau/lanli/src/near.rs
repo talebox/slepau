@@ -677,7 +677,7 @@ impl DB {
 				close
 			};
 			if (literal || close >= cut) && score > 0.0 {
-				out.insert(b3.clone(), score);
+				out.insert(*b3, score);
 			}
 		}
 		// A name that carries every asked word is a member whatever its
@@ -692,7 +692,7 @@ impl DB {
 				if !asked.iter().all(|t| search::hits(&f.name, t)) || out.contains_key(b3) {
 					continue;
 				}
-				out.insert(b3.clone(), LITERAL_FLOOR);
+				out.insert(*b3, LITERAL_FLOOR);
 			}
 		}
 		out
@@ -795,7 +795,7 @@ impl DB {
 					close
 				};
 				if (literal || close >= cuts[i]) && score > 0.0 {
-					out[i].insert(b3.clone(), score);
+					out[i].insert(*b3, score);
 				}
 			}
 		}
@@ -816,7 +816,7 @@ impl DB {
 					{
 						continue;
 					}
-					out[i].insert(b3.clone(), LITERAL_FLOOR);
+					out[i].insert(*b3, LITERAL_FLOOR);
 				}
 			}
 		}
@@ -979,7 +979,7 @@ impl DB {
 					heard: &f.heard,
 					leased: &lease,
 				};
-				(b3.clone(), record_text(&e))
+				(*b3, record_text(&e))
 			})
 			.collect()
 	}
@@ -1108,7 +1108,7 @@ impl DB {
 			// go here, at the end of its own turn, instead of being held
 			// to the end of the corpus with every other record's
 			if have.is_none_or(|v| v.stamps.get(b3) != Some(&mark) || v.wants(b3, reach)) {
-				out.push((b3.clone(), text, mark));
+				out.push((*b3, text, mark));
 			}
 		}
 		out
@@ -2060,7 +2060,7 @@ mod tests {
 		db.replace_facts(facts);
 		let held: BTreeMap<B3, Vec<f32>> = db
 			.facts_iter()
-			.map(|(b3, _)| b3.clone())
+			.map(|(b3, _)| *b3)
 			.zip(rows.iter().map(|r| point(&r.e)))
 			.collect();
 		(db, Vectors::held(held))
@@ -2201,12 +2201,8 @@ mod tests {
 			"nothing embedded yet"
 		);
 		let mut db = db;
-		let (b3, text) = recipes
-			.iter()
-			.next()
-			.map(|(a, b)| (a.clone(), b.clone()))
-			.unwrap();
-		db.add_vector(SIDECAR, 256, b3.clone(), 0, Some(stamp(&text)))
+		let (b3, text) = recipes.iter().next().map(|(a, b)| (*a, b.clone())).unwrap();
+		db.add_vector(SIDECAR, 256, b3, 0, Some(stamp(&text)))
 			.unwrap();
 		let recipes = db.recipes(|_| None);
 		assert_eq!(
@@ -2239,7 +2235,7 @@ mod tests {
 				.vec_index(SIDECAR)
 				.map(|v| v.offsets.len() as u64 * 512)
 				.unwrap_or(0);
-			db.add_vector(SIDECAR, 256, b3.clone(), offset, Some(stamp(text)))
+			db.add_vector(SIDECAR, 256, *b3, offset, Some(stamp(text)))
 				.unwrap();
 		}
 		let whole = recipes.len() as u64 * 512;
@@ -2368,7 +2364,7 @@ mod tests {
 
 	fn walk_of(files: &[&B3]) -> BTreeMap<String, crate::db::DirInfo> {
 		let leaf = crate::db::DirInfo {
-			files: files.iter().map(|b3| (*b3).clone()).collect(),
+			files: files.iter().map(|b3| *(*b3)).collect(),
 			total_files: files.len() as u64,
 			..Default::default()
 		};
@@ -2384,7 +2380,7 @@ mod tests {
 	fn said(id: &str, when: u64, b3s: &[&B3], group: Option<&str>, text: &str) -> Told {
 		Told {
 			id: id.into(),
-			b3s: b3s.iter().map(|b3| (*b3).clone()).collect(),
+			b3s: b3s.iter().map(|b3| *(*b3)).collect(),
 			group: group.map(str::to_string),
 			text: text.into(),
 			by: "anna".into(),
@@ -2403,7 +2399,7 @@ mod tests {
 		let (a, b) = (b3("1a"), b3("2b"));
 		let mut db = DB::default();
 		let mut facts = BTreeMap::new();
-		facts.insert(a.clone(), Facts {
+		facts.insert(a, Facts {
 			kind: "image".into(),
 			name: "IMG_20240704_lake.jpg".into(),
 			media: "id_lake".into(),
@@ -2413,7 +2409,7 @@ mod tests {
 			labels: ["camera".to_string()].into(),
 			..Default::default()
 		});
-		facts.insert(b.clone(), Facts {
+		facts.insert(b, Facts {
 			kind: "text".into(),
 			name: "quarterly_report_2024.txt".into(),
 			media: "id_report".into(),
@@ -2430,10 +2426,10 @@ mod tests {
 		db.replace_facts(facts);
 
 		db.set_labels_events(
-			[("finances".to_string(), [(b.clone(), 0.91f32)].into())].into(),
-			[("summer 1999".to_string(), [(a.clone(), 0.77f32)].into())].into(),
+			[("finances".to_string(), [(b, 0.91f32)].into())].into(),
+			[("summer 1999".to_string(), [(a, 0.77f32)].into())].into(),
 		);
-		db.remember_lease(b.clone(), crate::db::Lease {
+		db.remember_lease(b, crate::db::Lease {
 			max: CAP,
 			head: ACME.into(),
 			..Default::default()
@@ -2513,7 +2509,7 @@ mod tests {
 		// Embed the lot, the way the pass does, and nothing is stale
 		const ROW: u64 = 512;
 		for (i, (b3, _, mark)) in staged.iter().enumerate() {
-			db.add_vector(SIDECAR, 256, b3.clone(), i as u64 * ROW, Some(*mark))
+			db.add_vector(SIDECAR, 256, *b3, i as u64 * ROW, Some(*mark))
 				.unwrap();
 		}
 		let whole = staged.len() as u64 * ROW;
@@ -2533,7 +2529,7 @@ mod tests {
 		let old: Vec<(B3, String, u64)> = db
 			.unvectored(SIDECAR, &recipes, whole)
 			.into_iter()
-			.map(|(b3, text, mark)| (b3.clone(), text.to_string(), mark))
+			.map(|(b3, text, mark)| (*b3, text.to_string(), mark))
 			.collect();
 		let staged = db.stale_recipes(SIDECAR, whole, |b3| head_ref(&db, b3));
 		assert_eq!(staged, old);
@@ -2546,7 +2542,7 @@ mod tests {
 		let old: Vec<(B3, String, u64)> = db
 			.unvectored(SIDECAR, &recipes, ROW - 1)
 			.into_iter()
-			.map(|(b3, text, mark)| (b3.clone(), text.to_string(), mark))
+			.map(|(b3, text, mark)| (*b3, text.to_string(), mark))
 			.collect();
 		assert_eq!(short, old);
 		assert_eq!(short.len(), 2, "neither row's floats are there any more");
@@ -2560,7 +2556,7 @@ mod tests {
 		let (db, vecs) = boxed();
 		let (b3, media) = db
 			.facts_iter()
-			.map(|(b3, f)| (b3.clone(), f.media.clone()))
+			.map(|(b3, f)| (*b3, f.media.clone()))
 			.nth(3)
 			.unwrap();
 		assert_eq!(db.by_media(&media), Some(&b3), "the id is indexed");
@@ -2623,7 +2619,7 @@ mod tests {
 				close
 			};
 			if (literal || close >= cut) && score > 0.0 {
-				out.insert(b3.clone(), score);
+				out.insert(*b3, score);
 			}
 		}
 		out
@@ -2638,12 +2634,10 @@ mod tests {
 	fn the_offsets_walk_answers_what_the_facts_walk_answered() {
 		let (mut db, vecs) = boxed();
 		// One record the sweep has reached and the embedder hasn't
-		let mut facts: BTreeMap<B3, Facts> = db
-			.facts_iter()
-			.map(|(b3, f)| (b3.clone(), f.clone()))
-			.collect();
+		let mut facts: BTreeMap<B3, Facts> =
+			db.facts_iter().map(|(b3, f)| (*b3, f.clone())).collect();
 		let unswept = b3("fe");
-		facts.insert(unswept.clone(), Facts {
+		facts.insert(unswept, Facts {
 			kind: "document".into(),
 			name: "invoice_unswept_0001.pdf".into(),
 			media: "id_unswept".into(),
@@ -2654,7 +2648,7 @@ mod tests {
 		let me = db
 			.facts_iter()
 			.find(|(_, f)| f.name == "invoice_acme_0342.pdf")
-			.map(|(b3, _)| b3.clone())
+			.map(|(b3, _)| *b3)
 			.unwrap();
 
 		for (what, near, loose) in [

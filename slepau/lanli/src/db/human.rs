@@ -56,7 +56,7 @@ impl DB {
 		let mut index: BTreeMap<B3, BTreeSet<String>> = BTreeMap::new();
 		for (id, told) in &self.told {
 			for b3 in &told.b3s {
-				index.entry(b3.clone()).or_default().insert(id.clone());
+				index.entry(*b3).or_default().insert(id.clone());
 			}
 			let members = told
 				.group
@@ -65,7 +65,7 @@ impl DB {
 				.map(|g| g.members.as_slice())
 				.unwrap_or_default();
 			for b3 in members {
-				index.entry(b3.clone()).or_default().insert(id.clone());
+				index.entry(*b3).or_default().insert(id.clone());
 			}
 		}
 		self.told_index = ToldIndex(index);

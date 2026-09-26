@@ -927,29 +927,29 @@ mod tests {
 			..Default::default()
 		};
 		let mut new = BTreeMap::new();
-		new.insert(a.clone(), fact("receipt.jpg", "id_a", "anna"));
-		new.insert(b.clone(), fact("receipt2.jpg", "id_b", "anna"));
+		new.insert(a, fact("receipt.jpg", "id_a", "anna"));
+		new.insert(b, fact("receipt2.jpg", "id_b", "anna"));
 		let mut camera = fact("dscn001.jpg", "id_c", "anna");
 		camera.labels = ["camera".to_string()].into(); // the rule that fired
-		new.insert(c.clone(), camera);
-		new.insert(d.clone(), fact("bobs.jpg", "id_d", "bob"));
+		new.insert(c, camera);
+		new.insert(d, fact("bobs.jpg", "id_d", "bob"));
 		db.replace_facts(new);
 		db.set_labels(
 			[
 				(
 					"finances/receipts".to_string(),
-					[(a.clone(), 0.72f32), (d.clone(), 0.9)].into(),
+					[(a, 0.72f32), (d, 0.9)].into(),
 				),
-				("certain".to_string(), [(a.clone(), 0.8f32)].into()),
-				("likely".to_string(), [(b.clone(), 0.6f32)].into()),
-				("dust".to_string(), [(b.clone(), 0.005f32)].into()),
+				("certain".to_string(), [(a, 0.8f32)].into()),
+				("likely".to_string(), [(b, 0.6f32)].into()),
+				("dust".to_string(), [(b, 0.005f32)].into()),
 			]
 			.into(),
 		);
-		db.set_events([("wedding".to_string(), [(a.clone(), 0.65f32)].into())].into());
+		db.set_events([("wedding".to_string(), [(a, 0.65f32)].into())].into());
 		db.correct(
 			"anna",
-			&[b.clone()],
+			&[b],
 			None,
 			"these are receipts too",
 			told::Said {
@@ -961,7 +961,7 @@ mod tests {
 		.unwrap();
 		db.correct(
 			"anna",
-			&[a.clone()],
+			&[a],
 			None,
 			"Rosa is in this one",
 			told::Said {

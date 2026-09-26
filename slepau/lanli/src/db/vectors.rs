@@ -405,7 +405,7 @@ impl DB {
 				index.dim
 			));
 		}
-		Arc::make_mut(&mut index.offsets).insert(b3.clone(), offset);
+		Arc::make_mut(&mut index.offsets).insert(b3, offset);
 		match stamp {
 			Some(mark) => index.stamps.insert(b3, mark),
 			None => index.stamps.remove(&b3),
@@ -434,7 +434,7 @@ impl DB {
 			.facts
 			.iter()
 			.filter(|(b3, f)| f.kind == "text" && have.is_none_or(|v| v.wants(b3, reach)))
-			.map(|(b3, _)| b3.clone())
+			.map(|(b3, _)| *b3)
 			.collect()
 	}
 

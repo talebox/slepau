@@ -43,10 +43,10 @@ impl DB {
 			.get(name)
 			.into_iter()
 			.flatten()
-			.map(|b3| (b3.clone(), 1.0))
+			.map(|b3| (*b3, 1.0))
 			.collect();
 		for (b3, score) in self.labels.get(name).into_iter().flatten() {
-			let slot = out.entry(b3.clone()).or_insert(*score);
+			let slot = out.entry(*b3).or_insert(*score);
 			*slot = slot.max(*score);
 		}
 		out
@@ -248,11 +248,7 @@ impl DB {
 		self.dup_index.clear();
 		for (name, members) in &self.clusters {
 			for b3 in members {
-				self
-					.dup_index
-					.entry(b3.clone())
-					.or_default()
-					.insert(name.clone());
+				self.dup_index.entry(*b3).or_default().insert(name.clone());
 			}
 		}
 	}
@@ -300,13 +296,13 @@ impl DB {
 					.rule_labels
 					.entry(label.clone())
 					.or_default()
-					.insert(b3.clone());
+					.insert(*b3);
 			}
 			if !facts.media.is_empty() {
 				self
 					.media_index
 					.entry(facts.media.clone())
-					.or_insert_with(|| b3.clone());
+					.or_insert_with(|| *b3);
 			}
 		}
 		// b3 → the cluster representative it folds under, if any. A member
@@ -349,7 +345,7 @@ impl DB {
 					}) {
 					continue;
 				}
-				self.index.entry(key).or_default().insert(b3.clone());
+				self.index.entry(key).or_default().insert(*b3);
 			}
 		}
 		// The index is the *default* question's answer: a scored facet
@@ -362,7 +358,7 @@ impl DB {
 				let above = members
 					.iter()
 					.filter(|(_, score)| **score >= crate::judge::LABEL_FLOOR)
-					.map(|(b3, _)| b3.clone());
+					.map(|(b3, _)| *b3);
 				let entry = self.index.entry(format!("{prefix}/{key}")).or_default();
 				entry.extend(above);
 				if entry.is_empty() {

@@ -822,7 +822,7 @@ mod tests {
 		db.persist_local();
 		assert_eq!(db.local_writes(), 1);
 		// …the lease answers…
-		db.remember_lease(content.clone(), Lease {
+		db.remember_lease(content, Lease {
 			max: 10,
 			head: "the head".into(),
 			..Default::default()
@@ -830,7 +830,7 @@ mod tests {
 		db.persist_local();
 		assert_eq!(db.local_writes(), 2);
 		// …and the vector offsets
-		db.add_vector("m", 4, content.clone(), 0, Some(7)).unwrap();
+		db.add_vector("m", 4, content, 0, Some(7)).unwrap();
 		db.persist_local();
 		assert_eq!(db.local_writes(), 3);
 		db.persist_local();
@@ -857,7 +857,7 @@ mod tests {
 
 		let content = b3("aa");
 		db.absorb_sweep(
-			BTreeMap::from([(content.clone(), Facts {
+			BTreeMap::from([(content, Facts {
 				kind: "text".into(),
 				name: "notes.txt".into(),
 				media: "id_a".into(),
@@ -866,18 +866,17 @@ mod tests {
 			})]),
 			BTreeMap::from([("hosts/laptop".to_string(), DirInfo::default())]),
 		);
-		db.tell("anna", &[content.clone()], "the lake", 7).unwrap();
+		db.tell("anna", &[content], "the lake", 7).unwrap();
 		db.remember(b3("kk"), Judgment {
 			output: serde_json::json!({ "caption": "a lake" }),
 			..Default::default()
 		});
-		db.remember_lease(content.clone(), Lease {
+		db.remember_lease(content, Lease {
 			max: 10,
 			head: "the head".into(),
 			..Default::default()
 		});
-		db.add_vector("m", 4, content.clone(), 512, Some(7))
-			.unwrap();
+		db.add_vector("m", 4, content, 512, Some(7)).unwrap();
 		db.judged_mut()
 			.insert("hosts/laptop".into(), Judged::default());
 		db.persist_local();

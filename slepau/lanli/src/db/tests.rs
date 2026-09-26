@@ -208,7 +208,7 @@ fn a_burst_of_twelve_is_one_row_on_the_timeline_and_all_twelve_still_answer() {
 	for i in 0..12 {
 		let b3 = b3(&format!("{i:02}"));
 		new.insert(
-			b3.clone(),
+			b3,
 			raster(
 				photo(&format!("IMG_{i:04}.jpg"), &format!("id_{i}"), "anna"),
 				0,
@@ -247,8 +247,8 @@ fn a_fold_never_takes_a_photo_off_its_own_owners_timeline() {
 	let mut db = DB::default();
 	let mut new = BTreeMap::new();
 	let (hers, his) = (b3("aa"), b3("bb"));
-	new.insert(hers.clone(), photo("IMG_1234.jpg", "id_a", "anna"));
-	new.insert(his.clone(), photo("IMG_1234.jpg", "id_b", "bob"));
+	new.insert(hers, photo("IMG_1234.jpg", "id_a", "anna"));
+	new.insert(his, photo("IMG_1234.jpg", "id_b", "bob"));
 	db.replace_facts(new);
 	assert!(db.set_clusters(vec![[hers, his].into()]));
 
@@ -271,10 +271,10 @@ fn a_fold_never_empties_one_month_to_fill_another() {
 	let mut db = DB::default();
 	let mut new = BTreeMap::new();
 	let (july, august) = (b3("aa"), b3("bb"));
-	new.insert(july.clone(), photo("IMG_1234.jpg", "id_a", "anna"));
+	new.insert(july, photo("IMG_1234.jpg", "id_a", "anna"));
 	let mut later = photo("IMG_1234.jpg", "id_b", "anna");
 	later.date = JULY4 + 40 * 24 * 3600;
-	new.insert(august.clone(), later);
+	new.insert(august, later);
 	db.replace_facts(new);
 	assert!(db.set_clusters(vec![[july, august].into()]));
 
@@ -295,8 +295,8 @@ fn an_undated_representative_never_takes_its_cluster_off_the_timeline() {
 	let (rep, dated) = (b3("aa"), b3("bb"));
 	let mut undated = photo("IMG_1234.jpg", "id_a", "anna");
 	undated.source = DateSource::Mtime;
-	new.insert(rep.clone(), undated);
-	new.insert(dated.clone(), photo("IMG_1234.jpg", "id_b", "anna"));
+	new.insert(rep, undated);
+	new.insert(dated, photo("IMG_1234.jpg", "id_b", "anna"));
 	db.replace_facts(new);
 	assert!(db.set_clusters(vec![[rep, dated].into()]));
 
@@ -328,10 +328,10 @@ fn a_near_dup_borrows_its_representatives_look_and_never_queues_for_its_own() {
 	let mut db = DB::default();
 	let mut new = BTreeMap::new();
 	let (rep, other) = (b3("aa"), b3("bb"));
-	new.insert(rep.clone(), raster(photo("a.jpg", "id_a", "anna"), 0));
-	new.insert(other.clone(), raster(photo("b.jpg", "id_b", "anna"), 0b111));
+	new.insert(rep, raster(photo("a.jpg", "id_a", "anna"), 0));
+	new.insert(other, raster(photo("b.jpg", "id_b", "anna"), 0b111));
 	db.replace_facts(new);
-	let cluster: BTreeSet<B3> = [rep.clone(), other.clone()].into();
+	let cluster: BTreeSet<B3> = [rep, other].into();
 	db.set_clusters(vec![cluster]);
 
 	// Nobody has a look yet: both still queue
@@ -410,12 +410,12 @@ fn a_housemates_caption_never_surfaces_on_a_photo_they_cant_see() {
 	let mut db = DB::default();
 	let (rep, shared) = (b3("aa"), b3("bb"));
 	let mut new = BTreeMap::new();
-	new.insert(rep.clone(), raster(photo("a.jpg", "id_a", "anna"), 0));
+	new.insert(rep, raster(photo("a.jpg", "id_a", "anna"), 0));
 	let mut both = photo("b.jpg", "id_b", "anna");
 	both.owners.insert("bob".into());
-	new.insert(shared.clone(), raster(both, 0b1111));
+	new.insert(shared, raster(both, 0b1111));
 	db.replace_facts(new);
-	assert!(db.set_clusters(vec![[rep.clone(), shared.clone()].into()]));
+	assert!(db.set_clusters(vec![[rep, shared].into()]));
 	looked_at(&mut db, &rep, "a lake");
 
 	assert!(
@@ -432,10 +432,10 @@ fn a_housemates_caption_never_surfaces_on_a_photo_they_cant_see() {
 	let mut new = BTreeMap::new();
 	let mut both = photo("a.jpg", "id_a", "anna");
 	both.owners.insert("bob".into());
-	new.insert(rep.clone(), raster(both, 0));
-	new.insert(hers.clone(), raster(photo("b.jpg", "id_b", "anna"), 0b1111));
+	new.insert(rep, raster(both, 0));
+	new.insert(hers, raster(photo("b.jpg", "id_b", "anna"), 0b1111));
 	db.replace_facts(new);
-	assert!(db.set_clusters(vec![[rep.clone(), hers.clone()].into()]));
+	assert!(db.set_clusters(vec![[rep, hers].into()]));
 	looked_at(&mut db, &rep, "a lake");
 
 	assert_eq!(
@@ -459,11 +459,11 @@ fn a_chained_cut_lends_no_further_than_its_own_budget() {
 	let (a, b, c) = (b3("11"), b3("22"), b3("33"));
 	let mut new = BTreeMap::new();
 	// 0, ten bits, twenty bits: A~B = B~C = 10, A~C = 20
-	new.insert(a.clone(), raster(photo("a.jpg", "id_a", "anna"), 0));
-	new.insert(b.clone(), raster(photo("b.jpg", "id_b", "anna"), 0x3ff));
-	new.insert(c.clone(), raster(photo("c.jpg", "id_c", "anna"), 0xfffff));
+	new.insert(a, raster(photo("a.jpg", "id_a", "anna"), 0));
+	new.insert(b, raster(photo("b.jpg", "id_b", "anna"), 0x3ff));
+	new.insert(c, raster(photo("c.jpg", "id_c", "anna"), 0xfffff));
 	db.replace_facts(new);
-	assert!(db.set_clusters(vec![[a.clone(), b.clone(), c.clone()].into()]));
+	assert!(db.set_clusters(vec![[a, b, c].into()]));
 	looked_at(&mut db, &a, "a wall");
 
 	// B is the representative's near-dup and borrows its caption…
@@ -491,17 +491,11 @@ fn the_nearest_lender_wins() {
 	let mut db = DB::default();
 	let (far, near, x) = (b3("11"), b3("22"), b3("33"));
 	let mut new = BTreeMap::new();
-	new.insert(far.clone(), raster(photo("aaa.jpg", "id_a", "anna"), 0x3ff));
-	new.insert(
-		near.clone(),
-		raster(photo("zzz.jpg", "id_b", "anna"), 0b111),
-	);
-	new.insert(x.clone(), raster(photo("x.jpg", "id_x", "anna"), 0));
+	new.insert(far, raster(photo("aaa.jpg", "id_a", "anna"), 0x3ff));
+	new.insert(near, raster(photo("zzz.jpg", "id_b", "anna"), 0b111));
+	new.insert(x, raster(photo("x.jpg", "id_x", "anna"), 0));
 	db.replace_facts(new);
-	assert!(db.set_clusters(vec![
-		[far.clone(), x.clone()].into(),
-		[near.clone(), x.clone()].into(),
-	]));
+	assert!(db.set_clusters(vec![[far, x].into(), [near, x].into(),]));
 	looked_at(&mut db, &far, "a far picture");
 	looked_at(&mut db, &near, "a near picture");
 
@@ -517,10 +511,10 @@ fn a_member_with_no_phash_borrows_nothing() {
 	let mut db = DB::default();
 	let (lender, x) = (b3("11"), b3("22"));
 	let mut new = BTreeMap::new();
-	new.insert(lender.clone(), raster(photo("a.jpg", "id_a", "anna"), 0));
-	new.insert(x.clone(), photo("b.jpg", "id_b", "anna"));
+	new.insert(lender, raster(photo("a.jpg", "id_a", "anna"), 0));
+	new.insert(x, photo("b.jpg", "id_b", "anna"));
 	db.replace_facts(new);
-	assert!(db.set_clusters(vec![[lender.clone(), x.clone()].into()]));
+	assert!(db.set_clusters(vec![[lender, x].into()]));
 	looked_at(&mut db, &lender, "a lake");
 	assert!(db.look_of("image", &x).is_none());
 	assert!(!db.borrows_a_look(&x));
@@ -529,10 +523,10 @@ fn a_member_with_no_phash_borrows_nothing() {
 	// The lender has none to measure the borrower against
 	let mut db = DB::default();
 	let mut new = BTreeMap::new();
-	new.insert(lender.clone(), photo("a.jpg", "id_a", "anna"));
-	new.insert(x.clone(), raster(photo("b.jpg", "id_b", "anna"), 0));
+	new.insert(lender, photo("a.jpg", "id_a", "anna"));
+	new.insert(x, raster(photo("b.jpg", "id_b", "anna"), 0));
 	db.replace_facts(new);
-	assert!(db.set_clusters(vec![[lender.clone(), x.clone()].into()]));
+	assert!(db.set_clusters(vec![[lender, x].into()]));
 	looked_at(&mut db, &lender, "a lake");
 	assert!(db.look_of("image", &x).is_none());
 	assert!(!db.borrows_a_look(&x));
@@ -551,16 +545,16 @@ fn a_dup_count_is_exactly_what_the_askers_own_listing_holds() {
 	let mut db = DB::default();
 	let mut new = BTreeMap::new();
 	let shared = b3("55");
-	let hers: Vec<B3> = ["11", "33"].iter().map(|s| b3(&s)).collect();
-	let his: Vec<B3> = ["22", "44"].iter().map(|s| b3(&s)).collect();
+	let hers: Vec<B3> = ["11", "33"].iter().map(|s| b3(s)).collect();
+	let his: Vec<B3> = ["22", "44"].iter().map(|s| b3(s)).collect();
 	let mut both = photo("shared.jpg", "id_s", "anna");
 	both.owners.insert("bob".into());
-	new.insert(shared.clone(), both);
+	new.insert(shared, both);
 	for (i, b3) in hers.iter().enumerate() {
-		new.insert(b3.clone(), photo("lake.jpg", &format!("id_h{i}"), "anna"));
+		new.insert(*b3, photo("lake.jpg", &format!("id_h{i}"), "anna"));
 	}
 	for (i, b3) in his.iter().enumerate() {
-		new.insert(b3.clone(), photo("ledger.jpg", &format!("id_b{i}"), "bob"));
+		new.insert(*b3, photo("ledger.jpg", &format!("id_b{i}"), "bob"));
 	}
 	db.replace_facts(new);
 	// One component, two owner-closed cuts, overlapping on the shot they
@@ -657,17 +651,14 @@ fn the_dup_index_answers_exactly_what_the_old_scan_answered() {
 	let alone = b3("44");
 	let mut both = photo("IMG_0001.jpg", "id_s", "anna");
 	both.owners.insert("bob".into());
-	new.insert(shared.clone(), both);
-	new.insert(hers.clone(), photo("IMG_0002.jpg", "id_h", "anna"));
-	new.insert(his.clone(), photo("IMG_0003.jpg", "id_b", "bob"));
-	new.insert(alone.clone(), photo("solo.jpg", "id_x", "anna"));
+	new.insert(shared, both);
+	new.insert(hers, photo("IMG_0002.jpg", "id_h", "anna"));
+	new.insert(his, photo("IMG_0003.jpg", "id_b", "bob"));
+	new.insert(alone, photo("solo.jpg", "id_x", "anna"));
 	db.replace_facts(new);
 	// One component, two owner-closed cuts, overlapping on the co-owned
 	// shot — exactly what `smuni::clusters` hands over now
-	assert!(db.set_clusters(vec![
-		[shared.clone(), hers.clone()].into(),
-		[shared.clone(), his.clone()].into(),
-	]));
+	assert!(db.set_clusters(vec![[shared, hers].into(), [shared, his].into(),]));
 
 	for b3 in [&shared, &hers, &his, &alone] {
 		assert_eq!(
@@ -697,13 +688,13 @@ fn two_cuts_sharing_a_first_member_both_survive_with_distinct_names() {
 	let (shared, hers, his) = (b3("11"), b3("22"), b3("33"));
 	let mut both = photo("IMG_0001.jpg", "id_s", "anna");
 	both.owners.insert("bob".into());
-	new.insert(shared.clone(), both);
-	new.insert(hers.clone(), photo("IMG_0002.jpg", "id_h", "anna"));
-	new.insert(his.clone(), photo("IMG_0003.jpg", "id_b", "bob"));
+	new.insert(shared, both);
+	new.insert(hers, photo("IMG_0002.jpg", "id_h", "anna"));
+	new.insert(his, photo("IMG_0003.jpg", "id_b", "bob"));
 	db.replace_facts(new.clone());
 	let cuts = vec![
-		BTreeSet::from([shared.clone(), hers.clone()]),
-		BTreeSet::from([shared.clone(), his.clone()]),
+		BTreeSet::from([shared, hers]),
+		BTreeSet::from([shared, his]),
 	];
 	assert!(db.set_clusters(cuts.clone()));
 
@@ -803,8 +794,8 @@ fn absorbing_a_sweep_lands_what_the_old_trio_landed_and_groups_once() {
 	let (a, b) = (b3("aa"), b3("bb"));
 	let derived = || -> BTreeMap<B3, Facts> {
 		[
-			(a.clone(), row("image", JULY4, "lake.jpg", "id_a", "anna")),
-			(b.clone(), row("text", JUNE13, "notes.txt", "id_b", "anna")),
+			(a, row("image", JULY4, "lake.jpg", "id_a", "anna")),
+			(b, row("text", JUNE13, "notes.txt", "id_b", "anna")),
 		]
 		.into()
 	};
@@ -941,7 +932,7 @@ fn landing_a_diff_lands_what_landing_the_whole_derivation_lands() {
 fn the_offset_map_still_rides_the_savefile_as_a_bare_map() {
 	let mut db = seeded();
 	let a = b3("aa");
-	db.add_vector("m", 4, a.clone(), 512, Some(7)).unwrap();
+	db.add_vector("m", 4, a, 512, Some(7)).unwrap();
 	let json = serde_json::to_string(&db).unwrap();
 	let value: serde_json::Value = serde_json::from_str(&json).unwrap();
 	assert_eq!(
@@ -1083,12 +1074,12 @@ fn the_told_index_answers_what_the_table_scan_answered() {
 	let (a, b, c) = (b3("aa"), b3("bb"), b3("cc"));
 	let derived = |all: bool| -> BTreeMap<B3, Facts> {
 		let mut rows: BTreeMap<B3, Facts> = [
-			(a.clone(), row("image", JULY4, "lake.jpg", "id_a", "anna")),
-			(b.clone(), row("text", JUNE13, "notes.txt", "id_b", "anna")),
+			(a, row("image", JULY4, "lake.jpg", "id_a", "anna")),
+			(b, row("text", JUNE13, "notes.txt", "id_b", "anna")),
 		]
 		.into();
 		if all {
-			rows.insert(c.clone(), row("image", JULY4, "late.jpg", "id_c", "anna"));
+			rows.insert(c, row("image", JULY4, "late.jpg", "id_c", "anna"));
 		}
 		rows
 	};
@@ -1196,8 +1187,8 @@ fn a_chain_that_re_keys_carries_its_memory_with_it() {
 	let mut db = DB::default();
 	db.replace_facts(
 		[
-			(a.clone(), loose("a.jpg", t, "anna")),
-			(b.clone(), loose("b.jpg", t + 30, "anna")),
+			(a, loose("a.jpg", t, "anna")),
+			(b, loose("b.jpg", t + 30, "anna")),
 		]
 		.into(),
 	);
@@ -1213,9 +1204,9 @@ fn a_chain_that_re_keys_carries_its_memory_with_it() {
 	// An older record syncs in, and the chain re-keys off it
 	db.replace_facts(
 		[
-			(a.clone(), loose("a.jpg", t, "anna")),
-			(b.clone(), loose("b.jpg", t + 30, "anna")),
-			(early.clone(), loose("early.jpg", t - 30, "anna")),
+			(a, loose("a.jpg", t, "anna")),
+			(b, loose("b.jpg", t + 30, "anna")),
+			(early, loose("early.jpg", t - 30, "anna")),
 		]
 		.into(),
 	);
@@ -1240,8 +1231,8 @@ fn rows_go_only_when_nothing_they_were_about_is_left() {
 	let (a, b) = (b3("aa"), b3("bb"));
 	let chained = || -> BTreeMap<B3, Facts> {
 		[
-			(a.clone(), loose("a.jpg", t, "anna")),
-			(b.clone(), loose("b.jpg", t + 30, "anna")),
+			(a, loose("a.jpg", t, "anna")),
+			(b, loose("b.jpg", t + 30, "anna")),
 		]
 		.into()
 	};
@@ -1286,10 +1277,10 @@ fn rows_go_only_when_nothing_they_were_about_is_left() {
 fn a_departed_hash_takes_its_vector_and_its_lease_with_it() {
 	let mut db = seeded();
 	let (a, gone) = (b3("aa"), b3("dd"));
-	db.add_vector("m", 4, a.clone(), 0, Some(1)).unwrap();
-	db.add_vector("m", 4, gone.clone(), 512, Some(2)).unwrap();
+	db.add_vector("m", 4, a, 0, Some(1)).unwrap();
+	db.add_vector("m", 4, gone, 512, Some(2)).unwrap();
 	for b3 in [&a, &gone] {
-		db.remember_lease(b3.clone(), Lease {
+		db.remember_lease(*b3, Lease {
 			max: 10,
 			head: "head".into(),
 			..Default::default()
@@ -1299,10 +1290,8 @@ fn a_departed_hash_takes_its_vector_and_its_lease_with_it() {
 	assert_eq!(db.leases_len(), 2);
 
 	// The sweep no longer says anything about `dd`
-	let mut kept: BTreeMap<B3, Facts> = db
-		.facts_iter()
-		.map(|(b3, f)| (b3.clone(), f.clone()))
-		.collect();
+	let mut kept: BTreeMap<B3, Facts> =
+		db.facts_iter().map(|(b3, f)| (*b3, f.clone())).collect();
 	kept.remove(&gone);
 	db.replace_facts(kept);
 
@@ -1321,8 +1310,8 @@ fn a_departed_hash_takes_its_vector_and_its_lease_with_it() {
 fn full() -> DB {
 	let a = b3("aa");
 	let mut db = seeded();
-	db.add_vector("m", 4, a.clone(), 512, Some(7)).unwrap();
-	db.remember_lease(a.clone(), Lease {
+	db.add_vector("m", 4, a, 512, Some(7)).unwrap();
+	db.remember_lease(a, Lease {
 		max: 10,
 		head: "the head".into(),
 		..Default::default()

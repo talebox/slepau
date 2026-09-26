@@ -97,7 +97,7 @@ impl Filter {
 
 /// Keeps the strongest of two claims about the same content.
 fn best(into: &mut BTreeMap<B3, f32>, b3: &B3, score: f32) {
-	let slot = into.entry(b3.clone()).or_insert(score);
+	let slot = into.entry(*b3).or_insert(score);
 	*slot = slot.max(score);
 }
 
@@ -133,7 +133,7 @@ fn told_over(
 /// only the second one may move the grid** — do not collapse them.
 pub fn gate_scores(a: &BTreeMap<B3, f32>, b: &BTreeMap<B3, f32>) -> BTreeMap<B3, f32> {
 	a.iter()
-		.filter_map(|(b3, x)| b.get(b3).map(|y| (b3.clone(), x.min(*y))))
+		.filter_map(|(b3, x)| b.get(b3).map(|y| (*b3, x.min(*y))))
 		.collect()
 }
 
@@ -150,7 +150,7 @@ pub fn rank_scores(sets: &[BTreeMap<B3, f32>]) -> BTreeMap<B3, f32> {
 	let mut out: BTreeMap<B3, f32> = BTreeMap::new();
 	for set in sets {
 		for (b3, score) in set {
-			*out.entry(b3.clone()).or_insert(0.0) += score / n;
+			*out.entry(*b3).or_insert(0.0) += score / n;
 		}
 	}
 	out
@@ -496,13 +496,13 @@ impl DB {
 			return self
 				.facts_iter()
 				.filter(|(b3, _)| !shelved.get(*b3).is_some_and(|(_, score)| *score >= floor))
-				.map(|(b3, _)| (b3.clone(), TOLD_SCORE))
+				.map(|(b3, _)| (*b3, TOLD_SCORE))
 				.collect();
 		}
 		shelved
 			.iter()
 			.filter(|(_, (on, score))| *on == asked && *score >= floor)
-			.map(|(b3, (_, score))| (b3.clone(), *score))
+			.map(|(b3, (_, score))| (*b3, *score))
 			.collect()
 	}
 
@@ -613,7 +613,7 @@ impl DB {
 							.is_some_and(|texts| texts.iter().any(|t| search::hits(t, token)))
 				})
 			})
-			.map(|(b3, _)| (b3.clone(), TOLD_SCORE))
+			.map(|(b3, _)| (*b3, TOLD_SCORE))
 			.collect()
 	}
 
@@ -832,7 +832,7 @@ mod tests {
 	) -> BTreeMap<String, BTreeMap<B3, f32>> {
 		[(
 			name.to_string(),
-			members.into_iter().map(|b3| (b3.clone(), score)).collect(),
+			members.into_iter().map(|b3| (*b3, score)).collect(),
 		)]
 		.into()
 	}
@@ -897,10 +897,8 @@ mod tests {
 		let (a, b, c) = (b3("aa"), b3("bb"), b3("cc"));
 		// `a` answers both clauses; `b` answers one strongly and one
 		// barely; `c` half-answers both.
-		let one: BTreeMap<B3, f32> =
-			[(a.clone(), 0.9), (b.clone(), 0.9), (c.clone(), 0.5)].into();
-		let two: BTreeMap<B3, f32> =
-			[(a.clone(), 0.9), (b.clone(), 0.2), (c.clone(), 0.5)].into();
+		let one: BTreeMap<B3, f32> = [(a, 0.9), (b, 0.9), (c, 0.5)].into();
+		let two: BTreeMap<B3, f32> = [(a, 0.9), (b, 0.2), (c, 0.5)].into();
 		let gate = gate_scores(&one, &two);
 		let rank = rank_scores(&[one, two]);
 		assert_eq!(
@@ -1094,7 +1092,7 @@ mod tests {
 		let row = db
 			.correct(
 				"anna",
-				&[b.clone()],
+				&[b],
 				None,
 				"Rosa is in this one.",
 				Said {
@@ -1123,7 +1121,7 @@ mod tests {
 		let row = db
 			.correct(
 				"anna",
-				&[b.clone()],
+				&[b],
 				None,
 				"This belongs to the Rosa's wedding event.",
 				Said {
@@ -1393,7 +1391,7 @@ mod tests {
 		let mut db = DB::default();
 		let (a, b) = (b3("aa"), b3("bb"));
 		let mut new = BTreeMap::new();
-		new.insert(a.clone(), Facts {
+		new.insert(a, Facts {
 			kind: "document".into(),
 			name: "invoice.pdf".into(),
 			media: "id_a".into(),
@@ -1401,7 +1399,7 @@ mod tests {
 			labels: ["download".to_string()].into(),
 			..Default::default()
 		});
-		new.insert(b.clone(), Facts {
+		new.insert(b, Facts {
 			kind: "document".into(),
 			name: "receipt.pdf".into(),
 			media: "id_b".into(),
@@ -1525,7 +1523,7 @@ mod tests {
 		db.set_labels(rendered("wedding", [&a, &b], 0.9));
 		db.correct(
 			"anna",
-			&[a.clone()],
+			&[a],
 			None,
 			"Rosa is in this one.",
 			Said {
@@ -1862,7 +1860,7 @@ mod tests {
 		assert!(db.shelf_scored("tuck", WIDEST).contains_key(&tucked));
 		db.correct(
 			"anna",
-			&[tucked.clone()],
+			&[tucked],
 			None,
 			"Keep these where they are.",
 			Said {
@@ -2094,7 +2092,7 @@ mod tests {
 		db.set_events(rendered("wedding day", [&a], 1.0));
 		db.correct(
 			"anna",
-			&[a.clone()],
+			&[a],
 			None,
 			"That's Rosa, and it's a receipt.",
 			Said {
@@ -2185,7 +2183,7 @@ mod tests {
 		.enumerate()
 		{
 			let b3 = b3(&format!("{i:02x}"));
-			facts.insert(b3.clone(), Facts {
+			facts.insert(b3, Facts {
 				kind: "document".into(),
 				name: name.into(),
 				media: format!("id_{i}"),
@@ -2199,7 +2197,7 @@ mod tests {
 		let invoice = db
 			.facts_iter()
 			.find(|(_, f)| f.name == "invoice_acme_0342.pdf")
-			.map(|(b3, _)| b3.clone())
+			.map(|(b3, _)| *b3)
 			.unwrap();
 		let word = |w: &str, threshold: Option<f32>| Filter {
 			near: Some(Near {

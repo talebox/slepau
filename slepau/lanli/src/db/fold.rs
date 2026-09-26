@@ -86,10 +86,10 @@ pub fn fold_lanli(facts: &[Fact<Stamped>]) -> DBData {
 fn land(data: &mut DBData, op: &Op) {
 	match op {
 		Op::FactSet { b3, facts } => {
-			data.facts.insert(b3.clone(), facts.clone());
+			data.facts.insert(*b3, facts.clone());
 		},
 		Op::JudgmentCached { key, judgment } => {
-			data.judgments.insert(key.clone(), judgment.clone());
+			data.judgments.insert(*key, judgment.clone());
 		},
 		Op::ToldSet { told } => {
 			data.told.insert(told.id.clone(), told.clone());

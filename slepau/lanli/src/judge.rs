@@ -1085,7 +1085,7 @@ mod tests {
 		db.replace_facts(facts);
 		let mut dirs = BTreeMap::new();
 		dirs.insert("hosts/oldlaptop".to_string(), DirInfo {
-			files: ["aa", "bb"].iter().map(|b| b3(&b)).collect(),
+			files: ["aa", "bb"].iter().map(|b| b3(b)).collect(),
 			..Default::default()
 		});
 		db.set_dirs(dirs);

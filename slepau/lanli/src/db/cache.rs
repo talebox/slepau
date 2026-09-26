@@ -77,11 +77,11 @@ impl DB {
 	/// answer cross-boxes like everything else — while the spineless unit
 	/// tests keep the row alone.
 	pub fn remember(&mut self, key: B3, judgment: Judgment) {
-		self.judgments.insert(key.clone(), judgment.clone());
+		self.judgments.insert(key, judgment.clone());
 		self.shelves_moved();
 		self.commit_soon(
 			spine::Rows {
-				judgments_put: vec![(key.clone(), judgment.clone())],
+				judgments_put: vec![(key, judgment.clone())],
 				..Default::default()
 			},
 			vec![spine::Op::JudgmentCached { key, judgment }],
@@ -246,7 +246,7 @@ impl DB {
 			.facts
 			.iter()
 			.filter(|(_, f)| look::refills(&f.kind))
-			.map(|(b3, f)| (b3.clone(), self.look_of(&f.kind, b3)))
+			.map(|(b3, f)| (*b3, self.look_of(&f.kind, b3)))
 			.collect();
 		for (b3, look) in looks {
 			let Some(f) = self.facts.get_mut(&b3) else {
@@ -263,14 +263,14 @@ impl DB {
 			.facts
 			.iter()
 			.filter(|(_, f)| hear::hears(&f.kind))
-			.map(|(b3, _)| (b3.clone(), self.heard_of(b3).unwrap_or_default()))
+			.map(|(b3, _)| (*b3, self.heard_of(b3).unwrap_or_default()))
 			.collect();
 		for (b3, heard) in heards {
-			if let Some(f) = self.facts.get_mut(&b3) {
-				if f.heard != heard {
-					f.heard = heard;
-					changed = true;
-				}
+			if let Some(f) = self.facts.get_mut(&b3)
+				&& f.heard != heard
+			{
+				f.heard = heard;
+				changed = true;
 			}
 		}
 		changed

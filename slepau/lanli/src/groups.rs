@@ -254,7 +254,7 @@ pub fn groups(db: &DB) -> BTreeMap<String, Group> {
 		let root = format!("drop/{batch}");
 		let mut by_path: BTreeMap<&str, Vec<B3>> = BTreeMap::new();
 		for (path, b3) in rows {
-			by_path.entry(path).or_default().push(b3.clone());
+			by_path.entry(path).or_default().push(*b3);
 		}
 		// Every folder on the way to a member exists, members or not
 		let mut paths: BTreeSet<String> = BTreeSet::new();
@@ -330,7 +330,7 @@ pub fn groups(db: &DB) -> BTreeMap<String, Group> {
 				return;
 			}
 			let first = run[0].0;
-			let mut members: Vec<B3> = run.iter().map(|(_, b3)| (*b3).clone()).collect();
+			let mut members: Vec<B3> = run.iter().map(|(_, b3)| *(*b3)).collect();
 			members.sort();
 			members.dedup();
 			let id = format!("chain/{key}/{first}");

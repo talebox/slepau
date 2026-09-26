@@ -26,17 +26,21 @@ Panel 1 — build cost (cargo unit seconds, by crate)
 One row per crate, the sum of its units: `rustc` compile of the crate
 (lib or bin), `rustc` compile of its `build.rs`, and the run of that build
 script. A cargo unit is the right unit because it is what the scheduler
-paid for; 853 units took 1187.4 s of unit time inside 156.3 s of wall —
-`wall = max(end)`, i.e. the wall is read off the same report, not guessed.
-The workspace's own crates sit at the top, green; dependencies below the
-rule, blue; the six crates whose build script is really a C/cmake/asm build
-(`C_BUILD_SCRIPTS`, deps.md §1) are shaded amber, because their 150.5 s has
-nothing to do with Rust and everything to do with the critical path — the
-aws-lc-sys C build is drawn as a band across the panel for the same reason:
-5.96 s → 70.8 s, and its chain (`fs_extra → aws-lc-sys build.rs → the C
-build → lib`) is 67.1 s of the 156.3 s wall. That crate left the graph in
-#260 (`9fffb8d2`); the report predates it, so panel 1 is the pre-cut
-picture and the caption says so rather than quietly mixing the two.
+paid for, and `wall = max(end)` is read off the same report, not guessed;
+the deps.md §1 reference (853 units, 1187.4 s, 156.3 s wall — `SANITY`) is
+a check, not an assumption. The workspace's own crates sit at the top,
+green; dependencies below the rule, blue; the crates whose build script is
+really a C/cmake/asm build (`C_BUILD_SCRIPTS`, deps.md §1) are shaded
+amber, because their seconds have nothing to do with Rust. The band and
+the critical-path sentence come from the report's own `start`/`end`
+columns: the longest same-crate run of units that touch end → start
+(`build.rs → the C build → lib`, or `lib → bin`) is drawn as a band whose
+width is its span and named with its share of the wall. Which of the
+deps.md §2 cuts the picture holds is read off the unit list too — a crate
+present means that measurement pre-dates the cut, absent means it
+post-dates it — so the same script renders the pre-#260 report and the
+after-cuts one without either claiming the other's state. `--note TEXT`
+labels a run by hand.
 
 Panel 2 — bytes in the final binary, by crate
 ---------------------------------------------
@@ -106,7 +110,8 @@ Flags: --repo ROOT (default: the repo of the cwd), --out PATH (default
 --deps DIR, --size FILE, --keep FILE (each overrides its search exactly),
 --bin PATH (default target/debug/talebox, this worktree first, then the
 main checkout; also picks which binary's crates panel 2 draws when
-`size.tsv` covers several), --top N (default 40: max rows in panel 1).
+`size.tsv` covers several), --note TEXT (a label for this run, echoed in
+the summary and the caption), --top N (default 40: max rows in panel 1).
 """
 import argparse, csv, datetime as dt, glob, json, os, re, shutil, subprocess, sys, textwrap, time
 from collections import defaultdict
@@ -134,11 +139,21 @@ GIT_DEPS = frozenset(["sonnerie", "proquint", "searxng-rs", "postcard",
 C_BUILD_SCRIPTS = frozenset([
     "aws-lc-sys", "lz4-sys", "libwebp-sys", "zstd-sys", "ring", "openssl-sys",
 ])
-# deps.md §1: the longest chain is 67.1 s of the 156.3 s wall — the C build's
-# own 64.85 s span plus the fs_extra step that feeds it. The span is read
-# from the report (5.96 → 70.81 s); the chain is quoted, not derivable here.
-CRIT_CHAIN_S = 67.1
-CRIT_CRATE = "aws-lc-sys"
+# The cuts the timing data can testify to, as (label, crates). A crate in the
+# unit list says that measurement predates the cut, absent says it postdates
+# it — and only when the crates are there does the prose name their seconds.
+CUT_GROUPS = [
+    ("#260 aws-lc-rs", ("aws-lc-sys", "aws-lc-rs")),
+    ("#267 avif + exr", ("ravif", "rav1e", "exr")),
+    ("#268 searxng", ("searxng-rs",)),
+]
+# The earn-its-keep survey names tavla's git dependency `searxng`; the unit
+# list names the package. Used only to match a survey row to a unit-list crate.
+SURVEY_ALIAS = {"searxng": "searxng-rs"}
+# Same-crate units that touch end → start this closely are one build run
+# (build.rs → the C build → lib → bin); 50 ms is above cargo's scheduling
+# jitter and far below any unit worth calling a chain step.
+CHAIN_EPS = 0.05
 # #261's report, the numbers every parse is checked against (deps.md §1).
 SANITY = {"units": 853, "unit_s": 1187.4, "wall": 156.3}
 
@@ -456,6 +471,113 @@ def phases_of(units):
     return per
 
 
+def unit_step(u):
+    """A unit as one step of its crate's build: `build.rs`, `C build`, `lib`, `<bin>`."""
+    if u["mode"] == "run-custom-build":
+        return "C build"
+    if u["mode"] == "todo" and u["target"] == "build-script":
+        return "build.rs"
+    m = re.search(r'"([^"]+)"', u["target"])
+    if m:
+        return m.group(1)
+    return "lib" if u["mode"] == "todo" else (u["mode"] or "unit")
+
+
+def schedule_chain(units, eps=CHAIN_EPS):
+    """The longest same-crate run of units that touch end → start.
+
+    A b1.tsv carries no dependency edges — cargo's `unblocked_units` live in
+    the timing HTML and are flattened away — so the chain cannot be recomputed
+    from the DAG. What `start`/`end`/`duration` do testify to is adjacency: a
+    unit of a crate beginning within `eps` of the previous unit of the same
+    crate is that crate's next build step. The longest such run is a span read
+    from the columns, not the quoted 67.1 s of deps.md §1 (that chain also
+    counts the fs_extra step feeding aws-lc-sys, which is not its unit).
+    """
+    by = defaultdict(list)
+    for u in units:
+        by[u["name"]].append(u)
+    best = None
+    for name, us in by.items():
+        us.sort(key=lambda u: (u["start"], u["end"]))
+        run, runs = [us[0]], []
+        for u in us[1:]:
+            if u["start"] - run[-1]["end"] <= eps:
+                run.append(u)
+            else:
+                runs.append(run)
+                run = [u]
+        runs.append(run)
+        for r in runs:
+            span = r[-1]["end"] - r[0]["start"]
+            if best is None or span > best["span"]:
+                best = {"name": name, "start": r[0]["start"], "end": r[-1]["end"],
+                        "span": span, "steps": [unit_step(x) for x in r]}
+    return best
+
+
+def cut_state(per):
+    """What the unit list itself says about the deps.md §2 cuts: per group, the
+    crates present with their summed seconds, and the ones absent."""
+    out = []
+    for label, crates in CUT_GROUPS:
+        have = sorted(((c, sum(per[c])) for c in crates if c in per), key=lambda kv: -kv[1])
+        out.append({"label": label, "have": have,
+                    "absent": [c for c in crates if c not in per]})
+    return out
+
+
+def cuts_note(p1):
+    """One line: which of the cuts this unit list contains, in its own numbers."""
+    if p1["kind"] != "timings":
+        return p1["gap"]
+    parts = []
+    for g in p1["cuts"]:
+        if not g["have"]:
+            parts.append("%s — absent from this unit list" % g["label"])
+            continue
+        txt = "%s — in this unit list: %s" % (
+            g["label"], ", ".join("%s %.1f s" % (c, s) for c, s in g["have"]))
+        c = p1.get("chain")
+        if c and c["name"] == g["have"][0][0] and p1["wall"]:
+            txt += " — its %s run is %.0f %% of the wall" % (fmt_s(c["span"]),
+                                                              100.0 * c["span"] / p1["wall"])
+        parts.append(txt)
+    return "; ".join(parts)
+
+
+def p1_line(p1):
+    """The figure header's panel-1 clause: the provenance the data verifies, then
+    the #260 state read off the unit list."""
+    if p1["kind"] != "timings":
+        return "panel 1: no cargo --timings report"
+    g = p1["cuts"][0]
+    if g["have"]:
+        name, sec = g["have"][0]
+        state = "%s still in (%s ≈ %.0f %% of the wall)" % (
+            name, fmt_s(sec), 100.0 * sec / p1["wall"] if p1["wall"] else 0.0)
+    else:
+        state = "%s absent from the unit list" % "/".join(g["absent"])
+    if p1.get("sanity"):
+        return "panel 1 = #261's report (6c17ae69), pre-#260 — " + state
+    return "panel 1: %d units, %s wall — %s" % (p1["n"], fmt_s(p1["wall"]), state)
+
+
+def stale_survey_cuts(p1, p3):
+    """Survey rows carrying a cut verdict for a crate panel 1's units no longer have."""
+    if p1["kind"] != "timings" or p3["kind"] != "keep":
+        return []
+    gone = {c for g in p1["cuts"] for c in g["absent"]}
+    out = []
+    for r in p3["rows"]:
+        if not r.get("cut"):
+            continue
+        crate = SURVEY_ALIAS.get(r["dep"], r["dep"])
+        if crate in gone:
+            out.append((r["dep"], crate, r["verdict"], r.get("saving")))
+    return out
+
+
 def load_panel1(args, repo, common, quiet):
     cands, exact = _timings_search(args, repo, common)
     src, units, cols, note, skipped = None, None, None, None, 0
@@ -517,13 +639,11 @@ def load_panel1(args, repo, common, quiet):
     shown_deps = deps[:max(0, top - len(ours))]
     rows = [(n, per[n], sum(per[n]), True) for n in ours] + \
            [(n, per[n], sum(per[n]), False) for n in shown_deps]
-    crit = None
-    for u in units:
-        if u["name"] == CRIT_CRATE and u["mode"] == "run-custom-build":
-            crit = (u["start"], u["end"])
-            break
-    check = ("matches deps.md §1 / #261" if (len(units) == SANITY["units"]
-             and abs(tot - SANITY["unit_s"]) < 0.6 and abs(wall - SANITY["wall"]) < 0.6)
+    chain = schedule_chain(units)
+    last = max(units, key=lambda u: u["end"])
+    sanity = (len(units) == SANITY["units"] and abs(tot - SANITY["unit_s"]) < 0.6
+              and abs(wall - SANITY["wall"]) < 0.6)
+    check = ("matches deps.md §1 / #261" if sanity
              else "differs from the deps.md §1 reference (%d units, %.1f s, wall %.1f s)"
                   % (SANITY["units"], SANITY["unit_s"], SANITY["wall"]))
     if not quiet:
@@ -534,7 +654,9 @@ def load_panel1(args, repo, common, quiet):
             "per": dict(per), "rows": rows, "n_ours": len(ours), "n_deps": len(deps),
             "n_deps_shown": len(shown_deps), "split": split, "c_list": c_list,
             "c_total": c_total, "c_run": c_run, "run_all": run_all,
-            "crit": crit, "check": check,
+            "chain": chain, "last": {"name": last["name"], "step": unit_step(last),
+                                     "end": last["end"]},
+            "cuts": cut_state(per), "sanity": sanity, "check": check,
             "skipped": skipped}
 
 
@@ -1027,6 +1149,7 @@ def collect(args, repo, common, quiet):
             "panel2": load_panel2(args, repo, common, quiet),
             "panel3": load_panel3(args, repo, common, quiet),
             "date": dt.date.today().isoformat(), "repo": repo, "common": common,
+            "note": (args.note or "").strip(),
             "head": git(repo, "rev-parse", "--short=9", "HEAD").strip()}
 
 
@@ -1034,10 +1157,10 @@ def summary(data, out=sys.stdout):
     """Panel by panel: the source, the totals, the rows; then every gap."""
     p1, p2, p3 = data["panel1"], data["panel2"], data["panel3"]
     w = out.write
-    w("talebox deps — what the graph costs and earns — %s — HEAD %s%s\n"
-      % (data["date"], data["head"],
-         " (build measured by #261, pre-#260)" if p1["kind"] == "timings"
-         and (p1.get("crit") or (0, 0))[1] > 0 else ""))
+    w("talebox deps — what the graph costs and earns — %s — HEAD %s\n"
+      % (data["date"], data["head"]))
+    if data.get("note"):
+        w("note: %s\n" % data["note"])
     w("\npanel 1 — build cost (cargo unit seconds)\n")
     if p1["kind"] == "gap":
         w("  %s\n" % p1["gap"])
@@ -1056,11 +1179,19 @@ def summary(data, out=sys.stdout):
           % (p1["c_total"], 100.0 * p1["c_total"] / p1["unit_s"] if p1["unit_s"] else 0.0,
              p1["c_run"], p1.get("run_all", 0.0),
              ", ".join("%s %.1f" % kv for kv in p1["c_list"]) or "-"))
-        if p1["crit"]:
-            a, b = p1["crit"]
-            w("  critical path: %s C build %.2f → %.2f s (%.2f s); longest chain %.1f s ≈ %.0f%% "
-              "of the wall\n" % (CRIT_CRATE, a, b, b - a, CRIT_CHAIN_S,
-                                 100.0 * CRIT_CHAIN_S / p1["wall"] if p1["wall"] else 0.0))
+        w("  cuts: %s\n" % cuts_note(p1))
+        if p1.get("chain"):
+            c = p1["chain"]
+            w("  critical path (start/end columns): %s — %s — %.2f → %.2f s, %s ≈ %.0f%% of the "
+              "%.1f s wall\n"
+              % (c["name"], " → ".join(c["steps"]), c["start"], c["end"], fmt_s(c["span"]),
+                 100.0 * c["span"] / p1["wall"] if p1["wall"] else 0.0, p1["wall"]))
+            if p1.get("sanity") and "aws-lc-sys" in p1.get("per", {}):
+                w("  (deps.md §1's edge-derived chain is 67.1 s — it also counts the fs_extra step "
+                  "feeding aws-lc-sys, which is not one of that crate's units)\n")
+        if p1.get("last"):
+            w("  last unit to finish: %s %s at %.2f s\n"
+              % (p1["last"]["name"], p1["last"]["step"], p1["last"]["end"]))
         w("  ours (%d, %.1f s): %s\n" % (p1["n_ours"],
           sum(r[2] for r in p1["rows"] if r[3]),
           " · ".join("%s %.1f" % (r[0], r[2]) for r in p1["rows"] if r[3]) or "-"))
@@ -1134,6 +1265,10 @@ def summary(data, out=sys.stdout):
               "%d with a measured saving, %d at 0 s); one row per crate, %d shown\n"
               % (p3["n_total"], p3.get("n_rows", 0), p3.get("n_cut", 0), p3.get("n_paid", 0),
                  p3.get("n_free", 0), len(p3["rows"])))
+            for dep, crate, verdict, saving in stale_survey_cuts(p1, p3):
+                w("  note: the survey predates panel 1's unit list — %s (%s%s) is drawn as the "
+                  "survey measured it, but %s is absent from the units\n"
+                  % (dep, verdict, ", %s" % fmt_s(abs(saving)) if saving else "", crate))
         for r in p3["rows"]:
             extra = "" if p3["kind"] == "lock" else ("  declared-by %d" % r["declared"]
                                                       if r["declared"] else "")
@@ -1146,7 +1281,7 @@ def summary(data, out=sys.stdout):
 
 
 def caption_lines(data, args, out_path):
-    """The footer: sources, totals, pending cuts, the re-run command."""
+    """The footer: sources, totals, the cuts this unit list testifies to, the re-run command."""
     p1, p2, p3 = data["panel1"], data["panel2"], data["panel3"]
     roots = [data["repo"], data["common"]]
     L = []
@@ -1154,20 +1289,40 @@ def caption_lines(data, args, out_path):
         L.append("panel 1 — %s" % p1["gap"])
     else:
         sp = p1["split"]
-        L.append("panel 1 — source %s (columns %s): #261's cold `cargo build --workspace --locked` "
-                 "at tree 6c17ae69, %d units, %.1f s of unit time in %.1f s of wall."
-                 % (rel_to(p1["src"], roots), p1["cols"], p1["n"], p1["unit_s"], p1["wall"]))
+        prov = ("#261's cold `cargo build --workspace --locked` at tree 6c17ae69"
+                if p1.get("sanity") else
+                "a cargo --timings report; no match for the deps.md §1 reference (%d units / %.1f s "
+                "/ %.1f s wall), so no tree is claimed for it"
+                % (SANITY["units"], SANITY["unit_s"], SANITY["wall"]))
+        L.append("panel 1 — source %s (columns %s): %s, %d units, %.1f s of unit time in %.1f s "
+                 "of wall."
+                 % (rel_to(p1["src"], roots), p1["cols"], prov, p1["n"], p1["unit_s"], p1["wall"]))
         L.append("          split: path crates (the 18 members + samn-common's 5) %.1f s (%.1f %%) · "
                  "git deps %.1f s (%.1f %%) · registry %.1f s (%.1f %%); C build scripts %.1f s "
-                 "(%.1f %%, %.1f s of it their own run phase). Critical path: %s's C build %.2f → %.2f s, "
-                 "longest chain %.1f s ≈ %.0f %% of the wall."
+                 "(%.1f %%, %.1f s of it their own run phase)."
                  % (sp["path"], 100 * sp["path"] / p1["unit_s"] if p1["unit_s"] else 0,
                     sp["git"], 100 * sp["git"] / p1["unit_s"] if p1["unit_s"] else 0,
                     sp["reg"], 100 * sp["reg"] / p1["unit_s"] if p1["unit_s"] else 0,
                     p1["c_total"], 100 * p1["c_total"] / p1["unit_s"] if p1["unit_s"] else 0,
-                    p1["c_run"],
-                    CRIT_CRATE, (p1["crit"] or (0, 0))[0], (p1["crit"] or (0, 0))[1],
-                    CRIT_CHAIN_S, 100 * CRIT_CHAIN_S / p1["wall"] if p1["wall"] else 0))
+                    p1["c_run"]))
+        if p1.get("chain"):
+            c = p1["chain"]
+            L.append("          critical path, from the report's own start/end columns: the longest "
+                     "same-crate run is %s — %s — %.2f → %.2f s, %s ≈ %.0f %% of the wall (units "
+                     "starting within %.2f s of the previous unit of the same crate)."
+                     % (c["name"], " → ".join(c["steps"]), c["start"], c["end"], fmt_s(c["span"]),
+                        100 * c["span"] / p1["wall"] if p1["wall"] else 0, CHAIN_EPS))
+            if p1.get("sanity") and "aws-lc-sys" in p1.get("per", {}):
+                L.append("          deps.md §1's edge-derived chain is 67.1 s — it also counts the "
+                         "fs_extra step feeding aws-lc-sys, which is not one of that crate's units.")
+        if p1.get("last"):
+            L.append("          the last unit to finish is %s %s at %.2f s."
+                     % (p1["last"]["name"], p1["last"]["step"], p1["last"]["end"]))
+        L.append("          cuts: %s." % cuts_note(p1))
+        if any(g["have"] for g in p1["cuts"][1:]):
+            L.append("          deps.md §2 priced the avif+exr and searxng cuts at ~50.6 s / 39 "
+                     "packages and ~129.5 s / 142 packages — quotes from that report, not "
+                     "measurements here.")
     if p2["kind"] == "gap":
         L.append("panel 2 — %s" % p2["gap"])
     elif p2["kind"] == "size":
@@ -1232,12 +1387,12 @@ def caption_lines(data, args, out_path):
         L.append("panel 3 — fallback, no earn-its-keep.tsv: %s (columns %s) — declared-by fan-in, "
                  "how many Cargo.lock packages list the crate; a proxy for use, not a verdict."
                  % (rel_to(p3["src"], roots), p3["cols"]))
-    cut_s = sum(t for c, t in p1.get("c_list", []) if c == CRIT_CRATE)
-    L.append("pending cuts (deps.md §2) — #260 aws-lc-sys left the graph as 9fffb8d2 (this chart's "
-             "tree)%s; avif+exr ~50.6 s / 39 packages and the searxng `web_search` gate ~129.5 s / "
-             "142 packages (≈100 s if the fork is trimmed) are not."
-             % (" — panel 1 is the pre-cut picture: its ~%.0f s unit time and the %.1f s chain are "
-                "already gone" % (cut_s, CRIT_CHAIN_S) if cut_s else ""))
+    for dep, crate, verdict, saving in stale_survey_cuts(p1, p3):
+        L.append("          panel 3's survey predates panel 1's unit list: %s (%s%s) is a snapshot, "
+                 "not a pending cut — %s is absent from the units."
+                 % (dep, verdict, ", %s" % fmt_s(abs(saving)) if saving else "", crate))
+    if data.get("note"):
+        L.append("note — %s." % data["note"])
     L.append("re-run — python3 scripts/deps_chart.py   (summary only: python3 scripts/deps_chart.py "
              "--no-plot) · every input is re-read on every run: %s, %s, %s, %s."
              % (rel_to(p1["src"], roots) or "--timings missing",
@@ -1378,9 +1533,8 @@ def render(data, out_path, dpi=150):
 
     fig.suptitle("talebox — what the dependencies cost, and what they earn", y=0.995,
                  fontsize=21, fontweight="bold", x=0.045, ha="left")
-    p1line = ("generated %s · HEAD %s · panel 1 measured by #261 at tree 6c17ae69 — pre-#260, so "
-              "aws-lc-sys is still in it" % (data["date"], data["head"])) if p1["kind"] == "timings" \
-        else "generated %s · HEAD %s" % (data["date"], data["head"])
+    p1line = " · ".join(x for x in ("generated %s" % data["date"], "HEAD %s" % data["head"],
+                                    data.get("note") or "", p1_line(p1)) if x)
     fig.text(0.045, 1 - 0.56 / H, p1line, fontsize=11, color=TEXT, va="top", ha="left")
 
     # ---- panel 1 -------------------------------------------------------
@@ -1411,15 +1565,17 @@ def render(data, out_path, dpi=150):
         ax.xaxis.set_major_formatter(ticker.FuncFormatter(lambda v, p: "%g" % v))
         ax.set_xlabel("cargo unit seconds — one rustc compile, one build.rs compile, or one "
                       "build-script run", fontsize=9.3)
-        if p1["crit"]:
-            a, b = p1["crit"]
-            ax.axvspan(a, b, color=BAND, zorder=0)
-            ax.text(a + 0.03 * (b - a), -1.22, _wrap_txt(
-                "the critical path: %s's C build runs %.2f → %.2f s (the band); the chain it opens "
-                "(fs_extra → aws-lc-sys build.rs → the C build → lib) is %.1f s ≈ %.0f %% of the "
-                "%.1f s wall (deps.md §1)" % (CRIT_CRATE, a, b, CRIT_CHAIN_S,
-                                               100 * CRIT_CHAIN_S / p1["wall"] if p1["wall"] else 0,
-                                               p1["wall"]), 112),
+        if p1.get("chain"):
+            c = p1["chain"]
+            # The band's width is the chain's span in the axis's own units (cargo
+            # unit seconds), so it fits whatever the wall clock did: the after
+            # chain (80.85 → 117.03 s) could never sit inside a 0–45 s axis.
+            ax.axvspan(0, c["span"], color=BAND, zorder=0)
+            ax.text(0.02 * c["span"], -1.22, _wrap_txt(
+                "the critical path: %s — %s — runs %.2f → %.2f s of the wall (start/end "
+                "columns); the band is its %.1f s span ≈ %.0f %% of the %.1f s wall"
+                % (c["name"], " → ".join(c["steps"]), c["start"], c["end"], c["span"],
+                   100 * c["span"] / p1["wall"] if p1["wall"] else 0, p1["wall"]), 112),
                 fontsize=8.3, color=MUTED, ha="left", va="center", zorder=6)
         _row_labels(ax, [_short(n, 22) for n in names], top_pad=2.15)
         _panel_title(
@@ -1724,6 +1880,9 @@ def main(argv=None):
     ap.add_argument("--dpi", type=int, default=150)
     ap.add_argument("--no-plot", action="store_true", help="print the summary only")
     ap.add_argument("--quiet", action="store_true", help="no progress lines")
+    ap.add_argument("--note", metavar="TEXT",
+                    help="a label for this run (e.g. after #260/#267/#268); echoed in the summary "
+                         "and the caption")
     ap.add_argument("--timings", metavar="FILE", help="cargo --timings TSV (default: search)")
     ap.add_argument("--deps", metavar="DIR", help="audit dir for size.tsv/earn-its-keep.tsv")
     ap.add_argument("--size", metavar="FILE", help="size.tsv exactly")

@@ -12,7 +12,7 @@ use std::{
 	collections::VecDeque,
 	convert::Infallible,
 	net::{IpAddr, Ipv4Addr},
-	sync::{Arc, Mutex, OnceLock},
+	sync::{Arc, Mutex, OnceLock, RwLock},
 	time::Duration,
 };
 
@@ -29,7 +29,7 @@ use bytes::Bytes;
 use common::{
 	client_ip::ClientIp,
 	socket::{ResourceMessage, SocketMessage},
-	utils::MutexRecover,
+	utils::{LockRecover, LockedAtomic, MutexRecover},
 };
 use futures::StreamExt;
 use serde_json::{Value, json};
@@ -532,6 +532,101 @@ async fn a_scripted_turn_reads_whole_at_every_point() {
 		ends::stop_turn(State(app.clone()), Extension(claims()), Path(id.clone())).await;
 	assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 	drop(tx3);
+}
+
+/// **The finish gap, held open** (`TurnState::finish`): the turn leaves the
+/// registry a hair before its save lands, so a fetch can answer the state the
+/// conversation was in *before* the turn — the ask in `messages`,
+/// `pending: null`, the version the ask's save left. That snapshot is stale,
+/// not false: it is what the view answered between the ask's save and the
+/// turn's registration, the same node is still never shown twice (the one
+/// direction `docs/tavla_sync.md`, Views, promises), and the save's own ping —
+/// emitted after the write — settles everyone. A device, or a cell, that
+/// reads only `pending` has to keep polling to the *save*.
+///
+/// The gap is held open the honest way: the test holds the writer's own write
+/// lock (`spine`), the one the relay takes for an adoption and every save
+/// takes, so the finishing save stops there and the file cannot advance under
+/// the fetch. Nothing else is frozen — the fetch reads the file and the
+/// registry exactly as a device's does (`socket::dispatch`, and no spine lock
+/// on the transcript path).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_finish_gap_answers_the_state_before_the_turn() {
+	let _keep_sender_alive = pings();
+	let id = conversation::u32_to_proquint(0x5EED_0003);
+	conversation::delete_conversation(None, USER, &id).ok();
+
+	// One scripted body, fed by this test: the turn waits on it, so the
+	// finish happens when the test says so.
+	let (tx, rx) = mpsc::unbounded_channel::<Bytes>();
+	let bodies: Bodies = Arc::new(Mutex::new(VecDeque::from([rx])));
+	let gate = Arc::new(Semaphore::new(0));
+	let mut app = rig(bodies, gate).await;
+
+	// A spine behind the box, so saves go through the writer whose lock is
+	// the holdable one. (The gate's own rig is a keyless box: file-only.)
+	let dir = common::test_env::TmpDir::new("tavla_sync", "finish_gap");
+	let spine: LockedAtomic<Arc<conversation::spine::Spine>> = Arc::new(RwLock::new(
+		Arc::new(conversation::spine::boot_at(&dir.join("tavla.spine.redb"))),
+	));
+	app.writer = Some(conversation::spine::Writer {
+		spine: spine.clone(),
+		box_name: "box".into(),
+	});
+
+	// SEND — the ask is saved and the turn is on the record before the door
+	// answers (202), and the turn is waiting on this body.
+	let (status, _receipt) = send(&app, &id, "hi").await;
+	assert_eq!(status, StatusCode::ACCEPTED);
+	let mut seq = 0u64;
+	let ask = fetch(&app.turns, &id);
+	check(&ask, &mut seq);
+	assert_eq!(ask["messages"].as_array().unwrap().len(), 1, "{ask}");
+	assert!(
+		!ask["pending"].is_null(),
+		"the turn is on the record before it streams:\n{ask}"
+	);
+	let ask_seq = ask["seq"].as_u64().expect("the ask's save");
+
+	// The writer's lock, held from here: the finishing save stops at it.
+	let held = spine.wlock();
+	tx.send(text_delta("Hello there.")).unwrap();
+	tx.send(Bytes::from_static(DONE)).unwrap();
+	drop(tx);
+
+	// THE GAP — the turn is off the registry and its save has not landed.
+	let gap = view_when(&app.turns, &id, &mut seq, "the gap", |v| {
+		v["pending"].is_null()
+	})
+	.await;
+	assert_eq!(
+		gap["seq"].as_u64(),
+		Some(ask_seq),
+		"the gap answers the version before the turn:\n{gap}"
+	);
+	assert_eq!(
+		gap["messages"].as_array().unwrap().len(),
+		1,
+		"the ask, and the answer in neither place:\n{gap}"
+	);
+	println!("THE FINISH GAP: {gap}");
+
+	// RELEASED — the save lands, the answer joins `messages` once, and the
+	// version bumps.
+	drop(held);
+	let end = view_when(&app.turns, &id, &mut seq, "the save", |v| {
+		v["pending"].is_null() && v["seq"].as_u64().unwrap_or(0) > ask_seq
+	})
+	.await;
+	let messages = end["messages"].as_array().unwrap();
+	assert_eq!(messages.len(), 2, "the answer landed:\n{end}");
+	assert_eq!(messages[1]["role"], "assistant");
+	assert!(
+		messages[1]["content"]
+			.as_str()
+			.is_some_and(|said| said.contains("Hello there.")),
+		"the whole answer, saved once:\n{end}"
+	);
 }
 
 #[tokio::test(flavor = "multi_thread")]

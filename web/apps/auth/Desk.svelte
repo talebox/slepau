@@ -103,8 +103,8 @@
 	/** The desk has an answer, and the answer is "nothing". */
 	$: quiet = desk && !joins.length && !invites.length;
 
-	// The house line: "N people · N boxes · epoch E" (docs/auth_roles.md,
-	// Decision 6 — there are no sites to count).
+	// The house line: "N people · N boxes · epoch E" (docs/auth_roles.md —
+	// there are no sites to count).
 	$: house = !counts
 		? ""
 		: [

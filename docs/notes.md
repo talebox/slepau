@@ -81,7 +81,7 @@ share: public read
 `id:` is not a name and cannot be typed into existence: only a birth adopts
 one, and only for an id whose owner said so. `.by-id/` stays a read door.
 
-## One grammar, Rust twice, and nothing in JS
+## One grammar, Rust once, and nothing in JS
 
 The grammar lives once, in `config/regex.toml`, baked by each crate that
 needs it and inlined into the web by Parcel. The *region logic* — walking the

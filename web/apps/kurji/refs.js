@@ -23,7 +23,7 @@ export const NAME_CAP = 4
 /**
  * A note's name: the `props.title` **field** of the note's view — the title
  * is what the server read off line 1, and no line is read here
- * (`docs/notes.md`, "One grammar, Rust twice, and nothing in JS"). `null`
+ * (`docs/notes.md`, "One grammar, Rust once, and nothing in JS"). `null`
  * when the view has no title to give, and kept short, so four of them can
  * never grow a dialog.
  */

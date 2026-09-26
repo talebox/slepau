@@ -196,7 +196,10 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   from tests); G3's `facts = N` offer narrowing
   (`common/src/federation.rs`); zarci's events door and its savefile-row
   migration; samn's `Intake`; floor B (real boxes, per-link weather,
-  drivers — `test matrix --cell` still refuses); the pin's mechanism; G8's
+  drivers — `test matrix --cell` still refuses); the pin's mechanism;
+  sorcu (M0–M5, not started — the household stock: a shared `Ledger<D>`
+  kernel whose maxim is **record reality, gate promises**; no `slepau/sorcu`
+  exists, and zarci's spine has neither `Recount` nor `admit`); G8's
   day-one work (lane 3's pixels, the voice audit's seven named sentences
   below, the `family.tale` report line); then the camping trip.
 - **Two questions left without a plan to live in:** the **public media
@@ -365,9 +368,14 @@ condensed to its contract. `docs/readme.md` is the map.
 ## 6. After (named, so nothing sneaks back in)
 
 - **faces** — all five seams (`docs/faces.md`), and lanli seam 10.
-- **sorcu** — the household stock: `Ledger<D>`, record reality, gate
-  promises. Nothing exists yet (no `slepau/sorcu`, and zarci's spine has
-  neither `Recount` nor `admit`); M0 is where it starts.
+- **sorcu** — M0–M5, not started. The household stock: a shared
+  `Ledger<D>` kernel (admit/fold, `Recount`, one gesture = one batch = one
+  commit = one ack) whose maxim is **record reality, gate promises** —
+  reality is always recorded, only a *promise* (zarci's order, backed by
+  stock) is gated. Never a byte-holder or an extractor: receipt photos
+  live in kurji, extraction facts in lanli, its own truth a tiny event
+  ledger plus a catalog. M0 is where it starts. (Design was the sorcu
+  plan, deleted 2026-09-26.)
 - **Deeper taste passes** — the ones beyond *solid*.
 - macOS/Windows dacru doors (File Provider / Cloud Filter); iOS.
 - **Whole-home adoption (`adopt ~`)** — declined 2026-09-07; if it ever

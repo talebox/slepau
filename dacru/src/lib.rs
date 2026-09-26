@@ -82,6 +82,7 @@ pub mod status;
 pub mod sync;
 pub mod takeout;
 pub mod tree;
+pub mod versions;
 pub mod walk;
 pub mod watch;
 pub mod world;

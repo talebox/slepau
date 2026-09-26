@@ -550,6 +550,11 @@ impl<S: Fold> Spine<S> {
 	/// transaction and aborts it, so the log stands exactly where it was.
 	/// The in-memory [`Spine::oplog_end`] is the caller's to raise too, and
 	/// only after the commit lands.
+	// The appended facts and the log's new end, spelled where they are built.
+	#[allow(
+		clippy::type_complexity,
+		reason = "the fold's own pair (facts, tail), spelled where it is built and handed back"
+	)]
 	fn append_facts_txn(
 		&self,
 		txn: &WriteTransaction,
@@ -776,6 +781,11 @@ impl<S: Fold> Spine<S> {
 
 	/// [`Spine::facts_of`] in the canonical order the fold is handed.
 	fn canonical_of(entries: Vec<OpEntry<S::Op>>) -> Vec<Fact<S::Op>> {
+		// Keyed by (author, op id) while it sorts: the fold's own shape.
+		#[allow(
+			clippy::type_complexity,
+			reason = "the sort key is (author, op id) — spelled at its one use"
+		)]
 		let mut keyed: Vec<((String, String), Fact<S::Op>)> = Self::facts_of(entries)
 			.into_iter()
 			.map(|fact| ((fact.author.clone(), S::op_id(&fact.op)), fact))

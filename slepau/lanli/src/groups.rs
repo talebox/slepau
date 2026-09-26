@@ -218,6 +218,11 @@ pub fn groups(db: &DB) -> BTreeMap<String, Group> {
 	// the records that predate the stamp: each chains by its own gap. The
 	// bucket is the whole set, never one owner at a time — a co-owned file
 	// belongs to one chain both of them hold, not to one chain each (D4).
+	// The bucket: the loose set plus whether the gap was seen, per owner-pair.
+	#[allow(
+		clippy::type_complexity,
+		reason = "the loose-set bucket, spelled at its one use"
+	)]
 	let mut loose: BTreeMap<(&BTreeSet<String>, bool), Vec<(u64, &B3)>> = BTreeMap::new();
 	for (b3, f) in db.facts_iter() {
 		if f.owners.is_empty() || f.arrived == "ingest" || spotted.contains(b3) {

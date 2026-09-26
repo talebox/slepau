@@ -3470,6 +3470,11 @@ impl DB {
 	/// silent no-op. `Err` stays what it always was: the view itself is
 	/// unreachable, or a call that carried additions was committed against
 	/// a view that moved.
+	// One argument per set the fence commits: added, out, unin, unout.
+	#[allow(
+		clippy::too_many_arguments,
+		reason = "one argument per set the fence commits: added, out, unin, unout"
+	)]
 	pub fn fence_commit(
 		&mut self,
 		owner: &str,

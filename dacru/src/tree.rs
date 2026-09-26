@@ -157,6 +157,12 @@ impl Tree {
 		Some(gone)
 	}
 
+	// The note count. An empty mount is not a question the kernel asks, and
+	// `is_empty` would be new public API for a lint.
+	#[allow(
+		clippy::len_without_is_empty,
+		reason = "`len` is the note count; `is_empty` would be new public API for a lint"
+	)]
 	pub fn len(&self) -> usize { self.notes.len() }
 
 	pub fn ids(&self) -> impl Iterator<Item = &Id> { self.notes.keys() }

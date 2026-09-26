@@ -103,6 +103,11 @@ pub struct Audited {
 /// The verify phase's second half: re-ask the have-protocol for every
 /// manifest hash and expect nothing missing. `have` is the seam — the
 /// wire in the CLI, a closure in the tests.
+// `have` is the seam itself: the closure signature is the interface.
+#[allow(
+	clippy::type_complexity,
+	reason = "`have` is the wire's seam — a closure signature, spelled where the seam is"
+)]
 pub fn audit(
 	manifest: &Path,
 	have: &dyn Fn(&[String]) -> Result<Vec<String>, String>,

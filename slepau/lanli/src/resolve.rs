@@ -1937,6 +1937,11 @@ mod tests {
 		.unwrap();
 
 		let named = db.told_named();
+		// The four named fields and their accessors, spelled at their one use.
+		#[allow(
+			clippy::type_complexity,
+			reason = "the named fields and their accessors, spelled at their one use"
+		)]
 		let fields: [(&str, fn(&crate::told::Told) -> Option<&str>); 4] = [
 			("label", |t| t.label.as_deref()),
 			("person", |t| t.person.as_deref()),
@@ -2110,6 +2115,11 @@ mod tests {
 		assert!(whole.words.len() > 2, "{} words", whole.words.len());
 		assert!(!whole.colours.is_empty());
 
+		// One scored word, flattened — the test's own row shape.
+		#[allow(
+			clippy::type_complexity,
+			reason = "one scored word flattened, spelled where the test builds its rows"
+		)]
 		let flat = |m: &Marks| -> Vec<(&'static str, String, Vec<(String, f32, bool)>)> {
 			m.words
 				.iter()

@@ -303,6 +303,12 @@ fn staged_ids(staging: &Staging, user: &str) -> HashSet<ChunkId> {
 /// `staged` is the owner this node is holding writes for, when the fence's
 /// verdict was [`Verdict::Staged`] — `None` on every ordinary write, which
 /// is every write on a box that holds its own pen.
+// One argument per fact a socket call rides in with; grouping them would
+// only hide which door needs what.
+#[allow(
+	clippy::too_many_arguments,
+	reason = "one argument per fact a socket call rides in with — the door's own shape"
+)]
 fn dispatch(
 	m: SocketMessage,
 	ctx: &SocketCtx,
@@ -862,6 +868,11 @@ fn landed(outcome: Outcome, id: ChunkId, conflict_id: Option<ChunkId>) -> OpOutc
 /// An entry that arrived in somebody's pocket rather than on a socket
 /// comes through here too, unchanged ([`crate::relay`]). What it does not
 /// get is a second set of rules.
+// The write's own context, one argument per fact it commits.
+#[allow(
+	clippy::too_many_arguments,
+	reason = "the write's own context, one argument per fact it commits"
+)]
 pub(crate) fn write_journaled(
 	w: Write,
 	ctx: &SocketCtx,

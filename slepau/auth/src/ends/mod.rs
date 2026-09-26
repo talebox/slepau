@@ -575,6 +575,14 @@ fn safe_referer<'a>(headers: &'a HeaderMap, host: &str) -> &'a str {
 
 #[cfg(test)]
 mod tests {
+	// The household's guard is a process-global lock and it is held across
+	// the awaits below on purpose: it is what serializes these async tests
+	// against each other. Dropping it before the await — what the lint asks —
+	// is what would let two of them race over one fixture's worth of facts.
+	#![allow(
+		clippy::await_holding_lock,
+		reason = "the fixture's process-global guard is the test isolation; holding it across the await is the point"
+	)]
 	use std::sync::{Arc, RwLock};
 
 	use auth::{CAP_STATUS_READ, db::invite::InviteSet};

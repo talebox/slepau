@@ -2850,6 +2850,11 @@ impl DB {
 		// author's next counter — so a record's place in the batch is the
 		// counter its fact will get. Order by the ceiling that fact has to
 		// clear: the standing name write and the existence fact.
+		// The per-author batch: rows keyed by the ceiling their fact must clear.
+		#[allow(
+			clippy::type_complexity,
+			reason = "the per-author batch's rows, spelled where the batch is built"
+		)]
 		let mut by_actor: BTreeMap<String, Vec<(u64, MediaId, String, Option<Taken>)>> =
 			BTreeMap::new();
 		for folded in &data.media {
@@ -5414,6 +5419,12 @@ mod test {
 		// be quantized — which is what the cap is a backstop for
 		let crop = |i: usize| VersionString::from(&format!("crop=100x100+{i}+0")[..]);
 
+		// The closure fills two fields of one entry; the literal clippy wants
+		// nests a `super::meta::FileMeta` default for the second of them.
+		#[allow(
+			clippy::field_reassign_with_default,
+			reason = "two fields of a deep struct, filled here — the literal nests a `FileMeta` default for one"
+		)]
 		let entry = |count: usize, size: u64| {
 			let mut info = VersionInfo::default();
 			info.count = count;

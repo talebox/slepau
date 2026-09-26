@@ -385,6 +385,12 @@ pub async fn handle_socket<F>(
 /// paused clock in the tests below, where a real socket would make "does
 /// the credential get re-checked on a busy connection" a twenty-second
 /// wait with a real clock in it.
+// The socket's whole wiring, handed over once at boot — one argument per
+// end and knob the loop needs, and no caller has two of them.
+#[allow(
+	clippy::too_many_arguments,
+	reason = "the socket's whole wiring, handed over once at boot"
+)]
 async fn run_socket<Tx, Rx, F>(
 	mut tx_socket: Tx,
 	mut rx_socket: Rx,

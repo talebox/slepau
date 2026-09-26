@@ -149,6 +149,13 @@ fn room_needs_you() -> Response {
 /// a username is a sentence, never a folder `materialize` would warn about on
 /// every box forever — and a fact cannot be taken back, so a bad name is
 /// refused before it becomes one.
+// The `Err` half is axum's `Response` — this door's answer type, the shape
+// its routes are written in. Boxing it for a size lint would respell the
+// signature for a memory hint.
+#[allow(
+	clippy::result_large_err,
+	reason = "the Err half is axum's Response, the door's answer type — boxing it respells the route"
+)]
 pub(crate) fn born_room(
 	members: Option<&[String]>,
 	assistant: Option<bool>,

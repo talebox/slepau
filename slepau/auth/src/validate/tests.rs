@@ -1,3 +1,12 @@
+// The household's guard is a process-global lock and it is held across the
+// awaits below on purpose: it is what serializes these async tests against
+// each other. Dropping it before the await — what the lint asks — is what
+// would let two of them race over one fixture's worth of facts.
+#![allow(
+	clippy::await_holding_lock,
+	reason = "the fixture's process-global guard is the test isolation; holding it across the await is the point"
+)]
+
 use axum::{
 	Json, Router, body::Body, extract::Extension, http::Request, middleware, routing::get,
 };

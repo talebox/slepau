@@ -1392,6 +1392,12 @@ pub enum Verdict {
 }
 
 /// What a channel head off the wire is, before it lands — [`Channel::vet`].
+// Each arm is a document in hand; boxing one would respell every caller's
+// construction and its match for a size hint nothing measures.
+#[allow(
+	clippy::large_enum_variant,
+	reason = "each arm is a document in hand — boxing one respells every construction for a size hint"
+)]
 #[derive(Debug)]
 pub enum Carried {
 	/// The document inside reads and root-verifies at the sequence it rode

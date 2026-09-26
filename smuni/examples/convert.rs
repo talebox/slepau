@@ -264,6 +264,11 @@ fn drift(a: &[f32], b: &[f32], dims: usize) -> (f64, f64, f64) {
 
 /// Every file in the download, hashed, so `MODEL.toml` names sources a
 /// stranger can re-fetch and re-check.
+// The provenance row — (path, hash, size) — is the example's own shape.
+#[allow(
+	clippy::type_complexity,
+	reason = "the provenance rows, spelled where the example builds them"
+)]
 fn hashed_sources(dir: &Path) -> Result<Vec<(String, String, u64)>, Box<dyn Error>> {
 	let mut out = Vec::new();
 	let mut stack = vec![dir.to_path_buf()];

@@ -684,6 +684,12 @@ impl World {
 	/// listing the person last saw (`was`), never against the transient rows
 	/// of the pass before, so a name only enters grace for the note that
 	/// really held it.
+	// One argument per fact the settle pass walks with; the rebuild is its
+	// one caller.
+	#[allow(
+		clippy::too_many_arguments,
+		reason = "one argument per fact the settle pass walks with — the rebuild is its one caller"
+	)]
 	fn settle_dir(
 		&mut self,
 		dir: &Dir,

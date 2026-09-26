@@ -109,6 +109,12 @@ pub struct Config {
 }
 
 /// See [`Config::connector`]. A newtype so `Config` keeps its derives.
+// The seam's signature itself: a boxed connector future, spelled here
+// where the newtype is defined. An alias would only move it away.
+#[allow(
+	clippy::type_complexity,
+	reason = "the test connector's boxed future, spelled once where the newtype is"
+)]
 #[cfg(test)]
 #[derive(Clone)]
 pub(crate) struct TestConnector(

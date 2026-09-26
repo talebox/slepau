@@ -8,6 +8,15 @@
 //! `proxy::chat_endpoint`, views through `socket::dispatch` — the same
 //! functions the HTTP door and `/tavla/stream` call.
 
+// The writer's spine guard is a process-global lock and it is held across
+// the awaits below on purpose: the gap the test pins is the turn being off
+// the registry while its save has not landed, and the lock is what holds
+// the save back. Dropping it before the await would delete the gap.
+#![allow(
+	clippy::await_holding_lock,
+	reason = "this module pins the finish gap; the held spine lock is what makes the gap happen"
+)]
+
 use std::{
 	collections::VecDeque,
 	convert::Infallible,

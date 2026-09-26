@@ -28,6 +28,14 @@
 //! location block pointing `/release/` at `TALEBOX_WEB_SOCKET`. See
 //! `docs/talebox_release.md`.
 
+// The two fallible functions below answer `Result<_, Response>` — axum's own
+// answer type, the shape `IntoResponse` routes are written in. Boxing it for
+// a size lint would respell their signatures for a memory hint.
+#![allow(
+	clippy::result_large_err,
+	reason = "the Err half is axum's Response, the door's answer type — boxing it respells the routes"
+)]
+
 use std::{path::Path as FsPath, str::FromStr};
 
 use axum::{

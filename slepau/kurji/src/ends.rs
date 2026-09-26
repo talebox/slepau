@@ -1,3 +1,11 @@
+// Every fallible handler in this file answers `Result<_, Response>` — axum's
+// own answer type, the shape `IntoResponse` routes are written in. Boxing it
+// for a size lint would respell every route's signature for a memory hint.
+#![allow(
+	clippy::result_large_err,
+	reason = "the Err half is axum's Response, the door's answer type — boxing it respells every route"
+)]
+
 use std::{
 	ops::Bound::{Excluded, Included, Unbounded},
 	path::PathBuf,

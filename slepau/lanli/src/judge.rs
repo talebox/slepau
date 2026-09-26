@@ -222,6 +222,12 @@ pub fn tool() -> Value {
 /// their own definition; the rule is the same one the whole file lives
 /// by — change the input's shape, bump [`JUDGE_VERSION`], leave the old
 /// one in [`PREVIOUS_VERSIONS`].
+// A tab is not layout here: the block above quotes the text the model is
+// handed, byte for byte, and those tabs are the row's field separators.
+#[allow(
+	clippy::tabs_in_doc_comments,
+	reason = "the doc quotes the model-visible text verbatim; the tabs are its separators"
+)]
 pub fn canonical_input(db: &DB, g: &Group, parent: Option<&Judgment>) -> String {
 	let mut out = format!("group: {}\n", g.label());
 	if let Some(p) = parent {

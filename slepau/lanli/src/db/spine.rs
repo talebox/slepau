@@ -163,6 +163,12 @@ impl Rows {
 /// The op body — lanli's fact vocabulary (`docs/family_services.md`,
 /// lanli). Each variant is one register move; the merge rule lives in
 /// `db::fold`, and [`Stamped`] carries the counter that orders it.
+// The wire's own ops: every register move here is built and matched by
+// name, so boxing the big variant would rewrite the constructors.
+#[allow(
+	clippy::large_enum_variant,
+	reason = "the wire's own ops, built and matched by name everywhere — boxing a variant respells the constructors"
+)]
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Op {

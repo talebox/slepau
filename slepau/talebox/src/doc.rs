@@ -260,6 +260,12 @@ fn show(args: ShowArgs) -> PoolResult<()> {
 }
 
 /// What `doc show` found, in the three states a box can be in.
+// One answer for one command: the reader destructures it once and prints.
+// Boxing its fields would put a box in the middle of that destructuring.
+#[allow(
+	clippy::large_enum_variant,
+	reason = "one `doc show` answer, alive for the length of the command — boxing only moves the destructuring"
+)]
 enum State {
 	/// No envelope on disk. A federation of zero.
 	Missing,

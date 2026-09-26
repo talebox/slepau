@@ -71,6 +71,12 @@ impl Dist {
 
 	/// How many files it can serve, for the boot log. `None` means it is
 	/// reading a folder, so the answer changes under it.
+	// A `len` that can decline to answer: `is_empty` would be a second
+	// `Option` for the same question, not a shorter spelling of it.
+	#[allow(
+		clippy::len_without_is_empty,
+		reason = "`len` answers in `Option` — an `is_empty` would be a second `Option` for one question"
+	)]
 	pub fn len(&self) -> Option<usize> {
 		match self {
 			Dist::Embedded => Some(embedded::FILES.len()),

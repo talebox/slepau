@@ -248,6 +248,12 @@ fn owns_bytes(db: &DB, b3: &BlobHash, user: &str) -> bool {
 /// address, if it has one, stays.
 /// Answers `None` when the bytes are on record, and the sentence to
 /// refuse with otherwise.
+// The landing's own facts, one per argument: a struct would hide which
+// landing needs what, and every caller has exactly one landing in hand.
+#[allow(
+	clippy::too_many_arguments,
+	reason = "the landing's own facts, one per argument — every caller has one landing in hand"
+)]
 async fn record_landed(
 	db: &LockedAtomic<DB>,
 	user: &str,
@@ -886,6 +892,12 @@ async fn drain(body: Body) {
 /// discovery story, no ask endpoint. Verified on land like the batch
 /// door, idempotent by content address; a kill anywhere is answered by
 /// running again.
+// An axum handler takes one extractor per argument: the count is the
+// framework's shape, and it is what a route's body reads.
+#[allow(
+	clippy::too_many_arguments,
+	reason = "axum handlers take one extractor per argument — the count is the framework's"
+)]
 pub async fn blob_slice(
 	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,

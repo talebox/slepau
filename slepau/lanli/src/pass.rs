@@ -1189,6 +1189,11 @@ fn file(map: &mut BTreeMap<String, BTreeMap<B3, f32>>, key: &str, b3: &B3, score
 /// a judgment's own word scores its confidence, an inherited one decays by
 /// [`UP_DECAY`] per directory, and the *reader's* `min` decides what
 /// answers (`crate::resolve`; absent, it is the very same 0.6 gate).
+// The two tables are the vocabulary here: labels by place, events by name.
+#[allow(
+	clippy::type_complexity,
+	reason = "the two returned tables are what the caller reads by name"
+)]
 pub fn render_labels(
 	db: &DB,
 ) -> (

@@ -4,6 +4,15 @@
 //! purpose: the desk is a second reading of facts those doors write, and two
 //! fixtures would be two sets of facts for one screen to disagree with.
 
+// The household's guard is a process-global lock and it is held across the
+// awaits below on purpose: it is what serializes these async tests against
+// each other. Dropping it before the await — what the lint asks — is what
+// would let two of them race over one fixture's worth of facts.
+#![allow(
+	clippy::await_holding_lock,
+	reason = "the fixture's process-global guard is the test isolation; holding it across the await is the point"
+)]
+
 use auth::{
 	db::{
 		invite::{InviteKind, InviteSet, NodeGrant},

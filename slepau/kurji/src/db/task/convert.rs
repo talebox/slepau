@@ -248,6 +248,12 @@ fn remux(
 /// handed on so the raster pass doesn't decode the same file twice (the
 /// hardening plan's P6). Already EXIF-oriented, like the pass's own
 /// decode would be.
+// The decode's own context: what it reads, what it writes, and for which
+// version — a struct would only move these apart.
+#[allow(
+	clippy::too_many_arguments,
+	reason = "the decode's own context: the paths it reads and writes, and for which version"
+)]
 fn transcode(
 	meta: &FileMeta,
 	v: &Version,

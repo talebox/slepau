@@ -331,6 +331,14 @@ fn about_the_session(status: u16, body: &str, token: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+	// The household's guard is a process-global lock and it is held across
+	// the awaits below on purpose: it is what serializes these async tests
+	// against each other. Dropping it before the await — what the lint asks —
+	// is what would let two of them race over one fixture's worth of facts.
+	#![allow(
+		clippy::await_holding_lock,
+		reason = "the fixture's process-global guard is the test isolation; holding it across the await is the point"
+	)]
 	use std::{
 		io::{Read, Write},
 		net::TcpListener,

@@ -134,6 +134,11 @@ struct Probe<'a> {
 /// A pool head's bytes back into `(Data, ops)` — the boot ladder's half.
 /// An envelope folds (Data, then the service replays the ops via its own
 /// apply).
+// The seal's own pair — an alias would name it in two places.
+#[allow(
+	clippy::type_complexity,
+	reason = "the fold's own pair (data, ops), spelled where the seal hands it over"
+)]
 pub fn from_pool_head<S: Schema>(
 	bytes: &[u8],
 ) -> Result<(S::Data, Vec<OpEntry<S::Op>>), String> {
@@ -143,6 +148,10 @@ pub fn from_pool_head<S: Schema>(
 /// [`from_pool_head`] plus where the writer's op-log ended when it sealed:
 /// the last riding op's seq + 1, or the checkpoint's cut when none rode.
 /// The CLI's `verify` compares this against a stopped spine's `oplog_end`.
+#[allow(
+	clippy::type_complexity,
+	reason = "the fold's own triple (data, ops, end), spelled where the seal hands it over"
+)]
 pub fn from_pool_head_with_end<S: Schema>(
 	bytes: &[u8],
 ) -> Result<(S::Data, Vec<OpEntry<S::Op>>, Option<u64>), String> {
@@ -190,6 +199,10 @@ impl fmt::Display for HeadError {
 /// Two scans, not a tree: [`Probe`] for the format, then the real shape
 /// straight off the same bytes. Nothing between the head on disk and the
 /// `Data` a boot keeps is ever resident (docs/ram.md, S5).
+#[allow(
+	clippy::type_complexity,
+	reason = "the fold's own triple (data, ops, end), spelled where the seal hands it over"
+)]
 pub fn fold_pool_head<S: Schema>(
 	bytes: &[u8],
 ) -> Result<(S::Data, Vec<OpEntry<S::Op>>, Option<u64>), HeadError> {

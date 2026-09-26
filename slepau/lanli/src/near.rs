@@ -1780,6 +1780,10 @@ mod tests {
 	}
 
 	/// Every pair of the fixture, sorted into the three populations.
+	#[allow(
+		clippy::type_complexity,
+		reason = "the fixture's three populations, spelled where it sorts them"
+	)]
 	fn populations() -> (Vec<(f32, String)>, Vec<(f32, String)>, Vec<(f32, String)>) {
 		let rows = fixture();
 		let pts: Vec<Vec<f32>> = rows.iter().map(|r| point(&r.e)).collect();

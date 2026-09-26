@@ -17,6 +17,14 @@
 //! accounts for it, and what is still held when the future dies is
 //! taken back from a task of its own.
 
+// Every fallible handler in this file answers `Result<_, Response>` — axum's
+// own answer type, the shape `IntoResponse` routes are written in. Boxing it
+// for a size lint would respell every route's signature for a memory hint.
+#![allow(
+	clippy::result_large_err,
+	reason = "the Err half is axum's Response, the door's answer type — boxing it respells every route"
+)]
+
 use std::{pin::Pin, sync::Arc};
 
 use auth::UserClaims;

@@ -1081,6 +1081,11 @@ pub struct Fed {
 	current: RwLock<Option<Arc<Doc>>>,
 	/// What every doc that takes force must be applied to — see
 	/// [`Fed::on_accept`].
+	// The applied-doc callback: a boxed `dyn Fn`, spelled on the field it is.
+	#[allow(
+		clippy::type_complexity,
+		reason = "the applied-doc callback is a boxed `dyn Fn`; the field is where it is read"
+	)]
 	apply: RwLock<Option<Box<dyn Fn(&Arc<Doc>) + Send + Sync>>>,
 	/// The signer's critical section, this process's half — see [`Fed::hold`].
 	write: Mutex<()>,

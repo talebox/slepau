@@ -74,6 +74,13 @@ impl DB {
 		// What each id gets: the record goes (the owner rides the spine's
 		// `ChunkDel` for audit, the whole record goes into history as the
 		// trash entry), or the user's own access comes off it
+		// A local plan for one delete call: both arms are records built here
+		// and consumed here. Boxing would add an allocation per id to shrink a
+		// vector that lives for one request.
+		#[allow(
+			clippy::large_enum_variant,
+			reason = "a local two-arm plan for one call — boxing adds an allocation per id for a size nothing keeps"
+		)]
 		enum Plan {
 			Remove(Chunk),
 			Replace(DBChunk),

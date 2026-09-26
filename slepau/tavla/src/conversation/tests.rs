@@ -614,7 +614,7 @@ fn test_overwrite_prevention() {
 #[test]
 fn test_persistence_with_metrics() {
 	// 1. Create and populate
-	let _ = std::fs::remove_file(user_file("tester", "persist_test"));
+	let _ = std::fs::remove_file(conversation_path("tester", "persist_test"));
 	let mut tree = ConversationTree::new("persist_test".to_string(), ClientMetrics {
 		from: Some("1.2.3.4 + TestAgent".to_string()),
 		to: Some("localhost".to_string()),
@@ -662,8 +662,9 @@ fn test_get_or_create_conversation_matching() {
 	let mut tree = get_or_create_conversation("tester", ip, init_msg, None);
 	let id = tree.id.clone();
 	// A dead run may have left this behind, and a save refuses a file it
-	// cannot parse (`save_conversation`).
-	let _ = std::fs::remove_file(user_file("tester", &id));
+	// cannot parse (`save_conversation`). Only this test's own file: a
+	// neighbour process may be saving into the same folder.
+	let _ = std::fs::remove_file(conversation_path("tester", &id));
 
 	// Add only user message (no system - that's handled separately)
 	let m_user = make_msg(Role::User, Some(init_msg));
@@ -765,6 +766,17 @@ fn user_file(user: &str, id: &str) -> std::path::PathBuf {
 	std::fs::remove_dir_all(&dir).ok();
 	std::fs::create_dir_all(&dir).unwrap();
 	dir.join(format!("{id}.md"))
+}
+
+/// The path `id` saves to, touching nothing: for a test that shares the
+/// folder with a neighbour's process and only wants its own file out of the
+/// way ([`user_file`] clears the whole folder, which is a neighbour's file
+/// too).
+fn conversation_path(user: &str, id: &str) -> std::path::PathBuf {
+	crate::config::data_dir()
+		.join("conversations")
+		.join(user)
+		.join(format!("{id}.md"))
 }
 
 #[test]

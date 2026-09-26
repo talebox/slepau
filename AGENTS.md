@@ -413,6 +413,30 @@ Hard rules:
 - `keys/`, `out/`, `.tmp/`, `dist/` are gitignored — never commit secrets.
 - Release profile has `lto = "thin"`, `debug = 0` and `strip = "symbols"`: no DWARF and no symbol table, so a shipped backtrace names addresses, not frames — the `panicked at file:line:col` line is a static string and prints regardless. Dev is `debug = 0` + `strip = "debuginfo"`: backtraces keep frame names (`.symtab` survives) but lose `at file:line`, and a debugger can no longer step; `CARGO_PROFILE_DEV_DEBUG=2 CARGO_PROFILE_DEV_STRIP=none cargo build …` puts file:line back for one hunt.
 - **`target/` grows fast and nothing prunes it.** On this cargo nightly there is no `target/debug/deps/`: each build fingerprint gets a full artifact set under `target/debug/build/<pkg>/<hash>/`, and cargo never collects the stale ones (3160 of them, 40 GB, in two days — talebox alone had 108). `incremental/` accumulates the same way. The batch lanes opt out with `no_incremental` (`env.nu`, sets `CARGO_INCREMENTAL=0`); the dev loop keeps it. When it balloons, `cargo clean` is the only prune — this nightly has no `--gc` or age flag.
+- **The dev box is a power-capped battery laptop: a cold workspace build's
+  summed unit time varies ×1.2–1.4 run to run, its wall ×1.13–1.22.** The
+  55 W package limit (PL1 = PL2, on battery) ties all-core frequency —
+  hence every unit's cost — to co-running load and load history: a
+  single-thread control is flat (±0.7 %) and useless, a fixed 14-thread
+  control swings ×1.25 with no cargo running, temps stay 56–61 °C (the
+  cap, not heat), and the state recovers when the box is left idle. Seven
+  runs of the same 623–628-unit graph, measured 2026-09-25 at `ad663e4d`
+  (`.tmp/audit/timing-variance.md`, raw data `.tmp/audit/exp-294/`): the
+  slowest ran ×1.40 the fastest in unit time and ×1.22 in wall, with every
+  kind moving together (lib rustc ×1.41, build-script runs ×1.39, bin
+  links ×1.14) while cargo's unit *order* is identical run to run
+  (Spearman ≥0.997) — the machine, not the scheduler. A saving below
+  ~30 % is unresolvable in one run; robust with no measurement at all: a
+  crate's **presence or absence** in the unit list (a cut is a cut) and
+  exact byte sizes.
+- **Unit sums are concurrency-dependent** (×2.3 between `-j4` and `-j14`),
+  so fix `-j` and report wall beside units. To pin a build number: ≥3
+  interleaved A/B runs, matched-unit medians and the ratio of **minima**
+  (the noise is one-sided); per-crate matched-unit seconds, not a
+  workspace total; a fixed 14-thread control beside every measurement
+  (void it if it moves >5 %); the first sample after idle discarded; the
+  state line recorded (AC/battery, RAPL limit, all-core MHz, PSI, `-j`);
+  and for a ≤5 % claim the incremental step (`--tests`), not a cold total.
 - ARM cross-compile/deploy flow is documented in `readme.md` ("For arm").
 - Cross-island links should be plain `<a href>` (via `app_href`) — see "Shell & island navigation". `navigate()` *does* swap islands now (the history seam), so this is about middle-click/new-tab and about a link that also works on the app's own door, not about a blank page. `web/lint_islands.js` and `Link`'s dev-time check both print and carry on.
 - **Per-IP rate limits are real in dev.** chunk and auth answer one request per 2 s per IP with a burst of 5 (`common::utils::rate_limit`, `slepau/chunk/src/serve.rs`, `slepau/auth/src/serve.rs`; auth has a relaxed 5/s tier for some routes). Scripts that hit the API back-to-back get 429, and a burst of writes into the dacru mount lands slowly — pace loops, or set `RATE_LIMIT_FACTOR=1000` the way the test lanes do.

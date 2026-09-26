@@ -73,6 +73,7 @@ ALLOW = {
 	"keys/push.json": "auth's publication and the device registry beside it: the crates' default `keys/` paths (gitignored `**/keys/**`, never committed), which `config/dev.toml` moves to `.tmp/` in the dev lane, so a fresh tree has them only after a box has run",
 	"keys/devices.json": "the device registry beside `push.json` — the same default `keys/` paths, gitignored `**/keys/**` and moved to `.tmp/` by `config/dev.toml`",
 	"node": "a deployed box's data dir — the paths `config/talebox/prod.toml` names, produced at run time and never committed (the dev box's `node/` holds the folders, not the `.db.json` files)",
+	".tmp/audit": "the #294 timing-variance measurement's own savefiles (measurement 2026-09-25) — gitignored `.tmp/` scratch, present only on the box that took it; AGENTS.md's build-noise band cites its report",
 }
 
 EXTS = {

@@ -29,7 +29,12 @@ One row per crate, the sum of its units: `rustc` compile of the crate
 script. A cargo unit is the right unit because it is what the scheduler
 paid for, and `wall = max(end)` is read off the same report, not guessed;
 the deps.md §1 reference (853 units, 1187.4 s, 156.3 s wall — `SANITY`) is
-a check, not an assumption. The workspace's own crates sit at the top,
+a check, not an assumption — an identity for #261's one run, and the §1
+seconds quoted through this file are that run's too (150.5 s of C build
+scripts, 344.0 s of path crates): on this box a same-graph repeat spans
+×1.2–1.4 in unit seconds and ×1.13–1.22 in wall, so they are not a cost
+to compare another run against (AGENTS.md's build-noise band, measured
+2026-09-25 at `ad663e4d`). The workspace's own crates sit at the top,
 green; dependencies below the rule, blue; the crates whose build script is
 really a C/cmake/asm build (`C_BUILD_SCRIPTS`, deps.md §1) are shaded
 amber, because their seconds have nothing to do with Rust. The band and
@@ -158,7 +163,8 @@ SURVEY_ALIAS = {"searxng": "searxng-rs"}
 # (build.rs → the C build → lib → bin); 50 ms is above cargo's scheduling
 # jitter and far below any unit worth calling a chain step.
 CHAIN_EPS = 0.05
-# #261's report, the numbers every parse is checked against (deps.md §1).
+# #261's report, the numbers every parse is checked against (deps.md §1) —
+# an identity, not a cost: see the noise band in the module docstring.
 SANITY = {"units": 853, "unit_s": 1187.4, "wall": 156.3}
 
 # ---------------------------------------------------------------- style

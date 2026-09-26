@@ -52,7 +52,6 @@ webp = { version = "0.3", default-features = false }
 # SIMD resize (pure Rust): the `image` crate's own convolution is scalar and
 # an order of magnitude slower on the multi-megapixel downscales previews do.
 fast_image_resize = { version = "6", features = ["image"] }
-num_cpus = "1.15.0"
 futures.workspace = true
 kamadak-exif = "0.6"
 base64.workspace = true

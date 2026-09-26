@@ -3213,7 +3213,9 @@ mod test {
 		let mut db = DB::default();
 		adopt(&mut db, spine_at(&dir));
 		let progress = dir.join("progress");
-		for i in 1u64.. {
+		// The child storms until its parent kills it; the explicit bound is
+		// what makes that intent compile clean (`for_unbounded_range`).
+		for i in 1u64..=u64::MAX {
 			db.add(test_media(i, &i.to_le_bytes().to_vec()), "storm".into());
 			db.persist_barrier();
 			// Only acknowledged (durable) work counts

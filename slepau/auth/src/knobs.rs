@@ -155,10 +155,11 @@ pub fn save(set: &GroupSet) -> Result<BTreeMap<String, Value>, String> {
 	for (name, v) in &set.values {
 		let knob = schema.of(name).expect("checked above");
 		// A secret left out is left alone — the page never had it to send
-		// back — and an empty string is how you take one away.
-		if v.is_null() {
-			knobs::unset(&mut rows, name);
-		} else if knob.kind.is_secret() && v.as_str().is_some_and(str::is_empty) {
+		// back — and an empty string is how you take one away. Both mean
+		// the row goes.
+		let take_away =
+			v.is_null() || (knob.kind.is_secret() && v.as_str().is_some_and(str::is_empty));
+		if take_away {
 			knobs::unset(&mut rows, name);
 		} else {
 			rows.insert(name.clone(), v.clone());

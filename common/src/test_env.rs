@@ -432,6 +432,9 @@ impl PortLease {
 			let path = dir.join(format!("block-{idx}.lock"));
 			let file = fs::OpenOptions::new()
 				.create(true)
+				// A lock file's bytes are never read or written; opening it
+				// must not truncate another lease out from under its holder.
+				.truncate(false)
 				.read(true)
 				.write(true)
 				.open(&path)

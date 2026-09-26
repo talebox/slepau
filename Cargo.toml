@@ -201,20 +201,45 @@ lto = "thin"
 debug = 0
 strip = "debuginfo"
 
-# Line tables, not full debug info: backtraces still carry file:line, but a
-# debugger can no longer inspect variables. Full DWARF made every debug
+# A dev binary is not mostly code: the 2026-09-25 size audit found 44–53 %
+# DWARF, 17–22 % symbol names and 19–24 % code. Two levers, and they take
+# different bytes (re-measured over the 17 lane bins this workspace builds,
+# worktree 288: 1708 MiB -> 775 MiB, −55 %):
+#
+#   * `debug = 0` stops rustc emitting DWARF — and `cc` reads the profile
+#     too, so libwebp/zstd/lz4's C objects lose their -g with it (the C
+#     objects in a debug = 0 target dir carry no `.debug_*`; only ring's
+#     own objects keep ~0.5 KB whatever the profile). 1708 -> 850 MiB.
+#   * `strip = "debuginfo"` is not a restatement of that: the *prebuilt*
+#     objects answer to no profile of ours — rustup's std ships DWARF, and
+#     every linked binary carries ~4.5 MB of it (gen_key: 4.5 of its 7.1
+#     MB). Only the link-time strip takes those sections out. 850 -> 775.
+#
+# Cost: dev backtraces keep frame names (`.symtab` survives) and lose the
+# `at file:line` under each frame; the panic line itself
+# (`panicked at src/foo.rs:12:5`) is a static string and still prints. For
+# one hunt, `CARGO_PROFILE_DEV_DEBUG=2 CARGO_PROFILE_DEV_STRIP=none cargo
+# build …` puts file:line back — the strip is what removes it, so the debug
+# knob alone is not enough; `CARGO_PROFILE_DEV_STRIP=none` alone keeps the
+# prebuilt sections (the DWARF this profile stopped emitting stays gone).
+# No build wall is paid: identical units' codegen measured 0.79× against an
+# adjacent-window control (the box's own run-to-run spread is wider than
+# any delta from the profile).
+#
+# Line tables are also what let a debugger step; full DWARF made every debug
 # binary ~730 MB, and cargo's build dir keeps one per fingerprint and never
 # collects them — that is how target/ reached 71 GB in two days.
 [profile.dev]
-debug = "line-tables-only"
+debug = 0
+strip = "debuginfo"
 
 # smuni is built optimized even in dev. It is the one crate here nobody
 # steps through: pure functions over frozen tables, no state, no network,
 # no async — and its own tests, lanli's, and every dev-lane pass that
 # embeds run thousands of texts through it. Unoptimized it embeds ~7,600
 # texts/s here and ~111,000 optimized: a 15x tax every test that touches a
-# vector was paying, for a debugger nobody opens. Line tables are
-# unaffected, so a backtrace through it still carries file:line.
+# vector was paying, for a debugger nobody opens. The dev profile's own
+# debug settings apply to it like every crate; this line buys speed only.
 [profile.dev.package.smuni]
 opt-level = 3
 
@@ -226,7 +251,7 @@ opt-level = 3
 # `smuni` above, same reason: pure pixel crunching nobody steps through,
 # and the crate tests *and* the owner's own dev lane both ran the debug
 # build of it. `libwebp-sys` is C through `cc`, which reads the profile's
-# own opt-level — `-O0` until this line. Line tables are unaffected.
+# own opt-level — `-O0` until this line.
 [profile.dev.package.image]
 opt-level = 3
 [profile.dev.package.image-webp]

@@ -65,6 +65,12 @@ number goes in this table's history.
 
 ## Where the bytes actually are
 
+**The diagnosis as measured 2026-09-10**, before Part II's waves: the ids
+below are the anchors `What landed` and the code's own comments cite
+(`This used to be…`, `docs/ram.md, K5`). Where a fix has landed the code
+says so beside it, and the `where` line numbers are from the diagnosis,
+not today — grep the symbol. The budget table below is the same snapshot.
+
 ### The seal lane (every spine service, and every savefile service)
 
 | # | what | where | cost @274k |
@@ -379,8 +385,10 @@ diagnosis:
 > instead of by construction.** The poison-recovery doctrine is written
 > in `common/src/utils.rs:12-26` and applied to one service of ten. The
 > typed-state pattern exists in tavla and propagated nowhere. 1,277 LOC
-> of audits and lints (`config_audit.rs` 904, `route_audit.rs` 206,
-> `lint_islands.js` 167) stand where structure should be.
+> at 2026-09-10 of audits and lints (`config_audit.rs` 904,
+> `route_audit.rs` 206, `lint_islands.js` 167) stood where structure
+> should be — 1,511 at 2026-09-26, the audit files since moved under
+> `slepau/talebox/tests/it/`.
 
 Part II retires that debt. The build-vs-buy question ("should a real
 database replace the custom structures?") was asked and answered **no**
@@ -398,7 +406,9 @@ rebuild-wholesale doctrine, the CLI door.
 2. **Stable, pinned toolchain.** The compiler is a fact of the repo,
    not of the machine.
 3. **Every guard recovers.** All locks go through `rlock`/`wlock`/
-   `mlock` (or wrappers that delegate); clippy refuses the raw calls.
+   `mlock` (or wrappers that delegate); the gate refuses the raw calls
+   (`scripts/gates/guard_scan.py`, run as `agent guards` — clippy measured
+   at 54 allows and refused, G2).
 4. **Handler dependencies are compile-checked.** Typed `State` per
    service; `Extension` is for per-request values only.
 5. **Errors carry kinds.** Sentences — the house voice — live in
@@ -425,18 +435,19 @@ quietly moves its own goalposts is worth nothing.
 | nightly feature gates | 3 (`common/src/lib.rs:1`, `samn/src/lib.rs:3-4`) | 0, stable pinned | **0**; pinned, but on **nightly** — `rustfmt.toml`'s 11 nightly-only options don't error on stable, they warn and reformat (138 diffs in `common` alone). One decision, not one bug: the last code blocker is fixed and the target is 1.97.1, not `stable` |
 | compile-time `env!` config sites | ~19 | 0 outside `build.rs`-owned | **0** — proven with `env -i`, no `web/dist` |
 | raw guard unwraps | ~700 (auth 123) — the ~320 first counted was a plain grep, which misses `.read()\n\t.unwrap()` | 0, clippy-enforced | **0**, gated by `agent guards` (`scripts/gates/guard_scan.py`) — clippy measured at 54 allows and refused (see G2) |
-| `: Extension<` extractor params | 297 | ~125 (per-request only) | **123, and every one is `UserClaims`/`ForUser`** — per-request, which is the pin |
+| `: Extension<` extractor params | 297 | ~125 (per-request only) | **126 at 2026-09-26, and every one is `UserClaims`/`ForUser`** — per-request, which is the pin |
 | `Result<_, String>` at boundaries | ~96 sigs, `Intake` included | 0 | **319** signatures, not 96 — but 152 were never boundaries (82 are one `Schema` signature repeated, 54 are `client`'s rendered sentences, 16 are `app/`). The measure that moved: **places branching on a sentence, now 3**, each argued (see E1) |
 | mutation implementations per kurji op | 2 | 1 | see D3 |
 | producers of `DBData` bytes | 2 (one order-nondeterministic) | 1 | **1** |
-| audit/lint LOC standing in for structure | 1,277 | config → schema check; island lint advisory; route_audit stays (deferred) | island lint **advisory**; config gained a **two-way schema check** over `config/names.toml` (75 names declared) — but `config_audit` did **not** shrink: most of it is structural audits, not dead-config policing, and the `WEB_DIST`/`DB_INIT` tests pin *why* in prose a schema can't carry |
+| audit/lint LOC standing in for structure | 1,277 | config → schema check; island lint advisory; route_audit stays (deferred) | island lint **advisory**; config gained a **two-way schema check** over `config/names.toml` (75 names declared) — but `config_audit` did **not** shrink: **1,511 LOC at 2026-09-26** (`config_audit.rs` 1,131, `route_audit.rs` 206, `lint_islands.js` 174, the audit files moved under `slepau/talebox/tests/it/`), most of it structural audits, not dead-config policing, and the `WEB_DIST`/`DB_INIT` tests pin *why* in prose a schema can't carry |
 | CI | none | **withdrawn** — `master` tracks `rad`, not GitHub, so a vendored workflow would be dead config with a YAML extension (see T3). The gates are the `agent *` lane, `agent guards` included; making them run on every push is a pre-push hook, a local decision |
 
 **The table is the 2026-09-10 snapshot, kept as such.** Re-measured
 2026-09-21, the `Result<_, String>` row's shape greps **400**
 (`rg -e '-> *Result<[^>]*String>' --glob '*.rs'`; 278 at `6266b009`, the
 day E1 landed), or **340** counting only the error position
-(`rg -e '-> *Result<[^,<>]+, *(String|Box<String>)>'`). The count grew
+(`rg -e '-> *Result<[^,<>]+, *(String|Box<String>)>'`); re-measured again
+2026-09-26, **430** and **365**. The count grew
 with the tree — which is the row's own point: its "now" cell tracks
 places that branch on a sentence, not the total.
 
@@ -452,7 +463,7 @@ placement — two-branch it; `linked_list_remove`/`linked_list_retain`
 AGENTS.md documents (40 GB in two days, no GC on this nightly).
 *Test:* the workspace builds on the pinned stable.
 
-**T2. The env moves into `build.rs`.** A ~25-line `common/build.rs`
+**T2. The env moves into `build.rs`.** `common/build.rs`
 reads `config/regex.toml` (`toml` is already a workspace dep;
 `slepau/talebox/build.rs` — which already reads `routes.toml` — is the
 in-repo precedent) and emits `cargo:rustc-env=REGEX_*` +
@@ -476,7 +487,8 @@ The item assumed a GitHub workflow: ~40 lines running `cargo fmt
 --check`, `cargo check --workspace`, `cargo test --workspace`,
 `node web/lint_islands.js` and one release-profile build. One was
 written, and it was wrong twice over. **`master` tracks `rad`**
-(Radicle) — the GitHub remote is 918 commits and eight months behind, so
+(Radicle) — the GitHub remote (`origin/master` = `40303027`, 2026-01-21)
+is 1,601 commits behind and eight months stale (re-counted 2026-09-26), so
 nothing would ever have run it; and a vendored `.github/workflows/` is a
 config for somebody else's machine sitting in a repo that does not use
 it, which is the same class of lie as dead config (`WEB_DIST`, C1).
@@ -529,12 +541,12 @@ Two independent problems finish the argument. `pool` and `client` sit
 **below** `common` and cannot import `LockRecover`/`MutexRecover` at all
 (`pool` may not even see `client` — `the_pool_never_reaches_the_app` pins
 that), so a workspace-wide ban has *no legal spelling to offer them*. And
-it has a hole: `pool/src/head.rs:890` takes `try_lock()`, which the ban
+it has a hole: `pool/src/head.rs`'s `Head::write.try_lock()`, which the ban
 does not match.
 
 What shipped instead refuses exactly one shape and nothing else:
 `.read()`/`.write()`/`.lock()` followed by `.unwrap()`/`.expect()`, across
-a line break, outside `//` prose. 40 lines, no config, no allows, 40 ms,
+a line break, outside `//` prose. 62 lines, no config, 40 ms,
 and it runs as `agent guards`. Two escape hatches, both demanding a
 reason: `// raw guard: …` above a site, and `//! raw guards: …` for a
 whole file — the second existing for exactly one caller, dacru, whose 66
@@ -546,9 +558,10 @@ The tree is at zero.
 ### Lane P — state plumbing
 
 **P1. `router(deps) -> Router` in the six inline services.** kurji,
-auth, lanli, samn, zarci, vreji get chunk's split (`chunk/serve.rs:60`:
-"a second router written for the tests would agree with this one right
-up until it didn't") so the real layer stacks are oneshot-testable
+auth, lanli, samn, zarci, vreji get chunk's split
+(`chunk/src/serve.rs`'s `router(state)`; the reasoning now sits at
+`slepau/auth/src/serve.rs` — "a second router written for the tests would
+agree with this one right up until it didn't") so the real layer stacks are oneshot-testable
 in-crate — today their Extension wiring is exercised only by the
 it-suite spawning real binaries, the most expensive place to catch the
 cheapest class of bug.
@@ -662,7 +675,7 @@ every index" to "apply maintains indexes".
 
 **D4. The pool dataset gets a first-class name.**
 `{SERVICE}_POOL_DATASET` on `Conf`, default = today's filename
-derivation (`common/src/utils.rs:189`); a `talebox pool rename-dataset`
+derivation (`common::utils::pool_dataset`); a `talebox pool rename-dataset`
 verb that moves heads. Today identity for the most durable data a box
 holds hangs off a dead file's name — `KURJI_DB_PATH` must point at
 `node/media.db.json`, a file renamed `.imported` at first boot, forever,
@@ -694,7 +707,7 @@ crate versions that participate in it.
 **E1. `thiserror` lands in `common`.** A small kinded enum — `Refused`,
 `NotFound`, `Conflict`, `Invalid`, `Internal{source}` — replaces
 string-typed boundaries. `DbError`'s `IntoResponse`
-(`common/src/utils.rs:295-310`) stops answering 403 to everything and
+(in `common/src/utils.rs`) stops answering 403 to everything and
 500 to every `Custom`; `Intake::take`'s `Result<Took, String>`
 (`common/src/node.rs:370`) and the client↔node boundary migrate first;
 the ~96 `Result<_, String>` signatures follow boundary-by-boundary,
@@ -733,7 +746,9 @@ that, not the testability claim.
 
 *And the size was under-counted by 4×.* Not "~10 `build()` call sites
 plus `node.rs`'s free functions" — **46 production sites in 17 files
-across 9 crates**: `Plane::current()` 32, the free functions
+across 9 crates** (2026-09-10; re-counted 2026-09-26 by the same five
+spellings outside test files: 87 in 36 files — the burn-down has not
+fallen): `Plane::current()` 32, the free functions
 (`node::fence`/`doc`/`close_sessions`/`wire`) 11, `Slepau::bind` 10,
 `.with_resource` 3, `Plane::install` 6. Four of them are not threading
 problems but design decisions, each with a doc comment saying so:
@@ -766,7 +781,8 @@ Step 5 is this item as originally written. Steps 1–4 are the work.
 **C1. The ambient names collapse.** 58 process-env `lazy_static` names
 across 31 blocks (`SPINE_CACHE_MB`, `PUSH_PATH`, `KNOBS_PATH`, …) are
 the same one-binary collision hazard `Conf` was built to kill
-(`conf.rs:20-26` explains why an ambient name can't work; 58 remain).
+(`conf.rs:20-26` explains why an ambient name can't work; **24 `env::var`
+sites across 8 blocks at 2026-09-26** — the burn-down fell, then stalled).
 Per-service names move to `Conf::var`; keeper-facing ones become knobs;
 the true box-level residue (`K_FAMILY`…) gets one declared table so
 declaredness is uniform. `config_audit.rs` (904 LOC of policing dead
@@ -787,8 +803,9 @@ bytes are compact in every build, `backup.rs:690`.)
 siblings; ~7k LOC of `socket.rs` fleet-wide) become a declarative
 resource table in `common::socket` — and the same table **emits the TS
 constants**, closing the Rust↔TS seam that is today ~77 untyped string
-literals in the app stores. The generation lane already exists (Rust
-tests writing JS fixtures — `common/src/utils.rs:612`). vreji's ~43
+literals in the app stores. The generation lane already exists (the
+table writes the browser's copy — `common::resources!` in
+`common/src/resource.rs`, checked by `socket::table::the_browsers_copy_is_fresh`). vreji's ~43
 stringly event names ride the same table. chunk first; adding a
 resource becomes one row. The loop, replies, pings and broadcast
 filtering are already shared (`common/src/socket.rs`) — this lane touches
@@ -806,7 +823,9 @@ advisory.
 
 ## What must not change
 
-- **Savefile formats.** lanli `FORMAT = 7`; hex map keys; field order.
+- **Savefile formats.** lanli's format-7 savefile is deleted at boot,
+  never read — the spine is its truth (`slepau/lanli/src/serve.rs`); a
+  savefile still written keeps its hex map keys and field order.
 - **Envelope bytes.** `{spine_seal, checkpoint_seq, data, ops}` byte-for-
   byte — streamed output asserted against buffered.
 - **Pool addresses.** Same cuts (`CHUNKER_VERSION` pinned), same nonce,
@@ -940,8 +959,9 @@ The dev lane was down for this work, so every RAM claim here is structural
 — the transients are gone by construction and pinned by tests — not
 measured in bytes. Also open: the N1 burn-down's five steps;
 `fence_writes` failing open when a router stops handing it a `Fence`; and
-W2's shell seam, whose failure mode is a blank page that no unit test can
-see and which wants one pass of a browser.
+one pass of a browser over W2's shell seam — the seam landed
+(`web/apps/talebox/seam.js`, pinned by `seam.test.js`), and its failure
+mode, a blank page, is what no unit test can see.
 
 ## Findings log (this investigation)
 
@@ -991,7 +1011,7 @@ build-vs-buy, cross-cutting), the findings that set its lanes:
 - `DBData` plays five roles with two byte-producers, one
   order-nondeterministic (→ D1/D2; K2 is the stopgap).
 - Pool-dataset identity derives from a dead file's name
-  (`pool_dataset`, `utils.rs:189`; media→kurji already paid) (→ D4).
+  (`pool_dataset`, `common::utils::pool_dataset`; media→kurji already paid) (→ D4).
 - Byte-determinism for dedup spans ≥7 sites with no owning test (→ D6).
 - ~19 compile-time `env!` config sites and no `common/build.rs` — bare
   cargo fails by design; 3 nightly feature gates, no toolchain pin
@@ -1005,5 +1025,5 @@ build-vs-buy, cross-cutting), the findings that set its lanes:
 - Six config mechanisms, 58 ambient env names, policed by 904 LOC of
   audit (→ C1).
 - The meta-pattern, and Part II's reason: 1,277 LOC of audits and lints
-  standing where structure should be. The lanes above are the
-  structure.
+  standing where structure should be (1,511 at 2026-09-26). The lanes
+  above are the structure.

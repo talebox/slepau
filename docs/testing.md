@@ -33,7 +33,7 @@ nu -c 'source scripts/source.nu; agent test talebox first_boot::'
 NEXTEST_PROFILE=probe nu -c 'source scripts/source.nu; agent test talebox'
 
 # Web — from web/, zero setup (unit tests only, see below for e2e)
-yarn test                                          # node --test "common/**/*.test.js"
+yarn test                                          # node --test "common/**/*.test.js" "apps/**/*.test.js" lint_islands.test.js
 
 # Regenerate the cross-language diff fixtures after changing diff_calc
 nu -c 'source scripts/source.nu; load_env_dev; cargo test -p common generate_js_fixtures'
@@ -74,7 +74,8 @@ nu -c 'source scripts/source.nu; test drill --gb 2'          # 13,849 files, 2.0
 nu -c 'source scripts/source.nu; test drill --from ~/Pictures'
 
 # Two nodes: two talebox boxes in two households on one placement doc,
-# each behind its own nginx (all state under .tmp/fed). ~70s, no TTY.
+# each behind its own nginx (all state under .tmp/fed). The full lane runs
+# M1 + the five walkthroughs (~7 min); `--m1` is the ~70 s smoke. No TTY.
 nu -c 'source scripts/source.nu; test fed'            # --release works here too
 
 # …or the same lane by hand, to poke at it
@@ -225,7 +226,9 @@ unfixed.
   auth/chunk/kurji/gen_key, wipes `.tmp/e2e`, generates throwaway PASETO keys,
   spawns the services on ports 4121/4122/4123 (the `stack` lane, `+120` off
   `config/routes.toml`) with temp DB paths, starts nginx on 8123, waits for
-  health, runs `node --test web/e2e/*.test.js`, and always tears down.
+  health, runs `node --test`, one fixed-order invocation per file (the list
+  in `scripts/test.nu` — the seven acceptance files, `shell.test.js` and
+  `webview.test.js` belong to `test app`), and always tears down.
   Leftovers from an interrupted run are swept by port (`fuser -k`) on the next
   run.
 - The nginx config is `nginx render stack` (`scripts/nginx.nu`) written fresh
@@ -356,7 +359,8 @@ case: the handshake checks a peer against *the doc*, so before the join
 each box would refuse the other. Everything after the join is on the
 wire, which is the part under test.
 
-- **A run is ~70 s and that is the floor.** Beacons ride a 20 s cadence
+- **M1's acceptance is ~70 s and that is its floor; the full lane (M1 +
+  the five walkthroughs) is ~7 min** (`scripts/test.nu`). Beacons ride a 20 s cadence
   (`fed::BEACON_SECS`) and a doc converges by *delivery* — north re-reads
   the signed file on its own tick, then hands it over when it next hears
   south beacon an older epoch. Two independent ticks, so anything under

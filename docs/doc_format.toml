@@ -2,11 +2,12 @@
 #
 # This one file is the family. It names every box, says where each was
 # last seen, and decides who may write and how widely everything is kept.
-# The root key signs these exact bytes — comments and all, which is why
-# the copy you are reading is the copy that was signed — and the public
-# half of that key is the family's name. Anyone who knows the name can
-# take a copy of this record and check it for themselves, so a record can
-# be handed around without trusting whoever handed it over.
+# The root key signs the canonical body this tool writes back (`doc` in
+# `<pool>/fed/doc.json`: `{doc, root, sig}`) — comments are not part of
+# what is signed, so write them for a reader, never for the signature —
+# and the public half of that key is the family's name. Anyone who knows
+# the name can take a copy of this record and check it for themselves, so
+# a record can be handed around without trusting whoever handed it over.
 #
 # It is public on purpose. Box keys, addresses and policies are visible
 # to anyone holding it, so nothing secret is ever written here: no family

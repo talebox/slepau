@@ -2,7 +2,7 @@
 
 Guidance for AI coding agents working in this repository.
 
-> **Last swept against the tree: 2026-09-21.** When a claim here has drifted,
+> **Last swept against the tree: 2026-09-26.** When a claim here has drifted,
 > fix this file — a stale AGENTS.md costs every agent that reads it. The
 > docs' own doctrine lives in `docs/best_practices.md` §9: one owner per
 > fact, the rule and the why rather than the mechanism, a witness rather
@@ -36,6 +36,7 @@ Core principles:
 | `tcima/` | The network-weather shim behind `fed up --weather` / `stack up --weather` (`docs/net_testing.md`) |
 | `app/` | The Tauri 2 shell — **its own cargo workspace**, excluded from the root one (`app/readme.md`) |
 | `common/` | Shared Rust crate used by all services (`socket`, `spine`, `federation`, `wire`, `node`, `vreji`) |
+| `notci/` | The note's words and shape: line 1 is the title, the props block is the tail (`docs/notes.md`). One crate, three consumers — `common` re-exports it as `common::note`, and client and dacru link it directly |
 | `docs/` | Design docs and plans — **the index is `docs/readme.md`** (every doc, its kind and status); `docs/family.md` (the record, discovery) and `docs/replication.md` (the merge engine) are the design of record for the family data plane — **built in waves (C0–C4, W1–W8, F0–F7), 2026-09-12**; `docs/timeline.md` §2 names what remains; the record's own specification is `docs/doc_format.toml`, and `docs/notes.md` is the design of record for a note — its shape, the `id:` claim, and the field clients; `docs/tales/` are stories with their own process — leave them alone |
 | `samn-common/` | Git submodule shared with samn |
 | `web/` | Svelte/Parcel web apps (`web/apps/*`), shared code in `web/common/` |
@@ -319,8 +320,8 @@ written for LLM consumption. Key points:
 
 ### Rust
 
-- Formatting: **hard tabs** (width 2), max width 90, `blank_lines_upper_bound = 2` (see `rustfmt.toml`).
-- Module layout per service: `main.rs` (a shim), `lib.rs`, `serve.rs` (router + boot), `ends.rs` (axum endpoints), `socket.rs` (resource dispatch), `db/` (with `spine.rs` where the service is on the spine — auth, chunk, kurji, zarci).
+- Formatting: **hard tabs** (width 2), max width 90, `blank_lines_upper_bound = 1` (see `rustfmt.toml`).
+- Module layout per service: `main.rs` (a shim), `lib.rs`, `serve.rs` (router + boot), `ends.rs` (axum endpoints), `socket.rs` (resource dispatch), `db/` (with `spine.rs` where the service carries a spine — nine carriers, the eight `common::conf::SEALS` among them; vreji keeps one and runs no lane, zarci's sits under `store/` and tavla's under `conversation/`).
 - Use workspace dependencies — add versions to the root `Cargo.toml` `[workspace.dependencies]`, then reference with `dep.workspace = true`.
 - Common patterns: View/Set/Data structs, `lazy_static` config, `LockedAtomic<T>` for thread-safe state, boxed errors, axum handlers via `axum-macros`.
 - Naming: structs PascalCase, functions/modules snake_case, constants SCREAMING_SNAKE, reserved keywords prefixed with `_` (e.g. `_super`, `_type`).

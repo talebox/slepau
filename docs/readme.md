@@ -40,7 +40,7 @@ Kinds used below:
 | `lanli.md` | record | the librarian: the floor, groups, evidence, judgment, the budgets — plus §The bench (open), which absorbed the builder bench's Track C (ids 4.4–4.9). |
 | `smuni.md` | record | derivable meaning, portable: the floor rules, the near-dup ladder, vectors, the embedded model. Seams 1–4 built 2026-09-09; seam 5 (search's semantic rank) deliberately parked. |
 | `dacru.md` | record | the filesystem door: the mount, grace names, the four doors, `ingest`/`adopt`/`watch`, §History. M0–M4 built; speaks note v2 (2026-09-16); the facet room is retired, its verbs shipped as kurji's view fence. |
-| `ingest_status.md` | plan | the live ingest card: one notification per run — a two-lane files/bytes bar with landed-of-total (owner's ruling 2026-09-23) — from the box's own run view to dacru's receipt. Phase 1 built 2026-09-23 (card + run view + the plan riding `X-Batch`); phases 2–3, the shapes and the open questions. |
+| `ingest_status.md` | plan | the live ingest card: one notification per run — a two-lane files/bytes bar with landed-of-total (owner's ruling 2026-09-23) — from the box's own run view to dacru's receipt. Built 2026-09-23 (the card, the run view, the plan riding `X-Batch`, the end-state lease, the watcher's receipt); the cost under the card is paid 2026-09-26 — §8 owns the open questions. |
 | `notes.md` | record | the note: its shape, its `id:` claim and its field clients. Format v2 is built (2026-09-16). |
 | `tavla.md` | plan | the house's chat: rooms, membership, the box as a member, `Seen`. Decided 2026-09-16; P1–P9 built 2026-09-16–17, and §12 owns what is honestly left. |
 | `tavla_sync.md` | contract | how a conversation reaches every device — one truth, dumb devices. Tests are written against it. |
@@ -59,7 +59,7 @@ Kinds used below:
 | `best_practices.md` | record | how the work is done: the gates, errors, state, sizes, tests, reviews. In force now. |
 | `testing.md` | contract | the layers, the commands, the runner conventions, and each lane's status. |
 | `matrix.md` | contract | the matrix — floor A (live), floor B (planned), floor C (`#[ignore]`d soak) — and the blind-hunt record. |
-| `promises.toml` | contract | the 18 promises, each mapped to the tests that keep it. Read by `slepau/talebox/tests/it/promises.rs`; path and format frozen. All 282 `covers` entries resolve — one soundness gap, promise 17's cover is a name not a test. |
+| `promises.toml` | contract | the 18 promises, each mapped to the tests that keep it. Read by `slepau/talebox/tests/it/promises.rs`; path and format frozen. All 283 `covers` entries resolve — 282 tests and one `code:` cover (promise 17's `common/src/node.rs::close_sessions`), which the reader tells apart by that prefix. |
 | `ram.md` | ledger | the measured diagnosis and the budget at scale; its named open items (N1, `fence_writes`) are still open. |
 | `net_testing.md` | record | network weather: the vocabulary and the two instruments. Built (swept 2026-09-12). |
 | `app_testing.md` | plan | the app end to end: lanes 1–2 green, lane 3 (real pixels) still a plan. |
@@ -69,7 +69,7 @@ Kinds used below:
 | `dedup_2026-08-30.md` | report | the dedup fix plan; executed 2026-08-31, kept because its item ids are cited as provenance. |
 | `voice_audit_2026-09-12.md` | ledger | the voice audit: 22 violations, 15 fixed, seven named sentences still owed (G8). |
 | `lanli_smuni_hardening.md` | ledger | the lanli × smuni hardening, built 2026-09-10 — with N3, the compaction crash window still unfixed and N1 still open. |
-| `readme.md` | — | this file: the map — every doc, its kind and its status, swept 2026-09-21. |
+| `readme.md` | — | this file: the map — every doc, its kind and its status, swept 2026-09-26. |
 
 ## The surface — `docs/ui/`
 
@@ -86,7 +86,7 @@ Kinds used below:
 | `ui/audit_librarian.md` | report | the librarian audit (2026-09-21): the kurji × lanli seam — the filing line's trigger, two counts of one population, "Places" as labels, told vs derived. |
 | `ui/audit_kurji.md` | report | the kurji read side audited 2026-09-21 (grid, walk, lightbox, other rooms, the states a real box produces): 17 ranked findings, the top five drilled. K1 (a failed read rendered as a deletion), K2 (the wordless spinner), K3 (stale search text) and K4 (the shelf's impossible poster) fixed 2026-09-22 — `docs/room.md` §2/§6/§7, `docs/kurji.md` §Hardening; K5–K17 are owed. |
 | `ui/audit_apps.md` | report | the non-kurji surfaces, audited 2026-09-21 at `87cf49bb`: chunk's note editor throws on open, tavla's ✕ has no guard, zarci's checkout is fiction; vreji is sound. |
-| `ui/audit_rendering.md` | report | the rendering audit (2026-09-21): the type/spacing/glyph/overflow grammar, counted — scales, clipping rows, breakpoint collisions, a ranked defect list. Docs only; the shared-scale decision is the owner's. |
+| `ui/audit_rendering.md` | report | the rendering audit (2026-09-22): the type/spacing/glyph/overflow grammar, counted — scales, clipping rows, breakpoint collisions, a ranked defect list. Docs only; the shared-scale decision is the owner's. |
 | `ui/audit_feel.md` | report | the room's feel, measured 2026-09-22 at 12 and 449 records with real chromium: a boot asks the picture door ~142 times, the cut's worst frame gap is 60–113 ms, the settle is a 300 ms debounce on a 10–20 ms ask — and the words strip's grammar (a mode greyed like a disabled one, an `and…` placeholder read as a clipped chip, hints the ellipsis eats). FEEL-1–12 ranked, the top five drilled, the method and commands included. |
 | `ui/audit_chunk.md` | report | chunk's editor audited 2026-09-23, at `d4788ddc`: a create's seed counts as typing, so the field editor never takes the box's answer (the empty chunk — and one keystroke from replacing the note's body); `bind:fields` binds nothing, so the preview pane never moves; the raw textarea's `id:` line is the note's own block; the field editor's body writes its own value on every keystroke. CH-1–CH-6 ranked, three red pins (an SSR render, a `bind:` scan, a lane-2 import), and §6 clears `beba0b6d`'s store→component import: no cycle, but `test app` can't load chunk's store. |
 | `ui/audit_noise.md` | report | text doing a visual's job, audited 2026-09-25 at `bec7f143`: the vocabulary's **Show, don't tell.**, its worked example (a grid cell's own placeholder), and the worst offenders anchored and ranked by what a person meets. All twelve rows were fixed on 2026-09-26 by the grid and noise waves; the doc keeps the audit's method and its load-bearing list. |

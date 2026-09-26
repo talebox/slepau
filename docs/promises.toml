@@ -441,6 +441,3 @@ covers = [
 	"scripts/test.nu:a new epoch reaches the directory",
 	"scripts/test.nu:the address moves with no new epoch",
 ]
-pending = [
-	"the full `test fed` run: the 2026-09-12 run went green through M1 and both directory checks and then stopped by hand at the address-moves setup assertion, so the move/restore legs and the walkthroughs have not run together. Nothing is unbuilt; one lane run would close it before the release.",
-]

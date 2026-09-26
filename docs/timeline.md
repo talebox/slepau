@@ -130,7 +130,8 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
 
 ---
 
-## 2. Where we stand (2026-09-21, swept at `bd271ec0`)
+## 2. Where we stand (2026-09-21, swept at `bd271ec0`; witness citations
+re-checked 2026-09-26)
 
 > **This section replaced 2026-09-11's, which was 104 commits stale.** Every
 > line below was re-grepped against the tree on 2026-09-21 by six read-only
@@ -155,8 +156,8 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   holder is the only 307 left (`slepau/talebox/src/web/tests.rs:353,505,641`).
   One-writer `stage`/`demote` and `common::fenced` **stay**: they are the
   path `docs/replication.md` step 7 keeps. **One legacy reading
-  survives:** `DATASET_ALIASES = [("media","kurji")]`
-  (`common/src/conf.rs:89`) and the `<node>/<service>` tail (`:100`),
+  survives:** `common::conf::DATASET_ALIASES` (`media` → `kurji`) and the
+  `<node>/<service>` tail in `common::conf::service_of_dataset`,
   reached in production at `slepau/talebox/src/fed/node.rs:674,1377` — so
   G1's "refused, not migrated" holds for the record's names and not yet
   for dataset names.
@@ -211,7 +212,7 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   ride every node** by default (`633568e3`, `scripts/build.nu:21`), and
   **kurji gained a text/pdf converter** (`636c3862`: `pdftotext`, a
   whole-document `type=text/plain` read, `x-doc-pages` on document
-  answers; `docs/kurji_planner.md:709,953`).
+  answers; `docs/kurji_planner.md` §Extractors, the document rows).
 - **The note is fields (2026-09-16, fourteen commits).** The grammar lives
   in one crate (`notci`): line 1 is the title, the claim rides the tail
   block, and chunk, dacru's mount, the client, the app and the web all
@@ -232,7 +233,7 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
 - **Health, honestly.** `cargo check --workspace --all-targets` compiles
   with **three unused-import warnings** (`tavla`'s
   `conversation/markdown/mod.rs:3`, `chunk/src/db/dbchunk.rs:8`, `auth`'s
-  `ends/mod.rs:580`) — against `best_practices.md` §9's "fix it or
+  `ends/mod.rs:581`) — against `best_practices.md` §9's "fix it or
   `#[allow]` it with the reason". The workspace suite's one
   deterministic red,
   `dacru world::tests::the_incremental_rebuild_lands_where_the_full_one_does`
@@ -254,9 +255,11 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   2026-09-11's "full workspace tests are green" was false.
 - **Unbuilt, in the order the plans name:** `Fold::fold_over` — every
   schema but auth's and kurji's, so their op-logs still trim nothing
-  behind a checkpoint (`common/src/spine/seal.rs:407-420`) — and a
+  behind a checkpoint (kurji's `Fold::fold_over` and its trim cell landed
+  2026-09-22, above) — and a
   disk-pressure trim; the base a restored spine
-  never installs (`common/src/spine/mod.rs:350`); G3's `facts = N` offer
+  never installs (`common/src/init/backup.rs` reaches `Spine::install_base`
+  only from tests); G3's `facts = N` offer
   narrowing (`common/src/federation.rs:255-262`); zarci's events door and
   its savefile-row migration; samn's `Intake`; floor B (real boxes,
   per-link weather, drivers — `test matrix --cell` still refuses); the
@@ -280,8 +283,9 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   closed except pass 1's **F5** (`blobs::materialize`) and **F6** (no W8
   matrix row), and Q10's one residual stands — the three oversized files
   (`slepau/auth/src/db/spine.rs`, `slepau/talebox/src/fed/node.rs`,
-  `pool/src/head.rs`) split on next touch. All 282 `covers` entries in
-  `promises.toml` resolve, and the one soundness gap is closed: promise
+  `pool/src/head.rs`) split on next touch. All 283 `covers` entries in
+  `promises.toml` resolve — 282 tests and one `code:` cover — and the one
+  soundness gap is closed: promise
   17's cover names production machinery rather than a test
   (`code:common/src/node.rs:close_sessions`), which the table now says out
   loud — a `code:` cover is the machinery, every other is a test, and a

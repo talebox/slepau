@@ -278,9 +278,9 @@ fn notes_in(data: &Path) -> usize {
 /// It reads through `client::journal::pending_in`, the core's **read-only**
 /// door, and never `Journal::open` (P12): opening a journal is a *write* —
 /// it makes the directory, and it may compact a log the mount is holding
-/// open and appending to. `dacru status --json` is polled, by the app's
-/// widget and by whatever a person wires up, so it leaves the walls exactly
-/// as it found them. This used to be forty-odd lines of the journal's
+/// open and appending to. `dacru status --json` is polled — by whatever a
+/// person wires up — so it leaves the walls exactly as it found them.
+/// This used to be forty-odd lines of the journal's
 /// record shape, hand-rolled here, with a test to prove the copy agreed
 /// (D11); the door exists now, so the copy is gone and the test moved on to
 /// pinning the promise.
@@ -593,9 +593,8 @@ mod tests {
 	/// writer's door: it makes the directory, and it compacts a log whose
 	/// records have gone mostly dead — while the mount that owns the file
 	/// holds it open and appends to it. `dacru status --json` is polled, by
-	/// the app's widget and by whatever a person wires up, so it reads the
-	/// walls and leaves them exactly as it found them — dead records and
-	/// all.
+	/// whatever a person wires up, so it reads the walls and leaves them
+	/// exactly as it found them — dead records and all.
 	#[test]
 	fn a_status_poll_leaves_every_journal_exactly_as_it_found_it() {
 		let t = TmpDir::new("dacru_status", "read_only");

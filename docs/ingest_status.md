@@ -17,8 +17,9 @@
 - **One run per verb.** Every `dacru` verb stamps one run id — `ingest_<ts>_<6
   rand>`, `takeout_<ts>_<6 rand>` (`client/src/batch.rs`'s `run_id_for`) — on
   every call it makes; the box keeps it per record as `arrival.batch` and keys
-  its own small run state by it (`slepau/kurji/src/db/plans.rs`). One run, one
-  card. Lanli already names the run the **arrival**. The live mount and a
+  its own small run state by **(owner, run)** — an `X-Batch` means something
+  only to its authenticated sender (`slepau/kurji/src/db/plans.rs`). One run,
+  one card. Lanli already names the run the **arrival**. The live mount and a
   single-file `post` are not runs (empty batch).
 - **One notification per run, never per file.** The ingest doors broadcast a
   bare `ingest/blobs` once per landed batch (or slice) and `ingest/tree` once
@@ -30,7 +31,10 @@
   is stored, so nothing can go stale. The box's only durable facts are records
   (minted per landed part and slice by `record_landed`, durable before the
   door answers) plus the run's own small state — the plan, `seen`, `ended`,
-  `receipt` — and **none of them is progress**.
+  `receipt` — and **none of them is progress**. That map is bounded twice
+  over: two run windows of age, 512 entries evicted least-recently-heard-from
+  first (`plans::MAX_RUN_STATES`); and the receipt alone rides a spine key of
+  its own, written at once — a receipt write that fails is a 500.
 - **A name arrives only at the tree leg.** The blobs lane's records are
   nameless on the box (`arrival.how == Ingest`, empty `name`); the tree door's
   naming pass fills it. A run that never reached its tree leg leaves nameless
@@ -156,16 +160,19 @@ design, so a killed run and a finished one look alike from the records alone —
 and a `done` run can still have hundreds of unnamed records. So the design is
 three small moving parts converging on one derived word:
 
-1. **One small stored record per run** (`slepau/kurji/src/db/plans.rs`): the
+1. **One small stored record per (owner, run)**
+   (`slepau/kurji/src/db/plans.rs`): the
    plan it already held, plus `seen` (the **server** clock at the
 run's last door call carrying its `X-Batch` — every door: the four `ingest/*`
 doors, the drop door and the end door), `ended` (the server clock the caller
 said it was done), and `receipt` (host, path, hash, size — filed when the
 `.receipts` tree leg lands). A later call **clears** `ended`: the last word
-wins, and a run that speaks again is live again. `seen` is persisted cheaply —
-the spine write is debounced to a minute (`plans::SEEN_FLUSH_SECS`) — and a
-crash losing that minute only makes `seen` conservative, because a run's
-records carry the floor the verdict falls back to.
+wins, and a run that speaks again is live again. The receipt rides a spine key
+of its own, written at once and merged back at load; the rest of the record is
+rewritten whole at most once a minute (`plans::SEEN_FLUSH_SECS`), and the flush
+mark moves only on a write that landed. A crash losing that minute only makes
+`seen` conservative — a run's records carry the floor the verdict falls back
+to.
 2. **The end door** (`POST /kurji/ingest/end`, `X-Batch`, empty body,
    logged-in): stamps `ended`. Idempotent; a later request re-opens. The
 callers that can say it, say it: the browser after a whole drop's queue drains
@@ -248,9 +255,11 @@ unchanged — `stopped`/`done` are what a row *says* while listed.
   (`dacru/src/ingest.rs`). A caller that cannot say omits them; an older
   client never sends them.
 - The ingest door reads them beside `X-Batch` and keeps them **with the run**,
-  never with each record: one entry per run id, written once, so nothing about
-  a run's *progress* is stored. It lives in the box's own run state
-  (`slepau/kurji/src/db/plans.rs`, §4c) — not a file, a sidecar or a cache.
+  never with each record: one entry per (owner, run id), written once, so
+  nothing about a run's *progress* is stored. It lives in the box's own run
+  state (`slepau/kurji/src/db/plans.rs`, §4c) — not a file, a sidecar or a
+  cache. A pre-upgrade id-only entry still reads, as unowned (`""`) and
+  unclaimable: no authenticated caller is that owner.
 - **The browser's own drop announces it too**: `web/common/stores/media.ts`'s
   `plan_headers` stamps the two numbers on every file of a `post_many` drop,
   and the drop door (`slepau/kurji/src/ends.rs`'s `media_post`) keeps them
@@ -290,9 +299,11 @@ body) answers `{ "run": "ingest_1a2b3c_x9y8z7", "ended": 1758096000 }`:
 - **Minted** in the tree door's `.receipts` branch
   (`slepau/kurji/src/ingest.rs`), where the request's `X-Batch`, the host, the
   entry's hash and size are already in hand: the run's `receipt` (host, path,
-  hash, size) is written with the run (`DB::note_run_receipt`). It carries no
-  counts — the content is the receipt — and a run converges one receipt
-  (`dacru/src/send.rs`'s `converge_receipt`).
+  hash, size) is written at once on its own spine key, never through the
+  debounced map (`DB::note_run_receipt`), and the door answers **500** if that
+  write fails — the leg is sent again. It carries no counts — the content is
+  the receipt — and a run converges one receipt (`dacru/src/send.rs`'s
+  `converge_receipt`).
 - **Consumed** by the card, which reads it off the row and, on `done`, links
   `GET /kurji/blob/<hash>?name=<file>` — the attic's owner- gated blob door
   (`slepau/kurji/src/attic.rs`, already there). No client-side receipt parser,

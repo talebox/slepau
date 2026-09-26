@@ -442,7 +442,10 @@ names the input, so a re-judgment of an unchanged input is one fact.
 
 **Merge.** Registers, LWW by `(counter, author)` per key — facts per b3,
 judgments per key (the model is not deterministic; the last word wins,
-deterministically by counter), told/profile per their own ids.
+deterministically by counter — **except that an answer always outranks a
+refusal**: answers race answers and refusals race refusals, so a box that
+couldn't ask can never overwrite another box's description), told/profile per
+their own ids.
 `ToldUnset` is a tombstone (the author's `DELETE /told/{id}`); a later
 `ToldSet` under the same id revives. Vectors are **never facts**: f16
 sidecars are derived, stay where the bytes are, and a replica re-embeds
@@ -461,9 +464,10 @@ clean-install rule owns it.
 
 **Tests.** In `slepau/lanli/src/db/`: two in-process spines; a told
 written at one box answers at the other; an untell tombstones it on both;
-concurrent judgments of one key converge on one row; the facets rebuild
-identically from the folded tables. No matrix cell. **Retires:** nothing
-with a pen; the savefile ladder and format-7 readers.
+concurrent judgments of one key converge on one row; a refusal never displaces
+another box's answer; the facets rebuild identically from the folded tables.
+No matrix cell. **Retires:** nothing with a pen; the savefile ladder and
+format-7 readers.
 
 ## Cross-service hazards
 

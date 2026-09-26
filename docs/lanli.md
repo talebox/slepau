@@ -148,8 +148,11 @@ prompt carries the group line, the parent's description, told words, the member
 listing to `LISTING_CAP`, a `profile:` line per distinct thing an owning person
 has said about themselves, and the group's own free mtime evidence (`rhythm:`)
 — evidence, never an instruction, same as `told:`. Since v5 the listing is
-numbered and a part claims `rows` off it; the reply is capped
-(`REPLY_MAX_TOKENS`).
+numbered and a part claims `rows` off it; since **v6** the stored claim is the
+member's own hash (`Part.b3s`, row-unique where a name is not), with the
+printed `names` kept beside it — a pre-v6 row still resolves by name and keeps
+that widening until the re-judge rule re-describes the group — and the reply is
+capped (`REPLY_MAX_TOKENS`).
 
 **Out** — the one tool, `describe_group`, `tool_choice: required`. It
 *describes*; it wants nothing:
@@ -277,7 +280,9 @@ has no field for a fact kurji owns (kind, arrival), by construction.
 `POST /resolve` answers a view's meaning filters — `label`, `person`, `event`,
 `text`, `shelf` — from the index and `told` alone, scoped like `/search`, never
 a model call. Filters in one request AND together; an `any_of` group asks once
-per filter and unions. Answers media ids, matching kurji's `CursorQuery::ids`.
+per filter and unions. Answers media ids, matching kurji's `CursorQuery::ids`,
+plus `near_capped` — true when the request's near scan hit `NEAR_SCAN_CAP` and
+the answer is what the budget reached.
 
 **The island's own tell takes the door it can (built 2026-09-22).** The
 Inspector's "Add a word" field posted `/told` for every sentence while a drop
@@ -379,7 +384,9 @@ asker's own token can read.
 Config (`config/lanli/`, `LANLI_*` in the one binary):
 `UPSTREAM_SMALL_URL`/`LOOK_BUDGET` for evidence, `UPSTREAM_URL`/`JUDGE_MODEL`/
 `JUDGE_BUDGET` for judgment, `LISTING_CAP` for the prompt's member listing,
-`HEAR_*` for the listen, `GROUP_GAP_SECS`/`SINGLE_GAP_SECS` for the chains,
+`NEAR_SCAN_CAP` for one `near` request's record budget (20 000 — the vector
+and literal walks share it), `HEAR_*` for the listen,
+`GROUP_GAP_SECS`/`SINGLE_GAP_SECS` for the chains,
 `SETTLE_SECS` for arrivals, `FACES` (off | on) with `FACE_CLUSTER_COS` for
 people, `BLOB_MAX` for the byte lease. A `JUDGE_BUDGET` of zero is the
 household's word whole: the big box is never touched.

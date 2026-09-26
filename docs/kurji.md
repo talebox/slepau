@@ -490,9 +490,11 @@ min-of-max and this field touches none of it, and with nothing to be close to
 the mode is disabled rather than silently equal to `newest`.
 
 **10. "Like this".** `Filter::Near { seed, threshold }` — seed an item, a
-word, or a whole place — resolves through lanli's scored `POST /members`; a
-word is **embedded, never looked up**. One number cannot serve all three
-seeds, so the default follows the seed kind and `threshold` overrides; a
+word, or a whole place — resolves through lanli's scored `POST /members`; the
+answer carries `near_capped` beside the sets, true when the librarian's
+per-request scan cap cut the walk (kurji reads the ids and drops the flag
+today); a word is **embedded, never looked up**. One number cannot serve all
+three seeds, so the default follows the seed kind and `threshold` overrides; a
 **detent is not a threshold** (a detent is confidence in a judgment, a cosine
 is a distance), so `near` carries a threshold alone, and `Filter::floor()`
 answers `0.0` for a `Near` — a detent floor would have cut every word seed's
@@ -512,9 +514,11 @@ and only the rank may move the grid — a literal hit is a floor, never a clamp.
 `POST /closest` loosens every clause to the widest detent and answers a
 **union rank, never a gate** — the floor is coarse recall and the rank is the
 real answer (*guitar* needs above 0.170, *grandma* at or below 0.131).
-`Order::Closest` gets its number from `POST /lanli/closest`, asked once per
-page with no lock held and applied as a **stable** sort over the membership
-already decided: a member lanli says nothing about is *unranked, not last*,
+`Order::Closest` gets its number from `POST /lanli/closest` — answered
+`{closest, near_capped}`, a true flag meaning the rank is over what the cap
+reached (kurji applies the rank and drops the flag) — asked once per page with
+no lock held and applied as a **stable** sort over the membership already
+decided: a member lanli says nothing about is *unranked, not last*,
 and with nothing to be close to, or no librarian, the page falls back to
 newest **and says so in the answer**. `/members` answers an empty set both for
 "nothing is like this" and for "I never found the thing you pointed at": a
@@ -558,8 +562,8 @@ librarian still never asks, never moves, never notifies; now it also never
   `DELETE /profile/{id}` (`lanli/src/profile.rs`, `ProfileNote`).
   `judge::canonical_input` carries a `profile:` line per distinct thing an
   owner has said, newest first, capped like `told:` — evidence, never an
-  instruction (`judge::SYSTEM_PROMPT`). `JUDGE_VERSION` is v5;
-  `judge::PREVIOUS_VERSIONS` holds **v4–v2 standing**.
+  instruction (`judge::SYSTEM_PROMPT`). `JUDGE_VERSION` is v6;
+  `judge::PREVIOUS_VERSIONS` holds **v5–v2 standing**.
 - **A small vocabulary door rode along**: `GET /vocabulary`
   (`resolve.rs::vocabulary`) answers every label/person/event name with a real
   count, scoped to the asker, from the index and `told` alone — one `{filter:
@@ -660,8 +664,8 @@ Gates: `pass::tests::a_look_waits_for_a_young_mtime_to_settle`,
 6. **Profiles.** Rhythm evidence (`lanli/src/rhythm.rs`) + the device profile
    placard (`GET /devices`); the person profile (`POST`/`GET`/`DELETE
    /profile`) briefing every judgment and read by tavla; the vocabulary door
-   (`GET /vocabulary`) carried along. `JUDGE_VERSION` v5
-   (`judge::PREVIOUS_VERSIONS` holds v4–v2 standing). Gate:
+   (`GET /vocabulary`) carried along. `JUDGE_VERSION` v6
+   (`judge::PREVIOUS_VERSIONS` holds v5–v2 standing). Gate:
    `profile::tests::the_device_profile_names_the_machine_with_tax_stuff_scoped_to_its_owner`
    — a machine's judgment mentioning tax paperwork answers for its owner and
    nobody else; tavla's own reading of the door is agent D2's seam.

@@ -56,6 +56,14 @@ This contract keeps one discipline. State-based, everywhere.
 - The box never shows the same node twice: if the finishing save has
   already landed in `messages`, that fetch answers `pending: null`.
   Deduplication is the box's job, never a device's.
+- **The save and the turn are two moments**: a fetch in the gap between a
+  send's save and the turn's registration answers the pre-turn state —
+  the ask in `messages`, `pending: null`, the answer not yet saved. It is
+  complete and well-formed, but it is not "the turn is over": a device
+  that wants the answer polls to the **save** (the answer in `messages`),
+  never to `pending: null` alone (`slepau/tavla`'s
+  `sync_contract::the_finish_gap_answers_the_state_before_the_turn` pins
+  the gap).
 - A well-formed id the box doesn't know yet answers the empty
   transcript `{seq: 0, messages: [], pending: null}` — a chat exists
   once its first send saves.

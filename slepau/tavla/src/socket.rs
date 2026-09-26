@@ -11,9 +11,12 @@
 //! - `conversations/<id>` → the transcript (`conversation::view::Transcript`):
 //!   `{ seq, messages, pending, … }`, complete at any instant. While a turn
 //!   runs, `messages` stop at the node it continues from and `pending`
-//!   carries the rest, message-shaped. A well-formed id nobody saved yet is
-//!   the empty transcript, not an error — a chat exists once its first send
-//!   saves.
+//!   carries the rest, message-shaped. A fetch in the gap between a send's
+//!   save and the turn's registration answers that pre-turn state
+//!   (`pending: null`, the ask alone) — well-formed, but the answer is
+//!   polled for by its save, not by `pending` going null. A well-formed id
+//!   nobody saved yet is the empty transcript, not an error — a chat exists
+//!   once its first send saves.
 //! - `user` → `{ effort, model, assistant }` — the default new chats start
 //!   at, the name the box answers *as* (the empty state greets with it), and
 //!   the name it answers *to*: the very string its mention parse reads

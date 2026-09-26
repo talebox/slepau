@@ -1167,27 +1167,8 @@ pub async fn media_patch(
 	State(db): State<LockedAtomic<DB>>,
 	State(tx_resource): State<ResourceSender>,
 	Extension(user_claims): Extension<UserClaims>,
-	for_user: Option<Extension<crate::librarian::ForUser>>,
 	Json(media_patch): Json<MediaPatch>,
 ) -> Result<impl IntoResponse, Response> {
-	// The librarian's hand (`librarian::for_user`) dates, and does nothing
-	// else: a name, a share or a counted flip is a person's to set
-	if for_user.is_some() {
-		let dates_only = media_patch.taken.is_some()
-			&& media_patch.name.is_none()
-			&& media_patch.shared.is_none()
-			&& media_patch.tier.is_none()
-			&& media_patch.counted.is_none();
-		if !dates_only {
-			return Err(
-				(
-					StatusCode::FORBIDDEN,
-					"The librarian's hand sets dates, nothing else.",
-				)
-					.into_response(),
-			);
-		}
-	}
 	{
 		let db = db.rlock();
 		db.get(id).ok_or(DbError::NotFound.into_response())?;
@@ -3011,7 +2992,6 @@ mod tests {
 				State(db.clone()),
 				State(tx.clone()),
 				Extension(user("alice")),
-				None,
 				Json(p),
 			)
 		};
@@ -3092,7 +3072,6 @@ mod tests {
 				State(db.clone()),
 				State(tx.clone()),
 				Extension(user("alice")),
-				None,
 				Json(p),
 			)
 		};
@@ -3211,7 +3190,6 @@ mod tests {
 			State(db.clone()),
 			State(tx),
 			Extension(user("public")),
-			None,
 			Json(MediaPatch {
 				shared: Some(true),
 				..Default::default()
@@ -3238,7 +3216,6 @@ mod tests {
 					user: user.into(),
 					..Default::default()
 				}),
-				None,
 				Json(MediaPatch {
 					shared: Some(shared),
 					..Default::default()
@@ -3274,7 +3251,6 @@ mod tests {
 				State(db.clone()),
 				State(tx.clone()),
 				Extension(user("alice")),
-				None,
 				Json(p),
 			)
 		};

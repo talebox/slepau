@@ -181,10 +181,9 @@ retrieval") is the seam it leaves open.
 **One pen per conversation.** `Turns` is keyed by **conversation alone** —
 two people in a room share one pen, and while the box is answering, a second
 mention is saved and queued, never a 409 that loses a message. In a room the
-second ask through the OpenAI door is therefore **saved and answered with
-the receipt**
-(`202 {conversation, seq}`, the same shape a detached send gets); a plain
-one-to-one keeps today's 409 with nothing saved
+second ask through the OpenAI door is therefore **saved and answered with the
+receipt** (`202 {conversation, seq}`, the same shape a detached send gets); a
+plain one-to-one keeps today's 409 with nothing saved
 (`docs/tavla_sync.md`, Send).
 
 **The plain message door is free.** A person's message is appended to the

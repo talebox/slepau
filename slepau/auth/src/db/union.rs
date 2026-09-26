@@ -173,7 +173,6 @@ impl DBAuth {
 			// leaves a full log — an unset is a row (`value: None`), not an
 			// absence.
 			knobs_put: data.knobs.clone(),
-			..Default::default()
 		}
 	}
 

@@ -1261,10 +1261,32 @@ fn sessions_are_only_the_tokens_that_still_verify() {
 	);
 }
 
-// ── the migration: sites out, roles in (docs/auth_roles.md) ───────────
-
+/// Law 4's clean cut: the box settings never ride the blob, so a blob
+/// that carries them inline — the shape a pre-`knobs.json` build wrote —
+/// has them ignored. The field comes off the one store, so with nothing
+/// turned there it is the binary's own default.
 #[test]
-fn a_pre_role_db_folds_into_the_one_map() {
+fn inline_settings_on_a_blob_are_not_read() {
+	let mut db = household();
+	db.new_user("nina", "nina's pass", Role::Member).unwrap();
+	let mut blob = serde_json::to_value(&db).unwrap();
+	blob["max_age"] = json!(3600);
+	blob["claims"] = json!({ "media_limit": 1000 });
+
+	let read: DBAuth = serde_json::from_value(blob).unwrap();
+	assert_eq!(read.max_age, MAX_AGE_DEFAULT);
+	assert!(read.claims.is_empty());
+}
+
+// ── the pre-role DB is refused, not folded (docs/auth_roles.md) ───────
+
+/// The sites+admins shape is a shape no build writes any more. It is not
+/// folded and it is not migrated: the boot refuses — loudly, and
+/// deliberately by panic, because a serde `Err` would send `common::init`
+/// down its recovery ladder and boot an *empty* DB over a full house.
+#[test]
+#[should_panic(expected = "no version key")]
+fn a_pre_role_db_is_refused_loudly() {
 	// Exactly the shape auth wrote before roles existed: sites holding
 	// members, admins beside them, hosts pointing at sites.
 	let old = json!({
@@ -1294,80 +1316,28 @@ fn a_pre_role_db_folds_into_the_one_map() {
 				},
 				"sites": ["babab_babab"],
 				"super": true
-			},
-			{
-				"user": {
-					"user": "bob",
-					"pass": "$argon2id$v=19$m=1,t=1,p=1$c29tZXNhbHQ$hash",
-					"active": true,
-					"claims": {}
-				},
-				"sites": [],
-				"super": false
 			}
 		]
 	});
 
-	let db: DBAuth = serde_json::from_value(old).unwrap();
-
-	// Admins became roles; site users became members.
-	assert_eq!(db.users.get("john12").unwrap().rlock().role, Role::Super);
-	assert_eq!(db.users.get("bob").unwrap().rlock().role, Role::Admin);
-	assert_eq!(db.users.get("grandma").unwrap().rlock().role, Role::Member);
-	// The site's max_age and claims became the box settings.
-	assert_eq!(db.max_age, 3600);
-	assert_eq!(db.claims.get("home"), Some(&json!("lusab")));
-
-	// Nothing else came along.
-	assert_eq!(grandma_fresh_fields(&db), (0, 0, 0));
-
-	// …and what it writes back is the new shape, version and all.
-	let out = serde_json::to_string(&db).unwrap();
-	assert!(out.contains("\"version\":1"), "{out}");
-	assert!(!out.contains("sites"), "{out}");
-	assert!(!out.contains("hosts"), "{out}");
-	assert!(!out.contains("admins"), "{out}");
-	let back: DBAuth = serde_json::from_str(&out).unwrap();
-	assert_eq!(
-		back.users.get("john12").unwrap().rlock().role,
-		Role::Super,
-		"the fold round-trips"
-	);
+	let _: DBAuth = serde_json::from_value(old).unwrap();
 }
 
-fn grandma_fresh_fields(db: &DBAuth) -> (u64, usize, usize) {
-	let grandma = db.users.get("grandma").unwrap().rlock();
-	(
-		grandma.revoked_at,
-		grandma.sessions.len(),
-		grandma.devices.len(),
-	)
-}
-
-/// The two old namespaces could hold one name twice. Merging would guess at
-/// identity, so the boot refuses — loudly, with both records printed — and
+/// One record per name, however many the file holds: a duplicated name is
+/// not a person to merge, and silently keeping the last one would guess at
+/// identity. The boot refuses — loudly, with both records printed — and
 /// deliberately by panic: a serde `Err` would send `common::init` down its
 /// recovery ladder and boot an *empty* DB over a full house.
 #[test]
 #[should_panic(expected = "exists twice")]
-fn a_name_collision_refuses_the_boot_loudly() {
+fn a_duplicated_name_refuses_the_boot_loudly() {
 	let record = json!({
 		"user": "bob",
 		"pass": "$argon2id$v=19$m=1,t=1,p=1$c29tZXNhbHQ$hash",
 		"active": true,
 		"claims": {}
 	});
-	let old = json!({
-		"sites": [{
-			"id": "babab_babab",
-			"name": "Default Site",
-			"max_age": 86400,
-			"claims": {},
-			"users": { "bob": record }
-		}],
-		"hosts": [],
-		"admins": [{ "user": record, "sites": [], "super": true }]
-	});
+	let old = json!({ "version": 1, "users": [record, record] });
 	let _: DBAuth = serde_json::from_value(old).unwrap();
 }
 
@@ -1377,8 +1347,8 @@ fn a_db_written_today_reads_back_and_member_records_stay_lean() {
 	db.new_user("nina", "nina's pass", Role::Member).unwrap();
 
 	let text = serde_json::to_string(&db).unwrap();
-	// A member record says nothing about roles — defaulted + skipped, like
-	// everything added after the DB existed.
+	// A member record says nothing about roles — defaulted + skipped, so a
+	// member's record carries no role field.
 	assert_eq!(
 		text.matches("\"role\"").count(),
 		1,

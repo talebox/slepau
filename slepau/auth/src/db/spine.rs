@@ -5,8 +5,7 @@
 //! **The shape is write-through, and everything is precious.** Auth's
 //! volume is tiny — logins, invites, the occasional role change — so every
 //! commit is durable: the login that just got its cookie survives a
-//! `kill -9` one millisecond later, which is the 2-hour window this
-//! migration closes.
+//! `kill -9` one millisecond later.
 //!
 //! **The op-log is auth's own audit truth**: who minted the invite that
 //! admitted this box is auth's record, not vreji's expendable telemetry.
@@ -17,20 +16,20 @@
 //! and plaintext only through the break-glass CLI export.
 //!
 //! **Policy leaves the data** (law 4): `max_age` and the box-default
-//! `claims` are config rows the admin door and the CLI's `config` verb
-//! turn, not fields frozen into the savefile by whichever binary
-//! initialized it. A value is a row; the default is *no row*, so a retuned
-//! default reaches every box nobody configured. `Data` carries them in
-//! memory only — the import lifts an old savefile's copy into the rows
-//! exactly once, the export reads them back for the load — and never on
-//! disk or in a pool head: a box restored from the pool comes back on the
-//! code default, and the knob is a CLI away.
+//! `claims` are the box's choices in `knobs.json`, beside the pool, not
+//! fields frozen onto a blob by whichever binary wrote it. A value is a
+//! row; the default is *no row*, so a retuned default reaches every box
+//! nobody configured. `Data` carries neither, on disk or in a pool head:
+//! the in-memory [`DBAuth`] holds them for the mint path, and a box
+//! restored from the pool comes back on the code default ([`crate::knobs::materialize`]
+//! brings a restored box's own choices back at boot, and the knob is a CLI
+//! away).
 //!
 //! **Boot.** [`boot`] opens the spine beside the savefile. Initialized →
 //! it is the truth and the savefile is ignored. Not yet → the recovery
-//! ladder (savefile, pool head) is read one last time and imported in a
-//! single transaction; a crash mid-import leaves no marker and the next
-//! boot simply imports again. The ladder itself lives in
+//! ladder (savefile, pool head) is read and imported in a single
+//! transaction; a crash mid-import leaves no marker and the next boot
+//! simply imports again. The ladder itself lives in
 //! [`common::spine::boot::ladder`], envelope-aware — a checkpoint+ops
 //! head folds by replay ([`DBAuth::apply`]).
 
@@ -45,8 +44,6 @@ use common::{
 	knobs::Scope,
 	spine::{
 		Schema,
-		config::config_del_txn,
-		config_get_txn, config_put_txn,
 		facts::{Fact, FactKey, Fold},
 		json,
 	},
@@ -59,8 +56,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-	DBAuth, MAX_AGE_DEFAULT, Settings,
-	data::{DB_VERSION, DBAuthData},
+	DBAuth,
+	data::DBAuthData,
 	invite::{Claim, Invite, InviteId, InviteKind},
 	node::Join,
 };
@@ -84,34 +81,7 @@ const DEPARTED: TableDefinition<&str, u64> = TableDefinition::new("departed");
 /// union cargo by [`Stamped::crosses`].
 const KNOBS: TableDefinition<&str, &[u8]> = TableDefinition::new("knobs");
 
-/// The box settings, as config rows (docs/persistence.md, law 4): the one
-/// knob the old site's `max_age` was for, and the box-default claims.
-const K_MAX_AGE: &str = "max_age";
-const K_CLAIMS: &str = "claims";
-
-/// The two settings rows, written or dropped inside one transaction. A
-/// value is a row; the default — `0` at the admin door, or the default's
-/// own number — is no row, so the default stays the binary's instead of
-/// whichever number was current when the row was written.
-fn settings_rows_txn(
-	txn: &WriteTransaction,
-	max_age: usize,
-	claims: &BTreeMap<String, Value>,
-) -> Result<(), String> {
-	if matches!(max_age, 0 | MAX_AGE_DEFAULT) {
-		config_del_txn(txn, K_MAX_AGE)?;
-	} else {
-		config_put_txn(txn, K_MAX_AGE, &max_age)?;
-	}
-	if claims.is_empty() {
-		config_del_txn(txn, K_CLAIMS)?;
-	} else {
-		config_put_txn(txn, K_CLAIMS, claims)?;
-	}
-	Ok(())
-}
-
-/// Where the spine lives: beside the savefile the box used to write —
+/// Where the spine lives: beside the savefile a first boot writes —
 /// `AUTH_DB_PATH`'s folder, `auth.spine.redb`.
 pub fn path(conf: &Conf) -> PathBuf {
 	Path::new(&conf.db_path)
@@ -136,9 +106,6 @@ pub struct Rows {
 	/// one with `value: None`. Upserts by [`KnobRow::key`], so a set and a
 	/// later unset are one slot, exactly as the fold treats them.
 	pub knobs_put: Vec<KnobRow>,
-	/// The box settings restated — the `max_age` and `claims` config rows,
-	/// as the admin door said them (`max_age: 0` is the default: no row).
-	pub settings_put: Option<Settings>,
 }
 
 impl Rows {
@@ -162,7 +129,6 @@ impl Rows {
 			&& self.departed_put.is_empty()
 			&& self.departed_del.is_empty()
 			&& self.knobs_put.is_empty()
-			&& self.settings_put.is_none()
 	}
 }
 
@@ -191,8 +157,8 @@ impl KnobRow {
 /// **Auth's fold output**: the roster plus the knob registers.
 ///
 /// The roster half is [`DBAuthData`] **flattened**, so the JSON a savefile,
-/// a pool head's checkpoint or `spine cat` carries keeps every spelling it
-/// ever had and picks up `knobs` only when there are registers to carry.
+/// a pool head's checkpoint or `spine cat` carries spells the roster flat
+/// and picks up `knobs` only when there are registers to carry.
 #[derive(Serialize, Deserialize, Default)]
 pub struct AuthData {
 	#[serde(flatten)]
@@ -201,7 +167,7 @@ pub struct AuthData {
 	pub knobs: Vec<KnobRow>,
 	/// The ordering keys a fold over this Data needs — see [`Witness`]. The
 	/// rows never carry it ([`AuthSchema::import`]/[`AuthSchema::export`]
-	/// ignore it), so a savefile and an old head keep their exact spelling;
+	/// ignore it), so a savefile and a head keep their exact spelling;
 	/// the seal lane's base does, because only the base folds over itself.
 	#[serde(default, skip_serializing_if = "Witness::is_empty")]
 	pub witness: Witness,
@@ -217,8 +183,8 @@ pub struct AuthData {
 /// It is a summary, not a second log: per user the newest writer of each
 /// field (with the record it carried), the watermark-raise step function,
 /// and the aliveness orders; per invite the newest link order and every
-/// claimant's min/latest with their values; the closed ids; the settings
-/// and knob orders. The property test
+/// claimant's min/latest with their values; the closed ids; the knob
+/// orders. The property test
 /// (`fold_over_is_the_fold_of_prefix_and_tail`) is the gate.
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
 #[serde(default)]
@@ -226,7 +192,6 @@ pub struct Witness {
 	users: BTreeMap<String, UserWitness>,
 	invites: BTreeMap<u32, InviteWitness>,
 	closed: BTreeSet<u32>,
-	settings: Option<Order>,
 	knobs: BTreeMap<String, Order>,
 }
 
@@ -235,7 +200,6 @@ impl Witness {
 		self.users.is_empty()
 			&& self.invites.is_empty()
 			&& self.closed.is_empty()
-			&& self.settings.is_none()
 			&& self.knobs.is_empty()
 	}
 }
@@ -447,7 +411,9 @@ pub enum Op {
 	PassReset {
 		user: Box<User>,
 	},
-	/// The box settings, restated.
+	/// **The box settings a keeper saved** — the audit entry, not the
+	/// store: the values live in `knobs.json` (law 4), and the fold lands
+	/// nothing from this op.
 	SettingsSet {
 		max_age: usize,
 		claims: BTreeMap<String, Value>,
@@ -783,10 +749,10 @@ fn fold_roster(
 	witness: &Witness,
 	facts: &[Fact<Stamped>],
 ) -> (DBAuthData, Witness) {
-	let mut data = DBAuthData::empty();
-	data.max_age = base.max_age;
-	data.claims = base.claims.clone();
-	data.departed = base.departed.clone();
+	let mut data = DBAuthData {
+		departed: base.departed.clone(),
+		..Default::default()
+	};
 
 	// ── people ──
 	let mut tail: BTreeMap<&str, Vec<(Order, &Fact<Stamped>)>> = BTreeMap::new();
@@ -921,26 +887,12 @@ fn fold_roster(
 		}
 	}
 
-	// ── the box's settings ──
-	// LWW by the same order. Policy is per-box (`knobs.json`) since the
-	// settings store moved; the fold still resolves the facts so a log
-	// replayed through it is the writer's state.
-	let mut settings = witness.settings.clone();
-	for fact in facts {
-		if let Op::SettingsSet { max_age, claims } = &fact.op.op {
-			let order = order(fact);
-			if settings.as_ref().is_none_or(|held| order > *held) {
-				settings = Some(order);
-				data.max_age = *max_age;
-				data.claims = claims.clone();
-			}
-		}
-	}
+	// The box settings are `knobs.json`'s (law 4): a `SettingsSet` fact is
+	// the audit entry for a save, never a value this fold lands.
 	(data, Witness {
 		users,
 		invites: links,
 		closed,
-		settings,
 		knobs: BTreeMap::new(),
 	})
 }
@@ -1059,7 +1011,7 @@ pub fn union_facts(spine: &Spine) -> Vec<Fact<Stamped>> {
 impl DBAuth {
 	/// The write-through: one durable transaction of row changes plus
 	/// their ops. A no-op without a spine — the unit tests' DBAuth, and
-	/// exactly what a savefile-era DBAuth was.
+	/// the CLI's before a spine has been imported.
 	///
 	/// **Every op is stamped with the author's next counter here** — the
 	/// one place a fact is minted, so no caller has to remember to. The
@@ -1210,9 +1162,8 @@ impl DBAuth {
 	}
 }
 
-/// Auth's [`Schema`]: five state tables, the savefile-shaped roster
-/// ([`AuthData`], version fold intact) plus the knob registers, the [`Op`]
-/// vocabulary above.
+/// Auth's [`Schema`]: five state tables, the roster ([`AuthData`]) plus
+/// the knob registers, the [`Op`] vocabulary above.
 pub struct AuthSchema;
 
 impl Schema for AuthSchema {
@@ -1269,14 +1220,11 @@ impl Schema for AuthSchema {
 				.insert(key.as_str(), json(row)?.as_slice())
 				.map_err(|e| err(&e))?;
 		}
-		if let Some(settings) = &rows.settings_put {
-			settings_rows_txn(txn, settings.max_age, &settings.claims)?;
-		}
 		Ok(())
 	}
 
-	/// The one-time import: every state table written from the savefile's
-	/// shape, counts verified before returning. A count that doesn't
+	/// The one-time import: every state table written from the ladder's
+	/// data, counts verified before returning. A count that doesn't
 	/// match aborts the whole transaction — no marker, nothing
 	/// half-adopted, the savefile intact.
 	fn import(txn: &WriteTransaction, full: &AuthData) -> Result<(), String> {
@@ -1329,13 +1277,10 @@ impl Schema for AuthSchema {
 		for (table, got, expected) in verify {
 			if got != expected as u64 {
 				return Err(format!(
-					"The import lost rows: {table} holds {got}, the savefile said {expected}."
+					"The import lost rows: {table} holds {got}, the ladder said {expected}."
 				));
 			}
 		}
-		// The lift: an old savefile's box settings become config rows in
-		// this same transaction — a value a row, the default no row
-		settings_rows_txn(txn, data.max_age, &data.claims)?;
 		Ok(())
 	}
 
@@ -1344,12 +1289,9 @@ impl Schema for AuthSchema {
 	/// the knob rows are the file's to materialize (`crate::knobs::publish`).
 	fn export(txn: &ReadTransaction) -> Result<AuthData, String> {
 		let err = |e: &dyn std::fmt::Display| e.to_string();
+		// The version this build writes: `DBAuth::from` refuses any other,
+		// and a spine is this build's own.
 		let mut data = DBAuthData::default();
-		// The version this build writes: the fold in `DBAuth::from` reads
-		// `users` only on v1 and up
-		data.version = DB_VERSION;
-		data.max_age = config_get_txn(txn, K_MAX_AGE).unwrap_or(MAX_AGE_DEFAULT);
-		data.claims = config_get_txn(txn, K_CLAIMS).unwrap_or_default();
 
 		let users = txn.open_table(USERS).map_err(|e| err(&e))?;
 		for row in users.range::<&str>(..).map_err(|e| err(&e))? {
@@ -1378,13 +1320,10 @@ impl Schema for AuthSchema {
 			data.departed.insert(k.value().to_owned(), v.value());
 		}
 		let mut knobs: Vec<KnobRow> = Vec::new();
-		// A spine imported before knobs were a fact has no table to read;
-		// that is no registers, not a broken export.
-		if let Ok(table) = txn.open_table(KNOBS) {
-			for row in table.range::<&str>(..).map_err(|e| err(&e))? {
-				let (_, v) = row.map_err(|e| err(&e))?;
-				knobs.push(serde_json::from_slice(v.value()).map_err(|e| err(&e))?);
-			}
+		let table = txn.open_table(KNOBS).map_err(|e| err(&e))?;
+		for row in table.range::<&str>(..).map_err(|e| err(&e))? {
+			let (_, v) = row.map_err(|e| err(&e))?;
+			knobs.push(serde_json::from_slice(v.value()).map_err(|e| err(&e))?);
 		}
 		knobs.sort_by(|a, b| (&a.scope, &a.name).cmp(&(&b.scope, &b.name)));
 		Ok(AuthData {
@@ -1405,12 +1344,7 @@ impl Schema for AuthSchema {
 			"invites" => txn.open_table(INVITES).map_err(|e| err(&e))?.len(),
 			"joins" => txn.open_table(JOINS).map_err(|e| err(&e))?.len(),
 			"departed" => txn.open_table(DEPARTED).map_err(|e| err(&e))?.len(),
-			"knobs" => match txn.open_table(KNOBS) {
-				Ok(table) => table.len(),
-				// An older spine has no knob table: zero rows, which is what
-				// a box that never turned a knob always had.
-				Err(_) => Ok(0),
-			},
+			"knobs" => txn.open_table(KNOBS).map_err(|e| err(&e))?.len(),
 			_ => return Err(format!("auth has no table named '{name}'")),
 		}
 		.map_err(|e| err(&e))
@@ -1446,14 +1380,14 @@ impl Schema for AuthSchema {
 	}
 }
 
-/// The whole spine as savefile-shaped JSON — a stopped box's state, for
-/// whoever used to read `auth.db.json`. Needs the box stopped: redb holds
-/// its file exclusively.
+/// The whole spine as savefile-shaped JSON — a stopped box's state, the
+/// CLI's break-glass export. Needs the box stopped: redb holds its file
+/// exclusively.
 pub fn export_json(path: &Path) -> Result<serde_json::Value, String> {
 	common::spine::export_json::<AuthSchema>(path)
 }
 
-/// auth's boot: the spine when it's the truth, the old recovery ladder
+/// auth's boot: the spine when it's the truth, the recovery ladder
 /// (savefile → pool head) imported once when it isn't.
 pub fn boot(conf: &'static Conf) -> DBAuth {
 	let path = path(conf);
@@ -1483,8 +1417,8 @@ pub fn boot(conf: &'static Conf) -> DBAuth {
 }
 
 /// Second boot onward: the spine is the truth, loaded whole into the same
-/// in-memory shape a savefile load always built. `max_age`/`claims` come
-/// off the config rows via the export.
+/// in-memory shape a load always built. `max_age`/`claims` are read from
+/// `knobs.json` by the door (`crate::knobs`), never from here.
 pub fn load(spine: Spine) -> DBAuth {
 	let data = spine
 		.export()
@@ -1514,8 +1448,8 @@ pub fn adopt(db: &mut DBAuth, spine: Spine) {
 /// **The import becomes facts, not just rows.** A row with no fact behind it
 /// is a row this box's own union receiver deletes the first time it adopts a
 /// peer's facts ([`DBAuth::absorb_facts`] rebuilds the in-memory DB from the
-/// fold), so a savefile-era roster would erase itself the moment the live
-/// receiver ran. Every row the savefile carried gets the fact it should
+/// fold), so an imported roster would erase itself the moment the live
+/// receiver ran. Every row the ladder carried gets the fact it should
 /// always have had; a box that wrote its roster at a door has had those
 /// facts all along.
 ///
@@ -1532,9 +1466,9 @@ fn adopt_data(db: &mut DBAuth, spine: Spine, knobs: Vec<KnobRow>, marks: Marks) 
 	};
 	spine
 		.import(&data)
-		.unwrap_or_else(|e| panic!("Couldn't import the savefile into the spine: {e}"));
+		.unwrap_or_else(|e| panic!("Couldn't import the ladder's data into the spine: {e}"));
 	info!(
-		"Imported the savefile into the spine ({} user(s), {} knob row(s), counts \
+		"Imported the ladder's data into the spine ({} user(s), {} knob row(s), counts \
 		 verified) — redb is the truth now.",
 		db.users.len(),
 		data.knobs.len()
@@ -1551,15 +1485,15 @@ fn adopt_data(db: &mut DBAuth, spine: Spine, knobs: Vec<KnobRow>, marks: Marks) 
 	}
 }
 
-/// The facts a savefile-era roster never had, batched per author.
+/// The facts an imported roster never had, batched per author.
 ///
 /// Users and tombstones are authored the way their doors author them today
 /// (the empty actor, [`DBAuth::new_user`] and [`DBAuth::del_user`]); an
 /// invite is its issuer's; a join is the joining box's. A join whose invite
 /// is still on the roster claims *that* row — so the fold lands on the same
-/// state the rows hold — while a join from the old burn era, whose link is
-/// gone, gets a synthesized one: the secret is spent, so no hash can verify,
-/// and the claim names the box the join already named.
+/// state the rows hold — while a join whose link is gone (deleted or pruned
+/// since) gets a synthesized one: the secret is spent, so no hash can
+/// verify, and the claim names the box the join already named.
 fn import_ops(roster: &DBAuthData) -> Vec<(String, Vec<Op>)> {
 	let mut batches: BTreeMap<String, Vec<Op>> = BTreeMap::new();
 	let mut anyone = |actor: &str, op: Op| {
@@ -1663,14 +1597,13 @@ fn merge_knobs(rows: &mut Vec<KnobRow>, tail: &[Fact<Stamped>]) {
 
 #[cfg(test)]
 mod tests {
-	use std::collections::BTreeMap;
-
 	use common::{test_env::TmpDir, utils::get_secs};
 	use serde_json::{Value, json};
 
 	use super::*;
 	use crate::{
 		db::{
+			MAX_AGE_DEFAULT,
 			invite::{Invite, InviteKind, InviteSet, NodeGrant},
 			node::{JoinRequest, NodeInviteSet},
 		},
@@ -1711,31 +1644,25 @@ mod tests {
 
 	fn node_key(fill: u8) -> String { hex::encode([fill; 32]) }
 
-	/// The boot-migration gate, in-crate: a savefile built the old way
-	/// imports on first boot; the marker says redb is the truth; the
-	/// second boot reads the spine and never the savefile.
+	/// The boot gate, in-crate: the ladder's find imports on first boot;
+	/// the marker says redb is the truth; the second boot reads the spine
+	/// and never the ladder again.
 	#[test]
-	fn a_savefile_imports_once_then_the_spine_is_the_truth() {
+	fn a_first_boot_imports_once_then_the_spine_is_the_truth() {
 		let _knobs = test_env::knobs_guard();
 		let _revoked = test_env::revoked_guard();
 		let _devices = test_env::devices_guard();
 		let dir = tmp("import");
 
-		// The old world, exactly as a savefile-era auth built it
-		let mut old = DBAuth::default();
-		old.new_user("john12", "john12", Role::Super).unwrap();
-		old
+		// What the ladder finds on a box's first boot: people, a member
+		// link, a booked node link, a tombstone.
+		let mut found = DBAuth::default();
+		found.new_user("john12", "john12", Role::Super).unwrap();
+		found
 			.new_user("grandma", "grandma's pass", Role::Member)
 			.unwrap();
-		// The settings as a savefile-era auth held them: two fields on the
-		// blob. They become config rows at import, and this test is about
-		// that transplant — the *door* writes them to the one settings store
-		// now (`settings_live_in_the_one_store`), which is a different
-		// question.
-		old.max_age = 3600;
-		old.claims = [("media_limit".into(), json!(1000))].into();
-		old.new_invite("john12", InviteSet::default()).unwrap();
-		let minted = old
+		found.new_invite("john12", InviteSet::default()).unwrap();
+		let minted = found
 			.new_node_invite("john12", NodeInviteSet {
 				grant: NodeGrant {
 					household: "south".into(),
@@ -1744,7 +1671,7 @@ mod tests {
 				max_age: 0,
 			})
 			.unwrap();
-		old
+		found
 			.redeem_node_invite(JoinRequest {
 				secret: minted.secret,
 				node_pk: node_key(7),
@@ -1752,29 +1679,22 @@ mod tests {
 				..Default::default()
 			})
 			.unwrap();
-		old.new_user("nina", "nina's pass", Role::Member).unwrap();
-		old.del_user("john12", "nina").unwrap();
-		// A savefile-era binary wrote the box settings inline; today's
-		// serializer doesn't, so the fixture puts them back where they were
-		let mut savefile = serde_json::to_value(&old).unwrap();
-		savefile["max_age"] = json!(old.max_age);
-		savefile["claims"] = json!(old.claims);
+		found.new_user("nina", "nina's pass", Role::Member).unwrap();
+		found.del_user("john12", "nina").unwrap();
 
-		// First boot: the ladder's parse, then the one-time import
-		let mut db: DBAuth = serde_json::from_value(savefile).unwrap();
+		// First boot: the ladder's find, imported whole
 		let spine = spine_at(&dir);
 		assert!(!spine.initialized(), "a fresh spine has no marker");
-		adopt(&mut db, spine);
-		let before = canonical(&db);
+		adopt(&mut found, spine);
+		let before = canonical(&found);
 		// redb holds its file exclusively — the reboot needs it back
-		drop(db);
+		drop(found);
 
 		// Second boot: the marker is what skips the import
 		let spine = spine_at(&dir);
 		assert!(spine.initialized(), "redb is the truth now, and says so");
 		let db = load(spine);
 		assert_eq!(canonical(&db), before, "everything rode the transplant");
-		assert_eq!(db.max_age, 3600, "the settings came off the config rows");
 		assert!(db.departed.contains_key("nina"), "the tombstone survived");
 
 		// …and a mutation after the load writes through like any other
@@ -1793,19 +1713,19 @@ mod tests {
 		crate::device::publish(Default::default());
 	}
 
-	/// **The import is a fold, not a pile of rows.** Every row a savefile
-	/// carries gets the fact it should always have had, so the log left behind
-	/// folds to the very state that was imported — which is what keeps
+	/// **The import is a fold, not a pile of rows.** Every row the ladder's
+	/// data carries gets the fact it should always have had, so the log left
+	/// behind folds to the very state that was imported — which is what keeps
 	/// [`DBAuth::absorb_facts`] (a rebuild from the fold) from deleting a
 	/// founder the first time the live receiver runs on its own box.
 	#[test]
-	fn an_imported_savefile_folds_from_its_own_log() {
+	fn an_imported_roster_folds_from_its_own_log() {
 		let _knobs = test_env::knobs_guard();
 		let _revoked = test_env::revoked_guard();
 		let _devices = test_env::devices_guard();
 		let dir = tmp("import_fold");
 
-		// A savefile-era roster of every kind: users, a departed name, a
+		// An imported roster of every kind: users, a departed name, a
 		// claimed member link, a node link with a booked join.
 		let mut db = DBAuth::default();
 		db.new_user("john12", "john12", Role::Super).unwrap();
@@ -1969,17 +1889,10 @@ mod tests {
 	}
 
 	/// The policy cure (docs/persistence.md, law 4): the box settings live
-	/// in the one settings store the keeper's door writes, not in a data blob
-	/// frozen at import — and a reload reads them back.
-	///
-	/// **The store moved** (docs/auth_super.md, §9): they were auth's own
-	/// spine config rows, which was the right answer until every *other*
-	/// service on the box needed to read a setting too — and the spine's
-	/// export deliberately never carries them
-	/// ([`the_data_blob_never_carries_the_settings`]), so sealing them there
-	/// would have reversed that law for one service. They are `knobs.json`
-	/// now: one file, beside the pool, that every service reads and only
-	/// auth writes.
+	/// in the one settings store the keeper's door writes — `knobs.json`,
+	/// one file beside the pool that every service reads and only auth
+	/// writes — and a reload reads them back. The spine's export never
+	/// carries them, and no settings row is written beside them.
 	#[test]
 	fn settings_live_in_the_one_store() {
 		let _knobs = test_env::knobs_guard();
@@ -1998,7 +1911,7 @@ mod tests {
 		assert_eq!(
 			spine.config_get::<usize>("max_age"),
 			None,
-			"and not on the spine any more — one store, not two"
+			"and not on the spine at all — one store, not two"
 		);
 		assert_eq!(spine.config_get::<Value>("claims"), None);
 		assert!(
@@ -2032,7 +1945,7 @@ mod tests {
 		assert_eq!(
 			spine.config_get::<usize>("max_age"),
 			None,
-			"the import froze the default into a row"
+			"a settings row would freeze the default; there is none"
 		);
 		assert_eq!(spine.config_get::<Value>("claims"), None);
 		drop(spine);
@@ -2043,57 +1956,24 @@ mod tests {
 		assert!(db.claims.is_empty());
 	}
 
-	/// The one-time lift: an old savefile's box settings become config
-	/// rows at import — in the import's own transaction — and a reboot
-	/// reads them off the rows. The blob is never read again.
+	/// **The clean cut**: a `max_age` config row on the spine — the store
+	/// the settings lived in before `knobs.json` — is not read. The field
+	/// comes off the one store (`read_settings`), and with nothing turned
+	/// there it is the binary's own default.
 	#[test]
-	fn an_old_savefiles_settings_are_lifted_once_and_survive_a_reboot() {
-		test_env::init();
-		let dir = tmp("lift");
-		// What a savefile-era binary wrote: people, plus the settings inline
-		let mut old = DBAuth::default();
-		old.new_user("john12", "john12", Role::Super).unwrap();
-		let mut blob = serde_json::to_value(&old).unwrap();
-		blob["max_age"] = json!(3600);
-		blob["claims"] = json!({ "media_limit": 1000 });
-
-		let mut db: DBAuth = serde_json::from_value(blob).unwrap();
-		assert_eq!(
-			db.max_age, 3600,
-			"the old blob still reads, for this one boot"
-		);
-		adopt(&mut db, spine_at(&dir));
+	fn a_stale_settings_row_on_the_spine_is_not_read() {
+		let _knobs = test_env::knobs_guard();
+		let dir = tmp("stale_settings");
+		let db = household(&dir);
+		db.spine()
+			.unwrap()
+			.config_put("max_age", &3600usize)
+			.unwrap();
 		drop(db);
 
 		let db = load(spine_at(&dir));
-		assert_eq!(db.max_age, 3600, "the setting survived the reboot");
-		assert_eq!(db.claims.get("media_limit"), Some(&json!(1000)));
-		assert_eq!(
-			db.spine().unwrap().config_get::<usize>("max_age"),
-			Some(3600),
-			"…as a config row, where the knob lives"
-		);
-	}
-
-	/// Law 4's second half: the data blob — the savefile shape, a pool
-	/// head's checkpoint — carries neither setting. People and links ride;
-	/// the knob is a config row the admin door and the CLI turn.
-	#[test]
-	fn the_data_blob_never_carries_the_settings() {
-		let _knobs = test_env::knobs_guard();
-		test_env::init();
-		let dir = tmp("blob");
-		let mut db = household(&dir);
-		db.set_settings("john12", 3600, [("media_limit".into(), json!(1000))].into())
-			.unwrap();
-
-		let blob = serde_json::to_value(DBAuthData::from(&db)).unwrap();
-		assert!(blob.get("max_age").is_none(), "{blob}");
-		assert!(blob.get("claims").is_none(), "{blob}");
-		// …and the spine's own export is the same shape
-		let blob = serde_json::to_value(db.spine().unwrap().export().unwrap()).unwrap();
-		assert!(blob.get("max_age").is_none(), "{blob}");
-		assert!(blob.get("claims").is_none(), "{blob}");
+		assert_eq!(db.max_age, MAX_AGE_DEFAULT, "the row is not read");
+		assert!(db.claims.is_empty());
 	}
 
 	/// **Back to default is the row going away** — the default stays the
@@ -2152,82 +2032,6 @@ mod tests {
 			"an empty map is not a turned row"
 		);
 		assert!(db.claims.is_empty(), "…and the mint path follows it");
-	}
-
-	/// **The one-time lift**: a box upgrading has its settings on the spine,
-	/// where they lived before every service needed to read one. The first
-	/// boot that knows about knobs carries them into the one store and drops
-	/// the rows, so nothing is read from two places and nothing is lost.
-	#[test]
-	fn an_upgrading_boxs_settings_are_carried_into_the_one_store_once() {
-		let _knobs = test_env::knobs_guard();
-		let dir = tmp("lift_knobs");
-		// A pre-knobs box: the settings are config rows, as they were.
-		{
-			let mut db = household(&dir);
-			let spine = db.spine().unwrap();
-			spine.config_put("max_age", &3600usize).unwrap();
-			spine
-				.config_put::<BTreeMap<String, Value>>(
-					"claims",
-					&[("media_limit".to_owned(), json!(1000))].into(),
-				)
-				.unwrap();
-			drop(spine);
-			db.max_age = 3600;
-		}
-
-		let mut db = load(spine_at(&dir));
-		assert_eq!(db.max_age, 3600, "off the config rows, for this one boot");
-		db.lift_settings();
-		db.read_settings();
-
-		assert_eq!(
-			common::knobs::secs(crate::knobs::LASTS),
-			3600,
-			"carried into the one store"
-		);
-		assert_eq!(
-			common::knobs::value(crate::knobs::EVERYONE),
-			json!({ "media_limit": 1000 })
-		);
-		let spine = db.spine().unwrap();
-		assert_eq!(
-			spine.config_get::<usize>("max_age"),
-			None,
-			"and dropped from the spine in the same breath"
-		);
-		assert_eq!(db.max_age, 3600, "the box did not lose its setting");
-
-		// Idempotent: a second boot finds the rows gone and the store full,
-		// and changes nothing.
-		drop(spine);
-		db.lift_settings();
-		assert_eq!(common::knobs::secs(crate::knobs::LASTS), 3600);
-	}
-
-	/// …and a lift never overwrites a keeper who has already turned one
-	/// here: they hold the newer answer, and undoing a save would be worse
-	/// than leaving a stale row on the spine.
-	#[test]
-	fn a_lift_never_undoes_a_save() {
-		let _knobs = test_env::knobs_guard();
-		let dir = tmp("lift_saved");
-		let mut db = household(&dir);
-		db.set_settings("john12", 120, Default::default()).unwrap();
-		// A stale row from before the store moved.
-		db.spine()
-			.unwrap()
-			.config_put("max_age", &3600usize)
-			.unwrap();
-		db.max_age = 3600;
-
-		db.lift_settings();
-		assert_eq!(
-			common::knobs::secs(crate::knobs::LASTS),
-			120,
-			"what the keeper turned, not what the spine remembered"
-		);
 	}
 
 	// ── the fold's own rules ─────────────────────────────────────────────
@@ -2640,8 +2444,8 @@ mod tests {
 	}
 
 	/// **The Data spelling.** The roster is flattened, so a savefile or a
-	/// pool head written before knobs existed still reads — and the knob rows
-	/// ride beside it, omitted while there are none.
+	/// pool head spells the people and links at the top level — and the knob
+	/// rows ride beside it, omitted while there are none.
 	#[test]
 	fn the_fold_data_keeps_the_roster_spelling_and_carries_the_knobs() {
 		let mut db = DBAuth::default();
@@ -2662,10 +2466,10 @@ mod tests {
 		);
 		assert_eq!(value["knobs"][0]["name"], json!("models.big"));
 
-		// An old head's blob — no `knobs` key — still reads.
-		let old = serde_json::to_value(DBAuthData::from(&db)).unwrap();
-		assert!(old.get("knobs").is_none(), "an old blob has none");
-		let back: AuthData = serde_json::from_value(old).unwrap();
+		// A blob with no registers to carry — no `knobs` key — still reads.
+		let bare = serde_json::to_value(DBAuthData::from(&db)).unwrap();
+		assert!(bare.get("knobs").is_none(), "nothing turned, no key");
+		let back: AuthData = serde_json::from_value(bare).unwrap();
 		assert_eq!(back.roster.users.len(), 1);
 		assert!(back.knobs.is_empty());
 

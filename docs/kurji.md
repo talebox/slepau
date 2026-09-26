@@ -547,9 +547,9 @@ is visible**: where a surface can't draw a grouping, its members land in
 one bucket the other surface spells the same way (`ungrouped`), and the
 web owes one line saying why — a layout that quietly does nothing is a
 layout that lies. That line is written (`views.js`'s `layout_notice`,
-one sentence per shape) and the room has yet to render it; wiring it
-into the head lines is the follow-up, and the sentence is the part that
-had to be decided. **A layout the renderer has never
+one sentence per shape) and the room renders it — the field's head
+(`Room.svelte`'s `layout_note`, `Field.svelte`) — and the sentence is
+the part that had to be decided. **A layout the renderer has never
 heard of draws flat and never fails**: the client
 mirrors the server's own wire tolerance, an unreadable word parses as
 `Shape::Unknown`, and the views list is parsed per item, so one hostile
@@ -1108,10 +1108,10 @@ a cell is sparse enough to read (`web/apps/kurji/correlation.js`). Two
 things the wave measured, both the next one's business. **The island now
 asks `near` at `threshold: 0`** (`snapshot.js`'s `lanli_clause`), the
 widest cut on the cosine axis, so the cut slides locally with no new ask
-— the trade `min: 0.01` already made for text; a cosine of zero is never a
-hit (`near.rs:660`'s `score > 0.0`), so nothing that could answer is left
-out. And **the recon's raw flag is still the honest gap**: the client can
-only *guess* a name-literal lift (score ≥ 0.6 and the word in the name,
+— the trade `min: 0.01` already made for text; a cosine of zero is never
+hit (`slepau/lanli/src/near.rs`'s `score > 0.0`), so nothing that could
+answer is left out. And **the recon's raw flag is still the honest gap**: the
+client can only *guess* a name-literal lift (score ≥ 0.6 and the word in the name,
 `correlation.js`'s `is_lifted`), a lift whose cosine is negative sits
 below the floor undetected, and a record with no vector is simply absent
 with no word about why. The door ask the next wave owes is one flag on
@@ -1745,7 +1745,7 @@ half of P3 has one spelling now:
 the error mapping; `ends.rs`'s versioned path and `attic::thumb` both
 call it. `Wait::Viewer` is `media_get`'s rule, unchanged; `Wait::Cell`
 is the thumb door's for an ask whose snapped rung is below its default
-(`max` < 500 — the grids' `THUMB_SMALL`): never hold, queue at viewer
+(`max` < 500 — `db/wait.rs`'s `GRID_RUNG`): never hold, queue at viewer
 priority `10`, answer `202 + Retry-After`, and let the client's probe
 re-ask. `media_get`'s waiting task now rides the conversion service's
 mpsc (`AppState.task_tx`, through `MediaGet`) instead of
@@ -1834,8 +1834,8 @@ lanli still says nothing; one quiet sentence, never red, never a banner.
 **Fixed 2026-09-22 (the librarian audit's L1) — the line rides lanli's own
 state, and the trigger moved to the ingest.** The delta was the right count
 read off the wrong clock: the run still opened on a `tasks` edge — the
-*webp derive queue* — so a browse of the attic (`slepau/kurji/src/db/task/mod.rs:176` queues
-the listing's thumbs) or a `dacru` ingest ended with a toast about the
+*webp derive queue* — so a browse of the attic (`attic::prewarm_thumbs`, queued
+by the facts page) or a `dacru` ingest ended with a toast about the
 librarian, and "Everything's searchable." was said before anything had been
 read. `Index.svelte` no longer subscribes to `tasks`: a run opens on the one
 ingest a component can witness — a drop (`post_many`) — and closes on
@@ -1857,10 +1857,11 @@ courtesy line). The words, pinned in `web/apps/kurji/librarian.js`
   be said about a box nothing has read; with no drop this page watched, the
   age is said alone.
 
-`ingest/*` pings (`slepau/kurji/src/ingest.rs:700,1076,1305`) carry no
-`value`, so no `subscribeTo` hears them (`web/common/stores/socket.ts`): a
-drop is the one ingest the island can watch, and `dacru`'s arrives as its
-sweeps do. Pacing is unchanged — `lanli.js`'s one bucket, the lightbox
+`ingest/*` pings (`slepau/kurji/src/ingest.rs`'s `"ingest/blobs"` and
+`"ingest/tree"` sends) carry no `value`, so no `subscribeTo` hears them
+(`web/common/stores/socket.ts`): a drop is the one ingest the island can
+watch, and `dacru`'s arrives as its sweeps do. Pacing is unchanged —
+`lanli.js`'s one bucket, the lightbox
 stand-down, the door's own refusal wait — and the cadence follows lanli's
 own clock: 10 s while a sweep or pass is recent, 60 s once it is not.
 
@@ -1953,7 +1954,7 @@ visible half — a member with no picture drawing its own tile, and no request
 leaving for it — wants a corpus that holds such a record, which that lane's
 empty stack does not, so it stays the dev box's to confirm. And K4's own
 twin is left in place, named rather than silent: the album's cells and cover
-(`Albums.svelte:141,163`) also hand `Media` a bare `{id}` with no `grid`,
+(`Albums.svelte`'s own `Media` calls) also hand it a bare `{id}` with no `grid`,
 and the album shelf holds no snapshot to hand a row from — the audit rowed
 the view strip, not this one.
 

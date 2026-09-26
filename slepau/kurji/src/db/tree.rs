@@ -47,6 +47,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use common::{proquint::Proquint, utils::get_secs};
+use pool::seal::Address;
 use serde::{Deserialize, Serialize};
 
 use super::{meta::BlobHash, oplog::Op};
@@ -104,6 +105,101 @@ pub struct Entry {
 	/// ingest) journals, visible in the entry itself.
 	#[serde(skip_serializing_if = "Vec::is_empty")]
 	pub adoptions: Vec<Adoption>,
+	/// The states a write displaced, newest first ([`Version`]) — pointers,
+	/// never bytes: what `dacru versions` lists and a restore picks from.
+	/// Bounded by the box, not the file ([`Tree::trim_history`]).
+	#[serde(skip_serializing_if = "Vec::is_empty")]
+	pub history: Vec<Version>,
+	/// The sealed manifest the entry's current bytes are held under, when a
+	/// writing door learned one (the ingest and link doors ask the record).
+	/// On the next write that replaces the bytes it moves into the newest
+	/// [`Version`], so a rewind pointer can outlive the record that named
+	/// the manifest — that reachability is the whole point
+	/// (`serve::Originals`).
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub pool: Option<Address>,
+}
+
+/// One prior state of an entry — the row [`Entry::history`] keeps.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Version {
+	/// The bytes that state held.
+	pub blob: BlobHash,
+	#[serde(default)]
+	pub size: u64,
+	/// Modification time as the source machine reported it, nanoseconds.
+	#[serde(default)]
+	pub mtime: u64,
+	/// Who held that state when it was displaced.
+	#[serde(default, skip_serializing_if = "String::is_empty")]
+	pub by: String,
+	/// When the write that displaced it landed, seconds since epoch.
+	#[serde(default)]
+	pub at: u64,
+	/// The sealed manifest those bytes were held under, when the box knew
+	/// one — what keeps them reachable in the pool while this row stands
+	/// (`serve::Originals`, a `pool::MarkSource`). Absent on a version whose
+	/// bytes were never sealed here, or one written before the pointer was
+	/// kept: then the bytes' record is their only keeper.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub pool: Option<Address>,
+}
+
+/// Which version a restore means (docs/dacru.md §History): the newest,
+/// one counted back, by the bytes' address (or the front of it), or by
+/// when the state was current.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Pick {
+	/// The newest — what a restore with no step named means.
+	#[default]
+	Newest,
+	/// Counted back from now: `0` is the newest.
+	Back(usize),
+	/// The first version whose bytes' hex address starts with this prefix.
+	/// Unambiguous or refused — a prefix naming two rows is a question the
+	/// door can't answer for the asker.
+	B3(String),
+	/// The newest version displaced at or before this time (seconds): the
+	/// state that was current then.
+	When(u64),
+}
+
+impl Pick {
+	/// Resolve against one entry's history, newest first. Deterministic: a
+	/// prefix must name exactly one row, and a tie in `at` answers the
+	/// newest (the lowest `n`).
+	pub fn resolve(&self, versions: &[Version]) -> Result<usize, String> {
+		let none = || "That file has no versions — nothing's replaced it lately.".to_string();
+		match self {
+			Pick::Newest => (!versions.is_empty()).then_some(0).ok_or_else(none),
+			Pick::Back(n) => (*n < versions.len()).then_some(*n).ok_or_else(none),
+			Pick::B3(prefix) => {
+				let prefix = prefix.trim().to_ascii_lowercase();
+				let found: Vec<usize> = versions
+					.iter()
+					.enumerate()
+					.filter(|(_, v)| v.blob.hex().starts_with(&prefix))
+					.map(|(n, _)| n)
+					.collect();
+				match found.as_slice() {
+					[n] => Ok(*n),
+					[] => Err(format!("No version here starts with '{prefix}'.")),
+					_ => Err(format!(
+						"More than one version here starts with '{prefix}' — say more of it."
+					)),
+				}
+			},
+			Pick::When(when) => versions
+				.iter()
+				.enumerate()
+				.filter(|(_, v)| v.at <= *when)
+				.min_by_key(|(n, v)| (std::cmp::Reverse(v.at), *n))
+				.map(|(n, _)| n)
+				.ok_or_else(|| {
+					format!("Nothing was displaced by {when} — that's older than everything here.")
+				}),
+		}
+	}
 }
 
 /// One claim of a machine tree — who took it over, when, and whose key it
@@ -136,6 +232,10 @@ pub struct Stat {
 	pub blob: Option<BlobHash>,
 	pub size: u64,
 	pub mtime: u64,
+	/// The sealed manifest those bytes are held under, when the writing door
+	/// knows one (the ingest and link doors ask the record). The entry
+	/// keeps it so the *next* write can move it into a [`Version`].
+	pub pool: Option<Address>,
 }
 
 #[derive(Clone, Debug)]
@@ -164,6 +264,14 @@ pub struct Tree {
 	/// commit. A whole ingest batch is one fsync this way. Not persisted,
 	/// not compared: the write-through's outbox, nothing more.
 	dirt: Vec<Op>,
+	/// The bytes every entry's [`Entry::history`] holds — the running total
+	/// `Tree::trim_history`'s budget reads. Not persisted: derived from the
+	/// entries on load, like `slots` and `by_blob`.
+	history_bytes: u64,
+	/// The longest history any one entry holds — the count cap's fast-path
+	/// check. A **hint**: raised as rows are pushed and recomputed exactly
+	/// by every trim, so a stale-high one costs a walk, never a bound.
+	history_max: usize,
 }
 
 impl Default for Tree {
@@ -179,6 +287,8 @@ impl Default for Tree {
 			slots: Default::default(),
 			by_blob: Default::default(),
 			dirt: Default::default(),
+			history_bytes: 0,
+			history_max: 0,
 		}
 	}
 }
@@ -419,6 +529,39 @@ impl Tree {
 		self.index_blob(id, now);
 	}
 
+	/// Charges one entry's history onto the running totals the trim gate
+	/// reads. [`Tree::history_max`] is a hint raised here, never lowered:
+	/// every trim recomputes it exactly.
+	fn charge_history(&mut self, entry: &Entry) {
+		self.history_bytes += entry.history.iter().map(|v| v.size).sum::<u64>();
+		self.history_max = self.history_max.max(entry.history.len());
+	}
+
+	/// …and back off, when an entry (or its history) leaves the tree.
+	fn discharge_history(&mut self, entry: &Entry) {
+		self.history_bytes = self
+			.history_bytes
+			.saturating_sub(entry.history.iter().map(|v| v.size).sum::<u64>());
+	}
+
+	/// One entry's history restated as one `TreeUpsert` under the slot it
+	/// already holds — the write the trim's evictions journal, so the spine
+	/// agrees with memory. Silent for an entry with no slot (the root, which
+	/// never holds versions).
+	fn restate_history(&mut self, id: EntryId) {
+		let Some((parent, name)) = self.slot_of(id).map(|(p, n)| (p, n.to_string())) else {
+			return;
+		};
+		let Ok(entry) = self.entry_mut(id).map(|e| e.clone()) else {
+			return;
+		};
+		self.dirt.push(Op::TreeUpsert {
+			entry,
+			parent,
+			name,
+		});
+	}
+
 	/// One point lookup on the `children` table.
 	pub fn lookup(&self, parent: EntryId, name: &str) -> Option<EntryId> {
 		self.children.get(&(parent, name.to_string())).copied()
@@ -537,17 +680,36 @@ impl Tree {
 				&& entry.size == stat.size
 				&& entry.mtime == stat.mtime
 				&& entry.provenance == provenance
+				&& entry.pool == stat.pool
 			{
 				// A re-ingest restating the same truth — near-zero writes,
 				// near-zero journal
 				return Ok((id, false));
 			}
 			let was = Self::blob_key(entry);
+			// **The write displaces bytes**: the state they held becomes the
+			// newest version (docs/anchor.md, "Rewind is prior pointers").
+			// Same blob and it only moves — mtime, provenance — and adds no
+			// row. The seal it was held under moves with it, so the pool
+			// keeps the bytes while the pointer stands.
+			let mut pushed = (0u64, 0usize);
+			if let Some(old) = was.filter(|old| stat.blob != Some(*old)) {
+				entry.history.insert(0, Version {
+					blob: old,
+					size: entry.size,
+					mtime: entry.mtime,
+					by: entry.provenance.clone(),
+					at: get_secs(),
+					pool: entry.pool,
+				});
+				pushed = (entry.size, entry.history.len());
+			}
 			entry.kind = stat.kind;
 			entry.blob = stat.blob;
 			entry.size = stat.size;
 			entry.mtime = stat.mtime;
 			entry.provenance = provenance.into();
+			entry.pool = stat.pool;
 			let now = Self::blob_key(entry);
 			let dirt = Op::TreeUpsert {
 				entry: entry.clone(),
@@ -557,6 +719,8 @@ impl Tree {
 			// The same slot, other bytes: the index follows the entry
 			self.reindex_blob(id, was, now);
 			self.dirt.push(dirt);
+			self.history_bytes += pushed.0;
+			self.history_max = self.history_max.max(pushed.1);
 			return Ok((id, false));
 		}
 		let id = self.slot_id(parent, name)?;
@@ -568,6 +732,7 @@ impl Tree {
 			mtime: stat.mtime,
 			created: get_secs(),
 			provenance: provenance.into(),
+			pool: stat.pool,
 			..Default::default()
 		};
 		self.dirt.push(Op::TreeUpsert {
@@ -764,6 +929,7 @@ impl Tree {
 			mtime: stat.mtime,
 			created: get_secs(),
 			provenance: provenance.into(),
+			pool: stat.pool,
 			..Default::default()
 		};
 		self.dirt.push(Op::TreeLink {
@@ -843,6 +1009,7 @@ impl Tree {
 			log::error!("tree: slot names entry {id}, which isn't in the tree");
 			String::from("Couldn't remove that one — try again.")
 		})?;
+		self.discharge_history(&entry);
 		self.children.remove(&(parent, name.clone()));
 		self.slots.remove(&id);
 		self.unindex_blob(id, Self::blob_key(&entry));
@@ -916,9 +1083,151 @@ impl Tree {
 		let (id, blob) = (entry.id, Self::blob_key(&entry));
 		self.children.insert((parent, name.into()), entry.id);
 		self.slots.insert(entry.id, (parent, name.into()));
+		self.charge_history(&entry);
 		self.entries.insert(entry.id, entry);
 		self.index_blob(id, blob);
 		Ok(())
+	}
+
+	// ── rewind: prior versions, and the box's bound on them ────────────
+
+	/// Every sealed manifest a *prior* version names — the pool's
+	/// reachability half for rewind (`serve::Originals`, a
+	/// `pool::MarkSource`): while a row stands the pool leaves those bytes,
+	/// and the trim is what finally releases them. The live entry's own
+	/// manifest is deliberately absent — the record carries that claim, the
+	/// same as it always did, and `hosts/` names never held bytes.
+	pub fn seals(&self) -> impl Iterator<Item = Address> + '_ {
+		self
+			.entries
+			.values()
+			.flat_map(|e| e.history.iter().filter_map(|v| v.pool))
+	}
+
+	/// **A restore, which is a normal write** (docs/dacru.md §History): the
+	/// picked version's state becomes the entry's, the state it displaces
+	/// becomes the newest version, and the write is the restorer's — so an
+	/// undo of an undo is where you were. One journaled [`Op::TreeUpsert`]
+	/// under the slot the entry already holds; the row it consumed stops
+	/// being prior, because it is current now. Answers which `n` was picked.
+	pub fn restore_version(
+		&mut self,
+		id: EntryId,
+		pick: &Pick,
+		by: &str,
+		now: u64,
+	) -> Result<usize, String> {
+		let Some((parent, name)) = self.slot_of(id).map(|(p, n)| (p, n.to_string())) else {
+			return Err("That isn't something the tree can restore.".into());
+		};
+		let entry = self.entry_mut(id)?;
+		let n = pick.resolve(&entry.history)?;
+		let mut chosen = entry.history.remove(n);
+		let mut pushed = (0u64, 0usize);
+		if let Some(blob) = entry.blob.filter(|b| *b != chosen.blob) {
+			let displaced = Version {
+				blob,
+				size: entry.size,
+				mtime: entry.mtime,
+				by: entry.provenance.clone(),
+				at: now,
+				pool: entry.pool,
+			};
+			entry.history.insert(0, displaced);
+			pushed = (entry.history[0].size, entry.history.len());
+		}
+		let was = Self::blob_key(entry);
+		entry.blob = Some(chosen.blob);
+		entry.size = chosen.size;
+		entry.mtime = chosen.mtime;
+		entry.provenance = by.into();
+		entry.pool = chosen.pool.take();
+		let now_b = Self::blob_key(entry);
+		let dirt = Op::TreeUpsert {
+			entry: entry.clone(),
+			parent,
+			name,
+		};
+		self.reindex_blob(id, was, now_b);
+		self.dirt.push(dirt);
+		self.history_bytes += pushed.0;
+		self.history_max = self.history_max.max(pushed.1);
+		Ok(n)
+	}
+
+	/// **The box's bound on rewind** (docs/anchor.md, "Rewind is prior
+	/// pointers"): every entry keeps at most `keep` versions and the box at
+	/// most `budget` bytes of them, evicted oldest-first — a tie by the
+	/// entry's id, then by how deep the row sits in that entry's list
+	/// (deeper is older). Every entry the trim touched is restated as one
+	/// [`Op::TreeUpsert`], so the spine agrees with memory. Answers how many
+	/// rows went. Called from the tree's own flush barrier and the boot
+	/// housekeeping — no timer of its own.
+	pub fn trim_history(&mut self, keep: usize, budget: u64) -> usize {
+		if self.history_bytes <= budget && self.history_max <= keep {
+			return 0;
+		}
+		// What is over the per-entry cap goes first, whatever the budget —
+		// those rows are not candidates for the box-wide walk, they are gone.
+		let mut doomed: BTreeMap<EntryId, BTreeSet<usize>> = BTreeMap::new();
+		let mut total = 0u64;
+		for (id, entry) in &self.entries {
+			for (n, version) in entry.history.iter().enumerate() {
+				// History is newest first, so the deepest rows are the oldest
+				if n < keep {
+					total += version.size;
+				} else {
+					doomed.entry(*id).or_default().insert(n);
+				}
+			}
+		}
+		// …then the oldest across the box, until the budget fits. Sorted by
+		// the stated rule, so two boxes trim the same rows from one state.
+		if total > budget {
+			let mut rows: Vec<(u64, EntryId, usize, u64)> = Vec::new();
+			for (id, entry) in &self.entries {
+				for (n, version) in entry.history.iter().enumerate() {
+					if !doomed.get(id).is_some_and(|set| set.contains(&n)) {
+						rows.push((version.at, *id, n, version.size));
+					}
+				}
+			}
+			rows.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(b.2.cmp(&a.2)));
+			for (_, id, n, size) in rows {
+				if total <= budget {
+					break;
+				}
+				total -= size;
+				doomed.entry(id).or_default().insert(n);
+			}
+		}
+		let mut dropped = 0;
+		for (id, positions) in &doomed {
+			let Ok(entry) = self.entry_mut(*id) else {
+				continue;
+			};
+			// Deepest first, so the indices below stay right
+			for n in positions.iter().rev() {
+				entry.history.remove(*n);
+				dropped += 1;
+			}
+			self.restate_history(*id);
+		}
+		// The totals, exact again — and the max with them, so a hint that
+		// outlived its rows costs one walk, never a bound.
+		self.history_bytes = self
+			.entries
+			.values()
+			.flat_map(|e| &e.history)
+			.map(|v| v.size)
+			.sum();
+		self.history_max = self
+			.entries
+			.values()
+			.map(|e| e.history.len())
+			.max()
+			.unwrap_or(0);
+		dropped
 	}
 
 	// ── the write-through's seams ──────────────────────────────────────
@@ -948,10 +1257,14 @@ impl Tree {
 			} => {
 				let was = self.entries.get(&entry.id).and_then(Self::blob_key);
 				let now = Self::blob_key(entry);
+				if let Some(old) = self.entries.remove(&entry.id) {
+					self.discharge_history(&old);
+				}
 				self.entries.insert(entry.id, entry.clone());
 				self.children.insert((*parent, name.clone()), entry.id);
 				self.slots.insert(entry.id, (*parent, name.clone()));
 				self.reindex_blob(entry.id, was, now);
+				self.charge_history(entry);
 			},
 			Op::TreeMv {
 				id, parent, name, ..
@@ -968,6 +1281,7 @@ impl Tree {
 				}
 				if let Some(entry) = self.entries.remove(id) {
 					self.unindex_blob(*id, Self::blob_key(&entry));
+					self.discharge_history(&entry);
 				}
 			},
 			_ => {},
@@ -1022,6 +1336,13 @@ impl Tree {
 				by_blob.entry(b3).or_default().insert(entry.id);
 			}
 		}
+		// The rewind totals, derived the same way
+		let history_bytes: u64 = entries
+			.values()
+			.flat_map(|e| &e.history)
+			.map(|v| v.size)
+			.sum();
+		let history_max = entries.values().map(|e| e.history.len()).max().unwrap_or(0);
 		let mut tree = Self {
 			entries,
 			slots: children
@@ -1031,6 +1352,8 @@ impl Tree {
 			children,
 			by_blob,
 			dirt: Default::default(),
+			history_bytes,
+			history_max,
 		};
 		// A savefile from before the tree (or an emptied one) still gets a root
 		// — stamped the way `Default` stamps it ([`Tree::root_entry`])
@@ -1078,6 +1401,7 @@ mod test {
 			blob: Some(b3),
 			size: 11,
 			mtime: 1,
+			pool: None,
 		};
 		let laptop = tree
 			.ensure_path(Tree::root(), ["hosts", "laptop"], "anna")
@@ -1169,6 +1493,7 @@ mod test {
 			blob,
 			size,
 			mtime,
+			pool: None,
 		}
 	}
 
@@ -1664,6 +1989,396 @@ mod test {
 		assert_eq!(entry.label, "laptop");
 		assert_eq!(entry.seen, 7);
 		assert_eq!(entry.adoptions[0].from_key, "ccdd");
+	}
+
+	/// **Rewind is prior pointers** (docs/anchor.md): an update whose bytes
+	/// differ pushes the state it displaced — newest first — and a write that
+	/// says the same thing adds nothing (same blob, no row, whatever else
+	/// moved).
+	#[test]
+	fn an_overwrite_keeps_the_prior_pointer_and_same_bytes_adds_none() {
+		let mut tree = Tree::default();
+		let first: BlobHash = blake3::hash(b"the first telling").into();
+		let second: BlobHash = blake3::hash(b"the second telling").into();
+		let third: BlobHash = blake3::hash(b"the third telling").into();
+		let dir = tree
+			.ensure_path(Tree::root(), ["tree", "docs"], "anna")
+			.unwrap();
+		let (id, born) = tree
+			.upsert(dir, "notes.txt", stat_file(17, 1, Some(first)), "anna")
+			.unwrap();
+		assert!(born);
+		assert!(
+			tree.stat(id).unwrap().history.is_empty(),
+			"a birth displaces nothing"
+		);
+
+		// Same bytes, a new mtime: the entry moves, the history does not
+		tree
+			.upsert(dir, "notes.txt", stat_file(17, 2, Some(first)), "anna")
+			.unwrap();
+		assert!(
+			tree.stat(id).unwrap().history.is_empty(),
+			"same blob ⇒ no version"
+		);
+
+		// Other bytes: the displaced state is the newest version
+		tree
+			.upsert(dir, "notes.txt", stat_file(19, 3, Some(second)), "bob")
+			.unwrap();
+		let entry = tree.stat(id).unwrap();
+		assert_eq!(entry.blob, Some(second));
+		assert_eq!(entry.history.len(), 1);
+		assert_eq!(entry.blob, Some(second), "the live entry is the new write");
+		assert_eq!(entry.history[0].blob, first, "the prior pointer");
+		assert_eq!(entry.history[0].size, 17, "…with its size");
+		assert_eq!(entry.history[0].mtime, 2, "…and the mtime it held");
+		assert_eq!(entry.history[0].by, "anna", "who held it");
+		assert!(entry.history[0].at > 0, "when it was displaced");
+
+		// A third telling stacks newest first
+		tree
+			.upsert(dir, "notes.txt", stat_file(18, 4, Some(third)), "anna")
+			.unwrap();
+		let entry = tree.stat(id).unwrap();
+		assert_eq!(
+			entry.history.iter().map(|v| v.blob).collect::<Vec<_>>(),
+			[second, first],
+			"newest first"
+		);
+	}
+
+	/// **The sealed manifest a version was held under rides the row**: the
+	/// entry learns it from the write that knows one, it moves into the
+	/// version on the next overwrite, and [`Tree::seals`] is what the pool's
+	/// mark source reads while the row stands.
+	#[test]
+	fn a_versions_seal_rides_the_entry_into_the_history_and_the_marks() {
+		let mut tree = Tree::default();
+		let (first, second): (BlobHash, BlobHash) = (
+			blake3::hash(b"sealed one").into(),
+			blake3::hash(b"sealed two").into(),
+		);
+		let (seal_a, seal_b) = (
+			Address::of(b"the first manifest"),
+			Address::of(b"the second manifest"),
+		);
+		let dir = tree
+			.ensure_path(Tree::root(), ["hosts", "laptop"], "anna")
+			.unwrap();
+		let (id, _) = tree
+			.upsert(
+				dir,
+				"a.bin",
+				Stat {
+					pool: Some(seal_a),
+					..stat_file(9, 1, Some(first))
+				},
+				"anna",
+			)
+			.unwrap();
+		assert_eq!(tree.stat(id).unwrap().pool, Some(seal_a));
+		assert!(tree.seals().next().is_none(), "nothing displaced yet");
+
+		tree
+			.upsert(
+				dir,
+				"a.bin",
+				Stat {
+					pool: Some(seal_b),
+					..stat_file(9, 2, Some(second))
+				},
+				"anna",
+			)
+			.unwrap();
+		let entry = tree.stat(id).unwrap();
+		assert_eq!(
+			entry.pool,
+			Some(seal_b),
+			"the live entry holds the new seal"
+		);
+		assert_eq!(
+			entry.history[0].pool,
+			Some(seal_a),
+			"the displaced version kept the manifest its bytes were held under"
+		);
+		assert_eq!(tree.seals().collect::<Vec<_>>(), [seal_a]);
+
+		let once: BlobHash = blake3::hash(b"sealed three").into();
+		tree
+			.upsert(dir, "a.bin", stat_file(9, 3, Some(once)), "anna")
+			.unwrap();
+		assert_eq!(
+			tree.seals().collect::<Vec<_>>(),
+			[seal_b, seal_a],
+			"both prior pointers keep their manifests"
+		);
+	}
+
+	/// **The bound is the box's, not the file's** (docs/anchor.md): the byte
+	/// budget evicts oldest-first, and the count cap holds each entry down.
+	#[test]
+	fn the_boxs_budget_evicts_the_oldest_version_first() {
+		let mut tree = Tree::default();
+		let blob =
+			|n: usize| -> BlobHash { blake3::hash(format!("tell {n}").as_bytes()).into() };
+		let dir = tree
+			.ensure_path(Tree::root(), ["hosts", "laptop"], "anna")
+			.unwrap();
+		let (id, _) = tree
+			.upsert(dir, "a.bin", stat_file(10, 1, Some(blob(0))), "anna")
+			.unwrap();
+		for n in 1..=3 {
+			tree
+				.upsert(
+					dir,
+					"a.bin",
+					stat_file(10, n as u64 + 1, Some(blob(n))),
+					"anna",
+				)
+				.unwrap();
+		}
+		let entry = tree.stat(id).unwrap();
+		assert_eq!(
+			entry.history.iter().map(|v| v.blob).collect::<Vec<_>>(),
+			[blob(2), blob(1), blob(0)],
+			"newest first"
+		);
+
+		// Room for the two newest rows (20 of the 30 bytes).
+		assert_eq!(tree.trim_history(8, 20), 1, "one row past the budget");
+		assert_eq!(
+			tree
+				.stat(id)
+				.unwrap()
+				.history
+				.iter()
+				.map(|v| v.blob)
+				.collect::<Vec<_>>(),
+			[blob(2), blob(1)],
+			"the oldest went"
+		);
+
+		// The count cap, on a budget that would keep everything.
+		assert_eq!(tree.trim_history(1, u64::MAX), 1);
+		assert_eq!(
+			tree
+				.stat(id)
+				.unwrap()
+				.history
+				.iter()
+				.map(|v| v.blob)
+				.collect::<Vec<_>>(),
+			[blob(2)]
+		);
+		assert_eq!(
+			tree.trim_history(1, u64::MAX),
+			0,
+			"nothing over, nothing written"
+		);
+	}
+
+	/// A tie at one `at` goes to the smaller entry id, then to the deeper
+	/// row — the stated rule, so two boxes trim the same version.
+	#[test]
+	fn a_tie_goes_to_the_smaller_entry_id() {
+		let mut tree = Tree::default();
+		let dir = tree
+			.ensure_path(Tree::root(), ["hosts", "laptop"], "anna")
+			.unwrap();
+		let held: BlobHash = blake3::hash(b"held").into();
+		let mut ids = Vec::new();
+		for name in ["a.bin", "b.bin"] {
+			let (id, _) = tree
+				.upsert(dir, name, stat_file(10, 1, Some(held)), "anna")
+				.unwrap();
+			let mut entry = tree.stat(id).unwrap().clone();
+			entry.history = vec![Version {
+				blob: held,
+				size: 10,
+				mtime: 1,
+				by: "anna".into(),
+				at: 500,
+				pool: None,
+			}];
+			// The replay path carries an entry whole — the one way a test
+			// states a displacement time instead of living with `now`
+			tree.apply(&Op::TreeUpsert {
+				entry,
+				parent: dir,
+				name: name.into(),
+			});
+			ids.push(id);
+		}
+		ids.sort();
+		// Room for one of the two rows.
+		assert_eq!(tree.trim_history(8, 10), 1);
+		assert!(
+			tree.stat(ids[0]).unwrap().history.is_empty(),
+			"the smaller id went"
+		);
+		assert_eq!(
+			tree.stat(ids[1]).unwrap().history.len(),
+			1,
+			"the larger stays"
+		);
+	}
+
+	/// **A version bigger than the whole budget is simply not kept** — and
+	/// the live entry is untouched (docs/anchor.md).
+	#[test]
+	fn a_version_bigger_than_the_whole_budget_is_not_kept() {
+		let mut tree = Tree::default();
+		let live: BlobHash = blake3::hash(b"the live copy").into();
+		let dir = tree
+			.ensure_path(Tree::root(), ["hosts", "laptop"], "anna")
+			.unwrap();
+		let (id, _) = tree
+			.upsert(
+				dir,
+				"big.bin",
+				stat_file(100, 1, Some(blake3::hash(b"was 100 bytes").into())),
+				"anna",
+			)
+			.unwrap();
+		tree
+			.upsert(dir, "big.bin", stat_file(100, 2, Some(live)), "anna")
+			.unwrap();
+		assert_eq!(
+			tree.stat(id).unwrap().history.len(),
+			1,
+			"the row was pushed"
+		);
+
+		assert_eq!(tree.trim_history(8, 50), 1, "the budget took it back");
+		let entry = tree.stat(id).unwrap();
+		assert!(
+			entry.history.is_empty(),
+			"a version bigger than the budget is not kept"
+		);
+		assert_eq!(entry.blob, Some(live), "the live copy is untouched");
+		assert_eq!((entry.size, entry.mtime), (100, 2));
+	}
+
+	/// **A restore is a normal write** (docs/dacru.md §History): the picked
+	/// version becomes the entry's state, what it displaced becomes the
+	/// newest version, the write is the restorer's, and the picked row is
+	/// consumed — an undo of an undo is where you were.
+	#[test]
+	fn a_restore_is_a_write_and_the_displaced_state_becomes_a_version() {
+		let mut tree = Tree::default();
+		let one: BlobHash = blake3::hash(b"one").into();
+		let two: BlobHash = blake3::hash(b"two").into();
+		let three: BlobHash = blake3::hash(b"three").into();
+		let dir = tree
+			.ensure_path(Tree::root(), ["tree", "docs"], "anna")
+			.unwrap();
+		let (id, _) = tree
+			.upsert(dir, "notes.txt", stat_file(7, 1, Some(one)), "anna")
+			.unwrap();
+		tree
+			.upsert(dir, "notes.txt", stat_file(7, 2, Some(two)), "anna")
+			.unwrap();
+		tree
+			.upsert(dir, "notes.txt", stat_file(9, 3, Some(three)), "anna")
+			.unwrap();
+		let _ = tree.take_dirt();
+
+		// One step back: the first telling is current again
+		assert_eq!(
+			tree
+				.restore_version(id, &Pick::Back(1), "bob", 9_000)
+				.unwrap(),
+			1
+		);
+		let entry = tree.stat(id).unwrap();
+		assert_eq!(entry.blob, Some(one), "the version is current");
+		assert_eq!(
+			(entry.size, entry.mtime),
+			(7, 1),
+			"…with its size and mtime"
+		);
+		assert_eq!(entry.provenance, "bob", "the write is the restorer's");
+		assert_eq!(
+			entry.history.iter().map(|v| v.blob).collect::<Vec<_>>(),
+			[three, two],
+			"what it displaced is step 0; the picked row is current, not prior"
+		);
+		assert_eq!(entry.history[0].by, "anna", "held by whoever held it");
+		assert_eq!(entry.history[0].at, 9_000, "stamped the way the write was");
+		assert_eq!(entry.history[0].size, 9);
+
+		// The restore itself is a journaled upsert under the same slot, and
+		// the bytes index followed it
+		let op = tree.take_dirt().into_iter().find_map(|op| match op {
+			Op::TreeUpsert { entry, .. } => Some(entry),
+			_ => None,
+		});
+		let op = op.expect("a restore journals one upsert");
+		assert_eq!(op.id, id);
+		assert_eq!(op.blob, Some(one));
+		assert!(
+			tree.named(&one).contains(&id),
+			"the index follows the restore"
+		);
+		assert!(
+			!tree.named(&three).contains(&id),
+			"…off the bytes it displaced"
+		);
+
+		// A pin by the bytes' front resolves the same way
+		let prefix = three.hex()[..12].to_string();
+		assert_eq!(
+			Pick::B3(prefix)
+				.resolve(&tree.stat(id).unwrap().history)
+				.unwrap(),
+			0
+		);
+	}
+
+	/// A pick resolves deterministically: the newest, one counted back, a
+	/// bytes prefix (which must be unambiguous), or the state current at a
+	/// time — the newest row displaced at or before it.
+	#[test]
+	fn a_pick_resolves_deterministically() {
+		let blob =
+			|n: usize| -> BlobHash { blake3::hash(format!("pick {n}").as_bytes()).into() };
+		let version = |n: usize, at: u64| Version {
+			blob: blob(n),
+			size: n as u64,
+			mtime: at,
+			by: "anna".into(),
+			at,
+			pool: None,
+		};
+		let versions = vec![version(3, 300), version(2, 200), version(1, 100)];
+		assert_eq!(Pick::Newest.resolve(&versions).unwrap(), 0);
+		assert_eq!(Pick::Back(2).resolve(&versions).unwrap(), 2);
+		assert!(Pick::Back(3).resolve(&versions).is_err(), "past the oldest");
+		assert_eq!(
+			Pick::When(250).resolve(&versions).unwrap(),
+			1,
+			"current at 250"
+		);
+		assert_eq!(Pick::When(300).resolve(&versions).unwrap(), 0);
+		assert!(
+			Pick::When(50).resolve(&versions).is_err(),
+			"older than every row"
+		);
+		let front = blob(2).hex()[..8].to_string();
+		assert_eq!(Pick::B3(front).resolve(&versions).unwrap(), 1);
+		assert!(
+			Pick::B3("zzzz".into()).resolve(&versions).is_err(),
+			"no such bytes"
+		);
+
+		// Two rows over one address: a prefix that names both refuses
+		let twins = vec![version(1, 300), version(1, 200)];
+		let err = Pick::B3(blob(1).hex()[..8].to_string())
+			.resolve(&twins)
+			.unwrap_err();
+		assert!(err.contains("More than one"), "{err}");
+		assert!(Pick::Newest.resolve(&[]).is_err(), "nothing's replaced it");
 	}
 
 	/// **The same slot derives the same id on two boxes** — the point of

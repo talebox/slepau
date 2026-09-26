@@ -109,6 +109,13 @@ household RPO ≈ 0 — while pool bytes go *down*.
   never drops truth.
 - **Trim serves two masters.** Undo depth is the checkpoint, federation
   catch-up the live marks' floor; when the two disagree the marks win.
+- **Rewind pointers are pool marks, not copies.** An entry's prior versions
+  keep their sealed manifest addresses in the pool's mark set
+  (`slepau/kurji/src/serve.rs`'s `Originals`, which reads the tree's
+  history), so GC leaves those bytes while a pointer stands and may sweep
+  them once the tree's own box budget trims the last one — reachability, and
+  no second timer: the trim rides `DB::flush_tree` and boot housekeeping.
+  The grace is the op-log window, so a trim can never outrun the sweep.
 - One heuristic, one trim rule derived from it, no independent timers.
 - **The envelope carries its own format number** (`spine_seal`), and the
   boot ladder refuses one from a newer build by name — old code never reads

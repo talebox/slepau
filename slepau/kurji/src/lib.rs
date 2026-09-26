@@ -48,8 +48,7 @@ lazy_static! {
 	pub static ref MEDIA_HISTORY_WINDOW_SECS: u64 = var("HISTORY_WINDOW_SECS")
 		.and_then(|v| v.trim().parse().ok())
 		.unwrap_or(90 * 24 * 60 * 60);
-	/// How many records may sit in memory at once (docs/ram.md, K5) —
-	/// the record cache's bound, `0` for none. Read once, when the spine
+	/// How many records may sit in memory at once (docs/ram.md, K5) —	/// the record cache's bound, `0` for none. Read once, when the spine
 	/// attaches: this is a shape decision for the process, not a knob a
 	/// settings page turns.
 	///
@@ -69,14 +68,30 @@ lazy_static! {
 	pub static ref MEDIA_CACHE_RECORDS: usize = var("CACHE_RECORDS")
 		.and_then(|v| v.trim().parse().ok())
 		.unwrap_or(250_000);
+	/// **The box's own bound on rewind** (docs/anchor.md, "Rewind is prior
+	/// pointers"): how many bytes of prior versions every entry's history may
+	/// keep alive together, oldest evicted first — the bound is the box's,
+	/// not the file's, so one giant file cannot keep a thousand versions and
+	/// a small one is not refused its few. A version bigger than the whole
+	/// budget is simply not kept (the live copy is untouched). 1 GiB by
+	/// default, the same order as the mount's payload cache
+	/// (`client::blobs::DEFAULT_QUOTA`).
+	pub static ref REWIND_BUDGET_BYTES: u64 = var("REWIND_BUDGET_BYTES")
+		.and_then(|v| v.trim().parse().ok())
+		.unwrap_or(1024 * 1024 * 1024);
+	/// …and the small per-entry count cap that rides with it: how many prior
+	/// versions one entry keeps whatever the bytes. Eight is a rewind, not an
+	/// archive.
+	pub static ref REWIND_KEEP: usize = var("REWIND_KEEP")
+		.and_then(|v| v.trim().parse().ok())
+		.unwrap_or(8);
 	/// Internal nginx location prefix to hand resolved files off to
 	/// (`X-Accel-Redirect`), e.g. `/_media/`.
 	///
 	/// Unset means this process streams the bytes itself. It has to be opt-in:
 	/// naming a location nginx doesn't declare turns every download into a 404,
 	/// and nothing in the binary can detect that. See `docs/kurji_planner.md`.
-	pub static ref MEDIA_XACCEL: Option<String> = var("MEDIA_XACCEL")
-		.map(|v| v.trim().to_string())
+	pub static ref MEDIA_XACCEL: Option<String> = var("MEDIA_XACCEL")		.map(|v| v.trim().to_string())
 		.filter(|v| !v.is_empty())
 		.map(|v| if v.ends_with('/') { v } else { format!("{v}/") })
 		// A prefix that can't be a header value would be ignored per-request,

@@ -3905,6 +3905,7 @@ mod tests {
 					blob: Some(a_hash),
 					size: 1,
 					mtime: 1,
+					pool: None,
 				},
 				"john",
 			)
@@ -3961,6 +3962,7 @@ mod tests {
 						blob: Some(b3),
 						size: 1,
 						mtime: 1,
+						pool: None,
 					},
 					"john",
 				)
@@ -6472,6 +6474,7 @@ mod tests {
 					blob: Some(b3),
 					size: 1,
 					mtime: 7_000 * 1_000_000_000,
+					pool: None,
 				},
 				"john",
 			)
@@ -6533,6 +6536,7 @@ mod tests {
 						blob: Some(b3),
 						size: 1,
 						mtime: 1,
+						pool: None,
 					},
 					"john",
 				)
@@ -6593,6 +6597,7 @@ mod tests {
 						blob: Some(b3),
 						size: 1,
 						mtime: 1,
+						pool: None,
 					},
 					"john",
 				)
@@ -6644,6 +6649,7 @@ mod tests {
 				blob: Some(b3),
 				size: 1,
 				mtime: 1,
+				pool: None,
 			};
 			let tree = db.tree_mut();
 			let laptop = tree

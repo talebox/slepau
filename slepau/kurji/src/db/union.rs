@@ -280,6 +280,7 @@ mod tests {
 					blob: Some(b3),
 					size: 5,
 					mtime: 1,
+					pool: None,
 				},
 				"anna",
 			)

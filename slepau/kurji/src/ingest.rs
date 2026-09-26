@@ -1599,6 +1599,22 @@ pub async fn tree(
 	{
 		let mut db = db.wlock();
 		let user = user_claims.user.as_str();
+		// The sealed manifests behind this batch's bytes — learned while the
+		// read side of the lock is still ours, so each entry can carry one
+		// into the version a later overwrite displaces (docs/anchor.md,
+		// "Rewind is prior pointers").
+		let seals: std::collections::HashMap<_, _> = body
+			.entries
+			.iter()
+			.filter_map(|entry| entry.blake3)
+			.filter_map(|b3| {
+				let address = db
+					.id_by_hash(&b3)
+					.and_then(|id| db.get(id))
+					.and_then(|m| m.rlock().meta.pool())?;
+				Some((b3, address))
+			})
+			.collect();
 		'journal: {
 			let tree = db.tree_mut();
 			// The machine root this call journals under — fresh, updated,
@@ -1671,6 +1687,7 @@ pub async fn tree(
 						blob: entry.blake3,
 						size: entry.size,
 						mtime: entry.mtime,
+						pool: entry.blake3.and_then(|b3| seals.get(&b3).copied()),
 					},
 					user,
 				) {

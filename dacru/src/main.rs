@@ -12,7 +12,7 @@ mod fs;
 
 use std::{
 	io,
-	path::PathBuf,
+	path::{Path, PathBuf},
 	sync::{
 		Arc, Mutex,
 		atomic::{AtomicBool, Ordering},
@@ -38,7 +38,8 @@ use dacru::{
 	ingest,
 	kurji::{KurjiRoom, NodeCounter},
 	lock::LockOk,
-	machines, outbox, paths, pin, rehearse, rules, session, status, sync, takeout, watch,
+	machines, outbox, paths, pin, rehearse, rules, session, status, sync, takeout,
+	versions, watch,
 	world::World,
 };
 use fs::DacruFs;
@@ -176,11 +177,17 @@ enum Cmd {
 	/// Back one step: the note is what it was before the last edit. An
 	/// undo is a new version, so undoing it again puts you right back
 	Undo { path: PathBuf },
+	/// A tree entry's prior versions, newest first — when, the size, the
+	/// short blake3, who held it. `restore <path>@<stamp|b3>` puts one back
+	Versions { path: PathBuf },
 	/// Pick a step from `dacru history <path>`, or bring a deleted note
-	/// back by its id
+	/// back by its id. A path with an `@<stamp>`/`@<b3>` pin is a tree
+	/// entry's version instead — see `dacru versions`
 	Restore {
-		path: PathBuf,
-		/// The step to go back to (`0` is the newest, what `undo` takes)
+		/// The file — `notes.md`, or `hosts/laptop/notes.txt@<stamp|b3>`
+		spec: String,
+		/// The step to go back to (`0` is the newest, what `undo` takes) —
+		/// notes only
 		#[arg(long, default_value_t = 0)]
 		to: usize,
 	},
@@ -218,7 +225,11 @@ fn main() {
 		Cmd::Rm { path } => session::rm(&path),
 		Cmd::History { path } => history::run(&data, path.as_deref()),
 		Cmd::Undo { path } => history::undo(&data, &path),
-		Cmd::Restore { path, to } => history::restore(&data, &path, to),
+		Cmd::Versions { path } => versions::run(&data, &path),
+		Cmd::Restore { spec, to } => match versions::split_pin(&spec) {
+			(what, Some(pin)) => versions::restore(&data, Path::new(what), pin),
+			(what, None) => history::restore(&data, Path::new(what), to),
+		},
 	};
 	std::process::exit(code);
 }

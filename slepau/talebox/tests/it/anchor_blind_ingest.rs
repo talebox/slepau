@@ -1297,3 +1297,206 @@ fn a_legacy_tree_is_claimed_by_its_owner_and_invisible_to_others() {
 	// The owner still sees it
 	assert!(!machine_roots(&box_, &cookie).is_empty());
 }
+
+/// PROMISE (docs/anchor.md "Rewind is prior pointers", docs/dacru.md
+/// §History): an update whose bytes differ keeps the state it displaced as
+/// the entry's newest prior version, with its pointer — while a re-scan of
+/// unchanged bytes adds none. Driven through the real ingest path.
+#[test]
+fn an_overwrite_keeps_the_version_it_displaced() {
+	let box_ = node::founded("rewind_overwrite", "overwrite", &[]);
+	let cookie = node::login_super(&box_);
+	let data = dacru_login(&box_);
+
+	let dir = src_dir(&box_, "rewind_src");
+	let file = dir.join("notes.txt");
+	let first = b"the first telling";
+	let second = b"the second telling, longer than the first";
+	std::fs::write(&file, first).unwrap();
+	dacru_ingest(&data, &dir);
+	let before = under_host(&box_, &cookie, &file).expect("the file is in the tree");
+	let entry = before["id"].as_str().unwrap().to_owned();
+	assert_eq!(before["blake3"], jval!(b3(first)));
+
+	// Same bytes re-scanned: the entry is restated, no version is kept.
+	dacru_ingest(&data, &dir);
+	let (s, r) = m_get(&box_, &cookie, &format!("/tree/{entry}/versions"));
+	assert_eq!(s, 200, "versions:\n{r}");
+	assert_eq!(
+		parse_body(&r)["versions"],
+		jval!([]),
+		"an unchanged re-write displaces nothing"
+	);
+
+	// The file changes; the re-scan files the new bytes in the same slot
+	// and the old state becomes the newest version.
+	std::fs::write(&file, second).unwrap();
+	dacru_ingest(&data, &dir);
+	let now = under_host(&box_, &cookie, &file).unwrap();
+	assert_eq!(now["id"], jval!(entry.clone()), "updated in place");
+	assert_eq!(now["blake3"], jval!(b3(second)), "…on the new bytes");
+
+	let (s, r) = m_get(&box_, &cookie, &format!("/tree/{entry}/versions"));
+	assert_eq!(s, 200, "versions:\n{r}");
+	let rows = parse_body(&r)["versions"].clone();
+	let rows = rows.as_array().expect("a versions array").clone();
+	assert_eq!(rows.len(), 1, "one displaced state: {rows:?}");
+	assert_eq!(
+		rows[0]["blake3"],
+		jval!(b3(first)),
+		"the prior pointer is what the file held first"
+	);
+	assert_eq!(rows[0]["size"], jval!(first.len() as u64), "…with its size");
+	assert_eq!(rows[0]["n"], jval!(0), "newest first");
+	assert_eq!(rows[0]["by"], jval!(node::SUPER.0), "and who held it");
+}
+
+/// PROMISE (docs/dacru.md §History): "a restore is itself a normal write —
+/// the restored value is the next version", so the state it displaces
+/// becomes rewindable in its turn. POSTing the prior pointer's address
+/// brings the old bytes back through the same tree doors.
+#[test]
+fn a_restore_brings_the_old_bytes_back_and_is_itself_a_version() {
+	let box_ = node::founded("rewind_restore", "restore", &[]);
+	let cookie = node::login_super(&box_);
+	let data = dacru_login(&box_);
+
+	let dir = src_dir(&box_, "rewind_restore_src");
+	let file = dir.join("notes.txt");
+	let first = b"the first telling";
+	let second = b"the second telling, longer than the first";
+	std::fs::write(&file, first).unwrap();
+	dacru_ingest(&data, &dir);
+	let entry = under_host(&box_, &cookie, &file).unwrap()["id"]
+		.as_str()
+		.unwrap()
+		.to_owned();
+	std::fs::write(&file, second).unwrap();
+	dacru_ingest(&data, &dir);
+
+	// Put the first telling back, by the address the versions door lists
+	let (s, r) = m_post(
+		&box_,
+		&cookie,
+		"/tree/restore",
+		&jval!({ "id": entry, "b3": b3(first) }),
+	);
+	assert_eq!(s, 200, "restore:\n{r}");
+	let back = under_host(&box_, &cookie, &file).expect("still in the tree");
+	assert_eq!(
+		back["blake3"],
+		jval!(b3(first)),
+		"the old bytes are back through the same door"
+	);
+	assert_eq!(
+		back["size"],
+		jval!(first.len() as u64),
+		"…with the size they had"
+	);
+
+	// The state the restore displaced is the newest version now — the
+	// restore is a write like any other, so it is rewindable too.
+	let (s, r) = m_get(&box_, &cookie, &format!("/tree/{entry}/versions"));
+	assert_eq!(s, 200, "versions:\n{r}");
+	let rows = parse_body(&r)["versions"].clone();
+	let rows = rows.as_array().cloned().unwrap_or_default();
+	assert_eq!(rows.len(), 1, "the picked version is current, not prior");
+	assert_eq!(
+		rows[0]["blake3"],
+		jval!(b3(second)),
+		"what the restore displaced is step 0"
+	);
+	assert_eq!(rows[0]["by"], jval!(node::SUPER.0));
+
+	// …and restoring again puts the newer bytes back
+	let (s, r) = m_post(
+		&box_,
+		&cookie,
+		"/tree/restore",
+		&jval!({ "id": entry, "b3": b3(second) }),
+	);
+	assert_eq!(s, 200, "undo of the undo:\n{r}");
+	let again = under_host(&box_, &cookie, &file).unwrap();
+	assert_eq!(again["blake3"], jval!(b3(second)));
+}
+
+/// PROMISE (docs/dacru.md §History): the verbs a person types.
+/// `dacru versions <path>` lists the pins — the stamp first, since that is
+/// what you copy — and `dacru restore <path>@<pin>` puts one back and says
+/// what landed. Driven through the real binary against the real doors; the
+/// entry id stands in for the mounted path a person names (a path resolves
+/// by its `user.talebox.id` badge, which is `history::id_of`'s other half).
+#[test]
+fn the_verbs_rewind_a_file_the_way_a_person_types_it() {
+	let box_ = node::founded("rewind_verbs", "verbs", &[]);
+	let data = dacru_login(&box_);
+
+	let dir = src_dir(&box_, "rewind_verbs_src");
+	let file = dir.join("notes.txt");
+	let first = b"the first telling";
+	let second = b"the second telling, longer than the first";
+	std::fs::write(&file, first).unwrap();
+	dacru_ingest(&data, &dir);
+	let cookie = node::login_super(&box_);
+	let entry = under_host(&box_, &cookie, &file).unwrap()["id"]
+		.as_str()
+		.unwrap()
+		.to_owned();
+	std::fs::write(&file, second).unwrap();
+	dacru_ingest(&data, &dir);
+
+	// The listing: step 0's pin, and the address of what it displaced
+	let (ok, listed) = run_dacru(&data, &["versions", &entry], None);
+	assert!(ok, "dacru versions:\n{listed}");
+	let line = listed
+		.lines()
+		.find(|l| l.starts_with("  0  "))
+		.unwrap_or_else(|| panic!("a step 0 line in:\n{listed}"))
+		.to_owned();
+	let stamp = line.split_whitespace().nth(1).expect("a stamp").to_owned();
+	assert_eq!(
+		stamp.len(),
+		15,
+		"a stamp, as `dacru history` prints: {line}"
+	);
+	assert!(
+		line.contains(&b3(first)[..12]),
+		"the front of the displaced bytes: {line}"
+	);
+	assert!(
+		listed.contains("dacru restore") && listed.contains("@<stamp|b3>"),
+		"and the way back:\n{listed}"
+	);
+
+	// `restore <path>@<stamp>` — the write the listing pointed at…
+	let (ok, out) = run_dacru(&data, &["restore", &format!("{entry}@{stamp}")], None);
+	assert!(ok, "dacru restore @{stamp}:\n{out}");
+	assert!(out.contains("is what it was"), "says what landed:\n{out}");
+	let back = under_host(&box_, &cookie, &file).expect("still in the tree");
+	assert_eq!(back["blake3"], jval!(b3(first)), "the old bytes are back");
+
+	// …and it is a write: the state it displaced is step 0 now, so a restore
+	// by that front is the undo of the undo.
+	let (ok, listed) = run_dacru(&data, &["versions", &entry], None);
+	assert!(ok, "dacru versions, again:\n{listed}");
+	assert!(
+		listed.contains(&b3(second)[..12]),
+		"the bytes the restore displaced are listed now:\n{listed}"
+	);
+	let front = &b3(second)[..12];
+	let (ok, out) = run_dacru(&data, &["restore", &format!("{entry}@{front}")], None);
+	assert!(ok, "dacru restore @{front}:\n{out}");
+	let again = under_host(&box_, &cookie, &file).unwrap();
+	assert_eq!(again["blake3"], jval!(b3(second)), "the undo of the undo");
+
+	// A pin nothing answers is said, not written
+	let (ok, out) = run_dacru(&data, &["restore", &format!("{entry}@deadbeef")], None);
+	assert!(
+		!ok,
+		"a front nothing here answers:
+{out}"
+	);
+	assert!(out.contains("No version on"), "{out}");
+	let untouched = under_host(&box_, &cookie, &file).unwrap();
+	assert_eq!(untouched["blake3"], jval!(b3(second)), "nothing moved");
+}

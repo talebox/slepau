@@ -140,6 +140,16 @@ scope = "service"
 about = "how far back kurji's history view reaches"
 
 [[name]]
+name = "REWIND_BUDGET_BYTES"
+scope = "service"
+about = "how many bytes of prior versions kurji keeps across the box, oldest evicted first; 1 GiB by default"
+
+[[name]]
+name = "REWIND_KEEP"
+scope = "service"
+about = "how many prior versions one entry keeps, whatever the bytes; 8 by default"
+
+[[name]]
 name = "BLOB_MAX"
 scope = "service"
 about = "the biggest blob lanli will fetch to look at"

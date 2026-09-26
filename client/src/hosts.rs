@@ -10,12 +10,18 @@
 //! - [`lookup`] — one child by name.
 //! - [`blob`] — the bytes behind a full blake3; the caller verifies by
 //!   landing them in [`crate::blobs::BlobCache`].
+//! - [`versions`] / [`restore`] — the rewind (docs/dacru.md §History): one
+//!   entry's prior versions, and the write that puts one back. A restore is
+//!   a one-shot verb's door, not a journaled mount op (the mount can't
+//!   restore what it never held), so it lives here beside the tree's reads.
 
 use serde::Deserialize;
 
 /// Where the doors are on a monolithic node, like `crate::batch`'s.
 pub const TREE: &str = "/kurji/tree";
 pub const BLOB: &str = "/kurji/blob";
+/// The restore door, beside the tree's own (docs/dacru.md §History).
+pub const RESTORE: &str = "/kurji/tree/restore";
 /// The fixed top of every walk — the doors take it in place of an id.
 pub const ROOT: &str = "root";
 
@@ -66,6 +72,57 @@ pub struct Page {
 	/// Another page follows — ask again with `after` = the last name here.
 	#[serde(default)]
 	pub more: bool,
+}
+
+/// One prior version of an entry's bytes, as the rewind door answers it
+/// (docs/dacru.md §History) — newest first, `n` counted back from now.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct Version {
+	/// Steps back from now: `0` is the newest.
+	pub n: usize,
+	/// When the write that displaced it landed, seconds since epoch.
+	#[serde(default)]
+	pub at: u64,
+	/// Who held that state when it was displaced.
+	#[serde(default)]
+	pub by: String,
+	#[serde(default)]
+	pub size: u64,
+	/// Nanoseconds since epoch, as the source machine reported it.
+	#[serde(default)]
+	pub mtime: u64,
+	/// The bytes' address — absent to an asker the door doesn't tell
+	/// (`docs/dacru.md`, the tree's own scoping).
+	#[serde(default)]
+	pub blake3: Option<String>,
+}
+
+/// The versions door's whole answer.
+#[derive(Debug, Default, Deserialize)]
+pub struct Versions {
+	#[serde(default)]
+	pub versions: Vec<Version>,
+}
+
+/// Which version a restore names — the pin `dacru versions` prints, in the
+/// door's own vocabulary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pin {
+	/// Counted back from now: `0` is the newest.
+	Back(usize),
+	/// The bytes' address, or the front of it.
+	B3(String),
+	/// The newest version displaced at or before this time (seconds).
+	At(u64),
+}
+
+/// One door body — pure, so the shape is pinned without a server.
+pub fn restore_body(id: &str, pin: &Pin) -> String {
+	match pin {
+		Pin::Back(n) => serde_json::json!({ "id": id, "to": n }).to_string(),
+		Pin::B3(prefix) => serde_json::json!({ "id": id, "b3": prefix }).to_string(),
+		Pin::At(at) => serde_json::json!({ "id": id, "at": at }).to_string(),
+	}
 }
 
 /// Percent-encodes one query value: names carry spaces, `&`, `%` and
@@ -174,10 +231,44 @@ mod wire {
 		}
 		Ok(Some(body))
 	}
+
+	/// One entry's prior versions, newest first. `None` when there is no
+	/// such entry (or it isn't this asker's to see).
+	pub async fn versions(
+		cfg: &Config,
+		token: Option<&str>,
+		id: &str,
+	) -> Result<Option<Vec<Version>>, String> {
+		let out: Option<Versions> =
+			get_json(cfg, &format!("{TREE}/{id}/versions"), token).await?;
+		Ok(out.map(|v| v.versions))
+	}
+
+	/// Put one version back — a normal write through the tree's restore
+	/// door. Answers the node's own sentence on a refusal.
+	pub async fn restore(
+		cfg: &Config,
+		token: Option<&str>,
+		id: &str,
+		pin: &Pin,
+	) -> Result<(), String> {
+		let body = restore_body(id, pin);
+		let (status, text) =
+			conn::post_raw(cfg, RESTORE, token, "application/json", body.as_bytes()).await?;
+		if (200..300).contains(&status) {
+			return Ok(());
+		}
+		let reason = text.trim();
+		Err(if reason.is_empty() {
+			format!("the node answered {status}")
+		} else {
+			reason.to_string()
+		})
+	}
 }
 
 #[cfg(feature = "conn")]
-pub use wire::{blob, list_page, lookup, stat};
+pub use wire::{blob, list_page, lookup, restore, stat, versions};
 
 #[cfg(test)]
 mod tests {
@@ -206,6 +297,44 @@ mod tests {
 			serde_json::from_str(r#"{"id":"babab_dabab","kind":"dir","size":0,"mtime":0}"#)
 				.unwrap();
 		assert!(row.is_dir() && row.name.is_empty() && row.blake3.is_none());
+	}
+
+	/// The rewind (docs/dacru.md §History): the versions door's rows and the
+	/// restore body's three pin spellings, spelled once each.
+	#[test]
+	fn versions_parse_and_each_pin_has_its_body() {
+		let out: Versions = serde_json::from_str(
+			r#"{"id":"babab_dabab","versions":[{"n":0,"at":7,"by":"anna","size":17,"mtime":9,"blake3":"aa"}]}"#,
+		)
+		.unwrap();
+		let row = &out.versions[0];
+		assert_eq!((row.n, row.at, row.size, row.mtime), (0, 7, 17, 9));
+		assert_eq!(row.by, "anna");
+		assert_eq!(row.blake3.as_deref(), Some("aa"));
+		// An empty list is an empty array, and a withheld address a gap
+		let out: Versions = serde_json::from_str(r#"{"id":"x","versions":[]}"#).unwrap();
+		assert!(out.versions.is_empty());
+		let out: Versions = serde_json::from_str(
+			r#"{"id":"x","versions":[{"n":1,"at":7,"by":"bob","size":2,"mtime":3}]}"#,
+		)
+		.unwrap();
+		assert_eq!(out.versions[0].blake3, None, "the address is left off");
+
+		fn body(pin: &Pin) -> serde_json::Value {
+			serde_json::from_str(&restore_body("babab_dabab", pin)).unwrap()
+		}
+		assert_eq!(
+			body(&Pin::Back(2)),
+			serde_json::json!({ "id": "babab_dabab", "to": 2 })
+		);
+		assert_eq!(
+			body(&Pin::B3("aabb".into())),
+			serde_json::json!({ "id": "babab_dabab", "b3": "aabb" })
+		);
+		assert_eq!(
+			body(&Pin::At(1_700)),
+			serde_json::json!({ "id": "babab_dabab", "at": 1700 })
+		);
 	}
 
 	/// The machine root: the node keys it by the device id and hands the

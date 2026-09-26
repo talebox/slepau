@@ -172,15 +172,20 @@ pub fn router(state: AppState, fence: Fence) -> Router {
 		.with_state(state)
 }
 
-/// **The records' addresses, as the pool's marks.** Every sealed original
-/// an ingest recorded — a [`pool::MarkSource`], so GC keeps those bytes and
-/// an export carries them. Kurji's records live in the DB, the manifests
-/// live in the pool, and this is the one place the two meet.
+/// **The records' addresses and the tree's rewind pointers, as the pool's
+/// marks.** Every sealed original an ingest recorded — a [`pool::MarkSource`],
+/// so GC keeps those bytes and an export carries them — **plus the sealed
+/// manifest of every prior version an entry still keeps** ([`Tree::seals`]):
+/// a skipped version is a pointer, and a pointer no record names anymore
+/// must still hold its bytes in the pool (`docs/anchor.md`, "Rewind is prior
+/// pointers"; `docs/persistence.md`). Kurji's records and its tree live in
+/// the DB, the manifests live in the pool, and this is the one place they
+/// meet.
 ///
 /// A walk that can't read every record is an `Err`, never a short answer:
 /// the pool freezes the sweep on one, because an incomplete mark set must
 /// never authorize a deletion.
-struct Originals(LockedAtomic<db::DB>);
+pub(crate) struct Originals(pub(crate) LockedAtomic<db::DB>);
 
 impl MarkSource for Originals {
 	fn marks(&self) -> PoolResult<Vec<Address>> {
@@ -192,6 +197,7 @@ impl MarkSource for Originals {
 			}
 		})
 		.map_err(|e| PoolError::Format(format!("kurji's records: {e}")))?;
+		out.extend(db.tree_seals());
 		Ok(out.into_iter().collect())
 	}
 }
@@ -289,6 +295,14 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 				let unfiled = scan_db.wlock().reconcile_tree();
 				if unfiled > 0 {
 					scan_db.wlock().flush_tree("");
+				}
+				// The box's rewind bound, run where the box already does
+				// housekeeping (docs/anchor.md, "Rewind is prior pointers"):
+				// a budget or cap that moved since the rows landed applies
+				// here, and a trim that cut something journals itself.
+				let rewound = scan_db.wlock().trim_rewind();
+				if rewound > 0 {
+					log::info!("Trimmed {rewound} prior version(s) past the box's rewind bound.");
 				}
 				// The names the fold drops (2026-09-23): the pre-fix naming
 				// lane authored its patches under the service, whose counter
@@ -674,6 +688,12 @@ fn user_routes(prefix: &str) -> Router<AppState> {
 			&format!("{prefix}/tree/link"),
 			post(canon::link).layer(short_timeout()),
 		)
+		// The rewind (docs/dacru.md §History): a prior version put back —
+		// a normal write, so it is a tree door like the four above.
+		.route(
+			&format!("{prefix}/tree/restore"),
+			post(canon::restore).layer(short_timeout()),
+		)
 		// The history window, cashed in (docs/anchor.md M5): invert op-log
 		// rows — what makes accepting a librarian proposal safe. Logged-in,
 		// and gated inside on the row's own actor.
@@ -695,6 +715,12 @@ fn user_routes(prefix: &str) -> Router<AppState> {
 		.route(
 			&format!("{prefix}/tree/{{id}}/lookup"),
 			get(attic::lookup).layer(short_timeout()),
+		)
+		// …and the versions behind one entry's bytes: the pointers `dacru
+		// versions` lists (docs/dacru.md §History).
+		.route(
+			&format!("{prefix}/tree/{{id}}/versions"),
+			get(attic::versions).layer(short_timeout()),
 		)
 		// Big and slow like downloads: a blob can be a video
 		.route(
@@ -945,6 +971,8 @@ mod test {
 			("POST", "/refs", r#"{"ids":[]}"#),
 			("POST", "/ingest/have", r#"{"hashes":[]}"#),
 			("GET", "/tree/babab_babab", ""),
+			("GET", "/tree/babab_babab/versions", ""),
+			("POST", "/tree/restore", r#"{"id":"babab_babab"}"#),
 			("GET", "/blob/00", ""),
 		] {
 			for uri in [uri.to_string(), format!("/kurji{uri}")] {

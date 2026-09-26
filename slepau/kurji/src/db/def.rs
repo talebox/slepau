@@ -11,7 +11,7 @@ use common::{
 };
 use kurji::{CACHE_FOLDER, MEDIA_FOLDER, MEDIA_HISTORY_WINDOW_SECS};
 use log::info;
-use pool::{Pool, head::Marks};
+use pool::{Pool, head::Marks, seal::Address};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -2579,6 +2579,12 @@ impl DB {
 	/// the next flush, under that flush's actor. Answers the op-log seqs it
 	/// wrote, so a door can hand its caller the exact changes to undo.
 	pub fn flush_tree(&mut self, actor: &str) -> Vec<u64> {
+		// The box's bound on rewind rides the tree's own barrier (docs/
+		// anchor.md, "Rewind is prior pointers") — no timer of its own, and
+		// an empty flush pays one comparison.
+		self
+			.tree
+			.trim_history(*kurji::REWIND_KEEP, *kurji::REWIND_BUDGET_BYTES);
 		let ops = self.tree.take_dirt();
 		if ops.is_empty() || self.spine.is_none() {
 			return Vec::new();
@@ -2592,6 +2598,29 @@ impl DB {
 	/// readers' and the seal lane's handle.
 	pub fn spine(&self) -> Option<std::sync::Arc<super::spine::Spine>> {
 		self.spine.clone()
+	}
+
+	/// The sealed manifests every entry's *prior* versions name — the
+	/// pool's reachability half for rewind ([`crate::serve::Originals`], a
+	/// `pool::MarkSource`): while one of these rows stands, GC leaves the
+	/// bytes it keeps, and the box's trim is what finally releases them.
+	pub fn tree_seals(&self) -> Vec<Address> { self.tree.seals().collect() }
+
+	/// **The box's rewind bound**, at the boot housekeeping (docs/anchor.md,
+	/// "Rewind is prior pointers"): [`Tree::trim_history`] with the box's
+	/// own knobs, and a journaled flush when it cut something, so a boot
+	/// sweep leaves the spine agreeing with memory. [`DB::flush_tree`] runs
+	/// the same bound on every write barrier — this is the road a budget or
+	/// cap that moved since the rows landed takes. Answers how many versions
+	/// went.
+	pub fn trim_rewind(&mut self) -> usize {
+		let dropped = self
+			.tree
+			.trim_history(*kurji::REWIND_KEEP, *kurji::REWIND_BUDGET_BYTES);
+		if dropped > 0 {
+			self.flush_tree("");
+		}
+		dropped
 	}
 
 	/// redb becomes the record of authority — the one place that happens
@@ -3921,6 +3950,7 @@ mod test {
 			blob: Some(b3),
 			size: 3,
 			mtime: 1,
+			pool: None,
 		};
 		{
 			let tree = db.tree_mut();
@@ -3993,6 +4023,7 @@ mod test {
 			blob: Some(b3),
 			size: 3,
 			mtime: 1,
+			pool: None,
 		};
 		{
 			let tree = db.tree_mut();
@@ -4055,6 +4086,7 @@ mod test {
 			blob: Some(b3),
 			size: 2,
 			mtime: 1,
+			pool: None,
 		};
 		{
 			let tree = db.tree_mut();
@@ -6042,6 +6074,7 @@ mod test {
 			blob: Some(b3),
 			size,
 			mtime: 0,
+			pool: None,
 		};
 		let tree = db.tree_mut();
 		let root = crate::db::tree::Tree::root();

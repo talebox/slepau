@@ -58,7 +58,8 @@ next ingest refused ("this tree was adopted"). A legacy tree named by
 hostname is claimed by its owner's first keyed ingest and refused to others.
 Renaming is relabelling (`dacru machines rename`): the entry stays keyed by
 its id and nothing moves. **Still owed, named:** tombstones (an ingest never
-removes rows) and rewind (slice 2, `docs/dacru.md`).
+removes rows); rewind is built (prior pointers per entry, `docs/dacru.md`
+§History).
 
 The old castes die with the pen: the `curated`/`kept` tier was a meaning claim
 stored as a custody fact, in the wrong service, decided by arrival path.

@@ -72,6 +72,37 @@ pub fn stamp(secs: u64) -> String {
 	format!("{y:04}{m:02}{d:02}-{h:02}{min:02}{s:02}")
 }
 
+/// The inverse of [`stamp`]: `20260830-114233` → unix seconds. `None` is
+/// "not that spelling", never a guess — the rewind's `@<when>` pin is
+/// exactly what `stamp` prints, and a filename that merely looks like one
+/// stays a filename.
+pub fn parse_stamp(s: &str) -> Option<u64> {
+	if s.len() != 15 || s.as_bytes().get(8) != Some(&b'-') {
+		return None;
+	}
+	let num = |a: usize, b: usize| s.get(a..b)?.parse::<i64>().ok();
+	let (y, m, d) = (num(0, 4)?, num(4, 6)?, num(6, 8)?);
+	let (h, min, sec) = (num(9, 11)?, num(11, 13)?, num(13, 15)?);
+	if !(1..=12).contains(&m)
+		|| !(1..=31).contains(&d)
+		|| !(0..=23).contains(&h)
+		|| !(0..=59).contains(&min)
+		|| !(0..=59).contains(&sec)
+	{
+		return None;
+	}
+	// Days from civil (Hinnant, the inverse of [`civil`])
+	let y = if m <= 2 { y - 1 } else { y };
+	let era = y.div_euclid(400);
+	let yoe = y - era * 400;
+	let mp = (m + 9) % 12;
+	let doy = (153 * mp + 2) / 5 + d - 1;
+	let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+	let days = era * 146_097 + doe - 719_468;
+	let secs = days.checked_mul(86_400)? + h * 3_600 + min * 60 + sec;
+	u64::try_from(secs).ok()
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -83,6 +114,26 @@ mod tests {
 		assert_eq!(day(0), "1970-01-01");
 		assert_eq!(date_time(1_562_198_400), "2019-07-04 00:00:00");
 		assert_eq!(stamp(1_562_198_461), "20190704-000101");
+	}
+
+	/// The rewind's `@<when>` pin is `stamp` read back — exactly, and only
+	/// for that spelling.
+	#[test]
+	fn a_stamp_parses_back_to_the_second_it_printed() {
+		for secs in [0, 1, 1_562_198_461, 1_078_056_000, 1_782_501_600] {
+			assert_eq!(parse_stamp(&stamp(secs)), Some(secs), "{secs}");
+		}
+		for not in [
+			"20260830-11423",
+			"20260830114233",
+			"2026-08-30-114233",
+			"20261330-114233",
+			"20260830-254233",
+			"aaaaaaaa-aaaaaa",
+			"",
+		] {
+			assert_eq!(parse_stamp(not), None, "{not:?} isn't a stamp");
+		}
 	}
 
 	/// The twins these replace all read the same wall clock, and the

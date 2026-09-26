@@ -618,6 +618,7 @@ mod test {
 					blob: Some(b3),
 					size: 1,
 					mtime,
+					pool: None,
 				},
 				who,
 			)
@@ -1399,6 +1400,7 @@ mod test {
 							blob: Some(blob),
 							size: 1,
 							mtime: (f as u64 + 1) * 1_000_000_000,
+							pool: None,
 						},
 						"anna",
 					)

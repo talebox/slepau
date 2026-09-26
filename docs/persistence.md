@@ -34,9 +34,9 @@
 > Two things deliberately keep their names: the serving folders
 > (`node/media`, `node/media_cache`, `MEDIA_FOLDER`/`CACHE_FOLDER`) and
 > the vreji rows (`media_*`). They name a body of work, not a dataset.
-> `common::conf::DATASET_ALIASES` still reads the retired spelling, so a
-> head or a peer that says `media` resolves to kurji rather than becoming
-> a channel this box doesn't have.
+> The retired dataset spelling is not read: a head or a peer that says
+> `media` is a channel this box doesn't have (the compat sweep of
+> 2026-09-26; `docs/timeline.md`'s compatibility rule).
 
 ## The laws
 

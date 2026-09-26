@@ -195,8 +195,9 @@ only what's counted (records) against what's aggregated (node records).
 line server-side, so no client re-aggregates. `group=user` counts people only:
 service sessions and the logged-out `public` group are absent, filtered
 server-side so the tail fold stays honest. The pre-canvas endpoints retired with
-the routes that consumed them, the 30s querystring-keyed cache is bounded, and the
-reader's alias map normalizes legacy key names so a rename never breaks counts.
+the routes that consumed them, the 30s querystring-keyed cache is bounded, and a
+renamed key is simply a different key — the retired spelling is not folded in
+(the compatibility rule, `docs/timeline.md`).
 
 ## The recording rulebook
 
@@ -215,9 +216,9 @@ writes panicked and committed per packet.
 | bytes | u64 | sizes (media, exports) — no 4 GB cap |
 | subject | string | the affected *other* user — `auth_revoke` keeps both halves |
 
-Dispatch is self-describing, no registry: `u…` is v1 legacy (parsed forever —
-sonnerie is append-only, nothing migrates), `ss…` is v2, `UUUUU` a node record, a
-bare `s` samn; readers union v1 and v2 transparently, and a v3 appends columns
+Dispatch is self-describing, no registry: `ss…` is the ip-log record, `UUUUU` a node
+record, a bare `s` samn; a `u…` row (an older build's v1) is **not** read, and a
+v3 appends columns
 without touching a reader. **A zero is absent**: an id or byte count of `0` reads
 back as *no column* — a positional filler is never a fact.
 
@@ -225,7 +226,8 @@ back as *no column* — a positional filler is never a fact.
 slepau, plus four *machine* pseudo-services — `pool`, `fed`, `release`, `node`
 (the box's own vitals, `node_disk`) — excluded from the Alive canvas and owned by
 the Safe band; samn's records carry their `samn_` prefix. Renames are append-time
-only, and the reader's alias map (`KEY_ALIASES`) keeps counts continuous.
+only, and a renamed key's old rows are **not** folded in — the key is exactly
+what is written (the compatibility rule, `docs/timeline.md`).
 
 The writing rules:
 

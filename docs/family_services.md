@@ -362,8 +362,7 @@ cell
 (the closest the `it` harness can run honestly — the true floor-B lane is
 `test fed`, where real nginx sits in front). **Retires:** the "one kurji
 owns the anchor" posture and the `fence_writes` mount
-(`slepau/kurji/src/serve.rs`) — kept only if a family names one writer;
-`DATASET_ALIASES` still reads the prefix-era `media` spelling.
+(`slepau/kurji/src/serve.rs`) — kept only if a family names one writer.
 
 ## samn — the antenna keeps its pen
 

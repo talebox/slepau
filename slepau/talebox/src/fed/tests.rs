@@ -366,8 +366,8 @@ async fn closed(
 /// The ride the pen-move cells take in turn.
 ///
 /// A pen move reaches a service's fanout only when the dataset's name *is*
-/// that service's ([`common::conf::service_of_dataset`] reads the tail
-/// segment), so all three cells must move `chunk` — and [`closed`] reads the
+/// that service's ([`common::conf::service_of_dataset`]), so all three cells
+/// must move `chunk` — and [`closed`] reads the
 /// one process-wide fanout by resource name alone, with no per-cell marker
 /// to tell the closes apart. Serializing is what keeps one cell from hearing
 /// a neighbour's close (or missing its own). Every *other* pen move in this

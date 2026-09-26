@@ -73,8 +73,7 @@ pub const SERVICES: [&str; 10] = [
 /// something the name says.
 ///
 /// **These are dataset names, not service names.** Each is its service's
-/// own name since the dataset rename of 2026-09-11; [`DATASET_ALIASES`]
-/// is the read-side mapping that still knows the one that wasn't.
+/// own name since the dataset rename of 2026-09-11.
 /// A name is here exactly when some slepau runs
 /// [`crate::init::backup::spine_backup_service`] over a `db/spine.rs` and
 /// seals under it — eight since 2026-09-11 (vreji keeps a spine but runs
@@ -87,34 +86,14 @@ pub const SEALS: [&str; 8] = [
 	"auth", "chunk", "kurji", "lanli", "progra", "samn", "tavla", "zarci",
 ];
 
-/// A dataset whose name isn't its service's, as `(dataset, service)`.
-///
-/// `media` is kurji's retired name (`docs/kurji.md` seam 5; the dataset
-/// rename landed 2026-09-11). New boxes seal under `kurji`; this mapping
-/// stays so a head, a record or a peer still saying the old spelling
-/// resolves to kurji instead of becoming a channel this box doesn't have.
-pub const DATASET_ALIASES: [(&str, &str); 1] = [("media", "kurji")];
-
-/// Which slepau a dataset belongs to — its name, or an alias of it.
+/// Which slepau a dataset belongs to — its bare name, and nothing else.
 ///
 /// Dataset names are bare (`chunk`, `kurji`), so the name itself is the
-/// answer; the trailing `/`-segment is read too, so a name still carrying
-/// the old `<node>/<service>` spelling resolves rather than becoming a
-/// channel this box is missing. `None` is a name no slepau answers for,
-/// which the callers read as "not a channel this box has" rather than
-/// guessing.
+/// answer. `None` is a name no slepau answers for, which the callers read as
+/// "not a channel this box has" rather than guessing: an old spelling, or a
+/// `<node>/<service>` tail, names a channel this box does not carry.
 pub fn service_of_dataset(dataset: &str) -> Option<&'static str> {
-	let tail = dataset.rsplit('/').next()?;
-	SERVICES
-		.iter()
-		.find(|service| **service == tail)
-		.copied()
-		.or_else(|| {
-			DATASET_ALIASES
-				.iter()
-				.find(|(alias, _)| *alias == tail)
-				.map(|(_, service)| *service)
-		})
+	SERVICES.iter().find(|service| **service == dataset).copied()
 }
 
 // ── the declared names ──────────────────────────────────────────────────────
@@ -435,8 +414,7 @@ mod tests {
 	}
 
 	#[test]
-	fn an_empty_prefixed_value_is_no_value() {
-		// FIXME: Audit that the environment access only happens in single-threaded code.
+	fn an_empty_prefixed_value_is_no_value() {		// FIXME: Audit that the environment access only happens in single-threaded code.
 		unsafe { env::set_var("EMPTY_CONFTEST", "shared") };
 		// FIXME: Audit that the environment access only happens in single-threaded code.
 		unsafe { env::set_var("KURJI_EMPTY_CONFTEST", "") };
@@ -448,6 +426,18 @@ mod tests {
 		unsafe { env::remove_var("EMPTY_CONFTEST") };
 		// FIXME: Audit that the environment access only happens in single-threaded code.
 		unsafe { env::remove_var("KURJI_EMPTY_CONFTEST") };
+	}
+
+	/// **A dataset name is bare or it is not a channel.** The retired `media`
+	/// spelling and the prefix-era `<node>/<service>` tail are not read: a box
+	/// that hears either answers "no channel", never kurji.
+	#[test]
+	fn a_dataset_name_is_bare_or_it_is_no_channel() {
+		assert_eq!(service_of_dataset("kurji"), Some("kurji"));
+		assert_eq!(service_of_dataset("chunk"), Some("chunk"));
+		assert_eq!(service_of_dataset("media"), None, "the retired name");
+		assert_eq!(service_of_dataset("node/kurji"), None, "the prefixed tail");
+		assert_eq!(service_of_dataset(""), None);
 	}
 
 	#[test]

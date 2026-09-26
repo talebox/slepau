@@ -35,7 +35,16 @@ lazy_static.workspace = true
 regex.workspace = true
 infer = "0.22"
 tokio-util = {version = "0.7.4", features = ["io"]}
-image = {version= "0.25"}
+# The in-process reader/writer for exactly the formats `db::extract`'s
+# allowlist (`raster_format`) names — no defaults: they carry `avif`
+# (ravif/rav1e, encode-only and never asked for here) and `exr`, whose
+# decoder nothing can reach (`infer` gives an exr no mime, so no raster
+# probe ever sees one) — and no `rayon` either: the crate's one
+# `imageops` call is the dhash's 9x8 resize (`db/probe.rs`), the hot
+# resizes go through `fast_image_resize`/libwebp, and `rayon`'s own weak
+# refs (`ravif?/threading`, `exr?/rayon`) would keep the whole
+# ravif/rav1e/exr chain in `Cargo.lock` for nothing.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff", "ico", "qoi", "pnm"] }
 # Encode-only libwebp: the `image` crate's WebP encoder is lossless-only,
 # which is the wrong thing for every preview we make. Untrusted bytes still
 # only ever meet the memory-safe decoders; libwebp gets our own pixels.

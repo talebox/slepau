@@ -1365,6 +1365,70 @@ mod test {
 		assert_eq!(probe.dims(), None, "a raw's size isn't measured");
 	}
 
+	/// The two codecs this crate's `image` build deliberately leaves out
+	/// (`avif`, `exr`), against real files made by ImageMagick.
+	///
+	/// What matters is the route, not the feature flag: an AVIF is a heif
+	/// still (`SourceKind::Raw` by mime) and an EXR gets *no* mime from the
+	/// sniffer at all, so neither ever reaches [`probe_raster`] /
+	/// [`decode_limited`] — and [`extract::raster_format`] refuses both as
+	/// conversion *targets*. ImageMagick reads them when a version is asked
+	/// for, which is the tool the registry already points these sources at.
+	#[test]
+	fn avif_and_exr_are_routed_past_the_in_process_decoder() {
+		// The samples are real files, and the box's ImageMagick both makes
+		// them and is the reader the registry sends them to.
+		if !extract::available("magick") {
+			return;
+		}
+		let dir = tmp("avif_exr_routing");
+		let avif = dir.join("shot.avif");
+		let out = std::process::Command::new("magick")
+			.args(["-size", "8x6", "xc:#123456"])
+			.arg(&avif)
+			.output()
+			.expect("magick runs");
+		assert!(
+			out.status.success(),
+			"magick couldn't write the avif sample"
+		);
+
+		// The sniffer names the heif box; the kind routes to the external
+		// reader, with no in-process decode, no phash and no in-process
+		// conversion target
+		let meta = FileMeta::from_path(&avif);
+		assert_eq!(meta._type.as_ref(), "image/avif");
+		let probe = probe_path(&avif, &meta._type, None).unwrap();
+		assert_eq!(probe.kind, SourceKind::Raw);
+		assert_eq!(probe.phash, None);
+		assert_eq!(extract::raster_format("image/avif"), None);
+		assert!(
+			!matches!(
+				extract::opener(probe.kind, &meta._type),
+				extract::Opener::Image(_)
+			),
+			"an avif is never the in-process decoder's to open"
+		);
+
+		// An EXR is further out still: `infer` has no matcher for it, so
+		// the record carries no mime and the probe never calls it a raster
+		let exr = dir.join("shot.exr");
+		let out = std::process::Command::new("magick")
+			.args(["-size", "8x6", "xc:red"])
+			.arg(&exr)
+			.output()
+			.expect("magick runs");
+		assert!(out.status.success(), "magick couldn't write the exr sample");
+		let meta = FileMeta::from_path(&exr);
+		assert_eq!(meta._type.as_ref(), "", "no sniffer names an exr");
+		let probe = probe_path(&exr, &meta._type, None).unwrap();
+		assert_eq!(probe.kind, SourceKind::Unknown);
+		// The names an EXR could wear on another box's sniffer are still
+		// refused as in-process *targets*, and ImageMagick reads the source
+		assert_eq!(extract::raster_format("image/aces"), None);
+		assert_eq!(extract::raster_format("image/x-exr"), None);
+	}
+
 	#[test]
 	fn kinds_the_mime_cant_know_about_are_not_contradictions() {
 		// Boot forgets a probe that contradicts the mime, so a transient ffprobe

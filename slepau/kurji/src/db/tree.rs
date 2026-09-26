@@ -9,9 +9,16 @@
 //!
 //! Two roots, two contracts (docs/anchor.md, "The spine"):
 //!
-//! - `hosts/` — provenance trees, one per ingested machine, machine-written
-//!   by ingest runs, read-only to humans. Re-ingesting a path is an
-//!   idempotent upsert, updated in place: receipts are the history.
+//! - `hosts/` — provenance trees, one per ingested machine, keyed by the
+//!   device id (a proquint of the device's public key,
+//!   `client::secret::device_id`): the hostname is the **label** on the
+//!   machine root entry, display metadata, never a path. The account that
+//!   first ingested a tree owns it ([`Entry::provenance`]); an `--adopt`
+//!   moves the key and journals the claim ([`Adoption`]) on the entry, so
+//!   a rename is a relabel and a new hostname never mints a second tree.
+//!   Machine-written by ingest runs, read-only to humans. Re-ingesting a
+//!   path is an idempotent upsert, updated in place: receipts are the
+//!   history.
 //! - `tree/` — the canonical tree, human-owned and writable (M3): [`Tree::mkdir`],
 //!   [`Tree::mv`] (delete one key, insert one — O(1) even for a directory of
 //!   100k files, because children point at the parent's id, which didn't
@@ -77,7 +84,50 @@ pub struct Entry {
 	/// Who journaled it — the ingesting user, for `hosts/` entries.
 	#[serde(skip_serializing_if = "String::is_empty")]
 	pub provenance: String,
+	/// The device public key this machine root is keyed by, hex — the
+	/// tree's slot is the id [`client::secret::device_id`] derives from
+	/// it (`hosts/<device id>`). Empty on anything that isn't a machine
+	/// root: a legacy `hosts/<hostname>` tree, or a row under one.
+	#[serde(skip_serializing_if = "String::is_empty")]
+	pub machine: String,
+	/// The nice name — the hostname this machine presents, display
+	/// metadata on the root entry and never a path. Empty means none, and
+	/// display falls back to the slot name ([`Tree::machine_label`]).
+	#[serde(skip_serializing_if = "String::is_empty")]
+	pub label: String,
+	/// Seconds since epoch: the last time the box journaled for this
+	/// machine. Zero on everything that isn't a machine root.
+	#[serde(skip_serializing_if = "is_zero")]
+	pub seen: u64,
+	/// The claims of this tree, oldest first ([`Adoption`]) — the
+	/// provenance event an `--adopt` (or a legacy tree's first keyed
+	/// ingest) journals, visible in the entry itself.
+	#[serde(skip_serializing_if = "Vec::is_empty")]
+	pub adoptions: Vec<Adoption>,
 }
+
+/// One claim of a machine tree — who took it over, when, and whose key it
+/// was taken from. It rides inside the machine root entry, in the
+/// `OpTree*` op the write already journals, so a claim is durable and
+/// visible with no `Op` of its own; a mistaken adopt is visible in the
+/// record and re-adoptable.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Adoption {
+	/// When the claim was journaled, seconds since epoch.
+	pub at: u64,
+	/// The account that claimed the tree.
+	pub by: String,
+	/// The slot the tree sat in before the claim: the old device id, or
+	/// the hostname for a pre-keying tree.
+	pub from_id: String,
+	/// The device key the tree was taken from — empty when the tree was
+	/// unkeyed (a legacy claim revokes nobody's key).
+	pub from_key: String,
+}
+
+/// [`Entry::seen`]'s skip-when-empty: zero is "not a machine root".
+fn is_zero(n: &u64) -> bool { *n == 0 }
 
 /// What an ingest run says about one path — everything but its identity.
 #[derive(Clone, Copy, Debug, Default)]
@@ -479,6 +529,7 @@ impl Tree {
 			mtime: stat.mtime,
 			created: get_secs(),
 			provenance: provenance.into(),
+			..Default::default()
 		};
 		self.dirt.push(Op::TreeUpsert {
 			entry: entry.clone(),
@@ -491,6 +542,122 @@ impl Tree {
 		self.slots.insert(id, (parent, name.into()));
 		self.index_blob(id, blob);
 		Ok((id, true))
+	}
+
+	// ── the machines: `hosts/` keyed by device id ─────────────────────────
+
+	/// The `hosts/` room's id, if a machine ever landed.
+	pub fn hosts(&self) -> Option<EntryId> { self.lookup(Self::root(), "hosts") }
+
+	/// The `hosts/` child a device id slots into — one point lookup. A
+	/// machine id is a proquint of the device's public key
+	/// ([`client::secret::device_id`]), so this is the tree's whole notion
+	/// of which machine a row belongs to.
+	pub fn machine_of(&self, id: &str) -> Option<EntryId> { self.lookup(self.hosts()?, id) }
+
+	/// The machine a *name* names: a root entry whose [`Entry::label`] is
+	/// `label`, or a pre-keying tree (`machine` empty — a legacy
+	/// `hosts/<hostname>` slot) whose slot is. A range scan of `hosts/`
+	/// children — one row per ingested machine, never a walk of the tree.
+	pub fn machine_by_label(&self, label: &str) -> Option<EntryId> {
+		let hosts = self.hosts()?;
+		self.readdir(hosts).find_map(|(slot, entry)| {
+			(entry.label == label || (entry.machine.is_empty() && slot == label))
+				.then_some(entry.id)
+		})
+	}
+
+	/// A machine root's nice name: its [`Entry::label`], or the slot it sits
+	/// in when the label is empty (a legacy tree, whose slot is its
+	/// hostname). `None` for anything that isn't in the tree.
+	pub fn machine_label(&self, id: EntryId) -> Option<String> {
+		let entry = self.stat(id)?;
+		if !entry.label.is_empty() {
+			return Some(entry.label.clone());
+		}
+		Some(self.slot_of(id)?.1.to_string())
+	}
+
+	/// **A machine root born or claimed.** `existing` is the tree this
+	/// ingest takes over: `None` births a fresh dir at `hosts/<device>`;
+	/// `Some` moves the old slot to `(hosts, device)` — one O(1)
+	/// [`Tree::mv`], so every row below keeps its id and none of them is
+	/// rewritten — then restates the root: the device key, the label, the
+	/// owner and the last-seen stamp, with the [`Adoption`] pushed when a
+	/// claim is being journaled.
+	pub fn note_machine(
+		&mut self,
+		existing: Option<EntryId>,
+		device: &str,
+		key: &str,
+		label: &str,
+		owner: &str,
+		now: u64,
+		adoption: Option<Adoption>,
+	) -> Result<EntryId, String> {
+		check_name(device)?;
+		check_name(label)?;
+		let hosts = self.ensure_dir(Self::root(), "hosts", owner)?;
+		let id = match existing {
+			Some(id) => {
+				self.mv(id, hosts, Some(device))?;
+				id
+			},
+			None => self.ensure_dir(hosts, device, owner)?,
+		};
+		self.restate_machine(id, |entry| {
+			entry.machine = key.into();
+			entry.label = label.into();
+			entry.provenance = owner.into();
+			entry.seen = now;
+			if let Some(adoption) = adoption {
+				entry.adoptions.push(adoption);
+			}
+		})?;
+		Ok(id)
+	}
+
+	/// A machine root heard from again: relabel and restamp it in place.
+	/// Nothing changed is nothing written — the [`Tree::upsert`] no-change
+	/// idiom — so a re-ingest that says the same thing adds no journal row.
+	pub fn touch_machine(&mut self, id: EntryId, label: &str, now: u64) {
+		if self
+			.stat(id)
+			.is_some_and(|e| e.label == label && e.seen == now)
+		{
+			return;
+		}
+		if let Err(e) = self.restate_machine(id, |entry| {
+			entry.label = label.into();
+			entry.seen = now;
+		}) {
+			log::error!("tree: touch_machine on {id}: {e}");
+		}
+	}
+
+	/// One machine root restated in place — the write [`Tree::note_machine`]
+	/// and [`Tree::touch_machine`] share. Journaled as one
+	/// [`Op::TreeUpsert`] under the slot it already sits in, so a replay
+	/// rebuilds the same entry; nothing else about the tree moves.
+	fn restate_machine(
+		&mut self,
+		id: EntryId,
+		edit: impl FnOnce(&mut Entry),
+	) -> Result<(), String> {
+		let Some((parent, name)) = self.slot_of(id).map(|(p, n)| (p, n.to_string())) else {
+			return Err("That machine isn't in the tree anymore.".into());
+		};
+		let op = {
+			let entry = self.entry_mut(id)?;
+			edit(entry);
+			Op::TreeUpsert {
+				entry: entry.clone(),
+				parent,
+				name,
+			}
+		};
+		self.dirt.push(op);
+		Ok(())
 	}
 
 	// ── the human ops — `tree/`'s verbs (M3) ──────────────────────────────
@@ -562,6 +729,7 @@ impl Tree {
 			mtime: stat.mtime,
 			created: get_secs(),
 			provenance: provenance.into(),
+			..Default::default()
 		};
 		self.dirt.push(Op::TreeLink {
 			entry: entry.clone(),
@@ -1346,6 +1514,125 @@ mod test {
 		assert!(Tree::default().is_empty());
 		let bare: Tree = serde_json::from_str("{}").unwrap();
 		assert!(bare.stat(Tree::root()).is_some());
+	}
+
+	/// A legacy tree (`hosts/laptop`, no key) claimed by a keyed ingest: the
+	/// slot moves to the device id in one O(1) rename, every row below keeps
+	/// its id, and the claim rides the entry's `adoptions` with `from_key`
+	/// empty — nobody's key was revoked.
+	#[test]
+	fn a_claim_moves_the_slot_and_keeps_every_child() {
+		let mut tree = Tree::default();
+		let laptop = tree
+			.ensure_path(Tree::root(), ["hosts", "laptop"], "anna")
+			.unwrap();
+		let (photo, _) = tree
+			.upsert(laptop, "photo.jpg", stat_file(3, 1, None), "anna")
+			.unwrap();
+		let deep = tree.ensure_path(laptop, ["pics", "2026"], "anna").unwrap();
+
+		let id = tree
+			.note_machine(
+				Some(laptop),
+				"babab_dabab",
+				"aabb",
+				"laptop",
+				"anna",
+				7,
+				Some(Adoption {
+					at: 7,
+					by: "anna".into(),
+					from_id: "laptop".into(),
+					from_key: String::new(),
+				}),
+			)
+			.unwrap();
+		assert_eq!(id, laptop, "the tree keeps its entry id");
+		assert_eq!(tree.path_of(id).as_deref(), Some("hosts/babab_dabab"));
+		assert!(tree.machine_of("laptop").is_none(), "the old slot is gone");
+		assert_eq!(tree.machine_of("babab_dabab"), Some(id));
+		assert_eq!(tree.machine_by_label("laptop"), Some(id));
+		assert_eq!(tree.machine_label(id).as_deref(), Some("laptop"));
+		// Every row below the root is untouched
+		assert_eq!(tree.lookup(id, "photo.jpg"), Some(photo));
+		assert_eq!(tree.stat(photo).unwrap().size, 3);
+		assert!(tree.is_under(id, deep));
+		let entry = tree.stat(id).unwrap();
+		assert_eq!(entry.machine, "aabb");
+		assert_eq!(entry.seen, 7);
+		assert_eq!(entry.provenance, "anna");
+		assert_eq!(entry.adoptions.len(), 1);
+		assert_eq!(entry.adoptions[0].from_key, "");
+	}
+
+	/// A born machine root: `hosts/<device id>`, keyed, labelled, seen — and
+	/// a touch where nothing changed writes nothing (the upsert idiom).
+	#[test]
+	fn a_born_machine_is_keyed_labelled_and_a_no_op_touch_is_no_write() {
+		let mut tree = Tree::default();
+		let id = tree
+			.note_machine(None, "babab_dabab", "aabb", "laptop", "anna", 7, None)
+			.unwrap();
+		assert_eq!(tree.path_of(id).as_deref(), Some("hosts/babab_dabab"));
+		assert_eq!(tree.stat(id).unwrap().machine, "aabb");
+		assert_eq!(tree.stat(id).unwrap().label, "laptop");
+		assert_eq!(tree.take_dirt().len(), 3, "hosts/, the slot, the restate");
+		tree.touch_machine(id, "laptop", 7);
+		assert!(
+			tree.take_dirt().is_empty(),
+			"nothing changed, nothing written"
+		);
+		tree.touch_machine(id, "laptop-2", 9);
+		assert_eq!(tree.take_dirt().len(), 1, "one row for the relabel");
+		assert_eq!(tree.stat(id).unwrap().label, "laptop-2");
+		assert_eq!(tree.stat(id).unwrap().seen, 9);
+		assert_eq!(tree.machine_by_label("laptop-2"), Some(id));
+	}
+
+	/// An old savefile is unchanged by the new fields: absent = empty, and
+	/// skip-when-empty keeps them out of what this box writes too.
+	#[test]
+	fn machine_fields_default_for_old_entries_and_ride_serde() {
+		let old = Entry {
+			id: 1u64.into(),
+			kind: EntryKind::Dir,
+			created: 3,
+			..Default::default()
+		};
+		let json = serde_json::to_string(&old).unwrap();
+		assert!(
+			!json.contains("machine") && !json.contains("adoptions"),
+			"{json}"
+		);
+		let back: Entry = serde_json::from_str(&json).unwrap();
+		assert_eq!(back.id, old.id);
+		assert!(back.machine.is_empty() && back.label.is_empty() && back.seen == 0);
+		assert!(back.adoptions.is_empty());
+
+		let mut tree = Tree::default();
+		let id = tree
+			.note_machine(
+				None,
+				"babab_dabab",
+				"aabb",
+				"laptop",
+				"anna",
+				7,
+				Some(Adoption {
+					at: 7,
+					by: "anna".into(),
+					from_id: "laptop".into(),
+					from_key: "ccdd".into(),
+				}),
+			)
+			.unwrap();
+		let json = serde_json::to_string(&tree).unwrap();
+		let loaded: Tree = serde_json::from_str(&json).unwrap();
+		let entry = loaded.stat(id).unwrap();
+		assert_eq!(entry.machine, "aabb");
+		assert_eq!(entry.label, "laptop");
+		assert_eq!(entry.seen, 7);
+		assert_eq!(entry.adoptions[0].from_key, "ccdd");
 	}
 
 	/// **The same slot derives the same id on two boxes** — the point of

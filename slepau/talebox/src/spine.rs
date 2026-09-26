@@ -375,12 +375,12 @@ mod tests {
 		}
 	}
 
-	/// The knob (docs/persistence.md, law 4): a policy row set on a stopped
-	/// box from the CLI is what the box runs on at its next boot, `--unset`
-	/// hands it back to the binary's default, and the core's bookkeeping
-	/// isn't for turning.
+	/// **The clean cut, at the CLI** (docs/persistence.md, law 4): the verb
+	/// still writes the row it is given — the core's bookkeeping refused — but
+	/// the policy moved to `knobs.json`: a `max_age` row on the spine is not
+	/// what the box boots on, and `--unset` takes the row away.
 	#[test]
-	fn config_is_the_knob_a_stopped_box_turns() {
+	fn config_writes_a_row_and_a_stale_one_is_not_the_knob() {
 		use auth::db::spine::{AuthSchema, Spine as AuthSpine, adopt, load};
 		let dir = common::test_env::TmpDir::new("talebox_spine", "config");
 		let path = dir.join("auth.spine.redb");
@@ -396,8 +396,18 @@ mod tests {
 			})
 		};
 		set("max_age", "3600").unwrap();
-		let db = load(AuthSpine::open(&path).unwrap());
-		assert_eq!(db.max_age, 3600, "the box boots on what the CLI set");
+		let spine = AuthSpine::open(&path).unwrap();
+		assert_eq!(
+			spine.config_get::<usize>("max_age"),
+			Some(3600),
+			"the CLI wrote the row it was given"
+		);
+		let db = load(spine);
+		assert_eq!(
+			db.max_age,
+			auth::db::MAX_AGE_DEFAULT,
+			"and the box boots on knobs.json, not on the row"
+		);
 		drop(db);
 
 		let err = set("initialized", "false").unwrap_err();
@@ -409,11 +419,17 @@ mod tests {
 			unset: true,
 		})
 		.unwrap();
-		let db = load(AuthSpine::open(&path).unwrap());
+		let spine = AuthSpine::open(&path).unwrap();
+		assert_eq!(
+			spine.config_get::<usize>("max_age"),
+			None,
+			"--unset takes the row away"
+		);
+		let db = load(spine);
 		assert_eq!(
 			db.max_age,
 			auth::db::MAX_AGE_DEFAULT,
-			"--unset is the code default"
+			"and the box stays on the code default"
 		);
 	}
 

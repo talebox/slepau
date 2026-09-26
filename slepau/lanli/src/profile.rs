@@ -387,6 +387,7 @@ mod tests {
 		db.judged_mut()
 			.insert("hosts/oldlaptop".into(), crate::judge::Judged {
 				key: key.to_string(),
+				version: crate::judge::JUDGE_VERSION.into(),
 				members: g.members.len() as u64,
 				when: 1,
 				..Default::default()

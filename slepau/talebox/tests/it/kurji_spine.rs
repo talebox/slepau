@@ -86,7 +86,7 @@ fn a_savefile_boots_into_the_spine_and_the_second_boot_never_reads_it() {
 /// to on the counter, `kept` off; the old wall's absence of a `shared` key
 /// on `kept` folds to `false`, same as the field always defaulted.
 #[test]
-fn an_old_tier_field_folds_and_the_gallery_stays_the_same() {
+fn an_old_tier_field_folds_and_the_counter_stays_the_same() {
 	let spawn = Spawn::new("kurji_spine", "tier_fold");
 
 	let curated_id = kurji::db::MediaId::from(43u64).to_quint();
@@ -124,11 +124,11 @@ fn an_old_tier_field_folds_and_the_gallery_stays_the_same() {
 	let mut box_ = spawn.start();
 	let cookie = node::super_admin(&box_, "john12", "john12");
 
-	// The gallery, as the owner sees it (`counted` is the hand-fact half of
-	// `DB::on_the_counter`, the same predicate the paged gallery view
-	// filters on): the old `curated` record still shows, the old `kept` one
-	// still doesn't. `facts/mine` answers every owned record — both wings —
-	// with the record's own fact.
+	// The counter's own facts, as the owner sees them (`counted` is the
+	// hand-fact half of `DB::on_the_counter`): the old `curated` record is
+	// still on the counter, the old `kept` one still isn't. `facts/mine`
+	// answers every owned record — both wings — with the record's own
+	// fact.
 	let (status, body) =
 		request(box_.ports.kurji, "GET", "/facts/mine", None, Some(&cookie));
 	assert_eq!(status, 200, "{body}");

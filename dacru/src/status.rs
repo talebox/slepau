@@ -243,9 +243,9 @@ pub fn note_count(data: &Path, notes: usize) {
 
 /// How many notes this machine could serve with the wire down.
 ///
-/// The sidecar when it's there, the whole cache when it isn't — a mount
-/// from before this file existed, or one that has never finished a sync,
-/// must not read as an empty machine.
+/// The sidecar when it's there, the whole cache when it isn't — the window
+/// between the two writes (a crash, a sync that has never finished) must
+/// not read as an empty machine.
 fn notes_in(data: &Path) -> usize {
 	let counted = fs::read_to_string(notes_at(data))
 		.ok()
@@ -685,8 +685,8 @@ mod tests {
 	}
 
 	/// The notes count comes off the sidecar the syncer keeps, and off the
-	/// cache itself when there is none — a mount from before that file
-	/// existed must not read as an empty machine.
+	/// cache itself when there is none — the count must not read as an empty
+	/// machine in the window before the sidecar lands.
 	#[test]
 	fn the_notes_count_reads_the_sidecar_and_falls_back_to_the_cache() {
 		let t = TmpDir::new("dacru_status", "notes");

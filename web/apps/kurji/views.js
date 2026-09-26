@@ -741,8 +741,9 @@ export const filter_label = (f) => {
 			// `anna`: the label says the machine the clause reads as, never
 			// the spelling no writer in the tree produces.
 			return `On ${read_filter(f).value}`
-		// The counter chip (`docs/room.md` §5): the old counter-only gallery
-		// as one choice — a custody fact, so the words are the counter's own.
+		// The counter chip (`docs/room.md` §5): a custody fact as one
+		// choice, so the words are the counter's own — it narrows a
+		// question, and it is never a listing.
 		// A value that is neither face is a spelling the box refuses, and
 		// the label may not invent the face `!!` would print for it.
 		case "counted":

@@ -5,8 +5,8 @@
 > is sealed into the pool, and a read materializes it or answers a one-hop 307 (`docs/family_services.md` §kurji).** The
 > design answers the question `docs/lanli.md`'s shelf design had no good answer to: *who decides the shape a person's library
 > renders in?* **Annotation over placement, fully committed.** The slepau it names is `media`, renamed for what it evolved
-> into (seam 5); the old spelling survives only as the read-side alias (`DATASET_ALIASES`) and a name's `<node>/<service>`
-> tail. Parents: `docs/anchor.md`, `docs/lanli.md` (meaning), `docs/dacru.md` (the mount).
+> into (seam 5); the old spelling is not read at all — a dataset name is its service's bare name (`docs/timeline.md`, the
+> compatibility rule, 2026-09-26). Parents: `docs/anchor.md`, `docs/lanli.md` (meaning), `docs/dacru.md` (the mount).
 
 **Three refusals, one per dead design.** *A bespoke taxonomy* — lanli derives
 the folder structure and renders it as the mount root — dies of the rug-pull,
@@ -118,8 +118,8 @@ matches that filename shape, so the two land together.
   things were never records (view queries over in-memory maps answer in
   milliseconds at household size). **What a record costs, measured
   2026-09-09** (P10): a `Media` and its probe are ~550–900 B, every version
-  embeds a whole `FileMeta` in its `VersionInfo` (~350–450 B each) — a gallery
-  record with its thumb ladder is **1.5–2.5 KB**, and 300k are **200–400 MB**;
+  embeds a whole `FileMeta` in its `VersionInfo` (~350–450 B each) — a record
+  with its thumb ladder is **1.5–2.5 KB**, and 300k are **200–400 MB**;
   the sealer pins a whole-DB JSON export in memory between checkpoints
   (`common/src/spine/seal.rs`). **Both fixes are parked, deliberately:**
   slimming `VersionInfo.meta` and boxing `Probe` (kurji's own, an afternoon),
@@ -169,10 +169,10 @@ counter**, the hand's two ways in ("people" was a typo for a view nothing
 mints). **recent** is the rolling thirty-day window (`Window::D30`), rendered
 `by-date`. The mint is `DB::mint_views`, one pass over one list: the home
 view first, then the two examples — and a person who already holds a view of
-their own still meets the home view, and nothing else. The counter-only
-listing (`views/all/paged`) never sees the attic; a view's question reaches
-it, with "on the counter" an ordinary chip (`Filter::Counted`,
-`docs/room.md`).
+their own still meets the home view, and nothing else. The room's floor is
+the home view — everything the owner holds, the attic included — and "on the
+counter" is an ordinary chip (`Filter::Counted`, `docs/room.md`), never a
+listing of its own.
 
 **The room's own view — `library`, built 2026-09-22.** The owner's ruling:
 *the Library is an ordinary stored view* — the blank question saved. Every
@@ -327,7 +327,7 @@ and a stale `at` is refused **whole** — one gesture is one plan. Gates:
 | `GET /kurji/views/{id}` | the view + `count` — `null`, never 0, when a meaning filter can't resolve |
 | `PATCH /kurji/views/{id}` | edit; carries `at`, the generation the question was written from |
 | `DELETE /kurji/views/{id}` | `409` for the home view, ordinary otherwise |
-| `GET /kurji/views/{id}/paged?after=` | one page of members, the cursor shape `views/all/paged` already walks |
+| `GET /kurji/views/{id}/paged?after=` | one page of members, the cursor shape every page walks |
 | `GET /kurji/views/{id}/edge` | `{in, close, near, reason}` |
 | `POST /kurji/views/{id}/fence` | `{in, out, unin, unout}` |
 | `POST /kurji/views/counts` | retired 2026-09-26 (item 6) |
@@ -595,8 +595,9 @@ librarian still never asks, never moves, never notifies; now it also never
   `DELETE /profile/{id}` (`lanli/src/profile.rs`, `ProfileNote`).
   `judge::canonical_input` carries a `profile:` line per distinct thing an
   owner has said, newest first, capped like `told:` — evidence, never an
-  instruction (`judge::SYSTEM_PROMPT`). `JUDGE_VERSION` is v6;
-  `judge::PREVIOUS_VERSIONS` holds **v5–v2 standing**.
+  instruction (`judge::SYSTEM_PROMPT`). `JUDGE_VERSION` is v6, and nothing
+  older stands: a bumped contract's answer is re-asked, never borrowed (the
+  compat sweep of 2026-09-26).
 - **A small vocabulary door rode along**: `GET /vocabulary`
   (`resolve.rs::vocabulary`) answers every label/person/event name with a real
   count, scoped to the asker, from the index and `told` alone — one `{filter:
@@ -692,13 +693,13 @@ Gates: `pass::tests::a_look_waits_for_a_young_mtime_to_settle`,
    later, under the clean-install rule (2026-09-11):** D4 named the pool
    dataset outright (`POOL_DATASET`), so `KURJI_DB_PATH` reads
    `node/kurji.db.json` and the pool dataset is `kurji`.
-   `slepau/talebox/tests/it/config_audit.rs` pins the dataset, and
-   `common::conf::DATASET_ALIASES` still reads the retired spelling.
+   `slepau/talebox/tests/it/config_audit.rs` pins the dataset, and the
+   retired `media` spelling is not read.
 6. **Profiles.** Rhythm evidence (`lanli/src/rhythm.rs`) + the device profile
    placard (`GET /devices`); the person profile (`POST`/`GET`/`DELETE
    /profile`) briefing every judgment and read by tavla; the vocabulary door
-   (`GET /vocabulary`) carried along. `JUDGE_VERSION` v6
-   (`judge::PREVIOUS_VERSIONS` holds v5–v2 standing). Gate:
+   (`GET /vocabulary`) carried along. `JUDGE_VERSION` v6 (an older answer is
+   re-asked, never borrowed; the compat sweep of 2026-09-26). Gate:
    `profile::tests::the_device_profile_names_the_machine_with_tax_stuff_scoped_to_its_owner`
    — a machine's judgment mentioning tax paperwork answers for its owner and
    nobody else; tavla's own reading of the door is agent D2's seam.

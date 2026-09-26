@@ -459,9 +459,9 @@ impl TreeView {
 }
 
 /// Every ingest-born record is off the counter (`docs/kurji.md`'s
-/// `DB::on_the_counter`) — invisible to the gallery, the pages and the
-/// quota by construction (`DB::get_all` filters on it; kurji's own suites
-/// pin the views). The provenance fact says so on its own — an ingest
+/// `DB::on_the_counter`) — invisible to the counter's own views, the pages
+/// and the quota by construction (`DB::get_all` filters on it; kurji's own
+/// suites pin the views). The provenance fact says so on its own — an ingest
 /// stamps `arrival {how: ingest}` and never puts a hand on the counter —
 /// so that fact, not a retired tier field, is what this checks. One
 /// record per unique hash, all owned by `owner`.

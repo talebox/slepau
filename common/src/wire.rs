@@ -195,7 +195,7 @@ pub struct Beacon {
 	pub free_bytes: u64,
 	/// Which family key this box seals under — [`pool::seal::FamilyKey::id`]
 	/// as hex, a fingerprint nobody can walk back to the key. Empty is
-	/// "didn't say": an older build, or a box with no pool.
+	/// "didn't say": a box with no pool.
 	///
 	/// This is the whole of key delivery's retry. The box holding the pen
 	/// compares it with its own and answers a member- or root-tier peer

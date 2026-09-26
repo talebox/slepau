@@ -119,7 +119,7 @@ pub fn router(state: AppState, fence: Fence) -> Router {
 	// that arrive as POST, lifted out below by hand.
 	//
 	// HTTP only, and deliberately. kurji's socket dispatch writes nothing —
-	// but `views/all/paged` carries its query in `value`, and
+	// but a view's paged ask carries its query in `value`, and
 	// `Fence::check_socket` reads a `value` as a write, so guarding the
 	// socket too would refuse a *read* on a fenced node. Reads are always
 	// served; see `common::fenced`.

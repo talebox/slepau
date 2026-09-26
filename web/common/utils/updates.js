@@ -5,9 +5,9 @@
  * (what we are) against the node's `/release/latest` (what's out).
  *
  * Resolves to:
- *   undefined — can't say: a browser, an older shell without `app_info`,
- *               nothing ever published, or nobody home. Callers stay quiet
- *               or say so; this never throws.
+ *   undefined — can't say: a browser with no shell telling us what build
+ *               we are, nothing ever published, or nobody home. Callers stay
+ *               quiet or say so; this never throws.
  *   { current: true,  version, running, target }
  *   { current: false, version, running, target, href?, name? }
  *

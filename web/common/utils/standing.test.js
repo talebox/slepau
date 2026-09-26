@@ -4,8 +4,8 @@ import assert from "node:assert";
 import { standing, reaches, is_admin, is_super } from "./standing.js";
 
 test("the resting standing is a member, however the claim is missing", () => {
-	// A token minted before standings had a name, the public non-token, and
-	// a page that hasn't heard back from `/auth/user` yet all read the same.
+	// The public non-token, and a page that hasn't heard back from
+	// `/auth/user` yet, read the same.
 	assert.equal(standing(undefined), "member");
 	assert.equal(standing({}), "member");
 	assert.equal(standing({ user: "public" }), "member");

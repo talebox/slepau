@@ -1083,8 +1083,7 @@ pub fn pens_moved(was: &Doc, now: &Doc, me: &str, local: &[String]) -> BTreeSet<
 /// all, which is what the default config's bare `chunk` and `auth` are.
 ///
 /// The candidate set is [`pens_moved`]'s, widened by
-/// [`common::conf::SERVICES`] (plus [`common::conf::DATASET_ALIASES`], so
-/// kurji's `media` is in it). That widening matters for one case: this
+/// [`common::conf::SERVICES`]. That widening matters for one case: this
 /// box's own dataset may have no `[datasets.*]` line and no head on disk
 /// yet, and an allow-list built from those two alone would refuse a stage
 /// its **first** seal of its **own** notes — failing closed on the one case
@@ -1096,12 +1095,6 @@ pub fn pens_moved(was: &Doc, now: &Doc, me: &str, local: &[String]) -> BTreeSet<
 pub fn pens_held(doc: &Doc, me: &str, local: &[String]) -> BTreeSet<String> {
 	let ours: Vec<String> = common::conf::SERVICES
 		.iter()
-		.copied()
-		.chain(
-			common::conf::DATASET_ALIASES
-				.iter()
-				.map(|(dataset, _)| *dataset),
-		)
 		.map(|name| name.to_string())
 		.collect();
 	doc

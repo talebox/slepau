@@ -106,8 +106,8 @@ pub enum Part {
 pub struct ViewMessage {
 	pub role: ViewRole,
 	/// **Who said it** (`docs/tavla.md` §0): the fact's author — a username, or
-	/// the box's own name for an answer. Empty when nobody said (a file from
-	/// before authors, an answer whose box a file never named).
+	/// the box's own name for an answer. Empty when nobody said (a tree no save
+	/// has landed, an answer whose box a file never named).
 	pub author: String,
 	/// A display name for that author: the username as it is, or the
 	/// assistant's own name when the words are the box's
@@ -523,10 +523,9 @@ fn last_message(tree: &ConversationTree, assistant: &str) -> Option<Last> {
 /// Where the log says nothing there is no watermark anywhere, and §5's own
 /// reading of a member who has marked nothing applies: a room this box holds
 /// anything in reads unread — the safe direction, and no lie about what it
-/// cannot know. On a box with no log at all, and on a file from before the
-/// spine (a conversation no fact speaks for), that dot is one nobody can
-/// clear: there is nowhere to write the watermark to. The named residue, and
-/// the price of never hiding a message.
+/// cannot know. On a box with no log at all — a conversation no fact speaks
+/// for — that dot is one nobody can clear: there is nowhere to write the
+/// watermark to. The named residue, and the price of never hiding a message.
 pub fn summary(
 	tree: &ConversationTree,
 	running: bool,
@@ -839,7 +838,7 @@ mod tests {
 		assert!(!a.name.is_empty(), "a name, never a knob key");
 		assert!(!a.name.contains("://"), "and never an address");
 
-		// A file from before authors says nothing, and still names the box:
+		// A line nobody signed says nothing, and still names the box:
 		// the role is what makes an answer the assistant's.
 		let bare = project(&tree(), None);
 		assert_eq!(bare[0].author, "", "nobody signed this line");

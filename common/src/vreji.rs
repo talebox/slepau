@@ -1,5 +1,5 @@
 use std::{
-	net::{IpAddr, Ipv4Addr},
+	net::IpAddr,
 	sync::{
 		Arc, OnceLock,
 		atomic::{AtomicBool, AtomicU64, Ordering},
@@ -14,53 +14,6 @@ use sonnerie::{CreateTx, Record, RecordBuilder, WriteFailure, record};
 use tokio::sync::mpsc::{self, Receiver, Sender};
 
 use crate::proquint::Proquint;
-
-/// The rename register: `(legacy, canonical)`, the one place a rename is
-/// recorded. Append-time only — old rows keep their old key on disk,
-/// sonnerie being append-only — so every reader that groups or filters by
-/// key goes through [`alias_key`] / [`alias_names`], and yesterday's name
-/// counts as today's without rewriting a row.
-///
-/// The grammar these were brought in line with is
-/// `<prefix>_<object>_<verb>[_error]` (`docs/ui/vreji.md`).
-const KEY_ALIASES: &[(&str, &str)] = &[
-	// verb-first, the only one
-	("auth_get_user", "auth_user_get"),
-	// past tense, alone
-	("chunk_relayed", "chunk_relay"),
-	// the missing underscore
-	("fed_khealth", "fed_k_health"),
-];
-
-/// Normalizes a record key against [`KEY_ALIASES`], so a rename doesn't
-/// split a group's counts across the boundary.
-pub fn alias_key(key: &str) -> &str {
-	for (legacy, canonical) in KEY_ALIASES {
-		if key == *legacy {
-			return canonical;
-		}
-	}
-	key
-}
-
-/// Every on-disk name `key` has ever had, canonical first.
-///
-/// Grouping canonicalizes through [`alias_key`], which unions old rows
-/// under the new name — but an *exact-key* filter is a database lookup, and
-/// a lookup for the new name alone would orphan the old rows. Readers with
-/// an exact key union these names instead; a wildcard (`%`) needs no help —
-/// every rename so far kept its prefix, so `auth_%` already matches both
-/// halves.
-pub fn alias_names(key: &str) -> Vec<&str> {
-	let canonical = alias_key(key);
-	let mut names = vec![canonical];
-	for (legacy, _) in KEY_ALIASES.iter().filter(|(_, c)| *c == canonical) {
-		if *legacy != canonical {
-			names.push(legacy);
-		}
-	}
-	names
-}
 
 /// Reads an id column: a proquint, or nothing at all.
 ///
@@ -108,16 +61,13 @@ pub struct RecordValues {
 	pub subject: Option<String>,
 }
 impl RecordValues {
-	/// Parses an ip-log record, v1 or v2.
+	/// Parses an ip-log record.
 	///
 	/// The format is self-describing, so dispatch is on its first bytes:
-	///
-	/// - `u…`  — v1 legacy (`u[s[U…]]`), written until 2026-08. The ip is
-	///   a u32, so anything but a v4-mapped v6 was stored as `0.0.0.0`;
-	///   nothing writes that shape any more, and it is parsed forever —
-	///   sonnerie is append-only, so old rows never migrate.
-	/// - `ss…` — v2 (`ss[U[U[s]]]`): ip as a string (v6 solved), actor
-	///   always present, then trailing-optional id / bytes / subject.
+	/// `ss…` — v2 (`ss[U[U[s]]]`): ip as a string (v6 solved), actor always
+	/// present, then trailing-optional id / bytes / subject. The `u…` shape an
+	/// older build wrote is **not read** (the compatibility rule,
+	/// `docs/timeline.md`): a row under it is not an ip record here.
 	///
 	/// Returns `None` for anything else (node records `UUUUU`, samn's
 	/// bare `s`, foreign schemas) rather than panicking on unexpected
@@ -125,22 +75,7 @@ impl RecordValues {
 	pub fn parse(r: &Record) -> Option<Self> {
 		let f = r.format();
 		let time = r.timestamp_nanos() / 1_000_000_000; // Seconds
-		if f.starts_with('u') {
-			let b = f.as_bytes();
-			let user = (b.get(1) == Some(&b's')).then(|| r.get::<String>(1));
-			let id = (b.get(2) == Some(&b'U'))
-				.then(|| r.get::<u64>(2))
-				.and_then(id_col);
-			Some(Self {
-				key: alias_key(r.key()).into(),
-				time,
-				ip: Ipv4Addr::from(r.get::<u32>(0)).to_string(),
-				user,
-				id,
-				bytes: None,
-				subject: None,
-			})
-		} else if f.starts_with("ss") {
+		if f.starts_with("ss") {
 			let b = f.as_bytes();
 			let id = (b.get(2) == Some(&b'U'))
 				.then(|| r.get::<u64>(2))
@@ -151,14 +86,13 @@ impl RecordValues {
 				.filter(|v| *v != 0);
 			let subject = (b.get(4) == Some(&b's')).then(|| r.get::<String>(4));
 			Some(Self {
-				key: alias_key(r.key()).into(),
+				key: r.key().into(),
 				time,
 				ip: r.get::<String>(0),
 				// v2's actor column is always present: the session holder,
 				// never the subject of the action. Present but empty is
 				// nobody — a refresh whose request named no user — and reads
-				// as absent, not as a user called "" (the promise the v1
-				// branch keeps by construction).
+				// as absent, not as a user called "".
 				user: Some(r.get::<String>(1)).filter(|u| !u.is_empty()),
 				id,
 				bytes,
@@ -348,9 +282,9 @@ fn log(name: &str, values: impl RecordBuilder + Send + 'static) {
 
 // The writers — schema `ssUUs`, ip stored as a string (v6 solved), actor
 // always present, trailing columns optional and contiguous. See the
-// recording rulebook in `docs/ui/vreji.md`. There are no v1 writers left:
-// the u32 ip column that lost every non-v4-mapped v6 address is a shape
-// this module can still *read* and can no longer produce.
+// recording rulebook in `docs/ui/vreji.md`. There are no v1 writers, and
+// no v1 readers either: the u32 ip column that lost every non-v4-mapped v6
+// address is not read (the compatibility rule, `docs/timeline.md`).
 //
 // The actor column is *always* who held the session. The subject column
 // (col 4) is the affected *other* user; the format is positional, so a
@@ -598,70 +532,24 @@ mod tests {
 		RecordValues::parse(&read_key(dir, key)[0])
 	}
 
-	// --- v1 (`u[s[U]]`) — a shape nothing writes any more and every
-	// reader still has to read, because sonnerie is append-only.
-
+	/// **The `u…` shape is not read** (the compatibility rule): a row an
+	/// older build wrote is not an ip record here — no ip, no user, no id.
 	#[test]
-	fn parse_v1_ip_only() {
-		let dir = test_db("ip_only");
+	fn parse_v1_is_not_read() {
+		let dir = test_db("v1_refused");
 		let mut t = CreateTx::new(&dir).unwrap();
 		t.add_record(
 			"a_log",
 			time(1000),
-			record(u32::from(Ipv4Addr::new(1, 2, 3, 4))),
+			record(u32::from(std::net::Ipv4Addr::new(1, 2, 3, 4))).add("user1"),
 		)
 		.unwrap();
 		t.commit().unwrap();
 
-		let v = parsed(&dir, "a_log").unwrap();
-		assert_eq!(v.key, "a_log");
-		assert_eq!(v.time, 1000);
-		assert_eq!(v.ip, "1.2.3.4");
-		assert_eq!(v.user, None);
-		assert_eq!(v.id, None);
-		// v2-only columns never appear on a v1 record.
-		assert_eq!(v.bytes, None);
-		assert_eq!(v.subject, None);
-	}
-
-	/// `us` — the commonest shape in the years of records already on disk.
-	#[test]
-	fn parse_v1_ip_user() {
-		let dir = test_db("ip_user");
-		let mut t = CreateTx::new(&dir).unwrap();
-		t.add_record(
-			"a_log",
-			time(1500),
-			record(u32::from(Ipv4Addr::new(1, 2, 3, 4))).add("user1"),
-		)
-		.unwrap();
-		t.commit().unwrap();
-
-		let v = parsed(&dir, "a_log").unwrap();
-		assert_eq!(v.ip, "1.2.3.4");
-		assert_eq!(v.user.as_deref(), Some("user1"));
-		assert_eq!(v.id, None);
-	}
-
-	#[test]
-	fn parse_v1_full_record() {
-		let dir = test_db("full_record");
-		let mut t = CreateTx::new(&dir).unwrap();
-		t.add_record(
-			"b_log",
-			time(2000),
-			record(u32::from(Ipv4Addr::new(5, 6, 7, 8)))
-				.add("user1")
-				.add(42_u64),
-		)
-		.unwrap();
-		t.commit().unwrap();
-
-		let v = parsed(&dir, "b_log").unwrap();
-		assert_eq!(v.user.as_deref(), Some("user1"));
-		assert_eq!(v.id, Some(Proquint::<u32>::from(42).to_quint()));
-		assert_eq!(v.bytes, None);
-		assert_eq!(v.subject, None);
+		assert!(
+			parsed(&dir, "a_log").is_none(),
+			"the u… row is not an ip record"
+		);
 	}
 
 	#[test]
@@ -697,7 +585,7 @@ mod tests {
 
 	/// An empty actor is nobody — a refresh whose request named no user.
 	/// It must read as absent, or vreji's `group=user` invents a person
-	/// called "" (the guard the v1 branch always had).
+	/// called "".
 	#[test]
 	fn parse_v2_empty_actor_is_absent() {
 		let dir = test_db("v2_empty_actor");
@@ -973,24 +861,18 @@ mod tests {
 		);
 	}
 
-	/// The rename register, both directions: grouping canonicalizes (old
-	/// counts as new), an exact-key filter expands (new finds old).
+	/// **A key is its own only name** (the compatibility rule): the reader
+	/// reports exactly what is on disk, so a renamed spelling is a separate
+	/// key and nothing folds two together.
 	#[test]
-	fn the_alias_map_unions_a_rename() {
-		assert_eq!(alias_key("auth_get_user"), "auth_user_get");
-		assert_eq!(alias_key("chunk_relayed"), "chunk_relay");
-		assert_eq!(alias_key("fed_khealth"), "fed_k_health");
-		// A key nobody renamed is its own only name.
-		assert_eq!(alias_key("auth_login"), "auth_login");
-		assert_eq!(alias_names("auth_login"), ["auth_login"]);
-		// Asked either name, the answer is canonical first, legacy after.
-		assert_eq!(alias_names("auth_user_get"), [
-			"auth_user_get",
-			"auth_get_user"
-		]);
-		assert_eq!(alias_names("auth_get_user"), [
-			"auth_user_get",
-			"auth_get_user"
-		]);
+	fn a_renamed_key_keeps_its_own_name() {
+		let dir = test_db("renamed");
+		let mut t = CreateTx::new(&dir).unwrap();
+		t.add_record("auth_get_user", time(1000), record("1.2.3.4").add("bob"))
+			.unwrap();
+		t.commit().unwrap();
+
+		let v = parsed(&dir, "auth_get_user").unwrap();
+		assert_eq!(v.key, "auth_get_user", "the key is what was written");
 	}
 }

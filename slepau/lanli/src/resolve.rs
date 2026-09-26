@@ -864,6 +864,7 @@ mod tests {
 		db.judged_mut()
 			.insert(group.to_string(), crate::judge::Judged {
 				key: key.to_string(),
+				version: crate::judge::JUDGE_VERSION.into(),
 				..Default::default()
 			});
 	}

@@ -25,4 +25,5 @@ there; the readers' half is four endpoints:
 
 Every record the box writes funnels through `common/src/vreji.rs` — one
 batching writer, two schemas (the ip-log's `ssUUs` and the node record's
-`UUUUU`), and the alias map that keeps a renamed key's history counting.
+`UUUUU`). A retired spelling is not read: a key is its own only name and the
+`u…` shape is not an ip record (the compatibility rule, `docs/timeline.md`).

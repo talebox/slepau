@@ -207,6 +207,14 @@ const rows_of = (msg) => {
 	return rows
 }
 
+/** The rows a paged view reply carries (`views/{id}/paged`'s `data`) */
+const page_rows_of = (msg) => {
+	assert.equal(msg.type, "Ok", `an Ok reply, got: ${JSON.stringify(msg)}`)
+	const page = JSON.parse(msg.value)
+	assert.ok(Array.isArray(page.data), `a page, got: ${msg.value}`)
+	return page.data
+}
+
 let dir
 /** @type {Shell} */
 let shell
@@ -214,6 +222,9 @@ let shell
 const jar = new CookieJar()
 /** The photo the shell views under clear skies and must still see in weather */
 let media_id
+/** The home view's own page — the one listing a media read rides
+ * (`views/{id}/paged`); named by the `views` list's `root` row, once. */
+let media_resource
 
 // The walkthrough's notes: A is created under clear skies, B while the door
 // is silent, C/D/E in a burst while it flaps.
@@ -296,11 +307,17 @@ test("clear skies: the shell signs in and primes every mirror", async () => {
 		`views/notes lists ${idA}: ${JSON.stringify(notes)}`
 	)
 
-	// kurji's stream answers its view once, so its cache holds a last-known
-	const all = rows_of(await shell.request("views/all", { stream: KURJI_STREAM }))
+	// kurji's stream answers the home view's own page once, so its cache
+	// holds a last-known list of records — the resource every weather step
+	// after this one re-asks (`views` names the floor; `root` is home)
+	const views = rows_of(await shell.request("views", { stream: KURJI_STREAM }))
+	const home = views.find((v) => v.root)
+	assert.ok(home, `the views list names the home view: ${JSON.stringify(views)}`)
+	media_resource = `views/${home.id}/paged`
+	const all = page_rows_of(await shell.request(media_resource, { stream: KURJI_STREAM }))
 	assert.ok(
 		all.some((row) => row.id === media_id),
-		`views/all lists ${media_id}: ${JSON.stringify(all)}`
+		`${media_resource} lists ${media_id}: ${JSON.stringify(all)}`
 	)
 
 	// The photo's bytes through the front door, as an <img> would get them
@@ -339,12 +356,12 @@ test("storm: a notes read answers before the UI gives up", async () => {
 
 test("storm: a media view answers before the UI gives up", async () => {
 	const t0 = Date.now()
-	const reply = await shell.request("views/all", {
+	const reply = await shell.request(media_resource, {
 		stream: KURJI_STREAM,
 		ms: 45000,
 	})
 	const elapsed = Date.now() - t0
-	const all = rows_of(reply)
+	const all = page_rows_of(reply)
 	assert.ok(
 		elapsed < SOCKET_TIMEOUT,
 		`the media view answered in ${elapsed}ms — the UI gives up at ${SOCKET_TIMEOUT}`

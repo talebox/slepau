@@ -271,7 +271,7 @@ covers = [
 	"slepau/talebox/tests/it/doc.rs:the_recovery_kit_carries_the_key_that_signs_the_doc",
 	"slepau/talebox/tests/it/recovery.rs:a_kit_and_a_passphrase_rebuild_the_estate_on_blank_hardware",
 	"slepau/talebox/tests/it/recovery.rs:a_wrong_passphrase_leaves_the_blank_hardware_blank",
-	"slepau/auth/src/db/spine.rs:an_old_savefiles_settings_are_lifted_once_and_survive_a_reboot",
+	"slepau/auth/src/db/spine.rs:settings_live_in_the_one_store",
 ]
 
 [[promise]]
@@ -419,7 +419,7 @@ covers = [
 	"slepau/auth/src/db/union.rs:two_concurrent_redemptions_converge_to_one_member",
 	"slepau/auth/src/db/tests.rs:redeeming_the_same_secret_and_key_twice_books_one_join",
 	"slepau/auth/src/db/tests.rs:a_node_invite_books_one_join_under_concurrency",
-	"slepau/auth/src/db/spine.rs:an_imported_savefile_folds_from_its_own_log",
+	"slepau/auth/src/db/spine.rs:an_imported_roster_folds_from_its_own_log",
 	"slepau/talebox/src/fed/tests/matrix/auth.rs:invite_any_box",
 	"slepau/talebox/tests/it/join_ceremony.rs:a_join_posted_at_south_is_approved_at_north",
 	"slepau/lasna/src/device.rs:the_public_relay_url_is_composed_from_the_device_id_and_the_base",

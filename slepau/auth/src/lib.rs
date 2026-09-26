@@ -54,7 +54,7 @@ pub const CAP_LANLI_READ: &str = "lanli:read";
 
 /// Reads a `caps` claim value into a set.
 ///
-/// Site and user claims are hand-edited JSON in auth's admin, so both
+/// User claims are hand-edited JSON in auth's admin, so both
 /// `["a","b"]` and the single-string `"a"` are accepted; anything else
 /// contributes nothing rather than failing a login.
 pub fn caps_parse(v: &Value) -> BTreeSet<String> {
@@ -74,8 +74,8 @@ pub fn caps_parse(v: &Value) -> BTreeSet<String> {
 /// One table for the whole life of a token, because a claim is written
 /// once and read at every door of every slepau. The edit doors
 /// (`db::modify::check_claims`) refuse a value here so an admin sees the
-/// refusal at the keyboard; mint keeps one that got past them — a row
-/// older than the door, a peer's — out of the token; and the verify door
+/// refusal at the keyboard; mint keeps one that got past them — a peer's
+/// fact, a hand-edited row — out of the token; and the verify door
 /// ([`UserClaims::try_from`]) answers a token that carries one anyway with
 /// this sentence, never a panic. Claims the table doesn't name are the
 /// services' business: `claims` is an open map, and the point of an open
@@ -112,10 +112,10 @@ pub struct UserClaims {
 	/// One field because there is one ladder: two bools could say
 	/// "super but not admin", which the record can't mean and no door
 	/// wanted to read. Skipped when it is `member` and defaulted on the way
-	/// in, like every other claim added after tokens existed — which is
-	/// also the whole migration: a token minted before this reads back as a
-	/// member until its holder signs in again. Deliberate, and cheap: the
-	/// TTL is the revocation latency everywhere else too.
+	/// in, so a member's token carries no role field and one that omits it
+	/// reads back as a member. A promotion waits for the holder's next
+	/// login — deliberate, and cheap: the TTL is the revocation latency
+	/// everywhere else too.
 	#[serde(skip_serializing_if = "Role::is_member")]
 	pub role: Role,
 
@@ -127,9 +127,9 @@ pub struct UserClaims {
 	/// that built it. That last part matters because the DB is written
 	/// pretty in debug and compact in release (`style.md`, "Debug vs
 	/// Release Serialization"), so the same grant has to mint the same
-	/// claim under both. Empty is skipped on the way out and defaulted
-	/// on the way in, exactly like `role`, so every token,
-	/// record and DB entry minted before this existed still reads.
+	/// claim under both. Empty is skipped on the way out and defaulted on
+	/// the way in, exactly like `role`, so a grant-less token, record or DB
+	/// entry omits it and reads back empty.
 	#[serde(skip_serializing_if = "BTreeSet::is_empty")]
 	pub caps: BTreeSet<String>,
 

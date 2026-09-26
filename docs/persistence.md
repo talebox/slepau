@@ -9,7 +9,7 @@
 > deliberately unregistered (`docs/family_services.md`); samn's schedule
 > left the data blob for a spine config row (`schedule.txt` is its
 > view); auth's
-> `max_age`/default claims left it too (spine config rows, no row = the
+> `max_age`/default claims left it too (`knobs.json`, no row = the
 > code default); the CLI door is `talebox spine
 > <auth|chunk|kurji|zarci> ls|cat|oplog|export|verify|compact|config`
 > (`slepau/talebox/src/spine.rs`), `config` being the knob; the retention
@@ -34,9 +34,9 @@
 > Two things deliberately keep their names: the serving folders
 > (`node/media`, `node/media_cache`, `MEDIA_FOLDER`/`CACHE_FOLDER`) and
 > the vreji rows (`media_*`). They name a body of work, not a dataset.
-> `common::conf::DATASET_ALIASES` still reads the retired spelling, so a
-> head or a peer that says `media` resolves to kurji rather than becoming
-> a channel this box doesn't have.
+> The retired dataset spelling is not read: a head or a peer that says
+> `media` is a channel this box doesn't have (the compat sweep of
+> 2026-09-26; `docs/timeline.md`'s compatibility rule).
 
 ## The laws
 

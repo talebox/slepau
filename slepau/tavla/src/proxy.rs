@@ -1035,8 +1035,8 @@ fn inject_params(
 			}
 			// The speaker, prefixed (`docs/tavla.md` §0). Only a person's
 			// message: the box's turns are the `assistant` role and need no
-			// name, and an authorless line (a file from before authors, a tree
-			// nobody has saved) has no name to prefix.
+			// name, and an unsigned line (a tree nobody has saved) has no name
+			// to prefix.
 			if m.role == Role::User
 				&& !node.author.is_empty()
 				&& let Some(content) = m.content.as_deref().filter(|c| !c.is_empty())
@@ -2336,8 +2336,8 @@ mod tests {
 		);
 		assert_eq!(sent[3]["content"], "john: and now?");
 
-		// A line nobody signed — a file from before authors, a tree no save has
-		// touched — is what it was, never a bare `: `.
+		// A line nobody signed — a tree no save has touched — is what it was,
+		// never a bare `: `.
 		let mut bare = ConversationTree::new("unsaid_prompt".to_string(), Default::default());
 		let u = bare.add_node(None, Message::user("hello"));
 		let mut request = request_with(serde_json::json!({}));
@@ -2570,7 +2570,7 @@ mod tests {
 		assert_eq!(tree.nodes[idx.unwrap()].key, keys[0]);
 		assert_eq!(cursor, 0);
 
-		// A file from before heads: the newest leaf.
+		// No head recorded: the newest leaf.
 		tree.metrics.head = None;
 		let (idx, _) = resolve_insertion_point(&tree, &request, true);
 		assert_eq!(tree.nodes[idx.unwrap()].key, keys[3]);

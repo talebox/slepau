@@ -241,15 +241,16 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		lazy_static::initialize(&KP);
 	}
 
-	// The old `cache.json`, read once so the seal loop can seed its config
-	// row from it on the first boot after an upgrade (docs/ram.md, D5).
-	// Nothing writes it here any more.
-	let cache = Arc::new(RwLock::new(Cache::init(conf)));
+	// The seal loop's tick lives in the spine's own config table (docs/ram.md,
+	// D5). The retired `cache.json` is not read: it is a file only an older
+	// build wrote, and the box drops it and seals — one extra seal on the
+	// first boot after an upgrade, which is the loop's own cost.
+	let cache = Arc::new(RwLock::new(Cache::default()));
 	// The spine is chunk's truth (docs/persistence.md, step 3): first boot
-	// runs the recovery ladder — savefile, pool head, empty — and imports it
-	// exactly once. Every mutation is committed durably at ack time, so a
-	// stale db.json can never outrank a newer pool head again: the ladder
-	// only runs pre-import.
+	// runs the recovery ladder and imports what it finds exactly once.
+	// Every mutation is committed durably at ack time, so a stale db.json
+	// can never outrank a newer pool head again: the ladder only runs
+	// pre-import.
 	let db = Arc::new(RwLock::new(db::spine::boot(conf)));
 
 	let (resource_tx, _resource_rx) = broadcast::channel::<ResourceMessage>(128);

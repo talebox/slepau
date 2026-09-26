@@ -242,6 +242,43 @@ fn view(port: u16, cookie: &str, name: &str) -> Value {
 	})
 }
 
+/// One resource read that may be refused: the `Err` sentence the box answers
+/// with, or `None` when it answered a value. What a device gets for a file
+/// no shape of this build wrote.
+fn refusal(port: u16, cookie: &str, name: &str) -> Option<String> {
+	let rt = runtime();
+	rt.block_on(async move {
+		let mut ws = open(port, cookie).await;
+		let ask = j!({ "id": 1, "resource": name }).to_string();
+		ws.send(Message::Text(ask.into()))
+			.await
+			.expect("the ask to go out");
+		let deadline = tokio::time::Instant::now() + WITHIN;
+		loop {
+			let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+			let msg = match tokio::time::timeout(left, ws.next()).await {
+				Err(_) => panic!("the box never answered for {name}"),
+				Ok(None) => panic!("the socket closed before answering for {name}"),
+				Ok(Some(Err(e))) => panic!("the socket failed while asking {name}: {e}"),
+				Ok(Some(Ok(m))) => m,
+			};
+			let Some(m) = wire(&msg) else { continue };
+			if m.get("id").and_then(Value::as_u64) != Some(1) {
+				continue;
+			}
+			return match m.get("type").and_then(Value::as_str) {
+				Some("Err") => Some(
+					m.get("value")
+						.and_then(Value::as_str)
+						.unwrap_or_default()
+						.to_string(),
+				),
+				_ => None,
+			};
+		}
+	})
+}
+
 /// Opens one socket, asks for each resource, then collects every wire
 /// message for `within` — replies and broadcasts alike — handing each to
 /// `on`. `on` stopping early ends the collection.
@@ -1496,6 +1533,68 @@ fn a_pre_family_json_conversation_is_not_read() {
 		"…and its transcript is the empty one:\n{v}"
 	);
 	assert_eq!(v["messages"], j!([]), "…with no messages:\n{v}");
+}
+
+/// > "Conversations created before this change are not read — the
+/// > clean-install rule (`docs/family_services.md`) offers no compat reader"
+/// > — `docs/tavla.md` §1 … "Old `.json` conversations and the `.md`
+/// > migration path are pre-`family.md` spellings, deleted not read"
+/// > — `docs/family_services.md`, Materialize. Migrate.
+///
+/// The migration path wrote lines with no node key, and the era after it
+/// wrote lines with a key but no speaker. Neither is a file this build
+/// writes, and neither is read — the transcript is refused — and, since a
+/// file that isn't ours must not be written over, its bytes stay put.
+#[test]
+fn a_pre_family_markdown_conversation_is_not_read() {
+	let spawn = Spawn::new("tavla_blind", "pre_family_md");
+	let metrics =
+		"created: 1705340000\nupdated: 1705340005\nturns: 1\nbranches: 1\nseq: 1\n";
+	let mut planted: Vec<(String, String)> = Vec::new();
+	// The two pre-family spellings of a person's line: no node key at all,
+	// and a key with no speaker.
+	for line in [
+		"user      [1705340000]: why cats?",
+		"user      [1705340000 babab]: why cats?",
+	] {
+		let id = minted();
+		let body = format!(
+			"# Conversation {id}\n\n{metrics}\n## Main\n\
+			 {line}\n\
+			 assistant [1705340005 babac]: The cat sat down.\n"
+		);
+		let path = spawn.path(&format!("tavla/conversations/{}/{id}.md", SUPER.0));
+		std::fs::create_dir_all(std::path::Path::new(&path).parent().unwrap())
+			.expect("a conversation folder");
+		std::fs::write(&path, &body).expect("a planted pre-family conversation");
+		planted.push((path, body));
+	}
+
+	let box_ = spawn.start();
+	box_.waits_up();
+	let cookie = node::super_cookie(&box_);
+
+	let sidebar = view(box_.ports.tavla, &cookie, "conversations");
+	for (path, body) in &planted {
+		let id = std::path::Path::new(path)
+			.file_stem()
+			.and_then(|s| s.to_str())
+			.expect("the planted id");
+		assert!(
+			!listed(&sidebar, id),
+			"a pre-family file is not read:\n{sidebar}"
+		);
+		let why = refusal(box_.ports.tavla, &cookie, &transcript(id));
+		assert!(
+			why.is_some(),
+			"…and its transcript is refused, never read: {why:?}"
+		);
+		assert_eq!(
+			std::fs::read_to_string(path).expect("the planted file"),
+			*body,
+			"…and a file this build didn't write is never written over"
+		);
+	}
 }
 
 /// > "the repo's `auth_required` answers `AuthError` = **403**, not 401 —

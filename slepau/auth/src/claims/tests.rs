@@ -1,5 +1,5 @@
 //! The claims table: that it holds, and that the shapes it knows are the
-//! shapes the doors used to know by hand.
+//! shapes the doors write and read.
 
 use serde_json::json;
 
@@ -36,8 +36,9 @@ fn the_claims_table_is_whole() {
 	}
 }
 
-/// **The shapes the doors used to know by hand**, still known — the table is
-/// a lift, not a rewrite, so nothing a box already saved stops reading.
+/// **The shapes the doors write**, one table for both sides — a claim a box
+/// has already saved keeps reading, because the table is the one place the
+/// rule is spelled.
 #[test]
 fn the_shapes_the_doors_always_knew_are_the_shapes_the_table_says() {
 	assert!(shape("media_limit", &json!(5_000_000_000u64)).is_ok());

@@ -93,8 +93,9 @@ pub const FED_BEACON: &str = "fed_beacon";
 pub const FED_PEER_DOWN: &str = "fed_peer_down";
 /// The placement policy, actually met or not, as of the last pass.
 ///
-/// Written as `fed_khealth` until 2026-08 (the missing underscore); the
-/// readers union both names through [`common::vreji::alias_names`].
+/// Written as `fed_khealth` until 2026-08 (the missing underscore); that
+/// spelling is a different key on disk and is not folded in (the
+/// compatibility rule, `docs/timeline.md`).
 pub const FED_K_HEALTH: &str = "fed_k_health";
 /// The household's family key, offered over the wire by the pen: taken,
 /// already held, or refused. A refusal is the record that says a member is
@@ -328,18 +329,16 @@ pub fn node_values(r: &Record) -> Option<(u64, [u64; 5])> {
 /// reads as at least the window behind, which is the same verdict.
 pub const HISTORY_WINDOW_SECS: u64 = SECS_IN_DAY * 90;
 
-/// Every node record under `key`, as the log holds them: one alias after
-/// another ([`common::vreji::alias_names`] — a renamed key keeps its
-/// history), oldest first within each. Streams; for the folds that don't
-/// need one order across aliases.
+/// Every node record under `key`, as the log holds them — that one key,
+/// oldest first. Streams, so a year of beacons is never a `Vec` in memory.
+///
+/// A renamed spelling is a different key on disk and is not folded in (the
+/// compatibility rule, `docs/timeline.md`).
 fn node_stream<'a>(
 	db: &'a DatabaseReader,
 	key: &'a str,
 ) -> impl Iterator<Item = (u64, [u64; 5])> + 'a {
-	common::vreji::alias_names(key)
-		.into_iter()
-		.flat_map(move |name| db.get(name))
-		.filter_map(|r| node_values(&r))
+	db.get(key).into_iter().filter_map(|r| node_values(&r))
 }
 
 /// The newest node record under `key`: (seconds, five columns). O(1)

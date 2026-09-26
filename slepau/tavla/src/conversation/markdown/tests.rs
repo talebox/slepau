@@ -273,15 +273,16 @@ fn test_tool_call_new_format() {
 
 	let md = to_markdown(&tree);
 
-	// Verify new format: no "t=" prefix, node key after the timestamp
+	// Verify the format: no "t=" prefix, node key after the timestamp, and
+	// the speaker the door put on the person's line.
 	let keys: Vec<&str> = tree.nodes.iter().map(|n| n.key.as_str()).collect();
 	assert!(
-		md.contains(&format!("[1705340000 {}]:", keys[0])),
-		"Should have timestamp and node key without t= prefix"
+		md.contains(&format!("[1705340000 {} a_door]:", keys[0])),
+		"Should have timestamp, node key and speaker without t= prefix"
 	);
 	assert!(
 		md.contains(&format!("[1705340005 {}]:", keys[1])),
-		"Should have timestamp and node key without t= prefix"
+		"the box's own words carry no speaker"
 	);
 
 	// Verify tool response format (no wrapper)
@@ -478,8 +479,8 @@ fn test_simple_conversation_roundtrip() {
 
 	let md = to_markdown(&tree);
 
-	// Verify new format
-	assert!(md.contains(&format!("[1705340000 {}]:", tree.nodes[0].key)));
+	// Verify the line shape: the person's line is signed, the answer's isn't.
+	assert!(md.contains(&format!("[1705340000 {} a_door]:", tree.nodes[0].key)));
 	assert!(!md.contains("[t="));
 
 	let parsed = from_markdown(&md).expect("should parse");
@@ -626,7 +627,8 @@ fn test_metadata_roundtrip() {
 	assert_eq!(parsed.metrics.branch_count, 2);
 	assert_eq!(parsed.metrics.seq, 7);
 
-	// A file from before seqs existed reads as version 0.
+	// A file that omits `seq` (a hand-edit, or a truncation) reads as
+	// version 0 — the same default every absent metadata line takes.
 	let without = md
 		.lines()
 		.filter(|l| !l.starts_with("seq: "))
@@ -693,24 +695,91 @@ fn test_extract_json_object() {
 	assert_eq!(extract_json_object("not json"), None);
 }
 
+/// **A line without a key is not this build's line.** Every line the writer
+/// mints carries the node key; a line spelled without one was written by a
+/// build that had no keys, and such a file is not read at all — not the
+/// messages, and not half of them: a conversation nobody can read is neither
+/// shown nor written over (`manager::load_conversation`).
+#[test]
+fn a_file_from_before_keys_is_not_read() {
+	let metrics = "created: 1\nupdated: 1\nturns: 1\nbranches: 1\nseq: 1\n";
+	let wordless = format!(
+		"# Conversation old\n\n{metrics}\n## Main\nuser      [1705340000]: Hello world\nassistant [1705340005]: Hi there.\n"
+	);
+	assert!(
+		from_markdown(&wordless).is_none(),
+		"a line without a key refuses the file"
+	);
+
+	// The tool result's pre-key spelling: the call id where the key goes.
+	let tool = format!(
+		"# Conversation old\n\n{metrics}\n## Main\nuser      [1705340000 babab]: Search\ntool      [1705340010 bafoj]: cat.png\n"
+	);
+	assert!(
+		from_markdown(&tool).is_none(),
+		"a tool result with no key refuses the file"
+	);
+
+	// A branch header is a key too.
+	let branch = format!(
+		"# Conversation old\n\n{metrics}\n## Main\nuser      [1705340000 babab anna]: hi\n## Branch 1 (after `assistant: hi`)\nuser      [1705340001 babac anna]: again\n"
+	);
+	assert!(
+		from_markdown(&branch).is_none(),
+		"a branch header without a key refuses the file"
+	);
+}
+
+/// **A person's line carries their name.** The doors sign the asker's message
+/// and the fold puts every fact's author on its node; a line with a key but no
+/// speaker was written before there were speakers, and is refused rather than
+/// read as the conversation's owner. The box's own words need no name — a box
+/// with no log has none to sign them with.
+#[test]
+fn a_person_s_line_without_a_name_is_not_read() {
+	let metrics = "created: 1\nupdated: 1\nturns: 1\nbranches: 1\nseq: 1\n";
+	let unsigned = format!(
+		"# Conversation old\n\n{metrics}\n## Main\nuser      [1705340000 babab]: Hello world\nassistant [1705340005 babac]: Hi there.\n"
+	);
+	assert!(
+		from_markdown(&unsigned).is_none(),
+		"a person's line nobody signed refuses the file"
+	);
+	assert!(
+		parse_message_line("user      [1705340000 babab]: hi").is_none(),
+		"and the line is not a line"
+	);
+
+	// The box's own words are the ones that may stay unsigned: the role is
+	// what reads them, on a box with no log as in a view.
+	let answer = format!(
+		"# Conversation solo\n\n{metrics}\n## Main\nuser      [1705340000 babab anna]: Hello world\nassistant [1705340005 babac]: Hi there.\n"
+	);
+	let parsed = from_markdown(&answer).expect("a box's unsigned words are a line");
+	assert_eq!(parsed.nodes[0].author, "anna");
+	assert_eq!(parsed.nodes[1].author, "");
+}
+
 #[test]
 fn test_parse_message_line_new_format() {
-	// Regular message (new format without t=)
-	let line = "user      [1705340000]: Hello world";
+	// Regular message (the format without t=)
+	let line = "user      [1705340000 babab a_door]: Hello world";
 	let parsed = parse_message_line(line).expect("should parse");
 	assert_eq!(parsed.message.role, Role::User);
 	assert_eq!(parsed.message.content, Some("Hello world".to_string()));
 	assert_eq!(parsed.timestamp, 1705340000);
+	assert_eq!(parsed.key, "babab");
+	assert_eq!(parsed.author, "a_door");
 
-	// Tool call (new format)
-	let line2 = "assistant [1705340005]: [Tool Call: gen_image (id:bafoj) params:{\"prompt\":\"cat\"}]";
+	// Tool call (the format without t=)
+	let line2 = "assistant [1705340005 babad]: [Tool Call: gen_image (id:bafoj) params:{\"prompt\":\"cat\"}]";
 	let parsed2 = parse_message_line(line2).expect("should parse");
 	assert_eq!(parsed2.message.role, Role::Assistant);
 	assert!(parsed2.message.tool_calls.is_some());
 	assert_eq!(parsed2.message.tool_calls.as_ref().unwrap()[0].id, "bafoj");
 
-	// Tool response (new format with ID in bracket)
-	let line3 = "tool      [1705340010 bafoj]: cat.png";
+	// Tool response (call id in bracket, after the key)
+	let line3 = "tool      [1705340010 babah bafoj]: cat.png";
 	let parsed3 = parse_message_line(line3).expect("should parse");
 	assert_eq!(parsed3.message.role, Role::Tool);
 	assert_eq!(parsed3.message.content, Some("cat.png".to_string()));
@@ -848,9 +917,9 @@ fn text_that_merely_mentions_a_file_clause_is_still_text() {
 	// Clauses are a suffix: a sentence that talks about one, or a name that
 	// isn't a record we could hold, stays content.
 	for line in [
-		"user      [1705340000 babab]: see [File: cat.png /kurji/hobab_dabab_kizuz_bogab] here",
-		"user      [1705340000 babab]: I typed [File: not a record]",
-		"user      [1705340000 babab]: weird [File: cat.png /kurji/babab]",
+		"user      [1705340000 babab a_door]: see [File: cat.png /kurji/hobab_dabab_kizuz_bogab] here",
+		"user      [1705340000 babab a_door]: I typed [File: not a record]",
+		"user      [1705340000 babab a_door]: weird [File: cat.png /kurji/babab]",
 	] {
 		let parsed = parse_message_line(line).expect("should parse");
 		assert!(
@@ -991,7 +1060,7 @@ fn test_files_from_before_the_clause_still_load() {
 	);
 
 	// And a user who types one is simply a user who typed it.
-	let line = "user      [1705340005 babad]: [Thinking: out loud] what?";
+	let line = "user      [1705340005 babad a_door]: [Thinking: out loud] what?";
 	let parsed = parse_message_line(line).expect("should parse");
 	assert!(parsed.message.reasoning_content.is_none());
 	assert_eq!(
@@ -1039,9 +1108,9 @@ fn the_rooms_lines_round_trip_and_absence_reads_as_the_special_case() {
 		"the file's room is exactly who it names"
 	);
 
-	// A file that says nothing about a room — every file from before rooms,
-	// and every tree nobody has set — reads as §1's special case: the owner
-	// alone, box in. Additive, no compat reader.
+	// A file that says nothing about a room — a one-to-one, and every tree
+	// nobody has set — reads as §1's special case: the owner alone, box in.
+	// Additive, no compat reader.
 	let mut solo = ConversationTree::new("solo".to_string(), make_metrics());
 	add_node_with_timestamp(
 		&mut solo,
@@ -1069,8 +1138,8 @@ fn the_rooms_lines_round_trip_and_absence_reads_as_the_special_case() {
 
 /// **A line says who said it** — the token after the node key, before a tool
 /// result's call id — so a room's file reads who spoke without the log. A
-/// file written before authors carries none, and still parses: the line is
-/// what it always was.
+/// line a box with no log writes carries no speaker, and still parses: the
+/// key is what makes it a line.
 #[test]
 fn a_line_carries_the_speaker() {
 	let mut tree = ConversationTree::new("said".to_string(), make_metrics());
@@ -1118,29 +1187,48 @@ fn a_line_carries_the_speaker() {
 		Some("bafoj")
 	);
 
-	// An authorless line is still a line: no speaker written, none read.
+	// A person's signed line and the box's unsigned one are the two halves of
+	// the shape; a tool result keeps its call id after the key it carries.
 	let mut solo = ConversationTree::new("unsaid".to_string(), make_metrics());
-	add_node_with_timestamp(
+	let u = add_node_with_timestamp(
 		&mut solo,
 		None,
 		make_msg(Role::User, Some("hello")),
 		1705340000,
 	);
+	let call =
+		Message::assistant_tool_calls(None, vec![make_tool_call("bafoj", "search", "{}")]);
+	let a = add_node_with_timestamp(&mut solo, Some(u), call, 1705340005);
+	let t = add_node_with_timestamp(
+		&mut solo,
+		Some(a),
+		Message::tool("bafoj", "search", "nothing".to_string()),
+		1705340010,
+	);
 	let md = to_markdown(&solo);
+	let key = |i: usize| solo.nodes[i].key.as_str();
 	assert!(
-		md.contains(&format!("[1705340000 {}]: hello", solo.nodes[0].key)),
-		"the line is what it always was: {md}"
+		md.contains(&format!("[1705340000 {} a_door]: hello", key(u))),
+		"a person's line carries its speaker: {md}"
+	);
+	assert!(
+		md.contains(&format!("[1705340010 {} bafoj]: nothing", key(t))),
+		"a tool result keeps its key *and* its call id: {md}"
 	);
 	let parsed = from_markdown(&md).expect("should parse");
-	assert_eq!(parsed.nodes[0].author, "");
+	assert_eq!(parsed.nodes[0].author, "a_door");
+	assert_eq!(
+		parsed.nodes[1].author, "",
+		"the box's own words need no name"
+	);
+	assert_eq!(
+		parsed.nodes[2].message.tool_call_id.as_deref(),
+		Some("bafoj")
+	);
 
-	// Both old spellings still read (a key and nothing else, a tool's call id
-	// and nothing else).
-	let parsed = parse_message_line("user      [1705340000 babab]: hi").unwrap();
-	assert_eq!(parsed.key.as_deref(), Some("babab"));
-	assert_eq!(parsed.author, "");
-	let parsed = parse_message_line("tool      [1705340000 bafoj]: [1]").unwrap();
-	assert_eq!(parsed.key, None);
-	assert_eq!(parsed.author, "");
-	assert_eq!(parsed.message.tool_call_id.as_deref(), Some("bafoj"));
+	// A line with no key at all is not this shape, tool or not.
+	let parsed = parse_message_line("user      [1705340000]: hi");
+	assert!(parsed.is_none(), "no key, no line");
+	let parsed = parse_message_line("tool      [1705340000 bafoj]: [1]");
+	assert!(parsed.is_none(), "a call id is not a node key");
 }

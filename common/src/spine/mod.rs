@@ -213,12 +213,10 @@ pub struct OpEntry<O> {
 	/// cheaply know.
 	#[serde(default, skip_serializing_if = "String::is_empty")]
 	pub actor: String,
-	/// The signing box's proof over `(actor, op)` — `None` on an entry
-	/// written before this field existed, which is **this build's own log
-	/// from before the envelope, not a pre-`family.md` spelling**, and on
-	/// a spine with no key (tests). `default` is what keeps that log
-	/// opening; the field is skipped when absent so an unsigned entry's
-	/// bytes are exactly what they always were.
+	/// The signing box's proof over `(actor, op)` — `None` on a spine with no
+	/// key (tests, and a box that has never sealed one), which is why the
+	/// field is skipped when absent: an unsigned entry's bytes are exactly
+	/// what they always were, and `default` opens them again.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub proof: Option<Proof>,
 	#[serde(flatten)]

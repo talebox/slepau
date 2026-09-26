@@ -1,22 +1,36 @@
 <script>
 	/** Major difference here is selected will be of the
 	 * entire media object, not just the id*/
-	import { db } from "../../apps/kurji/store";
+	import { db, home_id$ } from "../../apps/kurji/store";
 	import { flip } from "svelte/animate";
 	import Media from "../../apps/kurji/Media.svelte";
 	import Loading from "@comps/Loading.svelte";
 	import { poster_q } from "@utils/media";
+	import { writable } from "svelte/store";
 
 	export let selected = [];
 
 	let medias = [],
 		medias_done = { before: false, after: false };
-	let incoming = db.subscribeTo("views/all/paged", {
-		request_on: "subscription",
-	});
+	/** The home view's own page — this picker's one listing
+	 * (`views/{id}/paged`). The id comes off the views list (`home_id$`);
+	 * until it lands there is nothing to ask, so the store holds none. */
+	let incoming = writable(undefined);
+	let asked;
+
+	$: if ($home_id$ && $home_id$ !== asked) {
+		asked = $home_id$;
+		incoming = db.subscribeTo(`views/${asked}/paged`, {
+			request_on: "subscription",
+		});
+	}
 
 	$: {
-		if ($incoming) {
+		// The picker's own ask carries no `search`, and an answer lands on
+		// whichever subscription shares its resource string
+		// (`@stores/socket`): a search page belongs to another ask, so it
+		// is not this list's.
+		if ($incoming && !$incoming.query?.search) {
 			const {
 				query: { cursor, limit },
 			} = $incoming;
@@ -73,7 +87,7 @@
 			fetching_after = true;
 			db.send(
 				{
-					resource: "views/all/paged",
+					resource: `views/${asked}/paged`,
 					value: JSON.stringify({
 						cursor: { after: medias[medias.length - 1].id },
 					}),
@@ -82,8 +96,6 @@
 			);
 		}
 	}
-
-	db.send({ resource: "views/all/paged" });
 </script>
 
 <div style="display:flex;flex-wrap:wrap;justify-content:center;gap:4px">

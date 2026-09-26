@@ -107,14 +107,16 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		lazy_static::initialize(&KP);
 	}
 
-	// The old `cache.json`, read once so the seal loop can seed its config
-	// row from it on the first boot after an upgrade (docs/ram.md, D5).
-	// Nothing writes it here any more.
-	let cache = Arc::new(RwLock::new(Cache::init(conf)));
+	// The seal loop's tick seed. Nothing is read off disk for it: an old
+	// `cache.json` — the savefile era's spelling, which nothing writes here
+	// any more — is not read, and the first boot after an upgrade simply
+	// seals once more than a box that had already marked its tick
+	// (`common::init::backup`).
+	let cache = Arc::new(RwLock::new(Cache::default()));
 	// The spine (docs/persistence.md, step 2): redb is the truth once it
-	// exists; a savefile (or pool head, or legacy backup) imports into it
-	// exactly once. Every sale/inventory event is committed durably at ack
-	// time — the 2-hour crash window is gone.
+	// exists; a savefile or a pool head imports into it exactly once. Every
+	// sale/inventory event is committed durably at ack time — the 2-hour
+	// crash window is gone.
 	let db = Arc::new(RwLock::new(store::spine::boot(conf)));
 
 	let (resource_tx, _resource_rx) = broadcast::channel::<ResourceMessage>(16);

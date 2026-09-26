@@ -49,29 +49,6 @@ impl DB {
 
 	pub fn judgment(&self, key: &B3) -> Option<&Judgment> { self.judgments.get(key) }
 
-	/// The cache under the current key — else the answer still standing
-	/// under an older version's (`older`, newest first), flagged `true`.
-	/// A refusal never stands: it was no answer
-	/// ([`smuni::judgment::standing`] holds the rule; this dataset is the
-	/// store it reads).
-	pub fn judgment_standing(&self, key: &B3, older: &[B3]) -> Option<(&Judgment, bool)> {
-		// The rule is [`smuni::judgment::standing`]'s and belongs there — a
-		// refusal never stands, and never shadows the older answer under it.
-		// It is transcribed rather than called because that signature takes
-		// its keys as `&str`/`&[String]`, and handing it hex would mean
-		// spelling out a `Vec<String>` of standing keys per candidate row,
-		// per pass — the allocation this whole change exists to delete.
-		// Making it generic over the key is a three-line change in smuni;
-		// until then the two must be read together.
-		if let Some(j) = self.judgments.get(key) {
-			return Some((j, false));
-		}
-		older
-			.iter()
-			.find_map(|k| self.judgments.get(k).filter(|j| j.refused().is_none()))
-			.map(|j| (j, true))
-	}
-
 	/// Caches one judgment (or refusal) under its input hash. A spined DB
 	/// mints the `JudgmentCached` fact in the same transaction — the model's
 	/// answer cross-boxes like everything else — while the spineless unit
@@ -89,20 +66,8 @@ impl DB {
 		);
 	}
 
-	/// How many answers are borrowed from an older prompt version right
-	/// now — the look's pictures.
-	pub fn standing_count(&self) -> u64 {
-		self
-			.facts
-			.iter()
-			.filter(|(b3, f)| look::looks_at(&f.kind) && self.look_standing(&f.kind, b3))
-			.count() as u64
-	}
-
-	// ── the look ───────────────────────────────────────────────────
-
 	/// The cached look for one content, when the model has seen it — under
-	/// the current prompt, else the one still standing from an older one,
+	/// its own key ([`look::key_of`]: the current contract, the kind in it),
 	/// else — pictures only — borrowed from a near-dup cut's own
 	/// representative: twelve near-identical shots cost one look, never
 	/// twelve (`smuni::clusters`, seam 8). Borrowing never touches the
@@ -115,9 +80,9 @@ impl DB {
 	/// under the same one, or a text's caption goes looking in the
 	/// picture look's namespace and finds nothing at all (C5).
 	pub fn look_of(&self, kind: &str, b3: &B3) -> Option<Look> {
-		if let Some((j, _)) =
-			self.judgment_standing(&look::key_of(kind, b3), &look::standing_keys_of(kind, b3))
-			&& let Some(look) = j.look()
+		if let Some(look) = self
+			.judgment(&look::key_of(kind, b3))
+			.and_then(|j| j.look())
 		{
 			return Some(look);
 		}
@@ -125,13 +90,6 @@ impl DB {
 			return None;
 		}
 		self.borrowed_look(b3)?.look()
-	}
-
-	/// Is this content's caption borrowed from an older contract's key?
-	pub(super) fn look_standing(&self, kind: &str, b3: &B3) -> bool {
-		self
-			.judgment_standing(&look::key_of(kind, b3), &look::standing_keys_of(kind, b3))
-			.is_some_and(|(j, standing)| standing && j.look().is_some())
 	}
 
 	/// Does a fresh look never pay for `b3`? True once a near-dup cut
@@ -197,8 +155,7 @@ impl DB {
 				if !owners.is_subset(&lender.owners) {
 					return None;
 				}
-				let (j, _) =
-					self.judgment_standing(&look::input_hash(rep), &look::standing_hashes(rep))?;
+				let j = self.judgment(&look::input_hash(rep))?;
 				j.look().is_some().then_some((bits, cut, rep, j))
 			})
 			.min_by_key(|(bits, cut, rep, _)| (*bits, *cut, *rep))

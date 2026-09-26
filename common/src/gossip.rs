@@ -101,55 +101,23 @@ lazy_static! {
 /// the new pen's handout continues above the old one's and no peer refuses
 /// it as stale.
 ///
-/// A bare table — the shape every box wrote before the counter existed —
-/// still reads, with the counter seeded from the file's mtime in seconds:
-/// exactly the number the old code handed out last, so the first bump
-/// lands above what every peer already holds and nothing regresses at
-/// upgrade. The seed is used once; from the first counted write on, the
-/// clock has no say.
+/// A bare table — the pre-counter shape — is **not read** (the
+/// compatibility rule, `docs/timeline.md`): the file does not parse, its
+/// marks are not honored, and the first write continues from the mtime
+/// floor the way any unreadable file's does.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Revoked {
 	pub counter: u64,
 	pub table: BTreeMap<String, u64>,
 }
 
-/// Both shapes the file has ever had. `Counted` first: a bare table is an
-/// object of numbers and can never satisfy it.
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum RevokedBody {
-	Counted {
-		counter: u64,
-		table: BTreeMap<String, u64>,
-	},
-	Bare(BTreeMap<String, u64>),
-}
-
 impl Revoked {
-	/// Parses either shape. `seed` is the counter a bare table gets.
-	/// `Ok((table, counted))` says which shape it was, so a writer can put
-	/// a bare file into today's shape once and leave a counted one alone
-	/// when nothing moved.
-	pub fn parse(bytes: &[u8], seed: u64) -> Result<(Self, bool), serde_json::Error> {
-		Ok(match serde_json::from_slice::<RevokedBody>(bytes)? {
-			RevokedBody::Counted { counter, table } => (Self { counter, table }, true),
-			RevokedBody::Bare(table) => (
-				Self {
-					counter: seed,
-					table,
-				},
-				false,
-			),
-		})
-	}
-
-	/// Reads `path`, either shape, seeding a bare table off its mtime.
-	/// `NotFound` is the caller's to interpret; bytes that are neither
-	/// shape are `InvalidData`.
+	/// Reads the one shape there is: a counter and a table. `NotFound` is the
+	/// caller's to interpret; bytes that are not that shape are `InvalidData`
+	/// (and a caller holding a lock treats them as [`Found::Corrupt`]).
 	pub fn read(path: &Path) -> io::Result<Self> {
 		let bytes = fs::read(path)?;
-		Self::parse(&bytes, mtime_secs(path))
-			.map(|(v, _)| v)
+		serde_json::from_slice(&bytes)
 			.map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 	}
 
@@ -182,16 +150,14 @@ fn mtime_secs(path: &Path) -> u64 {
 /// What a locked read of the revocation file found.
 #[derive(Debug)]
 pub enum Found {
-	/// Today's shape.
+	/// Today's shape: a counter and a table.
 	Counted(Revoked),
-	/// The shape from before the counter, seeded — a write puts it into
-	/// today's shape.
-	Bare(Revoked),
 	/// Never written here.
 	Absent,
-	/// Present and provably not a table. Its mtime rides along as the
-	/// floor a rewrite continues the counter from, for the same reason a
-	/// bare table is seeded.
+	/// Present and provably not a table — a torn write, junk, or a shape
+	/// this build does not read. Its mtime rides along as the floor a
+	/// rewrite continues the counter from: a box that held marks must not
+	/// hand out a register below what its peers already hold.
 	Corrupt { why: String, seed: u64 },
 }
 
@@ -232,9 +198,8 @@ impl RevokedEdit {
 			.open(lock_path(path))?;
 		lock.lock()?;
 		let found = match fs::read(path) {
-			Ok(bytes) => match Revoked::parse(&bytes, mtime_secs(path)) {
-				Ok((table, true)) => Found::Counted(table),
-				Ok((table, false)) => Found::Bare(table),
+			Ok(bytes) => match serde_json::from_slice::<Revoked>(&bytes) {
+				Ok(table) => Found::Counted(table),
 				Err(err) => Found::Corrupt {
 					why: err.to_string(),
 					seed: mtime_secs(path),
@@ -253,7 +218,7 @@ impl RevokedEdit {
 	/// The table as found — empty where there is none to keep.
 	pub fn table(&self) -> BTreeMap<String, u64> {
 		match &self.found {
-			Found::Counted(v) | Found::Bare(v) => v.table.clone(),
+			Found::Counted(v) => v.table.clone(),
 			Found::Absent | Found::Corrupt { .. } => BTreeMap::new(),
 		}
 	}
@@ -261,7 +226,7 @@ impl RevokedEdit {
 	/// The counter every write continues from.
 	pub fn counter(&self) -> u64 {
 		match &self.found {
-			Found::Counted(v) | Found::Bare(v) => v.counter,
+			Found::Counted(v) => v.counter,
 			Found::Absent => 0,
 			Found::Corrupt { seed, .. } => *seed,
 		}
@@ -315,11 +280,6 @@ pub struct SignedWatermark {
 	/// clock, so a same-second rewrite or a step-back still orders
 	/// (FED-10). An unchanged table re-signs with the same number, so it
 	/// hands out identical bytes and never churns a carrier's slot.
-	///
-	/// On the wire this was `secs` — the file's mtime — and the alias keeps
-	/// a watermark an older pen signed verifying: the bytes under the
-	/// signature are the same eight, whatever the field was called.
-	#[serde(alias = "secs")]
 	pub counter: u64,
 	/// The signing node key, hex.
 	pub node: String,
@@ -860,12 +820,12 @@ mod tests {
 		assert!(!later.verified_by(&pen.verifying_key().to_bytes()));
 	}
 
-	/// A watermark an older pen signed named the register `secs` and put
-	/// the file's mtime in it. The same eight bytes sit under the
-	/// signature, so it still verifies here — and orders, as the number it
-	/// is.
+	/// A watermark an older pen signed named the register `secs`. That shape
+	/// is not read (the compatibility rule, `docs/timeline.md`): the field is
+	/// unknown, the counter defaults to zero, and the signature — which
+	/// covers the number — no longer verifies.
 	#[test]
-	fn a_watermark_signed_under_the_old_field_name_still_verifies() {
+	fn a_watermark_under_the_old_field_name_is_not_read() {
 		let pen = key(1);
 		let table = BTreeMap::from([("nina".to_string(), 1_700_000_000u64)]);
 		let old = serde_json::to_string(&SignedWatermark::sign(&pen, table, 1_700_000_042))
@@ -873,8 +833,11 @@ mod tests {
 			.replace("\"counter\"", "\"secs\"");
 		assert!(old.contains("\"secs\""), "{old}");
 		let parsed: SignedWatermark = serde_json::from_str(&old).unwrap();
-		assert_eq!(parsed.counter, 1_700_000_042);
-		assert!(parsed.verified_by(&pen.verifying_key().to_bytes()));
+		assert_eq!(parsed.counter, 0, "the old field name is not the counter");
+		assert!(
+			!parsed.verified_by(&pen.verifying_key().to_bytes()),
+			"and the signature does not cover a zero counter"
+		);
 	}
 
 	// ── the file, and its counter ──────────────────────────────────
@@ -887,32 +850,38 @@ mod tests {
 		marks.iter().map(|(u, m)| ((*u).to_string(), *m)).collect()
 	}
 
-	/// The shape every box wrote before the counter: a bare table. It
-	/// reads, and its counter is what the old pen would have handed out —
-	/// the file's mtime — so the first counted write lands above every
-	/// peer's held copy rather than at 1, which every peer would refuse
-	/// forever.
+	/// **A bare table is not read** (the compatibility rule): it is not
+	/// today's shape, so the file is unreadable — its marks are not honored,
+	/// and the first write continues from the mtime floor and drops them.
 	#[test]
-	fn a_bare_table_reads_with_its_mtime_as_the_counter() {
+	fn a_bare_table_is_not_read() {
 		let dir = scratch("bare");
 		let path = dir.join("revoked.json");
 		fs::write(&path, r#"{"nina": 1700000000}"#).unwrap();
 		let mtime = mtime_secs(&path);
 		assert!(mtime > 0);
-		let read = Revoked::read(&path).unwrap();
-		assert_eq!(read.table, table(&[("nina", 1_700_000_000)]));
-		assert_eq!(read.counter, mtime, "seeded from the mtime, once");
+		assert!(
+			Revoked::read(&path).is_err(),
+			"the pre-counter shape does not parse"
+		);
 
 		let edit = RevokedEdit::open_at(&path).unwrap();
-		assert!(matches!(edit.found, Found::Bare(_)));
-		let counter = edit.write(read.table.clone()).unwrap();
+		assert!(
+			matches!(edit.found, Found::Corrupt { .. }),
+			"present, and not this build's to read"
+		);
+		assert!(edit.table().is_empty(), "its marks are not honored");
+		let counter = edit
+			.write(BTreeMap::from([("olu".to_string(), 5)]))
+			.unwrap();
 		assert_eq!(
 			counter,
 			mtime + 1,
-			"the first counted write is above the seed"
+			"the first counted write is above the floor"
 		);
 		let edit = RevokedEdit::open_at(&path).unwrap();
 		assert!(matches!(&edit.found, Found::Counted(v) if v.counter == mtime + 1));
+		assert_eq!(edit.table(), BTreeMap::from([("olu".to_string(), 5)]));
 	}
 
 	/// **Two writes in one second are two registers.** Ordered by the
@@ -957,22 +926,17 @@ mod tests {
 		assert_eq!(after, before + 1);
 	}
 
-	/// **The peer orders a carried watermark by its counter**, and by
-	/// nothing else: the copy it holds is what an older pen handed out
-	/// (under the old field name, mtime-valued), and the pen's next
-	/// register — one above, in the same second or after a step-back —
-	/// absorbs. The same copy again, or a stale one, does not.
+	/// **The peer orders a carried watermark by its counter**, and by nothing
+	/// else: a copy one register above what the file holds absorbs even in the
+	/// same second the pen last wrote; a replay or a stale copy does not.
 	#[test]
 	fn a_carried_watermark_is_ordered_by_its_counter_not_its_second() {
 		let dir = scratch("ordered");
 		let (carry, revoked) = (dir.join("revoked.carry.json"), dir.join("revoked.json"));
 		let pen = key(1);
-		let held = 1_700_000_000u64; // the old scheme's last handout: an mtime
-		let old =
-			serde_json::to_string(&SignedWatermark::sign(&pen, table(&[("nina", 10)]), held))
-				.unwrap()
-				.replace("\"counter\"", "\"secs\"");
-		fs::write(&carry, old).unwrap();
+		let held = 1_700_000_000u64;
+		let held_copy = SignedWatermark::sign(&pen, table(&[("nina", 10)]), held);
+		fs::write(&carry, serde_json::to_string(&held_copy).unwrap()).unwrap();
 		fs::write(
 			&revoked,
 			serde_json::to_string(&Revoked {

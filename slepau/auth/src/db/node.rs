@@ -108,9 +108,9 @@ pub struct JoinRequest {
 	/// behind NAT is reached through its lasna address or not at all, and
 	/// the record says so by listing nothing.
 	pub at: Vec<String>,
-	/// The household the box says it lives in. Empty from an older joiner,
-	/// and then the invite's suggested one is the fallback
-	/// ([`Join::household`]).
+	/// The household the box says it lives in. A box may post none (a box
+	/// with no household yet), and then the invite's suggested one is the
+	/// fallback ([`Join::household`]).
 	pub household: String,
 }
 
@@ -129,8 +129,7 @@ pub struct Join {
 	#[serde(with = "hex::serde")]
 	pub node_pk: [u8; 32],
 	pub addrs: Vec<String>,
-	/// The word the box posted about where it lives. Empty on a join from an
-	/// older joiner, or replayed from a log from before the field existed;
+	/// The word the box posted about where it lives. A box may post none;
 	/// [`Join::household`] falls back to the invite's suggestion then.
 	#[serde(default)]
 	pub household: String,
@@ -150,8 +149,8 @@ pub struct Join {
 impl Join {
 	/// **The household the record should carry.** The box is the authority
 	/// on where it lives; the invite only ever suggested one. A join that
-	/// posted none (an older joiner) falls back to the suggestion, which
-	/// minting has required to be non-empty since before this field existed.
+	/// posted none falls back to the suggestion, which minting requires to
+	/// be non-empty.
 	pub fn household(&self) -> &str {
 		let posted = self.household.trim();
 		if posted.is_empty() {

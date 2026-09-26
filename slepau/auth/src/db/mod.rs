@@ -35,11 +35,11 @@ pub struct DBAuth {
 	/// UserName -> the person. **One map**: a role is a field, not a second
 	/// record (docs/auth_roles.md, Decision 2).
 	pub users: BTreeMap<String, LockedAtomic<User>>,
-	/// How long a login token lives, in seconds. A box setting — the one
-	/// thing the old site's `max_age` was actually for.
+	/// How long a login token lives, in seconds — the box's `signin.lasts`
+	/// knob, read into this field by [`Self::read_settings`].
 	pub max_age: usize,
-	/// Box-wide default claims, layered under each user's own at login,
-	/// exactly as the old site claims were.
+	/// Box-wide default claims, layered under each user's own at login —
+	/// the household's `everyone` knob, read like `max_age`.
 	pub claims: BTreeMap<String, Value>,
 	/// Invite Id -> outstanding single-use enrollment link. Members *and*
 	/// nodes: one record, one secret mechanism, one burn (see
@@ -61,9 +61,9 @@ pub struct DBAuth {
 	/// everywhere, so name reuse is identity reuse.
 	pub departed: BTreeMap<String, u64>,
 	/// The spine (docs/persistence.md): redb as the truth on disk. Every
-	/// mutation commits its rows and its audit op here, durably. `None` is
-	/// a DB that lives in memory only — the unit tests' default, and
-	/// exactly what a savefile-era DBAuth was.
+	/// mutation commits its rows and its audit op here, durably. `None`
+	/// is a DB that lives in memory only — the unit tests' default, and the
+	/// CLI's when the spine is not the truth yet.
 	pub(crate) spine: Option<Arc<spine::Spine>>,
 }
 
@@ -81,9 +81,9 @@ impl Default for DBAuth {
 	}
 }
 
-/// The box settings — what a site's `max_age` and `claims` became
-/// (docs/auth_roles.md, Decision 1). What the admin door reads and
-/// writes, and the shape a commit restates the spine's config rows in.
+/// The box settings, for the keeper's screen — the two knobs auth owns,
+/// read off `knobs.json` into the fields the mint path uses
+/// ([`DBAuth::read_settings`]).
 #[derive(Serialize, Deserialize, Default, Clone)]
 #[serde(default)]
 pub struct Settings {
@@ -508,53 +508,6 @@ impl DBAuth {
 			Value::Object(map) => map.into_iter().collect(),
 			_ => Default::default(),
 		};
-	}
-
-	/// **The one-time lift** out of the spine's config rows and into
-	/// `knobs.json` (docs/auth_super.md, §9: one store).
-	///
-	/// A box upgrading has its `max_age` and its household claims on the
-	/// spine, where they were the right answer until every *other* service
-	/// needed to read a setting too. Carried over once, on the first boot
-	/// that knows about knobs, and the rows dropped — so nothing is read
-	/// from two places and nothing is lost.
-	///
-	/// Only when `knobs.json` has nothing to say about them: a keeper who
-	/// has already turned one on this box holds the newer answer, and a lift
-	/// that overwrote it would undo a save.
-	pub(crate) fn lift_settings(&mut self) {
-		let turned = common::knobs::turned();
-		let already = turned.contains_key(crate::knobs::LASTS)
-			|| turned.contains_key(crate::knobs::EVERYONE);
-		let on_the_spine = self.max_age != MAX_AGE_DEFAULT || !self.claims.is_empty();
-		if already || !on_the_spine {
-			return;
-		}
-		let mut rows = turned;
-		if self.max_age != MAX_AGE_DEFAULT {
-			rows.insert(crate::knobs::LASTS.into(), self.max_age.into());
-		}
-		if !self.claims.is_empty() {
-			rows.insert(
-				crate::knobs::EVERYONE.into(),
-				Value::Object(self.claims.clone().into_iter().collect()),
-			);
-		}
-		if let Err(err) = common::knobs::write(&rows) {
-			log::error!("Couldn't carry the box settings over: {err}");
-			return;
-		}
-		// Dropped from the spine in the same breath, so the next boot reads
-		// them from the one store and this never runs again.
-		self.commit(
-			Rows {
-				settings_put: Some(Settings::default()),
-				..Default::default()
-			},
-			vec![],
-			"talebox",
-		);
-		log::info!("Carried this box's settings into the one settings store.");
 	}
 
 	/// The two settings a keeper used to set in one call, still set in one

@@ -5,7 +5,8 @@
 //! on its own — so this owns it, once, for both tenants of the box's log:
 //!
 //! - **vreji**, the activity records, keeps everything by default; a
-//!   window (`LOG_RETENTION_DAYS`) drops rows older than it.
+//!   configured window (the `storage.log_keep` knob, in seconds) drops rows
+//!   older than it.
 //! - **samn**, the radio readings, keeps a year raw and folds older rows
 //!   into 5-minute means — one reading per limb per bucket, stamped at
 //!   the bucket's start. Raw cadence matters for a week of debugging, not
@@ -34,7 +35,6 @@ use std::{
 };
 
 use base64::prelude::*;
-use log::warn;
 use samn_common::node::{Actuator, Limb, LimbType, NodeInfo, Sensor};
 use serde::de::DeserializeOwned;
 use sonnerie::{CreateTx, DatabaseReader, Record, record};
@@ -59,28 +59,9 @@ pub enum Policy {
 }
 
 impl Policy {
-	/// vreji's knob, as the environment spells it: unset, empty or `0`
-	/// keeps everything; `N` keeps the last N days. Garbage keeps
-	/// everything too — and says so, once, at boot.
-	pub fn window_days(text: Option<String>) -> Policy {
-		let text = text.unwrap_or_default();
-		let text = text.trim();
-		if text.is_empty() {
-			return Policy::Keep;
-		}
-		match text.parse::<u64>() {
-			Ok(0) => Policy::Keep,
-			Ok(days) => Policy::Window {
-				keep: Duration::from_secs(days * SECS_IN_DAY),
-			},
-			Err(_) => {
-				warn!(
-					"LOG_RETENTION_DAYS is '{text}', not a number of days — keeping everything."
-				);
-				Policy::Keep
-			},
-		}
-	}
+	// vreji's knob is seconds — unset or `0` keeps everything. The old
+	// `LOG_RETENTION_DAYS` counted days and is not read (the compatibility
+	// rule, `docs/timeline.md`).
 }
 
 /// Whose rows: the log is one database for the whole box, so a dataset
@@ -175,7 +156,7 @@ impl Sweep {
 		}
 	}
 
-	/// vreji's, on its knob (see [`Policy::window_days`]).
+	/// vreji's, on its knob.
 	pub fn vreji(policy: Policy) -> Self {
 		Self {
 			dataset: Dataset::Vreji,
@@ -693,13 +674,9 @@ mod tests {
 		let before = rows(&dir);
 		assert_eq!(before.len(), 6);
 
-		let swept = Sweep::vreji(Policy::window_days(None))
-			.run(&dir, NOW)
-			.unwrap();
+		let swept = Sweep::vreji(Policy::Keep).run(&dir, NOW).unwrap();
 		assert!(swept.is_nothing(), "{swept}");
 		assert_eq!(rows(&dir), before);
-		assert_eq!(Policy::window_days(Some("0".into())), Policy::Keep);
-		assert_eq!(Policy::window_days(Some("nope".into())), Policy::Keep);
 	}
 
 	/// A configured window drops the rows older than it — on both sides
@@ -710,7 +687,9 @@ mod tests {
 		let dir = log("window");
 		mixed(&dir);
 
-		let sweep = Sweep::vreji(Policy::window_days(Some("90".into())));
+		let sweep = Sweep::vreji(Policy::Window {
+			keep: Duration::from_secs(90 * SECS_IN_DAY),
+		});
 		let swept = sweep.run(&dir, NOW).unwrap();
 		assert_eq!(swept, Swept {
 			dropped: 2,

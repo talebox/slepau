@@ -74,19 +74,28 @@ const REMEMBERED_VIEWS: usize = 4;
 /// to lanli is on the mount's next refresh inside half a minute.
 const VIEW_TTL_SECS: u64 = 30;
 
-/// One cut of a membership: what a page query asked of it, the order that
-/// came out, and where every id sits in that order.
-///
-/// A different sort, kind facet or search re-cuts — off the membership
-/// already in hand, so it costs the records and never the corpus, and
-/// never a second word to the librarian. That is what makes typing into a
-/// view's search box cheap: the question hasn't changed, only the sieve.
-struct Cut {
+/// The sieve a page asks of a membership: what it sorts by, the kind facet,
+/// the search, and the ids a search named (`CursorQuery::ids`). **This is
+/// the cut's own key** — a different sieve is a different cut, and the cut
+/// is re-made for it off the membership already in hand, so it costs the
+/// records and never the corpus, and never a second word to the librarian.
+/// That is what makes typing into a view's search box cheap: the question
+/// hasn't changed, only the sieve.
+#[derive(PartialEq)]
+struct Sieve {
 	sort: SortType,
 	kind: Option<KindFacet>,
 	/// Already lowercased and emptied-to-`None`, exactly as the page
 	/// filter reads it.
 	search: Option<String>,
+	/// The ids a search named, exactly as the ask carried them.
+	named: BTreeSet<MediaId>,
+}
+
+/// One cut of a membership: the sieve that made it, the order that came
+/// out, and where every id sits in that order.
+struct Cut {
+	sieve: Sieve,
 	/// The membership, ranked, filtered and sorted. This is the page
 	/// order itself, and every page of it is a slice.
 	order: Vec<MediaId>,
@@ -96,14 +105,7 @@ struct Cut {
 }
 
 impl Cut {
-	fn answers(
-		&self,
-		sort: SortType,
-		kind: Option<KindFacet>,
-		search: &Option<String>,
-	) -> bool {
-		self.sort == sort && self.kind == kind && self.search == *search
-	}
+	fn answers(&self, sieve: &Sieve) -> bool { self.sieve == *sieve }
 }
 
 /// One view's resolution, as this socket last made it.
@@ -234,13 +236,19 @@ impl ViewPages {
 		self
 			.views
 			.retain(|c| now.saturating_sub(c.at) < VIEW_TTL_SECS);
-		let sort = query.sort;
-		let kind = query.kind.clone();
-		let search = query
-			.search
-			.as_deref()
-			.map(str::to_lowercase)
-			.filter(|s| !s.is_empty());
+		let sieve = Sieve {
+			sort: query.sort,
+			kind: query.kind.clone(),
+			search: query
+				.search
+				.as_deref()
+				.map(str::to_lowercase)
+				.filter(|s| !s.is_empty()),
+			// The librarian's hits, as the cut's own key: a named record
+			// the asker owns answers even when the view's membership
+			// leaves it out ([`cut_of`]).
+			named: query.ids.iter().copied().collect(),
+		};
 		let held = match self.views.iter().position(|c| c.view == *view) {
 			Some(i) => {
 				// Asked for, so it goes to the front of the queue to be
@@ -249,15 +257,14 @@ impl ViewPages {
 				&mut self.views[0]
 			},
 			None => {
-				let resolved =
-					resolve_fresh(db, user, auth_token, view, sort, kind.clone(), &search, now)?;
+				let resolved = resolve_fresh(db, user, auth_token, view, &sieve, now)?;
 				self.views.insert(0, resolved);
 				self.views.truncate(REMEMBERED_VIEWS);
 				&mut self.views[0]
 			},
 		};
-		if !held.cut.answers(sort, kind.clone(), &search) {
-			let recut = cut_of(db, &held.ids, &held.ranked, sort, kind, search);
+		if !held.cut.answers(&sieve) {
+			let recut = cut_of(db, user, &held.ids, &held.ranked, &sieve);
 			held.cut = recut;
 		}
 		Ok((
@@ -277,22 +284,12 @@ impl ViewPages {
 /// to hang the door). Both asks it makes — the membership's and
 /// `closest`'s rank — happen here, once per resolution rather than once
 /// per page.
-// The question's own parts, one per argument — the door it came through in
-// `db` and `auth_token`, what was asked in `view`/`sort`/`kind`/`search`,
-// and its clock in `now`. A struct would re-spell what the one caller
-// already has in hand.
-#[allow(
-	clippy::too_many_arguments,
-	reason = "the question's own parts, one per argument — the one caller has them all in hand"
-)]
 fn resolve_fresh(
 	db: &LockedAtomic<DB>,
 	user: &str,
 	auth_token: &str,
 	view: &View,
-	sort: SortType,
-	kind: Option<KindFacet>,
-	search: &Option<String>,
+	sieve: &Sieve,
 	now: u64,
 ) -> Result<CachedView, String> {
 	let meaning = views::meaning_of(&view.membership);
@@ -313,7 +310,7 @@ fn resolve_fresh(
 		Ok(Default::default())
 	};
 	let (ordered, ranked, order_reason) = views::ordered_page(asked, answered);
-	let cut = cut_of(db, &ids, &ranked, sort, kind, search.clone());
+	let cut = cut_of(db, user, &ids, &ranked, sieve);
 	Ok(CachedView {
 		at: now,
 		view: view.clone(),
@@ -331,20 +328,44 @@ fn resolve_fresh(
 /// **One** read guard for the whole membership. This used to be one
 /// global lock round trip per member id, which at a hundred thousand
 /// members is a hundred thousand of them for one page.
+///
+/// `sieve.named` is the librarian's own answer (`CursorQuery::ids`): a
+/// search that names ids is not a listing, and a named record the asker
+/// owns answers from either wing even when the view's membership leaves it
+/// out (the chip says "on the counter", and the librarian's hits are attic
+/// photos as often as not). Ids without a search change nothing: the union
+/// is a search's, never a listing's.
 fn cut_of(
 	db: &LockedAtomic<DB>,
+	user: &str,
 	ids: &BTreeSet<MediaId>,
 	ranked: &HashMap<MediaId, f32>,
-	sort: SortType,
-	kind: Option<KindFacet>,
-	search: Option<String>,
+	sieve: &Sieve,
 ) -> Cut {
+	// The named ids this asker actually holds, and only then: someone
+	// else's id never joins, whatever the librarian said.
+	let union: BTreeSet<MediaId> = if sieve.search.is_some() {
+		let db = db.rlock();
+		let held = db.owner_ids(user);
+		sieve
+			.named
+			.iter()
+			.filter(|id| held.is_some_and(|held| held.contains(*id)))
+			.copied()
+			.collect()
+	} else {
+		BTreeSet::new()
+	};
 	let members: Vec<LockedAtomic<Media>> = {
 		let db = db.rlock();
-		ids.iter().filter_map(|id| db.get(*id)).collect()
+		ids
+			.iter()
+			.chain(union.iter().filter(|id| !ids.contains(*id)))
+			.filter_map(|id| db.get(*id))
+			.collect()
 	};
 	let mut chunks: MediaVec = members.into();
-	chunks.sort(sort);
+	chunks.sort(sieve.sort);
 	// Stable, so every record lanli said nothing about keeps the sort
 	// above as its tie-break.
 	views::rank_by_closest(&mut chunks.0, ranked);
@@ -353,9 +374,11 @@ fn cut_of(
 		.iter()
 		.filter_map(|v| {
 			let m = v.rlock();
-			let keep = kind.as_ref().is_none_or(|k| k.matches(&m))
-				&& search.as_ref().is_none_or(|s| {
-					m.name.to_lowercase().contains(s.as_str())
+			let named = union.contains(&m.id);
+			let keep = sieve.kind.as_ref().is_none_or(|k| k.matches(&m))
+				&& sieve.search.as_ref().is_none_or(|s| {
+					named
+						|| m.name.to_lowercase().contains(s.as_str())
 						|| m.id.to_quint().contains(s.as_str())
 				});
 			keep.then_some(m.id)
@@ -365,9 +388,12 @@ fn cut_of(
 		order.iter().enumerate().map(|(i, id)| (*id, i)).collect();
 	by_id.sort_unstable_by_key(|(id, _)| *id);
 	Cut {
-		sort,
-		kind,
-		search,
+		sieve: Sieve {
+			sort: sieve.sort,
+			kind: sieve.kind.clone(),
+			search: sieve.search.clone(),
+			named: sieve.named.clone(),
+		},
 		order,
 		by_id,
 	}
@@ -418,7 +444,7 @@ fn page_of(
 /// ~200 stats and ~200 redb transactions — one write hold, and because
 /// std's `RwLock` is effectively write-preferring, a queued writer blocks
 /// every reader arriving behind it. That is the convoy that makes the
-/// whole box feel slow while a gallery scrolls.
+/// whole box feel slow while a grid scrolls.
 ///
 /// So: a read pass finds what is genuinely missing, and the write lock is
 /// taken **only** when there is something to queue — once, for all of it.
@@ -552,107 +578,15 @@ fn dispatch(
 	auth_token: &str,
 	pages: &mut ViewPages,
 ) -> Result<Option<SocketMessage>, String> {
-	let get_all = || {
-		let mut chunks: MediaVec = db.rlock().get_all(user).into();
-		chunks.sort(SortType::Created);
-
-		json!(Vec::<crate::db::Media>::from(chunks))
-	};
-	// Like get_all, but paged
-	let get_paged = |query: CursorQuery| {
-		let search = query
-			.search
-			.as_deref()
-			.map(str::to_lowercase)
-			.filter(|s| !s.is_empty());
-		// The ids the librarian named, as a set: the sieve tests every
-		// listed record against them, and `Vec::contains` there is the
-		// corpus times the list.
-		let named_ids: BTreeSet<MediaId> = query.ids.iter().copied().collect();
-		// The attic is invisible to every listing — but a search that names
-		// ids (the librarian's hits) is not a listing: a named record the
-		// caller owns answers from either wing. Ids without a search still
-		// change nothing.
-		let naming = search.is_some() && !named_ids.is_empty();
-		let mut chunks: MediaVec = if naming {
-			db.rlock().owned(user).into()
-		} else {
-			db.rlock().get_all(user).into()
-		};
-		chunks.sort(query.sort);
-		let limit = query.limit.min(MAX_PAGE_LIMIT);
-		let items = chunks
-			.0
-			.iter()
-			.filter(|v| {
-				let m = v.rlock();
-				let named = naming && named_ids.contains(&m.id);
-				(DB::on_the_counter(&m) || named)
-					&& query.kind.as_ref().is_none_or(|k| k.matches(&m))
-					&& search.as_ref().is_none_or(|s| {
-						m.name.to_lowercase().contains(s.as_str())
-							|| m.id.to_quint().contains(s.as_str())
-							|| named
-					})
-			})
-			.collect::<Vec<_>>();
-		// Where this page resumes from is a fact about **this** listing, and
-		// a cursor it no longer holds — the record deleted, atticked, or
-		// filtered away between two pages — names no record to resume at.
-		// The empty page that would answer it reads as the end of a
-		// listing that is really short, so answer the honesty half
-		// instead ([`CURSOR_LEFT`]): the same one a view's own page
-		// carries, and the client's walk knows a short page from an end.
-		let at = query.cursor.as_ref().and_then(|cursor| {
-			let id = match cursor {
-				Cursor::After(id) | Cursor::Before(id) => *id,
-			};
-			items.iter().position(|v| v.rlock().id == id)
-		});
-		if query.cursor.is_some() && at.is_none() {
-			return json!({
-				"query": query,
-				"data": Vec::<Media>::new(),
-				"complete": false,
-				"reason": CURSOR_LEFT,
-			});
-		}
-		let data = match (query.cursor.as_ref(), at) {
-			(Some(Cursor::Before(_)), Some(at)) => items[..=at]
-				.iter()
-				.rev()
-				.take(limit)
-				.map(|f| f.rlock().clone())
-				.collect::<Vec<_>>(),
-			(Some(Cursor::After(_)), Some(at)) => items[at..]
-				.iter()
-				.take(limit)
-				.map(|f| f.rlock().clone())
-				.collect::<Vec<_>>(),
-			_ => items
-				.iter()
-				.take(limit)
-				.map(|f| f.rlock().clone())
-				.collect::<Vec<_>>(),
-		};
-		// The demand signal (docs/kurji.md, seam 1): a page answered is a
-		// page about to render, so its derivables warm at background
-		// priority — never at add, never at boot, only here. Read first,
-		// and the write lock only for what's genuinely missing
-		// ([`prewarm_page`]).
-		let ids: Vec<MediaId> = data.iter().map(|m| m.id).collect();
-		prewarm_page(db, &ids);
-		json!({"query": query,"data":data})
-	};
-	// A membership view's own page: resolved through the one definition
-	// every door reads (`docs/kurji.md`'s seam 2), then paged with the
-	// gallery's own cursor/limit/sort/kind/search — `CursorQuery`'s shape
-	// stays one protocol, per the ratified view contract. `complete: false` is the honesty line: a meaning
-	// filter needed lanli and it couldn't answer, or the cursor this page
-	// was to resume from left the order between two pages ([`CURSOR_LEFT`])
-	// — either way `data` is empty rather than a plausible subset, and
-	// never an empty page presented as the end (`docs/kurji.md`, "What
-	// must not happen").
+	// A view's own page: resolved through the one definition every door
+	// reads (`docs/kurji.md`'s seam 2), then paged with the door's own
+	// cursor/limit/sort/kind/search — `CursorQuery`'s shape stays one
+	// protocol, per the ratified view contract. `complete: false` is the
+	// honesty line: a meaning filter needed lanli and it couldn't answer,
+	// or the cursor this page was to resume from left the order between
+	// two pages ([`CURSOR_LEFT`]) — either way `data` is empty rather
+	// than a plausible subset, and never an empty page presented as the
+	// end (`docs/kurji.md`, "What must not happen").
 	//
 	// Two fields ride beside the records, both about *this page* and
 	// neither on the record itself:
@@ -790,28 +724,10 @@ fn dispatch(
 			};
 			return Ok(Some((&list).into()));
 		}
-		if piece == Some("all") {
-			piece = res.pop_front();
-			if piece == Some("paged") {
-				// The chrome's search overlay asks under its own name,
-				// `views/all/paged/search` — the same page, a distinct
-				// resource string, so its twenty hits land on its
-				// subscription and not the grid's
-				// (`web/apps/kurji/store.js`, `search`)
-				match res.pop_front() {
-					None | Some("search") if res.is_empty() => {},
-					_ => return unknown(),
-				}
-				let cursor_query = paged_query(m.value.as_deref())?;
-				return Ok(Some((&get_paged(cursor_query)).into()));
-			}
-			if piece.is_some() {
-				return unknown();
-			}
-			return Ok(Some((&get_all()).into()));
-		}
-		// A membership view by id: `views/{id}/paged` — its members,
-		// paged, same cursor shape as the gallery's own paging.
+		// A view by id: `views/{id}/paged` — its members, paged. This is
+		// the **one** paged listing door: there is no counter-only road
+		// beside it, and `views/all…` is not a resource. The home view
+		// (`root`) is the one whose question is everything.
 		let Some(Ok(id)) = piece.map(ViewId::from_quint) else {
 			return Err(format!("View '{piece:?}' not recognized"));
 		};
@@ -942,83 +858,121 @@ mod tests {
 		f(&mut m.wlock().meta);
 	}
 
-	fn paged_msg(query: &CursorQuery) -> SocketMessage {
+	/// The asker's home view — the room's floor, the one row of the `views`
+	/// list marked `root` (`library` at birth). A listing is a view's own
+	/// answer now, and this is the view whose question is "everything you
+	/// own, both wings".
+	fn home_view(db: &LockedAtomic<DB>, user: &str) -> View {
+		db.wlock()
+			.views_of(user)
+			.into_iter()
+			.find(|v| v.root)
+			.expect("every owner has a home view")
+	}
+
+	/// A paged ask on one view — the one listing door.
+	fn view_page(view: &View, query: &CursorQuery) -> SocketMessage {
 		SocketMessage {
-			resource: "views/all/paged".into(),
+			resource: format!("views/{}/paged", view.id.to_quint()),
 			value: Some(serde_json::to_string(query).unwrap()),
 			..Default::default()
 		}
 	}
 
+	/// [`view_page`] for the home view: the listing every surface renders.
+	fn home_page(db: &LockedAtomic<DB>, user: &str, query: &CursorQuery) -> SocketMessage {
+		view_page(&home_view(db, user), query)
+	}
+
+	/// The names one page answered, in the order it answered them.
+	fn page_names(r: &SocketMessage) -> Vec<String> {
+		value_json(r)["data"]
+			.as_array()
+			.unwrap()
+			.iter()
+			.map(|m| m["name"].as_str().unwrap().to_string())
+			.collect()
+	}
+
+	/// The home view's page is the owner's own corpus, whole — a listing
+	/// is a view's answer, and this view's question is "everything you
+	/// own, both wings".
 	#[test]
-	fn views_all_returns_only_own_media() {
+	fn the_home_views_page_is_the_owners_own_corpus() {
 		let db = test_db();
 		add_media(&db, 1, "Cat Picture", "john", 1);
 		add_media(&db, 2, "Dog Photo", "john", 2);
 		add_media(&db, 3, "Nina's Song", "nina", 3);
 
-		let r = dispatch(msg("views/all"), &db, "john").unwrap().unwrap();
-		let v = value_json(&r);
-		let items = v.as_array().unwrap();
-		assert_eq!(items.len(), 2);
-		// Sorted by created, descending
-		assert_eq!(items[0]["name"], "Dog Photo");
-		assert_eq!(items[1]["name"], "Cat Picture");
-
-		// Another user sees only their own media
-		let r = dispatch(msg("views/all"), &db, "nina").unwrap().unwrap();
-		let v = value_json(&r);
-		let items = v.as_array().unwrap();
-		assert_eq!(items.len(), 1);
-		assert_eq!(items[0]["name"], "Nina's Song");
-
-		// A user with no media gets an empty list
-		let r = dispatch(msg("views/all"), &db, "poca").unwrap().unwrap();
-		assert_eq!(value_json(&r).as_array().unwrap().len(), 0);
-	}
-
-	/// The attic is invisible here — to the listing, the pages and the
-	/// quota's arithmetic. Every existing view goes through `DB::get_all`/
-	/// `DB::user_stats`, which is what this pins. (Its own door is M2b.)
-	#[test]
-	fn kept_media_is_invisible_to_views_and_stats() {
-		let db = test_db();
-		add_media(&db, 1, "Gallery Cat", "john", 1); // size 10
-		let kept = add_media(&db, 2, "Attic Box", "john", 2); // size 20
-		db.rlock().get(kept).unwrap().wlock().counted = false;
-
-		let r = dispatch(msg("views/all"), &db, "john").unwrap().unwrap();
-		let v = value_json(&r);
-		let items = v.as_array().unwrap();
-		assert_eq!(items.len(), 1);
-		assert_eq!(items[0]["name"], "Gallery Cat");
-
-		let r = dispatch(paged_msg(&CursorQuery::default()), &db, "john")
+		let r = dispatch(home_page(&db, "john", &CursorQuery::default()), &db, "john")
 			.unwrap()
 			.unwrap();
-		let v = value_json(&r);
-		let names = v["data"]
-			.as_array()
-			.unwrap()
-			.iter()
-			.map(|m| m["name"].as_str().unwrap())
-			.collect::<Vec<_>>();
-		assert_eq!(names, ["Gallery Cat"]);
+		assert_eq!(page_names(&r), ["Dog Photo", "Cat Picture"]);
 
-		// The quota counts the gallery, not the attic
+		// Another user's page is their own corpus, and only theirs
+		let r = dispatch(home_page(&db, "nina", &CursorQuery::default()), &db, "nina")
+			.unwrap()
+			.unwrap();
+		assert_eq!(page_names(&r), ["Nina's Song"]);
+
+		// A user with no media gets an empty page
+		let r = dispatch(home_page(&db, "poca", &CursorQuery::default()), &db, "poca")
+			.unwrap()
+			.unwrap();
+		assert!(page_names(&r).is_empty());
+	}
+
+	/// **The attic is in the home view and out of the counter chip.** The
+	/// home view's question is everything, so its page holds the attic
+	/// record too; the chip (`counted`, `docs/room.md` §5) is a filter,
+	/// not a listing, and it narrows the question to the counter. The
+	/// quota still counts the counter only — bytes in the attic are not on
+	/// it.
+	#[test]
+	fn the_attic_is_in_the_home_view_and_the_counter_chip_narrows_to_counted() {
+		let db = test_db();
+		add_media(&db, 1, "Counter Cat", "john", 1); // size 10
+		let attic = add_media(&db, 2, "Attic Box", "john", 2); // size 20
+		db.wlock().put_on_the_counter(attic, false, "john").unwrap();
+
+		let home = dispatch(home_page(&db, "john", &CursorQuery::default()), &db, "john")
+			.unwrap()
+			.unwrap();
+		assert_eq!(page_names(&home), ["Attic Box", "Counter Cat"]);
+
+		let chip = db.wlock().create_view(
+			"john".into(),
+			"the counter".into(),
+			Membership {
+				all_of: vec![Filter::Counted(true)],
+				..Default::default()
+			},
+			flat_layout(),
+			Order::default(),
+		);
+		let r = dispatch(view_page(&chip, &CursorQuery::default()), &db, "john")
+			.unwrap()
+			.unwrap();
+		assert_eq!(
+			page_names(&r),
+			["Counter Cat"],
+			"the chip narrows the question to the counter"
+		);
+
+		// The quota counts the counter, not the attic
 		let r = dispatch(msg("user"), &db, "john").unwrap().unwrap();
 		assert_eq!(value_json(&r)["size"], json!(10));
 	}
 
 	#[test]
-	fn views_all_paged_applies_limit() {
+	fn a_views_page_applies_limit() {
 		let db = test_db();
 		for i in 1..=3 {
 			add_media(&db, i, &format!("Item {i}"), "john", i);
 		}
 
 		let r = dispatch(
-			paged_msg(&CursorQuery {
+			home_page(&db, "john", &CursorQuery {
 				limit: 2,
 				..Default::default()
 			}),
@@ -1034,14 +988,14 @@ mod tests {
 	}
 
 	#[test]
-	fn views_all_paged_caps_limit_at_max() {
+	fn a_views_page_caps_limit_at_max() {
 		let db = test_db();
 		for i in 1..150 {
 			add_media(&db, i, "Item", "john", i);
 		}
 
 		let r = dispatch(
-			paged_msg(&CursorQuery {
+			home_page(&db, "john", &CursorQuery {
 				limit: 500,
 				..Default::default()
 			}),
@@ -1055,14 +1009,14 @@ mod tests {
 	}
 
 	#[test]
-	fn views_all_paged_search_is_case_insensitive() {
+	fn a_views_page_search_is_case_insensitive() {
 		let db = test_db();
 		add_media(&db, 1, "Cat Picture", "john", 1);
 		add_media(&db, 2, "Dog Photo", "john", 2);
 		add_media(&db, 3, "Wildcat", "john", 3);
 
 		let r = dispatch(
-			paged_msg(&CursorQuery {
+			home_page(&db, "john", &CursorQuery {
 				search: Some("CAT".into()),
 				..Default::default()
 			}),
@@ -1082,55 +1036,58 @@ mod tests {
 		assert_eq!(names, ["Wildcat", "Cat Picture"]);
 	}
 
+	/// **The killed road, pinned by its absence.** `views/all/paged` was a
+	/// second listing beside the views — the counter-only one — and a
+	/// listing is a view's own answer now: the home view when the question
+	/// is "everything". Neither spelling is a resource.
 	#[test]
-	fn views_all_paged_search_unions_the_given_ids() {
+	fn the_counter_only_listing_road_is_refused() {
 		let db = test_db();
 		add_media(&db, 1, "Cat Picture", "john", 1);
-		let dog = add_media(&db, 2, "Dog Photo", "john", 2);
-		add_media(&db, 3, "Wildcat", "john", 3);
-		let unknown = add_media(&db, 4, "IMG_0004", "john", 4);
-		// Someone else's id never joins, whatever the librarian said
-		let theirs = add_media(&db, 5, "Cat Nap", "jane", 5);
+		for resource in ["views/all", "views/all/paged", "views/all/paged/search"] {
+			let err = dispatch(msg(resource), &db, "john").expect_err(resource);
+			assert!(err.contains("all"), "{resource}: {err}");
+		}
+	}
 
-		let names = |query: CursorQuery| {
-			let r = dispatch(paged_msg(&query), &db, "john").unwrap().unwrap();
-			value_json(&r)["data"]
-				.as_array()
-				.unwrap()
-				.iter()
-				.map(|m| m["name"].as_str().unwrap().to_string())
-				.collect::<Vec<_>>()
-		};
-		// The name hits and the ids together, still newest first
-		assert_eq!(
-			names(CursorQuery {
-				search: Some("cat".into()),
-				ids: vec![dog, unknown, theirs],
-				..Default::default()
-			}),
-			["IMG_0004", "Wildcat", "Dog Photo", "Cat Picture"]
-		);
-		// Ids alone, with nothing searched, change nothing
-		assert_eq!(
-			names(CursorQuery {
-				ids: vec![dog],
-				..Default::default()
-			})
-			.len(),
-			4
-		);
-		// The attic: invisible to a plain search, but a named, owned id
-		// answers from either wing — the librarian's hits are attic photos
-		// as often as not
-		let attic = add_media(&db, 6, "Autumn forest", "john", 6);
+	/// **A named record joins a view's search.** The librarian's hits ride
+	/// the view's own sieve (`CursorQuery.ids`): a named, owned record
+	/// answers even when the view's membership leaves it out — the
+	/// counter chip is the case, and the attic's photos are what it is for.
+	/// A plain search lists the view's members and nothing else, and ids
+	/// without a search are not a sieve.
+	#[test]
+	fn a_named_record_joins_a_views_search() {
+		let db = test_db();
+		add_media(&db, 1, "Cat Picture", "john", 1);
+		let attic = add_media(&db, 2, "Autumn forest", "john", 2);
 		db.wlock().put_on_the_counter(attic, false, "john").unwrap();
+		let theirs = add_media(&db, 3, "Cat Nap", "jane", 3);
+		// The counter chip as a question (`docs/room.md` §5): the attic
+		// record is out of this membership.
+		let chip = db.wlock().create_view(
+			"john".into(),
+			"the counter".into(),
+			Membership {
+				all_of: vec![Filter::Counted(true)],
+				..Default::default()
+			},
+			flat_layout(),
+			Order::default(),
+		);
+		let names = |query: CursorQuery| {
+			let r = dispatch(view_page(&chip, &query), &db, "john")
+				.unwrap()
+				.unwrap();
+			page_names(&r)
+		};
 		assert_eq!(
 			names(CursorQuery {
 				search: Some("autumn".into()),
 				..Default::default()
 			}),
 			Vec::<String>::new(),
-			"a listing never shows the attic"
+			"a plain search lists the view's members, and the attic is not one"
 		);
 		assert_eq!(
 			names(CursorQuery {
@@ -1138,16 +1095,25 @@ mod tests {
 				ids: vec![attic],
 				..Default::default()
 			}),
-			["Autumn forest"]
+			["Autumn forest"],
+			"the librarian named it: a named, owned record answers from either wing"
 		);
 		assert_eq!(
 			names(CursorQuery {
 				ids: vec![attic],
 				..Default::default()
-			})
-			.len(),
-			4,
-			"ids without a search still change nothing"
+			}),
+			["Cat Picture"],
+			"ids with no search are not a sieve"
+		);
+		// Someone else's id never joins, whatever the librarian said
+		assert_eq!(
+			names(CursorQuery {
+				search: Some("cat".into()),
+				ids: vec![theirs],
+				..Default::default()
+			}),
+			["Cat Picture"]
 		);
 	}
 
@@ -1166,7 +1132,7 @@ mod tests {
 		// At both ceilings: served, and `MediaId::from(1)` — the cat — is
 		// named by the list, so the union is doing its job
 		let r = dispatch(
-			paged_msg(&CursorQuery {
+			home_page(&db, "john", &CursorQuery {
 				search: Some("c".repeat(MAX_SEARCH_LEN)),
 				ids: ids(MAX_PAGE_IDS),
 				..Default::default()
@@ -1180,7 +1146,7 @@ mod tests {
 
 		// One past the id ceiling: refused, never served
 		let err = dispatch(
-			paged_msg(&CursorQuery {
+			home_page(&db, "john", &CursorQuery {
 				search: Some("cat".into()),
 				ids: ids(MAX_PAGE_IDS + 1),
 				..Default::default()
@@ -1194,7 +1160,7 @@ mod tests {
 
 		// One past the search ceiling: the same no
 		let err = dispatch(
-			paged_msg(&CursorQuery {
+			home_page(&db, "john", &CursorQuery {
 				search: Some("c".repeat(MAX_SEARCH_LEN + 1)),
 				..Default::default()
 			}),
@@ -1233,7 +1199,7 @@ mod tests {
 	}
 
 	#[test]
-	fn views_all_paged_kind_facet_filters() {
+	fn a_views_page_filters_by_kind_facet() {
 		let db = test_db();
 		let picture = add_media(&db, 1, "Picture", "john", 1);
 		let song = add_media(&db, 2, "Song", "john", 2);
@@ -1255,7 +1221,7 @@ mod tests {
 
 		let names_for = |kind: KindFacet| {
 			let r = dispatch(
-				paged_msg(&CursorQuery {
+				home_page(&db, "john", &CursorQuery {
 					kind: Some(kind),
 					..Default::default()
 				}),
@@ -1280,7 +1246,7 @@ mod tests {
 	}
 
 	#[test]
-	fn views_all_paged_sorts_by_size_on_request() {
+	fn a_views_page_sorts_by_size_on_request() {
 		let db = test_db();
 		let a = add_media(&db, 1, "A", "john", 1);
 		let b = add_media(&db, 2, "B", "john", 2);
@@ -1291,7 +1257,9 @@ mod tests {
 		edit_meta(&db, c, |m| m.size = 100);
 
 		let names_for = |query: CursorQuery| {
-			let r = dispatch(paged_msg(&query), &db, "john").unwrap().unwrap();
+			let r = dispatch(home_page(&db, "john", &query), &db, "john")
+				.unwrap()
+				.unwrap();
 			value_json(&r)["data"]
 				.as_array()
 				.unwrap()
@@ -1321,7 +1289,7 @@ mod tests {
 	}
 
 	#[test]
-	fn views_all_paged_cursor_after_and_before() {
+	fn a_views_page_cursor_after_and_before() {
 		let db = test_db();
 		let a = add_media(&db, 1, "A", "john", 1);
 		let b = add_media(&db, 2, "B", "john", 2);
@@ -1329,7 +1297,9 @@ mod tests {
 		// Created sort is descending: [C, B, A]
 
 		let data_ids = |query: CursorQuery| {
-			let r = dispatch(paged_msg(&query), &db, "john").unwrap().unwrap();
+			let r = dispatch(home_page(&db, "john", &query), &db, "john")
+				.unwrap()
+				.unwrap();
 			value_json(&r)["data"]
 				.as_array()
 				.unwrap()
@@ -1360,10 +1330,9 @@ mod tests {
 	/// walk pages with `{cursor: {after: <last id>}}`; between two pages a
 	/// delete, an attic move or a ping's re-resolve can take that id out of
 	/// the order, and the page that finds no cursor used to answer `[]` —
-	/// `complete: true` on a view's page, no honesty half at all on the
-	/// gallery's — so a truncated listing read as the whole of it. Both
-	/// paged doors answer `complete: false` with a reason instead, and the
-	/// client's walk re-walks rather than taking it for an end
+	/// `complete: true`, so a truncated listing read as the whole of it.
+	/// The view's page answers `complete: false` with a reason instead, and
+	/// the client's walk re-walks rather than taking it for an end
 	/// (`client::counter`'s
 	/// `a_cursor_that_left_the_order_is_re_walked_not_read_as_the_end`).
 	#[test]
@@ -1374,12 +1343,23 @@ mod tests {
 		add_media(&db, 3, "C", "john", 3);
 		// Created sort is descending: [C, B, A]
 
-		// The gallery's own listing, two pages: the first ends on `b`, and
-		// `b` leaves the listing (deleted, atticked, re-resolved away — all
-		// the same to the cursor) before the walk resumes past it.
-		let gallery = |cursor: Option<Cursor>| {
+		// The counter chip as a question, so the attic is out of the
+		// membership from the start — and a walk of two pages: the first
+		// ends on `b`, and `b` is atticked (the same to the cursor as
+		// deleted) before the walk resumes past it.
+		let view = db.wlock().create_view(
+			"john".into(),
+			"the counter".into(),
+			Membership {
+				all_of: vec![Filter::Counted(true)],
+				..Default::default()
+			},
+			flat_layout(),
+			Order::default(),
+		);
+		let page = |cursor: Option<Cursor>| {
 			let r = dispatch(
-				paged_msg(&CursorQuery {
+				view_page(&view, &CursorQuery {
 					cursor,
 					limit: 2,
 					..Default::default()
@@ -1391,11 +1371,8 @@ mod tests {
 			.unwrap();
 			value_json(&r)
 		};
-		let first = gallery(None);
-		assert!(
-			first["complete"].is_null(),
-			"a whole gallery page carries no honesty half: {first}"
-		);
+		let first = page(None);
+		assert_eq!(first["complete"], true);
 		let last = first["data"].as_array().unwrap().last().unwrap()["id"]
 			.as_str()
 			.unwrap()
@@ -1403,7 +1380,7 @@ mod tests {
 		let last = MediaId::from_quint(&last).unwrap();
 		assert_eq!(last, b, "the page really ended on it");
 		db.wlock().put_on_the_counter(b, false, "john").unwrap();
-		let second = gallery(Some(Cursor::After(last)));
+		let second = page(Some(Cursor::After(last)));
 		assert_eq!(
 			second["complete"], false,
 			"a cursor that left the order is not an end"
@@ -1413,71 +1390,24 @@ mod tests {
 			second["reason"].as_str().unwrap().contains("listing"),
 			"{second}"
 		);
-
-		// A view's own page, the same walk and the same answer. `Counted` is
-		// the counter's own wing, so the atticked `b` is out of this
-		// membership from the start and `a` is the id that leaves between
-		// this listing's two pages.
-		let view = db.wlock().create_view(
-			"john".into(),
-			"everything".into(),
-			Membership {
-				all_of: vec![Filter::Counted(true)],
-				..Default::default()
-			},
-			flat_layout(),
-			Order::default(),
-		);
-		let view_page = |cursor: Option<Cursor>| {
-			let r = dispatch(
-				SocketMessage {
-					resource: format!("views/{}/paged", view.id.to_quint()),
-					value: Some(
-						serde_json::to_string(&CursorQuery {
-							cursor,
-							limit: 2,
-							..Default::default()
-						})
-						.unwrap(),
-					),
-					..Default::default()
-				},
-				&db,
-				"john",
-			)
-			.unwrap()
-			.unwrap();
-			value_json(&r)
-		};
-		let first = view_page(None);
-		assert_eq!(first["complete"], true);
-		let last = first["data"].as_array().unwrap().last().unwrap()["id"]
-			.as_str()
-			.unwrap()
-			.to_string();
-		let last = MediaId::from_quint(&last).unwrap();
-		assert_eq!(last, a, "the page really ended on it");
-		db.wlock().put_on_the_counter(a, false, "john").unwrap();
-		let second = view_page(Some(Cursor::After(last)));
-		assert_eq!(second["complete"], false);
-		assert!(second["data"].as_array().unwrap().is_empty());
-		assert!(
-			second["reason"].as_str().unwrap().contains("listing"),
-			"{second}"
-		);
+		// …and a cursor the listing still holds is an ordinary page
+		let still = page(Some(Cursor::After(a)));
+		assert_eq!(still["complete"], true);
+		assert_eq!(still["data"].as_array().unwrap().len(), 1);
 	}
 
 	#[test]
-	fn views_all_paged_bad_or_missing_value_uses_default() {
+	fn a_views_page_bad_or_missing_value_uses_default() {
 		let db = test_db();
 		for i in 1..12 {
 			add_media(&db, i, "Item", "john", i);
 		}
 		let default_limit = CursorQuery::default().limit;
+		let resource = format!("views/{}/paged", home_view(&db, "john").id.to_quint());
 
 		// Unparseable value falls back to the default query
 		let m = SocketMessage {
-			resource: "views/all/paged".into(),
+			resource: resource.clone(),
 			value: Some("not json {".into()),
 			..Default::default()
 		};
@@ -1487,9 +1417,7 @@ mod tests {
 		assert_eq!(v["query"]["limit"], json!(default_limit));
 
 		// Absent value behaves the same
-		let r = dispatch(msg("views/all/paged"), &db, "john")
-			.unwrap()
-			.unwrap();
+		let r = dispatch(msg(&resource), &db, "john").unwrap().unwrap();
 		assert_eq!(
 			value_json(&r)["data"].as_array().unwrap().len(),
 			default_limit
@@ -1560,30 +1488,32 @@ mod tests {
 		assert_eq!(value_json(&r)["size"], json!(0));
 	}
 
-	/// The chrome's search overlay asks the paged view under its own name,
-	/// so the answer lands on its subscription and not the grid's — a
-	/// first-class resource, not a tail the server happens to ignore.
+	/// **The chrome's search rides the view's own door.** The overlay hands
+	/// the librarian's named ids to the view on screen (`CursorQuery.ids`);
+	/// there is no second resource for it, and no tail the server happens
+	/// to ignore — an answer lands on whichever subscription shares its
+	/// resource string, and the view's own page is the one resource every
+	/// answer about records comes from.
 	#[test]
-	fn the_search_overlays_resource_answers_the_page() {
+	fn the_search_rides_the_views_own_door() {
 		let db = test_db();
 		add_media(&db, 1, "Cat Picture", "john", 1);
 		add_media(&db, 2, "Dog Photo", "john", 2);
 		add_media(&db, 3, "Wildcat", "john", 3);
 
-		let m = SocketMessage {
-			resource: "views/all/paged/search".into(),
-			value: Some(json!({"search": "cat", "limit": 20}).to_string()),
-			..Default::default()
-		};
-		let r = dispatch(m, &db, "john").unwrap().unwrap();
+		let r = dispatch(
+			home_page(&db, "john", &CursorQuery {
+				search: Some("cat".into()),
+				limit: 20,
+				..Default::default()
+			}),
+			&db,
+			"john",
+		)
+		.unwrap()
+		.unwrap();
 		let v = value_json(&r);
-		let names = v["data"]
-			.as_array()
-			.unwrap()
-			.iter()
-			.map(|m| m["name"].as_str().unwrap())
-			.collect::<Vec<_>>();
-		assert_eq!(names, ["Wildcat", "Cat Picture"]);
+		assert_eq!(page_names(&r), ["Wildcat", "Cat Picture"]);
 		assert_eq!(v["query"]["limit"], 20, "the overlay's own page size");
 	}
 
@@ -1595,10 +1525,11 @@ mod tests {
 	fn a_tail_past_a_known_resource_is_refused() {
 		let db = test_db();
 		let id = add_media(&db, 1, "Portrait", "john", 1);
+		let vid = home_view(&db, "john").id.to_quint();
 		for resource in [
-			"views/all/paged/serach".to_string(),
-			"views/all/paged/search/again".into(),
-			"views/all/pages".into(),
+			format!("views/{vid}/paged/serach"),
+			format!("views/{vid}/paged/search/again"),
+			format!("views/{vid}/page"),
 			"tasks/all".into(),
 			"user/john".into(),
 			format!("media/{id}/meta"),
@@ -1659,7 +1590,7 @@ mod tests {
 	}
 
 	/// `views/{id}/paged` — a membership view's own members, paged with
-	/// the gallery's own `CursorQuery` shape.
+	/// the door's own `CursorQuery` shape.
 	#[test]
 	fn a_view_by_id_pages_its_members() {
 		let db = test_db();
@@ -2189,7 +2120,9 @@ mod tests {
 		let query = CursorQuery::default();
 
 		// Cold: the read pass finds the ladder missing and escalates once.
-		dispatch(paged_msg(&query), &db, "john").unwrap().unwrap();
+		dispatch(home_page(&db, "john", &query), &db, "john")
+			.unwrap()
+			.unwrap();
 		assert!(
 			db.rlock().tasks_len() > 0,
 			"a cold page still queues what isn't built"
@@ -2228,12 +2161,15 @@ mod tests {
 			std::fs::write(at, b"artifact").unwrap();
 		}
 
-		// Warm: answered with a reader on the lock the whole time.
+		// Warm: answered with a reader on the lock the whole time. The ask
+		// is built before the guard is taken — resolving the home view
+		// needs the writer's side.
+		let warm = home_page(&db, "john", &CursorQuery::default());
 		let elsewhere = db.clone();
 		let (tx, rx) = std::sync::mpsc::channel();
 		let held = db.rlock();
 		let door = std::thread::spawn(move || {
-			let answered = dispatch(paged_msg(&CursorQuery::default()), &elsewhere, "john");
+			let answered = dispatch(warm, &elsewhere, "john");
 			tx.send(()).ok();
 			answered
 		});
@@ -2247,7 +2183,7 @@ mod tests {
 		assert!(answered.unwrap().is_some(), "and it answered");
 	}
 
-	/// **The gallery's poster key is a policy rung, per kind** — a video's own
+	/// **The poster key is a policy rung, per kind** — a video's own
 	/// cell of `ends.rs`'s `an_upload_queues_its_own_policy_rungs`.
 	///
 	/// The browse flow asks every record for a poster (`web/common/utils/
@@ -2260,7 +2196,7 @@ mod tests {
 	/// very tile the drop door warmed the record for, and the client's key and
 	/// the pre-warm table drift apart.
 	#[test]
-	fn a_videos_policy_prewarms_the_gallery_poster_key() {
+	fn a_videos_policy_prewarms_the_poster_key() {
 		crate::test_env::init();
 		let db = test_db();
 		let id = add_media(&db, 9_101, "clip.mp4", "john", 1);
@@ -2281,11 +2217,11 @@ mod tests {
 			}));
 		});
 
-		// The canonical key (`poster_q`'s video branch): the gallery's rung,
+		// The canonical key (`poster_q`'s video branch): the tile's rung,
 		// with the poster frame's `ss=1`.
-		let gallery: VersionString = "max=500_2&ss=1&type=image/webp".into();
+		let poster: VersionString = "max=500_2&ss=1&type=image/webp".into();
 		assert!(
-			db.rlock().wants(id, &gallery),
+			db.rlock().wants(id, &poster),
 			"the record's policy has to pre-warm the key a video's tiles ask"
 		);
 		// …and the thumb door's own small rung, the key a dense cell asks of a
@@ -2355,7 +2291,7 @@ mod tests {
 		// And a page's own demand signal queues it for the ids about to be
 		// shown — beside the record's other policy rungs. The 1920×1080 probe
 		// keeps all four rungs genuine, distinct builds.
-		dispatch(paged_msg(&CursorQuery::default()), &db, "john")
+		dispatch(home_page(&db, "john", &CursorQuery::default()), &db, "john")
 			.unwrap()
 			.unwrap();
 		assert_eq!(
@@ -2371,8 +2307,8 @@ mod tests {
 	/// test above.
 	///
 	/// Every picture's tile is `poster_q`'s plain `max=500_2`
-	/// (`web/common/utils/media.js`'s `POSTER_Q`; `Field.svelte`'s cells and the
-	/// gallery's `Room.svelte` render `Media` with exactly that query, sized to
+	/// (`web/common/utils/media.js`'s `POSTER_Q`; `Field.svelte`'s cells and
+	/// `Room.svelte` render `Media` with exactly that query, sized to
 	/// the cell), and a page about to render pre-warms the rungs its records'
 	/// policies name ([`prewarm_page`]). Until the image entry carried this rung,
 	/// every tile was built on demand the first time it was looked at — one cold
@@ -2394,7 +2330,7 @@ mod tests {
 			}));
 		});
 
-		// The canonical key (`poster_q`'s picture branch): the gallery's rung.
+		// The canonical key (`poster_q`'s picture branch): the tile's rung.
 		let tile: VersionString = "max=500_2&type=image/webp".into();
 		assert!(
 			db.rlock().wants(id, &tile),
@@ -2404,7 +2340,7 @@ mod tests {
 		// And a page's own demand signal queues it for the ids about to be shown
 		// — beside the record's other policy rungs (the 1920×1080 probe keeps all
 		// four rungs genuine, distinct builds).
-		dispatch(paged_msg(&CursorQuery::default()), &db, "john")
+		dispatch(home_page(&db, "john", &CursorQuery::default()), &db, "john")
 			.unwrap()
 			.unwrap();
 		assert_eq!(

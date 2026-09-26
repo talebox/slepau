@@ -9,10 +9,11 @@
 use std::collections::HashMap;
 
 use common::{knobs, proquint::Quintable};
+use futures::StreamExt;
 use phf::phf_map;
 use rand::RngExt;
 use serde_json::{Map, Value, json};
-use tungstenite::{Message, connect};
+use tokio_tungstenite::{connect_async, tungstenite::Message};
 use url::Url;
 use uuid::Uuid;
 
@@ -249,7 +250,14 @@ pub fn gen_image(params: &GenImageParams, ctx: &ToolContext) -> Value {
 	};
 
 	let ws_url = format!("ws://{}/ws?clientId={}", server_address, client_id);
-	let (mut socket, _) = match connect(&ws_url) {
+	// The socket is the tree's async stack (`tokio-tungstenite`, the
+	// workspace pin; `client/src/conn` is the same dial with a session on
+	// top). This tool is a `Runner::Blocking`, so it runs on
+	// `spawn_blocking` — a runtime handle is current there, and the two
+	// await points are driven to completion on it. ComfyUI is a local,
+	// plain `ws://` dial; no TLS half is asked for.
+	let rt = tokio::runtime::Handle::current();
+	let (mut socket, _) = match rt.block_on(connect_async(&ws_url)) {
 		Ok(s) => s,
 		Err(e) => return json!({"error": format!("WebSocket connection failed: {}", e)}),
 	};
@@ -258,9 +266,8 @@ pub fn gen_image(params: &GenImageParams, ctx: &ToolContext) -> Value {
 	let mut current_node = String::new();
 
 	loop {
-		let msg = socket.read();
-		match msg {
-			Ok(Message::Text(text)) => {
+		match rt.block_on(socket.next()) {
+			Some(Ok(Message::Text(text))) => {
 				let data: Value = serde_json::from_str(text.as_str()).unwrap_or_default();
 				let msg_type = data.get("type").and_then(|v| v.as_str()).unwrap_or("");
 
@@ -281,7 +288,7 @@ pub fn gen_image(params: &GenImageParams, ctx: &ToolContext) -> Value {
 					}
 				}
 			},
-			Ok(Message::Binary(bin)) => {
+			Some(Ok(Message::Binary(bin))) => {
 				if current_node == "save_image_websocket_node" && bin.len() > 8 {
 					images_output.push(bin[8..].to_vec());
 					ctx.report_progress(json!({
@@ -291,7 +298,7 @@ pub fn gen_image(params: &GenImageParams, ctx: &ToolContext) -> Value {
 					}));
 				}
 			},
-			Err(_) => break,
+			Some(Err(_)) | None => break,
 			_ => {},
 		}
 	}
@@ -593,4 +600,92 @@ fn apply_scale(w: u32, h: u32, scale: &str) -> (u32, u32) {
 	let h_even = target_h - (target_h % 2);
 
 	(w_even, h_even)
+}
+
+#[cfg(test)]
+mod tests {
+	use axum::{
+		Router,
+		extract::ws::{Message as Ws, WebSocket, WebSocketUpgrade},
+		response::IntoResponse,
+		routing::{get, post},
+	};
+	use tokio::net::TcpListener;
+
+	use super::*;
+
+	/// ComfyUI's `/ws` half: the executing frame that names the save node,
+	/// one binary frame with the 8-byte preamble ComfyUI puts in front of
+	/// the PNG, and the terminal frame whose node is null.
+	async fn comfy_ws(ws: WebSocketUpgrade) -> impl IntoResponse {
+		ws.on_upgrade(|mut socket: WebSocket| async move {
+			let _ = socket.send(Ws::Text(
+				r#"{"type":"executing","data":{"node":"save_image_websocket_node","prompt_id":"p-1"}}"#.into(),
+			)).await;
+			let mut frame = vec![0u8; 8];
+			frame.extend_from_slice(b"png-bytes");
+			let _ = socket.send(Ws::Binary(frame.into())).await;
+			let _ = socket.send(Ws::Text(
+				r#"{"type":"executing","data":{"node":null,"prompt_id":"p-1"}}"#.into(),
+			)).await;
+		})
+	}
+
+	/// kurji's half: refuse anything but the frame's payload, so the test
+	/// goes red if the 8-byte preamble is not stripped.
+	async fn kurji_upload(body: axum::body::Bytes) -> impl IntoResponse {
+		use axum::http::StatusCode;
+		if body.as_ref() == b"png-bytes" {
+			(StatusCode::OK, r#"{"id":"bafoj"}"#)
+		} else {
+			(StatusCode::BAD_REQUEST, r#"{"error":"unexpected body"}"#)
+		}
+	}
+
+	/// A ComfyUI (HTTP `/prompt` + `ws://…/ws`) and a kurji on two loopback
+	/// ports; the tool runs in its production shape (`spawn_blocking`) and the
+	/// PNG frame it scraped must land as the user's media record.
+	#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+	async fn comfy_frames_land_as_images() {
+		let comfy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let comfy_addr = comfy.local_addr().unwrap();
+		tokio::spawn(async move {
+			let app = Router::new()
+				.route(
+					"/prompt",
+					post(|| async { axum::Json(json!({"prompt_id": "p-1"})) }),
+				)
+				.route("/ws", get(comfy_ws));
+			axum::serve(comfy, app).await.unwrap();
+		});
+
+		let kurji = TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let kurji_addr = kurji.local_addr().unwrap();
+		tokio::spawn(async move {
+			let app = Router::new().route("/kurji", post(kurji_upload));
+			axum::serve(kurji, app).await.unwrap();
+		});
+
+		let ctx = ToolContext {
+			image_gen_url: format!("http://{comfy_addr}"),
+			kurji_url: Some(format!("http://{kurji_addr}")),
+			auth_cookie: Some("test-token".into()),
+			..Default::default()
+		};
+		let params = GenImageParams {
+			prompt: "a cat".into(),
+			aspect: "square 1:1".into(),
+			scale: "large".into(),
+			style: "none".into(),
+			seed: 7,
+			quantity: 1,
+		};
+
+		let out = tokio::task::spawn_blocking(move || gen_image(&params, &ctx))
+			.await
+			.unwrap();
+
+		assert_eq!(out[0]["id"], "bafoj");
+		assert_eq!(out[0]["url"], "/kurji/bafoj");
+	}
 }

@@ -71,8 +71,13 @@ phf = { version = "0.11", features = ["macros"] }
 # set of the `exmex` this used to be, parity-checked against it (its own
 # values, 18,060 generated expressions) before the dependency left.
 
-# WebSocket for ComfyUI
-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
+# WebSocket for ComfyUI: the workspace's `tokio-tungstenite` — the same
+# async stack `client/src/conn` and `slepau/talebox/src/fed` dial with, so
+# the tree carries one websocket implementation (and one rustls) instead of
+# a second, blocking one. The tool is `Runner::Blocking` (run on
+# `spawn_blocking`) and drives the socket on the current runtime handle;
+# ComfyUI is a plain `ws://` dial, so no TLS half is asked for.
+tokio-tungstenite.workspace = true
 
 # Chart generation (SVG native, PNG via resvg with `image-encoder`)
 # `image-encoder` also turns on `image/avif`, which drags ravif/rav1e in

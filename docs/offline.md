@@ -4,7 +4,7 @@ How the Talebox app behaves with no network, and the design that makes it
 one story instead of a pile of special cases.
 
 > **Status: built** — the honesty state landed 2026-09-07 and the replica
-> became per-family at F5 (2026-09-11), held by
+> became per-family at F5 (2026-09-11); swept 2026-09-26 at `c79826f0` — held by
 > `client/src/family/store.rs` (the app half is `docs/family_client.md`
 > F5/F6).
 

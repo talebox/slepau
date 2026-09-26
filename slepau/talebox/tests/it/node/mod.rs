@@ -704,19 +704,19 @@ impl Node {
 			// here rather than waiting out the deadline for a process that is
 			// already gone — a suite that takes thirty seconds to report a
 			// crash is a suite nobody runs.
-			if let Some(child) = self.child.as_mut() {
-				if let Ok(Some(status)) = child.try_wait() {
-					// Let the drains finish before quoting the output, or the
-					// panic message is missing the last thing it printed.
-					std::thread::sleep(Duration::from_millis(100));
-					if self.out.mlock().contains(needle) {
-						return Some(());
-					}
-					panic!(
-						"the box exited ({status}) before printing {needle:?}:\n{}",
-						self.output()
-					);
+			if let Some(child) = self.child.as_mut()
+				&& let Ok(Some(status)) = child.try_wait()
+			{
+				// Let the drains finish before quoting the output, or the
+				// panic message is missing the last thing it printed.
+				std::thread::sleep(Duration::from_millis(100));
+				if self.out.mlock().contains(needle) {
+					return Some(());
 				}
+				panic!(
+					"the box exited ({status}) before printing {needle:?}:\n{}",
+					self.output()
+				);
 			}
 			None
 		});

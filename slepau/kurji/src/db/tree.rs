@@ -872,7 +872,7 @@ mod test {
 		let b3: BlobHash = blake3::hash(b"named twice").into();
 		let stat = Stat {
 			kind: EntryKind::File,
-			blob: Some(b3.clone()),
+			blob: Some(b3),
 			size: 11,
 			mtime: 1,
 		};

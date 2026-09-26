@@ -524,7 +524,7 @@ mod tests {
 		put(&mount, "hosts/anna/Photos/lake.jpg", b"water");
 		let data = root.join(".local/share/dacru");
 		put(&data, "token", b"v4.local.TOKEN");
-		let house = || House::new(&data, &[mount.clone()]);
+		let house = || House::new(&data, std::slice::from_ref(&mount));
 
 		// Beside it: walked around, and said out loud
 		let mut notes = Notes::default();

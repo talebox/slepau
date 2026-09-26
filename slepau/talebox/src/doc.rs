@@ -1334,22 +1334,22 @@ pub fn checkout(args: CheckoutArgs) -> PoolResult<CheckoutReport> {
 		))
 		.unwrap_or_else(Err),
 	};
-	if let Err(why) = &fenced {
-		if !args.dead {
-			// Nothing was written and nothing is kept: `signed` goes out of
-			// scope here, `fed` was never told about it, and the doc on disk is
-			// the one that was in force when this command started.
-			return Err(PoolError::Refused(
-				Undeliverable {
-					dataset: &plan.dataset,
-					from: &plan.from,
-					to: &plan.to,
-					epoch: next.epoch,
-					why,
-				}
-				.to_string(),
-			));
-		}
+	if let Err(why) = &fenced
+		&& !args.dead
+	{
+		// Nothing was written and nothing is kept: `signed` goes out of
+		// scope here, `fed` was never told about it, and the doc on disk is
+		// the one that was in force when this command started.
+		return Err(PoolError::Refused(
+			Undeliverable {
+				dataset: &plan.dataset,
+				from: &plan.from,
+				to: &plan.to,
+				epoch: next.epoch,
+				why,
+			}
+			.to_string(),
+		));
 	}
 
 	// It takes force here **from the base it was planned on**. An approval

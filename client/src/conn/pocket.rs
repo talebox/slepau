@@ -148,16 +148,17 @@ pub(super) fn registers_handout(
 	// socket to ride out on, so a token allowed to expire first has missed
 	// its window. Signed by this device, addressed back to this device.
 	if let (Some(me), Some(key), Some(token)) = (journal.me(), journal.device_key(), token)
+		&& due(token, now)
+		&& !host.is_empty()
+		&& !pocket.asking(key.public(), now)
 	{
-		if due(token, now) && !host.is_empty() && !pocket.asking(key.public(), now) {
-			let request = MintRequest::new(me, host, key, now, REFRESH_WINDOW_SECS);
-			info!(
-				"This session is near its cliff; asking for a fresh one ({}). The \
+		let request = MintRequest::new(me, host, key, now, REFRESH_WINDOW_SECS);
+		info!(
+			"This session is near its cliff; asking for a fresh one ({}). The \
 				 request rides any pocket that gets near auth's pen.",
-				request.id
-			);
-			pocket.ask(request).ok();
-		}
+			request.id
+		);
+		pocket.ask(request).ok();
 	}
 	pocket.handout(now)
 }

@@ -154,11 +154,11 @@ fn pending_sessions_dont_leak() {
 
 	// Stands in for a handler that errors out after inserting: a failed
 	// NEW_CONNECTION write, or the 30s wait timing out.
-	let failed: Result<()> = (|| {
+	let failed: Result<()> = {
 		let _pending = Pending::new(session_id, tx);
 		assert!(PENDING_CONNECTIONS.rlock().contains_key(&session_id));
 		Err(Error::DeviceStreamRequestFailed)
-	})();
+	};
 
 	assert!(failed.is_err());
 	assert!(

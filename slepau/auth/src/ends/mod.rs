@@ -240,7 +240,7 @@ pub async fn login(
 			Ok([(header::SET_COOKIE, minted.cookie(&host))])
 		})
 		.inspect_err(|err| {
-			error!("Failed login for '{}': {:?}.", &user, &err);
+			error!("Failed login for '{}': {:?}.", user, err);
 			log_actor("auth_login_error", ip.0, &user);
 		})
 }
@@ -345,7 +345,7 @@ pub async fn invite_redeem(
 			);
 			auth::serve::conf().notify_saved();
 
-			info!("Invite '{}' redeemed by '{}'.", body.id, &user.user);
+			info!("Invite '{}' redeemed by '{}'.", body.id, user.user);
 			log_actor("auth_invite_redeem", ip.0, &user.user);
 			Ok([(header::SET_COOKIE, minted.cookie(&host))])
 		})
@@ -384,7 +384,7 @@ pub async fn register(
 			"You're in — this box is yours."
 		})
 		.inspect_err(|err| {
-			error!("Failed register for '{}': {:?}.", &user, &err);
+			error!("Failed register for '{}': {:?}.", user, err);
 			log_actor("auth_register_error", ip.0, &user);
 		})
 }
@@ -464,12 +464,12 @@ pub async fn user_device(
 	ip: ClientIp,
 	Json(body): Json<DeviceEnroll>,
 ) -> Result<impl IntoResponse, DbError> {
-	if let Some(push) = &body.push {
-		if push.endpoint.is_empty() || push.kind.is_empty() {
-			return Err(DbError::InvalidUsername(
-				"A wake-up address needs a kind and an endpoint.",
-			));
-		}
+	if let Some(push) = &body.push
+		&& (push.endpoint.is_empty() || push.kind.is_empty())
+	{
+		return Err(DbError::InvalidUsername(
+			"A wake-up address needs a kind and an endpoint.",
+		));
 	}
 	let db = db.rlock();
 	let fresh = db.enroll_device(&user_claims.user, &body.key, body.push)?;
@@ -548,7 +548,7 @@ pub async fn logout(
 			header::SET_COOKIE,
 			format!(
 				"auth=; Domain={}; Path=/; SameSite=Strict; Max-Age=0; HttpOnly; {}",
-				&host,
+				host,
 				// Allowing unsecure cookies, depending on URL for this is problematic :\
 				// if *SECURE { " Secure;" } else
 				{ "" }

@@ -227,11 +227,10 @@ where
 							return Exit::Reconnect { now: false };
 						},
 					};
-					if let Some(m) = m {
-						if let Some(exit) = self.on_wire(m).await {
+					if let Some(m) = m
+						&& let Some(exit) = self.on_wire(m).await {
 							return exit;
 						}
-					}
 				},
 				c = self.cmd_rx.recv() => {
 					if let Some(exit) = self.command(c).await {
@@ -643,25 +642,27 @@ where
 		// The freshness exchange, once per connect, after the entries
 		// have gone home. It rides only where a pocket exists and only
 		// as somebody — registers are family facts, not lobby reading.
-		if entries_done && !self.registers_started && !self.signed_out {
-			if let Some(pocket) = self.pocket.as_mut() {
-				self.registers_started = true;
-				let bundle =
-					registers_handout(pocket, self.journal, self.token.as_deref(), &self.host);
-				let value = serde_json::to_string(&bundle).expect("a bundle serializes");
-				if !self
-					.send(
-						SocketMessage {
-							resource: UNION_REGISTERS.into(),
-							value: Some(value),
-							..Default::default()
-						},
-						Pending::UnionRegisters,
-					)
-					.await
-				{
-					return Some(Exit::Reconnect { now: false });
-				}
+		if entries_done
+			&& !self.registers_started
+			&& !self.signed_out
+			&& let Some(pocket) = self.pocket.as_mut()
+		{
+			self.registers_started = true;
+			let bundle =
+				registers_handout(pocket, self.journal, self.token.as_deref(), &self.host);
+			let value = serde_json::to_string(&bundle).expect("a bundle serializes");
+			if !self
+				.send(
+					SocketMessage {
+						resource: UNION_REGISTERS.into(),
+						value: Some(value),
+						..Default::default()
+					},
+					Pending::UnionRegisters,
+				)
+				.await
+			{
+				return Some(Exit::Reconnect { now: false });
 			}
 		}
 		None
@@ -758,13 +759,13 @@ where
 			.map(|(id, _)| *id)
 			.collect();
 		for id in stale {
-			if let Some((pending, _)) = self.inflight.remove(&id) {
-				if timed_out(pending, self.journal, &mut self.draining) {
-					// The drain is gated on the whoami answer; a probe that
-					// never answers would hold the queue forever, so the
-					// session is dead — reconnect and probe again.
-					return Some(Exit::Reconnect { now: false });
-				}
+			if let Some((pending, _)) = self.inflight.remove(&id)
+				&& timed_out(pending, self.journal, &mut self.draining)
+			{
+				// The drain is gated on the whoami answer; a probe that
+				// never answers would hold the queue forever, so the
+				// session is dead — reconnect and probe again.
+				return Some(Exit::Reconnect { now: false });
 			}
 		}
 		// Our ping only proves the send half; a wire silent past two
@@ -1063,10 +1064,10 @@ pub(super) fn on_message(
 		// The node sealed. Whatever the tail was waiting on at or below
 		// that sequence is durable; the app hears it as a plain message, so
 		// a widget can say "sealed n s ago" without a protocol of its own.
-		if m.resource == SEALED {
-			if let Some(v) = m.value.as_deref() {
-				on_sealed(v, journal, ev_tx);
-			}
+		if m.resource == SEALED
+			&& let Some(v) = m.value.as_deref()
+		{
+			on_sealed(v, journal, ev_tx);
 		}
 		// A broadcast, or a reply nobody's holding: the app decides
 		ev_tx.send(Event::Message(m)).ok();

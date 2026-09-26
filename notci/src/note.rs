@@ -748,7 +748,7 @@ mod tests {
 		corpus
 	}
 
-	fn arg<'a>(op: &'a Op, at: usize) -> &'a str {
+	fn arg(op: &Op, at: usize) -> &str {
 		op.args
 			.get(at)
 			.unwrap_or_else(|| panic!("{}: no argument {at}", op.name))

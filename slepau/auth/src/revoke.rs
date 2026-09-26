@@ -261,11 +261,11 @@ pub fn merge(table: BTreeMap<String, u64>) {
 		table: edit.table(),
 	};
 	let moved = merged.fold(&table);
-	if !(moved.is_empty() && edit.holds(&merged.table)) {
-		if let Err(err) = edit.write(merged.table) {
-			error!("Writing {path}: {err}");
-			return;
-		}
+	if !(moved.is_empty() && edit.holds(&merged.table))
+		&& let Err(err) = edit.write(merged.table)
+	{
+		error!("Writing {path}: {err}");
+		return;
 	}
 	let mut cache = CACHE.wlock();
 	reload(&mut cache, get_secs(), true);

@@ -297,7 +297,7 @@ pub async fn radio_service(
 					payload.len(),
 					pin_awake,
 					payload.address(),
-					&message
+					message
 				);
 
 				// Notify UI that this node changed
@@ -322,7 +322,7 @@ pub async fn radio_service(
 				println!(
 					"Couldn't deserialize, payload received {} bytes: {:?}",
 					payload.len(),
-					&payload.data()
+					payload.data()
 				);
 			}
 		}

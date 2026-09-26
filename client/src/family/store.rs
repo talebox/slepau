@@ -359,13 +359,13 @@ pub(super) fn write_atomic_with(
 	path: &Path,
 	fill: impl FnOnce(&mut fs::File) -> io::Result<()>,
 ) -> Result<(), StoreError> {
-	if let Some(dir) = path.parent() {
-		if !dir.as_os_str().is_empty() {
-			fs::create_dir_all(dir).map_err(|err| StoreError::Io {
-				path: dir.to_path_buf(),
-				err,
-			})?;
-		}
+	if let Some(dir) = path.parent()
+		&& !dir.as_os_str().is_empty()
+	{
+		fs::create_dir_all(dir).map_err(|err| StoreError::Io {
+			path: dir.to_path_buf(),
+			err,
+		})?;
 	}
 	let tmp = tmp_path(path);
 	let filled = fs::File::create(&tmp).and_then(|mut file| {
@@ -381,10 +381,10 @@ pub(super) fn write_atomic_with(
 		path: path.to_path_buf(),
 		err,
 	})?;
-	if let Some(dir) = path.parent() {
-		if let Ok(dir) = fs::File::open(dir) {
-			dir.sync_all().ok();
-		}
+	if let Some(dir) = path.parent()
+		&& let Ok(dir) = fs::File::open(dir)
+	{
+		dir.sync_all().ok();
 	}
 	Ok(())
 }

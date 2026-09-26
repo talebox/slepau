@@ -5565,8 +5565,8 @@ mod tests {
 				.fence_view("john", view.id, &[id], &[], &tell, &known)
 				.unwrap();
 			assert_eq!(result.added, vec![id], "{:?}", result.refused);
-			let told = calls.borrow().first().cloned().expect("one told said");
-			told
+
+			calls.borrow().first().cloned().expect("one told said")
 		};
 
 		let person = said(Filter::Person("Rosa".into()));

@@ -113,7 +113,9 @@ pub fn encode(vec: &[f32]) -> Vec<u8> {
 /// half-written row is no float.
 pub fn decode(bytes: &[u8]) -> Vec<f32> {
 	bytes
-		.chunks_exact(2)
+		.as_chunks::<2>()
+		.0
+		.iter()
 		.map(|b| f16_to_f32(u16::from_le_bytes([b[0], b[1]])))
 		.collect()
 }
@@ -522,7 +524,7 @@ mod tests {
 		assert_eq!(s.reach(), 0, "a sidecar with nothing in it reaches nothing");
 		let row = row_bytes(4) as u64;
 		for i in 0..3u64 {
-			let landed = s.append(&vec![i as f32; 4]).unwrap();
+			let landed = s.append(&[i as f32; 4]).unwrap();
 			assert_eq!(landed, i * row, "one row after the last");
 			assert_eq!(s.reach(), (i + 1) * row, "…and reach follows it");
 		}
@@ -540,9 +542,9 @@ mod tests {
 		let model = "potion-base-8M-f16";
 		let mut s = Sidecar::open(&db_path, model).unwrap();
 		let row = row_bytes(4) as u64;
-		s.append(&vec![1.0f32; 4]).unwrap();
-		s.append(&vec![-1.0f32; 4]).unwrap();
-		let cut = s.append(&vec![0.5f32; 4]).unwrap();
+		s.append(&[1.0f32; 4]).unwrap();
+		s.append(&[-1.0f32; 4]).unwrap();
+		let cut = s.append(&[0.5f32; 4]).unwrap();
 		s.sync().unwrap();
 		let path = s.path().to_path_buf();
 		drop(s);
@@ -597,7 +599,7 @@ mod tests {
 		// any other and reads back as what it is
 		let (dir, db_path) = a_dir("zero");
 		let mut s = Sidecar::open(&db_path, "potion-base-8M-f16").unwrap();
-		let off = s.append(&vec![0f32; 6]).unwrap();
+		let off = s.append(&[0f32; 6]).unwrap();
 		assert_eq!((off, s.reach()), (0, row_bytes(6) as u64));
 		let mut out = vec![9f32; 6];
 		assert!(s.get_into(off, &mut out), "the zero row is there");

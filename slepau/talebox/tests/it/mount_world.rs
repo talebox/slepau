@@ -795,9 +795,8 @@ fn a_wire_retitle_leaves_a_grace_name_that_outlives_a_crash() {
 	}
 	after_crash.mlock().load_grace(paths::grace(&data));
 	after_crash.mlock().rebuild();
-	assert_eq!(
+	assert!(
 		after_crash.mlock().lookup(ROOT_INO, "trip.md").is_some(),
-		true,
 		"the name a crash interrupted still resolves"
 	);
 

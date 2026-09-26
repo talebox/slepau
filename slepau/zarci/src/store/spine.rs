@@ -666,8 +666,7 @@ mod tests {
 			}),
 		);
 		let refused = adopt_facts(&spine, std::slice::from_ref(&unsigned))
-			.err()
-			.expect("a signing spine admits no unsigned fact");
+			.expect_err("a signing spine admits no unsigned fact");
 		assert!(
 			refused.contains("carries no proof"),
 			"the refusal names the missing proof: {refused}"

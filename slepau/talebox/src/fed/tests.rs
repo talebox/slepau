@@ -153,7 +153,7 @@ impl Box_ {
 
 	/// The same head, with news for whoever is holding writes for it (D3).
 	fn head_saying(&self, dataset: &str, seq: u64, applied: Applied) -> SignedHead {
-		return NodeKey::load_or_mint(&self.node_key()).unwrap().sign(Head {
+		NodeKey::load_or_mint(&self.node_key()).unwrap().sign(Head {
 			format: HEAD_FORMAT,
 			dataset: dataset.into(),
 			manifest: Address::of(&seq.to_le_bytes()),
@@ -161,7 +161,7 @@ impl Box_ {
 			secs: 0,
 			key_epoch: 0,
 			applied,
-		});
+		})
 	}
 
 	/// Gives the open node custody of a pool over this box's folder — a
@@ -313,10 +313,10 @@ async fn ping_out(
 ) -> Option<Ping> {
 	let deadline = time::Instant::now() + Duration::from_millis(ms);
 	while let Ok(Ok(message)) = time::timeout_at(deadline, rx.recv()).await {
-		if let Wire::Ping(ping) = message {
-			if ping.message.resource == resource {
-				return Some(ping);
-			}
+		if let Wire::Ping(ping) = message
+			&& ping.message.resource == resource
+		{
+			return Some(ping);
 		}
 	}
 	None
@@ -1951,7 +1951,7 @@ fn only_the_pens_that_moved_under_us_count() {
 		epoch: 2,
 		..was.clone()
 	};
-	assert!(pens_moved(&was, &same, &me, &[mine.clone()]).is_empty());
+	assert!(pens_moved(&was, &same, &me, std::slice::from_ref(&mine)).is_empty());
 
 	// Losing one: ours goes to the peer, and only ours.
 	let mut lost = was.clone();
@@ -2169,7 +2169,7 @@ fn what_a_stage_may_sign_for_is_what_the_doc_leaves_it() {
 		..Default::default()
 	});
 
-	let held = pens_held(&doc, &me, &[theirs.clone()]);
+	let held = pens_held(&doc, &me, std::slice::from_ref(&theirs));
 	assert!(
 		!held.contains(&theirs),
 		"a dataset this box merely holds a replica of is not a pen it may sign"

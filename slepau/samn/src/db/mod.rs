@@ -269,11 +269,11 @@ impl DB {
 	///
 	/// Returns wether a non-instant command was queued.
 	pub fn queue_command(&mut self, command: RadioSyncType) -> bool {
-		if let Some((_, _, _, Some(info))) = self.radio_info.get(&command.0.for_id.inner()) {
-			if matches!(info.board, Board::SamnDC | Board::SamnSwitch) {
-				self.command_messages_instant.push_back(command);
-				return false;
-			}
+		if let Some((_, _, _, Some(info))) = self.radio_info.get(&command.0.for_id.inner())
+			&& matches!(info.board, Board::SamnDC | Board::SamnSwitch)
+		{
+			self.command_messages_instant.push_back(command);
+			return false;
 		}
 		self.command_messages.push_back(command);
 		true

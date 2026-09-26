@@ -2697,10 +2697,10 @@ impl DB {
 					for (_, e) in self.tree.readdir(dir) {
 						if e.kind == tree::EntryKind::Dir {
 							stack.push(e.id);
-						} else if let Some(b3) = e.blob {
-							if seen.insert(b3) {
-								size += e.size;
-							}
+						} else if let Some(b3) = e.blob
+							&& seen.insert(b3)
+						{
+							size += e.size;
 						}
 					}
 				}
@@ -3117,11 +3117,12 @@ pub fn cache_sweep_in(cache: &Path, db: &DB, since: SystemTime) {
 	if let Ok(entries) = std::fs::read_dir(cache) {
 		for entry in entries.flatten() {
 			let name = entry.file_name();
-			if let Some(name) = name.to_str() {
-				if !referenced.contains(name) && older_than(&entry, since) {
-					info!("Removing orphaned cache file '{}'", name);
-					std::fs::remove_file(entry.path()).ok();
-				}
+			if let Some(name) = name.to_str()
+				&& !referenced.contains(name)
+				&& older_than(&entry, since)
+			{
+				info!("Removing orphaned cache file '{}'", name);
+				std::fs::remove_file(entry.path()).ok();
 			}
 		}
 	}
@@ -3250,10 +3251,10 @@ fn heal(media: &mut Media) {
 	// permanently downgrade a video to "serve the original raw". When the
 	// recorded kind contradicts the mime type, forget it: the boot sweep
 	// re-probes anything without a probe.
-	if let Some(probe) = &media.meta.probe {
-		if !probe.kind.agrees_with(&media.meta._type) {
-			media.meta.probe = None;
-		}
+	if let Some(probe) = &media.meta.probe
+		&& !probe.kind.agrees_with(&media.meta._type)
+	{
+		media.meta.probe = None;
 	}
 
 	// A camera raw measured by its preview — a DNG's IFD0, which the raster
@@ -3910,7 +3911,7 @@ mod test {
 		db.add(test_media(1, &data), "alice".into());
 		let stat = tree::Stat {
 			kind: tree::EntryKind::File,
-			blob: Some(b3.clone()),
+			blob: Some(b3),
 			size: 3,
 			mtime: 1,
 		};

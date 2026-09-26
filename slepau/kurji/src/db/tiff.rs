@@ -156,7 +156,7 @@ fn ifd(r: &Reader, at: u64) -> Option<(Vec<Entry>, u32)> {
 	Some((entries, next))
 }
 
-fn tag<'a>(entries: &'a [Entry], t: u16) -> Option<&'a Entry> {
+fn tag(entries: &[Entry], t: u16) -> Option<&Entry> {
 	entries.iter().find(|e| e.tag == t)
 }
 

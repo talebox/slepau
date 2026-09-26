@@ -801,15 +801,15 @@ impl Journal {
 	/// stays wherever it was offered from — refusal at this rung never
 	/// loses anything, by the same contract as a pen's.
 	pub fn accept(&mut self, user: &str, entry: &Entry) -> io::Result<()> {
-		if let Some(quota) = self.quota {
-			if self.held_bytes() + entry_cost(entry) > quota {
-				// No room, and typed as such — the same no [`Self::push_at`]
-				// raises, so a caller has one kind to recognise
-				return Err(io::Error::new(
-					io::ErrorKind::StorageFull,
-					"The pocket is full; carrying no more. Nothing was taken.",
-				));
-			}
+		if let Some(quota) = self.quota
+			&& self.held_bytes() + entry_cost(entry) > quota
+		{
+			// No room, and typed as such — the same no [`Self::push_at`]
+			// raises, so a caller has one kind to recognise
+			return Err(io::Error::new(
+				io::ErrorKind::StorageFull,
+				"The pocket is full; carrying no more. Nothing was taken.",
+			));
 		}
 		self.log(user)?.push_op(entry)?;
 		Ok(())
@@ -1558,10 +1558,10 @@ impl Log {
 			file.sync_all()?;
 		}
 		fs::rename(&tmp, &self.path)?;
-		if let Some(dir) = self.path.parent() {
-			if let Ok(dir) = File::open(dir) {
-				dir.sync_all().ok();
-			}
+		if let Some(dir) = self.path.parent()
+			&& let Ok(dir) = File::open(dir)
+		{
+			dir.sync_all().ok();
 		}
 		self.file = OpenOptions::new()
 			.append(true)

@@ -571,13 +571,13 @@ where
 			// "no base" (Q6), and re-spooling a fold past it would seal a head
 			// whose base cannot be folded. `?` refuses this seal.
 			let base = self.spine.base()?;
-			if let (Some((seq, data)), Some(cp)) = (base, newest) {
-				if seq == cp.seq {
-					let path = self.spool_path();
-					self.write_spool_data(&path, &data)?;
-					self.base = Some((cp, path));
-					return Ok(());
-				}
+			if let (Some((seq, data)), Some(cp)) = (base, newest)
+				&& seq == cp.seq
+			{
+				let path = self.spool_path();
+				self.write_spool_data(&path, &data)?;
+				self.base = Some((cp, path));
+				return Ok(());
 			}
 			return self.checkpoint(now).map(|_| ());
 		}

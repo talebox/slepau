@@ -885,15 +885,15 @@ fn facet_counts(l: &Librarian, cookie: &str) -> std::collections::BTreeMap<Strin
 fn snap(l: &Librarian, cookie: &str, resource: &str, depth: usize) -> Value {
 	let v = ws_view(l, cookie, resource);
 	let mut dirs = serde_json::Map::new();
-	if depth > 0 {
-		if let Some(a) = v.get("dirs").and_then(Value::as_array) {
-			for d in a {
-				if let Some(name) = d.get("name").and_then(Value::as_str) {
-					dirs.insert(
-						name.into(),
-						snap(l, cookie, &format!("{resource}/{name}"), depth - 1),
-					);
-				}
+	if depth > 0
+		&& let Some(a) = v.get("dirs").and_then(Value::as_array)
+	{
+		for d in a {
+			if let Some(name) = d.get("name").and_then(Value::as_str) {
+				dirs.insert(
+					name.into(),
+					snap(l, cookie, &format!("{resource}/{name}"), depth - 1),
+				);
 			}
 		}
 	}
@@ -1633,7 +1633,7 @@ fn a_nudged_group_is_judged_first() {
 
 	// Nobody touched tiny: the boot's passes spent their 1 each elsewhere.
 	assert!(
-		before >= 1 && before < 8,
+		(1..8).contains(&before),
 		"budget 1 per pass and a handful of boot passes: a few judgments, not all eight groups; \
 		 saw {before}:\n{:?}",
 		groups_judged(&stub)

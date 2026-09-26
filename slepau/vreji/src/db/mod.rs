@@ -269,7 +269,7 @@ mod tests {
 		assert_eq!(counters, vec![1, 2]);
 		let seconds: Vec<u64> = rows
 			.iter()
-			.map(|row| row.timestamp_nanos() as u64 / 1_000_000_000)
+			.map(|row| row.timestamp_nanos() / 1_000_000_000)
 			.collect();
 		assert_eq!(seconds, vec![100, 100], "the nudge is a nanosecond");
 	}

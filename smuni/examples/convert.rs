@@ -80,7 +80,9 @@ fn main() -> Result<(), Box<dyn Error>> {
 	// The claim `docs/smuni.md` makes — "f16 loses nothing a cosine cares
 	// about" — with a number under it, over every row.
 	let back: Vec<f32> = weights
-		.chunks_exact(2)
+		.as_chunks::<2>()
+		.0
+		.iter()
 		.map(|b| f16_to_f32(u16::from_le_bytes([b[0], b[1]])))
 		.collect();
 	let (max_err, mean_err, min_cos) = drift(&floats, &back, dims);
@@ -157,7 +159,9 @@ fn read_embeddings(path: &Path) -> Result<(usize, usize, Vec<f32>), Box<dyn Erro
 		.get(body + lo..body + hi)
 		.ok_or("the tensor runs past the end of the file")?;
 	let floats = bytes
-		.chunks_exact(4)
+		.as_chunks::<4>()
+		.0
+		.iter()
 		.map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 		.collect();
 	Ok((rows, dims, floats))
@@ -458,7 +462,7 @@ fn sha256(data: &[u8]) -> String {
 		0x5be0cd19,
 	];
 	let whole = data.len() - data.len() % 64;
-	for block in data[..whole].chunks_exact(64) {
+	for block in data[..whole].as_chunks::<64>().0 {
 		compress(&mut h, block);
 	}
 	// The tail: the rest, a 1 bit, zeros, and the length in bits.
@@ -468,7 +472,7 @@ fn sha256(data: &[u8]) -> String {
 		tail.push(0);
 	}
 	tail.extend_from_slice(&(data.len() as u64 * 8).to_be_bytes());
-	for block in tail.chunks_exact(64) {
+	for block in tail.as_chunks::<64>().0 {
 		compress(&mut h, block);
 	}
 	h.iter().map(|w| format!("{w:08x}")).collect()
@@ -476,7 +480,7 @@ fn sha256(data: &[u8]) -> String {
 
 fn compress(h: &mut [u32; 8], block: &[u8]) {
 	let mut w = [0u32; 64];
-	for (i, c) in block.chunks_exact(4).enumerate() {
+	for (i, c) in block.as_chunks::<4>().0.iter().enumerate() {
 		w[i] = u32::from_be_bytes([c[0], c[1], c[2], c[3]]);
 	}
 	for i in 16..64 {

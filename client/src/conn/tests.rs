@@ -1635,7 +1635,7 @@ fn every_http_helper_reads_through_the_idle_deadline() {
 	// The call shape, not the constant: `send_body_at` sizes its deadline to the
 	// work it asked for (`upload_timeout`), and says so at its own doc — what
 	// must not vary is that the read goes through `read_answer` at all.
-	let through = concat!("read_answer(&mut stream, &mut raw, &host, ");
+	let through = "read_answer(&mut stream, &mut raw, &host, ";
 	assert_eq!(
 		src.matches(through).count(),
 		4,

@@ -910,7 +910,7 @@ mod tests {
 		fs::create_dir_all(data.join("trash")).unwrap();
 		fs::create_dir_all(mount.join("hosts")).unwrap();
 		put(&home, "Photos/lake.jpg", "water");
-		let house = crate::rules::House::new(&data, &[mount.clone()]);
+		let house = crate::rules::House::new(&data, std::slice::from_ref(&mount));
 
 		let said: Vec<String> = house.inside(&home).iter().map(|w| w.holding()).collect();
 		assert_eq!(said.len(), 2, "both walls named: {said:?}");

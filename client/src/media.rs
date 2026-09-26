@@ -135,7 +135,7 @@ impl Auth {
 	pub fn new(token: impl Into<String>, data: Option<PathBuf>) -> Self {
 		Self {
 			token: token.into(),
-			data: data.map(Into::into),
+			data,
 			renewals: 0,
 		}
 	}
@@ -471,7 +471,8 @@ mod tests {
 	fn rfc3339_of(secs: u64) -> String {
 		let days = secs / 86_400;
 		let (mut y, mut rest) = (1970u64, days);
-		let leap = |y: u64| y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+		let leap =
+			|y: u64| y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400));
 		loop {
 			let len = if leap(y) { 366 } else { 365 };
 			if rest < len {

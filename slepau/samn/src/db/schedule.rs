@@ -107,25 +107,25 @@ impl EventTime {
 
 	// Checks if the given time matches the EventTime schedule
 	pub fn matches(&self, time: &OffsetDateTime) -> bool {
-		if let Some(minute) = self.minute {
-			if time.minute() != minute {
-				return false;
-			}
+		if let Some(minute) = self.minute
+			&& time.minute() != minute
+		{
+			return false;
 		}
-		if let Some(hour) = self.hour {
-			if time.hour() != hour {
-				return false;
-			}
+		if let Some(hour) = self.hour
+			&& time.hour() != hour
+		{
+			return false;
 		}
-		if let Some(month_day) = self.month_day {
-			if time.day() != month_day {
-				return false;
-			}
+		if let Some(month_day) = self.month_day
+			&& time.day() != month_day
+		{
+			return false;
 		}
-		if let Some(month) = self.month {
-			if time.month() as u8 != month {
-				return false;
-			}
+		if let Some(month) = self.month
+			&& time.month() as u8 != month
+		{
+			return false;
 		}
 		if let Some(week_day) = self.week_day {
 			// In `time` crate, Sunday is 0

@@ -155,7 +155,7 @@ impl Intake for AuthRelay {
 			// After the checks above, what the spine adds is the unsigned
 			// fact on a signing box — malformed by this box's rules — or a
 			// disk that said no; either way the carrier keeps the cargo.
-			.map_err(|why| Error::invalid(why))?;
+			.map_err(Error::invalid)?;
 		if landed > 0 {
 			self.project(&mut db);
 		}

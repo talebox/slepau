@@ -327,15 +327,15 @@ impl DBAuth {
 		for user in self.users.values() {
 			let user = user.rlock();
 			for device in &user.devices {
-				if let Some(other) = out.insert(device.key.clone(), user.user.clone()) {
-					if other != user.user {
-						log::warn!(
-							"Device {} is enrolled to both '{other}' and '{}'; the latter \
+				if let Some(other) = out.insert(device.key.clone(), user.user.clone())
+					&& other != user.user
+				{
+					log::warn!(
+						"Device {} is enrolled to both '{other}' and '{}'; the latter \
 							 wins.",
-							device.id(),
-							user.user
-						);
-					}
+						device.id(),
+						user.user
+					);
 				}
 			}
 		}

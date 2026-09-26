@@ -67,9 +67,11 @@ fn doc_with(epoch: u64, keys: &[[u8; 32]]) -> Doc {
 			share: 1,
 			// `check` refuses a record nobody can dial and a record with no
 			// root, so the first box carries a road and the pen.
-			at: (i == 0)
-				.then(|| vec!["http://peer.example:4000".into()])
-				.unwrap_or_default(),
+			at: if i == 0 {
+				vec!["http://peer.example:4000".into()]
+			} else {
+				Default::default()
+			},
 			root: i == 0,
 			blind: false,
 			mobile: false,

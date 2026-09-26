@@ -141,25 +141,24 @@ pub(super) fn table(path: &str, method: &Method) -> Route {
 		}
 		// `root_redirect`: `/<svc>` and `/<svc>/` bounce, e.g. to /vreji/app
 		// (vreji has no home page — `/vreji/` is the app, not a landing)
-		if let Some(to) = svc.root_redirect {
-			if rest.is_empty() || rest == "/" {
-				return Route::Redirect {
-					permanent: false,
-					to: format!("/{}{to}", svc.name),
-				};
-			}
+		if let Some(to) = svc.root_redirect
+			&& (rest.is_empty() || rest == "/")
+		{
+			return Route::Redirect {
+				permanent: false,
+				to: format!("/{}{to}", svc.name),
+			};
 		}
 		// `app`: the member UI is a shell island — the old member-door url
 		// bounces to the one member url, deep route and all.
-		if svc.app {
-			if let Some(deep) = rest.strip_prefix("/app") {
-				if deep.is_empty() || deep.starts_with('/') {
-					return Route::Redirect {
-						permanent: false,
-						to: format!("/app/{}{deep}", svc.name),
-					};
-				}
-			}
+		if svc.app
+			&& let Some(deep) = rest.strip_prefix("/app")
+			&& (deep.is_empty() || deep.starts_with('/'))
+		{
+			return Route::Redirect {
+				permanent: false,
+				to: format!("/app/{}{deep}", svc.name),
+			};
 		}
 		// The pages: `= /<svc>/` exact, `~ ^/<svc>/app` prefix (the SPA rule)
 		for page in svc.pages {
@@ -218,10 +217,8 @@ pub(super) fn file_response(dist: &Dist, rel: &str, req: &Request) -> Response {
 		.and_then(|v| v.to_str().ok())
 		.is_some_and(|v| v.split(',').any(|v| v.trim().starts_with("br")));
 
-	if br {
-		if let Some(body) = dist.get(&format!("{rel}.br")) {
-			return file(rel, body, true);
-		}
+	if br && let Some(body) = dist.get(&format!("{rel}.br")) {
+		return file(rel, body, true);
 	}
 	match dist.get(rel) {
 		Some(body) => file(rel, body, false),

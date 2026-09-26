@@ -424,7 +424,7 @@ fn sign_facts(spine: &Spine) -> Option<String> {
 fn writer_here(name: Option<&str>) -> bool {
 	let Some(name) = name else { return true };
 	match common::node::Plane::current().and_then(|plane| plane.doc()) {
-		Some(doc) => doc.owner_of(SERVICE).map_or(true, |owner| owner == name),
+		Some(doc) => doc.owner_of(SERVICE).is_none_or(|owner| owner == name),
 		None => true,
 	}
 }

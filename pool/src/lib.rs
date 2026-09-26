@@ -379,18 +379,10 @@ impl<'de> Deserialize<'de> for Width {
 /// reported state — see [`Durability`] — never an error.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(default)]
+#[derive(Default)]
 pub struct Policy {
 	pub blobs: Width,
 	pub history: Retention,
-}
-
-impl Default for Policy {
-	fn default() -> Self {
-		Self {
-			blobs: Width::default(),
-			history: Retention::default(),
-		}
-	}
 }
 
 /// A placement candidate. Single-node the list is `[pool.self_node()]`;

@@ -618,11 +618,7 @@ fn no_write_is_lost_over_divergent_tails() {
 				Replay::FastForward(run) | Replay::ConflictCopy { run, .. } => run,
 				Replay::Duplicate(_) => unreachable!(),
 			};
-			let final_value = tail
-				.iter()
-				.filter(|o| &o.resource == resource)
-				.next_back()
-				.unwrap();
+			let final_value = tail.iter().rfind(|o| &o.resource == resource).unwrap();
 			assert_eq!(
 				run.op.value, final_value.value,
 				"{seed}: {resource}'s final state didn't survive"

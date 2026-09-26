@@ -159,7 +159,7 @@ fn the_rooms_render_lanlis_views_and_vanish_gracefully_without_it() {
 	// nests it — that's exactly the point of driving it kernel-free here),
 	// straight off lanli's probe
 	let cache = Arc::new(Mutex::new(
-		BlobCache::open(&scratch.join("blobcache"), 64 * 1024 * 1024)
+		BlobCache::open(scratch.join("blobcache"), 64 * 1024 * 1024)
 			.expect("a blob cache dir"),
 	));
 	let mut rooms = rooms_at(&box_, &cookie, cache.clone());

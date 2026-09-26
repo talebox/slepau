@@ -316,12 +316,11 @@ impl Pocket {
 		// Registers: keep the newer, by each register's own counter. A
 		// pocket that kept the older would still be safe — the node's
 		// high-water refuses rewinds — it would just be wasting its one slot.
-		if let Some(doc) = &bundle.doc {
-			if doc_epoch(doc).unwrap_or(0)
+		if let Some(doc) = &bundle.doc
+			&& doc_epoch(doc).unwrap_or(0)
 				> self.state.doc.as_ref().and_then(doc_epoch).unwrap_or(0)
-			{
-				self.state.doc = Some(doc.clone());
-			}
+		{
+			self.state.doc = Some(doc.clone());
 		}
 		for head in &bundle.heads {
 			let Some(dataset) = head_dataset(head) else {
@@ -337,17 +336,16 @@ impl Pocket {
 				self.state.heads.insert(dataset.to_owned(), head.clone());
 			}
 		}
-		if let Some(watermark) = &bundle.watermark {
-			if watermark_secs(watermark).unwrap_or(0)
+		if let Some(watermark) = &bundle.watermark
+			&& watermark_secs(watermark).unwrap_or(0)
 				> self
 					.state
 					.watermark
 					.as_ref()
 					.and_then(watermark_secs)
 					.unwrap_or(0)
-			{
-				self.state.watermark = Some(watermark.clone());
-			}
+		{
+			self.state.watermark = Some(watermark.clone());
 		}
 		// Receipts first, so an envelope and its receipt arriving together
 		// cost no carry at all.

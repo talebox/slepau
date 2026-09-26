@@ -1616,10 +1616,10 @@ mod tests {
 	/// poll is the honest reader.
 	async fn wait_for_epoch(dir: &Directory, epoch: u64) -> SignedDoc {
 		for _ in 0..250 {
-			if let Ok(Some(signed)) = dir.get(&root().public(), None) {
-				if signed.epoch().unwrap_or(0) >= epoch {
-					return signed;
-				}
+			if let Ok(Some(signed)) = dir.get(&root().public(), None)
+				&& signed.epoch().unwrap_or(0) >= epoch
+			{
+				return signed;
 			}
 			tokio::time::sleep(Duration::from_millis(20)).await;
 		}

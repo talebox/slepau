@@ -63,18 +63,16 @@ fn dispatch(
 		if let Some(node_id) = res
 			.pop_front()
 			.and_then(|piece| Proquint::<NodeId>::from_quint(piece).ok())
-		{
-			if let Some(ui_data) = m
+			&& let Some(ui_data) = m
 				.value
 				.to_owned()
 				.and_then(|v| serde_json::from_str::<NodeUiData>(&v).ok())
-			{
-				db.wlock().set_ui_data(node_id.inner(), ui_data);
-				// The fact and its row are durable already; this wakes the
-				// debounced seal so the pool follows in seconds.
-				conf().notify_saved();
-				return Ok(None);
-			}
+		{
+			db.wlock().set_ui_data(node_id.inner(), ui_data);
+			// The fact and its row are durable already; this wakes the
+			// debounced seal so the pool follows in seconds.
+			conf().notify_saved();
+			return Ok(None);
 		}
 	} else if piece == Some("schedule") {
 		if let Some(schedule_raw) = m.value.clone() {
@@ -91,45 +89,44 @@ fn dispatch(
 			parsed = db.schedule.clone();
 		}
 		return Ok(Some((&json!({"raw": raw, "parsed": parsed})).into()));
-	} else if piece == Some("views") {
-		if let Some(piece) = res.pop_front() {
-			if piece == "nodes" {
-				if let Some(node_id) = res
-					.pop_front()
-					.and_then(|piece| Proquint::<NodeId>::from_quint(piece).ok())
-				{
-					if let Some(limb_id) = res.pop_front().and_then(|v| v.parse::<LimbId>().ok()) {
-						let mut query = LimbQuery {
-							node_id,
-							limb_id,
-							..Default::default()
-						};
-						if let Some(period) = res.pop_front().and_then(|v| v.parse().ok()) {
-							query.period = period;
-						}
-						if let Some(limit) = res.pop_front().and_then(|v| v.parse().ok()) {
-							query.limit = limit;
-						}
-						// Limb history
-						// views/nodes/<node_id>/<limb_id>/period?/limit?
-						return Ok(Some((&limb_history(query)).into()));
-					} else {
-						// Node Detail
-						// views/nodes/<node_id>
-						return Ok(Some(
-							(&views::node_previews_with_cache(&mut db.wlock(), Some(node_id))
-								.get(&node_id))
-								.into(),
-						));
-					}
-				} else {
-					// All nodes preview
-					// views/nodes
-					return Ok(Some(
-						(&views::node_previews_with_cache(&mut db.wlock(), None)).into(),
-					));
+	} else if piece == Some("views")
+		&& let Some(piece) = res.pop_front()
+		&& piece == "nodes"
+	{
+		if let Some(node_id) = res
+			.pop_front()
+			.and_then(|piece| Proquint::<NodeId>::from_quint(piece).ok())
+		{
+			if let Some(limb_id) = res.pop_front().and_then(|v| v.parse::<LimbId>().ok()) {
+				let mut query = LimbQuery {
+					node_id,
+					limb_id,
+					..Default::default()
+				};
+				if let Some(period) = res.pop_front().and_then(|v| v.parse().ok()) {
+					query.period = period;
 				}
+				if let Some(limit) = res.pop_front().and_then(|v| v.parse().ok()) {
+					query.limit = limit;
+				}
+				// Limb history
+				// views/nodes/<node_id>/<limb_id>/period?/limit?
+				return Ok(Some((&limb_history(query)).into()));
+			} else {
+				// Node Detail
+				// views/nodes/<node_id>
+				return Ok(Some(
+					(&views::node_previews_with_cache(&mut db.wlock(), Some(node_id))
+						.get(&node_id))
+						.into(),
+				));
 			}
+		} else {
+			// All nodes preview
+			// views/nodes
+			return Ok(Some(
+				(&views::node_previews_with_cache(&mut db.wlock(), None)).into(),
+			));
 		}
 	}
 

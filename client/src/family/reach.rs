@@ -85,10 +85,10 @@ impl ReachCache {
 		if !names(record, &key) {
 			return Err(CardError::NotInRecord { key });
 		}
-		if let Some(held) = self.cards.get(&key) {
-			if held.card.secs >= card.card.secs {
-				return Ok(false);
-			}
+		if let Some(held) = self.cards.get(&key)
+			&& held.card.secs >= card.card.secs
+		{
+			return Ok(false);
 		}
 		self.cards.insert(key, card);
 		self.persist()?;
@@ -131,12 +131,10 @@ pub fn roads(
 	let tried = |road: &String| failed.iter().any(|failed| failed == road);
 	let mut out: Vec<String> = view.at.iter().filter(|at| !tried(at)).cloned().collect();
 	let seeds_spent = view.at.iter().all(tried);
-	if seeds_spent {
-		if let Some(card) = cache.get(key) {
-			out.extend(card.card.at.iter().filter(|at| !tried(at)).cloned());
-			if !card.card.relay.is_empty() && !tried(&card.card.relay) {
-				out.push(card.card.relay.clone());
-			}
+	if seeds_spent && let Some(card) = cache.get(key) {
+		out.extend(card.card.at.iter().filter(|at| !tried(at)).cloned());
+		if !card.card.relay.is_empty() && !tried(&card.card.relay) {
+			out.push(card.card.relay.clone());
 		}
 	}
 	out

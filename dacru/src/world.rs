@@ -606,10 +606,10 @@ impl World {
 			if want == held {
 				continue;
 			}
-			if held.is_some() {
-				if let Some(gone) = self.dirs.get_mut(&BY_ID_INO).and_then(|l| l.pull(&name)) {
-					self.uncount(gone.ino);
-				}
+			if held.is_some()
+				&& let Some(gone) = self.dirs.get_mut(&BY_ID_INO).and_then(|l| l.pull(&name))
+			{
+				self.uncount(gone.ino);
 			}
 			if let Some(file_ino) = want {
 				self.dirs.entry(BY_ID_INO).or_default().put(Entry {
@@ -1642,10 +1642,10 @@ impl World {
 		match dir {
 			// The true delete — root is where it's visibly the last name
 			Dir::Root => {
-				if self.handles.get(&entry.ino).copied().unwrap_or(0) > 0 {
-					if let Some(n) = self.tree.get(&id) {
-						self.zombies.insert(entry.ino, n.clone());
-					}
+				if self.handles.get(&entry.ino).copied().unwrap_or(0) > 0
+					&& let Some(n) = self.tree.get(&id)
+				{
+					self.zombies.insert(entry.ino, n.clone());
 				}
 				self.tree.remove(&id);
 				self.dirty.remove(&id);
@@ -1961,10 +1961,10 @@ impl World {
 				GraceRow(dir, name.clone(), g.clone())
 			})
 			.collect();
-		if let Ok(json) = serde_json::to_string(&rows) {
-			if let Err(err) = atomic::write(path, json.as_bytes()) {
-				log::warn!("Couldn't write the leftover names down ({err}).");
-			}
+		if let Ok(json) = serde_json::to_string(&rows)
+			&& let Err(err) = atomic::write(path, json.as_bytes())
+		{
+			log::warn!("Couldn't write the leftover names down ({err}).");
 		}
 	}
 

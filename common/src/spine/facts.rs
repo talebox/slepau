@@ -850,7 +850,7 @@ mod tests {
 	thread_local! {
 		/// How many times [`CountingToy::op_id`] ran on this thread — the
 		/// log walk, made countable (Q3's cost witness).
-		static OP_IDS: std::cell::Cell<usize> = std::cell::Cell::new(0);
+		static OP_IDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 	}
 
 	/// [`Toy`] with `op_id` counted, so a cell can tell one walk of the log

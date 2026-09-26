@@ -946,7 +946,7 @@ mod tests {
 		let mount = t.path().join("tale");
 		fs::create_dir_all(&data).unwrap();
 		fs::create_dir_all(mount.join("hosts")).unwrap();
-		let house = House::new(&data, &[mount.clone()]);
+		let house = House::new(&data, std::slice::from_ref(&mount));
 
 		assert_eq!(house.wall(&mount).unwrap().which, Which::Mount);
 		assert_eq!(house.wall(&data).unwrap().which, Which::Data);
@@ -1199,7 +1199,7 @@ mod tests {
 		fs::create_dir_all(data.join("trash/Photos_1")).unwrap();
 		fs::create_dir_all(mount.join("hosts/anna/Photos")).unwrap();
 		fs::create_dir_all(home.join("Photos")).unwrap();
-		let house = House::new(&data, &[mount.clone()]);
+		let house = House::new(&data, std::slice::from_ref(&mount));
 
 		// At the wall, as before
 		assert_eq!(house.wall_or_within(&mount).unwrap().which, Which::Mount);
@@ -1243,7 +1243,7 @@ mod tests {
 		fs::create_dir_all(home.join("Photos")).unwrap();
 		fs::write(home.join("notes.txt"), b"a file, not a folder").unwrap();
 		std::os::unix::fs::symlink(home.join("Photos"), home.join("Pics")).unwrap();
-		let house = House::new(&data, &[mount.clone()]);
+		let house = House::new(&data, std::slice::from_ref(&mount));
 
 		// C2: two spellings, one answer — this is what kept one folder from
 		// growing two manifests

@@ -700,14 +700,14 @@ fn answer(theirs: &Bundle, now: u64) -> Bundle {
 		watermark: watermark_handout().and_then(|w| serde_json::to_value(w).ok()),
 		..Default::default()
 	};
-	if let Some(pocket) = pocket() {
-		if let Ok(mut pocket) = pocket.lock() {
-			pocket.sweep(now);
-			let spool = pocket.handout(now);
-			out.requests = spool.requests;
-			out.envelopes = spool.envelopes;
-			out.received = spool.received;
-		}
+	if let Some(pocket) = pocket()
+		&& let Ok(mut pocket) = pocket.lock()
+	{
+		pocket.sweep(now);
+		let spool = pocket.handout(now);
+		out.requests = spool.requests;
+		out.envelopes = spool.envelopes;
+		out.received = spool.received;
 	}
 	let Some(pool) = crate::init::pool() else {
 		return out;
@@ -727,10 +727,10 @@ fn answer(theirs: &Bundle, now: u64) -> Bundle {
 			Some(pen) => pool.latest_head_by(&dataset, &pen).ok().flatten(),
 			None => pool.latest_head(&dataset).ok().flatten(),
 		};
-		if let Some(head) = head {
-			if let Ok(value) = serde_json::to_value(&head) {
-				out.heads.push(value);
-			}
+		if let Some(head) = head
+			&& let Ok(value) = serde_json::to_value(&head)
+		{
+			out.heads.push(value);
 		}
 		if out.heads.len() >= client::pocket::HEADS_MAX {
 			break;

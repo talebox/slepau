@@ -91,22 +91,23 @@ pub fn plan(
 	}
 	// Checked here, not earlier: serving the original or an artifact that
 	// somehow already exists costs no decode. It's *building* that we refuse.
-	if let Some(probe) = &meta.probe {
-		if probe.kind == SourceKind::Raster && probe.pixels() > MAX_SOURCE_PIXELS {
-			return Plan::Invalid(
-				format!(
-					"Source too large to convert ({} MP).",
-					probe.pixels() / 1_000_000
-				)
-				.into(),
-			);
-		}
+	if let Some(probe) = &meta.probe
+		&& probe.kind == SourceKind::Raster
+		&& probe.pixels() > MAX_SOURCE_PIXELS
+	{
+		return Plan::Invalid(
+			format!(
+				"Source too large to convert ({} MP).",
+				probe.pixels() / 1_000_000
+			)
+			.into(),
+		);
 	}
 	build(meta, effective)
 }
 
 fn targets_image(v: &Version) -> bool {
-	v._type.as_deref().map_or(false, |t| t.starts_with("image"))
+	v._type.as_deref().is_some_and(|t| t.starts_with("image"))
 }
 
 /// Does this request ask for a document's *words*?
@@ -117,7 +118,7 @@ fn targets_image(v: &Version) -> bool {
 /// it — words have no pixels and no page to pick — so the two never fork
 /// each other's key space.
 pub fn targets_text(v: &Version) -> bool {
-	v._type.as_deref().map_or(false, extract::is_text)
+	v._type.as_deref().is_some_and(extract::is_text)
 }
 
 /// Seconds between storyboard tiles: ~`SPRITE_COLS`² of them, whatever the
@@ -440,7 +441,7 @@ fn clamp_transforms(v: &mut Version, probe: &Probe, video: bool) -> Result<(), D
 		}
 		// An end at (or past) the duration *is* "to the end"
 		let end = cut.end.filter(|e| *e < d);
-		if end.map_or(false, |e| e <= cut.start) {
+		if end.is_some_and(|e| e <= cut.start) {
 			return Err("Cut ends before it starts.".into());
 		}
 		let full = cut.start == 0 && end.is_none();
@@ -464,16 +465,16 @@ fn clamp_transforms(v: &mut Version, probe: &Probe, video: bool) -> Result<(), D
 		v.ss = (ms > 0).then_some(Ss::Ms(ms));
 	}
 
-	if let (Some(page), Some(pages)) = (v.page, probe.pages) {
-		if page >= pages {
-			return Err(
-				format!(
-					"Page {} is past the end of the document ({pages} pages).",
-					page + 1
-				)
-				.into(),
-			);
-		}
+	if let (Some(page), Some(pages)) = (v.page, probe.pages)
+		&& page >= pages
+	{
+		return Err(
+			format!(
+				"Page {} is past the end of the document ({pages} pages).",
+				page + 1
+			)
+			.into(),
+		);
 	}
 	Ok(())
 }
@@ -546,32 +547,32 @@ fn tighten(v: &mut Version, probe: &Probe) {
 			None => Some(max),
 		};
 	}
-	if let (Some(req), Some(src)) = (&v.c_v, &probe.c_v) {
-		if codec_family(req) == codec_family(src) {
-			v.c_v = None;
-		}
+	if let (Some(req), Some(src)) = (&v.c_v, &probe.c_v)
+		&& codec_family(req) == codec_family(src)
+	{
+		v.c_v = None;
 	}
-	if let (Some(req), Some(src)) = (&v.c_a, &probe.c_a) {
-		if codec_family(req) == codec_family(src) {
-			v.c_a = None;
-		}
+	if let (Some(req), Some(src)) = (&v.c_a, &probe.c_a)
+		&& codec_family(req) == codec_family(src)
+	{
+		v.c_a = None;
 	}
 	// Bitrate ceilings above the source are dropped: re-encoding at a higher
 	// bitrate can't add quality, only cost
-	if let (Some(req), Some(src)) = (&v.b_v, probe.b_v) {
-		if parse_bitrate(req).map_or(false, |r| src <= r) {
-			v.b_v = None;
-		}
+	if let (Some(req), Some(src)) = (&v.b_v, probe.b_v)
+		&& parse_bitrate(req).is_some_and(|r| src <= r)
+	{
+		v.b_v = None;
 	}
-	if let (Some(req), Some(src)) = (&v.b_a, probe.b_a) {
-		if parse_bitrate(req).map_or(false, |r| src <= r) {
-			v.b_a = None;
-		}
+	if let (Some(req), Some(src)) = (&v.b_a, probe.b_a)
+		&& parse_bitrate(req).is_some_and(|r| src <= r)
+	{
+		v.b_a = None;
 	}
-	if let (Some(req), Some(src)) = (v.fps, probe.fps) {
-		if src <= req as f32 + FPS_EPSILON {
-			v.fps = None;
-		}
+	if let (Some(req), Some(src)) = (v.fps, probe.fps)
+		&& src <= req as f32 + FPS_EPSILON
+	{
+		v.fps = None;
 	}
 	// No audio stream → every audio constraint is already satisfied, explicit
 	// silence included, so silent sources converge with `c_a=none` requests
@@ -652,7 +653,7 @@ fn build(meta: &FileMeta, mut v: Version) -> Plan {
 				&& v.fps.is_none()
 				&& !v.has_transform();
 			if only_container {
-				let ok = probe.map_or(false, |p| {
+				let ok = probe.is_some_and(|p| {
 					remux_ok(
 						&container,
 						p.c_v.as_deref(),
@@ -671,7 +672,7 @@ fn build(meta: &FileMeta, mut v: Version) -> Plan {
 				v.c_v = Some(default_v_codec(&container).into());
 			}
 			// No audio stream → no audio codec, so silent sources converge
-			if v.c_a.is_none() && probe.map_or(true, |p| p.has_audio) {
+			if v.c_a.is_none() && probe.is_none_or(|p| p.has_audio) {
 				// A copy-cut copies *both* streams: re-encoding the audio of a
 				// stream-copy trim would defeat the point of asking for one
 				v.c_a = Some(if copy {
@@ -806,13 +807,14 @@ fn find_satisfying(
 		// substitution impossible — which leaves the floor doing only the job it
 		// should, admitting *near-misses* (a legacy `1600_2` artifact answering
 		// the new `2000_2` default instead of a stampede rebuild).
-		if let (Some(b), Some((w, h))) = (bound, aprobe.dims()) {
-			if b > 0 && (w as u64 * h as u64) * 2 < b {
-				continue;
-			}
+		if let (Some(b), Some((w, h))) = (bound, aprobe.dims())
+			&& b > 0
+			&& (w as u64 * h as u64) * 2 < b
+		{
+			continue;
 		}
 		let pixels = aprobe.pixels();
-		if best.map_or(true, |(bp, _)| pixels > bp) {
+		if best.is_none_or(|(bp, _)| pixels > bp) {
 			best = Some((pixels, key));
 		}
 	}
@@ -844,10 +846,10 @@ fn artifact_satisfies(
 			return false;
 		}
 	}
-	if let Some(c) = &eff.c_v {
-		if aprobe.c_v.as_deref().map(codec_family) != Some(codec_family(c)) {
-			return false;
-		}
+	if let Some(c) = &eff.c_v
+		&& aprobe.c_v.as_deref().map(codec_family) != Some(codec_family(c))
+	{
+		return false;
 	}
 	if let Some(c) = &eff.c_a {
 		if c == "none" {
@@ -863,7 +865,7 @@ fn artifact_satisfies(
 		let Some(req) = parse_bitrate(b) else {
 			return false;
 		};
-		if aprobe.b_v.map_or(false, |ab| ab > req) {
+		if aprobe.b_v.is_some_and(|ab| ab > req) {
 			return false;
 		}
 	}
@@ -871,7 +873,7 @@ fn artifact_satisfies(
 		let Some(req) = parse_bitrate(b) else {
 			return false;
 		};
-		if aprobe.b_a.map_or(false, |ab| ab > req) {
+		if aprobe.b_a.is_some_and(|ab| ab > req) {
 			return false;
 		}
 	}
@@ -884,10 +886,10 @@ fn artifact_satisfies(
 	// admits exactly one step of slack (15 answers 24, but not 30).
 	let cap = eff.fps.map(|f| f as f32).or(src_probe.fps);
 	let art = aprobe.fps.or_else(|| akey.fps.map(|f| f as f32));
-	if let (Some(cap), Some(art)) = (cap, art) {
-		if art > cap + FPS_EPSILON || art * 2. <= cap {
-			return false;
-		}
+	if let (Some(cap), Some(art)) = (cap, art)
+		&& (art > cap + FPS_EPSILON || art * 2. <= cap)
+	{
+		return false;
 	}
 	true
 }
@@ -969,13 +971,13 @@ pub fn standin(
 		}
 		// Never *bigger* than asked: a stand-in that outweighs the answer on
 		// the wire defeats the point
-		if let (Some(max), Some((w, h))) = (&effective.max, aprobe.dims()) {
-			if !fits(w, h, max) {
-				continue;
-			}
+		if let (Some(max), Some((w, h))) = (&effective.max, aprobe.dims())
+			&& !fits(w, h, max)
+		{
+			continue;
 		}
 		let pixels = aprobe.pixels();
-		if best.map_or(true, |(bp, _)| pixels > bp) {
+		if best.is_none_or(|(bp, _)| pixels > bp) {
 			best = Some((pixels, key));
 		}
 	}
@@ -995,7 +997,7 @@ pub fn standin(
 		&& effective
 			.max
 			.as_ref()
-			.map_or(true, |m| max_pixels(m) >= STANDIN_STAGE_PIXELS))
+			.is_none_or(|m| max_pixels(m) >= STANDIN_STAGE_PIXELS))
 	.then_some(Standin::Original)
 }
 
@@ -1061,7 +1063,7 @@ pub fn tighten_max(max: Max, w: u32, h: u32) -> Option<Max> {
 pub fn fits(w: u32, h: u32, max: &Max) -> bool {
 	match max {
 		Max::Absolute(x, y) => {
-			x.map_or(true, |x| w as usize <= x) && y.map_or(true, |y| h as usize <= y)
+			x.is_none_or(|x| w as usize <= x) && y.is_none_or(|y| h as usize <= y)
 		},
 		Max::Area(a) => w as usize * h as usize <= *a,
 	}
@@ -1162,10 +1164,8 @@ pub fn encoder_for(family: &str) -> &str {
 
 /// Can the source streams live in the target container without re-encoding?
 fn remux_ok(container: &str, c_v: Option<&str>, c_a: Option<&str>) -> bool {
-	let v_ok =
-		|families: &[&str]| c_v.map_or(false, |c| families.contains(&codec_family(c)));
-	let a_ok =
-		|families: &[&str]| c_a.map_or(true, |c| families.contains(&codec_family(c)));
+	let v_ok = |families: &[&str]| c_v.is_some_and(|c| families.contains(&codec_family(c)));
+	let a_ok = |families: &[&str]| c_a.is_none_or(|c| families.contains(&codec_family(c)));
 	match container {
 		"video/mp4" => v_ok(&["h264", "hevc", "av1", "vp9"]) && a_ok(&["aac", "mp3", "opus"]),
 		"video/webm" => v_ok(&["vp8", "vp9", "av1"]) && a_ok(&["opus", "vorbis"]),
@@ -1210,9 +1210,9 @@ pub fn parse_bitrate(s: &str) -> Option<u64> {
 
 /// One canonical spelling per bitrate, so `2000k` and `2M` are the same key.
 pub fn format_bitrate(bits: u64) -> String {
-	if bits >= 1_000_000 && bits % 1_000_000 == 0 {
+	if bits >= 1_000_000 && bits.is_multiple_of(1_000_000) {
 		format!("{}M", bits / 1_000_000)
-	} else if bits >= 1_000 && bits % 1_000 == 0 {
+	} else if bits >= 1_000 && bits.is_multiple_of(1_000) {
 		format!("{}k", bits / 1_000)
 	} else {
 		bits.to_string()

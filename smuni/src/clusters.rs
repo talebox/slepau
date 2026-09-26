@@ -934,8 +934,8 @@ mod tests {
 				let c = corpus(seed * 977 + n as u64, n);
 				let members = c.members();
 				let lookup = |b3: &str| c.vectors.get(b3).cloned();
-				let fast = ladder(&members, &lookup, COSINE_THRESHOLD, hamming_rung);
-				let slow = ladder(&members, &lookup, COSINE_THRESHOLD, hamming_rung_quadratic);
+				let fast = ladder(&members, lookup, COSINE_THRESHOLD, hamming_rung);
+				let slow = ladder(&members, lookup, COSINE_THRESHOLD, hamming_rung_quadratic);
 				assert_eq!(fast, slow, "n={n} seed={seed}");
 				folded += fast.len();
 			}

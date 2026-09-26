@@ -297,19 +297,16 @@ impl DatasetPolicy {
 ///
 /// TOML: `"member"` | `"root"` | `"name"` | `["a", "b"]`. Several writers
 /// merge; one writer is one history, that box's own.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub enum Write {
 	/// Any box that holds the family key — root implies member, and a blind
 	/// box never writes.
+	#[default]
 	Member,
 	/// Only boxes that hold the root key.
 	Root,
 	/// Exactly these boxes.
 	Boxes(Vec<String>),
-}
-
-impl Default for Write {
-	fn default() -> Self { Self::Member }
 }
 
 impl Serialize for Write {
@@ -1370,10 +1367,10 @@ impl Fed {
 		if let Ok(mut slot) = self.current.write() {
 			*slot = Some(doc.clone());
 		}
-		if let Ok(apply) = self.apply.read() {
-			if let Some(apply) = apply.as_ref() {
-				apply(&doc);
-			}
+		if let Ok(apply) = self.apply.read()
+			&& let Some(apply) = apply.as_ref()
+		{
+			apply(&doc);
 		}
 		Ok(doc)
 	}
@@ -1398,15 +1395,16 @@ impl Fed {
 			));
 		}
 		let _hold = self.hold()?;
-		if let Some(in_force) = self.signed()?.map(|s| s.epoch()).transpose()? {
-			if doc.epoch != 0 && doc.epoch < in_force {
-				return Err(PoolError::Refused(format!(
-					"The record moved to epoch {in_force} while this change was being \
+		if let Some(in_force) = self.signed()?.map(|s| s.epoch()).transpose()?
+			&& doc.epoch != 0
+			&& doc.epoch < in_force
+		{
+			return Err(PoolError::Refused(format!(
+				"The record moved to epoch {in_force} while this change was being \
 					 made (it started from epoch {}). Start again from the record in \
 					 force.",
-					doc.epoch
-				)));
-			}
+				doc.epoch
+			)));
 		}
 		let mut doc = doc.clone();
 		doc.format = DOC_FORMAT;

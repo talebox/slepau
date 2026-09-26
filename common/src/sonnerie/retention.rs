@@ -524,7 +524,7 @@ fn mean_sensor(data: &[&Sensor]) -> Option<Sensor> {
 				.iter()
 				.map(|s| match s {
 					Sensor::Battery(v) => *v as f64,
-					_ => return f64::NAN,
+					_ => f64::NAN,
 				})
 				.sum();
 			(!sum.is_nan()).then(|| Sensor::Battery(mean(sum) as u8))
@@ -544,7 +544,7 @@ fn mean_sensor(data: &[&Sensor]) -> Option<Sensor> {
 				.iter()
 				.map(|s| match s {
 					Sensor::Current(v) => *v as f64,
-					_ => return f64::NAN,
+					_ => f64::NAN,
 				})
 				.sum();
 			(!sum.is_nan()).then(|| Sensor::Current(mean(sum) as u16))

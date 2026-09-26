@@ -85,7 +85,7 @@ async fn marks_gate_the_trim() {
 	let john = tally("john", "john's", 4);
 	sa.apply_facts(&[anna1.clone(), anna2.clone(), anna3.clone(), john.clone()])
 		.unwrap();
-	sb.apply_facts(&[anna1.clone()]).unwrap();
+	sb.apply_facts(std::slice::from_ref(&anna1)).unwrap();
 
 	// B seals what it holds; A takes the head and believes it.
 	let b_head = b.head_saying("notes", 1, Applied::default().with_marks(sb.marks()));

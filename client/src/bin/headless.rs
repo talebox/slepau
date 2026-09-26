@@ -237,10 +237,10 @@ fn parse_root(hex_root: &str) -> Option<[u8; 32]> {
 /// compiled default; an off value means ask nobody).
 fn record_sources() -> Vec<Box<dyn RecordSource>> {
 	let mut sources: Vec<Box<dyn RecordSource>> = Vec::new();
-	if let Ok(path) = env::var("TALEBOX_RECORD") {
-		if !path.trim().is_empty() {
-			sources.push(Box::new(File::new(path)));
-		}
+	if let Ok(path) = env::var("TALEBOX_RECORD")
+		&& !path.trim().is_empty()
+	{
+		sources.push(Box::new(File::new(path)));
 	}
 	let configured = env::var("TALEBOX_DIRECTORY").ok();
 	let bases = bases_from(configured.as_deref());
@@ -341,10 +341,10 @@ fn report(ev: Event, token_store: &FileToken, cache: &mut Cache, pending: &mut P
 			out(json!({"event": "status", "state": state, "reason": reason}));
 		},
 		Event::Message(m) => {
-			if let Some(value) = &m.value {
-				if !m.resource.is_empty() {
-					cache.set(&m.resource, value);
-				}
+			if let Some(value) = &m.value
+				&& !m.resource.is_empty()
+			{
+				cache.set(&m.resource, value);
 			}
 			out(json!({
 				"event": "message",

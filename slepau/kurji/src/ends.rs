@@ -1286,12 +1286,13 @@ pub(crate) fn percent_decode_utf8(s: &str) -> String {
 	let mut out = Vec::with_capacity(bytes.len());
 	let mut i = 0;
 	while i < bytes.len() {
-		if bytes[i] == b'%' && i + 2 < bytes.len() {
-			if let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
-				out.push((h << 4) | l);
-				i += 3;
-				continue;
-			}
+		if bytes[i] == b'%'
+			&& i + 2 < bytes.len()
+			&& let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
+		{
+			out.push((h << 4) | l);
+			i += 3;
+			continue;
 		}
 		out.push(bytes[i]);
 		i += 1;
@@ -1303,7 +1304,7 @@ pub(crate) fn percent_decode_utf8(s: &str) -> String {
 /// control chars, cap length. Keeps case, unicode and the extension — this is
 /// a display label, not an identifier, so it stays legible.
 pub(crate) fn sanitize_filename(name: &str) -> String {
-	let leaf = name.rsplit(|c| c == '/' || c == '\\').next().unwrap_or("");
+	let leaf = name.rsplit(['/', '\\']).next().unwrap_or("");
 	let cleaned: String = leaf
 		.trim()
 		.chars()
@@ -1754,12 +1755,11 @@ pub async fn media_post(
 	// A freshly recorded original is claimed before the ack: one blocking
 	// hop, amber on a shortfall, never a failed upload
 	// ([`blobs::claim_sealed`]).
-	if let (Some(address), Some(pool)) = (sealed, pool) {
-		if let Err(e) =
+	if let (Some(address), Some(pool)) = (sealed, pool)
+		&& let Err(e) =
 			tokio::task::spawn_blocking(move || blobs::claim_sealed(pool, address)).await
-		{
-			log::warn!("The claim hop went down: {e}");
-		}
+	{
+		log::warn!("The claim hop went down: {e}");
 	}
 
 	// The drop's own demand signal — see the join branch above: the record
@@ -3586,7 +3586,7 @@ mod tests {
 		crate::test_env::log_db();
 		install_profile_log();
 		let dir = crate::test_env::TmpDir::new_disk("derive_profile", "drop");
-		let photo = crate::test_env::profile_photo(&dir.path());
+		let photo = crate::test_env::profile_photo(dir.path());
 		let data = fs::read(&photo).unwrap();
 
 		// What `media_post` does, in order: the blob store, then the hash and

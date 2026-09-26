@@ -664,16 +664,16 @@ impl UserWitness {
 						self.newest_record = Some(order.clone());
 					}
 					self.absorb(order.clone(), op);
-					if let Some((carried, _)) = fields_of(op) {
-						if carried.revoked_at > running {
-							running = carried.revoked_at;
-							raised.push(RaiseEvent {
-								order: order.clone(),
-								value: carried.revoked_at,
-								sessions: carried.sessions.clone(),
-								devices: carried.devices.clone(),
-							});
-						}
+					if let Some((carried, _)) = fields_of(op)
+						&& carried.revoked_at > running
+					{
+						running = carried.revoked_at;
+						raised.push(RaiseEvent {
+							order: order.clone(),
+							value: carried.revoked_at,
+							sessions: carried.sessions.clone(),
+							devices: carried.devices.clone(),
+						});
 					}
 				},
 			}
@@ -914,10 +914,10 @@ fn fold_roster(
 		if closed.contains(id) {
 			continue;
 		}
-		if let Some((_, winner)) = winner(&held.claims) {
-			if let Some(join) = &winner.join {
-				data.joins.push((**join).clone());
-			}
+		if let Some((_, winner)) = winner(&held.claims)
+			&& let Some(join) = &winner.join
+		{
+			data.joins.push((**join).clone());
 		}
 	}
 
@@ -1187,10 +1187,10 @@ impl DBAuth {
 			},
 			Op::JoinDel { id } => {
 				self.joins.remove(id);
-				if let Some(invite) = self.invites.get_mut(id) {
-					if let Some(claim) = &mut invite.claim {
-						claim.declined = true;
-					}
+				if let Some(invite) = self.invites.get_mut(id)
+					&& let Some(claim) = &mut invite.claim
+				{
+					claim.declined = true;
 				}
 			},
 		}
@@ -2693,7 +2693,7 @@ mod tests {
 	/// counters and equal watermarks really happen.
 	fn fuzz_user(name: &str, r: u64) -> User {
 		let mut user = User::new(name, "fuzz pass").unwrap();
-		user.active = r % 3 != 0;
+		user.active = !r.is_multiple_of(3);
 		user.role = match (r >> 4) % 3 {
 			0 => Role::Member,
 			1 => Role::Admin,
@@ -2701,7 +2701,7 @@ mod tests {
 		};
 		user.claims.insert("birthday".into(), json!(r % 97));
 		user.revoked_at = (r >> 6) % 4 * 100;
-		if r % 2 == 0 {
+		if r.is_multiple_of(2) {
 			user.sessions.push(Session {
 				at: r % 900,
 				exp: r % 900 + 10,
@@ -2709,7 +2709,7 @@ mod tests {
 				device: "Fuzz".into(),
 			});
 		}
-		if r % 5 == 0 {
+		if r.is_multiple_of(5) {
 			user.devices.push(Device {
 				key: "ab".repeat(32),
 				at: r % 500,
@@ -2724,7 +2724,7 @@ mod tests {
 		Invite {
 			id: InviteId::from(id),
 			secret: "$argon2id$fuzz".into(),
-			kind: if r % 3 == 0 {
+			kind: if r.is_multiple_of(3) {
 				InviteKind::Node
 			} else {
 				InviteKind::Enroll
@@ -2810,7 +2810,7 @@ mod tests {
 						at: r % 100,
 						declined: false,
 					});
-					if (r >> 40) % 2 == 0 {
+					if (r >> 40).is_multiple_of(2) {
 						Op::InviteClaim {
 							invite: Box::new(invite),
 							user: Some(Box::new(fuzz_user(subject, r))),

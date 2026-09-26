@@ -1157,12 +1157,10 @@ pub async fn blob_slice(
 	if fresh
 		&& let Some(address) = sealed
 		&& let Some(pool) = pool
-	{
-		if let Err(e) =
+		&& let Err(e) =
 			tokio::task::spawn_blocking(move || store::claim_sealed(pool, address)).await
-		{
-			log::warn!("The claim hop went down: {e}");
-		}
+	{
+		log::warn!("The claim hop went down: {e}");
 	}
 	db.rlock()
 		.try_persist_barrier()
@@ -1230,7 +1228,7 @@ fn components(path: &str) -> Result<Vec<&str>, (StatusCode, String)> {
 		.split('/')
 		.filter(|c| !c.is_empty() && *c != ".")
 		.collect();
-	if comps.iter().any(|c| *c == "..") {
+	if comps.contains(&"..") {
 		return Err((
 			StatusCode::BAD_REQUEST,
 			format!("'{path}' isn't a path I can journal — no '..' in it."),

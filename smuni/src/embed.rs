@@ -101,7 +101,9 @@ pub fn token_ids(text: &str) -> Vec<u32> {
 fn row(id: u32) -> impl Iterator<Item = f32> {
 	let start = id as usize * DIMS * 2;
 	WEIGHTS[start..start + DIMS * 2]
-		.chunks_exact(2)
+		.as_chunks::<2>()
+		.0
+		.iter()
 		.map(|b| f16_to_f32(u16::from_le_bytes([b[0], b[1]])))
 }
 

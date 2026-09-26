@@ -815,10 +815,7 @@ async fn the_flip_door_refuses_what_it_cannot_fence() {
 	let plan = body_json(res).await;
 	assert_eq!(plan["epoch"], json!(epoch + 1));
 	assert_eq!(plan["dead"], json!(true));
-	assert_eq!(
-		ceremony.doc().unwrap().owner_of(&dataset),
-		Some(me.as_str())
-	);
+	assert_eq!(ceremony.doc().unwrap().owner_of(dataset), Some(me.as_str()));
 }
 
 // ── the invite blob, which crosses a language boundary ────────────────

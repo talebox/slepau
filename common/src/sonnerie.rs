@@ -128,43 +128,6 @@ pub fn record_json(r: Record) -> Option<serde_json::Value> {
 	Some(json!(v))
 }
 
-#[cfg(test)]
-mod tests {
-	use sonnerie::{CreateTx, DatabaseReader, record};
-
-	use super::*;
-	use crate::test_env::TmpDir;
-
-	/// A column this reader doesn't know was a `panic!` in a request
-	/// handler — and the fork can write one (`B`, bytes) that nothing here
-	/// reads. It is a logged skip: that record is `None`, and its
-	/// neighbours under the same key still come through.
-	#[test]
-	fn a_foreign_column_is_skipped_not_a_panic() {
-		let dir = TmpDir::new("sonnerie-test", "foreign_column");
-		std::fs::write(dir.join("main"), "").unwrap();
-		let at = |secs: i64| {
-			chrono::DateTime::from_timestamp(secs, 0)
-				.unwrap()
-				.naive_utc()
-		};
-		let mut t = CreateTx::new(&dir).unwrap();
-		t.add_record("x_log", at(1000), record(vec![1_u8, 2, 3]))
-			.unwrap();
-		t.add_record("x_log", at(1001), record(7_u32).add("seven"))
-			.unwrap();
-		t.commit().unwrap();
-
-		let rows = DatabaseReader::new(&dir)
-			.unwrap()
-			.get("x_log")
-			.into_iter()
-			.filter_map(record_json)
-			.collect::<Vec<_>>();
-		assert_eq!(rows, vec![json!([1_001_000_000_000_u64, 7, "seven"])]);
-	}
-}
-
 /// The log's upkeep, every 2 hours: this service's retention sweep
 /// ([`retention::Sweep`], docs/persistence.md "Retention"), then a major
 /// compaction — which is also what applies the sweep's delete markers to
@@ -212,5 +175,42 @@ pub async fn maintenance_service(
 			error!("The log's upkeep died: {err}");
 		}
 		info!("Next compaction in {}h", wait.as_secs() / SECS_IN_HOUR);
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use sonnerie::{CreateTx, DatabaseReader, record};
+
+	use super::*;
+	use crate::test_env::TmpDir;
+
+	/// A column this reader doesn't know was a `panic!` in a request
+	/// handler — and the fork can write one (`B`, bytes) that nothing here
+	/// reads. It is a logged skip: that record is `None`, and its
+	/// neighbours under the same key still come through.
+	#[test]
+	fn a_foreign_column_is_skipped_not_a_panic() {
+		let dir = TmpDir::new("sonnerie-test", "foreign_column");
+		std::fs::write(dir.join("main"), "").unwrap();
+		let at = |secs: i64| {
+			chrono::DateTime::from_timestamp(secs, 0)
+				.unwrap()
+				.naive_utc()
+		};
+		let mut t = CreateTx::new(&dir).unwrap();
+		t.add_record("x_log", at(1000), record(vec![1_u8, 2, 3]))
+			.unwrap();
+		t.add_record("x_log", at(1001), record(7_u32).add("seven"))
+			.unwrap();
+		t.commit().unwrap();
+
+		let rows = DatabaseReader::new(&dir)
+			.unwrap()
+			.get("x_log")
+			.into_iter()
+			.filter_map(record_json)
+			.collect::<Vec<_>>();
+		assert_eq!(rows, vec![json!([1_001_000_000_000_u64, 7, "seven"])]);
 	}
 }

@@ -607,14 +607,14 @@ impl SignedRelease {
 	/// build is too old to understand says exactly that instead of "missing
 	/// field `channel` at line 1 column 37".
 	pub fn from_json(bytes: &[u8]) -> PoolResult<Self> {
-		if let Ok(peek) = serde_json::from_slice::<FormatPeek>(bytes) {
-			if peek.release.format > RELEASE_FORMAT {
-				return Err(PoolError::FromTheFuture {
-					what: "release",
-					found: peek.release.format,
-					understood: RELEASE_FORMAT,
-				});
-			}
+		if let Ok(peek) = serde_json::from_slice::<FormatPeek>(bytes)
+			&& peek.release.format > RELEASE_FORMAT
+		{
+			return Err(PoolError::FromTheFuture {
+				what: "release",
+				found: peek.release.format,
+				understood: RELEASE_FORMAT,
+			});
 		}
 		serde_json::from_slice(bytes)
 			.map_err(|e| PoolError::Format(format!("release document: {e}")))
@@ -1005,17 +1005,16 @@ impl<'a> Channel<'a> {
 		// Junk in the walk is tolerated here on purpose: a spammed channel
 		// must still be publishable, or the spam wins.
 		let (current, _) = self.read_down(|_| true)?;
-		if let Some(cur) = &current {
-			if !opts.rollback
-				&& version_cmp(&opts.version, &cur.release.version) != Ordering::Greater
-			{
-				return Err(PoolError::Refused(format!(
-					"'{}' already ships {}, and {} is not newer. Publish it with \
+		if let Some(cur) = &current
+			&& !opts.rollback
+			&& version_cmp(&opts.version, &cur.release.version) != Ordering::Greater
+		{
+			return Err(PoolError::Refused(format!(
+				"'{}' already ships {}, and {} is not newer. Publish it with \
 					 --rollback if a rollback is what you mean; otherwise --version is a \
 					 typo.",
-					self.name, cur.release.version, opts.version
-				)));
-			}
+				self.name, cur.release.version, opts.version
+			)));
 		}
 		// The sequence this publish lands at, walked and refused up front:
 		// sealing is the expensive half of a publish, and a full channel
@@ -1719,15 +1718,15 @@ impl Updater {
 		let healed = self.heal_locked()?;
 		let now = now_secs();
 		let mut boots = self.read_boots()?;
-		if let Some(healed) = healed {
-			if boots.version != version {
-				warn!(
-					"{version} is running, but {} is what's in front now ({healed}). Restart \
+		if let Some(healed) = healed
+			&& boots.version != version
+		{
+			warn!(
+				"{version} is running, but {} is what's in front now ({healed}). Restart \
 					 to run it.",
-					boots.version
-				);
-				return Ok(boots);
-			}
+				boots.version
+			);
+			return Ok(boots);
 		}
 		// A binary nobody told us about is a clean slate, not somebody
 		// else's failures

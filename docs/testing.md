@@ -112,6 +112,14 @@ let broadcast = rx.try_recv().unwrap();                           // assert fan-
 
 `test unit <pkg>` and `agent test [<pkg> [<filter>]]` run `cargo nextest`, not `cargo test` (install once: `curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C ~/.cargo/bin`).
 
+- **A spawned sibling binary comes from this run.** `env!("CARGO_BIN_EXE_*")`
+  exists only for the same package's bins; a test driving another crate's
+  binary (`talebox`'s blind suites spawn `dacru`) resolves it from the run's
+  own `<target>/<profile>/` and builds it on demand — one shared helper,
+  `slepau/talebox/tests/it/dacru.rs`. An ancestor walk would find the parent
+  checkout's stale binary instead, and a `CARGO_TARGET_DIR` run would look
+  green off it.
+
 - **No shared process state.** No `Once`/`lazy_static`/fixed `.tmp/` shared
   across tests. Per-*test* scratch is `common::test_env::TmpDir`;
   per-*process* scratch is `common::test_env::process_dir(tag)`, keyed by pid +

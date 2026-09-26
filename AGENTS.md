@@ -460,7 +460,11 @@ Hard rules:
   (tens of GB in two days). The batch lanes opt out with `no_incremental`
   (`env.nu`, sets `CARGO_INCREMENTAL=0`); the dev loop keeps it. When it
   balloons, `cargo clean` is the only prune — this nightly has no `--gc` or
-  age flag.
+  age flag. A **binary** lands at `<target>/<profile>/<name>` (the profile
+  dir is the ancestor above `current_exe()`'s `build` component), so a test
+  that spawns a sibling crate's binary must resolve it from the run's own
+  target dir — an ancestor walk finds another checkout's stale one
+  (`slepau/talebox/tests/it/dacru.rs` is the helper).
 - Benchmarks: the dev box is a power-capped battery laptop whose build times
   swing ×1.2–1.4 run to run, so a saving below ~30 % is unresolvable in one
   run; the measurement rules (interleaved A/B, matched units, a control

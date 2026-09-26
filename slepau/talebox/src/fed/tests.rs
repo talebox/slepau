@@ -2175,7 +2175,7 @@ fn what_a_stage_may_sign_for_is_what_the_doc_leaves_it() {
 		"a dataset this box merely holds a replica of is not a pen it may sign"
 	);
 	assert!(
-		held.contains("chunk") && held.contains("media") && held.contains("auth"),
+		held.contains("chunk") && held.contains("kurji") && held.contains("auth"),
 		"the default config's own names have no owner at all, so everybody may \
 		 write them and everybody may seal them — table entry or not, and with \
 		 no head sealed yet: {held:?}"

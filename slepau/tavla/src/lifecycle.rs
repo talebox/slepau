@@ -601,12 +601,15 @@ async fn thinking_a_client_sends_never_reaches_the_model() {
 
 	// …and nothing of it is on disk either: the transcript keeps the box's
 	// thinking, and the box never thought this. (The state to wait for is the
-	// one asserted: the three replay frames saved, nothing pending.)
+	// settled one: the replay's three frames, then the box's own "didn't
+	// answer" note for the model that said nothing — silence must not look
+	// like a turn that never happened — and `pending: null`, which now comes
+	// with the save landed and only then.)
 	let v = view_when(&app, &id, |v| {
-		v["pending"].is_null() && v["messages"].as_array().is_some_and(|m| m.len() == 3)
+		v["pending"].is_null() && v["messages"].as_array().is_some_and(|m| m.len() == 4)
 	})
 	.await;
-	assert_eq!(v["messages"].as_array().unwrap().len(), 3);
+	assert_eq!(v["messages"].as_array().unwrap().len(), 4, "{v}");
 	let tree = conversation::load_conversation(USER, &id).unwrap();
 	assert!(
 		tree

@@ -19,6 +19,7 @@
 mod auth;
 mod chunk;
 mod discovery;
+mod kurji;
 mod marks;
 mod receiver;
 

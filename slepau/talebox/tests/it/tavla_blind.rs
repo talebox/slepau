@@ -1554,7 +1554,8 @@ fn a_pre_family_json_conversation_is_not_read() {
 #[test]
 fn a_pre_family_markdown_conversation_is_not_read() {
 	let spawn = Spawn::new("tavla_blind", "pre_family_md");
-	let metrics = "created: 1705340000\nupdated: 1705340005\nturns: 1\nbranches: 1\nseq: 1\n";
+	let metrics =
+		"created: 1705340000\nupdated: 1705340005\nturns: 1\nbranches: 1\nseq: 1\n";
 	let mut planted: Vec<(String, String)> = Vec::new();
 	// The two pre-family spellings of a person's line: no node key at all,
 	// and a key with no speaker.

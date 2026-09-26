@@ -661,6 +661,9 @@ fn test_get_or_create_conversation_matching() {
 
 	let mut tree = get_or_create_conversation("tester", ip, init_msg, None);
 	let id = tree.id.clone();
+	// A dead run may have left this behind, and a save refuses a file it
+	// cannot parse (`save_conversation`).
+	let _ = std::fs::remove_file(user_file("tester", &id));
 
 	// Add only user message (no system - that's handled separately)
 	let m_user = make_msg(Role::User, Some(init_msg));

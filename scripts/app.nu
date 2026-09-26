@@ -256,7 +256,9 @@ export def "app build" [] {
 	cd app/src-tauri
 	# NO_STRIP: linuxdeploy ships its own (old) `strip`, which chokes on the
 	# `.relr.dyn` sections modern toolchains emit ("unknown type [0x13]") and
-	# fails the whole AppImage. We keep debug info in release on purpose anyway.
+	# fails the whole AppImage. The app's profile keeps its symbol table on
+	# purpose (`debug = 0`, `strip = "debuginfo"` — app/Cargo.toml), and
+	# linuxdeploy's strip would take it.
 	with-env {NO_STRIP: "true"} { cargo tauri build }
 	print "App bundled under app/target/release/bundle/."
 }

@@ -242,8 +242,16 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   (`one_binary::a_notes_image_survives…`,
   `tavla_blind::an_upstream_that_never_streams…`,
   `tavla_blind::the_transcript_view_is_seq…`), each passing alone and
-  recorded green in `docs/matrix.md`. 2026-09-11's "full workspace tests
-  are green" was false.
+  recorded green in `docs/matrix.md`. The 2026-09-25 runs on `0be192d3`
+  add two more, both green alone and red only beside the suite:
+  `lanli::the_attic_reads_organized_without_a_byte_fetched` (its own 120 s
+  settle, outlasted by the suite's load — #269's measurement;
+  `slepau/talebox/tests/it/lanli.rs`) and `samn`'s
+  `socket::tests::views_nodes_single` (a seed/read race through the
+  test-log DB — the preview's dropoff keeps the lone record with certainty
+  only while the read lands in the seed's own second — #289's and #287's
+  runs; `slepau/samn/src/socket.rs`).
+  2026-09-11's "full workspace tests are green" was false.
 - **Unbuilt, in the order the plans name:** `Fold::fold_over` — every
   schema but auth's and kurji's, so their op-logs still trim nothing
   behind a checkpoint (`common/src/spine/seal.rs:407-420`) — and a

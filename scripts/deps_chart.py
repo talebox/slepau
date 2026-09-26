@@ -18,8 +18,9 @@ counts what the graph *costs* — panel 1, seconds, which is the only budget
 a cold build has — and what it *earns*: panel 3, call sites, the evidence a
 crate is still pulling its weight. Panel 2 sits between them because a
 dependency has a second price, the bytes it leaves in the binary the owner
-runs; in a debug build that price is mostly debug info, which is the one
-number nobody wants to hear and the reason it is drawn instead of footnoted.
+runs; when the build carries debug info, that price is mostly debug info,
+which is the one number nobody wants to hear and the reason it is drawn
+instead of footnoted.
 
 Panel 1 — build cost (cargo unit seconds, by crate)
 ---------------------------------------------------
@@ -50,9 +51,11 @@ The other price. Primary source `size.tsv` — the size audit's rows are
 no `.debug_*`, because a symbol sum cannot see a section. So the panel draws
 one binary's crates — the node the owner runs, `target/debug/talebox`,
 unless `--bin` names another — and, under them, that same binary whole in
-each shape the audit measured (`as built`, `strip=debuginfo`,
-`strip=symbols`): 356 MB → 198 MB → 119 MB is the shipped-shape story a
-per-crate stack can never tell. A simpler table of crate × scope
+each shape the audit measured (`as built` with its own debug info,
+`strip=debuginfo`, `strip=symbols`): 356 MB → 198 MB → 119 MB is the
+shipped-shape story a per-crate stack can never tell. (The dev profile has
+since gone `debug = 0` + `strip = "debuginfo"`, 2026-09-25: a fresh
+`as built` carries no DWARF.) A simpler table of crate × scope
 (`debug`/`release`) still works: the two scopes become the panel's two
 series, the second hatched.
 
@@ -63,9 +66,10 @@ folding the C library prefixes (`aws_lc_*`, `ring_core_*`, `LZ4_*`,
 `ZSTD_*`, `WebP*`/`VP8*`) onto named rows (the nm result is cached under
 `.tmp/deps_chart/nmat-<binary>.json`, keyed on path + size + mtime, and the
 caption says when the cache was used). Either way the panel says what it
-cannot see: the bars are code and data symbols only, so the binary's
-~158 MB of `.debug_*` is drawn as its own strip rather than silently
-dropped — a chart that drew only the bars would be a lie of omission.
+cannot see: the bars are code and data symbols only, so `.debug_*` is
+drawn as its own strip rather than silently dropped — ~158 MB of it in the
+audit's as-built shape, next to none under the current dev profile. A
+chart that drew only the bars would be a lie of omission.
 There is no `target/release` for the focus binary, so the caption names
 that gap and reports the scratch-dir release shapes the audit did measure.
 

@@ -81,7 +81,12 @@ lazy_static = "1.4.0"
 proquint = { git = "https://github.com/rubend056/proquint-rs", branch="master"}
 rand = "0.10"
 diff = "0.1.13"
-sonnerie = { git = "https://github.com/rubend056/sonnerie.git", branch = "master"}
+# The library half only. Our fork's default features are its `bin` and
+# `sonnerie-serve` halves (hyper 0.14, http 0.2, shardio, …) plus `by-key`
+# (lending-cell) — none of them called anywhere in this tree — and cargo
+# unifies features per package, so samn-common's own line turns them off
+# too (its `std` feature only needs `FromRecord`/`ToRecord`).
+sonnerie = { git = "https://github.com/rubend056/sonnerie.git", branch = "master", default-features = false}
 nb = "1.1.0"
 time = {version = "0.3.36", features = ["local-offset", "macros", "formatting"]}
 regex = "1"

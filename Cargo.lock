@@ -478,15 +478,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bincode"
-version = "1.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b1f45e9417d87227c7a56d22e471c6206462cba514c7590c09aff4cf6d1ddcad"
-dependencies = [
- "serde",
-]
-
-[[package]]
 name = "bit-set"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3212,12 +3203,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe"
 
 [[package]]
-name = "lending-cell"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "17249c3f084e11f59e01f1846eda93a3f4bfb95492a38d190c28842265bbe88d"
-
-[[package]]
 name = "libc"
 version = "0.2.189"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3246,15 +3231,6 @@ checksum = "54cd30df7c7165ce74a456e4ca9732c603e8dc5e60784558c1c6dc047f876733"
 dependencies = [
  "cc",
  "glob",
-]
-
-[[package]]
-name = "lines_from_request"
-version = "0.3.1"
-source = "git+https://github.com/rubend056/sonnerie.git?branch=master#cf829e0230f844fc93c1bfe0c670e9d2b724472d"
-dependencies = [
- "futures",
- "hyper 0.14.32",
 ]
 
 [[package]]
@@ -3453,12 +3429,6 @@ dependencies = [
  "mime",
  "unicase",
 ]
-
-[[package]]
-name = "min-max-heap"
-version = "1.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2687e6cf9c00f48e9284cf9fd15f2ef341d03cc7743abf9df4c5f07fdee50b18"
 
 [[package]]
 name = "minimal-lexical"
@@ -5331,22 +5301,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "shardio"
-version = "0.8.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "669590a22936d55698744e4096bc46fc8f935f492fe86b2f09cbdbb6d937b65a"
-dependencies = [
- "anyhow",
- "bincode",
- "byteorder",
- "crossbeam-channel",
- "log",
- "lz4",
- "min-max-heap",
- "serde",
-]
-
-[[package]]
 name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5484,33 +5438,23 @@ dependencies = [
  "byteorder",
  "choice-string",
  "chrono",
- "clap",
  "compact_str",
  "crossbeam",
  "either",
  "escape_string",
  "fs2",
- "futures",
- "hyper 0.14.32",
- "lending-cell",
  "libc",
- "lines_from_request",
  "lz4",
  "memchr",
  "memmap",
  "rayon",
  "regex",
- "serde",
- "serde_derive",
- "shardio",
  "smallvec",
  "static_init",
  "tempfile",
  "tempfile-fast",
  "thiserror 1.0.69",
- "tokio",
  "unsigned-varint",
- "url",
 ]
 
 [[package]]

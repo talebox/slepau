@@ -664,6 +664,28 @@ pub fn judgment_of(model: &str, out: &JudgeOut, tokens: u64, when: u64) -> Judgm
 	}
 }
 
+/// The shelf a cached row names, in whichever vocabulary it was written:
+/// `shelf` since v3, `verdict` before it. A card-era row carries no
+/// `shelf` key at all, and its word still means what
+/// `docs/lanli.md`'s seam-2 mapping says — `leave` is out of the way,
+/// `tuck` is tucked, everything else is the default keep. Those rows are
+/// still standing ([`PREVIOUS_VERSIONS`], `Judged`'s own key), so the old
+/// word is read here rather than quietly answered as `keep`.
+fn shelf_of(v: &Value) -> Option<Shelf> {
+	if let Some(shelf) = v
+		.get("shelf")
+		.and_then(Value::as_str)
+		.and_then(Shelf::parse)
+	{
+		return Some(shelf);
+	}
+	match v.get("verdict").and_then(Value::as_str) {
+		Some("leave") => Some(Shelf::System),
+		Some("tuck") => Some(Shelf::Tuck),
+		_ => None,
+	}
+}
+
 /// The placard `describe_group` wrote, read back off a cached row
 /// ([`smuni::judgment::Judgment`]). It describes; it never wants — every
 /// field here is something a person may read, none is an instruction.
@@ -692,14 +714,9 @@ impl Placard for Judgment {
 			.map(String::from)
 	}
 
-	/// `None` for a judgment with no such field (a look or a refusal).
-	fn shelf(&self) -> Option<Shelf> {
-		self
-			.output
-			.get("shelf")
-			.and_then(Value::as_str)
-			.and_then(Shelf::parse)
-	}
+	/// `None` for a judgment with no such field (a look, a refusal, a
+	/// card-era row that said neither) — [`shelf_of`] owns the reading.
+	fn shelf(&self) -> Option<Shelf> { shelf_of(&self.output) }
 
 	/// The tree fragment the placard named.
 	fn topic(&self) -> Option<&str> {
@@ -723,11 +740,21 @@ impl Placard for Judgment {
 	}
 
 	fn parts(&self) -> Vec<Part> {
-		self
-			.output
-			.get("parts")
-			.and_then(|p| serde_json::from_value(p.clone()).ok())
-			.unwrap_or_default()
+		let Some(Value::Array(raw)) = self.output.get("parts") else {
+			return Vec::new();
+		};
+		raw
+			.iter()
+			.filter_map(|p| {
+				let mut part: Part = serde_json::from_value(p.clone()).ok()?;
+				// A card-era part has no `shelf`; its own `verdict` is the
+				// word it wrote instead ([`shelf_of`]).
+				if let Some(shelf) = shelf_of(p) {
+					part.shelf = shelf;
+				}
+				Some(part)
+			})
+			.collect()
 	}
 }
 
@@ -1087,11 +1114,12 @@ mod tests {
 		);
 	}
 
+	/// The parent line names the shelf a v3-era (or v4) row carries; the
+	/// card-era half of the same seam — a row whose word was `verdict` —
+	/// is [`a_card_era_verdict_is_read_as_the_shelf_it_meant`].
 	#[test]
-	fn a_v2_answer_is_read_the_same_way_a_v3_one_is() {
-		// The prompt line still names the parent's shelf, whether the
-		// judgment behind it was described under v2 or v3 — the JSON key
-		// ("shelf") hasn't moved, only the vocabulary above it has.
+	fn the_parents_shelf_reaches_the_childs_prompt() {
+		// The prompt line names the parent's shelf, read off the cached row.
 		let old = judgment_of(
 			"big",
 			&JudgeOut {
@@ -1122,6 +1150,76 @@ mod tests {
 			input.contains("parent: system — a project checkout"),
 			"{input}"
 		);
+	}
+
+	/// **The other half of the same seam.** A row written before the key
+	/// was renamed carries `verdict` and no `shelf`, and a box upgrading
+	/// still reads it: `leave` is `system`, `tuck` is `tuck`, everything
+	/// else is the default keep — for the pile and for a split's parts.
+	#[test]
+	fn a_card_era_verdict_is_read_as_the_shelf_it_meant() {
+		let tuck: Judgment = serde_json::from_value(json!({
+			"model": "big",
+			"output": {"what": "screenshots", "verdict": "tuck", "confidence": 0.8, "reason": "kept"},
+			"tokens": 1,
+			"when": 1,
+		}))
+		.unwrap();
+		assert_eq!(
+			tuck.shelf(),
+			Some(Shelf::Tuck),
+			"a tucked pile stays tucked"
+		);
+		let leave: Judgment = serde_json::from_value(json!({
+			"model": "big",
+			"output": {"what": "a project checkout", "verdict": "leave", "confidence": 0.9, "reason": ""},
+			"tokens": 1,
+			"when": 1,
+		}))
+		.unwrap();
+		assert_eq!(leave.shelf(), Some(Shelf::System));
+		let filed: Judgment = serde_json::from_value(json!({
+			"model": "big",
+			"output": {"what": "holiday photos", "verdict": "file", "confidence": 0.7, "reason": ""},
+			"tokens": 1,
+			"when": 1,
+		}))
+		.unwrap();
+		assert_eq!(filed.shelf(), None, "the default keep is not a claim");
+		// The parent line every child's prompt carries, and the parts a
+		// split's shelf rides on.
+		let db = DB::default();
+		let g = Group {
+			id: "hosts/a/shots".into(),
+			kind: crate::groups::Provenance::Dir {
+				path: "hosts/a/shots".into(),
+			},
+			owners: Default::default(),
+			members: vec![],
+			parent: None,
+			children: vec![],
+			total_files: 0,
+			depth: 2,
+			created: 0,
+		};
+		assert!(
+			canonical_input(&db, &g, Some(&tuck)).contains("parent: tuck — screenshots"),
+			"the child is briefed with the word the parent was given"
+		);
+		let split: Judgment = serde_json::from_value(json!({
+			"model": "big",
+			"output": {"what": "two things", "verdict": "split", "confidence": 0.6, "reason": "",
+				"parts": [
+					{"names": ["a.jpg"], "what": "scans", "verdict": "tuck"},
+					{"names": ["b.txt"], "what": "notes", "verdict": "file", "label": "notes"}
+				]},
+			"tokens": 1,
+			"when": 1,
+		}))
+		.unwrap();
+		let parts = split.parts();
+		assert_eq!(parts[0].shelf, Shelf::Tuck);
+		assert_eq!(parts[1].shelf, Shelf::Keep);
 	}
 
 	/// A reply is bytes off a socket, and every array it carries is a

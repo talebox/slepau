@@ -52,11 +52,18 @@ use crate::{db::DB, groups, judge};
 pub const DEFAULT_SETTLE_SECS: u64 = groups::SINGLE_GAP_SECS;
 
 /// `SETTLE_SECS` as configured — the constant unless the household said
-/// otherwise (`LANLI_SETTLE_SECS`).
+/// otherwise (`LANLI_SETTLE_SECS`) — and **never below the configured
+/// chain gap** ([`groups::gaps`]'s `SINGLE_GAP_SECS`). The constant sits
+/// at or above the gap on purpose ([`DEFAULT_SETTLE_SECS`]'s own doc):
+/// once a chain has been quiet that long the gap has closed it, so a
+/// settled row can never regain a member under the same id. A box that
+/// widened the chains and left the window alone used to break exactly
+/// that — the settle line said twice.
 pub fn settle_secs() -> u64 {
-	crate::var("SETTLE_SECS")
+	let said = crate::var("SETTLE_SECS")
 		.and_then(|v| v.parse().ok())
-		.unwrap_or(DEFAULT_SETTLE_SECS)
+		.unwrap_or(DEFAULT_SETTLE_SECS);
+	said.max(groups::gaps().1)
 }
 
 /// One arrival, scoped to the asker — `GET /arrivals`'s one row.
@@ -270,6 +277,30 @@ mod tests {
 			db.arrivals("anna", T0 + settle)[0].settled,
 			"quiet long enough"
 		);
+	}
+
+	/// **The window never sits below the gap it is chosen above.** A
+	/// household that widens `LANLI_SINGLE_GAP_SECS` and leaves
+	/// `LANLI_SETTLE_SECS` alone must not be able to un-settle a row that
+	/// is still gaining members — a settled day would be said twice, the
+	/// one thing the ruling says cannot happen.
+	#[test]
+	fn the_settle_window_never_sits_below_the_configured_chain_gap() {
+		let key = "LANLI_SINGLE_GAP_SECS";
+		let old = std::env::var(key).ok();
+		// SAFETY: nextest gives this test its own process, and the var is
+		// put back before the test returns.
+		unsafe { std::env::set_var(key, "86400") };
+		assert_eq!(groups::gaps().1, 86400, "the gap reads what was set");
+		assert_eq!(
+			settle_secs(),
+			86400,
+			"the window rises with the chain gap, never under it"
+		);
+		match old {
+			Some(v) => unsafe { std::env::set_var(key, v) },
+			None => unsafe { std::env::remove_var(key) },
+		}
 	}
 
 	/// **Seam 7's gate.** A watched directory reusing one ingest stamp for

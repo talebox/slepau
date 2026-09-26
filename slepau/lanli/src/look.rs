@@ -156,6 +156,15 @@ pub fn reads(kind: &str) -> bool { matches!(kind, "audio" | "text") }
 /// at every photo — one contract standing for two, each paying the
 /// other's bumps (C5).
 ///
+/// **And a read is keyed apart from the other read.** The head of a
+/// document and a track's transcript are different questions, and the
+/// kind a record wears is not stable: `kind_of` is probe, then mime,
+/// then extension ([`smuni::rules`]), so one content can flip on a
+/// rename or when a probe arrives, and two boxes can classify one hash
+/// differently while the rows are shared. Keyed together, the first
+/// answer stood for the other question, forever, and only a version bump
+/// could take it back. The old kind-blind spelling stays standing below.
+///
 /// The move is a re-key, so the old keys stay standing:
 /// [`standing_keys_of`] answers a read under every version of the
 /// picture look's contract too, which is where the heads cached before
@@ -163,7 +172,7 @@ pub fn reads(kind: &str) -> bool { matches!(kind, "audio" | "text") }
 /// simply comes back the next time the queue reaches it.
 pub fn key_of(kind: &str, b3: &B3) -> B3 {
 	if reads(kind) {
-		input_hash_versioned(READ_VERSION, b3)
+		input_hash_versioned(&format!("{READ_VERSION}/{kind}"), b3)
 	} else {
 		input_hash(b3)
 	}
@@ -178,17 +187,20 @@ pub fn key_of(kind: &str, b3: &B3) -> B3 {
 ///   until [`key_of`] routed it to [`READ_VERSION`], so every version
 ///   that contract has ever had is a place a head may still be cached —
 ///   the current one first, then [`PREVIOUS_VERSIONS`];
+/// - **a read of either kind** may also be cached under the kind-blind
+///   [`READ_VERSION`] spelling this fix replaced — the same key for both
+///   kinds, which is what made the flip a wrong answer;
 /// - **a track's words** were minted at [`READ_VERSION`] and have never
-///   been anywhere else, so there is nothing older to stand on;
+///   been anywhere else, so the kind-blind row is all there is;
 /// - **a picture** stands where it always did ([`standing_hashes`]).
 pub fn standing_keys_of(kind: &str, b3: &B3) -> Vec<B3> {
 	match kind {
 		"text" => {
-			let mut older = vec![input_hash(b3)];
+			let mut older = vec![input_hash_versioned(READ_VERSION, b3), input_hash(b3)];
 			older.extend(standing_hashes(b3));
 			older
 		},
-		"audio" => Vec::new(),
+		"audio" => vec![input_hash_versioned(READ_VERSION, b3)],
 		_ => standing_hashes(b3),
 	}
 }
@@ -568,21 +580,36 @@ mod tests {
 			key_of("image", &b3),
 			"the same file's words and its picture are two questions"
 		);
+		assert_ne!(
+			key_of("audio", &b3),
+			key_of("text", &b3),
+			"a track's transcript and a document's head are two questions too"
+		);
 		assert_eq!(
 			key_of("audio", &b3),
-			input_hash_versioned(READ_VERSION, &b3),
-			"a read keys under the read's own version"
+			input_hash_versioned(&format!("{READ_VERSION}/audio"), &b3),
+			"a read keys under the read's own version and the kind it read"
 		);
 		// A picture-prompt bump moves every look and no read…
 		assert_ne!(
 			input_hash_versioned("lanli-look-v99", &b3),
 			key_of("image", &b3)
 		);
-		assert_eq!(
-			input_hash_versioned(READ_VERSION, &b3),
+		assert_ne!(
+			input_hash_versioned("lanli-look-v99", &b3),
 			key_of("audio", &b3),
 			"…which is the whole point of keeping them apart"
 		);
+		// …and the reads cached before the kind was in the key still stand.
+		// The old spelling is a read's own, and either kind may have written
+		// it, so both kinds read it; a fresh read replaces it under the new
+		// key the first time the queue reaches the content.
+		for kind in ["text", "audio"] {
+			assert!(
+				standing_keys_of(kind, &b3).contains(&input_hash_versioned(READ_VERSION, &b3)),
+				"{kind}'s pre-fix read still stands"
+			);
+		}
 		// …and the read's version is not one of the look's standing ones,
 		// so neither contract can ever borrow the other's answer
 		assert!(!PREVIOUS_VERSIONS.contains(&READ_VERSION));

@@ -66,6 +66,15 @@ frontier** — every later change is additive, newer code always reads a
 `family.md`-era record, and older code refuses a newer `format` by name
 (`FromTheFuture`).
 
+**The compatibility rule — not yet started (owner, 2026-09-26).** No
+backwards compatibility anywhere: no code carries a compatibility clause —
+no migration, no grandfathering, no legacy spelling, no reader for a shape
+an older build wrote. When a step needs one — a box in the field that must
+read older data — that step is recorded **here first**, and only then does
+its code read the old shape. Until then a shape change is a clean cut: the
+old shape's data is not read, and the box that holds it re-derives,
+re-asks or drops it.
+
 ---
 
 ## 1. The camping trip — the acceptance

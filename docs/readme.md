@@ -40,13 +40,13 @@ Kinds used below:
 | `lanli.md` | record | the librarian: the floor, groups, evidence, judgment, the budgets — plus §The bench (open), which absorbed the builder bench's Track C (ids 4.4–4.9). |
 | `smuni.md` | record | derivable meaning, portable: the floor rules, the near-dup ladder, vectors, the embedded model. Seams 1–4 built 2026-09-09; seam 5 (search's semantic rank) deliberately parked. |
 | `dacru.md` | record | the filesystem door: the mount, grace names, the four doors, `ingest`/`adopt`/`watch`, §History. M0–M4 built; speaks note v2 (2026-09-16); the facet room is retired, its verbs shipped as kurji's view fence. |
-| `ingest_status.md` | plan | the live ingest card: one notification per run — a two-lane files/bytes bar with landed-of-total (owner's ruling 2026-09-23) — from the box's own run view to dacru's receipt. Built 2026-09-23 (the card, the run view, the plan riding `X-Batch`, the end-state lease, the watcher's receipt); the cost under the card is paid 2026-09-26 — §8 owns the open questions. |
+| `ingest_status.md` | plan | the live ingest card: one notification per run — a two-lane files/bytes bar with landed-of-total (owner's ruling 2026-09-23) — from the box's own run view to dacru's receipt. Built: phase 1 (the card + the run view + the plan riding `X-Batch`), the end state and the watcher's rolling receipt (2026-09-23), the cost wave (2026-09-26); §7's live-box checks and the open questions are what remain. |
 | `notes.md` | record | the note: its shape, its `id:` claim and its field clients. Format v2 is built (2026-09-16). |
 | `tavla.md` | plan | the house's chat: rooms, membership, the box as a member, `Seen`. Decided 2026-09-16; P1–P9 built 2026-09-16–17, and §12 owns what is honestly left. |
 | `tavla_sync.md` | contract | how a conversation reaches every device — one truth, dumb devices. Tests are written against it. |
-| `persistence.md` | record | the persistence laws, checkpoints, trim, retention, the `talebox spine` door. Built 2026-09-07; eight services carry a spine. |
+| `persistence.md` | record | the persistence laws, checkpoints, trim, retention, the `talebox spine` door. Built 2026-09-07; nine services carry a spine (vreji's is built but unregistered). |
 | `notifications.md` | record | the ping across the edge: the projection contract, the node and client halves. Built; the Android/iOS device passes are owed. |
-| `auth_super.md` | record | super has the box, admin runs the people — the standings, the doors, the settings. Parts 1–2 executed (swept 2026-09-21). |
+| `auth_super.md` | record | super has the box, admin runs the people — the standings, the doors, the settings. Parts 1–2 executed (swept 2026-09-26 at c79826f0). |
 | `auth_roles.md` | report | the founding fold: sites away, roles in, the terminal's first super. Executed 2026-08-28. |
 | `faces.md` | plan | people in the library: naming, clusters, forget-a-face. Nothing built; after the camping trip. |
 | `sorcu.md` | plan | the household stock: `Ledger<D>`, record reality, gate promises. Nothing built; after the camping trip. |
@@ -64,11 +64,11 @@ Kinds used below:
 | `net_testing.md` | record | network weather: the vocabulary and the two instruments. Built (swept 2026-09-12). |
 | `app_testing.md` | plan | the app end to end: lanes 1–2 green, lane 3 (real pixels) still a plan. |
 | `offline.md` | record | the device as a replica: the stance, the per-verb table, the honesty state. Built; per-family since F5 (2026-09-11). |
-| `room.md` | record | the kurji island's contract: the IA, the snapshot doors, the engine, the rail. Built (swept 2026-09-11); the builder bench's §1–§2 live here. |
+| `room.md` | record | the kurji island's contract: the IA, the snapshot doors, the engine, the rail. Built (swept 2026-09-26); the builder bench's §1–§2 live here. |
 | `robustness_2026-09-06.md` | report | the whole-stack review; §3 trimmed to ids + verdicts (2026-09-21), §5's ratified decisions stand. |
 | `dedup_2026-08-30.md` | report | the dedup fix plan; executed 2026-08-31, kept because its item ids are cited as provenance. |
 | `voice_audit_2026-09-12.md` | ledger | the voice audit: 22 violations, 15 fixed, seven named sentences still owed (G8). |
-| `lanli_smuni_hardening.md` | ledger | the lanli × smuni hardening, built 2026-09-10 — with N3, the compaction crash window still unfixed and N1 still open. |
+| `lanli_smuni_hardening.md` | ledger | the lanli × smuni hardening, built 2026-09-10 — swept 2026-09-26 at c79826f0: the compaction's crash window is closed, N1 narrows to the day-validity seam, and N3 (the chain-id namespace) is the one still unfixed. |
 | `readme.md` | — | this file: the map — every doc, its kind and its status, swept 2026-09-26. |
 
 ## The surface — `docs/ui/`

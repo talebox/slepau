@@ -2,9 +2,10 @@
 
 > **Status: built, M0a through M7 (swept 2026-09-16)** — the spine, tiers, the reference
 > registry (`slepau/chunk/src/claims.rs`, `slepau/kurji/src/db/tree.rs`),
-> `dacru ingest`/`adopt`/`watch`, the `hosts/` and `tree/` rooms, the
+> `dacru ingest`/`adopt`/`watch`, the `hosts/` room and the tree room at
+> the mount's root (`docs/dacru.md` §The mount contract), the
 > attic and filing rooms in the kurji island, lanli's tiers (`docs/lanli.md`).
-> Gated by `slepau/talebox/tests/it/{ingest,adopt,mount_*,filing,lanli,
+> Gated by `slepau/talebox/tests/it/{ingest,adopt,mount_*,lanli,
 > progra,anchor_blind_*}.rs`. The history window it parks lives in
 > `docs/dacru.md` §History. **Its two parked ends landed 2026-09-11/12:**
 > the replication story is the family plane (`docs/family.md`,
@@ -133,16 +134,19 @@ data, not curation.
 
 ## Tiers — the counter and the attic
 
-Every media record carries a tier:
+Every media record carries a tier — as built, one `counted` bit, the wing
+folded on load and never written back out (`slepau/kurji/src/db/mod.rs`'s
+`MediaWire`; `docs/kurji.md`'s "The tier's two jobs"):
 
 - **`curated`** — today's media, exactly. Ticked (pre-warmed),
   gallery-visible, shareable, quota'd as before.
 - **`kept`** — the attic. Never ticked; derivables on demand only.
   Invisible to the counter's views. **`shared` is unreachable on
-  `kept` — type-level, not convention**: the public tier now shares a
-  process with the most private data in the house, the tier field is
-  the wall, and the wall must not be climbable by accident. Likewise
-  `allow_public_post` can only ever birth `curated` records.
+  `kept` — a refusal, not a convention**: the public tier now shares a
+  process with the most private data in the house, `DB::patch_with`
+  refuses a share on anything not on the counter, and the wall must not
+  be climbable by accident. Likewise `allow_public_post` can only ever
+  birth `curated` records.
 
 **Curation is a bit flip.** `kept → curated` promotes: the planner
 warms it, the gallery shows it, `shared` becomes possible. Zero bytes
@@ -351,12 +355,15 @@ the chunk room. Per root:
 - **`hosts/`** — read-only; placeholders with correct `st_size`;
   fault-in on `open()` through the client blob cache (dacru M3's
   machinery, shared). *Your old laptop, grep-able from your new one.*
-- **`tree/`** — writable: `mv`, `mkdir`, `rename` journal tree ops;
+- **the tree, at the root itself** (the `tree/` door retired into it —
+  `docs/dacru.md` §The mount contract) — writable: `mv`, `mkdir`,
+  `rename` journal tree ops;
   dropping a file is a birth (spool the blob, insert the entry). The
   placeholder rules and `ENOSPC` are inherited verbatim: quota
   pressure refuses visibly, reads never fault-in implicitly, a
   crawler earns metadata only.
-- **facet views** (`by-date/`, `by-kind/`, later `by-topic/`) —
+- **facet views** (`kurji/by-date/`, `kurji/by-kind/`, later
+  `by-topic/`; they are views now, `docs/kurji.md`) —
   derived, read-only, regenerable from lanli's annotations.
   Organization renders as directories without ever being directories.
 

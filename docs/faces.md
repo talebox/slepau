@@ -120,7 +120,7 @@ asks. What replaces it is prepared ground:
 - **`by-person/`** renders named people and `_unknown/<n>/` clusters
   sorted by size, so the biggest unnamed cluster is the obvious one —
   in the mount, naming it is `mv by-person/_unknown_3 by-person/rosa`:
-  forty faces named in one rename (dacru ask #2).
+  forty faces named in one rename (dacru's mount ask — `docs/lanli.md`).
 - **The shelf head's one field** in the island: a name typed where the
   cluster is being looked at.
 - **The sorting table** lists the biggest unnamed clusters, each with
@@ -201,9 +201,9 @@ runtime under 500 MB. Vectors: 512 × f16 = 1 KB a face, ~250 MB total,
 in lanli's mmap'd `vectors` file. A Pi does 1–2 photos/s with the small
 models — works, slowly, or stays off.
 
-The parked tier-3 criterion (≥10 images/s on a household CPU, ≤500 MB,
-sidecar only) is met by YuNet + GhostFaceNet; r50 is borderline on
-speed. When a box serves image embeddings for search, this sidecar's
+The face pipeline's parked criterion (≥10 images/s on a household CPU,
+≤500 MB, sidecar only) is met by YuNet + GhostFaceNet; r50 is borderline
+on speed. When a box serves image embeddings for search, this sidecar's
 runtime is the natural place for them to land.
 
 ## Seams

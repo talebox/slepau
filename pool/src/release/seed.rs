@@ -3,12 +3,14 @@
 //! A node handed out from a Run page runs on a computer with no pool, no
 //! channel and no key, so its own page had nothing to read. A seed is the
 //! fix: the release with its `node` rows removed, root-signed, its
-//! non-node files appended — all of it riding the binary itself. `build
-//! node --seed <file>` appends it after the linker's output, and
-//! `slepau/talebox` parses it back out of the running executable and
-//! serves the family's release from its own bytes when there is no
-//! channel to ask. See `docs/talebox_release.md`, "The seed — a node
-//! carries its release".
+//! non-node files appended — all of it riding the binary itself once a
+//! build appends it. The container and [`append_to`] are in the tree;
+//! the wiring is **owed, not built** — `build node` takes no `--seed`
+//! (`scripts/build.nu`), so nothing carries a seed today
+//! (`docs/talebox_release.md`, "The seed — a node carries its release").
+//! When one does, `slepau/talebox` parses it back out of the running
+//! executable and serves the family's release from its own bytes when
+//! there is no channel to ask.
 //!
 //! ```text
 //! [seed]
@@ -465,9 +467,10 @@ pub fn from_tail(path: &Path) -> PoolResult<Option<Seed>> {
 	Ok(Some(parse(&seed)?))
 }
 
-/// Appends a built seed — trailer and all — to a binary. The `build node
-/// --seed` step: plain file IO, so an ELF that had one appended is still
-/// an ELF with bytes at the end.
+/// Appends a built seed — trailer and all — to a binary. The build
+/// step's half (owed: `build node` takes no `--seed` yet): plain file
+/// IO, so an ELF that had one appended is still an ELF with bytes at the
+/// end.
 pub fn append_to(binary: &Path, seed: &[u8]) -> PoolResult<()> {
 	let mut file = fs::OpenOptions::new()
 		.append(true)

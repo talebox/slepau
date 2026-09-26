@@ -1,11 +1,13 @@
 //! `dacru status` — the one line, and the same truth as JSON.
 //!
 //! Two readers, one answer. A person at a terminal gets the sentence;
-//! the app's honesty widget runs `dacru status --json` and gets the
-//! sentence *and* the facts under it (`docs/dacru.md` §Shape — the app
-//! may *read* dacru's status, "integration by observation, never
-//! embedding"). Both come out of [`Status::of`], so the gear can never
-//! show a different story than the terminal.
+//! a machine runs `dacru status --json` and gets the sentence *and* the
+//! facts under it (`docs/dacru.md` §Shape — *read* dacru's status,
+//! "integration by observation, never embedding"). Both come out of
+//! [`Status::of`], so a reader can never show a different story than the
+//! terminal. **The app's honesty widget is not this reader (swept
+//! 2026-09-26):** it rides the app's own `talebox://status`, and nothing
+//! under `app/src-tauri/` runs dacru.
 //!
 //! There is deliberately no status *file*. A file a daemon keeps current
 //! is a cache of a cache, and it lies exactly when it matters most: the
@@ -75,7 +77,7 @@ pub struct Facts {
 	pub watching: Option<WatchStatus>,
 }
 
-/// What `dacru status --json` prints, and what the app's gear reads.
+/// What `dacru status --json` prints, for a machine reader.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 pub struct Status {
 	pub session: Session,
@@ -227,8 +229,8 @@ fn notes_at(data: &Path) -> PathBuf { paths::cache(data).with_extension("count")
 
 /// The syncer, saying how many notes the cache now holds (P12).
 ///
-/// `status --json` is polled — by the app's honesty widget, by whatever a
-/// person wires up — and counting the ids meant parsing the whole cache:
+/// `status --json` is polled — by whatever a person wires up — and
+/// counting the ids meant parsing the whole cache:
 /// every note's view *and* its text, to answer a number. So the one place
 /// the list's length changes writes it down. A few notes out of date after
 /// a hard kill costs a slightly wrong count in a sentence; the numbers a
@@ -276,9 +278,9 @@ fn notes_in(data: &Path) -> usize {
 /// It reads through `client::journal::pending_in`, the core's **read-only**
 /// door, and never `Journal::open` (P12): opening a journal is a *write* —
 /// it makes the directory, and it may compact a log the mount is holding
-/// open and appending to. `dacru status --json` is polled, by the app's
-/// widget and by whatever a person wires up, so it leaves the walls exactly
-/// as it found them. This used to be forty-odd lines of the journal's
+/// open and appending to. `dacru status --json` is polled — by whatever a
+/// person wires up — so it leaves the walls exactly as it found them.
+/// This used to be forty-odd lines of the journal's
 /// record shape, hand-rolled here, with a test to prove the copy agreed
 /// (D11); the door exists now, so the copy is gone and the test moved on to
 /// pinning the promise.
@@ -591,9 +593,8 @@ mod tests {
 	/// writer's door: it makes the directory, and it compacts a log whose
 	/// records have gone mostly dead — while the mount that owns the file
 	/// holds it open and appends to it. `dacru status --json` is polled, by
-	/// the app's widget and by whatever a person wires up, so it reads the
-	/// walls and leaves them exactly as it found them — dead records and
-	/// all.
+	/// whatever a person wires up, so it reads the walls and leaves them
+	/// exactly as it found them — dead records and all.
 	#[test]
 	fn a_status_poll_leaves_every_journal_exactly_as_it_found_it() {
 		let t = TmpDir::new("dacru_status", "read_only");

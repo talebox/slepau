@@ -121,7 +121,7 @@ enum Cmd {
 	/// One line of truth: signed in or out, whether your mount is up, and
 	/// what's waiting
 	Status {
-		/// The same, as JSON — what the app reads over your shoulder
+		/// The same, as JSON — for a machine to read
 		#[arg(long)]
 		json: bool,
 	},

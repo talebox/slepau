@@ -265,8 +265,10 @@ pub enum ReleaseCmd {
 	/// This is the command a maintainer runs; it needs the release secret.
 	Publish(ReleasePublishArgs),
 	/// Seal the release's non-node artifacts and sign a node-less document
-	/// into a seed for `build node --seed` to append. Seals blobs, writes
-	/// no head — `release publish` lands that.
+	/// into a seed. Seals blobs, writes no head — `release publish` lands
+	/// that. **Appending is owed, not built:** `build node` takes no
+	/// `--seed` yet, so this writes a seed nothing carries
+	/// (`docs/talebox_release.md`, "The seed").
 	Seed(ReleaseSeedArgs),
 	/// What a channel points at, and what it pointed at before.
 	Show(ReleaseShowArgs),
@@ -344,7 +346,8 @@ pub struct ReleaseSeedArgs {
 	/// What changed, for the human reading `release show` in a year.
 	#[arg(long, default_value = "", value_name = "TEXT")]
 	pub notes: String,
-	/// Where to write the seed. `build node --seed <file>` appends it.
+	/// Where to write the seed. The step that appends it to a node is
+	/// owed — `build node` takes no `--seed` yet.
 	#[arg(long, value_name = "FILE")]
 	pub out: PathBuf,
 }

@@ -241,7 +241,10 @@ export def "dev up" [
 	let carrying = if ($feats | is-empty) { "" } else { $" \(features ($features))" }
 	print $"[dev] building ($names | str join ', ')($carrying)…"
 	let bins = ($names | each {|n| [--bin $n] } | flatten)
-	cargo build ...$cargo.args ...$bins ...$feats
+	# `tavla/web-search` is named here, not in a manifest: the tavla a person
+	# runs keeps its 50-engine search, while a bare `cargo build --workspace`
+	# (every cold agent build) skips `searxng-rs`'s second HTTP/TLS stack.
+	cargo build ...$cargo.args ...$bins ...$feats --features tavla/web-search
 
 	for name in $names {
 		if (pid_alive $"($run)/($name).pid") {
@@ -520,7 +523,11 @@ export def "dev service" [name: string, --release] {
 	# box that must be founded before it can mint a session.
 	dev doc
 	let args = if $release { [--release --bin $name] } else { [--bin $name] }
-	with-env (dev_env $name) { cargo run ...$args }
+	# The same spelling as `dev up`'s build line, for the same reason: tavla's
+	# search is not a manifest default, so the service a person works on in
+	# the foreground names it. A no-op flag for the other slepau.
+	let search = if $name == "tavla" { [--features tavla/web-search] } else { [] }
+	with-env (dev_env $name) { cargo run ...$args ...$search }
 }
 
 # The one binary in the foreground: every carried slepau in one process, on

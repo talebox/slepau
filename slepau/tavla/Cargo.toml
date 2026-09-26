@@ -84,8 +84,20 @@ tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 charts-rs = { version = "1", default-features = false, features = ["png"] }
 
 # Embedded metasearch (web_search tool) — our fork, as a git dep like the
-# workspace's sonnerie/proquint forks (it was a path submodule in the old repo)
-searxng = { git = "https://github.com/rubend056/search.git", package = "searxng-rs", branch = "master" }
+# workspace's sonnerie/proquint forks (it was a path submodule in the old repo).
+# **Optional**: behind it rides a whole second HTTP/TLS stack (`openssl`,
+# `native-tls`, `reqwest 0.11`, `axum 0.7`, `tera`, `tower-http 0.5` …) that no
+# other tavla build needs. Off by default (129.5s of unit time / 142 packages
+# in the dev graph's cold build), on in the shipped node — `slepau/talebox`
+# turns the feature on. `scripts/dev.nu`'s default lane builds `--bin tavla`
+# and so skips it; that lane loses the tool.
+searxng = { git = "https://github.com/rubend056/search.git", package = "searxng-rs", branch = "master", optional = true }
+
+[features]
+# The `web_search` tool, and the `searxng-rs` metasearch (50-engine catalogue)
+# behind it. A build without `web-search` registers no such tool at all
+# (`tools/mod.rs`'s cfg) rather than advertising one that answers "not found".
+web-search = ["dep:searxng"]
 
 [dev-dependencies]
 criterion = { version = "0.8", features = ["html_reports"] }

@@ -11,8 +11,8 @@
 //!
 //! **The [`OpRing`] moves into its real home.** It rides the `op_ring`
 //! table — one row per user, the row *is* the replay-dedupe truth — so it
-//! exports inside [`DBData`] at checkpoint time exactly as it always rode
-//! the savefile, and a restored owner still refuses to double-apply.
+//! exports inside [`DBData`] at checkpoint time, and a restored owner
+//! still refuses to double-apply.
 //!
 //! **Ring changes ride the op-log too**, as [`Op::RingRecord`] — the
 //! *delta* (one recorded outcome), not the whole row. Replaying it through
@@ -29,13 +29,14 @@
 //! [`Op::ChunkDel`] names the id, whose note went for the audit trail, and
 //! the value hash it took.
 //!
-//! **Boot.** [`boot`] opens the spine beside the savefile. Initialized →
-//! it is the truth and the savefile is ignored — which closes the old bug
-//! where a boot preferred a 2-hour-old db.json over a newer pool head: the
-//! ladder only runs before the one-time import, and after it the spine is
-//! write-through. Not yet → the recovery ladder (savefile → pool head →
-//! empty) is read one last time and imported in a single transaction; a
-//! crash mid-import leaves no marker and the next boot imports again.
+//! **Boot.** [`boot`] opens the spine beside the box's db path.
+//! Initialized → it is the truth and the ladder is never read again —
+//! which closes the old bug where a boot preferred a 2-hour-old db.json
+//! over a newer pool head: the ladder only runs before the one-time
+//! import, and after it the spine is write-through. Not yet → the recovery
+//! ladder ([`common::spine::boot`]) is read one last time and imported in a
+//! single transaction; a crash mid-import leaves no marker and the next
+//! boot imports again.
 
 use std::{
 	collections::BTreeSet,
@@ -83,8 +84,8 @@ const OP_RING: TableDefinition<&str, &[u8]> = TableDefinition::new("op_ring");
 /// ring; no op of its own, because it folds out of `ChunkSet`/`ChunkDel`.
 const HISTORY: TableDefinition<u32, &[u8]> = TableDefinition::new("history");
 
-/// Where the spine lives: beside the savefile the box used to write —
-/// `CHUNK_DB_PATH`'s folder, `chunk.spine.redb`.
+/// Where the spine lives: beside the box's db path — `CHUNK_DB_PATH`'s
+/// folder, `chunk.spine.redb`.
 pub fn path(conf: &Conf) -> PathBuf {
 	Path::new(&conf.db_path)
 		.parent()
@@ -130,10 +131,9 @@ impl Rows {
 /// carry the record whole (post-state), so [`DBData::apply`] replays any
 /// sequence of these into the state the writer had.
 ///
-/// A new-style op also carries the author's own op id and the `value_hash`
-/// it was written against, which is what a fold needs ([`crate::db::fold`]);
-/// both default, so entries and savefiles from before they existed read
-/// exactly as they did.
+/// Every entry carries the author's own op id, and — a delete always, an
+/// edit when it replaced words — the `value_hash` it was written against,
+/// which is what a fold needs ([`crate::db::fold`]).
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Op {
@@ -141,30 +141,25 @@ pub enum Op {
 	ChunkSet {
 		chunk: Box<Chunk>,
 		/// The author's own name for this write: `(author, op_id)` is the
-		/// fact's identity. Empty on entries from before op ids existed.
-		#[serde(default, skip_serializing_if = "String::is_empty")]
+		/// fact's identity.
 		op_id: String,
-		/// The `value_hash` this write was made against; absent = a create
-		/// or an entry from before bases rode the log.
+		/// The `value_hash` this write was made against; absent = a create.
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		base: Option<String>,
 	},
 	/// A note deleted; the owner rides for the audit trail, and the clock
-	/// so a replay stamps the trash entry the way the writer did. Absent
-	/// from entries written before there was a trash: those fold to a
-	/// step at `0`, which the next sweep lets go.
+	/// so a replay stamps the trash entry the way the writer did.
 	ChunkDel {
 		id: ChunkId,
 		owner: String,
-		#[serde(default)]
+		/// The clock the delete was made at — its trash step and the sweep
+		/// read it.
 		at: u64,
-		/// The author's own name for the delete. Same defaults as
+		/// The author's own name for the delete. Same shape as
 		/// [`Op::ChunkSet::op_id`].
-		#[serde(default, skip_serializing_if = "String::is_empty")]
 		op_id: String,
 		/// The `value_hash` of the words this delete took.
-		#[serde(default, skip_serializing_if = "Option::is_none")]
-		base: Option<String>,
+		base: String,
 	},
 	/// One outcome recorded in a user's dedupe ring — the delta, replayed
 	/// through the same append-and-trim the writer ran.
@@ -177,8 +172,7 @@ pub enum Op {
 
 impl DB {
 	/// The write-through: one durable transaction of row changes plus
-	/// their ops. A no-op without a spine — the unit tests' DB, and
-	/// exactly what a savefile-era DB was.
+	/// their ops. A no-op without a spine — the unit tests' DB.
 	pub(crate) fn commit(&self, rows: Rows, ops: Vec<Op>, actor: &str) {
 		if let Some(spine) = &self.spine {
 			spine.commit(rows, ops, actor, true);
@@ -201,8 +195,8 @@ impl DBData {
 	/// doesn't it was a loser — it lands beside the original as a conflict
 	/// copy, under the id derived from its own op. That is exactly what the
 	/// live box did with it, so an envelope's checkpoint + ops-since fold
-	/// back to the writer's state. Ops from before bases rode the log have
-	/// no base to check and apply as they always did.
+	/// back to the writer's state. A set with no base is a create: there
+	/// are no words to check it against.
 	pub fn apply(&mut self, op: &Op, actor: &str) {
 		match op {
 			Op::ChunkSet {
@@ -229,12 +223,7 @@ impl DBData {
 				} else if base.is_some() {
 					// A loser: the write lands beside the original, named by its
 					// own op — no merge, and nothing lost (promise 6).
-					let name = if name.is_empty() {
-						super::fold::op_id(op)
-					} else {
-						name.clone()
-					};
-					let copy = conflict::copy_of(chunk, actor, &name);
+					let copy = conflict::copy_of(chunk, actor, name);
 					if !self.chunks.iter().any(|c| c.id == copy.id) {
 						self.chunks.push(copy);
 					}
@@ -242,13 +231,11 @@ impl DBData {
 			},
 			Op::ChunkDel { id, at, base, .. } => {
 				let held = self.chunks.iter().find(|c| c.id == *id);
-				let applies = match base {
-					// An entry from before bases rode the log: a delete of
-					// whatever stands is what it always was.
-					None => held.is_some(),
-					Some(base) => held
-						.is_some_and(|held| *base == common::utils::fnv1a(&held.value).to_string()),
-				};
+				// The words this delete took are the words it may take: a
+				// delete whose base names other words is a loser, not an
+				// "anything standing goes".
+				let applies =
+					held.is_some_and(|held| *base == common::utils::fnv1a(&held.value).to_string());
 				if applies && let Some(at_) = self.chunks.iter().position(|c| c.id == *id) {
 					let was = self.chunks.remove(at_);
 					self.history.delete(was, *at, actor);
@@ -264,9 +251,8 @@ impl DBData {
 	}
 }
 
-/// Chunk's [`Schema`]: two state tables, savefile-shaped [`DBData`]
-/// (unchanged serde — pool and canon compatibility), the [`Op`]
-/// vocabulary above.
+/// Chunk's [`Schema`]: three state tables, the whole-state [`DBData`]
+/// (the checkpoint and canon serde), the [`Op`] vocabulary above.
 pub struct ChunkSchema;
 
 impl Schema for ChunkSchema {
@@ -306,10 +292,10 @@ impl Schema for ChunkSchema {
 		Ok(())
 	}
 
-	/// The one-time import: both state tables written from the savefile's
-	/// shape, counts verified before returning. A count that doesn't
+	/// The one-time import: every state table written from the ladder's
+	/// data, counts verified before returning. A count that doesn't
 	/// match aborts the whole transaction — no marker, nothing
-	/// half-adopted, the savefile intact.
+	/// half-adopted, the data intact.
 	fn import(txn: &WriteTransaction, data: &DBData) -> Result<(), String> {
 		let err = |e: &dyn std::fmt::Display| e.to_string();
 		let mut chunks = txn.open_table(CHUNKS).map_err(|e| err(&e))?;
@@ -350,24 +336,23 @@ impl Schema for ChunkSchema {
 		for (table, got, expected) in verify {
 			if got != expected as u64 {
 				return Err(format!(
-					"The import lost rows: {table} holds {got}, the savefile said {expected}."
+					"The import lost rows: {table} holds {got}, the data said {expected}."
 				));
 			}
 		}
 		Ok(())
 	}
 
-	/// Everything back out, savefile-shaped — one range scan per table.
-	/// `DB::from` then rebuilds (links included) exactly as a savefile
-	/// load always has.
+	/// Everything back out in [`DBData`]'s shape — one range scan per table.
+	/// `DB::from` then rebuilds (links included) whole.
 	fn export(txn: &ReadTransaction) -> Result<DBData, String> {
 		let err = |e: &dyn std::fmt::Display| e.to_string();
 		export_tables(
 			txn.open_table(CHUNKS).map_err(|e| err(&e))?,
 			txn.open_table(OP_RING).map_err(|e| err(&e))?,
-			// A spine from before there was history has no table; that is an
-			// empty window, not an error
-			txn.open_table(HISTORY).ok(),
+			// A read transaction would refuse a spine without it; this one
+			// creates it, which is the same shape a commit writes.
+			txn.open_table(HISTORY).map_err(|e| err(&e))?,
 		)
 	}
 
@@ -378,10 +363,7 @@ impl Schema for ChunkSchema {
 		match name {
 			"chunks" => txn.open_table(CHUNKS).map_err(|e| err(&e))?.len(),
 			"op_ring" => txn.open_table(OP_RING).map_err(|e| err(&e))?.len(),
-			"history" => match txn.open_table(HISTORY) {
-				Ok(table) => table.len(),
-				Err(_) => return Ok(0),
-			},
+			"history" => txn.open_table(HISTORY).map_err(|e| err(&e))?.len(),
 			_ => return Err(format!("chunk has no table named '{name}'")),
 		}
 		.map_err(|e| err(&e))
@@ -399,8 +381,11 @@ impl Schema for ChunkSchema {
 					.map(Some)
 					.map_err(|e| err(&e));
 			}
-			if let Ok(history) = txn.open_table(HISTORY)
-				&& let Some(row) = history.get(quint.inner()).map_err(|e| err(&e))?
+			if let Some(row) = txn
+				.open_table(HISTORY)
+				.map_err(|e| err(&e))?
+				.get(quint.inner())
+				.map_err(|e| err(&e))?
 			{
 				return serde_json::from_slice(row.value())
 					.map(Some)
@@ -421,11 +406,7 @@ impl Schema for ChunkSchema {
 /// tables: a read transaction's read-only ones, or a write transaction's —
 /// which redb opens for reading too, and which [`rows_for`] must use to see
 /// the state its own commit is about to replace.
-fn export_tables<C, R, H>(
-	chunks: C,
-	ring: R,
-	history: Option<H>,
-) -> Result<DBData, String>
+fn export_tables<C, R, H>(chunks: C, ring: R, history: H) -> Result<DBData, String>
 where
 	C: ReadableTable<u32, &'static [u8]>,
 	R: ReadableTable<&'static str, &'static [u8]>,
@@ -446,14 +427,12 @@ where
 			serde_json::from_slice(v.value()).map_err(|e| err(&e))?,
 		);
 	}
-	if let Some(history) = history {
-		for row in history.range::<u32>(..).map_err(|e| err(&e))? {
-			let (k, v) = row.map_err(|e| err(&e))?;
-			data.history.set_row(
-				ChunkId::from(k.value()),
-				serde_json::from_slice(v.value()).map_err(|e| err(&e))?,
-			);
-		}
+	for row in history.range::<u32>(..).map_err(|e| err(&e))? {
+		let (k, v) = row.map_err(|e| err(&e))?;
+		data.history.set_row(
+			ChunkId::from(k.value()),
+			serde_json::from_slice(v.value()).map_err(|e| err(&e))?,
+		);
 	}
 	Ok(data)
 }
@@ -465,13 +444,12 @@ fn export_txn(txn: &WriteTransaction) -> Result<DBData, String> {
 	export_tables(
 		txn.open_table(CHUNKS).map_err(|e| err(&e))?,
 		txn.open_table(OP_RING).map_err(|e| err(&e))?,
-		txn.open_table(HISTORY).ok(),
+		txn.open_table(HISTORY).map_err(|e| err(&e))?,
 	)
 }
 
-/// The whole spine as savefile-shaped JSON — a stopped box's state, for
-/// whoever used to read `chunk.db.json`. Needs the box stopped: redb
-/// holds its file exclusively.
+/// The whole spine as [`DBData`] JSON — a stopped box's state, whole.
+/// Needs the box stopped: redb holds its file exclusively.
 pub fn export_json(path: &Path) -> Result<serde_json::Value, String> {
 	common::spine::export_json::<ChunkSchema>(path)
 }
@@ -486,9 +464,10 @@ pub fn export_json(path: &Path) -> Result<serde_json::Value, String> {
 /// **Only the ids this spine's log can speak for are touched.** For every
 /// id a fact names, the main row and the history row come from `data`, and
 /// the copies the fold derives replace whatever copy rows sat beside it.
-/// A row no fact can account for — a note a savefile import carried in, a
-/// copy from before op ids — is left exactly as it was: a fold over a
-/// partial log must not delete state it cannot reproduce. The ring rows of
+/// A row no fact can account for — a note a pool-head import carried in,
+/// whose facts live in the head's log and not this box's — is left exactly
+/// as it was: a fold over a partial log must not delete state it cannot
+/// reproduce. The ring rows of
 /// users with [`Op::RingRecord`] facts are restated the same way (there is
 /// no ring delete; a row no fact names stays, which is the conservative
 /// direction for dedupe memory).
@@ -647,7 +626,7 @@ fn sign_facts(spine: &Spine) {
 }
 
 /// chunk's boot: the spine when it's the truth, the recovery ladder
-/// (savefile → pool head → empty) imported once when it isn't.
+/// imported once when it isn't.
 pub fn boot(conf: &'static Conf) -> DB {
 	let path = path(conf);
 	let spine = Spine::open(&path).unwrap_or_else(|e| {
@@ -656,23 +635,23 @@ pub fn boot(conf: &'static Conf) -> DB {
 		panic!("Couldn't open the spine at {path:?}: {e}");
 	});
 	// The fact key goes in before anything can commit: a box that signs its
-	// heads signs its facts with the same key, and the savefile imported
-	// below — or the log already on disk — has its next ops signed too.
+	// heads signs its facts with the same key, and the data imported below
+	// — or the log already on disk — has its next ops signed too.
 	sign_facts(&spine);
 	if spine.initialized() {
 		load(spine)
 	} else {
 		let (mut db, marks) = ladder(conf);
 		adopt_with_marks(&mut db, spine, marks);
-		// The savefile is imported and verified — set it aside rather than
-		// delete it, so the pre-transplant original survives verbatim.
+		// The file the ladder read is imported and verified — set it aside
+		// rather than delete it, so the pre-import original survives verbatim.
 		common::spine::set_aside_savefile(&conf.db_path);
 		db
 	}
 }
 
-/// Second boot onward: the spine is the truth, loaded whole into the same
-/// in-memory shape a savefile load always built — links and all.
+/// Second boot onward: the spine is the truth, loaded whole into the
+/// in-memory shape `DB::from` builds — links and all.
 pub fn load(spine: Spine) -> DB {
 	let data = spine
 		.export()
@@ -696,9 +675,9 @@ pub fn load(spine: Spine) -> DB {
 	db
 }
 
-/// First boot: whatever the ladder found — a real savefile, a pool head,
-/// or an empty world — goes into the spine in one transaction, counts
-/// verified before the commit, and the savefile is never read again.
+/// First boot: whatever the recovery ladder found goes into the spine in
+/// one transaction, counts verified before the commit, and the ladder is
+/// never read again.
 pub fn adopt(db: &mut DB, spine: Spine) { adopt_with_marks(db, spine, Marks::default()); }
 
 /// [`adopt`] with the coverage a restored pool head advertised. The marks
@@ -708,15 +687,15 @@ pub fn adopt(db: &mut DB, spine: Spine) { adopt_with_marks(db, spine, Marks::def
 /// already published.
 fn adopt_with_marks(db: &mut DB, spine: Spine, marks: Marks) {
 	// A caller that builds a spine here rather than through [`boot`] — the
-	// tests, the CLI's import path — gets the box key installed the same
-	// way, so the re-imported log's next ops are signed.
+	// tests — gets the box key installed the same way, so the re-imported
+	// log's next ops are signed.
 	sign_facts(&spine);
 	let data = DBData::from(&*db);
 	spine
 		.import(&data)
-		.unwrap_or_else(|e| panic!("Couldn't import the savefile into the spine: {e}"));
+		.unwrap_or_else(|e| panic!("Couldn't import the recovered data into the spine: {e}"));
 	info!(
-		"Imported the savefile into the spine ({} chunk(s), counts verified) — redb is \
+		"Imported the recovered data into the spine ({} chunk(s), counts verified) — redb is \
 		 the truth now.",
 		data.chunks.len()
 	);
@@ -746,7 +725,7 @@ mod tests {
 	use std::collections::HashSet;
 
 	use common::test_env::TmpDir;
-	use serde_json::Value;
+	use serde_json::{Value, json};
 
 	use super::*;
 	use crate::db::ops::{OpOutcome, Outcome};
@@ -780,14 +759,15 @@ mod tests {
 		db.get_chunks(user).iter().map(|c| c.chunk().id).collect()
 	}
 
-	/// The boot-migration gate, in-crate: a savefile built the old way —
-	/// ring row included — imports on first boot; the marker says redb is
-	/// the truth; the second boot reads the spine and never the savefile.
+	/// The first-boot gate, in-crate: the data the recovery ladder found —
+	/// round-tripped through the shape a checkpoint carries, ring row
+	/// included — imports in one transaction; the marker says redb is the
+	/// truth; the second boot reads the spine and never the ladder.
 	#[test]
-	fn a_savefile_imports_once_then_the_spine_is_the_truth() {
+	fn the_ladders_data_imports_once_then_the_spine_is_the_truth() {
 		let dir = tmp("import");
 
-		// The old world, exactly as a savefile-era chunk built it
+		// The world the ladder hands over, whole
 		let mut old = DB::default();
 		old
 			.set_chunk("# Packing list\ntent".into(), "john")
@@ -796,10 +776,10 @@ mod tests {
 			.set_chunk("# Notes\nshare: nina r".into(), "john")
 			.unwrap();
 		old.op_record("anna", "babab_dabab", outcome());
-		let savefile = serde_json::to_string(&old).unwrap();
+		let world = serde_json::to_string(&old).unwrap();
 
 		// First boot: the ladder's parse, then the one-time import
-		let mut db: DB = serde_json::from_str(&savefile).unwrap();
+		let mut db: DB = serde_json::from_str(&world).unwrap();
 		let spine = spine_at(&dir);
 		assert!(!spine.initialized(), "a fresh spine has no marker");
 		adopt(&mut db, spine);
@@ -944,16 +924,104 @@ mod tests {
 		})
 	}
 
+	/// **The `history` table is part of the shape a current box writes.**
+	/// Every import and every commit opens all three tables, so a spine
+	/// holding the other two and not this one is not a spine this build
+	/// made — and its rows are not read as an empty window.
+	#[test]
+	fn a_spine_without_its_history_table_is_not_read() {
+		let dir = tmp("no_history");
+		let path = dir.join("chunk.spine.redb");
+		// A spine from before the window existed: both state tables this
+		// build already had, and no `history`.
+		{
+			let db = redb::Database::create(&path).unwrap();
+			let txn = db.begin_write().unwrap();
+			{
+				let id: ChunkId = "lusab_babad".parse().unwrap();
+				let chunk = Chunk {
+					id,
+					value: v2(id, "note"),
+					owner: "john".into(),
+					created: 1,
+					modified: 2,
+				};
+				let mut chunks = txn.open_table(CHUNKS).unwrap();
+				chunks
+					.insert(id.inner(), json(&chunk).unwrap().as_slice())
+					.unwrap();
+				txn.open_table(OP_RING).unwrap();
+			}
+			txn.commit().unwrap();
+		}
+
+		let spine = Spine::open(&path).unwrap();
+		assert!(
+			spine.export().is_err(),
+			"the rows of a spine with no history table are not read"
+		);
+		assert!(
+			spine.ls().is_err(),
+			"and the table list says it is not this build's shape"
+		);
+	}
+
+	/// **The stored op shape has no optional half.** Every entry a current
+	/// box writes names its own op; a delete also names the clock and the
+	/// words it took. An entry missing one of those is a shape no current
+	/// writer produces — there is nothing to read it as.
+	#[test]
+	fn an_op_missing_its_own_fields_is_not_read() {
+		let id: ChunkId = "lusab_babad".parse().unwrap();
+		let chunk = Chunk {
+			id,
+			value: v2(id, "note"),
+			owner: "john".into(),
+			created: 1,
+			modified: 2,
+		};
+
+		// No op id: the fact has no identity, so the entry has no reader.
+		let mut nameless = json!({"op": "chunk_set", "chunk": chunk, "op_id": "babab_dabab"});
+		nameless.as_object_mut().unwrap().remove("op_id");
+		assert!(
+			serde_json::from_value::<Op>(nameless).is_err(),
+			"an entry with no op id is not read"
+		);
+
+		// A create names no base — that one a box writes today, and reads.
+		let create = json!({"op": "chunk_set", "chunk": chunk, "op_id": "babab_dabab"});
+		assert!(matches!(
+			serde_json::from_value::<Op>(create).unwrap(),
+			Op::ChunkSet { base: None, .. }
+		));
+
+		// A delete names all three, or it is not a delete this build wrote.
+		let del = json!({
+			"op": "chunk_del", "id": id, "owner": "john", "at": 7,
+			"op_id": "babab_dabab", "base": "deadbeef"
+		});
+		for gone in ["at", "op_id", "base"] {
+			let mut torn = del.clone();
+			torn.as_object_mut().unwrap().remove(gone);
+			assert!(
+				serde_json::from_value::<Op>(torn).is_err(),
+				"a delete with no {gone} is not read"
+			);
+		}
+	}
+
 	/// **The fold is the authority for replicated state.** Two spines adopt
 	/// the same facts in different orders; `adopt_facts` folds and
 	/// materializes on each, and the rows come out identical — arrival order
-	/// chose nothing. A row no fact can speak for survives: a savefile
-	/// import is not deleted by a fold that never saw it.
+	/// chose nothing. A row no fact can speak for survives: an imported row
+	/// is not deleted by a fold that never saw it.
 	#[test]
 	fn adopting_facts_materializes_the_fold_whatever_the_order() {
 		let (dir_a, dir_b) = (tmp("adopt_a"), tmp("adopt_b"));
 		let (a, b) = (spine_at(&dir_a), spine_at(&dir_b));
-		// A savefile-era row with no fact behind it, on both boxes.
+		// A row with no fact behind it — the shape a pool-head import leaves —
+		// on both boxes.
 		let factless: ChunkId = "dabab_babab".parse().unwrap();
 		let mut old = DBData::default();
 		old.chunks.push(Chunk {
@@ -1056,7 +1124,7 @@ mod tests {
 	/// the stored high-water and the pool refuses it as a rewind — the very
 	/// self-refusal the seed exists to prevent.
 	///
-	/// It runs inside [`a_savefile_imports_once_then_the_spine_is_the_truth`]
+	/// It runs inside [`the_ladders_data_imports_once_then_the_spine_is_the_truth`]
 	/// rather than as a test of its own: the process pool is opened once off
 	/// env (`common::init::pool`), the first deref deciding it for the whole
 	/// process, so the scenario rides a parent that already points it at a

@@ -885,7 +885,7 @@ mod tests {
 		assert!(rx_b.try_recv().is_err(), "and nobody was woken");
 	}
 
-	/// A row no fact can speak for — a savefile import — survives an
+	/// A row no fact can speak for — a pool-head import — survives an
 	/// adoption in memory, the way `materialize` makes it survive on disk.
 	/// The fold alone doesn't hold it, which is why the state swap re-reads
 	/// the rows rather than building the graph from the fold.

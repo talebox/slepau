@@ -46,9 +46,8 @@ pub struct OpOutcome {
 	/// the entry in its awaiting-durable tail until the node's sealed
 	/// sequence reaches it.
 	///
-	/// Absent from a node that doesn't pool, and from every `db.json`
-	/// written before this field existed — both mean "clears at ack",
-	/// which is exactly what those clients already did.
+	/// Absent from a node that doesn't pool — nothing here will seal this
+	/// write, so the client's entry clears at ack.
 	///
 	/// Recorded, never recomputed: a replay reports the sequence the write
 	/// was *originally* under, or a client would sit waiting on a seal
@@ -68,8 +67,7 @@ pub struct OpOutcome {
 	/// at its root, and broken silently, which is the only way it is ever
 	/// really broken.
 	///
-	/// Absent means `false`: every outcome any build ever wrote, and every
-	/// write on a node that holds its own pen.
+	/// Absent means `false`: every write on a node that holds its own pen.
 	#[serde(default, skip_serializing_if = "not")]
 	pub staged: bool,
 }
@@ -241,7 +239,7 @@ mod tests {
 
 	#[test]
 	fn a_db_without_ops_still_loads() {
-		// Every db.json written before op ids existed looks like this
+		// A box with no ring and nothing else to say writes exactly this
 		let db: DB = serde_json::from_str(r#"{"chunks":[]}"#).unwrap();
 		assert_eq!(db.op_seen("john", "babab_dabab"), None);
 	}
@@ -283,17 +281,16 @@ mod tests {
 	}
 
 	#[test]
-	fn an_outcome_recorded_before_the_pool_has_no_sequence() {
-		// A ring entry written by a build that had never heard of sequences,
-		// or by a node that doesn't seal: both mean "nothing to wait for",
-		// and both still load
+	fn an_outcome_without_a_sequence_round_trips() {
+		// A node with no seal to name records `seq: None`; an absent sequence
+		// stays absent on the wire
 		let id = "lusab_babad".parse::<ChunkId>().unwrap();
-		let legacy = format!(r#"{{"outcome":"applied","id":"{}"}}"#, id.to_quint());
-		let recorded: OpOutcome = serde_json::from_str(&legacy).unwrap();
+		let no_seq = format!(r#"{{"outcome":"applied","id":"{}"}}"#, id.to_quint());
+		let recorded: OpOutcome = serde_json::from_str(&no_seq).unwrap();
 		assert_eq!(recorded.seq, None);
 		assert_eq!(
 			serde_json::to_string(&recorded).unwrap(),
-			legacy,
+			no_seq,
 			"an absent sequence stays absent on the wire"
 		);
 	}

@@ -411,6 +411,16 @@ pub fn run_with(data: &Path, dir: &Path, undo: bool, mount: Option<PathBuf>) -> 
 	};
 	let run = batch::run_id();
 	let gate = send::SendGate::new();
+	// The tree this files is this install's machine tree, keyed by its
+	// device key like every ingest (`docs/anchor.md`) — the folder adopted
+	// here is the mount's, not another machine's
+	let machine = match crate::machine::identity(data, None, None) {
+		Ok(machine) => machine,
+		Err(why) => {
+			eprintln!("{why}");
+			return 1;
+		},
+	};
 	let sent = match rt.block_on(send::send(
 		&cfg,
 		Some(&token),
@@ -422,6 +432,7 @@ pub fn run_with(data: &Path, dir: &Path, undo: bool, mount: Option<PathBuf>) -> 
 		true,
 		&gate,
 		send::slice_bytes(),
+		&machine,
 	)) {
 		Ok(stats) => stats,
 		Err(why) => {

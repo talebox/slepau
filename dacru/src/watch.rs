@@ -502,6 +502,16 @@ pub fn run(data: &Path, dirs: Vec<PathBuf>, every: u64, once: bool) -> i32 {
 		}
 		// One run id per cycle: every folder's calls carry it
 		let run = client::batch::run_id();
+		// …and one machine identity per cycle, this install's own key
+		// (`crate::machine`): the watcher files under the same tree
+		// `dacru ingest` does.
+		let machine = match crate::machine::identity(data, None, None) {
+			Ok(machine) => machine,
+			Err(why) => {
+				log::warn!("{why} — this pass presents the hostname alone");
+				client::batch::Machine::named(session::hostname())
+			},
+		};
 		let mut sender = |root: &Path, o: &Outcome| -> Result<SendReport, String> {
 			let stats = rt.block_on(send::send(
 				&cfg,
@@ -515,6 +525,7 @@ pub fn run(data: &Path, dirs: Vec<PathBuf>, every: u64, once: bool) -> i32 {
 				false,
 				&gate,
 				send::slice_bytes(),
+				&machine,
 			))?;
 			if stats.refused.is_empty() {
 				told.remove(root);
@@ -551,6 +562,7 @@ pub fn run(data: &Path, dirs: Vec<PathBuf>, every: u64, once: bool) -> i32 {
 					client::batch::Run::of(&run),
 					&key,
 					at,
+					&machine,
 				))
 			},
 			&mut || send::announce_end(&cfg, Some(&token), &run),
@@ -1095,6 +1107,7 @@ mod tests {
 			client::batch::Run::of(RUN),
 			&receipt_key(&data),
 			&at,
+			&client::batch::Machine::named("laptop"),
 		))
 		.unwrap();
 		assert_eq!(door.asked(), vec![

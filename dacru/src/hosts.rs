@@ -197,7 +197,9 @@ impl HostsRoom {
 		let mut listed = Vec::with_capacity(rows.len());
 		for row in &rows {
 			let child = self.register(ino, row);
-			listed.push((row.name.clone(), child));
+			// The node keys a machine tree by its device id and puts the nice
+			// name on the row (`docs/anchor.md`); a person reads the name
+			listed.push((row.present_name(), child));
 		}
 		self.dirs.insert(ino, Listing::of(listed));
 		Ok(())
@@ -273,9 +275,12 @@ impl HostsRoom {
 	}
 
 	/// `lookup`. A held listing answers (yes or no) without the wire; a
-	/// cold walk costs one call per path component.
+	/// cold walk costs one call per path component. Under `hosts/` the
+	/// listing is always the road: the entries are keyed by device id and
+	/// the names a person types are the machines' labels, which only the
+	/// listing carries (`client::hosts::Row::present_name`).
 	pub fn lookup(&mut self, parent: u64, name: &str) -> Result<Meta, i32> {
-		if self.dirs.contains_key(&parent) {
+		if parent == HOSTS_ROOT_INO || self.dirs.contains_key(&parent) {
 			let ino = self.listing(parent)?.ino_of(name);
 			return match ino {
 				Some(ino) => self.meta_of(ino).ok_or(libc::ENOENT),
@@ -466,6 +471,36 @@ mod tests {
 		assert!(
 			t0.elapsed() < Duration::from_secs(1),
 			"no wait on a held listing"
+		);
+	}
+
+	/// The machine is keyed by its device id and displayed by its nice name
+	/// (`docs/anchor.md`, "The machine is a key"): the listing presents the
+	/// label, a `lookup` by the label resolves it, and the badge a mount
+	/// hangs on it is still the id.
+	#[test]
+	fn a_machine_presents_its_nice_name_and_looks_up_by_it() {
+		let door = Door::open(vec![
+			(200, r#"{"id":"hosts_id","kind":"dir"}"#),
+			(
+				200,
+				r#"{"entries":[{"name":"babab_dabab","label":"laptop","id":"m1","kind":"dir"}],"more":false}"#,
+			),
+		]);
+		let (mut room, _dir) = room_at(&door, Duration::from_secs(5));
+		let rows = room.readdir(HOSTS_ROOT_INO).expect("the listing");
+		assert_eq!(
+			rows[0].name, "laptop",
+			"the nice name is what a person sees"
+		);
+		let meta = room
+			.lookup(HOSTS_ROOT_INO, "laptop")
+			.expect("by the nice name, from the held listing");
+		assert!(meta.is_dir);
+		assert_eq!(
+			room.id_of(meta.ino).as_deref(),
+			Some("m1"),
+			"the entry stays keyed by its id — the badge says so"
 		);
 	}
 

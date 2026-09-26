@@ -119,7 +119,15 @@ impl SendGate {
 
 /// Sends what the local half wrote: the missing content, then the tree.
 /// One warm line per phase; refusals land in the receipt and the exit.
-pub fn run(data: &Path, root: &Path, out: &Outcome, token: &str) -> i32 {
+/// `machine` is this install's identity, presented on every tree call
+/// (`crate::machine`).
+pub fn run(
+	data: &Path,
+	root: &Path,
+	out: &Outcome,
+	token: &str,
+	machine: &batch::Machine,
+) -> i32 {
 	let entries = match entries_of(&out.manifest) {
 		Ok(v) => v,
 		Err(err) => {
@@ -142,6 +150,7 @@ pub fn run(data: &Path, root: &Path, out: &Outcome, token: &str) -> i32 {
 		true,
 		&gate,
 		slice_bytes(),
+		machine,
 	)) {
 		Ok(stats) => {
 			// A refusal nobody could write down is the one thing a receipt
@@ -160,6 +169,7 @@ pub fn run(data: &Path, root: &Path, out: &Outcome, token: &str) -> i32 {
 				batch::Run::of(&run),
 				&manifest::out_key(root),
 				&out.receipt,
+				machine,
 			)) {
 				eprintln!(
 					"Couldn't file the receipt on your node ({why}) — it's still at {}.",
@@ -219,6 +229,7 @@ pub(crate) async fn send(
 	whole_run: bool,
 	gate: &SendGate,
 	slice: u64,
+	machine: &batch::Machine,
 ) -> Result<SendStats, String> {
 	send_with(
 		cfg,
@@ -231,6 +242,7 @@ pub(crate) async fn send(
 		gate,
 		slice,
 		in_flight(),
+		machine,
 	)
 	.await
 }
@@ -250,6 +262,7 @@ async fn send_with(
 	gate: &SendGate,
 	slice: u64,
 	at_once: usize,
+	machine: &batch::Machine,
 ) -> Result<SendStats, String> {
 	let mut stats = SendStats::default();
 	if entries.is_empty() {
@@ -365,7 +378,7 @@ async fn send_with(
 		cfg,
 		token,
 		stamp_of(run, plan),
-		&session::hostname(),
+		machine,
 		&root.to_string_lossy(),
 		entries,
 	)
@@ -611,6 +624,7 @@ pub(crate) async fn converge_receipt(
 	run: batch::Run<'_>,
 	entry: &str,
 	receipt: &Path,
+	machine: &batch::Machine,
 ) -> Result<(), String> {
 	let bytes = fs::read(receipt).map_err(|e| e.to_string())?;
 	let size = bytes.len() as u64;
@@ -631,15 +645,13 @@ pub(crate) async fn converge_receipt(
 	let mtime = fs::metadata(receipt)
 		.map(|md| hashing::mtime_ns(&md))
 		.unwrap_or(0);
-	batch::tree(cfg, token, run, &session::hostname(), ".receipts", &[
-		TreeEntry {
-			path: format!("{entry}.txt"),
-			kind: "file".into(),
-			size,
-			mtime,
-			blake3: Some(hash),
-		},
-	])
+	batch::tree(cfg, token, run, machine, ".receipts", &[TreeEntry {
+		path: format!("{entry}.txt"),
+		kind: "file".into(),
+		size,
+		mtime,
+		blake3: Some(hash),
+	}])
 	.await?;
 	Ok(())
 }
@@ -837,6 +849,7 @@ mod tests {
 				&gate,
 				batch::MAX_BYTES,
 				1,
+				&batch::Machine::named("laptop"),
 			))
 			.unwrap();
 		assert_eq!(
@@ -884,6 +897,7 @@ mod tests {
 				&gate,
 				batch::MAX_BYTES,
 				1,
+				&batch::Machine::named("laptop"),
 			))
 			.unwrap();
 		assert_eq!((stats.sent, stats.sent_bytes), (0, 0));
@@ -938,6 +952,7 @@ mod tests {
 				true,
 				&gate,
 				4,
+				&batch::Machine::named("laptop"),
 			))
 			.unwrap();
 		assert_eq!(
@@ -993,6 +1008,7 @@ mod tests {
 				true,
 				&gate,
 				4,
+				&batch::Machine::named("laptop"),
 			))
 			.unwrap();
 		assert_eq!(
@@ -1039,6 +1055,7 @@ mod tests {
 				true,
 				&gate,
 				4,
+				&batch::Machine::named("laptop"),
 			))
 			.unwrap();
 		assert_eq!((stats.sent, stats.sent_bytes), (0, 0));
@@ -1322,6 +1339,7 @@ mod tests {
 			batch::Run::of("ingest_t1h69s_test06"),
 			&key,
 			&at,
+			&batch::Machine::named("laptop"),
 		))
 		.unwrap();
 		assert_eq!(door.asked(), vec![batch::HAVE, batch::BLOBS, batch::TREE]);
@@ -1348,6 +1366,7 @@ mod tests {
 			batch::Run::of("ingest_t1h69s_test07"),
 			&key,
 			&at,
+			&batch::Machine::named("laptop"),
 		))
 		.unwrap();
 		assert_eq!(
@@ -1364,6 +1383,7 @@ mod tests {
 				batch::Run::default(),
 				&key,
 				&tmp.join("gone.txt"),
+				&batch::Machine::named("laptop"),
 			))
 			.is_err()
 		);

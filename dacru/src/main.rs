@@ -38,7 +38,7 @@ use dacru::{
 	ingest,
 	kurji::{KurjiRoom, NodeCounter},
 	lock::LockOk,
-	outbox, paths, pin, rehearse, rules, session, status, sync, takeout, watch,
+	machines, outbox, paths, pin, rehearse, rules, session, status, sync, takeout, watch,
 	world::World,
 };
 use fs::DacruFs;
@@ -52,6 +52,13 @@ struct Cli {
 	data: Option<PathBuf>,
 	#[command(subcommand)]
 	cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum MachinesCmd {
+	/// Relabel one of your machines — the tree is keyed by its id, so
+	/// nothing moves
+	Rename { name: String, to: String },
 }
 
 #[derive(Subcommand)]
@@ -75,6 +82,23 @@ enum Cmd {
 		/// Skip the first-time summary and prompt
 		#[arg(long)]
 		yes: bool,
+		/// Present this nice name instead of this machine's hostname — the
+		/// tree is keyed by the device key, so this only relabels
+		#[arg(long = "as", value_name = "NAME")]
+		as_name: Option<String>,
+		/// Claim the tree already filed under this nice name (a reinstall's
+		/// road) — the old install's next ingest is refused
+		#[arg(long, value_name = "NAME")]
+		adopt: Option<String>,
+	},
+	/// This box's machines: the list, and the relabel — the tree is keyed
+	/// by the device id, so a rename never moves an entry
+	Machines {
+		/// Print the list as JSON
+		#[arg(long)]
+		json: bool,
+		#[command(subcommand)]
+		cmd: Option<MachinesCmd>,
 	},
 	/// Move a Google Takeout in: your photos land in the gallery, with
 	/// their albums and the dates Google had for them. Safe to run again
@@ -169,12 +193,24 @@ fn main() {
 	let code = match cli.cmd {
 		Cmd::Login { user, family } => session::login(&data, &user, family),
 		Cmd::Mount { dir } => mount(&data, &dir),
-		Cmd::Ingest { dir, yes } => ingest::run_cmd(&data, &dir, yes),
+		Cmd::Ingest {
+			dir,
+			yes,
+			as_name,
+			adopt,
+		} => ingest::run_cmd(&data, &dir, yes, &ingest::Options { as_name, adopt }),
 		Cmd::Takeout { dir } => takeout::run(&data, &dir),
 		Cmd::Rehearse { dirs, fast } => rehearse::run(&data, &dirs, fast),
 		Cmd::Adopt { dir, undo } => adopt::run(&data, &dir, undo),
 		Cmd::Trash { empty } => adopt::trash_cmd(&data, empty),
 		Cmd::Logout => session::logout(&data),
+		Cmd::Machines { json, cmd } => machines::run(
+			&data,
+			json,
+			cmd.map(|c| match c {
+				MachinesCmd::Rename { name, to } => machines::Cmd::Rename { name, to },
+			}),
+		),
 		Cmd::Watch { dirs, every, once } => watch::run(&data, dirs, every, once),
 		Cmd::Status { json } => status::run(&data, json),
 		Cmd::Daemon { dir, off } => daemon::install(&data, dir, off),

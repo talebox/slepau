@@ -293,7 +293,7 @@ not the answer — standing still, nothing; a join, the box and its household; a
 pen move, the pen and the two boxes it crosses; pins, the pinned marks;
 safety amber/red, one address's copies and the gap.
 
-### The teaching loop and the guest door
+### The teaching loop
 
 The one scripted animation, on `/app/fed/how`: a photo lands and is sealed
 into two households; the shed's box goes dark — *1 copy, 1 household, not
@@ -303,11 +303,15 @@ seconds, no words, played once when scrolled to, with a replay control.
 **Where it appears**, by value per byte: **A** the `/app/fed` empty state, the
 example map small; **B** the top of the federated page, turning
 `Copies: 3 across 2` into something you can see; **C** `/app/fed/how`, the
-long form that pays for itself by shortening the ceremonies; **D** **the guest
-door** — `web/apps/talebox/GuestFed.svelte` is a still of the example plus the
-trust sentence, *"Your photos live on your boxes. Your cousin's box can hold a
-copy it cannot read."* The page does not move, the component travels; no page
-mounts it yet.
+long form that pays for itself by shortening the ceremonies; **D** the guest
+door, below.
+
+### The guest door
+
+`web/apps/talebox/GuestFed.svelte` is a still of the example plus the trust
+sentence — *"Your photos live on your boxes. Your cousin's box can hold a copy
+it cannot read."* That is the best argument the project has; the page does not
+move, the component travels. No page mounts it yet.
 
 ### Root is not a link — the hand-over ceremony
 

@@ -21,7 +21,7 @@ rooms behind the desk.
 > **2026-09-07 — the hand-over is wired.** `POST /auth/users/{name}/reclaim`
 > (docs/auth_roles.md, Decision 5) reaches People: it follows the New-user
 > refusal for a departed name, super only — see "Users" below. And the
-> profile photo already lives in Account (`Account.svelte`, the plan.md
+> profile photo already lives in Account (`Account.svelte`, the docs/ui/plan.md
 > chore), not in chunk.
 >
 > **2026-09-07 — login's dead end is closed.** `/login` carries a quiet

@@ -200,7 +200,7 @@ faster or slower on the way in, where the gear has room.
 
 ## The overlay
 
-**The ring is an anchor.** This reverses `plan.md`'s struck-through ban,
+**The ring is an anchor.** This reverses `docs/ui/plan.md`'s struck-through ban,
 whose reason — the overlay could not get you home — is dissolved rather
 than argued with: the ring is already labelled and state-truthful.
 
@@ -292,7 +292,7 @@ answer a jam with the stop — the question `escape.js` leaves here.
   "Your data" — the exit hatch is still a right, and the room that holds the
   rest of what is yours is where it belongs. `download` is honoured in the
   path shape and ignored cross-origin; `app_href` handles the chunk endpoint
-  on an auth page. One `plan.md` sentence ("one tap from home") was the
+  on an auth page. One `docs/ui/plan.md` sentence ("one tap from home") was the
   right's expression, not the right.
 - **Safety: ambient everywhere, detail in auth.** The frame's hue *is* the
   safety channel on every screen, the ring's hue the same on home: the frame

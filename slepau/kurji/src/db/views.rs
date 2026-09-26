@@ -3078,10 +3078,16 @@ impl DB {
 	/// not a place. Smallest paths first, capped at [`MAX_PLACES`] per
 	/// record, so a cut is deterministic rather than whichever entry the
 	/// walk reached first.
+	///
+	/// The absence is **this view's** rule, not the function's: a record
+	/// no entry of the asker's names still answers the box's own clock in
+	/// [`DB::place_facts_of`], and a place listing has nothing to show of
+	/// it — so the row goes and the reading stays.
 	pub fn places_of(&self, owner: &str, ids: &[MediaId]) -> HashMap<MediaId, Vec<String>> {
 		self
 			.place_facts_of(owner, ids)
 			.into_iter()
+			.filter(|(_, (paths, _))| !paths.is_empty())
 			.map(|(id, (paths, _))| (id, paths))
 			.collect()
 	}
@@ -3101,8 +3107,12 @@ impl DB {
 	/// is not an honest answer, so it sits out; nanoseconds on the entry,
 	/// seconds here.
 	///
-	/// A record no entry of the asker's names is **absent**, not an empty
-	/// row — a loose cell, same as [`DB::places_of`] answers.
+	/// **The clock is the box's, the row is the view's.** A record no entry
+	/// of the asker's names answers with no paths and its own clock —
+	/// never with nothing — so this half can't disagree with
+	/// [`DB::mtimes_by_record`]. Dropping the *row* for such a record is a
+	/// place view's own rule ([`DB::places_of`],
+	/// [`DB::facts_places_page`]), never an erasure here.
 	pub(super) fn place_facts_of(
 		&self,
 		owner: &str,
@@ -3136,9 +3146,6 @@ impl DB {
 					continue;
 				}
 				paths.push(path);
-			}
-			if paths.is_empty() {
-				continue;
 			}
 			paths.sort_by(|a, b| (a.split('/').count(), a).cmp(&(b.split('/').count(), b)));
 			paths.truncate(MAX_PLACES);

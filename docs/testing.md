@@ -317,7 +317,8 @@ nu -c 'source scripts/source.nu; load_env_dev; cargo test -p talebox --lib fed::
   moved there so the app core can share them; `common::socket` re-exports
   them). If a serde attribute changes, those tests fail — update deliberately.
 - `op`/`base` are optional and omitted when absent
-  (`legacy_message_parses_without_op_or_base`). Two write shapes ride it:
+  (`a_plain_message_without_op_or_base_parses` — a browser's plain message,
+  a live shape). Two write shapes ride it:
   `edit_broadcasts_diff_and_view` (whole-value) and the field editor's
   `a_patch_edits_the_fields_and_keeps_the_block` (`docs/notes.md`, "Writes are
   field-shaped").

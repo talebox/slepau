@@ -19,7 +19,7 @@
 	 * *empty*: their own marks over dashed outlines, nothing to read. The
 	 * question is still "who's waiting on me?", and with nobody at the desk
 	 * the answer is the picture of the desk itself, not a sentence about it
-	 * (docs/ui/interiors.md, "Show, don't tell").
+	 * (docs/ui/plan.md, "Show, don't tell").
 	 *
 	 * **No approve button here.** A signature comes with a map, an attestation
 	 * and an aftermath, and that furniture stays on its own page — the desk's
@@ -103,8 +103,8 @@
 	/** The desk has an answer, and the answer is "nothing". */
 	$: quiet = desk && !joins.length && !invites.length;
 
-	// The house line: "N people · N boxes · epoch E" (docs/auth_roles.md,
-	// Decision 6 — there are no sites to count).
+	// The house line: "N people · N boxes · epoch E" (docs/auth_roles.md —
+	// there are no sites to count).
 	$: house = !counts
 		? ""
 		: [

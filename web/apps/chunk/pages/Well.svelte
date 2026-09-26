@@ -128,7 +128,7 @@
 			<!-- An empty well is one ghost card in the cards' own grid: the well's
 			     shape drawn dashed, the plus where a card's picture would be. The
 			     shape is the invitation; the label is for those who cannot see it
-			     (`docs/ui/interiors.md`). -->
+			     (`docs/ui/plan.md`). -->
 			<div style="gap: 20px;" class="grid-r">
 				<button
 					class="ghost"

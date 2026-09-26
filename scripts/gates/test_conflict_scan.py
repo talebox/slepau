@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pins `scripts/gates/conflict_scan.py` — the lane the incident wanted.
 
-`docs/ui/audit_apps.md` carried a literal `<<<<<<< HEAD` line through the
+`docs/ui/plan.md` carried a literal `<<<<<<< HEAD` line through the
 merge `ac4fd066` (2026-09-21) and kept it until `3c05b07c`. All lanes
 were green, so the lane's edges are what need pinning:
   * each marker git writes fails, at its own line, nonzero;
@@ -117,9 +117,9 @@ def main():
 	)
 	case(
 		"the 2026-09-21 shape: a marker above a blockquote banner",
-		{"docs/ui/audit_apps.md": "> banner\n>\n" + LT + "\n> **Since.**\n"},
+		{"docs/ui/plan.md": "> banner\n>\n" + LT + "\n> **Since.**\n"},
 		1,
-		"docs/ui/audit_apps.md:3:",
+		"docs/ui/plan.md:3:",
 	)
 
 	failed = CASES.count(False)

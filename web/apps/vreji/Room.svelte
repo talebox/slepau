@@ -20,7 +20,7 @@
 
 	start();
 	// The island's half of the destroy contract: without this the module's
-	// loop keeps asking the log from a room nobody is in (docs/ui/audit_apps.md,
+	// loop keeps asking the log from a room nobody is in (docs/ui/plan.md §Owed,
 	// V1 — 9 requests every 30 s, forever). `stop` is the store's, so leaving is
 	// the same fact as arriving, and crossing back re-holds the loop.
 	onDestroy(stop);

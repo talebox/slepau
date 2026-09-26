@@ -1,6 +1,6 @@
 <script>
 	/**
-	 * The empty-shelf card, in chunk's `.tip fc` shape (docs/ui/interiors.md):
+	 * The empty-shelf card, in chunk's `.tip fc` shape (docs/ui/plan.md):
 	 * a dashed drop-zone box, an optional headline + emoji, and — only where
 	 * they make sense — a desktop drop hint and a plus button wired to the
 	 * file input.

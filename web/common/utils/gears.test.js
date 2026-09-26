@@ -260,7 +260,7 @@ test("every gear the machine carries is drawn exactly once", () => {
 // ── purity: the same machine always draws the same picture ──────────────────
 
 test("the layout is a pure function of the machine", () => {
-	// docs/ui/federation.md's rule, and the same one applies here: the same
+	// docs/ui/plan.md's rule, and the same one applies here: the same
 	// input must always draw the same picture, or motion means nothing.
 	const at = (s) => s.gears.map((g) => g.at);
 	const a = solve_train(apps([18, 34, 26]), 390, 780);

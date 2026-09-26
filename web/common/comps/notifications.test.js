@@ -19,7 +19,7 @@
  * render time against `./cards.js` — never carried on the notification. The
  * shared store that carried a component is what took lane 2 down (`beba0b6d`:
  * `stores/media.ts` → `comps/Upload.svelte`, an unknown extension to the
- * lane's loader; `docs/ui/audit_chunk.md` §6), and the rule that no store may
+ * lane's loader; `docs/ui/plan.md` §Owed), and the rule that no store may
  * import a view is checked below, over every file in `stores/`.
  */
 

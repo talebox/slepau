@@ -444,7 +444,7 @@ export function start() {
  *
  * After this the log hears from a vreji nobody is looking at exactly never:
  * the loop's subscriptions are gone, so the heartbeat has nobody to wake
- * (docs/ui/audit_apps.md, V1 — it used to be nine requests every 30 s for the
+ * (docs/ui/plan.md §Owed, V1 — it used to be nine requests every 30 s for the
  * rest of the page's life). `start()` holds the loop again on the next
  * mount, because the island can be crossed back to.
  */

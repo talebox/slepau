@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""No conflict marker rides a commit (docs/ui/audit_apps.md).
+"""No conflict marker rides a commit (docs/ui/plan.md).
 
 The merge night of 2026-09-21 landed eight contributor branches. One of
-them (`ac4fd066`) hit a conflict in `docs/ui/audit_apps.md`, resolved it
+them (`ac4fd066`) hit a conflict in `docs/ui/plan.md`, resolved it
 by hand, and committed the `<<<<<<< HEAD` line along with the
 resolution. Every lane was green: nothing read the docs for a marker.
 It rode to master and left in a commit whose only job was to delete

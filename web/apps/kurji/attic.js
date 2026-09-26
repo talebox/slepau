@@ -136,7 +136,7 @@ export const apply_page = (entries = [], page = {}) => ({
 // whether an entry exists is its owner's business — and a route that names
 // no entry will name no entry however often it is asked. That is the one
 // refusal with no retry in it: a button that provably cannot change the
-// answer is a lie with a button on it (K17, `docs/ui/audit_kurji.md`).
+// answer is a lie with a button on it (K17, `docs/ui/plan.md` §Owed).
 // Everything else is `views.js`'s refused read — a paced door (429 is
 // ordinary weather), a 5xx, a transport failure — where the folder is
 // still the person's and the retry is the one thing that can prove it.

@@ -1,7 +1,7 @@
 /**
  * The rim's word, pinned: the name is the name.
  *
- * Row 9 of the "show, don't tell" wave (`docs/ui/interiors.md` §The
+ * Row 9 of the "show, don't tell" wave (`docs/ui/plan.md` §The
  * vocabulary): the frame's lower rim used to carry `your story` under the
  * name — a label repeating what the machine already says, and a second
  * type line that read as a second-class citizen at ink contrast. The

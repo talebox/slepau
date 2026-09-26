@@ -149,7 +149,7 @@ test("the box's clock folds off an answer, and one without it changes nothing", 
 // One hung `GET /kurji/facts/mine` used to be a wordless spinner for the
 // session: `snap$` stayed null, `pulling` latched shut, and no later ping
 // or post-write pull could land. The rules below are the pure half of the
-// fix (`docs/ui/audit_kurji.md` §3, K2); `store.js` is their thin shell.
+// fix (`docs/ui/plan.md` §Owed, K2); `store.js` is their thin shell.
 
 test("a landed snap beats an error: the partial library is never covered by a notice", () => {
 	assert.equal(pull_state({ snap: {}, started: 1, err: "429 slow down" }), "ready")

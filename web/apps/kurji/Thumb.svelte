@@ -37,7 +37,7 @@
 	 * state.
 	 *
 	 * **Form carries the meaning; words are for what a person must read**
-	 * (`docs/ui/interiors.md` — the doctrine this cell is the worked example
+	 * (`docs/ui/plan.md` — the doctrine this cell is the worked example
 	 * of). So the component *dispatches* the state and the cell paints it:
 	 *
 	 * - **asking** — the door has not answered yet; the glyph and nothing

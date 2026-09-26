@@ -363,7 +363,7 @@ const read_at = (stats, { now, since, moved = since }) => {
 /**
  * The one line the island says about the librarian, or `null` for "say
  * nothing" — the contract `filing_line` had, spoken in lanli's own state
- * instead of the converter queue's (docs/ui/audit_librarian.md, L1;
+ * instead of the converter queue's (docs/ui/plan.md §Owed, L1;
  * `docs/kurji.md`'s busy-line finding, rewritten 2026-09-22).
  *
  * The states, in the word the docs already give a person

@@ -5,7 +5,7 @@ import { compile } from "svelte/compiler"
 import { strip_comments } from "../../lint_islands.js"
 
 // The carriers wave: the words these rows shed, and the form that took
-// their place (`docs/ui/audit_noise.md` rows 2, 6, 10, 11). `node --test`
+// their place (`docs/ui/plan.md` §The vocabulary rows 2, 6, 10, 11). `node --test`
 // can't mount a Svelte component (no parcel, no DOM), so each screen's
 // half is pinned as source — the markup and the call shape are the
 // surface (`views.test.js`/`attic.test.js` idiom). Comments are blanked

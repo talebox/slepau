@@ -70,7 +70,7 @@
  * and then **the kurji service is killed mid-run** (`<stack>/logs/kurji.pid`)
  * so every door of it answers through nginx as a proxy 502. That is the one
  * way this lane can show a *failure* state — a refused read, a refused pull —
- * and the shape the failure vocabulary is about (`docs/ui/audit_kurji.md` §3).
+ * and the shape the failure vocabulary is about (`docs/ui/plan.md` §Owed).
  * Its checkpoints, per size:
  *
  *   view-gone      (first size only, the door still alive) a bogus view id:

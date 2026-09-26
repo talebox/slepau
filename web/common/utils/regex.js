@@ -3,9 +3,9 @@
 // `utils.js` re-exports them; import from either.
 //
 // `TITLE`, `ACCESS` and `PROPERTY` are deliberately absent: they are the note
-// grammar's own regions, read by `common/src/note.rs` and its dacru twin and
-// by `chunk/src/format.rs`, and **nothing in JS parses a note's text**
-// (`docs/notes.md`, "One grammar, Rust twice, and nothing in JS"). A baked
+// grammar's own regions, read by `common/src/note.rs` and
+// `chunk/src/format.rs`, and **nothing in JS parses a note's text**
+// (`docs/notes.md`, "One grammar, Rust once, and nothing in JS"). A baked
 // pattern here would be a twin to drift from — what the web renders is the
 // `body` a view carries, and what it edits is fields.
 

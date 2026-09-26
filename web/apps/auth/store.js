@@ -91,7 +91,7 @@ export const refusal = (e) => {
  * `root.k` never travels: a link granting root would write a document
  * saying that box may sign while the thing that lets it sign stays
  * here. Root is a hand-over, in person, and it has its own ceremony
- * (docs/ui/federation.md).
+ * (docs/ui/plan.md).
  */
 export const TIERS = [
 	{

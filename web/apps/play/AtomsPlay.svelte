@@ -1,6 +1,6 @@
 <script>
 	/**
-	 * The atoms playground — `docs/ui/interiors.md`, "The motion layer",
+	 * The atoms playground — `docs/ui/plan.md`, "The motion layer",
 	 * sequencing step 1: the five choreographies, tuned by eye. Pays triple:
 	 * guest-door heroes, empty states, and the dive's stage material.
 	 *

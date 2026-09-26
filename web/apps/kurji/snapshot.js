@@ -239,7 +239,7 @@ export const pull_expired = (started, now, deadline = PULL_DEADLINE_MS) =>
  * outlived its deadline. **A failed pull never latches** — its flight is
  * over — and neither does one that never settles: the latch is what turned
  * a single hung `GET /kurji/facts/mine` into a session-long silence, every
- * later drop refused by it (`docs/ui/audit_kurji.md` §3, K2). Pure. */
+ * later drop refused by it (`docs/ui/plan.md` §Owed, K2). Pure. */
 export const pull_open = (started, now, deadline = PULL_DEADLINE_MS) =>
 	started == null || pull_expired(started, now, deadline)
 

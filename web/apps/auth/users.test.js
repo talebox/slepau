@@ -1,5 +1,5 @@
 /**
- * The foot of the people list (docs/ui/interiors.md, "Show, don't tell").
+ * The foot of the people list (docs/ui/plan.md, "Show, don't tell").
  *
  * `Users.svelte`'s foot used to read "Scroll for more 👇" under a spinner
  * that mounted only while fetching. The instruction is gone: one foot, kept

@@ -20,7 +20,7 @@
 
   function update_value(value) {
     // The write and its report live together in the store's actions
-    // (docs/ui/audit_apps.md, S3: the editor used to save in silence).
+    // (docs/ui/plan.md §Owed, S3: the editor used to save in silence).
     actions.setSchedule(value);
   }
   function update_value_debounce(value) {

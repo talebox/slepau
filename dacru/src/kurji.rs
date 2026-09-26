@@ -2356,6 +2356,52 @@ mod tests {
 		assert_eq!(r.lookup(KURJI_ROOT_INO, "nope"), Err(libc::ENOENT));
 	}
 
+	/// **The ruling** — a view is a question, and the flat room's floor is
+	/// the **home view's** own page: everything the person owns that the
+	/// box can describe, the attic included. A counter-only listing leaves
+	/// the attic off, and the floor must not be that.
+	///
+	/// Red as written: this wire's counter-only set is `lake.jpg` alone,
+	/// while its home view's page carries `attic.jpg` too (bytes with no
+	/// question — the attic), and the flat room still answers `ENOENT` for
+	/// the attic.
+	#[test]
+	fn the_flat_room_renders_the_home_views_answer_attic_included() {
+		let lake = record("babab_dabab", "lake.jpg", LAKE, 2);
+		let attic = record("kolab_domur", "attic.jpg", CABIN, 1);
+		let dir = TmpDir::new("dacru_dock", "home_attic");
+		let cache = Arc::new(Mutex::new(
+			BlobCache::open(dir.join("blobs"), 1 << 20).expect("a blob cache dir"),
+		));
+		let wire = FakeCounter {
+			// What the counter-only listing answers: what's on the counter,
+			// and nothing off it.
+			records: vec![lake.clone()],
+			blobs: [(hex_of(LAKE), LAKE.to_vec()), (hex_of(CABIN), CABIN.to_vec())]
+				.into_iter()
+				.collect(),
+			views: vec![home_meta("babab_babab", 0)],
+			view_pages: [(
+				"babab_babab".to_string(),
+				complete(vec![lake, attic]),
+			)]
+			.into_iter()
+			.collect(),
+			..Default::default()
+		};
+		let mut room =
+			KurjiRoom::with_wire(Box::new(wire), None, cache, dir.path(), None).unwrap();
+		let attic = room
+			.lookup(KURJI_ROOT_INO, "attic.jpg")
+			.expect("the home view's page holds the attic");
+		room.open(attic.ino, false, false).unwrap();
+		assert_eq!(
+			room.read(attic.ino, 0, 64).unwrap(),
+			CABIN,
+			"and the attic's bytes read behind it"
+		);
+	}
+
 	/// A crawler earns metadata only: the whole room stats with correct
 	/// sizes and not one byte moves, and a `read` of a placeholder nobody
 	/// opened is refused rather than quietly fetching a gigabyte.

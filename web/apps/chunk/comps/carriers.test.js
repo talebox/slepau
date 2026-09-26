@@ -1,5 +1,5 @@
 /**
- * The three ratified noise rows, pinned by source (`docs/ui/audit_noise.md`):
+ * The three ratified noise rows, pinned by source (`docs/ui/plan.md` §The vocabulary):
  * the card's age moved to its edge (row 3), the empty well became a ghost
  * card (row 5), and the raw editor row became a real switch (row 12).
  *

@@ -1,5 +1,5 @@
 /**
- * The header's effort control (`docs/ui/audit_noise.md` row 7): one meter,
+ * The header's effort control (`docs/ui/plan.md` §The vocabulary row 7): one meter,
  * three segments, the level as shape, the word said once.
  *
  * The control used to be a `<select>` whose every option read `Thinking: …`

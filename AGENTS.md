@@ -421,10 +421,11 @@ Hard rules:
   control swings ×1.25 with no cargo running, temps stay 56–61 °C (the
   cap, not heat), and the state recovers when the box is left idle. Seven
   runs of the same 623–628-unit graph, measured 2026-09-25 at `ad663e4d`
-  (`.tmp/audit/timing-variance.md`, raw data `.tmp/audit/exp-294/`): the
-  slowest ran ×1.40 the fastest in unit time and ×1.22 in wall, with every
-  kind moving together (lib rustc ×1.41, build-script runs ×1.39, bin
-  links ×1.14) while cargo's unit *order* is identical run to run
+  (`.tmp/audit/timing-variance.md`, raw data `.tmp/audit/exp-294/` — `.tmp/`
+  evidence is cited unchecked by design, gitignored and absent in a fresh
+  worktree): the slowest ran ×1.40 the fastest in unit time and ×1.22 in
+  wall, with every kind moving together (lib rustc ×1.41, build-script runs
+  ×1.39, bin links ×1.14) while cargo's unit *order* is identical run to run
   (Spearman ≥0.997) — the machine, not the scheduler. A saving below
   ~30 % is unresolvable in one run; robust with no measurement at all: a
   crate's **presence or absence** in the unit list (a cut is a cut) and

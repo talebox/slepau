@@ -440,16 +440,15 @@ fn a_second_member_can_neither_edit_nor_fence_nor_delete_the_firsts_view() {
 	);
 }
 
-/// The view contract, §The starter set: *"Three views, minted for a person
-/// the first time they are asked for, marked `starter: true`, deletable"* —
-/// and `docs/kurji.md`: *"the starter set ships as exactly that: a few
-/// pre-made views (timeline, …) that are worked examples, not fixtures;
-/// delete them and nothing breaks."* The same first ask also answers the
-/// room's own home view — `library` — which is not a worked example:
-/// `root: true`, `starter: false`, and the one view a delete will not
-/// take. Asserted at its weakest common shape: asking answers pre-made
-/// views, one of them the timeline, each starter wearing `starter: true`,
-/// exactly one `library` rooted, and deleting a starter is allowed.
+/// The view contract, §The starter set: *"Two views — `added`, `recent` —
+/// minted for a person the first time they are asked for, marked `starter:
+/// true`, deletable: a few pre-made views that are worked examples, not
+/// fixtures."* The same first ask also answers the room's own home view —
+/// `library` — which is not a worked example: `root: true`, `starter:
+/// false`, and the one view a delete will not take. Asserted at its weakest
+/// common shape: asking answers pre-made views, `added` and `recent` among
+/// them, each starter wearing `starter: true`, exactly one `library`
+/// rooted, and deleting a starter is allowed.
 #[test]
 fn asking_for_views_the_first_time_mints_the_starter_set() {
 	let (box_, admin) = box_with_super("starters");
@@ -468,8 +467,8 @@ fn asking_for_views_the_first_time_mints_the_starter_set() {
 	let starters: Vec<&Value> = views.iter().filter(|v| v["starter"] == j!(true)).collect();
 	assert_eq!(
 		starters.len(),
-		3,
-		"the three worked examples, and nothing else claims to be one:\n{list}"
+		2,
+		"the two worked examples, and nothing else claims to be one:\n{list}"
 	);
 	let home: Vec<&Value> = views.iter().filter(|v| v["root"] == j!(true)).collect();
 	assert_eq!(
@@ -488,8 +487,13 @@ fn asking_for_views_the_first_time_mints_the_starter_set() {
 		"the home view is `library`:\n{list}"
 	);
 	assert!(
-		views.iter().any(|v| v["name"].as_str() == Some("timeline")),
-		"both docs name `timeline` in the starter set:\n{list}"
+		views.iter().any(|v| v["name"].as_str() == Some("added"))
+			&& views.iter().any(|v| v["name"].as_str() == Some("recent")),
+		"docs/kurji.md names `added` and `recent` in the starter set:\n{list}"
+	);
+	assert!(
+		!views.iter().any(|v| v["name"].as_str() == Some("timeline")),
+		"the retired starter is never minted for a fresh box:\n{list}"
 	);
 
 	// "Delete them and nothing breaks" — a starter deletes like any other.
@@ -1025,12 +1029,13 @@ fn a_whole_home_ingest_mints_zero_conversions_and_leaves_the_gallery_alone() {
 	let (box_, admin) = box_with_super("ingest_costs_nothing");
 	let dropped = upload(&box_, &admin, "by_hand.png", PIXEL);
 
-	// "added by hand" — the starter view that reproduces the old curated
-	// wing exactly (`docs/kurji.md`, "The tier's two jobs").
+	// `added` — the question that reproduces the old curated wing exactly
+	// (`docs/kurji.md`, "The tier's two jobs"); the starter of that name
+	// carries it too.
 	let gallery = make_view(
 		&box_,
 		&admin,
-		"added by hand",
+		"added",
 		membership(j!([{ "type": "arrival", "value": "drop" }]), j!([]), j!([])),
 	);
 	assert!(

@@ -2942,7 +2942,7 @@ mod tests {
 	fn by_date_groups_into_month_subdirectories() {
 		let view = view_meta(
 			"babab_dabab",
-			"timeline",
+			"recent",
 			wire::Shape::ByDate,
 			wire::NameScheme::Given,
 			0,
@@ -2954,7 +2954,7 @@ mod tests {
 		let mut pages = HashMap::new();
 		pages.insert("babab_dabab".to_string(), complete(records));
 		let mut r = room_with_views("bydate", vec![view], pages);
-		let dir = r.room.root_view_lookup("timeline").unwrap();
+		let dir = r.room.root_view_lookup("recent").unwrap();
 		let rows = r.room.readdir(dir.ino).unwrap();
 		let month_dirs: Vec<&str> = rows
 			.iter()

@@ -89,7 +89,7 @@ use crate::{
 	db::{
 		DB, Media, MediaId, blobs as store,
 		meta::{BlobHash, FileMeta},
-		tree::{Adoption, EntryId, EntryKind, Stat, Tree},
+		tree::{Adoption, EntryId, EntryKind, MachineSpec, Stat, Tree},
 	},
 	ends::{logged_in, sanitize_filename},
 };
@@ -1478,11 +1478,7 @@ fn machine_root(
 			tree
 				.note_machine(
 					Some(existing),
-					device,
-					key,
-					label,
-					user,
-					now,
+					MachineSpec::new(device, key, label, user, now),
 					Some(adoption),
 				)
 				.map(Some)
@@ -1529,11 +1525,7 @@ fn machine_root(
 					return tree
 						.note_machine(
 							Some(existing),
-							device,
-							key,
-							label,
-							user,
-							now,
+							MachineSpec::new(device, key, label, user, now),
 							Some(adoption),
 						)
 						.map(Some)
@@ -1549,7 +1541,7 @@ fn machine_root(
 				));
 			}
 			tree
-				.note_machine(None, device, key, label, user, now, None)
+				.note_machine(None, MachineSpec::new(device, key, label, user, now), None)
 				.map(Some)
 				.map_err(|e| (StatusCode::CONFLICT, e))
 		},

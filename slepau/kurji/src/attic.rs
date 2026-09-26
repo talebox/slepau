@@ -992,7 +992,10 @@ mod tests {
 	use kurji::MEDIA_FOLDER;
 
 	use super::*;
-	use crate::db::{Media, tree::Stat};
+	use crate::db::{
+		Media,
+		tree::{MachineSpec, Stat},
+	};
 
 	fn test_ip() -> ClientIp { ClientIp(IpAddr::V4(Ipv4Addr::LOCALHOST)) }
 
@@ -1063,7 +1066,11 @@ mod tests {
 		let laptop = {
 			let mut db = db.wlock();
 			db.tree_mut()
-				.note_machine(None, "babab_dabab", "aabb", "laptop", "keeper", 7, None)
+				.note_machine(
+					None,
+					MachineSpec::new("babab_dabab", "aabb", "laptop", "keeper", 7),
+					None,
+				)
 				.unwrap()
 		};
 		let hosts = {
@@ -1155,7 +1162,11 @@ mod tests {
 		let laptop = {
 			let mut db = db.wlock();
 			db.tree_mut()
-				.note_machine(None, "babab_dabab", "aabb", "laptop", "anna", 7, None)
+				.note_machine(
+					None,
+					MachineSpec::new("babab_dabab", "aabb", "laptop", "anna", 7),
+					None,
+				)
 				.unwrap()
 		};
 		assert_eq!(
@@ -1205,7 +1216,11 @@ mod tests {
 			let mut db = db.wlock();
 			let tree = db.tree_mut();
 			laptop = tree
-				.note_machine(None, "babab_dabab", "aabb", "laptop", "anna", 7, None)
+				.note_machine(
+					None,
+					MachineSpec::new("babab_dabab", "aabb", "laptop", "anna", 7),
+					None,
+				)
 				.unwrap();
 			docs = tree.ensure_dir(laptop, "docs", "anna").unwrap();
 			file = tree
@@ -1284,10 +1299,18 @@ mod tests {
 			let mut db = db.wlock();
 			let tree = db.tree_mut();
 			mine = tree
-				.note_machine(None, "babab_dabab", "aabb", "laptop", "anna", 7, None)
+				.note_machine(
+					None,
+					MachineSpec::new("babab_dabab", "aabb", "laptop", "anna", 7),
+					None,
+				)
 				.unwrap();
 			theirs = tree
-				.note_machine(None, "dadab_babab", "ccdd", "pc", "bob", 9, None)
+				.note_machine(
+					None,
+					MachineSpec::new("dadab_babab", "ccdd", "pc", "bob", 9),
+					None,
+				)
 				.unwrap();
 		}
 		let hosts = {
@@ -1566,7 +1589,11 @@ mod tests {
 			let mut db = db.wlock();
 			let tree = db.tree_mut();
 			let laptop = tree
-				.note_machine(None, "babab_dabab", "aabb", "laptop", "anna", 7, None)
+				.note_machine(
+					None,
+					MachineSpec::new("babab_dabab", "aabb", "laptop", "anna", 7),
+					None,
+				)
 				.unwrap();
 			let dir = tree.ensure_dir(laptop, "Documents", "anna").unwrap();
 			tree

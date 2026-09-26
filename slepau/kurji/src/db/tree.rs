@@ -196,6 +196,45 @@ fn check_name(name: &str) -> Result<(), String> {
 	Ok(())
 }
 
+/// A machine's whole identity, as the door hands it to
+/// [`Tree::note_machine`]: what the tree is keyed by (`device`), what it
+/// is proved by (`key`), the nice name it is shown by (`label`), whose
+/// it is (`owner`) and when the box heard (the entry's `seen`). One
+/// value because the five always travel together — the door resolves
+/// them all before it writes a row.
+#[derive(Clone, Copy, Debug)]
+pub struct MachineSpec<'a> {
+	/// The device id — a proquint of the public half, and the slot.
+	pub device: &'a str,
+	/// The device's public half, lowercase hex.
+	pub key: &'a str,
+	/// The nice name (the hostname, or `--as`).
+	pub label: &'a str,
+	/// The owning account: whoever first ingested the tree.
+	pub owner: &'a str,
+	/// Seconds since epoch, for the machine root's `seen`.
+	pub now: u64,
+}
+
+impl<'a> MachineSpec<'a> {
+	/// The five together, in the order they are read aloud.
+	pub fn new(
+		device: &'a str,
+		key: &'a str,
+		label: &'a str,
+		owner: &'a str,
+		now: u64,
+	) -> Self {
+		Self {
+			device,
+			key,
+			label,
+			owner,
+			now,
+		}
+	}
+}
+
 impl Tree {
 	/// The one fixed inode: `/`, parent of `hosts/` (and later `tree/`).
 	/// Reserved — [`Tree::new_id`] never hands it out.
@@ -588,28 +627,24 @@ impl Tree {
 	pub fn note_machine(
 		&mut self,
 		existing: Option<EntryId>,
-		device: &str,
-		key: &str,
-		label: &str,
-		owner: &str,
-		now: u64,
+		machine: MachineSpec<'_>,
 		adoption: Option<Adoption>,
 	) -> Result<EntryId, String> {
-		check_name(device)?;
-		check_name(label)?;
-		let hosts = self.ensure_dir(Self::root(), "hosts", owner)?;
+		check_name(machine.device)?;
+		check_name(machine.label)?;
+		let hosts = self.ensure_dir(Self::root(), "hosts", machine.owner)?;
 		let id = match existing {
 			Some(id) => {
-				self.mv(id, hosts, Some(device))?;
+				self.mv(id, hosts, Some(machine.device))?;
 				id
 			},
-			None => self.ensure_dir(hosts, device, owner)?,
+			None => self.ensure_dir(hosts, machine.device, machine.owner)?,
 		};
 		self.restate_machine(id, |entry| {
-			entry.machine = key.into();
-			entry.label = label.into();
-			entry.provenance = owner.into();
-			entry.seen = now;
+			entry.machine = machine.key.into();
+			entry.label = machine.label.into();
+			entry.provenance = machine.owner.into();
+			entry.seen = machine.now;
 			if let Some(adoption) = adoption {
 				entry.adoptions.push(adoption);
 			}
@@ -1534,11 +1569,7 @@ mod test {
 		let id = tree
 			.note_machine(
 				Some(laptop),
-				"babab_dabab",
-				"aabb",
-				"laptop",
-				"anna",
-				7,
+				MachineSpec::new("babab_dabab", "aabb", "laptop", "anna", 7),
 				Some(Adoption {
 					at: 7,
 					by: "anna".into(),
@@ -1571,7 +1602,11 @@ mod test {
 	fn a_born_machine_is_keyed_labelled_and_a_no_op_touch_is_no_write() {
 		let mut tree = Tree::default();
 		let id = tree
-			.note_machine(None, "babab_dabab", "aabb", "laptop", "anna", 7, None)
+			.note_machine(
+				None,
+				MachineSpec::new("babab_dabab", "aabb", "laptop", "anna", 7),
+				None,
+			)
 			.unwrap();
 		assert_eq!(tree.path_of(id).as_deref(), Some("hosts/babab_dabab"));
 		assert_eq!(tree.stat(id).unwrap().machine, "aabb");
@@ -1613,11 +1648,7 @@ mod test {
 		let id = tree
 			.note_machine(
 				None,
-				"babab_dabab",
-				"aabb",
-				"laptop",
-				"anna",
-				7,
+				MachineSpec::new("babab_dabab", "aabb", "laptop", "anna", 7),
 				Some(Adoption {
 					at: 7,
 					by: "anna".into(),

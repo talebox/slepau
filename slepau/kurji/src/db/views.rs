@@ -3754,7 +3754,7 @@ mod tests {
 	use crate::db::{
 		Arrival,
 		meta::FileMeta,
-		tree::{EntryKind, Stat},
+		tree::{EntryKind, MachineSpec, Stat},
 	};
 
 	fn test_db() -> DB { DB::default() }
@@ -6577,7 +6577,11 @@ mod tests {
 			let b3 = db.get(kept).unwrap().rlock().meta.b3().unwrap();
 			let tree = db.tree_mut();
 			laptop = tree
-				.note_machine(None, "babab_dabab", "aabb", "laptop", "john", 7, None)
+				.note_machine(
+					None,
+					MachineSpec::new("babab_dabab", "aabb", "laptop", "john", 7),
+					None,
+				)
 				.unwrap();
 			let dir = tree.ensure_dir(laptop, "research", "john").unwrap();
 			tree
@@ -6643,7 +6647,11 @@ mod tests {
 			};
 			let tree = db.tree_mut();
 			let laptop = tree
-				.note_machine(None, "babab_dabab", "aabb", "laptop", "john", 7, None)
+				.note_machine(
+					None,
+					MachineSpec::new("babab_dabab", "aabb", "laptop", "john", 7),
+					None,
+				)
 				.unwrap();
 			let dir = tree.ensure_dir(laptop, "research", "john").unwrap();
 			tree.upsert(dir, "paper.pdf", file, "john").unwrap();

@@ -56,15 +56,6 @@ impl LeftPlaces {
 		self.place_of(path).is_some_and(|p| p != path)
 	}
 
-	/// The units: left places with no left ancestor.
-	pub fn tops(&self) -> impl Iterator<Item = &str> {
-		self
-			.dirs
-			.iter()
-			.map(String::as_str)
-			.filter(|p| self.place_of(p) == Some(p))
-	}
-
 	pub fn is_empty(&self) -> bool { self.dirs.is_empty() }
 }
 

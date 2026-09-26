@@ -8,10 +8,6 @@
 
 use serde_json::{Value, json};
 
-/// The contract's version — bump when a word of the prompt or the tool
-/// changes.
-pub const WHEN_VERSION: &str = "lanli-when-v3";
-
 pub const SYSTEM_PROMPT: &str = "\
 You read one sentence a person wrote about their files and split it in \
 three: WHEN it happened, WHERE they want it filed, and the rest. The date \

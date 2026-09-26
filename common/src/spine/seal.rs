@@ -404,12 +404,16 @@ where
 	/// ([`Spine::install_base`]'s serialization): a fold over a base is a
 	/// `Data` in and a `Data` out ([`Fold::fold_over`]), and the base format
 	/// is one row on purpose. That runs when a checkpoint is **due**, not on
-	/// every seal, and the capable set in this tree is auth alone (no other
-	/// production schema overrides `fold_over`), whose Data is the roster,
-	/// the knobs and the fold's ordering witness — an accounts-sized set,
-	/// not the corpus this lane's RAM rule is about (docs/ram.md, S4;
-	/// the 2026-09-11 review, Q4). A schema whose Data *is* a
-	/// corpus that grows a `fold_over` owes a streaming base install.
+	/// every seal. **The capable set in this tree is auth and kurji** — both
+	/// override `fold_over`, and the model `Tally` does too. Auth's Data is
+	/// the roster, the knobs and the fold's ordering witness, an
+	/// accounts-sized set, not the corpus this lane's RAM rule is about
+	/// (docs/ram.md, S4; the 2026-09-11 review, Q4). **Kurji's Data is the
+	/// records corpus**, so a kurji checkpoint does hold one corpus and then
+	/// its JSON row — and a schema whose Data *is* a corpus that grew a
+	/// `fold_over` owes a streaming base install. Kurji's trim landed
+	/// 2026-09-22 (`docs/family_services.md`'s kurji section) and that
+	/// install is named still owed in `docs/timeline.md`.
 	fn checkpoint_folded(&mut self, now: u64, path: PathBuf) -> Result<Checkpoint, String> {
 		self.spine.base()?;
 		let (data, seq) = self.spine.fold_with_seq()?;

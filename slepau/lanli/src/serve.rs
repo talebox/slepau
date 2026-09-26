@@ -138,6 +138,15 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	.with_resource(resource_tx, shutdown_rx)
 }
 
+/// The short doors' one ceiling: the 30 s request timeout every view,
+/// stats and told route carries, and the model routes take too.
+fn short_timeout() -> TimeoutLayer {
+	TimeoutLayer::with_status_code(
+		StatusCode::REQUEST_TIMEOUT,
+		std::time::Duration::from_secs(30),
+	)
+}
+
 /// lanli's routes, with no listener behind them.
 ///
 /// Split out of [`build`] so the layer stack that actually serves — who
@@ -146,13 +155,6 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 /// one right up until it didn't, and what it would disagree about is
 /// whether a door is behind the gate.
 pub fn router(state: AppState) -> Router {
-	let short_timeout = || {
-		TimeoutLayer::with_status_code(
-			StatusCode::REQUEST_TIMEOUT,
-			std::time::Duration::from_secs(30),
-		)
-	};
-
 	// **The per-ip limiter** (R8), the same one chunk and auth carry. lanli
 	// had none, behind a stack that was only a 503 handler, a concurrency
 	// limit of 100 and a 30 s timeout — so one caller could hold a hundred
@@ -230,12 +232,6 @@ pub fn router(state: AppState) -> Router {
 /// nginx and the front door strip `/lanli/`, a direct dev port doesn't.
 /// All short.
 fn user_routes(prefix: &str) -> Router<AppState> {
-	let short_timeout = || {
-		TimeoutLayer::with_status_code(
-			StatusCode::REQUEST_TIMEOUT,
-			std::time::Duration::from_secs(30),
-		)
-	};
 	Router::new()
 		.route(
 			&format!("{prefix}/told"),
@@ -279,10 +275,7 @@ fn model_routes(prefix: &str) -> Router<AppState> {
 		.route(&format!("{prefix}/correct"), post(ends::correct))
 		.layer((
 			from_fn(auth::validate::flow::auth_required),
-			TimeoutLayer::with_status_code(
-				StatusCode::REQUEST_TIMEOUT,
-				std::time::Duration::from_secs(30),
-			),
+			short_timeout(),
 		))
 }
 

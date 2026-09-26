@@ -139,11 +139,16 @@ pub const PROBE_SECS: u64 = 5;
 /// youth, and the arithmetic below can never clear it on its own: one
 /// such file would hold its whole directory's judgment (`judge_pass`
 /// asks this of every member) for as many years as the stamp is wrong.
-pub(crate) fn settled(f: &crate::db::Facts, now: u64) -> bool {
+///
+/// The window is [`crate::arrivals::settle_secs`], read **once per pass**
+/// and handed down, never per fact: reading it per row cost a `var` plus a
+/// `parse` per member under the read guard. It stays a read and never a
+/// `static`/`OnceLock` — the integration lanes set `LANLI_SETTLE_SECS` per
+/// process and unit tests change it in-process, so one pass's reading is
+/// the only honest cache.
+pub(crate) fn settled(f: &crate::db::Facts, now: u64, window: u64) -> bool {
 	let mtime = f.mtime / 1_000_000_000;
-	f.mtime == 0
-		|| mtime > now
-		|| now.saturating_sub(mtime) >= crate::arrivals::settle_secs()
+	f.mtime == 0 || mtime > now || now.saturating_sub(mtime) >= window
 }
 
 /// Every group a hash belongs to, by id — built once a pass so the look
@@ -186,10 +191,6 @@ pub const NO_PICTURE_TTL_SECS: u64 = 3600;
 
 /// How many bytes of a text's head the read shows the small model.
 pub const READ_HEAD_BYTES: usize = 4 * 1024;
-
-/// How long an unread receipt stays on the filing page before it folds
-/// away on its own — "Got it" puts it away sooner.
-pub const RECEIPT_SHOWN_SECS: u64 = 7 * 24 * 3600;
 
 /// The big model went quiet: double the wait and say how long. Answers
 /// the seconds granted.
@@ -667,15 +668,19 @@ pub async fn pass_once(
 	let group_of = group_of_map(&read_db(db));
 	let nudged = nudges.hashes();
 
+	// The settle window: **one** reading of the environment for the whole
+	// pass, handed to every gate that asks ([`settled`]'s own note).
+	let settle = crate::arrivals::settle_secs();
+
 	if let (Some(chat), Some(media)) = (&env.chat, &env.media) {
 		moved |= look_pass(
-			env, media, chat, token, client, db, &nudged, &group_of, &mut stats,
+			env, media, chat, token, client, db, &nudged, &group_of, settle, &mut stats,
 		)
 		.await;
 	}
 	if let (Some(hear), Some(media)) = (&env.hear, &env.media) {
 		moved |= hear_pass(
-			env, media, hear, token, client, db, &nudged, &group_of, &mut stats,
+			env, media, hear, token, client, db, &nudged, &group_of, settle, &mut stats,
 		)
 		.await;
 	}
@@ -695,7 +700,7 @@ pub async fn pass_once(
 			// The cap is the household's word: zero means the box is never
 			// touched — not even asked whether it's awake. What the cache
 			// already holds still applies for free.
-			moved |= judge_pass(env, upstream, client, db, nudges, &mut stats).await;
+			moved |= judge_pass(env, upstream, client, db, nudges, settle, &mut stats).await;
 		} else if now < patience.big_until {
 			log::info!(
 				"The big model asked for room; the judgments wait another {}s.",
@@ -705,7 +710,7 @@ pub async fn pass_once(
 			if !patience.no_embeddings {
 				tier3_pass(env, upstream, client, db, nudges, &mut stats).await;
 			}
-			moved |= judge_pass(env, upstream, client, db, nudges, &mut stats).await;
+			moved |= judge_pass(env, upstream, client, db, nudges, settle, &mut stats).await;
 		} else {
 			let room = give_room(db, now);
 			log::info!("The big model is busy; the judgments wait {room}s.");
@@ -858,6 +863,7 @@ async fn judge_pass(
 	client: &reqwest::Client,
 	db: &LockedAtomic<DB>,
 	nudges: &Nudges,
+	settle: u64,
 	stats: &mut PassStats,
 ) -> bool {
 	let now = get_secs();
@@ -890,7 +896,7 @@ async fn judge_pass(
 			let settled_group = g
 				.members
 				.iter()
-				.all(|b3| db.get(b3).is_some_and(|f| settled(f, now)));
+				.all(|b3| db.get(b3).is_some_and(|f| settled(f, now, settle)));
 			if !settled_group {
 				continue;
 			}
@@ -1473,13 +1479,14 @@ impl Meter<'_> {
 fn spend_queue(
 	db: &DB,
 	now0: u64,
+	settle: u64,
 	candidates: Vec<B3>,
 	group_of: &std::collections::HashMap<B3, String>,
 	nudged: &std::collections::HashSet<B3>,
 ) -> Vec<B3> {
 	let mut queue: Vec<(B3, u64)> = candidates
 		.into_iter()
-		.filter(|b3| db.get(b3).is_some_and(|f| settled(f, now0)))
+		.filter(|b3| db.get(b3).is_some_and(|f| settled(f, now0, settle)))
 		.map(|b3| {
 			let churn = group_of.get(&b3).map_or(0, |g| db.churn_of(g));
 			(b3, churn)
@@ -1576,12 +1583,13 @@ async fn spend_pass<K: SpendKind>(
 	db: &LockedAtomic<DB>,
 	nudged: &std::collections::HashSet<B3>,
 	group_of: &std::collections::HashMap<B3, String>,
+	settle: u64,
 	stats: &mut PassStats,
 ) -> bool {
 	let now0 = get_secs();
 	let queue = {
 		let db = read_db(db);
-		spend_queue(&db, now0, K::candidates(&db), group_of, nudged)
+		spend_queue(&db, now0, settle, K::candidates(&db), group_of, nudged)
 	};
 	let mut landed = false;
 	let mut dial = Dial::on(K::KNOB);
@@ -1962,10 +1970,13 @@ async fn look_pass(
 	db: &LockedAtomic<DB>,
 	nudged: &std::collections::HashSet<B3>,
 	group_of: &std::collections::HashMap<B3, String>,
+	settle: u64,
 	stats: &mut PassStats,
 ) -> bool {
-	spend_pass::<LookSpend>(env, media, chat, token, client, db, nudged, group_of, stats)
-		.await
+	spend_pass::<LookSpend>(
+		env, media, chat, token, client, db, nudged, group_of, settle, stats,
+	)
+	.await
 }
 
 // ── the listen ──────────────────────────────────────────────────────────
@@ -2132,10 +2143,13 @@ async fn hear_pass(
 	db: &LockedAtomic<DB>,
 	nudged: &std::collections::HashSet<B3>,
 	group_of: &std::collections::HashMap<B3, String>,
+	settle: u64,
 	stats: &mut PassStats,
 ) -> bool {
-	spend_pass::<HearSpend>(env, media, door, token, client, db, nudged, group_of, stats)
-		.await
+	spend_pass::<HearSpend>(
+		env, media, door, token, client, db, nudged, group_of, settle, stats,
+	)
+	.await
 }
 
 // ── tier 3 ──────────────────────────────────────────────────────────────
@@ -5862,18 +5876,27 @@ mod tests {
 		};
 		let window = crate::arrivals::settle_secs();
 		assert!(
-			settled(&at(now + 10 * 365 * 24 * 3600), now),
+			settled(&at(now + 10 * 365 * 24 * 3600), now, window),
 			"a 2050 camera"
 		);
-		assert!(settled(&at(now + 1), now), "one second ahead is not youth");
-		// …and the gate it was built for still holds
-		assert!(!settled(&at(now), now), "just written: still landing");
 		assert!(
-			!settled(&at(now - window / 2), now),
+			settled(&at(now + 1), now, window),
+			"one second ahead is not youth"
+		);
+		// …and the gate it was built for still holds
+		assert!(
+			!settled(&at(now), now, window),
+			"just written: still landing"
+		);
+		assert!(
+			!settled(&at(now - window / 2), now, window),
 			"halfway: still landing"
 		);
-		assert!(settled(&at(now - window), now), "quiet long enough");
-		assert!(settled(&Facts::default(), now), "no mtime, never gated");
+		assert!(settled(&at(now - window), now, window), "quiet long enough");
+		assert!(
+			settled(&Facts::default(), now, window),
+			"no mtime, never gated"
+		);
 	}
 
 	/// **Seam 7's gate, the look half** (`docs/kurji.md`, "The watched

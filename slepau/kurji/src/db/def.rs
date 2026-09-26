@@ -1055,7 +1055,7 @@ impl DB {
 	/// of its own and never moves with it.
 	///
 	/// **Nothing else moves, and deliberately no fence.** A view's
-	/// question reads the record's own `counted` — "added by hand" is
+	/// question reads the record's own `counted` — the `added` starter is
 	/// `Arrival(Drop) | Counted(true)` ([`DB::starter_set`]) — so the flip
 	/// is visible to every view-based renderer through the question itself.
 	/// Writing an entry into that starter's `fence.in_` used to stand in

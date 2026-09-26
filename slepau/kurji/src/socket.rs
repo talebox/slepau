@@ -1636,13 +1636,10 @@ mod tests {
 		let r = dispatch(msg("views"), &db, "john").unwrap().unwrap();
 		let v = value_json(&r);
 		let items = v.as_array().unwrap();
-		assert_eq!(
-			items.len(),
-			4,
-			"the library, timeline, added by hand, recent arrivals"
-		);
+		assert_eq!(items.len(), 3, "the library, added, recent");
 		let names: Vec<&str> = items.iter().map(|v| v["name"].as_str().unwrap()).collect();
-		assert!(names.contains(&"timeline"));
+		assert!(names.contains(&"added"));
+		assert!(names.contains(&"recent"));
 		let home = items
 			.iter()
 			.find(|v| v["root"].as_bool() == Some(true))

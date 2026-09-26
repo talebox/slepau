@@ -1097,7 +1097,7 @@ mod tests {
 			.unwrap();
 		let v = body_json(r).await;
 		let items = v.as_array().unwrap();
-		assert_eq!(items.len(), 4, "the library and the three worked examples");
+		assert_eq!(items.len(), 3, "the library and the two worked examples");
 		let home: Vec<&Value> = items
 			.iter()
 			.filter(|v| v["root"].as_bool() == Some(true))
@@ -1164,16 +1164,10 @@ mod tests {
 			.collect();
 		assert_eq!(
 			names.len(),
-			5,
-			"the library, the three worked examples, and mine: {names:?}"
+			4,
+			"the library, the two worked examples, and mine: {names:?}"
 		);
-		for expected in [
-			"library",
-			"timeline",
-			"added by hand",
-			"recent arrivals",
-			"mine",
-		] {
+		for expected in ["library", "added", "recent", "mine"] {
 			assert!(
 				names.contains(&expected),
 				"{expected} missing from {names:?}"

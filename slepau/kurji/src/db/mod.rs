@@ -128,7 +128,7 @@ pub struct Media {
 	/// existed was, and what a freshly-constructed one with no arrival
 	/// stamp still is; an ingest always states its own `false`.
 	///
-	/// **This is the fact a view reads.** "Added by hand" is
+	/// **This is the fact a view reads.** The `added` starter is
 	/// `Arrival(Drop) | Counted(true)` ([`DB::starter_set`]), so a flip
 	/// here moves that view's membership through its own question — no
 	/// fence entry is written and none is needed (`docs/kurji.md`'s
@@ -782,12 +782,12 @@ impl DB {
 	/// no change to what any of them answer.
 	///
 	/// Seam 2 (views) routes the arrival half through the same filter the
-	/// "added by hand" starter view is built from
+	/// `added` starter view is built from
 	/// ([`views::Filter::Arrival`]) — one predicate, not two copies of it
 	/// drifting apart.
 	///
 	/// **And the hand-promotion half is the same predicate's own second
-	/// clause, not a fence.** The "added by hand" question is
+	/// clause, not a fence.** The `added` question is
 	/// `Arrival(Drop) | Counted(true)` ([`DB::starter_set`]), so a view, a
 	/// mount or the edge line reads a hand promotion off the record's
 	/// `counted` — the fact this function reads — and [`DB::put_on_the_counter`]

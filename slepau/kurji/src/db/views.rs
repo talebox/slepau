@@ -2146,8 +2146,8 @@ fn or_list(words: &[&str]) -> String {
 
 /// What a drop into `membership` needs, for one record: every told to
 /// write, in order — or the first refusal a filter that can't be inverted
-/// hands back. A membership with nothing set at all (the timeline
-/// starter's shape) or folders-only (`research/`'s shape, `docs/kurji.md`)
+/// hands back. A membership with nothing set at all (the library's blank
+/// question) or folders-only (`research/`'s shape, `docs/kurji.md`)
 /// needs no told either way: the first matches everything already, and
 /// the second can only be entered by a real `mv`, which this door isn't.
 ///
@@ -2311,8 +2311,7 @@ pub const ON_RECORD_NOT_HELD: &str =
 pub const HOME_VIEW_STAYS: &str = "That's the room's own view — it stays.";
 
 /// The home view's name — and it is **lowercase**, like every other view
-/// name this island mints (`timeline`, `added by hand`, `recent
-/// arrivals`): a view's name is a dirname under `kurji/` on the mount,
+/// name this island mints (`added`, `recent`): a view's name is a dirname under `kurji/` on the mount,
 /// and no minted name has ever carried a capital. The name is the
 /// person's to change ([`DB::edit_view`]); this is only what the mint
 /// writes.
@@ -2482,7 +2481,7 @@ impl DB {
 		self.persist_view(&view);
 	}
 
-	/// The starter set (`docs/kurji.md`, "The starter set"): three worked
+	/// The starter set (`docs/kurji.md`, "The starter set"): two worked
 	/// examples, minted once per person the first time they touch their
 	/// views at all — the listing *or* a create (`views_post` asks first),
 	/// because a person whose first act was building their own view used
@@ -2501,7 +2500,7 @@ impl DB {
 		self.mint_starters(owner);
 	}
 
-	/// [`DB::ensure_starters`] without the guard — the three worked
+	/// [`DB::ensure_starters`] without the guard — the two worked
 	/// examples, minted, whatever the owner already holds. Only
 	/// [`DB::mint_views`] calls it, and only after asking its own
 	/// question: *did this person hold a view before the room minted
@@ -2526,25 +2525,21 @@ impl DB {
 		}
 	}
 
-	/// The three worked examples, as they are minted today. **"recent
-	/// arrivals" is a rolling window** ([`Window::D30`]) since 2026-09-08,
-	/// not `now - 30 days` frozen at mint time: "the last 30 days" is a
-	/// standing question, and a starter that answered it once on the day
-	/// it was made was a snapshot pretending to be one.
+	/// The two worked examples, as they are minted today. **`recent` is a
+	/// rolling window** ([`Window::D30`]) since 2026-09-08, not `now - 30
+	/// days` frozen at mint time: "the last 30 days" is a standing
+	/// question, and a starter that answered it once on the day it was
+	/// made was a snapshot pretending to be one.
 	///
-	/// **"added by hand" asks `Arrival(Drop) | Counted(true)`** — what its
-	/// name always meant: a record the person dropped in, or one a hand
-	/// put on the counter. The `counted` half is the record's own fact,
-	/// read by the question like any other filter; the fence is not a
-	/// place a promotion gets recorded ([`DB::put_on_the_counter`]).
-	fn starter_set() -> [(&'static str, Membership, Layout); 3] {
+	/// **`added` asks `Arrival(Drop) | Counted(true)`** — what its name
+	/// always meant: a record the person dropped in, or one a hand put on
+	/// the counter. The `counted` half is the record's own fact, read by
+	/// the question like any other filter; the fence is not a place a
+	/// promotion gets recorded ([`DB::put_on_the_counter`]).
+	fn starter_set() -> [(&'static str, Membership, Layout); 2] {
 		[
-			("timeline", Membership::default(), Layout {
-				shape: Shape::ByDate,
-				name: NameScheme::Given,
-			}),
 			(
-				"added by hand",
+				"added",
 				Membership {
 					any_of: vec![Filter::Arrival(Arrived::Drop), Filter::Counted(true)],
 					..Default::default()
@@ -2555,7 +2550,7 @@ impl DB {
 				},
 			),
 			(
-				"recent arrivals",
+				"recent",
 				Membership {
 					all_of: vec![Filter::DateRange {
 						from: None,
@@ -2573,29 +2568,70 @@ impl DB {
 		]
 	}
 
-	/// The starters' boot reconcile: a stored *starter* still carrying an
-	/// older mint of its question gets today's, so a box made before the
-	/// rolling window or before "added by hand" learned to read the
-	/// record's own `counted` answers like a fresh one from this boot on.
-	/// One function and not one per seam: [`DB::starter_set`] is the only
-	/// list of what a starter asks, so the next change to it upgrades old
-	/// boxes without a new migration.
+	/// One line per rename the starter set has been through: a stored starter
+	/// still carrying the left name is renamed **in place** to the right one
+	/// at boot ([`DB::reconcile_starters`]). In place and not a
+	/// delete-and-re-mint, because [`DB::ensure_starters`] mints nothing once
+	/// a person holds any view: a fresh mint would never reach an existing
+	/// box, and re-minting would lose the id, the fence, the order, the
+	/// clock and the layout of a view a person may have made their own.
+	/// Next to [`DB::starter_set`], the other list of what the set is called,
+	/// so the next rename is one line here.
+	fn starter_renames() -> [(&'static str, &'static str); 2] {
+		[("added by hand", "added"), ("recent arrivals", "recent")]
+	}
+
+	/// The starters the set has stopped minting, by the name they were minted
+	/// under. A stored starter carrying one is **unmarked, never deleted**
+	/// ([`DB::reconcile_starters`]): `starter: false`, its name and contents
+	/// untouched, so it becomes an ordinary view the person can keep, edit or
+	/// delete in one tap, and no later pass touches it again. `timeline`
+	/// retired when the set went to two: the `by-date` layout is a
+	/// first-class capability, but the starter was only a worked example of
+	/// it.
+	fn retired_starters() -> [&'static str; 1] { ["timeline"] }
+
+	/// The starters' boot reconcile, in three moves — all of them on
+	/// `starter: true` views:
 	///
-	/// **Only `starter: true` views, and only by name.** A person's own
-	/// hand-made view — an absolute range that is a real trip, an
-	/// `Arrival(Drop)` of their own — is their question, and rewriting it
-	/// would answer something they didn't ask. Idempotent: a starter
-	/// already carrying today's membership has nothing to change.
+	/// 1. **Rename** a stored starter still carrying an old name
+	///    ([`DB::starter_renames`]) to today's, in place.
+	/// 2. **Upgrade** a starter the set still mints to today's question — so
+	///    a box made before the rolling window or before `added` learned to
+	///    read the record's own `counted` answers like a fresh one from this
+	///    boot on.
+	/// 3. **Retire** a starter the set no longer mints
+	///    ([`DB::retired_starters`]): unmark it, never delete it.
+	///
+	/// One function and not one per seam: [`DB::starter_set`] is the only list
+	/// of what a starter is today, so the next change to it upgrades, renames
+	/// or retires old boxes without a new migration.
+	///
+	/// **Only `starter: true` views.** A person's own hand-made view — an
+	/// absolute range that is a real trip, an `Arrival(Drop)` of their own, a
+	/// view they renamed and this pass therefore no longer recognizes — is
+	/// their question, and rewriting it would answer something they didn't
+	/// ask. Idempotent: a starter already where today's set wants it is not
+	/// written at all, so a second pass, a restart or two racing callers find
+	/// nothing to do.
 	pub fn reconcile_starters(&mut self) {
-		for (name, membership, _) in Self::starter_set() {
-			let stale: Vec<View> = self
-				.views
-				.values()
-				.filter(|v| v.starter && v.name == name && v.membership != membership)
-				.cloned()
-				.collect();
-			for mut view in stale {
+		let set = Self::starter_set();
+		let renames = Self::starter_renames();
+		let retired = Self::retired_starters();
+		let starters: Vec<View> =
+			self.views.values().filter(|v| v.starter).cloned().collect();
+		for mut view in starters {
+			let before = view.clone();
+			let stored_name = view.name.clone();
+			if let Some((_, new)) = renames.iter().find(|(old, _)| *old == stored_name) {
+				view.name = (*new).into();
+			}
+			if let Some((_, membership, _)) = set.iter().find(|(name, ..)| *name == view.name) {
 				view.membership = membership.clone();
+			} else if retired.contains(&stored_name.as_str()) {
+				view.starter = false;
+			}
+			if view != before {
 				self.persist_view(&view);
 			}
 		}
@@ -2798,7 +2834,7 @@ impl DB {
 	/// apart by construction**, so this settles it the way both starters
 	/// and `research/`-style views need: a membership with *nothing at
 	/// all* set (no groups, no folders — [`Membership::default`]) matches
-	/// everything, exactly what the `timeline` starter needs. The moment
+	/// everything, exactly what the room's own `library` is. The moment
 	/// anything is set — a filter group or a folder — the filter groups
 	/// stop being vacuously true and answer only what they actually say;
 	/// folders still union in on top. That is why `all_of: []` on a view
@@ -2849,7 +2885,7 @@ impl DB {
 			&& membership.any_of.is_empty()
 			&& membership.none_of.is_empty();
 		if groups_empty && membership.folders.is_empty() {
-			// Totally empty: the timeline starter's "everything" — minus
+			// Totally empty: the blank question's "everything" — minus
 			// what `folders_out` shuts out, the one narrowing a blank
 			// question can still carry (`docs/room.md` §5). The shortcut
 			// must never skip the subtraction.
@@ -3818,8 +3854,8 @@ mod tests {
 		}
 	}
 
-	/// A view nobody has touched yet is the timeline starter's whole
-	/// point: no filters, no folders, everything.
+	/// A view nobody has touched yet is the blank question's whole point:
+	/// no filters, no folders, everything.
 	#[test]
 	fn a_totally_empty_membership_matches_everything() {
 		let mut db = test_db();
@@ -3832,7 +3868,7 @@ mod tests {
 		assert_eq!(
 			ids.len(),
 			2,
-			"everything, per the timeline starter's contract"
+			"everything, per the blank question's contract"
 		);
 	}
 
@@ -3910,9 +3946,9 @@ mod tests {
 		);
 	}
 
-	/// `all_of: [Arrival(Drop)]` is the arrival half of "added by hand"
-	/// — the tier's old meaning job, done as a filter over a provenance
-	/// fact (the other half is `Counted(true)`, the hand's own verb).
+	/// `all_of: [Arrival(Drop)]` is the arrival half of `added` — the
+	/// tier's old meaning job, done as a filter over a provenance fact
+	/// (the other half is `Counted(true)`, the hand's own verb).
 	#[test]
 	fn arrival_drop_matches_only_hand_drops() {
 		let mut db = test_db();
@@ -4213,16 +4249,16 @@ mod tests {
 			.id;
 
 		// The home view is minted too — first, by `views_of`'s own order
-		// — so the worked examples are the three starters, not the four
+		// — so the worked examples are the two starters, not the three
 		// views a first ask answers with.
 		let first = db.views_of("john");
-		assert_eq!(first.len(), 4, "the library and the three worked examples");
+		assert_eq!(first.len(), 3, "the library and the two worked examples");
 		let names: Vec<&str> = first.iter().map(|v| v.name.as_str()).collect();
-		assert!(names.contains(&"timeline"));
-		assert!(names.contains(&"added by hand"));
-		assert!(names.contains(&"recent arrivals"));
+		assert!(names.contains(&"added"));
+		assert!(names.contains(&"recent"));
+		assert!(!names.contains(&"timeline"));
 		let starters: Vec<&View> = first.iter().filter(|v| v.starter).collect();
-		assert_eq!(starters.len(), 3, "the curated wings are the starters");
+		assert_eq!(starters.len(), 2, "the curated wings are the starters");
 		assert!(starters.iter().all(|v| !v.root));
 
 		// Asking again mints nothing new
@@ -4232,16 +4268,16 @@ mod tests {
 			second.iter().map(|v| v.id).collect::<Vec<_>>()
 		);
 
-		// "added by hand" is drop-arrived **or** on the counter — the
-		// question the starter always meant.
-		let added_by_hand = first.iter().find(|v| v.name == "added by hand").unwrap();
-		assert_eq!(added_by_hand.membership, Membership {
+		// `added` is drop-arrived **or** on the counter — the question the
+		// starter always meant.
+		let added = first.iter().find(|v| v.name == "added").unwrap();
+		assert_eq!(added.membership, Membership {
 			any_of: vec![Filter::Arrival(Arrived::Drop), Filter::Counted(true),],
 			..Default::default()
 		});
 		let ask = |_: &[Filter]| -> Result<BTreeSet<MediaId>, String> { Ok(BTreeSet::new()) };
 		let ids = db
-			.resolve_membership("john", &added_by_hand.membership, &ask)
+			.resolve_membership("john", &added.membership, &ask)
 			.unwrap();
 		assert_eq!(
 			ids,
@@ -4249,9 +4285,290 @@ mod tests {
 			"the drop and the hand promotion, and nothing merely ingested"
 		);
 
+		// `recent` is the rolling thirty-day window, by date.
+		let recent = first.iter().find(|v| v.name == "recent").unwrap();
+		assert_eq!(recent.layout, Layout {
+			shape: Shape::ByDate,
+			name: NameScheme::Given,
+		});
+		assert_eq!(recent.membership, Membership {
+			all_of: vec![Filter::DateRange {
+				from: None,
+				to: None,
+				within: Some(Window::D30),
+				clock: None,
+			}],
+			..Default::default()
+		});
+
 		// A starter deletes like any other, and nothing breaks
-		db.delete_view(added_by_hand.id, "john").unwrap();
-		assert_eq!(db.views_of("john").len(), 3);
+		db.delete_view(added.id, "john").unwrap();
+		assert_eq!(db.views_of("john").len(), 2);
+	}
+
+	/// A stored starter as an older mint left it: `starter: true`, the name
+	/// that mint carried, and a question of its own. Written straight to the
+	/// record the way the mint itself writes one — no door mints an old name.
+	fn stored_starter(
+		db: &mut DB,
+		owner: &str,
+		name: &str,
+		membership: Membership,
+		layout: Layout,
+	) -> View {
+		let view = View {
+			id: db.new_view_id(),
+			name: name.into(),
+			owner: owner.into(),
+			membership,
+			layout,
+			order: Order::default(),
+			clock: Clock::default(),
+			fence: Fence::default(),
+			edits: 0,
+			created: get_secs(),
+			starter: true,
+			root: false,
+		};
+		db.persist_view(&view)
+	}
+
+	/// The ruling, fresh: the views a box mints for a person are exactly
+	/// three — the room's own `library`, and the two worked examples, `added`
+	/// and `recent`. `timeline` is not among them: the `by-date` layout stays
+	/// a first-class capability, but the starter was only a worked example of
+	/// it, and the set is three.
+	#[test]
+	fn a_fresh_box_mints_the_library_added_and_recent() {
+		let mut db = test_db();
+		let views = db.views_of("john");
+		let names: Vec<&str> = views.iter().map(|v| v.name.as_str()).collect();
+		assert_eq!(
+			views.len(),
+			3,
+			"the library and two worked examples: {views:?}"
+		);
+		for expected in ["library", "added", "recent"] {
+			assert!(
+				names.contains(&expected),
+				"{expected} missing from {names:?}"
+			);
+		}
+		assert!(
+			!names.contains(&"timeline"),
+			"the set no longer mints the by-date starter: {names:?}"
+		);
+		assert_eq!(views.iter().filter(|v| v.starter).count(), 2);
+		assert_eq!(views.iter().filter(|v| v.root).count(), 1);
+	}
+
+	/// The migration is a **rename in place**. A stored starter still
+	/// carrying an old name — `added by hand`, `recent arrivals` — takes
+	/// today's name and today's question at boot, keeping its id, its layout,
+	/// its order, its clock and its fence. Delete-and-re-mint would never
+	/// reach an existing box ([`DB::ensure_starters`] mints nothing once a
+	/// person holds any view), and a re-mint would lose everything a person
+	/// did to the view.
+	#[test]
+	fn an_old_boxs_starters_are_renamed_in_place() {
+		let mut db = test_db();
+		// The mints a box from before the rolling window / the counted
+		// bridge can hold: `Arrival(Drop)` alone, and a frozen range.
+		let added = stored_starter(
+			&mut db,
+			"john",
+			"added by hand",
+			Membership {
+				all_of: vec![Filter::Arrival(Arrived::Drop)],
+				..Default::default()
+			},
+			Layout {
+				shape: Shape::Flat,
+				name: NameScheme::Given,
+			},
+		);
+		let recent = stored_starter(
+			&mut db,
+			"john",
+			"recent arrivals",
+			Membership {
+				all_of: vec![Filter::DateRange {
+					from: Some(1_000),
+					to: None,
+					within: None,
+					clock: None,
+				}],
+				..Default::default()
+			},
+			Layout {
+				shape: Shape::ByDate,
+				name: NameScheme::Datetime,
+			},
+		);
+		// A person's own touches on one of them.
+		let mut touched = db.get_view(added.id, "john").unwrap();
+		touched.order = Order::Closest;
+		touched.clock = Clock::Mtime;
+		touched.fence.in_ = vec![7u64.into()];
+		let touched = db.persist_view(&touched);
+
+		db.reconcile_starters();
+
+		let kept = db.get_view(added.id, "john").unwrap();
+		assert_eq!(kept.name, "added", "the old name is renamed, not left");
+		assert_eq!(kept.id, added.id, "in place — the id survives");
+		assert_eq!(kept.layout, touched.layout, "layout kept");
+		assert_eq!(kept.order, touched.order, "order kept");
+		assert_eq!(kept.clock, touched.clock, "clock kept");
+		assert_eq!(kept.fence, touched.fence, "fence kept");
+		assert_eq!(
+			kept.membership,
+			Membership {
+				any_of: vec![Filter::Arrival(Arrived::Drop), Filter::Counted(true)],
+				..Default::default()
+			},
+			"today's question, reconciled as the existing rule does"
+		);
+		assert_eq!(
+			kept.edits,
+			touched.edits + 1,
+			"the rename and the reconcile are one write; everything a person did \
+			 to the view is kept, and the generation moves like any other write"
+		);
+		assert!(kept.starter, "still a worked example");
+
+		let kept = db.get_view(recent.id, "john").unwrap();
+		assert_eq!(kept.name, "recent");
+		assert_eq!(kept.id, recent.id);
+		assert_eq!(kept.layout, recent.layout, "layout kept");
+		assert_eq!(
+			kept.membership,
+			Membership {
+				all_of: vec![Filter::DateRange {
+					from: None,
+					to: None,
+					within: Some(Window::D30),
+					clock: None,
+				}],
+				..Default::default()
+			},
+			"today's rolling window"
+		);
+
+		// The box held views, so nothing was minted beside them — only the
+		// library the ask owes, and the two renamed starters.
+		let views = db.views_of("john");
+		assert_eq!(views.len(), 3, "{views:?}");
+		assert!(
+			views
+				.iter()
+				.all(|v| v.name != "added by hand" && v.name != "recent arrivals"),
+			"no old name is left: {views:?}"
+		);
+
+		// A second pass finds nothing to do.
+		db.reconcile_starters();
+		db.reconcile_starters();
+		assert_eq!(db.views_of("john"), views, "idempotent");
+	}
+
+	/// A starter the set no longer mints is **unmarked, never deleted**:
+	/// `timeline` keeps its id, its name, its question and every touch a
+	/// person gave it, loses only `starter: true`, and becomes an ordinary
+	/// view — keepable, editable, deletable in one tap — that no later pass
+	/// touches again. A fresh box never meets it.
+	#[test]
+	fn a_retired_starter_survives_unmarked_and_untouched() {
+		let mut db = test_db();
+		let question = Membership {
+			all_of: vec![Filter::Kind(KindFacet::Image)],
+			..Default::default()
+		};
+		let timeline =
+			stored_starter(&mut db, "john", "timeline", question.clone(), Layout {
+				shape: Shape::ByDate,
+				name: NameScheme::Datetime,
+			});
+		let mut touched = db.get_view(timeline.id, "john").unwrap();
+		touched.order = Order::Closest;
+		touched.fence.out = vec![7u64.into()];
+		let touched = db.persist_view(&touched);
+
+		db.reconcile_starters();
+
+		let kept = db.get_view(timeline.id, "john").unwrap();
+		assert!(!kept.starter, "unmarked, not deleted");
+		assert_eq!(kept.id, timeline.id, "kept whole");
+		assert_eq!(kept.name, "timeline", "same name");
+		assert_eq!(
+			kept.membership, question,
+			"same contents — nobody rewrote it"
+		);
+		assert_eq!(kept.layout, touched.layout);
+		assert_eq!(kept.order, touched.order);
+		assert_eq!(kept.fence, touched.fence);
+		assert!(!kept.root);
+
+		// The ask mints only the library: the owner already held a view, so
+		// no starter comes back, retired or otherwise.
+		let views = db.views_of("john");
+		assert_eq!(
+			views.len(),
+			2,
+			"the unmarked view and the library: {views:?}"
+		);
+		assert_eq!(views.iter().filter(|v| v.starter).count(), 0);
+
+		// …and no later pass touches it again.
+		db.reconcile_starters();
+		db.reconcile_starters();
+		assert_eq!(db.views_of("john"), views, "idempotent");
+	}
+
+	/// The boot pass is idempotent and scoped: after it has renamed,
+	/// upgraded and unmarked, a second run — a restart, a racing caller —
+	/// finds nothing to write; and a person's own views are outside it
+	/// whether they share a starter's old name (`added by hand`), its new one
+	/// (`added`) or the retired one (`timeline`).
+	#[test]
+	fn the_starters_boot_pass_is_idempotent_and_minds_only_starters() {
+		let mut db = test_db();
+		stored_starter(
+			&mut db,
+			"john",
+			"added by hand",
+			Membership::default(),
+			Layout {
+				shape: Shape::Flat,
+				name: NameScheme::Given,
+			},
+		);
+		stored_starter(&mut db, "john", "timeline", Membership::default(), Layout {
+			shape: Shape::ByDate,
+			name: NameScheme::Given,
+		});
+		let mine = db.create_view(
+			"john".into(),
+			"added by hand".into(),
+			Membership {
+				all_of: vec![Filter::Kind(KindFacet::Image)],
+				..Default::default()
+			},
+			Layout {
+				shape: Shape::Flat,
+				name: NameScheme::Given,
+			},
+			Order::default(),
+		);
+
+		db.reconcile_starters();
+		let settled = db.views_of("john");
+		db.reconcile_starters();
+		db.reconcile_starters();
+		assert_eq!(db.views_of("john"), settled, "nothing left to do");
+
+		let theirs = db.get_view(mine.id, "john").unwrap();
+		assert_eq!(theirs, mine, "a person's own view is never migrated");
 	}
 
 	/// The home view (`docs/kurji.md`, "Where views are born, and live"):
@@ -4440,7 +4757,7 @@ mod tests {
 			db.get_view(home.id, "john").is_some(),
 			"a refused delete changes nothing"
 		);
-		assert_eq!(db.views_of("john").len(), 4);
+		assert_eq!(db.views_of("john").len(), 3);
 
 		db.delete_view(starter.id, "john").unwrap();
 		assert!(db.get_view(starter.id, "john").is_none());
@@ -4536,15 +4853,15 @@ mod tests {
 		let views = db.rlock().views_of_read("john").expect("minted");
 		assert_eq!(
 			views.len(),
-			4,
-			"one library, three worked examples: {views:?}"
+			3,
+			"one library, two worked examples: {views:?}"
 		);
 		assert_eq!(
 			views.iter().filter(|v| v.root).count(),
 			1,
 			"never two home views"
 		);
-		assert_eq!(views.iter().filter(|v| v.starter).count(), 3);
+		assert_eq!(views.iter().filter(|v| v.starter).count(), 2);
 	}
 
 	/// The marker's wire shape, both directions: a blob written before the
@@ -5935,11 +6252,11 @@ mod tests {
 		// The mints a box from before the rolling window / the counted
 		// bridge can hold: the frozen absolute range, `Arrival(Drop)` alone
 		let old_mints = [
-			("added by hand", Membership {
+			("added", Membership {
 				all_of: vec![Filter::Arrival(Arrived::Drop)],
 				..Default::default()
 			}),
-			("recent arrivals", Membership {
+			("recent", Membership {
 				all_of: vec![Filter::DateRange {
 					from: Some(1_000),
 					to: None,
@@ -6010,9 +6327,9 @@ mod tests {
 	}
 
 	/// The counter flip is the record's own fact now: it moves no fence
-	/// entry, and the "added by hand" starter reads it through its own
-	/// question — `Counted(true)` lets the promotion in, and stowing it
-	/// again drops it out.
+	/// entry, and the `added` starter reads it through its own question —
+	/// `Counted(true)` lets the promotion in, and stowing it again drops it
+	/// out.
 	#[test]
 	fn put_on_the_counter_moves_no_fence_and_the_question_reads_it() {
 		let mut db = test_db();
@@ -6030,7 +6347,7 @@ mod tests {
 		let starter = db
 			.views_of("john")
 			.into_iter()
-			.find(|v| v.name == "added by hand")
+			.find(|v| v.name == "added")
 			.unwrap();
 		let ask = no_ask();
 		assert!(
@@ -6058,12 +6375,12 @@ mod tests {
 		);
 	}
 
-	/// A drop into the new "added by hand" starter reads both halves of
-	/// its question: the arrival half is already true for a dropped record,
-	/// so nothing is told and it lands; an attic ingest gets the `Counted`
-	/// refusal, naming the verb that works ([`DB::put_on_the_counter`]).
+	/// A drop into the `added` starter reads both halves of its question:
+	/// the arrival half is already true for a dropped record, so nothing is
+	/// told and it lands; an attic ingest gets the `Counted` refusal, naming
+	/// the verb that works ([`DB::put_on_the_counter`]).
 	#[test]
-	fn a_drop_into_added_by_hand_reads_both_halves_of_its_question() {
+	fn a_drop_into_added_reads_both_halves_of_its_question() {
 		let mut db = test_db();
 		let dropped = db
 			.add(media(1, Some(Arrival::dropped("b1")), None), "john".into())
@@ -6082,7 +6399,7 @@ mod tests {
 		let starter = db
 			.views_of("john")
 			.into_iter()
-			.find(|v| v.name == "added by hand")
+			.find(|v| v.name == "added")
 			.unwrap();
 		let calls: std::cell::RefCell<Vec<Told>> = Default::default();
 		let tell = |_: &[String], told: &Told| -> Result<(), String> {
@@ -6516,10 +6833,9 @@ mod tests {
 		assert_eq!(o.degraded(), Order::Newest);
 	}
 
-	/// **Item 1: a window has to roll.** The `recent arrivals` starter is
-	/// minted with a relative bound, so the same view answers differently
-	/// as time passes — a standing question, not a snapshot of the day it
-	/// was made.
+	/// **Item 1: a window has to roll.** The `recent` starter is minted
+	/// with a relative bound, so the same view answers differently as time
+	/// passes — a standing question, not a snapshot of the day it was made.
 	#[test]
 	fn a_rolling_window_re_evaluates_as_time_passes() {
 		let mut db = test_db();
@@ -6537,7 +6853,7 @@ mod tests {
 		let view = db
 			.views_of("john")
 			.into_iter()
-			.find(|v| v.name == "recent arrivals")
+			.find(|v| v.name == "recent")
 			.expect("the starter mints");
 		assert_eq!(
 			view.membership.all_of,

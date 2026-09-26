@@ -279,13 +279,14 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 				// without re-reading a byte; the rest wait for the probe sweep
 				db::taken::backfill(&scan_db);
 				// The starters' one reconcile (`docs/kurji.md`'s write-semantics
-				// table, item 1): a stored starter still carrying an older mint
-				// of its question — the `Arrival(Drop)`-alone "added by hand",
-				// the "recent arrivals" frozen at `now - 30 days` — gets today's,
-				// so an old box's hand promotions and rolling window read right
-				// from this boot on. Starters only, and only by name: a person's
-				// own same-named view is their question, and the fence is never
-				// written.
+				// table, item 1): a stored starter still carrying an old name or
+				// an older mint of its question — the `Arrival(Drop)`-alone
+				// "added by hand", the "recent arrivals" frozen at `now - 30
+				// days` — is renamed in place and gets today's question, so an
+				// old box's hand promotions and rolling window read right from
+				// this boot on; a starter the set no longer mints is unmarked,
+				// never deleted. Starters only: a person's own same-named view
+				// is their question, and the fence is never written.
 				scan_db.wlock().reconcile_starters();
 				// D8's reconcile: names under `tree/` for bytes no record
 				// holds and the store doesn't have — what a delete that

@@ -108,12 +108,12 @@ matches that filename shape, so the two land together.
 ## The tier's two jobs — performance without castes
 
 - **The meaning job — dies into a view, lossless.** `arrival {how: drop |
-  ingest, batch}` is a provenance *fact* kurji keeps; "things I added by hand"
-  is a one-filter starter view that reproduces the old curated wing exactly.
-  The tier was a cached answer to a provenance query — keep the fact, drop the
-  cache. The two words fold on load (`curated` → `counted: true`, `kept` →
-  `false`) and are never written back out (`db/mod.rs`'s `MediaWire`; the
-  tiers are `docs/anchor.md`'s).
+  ingest, batch}` is a provenance *fact* kurji keeps; the `added` starter view
+  answers it — `arrival: drop` **or on the counter**. The tier was a cached
+  answer to a provenance query — keep the fact, drop the cache. The two words
+  fold on load (`curated` → `counted: true`, `kept` → `false`) and are never
+  written back out (`db/mod.rs`'s `MediaWire`; the tiers are
+  `docs/anchor.md`'s).
 - **The scheduling job — survives, keyed by demand instead.** The expensive
   things were never records (view queries over in-memory maps answer in
   milliseconds at household size). **What a record costs, measured
@@ -158,17 +158,22 @@ spec, not a place:** `flat | by-date | by-person | by-kind | group-by-<label>
 | tree`, plus a naming scheme; `by-date/` is `view(everything, layout:
 by-date)`.
 
-**§The starter set.** Three views — `timeline`, `added by hand`, `recent
-arrivals` — minted for a person the first time they are asked for, marked
-`starter: true`, deletable: a few pre-made views that are worked examples, not
-fixtures. The middle one is **added by hand** — `arrival: drop` **or on the
-counter**, the hand's two ways in (`DB::ensure_starters`; "people" was a typo
-for a view nothing mints). The `timeline` starter is
-`view(everything, layout: by-date)` — a view *for the owner*, not a listing
-others see, so it serves the whole corpus, attic included; the *gallery*
-listing (`views/all/paged` → `get_all`) is the counter's own and never sees
-the attic, and the web room renders the one universe locally, with "on the
-counter" an ordinary chip (`Filter::Counted`, `docs/room.md`).
+**§The starter set.** Two views — `added`, `recent` — minted for a person the
+first time they are asked for, marked `starter: true`, deletable: a few
+pre-made views that are worked examples, not fixtures. One is **added** —
+`arrival: drop` **or on the counter**, the hand's two ways in
+(`DB::ensure_starters`; "people" was a typo for a view nothing mints). The
+other is **recent** — the rolling thirty-day window (`Window::D30`), rendered
+`by-date`. With the room's own `library` (below) the set is three. The old
+`timeline` starter (`everything, by-date`) is not minted any more and is
+**unmarked, never deleted**, so a box that holds one keeps it as an ordinary
+view — and a rename is a rename **in place** (`DB::reconcile_starters`, boot):
+`added by hand` → `added`, `recent arrivals` → `recent`, id, fence, order,
+clock and layout all kept, because `ensure_starters` mints nothing once a
+person holds any view and an existing box would otherwise never meet the new
+names. The counter-only listing (`views/all/paged`) never sees the attic; a
+view's question reaches it, with "on the counter" an ordinary chip
+(`Filter::Counted`, `docs/room.md`).
 
 **The room's own view — `library`, built 2026-09-22.** The owner's ruling:
 *the Library is an ordinary stored view* — the blank question saved. Every
@@ -454,9 +459,9 @@ to `flat`. Since 2026-09-23 an undecodable view's **JSON is kept, by id**
 
 **1. A window rolls.** `Filter::DateRange` gains `within` (`"7d" | "30d" |
 "90d" | "365d"`), resolved at read time, never at mint time; set, it wins over
-`from`/`to`. `ensure_starters` mints *recent arrivals* with `within: "30d"`,
-and a boot pass unfreezes the ones already on disk (`starter: true` only). A
-trip *is* a real range.
+`from`/`to`. `ensure_starters` mints *recent* with `within: "30d"`, and a boot
+pass unfreezes the ones already on disk (`starter: true` only). A trip *is* a
+real range.
 
 **2. A date filter names its clock.** `taken | created | mtime`, absent
 meaning `taken`. There is deliberately **no ladder inside a filter** — a
@@ -629,7 +634,7 @@ Gates: `pass::tests::a_look_waits_for_a_young_mtime_to_settle`,
 
 1. **The corpus widens.** kurji keeps records for everything the pool holds,
    not just gallery kinds; the `curated`/`kept` tier retires from the record —
-   "added by hand" takes its meaning job, demand-driven conversion its
+   the `added` starter takes its meaning job, demand-driven conversion its
    scheduling job. Gate: a whole-home ingest leaves the gallery view identical
    and mints zero thumbs until a view or mount asks. **Amended:** a page of
    facts is an ask (`GET /facts/mine`'s rows queue the thumb door's own small

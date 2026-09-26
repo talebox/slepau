@@ -51,7 +51,11 @@ fn dacru_child() {
 	) else {
 		return;
 	};
-	std::process::exit(dacru::ingest::run(Path::new(&data), Path::new(&dir)));
+	std::process::exit(dacru::ingest::run(
+		Path::new(&data),
+		Path::new(&dir),
+		&dacru::ingest::Options::default(),
+	));
 }
 
 /// One `dacru ingest <dir>` in flight: a real child process, its output
@@ -386,23 +390,40 @@ impl TreeView {
 			.map(String::as_str)
 	}
 
-	/// Walks `hosts/<host>/<the root's own components>` — the base every
-	/// ingested path hangs under.
+	/// Walks `hosts/<machine>/<the root's own components>` — the base every
+	/// ingested path hangs under. The machine is keyed by its device id and
+	/// *labelled* with the hostname (`docs/anchor.md`, "The machine is a
+	/// key"): one ingest, one machine, and its label is the hostname this
+	/// dacru presented.
 	fn base(&self, root: &Path) -> String {
 		// `hosts` sits on the root inode, which this finds without knowing
 		// the root's id: there is exactly one slot by that name
-		let (_, mut cur) = self
+		let (_, hosts) = self
 			.children
 			.iter()
 			.find(|((_, name), _)| name == "hosts")
 			.map(|(k, v)| (k.clone(), v.clone()))
 			.expect("a hosts/ dir in the tree");
-		for comp in std::iter::once(hostname().as_str()).chain(root.components().filter_map(
-			|c| match c {
-				std::path::Component::Normal(v) => v.to_str(),
-				_ => None,
-			},
-		)) {
+		let mut machines = self
+			.children
+			.iter()
+			.filter(|((parent, _), _)| *parent == hosts)
+			.map(|(_, id)| id);
+		let machine = machines
+			.next()
+			.expect("a machine under hosts/ after an ingest")
+			.clone();
+		assert!(machines.next().is_none(), "one ingest, one machine");
+		assert_eq!(
+			self.entries[&machine]["label"].as_str(),
+			Some(hostname().as_str()),
+			"the hostname is the nice name (the label), never the path"
+		);
+		let mut cur = machine;
+		for comp in root.components().filter_map(|c| match c {
+			std::path::Component::Normal(v) => v.to_str(),
+			_ => None,
+		}) {
 			cur = self
 				.lookup(&cur, comp)
 				.unwrap_or_else(|| panic!("'{comp}' missing on the way to the base"))

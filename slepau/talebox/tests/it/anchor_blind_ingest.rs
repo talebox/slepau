@@ -937,3 +937,330 @@ fn watch_never_propagates_a_deletion() {
 		"watch v1 is additive: the tree entry must survive a local delete"
 	);
 }
+
+// ── the machine is a key, not a hostname (docs/anchor.md, "The machine is
+//    a key, not a hostname") ──────────────────────────────────────────────
+
+/// A second dacru install — its own data dir, so its own device key —
+/// signed in as `user`. Two data dirs on one box is the reinstall story
+/// exactly: one hostname, two keys.
+fn dacru_login_as(box_: &Node, tag: &str, user: &str, pass: &str) -> PathBuf {
+	let data = box_.file(tag);
+	std::fs::create_dir_all(&data).unwrap();
+	let family = family_invite(box_);
+	let (ok, out) = run_dacru(
+		&data,
+		&["login", user, "--family", &family],
+		Some(&format!("{pass}\n")),
+	);
+	assert!(ok, "dacru login as {user} ({tag}):\n{out}");
+	data
+}
+
+/// The machine roots under `hosts/`, as the tree doors list them.
+fn machine_roots(box_: &Node, cookie: &str) -> Vec<Value> {
+	let hosts = child(box_, cookie, "root", "hosts").expect("`hosts/` after an ingest");
+	list(box_, cookie, hosts["id"].as_str().unwrap())["entries"]
+		.as_array()
+		.cloned()
+		.unwrap_or_default()
+}
+
+/// One machine root by its nice name — the label the node put on it, or the
+/// slot name for a tree old enough to have no label yet.
+fn machine_root(box_: &Node, cookie: &str, label: &str) -> Option<Value> {
+	machine_roots(box_, cookie).into_iter().find(|r| {
+		r["label"].as_str() == Some(label)
+			|| (r["label"].as_str().unwrap_or("").is_empty()
+				&& r["name"].as_str() == Some(label))
+	})
+}
+
+/// Walk an absolute path down one named machine's tree, from its root id —
+/// what `under_host` does, but pinned to the machine a test means when the
+/// box holds more than one.
+fn under_machine(box_: &Node, cookie: &str, root: &str, abs: &Path) -> Option<Value> {
+	let mut cur = root.to_owned();
+	let mut last = None;
+	for comp in abs.components() {
+		let name = match comp {
+			Component::Normal(s) => s.to_str().unwrap().to_owned(),
+			Component::RootDir => continue,
+			_ => continue,
+		};
+		let e = child(box_, cookie, &cur, &name)?;
+		cur = e["id"].as_str().unwrap().to_owned();
+		last = Some(e);
+	}
+	last
+}
+
+/// Two installs, one hostname: the second key is refused with both roads,
+/// `--as` files a second tree by the user's own decision, `--adopt` moves
+/// the first tree to the adopter's key (entries and all), and the revoked
+/// install's next ingest is refused ("this tree was adopted").
+///
+/// The pre-fix door keyed trees by the client's hostname string, so the
+/// second install rewrote the first's entries in place (the audit's finding
+/// 11). This cell is that finding's refusal.
+#[test]
+fn a_second_key_refuses_and_adopt_moves_the_tree() {
+	let box_ = node::founded("machine_adopt", "adopt", &[]);
+	let cookie = node::login_super(&box_);
+	let one = dacru_login(&box_);
+	let dir_one = src_dir(&box_, "adopt_one");
+	std::fs::write(dir_one.join("a.txt"), b"the first install's file").unwrap();
+	dacru_ingest(&one, &dir_one);
+
+	let roots = machine_roots(&box_, &cookie);
+	assert_eq!(roots.len(), 1, "one machine after one install's ingest");
+	let label = roots[0]["label"]
+		.as_str()
+		.expect("the nice name rides the row — the tree itself is keyed by the id")
+		.to_owned();
+	let first_id = roots[0]["id"].as_str().unwrap().to_owned();
+	let first_slot = roots[0]["name"].as_str().unwrap().to_owned();
+	assert_ne!(
+		roots[0]["name"].as_str(),
+		Some(label.as_str()),
+		"the path never carries the hostname — the slot is the device id"
+	);
+	let first_leaf = under_host(&box_, &cookie, &dir_one.join("a.txt"))
+		.expect("the first install's file landed");
+	let first_leaf_id = first_leaf["id"].as_str().unwrap().to_owned();
+
+	// The second install: a different key, the same hostname
+	let two = dacru_login_as(&box_, "dacru_two", node::SUPER.0, node::SUPER.1);
+	let dir_two = src_dir(&box_, "adopt_two");
+	std::fs::write(dir_two.join("b.txt"), b"the second install's file").unwrap();
+	let (ok, out) = run_dacru(&two, &["ingest", dir_two.to_str().unwrap()], None);
+	assert!(
+		!ok,
+		"a second key must not write into an owned tree:\n{out}"
+	);
+	assert!(
+		out.contains(&format!("`{label}` belongs to another install")),
+		"the refusal names the fact:\n{out}"
+	);
+	assert!(
+		out.contains(&format!("--adopt {label}")) && out.contains(&format!("--as {label}-2")),
+		"the refusal names both roads:\n{out}"
+	);
+	assert_eq!(
+		machine_roots(&box_, &cookie).len(),
+		1,
+		"the refusal moved nothing"
+	);
+	assert_eq!(
+		under_machine(&box_, &cookie, &first_id, &dir_one.join("a.txt")).unwrap()["id"]
+			.as_str(),
+		Some(first_leaf_id.as_str()),
+		"and nothing was clobbered"
+	);
+
+	// `--as <new name>`: the user's own decision, a second tree. Nothing
+	// auto-suffixes — the suffixed name is the one the person typed.
+	let (ok, out) = run_dacru(
+		&two,
+		&[
+			"ingest",
+			"--as",
+			&format!("{label}-2"),
+			dir_two.to_str().unwrap(),
+		],
+		None,
+	);
+	assert!(ok, "`--as` files a new machine:\n{out}");
+	assert_eq!(machine_roots(&box_, &cookie).len(), 2, "two machines now");
+
+	// A third install — the reinstall — adopts the first tree by name
+	let three = dacru_login_as(&box_, "dacru_three", node::SUPER.0, node::SUPER.1);
+	let dir_three = src_dir(&box_, "adopt_three");
+	std::fs::write(dir_three.join("c.txt"), b"the third install's file").unwrap();
+	let (ok, out) = run_dacru(&three, &["ingest", dir_three.to_str().unwrap()], None);
+	assert!(!ok, "the third key meets the same refusal:\n{out}");
+	let (ok, out) = run_dacru(
+		&three,
+		&["ingest", "--adopt", &label, dir_three.to_str().unwrap()],
+		None,
+	);
+	assert!(ok, "the owner's explicit yes adopts:\n{out}");
+	let adopted =
+		machine_root(&box_, &cookie, &label).expect("the machine keeps its nice name");
+	assert_eq!(
+		adopted["id"].as_str(),
+		Some(first_id.as_str()),
+		"the adopt moves the slot, never the entry — the tree keeps its id"
+	);
+	assert_ne!(
+		adopted["name"].as_str(),
+		Some(first_slot.as_str()),
+		"the slot is the adopter's device id now"
+	);
+	let adopted_root = adopted["id"].as_str().unwrap().to_owned();
+	assert!(
+		under_machine(&box_, &cookie, &adopted_root, &dir_three.join("c.txt")).is_some(),
+		"the adopter's entries land in the adopted tree"
+	);
+	assert_eq!(
+		under_machine(&box_, &cookie, &adopted_root, &dir_one.join("a.txt")).unwrap()["id"]
+			.as_str(),
+		Some(first_leaf_id.as_str()),
+		"the tree's own entries did not move or get rewritten"
+	);
+
+	// The revoked key's next ingest is refused, and says why
+	let (ok, out) = run_dacru(&one, &["ingest", dir_one.to_str().unwrap()], None);
+	assert!(!ok, "the revoked install must be refused:\n{out}");
+	assert!(
+		out.contains("this tree was adopted"),
+		"the refusal says what happened:\n{out}"
+	);
+}
+
+/// A rename is a relabel: the slot stays the device id, every entry keeps
+/// its id, and `dacru machines` shows the new nice name.
+#[test]
+fn dacru_machines_rename_relabels_without_moving_entries() {
+	let box_ = node::founded("machine_rename", "rename", &[]);
+	let cookie = node::login_super(&box_);
+	let data = dacru_login(&box_);
+	let dir = src_dir(&box_, "rename_src");
+	std::fs::write(dir.join("a.txt"), b"a file that must not move").unwrap();
+	dacru_ingest(&data, &dir);
+
+	let before = machine_roots(&box_, &cookie);
+	assert_eq!(before.len(), 1);
+	// The stable entry id — what the tree's own doors address.
+	let entry = before[0]["id"].as_str().unwrap().to_owned();
+	// The slot: the device id the tree is keyed by.
+	let device = before[0]["name"].as_str().unwrap().to_owned();
+	let label = before[0]["label"].as_str().unwrap().to_owned();
+	assert_ne!(device, label, "the path never carries the nice name");
+	let leaf_id = under_machine(&box_, &cookie, &entry, &dir.join("a.txt")).unwrap()["id"]
+		.as_str()
+		.unwrap()
+		.to_owned();
+
+	// The list says the nice name, the id the tree is keyed by, and when
+	// this box last heard from it
+	let (ok, out) = run_dacru(&data, &["machines"], None);
+	assert!(ok, "dacru machines:\n{out}");
+	assert!(out.contains(&label) && out.contains(&device), "{out}");
+	assert!(
+		out.contains("last seen") || out.contains("never heard from"),
+		"the list says when it last heard from it:\n{out}"
+	);
+
+	let renamed = format!("{label}-renamed");
+	let (ok, out) = run_dacru(&data, &["machines", "rename", &label, &renamed], None);
+	assert!(ok, "dacru machines rename:\n{out}");
+
+	let after = machine_roots(&box_, &cookie);
+	assert_eq!(after.len(), 1, "a rename is a relabel, not a second tree");
+	assert_eq!(
+		after[0]["id"].as_str(),
+		Some(entry.as_str()),
+		"nothing moved: the entry is the same entry"
+	);
+	assert_eq!(
+		after[0]["label"].as_str(),
+		Some(renamed.as_str()),
+		"the nice name is what changed"
+	);
+	assert_eq!(
+		after[0]["name"].as_str(),
+		Some(device.as_str()),
+		"the path still carries the device id, never the label"
+	);
+	assert_eq!(
+		under_machine(&box_, &cookie, &entry, &dir.join("a.txt")).unwrap()["id"].as_str(),
+		Some(leaf_id.as_str()),
+		"no entry was rewritten by the rename"
+	);
+}
+
+/// A pre-keying tree (`hosts/<hostname>`, no key) is claimed by its owner's
+/// first keyed ingest — the entry keeps its id, the slot moves to the
+/// device id — and another account can neither take it nor see it.
+#[test]
+fn a_legacy_tree_is_claimed_by_its_owner_and_invisible_to_others() {
+	let box_ = node::founded("machine_legacy", "legacy", &[]);
+	let cookie = node::login_super(&box_);
+	// The pre-keying client, verbatim: `{host, root, entries}`, no identity
+	let (s, r) = m_post(
+		&box_,
+		&cookie,
+		"/ingest/tree",
+		&jval!({
+			"host": "old-laptop",
+			"root": "/home/anna",
+			"entries": [
+				{ "path": "notes.txt", "kind": "file", "size": 5, "mtime": 1 }
+			]
+		}),
+	);
+	assert_eq!(s, 200, "the pre-keying call still files its tree:\n{r}");
+	let legacy = machine_root(&box_, &cookie, "old-laptop").expect("hosts/old-laptop");
+	let legacy_id = legacy["id"].as_str().unwrap().to_owned();
+	let home =
+		child(&box_, &cookie, &legacy_id, "home").expect("the legacy root is a real tree");
+	let home_id = home["id"].as_str().unwrap().to_owned();
+
+	// The owner's first keyed ingest claims it — `--as` names the tree, and
+	// rule 8 needs no ceremony beyond that
+	let data = dacru_login(&box_);
+	let dir = src_dir(&box_, "legacy_src");
+	std::fs::write(dir.join("new.txt"), b"a keyed file").unwrap();
+	let (ok, out) = run_dacru(
+		&data,
+		&["ingest", "--as", "old-laptop", dir.to_str().unwrap()],
+		None,
+	);
+	assert!(ok, "the owner's first keyed ingest claims it:\n{out}");
+	let claimed = machine_root(&box_, &cookie, "old-laptop").expect("still labelled");
+	assert_eq!(
+		claimed["id"].as_str(),
+		Some(legacy_id.as_str()),
+		"the claim keeps the tree — same entry id"
+	);
+	assert_ne!(
+		claimed["name"].as_str(),
+		Some("old-laptop"),
+		"the slot is the device id now, not the name"
+	);
+	let claimed_root = claimed["id"].as_str().unwrap().to_owned();
+	assert_eq!(
+		child(&box_, &cookie, &legacy_id, "home").unwrap()["id"].as_str(),
+		Some(home_id.as_str()),
+		"the legacy entries kept their ids"
+	);
+	assert!(
+		under_machine(&box_, &cookie, &claimed_root, &dir.join("new.txt")).is_some(),
+		"the keyed ingest landed in the claimed tree"
+	);
+
+	// Another account can neither take it nor see it
+	node::new_member(&box_, &cookie, node::GRANDMA.0, node::GRANDMA.1);
+	let grandma = dacru_login_as(&box_, "dacru_grandma", node::GRANDMA.0, node::GRANDMA.1);
+	let dir_g = src_dir(&box_, "legacy_grandma");
+	std::fs::write(dir_g.join("x.txt"), b"not mine to file").unwrap();
+	let (ok, out) = run_dacru(
+		&grandma,
+		&["ingest", "--as", "old-laptop", dir_g.to_str().unwrap()],
+		None,
+	);
+	assert!(!ok, "another account cannot take the tree:\n{out}");
+	let g_cookie = node::login(&box_, node::GRANDMA.0, node::GRANDMA.1);
+	assert!(
+		machine_roots(&box_, &g_cookie).is_empty(),
+		"`hosts/` lists your machines — another account sees none of them"
+	);
+	let (s, _) = m_get(&box_, &g_cookie, &format!("/tree/{legacy_id}/list"));
+	assert_eq!(
+		s, 404,
+		"another account's machine tree is not theirs to read"
+	);
+	// The owner still sees it
+	assert!(!machine_roots(&box_, &cookie).is_empty());
+}

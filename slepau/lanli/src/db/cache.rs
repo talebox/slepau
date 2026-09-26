@@ -14,7 +14,6 @@ use smuni::judgment::Judgment;
 use super::{B3, DB, Facts, spine};
 use crate::{
 	hear::{self, Listened},
-	judge::{self},
 	look::{self, Look, Looked},
 };
 

@@ -5,7 +5,7 @@ use common::{
 	utils::{REGEX_USERNAME, standardize},
 };
 use log::error;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{

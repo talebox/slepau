@@ -11,14 +11,17 @@ export def cargo_profile [release: bool]: nothing -> record {
 	if $release { {profile: "release", args: ["--release"]} } else { {profile: "debug", args: []} }
 }
 
-# The slepau the one binary carries beyond the plain core. `lanli` and
-# `progra` are Cargo-optional (the core needs neither) but **front-routed**:
-# the web UI dials `/lanli/*` and dacru dials `/progra/repos/bundle`, so a
-# node built without them 502s its own pages. That makes them the shipped
-# default — `build node` (what `release publish` seals) and the dev lanes
-# both carry them; the cargo default stays bare so the feature-off arms
-# still have a build. Pass `--features ''` for that bare build.
-export const NODE_FEATURES = "lanli,progra"
+# The slepau the one binary carries beyond the plain core, plus the search a
+# person expects in its tool list. `lanli` and `progra` are Cargo-optional
+# (the core needs neither) but **front-routed**: the web UI dials `/lanli/*`
+# and dacru dials `/progra/repos/bundle`, so a node built without them 502s
+# its own pages. `web-search` is tavla's 50-engine metasearch
+# (`slepau/tavla/Cargo.toml`), which a node's user expects to find in the
+# tool list. All three are the shipped default — `build node` (what `release
+# publish` seals) and the dev lanes carry them; the cargo default stays bare,
+# so a bare `cargo build --workspace` (every cold agent build) skips
+# `searxng-rs`'s second HTTP/TLS stack. Pass `--features ''` for that build.
+export const NODE_FEATURES = "lanli,progra,web-search"
 
 # Where `build node` / `build dacru` leave their artifact dirs, keyed on the
 # bare/host build having no suffix (docs/dedup_2026-08-30.md 1.6). release.nu
@@ -155,8 +158,8 @@ def heal_web_dist [] {
 	}
 }
 
-# The node: one file, web dist baked in, the front-routed pair carried
-# (`--features` defaults to [`NODE_FEATURES`]).
+# The node: one file, web dist baked in, [`NODE_FEATURES`] carried
+# (`--features` defaults to it).
 #
 #   build node                                          # this host
 #   build node --target armv7-unknown-linux-gnueabihf

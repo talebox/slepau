@@ -35,6 +35,16 @@ zarci = ["dep:zarci"]
 # `NODE_FEATURES`, the one spelling. `--features ''` is the bare build.
 lanli = ["dep:lanli"]
 progra = ["dep:progra"]
+# The 50-engine metasearch behind tavla's `web_search` tool, off the cargo
+# default so a bare `cargo build --workspace` / `-p talebox` skips the whole
+# second HTTP/TLS stack `searxng-rs` drags in (openssl, native-tls, reqwest
+# 0.11, axum 0.7, tera …). Forwards to tavla's own `web-search`.
+#
+# The boxes a person runs turn it on explicitly — `NODE_FEATURES`
+# (scripts/build.nu: `build node`, `dev up --node`, `dev node`) and the dev
+# lane's own tavla (`scripts/dev.nu`: `dev up`'s service lane, `dev service
+# tavla`). A bare workspace build is what the gate is for.
+web-search = ["tavla/web-search"]
 
 [build-dependencies]
 # `build.rs` generates the front door's routing table (`routing.rs`) from
@@ -46,11 +56,10 @@ toml.workspace = true
 auth = { path = "../auth" }
 chunk = { path = "../chunk" }
 kurji = { path = "../kurji" }
-# The `web-search` feature is tavla's, off there by default: the shipped node
-# is what carries the 50-engine metasearch, and a dev-lane `--bin tavla` is
-# not it — that lane's tavla loses the tool (slepau/tavla/Cargo.toml has the
-# long note).
-tavla = { path = "../tavla", features = ["web-search"] }
+# Tavla's `web_search` is the `web-search` feature below, not this line: off
+# the cargo default, because the tool hauls `searxng-rs`'s second HTTP/TLS
+# stack behind it.
+tavla = { path = "../tavla" }
 vreji = { path = "../vreji" }
 samn = { path = "../samn", optional = true }
 zarci = { path = "../zarci", optional = true }

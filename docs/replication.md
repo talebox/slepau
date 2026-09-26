@@ -5,7 +5,8 @@ box holds the whole log, every replica folds the same way, and one writer
 is a policy rather than a law.
 
 > **Status: built (C0–C3, 2026-09-11) and matrix-proven; the banner's
-> "not built" stood until the 2026-09-21 sweep.** It is the engine
+> "not built" stood until the 2026-09-21 sweep, and the page was re-swept
+> 2026-09-26 at `c79826f0`.** It is the engine
 > behind `docs/family.md`'s record; that document is the identity and
 > discovery half, this one is the data and merge half. The engine landed
 > with the record — author marks on every seal, the live two-lane receiver

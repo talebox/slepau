@@ -167,6 +167,19 @@ re-litigates it:
 - Bare `cargo` works on a fresh clone, empty env, no web build: build
   scripts bake config, not the shell (`docs/ram.md`, T2). Keep it that
   way — it is what keeps rust-analyzer green.
+- **A fresh worktree is not a fresh clone.** `samn-common` arrives empty,
+  and `git submodule update --init samn-common` only does half the job:
+  the nested `cc1101`/`nrf24` need it too, and `cc1101` is pinned to
+  `3866990d`, a commit that is gone from the remote (`upload-pack: not our
+  ref`). Fetch that pin from the main checkout's populated copy (`git -C
+  samn-common/cc1101 -c protocol.file.allow=always fetch
+  <main-checkout>/samn-common/cc1101 3866990d`, then `checkout` it), and
+  `git -C samn-common reset --hard HEAD` — nested trees as well — puts back
+  the files the aborted recursive run leaves deleted; without this the
+  workspace does not load. `app check` needs one more uncommitted thing:
+  `app/src-tauri/icons/` is gitignored and a fresh worktree has none, so
+  `optics render` (or a copy from the main checkout) must run first. Two
+  agents hit this on 2026-09-25 (worktrees 284 and 286).
 - `target/` is not garbage-collected by this nightly, and `app/` has its
   own: `cargo clean` (root and `app/`) when the disk says so, and never
   commit built web output or generated config.

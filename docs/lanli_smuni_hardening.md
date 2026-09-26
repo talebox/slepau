@@ -9,7 +9,10 @@
 > with `agent check`, `agent fmt`, the door suites and the whole workspace
 > green. Parents:
 > `docs/lanli.md` (the librarian's design), `docs/smuni.md` (the portable
-> core).
+> core). Swept 2026-09-26 at `c79826f0`: the compaction's crash window is
+> closed (below), N1 now names the day-validity seam, and the
+> judgment-cache GC, the tier-2 read and the plaintext savefile have all
+> since retired — `docs/lanli.md` owns what replaced them.
 > This document is the product of one full read of both crates
 > (~20,400 lines) against four questions asked together: *does the
 > dedup keep its promises*, *what breaks under load or malice*, *where
@@ -613,10 +616,11 @@ way.
   door paths** — every snapshot is block-confined; writes are
   single-statement temporaries. The problem is guard *duration*, never
   guard *misuse*.
-- **The savefile write is atomic** (tmp + fsync + rename + dir-fsync,
-  `common/src/init/mod.rs:262–267`); `#[serde(default)]` coverage is
-  complete; format-6 loads are tested. Only the downgrade gate (R5) is
-  missing.
+- **The savefile write was atomic** (tmp + fsync + rename + dir-fsync,
+  `common/src/init/mod.rs:262–267`); `#[serde(default)]` coverage was
+  complete. The plaintext savefile itself has since folded away
+  (2026-09-11, `docs/lanli.md`) into the redb spine — the old file is
+  deleted, not read — and R5's gate retired with its `format` field.
 - **smuni's tokenizer is not quadratic** — the greedy backoff is
   bounded by the longest vocab entry (18 bytes), ~5–8 allocations per
   call; `unicode.rs` lookups are **binary search** with sortedness
@@ -648,8 +652,7 @@ way.
   pass.rs:391/405–413) — R6 makes it unrepresentable instead of
   unreachable.
 - **judge.rs's canonical input framing is collision-safe** (`cap()`
-  collapses interior newlines; member names sanitized) — tier2's is
-  the exception (C2).
+  collapses interior newlines; member names sanitized).
 
 ## Rulings needed — the product decisions, named
 
@@ -678,10 +681,12 @@ The reshape is large; these are the fixed points every phase inherits:
 - **The golden fixtures are the tokenizer/embedder contract** —
   byte-equal ids on all 57, cosine ≥ 0.999, the 7 zero-vector texts
   stay zero. `IDENTITY = "potion-base-8M-f16"` is frozen.
-- **Cache-key bytes are sacred**: any change to `canonical_input`,
-  `canonical_listing`, a prompt, `record_text`, or a head cap is a
-  version bump (`JUDGE/PROMPT/LOOK/RECIPE_VERSION`) with the old
-  version standing via `PREVIOUS_VERSIONS` — never a silent re-key.
+- **Cache-key bytes are sacred**: any change to `canonical_input`, a
+  prompt, `record_text`, or a head cap is a version bump
+  (`JUDGE/LOOK/READ/RECIPE_VERSION`) with the old version standing via
+  `PREVIOUS_VERSIONS` — never a silent re-key. (`canonical_listing` and
+  `PROMPT_VERSION` retired with the tier-2 directory prompt,
+  2026-09-25.)
 - **`SIDECAR = "potion-base-8M-f16+r1"`** naming discipline + the
   compile-time model-prefix assert (near.rs:64–84).
 - **Thresholds are measured, not tuned by eye**: `NEAR_DUP_COSINE`
@@ -689,12 +694,16 @@ The reshape is large; these are the fixed points every phase inherits:
   anchors pairwise < 0.75; `lift` floor/monotonicity. The near.rs
   fixture tests pin all of them — a refactor that moves one has changed
   the model, not the code.
-- **`cluster()`'s signature and output contract**: `Vec<BTreeSet<B3>>`,
-  ≥ 2 members, deterministic order. MIH and banding change freely
-  behind it.
-- **Savefile: additive-only** plus R5's future-refusal gate. Old rows
-  load and mean what they meant (`an_old_savefile_with_no_phash…`,
-  `a_format_6_savefile…` stay green).
+- **`cluster()`'s signature and output contract**:
+  `Vec<BTreeSet<String>>` (`smuni/src/clusters.rs::cluster`; lanli
+  converts to its `B3`), ≥ 2 members, deterministic order. MIH and
+  banding change freely behind it.
+- **Savefile: additive-only** plus R5's future-refusal gate — both
+  retired with the plaintext savefile, which is deleted, not read
+  (`docs/lanli.md`, 2026-09-11); persistence is the redb spine. The old
+  shapes still parse (`slepau/lanli/src/db/tests.rs:an_old_shape_with_its_format_field_still_reads`),
+  and the file itself goes
+  (`slepau/lanli/src/db/spine.rs:the_old_savefile_is_deleted_not_opened`).
 - **Door shapes** — `tests/it/lanli.rs` and `mount_facets.rs` pin the
   HTTP/socket contracts; scoping fixes may *narrow* answers, never
   reshape them.
@@ -998,10 +1007,12 @@ a run produced. Debug builds on one machine and synthetic corpora, so
 | savefile, 60k held / 20k still there | 48,400,528 B | **16,104,552 B** | R7 — −66.7 % |
 | sidecar, same corpus | 30,720,000 B | **10,240,000 B** | R7 — −66.7 % |
 | `compact_sidecar` | — | 54 ms | R7 |
-| `forget_judgments` (write guard) | — | 74 ms | R7 |
+| `forget_judgments` (write guard) | — | 74 ms | R7 — dropped as dead 2026-09-25 |
 
-Reproduce the last five with
-`cargo test -p lanli --lib the_tidying_measured -- --ignored --nocapture`.
+Reproduce the savefile, sidecar and `compact_sidecar` rows with
+`cargo test -p lanli --lib the_tidying_measured -- --ignored --nocapture`
+(it also prints P12's guard hold and `make_mut`; the GC row's machinery
+was dropped as dead on 2026-09-25 and the test no longer prints it).
 
 ### P5's fix sketch was wrong, and the number says so
 
@@ -1047,20 +1058,24 @@ as pointing the other way. The release numbers above and the structural
 argument settle it; the debug figures were measuring a different build
 and only one of the seven fields.)*
 
-### An open crash window in the compaction
+### The compaction's crash window, closed
 
-Not in the original findings, and **flagged rather than built**: between
-`compact_sidecar`'s rename and the caller's `save_db`, the on-disk
-savefile still holds the OLD offsets, which now address the NEW, shorter
-file. Offsets past its end re-embed correctly; **offsets that still land
-inside it name the wrong row.**
+Not in the original findings, and **flagged rather than built** at the
+time: between `compact_sidecar`'s rename and the offsets' durable write,
+the box-local row still held the OLD offsets, which now addressed the
+NEW, shorter file. Offsets past its end re-embedded correctly;
+**offsets that still landed inside it named the wrong row.**
 
-Mitigated as far as the ratified sketch allows — the compaction is the
-last thing a pass does and forces the save by reporting `moved` — but not
-closed. Closing it needs one of two things nobody ratified: a `reach`
-generation on `VecIndex` (a sidecar *shorter* than the saved reach is
-"not our file" ⇒ drop the offsets and re-embed; append-only makes a
-longer one always safe), or clear-offsets → save → rename → save.
+**Closed 2026-09-25, swept 2026-09-26 at `c79826f0`.** The `reach`
+generation this section asked for was built as `VecIndex::generation` —
+the sidecar file's own identity (`ino`) and length. `compact_sidecar`
+writes the old file's generation down *before* the rename, then the new
+offsets and generation together after it, both through the spine's
+durable local row; every read door asks `VecIndex::generation_stands`
+first (`near::Vectors::open`), and `DB::reconcile_sidecar` drops and
+re-embeds what a boot finds pointing at a file that is not the one the
+row names. A crash between the two writes now reads as "no vector",
+never as a wrong one.
 
 ## Ledger — what landed, what did not, and what is new
 
@@ -1105,15 +1120,17 @@ rulings at their proposed defaults.
   answering 200-with-unparseable-content to one input stalled its queue
   forever — R1 wearing a different hat. Closed with the same per-input
   stumble counter, mutation-checked.
-- **N1 [out of scope] — kurji disagrees with smuni about what a date
-  is.** R14 made `smuni::rules::civil_secs` round-trip-validate and
-  `name_date` take the first *plausible* match. kurji carries its own
-  copies (`slepau/kurji/src/db/probe.rs`, `db/taken.rs`) and was not in
-  any write set, so `2019-02-31.jpg` is now undated by smuni and dated
-  2026-03-03 by kurji. kurji's own
-  `the_name_rung_agrees_with_smuni_about_what_is_a_date` stays green only
-  because neither shape is in its list — a hole in the test, not
-  agreement. Belongs in `docs/kurji.md` §Hardening.
+- **N1 [out of scope] — kurji still disagrees with smuni about what a
+  date is, in the day alone.** R14 made `smuni::rules::civil_secs`
+  round-trip-validate and `name_date` take the first *plausible* match.
+  kurji's name rung now shares the window
+  (`smuni::rules::name_date_plausible`, `slepau/kurji/src/db/taken.rs`)
+  and its `the_name_rung_agrees_with_smuni_about_what_is_a_date` sweeps
+  `19750304.dat` and `20991231.dat` against `smuni::rules::name_date` —
+  but `db/probe.rs`'s own `civil_secs` still takes day 31 in any month,
+  so `2019-02-31.jpg` is undated by smuni and dated 2019-03-03 by kurji,
+  and a Feb-30/31 shape is not in the test's list. A hole in the test,
+  not agreement. Belongs in `docs/kurji.md` §Hardening.
 
 **Rulings taken beyond the six:** a per-input failure counter above the
 status table (R1–R3 + N5), and Ruling 3 applied everywhere a told is read
@@ -1121,11 +1138,12 @@ back rather than at one door.
 
 **Three things a later pass should know:**
 
-- **The GC's namespace coupling is the sharp edge.** Any new namespace
-  that writes into `judgments` must be added to `DB::live_judgment_keys`
-  in the same commit. A namespace it cannot name is a namespace it
-  **deletes** — silently, at the price those rows cost in tokens. The doc
-  comment carries a table; keep the table.
+- **The GC is gone, and its namespace coupling with it.** The live-key
+  GC (`DB::doomed_judgments` naming, `DB::forget_judgments` dropping)
+  could only ever run on a spineless DB, and a running box is always
+  spined, so it was dropped as dead on 2026-09-25 (`c2ed3b55`). A spined
+  box's `judgments` rows are the log's rows: no namespace is deleted for
+  being unnameable any more.
 - **C5's re-key has a one-off spend.** Every text head with a cached read
   is re-read once under `READ_VERSION`, at the small model's price —
   budgeted, standing-first, and the caption stays on screen throughout. A

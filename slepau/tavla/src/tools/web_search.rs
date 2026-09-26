@@ -1,3 +1,9 @@
+// Only the `web-search` feature builds this module: `searxng-rs` is a whole
+// second HTTP/TLS stack (openssl, reqwest 0.11, axum 0.7, tera …), 129.5s of
+// unit time in the dev graph's cold build. A build without the feature gets an
+// empty module and no `web_search` entry in `TOOLS` — see `tools/mod.rs`.
+#![cfg(feature = "web-search")]
+
 //! Web search via the embedded `searxng-rs` metasearch library.
 //!
 //! The `Search` executor is built once (lazily): engine construction and the

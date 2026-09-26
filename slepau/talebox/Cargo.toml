@@ -46,7 +46,11 @@ toml.workspace = true
 auth = { path = "../auth" }
 chunk = { path = "../chunk" }
 kurji = { path = "../kurji" }
-tavla = { path = "../tavla" }
+# The `web-search` feature is tavla's, off there by default: the shipped node
+# is what carries the 50-engine metasearch, and a dev-lane `--bin tavla` is
+# not it — that lane's tavla loses the tool (slepau/tavla/Cargo.toml has the
+# long note).
+tavla = { path = "../tavla", features = ["web-search"] }
 vreji = { path = "../vreji" }
 samn = { path = "../samn", optional = true }
 zarci = { path = "../zarci", optional = true }

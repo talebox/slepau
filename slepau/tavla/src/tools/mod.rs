@@ -75,6 +75,12 @@ pub static TOOLS: &[ToolSpec] = &[
 		definition: basic::def_calculate_expression,
 		runner: Runner::Blocking(basic::run_calculate_expression),
 	},
+	// The web search tool, and the `searxng-rs` catalogue behind it: gated by
+	// the `web-search` feature (off by default; the shipped node turns it on).
+	// Without it the tool is not registered at all, so nothing offers the model
+	// a name whose runner does not exist. The gated-out module itself is
+	// `web_search.rs`'s own `#![cfg]`.
+	#[cfg(feature = "web-search")]
 	ToolSpec {
 		name: "web_search",
 		definition: web_search::definition,
@@ -310,6 +316,19 @@ mod tests {
 
 	/// A turn nobody has narrowed: not the keeper's, every tool theirs.
 	fn anybody() -> Asker { Asker::default() }
+
+	/// **The gate, two-sided**: a build without `web-search` registers no
+	/// `web_search` at all — the cfg on the `ToolSpec` entry is what keeps a box
+	/// from advertising a tool it cannot run — and a build with it does. Which
+	/// shape is on is the build's, not a runtime knob: no setting can conjure a
+	/// runner the binary does not carry.
+	#[test]
+	fn web_search_is_registered_exactly_when_the_feature_is_on() {
+		#[cfg(feature = "web-search")]
+		assert!(find("web_search", &anybody()).is_some());
+		#[cfg(not(feature = "web-search"))]
+		assert!(find("web_search", &anybody()).is_none());
+	}
 
 	#[test]
 	fn test_find() {

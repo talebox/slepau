@@ -462,6 +462,13 @@ struct ViewEntry {
 	/// never counts it, because that blend is for a lone view a person
 	/// *made* (`docs/dacru.md`, the views tier).
 	root: bool,
+	/// The record ids the last rendering placed, whatever the layout.
+	/// [`KurjiRoom::learn`] keeps a record one of these names: the room's
+	/// record table is one table, and a view's members need not be on the
+	/// counter's flat listing (this node's own shelf is smaller than the
+	/// household's library) — pruning to the flat listing alone used to
+	/// leave the view naming inodes it no longer knew (R26).
+	members: HashSet<String>,
 }
 
 /// One directory the views tier minted: a view's own root, or a group
@@ -726,15 +733,26 @@ impl KurjiRoom {
 			.relist(&KURJI_ROOT_INO, &members, Mode::Ext)
 			.into_iter()
 			.collect();
-		// A record the counter no longer lists is gone from the room. Its
-		// inode stays reserved for the session, so an open fd never lands on
-		// somebody else's photo — and a handle already open keeps reading
-		// (POSIX): the bytes are cached, and only `release` lets them go.
+		// A record the counter no longer lists — and no rendered view still
+		// names — is gone from the room. Its inode stays reserved for the
+		// session, so an open fd never lands on somebody else's photo — and
+		// a handle already open keeps reading (POSIX): the bytes are cached,
+		// and only `release` lets them go.
+		//
+		// **R26** — the flat listing alone is not the room's whole record
+		// table: a view's members are placed in `known` too
+		// ([`Self::build_view`]), and a member the flat listing doesn't
+		// carry — the household's library is bigger than this node's own
+		// shelf — is still a name the room serves. Pruning it left every
+		// view lookup for that member `ENOENT` while the view went on
+		// listing it, until the view's shape happened to change.
 		let gone: Vec<u64> = self
 			.known
 			.iter()
 			.filter(|(ino, k)| {
-				k.id.as_deref().is_some_and(|id| !live.contains(id)) && !self.bufs.holds(**ino)
+				k.id.as_deref().is_some_and(|id| {
+					!live.contains(id) && !self.views.values().any(|v| v.members.contains(id))
+				}) && !self.bufs.holds(**ino)
 			})
 			.map(|(ino, _)| *ino)
 			.collect();
@@ -1164,6 +1182,7 @@ impl KurjiRoom {
 				complete: true,
 				reason: None,
 				root: v.root,
+				members: HashSet::new(),
 			});
 			entry.name = v.name.clone();
 			entry.layout = v.layout.clone();
@@ -1493,6 +1512,9 @@ impl KurjiRoom {
 			e.shape = Some(shape);
 			e.complete = listing.complete;
 			e.reason = listing.reason;
+			// What this rendering holds — the P5 skip above leaves it alone,
+			// because an answer that says the same thing places the same ids.
+			e.members = listing.records.iter().map(|r| r.id.clone()).collect();
 		}
 	}
 
@@ -2221,6 +2243,34 @@ mod tests {
 			BlobCache::open(dir.join("blobs"), 1 << 20).expect("a blob cache dir"),
 		));
 		let wire = FakeCounter {
+			views,
+			view_pages,
+			..Default::default()
+		};
+		let room =
+			KurjiRoom::with_wire(Box::new(wire), None, cache, dir.path(), None).unwrap();
+		Room {
+			room,
+			asks: Arc::new(AtomicU64::new(0)),
+			_dir: dir,
+		}
+	}
+
+	/// [`room_with_views`] with a flat listing too — the shape R26 is
+	/// about: a view whose members are not all on the counter's own
+	/// listing (the household's library is bigger than this node's shelf).
+	fn room_with_views_and_records(
+		test: &str,
+		records: Vec<Record>,
+		views: Vec<wire::ViewMeta>,
+		view_pages: HashMap<String, wire::Listing>,
+	) -> Room {
+		let dir = TmpDir::new("dacru_dock", test);
+		let cache = Arc::new(Mutex::new(
+			BlobCache::open(dir.join("blobs"), 1 << 20).expect("a blob cache dir"),
+		));
+		let wire = FakeCounter {
+			records,
 			views,
 			view_pages,
 			..Default::default()
@@ -3184,6 +3234,57 @@ mod tests {
 			member,
 			"no row moved where an fd was"
 		);
+	}
+
+	/// **R26** — the room's record table is *one* table: the counter's flat
+	/// listing and every rendered view write to it. A member the flat
+	/// listing doesn't carry (the household's library is bigger than this
+	/// node's own shelf) must not lose its metadata when the flat listing
+	/// refreshes: the view still names its inode, and a `stat` under the
+	/// view must go on answering.
+	#[test]
+	fn a_view_member_the_flat_listing_lacks_keeps_answering() {
+		let view = view_meta(
+			"babab_dabab",
+			"library",
+			wire::Shape::Tree,
+			wire::NameScheme::Given,
+			0,
+		);
+		let here = record_at("aaaaa_aaaaa", "here.bin", b"a", 0, &["hosts/m/here.bin"]);
+		let away = record_at("bbbbb_bbbbb", "away.bin", b"b", 1, &[
+			"hosts/rubendl/home/rubend/screens/away.bin",
+		]);
+		let mut pages = HashMap::new();
+		pages.insert(
+			"babab_dabab".to_string(),
+			complete(vec![here.clone(), away.clone()]),
+		);
+		let mut r =
+			room_with_views_and_records("view_off_counter", vec![here], vec![view], pages);
+		let root = r.room.root_view_lookup("library").unwrap();
+		let rows = r.room.readdir(root.ino).unwrap();
+		let screens = rows.iter().find(|e| e.name == "screens").unwrap().ino;
+		let before = r.room.lookup(screens, "away.bin").unwrap();
+		assert_eq!(before.size, b"b".len() as u64);
+		assert_eq!(r.room.id_of(before.ino).as_deref(), Some("bbbbb_bbbbb"));
+
+		// The counter's own listing refreshes — and it holds only the
+		// record this node's shelf carries.
+		let flat = r.room.readdir(KURJI_ROOT_INO).expect("a cold flat listing");
+		assert_eq!(flat.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), [
+			"here.bin"
+		]);
+
+		// The member that lives elsewhere in the family still answers —
+		// same size, same id — and so does the view root's loose member.
+		let after = r.room.lookup(screens, "away.bin").unwrap();
+		assert_eq!(after.size, before.size);
+		assert_eq!(
+			r.room.attr(before.ino).map(|m| m.size).ok(),
+			Some(before.size)
+		);
+		assert!(r.room.lookup(root.ino, "here.bin").is_ok());
 	}
 
 	/// `by-kind` buckets speak the facet's **eight** words

@@ -21,6 +21,12 @@ export def cargo_profile [release: bool]: nothing -> record {
 # publish` seals) and the dev lanes carry them; the cargo default stays bare,
 # so a bare `cargo build --workspace` (every cold agent build) skips
 # `searxng-rs`'s second HTTP/TLS stack. Pass `--features ''` for that build.
+#
+# `samn` and `zarci` are the next step of the same bargain and are **not**
+# here (routes.toml marks them `optional`): a family node has no radio and
+# no store, so `build node` skips them — and `--features samn` forwards to
+# samn's own `samn/radio` (`slepau/samn/Cargo.toml`), making the build that
+# asks for the antenna the only one that compiles `linux-embedded-hal`.
 export const NODE_FEATURES = "lanli,progra,web-search"
 
 # Where `build node` / `build dacru` leave their artifact dirs, keyed on the

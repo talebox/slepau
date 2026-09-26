@@ -2,9 +2,10 @@
 //!
 //! Everything that used to live in `main.rs` between the greeting and the
 //! signal handler. `main.rs` is a shim over [`build`]; the `talebox` bin
-//! calls the same function behind its `samn` feature — off by default,
-//! because [`crate::radio`] wants `/dev/gpiochip0` and a family node
-//! doesn't have one.
+//! calls the same function behind its `samn` feature, which forwards this
+//! crate's `radio` feature (`Cargo.toml`) — off by default, because
+//! [`crate::radio`] wants `/dev/gpiochip0` and a family node doesn't have
+//! one.
 
 use std::{
 	sync::{Arc, RwLock},

@@ -77,7 +77,9 @@ to boot if two carried services would write the same file.
 - `build node` — the release artifact: **one file**, web dist baked in
   (`--features embed-web`, so a dev build needs no `web/dist`). Add
   `--target <triple>` to cross-compile, `--features samn,zarci` for the
-  two optional slepau.
+  two optional slepau — samn's flag forwards to its own `samn/radio`
+  (`slepau/samn/Cargo.toml`), so the build that asks for the antenna is
+  the only one that compiles `linux-embedded-hal`.
 - `talebox --version`, and `GET :4000/version`, say what a node is
   running — with the pool's head/manifest format versions beside it.
 - `talebox export --out family.tale`, `verify`, `import`, `drill`,

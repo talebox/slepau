@@ -4333,6 +4333,60 @@ mod tests {
 		db.persist_view(&view)
 	}
 
+	/// **The landed shape**: one mint, one list — `library`, `added`,
+	/// `recent` — and a view is a view. Nothing marks a worked example
+	/// beyond the home view's `root`, and nothing reads a stored view's
+	/// past names: a blob that once carried the retired `starter` marker
+	/// is an ordinary view under whatever name it was stored with.
+	#[test]
+	fn a_view_is_a_view_and_the_mint_is_three() {
+		let mut db = test_db();
+		let first = db.views_of("john");
+		assert_eq!(
+			first.len(),
+			3,
+			"the library and two worked examples: {first:?}"
+		);
+		let names: Vec<&str> = first.iter().map(|v| v.name.as_str()).collect();
+		for expected in ["library", "added", "recent"] {
+			assert!(
+				names.contains(&expected),
+				"{expected} missing from {names:?}"
+			);
+		}
+		assert_eq!(first.iter().filter(|v| v.root).count(), 1, "one home view");
+		for view in &first {
+			let wire = serde_json::to_value(view).unwrap();
+			assert!(
+				wire.get("starter").is_none(),
+				"a view is a view \u{2014} `root` is the only mark: {wire}"
+			);
+		}
+
+		// A second ask mints nothing new.
+		let again = db.views_of("john");
+		assert_eq!(
+			first.iter().map(|v| v.id).collect::<Vec<_>>(),
+			again.iter().map(|v| v.id).collect::<Vec<_>>()
+		);
+
+		// An old box's data is simply not read: a blob that once carried
+		// the starter marker is a view like any other, under its own name.
+		let old: View = serde_json::from_value(serde_json::json!({
+			"id": "babab_dabab_babab_dabab",
+			"name": "added by hand",
+			"owner": "john",
+			"membership": {},
+			"layout": {"shape": "flat", "name": "given"},
+			"created": 7,
+			"edits": 0,
+			"starter": true,
+		}))
+		.expect("a blob with a word this build no longer has still loads");
+		assert_eq!(old.name, "added by hand", "its name is its own");
+		assert!(!old.root, "no blob gains a home view");
+	}
+
 	/// The ruling, fresh: the views a box mints for a person are exactly
 	/// three — the room's own `library`, and the two worked examples, `added`
 	/// and `recent`. `timeline` is not among them: the `by-date` layout stays

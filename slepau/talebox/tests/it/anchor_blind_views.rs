@@ -424,6 +424,10 @@ fn asking_for_views_the_first_time_mints_the_starter_set() {
 		"a person's first ask answers the starter set, and this one answered \
 		 nothing:\n{list}"
 	);
+	assert!(
+		views.iter().all(|v| v.get("starter").is_none()),
+		"a view is a view: nothing marks a worked example on the wire:\n{list}"
+	);
 	let starters: Vec<&Value> = views.iter().filter(|v| v["starter"] == j!(true)).collect();
 	assert_eq!(
 		starters.len(),

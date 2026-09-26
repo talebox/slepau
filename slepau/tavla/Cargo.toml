@@ -93,14 +93,25 @@ charts-rs = { version = "1", default-features = false, features = ["png"] }
 # and so skips it; that lane loses the tool.
 searxng = { git = "https://github.com/rubend056/search.git", package = "searxng-rs", branch = "master", optional = true }
 
+# The bench harness (`benches/conversation.rs`) — deliberately a regular
+# *optional* dependency, not a dev-dependency: cargo attaches a package's
+# dev-dependencies to every test unit it builds, so as a dev-dependency
+# criterion rode `agent test`'s `cargo test --no-run` (13 packages and a
+# 15.8 MB rlib) for a bench no gate runs. An unenabled optional dependency
+# has no unit in any default graph; `cargo bench -p tavla --features bench`
+# is the on-demand shape, and the `[[bench]]` below carries the matching
+# `required-features`.
+criterion = { version = "0.8", features = ["html_reports"], optional = true }
+
 [features]
 # The `web_search` tool, and the `searxng-rs` metasearch (50-engine catalogue)
 # behind it. A build without `web-search` registers no such tool at all
 # (`tools/mod.rs`'s cfg) rather than advertising one that answers "not found".
 web-search = ["dep:searxng"]
+# The `conversation` bench's harness, on demand only (see `criterion` above).
+bench = ["dep:criterion"]
 
 [dev-dependencies]
-criterion = { version = "0.8", features = ["html_reports"] }
 # The lifecycle tests drive the real router (`tower::ServiceExt::oneshot`)
 # with a token they mint themselves.
 tower = { workspace = true, features = ["util"] }
@@ -117,3 +128,4 @@ all = "warn"
 [[bench]]
 name = "conversation"
 harness = false
+required-features = ["bench"]

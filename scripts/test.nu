@@ -108,12 +108,18 @@ def run_unit [pkg: list<string>, wanted: list<string>] {
 	}
 }
 
-# `cargo bench -p <package>`.
-export def "test bench" [package: string] {
+# `cargo bench -p <package>`. A bench that lives behind a feature (tavla's
+# `conversation` is `required-features = ["bench"]`) says so on the call:
+# `test bench tavla --features bench`.
+export def "test bench" [package: string, --features: string = ""] {
 	load_env_dev
 	no_incremental
 
-	cargo bench --package $package -- --nocapture
+	if ($features | is-empty) {
+		cargo bench --package $package -- --nocapture
+	} else {
+		cargo bench --package $package --features $features -- --nocapture
+	}
 }
 
 # The matrix — docs/matrix.md's one entry point over its three floors.

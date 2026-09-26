@@ -861,12 +861,18 @@ mod tests {
 		);
 	}
 
-	/// **Renames are not read either** (the compatibility rule): a key is
-	/// its own only name, so an old spelling is a separate key on disk and
-	/// nothing folds it in.
+	/// **A key is its own only name** (the compatibility rule): the reader
+	/// reports exactly what is on disk, so a renamed spelling is a separate
+	/// key and nothing folds two together.
 	#[test]
-	fn a_renamed_key_is_not_folded_in() {
-		assert_eq!(record_key("auth_login"), "auth_login");
-		assert_eq!(record_key("auth_get_user"), "auth_get_user");
+	fn a_renamed_key_keeps_its_own_name() {
+		let dir = test_db("renamed");
+		let mut t = CreateTx::new(&dir).unwrap();
+		t.add_record("auth_get_user", time(1000), record("1.2.3.4").add("bob"))
+			.unwrap();
+		t.commit().unwrap();
+
+		let v = parsed(&dir, "auth_get_user").unwrap();
+		assert_eq!(v.key, "auth_get_user", "the key is what was written");
 	}
 }

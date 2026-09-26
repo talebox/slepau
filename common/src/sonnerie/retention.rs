@@ -156,7 +156,7 @@ impl Sweep {
 		}
 	}
 
-	/// vreji's, on its knob (see [`Policy::window_days`]).
+	/// vreji's, on its knob.
 	pub fn vreji(policy: Policy) -> Self {
 		Self {
 			dataset: Dataset::Vreji,
@@ -674,13 +674,9 @@ mod tests {
 		let before = rows(&dir);
 		assert_eq!(before.len(), 6);
 
-		let swept = Sweep::vreji(Policy::window_days(None))
-			.run(&dir, NOW)
-			.unwrap();
+		let swept = Sweep::vreji(Policy::Keep).run(&dir, NOW).unwrap();
 		assert!(swept.is_nothing(), "{swept}");
 		assert_eq!(rows(&dir), before);
-		assert_eq!(Policy::window_days(Some("0".into())), Policy::Keep);
-		assert_eq!(Policy::window_days(Some("nope".into())), Policy::Keep);
 	}
 
 	/// A configured window drops the rows older than it — on both sides
@@ -691,7 +687,9 @@ mod tests {
 		let dir = log("window");
 		mixed(&dir);
 
-		let sweep = Sweep::vreji(Policy::window_days(Some("90".into())));
+		let sweep = Sweep::vreji(Policy::Window {
+			keep: Duration::from_secs(90 * SECS_IN_DAY),
+		});
 		let swept = sweep.run(&dir, NOW).unwrap();
 		assert_eq!(swept, Swept {
 			dropped: 2,

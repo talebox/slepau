@@ -941,7 +941,7 @@ fn report_gc(r: &GcResult) {
 
 #[cfg(test)]
 mod tests {
-	use std::sync::{Arc, RwLock};
+	use std::sync::Arc;
 
 	use super::*;
 	use crate::{

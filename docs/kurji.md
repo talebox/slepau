@@ -596,8 +596,9 @@ librarian still never asks, never moves, never notifies; now it also never
   `DELETE /profile/{id}` (`lanli/src/profile.rs`, `ProfileNote`).
   `judge::canonical_input` carries a `profile:` line per distinct thing an
   owner has said, newest first, capped like `told:` — evidence, never an
-  instruction (`judge::SYSTEM_PROMPT`). `JUDGE_VERSION` is v6;
-  `judge::PREVIOUS_VERSIONS` holds **v5–v2 standing**.
+  instruction (`judge::SYSTEM_PROMPT`). `JUDGE_VERSION` is v6, and nothing
+  older stands: a bumped contract's answer is re-asked, never borrowed (the
+  compat sweep of 2026-09-26).
 - **A small vocabulary door rode along**: `GET /vocabulary`
   (`resolve.rs::vocabulary`) answers every label/person/event name with a real
   count, scoped to the asker, from the index and `told` alone — one `{filter:
@@ -698,8 +699,8 @@ Gates: `pass::tests::a_look_waits_for_a_young_mtime_to_settle`,
 6. **Profiles.** Rhythm evidence (`lanli/src/rhythm.rs`) + the device profile
    placard (`GET /devices`); the person profile (`POST`/`GET`/`DELETE
    /profile`) briefing every judgment and read by tavla; the vocabulary door
-   (`GET /vocabulary`) carried along. `JUDGE_VERSION` v6
-   (`judge::PREVIOUS_VERSIONS` holds v5–v2 standing). Gate:
+   (`GET /vocabulary`) carried along. `JUDGE_VERSION` v6 (an older answer is
+   re-asked, never borrowed; the compat sweep of 2026-09-26). Gate:
    `profile::tests::the_device_profile_names_the_machine_with_tax_stuff_scoped_to_its_owner`
    — a machine's judgment mentioning tax paperwork answers for its owner and
    nobody else; tavla's own reading of the door is agent D2's seam.

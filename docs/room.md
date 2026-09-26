@@ -435,7 +435,8 @@ the owner's own id index, shapes as §2: `places` reads the tree's blob index pe
 tree or the corpus. `GET /lanli/marks` (lanli) is the `vocabulary()` walk floored at 0.01,
 answering `(id, score, told)` per word plus the colours block; person is told-only, shelf derives in
 the same walk. Unchanged: `POST /lanli/members`, `views` CRUD, `views/{id}/paged` (dacru, compat),
-the timeline door (compat). The counts door is retired, and **no per-record score rides the paged
+the timeline door (compat; dated `next` is the pair `"<ts>_<id>"`, and `before` still takes a bare `<ts>`).
+The counts door is retired, and **no per-record score rides the paged
 answer** — the open question resolves client-side via marks.
 
 **The membership's reading is pinned by one corpus both languages answer to** (§3 owns the corpus):

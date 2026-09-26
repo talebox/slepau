@@ -34,8 +34,9 @@ Status:
 5. **Self-healing** — plans made with missing/stale probes are re-made with a
    fresh probe at execution time; legacy media converge.
 6. **Bounded by construction** — the reachable artifact space per media is
-   finite (quantization) or gated (transforms), and every external tool runs
-   under limits: a public endpoint must not be an unmetered compute API.
+   finite (quantization), gated (transforms) or allowlisted (containers), and
+   every external tool runs under limits: a public endpoint must not be an
+   unmetered compute API.
 7. **Data-driven defaults** — chosen so what people actually upload collapses
    to `ServeOriginal`/`Remux`; only unusual uploads cost CPU.
 8. **Pre-warm the common, JIT the rest, cache every build** — our JIT output
@@ -194,7 +195,7 @@ The probe-less legacy path applies the same table keyed on mime alone and skips 
 
 ### Quantization: what makes the cache actually finite
 
-Normalization alone does **not** collapse the request space — it only merges *no-op-equivalent* requests. `max=1x`…`max=1599x` are 1599 distinct, real keys; `b_v` is a free-form string; and `media_get` is public and queues work. Without quantization the "finite cache" claimed by this design is false, and anonymous traffic can mint unbounded CPU and disk.
+Normalization alone does **not** collapse the request space — it only merges *no-op-equivalent* requests. `max=1x`…`max=1599x` are 1599 distinct, real keys; `b_v` is caller-spelled, and an unreadable one is a 400 rather than a key; `type` is the per-kind container allowlist below; and `media_get` is public and queues work. Without quantization the "finite cache" claimed by this design is false, and anonymous traffic can mint unbounded CPU and disk.
 
 Ladders (round **up**; step 5 of normalize):
 
@@ -203,9 +204,9 @@ Ladders (round **up**; step 5 of normalize):
   cheap); above 4000 left as-is, since tightening almost always drops it
   against the source and >4k artifacts are rare.
 - **Bitrates**: `{64k, 96k, 128k, 192k, 256k, 384k, 512k, 768k, 1M, 1500k, 2M,
-  3M, 4M, 6M, 8M, 12M, 16M}` — an unparseable bitrate passes through untouched
-  rather than being dropped, which would silently *unbound* the request
-  instead of failing visibly at encode time.
+  3M, 4M, 6M, 8M, 12M, 16M}` — an unparseable bitrate is **refused** as a 400
+  rather than passed through, which minted a fresh key per spelling and
+  silently *unbounded* the request instead of failing visibly.
 - **fps**: `{5, 10, 15, 24, 30, 60}`.
 
 Why these anchors: the frontend's real queries are `125_2` (the dense tile's
@@ -277,12 +278,17 @@ stampede-rebuild.
 
 `build()` starts with the **capability check**: no converter for this kind on
 this box → `Invalid`, never a recorded error, so installing the binary makes
-the request work at the next restart. It also refuses targets it cannot encode
-(`type=image/avif` — `ImageFormat::from_mime_type` claims it, the codec isn't
-compiled in; `type=image/svg+xml` — nothing rasterizes *to* a vector) and
-fills `type=image/webp` in for kinds whose only possible artifact is an image
-(document, vector, raw, audio waveform); finding any of that out inside a
-worker would record an error instead of answering 400.
+the request work at the next restart. It also refuses targets it cannot encode:
+a raster off `extract::raster_format`'s list (`type=image/avif` —
+`ImageFormat::from_mime_type` claims it, the codec isn't compiled in;
+`type=image/svg+xml` — nothing rasterizes *to* a vector), and a container off
+its kind's **allowlist** — video `video/mp4`/`video/webm` (the planning table's
+remux pairs), audio `audio/mpeg`/`audio/mp4`/`audio/ogg`/`audio/flac`/
+`audio/wav` (the tree's extension table) — an unlisted container is a
+deterministic 400 about the URL. It fills `type=image/webp` in for kinds whose
+only possible artifact is an image (document, vector, raw, audio waveform);
+finding any of that out inside a worker would record an error instead of
+answering 400.
 
 "Only the container differs" also requires **no `max`, no `fps` and no transform** — those change actual frames, which a stream copy cannot do — and for the same reason a `c_v=copy` request carrying `max`/`fps`/`crop` is `Invalid`.
 
@@ -817,7 +823,10 @@ Big-platform streaming architecture optimizes the same two bottlenecks we have �
   requests via the family compare and migration is lazy; `c_a=none`/`c_v=copy`
   intentionally fall through family mapping.
 - **Remux legality**: mp4 ⊇ {h264,hevc,av1,vp9}×{aac,mp3,opus}; webm ⊇
-  {vp8,vp9,av1}×{opus,vorbis}. With `c_a=none`, ignore the audio side.
+  {vp8,vp9,av1}×{opus,vorbis}. With `c_a=none`, ignore the audio side. These
+  two are also the whole **video allowlist**: anything else — `video/quicktime`,
+  `video/x-matroska`, `video/avi`, … — is refused 400, a caller-visible change
+  no in-repo caller asks for.
 - **Attached pictures**: cover art is a video stream with
   `disposition.attached_pic=1` — skip when probing, or every mp3 "has video".
 - **Even dims**: yuv420 encoders reject odd w/h — `even()` after

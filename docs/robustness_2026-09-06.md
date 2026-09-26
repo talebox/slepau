@@ -3,7 +3,8 @@
 > **Status: review 2026-09-06; Phases 0–4 and §6's suite repairs
 > landed 2026-09-07** (§4's tables
 > mark each row, §3's entries carry their commit and test); swept
-> 2026-09-26 at `c79826f0`. Produced 2026-09-06 at
+> 2026-09-26 at `c79826f0`, with the LANLI rows' retired code and `conn/`'s
+> split corrected in a second 2026-09-26 pass. Produced 2026-09-06 at
 > commit `e887d5d3` by eight parallel deep-dives (pool, client, dacru,
 > federation/wire/spine, auth+chunk+socket loop, kurji, the small services,
 > web). `samn` and `zarci` were excluded (not built out). Every finding below
@@ -61,7 +62,7 @@ contention can poison or deadlock the whole notes service).
 | Crate | Mechanic | Key files | Health |
 |---|---|---|---|
 | `pool/` | Sealed content-addressed store: blobs + signed per-dataset **heads** (snapshots), family-key **seal**, **escrow** (recovery kit), **exit hatch** (plain-file export), **release channels** (self-update artifacts), scrub/GC/heal | `lib.rs` (GC/heal), `store.rs` (blob fanout, `persist()` = write→fsync→rename→fsync-dir), `head.rs` (heads, high-water, enrollment), `seal.rs` (family key), `escrow.rs`, `exit.rs`, `release.rs` (channels + updater boots), `scrub.rs`, `tree.rs`, `chunker.rs`, `cli.rs` | **A−.** The most disciplined crate in the repo; correct fsync core, enforced error taxonomy, design-doc comments. Brittle exactly where in-process reasoning ends: key files at the process boundary (POOL-1), a second process on one pool (POOL-3), and the strict-GC/promiscuous-head-acceptance asymmetry (POOL-2). |
-| `client/` | The device-side core every consumer shares: **conn** (one socket home: session state machine, drain, union legs, uploads, renewal), **journal** (fsync'd oplog: append+`sync_data`, atomic compaction, torn-line-tolerant replay), **cache**, **demote/union** (conflict-copy planning: promise 6), **blobs** (pin/evict), **pocket**, **secret** (device key/token) | `conn.rs` (3819 lines — large but *coherent*: one flat session machine, per-connect flags), `journal.rs`, `demote.rs`, `union.rs`, `cache.rs`, `blobs.rs`, `pocket.rs`, `secret.rs`, `canon.rs` (HTTP door for tree ops), `proto.rs` | **A−.** High-craft durability ordering and pure/testable splits. One genuine hole in its hardest property (CLIENT-1: Fresh re-home dead on the production path) plus small durability inconsistencies (secret writes, pins). |
+| `client/` | The device-side core every consumer shares: **conn** (one socket home: session state machine, drain, union legs, uploads, renewal), **journal** (fsync'd oplog: append+`sync_data`, atomic compaction, torn-line-tolerant replay), **cache**, **demote/union** (conflict-copy planning: promise 6), **blobs** (pin/evict), **pocket**, **secret** (device key/token) | `conn/` (a directory since `c71c364a`, split by seam: `session.rs`, `dial.rs`, `http.rs`, `mod.rs`, `renew.rs`, `pocket.rs` — 4,019 lines plus 2,170 of tests, still large but *coherent*: one session machine, per-connect flags), `journal.rs`, `demote.rs`, `union.rs`, `cache.rs`, `blobs.rs`, `pocket.rs`, `secret.rs`, `canon.rs` (HTTP door for tree ops), `proto.rs` | **A−.** High-craft durability ordering and pure/testable splits. One genuine hole in its hardest property (CLIENT-1: Fresh re-home dead on the production path) plus small durability inconsistencies (secret writes, pins). |
 | `dacru/` | The filesystem door: FUSE mount of chunk (**world** = drafts/buffers, **canon** = tree room, session-stable inodes, incumbency naming, frozen-stem, atomic-save dance), plus **ingest/adopt/watch** batch pipelines and **sync** (server pings → local view) | `fs.rs` (FUSE dispatch), `world.rs`, `canon.rs`, `sync.rs`, `ingest.rs`, `adopt.rs`, `watch.rs`, `tree.rs`, `names.rs`, `naming.rs`, `note.rs`, `main.rs` | **B.** Invariants on paper are excellent and well tested (names/title/adopt solid). Two structural faults: the wire's 4xx taxonomy inverts the journal's promise (DACRU-1), and blocking, deadline-free network I/O on the single FUSE dispatch thread (DACRU-2/3). |
 
 ### 1.2 Services (slepau)
@@ -121,15 +122,15 @@ keep the doc already in force).
 DACRU-1 (`client/src/canon.rs:77` — `status < 500` ⇒ `Refused`, so 401/408/429
 drop journaled writes), WEB-6 (editor revert on timeout), WEB-2 (queue vs
 reply-timeout disagree about one write's fate).
-**Copy instead:** `conn.rs:2547-2553` (`Posted::from_http` carves out
-401/408/429 as retry-later).
+**Copy instead:** `client/src/conn/http.rs`'s `Posted::from_http` carves out
+401/408/429 as retry-later.
 
 **P3 — Check-then-act across an await or lock gap.** Instances: MEDIA-1
 (`get_by_hash` → seconds of awaits → `add`), CHUNK-3 (base hash checked under
 read lock, applied under a later write lock), LANLI-1 (accept precheck vs
-flip), FED-9 (`Fed::accept`/`sign`: two approvals both sign epoch N+1),
-CHUNK-4 (cycle check by `Arc::ptr_eq` defeated by Arc replacement), POOL-8
-(stat-then-delete vs dedup-touch).
+flip — retired, §3.7), FED-9 (`Fed::accept`/`sign`: two approvals both sign
+epoch N+1), CHUNK-4 (cycle check by `Arc::ptr_eq` defeated by Arc
+replacement), POOL-8 (stat-then-delete vs dedup-touch).
 **Fix shape:** re-validate inside the critical section, or make the insert
 itself the check (entry API / compare-and-swap).
 
@@ -147,8 +148,8 @@ unique temp names (`.part.<pid>`), everywhere both processes write.
 Instances: CHUNK-1 (`def.rs:563` `try_write().unwrap()`), `def.rs:264`
 (`del_chunk`'s `set_chunk(...).unwrap()`), CHUNK-4 (`link_all().unwrap()` at
 boot), AUTH-1 (`UserClaims::from` unwrap inside every service's middleware),
-`wire.rs:659` (`broadcast_ping_from` on a poisonable lock), LANLI-2 (the
-581-line `derive` under the write lock).
+`wire.rs:659` (`broadcast_ping_from` on a poisonable lock), LANLI-2 (its
+named `derive` retired, §3.7).
 **Fix shape:** contention is an event, not a bug — retry/queue on
 `WouldBlock`; treat poisoning as recoverable (`into_inner()` at a chosen
 boundary) or make the panic impossible.
@@ -196,7 +197,9 @@ the code — never leave them disagreeing.
 ## 3. The findings ledger
 
 Every finding below was closed and marked in §4's tables, except the two
-rows that say **open, named** (LANLI-1/2) — those have no §4 row by design.
+rows that carry a named residual (LANLI-1/2) — those have no §4 row by
+design, and the code they named has since retired (swept 2026-09-26; see
+the rows).
 The per-finding prose (evidence → scenario → fix shape → red test) was
 trimmed to these tables in the 2026-09-16 sweep, landed 2026-09-21; the
 ids are stable and are cited from
@@ -365,8 +368,8 @@ everywhere traced.
 | **VREJI-1** [DEATH · med] | The handler runs `spawn_blocking` behind a one-entry cache (`SCREEN_TTL_SECS` = 30, errors never cached), opens the reader with `?`, bounds the seal ruler to `HISTORY_WINDOW_SECS` = 90 days plus the newest seal, and folds per-node off a stream | `5f59e4ac` | `safety.rs::the_history_read_is_bounded_to_the_window`, `::a_missing_log_is_an_error_not_a_panic`, `::the_screen_is_computed_once_per_ttl`, `::a_head_older_than_the_window_still_counts` |
 | **VREJI-2** [DEBT · low-med] | `cached` is a wrapper over testable `cached_in(cache, key, now, compute)`: an insert retains answers inside `CACHE_TTL_SECS` (30 s) and caps at `CACHE_MAX` = 64, dropping the oldest | `bc8fc4cd` | `ends.rs::tests::a_stale_answer_leaves_the_cache_on_the_next_insert`, `::the_cache_holds_at_most_a_room_of_answers` |
 | **VREJI-3** [DEBT · low] | The writer takes its sink and runs each batch through `spawn_blocking`, surviving a `JoinError`; `record_json` returns `Option<Value>` via `get_checked` (an unknown column is one `error!`, its neighbours come through); the time column reads raw `timestamp_nanos()` | `a5f5614a` | `common/src/vreji.rs::tests::a_slow_disk_never_holds_the_runtime`, `common/src/sonnerie.rs::tests::a_foreign_column_is_skipped_not_a_panic` |
-| **LANLI-1** [DEBT · low] | **Open, named** — accept-flow TOCTOU (`proposals_accept`'s precheck and flip are separate acquisitions). Harmless at family scale; fix by re-validating under the write lock (P3) | — | no §4 row; no red test |
-| **LANLI-2** [DEATH · low] | **Open, named** — the poison pattern under the longest lock (the 581-line `derive` under `LockedAtomic<DB>` with `.unwrap()` discipline). An accepted style trade; fold into a P5 pass | — | no §4 row; no red test |
+| **LANLI-1** [DEBT · low] | **Named instance retired (swept 2026-09-26)** — accept-flow TOCTOU (`proposals_accept`'s precheck and flip were separate acquisitions). The named code died with the whole card machinery at lanli's seam 4 (2026-09-08, `docs/lanli.md` "The seams"); nothing carries the shape today. Keep the P3 fix shape if it recurs | — | no §4 row; no red test |
+| **LANLI-2** [DEATH · low] | **Named instance retired (swept 2026-09-26)** — the poison pattern under the longest lock (a 581-line `derive` under `LockedAtomic<DB>` with `.unwrap()` discipline; an accepted style trade). That `derive` is a `#[cfg(test)]` helper now and the sweep derives a page at a time under its own read guard (`slepau/lanli/src/sweep.rs`); the P5 shape stays for whatever lock is longest now | — | no §4 row; no red test |
 | **PROGRA/LASNA** | Nothing urgent: progra's 200 MB bodies are fully buffered in RAM behind login (acceptable, known) and refs live only in memory between backups but a re-push heals; lasna's single 8 KiB `peek` fails a trickling client (fine behind nginx), and constant-time compares, capped handshakes and a `Pending` drop-guard are all present | — | — |
 
 **Honest limit (VREJI-1, not closed):** sonnerie has no time index or reverse
@@ -625,9 +628,10 @@ promiscuous-head-acceptance asymmetry. All three top findings sit in the gap
 between what comments claim and what code does.
 
 **client/** — High-craft durability ordering and pure/testable splits;
-`conn.rs`'s 3819 lines are coherent, not accretion. The one real hole is the
-hardest property (Fresh reunion copies) being validated only through a code
-path that doesn't match its production caller.
+`conn/`'s 4,000-odd lines (a directory since `c71c364a`) are coherent, not
+accretion. The one real hole is the hardest property (Fresh reunion copies)
+being validated only through a code path that doesn't match its production
+caller.
 
 **dacru/** — Thoughtful invariants (session-stable inodes, incumbency
 naming, frozen stems, the atomic-save dance) that are genuinely well tested.

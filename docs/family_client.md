@@ -1,7 +1,7 @@
 # The client and the app — a key, and any box
 
 > **Status: built — F0–F7 landed 2026-09-11/12 (F7 `598e282d`; swept
-> 2026-09-21). This is the record of the client core and the app: the
+> 2026-09-26 at `c79826f0`). This is the record of the client core and the app: the
 > store, the boot ladder, the record cache, dialing and failover,
 > sessions, and the app's key-first shell.** `test e2e` and `test app`
 > are green on the merged tree — and so is the full `test fed` run, green

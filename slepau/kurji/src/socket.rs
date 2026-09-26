@@ -12,7 +12,7 @@ use axum::{
 };
 use common::{
 	socket::{ResourceMessage, ResourceSender, SocketMessage, upgrade_socket},
-	utils::{LockRecover, LockedAtomic},
+	utils::{LockRecover, LockedAtomic, get_secs},
 };
 use serde_json::json;
 use tokio::sync::{broadcast, watch};
@@ -65,6 +65,15 @@ const MAX_SEARCH_LEN: usize = 512;
 /// lists on *every* step and threw them away.
 const REMEMBERED_VIEWS: usize = 4;
 
+/// How long a remembered resolution is served before this socket resolves
+/// it again, in seconds — the age bound that makes the ping a fast signal
+/// rather than the only one ([`ViewPages`]). Thirty is the tree's own
+/// short-lived-answer convention (`vreji::safety::SCREEN_TTL_SECS`,
+/// `vreji::ends`' cache n), and it is short enough that the two surfaces
+/// the seam promises can never disagree for long: a told written straight
+/// to lanli is on the mount's next refresh inside half a minute.
+const VIEW_TTL_SECS: u64 = 30;
+
 /// One cut of a membership: what a page query asked of it, the order that
 /// came out, and where every id sits in that order.
 ///
@@ -99,6 +108,10 @@ impl Cut {
 
 /// One view's resolution, as this socket last made it.
 struct CachedView {
+	/// When this socket resolved it, unix seconds — [`VIEW_TTL_SECS`]'s
+	/// age is measured from here, so a change lanli makes with no ping
+	/// behind it still surfaces.
+	at: u64,
 	/// What was resolved — the whole record, not its id: a membership
 	/// edit, a fence tap and an order change all land here, and comparing
 	/// it is a few string compares against a page that costs a corpus
@@ -147,6 +160,15 @@ struct CachedView {
 ///
 /// Per socket, never shared: no lock, no global state, and it dies with
 /// the connection.
+///
+/// **The ping is the fast signal, never the only one.** Pings retire what
+/// this socket remembers, but a judgment written straight to lanli — the
+/// Inspector's own `/lanli/correct` — never reaches kurji's views, so on
+/// a settled library ("pings not at all and it remembers everything") the
+/// mount could serve the old membership for the life of the connection,
+/// while the web's own re-ask showed the new one. A resolution older than
+/// [`VIEW_TTL_SECS`] is therefore a miss: the answer's age is bounded
+/// whatever the ping stream does.
 #[derive(Default)]
 pub struct ViewPages {
 	/// This socket's own ear on the broadcast. `None` (the default) is a
@@ -202,8 +224,16 @@ impl ViewPages {
 		auth_token: &str,
 		view: &View,
 		query: &CursorQuery,
+		now: u64,
 	) -> Result<(Vec<MediaId>, Order, Option<String>), String> {
 		self.settle();
+		// A resolution older than the bound is a miss — and it goes now,
+		// not on the next ping: the pings are the fast signal, and this is
+		// the one that holds when a judgment was written straight to lanli
+		// and no ping ever came.
+		self
+			.views
+			.retain(|c| now.saturating_sub(c.at) < VIEW_TTL_SECS);
 		let sort = query.sort;
 		let kind = query.kind.clone();
 		let search = query
@@ -220,7 +250,7 @@ impl ViewPages {
 			},
 			None => {
 				let resolved =
-					resolve_fresh(db, user, auth_token, view, sort, kind.clone(), &search)?;
+					resolve_fresh(db, user, auth_token, view, sort, kind.clone(), &search, now)?;
 				self.views.insert(0, resolved);
 				self.views.truncate(REMEMBERED_VIEWS);
 				&mut self.views[0]
@@ -255,6 +285,7 @@ fn resolve_fresh(
 	sort: SortType,
 	kind: Option<KindFacet>,
 	search: &Option<String>,
+	now: u64,
 ) -> Result<CachedView, String> {
 	let meaning = views::meaning_of(&view.membership);
 	let answers = views::lanli_resolve_now(auth_token, &meaning)?;
@@ -276,6 +307,7 @@ fn resolve_fresh(
 	let (ordered, ranked, order_reason) = views::ordered_page(asked, answered);
 	let cut = cut_of(db, &ids, &ranked, sort, kind, search.clone());
 	Ok(CachedView {
+		at: now,
 		view: view.clone(),
 		ids,
 		ranked,
@@ -640,7 +672,7 @@ fn dispatch(
 	// never in front of it.
 	let get_view_paged = |view: &View, query: CursorQuery, pages: &mut ViewPages| {
 		let (ids, ordered, order_reason) =
-			match pages.page(db, user, auth_token, view, &query) {
+			match pages.page(db, user, auth_token, view, &query, get_secs()) {
 				Ok(page) => page,
 				Err(reason) => {
 					return json!({
@@ -2080,6 +2112,48 @@ mod tests {
 			names(&mut pages),
 			["Three", "Two", "One"],
 			"a ping retires what this socket remembered"
+		);
+	}
+
+	/// **The resolution's age is bounded with no ping at all.** A judgment
+	/// written straight to lanli (the Inspector's own `/lanli/correct`)
+	/// never reaches kurji's views, so a settled mount could serve the old
+	/// membership for the life of the connection. The clock is handed in —
+	/// vreji's `safety::cached` idiom — so the bound is tested without a
+	/// wall-clock wait.
+	#[test]
+	fn a_resolution_older_than_the_ttl_is_resolved_again() {
+		let db = test_db();
+		add_media(&db, 1, "One", "john", 1);
+		add_media(&db, 2, "Two", "john", 2);
+		let view = db.wlock().create_view(
+			"john".into(),
+			"everything".into(),
+			Membership::default(),
+			flat_layout(),
+			Order::default(),
+		);
+		// No ping stream: this is the bound alone doing the work.
+		let mut pages = ViewPages::default();
+		let ids = |pages: &mut ViewPages, now: u64| -> Vec<MediaId> {
+			pages
+				.page(&db, "john", "", &view, &CursorQuery::default(), now)
+				.unwrap()
+				.0
+		};
+		assert_eq!(ids(&mut pages, 100), vec![2u64.into(), 1u64.into()]);
+
+		// A record joins the view with nobody pinged.
+		add_media(&db, 3, "Three", "john", 3);
+		assert_eq!(
+			ids(&mut pages, 100 + VIEW_TTL_SECS - 1),
+			vec![2u64.into(), 1u64.into()],
+			"inside the bound the resolution stands"
+		);
+		assert_eq!(
+			ids(&mut pages, 100 + VIEW_TTL_SECS),
+			vec![3u64.into(), 2u64.into(), 1u64.into()],
+			"past it the page is resolved again"
 		);
 	}
 

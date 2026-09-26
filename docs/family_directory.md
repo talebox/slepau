@@ -1,119 +1,28 @@
 # The directory — a key, and every way to reach it
 
 > **Status: built — W1–W8 landed 2026-09-11/12 (swept 2026-09-26 at
-> `c79826f0`). This
-> is the record of the directory's surface: `GET`/`PUT /f/<key>`,
-> listing and the publisher, reach cards, address-less invites, relays,
-> and the server-side prerequisites of multi-family.** The 2026-09-12
-> `test fed` run was green through M1 and both directory checks, then
-> stopped by hand at the address-moves check's setup assertion; the full
-> run followed on 2026-09-22 — green, 62 checks, that check's move and
-> restore legs included (`docs/testing.md`'s two-node row is the status;
-> the dated `docs/matrix.md` row is still owed). The design of record for the
-> family is `docs/family.md` ("Finding a family", "Honesty"); invites'
-> authority is `docs/replication.md` ("Identity under replication");
-> `docs/doc_format.toml` is the record's spec and wins on any field.
-> `docs/family_client.md` owns the client and app halves — §"The
-> interface with `docs/family_client.md`" is the seam — and
-> `docs/best_practices.md` binds every change: one writer per file, one
-> spelling per seam, state passed not found, new behavior with its test,
-> a bug fix red first.
+> `c79826f0`). This is the record of the directory's surface: `GET`/`PUT
+> /f/<key>`, listing and the publisher, reach cards, address-less invites,
+> relays, and the server-side prerequisites of multi-family.** Run status is
+> `docs/testing.md`'s two-node row. `docs/family.md` ("Finding a family",
+> "Honesty") is the design of record; `docs/replication.md` ("Identity under
+> replication") owns invites' authority; `docs/doc_format.toml` wins on any
+> field; and `docs/family_client.md` owns the client half — "The interface
+> with `docs/family_client.md`" is the seam.
 
-## Scope
-
-| in | out |
-|---|---|
-| `GET`/`PUT /f/<hex root>`, the own-record answer every box gives | the client's record cache, dial ladder and app boot (`docs/family_client.md`) |
-| opt-in listing: the record's `listing` field, `GET /f/` | a browsable directory web page — the index is JSON, no island calls it |
-| reach cards `talebox-reach-v1`: type, beacon carrier, peer cache, dial repair, directory carry | a second wire plane or a gossip round for cards |
-| invites `{root, secret, at?}`: the blob, the no-address road, the pending-invite fold (W6) | the admin/app screens beyond the blob they write/read |
-| relays: the card's `relay` word and what lasna already registers | a new relay protocol, NAT traversal work, WebPKI on the family plane |
-| the server-side prerequisites for multi-family | a box serving two families — one box, one record |
-| — | LAN discovery, a new slepau, a broker, directories that dial families |
-
-## The ground truth (verified 2026-09-11, re-verified 2026-09-26 at
-`c79826f0`)
-
-- `common/src/federation.rs`: `SignedDoc { doc: String, root, sig }` is
-  the TOML body byte-for-byte; `verify(root)` checks the envelope's root,
-  the ed25519 signature over `talebox-doc-v1 ‖ len ‖ text`, and the body's
-  root; `digest()` is blake3 over the signing payload; `epoch()` reads the
-  body without a parse; `fits_the_wire()` refuses > `WIRE_MAX_BYTES` at
-  signing time. `Doc.listing` (W2, 2026-09-11) is the one additive field:
-  `format` stays 1, `skip_serializing_if` keeps an unlisted body's bytes
-  unchanged, and a body that omits it reads as `false`.
-- `common/src/wire.rs`: `WIRE_MAX_BYTES = 4096`, enforced on encode *and*
-  decode; `Beacon` is `#[serde(default)]` (node/epoch/build/secs/uptime/
-  doc_digest/heads/scrub/free_bytes/family_key), so a new field is additive
-  both ways; `fence_by_delivery` hands a behind peer the doc on sight and
-  resolves an equal-epoch fork to the **lower digest**.
-- `Fed::accept_held` (`common/src/federation.rs`) is the record's one accept
-  rule — lower epoch → `StaleSeq`; same epoch and byte-identical →
-  redelivery, free; same epoch and lower digest → replace; otherwise
-  refuse. It now decides with `SignedDoc::succession` (W1, 2026-09-11), the
-  same pure rule the directory speaks, so the two fences cannot diverge.
-- `slepau/talebox/src/fed/node.rs`: `Node::beacon()` assembles the
-  beacon, `fit()` drops head entries until it fits 4 KiB, never the
-  ceiling; `Node::heard()` files a verified peer's beacon and fences
-  by delivery. `fed/transport.rs`: `should_dial` and `dialer`
-  read `entry.at` from the record in force and dial it.
-- The door: `web.rs::routes()` merges the node's own routes
-  (`release`, `fed`, `blob`, `union`) before the dist fallback. `[front]`'s
-  node keys are rendered into nginx by `scripts/nginx.nu`'s `front_host`
-  **and** into `routing.rs` by `slepau/talebox/build.rs`
-  — two hand-matched lists; `tests/dialed.toml` is the registry
-  `src/web/tests_dialed.rs` and `tests/it/route_audit.rs` both read.
-- Invites are one spelling again (W5, 2026-09-11): `fed/join.rs`'s
-  `Invite`, `web/apps/auth/NodeInviteLink.svelte` and
-  `web/apps/auth/invite_blob.test.js` all speak `{root, secret, at?}` —
-  the fixture is generated by auth's `generate_js_fixtures`
-  (`slepau/auth/src/ends/fed/tests.rs`'s `generate_js_fixtures`). The old five-field blob is refused by name
-  (`deny_unknown_fields`), `first_boot.rs`'s `join_ceremony` prints the
-  three-field example, and an address-less invite is no longer a refusal:
-  `find_record` asks the directory and `post_join` dials the record's
-  boxes, with `Pending { root, secret, at }` carrying the secret so a
-  reboot resumes.
-- **W6 retired the bearer coupon (2026-09-11).** `redeem_node_invite`
-  finds the link by its secret, sets `Invite.claim` (the box's key) and
-  books the join — no burn, no id on the wire; a second key is refused
-  because the secret names someone. The claim rides the union, and the
-  founder's import is facts too, so a roster folds at any box. The live
-  leg's lane ran once the floor's silence rule was corrected (a member box
-  with nothing live withholds the trim — `docs/persistence.md`,
-  "Checkpoints, deltas, trim").
-- lasna: `readme.md`'s device mode plus the relay's `:7001`; the table's
-  `[slepau.lasna] relay = { device = 7000, client = 7001 }` is server
-  flavor only. The relay registers a box's tunnel, and since W7 the box
-  composes its own public base — `<node name>.<LASNA_RELAY_URL host>` —
-  and puts it on its reach card, so a peer or phone dials it.
-- `docs/family_client.md` (the client's record): the client's
-  `RecordSource::Directory` does `GET <base>/f/<hex root>`, the
-  first-contact repair asks *the answering box* for the same path, the
-  default directory list is compiled in and `TALEBOX_DIRECTORY`-overridable,
-  and reach cards are cached per family, consulted only when every seed
-  failed.
+The surface is public files plus one pure fence: the record routes, opt-in
+listing, reach cards, invites, relays, and the prerequisites for a box that
+could serve a second family. The client's cache and boot are
+`docs/family_client.md`'s.
 
 ## The shape
 
 ### The endpoint
 
-**It lives in `slepau/talebox/src/directory.rs`, a node route like
-`blob.rs`/`union.rs`/`release.rs` — not a new slepau.** A slepau has a
-fold, a dataset and a door; the directory has none — it is public files
-plus one pure fence, and its store is not a dataset: it never replicates
-by union. A new crate, port and lane would be real cost for one endpoint,
-while the one binary already carries node-level routes for exactly this
-species of thing, so self-hosting is free: every box answers `/f/`, and a
-directory-only deployment is `TALEBOX_FIRST_BOOT=0` plus a folder. The
-dependencies are already in the binary (axum, `common::federation`,
-serde, std::fs) and no global is minted: `Directory::open` reads the
-environment inside `web::routes`, the way `Dist::resolve` reads
-`TALEBOX_WEB_DIST`, so the public `routes(dist, node, blob)` signature the
-door suite already drives is unchanged. `common/src/federation.rs` gains
-one pure rule (`SignedDoc::succession`) so the directory's fence and
-`Fed::accept_held` are one spelling, tested once. **W1 built both,
-2026-09-11** (`slepau/talebox/src/directory.rs`, `Succession`), with the
-tests below; the listing and the publisher are W2's — made 2026-09-11.
+**`slepau/talebox/src/directory.rs`, a node route like `blob.rs`/`union.rs`/
+`release.rs` — not a new slepau.** Its store is not a dataset and never
+replicates by union, so every box answers `/f/` for free and a
+directory-only deployment is `TALEBOX_FIRST_BOOT=0` plus a folder.
 
 | route | who | answer |
 |---|---|---|
@@ -124,101 +33,66 @@ tests below; the listing and the publisher are W2's — made 2026-09-11.
 | `PUT /f/{key}/at` | public, self-verifying | a box's signed card, only for a box the held record names |
 
 - **`{key}` is the full root public key, 64 lowercase hex** — the spelling
-  `decode_root`, the invite and `family_client.md`'s `Directory` source
-  already use. The spoken name (`losab_badub`) is display-only and is
-  never a lookup key: two quints cannot verify a signature, so a directory
-  keyed by one could lie. A short name is a `400` that says so.
-- **GET is public because the record is public and self-verifying.** The
-  caller already has the root key or it would not know the path. The
-  handler reads the store, and — the answer `family_client.md`'s
-  first-contact repair needs — **when the asked key is the root of the
-  record in force on this box, `Fed::signed()` answers even if the store
-  has never seen it.** Every box is a directory for its own family, and a
-  box that never published anywhere can still hand a phone its record.
-- **PUT verifies the record against the key in the path**, never against
-  anything the sender says: `SignedDoc::verify(&key)` refuses a body
-  signed by another root, and the handler caps the request body at
-  `WIRE_MAX_BYTES` so a stranger cannot stream. Then the record's own
-  fence decides via `succession`: a **strictly higher epoch** replaces; an
-  equal epoch that is **byte-identical** is a no-op `200`; an equal epoch
-  whose digest **wins the tiebreak** replaces (the same lower-digest
-  winner as every box); an equal epoch that loses, or any lower epoch, is
-  `409` **with the held record as the body** — the same "here is what is
-  newer" a peer gets from `fence_by_delivery`, so a stale publisher takes
-  home what it missed. A body that does not verify is `400`.
-- **It can withhold, never forge.** The directory holds no signing key;
-  its worst lie is an old record or none, both repaired by first contact.
-  It never dials a family, never fetches, never forwards.
-- **Storage**: `<data_dir>/directory/<hex>.json`, `.part`-then-rename
-  (`write_json`'s pattern), cards under `directory/<hex>.at/<box>.json`.
-  `TALEBOX_DIRECTORY_FOLDER` moves it; `TALEBOX_DIRECTORY=0` turns the
-  routes off (the `TALEBOX_WEB=0` convention); capped at
-  `TALEBOX_DIRECTORY_MAX` families (default 10 000, ~64 MiB worst case) —
-  a public write endpoint is a disk-fill surface, and the cap answers
-  `507` rather than evicting a listed family silently. **Every `/f/`
-  route sits behind the tree's per-IP governor** (W8, 2026-09-12): one
-  cell every 2 s, a burst of 5, keyed by
-  `common::client_ip::ClientIpKey` — the strict tier chunk and auth answer
-  with, and `RATE_LIMIT_FACTOR` lifts it for the lanes. The cap, the
-  4 KiB body ceiling and TLS in front remain the disk-fill bounds.
-- **Errors carry kinds** (`common::error::Error`), with two deliberate,
-  written-down exceptions: a miss is a literal `404` (whether a public
-  record exists is not a secret), and a losing PUT's body is the held
-  record JSON, not a sentence — the useful answer to code is bytes.
+  `decode_root`, the invite and `family_client.md`'s `Directory` source use.
+  The spoken name is display-only: two quints cannot verify a signature, so
+  a short name is a `400` that says so.
+- **GET is public because the record is public and self-verifying**, and
+  **when the asked key is the root of the record in force on this box,
+  `Fed::signed()` answers even if the store has never seen it** — every box
+  is a directory for its own family.
+- **PUT verifies the record against the key in the path**
+  (`SignedDoc::verify(&key)`), never against anything the sender says, and
+  caps the body at `WIRE_MAX_BYTES`. The fence is `succession`: a strictly
+  higher epoch replaces; equal epoch and byte-identical is a no-op `200`;
+  equal epoch whose digest wins the tiebreak (the lower digest) replaces;
+  anything else is `409` **with the held record as the body**. A body that
+  does not verify is `400`.
+- **It can withhold, never forge.** No signing key is held; its worst lie is
+  an old record or none, both repaired by first contact. It never dials,
+  fetches or forwards.
+- **Storage**: `<data_dir>/directory/<hex>.json`, `.part`-then-rename, cards
+  under `directory/<hex>.at/<box>.json`; `TALEBOX_DIRECTORY_FOLDER` moves it,
+  `TALEBOX_DIRECTORY=0` turns the routes off, `TALEBOX_DIRECTORY_MAX` caps
+  families (default 10 000) with a `507` rather than a silent eviction. Every
+  `/f/` route sits behind the per-IP governor: one cell every 2 s, a burst of
+  5, `common::client_ip::ClientIpKey`, `RATE_LIMIT_FACTOR` for lanes.
 
 ### Listing is opt-in
 
 - **The record gains `listing = false`**, top-level and root-signed.
   Additive: `format` stays 1, `skip_serializing_if` keeps today's bodies
-  byte-identical when false, and `docs/doc_format.toml` gains the field
-  with its paragraph. Who may turn it on or off: whoever may sign a
-  record, which is the root — one epoch bump, one root signature, the
-  same ceremony as every other change. `doc show` gains the line.
-- **What is listed**: `{key, name, epoch, updated}` — the key, the spoken
-  name, the fence, and when the directory last accepted a record. No
-  addresses, no box keys, no policies, no cards: the index says a family
-  exists and how current the phone book is, and the record itself is one
-  `GET /f/<key>` away for anyone with the key anyway. Sorted by key,
-  `?after=<hex>` pages it.
+  byte-identical when false, `docs/doc_format.toml` owns the field; only
+  whoever may sign a record toggles it (one epoch, one signature), and
+  `doc show` gains the line.
+- **What is listed**: `{key, name, epoch, updated}` — no addresses, no box
+  keys, no policies, no cards; `?after=<hex>` pages it, the page being
+  `{families, next}` with `INDEX_PAGE` = 100 over the store's own shelf. A
+  record answered only because it is in force was never accepted, so it is
+  not listed.
 - **`name`'s bytes are settled here**:
-  `blake3("talebox-family-name-v1" ‖ root)[..4]` as a `Proquint<u32>` —
-  two quints, `losab_badub` (`docs/family_client.md`'s proposal, ratified). One
-  producer: `client::record::family_name(root)` (family_client F0); the
-  directory consumes it, never re-derives it. It collides by design and is
-  display-only; the index's key is the full hex root.
-- **Unlisted is not unpublished**: the directory still holds and answers
-  the record for whoever has the key; listing only adds discoverability.
-  The admin sentence is `docs/family.md`'s, quoted wherever the toggle is
-  offered: *"The record is public. Box keys, household words and seed
-  addresses are visible to anyone holding the key or a listing. A family
-  that cares lists nothing and publishes only relay addresses."*
-- **Publication is a task, not a ceremony**: `TALEBOX_DIRECTORY_PUBLISH`
-  (comma-separated base URLs; unset = no publishing) spawns a task in
-  `directory.rs` that PUTs the record in force after every accepted epoch
-  and once at boot — coalesced, `Backoff`ed, never on the boot path.
-  `talebox doc publish` is the same call by hand. The project runs one
-  default directory (`https://talebox.dev`; the same binary, the
-  deployment outside this repo), the client ships the list as an
-  overridable default, and nothing here hard-codes trust in it.
+  `blake3("talebox-family-name-v1" ‖ root)[..4]` as a `Proquint<u32>` — two
+  quints, `losab_badub`; one producer, `client::record::family_name(root)`,
+  which the directory consumes. Display-only and colliding by design; the
+  index's key is the full hex root.
+- **Unlisted is not unpublished**: the record is still held and answered for
+  whoever has the key; the admin sentence is `docs/family.md`'s.
 
-**W2 built both, 2026-09-11** (`Doc.listing`, `Directory::index`, the
-publisher). Three things the build settled: the index is the **store's own
-shelf** — a record this box answers only because it is in force (the W1
-own-root fallback) was never accepted by a directory, so it is not listed;
-the page is `{families, next}` with `INDEX_PAGE` = 100 and `?after=`
-taking the root key the previous page's `next` named; and the publisher
-**polls `fed/doc.json` once a second** rather than watching a channel,
-because there is no epoch channel to watch — `Fed` has none and
-`Node::doc_applied` is `pub(super)` to `crate::fed`, outside W2's write
-set. Coalescing is by digest, per directory: the bytes are PUT once, a
-`409` is the held record and `Fed::accept` adopts it, and an epoch that
-lands mid-retry is what the next look sends.
+### Publication is a task
+
+`TALEBOX_DIRECTORY_PUBLISH` (comma-separated base URLs; unset = no
+publishing) spawns a task in `directory.rs` that PUTs the record in force
+after every accepted epoch and once at boot — coalesced, `Backoff`ed, never
+on the boot path, "once per epoch" pinned by a counted door rather than a
+wakeup. It polls `fed/doc.json`, coalesces by digest per directory, and
+adopts a `409`'s held record through `Fed::accept`; `talebox doc publish` is
+the same call by hand. The project runs one default directory
+(`https://talebox.dev`, a deployment outside this repo); the client ships
+the list as an overridable default.
 
 ### Reach cards — `talebox-reach-v1`
 
-- **The type** (`client/src/reach.rs`, shared; `common::reach` re-exports
-  it, because `common` depends on `client` and the app must verify cards
-  with no server in its tree):
+- **The type** (`client/src/reach.rs`, shared; `common::reach` re-exports it
+  so the app can verify cards with no server in its tree):
 
   ```rust
   pub struct ReachCard { key: [u8; 32], at: Vec<String>, relay: String, secs: u64 }
@@ -226,194 +100,130 @@ lands mid-retry is what the next look sends.
   ```
 
   The payload is `b"talebox-reach-v1" ‖ len(json) ‖ json`, the same
-  domain-and-length shape `SignedDoc` uses, so these bytes can never
-  verify as a doc, a head or a wire proof. The signer is a box's node key
-  (`K_NODE`); `common::reach::CardKey` mirrors `WireKey`'s deliberate
-  separation and adds only `sign`. `check()` bounds the card (**≤2
-  addresses of ≤200 bytes, relay ≤200, serialized ≤1 KiB**) at sign and
-  accept time — the numbers the join path already bounds addresses with
+  domain-and-length shape `SignedDoc` uses, so these bytes can never verify
+  as a doc, a head or a wire proof. The signer is a box's node key
+  (`K_NODE`); `check()` bounds the card — **≤2 addresses of ≤200 bytes,
+  relay ≤200, serialized ≤1 KiB** — at sign and accept time
   (`auth/src/db/node.rs`'s `ADDRS_MAX`/`ADDR_LEN_MAX`).
 - **The wire**: one additive `Beacon` field, `reach: Option<SignedReach>`,
-  skipped when absent. `Node::beacon()` fills it from `my_addrs()` and the
-  relay word; `fit()` keeps dropping head entries first, and because
-  `check()` bounds the card, a legal card always fits with zero heads —
-  the sign-time refusal is what makes that true, exactly as
-  `fits_the_wire` does for records. `Wire::encode`'s 4 KiB ceiling stays
-  the backstop; a card is never the reason a beacon cannot be sent.
-- **The cache** is in the node, keyed by the sender's **32-byte key**,
-  never by its two-byte name (box names collide across families by
-  construction): `Node::heard()` stores a card only when the handshake
-  proved the sender, the record names that key, the signature verifies,
-  and `secs` is newer than what is held. Nothing evicts on eviction — the
-  consult reads the record in force, so a key the record dropped stops
-  matching. **Built 2026-09-11**: `<pool>/fed/reach/<hex key>.json`, one
-  `SignedReach` per box, `.part`-then-rename beside `fed/doc.json` and
-  loaded at boot; bounded at `MAX_CARDS` = 256, the stalest evicted at the
-  cap (the design fixed no number; the live set is the record's
-  own size and the cap is for dropped boxes' files).
-- **The repair rule, exactly**: `dialer` tries every seed address from
-  the record first; only when all of them fail does it try the card's
-  `at`, then its `relay`. `should_dial` counts card addresses the same way
-  (a NAT'd box with a relay can now be dialed — and our own relay counts
-  as *our* road, so a pair of relayed boxes still picks exactly one
-  dialer). Cards are **addresses to dial, never URLs to fetch**. An
-  address change therefore costs **no epoch and no root signature**.
-  **Built 2026-09-11** (`fed::dial_roads`, `fed::should_dial`).
-- **The directory can carry one too**: `PUT /f/{key}/at` takes a card
-  only for a key the held record names (else `409 "publish the record
-  first"`), verifies it, keeps the newest per box; `GET /f/{key}/at`
-  hands them back. Accepting a newer record drops the cards of boxes it
-  dropped. This is the road back for a phone that never beacons.
-  **Built 2026-09-11** (both routes in `directory.rs`; a known family
-  with no cards answers `[]`, an unknown key `404`, and an older card's
-  `409` body is the held card, mirroring a stale publisher's `409`).
+  skipped when absent; `Node::beacon()` fills it from `my_addrs()` and the
+  relay word, and `fit()` drops head entries first — a bounded card always
+  fits with zero heads.
+- **The cache** is keyed by the sender's **32-byte key**, never its two-byte
+  name (names collide across families): `Node::heard()` stores a card only
+  when the handshake proved the sender, the record names that key, the
+  signature verifies, and `secs` is newer than what is held. Nothing evicts
+  on eviction — the consult reads the record in force, so a key the record
+  dropped stops matching. Cards live at `<pool>/fed/reach/<hex key>.json`,
+  one `SignedReach` per box, `.part`-then-rename, `MAX_CARDS` = 256.
+- **The repair rule, exactly**: `dialer` tries every seed address from the
+  record first; only when all fail does it try the card's `at`, then its
+  `relay`, and `should_dial` counts card addresses the same way, so a pair
+  of relayed boxes still picks exactly one dialer. Cards are **addresses to
+  dial, never URLs to fetch**; an address change costs **no epoch and no
+  root signature**.
+- **The directory can carry one too**: `PUT /f/{key}/at` takes a card only
+  for a key the held record names (else `409 "publish the record first"`),
+  verifies it, keeps the newest per box; `GET /f/{key}/at` hands them back,
+  and accepting a newer record drops the cards of boxes it dropped. This is
+  the road back for a phone that never beacons; a known family with no cards
+  answers `[]`, an unknown key `404`.
 
 ### Invites — `{root, secret, at?}`
 
-- **One blob, three fields, one spelling.** `root` is the 64-hex root
-  key, `secret` the one-time credential, `at?` at most one address to
-  knock on first. No `id` (the minting box finds the link by its secret —
-  `node_invite_by_secret` already does), no `tier` (the grant is held
-  behind the secret; the joiner learns its tier from the signed record),
-  no `addr` (the record's word is `at`). The admin screen still *shows*
-  the tier, household and expiry, and stops writing them into the paste
-  line.
-- **It works with no address.** With no `at`, the joiner asks the
-  directory: `GET <base>/f/<root>` over the compiled default list plus
+- **One blob, three fields, one spelling.** `root` is the 64-hex root key,
+  `secret` the one-time credential, `at?` at most one address to knock on
+  first. No `id` (the minting box finds the link by its secret), no `tier`
+  (the grant is held behind the secret), no `addr` (the record's word is
+  `at`). The admin screen still *shows* tier, household and expiry, and
+  stops writing them into the paste line.
+- **It works with no address.** With no `at`, the joiner asks the directory:
+  `GET <base>/f/<root>` over the compiled default list plus
   `TALEBOX_DIRECTORY`, verifies as a client would, then posts to the
-  record's dialable member boxes in order until one answers. Under today's
-  authority that must be the minting box; under the pending shape below,
-  any box answers. `Pending` keeps `{root, secret}` and appends whichever
-  door answered, so a reboot resumes. With no directory and no address,
-  boot says the honest sentence (`family_client.md`'s "I have your key but
-  nowhere to ask for it yet") and offers the QR/paste again.
+  record's dialable member boxes in order until one answers — `Pending {
+  root, secret, at }` appending whichever door answered, so a reboot
+  resumes. With no directory and no address, boot says the honest sentence
+  (`family_client.md`'s "I have your key but nowhere to ask for it yet").
 - **The ceremony changes shape, not steps**: `first_boot`'s join keeps its
   three printed beats (`Booked. An admin needs to approve you.` / the
   decline line / the timeout line), and a missing `at` is no longer a
   refusal. Any new sentence is written to the tales' voice first.
-- **W5 built the blob and the road, 2026-09-11.** `Invite` is exactly
-  `{root, secret, at}` and `Pending` is `{root, secret, at}` with `at`
-  empty meaning *ask again*; `join_body` carries `at` alone (auth's
-  `JoinRequest` dropped `addrs`). `first_boot` resolves `at` first, else
-  asks the directory list and posts to the record's dialable member boxes
-  in order, remembering whichever answered so a reboot polls rather than
-  re-posting a burned secret. The paste line lost `id` and `tier`; the JS
-  fixture/test, the auth blob test and the terminal prompt follow the
-  three fields. The any-box fold it deferred is W6, below; the app's
-  first-run parser is F5.
-- **The authority became a fold (W6), per `docs/replication.md`.** The
-  invite stops being a local row burned at redemption: it is a pending
-  fact in auth's roster (`facts = "everywhere"`) holding the secret hash,
-  kind, target (a username for a person, nothing for a box), grant and
-  expiry. Redeeming at any box sets a **claim** — the username, or the
-  box's key — as a register merged by `(counter, author)`; the same claim
-  twice books one join, and a different one is refused because the secret
-  already names someone. Expiry is a fact, withdrawal a tombstone, and
-  `InviteSet` (kind, user, claims, grant, max_age) keeps its shape — only
-  where it writes moved. **Built 2026-09-11**: `Invite.claim`,
-  `Op::InviteClaim`, first-claim-wins in `fold_auth`, `JoinRequest.id`
-  gone, the decline signal keyed by the box's own key, and the import
-  turned into facts (`an_imported_savefile_folds_from_its_own_log`). The
-  live leg landed 2026-09-11 with the floor's silence rule: a member box
-  with nothing live withholds, so the lane test
-  (`a_join_posted_at_south_is_approved_at_north`) runs un-ignored; the
-  matrix still proves the fold in-process.
+- **The authority is a fold** (`docs/replication.md`): the invite is a
+  pending fact in auth's roster (`facts = "everywhere"`) holding the secret
+  hash, kind, target, grant and expiry. Redeeming at any box sets a
+  **claim** — the username, or the box's key — merged by `(counter, author)`;
+  the same claim twice books one join, a different one is refused because
+  the secret already names someone. Expiry is a fact, withdrawal a tombstone,
+  and `InviteSet` (kind, user, claims, grant, max_age) keeps its shape — only
+  where it writes moved. Witnesses:
+  `an_imported_savefile_folds_from_its_own_log`,
+  `a_join_posted_at_south_is_approved_at_north`.
 
 ### Relays
 
 - A box with no road runs lasna in device mode
   (`LASNA_MODE=device:<relay-host>`, `DEVICE_ID` = its derived name,
-  `LOCAL_ADDR` = its own door); the relay serves it on the wildcard device
+  `LOCAL_ADDR` = its own door) and the relay serves it on the wildcard device
   host (`slepau/lasna/src/server.rs`; `relay = { device, client }` in the
-  table). **Built (W7, 2026-09-11):** `LASNA_RELAY_URL` is the box's
-  public relay base, lasna composes it with the device id (`relay_base`,
-  `public_relay_url`), `Node::beacon` puts that on the card's `relay`,
-  and the dial road takes a card whose only road is its relay. For the
-  **record** to point at a NAT'd family the same URL belongs in `at` at
-  founding (`TALEBOX_ADDR`), and `Doc::check`'s one-dialable-box rule is
-  why: *"Someone must be dialable."* Replication removes homing, not NAT.
-  No new relay protocol, and no relay-side state beyond what lasna keeps
-  today.
+  table). `LASNA_RELAY_URL` is the box's public relay base; lasna composes it
+  with the device id, `Node::beacon` puts that on the card's `relay`, and the
+  dial road takes a card whose only road is its relay.
+- For the **record** to point at a NAT'd family the same URL belongs in `at`
+  at founding (`TALEBOX_ADDR`), because of `Doc::check`'s one-dialable-box
+  rule: *"Someone must be dialable."* Replication removes homing, not NAT.
 
 ### Multi-family — the server-side prerequisites
 
 - **One box, one record.** Multi-family is a *client* list of
-  `{root, cached record}` (`family_client.md`, "Multi-family"); no box
-  serves two families, and nothing here changes that. The server side is
-  key-addressed wherever the client touches it: `/f/<hex root>`, sessions
-  verified against the record in force (`iss = box`), opaque blob
-  addresses, a family-free `/version`.
-- The trap is the card cache: box *names* are two bytes and collide
-  across families, so both caches key by the 32-byte key (the client's
-  under `families/<hex root>/reach.json`). A card from family A can never
-  be dialed for family B.
+  `{root, cached record}` (`family_client.md`, "Multi-family"); no box serves
+  two families. The server side is key-addressed wherever the client touches
+  it: `/f/<hex root>`, sessions verified against the record in force
+  (`iss = box`), opaque blob addresses, a family-free `/version`.
+- The trap is the card cache: box *names* are two bytes and collide across
+  families, so both caches key by the 32-byte key (the client's under
+  `families/<hex root>/reach.json`).
 
 ## The interface with `docs/family_client.md`
 
 | this record provides (owner) | the client record consumes / owns |
 |---|---|
-| `GET <base>/f/<hex root>` → the `SignedDoc` JSON `{doc, root, sig}`, byte-identical to `fed/doc.json` (W1) | `family::source::Directory`'s GET and its verify/rollback ladder (F1) |
-| every box answers `/f/<its own root>` from the record in force (W1) | first-contact repair through `RecordSource::AtBase` (F3) — **yes, boxes answer**, settling that open question |
-| `client::reach::{ReachCard, SignedReach}`, verify + bounds, in `client/src/reach.rs` and `pub mod reach` in `client/src/lib.rs` (W3) | `client::family::reach`'s cache and rules (F1); the client never signs a card |
-| the beacon field and the seed-then-card dial order (W4) | the same rule applied to targets (F3's `a_dead_seed_yields_to_the_boxes_own_reach_card`) |
-| `client::record::family_name`'s bytes ratified: `blake3("talebox-family-name-v1" ‖ root)[..4]`, two quints (W2 consumes) | F0 implements it; the directory index and `doc show` print it |
-| the invite blob `{root, secret, at?}` + the three-field fixture and JS contract test (W5) | the app's first-run parser and `test app` scenarios (F5); `GET /f/<key>/at` available if F3 wants cards in repair — optional |
-| `TALEBOX_DIRECTORY_PUBLISH` server-side (W2) | `TALEBOX_DIRECTORY` and the compiled default list (F1) — one spelling each, never shared code |
+| `GET <base>/f/<hex root>` → the `SignedDoc` JSON `{doc, root, sig}`, byte-identical to `fed/doc.json` | `family::source::Directory`'s GET and its verify/rollback ladder |
+| every box answers `/f/<its own root>` from the record in force | first-contact repair through `RecordSource::AtBase` — **yes, boxes answer**, settling that open question |
+| `client::reach::{ReachCard, SignedReach}`, verify + bounds, in `client/src/reach.rs` and `pub mod reach` in `client/src/lib.rs` | `client::family::reach`'s cache and rules; the client never signs a card |
+| the beacon field and the seed-then-card dial order | the same rule applied to targets (`a_dead_seed_yields_to_the_boxes_own_reach_card`) |
+| `client::record::family_name`'s bytes ratified: `blake3("talebox-family-name-v1" ‖ root)[..4]`, two quints | the client implements it; the directory index and `doc show` print it |
+| the invite blob `{root, secret, at?}` + the three-field fixture and JS contract test | the app's first-run parser and `test app` scenarios; `GET /f/<key>/at` available if repair wants cards — optional |
+| `TALEBOX_DIRECTORY_PUBLISH` server-side | `TALEBOX_DIRECTORY` and the compiled default list — one spelling each, never shared code |
 
 ## Acceptance — what proves it
 
 | item | proof |
 |---|---|
-| camping 1, key only | `test fed`'s `a key alone gets the record with no cookie` (a plain `GET /f/<root>` at both doors) — **built and green 2026-09-12**; client half: F1/F3/F5 cells + the trip |
-| camping 2, any box + stale refused/repaired | existing `test fed` M1 (both doors, `/x/`) and `south refuses to roll back…`; lane check `the address moves with no new epoch` (W8, 2026-09-12; move/restore legs green in the full run, 2026-09-22); F3's `a_stale_record_is_refused_and_repaired_on_contact` |
-| camping 9, homecoming | lane check `a new epoch reaches the directory` (publisher) — **built and green 2026-09-12**; walkthrough 1 (blobs heal); `tests/it/fed_boot.rs::a_boot_leaves_the_epoch_alone` (green) |
+| camping 1, key only | `test fed`'s `a key alone gets the record with no cookie` (a plain `GET /f/<root>` at both doors); client half: the client cells + the trip |
+| camping 2, any box + stale refused/repaired | `test fed` M1 (both doors, `/x/`) and `south refuses to roll back…`; lane check `the address moves with no new epoch`; the client's `a_stale_record_is_refused_and_repaired_on_contact` |
+| camping 9, homecoming | lane check `a new epoch reaches the directory` (publisher); walkthrough 1 (blobs heal); `tests/it/fed_boot.rs::a_boot_leaves_the_epoch_alone` |
 | family.md 1 — key only, survives an address change | the camping rows above |
-| family.md 2 — card, no new epoch, peers keep dialing | floor A cell `address_moves` (W4, built) + `fed/tests/reach.rs`; lane check `the address moves with no new epoch` (W8, built 2026-09-12; full lane run green 2026-09-22) |
-| family.md 3 — a week-old directory record refused and repaired | `directory::tests`' 409-with-held-record; F3's driver cell; `fed_boot`'s no-resign |
-| family.md 4 — one box fences the other within a beacon | already built and green (`test fed` M1 assertion 2) |
-| family.md 7 — `doc show` prints the family and the last sign | already built (`doc.rs`'s `ShowReport`/`last_sign`, `tests/it/doc.rs`); W2 added the spoken name and the listing line (`show_prints_the_spoken_name_and_the_listing_toggle`) |
+| family.md 2 — card, no new epoch, peers keep dialing | floor A cell `address_moves` + `fed/tests/reach.rs`; lane check `the address moves with no new epoch` |
+| family.md 3 — a week-old directory record refused and repaired | `directory::tests`' 409-with-held-record; the client's driver cell; `fed_boot`'s no-resign |
+| family.md 4 — one box fences the other within a beacon | `test fed` M1 assertion 2 |
+| family.md 7 — `doc show` prints the family and the last sign | `doc.rs`'s `ShowReport`/`last_sign`, `tests/it/doc.rs`; the spoken name and listing line: `show_prints_the_spoken_name_and_the_listing_toggle` |
 
-Promises: discovery is not one of `docs/talebox_plan.md`'s 17, so
-**promise 18 owns this surface** — *"a family is a key, and a key is
-enough: it is found by its name, its boxes stay dialable when they move,
-and joining costs a paste, not a server"* — and its `covers` are
-reconciled in `docs/promises.toml` (`promises.rs` fails otherwise).
-
-## Built, and what the build settled
-
-The surface above is built; these are the build's facts a reader would
-otherwise have to dig out of the tests.
-
-- **The routes are spelled in three places, hand-matched:**
-  `[front].directory = "/f/"` in `config/routes.toml`, the `front_host`
-  list in `scripts/nginx.nu`, and the `node_route` block in
-  `slepau/talebox/build.rs`, with a row in `tests/dialed.toml` — the
-  registry `slepau/talebox/src/web/tests_dialed.rs` and
-  `slepau/talebox/tests/it/route_audit.rs` both read.
-- **The index pages a `Shelf`** — a compact map seeded once by
-  `Directory::open` and kept current by every accepted PUT — so a page is
-  a `BTreeMap` range and never a walk of the corpus; the cap's count
-  reads the same map.
-- **The publisher watches by looking.** It polls `fed/doc.json` every
-  `PUBLISH_EVERY` (there is no epoch channel to watch — `Fed` has none),
-  PUTs the bytes to every configured base that has not acked that digest,
-  adopts a `409`'s held record through `Fed::accept`, and backs off on
-  failure; "once per epoch" is pinned by a counted door, not a wakeup.
-  `talebox doc publish` is the same PUTs by hand.
-- **Named gap:** a box answers its own *record* live (the own-root
-  fallback above), but not its own *card* — `directory::routes(dir, fed)`
-  has no node key, so a box's card answers only once the box has PUT one
-  into its own store. Fold the live card in when the signature is allowed
-  to change.
+Promises: discovery is not one of `docs/talebox_plan.md`'s 17, so **promise
+18 owns this surface** — *"a family is a key, and a key is enough: it is
+found by its name, its boxes stay dialable when they move, and joining costs
+a paste, not a server"* — and its `covers` are reconciled in
+`docs/promises.toml` (`promises.rs` fails otherwise).
 
 ## Open questions
 
 - **The project's default directory URL** (`https://talebox.dev`, assumed
   from `config/routes.toml`'s TLS path) is a deployment fact, not a repo
-  one. If the host differs, only the client's compiled default list and
-  the deployment config change.
+  one.
 - **Card age.** `secs` is self-reported and nothing expires a card; the
-  consult rule (only when every seed fails, only for a key the record
-  names) is what bounds the damage. Whether a card older than N days
-  should be ignored is deliberately open — wall clocks are the reason
-  (`docs/replication.md`, Honesty).
+  consult rule bounds the damage. Whether an old card should be ignored is
+  deliberately open — wall clocks are the reason (`docs/replication.md`,
+  Honesty).
+- **A box does not answer its own card live.** The own-root fallback answers
+  its record, but `directory::routes(dir, fed)` has no node key, so a box's
+  card answers only once the box has PUT one into its own store. Fold the
+  live card in when the signature is allowed to change.

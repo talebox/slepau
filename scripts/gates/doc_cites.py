@@ -66,6 +66,7 @@ ALLOW = {
 	"web/dist": "`build web` output (never committed)",
 	"web/common/optics/gen": "generated and gitignored: `optics render`",
 	"web/e2e/pixels": "lane 3 is still a plan (docs/app_testing.md)",
+	"app/src-tauri/icons": "generated and gitignored (app/.gitignore): `optics render` — the shell gate needs it before `app check` can run (docs/best_practices.md §8)",
 	"slepau/lanli/src/bench/mod.rs": "Track C's bench is still open",
 	"slepau/lanli/fixtures": "Track C's bench is still open",
 	"pool/fed/doc.json": "runtime pool data, written by `session_fed`",

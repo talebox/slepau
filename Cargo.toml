@@ -190,16 +190,20 @@ thiserror = "2"
 [profile.release]
 # Thin LTO: most of the benefit of full LTO, parallelized and much faster.
 lto = "thin"
-# No DWARF: `strip` took it back out anyway, so generating it was wasted
-# build time — debug = 0 and line-tables-only produce byte-identical
-# binaries here. What survives is the symbol table (~14 MB), so a backtrace
-# still names every frame; what's gone is the `at file:line` under each
-# frame and the expansion of inlined ones. 277 MB -> 80 MB. The panic line
+# No DWARF and no names: `debug = 0` stops rustc emitting debug info at
+# all (generating it for `strip` to take back was wasted build time —
+# debug = 0 and line-tables-only produce byte-identical binaries here), and
+# `strip = "symbols"` takes the last table out. It is the cheapest release
+# lever there is: it removes only bytes that never load — the 2026-09-25
+# audit measured released dacru 14.70 -> 11.58 MB (−21 %) at no build-wall
+# cost, and released kurji 40.88 -> 32.90 MB. `strip` is also what reaches
+# the prebuilt objects no profile of ours controls (rustup's std ships
+# DWARF; the `cc` deps follow this profile, measured in the dev commit).
+# Cost: a shipped backtrace names addresses, not frames; the panic line
 # itself (`panicked at src/foo.rs:12:5`) is a static string, not debug info,
-# and is unaffected. `strip` stays as the guarantee: C deps built through
-# `cc` carry their own -g no matter what this profile says.
+# and still prints.
 debug = 0
-strip = "debuginfo"
+strip = "symbols"
 
 # A dev binary is not mostly code: the 2026-09-25 size audit found 44–53 %
 # DWARF, 17–22 % symbol names and 19–24 % code. Two levers, and they take

@@ -26,7 +26,11 @@ default = []
 embed-web = []
 # The two slepau a family node doesn't have hardware or a use for. See
 # `src/serve.rs`'s table for why each is optional rather than carried.
-samn = ["dep:samn"]
+# `samn/radio` is not decoration: samn's whole lib and its
+# `linux-embedded-hal` subtree are behind that feature
+# (`slepau/samn/Cargo.toml`), so this flag is what lets the node run the
+# antenna — and a node without it never compiles the radio at all.
+samn = ["dep:samn", "samn/radio"]
 zarci = ["dep:zarci"]
 # The librarian and the code shelf. Cargo keeps them off by default so the
 # feature-off arms still have a build, but the front door routes `/lanli/*`

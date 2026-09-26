@@ -241,10 +241,14 @@ export def "dev up" [
 	let carrying = if ($feats | is-empty) { "" } else { $" \(features ($features))" }
 	print $"[dev] building ($names | str join ', ')($carrying)…"
 	let bins = ($names | each {|n| [--bin $n] } | flatten)
-	# `tavla/web-search` is named here, not in a manifest: the tavla a person
-	# runs keeps its 50-engine search, while a bare `cargo build --workspace`
-	# (every cold agent build) skips `searxng-rs`'s second HTTP/TLS stack.
-	cargo build ...$cargo.args ...$bins ...$feats --features tavla/web-search
+	# The two service features are named here, not in a manifest: the tavla a
+	# person runs keeps its 50-engine search (`searxng-rs`'s second HTTP/TLS
+	# stack), and the samn a person runs is a radio (`samn/radio`, which
+	# mounts `linux-embedded-hal` and the antenna modules) — while a bare
+	# `cargo build --workspace` (every cold agent build) skips both. Both
+	# names are package-qualified, so the one line serves every lane and
+	# only takes effect when that package is the one selected.
+	cargo build ...$cargo.args ...$bins ...$feats --features tavla/web-search,samn/radio
 
 	for name in $names {
 		if (pid_alive $"($run)/($name).pid") {
@@ -523,11 +527,16 @@ export def "dev service" [name: string, --release] {
 	# box that must be founded before it can mint a session.
 	dev doc
 	let args = if $release { [--release --bin $name] } else { [--bin $name] }
-	# The same spelling as `dev up`'s build line, for the same reason: tavla's
-	# search is not a manifest default, so the service a person works on in
-	# the foreground names it. A no-op flag for the other slepau.
-	let search = if $name == "tavla" { [--features tavla/web-search] } else { [] }
-	with-env (dev_env $name) { cargo run ...$args ...$search }
+	# The same spelling as `dev up`'s build line, for the same reason:
+	# tavla's search and samn's radio are not manifest defaults, so the
+	# service a person works on in the foreground names them. A no-op flag
+	# for the other slepau.
+	let feats = match $name {
+		"tavla" => [--features tavla/web-search]
+		"samn" => [--features samn/radio]
+		_ => []
+	}
+	with-env (dev_env $name) { cargo run ...$args ...$feats }
 }
 
 # The one binary in the foreground: every carried slepau in one process, on
@@ -535,7 +544,9 @@ export def "dev service" [name: string, --release] {
 # lives under .tmp/node, so the two lanes can't fight over a file.
 #
 #   dev node                          # NODE_FEATURES ride by default (front-routed)
-#   dev node --features samn,zarci    # add the radio and the store
+#   dev node --features samn,zarci    # add the radio and the store (the
+#                                     # radio rides samn's own `samn/radio`,
+#                                     # forwarded by `slepau/talebox/Cargo.toml`)
 #   dev node --features ''            # the bare build, for a feature-off check
 export def "dev node" [--release, --features: string = $NODE_FEATURES] {
 	load_env_dev

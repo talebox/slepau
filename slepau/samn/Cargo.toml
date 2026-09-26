@@ -4,6 +4,36 @@ license = "MIT"
 version.workspace = true
 edition.workspace = true
 
+[features]
+default = []
+# The antenna: a CC1101/nRF24 over SPI and `/dev/gpiochip0`, through
+# `linux-embedded-hal` and the `samn-common` drivers behind it. Off by
+# default because a family node has no radio — and because the hardware
+# half's subtree (`spidev`, `gpio-cdev`, `serialport`, `i2cdev`,
+# `sysfs_gpio` and the `nix`/`memoffset` copies under them, ~10 packages)
+# is otherwise compiled by every bare `cargo build --workspace`.
+#
+# `radio` is the one spelling of "this build drives hardware": `talebox`'s
+# `samn` feature forwards it (`slepau/talebox/Cargo.toml`), and the dev
+# lanes name it too (`scripts/dev.nu`: `dev up samn`, `dev service samn`).
+radio = [
+	"dep:linux-embedded-hal",
+	"dep:samn-common",
+	"dep:embedded-hal",
+	"dep:nb",
+	"dep:postcard",
+	"dep:bimap",
+]
+
+# The dev loop keeps a binary per service, but a bare `cargo build
+# --workspace` must not compile the antenna — so this target is skipped
+# without `radio` (and `cargo build --bin samn` says which feature to add
+# rather than quietly building nothing).
+[[bin]]
+name = "samn"
+path = "src/main.rs"
+required-features = ["radio"]
+
 [dependencies]
 auth = { path = "../auth" }
 common.workspace = true
@@ -23,13 +53,20 @@ pasetors.workspace = true
 rand.workspace = true
 futures-util.workspace = true
 chrono.workspace = true
-samn-common.workspace = true
-linux-embedded-hal = { version = "0.5", features = ["spi"] }
-postcard = {git = "https://github.com/jamesmunns/postcard.git", features = ["use-std"]}
-nb.workspace = true
+# samn's half of the radio: `optional` for the reason `[features]` above
+# gives. Four of the six stay in the workspace graph anyway, because
+# `common` links `samn-common` itself (`common/src/samn.rs`,
+# `sonnerie/retention.rs`): `samn-common` — and so `cc1101`, `nrf24`,
+# `embedded-hal`, `nb` and the git `postcard` — is built whatever this
+# feature says. The two samn alone brings are `linux-embedded-hal` and
+# `bimap`; those are what the gate removes.
+samn-common = { workspace = true, optional = true }
+linux-embedded-hal = { version = "0.5", features = ["spi"], optional = true }
+postcard = {git = "https://github.com/jamesmunns/postcard.git", features = ["use-std"], optional = true}
+nb = { workspace = true, optional = true }
 futures.workspace = true
-embedded-hal = "1.0.0"
-bimap = { version = "0.6.3", features = ["serde"] }
+embedded-hal = { version = "1.0.0", optional = true }
+bimap = { version = "0.6.3", features = ["serde"], optional = true }
 sonnerie.workspace = true
 # The spine (docs/family_services.md, "samn — the antenna keeps its pen"):
 # redb is the writer's fact log, the addresses and names are its rows, and

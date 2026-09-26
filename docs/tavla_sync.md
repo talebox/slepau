@@ -1,30 +1,13 @@
 # Tavla sync — one truth, dumb devices
 
-How a conversation reaches every device that's watching it, and why the
-mechanism is small. This is the contract for the replication rewrite:
-tests are written against this document, not against the code.
+How a conversation reaches every device that's watching it. This is the
+contract: tests are written against this document, not against the code.
 
 ## The stance — decided
 
-**The box owns the conversation. A device renders the last state it
-received, whole. Anything streamed is decoration over that state —
-losing it costs animation, never the message. No device is special:
-the device that asked and the device that watches run the same path.**
-
-## Why (what kept breaking)
-
-Tavla ran two sync disciplines at once. Views are state-based: a save
-pings, a device refetches, whole values replace whole values —
-idempotent, order-blind, self-healing on reconnect. Turns were
-op-based: numbered events applied exactly-once and in-order, with
-cursors, gap detection and snapshot recovery. The device merged the two
-("is the live message already in the saved view?", "has the view caught
-up to the turn that ended?"). Every duplicate answer, vanished reply
-and reload-desync lived at that seam — and because the stream was
-load-bearing, a stalled stream meant *no answer at all* rather than a
-less pretty one.
-
-This contract keeps one discipline. State-based, everywhere.
+**The box owns the conversation. A device renders the last state it received,
+whole — anything streamed is decoration over it, and losing that costs animation,
+never the message. No device is special: asking and watching run the same path.**
 
 ## The protocol
 
@@ -32,36 +15,29 @@ This contract keeps one discipline. State-based, everywhere.
 
 - `conversations` — the sidebar rows; each row carries `running`.
   (The separate `turns` resource is gone.)
-- `conversations/<id>` — the transcript:
-
-  ```
-  {
-    seq,       // bumps on every save of this conversation
-    messages,  // the head path, render-ready, one node id each
-    pending,   // the turn in flight, or null
-  }
-  ```
-
+- `conversations/<id>` — the transcript: `{seq, messages, pending}` (`seq`
+  bumps on every save of this conversation; `messages` is the head path,
+  render-ready, one node id each; `pending` is the turn in flight, or null).
 - **`pending` is message-shaped**: the same schema the finished message
   will have — partial parts (thinking so far, text so far, tool parts
   possibly still unfinished), plus its `node`. A device renders it exactly
   like a message. There is no event vocabulary on the wire to the UI, and
   no field a message has that `pending` doesn't.
 - **A message's files are references**: `attachments` is a list of
-  `{id, name, url, image}` — a media record in kurji, a name for the chip,
+  `{id, name, url, image}` — the media record in kurji, a name for the chip,
   the route it is served at, and whether the *name* says picture (the
-  thumbnail's hint, nothing more; what the model is handed is decided by
-  the record's own type, `slepau/tavla/src/attachments.rs`). The bytes never
-  ride a view, a save or a fact.
+  record's own type decides what the model is handed,
+  `slepau/tavla/src/attachments.rs`). The bytes never ride a view, a save or a
+  fact.
 - The box never shows the same node twice: if the finishing save has
-  already landed in `messages`, that fetch answers `pending: null`.
-  Deduplication is the box's job, never a device's.
+  already landed in `messages`, that fetch answers `pending: null`. That
+  dedup is the box's job, never a device's.
 - **The save and the turn are two moments**: a fetch in the gap between a
   send's save and the turn's registration answers the pre-turn state —
-  the ask in `messages`, `pending: null`, the answer not yet saved. It is
-  complete and well-formed, but it is not "the turn is over": a device
-  that wants the answer polls to the **save** (the answer in `messages`),
-  never to `pending: null` alone (`slepau/tavla`'s
+  the ask in `messages`, `pending: null`, the answer not yet saved — and it
+  is not "the turn is over": a device polls to the **save** (the answer in
+  `messages`), never to `pending: null` alone
+  (`slepau/tavla`'s
   `sync_contract::the_finish_gap_answers_the_state_before_the_turn` pins
   the gap).
 - A well-formed id the box doesn't know yet answers the empty
@@ -132,17 +108,14 @@ Two rules make that safe:
 
 - **In the transcript, thinking is a part like any other** — arrival order,
   preserved: what the model thought, then what it said or called, then the
-  next step's thinking. It is not `content` (copy and search see the words
-  the model said, not the ones it thought).
+  next step's thinking. It is not `content` (copy and search see what the
+  model said, not what it thought).
 - **Upstream, thinking stops at the turn.** A step's own thinking goes back
-  with it — the tool loop has to stay a token-exact continuation of what the
-  engine already holds, and the box's own `[Using tools: …]` aside is part
-  of that step (it is part of it on every device too, so the live view and
-  the saved one agree) — and history goes without any: the prompt carries
-  thinking only for steps after the last user message, which is exactly the
-  turn in flight (`proxy::inject_params`, `proxy::execute_tool_batch`). A
-  backend that refuses `reasoning_content` in history, and one that wants its
-  own last words verbatim, are both answered by the same rule.
+  with it, `[Using tools: …]` aside and all, so the tool loop stays the
+  token-exact continuation the engine holds; history goes without any — the
+  prompt carries thinking only for steps after the last user message, which
+  is exactly the turn in flight (`proxy::inject_params`,
+  `proxy::execute_tool_batch`).
 
 ## How it degrades
 
@@ -156,10 +129,9 @@ Two rules make that safe:
 | duplicate / reordered delivery | replaced wholesale or dropped by `seq`; a no-op |
 | device slept through everything | its first refetch is the whole truth |
 
-The worst case of every row is cosmetic. That is the point. The two
-hang rows cost the tail of one answer, never the conversation: the
-record of a running turn is the pen, only the turn holding it writes
-the file, and a turn that lost it ends without writing.
+The worst case of every row is cosmetic: the two hang rows cost the tail of one
+answer, never the conversation. The record of a running turn is the pen, only the
+turn holding it writes the file, and a turn that lost it ends without writing.
 
 ## The kill list
 
@@ -178,48 +150,21 @@ the file, and a turn that lost it ends without writing.
 
 ## What stays, deliberately
 
-- **`seq`** — one integer, two jobs: the ghost's death and the stale
-  guard. If the ghost ever goes, devices stop reading `seq` entirely.
+- **`seq`** — one integer, two jobs: the ghost's death and the stale guard.
+  If the ghost ever goes, devices stop reading `seq` entirely.
 - **The ghost** — the one latency concession. Two rules, no matching.
 - **Device-minted ids** — idempotent creation, ~15 lines.
 - **One turn per conversation, 409** — the whole concurrency story.
-- **The markdown tree, forks, head, effort** — untouched. This
-  contract is about replication, not the data model.
-- **Thinking in the tree** — the transcript is the whole message, thinking
-  included, so the device's copy of what it watched is gone
-  (`lib/storage.js`'s `local`, `with_thinking`).
-
-## The tax, and the escape hatch
-
-While a turn streams, every subscribed device refetches the transcript
-at ~4/s — wire cost scales with transcript length for the turn's
-duration. At chat scale this is nothing; a long chat over LTE is tens
-of KB per answer. If it ever hurts: push
-`{resource: "pending/<id>", value}` carrying the accumulated pending,
-where same-node-and-longer wins and anything else drops. Decoration by
-construction — specified no further on purpose.
-
-## Build order
-
-0. Baseline commit of the current tree, so the demolition has a clean
-   diff.
-1. **Box**: `pending` composed into the transcript view; throttled
-   pings; receipt shrunk; `turns/<id>` resource, replay endpoint and
-   per-event broadcasts deleted; `running` folded into
-   `conversations`. Gate: `agent test tavla`, plus one new test — at
-   every point in a scripted turn (before, mid-stream, mid-tool,
-   after stop, after end) fetch the view and assert it is complete
-   and message-shaped.
-2. **Devices**: `store.js` down to the four rules; `compose.js` and
-   the sse remnants deleted; `App.svelte` keyed on `node`. Gate:
-   `yarn test`, then the ritual below.
-3. **Sweep**: revert `core.rs is_transient`, rewrite the tavla readme
-   to match this doc, `atlas render`.
+- **The markdown tree, forks, head, effort** — untouched: this contract is
+  about replication, not the data model.
+- **Thinking in the tree** — the transcript is the whole message, so the
+  device's copy of what it watched is gone (`lib/storage.js`'s `local`,
+  `with_thinking`).
 
 ## The ritual — acceptance, by hand
 
-Unit tests validated the halves twice while the whole was broken.
-This list is the gate. Two browser tabs, a phone if handy:
+Unit tests validated the halves twice while the whole was broken. This list is
+the gate. Two browser tabs, a phone if handy:
 
 - [ ] send from A; tokens land on A and B; both settle identical
 - [ ] send from A; reload B mid-turn; B shows the partial, then settles

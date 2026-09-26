@@ -130,18 +130,36 @@ fn rows(v: &Value) -> Vec<Value> { v.as_array().cloned().unwrap_or_default() }
 /// True while some row is this conversation.
 fn listed(v: &Value, id: &str) -> bool { rows(v).iter().any(|r| r["id"] == j!(id)) }
 
-/// Waits until no turn is in flight for `id`, and hands back the settled
-/// transcript — so a later assertion is about a saved state, not a race with
-/// the save.
-fn settled(box_: &Node, cookie: &str, id: &str) -> Value {
+/// Waits until no turn is in flight for `id` **and the turn's own save has
+/// landed** — `answer` is the text the cell is about to assert is in
+/// `messages` — and hands back that view.
+///
+/// `pending: null` alone is not "the save landed", and reading it that way is
+/// what made this file flake under a loaded suite. The turn leaves the
+/// registry a hair before the finishing save does (`TurnState::finish`: off
+/// the registry *first*, deliberately, so no fetch can ever show the answer
+/// twice), so a fetch that lands in that gap answers the state the
+/// conversation was in *before* the turn: the ask in `messages`,
+/// `pending: null`, the version the ask's save left. That snapshot is stale,
+/// not false — it is the state the box answered between the ask's save and
+/// the turn's registration — and `docs/tavla_sync.md` (Views) promises only
+/// the other direction ("if the finishing save has already landed in
+/// `messages`, that fetch answers `pending: null`"; "the box never shows the
+/// same node twice"), with the turn-end save's own ping the thing that
+/// settles everyone (Pings). The box's own gate polls to the save the same
+/// way (`slepau/tavla/src/sync_contract.rs`, "NATURAL END":
+/// `pending.is_null() && v["seq"] == 3`, and
+/// `the_finish_gap_answers_the_state_before_the_turn` holds it open). So a
+/// cell waits for the settled state it is about to assert.
+fn settled(box_: &Node, cookie: &str, id: &str, answer: &str) -> Value {
 	let name = transcript(id);
 	let mut last = Value::Null;
 	assert!(
 		until(WITHIN, || {
 			last = view(box_.ports.tavla, cookie, &name);
-			last["pending"].is_null()
+			last["pending"].is_null() && text_in(&last["messages"], answer)
 		}),
-		"the turn never settled:\n{last}"
+		"the turn never settled with {answer:?} saved:\n{last}"
 	);
 	last
 }
@@ -628,14 +646,14 @@ fn a_retried_post_cannot_make_two_conversations() {
 		body.get("node").is_none() && body.get("forked").is_none(),
 		"the node and forked receipts are gone:\n{body}"
 	);
-	settled(&box_, &cookie, &id);
+	settled(&box_, &cookie, &id, "Hello there.");
 
 	let (again, body) = chat(&box_, &cookie, &id, "first!");
 	assert_eq!(
 		again, 202,
 		"a retried POST is a send like any other:\n{body}"
 	);
-	settled(&box_, &cookie, &id);
+	settled(&box_, &cookie, &id, "Hello there.");
 
 	let sidebar = view(box_.ports.tavla, &cookie, "conversations");
 	let listed_rows = rows(&sidebar);
@@ -804,7 +822,7 @@ fn the_transcript_view_is_seq_messages_pending_and_pending_is_message_shaped() {
 	pending_keys.sort();
 
 	// At the end the finishing save is in `messages`, and the schema matches.
-	let end = settled(&box_, &cookie, &id);
+	let end = settled(&box_, &cookie, &id, "Hello there");
 	let msgs = end["messages"].as_array().expect("messages").clone();
 	assert_eq!(msgs.len(), 2, "the ask and the answer:\n{end}");
 	assert!(
@@ -836,7 +854,7 @@ fn the_finishing_save_leaves_pending_null_and_no_node_twice() {
 	let (status, body) = chat(&box_, &cookie, &id, "hi");
 	assert_eq!(status, 202, "the send saves:\n{body}");
 
-	let end = settled(&box_, &cookie, &id);
+	let end = settled(&box_, &cookie, &id, "Hello there.");
 	assert_eq!(
 		end["pending"],
 		Value::Null,
@@ -886,7 +904,7 @@ fn thinking_rides_pending_and_lands_in_the_saved_message_and_the_file() {
 		"thinking rides pending while the turn runs:\n{live}"
 	);
 
-	let end = settled(&box_, &cookie, &id);
+	let end = settled(&box_, &cookie, &id, "The cat sat.");
 	let answer = end["messages"]
 		.as_array()
 		.expect("messages")
@@ -969,7 +987,7 @@ fn a_durable_change_bumps_seq_and_pings_both_resources_with_no_value() {
 		);
 	}
 
-	let end = settled(&box_, &cookie, &id);
+	let end = settled(&box_, &cookie, &id, "Hello there.");
 	assert!(
 		end["seq"].as_u64().unwrap_or(0) > seq,
 		"the turn's own end bumps it again:\n{end}"
@@ -1054,7 +1072,7 @@ fn an_upstream_that_never_streams_still_delivers_the_whole_answer() {
 		"pending stays thin while the upstream is quiet:\n{mid}"
 	);
 
-	let end = settled(&box_, &cookie, &id);
+	let end = settled(&box_, &cookie, &id, "The cat sat.");
 	assert!(
 		text_in(&end["messages"], "The cat sat."),
 		"the turn-end save delivers the whole answer:\n{end}"
@@ -1073,7 +1091,7 @@ fn renaming_a_chat_bumps_seq_and_pings_the_same_two_resources() {
 	let cookie = node::super_cookie(&box_);
 	let id = minted();
 	assert_eq!(chat(&box_, &cookie, &id, "hi").0, 202);
-	let before = settled(&box_, &cookie, &id);
+	let before = settled(&box_, &cookie, &id, "Hello there.");
 	let seq = before["seq"].as_u64().unwrap_or(0);
 	let name = transcript(&id);
 
@@ -1118,7 +1136,7 @@ fn renaming_a_chat_bumps_seq_and_pings_the_same_two_resources() {
 		"the rename answers ({status}):\n{body}"
 	);
 
-	let after = settled(&box_, &cookie, &id);
+	let after = settled(&box_, &cookie, &id, "Hello there.");
 	assert!(
 		after["seq"].as_u64().unwrap_or(0) > seq,
 		"a title save bumps seq:\n{after}"
@@ -1162,7 +1180,7 @@ fn dropping_a_message_takes_it_out_of_the_transcript() {
 	let cookie = node::super_cookie(&box_);
 	let id = minted();
 	assert_eq!(chat(&box_, &cookie, &id, "why cats?").0, 202);
-	let end = settled(&box_, &cookie, &id);
+	let end = settled(&box_, &cookie, &id, "The cat sat down.");
 	let seq = end["seq"].as_u64().unwrap_or(0);
 	let node = end["messages"][0]["node"]
 		.as_str()
@@ -1182,7 +1200,7 @@ fn dropping_a_message_takes_it_out_of_the_transcript() {
 		"the drop answers ({status}):\n{res}"
 	);
 
-	let after = settled(&box_, &cookie, &id);
+	let after = settled(&box_, &cookie, &id, "The cat sat down.");
 	assert!(
 		after["seq"].as_u64().unwrap_or(0) > seq,
 		"a drop bumps seq:\n{after}"
@@ -1288,7 +1306,7 @@ fn stop_saves_the_partial_bumps_seq_and_leaves_the_conversation_free() {
 	);
 	assert!(stop == 200 || stop == 204, "Stop answers ({stop}):\n{res}");
 
-	let end = settled(&box_, &cookie, &id);
+	let end = settled(&box_, &cookie, &id, "The cat");
 	assert!(
 		end["seq"].as_u64().unwrap_or(0) > seq,
 		"the partial's save bumps seq:\n{end}"
@@ -1371,7 +1389,7 @@ fn the_fold_is_the_truth_and_the_file_is_its_view() {
 	let cookie = node::super_cookie(&box_);
 	let id = minted();
 	assert_eq!(chat(&box_, &cookie, &id, "why cats?").0, 202);
-	let end = settled(&box_, &cookie, &id);
+	let end = settled(&box_, &cookie, &id, "The cat sat down.");
 	assert!(
 		text_in(&end["messages"], "why cats?")
 			&& text_in(&end["messages"], "The cat sat down."),
@@ -1417,7 +1435,7 @@ fn a_deleted_conversation_disappears_from_the_sidebar_and_the_file() {
 	let cookie = node::super_cookie(&box_);
 	let id = minted();
 	assert_eq!(chat(&box_, &cookie, &id, "why cats?").0, 202);
-	settled(&box_, &cookie, &id);
+	settled(&box_, &cookie, &id, "The cat sat down.");
 
 	let (status, res) = request(
 		box_.ports.tavla,

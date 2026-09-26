@@ -273,6 +273,16 @@ impl TurnState {
 	/// `pending: null` with the answer in `messages` — the same node is
 	/// never shown twice.
 	///
+	/// The other side of that order is a window, and a fetch that does *not*
+	/// come from the save's own ping — a reconnect, a poll — can still land
+	/// in it: it answers the state *before* the turn, the ask in `messages`
+	/// and `pending: null`, at the version the ask's save left. Stale, not
+	/// false (that state is the one between the ask's save and this turn's
+	/// registration, and nothing is shown twice); the save's ping is what
+	/// settles everyone. A reader waits for the save, never for
+	/// `pending: null` — `sync_contract`'s
+	/// `the_finish_gap_answers_the_state_before_the_turn` holds the gap open.
+	///
 	/// A turn that had already been let go (reaped, or stopped past the
 	/// grace) records nothing: it lost the pen with its place on the
 	/// registry, and its last words are dropped rather than written over a

@@ -54,7 +54,7 @@ nothing), not inside the app (system deps would leak; libfuse doesn't exist on m
 
 ## Rooms — the standardization that already exists
 
-No server-side "VFS trait": the genres are real (`docs/ui/interiors.md`) and a universal contract would flatten them. The standard surface is what every client
+No server-side "VFS trait": the genres are real (`docs/ui/plan.md`) and a universal contract would flatten them. The standard surface is what every client
 already eats — socket resources/views + resource pings, and the client core's verbs. Per slepau, dacru holds a **client-side `Room`** (`dacru/src/room/mod.rs`, worn
 by `dacru/src/world.rs` and `dacru/src/kurji.rs`), mapping views to the six answers a filesystem needs:
 
@@ -209,7 +209,7 @@ it meant; conflict copies remain the backstop if content crosses. Chunk never le
 
 *(The media room — its name before kurji's seam-5 rename; `dacru/src/kurji.rs` and `client/src/counter.rs` still cite it that way.)* `kurji/` at the mount root, the
 counter's curated wing as files: real `name`, `size`, and the date a person means (`taken` when dated, `created` otherwise); **flat** — the counter refuses folders
-and so does the dock (`docs/ui/interiors.md`), and `mkdir` is `EPERM`. Two records with one name are the chunk room's clash rule again, per device. The room's own
+and so does the dock (`docs/ui/plan.md`), and `mkdir` is `EPERM`. Two records with one name are the chunk room's clash rule again, per device. The room's own
 flat listing is what "the curated wing" now means, one starter view among others (`docs/kurji.md`); the asker's views render beside it, one directory each (§The
 views tier).
 

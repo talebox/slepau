@@ -255,9 +255,9 @@ it — the one step that could regress a working service:
 tick- and view-gating, the type-level `shared` wall); **M0d** the reference
 registry (`add_owner` generalized to service owners, chunk registering
 embedded media ids, GC counting it); **M1** `dacru ingest` (a real home dir
-twice, kill -9 and resume, a receipt accounting for every skipped byte:
-`slepau/talebox/tests/it/ingest.rs`, `anchor_blind_ingest.rs`); **M2** the
-union, mounted (`hosts/` read path, placeholders, fault-in on open); **M2b**
+twice, kill -9 mid-send and resume, a receipt accounting for every skipped
+byte (`slepau/talebox/tests/it/ingest.rs`, `anchor_blind_ingest.rs`); **M2**
+the union, mounted (`hosts/` read path, placeholders, fault-in on open); **M2b**
 the attic's web door (a read-only browser — tree, facets, on-demand
 thumbnails: the planner's second customer, decided here between lift-as-crate
 and a minimal resizer); **M3** the canonical tree, writable (`tree/` ops

@@ -31,8 +31,10 @@
 //! that reason.
 
 // The harness, shared. `node` boots real processes; `tmp` says where their
-// bytes may go; `audit` is how the audit suites read shipped files.
+// bytes may go; `audit` is how the audit suites read shipped files; `dacru`
+// locates the binary *this run* built.
 mod audit;
+mod dacru;
 mod node;
 mod tmp;
 

@@ -1100,46 +1100,6 @@ fn a_pushed_bundle_is_born_kept_invisible_and_unpublishable() {
 
 // ═══ the receipt seam ══════════════════════════════════════════════════
 
-/// Where the dacru binary lives, for the login/ingest ceremonies: this
-/// test binary's own profile dir, `<target>/<profile>/dacru` — the target
-/// dir cargo was told to build into, a scratch `CARGO_TARGET_DIR`
-/// included. Not `<workspace>/target/debug/dacru`: that reads as "green"
-/// off a stale default-dir binary while the run built somewhere else.
-///
-/// The profile dir is the ancestor above this binary's `build/`: this
-/// cargo nightly has no `deps/` and parks each fingerprint's artifacts
-/// under `<target>/<profile>/build/<pkg>/<hash>/` (AGENTS.md, Gotchas), so
-/// the dir is named, not counted. Built on demand when a bare
-/// `cargo test -p talebox` never produced one, into that same dir by
-/// spelling out the target dir rather than trusting the env to match.
-fn dacru_bin() -> PathBuf {
-	let exe = std::env::current_exe().expect("this test binary knows itself");
-	let profile = exe
-		.ancestors()
-		.find(|a| a.ends_with("build"))
-		.and_then(Path::parent)
-		.unwrap_or_else(|| panic!("no cargo artifact dir (`build`) above {exe:?}"));
-	let bin = profile.join("dacru");
-	if !bin.is_file() {
-		let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-		let ok = Command::new("cargo")
-			.args(["build", "-p", "dacru"])
-			.env(
-				"CARGO_TARGET_DIR",
-				profile.parent().expect("a profile dir has a parent"),
-			)
-			.current_dir(&workspace)
-			.status()
-			.map(|s| s.success())
-			.unwrap_or(false);
-		assert!(
-			ok && bin.is_file(),
-			"no dacru binary at {bin:?} and `cargo build -p dacru` did not produce one"
-		);
-	}
-	bin
-}
-
 /// The key-first invite `--family` reads: the box's root public key (32
 /// raw bytes at `root.pub`) hex-encoded, and its door, so a fresh data dir
 /// with no cached record and no `TALEBOX_DIRECTORY` boots the record from
@@ -1152,7 +1112,7 @@ fn family_invite(node: &Node) -> String {
 /// `dacru login <user> --family <invite> --data <dir>`, password over stdin.
 fn dacru_login(node: &Node, data: &Path, user: &str, pass: &str) {
 	let family = family_invite(node);
-	let mut child = Command::new(dacru_bin())
+	let mut child = Command::new(crate::dacru::dacru_bin())
 		.args([
 			"login",
 			user,
@@ -1182,7 +1142,7 @@ fn dacru_login(node: &Node, data: &Path, user: &str, pass: &str) {
 }
 
 fn dacru_ingest(data: &Path, dir: &Path) -> (bool, String) {
-	let out = Command::new(dacru_bin())
+	let out = Command::new(crate::dacru::dacru_bin())
 		.args([
 			"ingest",
 			dir.to_str().unwrap(),

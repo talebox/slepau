@@ -221,6 +221,7 @@ mod tests {
 	/// **The old spelling counted days and is not read**: a box that still
 	/// sets it keeps everything — this knob's own default, and the safe
 	/// direction to fail in.
+	#[test]
 	fn the_old_days_spelling_is_not_read_as_seconds() {
 		let (value, origin) = knobs::resolve_from(LOG_KEEP, &BTreeMap::new(), |asked| {
 			(asked == "LOG_RETENTION_DAYS").then(|| "90".to_string())

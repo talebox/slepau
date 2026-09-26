@@ -1,7 +1,7 @@
 # The services — one fold each
 
 > **Status: built — waves 1–4 landed 2026-09-11, with tavla's room verbs
-> since (2026-09-16); swept 2026-09-21. This is the record of each
+> since (2026-09-16); swept 2026-09-26 at `c79826f0`. This is the record of each
 > replicated service's shape: its fact vocabulary, its merge rule, what
 > materializes, what a first boot rebuilds, the tests that hold it, and
 > what retires.** The envelope is built (`docs/replication.md`,

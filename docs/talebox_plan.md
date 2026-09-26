@@ -874,7 +874,6 @@ is mark-and-pack, not a subsystem:
 ```
 $ talebox export --out family.tale            # everything, sealed
 $ talebox export --dataset tuvok/chunk ...    # one dataset
-$ talebox export --prefix tuvok ...           # one household
 $ talebox export --as-of 2026-01-01 ...       # point-in-time (retention)
 $ talebox export --decrypt --out ~/exit/      # materialized: plain files
 $ talebox verify family.tale                  # offline, no keys needed

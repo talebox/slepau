@@ -5,7 +5,8 @@
 > `docs/lanli.md` §People; the kurji half is kurji ask #6 there. The
 > revision: **the cluster card never ships** — naming is pull-only, like
 > everything the librarian does now. Off by default, optional forever: a box
-> without the sidecar has no `by-person/` and nothing else changes.
+> without the sidecar has no face clusters and no crop door, and nothing
+> else changes.
 
 Every photo library wants "photos of grandma", and it is the one
 derivation people are right to be careful about. So it gets a document

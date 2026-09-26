@@ -517,6 +517,10 @@ impl DB {
 	/// of their own tree entries names, so a loose upload is honestly
 	/// absent rather than a row of nothing.
 	///
+	/// That absence is **this view's** rule, not [`DB::place_facts_of`]'s:
+	/// the function answers the box's own clock for a record no entry of
+	/// the asker's names, and a row that is only a clock is not a place.
+	///
 	/// **A page is a range of ids, not a count of rows.** It examines the
 	/// `limit` ids that follow `after` and answers whatever of them the
 	/// tree names, which on a corpus where most records were dropped
@@ -544,7 +548,11 @@ impl DB {
 			.iter()
 			.filter_map(|id| {
 				let (paths, mtime) = facts.remove(id)?;
-				Some(PlacesRow {
+				// The place view's own drop: a record no entry of the asker's
+				// names has no place to list. Its clock is still answered
+				// ([`DB::place_facts_of`]) — the row is what goes, not the
+				// reading.
+				(!paths.is_empty()).then_some(PlacesRow {
 					id: *id,
 					paths,
 					mtime,
@@ -1242,6 +1250,95 @@ mod test {
 		// so the door tells her nothing about them
 		let hers = db.facts_places_page("nina", None, 10);
 		assert!(hers.rows.is_empty() && !hers.more && hers.next.is_none());
+	}
+
+	/// **The clock half is not asker-scoped.** A record whose every tree
+	/// entry belongs to somebody else (or sits in an ingest's `.receipts`)
+	/// has no **place** the asker may see — and still has a machine behind
+	/// it. [`DB::place_facts_of`] answers the box's own clock for it
+	/// ([`DB::mtimes_by_record`]'s reading, the one the `mtime` filter
+	/// answers by) rather than nothing; the place *views* drop the row, the
+	/// function never drops the reading.
+	#[test]
+	fn a_records_clock_stands_when_every_place_of_it_is_someone_elses() {
+		let mut db = DB::default();
+		let id = seed(&mut db, 1, "1.bin", "anna");
+		// Nina's journal of anna's bytes, and an ingest receipt under anna's
+		// own name: neither is a place anna may see.
+		file_at(
+			&mut db,
+			id,
+			&["hosts", "pc", "Secrets"],
+			"hers.bin",
+			"nina",
+			9_000_000_000,
+		);
+		file_at(
+			&mut db,
+			id,
+			&["hosts", "pc", ".receipts"],
+			"run.json",
+			"anna",
+			18_000_000_000,
+		);
+
+		let facts = db.place_facts_of("anna", &[id]);
+		let (paths, mtime) = facts
+			.get(&id)
+			.expect("the record's own clock is still an answer");
+		assert!(paths.is_empty(), "no entry of anna's names a place");
+		// One reading, two prices: the page-priced half and the whole-box
+		// walk must say the same thing of every record, placed or not.
+		assert_eq!(*mtime, db.mtimes_by_record().get(&id).copied());
+		assert_eq!(
+			*mtime,
+			Some(18),
+			"the box's own reading — newest entry, receipts included"
+		);
+	}
+
+	/// **The place view's own rule, not the function's.** A record whose
+	/// every tree entry belongs to somebody else (or sits in an ingest's
+	/// `.receipts`) has no place the asker may see, so `facts/places` lists
+	/// no row for it — even though [`DB::place_facts_of`] answers the box's
+	/// own clock for it all the same (the cell above). The drop is the
+	/// view's, and what it drops is the row.
+	#[test]
+	fn a_places_page_lists_no_row_for_a_record_no_entry_of_the_askers_names() {
+		let mut db = DB::default();
+		let named = seed(&mut db, 1, "1.bin", "anna");
+		let theirs = seed(&mut db, 2, "2.bin", "anna");
+		file_at(
+			&mut db,
+			named,
+			&["hosts", "laptop", "Downloads"],
+			"1.bin",
+			"anna",
+			1_000_000_000,
+		);
+		file_at(
+			&mut db,
+			theirs,
+			&["hosts", "pc", "Secrets"],
+			"hers.bin",
+			"nina",
+			9_000_000_000,
+		);
+		file_at(
+			&mut db,
+			theirs,
+			&["hosts", "pc", ".receipts"],
+			"run.json",
+			"anna",
+			18_000_000_000,
+		);
+
+		let page = db.facts_places_page("anna", None, 10);
+		assert_eq!(
+			page.rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+			vec![named],
+			"the page lists the place, never a row that is only a clock"
+		);
 	}
 
 	/// The cliff, guarded. This is the shape that hung a real box: 263k

@@ -3790,6 +3790,80 @@ mod tests {
 		);
 	}
 
+	/// **A record the box can't describe is not a member yet** (2026-09-26).
+	/// An ingest sends its content first and its paths last, so in between
+	/// a record is bytes with no name and no place — a record still
+	/// crossing. It counts in `facts/mine`'s `arriving` and nowhere else:
+	/// no question holds it, so no count, page or edge includes it, and it
+	/// joins — count plus one, nothing else moving — the moment a tree leg
+	/// names it. A drop carries its filename at the door and is never
+	/// this; a nameless record that never arrived is not waiting on a leg
+	/// either.
+	#[test]
+	fn a_nameless_ingest_is_crossing_and_joins_the_moment_it_is_named() {
+		let mut db = test_db();
+		let named = |id: u64, name: &str, arrival: Option<Arrival>| {
+			let mut m = media(id, arrival, None);
+			m.name = name.into();
+			m
+		};
+		let drop = db
+			.add(
+				named(1, "photo.jpg", Some(Arrival::dropped("d1"))),
+				"john".into(),
+			)
+			.rlock()
+			.id;
+		let landed = db
+			.add(
+				named(2, "run.mp4", Some(Arrival::ingested("r1"))),
+				"john".into(),
+			)
+			.rlock()
+			.id;
+		let crossing = db
+			.add(media(3, Some(Arrival::ingested("r1")), None), "john".into())
+			.rlock()
+			.id;
+		let nameless_drop = db
+			.add(media(4, Some(Arrival::dropped("d2")), None), "john".into())
+			.rlock()
+			.id;
+		let old = db.add(media(5, None, None), "john".into()).rlock().id;
+
+		let view = flat(Membership::default());
+		let held = |db: &DB| db.resolve_view("john", &view, &no_ask()).unwrap();
+		assert_eq!(
+			held(&db),
+			[drop, landed, nameless_drop, old].into(),
+			"the crossing record is not a member: bytes are not a description"
+		);
+		assert_eq!(
+			db.resolve_membership("john", &Membership::default(), &no_ask())
+				.unwrap()
+				.len(),
+			4,
+			"…and the count never includes one"
+		);
+
+		// The tree leg lands and names it: the same view, count plus one,
+		// no other change.
+		db.patch_with(
+			crossing,
+			Some("landed.txt".into()),
+			None,
+			None,
+			false,
+			"john",
+		)
+		.unwrap();
+		assert_eq!(
+			held(&db),
+			[drop, landed, crossing, nameless_drop, old].into(),
+			"the moment its leg names it, it joins"
+		);
+	}
+
 	/// `all_of: [Arrival(Drop)]` is the arrival half of "added by hand"
 	/// — the tier's old meaning job, done as a filter over a provenance
 	/// fact (the other half is `Counted(true)`, the hand's own verb).

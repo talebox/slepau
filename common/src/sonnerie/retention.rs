@@ -5,7 +5,8 @@
 //! on its own — so this owns it, once, for both tenants of the box's log:
 //!
 //! - **vreji**, the activity records, keeps everything by default; a
-//!   window (`LOG_RETENTION_DAYS`) drops rows older than it.
+//!   configured window (the `storage.log_keep` knob, in seconds) drops rows
+//!   older than it.
 //! - **samn**, the radio readings, keeps a year raw and folds older rows
 //!   into 5-minute means — one reading per limb per bucket, stamped at
 //!   the bucket's start. Raw cadence matters for a week of debugging, not
@@ -34,7 +35,6 @@ use std::{
 };
 
 use base64::prelude::*;
-use log::warn;
 use samn_common::node::{Actuator, Limb, LimbType, NodeInfo, Sensor};
 use serde::de::DeserializeOwned;
 use sonnerie::{CreateTx, DatabaseReader, Record, record};
@@ -59,28 +59,9 @@ pub enum Policy {
 }
 
 impl Policy {
-	/// vreji's knob, as the environment spells it: unset, empty or `0`
-	/// keeps everything; `N` keeps the last N days. Garbage keeps
-	/// everything too — and says so, once, at boot.
-	pub fn window_days(text: Option<String>) -> Policy {
-		let text = text.unwrap_or_default();
-		let text = text.trim();
-		if text.is_empty() {
-			return Policy::Keep;
-		}
-		match text.parse::<u64>() {
-			Ok(0) => Policy::Keep,
-			Ok(days) => Policy::Window {
-				keep: Duration::from_secs(days * SECS_IN_DAY),
-			},
-			Err(_) => {
-				warn!(
-					"LOG_RETENTION_DAYS is '{text}', not a number of days — keeping everything."
-				);
-				Policy::Keep
-			},
-		}
-	}
+	// vreji's knob is seconds — unset or `0` keeps everything. The old
+	// `LOG_RETENTION_DAYS` counted days and is not read (the compatibility
+	// rule, `docs/timeline.md`).
 }
 
 /// Whose rows: the log is one database for the whole box, so a dataset

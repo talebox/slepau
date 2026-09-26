@@ -22,7 +22,7 @@ use common::{
 	client_ip::ClientIp,
 	sonnerie::db,
 	utils::{LockRecover, LockedAtomic, get_secs},
-	vreji::{RecordValues, alias_key, alias_names, log_actor},
+	vreji::{RecordValues, log_actor},
 };
 use lazy_static::lazy_static;
 use log::error;
@@ -186,19 +186,15 @@ impl Window {
 
 /// The records a `key` filter scans.
 ///
-/// A wildcard goes to the DB's own matcher — and needs no alias help, since
-/// every rename so far kept its prefix (`auth_%` matches both halves of
-/// one). An exact key unions every name it has ever had
-/// ([`alias_names`]), so a rename doesn't orphan history.
+/// A wildcard goes to the DB's own matcher; an exact key is exactly that
+/// key — a renamed spelling is a different key on disk and is not folded in
+/// (the compatibility rule, `docs/timeline.md`).
 fn scan(key: &str) -> Vec<Record> {
 	let db = db();
 	if key.contains('%') {
 		db.get_filter(&Wildcard::new(key)).into_iter().collect()
 	} else {
-		alias_names(key)
-			.into_iter()
-			.flat_map(|name| db.get(name))
-			.collect()
+		db.get(key).into_iter().collect()
 	}
 }
 
@@ -476,7 +472,7 @@ enum Agg {
 enum SeriesGroup {
 	#[default]
 	None,
-	/// Per record key, canonicalized through [`alias_key`]. What makes the
+	/// Per record key, exactly as written. What makes the
 	/// Safe band's count-marks (seal, scrub, gc, release, boot) one
 	/// question instead of six.
 	Key,
@@ -578,7 +574,7 @@ fn series_compute(q: &SeriesParams) -> Value {
 			}
 			let name = match q.group {
 				SeriesGroup::None => "all".into(),
-				SeriesGroup::Key => alias_key(r.key()).to_owned(),
+				SeriesGroup::Key => r.key().to_owned(),
 				SeriesGroup::Col0 => match values[0] {
 					v if v <= u16::MAX.into() => fed::node_name(v),
 					v => v.to_string(),
@@ -1023,23 +1019,22 @@ mod tests {
 		assert_eq!(groups["other"]["count"], json!(1));
 	}
 
-	/// A rename lands append-time only: the old rows keep their old key on
-	/// disk, and an exact-key query must still find them — grouped under the
-	/// new name, never split across the boundary.
+	/// **A renamed key is not folded in** (the compatibility rule): the old
+	/// rows keep their old key on disk, and an exact-key query finds only
+	/// its own key — the retired spelling is a key nobody asks for.
 	#[tokio::test]
-	async fn query_unions_a_rename() {
+	async fn a_renamed_key_is_not_folded_in() {
 		let since = log_db_since();
 		log_db();
-		// The legacy row, the way only history can write it: the pre-rename
-		// key *and* the v1 schema (u32 ip). The reader unions both.
+		// The old spelling's row, written the way that build wrote it: the
+		// pre-rename key, in the shape of its day.
 		let mut tx = CreateTx::new(log_db()).unwrap();
 		tx.add_record(
 			"auth_get_user",
 			chrono::DateTime::from_timestamp(now() as i64, 0)
 				.unwrap()
 				.naive_utc(),
-			record(u32::from(std::net::Ipv4Addr::new(198, 51, 100, 7)))
-				.add("oldbob".to_owned()),
+			record("198.51.100.7").add("oldbob".to_owned()),
 		)
 		.unwrap();
 		tx.commit().unwrap();
@@ -1050,7 +1045,7 @@ mod tests {
 		);
 
 		let Json(v) = query(
-			RawQuery(Some("query_unions_a_rename".into())),
+			RawQuery(Some("a_renamed_key_is_not_folded_in".into())),
 			Query(QueryParams {
 				from: since,
 				key: "auth_user_get".into(),
@@ -1063,7 +1058,11 @@ mod tests {
 		.await;
 		let groups = v["groups"].as_object().unwrap();
 		assert_eq!(groups.len(), 1, "one group, under the new name: {groups:?}");
-		assert_eq!(groups["auth_user_get"]["count"], json!(2));
+		assert_eq!(
+			groups["auth_user_get"]["count"],
+			json!(1),
+			"the old spelling's row is not counted here"
+		);
 	}
 
 	/// Buckets count presence (`count`), aggregate a column (`max`), and an

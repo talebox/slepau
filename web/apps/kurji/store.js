@@ -1,7 +1,7 @@
 import { SocketDB } from "../../common/stores/socket"
 import { make_socket } from "../../common/stores/bridge"
 import { fetchE } from "@utils/network"
-import { writable, get } from "svelte/store"
+import { writable, get, derived } from "svelte/store"
 import notifications from "../../common/stores/notifications"
 import { batch_upload } from "../../common/utils/utils"
 import { fetchJson } from "../../common/utils/network"
@@ -20,7 +20,7 @@ import { lanli, paced } from "./lanli.js"
 // object chunk's island uses, not a second connection to the same stream
 // (`web/apps/chunk/store.js`).
 import { db as chunk_db } from "../chunk/store"
-import { empty_membership, refusal_line } from "./views"
+import { empty_membership, home_of, refusal_line } from "./views"
 import {
 	PULL_DEADLINE_MS,
 	PULL_TIMEOUT_LINE,
@@ -351,6 +351,21 @@ class MediaDB extends SocketDB {
 
 export const db = new MediaDB()
 
+/**
+ * The asker's views, as the socket's own list door answers them (`views`,
+ * kurji seam 2): the tabs' list, and the one place the web names the home
+ * view — `views.js`'s `home_of`, the row marked `root`.
+ *
+ * Lazy, like every `subscribeTo`: the ask goes out when the first surface
+ * subscribes. A listing arrives with no `root` row only on a box this
+ * build doesn't know (`Tabs.svelte` re-asks).
+ */
+export const views$ = db.subscribeTo("views", { request_on: "subscription" })
+
+/** The home view's id — the room's floor, `library` at birth. Every
+ * listing door with no view of its own asks this one. */
+export const home_id$ = derived(views$, (list) => home_of(list)?.id)
+
 function mediaDelete(id) {
 	return fetchE(`/kurji/kurji/${id}`, { method: "DELETE" }).then((v) => v.json())
 }
@@ -493,7 +508,7 @@ export const actions = {
 }
 
 /** One screenful for both legs — the overlay's group shows twenty
- * (`@utils/search`'s `PER_GROUP`), and the paged view caps a page at 100. */
+ * (`@utils/search`'s `PER_GROUP`), and a view's page caps a page at 100. */
 const SEARCH_LIMIT = 20
 
 /** `GET /lanli/search?q=&limit=` — the librarian's own words for a record
@@ -510,17 +525,34 @@ const lanli_search = paced(lanli, (query) =>
 	)
 )
 
-/** One page of the socket's paged view: `{search, ids, limit}` out, the
+/** The view a page ask rides: **the one the room has loaded**, or — with
+ * nothing loaded (the `+` scratch, another island wearing this store) —
+ * the home view, the room's floor. A loaded view needs no ask; the floor
+ * is named by the `views` list, asked once for the ask that has no id. */
+const asked_view = async () => {
+	const loaded = get(view_id$)
+	if (loaded) return loaded
+	const [list] = await db.send_promise({ resource: "views" })
+	return home_of(Array.isArray(list) ? list : [])?.id
+}
+
+/** One page of a view's own listing: `{search, ids, limit}` out, the
  * page's media rows back. `ids` is the librarian's answer joining the
- * name hits — the server unions a *named, owned* id into the sieve
- * (`slepau/kurji/src/socket.rs`, `cut_of`), attic included; an empty list
- * is the old filename-only ask. Same resource tail as ever (below). */
+ * name hits — the server unions a *named, owned* id into the view's sieve
+ * (`slepau/kurji/src/socket.rs`, `cut_of`), attic included and even when
+ * the view's membership leaves it out. There is no second resource: the
+ * ask rides the view's own page (`views/{id}/paged`), the same door the
+ * picker reads. */
 const paged_search = (query, ids) =>
-	db
-		.send_promise({
-			resource: "views/all/paged/search",
-			value: JSON.stringify({ search: query, ids, limit: SEARCH_LIMIT }),
-		})
+	asked_view()
+		.then((view) =>
+			view
+				? db.send_promise({
+						resource: `views/${view}/paged`,
+						value: JSON.stringify({ search: query, ids, limit: SEARCH_LIMIT }),
+					})
+				: [[], null]
+		)
 		.then(([answer]) => (Array.isArray(answer?.data) ? answer.data : []))
 
 /**
@@ -530,13 +562,13 @@ const paged_search = (query, ids) =>
  *
  * **Two legs, and the page is the second one.** `GET /lanli/search` names
  * the records the question reached — a caption, a tag, a word someone told
- * the box, not just a filename — and the ids that land ride into the
- * socket's paged view as `CursorQuery.ids`, which unions a *named, owned*
- * record into its sieve: an attic record answers a query that matched it,
- * though a plain search never lists the attic (`slepau/kurji/src/socket.rs`,
- * `cut_of`). The page is what answers — it holds the record and its name,
- * while lanli only names it — and `search_rows.js` joins the two and
- * chooses each row's title from the field that accounted for the query.
+ * the box, not just a filename — and the ids that land ride into the view's
+ * own page as `CursorQuery.ids`, which unions a *named, owned* record into
+ * its sieve even when the view's membership leaves it out
+ * (`slepau/kurji/src/socket.rs`, `cut_of`). The page is what answers — it
+ * holds the record and its name, while lanli only names it — and
+ * `search_rows.js` joins the two and chooses each row's title from the
+ * field that accounted for the query.
  *
  * **The librarian is optional; the names are not.** A door not carried, a
  * refusal, a 400 on a query it cannot cut: the lanli leg is `[]` and the
@@ -544,14 +576,13 @@ const paged_search = (query, ids) =>
  * a librarian. A partial answer beats none — the overlay would otherwise
  * blank the filename hits behind a service that is allowed to be missing.
  *
- * Media has no HTTP door for names — the search lives in the socket's paged
- * view, the one the grid watches with the facets on screen. So this asks the
- * same view once, by id, and *not* under the grid's resource: a reply lands
- * on whichever subscription shares its resource string (`@stores/socket`),
- * and `views/all/paged` is the grid's — the overlay's twenty hits would
- * replace the room behind it. The server ignores segments past `paged`
- * (`slepau/kurji/src/socket.rs`, `dispatch`), so the tail is a name the
- * grid never subscribes to.
+ * Media has no HTTP door for names — the search lives in the view's own
+ * paged door (`views/{id}/paged`), the one every listing reads. So this
+ * asks once, by id: the view the room has loaded, else the home view — a
+ * view's own answer either way, no second listing and no tail the server
+ * happens to ignore. The ask is a one-off request, and the view's page is
+ * only ever subscribed by the picker (`AllSelectable.svelte`), which
+ * ignores a page that carries a search (it is not its ask).
  *
  * A one-off ask dials the socket if nothing on the page holds it — from
  * chunk, say. Nothing watches it afterwards, so it is let go the way a view's

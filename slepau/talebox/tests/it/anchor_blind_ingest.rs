@@ -621,10 +621,13 @@ fn receipts_converge_into_the_attic_as_tree_entries() {
 /// PROMISE (anchor §tiers + M0c/M2b gates, `docs/kurji.md`'s seam 1):
 /// ingested files land off the counter (`arrival {how: ingest}`, no hand
 /// involved) — "invisible to the counter's views", and "the gallery still
-/// never shows them." The gallery's paged view must be empty even though
-/// the blobs are present.
+/// never shows them." The counter's own question is the `added by hand`
+/// starter (`Arrival(Drop) | Counted(true)`, [`DB::starter_set`]), and it
+/// must answer empty even though the blobs are present. The room's floor
+/// (the home view, `root`) is everything, so the same records are in its
+/// answer: off the counter is not out of the box.
 #[test]
-fn ingested_files_stay_out_of_the_gallery_counter() {
+fn ingested_files_stay_off_the_counter() {
 	let box_ = node::founded("anchor_tier", "tier", &[]);
 	let cookie = node::login_super(&box_);
 	let data = dacru_login(&box_);
@@ -643,15 +646,55 @@ fn ingested_files_stay_out_of_the_gallery_counter() {
 	);
 	assert_eq!(parse_body(&r)["missing"], jval!([]), "blobs landed");
 
-	// …and the gallery counter shows none of them.
-	let view = ws_view(box_.ports.kurji, &cookie, "views/all/paged");
-	let data_rows = view["data"].as_array().cloned().unwrap_or_default();
-	assert!(
-		data_rows.is_empty(),
-		"ingested files are off the counter and must be invisible to the \
-		 gallery, but the paged view returned {} row(s): {view}",
-		data_rows.len()
+	// …the views list names the floor and the counter's own question…
+	let list = ws_view(box_.ports.kurji, &cookie, "views");
+	let views = list.as_array().cloned().unwrap_or_default();
+	let id_of = |wanted: &str| -> String {
+		views
+			.iter()
+			.find(|v| v["name"] == jval!(wanted))
+			.unwrap_or_else(|| panic!("no view named {wanted}: {list}"))["id"]
+			.as_str()
+			.unwrap()
+			.to_string()
+	};
+	let home = views
+		.iter()
+		.find(|v| v["root"] == jval!(true))
+		.unwrap_or_else(|| panic!("the views list names no home view: {list}"))["id"]
+		.as_str()
+		.unwrap()
+		.to_string();
+
+	// …and the counter's own question shows none of them.
+	let counter = ws_view(
+		box_.ports.kurji,
+		&cookie,
+		&format!("views/{}/paged", id_of("added by hand")),
 	);
+	let rows = counter["data"].as_array().cloned().unwrap_or_default();
+	assert!(
+		rows.is_empty(),
+		"ingested files are off the counter and must not answer the counter's \
+		 own question, but its page returned {} row(s): {counter}",
+		rows.len()
+	);
+
+	// The room's floor holds them — off the counter, not out of the box.
+	let floor = ws_view(box_.ports.kurji, &cookie, &format!("views/{home}/paged"));
+	let rows = floor["data"].as_array().cloned().unwrap_or_default();
+	let hashes: Vec<&str> = rows
+		.iter()
+		.filter_map(|r| r["meta"]["b3"].as_str())
+		.collect();
+	for bytes in [b"photo one bytes".as_slice(), b"photo two bytes"] {
+		let hex = b3(bytes);
+		assert!(
+			hashes.contains(&hex.as_str()),
+			"the home view answers every describable record, the attic \
+			 included — {hex} is missing from its page: {floor}"
+		);
+	}
 }
 
 /// PROMISE (anchor §mount): "`hosts/` — read-only". Machine-written; a human

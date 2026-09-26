@@ -39,23 +39,28 @@ test("remove_many wears the batch's own length, and keeps its goodbye", () => {
 	assert.match(STORE, /Removed \$\{results\.length\} items successfully!/)
 })
 
-test("the overlay's search asks the librarian first, then the page with its ids", () => {
+test("the overlay's search asks the librarian first, then the view's own page with its ids", () => {
 	// lanli's own door, through the island's one bucket (`lanli.js`), so a
 	// walk's `/lanli/about` and this ask draw on the same per-IP budget.
 	assert.match(STORE, /paced\(lanli, \(query\) =>/)
 	assert.match(STORE, /\/lanli\/search/)
 	assert.match(STORE, /q: query, limit: SEARCH_LIMIT/)
-	// …and the page's ask carries those ids, under the resource tail the
-	// grid never subscribes to and the same one-screenful limit.
-	assert.match(STORE, /resource: "views\/all\/paged\/search"/)
+	// …and the page's ask carries those ids to a view's own door — the room's
+	// loaded view, else the home view (`home_of`) — with the same one-screenful
+	// limit. There is no second listing to ask.
+	assert.match(STORE, /resource: `views\/\$\{view\}\/paged`/)
 	assert.match(STORE, /JSON\.stringify\(\{ search: query, ids, limit: SEARCH_LIMIT \}\)/)
 	assert.match(STORE, /const SEARCH_LIMIT = 20/)
+	assert.match(STORE, /const loaded = get\(view_id\$\)/)
+	assert.match(STORE, /home_of\(Array\.isArray\(list\) \? list : \[\]\)\?\.id/)
 })
 
 test("the store's search is the pure two-leg ask, never a second implementation", () => {
 	assert.match(STORE, /import \{ rows_for \} from "\.\/search_rows"/)
 	assert.match(STORE, /rows_for\(text, \{ lanli: lanli_search, media: paged_search \}\)/)
-	// One resource, one ask: the grid's page is never asked under its own
-	// resource, and nothing here subscribes to the tail it is asked under.
-	assert.doesNotMatch(STORE, /resource: "views\/all\/paged",/)
+	// One listing road: the killed counter-only resource is gone from the
+	// store, and nothing here subscribes to a view's page — the ask is a
+	// one-off request, so no subscription can hold it (`listing_door.test.js`).
+	assert.doesNotMatch(STORE, /views\/all/)
+	assert.doesNotMatch(STORE, /subscribeTo\(`views\//)
 })

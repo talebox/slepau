@@ -47,7 +47,7 @@ use std::{
 
 use client::{
 	conn::Config,
-	counter::{self as counter_wire, Record},
+	counter::{self as counter_wire},
 	facets::{self as facet_wire, Facet, View},
 	hosts::{self as tree_wire, Row},
 };
@@ -119,8 +119,6 @@ pub enum Fetch {
 	Lookup { parent_id: String, name: String },
 	/// A whole directory, every page.
 	Listing { dir_id: String },
-	/// What's on the counter — the media room's flat listing.
-	Records,
 	/// The asker's own views, whole (`docs/kurji.md` seam 4) — small, one
 	/// ask, no paging.
 	Views,
@@ -141,7 +139,6 @@ pub enum Landed {
 	RootId(Option<Row>),
 	Lookup(Option<Row>),
 	Listing(Option<Vec<Row>>),
-	Records(Vec<Record>),
 	Views(Vec<counter_wire::ViewMeta>),
 	ViewRecords(counter_wire::Listing),
 	Facets(Vec<Facet>),
@@ -683,7 +680,7 @@ impl Runner {
 			self.media.clone(),
 			self.token_rx.clone(),
 		));
-		// The dock's own drainer: births go to the gallery's upload door,
+		// The dock's own drainer: births go to the counter's upload door,
 		// tree ops to the tree's — one runtime, two queues, neither
 		// waiting on the other
 		let (dock_tx, dock_rx) = unbounded_channel::<dock::Wake>();
@@ -802,18 +799,12 @@ async fn perform(
 			1,
 		),
 		Fetch::Listing { dir_id } => listing(media, token, dir_id).await,
-		Fetch::Records => (
-			counter_wire::records(media, token)
-				.await
-				.map(Landed::Records),
-			1,
-		),
 		Fetch::Views => (
 			counter_wire::views(media, token).await.map(Landed::Views),
 			1,
 		),
 		Fetch::ViewRecords(id) => (
-			counter_wire::records_of(media, token, Some(id))
+			counter_wire::records_of(media, token, id)
 				.await
 				.map(Landed::ViewRecords),
 			1,
@@ -1067,7 +1058,7 @@ mod tests {
 		let mut waiting = Waiting::default();
 		let on_its_way = [
 			Fetch::RootId("tree"),
-			Fetch::Records,
+			Fetch::Views,
 			Fetch::Listing {
 				dir_id: "d1".into(),
 			},
@@ -1092,7 +1083,7 @@ mod tests {
 		left.sort();
 		assert_eq!(left.len(), 4, "only d1's listing and lookup went: {left:?}");
 		assert!(left.iter().any(|f| f.contains("RootId")), "{left:?}");
-		assert!(left.iter().any(|f| f.contains("Records")), "{left:?}");
+		assert!(left.iter().any(|f| f.contains("Views")), "{left:?}");
 		assert!(left.iter().any(|f| f.contains("d2")), "{left:?}");
 		assert!(left.iter().any(|f| f.contains("Blob")), "{left:?}");
 	}

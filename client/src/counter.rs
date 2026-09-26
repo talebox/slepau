@@ -1,38 +1,40 @@
 //! The counter's client (docs/dacru.md §The media room) — how a mount
-//! lists the gallery's records and hands it new ones.
+//! asks for the box's records and hands it new ones.
 //!
-//! media keeps no HTTP door for "what have I got": the listing is the
-//! socket view the gallery itself renders, `views/all/paged`
-//! (`slepau/kurji/src/socket.rs`), curated wing only, newest first, one
-//! page at a time. So this client is request/reply over that socket, the
-//! way [`crate::facets`] speaks to lanli — except that a room is many
-//! pages, so the pages ride **one** connection: connect, ask until the
-//! counter stops adding rows, hang up.
+//! media keeps no HTTP door for "what have I got": the listing is a
+//! *view's* own page, `views/{id}/paged` (`slepau/kurji/src/socket.rs`),
+//! newest first, one page at a time. So this client is request/reply over
+//! that socket, the way [`crate::facets`] speaks to lanli — except that a
+//! room is many pages, so the pages ride **one** connection: connect, ask
+//! until the counter stops adding rows, hang up.
 //!
-//! - [`records`] — every record the person can see, flat.
+//! - [`views`] — the asker's own views, whole: the small list that names
+//!   them and marks the **home view** ([`ViewMeta::root`]) — the one
+//!   whose page means everything the person owns that the box can
+//!   describe, the attic included.
+//! - [`records_of`] — one view's own page, walked to its end. The home
+//!   view's page is the whole library; every other view's is that view's
+//!   question answered.
 //! - [`record`] — one by id (`media/<id>`), for a verb that was handed a
 //!   path and needs the hash behind it.
-//! - [`post`] — a birth: the same `POST /kurji/kurji` the gallery's
+//! - [`post`] — a birth: the same `POST /kurji/kurji` the counter's own
 //!   uploads use, with the file's name on it, answering the record the
 //!   node made.
 //!
 //! The bytes behind a record come from the blob door by `b3`
 //! ([`crate::hosts::blob`]), like everything else the mount faults in.
 //!
-//! **Views** (`docs/kurji.md` seam 4, second half — the ratified contract
-//! at the phase 7 brief's `CONTRACT-views.md`) ride the same protocol:
-//! [`views`] asks the bare `views` resource — the asker's own views,
-//! whole, small enough for one frame — and [`records_of`] pages a named
-//! view's own members off `views/{id}/paged`, **the same cursor shape**
-//! [`records`] already walks against `views/all/paged`. One optional
-//! parameter, not a second protocol.
+//! There is one protocol and one cursor shape (`docs/kurji.md` seam 4,
+//! second half — the ratified contract at the phase 7 brief's
+//! `CONTRACT-views.md`): every page rides a view, and the one the box
+//! marks `root` is the home view.
 
 use serde::Deserialize;
 
 /// Where kurji's stream is on a monolithic node, like [`crate::hosts`]'s
 /// doors.
 pub const STREAM: &str = "/kurji/stream";
-/// The gallery's own upload door — a birth is not a special one.
+/// The counter's own upload door — a birth is not a special one.
 pub const POST: &str = "/kurji/kurji";
 
 /// Rows per page. media caps a page at 100 (`MAX_PAGE_LIMIT`), so asking
@@ -79,7 +81,7 @@ pub struct Taken {
 }
 
 /// One record, as the counter's view answers it. Everything else on the
-/// wire (tiers, versions, probes, arrival) is the gallery's business —
+/// wire (tiers, versions, probes, arrival) is the box's business —
 /// a room needs a name, a size, a hash and a date.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 pub struct Record {
@@ -238,9 +240,9 @@ fn kind_from_name(name: &str) -> Option<&'static str> {
 /// `reason` are the honesty half, and they ride either page: a meaning
 /// filter lanli couldn't resolve (`views/{id}/paged`,
 /// `slepau/kurji/src/socket.rs::get_view_paged`), or a cursor that left
-/// the order between two pages — the root listing carries them for that
-/// one too, because the `[] complete: true` it used to answer reads as a
-/// listing that ended. A page that needs neither omits both, and the
+/// the order between two pages — the door carries them for that one
+/// too, because a bare `[] complete: true` reads as a listing that
+/// ended. A page that needs neither omits both, and the
 /// defaults are the honest shape for a listing nothing had to qualify.
 ///
 /// The rows stay **unread** here on purpose: a page parsed whole is only
@@ -362,7 +364,7 @@ pub struct ViewMeta {
 /// What a view's own listing carries besides its rows: whether it's the
 /// honest whole, or a meaning filter (label/person/event/text) lanli
 /// couldn't resolve — `docs/kurji.md`'s rule that a view never renders a
-/// plausible subset silently. The root listing is always complete —
+/// plausible subset silently. The home view's page is the honest whole —
 /// unless the counter sent a row nobody could read, which shortens any
 /// listing and says so through these same two fields ([`read_page`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -372,15 +374,10 @@ pub struct Listing {
 	pub reason: Option<String>,
 }
 
-/// Which resource one page rides — the root listing's own, or a named
-/// view's. Pure, so the choice is pinned without a server.
+/// Which resource one page rides — the view's own
+/// (`views/{id}/paged`). Pure, so the shape is pinned without a server.
 #[cfg(any(feature = "conn", test))]
-fn page_resource(view: Option<&str>) -> String {
-	match view {
-		Some(id) => format!("views/{id}/paged"),
-		None => "views/all/paged".into(),
-	}
-}
+fn page_resource(view: &str) -> String { format!("views/{view}/paged") }
 
 /// What the upload door said, once it said anything. The distinction a
 /// drain lives by, the same one [`crate::canon::Reply`] draws: the outer
@@ -691,42 +688,31 @@ mod wire {
 		async fn close(mut self) { self.ws.close(None).await.ok(); }
 	}
 
-	/// Every record the person can see, flat and newest first — the
-	/// gallery's own view, walked to its end on one connection.
-	///
-	/// kurji's cursor is inclusive (a page begins *at* the row it was
-	/// given), so the first row of every page after the first is the last
-	/// row of the one before, and it's dropped here. A page that adds
-	/// nothing new ends the walk: a door that pages forever must not
-	/// become a mount that lists forever.
-	pub async fn records(cfg: &Config, token: Option<&str>) -> Result<Vec<Record>, String> {
-		records_of(cfg, token, None).await.map(|l| l.records)
-	}
-
-	/// The root listing (`view: None`), or one view's own members
-	/// (`view: Some(id)`) — same page walk, same cursor shape, only the
-	/// resource string differs (`docs/kurji.md` seam 4: "client::counter
-	/// grows one optional view parameter rather than a second protocol").
-	/// A view whose meaning half lanli couldn't resolve answers one empty
-	/// page with `complete: false` and `reason` set — never a walk that
-	/// quietly stops early. A row the counter sends that this build can't
-	/// read is left off the page the same way ([`read_page`]) and comes
-	/// back through those same two fields, never as a plausible whole.
+	/// One view's own members, paged to the end: the home view's page is
+	/// everything the person owns that the box can describe (the attic
+	/// included), every other view's is that view's question answered.
+	/// Same page walk, same cursor shape for all of them (`docs/kurji.md`
+	/// seam 4: a view's own page is the one listing door). A view whose
+	/// meaning half lanli couldn't resolve answers one empty page with
+	/// `complete: false` and `reason` set — never a walk that quietly
+	/// stops early. A row the counter sends that this build can't read is
+	/// left off the page the same way ([`read_page`]) and comes back
+	/// through those same two fields, never as a plausible whole.
 	///
 	/// **A short page mid-walk is not an end.** The cursor the last page
 	/// ended on can leave the order between two pages — deleted, atticked,
 	/// re-resolved away — and the counter answers that page `complete:
 	/// false` and empty: it has nothing to resume from, and neither does
 	/// this walk. Read as an end it is a truncated listing wearing a whole
-	/// one's shape (the root listing's `complete` is read here too, not
-	/// only a view's), so the question starts over from the top
-	/// ([`RESTARTS`]) — what a person re-opening the folder would do. A
-	/// counter that loses its cursor that many times is a fetch that
-	/// failed, which the room shows, rather than a short answer that lies.
+	/// one's shape (the page's `complete` is read here too, not only a
+	/// view's), so the question starts over from the top ([`RESTARTS`]) —
+	/// what a person re-opening the folder would do. A counter that loses
+	/// its cursor that many times is a fetch that failed, which the room
+	/// shows, rather than a short answer that lies.
 	pub async fn records_of(
 		cfg: &Config,
 		token: Option<&str>,
-		view: Option<&str>,
+		view: &str,
 	) -> Result<Listing, String> {
 		records_within(cfg, token, view, PATIENCE).await
 	}
@@ -737,7 +723,7 @@ mod wire {
 	pub(super) async fn records_within(
 		cfg: &Config,
 		token: Option<&str>,
-		view: Option<&str>,
+		view: &str,
 		patience: Duration,
 	) -> Result<Listing, String> {
 		let resource = page_resource(view);
@@ -864,7 +850,7 @@ mod wire {
 		}
 	}
 
-	/// A birth: the gallery's own upload door, with the file's name on it.
+	/// A birth: the counter's own upload door, with the file's name on it.
 	pub async fn post(
 		cfg: &Config,
 		token: Option<&str>,
@@ -891,7 +877,7 @@ mod wire {
 }
 
 #[cfg(feature = "conn")]
-pub use wire::{post, record, records, records_of, views};
+pub use wire::{post, record, records_of, views};
 
 #[cfg(test)]
 mod tests {
@@ -925,12 +911,8 @@ mod tests {
 	}
 
 	#[test]
-	fn a_view_page_rides_the_named_resource_the_root_its_own() {
-		assert_eq!(page_resource(None), "views/all/paged");
-		assert_eq!(
-			page_resource(Some("babab_dabab")),
-			"views/babab_dabab/paged"
-		);
+	fn a_page_rides_the_views_own_resource() {
+		assert_eq!(page_resource("babab_dabab"), "views/babab_dabab/paged");
 	}
 
 	#[test]
@@ -1254,7 +1236,7 @@ mod tests {
 	}
 
 	#[test]
-	fn a_page_asks_the_gallerys_own_query() {
+	fn a_page_asks_the_views_own_query() {
 		assert_eq!(page_query(None, 100), r#"{"limit":100}"#);
 		assert_eq!(
 			page_query(Some("babab_dabab"), 100),
@@ -1503,7 +1485,7 @@ mod tests {
 			let patience = Duration::from_millis(200);
 			let (cfg, asked) = counter_door(40, 3, per_page, false).await;
 			let at = std::time::Instant::now();
-			let listing = records_within(&cfg, None, None, patience)
+			let listing = records_within(&cfg, None, "babab_babab", patience)
 				.await
 				.expect("a big counter is not a broken one");
 
@@ -1533,7 +1515,7 @@ mod tests {
 			let patience = Duration::from_millis(150);
 			let (cfg, _) = counter_door(40, 3, Duration::ZERO, true).await;
 			let at = std::time::Instant::now();
-			let why = records_within(&cfg, None, None, patience)
+			let why = records_within(&cfg, None, "babab_babab", patience)
 				.await
 				.expect_err("a door that stops answering is a failure");
 			assert!(why.contains("too long"), "{why}");
@@ -1554,7 +1536,7 @@ mod tests {
 			// is, so the walk only ever ends at the wall
 			let (cfg, asked) =
 				counter_door(super::MAX_PAGES * 4, 2, Duration::ZERO, false).await;
-			let listing = records_within(&cfg, None, None, Duration::from_secs(5))
+			let listing = records_within(&cfg, None, "babab_babab", Duration::from_secs(5))
 				.await
 				.expect("it stopped on its own");
 			assert_eq!(asked.load(Ordering::SeqCst), super::MAX_PAGES, "the wall");
@@ -1574,7 +1556,7 @@ mod tests {
 		#[tokio::test]
 		async fn a_cursor_that_left_the_order_is_re_walked_not_read_as_the_end() {
 			let (cfg, asked, fresh) = cursor_losing_door(1).await;
-			let listing = records_within(&cfg, None, None, Duration::from_secs(5))
+			let listing = records_within(&cfg, None, "babab_babab", Duration::from_secs(5))
 				.await
 				.expect("a moving counter is not a broken one");
 			assert!(listing.complete, "the re-walk answers whole: {listing:?}");
@@ -1601,7 +1583,7 @@ mod tests {
 		#[tokio::test]
 		async fn a_counter_that_loses_every_cursor_is_a_failure_not_a_short_listing() {
 			let (cfg, asked, fresh) = cursor_losing_door(usize::MAX).await;
-			let why = records_within(&cfg, None, None, Duration::from_secs(5))
+			let why = records_within(&cfg, None, "babab_babab", Duration::from_secs(5))
 				.await
 				.expect_err("a listing that will not hold still is a failure");
 			assert!(why.contains("listing"), "{why}");

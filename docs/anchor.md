@@ -52,17 +52,19 @@ Every media record carries a tier — as built, one `counted` bit, the wing
 folded on load and never written back out (`slepau/kurji/src/db/mod.rs`'s
 `MediaWire`; `docs/kurji.md` owns "The tier's two jobs"):
 
-- **`curated`** — today's media: ticked (pre-warmed), gallery-visible,
+- **`curated`** — today's media: ticked (pre-warmed), on the counter,
   shareable, quota'd as before.
-- **`kept`** — the attic: never ticked, derivables on demand only, invisible
-  to the counter's views. **`shared` is unreachable on `kept` — a refusal, not
-  a convention**: `DB::patch_with` refuses a share on anything not on the
-  counter, and `allow_public_post` can only ever birth `curated` records.
+- **`kept`** — the attic: never ticked, derivables on demand only, off the
+  counter — the counter's chip leaves it out, and the home view (the room's
+  floor, whose question is everything) holds it. **`shared` is unreachable
+  on `kept` — a refusal, not a convention**: `DB::patch_with` refuses a
+  share on anything not on the counter, and `allow_public_post` can only
+  ever birth `curated` records.
 
 **Curation is a bit flip.** `kept → curated` promotes, zero bytes moving. The
 attic takes no pre-warm of its own and no deletion by inference; the only
 skips happen at ingest, by rule, with a receipt. **`curated`/`kept` are never
-user words**: the places have names (the gallery, the attic), and a UI string
+user words**: the places have names (the counter, the attic), and a UI string
 that needs the word "tier" is wrong.
 
 ## The spine — what "incredibly fast and robust" concretely is
@@ -212,7 +214,7 @@ runs are incremental by the have-protocol.
 ## The mount — the attic in dacru's kurji room
 
 `readdir` is the range scan and `stat` the point lookup, so the room maps 1:1.
-Four roots: the **counter** (the gallery's paged view as files, placeholders
+Four roots: the **counter** (the room's records as files, placeholders
 faulting in on `open()`, births through the upload door, `dacru pin` to fetch
 ahead); **`hosts/`** (read-only, fault-in through the client blob cache —
 *your old laptop, grep-able from your new one*, each machine under its nice

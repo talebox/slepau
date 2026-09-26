@@ -118,8 +118,8 @@ matches that filename shape, so the two land together.
   things were never records (view queries over in-memory maps answer in
   milliseconds at household size). **What a record costs, measured
   2026-09-09** (P10): a `Media` and its probe are ~550–900 B, every version
-  embeds a whole `FileMeta` in its `VersionInfo` (~350–450 B each) — a gallery
-  record with its thumb ladder is **1.5–2.5 KB**, and 300k are **200–400 MB**;
+  embeds a whole `FileMeta` in its `VersionInfo` (~350–450 B each) — a record
+  with its thumb ladder is **1.5–2.5 KB**, and 300k are **200–400 MB**;
   the sealer pins a whole-DB JSON export in memory between checkpoints
   (`common/src/spine/seal.rs`). **Both fixes are parked, deliberately:**
   slimming `VersionInfo.meta` and boxing `Probe` (kurji's own, an afternoon),
@@ -323,7 +323,7 @@ and a stale `at` is refused **whole** — one gesture is one plan. Gates:
 | `GET /kurji/views/{id}` | the view + `count` — `null`, never 0, when a meaning filter can't resolve |
 | `PATCH /kurji/views/{id}` | edit; carries `at`, the generation the question was written from |
 | `DELETE /kurji/views/{id}` | `409` for the home view, ordinary otherwise |
-| `GET /kurji/views/{id}/paged?after=` | one page of members, the cursor shape `views/all/paged` already walks |
+| `GET /kurji/views/{id}/paged?after=` | one page of members, the cursor shape every page walks |
 | `GET /kurji/views/{id}/edge` | `{in, close, near, reason}` |
 | `POST /kurji/views/{id}/fence` | `{in, out, unin, unout}` |
 | `POST /kurji/views/counts` | retired 2026-09-26 (item 6) |

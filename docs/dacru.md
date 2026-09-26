@@ -31,7 +31,7 @@ doesn't exist on mobile), not a webview — the filesystem *is* the UI.
 - **CLI.** `login`, `mount <dir>`, `daemon [dir]` (`--off`), `status`
   (`--json`), `logout`, `pin <path>` (`--off`), `rm <path>` (the explicit
   delete; it refuses any path not wearing the mount's `user.talebox.id`
-  badge), `takeout <dir>` (a Takeout into the gallery — albums as `X-Path`),
+  badge), `takeout <dir>` (a Takeout into the library — albums as `X-Path`),
   `history`/`undo`/`restore` (§History), `versions` (a tree entry's prior
   versions) and `machines` (`--json`, `rename
   <name> <to>`) for this box's machine registry, and the anchor's folder verbs
@@ -153,7 +153,7 @@ members exactly as it answers the flat listing, the same inode either way.
 
 - **Fetched in two sizes.** `client::counter::views` asks the small list
   (id/name/layout) whole; a view's members page off `views/{id}/paged`, the
-  same `CursorQuery` cursor `views/all/paged` uses — one protocol, not two;
+  same `CursorQuery` cursor every page walks — one protocol, not two;
   content fetches lazily, once per view.
 - **The single-view collapse.** With exactly one view, its members also answer
   at `kurji/`'s own top; the blend retires once there are two. **The home view
@@ -356,9 +356,10 @@ root, the counter's curated wing as files: real `name`, `size`, and the date a
 person means (`taken` when dated, `created` otherwise); **flat** — the counter
 refuses folders and so does the dock (`docs/ui/plan.md`), and `mkdir` is
 `EPERM`. Two records with one name are the chunk room's clash rule again, per
-device. The room's own flat listing is what "the curated wing" now means, one
-starter view among others (`docs/kurji.md`); the asker's views render beside
-it, one directory each (§The views tier).
+device. The room's own flat listing is **the home view's answer**
+(`root`) — the room's floor, whose question is everything, the attic
+included — and the asker's views render beside it, one directory each
+(§The views tier).
 
 Placeholders carry correct `st_size`; `open()` is the human gesture that
 faults the payload in through the blob cache, and a `read` on a file nobody
@@ -371,16 +372,16 @@ freshness.
 
 Writes are births only — drop a file, its bytes spool and one fsync'd line
 names them (`client::upload::Spool`, exactly the app's uploads), the syscall
-answers there, and the dock's drainer hands it to the gallery's own upload
+answers there, and the dock's drainer hands it to the box's own upload
 door with the file's name on it. **The ack is the journal**, so a birth
 survives a wire that is down. Mutation of an existing blob is not a thing the
 counter sells: a rewrite, a truncate and a rename are `EPERM` with a sentence,
-and taking a photo *off* the counter stays the gallery's own gesture.
+and taking a photo *off* the counter stays the box's own gesture.
 
 The blob cache (content-addressed local store, fault-in, pinning under a
 quota) is **`client`'s to grow, not dacru's** — the app wants it for offline
-media too; dacru wires `open()` to it. The counter's own view is
-`client::counter`: `views/all/paged` flat over one socket, plus
+media too; dacru wires `open()` to it. The room's own view is
+`client::counter`: the home view's page flat over one socket, plus
 `client::media::post_file` for a birth.
 
 ## The facet room — the shelves speak
@@ -475,7 +476,7 @@ owner's, not the cache's.
   queued line is acked while the second is stuck (a flicker, not a fork);
   `conn::send_body` dials fresh per file, so takeout pays a handshake each;
   the blob quota is honest, not exact; a root listing truncated at the page
-  wall still looks whole to the flat room (`counter::records()` drops
+  wall still looks whole to the flat room (the room's listing drops
   `complete`); no it-suite drives a dock birth against a real node; and no
   kernel mount was exercised by the restructure's tracks — run the manual gate
   before a release.

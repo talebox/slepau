@@ -35,6 +35,8 @@ app/
 		src/blob_cache.rs   viewed media bytes, a capped disk LRU (docs/offline.md)
 		src/notify.rs       notices: a projection of the views, budgeted and
 		                    spoken locally (docs/notifications.md)
+		src/wake.rs         the doorbell: what a push rings for, and the one look
+		                    at the views it composes from (docs/notifications.md)
 		src/tray/           the tray, and why a close is a hide — desktop only
 		  mod.rs            the policy: stands? then a close hides
 		  icon.rs           the icon, resampled small and rounded off
@@ -183,10 +185,14 @@ panic inside `generate_context!`), and `**/dist/**` is gitignored. So:
 	|---|---|
 	| `/` (and anything unknown) | the shell's own screen |
 	| `/app`, `/app/…` | `web/dist/shell/shell.html` — the machine, islands and all |
-	| `/chunk/app` | `web/dist/chunk/index.html` |
-	| `/chunk/` | `web/dist/chunk/home.html` |
+	| `/chunk/` (and `/chunk`) | `web/dist/chunk/home.html` — the guest face |
 	| `/login` | `web/dist/login/index.html` |
 	| `/web/…` | `web/dist/…` (every hashed asset, untouched) |
+
+	The old member doors (`/chunk/app`, `/auth/app`, `/kurji/app`…) are
+	deliberately *not* in that table: they are the node's paths, and the node
+	answers each with a `302` into the shell (`/app/<name>`, above) which
+	`protocol.rs` resolves — the bundle holds no page for them.
 
 	**`/app` is where the app lands**, once there's a node and a token — the
 	same front door a browser gets, with chunk and kurji as islands inside it
@@ -194,9 +200,9 @@ panic inside `generate_context!`), and `**/dist/**` is gitignored. So:
 	are what `?path=` and an old link still resolve to.
 
 	Tauri's asset resolution falls back `path` → `path.html` →
-	`path/index.html` → `index.html`, which is why `/app` and `/chunk/app`
-	resolve and why any path we don't serve lands on the shell's screen instead
-	of a blank 404. The honesty widget's "Signed out — tap to sync" goes to
+	`path/index.html` → `index.html`, which is why `/app` resolves and why any
+	path we don't serve lands on the shell's screen instead of a blank 404. The
+	honesty widget's "Signed out — tap to sync" goes to
 	`/login`, and the shell's screen shows the sign-in form when it's opened
 	there — never a redirect back in, or a stale token would bounce the app
 	between the two forever.
@@ -215,12 +221,12 @@ panic inside `generate_context!`), and `**/dist/**` is gitignored. So:
 	  `web/dist_watch`, the binary embeds `web/dist`, so the hashes differ.
 	  The bundle answers `index.html` to the miss and the webview gets HTML
 	  where it expected a module: `SyntaxError: Unexpected token '<'`;
-	- `PAGES` in `protocol.rs` lists `/auth/app` and `/kurji/app` as ours
-	  while `app_dist` embeds neither, so they fall through to the root
-	  `index.html` — the first-run screen, which is signed in, which hands
-	  over to `/app`. An app that bounces you home for no visible reason.
+	- ~~`PAGES` in `protocol.rs` lists `/auth/app` and `/kurji/app` as ours
+	  while `app_dist` embeds neither~~ — fixed: `PAGES` is the table's
+	  `[front].public` (chunk today) and `app_dist` holds exactly those homes,
+	  so the old member doors fall through to the node's `302` and the shell.
 
-	Both get much smaller as the islands land (`docs/ui/plan.md`): when every
+	That class shrinks as the islands land (`docs/ui/plan.md`): when every
 	app is an island the binary embeds essentially one page, and the two copies
 	have little left to disagree about. The fix, once that settles, is to read
 	`config/routes.toml` here too — one table, both doors. Until then, treat
@@ -240,9 +246,14 @@ and to route the same table nginx does:
 
 | Request | Answered by |
 |---|---|
-| `/auth/…`, `/chunk/…`, `/kurji/…`, `/vreji/…`, `/zarci/…`, `/samn/…` | the node, over `client`'s HTTP client, with the core's cookie |
-| …minus `/chunk/app`, `/chunk/`, `/auth/app`, `/kurji/app` | the embedded bundle — these are pages we host |
+| `/<svc>/…` for every slepau `config/routes.toml` lists — the relay (lasna) excepted — and the node's own `/release/…` | the node, over `client`'s HTTP client, with the core's cookie |
+| …minus `/chunk` and `/chunk/`, the guest face `routing::PAGES` names | the embedded bundle — the one home `app_dist` holds |
 | everything else | the embedded bundle, resolved exactly as before |
+
+The old member doors are the node's too (`/<svc>/app…`): it answers `302` →
+`/app/<svc>…`, and since a custom scheme handler's answer is delivered rather
+than followed, the door resolves that hop into the bundle itself
+(`bundle_redirect`).
 
 The reason it lives here and not in the bridge is that **an element load is
 not a `fetch`**. `<img src="/kurji/…">` never reaches `globalThis.fetch`, and
@@ -683,7 +694,7 @@ from the browser.
   collide with chunk's — so a photo *list* fails honestly with no network
   instead of showing the last one, and the front door answers an `<img>` with
   a `503` rather than the bytes it fetched last week.~~ Fixed by giving kurji
-  its own cache namespace (`media_cache.json`) and viewed bytes a capped disk
+  its own cache namespace (`kurji_cache.json`) and viewed bytes a capped disk
   LRU (`blob_cache.rs`, keyed by path + query, 256 MiB, ranges never cached) —
   see docs/offline.md. Bytes never seen from this device still need the node.
 - **The guest face.** `/page/<id>`, chunk's logged-out shared page, is on the

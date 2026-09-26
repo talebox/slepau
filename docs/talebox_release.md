@@ -187,9 +187,9 @@ The supervisor's half closes it, and it is a drop-in rather than code —
 only, to record the attempt on the front binary's behalf; three of them
 and `release boot` moves `.prev` back into place and poisons the version,
 so the node will not re-stage the build that just broke it. The same file
-sets `StartLimitBurst`, because without one systemd restarts forever and
-a dead node looks busy — the burst has to outlast the rollback, which
-needs three strikes plus the start that runs the restored binary.
+sets `StartLimitBurst`, so systemd does not restart forever while a dead
+node looks busy — the burst has to outlast the rollback, which needs
+three strikes plus the start that runs the restored binary.
 
 Two things make it safe to run a second `talebox` beside a dead one: the
 `DirLock` above, and the exit codes, gated to the ones that mean *never
@@ -379,56 +379,26 @@ artifacts, appended to the node binary at build time and served from the
 running file itself when the box has no channel of its own.
 
 **Wiring status (swept 2026-09-26 at c79826f0): the container is in the
-tree, the rest of this section is the design of record and is owed.**
-`pool::release::seed` builds, parses and finds the container (`build`,
-`parse`, `from_tail`, `append_to`, pinned by `pool/src/tests_release.rs`),
-and `pool release seed` writes one. Not built: `build node` takes no
-`--seed` (`scripts/build.nu`), `release publish` assembles no seed
-(`scripts/release.nu`), and `slepau/talebox/src/release.rs` answers the
-pool channel's routes with no seed path and no `/release/self`.
+tree, the rest is owed.** `pool::release::seed` builds, parses and finds
+the container (`build`, `parse`, `from_tail`, `append_to`, pinned by
+`pool/src/tests_release.rs`), and `pool release seed` writes one. Not
+built: `build node` takes no `--seed` (`scripts/build.nu`), `release
+publish` assembles no seed (`scripts/release.nu`), and
+`slepau/talebox/src/release.rs` answers the pool channel's routes with no
+seed path and no `/release/self`.
 
-The container (`pool::release::seed`, little-endian throughout):
-
-```text
-[seed]
-  magic   "TBS1"
-  pub     [32]     the release root's public half
-  sig     [64]     over `payload` (the release document *and* the table)
-  len     u64      payload length
-  payload bytes    JSON: {"release": <SignedRelease>, "files": [
-                     {"kind", "target", "name", "offset", "len"} ]}
-  files   bytes    concatenated, offsets relative to the container's
-                   first byte (the magic), so `parse` slices directly
-[trailer]          u64 seed_len, then magic "TBS1SEED" — the last 16 bytes
-```
-
-**No node artifacts.** A node binary cannot contain its own final digest,
-and the build that is running answers for itself: the carried document is
-the release with its `node` rows removed — the same version, notes and
-non-node artifacts, root-signed. The trailer makes the seed findable in
-any executable that has one; a bare binary simply has no trailer.
-
-**Building and serving it.** `pool release seed --channel … --version …
---artifact kind:target:path … --out <file>` seals the given files into
-the real pool exactly as `publish` would — sealing is deterministic, so
-the later publish dedups against them and the document's addresses are
-the real ones — then signs the node-less release at the channel's next
-sequence. `build node --seed <file>` appends `[seed][trailer]` after the
-linker's output; `--seed ''` is the bare build. `release publish` builds
-the non-node artifacts first, assembles the seed, builds every node with
-it, and publishes the lot. `slepau/talebox/src/release.rs` serves the
-pool channel when there is one; with no head — or no pool or key at all
-— it parses the seed out of `std::env::current_exe`, checks the root
-signature and each artifact's `blake3` before a byte leaves, and answers
-the release routes from the carried bytes. Nothing is imported and
-nothing is written; a box that later takes a real channel prefers the
-pool with no state to migrate.
-
-**The self row.** The carried document has no `node` row, so the Run page
-adds one of its own: `GET /release/self` streams the running executable
-(seed and all), and `Run.svelte` shows it as *this box's build* whenever
-the document carries no node artifacts — which is what makes the seed
-recursive. The row is host-target only and not root-signed: it is the
-file the answer is coming from, digest and all, not a published one. A
-publish that carries no seed (`--no-seed`) produces exactly the artifact
-this document described before this section existed.
+The container (`pool::release::seed`, little-endian): magic `TBS1`; the
+release root's public half; a signature over the payload; a `u64`
+payload length; the payload JSON — `{"release": <SignedRelease>,
+"files": [{kind, target, name, offset, len}]}`; the files concatenated,
+with offsets relative to the container's first byte (the magic); and a
+trailer (`u64 seed_len`, then magic `TBS1SEED`) that makes the seed
+findable in any executable that has one. **The carried document has no
+`node` rows** — a node binary cannot contain its own final digest, and
+the running build answers for itself — and is root-signed. Serving it
+reads `std::env::current_exe`, checks the root signature and each
+artifact's `blake3` before a byte leaves, and answers the release routes
+from the carried bytes; `/release/self` streams the running executable as
+*this box's build*, which is what makes the seed recursive. A publish
+that carries no seed (`--no-seed`) produces exactly the artifact this
+document described before this section existed.

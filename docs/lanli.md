@@ -144,11 +144,11 @@ hosts trees and renames for free, and never expires.
 
 One request per group, one tool call back, cached under blake3(`JUDGE_VERSION`
 ‖ canonical input) — the current version only: a bump re-asks, and an answer
-under an older key is not read. The
-prompt carries the group line, the parent's description, told words, the member
-listing to `LISTING_CAP`, a `profile:` line per distinct thing an owning person
-has said about themselves, and the group's own free mtime evidence (`rhythm:`)
-— evidence, never an instruction, same as `told:`. Since v5 the listing is
+under an older key is not read. The prompt carries the group line, the
+parent's description, told words, the member listing to `LISTING_CAP`, a
+`profile:` line per distinct thing an owning person has said about themselves,
+and the group's own free mtime evidence (`rhythm:`) — evidence, never an
+instruction, same as `told:`. Since v5 the listing is
 numbered and a part claims `rows` off it; since **v6** the stored claim is the
 member's own hash (`Part.b3s`, row-unique where a name is not), with the
 printed `names` kept beside it for a reader's eyes — a row with no hashes
@@ -407,7 +407,7 @@ property placement can never have.
 | # | status | what, and the witness |
 |---|---|---|
 | 1 | superseded 2026-09-08 | lanli-shaped shelf directories never render; a `shelf: system` group is invisible to `label`/`event` facets but never to `kind`/`date` or search. `GET /left` retired at 4 |
-| 2 | built 2026-09-08 | `describe_group` replaces the verdicts; `JUDGE_VERSION` bumped with old answers standing; the root-leave guard retired — `pass::a_system_shelf_covers_its_whole_subtree_with_nobody_asked` |
+| 2 | built 2026-09-08 | `describe_group` replaces the verdicts; `JUDGE_VERSION` bumped (old answers standing, since retired); the root-leave guard retired — `pass::a_system_shelf_covers_its_whole_subtree_with_nobody_asked` |
 | 3 | built 2026-09-08 | `/correct`, `/resolve`, `DELETE /told/{id}`; the reader reused (`ends::read_sentence`); structure added additively — `told::a_told_row_missing_one_field_still_reads` |
 | 4 | built 2026-09-08 | the inbox dies: no `/proposals*`, no receipts, no cards tool, no `lanli:file`; tavla's `review_filing` deleted; `docs/notifications.md` lost its librarian row |
 | 5, 6 | superseded 2026-09-08 | the sorting table and the mount's verb matrix — kurji's view builder and mount contract own them |

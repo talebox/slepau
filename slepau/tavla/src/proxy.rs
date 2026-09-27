@@ -281,10 +281,13 @@ impl TurnState {
 	/// registry, `messages` still cut at its anchor and the answer rides
 	/// `pending`, so nothing is shown twice and no fetch is answered the
 	/// state *before* the turn (the ask alone, `pending: null` — a device
-	/// reads that as "done" and offers the ✕). The pen is released right
-	/// after the save and its release is pinged, so a device is answered the
-	/// live turn or the settled answer (`messages`, `pending: null`) — the
-	/// save's own ping went out with the turn still on the record.
+	/// reads that as "done" and offers the ✕) — and a person's message that
+	/// landed above the anchor is shown where it landed, never made to wait
+	/// on this turn (`conversation::view::path_under_turn`). The pen is
+	/// released right after the save and its release is pinged, so a device
+	/// is answered the live turn or the settled answer (`messages`,
+	/// `pending: null`) — the save's own ping went out with the turn still on
+	/// the record.
 	///
 	/// A turn that had already been let go (reaped, or stopped past the
 	/// grace) records nothing: it lost the pen with its place on the
@@ -430,6 +433,20 @@ impl Drop for TurnState {
 			self.finish(None, None);
 		}
 	}
+}
+
+/// The node key a not-yet-saved answer carries in `pending` (`Turn::pending`
+/// mints it; the finishing save rekeys the answer it really writes).
+///
+/// **Never a key a saved node can have.** The view shows a person's message
+/// that landed under a running turn beside `pending`
+/// (`conversation::view::path_under_turn`), so a placeholder the tree could
+/// hand a save — a bare `mint_key`, which is exactly what the next save would
+/// mint — would be one node shown twice in one view. The `pending_` prefix is
+/// outside both spellings a saved key can take (a minted five-letter proquint
+/// and a content-derived key).
+fn pending_node(tree: &ConversationTree) -> String {
+	format!("pending_{}", tree.mint_key())
 }
 
 /// The refusal a room this person is not in gets — and a room nobody has
@@ -743,7 +760,7 @@ pub async fn chat_endpoint(
 		&user_claims.user,
 		&tree.id,
 		anchor,
-		tree.mint_key(),
+		pending_node(&tree),
 		&box_name,
 	) {
 		Ok(turn) => turn,
@@ -2984,7 +3001,7 @@ mod tests {
 		let idx = tree.add_node(None, Message::user("hi"));
 		let anchor = Some(tree.nodes[idx].key.clone());
 		let turn = turns
-			.start(user, id, anchor, tree.mint_key(), "box")
+			.start(user, id, anchor, pending_node(&tree), "box")
 			.unwrap();
 		TurnState {
 			app: AppState {

@@ -160,8 +160,8 @@ const STACK_SERVICES = [auth chunk kurji]
 # What `--services` may name: the slepau this per-service stack knows how to
 # raise, env and all. The rest of routes.toml's table is still reachable —
 # `--one-binary` raises the whole family in one process — but the per-service
-# road has no env wired for vreji's records or tavla's savefiles.
-const STACK_RAISABLE = [auth chunk kurji lanli]
+# road has no env wired for vreji's records yet.
+const STACK_RAISABLE = [auth chunk kurji lanli tavla]
 
 # The per-service set for one `stack up`: the lane's own trio unless
 # `--services` names its own. Validated here, so a typo (or a service this
@@ -564,6 +564,12 @@ export def "stack up" [
 			let extra = match $name {
 				"kurji" => { {MEDIA_FOLDER: $"($t)/media", CACHE_FOLDER: $"($t)/media_cache"} }
 				"lanli" => { {KURJI_URL: $"http://localhost:($ports.kurji)"} }
+				# tavla's savefiles are markdown under its own data folder, which no
+				# `*_DB_PATH` convention can name; without it the debug build falls
+				# back to the repo's `.tmp/tavla`, which every lane would share.
+				# `KURJI_URL` is the other half: a tavla with no address for kurji
+				# can't hand it the conversations' media references (`claims.rs`).
+				"tavla" => { {DATA_FOLDER: $"($t)/tavla", KURJI_URL: $"http://localhost:($ports.kurji)"} }
 				_ => { {} }
 			}
 			spawn_service $name $logs (

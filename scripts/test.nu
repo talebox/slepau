@@ -162,6 +162,8 @@ export def "test matrix" [
 
 # The full stack, then the suite against it. `--one-binary` runs the
 # identical tests against one `talebox` process instead of three services.
+# The per-service set carries tavla: `tavla_sync.test.js` drives its doors
+# and its stream for real (the other suites never dial it).
 export def "test e2e" [--release, --one-binary] {
 	load_env_dev
 	no_incremental
@@ -170,7 +172,7 @@ export def "test e2e" [--release, --one-binary] {
 	print "[e2e] building the headless client…"
 	cargo build ...$cargo.args -p client --features conn --bin client_headless
 
-	let stack = (stack up --dir (e2e_dir) --release=$release --one-binary=$one_binary --label "e2e")
+	let stack = (stack up --dir (e2e_dir) --release=$release --one-binary=$one_binary --label "e2e" --services "auth,chunk,kurji,tavla")
 
 	let e2e_env = {
 		E2E_BASE: $stack.node
@@ -201,6 +203,7 @@ export def "test e2e" [--release, --one-binary] {
 			web/e2e/honesty.test.js
 			web/e2e/inbox.test.js
 			web/e2e/one_login.test.js
+			web/e2e/tavla_sync.test.js
 		] $e2e_env
 	} {|| stack down --dir $stack.dir } --logs $"($stack.dir)/logs/"
 }

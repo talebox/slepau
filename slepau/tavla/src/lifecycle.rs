@@ -1324,10 +1324,11 @@ async fn a_rooms_second_send_is_saved_and_queued_where_a_one_to_one_is_409() {
 		StatusCode::ACCEPTED,
 		"a room's second mention is saved and queued, never refused"
 	);
-	// The message is saved: the log holds it and the file is the log's view.
-	// (A device's fetch still cuts at the running turn's anchor — the `pending`
-	// cut, `docs/tavla_sync.md` — so it is in the room the moment that turn
-	// settles, which is exactly what the head move buys.)
+	// The message is saved: the log holds it and the file is the log's view —
+	// and a device sees it at once, because the view cuts at the running
+	// turn's anchor only for the turn's own answer. A queued mention is in
+	// `messages` while the turn still rides `pending`
+	// (`conversation::view::path_under_turn`, `docs/tavla.md` §4).
 	let file = std::fs::read_to_string(
 		crate::config::data_dir()
 			.join("conversations")
@@ -1336,6 +1337,30 @@ async fn a_rooms_second_send_is_saved_and_queued_where_a_one_to_one_is_409() {
 	)
 	.unwrap();
 	assert!(file.contains("@anybody about the news?"), "{file}");
+	let m = socket::dispatch(
+		SocketMessage {
+			resource: format!("conversations/{room_id}"),
+			..Default::default()
+		},
+		&app.turns,
+		ROOMMATE,
+		app.writer.as_ref(),
+	)
+	.expect("the transcript view answers")
+	.expect("with a value");
+	let view: Value = serde_json::from_str(m.value.as_deref().unwrap()).unwrap();
+	assert!(
+		view["messages"]
+			.as_array()
+			.unwrap()
+			.iter()
+			.any(|m| m["content"] == json!("@anybody about the news?")),
+		"the queued mention is visible while the box answers:\n{view}"
+	);
+	assert!(
+		!view["pending"].is_null(),
+		"the turn still rides pending:\n{view}"
+	);
 	assert!(
 		app.turns.is_running(&room_id),
 		"one turn, which the room shares"

@@ -691,6 +691,41 @@ async fn a_drop_under_a_finishing_turn_is_refused_until_the_save_lands() {
 	);
 }
 
+/// Somebody else's token, for the doors a room's second member uses.
+fn claims_of(user: &str) -> UserClaims {
+	UserClaims {
+		user: user.to_string(),
+		..Default::default()
+	}
+}
+
+/// The transcript view `user`'s device fetches — the room's own wall
+/// (`conversation::open_conversation`), with the box's log behind it.
+fn fetch_as(app: &AppState, user: &str, id: &str) -> Value {
+	let m = socket::dispatch(
+		SocketMessage {
+			resource: format!("conversations/{id}"),
+			..Default::default()
+		},
+		&app.turns,
+		user,
+		app.writer.as_ref(),
+	)
+	.expect("the transcript view answers")
+	.expect("with a value");
+	serde_json::from_str(m.value.as_deref().unwrap()).unwrap()
+}
+
+/// The messages a transcript view holds, as a device renders them.
+fn said(v: &Value) -> Vec<String> {
+	v["messages"]
+		.as_array()
+		.unwrap()
+		.iter()
+		.map(|m| m["content"].as_str().unwrap().to_string())
+		.collect()
+}
+
 /// The drop door, as a device drives it (`ends::patch_conversation`): the
 /// status and the body it answers with.
 async fn patch(app: &AppState, id: &str, body: Value) -> (StatusCode, Value) {
@@ -706,6 +741,237 @@ async fn patch(app: &AppState, id: &str, body: Value) -> (StatusCode, Value) {
 	let value = serde_json::from_slice(&bytes)
 		.unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
 	(status, value)
+}
+
+/// **A room's message is never swallowed by a turn** (`docs/tavla.md` §4 —
+/// "a mention is never dropped", and a plain line no more than a mention),
+/// and the whole of the human's report:
+///
+/// > the server sends 202 accepted but the seq is increasing in increments
+/// > of 2 and his messages NEVER appear on the chat
+///
+/// While the box answers one person, another speaks through the plain door:
+/// the save lands, `seq` steps by exactly two (the message and the head
+/// register that names it, below), the room's devices are pinged on both
+/// resources — and the view every member fetches must *show* the message.
+/// The turn's own words above its anchor ride `pending`; a person's words
+/// ride nothing, so a transcript that cuts at the anchor and stops there is
+/// a message the box accepted and never delivered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rooms_message_lands_while_the_box_answers_and_is_never_hidden() {
+	let mut ping_rx = pings();
+	let id = conversation::u32_to_proquint(0x5EED_0009);
+	let other = "sync_gate_other";
+	for user in [USER, other] {
+		conversation::delete_conversation(None, user, &id).ok();
+	}
+
+	// One scripted body, held open by the test: the turn stays on the record
+	// while the other member speaks. (The turn settles when the test releases
+	// this body; no second upstream request is made.)
+	let (tx1, rx1) = mpsc::unbounded_channel::<Bytes>();
+	let bodies: Bodies = Arc::new(Mutex::new(VecDeque::from([rx1])));
+	let gate = Arc::new(Semaphore::new(0));
+	let mut app = rig(bodies, gate).await;
+	// A spine behind the box, so a room's saves land one file per member.
+	let dir = common::test_env::TmpDir::new("tavla_sync", "message_under_turn");
+	let spine: LockedAtomic<Arc<conversation::spine::Spine>> = Arc::new(RwLock::new(
+		Arc::new(conversation::spine::boot_at(&dir.join("tavla.spine.redb"))),
+	));
+	app.writer = Some(conversation::spine::Writer {
+		spine: spine.clone(),
+		box_name: "box".into(),
+	});
+
+	// Two people, one room, the box in it.
+	let mut room = conversation::ConversationTree::new(id.clone(), Default::default());
+	let first = room.add_node(None, Message::user("morning all"));
+	room.nodes[first].author = USER.to_string();
+	room.set_head(Some(first));
+	room.metrics.members = Some(vec![other.to_string(), USER.to_string()]);
+	room.metrics.assistant = Some(true);
+	conversation::save_conversation(app.writer.as_ref(), USER, &mut room).unwrap();
+
+	// One member names the box: a turn starts, and the scripted upstream
+	// holds it open.
+	let (status, receipt) = send(&app, &id, "@box, why cats?").await;
+	assert_eq!(status, StatusCode::ACCEPTED, "{receipt}");
+	tx1.send(text_delta("Thinking about cats…")).unwrap();
+	let mut seq = 0u64;
+	let live = view_when(&app.turns, &id, &mut seq, "the turn streaming", |v| {
+		v["pending"]["content"] == "Thinking about cats…"
+	})
+	.await;
+	assert_eq!(said(&live), vec!["morning all", "@box, why cats?"]);
+	drain(&mut ping_rx);
+
+	// THE OTHER MEMBER SPEAKS while the box is answering — the plain door,
+	// their own token.
+	let body: ends::MessageBody =
+		serde_json::from_value(json!({ "text": "and dogs?" })).unwrap();
+	let response = ends::post_message(
+		State(app.clone()),
+		Extension(claims_of(other)),
+		Path(id.clone()),
+		Json(body),
+	)
+	.await;
+	assert_eq!(
+		response.status(),
+		StatusCode::ACCEPTED,
+		"the plain door takes it"
+	);
+	let receipt: Value =
+		serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+			.unwrap();
+	assert_eq!(
+		receipt["seq"].as_u64(),
+		live["seq"].as_u64().map(|s| s + 2),
+		"a plain save is the message and its head, one fact each: {receipt}"
+	);
+
+	// …and the room's view shows it, with the turn still riding `pending`.
+	let v = fetch_as(&app, other, &id);
+	check(&v, &mut seq);
+	assert!(
+		said(&v).iter().any(|s| s == "and dogs?"),
+		"the message landed above the running turn's anchor and must show:\n{v}"
+	);
+	assert_eq!(
+		v["pending"]["content"],
+		json!("Thinking about cats…"),
+		"the turn is still the pending answer:\n{v}"
+	);
+
+	// The ping a device refetches on: both resources, **both members** — the
+	// missing piece was never the ping (docs/tavla.md §2/§6).
+	let mut saw_sidebar = false;
+	let mut saw_transcript = false;
+	for _ in 0..200 {
+		while let Ok(m) = ping_rx.try_recv() {
+			if m.message.value.is_some() {
+				continue;
+			}
+			let users = m.users.clone().expect("pings are scoped");
+			if users.len() != 2 || !users.contains(USER) || !users.contains(other) {
+				continue;
+			}
+			match m.message.resource.as_str() {
+				"conversations" => saw_sidebar = true,
+				r if r == format!("conversations/{id}") => saw_transcript = true,
+				_ => {},
+			}
+		}
+		if saw_sidebar && saw_transcript {
+			break;
+		}
+		tokio::time::sleep(Duration::from_millis(5)).await;
+	}
+	assert!(
+		saw_sidebar && saw_transcript,
+		"every member hears both resources (sidebar {saw_sidebar}, transcript {saw_transcript})"
+	);
+
+	// RELEASE — the answer lands above the message; nothing is lost, nothing
+	// is shown twice, and the arrival order is the room's.
+	tx1.send(text_delta(" because they purr.")).unwrap();
+	tx1.send(Bytes::from_static(DONE)).unwrap();
+	drop(tx1);
+	let settled = view_when(&app.turns, &id, &mut seq, "the settled answer", |v| {
+		v["pending"].is_null() && v["messages"].as_array().unwrap().len() == 4
+	})
+	.await;
+	assert_eq!(
+		said(&settled),
+		vec![
+			"morning all",
+			"@box, why cats?",
+			"and dogs?",
+			"Thinking about cats… because they purr."
+		],
+		"arrival order, nothing swallowed:\n{settled}"
+	);
+	for user in [USER, other] {
+		conversation::delete_conversation(None, user, &id).ok();
+	}
+}
+
+/// **Why `seq` steps by two on a plain save** (`docs/tavla_sync.md`, Send —
+/// the human's "increments of 2"): the save commits two facts — the message
+/// (`Op::MessageAdded`) and the head register that names it (`Op::HeadMoved`)
+/// — and `seq` is the number of facts the conversation holds
+/// ([`conversation::spine::fold_conversations`]). The receipt moving by two
+/// is the log saying where the words sit, not a message written twice; the
+/// sidebar's preview and the transcript's head both read the register.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plain_save_is_the_message_and_its_head() {
+	let _keep_sender_alive = pings();
+	let id = conversation::u32_to_proquint(0x5EED_000A);
+	conversation::delete_conversation(None, USER, &id).ok();
+	let (tx, rx) = mpsc::unbounded_channel::<Bytes>();
+	drop(tx);
+	let bodies: Bodies = Arc::new(Mutex::new(VecDeque::from([rx])));
+	let mut app = rig(bodies, Arc::new(Semaphore::new(0))).await;
+	let dir = common::test_env::TmpDir::new("tavla_sync", "plain_two_facts");
+	let spine: LockedAtomic<Arc<conversation::spine::Spine>> = Arc::new(RwLock::new(
+		Arc::new(conversation::spine::boot_at(&dir.join("tavla.spine.redb"))),
+	));
+	app.writer = Some(conversation::spine::Writer {
+		spine: spine.clone(),
+		box_name: "box".into(),
+	});
+
+	let mut room = conversation::ConversationTree::new(id.clone(), Default::default());
+	let first = room.add_node(None, Message::user("the room opens"));
+	room.nodes[first].author = USER.to_string();
+	room.set_head(Some(first));
+	conversation::save_conversation(app.writer.as_ref(), USER, &mut room).unwrap();
+
+	let before = fetch(&app.turns, &id)["seq"].as_u64().unwrap_or(0);
+	let body: ends::MessageBody =
+		serde_json::from_value(json!({ "text": "one more thing" })).unwrap();
+	let response = ends::post_message(
+		State(app.clone()),
+		Extension(claims()),
+		Path(id.clone()),
+		Json(body),
+	)
+	.await;
+	assert_eq!(response.status(), StatusCode::ACCEPTED);
+	let receipt: Value =
+		serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+			.unwrap();
+	assert_eq!(receipt["seq"].as_u64(), Some(before + 2), "{receipt}");
+
+	// The log's own word: one message fact and one head fact, nothing else —
+	// no second save, no system node, no receipt-fixing rewrite.
+	let guard = spine.rlock();
+	let facts: Vec<String> = guard
+		.facts()
+		.into_iter()
+		.filter(|f| f.op.op.conversation() == id.as_str())
+		.map(|f| match f.op.op {
+			conversation::spine::Op::MessageAdded { .. } => "message".to_string(),
+			conversation::spine::Op::HeadMoved { .. } => "head".to_string(),
+			conversation::spine::Op::MembersSet { .. } => "members".to_string(),
+			conversation::spine::Op::TitleSet { .. } => "title".to_string(),
+			conversation::spine::Op::EffortSet { .. } => "effort".to_string(),
+			conversation::spine::Op::Seen { .. } => "seen".to_string(),
+			conversation::spine::Op::ConversationDeleted { .. } => "deleted".to_string(),
+		})
+		.collect();
+	drop(guard);
+	assert_eq!(
+		facts,
+		vec!["message", "head", "message", "head"],
+		"the birth's save and this one: each is a message and where it sits"
+	);
+	assert_eq!(
+		receipt["seq"].as_u64(),
+		Some(facts.len() as u64),
+		"seq is the facts the conversation holds"
+	);
+	conversation::delete_conversation(None, USER, &id).ok();
 }
 
 #[tokio::test(flavor = "multi_thread")]

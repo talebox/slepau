@@ -10,14 +10,15 @@
 //!   `docs/tavla.md` §3).
 //! - `conversations/<id>` → the transcript (`conversation::view::Transcript`):
 //!   `{ seq, messages, pending, … }`, complete at any instant. While a turn
-//!   runs, `messages` stop at the node it continues from and `pending`
-//!   carries the rest, message-shaped — and it keeps that place until its
-//!   finishing save is durable, so a fetch is never answered the state
-//!   *before* the turn (the ask alone, `pending: null`) and never offers a
-//!   `drop` there. A fetch can still be behind a save it has not heard
-//!   about: the ping is what settles every device. A well-formed id nobody
-//!   saved yet is the empty transcript, not an error — a chat exists once
-//!   its first send saves.
+//!   runs, `messages` stop at the node it continues from — the turn's own
+//!   answer rides `pending` — **except** a person's message that landed
+//!   above that cut, which is shown where it landed (`docs/tavla.md` §4).
+//!   The turn keeps that place until its finishing save is durable, so a
+//!   fetch is never answered the state *before* the turn (the ask alone,
+//!   `pending: null`) and never offers a `drop` there. A fetch can still be
+//!   behind a save it has not heard about: the ping is what settles every
+//!   device. A well-formed id nobody saved yet is the empty transcript, not
+//!   an error — a chat exists once its first send saves.
 //! - `user` → `{ effort, model, assistant }` — the default new chats start
 //!   at, the name the box answers *as* (the empty state greets with it), and
 //!   the name it answers *to*: the very string its mention parse reads

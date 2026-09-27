@@ -18,11 +18,19 @@ import { readFileSync } from "node:fs"
 
 const src = readFileSync(new URL("./App.svelte", import.meta.url), "utf8")
 const picker = readFileSync(new URL("./Picker.svelte", import.meta.url), "utf8")
+const user = readFileSync(new URL("./UserMessage.svelte", import.meta.url), "utf8")
+const assistant = readFileSync(new URL("./AssistantMessage.svelte", import.meta.url), "utf8")
+const slot = readFileSync(new URL("./MsgSlot.svelte", import.meta.url), "utf8")
+const gutter = readFileSync(new URL("./GutterAct.svelte", import.meta.url), "utf8")
+const menu = readFileSync(new URL("./MsgMenu.svelte", import.meta.url), "utf8")
+const acts = readFileSync(new URL("./lib/acts.js", import.meta.url), "utf8")
 
 /** The template only — the scripts and the stylesheet out of the way. */
-const markup = src
-	.slice(src.lastIndexOf("</script>") + "</script>".length)
-	.split("<style>")[0]
+const template = (s) =>
+	s.slice(s.lastIndexOf("</script>") + "</script>".length).split("<style>")[0]
+
+/** The App's own template — the standing tests below read this. */
+const markup = template(src)
 
 test("a chat list carries dates, not day words and not \"ago\"", () => {
 	assert.ok(!/conv-group/.test(src), "no TODAY/YESTERDAY headings anywhere")
@@ -63,4 +71,52 @@ test("Send, Stop and compose are marks; their words are the title", () => {
 test("the picker's empty roster says nothing; its failure keeps its sentence", () => {
 	assert.ok(!/It's just you here/.test(picker), "an empty roster is the shape of the answer")
 	assert.match(picker, /Couldn't load people just now\./, "a refused roster is never silent")
+})
+
+// ── the message band: the pass after the drawer's ──────────────────────
+// The band (`MsgLine`, the time under a message, `lib/acts.js`) was its own
+// pass, as this file's head says — so its silences are pinned here too: a
+// message carries its state as a mark, its acts behind the hand, and its
+// time as a numeral. What a message *is* stands in no sentence.
+
+test("a message's whole band stands in no sentence: state is a mark", () => {
+	const band = [user, assistant, slot, gutter].map(template).join("\n")
+	assert.ok(!/Waiting to send\.|Didn't send\./.test(band), "no state sentence stands in the flow")
+	assert.match(slot, /title=\{state\.said\}/, "the state's words are the mark's title")
+	assert.match(slot, /aria-label=\{state\.said\}/, "…and its aria-label")
+	assert.match(acts, /said: "Didn't send\."/, "the sentences live in the rule, not the drawing")
+
+	// The acts are marks; their words live in the titles and in the one
+	// surface a person deliberately opens.
+	assert.ok(
+		!/>(Copy|Retry|Edit|Delete|Send again)</.test(band),
+		"no act word stands under a message"
+	)
+	assert.match(gutter, /title=\{say\}/, "the gutter mark is named, not labelled")
+	assert.match(menu, /class="word">\{act\.word\}<\/span>/, "the opened menu may name its items")
+	assert.match(menu, /role="menu"/, "…and it is a menu, not the flow")
+})
+
+test("the box's answering state keeps the turn's dots as its mark, and no sentence", () => {
+	// The pending bubble is the dots and nothing else: three pulsing spans, no
+	// word beside them (`docs/ui/plan.md` §The chat's own silence).
+	assert.match(
+		assistant,
+		/<div class="bubble pending"><span class="dots"><span \/><span \/><span \/><\/span><\/div>/
+	)
+	assert.ok(!/pending"><[^>]*>[^<]*[A-Za-z]{3,}/.test(assistant), "no sentence stands in the pending mark")
+	assert.match(src, /class="stop-mark" aria-hidden="true" \/>/, "and the composer's Stop is a square, not a word")
+})
+
+test("a failure is never silent: the mark, and the act that fixes it", () => {
+	// A refused send's `!` states it (title/aria-label) and opens its own acts
+	// (`lib/acts.js`: Send again / Delete) — the reachability finding, pinned.
+	assert.match(acts, /word: "Send again"/)
+	assert.match(acts, /said: "Send this message again"/)
+	assert.match(acts, /said: "Drop it from the queue"/)
+	assert.match(src, /const refused = await send_again\(msg\)/, "the act reaches the queue")
+	assert.match(src, /const refused = msg\.ghost \? drop_owed\(msg\)/, "…and a ghost's drop is the device's own")
+	assert.match(src, /<RefusalMark said=\{sel_said\} \/>/, "a refusal in the bar is said")
+	assert.match(menu, /<RefusalMark \{said\} \/>/, "a refusal in the menu is said")
+	assert.match(readFileSync(new URL("./RefusalMark.svelte", import.meta.url), "utf8"), /title=\{said\}/, "as a red mark whose sentence is a hover/tap away")
 })

@@ -237,8 +237,10 @@ export const messages = derived(
 				ghost: true,
 				// Its own key on screen: several messages may be owed at once, and
 				// the box's dedupe id is already the one name each will be retried
-				// under (`lib/sync.js`).
+				// under (`lib/sync.js`). `owed` is the fact the acts read: this
+				// message is the device's to drop or send again (`lib/acts.js`).
 				client_id: entry.client_id,
+				owed: true,
 				queued: entry.state === "queued",
 				failed: entry.state === "refused",
 			})
@@ -871,7 +873,7 @@ export async function edit_user(msg, text) {
  * Answers with the refusal's sentence where the box refused, and with null
  * where the drop landed (or there was nothing to ask). **A drop mid-turn is
  * a 409** — the running turn holds the tree (`ends.rs`) — and that refusal is
- * the person's to see, in the message's own line (`MsgLine.svelte`), not the
+ * the person's to see, where the act was (the message's opened menu), not the
  * store's to swallow: so this does *not* go through `patch_conversation`'s
  * `fail`, and busy is not a reason to refuse here. The box is the one that
  * knows; ask it.
@@ -889,4 +891,31 @@ export async function delete_message(msg) {
 	} catch (e) {
 		return refusal_of(e)
 	}
+}
+
+/**
+ * Drop a message **this device still owes the box** (`lib/sync.js`'s queue,
+ * `docs/tavla.md` §9, P8) — the Delete act a queued or refused ghost carries.
+ * What never left the device is the device's: the host, not the box, is the
+ * one that can un-say it. Answers null, the way `delete_message` does where
+ * the drop landed.
+ */
+export function drop_owed(msg) {
+	const id = get(current_id)
+	if (!id || !msg?.ghost || !msg.client_id) return null
+	sync.drop_owed(id, msg.client_id)
+	return null
+}
+
+/**
+ * **Send a refused message again** — the act a failed send's own `!` opens
+ * (`lib/acts.js`). Puts the entry back in the queue and drains it: the box's
+ * `client_id` dedupe makes a first attempt that did land a no-op, and a fresh
+ * refusal comes back as the sentence to say where the act was.
+ */
+export async function send_again(msg) {
+	const id = get(current_id)
+	if (!id || !msg?.ghost || !msg.client_id) return null
+	const error = await sync.again(id, msg.client_id)
+	return error ? refusal_of(error) : null
 }

@@ -35,18 +35,21 @@
  * `tavla-chat` — the assistant's own chat, from nothing: the empty state, a
  * typed line, the pending turn (dots, an open reasoning disclosure, Stop) and
  * **a drop the box refuses mid-turn** (409 "Still answering", said in the
- * message's own line), the answer, the disclosure folded and unfolded by a
- * click, the long markdown answer top and bottom, a tool round, **the line a
- * message carries** (closed, and open onto its words: Copy / Retry / Edit /
- * Delete), a short bubble's own line open at its foot, a file riding a message,
- * and the header's two menus.
+ * message's opened menu, in red), the answer, the disclosure folded and
+ * unfolded by a click, the long markdown answer top and bottom, a tool round,
+ * **the facts a message carries** (the time inside the bubble, the answer's
+ * head row — and no `⋯` row between two messages), the menu behind the hand
+ * (Copy / Retry / Edit / Delete, held open across the pending→saved settle),
+ * a short bubble's own menu (and the bubble keeps its width), a file riding a
+ * message, and the header's two menus.
  *
  * `tavla-room` — a room with people: the drawer's rows and dot (and the row's
  * rename/delete under the hand), the one compose button and the panel it opens
  * (the doors, then `New group`'s ticks), the log with several speakers and one
- * name per run, somebody else's own line on the left (open: their words are not
- * yours to drop), the picker over the room, the box taken out and put back (the
- * effort mark's disappearance and return), and a mention's turn.
+ * name per run, somebody else's own menu on the left (theirs: Copy, and their
+ * words are not yours to drop), the picker over the room, the box taken out
+ * and put back (the effort mark's disappearance and return), and a mention's
+ * turn.
  *
  * `tavla-drawer` — the drawer's own question, "start a conversation with anyone
  * in the box, or continue one": the one compose button, the panel's doors (the
@@ -77,6 +80,21 @@
  * the *message's* album (the three-picture message's, not the box's whole
  * library), and `Esc` closes it.
  *
+ * `tavla-acts` — **the message's own facts, and the acts behind the hand**
+ * (`docs/ui/plan.md` §The chat's own silence, the human's "lets do ii"): the
+ * time inside a person's bubble and the box's dim head row on its answer; a
+ * double-click on prose that leaves the platform's own selection standing
+ * (nothing is `user-select: none`); the gutter `⋯` under a hover; the menu
+ * the same click, a right-click and a finger's long-press open — and the
+ * prose where the long-press opens nothing but the platform's own selection;
+ * the selection surface from the header's `⋯` (nothing, one and three picked,
+ * the count and the marks, a drag that picks nothing, Escape); and **a send
+ * that failed** — the door paused mid-send (the clock in the time's slot),
+ * the drain's own refusal (the red `!`), the acts the `!` opens (Send again /
+ * Delete), the refusal said again where the act was, and the queue dropped
+ * clean. The failed half needs the stack's door, so it is skipped on a `--base`
+ * run.
+ *
  * **Every walk starts from a known state** (`fresh_chat`: the compose mark,
  * then the box's row in the panel), and
  * every wait is relative to what was on screen before the act: a kept stack
@@ -106,6 +124,7 @@ export const TAVLA_FLOWS = [
 	"tavla-trouble",
 	"tavla-drawer",
 	"tavla-media",
+	"tavla-acts",
 ]
 
 /**
@@ -166,15 +185,33 @@ export const TAVLA_NAMED = [
 	".msg.user .bubble",
 	".msg.assistant .bubble.md",
 	".msg .who",
-	".msg .msg-line",
-	// The line's own controls: the stamp every message carries, the acts it
-	// opens (words, not glyphs), and what it says when something is refused.
-	// The sizes here are the model's promise — ~28px for a desk pointer, 44
-	// for a thumb (`index.scss`, `.msg .msg-line`).
-	".msg .msg-line .stamp",
-	".msg .msg-line.open .act",
-	".msg .msg-line .said",
-	".msg .state",
+	// The facts inside a message: the time's slot (a numeral in a person's
+	// bubble, the head row on an answer, a media band's corner) and the state
+	// marks that take its place — a clock while a send waits, a red `!` where
+	// it failed. `in_bubble` in the numbers is the ruling's own claim.
+	".msg .msg-slot",
+	".msg .bubble .at",
+	".msg .who .at",
+	".msg .band-slot",
+	".msg .state-mark",
+	".msg .state-mark.bad",
+	// The acts behind the hand: the gutter `⋯`, the menu it opens (icon and
+	// label), and the refusal said where the act was.
+	".msg .gutter-act",
+	".msg .gutter-act.left",
+	".msg-menu",
+	".msg-menu .menu-item",
+	".msg-menu .refusal",
+	".refusal-mark",
+	".refusal-words",
+	// The selection surface: the header's count, the marks a set carries, the
+	// `✕` out, and a picked message's own tint.
+	".sel-bar",
+	".sel-count",
+	".sel-act",
+	".sel-leave",
+	".sel-bar .refusal",
+	".msg.picked",
 	".bubble.pending",
 	".bubble.error",
 	".stopped-note",
@@ -660,6 +697,261 @@ async function click_last(page, selector) {
 	if (!hit) throw new Error(`no ${selector}`)
 }
 
+/** A point inside the last match of a selector: `center` (the element's own
+ *  middle), `padding` (a corner of its box, past the words), or `words` (the
+ *  first text carrier inside it). What a long-press lands on is exactly the
+ *  question the prose rule answers, so the walks need all three. */
+async function point_last(page, selector, where = "center") {
+	return page.eval(`(() => {
+		const els = document.querySelectorAll(${JSON.stringify(selector)})
+		const el = els[els.length - 1]
+		if (!el) return null
+		el.scrollIntoView({ block: "center", inline: "center" })
+		const r = el.getBoundingClientRect()
+		const where = ${JSON.stringify(where)}
+		// **A finger's long press has to land where the app says a press is not
+		// prose** (docs/ui/plan.md, The chat's own silence — the human's "lets do
+		// ii"): the message's own head row — a name, a time — is the one part of
+		// it that never is. A corner is a guess: 6px above a full-width answer's
+		// bottom edge is the last line of its own words, and the app is then
+		// right to leave that press to the platform (which is what the room's
+		// mention-answer checkpoint found).
+		if (where === "padding") {
+			const head = el.querySelector(".who")
+			const hr = head?.getBoundingClientRect()
+			if (hr && hr.width > 2 && hr.height > 2)
+				return { x: hr.left + 6, y: hr.top + hr.height / 2 }
+			return { x: r.left + 6, y: r.bottom - 6 }
+		}
+		if (where === "words") {
+			const w = el.querySelector(".words, .md p, .md li, p, pre") || el
+			const wr = w.getBoundingClientRect()
+			if (wr.width > 2 && wr.height > 2)
+				return { x: wr.left + Math.min(24, wr.width / 2), y: wr.top + wr.height / 2 }
+		}
+		return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
+	})()`)
+}
+
+/** A real click on the last match of a selector — the thing a walk means
+ *  when it says "the message". A synthetic `.click()` is enough for a button
+ *  whose handler only cares that it fired; a message's tap is a pointer's,
+ *  so it is dispatched the way a hand would. */
+async function click_last_at(page, selector, where = "center") {
+	const at = await point_last(page, selector, where)
+	if (!at) throw new Error(`no element for ${selector}`)
+	for (const [type, buttons] of [
+		["mousePressed", 1],
+		["mouseReleased", 0],
+	])
+		await page.cmd("Input.dispatchMouseEvent", {
+			type,
+			x: at.x,
+			y: at.y,
+			button: "left",
+			buttons,
+			clickCount: 1,
+		})
+	await page.settle(200)
+}
+
+/** A real double-click on the last match of a selector: the platform's own
+ *  word selection. This is the fact a `user-select: none` would have taken
+ *  away (the human's "nothing is `user-select: none`"), and the one the
+ *  numbers carry as `tavla.selection_text`. */
+async function double_click(page, selector) {
+	// The point is the first *word* the element draws (a text node's own
+	// rectangle): a double-click on a coordinate can as easily land between
+	// two words and select the space, which is a picture of nothing.
+	const at = await page.eval(`(() => {
+		const els = document.querySelectorAll(${JSON.stringify(selector)})
+		const el = els[els.length - 1]
+		if (!el) return null
+		el.scrollIntoView({ block: "center", inline: "center" })
+		const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+		for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+			const m = /[^\\s]+/.exec(n.textContent || "")
+			if (!m) continue
+			const r = document.createRange()
+			r.setStart(n, m.index)
+			r.setEnd(n, m.index + m[0].length)
+			const rr = r.getBoundingClientRect()
+			if (rr.width > 1 && rr.height > 1)
+				return { x: rr.left + rr.width / 2, y: rr.top + rr.height / 2 }
+		}
+		const r = el.getBoundingClientRect()
+		return { x: r.left + 8, y: r.top + r.height / 2 }
+	})()`)
+	if (!at) throw new Error(`no element for ${selector}`)
+	for (const clickCount of [1, 2])
+		for (const [type, buttons] of [
+			["mousePressed", 1],
+			["mouseReleased", 0],
+		])
+			await page.cmd("Input.dispatchMouseEvent", {
+				type,
+				x: at.x,
+				y: at.y,
+				button: "left",
+				buttons,
+				clickCount,
+			})
+	await page.settle(250)
+}
+
+/** A real click on the nth match of a selector (0-based; negative counts
+ *  from the end) — messages are the one subject a walk has to name by place. */
+async function click_nth(page, selector, i, where = "center") {
+	const at = await page.eval(`(() => {
+		const els = [...document.querySelectorAll(${JSON.stringify(selector)})]
+		const el = els.at(${i})
+		if (!el) return null
+		el.scrollIntoView({ block: "center", inline: "center" })
+		const r = el.getBoundingClientRect()
+		const where = ${JSON.stringify(where)}
+		if (where === "padding") return { x: r.left + 6, y: r.bottom - 6 }
+		return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
+	})()`)
+	if (!at) throw new Error(`no ${selector} at ${i}`)
+	for (const [type, buttons] of [
+		["mousePressed", 1],
+		["mouseReleased", 0],
+	])
+		await page.cmd("Input.dispatchMouseEvent", {
+			type,
+			x: at.x,
+			y: at.y,
+			button: "left",
+			buttons,
+			clickCount: 1,
+		})
+	await page.settle(200)
+}
+
+/** A desk's second road to a message's acts: the right-click itself. */
+async function right_click(page, selector, where = "center") {
+	const at = await point_last(page, selector, where)
+	if (!at) throw new Error(`no element for ${selector}`)
+	for (const [type, buttons] of [
+		["mousePressed", 2],
+		["mouseReleased", 0],
+	])
+		await page.cmd("Input.dispatchMouseEvent", {
+			type,
+			x: at.x,
+			y: at.y,
+			button: "right",
+			buttons,
+			clickCount: 1,
+		})
+	await page.settle(250)
+}
+
+/**
+ * A finger's long-press.
+ *
+ * **Headless chromium does not synthesize the platform's `contextmenu`** from
+ * a raw touch press (`Input.dispatchTouchEvent` moves the pointer and nothing
+ * else — measured, not assumed), so the walk dispatches the real touch
+ * *start* — the app's own `pointerdown` reads `touch`, which is exactly what
+ * its prose rule asks — and then the event the platform would send, at the
+ * same point. What the app does with it is all the app's own.
+ */
+async function long_press(page, selector, where = "padding") {
+	const at = await point_last(page, selector, where)
+	if (!at) throw new Error(`no element for ${selector}`)
+	await page.cmd("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: at.x, y: at.y }] })
+	await sleep(550)
+	await page.eval(`(() => {
+		const el = document.elementFromPoint(${at.x}, ${at.y})
+		el?.dispatchEvent(
+			new MouseEvent("contextmenu", {
+				bubbles: true,
+				cancelable: true,
+				clientX: ${at.x},
+				clientY: ${at.y},
+			})
+		)
+		return !!el
+	})()`)
+	await sleep(120)
+	// **A long press cancels the tap it interrupted**, so the gesture ends the
+	// way the platform's own recognizer ends it: a `touchCancel`, and no
+	// `click`. Measured (a probe under `.tmp`, and what the first run of this
+	// walk caught): a plain `touchEnd` here delivered `click` — the injection's
+	// own artifact, because chromium saw a 670ms *tap* and we supplied the
+	// `contextmenu` ourselves — and that click is `App`'s window click, which
+	// puts away the very menu the press just asked for.
+	await page.cmd("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] })
+	await page.settle(250)
+}
+
+/** A message's acts, the way this size can open them: a desk right-clicks
+ *  the message itself, a finger long-presses where the press is *not* prose
+ *  (`docs/ui/plan.md` §The chat's own silence, the human's "lets do ii"). */
+async function open_msg_menu(page, size, selector, where = "center") {
+	if (size.touch) await long_press(page, selector, where === "center" ? "padding" : where)
+	else await right_click(page, selector, where)
+}
+
+/** One item of the open message menu, by the word it wears. */
+async function menu_item(page, word) {
+	await click_text(page, ".msg-menu .menu-item", word)
+}
+
+/** A drag across prose, the way a hand selects words: press at its left,
+ *  move past its right, let go. What the browser is left holding is
+ *  `tavla.selection_text` in the numbers — the fact `user-select: none`
+ *  would have taken away. */
+async function drag_select(page, selector) {
+	const at = await page.eval(`(() => {
+		const els = document.querySelectorAll(${JSON.stringify(selector)})
+		const el = els[els.length - 1]
+		if (!el) return null
+		el.scrollIntoView({ block: "center" })
+		const r = el.getBoundingClientRect()
+		return { x1: r.left + 2, y: r.top + r.height / 2, x2: r.right - 2 }
+	})()`)
+	if (!at) throw new Error(`no element for ${selector}`)
+	await page.cmd("Input.dispatchMouseEvent", {
+		type: "mousePressed",
+		x: at.x1,
+		y: at.y,
+		button: "left",
+		buttons: 1,
+		clickCount: 1,
+	})
+	for (let i = 1; i <= 4; i++)
+		await page.cmd("Input.dispatchMouseEvent", {
+			type: "mouseMoved",
+			x: at.x1 + ((at.x2 - at.x1) * i) / 4,
+			y: at.y,
+			button: "left",
+			buttons: 1,
+		})
+	await page.cmd("Input.dispatchMouseEvent", {
+		type: "mouseReleased",
+		x: at.x2,
+		y: at.y,
+		button: "left",
+		buttons: 0,
+		clickCount: 1,
+	})
+	await page.settle(250)
+}
+
+/** Escape, wherever the focus is — App's `on_window_keydown` reads it. */
+async function escape(page) {
+	for (const type of ["keyDown", "keyUp"])
+		await page.cmd("Input.dispatchKeyEvent", {
+			type,
+			key: "Escape",
+			code: "Escape",
+			windowsVirtualKeyCode: 27,
+		})
+	await page.settle(200)
+}
+
 /** The island is up: the composer stands (the drawer may be a closed phone
  *  takeover — that is `drawer`'s business, not this wait's). */
 const alive = `!!document.querySelector("footer textarea")`
@@ -746,42 +1038,41 @@ async function drive_chat(page, size, shoot, { base, files }) {
 	await shoot("pending", size)
 
 	// **A drop under a running turn is the box's refusal to give** (`ends.rs`:
-	// 409, "Still answering…"), and the message's own line says so where the
-	// act was — never a disabled button swallowing it. The ask is the message
-	// being dropped; the turn is still running (the answer's own dots are up),
-	// so the box is holding the conversation. (The stub holds `slow` ~7 s,
-	// which is this window — and the one below, where the line opens on the
-	// pending answer.)
-	await click_last(page, ".msg.user .msg-line .stamp")
-	await page.settle(150)
-	await click_text(page, ".msg .msg-line.open .act", "Delete")
-	await wait_for(page, `!!document.querySelector(".msg .msg-line .said")`, "the box's refusal")
+	// 409, "Still answering…"), and it is said where the act was — in the
+	// message's opened menu, in red — never a disabled button swallowing it.
+	// The ask is the message being dropped; the turn is still running (the
+	// answer's own dots are up), so the box is holding the conversation. (The
+	// stub holds `slow` ~7 s, which is this window — and the one below, where
+	// the pending answer's own menu is opened.)
+	await open_msg_menu(page, size, ".msg.user")
+	await wait_for(page, `!!document.querySelector(".msg-menu")`, "the message's acts")
+	await menu_item(page, "Delete")
+	await wait_for(page, `!!document.querySelector(".msg-menu .refusal")`, "the box's refusal")
 	await page.settle(200)
 	await shoot("drop-refused", size)
-	// The refusal has done its job; put the line away so the rest of the walk
+	// The refusal has done its job; put the menu away so the rest of the walk
 	// is the walk it was.
 	await page.eval(`(() => { document.body.click(); return true })()`)
 	await page.settle(200)
 
-	// **The same line across the settle.** The pending answer wears its own
-	// line from its first frame, and this walk holds it open through the
+	// **The same menu across the settle.** The pending answer can be asked
+	// about from its first frame, and this walk holds its menu open through the
 	// pending→saved swap — the box rekeys the node, the whole `<article>` is
-	// rebuilt, and nothing about the line may move: it is `App.svelte`'s
-	// state, by the message's place in the log, not the message's own. The two
-	// shots are the same line: `acts-pending` (the words haven't arrived, so
-	// Copy isn't one of the acts yet — the stamp and the rest are) and
-	// `acts-settled` (the saved answer, still open). `thinking` and `answer`
-	// in this walk carry the open line on purpose, which is why they are shot
-	// here rather than before it.
-	await click_last(page, ".msg.assistant .msg-line .stamp")
-	// …and the shutter waits for both halves of that claim: the line open *and*
+	// rebuilt, and nothing about the menu may move: it is `App.svelte`'s state,
+	// by the message's place in the log, not the message's own. The two shots
+	// are the same menu: `acts-pending` (the answer still streaming, so Copy is
+	// not one of its acts yet) and `acts-settled` (the saved answer, still
+	// open). `thinking` and `answer` in this walk carry the open menu on
+	// purpose, which is why they are shot here rather than before it.
+	await open_msg_menu(page, size, ".msg.assistant")
+	// …and the shutter waits for both halves of that claim: the menu open *and*
 	// the answer still the box's (`.bubble.pending`, the dots). A camera that
 	// fired a frame later would put this name over a picture of another state,
 	// which is exactly what this wait is here to prevent.
 	await wait_for(
 		page,
-		`!!document.querySelector(".msg.assistant .msg-line.open") && !!document.querySelector(".bubble.pending")`,
-		"the answer's line open, while the answer is still pending"
+		`!!document.querySelector(".msg-menu") && !!document.querySelector(".bubble.pending")`,
+		"the answer's acts open, while the answer is still pending"
 	)
 	await page.settle(200)
 	await shoot("acts-pending", size)
@@ -798,7 +1089,7 @@ async function drive_chat(page, size, shoot, { base, files }) {
 	await page.settle(500)
 	await shoot("answer", size)
 
-	// …and the line is still open, on the node the box saved: no flicker, no
+	// …and the menu is still open, on the node the box saved: no flicker, no
 	// re-open, nothing a person's hand would have to do twice.
 	await shoot("acts-settled", size)
 	await page.eval(`(() => { document.body.click(); return true })()`)
@@ -819,14 +1110,16 @@ async function drive_chat(page, size, shoot, { base, files }) {
 	await page.settle()
 	await shoot("reasoning-folded", size)
 
-	// ── **A message's own line** (`MsgLine.svelte`) ─────────────────────
-	// What replaced the hover strip: one line at every message's foot, inside
-	// the message, **drawn without any hand over it** — this is the picture
-	// the old model could not take (`meta-static` was a phone row between two
-	// messages; on a desk the actions were invisible until hovered).
-	await shoot("line", size)
-	// …and open onto its words, at the answer's own foot.
-	await click_last(page, ".msg.assistant .msg-line .stamp")
+	// ── **The facts in the message** ─────────────────────────────────────
+	// What replaced the line under every message: the time inside a person's
+	// bubble, the answer's dim head row, the state's mark where a ghost will
+	// be — **nothing standing between two messages at all** (`MsgLine.svelte`
+	// and its 28px/44px row are gone).
+	await shoot("facts", size)
+	// …and the menu, opened on the answer: marks with their names, the surface
+	// a person deliberately opened.
+	await open_msg_menu(page, size, ".msg.assistant")
+	await wait_for(page, `!!document.querySelector(".msg-menu")`, "the answer's acts")
 	await page.settle(200)
 	await shoot("acts", size)
 	// One click anywhere else puts it away.
@@ -868,10 +1161,10 @@ async function drive_chat(page, size, shoot, { base, files }) {
 	await page.settle(400)
 	await shoot("tool-done", size)
 
-	// A short one: **the bubble the acts stand under**. The strip this
+	// A short one: **the bubble that must not stretch**. The strip this
 	// replaced was wider than the bubble and forced it wide (`hover-short`,
-	// `min-width: 9.75rem`); the line is the message's own, so the bubble
-	// keeps its width and the words stand under it.
+	// `min-width: 9.75rem`); the time's slot rides the bubble's own last-line
+	// tail now and the acts live in its menu, so the bubble keeps its width.
 	const short_users = await count(page, ".msg.user")
 	const short_answers = await count(page, ".msg.assistant")
 	await type(page, "thanks!")
@@ -890,13 +1183,17 @@ async function drive_chat(page, size, shoot, { base, files }) {
 	)
 	await page.settle(400)
 	await shoot("short", size)
-	await click_last(page, ".msg.user .msg-line .stamp")
+	await open_msg_menu(page, size, ".msg.user")
+	await wait_for(page, `!!document.querySelector(".msg-menu")`, "the short message's acts")
 	await page.settle(200)
 	await shoot("acts-short", size)
 	await page.eval(`(() => { document.body.click(); return true })()`)
 	await page.settle(200)
 
-	// A file rides a message: the chip in the composer, then on the bubble.
+	// A file rides a message: the chip in the composer, then — on the message —
+	// the band's own shape for it (`MediaBand.svelte`: a note is not a picture,
+	// so it is a card, and the band is what a message's files are now; the chip
+	// is the *composer's* tray, and only the composer's).
 	await page.set_files("footer input[type=file]", [files.notes])
 	await wait_for(
 		page,
@@ -907,7 +1204,12 @@ async function drive_chat(page, size, shoot, { base, files }) {
 	await shoot("attached", size)
 	const file_answers = await count(page, ".msg.assistant")
 	await submit(page, size)
-	await wait_for(page, `!!document.querySelector(".msg.user .files .file")`, "the files on the message")
+	await wait_for(
+		page,
+		`document.querySelector(".msg.user .media .card-name")?.textContent === ` +
+			JSON.stringify(files.notes.split("/").pop()),
+		"the file on the message"
+	)
 	// The file's own answer, by the same two halves as above: the answer's node
 	// exists, and the dots are gone.
 	await wait_for(
@@ -1015,10 +1317,11 @@ async function drive_room(page, size, shoot, { base }) {
 	await scroll_log(page, "bottom")
 	await shoot("log-bottom", size)
 
-	// Somebody else's line: on the left, where their bubble is — open, it
-	// offers Copy and nothing else: their words are not yours to drop
-	// (`lib/acts.js`).
-	await click_last(page, ".msg.user.other .msg-line .stamp")
+	// Somebody else's message: on the left, where their bubble is — its acts
+	// are behind the hand, and the menu offers Copy and nothing else: their
+	// words are not yours to drop (`lib/acts.js`).
+	await open_msg_menu(page, size, ".msg.user.other")
+	await wait_for(page, `!!document.querySelector(".msg-menu")`, "their message's acts")
 	await page.settle(200)
 	await shoot("acts-other", size)
 	await page.eval(`(() => { document.body.click(); return true })()`)
@@ -1105,10 +1408,12 @@ async function drive_room(page, size, shoot, { base }) {
 	await page.settle(500)
 	await scroll_log(page, "bottom")
 	await shoot("mention-answer", size)
-	// The box's own answer, in a room: its line offers what a room allows
+	// The box's own answer, in a room: its menu offers what a room allows
 	// (copy, no retry — forking a room is everybody's history, `docs/tavla.md`
-	// §2), and its stamp carries the name the box answers to.
-	await click_last(page, ".msg.assistant .msg-line .stamp")
+	// §2), and its head row carries the name the box answers to beside the
+	// time.
+	await open_msg_menu(page, size, ".msg.assistant")
+	await wait_for(page, `!!document.querySelector(".msg-menu")`, "the box's acts")
 	await page.settle(200)
 	await shoot("acts-mention", size)
 	await page.eval(`(() => { document.body.click(); return true })()`)
@@ -1156,10 +1461,14 @@ async function drive_narrow(page, size, shoot, { base, files }) {
 	await type(page, "one line about the amp\nand a second about the van\nand a third about the four o'clock")
 	await page.settle()
 	await shoot("composer-grown", size)
+	// The baseline is what stood there *before* this send: counting the answers
+	// after `enter` can count the turn's own pending node, and then the wait
+	// below ("more answers than that, and no dots") is a claim the saved answer
+	// can never beat — the node is re-keyed, never doubled.
+	const sent_answers = await count(page, ".msg.assistant")
 	await enter(page)
 	await page.settle()
 	if ((await count(page, ".msg.user")) === 0) await shoot("enter-newline", size)
-	const sent_answers = await count(page, ".msg.assistant")
 	await send(page)
 	await wait_for(page, `!!document.querySelector(".msg.user .bubble")`, "the send")
 	// The answer, not the beat before its dots: the assistant's own node has to
@@ -1323,25 +1632,29 @@ async function drive_trouble(page, size, shoot, { base, kill }) {
 	// they were using, over what it last held — the device's own cache is the
 	// floor under a box that cannot be reached (`docs/tavla_sync.md`) — and the
 	// words of the send that follows are the queue's, not an error's.
+	// The row lives in the drawer, and a phone size shut it after `fresh_chat`
+	// (a size that follows another keeps whatever drawer the earlier one left —
+	// this walk's second size used to pass on the first one's open drawer).
+	// Open it here, so the walk does not care which size came first.
+	await drawer(page)
 	await click_text(page, ".sidebar .conv-item", "boom")
 	await wait_for(page, `!!document.querySelector(".msg")`, "the last-known transcript")
 	await page.settle(1500)
 	await shoot("offline", size)
 
-	// A send into a dead box. Its sentence is the message band's, and through
-	// nginx the death is a *status*: the POST comes back 502, so `sync.js`
-	// reads it as a refusal — the words return to the composer and the message
-	// shows "Couldn't reach the box just now." The queue's own "Waiting to
-	// send." (`docs/tavla.md` §9 P8) wants a door that does not answer at all
-	// — a *transport* failure (`stack pause-door`), not a killed box behind
-	// nginx. The wait takes either sentence; the picture says which one this
-	// kill can reach.
+	// A send into a dead box. Through nginx the death is a *status*: the POST
+	// comes back 502, so `sync.js` reads it as a refusal — the words return to
+	// the composer and the room says "Couldn't reach the box just now." (a red
+	// bubble). The queue's own clock mark (`docs/tavla.md` §9 P8, the time's
+	// slot's `Waiting to send.` a hover away) wants a door that does not answer
+	// at all — a *transport* failure (`tavla-acts` pauses the door for that
+	// one). The wait takes either: the state mark or the refusal's sentence.
 	await type(page, "anyone there?")
 	await submit(page, size)
 	await wait_for(
 		page,
-		`!!document.querySelector(".state") || !!document.querySelector(".bubble.error")`,
-		"the send's own sentence"
+		`!!document.querySelector(".state-mark") || !!document.querySelector(".bubble.error")`,
+		"the send's own mark"
 	)
 	await page.settle(1000)
 	await shoot("offline-send", size)
@@ -1836,6 +2149,186 @@ export function write_uploads(dir) {
 	return { notes, photo, dir: at }
 }
 
+// ── 6. the message's own facts, and the acts behind the hand ─────────────
+
+/**
+ * `tavla-acts` — the human's "lets do ii", drawn.
+ *
+ * One walk, both hands (see the file's head for the checkpoint list): the
+ * facts inside a message, the gutter `⋯` and the menu a right-click and a
+ * finger's long-press open, selection mode from the header's `⋯`, and a send
+ * that failed — the queued clock, the drain's red `!`, and the acts the `!`
+ * opens.
+ *
+ * The failed half needs a door that does not answer at all: through nginx a
+ * dead box is a *status* (502), which `sync.js` reads as a refusal and hands
+ * the words back — the queue only exists for a transport failure. So the walk
+ * pauses the stack's nginx (`stack pause-door`) while the send goes out, and
+ * the send goes to **a room alice is not in** (minted as bob, through the
+ * plain door): the drain that follows the door's return is refused with the
+ * stranger's 404, once and finally — the one way a message on screen becomes
+ * `Didn't send.` (`docs/tavla.md` §9, P8).
+ */
+
+async function drive_acts(page, size, shoot, { base, pause_door, resume_door }) {
+	await page.goto(base + TAVLA)
+	await wait_for(page, alive, "the island")
+	await fresh_chat(page, size)
+
+	// Two exchanges: enough messages for a set of three, and both ends of the
+	// ruling's own split — a person's bubble and the box's head row.
+	await type(page, "One line for the record.")
+	await submit(page, size)
+	await wait_for(
+		page,
+		`document.querySelectorAll(".msg.assistant .bubble.md").length > 0 &&
+		 !document.querySelector(".bubble.pending")`,
+		"the first answer"
+	)
+	await type(page, "And a second, for the set.")
+	await submit(page, size)
+	await wait_for(
+		page,
+		`document.querySelectorAll(".msg.assistant .bubble.md").length > 1 &&
+		 !document.querySelector(".bubble.pending")`,
+		"the second answer"
+	)
+	await page.settle(500)
+	await scroll_log(page, "bottom")
+	await shoot("facts", size)
+
+	// **The words are still the platform's.** A double-click on the answer's
+	// prose selects a word — `tavla.selection_text` is that fact, and
+	// `user-select` is still `auto` (the human's "ii": nothing may take the
+	// selection away) — and the message opens nothing: the acts are behind the
+	// *hand*, not in the text. Then the selection is put away, so the pictures
+	// after this one are of what they say they are.
+	await double_click(page, ".msg.assistant .bubble.md p")
+	await shoot("selected-text", size)
+	await page.eval(`(() => { window.getSelection()?.removeAllRanges(); return true })()`)
+	await page.settle(200)
+
+	if (!size.touch) {
+		// The desk's first road: the hand on the message, and the mark that
+		// floats in the message's own outer gutter.
+		await hover_last(page, ".msg.user")
+		await shoot("gutter-hover", size)
+		await click_last_at(page, ".msg.user .gutter-act")
+		await wait_for(page, `!!document.querySelector(".msg-menu")`, "the gutter's menu")
+		await page.settle(200)
+		await shoot("menu-hover", size)
+		await page.eval(`(() => { document.body.click(); return true })()`)
+		await page.settle(200)
+		// The second: a right-click anywhere on the message — prose included,
+		// because a deliberately opened surface may name its items.
+		await right_click(page, ".msg.assistant", "words")
+		await wait_for(page, `!!document.querySelector(".msg-menu")`, "the right-click's menu")
+		await page.settle(200)
+		await shoot("menu-right", size)
+		await page.eval(`(() => { document.body.click(); return true })()`)
+		await page.settle(200)
+	} else {
+		// A finger: the long-press on the bubble's own padding opens the acts…
+		await long_press(page, ".msg.user .bubble", "padding")
+		await wait_for(page, `!!document.querySelector(".msg-menu")`, "the long-press's menu")
+		await page.settle(200)
+		await shoot("menu-long", size)
+		await page.eval(`(() => { document.body.click(); return true })()`)
+		await page.settle(200)
+		// …and on the words it is the platform's own: no menu stands, and the
+		// selection the browser is left holding is the numbers' own proof.
+		await long_press(page, ".msg.assistant .bubble.md", "words")
+		await sleep(300)
+		await shoot("prose-kept", size)
+	}
+
+	// ── selection mode: the finger's road, and it works on a desk too ──
+	await page.click(".menu-btn")
+	await page.settle(150)
+	await click_text(page, ".menu .menu-item", "Select messages…")
+	await wait_for(page, `!!document.querySelector(".sel-bar")`, "the selection surface")
+	await page.settle(200)
+	await shoot("select-none", size)
+	// **A drag across prose in the mode is still a drag**: the words are the
+	// browser's (the numbers carry `selection_text`), and no message is picked
+	// under them — the whole of "ii".
+	await drag_select(page, ".msg.assistant .bubble.md p")
+	await shoot("select-drag", size)
+	// One tapped message: the count, and the acts a single one carries.
+	await click_last_at(page, ".msg.user")
+	await page.settle(200)
+	await shoot("select-one", size)
+	// And two more — the last answer and the first one — for a set of three:
+	// the acts a set can carry, which is where the forks drop out.
+	await click_nth(page, ".msg", -1)
+	await click_nth(page, ".msg", -3)
+	await page.settle(200)
+	await shoot("select-three", size)
+	// Escape leaves the mode (and takes the picks with it).
+	await escape(page)
+	await shoot("select-left", size)
+
+	// ── a send that failed: the mark, and the acts that fix it ────────
+	if (!pause_door) {
+		console.log("[tavla] this run was pointed at a stack it did not raise — no door to pause")
+		return
+	}
+	// **A room alice is not in.** The box answers a stranger's doors the same
+	// 404 (`docs/tavla.md` §1), and that is what makes the *drain* refuse for
+	// good — the one way a message on screen becomes `Didn't send.`
+	// (`docs/tavla.md` §9, P8; a *live* send the box refuses hands the words
+	// back to the composer instead, which is `tavla-trouble`'s picture). Bob
+	// mints it through the plain door, exactly the way the seed's room was
+	// born: a room is started by the send that starts it.
+	const bob = await login(base, BOB, BOB_PASS)
+	const private_room = mint()
+	await call(base, `/tavla/conversations/${private_room}/messages`, {
+		method: "POST",
+		token: bob,
+		body: {
+			text: "bob's own room",
+			conversation: private_room,
+			client_id: mint(),
+			members: [BOB],
+			assistant: false,
+		},
+	})
+	await page.goto(`${base}${TAVLA}?c=${private_room}`)
+	await wait_for(page, alive, "the island")
+	await page.settle(300)
+	console.log("[tavla] pausing the stack's door — the send that follows is owed")
+	await pause_door()
+	await sleep(400)
+	await type(page, "does anyone hear this?")
+	await submit(page, size)
+	await wait_for(page, `!!document.querySelector(".state-mark")`, "the queued send's clock")
+	await page.settle(400)
+	await shoot("queued", size)
+	console.log("[tavla] resuming the door — the drain's refusal lands now")
+	await resume_door()
+	await wait_for(page, `!!document.querySelector(".state-mark.bad")`, "the refused send's `!`", 40000)
+	await page.settle(600)
+	await shoot("failed", size)
+	// **The `!` is the act's own door** (`lib/acts.js`): a refused send opens
+	// Send again / Delete, so a failure is never a dead end.
+	await click_last_at(page, ".state-mark")
+	await wait_for(page, `!!document.querySelector(".msg-menu")`, "the failed send's acts")
+	await page.settle(200)
+	await shoot("failed-menu", size)
+	await menu_item(page, "Send again")
+	await wait_for(
+		page,
+		`!!document.querySelector(".msg-menu .refusal")`,
+		"the refusal, said again where the act was"
+	)
+	await page.settle(300)
+	await shoot("failed-again", size)
+	await menu_item(page, "Delete")
+	await wait_for(page, `!document.querySelector(".state-mark")`, "the message dropped from the queue")
+	await page.settle(300)
+	await shoot("failed-dropped", size)
+}
+
 // ── the dispatch ────────────────────────────────────────────────────────
 
 /** Drive one tavla flow, one size. `ctx` is shoot.mjs's own: the base url,
@@ -1857,6 +2350,8 @@ export async function drive_tavla(flow, page, size, shoot, ctx) {
 			return drive_trouble(page, size, shoot, ctx)
 		case "tavla-media":
 			return drive_media(page, size, shoot, ctx)
+		case "tavla-acts":
+			return drive_acts(page, size, shoot, ctx)
 		default:
 			throw new Error(`no tavla walk named ${flow}`)
 	}

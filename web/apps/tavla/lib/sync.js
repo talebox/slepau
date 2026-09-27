@@ -288,5 +288,34 @@ export function create_sync(post, { mint = mint_id } = {}) {
 		set_in(owed$, id, undefined)
 	}
 
-	return { views$, ghosts$, owed$, owed, view, send, drain, forget }
+	/** Find the entry a message is owed under: the id this device minted for
+	 *  it (`client_id` is the ghost's own key on screen too). */
+	const entry_of = (id, client_id) =>
+		(get(owed$).get(id) || []).find((e) => e.client_id === client_id) ?? null
+
+	/** Drop one message this device owes the box — the Delete act a queued or
+	 *  refused ghost carries: what never left the device is the device's. */
+	function drop_owed(id, client_id) {
+		const entry = entry_of(id, client_id)
+		if (entry) drop(id, entry)
+	}
+
+	/**
+	 * Put a refused message back in the line and ask again — the act a failed
+	 * send's own `!` opens (WhatsApp's own: send again / delete). The entry
+	 * keeps the `client_id` it was minted with, so a first attempt the box did
+	 * save (a lost reply, not a lost message) is a no-op there.
+	 *
+	 * Answers the refusal's error where the box says no once more, and null
+	 * where the message went (or was never owed).
+	 */
+	async function again(id, client_id) {
+		const entry = entry_of(id, client_id)
+		if (!entry) return null
+		entry.state = "queued"
+		const refused_here = await drain()
+		return refused_here.find((r) => r.entry === entry)?.error ?? null
+	}
+
+	return { views$, ghosts$, owed$, owed, view, send, drain, forget, drop_owed, again }
 }

@@ -143,8 +143,8 @@ main.tavla {
 
 		// Rename and delete: on hover, on focus, and on the open row for
 		// fingers that can't hover. The row itself is the affordance and a big
-		// one; a message's own acts are the other model — drawn always, opened
-		// by its own stamp (`.msg .msg-line`, `MsgLine.svelte`).
+		// one; a message's own acts stand behind the gutter `⋯` and the
+		// right-click instead (`.msg .gutter-act`, `lib/press.js`).
 		.conv-acts {
 			display: flex;
 			flex-shrink: 0;
@@ -577,10 +577,14 @@ main.tavla {
 			background: var(--button-base, #0c2d48);
 			white-space: pre-wrap;
 			max-width: 75%;
-			// Even air, top and bottom: the line of acts stands *below* the
-			// bubble, in the message's own band (`.msg .msg-line`), not inside the
-			// bubble's padding — a short bubble no longer has to be widened to
-			// hold a strip wider than itself, and no glyph ever lands on a word.
+			// The slot the time and the state marks stand in rides this
+			// padding's bottom-right corner from *inside* the bubble
+			// (`MsgSlot.svelte`) — the padding is the air a numeral or a `!`
+			// needs, and no glyph ever lands on a word. **`flow-root`, because
+			// that slot is a float**: a full last line pushes it onto a line of
+			// its own *inside* the bubble (WhatsApp's own), and the bubble's
+			// height has to grow to hold it (a plain block's would not have to).
+			display: flow-root;
 			padding: 0.65rem 1rem;
 			border-radius: 0.4rem;
 			overflow-wrap: break-word;
@@ -1167,177 +1171,89 @@ footer .files,
 	max-width: 100%;
 }
 
-// ── **The message's own line** ─────────────────────────────────────────
-// One row at every message's foot, inside the message's own box: what the
-// message is (a ghost's state, when it was said) and the one stamp that opens
-// what can be done with it. `MsgLine.svelte` draws it; `lib/acts.js` is the
-// rule — whose side it stands on, what it says, which acts it opens.
+// ── **The facts in the message** ──────────────────────────────────────
+// A message carries its own facts (`docs/ui/plan.md` §The chat's own
+// silence, the human's "lets do ii"): the time inside a person's bubble at
+// its bottom-right corner (or the state mark where a ghost's time will be),
+// a dim head row on the box's answers, the corner of the media band where
+// the pictures are the whole message. `MsgSlot.svelte` draws all three;
+// `lib/acts.js` is the rule.
 //
-// It replaced a strip *hung* on the message's bottom corner and drawn only
-// under a hand: over the box's last words on a desk (`hover-box`), out beside
-// a short bubble (`hover-short`), and — where nothing hovers — a row of three
-// tiny glyphs standing between two messages (`meta-static`). Three defects,
-// one cause: the strip was outside the message's own flow. This line is in
-// it, so no state of it can cover a word or stand between two messages; it is
-// drawn in every state, so a thumb reaches it without a hover and an eye
-// finds it without being told; and nothing about it is stored in the message,
-// so a pending answer settling into its saved node changes nothing a person
-// sees (`App.svelte`'s `acts_at`).
-.msg .msg-line {
+// What stood here before was a line of its own under every message
+// (`MsgLine.svelte`, 28px a desk, 44 a finger) whose main content was a lone
+// `⋯` — the gap the human complained about. The acts are behind the hand
+// now: this gutter mark, a right-click, and the header's selection mode for
+// a finger.
+// **The gutter's `⋯`** — a small mark floating in the message's own outer
+// gutter (the empty margin beside the log column): absolutely placed, so it
+// costs the flow nothing, and at the same reach every time. Quiet until the
+// hand comes to the message; never a gate — a right-click opens the same menu
+// wherever the hand stands.
+.msg .gutter-act {
+	position: absolute;
+	top: 0.15rem;
+	right: -2.25rem;
+	z-index: 3;
 	display: flex;
 	align-items: center;
-	align-self: flex-end;
-	gap: 0.15rem;
-	min-height: 1.75rem;
-
-	// Somebody else's line follows their bubble to the left, its stamp on the
-	// outside edge: `row-reverse`, so the words keep their reading order.
-	&.left {
-		align-self: flex-start;
-		flex-direction: row-reverse;
-	}
-
-	// The message's own facts: the state a ghost is in, the moment a saved
-	// message was said.
-	.state,
-	.said {
-		font-size: 0.72rem;
-		white-space: nowrap;
-		opacity: 0.8;
-	}
-
-	// A refusal is red — the only loud colour here, and the one thing on this
-	// line worth reading (`docs/ui/plan.md`).
-	.said.bad {
-		color: #e0605c;
-		opacity: 1;
-	}
-
-	// When it was said: a desk's convenience — a thumb always has it, a
-	// pointer gets it with the hand already on the message, and its *width*
-	// is kept whether it is shown or not, so nothing shifts when the hand
-	// arrives.
-	.at {
-		font-size: 0.72rem;
-		white-space: nowrap;
-		opacity: 0;
-	}
-
-	// The stamp: **drawn, not revealed** — quiet, but a control a person can
-	// see without being told (nobody knew the actions were there, which is
-	// what this model is for). It sits at the outer edge of every message, so
-	// it is the same reach every time.
-	.stamp {
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		flex: 0 0 auto;
-		width: 1.75rem;
-		height: 1.75rem;
-		margin: 0;
-		padding: 0;
-		border: none;
-		border-radius: 0.35rem;
-		background: none;
-		color: inherit;
-		font-size: 1rem;
-		line-height: 1;
-		opacity: 0.7;
-		cursor: pointer;
-
-		&:hover,
-		&[aria-expanded="true"] {
-			opacity: 1;
-			background: var(--background-alt, #1a242f);
-		}
-	}
-
-	// The acts, in words: a symbol nobody can read is noise in another costume
-	// (`docs/ui/plan.md` §Show, don't tell) — which is exactly what the three
-	// glyphs this replaced were.
-	.acts {
-		display: flex;
-		align-items: center;
-		justify-content: flex-end;
-		flex-wrap: wrap;
-		gap: 0.1rem;
-	}
-
-	.act {
-		margin: 0;
-		padding: 0 0.5rem;
-		min-height: 1.75rem;
-		border: none;
-		border-radius: 0.3rem;
-		background: none;
-		color: inherit;
-		font-size: 0.8rem;
-		line-height: 1;
-		white-space: nowrap;
-		cursor: pointer;
-
-		&:hover:not(:disabled) {
-			background: var(--background-alt, #1a242f);
-		}
-
-		// Drawn, not dropped: an act refused right now must not change the
-		// row's shape under the hand (`lib/acts.js`).
-		&:disabled {
-			opacity: 0.35;
-			cursor: default;
-		}
-	}
-
-	// A finger is not a mouse pointer: the same controls with metal to hit —
-	// the stamp, and every word behind it.
-	@media (pointer: coarse) {
-		min-height: 2.75rem;
-		// A refusal is a sentence: on a phone it takes its own row above the
-		// acts rather than wrapping them under it.
-		flex-wrap: wrap;
-
-		.stamp {
-			width: 2.75rem;
-			height: 2.75rem;
-			font-size: 1.15rem;
-			opacity: 0.9;
-		}
-
-		.act {
-			min-height: 2.75rem;
-			padding: 0 0.7rem;
-			font-size: 0.95rem;
-		}
-
-		.said {
-			flex-basis: 100%;
-			text-align: right;
-		}
-
-		&.left .said {
-			text-align: left;
-		}
-	}
+	justify-content: center;
+	width: 1.75rem;
+	height: 1.75rem;
+	margin: 0;
+	padding: 0;
+	border: none;
+	border-radius: 0.35rem;
+	background: none;
+	color: inherit;
+	font-size: 1rem;
+	line-height: 1;
+	opacity: 0;
+	cursor: pointer;
 }
 
-// Under the hand the line comes to full strength — a quietening, never a
-// gate: the stamp is drawn, hittable and named without a hover.
-.msg:hover .msg-line,
-.msg:focus-within .msg-line {
-	.stamp {
-		opacity: 1;
-	}
-
-	.at {
-		opacity: 0.8;
-	}
+// Somebody else's message: its own outer gutter is the left one.
+.msg .gutter-act.left {
+	right: auto;
+	left: -2.25rem;
 }
 
-// Touch screens have no hover to reveal the time with — it stands for the
-// thumb that is already there.
-@media (hover: none) {
-	.msg .msg-line .at {
-		opacity: 0.8;
+.msg .gutter-act:hover,
+.msg .gutter-act:focus-visible,
+.msg .gutter-act[aria-expanded="true"] {
+	opacity: 0.85;
+	background: var(--background-alt, #1a242f);
+}
+
+.msg:hover .gutter-act,
+.msg:focus-within .gutter-act {
+	opacity: 0.6;
+}
+
+// Selection mode (`lib/selection.js`): a tap picks the whole message, so the
+// gutter mark steps aside — there is nothing to open while a set is being
+// built, and the header is the surface that acts on it.
+.msg.picking {
+	cursor: pointer;
+}
+
+.msg.picking .gutter-act {
+	display: none;
+}
+
+// A picked message: its own tint, so the header's count has a *where*.
+.msg.picked {
+	border-radius: 0.4rem;
+	background: color-mix(in oklab, var(--links, #41adff) 16%, transparent);
+	outline: 1px solid color-mix(in oklab, var(--links, #41adff) 40%, transparent);
+	outline-offset: 2px;
+}
+
+// The gutter's mark is a desk's own affordance: a finger has no hover to find
+// it with — the header's selection mode is the finger's road — and a window
+// too narrow to have a gutter beside the column must not be given one.
+@media (hover: none), (max-width: 68rem) {
+	.msg .gutter-act {
+		display: none;
 	}
 }
 

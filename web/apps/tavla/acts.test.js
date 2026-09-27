@@ -1,24 +1,30 @@
 /**
- * **The message's own line** — the actions model's rules (`lib/acts.js`) and
- * the one drawing of them (`MsgLine.svelte`), held to both its promises:
+ * **The message's own facts** — the acts model's rules (`lib/acts.js`) and
+ * the drawings of them, held to the human's ruling ("lets do ii", WhatsApp's
+ * shape):
  *
- * - a message's line is *inside* the message, at every message's foot, in
- *   every state — so no state of it can cover a word (`hover-box`'s strip lay
- *   over the box's last line) or stand between two messages (`meta-static`'s
- *   row of glyphs on a phone);
- * - it is drawn without a hover and sized for a hand — 28px for a desk
- *   pointer, 44 for a thumb — because the actions existed all along and
- *   nobody could find them;
- * - it offers *words* (`Copy`, `Retry`, `Edit`, `Delete`) rather than the
- *   three glyphs nobody could read, and it keeps its shape between states:
- *   an act refused right now is drawn `off`, not dropped;
+ * - the time lives **inside** the message: a person's bubble carries it at
+ *   its bottom-right corner (the last line's tail, `MsgSlot.svelte`), the
+ *   box's answers carry it in their dim head row (`Lyra · 09:59` in a room,
+ *   the time alone in the box's own chat), and a media-only message wears it
+ *   over the band's own corner;
+ * - **nothing else stands under a message**: the `.msg-line` row is gone —
+ *   from the stylesheet, from both message components, and from the log;
+ * - the acts are **behind the hand**: a small `⋯` floating in the message's
+ *   outer gutter (`GutterAct.svelte`), a right-click (`lib/press.js`), and a
+ *   menu that names its items (`MsgMenu.svelte`) — and *marks*, never words
+ *   standing in the flow: every mark's name is its `title`/`aria-label`;
+ * - a state takes the time's slot as a mark — a clock, a red `!` — and **a
+ *   failure is never silent**: its sentence is the mark's `aria-label`, and
+ *   the mark is the act's own door (a refused send opens Send again /
+ *   Delete);
  * - and the one state that has to outlive a pending answer settling into its
  *   saved node (`turns.rs` rekeys it; the `<article>` is rebuilt) is held
  *   above the log in `App.svelte`, not in the message.
  *
  * Plus the refusals the model is honest about: a drop the box refuses mid-turn
  * (409 "Still answering" — `ends.rs`) and a clipboard that says no are both
- * said in the line, never swallowed.
+ * said where the act was, never swallowed.
  */
 
 import { test } from "node:test"
@@ -30,6 +36,7 @@ import {
 	STILL,
 	acts_of,
 	line_state,
+	mine_of,
 	refusal_of,
 	refusal_text,
 	side_of,
@@ -40,7 +47,10 @@ const read = (name) => readFileSync(new URL(name, import.meta.url), "utf8")
 const src = read("./App.svelte")
 const assistant = read("./AssistantMessage.svelte")
 const user = read("./UserMessage.svelte")
-const line = read("./MsgLine.svelte")
+const slot = read("./MsgSlot.svelte")
+const gutter = read("./GutterAct.svelte")
+const menu = read("./MsgMenu.svelte")
+const icon = read("./ActIcon.svelte")
 const scss = read("./index.scss")
 
 /** The template only — the scripts and a component's own stylesheet out of the way. */
@@ -63,27 +73,48 @@ function rule(text, selector) {
 	assert.fail(`${selector}'s rule closes`)
 }
 
-/** Everything from the line's own rule on: the rules that are *about* it. */
-const line_css = scss.slice(scss.indexOf(".msg .msg-line {"))
-
 const msg = (fields) => ({ role: "user", content: "morning — are we bringing the amp?", node: "n1", ...fields })
 
 // ── the rule (`lib/acts.js`) ────────────────────────────────────────────
 
-test("a line follows its bubble's side; the box's own words are the column's", () => {
+test("a message's side follows its author; the box's own words are the column's", () => {
 	assert.equal(side_of(msg({}), { in_room: true, mine: true }), "right", "mine on the right")
 	assert.equal(side_of(msg({ author: "bob" }), { in_room: true, mine: false }), "left", "theirs on the left")
 	assert.equal(side_of(msg({}), {}), "right", "a one-to-one is all mine")
 	assert.equal(
 		side_of(msg({ role: "assistant", name: "Lyra" }), { in_room: true, mine: false }),
 		"right",
-		"the box's line keeps the document column's edge, in a room like anywhere else"
+		"the box's own words keep the document column's edge, in a room like anywhere else"
 	)
 })
 
-test("a ghost's line says where the message stands, and only a ghost's does", () => {
-	assert.equal(line_state(msg({ ghost: true, queued: true })), "Waiting to send.")
-	assert.equal(line_state(msg({ ghost: true, failed: true })), "Didn't send.")
+test("mine is whose message it is, and a ghost is always the device's own", () => {
+	assert.equal(mine_of(msg({}), {}), true, "a one-to-one is all mine")
+	assert.equal(mine_of(msg({ author: "bob" }), { in_room: true, me: "alice" }), false)
+	assert.equal(mine_of(msg({ author: "alice" }), { in_room: true, me: "alice" }), true)
+	assert.equal(
+		mine_of(msg({ author: "bob", ghost: true }), { in_room: true, me: "alice" }),
+		true,
+		"a ghost has not left this device yet — whoever's name is on it"
+	)
+	assert.equal(
+		mine_of(msg({ role: "assistant", name: "Lyra" }), { in_room: true, me: "alice" }),
+		false,
+		"the box's words are not a person's"
+	)
+})
+
+test("a state is a mark with its sentence a hover away, and only a ghost has one", () => {
+	assert.deepEqual(
+		line_state(msg({ ghost: true, queued: true })),
+		{ id: "queued", mark: "clock", said: "Waiting to send.", bad: false },
+		"queued: a clock, whose words are Waiting to send."
+	)
+	assert.deepEqual(
+		line_state(msg({ ghost: true, failed: true })),
+		{ id: "failed", mark: "!", said: "Didn't send.", bad: true },
+		"refused: a red !, whose words are Didn't send."
+	)
 	assert.equal(line_state(msg({ ghost: true })), null, "on the wire the bubble's pulse says it")
 	assert.equal(line_state(msg({})), null, "a saved message's state is its time")
 })
@@ -98,13 +129,36 @@ test("the acts are the message's own, in one order, whoever is looking", () => {
 	assert.deepEqual(
 		ids(acts_of(msg({ role: "assistant", content: "" }), {})),
 		["retry", "delete"],
-		"nothing said yet is nothing to copy — the stamp stays, for the drop"
+		"nothing said yet is nothing to copy — the menu stays, for the drop"
 	)
-	assert.deepEqual(ids(acts_of(msg({ ghost: true, queued: true }), { mine: true })), ["copy"])
+	assert.deepEqual(
+		ids(acts_of(msg({ ghost: true, queued: true }), { mine: true })),
+		["copy"],
+		"a *live* ghost is one in flight: the box may already hold it, so nothing here un-sends it"
+	)
 	assert.deepEqual(
 		ids(acts_of(msg({ ghost: true, content: "" }), { mine: true })),
 		[],
-		"a ghost with no words has nothing to ask for — no stamp, so no lie"
+		"a ghost with no words has nothing to ask for — no mark, so no lie"
+	)
+})
+
+test("a message the device still owes the box is the device's to fix or drop", () => {
+	// The failed-send reachability finding, pinned: a *refused* ghost used to
+	// be offered nothing but Copy — no act anywhere fixed it. The `!` opens
+	// these (WhatsApp's own: tap the `!` → send again / delete).
+	const failed = acts_of(msg({ ghost: true, owed: true, failed: true, content: "send me" }), {
+		mine: true,
+	})
+	assert.deepEqual(failed.map((a) => a.id), ["copy", "again", "delete"])
+	assert.equal(failed.find((a) => a.id === "again").word, "Send again")
+	const queued = acts_of(msg({ ghost: true, owed: true, queued: true }), { mine: true })
+	assert.deepEqual(queued.map((a) => a.id), ["copy", "delete"], "a queued one can be dropped")
+	// A live ghost (owed false) keeps Copy alone: `store.js`'s `messages`
+	// marks only what the queue holds.
+	assert.deepEqual(
+		acts_of(msg({ ghost: true }), { mine: true }).map((a) => a.id),
+		["copy"]
 	)
 })
 
@@ -128,7 +182,7 @@ test("a room forks nothing, and drops only what is yours", () => {
 	)
 })
 
-test("an act refused right now is drawn off, not dropped: the row keeps its shape", () => {
+test("an act refused right now is drawn off, not dropped: the menu keeps its shape", () => {
 	const busy = acts_of(msg({}), { mine: true, busy: true })
 	assert.deepEqual(busy.map((a) => a.id), ["copy", "edit", "delete"], "same acts, same order")
 	const edit = busy.find((a) => a.id === "edit")
@@ -142,7 +196,7 @@ test("an act refused right now is drawn off, not dropped: the row keeps its shap
 	)
 })
 
-test("the stamp names the message it opens, and a room's box by the name it answers to", () => {
+test("the mark names the message it opens, and a room's box by the name it answers to", () => {
 	assert.equal(stamp_said(msg({}), {}), "Actions for your message")
 	assert.equal(stamp_said(msg({ role: "assistant" }), {}), "Actions for this answer")
 	assert.equal(
@@ -178,120 +232,162 @@ test("a refusal reads as a sentence, never as a status or a page", () => {
 	assert.equal(refusal_of("Couldn't reach /tavla just now"), "Couldn't reach /tavla just now")
 })
 
-// ── the drawing (`MsgLine.svelte`) ──────────────────────────────────────
+// ── the drawings ───────────────────────────────────────────────────────
 
-test("one line, drawn by both message components, in every state", () => {
-	assert.match(assistant, /import MsgLine from "\.\/MsgLine\.svelte"/)
-	assert.match(user, /import MsgLine from "\.\/MsgLine\.svelte"/)
-	assert.match(assistant, /<MsgLine \{msg\} \{acts\} \{on_acts\} \/>/)
-	assert.match(user, /<MsgLine \{msg\} \{mine\} \{acts\} \{on_acts\} on_edit=\{start_edit\} \/>/)
-
-	// The row used to be gated: `{#if !msg.pending && (!$busy || !last)}` — or
-	// it stood only under a hand. Nothing may gate it now: the same line in
-	// every state is the model.
-	assert.ok(!/\{msg\.pending\}/.test(markup(assistant)), "the line is not hidden while pending")
-	assert.ok(!/export let last/.test(assistant), "the last-message special case is gone")
-	assert.ok(!/\.meta|\.actions/.test(markup(assistant) + markup(user)), "the old strip is gone")
-
-	// A ghost and a saved message are one drawing, not two: the state moved
-	// onto the line (`line_state`), and the two branches collapsed.
-	assert.ok(!/\{:else if msg\.ghost\}/.test(user), "one branch for a ghost and a saved message")
-	assert.match(user, /class:sending=\{msg\.ghost && !msg\.queued && !msg\.failed\}/)
-})
-
-test("the stamp is a real button, named, with its openness said", () => {
-	assert.match(line, /class="stamp"/)
-	assert.match(line, /aria-expanded=\{acts\}/, "a stamp that is open says so")
-	assert.match(line, /aria-label=\{stamp_said\(msg, \{/, "and it names the message, not just itself")
-	assert.match(line, /title="Message actions"/)
-	assert.match(line, /<button[\s\S]*?on:click=\{toggle\}/, "the stamp is what opens the line")
-	assert.ok(!/>[⧉↻✎✕]</.test(line), "no bare glyph stands for an action any more")
-})
-
-test("the acts are words, and the line says what just happened", () => {
-	assert.match(line, /\{#each items as act \(act\.id\)\}/)
-	assert.match(line, /\{act\.word\}<\/button>/)
-	assert.match(line, /disabled=\{act\.off\}/, "an act refused now is drawn off")
-	assert.match(line, /title=\{act\.off && act\.why \? act\.why : act\.said\}/, "with its reason")
-	assert.match(line, /class="said" class:bad=\{said\.bad\} aria-live="polite"/, "a refusal is heard")
-	assert.match(line, /Couldn't copy, select it by hand\./, "a refused clipboard is said")
+test("the time is a numeral inside the message, never a phrase standing under it", () => {
+	// `lib/time.js::stamp` is the rule (time.test.js); this is where it is read.
+	assert.match(slot, /import \{ absolute, iso, stamp \} from "\.\/lib\/time\.js"/)
+	assert.match(slot, /\{stamp\(msg\.at\)\}/, "the visible reading is the date rule")
+	assert.match(slot, /datetime=\{iso\(msg\.at\)\}/)
 	assert.match(
-		line,
-		/\$: if \(!acts && said\) say\(null\)/,
-		"and what the line said goes with the open line: a refusal never lingers"
+		slot,
+		/title=\{ago \? `\$\{ago\} ago — \$\{absolute\(msg\.at\)\}` : absolute\(msg\.at\)\}/,
+		"the relative reading and the absolute instant are a hover away"
 	)
-	assert.match(line, /line_state|state\b/, "the ghost's state stands on the line")
-	// A refused drop is the box's sentence, said where the act was — not
-	// swallowed by a `disabled` button (`store.js`'s `delete_message`).
-	assert.match(line, /const refused = await delete_message\(msg\)/)
-	assert.match(line, /if \(refused\) say\(refused, true\)/)
+	assert.ok(!/PassedSince/.test(markup(slot)), "no ticking phrase stands in the flow any more")
+
+	// A person's bubble: the slot is *inside* the bubble, floated to its
+	// bottom-right corner. The box's answers: a dim head row.
+	assert.match(user, /<MsgSlot \{msg\} \{state\} on_acts=\{on_acts\} \/>/, "the bubble carries it")
+	assert.match(
+		rule(read("./UserMessage.svelte").split("<style>")[1], ".bubble :global(.msg-slot)"),
+		/float: right/,
+		"and the slot rides the last line's tail"
+	)
+	assert.match(assistant, /<span class="who">[\s\S]*?<MsgSlot \{msg\} \/>[\s\S]*?<\/span>/, "the head row carries the box's own")
+	assert.match(assistant, /\{\$assistant_name \|\| msg\.name\}<\/span>/, "the name where a room draws one")
+	assert.match(assistant, /class="sep" aria-hidden="true">·<\/span>/, "and the · between name and time")
+})
+
+test("the state mark takes the time's slot, is named, and opens the acts that fix it", () => {
+	assert.match(slot, /class="state-mark"/)
+	assert.match(slot, /title=\{state\.said\}/, "the sentence is the mark's title")
+	assert.match(slot, /aria-label=\{state\.said\}/, "…and its name")
+	assert.match(slot, /class:bad=\{state\.bad\}/, "a refusal is the loud one")
+	assert.match(slot, /state\.mark === "!"/, "the refused mark is the `!`")
+	assert.match(slot, /<ActIcon id="queued" size=\{14\} \/>/, "a queued one is the clock mark")
+	assert.match(
+		slot,
+		/on:click\|stopPropagation=\{\(e\) => on_acts\?\.\(anchor_below\(e\.currentTarget\)\)\}/,
+		"and the mark is the acts' own door — no failure without a way out of it"
+	)
+	assert.ok(!/Didn't send\.[^"]*<\/?span/.test(markup(slot)), "the sentence is never drawn")
+
+	// The media message is not an exception: its band's corner is the slot.
+	assert.match(user, /<span class="band-slot"><MsgSlot \{msg\} \{state\} on_acts=\{on_acts\} \/><\/span>/)
+	assert.match(rule(read("./UserMessage.svelte").split("<style>")[1], ".band-slot"), /position: absolute/)
+})
+
+test("the acts are marks behind the hand: the gutter ⋯, the menu that names them", () => {
+	// One gutter mark, both message components, on the side the message stands.
+	assert.match(user, /<GutterAct[\s\S]*?say=\{stamp_said\(msg, \{ in_room: \$in_room, mine \}\)\}/)
+	assert.match(assistant, /<GutterAct[\s\S]*?say=\{stamp_said\(msg, \{ in_room: \$in_room, mine: false \}\)\}/)
+	assert.match(gutter, /\{#if items\.length\}/, "no acts, no mark — a button that opens nothing is a lie")
+	assert.match(gutter, />⋯<\/button>/, "the mark itself")
+	assert.match(gutter, /aria-expanded=\{open\}/, "and it says whether its menu is open")
+	assert.match(gutter, /title=\{say\}/, "named: which message these acts are about")
+	assert.match(gutter, /class:left=\{side === "left"\}/, "somebody else's mark stands in the left gutter")
+
+	// The menu: deliberately opened, so it names its items — icon *and* label.
+	assert.match(menu, /\{#each items as act \(act\.id\)\}/)
+	assert.match(menu, /<ActIcon id=\{act\.id\} \/>/)
+	assert.match(menu, /<span class="word">\{act\.word\}<\/span>/)
+	assert.match(menu, /disabled=\{act\.off\}/, "an act refused now is drawn off")
+	assert.match(menu, /title=\{act\.off && act\.why \? act\.why : act\.said\}/, "with its reason")
+	assert.match(menu, /\{#if said\}[\s\S]*?<RefusalMark \{said\} \/>/, "a refusal is said where the act was")
+	assert.match(menu, /role="menu" aria-label=\{say\}/, "and the menu names the message it is about")
+
+	// Every mark keeps its name: the icons are the house's own vocabulary.
+	assert.match(icon, /id === "copy"/)
+	assert.match(icon, /id === "retry" \|\| id === "again"/)
+	assert.match(icon, /id === "edit"/)
+	assert.match(icon, /id === "delete"/)
+	assert.match(icon, /aria-hidden="true"/)
+})
+
+test("the press rules: a right-click anywhere, a finger's long-press only off prose", () => {
+	const press = read("./lib/press.js")
+	assert.match(press, /node\.addEventListener\("contextmenu", menu\)/)
+	assert.match(press, /pointer === "touch" && over_prose\(e\.target\)/, "a finger on prose is the platform's own")
+	assert.match(press, /e\.preventDefault\(\)/, "anywhere else the menu opens")
+	assert.match(press, /export function over_prose/)
+	assert.match(press, /export function press/)
+	// Selection mode's tap, and the drag that is still a drag.
+	assert.match(press, /selection_text\(\) && !had_selection/, "a drag that selected text is not a pick")
+	assert.match(press, /Math\.hypot\(e\.clientX - down_at\.x, e\.clientY - down_at\.y\) > 6/, "a hand that moved is selecting words, not tapping")
+	assert.match(press, /node\.addEventListener\("click", click, true\)/, "a pick, not the lightbox under it")
+	// Nothing here is `user-select: none`: prose and code stay selectable.
+	assert.ok(!/user-select\s*:/.test(press + scss + slot + user), "no user-select anywhere in the band")
 })
 
 test("the one state that must outlive a settle is held above the log", () => {
-	assert.match(src, /let acts_at = null/, "App holds it, by the message's place in the log")
-	assert.match(src, /acts=\{acts_at === i\}/, "and hands it down by that place")
+	assert.match(src, /let menu_at = null/, "App holds it, by the message's place in the log")
+	assert.match(src, /on_acts=\{\(at\) => open_acts\(i, at\)\}/, "and hands it down by that place")
 	assert.equal(
-		(src.match(/on_acts=\{\(open\) => \(acts_at = open \? i : null\)\}/g) ?? []).length,
+		(src.match(/on_acts=\{\(at\) => open_acts\(i, at\)\}/g) ?? []).length,
 		2,
-		"both message components are told back the state they should be"
+		"both message components are told the anchor they were asked from"
 	)
-	assert.match(src, /if \(acts_in !== \$current_id\)/, "another conversation closes it")
-	assert.match(src, /closest\?\.\("\.msg \.msg-line"\)/, "a click outside the line puts it away")
-	assert.match(src, /else if \(acts_at !== null\) acts_at = null/, "and so does Escape")
+	assert.match(src, /if \(menu_in !== \$current_id\)/, "another conversation closes it")
+	assert.match(src, /closest\?\.\("\.msg-menu, \.gutter-act, \.state-mark"\)/, "a click outside the menu puts it away")
+	assert.match(src, /else if \(menu_at !== null\) menu_at = null/, "and so does Escape")
 	assert.ok(
-		!/acts_at/.test(assistant) && !/acts_at/.test(user),
+		!/menu_at/.test(assistant) && !/menu_at/.test(user),
 		"no message keeps the state itself — the pending→saved swap rebuilds it"
 	)
 })
 
-// ── the stylesheet ──────────────────────────────────────────────────────
-
-test("the line is in the flow: it can cover no word and stand between no two messages", () => {
-	const body = rule(scss, ".msg .msg-line")
-	assert.match(body, /display: flex/)
-	assert.match(body, /align-self: flex-end/)
-	assert.ok(!/position: absolute/.test(body), "an overlay is exactly what it must not be")
-	assert.ok(!/pointer-events:\s*none/.test(body), "and it is never unhittable")
-	assert.match(
-		body,
-		/&\.left \{\n\t\talign-self: flex-start;\n\t\tflex-direction: row-reverse;/,
-		"somebody else's line follows their bubble"
+test("a refusal is said once, where the act was — in the menu or in the bar", () => {
+	assert.match(src, /const refused = await send_again\(msg\)/)
+	assert.match(src, /if \(refused\) menu_said = refused/, "a refused send again is said in the menu")
+	assert.match(src, /const refused = msg\.ghost \? drop_owed\(msg\) : await delete_message\(msg\)/)
+	assert.match(src, /if \(refused\) \{\s*sel_said = refused\s*return\s*\}/, "and a refused drop in the bar keeps the mode")
+	assert.match(src, /Couldn't copy, select it by hand\./, "a refused clipboard is said")
+	assert.match(src, /<RefusalMark said=\{sel_said\} \/>/, "the bar's refusal is the mark")
+	const mark = read("./RefusalMark.svelte")
+	assert.match(mark, /title=\{said\}/, "a refusal's sentence is its mark's title")
+	assert.match(mark, /aria-label=\{said\}/, "…and its name")
+	assert.match(mark, /\{#if open\}/, "a tap brings the words themselves")
+	assert.ok(
+		!/said\) say\(/.test(src) && !/class="said"/.test(src),
+		"the old line's transient sentence is gone with the line"
 	)
-	assert.ok(!/\.msg \.meta/.test(scss), "the hung corner is gone")
-	assert.ok(!/min-width: 9\.75rem/.test(scss), "so is the widened short bubble it needed")
 })
 
-test("it is drawn without a hover, and a hand gets a box to hit", () => {
-	const body = rule(scss, ".msg .msg-line")
-	const stamp = rule(body, "\t.stamp")
-	// Drawn, not revealed: the complaint that started this was that nobody
-	// knew the actions were there. No `opacity: 0`, no `pointer-events: none`
-	// — a quiet stamp, sized for the hand.
-	assert.ok(!/opacity: 0;/.test(stamp), "the stamp is visible without a hover")
-	assert.match(stamp, /opacity: 0\.7;/, "quiet, but drawn")
-	assert.match(stamp, /width: 1\.75rem;/)
-	assert.match(stamp, /height: 1\.75rem;/, "~28px for a desk pointer")
-	const coarse = rule(body, "\t@media (pointer: coarse)")
-	assert.match(coarse, /min-height: 2\.75rem/, "44px of line for a thumb")
-	assert.match(rule(coarse, "\t\t.stamp"), /width: 2\.75rem;/, "and a 44px stamp")
-	assert.match(rule(coarse, "\t\t.act"), /min-height: 2\.75rem;/)
-	assert.match(
-		rule(coarse, "\t\t.said"),
-		/flex-basis: 100%/,
-		"a refusal takes its own row rather than wrapping the acts under it"
-	)
-	// Hover brightens; it never reveals (there is nothing to reveal).
-	assert.match(rule(line_css, ".msg:hover .msg-line,\n.msg:focus-within .msg-line"), /opacity: 1/)
+// ── selectability, and the stylesheet ──────────────────────────────────
+
+test("nothing about a message is unhideable text: the bubble is selectable prose", () => {
+	// The human's own "ii": a drag still selects text and a long-press on prose
+	// is still the platform's. No rule may take the selection away.
+	for (const rule_text of [scss, read("./UserMessage.svelte"), read("./AssistantMessage.svelte"), slot]) {
+		assert.ok(!/user-select\s*:/.test(rule_text), "no user-select in the message band")
+	}
 })
 
-test("a thumb sees the time — a hover-only fact would be missing there", () => {
-	const body = rule(scss, ".msg .msg-line")
-	assert.match(rule(body, "\t.at"), /opacity: 0;/, "a desk's time waits for the hand")
+test("the line under every message is gone — from the flow and from the sheet", () => {
+	assert.ok(!/msg-line/.test(scss), "no `.msg-line` rule anywhere")
+	assert.ok(!/MsgLine/.test(src + user + assistant), "no component imports it")
+	assert.ok(!/\.acts\b/.test(rule(scss, ".msg")), "and the in-flow acts row is gone with it")
+	const gutter_css = rule(scss, ".msg .gutter-act")
+	assert.match(gutter_css, /position: absolute/, "the gutter mark costs the flow nothing")
+	assert.match(gutter_css, /right: -2\.25rem/, "it floats in the message's own outer gutter")
 	assert.match(
-		rule(line_css, "@media (hover: none)"),
-		/\.at \{\n\t\topacity: 0\.8;/,
-		"and stands for the thumb that is already there"
+		rule(scss, ".msg .gutter-act.left"),
+		/right: auto;\n\tleft: -2\.25rem;/,
+		"theirs on the left"
 	)
+	assert.match(gutter_css, /opacity: 0;/, "quiet until the hand comes")
+	assert.match(
+		rule(scss, ".msg:hover .gutter-act,\n.msg:focus-within .gutter-act"),
+		/opacity: 0\.6/,
+		"and under the hand it comes to"
+	)
+	assert.match(
+		rule(scss, "@media (hover: none), (max-width: 68rem)"),
+		/\.msg \.gutter-act \{\n\t\tdisplay: none;/,
+		"a finger, and a window with no gutter beside the column, get no mark"
+	)
+	assert.match(rule(scss, ".msg.picked"), /background: color-mix/, "a picked message wears its own tint")
 })
 
 // ── the empty state: the shapes, and not one word ──────────────────────
@@ -301,7 +397,6 @@ test("a new chat's screen carries no sentence, and needs no name", () => {
 	// own silence): the threshold is the drawn answer shapes, so the sentence
 	// that named the box there — and the derived name it needed — are gone.
 	assert.ok(!/Ask \{called\} anything/.test(markup(src)), "the invitation sentence is gone")
-	assert.ok(!/user_settings/.test(src), "…and the name it was built from")
 	assert.match(markup(src), /class="answer-shapes"/, "the shapes are what stands")
 })
 
@@ -311,18 +406,21 @@ test("a send says what it left behind, and never holds the words for a file", ()
 	assert.match(src, /import \{ left_behind \} from "\.\/lib\/attach\.js"/)
 	assert.match(src, /const left = left_behind\(\$attachments\)/)
 	assert.match(src, /Sent without \{tray_note\.join\(", "\)\}/)
-	assert.match(src, /if \(sent\?\.ok \|\| sent\?\.queued\)/, "a send that went, or is queued")
-	assert.match(rule(scss, "footer"), /\.tray-note \{\n\t\tmargin: 0;/)
+	assert.match(scss, /\.tray-note \{\n\t\tmargin: 0;/)
 })
 
 // ── it all still compiles ───────────────────────────────────────────────
 
-test("every touched component still compiles, line and all", () => {
+test("every touched component still compiles, marks and all", () => {
 	for (const [name, text] of [
 		["App.svelte", src],
 		["AssistantMessage.svelte", assistant],
 		["UserMessage.svelte", user],
-		["MsgLine.svelte", line],
+		["MsgSlot.svelte", slot],
+		["GutterAct.svelte", gutter],
+		["MsgMenu.svelte", menu],
+		["RefusalMark.svelte", read("./RefusalMark.svelte")],
+		["ActIcon.svelte", icon],
 	]) {
 		const { warnings } = compile(text, { generate: "dom", filename: name })
 		assert.deepEqual(warnings.map((w) => `${w.code}: ${w.message}`), [], name)

@@ -198,10 +198,19 @@ read at the moment of use are fine; words standing in the flow are not.
 words a `title` away — a refused search or roster keeps its sentence.
 
 Two surfaces are the owner's own earlier calls and keep their words: the
-effort mark's level word and auth's desk sentences. The message band
-(`MsgLine`, the time under a message, `lib/acts.js`) counts as the
-conversation, and is its own pass. `web/apps/tavla/silence.test.js` pins the
-places that used to talk and now don't.
+effort mark's level word and auth's desk sentences. **The message band has
+landed as its own pass** (`lib/acts.js`, the human's own "lets do ii",
+WhatsApp's shape): the time is a **numeral inside the message** — a person's
+bubble gets it at its bottom-right corner, the box's answers in a dim head row
+(`Lyra · 09:59` where a room draws a name, the time alone in the box's own
+chat), a media-only message on the band's own corner; nothing else stands
+under a message (the `MsgLine` row is gone); the acts are behind the hand — a
+small `⋯` in the message's outer gutter on a desk, a right-click, and the
+header's **selection mode** for a finger — in a menu that names its items; a
+state takes the time's slot as a mark (a clock, a red `!`) with its sentence a
+`title` away, and a failed send's `!` opens the acts that fix it (Send again /
+Delete). `web/apps/tavla/silence.test.js` pins the places that used to talk
+and now don't.
 
 ### The taxonomy
 

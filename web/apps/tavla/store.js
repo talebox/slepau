@@ -30,8 +30,8 @@ import { make_socket, in_app, pending$ } from "../../common/stores/bridge"
 import { app_base } from "@utils/base"
 import { fetchE, fetchJson, post_progress } from "@utils/network"
 import { user_promise } from "@stores/user"
-import { create_sync, as_message } from "./lib/sync.js"
-import { STILL, refusal_of, refusal_text } from "./lib/acts.js"
+import { create_sync, set_in, as_message } from "./lib/sync.js"
+import { refusal_of, refusal_text } from "./lib/acts.js"
 import { create_tray } from "./lib/attach.js"
 import { load_cache, save_cache } from "./lib/storage.js"
 import { mint_id } from "./lib/ids.js"
@@ -441,15 +441,6 @@ export async function copy_export(id) {
 // ── Errors (tavla's toast: a bubble at the log's end) ─────────────────
 const errors = writable(new Map())
 
-function set_in(store, id, value) {
-	store.update((m) => {
-		const next = new Map(m)
-		if (value === undefined) next.delete(id)
-		else next.set(id, value)
-		return next
-	})
-}
-
 export const error = derived([errors, current_id], ([$errors, $id]) => ($id ? $errors.get($id) ?? null : null))
 
 function fail(id, e) {
@@ -459,14 +450,6 @@ function fail(id, e) {
 	const text = refusal_text(e)
 	if (id) set_in(errors, id, text)
 	else console.error(text)
-}
-
-/** `fetchE` rejects with "<status> <body>": is this that status? */
-const is_status = (e, code) => String(e).startsWith(`${code}`)
-
-function send_failed(id, e) {
-	if (is_status(e, 409)) fail(id, STILL)
-	else fail(id, e)
 }
 
 // ── Effort ─────────────────────────────────────────────────────────────
@@ -699,7 +682,10 @@ export async function delete_chat(id) {
 function run(id, text, extra) {
 	set_in(errors, id, undefined)
 	return sync.send(id, text, extra).then((r) => {
-		if (!r.ok && !r.queued) send_failed(id, r.error)
+		// A refusal is a sentence, and one status has one of its own
+		// (`lib/acts.js::refusal_of` — 409 is "still answering"): the one
+		// reading, shown where the act was.
+		if (!r.ok && !r.queued) fail(id, refusal_of(r.error))
 		return r
 	})
 }

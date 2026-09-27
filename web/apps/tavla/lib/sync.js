@@ -86,6 +86,21 @@ export function as_message(pending) {
 }
 
 /**
+ * One entry of a Map store, written or deleted: `set_in(store, id, value)`
+ * with `undefined` meaning delete. The one spelling of the rule — the four
+ * device rules use it for their own maps, and the island's error map is the
+ * same shape (`store.js`).
+ */
+export function set_in(store, id, value) {
+	store.update((m) => {
+		const next = new Map(m)
+		if (value === undefined) next.delete(id)
+		else next.set(id, value)
+		return next
+	})
+}
+
+/**
  * One device's sync state: the view held and the ghost, per conversation.
  * `post(body, door)` is the one way out (store.js routes the door to its url;
  * tests pass a fake box), and `mint()` is how a message gets the id this
@@ -109,14 +124,6 @@ export function create_sync(post, { mint = mint_id } = {}) {
 	/** One drain at a time: a reconnect and an `online` land together often
 	 *  enough, and two walkers over one queue would send a message twice. */
 	let draining = false
-
-	const set_in = (store, id, value) =>
-		store.update((m) => {
-			const next = new Map(m)
-			if (value === undefined) next.delete(id)
-			else next.set(id, value)
-			return next
-		})
 
 	/** Drop one entry, and the whole room when it was the last. */
 	function drop(id, entry) {

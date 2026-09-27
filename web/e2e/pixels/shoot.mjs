@@ -51,10 +51,14 @@
  *
  * ── What this is not — plainly ─────────────────────────────────────────
  *
- * - **No assertions.** Nothing here fails a build. A layout defect arrives as
- *   a picture and a number, and a person reads it. Layout facts asserted in
- *   code (`clear.right <= rail.right`, no unexpected clip) are lane 3's next
- *   step, not this one.
+ * - **Assertions, one checkpoint so far.** The lane grew its first asserting
+ *   walk on 2026-09-27: `tavla-chat`'s `drop-middle` (the human's live bug —
+ *   a drop left the message in place and appended the tail after it under
+ *   fresh node keys) fails the run on what the box did, and writes its
+ *   pictures, its node keys, its DOM stamps and its request log *before* it
+ *   throws. Everything else still arrives as a picture and a number, and a
+ *   person reads it; the wider layout-fact assertions (`clear.right <=
+ *   rail.right`, no unexpected clip) are lane 3's next step, not this one.
  * - **No baseline comparison.** No golden PNGs and no pixel diff: font and AA
  *   drift across machines makes that gate cry wolf before it catches anything.
  *   `docs/app_testing.md` §Lane 3 keeps that as the later, known path.
@@ -98,7 +102,10 @@
  *                  drop refused under the running turn), reasoning, a long
  *                  answer's two ends, a tool round, **a message's own line**
  *                  (closed and open onto its words — the model that replaced
- *                  the hover strip), a file, and the ⋯ / effort menus
+ *                  the hover strip), a file, the ⋯ / effort menus, and
+ *                  **`drop-middle`** — a saved middle message dropped through
+ *                  the UI, asserting the tail kept its node keys, its DOM and
+ *                  its place (the lane's one asserting checkpoint)
  *   tavla-room     a seeded room: the drawer's rows and their own controls,
  *                  the one compose button and the panel it opens (the doors,
  *                  then `New group`'s ticks), the picker over the room (the
@@ -987,7 +994,19 @@ let BASE = opts.base
 let stack = null
 let browser = null
 let model = null
-const measurements = { flow: opts.flow, base: null, started: new Date().toISOString(), shots: {} }
+const measurements = { flow: opts.flow, base: null, started: new Date().toISOString(), shots: {}, evidence: {} }
+let wrote_numbers = false
+let shot_dir = null
+
+/** Write the run's numbers — once, wherever the run ends. `measurements` is
+ *  built as the walk goes, so the file is written on the way out of a
+ *  successful run *and* of a failed one (a checkpoint's assertion is part of
+ *  the incident, not a reason to lose the evidence around it). */
+function write_numbers() {
+	if (wrote_numbers || !shot_dir) return
+	wrote_numbers = true
+	writeFileSync(join(shot_dir, "measurements.json"), JSON.stringify(measurements, null, "\t") + "\n")
+}
 
 try {
 	if (!BASE) {
@@ -1048,7 +1067,7 @@ try {
 		secure: false,
 	})
 
-	const shot_dir = join(opts.out, opts.flow)
+	shot_dir = join(opts.out, opts.flow)
 	mkdirSync(shot_dir, { recursive: true })
 	const files = opts.tavla ? write_uploads(join(opts.out, ".uploads")) : null
 	console.log(`[pixels] flow ${opts.flow}: ${opts.sizes_parsed.map((s) => s.name).join(", ")}`)
@@ -1145,6 +1164,14 @@ try {
 				// when this run was pointed at a stack it did not raise.
 				pause_door: stack ? () => door_nu(stack.dir, "pause") : null,
 				resume_door: stack ? () => door_nu(stack.dir, "resume") : null,
+				// **Where a checkpoint leaves the facts a picture cannot carry.** An
+				// asserting walk (`tavla-chat`'s `drop-middle`) hands its node keys,
+				// its request log and its PATCH here, and `measurements.json` —
+				// written even when the run fails — is then a report of what the box
+				// did, not only of what it looked like.
+				evidence: (name, value) => {
+					measurements.evidence[name] = value
+				},
 			})
 		else if (opts.flow === "kurji-refused") await drive_refused(page, size, shoot)
 		else await drive(page, size, shoot)
@@ -1157,12 +1184,20 @@ try {
 		}
 	}
 	measurements.finished = new Date().toISOString()
-	writeFileSync(join(shot_dir, "measurements.json"), JSON.stringify(measurements, null, "\t") + "\n")
+	write_numbers()
 	console.log(`[pixels] numbers: ${join(shot_dir, "measurements.json")}`)
 	console.log(
-		"[pixels] done — no assertions were made, nothing was compared to a baseline; " +
-			"the pictures and the numbers are the deliverable."
+		"[pixels] done — the pictures and the numbers are the deliverable; the flows " +
+			"that assert were asserted (tavla-chat's drop-middle)."
 	)
+} catch (e) {
+	// **A red run is still a report.** The lanes' first assertions land in an
+	// incident: an assertion that fires must not take the pictures and the
+	// numbers down with it, so the failure is written into the same file and
+	// the error is re-thrown for the exit code.
+	measurements.failed = e?.stack ?? String(e)
+	write_numbers()
+	throw e
 } finally {
 	if (model) await model.close()
 	if (browser) await browser.close()

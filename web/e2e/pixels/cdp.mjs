@@ -18,6 +18,7 @@
 import { spawn } from "node:child_process"
 import { mkdirSync } from "node:fs"
 import { dirname } from "node:path"
+import { brotliDecompressSync } from "node:zlib"
 
 export const CHROME = process.env.PIXELS_CHROME || "/usr/bin/chromium"
 
@@ -97,6 +98,30 @@ function kill(proc) {
 		proc.kill("SIGTERM")
 		setTimeout(() => proc.kill("SIGKILL"), 2000).unref()
 	})
+}
+
+/**
+ * One websocket frame, decoded as far as it truthfully goes.
+ *
+ * A text frame (`opcode: 1`) carries its own bytes in `payloadData`; a binary
+ * one (`opcode: 2`, the socket's brotli arm — `common/src/socket.rs`'s
+ * `encode`) carries base64 of a brotli stream. Tavla's own stream is plain
+ * text (its `socket_opts` says "plain text, no pool"), so this is belt and
+ * braces; a frame neither arm can decode keeps `text: null` and says so.
+ */
+function frame_of(dir, p) {
+	const r = p.response ?? {}
+	const f = { at: Date.now(), dir, opcode: r.opcode, text: null, json: null }
+	try {
+		f.text =
+			r.opcode === 2
+				? brotliDecompressSync(Buffer.from(r.payloadData ?? "", "base64")).toString("utf8")
+				: (r.payloadData ?? "")
+		f.json = JSON.parse(f.text)
+	} catch {
+		f.json = null
+	}
+	return f
 }
 
 function connect(url) {
@@ -335,6 +360,73 @@ export class Page {
 		)
 		await sleep(ms)
 	}
+	/** The body of a request record, once it has landed (`request_log` does
+	 *  this for a whole window). Null where the browser kept none. */
+	async body_of(rec) {
+		if (!rec?.body) return null
+		try {
+			return await rec.body
+		} catch {
+			return null
+		}
+	}
+	/**
+	 * The request log for a window — every request the page made between two
+	 * Node clock readings, in order, as the evidence report wants it: method,
+	 * url, status, the body the door was handed, and the words it answered (the
+	 * last only for the doors whose answer is words). `match` narrows it to the
+	 * doors a checkpoint is asking about; the window's bounds are what makes
+	 * "after the PATCH" a fact rather than a hope.
+	 */
+	async request_log({ from = 0, to = Date.now(), match = null } = {}) {
+		const out = []
+		for (const r of this.requests) {
+			if (r.at < from || r.at > to) continue
+			if (match && !match(r)) continue
+			out.push({
+				at: r.at,
+				method: r.method,
+				url: r.url,
+				status: r.status,
+				post: r.postData,
+				body: await this.body_of(r),
+			})
+		}
+		return out
+	}
+	/**
+	 * The last view the page's **own** socket received for a resource — the box's
+	 * answer read where the page read it. `after`/`before` bound it to a window
+	 * of Node clock readings, which is how a checkpoint says "the view as it
+	 * stood when the act began" and "the view that landed after it".
+	 */
+	ws_view(resource, { after = 0, before = Infinity } = {}) {
+		for (let i = this.frames.length - 1; i >= 0; i--) {
+			const f = this.frames[i]
+			if (f.dir !== "in" || !f.json || f.at < after || f.at > before) continue
+			if (f.json.resource !== resource || typeof f.json.value === "undefined") continue
+			let value = f.json.value
+			if (typeof value === "string") {
+				try {
+					value = JSON.parse(value)
+				} catch {
+					continue
+				}
+			}
+			return value
+		}
+		return null
+	}
+	/** The resource the page's own socket last *asked* for, by prefix — the
+	 *  conversation on screen, named by the page rather than by a URL guess. */
+	ws_subscribed(prefix) {
+		for (let i = this.frames.length - 1; i >= 0; i--) {
+			const f = this.frames[i]
+			if (f.dir !== "out" || !f.json?.resource) continue
+			if (String(f.json.resource).startsWith(prefix)) return f.json.resource
+		}
+		return null
+	}
 	async screenshot(clip) {
 		const r = await this.cmd("Page.captureScreenshot", {
 			format: "png",
@@ -400,6 +492,64 @@ export async function open_page(browser) {
 			fromDiskCache: !!p.response.fromDiskCache,
 			contentType: header_of(p.response.headers, "content-type"),
 		})
+		// …and the same arrival on the request's own record, so one log row
+		// carries the ask and the answer together (`request_log`).
+		const rec = page.requests.find((r) => r.requestId === p.requestId)
+		if (rec) {
+			rec.status = p.response.status
+			rec.mimeType = p.response.mimeType
+		}
 	})
+	// **What the page really sent, and what the page's own socket heard.**
+	// `responses` above says the status of every arrival; these two give a
+	// checkpoint the rest of the exchange: the method, url and body a door was
+	// handed, the words it answered with, and the WebSocket frames the page
+	// itself sent and received. That last one is where the box's *views* are:
+	// the DOM is downstream of a frame, never the other way round, so "what did
+	// the box say this conversation was" is read here and not from a pixel.
+	// The lane's one rule: evidence, not inference — a request the page never
+	// made is absent here, and a frame it never got cannot be invented.
+	page.requests = []
+	page.frames = []
+	browser.conn.on("Network.requestWillBeSent", (p, sessionId) => {
+		if (sessionId !== page.sessionId) return
+		const req = p.request ?? {}
+		// A body arrives as `postData` or as entries; both spell the same bytes,
+		// and a drop's own question is what body the PATCH carried.
+		const entries = (req.postDataEntries ?? []).map((e) => e.bytes ?? "").join("")
+		page.requests.push({
+			at: Date.now(),
+			requestId: p.requestId,
+			method: req.method,
+			url: req.url,
+			type: p.type,
+			postData: req.postData ?? (entries || null),
+			status: null,
+			mimeType: null,
+			body: undefined,
+		})
+	})
+	browser.conn.on("Network.loadingFinished", (p, sessionId) => {
+		if (sessionId !== page.sessionId) return
+		const rec = page.requests.find((r) => r.requestId === p.requestId)
+		// Only the answers that *are* words: a JSON reply, a text one, a stream
+		// of them. A picture's body is the picture, and no checkpoint wants a
+		// video in its evidence (`getResponseBody` would fetch the whole thing).
+		if (!rec || !/(json|text)/.test(rec.mimeType ?? "")) return
+		rec.body = page
+			.cmd("Network.getResponseBody", { requestId: p.requestId })
+			.then((r) => (r.base64Encoded ? Buffer.from(r.body, "base64").toString("utf8") : r.body))
+			// A body the browser evicted, or a navigation that took the record
+			// with it: null is the honest answer, never a throw from a reader.
+			.catch(() => null)
+	})
+	for (const [method, dir] of [
+		["Network.webSocketFrameReceived", "in"],
+		["Network.webSocketFrameSent", "out"],
+	])
+		browser.conn.on(method, (p, sessionId) => {
+			if (sessionId !== page.sessionId) return
+			page.frames.push(frame_of(dir, p))
+		})
 	return page
 }

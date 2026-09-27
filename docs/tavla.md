@@ -163,9 +163,10 @@ person, the box's own thread is the assistant's name, a room is its people
 (`bob and milo`) with the box among them only when it is in the room. The
 topic title is the chat header's (`current_title`) and the export's. Somebody
 on the roster the member has **no thread with yet** stands as a dim door whose
-tap starts a draft — nothing is saved before the first send — and the box is
-one of them while she has no thread at all; `+ New group` is the list's one
-non-chat row, at its foot.
+tap starts a draft — nothing is saved before the first send. **The box's own
+dim door always stands** (`box_door`): she is a place to work, many threads,
+so each thread of hers is a row to continue and that door is where another
+begins. `+ New group` is the list's one non-chat row, at its foot.
 
 `conversations/<id>` is unchanged except that each message carries
 `author`/`name`, and `pending` keeps its contract (`docs/tavla_sync.md`:

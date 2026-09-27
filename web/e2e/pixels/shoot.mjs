@@ -154,7 +154,7 @@ import { fileURLToPath } from "node:url"
 import { launch, open_page, png_size } from "./cdp.mjs"
 import { WORD, login, seed } from "./seed.mjs"
 import { start_model } from "./model.mjs"
-import { TAVLA_FLOWS, TAVLA_FRESH_BOX, TAVLA_NAMED, drive_tavla, tavla_seed, write_uploads } from "./tavla.mjs"
+import { TAVLA_FLOWS, TAVLA_NAMED, drive_tavla, tavla_seed, write_uploads } from "./tavla.mjs"
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -960,10 +960,7 @@ function args(argv) {
 			console.log(
 				"usage: node web/e2e/pixels/shoot.mjs [--flow kurji-room|kurji-refused|tavla-chat|tavla-room|tavla-narrow|tavla-drawer|tavla-trouble|tavla-media|tavla-acts]\n" +
 					"       [--sizes 1600x1000,390x844] [--out <dir>] [--base <url>] [--user alice] [--pass …]\n" +
-					"       [--keep-stack] [--no-touch]\n" +
-					"       the walks that start from nothing (tavla-chat, tavla-narrow, tavla-trouble,\n" +
-					"       tavla-acts — `tavla.mjs`'s TAVLA_FRESH_BOX) take one size per run: pass a\n" +
-					"       single --sizes and run them again for the other."
+					"       [--keep-stack] [--no-touch]"
 			)
 			process.exit(0)
 		} else throw new Error(`unknown argument: ${a}`)
@@ -1029,14 +1026,10 @@ try {
 			token,
 			media: opts.flow === "tavla-media",
 			media_dir: join(opts.out, ".uploads"),
-			// The walks that start from nothing reach the box through her dim
-			// door row, which the drawer draws exactly while she has no thread
-			// (`lib/rooms.js::box_thread`) — so their stack's seed leaves her
-			// threadless, and the walks about the rows get one (`tavla.mjs`).
-			box_chat: !TAVLA_FRESH_BOX.includes(opts.flow),
-			// …and the drawer's dim door needs a household member alice has no
-			// thread with: a real one, invited through auth's own door
-			// (`tavla.mjs`'s `MILO`), only where the walk shows it.
+			// The drawer's dim door needs a household member alice has no thread
+			// with: a real one, invited through auth's own door (`tavla.mjs`'s
+			// `MILO`), only where the walk shows it. The box's own door always
+			// stands (`lib/rooms.js::box_door`), so no seed knob is owed for it.
 			roster_extra: opts.flow === "tavla-drawer",
 		})
 	} else {

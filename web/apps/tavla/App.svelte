@@ -17,7 +17,7 @@
 	import { touch } from "./lib/env.js"
 	import { EFFORT_LEVELS, EFFORT_WORD, effort_bars, effort_said } from "./lib/effort.js"
 	import { clean, latest, step, split } from "./lib/search.js"
-	import { and_names, box_thread, faces_of, mention_hint, named_room, one_to_one_with, NEW_CHAT, threadless } from "./lib/rooms.js"
+	import { and_names, box_door, faces_of, mention_hint, named_room, one_to_one_with, NEW_CHAT, threadless } from "./lib/rooms.js"
 	import { in_front } from "./lib/read.js"
 	import { acts_of, mine_of, stamp_said } from "./lib/acts.js"
 	import { chosen, key_of, leave, selection_acts, toggle } from "./lib/selection.js"
@@ -153,12 +153,9 @@
 
 	/** The roster's people you have **no thread with yet** (`lib/rooms.js`,
 	 *  `threadless`): the drawer's dim doors, and how the drawer keeps its
-	 *  promise that everyone you can talk to is a row. */
+	 *  promise that everyone you can talk to is a row. The box's own door is not
+	 *  one of them — it stands whether she has threads or not (`box_door`). */
 	$: doors = threadless($people$?.list, $conversations, $me$)
-	/** Is a thread of the box's own among the rows? If it is, her chats are the
-	 *  rows; if it is not, she is a dim door like anybody else you have no
-	 *  thread with (`lib/rooms.js`, `box_thread`). */
-	$: box_here = $conversations.some((c) => box_thread(c.members, c.assistant, $me$))
 
 	/** What a not-yet-answered view says **to a screen reader and a hover**:
 	 *  the ask is out, or it cannot be made. The screen itself shows a pulse,
@@ -384,10 +381,13 @@
 		start_room([person])
 	}
 
-	/** The box's own door — drawn only while she has no thread at all: a fresh
-	 *  chat with her, which is what `+ New chat` used to be. **The box is a
-	 *  place to work, many threads**: once she has one, her threads are the rows
-	 *  and this door is gone. */
+	/** The box's own door — **always standing** while she has a name
+	 *  (`lib/rooms.js`, `box_door`): a fresh thread with her, which is what
+	 *  `+ New chat` used to be. **The box is a place to work, many threads**: the
+	 *  thread rows above it continue ones you have, and this dim row is where
+	 *  another begins. In a room with people she is the member the ticks keep
+	 *  (`Picker.svelte`), answering when named (`lib/rooms.js`'s
+	 *  `mention_hint`). */
 	function pick_box() {
 		start_new()
 	}
@@ -961,19 +961,21 @@
 							{/if}
 						</div>
 					{/each}
-					<!-- **Everyone you can talk to is a row.** The roster's people you
-					     have no thread with yet are dim doors — a tap starts the draft
-					     (`pick_person`; nothing is saved until the first send) — and the
-					     box is one of them while she has no thread of her own. The
-					     box's door is nobody's roster: it stands whatever auth answered.
-					     A roster that failed is never silent (`docs/ui/plan.md` §The
-					     chat's own silence). -->
-					{#if !box_here && $assistant_name}
+					<!-- **Everyone you can talk to is a row.** The box's own door
+					     stands **always** (`lib/rooms.js`, `box_door`): her threads are
+					     the rows above, and this dim one — no second line, no time, no
+					     acts — is where another begins, because the box is a place to
+					     work, many threads. The roster's people are doors only while you
+					     have no thread with them (`threadless`): a one-to-one with a
+					     person is one thread by nature; hers are not. A roster that
+					     failed is never silent (`docs/ui/plan.md` §The chat's own
+					     silence). -->
+					{#if box_door($assistant_name)}
 						<div
 							class="conv-item door box"
 							role="button"
 							tabindex="0"
-							title={$assistant_name}
+							title={`New thread with ${$assistant_name}`}
 							on:click={pick_box}
 							on:keydown={(e) => e.key === "Enter" && pick_box()}
 						>

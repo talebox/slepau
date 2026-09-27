@@ -185,7 +185,8 @@ time is a **date**, never a relative phrase — `09:59` today, `Yesterday`,
 (`web/apps/tavla/lib/time.js::stamp`, `time.test.js`). **The drawer is
 names**: every row is the people the chat is with (`lib/rooms.js::row_title`
 — a one-to-one the person, the box's thread the box, a room its people), a
-person you have no thread with yet is a dim door, and the one row that is not
+person you have no thread with yet is a dim door, the box's own door (a new
+thread with her, always standing) is one too, and the one row that is not
 a chat — `New group`, at the list's foot — says what it makes. State,
 feedback and acts are mark, shape, colour and motion: a pulsing placeholder
 while the box's list is still coming, the same pulse stopped and amber when

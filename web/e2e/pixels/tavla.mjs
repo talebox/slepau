@@ -96,10 +96,9 @@
  * clean. The failed half needs the stack's door, so it is skipped on a `--base`
  * run.
  *
- * **Every walk starts from a known state** (`fresh_chat`: the drawer's dim
- * door row for the box, on a stack whose seed left her threadless —
- * `TAVLA_FRESH_BOX`; the drawer draws that door exactly while she has no
- * thread, since the compose mark is gone), and
+ * **Every walk starts from a known state** (`fresh_chat`: the box's own dim
+ * door row — it stands **always**, `lib/rooms.js::box_door`, so any stack and
+ * any size can begin a fresh thread with her), and
  * every wait is relative to what was on screen before the act: a kept stack
  * remembers chats across runs (the browser's own cache does too), and a
  * predicate like "there are two answers now" is a picture of the last run.
@@ -131,19 +130,6 @@ export const TAVLA_FLOWS = [
 ]
 
 /**
- * The walks that start from nothing (`fresh_chat`): they reach the box through
- * her **dim door row**, which the drawer draws only while she has **no thread
- * at all** — the compose mark is gone, and a thread of hers is a row to
- * continue instead (`lib/rooms.js::row_title`). So these walks come on a stack
- * whose seed made her none (`tavla_seed`'s `box_chat`), and they take **one
- * size per stack**: once the first size has said anything, her door is gone,
- * and the walk starts from nothing again only on a fresh box. Run them as
- * `--sizes 390x844` and then `--sizes 1280x800`; the walks about the drawer's
- * rows and the seeded room take both sizes in one run.
- */
-export const TAVLA_FRESH_BOX = ["tavla-chat", "tavla-narrow", "tavla-trouble", "tavla-acts"]
-
-/**
  * The elements a tavla checkpoint's numbers are about, by the selectors the
  * app itself uses. Everything present is measured; absent ones are skipped —
  * so one list serves every checkpoint, and *missing* is a number too (the
@@ -158,9 +144,9 @@ export const TAVLA_NAMED = [
 	".sidebar .conv-item.active",
 	// The chats' rows are named by **who they are with** (`row_title`); the box's
 	// own threads wear `.box`, a person you have no thread with yet is a dim
-	// `.door` (the box's own among them as `.door.box`), and `+ New group` is
-	// the one row at the foot that is not a chat.
-	".sidebar .conv-item.box",
+	// `.door` (the box's own always-standing door among them as `.door.box`), and
+	// `+ New group` is the one row at the foot that is not a chat.
+	".sidebar .conv-item.box:not(.door)",
 	".sidebar .conv-item.door",
 	".sidebar .conv-item.door.box",
 	".sidebar .conv-item.new-group",
@@ -328,15 +314,11 @@ async function call(base, path, { method = "GET", token = null, body } = {}) {
 /**
  * Land the corpus: bob joins by invitation (or is already home on a kept
  * stack), the room's first lines are spoken by both people through the plain
- * door, and — unless the walk starts from nothing — the box's own chat is a
- * real turn. Answers with what it landed, for `measurements.json`.
+ * door, and the box's own chat is a real turn. Answers with what it landed,
+ * for `measurements.json`.
  *
- * Two knobs the walks' own shapes ask for:
+ * One knob the walks' own shapes ask for:
  *
- * - `box_chat` — make the box's own thread. The walks that start from nothing
- *   (`TAVLA_FRESH_BOX`) need her **threadless**: her dim door row is drawn
- *   exactly then (`lib/rooms.js::box_thread` — the drawer's own `box_here`),
- *   and it is how they reach an empty chat with her.
  * - `roster_extra` — invite a second member, `milo`, who never speaks: somebody
  *   in the household alice has **no thread with**. The roster is auth's, so a
  *   person with no chat cannot be staged, only lived — through auth's own
@@ -348,7 +330,6 @@ export async function tavla_seed({
 	log = console.log,
 	media = false,
 	media_dir,
-	box_chat = true,
 	roster_extra = false,
 } = {}) {
 	const room = mint()
@@ -452,27 +433,23 @@ export async function tavla_seed({
 	//    born through the OpenAI door**: the plain one has nothing to add a line
 	//    to when the body names no room (404, the honest "No such conversation").
 	//    So it is a real turn, drained to its end, and its answer lands with it.
-	//    A walk that starts from nothing skips it (`box_chat`): her dim door row
-	//    is drawn exactly while she has no thread, and that row is the walk's
-	//    way into an empty chat with her.
-	if (box_chat) {
-		const turn = await fetch(`${base}/tavla/v1/chat/completions`, {
-			method: "POST",
-			headers: { cookie: `auth=${token}`, "content-type": "application/json" },
-			body: JSON.stringify({
-				messages: [{ role: "user", content: "what's the weather doing for the ride home?" }],
-				conversation: dm,
-				stream: true,
-			}),
-		})
-		if (!turn.ok) throw new Error(`the quiet chat's turn: ${turn.status} ${await turn.text()}`)
-		await turn.text() // the SSE stream's end *is* the turn's end
-		spoken.push("alice (1:1): what's the weather doing for the ride home?")
-	}
+	//    One thread of hers is the ground every walk stands on; the drawer's own
+	//    dim door is where a walk starts *another* (`box_door`).
+	const turn = await fetch(`${base}/tavla/v1/chat/completions`, {
+		method: "POST",
+		headers: { cookie: `auth=${token}`, "content-type": "application/json" },
+		body: JSON.stringify({
+			messages: [{ role: "user", content: "what's the weather doing for the ride home?" }],
+			conversation: dm,
+			stream: true,
+		}),
+	})
+	if (!turn.ok) throw new Error(`the quiet chat's turn: ${turn.status} ${await turn.text()}`)
+	await turn.text() // the SSE stream's end *is* the turn's end
+	spoken.push("alice (1:1): what's the weather doing for the ride home?")
 
 	log(
-		`[tavla] seeded: room ${room} has 3 lines from two people, ${bobdm} is alice's one-to-one with bob, ` +
-			(box_chat ? `${dm} is the box's own chat` : "and the box has no thread (this walk starts from nothing)")
+		`[tavla] seeded: room ${room} has 3 lines from two people, ${bobdm} is alice's one-to-one with bob, ${dm} is the box's own chat`
 	)
 
 	// No read-back: the drawer's rows and the dot are the box's *views*, and
@@ -482,7 +459,7 @@ export async function tavla_seed({
 	// else), and a missing dot in the picture is a finding, not a seed that
 	// lied. A beat for the box's own writes to be on disk is all this is.
 	await sleep(300)
-	const corpus = { bob: !!bob, milo, room, bobdm, dm: box_chat ? dm : null, lines: spoken }
+	const corpus = { bob: !!bob, milo, room, bobdm, dm, lines: spoken }
 	if (media) {
 		// The band's corpus lands only where a walk opens it: a walk that never
 		// shows it pays nothing for ffmpeg, and the other walks' drawer keeps its
@@ -1079,13 +1056,12 @@ async function shut_drawer(page) {
 }
 
 /** A known start: the drawer's dim door for the box — the assistant's own
- *  chat, with nothing in it. The walks that start here come on a stack whose
- *  seed left the box **threadless** (`TAVLA_FRESH_BOX` / `tavla_seed`'s
- *  `box_chat`): the drawer draws her door row exactly while she has no thread,
- *  and it is the one road to a fresh chat with her since the compose mark went
- *  (`lib/rooms.js::row_title`). This browser remembers the last chat it had
- *  open, and a kept stack remembers every chat it ever had — a walk that
- *  begins wherever the last one ended is not a walk. */
+ *  chat, with nothing in it. That door **always stands** (`lib/rooms.js`,
+ *  `box_door` — many threads are the box's own model, so the door is where
+ *  another begins), whatever the stack already holds and whichever size comes
+ *  first. This browser remembers the last chat it had open, and a kept stack
+ *  remembers every chat it ever had — a walk that begins wherever the last one
+ *  ended is not a walk. */
 async function fresh_chat(page, size) {
 	await drawer(page)
 	await wait_for(page, `!!document.querySelector(".sidebar .conv-item.door.box")`, "the box's own door row")
@@ -1114,10 +1090,13 @@ async function click_row(page, name, n = 0) {
 }
 
 /** …and a drawer row by what it is, where the walk does not know its name:
- *  the box's own rows wear `.box`, and the list is newest first. */
+ *  the box's own rows wear `.box`, and the list is newest first. `n` counts
+ *  from the top, or — negative — from the bottom: `-1` is the *oldest* row
+ *  wearing the selector, which is how a walk names a chat a size that came
+ *  before it did not make (the seed's own thread, under later ones). */
 async function click_row_at(page, selector, n = 0) {
 	const hit = await page.eval(`(() => {
-		const el = [...document.querySelectorAll(${JSON.stringify(selector)})][${n}]
+		const el = [...document.querySelectorAll(${JSON.stringify(selector)})].at(${n})
 		if (!el) return false
 		el.click()
 		return true
@@ -1413,7 +1392,7 @@ async function drive_room(page, size, shoot, { base }) {
 	// `.sidebar .conv-item:not(.active) .conv-acts` is a line nobody can see and
 	// nobody may hit — and this is the checkpoint where the row you are in is not
 	// the first one.
-	await click_row_at(page, ".sidebar .conv-item.box")
+	await click_row_at(page, ".sidebar .conv-item.box:not(.door)")
 	await wait_for(
 		page,
 		`document.querySelector(".chat-area header h1")?.textContent.includes("ride home")`,
@@ -1635,8 +1614,8 @@ async function drive_narrow(page, size, shoot, { base, files }) {
  * with** stands as a dim door whose tap starts the draft; `+ New group` at the
  * foot turns the list into the picker's ticks. The seed lands a second person
  * for the door (`tavla_seed`'s `roster_extra`: `milo`, a real member with no
- * conversation), and the box's own thread (`box_chat`), because this walk is
- * about the rows.
+ * conversation) and the box's own thread — this walk is about the rows, and
+ * about the door under them still opening a second thread of hers.
  */
 async function drive_drawer(page, size, shoot, { base }) {
 	await page.goto(base + TAVLA)
@@ -1688,9 +1667,14 @@ async function drive_drawer(page, size, shoot, { base }) {
 	await shoot("person-open", size)
 
 	// The box's own thread: named by her, her mark at the row's leading edge,
-	// and the log's own words say which of her chats this is.
+	// and the log's own words say which of her chats this is. `.box:not(.door)`
+	// — her *thread*, never the dim door that stands under the list — and `-1`
+	// for the *oldest* of them: this walk's own second thread (below) outlives
+	// the size that made it, so on a second size the newest of her rows is that
+	// one, not the seed's. The seed's thread is the one this checkpoint is
+	// about, and the list is newest first.
 	await drawer(page)
-	await click_row_at(page, ".sidebar .conv-item.box")
+	await click_row_at(page, ".sidebar .conv-item.box:not(.door)", -1)
 	await wait_for(
 		page,
 		`!!document.querySelector(".log")?.innerText.includes("ride home")`,
@@ -1698,6 +1682,34 @@ async function drive_drawer(page, size, shoot, { base }) {
 	)
 	await page.settle(400)
 	await shoot("box-open", size)
+
+	// **A second thread with the box is reachable** — the ruling that made her
+	// door stand always: the box is a place to work, many threads. The door is
+	// dim, has no second line and no acts; a tap opens a fresh thread, the send
+	// makes it real, and it takes its own row beside the thread that was already
+	// there — the old row stays. `long` asks the stub for the long markdown
+	// answer, so the new row's second line cannot be mistaken for the seeded
+	// thread's (both are the same generic sentence otherwise).
+	const box_rows = await count(page, ".sidebar .conv-item.box:not(.door)")
+	await drawer(page)
+	await page.click(".sidebar .conv-item.door.box")
+	await wait_for(page, `!!document.querySelector(".answer-shapes")`, "a fresh thread with the box")
+	await type(page, "one more thing — make it a long one")
+	await submit(page, size)
+	await wait_for(
+		page,
+		`document.querySelectorAll(".msg.assistant .bubble.md").length > 0 &&
+		 !document.querySelector(".bubble.pending")`,
+		"the fresh thread's answer"
+	)
+	await drawer(page)
+	await wait_for(
+		page,
+		`document.querySelectorAll(".sidebar .conv-item.box:not(.door)").length > ${box_rows}`,
+		"the new thread's own row, beside the old"
+	)
+	await page.settle(500)
+	await shoot("second-thread", size)
 
 	// `+ New group`: the row at the list's foot opens the picker's ticks — one
 	// list, one mode, the head says what it is for.
@@ -1788,10 +1800,11 @@ async function drive_trouble(page, size, shoot, { base, kill }) {
 	// (a size that follows another keeps whatever drawer the earlier one left —
 	// this walk's second size used to pass on the first one's open drawer).
 	// Open it here, so the walk does not care which size came first: the box's
-	// row is the only one her own threads leave, and it is named `Lyra`
-	// (`lib/rooms.js::row_title`), so the walk picks it by class.
+	// threads are named `Lyra` (`lib/rooms.js::row_title`), so the walk picks
+	// the row by class — the thread, never the dim door that stands under the
+	// list (`.box:not(.door)`).
 	await drawer(page)
-	await click_row_at(page, ".sidebar .conv-item.box")
+	await click_row_at(page, ".sidebar .conv-item.box:not(.door)")
 	await wait_for(page, `!!document.querySelector(".msg")`, "the last-known transcript")
 	await page.settle(1500)
 	await shoot("offline", size)

@@ -11,6 +11,7 @@ import { readFileSync } from "node:fs"
 import {
 	and_names,
 	assistant_in,
+	box_door,
 	box_thread,
 	door,
 	DOOR_PLAIN,
@@ -285,6 +286,27 @@ test("the drawer names a chat by who it is with, never by its topic", () => {
 	assert.equal(row_title({ members: ["alice", "bob", "milo"], title: topic }, me, ""), "bob and milo")
 	assert.equal(row_title({ members: [] }, me, "Lyra"), "")
 	assert.equal(row_title(undefined, me, "Lyra"), "")
+})
+
+test("the box's own door stands whether or not she has threads", () => {
+	// The rule takes **no rows**, and that is the claim: a person's door waits
+	// for a thread they have none of (`threadless`), but the box is a place to
+	// work, many threads — each thread of hers is a row to continue, and this
+	// dim door is where another begins.
+	assert.ok(box_door("Lyra"))
+	// …and a box with no name cannot be named, so there is no row to draw.
+	assert.ok(!box_door(""))
+	assert.ok(!box_door("   "))
+	assert.ok(!box_door(undefined))
+})
+
+test("App's drawer draws that door from the rule, never from a thread count", () => {
+	// The regression this pins: her door was once drawn only while she had no
+	// thread at all, and a second thread with the box stopped being reachable.
+	const src = readFileSync(new URL("./App.svelte", import.meta.url), "utf8")
+	const markup = src.slice(src.lastIndexOf("</script>") + "</script>".length, src.indexOf("<style>"))
+	assert.match(markup, /\{#if box_door\(\$assistant_name\)\}/)
+	assert.ok(!/box_here/.test(src), "no thread-count condition stands in front of her door")
 })
 
 test("the people you have no thread with yet are the drawer's doors", () => {

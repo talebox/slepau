@@ -182,6 +182,16 @@ export function threadless(people = [], rows = [], me = "") {
 }
 
 /**
+ * Does the box's own door stand in the drawer? **Always, while she has a
+ * name** — whatever threads she already has, and it takes nothing else into
+ * account on purpose: the box is a place to work, many threads, so a thread of
+ * hers is a row to continue and this dim door is where another begins. A
+ * person's door waits for a thread they have none of ([`threadless`]) — a
+ * one-to-one with a person is one thread by nature; hers are not.
+ */
+export const box_door = (assistant = "") => !!String(assistant ?? "").trim()
+
+/**
  * A person as a face: the username, and the photo auth holds for it when the
  * roster has one (`GET /auth/fed`'s `members`). No photo is the normal state —
  * `UserImg` draws the mark the name itself picks, the same disc that person has

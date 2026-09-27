@@ -15,6 +15,7 @@
 	import { autogrow } from "./lib/autogrow.js"
 	import { left_behind } from "./lib/attach.js"
 	import { dropzone } from "./lib/drop.js"
+	import { clamp_menu } from "./lib/press.js"
 	import { touch } from "./lib/env.js"
 	import { EFFORT_LEVELS, EFFORT_WORD, effort_bars, effort_said } from "./lib/effort.js"
 	import { clean, latest, step, split } from "./lib/search.js"
@@ -485,12 +486,7 @@
 			return
 		}
 		const n = acts_for($messages[i]).length
-		const vw = typeof window === "undefined" ? 1280 : window.innerWidth
-		const vh = typeof window === "undefined" ? 800 : window.innerHeight
-		menu_where = {
-			x: Math.max(8, Math.min(at?.x ?? 8, vw - 220)),
-			y: Math.max(8, Math.min(at?.y ?? 8, vh - (n * 2.6 * 16 + 48))),
-		}
+		menu_where = clamp_menu(at, n, window.innerWidth, window.innerHeight)
 		menu_at = i
 		menu_said = null
 	}

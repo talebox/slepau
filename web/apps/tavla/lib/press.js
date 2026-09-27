@@ -36,10 +36,29 @@ const selection_text = () =>
 	typeof window === "undefined" ? "" : String(window.getSelection?.() ?? "")
 
 /** Where a menu stands when a button opened it: under the button, at its own
- *  left edge. `App.svelte` clamps it into the window. */
+ *  left edge. `App.svelte` clamps it into the window (`clamp_menu`). */
 export function anchor_below(el) {
 	const r = el?.getBoundingClientRect?.()
 	return r ? { x: r.left, y: r.bottom + 4 } : { x: 8, y: 8 }
+}
+
+/**
+ * …and the clamp, as pure arithmetic: the hand's own point, kept so the box
+ * stays in the window — a message at the right edge opens its menu inward
+ * rather than off the screen. `rows` is how many items the menu carries, the
+ * viewport is handed in, and the margin is the same 8px `anchor_below`
+ * answers with when there is nothing to measure.
+ *
+ * The box's own size is `MsgMenu.svelte`'s (a `min-width: 10rem`, a row
+ * ≈2.9rem); the two numbers here (220px, 2.6rem a row) are the ones this rule
+ * grew up with in `App.svelte`, moved whole — the geometry is a pass of its
+ * own, and nothing on screen changes for the move.
+ */
+export function clamp_menu(at, rows, vw, vh) {
+	return {
+		x: Math.max(8, Math.min(at?.x ?? 8, vw - 220)),
+		y: Math.max(8, Math.min(at?.y ?? 8, vh - (rows * 2.6 * 16 + 48))),
+	}
 }
 
 /** `params`: `{ picking, on_menu({x, y}), on_pick() }`. */

@@ -269,6 +269,13 @@ export async function tavla_seed({ base, token, log = console.log }) {
 
 	// 2b. The one-to-one with bob: the panel's person row opens this one rather
 	//     than starting a draft, and its second line is a person's words.
+	//     **The room above and a one-to-one with bob are the same two people**
+	//     — the box rides in `assistant`, not in `members` (`view::Summary`), so
+	//     `one_to_one_with` tells the two apart only by which is newer, and its
+	//     clock is `Summary.last_seen`: whole Unix seconds. A tick of daylight
+	//     between the room's last line and this one is what makes the person's
+	//     door open the one-to-one instead of the room.
+	await sleep(1100)
 	await say(bobdm, "alice", "bob, the pedalboard's in the loft — grab it before four", {
 		members: [BOB],
 		assistant: true,
@@ -950,7 +957,15 @@ async function drive_drawer(page, size, shoot, { base }) {
 	// words are what says which thread this is.
 	await page.click(".picker .door:not(.box):not(.group)")
 	await wait_for(page, `!document.querySelector(".picker")`, "the panel to close")
-	await wait_for(page, `document.body.innerText.includes("the pedalboard")`, "bob's one-to-one")
+	// The *log*, not the body: the drawer's row for this thread carries the
+	// same words in its preview, so a body-wide search would pass with the room
+	// still on screen (which is how the first run of this walk shot the room
+	// under a `person-open` name).
+	await wait_for(
+		page,
+		`!!document.querySelector(".log")?.innerText.includes("the pedalboard")`,
+		"bob's one-to-one"
+	)
 	await page.settle(400)
 	await shoot("person-open", size)
 

@@ -17,6 +17,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 
 const src = readFileSync(new URL("./App.svelte", import.meta.url), "utf8")
+const wait = readFileSync(new URL("./Wait.svelte", import.meta.url), "utf8")
 const picker = readFileSync(new URL("./Picker.svelte", import.meta.url), "utf8")
 const user = readFileSync(new URL("./UserMessage.svelte", import.meta.url), "utf8")
 const assistant = readFileSync(new URL("./AssistantMessage.svelte", import.meta.url), "utf8")
@@ -44,17 +45,25 @@ test("a chat list carries dates, not day words and not \"ago\"", () => {
 })
 
 test("the empty list is a pulse with its words in the title", () => {
-	assert.match(src, /class="conv-wait"/, "the placeholder is drawn")
-	assert.ok(!/Nothing yet/.test(src), "and it does not say \"nothing yet\"")
-	assert.match(src, /title=\{unanswered\}/, "the not-yet-answered words are a title")
-	assert.match(src, /class:off=\{\$socket_status\$\}/, "a box that cannot be reached stops it")
-	assert.ok(/conv-wait\.off span/.test(src), "…and the stillness is styled")
+	// One drawing, one rule (`Wait.svelte`, cut 6): the drawer's unanswered
+	// list, a refused search and the log's not-yet-arrived transcript.
+	assert.match(wait, /class="conv-wait"/, "the placeholder is drawn")
+	assert.ok(!/Nothing yet/.test(wait), "and it does not say \"nothing yet\"")
+	assert.match(wait, /title=\{unanswered\}/, "the not-yet-answered words are a title")
+	assert.match(wait, /class:off=\{stopped\}/, "a box that cannot be reached stops it")
+	assert.match(wait, /stopped = off \?\? \$socket_status\$/, "…by the socket's own word, or the caller's")
+	assert.ok(/conv-wait\.off span/.test(wait), "…and the stillness is styled")
+	assert.equal(
+		(src.match(/<Wait/g) ?? []).length,
+		3,
+		"…and the one pulse is all three places the app waits"
+	)
 })
 
 test("search says \"nothing matches\" as a mark, and never hides a refusal", () => {
 	assert.ok(!/Nothing matches\.<\/p>/.test(markup), "no sentence stands in the results")
 	assert.match(markup, /title="Nothing matches\."/, "the words are the mark's title")
-	assert.match(markup, /title="Couldn't search just now\."/, "a refused search keeps its words")
+	assert.match(markup, /said="Couldn't search just now\."/, "a refused search keeps its words")
 	assert.match(markup, /class="conv-mark"/, "and the empty result is a struck magnifier")
 })
 

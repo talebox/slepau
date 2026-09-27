@@ -28,6 +28,7 @@
 	import { absolute, iso, stamp } from "./lib/time.js"
 	import { socket_status$ } from "@stores/socket"
 	import UserMessage from "./UserMessage.svelte"
+	import Wait from "./Wait.svelte"
 	import AssistantMessage from "./AssistantMessage.svelte"
 	import FileChips from "./FileChips.svelte"
 	import RoomChips from "./RoomChips.svelte"
@@ -131,12 +132,6 @@
 	 *  promise that everyone you can talk to is a row. The box's own door is not
 	 *  one of them — it stands whether she has threads or not (`box_door`). */
 	$: doors = threadless($people$?.list, $conversations, $me$)
-
-	/** What a not-yet-answered view says **to a screen reader and a hover**:
-	 *  the ask is out, or it cannot be made. The screen itself shows a pulse,
-	 *  not the sentence — only the conversation talks here
-	 *  (`docs/ui/plan.md` §The chat's own silence). */
-	$: unanswered = $socket_status$ ? "Can't reach the box just now." : "Looking…"
 
 	// ── Search (docs/tavla.md §3) ───────────────────────────────────────
 	// The input sits at the top of the drawer and its answers *replace* the
@@ -818,14 +813,7 @@
 						<!-- A failure is never silent: the pulse stops and turns
 						     amber — *won't come*, not *coming* — and the sentence
 						     is the title, one hover away. -->
-						<div
-							class="conv-wait off"
-							title="Couldn't search just now."
-							role="status"
-							aria-label="Couldn't search just now."
-						>
-							<span /><span /><span />
-						</div>
+						<Wait off={true} said="Couldn't search just now." />
 					{/if}
 				{:else}
 					<!-- The box has not answered the list yet (or cannot be
@@ -837,15 +825,7 @@
 					     *coming*; stopped and amber, *won't come* — the words are
 					     the title. -->
 					{#if !$conversations.length && !$conversations_arrived}
-						<div
-							class="conv-wait"
-							class:off={$socket_status$}
-							title={unanswered}
-							role="status"
-							aria-label={unanswered}
-						>
-							<span /><span /><span />
-						</div>
+						<Wait />
 					{/if}
 					{#each $conversations as conv (conv.id)}
 						{@const row = row_view(conv, $me$, $current_id, front, $assistant_name)}
@@ -1138,15 +1118,7 @@
 					     silence). A new chat has no view to wait for — `$current_id`
 					     null falls through to the empty state below. -->
 					<div class="empty">
-						<div
-							class="conv-wait"
-							class:off={$socket_status$}
-							title={unanswered}
-							role="status"
-							aria-label={unanswered}
-						>
-							<span /><span /><span />
-						</div>
+						<Wait />
 					</div>
 				{:else}
 					<div class="empty">
@@ -1382,44 +1354,8 @@
 
 	/* A list not yet answered is a pulse, not a sentence (`docs/ui/plan.md`
 	   §The chat's own silence): motion says *coming*; stopped and amber says
-	   *won't come*, and the words wait in the title. */
-	main.tavla .conv-wait {
-		display: flex;
-		flex-direction: column;
-		gap: 0.45rem;
-		margin: 0.8rem 0.5rem;
-	}
-
-	main.tavla .conv-wait span {
-		display: block;
-		width: 100%;
-		height: 0.5rem;
-		border-radius: 0.25rem;
-		background: var(--background-body, #202b38);
-		animation: conv-pulse 1.4s ease-in-out infinite;
-	}
-
-	main.tavla .conv-wait span:nth-child(2) {
-		width: 78%;
-		animation-delay: 0.15s;
-	}
-
-	main.tavla .conv-wait span:nth-child(3) {
-		width: 52%;
-		animation-delay: 0.3s;
-	}
-
-	main.tavla .conv-wait.off span {
-		animation: none;
-		background: #d0a34c;
-	}
-
-	/* In the log the pulse stands where the invitation did: centred, and wide
-	   enough to read as a list rather than a line. */
-	main.tavla .empty .conv-wait {
-		width: min(16rem, 60%);
-		margin: 0;
-	}
+	   *won't come*, and the words wait in the title. The pulse is drawn once
+	   (`Wait.svelte`), which carries this rule with it. */
 
 	/* "Nothing matches": a struck magnifier, its sentence in the title. */
 	main.tavla .conv-mark {

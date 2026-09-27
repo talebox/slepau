@@ -435,6 +435,7 @@ test("a send says what it left behind, and never holds the words for a file", ()
 test("every touched component still compiles, marks and all", () => {
 	for (const [name, text] of [
 		["App.svelte", src],
+		["Wait.svelte", read("./Wait.svelte")],
 		["AssistantMessage.svelte", assistant],
 		["UserMessage.svelte", user],
 		["MsgSlot.svelte", slot],

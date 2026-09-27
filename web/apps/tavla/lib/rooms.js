@@ -89,6 +89,14 @@ export function members_of(row, armed) {
 	return from_row
 }
 
+/**
+ * The pickup a room is holding: the picker's last set (`{id, members,
+ * assistant}`) stands only for the room it was made for — a draft's (`id` null,
+ * which is the draft screen's own id) belongs to no room yet, and a room's
+ * screen never wears another room's people.
+ */
+export const pickup_for = (armed, id) => (armed?.id === id ? armed : null)
+
 /** Whether the box is in the room on screen. The picker's own word is the
  *  first: what you just set is fresher than any row. Behind it is the row's
  *  own `assistant` (`Summary`, `docs/tavla.md` §3) — the box's word, so a room
@@ -98,7 +106,8 @@ export function members_of(row, armed) {
  *  `armed` is the picker's last set (`{id, members, assistant}`), `id` the room
  *  on screen, `row` its sidebar row when there is one. */
 export const assistant_in = (armed, id, row) => {
-	if (armed?.id === id) return armed.assistant !== false
+	const pickup = pickup_for(armed, id)
+	if (pickup) return pickup.assistant !== false
 	if (row?.id === id && typeof row.assistant === "boolean") return row.assistant
 	return true
 }

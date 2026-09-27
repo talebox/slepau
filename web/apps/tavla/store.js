@@ -35,7 +35,7 @@ import { refusal_of, refusal_text } from "./lib/acts.js"
 import { create_tray } from "./lib/attach.js"
 import { load_cache, save_cache } from "./lib/storage.js"
 import { mint_id } from "./lib/ids.js"
-import { DOOR_PLAIN, door, members_of, NEW_CHAT, others, room_title, row_title, row_unread, assistant_in, box_thread } from "./lib/rooms.js"
+import { DOOR_PLAIN, door, members_of, NEW_CHAT, others, pickup_for, room_title, row_title, row_unread, assistant_in, box_thread } from "./lib/rooms.js"
 import { create_marks, in_front } from "./lib/read.js"
 import { room_href, room_in } from "./lib/link.js"
 import { create_chats } from "./lib/notices.js"
@@ -288,7 +288,7 @@ export const room = derived(
 	[conversations, current_id, armed$, me$],
 	([$rows, $id, $armed, $me]) => {
 		const row = $rows.find((c) => c.id === $id)
-		const members = members_of(row, $armed?.id === $id ? $armed.members : null)
+		const members = members_of(row, pickup_for($armed, $id)?.members)
 		return {
 			members,
 			others: others(members, $me),
@@ -787,9 +787,10 @@ export async function send(text) {
 	// chat the box has not got yet is born with these people and this place for
 	// the box — read only where the door mints the conversation, and ignored on
 	// one the box already holds (membership is the picker's `PATCH` there).
-	if (fresh && armed?.id === id) {
-		extra.members = armed.members
-		extra.assistant = armed.assistant
+	const pickup = pickup_for(armed, id)
+	if (fresh && pickup) {
+		extra.members = pickup.members
+		extra.assistant = pickup.assistant
 	}
 	if (files.length) extra.attachments = files
 	// Which door this goes through is the room's rule (`lib/rooms.js`): in a

@@ -940,7 +940,7 @@ async fn a_plain_save_is_the_message_and_its_head() {
 	assert_eq!(response.status(), StatusCode::ACCEPTED);
 	let receipt: Value =
 		serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
-		.unwrap();
+			.unwrap();
 	assert_eq!(receipt["seq"].as_u64(), Some(before + 2), "{receipt}");
 
 	// The log's own word: one message fact and one head fact, nothing else —

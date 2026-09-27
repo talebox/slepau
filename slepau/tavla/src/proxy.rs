@@ -445,7 +445,9 @@ impl Drop for TurnState {
 /// mint — would be one node shown twice in one view. The `pending_` prefix is
 /// outside both spellings a saved key can take (a minted five-letter proquint
 /// and a content-derived key).
-fn pending_node(tree: &ConversationTree) -> String { format!("pending_{}", tree.mint_key()) }
+fn pending_node(tree: &ConversationTree) -> String {
+	format!("pending_{}", tree.mint_key())
+}
 
 /// The refusal a room this person is not in gets — and a room nobody has
 /// saved gets it too, so the two are one answer and neither says a word about

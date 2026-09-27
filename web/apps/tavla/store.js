@@ -35,7 +35,7 @@ import { STILL, refusal_of, refusal_text } from "./lib/acts.js"
 import { create_tray } from "./lib/attach.js"
 import { load_cache, save_cache } from "./lib/storage.js"
 import { mint_id } from "./lib/ids.js"
-import { DOOR_PLAIN, door, members_of, others, room_title, row_unread, assistant_in, box_thread } from "./lib/rooms.js"
+import { DOOR_PLAIN, door, members_of, NEW_CHAT, others, room_title, row_title, row_unread, assistant_in, box_thread } from "./lib/rooms.js"
 import { create_marks, in_front } from "./lib/read.js"
 import { room_href, room_in } from "./lib/link.js"
 import { create_chats } from "./lib/notices.js"
@@ -309,15 +309,17 @@ export const current_title = derived(
 	([$t, $room]) => room_title($t?.title, $room.others),
 )
 
-/** Sidebar rows, named the same way where the box has no name for them,
+/** Sidebar rows, named by **who the chat is with** (`lib/rooms.js`,
+ *  `row_title` — a one-to-one by the person, the box's thread by the box, a
+ *  room by its people; the topic title is the header's and the export's),
  *  dotted only where the box says unread — never for the room you are
  *  reading, and never from a device's own cache (§5) — wearing the box's mark
  *  where the thread is the box's own, and carrying the newest message as the
- *  row's second line (§3: `Summary.last`, one box field, a notice's sentence
- *  and the drawer's own line). */
-export function row_view(conv, $me, $current, front) {
+ *  row's second line (§3: `Summary.last`, a notice's sentence and the
+ *  drawer's own line). */
+export function row_view(conv, $me, $current, front, $assistant = "") {
 	return {
-		title: room_title(conv.title, others(conv.members, $me)),
+		title: row_title(conv, $me, $assistant) || conv.title || NEW_CHAT,
 		dot: row_unread(conv.unread, conv.id, $current, front),
 		preview: conv.last?.preview ?? "",
 		at: conv.last?.at ?? 0,

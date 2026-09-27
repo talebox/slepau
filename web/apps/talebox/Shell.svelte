@@ -505,9 +505,21 @@
 		z-index: 11;
 		pointer-events: auto;
 		width: min(16em, 62vw);
-		max-height: min(60vh, 30em);
+		/* As tall as it has to be, and no taller than the screen it is standing
+		   on. It used to cap itself at `min(60vh, 30em)` and scroll inside —
+		   which made a card that is nothing but a face, a gear and the facts
+		   about you something to *scroll*: the lines below the head row sat
+		   behind a scrollbar on any window shorter than the card's content.
+		   The corner is the card's to use; the scroll is left as the last
+		   resort, for a window with less room than the card's own height. */
+		max-height: calc(
+			100vh - 4.6em - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)
+		);
+		max-height: calc(
+			100dvh - 4.6em - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)
+		);
 		overflow-y: auto;
-		padding: 0.8em;
+		padding: 0.6em;
 		background: var(--background);
 		border: 1px solid var(--border);
 		border-radius: 8px;

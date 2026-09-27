@@ -20,7 +20,7 @@
 <script>
 	/**
 	 * Your face, everywhere the system shows one: the masthead button (28),
-	 * the identity card (80), your account page (96).
+	 * the identity card (52), your account page (96).
 	 *
 	 * No photo is the normal state, not an error — so it must never render as
 	 * one. An `<img src="">` is exactly that error: browsers hide it politely,
@@ -40,7 +40,7 @@
 	import { user_claims, user_promise } from "@stores/user";
 
 	/** Pixel size for both axes. The masthead wants ~28; the identity card
-	 *  keeps the original 80. */
+	 *  keeps 52 — it is a corner card, not a portrait. */
 	export let size = 80;
 	/** Somebody else's face. Left out, this is *you* — the claims in the
 	 *  store. Given a `user` (and their `photo`, if they have one), the same

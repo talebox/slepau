@@ -127,7 +127,7 @@
 		     empty, and a gear and a way out are icons everywhere else in the
 		     system. `title` carries the words. -->
 		<div class="head">
-			<UserImg />
+			<UserImg size={52} />
 			<div class="fc facs">
 				<code class="name">{claims.user}</code>
 				{#if standing(claims) !== "member"}<span class="tag"
@@ -230,12 +230,12 @@
 		font-size: 0.9em;
 	}
 	.card {
-		gap: 0.8em;
+		gap: 0.55em;
 	}
 	.head {
 		display: flex;
 		align-items: center;
-		gap: 0.8em;
+		gap: 0.6em;
 	}
 	.name {
 		font-size: 1.05em;
@@ -254,7 +254,7 @@
 		margin: 0;
 	}
 	.lines td {
-		padding: 2px 4px;
+		padding: 1px 4px;
 	}
 	.lines td:first-child {
 		color: var(--text-muted);
@@ -275,7 +275,7 @@
 		flex-direction: column;
 		gap: 0.15em;
 		border-top: 1px solid var(--border);
-		padding-top: 0.6em;
+		padding-top: 0.5em;
 	}
 	.fam {
 		font: inherit;
@@ -285,7 +285,7 @@
 		align-items: center;
 		gap: 0.5em;
 		text-align: left;
-		padding: 0.3em 0.45em;
+		padding: 0.25em 0.45em;
 		margin: 0;
 		background: none;
 		border: 1px solid transparent;
@@ -329,8 +329,8 @@
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		width: 3.4em;
-		height: 3.4em;
+		width: 2.8em;
+		height: 2.8em;
 		background: var(--button-base);
 		border: 1px solid var(--border);
 		border-radius: 8px;
@@ -347,8 +347,8 @@
 		padding: 0.35em 0.7em;
 	}
 	.act svg {
-		width: 1.9em;
-		height: 1.9em;
+		width: 1.5em;
+		height: 1.5em;
 		fill: none;
 		stroke: currentColor;
 		stroke-width: 1.6;

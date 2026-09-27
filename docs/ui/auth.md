@@ -73,8 +73,13 @@ inline because revoking signs nothing; each row links to the page that
 minted it. Only the keeper sees the Federation and Settings doors.
 
 **The empty verdict.** With nothing to work on the desk says *"Nobody's
-waiting on you."* over its two bands drawn empty: the question is still
-*who's waiting on me?*, and its answer is the shape of the desk itself.
+waiting on you."* over its two bands drawn empty: each keeps the mark it
+wears when it has rows and the name those rows hang under, and answers for
+itself in one quiet line (`Waiting · nobody's knocking`, `Invites · no live
+links`). The question is still *who's waiting on me?*, and the bands are
+still the answer — but an outline with a glyph in it and nothing to read is
+the doctrine's own failure case (a symbol nobody can read is *noise in
+another costume*), so the rows say what they are not holding.
 
 **Freshness.** A join lands *while* the admin stares, so the desk polls its
 one endpoint every ~20s while the tab is visible and stops on

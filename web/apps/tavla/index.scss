@@ -1099,13 +1099,22 @@ header {
 			animation: spin 0.7s linear infinite;
 		}
 
-		// A file that never landed, said in words (the chip's red border is a
-		// colour, and the reason is a tooltip): small, at the chip's end.
+		// A file that never landed: a mark, not a word. A disc on the chip's own
+		// end, at the size of the thumbnail it stands beside — the red outline
+		// alone is a colour, and a person's glance catches a shape before it
+		// reads anything. The reason is the chip's `title`.
 		.failed {
 			flex-shrink: 0;
+			display: grid;
+			place-items: center;
+			width: 1rem;
+			height: 1rem;
+			border-radius: 50%;
+			background: var(--tone-bad, #c0392b);
+			color: #fff;
 			font-size: 0.72rem;
-			color: #e0605c;
-			opacity: 0.85;
+			font-weight: 700;
+			line-height: 1;
 		}
 
 		button {

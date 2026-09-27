@@ -62,12 +62,16 @@
 					<span class="spinner" />
 				{/if}
 				{#if file.state === "error"}
-					<!-- **A tooltip is not a state** (`docs/ui/plan.md` §Owed): a file that
-					     never landed says so where the person is looking — the chip's
-					     red border alone is a colour, and the reason stays in the
-					     title. The chip stays in the tray; it is not sent, and it is not
-					     silently dropped either. -->
-					<span class="failed">failed</span>
+					<!-- **A mark, not a word**: state is shape and colour in this house,
+					     never a sentence in the flow (`docs/tavla.md`). The chip stays
+					     in the tray — it was not sent, and it was not silently dropped
+					     either — and the reason is one tap away in the chip's `title`. -->
+					<span
+						class="failed"
+						role="img"
+						aria-label={file.error || "failed to upload"}
+						title={file.error}>!</span
+					>
 				{/if}
 				{#if editable}
 					<button title="Remove" on:click={() => on_remove?.(file.key)}>✕</button>

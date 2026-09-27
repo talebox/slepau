@@ -314,7 +314,12 @@ Always on (root + everything every screen drags in):
 
 Always on (root + everything every screen drags in):
 - Index.svelte — gate: logged_in
-- store.js — socket: `conversations`, `user`, `conversations/{$id}` · http: `POST /tavla/conversations/{body.conversation}/messages`, `POST /tavla/v1/chat/completions`, `GET /auth/fed`, `POST /tavla/conversations/{id}/seen`, `GET /tavla/conversations/{id}/export`, `PATCH /tavla/conversations/{id}`, `PATCH /tavla/user`, `DELETE /tavla/conversations/{id}`, `POST /kurji/kurji`, `DELETE /tavla/conversations/{id}/turn`
+- store/effort.js — http: `PATCH {API}/user`
+- store/errors.js — http: `PATCH {API}/conversations/{id}`
+- store/room.js — http: `GET /auth/fed`, `POST {API}/conversations/{id}/seen`, `PATCH {API}/conversations/{id}`, `DELETE {API}/conversations/{id}`
+- store/tray.js — http: `POST /kurji/kurji`
+- store/turns.js — http: `DELETE {API}/conversations/{id}/turn`, `PATCH {API}/conversations/{id}`
+- store/views.js — socket: `conversations`, `user`, `conversations/{$id}` · http: `POST /tavla/conversations/{body.conversation}/messages`, `POST /tavla/v1/chat/completions`, `GET /tavla/conversations/{id}/export`
 - @comps/Gate.svelte — links: `/app/auth/account`
 - @stores/socket.ts — socket: `user` · http: `GET /auth/user`
 - @stores/user.ts — http: `GET /auth/user`

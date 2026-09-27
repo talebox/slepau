@@ -54,16 +54,15 @@ main.tavla {
 	}
 
 	.compose-btn {
-		// Its own width, never squeezed: `flex: 1` on a zero basis wrapped the
-		// label onto two lines and made the box twice the row's height.
+		// The pencil, not a sentence (`docs/ui/plan.md` §The chat's own
+		// silence): a mark whose words are the title, sized to its glyph rather
+		// than to a label.
 		flex: 0 0 auto;
-		white-space: nowrap;
 		margin: 0;
-		padding: 0.3rem 0.6rem;
+		padding: 0.4rem 0.65rem;
 		border-radius: 0.4rem;
-		font-size: 0.85rem;
-		line-height: 1.25;
-		text-align: left;
+		font-size: 1rem;
+		line-height: 1;
 		cursor: pointer;
 		background: transparent;
 		border: 1px solid var(--border, #526980);
@@ -85,15 +84,6 @@ main.tavla {
 		gap: 0.1rem;
 		scrollbar-width: thin;
 		scrollbar-color: var(--border, #526980) transparent;
-	}
-
-	.conv-group {
-		margin: 0.7rem 0.5rem 0.2rem;
-		font-size: 0.68rem;
-		font-weight: 600;
-		letter-spacing: 0.08em;
-		text-transform: uppercase;
-		opacity: 0.45;
 	}
 
 	.conv-empty {
@@ -1429,7 +1419,30 @@ footer {
 		font-size: 1rem;
 		line-height: 1.45;
 
+		// The paper plane: the send verb, drawn — the same box the word "Send"
+		// filled, its words now the title and the aria-label (`docs/ui/plan.md`
+		// §The chat's own silence).
+		&.send-btn {
+			padding: 0.9rem 0.95rem;
+		}
+
+		.send-mark {
+			display: block;
+			width: 1.05rem;
+			height: 1.05rem;
+			fill: currentColor;
+		}
+
+		.stop-mark {
+			display: block;
+			width: 0.7rem;
+			height: 0.7rem;
+			background: currentColor;
+			border-radius: 2px;
+		}
+
 		&.stop-btn {
+			padding: 1.075rem;
 			opacity: 0.7;
 
 			&:hover {
@@ -1514,5 +1527,16 @@ footer {
 @keyframes spin {
 	to {
 		transform: rotate(360deg);
+	}
+}
+
+// The drawer's and the log's placeholder: a not-yet-answered list breathes.
+@keyframes conv-pulse {
+	0%,
+	100% {
+		opacity: 0.35;
+	}
+	50% {
+		opacity: 0.9;
 	}
 }

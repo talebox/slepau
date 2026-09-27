@@ -61,9 +61,11 @@
  *
  * `tavla-trouble` — the error surfaces: an upstream that refuses (`boom`), a
  * box that answers with nothing (`silent`), and then the tavla service
- * killed out from under the page — the refused island and a queued send.
+ * killed out from under the page — the refused island and a send the dead
+ * box's own 502 refuses (the queue's sentence needs the door itself down).
  *
- * **Every walk starts from a known state** (`fresh_chat`: `+ New chat`), and
+ * **Every walk starts from a known state** (`fresh_chat`: the compose mark,
+ * then the box's row in the panel), and
  * every wait is relative to what was on screen before the act: a kept stack
  * remembers chats across runs (the browser's own cache does too), and a
  * predicate like "there are two answers now" is a picture of the last run.
@@ -105,6 +107,14 @@ export const TAVLA_NAMED = [
 	".sidebar .conv-item .conv-at",
 	".sidebar .conv-item .conv-dot",
 	".sidebar .conv-item .conv-acts",
+	// The search's own answers: the hit's second line, the struck magnifier an
+	// empty result stands as, and the pulse a list that has not answered (or
+	// cannot be reached) wears (`docs/ui/plan.md` §The chat's own silence).
+	// *Absent* is a number too, which is what these are here to say.
+	".sidebar .conv-item .conv-snippet",
+	".sidebar .conv-mark",
+	".sidebar .conv-wait",
+	".sidebar .conv-wait.off",
 	// the *other* rows' own line: hidden there, and on a touch screen it has to be
 	// unhittable, or the ✕ under a finger reaching for the row is a delete nobody
 	// saw. A selector that only matches a row you are *not* in, so the number
@@ -124,7 +134,6 @@ export const TAVLA_NAMED = [
 	// the log
 	".log",
 	".empty",
-	".empty h2",
 	".answer-shapes",
 	".msg",
 	".msg.user",
@@ -162,7 +171,11 @@ export const TAVLA_NAMED = [
 	"footer .composer-row",
 	"footer .attach",
 	"footer .stop-btn",
+	"footer .stop-mark",
 	"footer .composer-row button:not(.attach):not(.stop-btn)",
+	// The send verb, drawn: the `<svg class="send-mark">` inside the button,
+	// box and all — a button with no mark and no word is a verb nobody can read.
+	"footer .send-mark",
 	// the panel: one list, two modes — the doors (the box, the roster, `New
 	// group`) and the ticks (the members, one confirm). The head says which.
 	".picker",
@@ -474,7 +487,9 @@ async function shut_drawer(page) {
  *  it ever had — a walk that begins wherever the last one ended is not a walk. */
 async function fresh_chat(page, size) {
 	await drawer(page)
-	await click_text(page, ".sidebar .compose-btn", "New chat")
+	// The compose mark (`✎`, its words the title): the panel it opens is
+	// `docs/ui/plan.md` §The chat's own silence's one deliberate exception.
+	await page.click(".sidebar .compose-btn")
 	await wait_for(page, `!!document.querySelector(".picker .door.box")`, "the panel's box row")
 	await page.click(".picker .door.box")
 	await wait_for(page, `!document.querySelector(".picker")`, "the panel to close")
@@ -636,11 +651,19 @@ async function drive_chat(page, size, shoot, { base, files }) {
 	// `min-width: 9.75rem`); the line is the message's own, so the bubble
 	// keeps its width and the words stand under it.
 	const short_users = await count(page, ".msg.user")
+	const short_answers = await count(page, ".msg.assistant")
 	await type(page, "thanks!")
 	await submit(page, size)
+	// **The answer's own count, not only the absence of dots.** A wait that
+	// reads `!pending` alone passes in the beat between the saved line and the
+	// turn's first frame — the dots are not up yet — and the shutter then puts a
+	// running turn under a settled name. The saved answer keeps the count; the
+	// dots say whether it has landed.
 	await wait_for(
 		page,
-		`document.querySelectorAll(".msg.user").length > ${short_users} && !document.querySelector(".bubble.pending")`,
+		`document.querySelectorAll(".msg.user").length > ${short_users} &&
+		 document.querySelectorAll(".msg.assistant").length > ${short_answers} &&
+		 !document.querySelector(".bubble.pending")`,
 		"the short exchange"
 	)
 	await page.settle(400)
@@ -660,9 +683,17 @@ async function drive_chat(page, size, shoot, { base, files }) {
 	)
 	await page.settle()
 	await shoot("attached", size)
+	const file_answers = await count(page, ".msg.assistant")
 	await submit(page, size)
 	await wait_for(page, `!!document.querySelector(".msg.user .files .file")`, "the files on the message")
-	await wait_for(page, `!document.querySelector(".bubble.pending")`, "the file's answer")
+	// The file's own answer, by the same two halves as above: the answer's node
+	// exists, and the dots are gone.
+	await wait_for(
+		page,
+		`document.querySelectorAll(".msg.assistant").length > ${file_answers} &&
+		 !document.querySelector(".bubble.pending")`,
+		"the file's answer"
+	)
 	await page.settle(400)
 	await shoot("file-sent", size)
 
@@ -703,11 +734,12 @@ async function drive_room(page, size, shoot, { base }) {
 		await unhover(page)
 	}
 
-	// The drawer's one button opens the panel in its **doors** mode — the box's
-	// row first, the roster, `New group` last — and `New group` turns the same
-	// list into the ticks: the head changes with it, which is what says a tap
-	// that opens from a tap that ticks (`Picker.svelte`).
-	await click_text(page, ".sidebar .compose-btn", "New chat")
+	// The drawer's one button — a pencil now, its words the title — opens the
+	// panel in its **doors** mode: the box's row first, the roster,
+	// `New group` last. `New group` turns the same list into the ticks: the
+	// head changes with it, which is what says a tap that opens from a tap
+	// that ticks (`Picker.svelte`).
+	await page.click(".sidebar .compose-btn")
 	await wait_for(page, `!!document.querySelector(".picker .door.box")`, "the panel's doors")
 	await page.settle()
 	await shoot("compose", size)
@@ -873,11 +905,17 @@ async function drive_narrow(page, size, shoot, { base, files }) {
 	await drawer(page)
 	await shoot("drawer", size)
 
-	// Search: the answers replace the list while a query is in it.
+	// Search: the answers replace the list while a query is in it. A query
+	// with no answer is a struck magnifier, not a sentence
+	// (`docs/ui/plan.md` §The chat's own silence); the words are its title.
 	await search(page, "amp")
 	await wait_for(page, `!!document.querySelector(".sidebar .conv-item .conv-snippet")`, "the search's hits")
 	await page.settle()
 	await shoot("search", size)
+	await search(page, "zzz-no-such-chat")
+	await wait_for(page, `!!document.querySelector(".sidebar .conv-mark")`, "the empty result's mark")
+	await page.settle()
+	await shoot("search-none", size)
 	await page.eval(`(() => {
 		const el = document.querySelector(".sidebar .conv-search")
 		el.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
@@ -899,9 +937,18 @@ async function drive_narrow(page, size, shoot, { base, files }) {
 	await enter(page)
 	await page.settle()
 	if ((await count(page, ".msg.user")) === 0) await shoot("enter-newline", size)
+	const sent_answers = await count(page, ".msg.assistant")
 	await send(page)
 	await wait_for(page, `!!document.querySelector(".msg.user .bubble")`, "the send")
-	await wait_for(page, `!document.querySelector(".bubble.pending")`, "the answer")
+	// The answer, not the beat before its dots: the assistant's own node has to
+	// exist *and* the turn's dots be gone (`drive_chat`'s short exchange has the
+	// long version of why).
+	await wait_for(
+		page,
+		`document.querySelectorAll(".msg.assistant").length > ${sent_answers} &&
+		 !document.querySelector(".bubble.pending")`,
+		"the answer"
+	)
 	await page.settle(400)
 	await shoot("sent", size)
 
@@ -944,10 +991,11 @@ async function drive_drawer(page, size, shoot, { base }) {
 	// chat with the box wears its own mark at the leading edge.
 	await shoot("rows", size)
 
-	// The one button, and the doors it opens: the box first (a fresh thread with
-	// it, which is what the old `+ New chat` did), then the roster, then the one
-	// row that makes a new list.
-	await click_text(page, ".sidebar .compose-btn", "New chat")
+	// The one button — a pencil, its words in the title (`docs/ui/plan.md` §The
+	// chat's own silence) — and the doors it opens: the box first (a fresh
+	// thread with it, which is what the old `+ New chat` did), then the roster,
+	// then the one row that makes a new list.
+	await page.click(".sidebar .compose-btn")
 	await wait_for(page, `!!document.querySelector(".picker .door.box")`, "the panel's doors")
 	await page.settle()
 	await shoot("compose", size)
@@ -972,7 +1020,7 @@ async function drive_drawer(page, size, shoot, { base }) {
 	// `New group`: the same list, ticking — the head changes with it, which is
 	// what says a tap that ticks from a tap that opens.
 	await drawer(page)
-	await click_text(page, ".sidebar .compose-btn", "New chat")
+	await page.click(".sidebar .compose-btn")
 	await wait_for(page, `!!document.querySelector(".picker .door.group")`, "the panel again")
 	await page.click(".picker .door.group")
 	await wait_for(page, `!!document.querySelector(".picker .confirm")`, "the ticks")
@@ -1058,14 +1106,20 @@ async function drive_trouble(page, size, shoot, { base, kill }) {
 	await page.settle(1500)
 	await shoot("offline", size)
 
-	// A send nobody answers: the words are the person's, and the queue holds
-	// them — "Waiting to send.", never an error bubble (`docs/tavla.md` §9 P8).
+	// A send into a dead box. Its sentence is the message band's, and through
+	// nginx the death is a *status*: the POST comes back 502, so `sync.js`
+	// reads it as a refusal — the words return to the composer and the message
+	// shows "Couldn't reach the box just now." The queue's own "Waiting to
+	// send." (`docs/tavla.md` §9 P8) wants a door that does not answer at all
+	// — a *transport* failure (`stack pause-door`), not a killed box behind
+	// nginx. The wait takes either sentence; the picture says which one this
+	// kill can reach.
 	await type(page, "anyone there?")
 	await submit(page, size)
 	await wait_for(
 		page,
 		`!!document.querySelector(".state") || !!document.querySelector(".bubble.error")`,
-		"the queue's own words"
+		"the send's own sentence"
 	)
 	await page.settle(1000)
 	await shoot("offline-send", size)

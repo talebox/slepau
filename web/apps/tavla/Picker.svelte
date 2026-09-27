@@ -99,10 +99,13 @@
 					<span class="name">{person.user}</span>
 				</button>
 			{:else}
+				<!-- A roster that is empty says nothing — the panel is a list,
+				     and an empty list is the shape of the answer. A roster that
+				     *failed* is never silent (`docs/ui/plan.md` §The chat's own
+				     silence): the sentence is the one thing a person needs.
+				     (You are never a row here: you are in every room of yours.) -->
 				{#if people.state === "failed"}
 					<p class="conv-empty">Couldn't load people just now.</p>
-				{:else if people.state === "here"}
-					<p class="conv-empty">It's just you here.</p>
 				{/if}
 			{/each}
 			<!-- The one row that is not a conversation: it turns this list into
@@ -130,10 +133,12 @@
 					{#if chosen.includes(person.user)}<span class="tick">✓</span>{/if}
 				</button>
 			{:else}
+				<!-- An empty roster says nothing (`docs/ui/plan.md` §The chat's own
+				     silence); a failed one never is silent. You are never a row
+				     here — you are in every room of yours, and the picker is not how
+				     you leave one. -->
 				{#if people.state === "failed"}
 					<p class="conv-empty">Couldn't load people just now.</p>
-				{:else if people.state === "here"}
-					<p class="conv-empty">It's just you here.</p>
 				{/if}
 			{/each}
 			{#if assistant}

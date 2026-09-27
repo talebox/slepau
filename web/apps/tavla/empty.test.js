@@ -1,17 +1,18 @@
 /**
- * A brand-new chat's threshold (`docs/ui/plan.md` §The vocabulary row 4).
+ * A brand-new chat's threshold (`docs/ui/plan.md` §The vocabulary row 4, and
+ * §The chat's own silence).
  *
- * Under the h2 there used to stand a capability list — "search the web, run
- * commands, generate images & charts, check the weather…" — a sentence naming
- * what the screen could have drawn. The h2 already extends the invitation, so
- * the list is gone; what stands in its place is a faint strip of the answer
- * shapes themselves: a picture, a chart, a weather tile. The strip is a
- * threshold, not a control — `aria-hidden`, no words, nothing invented that
- * cannot exist.
+ * **The only words are the conversation's.** The threshold is what the box can
+ * answer, drawn — a picture, a chart, a weather tile — and nothing else: the
+ * `Ask {called} anything` sentence that used to stand above it is gone with
+ * the rule ("the only words to appear in tavla should be the user's
+ * conversations and lyra's answers"), and so is the box's name it needed. What
+ * stands is a faint strip of the answer shapes themselves: a threshold, not a
+ * control — `aria-hidden`, no words, nothing invented that cannot exist.
  *
- * The h2 itself is `Ask {called} anything`: **one box, one name on a screen**
- * (`acts.test.js` holds the rule) — the name the household gave it, never the
- * model's own name beside it.
+ * An empty *room* keeps its greeting (`Say something to anna and john`): that
+ * is a room's own sentence about the people in it, not machinery, and it is
+ * not this file's.
  */
 
 import { test } from "node:test"
@@ -28,22 +29,18 @@ const markup = src
 
 const strip = (() => {
 	const at = markup.indexOf('class="answer-shapes"')
-	assert.ok(at > -1, "the strip is under the h2")
+	assert.ok(at > -1, "the strip is the threshold")
 	return markup.slice(at, markup.indexOf("</div>", at))
 })()
 
-test("a new chat's invitation is the h2, not a list of capabilities", () => {
-	assert.ok(!/search the web/.test(markup), "the capability sentence is gone")
+test("a new chat's threshold carries no sentence at all", () => {
+	assert.ok(!/Ask \{called\} anything/.test(markup), "the invitation sentence is gone")
+	assert.ok(!/search the web/.test(markup), "and the old capability list stays gone")
 	assert.ok(!/run commands/.test(markup), "…and nothing of it was relocated")
-	assert.match(
-		markup,
-		/<h2>Ask \{called\} anything<\/h2>/,
-		"the invitation the h2 already extends stays"
-	)
 })
 
 test("the threshold is the answer shapes themselves, drawn and wordless", () => {
-	assert.ok(strip.length, "the strip stands under the h2")
+	assert.ok(strip.length, "the strip stands in the empty chat")
 	assert.match(strip, /aria-hidden="true"/, "a threshold, not a control")
 	assert.equal((strip.match(/<svg/g) ?? []).length, 3, "a picture, a chart, a weather tile")
 	assert.ok(!/>[^<]*[A-Za-z]/.test(strip), `no words in the strip: ${strip}`)

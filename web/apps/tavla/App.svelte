@@ -1,10 +1,9 @@
 <script>
 	import { onDestroy, onMount } from "svelte"
 	import Takeover from "@comps/Takeover.svelte"
-	import PassedSince from "@comps/PassedSince.svelte"
 	import {
 		messages, busy, error, send, stop, new_chat, switch_chat, delete_chat, rename_chat,
-		conversations, conversations_arrived, current_id, sidebar_open, transcript, user_settings,
+		conversations, conversations_arrived, current_id, sidebar_open, transcript,
 		thinking, thinking_changed, set_thinking,
 		attachments, uploading, attach, unattach, clear_attachments,
 		search_chats, copy_export,
@@ -20,7 +19,7 @@
 	import { and_names, faces_of, mention_hint, named_room, one_to_one_with, NEW_CHAT } from "./lib/rooms.js"
 	import { in_front } from "./lib/read.js"
 	import { href as export_href, file_name } from "./lib/export_md.js"
-	import { absolute, iso } from "./lib/time.js"
+	import { absolute, iso, stamp } from "./lib/time.js"
 	import { socket_status$ } from "@stores/socket"
 	import UserMessage from "./UserMessage.svelte"
 	import AssistantMessage from "./AssistantMessage.svelte"
@@ -141,17 +140,10 @@
 		return c.title || NEW_CHAT
 	}
 
-	/** What the box answers as. **One box, one name on a screen**: the name the
-	 *  household gave it (`assistant.name`) is what the header's chips, the
-	 *  picker and the mention hint all say, so the empty state says that one —
-	 *  the model's own name (`models.big_name`) stands in only while the view
-	 *  has not landed, or for a box nobody has named. */
-	$: called = $assistant_name || $user_settings?.model || "the model"
-
-	/** What an empty-looking view says while the box has not answered: the ask
-	 *  is out, or it cannot be made. Neither is "nothing here" — that is an
-	 *  answer's word, and saying it before the box spoke is how a quiet moment
-	 *  read as an empty room (docs/ui/plan.md §Owed, T2). */
+	/** What a not-yet-answered view says **to a screen reader and a hover**:
+	 *  the ask is out, or it cannot be made. The screen itself shows a pulse,
+	 *  not the sentence — only the conversation talks here
+	 *  (`docs/ui/plan.md` §The chat's own silence). */
 	$: unanswered = $socket_status$ ? "Can't reach the box just now." : "Looking…"
 
 	// ── Search (docs/tavla.md §3) ───────────────────────────────────────
@@ -233,28 +225,6 @@
 			open((hits[cursor] ?? hits[0]).id)
 		}
 	}
-
-	/** Newest first, under the day it was last touched. */
-	function group_by_day(list) {
-		const now = new Date()
-		const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
-		const day = 86400000
-		const since = [
-			["Today", today],
-			["Yesterday", today - day],
-			["This week", today - 6 * day],
-			["This month", today - 30 * day],
-		]
-		const groups = new Map()
-		for (const c of list) {
-			const t = c.updated || 0
-			const label = since.find(([, from]) => t >= from)?.[0] ?? "Earlier"
-			if (!groups.has(label)) groups.set(label, [])
-			groups.get(label).push(c)
-		}
-		return [...groups].map(([label, items]) => ({ label, items }))
-	}
-	$: groups = group_by_day($conversations)
 
 	function open(id) {
 		clear_search()
@@ -649,7 +619,7 @@
 					     asks *who* (`Picker.svelte`, its doors mode) — the box is
 					     the panel's first row, so a chat with it is one shape among
 					     the others and not a second verb of its own. -->
-					<button class="compose-btn" on:click={open_compose}>+ New chat</button>
+					<button class="compose-btn" title="New chat" aria-label="New chat" on:click={open_compose}>✎</button>
 					{#if narrow}
 						<button class="conv-act close" on:click={() => sidebar_open.set(false)} title="Close">✕</button>
 					{/if}
@@ -699,98 +669,130 @@
 							</span>
 							{#if hit.at}
 								<time class="conv-at" datetime={iso(hit.at)} title={absolute(hit.at)}>
-									<PassedSince epoch_seconds={hit.at} /> ago
+									{stamp(hit.at)}
 								</time>
 							{/if}
 						</div>
 					{:else}
 						<!-- Nothing while the answer is still coming: an empty
-						     list is not the same sentence as "nothing matches". -->
+						     list is not the same thing as "nothing matches" — and
+						     neither is said in words (`docs/ui/plan.md` §The chat's
+						     own silence). A struck magnifier, its sentence in the
+						     title. -->
 						{#if answered && !search_failed}
-							<p class="conv-empty">Nothing matches.</p>
+							<div
+								class="conv-mark"
+								title="Nothing matches."
+								role="img"
+								aria-label="Nothing matches."
+							>
+								<svg viewBox="0 0 24 24" aria-hidden="true">
+									<circle cx="10.5" cy="10.5" r="6.5" />
+									<path d="M15.4 15.4 21 21" />
+									<path d="M6.9 14.1 14.1 6.9" />
+								</svg>
+							</div>
 						{/if}
 					{/each}
 					{#if answered && search_failed}
-						<p class="conv-empty">Couldn't search just now.</p>
+						<!-- A failure is never silent: the pulse stops and turns
+						     amber — *won't come*, not *coming* — and the sentence
+						     is the title, one hover away. -->
+						<div
+							class="conv-wait off"
+							title="Couldn't search just now."
+							role="status"
+							aria-label="Couldn't search just now."
+						>
+							<span /><span /><span />
+						</div>
 					{/if}
 				{:else}
-					<!-- The box has not answered the list yet (or cannot be reached):
-					     "Nothing yet" is only true of an answer, and saying it before
-					     one lands is how a quiet moment reads as an empty room
-					     (docs/ui/plan.md §Owed, T2). -->
-					{#if !$conversations.length}
-						<p class="conv-empty">
-							{#if $conversations_arrived}Nothing yet. Ask something.{:else}{unanswered}{/if}
-						</p>
+					<!-- The box has not answered the list yet (or cannot be
+					     reached): a quiet pulse, not a sentence — an empty list is
+					     "nothing yet" only after an answer, and words standing in
+					     the flow are not this app's (`docs/ui/plan.md` §The chat's
+					     own silence). A list the box answered empty stands as it
+					     is: the compose mark above is the invitation. Motion says
+					     *coming*; stopped and amber, *won't come* — the words are
+					     the title. -->
+					{#if !$conversations.length && !$conversations_arrived}
+						<div
+							class="conv-wait"
+							class:off={$socket_status$}
+							title={unanswered}
+							role="status"
+							aria-label={unanswered}
+						>
+							<span /><span /><span />
+						</div>
 					{/if}
-					{#each groups as g (g.label)}
-						<h3 class="conv-group">{g.label}</h3>
-						{#each g.items as conv (conv.id)}
-							{@const row = row_view(conv, $me$, $current_id, front)}
-							<div
-								class="conv-item"
-								role="button"
-								tabindex="0"
-								class:active={conv.id === $current_id}
-								class:confirming={confirming === conv.id}
-								on:click={() => pick_row(conv)}
-								on:keydown={(e) => e.key === "Enter" && pick_row(conv)}
-							>
-								{#if conv.running}
-									<span class="conv-spinner" />
+					{#each $conversations as conv (conv.id)}
+						{@const row = row_view(conv, $me$, $current_id, front)}
+						<div
+							class="conv-item"
+							role="button"
+							tabindex="0"
+							class:active={conv.id === $current_id}
+							class:confirming={confirming === conv.id}
+							on:click={() => pick_row(conv)}
+							on:keydown={(e) => e.key === "Enter" && pick_row(conv)}
+						>
+							{#if conv.running}
+								<span class="conv-spinner" />
+							{/if}
+							{#if renaming === conv.id}
+								<input
+									class="conv-rename"
+									bind:value={rename_text}
+									use:select_all
+									maxlength="80"
+									placeholder={conv_title(conv)}
+									on:keydown={rename_key}
+									on:blur={finish_rename}
+									on:click|stopPropagation
+								/>
+							{:else if confirming === conv.id}
+								<span class="conv-title">Delete this chat?</span>
+								<button class="conv-act yes" on:click|stopPropagation={() => confirm_delete(conv.id)}>Delete</button>
+								<button class="conv-act" on:click|stopPropagation={() => (confirming = null)}>Keep</button>
+							{:else}
+								{#if row.box && $assistant_name}
+									<!-- The box's own thread wears its mark (`lib/rooms.js`,
+									     `box_thread`): Lyra's chats read as Lyra's at a
+									     glance, which is what a chat with the box stops being
+									     — an indirection of its own. -->
+									<UserImg size={22} user={$assistant_name} />
 								{/if}
-								{#if renaming === conv.id}
-									<input
-										class="conv-rename"
-										bind:value={rename_text}
-										use:select_all
-										maxlength="80"
-										placeholder={conv_title(conv)}
-										on:keydown={rename_key}
-										on:blur={finish_rename}
-										on:click|stopPropagation
-									/>
-								{:else if confirming === conv.id}
-									<span class="conv-title">Delete this chat?</span>
-									<button class="conv-act yes" on:click|stopPropagation={() => confirm_delete(conv.id)}>Delete</button>
-									<button class="conv-act" on:click|stopPropagation={() => (confirming = null)}>Keep</button>
-								{:else}
-									{#if row.box && $assistant_name}
-										<!-- The box's own thread wears its mark (`lib/rooms.js`,
-										     `box_thread`): Lyra's chats read as Lyra's at a
-										     glance, which is what a chat with the box stops being
-										     — an indirection of its own. -->
-										<UserImg size={22} user={$assistant_name} />
-									{/if}
-									{#if row.dot}
-										<!-- The member's own dot (`docs/tavla.md` §5): the box's
-										     `unread`, cleared the moment this device says what it
-										     has rendered. -->
-										<span class="conv-dot" role="img" aria-label="Unread" />
-									{/if}
-									<span class="conv-text">
-										<span class="conv-title">{row.title}</span>
-										{#if row.preview}<span class="conv-preview">{row.preview}</span>{/if}
-									</span>
-									{#if row.at}
-										<!-- When, at the row's outer edge (`Summary.last`, §3) — the
-										     same stamp a search hit carries, one way to say a time. -->
-										<time class="conv-at" datetime={iso(row.at)} title={absolute(row.at)}>
-											<PassedSince epoch_seconds={row.at} /> ago
-										</time>
-									{/if}
-									<span class="conv-acts">
-										<button
-											class="conv-act"
-											title={conv.running ? "Still answering" : "Rename"}
-											disabled={conv.running}
-											on:click|stopPropagation={() => start_rename(conv)}
-										>✎</button>
-										<button class="conv-act" title="Delete" on:click|stopPropagation={() => ask_delete(conv)}>✕</button>
-									</span>
+								{#if row.dot}
+									<!-- The member's own dot (`docs/tavla.md` §5): the box's
+									     `unread`, cleared the moment this device says what it
+									     has rendered. -->
+									<span class="conv-dot" role="img" aria-label="Unread" />
 								{/if}
-							</div>
-						{/each}
+								<span class="conv-text">
+									<span class="conv-title">{row.title}</span>
+									{#if row.preview}<span class="conv-preview">{row.preview}</span>{/if}
+								</span>
+								{#if row.at}
+									<!-- When, at the row's outer edge (`Summary.last`, §3) — a
+									     date, not "ago" (`docs/ui/plan.md` §The chat's own
+									     silence); the absolute instant is the title. -->
+									<time class="conv-at" datetime={iso(row.at)} title={absolute(row.at)}>
+										{stamp(row.at)}
+									</time>
+								{/if}
+								<span class="conv-acts">
+									<button
+										class="conv-act"
+										title={conv.running ? "Still answering" : "Rename"}
+										disabled={conv.running}
+										on:click|stopPropagation={() => start_rename(conv)}
+									>✎</button>
+									<button class="conv-act" title="Delete" on:click|stopPropagation={() => ask_delete(conv)}>✕</button>
+								</span>
+							{/if}
+						</div>
 					{/each}
 				{/if}
 			</nav>
@@ -914,29 +916,35 @@
 			{#if !$messages.length}
 				{#if $current_id && !$transcript}
 					<!-- A chat is open and its view has not arrived: the ask is out
-					     (or the box can't be reached), which is not the same sentence
-					     as an empty chat. A new chat has no view to wait for —
-					     `$current_id` null falls through to the empty state below. -->
-					<div class="empty"><p>{unanswered}</p></div>
+					     (or the box can't be reached) — the same pulse the drawer
+					     shows, not a sentence (`docs/ui/plan.md` §The chat's own
+					     silence). A new chat has no view to wait for — `$current_id`
+					     null falls through to the empty state below. -->
+					<div class="empty">
+						<div
+							class="conv-wait"
+							class:off={$socket_status$}
+							title={unanswered}
+							role="status"
+							aria-label={unanswered}
+						>
+							<span /><span /><span />
+						</div>
+					</div>
 				{:else}
 					<div class="empty">
-						<!-- The model is named, not described: what the household calls
-						     it (`models.big_name`, `assistant.name` behind it — the box
-						     answers both in the `user` view, `docs/tavla.md` §0). A room
-						     is people first: the box is there too, and answers when
-						     named — one quiet sentence says so, and only when it is in. -->
+						<!-- **The only words are the conversation's** (`docs/ui/plan.md`
+						     §The chat's own silence): a brand-new chat is what the box
+						     can answer, drawn — a picture, a chart, a weather tile — and
+						     not a sentence saying so. A room is people first; it keeps
+						     its greeting, and it is a room's own sentence, not a
+						     standing explanation of machinery. -->
 						{#if $in_room}
 							<h2>Say something to {and_names($room.others)}</h2>
 							{#if $room.assistant && mention_hint($assistant_name)}
 								<p>{mention_hint($assistant_name)}</p>
 							{/if}
 						{:else}
-							<h2>Ask {called} anything</h2>
-							<!-- What the box can answer, drawn rather than listed: the
-							     threshold of a brand-new chat is a faint strip of the
-							     answer shapes themselves — a picture, a chart, a weather
-							     tile — not a sentence naming them
-							     (`docs/ui/plan.md` §The vocabulary). -->
 							<div class="answer-shapes" aria-hidden="true">
 								<svg viewBox="0 0 24 24">
 									<rect x="2.5" y="4.5" width="19" height="15" rx="2" />
@@ -1024,12 +1032,24 @@
 					on:paste={on_paste}
 				/>
 				{#if $answering}
-					<button class="stop-btn" on:click={stop}>Stop</button>
+					<!-- Stop, drawn: a square. The words are the title and the
+					     aria-label (`docs/ui/plan.md` §The chat's own silence). -->
+					<button class="stop-btn" title="Stop" aria-label="Stop" on:click={stop}>
+						<span class="stop-mark" aria-hidden="true" />
+					</button>
 				{/if}
 				<button
+					class="send-btn"
+					title="Send"
+					aria-label="Send"
 					on:click={submit}
 					disabled={(!input.trim() && !$attachments.length) || $composer_wait || $uploading}
-				>Send</button>
+				>
+					<!-- The paper plane: the verb, drawn. -->
+					<svg class="send-mark" viewBox="0 0 24 24" aria-hidden="true">
+						<path d="M2 21l21-9L2 3v7l15 2-15 2v7z" />
+					</svg>
+				</button>
 			</div>
 
 			<input type="file" multiple bind:this={file_el} on:change={pick_files} style="display:none" />
@@ -1080,13 +1100,6 @@
 		min-width: 0;
 	}
 
-	/* One button, its own width: the label never wraps. It opens the panel in
-	   its doors mode, where the box is the first row (`Picker.svelte`). */
-	main.tavla .sidebar .compose-btn {
-		flex: 0 0 auto;
-		white-space: nowrap;
-	}
-
 	/* The row's second line: what was last said (`Summary.last`), dim under the
 	   name — clipped to one line like the name itself. */
 	main.tavla .sidebar .conv-preview {
@@ -1095,6 +1108,64 @@
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
+	}
+
+	/* A list not yet answered is a pulse, not a sentence (`docs/ui/plan.md`
+	   §The chat's own silence): motion says *coming*; stopped and amber says
+	   *won't come*, and the words wait in the title. */
+	main.tavla .conv-wait {
+		display: flex;
+		flex-direction: column;
+		gap: 0.45rem;
+		margin: 0.8rem 0.5rem;
+	}
+
+	main.tavla .conv-wait span {
+		display: block;
+		width: 100%;
+		height: 0.5rem;
+		border-radius: 0.25rem;
+		background: var(--background-body, #202b38);
+		animation: conv-pulse 1.4s ease-in-out infinite;
+	}
+
+	main.tavla .conv-wait span:nth-child(2) {
+		width: 78%;
+		animation-delay: 0.15s;
+	}
+
+	main.tavla .conv-wait span:nth-child(3) {
+		width: 52%;
+		animation-delay: 0.3s;
+	}
+
+	main.tavla .conv-wait.off span {
+		animation: none;
+		background: #d0a34c;
+	}
+
+	/* In the log the pulse stands where the invitation did: centred, and wide
+	   enough to read as a list rather than a line. */
+	main.tavla .empty .conv-wait {
+		width: min(16rem, 60%);
+		margin: 0;
+	}
+
+	/* "Nothing matches": a struck magnifier, its sentence in the title. */
+	main.tavla .conv-mark {
+		display: flex;
+		justify-content: center;
+		margin: 1.6rem 0.5rem;
+		opacity: 0.45;
+	}
+
+	main.tavla .conv-mark svg {
+		width: 1.5rem;
+		height: 1.5rem;
+		fill: none;
+		stroke: currentColor;
+		stroke-width: 1.7;
+		stroke-linecap: round;
 	}
 
 	main.tavla .sidebar .conv-search {

@@ -172,6 +172,37 @@ is whether the person *sees* the meaning without reading. The worked example
 separating *coming* from *won't come* — never the browser's broken-image mark
 with the file name as `alt` (`docs/room.md`, "A derive is not a failure").
 
+### The chat's own silence — tavla
+
+**In tavla the only words on screen are the conversation itself** (owner,
+2026-09-27): "the only words to appear in tavla should be the user's
+conversations and lyra's answers." It is §Show, don't tell at its strictest,
+and it is one app's rule, not the machine's.
+
+Data stays: people's names, a chat's title, the last line, numbers. A row's
+time is a **date**, never a relative phrase — `09:59` today, `Yesterday`,
+`Mon`, `12/08` — with the absolute instant in the `<time>`'s `title`
+(`web/apps/tavla/lib/time.js::stamp`, `time.test.js`). State, feedback and
+acts are mark, shape, colour and motion: a pulsing placeholder while the
+box's list is still coming, the same pulse stopped and amber when it cannot
+be reached, a struck magnifier for "nothing matches", a paper plane for Send,
+a square for Stop, a pencil for compose — the words live in the `title` and
+the `aria-label`, one hover or one tap away. A chat list carries no day
+headings; the dates do that work.
+
+**The boundary, so it is not over-applied.** A surface a person *deliberately
+opened* may name its items — a panel's head (`Chat with…`, `Who's in this
+chat?`), a field's placeholder (`Search chats`, `Message…`), any menu. Words
+read at the moment of use are fine; words standing in the flow are not.
+**A failure is never silent**: its mark must be one you cannot miss, with the
+words a `title` away — a refused search or roster keeps its sentence.
+
+Two surfaces are the owner's own earlier calls and keep their words: the
+effort mark's level word and auth's desk sentences. The message band
+(`MsgLine`, the time under a message, `lib/acts.js`) counts as the
+conversation, and is its own pass. `web/apps/tavla/silence.test.js` pins the
+places that used to talk and now don't.
+
 ### The taxonomy
 
 | slepau | owns | genre | arrival |

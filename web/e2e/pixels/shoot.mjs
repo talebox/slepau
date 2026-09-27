@@ -569,16 +569,13 @@ let door_dead = false
  * is `<stack dir>/logs/<name>.pid` (`scripts/stack.nu`'s `spawn_service`).
  * A *leased* stack puts its home one level deeper (`<dir>/<shift>`, what
  * `lane_lease` hands back when another lane already holds the number), and
- * an earlier stack's pid file can still sit at the old path — so every
- * candidate is read and the **newest whose process is alive** is the one:
- * a `--base` run against a shifted lane is the ordinary case here.
+ * an earlier stack's pid file can still sit at the old path — so the run's
+ * own pid file is tried first, and only when it is missing or dead does the
+ * subdirectory scan below look for one (see the note inside for why the
+ * newest-live rule alone is dangerous in a base shared with other lanes).
  * SIGKILL on purpose — this is a throwaway lane, and the point is a door
  * that is *gone*, not one shutting down politely. */
 function kill_service(dir, name) {
-	const candidates = [join(dir, "logs", `${name}.pid`)]
-	for (const entry of readdirSync(dir, { withFileTypes: true })) {
-		if (entry.isDirectory()) candidates.push(join(dir, entry.name, "logs", `${name}.pid`))
-	}
 	const alive = (pid) => {
 		try {
 			process.kill(pid, 0)
@@ -587,11 +584,31 @@ function kill_service(dir, name) {
 			return false
 		}
 	}
-	const live = candidates
-		.filter((f) => existsSync(f))
-		.map((f) => ({ f, pid: Number(readFileSync(f, "utf8").trim()), at: statSync(f).mtimeMs }))
-		.filter((c) => Number.isFinite(c.pid) && alive(c.pid))
-		.sort((a, b) => b.at - a.at)
+	const read = (f) => ({ f, pid: Number(readFileSync(f, "utf8").trim()), at: statSync(f).mtimeMs })
+	// **The run's own pid file first.** `dir` is the home `stack up` answered,
+	// so `logs/<name>.pid` is the box this lane raised. The subdirectory scan
+	// is a fallback for a hand-passed base — but a *foreign* lane's shifted
+	// home beside ours (`base/1600`) writes a newer pid file there, and an
+	// mtime sort takes their box down instead of ours (a `tavla-trouble` kill
+	// did exactly that once: the island's box answered after the "kill", and
+	// a sibling's stack came back in the same base).
+	const own = join(dir, "logs", `${name}.pid`)
+	let live = []
+	if (existsSync(own)) {
+		const c = read(own)
+		if (Number.isFinite(c.pid) && alive(c.pid)) live = [c]
+	}
+	if (!live.length) {
+		const candidates = [own]
+		for (const entry of readdirSync(dir, { withFileTypes: true })) {
+			if (entry.isDirectory()) candidates.push(join(dir, entry.name, "logs", `${name}.pid`))
+		}
+		live = candidates
+			.filter((f) => existsSync(f))
+			.map(read)
+			.filter((c) => Number.isFinite(c.pid) && alive(c.pid))
+			.sort((a, b) => b.at - a.at)
+	}
 	if (!live.length) throw new Error(`no live ${name} pid under ${dir}`)
 	process.kill(live[0].pid, "SIGKILL")
 }

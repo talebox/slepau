@@ -264,7 +264,11 @@ notification's are the tersest form of them:
 | You are at the wall (§9 P5) | `This chat is full (150k tokens). Start a new one, or drop older messages.` |
 | A file the model cannot read | `I couldn't read that one — here's its name and where it lives.` |
 
-No ids, no counts of bytes, no knob names, no URLs.
+No ids, no counts of bytes, no knob names, no URLs. The sentences above are
+the conversation's or a refusal's, and they are all the app says: the drawer
+and the composer are wordless — names, titles, last lines and dates are data
+and stay, and state, feedback and acts are marks whose words live in a
+`title` (`docs/ui/plan.md` §The chat's own silence).
 
 ## 9. The near-term set — agreed, lands first
 

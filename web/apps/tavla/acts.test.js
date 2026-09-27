@@ -294,12 +294,15 @@ test("a thumb sees the time — a hover-only fact would be missing there", () =>
 	)
 })
 
-// ── the empty state: one box, one name on a screen ──────────────────────
+// ── the empty state: the shapes, and not one word ──────────────────────
 
-test("a new chat names the box as every other surface names it", () => {
-	assert.match(markup(src), /<h2>Ask \{called\} anything<\/h2>/)
-	assert.match(src, /\$: called = \$assistant_name \|\| \$user_settings\?\.model \|\| "the model"/)
-	assert.ok(!/\{model\}/.test(markup(src)), "the model's own name is not a second name beside it")
+test("a new chat's screen carries no sentence, and needs no name", () => {
+	// **The only words are the conversation's** (`docs/ui/plan.md` §The chat's
+	// own silence): the threshold is the drawn answer shapes, so the sentence
+	// that named the box there — and the derived name it needed — are gone.
+	assert.ok(!/Ask \{called\} anything/.test(markup(src)), "the invitation sentence is gone")
+	assert.ok(!/user_settings/.test(src), "…and the name it was built from")
+	assert.match(markup(src), /class="answer-shapes"/, "the shapes are what stands")
 })
 
 // ── the composer: a failed chip is not a silent omission ────────────────

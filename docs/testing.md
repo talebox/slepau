@@ -159,11 +159,13 @@ let broadcast = rx.try_recv().unwrap();                           // assert fan-
 ### E2E (`web/e2e/`)
 
 - `test e2e` brings the stack up through `scripts/stack.nu` (the harness `app
-  stack` uses): builds auth/chunk/kurji/gen_key, wipes `.tmp/e2e`, generates
-  throwaway PASETO keys, spawns the services on 4121/4122/4123 with temp DB
-  paths, starts nginx on 8123, waits for health, runs `node --test` one file
+  stack` uses): builds auth/chunk/kurji/tavla/gen_key, wipes `.tmp/e2e`,
+  generates
+  throwaway PASETO keys, spawns the services on 4121/4122/4123/4128 with temp
+  DB paths, starts nginx on 8123, waits for health, runs `node --test` one file
   at a time, always tears down. Interrupted runs are swept by port (`fuser
-  -k`) next run.
+  -k`) next run. (`tavla_sync.test.js` drives the chat's doors and stream on
+  the real stack; the other suites never dial it.)
 - The nginx config is `nginx render stack` into `.tmp/e2e` — the **same
   front-door layout** the app and guest door get, so the api lives under its
   service prefix (`/chunk/chunks`, not `/chunks`). Hostname `chunk.localhost`;

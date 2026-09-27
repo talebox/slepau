@@ -17,7 +17,7 @@
 	import { touch } from "./lib/env.js"
 	import { EFFORT_LEVELS, EFFORT_WORD, effort_bars, effort_said } from "./lib/effort.js"
 	import { clean, latest, step, split } from "./lib/search.js"
-	import { and_names, faces_of, mention_hint, named_room, NEW_CHAT } from "./lib/rooms.js"
+	import { and_names, faces_of, mention_hint, named_room, one_to_one_with, NEW_CHAT } from "./lib/rooms.js"
 	import { in_front } from "./lib/read.js"
 	import { href as export_href, file_name } from "./lib/export_md.js"
 	import { absolute, iso } from "./lib/time.js"
@@ -27,6 +27,7 @@
 	import FileChips from "./FileChips.svelte"
 	import RoomChips from "./RoomChips.svelte"
 	import Picker from "./Picker.svelte"
+	import UserImg from "@comps/UserImg.svelte"
 
 	let input = ""
 	let input_el
@@ -308,6 +309,10 @@
 	// box's (`start_room` — a `PATCH` for a chat it has, the first send for one
 	// it has not), and this side only holds where the panel stands.
 	let picking = false
+	/** `"doors"` (the drawer's compose: a tap opens) or `"ticks"` (a tap
+	 *  picks a member). `Picker.svelte` holds both lists; the head says
+	 *  which, so a tap that opens is never guessed at. */
+	let picker_mode = "ticks"
 	/** The box is being told: the picker's one button waits for its word. */
 	let picking_busy = false
 	/** A chat the box has not got yet: the picker starts a room instead of
@@ -329,7 +334,7 @@
 	/** Did *we* open the drawer for the panel? On a phone the picker is a
 	 *  takeover, so the header's `+` has to open the drawer to show it — and when
 	 *  the panel is done, the drawer it opened goes away with it. Opened from the
-	 *  drawer's own "with people…" it was already standing, and stays. */
+	 *  drawer's own compose button it was already standing, and stays. */
 	let drew_drawer = false
 
 	function open_picker() {
@@ -348,21 +353,69 @@
 		drew_drawer = false
 	}
 
-	/** The picker from the drawer, beside `+ New chat`: a room is *started*,
-	 *  so the chat it hangs off is a new one — the same one click, the other
-	 *  path. The header's faces open the same panel for the room you are in. */
-	function start_picker_new() {
+	/** The drawer's one button: the panel in its **doors** mode — the box's own
+	 *  row, then the roster, then `New group` (`Picker.svelte`). Nothing about
+	 *  the chat standing changes until a tap picks a door: the box's row is
+	 *  today's `+ New chat` one tap further in, a person's row is their
+	 *  one-to-one or a fresh draft, and only `New group` makes a new chat. */
+	function open_compose() {
+		picker_mode = "doors"
+		picker_from = null
+		open_picker()
+	}
+
+	/** The header's faces: the panel in its ticks mode, the room as it stands —
+	 *  the same list that builds a room (`docs/tavla.md` §0/§9 step 4). */
+	function open_room_picker() {
+		picker_mode = "ticks"
+		picker_from = null
+		open_picker()
+	}
+
+	/** `New group`: the same list turns into the ticks, and the room it will
+	 *  make is a *new* chat — the one you were in is what the ✕ stands you back
+	 *  in (`picker_from`), not the empty one this makes. */
+	function start_group() {
+		picker_mode = "ticks"
 		picker_from = $current_id
 		clear_search()
 		close_transients()
 		drop_draft()
 		new_chat()
-		open_picker()
 	}
 
-	/** The chat the drawer's picker was started from: closing the panel drops
-	 *  the room, not the chat you were in — the ✕ stands you back where you
-	 *  were instead of leaving you in the empty one it made. */
+	/** A person's row is a door: their one-to-one where one exists
+	 *  (`lib/rooms.js`), otherwise a fresh draft with them. **The draft is the
+	 *  safe half** — `store.js`'s `start_room` holds the room on this device and
+	 *  the first send carries it, so nothing is saved until you say something
+	 *  and no empty room appears on anybody else's screen. */
+	function pick_person(person) {
+		const one = one_to_one_with($conversations, $me$, person)
+		picking = false
+		shut_picker_drawer()
+		if (one) return open(one.id)
+		clear_search()
+		close_transients()
+		drop_draft()
+		new_chat()
+		if (narrow) sidebar_open.set(false)
+		start_room([person])
+	}
+
+	/** The box's own row: a fresh thread with it, exactly today's `+ New chat`
+	 *  (`start_new`). **The box is a place to work, many threads** — the drawer's
+	 *  list is where you continue one, and this row is where a new one begins.
+	 *  In a room with people she is the member the ticks keep (`Picker.svelte`),
+	 *  answering when named (`lib/rooms.js`'s `mention_hint`). */
+	function pick_box() {
+		picking = false
+		shut_picker_drawer()
+		start_new()
+	}
+
+	/** The chat the drawer's panel was started from: closing it drops the room
+	 *  it made, not the chat you were in — the ✕ stands you back where you
+	 *  were instead of leaving you in the empty one. */
 	let picker_from = null
 
 	function close_picker() {
@@ -592,11 +645,11 @@
 					on:keydown={search_key}
 				/>
 				<div class="sidebar-new">
-					<!-- One row, one sentence: "+ New chat with people…". The first
-					     is the assistant's chat, one click, as it always was; the quiet
-					     half opens the picker and starts a room instead. -->
-					<button class="new-chat-btn" on:click={start_new}>+ New chat</button>
-					<button class="new-people-btn" on:click={start_picker_new}>with people…</button>
+					<!-- One button, one door: the panel takes the list's place and
+					     asks *who* (`Picker.svelte`, its doors mode) — the box is
+					     the panel's first row, so a chat with it is one shape among
+					     the others and not a second verb of its own. -->
+					<button class="compose-btn" on:click={open_compose}>+ New chat</button>
 					{#if narrow}
 						<button class="conv-act close" on:click={() => sidebar_open.set(false)} title="Close">✕</button>
 					{/if}
@@ -606,18 +659,26 @@
 				{#if picking}
 					<!-- The picker takes the list's place, the way the search's
 					     answers do: one list, one answer, nothing to close
-					     afterwards but the ✕. -->
-					<Picker
-						people={$people$}
-						me={$me$}
-						picked={$room.others}
-						assistant={$assistant_name}
-						assistant_in={$room.assistant}
-						fresh={fresh_room}
-						busy={picking_busy}
-						on_confirm={confirm_picker}
-						on_close={close_picker}
-					/>
+					     afterwards but the ✕. Keyed on the mode: its ticks take the
+					     room once, when they mount, and `New group` starts a new
+					     chat under the doors — the ticks must begin clean. -->
+					{#key picker_mode}
+						<Picker
+							mode={picker_mode}
+							people={$people$}
+							me={$me$}
+							picked={$room.others}
+							assistant={$assistant_name}
+							assistant_in={$room.assistant}
+							fresh={fresh_room}
+							busy={picking_busy}
+							on_confirm={confirm_picker}
+							on_close={close_picker}
+							on_pick={pick_person}
+							on_pick_box={pick_box}
+							on_group={start_group}
+						/>
+					{/key}
 				{:else if searching}
 					{#each hits as hit, i (hit.id)}
 						{@const t = split(hit.title, asked)}
@@ -694,13 +755,30 @@
 									<button class="conv-act yes" on:click|stopPropagation={() => confirm_delete(conv.id)}>Delete</button>
 									<button class="conv-act" on:click|stopPropagation={() => (confirming = null)}>Keep</button>
 								{:else}
+									{#if row.box && $assistant_name}
+										<!-- The box's own thread wears its mark (`lib/rooms.js`,
+										     `box_thread`): Lyra's chats read as Lyra's at a
+										     glance, which is what a chat with the box stops being
+										     — an indirection of its own. -->
+										<UserImg size={22} user={$assistant_name} />
+									{/if}
 									{#if row.dot}
 										<!-- The member's own dot (`docs/tavla.md` §5): the box's
 										     `unread`, cleared the moment this device says what it
 										     has rendered. -->
 										<span class="conv-dot" role="img" aria-label="Unread" />
 									{/if}
-									<span class="conv-title">{row.title}</span>
+									<span class="conv-text">
+										<span class="conv-title">{row.title}</span>
+										{#if row.preview}<span class="conv-preview">{row.preview}</span>{/if}
+									</span>
+									{#if row.at}
+										<!-- When, at the row's outer edge (`Summary.last`, §3) — the
+										     same stamp a search hit carries, one way to say a time. -->
+										<time class="conv-at" datetime={iso(row.at)} title={absolute(row.at)}>
+											<PassedSince epoch_seconds={row.at} /> ago
+										</time>
+									{/if}
 									<span class="conv-acts">
 										<button
 											class="conv-act"
@@ -733,7 +811,7 @@
 					names={member_names}
 					assistant={$assistant_name}
 					assistant_in={$room.assistant}
-					on_add={open_picker}
+					on_add={open_room_picker}
 				/>
 			</div>
 			<div class="header-right">
@@ -1002,34 +1080,21 @@
 		min-width: 0;
 	}
 
-	/* One line, its own width: the label never wraps, and the row is the
-	   sentence "+ New chat with people…" — the quiet half gives way first. */
-	main.tavla .sidebar .new-chat-btn {
+	/* One button, its own width: the label never wraps. It opens the panel in
+	   its doors mode, where the box is the first row (`Picker.svelte`). */
+	main.tavla .sidebar .compose-btn {
 		flex: 0 0 auto;
 		white-space: nowrap;
 	}
 
-	/* The other path off the same row: quiet enough to read as a continuation
-	   of the sentence beside it, not as a second button. */
-	main.tavla .sidebar .new-people-btn {
-		flex: 0 1 auto;
-		min-width: 0;
+	/* The row's second line: what was last said (`Summary.last`), dim under the
+	   name — clipped to one line like the name itself. */
+	main.tavla .sidebar .conv-preview {
+		font-size: 0.75rem;
+		opacity: 0.6;
+		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
-		margin: 0;
-		padding: 0.3rem 0.2rem;
-		font: inherit;
-		font-size: 0.78rem;
-		color: inherit;
-		background: none;
-		border: none;
-		cursor: pointer;
-		opacity: 0.55;
-		white-space: nowrap;
-	}
-
-	main.tavla .sidebar .new-people-btn:hover {
-		opacity: 1;
 	}
 
 	main.tavla .sidebar .conv-search {

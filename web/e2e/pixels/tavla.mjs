@@ -38,16 +38,22 @@
  * message's own line), the answer, the disclosure folded and unfolded by a
  * click, the long markdown answer top and bottom, a tool round, **the line a
  * message carries** (closed, and open onto its words: Copy / Retry / Edit /
- * Delete), a short bubble's own line open at its foot — where the old strip
- * used to be wider than the bubble it hung on — a file riding a message, and
- * the header's two menus.
+ * Delete), a short bubble's own line open at its foot, a file riding a message,
+ * and the header's two menus.
  *
- * `tavla-room` — a room with people: the picker the drawer's "with people…"
- * opens, the drawer's rows and dot (and the row's rename/delete under the
- * hand), the log with several speakers and one name per run, somebody else's
- * own line on the left (open: their words are not yours to drop), the picker
- * over the room, the box taken out and put back (the effort mark's
- * disappearance and return), and a mention's turn.
+ * `tavla-room` — a room with people: the drawer's rows and dot (and the row's
+ * rename/delete under the hand), the one compose button and the panel it opens
+ * (the doors, then `New group`'s ticks), the log with several speakers and one
+ * name per run, somebody else's own line on the left (open: their words are not
+ * yours to drop), the picker over the room, the box taken out and put back (the
+ * effort mark's disappearance and return), and a mention's turn.
+ *
+ * `tavla-drawer` — the drawer's own question, "start a conversation with anyone
+ * in the box, or continue one": the one compose button, the panel's doors (the
+ * box's row first, the roster, `New group` last), a person tapped into their
+ * one-to-one, `New group` into the ticks and Start, and the rows' second line
+ * (`Summary.last`: preview under the name, the time at the row's outer edge,
+ * the box's own threads wearing its mark).
  *
  * `tavla-narrow` — 390px (and any width, really): the ☰ drawer and its
  * takeover, search's hits, Enter's touch behaviour (a newline, not a send),
@@ -76,7 +82,7 @@ import { login, sample_png } from "./seed.mjs"
 export const TAVLA = "/app/tavla"
 
 /** The flows this module drives; `shoot.mjs` dispatches on the name. */
-export const TAVLA_FLOWS = ["tavla-chat", "tavla-room", "tavla-narrow", "tavla-trouble"]
+export const TAVLA_FLOWS = ["tavla-chat", "tavla-room", "tavla-narrow", "tavla-trouble", "tavla-drawer"]
 
 /**
  * The elements a tavla checkpoint's numbers are about, by the selectors the
@@ -88,12 +94,15 @@ export const TAVLA_NAMED = [
 	// the drawer
 	".sidebar",
 	".sidebar .conv-search",
-	".sidebar .new-chat-btn",
-	".sidebar .new-people-btn",
+	".sidebar .compose-btn",
 	".sidebar .conv-list",
 	".sidebar .conv-item",
 	".sidebar .conv-item.active",
 	".sidebar .conv-item .conv-title",
+	// The row's second line (`Summary.last`) and its stamp: the drawer answers
+	// "what was last said, and when" before anything is opened.
+	".sidebar .conv-item .conv-preview",
+	".sidebar .conv-item .conv-at",
 	".sidebar .conv-item .conv-dot",
 	".sidebar .conv-item .conv-acts",
 	// the *other* rows' own line: hidden there, and on a touch screen it has to be
@@ -154,10 +163,14 @@ export const TAVLA_NAMED = [
 	"footer .attach",
 	"footer .stop-btn",
 	"footer .composer-row button:not(.attach):not(.stop-btn)",
-	// the picker
+	// the panel: one list, two modes — the doors (the box, the roster, `New
+	// group`) and the ticks (the members, one confirm). The head says which.
 	".picker",
 	".picker .head h2",
 	".picker .hint",
+	".picker .door",
+	".picker .door.box",
+	".picker .door.group",
 	".picker .person",
 	".picker .person.chosen",
 	".picker .confirm",
@@ -201,6 +214,10 @@ async function call(base, path, { method = "GET", token = null, body } = {}) {
 export async function tavla_seed({ base, token, log = console.log }) {
 	const room = mint()
 	const dm = mint()
+	// A one-to-one with bob, so the panel's person row has a thread to *open*
+	// (`one_to_one_with`) and not only a draft to start — born through the plain
+	// door like the room, `members: [bob]` and the sender put in by the box.
+	const bobdm = mint()
 
 	// 1. The admin mints a single-use enrollment link, and bob burns it.
 	//    Nothing else creates a member (`slepau/auth/src/db/invite.rs`), and a
@@ -250,6 +267,13 @@ export async function tavla_seed({ base, token, log = console.log }) {
 	await say(room, BOB, "morning! it's already in the van")
 	await say(room, "alice", "leave it there, then — we're not setting up until four")
 
+	// 2b. The one-to-one with bob: the panel's person row opens this one rather
+	//     than starting a draft, and its second line is a person's words.
+	await say(bobdm, "alice", "bob, the pedalboard's in the loft — grab it before four", {
+		members: [BOB],
+		assistant: true,
+	})
+
 	// 3. The second chat is the assistant's own, and **a one-to-one is born
 	//    through the OpenAI door**: the plain one has nothing to add a line to
 	//    when the body names no room (404, the honest "No such conversation").
@@ -267,7 +291,7 @@ export async function tavla_seed({ base, token, log = console.log }) {
 	await turn.text() // the SSE stream's end *is* the turn's end
 	spoken.push("alice (1:1): what's the weather doing for the ride home?")
 
-	log(`[tavla] seeded: room ${room} has 3 lines from two people, ${dm} is the box's own chat`)
+	log(`[tavla] seeded: room ${room} has 3 lines from two people, ${bobdm} is alice's one-to-one with bob, ${dm} is the box's own chat`)
 
 	// No read-back: the drawer's rows and the dot are the box's *views*, and
 	// the only door to a view is the socket (`/tavla/stream`) — there is no
@@ -276,7 +300,7 @@ export async function tavla_seed({ base, token, log = console.log }) {
 	// else), and a missing dot in the picture is a finding, not a seed that
 	// lied. A beat for the box's own writes to be on disk is all this is.
 	await sleep(300)
-	return { bob: !!bob, room, dm, lines: spoken }
+	return { bob: !!bob, room, bobdm, dm, lines: spoken }
 }
 
 // ── the page's own verbs ────────────────────────────────────────────────
@@ -437,13 +461,16 @@ async function shut_drawer(page) {
 	await page.settle()
 }
 
-/** A known start: `+ New chat`, the assistant's own, with nothing in it.
- *  This browser remembers the last chat it had open, and a kept stack
- *  remembers every chat it ever had — a walk that begins wherever the last
- *  one ended is not a walk. */
+/** A known start: the drawer's one compose button, and the box's row in the
+ *  panel it opens — the assistant's own chat, with nothing in it. This browser
+ *  remembers the last chat it had open, and a kept stack remembers every chat
+ *  it ever had — a walk that begins wherever the last one ended is not a walk. */
 async function fresh_chat(page, size) {
 	await drawer(page)
-	await click_text(page, ".sidebar .new-chat-btn", "New chat")
+	await click_text(page, ".sidebar .compose-btn", "New chat")
+	await wait_for(page, `!!document.querySelector(".picker .door.box")`, "the panel's box row")
+	await page.click(".picker .door.box")
+	await wait_for(page, `!document.querySelector(".picker")`, "the panel to close")
 	if (size.phone) await shut_drawer(page)
 	await page.settle()
 }
@@ -669,10 +696,17 @@ async function drive_room(page, size, shoot, { base }) {
 		await unhover(page)
 	}
 
-	// The other path to a room: the drawer's quiet half opens the picker and
-	// starts one. Nobody is chosen yet, and the box is in it.
-	await click_text(page, ".sidebar .new-people-btn", "with people")
-	await wait_for(page, `!!document.querySelector(".picker")`, "the picker")
+	// The drawer's one button opens the panel in its **doors** mode — the box's
+	// row first, the roster, `New group` last — and `New group` turns the same
+	// list into the ticks: the head changes with it, which is what says a tap
+	// that opens from a tap that ticks (`Picker.svelte`).
+	await click_text(page, ".sidebar .compose-btn", "New chat")
+	await wait_for(page, `!!document.querySelector(".picker .door.box")`, "the panel's doors")
+	await page.settle()
+	await shoot("compose", size)
+
+	await page.click(".picker .door.group")
+	await wait_for(page, `!!document.querySelector(".picker .confirm")`, "the ticks")
 	await page.settle()
 	await shoot("picker-new", size)
 	await page.click(".picker .close")
@@ -879,7 +913,67 @@ async function drive_narrow(page, size, shoot, { base, files }) {
 	await shoot("drawer-after", size)
 }
 
-// ── 4. the trouble ──────────────────────────────────────────────────────
+// ── 4. the drawer's own question ────────────────────────────────────────
+
+/**
+ * "Start a conversation with anyone in the box, or continue one": the drawer
+ * as one list and one button. The one compose button, the panel's doors (the
+ * box's row first, the roster, `New group` last), a person tapped into their
+ * one-to-one, `New group` into the ticks and Start — and the rows the list
+ * stands on: `Summary.last` as the second line, and the box's mark on its own
+ * threads.
+ */
+async function drive_drawer(page, size, shoot, { base }) {
+	await page.goto(base + TAVLA)
+	await wait_for(page, alive, "the island")
+	await drawer(page)
+	await wait_for(
+		page,
+		`!!document.querySelector(".sidebar .conv-item .conv-preview")`,
+		"the rows' second line"
+	)
+	await page.settle()
+	// The list itself: every row answers "what was last said, and when", and a
+	// chat with the box wears its own mark at the leading edge.
+	await shoot("rows", size)
+
+	// The one button, and the doors it opens: the box first (a fresh thread with
+	// it, which is what the old `+ New chat` did), then the roster, then the one
+	// row that makes a new list.
+	await click_text(page, ".sidebar .compose-btn", "New chat")
+	await wait_for(page, `!!document.querySelector(".picker .door.box")`, "the panel's doors")
+	await page.settle()
+	await shoot("compose", size)
+
+	// A person's row is a door: bob has the seeded one-to-one, so this *opens*
+	// it rather than starting a draft (`one_to_one_with`) — and the log's own
+	// words are what says which thread this is.
+	await page.click(".picker .door:not(.box):not(.group)")
+	await wait_for(page, `!document.querySelector(".picker")`, "the panel to close")
+	await wait_for(page, `document.body.innerText.includes("the pedalboard")`, "bob's one-to-one")
+	await page.settle(400)
+	await shoot("person-open", size)
+
+	// `New group`: the same list, ticking — the head changes with it, which is
+	// what says a tap that ticks from a tap that opens.
+	await drawer(page)
+	await click_text(page, ".sidebar .compose-btn", "New chat")
+	await wait_for(page, `!!document.querySelector(".picker .door.group")`, "the panel again")
+	await page.click(".picker .door.group")
+	await wait_for(page, `!!document.querySelector(".picker .confirm")`, "the ticks")
+	// bob in and the box left where it is: a room with people, the box a member
+	// that answers when named (`docs/tavla.md` §1).
+	await page.click(".picker .person")
+	await page.settle()
+	await shoot("group", size)
+	await page.click(".picker .confirm")
+	await wait_for(page, `!document.querySelector(".picker")`, "the room to start")
+	await shut_drawer(page)
+	await page.settle(400)
+	await shoot("group-open", size)
+}
+
+// ── 5. the trouble ──────────────────────────────────────────────────────
 
 /** The box is killed in the first size's walk; a second size has no live box
  *  left to refuse (the kill is the lane's, not the page's), so it starts at
@@ -998,6 +1092,8 @@ export async function drive_tavla(flow, page, size, shoot, ctx) {
 			return drive_room(page, size, shoot, ctx)
 		case "tavla-narrow":
 			return drive_narrow(page, size, shoot, ctx)
+		case "tavla-drawer":
+			return drive_drawer(page, size, shoot, ctx)
 		case "tavla-trouble":
 			return drive_trouble(page, size, shoot, ctx)
 		default:

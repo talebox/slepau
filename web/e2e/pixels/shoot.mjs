@@ -81,7 +81,7 @@
  *
  * ── The chat's own flows (`--flow tavla-…`) ─────────────────────────────
  *
- * The four tavla flows are this lane turned on the household chat
+ * The five tavla flows are this lane turned on the household chat
  * (`web/apps/tavla`), and they bring their own box: `model.mjs` is a stub,
  * OpenAI-shaped upstream (started here, no dependencies) whose answer is
  * chosen by the last word of what was typed — `long` a long markdown answer,
@@ -96,11 +96,16 @@
  *                  (closed and open onto its words — the model that replaced
  *                  the hover strip), a file, and the ⋯ / effort menus
  *   tavla-room     a seeded room: the drawer's rows and their own controls,
- *                  "with people…" and the picker (opened, closed, the box out
- *                  and back in), a mention, somebody else's own line on the
- *                  left opened under their bubble
+ *                  the one compose button and the panel it opens (the doors,
+ *                  then `New group`'s ticks), the picker over the room (the
+ *                  box out and back in), a mention, somebody else's own line
+ *                  on the left opened under their bubble
  *   tavla-narrow   390px: the ☰ drawer and its search, the composer's growth,
  *                  Enter-as-newline on a touch screen, a file left in the tray
+ *   tavla-drawer   the drawer's own question — one compose button, the panel's
+ *                  doors (the box's row first, the roster, `New group` last),
+ *                  a person tapped into their one-to-one, `New group` into the
+ *                  ticks and Start, and the rows' second line
  *   tavla-trouble  **it kills the stack's talebox mid-run** (`<stack>/logs/
  *                  talebox.pid`), so the last checkpoints are the island with
  *                  no box behind it — the same one-way move as kurji-refused,
@@ -721,7 +726,7 @@ function args(argv) {
 		else if (a === "--no-touch") out.touch = false
 		else if (a === "--help") {
 			console.log(
-				"usage: node web/e2e/pixels/shoot.mjs [--flow kurji-room|kurji-refused|tavla-chat|tavla-room|tavla-narrow|tavla-trouble]\n" +
+				"usage: node web/e2e/pixels/shoot.mjs [--flow kurji-room|kurji-refused|tavla-chat|tavla-room|tavla-narrow|tavla-drawer|tavla-trouble]\n" +
 					"       [--sizes 1600x1000,390x844] [--out <dir>] [--base <url>] [--user alice] [--pass …]\n" +
 					"       [--keep-stack] [--no-touch]"
 			)

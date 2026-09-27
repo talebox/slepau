@@ -117,8 +117,9 @@ signed-in member any id (`is_guest` is the only gate). Guests still see nothing.
 ```
 
 - `members` — who is in the room; the UI draws avatars/chips from it.
-- `last` — the newest message's author and a short preview; what a notification
-  sentence is composed from *locally* (§6), so the carrier still learns nothing.
+- `last` — the newest message's author and a short preview: the drawer's
+  second line, and what a notification sentence is composed from *locally*
+  (§6), so the carrier still learns nothing.
 - `unread` — the member's own dot, derived from their `Seen` watermark (§5).
 
 `conversations/<id>` is unchanged except that each message carries
@@ -291,8 +292,11 @@ Each phase paid alone; every one is **landed** (P9 as its one sentence).
    chain rule (§4).
 3. **The views** — `members`/`last`/`unread`, `author`/`name` on messages, and the
    prompt's speaker prefixes.
-4. **The web** — the picker (roster + faces), the member chips, the room's
-   composer (plain door vs the OpenAI door), edit/retry hidden in rooms.
+4. **The web** — the drawer's one compose button and the panel behind it
+   (doors: the box's row first, the roster, `New group`; ticks: the room's
+   members, one confirm — one list, two modes, the head says which), the
+   member chips, the room's composer (plain door vs the OpenAI door),
+   edit/retry hidden in rooms.
 5. **Notifications and unread in the UI** — §6 plus the dot and its "in front"
    rule.
 6. **Docs close** — this status line, `docs/family_services.md`'s tavla

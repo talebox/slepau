@@ -113,6 +113,47 @@ export const same_names = (a = [], b = []) =>
 export const others = (members = [], me = "") => members.filter((name) => name !== me)
 
 /**
+ * The drawer's row for a one-to-one with `person`: the newest conversation
+ * whose `members` are exactly the two of you (the box's own list, canonical
+ * order aside). `rows` is the drawer's own order — newest first — so the
+ * thread a person's tap opens is the one the drawer would draw first, never
+ * an older one that happens to be listed earlier. Null when there is none.
+ */
+export function one_to_one_with(rows = [], me = "", person = "") {
+	if (!me || !person || person === me) return null
+	return (
+		rows.find((row) => {
+			const members = Array.isArray(row?.members) ? row.members : []
+			return members.length === 2 && members.includes(me) && members.includes(person)
+		}) ?? null
+	)
+}
+
+/**
+ * Is this row the box's own thread — you and it, nobody else (`docs/tavla.md`
+ * §0: the box is a member, and a chat of one is its room)? The drawer draws
+ * its mark at such a row's leading edge, so a chat with the box reads as the
+ * box's at a glance. A room with people is not it, and neither is a room the
+ * box was taken out of (`assistant: false` — that one is nobody's answer).
+ */
+export function box_thread(members, assistant, me = "") {
+	if (assistant === false || !Array.isArray(members) || !members.length) return false
+	return others(members, me).length === 0
+}
+
+/**
+ * What the panel's head says, per mode (`Picker.svelte`): **a tap that opens
+ * is not a tap that ticks**, and the head is what says which. `doors` is the
+ * drawer's compose — the box's row and the roster, each one a conversation to
+ * open; `ticks` is the list that builds a room (a fresh one is started, the
+ * room on screen is edited).
+ */
+export function picker_head(mode, fresh) {
+	if (mode === "doors") return "Chat with…"
+	return fresh ? "Start a chat with…" : "Who's in this chat?"
+}
+
+/**
  * A person as a face: the username, and the photo auth holds for it when the
  * roster has one (`GET /auth/fed`'s `members`). No photo is the normal state —
  * `UserImg` draws the mark the name itself picks, the same disc that person has

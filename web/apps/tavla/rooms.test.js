@@ -11,6 +11,7 @@ import { readFileSync } from "node:fs"
 import {
 	and_names,
 	assistant_in,
+	box_thread,
 	door,
 	DOOR_PLAIN,
 	DOOR_TURN,
@@ -20,7 +21,9 @@ import {
 	members_of,
 	mention_hint,
 	named_room,
+	one_to_one_with,
 	others,
+	picker_head,
 	room_title,
 	row_unread,
 	same_names,
@@ -165,8 +168,7 @@ test("store.js keeps that promise: the pickup goes when the rows carry its room"
 	)
 })
 
-test("the room's people besides you, as faces", () => {
-	assert.deepEqual(others(["anna", "me", "john"], "me"), ["anna", "john"])
+test("the room's people besides you, as faces", () => {	assert.deepEqual(others(["anna", "me", "john"], "me"), ["anna", "john"])
 	assert.deepEqual(others(["me"], "me"), [])
 	assert.deepEqual(others(undefined, "me"), [])
 	// A photo where auth holds one; the name alone where it does not — the
@@ -203,6 +205,55 @@ test("the box's place is the picker's word, then the row's, and in is the defaul
 	assert.ok(!assistant_in({ id: null, assistant: false }, null))
 	assert.ok(assistant_in(null, "c1"))
 	assert.ok(assistant_in(null, null))
+})
+
+// ── A person's door, and the box's own thread ─────────────────────────
+
+test("a person's door opens their one-to-one, the newest the drawer holds", () => {
+	const me = "alice"
+	const room = { id: "r1", members: ["alice", "anna", "bob"] }
+	const anna = { id: "c1", members: ["alice", "anna"] }
+	const anna_older = { id: "c0", members: ["anna", "alice"] }
+	const box = { id: "b1", members: ["alice"] }
+	// The drawer's own order is newest first (`store.js::conversations`), so the
+	// first match is the thread a person's tap should open.
+	assert.equal(one_to_one_with([room, anna, anna_older, box], me, "anna"), anna)
+	assert.equal(one_to_one_with([anna_older, anna], me, "anna"), anna_older)
+	// Only an exact pair of you: a room with three is not a one-to-one, and
+	// neither is the box's own thread.
+	assert.equal(one_to_one_with([room, box], me, "anna"), null)
+	assert.equal(one_to_one_with([box], me, "bob"), null)
+	// Nobody to open one with, or nobody who knows your name.
+	assert.equal(one_to_one_with([room, box], me, "bob"), null)
+	assert.equal(one_to_one_with([room, box], "", "anna"), null)
+	assert.equal(one_to_one_with([room, box], me, ""), null)
+	assert.equal(one_to_one_with([room, box], me, me), null)
+	assert.equal(one_to_one_with([], me, "anna"), null)
+	assert.equal(one_to_one_with(undefined, me, "anna"), null)
+})
+
+test("only the box's own thread wears the box's mark", () => {
+	// A chat of one: you and the box, which is what a fresh thread is.
+	assert.ok(box_thread(["alice"], true, "alice"))
+	// A room with people keeps whatever it has today — no mark.
+	assert.ok(!box_thread(["alice", "bob"], true, "alice"))
+	// A room the box was taken out of (`assistant: false`) is nobody's answer.
+	assert.ok(!box_thread(["alice"], false, "alice"))
+	// No members is no thread, and the fold's default is *in*.
+	assert.ok(!box_thread([], true, "alice"))
+	assert.ok(!box_thread(undefined, true, "alice"))
+	assert.ok(box_thread(["me"], undefined, "me"))
+})
+
+// ── The panel's two modes ──────────────────────────────────────────────
+test("the panel's head says which list this is", () => {
+	// Doors: every row is a conversation to open — the box's first.
+	assert.equal(picker_head("doors", false), "Chat with…")
+	assert.equal(picker_head("doors", true), "Chat with…")
+	// Ticks: a fresh room is started, the room on screen is edited — the head
+	// a person already knows from the room's own picker.
+	assert.equal(picker_head("ticks", true), "Start a chat with…")
+	assert.equal(picker_head("ticks", false), "Who's in this chat?")
 })
 
 // ── What a room is called ──────────────────────────────────────────────

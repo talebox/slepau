@@ -89,6 +89,24 @@ test("the box's own row is a real button with its own state", () => {
 	)
 })
 
+test("the panel's doors are doors — a tap opens, and only the ticks tick", () => {
+	const markup = src.slice(0, src.indexOf("<style>"))
+	// The head is one pure rule for both modes (`lib/rooms.js`, `picker_head`):
+	// the panel says which list this is, so a tap that opens is never guessed at.
+	assert.match(markup, /\{picker_head\(mode, fresh\)\}/)
+	// The box stands first, its own tap: a fresh thread with it.
+	assert.match(markup, /<button class="door box" on:click=\{\(\) => on_pick_box\?\.\(\)\}>/)
+	// A person's row hands the name to App, which owns the choice — their
+	// one-to-one where one exists, a fresh draft where it does not
+	// (`one_to_one_with`).
+	assert.match(markup, /<button class="door" on:click=\{\(\) => on_pick\?\.\(person\.user\)\}>/)
+	// Last, the one row that is not a conversation: it turns this list into the
+	// ticks, where a room is put together.
+	assert.match(markup, /<button class="door group" on:click=\{\(\) => on_group\?\.\(\)\}>/)
+	// A door wears no tick state: `chosen` belongs to the ticks alone.
+	assert.ok(!/class="door[^"]*"[^>]*class:chosen/.test(markup), "no door ticks")
+})
+
 test("you are never a row here", () => {
 	// The picker's own contract: your name is filtered out of the roster, and
 	// the picker is not how you leave a room of your own.

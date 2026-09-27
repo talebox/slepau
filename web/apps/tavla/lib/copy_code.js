@@ -15,8 +15,9 @@ function make_button(pre) {
 		e.stopPropagation()
 		// A refused clipboard is said, never swallowed: the mark turns to ✗ and
 		// the title says what to do instead, for as long as the ✓ would have
-		// stood. (The transcript's own Copy says the same sentence in words —
-		// `MsgLine.svelte` — because there the line has room for words.)
+		// stood. (The message's own Copy says the same sentence in words — a
+		// red mark and its sentence, `MsgMenu.svelte`'s `RefusalMark` — because
+		// there the act has room for them.)
 		try {
 			await navigator.clipboard.writeText(pre.textContent || "")
 			flash(btn, "✓", "Copy code")

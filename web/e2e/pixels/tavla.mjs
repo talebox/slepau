@@ -705,7 +705,20 @@ async function point_last(page, selector, where = "center") {
 		el.scrollIntoView({ block: "center", inline: "center" })
 		const r = el.getBoundingClientRect()
 		const where = ${JSON.stringify(where)}
-		if (where === "padding") return { x: r.left + 6, y: r.bottom - 6 }
+		// **A finger's long press has to land where the app says a press is not
+		// prose** (docs/ui/plan.md, The chat's own silence — the human's "lets do
+		// ii"): the message's own head row — a name, a time — is the one part of
+		// it that never is. A corner is a guess: 6px above a full-width answer's
+		// bottom edge is the last line of its own words, and the app is then
+		// right to leave that press to the platform (which is what the room's
+		// mention-answer checkpoint found).
+		if (where === "padding") {
+			const head = el.querySelector(".who")
+			const hr = head?.getBoundingClientRect()
+			if (hr && hr.width > 2 && hr.height > 2)
+				return { x: hr.left + 6, y: hr.top + hr.height / 2 }
+			return { x: r.left + 6, y: r.bottom - 6 }
+		}
 		if (where === "words") {
 			const w = el.querySelector(".words, .md p, .md li, p, pre") || el
 			const wr = w.getBoundingClientRect()
@@ -736,6 +749,50 @@ async function click_last_at(page, selector, where = "center") {
 			clickCount: 1,
 		})
 	await page.settle(200)
+}
+
+/** A real double-click on the last match of a selector: the platform's own
+ *  word selection. This is the fact a `user-select: none` would have taken
+ *  away (the human's "nothing is `user-select: none`"), and the one the
+ *  numbers carry as `tavla.selection_text`. */
+async function double_click(page, selector) {
+	// The point is the first *word* the element draws (a text node's own
+	// rectangle): a double-click on a coordinate can as easily land between
+	// two words and select the space, which is a picture of nothing.
+	const at = await page.eval(`(() => {
+		const els = document.querySelectorAll(${JSON.stringify(selector)})
+		const el = els[els.length - 1]
+		if (!el) return null
+		el.scrollIntoView({ block: "center", inline: "center" })
+		const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+		for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+			const m = /[^\\s]+/.exec(n.textContent || "")
+			if (!m) continue
+			const r = document.createRange()
+			r.setStart(n, m.index)
+			r.setEnd(n, m.index + m[0].length)
+			const rr = r.getBoundingClientRect()
+			if (rr.width > 1 && rr.height > 1)
+				return { x: rr.left + rr.width / 2, y: rr.top + rr.height / 2 }
+		}
+		const r = el.getBoundingClientRect()
+		return { x: r.left + 8, y: r.top + r.height / 2 }
+	})()`)
+	if (!at) throw new Error(`no element for ${selector}`)
+	for (const clickCount of [1, 2])
+		for (const [type, buttons] of [
+			["mousePressed", 1],
+			["mouseReleased", 0],
+		])
+			await page.cmd("Input.dispatchMouseEvent", {
+				type,
+				x: at.x,
+				y: at.y,
+				button: "left",
+				buttons,
+				clickCount,
+			})
+	await page.settle(250)
 }
 
 /** A real click on the nth match of a selector (0-based; negative counts
@@ -814,7 +871,14 @@ async function long_press(page, selector, where = "padding") {
 		return !!el
 	})()`)
 	await sleep(120)
-	await page.cmd("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
+	// **A long press cancels the tap it interrupted**, so the gesture ends the
+	// way the platform's own recognizer ends it: a `touchCancel`, and no
+	// `click`. Measured (a probe under `.tmp`, and what the first run of this
+	// walk caught): a plain `touchEnd` here delivered `click` — the injection's
+	// own artifact, because chromium saw a 670ms *tap* and we supplied the
+	// `contextmenu` ourselves — and that click is `App`'s window click, which
+	// puts away the very menu the press just asked for.
+	await page.cmd("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] })
 	await page.settle(250)
 }
 
@@ -1122,7 +1186,10 @@ async function drive_chat(page, size, shoot, { base, files }) {
 	await page.eval(`(() => { document.body.click(); return true })()`)
 	await page.settle(200)
 
-	// A file rides a message: the chip in the composer, then on the bubble.
+	// A file rides a message: the chip in the composer, then — on the message —
+	// the band's own shape for it (`MediaBand.svelte`: a note is not a picture,
+	// so it is a card, and the band is what a message's files are now; the chip
+	// is the *composer's* tray, and only the composer's).
 	await page.set_files("footer input[type=file]", [files.notes])
 	await wait_for(
 		page,
@@ -1133,7 +1200,12 @@ async function drive_chat(page, size, shoot, { base, files }) {
 	await shoot("attached", size)
 	const file_answers = await count(page, ".msg.assistant")
 	await submit(page, size)
-	await wait_for(page, `!!document.querySelector(".msg.user .files .file")`, "the files on the message")
+	await wait_for(
+		page,
+		`document.querySelector(".msg.user .media .card-name")?.textContent === ` +
+			JSON.stringify(files.notes.split("/").pop()),
+		"the file on the message"
+	)
 	// The file's own answer, by the same two halves as above: the answer's node
 	// exists, and the dots are gone.
 	await wait_for(
@@ -1385,10 +1457,14 @@ async function drive_narrow(page, size, shoot, { base, files }) {
 	await type(page, "one line about the amp\nand a second about the van\nand a third about the four o'clock")
 	await page.settle()
 	await shoot("composer-grown", size)
+	// The baseline is what stood there *before* this send: counting the answers
+	// after `enter` can count the turn's own pending node, and then the wait
+	// below ("more answers than that, and no dots") is a claim the saved answer
+	// can never beat — the node is re-keyed, never doubled.
+	const sent_answers = await count(page, ".msg.assistant")
 	await enter(page)
 	await page.settle()
 	if ((await count(page, ".msg.user")) === 0) await shoot("enter-newline", size)
-	const sent_answers = await count(page, ".msg.assistant")
 	await send(page)
 	await wait_for(page, `!!document.querySelector(".msg.user .bubble")`, "the send")
 	// The answer, not the beat before its dots: the assistant's own node has to
@@ -1552,6 +1628,11 @@ async function drive_trouble(page, size, shoot, { base, kill }) {
 	// they were using, over what it last held — the device's own cache is the
 	// floor under a box that cannot be reached (`docs/tavla_sync.md`) — and the
 	// words of the send that follows are the queue's, not an error's.
+	// The row lives in the drawer, and a phone size shut it after `fresh_chat`
+	// (a size that follows another keeps whatever drawer the earlier one left —
+	// this walk's second size used to pass on the first one's open drawer).
+	// Open it here, so the walk does not care which size came first.
+	await drawer(page)
 	await click_text(page, ".sidebar .conv-item", "boom")
 	await wait_for(page, `!!document.querySelector(".msg")`, "the last-known transcript")
 	await page.settle(1500)
@@ -1918,6 +1999,17 @@ async function drive_acts(page, size, shoot, { base, pause_door, resume_door }) 
 	await page.settle(500)
 	await scroll_log(page, "bottom")
 	await shoot("facts", size)
+
+	// **The words are still the platform's.** A double-click on the answer's
+	// prose selects a word — `tavla.selection_text` is that fact, and
+	// `user-select` is still `auto` (the human's "ii": nothing may take the
+	// selection away) — and the message opens nothing: the acts are behind the
+	// *hand*, not in the text. Then the selection is put away, so the pictures
+	// after this one are of what they say they are.
+	await double_click(page, ".msg.assistant .bubble.md p")
+	await shoot("selected-text", size)
+	await page.eval(`(() => { window.getSelection()?.removeAllRanges(); return true })()`)
+	await page.settle(200)
 
 	if (!size.touch) {
 		// The desk's first road: the hand on the message, and the mark that

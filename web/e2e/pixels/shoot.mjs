@@ -131,7 +131,8 @@
  *   tavla-acts     the message's own facts and the acts behind the hand
  *                  (`docs/ui/plan.md` §The chat's own silence, the human's
  *                  "lets do ii"): the time inside a bubble and in an answer's
- *                  head row, the gutter `⋯` under a hover, the menu a
+ *                  head row, the words still the platform's (a double-click's
+ *                  own selection), the gutter `⋯` under a hover, the menu a
  *                  right-click and a finger's long-press open (and the prose
  *                  where neither does), the selection surface — nothing, one
  *                  and three picked, Escape — and a failed send's `!` with
@@ -192,6 +193,16 @@ const ROOM = "/app/kurji"
  * phone; the room's own phone shape starts at 56em (896px) and the bar stacks
  * at 40em (640px), so 390 exercises both. `--sizes 360x800,1280x800` shoots
  * any other pair — the doc's older matrix, a bug's own window.
+ *
+ * **A desk size goes first.** A phone size turns touch emulation on for the
+ * page's life (`cdp.mjs`'s `set_viewport` never claws it back — the same page
+ * is one device per size), so every size after it goes on reading that
+ * device: `(hover: none)` and `(pointer: coarse)` stay matched (measured —
+ * while a dispatched press is still a mouse press with its `contextmenu`),
+ * and `lib/env.js` reads exactly those — Enter becomes a newline instead of a
+ * send. The desk walk's waits then fail far from their cause (measured:
+ * `--sizes 390x844,1280x800` left `tavla-chat` waiting 30s for "the answer's
+ * acts" and `tavla-acts` for "the first answer").
  */
 const DEFAULT_SIZES = "1600x1000,390x844"
 
@@ -312,6 +323,24 @@ const measure_js = `(() => {
 		if (el.namespaceURI === svg_ns) continue
 		if (["INPUT", "TEXTAREA", "SELECT", "IMG", "CANVAS", "VIDEO"].includes(el.tagName)) continue
 		if (el.clientWidth <= 0 || el.scrollWidth <= el.clientWidth + 1) continue
+		// **The message's own gutter mark is *meant* to hang past it** (the
+		// human's ruling, docs/ui/plan.md, The chat's own silence: a mark in the
+		// message's outer gutter, where the log's own padding is what holds it).
+		// The article's scrollWidth carries it — an absolutely placed child
+		// overflowing right is the article's overflow, whatever the gutter is
+		// for — so an .msg whose only child past its own right edge is that mark
+		// is not a clip. msg_row measures the same distance as gutter.past_msg;
+		// a band too wide for the box still clips, and its own children are
+		// still counted.
+		if (el.classList?.contains("msg")) {
+			const right = el.getBoundingClientRect().right
+			const only_gutter = [...el.children].every(
+				(c) =>
+					c.classList.contains("gutter-act") ||
+					c.getBoundingClientRect().right <= right + 1
+			)
+			if (only_gutter) continue
+		}
 		const cs = getComputedStyle(el)
 		const cls = [...el.classList].slice(0, 3).join(".")
 		clips.push({

@@ -37,10 +37,18 @@
 	let chosen = [...picked]
 	let kept = assistant_in
 
-	const has = (user) => chosen.includes(user)
 	const toggle = (user) => {
-		chosen = has(user) ? chosen.filter((name) => name !== user) : [...chosen, user]
+		chosen = chosen.includes(user)
+			? chosen.filter((name) => name !== user)
+			: [...chosen, user]
 	}
+
+	// **`chosen.includes(...)` is written out in the markup, never reached through
+	// a helper.** `has(person.user)` reads better and is a *bug*: Svelte's
+	// compiler tracks the variables an expression names, and a closure's body is
+	// not one of them — the row's ✓ and its shade were guarded on `others` alone,
+	// so clicking a name changed the state and repainted nothing at all. A call
+	// through a function is invisible reactivity; the list itself has to be said.
 
 	$: others = (people.list || []).filter((p) => p?.user && p.user !== me)
 	/** Nothing to do: a fresh chat with nobody picked and the box out is no room
@@ -65,13 +73,13 @@
 		{#each others as person (person.user)}
 			<button
 				class="person"
-				class:chosen={has(person.user)}
-				aria-pressed={has(person.user)}
+				class:chosen={chosen.includes(person.user)}
+				aria-pressed={chosen.includes(person.user)}
 				on:click={() => toggle(person.user)}
 			>
 				<UserImg size={22} user={person.user} photo={person.photo} />
 				<span class="name">{person.user}</span>
-				{#if has(person.user)}<span class="tick">✓</span>{/if}
+				{#if chosen.includes(person.user)}<span class="tick">✓</span>{/if}
 			</button>
 		{:else}
 			{#if people.state === "failed"}

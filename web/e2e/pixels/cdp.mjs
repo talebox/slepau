@@ -30,9 +30,24 @@ export function png_size(buf) {
 	return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) }
 }
 
-/** Spawn chromium and wait until it prints where its DevTools socket is. */
-export async function launch({ profile, timeout = 20000 }) {
+/** Spawn chromium and wait until it prints where its DevTools socket is.
+ *
+ * `hover: true` says a pointer is attached — the desk browser's own truth.
+ * Headless chromium otherwise reports `hover: none`/`pointer: fine` (no
+ * mouse, no touch): an app that reveals a control on hover then draws its
+ * *touch* branch in a 1600px window, which is nobody's desk. Kurji's walks
+ * were shot that way and stay that way; the chat's are not (shoot.mjs asks
+ * for the flag on the tavla flows), because the hover-revealed message meta
+ * line is exactly what those pictures are asked to judge. `availableHoverTypes`
+ * is the media-list answer; `primaryHoverType` what `hover` matches. */
+export async function launch({ profile, timeout = 20000, hover = false }) {
 	mkdirSync(dirname(profile), { recursive: true })
+	const extra = hover
+		? [
+				"--blink-settings=primaryHoverType=2,availableHoverTypes=2," +
+					"primaryPointerType=4,availablePointerTypes=4",
+			]
+		: []
 	const proc = spawn(
 		CHROME,
 		[
@@ -46,6 +61,7 @@ export async function launch({ profile, timeout = 20000 }) {
 			"--remote-debugging-port=0",
 			`--user-data-dir=${profile}`,
 			"--window-size=1600,1000",
+			...extra,
 			"about:blank",
 		],
 		{ stdio: ["ignore", "pipe", "pipe"] }
@@ -175,7 +191,12 @@ export class Page {
 		}
 		throw new Error(`waited ${timeout}ms for ${what} (last: ${JSON.stringify(last)})`)
 	}
-	async set_viewport({ width, height }) {
+	/** `touch: true` is the phone as a phone: Blink then reports
+	 *  `hover: none`/`pointer: coarse`, which is what the island's own
+	 *  `@media (hover: none)` branches read (the message meta line, the
+	 *  header's ⋯, the image export button). A 390px window with a desk
+	 *  mouse is a different screen from a 390px window with a thumb. */
+	async set_viewport({ width, height, touch = false }) {
 		await this.cmd("Emulation.setDeviceMetricsOverride", {
 			width,
 			height,
@@ -184,7 +205,49 @@ export class Page {
 			screenWidth: width,
 			screenHeight: height,
 		})
-		this.size = { width, height }
+		// Touch *on* is a phone; touch *off* must not claw back a desk browser's
+		// hover (headless already claims `hover: none` without this call), so it
+		// is only ever enabled, never disabled: one page, one device per size.
+		if (touch)
+			await this.cmd("Emulation.setTouchEmulationEnabled", {
+				enabled: true,
+				maxTouchPoints: 5,
+			})
+		this.size = { width, height, touch: !!touch }
+	}
+	/** A real pointer move onto the element's centre: the hover that reveals a
+	 *  drawer row's own controls (`.conv-acts`) is CSS `:hover`, so a
+	 *  screenshot of it needs the hand actually there. A message's own line
+	 *  needs no such move — it is drawn in every state (`MsgLine.svelte`). */
+	async hover(selector) {
+		const at = await this.at(selector)
+		if (!at) throw new Error(`no element for ${selector}`)
+		await this.cmd("Input.dispatchMouseEvent", {
+			type: "mouseMoved",
+			x: at.x + at.w / 2,
+			y: at.y + at.h / 2,
+		})
+	}
+	/** Put real files into a hidden `<input type=file>` — the only shape a
+	 *  headless browser has for "a person picked a file" (`on:change`). */
+	async set_files(selector, paths) {
+		const { root } = await this.cmd("DOM.getDocument", { depth: -1 })
+		const { nodeId } = await this.cmd("DOM.querySelector", {
+			nodeId: root.nodeId,
+			selector,
+		})
+		if (!nodeId) throw new Error(`no file input for ${selector}`)
+		await this.cmd("DOM.setFileInputFiles", { nodeId, files: paths })
+	}
+	/** Where the element's own centre is, in viewport pixels. */
+	async at(selector) {
+		return this.eval(`(() => {
+			const el = document.querySelector(${JSON.stringify(selector)})
+			if (!el) return null
+			el.scrollIntoView({ block: "center", inline: "center" })
+			const r = el.getBoundingClientRect()
+			return { x: r.x, y: r.y, w: r.width, h: r.height }
+		})()`)
 	}
 	async goto(url) {
 		const loaded = this.conn.once("Page.loadEventFired", this.sessionId, 30000)
@@ -195,20 +258,14 @@ export class Page {
 	 * under an overlay is clicked as a person would click it — and does
 	 * nothing, visibly, which is the honest answer for that bug class. */
 	async click(selector) {
-		const at = await this.eval(`(() => {
-			const el = document.querySelector(${JSON.stringify(selector)})
-			if (!el) return null
-			el.scrollIntoView({ block: "center", inline: "center" })
-			const r = el.getBoundingClientRect()
-			return { x: r.x + r.width / 2, y: r.y + r.height / 2, w: r.width, h: r.height }
-		})()`)
+		const at = await this.at(selector)
 		if (!at) throw new Error(`no element for ${selector}`)
 		if (at.w < 1 || at.h < 1) throw new Error(`${selector} has no box to click`)
 		for (const type of ["mousePressed", "mouseReleased"]) {
 			await this.cmd("Input.dispatchMouseEvent", {
 				type,
-				x: at.x,
-				y: at.y,
+				x: at.x + at.w / 2,
+				y: at.y + at.h / 2,
 				button: "left",
 				clickCount: 1,
 			})
@@ -245,6 +302,18 @@ export async function open_page(browser) {
 	await page.cmd("Page.enable")
 	await page.cmd("Runtime.enable")
 	await page.cmd("Network.enable")
+	// **The page's own exceptions, kept where a failure can read them.** A mount
+	// that threw explains a control that never appeared far better than "last:
+	// false"; nothing else is listening to the console, so they are collected on
+	// the page itself (`tavla.mjs`'s `wait_for` reads `window.__errors` on a
+	// timeout, and a quiet page leaves the array empty).
+	await page.cmd("Page.addScriptToEvaluateOnNewDocument", {
+		source: `
+			window.__errors = [];
+			addEventListener("error", (e) => window.__errors.push(String((e && (e.message || e.error)) || e)));
+			addEventListener("unhandledrejection", (e) => window.__errors.push("rejection: " + String(e && e.reason)));
+		`,
+	})
 	// The harness measures static layout; the repo's own motion (the shell's
 	// cover, the room's view transitions) is a screenshot hazard and changes
 	// no box. Reduced motion turns it off — the same switch the app's own code

@@ -154,6 +154,15 @@ const CORPUS = [
 	{ name: "bike-route-map.png", bytes: () => png(W, H, dots(210)) },
 ]
 
+/**
+ * A small deterministic PNG, for a lane that attaches a picture through a
+ * browser's own file picker (the tavla walks, `tavla.mjs`). Kept here because
+ * the encoder is here: one picture-maker in the lane, not two.
+ */
+export function sample_png(w = 96, h = 64) {
+	return png(w, h, dots(200))
+}
+
 const mime_of = (name) =>
 	name.endsWith(".png")
 		? "image/png"

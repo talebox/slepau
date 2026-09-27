@@ -2,7 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { get } from "svelte/store"
 
-import { create_tray } from "./lib/attach.js"
+import { create_tray, left_behind } from "./lib/attach.js"
 
 /** Only `name` and `type` are ever read off a file (and `size`, by nothing here). */
 const file = (name, type = "") => ({ name, type })
@@ -108,4 +108,36 @@ test("an empty pick, a null file: nothing to upload, nothing to show", async () 
 	assert.deepEqual(await tray.add([]), [])
 	assert.deepEqual(await tray.add([null]), [])
 	assert.deepEqual(get(tray.files$), [])
+})
+
+test("a send says which chips it left behind — the failures, by name", async () => {
+	const tray = create_tray((f) =>
+		f.name === "slow.png"
+			? new Promise(() => {})
+			: f.name === "huge.mov"
+				? Promise.reject("413 the file is bigger than this box takes")
+				: Promise.resolve({ id: ID, name: f.name })
+	)
+	tray.add([file("slow.png", "image/png")])
+	await tray.add([file("cat.png", "image/png")])
+	await tray.add([file("huge.mov", "video/quicktime")])
+	const taken = tray.take()
+	assert.deepEqual(left_behind(get(tray.files$)), ["huge.mov"], "the failed chip, by name")
+	assert.equal(taken.length, 1, "the landed file rode the message, the one in flight did not")
+	assert.deepEqual(left_behind(taken), [], "nothing about the message is left behind")
+	assert.deepEqual(left_behind([]), [])
+})
+
+test("blanking the tray takes a file mid-flight with it, whoever it was landing for", async () => {
+	// A draft belongs to the chat it was filled in: switching chats blanks the
+	// tray (store.js's `clear_attachments`), and a file already on its way — its
+	// chip gone, its record unreferenced — has nobody left to tell.
+	let land
+	const tray = create_tray((f) => new Promise((res) => (land = res)))
+	const going = tray.add([file("cat.png", "image/png")])
+	tray.clear()
+	assert.deepEqual(get(tray.files$), [], "the tray is blank")
+	land({ id: ID, name: "cat.png" })
+	await going
+	assert.deepEqual(get(tray.files$), [], "the late landing has nobody to tell")
 })

@@ -16,6 +16,18 @@ import { get, writable } from "svelte/store"
 
 import { media_url } from "./media.js"
 
+/**
+ * The names of the chips a send left behind: the ones that never landed, so
+ * `take` took none of them (`state === "error"`).
+ *
+ * A failed chip does not hold the words hostage — the message is the person's
+ * and goes, without the file — but it is not silently dropped either: the
+ * composer says the send went without it, and the chip stays in the tray to
+ * be taken back off or tried again.
+ */
+export const left_behind = (files = []) =>
+	files.filter((f) => f.state === "error").map((f) => f.name)
+
 export function create_tray(upload) {
 	/** The files, oldest first: `{key, name, image, state, id?, url?, error?}`. */
 	const files$ = writable([])
@@ -92,5 +104,15 @@ export function create_tray(upload) {
 		files$.update((list) => list.filter((f) => f.key !== key))
 	}
 
-	return { files$, add, take, restore, remove }
+	/**
+	 * Drop everything, landing or not — the tray leaving with the chat it was
+	 * filled in. An upload already on its way keeps going: nothing ends up
+	 * referencing the record, so it is the collector's (`claims.rs`), exactly as
+	 * one chip taken off by hand (`remove`).
+	 */
+	function clear() {
+		files$.set([])
+	}
+
+	return { files$, add, take, restore, remove, clear }
 }

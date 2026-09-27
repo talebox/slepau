@@ -57,7 +57,15 @@
 	.chips {
 		display: flex;
 		flex: 0 1 auto;
-		min-width: 0;
+		/* **The faces and the `+` are not what yields** — the title is (it
+		   ellipsises: `App.svelte`'s own `h1` rule, `min-width: 0` + `text-overflow`).
+		   `min-width: 0` let this row shrink below its own contents instead, and the
+		   two non-shrinkable children ran out under the effort mark beside them: at
+		   390 the `+` was visible and unclickable, its centre owned by the mark's
+		   own `<i>`. `min-content` is exactly the row's cost — the faces, the `+`,
+		   the gaps — so everything the header cannot give up stays, and the name
+		   gives. */
+		min-width: min-content;
 		align-items: center;
 		gap: 0.35rem;
 	}

@@ -13,13 +13,28 @@ function make_button(pre) {
 	btn.addEventListener("click", async (e) => {
 		e.preventDefault()
 		e.stopPropagation()
+		// A refused clipboard is said, never swallowed: the mark turns to ✗ and
+		// the title says what to do instead, for as long as the ✓ would have
+		// stood. (The transcript's own Copy says the same sentence in words —
+		// `MsgLine.svelte` — because there the line has room for words.)
 		try {
 			await navigator.clipboard.writeText(pre.textContent || "")
-			btn.textContent = "✓"
-			setTimeout(() => (btn.textContent = "⧉"), 1200)
-		} catch {}
+			flash(btn, "✓", "Copy code")
+		} catch {
+			flash(btn, "✗", "Couldn't copy — select the code and copy it by hand")
+		}
 	})
 	return btn
+}
+
+/** The mark the button wears for a moment, with the title that goes with it. */
+function flash(btn, mark, title) {
+	btn.textContent = mark
+	btn.title = title
+	setTimeout(() => {
+		btn.textContent = "⧉"
+		btn.title = "Copy code"
+	}, 1200)
 }
 
 function wrap(pre) {

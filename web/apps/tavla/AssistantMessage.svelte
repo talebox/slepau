@@ -1,28 +1,42 @@
 <script>
 	import { onDestroy } from "svelte"
-	import PassedSince from "@comps/PassedSince.svelte"
 	import UserImg from "@comps/UserImg.svelte"
-	import { busy, retry, delete_message, in_room } from "./store.js"
+	import { in_room, assistant_name } from "./store.js"
 	import { has_running_tool } from "./lib/parts.js"
 	import { render_md_blocks } from "./lib/markdown.js"
 	import { create_reveal } from "./lib/reveal.js"
 	import { inline_charts } from "./lib/inline_charts.js"
 	import { export_images } from "./lib/export_images.js"
 	import { copy_code } from "./lib/copy_code.js"
-	import { absolute, iso } from "./lib/time.js"
 	import FileChips from "./FileChips.svelte"
+	import MsgLine from "./MsgLine.svelte"
 
 	export let msg
-	/** Is this the last message in the log? (caret, pending dots, action row) */
-	export let last = false
-
-	let copied = false
+	/** Is this the head of the speaker's run — the one place in a room where the
+	 *  name is owed? (App.svelte's `is_run_head`.) */
+	export let run_head = false
+	/** Is this message's own line open? `App.svelte` holds it, by the message's
+	 *  place in the log — the one state that has to outlive a settle. */
+	export let acts = false
+	/** …and it is told back the state it should be: `on_acts(true|false)`. */
+	export let on_acts = () => {}
 
 	// Reasoning details: auto-open while this message is the turn in flight,
-	// respect user interaction otherwise — the component survives the
-	// pending→saved swap (keyed by node), so a manual close sticks.
+	// respect user interaction otherwise. The `touched` mark is what keeps a
+	// click honest *within* a turn: without it every streamed chunk (the box
+	// pings ~4/s) would re-open the box under the person's hand, which is a
+	// disclosure that cannot be folded while it matters.
+	//
+	// **A fold does not survive the turn.** When the box saves the message the
+	// view re-keys the node — the pending id is a placeholder, not a promise
+	// (`turns.rs`) — so Svelte tears the whole `<article>` down and this
+	// component is freshly mounted: `touched` and `reasoning_open` are born
+	// again, and the disclosure is closed. That is also why folding at the
+	// settle reads *good*: the reasoning is over, and what the turn was for is
+	// the words under it.
 	let reasoning_open = false
-	$: if (msg.pending) reasoning_open = true
+	let touched = false
+	$: if (msg.pending && !touched) reasoning_open = true
 
 	// ── The letter reveal (lib/reveal.js) ────────────────────────────
 	// The last part of a pending message is the one still growing — the
@@ -63,6 +77,16 @@
 		}
 	}
 	$: shown_parts = live_key_next ? [...parts.slice(0, -1), { ...live, text: shown }] : parts
+
+	// A tool-calling turn brings its thinking in rounds — reasoning, tools,
+	// reasoning, tools — and one box per round is a tower of boxes with the
+	// answer lost between them. The message's thinking is one disclosure,
+	// drawn where the first round landed and holding every round in order.
+	$: first_reasoning = shown_parts.findIndex((p) => p.kind === "reasoning")
+	$: thoughts = shown_parts
+		.filter((p) => p.kind === "reasoning")
+		.map((p) => p.text)
+		.join("\n\n")
 
 	onDestroy(() => {
 		if (raf) cancelAnimationFrame(raf)
@@ -129,36 +153,36 @@
 		return []
 	}
 
-	async function copy() {
-		try {
-			await navigator.clipboard.writeText(msg.content)
-			copied = true
-			setTimeout(() => (copied = false), 1200)
-		} catch {}
-	}
 </script>
 
 <article class="msg assistant">
-	{#if $in_room && msg.name}
+	{#if $in_room && run_head && (msg.name || $assistant_name)}
 		<!-- **Who said it** (`docs/tavla.md` §0): in a room the box's words are
-		     attributed like anybody's, under the name the view already carries
-		     (`name` — its own; a device never reads a knob for it). -->
+		     attributed like anybody's — once per run, so two turns in a row do not
+		     say it twice. The name is **the name the box answers to**
+		     (`$assistant_name`, `assistant.name`): the view's own `name` is the
+		     model's (`models.big_name`, "household-big"), and a room that shows one
+		     name in the header's chips, another in the picker and a third in the
+		     mention hint is three boxes, not one. The model's name stands in while
+		     the view has not landed yet. -->
 		<span class="who">
-			<UserImg size={16} user={msg.name} />
-			<span>{msg.name}</span>
+			<UserImg size={16} user={$assistant_name || msg.name} />
+			<span>{$assistant_name || msg.name}</span>
 		</span>
 	{/if}
 	{#each shown_parts as part, pi}
 		{#if part.kind === "reasoning"}
-			<details class="reasoning" bind:open={reasoning_open}>
-				<summary>
-					{#if msg.pending && pi === shown_parts.length - 1}
-						<span class="spinner" />
-					{/if}
-					<span>Reasoning</span>
-				</summary>
-				<pre>{part.text}</pre>
-			</details>
+			{#if pi === first_reasoning}
+				<details class="reasoning" bind:open={reasoning_open}>
+					<summary on:click={() => (touched = true)}>
+						{#if msg.pending && pi === shown_parts.length - 1}
+							<span class="spinner" />
+						{/if}
+						<span>Reasoning</span>
+					</summary>
+					<pre>{thoughts}</pre>
+				</details>
+			{/if}
 		{:else if part.kind === "tools"}
 			<div class="tools">
 				{#each part.tools as tool}
@@ -279,32 +303,11 @@
 		</div>
 	{/if}
 
-	{#if !msg.pending && (!$busy || !last)}
-		<div class="actions">
-			{#if msg.content}
-				<button title="Copy raw markdown" on:click={copy}>{copied ? "✓" : "⧉"}</button>
-			{/if}
-			<!-- Retry is the assistant's-chat's (`docs/tavla.md` §2): in a room it
-			     would fork a history that is everybody's. Drop stays. -->
-			{#if !$in_room}
-				<button title="Retry" on:click={() => retry(msg)} disabled={$busy}>↻</button>
-			{/if}
-			<button
-				title="Delete from this conversation"
-				on:click={() => delete_message(msg)}
-				disabled={$busy}
-			>✕</button>
-		</div>
-	{/if}
-
-	<!-- When it was said (`at`), on hover — the node's own stamp, off the box
-	     (`docs/tavla.md` §9, P4). A turn still running carries the moment it
-	     started; the save dates the message it settles into. -->
-	{#if msg.at}
-		<time class="at" datetime={iso(msg.at)} title={absolute(msg.at)}>
-			<PassedSince epoch_seconds={msg.at} /> ago
-		</time>
-	{/if}
+	<!-- The message's own line, in every state — pending, saved, a streaming
+	     answer — so nothing moves under a hand when the box settles it
+	     (`MsgLine.svelte`). A turn still running carries the moment it started
+	     on the line; the save dates the message it settles into. -->
+	<MsgLine {msg} {acts} {on_acts} />
 </article>
 
 <style>
@@ -317,26 +320,5 @@
 		align-self: flex-start;
 		font-size: 0.72rem;
 		opacity: 0.55;
-	}
-
-	/* The stamp is quiet: always in the DOM — so nothing jumps when it fades in
-	   — and it arrives with the hover that already brings the action row. */
-	.at {
-		align-self: flex-start;
-		opacity: 0;
-		transition: opacity 0.15s ease;
-		font-size: 0.72rem;
-		white-space: nowrap;
-	}
-
-	article:hover .at,
-	article:focus-within .at {
-		opacity: 0.5;
-	}
-
-	@media (hover: none) {
-		.at {
-			opacity: 0.5;
-		}
 	}
 </style>

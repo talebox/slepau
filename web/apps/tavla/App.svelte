@@ -6,13 +6,14 @@
 		messages, busy, error, send, stop, new_chat, switch_chat, delete_chat, rename_chat,
 		conversations, conversations_arrived, current_id, sidebar_open, transcript, user_settings,
 		thinking, thinking_changed, set_thinking,
-		attachments, uploading, attach, unattach,
+		attachments, uploading, attach, unattach, clear_attachments,
 		search_chats, copy_export,
 		room, in_room, me$, people$, load_people, start_room, current_title,
 		assistant_name, composer_wait, answering, row_view, marks,
 	} from "./store.js"
 	import { autoscroll } from "./lib/autoscroll.js"
 	import { autogrow } from "./lib/autogrow.js"
+	import { left_behind } from "./lib/attach.js"
 	import { touch } from "./lib/env.js"
 	import { EFFORT_LEVELS, EFFORT_WORD, effort_bars, effort_said } from "./lib/effort.js"
 	import { clean, latest, step, split } from "./lib/search.js"
@@ -30,6 +31,12 @@
 	let input = ""
 	let input_el
 	let file_el
+
+	/** The files a send left behind — chips that never landed, said under the
+	 *  tray for a while after the send went without them. Silence about that
+	 *  would be a lie: the message is missing something the person asked for. */
+	let tray_note = []
+	let tray_timer = null
 
 	// ── Files (lib/attach.js holds them; these are the two ways in) ────
 	/** A drag is over the chat — the veil says "let go", and a drag ends with
@@ -107,6 +114,18 @@
 		// their own (store.js). A send the transport never answered is **not** a
 		// failure: it is queued in the log, and the words are already there.
 		if (sent && !sent.ok && !sent.queued && !input) input = text
+		// A file that never landed is not sent (`attach.js`'s `take` takes only
+		// what did), and it is not silently left behind either: the words are the
+		// person's and are not held hostage to a file, so the send goes — and the
+		// tray says what went without it.
+		if (sent?.ok || sent?.queued) {
+			const left = left_behind($attachments)
+			if (left.length) {
+				tray_note = left
+				clearTimeout(tray_timer)
+				tray_timer = setTimeout(() => (tray_note = []), 8000)
+			}
+		}
 	}
 
 	function on_keydown(e) {
@@ -121,9 +140,12 @@
 		return c.title || NEW_CHAT
 	}
 
-	/** What the box answers as, for the empty state (`models.big_name`,
-	 *  `assistant.name` behind it). Until the view lands it is the model. */
-	$: model = $user_settings?.model || "the model"
+	/** What the box answers as. **One box, one name on a screen**: the name the
+	 *  household gave it (`assistant.name`) is what the header's chips, the
+	 *  picker and the mention hint all say, so the empty state says that one —
+	 *  the model's own name (`models.big_name`) stands in only while the view
+	 *  has not landed, or for a box nobody has named. */
+	$: called = $assistant_name || $user_settings?.model || "the model"
 
 	/** What an empty-looking view says while the box has not answered: the ask
 	 *  is out, or it cannot be made. Neither is "nothing here" — that is an
@@ -235,14 +257,39 @@
 
 	function open(id) {
 		clear_search()
+		close_transients()
+		drop_draft()
 		switch_chat(id)
 		if (narrow) sidebar_open.set(false)
 	}
 
 	function start_new() {
 		clear_search()
+		close_transients()
+		drop_draft()
 		new_chat()
 		if (narrow) sidebar_open.set(false)
+	}
+
+	/** **A draft belongs to the chat it was typed in.** The words in the composer
+	 *  and the files waiting in its tray did not travel with you: they rode the
+	 *  next send into the next chat, which is one chat's message sent to another
+	 *  (`lib/attach.js`'s tray holds the chips). Leaving blanks the composer —
+	 *  the same undo a failed POST does (rule 4), and the tray with it. */
+	function drop_draft() {
+		input = ""
+		if (input_el) input_el.style.height = ""
+		clear_attachments()
+	}
+
+	/** Everything that belongs to one row goes with it: the ⋯ menu, the effort
+	 *  menu, the row being renamed and the row asking to be deleted. A menu left
+	 *  open outlived the chat it was opened on. */
+	function close_transients() {
+		menu_open = false
+		effort_open = false
+		renaming = null
+		confirming = null
 	}
 
 	// ── The header: the room's name, and the ⋯ ────────────────────────
@@ -279,7 +326,14 @@
 	// and never for the assistant's own chat.
 	$: if ($room.others.length) load_people()
 
+	/** Did *we* open the drawer for the panel? On a phone the picker is a
+	 *  takeover, so the header's `+` has to open the drawer to show it — and when
+	 *  the panel is done, the drawer it opened goes away with it. Opened from the
+	 *  drawer's own "with people…" it was already standing, and stays. */
+	let drew_drawer = false
+
 	function open_picker() {
+		drew_drawer = !$sidebar_open
 		picking = true
 		clear_search()
 		load_people()
@@ -288,16 +342,43 @@
 		sidebar_open.set(true)
 	}
 
+	/** The panel is done: the drawer it had to open for itself goes back. */
+	function shut_picker_drawer() {
+		if (narrow && drew_drawer) sidebar_open.set(false)
+		drew_drawer = false
+	}
+
 	/** The picker from the drawer, beside `+ New chat`: a room is *started*,
 	 *  so the chat it hangs off is a new one — the same one click, the other
 	 *  path. The header's faces open the same panel for the room you are in. */
 	function start_picker_new() {
+		picker_from = $current_id
+		clear_search()
+		close_transients()
+		drop_draft()
 		new_chat()
 		open_picker()
 	}
 
+	/** The chat the drawer's picker was started from: closing the panel drops
+	 *  the room, not the chat you were in — the ✕ stands you back where you
+	 *  were instead of leaving you in the empty one it made. */
+	let picker_from = null
+
 	function close_picker() {
 		picking = false
+		shut_picker_drawer()
+		if (picker_from !== null) {
+			switch_chat(picker_from)
+			picker_from = null
+		}
+	}
+
+	/** A row whose own controls are out (renaming, or asking to be deleted) is
+	 *  not a door to anything: the click belongs to the row that is asking. */
+	function pick_row(conv) {
+		if (renaming === conv.id || confirming === conv.id) return
+		open(conv.id)
 	}
 
 	/**
@@ -311,7 +392,11 @@
 		picking_busy = true
 		const view = await start_room(names, assistant)
 		picking_busy = false
-		if (view) picking = false
+		if (view) {
+			picking = false
+			picker_from = null
+			shut_picker_drawer()
+		}
 	}
 
 	// ── Marking read (`docs/tavla.md` §5) ─────────────────────────────
@@ -347,22 +432,52 @@
 	let copy_state = ""
 	let copy_timer = null
 	let menu_el
+	/** The effort picker, closed until the mark is asked. */
+	let effort_open = false
+	let effort_el
+
+	// ── The message's own line (`MsgLine.svelte`) ───────────────────────
+	/** Which message's line is open, by its place in the log — and which
+	 *  conversation that place was in. **Held here, not in the message**: a
+	 *  pending answer settles into its saved node and the `<article>` is rebuilt
+	 *  (`turns.rs` rekeys it), so state kept in the component would close the
+	 *  line under the hand that opened it. The place, not the node, because the
+	 *  node is exactly what the settle changes. */
+	let acts_at = null
+	let acts_in = null
+	$: if (acts_in !== $current_id) {
+		acts_in = $current_id
+		acts_at = null
+	}
 
 	function close_menu() {
 		menu_open = false
 	}
 
-	/** A click anywhere else puts the menu away. */
+	/** A click anywhere else puts a menu away — either of them — and puts a
+	 *  message's open line away too; the click that opens one lands inside it
+	 *  and is left alone (App's own click is the *window*'s, after the
+	 *  button's). */
 	function on_window_click(e) {
 		if (menu_open && menu_el && !menu_el.contains(e.target)) close_menu()
+		if (effort_open && effort_el && !effort_el.contains(e.target)) effort_open = false
+		if (acts_at !== null && !e.target?.closest?.(".msg .line")) acts_at = null
 	}
 
 	/** …and so does Escape, from wherever the focus is — the picker first, the
-	 *  menu behind it. */
+	 *  menus behind it. */
 	function on_window_keydown(e) {
 		if (e.key !== "Escape") return
-		if (picking) picking = false
+		if (picking) close_picker()
 		else if (menu_open) close_menu()
+		else if (effort_open) effort_open = false
+		else if (acts_at !== null) acts_at = null
+	}
+
+	/** Picking a rung is one act: the menu goes and the box hears about it. */
+	function pick_effort(level) {
+		effort_open = false
+		set_thinking(level)
 	}
 
 	async function copy_md() {
@@ -374,6 +489,7 @@
 	onDestroy(() => {
 		clearTimeout(search_timer)
 		clearTimeout(copy_timer)
+		clearTimeout(tray_timer)
 		// The way out of wherever we stood: whatever the scene still owes the
 		// box (`docs/tavla.md` §5) goes now, before the island lets the page go.
 		marks.flush()
@@ -422,15 +538,18 @@
 		el.select()
 	}
 
-	// Index of the last assistant message — the action row should track
-	// this, not the overall last message (the log may end with the ghost,
-	// the user's just-sent bubble).
-	$: last_assistant_idx = (() => {
-		for (let i = $messages.length - 1; i >= 0; i--) {
-			if ($messages[i].role === "assistant") return i
-		}
-		return -1
-	})()
+	// ── Who spoke, and where a name is owed ───────────────────────────────
+	/** Who spoke a message, as the view shapes it: a person's line carries the
+	 *  author (`docs/tavla.md` §0), the box's own carries a name and no author.
+	 *  The role stays in the word so an assistant called anna does not fold into
+	 *  anna's run. */
+	const speaker_of = (m) =>
+		`${m.role}:${m.role === "assistant" ? (m.name ?? "") : (m.author ?? m.name ?? "")}`
+
+	/** Is this message the head of its speaker's run? A room's name belongs to
+	 *  what a person said, and one name per run is where it reads — a name over
+	 *  every bubble is the redundant line it was meant to replace. */
+	const is_run_head = (list, i) => i === 0 || speaker_of(list[i - 1]) !== speaker_of(list[i])
 </script>
 
 <!-- A click anywhere but the menu puts it away, and so does Escape, wherever
@@ -553,8 +672,8 @@
 								tabindex="0"
 								class:active={conv.id === $current_id}
 								class:confirming={confirming === conv.id}
-								on:click={() => open(conv.id)}
-								on:keydown={(e) => e.key === "Enter" && open(conv.id)}
+								on:click={() => pick_row(conv)}
+								on:keydown={(e) => e.key === "Enter" && pick_row(conv)}
 							>
 								{#if conv.running}
 									<span class="conv-spinner" />
@@ -618,37 +737,59 @@
 				/>
 			</div>
 			<div class="header-right">
-				<!-- The effort control: one meter, three segments, the level as
-				     shape (`docs/ui/plan.md` §The vocabulary). A segment is a
-				     rung — clicking it fills the meter to it: none lit is off, two
-				     is high, all three is max — and the word Thinking is said once.
-				     Underneath is a real radio group, so Tab and the arrows work
-				     and the level is announced. -->
-				<div
-					class="thinking-meter"
-					class:changed={$thinking_changed}
-					role="radiogroup"
-					aria-labelledby="thinking-label"
-					title={$current_id
-						? "Reasoning effort for this conversation, on every device. Changing it mid-chat makes the model re-read the whole conversation."
-						: "Reasoning effort new chats start at."}
-				>
-					<span class="meter-name" id="thinking-label">Thinking</span>
-					{#each EFFORT_LEVELS as level, n}
-						<label class="rung {level}" title={EFFORT_WORD[level]}>
-							<input
-								type="radio"
-								name="thinking-effort"
-								value={level}
-								disabled={$busy}
-								checked={$thinking === level}
-								on:change={() => set_thinking(level)}
-							/>
-							<span class="said">{effort_said(level)}</span>
-							<i class:lit={effort_bars($thinking) > n}></i>
-						</label>
-					{/each}
-				</div>
+				<!-- The effort control: the level as shape, the ladder's words
+				     behind the mark (`docs/ui/plan.md` §The vocabulary). How much
+				     thinking a turn gets is not something anybody watches, so it is
+				     not drawn at the size of something they do: one small mark —
+				     three rungs, the ones the level in force climbs filled — and a
+				     menu with one word per rung, the one in force ticked. The mark is
+				     a real button, and the level is its name. A room the box is not
+				     in has no thinking to set: there the control is not drawn at all
+				     (`$room.assistant`, `docs/tavla.md` §0). -->
+				{#if $room.assistant}
+					<div class="effort-menu" bind:this={effort_el}>
+						<button
+							class="ghost icon effort-btn"
+							class:changed={$thinking_changed}
+							disabled={$busy}
+							aria-label={effort_said($thinking)}
+							title={`${effort_said($thinking)} — ` +
+								($current_id
+									? "reasoning effort for this conversation, on every device. Changing it mid-chat makes the model re-read the whole conversation."
+									: "the reasoning effort new chats start at.")}
+							aria-haspopup="menu"
+							aria-expanded={effort_open}
+							on:click={() => (effort_open = !effort_open)}
+						>
+							<span class="effort-mark" aria-hidden="true">
+								{#each EFFORT_LEVELS as level, n}
+									<i class:on={effort_bars($thinking) > n}></i>
+								{/each}
+							</span>
+							<span class="effort-word" aria-hidden="true"
+								>{EFFORT_WORD[$thinking] ?? $thinking}</span
+							>
+						</button>
+						{#if effort_open}
+							<div class="menu" role="menu">
+								{#each EFFORT_LEVELS as level, n}
+									<button
+										class="menu-item effort-pick"
+										role="menuitemradio"
+										aria-checked={$thinking === level}
+										on:click={() => pick_effort(level)}
+									>
+										<span class="effort-mark" aria-hidden="true">
+											<i class:on={effort_bars(level) > n}></i>
+										</span>
+										{EFFORT_WORD[level]}
+										{#if $thinking === level}<span class="tick" aria-hidden="true">✓</span>{/if}
+									</button>
+								{/each}
+							</div>
+						{/if}
+					</div>
+				{/if}
 				{#if exportable}
 					<!-- The transcript leaving the page: the file itself, and the
 					     same bytes on the clipboard. Quiet until the header is
@@ -712,7 +853,7 @@
 								<p>{mention_hint($assistant_name)}</p>
 							{/if}
 						{:else}
-							<h2>Ask {model} anything</h2>
+							<h2>Ask {called} anything</h2>
 							<!-- What the box can answer, drawn rather than listed: the
 							     threshold of a brand-new chat is a faint strip of the
 							     answer shapes themselves — a picture, a chart, a weather
@@ -750,12 +891,25 @@
 			<!-- Keyed by the box's node — pending carries the node its save will
 			     have, so the DOM survives the pending→saved swap. A ghost has no node
 			     yet, and there may be several owed at once (a room offline), so each
-			     stands under the id it will be retried by (`lib/sync.js`). -->
+			     stands under the id it will be retried by (`lib/sync.js`). A drop is
+			     the other edge of the same key: the box replays what followed onto
+			     fresh nodes (`conversation/tree.rs`), so that tail is rebuilt — which
+			     is why `.msg` wears no entry animation (index.scss). -->
 			{#each $messages as msg, i (msg.node ?? msg.client_id ?? "ghost")}
 				{#if msg.role === "user"}
-					<UserMessage {msg} />
+					<UserMessage
+						{msg}
+						run_head={is_run_head($messages, i)}
+						acts={acts_at === i}
+						on_acts={(open) => (acts_at = open ? i : null)}
+					/>
 				{:else}
-					<AssistantMessage {msg} last={i === last_assistant_idx} />
+					<AssistantMessage
+						{msg}
+						run_head={is_run_head($messages, i)}
+						acts={acts_at === i}
+						on_acts={(open) => (acts_at = open ? i : null)}
+					/>
 				{/if}
 			{/each}
 
@@ -771,6 +925,14 @@
 
 		<footer>
 			<FileChips files={$attachments} editable on_remove={unattach} />
+			{#if tray_note.length}
+				<!-- What the send left behind (`lib/attach.js`'s `left_behind`):
+				     the chip says *failed* in the tray; this says the message
+				     went without it. -->
+				<p class="tray-note">
+					Sent without {tray_note.join(", ")} — {tray_note.length > 1 ? "they didn't" : "it didn't"} upload.
+				</p>
+			{/if}
 			<div class="composer-row">
 				<button class="attach" title="Attach files" aria-label="Attach files" on:click={() => file_el?.click()}>📎</button>
 				<textarea
@@ -836,13 +998,24 @@
 	main.tavla .sidebar .sidebar-new {
 		display: flex;
 		align-items: center;
-		gap: 0.3rem;
+		gap: 0.35rem;
+		min-width: 0;
+	}
+
+	/* One line, its own width: the label never wraps, and the row is the
+	   sentence "+ New chat with people…" — the quiet half gives way first. */
+	main.tavla .sidebar .new-chat-btn {
+		flex: 0 0 auto;
+		white-space: nowrap;
 	}
 
 	/* The other path off the same row: quiet enough to read as a continuation
 	   of the sentence beside it, not as a second button. */
 	main.tavla .sidebar .new-people-btn {
-		flex: 0 0 auto;
+		flex: 0 1 auto;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
 		margin: 0;
 		padding: 0.3rem 0.2rem;
 		font: inherit;

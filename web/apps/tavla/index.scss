@@ -54,11 +54,15 @@ main.tavla {
 	}
 
 	.new-chat-btn {
-		flex: 1;
+		// Its own width, never squeezed: `flex: 1` on a zero basis wrapped the
+		// label onto two lines and made the box twice the row's height.
+		flex: 0 0 auto;
+		white-space: nowrap;
 		margin: 0;
-		padding: 0.45rem 0.8rem;
+		padding: 0.3rem 0.6rem;
 		border-radius: 0.4rem;
 		font-size: 0.85rem;
+		line-height: 1.25;
 		text-align: left;
 		cursor: pointer;
 		background: transparent;
@@ -148,18 +152,24 @@ main.tavla {
 		}
 
 		// Rename and delete: on hover, on focus, and on the open row for
-		// fingers that can't hover.
+		// fingers that can't hover. The row itself is the affordance and a big
+		// one; a message's own acts are the other model — drawn always, opened
+		// by its own stamp (`.msg .line`, `MsgLine.svelte`).
 		.conv-acts {
 			display: flex;
 			flex-shrink: 0;
 			gap: 0.1rem;
 			opacity: 0;
+			// Hidden is unreachable, the way it must be: a `✕` nobody can see
+			// must not be what a finger lands on when it reaches for the row.
+			pointer-events: none;
 			transition: opacity 0.1s ease;
 		}
 
 		&:hover .conv-acts,
 		&:focus-within .conv-acts {
 			opacity: 1;
+			pointer-events: auto;
 		}
 
 		.conv-rename {
@@ -220,6 +230,7 @@ main.tavla {
 	@media (hover: none) {
 		.conv-item.active .conv-acts {
 			opacity: 1;
+			pointer-events: auto;
 		}
 	}
 
@@ -325,22 +336,28 @@ header {
 		gap: 0.4rem;
 	}
 
-	// The effort meter: the rung as shape, its word said once
-	// (`docs/ui/plan.md` §The vocabulary). A radio group underneath, so
-	// the control is real — Tab, the arrows, and the level announced.
-	.thinking-meter {
+	// The effort control: one small mark, the ladder's words behind it
+	// (`docs/ui/plan.md` §The vocabulary — the level as shape). It used to
+	// stand open in the header as three boxes of rungs: the right picture at
+	// the size of something a person watches all day, which this is not. Now
+	// the header spends one icon-button on it — the rungs the level in force
+	// climbs — and the words live in the menu, one row per rung.
+	.effort-menu {
+		position: relative;
+		display: flex;
+	}
+
+	.effort-btn {
 		display: flex;
 		align-items: center;
-		gap: 0.35rem;
-		padding: 0.2rem 0.4rem;
-		border: 1px solid var(--border, #526980);
-		border-radius: 0.4rem;
-		opacity: 0.8;
+		gap: 0.4rem;
+		max-width: 100%;
+	}
 
-		&:hover {
-			opacity: 1;
-		}
-
+	// The trigger is the header's own icon button (`button.ghost.icon`, above)
+	// with the mark in it — so the rules that must beat the button's quiet
+	// border are spelled the same way, whatever order the stylesheets land in.
+	button.ghost.icon.effort-btn {
 		// Effort differs from what the last request used: the next turn pays a
 		// full prompt re-read upstream.
 		&.changed {
@@ -349,85 +366,82 @@ header {
 		}
 	}
 
-	.meter-name {
-		font-size: 0.8rem;
-		opacity: 0.85;
+	// The level as shape: three rungs, ascending, the ones this level climbs
+	// at full strength and the rest barely there. Small on purpose — the mark
+	// is a reminder, not a dashboard.
+	.effort-mark {
+		display: inline-flex;
+		align-items: flex-end;
+		gap: 0.1rem;
+		height: 0.8rem;
+
+		i {
+			width: 0.18rem;
+			background: currentColor;
+			border-radius: 1px;
+			opacity: 0.3;
+
+			&.on {
+				opacity: 1;
+			}
+		}
+
+		i:nth-child(1) {
+			height: 0.36rem;
+		}
+
+		i:nth-child(2) {
+			height: 0.58rem;
+		}
+
+		i:nth-child(3) {
+			height: 0.8rem;
+		}
 	}
 
-	// A rung is one segment of the meter: click it and the meter fills to the
-	// level it names. Every rung stands the same height, so the segments share
-	// one baseline and the ascending shape stays a staircase.
-	.rung {
-		position: relative;
+	// The rung in force, said in the button: lowercase because it is a state
+	// being read, not a title being set. Marked `aria-hidden`: the button's own
+	// name is the level said once (`aria-label`), not this word heard twice.
+	.effort-word {
+		font-size: 0.78rem;
+		line-height: 1;
+		text-transform: lowercase;
+		opacity: 0.75;
+	}
+
+	// At a phone's width the title is what a person actually reads, and the
+	// *word* is the level's third carrier — the mark draws it, the button's own
+	// name says it, the menu's rows spell it. It yields first (the chips are
+	// the only place that says who else is in the room, so they stay).
+	@media (max-width: 40rem) {
+		.effort-word {
+			display: none;
+		}
+	}
+
+	// A rung in the picker: its own mark, its word, and a tick when it is the
+	// one in force (`aria-checked` carries the same fact for whoever listens).
+	// Two classes deep so it beats the header's own `.menu-item` rule, whatever
+	// order the stylesheets land in.
+	.effort-menu .menu-item.effort-pick {
 		display: flex;
-		align-items: flex-end;
-		justify-content: center;
-		height: 1em;
-		padding: 0.2rem 1px;
-		border-radius: 0.25rem;
-		cursor: pointer;
+		align-items: center;
+		gap: 0.5rem;
 
-		// Pointing at a rung lightens the segment itself — the bar is the target.
-		&:hover i {
-			opacity: 0.75;
+		.tick {
+			margin-left: auto;
+		}
+	}
+
+	// A finger is not a mouse pointer: the same control with more metal to hit
+	// — the mark that opens it, and the rows it opens onto.
+	@media (pointer: coarse) {
+		button.ghost.icon.effort-btn {
+			padding: 0.5rem 0.6rem;
 		}
 
-		&:hover i.lit {
-			opacity: 1;
-		}
-
-		// The input is the control; the segment is its face. Invisible, but it
-		// keeps its focus, its radio group and its name.
-		input {
-			position: absolute;
-			width: 1px;
-			height: 1px;
-			opacity: 0;
-		}
-
-		// …and the name is read, not painted: whoever listens hears the rung.
-		.said {
-			position: absolute;
-			width: 1px;
-			height: 1px;
-			overflow: hidden;
-			clip-path: inset(50%);
-			white-space: nowrap;
-		}
-
-		// An empty segment stays drawn: off must still show the whole range the
-		// meter could fill.
-		i {
-			box-sizing: border-box;
-			width: 0.28rem;
-			border: 1px solid currentColor;
-			border-radius: 1px;
-			opacity: 0.45;
-		}
-
-		&.off i {
-			height: 0.4em;
-		}
-
-		&.high i {
-			height: 0.7em;
-		}
-
-		&.max i {
-			height: 1em;
-		}
-
-		// A lit segment is the setting's own shape: the level in force fills the
-		// meter to itself — none for off, two for high, all three for max.
-		i.lit {
-			background: currentColor;
-			opacity: 0.9;
-		}
-
-		input:focus-visible ~ i {
-			outline: 2px solid #d0a34c;
-			outline-offset: 2px;
-			border-radius: 2px;
+		.effort-menu .menu-item.effort-pick {
+			padding: 0.6rem;
 		}
 	}
 }
@@ -467,12 +481,12 @@ header {
 	min-height: 0;
 	display: flex;
 	flex-direction: column;
-	gap: 1.25rem;
-	padding: 1rem 1rem 2rem;
+	gap: 0.6rem;
+	padding: 0.6rem 1rem 1.5rem;
 
 	@media (max-width: 40rem) {
-		padding: 0.75rem 0.75rem 1.5rem;
-		gap: 1rem;
+		padding: 0.5rem 0.75rem 1.25rem;
+		gap: 0.5rem;
 	}
 	// No scroll-behavior:smooth here: smooth autoscroll is done by a rAF
 	// loop (lib/autoscroll.js) that tags its own writes, so user scrolls
@@ -522,14 +536,14 @@ header {
 		// listing what the box can do (`docs/ui/plan.md` §The vocabulary).
 		.answer-shapes {
 			display: flex;
-			align-items: flex-end;
-			gap: 0.55rem;
-			margin-top: 0.5rem;
-			opacity: 0.5;
+			align-items: center;
+			gap: 0.75rem;
+			margin-top: 0.6rem;
+			opacity: 0.55;
 
 			svg {
-				width: 1.6rem;
-				height: 1.6rem;
+				width: 1.75rem;
+				height: 1.75rem;
 				fill: none;
 				stroke: currentColor;
 				stroke-width: 1.5;
@@ -541,19 +555,34 @@ header {
 }
 
 .msg {
+	position: relative;
 	display: flex;
 	flex-direction: column;
-	gap: 0.5rem;
-	animation: msg-in 0.25s ease-out;
+	gap: 0.35rem;
+	// No entry animation: a drop has the box replay a room's tail onto fresh
+	// nodes, and a re-keyed message must not read as a newly arrived one.
 
-	// User: accent bubble, right-aligned, capped width
+	// User: accent bubble, capped width. Mine on the right; in a room somebody
+	// else's on the left, in a quieter bubble — the side is who said it.
 	&.user {
 		align-items: flex-end;
+
+		&.other {
+			align-items: flex-start;
+
+			.bubble {
+				background: var(--background-alt, #1a242f);
+			}
+		}
 
 		.bubble {
 			background: var(--button-base, #0c2d48);
 			white-space: pre-wrap;
 			max-width: 75%;
+			// Even air, top and bottom: the line of acts stands *below* the
+			// bubble, in the message's own band (`.msg .line`), not inside the
+			// bubble's padding — a short bubble no longer has to be widened to
+			// hold a strip wider than itself, and no glyph ever lands on a word.
 			padding: 0.65rem 1rem;
 			border-radius: 0.4rem;
 			overflow-wrap: break-word;
@@ -615,8 +644,14 @@ header {
 			}
 		}
 
+		// A refused turn's sentence (`$error`): dark red on a light page, so its
+		// text is a light tint of its own — the page's own `--text-main` is a
+		// dark ink and vanishes on this plate (`tavla-trouble`'s
+		// `offline-send`: the words read as a smudge). The plate is a fixed
+		// colour, so its ink is one too, in either theme.
 		&.error {
 			background: #5b1f1f;
+			color: #f6d7d5;
 			padding: 0.65rem 1rem;
 			border-radius: 0.4rem;
 		}
@@ -1063,6 +1098,15 @@ header {
 			animation: spin 0.7s linear infinite;
 		}
 
+		// A file that never landed, said in words (the chip's red border is a
+		// colour, and the reason is a tooltip): small, at the chip's end.
+		.failed {
+			flex-shrink: 0;
+			font-size: 0.72rem;
+			color: #e0605c;
+			opacity: 0.85;
+		}
+
 		button {
 			margin: 0;
 			padding: 0 0.15rem;
@@ -1082,53 +1126,184 @@ header {
 }
 
 // The composer's tray and a user's own message put their files on the right,
-// where the bubble is; an assistant's words are document text, so its chips
-// stay where the text starts.
+// where the bubble is; an assistant's words — and somebody else's, in a room —
+// are document text, so their chips stay where the text starts.
 footer .files,
-.msg.user .files {
+.msg.user.mine .files {
 	justify-content: flex-end;
 }
 
-// Hover action row (copy / retry / edit)
-.msg .actions {
+// ── **The message's own line** ─────────────────────────────────────────
+// One row at every message's foot, inside the message's own box: what the
+// message is (a ghost's state, when it was said) and the one stamp that opens
+// what can be done with it. `MsgLine.svelte` draws it; `lib/acts.js` is the
+// rule — whose side it stands on, what it says, which acts it opens.
+//
+// It replaced a strip *hung* on the message's bottom corner and drawn only
+// under a hand: over the box's last words on a desk (`hover-box`), out beside
+// a short bubble (`hover-short`), and — where nothing hovers — a row of three
+// tiny glyphs standing between two messages (`meta-static`). Three defects,
+// one cause: the strip was outside the message's own flow. This line is in
+// it, so no state of it can cover a word or stand between two messages; it is
+// drawn in every state, so a thumb reaches it without a hover and an eye
+// finds it without being told; and nothing about it is stored in the message,
+// so a pending answer settling into its saved node changes nothing a person
+// sees (`App.svelte`'s `acts_at`).
+.msg .line {
 	display: flex;
+	align-items: center;
+	align-self: flex-end;
 	gap: 0.15rem;
-	opacity: 0;
-	transition: opacity 0.15s ease;
+	min-height: 1.75rem;
 
-	button {
-		background: transparent;
-		border: none;
-		color: inherit;
-		opacity: 0.55;
-		font-size: 0.9rem;
-		padding: 0.15rem 0.4rem;
+	// Somebody else's line follows their bubble to the left, its stamp on the
+	// outside edge: `row-reverse`, so the words keep their reading order.
+	&.left {
+		align-self: flex-start;
+		flex-direction: row-reverse;
+	}
+
+	// The message's own facts: the state a ghost is in, the moment a saved
+	// message was said.
+	.state,
+	.said {
+		font-size: 0.72rem;
+		white-space: nowrap;
+		opacity: 0.8;
+	}
+
+	// A refusal is red — the only loud colour here, and the one thing on this
+	// line worth reading (`docs/ui/plan.md`).
+	.said.bad {
+		color: #e0605c;
+		opacity: 1;
+	}
+
+	// When it was said: a desk's convenience — a thumb always has it, a
+	// pointer gets it with the hand already on the message, and its *width*
+	// is kept whether it is shown or not, so nothing shifts when the hand
+	// arrives.
+	.at {
+		font-size: 0.72rem;
+		white-space: nowrap;
+		opacity: 0;
+	}
+
+	// The stamp: **drawn, not revealed** — quiet, but a control a person can
+	// see without being told (nobody knew the actions were there, which is
+	// what this model is for). It sits at the outer edge of every message, so
+	// it is the same reach every time.
+	.stamp {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		flex: 0 0 auto;
+		width: 1.75rem;
+		height: 1.75rem;
 		margin: 0;
-		border-radius: 0.3rem;
+		padding: 0;
+		border: none;
+		border-radius: 0.35rem;
+		background: none;
+		color: inherit;
+		font-size: 1rem;
 		line-height: 1;
+		opacity: 0.7;
 		cursor: pointer;
 
-		&:hover:not(:disabled) {
+		&:hover,
+		&[aria-expanded="true"] {
 			opacity: 1;
 			background: var(--background-alt, #1a242f);
 		}
+	}
 
+	// The acts, in words: a symbol nobody can read is noise in another costume
+	// (`docs/ui/plan.md` §Show, don't tell) — which is exactly what the three
+	// glyphs this replaced were.
+	.acts {
+		display: flex;
+		align-items: center;
+		justify-content: flex-end;
+		flex-wrap: wrap;
+		gap: 0.1rem;
+	}
+
+	.act {
+		margin: 0;
+		padding: 0 0.5rem;
+		min-height: 1.75rem;
+		border: none;
+		border-radius: 0.3rem;
+		background: none;
+		color: inherit;
+		font-size: 0.8rem;
+		line-height: 1;
+		white-space: nowrap;
+		cursor: pointer;
+
+		&:hover:not(:disabled) {
+			background: var(--background-alt, #1a242f);
+		}
+
+		// Drawn, not dropped: an act refused right now must not change the
+		// row's shape under the hand (`lib/acts.js`).
 		&:disabled {
-			opacity: 0.2;
+			opacity: 0.35;
 			cursor: default;
+		}
+	}
+
+	// A finger is not a mouse pointer: the same controls with metal to hit —
+	// the stamp, and every word behind it.
+	@media (pointer: coarse) {
+		min-height: 2.75rem;
+		// A refusal is a sentence: on a phone it takes its own row above the
+		// acts rather than wrapping them under it.
+		flex-wrap: wrap;
+
+		.stamp {
+			width: 2.75rem;
+			height: 2.75rem;
+			font-size: 1.15rem;
+			opacity: 0.9;
+		}
+
+		.act {
+			min-height: 2.75rem;
+			padding: 0 0.7rem;
+			font-size: 0.95rem;
+		}
+
+		.said {
+			flex-basis: 100%;
+			text-align: right;
+		}
+
+		&.left .said {
+			text-align: left;
 		}
 	}
 }
 
-.msg:hover .actions,
-.msg:focus-within .actions {
-	opacity: 1;
+// Under the hand the line comes to full strength — a quietening, never a
+// gate: the stamp is drawn, hittable and named without a hover.
+.msg:hover .line,
+.msg:focus-within .line {
+	.stamp {
+		opacity: 1;
+	}
+
+	.at {
+		opacity: 0.8;
+	}
 }
 
-// Touch screens have no hover — keep the action row visible
+// Touch screens have no hover to reveal the time with — it stands for the
+// thumb that is already there.
 @media (hover: none) {
-	.msg .actions {
-		opacity: 1;
+	.msg .line .at {
+		opacity: 0.8;
 	}
 }
 
@@ -1204,6 +1379,17 @@ footer {
 		padding: 0.4rem 0.6rem calc(0.6rem + env(safe-area-inset-bottom, 0px));
 	}
 
+	// What the send left behind (`lib/attach.js`'s `left_behind`): a chip that
+	// never landed is not sent, the message goes without it, and this says so —
+	// the one line that keeps the send honest without holding the words
+	// hostage to a file.
+	.tray-note {
+		margin: 0;
+		font-size: 0.72rem;
+		opacity: 0.8;
+		color: #e0605c;
+	}
+
 	.composer-row {
 		display: flex;
 		gap: 0.5rem;
@@ -1218,6 +1404,9 @@ footer {
 		box-sizing: border-box;
 		padding: 0.7rem 1rem;
 		border-radius: 0.5rem;
+		// A field, like the drawer's search: a fill carries the shape, and the
+		// border stays quiet until the cursor is in it (the house's focus amber).
+		background: var(--background-body, #202b38);
 		border: 1px solid var(--border, #526980);
 		max-height: 12rem;
 		font-size: 1rem;
@@ -1226,7 +1415,7 @@ footer {
 
 		&:focus {
 			outline: none;
-			border-color: var(--links, #41adff);
+			border-color: #d0a34c;
 		}
 	}
 
@@ -1245,6 +1434,26 @@ footer {
 
 			&:hover {
 				opacity: 1;
+			}
+		}
+
+		// The verbs beside the field wear the app's own clothes, not the
+		// browser's default slab, and a verb that cannot act yet is dim rather
+		// than a grey block that reads as broken.
+		&:not(.attach):not(.stop-btn) {
+			background: transparent;
+			border-color: var(--border, #526980);
+			color: inherit;
+			opacity: 0.9;
+			cursor: pointer;
+
+			&:hover:not(:disabled) {
+				background: var(--background-body, #202b38);
+			}
+
+			&:disabled {
+				opacity: 0.35;
+				cursor: default;
 			}
 		}
 
@@ -1277,17 +1486,6 @@ footer {
 	font-size: 1rem;
 	pointer-events: none;
 }
-}
-
-@keyframes msg-in {
-	from {
-		opacity: 0;
-		transform: translateY(0.4rem);
-	}
-	to {
-		opacity: 1;
-		transform: none;
-	}
 }
 
 @keyframes sending-pulse {

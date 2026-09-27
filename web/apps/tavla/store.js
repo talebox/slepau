@@ -31,6 +31,7 @@ import { app_base } from "@utils/base"
 import { fetchE, fetchJson, post_progress } from "@utils/network"
 import { user_promise } from "@stores/user"
 import { create_sync, as_message } from "./lib/sync.js"
+import { STILL, refusal_of, refusal_text } from "./lib/acts.js"
 import { create_tray } from "./lib/attach.js"
 import { load_cache, save_cache } from "./lib/storage.js"
 import { mint_id } from "./lib/ids.js"
@@ -433,8 +434,8 @@ export const error = derived([errors, current_id], ([$errors, $id]) => ($id ? $e
 function fail(id, e) {
 	// `fetchE` rejects with "<status> <body>": the table is the box's business,
 	// the sentence is the person's (docs/tavla.md §8 — no HTTP jargon on a
-	// screen). A body that is already a sentence is left exactly as it is.
-	const text = (e?.message || String(e)).replace(/^\d{3}\s+/, "")
+	// screen). One reading of that rule for the whole island (`lib/acts.js`).
+	const text = refusal_text(e)
 	if (id) set_in(errors, id, text)
 	else console.error(text)
 }
@@ -443,7 +444,7 @@ function fail(id, e) {
 const is_status = (e, code) => String(e).startsWith(`${code}`)
 
 function send_failed(id, e) {
-	if (is_status(e, 409)) fail(id, "Still answering — give it a beat.")
+	if (is_status(e, 409)) fail(id, STILL)
 	else fail(id, e)
 }
 
@@ -534,14 +535,36 @@ export async function set_thinking(value) {
 }
 
 // ── The picker's acts (`docs/tavla.md` §1/§9 step 4) ───────────────────
-/** You are in every room of yours (`docs/tavla.md` §1): the picker picks the
- *  others, and this is the list a door is handed. `null` when auth has not
- *  said who you are yet — the one case the picker cannot act in. */
-async function with_me(names) {
-	const me = get(me$) || (await user_promise.then((u) => u?.claims?.user ?? "").catch(() => ""))
-	if (!me) return null
-	return [me, ...new Set((names || []).filter(Boolean))]
+/**
+ * **The names a room list has to carry, and who we are.**
+ *
+ * The two doors want different things, and the difference is the box's own
+ * (`slepau/tavla/src/ends.rs`): `PATCH /conversations/{id}` **refuses** a list
+ * without its sender ("a room you are not in is one you cannot open"), while
+ * the door that *mints* a chat puts the owner in itself (`born_room` — the
+ * sender always in it). So an existing chat needs your name and a draft does
+ * not, and a page that never learned the name (a session that ended under it,
+ * a door that answered without one) can still put a room together for the
+ * send that will carry it.
+ *
+ * Your name is `me$`'s, with the one ask behind it as a fallback — and `""`
+ * when neither knows, which only `set_room` has to refuse.
+ */
+async function my_name() {
+	return (
+		get(me$) ||
+		(await user_promise
+			.then((u) => u?.claims?.user ?? "")
+			.catch(() => ""))
+	)
 }
+
+/** The people picked, canonical-ish: you first where we know you, no name
+ *  twice (a roster row that is your own name must not be counted twice). */
+const room_list = (me, names) => [
+	...(me ? [me] : []),
+	...new Set((names || []).filter((name) => name && name !== me)),
+]
 
 /**
  * Set a conversation's people, on the box, for everyone: the room's list is
@@ -555,8 +578,14 @@ async function with_me(names) {
  * born by the first send, which carries it.
  */
 export async function set_room(id, names, assistant = true) {
-	const members = await with_me(names)
-	if (!members) return null
+	const me = await my_name()
+	// This door signs the list as yours, and the box refuses one that does not
+	// name you. Better a sentence here than a panel button that does nothing.
+	if (!me) {
+		fail(id, "Couldn't tell who you are just now — reload and try again.")
+		return null
+	}
+	const members = room_list(me, names)
 	try {
 		const view = await fetchJson(`${API}/conversations/${id}`, {
 			method: "PATCH",
@@ -581,14 +610,16 @@ export async function set_room(id, names, assistant = true) {
  * creates a conversation). Nothing is saved before you say something, so an
  * abandoned pick leaves no empty room behind on every device.
  *
+ * A draft needs no name of our own: what the box is handed is the people
+ * picked, and it puts the sender in when it mints the chat.
+ *
  * Resolves the box's view (a transcript) or the held pickup — truthy either
  * way, so the caller closes its panel; null when it was refused.
  */
 export async function start_room(names, assistant = true) {
 	const id = get(current_id)
 	if (id && born(id)) return set_room(id, names, assistant)
-	const members = await with_me(names)
-	if (!members) return null
+	const members = room_list(await my_name(), names)
 	armed$.set({ id, members, assistant })
 	return { id, members, assistant }
 }
@@ -711,6 +742,12 @@ export function unattach(key) {
 	tray.remove(key)
 }
 
+/** Blank the tray — the composer leaving with the chat it was filled in (a
+ *  draft does not ride into the next chat). */
+export function clear_attachments() {
+	tray.clear()
+}
+
 /**
  * Send a message (rule 4). A new chat's id is minted here first, and
  * setting it subscribes — the box answers the empty transcript — before
@@ -813,9 +850,26 @@ export async function edit_user(msg, text) {
 /**
  * Remove a single message from the conversation, on the box. A question
  * takes its answer with it; what came after moves onto a new branch.
+ *
+ * Answers with the refusal's sentence where the box refused, and with null
+ * where the drop landed (or there was nothing to ask). **A drop mid-turn is
+ * a 409** — the running turn holds the tree (`ends.rs`) — and that refusal is
+ * the person's to see, in the message's own line (`MsgLine.svelte`), not the
+ * store's to swallow: so this does *not* go through `patch_conversation`'s
+ * `fail`, and busy is not a reason to refuse here. The box is the one that
+ * knows; ask it.
  */
-export function delete_message(msg) {
+export async function delete_message(msg) {
 	const id = get(current_id)
-	if (!id || !msg.node || get(busy)) return
-	return patch_conversation(id, { drop: msg.node })
+	if (!id || !msg.node || msg.ghost) return null
+	try {
+		const view = await fetchJson(`${API}/conversations/${id}`, {
+			method: "PATCH",
+			body: { drop: msg.node },
+		}).then((r) => r.json())
+		on_view(id, view)
+		return null
+	} catch (e) {
+		return refusal_of(e)
+	}
 }

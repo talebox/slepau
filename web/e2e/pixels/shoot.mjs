@@ -78,13 +78,52 @@
  *   view-refused   the same id with the door dead: it may still be there
  *   pull-refused   the library itself: the sentence and the retry
  *   shelf-refused  the shelf: the same, over dash counts instead of `…`
+ *
+ * ── The chat's own flows (`--flow tavla-…`) ─────────────────────────────
+ *
+ * The four tavla flows are this lane turned on the household chat
+ * (`web/apps/tavla`), and they bring their own box: `model.mjs` is a stub,
+ * OpenAI-shaped upstream (started here, no dependencies) whose answer is
+ * chosen by the last word of what was typed — `long` a long markdown answer,
+ * `slow` a turn that holds long enough for a camera to catch the pending
+ * states, `tool` a tool round, `boom` a refusal, `silent` an empty answer.
+ * The stack goes up `--one-binary` with `TAVLA_UPSTREAM_URL` pointed at it,
+ * which is the only way the island's door reaches it.
+ *
+ *   tavla-chat     the assistant's own chat: empty, typed, pending (and a
+ *                  drop refused under the running turn), reasoning, a long
+ *                  answer's two ends, a tool round, **a message's own line**
+ *                  (closed and open onto its words — the model that replaced
+ *                  the hover strip), a file, and the ⋯ / effort menus
+ *   tavla-room     a seeded room: the drawer's rows and their own controls,
+ *                  "with people…" and the picker (opened, closed, the box out
+ *                  and back in), a mention, somebody else's own line on the
+ *                  left opened under their bubble
+ *   tavla-narrow   390px: the ☰ drawer and its search, the composer's growth,
+ *                  Enter-as-newline on a touch screen, a file left in the tray
+ *   tavla-trouble  **it kills the stack's talebox mid-run** (`<stack>/logs/
+ *                  talebox.pid`), so the last checkpoints are the island with
+ *                  no box behind it — the same one-way move as kurji-refused,
+ *                  and why it runs last: on a one-binary stack the same
+ *                  process serves `web/dist`, so the *second* size continues
+ *                  on the page already loaded instead of navigating into
+ *                  nginx's own 502 page.
+ *
+ * The corpus is `tavla_seed` (bob joins by invitation, the room's first lines
+ * go through the plain message door, fresh proquint ids every run), and the
+ * browser is launched `hover: true`: headless chromium with no pointer reports
+ * `hover: none` and would draw the chat's touch branch in a 1600px window.
+ * A `size.touch` size turns touch emulation on, which is what the phone
+ * pictures are about (`cdp.mjs`'s `set_viewport`).
  */
 import { spawnSync } from "node:child_process"
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { launch, open_page, png_size } from "./cdp.mjs"
 import { WORD, login, seed } from "./seed.mjs"
+import { start_model } from "./model.mjs"
+import { TAVLA_FLOWS, TAVLA_NAMED, drive_tavla, tavla_seed, write_uploads } from "./tavla.mjs"
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -188,6 +227,9 @@ const NAMED = [
 	".field .head .note",
 	".corner",
 	".toolbar",
+	// …and the chat island's own (`tavla.mjs`). The kurji selectors are
+	// skipped where they are not on the page and vice versa: one list.
+	...TAVLA_NAMED,
 ]
 
 const measure_js = `(() => {
@@ -295,6 +337,63 @@ const measure_js = `(() => {
 				cut: corr.querySelector(".cut")?.style.left ?? null,
 			}
 		: null
+	// The chat's own facts (tavla.mjs): one row per message, with where its
+	// bubble stands and what its own line carries — the line is inside the
+	// message, so the number that matters is its overhang past the message
+	// (never positive), the stamp's hit box, and whether the acts are open.
+	const msg_row = (m) => {
+		const bubble = m.querySelector(".bubble")
+		const line = m.querySelector(".line")
+		const stamp = m.querySelector(".line .stamp")
+		const b = bubble ? box(bubble) : null
+		const l = line ? box(line) : null
+		const s = stamp ? box(stamp) : null
+		return {
+			role: [...m.classList].filter((c) => c !== "msg").join("."),
+			speaker: th(m.querySelector(".who") ?? { textContent: "" }).trim() || null,
+			text: th(m),
+			bubble: b && { ...b, w: Math.round(b.w) },
+			line: l && { ...l, w: Math.round(l.w), h: Math.round(l.h) },
+			// How far the line reaches past the message's own box: the model says
+			// never — it is the message's last child, not a thing hung on it.
+			line_past_msg: l ? px(l.right - box(m).right) : null,
+			line_open: m.querySelector(".line")?.classList.contains("open") ?? null,
+			line_opacity: line ? getComputedStyle(line).opacity : null,
+			stamp: s && { w: Math.round(s.w), h: Math.round(s.h) },
+			acts: [...m.querySelectorAll(".line .act")].map(th),
+			said: th(m.querySelector(".line .said") ?? { textContent: "" }).trim() || null,
+			reasoning_open: m.querySelector(".reasoning")?.open ?? null,
+			reasoning_chars: (m.querySelector(".reasoning pre")?.textContent ?? "").length,
+			tools: [...m.querySelectorAll(".tool")].map((t) => th(t).slice(0, 60)),
+			pending: !!m.querySelector(".bubble.pending"),
+			state: th(m.querySelector(".state") ?? { textContent: "" }).trim() || null,
+		}
+	}
+	const chat = document.querySelector("footer textarea")
+	const tavla = {
+		// media (hover: none) and pointer: coarse are what the touch branches
+		// read; a 390px window with a desk mouse is another screen.
+		hover_none: matchMedia("(hover: none)").matches,
+		pointer_coarse: matchMedia("(pointer: coarse)").matches,
+		sidebar: !!document.querySelector(".sidebar"),
+		drawer: !!document.querySelector(".sidebar-backdrop"),
+		chips: [...document.querySelectorAll(".chips .face, .chips .photo, .chips .rest")].map((el) =>
+			th(el).slice(0, 24)
+		),
+		menu: [...document.querySelectorAll(".menu .menu-item, .menu .menu-note")].map(th),
+		composer: chat
+			? {
+					...box(chat),
+					value: chat.value.slice(0, 80),
+					scrollH: chat.scrollHeight,
+					clientH: chat.clientHeight,
+				}
+			: null,
+		send_disabled:
+			document.querySelector("footer .composer-row button:not(.attach):not(.stop-btn)")?.disabled ??
+			null,
+		msgs: [...document.querySelectorAll(".msg")].map(msg_row),
+	}
 	return {
 		viewport: { innerW: innerWidth, innerH: innerHeight, dpr: devicePixelRatio },
 		doc: {
@@ -311,6 +410,7 @@ const measure_js = `(() => {
 		tabs: tab_row,
 		cards,
 		clips,
+		tavla,
 	}
 })()`
 
@@ -462,11 +562,33 @@ let door_dead = false
 
 /** Take one service of a raised stack out from under the app: its pid file
  * is `<stack dir>/logs/<name>.pid` (`scripts/stack.nu`'s `spawn_service`).
+ * A *leased* stack puts its home one level deeper (`<dir>/<shift>`, what
+ * `lane_lease` hands back when another lane already holds the number), and
+ * an earlier stack's pid file can still sit at the old path — so every
+ * candidate is read and the **newest whose process is alive** is the one:
+ * a `--base` run against a shifted lane is the ordinary case here.
  * SIGKILL on purpose — this is a throwaway lane, and the point is a door
  * that is *gone*, not one shutting down politely. */
 function kill_service(dir, name) {
-	const pid = Number(readFileSync(join(dir, "logs", `${name}.pid`), "utf8").trim())
-	process.kill(pid, "SIGKILL")
+	const candidates = [join(dir, "logs", `${name}.pid`)]
+	for (const entry of readdirSync(dir, { withFileTypes: true })) {
+		if (entry.isDirectory()) candidates.push(join(dir, entry.name, "logs", `${name}.pid`))
+	}
+	const alive = (pid) => {
+		try {
+			process.kill(pid, 0)
+			return true
+		} catch {
+			return false
+		}
+	}
+	const live = candidates
+		.filter((f) => existsSync(f))
+		.map((f) => ({ f, pid: Number(readFileSync(f, "utf8").trim()), at: statSync(f).mtimeMs }))
+		.filter((c) => Number.isFinite(c.pid) && alive(c.pid))
+		.sort((a, b) => b.at - a.at)
+	if (!live.length) throw new Error(`no live ${name} pid under ${dir}`)
+	process.kill(live[0].pid, "SIGKILL")
 }
 
 /**
@@ -561,16 +683,19 @@ function build_web() {
 	console.log(`[pixels] ${tail}`)
 }
 
-function stack_up(dir, label, seed_user) {
-	const out = nu(
-		[
-			"source scripts/source.nu",
-			`stack up --dir ${nu_str(dir)} --label ${nu_str(label)} --seed ${nu_str(seed_user)}` +
-				` --services ${nu_str(SERVICES.join(","))}`,
-			"| to json -r",
-		].join("\n"),
-		"stack up"
-	)
+function stack_up(dir, label, seed_user, { one_binary = false, upstream = null } = {}) {
+	const script = [
+		"source scripts/source.nu",
+		// The one binary reads `TAVLA_UPSTREAM_URL` off its own process env
+		// (`config/tavla/dev.toml` is not loaded by this lane), so the stub
+		// model the tavla walks talk to is set here, before `stack up` spawns
+		// the service with the ambient env (`spawn_service`'s `with-env`).
+		...(upstream ? [`$env.TAVLA_UPSTREAM_URL = ${nu_str(upstream)}`] : []),
+		`stack up --dir ${nu_str(dir)} --label ${nu_str(label)} --seed ${nu_str(seed_user)}` +
+			(one_binary ? " --one-binary" : ` --services ${nu_str(SERVICES.join(","))}`),
+		"| to json -r",
+	].join("\n")
+	const out = nu(script, "stack up")
 	const last = out.trim().split("\n").filter((l) => l.trim()).pop()
 	return JSON.parse(last)
 }
@@ -593,20 +718,25 @@ function args(argv) {
 		else if (a === "--user") out.user = take()
 		else if (a === "--pass") out.pass = take()
 		else if (a === "--keep-stack") out.keep = true
+		else if (a === "--no-touch") out.touch = false
 		else if (a === "--help") {
 			console.log(
-				"usage: node web/e2e/pixels/shoot.mjs [--flow kurji-room|kurji-refused] [--sizes 1600x1000,390x844]\n" +
-					"       [--out <dir>] [--base <url>] [--user alice] [--pass …] [--keep-stack]"
+				"usage: node web/e2e/pixels/shoot.mjs [--flow kurji-room|kurji-refused|tavla-chat|tavla-room|tavla-narrow|tavla-trouble]\n" +
+					"       [--sizes 1600x1000,390x844] [--out <dir>] [--base <url>] [--user alice] [--pass …]\n" +
+					"       [--keep-stack] [--no-touch]"
 			)
 			process.exit(0)
 		} else throw new Error(`unknown argument: ${a}`)
 	}
 	if (!out.out) out.out = join(MAIN, ".tmp/pixels")
+	if (out.touch === undefined) out.touch = true
+	out.tavla = TAVLA_FLOWS.includes(out.flow)
 	out.sizes_parsed = out.sizes.split(",").map((s) => {
 		const m = /^(\d+)x(\d+)$/.exec(s.trim())
 		if (!m) throw new Error(`--sizes wants WxH pairs, got '${s}'`)
 		const width = +m[1]
-		return { name: `${m[1]}x${m[2]}`, width, height: +m[2], phone: width <= 56 * 16 }
+		const phone = width <= 56 * 16
+		return { name: `${m[1]}x${m[2]}`, width, height: +m[2], phone, touch: phone && out.touch }
 	})
 	return out
 }
@@ -620,14 +750,25 @@ const LOGIN_PASS = opts.pass
 let BASE = opts.base
 let stack = null
 let browser = null
+let model = null
 const measurements = { flow: opts.flow, base: null, started: new Date().toISOString(), shots: {} }
 
 try {
 	if (!BASE) {
+		// The chat needs a box to talk to: the stub upstream (`model.mjs`)
+		// answers in scripted sentences, so every run's pictures are
+		// comparable and every checkpoint is reachable by typing its word.
+		if (opts.tavla) {
+			model = await start_model({ log: (m) => console.log(`[pixels] ${m}`) })
+			console.log(`[pixels] stub model at ${model.url}`)
+		}
 		build_web()
 		const dir = join(MAIN, ".tmp/pixels/stack")
 		console.log(`[pixels] stack up (${dir})…`)
-		stack = stack_up(dir, "pixels", `${opts.user}:${opts.pass}`)
+		stack = stack_up(dir, "pixels", `${opts.user}:${opts.pass}`, {
+			one_binary: opts.tavla,
+			upstream: model?.url,
+		})
 		BASE = stack.node
 		console.log(`[pixels] stack up at ${BASE} (shift dir ${stack.dir})`)
 	}
@@ -636,12 +777,25 @@ try {
 	const token = await login(BASE, LOGIN_USER, LOGIN_PASS)
 	console.log(`[pixels] logged in as ${LOGIN_USER} (the lane's own user)`)
 
-	// The room's records, before the browser opens: the words strip and the
-	// bar are about the corpus, and an empty box draws both as an honest zero.
-	measurements.corpus = await seed({ base: BASE, token })
+	if (opts.tavla) {
+		// The chat's ground is people and history, landed through the real
+		// doors (`tavla.mjs`): bob joins by invitation, the room's first lines
+		// go through the plain message door, and alice's dot is the box's own
+		// derivation rather than a flag.
+		measurements.corpus = await tavla_seed({ base: BASE, token })
+	} else {
+		// The room's records, before the browser opens: the words strip and the
+		// bar are about the corpus, and an empty box draws both as an honest zero.
+		measurements.corpus = await seed({ base: BASE, token })
+	}
 
 	const profile = join(ROOT, ".tmp/pixels/.chrome-profile")
-	browser = await launch({ profile })
+	// The chat's own pictures are asked to judge a *hover-revealed* meta line:
+	// headless chromium with no pointer reports `hover: none` and draws the
+	// touch branch in a 1600px window, so the tavla flows ask for a desk
+	// browser (`cdp.mjs`'s `launch`, the blink settings). Kurji's walks keep
+	// the lane's old default.
+	browser = await launch({ profile, hover: opts.tavla })
 	const page = await open_page(browser)
 	await page.cmd("Network.setCookie", {
 		name: "auth",
@@ -653,6 +807,7 @@ try {
 
 	const shot_dir = join(opts.out, opts.flow)
 	mkdirSync(shot_dir, { recursive: true })
+	const files = opts.tavla ? write_uploads(join(opts.out, ".uploads")) : null
 	console.log(`[pixels] flow ${opts.flow}: ${opts.sizes_parsed.map((s) => s.name).join(", ")}`)
 	console.log(
 		`[pixels] evidence: ${shot_dir}/<checkpoint>-<w>x<h>.png` +
@@ -673,6 +828,7 @@ try {
 		const clips = m.clips.filter(
 			(c) => c.textOverflow !== "ellipsis" && !["auto", "scroll"].includes(c.overflowX)
 		)
+		const t = m.tavla
 		console.log(
 			`[pixels]   ${checkpoint}-${size.name}: ` +
 				`doc ${m.doc.scrollW}/${m.doc.clientW} (overflow ${m.doc.overflowX}); ` +
@@ -684,15 +840,53 @@ try {
 				(m.cards.length
 					? `; cards [${m.cards.map((c) => `${c.title}: ${c.controls.join("/")}`).join(" | ")}]`
 					: "") +
-				`; unexpected clips ${clips.length}`
+				`; unexpected clips ${clips.length}` +
+				// The chat's own line: who spoke, where the bubbles stand, and the
+				// hover strip's own overhang — the numbers this lane exists for.
+				(m.named[".log"]
+					? `\n[pixels]     chat: sidebar ${t.sidebar} drawer ${t.drawer} hover-none ${t.hover_none} ` +
+						`msgs ${t.msgs.length} ` +
+						`[${t.msgs
+							.map(
+								(x) =>
+									`${x.role}${x.pending ? "*pending" : ""}${x.speaker ? `<${x.speaker}>` : ""} ` +
+									`w${x.bubble?.w ?? "–"}` +
+									(x.line
+										? ` line ${x.line.w}x${x.line.h} in+${x.line_past_msg}` +
+											` stamp ${x.stamp?.w}x${x.stamp?.h}` +
+											(x.line_open ? ` open[${x.acts.join("/")}]` : "") +
+											(x.said ? ` said “${x.said}”` : "")
+										: " no line")
+							)
+							.join(" | ")}] ` +
+						`composer ${t.composer ? `${Math.round(t.composer.w)}x${Math.round(t.composer.h)}` : "–"} ` +
+						`send-disabled ${t.send_disabled} ` +
+						// A row you are not in: its ✎/✕ are hidden, and hidden has to be
+						// unhittable (`none`) or a finger reaching for the row finds a
+						// delete it never saw.
+						`hidden-acts ${at(".sidebar .conv-item:not(.active) .conv-acts")?.pointerEvents ?? "–"} ` +
+						`menu [${t.menu.join(" | ")}]`
+					: "")
 		)
 	}
 
 	for (const size of opts.sizes_parsed) {
-		if (opts.flow === "kurji-refused") await drive_refused(page, size, shoot)
+		if (opts.tavla)
+			await drive_tavla(opts.flow, page, size, shoot, {
+				base: BASE,
+				files,
+				kill: (name) => kill_service(stack?.dir ?? join(MAIN, ".tmp/pixels/stack"), name),
+			})
+		else if (opts.flow === "kurji-refused") await drive_refused(page, size, shoot)
 		else await drive(page, size, shoot)
 	}
 
+	if (model) {
+		measurements.model = {
+			url: model.url,
+			requests: model.requests.map((r) => r.script),
+		}
+	}
 	measurements.finished = new Date().toISOString()
 	writeFileSync(join(shot_dir, "measurements.json"), JSON.stringify(measurements, null, "\t") + "\n")
 	console.log(`[pixels] numbers: ${join(shot_dir, "measurements.json")}`)
@@ -701,6 +895,7 @@ try {
 			"the pictures and the numbers are the deliverable."
 	)
 } finally {
+	if (model) await model.close()
 	if (browser) await browser.close()
 	if (stack && !opts.keep) {
 		console.log("[pixels] stack down")

@@ -1,13 +1,17 @@
 /**
  * A brand-new chat's threshold (`docs/ui/plan.md` §The vocabulary row 4).
  *
- * Under `<h2>Ask {model} anything</h2>` there used to stand a capability list
- * — "search the web, run commands, generate images & charts, check the
- * weather…" — a sentence naming what the screen could have drawn. The h2
- * already extends the invitation, so the list is gone; what stands in its
- * place is a faint strip of the answer shapes themselves: a picture, a chart,
- * a weather tile. The strip is a threshold, not a control — `aria-hidden`,
- * no words, nothing invented that cannot exist.
+ * Under the h2 there used to stand a capability list — "search the web, run
+ * commands, generate images & charts, check the weather…" — a sentence naming
+ * what the screen could have drawn. The h2 already extends the invitation, so
+ * the list is gone; what stands in its place is a faint strip of the answer
+ * shapes themselves: a picture, a chart, a weather tile. The strip is a
+ * threshold, not a control — `aria-hidden`, no words, nothing invented that
+ * cannot exist.
+ *
+ * The h2 itself is `Ask {called} anything`: **one box, one name on a screen**
+ * (`acts.test.js` holds the rule) — the name the household gave it, never the
+ * model's own name beside it.
  */
 
 import { test } from "node:test"
@@ -33,7 +37,7 @@ test("a new chat's invitation is the h2, not a list of capabilities", () => {
 	assert.ok(!/run commands/.test(markup), "…and nothing of it was relocated")
 	assert.match(
 		markup,
-		/<h2>Ask \{model\} anything<\/h2>/,
+		/<h2>Ask \{called\} anything<\/h2>/,
 		"the invitation the h2 already extends stays"
 	)
 })

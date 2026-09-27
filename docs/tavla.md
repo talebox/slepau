@@ -157,7 +157,11 @@ before the turn (`docs/tavla_sync.md`, Views;
 `sync_contract::a_drop_under_a_finishing_turn_is_refused_until_the_save_lands`).
 
 **The plain message door is free.** A person's message is appended to the head
-and saved at once, even mid-turn. The turn's own writes must never move the head
+and saved at once, even mid-turn — and it shows at once: the view cuts at the
+running turn's anchor only for the turn's own words, so the message the box
+accepted is on every member's screen while the answer is still `pending`
+(`sync_contract::a_rooms_message_lands_while_the_box_answers_and_is_never_hidden`).
+The turn's own writes must never move the head
 off a newer message: at `finish` (and at each tool-batch save) the box attaches
 its answer to the **newest node the log holds**, not to its own anchor. The
 anchor keeps its two jobs — what the prompt saw, and where watchers cut the view

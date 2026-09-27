@@ -30,9 +30,13 @@ never the message. No device is special: asking and watching run the same path.*
   `slepau/tavla/src/attachments.rs`). The bytes never ride a view, a save or a
   fact.
 - The box never shows the same node twice: while a turn is on the record,
-  `messages` cut at its anchor and the answer rides `pending`; the fetch
-  that follows the finishing save finds the answer in `messages` and
-  answers `pending: null`. That dedup is the box's job, never a device's.
+  `messages` cut at its anchor and the turn's own answer rides `pending`;
+  the fetch that follows the finishing save finds the answer in `messages`
+  and answers `pending: null`. **A person's message that landed above the
+  anchor does not ride anything**: it is shown where it landed, while the
+  turn is still streaming — a 202 is never a message that waits for
+  somebody else's turn (`docs/tavla.md` §4). That dedup is the box's job,
+  never a device's.
 - **The turn rides `pending` to its last write** (`TurnState::finish`): it
   keeps its place on the record until its finishing save is durable, so no
   fetch is answered the state *before* the turn — the ask in `messages`,
@@ -171,6 +175,9 @@ the gate. Two browser tabs, a phone if handy:
 
 - [ ] send from A; tokens land on A and B; both settle identical
 - [ ] send from A; reload B mid-turn; B shows the partial, then settles
+- [ ] **in a room, B sends while A's turn is still streaming: B's message is
+      on A's screen at once, under the pending answer** (never a 202 that
+      waits for the turn)
 - [ ] stop from B; both keep the partial
 - [ ] kill tavla mid-turn; restart; both recover the saved state
 - [ ] airplane-mode B mid-turn; restore; B catches up whole

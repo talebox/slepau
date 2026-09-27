@@ -9,10 +9,12 @@
 //! shape (docs/tavla_sync.md).
 //!
 //! While a turn runs, the view is still complete: `messages` stop at the
-//! node the turn continues from, and `pending` — the same message shape,
-//! partial — carries everything said since. Thinking is a part like any
-//! other: it lives in the tree, so it is in `messages` once a turn settles,
-//! and no device has to keep a copy of what it watched.
+//! node the turn continues from — the turn's own words above it ride
+//! `pending` — and a **person's** message that landed above the cut stays
+//! where it landed, because a message the box accepted is never made to
+//! wait on somebody else's turn (`docs/tavla.md` §4). Thinking is a part
+//! like any other: it lives in the tree, so it is in `messages` once a turn
+//! settles, and no device has to keep a copy of what it watched.
 
 use common::knobs;
 use serde::Serialize;
@@ -165,6 +167,10 @@ pub type Pending = ViewMessage;
 /// is durable, so `pending: null` with the answer in `messages` is the
 /// settled state — the answer and the turn's end arrive together — and a
 /// fetch can still be behind a save it has not heard about.
+///
+/// While the turn runs, `messages` stop at the node it continues from,
+/// except that a person's message above the cut is shown where it landed
+/// ([`path_under_turn`]) — only the turn's own words ride `pending`.
 #[derive(Debug, Serialize, Clone)]
 pub struct Transcript {
 	pub id: String,
@@ -178,7 +184,8 @@ pub struct Transcript {
 	pub messages: Vec<ViewMessage>,
 	/// The turn answering right now, or null. While it runs, `messages`
 	/// stop at the node it continues from — the same node is never shown
-	/// twice, here and there.
+	/// twice, here and there — and a person's message above that cut is
+	/// still shown.
 	pub pending: Option<Pending>,
 }
 
@@ -235,6 +242,33 @@ fn visible_path(tree: &ConversationTree, upto: Option<&str>) -> Vec<usize> {
 	path
 }
 
+/// The path the transcript reads while a turn runs: [`visible_path`]'s cut at
+/// the turn's anchor, **except that a person's message above the cut stays**.
+///
+/// The turn's own nodes above the anchor — its answer, its tool traffic —
+/// ride `pending` and are never shown twice. A message somebody typed while
+/// the box was answering is nobody's turn: the box accepted it, saved it and
+/// pinged the room, so a view that cut it away would deliver a 202 for a
+/// message that never appears until the turn ends — minutes later on a slow
+/// model, and never on a stuck one (`docs/tavla.md` §4, "a mention is never
+/// dropped"; `docs/tavla_sync.md`, Send).
+fn path_under_turn(tree: &ConversationTree, upto: Option<&str>) -> Vec<usize> {
+	let path = visible_path(tree, None);
+	let Some(anchor) = upto else {
+		return path;
+	};
+	let Some(pos) = path.iter().position(|&i| tree.nodes[i].key == anchor) else {
+		// The anchor is off the path (a drop, a fork): the whole path reads.
+		return path;
+	};
+	path
+		.into_iter()
+		.enumerate()
+		.filter(|&(at, idx)| at <= pos || tree.nodes[idx].message.role == Role::User)
+		.map(|(_, idx)| idx)
+		.collect()
+}
+
 /// How long a name the user gives a conversation may be.
 pub const TITLE_MAX: usize = 80;
 
@@ -284,8 +318,8 @@ pub fn title(tree: &ConversationTree) -> String {
 }
 
 /// Fold the visible path into displayed messages. `upto` is the node a
-/// running turn continues from — the view stops there, the stream has the
-/// rest.
+/// running turn continues from — the turn's own words past it ride `pending`,
+/// while a person's message that landed there is shown ([`path_under_turn`]).
 pub fn project(tree: &ConversationTree, upto: Option<&str>) -> Vec<ViewMessage> {
 	let mut out: Vec<ViewMessage> = Vec::new();
 	let mut current: Option<ViewMessage> = None;
@@ -300,7 +334,7 @@ pub fn project(tree: &ConversationTree, upto: Option<&str>) -> Vec<ViewMessage> 
 		}
 	};
 
-	for idx in visible_path(tree, upto) {
+	for idx in path_under_turn(tree, upto) {
 		let node = &tree.nodes[idx];
 		let msg = &node.message;
 		match msg.role {

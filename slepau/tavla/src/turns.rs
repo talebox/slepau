@@ -186,10 +186,14 @@ impl Turn {
 	/// the save rekeys".
 	pub fn set_anchor(&self, key: Option<String>) { *self.anchor.mlock() = key; }
 
-	/// `node` is the key `pending` carries — minted free in the tree, so it
-	/// never collides with a saved message's node. It is a placeholder, not a
-	/// promise: through a writer the finishing save rekeys the answer to its
-	/// content-derived spelling ([`spine::commit`]) and the two keys differ
+	/// `node` is the key `pending` carries — minted outside every spelling a
+	/// saved node can have (`proxy::pending_node`), so it never collides with
+	/// one: the view shows a person's message that landed under this turn
+	/// beside `pending` (`conversation::view::path_under_turn`), and two nodes
+	/// a client cannot tell apart would be one node shown twice. It is a
+	/// placeholder, not a promise: through a writer the finishing save rekeys
+	/// the answer to its content-derived spelling ([`spine::commit`]) and the
+	/// two keys differ
 	/// (`conversation::tests::a_writer_rekeys_the_node_a_pending_key_only_guessed`).
 	/// Nothing depends on them matching — the ghost dies by `seq`, and the
 	/// view answers `pending: null` the moment the save lands

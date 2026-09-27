@@ -182,17 +182,22 @@ and it is one app's rule, not the machine's.
 Data stays: people's names, a chat's title, the last line, numbers. A row's
 time is a **date**, never a relative phrase — `09:59` today, `Yesterday`,
 `Mon`, `12/08` — with the absolute instant in the `<time>`'s `title`
-(`web/apps/tavla/lib/time.js::stamp`, `time.test.js`). State, feedback and
-acts are mark, shape, colour and motion: a pulsing placeholder while the
-box's list is still coming, the same pulse stopped and amber when it cannot
-be reached, a struck magnifier for "nothing matches", a paper plane for Send,
-a square for Stop, a pencil for compose — the words live in the `title` and
-the `aria-label`, one hover or one tap away. A chat list carries no day
-headings; the dates do that work.
+(`web/apps/tavla/lib/time.js::stamp`, `time.test.js`). **The drawer is
+names**: every row is the people the chat is with (`lib/rooms.js::row_title`
+— a one-to-one the person, the box's thread the box, a room its people), a
+person you have no thread with yet is a dim door, the box's own door (a new
+thread with her, always standing) is one too, and the one row that is not
+a chat — `New group`, at the list's foot — says what it makes. State,
+feedback and acts are mark, shape, colour and motion: a pulsing placeholder
+while the box's list is still coming, the same pulse stopped and amber when
+it cannot be reached, a struck magnifier for "nothing matches", a paper
+plane for Send, a square for Stop — the words live in the `title` and the
+`aria-label`, one hover or one tap away. A chat list carries no day headings;
+the dates do that work.
 
 **The boundary, so it is not over-applied.** A surface a person *deliberately
-opened* may name its items — a panel's head (`Chat with…`, `Who's in this
-chat?`), a field's placeholder (`Search chats`, `Message…`), any menu. Words
+opened* may name its items — a panel's head (`Who's in this chat?`), a field's
+placeholder (`Search chats`, `Message…`), any menu. Words
 read at the moment of use are fine; words standing in the flow are not.
 **A failure is never silent**: its mark must be one you cannot miss, with the
 words a `title` away — a refused search or roster keeps its sentence.

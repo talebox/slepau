@@ -11,6 +11,7 @@ import { readFileSync } from "node:fs"
 import {
 	and_names,
 	assistant_in,
+	box_door,
 	box_thread,
 	door,
 	DOOR_PLAIN,
@@ -25,8 +26,10 @@ import {
 	others,
 	picker_head,
 	room_title,
+	row_title,
 	row_unread,
 	same_names,
+	threadless,
 } from "./lib/rooms.js"
 
 // ── The mention parse: the box's rule, mirrored ────────────────────────
@@ -245,15 +248,91 @@ test("only the box's own thread wears the box's mark", () => {
 	assert.ok(box_thread(["me"], undefined, "me"))
 })
 
-// ── The panel's two modes ──────────────────────────────────────────────
+// ── The panel's one head ─────────────────────────────────────────────
 test("the panel's head says which list this is", () => {
-	// Doors: every row is a conversation to open — the box's first.
-	assert.equal(picker_head("doors", false), "Chat with…")
-	assert.equal(picker_head("doors", true), "Chat with…")
 	// Ticks: a fresh room is started, the room on screen is edited — the head
-	// a person already knows from the room's own picker.
-	assert.equal(picker_head("ticks", true), "Start a chat with…")
-	assert.equal(picker_head("ticks", false), "Who's in this chat?")
+	// a person already knows from the room's own picker. (The drawer's list is
+	// where a tap opens a chat now, so there is no doors mode to tell apart.)
+	assert.equal(picker_head(true), "Start a chat with…")
+	assert.equal(picker_head(false), "Who's in this chat?")
+})
+
+// ── What the drawer calls a chat ───────────────────────────────────────
+test("the drawer names a chat by who it is with, never by its topic", () => {
+	const me = "alice"
+	const topic = "what's the weather doing for the ride home?"
+	// A one-to-one is the person, whatever the box titled the thread — the
+	// topic title belongs to the header and the export.
+	assert.equal(row_title({ members: ["alice", "bob"], title: topic }, me, "Lyra"), "bob")
+	// …and it stays the person's with the box in it: the box answers in every
+	// one-to-one, and the chat is still bob's.
+	assert.equal(row_title({ members: ["bob", "alice"], assistant: true }, me, "Lyra"), "bob")
+	// A room is its people, said out loud (`and_names`).
+	assert.equal(
+		row_title({ members: ["alice", "bob", "milo"], assistant: false }, me, "Lyra"),
+		"bob and milo"
+	)
+	// …and the box is one of them only when she is in the room.
+	assert.equal(
+		row_title({ members: ["alice", "bob", "milo"], assistant: true }, me, "Lyra"),
+		"bob, milo and Lyra"
+	)
+	assert.equal(row_title({ members: ["alice", "bob", "milo"] }, me, "Lyra"), "bob, milo and Lyra")
+	// The box's own thread is the box — her mark rides the row with the name.
+	assert.equal(row_title({ members: ["alice"], assistant: true }, me, "Lyra"), "Lyra")
+	assert.equal(row_title({ members: ["alice"], title: topic }, me, "Lyra"), "Lyra")
+	// A box with no name, or a row with nobody in it: no name to give — the
+	// caller's fallback, and never this function's topic title.
+	assert.equal(row_title({ members: ["alice", "bob", "milo"], title: topic }, me, ""), "bob and milo")
+	assert.equal(row_title({ members: [] }, me, "Lyra"), "")
+	assert.equal(row_title(undefined, me, "Lyra"), "")
+})
+
+test("the box's own door stands whether or not she has threads", () => {
+	// The rule takes **no rows**, and that is the claim: a person's door waits
+	// for a thread they have none of (`threadless`), but the box is a place to
+	// work, many threads — each thread of hers is a row to continue, and this
+	// dim door is where another begins.
+	assert.ok(box_door("Lyra"))
+	// …and a box with no name cannot be named, so there is no row to draw.
+	assert.ok(!box_door(""))
+	assert.ok(!box_door("   "))
+	assert.ok(!box_door(undefined))
+})
+
+test("App's drawer draws that door from the rule, never from a thread count", () => {
+	// The regression this pins: her door was once drawn only while she had no
+	// thread at all, and a second thread with the box stopped being reachable.
+	const src = readFileSync(new URL("./App.svelte", import.meta.url), "utf8")
+	const markup = src.slice(src.lastIndexOf("</script>") + "</script>".length, src.indexOf("<style>"))
+	assert.match(markup, /\{#if box_door\(\$assistant_name\)\}/)
+	assert.ok(!/box_here/.test(src), "no thread-count condition stands in front of her door")
+})
+
+test("the people you have no thread with yet are the drawer's doors", () => {
+	const me = "alice"
+	const rows = [
+		{ id: "c1", members: ["alice", "bob"] }, // a one-to-one with bob
+		{ id: "r1", members: ["alice", "bob", "milo"] }, // a room with both
+		{ id: "b1", members: ["alice"] }, // the box's own thread
+	]
+	const roster = [{ user: "alice" }, { user: "bob" }, { user: "milo" }, { user: "zoe" }]
+	// You are never a row (`me`); bob has a thread to continue; milo only
+	// shares a room — a room is its own row, and milo has no chat of their own
+	// with you to continue — and zoe has nothing at all.
+	assert.deepEqual(
+		threadless(roster, rows, me).map((p) => p.user),
+		["milo", "zoe"]
+	)
+	// A roster that has not answered, or one with a nameless entry: no doors.
+	assert.deepEqual(threadless([], rows, me), [])
+	assert.deepEqual(threadless(undefined, rows, me), [])
+	assert.deepEqual(threadless([{ photo: "hobab_dabab" }], rows, me), [])
+	// The roster's own order is the doors' order — auth's list, as it came.
+	assert.deepEqual(
+		threadless([{ user: "zoe" }, { user: "milo" }], rows, me).map((p) => p.user),
+		["zoe", "milo"]
+	)
 })
 
 // ── What a room is called ──────────────────────────────────────────────

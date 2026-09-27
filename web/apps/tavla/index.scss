@@ -53,28 +53,6 @@ main.tavla {
 		padding: 0.4rem 0.6rem 0.3rem;
 	}
 
-	.compose-btn {
-		// The pencil, not a sentence (`docs/ui/plan.md` §The chat's own
-		// silence): a mark whose words are the title, sized to its glyph rather
-		// than to a label.
-		flex: 0 0 auto;
-		margin: 0;
-		padding: 0.4rem 0.65rem;
-		border-radius: 0.4rem;
-		font-size: 1rem;
-		line-height: 1;
-		cursor: pointer;
-		background: transparent;
-		border: 1px solid var(--border, #526980);
-		color: inherit;
-		opacity: 0.85;
-
-		&:hover {
-			opacity: 1;
-			background: var(--background-body, #202b38);
-		}
-	}
-
 	.conv-list {
 		flex: 1;
 		overflow-y: auto;

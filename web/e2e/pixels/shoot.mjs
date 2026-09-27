@@ -107,16 +107,17 @@
  *                  the UI, asserting the tail kept its node keys, its DOM and
  *                  its place (the lane's one asserting checkpoint)
  *   tavla-room     a seeded room: the drawer's rows and their own controls,
- *                  the one compose button and the panel it opens (the doors,
- *                  then `New group`'s ticks), the picker over the room (the
+ *                  `+ New group` at the list's foot and the panel's ticks it
+ *                  opens, the picker over the room (the
  *                  box out and back in), a mention, somebody else's own line
  *                  on the left opened under their bubble
  *   tavla-narrow   390px: the ☰ drawer and its search, the composer's growth,
  *                  Enter-as-newline on a touch screen, a file left in the tray
- *   tavla-drawer   the drawer's own question — one compose button, the panel's
- *                  doors (the box's row first, the roster, `New group` last),
- *                  a person tapped into their one-to-one, `New group` into the
- *                  ticks and Start, and the rows' second line
+ *   tavla-drawer   the drawer's own question — every row named by who the chat
+ *                  is with (the box's thread, a one-to-one, a room), a
+ *                  household member with no thread as a dim door whose tap
+ *                  starts the draft, `+ New group` into the ticks and Start,
+ *                  and the rows' second line
  *   tavla-trouble  **it kills the stack's talebox mid-run** (`<stack>/logs/
  *                  talebox.pid`), so the last checkpoints are the island with
  *                  no box behind it — the same one-way move as kurji-refused,
@@ -1044,6 +1045,11 @@ try {
 			token,
 			media: opts.flow === "tavla-media",
 			media_dir: join(opts.out, ".uploads"),
+			// The drawer's dim door needs a household member alice has no thread
+			// with: a real one, invited through auth's own door (`tavla.mjs`'s
+			// `MILO`), only where the walk shows it. The box's own door always
+			// stands (`lib/rooms.js::box_door`), so no seed knob is owed for it.
+			roster_extra: opts.flow === "tavla-drawer",
 		})
 	} else {
 		// The room's records, before the browser opens: the words strip and the

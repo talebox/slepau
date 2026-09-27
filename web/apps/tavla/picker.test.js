@@ -89,22 +89,16 @@ test("the box's own row is a real button with its own state", () => {
 	)
 })
 
-test("the panel's doors are doors — a tap opens, and only the ticks tick", () => {
-	const markup = src.slice(0, src.indexOf("<style>"))
-	// The head is one pure rule for both modes (`lib/rooms.js`, `picker_head`):
-	// the panel says which list this is, so a tap that opens is never guessed at.
-	assert.match(markup, /\{picker_head\(mode, fresh\)\}/)
-	// The box stands first, its own tap: a fresh thread with it.
-	assert.match(markup, /<button class="door box" on:click=\{\(\) => on_pick_box\?\.\(\)\}>/)
-	// A person's row hands the name to App, which owns the choice — their
-	// one-to-one where one exists, a fresh draft where it does not
-	// (`one_to_one_with`).
-	assert.match(markup, /<button class="door" on:click=\{\(\) => on_pick\?\.\(person\.user\)\}>/)
-	// Last, the one row that is not a conversation: it turns this list into the
-	// ticks, where a room is put together.
-	assert.match(markup, /<button class="door group" on:click=\{\(\) => on_group\?\.\(\)\}>/)
-	// A door wears no tick state: `chosen` belongs to the ticks alone.
-	assert.ok(!/class="door[^"]*"[^>]*class:chosen/.test(markup), "no door ticks")
+test("the panel has one mode — the ticks — and no doors to open", () => {
+	const markup = src.slice(src.lastIndexOf("</script>") + "</script>".length, src.indexOf("<style>"))
+	// The head is one pure rule for the one list (`lib/rooms.js`, `picker_head`):
+	// a fresh room is started, the room on screen is edited.
+	assert.match(markup, /\{picker_head\(fresh\)\}/)
+	// The drawer's own list is where a tap opens a chat now: the panel has no
+	// doors, no `mode`, and no taps of its own beyond the ticks.
+	assert.ok(!/mode=/.test(markup), "no mode prop is read")
+	assert.ok(!/class="door/.test(markup), "and no door row stands here")
+	assert.ok(!/on_pick|on_group/.test(src), "the drawer owns those taps")
 })
 
 test("you are never a row here", () => {

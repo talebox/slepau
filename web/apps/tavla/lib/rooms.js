@@ -142,16 +142,54 @@ export function box_thread(members, assistant, me = "") {
 }
 
 /**
- * What the panel's head says, per mode (`Picker.svelte`): **a tap that opens
- * is not a tap that ticks**, and the head is what says which. `doors` is the
- * drawer's compose — the box's row and the roster, each one a conversation to
- * open; `ticks` is the list that builds a room (a fresh one is started, the
- * room on screen is edited).
+ * What the panel's head says (`Picker.svelte`): the one list that builds a
+ * room, and whether it is building a fresh one or editing the room on screen.
+ * The words are the head's, a surface a person deliberately opened
+ * (`docs/ui/plan.md` §The chat's own silence).
  */
-export function picker_head(mode, fresh) {
-	if (mode === "doors") return "Chat with…"
+export function picker_head(fresh) {
 	return fresh ? "Start a chat with…" : "Who's in this chat?"
 }
+
+/**
+ * What the drawer calls a chat: **who it is with** (`docs/tavla.md` §0/§3),
+ * never the box's title for it — that name belongs to the chat's header and
+ * the export. A one-to-one is the person; the box's own thread is the box; a
+ * room is its people, said out loud ([`and_names`]), with the box among them
+ * only when it is in the room (`assistant !== false`). `""` when there is
+ * nobody at all to name — the caller's fallback, and not a topic title.
+ */
+export function row_title(conv, me = "", assistant = "") {
+	const members = Array.isArray(conv?.members) ? conv.members : []
+	if (box_thread(members, conv?.assistant, me)) return assistant
+	const people = others(members, me)
+	// A room's name is its people, and the box is one of them when it is in
+	// the room; a one-to-one stays the person's, box or no box.
+	if (people.length > 1 && conv?.assistant !== false && assistant) people.push(assistant)
+	return and_names(people)
+}
+
+/**
+ * The roster's people you have **no thread with yet** — the drawer's dim
+ * doors, one per person, each a tap from a fresh draft (the row the picker's
+ * old doors mode held, where a person looks now). In the roster's own order.
+ * You are never one, and nor is anybody you already have a one-to-one with
+ * ([`one_to_one_with`]): a room you share with somebody is a room, and the
+ * person still has no chat of their own with you to continue.
+ */
+export function threadless(people = [], rows = [], me = "") {
+	return people.filter((p) => p?.user && p.user !== me && !one_to_one_with(rows, me, p.user))
+}
+
+/**
+ * Does the box's own door stand in the drawer? **Always, while she has a
+ * name** — whatever threads she already has, and it takes nothing else into
+ * account on purpose: the box is a place to work, many threads, so a thread of
+ * hers is a row to continue and this dim door is where another begins. A
+ * person's door waits for a thread they have none of ([`threadless`]) — a
+ * one-to-one with a person is one thread by nature; hers are not.
+ */
+export const box_door = (assistant = "") => !!String(assistant ?? "").trim()
 
 /**
  * A person as a face: the username, and the photo auth holds for it when the

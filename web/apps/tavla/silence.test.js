@@ -58,14 +58,27 @@ test("search says \"nothing matches\" as a mark, and never hides a refusal", () 
 	assert.match(markup, /class="conv-mark"/, "and the empty result is a struck magnifier")
 })
 
-test("Send, Stop and compose are marks; their words are the title", () => {
+test("Send and Stop are marks; their words are the title", () => {
 	assert.ok(!/>\s*Send\s*</.test(markup), "no Send word")
 	assert.ok(!/>Stop</.test(markup), "no Stop word")
 	assert.match(markup, /title="Send"\s+aria-label="Send"/, "the paper plane says so in words")
 	assert.match(markup, /title="Stop" aria-label="Stop"/, "and the square does too")
 	assert.match(markup, /class="send-mark"/)
 	assert.match(markup, /class="stop-mark"/)
-	assert.match(markup, /title="New chat" aria-label="New chat" on:click=\{open_compose\}>✎<\/button>/)
+	// The compose pencil is gone and nothing took its place: the list itself is
+	// the people and the chats, and its one act is the row at its foot.
+	assert.ok(!/compose-btn/.test(src), "no compose mark stands over the list")
+	assert.match(markup, /class="conv-item new-group"/, "and `New group` is a row like the rest")
+})
+
+test("the drawer's rows are named by their people, not by the topic title", () => {
+	// `row.title` is the drawer's own (`store.js`'s `row_view` →
+	// `lib/rooms.js::row_title`): a one-to-one by the person, the box's thread
+	// by the box, a room by its people. The box's topic title stays where a
+	// person reads the chat itself — the header (`current_title`) and the
+	// export — and a search hit keeps the box's own title for what it found.
+	assert.match(markup, /\{row\.title\}/)
+	assert.ok(!/\{conv\.title\}/.test(markup), "no row is named by the box's title")
 })
 
 test("the picker's empty roster says nothing; its failure keeps its sentence", () => {

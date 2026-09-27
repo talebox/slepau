@@ -17,7 +17,7 @@
 	import { touch } from "./lib/env.js"
 	import { EFFORT_LEVELS, EFFORT_WORD, effort_bars, effort_said } from "./lib/effort.js"
 	import { clean, latest, step, split } from "./lib/search.js"
-	import { and_names, faces_of, mention_hint, named_room, one_to_one_with, NEW_CHAT } from "./lib/rooms.js"
+	import { and_names, box_door, faces_of, mention_hint, named_room, one_to_one_with, NEW_CHAT, threadless } from "./lib/rooms.js"
 	import { in_front } from "./lib/read.js"
 	import { acts_of, mine_of, stamp_said } from "./lib/acts.js"
 	import { chosen, key_of, leave, selection_acts, toggle } from "./lib/selection.js"
@@ -104,6 +104,11 @@
 	onMount(() => {
 		const on = (e) => (narrow = e.matches)
 		mq?.addEventListener("change", on)
+		// The drawer's dim rows are the household's roster (`lib/rooms.js`,
+		// `threadless`), and the roster is auth's, one request a session: ask it
+		// as the app stands, so opening the drawer shows everyone you can talk
+		// to, not only the people you already have.
+		load_people()
 		return () => mq?.removeEventListener("change", on)
 	})
 
@@ -145,6 +150,12 @@
 	function conv_title(c) {
 		return c.title || NEW_CHAT
 	}
+
+	/** The roster's people you have **no thread with yet** (`lib/rooms.js`,
+	 *  `threadless`): the drawer's dim doors, and how the drawer keeps its
+	 *  promise that everyone you can talk to is a row. The box's own door is not
+	 *  one of them — it stands whether she has threads or not (`box_door`). */
+	$: doors = threadless($people$?.list, $conversations, $me$)
 
 	/** What a not-yet-answered view says **to a screen reader and a hover**:
 	 *  the ask is out, or it cannot be made. The screen itself shows a pulse,
@@ -292,10 +303,6 @@
 	// box's (`start_room` — a `PATCH` for a chat it has, the first send for one
 	// it has not), and this side only holds where the panel stands.
 	let picking = false
-	/** `"doors"` (the drawer's compose: a tap opens) or `"ticks"` (a tap
-	 *  picks a member). `Picker.svelte` holds both lists; the head says
-	 *  which, so a tap that opens is never guessed at. */
-	let picker_mode = "ticks"
 	/** The box is being told: the picker's one button waits for its word. */
 	let picking_busy = false
 	/** A chat the box has not got yet: the picker starts a room instead of
@@ -317,7 +324,7 @@
 	/** Did *we* open the drawer for the panel? On a phone the picker is a
 	 *  takeover, so the header's `+` has to open the drawer to show it — and when
 	 *  the panel is done, the drawer it opened goes away with it. Opened from the
-	 *  drawer's own compose button it was already standing, and stays. */
+	 *  drawer's own list (`+ New group`) it was already standing, and stays. */
 	let drew_drawer = false
 
 	function open_picker() {
@@ -336,30 +343,20 @@
 		drew_drawer = false
 	}
 
-	/** The drawer's one button: the panel in its **doors** mode — the box's own
-	 *  row, then the roster, then `New group` (`Picker.svelte`). Nothing about
-	 *  the chat standing changes until a tap picks a door: the box's row is
-	 *  today's `+ New chat` one tap further in, a person's row is their
-	 *  one-to-one or a fresh draft, and only `New group` makes a new chat. */
-	function open_compose() {
-		picker_mode = "doors"
-		picker_from = null
-		open_picker()
-	}
-
-	/** The header's faces: the panel in its ticks mode, the room as it stands —
-	 *  the same list that builds a room (`docs/tavla.md` §0/§9 step 4). */
+	/** The header's faces: the panel over the room as it stands — the same list
+	 *  that builds a room (`docs/tavla.md` §0/§9 step 4). */
 	function open_room_picker() {
-		picker_mode = "ticks"
 		picker_from = null
 		open_picker()
 	}
 
-	/** `New group`: the same list turns into the ticks, and the room it will
-	 *  make is a *new* chat — the one you were in is what the ✕ stands you back
-	 *  in (`picker_from`), not the empty one this makes. */
+	/** The drawer's one act on the list (`+ New group`, its row at the foot):
+	 *  the panel opens in its ticks for a *fresh* room. Nothing about the chat
+	 *  standing changes until a pick confirms it; the room it will make is a new
+	 *  chat — the one you were in is what the ✕ stands you back in
+	 *  (`picker_from`), not the empty one this path makes. */
 	function start_group() {
-		picker_mode = "ticks"
+		picking = true
 		picker_from = $current_id
 		clear_search()
 		close_transients()
@@ -367,15 +364,14 @@
 		new_chat()
 	}
 
-	/** A person's row is a door: their one-to-one where one exists
-	 *  (`lib/rooms.js`), otherwise a fresh draft with them. **The draft is the
-	 *  safe half** — `store.js`'s `start_room` holds the room on this device and
-	 *  the first send carries it, so nothing is saved until you say something
-	 *  and no empty room appears on anybody else's screen. */
+	/** A dim row is a door: a person you have **no thread with yet** — their
+	 *  one-to-one if one appeared while the drawer stood (`lib/rooms.js`), else
+	 *  a fresh draft with them. **The draft is the safe half** — `store.js`'s
+	 *  `start_room` holds the room on this device and the first send carries it,
+	 *  so nothing is saved until you say something and no empty room appears on
+	 *  anybody else's screen. */
 	function pick_person(person) {
 		const one = one_to_one_with($conversations, $me$, person)
-		picking = false
-		shut_picker_drawer()
 		if (one) return open(one.id)
 		clear_search()
 		close_transients()
@@ -385,14 +381,14 @@
 		start_room([person])
 	}
 
-	/** The box's own row: a fresh thread with it, exactly today's `+ New chat`
-	 *  (`start_new`). **The box is a place to work, many threads** — the drawer's
-	 *  list is where you continue one, and this row is where a new one begins.
-	 *  In a room with people she is the member the ticks keep (`Picker.svelte`),
-	 *  answering when named (`lib/rooms.js`'s `mention_hint`). */
+	/** The box's own door — **always standing** while she has a name
+	 *  (`lib/rooms.js`, `box_door`): a fresh thread with her, which is what
+	 *  `+ New chat` used to be. **The box is a place to work, many threads**: the
+	 *  thread rows above it continue ones you have, and this dim row is where
+	 *  another begins. In a room with people she is the member the ticks keep
+	 *  (`Picker.svelte`), answering when named (`lib/rooms.js`'s
+	 *  `mention_hint`). */
 	function pick_box() {
-		picking = false
-		shut_picker_drawer()
 		start_new()
 	}
 
@@ -781,9 +777,11 @@
 		     must not wear them (there is no gear in front of it to dodge). -->
 		<aside class="sidebar" class:serration-pad={!narrow} class:drawer={narrow}>
 			<div class="sidebar-top" class:notch-clear={!narrow}>
-				<!-- Search first, the new chat under it: the input is the one
+				<!-- Search first — and the ✕ on a phone. The input is the one
 				     thing a hand reaches for without looking, and it stays put
-				     while its answers replace the list below. -->
+				     while its answers replace the list below; the list itself is
+				     the people and the chats, with no compose mark in front of
+				     them. -->
 				<input
 					class="conv-search"
 					type="search"
@@ -795,41 +793,28 @@
 					on:input={on_search_input}
 					on:keydown={search_key}
 				/>
-				<div class="sidebar-new">
-					<!-- One button, one door: the panel takes the list's place and
-					     asks *who* (`Picker.svelte`, its doors mode) — the box is
-					     the panel's first row, so a chat with it is one shape among
-					     the others and not a second verb of its own. -->
-					<button class="compose-btn" title="New chat" aria-label="New chat" on:click={open_compose}>✎</button>
-					{#if narrow}
-						<button class="conv-act close" on:click={() => sidebar_open.set(false)} title="Close">✕</button>
-					{/if}
-				</div>
+				{#if narrow}
+					<button class="conv-act close" on:click={() => sidebar_open.set(false)} title="Close">✕</button>
+				{/if}
 			</div>
 			<nav class="conv-list">
 				{#if picking}
 					<!-- The picker takes the list's place, the way the search's
 					     answers do: one list, one answer, nothing to close
-					     afterwards but the ✕. Keyed on the mode: its ticks take the
-					     room once, when they mount, and `New group` starts a new
-					     chat under the doors — the ticks must begin clean. -->
-					{#key picker_mode}
-						<Picker
-							mode={picker_mode}
-							people={$people$}
-							me={$me$}
-							picked={$room.others}
-							assistant={$assistant_name}
-							assistant_in={$room.assistant}
-							fresh={fresh_room}
-							busy={picking_busy}
-							on_confirm={confirm_picker}
-							on_close={close_picker}
-							on_pick={pick_person}
-							on_pick_box={pick_box}
-							on_group={start_group}
-						/>
-					{/key}
+					     afterwards but the ✕. It has one mode — the ticks that build a
+					     room — whether a room is being started (`+ New group`) or the
+					     room on screen is edited (the header's faces). -->
+					<Picker
+						people={$people$}
+						me={$me$}
+						picked={$room.others}
+						assistant={$assistant_name}
+						assistant_in={$room.assistant}
+						fresh={fresh_room}
+						busy={picking_busy}
+						on_confirm={confirm_picker}
+						on_close={close_picker}
+					/>
 				{:else if searching}
 					{#each hits as hit, i (hit.id)}
 						{@const t = split(hit.title, asked)}
@@ -894,7 +879,7 @@
 					     "nothing yet" only after an answer, and words standing in
 					     the flow are not this app's (`docs/ui/plan.md` §The chat's
 					     own silence). A list the box answered empty stands as it
-					     is: the compose mark above is the invitation. Motion says
+					     is: the doors under it are the invitation. Motion says
 					     *coming*; stopped and amber, *won't come* — the words are
 					     the title. -->
 					{#if !$conversations.length && !$conversations_arrived}
@@ -909,12 +894,13 @@
 						</div>
 					{/if}
 					{#each $conversations as conv (conv.id)}
-						{@const row = row_view(conv, $me$, $current_id, front)}
+						{@const row = row_view(conv, $me$, $current_id, front, $assistant_name)}
 						<div
 							class="conv-item"
 							role="button"
 							tabindex="0"
 							class:active={conv.id === $current_id}
+							class:box={row.box}
 							class:confirming={confirming === conv.id}
 							on:click={() => pick_row(conv)}
 							on:keydown={(e) => e.key === "Enter" && pick_row(conv)}
@@ -975,6 +961,61 @@
 							{/if}
 						</div>
 					{/each}
+					<!-- **Everyone you can talk to is a row.** The box's own door
+					     stands **always** (`lib/rooms.js`, `box_door`): her threads are
+					     the rows above, and this dim one — no second line, no time, no
+					     acts — is where another begins, because the box is a place to
+					     work, many threads. The roster's people are doors only while you
+					     have no thread with them (`threadless`): a one-to-one with a
+					     person is one thread by nature; hers are not. A roster that
+					     failed is never silent (`docs/ui/plan.md` §The chat's own
+					     silence). -->
+					{#if box_door($assistant_name)}
+						<div
+							class="conv-item door box"
+							role="button"
+							tabindex="0"
+							title={`New thread with ${$assistant_name}`}
+							on:click={pick_box}
+							on:keydown={(e) => e.key === "Enter" && pick_box()}
+						>
+							<UserImg size={22} user={$assistant_name} />
+							<span class="conv-text"><span class="conv-title">{$assistant_name}</span></span>
+						</div>
+					{/if}
+					{#if $people$.state === "failed"}
+						<p class="conv-empty">Couldn't load people just now.</p>
+					{:else if $conversations_arrived}
+						{#each doors as person (person.user)}
+							<div
+								class="conv-item door"
+								role="button"
+								tabindex="0"
+								title={person.user}
+								on:click={() => pick_person(person.user)}
+								on:keydown={(e) => e.key === "Enter" && pick_person(person.user)}
+							>
+								<UserImg size={22} user={person.user} photo={person.photo} />
+								<span class="conv-text"><span class="conv-title">{person.user}</span></span>
+							</div>
+						{/each}
+					{/if}
+					<!-- The one row that is not a chat: a room put together from the
+					     roster, which is the act the pencil used to hide. It keeps
+					     the picker's own last row and its words (`+ New group`), and
+					     it stands at the list's foot whether the list is long or
+					     short. -->
+					<div
+						class="conv-item new-group"
+						role="button"
+						tabindex="0"
+						title="New group"
+						on:click={start_group}
+						on:keydown={(e) => e.key === "Enter" && start_group()}
+					>
+						<span class="group-mark" aria-hidden="true">+</span>
+						<span class="conv-text"><span class="conv-title">New group</span></span>
+					</div>
 				{/if}
 			</nav>
 		</aside>
@@ -1335,19 +1376,7 @@
 		text-overflow: ellipsis;
 	}
 
-	/* ── Search: the input on top, the new chat under it ─────────────── */
-	main.tavla .sidebar .sidebar-top {
-		flex-direction: column;
-		align-items: stretch;
-		gap: 0.3rem;
-	}
-
-	main.tavla .sidebar .sidebar-new {
-		display: flex;
-		align-items: center;
-		gap: 0.35rem;
-		min-width: 0;
-	}
+	/* ── Search: the input on top ────────────────────────────────────── */
 
 	/* The row's second line: what was last said (`Summary.last`), dim under the
 	   name — clipped to one line like the name itself. */
@@ -1357,6 +1386,44 @@
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
+	}
+
+	/* A door — a person you have no thread with yet, and the box while she has
+	   none: the same row, dim, with no second line and no time, so it reads as
+	   an entrance and never as a chat you already have. */
+	main.tavla .sidebar .conv-item.door {
+		opacity: 0.5;
+	}
+
+	main.tavla .sidebar .conv-item.door:hover,
+	main.tavla .sidebar .conv-item.door:focus-visible {
+		opacity: 0.9;
+	}
+
+	/* The one row that is not a chat, at the list's foot: a plus in a disc where
+	   the faces are, so it reads as the one thing here that makes a new list. */
+	main.tavla .sidebar .conv-item.new-group {
+		margin-top: auto;
+		opacity: 0.65;
+	}
+
+	main.tavla .sidebar .conv-item.new-group:hover,
+	main.tavla .sidebar .conv-item.new-group:focus-visible {
+		opacity: 1;
+	}
+
+	main.tavla .sidebar .conv-item .group-mark {
+		flex: 0 0 auto;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		width: 22px;
+		height: 22px;
+		box-sizing: border-box;
+		border: 1px solid var(--border, #526980);
+		border-radius: 999px;
+		font-size: 0.8rem;
+		line-height: 1;
 	}
 
 	/* A list not yet answered is a pulse, not a sentence (`docs/ui/plan.md`
@@ -1418,7 +1485,8 @@
 	}
 
 	main.tavla .sidebar .conv-search {
-		width: 100%;
+		flex: 1;
+		min-width: 0;
 		box-sizing: border-box;
 		margin: 0;
 		padding: 0.35rem 0.55rem;

@@ -171,6 +171,17 @@ still its `ss=1` key), so a message never queues a cold build.
   (§6), so the carrier still learns nothing.
 - `unread` — the member's own dot, derived from their `Seen` watermark (§5).
 
+The drawer names a row by **who the chat is with**, never by the box's title
+for it (`web/apps/tavla/lib/rooms.js::row_title`): a one-to-one is the other
+person, the box's own thread is the assistant's name, a room is its people
+(`bob and milo`) with the box among them only when it is in the room. The
+topic title is the chat header's (`current_title`) and the export's. Somebody
+on the roster the member has **no thread with yet** stands as a dim door whose
+tap starts a draft — nothing is saved before the first send. **The box's own
+dim door always stands** (`box_door`): she is a place to work, many threads,
+so each thread of hers is a row to continue and that door is where another
+begins. `+ New group` is the list's one non-chat row, at its foot.
+
 `conversations/<id>` is unchanged except that each message carries
 `author`/`name`, and `pending` keeps its contract (`docs/tavla_sync.md`:
 message-shaped, thinking included, never shown twice). A room nobody has said
@@ -355,10 +366,10 @@ Each phase paid alone; every one is **landed** (P9 as its one sentence).
    chain rule (§4).
 3. **The views** — `members`/`last`/`unread`, `author`/`name` on messages, and the
    prompt's speaker prefixes.
-4. **The web** — the drawer's one compose button and the panel behind it
-   (doors: the box's row first, the roster, `New group`; ticks: the room's
-   members, one confirm — one list, two modes, the head says which), the
-   member chips, the room's composer (plain door vs the OpenAI door),
+4. **The web** — the drawer's list (every row named by who the chat is with;
+   a dim door for somebody the member has no thread with yet; `+ New group` at
+   its foot) and the panel behind that row (the room's members, one confirm),
+   the member chips, the room's composer (plain door vs the OpenAI door),
    edit/retry hidden in rooms.
 5. **Notifications and unread in the UI** — §6 plus the dot and its "in front"
    rule.

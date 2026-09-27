@@ -24,6 +24,7 @@ import {
 	named_room,
 	one_to_one_with,
 	others,
+	pickup_for,
 	picker_head,
 	room_title,
 	row_title,
@@ -156,13 +157,14 @@ test("a pickup the box's row has outgrown is dropped, never left standing", () =
 	assert.deepEqual(members_of({ id: "r2", members: ["me"] }, pick.members), ["me"])
 })
 
-test("store.js keeps that promise: the pickup goes when the rows carry its room", () => {
-	const src = readFileSync(new URL("./store.js", import.meta.url), "utf8")
+test("the store keeps that promise: the pickup goes when the rows carry its room", () => {
+	const src = readFileSync(new URL("./store/room.js", import.meta.url), "utf8")
 	const at = src.indexOf("const armed$ = writable(null)")
-	assert.ok(at > -1, "the pickup is in the store")
-	assert.ok(
-		src.indexOf("export const conversations = derived") < at,
-		"and the rows it is watched against are declared above it"
+	assert.ok(at > -1, "the pickup is in the store's room")
+	assert.match(
+		src,
+		/import \{[^}]*conversations[^}]*\} from "\.\/views\.js"/,
+		"and the rows it is watched against are the views' own store"
 	)
 	assert.match(
 		src.slice(at),
@@ -208,6 +210,20 @@ test("the box's place is the picker's word, then the row's, and in is the defaul
 	assert.ok(!assistant_in({ id: null, assistant: false }, null))
 	assert.ok(assistant_in(null, "c1"))
 	assert.ok(assistant_in(null, null))
+})
+
+test("a pickup belongs to the room it was made for, and to no other", () => {
+	const pick = { id: "c1", members: ["me", "anna"], assistant: false }
+	assert.equal(pickup_for(pick, "c1"), pick, "the room it was made in wears it")
+	assert.equal(pickup_for(pick, "c2"), null, "another room's screen does not")
+	assert.equal(pickup_for(pick, null), null)
+	// A draft's pickup (`id` null) matches the draft screen (`id` null) — null
+	// is the draft's own key, not a wildcard, and no pickup at all matches none.
+	const draft = { id: null, members: ["me"] }
+	assert.equal(pickup_for(draft, null), draft)
+	assert.equal(pickup_for(null, "c1"), null)
+	assert.equal(pickup_for(null, null), null)
+	assert.equal(pickup_for(undefined, null), null)
 })
 
 // ── A person's door, and the box's own thread ─────────────────────────

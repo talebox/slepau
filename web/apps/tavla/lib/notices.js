@@ -29,7 +29,8 @@
  * `notices.test.js` holds the whole budget without a browser. The tab's own
  * voice — title, favicon dot, Web Notification — is `lib/tab.js`.
  */
-import { named_room } from "./rooms.js"
+import { named_room, row_unread } from "./rooms.js"
+import { counted } from "./tab.js"
 
 /** The window a rise waits out: the app's own two seconds, one number. */
 export const NOTICE_WINDOW = 2000
@@ -83,8 +84,6 @@ export function create_chats({
 	let rising = new Map()
 	let shown = false
 	let timer = null
-	/** The count the tab is wearing, so a view that moved nothing writes nothing. */
-	let painted = null
 
 	/** What one row says, in the notice's own terms. The room's people are its
 	 *  `members`; anything else that can speak here is the box (`docs/tavla.md`
@@ -102,17 +101,12 @@ export function create_chats({
 	}
 
 	/** The tab's count: every room the box says is unread, minus the one being
-	 *  read right now (`read.js`'s in-front rule, one notion for the app). */
+	 *  read right now — `row_unread`'s own rule, one notion for the app. */
 	const count = (rows) =>
-		rows.filter((row) => row?.id && row.unread && !(front() && row.id === open()))
+		rows.filter((row) => row?.id && row_unread(row.unread, row.id, open(), front()))
 			.length
 
-	function paint(rows) {
-		const n = count(rows)
-		if (n === painted) return
-		painted = n
-		speak.badge?.(n)
-	}
+	const badge = counted((n) => speak.badge?.(n))
 
 	function flush() {
 		timer = null
@@ -191,7 +185,7 @@ export function create_chats({
 			}
 		}
 		held = next
-		paint(list)
+		badge(count(list))
 		// A rise waits out the window; a read is not held back — the bubble
 		// clears with the watermark, now.
 		if (rose) schedule()

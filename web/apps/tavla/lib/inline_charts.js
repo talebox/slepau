@@ -9,6 +9,8 @@
  */
 import DOMPurify from "dompurify"
 
+import { re_run } from "./re_run.js"
+
 async function inline_svg(img) {
 	img.dataset.inlined = "1"
 	try {
@@ -26,13 +28,12 @@ async function inline_svg(img) {
 	} catch {}
 }
 
+function process(node) {
+	node
+		.querySelectorAll('img[src^="/tavla/charts/"][src$=".svg"]:not([data-inlined])')
+		.forEach(inline_svg)
+}
+
 export function inline_charts(node) {
-	const process = () =>
-		node
-			.querySelectorAll('img[src^="/tavla/charts/"][src$=".svg"]:not([data-inlined])')
-			.forEach(inline_svg)
-	process()
-	const observer = new MutationObserver(process)
-	observer.observe(node, { childList: true, subtree: true })
-	return { destroy: () => observer.disconnect() }
+	return re_run(node, process)
 }

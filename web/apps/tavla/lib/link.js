@@ -13,17 +13,10 @@
  *
  * Pure and DOM-free (`link.test.js`): the caller hands in the strings.
  */
+import { is_id } from "./ids.js"
 
 /** The query key a room rides under. */
 export const ROOM_KEY = "c"
-
-/**
- * A conversation id's shape — two proquints, `babab_dabab`
- * (`slepau/tavla/src/socket.rs::valid_id`). A query string is the one place
- * this app gets an id from outside, and a malformed one is nobody's room: the
- * store would subscribe to a resource no box has and sit on an empty chat.
- */
-const ROOM = /^[bdfghjklmnprstvz][aiou][bdfghjklmnprstvz][aiou][bdfghjklmnprstvz]_[bdfghjklmnprstvz][aiou][bdfghjklmnprstvz][aiou][bdfghjklmnprstvz]$/
 
 /** The room a query string names, or null — `"?c=babab_dabab"`, `"?"`, `""`. */
 export function room_in(search = "") {
@@ -33,7 +26,7 @@ export function room_in(search = "") {
 	} catch {
 		return null
 	}
-	return value && ROOM.test(value) ? value : null
+	return value && is_id(value) ? value : null
 }
 
 /**

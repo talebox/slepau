@@ -3,6 +3,7 @@
  * inside a message bubble. Like export_images, re-runs after {@html}
  * re-renders (MutationObserver).
  */
+import { re_run } from "./re_run.js"
 
 function make_button(pre) {
 	const btn = document.createElement("button")
@@ -55,9 +56,5 @@ function process(node) {
 }
 
 export function copy_code(node) {
-	const run = () => process(node)
-	run()
-	const observer = new MutationObserver(run)
-	observer.observe(node, { childList: true, subtree: true })
-	return { destroy: () => observer.disconnect() }
+	return re_run(node, process)
 }

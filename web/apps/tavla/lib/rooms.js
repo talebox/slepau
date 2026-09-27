@@ -193,6 +193,22 @@ export function and_names(names = []) {
 }
 
 /**
+ * **A name is owed only where it is the only thing that tells two speakers
+ * apart** (the human's own ruling): in a conversation between two people the
+ * side a bubble stands on *is* the speaker, so the other person's name over
+ * every run is a line of noise — and the box's answer against a person's is
+ * the one case left, because "left" there is two voices.
+ *
+ * `others` is the room's people besides you (`room.others`).
+ */
+export const person_name_owed = (others = []) => others.length > 1
+
+/** The box's name, owed wherever a person's line could be mistaken for it —
+ *  a room with anybody in it. In the box's own chat nobody else speaks, so
+ *  its words need no name either. */
+export const box_name_owed = (others = []) => others.length >= 1
+
+/**
  * The room's one sentence about the box (`docs/tavla.md` §0): it is in every
  * room, and in a room with people it answers when named. One spelling, used
  * wherever a room explains itself. Empty when the box has no name — then it

@@ -1,7 +1,8 @@
 <script>
 	import { onDestroy } from "svelte"
 	import UserImg from "@comps/UserImg.svelte"
-	import { in_room, assistant_name } from "./store.js"
+	import { in_room, assistant_name, room } from "./store.js"
+	import { box_name_owed } from "./lib/rooms.js"
 	import { has_running_tool } from "./lib/parts.js"
 	import { render_md_blocks } from "./lib/markdown.js"
 	import { create_reveal } from "./lib/reveal.js"
@@ -169,28 +170,21 @@
 
 </script>
 
-<article class="msg assistant" class:picking class:picked use:press={press_params}>
-	{#if ($in_room && run_head && (msg.name || $assistant_name)) || msg.at}
-		<!-- **Who said it** (`docs/tavla.md` §0): in a room the box's words are
-		     attributed like anybody's — once per run, so two turns in a row do not
-		     say it twice. The name is **the name the box answers to**
-		     (`$assistant_name`, `assistant.name`): the view's own `name` is the
-		     model's (`models.big_name`, "household-big"), and a room that shows one
-		     name in the header's chips, another in the picker and a third in the
-		     mention hint is three boxes, not one. The model's name stands in while
-		     the view has not landed yet.
-
-		     **The time rides the same row** (`docs/ui/plan.md` §The chat's own
-		     silence): an answer has no bubble to hold it, so its own facts are a
-		     dim head row — `Lyra · 09:59` where a room draws a name, the time
-		     alone in the box's own chat. -->
+<article class="msg assistant" class:run-head={run_head} class:picking class:picked use:press={press_params}>
+	<!-- **Who said it** (`docs/tavla.md` §0): the box's words are attributed
+	     like anybody's — once per run, so two turns in a row do not say it
+	     twice — but only where a name is the one thing that tells two speakers
+	     apart (`lib/rooms.js::box_name_owed`): in the box's own chat nobody else
+	     speaks, so its words need no name. The name is **the name the box answers
+	     to** (`$assistant_name`, `assistant.name`): the view's own `name` is the
+	     model's (`models.big_name`, "household-big"), and a room that shows one
+	     name in the header's chips, another in the picker and a third in the
+	     mention hint is three boxes, not one. The model's name stands in while
+	     the view has not landed yet. -->
+	{#if run_head && box_name_owed($room.others) && (msg.name || $assistant_name)}
 		<span class="who">
-			{#if $in_room && run_head && (msg.name || $assistant_name)}
-				<UserImg size={16} user={$assistant_name || msg.name} />
-				<span>{$assistant_name || msg.name}</span>
-				{#if msg.at}<span class="sep" aria-hidden="true">·</span>{/if}
-			{/if}
-			<MsgSlot {msg} />
+			<UserImg size={16} user={$assistant_name || msg.name} />
+			<span>{$assistant_name || msg.name}</span>
 		</span>
 	{/if}
 	{#each shown_parts as part, pi}
@@ -327,11 +321,12 @@
 		</div>
 	{/if}
 
-	<!-- The message's own facts: its head row above (the box's answers have no
-	     bubble to hold a time), and the acts behind the gutter `⋯` and the
-	     right-click (`GutterAct.svelte`, `lib/press.js`) — never a line of
-	     their own under the message. A live ghost is the one message with
-	     state here, and the box never answers as one. -->
+	<!-- The answer's own facts: the numeral is *placed* in the lane the column
+	     keeps at its inner edge (`index.scss`, `.msg .time-slot`) — it costs the
+	     flow nothing and stands only under the hand. The acts are behind the
+	     gutter `⋯` and the right-click (`GutterAct.svelte`, `lib/press.js`) —
+	     never a line of their own under the message. -->
+	<MsgSlot {msg} />
 	<GutterAct
 		{items}
 		{side}
@@ -343,8 +338,7 @@
 
 <style>
 	/* The speaker's name, above its own words — a room's messages are several
-	   voices', and a name is what tells them apart. The box's answer has no
-	   bubble, so this dim row is also where its time stands. */
+	   voices', and a name is what tells them apart. */
 	.who {
 		display: flex;
 		align-items: center;
@@ -352,9 +346,5 @@
 		align-self: flex-start;
 		font-size: 0.72rem;
 		opacity: 0.55;
-	}
-
-	.sep {
-		opacity: 0.8;
 	}
 </style>

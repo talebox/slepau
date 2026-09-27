@@ -8,13 +8,14 @@
  * 44 on a finger, and what mostly stood there was a lone `⋯`.
  *
  * What replaced it is **WhatsApp's own shape** (the human's ruling, "lets do
- * ii"): a message carries its facts *in itself* — the time inside a person's
- * bubble at its bottom-right corner, a dim head row on the box's answers (its
- * name where a room draws one, the time alone in the box's own chat) — and
- * the acts live **behind the hand**: a small `⋯` floating in the message's
- * outer gutter on a desk, a right-click anywhere on it, and, on a finger,
- * *selection mode* from the header's `⋯` (tap messages to pick them; the
- * header turns into the selection surface). There is no per-message line.
+ * ii"): a message carries its facts *beside itself* — the time is a numeral
+ * placed outside the plate, on the side that faces the middle of the
+ * conversation (the human's later ruling: left of a bubble on the right,
+ * right of one on the left, in the lane an answer's column keeps at its inner
+ * edge) — and the acts live **behind the hand**: a small `⋯` floating in the
+ * message's outer gutter on a desk, a right-click anywhere on it, and, on a
+ * finger, *selection mode* from the header's `⋯` (tap messages to pick them;
+ * the header turns into the selection surface). There is no per-message line.
  *
  * The states keep the time's slot, as marks: a queued message wears a clock,
  * a refused one a red `!`, and the sentences are a `title`/`aria-label` away

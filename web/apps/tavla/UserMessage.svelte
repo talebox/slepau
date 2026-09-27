@@ -1,9 +1,9 @@
 <script>
 	import { tick } from "svelte"
 	import UserImg from "@comps/UserImg.svelte"
-	import { edit_user, in_room, people$, me$ } from "./store.js"
+	import { edit_user, in_room, people$, me$, room } from "./store.js"
 	import { autogrow } from "./lib/autogrow.js"
-	import { face_of } from "./lib/rooms.js"
+	import { face_of, person_name_owed } from "./lib/rooms.js"
 	import { touch } from "./lib/env.js"
 	import FileChips from "./FileChips.svelte"
 	import MediaBand from "./MediaBand.svelte"
@@ -89,6 +89,7 @@
 	class="msg user"
 	class:mine
 	class:other={!mine}
+	class:run-head={run_head}
 	class:picking
 	class:picked
 	use:press={press_params}
@@ -114,14 +115,14 @@
 		     arrives (store.js, rule 4) — or, for one the transport never carried,
 		     when the queue drains it (`docs/tavla.md` §9, P8) — and the slot it
 		     wore is the slot the saved message wears. -->
-		{#if $in_room && !mine && run_head && (msg.name || msg.author)}
-			<!-- **Who said it** (`docs/tavla.md` §0): in a room, a line of text
-			     with no speaker is a wall of unattributed words. The box's own
-			     words need no face — its voice is its own — so this is a person's
-			     line only, and in the assistant's own chat nobody needs telling.
-			     My own line needs no name of mine either: the side it stands on
-			     says it. Once per run, at its head: the name says whose words
-			     follow, not whose words these were. -->
+		{#if $in_room && !mine && run_head && person_name_owed($room.others) && (msg.name || msg.author)}
+			<!-- **Who said it** (`docs/tavla.md` §0): a name is owed only where it
+			     is the one thing that tells two speakers apart (`lib/rooms.js`):
+			     a conversation between two people has one voice per side, so the
+			     other person's name over every run is noise. My own line needs no
+			     name of mine either: the side it stands on says it. Once per run,
+			     at its head: the name says whose words follow, not whose words
+			     these were. -->
 			<span class="who">
 				{#if msg.author}<UserImg size={16} user={msg.author} photo={face.photo} />{/if}
 				<span>{msg.name || msg.author}</span>
@@ -147,11 +148,11 @@
 					</div>
 				{/if}
 				{#if msg.content}
-					<!-- The time lives *inside* the bubble, at the last line's tail
-					     (WhatsApp's own): the numeral floats right, so a short bubble
-					     keeps its width and a full last line pushes it onto its own
-					     line inside the bubble. A ghost's state mark stands in the
-					     very same slot. -->
+					<!-- The bubble carries the message's facts (`MsgSlot`): the time is
+					     *placed* just outside it, on the side that faces the middle of the
+					     conversation (`index.scss`, `.msg .time-slot`), and a ghost's state
+					     mark stands in the flow at the last line's tail, where a thumb can
+					     reach it. -->
 					<div
 						class="bubble"
 						class:sending={msg.ghost && !msg.queued && !msg.failed}
@@ -187,9 +188,10 @@
 		opacity: 0.55;
 	}
 
-	/* The slot the time and the state marks stand in: floated to the bubble's
-	   bottom-right corner, so it rides the last line's tail. */
-	.bubble :global(.msg-slot) {
+	/* The **state** mark's slot: floated to the bubble's bottom-right corner, so
+	   it rides the last line's tail and the bubble keeps the air it stands in.
+	   The *time* is placed instead — no flow (`index.scss`, `.msg .time-slot`). */
+	.bubble :global(.state-slot) {
 		float: right;
 		margin-left: 0.5rem;
 	}

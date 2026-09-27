@@ -2,9 +2,12 @@
 	/**
 	 * **The time's slot** — what a message carries where it used to carry a
 	 * line of its own: when it was said, or the state it is in (`lib/acts.js`
-	 * is both rules). A person's bubble gets it at its bottom-right corner,
-	 * inside the bubble; the box's answers carry it in their head row; a
-	 * media-only message wears it over the band's own corner.
+	 * is both rules). The time stands **beside the message's plate, on the side
+	 * that faces the middle of the conversation** (the human's ruling) — to the
+	 * left of a bubble on the right, to the right of one on the left, in the
+	 * lane the answer's own column keeps for it (`index.scss`,
+	 * `.msg .time-slot`) — and a media-only message wears it over the band's own
+	 * corner.
 	 *
 	 * The time is a numeral (`lib/time.js::stamp`): `09:59` / `Yesterday` /
 	 * `Mon` / `12/08`, with the absolute instant and the relative reading in
@@ -32,7 +35,10 @@
 </script>
 
 {#if state}
-	<span class="msg-slot">
+	<!-- The **state** keeps its place in the flow: a clock or a `!` is a fact a
+	     message carries, drawn where a thumb can reach it, and the bubble's
+	     padding is the air it stands in. Only the time is placed (below). -->
+	<span class="msg-slot state-slot">
 		<button
 			class="state-mark"
 			class:bad={state.bad}
@@ -44,7 +50,13 @@
 		</button>
 	</span>
 {:else if msg?.at}
-	<span class="msg-slot">
+	<!-- **The time is placed, not flowed** (the human's ruling): absolutely
+	     beside the message's plate, on the side that faces the middle of the
+	     conversation, so it costs the flow nothing anywhere — and drawn only
+	     under the hand. A screen you hold has no room beside a plate, so there
+	     it keeps the plate's own corner (`index.scss`, the `(hover: none)`
+	     pass). -->
+	<span class="msg-slot time-slot">
 		<time class="at" datetime={iso(msg.at)} title={ago ? `${ago} ago — ${absolute(msg.at)}` : absolute(msg.at)}>
 			{stamp(msg.at)}
 		</time>
@@ -57,9 +69,16 @@
 		align-items: center;
 	}
 
-	/* The time: data, not chrome — small and quiet, with the width it needs so
-	   a bubble that ends in a numeral does not reflow when it changes. */
+	/* The time: data, not chrome — small and quiet. **Not a chip**: the shell's
+	   own base sheet (`common/optics/styles/water.css`) dresses every `<time>`
+	   as one (a plate, a code colour, its own padding), and inheriting that is
+	   what a numeral owed nobody. Every one of those is taken back here. */
 	.at {
+		background: none;
+		color: inherit;
+		padding: 0;
+		border-radius: 0;
+		font: inherit;
 		font-size: 0.72rem;
 		line-height: 1.2;
 		white-space: nowrap;

@@ -479,12 +479,16 @@ main.tavla {
 	min-height: 0;
 	display: flex;
 	flex-direction: column;
-	gap: 0.6rem;
+	// **The rhythm is per message, not per pair** (WhatsApp's own): a reply hugs
+	// the words it answers, and a voice's first line takes a step you can see.
+	// The gap itself is zero — `margin-top` on the message says which step is
+	// which (`.msg`, below) — so a run reads as one block, not as rows of a
+	// table.
+	gap: 0;
 	padding: 0.6rem 1rem 1.5rem;
 
 	@media (max-width: 40rem) {
 		padding: 0.5rem 0.75rem 1.25rem;
-		gap: 0.5rem;
 	}
 	// No scroll-behavior:smooth here: smooth autoscroll is done by a rAF
 	// loop (lib/autoscroll.js) that tags its own writes, so user scrolls
@@ -557,6 +561,17 @@ main.tavla {
 	display: flex;
 	flex-direction: column;
 	gap: 0.35rem;
+	// The step before a message: a hair inside a voice's run, a step you can see
+	// where the voice changes (`.run-head` carries `is_run_head`, `App.svelte`).
+	margin-top: 0.15rem;
+
+	&.run-head {
+		margin-top: 0.6rem;
+	}
+
+	&:first-child {
+		margin-top: 0;
+	}
 	// No entry animation: a message that re-mounts — the pending→saved settle
 	// re-keys one node, and a drop re-hangs the tail without touching its keys —
 	// must not read as a newly arrived one.
@@ -578,16 +593,20 @@ main.tavla {
 			background: var(--button-base, #0c2d48);
 			white-space: pre-wrap;
 			max-width: 75%;
-			// The slot the time and the state marks stand in rides this
-			// padding's bottom-right corner from *inside* the bubble
-			// (`MsgSlot.svelte`) — the padding is the air a numeral or a `!`
-			// needs, and no glyph ever lands on a word. **`flow-root`, because
-			// that slot is a float**: a full last line pushes it onto a line of
-			// its own *inside* the bubble (WhatsApp's own), and the bubble's
-			// height has to grow to hold it (a plain block's would not have to).
+			// The message's own facts stand **beside the plate, on the side that
+			// faces the middle of the conversation** (the human's ruling): the time
+			// is *placed* outside it (`.msg .time-slot`, below), so it costs the
+			// flow nothing and never lands on a word — while a ghost's **state**
+			// mark keeps its place in the flow (a float, see `UserMessage.svelte`),
+			// because a clock or a `!` is a fact the message carries and a thumb
+			// has to be able to reach it. So the plate pads like a plate, and pays
+			// no air for a numeral that is not inside it any more. `position:
+			// relative` is what the placed slot hangs on; `flow-root` is what holds
+			// the state's float.
+			position: relative;
 			display: flow-root;
-			padding: 0.65rem 1rem;
-			border-radius: 0.4rem;
+			padding: 0.45rem 0.8rem;
+			border-radius: 0.5rem;
 			overflow-wrap: break-word;
 
 			@media (max-width: 40rem) {
@@ -1174,17 +1193,112 @@ footer .files,
 
 // ── **The facts in the message** ──────────────────────────────────────
 // A message carries its own facts (`docs/ui/plan.md` §The chat's own
-// silence, the human's "lets do ii"): the time inside a person's bubble at
-// its bottom-right corner (or the state mark where a ghost's time will be),
-// a dim head row on the box's answers, the corner of the media band where
-// the pictures are the whole message. `MsgSlot.svelte` draws all three;
-// `lib/acts.js` is the rule.
+// silence, the human's "lets do ii"): its time beside it, and a state mark
+// where a ghost's time will be. `MsgSlot.svelte` draws them; `lib/acts.js`
+// is the rule.
+//
+// **The time stands beside the plate, on the side that faces the middle of
+// the conversation** (the human's ruling). The numeral is *placed*, never
+// flowed, and outside the bubble: a plate on the right wears it on its left,
+// a plate on the left on its right — so both read from the conversation's own
+// middle, no line of words ever pays for the numeral, and no numeral can land
+// on one. The *state* is the other way round: a clock or a red `!` is a fact
+// the message carries, so it keeps a place in the flow where a thumb can
+// reach it (`MsgSlot.svelte`'s `state-slot`).
+//
+// The answer has no plate at all — its prose *is* the message — so its column
+// keeps the lane clear instead of standing the numeral outside it: the prose
+// ends one lane short of the column's edge, and the time stands in that room.
 //
 // What stood here before was a line of its own under every message
 // (`MsgLine.svelte`, 28px a desk, 44 a finger) whose main content was a lone
 // `⋯` — the gap the human complained about. The acts are behind the hand
 // now: this gutter mark, a right-click, and the header's selection mode for
 // a finger.
+
+// The air between a plate and its time, and the lane the answer's column keeps
+// for it: a numeral is `Yesterday` wide at most (`.at`, below), plus that air.
+$time-gap: 0.45rem;
+$time-lane: 4rem;
+
+.msg .time-slot {
+	position: absolute;
+	// A plate standing on the left (somebody else's line): its time is on its
+	// right, the side that faces the middle of the conversation.
+	left: 100%;
+	margin-left: $time-gap;
+	bottom: 0.15rem;
+}
+
+// …and mine stands on the right, so its time faces the middle on its left.
+.msg.user:not(.other) .time-slot {
+	left: auto;
+	margin-left: 0;
+	right: 100%;
+	margin-right: $time-gap;
+}
+
+// The answer: no plate to stand outside of, so the lane is reserved with the
+// column's own padding — that is what the prose stops short of, and the room
+// the numeral is placed in.
+.msg.assistant {
+	padding-right: $time-lane;
+
+	.time-slot {
+		left: calc(100% - #{$time-lane} + #{$time-gap});
+		margin-left: 0;
+	}
+}
+
+// A media-only message's slot keeps the band's own plate (its carrier is
+// already placed), so it is not positioned twice — and the offsets above are
+// no business of a box that is not placed.
+.msg .band-slot .time-slot,
+.msg.user .band-slot .time-slot {
+	position: static;
+	left: auto;
+	right: auto;
+	margin: 0;
+}
+
+// The numeral itself: quiet until the hand comes to the message.
+.msg .at {
+	opacity: 0;
+	transition: opacity 0.12s ease;
+}
+
+.msg:hover .at,
+.msg:focus-within .at {
+	opacity: 0.7;
+}
+
+// A screen you hold has no hand to come, and no room beside a plate: there the
+// numeral stands in the message's own corner, as it always did — inside the
+// bubble for a person's line, at the column's edge for the box's, whose prose
+// then reaches that edge again. The plates pay the air it needs.
+@media (hover: none) {
+	.msg .at {
+		opacity: 0.7;
+	}
+
+	.msg .time-slot,
+	.msg.user:not(.other) .time-slot,
+	.msg.assistant .time-slot {
+		left: auto;
+		right: 0.5rem;
+		margin: 0;
+		bottom: 0.25rem;
+	}
+
+	.msg.user .bubble {
+		padding-bottom: 1.3rem;
+	}
+
+	.msg.assistant {
+		padding-right: 0;
+		padding-bottom: 1.3rem;
+	}
+}
 // **The gutter's `⋯`** — a small mark floating in the message's own outer
 // gutter (the empty margin beside the log column): absolutely placed, so it
 // costs the flow nothing, and at the same reach every time. Quiet until the

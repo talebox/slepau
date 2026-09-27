@@ -3,11 +3,11 @@
  * the drawings of them, held to the human's ruling ("lets do ii", WhatsApp's
  * shape):
  *
- * - the time lives **inside** the message: a person's bubble carries it at
- *   its bottom-right corner (the last line's tail, `MsgSlot.svelte`), the
- *   box's answers carry it in their dim head row (`Lyra · 09:59` in a room,
- *   the time alone in the box's own chat), and a media-only message wears it
- *   over the band's own corner;
+ * - the time lives **beside** the message, on the side that faces the middle
+ *   of the conversation (the human's ruling): placed outside a person's
+ *   bubble — left of one on the right, right of one on the left — in the lane
+ *   the box's answers keep at their column's inner edge, and over the band's
+ *   own corner for a media-only message;
  * - **nothing else stands under a message**: the `.msg-line` row is gone —
  *   from the stylesheet, from both message components, and from the log;
  * - the acts are **behind the hand**: a small `⋯` floating in the message's
@@ -234,7 +234,7 @@ test("a refusal reads as a sentence, never as a status or a page", () => {
 
 // ── the drawings ───────────────────────────────────────────────────────
 
-test("the time is a numeral inside the message, never a phrase standing under it", () => {
+test("the time is a numeral beside the message's plate, never a phrase standing under it", () => {
 	// `lib/time.js::stamp` is the rule (time.test.js); this is where it is read.
 	assert.match(slot, /import \{ absolute, iso, stamp \} from "\.\/lib\/time\.js"/)
 	assert.match(slot, /\{stamp\(msg\.at\)\}/, "the visible reading is the date rule")
@@ -246,17 +246,38 @@ test("the time is a numeral inside the message, never a phrase standing under it
 	)
 	assert.ok(!/PassedSince/.test(markup(slot)), "no ticking phrase stands in the flow any more")
 
-	// A person's bubble: the slot is *inside* the bubble, floated to its
-	// bottom-right corner. The box's answers: a dim head row.
+	// Both messages carry it — and it is *placed*, outside the plate, on the side
+	// that faces the middle of the conversation (the human's ruling): the hand is
+	// what draws it, and no line of words pays for it.
 	assert.match(user, /<MsgSlot \{msg\} \{state\} on_acts=\{on_acts\} \/>/, "the bubble carries it")
+	assert.match(assistant, /<MsgSlot \{msg\} \/>/, "the box's answer carries its own")
+	assert.match(rule(scss, ".msg .time-slot"), /position: absolute/, "placed, not flowed")
+	assert.match(rule(scss, ".msg .time-slot"), /left: 100%/, "a plate on the left wears it on its right")
 	assert.match(
-		rule(read("./UserMessage.svelte").split("<style>")[1], ".bubble :global(.msg-slot)"),
-		/float: right/,
-		"and the slot rides the last line's tail"
+		rule(scss, ".msg.user:not(.other) .time-slot"),
+		/right: 100%/,
+		"mine stands on the right: its time faces the middle on its left"
 	)
-	assert.match(assistant, /<span class="who">[\s\S]*?<MsgSlot \{msg\} \/>[\s\S]*?<\/span>/, "the head row carries the box's own")
-	assert.match(assistant, /\{\$assistant_name \|\| msg\.name\}<\/span>/, "the name where a room draws one")
-	assert.match(assistant, /class="sep" aria-hidden="true">·<\/span>/, "and the · between name and time")
+	assert.match(
+		rule(scss, ".msg.assistant"),
+		/padding-right: \$time-lane/,
+		"the answer has no plate, so its column keeps the lane clear"
+	)
+	assert.match(rule(scss, ".msg .at"), /opacity: 0/, "quiet until the hand comes")
+	assert.match(rule(scss, ".msg:focus-within .at"), /opacity: 0\.7/, "and drawn under it")
+	assert.ok(!/padding: 0\.45rem 0\.8rem 1\.3rem/.test(scss), "the bubble pays no air for the time any more")
+
+	// The **state** is the exception: a fact the message carries, in the flow,
+	// where a thumb reaches it — riding the last line's tail.
+	assert.match(
+		rule(read("./UserMessage.svelte").split("<style>")[1], ".bubble :global(.state-slot)"),
+		/float: right/,
+		"the state slot rides the last line's tail"
+	)
+
+	// A media message is not an exception: its band's corner is the slot.
+	assert.match(user, /<span class="band-slot"><MsgSlot \{msg\} \{state\} on_acts=\{on_acts\} \/><\/span>/)
+	assert.match(rule(scss, ".msg.user .band-slot .time-slot"), /position: static/, "the band's plate is already placed")
 })
 
 test("the state mark takes the time's slot, is named, and opens the acts that fix it", () => {

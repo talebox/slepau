@@ -17,6 +17,11 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 
 const src = readFileSync(new URL("./App.svelte", import.meta.url), "utf8")
+const drawer = readFileSync(new URL("./Sidebar.svelte", import.meta.url), "utf8")
+const wait = readFileSync(new URL("./Wait.svelte", import.meta.url), "utf8")
+const composer = readFileSync(new URL("./Composer.svelte", import.meta.url), "utf8")
+const log = readFileSync(new URL("./Log.svelte", import.meta.url), "utf8")
+const head = readFileSync(new URL("./Header.svelte", import.meta.url), "utf8")
 const picker = readFileSync(new URL("./Picker.svelte", import.meta.url), "utf8")
 const user = readFileSync(new URL("./UserMessage.svelte", import.meta.url), "utf8")
 const assistant = readFileSync(new URL("./AssistantMessage.svelte", import.meta.url), "utf8")
@@ -32,43 +37,59 @@ const template = (s) =>
 /** The App's own template — the standing tests below read this. */
 const markup = template(src)
 
+/** The drawer's template — the list and its rows (`Sidebar.svelte`). */
+const list = template(drawer)
+
 test("a chat list carries dates, not day words and not \"ago\"", () => {
-	assert.ok(!/conv-group/.test(src), "no TODAY/YESTERDAY headings anywhere")
-	assert.ok(!/"Today"/.test(src), "and no day label left to draw")
-	// The row's own stamp is the date the pure rule answers (`time.test.js`),
-	// and the message band's relative phrase (`PassedSince`) is not this
-	// file's any more — it is the next pass and it is painted there.
-	assert.match(markup, /\{stamp\(row\.at\)\}/, "the row shows a date")
-	assert.match(markup, /\{stamp\(hit\.at\)\}/, "…and so does a search hit")
-	assert.ok(!/PassedSince/.test(src), "the relative phrase left the drawer")
+	// The drawer's own (`Sidebar.svelte`), which is where the rows stand.
+	assert.ok(!/conv-group/.test(drawer), "no TODAY/YESTERDAY headings anywhere")
+	assert.ok(!/"Today"/.test(drawer), "and no day label left to draw")
+	// The row's own stamp is the date the pure rule answers, and the message
+	// band's relative phrase (`PassedSince`) is not this file's any more — it is
+	// the next pass and it is painted there. Cut 7: both sites read the one
+	// `lib/time.js::when`.
+	assert.match(list, /\{@const at = when\(row\.at\)\}/, "the row's instant is the one rule")
+	assert.match(list, /\{at\.text\}/, "the row shows a date")
+	assert.match(list, /\{@const at = when\(hit\.at\)\}/, "…and so does a search hit")
+	assert.ok(!/PassedSince/.test(drawer), "the relative phrase left the drawer")
 })
 
 test("the empty list is a pulse with its words in the title", () => {
-	assert.match(src, /class="conv-wait"/, "the placeholder is drawn")
-	assert.ok(!/Nothing yet/.test(src), "and it does not say \"nothing yet\"")
-	assert.match(src, /title=\{unanswered\}/, "the not-yet-answered words are a title")
-	assert.match(src, /class:off=\{\$socket_status\$\}/, "a box that cannot be reached stops it")
-	assert.ok(/conv-wait\.off span/.test(src), "…and the stillness is styled")
+	// One drawing, one rule (`Wait.svelte`, cut 6): the drawer's unanswered
+	// list, a refused search and the log's not-yet-arrived transcript.
+	assert.match(wait, /class="conv-wait"/, "the placeholder is drawn")
+	assert.ok(!/Nothing yet/.test(wait), "and it does not say \"nothing yet\"")
+	assert.match(wait, /title=\{unanswered\}/, "the not-yet-answered words are a title")
+	assert.match(wait, /class:off=\{stopped\}/, "a box that cannot be reached stops it")
+	assert.match(wait, /stopped = off \?\? \$socket_status\$/, "…by the socket's own word, or the caller's")
+	assert.ok(/conv-wait\.off span/.test(wait), "…and the stillness is styled")
+	assert.equal(
+		(drawer.match(/<Wait/g) ?? []).length + (log.match(/<Wait/g) ?? []).length,
+		3,
+		"…and the one pulse is all three places the app waits"
+	)
 })
 
 test("search says \"nothing matches\" as a mark, and never hides a refusal", () => {
-	assert.ok(!/Nothing matches\.<\/p>/.test(markup), "no sentence stands in the results")
-	assert.match(markup, /title="Nothing matches\."/, "the words are the mark's title")
-	assert.match(markup, /title="Couldn't search just now\."/, "a refused search keeps its words")
-	assert.match(markup, /class="conv-mark"/, "and the empty result is a struck magnifier")
+	assert.ok(!/Nothing matches\.<\/p>/.test(list), "no sentence stands in the results")
+	assert.match(list, /title="Nothing matches\."/, "the words are the mark's title")
+	assert.match(list, /said="Couldn't search just now\."/, "a refused search keeps its words")
+	assert.match(list, /class="conv-mark"/, "and the empty result is a struck magnifier")
 })
 
 test("Send and Stop are marks; their words are the title", () => {
-	assert.ok(!/>\s*Send\s*</.test(markup), "no Send word")
-	assert.ok(!/>Stop</.test(markup), "no Stop word")
-	assert.match(markup, /title="Send"\s+aria-label="Send"/, "the paper plane says so in words")
-	assert.match(markup, /title="Stop" aria-label="Stop"/, "and the square does too")
-	assert.match(markup, /class="send-mark"/)
-	assert.match(markup, /class="stop-mark"/)
+	// The composer's own markup (`Composer.svelte`); the App only mounts it.
+	const foot = template(composer)
+	assert.ok(!/>\s*Send\s*</.test(foot), "no Send word")
+	assert.ok(!/>Stop</.test(foot), "no Stop word")
+	assert.match(foot, /title="Send"\s+aria-label="Send"/, "the paper plane says so in words")
+	assert.match(foot, /title="Stop" aria-label="Stop"/, "and the square does too")
+	assert.match(foot, /class="send-mark"/)
+	assert.match(foot, /class="stop-mark"/)
 	// The compose pencil is gone and nothing took its place: the list itself is
 	// the people and the chats, and its one act is the row at its foot.
-	assert.ok(!/compose-btn/.test(src), "no compose mark stands over the list")
-	assert.match(markup, /class="conv-item new-group"/, "and `New group` is a row like the rest")
+	assert.ok(!/compose-btn/.test(drawer), "no compose mark stands over the list")
+	assert.match(list, /class="conv-item new-group"/, "and `New group` is a row like the rest")
 })
 
 test("the drawer's rows are named by their people, not by the topic title", () => {
@@ -77,8 +98,12 @@ test("the drawer's rows are named by their people, not by the topic title", () =
 	// by the box, a room by its people. The box's topic title stays where a
 	// person reads the chat itself — the header (`current_title`) and the
 	// export — and a search hit keeps the box's own title for what it found.
-	assert.match(markup, /\{row\.title\}/)
-	assert.ok(!/\{conv\.title\}/.test(markup), "no row is named by the box's title")
+	assert.match(list, /\{row\.title\}/)
+	assert.ok(!/\{conv\.title\}/.test(list), "no row is named by the box's title")
+	// Cut 4: the rename field's placeholder is the same name the row carries —
+	// a wordless group reads `anna, john` in the list *and* in the field.
+	assert.match(list, /placeholder=\{row\.title\}/, "the field agrees with the row it sits in")
+	assert.ok(!/conv_title/.test(drawer + src), "the drifted copy is gone")
 })
 
 test("the picker's empty roster says nothing; its failure keeps its sentence", () => {
@@ -118,7 +143,7 @@ test("the box's answering state keeps the turn's dots as its mark, and no senten
 		/<div class="bubble pending"><span class="dots"><span \/><span \/><span \/><\/span><\/div>/
 	)
 	assert.ok(!/pending"><[^>]*>[^<]*[A-Za-z]{3,}/.test(assistant), "no sentence stands in the pending mark")
-	assert.match(src, /class="stop-mark" aria-hidden="true" \/>/, "and the composer's Stop is a square, not a word")
+	assert.match(composer, /class="stop-mark" aria-hidden="true" \/>/, "and the composer's Stop is a square, not a word")
 })
 
 test("a failure is never silent: the mark, and the act that fixes it", () => {
@@ -129,7 +154,7 @@ test("a failure is never silent: the mark, and the act that fixes it", () => {
 	assert.match(acts, /said: "Drop it from the queue"/)
 	assert.match(src, /const refused = await send_again\(msg\)/, "the act reaches the queue")
 	assert.match(src, /const refused = msg\.ghost \? drop_owed\(msg\)/, "…and a ghost's drop is the device's own")
-	assert.match(src, /<RefusalMark said=\{sel_said\} \/>/, "a refusal in the bar is said")
+	assert.match(head, /<RefusalMark said=\{said\} \/>/, "a refusal in the bar is said")
 	assert.match(menu, /<RefusalMark \{said\} \/>/, "a refusal in the menu is said")
 	assert.match(readFileSync(new URL("./RefusalMark.svelte", import.meta.url), "utf8"), /title=\{said\}/, "as a red mark whose sentence is a hover/tap away")
 })

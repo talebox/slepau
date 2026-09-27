@@ -28,6 +28,20 @@ import { media_url } from "./media.js"
 export const left_behind = (files = []) =>
 	files.filter((f) => f.state === "error").map((f) => f.name)
 
+/**
+ * **Can this composer send?** One rule, read by the Send mark and by the
+ * handler behind it — `store.js`'s sender keeps the last word (`send` takes
+ * `take()`'s landed files and answers `null` when there are none).
+ *
+ * The words are trimmed (the box stores a markdown line), and a message may
+ * be files and no words — then the files are the message. **Only files that
+ * landed count**: `take` keeps `state === "ready"` and nothing else, so a tray
+ * of only failed files is not a message — it is a tap that would do nothing at
+ * all, silently, which is the bug this rule fixes.
+ */
+export const sendable = ({ text = "", files = [], uploading = false, wait = false } = {}) =>
+	(String(text).trim() !== "" || files.some((f) => f.state === "ready")) && !uploading && !wait
+
 export function create_tray(upload) {
 	/** The files, oldest first: `{key, name, image, state, id?, url?, error?}`. */
 	const files$ = writable([])

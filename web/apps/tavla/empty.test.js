@@ -20,7 +20,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { compile } from "svelte/compiler"
 
-const src = readFileSync(new URL("./App.svelte", import.meta.url), "utf8")
+const src = readFileSync(new URL("./Log.svelte", import.meta.url), "utf8")
 
 /** The template only — the scripts and the stylesheet out of the way. */
 const markup = src
@@ -56,8 +56,8 @@ test("the shapes are drawn in the house stroke, faint", () => {
 	assert.match(rule, /opacity: 0\.5/, "faint — a threshold, not furniture")
 })
 
-test("App.svelte still compiles, threshold and all", () => {
-	const { warnings } = compile(src, { generate: "dom", filename: "App.svelte" })
+test("Log.svelte still compiles, threshold and all", () => {
+	const { warnings } = compile(src, { generate: "dom", filename: "Log.svelte" })
 	assert.deepEqual(
 		warnings.map((w) => `${w.code}: ${w.message}`),
 		[]

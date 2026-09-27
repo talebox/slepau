@@ -16,6 +16,31 @@
  *  an empty one is not asked at all. */
 export const clean = (q) => String(q ?? "").trim()
 
+/** A query in the box means results: the list is the answers now. */
+export const has_query = (q) => clean(q) !== ""
+
+/** The answer on screen is the answer to *this* query — so an empty list is
+ *  "nothing matches" and not "not back yet". */
+export const is_answered = (q, asked) => has_query(q) && asked === clean(q)
+
+/**
+ * What a keystroke asks of the search, as one word: `"clear"`, `"up"`,
+ * `"down"`, `"open"` — or `null`, the input's own. The drawer's keymap, minus
+ * the pixels (`Sidebar.svelte` calls it and moves the cursor).
+ *
+ * The dead half is gone with it: a cursor that only `step` moves never leaves
+ * the list, so `Enter` always stands on a hit — `hits[cursor] ?? hits[0]` was
+ * answering a state that cannot exist.
+ */
+export function search_key(key, hits = [], cursor = 0) {
+	if (key === "Escape") return "clear"
+	if (!hits.length) return null
+	if (key === "ArrowDown") return "down"
+	if (key === "ArrowUp") return "up"
+	if (key === "Enter") return "open"
+	return null
+}
+
 /**
  * "Only the newest ask counts." Every ask takes a ticket; when its answer
  * lands, `current(t)` says whether anyone still wants it — a slow answer for a

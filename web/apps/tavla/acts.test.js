@@ -45,11 +45,15 @@ import {
 
 const read = (name) => readFileSync(new URL(name, import.meta.url), "utf8")
 const src = read("./App.svelte")
+const log = read("./Log.svelte")
+const head = read("./Header.svelte")
+const drawer = read("./Sidebar.svelte")
 const assistant = read("./AssistantMessage.svelte")
 const user = read("./UserMessage.svelte")
 const slot = read("./MsgSlot.svelte")
 const gutter = read("./GutterAct.svelte")
 const menu = read("./MsgMenu.svelte")
+const composer = read("./Composer.svelte")
 const icon = read("./ActIcon.svelte")
 const scss = read("./index.scss")
 
@@ -235,15 +239,13 @@ test("a refusal reads as a sentence, never as a status or a page", () => {
 // ── the drawings ───────────────────────────────────────────────────────
 
 test("the time is a numeral beside the message's plate, never a phrase standing under it", () => {
-	// `lib/time.js::stamp` is the rule (time.test.js); this is where it is read.
-	assert.match(slot, /import \{ absolute, iso, stamp \} from "\.\/lib\/time\.js"/)
-	assert.match(slot, /\{stamp\(msg\.at\)\}/, "the visible reading is the date rule")
-	assert.match(slot, /datetime=\{iso\(msg\.at\)\}/)
-	assert.match(
-		slot,
-		/title=\{ago \? `\$\{ago\} ago — \$\{absolute\(msg\.at\)\}` : absolute\(msg\.at\)\}/,
-		"the relative reading and the absolute instant are a hover away"
-	)
+	// `lib/time.js::when` is the one rule (time.test.js); this is where it is read
+	// — the numeral on screen, the instant a machine reads, the hover.
+	assert.match(slot, /import \{ when \} from "\.\/lib\/time\.js"/)
+	assert.match(slot, /\$: at = when\(msg\?\.at, \{ ago \}\)/, "the message's own line is the one rule")
+	assert.match(slot, /\{at\.text\}/, "the visible reading is the date rule")
+	assert.match(slot, /datetime=\{at\.datetime\}/)
+	assert.match(slot, /title=\{at\.title\}/, "the relative reading and the absolute instant are a hover away")
 	assert.ok(!/PassedSince/.test(markup(slot)), "no ticking phrase stands in the flow any more")
 
 	// Both messages carry it — and it is *placed*, outside the plate, on the side
@@ -343,18 +345,45 @@ test("the press rules: a right-click anywhere, a finger's long-press only off pr
 
 test("the one state that must outlive a settle is held above the log", () => {
 	assert.match(src, /let menu_at = null/, "App holds it, by the message's place in the log")
-	assert.match(src, /on_acts=\{\(at\) => open_acts\(i, at\)\}/, "and hands it down by that place")
+	// The log hands it down by that place — both message components are told the
+	// anchor they were asked from (`Log.svelte`), and the App keeps the state.
+	assert.match(log, /on_acts=\{\(at\) => on_acts\(i, at\)\}/, "and hands it down by that place")
 	assert.equal(
-		(src.match(/on_acts=\{\(at\) => open_acts\(i, at\)\}/g) ?? []).length,
+		(log.match(/on_acts=\{\(at\) => on_acts\(i, at\)\}/g) ?? []).length,
 		2,
 		"both message components are told the anchor they were asked from"
 	)
 	assert.match(src, /if \(menu_in !== \$current_id\)/, "another conversation closes it")
 	assert.match(src, /closest\?\.\("\.msg-menu, \.gutter-act, \.state-mark"\)/, "a click outside the menu puts it away")
-	assert.match(src, /else if \(menu_at !== null\) menu_at = null/, "and so does Escape")
+	assert.match(src, /if \(menu_at !== null\) menu_at = null/, "and so does Escape")
+	assert.match(
+		src,
+		/if \(sidebar\?\.escape\(\) \|\| header\?\.escape\(\)\) return\n\t\tif \(menu_at !== null\) menu_at = null\n\t\telse if \(selecting !== null\) leave_selecting\(\)/,
+		"the ladder stays ordered: the surfaces' own transients first (picker, then the header's menus), then the menu, then the mode"
+	)
 	assert.ok(
 		!/menu_at/.test(assistant) && !/menu_at/.test(user),
 		"no message keeps the state itself — the pending→saved swap rebuilds it"
+	)
+})
+
+test("one owner of the window's keydown: each surface answers `escape()`", () => {
+	// §2 trap 3: if Header and Sidebar each registered their own window
+	// listener, Escape's priority would be registration order. They answer for
+	// their own transients instead, and the App orders them.
+	assert.match(head, /export function escape\(\)/, "the header answers for its two menus")
+	assert.match(
+		head,
+		/if \(menu_open\) \{[\s\S]*?return true[\s\S]*?if \(effort_open\) \{/,
+		"the ⋯ before the effort menu — the order the old ladder kept"
+	)
+	assert.match(drawer, /export function escape\(\)/, "the drawer answers for the picker")
+	assert.match(drawer, /if \(!picking\) return false/, "…and only the picker comes first in the App's ladder")
+	const hooks = (text) => (text.match(/^\s*<svelte:window/gm) ?? []).length
+	assert.equal(
+		hooks(src) + hooks(head) + hooks(drawer) + hooks(log) + hooks(composer) + hooks(read("./Wait.svelte")),
+		1,
+		"and exactly one window hook stands in the app (a comment naming it is not one)"
 	)
 })
 
@@ -363,8 +392,10 @@ test("a refusal is said once, where the act was — in the menu or in the bar", 
 	assert.match(src, /if \(refused\) menu_said = refused/, "a refused send again is said in the menu")
 	assert.match(src, /const refused = msg\.ghost \? drop_owed\(msg\) : await delete_message\(msg\)/)
 	assert.match(src, /if \(refused\) \{\s*sel_said = refused\s*return\s*\}/, "and a refused drop in the bar keeps the mode")
-	assert.match(src, /Couldn't copy, select it by hand\./, "a refused clipboard is said")
-	assert.match(src, /<RefusalMark said=\{sel_said\} \/>/, "the bar's refusal is the mark")
+	assert.match(src, /menu_said = COPY_REFUSED/, "a refused clipboard is said — one sentence (cut 5)")
+	assert.match(head, /\{COPY_REFUSED\}/, "…and the header's own note reads the same constant")
+	assert.match(read("./lib/acts.js"), /export const COPY_REFUSED = "Couldn't copy, select it by hand\."/, "one home, beside STILL")
+	assert.match(head, /<RefusalMark said=\{said\} \/>/, "the bar's refusal is the mark")
 	const mark = read("./RefusalMark.svelte")
 	assert.match(mark, /title=\{said\}/, "a refusal's sentence is its mark's title")
 	assert.match(mark, /aria-label=\{said\}/, "…and its name")
@@ -417,16 +448,20 @@ test("a new chat's screen carries no sentence, and needs no name", () => {
 	// **The only words are the conversation's** (`docs/ui/plan.md` §The chat's
 	// own silence): the threshold is the drawn answer shapes, so the sentence
 	// that named the box there — and the derived name it needed — are gone.
-	assert.ok(!/Ask \{called\} anything/.test(markup(src)), "the invitation sentence is gone")
-	assert.match(markup(src), /class="answer-shapes"/, "the shapes are what stands")
+	assert.ok(!/Ask \{called\} anything/.test(markup(log)), "the invitation sentence is gone")
+	assert.match(markup(log), /class="answer-shapes"/, "the shapes are what stands")
 })
 
 // ── the composer: a failed chip is not a silent omission ────────────────
 
 test("a send says what it left behind, and never holds the words for a file", () => {
-	assert.match(src, /import \{ left_behind \} from "\.\/lib\/attach\.js"/)
-	assert.match(src, /const left = left_behind\(\$attachments\)/)
-	assert.match(src, /Sent without \{tray_note\.join\(", "\)\}/)
+	// The composer's own (`Composer.svelte`): the words and the tray are one
+	// component's, with `sendable` (`lib/attach.js`) the one guard over both.
+	assert.match(composer, /import \{ left_behind, sendable \} from "\.\/lib\/attach\.js"/)
+	assert.match(composer, /const left = left_behind\(\$attachments\)/)
+	assert.match(composer, /Sent without \{tray_note\.join\(", "\)\}/)
+	assert.match(composer, /disabled=\{!can_send\}/, "the mark reads the one guard")
+	assert.match(composer, /if \(!can_send\) return/, "…and so does the handler behind it")
 	assert.match(scss, /\.tray-note \{\n\t\tmargin: 0;/)
 })
 
@@ -435,6 +470,11 @@ test("a send says what it left behind, and never holds the words for a file", ()
 test("every touched component still compiles, marks and all", () => {
 	for (const [name, text] of [
 		["App.svelte", src],
+		["Wait.svelte", read("./Wait.svelte")],
+		["Composer.svelte", composer],
+		["Log.svelte", log],
+		["Header.svelte", head],
+		["Sidebar.svelte", drawer],
 		["AssistantMessage.svelte", assistant],
 		["UserMessage.svelte", user],
 		["MsgSlot.svelte", slot],

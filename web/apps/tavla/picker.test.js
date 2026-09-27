@@ -107,3 +107,30 @@ test("you are never a row here", () => {
 	assert.match(src, /p\.user !== me/)
 	assert.match(src, /export let me = ""/)
 })
+
+// ── the panel's door, as a rule (`lib/picker.js`) ──────────────────────
+
+const { gives_drawer, stands_back, took_drawer } = await import("./lib/picker.js")
+
+test("opening the panel from the header takes the drawer with it", () => {
+	// The panel lives *in* the drawer: a shut drawer has to be opened for it,
+	// and that is what `took` remembers — the sidebar hands both to the rule.
+	assert.equal(took_drawer(false), true, "a shut drawer is one we opened")
+	assert.equal(took_drawer(true), false, "a drawer already standing is nobody's to give back")
+})
+
+test("the drawer goes back with the panel — on a phone only", () => {
+	assert.equal(gives_drawer(true, true), true, "a takeover opened for the panel goes with it")
+	assert.equal(gives_drawer(true, false), false, "a drawer that was already standing stays")
+	assert.equal(
+		gives_drawer(false, true),
+		false,
+		"a wide drawer is a column beside the chat: dropping it would move the chat"
+	)
+})
+
+test("the ✕ stands you back in the chat the panel was started from", () => {
+	assert.equal(stands_back("c1"), true)
+	assert.equal(stands_back(null), false, "`+ New group` never left the chat under it")
+	assert.equal(stands_back(undefined), false, "and a panel with no chat behind it stands nowhere")
+})

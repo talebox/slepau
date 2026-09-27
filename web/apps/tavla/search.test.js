@@ -7,7 +7,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { clean, latest, step, find, split } from "./lib/search.js"
+import { clean, latest, step, find, split, has_query, is_answered, search_key } from "./lib/search.js"
 import { file_name, href } from "./lib/export_md.js"
 
 // ── What goes on the wire ──────────────────────────────────────────────
@@ -104,4 +104,34 @@ test("an export is named for the chat, never for a path", () => {
 
 test("the export door is one url, and it is the id's own", () => {
 	assert.equal(href("babab_dabab"), "/tavla/conversations/babab_dabab/export")
+})
+
+// ── the drawer's predicate and keymap, as a rule (§3g) ─────────────────
+
+test("a query in the box means results; an empty list is 'nothing matches' only after an answer", () => {
+	assert.equal(has_query("lake"), true)
+	assert.equal(has_query("   "), false, "whitespace is nothing to look for")
+	assert.equal(has_query(""), false)
+	assert.equal(has_query(null), false)
+
+	assert.equal(is_answered("lake", "lake"), true, "the answer on screen is this query's")
+	assert.equal(is_answered("lake ", "lake"), true, "both sides are the query the box hears")
+	assert.equal(is_answered("lake", "river"), false, "an answer to a query typed past is nobody's")
+	assert.equal(is_answered("lake", ""), false, "the ask is still out")
+	assert.equal(is_answered("", ""), false, "no query, no results to answer")
+})
+
+test("the keymap is one rule: Escape clears, the arrows move, Enter opens", () => {
+	const hits = [{ id: "a" }, { id: "b" }]
+	assert.equal(search_key("Escape", [], 0), "clear", "Escape leaves the search, hits or no hits")
+	assert.equal(search_key("Enter", [], 0), null, "nothing to open: the input's own key")
+	assert.equal(search_key("ArrowDown", hits, 0), "down")
+	assert.equal(search_key("ArrowUp", hits, 1), "up")
+	assert.equal(search_key("Enter", hits, 1), "open")
+	assert.equal(search_key("a", hits, 0), null, "typing is the input's own business")
+	assert.equal(search_key("ArrowDown", [], 0), null, "a list that never answered moves nothing")
+	// The cursor only `step` moves never leaves the list, so Enter always stands
+	// on a hit — the dead `?? hits[0]` answered a state that cannot exist (§4).
+	assert.equal(step(0, 2, -1), 0)
+	assert.equal(step(1, 2, 1), 1)
 })

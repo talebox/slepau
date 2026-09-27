@@ -20,6 +20,8 @@ import { chosen, key_of, leave, selection_acts, toggle } from "./lib/selection.j
 import { mine_of } from "./lib/acts.js"
 
 const src = readFileSync(new URL("./App.svelte", import.meta.url), "utf8")
+const head = readFileSync(new URL("./Header.svelte", import.meta.url), "utf8")
+const log = readFileSync(new URL("./Log.svelte", import.meta.url), "utf8")
 const user = readFileSync(new URL("./UserMessage.svelte", import.meta.url), "utf8")
 
 const msg = (fields) => ({ role: "user", content: "the words", node: "n1", ...fields })
@@ -114,19 +116,22 @@ test("Escape, ✕ and every act that lands answer the one value the mode is off 
 	assert.equal(leave([]) ?? null, null, "whatever was picked goes with it")
 	assert.match(src, /selecting = leave\(\)/, "the bar's acts land and leave")
 	assert.match(src, /else if \(selecting !== null\) leave_selecting\(\)/, "and Escape leaves the mode")
-	assert.match(src, /Select messages…/, "the header's ⋯ is the one door in")
-	assert.match(src, /class="sel-bar notch-clear"/, "and the header becomes the surface")
-	assert.match(src, /aria-label=\{`\$\{picked_msgs\.length\} selected`\}/, "the count is a numeral")
-	assert.match(src, /<ActIcon id=\{act\.id\} size=\{18\} \/>/, "the acts are marks, not words")
-	assert.match(src, /aria-label=\{act\.word\}/, "with every mark's name kept")
+	// The bar itself is the header's (`Header.svelte`): the App hands it the
+	// count, the acts and the said, and takes back the taps.
+	assert.match(head, /Select messages…/, "the header's ⋯ is the one door in")
+	assert.match(head, /class="sel-bar notch-clear"/, "and the header becomes the surface")
+	assert.match(head, /aria-label=\{`\$\{picked\} selected`\}/, "the count is a numeral")
+	assert.match(head, /<ActIcon id=\{act\.id\} size=\{18\} \/>/, "the acts are marks, not words")
+	assert.match(head, /aria-label=\{act\.word\}/, "with every mark's name kept")
+	assert.match(src, /acts=\{bar_acts\}/, "…and the App draws them from its own state")
 })
 
 test("a tap in the mode picks; a drag that selected text is not a tap", () => {
-	assert.match(src, /picking=\{selecting !== null\}/, "the log hands the mode down")
+	assert.match(log, /picking=\{selecting !== null\}/, "the log hands the mode down")
 	assert.match(user, /export let picking = false/, "the message holds it")
 	assert.match(user, /\$: press_params = \{ picking, on_menu: on_acts, on_pick \}/, "and its press rules read it")
 	assert.match(user, /use:press=\{press_params\}/)
-	assert.match(src, /on_pick=\{\(\) => pick_key\(key_of\(msg\)\)\}/, "and a tap tells the log which key it picked")
+	assert.match(log, /on_pick=\{\(\) => on_pick\(key_of\(msg\)\)\}/, "and a tap tells the log which key it picked")
 	assert.match(user, /export let on_pick = \(\) => \{\}/)
 	const press = readFileSync(new URL("./lib/press.js", import.meta.url), "utf8")
 	assert.match(press, /picking/, "the press rules know the mode")

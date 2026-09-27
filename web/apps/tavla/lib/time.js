@@ -3,11 +3,11 @@
  *
  * Two visible forms, one rule each: a **row** carries the date (`stamp` — a
  * date is data, `docs/ui/plan.md` §The chat's own silence), and a message's
- * own line carries the relative phrase (`@comps/PassedSince`, the message
- * band's own pass). Behind both stand these two, what a hover adds: the local
- * time in words, and the same instant in the machine-readable form a
- * `<time datetime>` wants. All three take Unix seconds, which is what a
- * node's `at` is (`docs/tavla.md` §9, P4).
+ * own line also carries the relative phrase (`MsgSlot.svelte` hands it in
+ * from `@utils/utils::passed_since_pretty`, this lib does not read a clock
+ * for it). Behind both stands `when`: the local time in words, and the same
+ * instant in the machine-readable form a `<time datetime>` wants. All of them
+ * take Unix seconds, which is what a node's `at` is (`docs/tavla.md` §9, P4).
  */
 
 /** The local, absolute time: `2026-09-16, 14:32:07` in whatever the browser's
@@ -16,6 +16,24 @@ export const absolute = (secs) => new Date(secs * 1000).toLocaleString()
 
 /** …and the same instant for a `<time datetime>`: ISO 8601, UTC. */
 export const iso = (secs) => new Date(secs * 1000).toISOString()
+
+/**
+ * The `<time>` triple as one rule: the reading on screen, the instant a machine
+ * reads, and what a hover adds.
+ *
+ * A row's `title` is the bare absolute instant; a message's own line also
+ * carries the relative phrase (`13 s ago — <absolute>`) — `ago` is that phrase,
+ * handed in by the message band's own reader of the clock
+ * (`MsgSlot.svelte`, `@utils/utils::passed_since_pretty`), so the composition
+ * has one home and no surface invents its own hover.
+ */
+export function when(secs, { ago = null } = {}) {
+	return {
+		text: stamp(secs),
+		datetime: iso(secs),
+		title: ago ? `${ago} ago — ${absolute(secs)}` : absolute(secs),
+	}
+}
 
 /** Whole days between two local midnights — the calendar's days, not 24-hour
  *  blocks, so an evening and the next morning are "yesterday" and not "22 h". */

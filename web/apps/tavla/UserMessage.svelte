@@ -4,7 +4,7 @@
 	import { edit_user, in_room, people$, me$, room } from "./store.js"
 	import { autogrow } from "./lib/autogrow.js"
 	import { face_of, person_name_owed } from "./lib/rooms.js"
-	import { touch } from "./lib/env.js"
+	import { sends_on_enter } from "./lib/env.js"
 	import FileChips from "./FileChips.svelte"
 	import MediaBand from "./MediaBand.svelte"
 	import GutterAct from "./GutterAct.svelte"
@@ -15,7 +15,7 @@
 	export let msg
 	/** Is this the head of the speaker's run — the one place in a room where the
 	 *  name is owed? A name over every bubble is the redundant line it was meant
-	 *  to replace (App.svelte's `is_run_head`). */
+	 *  to replace (`lib/runs.js`'s `is_run_head`). */
 	export let run_head = false
 	/** Is this message's menu open? `App.svelte` holds it, by the message's
 	 *  place in the log — the one state that has to outlive a settle. */
@@ -76,7 +76,7 @@
 	}
 
 	function on_keydown(e) {
-		if (e.key === "Enter" && !e.shiftKey && !touch) {
+		if (sends_on_enter(e)) {
 			e.preventDefault()
 			save_edit()
 		} else if (e.key === "Escape") {

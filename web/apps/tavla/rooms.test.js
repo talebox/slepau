@@ -157,13 +157,14 @@ test("a pickup the box's row has outgrown is dropped, never left standing", () =
 	assert.deepEqual(members_of({ id: "r2", members: ["me"] }, pick.members), ["me"])
 })
 
-test("store.js keeps that promise: the pickup goes when the rows carry its room", () => {
-	const src = readFileSync(new URL("./store.js", import.meta.url), "utf8")
+test("the store keeps that promise: the pickup goes when the rows carry its room", () => {
+	const src = readFileSync(new URL("./store/room.js", import.meta.url), "utf8")
 	const at = src.indexOf("const armed$ = writable(null)")
-	assert.ok(at > -1, "the pickup is in the store")
-	assert.ok(
-		src.indexOf("export const conversations = derived") < at,
-		"and the rows it is watched against are declared above it"
+	assert.ok(at > -1, "the pickup is in the store's room")
+	assert.match(
+		src,
+		/import \{[^}]*conversations[^}]*\} from "\.\/views\.js"/,
+		"and the rows it is watched against are the views' own store"
 	)
 	assert.match(
 		src.slice(at),

@@ -1,0 +1,313 @@
+/**
+ * The room's screen and the acts that move it: who is in the conversation,
+ * what it is called, the people's faces, the read watermark, the picker's set
+ * (`armed$`), the sidebar's width, and the way between chats.
+ *
+ * `store/views.js` is the wire these read; nothing here is a view of its own.
+ * The tab's notice voice is wired here ([`notices`]) because a click on a
+ * bubble opens a room — the callback is handed to the views, never imported
+ * back from them.
+ */
+import { derived, get, writable } from "svelte/store"
+import { globalHistory } from "routing"
+
+import { app_base } from "@utils/base"
+import { fetchE, fetchJson } from "@utils/network"
+import { user_promise } from "@stores/user"
+import { assistant_in, box_thread, members_of, NEW_CHAT, others, pickup_for, room_title, row_title, row_unread } from "../lib/rooms.js"
+import { create_marks } from "../lib/read.js"
+import { room_in } from "../lib/link.js"
+import { API, busy, cache, conversations, current_id, notices, on_view, schedule_cache, sync, transcript } from "./views.js"
+import { clear, fail, patch_conversation } from "./errors.js"
+import { born, new_chat_effort } from "./effort.js"
+
+/** Where this island lives — `/app/tavla` in the shell, and the same answer
+ *  the shell routes by (`web/common/utils/base.js`). */
+const BASE = app_base("tavla")
+
+/**
+ * A notice clicked while this island is already open: the shell moves the URL
+ * (the bridge clicks an `<a href>` — `app/src/bridge.js`), and the room in it
+ * is the ask. A crossing *to* tavla reads the same query at boot, just above.
+ */
+globalHistory.listen(({ location: at }) => {
+	if (!at || at.pathname !== BASE) return
+	const id = room_in(at.search)
+	if (id && id !== get(current_id)) switch_chat(id)
+})
+
+// ── The room (`docs/tavla.md` §1/§3) ───────────────────────────────────
+/** Who you are: the picker's own row, and the name a room's list has to hold.
+ *  Auth's claims — the same object every island's `UserImg` draws from. */
+export const me$ = writable("")
+user_promise.then((u) => me$.set(u?.claims?.user ?? "")).catch(() => {})
+
+/** What the box last agreed to for a room, until its own row says the same:
+ *  a picker's reply is a transcript, and a transcript carries no room. For a
+ *  chat the box has not got yet it is the *only* word there is — the first
+ *  send is the one that carries the room (`docs/tavla.md` §9 step 4). */
+export const armed$ = writable(null)
+
+// The tab's own voice, wired before the rows are watched below: a bubble's
+// click opens a room, and `switch_chat` is this file's — the views take the
+// callback, never import it back.
+notices(switch_chat)
+
+/** The box's own row for a room it holds is newer than any pickup: every
+ *  pick is a `PATCH` the box answers and pings to every member, so once the
+ *  row for `armed.id` is here the box's word has caught up — it stops
+ *  standing in front of it. Without this a room another device changed
+ *  never catches up: `members_of`/`assistant_in` return the pickup, which
+ *  carries no room of its own, and the pick wins on this device forever. */
+conversations.subscribe(($rows) => {
+	const armed = get(armed$)
+	if (armed?.id && $rows.some((c) => c.id === armed.id)) armed$.set(null)
+})
+
+/** The people in the conversation on screen, you among them — the box's own
+ *  `members` off the sidebar's row wherever it has them, else what the picker
+ *  just set, else nobody (`[]`: a fresh chat, which is the one-to-one). */
+export const room = derived(
+	[conversations, current_id, armed$, me$],
+	([$rows, $id, $armed, $me]) => {
+		const row = $rows.find((c) => c.id === $id)
+		const members = members_of(row, pickup_for($armed, $id)?.members)
+		return {
+			members,
+			others: others(members, $me),
+			assistant: assistant_in($armed, $id, row),
+		}
+	},
+)
+
+/** A room with people in it: there the box answers **only when named**
+ *  (`docs/tavla.md` §0). A room of one is the assistant's own chat, where
+ *  every message is addressed to it and nothing changes. */
+export const in_room = derived(room, ($room) => $room.members.length > 1)
+
+/** What the chat is called when the box has no name for it: the room's people
+ *  (`lib/rooms.js`, `docs/tavla.md` §0). */
+export const current_title = derived(
+	[transcript, room],
+	([$t, $room]) => room_title($t?.title, $room.others),
+)
+
+/** Sidebar rows, named by **who the chat is with** (`lib/rooms.js`,
+ *  `row_title` — a one-to-one by the person, the box's thread by the box, a
+ *  room by its people; the topic title is the header's and the export's),
+ *  dotted only where the box says unread — never for the room you are
+ *  reading, and never from a device's own cache (§5) — wearing the box's mark
+ *  where the thread is the box's own, and carrying the newest message as the
+ *  row's second line (§3: `Summary.last`, a notice's sentence and the
+ *  drawer's own line). */
+export function row_view(conv, $me, $current, front, $assistant = "") {
+	return {
+		title: row_title(conv, $me, $assistant) || conv.title || NEW_CHAT,
+		dot: row_unread(conv.unread, conv.id, $current, front),
+		preview: conv.last?.preview ?? "",
+		at: conv.last?.at ?? 0,
+		box: box_thread(conv.members, conv.assistant, $me),
+	}
+}
+
+/** Does the composer have to wait? A one-to-one does: a second send while the
+ *  box answers is the 409 the sync contract keeps (`docs/tavla_sync.md`),
+ *  nothing saved. **A room does not** (`docs/tavla.md` §4): a plain message is
+ *  saved at once even mid-turn and a mention is saved and queued, so there is
+ *  nothing to wait for. */
+export const composer_wait = derived([busy, in_room], ([$busy, $room]) => $busy && !$room)
+
+/** Is something answering? A turn in flight says yes — and so does the
+ *  assistant's own chat's just-sent ghost, which is a turn on its way. A
+ *  room's ghost is not: a plain message starts no turn (`docs/tavla.md` §2/§4),
+ *  so Stop has nothing to stop there. */
+export const answering = derived(
+	[transcript, sync.ghosts$, current_id, in_room],
+	([$t, $ghosts, $id, $room]) => !!$t?.pending || (!$room && !!$id && $ghosts.has($id)),
+)
+
+/**
+ * The household's people, with the faces auth holds for them (`GET /auth/fed`'s
+ * `members` — **the roster is auth's, always has been**; nothing new is
+ * stored). Asked once a session and kept: one request draws every face on the
+ * screen, and a face per request is not a budget this island has (auth answers
+ * 2/s per address).
+ */
+export const people$ = writable({ state: "idle", list: [] })
+let people_request = null
+
+export function load_people() {
+	const held = get(people$)
+	if (held.state === "here") return Promise.resolve(held.list)
+	if (people_request) return people_request
+	people$.set({ state: "loading", list: [] })
+	people_request = fetchE("/auth/fed")
+		// A box with no federation still answers the roster — the people are
+		// the DB's, not the record's (auth's `get_doc`).
+		.then((r) => r.json())
+		.then((doc) => {
+			const list = Array.isArray(doc?.members) ? doc.members : []
+			people$.set({ state: "here", list })
+			return list
+		})
+		.catch(() => {
+			// Nothing to show, and the next open may ask again.
+			people_request = null
+			people$.set({ state: "failed", list: [] })
+			return []
+		})
+	return people_request
+}
+
+// ── Marking read (`docs/tavla.md` §5) ─────────────────────────────────
+/**
+ * The watermark: this device says which node it has rendered, and the box
+ * writes down the member's place. The scene — mounted, in front, debounced,
+ * on open, on each new view while in front, and on the way out — is
+ * `App.svelte`'s; `lib/read.js` is the rule, tested bare.
+ *
+ * A read is a position, not an action the person took, so this one write rides
+ * `quiet` and never ticks the gear (`@utils/network`). A refusal keeps the
+ * mark: a dot that stays is the honest direction of a failure.
+ */
+export const marks = create_marks({
+	post: (id, node) =>
+		fetchJson(`${API}/conversations/${id}/seen`, { body: { node }, quiet: true }),
+})
+
+// ── The picker's acts (`docs/tavla.md` §1/§9 step 4) ───────────────────
+/**
+ * **The names a room list has to carry, and who we are.**
+ *
+ * The two doors want different things, and the difference is the box's own
+ * (`slepau/tavla/src/ends.rs`): `PATCH /conversations/{id}` **refuses** a list
+ * without its sender ("a room you are not in is one you cannot open"), while
+ * the door that *mints* a chat puts the owner in itself (`born_room` — the
+ * sender always in it). So an existing chat needs your name and a draft does
+ * not, and a page that never learned the name (a session that ended under it,
+ * a door that answered without one) can still put a room together for the
+ * send that will carry it.
+ *
+ * Your name is `me$`'s, with the one ask behind it as a fallback — and `""`
+ * when neither knows, which only `set_room` has to refuse.
+ */
+async function my_name() {
+	return (
+		get(me$) ||
+		(await user_promise
+			.then((u) => u?.claims?.user ?? "")
+			.catch(() => ""))
+	)
+}
+
+/** The people picked, canonical-ish: you first where we know you, no name
+ *  twice (a roster row that is your own name must not be counted twice). */
+const room_list = (me, names) => [
+	...(me ? [me] : []),
+	...new Set((names || []).filter((name) => name && name !== me)),
+]
+
+/**
+ * Set a conversation's people, on the box, for everyone: the room's list is
+ * whole — a name left out is out of the room — and **you are always in it**
+ * (a room you are not in is one you cannot open, and the picker is not how you
+ * leave your own; the box's door refuses a list without you). `assistant` is
+ * the box's own place among them (§0): taken out, it does not answer here.
+ *
+ * A conversation the box already has takes this as a `PATCH`. One it has not
+ * got yet holds the pickup on this device instead ([`start_room`]): the room is
+ * born by the first send, which carries it.
+ */
+export async function set_room(id, names, assistant = true) {
+	const me = await my_name()
+	// This door signs the list as yours, and the box refuses one that does not
+	// name you. Better a sentence here than a panel button that does nothing.
+	if (!me) {
+		fail(id, "Couldn't tell who you are just now — reload and try again.")
+		return null
+	}
+	const members = room_list(me, names)
+	try {
+		const view = await fetchJson(`${API}/conversations/${id}`, {
+			method: "PATCH",
+			body: { members, assistant },
+		}).then((r) => r.json())
+		// What the box just agreed to stands until its own rows say the same.
+		armed$.set({ id, members, assistant })
+		on_view(id, view)
+		return view
+	} catch (e) {
+		fail(get(current_id) ?? id, e)
+		return null
+	}
+}
+
+/**
+ * **Start a room** (`docs/tavla.md` §9 step 4): the people a picker picked,
+ * and whether the box is one of them. A chat the box already has is edited on
+ * the spot ([`set_room`]); one it has not got yet is only held here — the very
+ * next send carries the room in its body, and that send is what mints the
+ * chat (`ChatRequest`'s `members`/`assistant`, read exactly where a door
+ * creates a conversation). Nothing is saved before you say something, so an
+ * abandoned pick leaves no empty room behind on every device.
+ *
+ * A draft needs no name of our own: what the box is handed is the people
+ * picked, and it puts the sender in when it mints the chat.
+ *
+ * Resolves the box's view (a transcript) or the held pickup — truthy either
+ * way, so the caller closes its panel; null when it was refused.
+ */
+export async function start_room(names, assistant = true) {
+	const id = get(current_id)
+	if (id && born(id)) return set_room(id, names, assistant)
+	const members = room_list(await my_name(), names)
+	armed$.set({ id, members, assistant })
+	return { id, members, assistant }
+}
+
+// ── Sidebar toggle (open by default on wide screens) ──────────────────
+export const sidebar_open = writable(typeof window !== "undefined" && window.innerWidth > 768)
+
+// ── Navigation ────────────────────────────────────────────────────────
+/** A pickup belongs to the chat it was made for: a draft's does not travel
+ *  with the screen (a room the box already has keeps its word — its own rows
+ *  cannot carry the box's place, `lib/rooms.js`). */
+function drop_pickup() {
+	if (get(armed$)?.id == null) armed$.set(null)
+}
+
+export function new_chat() {
+	new_chat_effort.set(null)
+	drop_pickup()
+	current_id.set(null)
+}
+
+export function switch_chat(id) {
+	new_chat_effort.set(null)
+	drop_pickup()
+	current_id.set(id)
+}
+
+/** Name a conversation, on the box: the sidebar shows it on every device.
+ *  Empty clears the name, and the first question is the title again. */
+export function rename_chat(id, title) {
+	return patch_conversation(id, { title })
+}
+
+export async function delete_chat(id) {
+	try {
+		await fetchE(`${API}/conversations/${id}`, { method: "DELETE" })
+	} catch (e) {
+		fail(get(current_id), e)
+		return
+	}
+	sync.forget(id)
+	clear(id)
+	delete cache.transcripts[id]
+	schedule_cache()
+	if (get(current_id) === id) {
+		const remaining = get(conversations).filter((c) => c.id !== id)
+		if (remaining.length > 0) switch_chat(remaining[0].id)
+		else new_chat()
+	}
+}

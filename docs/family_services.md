@@ -194,7 +194,9 @@ conversation id is device-minted (`docs/tavla_sync.md`) and rides the
 first fact, so a retried POST cannot make two. **Node keys are not a
 count of nodes**: `node_key` derives a node's key from `(parent key,
 author, counter, canonical message)`, so one fact computes one key
-everywhere. Authors: the person; the assistant's finished answer is a
+everywhere — and, once minted, the key is the node's identity: a drop moves
+a tail without re-deriving it (`MessageDropped`, `docs/tavla.md` §2).
+Authors: the person; the assistant's finished answer is a
 fact **authored by the running box**, and a running turn is never a fact.
 
 **A room is two more facts** (`docs/tavla.md` §1):

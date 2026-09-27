@@ -97,6 +97,11 @@ const NODE_DOMAIN: &[u8] = b"talebox-tavla-node-v1";
 /// replicas handed the same fact compute the same one. [`blake3`] over a
 /// domain-framed tuple, spelled as a proquint — 64 bits, because a family's
 /// worth of nodes must not collide the way 16 bits would.
+///
+/// **Derived once, then kept.** A drop moves a node — and the tail under it —
+/// to another parent without re-deriving anything ([`ConversationTree::drop_message`],
+/// `Op::MessageDropped`): the key is identity from the moment it is minted,
+/// and a device keys its log, its read marks and its notices by it.
 pub fn node_key(
 	parent: Option<&str>,
 	author: &str,
@@ -119,7 +124,7 @@ pub fn node_key(
 }
 
 /// **tavla's fact vocabulary** (`docs/family_services.md`, tavla): the
-/// messages, the three registers, and the tombstone.
+/// messages, the drops that move a read, the registers, and the tombstone.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Op {
@@ -139,6 +144,37 @@ pub enum Op {
 		/// Seconds since the epoch, from the writer's clock — payload, never
 		/// a merge key across authors.
 		at: u64,
+	},
+	/// **A message taken out of the read** (`docs/tavla.md` §2/§4): a person's
+	/// own line with what it brought, or a whole answer run. The nodes stay in
+	/// the log — a fact is never taken back — and the read moves: the tail that
+	/// followed the span hangs where the span began, **under the keys it
+	/// already had**, and the head names the tail's end (or where the span
+	/// began, when it ran to the end).
+	///
+	/// The shape is carried rather than re-derived from `node`: the fold must
+	/// not guess a span from a head the log may have moved past, and a device
+	/// keys its log, its read marks and its notices by these keys — a replay
+	/// that minted fresh ones would re-mount every message after the dropped
+	/// one, which reads as a re-send. `head` is what the door read afterwards;
+	/// the fold keeps its own head where that was outside the span (a message
+	/// that landed after the tail follows the move and is newer).
+	MessageDropped {
+		conversation: String,
+		/// The conversation's owner, the convention the registers keep.
+		user: String,
+		/// [`node_key`] of the dropped span's first node.
+		node: String,
+		/// The node the tail hangs under: the node before the span, `None`
+		/// when the span began the conversation.
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		parent: Option<String>,
+		/// The keys that followed the span on the head path, in order.
+		#[serde(default, skip_serializing_if = "Vec::is_empty")]
+		tail: Vec<String>,
+		/// Where the conversation reads afterwards.
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		head: Option<String>,
 	},
 	/// Where the conversation reads. `None` empties the visible path without
 	/// touching the nodes (what dropping the last message looks like).
@@ -208,6 +244,7 @@ impl Op {
 	pub fn conversation(&self) -> &str {
 		match self {
 			Op::MessageAdded { conversation, .. }
+			| Op::MessageDropped { conversation, .. }
 			| Op::HeadMoved { conversation, .. }
 			| Op::TitleSet { conversation, .. }
 			| Op::EffortSet { conversation, .. }
@@ -222,6 +259,7 @@ impl Op {
 	pub fn user(&self) -> &str {
 		match self {
 			Op::MessageAdded { user, .. }
+			| Op::MessageDropped { user, .. }
 			| Op::HeadMoved { user, .. }
 			| Op::TitleSet { user, .. }
 			| Op::EffortSet { user, .. }
@@ -425,6 +463,39 @@ pub fn fold_conversations(facts: &[Fact<Stamped>]) -> Folded {
 	folded
 }
 
+/// The node a read ends at while the fold walks its facts: the head register
+/// when it names a node, else the newest leaf — the same answer
+/// [`ConversationTree::head_idx`] gives once the tree is whole.
+fn read_at(
+	nodes: &[ConversationNode],
+	head: Option<&str>,
+	index: &BTreeMap<&str, usize>,
+) -> Option<usize> {
+	head.and_then(|key| index.get(key).copied()).or_else(|| {
+		let mut curr = nodes
+			.iter()
+			.filter(|node| node.parent_id.is_none())
+			.map(|node| node.id)
+			.max()?;
+		while let Some(&next) = nodes[curr].children.iter().max() {
+			curr = next;
+		}
+		Some(curr)
+	})
+}
+
+/// Is `start` on the way up from `at` (itself included)?
+fn on_the_way(nodes: &[ConversationNode], at: Option<usize>, start: usize) -> bool {
+	let mut curr = at;
+	while let Some(idx) = curr {
+		if idx == start {
+			return true;
+		}
+		curr = nodes[idx].parent_id;
+	}
+	false
+}
+
 /// One conversation's ordered facts to its room and tree: nodes attached by
 /// parent key, metrics and watermarks derived from the same set.
 fn owned_from(group: &[&Fact<Stamped>]) -> Owned {
@@ -463,6 +534,21 @@ fn owned_from(group: &[&Fact<Stamped>]) -> Owned {
 			message: message.clone(),
 			timestamp: *at,
 		});
+	}
+	// **The drops**, before the parents are hung: a drop moves a tail the
+	// nodes already have — same keys, new place. Applied in the same order
+	// as the registers, so the last word moves the read.
+	for fact in group {
+		if let Op::MessageDropped { parent, tail, .. } = &fact.op.op {
+			for (i, key) in tail.iter().enumerate() {
+				if let Some(&idx) = index_by_key.get(key.as_str()) {
+					links[idx] = match i {
+						0 => parent.as_deref(),
+						_ => Some(tail[i - 1].as_str()),
+					};
+				}
+			}
+		}
 	}
 	for (idx, parent) in links.iter().enumerate() {
 		if let Some(parent) = parent
@@ -504,6 +590,20 @@ fn owned_from(group: &[&Fact<Stamped>]) -> Owned {
 				metrics.first_seen = metrics.first_seen.min(*at);
 				metrics.last_seen = metrics.last_seen.max(*at);
 			},
+			Op::MessageDropped { node, head, .. } => {
+				// **The drop's read stands only where the log's own read was
+				// inside the span it took out** — `node` still on the way up
+				// from the head after the move. A message that landed after the
+				// span follows the tail's move (its parent is in it) and is
+				// newer; moving the read back to the tail's end would bury it
+				// (`docs/tavla.md` §4: the head register always names the
+				// newest message).
+				let span = index_by_key.get(node.as_str()).copied();
+				let here = read_at(&nodes, metrics.head.as_deref(), &index_by_key);
+				if span.is_some_and(|span| on_the_way(&nodes, here, span)) {
+					metrics.head = head.clone();
+				}
+			},
 			Op::HeadMoved { head, .. } => metrics.head = head.clone(),
 			Op::TitleSet { title, .. } => metrics.title = title.clone(),
 			Op::EffortSet { effort, used, .. } => {
@@ -533,6 +633,7 @@ fn owned_from(group: &[&Fact<Stamped>]) -> Owned {
 			id: group[0].op.op.conversation().to_string(),
 			metrics,
 			nodes,
+			dropped: Vec::new(),
 		},
 		user,
 		folders,
@@ -975,6 +1076,19 @@ pub fn commit(
 	let live_room = tree.metrics.room(&owner);
 	let held_room = held.map_or_else(|| Room::of(&owner), |owned| owned.room.clone());
 	let mut registers: Vec<Op> = Vec::new();
+	// **A drop is a word about the shape** ([`ConversationTree::dropped`]):
+	// the tail keeps every key it had, so its nodes need no fact of their own
+	// — the read moves and the log says where. Written before the registers,
+	// under the owner like them, so a head this same save also moves has the
+	// last word.
+	registers.extend(tree.dropped.iter().map(|drop| Op::MessageDropped {
+		conversation: tree.id.clone(),
+		user: owner.clone(),
+		node: drop.node.clone(),
+		parent: drop.parent.clone(),
+		tail: drop.tail.clone(),
+		head: drop.head.clone(),
+	}));
 	if tree.metrics.head != held_head && !stale_head(tree, &known, held) {
 		registers.push(Op::HeadMoved {
 			conversation: tree.id.clone(),
@@ -1027,6 +1141,9 @@ pub fn commit(
 	for (author, ops) in by_author {
 		spine.try_commit((), ops, &author, true)?;
 	}
+	// The drops are in the log now: the live tree has nothing left to say
+	// about them.
+	tree.dropped.clear();
 	// A landed batch moved the log, so the fold has to be taken again; a
 	// no-op save's first fold is still the current state.
 	if landed == 0 {
@@ -1906,10 +2023,11 @@ mod tests {
 		assert_eq!(commit("anna", "box", &mut tree, &spine).unwrap().0, 0);
 	}
 
-	/// A drop replays the tail onto fresh nodes; the replays are new facts,
-	/// and the old thread stays exactly where it was.
+	/// A drop of the first message moves the tail up to a root; the drop is one
+	/// fact about the shape, no node is minted, and the old span stays exactly
+	/// where it was.
 	#[test]
-	fn a_dropped_message_replays_onto_new_facts() {
+	fn a_dropped_message_moves_the_tail_and_mints_nothing() {
 		let dir = tmp("commit_drop");
 		let spine = boot_at(&dir.join("tavla.spine.redb"));
 		let mut tree = ConversationTree::new("conv".into(), ClientMetrics::default());
@@ -1920,15 +2038,23 @@ mod tests {
 		commit("anna", "box", &mut tree, &spine).unwrap();
 
 		let dropped = tree.nodes[first].key.clone();
+		let tail = tree.nodes[second].key.clone();
 		assert!(tree.drop_message(&dropped));
 		assert_eq!(
 			commit("anna", "box", &mut tree, &spine).unwrap().0,
-			2,
-			"the replay and the head it moved"
+			1,
+			"the drop is one fact"
 		);
 		let folded = spine.fold();
 		let conv = folded.get("conv").unwrap();
-		assert_eq!(conv.nodes.len(), 4, "three facts and the replay");
+		assert_eq!(conv.nodes.len(), 3, "a drop mints no node");
+		assert_eq!(conv.nodes[second].key, tail, "the tail keeps its key");
+		let read: Vec<String> = tree_path(conv)
+			.iter()
+			.map(|&i| conv.nodes[i].message.content.clone().unwrap_or_default())
+			.collect();
+		assert_eq!(read, ["second"], "the read is the tail alone");
+		assert_eq!(conv.nodes[tree_path(conv)[0]].parent_id, None, "re-rooted");
 		assert!(
 			conv.nodes.iter().any(|node| node.key == dropped),
 			"the old thread is still in the log"
@@ -2177,5 +2303,174 @@ mod tests {
 			.node_by_key(&second)
 			.expect("the node the fact landed at");
 		assert_eq!(owned.tree.nodes[idx].author, "bob");
+	}
+
+	/// **A drop of a middle message leaves the read the drop made, and every
+	/// node it kept keeps its key.** The span stays in the log as the branch it
+	/// was; the tail is moved, not replayed — the same nodes under the same
+	/// keys, which is what a device's log, its read marks and a notice are all
+	/// keyed by. A commit that minted fresh keys (or re-hung the tail under the
+	/// old head) would put the dropped message back and read as a re-send.
+	#[test]
+	fn a_middle_drop_moves_the_tail_and_keeps_its_keys() {
+		let dir = tmp("commit_drop_middle");
+		let spine = boot_at(&dir.join("tavla.spine.redb"));
+		let mut tree = ConversationTree::new("conv".into(), ClientMetrics::default());
+		let u1 = tree.add_node(None, Message::user("first"));
+		let a1 = tree.add_node(Some(u1), Message::assistant(Some("hi".into())));
+		let u2 = tree.add_node(Some(a1), Message::user("second"));
+		let a2 = tree.add_node(Some(u2), Message::assistant(Some("more".into())));
+		let u3 = tree.add_node(Some(a2), Message::user("third"));
+		let a3 = tree.add_node(Some(u3), Message::assistant(Some("bye".into())));
+		tree.set_head(Some(a3));
+		commit("anna", "box", &mut tree, &spine).unwrap();
+
+		let dropped = tree.nodes[u2].key.clone();
+		let span = [dropped.clone(), tree.nodes[a2].key.clone()];
+		let tail: Vec<String> = [u3, a3]
+			.iter()
+			.map(|&i| tree.nodes[i].key.clone())
+			.collect();
+		assert!(tree.drop_message(&dropped));
+		assert_eq!(
+			tree.nodes[u3].key, tail[0],
+			"the live tail is the same node, not a copy"
+		);
+		commit("anna", "box", &mut tree, &spine).unwrap();
+
+		let folded = spine.fold();
+		let conv = folded.get("conv").unwrap();
+		let read: Vec<String> = tree_path(conv)
+			.iter()
+			.map(|&i| conv.nodes[i].message.content.clone().unwrap_or_default())
+			.collect();
+		assert_eq!(
+			read,
+			["first", "hi", "third", "bye"],
+			"the dropped span is off the read, and nothing after it is re-said"
+		);
+		let keys: Vec<String> = tree_path(conv)
+			.iter()
+			.map(|&i| conv.nodes[i].key.clone())
+			.collect();
+		assert_eq!(
+			keys[2..],
+			tail,
+			"the tail keeps the keys it had — no device re-mounts it"
+		);
+		assert!(
+			span.iter().all(|key| conv.node_by_key(key).is_some()),
+			"the dropped span is still in the log, as the branch it left"
+		);
+		assert_eq!(conv.nodes.len(), 6, "a drop mints no node at all");
+		// …and the file a later door loads reads the same way.
+		let md = to_markdown(conv);
+		let reloaded =
+			crate::conversation::markdown::from_markdown(&md).expect("the drop's file parses");
+		assert_eq!(
+			tree_path(&reloaded)
+				.iter()
+				.map(|&i| reloaded.nodes[i].key.clone())
+				.collect::<Vec<_>>(),
+			keys,
+			"the materialized file is the same read, key for key"
+		);
+	}
+
+	/// Dropping the message the conversation ends on leaves the read on the
+	/// node before it — and there is no tail to move, so the register and the
+	/// op are the whole shape.
+	#[test]
+	fn a_drop_of_the_last_message_leaves_the_read_before_it() {
+		let dir = tmp("commit_drop_last");
+		let spine = boot_at(&dir.join("tavla.spine.redb"));
+		let mut tree = ConversationTree::new("conv".into(), ClientMetrics::default());
+		let u1 = tree.add_node(None, Message::user("first"));
+		let a1 = tree.add_node(Some(u1), Message::assistant(Some("hi".into())));
+		let u2 = tree.add_node(Some(a1), Message::user("second"));
+		tree.set_head(Some(u2));
+		commit("anna", "box", &mut tree, &spine).unwrap();
+
+		let dropped = tree.nodes[u2].key.clone();
+		assert!(tree.drop_message(&dropped));
+		commit("anna", "box", &mut tree, &spine).unwrap();
+		let folded = spine.fold();
+		let conv = folded.get("conv").unwrap();
+		let read: Vec<String> = tree_path(conv)
+			.iter()
+			.map(|&i| conv.nodes[i].message.content.clone().unwrap_or_default())
+			.collect();
+		assert_eq!(read, ["first", "hi"]);
+		assert_eq!(conv.nodes.len(), 3, "the dropped message is still a node");
+	}
+
+	/// **A message that landed after the drop's tail is not buried.** It hangs
+	/// off the tail, so the move carries it; the drop's read stands only where
+	/// the log's own read was inside the span it took out. Here the drop is
+	/// even applied after the newer head (a lower counter belongs to the
+	/// message) — the read still ends at the newer message.
+	#[test]
+	fn a_message_after_the_dropped_tail_is_not_buried() {
+		let u1 = Message::user("first");
+		let k1 = node_key(None, "anna", 1, &u1);
+		let a1 = Message::assistant(Some("hi".into()));
+		let k2 = node_key(Some(&k1), "box", 1, &a1);
+		let u2 = Message::user("second");
+		let k3 = node_key(Some(&k2), "anna", 2, &u2);
+		let a2 = Message::assistant(Some("more".into()));
+		let k4 = node_key(Some(&k3), "box", 2, &a2);
+		let u3 = Message::user("third");
+		let k5 = node_key(Some(&k4), "anna", 3, &u3);
+		let u4 = Message::user("fourth");
+		let k6 = node_key(Some(&k5), "anna", 4, &u4);
+
+		let facts = vec![
+			added("anna", 1, "conv", "anna", None, u1, 100),
+			added("box", 1, "conv", "anna", Some(&k1), a1, 110),
+			added("anna", 2, "conv", "anna", Some(&k2), u2, 120),
+			added("box", 2, "conv", "anna", Some(&k3), a2, 130),
+			added("anna", 3, "conv", "anna", Some(&k4), u3, 140),
+			head(1, "anna", Some(&k5)),
+			// A message that landed after the tail, and the head its save moved.
+			added("anna", 4, "conv", "anna", Some(&k5), u4, 150),
+			head(5, "anna", Some(&k6)),
+			// The drop of the second question, written after both.
+			Fact::new(
+				"anna",
+				Stamped::new(6, Op::MessageDropped {
+					conversation: "conv".into(),
+					user: "anna".into(),
+					node: k3.clone(),
+					parent: Some(k2.clone()),
+					tail: vec![k5.clone()],
+					head: Some(k5.clone()),
+				}),
+			),
+		];
+		let folded = fold_conversations(&facts);
+		let conv = folded.get("conv").unwrap();
+		let read: Vec<(&str, String)> = tree_path(conv)
+			.iter()
+			.map(|&i| {
+				(
+					conv.nodes[i].message.content.as_deref().unwrap_or_default(),
+					conv.nodes[i].key.clone(),
+				)
+			})
+			.collect();
+		assert_eq!(
+			read,
+			[("first", k1), ("hi", k2), ("third", k5), ("fourth", k6)],
+			"the span is out, the tail and the message after it read in order"
+		);
+		assert!(
+			conv.node_by_key(&k3).is_some() && conv.node_by_key(&k4).is_some(),
+			"the dropped span is still in the log"
+		);
+	}
+
+	/// The head path's node indices.
+	fn tree_path(tree: &ConversationTree) -> Vec<usize> {
+		tree.head_idx().map(|h| tree.path_to(h)).unwrap_or_default()
 	}
 }

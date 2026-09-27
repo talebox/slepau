@@ -1200,9 +1200,10 @@
 			     have, so the DOM survives the pending→saved swap. A ghost has no node
 			     yet, and there may be several owed at once (a room offline), so each
 			     stands under the id it will be retried by (`lib/sync.js`). A drop is
-			     the other edge of the same key: the box replays what followed onto
-			     fresh nodes (`conversation/tree.rs`), so that tail is rebuilt — which
-			     is why `.msg` wears no entry animation (index.scss). -->
+			     the other edge of the same key: the box moves the tail onto a branch
+			     keeping every node key it had (`conversation/tree.rs`), so a message
+			     after the dropped one is never re-mounted — which is why `.msg` wears
+			     no entry animation (index.scss). -->
 			{#each $messages as msg, i (msg.node ?? msg.client_id ?? "ghost")}
 				{#if msg.role === "user"}
 					<UserMessage

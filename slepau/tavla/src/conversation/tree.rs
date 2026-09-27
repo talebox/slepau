@@ -134,6 +134,31 @@ pub struct ConversationTree {
 	pub id: String, // Filename (proquint)
 	pub metrics: ClientMetrics,
 	pub nodes: Vec<ConversationNode>,
+	/// **The drops this load made that the log has not heard yet**
+	/// ([`Self::drop_message`]): what a save must write down for the shape to
+	/// survive the fold. A file never carries one — the log is where a drop
+	/// becomes durable ([`super::spine`]).
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub dropped: Vec<Dropped>,
+}
+
+/// **One message taken out of the read**, as [`ConversationTree::drop_message`]
+/// left the tree.
+///
+/// The log writes it as an `Op::MessageDropped`: the nodes keep every key they
+/// had (a fact is never taken back), and only where the read goes moves.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct Dropped {
+	/// Key of the span's first node: the message the person dropped.
+	pub node: String,
+	/// Key of the node the tail hangs under — the node before the span, or
+	/// `None` when the span began the conversation.
+	pub parent: Option<String>,
+	/// The keys that followed the span, in order: the tail as it was re-hung.
+	pub tail: Vec<String>,
+	/// Where the conversation reads afterwards: the tail's last node, or
+	/// `parent` when the span ran to the end.
+	pub head: Option<String>,
 }
 
 impl ConversationTree {
@@ -142,6 +167,7 @@ impl ConversationTree {
 			id,
 			metrics,
 			nodes: Vec::new(),
+			dropped: Vec::new(),
 		}
 	}
 
@@ -466,10 +492,19 @@ impl ConversationTree {
 	/// assistant turn is its whole run of nodes up to the next user turn
 	/// (text, tool calls, results) and goes alone; a user turn takes the
 	/// answer it got with it — an answer with no question would only fold
-	/// into the previous answer's run. Nothing is deleted: the path below
-	/// the dropped span is replayed onto a fresh branch, and the head moves
-	/// to that branch's end. The old thread stays in the tree the way an
-	/// edit's does.
+	/// into the previous answer's run. Nothing is deleted: the span stays in
+	/// the tree where it was, and the tail that followed it is **moved** onto
+	/// the branch the span left — the same nodes, under the same keys, the way
+	/// an edit's old thread stays behind. The head moves to the tail's end.
+	///
+	/// **The tail keeps its identity.** A node's key is what every device
+	/// keys its log by (`App.svelte`'s `{#each}`), what the read marks name
+	/// (`read.js`) and what a notification's sentence is derived from — so a
+	/// drop that minted fresh keys for the messages after it would re-mount
+	/// every one of them on every device, reading as a re-send. The move is
+	/// recorded in [`Self::dropped`] for the save to write down
+	/// ([`super::spine::commit`]); the fold rebuilds the same shape from the
+	/// keys it carries.
 	///
 	/// Returns false when `key` is not on the path to the head.
 	pub fn drop_message(&mut self, key: &str) -> bool {
@@ -496,20 +531,32 @@ impl ConversationTree {
 			.find(|&p| is_user(path[p]))
 			.unwrap_or(path.len());
 
-		let mut parent = start.checked_sub(1).map(|p| path[p]);
-		let tail: Vec<(Message, String)> = path[end..]
-			.iter()
-			.map(|&i| (self.nodes[i].message.clone(), self.nodes[i].author.clone()))
-			.collect();
-		for (msg, author) in tail {
-			let idx = self.add_node(parent, msg);
-			// The replay says who said it, not who dropped it: a message by
-			// somebody else keeps its author when a member drops the line
-			// above it ([`ConversationNode::author`]).
-			self.nodes[idx].author = author;
-			parent = Some(idx);
+		let parent = start.checked_sub(1).map(|p| path[p]);
+		// The tail is moved, not replayed: it keeps its nodes and its keys,
+		// because the messages after a drop are the same messages, not copies.
+		let tail: Vec<usize> = path[end..].to_vec();
+		if let Some(&first) = tail.first() {
+			if let Some(old) = self.nodes[first].parent_id {
+				self.nodes[old].children.retain(|&child| child != first);
+			}
+			self.nodes[first].parent_id = parent;
+			if let Some(p) = parent {
+				// The continuation stands in front of the span, so the file's
+				// main thread is what the room reads and the dropped thread is
+				// the branch it left.
+				self.nodes[p].children.insert(0, first);
+			}
 		}
-		self.set_head(parent);
+		// With a tail the read still ends at the same node (the path's last,
+		// which the move kept); without one it stops where the span began.
+		let read_to = if tail.is_empty() { parent } else { Some(head) };
+		self.set_head(read_to);
+		self.dropped.push(Dropped {
+			node: key.to_string(),
+			parent: parent.map(|p| self.nodes[p].key.clone()),
+			tail: tail.iter().map(|&i| self.nodes[i].key.clone()).collect(),
+			head: read_to.map(|i| self.nodes[i].key.clone()),
+		});
 		true
 	}
 }

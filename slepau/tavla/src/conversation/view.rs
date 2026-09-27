@@ -1133,19 +1133,26 @@ mod tests {
 	}
 
 	#[test]
-	fn dropping_a_message_replays_the_rest_onto_a_branch() {
+	fn dropping_a_message_moves_the_rest_onto_a_branch() {
 		// Dropping an assistant turn takes its whole run (text, call, result)
-		// and replays what followed onto a branch under the question.
+		// and moves what followed onto the branch the run left, under the
+		// question — the same nodes, under the same keys.
 		let mut t = tree();
 		let before = t.nodes.len();
 		let run_end = t.nodes[3].key.clone();
+		let tail: Vec<String> = [4, 5].iter().map(|&i| t.nodes[i].key.clone()).collect();
 		assert!(t.drop_message(&run_end));
 		let msgs = project(&t, None);
 		let texts: Vec<&str> = msgs.iter().map(|m| m.content.as_str()).collect();
 		assert_eq!(texts, ["find the lake photo\nplease", "thanks", "Bye"]);
-		// Nothing deleted: the old thread is still in the tree; "thanks" and
-		// "Bye" were copied onto the new branch.
-		assert_eq!(t.nodes.len(), before + 2);
+		// Nothing deleted and nothing minted: the old run is still a branch,
+		// and the tail is the same two nodes it was.
+		assert_eq!(t.nodes.len(), before, "a move mints no node");
+		assert_eq!(
+			vec![t.nodes[4].key.clone(), t.nodes[5].key.clone()],
+			tail,
+			"the tail keeps its keys"
+		);
 		assert_eq!(
 			t.metrics.head.as_deref(),
 			Some(msgs.last().unwrap().node.as_str())
@@ -1153,7 +1160,7 @@ mod tests {
 		assert_eq!(
 			t.nodes[0].children.len(),
 			2,
-			"the question now has two answers: the old run and the branch"
+			"the question now has two children: the dropped run and the branch"
 		);
 
 		// Dropping a question takes its answer with it.

@@ -661,6 +661,16 @@ async fn a_drop_under_a_finishing_turn_is_refused_until_the_save_lands() {
 		4,
 		"the answer landed:\n{end}"
 	);
+	// The tail that follows the ask whose drop comes next: its nodes are the
+	// identity every device keys its log by, so the drop must move them, never
+	// mint them anew (`ConversationTree::drop_message`).
+	let node_of = |v: &Value, i: usize| -> String {
+		v["messages"].as_array().unwrap()[i]["node"]
+			.as_str()
+			.unwrap()
+			.to_string()
+	};
+	let tail: Vec<String> = (2..4).map(|i| node_of(&end, i)).collect();
 
 	// THE SAME DROP, now that the pen is free: it lands — and it stays, on
 	// the reply and on a fresh fetch alike.
@@ -688,6 +698,11 @@ async fn a_drop_under_a_finishing_turn_is_refused_until_the_save_lands() {
 	assert!(
 		!said(&v).iter().any(|s| s.contains("why cats?")),
 		"nothing wrote it back:\n{v}"
+	);
+	assert_eq!(
+		(0..2).map(|i| node_of(&v, i)).collect::<Vec<_>>(),
+		tail,
+		"the messages after the drop kept their keys — no device re-mounts them"
 	);
 }
 
@@ -952,6 +967,7 @@ async fn a_plain_save_is_the_message_and_its_head() {
 		.filter(|f| f.op.op.conversation() == id.as_str())
 		.map(|f| match f.op.op {
 			conversation::spine::Op::MessageAdded { .. } => "message".to_string(),
+			conversation::spine::Op::MessageDropped { .. } => "dropped".to_string(),
 			conversation::spine::Op::HeadMoved { .. } => "head".to_string(),
 			conversation::spine::Op::MembersSet { .. } => "members".to_string(),
 			conversation::spine::Op::TitleSet { .. } => "title".to_string(),

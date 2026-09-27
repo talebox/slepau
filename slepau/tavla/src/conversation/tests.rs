@@ -189,11 +189,11 @@ fn a_person_s_line_without_a_name_is_not_read() {
 		.ok();
 }
 
-/// Dropping a message replays what followed onto a branch; the replay says
-/// who said it, not who dropped it (`ConversationNode::author`) — a room's
-/// transcript cannot start attributing one person's words to another.
+/// Dropping a message moves what followed it onto the branch the span left —
+/// the same nodes, under the same keys — and the move says who said what:
+/// a room's transcript cannot start attributing one person's words to another.
 #[test]
-fn a_replayed_tail_keeps_who_said_it() {
+fn a_dropped_tail_keeps_who_said_it() {
 	let mut tree = ConversationTree::new("drop_author".to_string(), mock_metrics());
 	let u1 = tree.add_node(None, make_msg(Role::User, Some("first")));
 	let a1 = tree.add_node(Some(u1), make_msg(Role::Assistant, Some("answer")));
@@ -205,8 +205,12 @@ fn a_replayed_tail_keeps_who_said_it() {
 	tree.nodes[a2].author = "box".to_string();
 	tree.set_head(Some(a2));
 
-	// Anna's first question goes; John's line and the answer below it are
-	// replayed onto a fresh branch under nothing at all.
+	// Anna's first question goes; John's line and the answer below it move onto
+	// the branch the question left, under nothing at all.
+	let moved: Vec<String> = [u2, a2]
+		.iter()
+		.map(|&i| tree.nodes[i].key.clone())
+		.collect();
 	assert!(tree.drop_message(&tree.nodes[u1].key.clone()));
 	let head = tree.head_idx().expect("a head");
 	let path = tree.path_to(head);
@@ -222,7 +226,15 @@ fn a_replayed_tail_keeps_who_said_it() {
 	assert_eq!(
 		texts,
 		[("second", "john"), ("more", "box")],
-		"the tail keeps its speakers through the replay"
+		"the tail keeps its speakers through the move"
+	);
+	assert_eq!(
+		path
+			.iter()
+			.map(|&i| tree.nodes[i].key.clone())
+			.collect::<Vec<_>>(),
+		moved,
+		"and the same two keys: the tail is moved, not replayed"
 	);
 }
 

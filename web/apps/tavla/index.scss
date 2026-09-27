@@ -557,8 +557,9 @@ main.tavla {
 	display: flex;
 	flex-direction: column;
 	gap: 0.35rem;
-	// No entry animation: a drop has the box replay a room's tail onto fresh
-	// nodes, and a re-keyed message must not read as a newly arrived one.
+	// No entry animation: a message that re-mounts — the pending→saved settle
+	// re-keys one node, and a drop re-hangs the tail without touching its keys —
+	// must not read as a newly arrived one.
 
 	// User: accent bubble, capped width. Mine on the right; in a room somebody
 	// else's on the left, in a quieter bubble — the side is who said it.

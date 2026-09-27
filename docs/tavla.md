@@ -49,13 +49,17 @@ the house already carries.**
 
 ## 1. The vocabulary — what a room is
 
-Two new facts, one new register, and no change to what a message already is
-(`docs/family_services.md`'s op table grows in the same commit as the code):
+The room's vocabulary grows by two facts and a register, and the read's shape by
+one more (`MessageDropped`, §2 — the shape a person's Delete left: a tail that
+moves without re-minting a single key), with no change to what a message
+already is (`docs/family_services.md`'s op table grows in the same commit as
+the code).
 
 | op | shape | who writes | fold |
 |---|---|---|---|
 | `MembersSet { conversation, user, members, assistant }` | the room's people, and whether the box is in it | any member | LWW under the canonical order |
 | `Seen { conversation, user, node }` | the last node this member has seen | that member only | LWW; monotone in practice |
+| `MessageDropped { conversation, user, node, parent, tail, head }` | the read's shape after a person takes a message out (§2) | any member | the tail re-hangs under `parent`, keeping its keys; `head` is where the read goes |
 | *(existing)* `MessageAdded`, `HeadMoved`, `TitleSet`, `EffortSet`, `ConversationDeleted` | unchanged | | |
 
 A **room today is the special case**: `members = [you]`, `assistant = true`.
@@ -93,9 +97,19 @@ business.
   the member's own devices** — the one ping that is not for the room.
 - **`PATCH /tavla/conversations/{id}`** — `title`, `effort`, `drop`, as today,
   membership-checked; any member may rename or change the room's effort. `drop`
-  stays (a person may take their own message out); **edit and retry are
-  assistant-room affordances** — forking a room for everyone is a shared history
-  rewrite and stays out of v1.
+  stays (a person may take their own message out): the dropped span — a person's
+  own line with the answer it brought, or a whole answer run — leaves the read
+  and **the messages after it keep the node keys they had**. A node key is what
+  every device keys its log by, what a read mark names and what a notice's
+  sentence derives from, so a tail that came back under fresh keys would
+  re-mount every message after the dropped one on every device — a drop that
+  reads as a re-send. The drop is therefore a fact about the shape, not a
+  replay of words (`MessageDropped`: the dropped node, the parent the tail
+  hangs under, the tail's keys, the head — `conversation/spine.rs`), and the
+  nodes it takes out of the read stay in the log as the branch it left. `drop`
+  is refused while a turn answers (§4); **edit and retry are assistant-room
+  affordances** — forking a room for everyone is a shared history rewrite and
+  stays out of v1.
 - **`DELETE /tavla/conversations/{id}`** — the tombstone, by any member
   (`ConversationDeleted` already replicates the disappearance).
 - **`GET /tavla/conversations/{id}/export`** — the markdown the box already
@@ -202,6 +216,16 @@ off a newer message: at `finish` (and at each tool-batch save) the box attaches
 its answer to the **newest node the log holds**, not to its own anchor. The
 anchor keeps its two jobs — what the prompt saw, and where watchers cut the view
 while `pending` runs — and the head register always names the newest message.
+
+**A drop moves the read; it does not replay the words** (`docs/tavla.md` §2's
+`drop`). The span — a person's line and its answer, or an answer's run — comes
+off the head path, the tail that followed it is re-hung under the node the span
+began at, and the tail keeps every key it had. The log carries the shape as one
+fact (`MessageDropped`), so the fold, the file and every replica read the same
+room; a node key is an identity, minted once from `(parent, author, counter,
+message)` and then kept — a replayed tail would re-mint it and every device
+would re-mount the messages after the drop, which is exactly the re-send a drop
+is meant to make false.
 
 **A mention is never dropped.** When a turn finishes and the newest message is a
 person's mention the answer does not cover, the box starts the next turn itself

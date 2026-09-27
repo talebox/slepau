@@ -268,6 +268,17 @@ user_promise.then((u) => me$.set(u?.claims?.user ?? "")).catch(() => {})
  *  send is the one that carries the room (`docs/tavla.md` §9 step 4). */
 const armed$ = writable(null)
 
+/** The box's own row for a room it holds is newer than any pickup: every
+ *  pick is a `PATCH` the box answers and pings to every member, so once the
+ *  row for `armed.id` is here the box's word has caught up — it stops
+ *  standing in front of it. Without this a room another device changed
+ *  never catches up: `members_of`/`assistant_in` return the pickup, which
+ *  carries no room of its own, and the pick wins on this device forever. */
+conversations.subscribe(($rows) => {
+	const armed = get(armed$)
+	if (armed?.id && $rows.some((c) => c.id === armed.id)) armed$.set(null)
+})
+
 /** The people in the conversation on screen, you among them — the box's own
  *  `members` off the sidebar's row wherever it has them, else what the picker
  *  just set, else nobody (`[]`: a fresh chat, which is the one-to-one). */

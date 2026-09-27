@@ -96,7 +96,7 @@
 	}
 </script>
 
-<div class="line" class:left={side === "left"} class:open={acts}>
+<div class="msg-line" class:left={side === "left"} class:open={acts}>
 	{#if said}
 		<!-- The line's own voice: what just happened, in the time's slot, so
 		     nothing the hand is aiming at moves. -->

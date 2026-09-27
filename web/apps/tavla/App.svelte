@@ -461,7 +461,7 @@
 	function on_window_click(e) {
 		if (menu_open && menu_el && !menu_el.contains(e.target)) close_menu()
 		if (effort_open && effort_el && !effort_el.contains(e.target)) effort_open = false
-		if (acts_at !== null && !e.target?.closest?.(".msg .line")) acts_at = null
+		if (acts_at !== null && !e.target?.closest?.(".msg .msg-line")) acts_at = null
 	}
 
 	/** …and so does Escape, from wherever the focus is — the picker first, the

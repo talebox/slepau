@@ -6,6 +6,7 @@
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 
 import {
 	and_names,
@@ -116,6 +117,52 @@ test("the box's own row is the room, and the picker's word stands until it lands
 	assert.ok(same_names([], []))
 	assert.ok(!same_names(["me"], ["me", "anna"]))
 	assert.ok(same_names(["me", "anna"], ["anna", "me"]))
+})
+
+// ── The stale pick: a room another device changed ───────────────────────
+// The owner's live symptom: after another device added the box to the room,
+// the second device's screen kept the old room (no icon). The box's pings and
+// `Summary` were right — the fault was the picker's pickup outliving the row
+// it was waiting for.
+
+test("a pickup the box's row has outgrown is dropped, never left standing", () => {
+	// **What the stale pickup does while it stands.** The row the box now
+	// answers carries the newer room; `members_of` and `assistant_in` prefer
+	// the pickup, which carries no room of its own (`lib/rooms.js`) — so the
+	// device shows the room as it was picked, forever.
+	const row = { id: "r1", members: ["me", "anna"], assistant: true }
+	const pick = { id: "r1", members: ["me"], assistant: false }
+	assert.deepEqual(members_of(row, pick.members), ["me"], "the stale pick's people")
+	assert.equal(
+		assistant_in(pick, "r1", row),
+		false,
+		"…and no box — though the row this device just received says it is in"
+	)
+
+	// **The fix is the pickup going.** Once the rows carry `armed.id` the box's
+	// word has caught up (`store.js` clears `armed$` on the subscription below),
+	// and both facts come off the row — the narrower fix, `assistant_in`
+	// preferring the row when the names agree, would have righted the icon and
+	// left the room's people stale.
+	assert.deepEqual(members_of(row, null), ["me", "anna"], "the row's own people")
+	assert.equal(assistant_in(null, "r1", row), true, "and the box's place from the row")
+	// Every other row is as it was: the pickup is not for another room.
+	assert.deepEqual(members_of({ id: "r2", members: ["me"] }, pick.members), ["me"])
+})
+
+test("store.js keeps that promise: the pickup goes when the rows carry its room", () => {
+	const src = readFileSync(new URL("./store.js", import.meta.url), "utf8")
+	const at = src.indexOf("const armed$ = writable(null)")
+	assert.ok(at > -1, "the pickup is in the store")
+	assert.ok(
+		src.indexOf("export const conversations = derived") < at,
+		"and the rows it is watched against are declared above it"
+	)
+	assert.match(
+		src.slice(at),
+		/conversations\.subscribe\(\(\$rows\) => \{\n\tconst armed = get\(armed\$\)\n\tif \(armed\?\.id && \$rows\.some\(\(c\) => c\.id === armed\.id\)\) armed\$\.set\(null\)\n\}\)/,
+		"a top-level subscription, the file's own idiom (`current_id`, `busy`)"
+	)
 })
 
 test("the room's people besides you, as faces", () => {

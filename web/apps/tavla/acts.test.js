@@ -64,7 +64,7 @@ function rule(text, selector) {
 }
 
 /** Everything from the line's own rule on: the rules that are *about* it. */
-const line_css = scss.slice(scss.indexOf(".msg .line {"))
+const line_css = scss.slice(scss.indexOf(".msg .msg-line {"))
 
 const msg = (fields) => ({ role: "user", content: "morning — are we bringing the amp?", node: "n1", ...fields })
 
@@ -236,7 +236,7 @@ test("the one state that must outlive a settle is held above the log", () => {
 		"both message components are told back the state they should be"
 	)
 	assert.match(src, /if \(acts_in !== \$current_id\)/, "another conversation closes it")
-	assert.match(src, /closest\?\.\("\.msg \.line"\)/, "a click outside the line puts it away")
+	assert.match(src, /closest\?\.\("\.msg \.msg-line"\)/, "a click outside the line puts it away")
 	assert.match(src, /else if \(acts_at !== null\) acts_at = null/, "and so does Escape")
 	assert.ok(
 		!/acts_at/.test(assistant) && !/acts_at/.test(user),
@@ -247,7 +247,7 @@ test("the one state that must outlive a settle is held above the log", () => {
 // ── the stylesheet ──────────────────────────────────────────────────────
 
 test("the line is in the flow: it can cover no word and stand between no two messages", () => {
-	const body = rule(scss, ".msg .line")
+	const body = rule(scss, ".msg .msg-line")
 	assert.match(body, /display: flex/)
 	assert.match(body, /align-self: flex-end/)
 	assert.ok(!/position: absolute/.test(body), "an overlay is exactly what it must not be")
@@ -262,7 +262,7 @@ test("the line is in the flow: it can cover no word and stand between no two mes
 })
 
 test("it is drawn without a hover, and a hand gets a box to hit", () => {
-	const body = rule(scss, ".msg .line")
+	const body = rule(scss, ".msg .msg-line")
 	const stamp = rule(body, "\t.stamp")
 	// Drawn, not revealed: the complaint that started this was that nobody
 	// knew the actions were there. No `opacity: 0`, no `pointer-events: none`
@@ -281,11 +281,11 @@ test("it is drawn without a hover, and a hand gets a box to hit", () => {
 		"a refusal takes its own row rather than wrapping the acts under it"
 	)
 	// Hover brightens; it never reveals (there is nothing to reveal).
-	assert.match(rule(line_css, ".msg:hover .line,\n.msg:focus-within .line"), /opacity: 1/)
+	assert.match(rule(line_css, ".msg:hover .msg-line,\n.msg:focus-within .msg-line"), /opacity: 1/)
 })
 
 test("a thumb sees the time — a hover-only fact would be missing there", () => {
-	const body = rule(scss, ".msg .line")
+	const body = rule(scss, ".msg .msg-line")
 	assert.match(rule(body, "\t.at"), /opacity: 0;/, "a desk's time waits for the hand")
 	assert.match(
 		rule(line_css, "@media (hover: none)"),

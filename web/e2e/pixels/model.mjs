@@ -17,7 +17,7 @@
  * waits on a GPU:
  *
  *   word       the script
- *   slow       holds ~4 s, then streams reasoning + answer (catch `pending`,
+ *   slow       holds ~7 s, then streams reasoning + answer (catch `pending`,
  *              and offer a drop under the running turn to catch the 409)
  *   stop       streams an answer for ~40 s (the Stop button's turn)
  *   long       a many-block markdown answer (headings, list, quote, code)
@@ -199,10 +199,13 @@ async function stream(res, script, { pace = 24 } = {}) {
 
 	switch (script) {
 		case "slow":
-			// ~4 s of hold: long enough for a camera to catch the pending states
-			// *and* for a walk to offer a drop under the running turn (the box
-			// refuses it, 409, and the walk photographs the refusal).
-			await say("reasoning_content", SHORT_REASONING, { per: 8, hold: 4000 })
+			// ~7 s of hold: long enough for a camera to catch the pending states,
+			// for a walk to offer a drop under the running turn (the box refuses
+			// it, 409, and the walk photographs the refusal) *and* for the same
+			// walk to open the answer's line while the turn is still the box's —
+			// the one picture that says a line open on the pending node is still
+			// open on the saved one.
+			await say("reasoning_content", SHORT_REASONING, { per: 8, hold: 7000 })
 			await say("content", SHORT_ANSWER)
 			break
 		case "stop":

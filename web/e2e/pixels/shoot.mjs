@@ -343,8 +343,8 @@ const measure_js = `(() => {
 	// (never positive), the stamp's hit box, and whether the acts are open.
 	const msg_row = (m) => {
 		const bubble = m.querySelector(".bubble")
-		const line = m.querySelector(".line")
-		const stamp = m.querySelector(".line .stamp")
+		const line = m.querySelector(":scope > .msg-line")
+		const stamp = m.querySelector(":scope > .msg-line .stamp")
 		const b = bubble ? box(bubble) : null
 		const l = line ? box(line) : null
 		const s = stamp ? box(stamp) : null
@@ -357,11 +357,11 @@ const measure_js = `(() => {
 			// How far the line reaches past the message's own box: the model says
 			// never — it is the message's last child, not a thing hung on it.
 			line_past_msg: l ? px(l.right - box(m).right) : null,
-			line_open: m.querySelector(".line")?.classList.contains("open") ?? null,
+			line_open: m.querySelector(":scope > .msg-line")?.classList.contains("open") ?? null,
 			line_opacity: line ? getComputedStyle(line).opacity : null,
 			stamp: s && { w: Math.round(s.w), h: Math.round(s.h) },
-			acts: [...m.querySelectorAll(".line .act")].map(th),
-			said: th(m.querySelector(".line .said") ?? { textContent: "" }).trim() || null,
+			acts: [...m.querySelectorAll(":scope > .msg-line .act")].map(th),
+			said: th(m.querySelector(":scope > .msg-line .said") ?? { textContent: "" }).trim() || null,
 			reasoning_open: m.querySelector(".reasoning")?.open ?? null,
 			reasoning_chars: (m.querySelector(".reasoning pre")?.textContent ?? "").length,
 			tools: [...m.querySelectorAll(".tool")].map((t) => th(t).slice(0, 60)),

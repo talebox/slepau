@@ -126,14 +126,14 @@ export const TAVLA_NAMED = [
 	".msg.user .bubble",
 	".msg.assistant .bubble.md",
 	".msg .who",
-	".msg .line",
+	".msg .msg-line",
 	// The line's own controls: the stamp every message carries, the acts it
 	// opens (words, not glyphs), and what it says when something is refused.
 	// The sizes here are the model's promise — ~28px for a desk pointer, 44
-	// for a thumb (`index.scss`, `.msg .line`).
-	".msg .line .stamp",
-	".msg .line.open .act",
-	".msg .line .said",
+	// for a thumb (`index.scss`, `.msg .msg-line`).
+	".msg .msg-line .stamp",
+	".msg .msg-line.open .act",
+	".msg .msg-line .said",
 	".msg .state",
 	".bubble.pending",
 	".bubble.error",
@@ -458,10 +458,12 @@ async function drive_chat(page, size, shoot, { base, files }) {
 
 	// A line typed, then sent. `slow` is the stub's word for a turn that
 	// holds before it speaks — which is what makes the pending states
-	// reachable by a camera at all (model.mjs).
-	await type(page, "Walk me through the bridge slowly.")
-	await shoot("typed", size)
+	// reachable by a camera at all (model.mjs) — and the word is in the prompt
+	// on purpose: `\bslow\b` does not match "slowly", and a turn that meant to
+	// hold but never did is a checkpoint that catches air.
 	const users = await count(page, ".msg.user")
+	await type(page, "Walk me through the bridge, and take it slow.")
+	await shoot("typed", size)
 	await submit(page, size)
 	await wait_for(page, `document.querySelectorAll(".msg.user").length > ${users}`, "the message on the wire")
 	await wait_for(
@@ -475,12 +477,14 @@ async function drive_chat(page, size, shoot, { base, files }) {
 	// **A drop under a running turn is the box's refusal to give** (`ends.rs`:
 	// 409, "Still answering…"), and the message's own line says so where the
 	// act was — never a disabled button swallowing it. The ask is the message
-	// being dropped; the answer is still streaming, so the box is holding the
-	// conversation. (The stub holds `slow` ~4 s, which is this window.)
-	await click_last(page, ".msg.user .line .stamp")
+	// being dropped; the turn is still running (the answer's own dots are up),
+	// so the box is holding the conversation. (The stub holds `slow` ~7 s,
+	// which is this window — and the one below, where the line opens on the
+	// pending answer.)
+	await click_last(page, ".msg.user .msg-line .stamp")
 	await page.settle(150)
-	await click_text(page, ".msg .line.open .act", "Delete")
-	await wait_for(page, `!!document.querySelector(".msg .line .said")`, "the box's refusal")
+	await click_text(page, ".msg .msg-line.open .act", "Delete")
+	await wait_for(page, `!!document.querySelector(".msg .msg-line .said")`, "the box's refusal")
 	await page.settle(200)
 	await shoot("drop-refused", size)
 	// The refusal has done its job; put the line away so the rest of the walk
@@ -498,7 +502,16 @@ async function drive_chat(page, size, shoot, { base, files }) {
 	// `acts-settled` (the saved answer, still open). `thinking` and `answer`
 	// in this walk carry the open line on purpose, which is why they are shot
 	// here rather than before it.
-	await click_last(page, ".msg.assistant .line .stamp")
+	await click_last(page, ".msg.assistant .msg-line .stamp")
+	// …and the shutter waits for both halves of that claim: the line open *and*
+	// the answer still the box's (`.bubble.pending`, the dots). A camera that
+	// fired a frame later would put this name over a picture of another state,
+	// which is exactly what this wait is here to prevent.
+	await wait_for(
+		page,
+		`!!document.querySelector(".msg.assistant .msg-line.open") && !!document.querySelector(".bubble.pending")`,
+		"the answer's line open, while the answer is still pending"
+	)
 	await page.settle(200)
 	await shoot("acts-pending", size)
 
@@ -542,7 +555,7 @@ async function drive_chat(page, size, shoot, { base, files }) {
 	// messages; on a desk the actions were invisible until hovered).
 	await shoot("line", size)
 	// …and open onto its words, at the answer's own foot.
-	await click_last(page, ".msg.assistant .line .stamp")
+	await click_last(page, ".msg.assistant .msg-line .stamp")
 	await page.settle(200)
 	await shoot("acts", size)
 	// One click anywhere else puts it away.
@@ -598,7 +611,7 @@ async function drive_chat(page, size, shoot, { base, files }) {
 	)
 	await page.settle(400)
 	await shoot("short", size)
-	await click_last(page, ".msg.user .line .stamp")
+	await click_last(page, ".msg.user .msg-line .stamp")
 	await page.settle(200)
 	await shoot("acts-short", size)
 	await page.eval(`(() => { document.body.click(); return true })()`)
@@ -710,7 +723,7 @@ async function drive_room(page, size, shoot, { base }) {
 	// Somebody else's line: on the left, where their bubble is — open, it
 	// offers Copy and nothing else: their words are not yours to drop
 	// (`lib/acts.js`).
-	await click_last(page, ".msg.user.other .line .stamp")
+	await click_last(page, ".msg.user.other .msg-line .stamp")
 	await page.settle(200)
 	await shoot("acts-other", size)
 	await page.eval(`(() => { document.body.click(); return true })()`)
@@ -754,7 +767,7 @@ async function drive_room(page, size, shoot, { base }) {
 
 	// A mention: in a room the box speaks only when named, and the composer
 	// does not wait for it (`composer_wait` is the one-to-one's).
-	await type(page, `@${assistant} — summarise the morning for ${BOB}, slowly.`)
+	await type(page, `@${assistant} — take it slow, and summarise the morning for ${BOB}.`)
 	await submit(page, size)
 	await wait_for(
 		page,
@@ -763,6 +776,32 @@ async function drive_room(page, size, shoot, { base }) {
 	)
 	await page.settle()
 	await shoot("mention-pending", size)
+
+	// **A line arriving while the box still answers** — the bug the owner hit
+	// live: the box's view used to cut at the running turn's anchor, so a plain
+	// message saved above it was in neither list and was invisible on every
+	// device (`web/e2e/tavla_sync.test.js` pins the box's half). A room's plain
+	// send is saved at once, mid-turn, and both waits are the checkpoint: the
+	// line is in the log, and the composer's Stop — `$answering` — says the box
+	// has not finished with the turn. A beat is spent between the send and the
+	// shot, so the message has to *stay*: the old view cut it away the moment
+	// the box's own write landed.
+	const mid_turn = await count(page, ".msg.user")
+	await type(page, "and the amp is in the van")
+	await submit(page, size)
+	await wait_for(
+		page,
+		`document.querySelectorAll(".msg.user").length > ${mid_turn}`,
+		"the plain line, saved while the box answers"
+	)
+	await wait_for(
+		page,
+		`!!document.querySelector("footer .stop-btn") &&
+		 document.querySelectorAll(".msg.user").length > ${mid_turn}`,
+		"the plain line still in the log, the box still answering"
+	)
+	await shoot("plain-mid-turn", size)
+
 	await wait_for(
 		page,
 		`!document.querySelector(".bubble.pending") && !document.querySelector(".reasoning summary .spinner")`,
@@ -774,7 +813,7 @@ async function drive_room(page, size, shoot, { base }) {
 	// The box's own answer, in a room: its line offers what a room allows
 	// (copy, no retry — forking a room is everybody's history, `docs/tavla.md`
 	// §2), and its stamp carries the name the box answers to.
-	await click_last(page, ".msg.assistant .line .stamp")
+	await click_last(page, ".msg.assistant .msg-line .stamp")
 	await page.settle(200)
 	await shoot("acts-mention", size)
 	await page.eval(`(() => { document.body.click(); return true })()`)

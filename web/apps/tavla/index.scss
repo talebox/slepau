@@ -154,7 +154,7 @@ main.tavla {
 		// Rename and delete: on hover, on focus, and on the open row for
 		// fingers that can't hover. The row itself is the affordance and a big
 		// one; a message's own acts are the other model — drawn always, opened
-		// by its own stamp (`.msg .line`, `MsgLine.svelte`).
+		// by its own stamp (`.msg .msg-line`, `MsgLine.svelte`).
 		.conv-acts {
 			display: flex;
 			flex-shrink: 0;
@@ -580,7 +580,7 @@ header {
 			white-space: pre-wrap;
 			max-width: 75%;
 			// Even air, top and bottom: the line of acts stands *below* the
-			// bubble, in the message's own band (`.msg .line`), not inside the
+			// bubble, in the message's own band (`.msg .msg-line`), not inside the
 			// bubble's padding — a short bubble no longer has to be widened to
 			// hold a strip wider than itself, and no glyph ever lands on a word.
 			padding: 0.65rem 1rem;
@@ -1149,7 +1149,7 @@ footer .files,
 // finds it without being told; and nothing about it is stored in the message,
 // so a pending answer settling into its saved node changes nothing a person
 // sees (`App.svelte`'s `acts_at`).
-.msg .line {
+.msg .msg-line {
 	display: flex;
 	align-items: center;
 	align-self: flex-end;
@@ -1288,8 +1288,8 @@ footer .files,
 
 // Under the hand the line comes to full strength — a quietening, never a
 // gate: the stamp is drawn, hittable and named without a hover.
-.msg:hover .line,
-.msg:focus-within .line {
+.msg:hover .msg-line,
+.msg:focus-within .msg-line {
 	.stamp {
 		opacity: 1;
 	}
@@ -1302,7 +1302,7 @@ footer .files,
 // Touch screens have no hover to reveal the time with — it stands for the
 // thumb that is already there.
 @media (hover: none) {
-	.msg .line .at {
+	.msg .msg-line .at {
 		opacity: 0.8;
 	}
 }

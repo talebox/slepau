@@ -19,7 +19,7 @@
 	import { passed_since_pretty } from "@utils/utils"
 	import ActIcon from "./ActIcon.svelte"
 	import { anchor_below } from "./lib/press.js"
-	import { absolute, iso, stamp } from "./lib/time.js"
+	import { when } from "./lib/time.js"
 
 	/** The message whose time this is. */
 	export let msg
@@ -32,6 +32,10 @@
 	/** The relative reading (`13 s ago`) a hover gets, beside the absolute
 	 *  instant the drawer's rows already carry. The numeral stands on screen. */
 	$: ago = msg?.at ? passed_since_pretty(msg.at)?.[0] : null
+	/** The `<time>` triple, one rule (`lib/time.js::when`): what stands on
+	 *  screen, what a machine reads, and what a hover adds — the message's own
+	 *  line is the only place the relative phrase is handed in. */
+	$: at = when(msg?.at, { ago })
 </script>
 
 {#if state}
@@ -57,9 +61,7 @@
 	     it keeps the plate's own corner (`index.scss`, the `(hover: none)`
 	     pass). -->
 	<span class="msg-slot time-slot">
-		<time class="at" datetime={iso(msg.at)} title={ago ? `${ago} ago — ${absolute(msg.at)}` : absolute(msg.at)}>
-			{stamp(msg.at)}
-		</time>
+		<time class="at" datetime={at.datetime} title={at.title}>{at.text}</time>
 	</span>
 {/if}
 

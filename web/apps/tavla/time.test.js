@@ -11,7 +11,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { stamp } from "./lib/time.js"
+import { absolute, iso, stamp, when } from "./lib/time.js"
 
 /** A fixed now: Wednesday 2026-09-02, 15:04 local. */
 const now = new Date(2026, 8, 2, 15, 4, 0)
@@ -38,4 +38,24 @@ test("the last week is the day it was; older is the day and month", () => {
 	assert.equal(stamp(at(2026, 7, 26, 23, 59), now), "26/08")
 	assert.equal(stamp(at(2026, 0, 5, 12), now), "05/01")
 	assert.equal(stamp(at(2025, 11, 31, 12), now), "31/12")
+})
+
+test("the `<time>` triple is one rule: the reading, the instant, and the hover's own", () => {
+	// A fixed epoch: the test is about the composition, not the clock.
+	const secs = 1789000000
+	const row = when(secs)
+	assert.equal(row.text, stamp(secs), "what stands on screen is the stamp rule")
+	assert.equal(row.datetime, iso(secs), "and what a machine reads is the instant")
+	assert.equal(row.title, absolute(secs), "a row's hover is the bare absolute instant")
+})
+
+test("a message's own line hands the relative phrase in — the hover says both", () => {
+	const secs = 1789000000
+	// `13 s ago — <absolute>` is exactly what MsgSlot composed by hand before
+	// the fold: the title does not change, its spelling moves here.
+	const said = when(secs, { ago: "13 s" })
+	assert.equal(said.title, `13 s ago — ${absolute(secs)}`)
+	assert.equal(said.text, stamp(secs), "the numeral on screen is the same rule either way")
+	assert.equal(said.datetime, iso(secs))
+	assert.equal(when(secs, { ago: null }).title, absolute(secs), "no phrase, no dash")
 })

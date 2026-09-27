@@ -47,6 +47,7 @@ const read = (name) => readFileSync(new URL(name, import.meta.url), "utf8")
 const src = read("./App.svelte")
 const log = read("./Log.svelte")
 const head = read("./Header.svelte")
+const drawer = read("./Sidebar.svelte")
 const assistant = read("./AssistantMessage.svelte")
 const user = read("./UserMessage.svelte")
 const slot = read("./MsgSlot.svelte")
@@ -238,15 +239,13 @@ test("a refusal reads as a sentence, never as a status or a page", () => {
 // ── the drawings ───────────────────────────────────────────────────────
 
 test("the time is a numeral beside the message's plate, never a phrase standing under it", () => {
-	// `lib/time.js::stamp` is the rule (time.test.js); this is where it is read.
-	assert.match(slot, /import \{ absolute, iso, stamp \} from "\.\/lib\/time\.js"/)
-	assert.match(slot, /\{stamp\(msg\.at\)\}/, "the visible reading is the date rule")
-	assert.match(slot, /datetime=\{iso\(msg\.at\)\}/)
-	assert.match(
-		slot,
-		/title=\{ago \? `\$\{ago\} ago — \$\{absolute\(msg\.at\)\}` : absolute\(msg\.at\)\}/,
-		"the relative reading and the absolute instant are a hover away"
-	)
+	// `lib/time.js::when` is the one rule (time.test.js); this is where it is read
+	// — the numeral on screen, the instant a machine reads, the hover.
+	assert.match(slot, /import \{ when \} from "\.\/lib\/time\.js"/)
+	assert.match(slot, /\$: at = when\(msg\?\.at, \{ ago \}\)/, "the message's own line is the one rule")
+	assert.match(slot, /\{at\.text\}/, "the visible reading is the date rule")
+	assert.match(slot, /datetime=\{at\.datetime\}/)
+	assert.match(slot, /title=\{at\.title\}/, "the relative reading and the absolute instant are a hover away")
 	assert.ok(!/PassedSince/.test(markup(slot)), "no ticking phrase stands in the flow any more")
 
 	// Both messages carry it — and it is *placed*, outside the plate, on the side
@@ -359,12 +358,32 @@ test("the one state that must outlive a settle is held above the log", () => {
 	assert.match(src, /if \(menu_at !== null\) menu_at = null/, "and so does Escape")
 	assert.match(
 		src,
-		/if \(header\?\.escape\(\)\) return\n\t\tif \(menu_at !== null\) menu_at = null\n\t\telse if \(selecting !== null\) leave_selecting\(\)/,
-		"the ladder stays ordered: the surfaces' own transients first, then the menu, then the mode"
+		/if \(sidebar\?\.escape\(\) \|\| header\?\.escape\(\)\) return\n\t\tif \(menu_at !== null\) menu_at = null\n\t\telse if \(selecting !== null\) leave_selecting\(\)/,
+		"the ladder stays ordered: the surfaces' own transients first (picker, then the header's menus), then the menu, then the mode"
 	)
 	assert.ok(
 		!/menu_at/.test(assistant) && !/menu_at/.test(user),
 		"no message keeps the state itself — the pending→saved swap rebuilds it"
+	)
+})
+
+test("one owner of the window's keydown: each surface answers `escape()`", () => {
+	// §2 trap 3: if Header and Sidebar each registered their own window
+	// listener, Escape's priority would be registration order. They answer for
+	// their own transients instead, and the App orders them.
+	assert.match(head, /export function escape\(\)/, "the header answers for its two menus")
+	assert.match(
+		head,
+		/if \(menu_open\) \{[\s\S]*?return true[\s\S]*?if \(effort_open\) \{/,
+		"the ⋯ before the effort menu — the order the old ladder kept"
+	)
+	assert.match(drawer, /export function escape\(\)/, "the drawer answers for the picker")
+	assert.match(drawer, /if \(!picking\) return false/, "…and only the picker comes first in the App's ladder")
+	const hooks = (text) => (text.match(/^\s*<svelte:window/gm) ?? []).length
+	assert.equal(
+		hooks(src) + hooks(head) + hooks(drawer) + hooks(log) + hooks(composer) + hooks(read("./Wait.svelte")),
+		1,
+		"and exactly one window hook stands in the app (a comment naming it is not one)"
 	)
 })
 
@@ -455,6 +474,7 @@ test("every touched component still compiles, marks and all", () => {
 		["Composer.svelte", composer],
 		["Log.svelte", log],
 		["Header.svelte", head],
+		["Sidebar.svelte", drawer],
 		["AssistantMessage.svelte", assistant],
 		["UserMessage.svelte", user],
 		["MsgSlot.svelte", slot],

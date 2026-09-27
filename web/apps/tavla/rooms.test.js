@@ -303,7 +303,7 @@ test("the box's own door stands whether or not she has threads", () => {
 test("App's drawer draws that door from the rule, never from a thread count", () => {
 	// The regression this pins: her door was once drawn only while she had no
 	// thread at all, and a second thread with the box stopped being reachable.
-	const src = readFileSync(new URL("./App.svelte", import.meta.url), "utf8")
+	const src = readFileSync(new URL("./Sidebar.svelte", import.meta.url), "utf8")
 	const markup = src.slice(src.lastIndexOf("</script>") + "</script>".length, src.indexOf("<style>"))
 	assert.match(markup, /\{#if box_door\(\$assistant_name\)\}/)
 	assert.ok(!/box_here/.test(src), "no thread-count condition stands in front of her door")

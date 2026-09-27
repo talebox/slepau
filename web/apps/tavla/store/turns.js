@@ -9,6 +9,7 @@ import { get } from "svelte/store"
 import { fetchE, fetchJson } from "@utils/network"
 import { pending$ } from "../../../common/stores/bridge"
 import { refusal_of } from "../lib/acts.js"
+import { sendable } from "../lib/attach.js"
 import { effort_fields } from "../lib/effort.js"
 import { mint_id } from "../lib/ids.js"
 import { door, pickup_for } from "../lib/rooms.js"
@@ -16,7 +17,7 @@ import { API, busy, current_id, on_view, socket, sync, transcript } from "./view
 import { clear, fail } from "./errors.js"
 import { assistant_name, born, thinking } from "./effort.js"
 import { armed$, in_room, room } from "./room.js"
-import { tray } from "./tray.js"
+import { attachments, tray } from "./tray.js"
 
 // ── Turns ─────────────────────────────────────────────────────────────────
 /** A turn on the box: sync's send, with the toast on failure. A send the
@@ -76,10 +77,14 @@ busy.subscribe((b) => {
  */
 export async function send(text) {
 	text = text.trim()
+	// What a send must have is one rule, and it is `lib/attach.js`'s: words or
+	// a file that landed (`sendable`). Read off the tray, never taken — `take`
+	// is the send's own hand, and a rule that took before asking would empty
+	// the tray for a message that does not go.
+	if (!sendable({ text, files: get(attachments) })) return null
 	// A message may be files and no words: the box names the chat after the
 	// first file (`conversation::view::title`).
 	const files = tray.take()
-	if (!text && !files.length) return null
 	let id = get(current_id)
 	let armed = get(armed$)
 	if (!id) {

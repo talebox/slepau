@@ -1242,7 +1242,21 @@ async function drop_middle(page, size, shoot, { text, evidence }) {
 	await shoot("drop-middle-after", size)
 
 	// ── the evidence, said before anything is asserted ──
-	const remounted = before_marks.filter((m) => !after_marks.includes(m.mark))
+	// **A message the drop did not take must still be the element it was.** The
+	// `{#each}` is keyed by the node (`App.svelte`) and renders one `.msg` per
+	// view message in the same order, so a before-view key and its element stand
+	// at the same index — and the elements the drop *does* take are supposed to
+	// go, which is not a rebuild. Where the two lists do not line up (an element
+	// the view does not explain), fall back to words: a stamp that is gone while
+	// its words still stand is a message that was rebuilt.
+	const keyed = before_marks.length === before_keys.length
+	const remounted = keyed
+		? before_keys.flatMap((key, i) =>
+				after_keys.includes(key) && !after_marks.includes(before_marks[i].mark)
+					? [{ ...before_marks[i], key }]
+					: []
+			)
+		: before_marks.filter((m) => !after_marks.includes(m.mark) && after_texts.includes(m.words))
 	const duplicates = after_texts.filter((t, i) => after_texts.indexOf(t) !== i)
 	// The box's own answer as a shape, for a reader who is fixing the box: the
 	// sequence, the head it claims, and one line per message (role, key, words).
@@ -1269,7 +1283,8 @@ async function drop_middle(page, size, shoot, { text, evidence }) {
 		stamps: {
 			before: before_marks.map((m) => m.mark),
 			after: after_marks,
-			remounted: remounted.map((m) => ({ mark: m.mark, words: m.words })),
+			keyed,
+			remounted: remounted.map((m) => ({ mark: m.mark, words: m.words, key: m.key ?? null })),
 		},
 		requests: log,
 	}

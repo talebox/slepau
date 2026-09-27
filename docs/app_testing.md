@@ -6,7 +6,9 @@ lane in `scripts/test.nu` (with `stack pause-door` / `stack resume-door` as the
 airplane-mode primitive), `web/e2e/shell.test.js` (12/12), its weather cousin
 `web/e2e/shell_weather.test.js` (7/7, `docs/net_testing.md`), and
 `web/e2e/webview.test.js` (3/3). **Lane 3 — pixels — is still a plan**: its
-harness exists (`web/e2e/pixels/`, built 2026-09-21) and asserts nothing. The
+harness exists (`web/e2e/pixels/`, built 2026-09-21) and it asserts almost
+nothing — the tavla flows' `drop-middle` checkpoint is the first that fails a
+run (2026-09-27). The
 webview-engine differences (the asset protocol, `tauri://localhost` storage,
 wry's `pushState`) stay outside every lane — only `app run --bundled` on a real
 device can speak to them.
@@ -72,12 +74,17 @@ code, and lane 3 / `app run --bundled` owns the engine.
 
 ## Lane 3 — pixels: described user flows, screenshots, screen sizes
 
-**Status: the first piece is built (2026-09-21) — and it asserts nothing.**
+**Status: the first piece is built (2026-09-21) — and it asserts almost
+nothing, except where a walk spells an invariant out.**
 `web/e2e/pixels/{shoot.mjs,cdp.mjs}` is a dependency-free harness (Node 22's
 `fetch`/`WebSocket` over the system chromium's DevTools protocol; the
 Playwright plan was dropped for the ~200-line client). It refuses a room it
-could not seed — a precondition, not a layout finding — and otherwise asserts
-nothing. From the repo root:
+could not seed — a precondition, not a layout finding — and otherwise the
+measurements are the record. The tavla flows' `drop-middle` checkpoint
+(`tavla.mjs`) is the exception: a Delete through the UI must leave the dropped
+message gone, the messages after it under the node keys they had, no message
+POST or chat completion behind it and no element re-mounted — or the run
+fails, naming which half broke. From the repo root:
 
     node web/e2e/pixels/shoot.mjs
 

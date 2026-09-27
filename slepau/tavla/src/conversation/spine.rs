@@ -537,7 +537,11 @@ fn owned_from(group: &[&Fact<Stamped>]) -> Owned {
 	}
 	// **The drops**, before the parents are hung: a drop moves a tail the
 	// nodes already have — same keys, new place. Applied in the same order
-	// as the registers, so the last word moves the read.
+	// as the registers, so the last word moves the read. The moved tail is
+	// remembered so it can stand in front of the span in the file, the way
+	// the live tree wrote it: the main line is the read, and the dropped
+	// thread is the branch it became.
+	let mut moved: Vec<(Option<&str>, &str)> = Vec::new();
 	for fact in group {
 		if let Op::MessageDropped { parent, tail, .. } = &fact.op.op {
 			for (i, key) in tail.iter().enumerate() {
@@ -548,6 +552,9 @@ fn owned_from(group: &[&Fact<Stamped>]) -> Owned {
 					};
 				}
 			}
+			if let Some(first) = tail.first() {
+				moved.push((parent.as_deref(), first.as_str()));
+			}
 		}
 	}
 	for (idx, parent) in links.iter().enumerate() {
@@ -556,6 +563,15 @@ fn owned_from(group: &[&Fact<Stamped>]) -> Owned {
 		{
 			nodes[idx].parent_id = Some(pid);
 			nodes[pid].children.push(idx);
+		}
+	}
+	for (parent, first) in moved {
+		if let (Some(parent), Some(first)) = (
+			parent.and_then(|key| index_by_key.get(key).copied()),
+			index_by_key.get(first).copied(),
+		) {
+			nodes[parent].children.retain(|&child| child != first);
+			nodes[parent].children.insert(0, first);
 		}
 	}
 
@@ -2374,6 +2390,19 @@ mod tests {
 				.collect::<Vec<_>>(),
 			keys,
 			"the materialized file is the same read, key for key"
+		);
+		// …and the file reads the way the live tree wrote it: the continuation
+		// is the main line, the dropped span the branch it left.
+		let (main, branch) = md
+			.split_once("## Branch")
+			.expect("the dropped span is a branch");
+		assert!(
+			main.contains("third") && !main.contains("second"),
+			"the read is the main line:\n{main}"
+		);
+		assert!(
+			branch.contains("second"),
+			"the dropped thread is the branch"
 		);
 	}
 

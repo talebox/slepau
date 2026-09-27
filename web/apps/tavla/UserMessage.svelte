@@ -6,6 +6,7 @@
 	import { face_of } from "./lib/rooms.js"
 	import { touch } from "./lib/env.js"
 	import FileChips from "./FileChips.svelte"
+	import MediaBand from "./MediaBand.svelte"
 	import MsgLine from "./MsgLine.svelte"
 
 	export let msg
@@ -91,15 +92,23 @@
 				<span>{msg.name || msg.author}</span>
 			</span>
 		{/if}
-		<!-- A message can be files and no words: then it is the files. -->
-		<FileChips files={msg.attachments} />
-		{#if msg.content}
-			<div
-				class="bubble"
-				class:sending={msg.ghost && !msg.queued && !msg.failed}
-				class:waiting={msg.queued}
-				class:failed={msg.failed}
-			>{msg.content}</div>
+		<!-- A message can be files and no words: then it is the files. Words with
+		     files are the media's caption, and the two are one block: the pictures
+		     (or the strip, or the card) and what was said about them
+		     (`MediaBand.svelte`). A text-only message is the same block with one
+		     child, so its bubble measures exactly what it always did. -->
+		{#if msg.content || msg.attachments?.length}
+			<div class="band">
+				{#if msg.attachments?.length}<MediaBand files={msg.attachments} />{/if}
+				{#if msg.content}
+					<div
+						class="bubble"
+						class:sending={msg.ghost && !msg.queued && !msg.failed}
+						class:waiting={msg.queued}
+						class:failed={msg.failed}
+					>{msg.content}</div>
+				{/if}
+			</div>
 		{/if}
 
 		<!-- The message's own line: what it is (a ghost's state, when it was

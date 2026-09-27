@@ -812,7 +812,14 @@ async fn an_attachment_reaches_the_model_and_the_transcript_keeps_it() {
 	let attached = &v["messages"][0]["attachments"];
 	assert_eq!(attached[0]["name"], "cat.png");
 	assert_eq!(attached[0]["url"], format!("/kurji/{PIC}"));
-	assert_eq!(attached[0]["image"], true);
+	// …and **no kind on the view**: the tree keeps no mime and the view no
+	// longer guesses one from the name (`conversation/view.rs`); the client
+	// asks the record itself, one `HEAD` (`attachments.rs`'s own door).
+	assert_eq!(
+		attached[0].get("image"),
+		None,
+		"a kind here would be a second, worse answer beside the box's: {attached}"
+	);
 
 	let text = std::fs::read_to_string(conversation::spine::conversation_path(
 		&crate::config::data_dir(),

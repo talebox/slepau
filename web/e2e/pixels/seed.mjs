@@ -166,9 +166,17 @@ export function sample_png(w = 96, h = 64) {
 const mime_of = (name) =>
 	name.endsWith(".png")
 		? "image/png"
-		: name.endsWith(".md")
-			? "text/markdown"
-			: "text/plain"
+		: name.endsWith(".gif")
+			? "image/gif"
+			: name.endsWith(".mp4")
+				? "video/mp4"
+				: name.endsWith(".pdf")
+					? "application/pdf"
+					: name.endsWith(".wav")
+						? "audio/wav"
+						: name.endsWith(".md")
+							? "text/markdown"
+							: "text/plain"
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -187,7 +195,13 @@ async function json_at(base, token, path, { method = "GET", body } = {}) {
 	return text ? JSON.parse(text) : null
 }
 
-async function upload(base, token, name, bytes) {
+/**
+ * One file through kurji's own upload door. Exported because the chat's media
+ * corpus (`tavla.mjs`) lands the same way this file's does — a gif and a wav
+ * arrive exactly as a png does, and two upload doors in one lane would be one
+ * too many.
+ */
+export async function upload(base, token, name, bytes) {
 	const r = await fetch(`${base}/kurji/kurji`, {
 		method: "POST",
 		headers: {

@@ -32,6 +32,16 @@
 
 	/** A fixed id means someone embedded us; otherwise it's the grid's pick */
 	export let id = undefined
+	/** A hosted walk's own order — the ids the surface that opened us shows
+	 *  (a chat message's media, `tavla`'s band). Absent: the grid's, which is
+	 *  `$view_list$`. */
+	export let list = undefined
+	/** A hosted walk moved: the surface that opened us says which id is on by
+	 *  handing us a new `id`. Absent: the grid's own pick moves. */
+	export let on_walk = undefined
+	/** A hosted close: the surface that opened us decides where that goes.
+	 *  Absent: closing clears the grid's pick. */
+	export let on_close = undefined
 	$: _id = id || $editing_id$
 
 	// Hold the last view while the next is in flight: a fresh subscription
@@ -108,17 +118,21 @@
 	const relook = () => walker.relook()
 	$: if (view) live(view)
 
-	// Walk the grid without going back to it — only when opened *from* the
-	// grid; a fixed `id` prop means someone embedded us.
-	$: list = $view_list$
-	$: walker.list = list
-	$: idx = list.indexOf(_id)
-	$: can_walk = !id && idx >= 0 && list.length > 1
+	// Walk without going back to the grid: a hosted `list` (a chat's album) is
+	// the surface's own order, and its walk is told back to it; with no list
+	// this is the grid, and a fixed `id` prop means someone embedded a single
+	// record with nothing to walk.
+	$: walk_list = list ?? $view_list$
+	$: walker.list = walk_list
+	$: idx = walk_list.indexOf(_id)
+	$: can_walk = idx >= 0 && walk_list.length > 1 && (!!list || !id)
 	function go(d) {
-		const next = list[idx + d]
-		if (next) $editing_id$ = next
+		const next = walk_list[idx + d]
+		if (!next) return
+		if (on_walk) on_walk(next)
+		else $editing_id$ = next
 	}
-	const close = () => ($editing_id$ = undefined)
+	const close = () => (on_close ? on_close() : ($editing_id$ = undefined))
 	function on_key(e) {
 		if (e.key === "Escape") {
 			close()
@@ -214,7 +228,7 @@
 				<button
 					class="walk next"
 					title="Next (→)"
-					disabled={idx >= list.length - 1}
+					disabled={idx >= walk_list.length - 1}
 					on:click={() => go(1)}
 				>
 					<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7" /></svg>

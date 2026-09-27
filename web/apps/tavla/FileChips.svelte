@@ -1,12 +1,17 @@
 <script>
 	/**
-	 * A message's files, as chips: a picture shows its thumbnail, anything
+	 * The composer's tray, as chips: a picture shows its thumbnail, anything
 	 * else just its name, and both link to the record kurji serves.
 	 *
-	 * One component for the two places files appear — the composer's tray
-	 * (`editable`, so each chip can be taken back off it) and the transcript
-	 * (the box's own list, `AttachmentView`). A file still going up has no
-	 * record yet: it is a name and a spinner.
+	 * **The composer's shape, not the transcript's.** A message's files are
+	 * drawn as a band of their own (`MediaBand.svelte`: a picture *is* the
+	 * message, an album is one collage, a pdf is a card) — a column of file
+	 * names is what a tray is for, and never what a chat is for. Two places
+	 * wear this one: the tray itself (`editable`, so each chip can be taken back
+	 * off it), and the edit box, where the files stay with the message being
+	 * edited.
+	 *
+	 * A file still going up has no record yet: it is a name and a spinner.
 	 *
 	 * The thumbnail is kurji's gallery key, pre-warmed for every kind it
 	 * builds a poster for (`lib/media.js`) — and when the box can't build
@@ -57,12 +62,16 @@
 					<span class="spinner" />
 				{/if}
 				{#if file.state === "error"}
-					<!-- **A tooltip is not a state** (`docs/ui/plan.md` §Owed): a file that
-					     never landed says so where the person is looking — the chip's
-					     red border alone is a colour, and the reason stays in the
-					     title. The chip stays in the tray; it is not sent, and it is not
-					     silently dropped either. -->
-					<span class="failed">failed</span>
+					<!-- **A mark, not a word**: state is shape and colour in this house,
+					     never a sentence in the flow (`docs/tavla.md`). The chip stays
+					     in the tray — it was not sent, and it was not silently dropped
+					     either — and the reason is one tap away in the chip's `title`. -->
+					<span
+						class="failed"
+						role="img"
+						aria-label={file.error || "failed to upload"}
+						title={file.error}>!</span
+					>
 				{/if}
 				{#if editable}
 					<button title="Remove" on:click={() => on_remove?.(file.key)}>✕</button>

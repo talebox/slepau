@@ -134,15 +134,20 @@ pub struct ViewMessage {
 }
 
 /// One attachment as a device shows it.
+///
+/// **No kind here on purpose.** The tree keeps no mime and a name is the
+/// uploader's word ([`crate::types::Attachment`]), so what a file *is* comes
+/// from the box that holds it: the client asks the record itself, one cheap
+/// `HEAD` (a web chat reads kurji's `Content-Type` and caches it by id). An
+/// extension guess on this struct would be a second, worse answer sitting
+/// next to the true one — and it was.
 #[derive(Debug, Serialize, Clone, PartialEq, Eq)]
 pub struct AttachmentView {
 	pub id: String,
 	pub name: String,
 	/// Where the bytes are served (`/kurji/<id>`) — a same-origin route, so
-	/// the chip renders and downloads without asking the box anything else.
+	/// the transcript renders and downloads without asking the box anything else.
 	pub url: String,
-	/// Whether this is a picture a phone can show inline.
-	pub image: bool,
 }
 
 impl AttachmentView {
@@ -151,7 +156,6 @@ impl AttachmentView {
 			id: file.id.clone(),
 			name: file.name.clone(),
 			url: file.url(),
-			image: file.is_image(),
 		}
 	}
 }

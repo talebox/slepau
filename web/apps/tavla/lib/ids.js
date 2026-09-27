@@ -24,3 +24,14 @@ export function mint_id() {
 	crypto.getRandomValues(words)
 	return `${quint(words[0])}_${quint(words[1])}`
 }
+
+/**
+ * A conversation id's shape — two proquints, `babab_dabab`
+ * (`slepau/tavla/src/socket.rs::valid_id`). A query string is the one place
+ * this app gets an id from outside, and a malformed one is nobody's room: the
+ * store would subscribe to a resource no box has and sit on an empty chat.
+ */
+const PROQUINT = /^[bdfghjklmnprstvz][aiou][bdfghjklmnprstvz][aiou][bdfghjklmnprstvz]_[bdfghjklmnprstvz][aiou][bdfghjklmnprstvz][aiou][bdfghjklmnprstvz]$/
+
+/** Is `value` an id of that shape? `null` and `undefined` are not. */
+export const is_id = (value) => PROQUINT.test(value)

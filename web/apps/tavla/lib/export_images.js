@@ -10,6 +10,7 @@
  * observer catches the new svg.chart and wraps it. Regular <img>s
  * (e.g. /kurji/kurji/<id>) are wrapped on the first pass.
  */
+import { re_run } from "./re_run.js"
 
 /**
  * Normalize a string into a safe filename: keep only [A-Za-z0-9],
@@ -116,9 +117,5 @@ function process(node) {
 }
 
 export function export_images(node) {
-	const run = () => process(node)
-	run()
-	const observer = new MutationObserver(run)
-	observer.observe(node, { childList: true, subtree: true })
-	return { destroy: () => observer.disconnect() }
+	return re_run(node, process)
 }

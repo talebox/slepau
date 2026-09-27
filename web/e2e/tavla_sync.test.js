@@ -205,6 +205,14 @@ test("a member's plain message shows while the box is answering", async (t) => {
 		["the room opens", `@${name} are you there?`, "milo while lyra thinks"]
 	)
 
+	// The same window, the other half of the report: a membership change
+	// offered **while the turn runs** is refused (the turn's tree would write
+	// the old room back at its next save, `docs/tavla.md` §2) — so a pick
+	// made in that window never reached the other device at all. Offered
+	// again once the box is free (below), it lands and the row hears it.
+	const refused = await patch(rub, id, { assistant: false })
+	assert.equal(refused.status, 409, `the pick is refused mid-answer: ${refused.text}`)
+
 	// The model finishes: the answer lands above the message, and nothing the
 	// person said is lost or shown twice.
 	model.release()
@@ -218,6 +226,18 @@ test("a member's plain message shows while the box is answering", async (t) => {
 		settled.messages.map((m) => m.content),
 		["the room opens", `@${name} are you there?`, "milo while lyra thinks", "thinking… done."]
 	)
+
+	// The pick the running turn refused, offered again now that the box is
+	// free: it lands, and the other member's row hears it.
+	a.forget()
+	const changed = await patch(rub, id, { assistant: false })
+	assert.equal(changed.status, 200, changed.text)
+	await a.waitFor(
+		(m) => m.resource === `conversations/${id}` && m.value === undefined,
+		8000,
+		"the membership change's ping"
+	)
+	assert.equal((await row_of(a, id)).assistant, false, "the box is out, on the other member's row")
 })
 
 test("a plain save pings every member and steps seq by two", async (t) => {

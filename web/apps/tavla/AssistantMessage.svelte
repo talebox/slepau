@@ -9,16 +9,31 @@
 	import { export_images } from "./lib/export_images.js"
 	import { copy_code } from "./lib/copy_code.js"
 	import MediaBand from "./MediaBand.svelte"
-	import MsgLine from "./MsgLine.svelte"
+	import GutterAct from "./GutterAct.svelte"
+	import MsgSlot from "./MsgSlot.svelte"
+	import { acts_of, side_of, stamp_said } from "./lib/acts.js"
+	import { press } from "./lib/press.js"
 	export let msg
 	/** Is this the head of the speaker's run — the one place in a room where the
 	 *  name is owed? (App.svelte's `is_run_head`.) */
 	export let run_head = false
-	/** Is this message's own line open? `App.svelte` holds it, by the message's
+	/** Is this message's menu open? `App.svelte` holds it, by the message's
 	 *  place in the log — the one state that has to outlive a settle. */
-	export let acts = false
-	/** …and it is told back the state it should be: `on_acts(true|false)`. */
+	export let menu_open = false
+	/** …and this is told the anchor it was asked from: `on_acts({x, y})`. */
 	export let on_acts = () => {}
+	/** Selection mode (`lib/selection.js`): the header's own surface — a tap
+	 *  picks the box's answer, exactly as it picks a person's words. */
+	export let picking = false
+	export let picked = false
+	export let on_pick = () => {}
+
+	/** What the box's own answer can be asked for (`lib/acts.js`): behind the
+	 *  gutter `⋯` and the right-click — Copy, Retry, Delete. */
+	$: items = acts_of(msg, { in_room: $in_room, mine: false })
+	/** The document column keeps its own edge wherever it stands. */
+	$: side = side_of(msg, { in_room: $in_room, mine: false })
+	$: press_params = { picking, on_menu: on_acts, on_pick }
 
 	// Reasoning details: auto-open while this message is the turn in flight,
 	// respect user interaction otherwise. The `touched` mark is what keeps a
@@ -154,8 +169,8 @@
 
 </script>
 
-<article class="msg assistant">
-	{#if $in_room && run_head && (msg.name || $assistant_name)}
+<article class="msg assistant" class:picking class:picked use:press={press_params}>
+	{#if ($in_room && run_head && (msg.name || $assistant_name)) || msg.at}
 		<!-- **Who said it** (`docs/tavla.md` §0): in a room the box's words are
 		     attributed like anybody's — once per run, so two turns in a row do not
 		     say it twice. The name is **the name the box answers to**
@@ -163,10 +178,19 @@
 		     model's (`models.big_name`, "household-big"), and a room that shows one
 		     name in the header's chips, another in the picker and a third in the
 		     mention hint is three boxes, not one. The model's name stands in while
-		     the view has not landed yet. -->
+		     the view has not landed yet.
+
+		     **The time rides the same row** (`docs/ui/plan.md` §The chat's own
+		     silence): an answer has no bubble to hold it, so its own facts are a
+		     dim head row — `Lyra · 09:59` where a room draws a name, the time
+		     alone in the box's own chat. -->
 		<span class="who">
-			<UserImg size={16} user={$assistant_name || msg.name} />
-			<span>{$assistant_name || msg.name}</span>
+			{#if $in_room && run_head && (msg.name || $assistant_name)}
+				<UserImg size={16} user={$assistant_name || msg.name} />
+				<span>{$assistant_name || msg.name}</span>
+				{#if msg.at}<span class="sep" aria-hidden="true">·</span>{/if}
+			{/if}
+			<MsgSlot {msg} />
 		</span>
 	{/if}
 	{#each shown_parts as part, pi}
@@ -303,16 +327,24 @@
 		</div>
 	{/if}
 
-	<!-- The message's own line, in every state — pending, saved, a streaming
-	     answer — so nothing moves under a hand when the box settles it
-	     (`MsgLine.svelte`). A turn still running carries the moment it started
-	     on the line; the save dates the message it settles into. -->
-	<MsgLine {msg} {acts} {on_acts} />
+	<!-- The message's own facts: its head row above (the box's answers have no
+	     bubble to hold a time), and the acts behind the gutter `⋯` and the
+	     right-click (`GutterAct.svelte`, `lib/press.js`) — never a line of
+	     their own under the message. A live ghost is the one message with
+	     state here, and the box never answers as one. -->
+	<GutterAct
+		{items}
+		{side}
+		open={menu_open}
+		say={stamp_said(msg, { in_room: $in_room, mine: false })}
+		{on_acts}
+	/>
 </article>
 
 <style>
 	/* The speaker's name, above its own words — a room's messages are several
-	   voices', and a name is what tells them apart. */
+	   voices', and a name is what tells them apart. The box's answer has no
+	   bubble, so this dim row is also where its time stands. */
 	.who {
 		display: flex;
 		align-items: center;
@@ -320,5 +352,9 @@
 		align-self: flex-start;
 		font-size: 0.72rem;
 		opacity: 0.55;
+	}
+
+	.sep {
+		opacity: 0.8;
 	}
 </style>

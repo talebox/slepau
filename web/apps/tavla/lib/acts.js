@@ -1,27 +1,30 @@
 /**
- * **The message's own line** — the actions model, as a rule.
+ * **The message's own facts** — the acts model, as a rule.
  *
- * A message used to carry a strip *hung* on its bottom corner and drawn only
- * under a hand (`index.scss`'s `.msg .meta`): three glyphs (⧉ ↻ ✕) and a
- * time. On a desk it lay over the last words of the box's answer or ran out
- * beside a short bubble; on a phone, where nothing hovers, it stood in the
- * flow as a row of tiny glyphs between two messages, too small for the thumb
- * that had to find it — and nobody who had not been told knew the actions
- * were there at all.
+ * A message used to end in a strip of its own: `MsgLine.svelte` drew a row
+ * inside every message — a state sentence, a time, a `⋯` that opened the acts
+ * *in words*. It answered its own complaint well (the row was findable), but
+ * it drew one line under every message in every conversation: 28px on a desk,
+ * 44 on a finger, and what mostly stood there was a lone `⋯`.
  *
- * What replaced it is **one line, in the message's own box**, at every
- * message's foot: what the message is (its state, and when it was said) and
- * **one stamp** that opens what can be done with it. The line is always
- * drawn, so a thumb reaches it without a hover and an eye finds it without
- * being told; it stands in the message's own flow, so no state of it can
- * cover a word or stand between two messages; and the only thing a component
- * holds is which line is open — held above the log, because a pending answer
- * settling into its saved node (`turns.rs` rekeys it; the `<article>` is
- * rebuilt) must change nothing a person sees.
+ * What replaced it is **WhatsApp's own shape** (the human's ruling, "lets do
+ * ii"): a message carries its facts *in itself* — the time inside a person's
+ * bubble at its bottom-right corner, a dim head row on the box's answers (its
+ * name where a room draws one, the time alone in the box's own chat) — and
+ * the acts live **behind the hand**: a small `⋯` floating in the message's
+ * outer gutter on a desk, a right-click anywhere on it, and, on a finger,
+ * *selection mode* from the header's `⋯` (tap messages to pick them; the
+ * header turns into the selection surface). There is no per-message line.
  *
- * This file is the rule, pure: whose side a line stands on, what it says
- * while the stamp is shut, which acts the stamp opens, and how the box's
- * refusals read. `MsgLine.svelte` is its one drawing.
+ * The states keep the time's slot, as marks: a queued message wears a clock,
+ * a refused one a red `!`, and the sentences are a `title`/`aria-label` away
+ * — **a failure is never silent, and its mark is the act's own door** (the
+ * `!` opens Send again / Delete, the acts that fix it).
+ *
+ * This file is the rule, pure: whose side a message stands on, what state it
+ * wears, which acts it carries, what a selection can carry, and how the box's
+ * refusals read. The drawings are `MsgSlot.svelte`, `GutterAct.svelte`,
+ * `MsgMenu.svelte` and `ActIcon.svelte`.
  */
 
 /** The sentence a 409 gets, wherever it is read: a turn holds the chat, so
@@ -29,11 +32,20 @@
  *  one refusal — the composer's send says the same words. */
 export const STILL = "Still answering — give it a beat."
 
+/** Whose message is it? A one-to-one is all yours, a ghost is yours by
+ *  definition (it has not left this device yet), and nobody signs a message
+ *  in a chat with no other people in it. The box's own words are not a
+ *  person's, so they answer `false` here — `acts_of` never asks. */
+export function mine_of(msg, { in_room = false, me = "" } = {}) {
+	if (msg?.role === "assistant") return false
+	return !in_room || !!msg?.ghost || !msg?.author || msg.author === me
+}
+
 /**
- * Which side a message's line stands on: a person's line follows their
- * bubble's side (mine right, somebody else's left — `docs/tavla.md` §0), and
- * the box's own words are the document column, so its line keeps the
- * column's right edge wherever it stands.
+ * Which side a message stands on: a person's bubble follows its author (mine
+ * right, somebody else's left — `docs/tavla.md` §0), and the box's own words
+ * are the document column, so its acts keep the column's own edge wherever
+ * they stand. The gutter `⋯` is placed by this.
  */
 export function side_of(msg, { in_room = false, mine = false } = {}) {
 	if (!in_room || msg?.role === "assistant") return "right"
@@ -41,26 +53,40 @@ export function side_of(msg, { in_room = false, mine = false } = {}) {
 }
 
 /**
- * What a message's line says while the stamp is shut: a ghost's own state
- * (`docs/tavla.md` §9, P8 — the device still owes the box this message), or
- * nothing, where the line's only fact is the time. On the wire there is no
- * word: the bubble's own pulse is the state.
+ * What state a message wears, drawn in the time's slot — **a mark, never a
+ * sentence** (`docs/ui/plan.md` §The chat's own silence). A ghost's own state
+ * (`docs/tavla.md` §9, P8 — the device still owes the box this message): a
+ * clock while it waits to be drained, a red `!` where the box refused it. On
+ * the wire there is no mark at all: the bubble's own pulse is the state.
+ *
+ * The sentences are the mark's `said` — a `title`/`aria-label` a hover or a
+ * tap brings, and the one refusal that is never swallowed.
  */
 export function line_state(msg) {
 	if (!msg?.ghost) return null
-	if (msg.failed) return "Didn't send."
-	if (msg.queued) return "Waiting to send."
+	if (msg.failed) return { id: "failed", mark: "!", said: "Didn't send.", bad: true }
+	if (msg.queued) return { id: "queued", mark: "clock", said: "Waiting to send.", bad: false }
 	return null
 }
 
 /**
- * The acts a message's stamp opens, in this order.
+ * The acts a message carries, in this order. **Marks, not words** — the mark
+ * is `ActIcon`'s, the word lives in its `title`/`aria-label`, and the menu a
+ * person deliberately opens shows both (`docs/ui/plan.md` §The chat's own
+ * silence's boundary).
  *
- * Every act a message *can* be asked for is drawn whenever the message is
- * one the box knows — a ghost has no `node`, so there is nothing to ask — and
- * an act refused right now is drawn `off` rather than dropped, so the row's
- * shape does not move under a hand between two states (`busy` is the one that
- * moves: the store refuses retry and edit mid-turn).
+ * Every act a message *can* be asked for is carried whenever the message is
+ * one the box knows — a live ghost has no `node`, so there is nothing to ask
+ * — and an act refused right now is drawn `off` rather than dropped, so the
+ * menu's shape does not move under a hand between two states (`busy` is the
+ * one that moves: the store refuses retry and edit mid-turn).
+ *
+ * **A message this device still owes the box is the device's to answer for**
+ * (`docs/tavla.md` §9, P8): a send the transport dropped (`queued`) is its to
+ * drop, and one the box *refused* (`failed`) is its to **send again** or
+ * drop. That is the acts a failed send's own `!` opens (WhatsApp's own: tap
+ * the `!` → send again / delete). A live ghost — one in flight — carries
+ * Copy alone: nothing here can un-send what the box may already hold.
  *
  * `in_room` is a fact about the conversation, not a state: retry and edit
  * fork the history, which is everybody's in a room (`docs/tavla.md` §2), so
@@ -93,15 +119,35 @@ export function acts_of(msg, { in_room = false, mine = false, busy = false } = {
 			off: false,
 			why: "",
 		})
+	// What this device still owes (`store.js`'s `messages` marks a queued or
+	// refused entry `owed`): the queue is the device's, so these acts are.
+	if (msg?.ghost && msg?.owed) {
+		if (msg.failed)
+			acts.push({
+				id: "again",
+				word: "Send again",
+				said: "Send this message again",
+				off: false,
+				why: "",
+			})
+		acts.push({
+			id: "delete",
+			word: "Delete",
+			said: "Drop it from the queue",
+			off: false,
+			why: "",
+		})
+	}
 	return acts
 }
 
 /**
- * The stamp's own name: which message these acts are about, said once. It is
- * never drawn — the `.who` row names a speaker once per run, and a name under
- * every bubble is the redundant line that replaced (`docs/tavla.md` §0) — so
- * a room's box is named here by the name it answers to, never a second name
- * beside the one on the screen.
+ * The button's own name: which message these acts are about, said once. It is
+ * the gutter `⋯`'s `aria-label` and the menu's, never drawn as a line of its
+ * own — the name row names a speaker once per run, and a name under every
+ * message is the redundant line that replaced (`docs/tavla.md` §0). A room's
+ * box is named by the name it answers to, never a second name beside the one
+ * on the screen.
  */
 export function stamp_said(msg, { in_room = false, mine = false, assistant_name = "" } = {}) {
 	if (msg?.role === "assistant")

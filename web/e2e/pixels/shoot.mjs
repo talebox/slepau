@@ -128,6 +128,16 @@
  *                  last kurji's lightbox over the chat, opened by a tap and
  *                  walked with `→` through *the message's* album.
  *
+ *   tavla-acts     the message's own facts and the acts behind the hand
+ *                  (`docs/ui/plan.md` §The chat's own silence, the human's
+ *                  "lets do ii"): the time inside a bubble and in an answer's
+ *                  head row, the gutter `⋯` under a hover, the menu a
+ *                  right-click and a finger's long-press open (and the prose
+ *                  where neither does), the selection surface — nothing, one
+ *                  and three picked, Escape — and a failed send's `!` with
+ *                  the acts that fix it (a door paused mid-send, then the
+ *                  drain's own refusal).
+ *
  * The corpus is `tavla_seed` (bob joins by invitation, the room's first lines
  * go through the plain message door, fresh proquint ids every run), and the
  * browser is launched `hover: true`: headless chromium with no pointer reports
@@ -356,36 +366,58 @@ const measure_js = `(() => {
 				cut: corr.querySelector(".cut")?.style.left ?? null,
 			}
 		: null
-	// The chat's own facts (tavla.mjs): one row per message, with where its
-	// bubble stands and what its own line carries — the line is inside the
-	// message, so the number that matters is its overhang past the message
-	// (never positive), the stamp's hit box, and whether the acts are open.
+	// The chat's own facts (tavla.mjs): one row per message — where its bubble
+	// stands, the time's slot *inside* it (a numeral in a person's bubble, the
+	// box's head row, a media band's corner; a state mark where a ghost's time
+	// will be), and the gutter mark the acts stand behind. The menu and the
+	// selection bar are the log's own, not a message's (below).
 	const msg_row = (m) => {
 		const bubble = m.querySelector(".bubble")
-		const line = m.querySelector(":scope > .msg-line")
-		const stamp = m.querySelector(":scope > .msg-line .stamp")
+		const slot = m.querySelector(".msg-slot")
+		const mark = m.querySelector(".state-mark")
+		const gutter = m.querySelector(":scope > .gutter-act")
 		const b = bubble ? box(bubble) : null
-		const l = line ? box(line) : null
-		const s = stamp ? box(stamp) : null
+		const sl = slot ? box(slot) : null
+		const g = gutter ? box(gutter) : null
+		const mbox = box(m)
 		return {
 			role: [...m.classList].filter((c) => c !== "msg").join("."),
 			speaker: th(m.querySelector(".who") ?? { textContent: "" }).trim() || null,
 			text: th(m),
 			bubble: b && { ...b, w: Math.round(b.w) },
-			line: l && { ...l, w: Math.round(l.w), h: Math.round(l.h) },
-			// How far the line reaches past the message's own box: the model says
-			// never — it is the message's last child, not a thing hung on it.
-			line_past_msg: l ? px(l.right - box(m).right) : null,
-			line_open: m.querySelector(":scope > .msg-line")?.classList.contains("open") ?? null,
-			line_opacity: line ? getComputedStyle(line).opacity : null,
-			stamp: s && { w: Math.round(s.w), h: Math.round(s.h) },
-			acts: [...m.querySelectorAll(":scope > .msg-line .act")].map(th),
-			said: th(m.querySelector(":scope > .msg-line .said") ?? { textContent: "" }).trim() || null,
+			// The slot: the numeral or the mark, and whether it stands *inside*
+			// the bubble's own box — the ruling's whole claim, as a number.
+			slot: sl && {
+				...sl,
+				w: Math.round(sl.w),
+				h: Math.round(sl.h),
+				text: th(slot),
+				said: slot.getAttribute("title"),
+				in_bubble: b
+					? sl.right <= b.right + 0.5 && sl.bottom <= b.bottom + 0.5 && sl.x >= b.x - 0.5
+						? 1
+						: 0
+					: null,
+			},
+			mark: mark && {
+				mark: th(mark),
+				said: mark.getAttribute("aria-label"),
+				bad: mark.classList.contains("bad"),
+			},
+			// The gutter mark: how far past the message's own box it floats (the
+			// outer gutter), and its quiet-until-hover opacity.
+			gutter: g && {
+				w: Math.round(g.w),
+				h: Math.round(g.h),
+				past_msg: px(g.right - mbox.right),
+				opacity: getComputedStyle(gutter).opacity,
+				open: gutter.getAttribute("aria-expanded"),
+			},
+			picked: m.classList.contains("picked"),
 			reasoning_open: m.querySelector(".reasoning")?.open ?? null,
 			reasoning_chars: (m.querySelector(".reasoning pre")?.textContent ?? "").length,
 			tools: [...m.querySelectorAll(".tool")].map((t) => th(t).slice(0, 60)),
 			pending: !!m.querySelector(".bubble.pending"),
-			state: th(m.querySelector(".state") ?? { textContent: "" }).trim() || null,
 		}
 	}
 	// The transcript's band (MediaBand.svelte), message by message: what each
@@ -489,6 +521,47 @@ const measure_js = `(() => {
 			th(el).slice(0, 24)
 		),
 		menu: [...document.querySelectorAll(".menu .menu-item, .menu .menu-note")].map(th),
+		// The message's acts, deliberately opened: the items it names (icon and
+		// label), which are drawn off, and the refusal said where the act was.
+		msg_menu: (() => {
+			const el = document.querySelector(".msg-menu")
+			if (!el) return null
+			return {
+				box: box(el),
+				items: [...el.querySelectorAll(".menu-item")].map(th),
+				disabled: [...el.querySelectorAll(".menu-item")].map((b) => b.disabled),
+				// The refusal is a mark whose sentence is its name (a hover or a tap
+				// brings the words themselves: the .refusal-words text).
+				said: el.querySelector(".refusal-mark")?.getAttribute("aria-label") ?? null,
+				words: th(el.querySelector(".refusal-words") ?? { textContent: "" }).trim() || null,
+			}
+		})(),
+		// The selection surface: the count, the marks the picked set carries
+		// (by their names), the ✕ out, and how many messages wear the tint.
+		selection: (() => {
+			const bar = document.querySelector(".sel-bar")
+			if (!bar) return null
+			return {
+				count: th(bar.querySelector(".sel-count") ?? { textContent: "" }).trim(),
+				acts: [...bar.querySelectorAll(".sel-act")].map((b) => b.getAttribute("aria-label")),
+				left: bar.querySelectorAll(".sel-leave").length,
+				said: bar.querySelector(".refusal-mark")?.getAttribute("aria-label") ?? null,
+				picked: document.querySelectorAll(".msg.picked").length,
+			}
+		})(),
+		// Is prose still the platform's? The selection the browser holds, as
+		// text — the one fact a user-select rule would take away.
+		selection_text: String(window.getSelection?.() ?? "").slice(0, 80),
+		// …and the computed rule itself: prose and code answer auto (or the
+		// platform's own default), never none.
+		selectable: (() => {
+			const prose = document.querySelector(".msg .bubble.md p, .msg .bubble.words, .msg .words")
+			const code = document.querySelector(".msg .bubble.md pre, .msg .bubble.md code")
+			return {
+				prose: prose ? getComputedStyle(prose).userSelect : null,
+				code: code ? getComputedStyle(code).userSelect : null,
+			}
+		})(),
 		composer: chat
 			? {
 					...box(chat),
@@ -783,6 +856,14 @@ async function wait_for(page, expression, what) {
  */
 const SERVICES = ["auth", "chunk", "kurji", "lanli"]
 
+/** The stack's door, for the walks that need it dark (`tavla-acts`'s queued
+ *  send: a door that does not answer at all is the one failure a queue can
+ *  help with). Null on a hand-passed base: the service is not ours to stop. */
+function door_nu(dir, act) {
+	if (!dir) return null
+	nu(`source scripts/source.nu\nstack ${act}-door --dir ${nu_str(dir)}`, `stack ${act}-door`)
+}
+
 /** A single-quoted nushell string; paths we build never hold a quote. */
 const nu_str = (s) => {
 	if (s.includes("'")) throw new Error(`cannot hand a quote to nu: ${s}`)
@@ -847,7 +928,7 @@ function args(argv) {
 		else if (a === "--no-touch") out.touch = false
 		else if (a === "--help") {
 			console.log(
-				"usage: node web/e2e/pixels/shoot.mjs [--flow kurji-room|kurji-refused|tavla-chat|tavla-room|tavla-narrow|tavla-drawer|tavla-trouble|tavla-media]\n" +
+				"usage: node web/e2e/pixels/shoot.mjs [--flow kurji-room|kurji-refused|tavla-chat|tavla-room|tavla-narrow|tavla-drawer|tavla-trouble|tavla-media|tavla-acts]\n" +
 					"       [--sizes 1600x1000,390x844] [--out <dir>] [--base <url>] [--user alice] [--pass …]\n" +
 					"       [--keep-stack] [--no-touch]"
 			)
@@ -974,8 +1055,9 @@ try {
 					? `; cards [${m.cards.map((c) => `${c.title}: ${c.controls.join("/")}`).join(" | ")}]`
 					: "") +
 				`; unexpected clips ${clips.length}` +
-				// The chat's own line: who spoke, where the bubbles stand, and the
-				// hover strip's own overhang — the numbers this lane exists for.
+				// The chat's own facts: who spoke, where the bubbles stand, the time's
+				// slot *inside* each message (or the state mark in its place), the
+				// gutter `⋯` and the menu it opens, and the selection surface.
 				(m.named[".log"]
 					? `\n[pixels]     chat: sidebar ${t.sidebar} drawer ${t.drawer} hover-none ${t.hover_none} ` +
 						`msgs ${t.msgs.length} ` +
@@ -984,14 +1066,31 @@ try {
 								(x) =>
 									`${x.role}${x.pending ? "*pending" : ""}${x.speaker ? `<${x.speaker}>` : ""} ` +
 									`w${x.bubble?.w ?? "–"}` +
-									(x.line
-										? ` line ${x.line.w}x${x.line.h} in+${x.line_past_msg}` +
-											` stamp ${x.stamp?.w}x${x.stamp?.h}` +
-											(x.line_open ? ` open[${x.acts.join("/")}]` : "") +
-											(x.said ? ` said “${x.said}”` : "")
-										: " no line")
+									(x.slot
+										? ` slot “${x.slot.text || x.slot.said}” in${x.slot.in_bubble}`
+										: " no slot") +
+									(x.mark ? ` MARK ${x.mark.mark}${x.mark.bad ? ".bad" : ""} “${x.mark.said}”` : "") +
+									(x.gutter
+										? ` gutter ${x.gutter.w}x${x.gutter.h} past+${x.gutter.past_msg} op${x.gutter.opacity}`
+										: " no gutter") +
+									(x.picked ? " PICKED" : "")
 							)
 							.join(" | ")}] ` +
+						`msg-menu ${
+							t.msg_menu
+								? `[${t.msg_menu.items.join(" | ")}]` +
+									` off[${t.msg_menu.disabled.map((d, i) => (d ? i : "")).filter((v) => v !== "").join("/")}]` +
+									(t.msg_menu.said ? ` said “${t.msg_menu.said}”` : "") +
+									(t.msg_menu.words ? ` words “${t.msg_menu.words}”` : "")
+								: "–"
+						} ` +
+						`sel ${
+							t.selection
+								? `${t.selection.count} [${t.selection.acts.join("/")}] picked ${t.selection.picked}` +
+									(t.selection.said ? ` said “${t.selection.said}”` : "")
+								: "–"
+						} ` +
+						`selectable “${t.selection_text}” user-select ${t.selectable.prose}/${t.selectable.code} ` +
 						`composer ${t.composer ? `${Math.round(t.composer.w)}x${Math.round(t.composer.h)}` : "–"} ` +
 						`send-disabled ${t.send_disabled} ` +
 						// A row you are not in: its ✎/✕ are hidden, and hidden has to be
@@ -1013,6 +1112,10 @@ try {
 				// response, the walk's two ends) where `measurements.json` keeps it.
 				corpus: measurements.corpus,
 				kill: (name) => kill_service(stack?.dir ?? join(MAIN, ".tmp/pixels/stack"), name),
+				// The door itself, paused and resumed (`tavla-acts`'s queue): null
+				// when this run was pointed at a stack it did not raise.
+				pause_door: stack ? () => door_nu(stack.dir, "pause") : null,
+				resume_door: stack ? () => door_nu(stack.dir, "resume") : null,
 			})
 		else if (opts.flow === "kurji-refused") await drive_refused(page, size, shoot)
 		else await drive(page, size, shoot)

@@ -9,6 +9,7 @@
 		search_chats, copy_export,
 		room, in_room, me$, people$, load_people, start_room, current_title,
 		assistant_name, composer_wait, answering, row_view, marks,
+		retry, delete_message, drop_owed, send_again,
 	} from "./store.js"
 	import { autoscroll } from "./lib/autoscroll.js"
 	import { autogrow } from "./lib/autogrow.js"
@@ -18,6 +19,8 @@
 	import { clean, latest, step, split } from "./lib/search.js"
 	import { and_names, faces_of, mention_hint, named_room, one_to_one_with, NEW_CHAT } from "./lib/rooms.js"
 	import { in_front } from "./lib/read.js"
+	import { acts_of, mine_of, stamp_said } from "./lib/acts.js"
+	import { chosen, key_of, leave, selection_acts, toggle } from "./lib/selection.js"
 	import { href as export_href, file_name } from "./lib/export_md.js"
 	import { absolute, iso, stamp } from "./lib/time.js"
 	import { socket_status$ } from "@stores/socket"
@@ -26,6 +29,9 @@
 	import FileChips from "./FileChips.svelte"
 	import RoomChips from "./RoomChips.svelte"
 	import Picker from "./Picker.svelte"
+	import MsgMenu from "./MsgMenu.svelte"
+	import ActIcon from "./ActIcon.svelte"
+	import RefusalMark from "./RefusalMark.svelte"
 	import UserImg from "@comps/UserImg.svelte"
 
 	let input = ""
@@ -261,6 +267,13 @@
 		effort_open = false
 		renaming = null
 		confirming = null
+		// The acts belong to the message they were asked of, and the selection
+		// to the chat it was made in: another conversation closes both.
+		menu_at = null
+		menu_said = null
+		selecting = null
+		sel_said = null
+		editing_key = null
 	}
 
 	// ── The header: the room's name, and the ⋯ ────────────────────────
@@ -459,18 +472,183 @@
 	let effort_open = false
 	let effort_el
 
-	// ── The message's own line (`MsgLine.svelte`) ───────────────────────
-	/** Which message's line is open, by its place in the log — and which
+	// ── The message's acts (`MsgMenu.svelte`) ───────────────────────────
+	/** Which message's acts are open, by its place in the log — and which
 	 *  conversation that place was in. **Held here, not in the message**: a
 	 *  pending answer settles into its saved node and the `<article>` is rebuilt
 	 *  (`turns.rs` rekeys it), so state kept in the component would close the
-	 *  line under the hand that opened it. The place, not the node, because the
+	 *  menu under the hand that opened it. The place, not the node, because the
 	 *  node is exactly what the settle changes. */
-	let acts_at = null
-	let acts_in = null
-	$: if (acts_in !== $current_id) {
-		acts_in = $current_id
-		acts_at = null
+	let menu_at = null
+	let menu_in = null
+	/** Where the menu stands, in viewport pixels: a right-click's point, a
+	 *  long-press's, or under the button that asked — clamped to the window. */
+	let menu_where = { x: 8, y: 8 }
+	/** What the last act got when it was refused, said where the act was
+	 *  (`lib/acts.js::refusal_of`) — never swallowed. */
+	let menu_said = null
+	$: if (menu_in !== $current_id) {
+		menu_in = $current_id
+		menu_at = null
+		menu_said = null
+	}
+
+	/** What one message can be asked for, with the facts it needs about the
+	 *  conversation (`lib/acts.js`). */
+	const acts_for = (msg) =>
+		msg
+			? acts_of(msg, {
+					in_room: $in_room,
+					mine: mine_of(msg, { in_room: $in_room, me: $me$ }),
+					busy: $busy,
+			  })
+			: []
+	$: menu_msg = menu_at === null ? null : $messages[menu_at] ?? null
+	$: menu_items = acts_for(menu_msg)
+
+	/** A hand asked for a message's acts: the gutter `⋯`, a right-click, a
+	 *  finger's long-press, or a state mark that needs fixing (`lib/press.js`).
+	 *  The same message's mark again puts the menu away. */
+	function open_acts(i, at) {
+		if (menu_at === i) {
+			menu_at = null
+			return
+		}
+		const n = acts_for($messages[i]).length
+		const vw = typeof window === "undefined" ? 1280 : window.innerWidth
+		const vh = typeof window === "undefined" ? 800 : window.innerHeight
+		menu_where = {
+			x: Math.max(8, Math.min(at?.x ?? 8, vw - 220)),
+			y: Math.max(8, Math.min(at?.y ?? 8, vh - (n * 2.6 * 16 + 48))),
+		}
+		menu_at = i
+		menu_said = null
+	}
+
+	/** One act from the open menu (`lib/acts.js` carries them). It lands and the
+	 *  menu goes with it — a refusal keeps it open, said in red where the act
+	 *  was. */
+	async function run_menu(act) {
+		const msg = menu_msg
+		if (!msg) return
+		if (act.id === "copy") {
+			try {
+				await navigator.clipboard.writeText(msg.content)
+				menu_at = null
+			} catch {
+				// A refused clipboard is said, never swallowed (the header's copy of
+				// the whole transcript has said this sentence all along).
+				menu_said = "Couldn't copy, select it by hand."
+			}
+			return
+		}
+		if (act.id === "retry") {
+			menu_at = null
+			await retry(msg)
+			return
+		}
+		if (act.id === "again") {
+			// A refused send's own `!` opens this (`lib/acts.js`): ask the box
+			// again; if it says no once more, say so here.
+			const refused = await send_again(msg)
+			if (refused) menu_said = refused
+			else menu_at = null
+			return
+		}
+		if (act.id === "edit") {
+			menu_at = null
+			editing_key = key_of(msg)
+			return
+		}
+		if (act.id === "delete") {
+			// A ghost is the device's own to drop (the queue); a saved message is
+			// the box's (`store.js`).
+			const refused = msg.ghost ? drop_owed(msg) : await delete_message(msg)
+			if (refused) menu_said = refused
+			else menu_at = null
+		}
+	}
+
+	// ── Selection mode (`lib/selection.js`) ─────────────────────────────
+	/** The picked messages, by the key the log renders them under; `null` is
+	 *  selection off. A finger has no hover to find the gutter `⋯` with, so the
+	 *  header's `⋯` opens a mode instead — tap messages to pick them, and the
+	 *  header becomes the selection surface. */
+	let selecting = null
+	let sel_in = null
+	/** What a selection act got when it was refused — said in the bar, where
+	 *  the act was. */
+	let sel_said = null
+	$: if (sel_in !== $current_id) {
+		sel_in = $current_id
+		selecting = null
+		sel_said = null
+	}
+	$: picked_msgs = selecting ? chosen($messages, selecting) : []
+	$: bar_acts = selecting
+		? selection_acts(picked_msgs, {
+				in_room: $in_room,
+				mine: (m) => mine_of(m, { in_room: $in_room, me: $me$ }),
+				busy: $busy,
+		  })
+		: []
+
+	/** The one message the acts asked to edit (the menu's Edit, the bar's): its
+	 *  own component opens the editor — the words live there. */
+	let editing_key = null
+
+	function start_selecting() {
+		close_menu()
+		menu_at = null
+		selecting = []
+		sel_said = null
+	}
+
+	function pick_key(key) {
+		selecting = toggle(selecting, key)
+		sel_said = null
+	}
+
+	function leave_selecting() {
+		selecting = leave()
+		sel_said = null
+	}
+
+	/** One act from the selection surface. It lands and the mode goes with it
+	 *  (the ruling's "an act leaves when it lands"); a refusal keeps the mode
+	 *  and says so where the act was. */
+	async function run_selection(act) {
+		const msgs = picked_msgs
+		if (!msgs.length) return
+		if (act.id === "copy") {
+			try {
+				await navigator.clipboard.writeText(msgs.map((m) => m.content).join("\n\n"))
+				selecting = leave()
+			} catch {
+				sel_said = "Couldn't copy, select it by hand."
+			}
+			return
+		}
+		if (act.id === "retry") {
+			selecting = leave()
+			await retry(msgs[0])
+			return
+		}
+		if (act.id === "edit") {
+			selecting = leave()
+			editing_key = key_of(msgs[0])
+			return
+		}
+		if (act.id === "delete") {
+			for (const m of msgs) {
+				const refused = m.ghost ? drop_owed(m) : await delete_message(m)
+				if (refused) {
+					sel_said = refused
+					return
+				}
+			}
+			selecting = leave()
+		}
 	}
 
 	function close_menu() {
@@ -478,23 +656,26 @@
 	}
 
 	/** A click anywhere else puts a menu away — either of them — and puts a
-	 *  message's open line away too; the click that opens one lands inside it
-	 *  and is left alone (App's own click is the *window*'s, after the
-	 *  button's). */
+	 *  message's open menu away too; the click that opens one lands inside it
+	 *  (or on the mark that asked) and is left alone (App's own click is the
+	 *  *window*'s, after the button's). */
 	function on_window_click(e) {
 		if (menu_open && menu_el && !menu_el.contains(e.target)) close_menu()
 		if (effort_open && effort_el && !effort_el.contains(e.target)) effort_open = false
-		if (acts_at !== null && !e.target?.closest?.(".msg .msg-line")) acts_at = null
+		if (menu_at !== null && !e.target?.closest?.(".msg-menu, .gutter-act, .state-mark"))
+			menu_at = null
 	}
 
 	/** …and so does Escape, from wherever the focus is — the picker first, the
-	 *  menus behind it. */
+	 *  menus behind it, and the selection mode last (Escape leaves it, the
+	 *  ruling says; `✕` and an act that lands are the other two ways out). */
 	function on_window_keydown(e) {
 		if (e.key !== "Escape") return
 		if (picking) close_picker()
 		else if (menu_open) close_menu()
 		else if (effort_open) effort_open = false
-		else if (acts_at !== null) acts_at = null
+		else if (menu_at !== null) menu_at = null
+		else if (selecting !== null) leave_selecting()
 	}
 
 	/** Picking a rung is one act: the menu goes and the box hears about it. */
@@ -800,7 +981,40 @@
 	{/if}
 
 	<div class="chat-area">
-		<header class="serration-pad">
+		<header class="serration-pad" class:selecting={selecting !== null}>
+			{#if selecting !== null}
+				<!-- **The header is the selection surface** (`docs/ui/plan.md`
+				     §The chat's own silence, the finger's half): a finger has no
+				     hover to find a message's `⋯` with, so the acts stand here — the
+				     count (a numeral, data), the marks every picked set can carry, and
+				     the `✕` out. The acts are marks with their names a `title` away;
+				     the bar is not a sentence. -->
+				<div class="sel-bar notch-clear">
+					<button
+						class="ghost icon sel-leave"
+						title="Leave selection"
+						aria-label="Leave selection"
+						on:click={leave_selecting}>✕</button
+					>
+					<span class="sel-count" aria-label={`${picked_msgs.length} selected`}>{picked_msgs.length}</span>
+					<span class="sel-acts">
+						{#each bar_acts as act (act.id)}
+							<button
+								class="sel-act"
+								disabled={act.off}
+								title={act.off && act.why ? act.why : act.said}
+								aria-label={act.word}
+								on:click={() => run_selection(act)}
+							>
+								<ActIcon id={act.id} size={18} />
+							</button>
+						{/each}
+					</span>
+					{#if sel_said}
+						<RefusalMark said={sel_said} />
+					{/if}
+				</div>
+			{:else}
 			<div class="header-left notch-clear">
 				<button class="ghost icon" on:click={() => sidebar_open.set(!$sidebar_open)} title="Chats">☰</button>
 				<h1 title={$current_title}>{$current_title}</h1>
@@ -885,6 +1099,13 @@
 						>⋯</button>
 						{#if menu_open}
 							<div class="menu" role="menu">
+								<!-- The finger's own road to the acts (`docs/ui/plan.md`
+								     §The chat's own silence): a mode where a tap picks a
+								     message and the header turns into the surface that acts
+								     on the picks. An opened menu may name its items. -->
+								<button class="menu-item" role="menuitem" on:click={start_selecting}>
+									Select messages…
+								</button>
 								<a
 									class="menu-item"
 									role="menuitem"
@@ -903,6 +1124,7 @@
 					</div>
 				{/if}
 			</div>
+			{/if}
 		</header>
 
 		{#if $thinking_changed}
@@ -986,15 +1208,23 @@
 					<UserMessage
 						{msg}
 						run_head={is_run_head($messages, i)}
-						acts={acts_at === i}
-						on_acts={(open) => (acts_at = open ? i : null)}
+						menu_open={menu_at === i}
+						on_acts={(at) => open_acts(i, at)}
+						picking={selecting !== null}
+						picked={selecting?.includes(key_of(msg)) ?? false}
+						on_pick={() => pick_key(key_of(msg))}
+						ask_edit={editing_key === key_of(msg)}
+						on_edit_end={() => (editing_key = null)}
 					/>
 				{:else}
 					<AssistantMessage
 						{msg}
 						run_head={is_run_head($messages, i)}
-						acts={acts_at === i}
-						on_acts={(open) => (acts_at = open ? i : null)}
+						menu_open={menu_at === i}
+						on_acts={(at) => open_acts(i, at)}
+						picking={selecting !== null}
+						picked={selecting?.includes(key_of(msg)) ?? false}
+						on_pick={() => pick_key(key_of(msg))}
 					/>
 				{/if}
 			{/each}
@@ -1055,6 +1285,24 @@
 			<input type="file" multiple bind:this={file_el} on:change={pick_files} style="display:none" />
 		</footer>
 	</div>
+
+	<!-- A message's acts, deliberately opened (`MsgMenu.svelte`): the gutter
+	     `⋯`, a right-click or a long-press on the message, and the state mark
+	     that needs sending again all land here. One menu for the log, placed
+	     where the hand asked — the state is `App`'s, by place in the log. -->
+	{#if menu_msg && menu_items.length}
+		<MsgMenu
+			items={menu_items}
+			where={menu_where}
+			say={stamp_said(menu_msg, {
+				in_room: $in_room,
+				mine: mine_of(menu_msg, { in_room: $in_room, me: $me$ }),
+				assistant_name: $assistant_name,
+			})}
+			said={menu_said}
+			on_run={run_menu}
+		/>
+	{/if}
 </main>
 
 <!-- The drawer's search and the header's ⋯: scoped here, so the rules load with
@@ -1298,5 +1546,57 @@
 		margin: 0.2rem 0.4rem 0.3rem;
 		font-size: 0.72rem;
 		opacity: 0.6;
+	}
+
+	/* ── The selection surface ───────────────────────────────────────── */
+	/* While selection mode is on, the header *is* the acts: the count (a
+	   numeral, data), the marks the picked set carries, and the ✕ out. The bar
+	   is marks, not words — every mark's name is its title/aria-label
+	   (`docs/ui/plan.md` §The chat's own silence). */
+	main.tavla .chat-area header .sel-bar {
+		display: flex;
+		align-items: center;
+		gap: 0.6rem;
+		width: 100%;
+		min-width: 0;
+	}
+
+	main.tavla .chat-area header .sel-count {
+		font-size: 1rem;
+		font-variant-numeric: tabular-nums;
+		opacity: 0.9;
+	}
+
+	main.tavla .chat-area header .sel-acts {
+		display: flex;
+		align-items: center;
+		gap: 0.15rem;
+		margin-left: auto;
+	}
+
+	main.tavla .chat-area header .sel-act {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		width: 2rem;
+		height: 2rem;
+		margin: 0;
+		padding: 0;
+		border: none;
+		border-radius: 0.35rem;
+		background: none;
+		color: inherit;
+		opacity: 0.8;
+		cursor: pointer;
+	}
+
+	main.tavla .chat-area header .sel-act:hover:not(:disabled) {
+		opacity: 1;
+		background: var(--background-alt, #1a242f);
+	}
+
+	main.tavla .chat-area header .sel-act:disabled {
+		opacity: 0.35;
+		cursor: default;
 	}
 </style>

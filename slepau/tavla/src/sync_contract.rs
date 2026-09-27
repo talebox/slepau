@@ -315,12 +315,21 @@ async fn view_when(
 /// Somebody else's ping is not this cell's news, so it is skipped rather than
 /// failed on. Both halves of the contract still bite: a ping with no users at
 /// all is a bug wherever it came from, and ours is scoped to exactly us.
+///
+/// The sidebar resource is the one a sibling can share: `conversations` is
+/// every room's, so a *room* ping from another cell — its members, and one of
+/// them is a person this cell also calls [`USER`] — carries more than one
+/// user and is still somebody else's news. A conversation's own resource is
+/// unshared, so there the count is the claim.
 async fn ping_for(rx: &mut broadcast::Receiver<ResourceMessage>, resource: &str) {
 	for _ in 0..1000 {
 		while let Ok(m) = rx.try_recv() {
 			if m.message.resource == resource && m.message.value.is_none() {
 				let users = m.users.expect("pings are scoped");
 				if !users.contains(USER) {
+					continue;
+				}
+				if resource == "conversations" && users.len() != 1 {
 					continue;
 				}
 				assert_eq!(users.len(), 1, "a ping is scoped to exactly its owner");

@@ -8,7 +8,7 @@ import { derived, get, writable } from "svelte/store"
 
 import { fetchJson } from "@utils/network"
 import { DEFAULT_EFFORT } from "../lib/effort.js"
-import { API, cache, schedule_cache, sync, transcript, user_view } from "./views.js"
+import { API, cache, current_id, schedule_cache, sync, transcript, user_view } from "./views.js"
 import { fail, patch_conversation } from "./errors.js"
 
 // ── Effort ─────────────────────────────────────────────────────────────

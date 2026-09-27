@@ -29,9 +29,10 @@ export const left_behind = (files = []) =>
 	files.filter((f) => f.state === "error").map((f) => f.name)
 
 /**
- * **Can this composer send?** One rule, read by the Send mark and by the
- * handler behind it — `store.js`'s sender keeps the last word (`send` takes
- * `take()`'s landed files and answers `null` when there are none).
+ * **Can this send?** One rule, read by the Send mark, by the handler behind
+ * it, and by the store's own sender (`store/turns.js` asks it rather than
+ * spelling it again) — with `send` keeping the last word: it takes `take()`'s
+ * landed files and answers `null` when the words and the tray are both empty.
  *
  * The words are trimmed (the box stores a markdown line), and a message may
  * be files and no words — then the files are the message. **Only files that

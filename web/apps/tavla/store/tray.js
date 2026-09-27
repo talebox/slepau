@@ -33,8 +33,9 @@ export function unattach(key) {
 	tray.remove(key)
 }
 
-/** Blank the tray — the composer leaving with the chat it was filled in (a
- *  draft does not ride into the next chat). */
+/** Blank the tray — the draft leaving with the chat it was filled in: the
+ *  composer's own `drop()` and the room's switches (`store/room.js` asks this
+ *  one door) both blank it, so a file picked in one chat rides no next send. */
 export function clear_attachments() {
 	tray.clear()
 }

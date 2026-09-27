@@ -20,6 +20,7 @@ import { room_in } from "../lib/link.js"
 import { API, busy, cache, conversations, current_id, notices, on_view, schedule_cache, sync, transcript } from "./views.js"
 import { clear, fail, patch_conversation } from "./errors.js"
 import { born, new_chat_effort } from "./effort.js"
+import { clear_attachments } from "./tray.js"
 
 /** Where this island lives — `/app/tavla` in the shell, and the same answer
  *  the shell routes by (`web/common/utils/base.js`). */
@@ -276,15 +277,27 @@ function drop_pickup() {
 	if (get(armed$)?.id == null) armed$.set(null)
 }
 
+/**
+ * **A draft belongs to the chat it was made in.** The composer's words are the
+ *  component's and blank on the way out (`App.svelte`'s `drop_draft`); the
+ *  tray is the store's, and the ways into another room all cross here — a
+ *  notice's link, a row's click, the fallback after a delete, a new chat — so
+ *  a file picked in one chat cannot ride the next send into another.
+ *
+ * The send's own mint is no switch: `store/turns.js` sets the id a message is
+ *  already going to, with the files `take()` just took.
+ */
 export function new_chat() {
 	new_chat_effort.set(null)
 	drop_pickup()
+	clear_attachments()
 	current_id.set(null)
 }
 
 export function switch_chat(id) {
 	new_chat_effort.set(null)
 	drop_pickup()
+	clear_attachments()
 	current_id.set(id)
 }
 

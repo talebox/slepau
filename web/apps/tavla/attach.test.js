@@ -1,5 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { get } from "svelte/store"
 
 import { create_tray, left_behind, sendable } from "./lib/attach.js"
@@ -173,4 +174,39 @@ test("a send waits for a file in flight, and for the box's own hold", () => {
 	assert.ok(!sendable({ text: "hi", files: [ready], uploading: true }), "a file still going up holds it")
 	assert.ok(!sendable({ text: "hi", wait: true }), "and a one-to-one mid-turn (409) holds it")
 	assert.ok(sendable({ text: "hi", files: [ready] }), "with neither, it sends")
+})
+
+// ── the tray and the chat it was filled in ─────────────────────────
+
+test("a switch of chat drops the tray, wherever the switch came from", () => {
+	// **A draft belongs to the chat it was made in.** The store's own ways into
+	// another room (`store/room.js`) are the seam, not the gestures that reach
+	// them — a notice's link, a row's click, a delete's fallback and a new chat
+	// all cross here — so a file picked in the chat just left cannot ride the
+	// next send into the next one. The tray's own door is `store/tray.js`'s
+	// (`create_tray().clear`), one home beside the composer's `drop()` for the
+	// words.
+	const src = readFileSync(new URL("./store/room.js", import.meta.url), "utf8")
+	assert.match(src, /import \{[^}]*clear_attachments[^}]*\} from "\.\/tray\.js"/, "the tray's own door")
+	for (const way of ["new_chat", "switch_chat"]) {
+		const at = src.indexOf(`export function ${way}(`)
+		assert.ok(at > -1, `${way} is the room's own`)
+		const body = src.slice(at, src.indexOf("\n}", at))
+		assert.match(body, /clear_attachments\(\)/, `${way} leaves the tray behind`)
+	}
+})
+
+test("the send guard has one home: the store asks `sendable`", () => {
+	// `store/turns.js`'s sender hand-spelled "words trimmed or files" beside
+	// this file's `sendable`; the audit's finding was the same rule in two
+	// places. The store asks the rule (`lib/attach.js`) and never re-spells it.
+	// (`edit_user`'s own `!text && !files.length` is a *different* rule: those
+	// files are a message's landed attachments, without a tray's `state`.)
+	const src = readFileSync(new URL("./store/turns.js", import.meta.url), "utf8")
+	assert.match(src, /import \{[^}]*sendable[^}]*\} from "\.\.\/lib\/attach\.js"/, "the rule, not a copy of it")
+	const at = src.indexOf("export async function send(text)")
+	assert.ok(at > -1, "the sender is the store's own")
+	const head = src.slice(at, src.indexOf("\n}", at))
+	assert.match(head, /sendable\(\{ text, files: get\(attachments\) \}\)/, "the store asks the rule itself")
+	assert.ok(!/!\s*text\s*&&\s*!files\.length/.test(head), "and never spells the send guard again")
 })

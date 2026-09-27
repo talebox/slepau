@@ -15,7 +15,7 @@
 	export let msg
 	/** Is this the head of the speaker's run — the one place in a room where the
 	 *  name is owed? A name over every bubble is the redundant line it was meant
-	 *  to replace (App.svelte's `is_run_head`). */
+	 *  to replace (`lib/runs.js`'s `is_run_head`). */
 	export let run_head = false
 	/** Is this message's menu open? `App.svelte` holds it, by the message's
 	 *  place in the log — the one state that has to outlive a settle. */

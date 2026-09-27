@@ -19,6 +19,7 @@
 	import { clean, latest, step, split } from "./lib/search.js"
 	import { and_names, box_door, faces_of, mention_hint, named_room, one_to_one_with, NEW_CHAT, threadless } from "./lib/rooms.js"
 	import { in_front } from "./lib/read.js"
+	import { is_run_head } from "./lib/runs.js"
 	import { acts_of, mine_of, stamp_said } from "./lib/acts.js"
 	import { chosen, key_of, leave, selection_acts, toggle } from "./lib/selection.js"
 	import { href as export_href, file_name } from "./lib/export_md.js"
@@ -737,19 +738,6 @@
 		el.focus()
 		el.select()
 	}
-
-	// ── Who spoke, and where a name is owed ───────────────────────────────
-	/** Who spoke a message, as the view shapes it: a person's line carries the
-	 *  author (`docs/tavla.md` §0), the box's own carries a name and no author.
-	 *  The role stays in the word so an assistant called anna does not fold into
-	 *  anna's run. */
-	const speaker_of = (m) =>
-		`${m.role}:${m.role === "assistant" ? (m.name ?? "") : (m.author ?? m.name ?? "")}`
-
-	/** Is this message the head of its speaker's run? A room's name belongs to
-	 *  what a person said, and one name per run is where it reads — a name over
-	 *  every bubble is the redundant line it was meant to replace. */
-	const is_run_head = (list, i) => i === 0 || speaker_of(list[i - 1]) !== speaker_of(list[i])
 </script>
 
 <!-- A click anywhere but the menu puts it away, and so does Escape, wherever

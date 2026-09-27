@@ -18,7 +18,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { compile } from "svelte/compiler"
-import { EFFORT_LEVELS, EFFORT_WORD, effort_bars, effort_said } from "./lib/effort.js"
+import { DEFAULT_EFFORT, EFFORT_LEVELS, EFFORT_WORD, effort_bars, effort_fields, effort_said } from "./lib/effort.js"
 
 const src = readFileSync(new URL("./App.svelte", import.meta.url), "utf8")
 
@@ -70,6 +70,19 @@ test("every rung is still nameable for a screen reader", () => {
 		"Thinking: medium",
 		"a rung this header does not draw is still said, not `undefined`"
 	)
+})
+
+test("the ladder's own words say what a first POST asks for", () => {
+	assert.ok(EFFORT_LEVELS.includes(DEFAULT_EFFORT), "the default is one of the ladder's rungs")
+	assert.equal(DEFAULT_EFFORT, "high")
+	assert.deepEqual(effort_fields("off"), { enable_thinking: false }, "the floor thinks not at all")
+	assert.deepEqual(effort_fields("high"), { enable_thinking: true, reasoning_effort: "high" })
+	assert.deepEqual(effort_fields("max"), { enable_thinking: true, reasoning_effort: "max" })
+	// A rung this header does not draw still names itself in the request.
+	assert.deepEqual(effort_fields("medium"), {
+		enable_thinking: true,
+		reasoning_effort: "medium",
+	})
 })
 
 test("the control is one button, and the ladder's words are behind it", () => {

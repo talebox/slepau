@@ -25,6 +25,10 @@ export const EFFORT_LEVELS = ["off", "high", "max"]
 /** What each rung is called when it has to be read. */
 export const EFFORT_WORD = { off: "Off", high: "High", max: "Max" }
 
+/** The rung a chat starts at when neither the person nor the box's own
+ *  `user.effort` says — one of the ladder's own words. */
+export const DEFAULT_EFFORT = "high"
+
 /** The rung's full name for whoever listens instead of looks — the mark says
  *  the level in shape, this says it in words. A rung this header does not
  *  draw is still named, with the word the box sent. */
@@ -40,4 +44,16 @@ export const effort_said = (level) => `Thinking: ${EFFORT_WORD[level] ?? level}`
 export function effort_bars(level) {
 	const rung = EFFORT_LEVELS.indexOf(level)
 	return rung > 0 ? rung + 1 : 0
+}
+
+/**
+ * The body a first POST carries for a level: the ladder's rungs in the door's
+ * own words (`enable_thinking`/`reasoning_effort`, `ChatRequest` — read where
+ * a door creates a conversation). `off` is the floor — no thinking at all —
+ * and a rung this header does not draw (the box also knows `low`, `medium`,
+ * `x1`) still names itself in the request.
+ */
+export function effort_fields(level) {
+	if (level === "off") return { enable_thinking: false }
+	return { enable_thinking: true, reasoning_effort: level }
 }

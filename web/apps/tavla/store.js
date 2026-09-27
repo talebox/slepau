@@ -37,11 +37,11 @@ import { load_cache, save_cache } from "./lib/storage.js"
 import { mint_id } from "./lib/ids.js"
 import { DOOR_PLAIN, door, members_of, NEW_CHAT, others, pickup_for, room_title, row_title, row_unread, assistant_in, box_thread } from "./lib/rooms.js"
 import { create_marks, in_front } from "./lib/read.js"
+import { DEFAULT_EFFORT, effort_fields } from "./lib/effort.js"
 import { room_href, room_in } from "./lib/link.js"
 import { create_chats } from "./lib/notices.js"
 import { create_tab } from "./lib/tab.js"
 
-const DEFAULT_EFFORT = "high"
 const API = "/tavla"
 /** Where this island lives — `/app/tavla` in the shell, and the same answer
  *  the shell routes by (`web/common/utils/base.js`). */
@@ -498,16 +498,6 @@ function born(id) {
 	return ((get(sync.views$).get(id) ?? cache.transcripts[id])?.seq ?? 0) > 0
 }
 
-/** The effort for a chat the box doesn't have yet, on its first POST. */
-function effort_fields(body) {
-	const effort = get(thinking)
-	if (effort === "off") body.enable_thinking = false
-	else {
-		body.enable_thinking = true
-		body.reasoning_effort = effort
-	}
-}
-
 /** PATCH the conversation. The reply is the view — through the same door
  *  as the socket's (`on_view`), so it shows without waiting for the ping. */
 async function patch_conversation(id, body) {
@@ -782,7 +772,9 @@ export async function send(text) {
 	}
 	const extra = {}
 	const fresh = !born(id)
-	if (fresh) effort_fields(extra)
+	// The first POST carries the effort (`lib/effort.js` owns what each rung
+	// asks for).
+	if (fresh) Object.assign(extra, effort_fields(get(thinking)))
 	// **A room is carried by the send that starts it** (`docs/tavla.md` §1): a
 	// chat the box has not got yet is born with these people and this place for
 	// the box — read only where the door mints the conversation, and ignored on

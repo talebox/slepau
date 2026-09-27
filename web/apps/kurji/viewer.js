@@ -24,6 +24,34 @@ export const neighbors_of = (list = [], id) => {
 	return i < 0 ? [] : [list[i + 1], list[i - 1]].filter(Boolean)
 }
 
+/**
+ * Is a click **off the picture** — on the black the picture sits in?
+ *
+ * A stage's picture is `object-fit: contain`: the element's box is the whole
+ * stage and the picture is painted smaller inside it, so the letterbox — the
+ * black around the picture, which an eye reads as the frame — *is* the
+ * picture element's own hit area. The frame's click has to ask where the
+ * picture really is before it decides, or that black is dead: the one part of
+ * a lightbox a person clicks to dismiss it, and the part that cannot say so
+ * (the bug reported as "the backdrop does nothing").
+ *
+ * `box` is the element's border box (`getBoundingClientRect`), `natural` its
+ * own pixels, `point` the click in client coordinates. False without natural
+ * pixels — nothing is painted yet, so nothing is the picture's to swallow —
+ * and false inside the fitted rect, so a click on the picture itself still
+ * belongs to the picture.
+ */
+export function off_picture(box, natural, point) {
+	const [w, h] = natural
+	if (!w || !h) return false
+	const k = Math.min(box.width / w, box.height / h)
+	const fw = w * k
+	const fh = h * k
+	const x = point.x - (box.x + (box.width - fw) / 2)
+	const y = point.y - (box.y + (box.height - fh) / 2)
+	return x < 0 || y < 0 || x > fw || y > fh
+}
+
 /** A bounded shelf by id: a hit moves to the back, the front falls off */
 export class Kept {
 	constructor(keep = KEEP) {

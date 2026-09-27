@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert"
-import { Walker, gather, neighbors_of, Kept, used_by_of, with_live } from "./viewer.js"
+import { Walker, gather, neighbors_of, off_picture, Kept, used_by_of, with_live } from "./viewer.js"
 import { Bucket, is_refusal, paced, wait_ms_of } from "./lanli.js"
 
 const view = { id: "a", name: "a.jpg", meta: { b3: "b3a" } }
@@ -38,6 +38,28 @@ test("the neighbours are the one after, then the one before", () => {
 	assert.deepEqual(neighbors_of(list, "c"), ["b"])
 	assert.deepEqual(neighbors_of(list, "zz"), [])
 	assert.deepEqual(neighbors_of(undefined, "a"), [])
+})
+
+test("off the picture: the stage's black is the picture element's letterbox", () => {
+	// 4:3 in a 1000×750 box: no letterbox at all — only the borders are off
+	const box = { x: 0, y: 0, width: 1000, height: 750 }
+	assert.equal(off_picture(box, [400, 300], { x: 500, y: 375 }), false)
+	assert.equal(off_picture(box, [400, 300], { x: -1, y: 375 }), true)
+	assert.equal(off_picture(box, [400, 300], { x: 500, y: 751 }), true)
+
+	// …and the black a viewer reads as the frame belongs to the frame: a wide
+	// picture in a squarer box letterboxes top and bottom
+	const tall = { x: 0, y: 0, width: 1000, height: 1000 }
+	assert.equal(off_picture(tall, [400, 200], { x: 500, y: 20 }), true)
+	assert.equal(off_picture(tall, [400, 200], { x: 500, y: 260 }), false)
+	// a portrait one letterboxes left and right
+	assert.equal(off_picture(tall, [200, 400], { x: 20, y: 500 }), true)
+	assert.equal(off_picture(tall, [200, 400], { x: 260, y: 500 }), false)
+	// a small picture is scaled up to fit, not left at its own size
+	assert.equal(off_picture(tall, [40, 20], { x: 500, y: 600 }), false)
+	assert.equal(off_picture(tall, [40, 20], { x: 500, y: 800 }), true)
+	// nothing painted yet: nothing is the picture's to swallow
+	assert.equal(off_picture(tall, [0, 0], { x: 1, y: 1 }), false)
 })
 
 test("the shelf is bounded and a hit stays warm", () => {

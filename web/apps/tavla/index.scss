@@ -273,7 +273,15 @@ main.tavla {
 // ☰ out of the corner. The column is centred, so it tells the notch how far
 // from the viewport's edge it already stands — the sidebar's width when one
 // is beside it.
-header {
+//
+// **The chat's own header, addressed as such** (`> header` of `.chat-area`):
+// a bare `header` here reached every `<header>` a message's own subtree put
+// on screen — kurji's lightbox bar (`Details.svelte`), which the chat hosts,
+// is one — and capped it at this column, centred: over the chat the lightbox
+// wore a 48rem strip instead of its own full-bleed glass, and in kurji's own
+// room it didn't. A host's furniture rule must not edit a takeover's
+// (docs/ui/chrome.md).
+.chat-area > header {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;

@@ -27,7 +27,7 @@
 	import Media from "./Media.svelte"
 	import Inspector from "./Inspector.svelte"
 	import { editing_id$, db, actions, view_list$ } from "./store"
-	import { Walker } from "./viewer"
+	import { Walker, off_picture } from "./viewer"
 	import { lanli, paced } from "./lanli"
 
 	/** A fixed id means someone embedded us; otherwise it's the grid's pick */
@@ -133,6 +133,28 @@
 		else $editing_id$ = next
 	}
 	const close = () => (on_close ? on_close() : ($editing_id$ = undefined))
+	/**
+	 * A click on the stage: the stage's own black, and the black *inside* the
+	 * picture's box, are the frame — and the frame closes.
+	 *
+	 * The picture is `object-fit: contain`, so its element's box is the whole
+	 * stage and the picture is painted smaller inside it: the letterbox an eye
+	 * reads as the frame is the picture element's own hit area, and the
+	 * `e.target === e.currentTarget` test alone leaves it dead — the one part
+	 * of a lightbox a person clicks to dismiss it. `off_picture` asks where
+	 * the picture really is (`viewer.js`).
+	 *
+	 * Only a picture gets that reading: a video's own controls live in the
+	 * bottom of *its* box, so its whole box belongs to the player, and a
+	 * document's cover is a button of its own (`Media.svelte`).
+	 */
+	function on_stage(e) {
+		if (e.target === e.currentTarget) return close()
+		if (!(e.target instanceof HTMLImageElement)) return
+		const box = e.target.getBoundingClientRect()
+		if (off_picture(box, [e.target.naturalWidth, e.target.naturalHeight], { x: e.clientX, y: e.clientY }))
+			close()
+	}
 	function on_key(e) {
 		if (e.key === "Escape") {
 			close()
@@ -200,7 +222,7 @@
 	<div class="lightbox">
 		<div
 			class="stage"
-			on:click={(e) => e.target === e.currentTarget && close()}
+			on:click={on_stage}
 			on:touchstart|passive={on_touch_start}
 			on:touchend={on_touch_end}
 			on:touchcancel={() => (touch = undefined)}

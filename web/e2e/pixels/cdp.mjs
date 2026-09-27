@@ -299,6 +299,20 @@ export class Page {
 			})
 		}
 	}
+	/** A real click at a viewport point — for a subject whose *point* is the
+	 *  question (a backdrop, the letterbox beside a picture): there is no
+	 *  element whose centre means it. Same pressed/released pair as `click`. */
+	async click_at(x, y) {
+		for (const type of ["mousePressed", "mouseReleased"]) {
+			await this.cmd("Input.dispatchMouseEvent", {
+				type,
+				x,
+				y,
+				button: "left",
+				clickCount: 1,
+			})
+		}
+	}
 	/** A real key press: the window's own handlers (`Details.svelte`'s
 	 *  ←/→/Escape) read real events, never a synthetic `KeyboardEvent`. */
 	async key(key, { code, keyCode } = {}) {

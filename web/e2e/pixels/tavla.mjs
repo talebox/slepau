@@ -223,10 +223,14 @@ export const TAVLA_NAMED = [
 	".media .play",
 	".media .more",
 	// kurji's lightbox over the chat (`../kurji/Details.svelte`, dialed by
-	// `MediaBand`): the stage the picture is on, and the glass bar over it.
+	// `MediaBand`): the stage the picture is on, and the glass bar over it. The
+	// bar is named from the lightbox's own root (`>`), because the inspector's
+	// action row shares the class and comes first in DOM order.
 	".lightbox",
 	".lightbox .stage",
-	".lightbox .bar",
+	".lightbox > .bar",
+	".lightbox > .bar .close",
+	".lightbox .inspector",
 	// the states only a phone shows
 	".sidebar-backdrop",
 	".drop-veil",
@@ -1425,6 +1429,127 @@ const band_rect = (shape) =>
 	const r = el.getBoundingClientRect()
 	return { x: Math.max(0, r.x), y: Math.max(0, r.y), width: r.width, height: r.height }`)
 
+/**
+ * What a click would actually reach, and the chain that put it there.
+ *
+ * The lane's one question when a control is on screen and does not answer:
+ * `elementFromPoint` at the control's own centre, then every ancestor up to
+ * the root, each with the numbers that decide a hit — the stacking order
+ * (`z`), whether the element takes the hand (`pe`), and the four properties
+ * that quietly make a `fixed` box mean "fixed to *this* box" rather than to
+ * the viewport (`transform`, `filter`, `contain`, `will-change`). The head of
+ * the chain is the element a person's click lands on.
+ *
+ * It answers three points at once: the lightbox's ✕, a point on the black
+ * backdrop — `reachable` says whether one is the frame's *own* black by the
+ * click's own reading (`Details.svelte`): the stage itself, or the letterbox
+ * a `contain`-fitted picture leaves inside its own full-bleed box — and a
+ * point on the inspector's facts.
+ */
+const HIT = `(() => {
+	const chain = (x, y) => {
+		const up = []
+		for (let n = document.elementFromPoint(x, y); n; n = n.parentElement) {
+			const cs = getComputedStyle(n)
+			up.push({
+				el:
+					n.tagName.toLowerCase() +
+					(n.id ? "#" + n.id : "") +
+					([...n.classList].length ? "." + [...n.classList].join(".") : ""),
+				z: cs.zIndex,
+				pe: cs.pointerEvents,
+				pos: cs.position,
+				transform: cs.transform === "none" ? null : cs.transform,
+				filter: cs.filter === "none" ? null : cs.filter,
+				contain: cs.contain === "none" ? null : cs.contain,
+				willChange: cs.willChange === "auto" ? null : cs.willChange,
+				backdrop: cs.backdropFilter && cs.backdropFilter !== "none" ? cs.backdropFilter : null,
+			})
+		}
+		return { at: { x: Math.round(x), y: Math.round(y) }, hit: up[0] ?? null, up }
+	}
+	const centre = (el) => {
+		const r = el.getBoundingClientRect()
+		return chain(r.x + r.width / 2, r.y + r.height / 2)
+	}
+	const lb = document.querySelector(".lightbox")
+	if (!lb) return null
+	const close = lb.querySelector(":scope > .bar .close")
+	const words = lb.querySelector(".inspector .lines dt")
+	const stage = lb.querySelector(".stage")
+	// The frame's black, as a click reads it: the stage's own box, or the
+	// letterbox a contain-fitted picture leaves inside its box (the same
+	// geometry as off_picture in web/apps/kurji/viewer.js, kept here so the
+	// probe measures the page rather than the module it is testing).
+	const frame_black = (el, x, y) => {
+		if (el === stage) return true
+		if (!(el instanceof HTMLImageElement)) return false
+		const nw = el.naturalWidth
+		const nh = el.naturalHeight
+		if (!nw || !nh) return true
+		const b = el.getBoundingClientRect()
+		const fit = Math.min(b.width / nw, b.height / nh)
+		const w = nw * fit
+		const h = nh * fit
+		const left = b.x + (b.width - w) / 2
+		const top = b.y + (b.height - h) / 2
+		return x < left || x > left + w || y < top || y > top + h
+	}
+	let backdrop = null
+	if (stage) {
+		const r = stage.getBoundingClientRect()
+		// The picture's own two boxes (the element's, and where it is
+		// painted): the middle of every band one leaves is the frame's own
+		// black by construction — and the grid after them catches a free
+		// point wherever the shape is unusual.
+		// (the same geometry as off_picture in web/apps/kurji/viewer.js)
+		const cand = []
+		const im = stage.querySelector("img")
+		if (im && im.naturalWidth && im.naturalHeight) {
+			const b = im.getBoundingClientRect()
+			const fit = Math.min(b.width / im.naturalWidth, b.height / im.naturalHeight)
+			const w = im.naturalWidth * fit
+			const h = im.naturalHeight * fit
+			const left = b.x + (b.width - w) / 2
+			const top = b.y + (b.height - h) / 2
+			cand.push(
+				[r.x + r.width / 2, (r.y + top) / 2],
+				[r.x + r.width / 2, (top + h + r.y + r.height) / 2],
+				[(r.x + left) / 2, r.y + r.height / 2],
+				[(left + w + r.x + r.width) / 2, r.y + r.height / 2]
+			)
+		}
+		for (let iy = 1; iy <= 6; iy++)
+			for (let ix = 1; ix <= 10; ix++) cand.push([r.x + (r.width * ix) / 11, r.y + (r.height * iy) / 7])
+		for (const [x, y] of cand)
+			if (!backdrop && frame_black(document.elementFromPoint(x, y), x, y)) backdrop = chain(x, y)
+		backdrop = backdrop
+			? { ...backdrop, reachable: true }
+			: { ...chain(r.x + r.width / 2, r.y + r.height / 2), reachable: false }
+	}
+	return { close: close && centre(close), backdrop, words: words && centre(words) }
+})()`
+
+/** One line per probed point: what a click reaches, and the numbers on the
+ *  way up that could have decided it — the z and the hand on every rung, and
+ *  the four properties that make a `fixed` box mean "fixed to *this* box". */
+const hit_line = (name, h) =>
+	!h
+		? `${name} → (no point)`
+		: `${name} → ${h.hit?.el ?? "(nothing)"}${
+				h.reachable === false ? " (not the frame's own black)" : ""
+			} via [${h.up
+				.slice(0, 8)
+				.map(
+					(n) =>
+						`${n.el} ${n.pos}${n.z !== "auto" ? ` z${n.z}` : ""}${
+							n.pe === "none" ? " pe:none" : ""
+						}${n.transform ? ` transform:${n.transform}` : ""}${n.filter ? ` filter:${n.filter}` : ""}${
+							n.contain ? ` contain:${n.contain}` : ""
+						}${n.willChange ? ` will-change:${n.willChange}` : ""}`
+				)
+				.join(" < ")}]`
+
 async function drive_media(page, size, shoot, { base, corpus }) {
 	// This size's own responses: what the *browser* landed from is read back
 	// below, and the other size's gif is not this size's answer.
@@ -1577,6 +1702,81 @@ async function drive_media(page, size, shoot, { base, corpus }) {
 	await page.settle(400)
 	await shoot("viewer", size)
 
+	// ── the close: three real probes ───────────────────────────────────
+	// A lightbox that is up and will not go is not a picture problem: the ✕ is
+	// where a hand goes first, and whether the click *reaches* it is a hit test,
+	// not a guess. So `HIT` reads the three points, each is clicked with a real
+	// mouse — the ✕, the black backdrop, and Escape as the contrast — and the
+	// lightbox leaving the DOM is the verdict. All three land on the record
+	// before any of them is judged, and the walk below needs the lightbox gone
+	// and back, so a failure is thrown at the end: a lane that cannot close the
+	// lightbox has nothing true to say about the album behind it.
+	const probes = {}
+	const reopen = async () => {
+		await page.click_expr(band_el("picture", ".tile.one"))
+		await wait_for(page, `!!document.querySelector(".lightbox")`, "the lightbox again", 60000)
+		await wait_for(page, LIGHTBOX_LANDED, "the stage's picture to land", 60000)
+		await page.settle(300)
+	}
+	/** One real input, judged by the lightbox leaving the DOM; when it does not,
+	 *  whether the element sat still or a fresh one took its place (a close that
+	 *  reopened) is the difference a verdict needs. */
+	const closes = async (act, what) => {
+		await page.eval(`(window.__lb = document.querySelector(".lightbox"), true)`)
+		await act()
+		const gone = await page
+			.waitFor(`!document.querySelector(".lightbox")`, what, 10000)
+			.then(
+				() => true,
+				() => false
+			)
+		if (gone) return { closed: true }
+		return {
+			closed: false,
+			same: await page.eval(`document.querySelector(".lightbox") === window.__lb`),
+		}
+	}
+	const hit = await page.eval(HIT)
+	for (const [name, h] of Object.entries(hit ?? {}))
+		console.log(`[tavla] ${hit_line(name, h)}`)
+
+	// 1. the ✕ — the bar's own button, clicked at its own centre
+	probes.close = {
+		hit: hit?.close ?? null,
+		...(await closes(() => page.click(".lightbox > .bar .close"), "the ✕ to close it")),
+	}
+	await page.settle(300)
+	await shoot("viewer-close", size)
+
+	// 2. the black backdrop — a point the frame's own reading calls its black
+	await reopen()
+	const again = await page.eval(HIT)
+	probes.backdrop = { hit: again?.backdrop ?? null }
+	if (again?.backdrop?.reachable)
+		Object.assign(
+			probes.backdrop,
+			await closes(
+				() => page.click_at(again.backdrop.at.x, again.backdrop.at.y),
+				"the backdrop to close it"
+			)
+		)
+	await page.settle(300)
+	await shoot("viewer-backdrop-close", size)
+
+	// 3. Escape — the same close by key, for contrast
+	await reopen()
+	probes.escape = await closes(() => page.key("Escape", { keyCode: 27 }), "Escape to close it")
+	corpus.media.probes = probes
+	const verdicts = ["close", "backdrop", "escape"].map(
+		(k) => `${k} ${probes[k].closed ? "closed" : `DID NOT CLOSE (${probes[k].same === false ? "a fresh lightbox" : "same element"})`}`
+	)
+	console.log(
+		`[tavla] the three probes: ${verdicts.join(", ")} — ` +
+			`the backdrop point is ${probes.backdrop.hit?.reachable ? "the frame's own black" : "NOT the frame's own black"}`
+	)
+	if (probes.close.closed !== true || probes.backdrop.closed !== true || probes.escape.closed !== true)
+		throw new Error(`the lightbox did not close: ${verdicts.join(", ")}`)
+
 	// ── the walk ───────────────────────────────────────────────────────
 	// The lightbox walks **this message's album** when the surface that opened
 	// it handed it one (`list`), and the album is the three-picture message:
@@ -1584,9 +1784,6 @@ async function drive_media(page, size, shoot, { base, corpus }) {
 	// The record's own name rides the bar, so the walk is read, not assumed —
 	// and the box's whole library (nine records) could never end in three.
 	const album = corpus.media.bands.album
-	await page.key("Escape", { keyCode: 27 })
-	await wait_for(page, `!document.querySelector(".lightbox")`, "the lightbox to close")
-	await page.settle()
 	await page.click_expr(band_el("album", ".collage .tile.top"))
 	await wait_for(page, `!!document.querySelector(".lightbox")`, "the album's lightbox", 60000)
 	await wait_for(page, walk_name(album[0]), `the album's first picture (${album[0]})`, 60000)

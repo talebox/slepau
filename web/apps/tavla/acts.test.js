@@ -46,6 +46,7 @@ import {
 const read = (name) => readFileSync(new URL(name, import.meta.url), "utf8")
 const src = read("./App.svelte")
 const log = read("./Log.svelte")
+const head = read("./Header.svelte")
 const assistant = read("./AssistantMessage.svelte")
 const user = read("./UserMessage.svelte")
 const slot = read("./MsgSlot.svelte")
@@ -355,7 +356,12 @@ test("the one state that must outlive a settle is held above the log", () => {
 	)
 	assert.match(src, /if \(menu_in !== \$current_id\)/, "another conversation closes it")
 	assert.match(src, /closest\?\.\("\.msg-menu, \.gutter-act, \.state-mark"\)/, "a click outside the menu puts it away")
-	assert.match(src, /else if \(menu_at !== null\) menu_at = null/, "and so does Escape")
+	assert.match(src, /if \(menu_at !== null\) menu_at = null/, "and so does Escape")
+	assert.match(
+		src,
+		/if \(header\?\.escape\(\)\) return\n\t\tif \(menu_at !== null\) menu_at = null\n\t\telse if \(selecting !== null\) leave_selecting\(\)/,
+		"the ladder stays ordered: the surfaces' own transients first, then the menu, then the mode"
+	)
 	assert.ok(
 		!/menu_at/.test(assistant) && !/menu_at/.test(user),
 		"no message keeps the state itself — the pending→saved swap rebuilds it"
@@ -367,8 +373,10 @@ test("a refusal is said once, where the act was — in the menu or in the bar", 
 	assert.match(src, /if \(refused\) menu_said = refused/, "a refused send again is said in the menu")
 	assert.match(src, /const refused = msg\.ghost \? drop_owed\(msg\) : await delete_message\(msg\)/)
 	assert.match(src, /if \(refused\) \{\s*sel_said = refused\s*return\s*\}/, "and a refused drop in the bar keeps the mode")
-	assert.match(src, /Couldn't copy, select it by hand\./, "a refused clipboard is said")
-	assert.match(src, /<RefusalMark said=\{sel_said\} \/>/, "the bar's refusal is the mark")
+	assert.match(src, /menu_said = COPY_REFUSED/, "a refused clipboard is said — one sentence (cut 5)")
+	assert.match(head, /\{COPY_REFUSED\}/, "…and the header's own note reads the same constant")
+	assert.match(read("./lib/acts.js"), /export const COPY_REFUSED = "Couldn't copy, select it by hand\."/, "one home, beside STILL")
+	assert.match(head, /<RefusalMark said=\{said\} \/>/, "the bar's refusal is the mark")
 	const mark = read("./RefusalMark.svelte")
 	assert.match(mark, /title=\{said\}/, "a refusal's sentence is its mark's title")
 	assert.match(mark, /aria-label=\{said\}/, "…and its name")
@@ -446,6 +454,7 @@ test("every touched component still compiles, marks and all", () => {
 		["Wait.svelte", read("./Wait.svelte")],
 		["Composer.svelte", composer],
 		["Log.svelte", log],
+		["Header.svelte", head],
 		["AssistantMessage.svelte", assistant],
 		["UserMessage.svelte", user],
 		["MsgSlot.svelte", slot],

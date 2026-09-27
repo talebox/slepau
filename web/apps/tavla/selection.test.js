@@ -20,6 +20,7 @@ import { chosen, key_of, leave, selection_acts, toggle } from "./lib/selection.j
 import { mine_of } from "./lib/acts.js"
 
 const src = readFileSync(new URL("./App.svelte", import.meta.url), "utf8")
+const head = readFileSync(new URL("./Header.svelte", import.meta.url), "utf8")
 const log = readFileSync(new URL("./Log.svelte", import.meta.url), "utf8")
 const user = readFileSync(new URL("./UserMessage.svelte", import.meta.url), "utf8")
 
@@ -115,11 +116,14 @@ test("Escape, ✕ and every act that lands answer the one value the mode is off 
 	assert.equal(leave([]) ?? null, null, "whatever was picked goes with it")
 	assert.match(src, /selecting = leave\(\)/, "the bar's acts land and leave")
 	assert.match(src, /else if \(selecting !== null\) leave_selecting\(\)/, "and Escape leaves the mode")
-	assert.match(src, /Select messages…/, "the header's ⋯ is the one door in")
-	assert.match(src, /class="sel-bar notch-clear"/, "and the header becomes the surface")
-	assert.match(src, /aria-label=\{`\$\{picked_msgs\.length\} selected`\}/, "the count is a numeral")
-	assert.match(src, /<ActIcon id=\{act\.id\} size=\{18\} \/>/, "the acts are marks, not words")
-	assert.match(src, /aria-label=\{act\.word\}/, "with every mark's name kept")
+	// The bar itself is the header's (`Header.svelte`): the App hands it the
+	// count, the acts and the said, and takes back the taps.
+	assert.match(head, /Select messages…/, "the header's ⋯ is the one door in")
+	assert.match(head, /class="sel-bar notch-clear"/, "and the header becomes the surface")
+	assert.match(head, /aria-label=\{`\$\{picked\} selected`\}/, "the count is a numeral")
+	assert.match(head, /<ActIcon id=\{act\.id\} size=\{18\} \/>/, "the acts are marks, not words")
+	assert.match(head, /aria-label=\{act\.word\}/, "with every mark's name kept")
+	assert.match(src, /acts=\{bar_acts\}/, "…and the App draws them from its own state")
 })
 
 test("a tap in the mode picks; a drag that selected text is not a tap", () => {

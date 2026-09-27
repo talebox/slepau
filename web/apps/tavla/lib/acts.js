@@ -33,6 +33,11 @@
  *  one refusal — the composer's send says the same words. */
 export const STILL = "Still answering — give it a beat."
 
+/** The clipboard's refusal, wherever a copy is asked from — the acts menu, the
+ *  selection bar, the header's own note. One sentence, three readers: a
+ *  clipboard that says no is said, never swallowed. */
+export const COPY_REFUSED = "Couldn't copy, select it by hand."
+
 /** Whose message is it? A one-to-one is all yours, a ghost is yours by
  *  definition (it has not left this device yet), and nobody signs a message
  *  in a chat with no other people in it. The box's own words are not a

@@ -4,31 +4,28 @@
 	import {
 		messages, busy, error, new_chat, switch_chat, delete_chat, rename_chat,
 		conversations, conversations_arrived, current_id, sidebar_open, transcript,
-		thinking, thinking_changed, set_thinking,
-		attach, search_chats, copy_export,
-		room, in_room, me$, people$, load_people, start_room, current_title,
+		attach, search_chats,
+		room, in_room, me$, people$, load_people, start_room,
 		assistant_name, row_view, marks,
 		retry, delete_message, drop_owed, send_again,
 	} from "./store.js"
 	import { autoscroll } from "./lib/autoscroll.js"
 	import { dropzone } from "./lib/drop.js"
 	import { clamp_menu } from "./lib/press.js"
-	import { EFFORT_LEVELS, EFFORT_WORD, effort_bars, effort_said } from "./lib/effort.js"
 	import { clean, latest, step, split } from "./lib/search.js"
-	import { and_names, box_door, faces_of, mention_hint, named_room, one_to_one_with, NEW_CHAT, threadless } from "./lib/rooms.js"
+	import { box_door, one_to_one_with, threadless, NEW_CHAT } from "./lib/rooms.js"
 	import { in_front } from "./lib/read.js"
 	import { is_run_head } from "./lib/runs.js"
-	import { acts_of, mine_of, stamp_said } from "./lib/acts.js"
+	import { acts_of, mine_of, stamp_said, COPY_REFUSED } from "./lib/acts.js"
 	import { chosen, key_of, leave, selection_acts, toggle } from "./lib/selection.js"
-	import { href as export_href, file_name } from "./lib/export_md.js"
 	import { absolute, iso, stamp } from "./lib/time.js"
 	import { socket_status$ } from "@stores/socket"
 	import UserMessage from "./UserMessage.svelte"
 	import Wait from "./Wait.svelte"
 	import AssistantMessage from "./AssistantMessage.svelte"
 	import Composer from "./Composer.svelte"
+	import Header from "./Header.svelte"
 	import Log from "./Log.svelte"
-	import RoomChips from "./RoomChips.svelte"
 	import Picker from "./Picker.svelte"
 	import MsgMenu from "./MsgMenu.svelte"
 	import ActIcon from "./ActIcon.svelte"
@@ -38,6 +35,9 @@
 	/** The composer, for the one call the App makes on it: blanking the draft
 	 *  when you leave the chat it was typed in (`drop_draft`). */
 	let composer = null
+	/** The header, for the two questions it answers about its own transients
+	 *  (`escape`, `click_away`) and the fan-out that closes both its menus. */
+	let header = null
 
 	// ── Files (lib/attach.js holds them, lib/drop.js the drag) ─────────
 	/** A drag is over the chat — the veil says "let go", and a drag ends with
@@ -179,10 +179,10 @@
 
 	/** Everything that belongs to one row goes with it: the ⋯ menu, the effort
 	 *  menu, the row being renamed and the row asking to be deleted. A menu left
-	 *  open outlived the chat it was opened on. */
+	 *  open outlived the chat it was opened on. The state now lives in three
+	 *  files, so this is a fan-out. */
 	function close_transients() {
-		menu_open = false
-		effort_open = false
+		header?.close_menus()
 		renaming = null
 		confirming = null
 		// The acts belong to the message they were asked of, and the selection
@@ -194,15 +194,8 @@
 		editing_key = null
 	}
 
-	// ── The header: the room's name, and the ⋯ ────────────────────────
-	// The header titles the room (`docs/tavla.md` §9, P4): the name a person
-	// gave it, else the first thing asked in it, else the people in it —
-	// `current_title` is all three (§0: a conversation is titled by who is in
-	// it, and a room the picker just started has no words to be named after).
-
 	/** A chat exists once its first send saves — before that there is no
-	 *  transcript to leave. */
-	$: exportable = !!$current_id && ($transcript?.seq ?? 0) > 0
+	 *  transcript to leave. The header's own rule (`Header.svelte`). */
 
 	// ── The picker (`docs/tavla.md` §9 step 4) ────────────────────────
 	// Who is in this chat: the header's chips and the picker behind them. The
@@ -215,18 +208,6 @@
 	/** A chat the box has not got yet: the picker starts a room instead of
 	 *  adding to one. */
 	$: fresh_room = ($transcript?.seq ?? 0) === 0
-	/** The people besides you, as faces — a photo where auth holds one, the
-	 *  mark their name draws where it does not. */
-	$: faces = faces_of($room.others, $people$.list)
-	/** Who the chips say is in this chat, in words — only when the header's own
-	 *  line is a name rather than the people themselves, so a room is never
-	 *  introduced twice (`lib/rooms.js`, `named_room`). */
-	let member_names = ""
-	$: member_names = named_room($transcript?.title) ? and_names($room.others) : ""
-	// A room's faces want auth's photos, and the roster is one request a
-	// session (`store.js`): asked the moment a room on screen holds people,
-	// and never for the assistant's own chat.
-	$: if ($room.others.length) load_people()
 
 	/** Did *we* open the drawer for the panel? On a phone the picker is a
 	 *  takeover, so the header's `+` has to open the drawer to show it — and when
@@ -366,15 +347,6 @@
 		if (was && !front) marks.flush()
 	}
 
-	let menu_open = false
-	/** The copy item's quiet confirmation: "" | "copied" | "failed". */
-	let copy_state = ""
-	let copy_timer = null
-	let menu_el
-	/** The effort picker, closed until the mark is asked. */
-	let effort_open = false
-	let effort_el
-
 	// ── The message's acts (`MsgMenu.svelte`) ───────────────────────────
 	/** Which message's acts are open, by its place in the log — and which
 	 *  conversation that place was in. **Held here, not in the message**: a
@@ -436,7 +408,7 @@
 			} catch {
 				// A refused clipboard is said, never swallowed (the header's copy of
 				// the whole transcript has said this sentence all along).
-				menu_said = "Couldn't copy, select it by hand."
+				menu_said = COPY_REFUSED
 			}
 			return
 		}
@@ -496,7 +468,7 @@
 	let editing_key = null
 
 	function start_selecting() {
-		close_menu()
+		// The header's own menu closes itself on the way in (`Header.svelte`).
 		menu_at = null
 		selecting = []
 		sel_said = null
@@ -523,7 +495,7 @@
 				await navigator.clipboard.writeText(msgs.map((m) => m.content).join("\n\n"))
 				selecting = leave()
 			} catch {
-				sel_said = "Couldn't copy, select it by hand."
+				sel_said = COPY_REFUSED
 			}
 			return
 		}
@@ -549,48 +521,30 @@
 		}
 	}
 
-	function close_menu() {
-		menu_open = false
-	}
-
-	/** A click anywhere else puts a menu away — either of them — and puts a
-	 *  message's open menu away too; the click that opens one lands inside it
-	 *  (or on the mark that asked) and is left alone (App's own click is the
-	 *  *window*'s, after the button's). */
+	/** A click anywhere else puts a menu away — the header's own two, which
+	 *  answer for themselves — and puts a message's open menu away too; the
+	 *  click that opens one lands inside it (or on the mark that asked) and is
+	 *  left alone (App's own click is the *window*'s, after the button's). */
 	function on_window_click(e) {
-		if (menu_open && menu_el && !menu_el.contains(e.target)) close_menu()
-		if (effort_open && effort_el && !effort_el.contains(e.target)) effort_open = false
+		header?.click_away(e)
 		if (menu_at !== null && !e.target?.closest?.(".msg-menu, .gutter-act, .state-mark"))
 			menu_at = null
 	}
 
-	/** …and so does Escape, from wherever the focus is — the picker first, the
-	 *  menus behind it, and the selection mode last (Escape leaves it, the
+	/** …and so does Escape, from wherever the focus is — **one owner of the
+	 *  window's keydown**: the surfaces answer for their own transients (the
+	 *  picker, then the header's menus), and what is left of the ladder is the
+	 *  App's: the acts menu, and the selection mode last (Escape leaves it, the
 	 *  ruling says; `✕` and an act that lands are the other two ways out). */
 	function on_window_keydown(e) {
 		if (e.key !== "Escape") return
-		if (picking) close_picker()
-		else if (menu_open) close_menu()
-		else if (effort_open) effort_open = false
-		else if (menu_at !== null) menu_at = null
+		if (header?.escape()) return
+		if (menu_at !== null) menu_at = null
 		else if (selecting !== null) leave_selecting()
-	}
-
-	/** Picking a rung is one act: the menu goes and the box hears about it. */
-	function pick_effort(level) {
-		effort_open = false
-		set_thinking(level)
-	}
-
-	async function copy_md() {
-		clearTimeout(copy_timer)
-		copy_state = (await copy_export($current_id)) ? "copied" : "failed"
-		copy_timer = setTimeout(() => (copy_state = ""), 1600)
 	}
 
 	onDestroy(() => {
 		clearTimeout(search_timer)
-		clearTimeout(copy_timer)
 		// The way out of wherever we stood: whatever the scene still owes the
 		// box (`docs/tavla.md` §5) goes now, before the island lets the page go.
 		marks.flush()
@@ -892,158 +846,16 @@
 	{/if}
 
 	<div class="chat-area">
-		<header class="serration-pad" class:selecting={selecting !== null}>
-			{#if selecting !== null}
-				<!-- **The header is the selection surface** (`docs/ui/plan.md`
-				     §The chat's own silence, the finger's half): a finger has no
-				     hover to find a message's `⋯` with, so the acts stand here — the
-				     count (a numeral, data), the marks every picked set can carry, and
-				     the `✕` out. The acts are marks with their names a `title` away;
-				     the bar is not a sentence. -->
-				<div class="sel-bar notch-clear">
-					<button
-						class="ghost icon sel-leave"
-						title="Leave selection"
-						aria-label="Leave selection"
-						on:click={leave_selecting}>✕</button
-					>
-					<span class="sel-count" aria-label={`${picked_msgs.length} selected`}>{picked_msgs.length}</span>
-					<span class="sel-acts">
-						{#each bar_acts as act (act.id)}
-							<button
-								class="sel-act"
-								disabled={act.off}
-								title={act.off && act.why ? act.why : act.said}
-								aria-label={act.word}
-								on:click={() => run_selection(act)}
-							>
-								<ActIcon id={act.id} size={18} />
-							</button>
-						{/each}
-					</span>
-					{#if sel_said}
-						<RefusalMark said={sel_said} />
-					{/if}
-				</div>
-			{:else}
-			<div class="header-left notch-clear">
-				<button class="ghost icon" on:click={() => sidebar_open.set(!$sidebar_open)} title="Chats">☰</button>
-				<h1 title={$current_title}>{$current_title}</h1>
-				<!-- Who is in this chat, and the picker's door (`docs/tavla.md`
-				     §0/§9 step 4): the people besides you as faces, the box as the
-				     name it answers to, and one small `+`. A one-to-one carries no
-				     chips — only the `+`, which is how it becomes a room. -->
-				<RoomChips
-					faces={faces}
-					names={member_names}
-					assistant={$assistant_name}
-					assistant_in={$room.assistant}
-					on_add={open_room_picker}
-				/>
-			</div>
-			<div class="header-right">
-				<!-- The effort control: the level as shape, the ladder's words
-				     behind the mark (`docs/ui/plan.md` §The vocabulary). How much
-				     thinking a turn gets is not something anybody watches, so it is
-				     not drawn at the size of something they do: one small mark —
-				     three rungs, the ones the level in force climbs filled — and a
-				     menu with one word per rung, the one in force ticked. The mark is
-				     a real button, and the level is its name. A room the box is not
-				     in has no thinking to set: there the control is not drawn at all
-				     (`$room.assistant`, `docs/tavla.md` §0). -->
-				{#if $room.assistant}
-					<div class="effort-menu" bind:this={effort_el}>
-						<button
-							class="ghost icon effort-btn"
-							class:changed={$thinking_changed}
-							disabled={$busy}
-							aria-label={effort_said($thinking)}
-							title={`${effort_said($thinking)} — ` +
-								($current_id
-									? "reasoning effort for this conversation, on every device. Changing it mid-chat makes the model re-read the whole conversation."
-									: "the reasoning effort new chats start at.")}
-							aria-haspopup="menu"
-							aria-expanded={effort_open}
-							on:click={() => (effort_open = !effort_open)}
-						>
-							<span class="effort-mark" aria-hidden="true">
-								{#each EFFORT_LEVELS as level, n}
-									<i class:on={effort_bars($thinking) > n}></i>
-								{/each}
-							</span>
-							<span class="effort-word" aria-hidden="true"
-								>{EFFORT_WORD[$thinking] ?? $thinking}</span
-							>
-						</button>
-						{#if effort_open}
-							<div class="menu" role="menu">
-								{#each EFFORT_LEVELS as level, n}
-									<button
-										class="menu-item effort-pick"
-										role="menuitemradio"
-										aria-checked={$thinking === level}
-										on:click={() => pick_effort(level)}
-									>
-										<span class="effort-mark" aria-hidden="true">
-											<i class:on={effort_bars(level) > n}></i>
-										</span>
-										{EFFORT_WORD[level]}
-										{#if $thinking === level}<span class="tick" aria-hidden="true">✓</span>{/if}
-									</button>
-								{/each}
-							</div>
-						{/if}
-					</div>
-				{/if}
-				{#if exportable}
-					<!-- The transcript leaving the page: the file itself, and the
-					     same bytes on the clipboard. Quiet until the header is
-					     hovered — and standing there on a touch screen, which has no
-					     hover to reveal it with. -->
-					<div class="conv-menu" bind:this={menu_el}>
-						<button
-							class="ghost icon menu-btn"
-							title="This chat"
-							aria-haspopup="menu"
-							aria-expanded={menu_open}
-							on:click={() => (menu_open = !menu_open)}
-						>⋯</button>
-						{#if menu_open}
-							<div class="menu" role="menu">
-								<!-- The finger's own road to the acts (`docs/ui/plan.md`
-								     §The chat's own silence): a mode where a tap picks a
-								     message and the header turns into the surface that acts
-								     on the picks. An opened menu may name its items. -->
-								<button class="menu-item" role="menuitem" on:click={start_selecting}>
-									Select messages…
-								</button>
-								<a
-									class="menu-item"
-									role="menuitem"
-									href={export_href($current_id)}
-									download={file_name($current_title)}
-									on:click={close_menu}
-								>Download .md</a>
-								<button class="menu-item" role="menuitem" on:click={copy_md}>
-									Copy .md{#if copy_state === "copied"}<span class="tick"> ✓</span>{/if}
-								</button>
-								{#if copy_state === "failed"}
-									<p class="menu-note">Couldn't copy, select it by hand.</p>
-								{/if}
-							</div>
-						{/if}
-					</div>
-				{/if}
-			</div>
-			{/if}
-		</header>
-
-		{#if $thinking_changed}
-			<div class="thinking-notice">
-				Thinking set to <b>{EFFORT_WORD[$thinking] ?? $thinking}</b> for this chat — the next
-				reply re-reads the whole conversation, so the first token will take a while.
-			</div>
-		{/if}
+		<Header
+			{selecting}
+			picked={picked_msgs.length}
+			acts={bar_acts}
+			said={sel_said}
+			on_select={start_selecting}
+			on_leave={leave_selecting}
+			on_run={run_selection}
+			on_add={open_room_picker}
+		/>
 
 		<Log
 			{menu_at}
@@ -1085,11 +897,6 @@
      the island and touch nothing else in the shell. Everything else in the app
      is `index.scss`'s, under `main.tavla`. -->
 <style>
-	/* ── The header titles the room ──────────────────────────────────── */
-	main.tavla .chat-area header .header-left {
-		flex: 1;
-		min-width: 0;
-	}
 
 	/* ── The dot: the box's unread, cleared by the read scene ─────────── */
 	main.tavla .sidebar .conv-dot {
@@ -1101,14 +908,6 @@
 		background: #d0a34c;
 	}
 
-	/* A long name is one line that ends in an ellipsis, not a header that
-	   grows or wraps (the whole name is the h1's own `title`). */
-	main.tavla .chat-area header h1 {
-		min-width: 0;
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
 
 	/* ── Search: the input on top ────────────────────────────────────── */
 
@@ -1241,129 +1040,5 @@
 		background: var(--background-body, #202b38);
 	}
 
-	/* ── The header's ⋯ and its menu ─────────────────────────────────── */
-	main.tavla .chat-area header .conv-menu {
-		position: relative;
-		display: flex;
-	}
 
-	/* Quiet until the header is hovered or something in it has focus — a touch
-	   screen has no hover, so it stands there instead. */
-	main.tavla .chat-area header .menu-btn {
-		opacity: 0;
-		transition: opacity 0.15s ease;
-	}
-
-	main.tavla .chat-area header:hover .menu-btn,
-	main.tavla .chat-area header:focus-within .menu-btn,
-	main.tavla .chat-area header .menu-btn[aria-expanded="true"] {
-		opacity: 0.8;
-	}
-
-	@media (hover: none) {
-		main.tavla .chat-area header .menu-btn {
-			opacity: 0.8;
-		}
-	}
-
-	main.tavla .chat-area header .menu {
-		position: absolute;
-		top: calc(100% + 0.3rem);
-		right: 0;
-		z-index: 50;
-		display: flex;
-		flex-direction: column;
-		min-width: 9.5rem;
-		padding: 0.25rem;
-		background: var(--background-alt, #1a242f);
-		border: 1px solid var(--border, #526980);
-		border-radius: 0.4rem;
-		box-shadow: 0 0.4rem 1rem rgba(0, 0, 0, 0.35);
-	}
-
-	main.tavla .chat-area header .menu-item {
-		display: block;
-		width: 100%;
-		box-sizing: border-box;
-		margin: 0;
-		padding: 0.4rem 0.6rem;
-		font: inherit;
-		font-size: 0.85rem;
-		text-align: left;
-		color: inherit;
-		text-decoration: none;
-		background: none;
-		border: none;
-		border-radius: 0.25rem;
-		cursor: pointer;
-		opacity: 0.85;
-	}
-
-	main.tavla .chat-area header .menu-item:hover {
-		opacity: 1;
-		background: var(--background-body, #202b38);
-	}
-
-	main.tavla .chat-area header .tick {
-		color: #d0a34c;
-	}
-
-	main.tavla .chat-area header .menu-note {
-		max-width: 13rem;
-		margin: 0.2rem 0.4rem 0.3rem;
-		font-size: 0.72rem;
-		opacity: 0.6;
-	}
-
-	/* ── The selection surface ───────────────────────────────────────── */
-	/* While selection mode is on, the header *is* the acts: the count (a
-	   numeral, data), the marks the picked set carries, and the ✕ out. The bar
-	   is marks, not words — every mark's name is its title/aria-label
-	   (`docs/ui/plan.md` §The chat's own silence). */
-	main.tavla .chat-area header .sel-bar {
-		display: flex;
-		align-items: center;
-		gap: 0.6rem;
-		width: 100%;
-		min-width: 0;
-	}
-
-	main.tavla .chat-area header .sel-count {
-		font-size: 1rem;
-		font-variant-numeric: tabular-nums;
-		opacity: 0.9;
-	}
-
-	main.tavla .chat-area header .sel-acts {
-		display: flex;
-		align-items: center;
-		gap: 0.15rem;
-		margin-left: auto;
-	}
-
-	main.tavla .chat-area header .sel-act {
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		width: 2rem;
-		height: 2rem;
-		margin: 0;
-		padding: 0;
-		border: none;
-		border-radius: 0.35rem;
-		background: none;
-		color: inherit;
-		opacity: 0.8;
-		cursor: pointer;
-	}
-
-	main.tavla .chat-area header .sel-act:hover:not(:disabled) {
-		opacity: 1;
-		background: var(--background-alt, #1a242f);
-	}
-
-	main.tavla .chat-area header .sel-act:disabled {
-		opacity: 0.35;
-		cursor: default;
-	}
 </style>

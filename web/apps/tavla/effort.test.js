@@ -20,7 +20,7 @@ import { readFileSync } from "node:fs"
 import { compile } from "svelte/compiler"
 import { EFFORT_LEVELS, EFFORT_WORD, effort_bars, effort_said } from "./lib/effort.js"
 
-const src = readFileSync(new URL("./App.svelte", import.meta.url), "utf8")
+const src = readFileSync(new URL("./Header.svelte", import.meta.url), "utf8")
 
 /** The template only — the scripts and the stylesheet out of the way. */
 const markup = src
@@ -166,8 +166,8 @@ test("the level's word yields first when the header is a phone's", () => {
 	)
 })
 
-test("App.svelte still compiles, mark and all", () => {
-	const { warnings } = compile(src, { generate: "dom", filename: "App.svelte" })
+test("Header.svelte still compiles, mark and all", () => {
+	const { warnings } = compile(src, { generate: "dom", filename: "Header.svelte" })
 	assert.deepEqual(
 		warnings.map((w) => `${w.code}: ${w.message}`),
 		[]

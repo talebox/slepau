@@ -31,6 +31,12 @@
 
 	const key_of = (file) => file.key ?? file.id ?? file.name
 
+	// The door hands over both halves (`kinds.want` asks, `kinds.kinds$` is the
+	// cache); Svelte's `$` reads a store *variable*, so the cache is named here
+	// and `$kinds$` below is the subscription every message's band reads its
+	// shape from.
+	const kinds$ = kinds.kinds$
+
 	// Every id is asked of the box once, however many messages carry it.
 	$: for (const file of files || []) kinds.want(file.id)
 

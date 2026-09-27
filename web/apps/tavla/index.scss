@@ -1158,17 +1158,14 @@ footer .files,
 	@media (max-width: 40rem) {
 		max-width: 90%;
 	}
-
-	// The caption is the band's own width, never a narrower bubble floating
-	// under a wide picture.
-	.bubble {
-		max-width: 100%;
-	}
 }
 
-// The box's own attachments are document furniture beside its words, so they
-// take the column the words do, not a bubble's cap.
-.msg.assistant .band {
+// The caption is the band's own width — never a narrower bubble floating
+// under a wide picture, and never a bubble capped *twice* (the band's 75%
+// of the column, then a 75% of that). The message has to stand in the
+// selector for this: `.msg.user .bubble`'s cap is the *lone* bubble's, and
+// it outranks anything plainer.
+.msg.user .band .bubble {
 	max-width: 100%;
 }
 

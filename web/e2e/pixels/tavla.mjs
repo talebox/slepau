@@ -57,6 +57,19 @@
  * box that answers with nothing (`silent`), and then the tavla service
  * killed out from under the page — the refused island and a queued send.
  *
+ * `tavla-media` — the band (`MediaBand.svelte`), the shape a message's files
+ * took when they stopped being chips: one picture *is* the message, words
+ * under it are its caption, three pictures are **one** collage, a gif is the
+ * record's own animated bytes (`?raw=true` — the derived rasters are frame
+ * zero), a video is a poster with a play mark and no `<video>` in the log, a
+ * pdf is a card and a wav is a strip with a length. Its corpus is real files
+ * — ffmpeg's, and a one-page pdf written here — landed through kurji's
+ * upload door into a room of its own (`media_seed`), because a band is about
+ * bytes a browser decodes and a file that arrives as a name is not a picture.
+ * The walk ends in kurji's lightbox over the chat: a tap opens it, `→` walks
+ * the *message's* album (the three-picture message's, not the box's whole
+ * library), and `Esc` closes it.
+ *
  * **Every walk starts from a known state** (`fresh_chat`: `+ New chat`), and
  * every wait is relative to what was on screen before the act: a kept stack
  * remembers chats across runs (the browser's own cache does too), and a
@@ -67,16 +80,24 @@
  * button on a touch screen (`lib/env.js`) — except `tavla-narrow`, which is
  * the phone walk by name: run it with `--sizes 390x844`.
  */
-import { mkdirSync, writeFileSync } from "node:fs"
+import { spawnSync } from "node:child_process"
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { quint } from "../../apps/tavla/lib/ids.js"
-import { login, sample_png } from "./seed.mjs"
+import { login, sample_png, upload } from "./seed.mjs"
 
 /** The island's route in the shell (`island_prefix`, @utils/base). */
 export const TAVLA = "/app/tavla"
 
 /** The flows this module drives; `shoot.mjs` dispatches on the name. */
-export const TAVLA_FLOWS = ["tavla-chat", "tavla-room", "tavla-narrow", "tavla-trouble"]
+export const TAVLA_FLOWS = [
+	"tavla-chat",
+	"tavla-room",
+	"tavla-narrow",
+	"tavla-trouble",
+	"tavla-media",
+]
 
 /**
  * The elements a tavla checkpoint's numbers are about, by the selectors the
@@ -161,6 +182,24 @@ export const TAVLA_NAMED = [
 	".picker .person",
 	".picker .person.chosen",
 	".picker .confirm",
+	// the band (`MediaBand.svelte`): the media a message is, the tiles an album
+	// is made of (the one picture, the collage's cells, a video's play mark,
+	// the `+N` that didn't fit), and the two rows that are not pictures — the
+	// audio's strip and the card. `.more` is absent where nothing was hidden,
+	// which is a number too: the harness skips a selector that isn't there.
+	".media",
+	".media .tile",
+	".media .tile.one",
+	".media .collage",
+	".media .card",
+	".media .audio",
+	".media .play",
+	".media .more",
+	// kurji's lightbox over the chat (`../kurji/Details.svelte`, dialed by
+	// `MediaBand`): the stage the picture is on, and the glass bar over it.
+	".lightbox",
+	".lightbox .stage",
+	".lightbox .bar",
 	// the states only a phone shows
 	".sidebar-backdrop",
 	".drop-veil",
@@ -198,7 +237,7 @@ async function call(base, path, { method = "GET", token = null, body } = {}) {
  * door, and the box's own chat is a real turn. Answers with what it landed,
  * for `measurements.json`.
  */
-export async function tavla_seed({ base, token, log = console.log }) {
+export async function tavla_seed({ base, token, log = console.log, media = false, media_dir } = {}) {
 	const room = mint()
 	const dm = mint()
 
@@ -276,7 +315,185 @@ export async function tavla_seed({ base, token, log = console.log }) {
 	// else), and a missing dot in the picture is a finding, not a seed that
 	// lied. A beat for the box's own writes to be on disk is all this is.
 	await sleep(300)
-	return { bob: !!bob, room, dm, lines: spoken }
+	const corpus = { bob: !!bob, room, dm, lines: spoken }
+	if (media) {
+		// The band's corpus lands only where a walk opens it: a walk that never
+		// shows it pays nothing for ffmpeg, and the other walks' drawer keeps its
+		// one room.
+		const dir = media_dir
+			? join(media_dir, "tavla-media")
+			: mkdtempSync(join(tmpdir(), "tavla-media-"))
+		corpus.media = await media_seed({ base, token, dir, log })
+	}
+	return corpus
+}
+
+// ── the band's own corpus ────────────────────────────────
+// **The band's corpus is real files**, because a band is about bytes a
+// browser decodes: a record that arrives as a name is not a picture. ffmpeg
+// is a system dependency of this repo (AGENTS.md) and the honest maker here —
+// a gif has to move, a video has to have a track, a wav has to have a length
+// — and the pdf is written in this file, because a one-page pdf is five
+// objects and a table of offsets, and a committed binary could not be read.
+
+/** The media room's first line: the drawer row's words, and what the walk
+ *  opens the room by. It shares no word with the rows the other walks click
+ *  ("ride home", "bringing the amp", "boom"). */
+const MEDIA_TITLE = "the walk's pictures — have a look"
+
+/** The words under the second picture: what a caption is. */
+const MEDIA_CAPTION = "this one's my favourite — the light through the trees"
+
+/** The order the messages are said in — one picture, a caption, the album,
+ *  then one message per shape that is not a picture — which is also the order
+ *  `tavla-media` shoots them in. */
+const MEDIA_ORDER = ["picture", "caption", "album", "gif", "video", "card", "audio"]
+
+/** Which message carries which files, by shape — the seed's promise and the
+ *  walk's expectations, in one place. */
+const MEDIA_BANDS = {
+	picture: ["walk-01.png"],
+	caption: ["walk-02.png"],
+	album: ["walk-03.png", "walk-04.png", "walk-05.png"],
+	gif: ["walk-loop.gif"],
+	video: ["walk-clip.mp4"],
+	card: ["walk-route.pdf"],
+	audio: ["walk-theme.wav"],
+}
+
+/** name → the ffmpeg arguments that write it. Distinct sources on purpose:
+ *  an album of three identical pictures would make a crop look like a bug. */
+const MEDIA_ARGS = {
+	"walk-01.png": ["-f", "lavfi", "-i", "testsrc=size=480x300", "-frames:v", "1"],
+	"walk-02.png": ["-f", "lavfi", "-i", "smptebars=size=480x300", "-frames:v", "1"],
+	"walk-03.png": ["-f", "lavfi", "-i", "testsrc2=size=480x300", "-frames:v", "1"],
+	"walk-04.png": ["-f", "lavfi", "-i", "rgbtestsrc=size=480x300", "-frames:v", "1"],
+	"walk-05.png": ["-f", "lavfi", "-i", "color=c=0x1f6f8b:size=480x300", "-frames:v", "1"],
+	// Five frames a second: two frames of this, a beat apart, are not the same
+	// picture, which is what lets a still PNG prove the motion at all.
+	"walk-loop.gif": ["-f", "lavfi", "-i", "testsrc=size=160x120:rate=5", "-t", "1"],
+	"walk-clip.mp4": [
+		"-f",
+		"lavfi",
+		"-i",
+		"testsrc=size=320x240:rate=10",
+		"-t",
+		"1",
+		"-pix_fmt",
+		"yuv420p",
+	],
+	"walk-theme.wav": ["-f", "lavfi", "-i", "sine=frequency=440:duration=2"],
+}
+
+/**
+ * The smallest pdf that is *a* pdf: a catalog, a one-page tree, the page, its
+ * content stream and a font — with the cross-reference table pointing at each
+ * object's own offset. The tree is the point: a card's facts count pages off
+ * the record's own answer (`x-doc-pages`, from the box's prober), so a pdf
+ * with no `/Pages` would be a card that cannot say what it is.
+ */
+function one_page_pdf(line) {
+	const content = `BT /F1 18 Tf 24 48 Td (${line}) Tj ET`
+	const objects = [
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 288 144] " +
+			"/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+		`<< /Length ${Buffer.byteLength(content)} >>\nstream\n${content}\nendstream`,
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+	]
+	let out = "%PDF-1.4\n"
+	const offsets = objects.map((body, i) => {
+		const at = out.length
+		out += `${i + 1} 0 obj\n${body}\nendobj\n`
+		return at
+	})
+	const xref = out.length
+	out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`
+	for (const at of offsets) out += `${String(at).padStart(10, "0")} 00000 n \n`
+	out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+	return Buffer.from(out, "latin1")
+}
+
+/** The corpus's bytes on disk, in `dir`: ffmpeg writes what it can, the pdf is
+ *  written here, and both answer the paths — scratch the run may keep, never
+ *  fixtures the tree carries. */
+function media_files(dir) {
+	mkdirSync(dir, { recursive: true })
+	const files = []
+	for (const [name, args] of Object.entries(MEDIA_ARGS)) {
+		const path = join(dir, name)
+		const r = spawnSync("ffmpeg", ["-y", "-loglevel", "error", ...args, path], {
+			encoding: "utf8",
+		})
+		if (r.status !== 0)
+			throw new Error(`ffmpeg ${name} (${r.status}): ${(r.stderr ?? "").trim().slice(0, 300)}`)
+		files.push({ name, path })
+	}
+	const path = join(dir, "walk-route.pdf")
+	writeFileSync(path, one_page_pdf("the walk's route, on one page"))
+	files.push({ name: "walk-route.pdf", path })
+	return files
+}
+
+/**
+ * Land the band's corpus and say it: every file through kurji's upload door
+ * (`seed.mjs`'s own — the door a browser's drop and a person's picker both
+ * speak) and every message through tavla's plain one, the two doors
+ * `tavla_seed` already uses and nothing else.
+ *
+ * The room is minted fresh every seed and *born* by its first line
+ * (`born_room`), so a kept stack gains another media room rather than a room
+ * this seed says the same things into twice. It answers what landed, for
+ * `measurements.json` — the flow reads the room to open and the walk to
+ * expect off this, never off a copy of the names.
+ */
+async function media_seed({ base, token, dir, log = console.log }) {
+	const files = media_files(dir)
+	const records = []
+	for (const file of files) {
+		const landed = await upload(base, token, file.name, readFileSync(file.path))
+		records.push({ name: file.name, id: landed.id })
+	}
+	const id_of = (name) => records.find((r) => r.name === name)?.id
+
+	const room = mint()
+	const plan = [
+		{ text: MEDIA_TITLE, members: ["alice", BOB], assistant: true, files: [] },
+		...MEDIA_ORDER.map((shape) => ({
+			text: shape === "caption" ? MEDIA_CAPTION : "",
+			files: MEDIA_BANDS[shape],
+		})),
+	]
+	const said = []
+	for (const message of plan) {
+		await call(base, `/tavla/conversations/${room}/messages`, {
+			method: "POST",
+			token,
+			body: {
+				text: message.text,
+				attachments: message.files.map((name) => ({ id: id_of(name), name })),
+				...(message.members ? { members: message.members } : {}),
+				...(message.assistant ? { assistant: message.assistant } : {}),
+			},
+		})
+		said.push(message.text || `[${message.files.join(", ")}]`)
+	}
+	log(
+		`[tavla] the band's corpus: ${records.length} records through /kurji/kurji, ` +
+			`${said.length} lines in room ${room} (“${MEDIA_TITLE}”)`
+	)
+	await sleep(300)
+	return {
+		room,
+		title: MEDIA_TITLE,
+		caption: MEDIA_CAPTION,
+		order: MEDIA_ORDER,
+		dir,
+		records,
+		bands: MEDIA_BANDS,
+		lines: said,
+	}
 }
 
 // ── the page's own verbs ────────────────────────────────────────────────
@@ -962,6 +1179,281 @@ async function drive_trouble(page, size, shoot, { base, kill }) {
 	await shoot("offline-send", size)
 }
 
+// ── 5. the band (media in a message) ─────────────────────────────────────
+
+/**
+ * The page's own reading of the band. One expression, embedded in every wait,
+ * scroll and click this walk makes, so "the album" means one thing throughout:
+ * a message is classified by what its band *drew* — a collage, a card, a
+ * strip, a play mark, the record's own animated bytes — never by the index
+ * the seed happened to land it at.
+ */
+const BAND = `
+	const band_kind = (m) => {
+		const media = m.querySelector(".media")
+		if (!media) return null
+		if (media.querySelector(".collage")) return "album"
+		if (media.querySelector(".card")) return "card"
+		if (media.querySelector(".audio")) return "audio"
+		if (media.querySelector(".play")) return "video"
+		if (/raw=true/.test(media.querySelector("img")?.src ?? "")) return "gif"
+		return m.querySelector(".bubble") ? "caption" : "picture"
+	}
+	const band_media = (shape) =>
+		[...document.querySelectorAll(".msg.user")].find((m) => band_kind(m) === shape)
+			?.querySelector(".media") ?? null
+`
+const band = (body) => `(() => {${BAND}\n${body}\n})()`
+/** The element a shape's band holds — what a click aims at. */
+const band_el = (shape, inner) =>
+	band(`return band_media(${JSON.stringify(shape)})?.querySelector(${JSON.stringify(inner)})`)
+
+/** Bring a message's band to the middle of the log — or, where the band is
+ *  the log's own tail and the scroll would clamp, to its top, so each
+ *  checkpoint's frame is about its own subject. */
+async function reveal_band(page, shape, block = "center") {
+	const found = await page.eval(
+		band(`const el = band_media(${JSON.stringify(shape)})
+		if (!el) return false
+		el.scrollIntoView({ block: ${JSON.stringify(block)} })
+		return true`)
+	)
+	if (!found) throw new Error(`no message's band is a ${shape}`)
+	await page.settle(300)
+}
+
+/** Every picture in that band has landed: `complete` with a `naturalWidth`,
+ *  the same tell the app's own `landed` uses. A shutter a frame early would
+ *  put a picture of a box over the thing the box is for. */
+const band_landed = (shape) =>
+	band(`const el = band_media(${JSON.stringify(shape)})
+	if (!el) return false
+	const imgs = [...el.querySelectorAll("img")]
+	return imgs.length > 0 && imgs.every((i) => i.complete && i.naturalWidth > 0)`)
+
+/** The lightbox's own landing latch: `Media.svelte` adds `.shown` when the
+ *  record's first frame is decoded (`landed(complete, naturalWidth)`). */
+const LIGHTBOX_LANDED = `(() => {
+	const im = document.querySelector(".lightbox .stage img.shown")
+	return !!im && im.complete && im.naturalWidth > 0
+})()`
+
+/** The bar's name input, as the walk's own proof: it holds the record's own
+ *  name, filled when the stage lands (`Details.svelte`). */
+const walk_name = (name) =>
+	`document.querySelector(".lightbox .bar .name")?.value === ${JSON.stringify(name)}`
+
+/** The walk's two ends and the name on the bar, as numbers. */
+const WALK = `(() => {
+	const lb = document.querySelector(".lightbox")
+	return lb && {
+		name: lb.querySelector(".bar .name")?.value ?? null,
+		prev_disabled: lb.querySelector(".walk.prev")?.disabled ?? null,
+		next_disabled: lb.querySelector(".walk.next")?.disabled ?? null,
+	}
+})()`
+
+/** The band's own box on screen, clipped to the viewport — a motion probe's
+ *  window onto one tile. */
+const band_rect = (shape) =>
+	band(`const el = band_media(${JSON.stringify(shape)})
+	if (!el) return false
+	const r = el.getBoundingClientRect()
+	return { x: Math.max(0, r.x), y: Math.max(0, r.y), width: r.width, height: r.height }`)
+
+async function drive_media(page, size, shoot, { base, corpus }) {
+	// This size's own responses: what the *browser* landed from is read back
+	// below, and the other size's gif is not this size's answer.
+	if (page.responses) page.responses.length = 0
+	await page.goto(base + TAVLA)
+	await wait_for(page, alive, "the island")
+	await drawer(page)
+	await wait_for(page, `!!document.querySelector(".sidebar .conv-item")`, "the drawer's rows")
+	// **The app remembers the last chat it had open**, and this browser profile
+	// outlives the stack: a restored id this box no longer holds settles into a
+	// fresh chat, and that settle can land *after* the row's own click — the
+	// picture of it is an empty "New chat" with the room's row standing right
+	// there. So the walk opens the room by its words and says so again if the
+	// heading didn't take: the wait is on what opened, not on the click.
+	for (let tries = 0; ; tries++) {
+		await drawer(page)
+		await click_text(page, ".sidebar .conv-item", corpus.media.title)
+		if (size.phone) await shut_drawer(page)
+		const open = await page
+			.waitFor(
+				`document.querySelector(".chat-area header h1")?.textContent?.includes(${JSON.stringify(corpus.media.title)})`,
+				"the room open",
+				8000
+			)
+			.catch(() => false)
+		if (open) break
+		if (tries >= 2)
+			throw new Error(`the media room (${corpus.media.title}) never opened — last: an empty chat`)
+		await page.settle(800)
+	}
+
+	// The kind door (`lib/kinds.js`) is one `HEAD` per record, and the band's
+	// shapes are read off it: before it answers, a video is a card and a gif is
+	// a still. So the walk starts when the room's *shapes* stand, not when its
+	// boxes do.
+	await wait_for(
+		page,
+		band(`return ${JSON.stringify(corpus.media.order)}.every((shape) => !!band_media(shape))`),
+		"every shape of the band to stand"
+	)
+	await page.settle()
+
+	/** One shape's checkpoint: scrolled to, its pictures landed, the shutter. */
+	const shot_band = async (shape, checkpoint = shape) => {
+		await reveal_band(page, shape)
+		await wait_for(page, band_landed(shape), `the ${shape}'s pictures to land`)
+		await page.settle(300)
+		await shoot(checkpoint, size)
+	}
+
+	// One picture *is* the message: no filename under it, no chip beside it.
+	await shot_band("picture")
+
+	// The same picture with words: the caption stands under the media, inside
+	// one message's band — not a bubble of its own.
+	await shot_band("caption")
+
+	// Three pictures are **one block**: the shot's numbers carry the collage's
+	// box, its three tile boxes (one wide on top, two split under it) and the
+	// `stacked` count — a tile as wide as the band under the one before it,
+	// which is the shape an album must not take.
+	await shot_band("album")
+
+	// ── the gif ────────────────────────────────────────────────────────
+	// **A still PNG cannot show motion**, so the shot is half the evidence and
+	// the numbers are the rest: the `<img>` asks for the record's own bytes
+	// (`?raw=true` — kurji's derived rasters are frame zero), the response the
+	// *browser* landed from says `image/gif`, and the image has landed. Whether
+	// it moves is then asked of the pixels: two frames of the same box a beat
+	// apart, with a still picture's pair as the control — a still that differs
+	// would mean the method, not the gif, is what changed. Both pairs are the
+	// tile's *own box*: the page's stamps ("13 s ago") keep ticking, and a
+	// full-window pair would watch them instead of the picture.
+	await reveal_band(page, "gif")
+	await wait_for(page, band_landed("gif"), "the gif's frame")
+	await page.settle(400)
+	const gif_box = await page.eval(band_rect("gif"))
+	const gif_a = await page.screenshot(gif_box)
+	await sleep(300)
+	const gif_b = await page.screenshot(gif_box)
+	await reveal_band(page, "picture")
+	await page.settle(200)
+	const still_box = await page.eval(band_rect("picture"))
+	const still_a = await page.screenshot(still_box)
+	await sleep(300)
+	const still_b = await page.screenshot(still_box)
+	await shot_band("gif")
+	const frame = await page.eval(
+		band(`const im = band_media("gif")?.querySelector("img")
+		return im && { src: im.getAttribute("src"), currentSrc: im.currentSrc, naturalW: im.naturalWidth, complete: im.complete }`)
+	)
+	const landed = (page.responses ?? []).filter((r) => r.url === frame?.currentSrc).pop() ?? null
+	corpus.media.gif = {
+		...frame,
+		response: landed && {
+			status: landed.status,
+			mimeType: landed.mimeType,
+			contentType: landed.contentType,
+			fromDiskCache: landed.fromDiskCache,
+		},
+		moved: !gif_a.equals(gif_b),
+		still_moved: !still_a.equals(still_b),
+		clip: gif_box,
+		still_clip: still_box,
+	}
+	console.log(
+		`[tavla] the gif: ${frame?.currentSrc} landed ${frame?.naturalW}px wide, ` +
+			`the browser's response ${landed?.contentType ?? "?"}; frames differ ` +
+			`${!gif_a.equals(gif_b)} (the still picture's pair differs ${!still_a.equals(still_b)})`
+	)
+
+	// ── the video ──────────────────────────────────────────────────────
+	// A video is its poster and a play mark: the tap is what plays it, in
+	// kurji's viewer — so the log holds no `<video>` at all, which the shot's
+	// own numbers say.
+	await shot_band("video")
+
+	// ── the card ───────────────────────────────────────────────────────
+	// The facts are the record's own answer (a `HEAD` of `?raw=true`): a card
+	// at rest says nothing, and a shot before the door answered would be a
+	// picture of an empty line.
+	await reveal_band(page, "card", "end")
+	await wait_for(
+		page,
+		`/\\S/.test(document.querySelector(".media .card .card-facts")?.textContent ?? "")`,
+		"the card's facts"
+	)
+	await page.settle(300)
+	await shoot("card", size)
+
+	// ── the audio ──────────────────────────────────────────────────────
+	// `.strip-time` is drawn off the element's own metadata — the length the
+	// bytes really have, not a number the view was handed — so the wait is for
+	// the length itself.
+	await reveal_band(page, "audio")
+	await wait_for(page, `!!document.querySelector(".media .audio .strip-time")`, "the strip's length")
+	await page.settle(300)
+	await shoot("audio", size)
+
+	// ── the deep screen ────────────────────────────────────────────────
+	// A tap dials kurji's lightbox in (`stage.js`) and the lightbox is a view
+	// over the box's own socket: the record has to come back over it and its
+	// first frame has to paint before there is a picture to take. The waits are
+	// generous for exactly that — a round trip and a cold derive are not what a
+	// person sees, and a short leash here would only report the harness.
+	await reveal_band(page, "picture")
+	await page.click_expr(band_el("picture", ".tile.one"))
+	await wait_for(page, `!!document.querySelector(".lightbox")`, "kurji's lightbox over the chat", 60000)
+	await wait_for(page, LIGHTBOX_LANDED, "the stage's picture to land", 60000)
+	await page.settle(400)
+	await shoot("viewer", size)
+
+	// ── the walk ───────────────────────────────────────────────────────
+	// The lightbox walks **this message's album** when the surface that opened
+	// it handed it one (`list`), and the album is the three-picture message:
+	// three items, so the first `→` has somewhere to go and the third stops.
+	// The record's own name rides the bar, so the walk is read, not assumed —
+	// and the box's whole library (nine records) could never end in three.
+	const album = corpus.media.bands.album
+	await page.key("Escape", { keyCode: 27 })
+	await wait_for(page, `!document.querySelector(".lightbox")`, "the lightbox to close")
+	await page.settle()
+	await page.click_expr(band_el("album", ".collage .tile.top"))
+	await wait_for(page, `!!document.querySelector(".lightbox")`, "the album's lightbox", 60000)
+	await wait_for(page, walk_name(album[0]), `the album's first picture (${album[0]})`, 60000)
+	await wait_for(page, LIGHTBOX_LANDED, "the stage's picture to land", 60000)
+	await page.settle(400)
+	// The list's own beginning: no ← to take, and — had the box's library been
+	// the list — a great many.
+	const first = await page.eval(WALK)
+	await page.key("ArrowRight", { keyCode: 39 })
+	await wait_for(page, walk_name(album[1]), `the walk to the album's second picture (${album[1]})`, 60000)
+	await page.settle(400)
+	await shoot("viewer-walk", size)
+	// …and its end: one more → lands the third picture, where the step is
+	// refused. Three items — this message's — is the whole list.
+	await page.key("ArrowRight", { keyCode: 39 })
+	await wait_for(
+		page,
+		`${walk_name(album[2])} && document.querySelector(".lightbox .walk.next")?.disabled === true`,
+		`the album's last picture (${album[2]})`,
+		60000
+	)
+	corpus.media.walk = { list: album, first, last: await page.eval(WALK) }
+	console.log(
+		`[tavla] the album's walk: ${album.join(" → ")}; ` +
+			`first ←${first.prev_disabled ? "disabled" : "on"} →${first.next_disabled ? "disabled" : "on"}, ` +
+			`last →${corpus.media.walk.last.next_disabled ? "disabled" : "on"}`
+	)
+	await page.key("Escape", { keyCode: 27 })
+	await wait_for(page, `!document.querySelector(".lightbox")`, "the lightbox to close again")
+}
+
 // ── the files the walks carry ───────────────────────────────────────────
 
 /**
@@ -1000,6 +1492,8 @@ export async function drive_tavla(flow, page, size, shoot, ctx) {
 			return drive_narrow(page, size, shoot, ctx)
 		case "tavla-trouble":
 			return drive_trouble(page, size, shoot, ctx)
+		case "tavla-media":
+			return drive_media(page, size, shoot, ctx)
 		default:
 			throw new Error(`no tavla walk named ${flow}`)
 	}

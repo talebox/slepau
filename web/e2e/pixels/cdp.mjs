@@ -114,6 +114,7 @@ class Conn {
 		this.next = 0
 		this.pending = new Map()
 		this.waiters = []
+		this.ons = new Map()
 		ws.addEventListener("message", (ev) => {
 			const m = JSON.parse(ev.data)
 			if (m.id !== undefined && this.pending.has(m.id)) {
@@ -124,6 +125,10 @@ class Conn {
 				return
 			}
 			if (!m.method) return
+			// The running listeners first: a lane keeping a record of what the
+			// browser did (which bytes a picture really landed from) must not eat
+			// a one-shot wait's event or be eaten by it.
+			for (const fn of this.ons.get(m.method) ?? []) fn(m.params, m.sessionId)
 			this.waiters = this.waiters.filter((w) => {
 				if (w.method !== m.method || (w.sessionId ?? null) !== (m.sessionId ?? null))
 					return true
@@ -143,6 +148,16 @@ class Conn {
 		if (sessionId) body.sessionId = sessionId
 		this.ws.send(JSON.stringify(body))
 		return new Promise((resolve, reject) => this.pending.set(id, { resolve, reject }))
+	}
+	/**
+	 * Every event of a method, for as long as the socket lives — the difference
+	 * between `once` (one checkpoint's gate) and a lane that keeps a running
+	 * record (the media flow reads back which response a picture landed from).
+	 */
+	on(method, fn) {
+		const fns = this.ons.get(method) ?? []
+		fns.push(fn)
+		this.ons.set(method, fns)
 	}
 	once(method, sessionId, timeout = 15000) {
 		return new Promise((resolve, reject) => {
@@ -258,9 +273,22 @@ export class Page {
 	 * under an overlay is clicked as a person would click it — and does
 	 * nothing, visibly, which is the honest answer for that bug class. */
 	async click(selector) {
-		const at = await this.at(selector)
-		if (!at) throw new Error(`no element for ${selector}`)
-		if (at.w < 1 || at.h < 1) throw new Error(`${selector} has no box to click`)
+		return this.click_expr(`document.querySelector(${JSON.stringify(selector)})`)
+	}
+	/** The same click, on the element an expression names — for the subject a
+	 *  CSS selector cannot spell ("the one picture the message is", "the
+	 *  album's top tile"). The expression runs in the page; the click is still
+	 *  a real one at the element's own centre. */
+	async click_expr(expression) {
+		const at = await this.eval(`(() => {
+			const el = ${expression}
+			if (!el) return null
+			el.scrollIntoView({ block: "center", inline: "center" })
+			const r = el.getBoundingClientRect()
+			return { x: r.x, y: r.y, w: r.width, h: r.height }
+		})()`)
+		if (!at) throw new Error(`no element for ${expression}`)
+		if (at.w < 1 || at.h < 1) throw new Error(`${expression} has no box to click`)
 		for (const type of ["mousePressed", "mouseReleased"]) {
 			await this.cmd("Input.dispatchMouseEvent", {
 				type,
@@ -270,6 +298,18 @@ export class Page {
 				clickCount: 1,
 			})
 		}
+	}
+	/** A real key press: the window's own handlers (`Details.svelte`'s
+	 *  ←/→/Escape) read real events, never a synthetic `KeyboardEvent`. */
+	async key(key, { code, keyCode } = {}) {
+		const common = {
+			key,
+			code: code ?? key,
+			windowsVirtualKeyCode: keyCode,
+			nativeVirtualKeyCode: keyCode,
+		}
+		await this.cmd("Input.dispatchKeyEvent", { type: "rawKeyDown", ...common })
+		await this.cmd("Input.dispatchKeyEvent", { type: "keyUp", ...common })
 	}
 	/** Fonts landed, two frames painted, transitions given one beat. */
 	async settle(ms = 250) {
@@ -281,14 +321,24 @@ export class Page {
 		)
 		await sleep(ms)
 	}
-	async screenshot() {
+	async screenshot(clip) {
 		const r = await this.cmd("Page.captureScreenshot", {
 			format: "png",
 			fromSurface: true,
 			captureBeyondViewport: false,
+			// A clip (CSS pixels of the viewport) is how a probe can watch one
+			// box — the media flow's motion pair — without the page's own tick
+			// (a stamp's "13 s ago") changing the frame under it.
+			...(clip ? { clip: { ...clip, scale: 1 } } : {}),
 		})
 		return Buffer.from(r.data, "base64")
 	}
+}
+
+/** A header's value, whatever case the server spelled it in. */
+const header_of = (headers, name) => {
+	for (const [k, v] of Object.entries(headers ?? {})) if (k.toLowerCase() === name) return v
+	return null
 }
 
 /** One page on a fresh browser, with the domains a flow needs enabled. */
@@ -320,6 +370,22 @@ export async function open_page(browser) {
 	// reads (`Room.svelte` skips `startViewTransition`, cover.js skips the slab).
 	await page.cmd("Emulation.setEmulatedMedia", {
 		features: [{ name: "prefers-reduced-motion", value: "reduce" }],
+	})
+	// **What the browser really fetched.** The lane's one claim no DOM can
+	// carry: an `<img>`'s `currentSrc` says which URL asked, and this says what
+	// came back — the content-type of the bytes on screen (a gif's own
+	// `image/gif` from `?raw=true`, never a derived still's `image/webp`).
+	page.responses = []
+	browser.conn.on("Network.responseReceived", (p, sessionId) => {
+		if (sessionId !== page.sessionId) return
+		page.responses.push({
+			url: p.response.url,
+			type: p.type,
+			status: p.response.status,
+			mimeType: p.response.mimeType,
+			fromDiskCache: !!p.response.fromDiskCache,
+			contentType: header_of(p.response.headers, "content-type"),
+		})
 	})
 	return page
 }

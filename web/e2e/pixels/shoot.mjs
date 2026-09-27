@@ -40,10 +40,14 @@
  *
  * beside a `measurements.json` holding the numbers the shots are about — the
  * document's `scrollWidth` vs `clientWidth`, the bounding rect of every
- * control the checkpoint names, and the correlation bar's own shape (its
- * twenty cell densities, every tick with its lift/kept state, the cut's
- * fraction). The stack it raised is taken down again, even
- * when the run fails; a stack that outlives this script is a bug.
+ * control the checkpoint names, the correlation bar's own shape (its twenty
+ * cell densities, every tick with its lift/kept state, the cut's fraction),
+ * and the chat's (`tavla`, `media`): a row per message — its bubble, its own
+ * line, its words — a row per band — every tile's box, what each `<img>`
+ * really landed from (`currentSrc`, the natural size, the response's
+ * content-type) — and the lightbox a walk is standing in. The stack it raised
+ * is taken down again, even when the run fails; a stack that outlives this
+ * script is a bug.
  *
  * ── What this is not — plainly ─────────────────────────────────────────
  *
@@ -108,6 +112,16 @@
  *                  process serves `web/dist`, so the *second* size continues
  *                  on the page already loaded instead of navigating into
  *                  nginx's own 502 page.
+ *   tavla-media    the band (`MediaBand.svelte`): real files — a gif that
+ *                  moves, a video with a poster, three pngs, a hand-written
+ *                  pdf, a wav with a length — landed through kurji's upload
+ *                  door into a room of their own (`tavla.mjs`'s `media_seed`),
+ *                  then one shot per shape: one picture, a caption under it,
+ *                  an album as **one** collage, the gif on its own animated
+ *                  bytes, a video's poster and play mark (and no `<video>` in
+ *                  the log), a pdf's card, an audio strip with a length — and
+ *                  last kurji's lightbox over the chat, opened by a tap and
+ *                  walked with `→` through *the message's* album.
  *
  * The corpus is `tavla_seed` (bob joins by invitation, the room's first lines
  * go through the plain message door, fresh proquint ids every run), and the
@@ -369,6 +383,95 @@ const measure_js = `(() => {
 			state: th(m.querySelector(".state") ?? { textContent: "" }).trim() || null,
 		}
 	}
+	// The transcript's band (MediaBand.svelte), message by message: what each
+	// one is, the boxes it stands in, and the pictures' own proof of arrival. A
+	// tile that is complete with a naturalWidth is a picture; a tile as wide
+	// as its band standing under the one before it is a *stack* of pictures,
+	// which is the shape an album is not.
+	const band_of = (m) => {
+		const media = m.querySelector(".media")
+		if (!media) return null
+		const mb = box(media)
+		let prev_bottom = null
+		const tiles = [...media.querySelectorAll(".tile")].map((t) => {
+			const b = box(t)
+			const im = t.querySelector("img")
+			const tile = {
+				cls: [...t.classList].join("."),
+				box: b,
+				w: Math.round(b.w),
+				full_w: b.w >= mb.w - 1,
+				below_prev: prev_bottom !== null && Math.abs(b.y - prev_bottom) < 2,
+				img: im && {
+					src: im.getAttribute("src"),
+					currentSrc: im.currentSrc,
+					naturalW: im.naturalWidth,
+					naturalH: im.naturalHeight,
+					complete: im.complete,
+				},
+				play: !!t.querySelector(".play"),
+				more: th(t.querySelector(".more") ?? { textContent: "" }).trim() || null,
+			}
+			prev_bottom = b.bottom
+			return tile
+		})
+		const collage = media.querySelector(".collage")
+		const card = media.querySelector(".card")
+		const audio = media.querySelector(".audio")
+		const strip = audio ? th(audio.querySelector(".strip-time") ?? { textContent: "" }).trim() : ""
+		return {
+			msg: [...m.classList].join("."),
+			box: mb,
+			w: Math.round(mb.w),
+			// What the band itself says: a picture's band says nothing at all —
+			// no name under the picture — and a card's or a strip's says its facts.
+			text: th(media),
+			tiles,
+			stacked: tiles.filter((t) => t.full_w && t.below_prev).length,
+			collage: collage ? box(collage) : null,
+			card: card && {
+				...box(card),
+				name: th(card.querySelector(".card-name") ?? { textContent: "" }).trim(),
+				facts: th(card.querySelector(".card-facts") ?? { textContent: "" }).trim(),
+				href: card.getAttribute("href"),
+			},
+			audio: audio && {
+				...box(audio),
+				name: th(audio.querySelector(".strip-name") ?? { textContent: "" }).trim(),
+				time: strip || null,
+				src: audio.querySelector("audio")?.getAttribute("src") ?? null,
+			},
+			play: !!media.querySelector(".play"),
+			more: th(media.querySelector(".more") ?? { textContent: "" }).trim() || null,
+			videos: m.querySelectorAll("video").length,
+		}
+	}
+	const bands = [...document.querySelectorAll(".msg")].map(band_of).filter(Boolean)
+	// kurji's lightbox over the chat (Details.svelte): the record's own name on
+	// the bar, the walk's two ends, and the stage's picture — shown is
+	// Media.svelte's own landing latch.
+	const lightbox = document.querySelector(".lightbox")
+	const viewer = lightbox
+		? {
+				box: box(lightbox),
+				name: lightbox.querySelector(".bar .name")?.value ?? null,
+				prev_disabled: lightbox.querySelector(".walk.prev")?.disabled ?? null,
+				next_disabled: lightbox.querySelector(".walk.next")?.disabled ?? null,
+				stage: lightbox.querySelector(".stage") ? box(lightbox.querySelector(".stage")) : null,
+				// The glass bar itself: the lightbox's own direct child, not the
+				// inspector's action row — which is what the plain .lightbox .bar
+				// selector finds first in DOM order.
+				bar: lightbox.querySelector(":scope > .bar") ? box(lightbox.querySelector(":scope > .bar")) : null,
+				pictures: [...lightbox.querySelectorAll(".stage img")].map((im) => ({
+					src: im.getAttribute("src"),
+					currentSrc: im.currentSrc,
+					naturalW: im.naturalWidth,
+					complete: im.complete,
+					shown: im.classList.contains("shown"),
+				})),
+				videos: lightbox.querySelectorAll("video").length,
+			}
+		: null
 	const chat = document.querySelector("footer textarea")
 	const tavla = {
 		// media (hover: none) and pointer: coarse are what the touch branches
@@ -411,6 +514,7 @@ const measure_js = `(() => {
 		cards,
 		clips,
 		tavla,
+		media: { bands, viewer },
 	}
 })()`
 
@@ -721,7 +825,7 @@ function args(argv) {
 		else if (a === "--no-touch") out.touch = false
 		else if (a === "--help") {
 			console.log(
-				"usage: node web/e2e/pixels/shoot.mjs [--flow kurji-room|kurji-refused|tavla-chat|tavla-room|tavla-narrow|tavla-trouble]\n" +
+				"usage: node web/e2e/pixels/shoot.mjs [--flow kurji-room|kurji-refused|tavla-chat|tavla-room|tavla-narrow|tavla-trouble|tavla-media]\n" +
 					"       [--sizes 1600x1000,390x844] [--out <dir>] [--base <url>] [--user alice] [--pass …]\n" +
 					"       [--keep-stack] [--no-touch]"
 			)
@@ -781,8 +885,15 @@ try {
 		// The chat's ground is people and history, landed through the real
 		// doors (`tavla.mjs`): bob joins by invitation, the room's first lines
 		// go through the plain message door, and alice's dot is the box's own
-		// derivation rather than a flag.
-		measurements.corpus = await tavla_seed({ base: BASE, token })
+		// derivation rather than a flag. `tavla-media` asks for the band's own
+		// corpus on top of that — real files through kurji's upload door, into a
+		// room of its own, written beside the run's other scratch (`.uploads`).
+		measurements.corpus = await tavla_seed({
+			base: BASE,
+			token,
+			media: opts.flow === "tavla-media",
+			media_dir: join(opts.out, ".uploads"),
+		})
 	} else {
 		// The room's records, before the browser opens: the words strip and the
 		// bar are about the corpus, and an empty box draws both as an honest zero.
@@ -875,6 +986,10 @@ try {
 			await drive_tavla(opts.flow, page, size, shoot, {
 				base: BASE,
 				files,
+				// What the seed landed: a walk may read the room it opens and the names
+				// its waits expect off it, and may write what it found back (the gif's
+				// response, the walk's two ends) where `measurements.json` keeps it.
+				corpus: measurements.corpus,
 				kill: (name) => kill_service(stack?.dir ?? join(MAIN, ".tmp/pixels/stack"), name),
 			})
 		else if (opts.flow === "kurji-refused") await drive_refused(page, size, shoot)

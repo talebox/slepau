@@ -19,6 +19,7 @@ import { readFileSync } from "node:fs"
 const src = readFileSync(new URL("./App.svelte", import.meta.url), "utf8")
 const wait = readFileSync(new URL("./Wait.svelte", import.meta.url), "utf8")
 const composer = readFileSync(new URL("./Composer.svelte", import.meta.url), "utf8")
+const log = readFileSync(new URL("./Log.svelte", import.meta.url), "utf8")
 const picker = readFileSync(new URL("./Picker.svelte", import.meta.url), "utf8")
 const user = readFileSync(new URL("./UserMessage.svelte", import.meta.url), "utf8")
 const assistant = readFileSync(new URL("./AssistantMessage.svelte", import.meta.url), "utf8")
@@ -55,7 +56,7 @@ test("the empty list is a pulse with its words in the title", () => {
 	assert.match(wait, /stopped = off \?\? \$socket_status\$/, "…by the socket's own word, or the caller's")
 	assert.ok(/conv-wait\.off span/.test(wait), "…and the stillness is styled")
 	assert.equal(
-		(src.match(/<Wait/g) ?? []).length,
+		(src.match(/<Wait/g) ?? []).length + (log.match(/<Wait/g) ?? []).length,
 		3,
 		"…and the one pulse is all three places the app waits"
 	)

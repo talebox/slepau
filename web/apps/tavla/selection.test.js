@@ -20,6 +20,7 @@ import { chosen, key_of, leave, selection_acts, toggle } from "./lib/selection.j
 import { mine_of } from "./lib/acts.js"
 
 const src = readFileSync(new URL("./App.svelte", import.meta.url), "utf8")
+const log = readFileSync(new URL("./Log.svelte", import.meta.url), "utf8")
 const user = readFileSync(new URL("./UserMessage.svelte", import.meta.url), "utf8")
 
 const msg = (fields) => ({ role: "user", content: "the words", node: "n1", ...fields })
@@ -122,11 +123,11 @@ test("Escape, ✕ and every act that lands answer the one value the mode is off 
 })
 
 test("a tap in the mode picks; a drag that selected text is not a tap", () => {
-	assert.match(src, /picking=\{selecting !== null\}/, "the log hands the mode down")
+	assert.match(log, /picking=\{selecting !== null\}/, "the log hands the mode down")
 	assert.match(user, /export let picking = false/, "the message holds it")
 	assert.match(user, /\$: press_params = \{ picking, on_menu: on_acts, on_pick \}/, "and its press rules read it")
 	assert.match(user, /use:press=\{press_params\}/)
-	assert.match(src, /on_pick=\{\(\) => pick_key\(key_of\(msg\)\)\}/, "and a tap tells the log which key it picked")
+	assert.match(log, /on_pick=\{\(\) => on_pick\(key_of\(msg\)\)\}/, "and a tap tells the log which key it picked")
 	assert.match(user, /export let on_pick = \(\) => \{\}/)
 	const press = readFileSync(new URL("./lib/press.js", import.meta.url), "utf8")
 	assert.match(press, /picking/, "the press rules know the mode")

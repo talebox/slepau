@@ -45,6 +45,7 @@ import {
 
 const read = (name) => readFileSync(new URL(name, import.meta.url), "utf8")
 const src = read("./App.svelte")
+const log = read("./Log.svelte")
 const assistant = read("./AssistantMessage.svelte")
 const user = read("./UserMessage.svelte")
 const slot = read("./MsgSlot.svelte")
@@ -344,9 +345,11 @@ test("the press rules: a right-click anywhere, a finger's long-press only off pr
 
 test("the one state that must outlive a settle is held above the log", () => {
 	assert.match(src, /let menu_at = null/, "App holds it, by the message's place in the log")
-	assert.match(src, /on_acts=\{\(at\) => open_acts\(i, at\)\}/, "and hands it down by that place")
+	// The log hands it down by that place — both message components are told the
+	// anchor they were asked from (`Log.svelte`), and the App keeps the state.
+	assert.match(log, /on_acts=\{\(at\) => on_acts\(i, at\)\}/, "and hands it down by that place")
 	assert.equal(
-		(src.match(/on_acts=\{\(at\) => open_acts\(i, at\)\}/g) ?? []).length,
+		(log.match(/on_acts=\{\(at\) => on_acts\(i, at\)\}/g) ?? []).length,
 		2,
 		"both message components are told the anchor they were asked from"
 	)
@@ -418,8 +421,8 @@ test("a new chat's screen carries no sentence, and needs no name", () => {
 	// **The only words are the conversation's** (`docs/ui/plan.md` §The chat's
 	// own silence): the threshold is the drawn answer shapes, so the sentence
 	// that named the box there — and the derived name it needed — are gone.
-	assert.ok(!/Ask \{called\} anything/.test(markup(src)), "the invitation sentence is gone")
-	assert.match(markup(src), /class="answer-shapes"/, "the shapes are what stands")
+	assert.ok(!/Ask \{called\} anything/.test(markup(log)), "the invitation sentence is gone")
+	assert.match(markup(log), /class="answer-shapes"/, "the shapes are what stands")
 })
 
 // ── the composer: a failed chip is not a silent omission ────────────────
@@ -442,6 +445,7 @@ test("every touched component still compiles, marks and all", () => {
 		["App.svelte", src],
 		["Wait.svelte", read("./Wait.svelte")],
 		["Composer.svelte", composer],
+		["Log.svelte", log],
 		["AssistantMessage.svelte", assistant],
 		["UserMessage.svelte", user],
 		["MsgSlot.svelte", slot],

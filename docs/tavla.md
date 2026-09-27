@@ -5,7 +5,10 @@
 > (`MembersSet`, `Seen`), the doors (`/messages`, `/seen`, membership, one pen
 > per room, the mention chain), the views (`members`/`last`/`unread`,
 > `author`/`name`), the web's rooms (the picker, the chips, the composer's door
-> rule) and the notifications. §11's ritual is the by-hand gate that has not been
+> rule) and the notifications. **The media a message carries landed
+> 2026-09-27** — the band instead of the chips, the record's own kind instead
+> of the name's guess, and kurji's lightbox hosted over the chat (§2, "Media in
+> a message"). §11's ritual is the by-hand gate that has not been
 > run; §12 keeps what is honestly left. `docs/tavla_sync.md` stays the contract
 > for how a conversation reaches every device, and `docs/family_services.md` the
 > fold's word on what a fact is; where this document and those disagree about a
@@ -105,6 +108,38 @@ business.
 
 **Media in a room needs no new mechanism**: `media_get` already serves any
 signed-in member any id (`is_guest` is the only gate). Guests still see nothing.
+
+### Media in a message
+
+A message's files are drawn as a **band**, not a list of names
+(`web/apps/tavla/MediaBand.svelte`): one picture *is* the message (its own
+aspect, fitted to the column, no filename), several collapse into one collage
+— a wide tile on top, the rest under it, four at most and the fifth a `+N` on
+the last tile — a video is its own `ss=1` still with a play mark, an audio is a
+strip (player, name, length), and anything else is a card: kurji's file icon,
+the name, and the facts the record answered with (size, a pdf's pages). The
+composer's tray keeps the chip shape (`FileChips.svelte`); a *chat* was never
+a tray.
+
+**The kind is the record's, not the name's.** The tree keeps no mime
+(`Attachment`'s own doc) and `AttachmentView` no longer guesses one: the web
+asks the box that holds the file — one `HEAD /kurji/<id>?raw=true` per id,
+cached for the session, so the type is the record's own (a gif stays a gif,
+where the bare URL's default artifact is a still webp), the length is the
+file's own, and no planner rung is queued. `raw` is also the animation door:
+kurji's derived rasters are frame 0 of a multi-frame source, so a gif's moving
+bytes only exist in the original, and that is what a message shows. A message
+from before this — or a box that refuses — falls back to the extension reading
+the chips always had, and nothing else changed.
+
+**The deep screen stays kurji's.** A tap on a picture or a video opens
+kurji's own lightbox over the chat (`Details.svelte`, dialed lazily through
+`apps/kurji/stage.js`), with the message's own media as the walk list: ←/→
+moves through the album you tapped in, the inspector and the download are the
+room's, and the chat stays behind the frame. A card is a plain link to the
+record — a pdf's reader is the browser. The pictures ask only pre-warmed rungs
+(the one picture the `1000` rung, collage tiles the gallery's `500`, a video's
+still its `ss=1` key), so a message never queues a cold build.
 
 ## 3. The views
 

@@ -212,7 +212,9 @@ Ladders (round **up**; step 5 of normalize):
 Why these anchors: the frontend's real queries are `125_2` (the dense tile's
 counted cell — `web/common/utils/media.js`'s `poster_q_box` scales
 `poster_q`'s rung to the box's own 34–46px), `500_2` (the gallery grid, every
-kind's poster rung — `poster_q`) and `1000_2` (the video stage's poster). The
+kind's poster rung — `poster_q`) and `1000_2` (the video stage's poster, and
+the one picture that *is* a message — `web/apps/tavla/lib/media.js`'s
+`band_url`). The
 ladder must contain them exactly: they are the highest-volume requests in the
 system and the gallery multiplies its choice by N items per page, so a ladder
 anchored elsewhere (400/800/1600) would silently bump every gallery thumbnail
@@ -493,8 +495,9 @@ decodes to a space, so `Crop` accepts spaces as offset separators. The one
 exception is a poster URL, which has to match the pre-warmed key — a poster
 the frontend doesn't ask for is a poster nobody sees, and a mismatched key
 means two frame grabs per video. Every media key the frontend spells out is a
-pre-warmed one or a ladder value, in `Media.svelte`, `UserImg.svelte` and both
-copies of the chunk markdown embeds; the gallery's ask is per kind, in one
+pre-warmed one or a ladder value, in `Media.svelte`, `UserImg.svelte`, a
+chat's band (`apps/tavla/lib/media.js`) and both copies of the chunk markdown
+embeds; the gallery's ask is per kind, in one
 pure place (`web/common/utils/media.js`'s `poster_q`) — the plain rung, or the
 video's `500_2&ss=1` — and the video's policy pre-warms that rung back.
 

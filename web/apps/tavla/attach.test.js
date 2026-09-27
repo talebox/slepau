@@ -2,7 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { get } from "svelte/store"
 
-import { create_tray, left_behind } from "./lib/attach.js"
+import { create_tray, left_behind, sendable } from "./lib/attach.js"
 
 /** Only `name` and `type` are ever read off a file (and `size`, by nothing here). */
 const file = (name, type = "") => ({ name, type })
@@ -140,4 +140,37 @@ test("blanking the tray takes a file mid-flight with it, whoever it was landing 
 	land({ id: ID, name: "cat.png" })
 	await going
 	assert.deepEqual(get(tray.files$), [], "the late landing has nobody to tell")
+})
+
+// ── the send guard (`sendable`, read by the Send mark and by `submit`) ──
+
+test("the words are the message, trimmed; whitespace is not words", () => {
+	assert.ok(sendable({ text: "hello" }))
+	assert.ok(sendable({ text: "  hello  " }), "the box stores a markdown line: the trim is the rule's")
+	assert.ok(!sendable({ text: "   " }), "a box of spaces sends nothing")
+	assert.ok(!sendable({ text: "" }))
+	assert.ok(!sendable(), "nothing at all is not a message")
+})
+
+test("a message may be files and no words — and only files that landed count", () => {
+	const ready = { key: 1, name: "cat.png", state: "ready" }
+	const failed = { key: 2, name: "huge.mov", state: "error" }
+	const sending = { key: 3, name: "slow.png", state: "sending" }
+
+	assert.ok(sendable({ text: "", files: [ready] }), "a landed file is a message")
+	// **The live bug**: a tray holding only failed files enabled Send, and the
+	// tap did nothing at all — `take` keeps `state === "ready"` and nothing else.
+	assert.ok(!sendable({ files: [failed] }), "a tray of only failed files is not a message")
+	assert.ok(!sendable({ files: [sending] }), "nor is one still going up")
+	assert.ok(!sendable({ files: [] }))
+	// The words are the person's and are not held hostage to a file: a failed
+	// chip rides beside them, and the tray says the send went without it.
+	assert.ok(sendable({ text: "the lake", files: [failed, ready] }))
+})
+
+test("a send waits for a file in flight, and for the box's own hold", () => {
+	const ready = { key: 1, name: "cat.png", state: "ready" }
+	assert.ok(!sendable({ text: "hi", files: [ready], uploading: true }), "a file still going up holds it")
+	assert.ok(!sendable({ text: "hi", wait: true }), "and a one-to-one mid-turn (409) holds it")
+	assert.ok(sendable({ text: "hi", files: [ready] }), "with neither, it sends")
 })

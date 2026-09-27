@@ -18,6 +18,7 @@ import { readFileSync } from "node:fs"
 
 const src = readFileSync(new URL("./App.svelte", import.meta.url), "utf8")
 const wait = readFileSync(new URL("./Wait.svelte", import.meta.url), "utf8")
+const composer = readFileSync(new URL("./Composer.svelte", import.meta.url), "utf8")
 const picker = readFileSync(new URL("./Picker.svelte", import.meta.url), "utf8")
 const user = readFileSync(new URL("./UserMessage.svelte", import.meta.url), "utf8")
 const assistant = readFileSync(new URL("./AssistantMessage.svelte", import.meta.url), "utf8")
@@ -68,12 +69,14 @@ test("search says \"nothing matches\" as a mark, and never hides a refusal", () 
 })
 
 test("Send and Stop are marks; their words are the title", () => {
-	assert.ok(!/>\s*Send\s*</.test(markup), "no Send word")
-	assert.ok(!/>Stop</.test(markup), "no Stop word")
-	assert.match(markup, /title="Send"\s+aria-label="Send"/, "the paper plane says so in words")
-	assert.match(markup, /title="Stop" aria-label="Stop"/, "and the square does too")
-	assert.match(markup, /class="send-mark"/)
-	assert.match(markup, /class="stop-mark"/)
+	// The composer's own markup (`Composer.svelte`); the App only mounts it.
+	const foot = template(composer)
+	assert.ok(!/>\s*Send\s*</.test(foot), "no Send word")
+	assert.ok(!/>Stop</.test(foot), "no Stop word")
+	assert.match(foot, /title="Send"\s+aria-label="Send"/, "the paper plane says so in words")
+	assert.match(foot, /title="Stop" aria-label="Stop"/, "and the square does too")
+	assert.match(foot, /class="send-mark"/)
+	assert.match(foot, /class="stop-mark"/)
 	// The compose pencil is gone and nothing took its place: the list itself is
 	// the people and the chats, and its one act is the row at its foot.
 	assert.ok(!/compose-btn/.test(src), "no compose mark stands over the list")
@@ -127,7 +130,7 @@ test("the box's answering state keeps the turn's dots as its mark, and no senten
 		/<div class="bubble pending"><span class="dots"><span \/><span \/><span \/><\/span><\/div>/
 	)
 	assert.ok(!/pending"><[^>]*>[^<]*[A-Za-z]{3,}/.test(assistant), "no sentence stands in the pending mark")
-	assert.match(src, /class="stop-mark" aria-hidden="true" \/>/, "and the composer's Stop is a square, not a word")
+	assert.match(composer, /class="stop-mark" aria-hidden="true" \/>/, "and the composer's Stop is a square, not a word")
 })
 
 test("a failure is never silent: the mark, and the act that fixes it", () => {

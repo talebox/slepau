@@ -4,7 +4,7 @@
 	import { edit_user, in_room, people$, me$, room } from "./store.js"
 	import { autogrow } from "./lib/autogrow.js"
 	import { face_of, person_name_owed } from "./lib/rooms.js"
-	import { touch } from "./lib/env.js"
+	import { sends_on_enter } from "./lib/env.js"
 	import FileChips from "./FileChips.svelte"
 	import MediaBand from "./MediaBand.svelte"
 	import GutterAct from "./GutterAct.svelte"
@@ -76,7 +76,7 @@
 	}
 
 	function on_keydown(e) {
-		if (e.key === "Enter" && !e.shiftKey && !touch) {
+		if (sends_on_enter(e)) {
 			e.preventDefault()
 			save_edit()
 		} else if (e.key === "Escape") {

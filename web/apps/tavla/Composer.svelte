@@ -1,0 +1,160 @@
+<script>
+	/**
+	 * **The composer** — the draft, its tray, and the one send.
+	 *
+	 * The words are `input` (trimmed at the send: the box stores a markdown
+	 * line), the files are `store.js`'s tray (`lib/attach.js`), and the guard
+	 * that says whether a send can happen at all is `sendable` — read once here
+	 * and by the Send mark, so the button and the handler can never disagree
+	 * about a tray holding nothing sendable.
+	 *
+	 * A failed POST returns the text to the input box (rule 4) — unless
+	 * something new is already being typed there; the files come back on their
+	 * own (store.js). A file that never landed is **not** sent, and not silently
+	 * left behind either: the message goes without it and the tray says what it
+	 * went without.
+	 *
+	 * Leaving a chat blanks the composer — the words and the tray belong to the
+	 * chat they were typed in — which is what `drop()`, the App's handle on this
+	 * component, is for.
+	 */
+	import { onDestroy } from "svelte"
+	import {
+		answering,
+		attach,
+		attachments,
+		clear_attachments,
+		composer_wait,
+		send,
+		stop,
+		unattach,
+		uploading,
+	} from "./store.js"
+	import { left_behind, sendable } from "./lib/attach.js"
+	import { autogrow } from "./lib/autogrow.js"
+	import { sends_on_enter } from "./lib/env.js"
+	import FileChips from "./FileChips.svelte"
+
+	let input = ""
+	let input_el
+	let file_el
+
+	/** The files a send left behind — chips that never landed, said under the
+	 *  tray for a while after the send went without them. Silence about that
+	 *  would be a lie: the message is missing something the person asked for. */
+	let tray_note = []
+	let tray_timer = null
+
+	/** One rule for the mark and for the handler behind it (`lib/attach.js`). */
+	$: can_send = sendable({
+		text: input,
+		files: $attachments,
+		uploading: $uploading,
+		wait: $composer_wait,
+	})
+
+	function on_files(list) {
+		if (list?.length) attach(list)
+	}
+
+	function pick_files(e) {
+		on_files(e.target.files)
+		// Clearing it lets the same file be picked twice in a row.
+		e.target.value = ""
+	}
+
+	function on_paste(e) {
+		const files = [...(e.clipboardData?.files || [])]
+		if (!files.length) return
+		// A pasted picture is the message; the text it came with is not.
+		e.preventDefault()
+		on_files(files)
+	}
+
+	async function submit() {
+		const text = input.trim()
+		if (!can_send) return
+		input = ""
+		if (input_el) input_el.style.height = ""
+		const sent = await send(text)
+		// A send the transport never answered is **not** a failure: it is queued
+		// in the log, and the words are already there.
+		if (sent && !sent.ok && !sent.queued && !input) input = text
+		// A file that never landed is not sent (`attach.js`'s `take` takes only
+		// what did), and it is not silently left behind either: the words are the
+		// person's and are not held hostage to a file, so the send goes — and the
+		// tray says what went without it.
+		if (sent?.ok || sent?.queued) {
+			const left = left_behind($attachments)
+			if (left.length) {
+				tray_note = left
+				clearTimeout(tray_timer)
+				tray_timer = setTimeout(() => (tray_note = []), 8000)
+			}
+		}
+	}
+
+	function on_keydown(e) {
+		if (!sends_on_enter(e)) return
+		e.preventDefault()
+		submit()
+	}
+
+	/** Leaving a chat blanks the composer: the draft belongs to the chat it was
+	 *  typed in (`App.svelte`'s `drop_draft`). */
+	export function drop() {
+		input = ""
+		if (input_el) input_el.style.height = ""
+		clear_attachments()
+	}
+
+	onDestroy(() => {
+		clearTimeout(tray_timer)
+	})
+</script>
+
+<footer>
+	<FileChips files={$attachments} editable on_remove={unattach} />
+	{#if tray_note.length}
+		<!-- What the send left behind (`lib/attach.js`'s `left_behind`):
+		     the chip says *failed* in the tray; this says the message
+		     went without it. -->
+		<p class="tray-note">
+			Sent without {tray_note.join(", ")} — {tray_note.length > 1 ? "they didn't" : "it didn't"} upload.
+		</p>
+	{/if}
+	<div class="composer-row">
+		<button class="attach" title="Attach files" aria-label="Attach files" on:click={() => file_el?.click()}>📎</button>
+		<textarea
+			rows="1"
+			placeholder="Message…"
+			autocapitalize="sentences"
+			bind:value={input}
+			bind:this={input_el}
+			use:autogrow
+			on:keydown={on_keydown}
+			on:paste={on_paste}
+		/>
+		{#if $answering}
+			<!-- Stop, drawn: a square. The words are the title and the
+			     aria-label (`docs/ui/plan.md` §The chat's own silence). -->
+			<button class="stop-btn" title="Stop" aria-label="Stop" on:click={stop}>
+				<span class="stop-mark" aria-hidden="true" />
+			</button>
+		{/if}
+		<button
+			class="send-btn"
+			title="Send"
+			aria-label="Send"
+			on:click={submit}
+			disabled={!can_send}
+		>
+			<!-- The paper plane: the verb, drawn. -->
+			<svg class="send-mark" viewBox="0 0 24 24" aria-hidden="true">
+				<path d="M2 21l21-9L2 3v7l15 2-15 2v7z" />
+			</svg>
+		</button>
+	</div>
+
+	<input type="file" multiple bind:this={file_el} on:change={pick_files} style="display:none" />
+</footer>

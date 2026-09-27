@@ -2,21 +2,17 @@
 	import { onDestroy, onMount } from "svelte"
 	import Takeover from "@comps/Takeover.svelte"
 	import {
-		messages, busy, error, send, stop, new_chat, switch_chat, delete_chat, rename_chat,
+		messages, busy, error, new_chat, switch_chat, delete_chat, rename_chat,
 		conversations, conversations_arrived, current_id, sidebar_open, transcript,
 		thinking, thinking_changed, set_thinking,
-		attachments, uploading, attach, unattach, clear_attachments,
-		search_chats, copy_export,
+		attach, search_chats, copy_export,
 		room, in_room, me$, people$, load_people, start_room, current_title,
-		assistant_name, composer_wait, answering, row_view, marks,
+		assistant_name, row_view, marks,
 		retry, delete_message, drop_owed, send_again,
 	} from "./store.js"
 	import { autoscroll } from "./lib/autoscroll.js"
-	import { autogrow } from "./lib/autogrow.js"
-	import { left_behind } from "./lib/attach.js"
 	import { dropzone } from "./lib/drop.js"
 	import { clamp_menu } from "./lib/press.js"
-	import { touch } from "./lib/env.js"
 	import { EFFORT_LEVELS, EFFORT_WORD, effort_bars, effort_said } from "./lib/effort.js"
 	import { clean, latest, step, split } from "./lib/search.js"
 	import { and_names, box_door, faces_of, mention_hint, named_room, one_to_one_with, NEW_CHAT, threadless } from "./lib/rooms.js"
@@ -30,7 +26,7 @@
 	import UserMessage from "./UserMessage.svelte"
 	import Wait from "./Wait.svelte"
 	import AssistantMessage from "./AssistantMessage.svelte"
-	import FileChips from "./FileChips.svelte"
+	import Composer from "./Composer.svelte"
 	import RoomChips from "./RoomChips.svelte"
 	import Picker from "./Picker.svelte"
 	import MsgMenu from "./MsgMenu.svelte"
@@ -38,39 +34,15 @@
 	import RefusalMark from "./RefusalMark.svelte"
 	import UserImg from "@comps/UserImg.svelte"
 
-	let input = ""
-	let input_el
-	let file_el
-
-	/** The files a send left behind — chips that never landed, said under the
-	 *  tray for a while after the send went without them. Silence about that
-	 *  would be a lie: the message is missing something the person asked for. */
-	let tray_note = []
-	let tray_timer = null
+	/** The composer, for the one call the App makes on it: blanking the draft
+	 *  when you leave the chat it was typed in (`drop_draft`). */
+	let composer = null
 
 	// ── Files (lib/attach.js holds them, lib/drop.js the drag) ─────────
 	/** A drag is over the chat — the veil says "let go", and a drag ends with
 	 *  a drop, a leave *or* Escape, so it is counted, not a bool. The count is
 	 *  `lib/drop.js`'s; this is the veil's own copy of it. */
 	let dragging = 0
-
-	function on_files(list) {
-		if (list?.length) attach(list)
-	}
-
-	function pick_files(e) {
-		on_files(e.target.files)
-		// Clearing it lets the same file be picked twice in a row.
-		e.target.value = ""
-	}
-
-	function on_paste(e) {
-		const files = [...(e.clipboardData?.files || [])]
-		if (!files.length) return
-		// A pasted picture is the message; the text it came with is not.
-		e.preventDefault()
-		on_files(files)
-	}
 
 	// Narrow, the sidebar is a drawer over the chat — a takeover, so the
 	// corner gear steps aside (docs/ui/chrome.md). Wide, it is a column
@@ -87,40 +59,6 @@
 		load_people()
 		return () => mq?.removeEventListener("change", on)
 	})
-
-	async function submit() {
-		// Trimmed: the box stores it that way (a markdown line). A message may
-		// be files and no words — then the files are the message.
-		const text = input.trim()
-		if ((!text && !$attachments.length) || $uploading || $composer_wait) return
-		input = ""
-		if (input_el) input_el.style.height = ""
-		const sent = await send(text)
-		// A failed POST returns the text to the input box (rule 4) — unless
-		// something new is already being typed there. The files come back on
-		// their own (store.js). A send the transport never answered is **not** a
-		// failure: it is queued in the log, and the words are already there.
-		if (sent && !sent.ok && !sent.queued && !input) input = text
-		// A file that never landed is not sent (`attach.js`'s `take` takes only
-		// what did), and it is not silently left behind either: the words are the
-		// person's and are not held hostage to a file, so the send goes — and the
-		// tray says what went without it.
-		if (sent?.ok || sent?.queued) {
-			const left = left_behind($attachments)
-			if (left.length) {
-				tray_note = left
-				clearTimeout(tray_timer)
-				tray_timer = setTimeout(() => (tray_note = []), 8000)
-			}
-		}
-	}
-
-	function on_keydown(e) {
-		if (e.key === "Enter" && !e.shiftKey && !touch) {
-			e.preventDefault()
-			submit()
-		}
-	}
 
 	// ── The drawer ────────────────────────────────────────────────────
 	function conv_title(c) {
@@ -235,9 +173,7 @@
 	 *  (`lib/attach.js`'s tray holds the chips). Leaving blanks the composer —
 	 *  the same undo a failed POST does (rule 4), and the tray with it. */
 	function drop_draft() {
-		input = ""
-		if (input_el) input_el.style.height = ""
-		clear_attachments()
+		composer?.drop()
 	}
 
 	/** Everything that belongs to one row goes with it: the ⋯ menu, the effort
@@ -654,7 +590,6 @@
 	onDestroy(() => {
 		clearTimeout(search_timer)
 		clearTimeout(copy_timer)
-		clearTimeout(tray_timer)
 		// The way out of wherever we stood: whatever the scene still owes the
 		// box (`docs/tavla.md` §5) goes now, before the island lets the page go.
 		marks.flush()
@@ -715,7 +650,7 @@
      the sheet can ride along into the shell without touching the chrome. -->
 <main
 	class="tavla"
-	use:dropzone={{ on_files, on_drag: (n) => (dragging = n) }}
+	use:dropzone={{ on_files: attach, on_drag: (n) => (dragging = n) }}
 >
 	{#if $sidebar_open}
 		{#if narrow}
@@ -1207,51 +1142,7 @@
 			<div class="drop-veil">Drop files to attach them</div>
 		{/if}
 
-		<footer>
-			<FileChips files={$attachments} editable on_remove={unattach} />
-			{#if tray_note.length}
-				<!-- What the send left behind (`lib/attach.js`'s `left_behind`):
-				     the chip says *failed* in the tray; this says the message
-				     went without it. -->
-				<p class="tray-note">
-					Sent without {tray_note.join(", ")} — {tray_note.length > 1 ? "they didn't" : "it didn't"} upload.
-				</p>
-			{/if}
-			<div class="composer-row">
-				<button class="attach" title="Attach files" aria-label="Attach files" on:click={() => file_el?.click()}>📎</button>
-				<textarea
-					rows="1"
-					placeholder="Message…"
-					autocapitalize="sentences"
-					bind:value={input}
-					bind:this={input_el}
-					use:autogrow
-					on:keydown={on_keydown}
-					on:paste={on_paste}
-				/>
-				{#if $answering}
-					<!-- Stop, drawn: a square. The words are the title and the
-					     aria-label (`docs/ui/plan.md` §The chat's own silence). -->
-					<button class="stop-btn" title="Stop" aria-label="Stop" on:click={stop}>
-						<span class="stop-mark" aria-hidden="true" />
-					</button>
-				{/if}
-				<button
-					class="send-btn"
-					title="Send"
-					aria-label="Send"
-					on:click={submit}
-					disabled={(!input.trim() && !$attachments.length) || $composer_wait || $uploading}
-				>
-					<!-- The paper plane: the verb, drawn. -->
-					<svg class="send-mark" viewBox="0 0 24 24" aria-hidden="true">
-						<path d="M2 21l21-9L2 3v7l15 2-15 2v7z" />
-					</svg>
-				</button>
-			</div>
-
-			<input type="file" multiple bind:this={file_el} on:change={pick_files} style="display:none" />
-		</footer>
+		<Composer bind:this={composer} />
 	</div>
 
 	<!-- A message's acts, deliberately opened (`MsgMenu.svelte`): the gutter

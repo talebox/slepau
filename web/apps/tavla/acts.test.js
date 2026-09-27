@@ -50,6 +50,7 @@ const user = read("./UserMessage.svelte")
 const slot = read("./MsgSlot.svelte")
 const gutter = read("./GutterAct.svelte")
 const menu = read("./MsgMenu.svelte")
+const composer = read("./Composer.svelte")
 const icon = read("./ActIcon.svelte")
 const scss = read("./index.scss")
 
@@ -424,9 +425,13 @@ test("a new chat's screen carries no sentence, and needs no name", () => {
 // ── the composer: a failed chip is not a silent omission ────────────────
 
 test("a send says what it left behind, and never holds the words for a file", () => {
-	assert.match(src, /import \{ left_behind \} from "\.\/lib\/attach\.js"/)
-	assert.match(src, /const left = left_behind\(\$attachments\)/)
-	assert.match(src, /Sent without \{tray_note\.join\(", "\)\}/)
+	// The composer's own (`Composer.svelte`): the words and the tray are one
+	// component's, with `sendable` (`lib/attach.js`) the one guard over both.
+	assert.match(composer, /import \{ left_behind, sendable \} from "\.\/lib\/attach\.js"/)
+	assert.match(composer, /const left = left_behind\(\$attachments\)/)
+	assert.match(composer, /Sent without \{tray_note\.join\(", "\)\}/)
+	assert.match(composer, /disabled=\{!can_send\}/, "the mark reads the one guard")
+	assert.match(composer, /if \(!can_send\) return/, "…and so does the handler behind it")
 	assert.match(scss, /\.tray-note \{\n\t\tmargin: 0;/)
 })
 
@@ -436,6 +441,7 @@ test("every touched component still compiles, marks and all", () => {
 	for (const [name, text] of [
 		["App.svelte", src],
 		["Wait.svelte", read("./Wait.svelte")],
+		["Composer.svelte", composer],
 		["AssistantMessage.svelte", assistant],
 		["UserMessage.svelte", user],
 		["MsgSlot.svelte", slot],

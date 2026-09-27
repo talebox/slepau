@@ -11,6 +11,7 @@
 	import { clamp_menu } from "./lib/press.js"
 	import { in_front } from "./lib/read.js"
 	import { acts_of, mine_of, stamp_said, COPY_REFUSED } from "./lib/acts.js"
+	import { chosen, key_of, leave, selection_acts, toggle } from "./lib/selection.js"
 	import Composer from "./Composer.svelte"
 	import Header from "./Header.svelte"
 	import Log from "./Log.svelte"
@@ -353,6 +354,7 @@
 
 	<div class="chat-area">
 		<Header
+			bind:this={header}
 			{selecting}
 			picked={picked_msgs.length}
 			acts={bar_acts}

@@ -27,6 +27,18 @@ const DOT_SIZE = 64
  *  like everything else (`water.css`). Read off the DOM, never a hex here. */
 const DOT_COLOR = "--links"
 
+/** A count that did not change writes nothing — one reading of the rule for
+ *  both voices: the tab's own `badge` and the budget's injected `speak`. */
+export function counted(badge = () => {}) {
+	let drawn = null
+	return (count) => {
+		const n = Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 0
+		if (n === drawn) return
+		drawn = n
+		badge(n)
+	}
+}
+
 /**
  * The tab's voice. `open(id)` is what a click does — the store hands in
  * `switch_chat`, so a click on a bubble lands in the room it named; a bubble
@@ -41,8 +53,6 @@ export function create_tab({
 	let base = null
 	/** Our icon link, while a dot stands. */
 	let link = null
-	/** The count currently drawn, so a view that changed nothing writes nothing. */
-	let drawn = null
 	/** The bubble currently up. */
 	let bubble = null
 
@@ -93,14 +103,11 @@ export function create_tab({
 		link.href = png
 	}
 
-	function badge(count) {
-		const n = Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 0
-		if (n === drawn) return
-		drawn = n
+	const badge = counted((n) => {
 		if (base === null) base = doc?.title ?? ""
 		if (doc) doc.title = n > 0 ? `(${n}) ${base}` : base
 		wear(n > 0)
-	}
+	})
 
 	function show({ tag, title, chat }) {
 		// Where the browser allows it and the tab is hidden — the budget said

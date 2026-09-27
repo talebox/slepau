@@ -53,8 +53,8 @@ import { DOOR_PLAIN, DOOR_TURN } from "./rooms.js"
 import { mint_id } from "./ids.js"
 
 /** The wire's idea of a file: the record's id, and the name to show. The
- *  log's own shape is the box's view (`{id, name, url, image}`), which the
- *  ghost keeps — only the POST is narrowed to these two. */
+ *  log's own shape is the box's view (`{id, name, url}`), which the ghost
+ *  keeps — only the POST is narrowed to these two. */
 const wire_file = (f) => ({ id: f.id, name: f.name })
 
 /**
@@ -160,8 +160,8 @@ export function create_sync(post, { mint = mint_id } = {}) {
 	 * — the save that recorded the question, the seq the ghost dies at.
 	 * `text` null is a turn with nothing new to say (a retry): no ghost, and
 	 * nothing a queue could carry.
-	 * `extra.attachments` is the log's list of files (`{id, name, url,
-	 * image}`); the wire takes the id and the name.
+	 * `extra.attachments` is the log's list of files (`{id, name, url}`);
+	 * the wire takes the id and the name.
 	 * `extra.door` is [`DOOR_TURN`] or [`DOOR_PLAIN`] (`lib/rooms.js`): the
 	 * first is the OpenAI door and carries `messages`/`detach`, the second is
 	 * a person's message and carries the words alone — and neither is this

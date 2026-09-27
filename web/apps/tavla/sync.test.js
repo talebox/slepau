@@ -193,7 +193,7 @@ test("a room rides the send that starts a chat, on either door", async () => {
 })
 
 // ── Files: references in the message, never bytes ──────────────────────
-const file = (id, name) => ({ id, name, url: `/kurji/${id}`, image: true })
+const file = (id, name) => ({ id, name, url: `/kurji/${id}` })
 const CAT = file("hobab_dabab_kizuz_bogab", "cat.png")
 
 test("a message's files ride the POST as `{id, name}` — the wire's half only", async () => {
@@ -207,7 +207,7 @@ test("a message's files ride the POST as `{id, name}` — the wire's half only",
 			attachments: [{ id: CAT.id, name: "cat.png" }],
 		},
 	])
-	// `url`/`image` are the device's rendering, not the box's business.
+	// `url` is the device's rendering, not the box's business.
 	assert.deepEqual(Object.keys(posts[0].messages[0].attachments[0]).sort(), ["id", "name"])
 	// …and the files are the message's, never the body's.
 	assert.equal(posts[0].attachments, undefined)

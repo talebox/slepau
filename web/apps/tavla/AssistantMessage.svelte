@@ -8,9 +8,8 @@
 	import { inline_charts } from "./lib/inline_charts.js"
 	import { export_images } from "./lib/export_images.js"
 	import { copy_code } from "./lib/copy_code.js"
-	import FileChips from "./FileChips.svelte"
+	import MediaBand from "./MediaBand.svelte"
 	import MsgLine from "./MsgLine.svelte"
-
 	export let msg
 	/** Is this the head of the speaker's run — the one place in a room where the
 	 *  name is owed? (App.svelte's `is_run_head`.) */
@@ -281,8 +280,9 @@
 
 	{#if msg.attachments?.length}
 		<!-- The box attaches nothing to its own words, but a branch or another
-		     writer can (`conversation/view.rs`): they are part of what it said. -->
-		<FileChips files={msg.attachments} />
+		     writer can (`conversation/view.rs`): they are part of what it said,
+		     drawn the transcript's way — a picture is a picture here too. -->
+		<MediaBand files={msg.attachments} />
 	{/if}
 
 	{#if msg.pending && !has_running_tool(msg)}

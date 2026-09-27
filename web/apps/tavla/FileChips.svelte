@@ -1,12 +1,17 @@
 <script>
 	/**
-	 * A message's files, as chips: a picture shows its thumbnail, anything
+	 * The composer's tray, as chips: a picture shows its thumbnail, anything
 	 * else just its name, and both link to the record kurji serves.
 	 *
-	 * One component for the two places files appear — the composer's tray
-	 * (`editable`, so each chip can be taken back off it) and the transcript
-	 * (the box's own list, `AttachmentView`). A file still going up has no
-	 * record yet: it is a name and a spinner.
+	 * **The composer's shape, not the transcript's.** A message's files are
+	 * drawn as a band of their own (`MediaBand.svelte`: a picture *is* the
+	 * message, an album is one collage, a pdf is a card) — a column of file
+	 * names is what a tray is for, and never what a chat is for. Two places
+	 * wear this one: the tray itself (`editable`, so each chip can be taken back
+	 * off it), and the edit box, where the files stay with the message being
+	 * edited.
+	 *
+	 * A file still going up has no record yet: it is a name and a spinner.
 	 *
 	 * The thumbnail is kurji's gallery key, pre-warmed for every kind it
 	 * builds a poster for (`lib/media.js`) — and when the box can't build

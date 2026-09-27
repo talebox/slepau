@@ -197,9 +197,15 @@ impl Attachment {
 			.unwrap_or_default()
 	}
 
-	/// Whether the *name* says picture — a hint for the transcript's thumbnail
-	/// and the prompt's `!`, never a decision: whether a model is handed bytes
-	/// is kurji's word about the record, not the uploader's about the name.
+	/// Whether the *name* says picture — the prompt's `!` only.
+	///
+	/// **A guess about a word, never a decision about a file.** A model that
+	/// cannot see the bytes reads the markdown `![name](/kurji/id)` and knows a
+	/// picture was attached; whether the bytes *are* a picture is kurji's word
+	/// about the record, not the uploader's about the name (`crate::attachments`
+	/// reads the served type for that). The transcript used to read this too and
+	/// no longer does: it asks the record ([`crate::conversation::view`]'s
+	/// `AttachmentView`).
 	pub fn is_image(&self) -> bool {
 		matches!(
 			self.extension().as_str(),

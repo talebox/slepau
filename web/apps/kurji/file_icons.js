@@ -10,6 +10,19 @@
  * Dependency- and DOM-free so it's testable under plain `node --test`.
  */
 
+/**
+ * The file outline's own two paths, in the same 24×24 box: the sheet with its
+ * folded corner. The family glyph below sits inside it.
+ *
+ * Here beside the glyphs rather than in one drawer's markup, because two
+ * surfaces draw this file now — the library's tile (`Media.svelte`) and a
+ * chat's card for the same record (`tavla`'s band).
+ */
+export const OUTLINE = [
+	"M14 3v4a1 1 0 0 0 1 1h4",
+	"M17 21H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v11a2 2 0 0 1-2 2z",
+]
+
 /** Glyph paths live inside the 24×24 file outline (body ≈ x 7–17, y 10–18). */
 export const FAMILIES = {
 	archive: { hue: 85, glyph: ["M12 10.2v1.4", "M12 13.1v1.4", "M12 16v1.4"] },

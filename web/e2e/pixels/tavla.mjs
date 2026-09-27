@@ -697,14 +697,14 @@ async function click_last(page, selector) {
 	if (!hit) throw new Error(`no ${selector}`)
 }
 
-/** A point inside the last match of a selector: `center` (the element's own
- *  middle), `padding` (a corner of its box, past the words), or `words` (the
- *  first text carrier inside it). What a long-press lands on is exactly the
- *  question the prose rule answers, so the walks need all three. */
-async function point_last(page, selector, where = "center") {
+/** A point inside an element an expression names, after bringing it into
+ *  view. `center` (the element's own middle), `padding` (a corner of its box,
+ *  past the words), or `words` (the first text carrier inside it) — what a
+ *  long-press lands on is exactly the question the prose rule answers, so the
+ *  walks need all three. Null where the expression names nothing. */
+async function point_of(page, expression, where = "center") {
 	return page.eval(`(() => {
-		const els = document.querySelectorAll(${JSON.stringify(selector)})
-		const el = els[els.length - 1]
+		const el = ${expression}
 		if (!el) return null
 		el.scrollIntoView({ block: "center", inline: "center" })
 		const r = el.getBoundingClientRect()
@@ -731,6 +731,36 @@ async function point_last(page, selector, where = "center") {
 		}
 		return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
 	})()`)
+}
+
+/** …on the last match of a selector — "the message" when a walk has only the
+ *  last one in mind (a fresh chat's newest line). */
+const point_last = (page, selector, where = "center") =>
+	point_of(page, `[...document.querySelectorAll(${JSON.stringify(selector)})].at(-1)`, where)
+
+/** …on the message whose own words say `text` — a **middle** one, where "the
+ *  last match" is exactly the wrong message (the drop of a middle message).
+ *  The *first* match wins, so a walk names a message that stands once. */
+const point_msg = (page, text, where = "center") =>
+	point_of(
+		page,
+		`[...document.querySelectorAll(".msg")].find((m) => (m.textContent || "").includes(${JSON.stringify(text)}))`,
+		where
+	)
+
+/** Bring a message into view by its own words — the scroll a picture of the
+ *  drop's own neighbourhood needs (a middle message is neither end). */
+async function reveal_msg(page, text) {
+	const hit = await page.eval(`(() => {
+		const el = [...document.querySelectorAll(".msg")].find((m) =>
+			(m.textContent || "").includes(${JSON.stringify(text)})
+		)
+		if (!el) return false
+		el.scrollIntoView({ block: "center" })
+		return true
+	})()`)
+	await page.settle(200)
+	return hit
 }
 
 /** A real click on the last match of a selector — the thing a walk means
@@ -828,10 +858,10 @@ async function click_nth(page, selector, i, where = "center") {
 	await page.settle(200)
 }
 
-/** A desk's second road to a message's acts: the right-click itself. */
-async function right_click(page, selector, where = "center") {
-	const at = await point_last(page, selector, where)
-	if (!at) throw new Error(`no element for ${selector}`)
+/** A desk's second road to a message's acts: the right-click itself, at a
+ *  point already chosen — so a walk can mean a message a selector cannot
+ *  spell (a middle one, by its words). */
+async function right_click_at(page, at) {
 	for (const [type, buttons] of [
 		["mousePressed", 2],
 		["mouseReleased", 0],
@@ -847,6 +877,13 @@ async function right_click(page, selector, where = "center") {
 	await page.settle(250)
 }
 
+/** A desk's second road to a message's acts: the right-click itself. */
+async function right_click(page, selector, where = "center") {
+	const at = await point_last(page, selector, where)
+	if (!at) throw new Error(`no element for ${selector}`)
+	return right_click_at(page, at)
+}
+
 /**
  * A finger's long-press.
  *
@@ -857,9 +894,7 @@ async function right_click(page, selector, where = "center") {
  * its prose rule asks — and then the event the platform would send, at the
  * same point. What the app does with it is all the app's own.
  */
-async function long_press(page, selector, where = "padding") {
-	const at = await point_last(page, selector, where)
-	if (!at) throw new Error(`no element for ${selector}`)
+async function long_press_at(page, at) {
 	await page.cmd("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: at.x, y: at.y }] })
 	await sleep(550)
 	await page.eval(`(() => {
@@ -886,12 +921,37 @@ async function long_press(page, selector, where = "padding") {
 	await page.settle(250)
 }
 
+async function long_press(page, selector, where = "padding") {
+	const at = await point_last(page, selector, where)
+	if (!at) throw new Error(`no element for ${selector}`)
+	return long_press_at(page, at)
+}
+
+/** A message's acts at a point, the way this size can open them: a desk
+ *  right-clicks the message itself, a finger long-presses where the press is
+ *  *not* prose (`docs/ui/plan.md` §The chat's own silence, the human's "lets
+ *  do ii"). */
+async function open_acts_at(page, size, at) {
+	if (size.touch) await long_press_at(page, at)
+	else await right_click_at(page, at)
+}
+
 /** A message's acts, the way this size can open them: a desk right-clicks
  *  the message itself, a finger long-presses where the press is *not* prose
  *  (`docs/ui/plan.md` §The chat's own silence, the human's "lets do ii"). */
 async function open_msg_menu(page, size, selector, where = "center") {
-	if (size.touch) await long_press(page, selector, where === "center" ? "padding" : where)
-	else await right_click(page, selector, where)
+	const at = await point_last(page, selector, where === "center" && size.touch ? "padding" : where)
+	if (!at) throw new Error(`no element for ${selector}`)
+	await open_acts_at(page, size, at)
+}
+
+/** …and on the message whose own words say `text` — the same acts, wherever
+ *  in the log that message stands (`open_msg_menu` can only mean the last
+ *  match of a selector, and a middle message is not the last one). */
+async function open_msg_menu_on(page, size, text, where = "center") {
+	const at = await point_msg(page, text, where === "center" && size.touch ? "padding" : where)
+	if (!at) throw new Error(`no message says ${JSON.stringify(text)}`)
+	await open_acts_at(page, size, at)
 }
 
 /** One item of the open message menu, by the word it wears. */
@@ -1011,9 +1071,303 @@ async function fresh_chat(page, size) {
 	await page.settle()
 }
 
+// ── the drop of a middle message ────────────────────────────────────────
+//
+// **The human's live bug**, quoted where it happened: "Delete still doesn't
+// work, deleting a message doesn't do anything, it just re-sends every message
+// after it like if it was a new message…"
+//
+// The act is one PATCH: `delete_message` (`store.js`) sends
+// `{drop: <node key>}` to `/tavla/conversations/<id>` and applies the view that
+// comes back (`on_view`); the box's door drops the span — a person's message
+// with its answer — and saves, and every device renders the view it is handed.
+// This section walks that act on a **saved, middle** message (one with saved
+// messages after it) and writes down what really happened, from the wire down:
+//
+//   before   the transcript's node keys as the page's own socket received them
+//            (`Network.webSocketFrameReceived`), the bubbles' own words, a
+//            `.msg` stamp on every message element (the DOM's identity — what
+//            "re-mounted" means, and no text can show it), and a picture
+//   the act  the message's acts (a right-click on a desk, a long-press on a
+//            phone — `open_msg_menu_on`, because a middle message is not the
+//            last match of a selector), then `Delete`
+//   after    the same three again, plus the whole request log of the window
+//            from just before the click to after the view settled
+//
+// Then — and only then — the things a delete owes are asserted (the dropped
+// message gone from the DOM, the survivors keeping their node keys, the order
+// intact, the box's doors quiet, no element rebuilt). The evidence is printed
+// and handed to the run's `measurements` *before* they fire, so a red run is
+// still a report of what the box did, and the failure names which half broke.
+
+/** The messages' own words, in order: every `.msg` bubble's text with the
+ *  time's slot left out (the words, not the stamp beside them — a replayed
+ *  node may wear a new time, and that is not the question here). */
+const BUBBLES = `(() => {
+	const own = (b) => {
+		const w = b.querySelector(".words") ?? b
+		return (w.textContent || "").replace(/\\s+/g, " ").trim()
+	}
+	return [...document.querySelectorAll(".msg .bubble")].map(own)
+})()`
+
+/** Stamp every message element with the DOM's own identity. A keyed
+ *  `{#each}` (App.svelte: `(msg.node ?? msg.client_id ?? "ghost")`) destroys
+ *  the element when the key changes, and a destroyed element takes its stamp
+ *  with it — so a later read of the stamps still standing *is* the answer to
+ *  "was the tail re-mounted". */
+const MARK = `(() => {
+	const msgs = [...document.querySelectorAll(".msg")]
+	return msgs.map((m, i) => {
+		m.setAttribute("data-pixels-mark", "m" + i)
+		const w = m.querySelector(".bubble .words") ?? m.querySelector(".bubble") ?? m
+		return {
+			mark: "m" + i,
+			words: (w.textContent || "").replace(/\\s+/g, " ").trim().slice(0, 60),
+		}
+	})
+})()`
+
+/** The stamps still standing, in document order — the elements the box did
+ *  not re-key, by their own names. */
+const MARKS = `[...document.querySelectorAll(".msg[data-pixels-mark]")].map((m) =>
+	m.getAttribute("data-pixels-mark")
+)`
+
+/** The transcript's node keys, in the view's own order — the box's naming of
+ *  the messages, read off the socket the page itself listens to. */
+const keys_of = (view) => (view?.messages ?? []).map((m) => m.node ?? null)
+
+/** Is `after` exactly `before` with one contiguous span taken out, that span
+ *  starting where `start` stands? The invariant a drop must keep: everything
+ *  before it untouched, everything after it keeping its own name and place.
+ *  Null where no such span explains the difference (a re-keyed tail, a
+ *  resurrection, a re-order — each fails it for its own reason). */
+function removed_span(before, after, start) {
+	const missing = before.length - after.length
+	if (missing < 1 || start < 0 || start + missing > before.length) return null
+	const kept = [...before.slice(0, start), ...before.slice(start + missing)]
+	const same = kept.length === after.length && kept.every((v, n) => v === after[n])
+	return same ? { at: start, missing, span: before.slice(start, start + missing) } : null
+}
+
+/** Poll a **lane-side** condition (a request log, a socket frame) until it
+ *  holds; null when the window runs out. A wait whose failure is a fact the
+ *  checkpoint writes down, never a throw that would eat the evidence. */
+async function until(fn, timeout = 10000) {
+	const deadline = Date.now() + timeout
+	for (;;) {
+		const v = await fn()
+		if (v) return v
+		if (Date.now() > deadline) return null
+		await sleep(100)
+	}
+}
+
+/** `{"drop": "…"}` out of a body, or null where the body is not that. */
+function drop_key_of(post) {
+	try {
+		return JSON.parse(post ?? "{}")?.drop ?? null
+	} catch {
+		return null
+	}
+}
+
+/** A text short enough for a console line — the full one still lands in the
+ *  run's `measurements.json` (a markdown answer is not a terminal's business). */
+const clip = (s, n = 60) => {
+	const t = String(s ?? "").replace(/\s+/g, " ").trim()
+	return t.length > n ? `${t.slice(0, n)}…` : t
+}
+const clipped = (texts) => `[${texts.map((t) => JSON.stringify(clip(t, 48))).join(", ")}]`
+
+/**
+ * Drop a saved, middle message through the UI and write the act down.
+ *
+ * `text` names the message by its own words (the walk's tool question);
+ * `evidence` is shoot.mjs's own recorder, so the keys, the bubbles, the
+ * stamps and the request log land in the run's `measurements.json` — which is
+ * written even when this throws. The assertions are the last thing here: a
+ * pre-fix run has already taken its pictures and said its numbers by then.
+ */
+async function drop_middle(page, size, shoot, { text, evidence }) {
+	const resource = page.ws_subscribed("conversations/")
+	if (!resource) throw new Error("the page's own socket never asked for a conversation")
+	const id = resource.slice("conversations/".length)
+
+	// ── before: the tail as the box last named it, and the DOM as it stands ──
+	const before_view = page.ws_view(resource)
+	const before_keys = keys_of(before_view)
+	const before_texts = await page.eval(BUBBLES)
+	if (!before_texts.includes(text))
+		throw new Error(`no bubble says ${JSON.stringify(text)} — the walk's middle message is gone`)
+	await reveal_msg(page, text)
+	const before_marks = await page.eval(MARK)
+	await shoot("drop-middle-before", size)
+
+	// ── the act: the message's own menu, Delete, and the PATCH it sends ──
+	const t0 = Date.now()
+	await open_msg_menu_on(page, size, text)
+	await wait_for(page, `!!document.querySelector(".msg-menu")`, "the middle message's acts")
+	await page.settle(150)
+	await menu_item(page, "Delete")
+	const patch = await until(
+		() =>
+			page.requests.find(
+				(r) =>
+					r.method === "PATCH" &&
+					r.url.includes(`/tavla/conversations/${id}`) &&
+					r.at >= t0
+			),
+		15000
+	)
+
+	// ── after: the view the page's socket was handed, and the DOM it drew ──
+	// One ping per save, one ping one ask (`store.js`'s `TavlaDB`): the box's
+	// own write is what makes the page ask again, so the *after* view arrives on
+	// the page's own socket, not from the checkpoint's wishful thinking.
+	const after_view = await until(() => page.ws_view(resource, { after: patch?.at ?? t0 }))
+	await page.settle(600)
+	const after_texts = await page.eval(BUBBLES)
+	const after_marks = await page.eval(MARKS)
+	const log = await page.request_log({ from: t0 })
+	const patched = log.find((r) => r.method === "PATCH" && r.url.includes(`/tavla/conversations/${id}`))
+	const drop_key = drop_key_of(patched?.post)
+	const after_keys = keys_of(after_view)
+
+	// A picture of the drop's own neighbourhood: the message that followed the
+	// dropped one is the place to look, and it stands in both worlds.
+	const after_text = before_texts[before_texts.indexOf(text) + 2]
+	if (after_text) await reveal_msg(page, after_text)
+	await shoot("drop-middle-after", size)
+
+	// ── the evidence, said before anything is asserted ──
+	const remounted = before_marks.filter((m) => !after_marks.includes(m.mark))
+	const duplicates = after_texts.filter((t, i) => after_texts.indexOf(t) !== i)
+	// The box's own answer as a shape, for a reader who is fixing the box: the
+	// sequence, the head it claims, and one line per message (role, key, words).
+	const view_summary = (view) =>
+		view && {
+			seq: view.seq ?? null,
+			head: view.head ?? null,
+			count: (view.messages ?? []).length,
+			messages: (view.messages ?? []).map((m) => ({
+				role: m.role,
+				node: m.node ?? null,
+				content: clip(m.content, 40),
+			})),
+		}
+	const window_ = {
+		flow: "tavla-chat",
+		size: size.name,
+		resource,
+		message: text,
+		patch: patched ?? null,
+		keys: { before: before_keys, after: after_keys, drop: drop_key },
+		views: { before: view_summary(before_view), after: view_summary(after_view) },
+		bubbles: { before: before_texts, after: after_texts, duplicated: duplicates },
+		stamps: {
+			before: before_marks.map((m) => m.mark),
+			after: after_marks,
+			remounted: remounted.map((m) => ({ mark: m.mark, words: m.words })),
+		},
+		requests: log,
+	}
+	console.log(
+		`\n[pixels] drop-middle — tavla-chat, ${size.name}: the middle message ` +
+			`${JSON.stringify(text)} (${resource})`
+	)
+	console.log(
+		`[pixels]   PATCH ${patched?.status ?? "(none seen)"} ${patched?.url ?? ""}` +
+			`\n[pixels]     sent: ${patched?.post ?? "—"}` +
+			`\n[pixels]     got:  ${patched?.body ? patched.body.slice(0, 240) : "—"}`
+	)
+	console.log(`[pixels]   keys before [${before_keys.join(", ")}]`)
+	console.log(`[pixels]   keys after  [${after_keys.join(", ")}]`)
+	console.log(`[pixels]   drop key    ${drop_key ?? "—"}`)
+	console.log(
+		`[pixels]   view: seq ${before_view?.seq ?? "—"} head ${before_view?.head ?? "—"} ` +
+			`(${before_keys.length} messages) → seq ${after_view?.seq ?? "—"} head ` +
+			`${after_view?.head ?? "—"} (${after_keys.length} messages)`
+	)
+	console.log(`[pixels]   bubbles before ${clipped(before_texts)}`)
+	console.log(`[pixels]   bubbles after  ${clipped(after_texts)}`)
+	if (duplicates.length)
+		console.log(`[pixels]   a bubble appears twice: ${clipped(duplicates)}`)
+	console.log(
+		`[pixels]   stamps: ${before_marks.length} before, ${after_marks.length} after — ` +
+			`re-mounted ${remounted.length}` +
+			(remounted.length ? ` [${remounted.map((m) => m.mark).join(", ")}]` : "") +
+			(duplicates.length ? `; a bubble appears twice (${duplicates.length})` : "")
+	)
+	console.log(`[pixels]   request log (from before the click, ${log.length} requests):`)
+	for (const r of log)
+		console.log(
+			`[pixels]     ${r.method} ${r.status ?? "—"} ${r.url}` +
+				(r.post ? `  post=${r.post.slice(0, 160)}` : "")
+		)
+	evidence(`drop-middle-${size.name}`, window_)
+
+	// ── what a delete owes, asserted last ──
+	const problems = []
+	if (after_texts.includes(text))
+		problems.push(
+			`the dropped message is still in the DOM — ${JSON.stringify(text)} is one of the ` +
+				`${after_texts.length} bubbles after the drop`
+		)
+	if (!patched)
+		problems.push("no PATCH to the conversation was seen at all — the act sent nothing")
+	else if (patched.status !== 200)
+		problems.push(`the box refused the drop (PATCH ${patched.status}): ${patched.body ?? ""}`)
+	if (!after_view) problems.push("no view arrived on the page's own socket after the PATCH")
+	else {
+		if (!drop_key) problems.push(`the PATCH body names no node to drop: ${patched?.post ?? "—"}`)
+		else {
+			const at = before_keys.indexOf(drop_key)
+			if (at === -1)
+				problems.push(
+					`the dropped key ${drop_key} was not in the view before the drop ` +
+						`[${before_keys.join(", ")}]`
+				)
+			else if (!removed_span(before_keys, after_keys, at))
+				problems.push(
+					`the messages after the drop did not keep their keys — before ` +
+						`[${before_keys.join(", ")}], after [${after_keys.join(", ")}]: a key ` +
+						`minted, lost or moved past the dropped one`
+				)
+		}
+	}
+	const posts = log.filter(
+		(r) =>
+			r.method === "POST" &&
+			(r.url.endsWith("/messages") || r.url.endsWith("/v1/chat/completions"))
+	)
+	if (posts.length)
+		problems.push(
+			`the drop re-sent messages: ${posts.map((r) => `${r.method} ${r.url}`).join(", ")}`
+		)
+	const span = removed_span(before_texts, after_texts, before_texts.indexOf(text))
+	if (!span)
+		problems.push(
+			`the chat after the drop is not the chat before it minus one span at the dropped ` +
+				`message — before ${clipped(before_texts)}, after ${clipped(after_texts)}`
+		)
+	if (after_marks.length && remounted.length)
+		problems.push(
+			`${remounted.length} message element(s) were re-mounted (their DOM was rebuilt): ` +
+				remounted.map((m) => `${m.mark} “${clip(m.words, 32)}”`).join(", ")
+		)
+	if (problems.length)
+		throw new Error(
+			`drop-middle (tavla-chat, ${size.name}): the drop did not land clean —\n  - ` +
+				problems.join("\n  - ")
+		)
+	console.log(`[pixels] drop-middle — tavla-chat, ${size.name}: clean`)
+}
+
 // ── 1. the assistant's own chat ─────────────────────────────────────────
 
-async function drive_chat(page, size, shoot, { base, files }) {
+async function drive_chat(page, size, shoot, { base, files, evidence }) {
 	await page.goto(base + TAVLA)
 	await wait_for(page, alive, "the island")
 	await fresh_chat(page, size)
@@ -1239,6 +1593,16 @@ async function drive_chat(page, size, shoot, { base, files }) {
 	await wait_for(page, `!!document.querySelector(".thinking-notice")`, "the effort notice")
 	await page.settle()
 	await shoot("effort-set", size)
+
+	// ── **The drop of a middle message** — the human's live bug ──────────
+	// A saved message with saved messages after it — here the tool question,
+	// with the short exchange still sitting after it — dropped through the
+	// message's own acts. This is where the flow is *not* a picture: the
+	// checkpoint asserts what the drop owes, and a red run is the report.
+	await drop_middle(page, size, shoot, {
+		text: "What time is it? Use the tool.",
+		evidence,
+	})
 }
 
 // ── 2. a room with people ───────────────────────────────────────────────

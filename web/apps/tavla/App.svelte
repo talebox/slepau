@@ -14,6 +14,7 @@
 	import { autoscroll } from "./lib/autoscroll.js"
 	import { autogrow } from "./lib/autogrow.js"
 	import { left_behind } from "./lib/attach.js"
+	import { dropzone } from "./lib/drop.js"
 	import { touch } from "./lib/env.js"
 	import { EFFORT_LEVELS, EFFORT_WORD, effort_bars, effort_said } from "./lib/effort.js"
 	import { clean, latest, step, split } from "./lib/search.js"
@@ -45,12 +46,11 @@
 	let tray_note = []
 	let tray_timer = null
 
-	// ── Files (lib/attach.js holds them; these are the two ways in) ────
+	// ── Files (lib/attach.js holds them, lib/drop.js the drag) ─────────
 	/** A drag is over the chat — the veil says "let go", and a drag ends with
-	 *  a drop, a leave *or* Escape, so it is counted, not a bool. */
+	 *  a drop, a leave *or* Escape, so it is counted, not a bool. The count is
+	 *  `lib/drop.js`'s; this is the veil's own copy of it. */
 	let dragging = 0
-
-	const holds_files = (dt) => [...(dt?.types || [])].includes("Files")
 
 	function on_files(list) {
 		if (list?.length) attach(list)
@@ -68,33 +68,6 @@
 		// A pasted picture is the message; the text it came with is not.
 		e.preventDefault()
 		on_files(files)
-	}
-
-	function on_dragenter(e) {
-		if (holds_files(e.dataTransfer)) {
-			e.preventDefault()
-			dragging++
-		}
-	}
-
-	function on_dragover(e) {
-		if (!holds_files(e.dataTransfer)) return
-		e.preventDefault()
-		e.dataTransfer.dropEffect = "copy"
-	}
-
-	function on_dragleave(e) {
-		// Out of the window with no element taking the drag: the counter can't
-		// be trusted any more, so the veil goes rather than sticking.
-		if (!e.relatedTarget) dragging = 0
-		else if (dragging > 0) dragging--
-	}
-
-	function on_drop(e) {
-		if (!holds_files(e.dataTransfer)) return
-		e.preventDefault()
-		dragging = 0
-		on_files(e.dataTransfer.files)
 	}
 
 	// Narrow, the sidebar is a drawer over the chat — a takeover, so the
@@ -751,10 +724,7 @@
      the sheet can ride along into the shell without touching the chrome. -->
 <main
 	class="tavla"
-	on:dragenter={on_dragenter}
-	on:dragover={on_dragover}
-	on:dragleave={on_dragleave}
-	on:drop={on_drop}
+	use:dropzone={{ on_files, on_drag: (n) => (dragging = n) }}
 >
 	{#if $sidebar_open}
 		{#if narrow}

@@ -255,10 +255,12 @@ export class Page {
 			})
 		this.size = { width, height, touch: !!touch }
 	}
-	/** A real pointer move onto the element's centre: the hover that reveals a
-	 *  drawer row's own controls (`.conv-acts`) is CSS `:hover`, so a
-	 *  screenshot of it needs the hand actually there. A message's own line
-	 *  needs no such move — it is drawn in every state (`MsgLine.svelte`). */
+	/** A real pointer move onto the element's centre: a hover-revealed control is
+	 *  CSS `:hover`, so a screenshot of it needs the hand actually there (the
+	 *  drawer rows' ✎/✕ were the example once; a chat is edited on its own
+	 *  settings screen now, and the header's marks are what a hover still
+	 *  brightens). A message's own line needs no such move — it is drawn in
+	 *  every state (`MsgLine.svelte`). */
 	async hover(selector) {
 		const at = await this.at(selector)
 		if (!at) throw new Error(`no element for ${selector}`)

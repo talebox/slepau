@@ -43,21 +43,27 @@
  * a short bubble's own menu (and the bubble keeps its width), a file riding a
  * message, and the header's two menus.
  *
- * `tavla-room` — a room with people: the drawer's rows and dot (and the row's
- * rename/delete under the hand), `+ New group` at the list's foot and the
- * picker's ticks it opens, the log with several speakers and one
- * name per run, somebody else's own menu on the left (theirs: Copy, and their
- * words are not yours to drop), the picker over the room, the box taken out
- * and put back (the effort mark's disappearance and return), and a mention's
- * turn.
+ * `tavla-room` — a room with people: the drawer's rows and dot (and the acts
+ * gone from every row — a chat is renamed and deleted on its own settings
+ * screen), the header with no `+` beside the chips, `Settings` first in the
+ * `⋯` menu (the screen over the room: on a pair it has **no** name field,
+ * `renamable`), the delete's confirm opened and kept, the log with several
+ * speakers and one name per run, somebody else's own menu on the left (theirs:
+ * Copy, and their words are not yours to drop), the box taken out of the room
+ * and put back through the screen's ticks and `Save` (the effort mark's
+ * disappearance and return), and a mention's turn.
  *
  * `tavla-drawer` — the drawer's own question, one switcher over two
  * partitions by who you are talking to (the owner's ruling): **People**, the
  * household's roster, one row per person always standing — a channel's last
  * line and stamp under the name, a fresh row where there is no channel yet —
  * and **Lyra**, the box's own threads, each reading its own name with her
- * fresh-thread row at the foot; the strip's own placement by **touch** (the
- * owner's ruling: at the list column's top on a desk, at the phone's floor).
+ * fresh-thread row at the foot — plus the People tab's own floor, `New group
+ * chat` (`NewGroup.svelte`), where a group is *started* by picking: two names
+ * armed, `Start` into a fresh draft, the first send into a chat that exists,
+ * and that throwaway group's name and deletion on the settings screen the
+ * header's `⋯` opens; the strip's own placement by **touch** (the owner's
+ * ruling: at the list column's top on a desk, at the phone's floor).
  *
  * `tavla-narrow` — **the phone's own walk**, and the ruling's: the app opens
  * on the **list** (the switcher at its floor, the search and the rows above
@@ -187,9 +193,16 @@ export const TAVLA_NAMED = [
 	// the header
 	".chat-area header",
 	".chat-area header h1",
+	// The pane the settings screen stands over (`App.svelte`): with `.settings`
+	// in the same list, the two boxes are how "the screen takes the pane" is a
+	// number — and the chat is still mounted under it, so the header is still
+	// counted while the screen stands (hidden, `index.scss`'s `.settings-front`).
+	".chat-area",
 	".chips",
 	".chips .faces",
-	".chips .add",
+	// **The header's `+` is gone** (the owner's ruling, 2026-09-28): the chips
+	// are a plain mark again (`RoomChips.svelte`), and `.chips .add` is not a
+	// number at all any more — not even a missing one.
 	".effort-btn",
 	".effort-mark",
 	".effort-word",
@@ -258,13 +271,33 @@ export const TAVLA_NAMED = [
 	// The send verb, drawn: the `<svg class="send-mark">` inside the button,
 	// box and all — a button with no mark and no word is a verb nobody can read.
 	"footer .send-mark",
-	// the panel: one list, one mode — the ticks (the members and the box, one
-	// confirm), a surface a person deliberately opened.
-	".picker",
-	".picker .head h2",
-	".picker .person",
-	".picker .person.chosen",
-	".picker .confirm",
+	// **The chat's own settings screen** (`ChatSettings.svelte`, reached from
+	// the header's `⋯` → `Settings` — the menu is drawn only for a chat that
+	// exists): the head and its way out (`←` on a phone, `✕` on a desk), the
+	// people as ticks with the box among them, the name field — drawn **only**
+	// where `lib/rooms.js::renamable` says a name is read, so *absent on a pair*
+	// is a number too — a refusal said where the act was, and the acts: `Save`,
+	// `Delete chat`, and the confirm it opens.
+	".settings",
+	".settings .head",
+	".settings .person",
+	".settings .person.chosen",
+	".settings .field",
+	".settings .field input",
+	".settings .said",
+	".settings .act.save",
+	".settings .act.gone",
+	".settings .ask",
+	".settings .act.yes",
+	// **The drawer's group door** (`NewGroup.svelte`): the People tab's floor
+	// row — the same `margin-top: auto` slot as her new-thread row — and the
+	// small picker it opens in the list's place, its ticks (the people and the
+	// box, one `Start`).
+	".sidebar .conv-item.new-group",
+	".new-group",
+	".new-group .person",
+	".new-group .person.chosen",
+	".new-group .confirm",
 	// the band (`MediaBand.svelte`): the media a message is, the tiles an album
 	// is made of (the one picture, the collage's cells, a video's play mark,
 	// the `+N` that didn't fit), and the two rows that are not pictures — the
@@ -744,7 +777,7 @@ async function hover_last(page, selector) {
 /** …and where to move it away to. */
 const unhover = (page) => page.cmd("Input.dispatchMouseEvent", { type: "mouseMoved", x: 3, y: 3 })
 
-/** Click a row by the words it wears (a sidebar row, a picker row, a button). */
+/** Click a row by the words it wears (a sidebar row, a screen's row, a button). */
 async function click_text(page, selector, text) {
 	const hit = await page.eval(`(() => {
 		const el = [...document.querySelectorAll(${JSON.stringify(selector)})].find(
@@ -757,7 +790,7 @@ async function click_text(page, selector, text) {
 	if (!hit) throw new Error(`no ${selector} says ${JSON.stringify(text)}`)
 }
 
-/** Click the last match — the picker's box row is always the last one. */
+/** Click the last match — a screen's box row (the ticks) is always the last one. */
 async function click_last(page, selector) {
 	const hit = await page.eval(`(() => {
 		const els = document.querySelectorAll(${JSON.stringify(selector)})
@@ -1029,6 +1062,22 @@ async function open_msg_menu_on(page, size, text, where = "center") {
 /** One item of the open message menu, by the word it wears. */
 async function menu_item(page, word) {
 	await click_text(page, ".msg-menu .menu-item", word)
+}
+
+/**
+ * **The chat's own settings screen, opened from the header's `⋯`** — the one
+ * door (`Header.svelte`'s `Settings` item, first in the menu). The menu is
+ * drawn only for a chat that exists (`exportable`: `$current_id` and a
+ * transcript with a line), so a brand-new draft has no door until its first
+ * send saves — which is why every walk that opens this screen sends first.
+ * Waits for the screen to stand; the chat stays mounted under it.
+ */
+async function open_chat_settings(page) {
+	await page.click(".menu-btn")
+	await wait_for(page, `!!document.querySelector(".chat-area header .menu")`, "the ⋯ menu")
+	await click_text(page, ".chat-area header .menu .menu-item", "Settings")
+	await wait_for(page, `!!document.querySelector(".settings")`, "the chat's settings screen")
+	await page.settle()
 }
 
 /** A drag across prose, the way a hand selects words: press at its left,
@@ -1736,12 +1785,47 @@ async function drive_chat(page, size, shoot, { base, files, evidence }) {
 	await page.settle(400)
 	await shoot("file-sent", size)
 
+	// **The header, with no `+`** (the owner's ruling, 2026-09-28): the mark that
+	// used to stand beside the chips is gone — who is in the chat, its name and
+	// its deletion live on the chat's own settings screen, and the header's `⋯`
+	// menu is the door. This is also the assertion, not only the picture: the
+	// `+` is not drawn here, where it always used to be.
+	await wait_for(page, `!document.querySelector(".chips .add")`, "the header's + to be gone")
+	await page.settle(300)
+	await shoot("header-no-add", size)
+
 	// The header's two menus: what leaves the page, and the effort ladder.
 	await page.click(".menu-btn")
+	await wait_for(page, `!!document.querySelector(".chat-area header .menu")`, "the ⋯ menu")
 	await page.settle()
 	await shoot("export-menu", size)
 	// A click anywhere else puts a menu away (App's `on_window_click`).
 	await page.eval(`(() => { document.body.click(); return true })()`)
+	await page.settle(200)
+
+	// **The same menu's first item: the chat's own settings screen.** This is the
+	// box's own thread, and her threads are yours alone — `lib/rooms.js::renamable`
+	// says yes to a name here — so the field stands; and the box herself is the
+	// roster's last row, ticked, because she is in this chat (the row a person
+	// taps to take her out).
+	await open_chat_settings(page)
+	await wait_for(page, `!!document.querySelector(".settings .field input")`, "the name field")
+	const box_row = await page.eval(`(() => {
+		const row = [...document.querySelectorAll(".settings .person")].at(-1)
+		return {
+			name: row?.querySelector(".name")?.textContent?.trim() ?? "",
+			chosen: !!row?.classList.contains("chosen"),
+			ticked: !!row?.querySelector(".tick"),
+		}
+	})()`)
+	if (!box_row.name || !box_row.chosen || !box_row.ticked)
+		throw new Error(`the box's own row is not the ticked one: ${JSON.stringify(box_row)}`)
+	await page.settle()
+	await shoot("settings", size)
+	// Escape puts the screen away and the chat stands again (the App's ladder: the
+	// settings screen is the surface on top while it stands).
+	await escape(page)
+	await wait_for(page, `!document.querySelector(".settings")`, "the screen to close")
 	await page.settle(200)
 
 	await page.click(".effort-btn")
@@ -1776,42 +1860,64 @@ async function drive_room(page, size, shoot, { base }) {
 	await page.settle()
 	await shoot("sidebar", size)
 
-	// The row's own controls, which a desk reveals under the hand — a chat row,
-	// not the fresh rows (a person with no channel, the box's new-thread row:
-	// those have no acts, nothing to rename and nothing to delete yet).
+	// **The row's own controls are gone entirely** (the owner's ruling,
+	// 2026-09-28): a desk used to reveal a pencil and a bin under the hand, and a
+	// chat is now renamed and deleted on **its own settings screen** (`⋯` →
+	// `Settings`). A row is only a way in; the number is the assertion, and the
+	// hover picture is of exactly that absence.
+	await wait_for(page, `!document.querySelector(".sidebar .conv-acts")`, "no row acts anywhere")
 	if (!size.touch) {
-		await hover_last(page, ".sidebar .conv-item:has(.conv-acts)")
-		await shoot("sidebar-acts", size)
+		await hover_last(page, ".sidebar .conv-item:not(.fresh)")
+		await shoot("sidebar-hover", size)
 		await unhover(page)
 	}
 
 	// **A person's row opens the channel you have with them** — a pair has one
-	// channel (`docs/tavla.md` §0) — and the header's `+` is the picker's one
-	// remaining door: the room you are in, edited (the owner's ruling; the
-	// drawer's `+ New group` and the picker's fresh mode went with it).
+	// channel (`docs/tavla.md` §0) — and the header's `+` is gone with the panel
+	// it opened: who is in the chat, its name and its deletion live on the chat's
+	// own settings screen, and the header's chips are a plain mark again.
 	await click_row(page, "bob")
 	await wait_for(page, `document.body.innerText.includes("bringing the amp")`, "the room's log")
-	await page.click(".chips .add")
-	await wait_for(page, `!!document.querySelector(".picker .confirm")`, "the ticks")
-	await page.settle()
-	await shoot("picker-edit", size)
-	await page.click(".picker .close")
-	await wait_for(page, `!document.querySelector(".picker")`, "the picker to close")
-	await page.settle()
-	// **The ✕ is "never mind the room", not "leave my chat"** (App's
-	// `close_picker`): the room the panel was started from is the one standing
-	// again. The header's own line is where that shows.
-	await shoot("picker-closed", size)
+	await wait_for(page, `!document.querySelector(".chips .add")`, "the header's + to be gone")
+	await page.settle(400)
+	await shoot("header-no-add", size)
 
-	// **A row you are not in.** Its own line (✎ ✕) is hidden there, and hidden
-	// has to mean *unreachable*: on a touch screen the ✕ under a finger reaching
-	// for the row is a delete nobody saw (`pointer-events`, the same rule the
-	// message's corner keeps). The numbers carry it —
-	// `.sidebar .conv-item:not(.active) .conv-acts` is a line nobody can see and
-	// nobody may hit — and this is the checkpoint where the row you are in is not
-	// the first one. The box's own thread is hers alone (`lib/rooms.js`,
-	// `lyra_rows`): the Lyra tab opens it, and the drawer then stands on People
-	// with bob's row — the chat you have left — not active.
+	// The screen over the room, on a **pair**: who is in it as ticks, the box
+	// among them — and **no name field**, because a pair is named by the person
+	// it is with and `lib/rooms.js::renamable` says a name is not read here.
+	await open_chat_settings(page)
+	await wait_for(page, `!!document.querySelector(".settings .person")`, "the screen's ticks")
+	await wait_for(page, `!document.querySelector(".settings .field")`, "no name field on a pair")
+	await page.settle()
+	await shoot("settings-pair", size)
+
+	// And the deletion the drawer row used to carry: `Delete chat` opens its
+	// confirm where the act now stands. **This room is spared** — it is the
+	// seed's own channel with bob — so the confirm is opened, pictured and
+	// `Keep`t; `tavla-drawer` is where a chat is really tombstoned.
+	await page.click(".settings .act.gone")
+	await wait_for(page, `!!document.querySelector(".settings .ask")`, "the delete's confirm")
+	await page.settle()
+	await shoot("settings-delete-ask", size)
+	await page.click(".settings .act.keep")
+	await wait_for(page, `!document.querySelector(".settings .ask")`, "the confirm to go")
+
+	// **The screen closes onto the chat it was about** (the `✕` on a desk, the
+	// back mark on a phone — the one door): the header's own line is where that
+	// shows, and it never left the DOM.
+	await page.click(".settings .head .leave")
+	await wait_for(page, `!document.querySelector(".settings")`, "the screen to close")
+	await page.settle(400)
+	await shoot("settings-closed", size)
+
+	// **A row you are not in** carries nothing of its own any more: the pencil
+	// and the bin a desk used to reveal under the hand are gone from every row
+	// (`ConvRow.svelte` — a chat is renamed and deleted on its own settings
+	// screen), and the numbers say it — `.sidebar .conv-item .conv-acts` is
+	// absent. This is the checkpoint where the row you are in is not the first
+	// one. The box's own thread is hers alone (`lib/rooms.js`, `lyra_rows`): the
+	// Lyra tab opens it, and the drawer then stands on People with bob's row —
+	// the chat you have left — not active.
 	await drawer(page)
 	await tab(page, "lyra")
 	await click_row_at(page, ".sidebar .conv-item.box")
@@ -1857,37 +1963,51 @@ async function drive_room(page, size, shoot, { base }) {
 	await page.eval(`(() => { document.body.click(); return true })()`)
 	await page.settle(200)
 
-	// The picker over the room: who is in it, the box among them.
-	await page.click(".chips .add")
-	await wait_for(page, `!!document.querySelector(".picker")`, "the picker")
+	// The screen over the room: who is in it, the box among them. This is the
+	// pair again — no field (`renamable`) — and the box's own row is last.
+	await open_chat_settings(page)
+	await wait_for(page, `!!document.querySelector(".settings .person")`, "the ticks")
+	await wait_for(page, `!document.querySelector(".settings .field")`, "no name field on a pair")
 	await page.settle()
-	await shoot("picker", size)
+	await shoot("settings-box", size)
 	// The box's own name, as the roster's last row says it — never assumed.
 	const assistant = await page.eval(
-		`document.querySelector(".picker .person:last-of-type .name")?.textContent?.trim() ?? ""`
+		`[...document.querySelectorAll(".settings .person")].at(-1)?.querySelector(".name")?.textContent?.trim() ?? ""`
 	)
-	if (!assistant) throw new Error("the picker's box row has no name")
+	if (!assistant) throw new Error("the screen's box row has no name")
 
 	// The box out: the effort mark goes with it (a room it is not in has no
-	// thinking to set), the hint goes, the faces lose one.
-	await click_last(page, ".picker .person")
-	await page.click(".picker .confirm")
+	// thinking to set), the hint goes, the faces lose one. The tick is a row and
+	// the `Save` is the act — the screen says who is in the room, and
+	// `store/room.js::set_room` is what makes it true for everyone.
+	await click_last(page, ".settings .person")
 	await wait_for(
 		page,
-		`!document.querySelector(".picker") && !document.querySelector(".effort-btn")`,
+		`document.querySelector(".settings .act.save")?.disabled === false`,
+		"a change to save"
+	)
+	await page.click(".settings .act.save")
+	await wait_for(
+		page,
+		`!document.querySelector(".settings") && !document.querySelector(".effort-btn")`,
 		"the box to leave the room"
 	)
 	await page.settle(600)
 	await shoot("no-box", size)
 
 	// …and back in, so the room is whole for the turn.
-	await page.click(".chips .add")
-	await wait_for(page, `!!document.querySelector(".picker")`, "the picker again")
-	await click_last(page, ".picker .person")
-	await page.click(".picker .confirm")
+	await open_chat_settings(page)
+	await wait_for(page, `!!document.querySelector(".settings .person")`, "the ticks again")
+	await click_last(page, ".settings .person")
 	await wait_for(
 		page,
-		`!document.querySelector(".picker") && !!document.querySelector(".effort-btn")`,
+		`document.querySelector(".settings .act.save")?.disabled === false`,
+		"the change to save"
+	)
+	await page.click(".settings .act.save")
+	await wait_for(
+		page,
+		`!document.querySelector(".settings") && !!document.querySelector(".effort-btn")`,
 		"the box back in the room"
 	)
 	await page.settle(600)
@@ -2135,7 +2255,7 @@ async function drive_drawer(page, size, shoot, { base }) {
 	)
 	await wait_for(
 		page,
-		`!!document.querySelector(".sidebar .conv-item.fresh")`,
+		`!!document.querySelector(".sidebar .conv-item.fresh:not(.new-group)")`,
 		"the fresh row of somebody with no channel"
 	)
 	// The rows fit the column they stand in — the shape's own guard, at the
@@ -2213,8 +2333,12 @@ async function drive_drawer(page, size, shoot, { base }) {
 	// The row has no second line and no acts; a tap opens a fresh thread, the
 	// send makes it real, and it takes its own row beside the thread that was
 	// already there — the old row stays. `long` asks the stub for the long
-	// markdown answer, so the new row's name — the box titles it from the first
-	// line — cannot be mistaken for the seeded thread's.
+	// markdown answer, and the line carries a **minted word** besides: the box
+	// titles a thread from its first line (`conversation::view::title`), so two
+	// sizes — or two runs against a kept stack — typing one sentence would leave
+	// two threads wearing one name, which is exactly what `each thread its own
+	// name` asserts cannot stand. (Measured: the same walk without the mint is
+	// red at the third size, on the untouched lane too.)
 	// The list is asked for first: on a phone the row click above left it behind
 	// (entering a chat *is* leaving the list there), and this count is of rows
 	// standing on the list either way.
@@ -2222,7 +2346,7 @@ async function drive_drawer(page, size, shoot, { base }) {
 	const box_rows = await count(page, ".sidebar .conv-item.box")
 	await page.click(".sidebar .conv-item.new-thread")
 	await wait_for(page, `!!document.querySelector(".answer-shapes")`, "a fresh thread with the box")
-	await type(page, "one more thing — make it a long one")
+	await type(page, `one more thing — make it a long one ${mint()}`)
 	await submit(page, size)
 	await wait_for(
 		page,
@@ -2238,6 +2362,102 @@ async function drive_drawer(page, size, shoot, { base }) {
 	)
 	await page.settle(500)
 	await shoot("second-thread", size)
+
+	// ── **The People tab's floor: `New group chat`** ──────────────────────
+	// (the owner's ruling, 2026-09-28): a group is *started* by picking people,
+	// which is not the same act as editing a room you are in — the row stands in
+	// the same floor slot as Lyra's new-thread row (`lib/rooms.js::people_rows`,
+	// `NEW_GROUP`), and its small picker takes the list's place inside
+	// `nav.conv-list` (`NewGroup.svelte`).
+	await tab(page, "people")
+	await wait_for(
+		page,
+		`!!document.querySelector(".sidebar .conv-item.new-group")`,
+		"the group door at the list's foot"
+	)
+	await page.settle()
+	await shoot("group-door", size)
+	await page.click(".sidebar .conv-item.new-group")
+	await wait_for(page, `!!document.querySelector(".new-group .person")`, "the group picker's ticks")
+	await page.settle()
+	await shoot("group-picker", size)
+
+	// Two people besides you or more (`lib/rooms.js::group_ready`), so the
+	// confirm waits for the second name: bob and milo, and the box keeps her
+	// default place **in** the room (one tap on her row is how that changes).
+	await click_text(page, ".new-group .person", BOB)
+	await click_text(page, ".new-group .person", MILO)
+	await wait_for(
+		page,
+		`document.querySelector(".new-group .confirm")?.disabled === false`,
+		"the two ticks to arm Start"
+	)
+	await page.settle()
+	await shoot("group-ticks", size)
+	await page.click(".new-group .confirm")
+	await wait_for(
+		page,
+		`(() => {
+			const h = document.querySelector(".chat-area header h1")?.textContent ?? ""
+			return h.includes(${JSON.stringify(BOB)}) && h.includes(${JSON.stringify(MILO)})
+		})()`,
+		"the draft named by the people picked"
+	)
+	await page.settle(400)
+	await shoot("group-draft", size)
+
+	// **The first send is what makes the group real** (`store/room.js`'s
+	// `hold_room`: nothing is saved before it) — and that is also what draws the
+	// header's `⋯`, the settings screen's one door (`exportable`,
+	// `Header.svelte`).
+	await type(page, "the three of us, then — a group of our own")
+	await submit(page, size)
+	await wait_for(page, `document.querySelectorAll(".msg.user").length > 0`, "the first line saved")
+	await wait_for(page, `!!document.querySelector(".menu-btn")`, "the chat to exist")
+	await page.settle(500)
+	await shoot("group-created", size)
+
+	// **The group's name is its own** (`lib/rooms.js::renamable`: a group, so a
+	// name is read — where the pair in `tavla-room` had no field): the field
+	// stands here, the name is typed, and `Save` closes the screen onto the
+	// header wearing it.
+	await open_chat_settings(page)
+	await wait_for(page, `!!document.querySelector(".settings .field input")`, "the name field")
+	await page.settle()
+	await shoot("group-settings", size)
+	await page.eval(`(() => {
+		const el = document.querySelector(".settings .field input")
+		el.focus()
+		el.value = "the amp crew"
+		el.dispatchEvent(new Event("input", { bubbles: true }))
+		return true
+	})()`)
+	await wait_for(
+		page,
+		`document.querySelector(".settings .act.save")?.disabled === false`,
+		"the name to save"
+	)
+	await page.click(".settings .act.save")
+	await wait_for(
+		page,
+		`document.querySelector(".chat-area header h1")?.textContent?.trim() === "the amp crew"`,
+		"the header wearing the name"
+	)
+	await page.settle(400)
+	await shoot("group-named", size)
+
+	// And the deletion, on **this throwaway group only** (`Delete chat` →
+	// `Delete`, the confirm the drawer row used to ask): the seeded room and the
+	// box's own threads are not this walk's to tombstone.
+	await open_chat_settings(page)
+	await page.click(".settings .act.gone")
+	await wait_for(page, `!!document.querySelector(".settings .ask")`, "the delete's confirm")
+	await page.settle()
+	await shoot("group-delete-ask", size)
+	await page.click(".settings .act.yes")
+	await wait_for(page, `!document.querySelector(".settings")`, "the group's tombstone")
+	await page.settle(600)
+	await shoot("group-deleted", size)
 }
 
 // ── 5. the trouble ──────────────────────────────────────────────────────

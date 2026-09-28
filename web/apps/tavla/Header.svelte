@@ -18,8 +18,9 @@
 	import { onDestroy } from "svelte"
 	import {
 		assistant_name, busy, copy_export, current_id, current_title, load_people, people$,
-		room, set_thinking, sidebar_open, thinking, thinking_changed, transcript,
+		room, set_thinking, show_list, sidebar_open, thinking, thinking_changed, transcript,
 	} from "./store.js"
+	import { phone } from "./lib/env.js"
 	import { COPY_REFUSED } from "./lib/acts.js"
 	import { EFFORT_LEVELS, EFFORT_WORD, effort_bars, effort_said } from "./lib/effort.js"
 	import { href as export_href, file_name } from "./lib/export_md.js"
@@ -93,6 +94,17 @@
 		copy_timer = setTimeout(() => (copy_state = ""), 1600)
 	}
 
+	/** **The one mark on the chat's left edge, and the two things it is.** On a
+	 *  desk (a fine pointer) it is the drawer's `☰`: the column folds and stands
+	 *  again. On a phone (`lib/env.js`'s `phone`) it is the **back mark**: the
+	 *  chat is a screen you entered, and this leaves it for the list
+	 *  (`show_list`, `store/room.js` — the browser's own back takes the same
+	 *  road, so the mark and the system back land the same way). */
+	function chats_or_back() {
+		if ($phone) show_list()
+		else sidebar_open.set(!$sidebar_open)
+	}
+
 	/** Escape, wherever the focus is: the header's own transients, in the order
 	 *  they stand. Answers whether it put something away — the App keeps the
 	 *  ladder above this (the picker first, the selection mode last). */
@@ -162,7 +174,7 @@
 		</div>
 	{:else}
 	<div class="header-left">
-		<button class="ghost icon" on:click={() => sidebar_open.set(!$sidebar_open)} title="Chats">☰</button>
+		<button class="ghost icon" on:click={chats_or_back} title="Chats" aria-label="Chats">{$phone ? "←" : "☰"}</button>
 		<h1 title={$current_title}>{$current_title}</h1>
 		<!-- Who is in this chat, and the picker's door (`docs/tavla.md`
 		     §0/§9 step 4): the people besides you as faces, the box as the

@@ -204,12 +204,17 @@ The topic title is the chat header's (`current_title`, `lib/rooms.js::chat_title
 and the export's — the box's own title only where a name can be one, and who
 the chat is with anywhere else. Her tab's fresh-thread row says what the tap
 does, not the name once more: `New thread with Lyra` (`lyra_rows`). The
-switcher is the drawer's head, placed by size (`Switcher.svelte`): the top of
-the list column wherever the drawer is a column, the thumb line under the list
-on a takeover (≤ 40rem, and on a coarse pointer). **The picker has one mode** —
-the room you are in, edited from its own header's `+`; a chat with a person
-begins at their row, and a group is a chat you add people to from its own
-header.
+switcher is the drawer's head, placed by **touch** (`Switcher.svelte`): a
+**phone** — a coarse pointer, whatever the width — opens on the **list**, and
+there the `People | Lyra` line stands at the list's floor; a **desk** — a fine
+pointer, at every width, a 600px window included — keeps the drawer as a
+column beside the chat, with the line at its head. On a phone a tap on a row
+**enters** the chat (the chat takes the screen, no panel over it) and the
+header's back mark returns to the list — the browser's own back lands there
+too, since a phone's two screens are history entries; a desk's drawer is not
+the history at all. **The picker has one mode** — the room you are in, edited
+from its own header's `+`; a chat with a person begins at their row, and a
+group is a chat you add people to from its own header.
 
 `conversations/<id>` is unchanged except that each message carries
 `author`/`name`, and `pending` keeps its contract (`docs/tavla_sync.md`:

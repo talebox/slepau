@@ -1,7 +1,7 @@
 /**
  * The room's screen and the acts that move it: who is in the conversation,
  * what it is called, the people's faces, the read watermark, the picker's set
- * (`armed$`), the sidebar's width, and the way between chats.
+ * (`armed$`), the drawer — the phone's list — and the way between chats.
  *
  * `store/views.js` is the wire these read; nothing here is a view of its own.
  * The tab's notice voice is wired here ([`notices`]) because a click on a
@@ -15,6 +15,8 @@ import { app_base } from "@utils/base"
 import { fetchE, fetchJson } from "@utils/network"
 import { user_promise } from "@stores/user"
 import { assistant_in, box_thread, chat_title, members_of, one_to_one_with, others, PEOPLE, pickup_for, row_unread } from "../lib/rooms.js"
+import { phone } from "../lib/env.js"
+import { chat_entry, screen_in } from "../lib/screens.js"
 import { create_marks } from "../lib/read.js"
 import { room_in } from "../lib/link.js"
 import { API, busy, cache, conversations, current_id, notices, on_view, schedule_cache, sync, transcript } from "./views.js"
@@ -303,8 +305,41 @@ export async function hold_room(names, assistant) {
 	return { id, members, assistant }
 }
 
-// ── Sidebar toggle (open by default on wide screens) ──────────────────
-export const sidebar_open = writable(typeof window !== "undefined" && window.innerWidth > 768)
+// ── The drawer / the phone's list ─────────────────────────────────────
+/** **Whichever the drawer is, it stands at boot** (the owner's ruling: the
+ *  phone opens on the list, and a desk's column is the chat's furniture). On a
+ *  **fine pointer** this is the drawer column beside the chat; on a **coarse
+ *  one** it is the phone's list — in front, or the chat has taken the screen.
+ *  `lib/env.js`'s `phone` is the one predicate between the two. */
+export const sidebar_open = writable(true)
+
+/** **The phone's back mark, and its screens** (`lib/screens.js`): the list is
+ *  home, so a chat is entered and left — never overlaid. The entry is written
+ *  only on a phone and only when we are not already standing on one (a picker
+ *  opened over the list leaves the chat's entry current, and entering again
+ *  must not stack a second: one visit, one back). */
+export function enter_chat() {
+	if (get(phone) && screen_in(history.state) !== "chat") {
+		try {
+			history.pushState(chat_entry(history.state), "", location.href)
+		} catch {}
+	}
+	sidebar_open.set(false)
+}
+
+/** **Back goes to list.** The mark takes the browser's own road — `history.back()`
+ *  onto the entry `enter_chat` pushed, which `App.svelte`'s `popstate` lands on
+ *  — so the two agree by construction rather than by a second set of rules. A
+ *  device that cannot push (iOS Safari's cap) has no entry to pop; there the
+ *  list simply stands, which is where the back was going anyway. */
+export function show_list() {
+	sidebar_open.set(true)
+	if (get(phone) && screen_in(history.state) === "chat") {
+		try {
+			history.back()
+		} catch {}
+	}
+}
 
 /** Which of the drawer's two partitions is in front (`lib/rooms.js`, `PEOPLE`
  *  and `LYRA`): the household's roster, or the box's own threads. One list is

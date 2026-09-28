@@ -553,7 +553,19 @@ const measure_js = `(() => {
 		hover_none: matchMedia("(hover: none)").matches,
 		pointer_coarse: matchMedia("(pointer: coarse)").matches,
 		sidebar: !!document.querySelector(".sidebar"),
-		drawer: !!document.querySelector(".sidebar-backdrop"),
+		// The phone's list screen (the owner's ruling): the chat is in the
+		// DOM and standing down behind it (visibility, not display — its scroll
+		// stays), the list is the whole island, the header's one left mark is the
+		// back arrow a phone goes back with where a desk has the burger mark, and
+		// the backdrop is gone with the panel it was there for. Absent facts read
+		// false/null.
+		list_front: !!document.querySelector("main.tavla.list-front"),
+		chat_hidden: (() => {
+			const el = document.querySelector(".chat-area")
+			return el ? getComputedStyle(el).visibility : null
+		})(),
+		back_mark:
+			(document.querySelector(".chat-area header .ghost.icon")?.textContent || "").trim() || null,
 		chips: [...document.querySelectorAll(".chips .face, .chips .photo, .chips .rest")].map((el) =>
 			th(el).slice(0, 24)
 		),
@@ -1113,7 +1125,8 @@ try {
 				// slot *inside* each message (or the state mark in its place), the
 				// gutter `⋯` and the menu it opens, and the selection surface.
 				(m.named[".log"]
-					? `\n[pixels]     chat: sidebar ${t.sidebar} drawer ${t.drawer} hover-none ${t.hover_none} ` +
+					? `\n[pixels]     chat: sidebar ${t.sidebar} list-front ${t.list_front} chat ${t.chat_hidden} ` +
+						`mark “${t.back_mark ?? "–"}” hover-none ${t.hover_none} ` +
 						`msgs ${t.msgs.length} ` +
 						`[${t.msgs
 							.map(

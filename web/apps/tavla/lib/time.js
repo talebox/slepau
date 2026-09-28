@@ -1,13 +1,26 @@
 /**
  * A stamp, as a person reads it.
  *
- * Two visible forms, one rule each: a **row** carries the date (`stamp` — a
- * date is data, `docs/ui/plan.md` §The chat's own silence), and a message's
- * own line also carries the relative phrase (`MsgSlot.svelte` hands it in
- * from `@utils/utils::passed_since_pretty`, this lib does not read a clock
- * for it). Behind both stands `when`: the local time in words, and the same
- * instant in the machine-readable form a `<time datetime>` wants. All of them
- * take Unix seconds, which is what a node's `at` is (`docs/tavla.md` §9, P4).
+ * **The clock time is one rule** (`time_of`): a numeral in the device's own
+ * hour cycle — `09:59` where the system is a 24-hour one, `9:59 AM` where it
+ * is not — never overridden by this file. Both a message's own line and a
+ * row's stamp read it.
+ *
+ * **The day is said once, between the days** (the owner's ruling,
+ * 2026-09-28): a day's first message carries a label above it (`day_label`:
+ * `Today`, `Yesterday`, else the system's own short date), and the messages
+ * under it carry their clock time alone — a wall of `Yesterday` says nothing
+ * about any one message. `day_labels` says where those labels stand. The same
+ * rule names the sticky label a scrolling log wears at its top.
+ *
+ * Two further visible forms, one rule each: a **row** carries the date
+ * (`stamp` — a date is data, `docs/ui/plan.md` §The chat's own silence), and a
+ * message's own line also carries the relative phrase on its hover
+ * (`MsgSlot.svelte` hands it in from `@utils/utils::passed_since_pretty`, this
+ * lib does not read a clock for it). Behind both stands `when`: the local time
+ * in words, and the same instant in the machine-readable form a `<time
+ * datetime>` wants. All of them take Unix seconds, which is what a node's `at`
+ * is (`docs/tavla.md` §9, P4).
  */
 
 /** The local, absolute time: `2026-09-16, 14:32:07` in whatever the browser's
@@ -56,9 +69,10 @@ const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
 /**
  * The date a row carries (`docs/ui/plan.md` §The chat's own silence): a date
  * is data, not chrome, so a list never says "5 s ago" — today is its clock
- * time (`09:59`), yesterday is Wednesday's own word, the last week is the day
- * it was (`Mon`), and older is the day and month (`12/08`). The absolute
- * instant stays in the `<time>`'s `title` and `datetime` (`absolute`, `iso`).
+ * time (`time_of`: the device's own hour cycle), yesterday is Wednesday's own
+ * word, the last week is the day it was (`Mon`), and older is the day and
+ * month (`12/08`). The absolute instant stays in the `<time>`'s `title` and
+ * `datetime` (`absolute`, `iso`).
  *
  * `now` is handed in so the rule is testable without a clock (`time.test.js`).
  */
@@ -66,8 +80,90 @@ export function stamp(secs, now = new Date()) {
 	const at = new Date((secs || 0) * 1000)
 	const days = Math.round((midnight(now) - midnight(at)) / DAY)
 	// A stamp in the future is clock skew, not a promise: read it as today.
-	if (days <= 0) return `${pad(at.getHours())}:${pad(at.getMinutes())}`
+	if (days <= 0) return time_of(secs)
 	if (days === 1) return "Yesterday"
 	if (days < 7) return WEEKDAYS[at.getDay()]
 	return `${pad(at.getDate())}/${pad(at.getMonth() + 1)}`
+}
+
+/**
+ * **The clock time, in the device's own hour cycle** (the owner's ruling,
+ * 2026-09-28: *"keep showing everything as 24hr/12hr depending on user's system
+ * settings"*): `09:59` where the system is 24-hour, `9:59 AM` where it is not.
+ * Nothing here overrides the cycle — no `hour12`, no hand-rolled `pad` — so a
+ * person's own settings are what they read, and the rule is one home for a
+ * message's line, a row's stamp and anything else that shows a time.
+ *
+ * `locale` is the device's unless a test hands one in (`time.test.js` pins both
+ * cycles by naming `en-GB` and `en-US`).
+ */
+export function time_of(secs, locale = undefined, hour12 = undefined) {
+	const d = new Date((secs || 0) * 1000)
+	// **The cycle is the device's; the shape is the house's.** A 24-hour system
+	// reads `09:59` — zero-padded, as this island has always written a time —
+	// and a 12-hour one reads the locale's own convention (`9:59 AM`), because
+	// `hour: "2-digit"` on a 12-hour device pads to `09:59 AM`, which is not how
+	// anybody writes it.
+	//
+	// The cycle is *asked of the locale by formatting*: `resolvedOptions()`
+	// leaves `hour12`/`hourCycle` null unless a caller named one (ICU 78 and the
+	// browsers alike), so the only honest probe is whether the locale writes a
+	// day period at all. `hour12` is that answer, unless a caller names one —
+	// the tests name both, because a machine is one locale and the rule has two
+	// branches (`time.test.js`).
+	const cycle = hour12 ?? writes_day_period(locale)
+	const shape = cycle
+		? { hour: "numeric", minute: "2-digit", hourCycle: "h12" }
+		: { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }
+	return new Intl.DateTimeFormat(locale, shape).format(d)
+}
+
+/** Does this locale write a day period (`AM`/`PM`)? One o'clock in the
+ *  afternoon is the probe: a 12-hour reading names it, a 24-hour one does not. */
+function writes_day_period(locale) {
+	return new Intl.DateTimeFormat(locale, { hour: "numeric" })
+		.formatToParts(new Date(2026, 0, 1, 13))
+		.some((part) => part.type === "dayPeriod")
+}
+
+/**
+ * **The day a run of messages stands in**, as the label above its first one
+ * (`docs/ui/plan.md` §The chat's own silence, the owner's ruling 2026-09-28):
+ * `Today`, `Yesterday`, else the **system's own short date** (`8/27/2026`,
+ * `27/08/2026` — whatever the device writes). A future instant is clock skew,
+ * not a promise: it reads as today, exactly as `stamp` reads it.
+ *
+ * The whole point is that this is said **once per day**, between the days — the
+ * messages under it keep their clock time alone, and the sticky label a
+ * scrolling log wears at its top (`Log.svelte`, five seconds after the scroll
+ * stops) is this same rule read for the message at the top edge.
+ */
+export function day_label(secs, now = new Date(), locale = undefined) {
+	const at = new Date((secs || 0) * 1000)
+	const days = Math.round((midnight(now) - midnight(at)) / DAY)
+	if (days <= 0) return "Today"
+	if (days === 1) return "Yesterday"
+	return at.toLocaleDateString(locale)
+}
+
+/**
+ * **Where the day labels stand** in a conversation read oldest-first: one
+ * before each day's first message, and never two for one day. `instants` is
+ * the log's own order (a node's `at`); each answer carries the index of the
+ * message it stands before and the words `day_label` gives.
+ *
+ * A log of one day has exactly one label — the day it happened — and an empty
+ * log has none; the view draws a label row at each index it is handed
+ * (`Log.svelte`, the change this rule was prepared for).
+ */
+export function day_labels(instants = [], now = new Date(), locale = undefined) {
+	const out = []
+	let held = null
+	;(Array.isArray(instants) ? instants : []).forEach((secs, i) => {
+		const day = midnight(new Date((secs || 0) * 1000))
+		if (day === held) return
+		held = day
+		out.push({ i, secs, text: day_label(secs, now, locale) })
+	})
+	return out
 }

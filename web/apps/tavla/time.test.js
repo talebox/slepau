@@ -1,17 +1,20 @@
 /**
- * The row's own date (`lib/time.js::stamp`, `docs/ui/plan.md` §The chat's own
+ * The clock's readings (`lib/time.js`, `docs/ui/plan.md` §The chat's own
  * silence).
  *
- * A chat list carries no day headings and no "5 s ago": today is its clock
- * time, yesterday is Wednesday's own word, the last week is the day it was,
- * and older is the day and month. The clock is handed in, so the whole rule is
- * held without a browser — and the absolute instant it never shows stays in
- * the `<time>`'s `title` (`absolute`) and `datetime` (`iso`).
+ * A chat list carries no "5 s ago": today is the device's own clock time (its
+ * hour cycle, never ours), yesterday is Wednesday's own word, the last week is
+ * the day it was, and older is the day and month. **A conversation tells the
+ * day once** — a label above each day's first message (`day_label`,
+ * `day_labels`, the owner's ruling) — and the messages under it keep their
+ * clock time alone. The clock is handed in, so the whole rule is held without
+ * a browser — and the absolute instant it never shows stays in the `<time>`'s
+ * `title` (`absolute`) and `datetime` (`iso`).
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { absolute, iso, stamp, when } from "./lib/time.js"
+import { absolute, day_label, day_labels, iso, stamp, time_of, when } from "./lib/time.js"
 
 /** A fixed now: Wednesday 2026-09-02, 15:04 local. */
 const now = new Date(2026, 8, 2, 15, 4, 0)
@@ -43,12 +46,30 @@ test("no instant, no triple: a message still sending has no time, and nothing th
 	)
 })
 
-test("today is the clock's own time, zero-padded", () => {
-	assert.equal(stamp(at(2026, 8, 2, 9, 59), now), "09:59")
-	assert.equal(stamp(at(2026, 8, 2, 0, 5), now), "00:05")
-	assert.equal(stamp(at(2026, 8, 2, 23, 59), now), "23:59")
+test("today is the clock's own time, in the device's hour cycle", () => {
+	// **The cycle is the system's, never ours** (the owner's ruling,
+	// 2026-09-28): the same instant reads `09:59` on a 24-hour device and
+	// `9:59 AM` on a 12-hour one, and nothing here overrides the locale.
+	assert.equal(time_of(at(2026, 8, 2, 9, 59), "en-GB", false), "09:59")
+	assert.equal(time_of(at(2026, 8, 2, 9, 59), "en-US", true), "9:59 AM")
+	assert.equal(time_of(at(2026, 8, 2, 0, 5), "en-GB", false), "00:05")
+	assert.equal(time_of(at(2026, 8, 2, 15, 4), "en-GB", false), "15:04")
+	assert.equal(time_of(at(2026, 8, 2, 15, 4), "en-US", true), "3:04 PM")
+	// No cycle named: the device's own — and it is one of the two, never a third
+	// reading of our own invention.
+	const mine = time_of(at(2026, 8, 2, 9, 59))
+	const twelve = time_of(at(2026, 8, 2, 9, 59), undefined, true)
+	const twenty = time_of(at(2026, 8, 2, 9, 59), undefined, false)
+	assert.ok(
+		mine === twelve || mine === twenty,
+		`the device's own hour cycle, not ours: ${mine}`,
+	)
+	// The row's stamp reads the same rule for today, so a list and the message
+	// under it can never disagree about a time.
+	assert.equal(stamp(at(2026, 8, 2, 9, 59), now), time_of(at(2026, 8, 2, 9, 59)))
+	assert.equal(stamp(at(2026, 8, 2, 0, 5), now), time_of(at(2026, 8, 2, 0, 5)))
 	// A stamp ahead of the clock is skew, not a promise: it reads as today.
-	assert.equal(stamp(at(2026, 8, 2, 16, 4), now), "16:04")
+	assert.equal(stamp(at(2026, 8, 2, 16, 4), now), time_of(at(2026, 8, 2, 16, 4)))
 })
 
 test("yesterday is its own word, whatever the hour", () => {
@@ -84,4 +105,53 @@ test("a message's own line hands the relative phrase in — the hover says both"
 	assert.equal(said.text, stamp(secs), "the numeral on screen is the same rule either way")
 	assert.equal(said.datetime, iso(secs))
 	assert.equal(when(secs, { ago: null }).title, absolute(secs), "no phrase, no dash")
+})
+
+test("the day is said once, in the device's own words", () => {
+	// Today and yesterday are the house's two words; anything older is the
+	// **system's own short date** (`8/27/2026`, `27/08/2026` — whatever it
+	// writes), never a fixed format of ours.
+	assert.equal(day_label(at(2026, 8, 2, 9, 59), now), "Today")
+	assert.equal(day_label(at(2026, 8, 1, 0, 1), now), "Yesterday")
+	assert.equal(day_label(at(2026, 8, 1, 23, 59), now), "Yesterday")
+	// An instant ahead of the clock is skew, not a promise: today, exactly as
+	// `stamp` reads it.
+	assert.equal(day_label(at(2026, 8, 3, 9), now), "Today")
+	const older = at(2026, 7, 27, 8)
+	assert.equal(day_label(older, now), new Date(older * 1000).toLocaleDateString())
+	assert.ok(!/Today|Yesterday/.test(day_label(older, now)), "a date, not a word")
+})
+
+test("a label stands before each day's first message, one per day", () => {
+	// The log's own order, oldest first: one message two days back, two
+	// yesterday, three today — three days, three labels, at the right indices.
+	const log = [
+		at(2026, 7, 31, 22, 5),
+		at(2026, 8, 1, 0, 1),
+		at(2026, 8, 1, 23, 59),
+		at(2026, 8, 2, 9, 59),
+		at(2026, 8, 2, 10, 30),
+		at(2026, 8, 2, 23, 59),
+	]
+	assert.deepEqual(
+		day_labels(log, now).map((l) => [l.i, l.text]),
+		[
+			[0, day_label(log[0], now)],
+			[1, "Yesterday"],
+			[3, "Today"],
+		],
+	)
+	// The label's words are the day rule's, read for the message it stands
+	// before — one home for both, so a sticky label and a standing one agree.
+	assert.deepEqual(
+		day_labels(log, now).map((l) => l.text),
+		[day_label(log[0], now), day_label(log[1], now), day_label(log[3], now)],
+	)
+	// The cut is the calendar's midnight, not 24 hours from the first message:
+	// 23:59 and 00:01 are two days.
+	assert.equal(day_labels([at(2026, 8, 1, 23, 59), at(2026, 8, 2, 0, 1)], now).length, 2)
+	// One day (or one message) is one label; nothing said, nothing to label.
+	assert.deepEqual(day_labels([at(2026, 8, 2, 9)], now).map((l) => l.i), [0])
+	assert.deepEqual(day_labels([], now), [])
+	assert.deepEqual(day_labels(undefined, now), [])
 })

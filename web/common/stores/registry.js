@@ -68,10 +68,20 @@ export const REGISTRY = [
 	// tavla gates itself (`@comps/Gate.svelte`, members). An island and not a
 	// standalone door because — unlike samn/zarci — it *is* routed on the
 	// front door, so the shell's origin reaches its api at /tavla/.
+	//
+	// `corner` is where this island's gear parks, and the one per-island fact
+	// about the notch discipline: `@stores/islands` publishes it on <body> the
+	// way `hue_offset` publishes the tilt, the stylesheet's three classes follow
+	// it, and the machine reads it here. Tavla's drawer is the screen's left
+	// edge and its head is a full-width bar, so the crescent, its name and the
+	// launcher's hitbox take the *right* — the one corner this island can move
+	// (docs/ui/chrome.md, "the notch discipline"). An entry that says nothing
+	// gets the left.
 	{
 		name: "tavla",
 		hue_offset: 45,
 		teeth: 22,
+		corner: "right",
 		prefix: island_prefix("tavla"),
 	},
 	// vreji gates itself (`@comps/Gate.svelte`). It has no entry in `HOSTS`,

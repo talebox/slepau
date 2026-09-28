@@ -29,11 +29,13 @@ import Home from "../../apps/talebox/Home.svelte";
 export const island$ = writable();
 
 /**
- * Publish the island three ways, because three different things need it and
+ * Publish the island four ways, because four different things need it and
  * only one of them is a Svelte component: the palette (an inline custom
  * property on the `.hue-scope` element), the machine's pose (a `data-` hook
  * for `shell.scss`, since `#chrome` and `#island` are separate roots' hosts
- * and neither component owns the other's element), and the shell's own tree.
+ * and neither component owns the other's element), the notch discipline (the
+ * corner the gear parks in, a `data-` hook the shared stylesheet reads), and
+ * the shell's own tree.
  */
 function announce(entry) {
 	// The hue tilt is set on <body> — the `.hue-scope` element — not on the
@@ -48,6 +50,14 @@ function announce(entry) {
 	// an already-tilted ground (`Shell.svelte`'s .slab). Do not put a transition
 	// on the offset to soften this — water.css says what that cost.
 	document.body.style.setProperty("--hue-offset", entry.hue_offset ?? 0);
+	// …and the corner this island's gear parks in, the other per-island chrome
+	// fact (`entry.corner`, `@stores/registry`). An attribute, not a custom
+	// property: it switches *physical* sides — which edge `.notch-clear` indents
+	// from, where the launcher's hitbox stands — and CSS has no arithmetic that
+	// turns a sign into "the other side". Always written, so the stylesheet's
+	// base rules are the left and the right is the exception, and the document
+	// never keeps a corner the island that asked for it has left.
+	document.body.dataset.gearCorner = entry.corner === "right" ? "right" : "left";
 	// Same element, same cut: an island that keeps its lights down (`dark`,
 	// `@stores/registry`) wears `.darkroom` where the palette is re-run
 	// (water.css) — the machine's corner goes dark with it.

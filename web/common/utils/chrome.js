@@ -47,10 +47,11 @@ export const KNOBS = {
 	 */
 	sliver: 40,
 	/**
-	 * px from the left edge to the gear's centre in the visit pose. The mesh
-	 * contact point sits directly above the centre, so this is *also* how far
-	 * on-screen the contact is: at 0 it is exactly on the corner, and below 0
-	 * the gear is visibly turning against nothing.
+	 * px from the gear's *own* corner to its centre in the visit pose — the
+	 * corner its island's registry asks for, which is the left unless an entry
+	 * says otherwise. The mesh contact point sits directly above the centre, so
+	 * this is *also* how far on-screen the contact is: at 0 it is exactly on the
+	 * corner, and below 0 the gear is visibly turning against nothing.
 	 */
 	depth: 30,
 	/** s to roll the whole way in (or out); a shorter trip takes proportionally less */
@@ -101,6 +102,16 @@ export function parts(teeth, width_mu) {
 export const x_rest = (p, k) => mu(k.sliver, k) - p.tip;
 /** …and where it comes to. Contact is visible at ≥ 0; the slider knows. */
 export const x_visit = (p, k) => mu(k.depth, k);
+/**
+ * The gear's centre in the caller's units, from the corner its island asked
+ * for. `x` is the schedule's own number — its distance from the gear's own
+ * corner — and `box` is the surface it rides; the right corner is the mirror
+ * of the *placement* and nothing else. Feed the answer to `spin` and the roll
+ * turns the way the mirrored travel demands while the tick keeps its sign,
+ * which is the whole of "mirroring the pixels is fine, mirroring the rotation
+ * is not" (docs/ui/chrome.md, "The anatomy").
+ */
+export const seat = (x, box, corner) => (corner === "right" ? box - x : x);
 /** how far it drops out of mesh: past the teeth, plus the daylight you see */
 export const x_drop = (k) => 2 * ADD + mu(k.gap, k);
 
@@ -333,7 +344,13 @@ export function pose(s, p, k) {
 	};
 }
 
-/** the gear's own rotation, in degrees: what it rolled plus what it ticked */
+/** the gear's own rotation, in degrees: what it rolled plus what it ticked.
+ *  `x` is the gear's seat in the caller's *absolute* units — not its distance
+ *  from its corner, which is the schedule's own number (`seat` is the one
+ *  conversion) — because that is the form the no-slip law takes: the roll's
+ *  turn follows the position, whichever corner the gear is parked in, and the
+ *  tick (`turns`) keeps its sign wherever it stands. Mirrored pixels, never a
+ *  mirrored turn (docs/ui/chrome.md, "The anatomy"). */
 export const spin = (p, x, turns) => (-(x / P + turns) * 360) / p.teeth;
 /**
  * …and the serration's, in module units. A tick is one pitch, the other way —

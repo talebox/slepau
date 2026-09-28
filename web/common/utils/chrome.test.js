@@ -12,6 +12,7 @@ import {
 	x_rest,
 	x_visit,
 	x_drop,
+	seat,
 	spin,
 	travel,
 } from "./chrome.js";
@@ -259,4 +260,34 @@ test("the visit's depth is also how far on screen the contact is", () => {
 	// …and at rest only the sliver shows
 	const k = { ...K, sliver: 8 };
 	assert.ok(Math.abs(x_rest(P26, k) + P26.tip - (8 * P) / k.pitch) < 1e-9);
+});
+
+test("the right corner mirrors the seat and keeps the turn honest", () => {
+	// The island's corner (`corner`, the registry entry) is the one place the
+	// chrome has a side. The rule is one sentence — mirror the *pixels*, never
+	// the turn — and these are its three consequences: the placement mirrors,
+	// the roll follows the seat (so a visit rolls instead of skidding), and the
+	// tick keeps the app's own sign on either screen.
+	const W = 800;
+	// 1. the placement is the mirror, and nothing else
+	for (const x of [x_rest(P26, K), x_visit(P26, K), 0])
+		assert.ok(Math.abs(seat(x, W, "right") - (W - seat(x, W, "left"))) < 1e-9);
+	const rest_l = seat(x_rest(P26, K), W, "left");
+	const visit_l = seat(x_visit(P26, K), W, "left");
+	const rest_r = seat(x_rest(P26, K), W, "right");
+	const visit_r = seat(x_visit(P26, K), W, "right");
+	// each corner's visit comes into its own screen
+	assert.ok(visit_l > rest_l, "left: the gear rolls right, on screen");
+	assert.ok(visit_r < rest_r, "right: the gear rolls left, on screen");
+	// 2. the roll rolls: `spin` reads the absolute seat, so the two sides turn
+	// the other way each — the way their own travel demands
+	const rolled_l = spin(P26, visit_l, 0) - spin(P26, rest_l, 0);
+	const rolled_r = spin(P26, visit_r, 0) - spin(P26, rest_r, 0);
+	assert.ok(Math.abs(Math.abs(rolled_l) - Math.abs(rolled_r)) < 1e-9, "one roll, mirrored");
+	assert.ok(rolled_l * rolled_r < 0, "…and the other way round, as the travel is");
+	// 3. a tick is one tooth of the app's own spin, in either corner
+	const tick_l = spin(P26, visit_l, 1) - spin(P26, visit_l, 0);
+	const tick_r = spin(P26, visit_r, 1) - spin(P26, visit_r, 0);
+	assert.ok(Math.abs(tick_l - tick_r) < 1e-9, "the tick's sign is the app's, not the corner's");
+	assert.ok(Math.abs(Math.abs(tick_l) - 360 / 26) < 1e-9, "one tick, one tooth");
 });

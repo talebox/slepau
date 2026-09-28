@@ -41,10 +41,10 @@
 	 * chrome's schedule, the flight, the dive and the entrance, and everything
 	 * painted is a pure function of those readings.
 	 *
-	 *		Which edge all of this happens on is `side`, and the machine moves as one
-	 *		piece — corner, hitbox, notch, column and curve. The corner is a stationary
-	 *		handover either way: the two racks may agree or disagree about which way
-	 *		the gear turns, and a standstill is honest under both (see `side`).
+	 *		Which edge the *launcher* happens on is `side`, and the machine moves as one
+	 *		piece — column and curve. The parked *corner* is the island's own, from its
+	 *		registry entry (`corner`), and is only left for every island that does not
+	 *		ask (see the prop).
 	 *
 	 * The geometry may decline: a box the curve won't seat falls back to the
 	 * old overlay (`Gears` in a stage anchored to the same edge, a crossfade),
@@ -89,6 +89,7 @@
 		x_rest,
 		x_visit,
 		travel,
+		seat,
 	} from "@utils/chrome";
 	import {
 		KNOBS as ENT,
@@ -157,12 +158,15 @@
 	 * runner-up. (This declaration used to say "right" while the shell shipped
 	 * "left" — docs/ui/plan.md §Owed, SHELL-12.)
 	 *
-	 * **The parked corner does not move with it.** The top-left is reserved by
-	 * decree (docs/ui/chrome.md, "the notch discipline") and it is where the
-	 * launcher teaches itself; a mirror that relocated the one affordance every
-	 * island shows all day would be a different product, not a second pose. So on
-	 * either edge the gear parks top-left, rolls a little way along the serration
-	 * to where the rack's descent line is, and goes down.
+	 * **The parked corner is not this prop's.** It follows the island's own
+	 * registry entry (`corner`), because it is a fact about the island's layout
+	 * and not about the launcher: the decree names the corner the registry asks
+	 * for, and only tavla asks for the right — its drawer owns the left edge and
+	 * cannot share it with a crescent (docs/ui/chrome.md, "the notch
+	 * discipline"). A mirror that relocated the one affordance every island
+	 * shows all day would be a different product, not a second pose. So the gear
+	 * parks in its island's corner, rolls along the serration to where the rack's
+	 * descent line is, and goes down.
 	 *
 	 * What *does* change is which way the gear rolls along the serration
 	 * (towards the left edge or the right) and which way it turns descending
@@ -296,6 +300,23 @@
 		? ((traveler.phase - seat_h(traveler.teeth, 0)) * 360) / traveler.teeth
 		: 0;
 	$: top_o = traveler ? { pxmu, N: traveler.teeth, dbake } : null;
+
+	/**
+	 * The corner this island's gear parks in, from its registry entry — left for
+	 * every island that does not ask, the right for tavla, whose drawer owns the
+	 * left edge. Not `side`: that is the rack's edge (see the prop).
+	 */
+	$: corner_right = entry?.corner === "right";
+	/**
+	 * The parked seat in absolute px. The schedule's `x` is the gear's own
+	 * distance from its corner, so the right corner mirrors the *placement* —
+	 * and only the placement. Everything that turns stays `rot_top` of this
+	 * absolute x: the roll's own rotation is what the position demands (a gear
+	 * rolling into the screen from the right rolls the other way), and the tick
+	 * keeps its sign, which is the one thing the app's gear always does the same
+	 * way (`spin`, "the tick follows each gear's canonical spin").
+	 */
+	const seat_x = (x) => seat(px(x, CK), W, corner_right ? "right" : "left");
 
 	let st = ch_start();
 	let heard = null;
@@ -468,7 +489,7 @@
 	function lead_now() {
 		if (mode === "parked") {
 			const now = ch_pose(st, p, CK);
-			return [px(now.x, CK), px(p.y + p.r + now.sunk * x_drop(CK), CK)];
+			return [seat_x(now.x), px(p.y + p.r + now.sunk * x_drop(CK), CK)];
 		}
 		return null;
 	}
@@ -507,8 +528,10 @@
 		// freeze the schedule where the eye last saw it; the flight owns the
 		// gear from here and the visit resumes from `rest` when it is home
 		st = { ...st, x: now.x, turns: now.turns, sunk: now.sunk };
+		// the gear's own corner's seat, in absolute px — the path is a screen path
+		const from = [seat_x(now.x), px(p.y + p.r + now.sunk * x_drop(CK), CK)];
 		const path = flight_path({
-			from: [px(now.x, CK), px(p.y + p.r + now.sunk * x_drop(CK), CK)],
+			from,
 			x_desc: tx + s_map * head.at[0],
 			y_seat: s_map * head.at[1],
 			y_serr: px(DED, CK),
@@ -523,7 +546,7 @@
 			d: 0,
 			d0: 0,
 			d1: path.L,
-			R: rot_top(px(now.x, CK), now.turns, top_o),
+			R: rot_top(from[0], now.turns, top_o),
 			s0: s,
 		};
 		tempo(fl);
@@ -548,7 +571,7 @@
 		}
 		// from the seat: the return path starts at the parked rest pose
 		const path = flight_path({
-			from: [px(x_rest(p, CK), CK), px(p.y + p.r, CK)],
+			from: [seat_x(x_rest(p, CK)), px(p.y + p.r, CK)],
 			x_desc: tx + s_map * head.at[0],
 			y_seat: s_map * head.at[1],
 			y_serr: px(DED, CK),
@@ -819,8 +842,9 @@
 			: true);
 
 	/** where the gear is when it is wholly past the corner it came in through —
-	 *  off the serration's left end, invisible, which is what makes the rest of
-	 *  the trip free */
+	 *  off the serration's own end (left or right, it is the same number: the
+	 *  gear's distance from its corner), invisible, which is what makes the rest
+	 *  of the trip free */
 	$: x_gone = p ? -p.tip - 1 : 0;
 
 	/** the scale that makes this island's gear `BERTH_R` across, whatever its
@@ -1039,9 +1063,9 @@
 		if (!dp)
 			dp = {
 				xu: now.x,
-				x: px(now.x, CK),
+				x: seat_x(now.x),
 				y: px(p.y + p.r + now.sunk * x_drop(CK), CK),
-				R: rot_top(px(now.x, CK), now.turns, top_o),
+				R: rot_top(seat_x(now.x), now.turns, top_o),
 				kk: pxmu,
 				serr: 1,
 			};
@@ -1051,7 +1075,7 @@
 			if (!on_serr) {
 				if (bt_to?.edge) steps.push(LEG.slide([dp.x, dp.y], berth_pts(bt_to).off));
 				steps.push(
-					LEG.warp([px(x_gone, CK), px(p.y + p.r, CK)], x_gone, pxmu),
+					LEG.warp([seat_x(x_gone), px(p.y + p.r, CK)], x_gone, pxmu),
 				);
 			}
 			// …and in on the serration. `y0` only when we are still *on* it: the
@@ -1082,7 +1106,7 @@
 		if (g.k === "roll") {
 			const e = ease_in_out(u);
 			dp.xu = lerp(g.x0, g.x1, e);
-			dp.x = px(dp.xu, CK);
+			dp.x = seat_x(dp.xu);
 			// a gear that was sunk out of mesh climbs back into it as it goes; there
 			// is nothing to jam against once it is off the rack
 			dp.y = lerp(g.y0 ?? px(p.y + p.r, CK), px(p.y + p.r, CK), e);
@@ -1322,7 +1346,7 @@
 		dv.x0 = dv.x1;
 		dv.y0 = dv.y1;
 		dv.k0 = dv.k1;
-		dv.x1 = px(x_rest(p, CK), CK);
+		dv.x1 = seat_x(x_rest(p, CK));
 		dv.y1 = px(p.y + p.r, CK);
 		dv.k1 = pxmu;
 		dv.s0 = s;
@@ -1527,7 +1551,7 @@
 				// whole of the difference — continuous with the roll out, and with the
 				// roll back in, which resumes from this same pair.
 				const now = ch_pose(st, p, CK);
-				dp.R = rot_top(px(dp.xu, CK), now.turns, top_o);
+				dp.R = rot_top(seat_x(dp.xu), now.turns, top_o);
 				pip(now);
 			}
 			x = dp.x;
@@ -1538,7 +1562,7 @@
 			notch(dp.xu, 0);
 		} else if (mode === "parked" || (!seated && mode !== "dive" && !dv)) {
 			const now = ch_pose(st, p, CK);
-			x = px(now.x, CK);
+			x = seat_x(now.x);
 			y = px(p.y + p.r + now.sunk * x_drop(CK), CK);
 			k = pxmu;
 			R = rot_top(x, now.turns, top_o);
@@ -1885,6 +1909,7 @@
 	{#if mode === "parked" || mode === "closing"}
 		<button
 			class="corner"
+			class:right={corner_right}
 			type="button"
 			aria-label={family ? `Open the launcher — ${family}` : "Open the launcher"}
 			on:click={() => dispatch("open")}
@@ -2152,6 +2177,11 @@
 		background: none;
 		pointer-events: auto;
 		cursor: pointer;
+	}
+	/* the island's own corner: the decree follows the registry (see `seat_x`) */
+	.corner.right {
+		left: auto;
+		right: 0;
 	}
 	/* the dive's stage: centered on the covering disc (the gear's center is
 	   W/2, H/2 in this pose) — the shell slab's box, on the machine's cover */

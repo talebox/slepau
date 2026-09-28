@@ -58,6 +58,10 @@
 		graffiti: 0.5,
 		still: false,
 		label: "chunk",
+		// which corner the gear parks in (`Chrome.svelte`'s `corner`) — the
+		// per-island fact the registry gives tavla, and one a person should be
+		// able to look at instead of imagining (docs/ui/chrome.md)
+		corner: "left",
 	};
 	const KEY = "chrome-playground";
 	let k = kept(KEY, DEFAULTS);
@@ -250,9 +254,10 @@
 
 	<!--
 		A real island's box: positioned, with content that has an opinion about
-		the top-left corner. The chrome insets itself into the top of it and
-		declares what it covers, so the crowding question can actually be seen
-		rather than imagined.
+		the corner its gear parks in. The chrome insets itself into the top of it
+		and declares what it covers, so the crowding question can actually be seen
+		rather than imagined — and the corner is a switch, because tavla's
+		registry entry asks for the other one.
 	-->
 	<div class="stage island">
 		<Chrome
@@ -261,6 +266,7 @@
 			hue={-15}
 			safety={k.safety}
 			graffiti={+k.graffiti}
+			corner={k.corner}
 			reduce={k.still}
 			expose
 			{knobs}
@@ -355,6 +361,13 @@
 				Safety
 				<select bind:value={k.safety}>
 					{#each TONES as t}<option value={t}>{t}</option>{/each}
+				</select>
+			</label>
+			<label class="flat">
+				Corner
+				<select bind:value={k.corner}>
+					<option value="left">left</option>
+					<option value="right">right</option>
 				</select>
 			</label>
 		</span>

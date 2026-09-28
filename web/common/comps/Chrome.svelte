@@ -5,8 +5,9 @@
 	 * The entire permanent furniture of every island is the serration — four to
 	 * eight pixels of tooth along the top edge, in the household's hue. That is
 	 * the whole rent. Everything else here is *transient*: the app's own gear
-	 * lives off-screen past the top-left corner, meshed with the serration, and
-	 * rolls in when there is something to say.
+	 * lives off-screen past its corner — the top-left by default, the top-right
+	 * for an island whose registry entry asks for one (`corner`) — meshed with
+	 * the serration, and rolls in when there is something to say.
 	 *
 	 *   rest     a tooth-sliver at the corner, merging with the serration's end.
 	 *            All is well. It also seeds the launcher's hitbox — the thing
@@ -52,6 +53,7 @@
 		parts,
 		px,
 		mu,
+		seat,
 		start,
 		advance,
 		pose,
@@ -73,6 +75,19 @@
 	export let safety = "ok";
 	/** where the corner goes. The launcher; null leaves it a plain button. */
 	export let href = null;
+	/**
+	 * Which corner the gear parks in: "left" (the default, and every island's
+	 * until one's registry entry asks otherwise) or "right" — tavla's, whose
+	 * drawer owns the left edge and cannot share it with a crescent
+	 * (docs/ui/chrome.md, "the notch discipline").
+	 *
+	 * The side mirrors the *pixels*, never the rotation: `now.x` is the gear's
+	 * distance from its own corner, so the placement becomes `box − now.x`
+	 * while `spin` keeps reading the absolute x — which is the only way a roll
+	 * into the screen from the right turns the way rolling does, and the only
+	 * way one tick stays one tooth of the app's own spin.
+	 */
+	export let corner = "left";
 	/** overrides of `KNOBS` — the shell should pass none of these */
 	export let knobs = {};
 	/** the app gears' labels walk towards loud, and loud is reserved for state */
@@ -171,10 +186,14 @@
 	 */
 	function paint(now) {
 		const s = host.style;
+		// the corner's mirror: the placement flips, the turn does not — the roll
+		// is the one the gear's absolute seat demands, and one tick is one tooth
+		// whichever corner it came from (see `corner`)
+		const x = seat(now.x, w_mu, corner);
 		s.setProperty("--slide", travel(now.turns));
-		s.setProperty("--gx", now.x);
+		s.setProperty("--gx", x);
 		s.setProperty("--gy", p.y + p.r + now.sunk * x_drop(k));
-		s.setProperty("--turn", spin(p, now.x, now.turns));
+		s.setProperty("--turn", spin(p, x, now.turns));
 		// what the gear is covering, for the island to lay out around — the
 		// camera-notch answer to a shell that intrudes (docs/ui/chrome.md)
 		notch(s, now);
@@ -189,6 +208,7 @@
 
 <div
 	class="chrome tone-{safety}"
+	class:right={corner === "right"}
 	class:still
 	bind:this={host}
 	bind:clientWidth={box_w}
@@ -226,8 +246,9 @@
 	</svg>
 
 	<!--
-		The corner is reserved, by decree, for this and nothing else
-		(docs/ui/chrome.md, "the notch discipline"). A sliver is not a button, so
+		The corner is reserved, by decree, for this and nothing else — whichever
+		corner the island's registry asks for (docs/ui/chrome.md, "the notch
+		discipline"). A sliver is not a button, so
 		the target is generous and invisible, and it teaches itself: the thing
 		that keeps appearing here is the thing you learn to tap.
 
@@ -343,6 +364,11 @@
 		background: none;
 		pointer-events: auto;
 		cursor: pointer;
+	}
+	/* the gear's own border, whichever one the registry asked for */
+	.chrome.right .corner {
+		left: auto;
+		right: 0;
 	}
 	/* Reduced motion: the schedule already cuts instead of rolling, so all that
 	   is left is to stop paying for compositor layers nothing is moving on. */

@@ -100,6 +100,28 @@ test("optics.nu's HUES mirrors the registry", () => {
 		assert.equal(table[name], hue, `optics.nu HUES.${name}`)
 })
 
+// Catches a corner named in the registry and never published — the gear parks
+// somewhere the entry did not ask for, or the island lays out around a corner
+// that moved (`docs/ui/chrome.md`, the notch discipline).
+test("the corner an island asks for is published where the stylesheet reads it", () => {
+	// exactly the islands that ask for one say so, and the sample is not empty
+	const asked = [...registry.matchAll(/corner:\s*"(left|right)",/g)];
+	assert.equal(asked.length, 1, "found " + asked.length + " corners (is this watching nothing?)");
+	assert.equal(asked[0][1], "right", "the right corner is tavla's, whose drawer owns the left");
+	const at = registry.indexOf("corner:");
+	assert.ok(
+		registry.lastIndexOf('name: "tavla"', at) > registry.lastIndexOf('name: "kurji"', at),
+		"the corner sits in tavla's entry, beside its teeth"
+	);
+	// …and the loaders publish it on the body, the element the stylesheet's
+	// notch classes and the machine both read — left written out, so the
+	// document never keeps a corner the island that asked for it has left
+	assert.match(
+		islands,
+		/dataset\.gearCorner\s*=\s*entry\.corner === "right"\s*\?\s*"right"\s*:\s*"left"/
+	);
+});
+
 test("every entry builds its prefix from the shared rule", () => {
 	// Not `prefix: "/app/chunk"`. The island calls `app_base(name)` to find its
 	// own routes; if the shell wrote its own copy the two could disagree about

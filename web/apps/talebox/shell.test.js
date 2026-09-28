@@ -30,6 +30,8 @@ const identity = code("../../common/comps/Identity.svelte");
 const search = code("../../common/comps/Search.svelte");
 const drawer = code("../../common/comps/Drawer.svelte");
 const machine = code("../../common/comps/Machine.svelte");
+const chrome = code("../../common/comps/Chrome.svelte");
+const optics = raw("../../common/optics/styles/index.css");
 const shell = code("./Shell.svelte");
 const home = code("./Home.svelte");
 
@@ -136,7 +138,26 @@ test("chrome.md states the pitch @utils/chrome implements (SHELL-12)", () => {
 		...doc.matchAll(/settled at \*\*(\d+)px/gi),
 		...doc.matchAll(/pitch\s+(\d+)\s*,/gi),
 	].map((m) => Number(m[1]));
-	assert.ok(claims.length >= 2, `chrome.md still names the pitch (${claims.length} claims)`);
+	assert.ok(claims.length >= 2, "chrome.md still names the pitch (" + claims.length + " claims)");
 	for (const n of claims)
-		assert.equal(n, KNOBS.pitch, `chrome.md says pitch ${n}, @utils/chrome says ${KNOBS.pitch}`);
+		assert.equal(n, KNOBS.pitch, "chrome.md says pitch " + n + ", @utils/chrome says " + KNOBS.pitch);
+});
+
+test("the parked corner is the island's, and the vocabulary follows it", () => {
+	// The decree names the corner the registry asks for (docs/ui/chrome.md,
+	// "the notch discipline"). The machine reads its entry and stands the
+	// launcher's hitbox there; the playground's chrome takes the same side as a
+	// prop, so the reference implementation cannot drift from the live one.
+	assert.match(machine, /\$: corner_right = entry\?\.corner === "right"/, "Machine asks the entry");
+	assert.match(machine, /class:right=\{corner_right\}/, "…and puts its hitbox on the right");
+	assert.match(chrome, /export let corner = "left"/, "Chrome declares the side");
+	assert.match(chrome, /class:right=\{corner === "right"\}/, "…and rides it as a class");
+	// One vocabulary: the three notch classes live in the shared sheet, and the
+	// sideways one follows the body hook the loaders write — never a second,
+	// hand-rolled set inside an island.
+	assert.match(
+		optics,
+		/body\[data-gear-corner="right"\] \.notch-clear/,
+		"the sheet follows the body hook"
+	);
 });

@@ -17,7 +17,9 @@ One machine, in the shell above `#island`, never unmounts; the chrome, the
 launcher, the home hero and the transition are poses of it:
 
 1. **Parked (chrome).** Inside any app: the serration along the top edge
-   plus the visiting gear at the top-left corner. The gear *is* the current
+   plus the visiting gear at its island's corner — the top-left by default,
+   the right for an island whose registry entry says `corner: "right"`
+   (tavla's, whose drawer owns the left edge). The gear *is* the current
    app's gear — same tooth count, same DOM node.
 2. **Overlay (launcher).** The machine blooms over the blurred island: the
    frame unfolds from serration to ring (wide) or racks (narrow), the app
@@ -49,21 +51,31 @@ element the gears mesh against — is exactly one on screen at a time.
   full width**, drawn past the visible range so no end shows. The frame's
   parked pose, the one ambient surface every screen keeps; **ok** is the
   app's own hue, **warn/bad** the household's alarm tones.
-- **The gear** — the current app's actual gear, centre off-screen past the
-  top-left corner, meshing the serration. Teeth come from the registry's
+- **The gear** — the current app's actual gear, centre off-screen past that
+  corner, meshing the serration. Teeth come from the registry's
   per-island `teeth` (18–26 today; `BASE_TEETH` 26, clamped 10–64); the
   ring solves its own count from its planets. One tick = one tooth pitch =
   360/N of rotation (kurji 13.8°, vreji 20°) and one pitch of serration
   travel; pitch, the one scale knob, settled at **15px** — small teeth
   read as noise long before they read as small.
 
+**Which corner** is the island's own: the registry entry's `corner`, left
+when it says nothing, `right` for tavla — and `@stores/islands` publishes it
+as `body[data-gear-corner]`, the hook the notch classes read. The side
+mirrors the *pixels* and nothing else. The gear's seat is the same function
+of its absolute x either way, so a visit rolls in from the corner it lives
+in, turning the way that roll demands, while the tick keeps the sign it has
+on every other screen (see §The tick contract) and the serration's travel is
+untouched. Mirroring the *turn* with the picture would leave the gear
+skidding sideways on every visit and each tick against the grain.
+
 Teeth may move because they are periodic; text may not — labels ride a
 stationary layer (the gear's name on its axle cap). Its three poses:
 
 | pose | what shows | overlap |
 |---|---|---|
-| **Rest** | a **40px** crescent of the gear's right edge down the left border — one radius below the serration's pitch line; it seeds the launcher's invisible hitbox | effectively zero |
-| **Visit** | on a tick — yours or a member's — it rolls in along the serration to **30px** inside the left edge, turns its whole pitches, lingers, rolls back out (~0.2s) | a beat |
+| **Rest** | a **40px** crescent of the gear's edge down its border — one radius below the serration's pitch line (its right edge on the left corner, its left edge on the right); it seeds the launcher's invisible hitbox | effectively zero |
+| **Visit** | on a tick — yours or a member's — it rolls in along the serration to **30px** inside its own edge, turns its whole pitches, lingers, rolls back out (~0.2s) | a beat |
 | **Jam** | it rolls in, drops 2–3px out of mesh, stays parked with a visible gap until resolved; then it re-engages, whirrs out the backlog, rolls away | on purpose — an alarm is *supposed* to cost pixels |
 
 The rent of every screen is the serrated hairline; the three states read
@@ -128,17 +140,26 @@ variables (`--serration-h`, `--gear-notch-w/h`) and islands consume them
 through three classes, in `web/common/optics/styles/index.css` — the whole
 vocabulary. A fourth, hand-rolled, is a screen that will drift.
 
+The **corner is the island's**: the decree names the one its registry entry
+asks for (`corner`; the left when an entry says nothing, the right for
+tavla), and the classes follow it. The numbers never change meaning —
+`--gear-notch-w/h` are how far the gear stands off *its own* border — and
+`--notch-inset` means "how far from that edge you already stand", so
+`.notch-clear` indents from whichever edge the gear is on. The two vertical
+classes are the same on either side: a serration is the whole top edge, and
+a thing that cannot move sideways still goes below the gear.
+
 | class | for | what it does |
 |---|---|---|
-| `.serration-pad` | a top surface whose left corner is empty | pads `--serration-h` + `--serration-gap` (4px) |
-| `.notch-clear` | one line that hits the corner | indents past `--gear-notch-w` plus `--notch-clear-gap` (12px), less `--notch-inset` (how far from the viewport's left edge you already stand — a centred column owes only the remainder), and follows the gear out on a visit |
-| `.notch-drop` | a top-left thing that can't move sideways: a takeover's header, an editor's first line | pads `--gear-notch-h` (floor `--notch-gap`, 8px), i.e. goes *below* the gear |
+| `.serration-pad` | a top surface whose corner on the gear's side is empty | pads `--serration-h` + `--serration-gap` (4px) |
+| `.notch-clear` | one line that hits the corner | indents past `--gear-notch-w` plus `--notch-clear-gap` (12px), less `--notch-inset` (how far from that edge you already stand — a centred column owes only the remainder), from the left edge or, under `body[data-gear-corner="right"]`, from the right, and follows the gear out on a visit |
+| `.notch-drop` | a thing at the top that can't move sideways: a takeover's header, an editor's first line | pads `--gear-notch-h` (floor `--notch-gap`, 8px), i.e. goes *below* the gear |
 
 `--gear-notch-h` contains the serration, so `.notch-drop` does not stack
 with `.serration-pad`; standalone doors have no machine and the fallbacks
-make all three a no-op — safe to write unconditionally. The **top-left
-corner is reserved**, by decree, for the sliver and its hitbox only: so it
-dies by decision, not a thousand overlaps.
+make all three a no-op — safe to write unconditionally. **The corner the
+island's registry asks for is reserved**, by decree, for the sliver and its
+hitbox only: so it dies by decision, not a thousand overlaps.
 
 ### …and what a takeover does instead
 

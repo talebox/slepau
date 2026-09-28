@@ -170,7 +170,14 @@
 
 </script>
 
-<article class="msg assistant" class:run-head={run_head} class:picking class:picked use:press={press_params}>
+<article
+	class="msg assistant"
+	class:run-head={run_head}
+	class:picking
+	class:picked
+	data-at={msg.at ?? ""}
+	use:press={press_params}
+>
 	<!-- **Who said it** (`docs/tavla.md` §0): the box's words are attributed
 	     like anybody's — once per run, so two turns in a row do not say it
 	     twice — but only where a name is the one thing that tells two speakers

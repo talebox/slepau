@@ -9,9 +9,12 @@
 	 * `.msg .time-slot`) — and a media-only message wears it over the band's own
 	 * corner.
 	 *
-	 * The time is a numeral (`lib/time.js::stamp`): `09:59` / `Yesterday` /
-	 * `Mon` / `12/08`, with the absolute instant and the relative reading in
-	 * the `title`. A state is a **mark** — a clock, a red `!` — whose sentence
+	 * The time is a numeral (`lib/time.js::time_of`): the clock time in the
+	 * device's own hour cycle (`09:59` / `9:59 AM`) — never a day word, because
+	 * **the day is said once**, above the day's first message (`Log.svelte`,
+	 * the owner's ruling 2026-09-28). The absolute instant and the relative
+	 * reading stay in the `title`: a deliberate peek is where "when exactly"
+	 * belongs. A state is a **mark** — a clock, a red `!` — whose sentence
 	 * is the `title`/`aria-label`, and whose click opens the acts that fix it
 	 * (`docs/ui/plan.md` §The chat's own silence: a failure is never silent,
 	 * and the acts are behind a deliberately opened surface).
@@ -19,7 +22,7 @@
 	import { passed_since_pretty } from "@utils/utils"
 	import ActIcon from "./ActIcon.svelte"
 	import { anchor_below } from "./lib/press.js"
-	import { when } from "./lib/time.js"
+	import { time_of, when } from "./lib/time.js"
 
 	/** The message whose time this is. */
 	export let msg
@@ -30,12 +33,14 @@
 	export let on_acts = null
 
 	/** The relative reading (`13 s ago`) a hover gets, beside the absolute
-	 *  instant the drawer's rows already carry. The numeral stands on screen. */
+	 *  instant the drawer's rows already carry. The clock time stands on screen. */
 	$: ago = msg?.at ? passed_since_pretty(msg.at)?.[0] : null
-	/** The `<time>` triple, one rule (`lib/time.js::when`): what stands on
-	 *  screen, what a machine reads, and what a hover adds — the message's own
-	 *  line is the only place the relative phrase is handed in. */
+	/** The `<time>` triple, one rule (`lib/time.js::when`): what a machine
+	 *  reads, and what a hover adds — the message's own line is the only place
+	 *  the relative phrase is handed in. The drawn word is `time_of`'s clock
+	 *  reading (the day is said once, between the days). */
 	$: at = when(msg?.at, { ago })
+	$: said = msg?.at ? time_of(msg.at) : null
 </script>
 
 {#if state}
@@ -61,7 +66,7 @@
 	     it keeps the plate's own corner (`index.scss`, the `(hover: none)`
 	     pass). -->
 	<span class="msg-slot time-slot">
-		<time class="at" datetime={at.datetime} title={at.title}>{at.text}</time>
+		<time class="at" datetime={at.datetime} title={at.title}>{said}</time>
 	</span>
 {/if}
 

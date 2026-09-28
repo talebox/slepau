@@ -106,6 +106,15 @@
  * clean. The failed half needs the stack's door, so it is skipped on a `--base`
  * run.
  *
+ * `tavla-days` — **the day, said once, and the log's sticky label** (the
+ * owner's ruling, 2026-09-28): a conversation with messages on **three days**
+ * (`days_seed`: two older days staged as the box's own transcript file and
+ * adopted by today's real send), the label row standing above each day's first
+ * message (Today / Yesterday / the system's own date) and never inside a day,
+ * and every message's own line carrying its clock time; then the log scrolled
+ * back — the same words sticking to the top edge, gone five seconds after the
+ * last scroll. Its corpus needs the box's data folder, so it is a stack lane.
+ *
  * **Every walk starts from a known state** (`fresh_chat`: the drawer's Lyra
  * tab, whose fresh-thread row stands **always**, `lib/rooms.js::box_door`, so
  * any stack and any size can begin a fresh thread with her), and
@@ -140,6 +149,7 @@ export const TAVLA_FLOWS = [
 	"tavla-drawer",
 	"tavla-media",
 	"tavla-acts",
+	"tavla-days",
 ]
 
 /**
@@ -231,6 +241,13 @@ export const TAVLA_NAMED = [
 	".msg .band-slot",
 	".msg .state-mark",
 	".msg .state-mark.bad",
+	// **The day, said once** (the owner's ruling, 2026-09-28): the label row
+	// standing before each day's first message, and the same words sticking to
+	// the log's top while a hand scrolls back — `.day-sticky.on` is it standing,
+	// absent-or-off is it retired.
+	".log .day-label",
+	".log .day-sticky",
+	".log .day-sticky.on",
 	// The acts behind the hand: the gutter `⋯`, the menu it opens (icon and
 	// label), and the refusal said where the act was.
 	".msg .gutter-act",
@@ -371,6 +388,13 @@ async function call(base, path, { method = "GET", token = null, body } = {}) {
  *   in the household alice has **no thread with**. The roster is auth's, so a
  *   person with no chat cannot be staged, only lived — through auth's own
  *   invitation door. Only `tavla-drawer` pays for him.
+ * - `days` (with `data_dir`, the box's own `TAVLA_DATA_FOLDER`) — stage the
+ *   three-day thread the day labels and the sticky need (`days_seed` below):
+ *   older days as the box's own materialized transcript, adopted into the log
+ *   by today's real send. Only `tavla-days` pays for it, and only a stack this
+ *   lane raised can (a `--base` run has no box to stage files in).
+ * - `owner` — the member whose conversations these are (the login the run was
+ *   given); the staged transcript lands under their folder.
  */
 export async function tavla_seed({
 	base,
@@ -379,6 +403,9 @@ export async function tavla_seed({
 	media = false,
 	media_dir,
 	roster_extra = false,
+	days = false,
+	data_dir = null,
+	owner = "alice",
 } = {}) {
 	const room = mint()
 	const dm = mint()
@@ -502,6 +529,13 @@ export async function tavla_seed({
 	// lied. A beat for the box's own writes to be on disk is all this is.
 	await sleep(300)
 	const corpus = { bob: !!bob, milo, room, dm, lines: spoken }
+	if (days) {
+		// **The day is said once, and that needs more than one day**: the
+		// multi-day thread is its own corpus (`days_seed` below), only the
+		// `tavla-days` walk pays for it, and only a run that raised its own
+		// stack can stage it — the files live in the box's data folder.
+		corpus.days = await days_seed({ base, token, data_dir, owner, log })
+	}
 	if (media) {
 		// The band's corpus lands only where a walk opens it: a walk that never
 		// shows it pays nothing for ffmpeg, and the other walks' drawer keeps its
@@ -512,6 +546,185 @@ export async function tavla_seed({
 		corpus.media = await media_seed({ base, token, dir, log })
 	}
 	return corpus
+}
+
+// ── the multi-day corpus ──────────────────────────────────────────────
+// **The day is said once** (the owner's ruling, 2026-09-28), and a corpus
+// whose every conversation happened today cannot show it: a label row stands
+// above each day's first message, the same words stick to the log's top while
+// a hand scrolls back, and a message's own line carries its clock time alone —
+// none of that is visible without messages on more than one day. The plain
+// door stamps every message `at` its own clock (`tree.rs::add_node`) and no
+// door takes an `at`, so older days cannot be *said* through it. They are
+// **staged as the box's own materialized view** instead — a transcript file
+// (`conversations/<owner>/<id>.md`: the shape `manager::load_conversation`
+// reads, a box state the code knows — "a box with no log answers off the file
+// alone") — and then **adopted by a real send**: the today line goes through
+// the plain door, and that save commits the whole transcript to the log *with
+// the file's own `at` values* (`spine::commit`'s facts carry
+// `Op::MessageAdded.at` = the node's stamp), so the file, the log and every
+// view agree on the three days afterwards. The day a device reads is the
+// box's own fold, not this file's word of honour.
+
+/** The thread's own title, and the name the drawer's Lyra row wears. */
+const DAYS_TITLE = "the porch light"
+
+/** Two days back — the older date the labels' third form is about. */
+const DAYS_OLDER = [
+	["user", 18, 40, "the porch light's still out — I'll look at it in the morning"],
+	[
+		"assistant",
+		18,
+		41,
+		"Noted. The spare fuses live in the drawer by the meter, in the blue tin — I'll bring it up with the first light.",
+	],
+	["user", 18, 44, "if the tin is empty I'm blaming the house"],
+	[
+		"assistant",
+		18,
+		45,
+		"The house accepts no blame. Take the old fuse with you — the size is stamped on its end cap, and the shop keeps the ceramic kind.",
+	],
+	["user", 18, 47, "noted. the hall switch is loose too — same job, or a second one?"],
+	[
+		"assistant",
+		18,
+		48,
+		"A second one, and a small one: the plate is two screws and a wire. Photograph it before you loosen anything, so the way back is in the record.",
+	],
+]
+
+/** Yesterday: the same thread, the next morning. */
+const DAYS_YESTERDAY = [
+	["user", 8, 12, "morning — the tin was empty, so it's the hardware shop at nine"],
+	[
+		"assistant",
+		8,
+		13,
+		"Then it's a fuse and a short walk. Take the old one with you; the stamp on the end cap is the size they ask for.",
+	],
+	["user", 9, 35, "got two. one for the drawer, one for the light."],
+	[
+		"assistant",
+		9,
+		36,
+		"Good. Unplug the lamp before you swap it, and don't balance on that chair — the step ladder is by the door.",
+	],
+	["user", 9, 41, "the hall switch can wait for the weekend. did they have the ceramic ones?"],
+	[
+		"assistant",
+		9,
+		42,
+		"They did — the blue box on the counter, second shelf. Keep the spare in the tin this time and it will outlive the lamp.",
+	],
+]
+
+/** Today's line, and it is really said now: **the door's own, not the file's**
+ *  (the send is what adopts the staged days into the log). */
+const DAYS_TODAY = "the porch light's back on — it was the fuse after all"
+
+/** A local instant `days_ago` calendar days back, at `hour:minute` — the
+ *  calendar's own days, which is what `day_label` cuts at (never 24-hour
+ *  blocks). */
+function day_at(days_ago, hour, minute) {
+	const d = new Date()
+	d.setDate(d.getDate() - days_ago)
+	d.setHours(hour, minute, 0, 0)
+	return Math.floor(d.getTime() / 1000)
+}
+
+/**
+ * Stage the multi-day thread in the box's own data folder, adopt it with a
+ * real send, and answer what landed (the walk asserts against it).
+ *
+ * `data_dir` is the box's `TAVLA_DATA_FOLDER` — only a run that raised its
+ * own stack knows it (`shoot.mjs` hands `stack.dir`'s tavla folder over); a
+ * `--base` run has no box of its own to stage files in, and says so.
+ */
+async function days_seed({ base, token, data_dir, owner, log = console.log }) {
+	if (!data_dir) {
+		throw new Error(
+			"the multi-day seed needs the stack's own data folder — run tavla-days on a stack this lane raised, not --base"
+		)
+	}
+	const id = mint()
+	const older = DAYS_OLDER.map(([role, hour, minute, text]) => ({
+		role,
+		at: day_at(2, hour, minute),
+		text,
+	}))
+	const yesterday = DAYS_YESTERDAY.map(([role, hour, minute, text]) => ({
+		role,
+		at: day_at(1, hour, minute),
+		text,
+	}))
+	const staged = [...older, ...yesterday]
+	const keys = staged.map(() => mint())
+	// The lines are exactly what `to_markdown` writes: the padded role, the
+	// timestamp, the node key, the speaker on a person's line (the box's own
+	// words may stay unsigned — a box with no log has no name to sign them
+	// with), and the words.
+	const body = staged
+		.map(
+			(l, i) =>
+				`${l.role.padEnd(9)} [${l.at} ${keys[i]}${l.role === "user" ? ` ${owner}` : ""}]: ${l.text}`
+		)
+		.join("\n")
+	const md = [
+		`# Conversation ${id}`,
+		"",
+		"from: pixels",
+		"to: localhost",
+		`created: ${staged[0].at}`,
+		`updated: ${staged[staged.length - 1].at}`,
+		`turns: ${staged.filter((l) => l.role === "user").length}`,
+		"branches: 1",
+		`head: ${keys[keys.length - 1]}`,
+		`title: ${DAYS_TITLE}`,
+		`members: ${owner}`,
+		"assistant: yes",
+		"seq: 0",
+		"",
+		"## Main",
+		"",
+		body,
+		"",
+	].join("\n")
+	const dir = join(data_dir, "conversations", owner)
+	mkdirSync(dir, { recursive: true })
+	writeFileSync(join(dir, `${id}.md`), md)
+
+	// **A real send adopts it** (see the section's head): this is the one line
+	// of the thread the door is allowed to time, and it is a line said now.
+	await call(base, `/tavla/conversations/${id}/messages`, {
+		method: "POST",
+		token,
+		body: { text: DAYS_TODAY, client_id: mint() },
+	})
+
+	// **The box's own export is the proof the days landed**: if the save had
+	// re-rendered the file from a log of the box's clock, the staged stamps
+	// would be gone — and the seed would rather fail here, where the failure is
+	// still the seed's, than in a label the walk then has to explain.
+	const exported = await fetch(`${base}/tavla/conversations/${id}/export`, {
+		headers: { cookie: `auth=${token}` },
+	}).then((r) => r.text())
+	for (const l of staged) {
+		if (!exported.includes(`[${l.at} `)) {
+			throw new Error(`the multi-day seed lost ${l.at} (${l.text.slice(0, 30)}…): ${exported.slice(0, 400)}`)
+		}
+	}
+	log(
+		`[tavla] the multi-day thread ${id} is up: ${staged.length} staged lines over two days, adopted by today's send`
+	)
+	return {
+		id,
+		title: DAYS_TITLE,
+		older_at: older[0].at,
+		yesterday_at: yesterday[0].at,
+		lines: [...staged, { role: "user", at: null, text: DAYS_TODAY }],
+		today: DAYS_TODAY,
+	}
 }
 
 // ── the band's own corpus ────────────────────────────────
@@ -3217,6 +3430,229 @@ async function drive_acts(page, size, shoot, { base, pause_door, resume_door }) 
 	await shoot("failed-dropped", size)
 }
 
+// ── the day, said once ─────────────────────────────────────────────
+
+/** Bring the nth message to the log's own top edge — the scroll a hand makes
+ *  coming back up the log (a *decrease* in scrollTop, which is what raises the
+ *  sticky). */
+async function scroll_to_msg(page, i) {
+	const hit = await page.eval(`(() => {
+		const el = document.querySelector(".log")
+		const m = document.querySelectorAll(".msg")[${i}]
+		if (!el || !m) return false
+		el.scrollTop += m.getBoundingClientRect().top - el.getBoundingClientRect().top
+		return true
+	})()`)
+	if (!hit) throw new Error(`no message ${i} to scroll the log to`)
+	await page.settle()
+}
+
+/**
+ * **The picture's facts, read in the page and answered as sentences** (`[]`
+ * when they hold): the label rows' own words, one per day, in order; no label
+ * inside a day; and every message's line carrying its **clock time** — a
+ * reading of its own instant in the device's cycle, never a day word.
+ *
+ * `days` is the seed's own record (`days_seed`): the instants it staged, in the
+ * log's own order (`at` null is today's door line, which is really now).
+ */
+const DAYS_CHECK = (days) => `(() => {
+	const bad = []
+	const text = (el) => (el?.textContent || "").trim()
+	const log = document.querySelector(".log")
+	if (!log) return ["no log"]
+	const day_of = (secs) => new Date(secs * 1000).toDateString()
+	// What each day's label must say, off the seed's own instants: the system's
+	// own short date for the older day (lib/time.js::day_label's third form),
+	// and the two words for yesterday and today.
+	const older = ${days.older_at}
+	const yesterday = ${days.yesterday_at}
+	const want_label = {}
+	want_label[day_of(older)] = new Date(older * 1000).toLocaleDateString()
+	want_label[day_of(yesterday)] = "Yesterday"
+	want_label[day_of(Math.floor(Date.now() / 1000))] = "Today"
+
+	const labels = [...log.querySelectorAll(".day-label")]
+	const order = [...log.children].filter(
+		(el) => el.classList.contains("day-label") || el.classList.contains("msg")
+	)
+	const msgs = order.filter((el) => el.classList.contains("msg"))
+	if (msgs.length !== ${days.lines.length}) bad.push("the log holds " + msgs.length + " messages, not ${days.lines.length}")
+	if (labels.length !== 3) bad.push("the log holds " + labels.length + " labels, not 3")
+	if (!order.length || !order[0].classList.contains("day-label")) bad.push("the log does not open on a day label")
+
+	let held = null
+	let prev = null
+	for (const el of order) {
+		if (el.classList.contains("day-label")) {
+			// Two labels back to back would say a day with nothing in it.
+			if (prev?.classList.contains("day-label")) bad.push("two labels stand together")
+			held = text(el)
+			prev = el
+			continue
+		}
+		prev = el
+		const at = Number(el.dataset.at || 0)
+		if (!at) {
+			bad.push("a message carries no data-at")
+			continue
+		}
+		const want = want_label[day_of(at)]
+		if (want === undefined) bad.push("the message at " + at + " is on no day the seed staged")
+		else if (held !== want)
+			bad.push("the message at " + at + " stands under " + JSON.stringify(held) + ", not " + JSON.stringify(want))
+
+		// **A message's own line is its clock time** (lib/time.js::time_of):
+		// digits and the device's day period, never a day word — and faithful to
+		// its own instant (the datetime is the same second).
+		const t = el.querySelector(".at")
+		if (!t) {
+			bad.push("the message at " + at + " carries no clock time")
+			continue
+		}
+		const said = text(t)
+		const m = /^(\\d{1,2}):(\\d{2})(?: ?([AP]M))?$/i.exec(said)
+		const d = new Date(at * 1000)
+		if (!m) bad.push("the message at " + at + " says " + JSON.stringify(said) + ", not a clock time")
+		else {
+			if (Number(m[2]) !== d.getMinutes()) bad.push(JSON.stringify(said) + " is not " + at + "'s minute")
+			if (Number(m[1]) % 12 !== d.getHours() % 12) bad.push(JSON.stringify(said) + " is not " + at + "'s hour")
+			const period = d.getHours() < 12 ? "AM" : "PM"
+			if (m[3] && m[3].toUpperCase() !== period) bad.push(JSON.stringify(said) + " is not " + at + "'s half of the day")
+		}
+		if (t.getAttribute("datetime") !== d.toISOString()) bad.push(JSON.stringify(said) + "'s datetime is not " + at + "'s own second")
+		if (!t.getAttribute("title")) bad.push(JSON.stringify(said) + " has no absolute instant in its title")
+	}
+
+	// The three days, in the log's own order.
+	const want_order = [want_label[day_of(older)], "Yesterday", "Today"]
+	if (labels.length === 3) {
+		labels.forEach((el, i) => {
+			if (text(el) !== want_order[i])
+				bad.push("label " + i + " says " + JSON.stringify(text(el)) + ", not " + JSON.stringify(want_order[i]))
+		})
+	}
+	return bad
+})()`
+
+/**
+ * What the sticky says and whether it stands, read against the label row of
+ * the message at the log's top edge — the same rule, read twice (the sticky
+ * must never lie about which message is at the edge).
+ */
+const STICKY_CHECK = `(() => {
+	const log = document.querySelector(".log")
+	if (!log) return { err: "no log" }
+	const edge = log.getBoundingClientRect().top
+	const el = log.querySelector(".day-sticky")
+	if (!el) return { err: "no sticky element" }
+	const msgs = [...log.querySelectorAll(".msg")]
+	const cut = msgs.find((m) => m.getBoundingClientRect().bottom > edge)
+	if (!cut) return { err: "no message at the log's edge" }
+	const label = [...log.querySelectorAll(".day-label")]
+		.filter((l) => l.compareDocumentPosition(cut) & Node.DOCUMENT_POSITION_FOLLOWING)
+		.pop()
+	return {
+		on: el.classList.contains("on"),
+		says: (el.textContent || "").trim(),
+		want: label ? (label.textContent || "").trim() : null,
+		label_off: label ? label.getBoundingClientRect().bottom <= edge + 1 : null,
+		opacity: Number(getComputedStyle(el).opacity),
+		at: cut.dataset.at || null,
+	}
+})()`
+
+/**
+ * `tavla-days` — **the day, said once** (the owner's ruling, 2026-09-28): a
+ * label row above each day's first message (today, yesterday, and the older
+ * date), no label inside a day, every message's own line a clock time in the
+ * device's cycle — and the same label sticking to the log's top while a hand
+ * scrolls back, retired five seconds after the last scroll.
+ *
+ * The corpus is the three-day thread `days_seed` stages and the plain door
+ * adopts; the walk opens it by its own link (`?c=`, the notice's own door),
+ * so no drawer act is in the picture. The assertions are the pictures' facts:
+ * `DAYS_CHECK` (labels and times) and `STICKY_CHECK` (the sticky against the
+ * label row it stands in for), recorded into `measurements.json` before a
+ * failure is thrown.
+ */
+async function drive_days(page, size, shoot, { base, corpus, evidence }) {
+	const days = corpus?.days
+	if (!days) throw new Error("tavla-days needs the multi-day corpus — a stack this lane raised")
+
+	await page.goto(`${base}${TAVLA}?c=${days.id}`)
+	await wait_for(page, alive, "the island")
+	if (size.touch) {
+		// **A phone opens on the list** (the owner's ruling): the link names the
+		// thread, and its own row is what a thumb enters it by.
+		await tab(page, "lyra")
+		await click_row(page, days.title)
+		await wait_for(page, `!document.querySelector("main.tavla.list-front")`, "the chat in front")
+	}
+	await wait_for(
+		page,
+		`document.querySelectorAll(".log .day-label").length === 3 &&
+		 document.querySelectorAll(".log .msg").length === ${days.lines.length}`,
+		"the three days of the thread"
+	)
+	await page.settle(400)
+
+	// ── the top of the log: the labels stand where they belong ─────────
+	await scroll_log(page, "top")
+	await shoot("days-top", size)
+	const at_top = await page.eval(STICKY_CHECK)
+	if (at_top.err) throw new Error(`the log's top: ${at_top.err}`)
+	if (at_top.on) throw new Error("the sticky stands over a label row already on screen")
+	const bad = await page.eval(DAYS_CHECK(days))
+	await evidence("days", { labels: at_top.want, sticky_at_top: at_top })
+	if (bad.length) throw new Error(`the days' facts: ${bad.join("; ")}`)
+		console.log(
+			`[tavla] the day, said once: 3 labels, the older one “${at_top.want}”, and a clock time on every message`
+		)
+
+	// A desk hides the time under the hand (`:hover`), so the clock is shown
+	// there the way a person shows it — the phone draws it always.
+	if (!size.touch) {
+		await hover_last(page, ".msg")
+		await shoot("days-times", size)
+		await unhover(page)
+		await page.settle(200)
+	}
+
+	// ── scrolled back: the sticky stands with the day it names ────────
+	await scroll_log(page, "bottom")
+	await page.settle(200)
+	await scroll_to_msg(page, 2)
+	await wait_for(
+		page,
+		`!!document.querySelector(".log .day-sticky.on")`,
+		"the sticky raised by a scroll back"
+	)
+	const stood = await page.eval(STICKY_CHECK)
+	if (stood.err) throw new Error(`the sticky: ${stood.err}`)
+	if (!stood.on || stood.says !== stood.want || !stood.label_off || stood.opacity < 0.5) {
+		throw new Error(
+			`the sticky does not stand with the edge's day: ${JSON.stringify(stood)}`
+		)
+	}
+	await shoot("days-back-sticky", size)
+
+	// **Five seconds is the owner's number** (`lib/sticky.js::STICKY_MS`): the
+	// walk waits it out — 5.6s, a margin over the five — with no scroll between,
+	// and looks again. What it saw is written down either way.
+	const waited = 5600
+	await sleep(waited)
+	await shoot("days-back-quiet", size)
+	const quiet = await page.eval(STICKY_CHECK)
+	if (quiet.err) throw new Error(`the sticky after the wait: ${quiet.err}`)
+	await evidence("sticky", { waited_ms: waited, standing: stood, after: quiet })
+	if (quiet.on || quiet.opacity > 0.05)
+		throw new Error(`the sticky is still standing ${waited}ms after the last scroll: ${JSON.stringify(quiet)}`)
+	console.log(
+		`[tavla] the sticky stood on “${stood.says}” and was gone ${waited}ms after the last scroll`
+	)
+}
+
 // ── the dispatch ────────────────────────────────────────────────────────
 
 /** Drive one tavla flow, one size. `ctx` is shoot.mjs's own: the base url,
@@ -3240,6 +3676,8 @@ export async function drive_tavla(flow, page, size, shoot, ctx) {
 			return drive_media(page, size, shoot, ctx)
 		case "tavla-acts":
 			return drive_acts(page, size, shoot, ctx)
+		case "tavla-days":
+			return drive_days(page, size, shoot, ctx)
 		default:
 			throw new Error(`no tavla walk named ${flow}`)
 	}

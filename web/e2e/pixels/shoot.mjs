@@ -627,6 +627,31 @@ const measure_js = `(() => {
 			document.querySelector("footer .composer-row button:not(.attach):not(.stop-btn)")?.disabled ??
 			null,
 		msgs: [...document.querySelectorAll(".msg")].map(msg_row),
+		// **The day is said once** (Log.svelte, the owner's ruling 2026-09-28):
+		// every day label's own words and place, the sticky's (and whether it
+		// stands), and the clock time each message's own line draws — the facts
+		// the tavla-days walk asserts against the seed.
+		days: {
+			labels: [...document.querySelectorAll(".log .day-label")].map((el) => ({
+				text: th(el),
+				...box(el),
+			})),
+			sticky: (() => {
+				const el = document.querySelector(".log .day-sticky")
+				if (!el) return null
+				return {
+					text: th(el),
+					on: el.classList.contains("on"),
+					opacity: Number(getComputedStyle(el).opacity),
+					...box(el),
+				}
+			})(),
+			times: [...document.querySelectorAll(".msg .at")].map((el) => ({
+				text: th(el),
+				datetime: el.getAttribute("datetime"),
+				at: Number(el.closest(".msg")?.dataset.at || 0) || null,
+			})),
+		},
 	}
 	return {
 		viewport: { innerW: innerWidth, innerH: innerHeight, dpr: devicePixelRatio },
@@ -981,7 +1006,7 @@ function args(argv) {
 		else if (a === "--no-touch") out.touch = false
 		else if (a === "--help") {
 			console.log(
-				"usage: node web/e2e/pixels/shoot.mjs [--flow kurji-room|kurji-refused|tavla-chat|tavla-room|tavla-narrow|tavla-drawer|tavla-trouble|tavla-media|tavla-acts]\n" +
+				"usage: node web/e2e/pixels/shoot.mjs [--flow kurji-room|kurji-refused|tavla-chat|tavla-room|tavla-narrow|tavla-drawer|tavla-trouble|tavla-media|tavla-acts|tavla-days]\n" +
 					"       [--sizes 1600x1000,390x844] [--out <dir>] [--base <url>] [--user alice] [--pass …]\n" +
 					"       [--keep-stack] [--no-touch]"
 			)
@@ -1061,6 +1086,13 @@ try {
 			token,
 			media: opts.flow === "tavla-media",
 			media_dir: join(opts.out, ".uploads"),
+			// The day labels and the sticky need a conversation with more than
+			// one day in it: the `tavla-days` walk's own corpus, staged in the
+			// box's data folder (which only a stack this lane raised has —
+			// `days_seed` says so on a `--base` run).
+			days: opts.flow === "tavla-days",
+			data_dir: stack ? join(stack.dir, "tavla") : null,
+			owner: LOGIN_USER,
 			// The drawer's dim door needs a household member alice has no thread
 			// with: a real one, invited through auth's own door (`tavla.mjs`'s
 			// `MILO`), only where the walk shows it. The box's own door always
@@ -1131,6 +1163,15 @@ try {
 				(m.named[".log"]
 					? `\n[pixels]     chat: sidebar ${t.sidebar} list-front ${t.list_front} chat ${t.chat_hidden} ` +
 						`mark “${t.back_mark ?? "–"}” hover-none ${t.hover_none} ` +
+						// The day, said once (`Log.svelte`): the label rows' words in order,
+						// the sticky's own state and words, and every message's clock time.
+						`labels [${t.days.labels.map((l) => JSON.stringify(l.text)).join(" | ")}] ` +
+						`sticky ${
+							t.days.sticky
+								? `${t.days.sticky.on ? "on" : "off"} “${t.days.sticky.text}” (${t.days.sticky.opacity})`
+								: "–"
+						} ` +
+						`times [${t.days.times.map((x) => x.text).join(" | ")}] ` +
 						`msgs ${t.msgs.length} ` +
 						`[${t.msgs
 							.map(

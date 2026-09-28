@@ -238,14 +238,21 @@ test("a refusal reads as a sentence, never as a status or a page", () => {
 
 // ── the drawings ───────────────────────────────────────────────────────
 
-test("the time is a numeral beside the message's plate, never a phrase standing under it", () => {
-	// `lib/time.js::when` is the one rule (time.test.js); this is where it is read
-	// — the numeral on screen, the instant a machine reads, the hover.
-	assert.match(slot, /import \{ when \} from "\.\/lib\/time\.js"/)
+test("the time is the clock time beside the message's plate, never a day word", () => {
+	// `lib/time.js::time_of` is the one clock reading and `when` the triple
+	// (time.test.js); this is where they are read — the clock on screen, the
+	// instant a machine reads, the hover.
+	assert.match(slot, /import \{ time_of, when \} from "\.\/lib\/time\.js"/)
 	assert.match(slot, /\$: at = when\(msg\?\.at, \{ ago \}\)/, "the message's own line is the one rule")
-	assert.match(slot, /\{at\.text\}/, "the visible reading is the date rule")
+	assert.match(
+		slot,
+		/\$: said = msg\?\.at \? time_of\(msg\.at\) : null/,
+		"the visible reading is the clock time"
+	)
+	assert.match(slot, /\{said\}/, "…and it is what stands on screen")
 	assert.match(slot, /datetime=\{at\.datetime\}/)
 	assert.match(slot, /title=\{at\.title\}/, "the relative reading and the absolute instant are a hover away")
+	assert.ok(!/\{at\.text\}/.test(slot), "no day word (or date) stands on a message's line any more")
 	assert.ok(!/PassedSince/.test(markup(slot)), "no ticking phrase stands in the flow any more")
 
 	// Both messages carry it — and it is *placed*, outside the plate, on the side

@@ -8,15 +8,25 @@
 	 * spoke and where a run owes a name is `lib/runs.js`; the pulse is
 	 * `Wait.svelte`; the messages are the two drawings the App hands props to.
 	 *
+	 * **The day is said once** (the owner's ruling, 2026-09-28): a label row
+	 * stands before each day's first message (`lib/time.js::day_labels`), and the
+	 * same words stick to the log's top edge while a hand scrolls back — the same
+	 * rule read for the message at the edge (`lib/sticky.js::edge_at`), retired
+	 * five seconds after the last scroll. The messages under a label carry their
+	 * clock time alone (`MsgSlot.svelte`).
+	 *
 	 * What is deliberately *not* here: the acts menu. One open message menu by
 	 * its place in the log lives in `App.svelte`, because a pending→saved settle
 	 * rebuilds the `<article>` (`turns.rs` rekeys it) and state kept in the
 	 * message would close the menu under the hand that opened it.
 	 */
+	import { onDestroy } from "svelte"
 	import { autoscroll } from "./lib/autoscroll.js"
 	import { is_run_head } from "./lib/runs.js"
 	import { key_of } from "./lib/selection.js"
 	import { and_names, mention_hint } from "./lib/rooms.js"
+	import { STICKY_MS, edge_at } from "./lib/sticky.js"
+	import { day_label, day_labels } from "./lib/time.js"
 	import {
 		assistant_name, busy, current_id, error, in_room, messages, room, transcript,
 	} from "./store.js"
@@ -37,9 +47,96 @@
 	export let on_pick = () => {}
 	/** The editor closed (`App.svelte`). */
 	export let on_edit_end = () => {}
+
+	/** The log's own scroll container: the sticky reads its scroll and its
+	 *  top edge off this element (`bind:this`, below). */
+	let log_el = null
+
+	/**
+	 * **Where the day labels stand** (`lib/time.js::day_labels`): one before
+	 * each day's first message, keyed by the message's place in the log. A
+	 * message the device still owes has no `at` of its own yet — it was said
+	 * *now*, and 1970 would be a lie `day_labels` cannot tell from an old one.
+	 */
+	$: day_of = new Map(
+		day_labels($messages.map((msg) => msg.at || Math.floor(Date.now() / 1000))).map(
+			(d) => [d.i, d.text]
+		)
+	)
+
+	/** The sticky's words while it stands, and whether it stands. Raised by a
+	 *  scroll back, retired `STICKY_MS` after the last scroll (`on_scroll`). */
+	let sticky_text = null
+	let sticky_on = false
+	let sticky_timer = null
+	/** The log's scrollTop when the last scroll was read: a scroll *back* is one
+	 *  that moves it up — the autoscroll's own drift to the tail is not a hand
+	 *  scrolling back, and must not raise the label over a fresh log. */
+	let last_top = -1
+	/** Which chat the state above belongs to; a switch starts clean. */
+	let held_id = null
+
+	$: if ($current_id !== held_id) {
+		held_id = $current_id
+		sticky_on = false
+		sticky_text = null
+		last_top = -1
+		clearTimeout(sticky_timer)
+	}
+
+	/**
+	 * A scroll of the log: the sticky's words are the day of the message at the
+	 * top edge (`edge_at` — the same rule the label rows stand by; each message
+	 * carries its own `at` in its `<article>`'s `data-at`), and the timer
+	 * restarts, so the label is retired `STICKY_MS` after the last scroll.
+	 *
+	 * Only a scroll **back** raises it: a fresh log autoscrolls to its tail, and
+	 * a label nobody asked for would be the first thing on screen. And the day
+	 * is said once, so the sticky stands down while its own row is on screen —
+	 * it stands in for the label that scrolled off, never as a second copy.
+	 */
+	function on_scroll() {
+		if (!log_el) return
+		const top = log_el.scrollTop
+		const edge = log_el.getBoundingClientRect().top
+		const boxes = [...log_el.querySelectorAll(".msg")].map((el) => {
+			const r = el.getBoundingClientRect()
+			return { bottom: r.bottom, at: Number(el.dataset.at || 0) }
+		})
+		const at = edge_at(boxes, edge)
+		sticky_text = at ? day_label(at) : null
+		const stood = sticky_text !== null && [...log_el.querySelectorAll(".day-label")].some(
+			(el) =>
+				el.getBoundingClientRect().bottom > edge + 1 &&
+				(el.textContent || "").trim() === sticky_text
+		)
+		if (stood) sticky_on = false
+		else if (top < last_top) sticky_on = true
+		last_top = top
+		clearTimeout(sticky_timer)
+		sticky_timer = setTimeout(() => (sticky_on = false), STICKY_MS)
+	}
+
+	/** The one timer the sticky owns: a chat switch clears it (above) and an
+	 *  unmount takes it with it. */
+	onDestroy(() => clearTimeout(sticky_timer))
 </script>
 
-		<section class="log" use:autoscroll={{ busy: $busy, id: $current_id }}>
+		<section
+			class="log"
+			bind:this={log_el}
+			on:scroll={on_scroll}
+			use:autoscroll={{ busy: $busy, id: $current_id }}
+		>
+			<!-- **The sticky day label** (the owner's ruling): the day of the
+			     message the top edge cuts, standing while a hand scrolls back and
+			     retired five seconds after the last scroll. `aria-hidden`: the
+			     label rows in the flow already say the day; this is the same words
+			     read again while they are out of sight. -->
+			<div class="day-sticky" class:on={sticky_on} aria-hidden="true">
+				{#if sticky_text}<span>{sticky_text}</span>{/if}
+			</div>
+
 			{#if !$messages.length}
 				{#if $current_id && !$transcript}
 					<!-- A chat is open and its view has not arrived: the ask is out
@@ -102,6 +199,12 @@
 			     after the dropped one is never re-mounted — which is why `.msg` wears
 			     no entry animation (index.scss). -->
 			{#each $messages as msg, i (msg.node ?? msg.client_id ?? "ghost")}
+				<!-- Where a day's first message is, the day stands above it — once
+				     per day, before the first of its messages, cut at the calendar's
+				     own midnights (`day_of`, `lib/time.js::day_labels`). -->
+				{#if day_of.has(i)}
+					<div class="day-label">{day_of.get(i)}</div>
+				{/if}
 				{#if msg.role === "user"}
 					<UserMessage
 						{msg}

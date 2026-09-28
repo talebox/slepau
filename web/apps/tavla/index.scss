@@ -602,6 +602,58 @@ time {
 	}
 }
 
+// **The day, said once** (the owner's ruling, 2026-09-28): a label stands above
+// each day's first message, and the same words stick to the log's top edge
+// while a hand scrolls back (`Log.svelte`, `lib/time.js::day_labels`).
+//
+// A date is **data, not chrome** (`docs/ui/plan.md` §The chat's own silence),
+// so the register is the time numeral's own: quiet, small, tabular, the pane's
+// own palette — no plate, no border, nothing that reads as a control. The
+// label row is centreed like the day it says; the sticky hangs from the top
+// edge over whatever scrolled under it, and the pane's own colour is what
+// keeps the words legible without becoming a chip.
+.log .day-label {
+	display: flex;
+	justify-content: center;
+	margin: 1rem 0 0.4rem;
+	pointer-events: none;
+	font-size: 0.72rem;
+	line-height: 1.2;
+	font-variant-numeric: tabular-nums;
+	letter-spacing: 0.02em;
+	opacity: 0.7;
+}
+
+.log .day-sticky {
+	// Pinned to the log's own top edge while its flow position is above it: a
+	// zero-height standee, so it costs the conversation nothing, only the words
+	// hang into the pane. A fade, not a re-mount — the same element stands there
+	// and its opacity answers the timer.
+	position: sticky;
+	top: 0;
+	height: 0;
+	display: flex;
+	justify-content: center;
+	pointer-events: none;
+	z-index: 3;
+	opacity: 0;
+	transition: opacity 0.25s ease;
+
+	span {
+		font-size: 0.72rem;
+		line-height: 1;
+		font-variant-numeric: tabular-nums;
+		letter-spacing: 0.02em;
+		padding: 0.3rem 0.7rem 0.35rem;
+		background: var(--background-body, #202b38);
+		border-radius: 0 0 0.45rem 0.45rem;
+	}
+
+	&.on {
+		opacity: 0.8;
+	}
+}
+
 .msg {
 	position: relative;
 	display: flex;

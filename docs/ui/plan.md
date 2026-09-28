@@ -179,23 +179,33 @@ with the file name as `alt` (`docs/room.md`, "A derive is not a failure").
 conversations and lyra's answers." It is §Show, don't tell at its strictest,
 and it is one app's rule, not the machine's.
 
-Data stays: people's names, a chat's title, the last line, numbers. A row's
-time is a **date**, never a relative phrase — `09:59` today, `Yesterday`,
-`Mon`, `12/08` — with the absolute instant in the `<time>`'s `title`
-(`web/apps/tavla/lib/time.js::stamp`, `time.test.js`). **The drawer is the two
-destinations, then names**: it is one switcher over two partitions by who you
-are talking to (`lib/rooms.js`) — **People**, the household, one row per
-person always standing (`row_title`: a pair the person, a group its people)
+Data stays: people's names, a chat's title, the last line, numbers. **The day
+is said once** (the owner's ruling, 2026-09-28): a **row**'s time is a
+**date**, never a relative phrase — `09:59` today, `Yesterday`, `Mon`,
+`12/08` — with the absolute instant in the `<time>`'s `title`
+(`web/apps/tavla/lib/time.js::stamp`, `time.test.js`), while a
+**conversation** says the day between the days — a label above each day's
+first message (`Today` / `Yesterday` / the system's own short date,
+`day_label`) with the same words **sticking to the log's top** while a hand
+scrolls back and retired five seconds after the last scroll (`Log.svelte`) —
+and the messages under it carry their **clock time** alone (`time_of`, the
+device's own hour cycle: a message's line never says `Yesterday`; the
+relative phrase and the absolute instant stay in its hover). **The drawer is
+the two destinations, then names**: it is one switcher over two partitions by
+who you are talking to (`lib/rooms.js`) — **People**, the household, one row
+per person always standing (`row_title`: a pair the person, a group its
+people)
 with a fresh draft where there is no channel, and **Lyra**, the box's own
 threads, each reading its own name. Each tab has its own floor: `New group
 chat` at People's (a group is started by picking people, `NewGroup.svelte`)
 and her fresh-thread row at Lyra's — one face, the words, and nothing else. A
-state, feedback and acts are mark, shape, colour and motion: a pulsing placeholder
-while the box's list is still coming, the same pulse stopped and amber when
-it cannot be reached, a struck magnifier for "nothing matches", a paper
-plane for Send, a square for Stop — the words live in the `title` and the
-`aria-label`, one hover or one tap away. A chat list carries no day headings;
-the dates do that work.
+state, feedback and acts are mark, shape, colour and motion: a pulsing
+placeholder while the box's list is still coming, the same pulse stopped and
+amber when it cannot be reached, a struck magnifier for "nothing matches", a
+paper plane for Send, a square for Stop — the words live in the `title` and
+the `aria-label`, one hover or one tap away. The chat list carries no day
+headings; the rows' own dates do that work — the log says its days once,
+above each day's first message.
 
 **The boundary, so it is not over-applied.** A surface a person *deliberately
 opened* may name its items — a screen's head (`Chat settings`), a menu's items
@@ -209,12 +219,15 @@ sentence, and a refused `PATCH` says its sentence where the act was
 Two surfaces are the owner's own earlier calls and keep their words: the
 effort mark's level word and auth's desk sentences. **The message band has
 landed as its own pass** (`lib/acts.js`, the human's own "lets do ii",
-WhatsApp's shape): the time is a **numeral beside the message's plate, on the
+WhatsApp's shape): the time is the **clock time beside the message's plate, on
+the
 side that faces the middle of the conversation** (the human's later ruling —
 outside the bubble: left of one on the right, right of one on the left, in the
 lane an answer's column keeps at its inner edge; a media-only message wears it
 on the band's own corner, and a screen you hold, with no room beside a plate,
-keeps it in the plate's corner); nothing else stands under a message (the
+keeps it in the plate's corner) — `lib/time.js::time_of`, the device's own hour
+cycle, and **never a day word**: the day is said once, above the day's first
+message (the owner's ruling, above); nothing else stands under a message (the
 `MsgLine` row is gone); the acts are behind the hand — a
 small `⋯` in the message's outer gutter on a desk, a right-click, and the
 header's **selection mode** for a finger — in a menu that names its items; a

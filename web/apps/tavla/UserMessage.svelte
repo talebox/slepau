@@ -92,6 +92,7 @@
 	class:run-head={run_head}
 	class:picking
 	class:picked
+	data-at={msg.at ?? ""}
 	use:press={press_params}
 >
 	{#if editing}

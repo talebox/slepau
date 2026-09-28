@@ -111,12 +111,6 @@ time {
 			font-weight: 600;
 		}
 
-		&.confirming {
-			opacity: 1;
-			background: var(--background-body, #202b38);
-			font-weight: 400;
-		}
-
 		.conv-spinner {
 			flex-shrink: 0;
 			width: 0.6rem;
@@ -162,89 +156,6 @@ time {
 			align-self: flex-start;
 			font-size: 0.7rem;
 			opacity: 0.5;
-		}
-
-		// Rename and delete: on hover, on focus, and on the open row for
-		// fingers that can't hover. The row itself is the affordance and a big
-		// one; a message's own acts stand behind the gutter `⋯` and the
-		// right-click instead (`.msg .gutter-act`, `lib/press.js`).
-		.conv-acts {
-			display: flex;
-			flex-shrink: 0;
-			gap: 0.1rem;
-			opacity: 0;
-			// Hidden is unreachable, the way it must be: a delete mark nobody
-			// can see must not be what a finger lands on when it reaches for
-			// the row.
-			pointer-events: none;
-			transition: opacity 0.1s ease;
-		}
-
-		&:hover .conv-acts,
-		&:focus-within .conv-acts {
-			opacity: 1;
-			pointer-events: auto;
-		}
-
-		.conv-rename {
-			flex: 1;
-			min-width: 0;
-			margin: 0;
-			padding: 0.15rem 0.35rem;
-			font: inherit;
-			font-size: 0.85rem;
-			font-weight: 400;
-			color: inherit;
-			background: var(--background-body, #202b38);
-			border: 1px solid #d0a34c;
-			border-radius: 0.25rem;
-			outline: none;
-		}
-	}
-
-	.conv-act {
-		flex-shrink: 0;
-		margin: 0;
-		padding: 0.15rem 0.35rem;
-		font-size: 0.8rem;
-		line-height: 1;
-		color: inherit;
-		background: none;
-		border: none;
-		border-radius: 0.2rem;
-		cursor: pointer;
-		opacity: 0.6;
-
-		&:hover:not(:disabled) {
-			opacity: 1;
-			background: var(--background-alt, #1a242f);
-		}
-
-		&:active {
-			transform: none;
-		}
-
-		&:disabled {
-			opacity: 0.25;
-			cursor: default;
-		}
-
-		&.yes {
-			color: #e0605c;
-			font-weight: 600;
-			opacity: 1;
-		}
-
-		&.close {
-			font-size: 1rem;
-			padding: 0.35rem 0.5rem;
-		}
-	}
-
-	@media (hover: none) {
-		.conv-item.active .conv-acts {
-			opacity: 1;
-			pointer-events: auto;
 		}
 	}
 
@@ -314,6 +225,18 @@ time {
 // `main.tavla main.tavla.list-front` — a dead selector, and a chat that never
 // stands down (measured: the phone lane's first wait).
 &.list-front .chat-area {
+	visibility: hidden;
+	pointer-events: none;
+}
+
+// **The chat's own settings screen takes the pane** (`ChatSettings.svelte`, the
+// third of the phone's screens — `lib/screens.js`): the chat stands *under* it,
+// and it is the same bargain as the list above — `visibility` and not `display`,
+// so the log's scroll position and the composer's unsent draft survive the trip
+// there and back. The screen itself is absolutely placed over the pane
+// (`.settings`'s own sheet); the wallpaper stays, because a pseudo-element is
+// not a child.
+&.settings-front .chat-area > :not(.settings) {
 	visibility: hidden;
 	pointer-events: none;
 }

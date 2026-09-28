@@ -105,7 +105,7 @@ export async function send(text) {
 	// **A room is carried by the send that starts it** (`docs/tavla.md` §1): a
 	// chat the box has not got yet is born with these people and this place for
 	// the box — read only where the door mints the conversation, and ignored on
-	// one the box already holds (membership is the picker's `PATCH` there).
+	// one the box already holds (membership is the settings screen's `PATCH` there).
 	const pickup = pickup_for(armed, id)
 	if (fresh && pickup) {
 		extra.members = pickup.members

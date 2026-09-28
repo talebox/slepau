@@ -28,14 +28,19 @@ export function fail(id, e) {
 }
 
 /** PATCH the conversation. The reply is the view — through the same door
- *  as the socket's (`on_view`), so it shows without waiting for the ping. */
+ *  as the socket's (`on_view`), so it shows without waiting for the ping —
+ *  and null when the box refused (the sentence is already in the toast; a
+ *  surface that was deliberately opened reads it to say it where the act
+ *  was, `ChatSettings.svelte`). */
 export async function patch_conversation(id, body) {
 	try {
 		const view = await fetchJson(`${API}/conversations/${id}`, { method: "PATCH", body }).then(
 			(r) => r.json(),
 		)
 		on_view(id, view)
+		return view
 	} catch (e) {
 		fail(id, e)
+		return null
 	}
 }

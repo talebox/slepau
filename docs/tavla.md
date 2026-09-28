@@ -4,11 +4,17 @@
 > of §9 landed 2026-09-16–17, and the generalization with them: the verbs
 > (`MembersSet`, `Seen`), the doors (`/messages`, `/seen`, membership, one pen
 > per room, the mention chain), the views (`members`/`last`/`unread`,
-> `author`/`name`), the web's rooms (the picker, the chips, the composer's door
-> rule) and the notifications. **The media a message carries landed
+> `author`/`name`), the web's rooms (the header's faces, the chat's own
+> settings screen, the composer's door rule) and the notifications. **The media
+> a message carries landed
 > 2026-09-27** — the band instead of the chips, the record's own kind instead
 > of the name's guess, and kurji's lightbox hosted over the chat (§2, "Media in
-> a message"). §11's ritual is the by-hand gate that has not been
+> a message"). **The chat's own settings screen landed 2026-09-28**: the
+> header's `+` ("Who's in this chat") went, a room you are in is edited on its
+> own screen (`Settings` in the header's `⋯` menu — the people, the box's
+> place, the name where a name is read, delete-for-everyone), and a group is
+> *started* by picking people (`New group chat`, the People tab's floor row,
+> `NewGroup.svelte`). §11's ritual is the by-hand gate that has not been
 > run; §12 keeps what is honestly left. `docs/tavla_sync.md` stays the contract
 > for how a conversation reaches every device, and `docs/family_services.md` the
 > fold's word on what a fact is; where this document and those disagree about a
@@ -58,9 +64,10 @@ the house already carries.**
   own conversation, and the box's own threads are hers to have many of. A
   **direct channel is also never renamed**: it is called by the person it is
   with (`row_title`), so a name given to it would be read by nothing but its own
-  header. A group's name is the group's own, and is set on the group's screen —
-  not on a drawer row. `web/apps/tavla/store/room.js::start_room` is where every
-  device keeps the first half, `lib/rooms.js::renamable` the second.
+  header. A group's name is the group's own, and is set on the group's own
+  screen — the chat's settings (`ChatSettings.svelte`), never a drawer row.
+  `web/apps/tavla/store/room.js::start_room` is where every device keeps the
+  first half, `lib/rooms.js::renamable` the second.
 
 ## 1. The vocabulary — what a room is
 
@@ -110,8 +117,12 @@ business.
   and monotone: a watermark at or before the held one is a no-op, and so is a
   node this room no longer reads. Answers `{conversation, seen}`. Pings **only
   the member's own devices** — the one ping that is not for the room.
-- **`PATCH /tavla/conversations/{id}`** — `title`, `effort`, `drop`, as today,
-  membership-checked; any member may rename or change the room's effort. `drop`
+- **`PATCH /tavla/conversations/{id}`** — `title`, `effort`, `drop`, and the
+  room's own `members`/`assistant` (§1's `MembersSet`), as today,
+  membership-checked; any member may rename, change the room's effort, its
+  people (you always among them — a list without the sender is refused) or take
+  the box out. It is the one door the chat's settings screen writes through
+  (`ChatSettings.svelte`: the people, her place, the name). `drop`
   stays (a person may take their own message out): the dropped span — a person's
   own line with the answer it brought, or a whole answer run — leaves the read
   and **the messages after it keep the node keys they had**. A node key is what
@@ -129,7 +140,7 @@ business.
   (`ConversationDeleted` already replicates the disappearance).
 - **`GET /tavla/conversations/{id}/export`** — the markdown the box already
   renders, `Content-Disposition: attachment`. Membership-checked.
-- **The picker's roster** — `GET /auth/fed`'s `people` block already carries every
+- **The roster the screens tick** — `GET /auth/fed`'s `people` block already carries every
   member, with their faces (`slepau/auth/src/ends/fed.rs`); a focused
   `GET /auth/people` is the tidy version if the fed view proves awkward. Avatars
   are `GET /auth/user/{user}/photo`. **Nothing new is stored** — the roster is
@@ -193,8 +204,14 @@ you have with them where there is one (named by the person, `row_title`, with
 its last line and its stamp) and a fresh draft where there is not (a tap opens
 or starts it; nothing is saved before the first send) — with the **group
 chats** riding under them in the drawer's own order, a group named by its
-people. **Lyra** is the box's own threads (`box_thread`), each reading **its
-own name** (`lyra_title`: the box's `title`, which is the name you gave it or
+people, and **`New group chat` at that list's foot** (`NEW_GROUP`, the owner's
+words): a group is *started* by picking people — a different act from editing
+one you are in — so the drawer has a small door of its own
+(`NewGroup.svelte`: the roster's ticks, her one tick, `Start`; two people
+besides you or more, `lib/rooms.js::group_ready`, and nothing saved until the
+first send carries the room). **Lyra** is the box's own threads
+(`box_thread`), each reading **its own name** (`lyra_title`: the box's `title`,
+which is the name you gave it or
 the first thing said), never the repeated `Lyra` a whole tab of them would
 read; her own fresh-thread row stands always at that tab's foot (`box_door` —
 the box is a place to work, many threads, and each thread of hers is a row to
@@ -203,18 +220,27 @@ among people, and a person's or a group's row never stands among her threads.
 The topic title is the chat header's (`current_title`, `lib/rooms.js::chat_title`)
 and the export's — the box's own title only where a name can be one, and who
 the chat is with anywhere else. Her tab's fresh-thread row says what the tap
-does, not the name once more: `New thread with Lyra` (`lyra_rows`). The
-switcher is the drawer's head, placed by **touch** (`Switcher.svelte`): a
+does, not the name once more: `New thread with Lyra` (`lyra_rows`) — and the
+two tabs' floor rows stand in one slot, one per tab, the lists scrolling above
+them. The switcher is the drawer's head, placed by **touch** (`Switcher.svelte`): a
 **phone** — a coarse pointer, whatever the width — opens on the **list**, and
 there the `People | Lyra` line stands at the list's floor; a **desk** — a fine
 pointer, at every width, a 600px window included — keeps the drawer as a
 column beside the chat, with the line at its head. On a phone a tap on a row
 **enters** the chat (the chat takes the screen, no panel over it) and the
 header's back mark returns to the list — the browser's own back lands there
-too, since a phone's two screens are history entries; a desk's drawer is not
-the history at all. **The picker has one mode** — the room you are in, edited
-from its own header's `+`; a chat with a person begins at their row, and a
-group is a chat you add people to from its own header.
+too, since a phone's screens are history entries; a desk's drawer is not
+the history at all. **A room you are in is edited on its own screen**: the chat
+header's `⋯` menu holds `Settings` (first, ahead of the transcript's acts), and
+that screen (`ChatSettings.svelte`, the third of `lib/screens.js`'s screens)
+holds who is in the room (the membership `PATCH`), the box's place among them,
+the name **only where a name is read** (`renamable`: a group, her own threads,
+never a pair) and delete-for-everyone. It is a *screen*, not a panel: on a
+phone it takes the pane whole, the chat stands under it, and the browser's own
+back lands on the chat again; on a desk it is the pane, the drawer's column
+beside it. The `+` that used to hang on the header's faces ("Who's in this
+chat") is gone from every chat — in the box's own chat it never made sense,
+and in any chat it was the indirection this screen replaces.
 
 `conversations/<id>` is unchanged except that each message carries
 `author`/`name`, and `pending` keeps its contract (`docs/tavla_sync.md`:
@@ -407,10 +433,12 @@ Each phase paid alone; every one is **landed** (P9 as its one sentence).
    you are talking to**: People, one row per person always standing — the
    channel you have with them, or a fresh row where there is none — and Lyra,
    her own threads, each reading its own name; `+ New group` and the dim door
-   went with it) and the panel behind the header's `+` (the room's members, one
-   confirm),
-   the member chips, the room's composer (plain door vs the OpenAI door),
-   edit/retry hidden in rooms.
+   went with it), the **chat's own settings screen** (who is in the room, her
+   place among them, the name where a name is read, delete-for-everyone —
+   `Settings` first in the chat header's `⋯` menu; the `+` that used to hang on
+   the header's faces is gone) and the drawer's **`New group chat`** floor row
+   (a group is started by picking people), the member chips, the room's composer
+   (plain door vs the OpenAI door), edit/retry hidden in rooms.
 5. **Notifications and unread in the UI** — §6 plus the dot and its "in front"
    rule.
 6. **Docs close** — this status line, `docs/family_services.md`'s tavla

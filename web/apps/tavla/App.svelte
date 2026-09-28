@@ -1,20 +1,20 @@
 <script>
-	import { onDestroy, onMount, tick } from "svelte"
+	import { onDestroy, onMount } from "svelte"
 	import {
-		messages, busy, current_id, sidebar_open, transcript,
+		messages, busy, close_settings, current_id, sidebar_open, transcript,
 		attach, in_room, me$, load_people, room,
 		assistant_name, marks,
-		retry, delete_message, drop_owed, send_again,
+		retry, delete_message, drop_owed, send_again, settings_open,
 	} from "./store.js"
 	import { dropzone } from "./lib/drop.js"
 	import { phone } from "./lib/env.js"
 	import { screen_in } from "./lib/screens.js"
 	import { greeting } from "./lib/greeting.js"
-	import { took_drawer } from "./lib/picker.js"
 	import { clamp_menu } from "./lib/press.js"
 	import { in_front } from "./lib/read.js"
 	import { acts_of, mine_of, stamp_said, COPY_REFUSED } from "./lib/acts.js"
 	import { chosen, key_of, leave, selection_acts, toggle } from "./lib/selection.js"
+	import ChatSettings from "./ChatSettings.svelte"
 	import Composer from "./Composer.svelte"
 	import Header from "./Header.svelte"
 	import Log from "./Log.svelte"
@@ -29,9 +29,13 @@
 	/** The header, for the two questions it answers about its own transients
 	 *  (`escape`, `click_away`) and the fan-out that closes both its menus. */
 	let header = null
-	/** The drawer, `undefined` while it is shut: the header's `+` reaches the
-	 *  panel through it, and every call on it is `?.` (§2 trap 1). */
+	/** The drawer, `undefined` while it is shut: every call on it is `?.` (§2
+	 *  trap 1) — today the one `escape()` its group picker answers. */
 	let sidebar = null
+	/** The chat's own settings screen (`ChatSettings.svelte`), `undefined`
+	 *  while it is not standing: its `escape()` puts its delete's confirm away
+	 *  before the screen itself goes. */
+	let settings = null
 
 	// ── Files (lib/attach.js holds them, lib/drop.js the drag) ─────────
 	/** A drag is over the chat — the veil says "let go", and a drag ends with
@@ -62,13 +66,12 @@
 		composer?.drop()
 	}
 
-	/** Everything that belongs to one row goes with it: the ⋯ menu, the effort
-	 *  menu, the row being renamed and the row asking to be deleted. A menu left
-	 *  open outlived the chat it was opened on. The state now lives in three
-	 *  files, so this is a fan-out. */
+	/** Everything that belongs to one chat goes with it: the ⋯ menu, the effort
+	 *  menu, the message's acts and the selection. A menu left open outlived the
+	 *  chat it was opened on; the drawer's rows carry no transients of their own
+	 *  any more (a chat is named and deleted on its own settings screen). */
 	function close_transients() {
 		header?.close_menus()
-		sidebar?.close_transients()
 		// The acts belong to the message they were asked of, and the selection
 		// to the chat it was made in: another conversation closes both.
 		menu_at = null
@@ -83,20 +86,6 @@
 	function left_a_chat() {
 		close_transients()
 		drop_draft()
-	}
-
-	/** The header's `+`: the panel over the room as it stands — the same list
-	 *  that builds a room (`docs/tavla.md` §0/§9 step 4). **The panel lives in
-	 *  the drawer**, so opening it opens the drawer; and a drawer that was shut
-	 *  has to be standing before it can be handed the panel — `bind:this` is
-	 *  `undefined` while the `{#if}` is shut (§2 trap 1), so this waits the one
-	 *  flush that mounts it. `took` is what *we* opened it for
-	 *  (`lib/picker.js`). */
-	async function open_room_picker() {
-		const took = took_drawer($sidebar_open)
-		sidebar_open.set(true)
-		if (!sidebar) await tick()
-		sidebar?.open_picker(took)
 	}
 
 	// ── Marking read (`docs/tavla.md` §5) ─────────────────────────────
@@ -315,26 +304,38 @@
 
 	/** …and so does Escape, from wherever the focus is — **one owner of the
 	 *  window's keydown**: the surfaces answer for their own transients (the
-	 *  picker first, then the header's menus), and what is left of the ladder is
+	 *  chat's settings screen and its delete's confirm first, then the drawer's
+	 *  group picker and the header's menus), and what is left of the ladder is
 	 *  the App's: the acts menu, and the selection mode last (Escape leaves it,
 	 *  the ruling says; `✕` and an act that lands are the other two ways out).
-	 *  A shut drawer is `undefined` here and answers nothing. */
+	 *  A shut drawer, or a screen that is not standing, is `undefined` here and
+	 *  answers nothing. */
 	function on_window_keydown(e) {
 		if (e.key !== "Escape") return
+		// **The settings screen is the surface on top while it stands**: Escape
+		// puts its confirm away first, and the screen itself only after that.
+		if (settings?.escape()) return
+		if ($settings_open) {
+			close_settings()
+			return
+		}
 		if (sidebar?.escape() || header?.escape()) return
 		if (menu_at !== null) menu_at = null
 		else if (selecting !== null) leave_selecting()
 	}
 
-	/** **The phone's own back.** Its two screens are entries (`lib/screens.js`):
-	 *  the one `enter_chat` pushed says chat, and a back that lands on anything
-	 *  else — the entry the app booted on, the shell's own overlay — lands on
-	 *  the list, which is home. A desk's drawer is not the browser's history at
-	 *  all (the bar names the room, `store/views.js::keep_room`), so this
-	 *  answers a desk nothing. */
+	/** **The phone's own back**, and the one reading of a popped entry: the two
+	 *  chat screens are entries (`lib/screens.js`) — the one `enter_chat` pushed
+	 *  says chat, the one `open_settings` pushed says settings — and a back that
+	 *  lands on anything else (the entry the app booted on, the shell's own
+	 *  overlay) lands on the list, which is home. A desk's drawer is not the
+	 *  browser's history at all (the bar names the room,
+	 *  `store/views.js::keep_room`), so this answers a desk nothing. */
 	function on_window_pop(e) {
 		if (!$phone) return
-		sidebar_open.set(screen_in(e.state) === "list")
+		const at = screen_in(e.state)
+		settings_open.set(at === "settings")
+		sidebar_open.set(at === "list")
 	}
 
 	onDestroy(() => {
@@ -381,6 +382,7 @@
 <main
 	class="tavla"
 	class:list-front={$phone && $sidebar_open}
+	class:settings-front={$settings_open}
 	use:dropzone={{ on_files: attach, on_drag: (n) => (dragging = n) }}
 >
 	{#if $sidebar_open}
@@ -397,7 +399,6 @@
 			on_select={start_selecting}
 			on_leave={leave_selecting}
 			on_run={run_selection}
-			on_add={open_room_picker}
 		/>
 
 		<Log
@@ -415,6 +416,18 @@
 		{/if}
 
 		<Composer bind:this={composer} {hello} />
+
+		{#if $settings_open}
+			<!-- **The chat's own settings screen** (`ChatSettings.svelte`): a
+			     screen, not a panel — it takes the pane whole, and the chat
+			     stands *under* it (`main.tavla`'s sheet: `visibility`, so the
+			     log's scroll and the composer's unsent draft survive the trip).
+			     On a phone it is one history entry deep (`lib/screens.js`), so
+			     the browser's own back lands on the chat again; on a desk it is
+			     the pane, the drawer's column beside it. The header's
+			     `Settings` item is its one door. -->
+			<ChatSettings bind:this={settings} on_close={close_settings} />
+		{/if}
 	</div>
 
 	<!-- A message's acts, deliberately opened (`MsgMenu.svelte`): the gutter

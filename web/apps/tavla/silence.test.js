@@ -7,10 +7,9 @@
  * file pins the places that used to talk and now don't, so a later pass that
  * re-adds a sentence has to delete a test to do it.
  *
- * What stays, on purpose: a panel's head and a field's placeholder (a surface
- * a person deliberately opened may name its items), any menu, the effort
- * mark's level word (the owner's own call), and every failure's words — a
- * failure is never silent.
+ * What stays, on purpose: a surface's head and a field's label (a deliberately
+ * opened surface may name its items), any menu, the effort mark's level word
+ * (the owner's own call), and every failure's words — a failure is never silent.
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
@@ -24,7 +23,8 @@ const wait = readFileSync(new URL("./Wait.svelte", import.meta.url), "utf8")
 const composer = readFileSync(new URL("./Composer.svelte", import.meta.url), "utf8")
 const log = readFileSync(new URL("./Log.svelte", import.meta.url), "utf8")
 const head = readFileSync(new URL("./Header.svelte", import.meta.url), "utf8")
-const picker = readFileSync(new URL("./Picker.svelte", import.meta.url), "utf8")
+const settings = readFileSync(new URL("./ChatSettings.svelte", import.meta.url), "utf8")
+const members = readFileSync(new URL("./Members.svelte", import.meta.url), "utf8")
 const user = readFileSync(new URL("./UserMessage.svelte", import.meta.url), "utf8")
 const assistant = readFileSync(new URL("./AssistantMessage.svelte", import.meta.url), "utf8")
 const slot = readFileSync(new URL("./MsgSlot.svelte", import.meta.url), "utf8")
@@ -109,9 +109,11 @@ test("the drawer's rows are named by their people, not by the topic title", () =
 	// (`current_title`) and the export.
 	assert.match(conv_row, /\{row\.title\}/)
 	assert.ok(!/\{conv\.title\}/.test(list + conv_row), "no row is named by the box's title")
-	// Cut 4: the rename field's placeholder is the same name the row carries —
-	// a wordless group reads `anna, john` in the list *and* in the field.
-	assert.match(conv_row, /placeholder=\{row\.title\}/, "the field agrees with the row it sits in")
+	// The name field, where a name is given: on the chat's own settings screen
+	// (`ChatSettings.svelte`) — the row's inline rename went with its pencil —
+	// and its placeholder is the name the box holds, so an empty field reads the
+	// room it is about (`room_title`: a group by its people).
+	assert.match(settings, /placeholder=\{held\}/, "the field agrees with the room it sits in")
 	assert.ok(!/conv_title/.test(drawer + src), "the drifted copy is gone")
 })
 
@@ -139,9 +141,25 @@ test("the drawer's head is the two destinations, in words", () => {
 	)
 })
 
-test("the picker's empty roster says nothing; its failure keeps its sentence", () => {
-	assert.ok(!/It's just you here/.test(picker), "an empty roster is the shape of the answer")
-	assert.match(picker, /Couldn't load people just now\./, "a refused roster is never silent")
+test("the ticks' empty roster says nothing; its failure keeps its sentence", () => {
+	// One drawing serves both surfaces that pick people (`Members.svelte`): the
+	// chat's settings screen and the drawer's group picker.
+	assert.ok(!/It's just you here/.test(members), "an empty roster is the shape of the answer")
+	assert.match(members, /Couldn't load people just now\./, "a refused roster is never silent")
+})
+
+test("the chat's settings screen names its items, and its refusals say their sentence", () => {
+	// A surface a person deliberately opened may name its items — the head, the
+	// field's label, the acts — and `SETTINGS_HEAD` is the one spelling of the
+	// head (`lib/rooms.js`). A failure is never silent: the box's own sentence
+	// stands where the act was, and the screen stays with it.
+	assert.match(settings, /\{SETTINGS_HEAD\}/, "the head is the rule's words")
+	assert.match(settings, /class="field-word">Name</, "the field is named")
+	assert.match(settings, />Save</, "the save is a word")
+	assert.match(settings, />Delete chat</, "and so is the delete")
+	assert.match(settings, /Delete this chat\?</, "with the question the row used to ask")
+	assert.match(settings, /\{saying\}/, "a refusal's sentence is drawn, where the act was")
+	assert.match(head, />Settings</, "and the header's menu names its one door")
 })
 
 // ── the message band: the pass after the drawer's ──────────────────────

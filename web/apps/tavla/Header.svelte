@@ -17,8 +17,8 @@
 	 */
 	import { onDestroy } from "svelte"
 	import {
-		assistant_name, busy, copy_export, current_id, current_title, load_people, people$,
-		room, set_thinking, show_list, sidebar_open, thinking, thinking_changed, transcript,
+		assistant_name, busy, copy_export, current_id, current_title, load_people, open_settings,
+		people$, room, set_thinking, show_list, sidebar_open, thinking, thinking_changed, transcript,
 	} from "./store.js"
 	import { phone } from "./lib/env.js"
 	import { COPY_REFUSED } from "./lib/acts.js"
@@ -43,8 +43,6 @@
 	export let on_leave = () => {}
 	/** One act from the bar. */
 	export let on_run = () => {}
-	/** The chips' `+`: the picker over this room as it stands. */
-	export let on_add = () => {}
 
 	/** A chat exists once its first send saves — before that there is no
 	 *  transcript to leave. */
@@ -52,9 +50,9 @@
 
 	// ── Who is in this chat (`docs/tavla.md` §0/§9 step 4) ─────────────
 	// The people besides you, as faces — a photo where auth holds one, the mark
-	// their name draws where it does not — the box as the name it answers to,
-	// and one small `+`. A one-to-one carries no chips: only the `+`, which is
-	// how it becomes a room.
+	// their name draws where it does not — the box as the name it answers to.
+	// The chips are a mark (`RoomChips.svelte`): the room's people are changed
+	// on its own settings screen, `Settings` in this header's `⋯` menu.
 	$: faces = faces_of($room.others, $people$.list)
 	/** Who the chips say is in this chat, in words — only when the header's own
 	 *  line is a name rather than the people themselves, so a room is never
@@ -107,7 +105,8 @@
 
 	/** Escape, wherever the focus is: the header's own transients, in the order
 	 *  they stand. Answers whether it put something away — the App keeps the
-	 *  ladder above this (the picker first, the selection mode last). */
+	 *  ladder above this (the chat's settings screen first, the selection mode
+	 *  last). */
 	export function escape() {
 		if (menu_open) {
 			menu_open = false
@@ -176,16 +175,14 @@
 	<div class="header-left">
 		<button class="ghost icon" on:click={chats_or_back} title="Chats" aria-label="Chats">{$phone ? "←" : "☰"}</button>
 		<h1 title={$current_title}>{$current_title}</h1>
-		<!-- Who is in this chat, and the picker's door (`docs/tavla.md`
-		     §0/§9 step 4): the people besides you as faces, the box as the
-		     name it answers to, and one small `+`. A one-to-one carries no
-		     chips — only the `+`, which is how it becomes a room. -->
+		<!-- Who is in this chat (`docs/tavla.md` §0/§9 step 4): the people
+		     besides you as faces, the box as the name it answers to. A mark,
+		     not a door: the room's people are edited on its settings screen. -->
 		<RoomChips
 			faces={faces}
 			names={member_names}
 			assistant={$assistant_name}
 			assistant_in={$room.assistant}
-			on_add={on_add}
 		/>
 	</div>
 	<div class="header-right notch-clear">
@@ -257,6 +254,22 @@
 				>⋯</button>
 				{#if menu_open}
 					<div class="menu" role="menu">
+						<!-- **The chat's own surface, first** (the owner's ruling):
+						     the room's settings — who is in it, her place among
+						     them, its name, its deletion. The three below are tools on
+						     its transcript, so they follow the chat itself. An opened
+						     menu may name its items. The whole menu is drawn only for
+						     a chat that exists (`exportable`), which is the right
+						     condition for this too: a room is named, its people
+						     changed and its tombstone set once the box has it. -->
+						<button
+							class="menu-item"
+							role="menuitem"
+							on:click={() => {
+								close_menu()
+								open_settings()
+							}}>Settings</button
+						>
 						<!-- The finger's own road to the acts (`docs/ui/plan.md`
 						     §The chat's own silence): a mode where a tap picks a
 						     message and the header turns into the surface that acts

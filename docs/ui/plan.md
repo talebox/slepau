@@ -187,7 +187,10 @@ destinations, then names**: it is one switcher over two partitions by who you
 are talking to (`lib/rooms.js`) — **People**, the household, one row per
 person always standing (`row_title`: a pair the person, a group its people)
 with a fresh draft where there is no channel, and **Lyra**, the box's own
-threads, each reading its own name. A state, feedback and acts are mark, shape, colour and motion: a pulsing placeholder
+threads, each reading its own name. Each tab has its own floor: `New group
+chat` at People's (a group is started by picking people, `NewGroup.svelte`)
+and her fresh-thread row at Lyra's — one face, the words, and nothing else. A
+state, feedback and acts are mark, shape, colour and motion: a pulsing placeholder
 while the box's list is still coming, the same pulse stopped and amber when
 it cannot be reached, a struck magnifier for "nothing matches", a paper
 plane for Send, a square for Stop — the words live in the `title` and the
@@ -195,11 +198,13 @@ plane for Send, a square for Stop — the words live in the `title` and the
 the dates do that work.
 
 **The boundary, so it is not over-applied.** A surface a person *deliberately
-opened* may name its items — a panel's head (`Who's in this chat?`), a field's
-placeholder (`Search chats`, `Message…`), any menu. Words
-read at the moment of use are fine; words standing in the flow are not.
-**A failure is never silent**: its mark must be one you cannot miss, with the
-words a `title` away — a refused search or roster keeps its sentence.
+opened* may name its items — a screen's head (`Chat settings`), a menu's items
+(`Settings`, `Select messages…`), a field's placeholder (`Search chats`,
+`Message…`). Words read at the moment of use are fine; words standing in the
+flow are not. **A failure is never silent**: its mark must be one you cannot
+miss, with the words a `title` away — a refused search or roster keeps its
+sentence, and a refused `PATCH` says its sentence where the act was
+(`ChatSettings.svelte`).
 
 Two surfaces are the owner's own earlier calls and keep their words: the
 effort mark's level word and auth's desk sentences. **The message band has
@@ -226,8 +231,8 @@ colour at five percent. It is furniture and never a message, so it carries no
 words and no scene: the conversation stays the loudest thing in the pane. The
 box's face is **her mark** — a lyre cut into a disc of the island's own hue
 (`LyraMark.svelte`: one hue, not `UserImg`'s hash of a name, the same plate in
-the drawer, on her fresh-thread row, in the header's faces, in the picker and
-beside her answers) — and every drawer row stands **one face and one name**:
+the drawer, on her fresh-thread row, in the header's faces, among a screen's
+ticks and beside her answers) — and every drawer row stands **one face and one name**:
 the box's hers, a person's their own disc (the roster's photo, else the mark
 their name draws). And the box's own empty thread is the one place tavla speaks: her
 mark, a greeting (`lib/greeting.js`, chosen by name and hour, never a

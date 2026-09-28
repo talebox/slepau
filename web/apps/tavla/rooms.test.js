@@ -28,18 +28,21 @@ import {
 	mention_hint,
 	named_room,
 	NEW_CHAT,
+	NEW_GROUP,
+	group_ready,
 	one_to_one_with,
 	others,
 	PEOPLE,
 	people_matching,
 	people_rows,
-	PICKER_HEAD,
 	pickup_for,
 	renamable,
+	roster_of,
 	room_title,
 	row_title,
 	row_unread,
 	same_names,
+	SETTINGS_HEAD,
 	tab_title,
 } from "./lib/rooms.js"
 
@@ -104,7 +107,7 @@ test("a room with people: a plain message goes plain, a mention goes through", (
 })
 
 test("a room the box was taken out of is people only, a mention included", () => {
-	// `assistant: false` is the picker's other act (`docs/tavla.md` §1): the box
+	// `assistant: false` is the settings screen's other act (`docs/tavla.md` §1): the box
 	// is not in the room, so nothing here is addressed to it — and naming it
 	// anyway must not start a turn in a room it is not in.
 	const quiet = { name: "Lyra", people: ["me", "anna"], assistant: false }
@@ -118,7 +121,7 @@ test("a room the box was taken out of is people only, a mention included", () =>
 })
 
 // ── Who is in the room on screen ───────────────────────────────────────
-test("the box's own row is the room, and the picker's word stands until it lands", () => {
+test("the box's own row is the room, and the settings screen's word stands until it lands", () => {
 	// The row's word, wherever it agrees.
 	assert.deepEqual(members_of({ members: ["anna", "me"] }, null), ["anna", "me"])
 	assert.deepEqual(members_of({ members: ["anna", "me"] }, ["anna", "me"]), ["anna", "me"])
@@ -139,7 +142,7 @@ test("the box's own row is the room, and the picker's word stands until it lands
 // ── The stale pick: a room another device changed ───────────────────────
 // The owner's live symptom: after another device added the box to the room,
 // the second device's screen kept the old room (no icon). The box's pings and
-// `Summary` were right — the fault was the picker's pickup outliving the row
+// `Summary` were right — the fault was the screen's pickup outliving the row
 // it was waiting for.
 
 test("a pickup the box's row has outgrown is dropped, never left standing", () => {
@@ -203,11 +206,11 @@ test("the room's people besides you, as faces", () => {	assert.deepEqual(others(
 	assert.deepEqual(face_of("", roster), { user: "", photo: undefined })
 })
 
-test("the box's place is the picker's word, then the row's, and in is the default", () => {
+test("the box's place is the screen's word, then the row's, and in is the default", () => {
 	// A room this device edited: it knows.
 	assert.ok(assistant_in({ id: "c1", members: ["me", "anna"], assistant: true }, "c1"))
 	assert.ok(!assistant_in({ id: "c1", members: ["me", "anna"], assistant: false }, "c1"))
-	// The picker's word is for the room it was made in, never another.
+	// The screen's word is for the room it was made in, never another.
 	assert.ok(assistant_in({ id: "c1", assistant: false }, "c2"))
 	// A room another device took the box out of: the row says so, and it wins
 	// over the fold's default (`Summary.assistant`, docs/tavla.md §3).
@@ -274,14 +277,14 @@ test("only the box's own thread wears the box's mark", () => {
 	assert.ok(box_thread(["me"], undefined, "me"))
 })
 
-// ── The panel's one head ─────────────────────────────────────────────
-test("the panel's head says which list this is", () => {
-	// The ticks, and **one mode**: the room on screen is edited — the owner's
-	// ruling, the picker has no fresh mode — so there is no second head to tell
-	// apart. (The drawer's list is where a tap opens a chat, and a chat with a
-	// person begins at their row; a group is a chat you add people to from its
-	// own header, which is this panel's one door.)
-	assert.equal(PICKER_HEAD, "Who's in this chat?")
+// ── The settings screen's one head ────────────────────────────────────
+test("the settings screen's head says what the surface is", () => {
+	// A surface a person deliberately opened may name its items
+	// (`docs/ui/plan.md` §The chat's own silence): the screen is the chat's own,
+	// and its head says so. The ticks that used to share one panel with a second
+	// head are inside it now (`Members.svelte`), and the old `Who's in this
+	// chat?` — the panel's one mode — went with the `+` that opened it.
+	assert.equal(SETTINGS_HEAD, "Chat settings")
 })
 
 // ── What the drawer calls a chat ───────────────────────────────────────
@@ -363,30 +366,63 @@ test("People is one row per person, always standing, with the groups under them"
 	// …and the group rides under them, named by its people, the box among them
 	// because she is in that room.
 	assert.deepEqual(
-		out.slice(3).map((r) => [r.conv.id, r.title]),
+		out.slice(3, 4).map((r) => [r.conv.id, r.title]),
 		[["r1", "bob, milo and Lyra"]]
 	)
+	// **The tab's floor is the group door** (`NEW_GROUP`, the owner's words):
+	// a group is started by picking people — a different act from editing a room
+	// you are already in — so the door stands at the list's foot, in the same
+	// slot as her new-thread row at the Lyra tab's (`lyra_rows`).
+	assert.equal(NEW_GROUP, "New group chat")
+	assert.deepEqual(out.at(-1), { key: "new-group", group: true, title: NEW_GROUP })
 	// **The partitions are absolute**: her thread never stands among people.
 	assert.ok(!out.some((r) => r.conv?.id === "b1"))
 	// A person you have a channel with but the roster does not know still
 	// stands, after the roster's own — a roster that has not answered must not
-	// hide a chat you have.
+	// hide a chat you have. The door is the one row even then.
 	assert.deepEqual(
 		people_rows(rows, [], me, "Lyra").map((r) => [r.key, r.conv?.id ?? null]),
 		[
 			["u:bob", "c1"],
 			["r1", "r1"],
+			["new-group", null],
 		]
 	)
 	// A roster that has not answered, or one with a nameless entry: no rows to
-	// draw from it, and no crash.
-	assert.deepEqual(people_rows(undefined, undefined, me), [])
-	assert.deepEqual(people_rows([], [{ photo: "hobab_dabab" }], me), [])
+	// draw from it, and no crash — only the door.
+	assert.deepEqual(people_rows(undefined, undefined, me).map((r) => r.key), ["new-group"])
+	assert.deepEqual(people_rows([], [{ photo: "hobab_dabab" }], me).map((r) => r.key), ["new-group"])
 	// The roster's own order is the people's — auth's list, as it came.
 	assert.deepEqual(
 		people_rows([], [{ user: "zoe" }, { user: "milo" }], me).map((r) => r.user),
-		["zoe", "milo"]
+		["zoe", "milo", undefined]
 	)
+})
+
+test("a group needs two people besides you — the door's own rule", () => {
+	// `docs/tavla.md` §0: a pair has one channel, so a pick of one person in a
+	// fresh chat *is* the channel you have with them — not what the group door
+	// does. The confirm waits for the second name (`NewGroup.svelte`).
+	assert.ok(!group_ready([]), "nobody picked")
+	assert.ok(!group_ready(["bob"]), "one person is a pair")
+	assert.ok(!group_ready(["bob", "bob"]), "the same name twice is still one person")
+	assert.ok(!group_ready(["bob", ""]), "a nameless row is nobody")
+	assert.ok(group_ready(["bob", "milo"]), "two people besides you")
+	assert.ok(group_ready(["bob", "milo", "zoe"]))
+})
+
+test("the people a screen can tick: the roster, you out, plus the room's own", () => {
+	// A roster that has not answered (or does not know somebody) must not hide
+	// the people you are with — the screens that edit a room tick from the union
+	// (`roster_of`), the same way the drawer's People tab draws it.
+	assert.deepEqual(
+		roster_of([{ user: "zoe" }, { user: "alice" }, { user: "bob" }], ["alice", "bob"], "alice"),
+		["zoe", "bob"]
+	)
+	assert.deepEqual(roster_of([], ["alice", "milo"], "alice"), ["milo"], "nobody to ask, still a row")
+	assert.deepEqual(roster_of([{ photo: "p" }], [], "alice"), [], "a nameless entry is nobody")
+	assert.deepEqual(roster_of(undefined, ["alice"], "alice"), [], "and no crash when the roster is not here")
+	assert.deepEqual(roster_of([{ user: "zoe" }], ["zoe"], "alice"), ["zoe"], "no name twice")
 })
 
 test("Lyra is her threads, each reading its own name, and a fresh one at the foot", () => {
@@ -587,14 +623,13 @@ test("a pick of one person opens the channel you have — never a second", () =>
 	assert.match(body, /return hold_room\(names, assistant\)/, "everything else is only *held*")
 })
 
-test("a tick holds a pick; only the confirm resolves it", () => {
-	// The pixels lane's own find (`tavla-drawer`, 30s for a panel that could not
-	// be closed): the panel's live tick went through the *resolving* door, so
-	// ticking a person you already have a channel with jumped the chat there
-	// mid-pick — the panel then stood in edit mode over that room, its confirm
-	// disabled as "already this room", and the person's hand was nowhere near
-	// where they had been looking. Holding a pick and resolving one are two
-	// doors: `hold_room` is the ticks', `start_room` is the confirm's.
+test("the group door's confirm is the one act; nothing is held on a tick", () => {
+	// The old panel held a pick on every tick (`hold_room`) so the chat behind it
+	// showed the room being built. The group picker has nothing behind it to show:
+	// the ticks are its own state, and `Start` is the one act — it leaves for a
+	// fresh draft (`Sidebar.svelte`'s `start_group`) and the room follows the
+	// first send. `hold_room` stays exactly where it was: the *unborn* half of
+	// `start_room`, never a door of its own.
 	const store = readFileSync(new URL("./store/room.js", import.meta.url), "utf8")
 	const at = store.indexOf("export async function hold_room(")
 	assert.ok(at > -1, "the hold is the store's own")
@@ -604,16 +639,21 @@ test("a tick holds a pick; only the confirm resolves it", () => {
 		"holding opens no channel and PATCHes no room"
 	)
 	assert.match(hold, /armed\$\.set\(\{ id, members, assistant \}\)/, "it holds the pickup, and only that")
+	const picker = readFileSync(new URL("./NewGroup.svelte", import.meta.url), "utf8")
+	assert.ok(!/on_tick/.test(picker), "a tick holds nothing: the confirm is the one act")
+	assert.ok(!/hold_room\(/.test(picker), "and the picker holds no room of its own")
+	assert.match(picker, /disabled=\{!group_ready\(chosen\)\}/, "and it waits for the second name")
 	const drawer = readFileSync(new URL("./Sidebar.svelte", import.meta.url), "utf8")
-	assert.match(drawer, /if \(unborn\) hold_room\(names, assistant\)/, "the tick goes through the hold")
-	assert.match(drawer, /await start_room\(names, assistant\)/, "and the confirm through the resolve")
+	assert.match(drawer, /start_room\(names, assistant\)/, "the confirm goes through the start")
+	assert.ok(!/arm_pick|hold_room\(/.test(drawer), "the drawer holds nothing of its own")
 })
 
 test("a person's own chat begins with the two of you — her place is an argument", () => {
 	// The owner's report: tapping a name in the drawer started a conversation
 	// with the box already in it. A chat with a person is *them*; asking for her
-	// is the header's `+` (the picker's ticks), so no door may assume her — the
-	// rule is the signature's, so the next caller cannot forget it.
+	// is the room's own settings screen (`ChatSettings.svelte`), so no door may
+	// assume her — the rule is the signature's, so the next caller cannot forget
+	// it.
 	const store = readFileSync(new URL("./store/room.js", import.meta.url), "utf8")
 	assert.match(
 		store,
@@ -623,7 +663,7 @@ test("a person's own chat begins with the two of you — her place is an argumen
 	assert.match(store, /export async function set_room\(id, names, assistant\)/, "and the same where a room is edited")
 	const drawer = readFileSync(new URL("./Sidebar.svelte", import.meta.url), "utf8")
 	assert.match(drawer, /start_room\(\[person\], false\)/, "a person's door starts people only")
-	assert.match(drawer, /start_room\(names, assistant\)/, "and the panel passes what its ticks say")
+	assert.match(drawer, /start_room\(names, assistant\)/, "and the group's door passes what its ticks say")
 })
 
 // ── The dot ────────────────────────────────────────────────────────────

@@ -178,7 +178,7 @@
 	     speaks, so its words need no name. The name is **the name the box answers
 	     to** (`$assistant_name`, `assistant.name`): the view's own `name` is the
 	     model's (`models.big_name`, "household-big"), and a room that shows one
-	     name in the header's chips, another in the picker and a third in the
+	     name in the header's chips, another on the settings screen and a third in the
 	     mention hint is three boxes, not one. The model's name stands in while
 	     the view has not landed yet. -->
 	{#if run_head && box_name_owed($room.others) && (msg.name || $assistant_name)}

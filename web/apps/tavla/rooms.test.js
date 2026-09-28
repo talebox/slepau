@@ -13,24 +13,34 @@ import {
 	assistant_in,
 	box_door,
 	box_thread,
+	chat_title,
 	door,
 	DOOR_PLAIN,
 	DOOR_TURN,
 	face_of,
 	faces_of,
+	LYRA,
+	lyra_hits,
+	lyra_rows,
+	lyra_title,
 	mentions,
 	members_of,
 	mention_hint,
 	named_room,
+	NEW_CHAT,
 	one_to_one_with,
 	others,
+	PEOPLE,
+	people_matching,
+	people_rows,
+	PICKER_HEAD,
 	pickup_for,
-	picker_head,
+	renamable,
 	room_title,
 	row_title,
 	row_unread,
 	same_names,
-	threadless,
+	tab_title,
 } from "./lib/rooms.js"
 
 // ── The mention parse: the box's rule, mirrored ────────────────────────
@@ -266,11 +276,12 @@ test("only the box's own thread wears the box's mark", () => {
 
 // ── The panel's one head ─────────────────────────────────────────────
 test("the panel's head says which list this is", () => {
-	// Ticks: a fresh room is started, the room on screen is edited — the head
-	// a person already knows from the room's own picker. (The drawer's list is
-	// where a tap opens a chat now, so there is no doors mode to tell apart.)
-	assert.equal(picker_head(true), "Start a chat with…")
-	assert.equal(picker_head(false), "Who's in this chat?")
+	// The ticks, and **one mode**: the room on screen is edited — the owner's
+	// ruling, the picker has no fresh mode — so there is no second head to tell
+	// apart. (The drawer's list is where a tap opens a chat, and a chat with a
+	// person begins at their row; a group is a chat you add people to from its
+	// own header, which is this panel's one door.)
+	assert.equal(PICKER_HEAD, "Who's in this chat?")
 })
 
 // ── What the drawer calls a chat ───────────────────────────────────────
@@ -304,51 +315,196 @@ test("the drawer names a chat by who it is with, never by its topic", () => {
 	assert.equal(row_title(undefined, me, "Lyra"), "")
 })
 
-test("the box's own door stands whether or not she has threads", () => {
-	// The rule takes **no rows**, and that is the claim: a person's door waits
-	// for a thread they have none of (`threadless`), but the box is a place to
-	// work, many threads — each thread of hers is a row to continue, and this
-	// dim door is where another begins.
+test("her fresh-thread row stands whether or not she has threads", () => {
+	// The regression this pins: it was drawn only while she had no thread at
+	// all, and a second thread with the box stopped being reachable. `box_door`
+	// takes **no rows** on purpose, and the row it makes is the last of her
+	// tab's (`lyra_rows`) — the box is a place to work, many threads.
+	const threads = [
+		{ id: "b1", members: ["alice"], assistant: true, title: "one" },
+		{ id: "b2", members: ["alice"], assistant: true, title: "two" },
+	]
+	const out = lyra_rows(threads, "alice", "Lyra")
+	assert.equal(out.at(-1).key, "new")
+	assert.equal(out.at(-1).draft, true)
+	// **A door, not a thread**: the row says what the tap does, and the name a
+	// second time would tell nobody which thread they are looking at.
+	assert.equal(out.at(-1).title, "New thread with Lyra")
+	// A box with no name cannot be named, so there is no row to draw.
+	assert.ok(!lyra_rows(threads, "alice", "").some((r) => r.draft))
 	assert.ok(box_door("Lyra"))
-	// …and a box with no name cannot be named, so there is no row to draw.
 	assert.ok(!box_door(""))
 	assert.ok(!box_door("   "))
 	assert.ok(!box_door(undefined))
 })
 
-test("App's drawer draws that door from the rule, never from a thread count", () => {
-	// The regression this pins: her door was once drawn only while she had no
-	// thread at all, and a second thread with the box stopped being reachable.
-	const src = readFileSync(new URL("./Sidebar.svelte", import.meta.url), "utf8")
-	const markup = src.slice(src.lastIndexOf("</script>") + "</script>".length, src.indexOf("<style>"))
-	assert.match(markup, /\{#if box_door\(\$assistant_name\)\}/)
-	assert.ok(!/box_here/.test(src), "no thread-count condition stands in front of her door")
-})
+// ── The drawer's two partitions (docs/tavla.md §3) ─────────────────────
 
-test("the people you have no thread with yet are the drawer's doors", () => {
+test("People is one row per person, always standing, with the groups under them", () => {
 	const me = "alice"
 	const rows = [
-		{ id: "c1", members: ["alice", "bob"] }, // a one-to-one with bob
-		{ id: "r1", members: ["alice", "bob", "milo"] }, // a room with both
-		{ id: "b1", members: ["alice"] }, // the box's own thread
+		{ id: "b1", members: ["alice"], assistant: true }, // the box's own thread
+		{ id: "r1", members: ["alice", "bob", "milo"], assistant: true }, // a group
+		{ id: "c1", members: ["alice", "bob"] }, // bob's channel
 	]
 	const roster = [{ user: "alice" }, { user: "bob" }, { user: "milo" }, { user: "zoe" }]
-	// You are never a row (`me`); bob has a thread to continue; milo only
-	// shares a room — a room is its own row, and milo has no chat of their own
-	// with you to continue — and zoe has nothing at all.
+	const out = people_rows(rows, roster, me, "Lyra")
+	// You are never a row, the roster's own order is the people's, and a person
+	// with a channel carries it — `bob`'s one-to-one; milo and zoe have none,
+	// and their rows a tap starts a draft from.
 	assert.deepEqual(
-		threadless(roster, rows, me).map((p) => p.user),
-		["milo", "zoe"]
+		out.slice(0, 3).map((r) => [r.user, r.conv?.id ?? null]),
+		[
+			["bob", "c1"],
+			["milo", null],
+			["zoe", null],
+		]
 	)
-	// A roster that has not answered, or one with a nameless entry: no doors.
-	assert.deepEqual(threadless([], rows, me), [])
-	assert.deepEqual(threadless(undefined, rows, me), [])
-	assert.deepEqual(threadless([{ photo: "hobab_dabab" }], rows, me), [])
-	// The roster's own order is the doors' order — auth's list, as it came.
+	// …and the group rides under them, named by its people, the box among them
+	// because she is in that room.
 	assert.deepEqual(
-		threadless([{ user: "zoe" }, { user: "milo" }], rows, me).map((p) => p.user),
+		out.slice(3).map((r) => [r.conv.id, r.title]),
+		[["r1", "bob, milo and Lyra"]]
+	)
+	// **The partitions are absolute**: her thread never stands among people.
+	assert.ok(!out.some((r) => r.conv?.id === "b1"))
+	// A person you have a channel with but the roster does not know still
+	// stands, after the roster's own — a roster that has not answered must not
+	// hide a chat you have.
+	assert.deepEqual(
+		people_rows(rows, [], me, "Lyra").map((r) => [r.key, r.conv?.id ?? null]),
+		[
+			["u:bob", "c1"],
+			["r1", "r1"],
+		]
+	)
+	// A roster that has not answered, or one with a nameless entry: no rows to
+	// draw from it, and no crash.
+	assert.deepEqual(people_rows(undefined, undefined, me), [])
+	assert.deepEqual(people_rows([], [{ photo: "hobab_dabab" }], me), [])
+	// The roster's own order is the people's — auth's list, as it came.
+	assert.deepEqual(
+		people_rows([], [{ user: "zoe" }, { user: "milo" }], me).map((r) => r.user),
 		["zoe", "milo"]
 	)
+})
+
+test("Lyra is her threads, each reading its own name, and a fresh one at the foot", () => {
+	const me = "alice"
+	const rows = [
+		{ id: "b2", members: ["alice"], assistant: true, title: NEW_CHAT },
+		{ id: "b1", members: ["alice"], assistant: true, title: "what's the weather doing" },
+		{ id: "c1", members: ["alice", "bob"], assistant: true, title: "Hi" },
+		{ id: "r1", members: ["alice", "bob", "milo"], assistant: true, title: "the van" },
+	]
+	const out = lyra_rows(rows, me, "Lyra")
+	// Her threads, the drawer's own order (newest first), each its own name —
+	// never the repeated `Lyra` a whole tab of them would read.
+	assert.deepEqual(
+		out.map((r) => [r.conv?.id ?? r.key, r.title]),
+		[
+			["b2", "New chat"],
+			["b1", "what's the weather doing"],
+			["new", "New thread with Lyra"],
+		]
+	)
+	// **A person's or a group's row never stands here** either.
+	assert.ok(!out.some((r) => r.conv?.id === "c1" || r.conv?.id === "r1"))
+	// A box with no name has no fresh row (`box_door`); her threads stay hers.
+	assert.deepEqual(
+		lyra_rows(rows, me, "").map((r) => r.key),
+		["b2", "b1"]
+	)
+	assert.deepEqual(lyra_rows(undefined, me, "Lyra").map((r) => r.key), ["new"])
+})
+
+test("a Lyra thread reads its own name, or its first line when it has none", () => {
+	// The box's `title` is exactly that (`conversation::view::title`: the name
+	// you gave it, else the first thing said), and the row's own line is the
+	// last fallback for a thread even the box has no word for.
+	assert.equal(lyra_title({ title: "A name I gave it" }), "A name I gave it")
+	assert.equal(lyra_title({ title: " what's the weather doing " }), "what's the weather doing")
+	assert.equal(
+		lyra_title({ title: NEW_CHAT, last: { preview: "morning — are we bringing the amp?" } }),
+		"morning — are we bringing the amp?"
+	)
+	assert.equal(lyra_title({}), NEW_CHAT)
+	assert.equal(lyra_title(undefined), NEW_CHAT)
+})
+
+test("a row's own shape is the drawer's sheet's, because two writers draw a row", () => {
+	// **A component's `<style>` scopes its classes to that component's own
+	// markup** (`svelte-…`), so a class *two* components write cannot live in
+	// either one's block: the chats' rows (`ConvRow.svelte`) and the search's
+	// hits (`Sidebar.svelte`) both draw a `.conv-text` and a
+	// `<time class="conv-at">`, and the sheet that scopes to nobody is the
+	// drawer's own. The regression this pins: a scoped `.conv-text` is a row
+	// that lays its name and its last line out side by side, past the drawer's
+	// edge — the shape serving neither of the two writers that spell it, and
+	// only the pixel lane's clip count saying so.
+	const sheet = readFileSync(new URL("./index.scss", import.meta.url), "utf8")
+	assert.match(sheet, /\.conv-text \{/, "the text block is the drawer sheet's")
+	assert.match(sheet, /\.conv-at \{/, "and the stamp at the row's outer edge")
+	for (const f of ["./Sidebar.svelte", "./ConvRow.svelte"]) {
+		const one = readFileSync(new URL(f, import.meta.url), "utf8")
+		assert.ok(!/^\s*\.conv-text \{|^\s*\.conv-at \{/m.test(one), `${f} keeps no copy`)
+	}
+})
+
+test("a row is named for the tab it stands in", () => {
+	const me = "alice"
+	const box = { members: ["alice"], assistant: true, title: "what's the weather doing" }
+	const pair = { members: ["alice", "bob"], assistant: true, title: "Hi" }
+	const group = { members: ["alice", "bob", "milo"], assistant: true, title: "the van" }
+	// The box's own thread is `Lyra` among people (`row_title`) and itself in
+	// her own tab; a pair is its person in both; a group is its people.
+	assert.equal(tab_title(box, PEOPLE, me, "Lyra"), "Lyra")
+	assert.equal(tab_title(box, LYRA, me, "Lyra"), "what's the weather doing")
+	assert.equal(tab_title(pair, PEOPLE, me, "Lyra"), "bob")
+	assert.equal(tab_title(pair, LYRA, me, "Lyra"), "Hi")
+	assert.equal(tab_title(group, PEOPLE, me, "Lyra"), "bob, milo and Lyra")
+	// The box's own word for a thread with nothing in it, when there is nothing
+	// else to read.
+	assert.equal(tab_title({ members: ["alice"], assistant: true }, LYRA, me, "Lyra"), NEW_CHAT)
+})
+
+test("People's search is local, over the rows' own names", () => {
+	const rows = [
+		{ key: "u:bob", user: "bob", title: "bob" },
+		{ key: "u:milo", user: "milo", title: "milo" },
+		{ key: "r1", conv: { id: "r1" }, title: "anne-marie and Jonas" },
+	]
+	assert.deepEqual(people_matching(rows, "bob").map((r) => r.key), ["u:bob"])
+	assert.deepEqual(people_matching(rows, "MARIE").map((r) => r.key), ["r1"], "folded")
+	assert.deepEqual(
+		people_matching(rows, "  ").map((r) => r.key),
+		["u:bob", "u:milo", "r1"],
+		"a whitespace query is no query"
+	)
+	assert.deepEqual(people_matching(rows, "nobody"), [])
+	assert.deepEqual(people_matching(undefined, "bob"), [])
+	assert.deepEqual(people_matching(rows, "").map((r) => r.key), ["u:bob", "u:milo", "r1"])
+})
+
+test("Lyra's search is the box's own, narrowed to her threads", () => {
+	const me = "alice"
+	const rows = [
+		{ id: "b1", members: ["alice"], assistant: true },
+		{ id: "c1", members: ["alice", "bob"], assistant: true },
+	]
+	const hits = [
+		{ id: "b1", title: "weather", snippet: "the ride home" },
+		{ id: "c1", title: "bob", snippet: "the amp" },
+		{ id: "gone", title: "x", snippet: "y" },
+	]
+	// A hit that is not one of hers, or whose row the drawer does not hold, is
+	// not this tab's to show.
+	assert.deepEqual(
+		lyra_hits(hits, rows, me).map((h) => h.id),
+		["b1"]
+	)
+	assert.deepEqual(lyra_hits(undefined, rows, me), [])
+	assert.deepEqual(lyra_hits(hits, undefined, me), [])
 })
 
 // ── What a room is called ──────────────────────────────────────────────
@@ -370,11 +526,104 @@ test("a room with no name of its own is called by who is in it", () => {
 	assert.ok(!named_room(undefined))
 })
 
+test("a chat with another person is called by them, never by what was first said", () => {
+	// The box's `title` is the name you gave a chat, *else the first thing said*
+	// in it (`conversation::view::title`) — and a pair cannot be renamed at all
+	// (`renamable`), so for a one-to-one that title is always the derivation:
+	// `Hi` over a chat whose person is milo. It belongs to **her** threads, the
+	// one chat you pick out by what was said in it (`lyra_title`).
+	assert.equal(chat_title("Hi", ["milo"]), "milo")
+	assert.equal(chat_title("Groceries", ["anna"]), "anna", "a pair takes no name at all")
+	assert.equal(chat_title("Hi", []), "Hi", "her thread keeps the box's own line")
+	assert.equal(chat_title("Groceries", ["anna", "john"]), "Groceries", "a named group keeps it")
+	assert.equal(chat_title("Hi", ["anna", "john"]), "Hi")
+	assert.equal(chat_title("New chat", ["anna", "john"]), "anna, john")
+	assert.equal(chat_title(undefined, ["milo"]), "milo")
+	// The pair rule reaches the chips too: the header's line *is* the person,
+	// so `milo` may not stand twice in one header.
+	assert.ok(!named_room("Hi", ["milo"]))
+	assert.ok(named_room("Groceries", ["anna", "john"]))
+	assert.ok(named_room("Hi", []))
+})
+
 test("the room's one sentence about the box, and none when it has no name", () => {
 	assert.match(mention_hint("Lyra"), /^Lyra is in here too — say @Lyra when you want a word\.$/)
 	assert.equal(mention_hint(""), "")
 	assert.equal(mention_hint(undefined), "")
 	assert.equal(mention_hint("  "), "")
+})
+
+test("a name is only given where a name is read: a group's, or the box's thread", () => {
+	// The owner's ruling, WhatsApp's and ours: **a group can be renamed, a chat
+	// with another person cannot.** A direct channel is named by who it is with
+	// (`row_title`), so a name typed onto it is read by nothing but its own
+	// header — and a pair has one channel, so there is no second one to tell
+	// apart by name either.
+	assert.ok(!renamable(["me", "bob"], "me"), "a direct channel has no name to give")
+	assert.ok(renamable(["me", "bob", "milo"], "me"), "a group does")
+	assert.ok(renamable(["me"], "me"), "the box's own thread is yours alone")
+	assert.ok(renamable([], "me"), "and a room with nobody in it but you")
+	assert.ok(!renamable(["bob", "me"], "me"), "the pair, whichever order")
+})
+
+test("a pick of one person opens the channel you have — never a second", () => {
+	// **A pair has one channel** (`docs/tavla.md` §0): her place in it is a flag
+	// on that channel, so "assistant off" is the same direct channel with her
+	// taken out, not another room for the same two people. The rule stands where
+	// a room is made (`store/room.js::start_room`), before a pickup is held.
+	const src = readFileSync(new URL("./store/room.js", import.meta.url), "utf8")
+	assert.match(src, /import \{[^}]*one_to_one_with[^}]*\} from "\.\.\/lib\/rooms\.js"/, "the pair's own rule")
+	const at = src.indexOf("export async function start_room(")
+	assert.ok(at > -1, "the room's start is the store's own")
+	const body = src.slice(at, src.indexOf("\n}", at))
+	assert.match(body, /names\.length === 1/, "asked of a pick that is one person")
+	assert.match(
+		body,
+		/one_to_one_with\(get\(conversations\), get\(me\$\), names\[0\]\)/,
+		"…finds the channel you have with them"
+	)
+	assert.match(body, /await set_room\(one\.id, names, assistant\)/, "edits it — her flag and all")
+	assert.match(body, /if \(view\) switch_chat\(one\.id\)/, "and opens it, once the box agreed")
+	assert.match(body, /return hold_room\(names, assistant\)/, "everything else is only *held*")
+})
+
+test("a tick holds a pick; only the confirm resolves it", () => {
+	// The pixels lane's own find (`tavla-drawer`, 30s for a panel that could not
+	// be closed): the panel's live tick went through the *resolving* door, so
+	// ticking a person you already have a channel with jumped the chat there
+	// mid-pick — the panel then stood in edit mode over that room, its confirm
+	// disabled as "already this room", and the person's hand was nowhere near
+	// where they had been looking. Holding a pick and resolving one are two
+	// doors: `hold_room` is the ticks', `start_room` is the confirm's.
+	const store = readFileSync(new URL("./store/room.js", import.meta.url), "utf8")
+	const at = store.indexOf("export async function hold_room(")
+	assert.ok(at > -1, "the hold is the store's own")
+	const hold = store.slice(at, store.indexOf("\n}", at))
+	assert.ok(
+		!/one_to_one_with|switch_chat|set_room\(/.test(hold),
+		"holding opens no channel and PATCHes no room"
+	)
+	assert.match(hold, /armed\$\.set\(\{ id, members, assistant \}\)/, "it holds the pickup, and only that")
+	const drawer = readFileSync(new URL("./Sidebar.svelte", import.meta.url), "utf8")
+	assert.match(drawer, /if \(unborn\) hold_room\(names, assistant\)/, "the tick goes through the hold")
+	assert.match(drawer, /await start_room\(names, assistant\)/, "and the confirm through the resolve")
+})
+
+test("a person's own chat begins with the two of you — her place is an argument", () => {
+	// The owner's report: tapping a name in the drawer started a conversation
+	// with the box already in it. A chat with a person is *them*; asking for her
+	// is the header's `+` (the picker's ticks), so no door may assume her — the
+	// rule is the signature's, so the next caller cannot forget it.
+	const store = readFileSync(new URL("./store/room.js", import.meta.url), "utf8")
+	assert.match(
+		store,
+		/export async function start_room\(names, assistant\)/,
+		"no default: her place is asked for at every door"
+	)
+	assert.match(store, /export async function set_room\(id, names, assistant\)/, "and the same where a room is edited")
+	const drawer = readFileSync(new URL("./Sidebar.svelte", import.meta.url), "utf8")
+	assert.match(drawer, /start_room\(\[person\], false\)/, "a person's door starts people only")
+	assert.match(drawer, /start_room\(names, assistant\)/, "and the panel passes what its ticks say")
 })
 
 // ── The dot ────────────────────────────────────────────────────────────

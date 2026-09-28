@@ -14,7 +14,7 @@ import { globalHistory } from "routing"
 import { app_base } from "@utils/base"
 import { fetchE, fetchJson } from "@utils/network"
 import { user_promise } from "@stores/user"
-import { assistant_in, box_thread, members_of, NEW_CHAT, others, pickup_for, room_title, row_title, row_unread } from "../lib/rooms.js"
+import { assistant_in, box_thread, chat_title, members_of, one_to_one_with, others, PEOPLE, pickup_for, row_unread } from "../lib/rooms.js"
 import { create_marks } from "../lib/read.js"
 import { room_in } from "../lib/link.js"
 import { API, busy, cache, conversations, current_id, notices, on_view, schedule_cache, sync, transcript } from "./views.js"
@@ -86,24 +86,26 @@ export const room = derived(
  *  every message is addressed to it and nothing changes. */
 export const in_room = derived(room, ($room) => $room.members.length > 1)
 
-/** What the chat is called when the box has no name for it: the room's people
- *  (`lib/rooms.js`, `docs/tavla.md` §0). */
+/** **What the chat on screen is called** (`lib/rooms.js::chat_title`): the
+ *  box's own title wherever it can be a name — her threads, and a room you
+ *  named — and who the chat is with anywhere else, a pair above all: the box's
+ *  title for a one-to-one is only ever its first line, and a chat you have
+ *  with somebody is named by them (`docs/tavla.md` §0). */
 export const current_title = derived(
 	[transcript, room],
-	([$t, $room]) => room_title($t?.title, $room.others),
+	([$t, $room]) => chat_title($t?.title, $room.others),
 )
 
-/** Sidebar rows, named by **who the chat is with** (`lib/rooms.js`,
- *  `row_title` — a one-to-one by the person, the box's thread by the box, a
- *  room by its people; the topic title is the header's and the export's),
- *  dotted only where the box says unread — never for the room you are
- *  reading, and never from a device's own cache (§5) — wearing the box's mark
- *  where the thread is the box's own, and carrying the newest message as the
- *  row's second line (§3: `Summary.last`, a notice's sentence and the
- *  drawer's own line). */
-export function row_view(conv, $me, $current, front, $assistant = "") {
+/** Sidebar rows, named by the **tab they stand in** (`lib/rooms.js`,
+ * `tab_title` — the caller's, because People names a row by who the chat is
+ * with and Lyra by the thread's own name), dotted only where the box says
+ * unread — never for the room you are reading, and never from a device's own
+ * cache (§5) — wearing the box's mark where the thread is the box's own, and
+ * carrying the newest message as the row's second line (§3: `Summary.last`,
+ * a notice's sentence and the drawer's own line). */
+export function row_view(conv, $me, $current, front, title) {
 	return {
-		title: row_title(conv, $me, $assistant) || conv.title || NEW_CHAT,
+		title,
 		dot: row_unread(conv.unread, conv.id, $current, front),
 		preview: conv.last?.preview ?? "",
 		at: conv.last?.at ?? 0,
@@ -219,7 +221,7 @@ const room_list = (me, names) => [
  * got yet holds the pickup on this device instead ([`start_room`]): the room is
  * born by the first send, which carries it.
  */
-export async function set_room(id, names, assistant = true) {
+export async function set_room(id, names, assistant) {
 	const me = await my_name()
 	// This door signs the list as yours, and the box refuses one that does not
 	// name you. Better a sentence here than a panel button that does nothing.
@@ -255,12 +257,47 @@ export async function set_room(id, names, assistant = true) {
  * A draft needs no name of our own: what the box is handed is the people
  * picked, and it puts the sender in when it mints the chat.
  *
+ * **Her place is an argument, never a default** (the owner's report: tapping a
+ * person's name started the chat with the box already in it). A conversation
+ * with a person begins with the two of you; asking for her is the picker's own
+ * ticks, and that is the only caller that says yes (`Sidebar.svelte`).
+ *
  * Resolves the box's view (a transcript) or the held pickup — truthy either
  * way, so the caller closes its panel; null when it was refused.
  */
-export async function start_room(names, assistant = true) {
+export async function start_room(names, assistant) {
 	const id = get(current_id)
 	if (id && born(id)) return set_room(id, names, assistant)
+	// **A pair has one channel** (`docs/tavla.md` §0): a pick that is exactly one
+	// person *is* the conversation you have with them — her place in it is a flag
+	// on that channel, not a reason for a second (`one_to_one_with` counts the
+	// people, not the box) — so confirming that pick opens the channel and sets
+	// her as asked, instead of holding another room for the same two people. A
+	// group is two people besides you or more, and is its own conversation; the
+	// box's own threads are hers to have many of.
+	if (names.length === 1) {
+		const one = one_to_one_with(get(conversations), get(me$), names[0])
+		if (one) {
+			const view = await set_room(one.id, names, assistant)
+			if (view) switch_chat(one.id)
+			return view
+		}
+	}
+	return hold_room(names, assistant)
+}
+
+/**
+ * **Hold a pick** — the room a first message will carry, on this device and
+ * nowhere else: no request, nothing saved, no chat changed. This is the
+ * panel's *live* half (`Sidebar.svelte`'s `arm_pick`, one call per tick), so it
+ * resolves nothing: a tick that answered a pair's pick by opening the channel
+ * they already have would move the chat out from under the person's hand — and
+ * leave the panel editing a room nobody confirmed (the pixels lane's
+ * `tavla-drawer`, waiting 30s for a panel that could no longer be closed).
+ * Resolving is [`start_room`]'s, and that is the confirm's.
+ */
+export async function hold_room(names, assistant) {
+	const id = get(current_id)
 	const members = room_list(await my_name(), names)
 	armed$.set({ id, members, assistant })
 	return { id, members, assistant }
@@ -269,11 +306,21 @@ export async function start_room(names, assistant = true) {
 // ── Sidebar toggle (open by default on wide screens) ──────────────────
 export const sidebar_open = writable(typeof window !== "undefined" && window.innerWidth > 768)
 
+/** Which of the drawer's two partitions is in front (`lib/rooms.js`, `PEOPLE`
+ *  and `LYRA`): the household's roster, or the box's own threads. One list is
+ *  drawn under it, and the switcher that moves it is the drawer's head
+ *  (`Sidebar.svelte`); the state lives here, beside the drawer's own toggle,
+ *  because the drawer is unmounted while it is shut on a phone and the
+ *  destination you left it in is not a thing to forget. */
+export const drawer_tab = writable(PEOPLE)
+
 // ── Navigation ────────────────────────────────────────────────────────
-/** A pickup belongs to the chat it was made for: a draft's does not travel
+/** **A pickup belongs to the chat it was made for**: a draft's does not travel
  *  with the screen (a room the box already has keeps its word — its own rows
- *  cannot carry the box's place, `lib/rooms.js`). */
-function drop_pickup() {
+ *  cannot carry the box's place, `lib/rooms.js`). The picker's ✕ is not a
+ *  confirm: the pickup its ticks held goes (`Sidebar.svelte`), and a room the
+ *  box already has was never held at all (`arm_pick`). */
+export function drop_pickup() {
 	if (get(armed$)?.id == null) armed$.set(null)
 }
 

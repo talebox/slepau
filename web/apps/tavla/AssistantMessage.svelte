@@ -1,6 +1,6 @@
 <script>
 	import { onDestroy } from "svelte"
-	import UserImg from "@comps/UserImg.svelte"
+	import LyraMark from "./LyraMark.svelte"
 	import { in_room, assistant_name, room } from "./store.js"
 	import { box_name_owed } from "./lib/rooms.js"
 	import { has_running_tool } from "./lib/parts.js"
@@ -183,7 +183,7 @@
 	     the view has not landed yet. -->
 	{#if run_head && box_name_owed($room.others) && (msg.name || $assistant_name)}
 		<span class="who">
-			<UserImg size={16} user={$assistant_name || msg.name} />
+			<LyraMark size={16} />
 			<span>{$assistant_name || msg.name}</span>
 		</span>
 	{/if}

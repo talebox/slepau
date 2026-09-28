@@ -34,6 +34,13 @@
 	import { autogrow } from "./lib/autogrow.js"
 	import { sends_on_enter } from "./lib/env.js"
 	import FileChips from "./FileChips.svelte"
+	import LyraMark from "./LyraMark.svelte"
+
+	/** **The box's own empty thread's one line** (`lib/greeting.js`; the App
+	 *  hands it in — the rule, the person, the hour and the state are all the
+	 *  App's). `null` in every other state, and then this composer is the
+	 *  ordinary one: the footer at the pane's foot, no mark, no words. */
+	export let hello = null
 
 	let input = ""
 	let input_el
@@ -114,6 +121,22 @@
 </script>
 
 <footer>
+	{#if hello}
+		<!-- **The box's own empty thread** (`lib/greeting.js`; `docs/ui/plan.md`
+		     §The chat's own silence, the owner's one amendment to it): her mark,
+		     one line, and the composer under them — the whole threshold standing
+		     in the middle of the pane (`.chat-area.fresh`, `index.scss`) instead
+		     of the composer waiting at its foot. It stands in the composer's own
+		     column because the composer is what it sits on: the order of the
+		     eye, not of the box. The words are the rule's (`lib/greeting.js`),
+		     handed in by the App, never this file's — and the threshold's own
+		     picture stays where it was, in the log, quietly *under* the box in
+		     this one state. -->
+		<div class="hello">
+			<LyraMark size={32} />
+			<span>{hello}</span>
+		</div>
+	{/if}
 	<FileChips files={$attachments} editable on_remove={unattach} />
 	{#if tray_note.length}
 		<!-- What the send left behind (`lib/attach.js`'s `left_behind`):

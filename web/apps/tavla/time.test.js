@@ -17,6 +17,32 @@ import { absolute, iso, stamp, when } from "./lib/time.js"
 const now = new Date(2026, 8, 2, 15, 4, 0)
 const at = (y, m, d, h = 12, min = 0) => new Date(y, m, d, h, min, 0).getTime() / 1000
 
+test("no instant, no triple: a message still sending has no time, and nothing throws", () => {
+	// The fold of the three `<time>` sites into one rule (`when`) once called
+	// `iso`/`absolute` eagerly, and `iso(undefined)` is an Invalid Date whose
+	// `toISOString()` throws *inside Svelte's render*: the sender's own
+	// just-sent message vanished from their chat while the box saved it and
+	// every other device drew it (the pixels lane's `tavla-chat`, "the message
+	// on the wire"). The rule is total, and a surface's own guard draws nothing.
+	assert.equal(when(undefined), null)
+	assert.equal(when(null), null)
+	assert.equal(when(NaN), null)
+	assert.equal(when(0), null, "a row's 0 is 'nothing said yet', not 1970")
+	assert.equal(when(-1), null)
+
+	const t = when(at(2026, 8, 2, 9, 59), { ago: "2 min" })
+	assert.equal(t.datetime, iso(at(2026, 8, 2, 9, 59)), "the machine-readable instant")
+	assert.equal(t.title, `2 min ago — ${absolute(at(2026, 8, 2, 9, 59))}`, "the hover, relative then absolute")
+	// The visible reading is `stamp`'s own rule against the real clock (its cell
+	// holds the calendar); here it only has to be exactly what that rule says.
+	assert.equal(t.text, stamp(at(2026, 8, 2, 9, 59)))
+	assert.equal(
+		when(at(2026, 8, 2, 9, 59)).title,
+		absolute(at(2026, 8, 2, 9, 59)),
+		"no relative phrase where no hover handed one in"
+	)
+})
+
 test("today is the clock's own time, zero-padded", () => {
 	assert.equal(stamp(at(2026, 8, 2, 9, 59), now), "09:59")
 	assert.equal(stamp(at(2026, 8, 2, 0, 5), now), "00:05")

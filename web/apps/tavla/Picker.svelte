@@ -5,19 +5,20 @@
 	 * **nothing new is stored**, the roster was always auth's) — and the box,
 	 * which is a member like any other.
 	 *
-	 * **One list, one mode: the ticks.** A row picks a member and one button
-	 * at the foot confirms it — "Start" for a chat the box has not got yet,
-	 * "Save" for the room on screen. It opens where the drawer's list is —
-	 * the search's own place, one list and one answer — whether a room is
-	 * being started (the drawer's `+ New group`) or edited (the header's
-	 * faces). The drawer's own list is the people and the chats; this panel
-	 * is the one thing it opens, and every act on it names its items, a
-	 * surface a person deliberately opened (`docs/ui/plan.md` §The chat's own
-	 * silence).
+	 * **One list, one mode: the ticks**, and it edits **the room you are in**
+	 * (the owner's ruling: the picker has no fresh mode — a chat with a person
+	 * begins at their row in the drawer, and a group is a chat you are in that
+	 * you add people to from its own header). A row picks a member and one
+	 * button at the foot confirms it — "Save", which is the room on screen. It
+	 * opens where the drawer's list is — the search's own place, one list and
+	 * one answer — and every act on it names its items, a surface a person
+	 * deliberately opened (`docs/ui/plan.md` §The chat's own silence).
 	 */
 	import UserImg from "@comps/UserImg.svelte"
 
-	import { mention_hint, picker_head, same_names } from "./lib/rooms.js"
+	import LyraMark from "./LyraMark.svelte"
+
+	import { PICKER_HEAD, same_names } from "./lib/rooms.js"
 
 	/** `{state, list}` — auth's roster, with the photos it holds. */
 	export let people = { state: "idle", list: [] }
@@ -30,20 +31,26 @@
 	export let assistant = ""
 	/** Whether the box is in the room as it stands. */
 	export let assistant_in = true
-	/** A chat the box has not got yet: this starts a room rather than adds to
-	 *  one. */
-	export let fresh = false
 	export let busy = false
+	/** A pick, as it is being made: the App's chat behind the panel is the room
+	 *  being built (`Sidebar.svelte`'s `on_tick` → the pickup), so a tick shows
+	 *  up where the room will be. */
+	export let on_tick = undefined
 	export let on_confirm = undefined
 	export let on_close = undefined
 
 	let chosen = [...picked]
+	/** **The room on screen keeps the box as it stands** (`assistant_in`), and
+	 *  the ticks choose from there: the panel edits the room you are in, and
+	 *  the box is its member like any other (`docs/tavla.md` §1) — in, she
+	 *  answers when named; out, the room is people only. */
 	let kept = assistant_in
 
 	const toggle = (user) => {
 		chosen = chosen.includes(user)
 			? chosen.filter((name) => name !== user)
 			: [...chosen, user]
+		on_tick?.(chosen, kept)
 	}
 
 	// **`chosen.includes(...)` is written out in the markup, never reached through
@@ -54,23 +61,20 @@
 	// through a function is invisible reactivity; the list itself has to be said.
 
 	$: others = (people.list || []).filter((p) => p?.user && p.user !== me)
-	/** Nothing to do: a fresh chat with nobody picked and the box out is no room
-	 *  at all, and a room already exactly this one is the room you are in. */
-	$: idle = fresh
-		? !chosen.length && kept
-		: same_names(chosen, picked) && kept === assistant_in
-	$: hint = kept ? mention_hint(assistant) : ""
+	/** Nothing to do: a room already exactly this one is the room you are in —
+	 *  the same people, and the box in it as she stands. */
+	$: idle = same_names(chosen, picked) && kept === assistant_in
+	// **The panel says nothing of its own.** Whatever a room owes you in words
+	// — its people, and whether the box answers when named — is the room's own
+	// empty state, standing in the chat beside the panel (`Log.svelte`); a hint
+	// here said it a second time, twice over, on one screen.
 </script>
 
 <div class="picker">
 	<div class="head">
-		<h2>{picker_head(fresh)}</h2>
+		<h2>{PICKER_HEAD}</h2>
 		<button class="close" title="Close" aria-label="Close" on:click={on_close}>✕</button>
 	</div>
-
-	{#if hint}
-		<p class="hint">{hint}</p>
-	{/if}
 
 	<div class="people">
 		{#each others as person (person.user)}
@@ -96,9 +100,18 @@
 		{#if assistant}
 			<!-- The box is a member like any other (`docs/tavla.md` §1): in, it
 			     answers when named; out, the room is people only. One row, no
-			     explanation — the sentence above already says how to reach it. -->
-			<button class="person" class:chosen={kept} aria-pressed={kept} on:click={() => (kept = !kept)}>
-				<UserImg size={22} user={assistant} />
+			     explanation — the room itself says how she is reached
+			     (`Log.svelte`, its empty state's own sentence). -->
+			<button
+				class="person"
+				class:chosen={kept}
+				aria-pressed={kept}
+				on:click={() => {
+					kept = !kept
+					on_tick?.(chosen, kept)
+				}}
+			>
+				<LyraMark size={22} />
 				<span class="name">{assistant}</span>
 				{#if kept}<span class="tick">✓</span>{/if}
 			</button>
@@ -106,7 +119,7 @@
 	</div>
 
 	<button class="confirm" disabled={busy || idle} on:click={() => on_confirm?.(chosen, kept)}>
-		{fresh ? "Start" : "Save"}
+		Save
 	</button>
 </div>
 
@@ -148,13 +161,6 @@
 
 	.close:hover {
 		opacity: 1;
-	}
-
-	.hint {
-		margin: 0 0.4rem 0.2rem;
-		font-size: 0.75rem;
-		line-height: 1.35;
-		opacity: 0.6;
 	}
 
 	.people {

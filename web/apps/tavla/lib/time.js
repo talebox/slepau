@@ -28,6 +28,15 @@ export const iso = (secs) => new Date(secs * 1000).toISOString()
  * has one home and no surface invents its own hover.
  */
 export function when(secs, { ago = null } = {}) {
+	// **Total, by rule** — a surface may hold a slot with no instant yet: a
+	// ghost whose view has not landed (`MsgSlot.svelte`), a hit without an
+	// `at` (`Sidebar.svelte`), a row that has never had a message (`row.at`
+	// is 0, not 1970). `iso`/`absolute` take a real instant, and given none
+	// they mint an Invalid Date whose `toISOString()` throws *inside a
+	// render* — which is how a just-sent message vanished from its own
+	// sender's chat while the box saved it and every other device drew it.
+	// No instant, no triple; the surface's own guard draws nothing.
+	if (!(secs > 0)) return null
 	return {
 		text: stamp(secs),
 		datetime: iso(secs),

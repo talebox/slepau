@@ -387,6 +387,29 @@ test("one owner of the window's keydown: each surface answers `escape()`", () =>
 	)
 })
 
+test("the App binds the instances it calls", () => {
+	// §2 trap 1's other half: a child's `export function` is reachable only
+	// through its instance, and a `?.` on an unbound name is silence, not a
+	// crash — no test, no console, nothing. The split cut the header out of the
+	// App and left it called (`escape`, `click_away`, `close_menus`) with
+	// nothing behind it, so both of the header's menus outlived a click
+	// anywhere, a chat switch and Escape. Every component the App talks to
+	// through an instance has to be bound to one.
+	const called = new Set([...src.matchAll(/(?:^|[\s(])([a-z_]+)\?\./gm)].map((m) => m[1]))
+	let bound = 0
+	for (const [, Comp] of src.matchAll(/import (\w+) from "\.\/\w+\.svelte"/g)) {
+		const handle = Comp.toLowerCase()
+		if (!called.has(handle)) continue
+		bound++
+		assert.match(
+			src,
+			new RegExp(`<${Comp}[\\s\\S]{0,400}?bind:this=\\{${handle}\\}`),
+			`the App calls \`${handle}?.…\`, so <${Comp}> has to be bound to it`
+		)
+	}
+	assert.ok(bound >= 3, `the App calls its children through instances (found ${bound})`)
+})
+
 test("a refusal is said once, where the act was — in the menu or in the bar", () => {
 	assert.match(src, /const refused = await send_again\(msg\)/)
 	assert.match(src, /if \(refused\) menu_said = refused/, "a refused send again is said in the menu")

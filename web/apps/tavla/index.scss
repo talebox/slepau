@@ -24,12 +24,30 @@ main.tavla {
 	width: 100%;
 	overflow: hidden;
 
+// **A time is data, not chrome** (`docs/ui/plan.md` §The chat's own silence):
+// the shell's base sheet (`common/optics/styles/water.css`) dresses *every*
+// `<time>` as a chip — a plate, the code colour, its own padding — and every
+// time tavla draws is a numeral owed nobody. One rule takes all of that back,
+// for the whole island, so a surface that grows a `<time>` tomorrow cannot
+// inherit the plate (the message band taught it to `MsgSlot.svelte`'s own
+// `.at`; the drawer's `.conv-at` is the one that did). The *size* is never
+// this rule's: each surface keeps its own (`.at`'s quiet 0.72rem and its
+// tabular numerals, `.conv-at`'s 0.7rem at the row's outer edge).
+time {
+	background: none;
+	color: inherit;
+	padding: 0;
+	border-radius: 0;
+	font-size: inherit;
+}
+
 // ── The drawer ─────────────────────────────────────────────────────
-// Wide it is a column beside the chat — furniture, so it pays the notch
-// (docs/ui/chrome.md): `.serration-pad` on the aside, `.notch-clear` on its
-// first row, which sits in the corner the gear owns. Narrow it slides over
-// the chat as a takeover (App.svelte mounts `Takeover`), wears neither, and
-// pads the top itself.
+// Wide it is a column beside the chat — furniture, so it pays the serration
+// (docs/ui/chrome.md): `.serration-pad` on the aside. It does *not* pay the
+// gear's corner: tavla's registry entry asks for the **right** one (`corner`,
+// `@stores/registry`), so the left edge is the drawer's alone — nothing is
+// reserved on it. Narrow it slides over the chat as a takeover (App.svelte
+// mounts `Takeover`), wears neither, and pads the top itself.
 .sidebar-backdrop {
 	display: none;
 }
@@ -43,8 +61,6 @@ main.tavla {
 	background: var(--background-alt, #1a242f);
 	overflow: hidden;
 	--serration-gap: 0.4rem;
-	// the first row already stands its own padding in from the edge
-	--notch-inset: 0.6rem;
 
 	.sidebar-top {
 		display: flex;
@@ -119,6 +135,35 @@ main.tavla {
 			text-overflow: ellipsis;
 		}
 
+		// **The row's text block: the name over what was last said.** It
+		// stands here, in the drawer's own sheet, because *two* components
+		// write a row — `ConvRow.svelte` the chats, `Sidebar.svelte` the
+		// search's hits — and a component's `<style>` scopes the class to
+		// whichever one spelled it out (a scoped `.conv-text` is how a row
+		// came to lay its two lines out side by side, past its own edge).
+		// `min-width: 0` is what lets the pair shrink inside the row.
+		.conv-text {
+			flex: 1;
+			min-width: 0;
+			display: flex;
+			flex-direction: column;
+			gap: 0.05rem;
+
+			.conv-title {
+				flex: 0 0 auto;
+			}
+		}
+
+		// When, at the row's outer edge (`docs/tavla.md` §3): quiet, and never
+		// the row's to squeeze — the size `index.scss`'s own `<time>` rule
+		// leaves each surface to keep.
+		.conv-at {
+			flex-shrink: 0;
+			align-self: flex-start;
+			font-size: 0.7rem;
+			opacity: 0.5;
+		}
+
 		// Rename and delete: on hover, on focus, and on the open row for
 		// fingers that can't hover. The row itself is the affordance and a big
 		// one; a message's own acts stand behind the gutter `⋯` and the
@@ -128,8 +173,9 @@ main.tavla {
 			flex-shrink: 0;
 			gap: 0.1rem;
 			opacity: 0;
-			// Hidden is unreachable, the way it must be: a `✕` nobody can see
-			// must not be what a finger lands on when it reaches for the row.
+			// Hidden is unreachable, the way it must be: a delete mark nobody
+			// can see must not be what a finger lands on when it reaches for
+			// the row.
 			pointer-events: none;
 			transition: opacity 0.1s ease;
 		}
@@ -212,6 +258,34 @@ main.tavla {
 	}
 }
 
+// **The drawer's edge is free** (`docs/ui/chrome.md`, the notch discipline):
+// the parked gear rests as a crescent down tavla's *right* border (the island's
+// `corner`, `@stores/registry`), and this drawer is the screen's left edge — so
+// the one surface that edge belongs to is the one the gear no longer stands on.
+// Nothing in the drawer pays the notch. Not the first row's sideways dodge
+// (`.notch-clear`, `Switcher.svelte`/`.sidebar-top`): the dodge would shorten a
+// full-bleed bar and its rule. And not the crescent's height: the head is a
+// **bar** now (`Switcher.svelte`), and a bar is the height of the words in it —
+// `--gear-notch-h` (the machine's own band, the parked gear's `r + drop + tip`,
+// ≈109px at tavla's 22 teeth) used to stretch that first row, so the drawer
+// opened on a blank band with the switch words floating in it.
+
+// **The switch's place, by size** (`Switcher.svelte`): the list column's head
+// wherever the drawer is a column — the wide layout and the low-width desktop,
+// the drawer beside the chat and the pane to the right, as it stands today —
+// and the list's floor, under the list, on a takeover (≤ 40rem, and
+// unquestionably on a coarse pointer, whose drawer is a phone whatever the
+// width says: it is the thumb line that counts).
+.sidebar > .swap {
+	order: -1;
+}
+
+@media (pointer: coarse), (max-width: 40rem) {
+	.sidebar > .swap {
+		order: 3;
+	}
+}
+
 .sidebar-backdrop {
 	display: none;
 
@@ -246,11 +320,78 @@ main.tavla {
 	min-width: 0;
 }
 
+// **The parlor's wallpaper** (`docs/ui/plan.md` §The chat's own silence):
+// character, not words — the house's own marks (the paper plane, the square,
+// the clock, the pencil, the `!`) scattered over one seamless tile
+// (`wallpaper.svg`), behind the conversation and nothing else. The drawer,
+// the plates and every field keep the exact colour they had.
+//
+// The tile is drawn as an **alpha mask** and painted in the text colour,
+// which is what makes it theme-true: an SVG referenced from CSS is its own
+// document and cannot see `currentColor`, so the file carries only the
+// shape and the pane carries the paint (`background-color`, `opacity` a
+// whisper — the conversation stays the loudest thing in the pane). The
+// `position`/`isolation` are the pseudo-element's own: it has to sit *under*
+// the pane's content (`z-index: -1`) without escaping behind the drawer.
+.chat-area {
+	position: relative;
+	isolation: isolate;
+
+	&::before {
+		content: "";
+		position: absolute;
+		inset: 0;
+		z-index: -1;
+		pointer-events: none;
+		background-color: var(--text-main, currentColor);
+		opacity: 0.05;
+		// The prefixed pair is for older WebKit (the app's own webview); the
+		// shorthand is not used, so nothing else of `mask` is reset here.
+		-webkit-mask-image: url("./wallpaper.svg");
+		-webkit-mask-repeat: repeat;
+		-webkit-mask-size: 22rem 22rem;
+		mask-image: url("./wallpaper.svg");
+		mask-repeat: repeat;
+		mask-size: 22rem 22rem;
+	}
+}
+
+// **The box's own empty thread** (`lib/greeting.js`; `docs/ui/plan.md` §The
+// chat's own silence — the owner's one amendment to it): her mark, the
+// greeting and the composer stand in the middle of the pane instead of the
+// composer waiting at its foot, and the threshold's own picture (the answer
+// shapes, still in the log) waits quietly *under* the box.
+//
+// `.chat-area` is a column of header / log / footer, so centring the group the
+// header does not own is the two auto margins, and moving the picture under
+// the box is one `order` — no wrapper, no second copy of the composer, no
+// element renamed. The ordinary state is a class away: the first message
+// drops `fresh`, and one reflow puts everything back (nothing here
+// transitions, so nothing flickers).
+.chat-area.fresh {
+	> .log {
+		order: 2;
+		// The log hugs the threshold's picture instead of filling the pane:
+		// there is nothing to scroll here, and the free space is the group's.
+		flex: 0 0 auto;
+	}
+
+	> footer {
+		order: 1;
+		margin-top: auto;
+		margin-bottom: auto;
+		// No rule between the greeting and the box it stands on.
+		border-top: none;
+	}
+}
+
 // Slim floating header. `.serration-pad` owns its top (the gap is ours, and
-// carries the phone's safe area); `.notch-clear` on the left group keeps the
-// ☰ out of the corner. The column is centred, so it tells the notch how far
-// from the viewport's edge it already stands — the sidebar's width when one
-// is beside it.
+// carries the phone's safe area); `.notch-clear` on the **right** cluster keeps
+// the effort mark and the `⋯` clear of tavla's corner — the gear stands at the
+// top-right (`corner`, `@stores/registry`), so the ☰/title group has the left
+// edge to itself. The column is centred, so it tells the notch how far from the
+// *right* edge it already stands — less than a centred column's share when a
+// sidebar is beside it, which pushes the column towards the gear.
 //
 // **The chat's own header, addressed as such** (`> header` of `.chat-area`):
 // a bare `header` here reached every `<header>` a message's own subtree put
@@ -423,7 +564,10 @@ main.tavla {
 }
 
 .sidebar + .chat-area header {
-	--notch-inset: calc(15rem + max(0px, (100vw - 15rem - #{$column}) / 2) + 1rem);
+	// the drawer is beside the chat now, so the column does not stand as far
+	// from the right edge as a centred header does — the number the notch
+	// subtracts is how far it *does* stand from the gear's edge
+	--notch-inset: calc(max(0px, (100vw - 15rem - #{$column}) / 2) + 1rem);
 
 	// the drawer is over the chat, not beside it: the header is at the edge
 	@media (max-width: 40rem) {
@@ -1420,6 +1564,25 @@ footer {
 
 	@media (max-width: 40rem) {
 		padding: 0.4rem 0.6rem calc(0.6rem + env(safe-area-inset-bottom, 0px));
+	}
+
+	// **Her mark and the greeting** (`lib/greeting.js`, the owner's one
+	// amendment to §The chat's own silence): the words are the rule's and stand
+	// centred over the composer, a disc over a line — the one place in tavla
+	// where a word of chrome may stand, and it stands for a chat that is still
+	// empty. `.chat-area.fresh` above is what puts the pair in the pane's
+	// middle; here it is only the column they stack in.
+	.hello {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 0.7rem;
+		margin-bottom: 0.3rem;
+		font-size: 1.15rem;
+		line-height: 1.4;
+		letter-spacing: 0.01em;
+		opacity: 0.9;
+		text-align: center;
 	}
 
 	// What the send left behind (`lib/attach.js`'s `left_behind`): a chip that

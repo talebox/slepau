@@ -73,14 +73,10 @@
 
 	/* The time: data, not chrome — small and quiet. **Not a chip**: the shell's
 	   own base sheet (`common/optics/styles/water.css`) dresses every `<time>`
-	   as one (a plate, a code colour, its own padding), and inheriting that is
-	   what a numeral owed nobody. Every one of those is taken back here. */
+	   as one (a plate, a code colour, its own padding), and that plate is taken
+	   back for the whole island in one rule (`index.scss`, `main.tavla time`).
+	   What is this surface's own is the size and the quiet. */
 	.at {
-		background: none;
-		color: inherit;
-		padding: 0;
-		border-radius: 0;
-		font: inherit;
 		font-size: 0.72rem;
 		line-height: 1.2;
 		white-space: nowrap;

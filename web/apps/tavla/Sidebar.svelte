@@ -1,21 +1,34 @@
 <script>
 	/**
-	 * **The drawer** — one list, whichever of doors / answers / chats is
-	 * standing in it.
+	 * **The drawer** — one list, whichever of the household / the box's own
+	 * threads is standing in it.
+	 *
+	 * The owner's ruling (2026-09-27): the drawer is **one switcher over two
+	 * partitions by who you are talking to** (`lib/rooms.js`: `people_rows` /
+	 * `lyra_rows`). *People* is the household's roster — one row per person,
+	 * always standing, the channel you have with them where there is one and a
+	 * fresh draft where there is not — and *Lyra* is the box's own threads,
+	 * each reading its own name. A person's row opens or starts their chat; a
+	 * group is a chat you are in that you add people to from its own header
+	 * (the picker's one remaining door), so the drawer has no `+ New group` and
+	 * no dim doors left (`threadless` and the second-class row shape went with
+	 * the ruling). The switcher that moves the list is `Switcher.svelte`,
+	 * placed by size; the list below is the same `{#each}` whichever tab stands.
 	 *
 	 * The search's answers *replace* the list while there is a query in it: one
 	 * list, one place to look, nothing to close afterwards (the finding is the
 	 * box's, `store.js`'s `search_chats`; this side owns the query, the ticket
 	 * that makes only the newest answer count, and where the cursor stands —
-	 * `lib/search.js`, tested bare). Under the rows are the doors: the box's own
-	 * thread, always (`lib/rooms.js`, `box_door`), and the roster's people you
-	 * have no thread with yet (`threadless`), and the one row that is not a chat
-	 * at all (`+ New group`).
+	 * `lib/search.js`, tested bare). **The field filters the list you are in**:
+	 * People is local by name (the household is all here, `people_matching`),
+	 * Lyra asks the box and narrows its answers to her threads (`lyra_hits`).
 	 *
 	 * **The query lives here, so closing the drawer ends it** (§2 trap 5): the
 	 * drawer is destroyed while it is shut, the list reopens as the list of
 	 * chats, and that is the decided behaviour, not an inheritance — navigation
-	 * already cleared the search (`open`, `start_new`).
+	 * already cleared the search (`open`, `start_new`). The destination you
+	 * left the drawer in is not forgotten: `drawer_tab` lives in the store,
+	 * beside the drawer's own toggle.
 	 *
 	 * The panel is the drawer's too, over `lib/picker.js`'s rules; the App's `+`
 	 * in the header reaches it through `open_picker` (`App.svelte` waits a
@@ -26,16 +39,23 @@
 	import Takeover from "@comps/Takeover.svelte"
 	import {
 		assistant_name, conversations, conversations_arrived, current_id, delete_chat,
-		load_people, me$, new_chat, people$, rename_chat, room, row_view, search_chats,
-		sidebar_open, start_room, switch_chat, transcript,
+		drawer_tab, drop_pickup, hold_room, load_people, me$, new_chat, people$,
+		rename_chat, room, row_view, search_chats, sidebar_open, start_room, switch_chat,
+		transcript,
 	} from "./store.js"
-	import { gives_drawer, stands_back, took_drawer } from "./lib/picker.js"
-	import { box_door, one_to_one_with, threadless } from "./lib/rooms.js"
+	import { gives_drawer, took_drawer } from "./lib/picker.js"
+	import {
+		face_of, LYRA, lyra_hits, lyra_rows, one_to_one_with, others, PEOPLE,
+		people_matching, people_rows,
+	} from "./lib/rooms.js"
 	import {
 		clean, has_query, is_answered, latest, search_key, split, step,
 	} from "./lib/search.js"
 	import { when } from "./lib/time.js"
 	import Picker from "./Picker.svelte"
+	import ConvRow from "./ConvRow.svelte"
+	import Switcher from "./Switcher.svelte"
+	import LyraMark from "./LyraMark.svelte"
 	import UserImg from "@comps/UserImg.svelte"
 	import Wait from "./Wait.svelte"
 
@@ -58,12 +78,19 @@
 		confirming = null
 	}
 
-	// ── The rows ──────────────────────────────────────────────────────
-	/** The roster's people you have **no thread with yet** (`lib/rooms.js`,
-	 *  `threadless`): the drawer's dim doors, and how the drawer keeps its
-	 *  promise that everyone you can talk to is a row. The box's own door is not
-	 *  one of them — it stands whether she has threads or not (`box_door`). */
-	$: doors = threadless($people$?.list, $conversations, $me$)
+	// ── The list's two partitions (`docs/tavla.md` §3) ────────────────
+	/** The destination in force (`store.js`'s `drawer_tab`) and the rows the
+	 *  tab's own rule answers with: People is **one row per person, always
+	 *  standing** (`people_rows`), Lyra the box's own threads (`lyra_rows`).
+	 *  **The partitions are absolute** (the owner's ruling): a thread of hers
+	 *  never stands among people, and a person's or a group's row never stands
+	 *  among her threads — the strip switches which half you are looking at, it
+	 *  never filters one into the other. A conversation is decided by who is in
+	 *  it (`lib/rooms.js`'s own rules), and nothing rides between the halves. */
+	$: tab = $drawer_tab
+	$: people = people_rows($conversations, $people$?.list, $me$, $assistant_name)
+	$: lyra = lyra_rows($conversations, $me$, $assistant_name)
+	$: rows = tab === LYRA ? lyra : people
 
 	/** The row being renamed, and the name as typed. */
 	let renaming = null
@@ -83,16 +110,6 @@
 		if (id) rename_chat(id, rename_text)
 	}
 
-	function rename_key(e) {
-		e.stopPropagation()
-		if (e.key === "Enter") {
-			e.preventDefault()
-			finish_rename()
-		} else if (e.key === "Escape") {
-			renaming = null
-		}
-	}
-
 	function ask_delete(conv) {
 		renaming = null
 		confirming = conv.id
@@ -101,18 +118,6 @@
 	function confirm_delete(id) {
 		confirming = null
 		delete_chat(id)
-	}
-
-	const select_all = (el) => {
-		el.focus()
-		el.select()
-	}
-
-	/** A row whose own controls are out (renaming, or asking to be deleted) is
-	 *  not a door to anything: the click belongs to the row that is asking. */
-	function pick_row(conv) {
-		if (renaming === conv.id || confirming === conv.id) return
-		open(conv.id)
 	}
 
 	// ── Leaving the chat you are in ─────────────────────────────────────
@@ -148,20 +153,30 @@
 
 	$: searching = has_query(query)
 	$: answered = is_answered(query, asked)
+	/** The People tab's search: the rows by name, locally (`people_matching`)
+	 *  — the household is all here, nobody to ask. */
+	$: people_found = people_matching(people, query)
+	/** The Lyra tab's: the box's own answers, narrowed to her threads
+	 *  (`lyra_hits` — this tab's partition of what the box found). */
+	$: lyra_found = lyra_hits(hits, $conversations, $me$)
+	/** The rows the list draws, whichever the tab and the query. */
+	$: listed = tab === PEOPLE && searching ? people_found : rows
 
 	function on_search_input() {
 		// Typing takes the list back from the picker: one place, one answer, and
 		// the last thing your hand touched is the one in front.
-		picking = false
+		if (picking) leave_picker()
 		clearTimeout(search_timer)
+		// **The field filters the list you are in**: the People rows are all
+		// here already, so only Lyra has a box to ask.
+		const q = clean(query)
+		if (tab !== LYRA || !q) {
+			forget_hits()
+			return
+		}
 		// A ticket per keystroke: an answer for a query already typed past is
 		// nobody's business when it lands.
 		const ticket = tickets.take()
-		const q = clean(query)
-		if (!q) {
-			clear_search()
-			return
-		}
 		search_timer = setTimeout(() => ask(q, ticket), SEARCH_DEBOUNCE)
 	}
 
@@ -174,15 +189,22 @@
 		cursor = 0
 	}
 
-	/** Leave the search state: the empty input, the list as it was. */
-	function clear_search() {
-		clearTimeout(search_timer)
+	/** The box's answers belong to the Lyra tab's query: leaving it takes them,
+	 *  and a ticket with them, so an answer still in the air cannot land on
+	 *  nobody's list. */
+	function forget_hits() {
 		tickets.take()
-		query = ""
 		hits = []
 		asked = ""
 		search_failed = false
 		cursor = 0
+	}
+
+	/** Leave the search state: the empty input, the list as it was. */
+	function clear_search() {
+		clearTimeout(search_timer)
+		forget_hits()
+		query = ""
 	}
 
 	/** The input's keymap, as a rule (`lib/search.js::search_key`): Escape
@@ -197,28 +219,35 @@
 		else cursor = step(cursor, hits.length, what === "down" ? 1 : -1)
 	}
 
+	/** The switcher's own tap: the destination changes, the panel standing over
+	 *  the list goes (a pick belongs to the list you were leafing through —
+	 *  holding is not resolving, so the pick stays with the chat it was made
+	 *  for), and the query stands — it is answered by whichever list you land
+	 *  in, so Lyra is asked for it again. */
+	function pick_tab(next) {
+		if (next === tab && !picking) return
+		if (picking) leave_picker()
+		drawer_tab.set(next)
+		if (next === LYRA && has_query(query)) on_search_input()
+	}
+
 	// ── The picker (`docs/tavla.md` §9 step 4) ────────────────────────
-	/** The list is the panel's now (a room built from the roster, or the room
-	 *  on screen edited). */
+	/** The list is the panel's now: the room on screen, edited — the picker has
+	 *  one mode, and its one door is the header's `+` (the owner's ruling: a
+	 *  group is a chat you are in that you add people to from its own header). */
 	let picking = false
 	/** The box is being told: the picker's one button waits for its word. */
 	let picking_busy = false
-	/** A chat the box has not got yet: the picker starts a room instead of
-	 *  adding to one. */
-	$: fresh_room = ($transcript?.seq ?? 0) === 0
+	/** A chat the box has not got yet (its transcript has no seq): a pick for
+	 *  one is only *held* here (`arm_pick`), and the first send carries it. */
+	$: unborn = ($transcript?.seq ?? 0) === 0
 	/** Did *we* open the drawer for the panel? (`lib/picker.js`.) */
 	let drew_drawer = false
-	/** The chat the drawer's panel was started from: closing it drops the room
-	 *  it made, not the chat you were in — the ✕ stands you back where you
-	 *  were instead of leaving you in the empty one. A panel started from the
-	 *  drawer's own list has none. */
-	let picker_from = null
 
-	/** The panel opens (`App.svelte`'s header `+`, the drawer's `+ New group`):
-	 *  it lives in the drawer, so opening it opens the drawer — and `took` says
-	 *  whether it was *we* who had to. */
-	export function open_picker(from = null, took = took_drawer($sidebar_open)) {
-		picker_from = from
+	/** The panel opens (`App.svelte`'s header `+`): it lives in the drawer, so
+	 *  opening it opens the drawer — and `took` says whether it was *we* who
+	 *  had to. */
+	export function open_picker(took = took_drawer($sidebar_open)) {
 		drew_drawer = took
 		picking = true
 		clear_search()
@@ -233,34 +262,34 @@
 		drew_drawer = false
 	}
 
-	/** The ✕, and a confirm that landed: the panel goes, and the chat it was
-	 *  started from stands you back (`lib/picker.js::stands_back`). */
+	/** The panel goes without the ✕'s bookkeeping (a tab tap, or a query typed
+	 *  over it): the drawer stays where it is, and the pick the ticks held stays
+	 *  with the chat it was made for — holding is not resolving (`arm_pick`). */
+	function leave_picker() {
+		picking = false
+		drew_drawer = false
+	}
+
+	/** **The ✕ is not a confirm** (the owner's ruling): the panel goes, the
+	 *  drawer it had to open for itself goes back with it, and the pick its
+	 *  ticks held is let go (`store/room.js`'s `drop_pickup` — a room the box
+	 *  already has was never held at all, `arm_pick`). */
 	function close_picker() {
 		picking = false
+		drop_pickup()
 		shut_picker_drawer()
-		if (stands_back(picker_from)) {
-			switch_chat(picker_from)
-			picker_from = null
-		}
 	}
 
-	/** The drawer's one act on the list (`+ New group`, its row at the foot):
-	 *  the panel opens in its ticks for a *fresh* room. Nothing about the chat
-	 *  standing changes until a pick confirms it; the room it will make is a new
-	 *  chat — the one you were in is what the ✕ stands you back in
-	 *  (`picker_from`), not the empty one this path makes. */
-	function start_group() {
-		open_picker($current_id)
-		on_leave()
-		new_chat()
-	}
-
-	/** A dim row is a door: a person you have **no thread with yet** — their
-	 *  one-to-one if one appeared while the drawer stood (`lib/rooms.js`), else
-	 *  a fresh draft with them. **The draft is the safe half** — `store.js`'s
-	 *  `start_room` holds the room on this device and the first send carries it,
-	 *  so nothing is saved until you say something and no empty room appears on
-	 *  anybody else's screen. */
+	/** **A person's row is the door to their chat**: the channel you have with
+	 *  them if one appeared while the drawer stood (`lib/rooms.js`,
+	 *  `one_to_one_with`), else a fresh draft with them. **The draft is the safe
+	 *  half** — `store.js`'s `start_room` holds the room on this device and the
+	 *  first send carries it, so nothing is saved until you say something and no
+	 *  empty room appears on anybody else's screen. **A person's own chat begins
+	 *  with the two of you**: her place is an argument and never a default (the
+	 *  owner's report — a tap on a name used to start the chat with the box
+	 *  already in it), and asking for her is the header's `+`
+	 *  (`Picker.svelte`'s ticks). */
 	function pick_person(person) {
 		const one = one_to_one_with($conversations, $me$, person)
 		if (one) return open(one.id)
@@ -268,18 +297,19 @@
 		on_leave()
 		new_chat()
 		if (narrow) sidebar_open.set(false)
-		start_room([person])
+		start_room([person], false)
 	}
 
-	/** The box's own door — **always standing** while she has a name
-	 *  (`lib/rooms.js`, `box_door`): a fresh thread with her, which is what
-	 *  `+ New chat` used to be. **The box is a place to work, many threads**: the
-	 *  thread rows above it continue ones you have, and this dim row is where
-	 *  another begins. In a room with people she is the member the ticks keep
-	 *  (`Picker.svelte`), answering when named (`lib/rooms.js`'s
-	 *  `mention_hint`). */
-	function pick_box() {
-		start_new()
+	// **The pick as it is made** (`Picker.svelte`'s `on_tick`) — the chat behind
+	// the panel is the room being built. It is only *held* for a room the box has
+	// not got yet (`store/room.js`'s `hold_room`: no request, nothing saved, the
+	// first send carries it), which is what lets the draft in the pane show its
+	// people and whether the box is in it. **Holding is not resolving:** the
+	// confirm does that (`start_room` — the channel you already have with a
+	// person, the PATCH on a room the box has), and a tick that switched chats
+	// or PATCHed a room would move the ground under the hand that is picking.
+	function arm_pick(names, assistant) {
+		if (unborn) hold_room(names, assistant)
 	}
 
 	/**
@@ -295,7 +325,6 @@
 		picking_busy = false
 		if (view) {
 			picking = false
-			picker_from = null
 			shut_picker_drawer()
 		}
 	}
@@ -314,13 +343,29 @@
 </script>
 
 {#if narrow}
-	<Takeover />
+	<!-- **The machine's berth while the drawer owns the screen**: its mark
+	     comes back as a crescent on the floor — but not at the house's
+	     bottom-centre (`Takeover`'s default, the spot the status dot has held).
+	     That spot is *inside* the drawer's own floor bar at every phone width —
+	     the drawer is 18rem wide, the berth is centred on the screen — and it
+	     landed on the switch's `Lyra` end (36px of it at 360px wide, the word
+	     half behind the scallops). The drawer names the end its floor leaves
+	     bare instead, past its own right edge, which is what `Takeover` asks a
+	     surface to do. -->
+	<Takeover align="end" off={40} />
 	<button class="sidebar-backdrop" on:click={() => sidebar_open.set(false)} aria-label="Close the drawer"></button>
 {/if}
-<!-- The notch classes only when it stands beside the chat: a takeover
-     must not wear them (there is no gear in front of it to dodge). -->
+<!-- Neither notch class nor berth's dodge here: the gear's corner is tavla's
+     right one (`corner`, `@stores/registry`), so the drawer's own edge is free
+     — and a takeover must wear no notch class anyway (docs/ui/chrome.md). -->
 <aside class="sidebar" class:serration-pad={!narrow} class:drawer={narrow}>
-	<div class="sidebar-top" class:notch-clear={!narrow}>
+	<!-- **The drawer's head** (`Switcher.svelte`): the two destinations,
+	     `People | Lyra` — the list column's own switch at its top, and at the
+	     thumb line under the list on a takeover (`index.scss` places it by
+	     size; the words are a destination switcher — the drawer's own head,
+	     not the chat's). One component, and one list below it. -->
+	<Switcher {tab} assistant={$assistant_name} on_pick={pick_tab} />
+	<div class="sidebar-top">
 		<!-- Search first — and the ✕ on a phone. The input is the one
 		     thing a hand reaches for without looking, and it stays put
 		     while its answers replace the list below; the list itself is
@@ -346,21 +391,24 @@
 			<!-- The picker takes the list's place, the way the search's
 			     answers do: one list, one answer, nothing to close
 			     afterwards but the ✕. It has one mode — the ticks that build a
-			     room — whether a room is being started (`+ New group`) or the
-			     room on screen is edited (the header's faces). -->
+			     room — and one door into it, the header's own faces: the room on
+			     screen is the room being edited. -->
 			<Picker
 				people={$people$}
 				me={$me$}
 				picked={$room.others}
 				assistant={$assistant_name}
 				assistant_in={$room.assistant}
-				fresh={fresh_room}
 				busy={picking_busy}
+				on_tick={arm_pick}
 				on_confirm={confirm_picker}
 				on_close={close_picker}
 			/>
-		{:else if searching}
-			{#each hits as hit, i (hit.id)}
+		{:else if searching && tab === LYRA}
+			<!-- **Lyra's search is the box's** (`search_chats`, `docs/tavla.md`
+			     §3): her answers, narrowed to her threads — this tab is hers,
+			     and a person's chat is not here to find. -->
+			{#each lyra_found as hit, i (hit.id)}
 				{@const t = split(hit.title, asked)}
 				{@const s = split(hit.snippet, asked)}
 				{@const at = when(hit.at)}
@@ -410,203 +458,107 @@
 				<Wait off={true} said="Couldn't search just now." />
 			{/if}
 		{:else}
-			<!-- The box has not answered the list yet (or cannot be
-			     reached): a quiet pulse, not a sentence — an empty list is
-			     "nothing yet" only after an answer, and words standing in
-			     the flow are not this app's (`docs/ui/plan.md` §The chat's
-			     own silence). A list the box answered empty stands as it
-			     is: the doors under it are the invitation. Motion says
-			     *coming*; stopped and amber, *won't come* — the words are
+			<!-- **The list you are in.** People's is the household
+			     (`people_rows`), Lyra's the box's own threads (`lyra_rows`); a
+			     query in the field filters the one you are leafing through —
+			     locally in People (`people_matching`) — and never one tab's
+			     rows standing in the other. A list the box has not answered
+			     (or cannot be reached) is a quiet pulse, not a sentence: motion
+			     says *coming*; stopped and amber, *won't come* — the words are
 			     the title. -->
-			{#if !$conversations.length && !$conversations_arrived}
+			{#if !searching && !$conversations.length && !$conversations_arrived}
 				<Wait />
 			{/if}
-			{#each $conversations as conv (conv.id)}
-				{@const row = row_view(conv, $me$, $current_id, front, $assistant_name)}
-				{@const at = when(row.at)}
+			{#if searching && !listed.length}
+				<!-- Nothing matches: a struck magnifier, its sentence in the
+				     title (`docs/ui/plan.md` §The chat's own silence). -->
 				<div
-					class="conv-item"
-					role="button"
-					tabindex="0"
-					class:active={conv.id === $current_id}
-					class:box={row.box}
-					class:confirming={confirming === conv.id}
-					on:click={() => pick_row(conv)}
-					on:keydown={(e) => e.key === "Enter" && pick_row(conv)}
+					class="conv-mark"
+					title="Nothing matches."
+					role="img"
+					aria-label="Nothing matches."
 				>
-					{#if conv.running}
-						<span class="conv-spinner" />
-					{/if}
-					{#if renaming === conv.id}
-						<input
-							class="conv-rename"
-							bind:value={rename_text}
-							use:select_all
-							maxlength="80"
-							placeholder={row.title}
-							on:keydown={rename_key}
-							on:blur={finish_rename}
-							on:click|stopPropagation
-						/>
-					{:else if confirming === conv.id}
-						<span class="conv-title">Delete this chat?</span>
-						<button class="conv-act yes" on:click|stopPropagation={() => confirm_delete(conv.id)}>Delete</button>
-						<button class="conv-act" on:click|stopPropagation={() => (confirming = null)}>Keep</button>
-					{:else}
-						{#if row.box && $assistant_name}
-							<!-- The box's own thread wears its mark (`lib/rooms.js`,
-							     `box_thread`): Lyra's chats read as Lyra's at a
-							     glance, which is what a chat with the box stops being
-							     — an indirection of its own. -->
-							<UserImg size={22} user={$assistant_name} />
-						{/if}
-						{#if row.dot}
-							<!-- The member's own dot (`docs/tavla.md` §5): the box's
-							     `unread`, cleared the moment this device says what it
-							     has rendered. -->
-							<span class="conv-dot" role="img" aria-label="Unread" />
-						{/if}
-						<span class="conv-text">
-							<span class="conv-title">{row.title}</span>
-							{#if row.preview}<span class="conv-preview">{row.preview}</span>{/if}
-						</span>
-						{#if row.at}
-							<!-- When, at the row's outer edge (`Summary.last`, §3) — a
-							     date, not "ago" (`docs/ui/plan.md` §The chat's own
-							     silence); the instant and the hover are `lib/time.js`'s
-							     one rule. -->
-							<time class="conv-at" datetime={at.datetime} title={at.title}>{at.text}</time>
-						{/if}
-						<span class="conv-acts">
-							<button
-								class="conv-act"
-								title={conv.running ? "Still answering" : "Rename"}
-								disabled={conv.running}
-								on:click|stopPropagation={() => start_rename(conv)}
-							>✎</button>
-							<button class="conv-act" title="Delete" on:click|stopPropagation={() => ask_delete(conv)}>✕</button>
-						</span>
-					{/if}
-				</div>
-			{/each}
-			<!-- **Everyone you can talk to is a row.** The box's own door
-			     stands **always** (`lib/rooms.js`, `box_door`): her threads are
-			     the rows above, and this dim one — no second line, no time, no
-			     acts — is where another begins, because the box is a place to
-			     work, many threads. The roster's people are doors only while you
-			     have no thread with them (`threadless`): a one-to-one with a
-			     person is one thread by nature; hers are not. A roster that
-			     failed is never silent (`docs/ui/plan.md` §The chat's own
-			     silence). -->
-			{#if box_door($assistant_name)}
-				<div
-					class="conv-item door box"
-					role="button"
-					tabindex="0"
-					title={`New thread with ${$assistant_name}`}
-					on:click={pick_box}
-					on:keydown={(e) => e.key === "Enter" && pick_box()}
-				>
-					<UserImg size={22} user={$assistant_name} />
-					<span class="conv-text"><span class="conv-title">{$assistant_name}</span></span>
+					<svg viewBox="0 0 24 24" aria-hidden="true">
+						<circle cx="10.5" cy="10.5" r="6.5" />
+						<path d="M15.4 15.4 21 21" />
+						<path d="M6.9 14.1 14.1 6.9" />
+					</svg>
 				</div>
 			{/if}
-			{#if $people$.state === "failed"}
-				<p class="conv-empty">Couldn't load people just now.</p>
-			{:else if $conversations_arrived}
-				{#each doors as person (person.user)}
+			{#each listed as r (r.key)}
+				{#if r.conv}
+					{@const row = row_view(r.conv, $me$, $current_id, front, r.title)}
+					{@const who = others(r.conv.members, $me$)[0] ?? ""}
+					<ConvRow
+						conv={r.conv}
+						{row}
+						{who}
+						photo={face_of(who, $people$.list).photo}
+						assistant={$assistant_name}
+						me={$me$}
+						active={r.conv.id === $current_id}
+						renaming={renaming === r.conv.id}
+						confirming={confirming === r.conv.id}
+						bind:rename_text
+						on_open={() => open(r.conv.id)}
+						on_rename={() => start_rename(r.conv)}
+						on_rename_end={finish_rename}
+						on_rename_cancel={() => (renaming = null)}
+						on_ask_delete={() => ask_delete(r.conv)}
+						on_delete={() => confirm_delete(r.conv.id)}
+						on_keep={() => (confirming = null)}
+					/>
+				{:else}
+					<!-- A **fresh row**, and there is no chat on it: a person you
+					     have **no channel with yet** — a tap starts the draft
+					     `store.js` holds until the first send carries it, nothing
+					     saved before then — or the box's own new-thread row at her
+					     tab's foot (a tap opens an empty thread of hers,
+					     `lib/rooms.js::lyra_rows`). Face and name only: no second
+					     line, no time, no dot, no acts, because there is no
+					     conversation to say them about. -->
 					<div
-						class="conv-item door"
+						class="conv-item fresh"
+						class:new-thread={r.draft}
 						role="button"
 						tabindex="0"
-						title={person.user}
-						on:click={() => pick_person(person.user)}
-						on:keydown={(e) => e.key === "Enter" && pick_person(person.user)}
+						title={r.title}
+						on:click={() => (r.draft ? start_new() : pick_person(r.user))}
+						on:keydown={(e) =>
+							e.key === "Enter" && (r.draft ? start_new() : pick_person(r.user))}
 					>
-						<UserImg size={22} user={person.user} photo={person.photo} />
-						<span class="conv-text"><span class="conv-title">{person.user}</span></span>
+						{#if r.draft}
+							<LyraMark size={22} />
+						{:else}
+							<UserImg size={22} user={r.user} photo={r.photo} />
+						{/if}
+						<span class="conv-text"><span class="conv-title">{r.title}</span></span>
 					</div>
-				{/each}
+				{/if}
+			{/each}
+			<!-- A roster that failed is never silent (`docs/ui/plan.md`): the
+			     people you already have a chat with are still rows above, and
+			     the ones this cannot know about say so. -->
+			{#if tab === PEOPLE && $people$.state === "failed"}
+				<p class="conv-empty">Couldn't load people just now.</p>
 			{/if}
-			<!-- The one row that is not a chat: a room put together from the
-			     roster, which is the act the pencil used to hide. It keeps
-			     the picker's own last row and its words (`+ New group`), and
-			     it stands at the list's foot whether the list is long or
-			     short. -->
-			<div
-				class="conv-item new-group"
-				role="button"
-				tabindex="0"
-				title="New group"
-				on:click={start_group}
-				on:keydown={(e) => e.key === "Enter" && start_group()}
-			>
-				<span class="group-mark" aria-hidden="true">+</span>
-				<span class="conv-text"><span class="conv-title">New group</span></span>
-			</div>
 		{/if}
 	</nav>
 </aside>
 
 <style>
-	/* ── The dot: the box's unread, cleared by the read scene ─────────── */
-	:global(main.tavla) .sidebar .conv-dot {
-		flex: 0 0 auto;
-		width: 0.45rem;
-		height: 0.45rem;
-		margin: 0 0.1rem;
-		border-radius: 999px;
-		background: #d0a34c;
-	}
-
 	/* ── Search: the input on top ────────────────────────────────────── */
 
-	/* The row's second line: what was last said (`Summary.last`), dim under the
-	   name — clipped to one line like the name itself. */
-	:global(main.tavla) .sidebar .conv-preview {
-		font-size: 0.75rem;
-		opacity: 0.6;
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
+	/* A **fresh row** — a person you have no channel with yet, and the box's own
+	   new-thread row: face and name only, no second line and no time, because
+	   there is no chat on it yet. It is a row like any other (no dim second
+	   class, no door): a tap is how the chat begins. */
 
-	/* A door — a person you have no thread with yet, and the box while she has
-	   none: the same row, dim, with no second line and no time, so it reads as
-	   an entrance and never as a chat you already have. */
-	:global(main.tavla) .sidebar .conv-item.door {
-		opacity: 0.5;
-	}
-
-	:global(main.tavla) .sidebar .conv-item.door:hover,
-	:global(main.tavla) .sidebar .conv-item.door:focus-visible {
-		opacity: 0.9;
-	}
-
-	/* The one row that is not a chat, at the list's foot: a plus in a disc where
-	   the faces are, so it reads as the one thing here that makes a new list. */
-	:global(main.tavla) .sidebar .conv-item.new-group {
+	/* The box's own new-thread row stands at her list's foot: the box is a
+	   place to work, many threads, and this row is where another begins
+	   (`lib/rooms.js::lyra_rows`). */
+	:global(main.tavla) .sidebar .conv-item.new-thread {
 		margin-top: auto;
-		opacity: 0.65;
-	}
-
-	:global(main.tavla) .sidebar .conv-item.new-group:hover,
-	:global(main.tavla) .sidebar .conv-item.new-group:focus-visible {
-		opacity: 1;
-	}
-
-	:global(main.tavla) .sidebar .conv-item .group-mark {
-		flex: 0 0 auto;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		width: 22px;
-		height: 22px;
-		box-sizing: border-box;
-		border: 1px solid var(--border, #526980);
-		border-radius: 999px;
-		font-size: 0.8rem;
-		line-height: 1;
 	}
 
 	/* A list not yet answered is a pulse, not a sentence (`docs/ui/plan.md`
@@ -650,18 +602,9 @@
 		border-color: #d0a34c;
 	}
 
-	/* A result row is a title over an excerpt, with the time beside them. */
-	:global(main.tavla) .sidebar .conv-text {
-		flex: 1;
-		min-width: 0;
-		display: flex;
-		flex-direction: column;
-		gap: 0.05rem;
-	}
-
-	:global(main.tavla) .sidebar .conv-text .conv-title {
-		flex: 0 0 auto;
-	}
+	/* A result row is a title over an excerpt, with the time beside them —
+	   the shape itself lives in the drawer's sheet (`index.scss`, `.conv-text`
+	   and `.conv-at`), because the chats' rows (`ConvRow.svelte`) draw it too. */
 
 	:global(main.tavla) .sidebar .conv-snippet {
 		font-size: 0.75rem;
@@ -669,13 +612,6 @@
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
-	}
-
-	:global(main.tavla) .sidebar .conv-at {
-		flex-shrink: 0;
-		align-self: flex-start;
-		font-size: 0.7rem;
-		opacity: 0.5;
 	}
 
 	/* The match, wherever it is in the row. */

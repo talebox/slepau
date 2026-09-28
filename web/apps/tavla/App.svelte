@@ -2,11 +2,12 @@
 	import { onDestroy, onMount, tick } from "svelte"
 	import {
 		messages, busy, current_id, sidebar_open, transcript,
-		attach, in_room, me$, load_people,
+		attach, in_room, me$, load_people, room,
 		assistant_name, marks,
 		retry, delete_message, drop_owed, send_again,
 	} from "./store.js"
 	import { dropzone } from "./lib/drop.js"
+	import { greeting } from "./lib/greeting.js"
 	import { took_drawer } from "./lib/picker.js"
 	import { clamp_menu } from "./lib/press.js"
 	import { in_front } from "./lib/read.js"
@@ -44,10 +45,11 @@
 	onMount(() => {
 		const on = (e) => (narrow = e.matches)
 		mq?.addEventListener("change", on)
-		// The drawer's dim rows are the household's roster (`lib/rooms.js`,
-		// `threadless`), and the roster is auth's, one request a session: ask it
-		// as the app stands, so opening the drawer shows everyone you can talk
-		// to, not only the people you already have.
+		// The drawer's rows are the household's roster (`lib/rooms.js`,
+		// `people_rows` — one row per person, always standing), and the roster is
+		// auth's, one request a session: ask it as the app stands, so opening the
+		// drawer shows everyone you can talk to, not only the people you already
+		// have.
 		load_people()
 		return () => mq?.removeEventListener("change", on)
 	})
@@ -333,6 +335,26 @@
 		// `tray_timer` → Composer, each in its own `onDestroy`.
 		marks.flush()
 	})
+
+	// ── The box's own empty thread: the one place tavla speaks ─────────────
+	// **The only words are the conversation's** (`docs/ui/plan.md` §The chat's
+	// own silence) — with one amendment the owner ruled for, and this is it:
+	// the box's own chat, still empty, opens on her mark, a greeting and the
+	// composer, standing in the middle of the pane. `lib/greeting.js` owns the
+	// words and when they may be said; these two lines are only its hand-in:
+	// the same condition the empty state already branches on (`!$messages.length`,
+	// no room, no chat open yet), the store's own facts, and the clock — **and
+	// the box being in this room at all** (`$room.assistant`): a room of people
+	// only has no greeting to give, and while the panel is picking one this is
+	// what follows the ticks (the pickup, `store/room.js`), so the pane never
+	// greets on behalf of a chat that is not being made. The class it feeds
+	// (`.chat-area.fresh`) is the pane's own, `index.scss`'s.
+	$: threshold = !$messages.length && !$in_room && !$current_id && $room.assistant
+	/** The line itself, `null` in every other state. A function of the person
+	 *  and the hour and nothing else — a re-render reads the same words. */
+	$: hello = threshold
+		? greeting({ me: $me$, box: $assistant_name, others: $room.others.length, now: new Date() })
+		: null
 </script>
 
 <!-- A click anywhere but the menu puts it away, and so does Escape, wherever
@@ -352,7 +374,7 @@
 		<Sidebar bind:this={sidebar} {narrow} {front} on_leave={left_a_chat} />
 	{/if}
 
-	<div class="chat-area">
+	<div class="chat-area" class:fresh={!!hello}>
 		<Header
 			bind:this={header}
 			{selecting}
@@ -379,7 +401,7 @@
 			<div class="drop-veil">Drop files to attach them</div>
 		{/if}
 
-		<Composer bind:this={composer} />
+		<Composer bind:this={composer} {hello} />
 	</div>
 
 	<!-- A message's acts, deliberately opened (`MsgMenu.svelte`): the gutter

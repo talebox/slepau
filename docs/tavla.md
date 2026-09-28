@@ -38,14 +38,29 @@ the house already carries.**
   the model.
 - **Names, never knobs.** A conversation is titled by who is in it: a DM by the
   other person's name, the box's room by the assistant's name, a group by its
-  `TitleSet` (or its members). A model is named by `models.big_name` (falling
-  back to `assistant.name`) — never the knob, never a URL.
+  `TitleSet` (or its members). The box's own `title` is the name you gave the
+  chat, *else the first thing said* in it (`conversation::view::title`) — and
+  **that derived half is her threads' alone**: a chat with another person reads
+  who it is with, in the header exactly as in the drawer
+  (`lib/rooms.js::chat_title`) — a pair above all, which can never be renamed,
+  so its box title is never a name at all. A model is named by
+  `models.big_name` (falling back to `assistant.name`) — never the knob, never
+  a URL.
 - **Seen is a watermark of the member's, on the box; the display is local.** Read
   state cannot live in one device's cache: a phone that read fifty rooms and a
   laptop that wakes after a week must agree. The watermark is the member's own
   fact, replicated; only the dot's rendering is local.
 - **A room is linear.** Messages append at the head; the box's answer never
   buries a person's message on a branch (§4).
+- **A pair has one channel.** Two people have exactly one conversation, with the
+  box in it or not: her place there is a flag on that channel (`assistant`), and
+  never a reason for a second room. A group (two besides you, or more) is its
+  own conversation, and the box's own threads are hers to have many of. A
+  **direct channel is also never renamed**: it is called by the person it is
+  with (`row_title`), so a name given to it would be read by nothing but its own
+  header. A group's name is the group's own, and is set on the group's screen —
+  not on a drawer row. `web/apps/tavla/store/room.js::start_room` is where every
+  device keeps the first half, `lib/rooms.js::renamable` the second.
 
 ## 1. The vocabulary — what a room is
 
@@ -171,16 +186,30 @@ still its `ss=1` key), so a message never queues a cold build.
   (§6), so the carrier still learns nothing.
 - `unread` — the member's own dot, derived from their `Seen` watermark (§5).
 
-The drawer names a row by **who the chat is with**, never by the box's title
-for it (`web/apps/tavla/lib/rooms.js::row_title`): a one-to-one is the other
-person, the box's own thread is the assistant's name, a room is its people
-(`bob and milo`) with the box among them only when it is in the room. The
-topic title is the chat header's (`current_title`) and the export's. Somebody
-on the roster the member has **no thread with yet** stands as a dim door whose
-tap starts a draft — nothing is saved before the first send. **The box's own
-dim door always stands** (`box_door`): she is a place to work, many threads,
-so each thread of hers is a row to continue and that door is where another
-begins. `+ New group` is the list's one non-chat row, at its foot.
+The drawer is **one switcher over two partitions by who you are talking to**
+(the owner's ruling, 2026-09-27; `web/apps/tavla/lib/rooms.js`). **People** is
+the household's roster — **one row per person, always standing**, the channel
+you have with them where there is one (named by the person, `row_title`, with
+its last line and its stamp) and a fresh draft where there is not (a tap opens
+or starts it; nothing is saved before the first send) — with the **group
+chats** riding under them in the drawer's own order, a group named by its
+people. **Lyra** is the box's own threads (`box_thread`), each reading **its
+own name** (`lyra_title`: the box's `title`, which is the name you gave it or
+the first thing said), never the repeated `Lyra` a whole tab of them would
+read; her own fresh-thread row stands always at that tab's foot (`box_door` —
+the box is a place to work, many threads, and each thread of hers is a row to
+continue). **The partitions are absolute**: a thread of hers never stands
+among people, and a person's or a group's row never stands among her threads.
+The topic title is the chat header's (`current_title`, `lib/rooms.js::chat_title`)
+and the export's — the box's own title only where a name can be one, and who
+the chat is with anywhere else. Her tab's fresh-thread row says what the tap
+does, not the name once more: `New thread with Lyra` (`lyra_rows`). The
+switcher is the drawer's head, placed by size (`Switcher.svelte`): the top of
+the list column wherever the drawer is a column, the thumb line under the list
+on a takeover (≤ 40rem, and on a coarse pointer). **The picker has one mode** —
+the room you are in, edited from its own header's `+`; a chat with a person
+begins at their row, and a group is a chat you add people to from its own
+header.
 
 `conversations/<id>` is unchanged except that each message carries
 `author`/`name`, and `pending` keeps its contract (`docs/tavla_sync.md`:
@@ -197,7 +226,10 @@ says who is speaking.
 **Search** is the one new read: an `Ask` on the socket — a value in (`q`) and a
 value back (`[{id, title, snippet, at}]`, ~20 rows). Today a substring over the
 member's own files under `conversations/<member>/`; indexed retrieval (lanli's
-embedding space) is the seam it leaves open.
+embedding space) is the seam it leaves open. **The field filters the list you
+are in**: in People the rows are filtered by name locally
+(`lib/rooms.js::people_matching` — the household is all here, nobody to ask),
+in Lyra the box's own answers are narrowed to her threads (`lyra_hits`).
 
 ## 4. The box in the room
 
@@ -366,9 +398,12 @@ Each phase paid alone; every one is **landed** (P9 as its one sentence).
    chain rule (§4).
 3. **The views** — `members`/`last`/`unread`, `author`/`name` on messages, and the
    prompt's speaker prefixes.
-4. **The web** — the drawer's list (every row named by who the chat is with;
-   a dim door for somebody the member has no thread with yet; `+ New group` at
-   its foot) and the panel behind that row (the room's members, one confirm),
+4. **The web** — the drawer's list (**one switcher over two partitions by who
+   you are talking to**: People, one row per person always standing — the
+   channel you have with them, or a fresh row where there is none — and Lyra,
+   her own threads, each reading its own name; `+ New group` and the dim door
+   went with it) and the panel behind the header's `+` (the room's members, one
+   confirm),
    the member chips, the room's composer (plain door vs the OpenAI door),
    edit/retry hidden in rooms.
 5. **Notifications and unread in the UI** — §6 plus the dot and its "in front"

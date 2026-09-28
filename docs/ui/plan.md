@@ -182,13 +182,12 @@ and it is one app's rule, not the machine's.
 Data stays: people's names, a chat's title, the last line, numbers. A row's
 time is a **date**, never a relative phrase — `09:59` today, `Yesterday`,
 `Mon`, `12/08` — with the absolute instant in the `<time>`'s `title`
-(`web/apps/tavla/lib/time.js::stamp`, `time.test.js`). **The drawer is
-names**: every row is the people the chat is with (`lib/rooms.js::row_title`
-— a one-to-one the person, the box's thread the box, a room its people), a
-person you have no thread with yet is a dim door, the box's own door (a new
-thread with her, always standing) is one too, and the one row that is not
-a chat — `New group`, at the list's foot — says what it makes. State,
-feedback and acts are mark, shape, colour and motion: a pulsing placeholder
+(`web/apps/tavla/lib/time.js::stamp`, `time.test.js`). **The drawer is the two
+destinations, then names**: it is one switcher over two partitions by who you
+are talking to (`lib/rooms.js`) — **People**, the household, one row per
+person always standing (`row_title`: a pair the person, a group its people)
+with a fresh draft where there is no channel, and **Lyra**, the box's own
+threads, each reading its own name. A state, feedback and acts are mark, shape, colour and motion: a pulsing placeholder
 while the box's list is still coming, the same pulse stopped and amber when
 it cannot be reached, a struck magnifier for "nothing matches", a paper
 plane for Send, a square for Stop — the words live in the `title` and the
@@ -218,6 +217,23 @@ state takes the time's slot as a mark (a clock, a red `!`) with its sentence a
 `title` away, and a failed send's `!` opens the acts that fix it (Send again /
 Delete). `web/apps/tavla/silence.test.js` pins the places that used to talk
 and now don't.
+
+**Character, and the one threshold that speaks** (the same pass): the pane
+wears a **wallpaper** — `web/apps/tavla/wallpaper.svg`, the house's own marks
+(Send's paper plane, Stop's square, the queued clock, the pencil, the `!`)
+scattered seamless over a 22rem tile, painted as an alpha mask in the text
+colour at five percent. It is furniture and never a message, so it carries no
+words and no scene: the conversation stays the loudest thing in the pane. The
+box's face is **her mark** — a lyre cut into a disc of the island's own hue
+(`LyraMark.svelte`: one hue, not `UserImg`'s hash of a name, the same plate in
+the drawer, on her fresh-thread row, in the header's faces, in the picker and
+beside her answers) — and every drawer row stands **one face and one name**:
+the box's hers, a person's their own disc (the roster's photo, else the mark
+their name draws). And the box's own empty thread is the one place tavla speaks: her
+mark, a greeting (`lib/greeting.js`, chosen by name and hour, never a
+question) and the composer stand in the middle of the pane, the log's answer
+shapes still in the DOM and quietly under the box — and the first message puts
+everything back at the foot.
 
 ### The taxonomy
 

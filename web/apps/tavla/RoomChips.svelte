@@ -2,10 +2,11 @@
 	/**
 	 * Who is in this chat (`docs/tavla.md` §0/§3): a person is their face —
 	 * auth's photo, or the mark their name draws (`UserImg`, the same disc
-	 * every other room shows them as) — and the box is the assistant's own
-	 * name, drawn the same way. The header is the room's home for it: the names
-	 * say who is here, the faces say it at a glance, and the one small button
-	 * beside them opens the picker that changes it.
+	 * every other room shows them as) — and the box is not a person: she wears
+	 * the lyre she is named for (`LyraMark`), her name beside it. The header is
+	 * the room's home for it: the names say who is here, the faces say it at a
+	 * glance, and the one small button beside them opens the picker that
+	 * changes it.
 	 *
 	 * **A one-to-one carries no chips** — you and the box need no introduction,
 	 * and `docs/tavla.md` §1's special case is every other chat. What stays
@@ -13,6 +14,8 @@
 	 * any other does.
 	 */
 	import UserImg from "@comps/UserImg.svelte"
+
+	import LyraMark from "./LyraMark.svelte"
 
 	/** `[{user, photo?}]` — the room's people besides you. */
 	export let faces = []
@@ -46,7 +49,7 @@
 				<UserImg size={18} user={face.user} photo={face.photo} />
 			{/each}
 			{#if rest > 0}<span class="rest">+{rest}</span>{/if}
-			{#if box_in}<UserImg size={18} user={assistant} />{/if}
+			{#if box_in}<LyraMark size={18} />{/if}
 		</span>
 		{#if names}<span class="who">{names}</span>{/if}
 	{/if}
@@ -77,13 +80,16 @@
 		gap: 0.1rem;
 	}
 
-	/* Overlapped a little: a row of faces reads as one room, not a list. */
-	.faces :global(.photo) {
+	/* Overlapped a little: a row of faces reads as one room, not a list —
+	   the lyre is a face here too, so it takes the same step and ring. */
+	.faces :global(.photo),
+	.faces :global(.lyra-mark) {
 		margin-left: -0.35rem;
 		box-shadow: 0 0 0 1px var(--background-alt, #1a242f);
 	}
 
-	.faces :global(.photo:first-child) {
+	.faces :global(.photo:first-child),
+	.faces :global(.lyra-mark:first-child) {
 		margin-left: 0;
 	}
 

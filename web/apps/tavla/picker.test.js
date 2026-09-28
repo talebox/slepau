@@ -74,7 +74,7 @@ test("the box's own row is a real button with its own state", () => {
 	// The box is a member like any other: one row, its own place, its own tick.
 	assert.match(markup, /class:chosen=\{kept\}/)
 	assert.match(markup, /aria-pressed=\{kept\}/)
-	assert.match(markup, /on:click=\{\(\) => \(kept = !kept\)\}/)
+	assert.match(markup, /on:click=\{\(\) => \{[\s\S]{0,80}?kept = !kept[\s\S]{0,80}?on_tick\?\.\(chosen, kept\)/)
 	assert.match(markup, /\{#if kept\}<span class="tick">✓<\/span>\{\/if\}/)
 	// …and a click reaches every row: no row is a label without a handler.
 	assert.equal(
@@ -89,11 +89,37 @@ test("the box's own row is a real button with its own state", () => {
 	)
 })
 
+test("the panel edits the room you are in, and every tick is said", () => {
+	// The owner's ruling: the picker has **one mode** — the room on screen — so
+	// an empty room is not this panel's to make (`+ New group` and the fresh
+	// mode are gone; a chat with a person begins at their row in the drawer,
+	// and a group is a chat you add people to from its own header). The box is
+	// a member as the room stands (`assistant_in`), and every tick reaches the
+	// chat behind it (`on_tick` → `Sidebar.svelte`'s `arm_pick` → the pickup,
+	// held for a room the box has not got yet).
+	assert.match(src, /let kept = assistant_in/, "the room on screen keeps her as she stands")
+	assert.match(
+		src,
+		/\$: idle = same_names\(chosen, picked\) && kept === assistant_in/,
+		"the room as it stands is nothing to save"
+	)
+	assert.equal(
+		(src.match(/on_tick\?\.\(chosen, kept\)/g) ?? []).length,
+		2,
+		"a person's tick and the box's own"
+	)
+	// The fresh mode's own props and rules are gone with it — and the panel
+	// announces no state of its own as it opens (the room already stands).
+	assert.ok(!/export let fresh/.test(src), "no fresh prop")
+	assert.ok(!/picker_head/.test(src), "and no two-headed rule")
+	assert.ok(!/onMount/.test(src), "and nothing to say before the first tick")
+})
+
 test("the panel has one mode — the ticks — and no doors to open", () => {
 	const markup = src.slice(src.lastIndexOf("</script>") + "</script>".length, src.indexOf("<style>"))
-	// The head is one pure rule for the one list (`lib/rooms.js`, `picker_head`):
-	// a fresh room is started, the room on screen is edited.
-	assert.match(markup, /\{picker_head\(fresh\)\}/)
+	// The head is one rule for the one list (`lib/rooms.js`, `PICKER_HEAD`):
+	// the room on screen is edited.
+	assert.match(markup, /\{PICKER_HEAD\}/)
 	// The drawer's own list is where a tap opens a chat now: the panel has no
 	// doors, no `mode`, and no taps of its own beyond the ticks.
 	assert.ok(!/mode=/.test(markup), "no mode prop is read")
@@ -110,7 +136,7 @@ test("you are never a row here", () => {
 
 // ── the panel's door, as a rule (`lib/picker.js`) ──────────────────────
 
-const { gives_drawer, stands_back, took_drawer } = await import("./lib/picker.js")
+const { gives_drawer, took_drawer } = await import("./lib/picker.js")
 
 test("opening the panel from the header takes the drawer with it", () => {
 	// The panel lives *in* the drawer: a shut drawer has to be opened for it,
@@ -129,8 +155,16 @@ test("the drawer goes back with the panel — on a phone only", () => {
 	)
 })
 
-test("the ✕ stands you back in the chat the panel was started from", () => {
-	assert.equal(stands_back("c1"), true)
-	assert.equal(stands_back(null), false, "`+ New group` never left the chat under it")
-	assert.equal(stands_back(undefined), false, "and a panel with no chat behind it stands nowhere")
+test("the ✕ is not a confirm: the pick the ticks held goes", () => {
+	// The panel's live ticks hold a draft's room (`store/room.js`'s
+	// `hold_room`), and closing the panel without confirming lets it go: the
+	// rule is the store's own (`drop_pickup`), asked by the drawer's
+	// `close_picker`. The fresh path's `stands_back` went with the fresh mode —
+	// there is no room the ✕ could have made that the chat under it did not.
+	const drawer = readFileSync(new URL("./Sidebar.svelte", import.meta.url), "utf8")
+	assert.match(drawer, /function close_picker\(\) \{\n\t\tpicking = false\n\t\tdrop_pickup\(\)/)
+	const store = readFileSync(new URL("./store/room.js", import.meta.url), "utf8")
+	assert.match(store, /export function drop_pickup\(\)/, "and the rule is the store's own")
+	const picker = readFileSync(new URL("./lib/picker.js", import.meta.url), "utf8")
+	assert.ok(!/stands_back/.test(drawer + picker), "the fresh path's rule went with it")
 })

@@ -1,7 +1,8 @@
 /**
  * The room's own rules, small and pure (`rooms.test.js` holds them without a
  * browser): the mention parse, which door a message goes through, who is in
- * the room on screen, what it is called, and whose dot is a dot.
+ * the room on screen, what it is called, whose dot is a dot — and the
+ * drawer's two partitions, by who you are talking to.
  *
  * **The box is the one that decides.** [`mentions`] is a mirror of the box's
  * own parse (`slepau/tavla/src/proxy.rs::mentions`, `docs/tavla.md` §0): the
@@ -13,10 +14,20 @@
  * never a mention: the box parses the words itself when it chains a turn
  * after the one it just answered.
  */
+import { clean, find } from "./search.js"
 
 /** The box's own word for a chat with nothing in it (`conversation::view::title`,
  *  the fallback when the head path holds no words yet). */
 export const NEW_CHAT = "New chat"
+
+/** The drawer's two destinations, by **who you are talking to** (the owner's
+ *  ruling, 2026-09-27). One list is drawn under them, and one switcher over
+ *  it: *People* is the household's roster — one row per person, always
+ *  standing — and *Lyra* is the box's own threads, each reading its own name.
+ *  The switcher is the drawer's head, and its two words are a destination,
+ *  not the chat's. */
+export const PEOPLE = "people"
+export const LYRA = "lyra"
 
 /** The plain message door — a person's words, saved, no model (`docs/tavla.md`
  *  §2, `POST /conversations/{id}/messages`). */
@@ -121,6 +132,136 @@ export const same_names = (a = [], b = []) =>
  *  order. */
 export const others = (members = [], me = "") => members.filter((name) => name !== me)
 
+// ── The drawer's two partitions (docs/tavla.md §3) ─────────────────────
+// **One switcher over two lists, by who you are talking to** (the owner's
+// ruling, 2026-09-27): People is the household — one row per person, always
+// standing, the channel you have with them or a fresh draft — and Lyra is the
+// box's own threads, each reading its own name. What is gone with the old
+// drawer: the dim door (a person with no thread was a second-class row) and
+// `+ New group` with the picker's fresh mode (a group is a chat you are in
+// that you add people to from its own header).
+
+/**
+ * What a row is called in the tab it stands in: in People **who the chat is
+ * with** ([`row_title`] — a pair its person, a group its people), in Lyra
+ * **the thread's own name** ([`lyra_title`]) — never the repeated `Lyra` a
+ * whole tab of her threads would read. `row_title`'s rule for a box row still
+ * stands where one sits among people; her own tab says what each thread *is*.
+ */
+export function tab_title(conv, tab, me = "", assistant = "") {
+	if (tab === LYRA) return lyra_title(conv)
+	return row_title(conv, me, assistant) || conv?.title || NEW_CHAT
+}
+
+/**
+ * What the Lyra tab calls one of her threads: **its own name**, or its first
+ * line when it has none — the box's `title`, which is exactly that
+ * (`conversation::view::title`: the name you gave it, else the first thing
+ * said; a message of files only is named for its file) — and the row's own
+ * line as the last fallback, for a thread even the box has no word for. Never
+ * `Lyra`: a tab of threads all called `Lyra` tells nobody which is which.
+ */
+export function lyra_title(conv) {
+	const named = String(conv?.title ?? "").trim()
+	if (named && named !== NEW_CHAT) return named
+	return String(conv?.last?.preview ?? "").trim() || named || NEW_CHAT
+}
+
+/**
+ * **A conversation that stands as its own row in People** — a group (two
+ * besides you, or more), or a room of your own the box was taken out of. A
+ * single person's channel does not: that person's own row *is* the channel
+ * ([`one_to_one_with`]), and one of the box's own threads belongs to her tab
+ * ([`box_thread`]).
+ */
+const stands_alone = (conv, me) =>
+	!box_thread(conv?.members, conv?.assistant, me) && others(conv?.members, me).length !== 1
+
+/**
+ * **The People tab's rows** (the owner's ruling): **one row per person,
+ * always standing** — the channel you have with them where there is one, a
+ * fresh draft where there is not (a tap opens or starts it, and nothing is
+ * saved until the first send) — with the group chats riding under them in the
+ * drawer's own order (newest first: a group is not a person and has no roster
+ * slot). The people keep the roster's own order (auth's list, as it came);
+ * somebody you have a channel with but the roster does not know still stands,
+ * after its own — a roster that has not answered must not hide a chat you
+ * have.
+ */
+export function people_rows(rows = [], roster = [], me = "", assistant = "") {
+	const list = Array.isArray(rows) ? rows : []
+	const users = []
+	const add = (user) => {
+		if (!user || user === me || users.includes(user)) return
+		users.push(user)
+	}
+	for (const person of Array.isArray(roster) ? roster : []) add(person?.user)
+	for (const conv of list) {
+		const people = others(conv?.members, me)
+		if (people.length === 1) add(people[0])
+	}
+	const out = users.map((user) => ({
+		key: `u:${user}`,
+		user,
+		photo: face_of(user, roster).photo,
+		conv: one_to_one_with(list, me, user),
+		title: user,
+	}))
+	for (const conv of list) {
+		if (stands_alone(conv, me))
+			out.push({ key: conv.id, conv, title: tab_title(conv, PEOPLE, me, assistant) })
+	}
+	return out
+}
+
+/**
+ * **The Lyra tab's rows**: the box's own threads ([`box_thread`]), in the
+ * drawer's own order (newest first), each named by the thread itself
+ * ([`lyra_title`]) — and, always standing while she has a name
+ * ([`box_door`]), the **fresh-thread row** at the list's foot: her mark and
+ * **what the tap does**, `New thread with Lyra`, a tap starts a new chat, and
+ * the first send makes it a thread like the others (`store/room.js`'s
+ * `hold_room`, nothing saved before then). The row is a *door*, not a thread:
+ * a bare `Lyra` there would name her a second time, above a list where every
+ * thread already reads its own name.
+ */
+export function lyra_rows(rows = [], me = "", assistant = "") {
+	const out = (Array.isArray(rows) ? rows : [])
+		.filter((conv) => box_thread(conv?.members, conv?.assistant, me))
+		.map((conv) => ({ key: conv.id, conv, title: lyra_title(conv) }))
+	if (box_door(assistant))
+		out.push({ key: "new", draft: true, title: `New thread with ${String(assistant).trim()}` })
+	return out
+}
+
+/**
+ * The People tab's search, **local** (the whole household is already in the
+ * roster and the rows): the rows whose **name** holds the query — a person's
+ * name, a group's people — folded the way the box folds one
+ * (`lib/search.js::find`). No request: there is nobody to ask.
+ */
+export function people_matching(rows = [], q = "") {
+	const list = Array.isArray(rows) ? rows : []
+	const needle = clean(q)
+	if (!needle) return list
+	return list.filter((row) => find(row?.title, needle))
+}
+
+/**
+ * The Lyra tab's search: the box's own answers (`search_chats` — a value in,
+ * titles, snippets and stamps out), **narrowed to her threads** — this tab's
+ * partition. A hit whose row the drawer does not hold, or one that is not one
+ * of hers, is not this tab's to show: the list the drawer holds is the truth
+ * about what is a thread of hers.
+ */
+export function lyra_hits(hits = [], rows = [], me = "") {
+	const by_id = new Map((Array.isArray(rows) ? rows : []).map((conv) => [conv?.id, conv]))
+	return (Array.isArray(hits) ? hits : []).filter((h) => {
+		const conv = by_id.get(h?.id)
+		return box_thread(conv?.members, conv?.assistant, me)
+	})
+}
+
 /**
  * The drawer's row for a one-to-one with `person`: the newest conversation
  * whose `members` are exactly the two of you (the box's own list, canonical
@@ -151,14 +292,14 @@ export function box_thread(members, assistant, me = "") {
 }
 
 /**
- * What the panel's head says (`Picker.svelte`): the one list that builds a
- * room, and whether it is building a fresh one or editing the room on screen.
- * The words are the head's, a surface a person deliberately opened
- * (`docs/ui/plan.md` §The chat's own silence).
+ * What the panel's head says (`Picker.svelte`): the one list, and it edits
+ * **the room you are in** — a chat you add people to from its own header (the
+ * owner's ruling: the picker has no fresh mode; a chat with a person begins at
+ * their row, and a group is a chat you are in). The words are the head's, a
+ * surface a person deliberately opened (`docs/ui/plan.md` §The chat's own
+ * silence).
  */
-export function picker_head(fresh) {
-	return fresh ? "Start a chat with…" : "Who's in this chat?"
-}
+export const PICKER_HEAD = "Who's in this chat?"
 
 /**
  * What the drawer calls a chat: **who it is with** (`docs/tavla.md` §0/§3),
@@ -179,24 +320,26 @@ export function row_title(conv, me = "", assistant = "") {
 }
 
 /**
- * The roster's people you have **no thread with yet** — the drawer's dim
- * doors, one per person, each a tap from a fresh draft (the row the picker's
- * old doors mode held, where a person looks now). In the roster's own order.
- * You are never one, and nor is anybody you already have a one-to-one with
- * ([`one_to_one_with`]): a room you share with somebody is a room, and the
- * person still has no chat of their own with you to continue.
+ * Can this chat's **own name** mean anything — is it a name you can give?
+ * (`docs/tavla.md` §0, the owner's ruling: a group can be renamed, a chat with
+ * another person cannot.) A **direct channel** is named by the person it is
+ * with ([`row_title`]), so a name typed onto it would be read by nothing but
+ * its own header — and a pair has one channel, so there is no second one to
+ * tell apart by name either. A group is called by its `TitleSet`
+ * ([`room_title`]), and the box's own threads are yours alone: both take a
+ * name.
  */
-export function threadless(people = [], rows = [], me = "") {
-	return people.filter((p) => p?.user && p.user !== me && !one_to_one_with(rows, me, p.user))
+export function renamable(members = [], me = "") {
+	return others(members, me).length !== 1
 }
 
 /**
- * Does the box's own door stand in the drawer? **Always, while she has a
- * name** — whatever threads she already has, and it takes nothing else into
- * account on purpose: the box is a place to work, many threads, so a thread of
- * hers is a row to continue and this dim door is where another begins. A
- * person's door waits for a thread they have none of ([`threadless`]) — a
- * one-to-one with a person is one thread by nature; hers are not.
+ * Does the box's own row stand in her tab? **Always, while she has a name** —
+ * whatever threads she already has, and it takes nothing else into account on
+ * purpose: the box is a place to work, many threads, so a thread of hers is a
+ * row to continue and this row is where another begins. A person's fresh row
+ * waits for a channel they have none of ([`people_rows`] — a one-to-one with a
+ * person is one thread by nature); hers does not.
  */
 export const box_door = (assistant = "") => !!String(assistant ?? "").trim()
 
@@ -227,11 +370,33 @@ export function room_title(title, people = []) {
 }
 
 /**
- * Does the room carry a name of its own, or is what the header shows the
- * people in it ([`room_title`])? A room the picker just started has no words
- * yet, and the chips would say the members twice.
+ * **What the chat on screen is called** — the header's own line, the export's
+ * filename (`store/room.js::current_title`) and the drawer's topics. The
+ * box's `title` is the name you gave the chat, *else the first thing said in
+ * it* (`conversation::view::title`): half of that is a name, and half of it is
+ * a derivation that belongs to **the box's own threads** — a thread of hers is
+ * the one chat you pick out by what was said in it, and there is nothing else
+ * to call it. A chat **with another person** is named by who it is with, in the
+ * header exactly as in the drawer ([`row_title`]): the derivation would put
+ * `Hi` over a chat called milo, and a pair cannot be renamed at all
+ * ([`renamable`]), so the box's title for one is *never* a name you gave.
+ * `others` is the room's people besides you.
  */
-export const named_room = (title) => !!title && title !== NEW_CHAT
+export function chat_title(title, others = []) {
+	if (others.length === 1) return others[0]
+	return room_title(title, others)
+}
+
+/**
+ * Does the room carry a name of its own, or is what the header shows its
+ * people ([`chat_title`], [`room_title`])? A room the picker just started has
+ * no words yet, and the chips would say the members twice — and a **pair's**
+ * line *is* the person, so there is nothing for the chips to add either.
+ * (`lib/notices.js::words` still passes the title alone: it holds a row's
+ * `members`, which include you, and no `me` — a stated gap, not a silent one.)
+ */
+export const named_room = (title, others = []) =>
+	others.length !== 1 && !!title && title !== NEW_CHAT
 
 /** `anna, john and maria` — names said out loud, the way a person would. */
 export function and_names(names = []) {

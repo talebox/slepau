@@ -1,0 +1,99 @@
+<!--
+  **The parlor's wallpaper** (`docs/ui/plan.md` §The chat's own silence): the
+  house's own marks, scattered at a whisper behind the conversation — the
+  paper plane that means Send, the square that means Stop, the clock a queued
+  message wears, the pencil, the `!`, and nothing but plain geometry between
+  them: chevrons, dots, corner ticks. It is furniture, never a message: **no
+  words, no scene** — in tavla the only words on screen are the conversation's.
+
+  Drawn as an *alpha mask* (`index.scss`, `.chat-area::before`): an SVG
+  referenced from CSS is its own document and cannot see the page's
+  `currentColor`, so the tile is white and the pane paints its own text colour
+  through it — `background-color` + `mask-image`, not `background-image`.
+  The colour of the wallpaper is therefore the colour of the text, and the
+  theme does the rest.
+
+  **Seamless.** The tile is 352×352 (the CSS tiles it at 22rem, so it rides the
+  text size). Every mark stands inside it; the ones that cross an edge — the
+  chevron at the right, the dot at the foot — are drawn twice, the second copy
+  exactly one tile away, so the edge meets itself. Nothing here is a fine
+  enough grid to moiré: the scatter is hand-placed and irregular on purpose.
+
+  A mark is the 24-box `ActIcon.svelte` draws in, placed by
+  `translate(X Y) rotate(R) scale(.75) translate(-12 -12)`: its own centre
+  lands on (X,Y), tilted by R, drawn at 18 of the tile's units.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" width="352" height="352" viewBox="0 0 352 352">
+	<g fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+		<!-- Send -->
+		<g transform="translate(50 44) rotate(-14) scale(.75) translate(-12 -12)">
+			<path d="M2 21l21-9L2 3v7l15 2-15 2v7z" />
+		</g>
+		<circle cx="136" cy="26" r="1.6" fill="#fff" stroke="none" />
+		<!-- a chevron, and a corner tick turned on its side -->
+		<g transform="translate(232 46) rotate(9) scale(.75) translate(-12 -12)">
+			<path d="M9 5.5l6.5 6.5-6.5 6.5" />
+		</g>
+		<g transform="translate(318 34) rotate(-90) scale(.75) translate(-12 -12)">
+			<path d="M4.6 10.6V4.6h6" />
+		</g>
+
+		<!-- Stop -->
+		<g transform="translate(34 148) rotate(11) scale(.75) translate(-12 -12)">
+			<rect x="5" y="5" width="14" height="14" rx="2.5" />
+		</g>
+		<!-- a queued message's clock -->
+		<g transform="translate(99 118) rotate(6) scale(.75) translate(-12 -12)">
+			<circle cx="12" cy="12" r="8.5" />
+			<path d="M12 7.5V12l3.2 2" />
+		</g>
+		<!-- Send, once more, on its other wing -->
+		<g transform="translate(205 110) rotate(-18) scale(.75) translate(-12 -12)">
+			<path d="M2 21l21-9L2 3v7l15 2-15 2v7z" />
+		</g>
+		<circle cx="296" cy="132" r="1.6" fill="#fff" stroke="none" />
+
+		<!-- ── the left/right seam: one chevron, drawn twice, its own middle
+		     on the edge ──────────────────────────────────────────────── -->
+		<g transform="translate(352 172) scale(.75) translate(-12 -12)">
+			<path d="M9 5.5l6.5 6.5-6.5 6.5" />
+		</g>
+		<g transform="translate(0 172) scale(.75) translate(-12 -12)">
+			<path d="M9 5.5l6.5 6.5-6.5 6.5" />
+		</g>
+
+		<g transform="translate(60 232) rotate(-15) scale(.75) translate(-12 -12)">
+			<path d="M9 5.5l6.5 6.5-6.5 6.5" />
+		</g>
+		<!-- the `!` a refused send wears -->
+		<g transform="translate(150 204) scale(.75) translate(-12 -12)">
+			<path d="M12 5.2v8.4" />
+			<circle cx="12" cy="18.4" r="1.1" />
+		</g>
+		<circle cx="262" cy="220" r="1.6" fill="#fff" stroke="none" />
+		<g transform="translate(330 244) rotate(-90) scale(.75) translate(-12 -12)">
+			<path d="M4.6 10.6V4.6h6" />
+		</g>
+
+		<!-- a few dots, and the marks again, quieter than the first time -->
+		<circle cx="26" cy="314" r="1.6" fill="#fff" stroke="none" />
+		<circle cx="38" cy="326" r="1.4" fill="#fff" stroke="none" />
+		<circle cx="30" cy="340" r="1.6" fill="#fff" stroke="none" />
+		<g transform="translate(112 300) rotate(15) scale(.75) translate(-12 -12)">
+			<path d="M2 21l21-9L2 3v7l15 2-15 2v7z" />
+		</g>
+		<g transform="translate(222 298) rotate(-7) scale(.75) translate(-12 -12)">
+			<rect x="5" y="5" width="14" height="14" rx="2.5" />
+		</g>
+		<!-- the pencil -->
+		<g transform="translate(322 312) rotate(19) scale(.75) translate(-12 -12)">
+			<path d="M4.5 19.5h4l10-10a2.83 2.83 0 0 0-4-4l-10 10z" />
+			<path d="M13.5 6.5l4 4" />
+		</g>
+
+		<!-- ── the top/bottom seam: one dot, drawn twice, its own middle on
+		     the edge ──────────────────────────────────────────────────── -->
+		<circle cx="206" cy="352" r="1.6" fill="#fff" stroke="none" />
+		<circle cx="206" cy="0" r="1.6" fill="#fff" stroke="none" />
+	</g>
+</svg>

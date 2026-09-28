@@ -18,6 +18,8 @@ import { readFileSync } from "node:fs"
 
 const src = readFileSync(new URL("./App.svelte", import.meta.url), "utf8")
 const drawer = readFileSync(new URL("./Sidebar.svelte", import.meta.url), "utf8")
+const row = readFileSync(new URL("./ConvRow.svelte", import.meta.url), "utf8")
+const switcher = readFileSync(new URL("./Switcher.svelte", import.meta.url), "utf8")
 const wait = readFileSync(new URL("./Wait.svelte", import.meta.url), "utf8")
 const composer = readFileSync(new URL("./Composer.svelte", import.meta.url), "utf8")
 const log = readFileSync(new URL("./Log.svelte", import.meta.url), "utf8")
@@ -37,21 +39,28 @@ const template = (s) =>
 /** The App's own template — the standing tests below read this. */
 const markup = template(src)
 
-/** The drawer's template — the list and its rows (`Sidebar.svelte`). */
+/** The drawer's own template — the list and its rows (`Sidebar.svelte`). */
 const list = template(drawer)
 
+/** The drawer's row component — where a chat row is drawn now (`ConvRow.svelte`). */
+const conv_row = template(row)
+
+/** The drawer's head, the two destinations (`Switcher.svelte`). */
+const swap = template(switcher)
+
 test("a chat list carries dates, not day words and not \"ago\"", () => {
-	// The drawer's own (`Sidebar.svelte`), which is where the rows stand.
-	assert.ok(!/conv-group/.test(drawer), "no TODAY/YESTERDAY headings anywhere")
-	assert.ok(!/"Today"/.test(drawer), "and no day label left to draw")
+	// The drawer's own (`Sidebar.svelte`), which is where the rows stand — and
+	// `ConvRow.svelte`, which is where a chat row is drawn.
+	assert.ok(!/conv-group/.test(drawer + row), "no TODAY/YESTERDAY headings anywhere")
+	assert.ok(!/"Today"/.test(drawer + row), "and no day label left to draw")
 	// The row's own stamp is the date the pure rule answers, and the message
 	// band's relative phrase (`PassedSince`) is not this file's any more — it is
 	// the next pass and it is painted there. Cut 7: both sites read the one
 	// `lib/time.js::when`.
-	assert.match(list, /\{@const at = when\(row\.at\)\}/, "the row's instant is the one rule")
-	assert.match(list, /\{at\.text\}/, "the row shows a date")
+	assert.match(row, /\$: at = row\.at \? when\(row\.at\) : null/, "the row's instant is the one rule")
+	assert.match(conv_row, /\{at\.text\}/, "the row shows a date")
 	assert.match(list, /\{@const at = when\(hit\.at\)\}/, "…and so does a search hit")
-	assert.ok(!/PassedSince/.test(drawer), "the relative phrase left the drawer")
+	assert.ok(!/PassedSince/.test(drawer + row), "the relative phrase left the drawer")
 })
 
 test("the empty list is a pulse with its words in the title", () => {
@@ -87,23 +96,42 @@ test("Send and Stop are marks; their words are the title", () => {
 	assert.match(foot, /class="send-mark"/)
 	assert.match(foot, /class="stop-mark"/)
 	// The compose pencil is gone and nothing took its place: the list itself is
-	// the people and the chats, and its one act is the row at its foot.
+	// the people and the chats, and its own head is the switch between them.
 	assert.ok(!/compose-btn/.test(drawer), "no compose mark stands over the list")
-	assert.match(list, /class="conv-item new-group"/, "and `New group` is a row like the rest")
+	assert.match(list, /<Switcher/, "and the drawer's head is the switcher")
 })
 
 test("the drawer's rows are named by their people, not by the topic title", () => {
-	// `row.title` is the drawer's own (`store.js`'s `row_view` →
-	// `lib/rooms.js::row_title`): a one-to-one by the person, the box's thread
-	// by the box, a room by its people. The box's topic title stays where a
-	// person reads the chat itself — the header (`current_title`) and the
-	// export — and a search hit keeps the box's own title for what it found.
-	assert.match(list, /\{row\.title\}/)
-	assert.ok(!/\{conv\.title\}/.test(list), "no row is named by the box's title")
+	// `row.title` is the drawer's own (`store.js`'s `row_view` ←
+	// `lib/rooms.js::tab_title`): a one-to-one by the person, the box's thread
+	// by its own name in her tab, a room by its people. The box's topic title
+	// stays where a person reads the chat itself — the header
+	// (`current_title`) and the export.
+	assert.match(conv_row, /\{row\.title\}/)
+	assert.ok(!/\{conv\.title\}/.test(list + conv_row), "no row is named by the box's title")
 	// Cut 4: the rename field's placeholder is the same name the row carries —
 	// a wordless group reads `anna, john` in the list *and* in the field.
-	assert.match(list, /placeholder=\{row\.title\}/, "the field agrees with the row it sits in")
+	assert.match(conv_row, /placeholder=\{row\.title\}/, "the field agrees with the row it sits in")
 	assert.ok(!/conv_title/.test(drawer + src), "the drifted copy is gone")
+})
+
+test("the drawer's head is the two destinations, in words", () => {
+	// The owner's ruling: the switcher is the drawer's own head — `People |
+	// Lyra`, the list column's top wherever the drawer is a column, and the
+	// list's floor on a takeover. The two words are a **destination**, the
+	// drawer's own surface, not the chat's (`docs/ui/plan.md` §The chat's own
+	// silence: a deliberately opened surface may name its items). The takeover's
+	// bar keeps a small mark beside each word for the thumb; the desk strip is
+	// the words alone, and there is no icon rail.
+	assert.match(swap, /class="swap-word">People</)
+	assert.match(swap, /class="swap-word">\{box\}</)
+	assert.match(swap, /class="swap-btn lyra"/)
+	assert.ok(!/rail/.test(swap), "no rail is drawn")
+	assert.match(
+		switcher,
+		/@media \(pointer: coarse\), \(max-width: 40rem\)/,
+		"the marks stand on the thumb line alone"
+	)
 })
 
 test("the picker's empty roster says nothing; its failure keeps its sentence", () => {

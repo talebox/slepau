@@ -57,9 +57,10 @@
 	$: faces = faces_of($room.others, $people$.list)
 	/** Who the chips say is in this chat, in words — only when the header's own
 	 *  line is a name rather than the people themselves, so a room is never
-	 *  introduced twice (`lib/rooms.js`, `named_room`). */
+	 *  introduced twice (`lib/rooms.js`, `named_room`): a pair's line *is* the
+	 *  person (`chat_title`), so the chips keep quiet there too. */
 	let member_names = ""
-	$: member_names = named_room($transcript?.title) ? and_names($room.others) : ""
+	$: member_names = named_room($transcript?.title, $room.others) ? and_names($room.others) : ""
 	// A room's faces want auth's photos, and the roster is one request a
 	// session (`store.js`): asked the moment a room on screen holds people,
 	// and never for the assistant's own chat.
@@ -160,7 +161,7 @@
 			{/if}
 		</div>
 	{:else}
-	<div class="header-left notch-clear">
+	<div class="header-left">
 		<button class="ghost icon" on:click={() => sidebar_open.set(!$sidebar_open)} title="Chats">☰</button>
 		<h1 title={$current_title}>{$current_title}</h1>
 		<!-- Who is in this chat, and the picker's door (`docs/tavla.md`
@@ -175,7 +176,7 @@
 			on_add={on_add}
 		/>
 	</div>
-	<div class="header-right">
+	<div class="header-right notch-clear">
 		<!-- The effort control: the level as shape, the ladder's words
 		     behind the mark (`docs/ui/plan.md` §The vocabulary). How much
 		     thinking a turn gets is not something anybody watches, so it is

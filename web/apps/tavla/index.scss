@@ -42,16 +42,16 @@ time {
 }
 
 // ── The drawer ─────────────────────────────────────────────────────
-// Wide it is a column beside the chat — furniture, so it pays the serration
-// (docs/ui/chrome.md): `.serration-pad` on the aside. It does *not* pay the
-// gear's corner: tavla's registry entry asks for the **right** one (`corner`,
-// `@stores/registry`), so the left edge is the drawer's alone — nothing is
-// reserved on it. Narrow it slides over the chat as a takeover (App.svelte
-// mounts `Takeover`), wears neither, and pads the top itself.
-.sidebar-backdrop {
-	display: none;
-}
-
+// One aside, two poses, and **the pointer decides which** — never the width
+// (the owner's ruling: on a phone `People | Lyra` is at the bottom, on a desk
+// at the top). A fine pointer gets the column beside the chat — furniture, so
+// it pays the serration (docs/ui/chrome.md): `.serration-pad` on the aside.
+// It does *not* pay the gear's corner: tavla's registry entry asks for the
+// **right** one (`corner`, `@stores/registry`), so the left edge is the
+// drawer's alone — nothing is reserved on it. A coarse pointer gets the
+// phone's list: the whole screen, the chat standing down behind it
+// (`App.svelte`'s `list-front`, and `Takeover` for the gear's berth), wearing
+// neither, and padding the top itself.
 .sidebar {
 	width: 15rem;
 	flex-shrink: 0;
@@ -248,13 +248,16 @@ time {
 		}
 	}
 
-	@media (max-width: 40rem) {
+	// **A phone**: the list *is* the screen — full-bleed, nothing behind it
+	// (the chat stands down, `main.tavla.list-front`) — so there is no panel
+	// edge to shadow and no width to cap. The search row pays the phone's top
+	// itself; the switcher pays its floor (`Switcher.svelte`).
+	@media (pointer: coarse) {
 		position: absolute;
-		inset: 0 auto 0 0;
+		inset: 0;
 		z-index: 100;
-		width: min(82%, 18rem);
+		width: auto;
 		padding-top: calc(0.4rem + env(safe-area-inset-top, 0px));
-		box-shadow: 0.5rem 0 2rem rgba(0, 0, 0, 0.35);
 	}
 }
 
@@ -270,46 +273,24 @@ time {
 // ≈109px at tavla's 22 teeth) used to stretch that first row, so the drawer
 // opened on a blank band with the switch words floating in it.
 
-// **The switch's place, by size** (`Switcher.svelte`): the list column's head
-// wherever the drawer is a column — the wide layout and the low-width desktop,
-// the drawer beside the chat and the pane to the right, as it stands today —
-// and the list's floor, under the list, on a takeover (≤ 40rem, and
-// unquestionably on a coarse pointer, whose drawer is a phone whatever the
-// width says: it is the thumb line that counts).
+// **The switch's place, by touch** (`Switcher.svelte`): the list column's
+// head on a desk — a fine pointer, at every width, the drawer beside the chat
+// and the pane to the right, as it stands today — and the list's floor, under
+// the list, on a phone (`(pointer: coarse)`, whatever the width says: it is
+// the thumb line that counts).
 .sidebar > .swap {
 	order: -1;
 }
 
-@media (pointer: coarse), (max-width: 40rem) {
+@media (pointer: coarse) {
 	.sidebar > .swap {
 		order: 3;
 	}
 }
 
-.sidebar-backdrop {
-	display: none;
-
-	@media (max-width: 40rem) {
-		display: block;
-		position: absolute;
-		inset: 0;
-		background: rgba(0, 0, 0, 0.5);
-		z-index: 99;
-		cursor: default;
-		border: none;
-		margin: 0;
-		padding: 0;
-		border-radius: 0;
-
-		&:hover {
-			background: rgba(0, 0, 0, 0.5);
-		}
-
-		&:active {
-			transform: none;
-		}
-	}
-}
+// **No backdrop.** The list is not a panel over the chat any more: on a phone
+// it is the screen and the chat stands down (`main.tavla.list-front`), so a
+// tap outside it would have nothing to mean.
 
 // Chat area takes the remaining space
 .chat-area {
@@ -318,6 +299,23 @@ time {
 	flex-direction: column;
 	min-height: 0;
 	min-width: 0;
+}
+
+// **The phone's two screens swap; they do not overlay** (the owner's ruling).
+// `list-front` is set only on a phone with the list in front (`App.svelte`:
+// `$phone && $sidebar_open`): the chat is still there — its transcript, its
+// scroll, its draft — standing down where it is. `visibility` and not
+// `display`, which would throw the log's scroll position away on every trip to
+// the list; and the whole subtree goes with it, so a drag cannot land files on
+// a screen nobody is looking at.
+//
+// **The `&` is load-bearing**: this whole sheet is nested under `main.tavla`,
+// so a spelled-out `main.tavla.list-front` here compiles to
+// `main.tavla main.tavla.list-front` — a dead selector, and a chat that never
+// stands down (measured: the phone lane's first wait).
+&.list-front .chat-area {
+	visibility: hidden;
+	pointer-events: none;
 }
 
 // **The parlor's wallpaper** (`docs/ui/plan.md` §The chat's own silence):
@@ -526,10 +524,12 @@ time {
 		opacity: 0.75;
 	}
 
-	// At a phone's width the title is what a person actually reads, and the
+	// In a pane this narrow the title is what a person actually reads, and the
 	// *word* is the level's third carrier — the mark draws it, the button's own
 	// name says it, the menu's rows spell it. It yields first (the chips are
-	// the only place that says who else is in the room, so they stay).
+	// the only place that says who else is in the room, so they stay). A
+	// **width** rule, deliberately: a phone's pane is narrow and a desk's
+	// window can be too, and a tablet has room for the word either way.
 	@media (max-width: 40rem) {
 		.effort-word {
 			display: none;
@@ -569,8 +569,9 @@ time {
 	// subtracts is how far it *does* stand from the gear's edge
 	--notch-inset: calc(max(0px, (100vw - 15rem - #{$column}) / 2) + 1rem);
 
-	// the drawer is over the chat, not beside it: the header is at the edge
-	@media (max-width: 40rem) {
+	// **A phone's list is not this layout's neighbour** — there the chat has the
+	// screen to itself, so the header stands at the edge.
+	@media (pointer: coarse) {
 		--notch-inset: 1rem;
 	}
 }

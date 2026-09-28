@@ -8,11 +8,11 @@
 	 * absolute — a thread of hers never stands among people and a person's or
 	 * a group's row never stands among her threads.
 	 *
-	 * **Placement is the size's** (`index.scss`): at the **top of the list
-	 * column** wherever the drawer is a column — the wide layout and the
-	 * low-width desktop, the drawer beside the chat and the pane to the right
-	 * — and at the **bottom, under the list**, on a takeover (≤ 40rem, and
-	 * unquestionably on a coarse pointer). One component, placed by size.
+	 * **Placement is the pointer's** (`index.scss`): at the **top of the list
+	 * column** on a desk — a fine pointer, at every width, the drawer beside
+	 * the chat and the pane to the right — and at the **bottom, under the
+	 * list**, on a phone (`(pointer: coarse)`; width is nothing). One
+	 * component, placed by touch.
 	 *
 	 * The desk strip is **the two words**, as in the owner's sketch — the two
 	 * destinations are read, not inferred — and they stand **in one bar**: a
@@ -21,7 +21,7 @@
 	 * bright and wearing the house's own 2px `--selection` mark *on that rule*
 	 * (the tab grammar, `kurji/Tabs.svelte`, `docs/room.md` §1). A switch is
 	 * one control with two ends; two plates that happen to stand together are
-	 * two buttons, which is what this head used to read as. The takeover's bottom bar keeps a
+	 * two buttons, which is what this head used to read as. The phone's bottom bar keeps a
 	 * small mark beside each word (a thumb finds a shape before it reads one):
 	 * the people mark is drawn in the house's stroke vocabulary beside
 	 * `LyraMark` (which exists). There is no rail and no mark-only strip: a
@@ -87,10 +87,9 @@
 
 <style>
 	/* The strip's own look, and the marks' visibility, by the same two
-	   placements `index.scss` gives it: the list column's first row, and the
-	   takeover's bottom bar (≤ 40rem, or a coarse pointer's own phone). The
-	   *placement* is the drawer's; this file owns what the strip is once it
-	   is there.
+	   placements `index.scss` gives it: the list column's first row on a desk,
+	   the phone's bottom bar on a coarse pointer. The *placement* is the
+	   drawer's; this file owns what the strip is once it is there.
 
 	   **A bar, not two boxes** (the house's tab grammar — `kurji/Tabs.svelte`):
 	   one rule across the head, each destination a segment of it and its own
@@ -144,13 +143,13 @@
 	}
 
 	/* **The desk strip is the two words** (the owner's sketch): the marks
-	   stand on the takeover's bottom bar alone, where a thumb lands. */
+	   stand on the phone's bottom bar alone, where a thumb lands. */
 	.swap .people-mark,
 	.swap :global(.lyra-mark) {
 		display: none;
 	}
 
-	@media (pointer: coarse), (max-width: 40rem) {
+	@media (pointer: coarse) {
 		.swap .people-mark,
 		.swap :global(.lyra-mark) {
 			display: block;
@@ -159,8 +158,7 @@
 		/* The thumb line pays the phone's own edge, and the strip is the
 		   list's floor now, not its ceiling — so the rule it rides is the
 		   bar's *top* edge, and the mark rides that one. The halves are the
-		   width's, which is what a thumb wants: a mark and a word each. */
-		.swap {
+		   width's, which is what a thumb wants: a mark and a word each. */		.swap {
 			border-bottom: none;
 			border-top: 1px solid var(--border, #526980);
 			padding-bottom: env(safe-area-inset-bottom, 0px);

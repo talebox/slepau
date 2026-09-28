@@ -155,6 +155,20 @@ test("the drawer goes back with the panel — on a phone only", () => {
 	)
 })
 
+test("the door hands the take over as the take", () => {
+	// `open_picker(took)`. It used to be called `open_picker(null, took)` — a
+	// first argument from the picker's two-mode days, left standing after the
+	// modes went. `took` then arrived as `null`, `gives_drawer` answered false,
+	// and the drawer never went back: on a **phone**, where the panel's ✕ is the
+	// way home, closing it left the list in front of the chat (measured — the
+	// room lane at 390, stuck at the first `+`).
+	const app = readFileSync(new URL("./App.svelte", import.meta.url), "utf8")
+	const drawer = readFileSync(new URL("./Sidebar.svelte", import.meta.url), "utf8")
+	assert.match(app, /sidebar\?\.open_picker\(took\)/, "the take arrives as the take")
+	assert.ok(!/open_picker\(null/.test(app + drawer), "and no stale argument rides in front of it")
+	assert.match(drawer, /export function open_picker\(took = took_drawer\(\$sidebar_open\)\)/)
+})
+
 test("the ✕ is not a confirm: the pick the ticks held goes", () => {
 	// The panel's live ticks hold a draft's room (`store/room.js`'s
 	// `hold_room`), and closing the panel without confirming lets it go: the

@@ -117,20 +117,25 @@ test("the drawer's rows are named by their people, not by the topic title", () =
 
 test("the drawer's head is the two destinations, in words", () => {
 	// The owner's ruling: the switcher is the drawer's own head — `People |
-	// Lyra`, the list column's top wherever the drawer is a column, and the
-	// list's floor on a takeover. The two words are a **destination**, the
-	// drawer's own surface, not the chat's (`docs/ui/plan.md` §The chat's own
-	// silence: a deliberately opened surface may name its items). The takeover's
-	// bar keeps a small mark beside each word for the thumb; the desk strip is
-	// the words alone, and there is no icon rail.
+	// Lyra`, the list column's top on a desk, and the list's floor on a phone
+	// (the pointer decides, never the width). The two words are a
+	// **destination**, the drawer's own surface, not the chat's
+	// (`docs/ui/plan.md` §The chat's own silence: a deliberately opened surface
+	// may name its items). The phone's bar keeps a small mark beside each word
+	// for the thumb; the desk strip is the words alone, and there is no icon
+	// rail.
 	assert.match(swap, /class="swap-word">People</)
 	assert.match(swap, /class="swap-word">\{box\}</)
 	assert.match(swap, /class="swap-btn lyra"/)
 	assert.ok(!/rail/.test(swap), "no rail is drawn")
 	assert.match(
 		switcher,
-		/@media \(pointer: coarse\), \(max-width: 40rem\)/,
-		"the marks stand on the thumb line alone"
+		/@media \(pointer: coarse\) \{/,
+		"the marks stand on the thumb line alone — the touch line, no width in it"
+	)
+	assert.ok(
+		!/max-width/.test(switcher),
+		"and the switcher's own sheet asks the width nothing"
 	)
 })
 

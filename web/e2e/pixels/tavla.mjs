@@ -56,11 +56,16 @@
  * household's roster, one row per person always standing — a channel's last
  * line and stamp under the name, a fresh row where there is no channel yet —
  * and **Lyra**, the box's own threads, each reading its own name with her
- * fresh-thread row at the foot; the strip's own placement by size.
+ * fresh-thread row at the foot; the strip's own placement by **touch** (the
+ * owner's ruling: at the list column's top on a desk, at the phone's floor).
  *
- * `tavla-narrow` — 390px (and any width, really): the ☰ drawer and its
- * takeover, search's hits, Enter's touch behaviour (a newline, not a send),
- * the composer grown to several lines, a send, and a file chip.
+ * `tavla-narrow` — **the phone's own walk**, and the ruling's: the app opens
+ * on the **list** (the switcher at its floor, the search and the rows above
+ * it, the chat standing down behind it), a tap on a row **enters the chat**,
+ * the header's back mark returns to the list, search's hits, Enter's touch
+ * behaviour (a newline, not a send), the composer grown to several lines, a
+ * send, a file chip — and back to the list. Run it with the touch sizes
+ * (`--sizes 390x844,360x800`).
  *
  * `tavla-trouble` — the error surfaces: an upstream that refuses (`boom`), a
  * box that answers with nothing (`silent`), and then the tavla service
@@ -102,10 +107,13 @@
  * remembers chats across runs (the browser's own cache does too), and a
  * predicate like "there are two answers now" is a picture of the last run.
  *
- * Sizes: the flows are size-agnostic — they open the drawer when the sidebar
- * is not standing, and they send with Enter on a desk and with the Send
- * button on a touch screen (`lib/env.js`) — except `tavla-narrow`, which is
- * the phone walk by name: run it with `--sizes 390x844`.
+ * Sizes: the flows are size-agnostic — `drawer()` opens the drawer wherever it
+ * is not standing (a desk's `☰`, a phone's `←`), and they send with Enter on a
+ * desk and with the Send button on a touch screen (`lib/env.js`) — except
+ * `tavla-narrow`, which is the phone's walk by name: run it with the touch
+ * sizes. **Which sizes are touch is `--sizes`' own question** (a phone size
+ * turns touch emulation on for the page's life, so a desk run asks for
+ * `--no-touch`; `shoot.mjs`'s head says why a desk size goes first).
  */
 import { spawnSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
@@ -280,7 +288,10 @@ export const TAVLA_NAMED = [
 	".lightbox > .bar .close",
 	".lightbox .inspector",
 	// the states only a phone shows
-	".sidebar-backdrop",
+	"main.tavla.list-front",
+	// the chat's one left mark: `☰` on a desk, `←` (back to the list) on a
+	// phone — its own text is the number that says which
+	".chat-area header .ghost.icon",
 	".drop-veil",
 ]
 
@@ -1093,33 +1104,26 @@ async function wait_for(page, expression, what, timeout = 30000) {
 	}
 }
 
-/** The drawer stands only when it is open — on a phone it has to be asked. */
+/** The drawer stands only when it is open — on a desk the `☰` asks for it,
+ *  on a phone the list is the other screen and the `←` comes back to it. */
 async function drawer(page) {
 	if (await page.eval(`!!document.querySelector(".sidebar")`)) return
-	// **Let the header settle first.** The `☰` *moves*: `.notch-clear` slides it
-	// in over 100ms whenever the drawer goes (`index.scss`'s `transition:
-	// margin-left`), so a click aimed in the same tick as the close lands where
-	// the button *was* — the corner stamp's berth, which swallows it, and the
-	// drawer never opens (the room flow's `drawer-other`, 390: a 30s wait for an
-	// event nobody got). A thumb takes longer than this.
+	// **Let the header settle first.** The mark *moves*: the header's geometry
+	// shifts at the edges (`.notch-clear`'s `margin-left` transitions over
+	// 100ms whenever the inset does), so a click aimed in the same tick as the
+	// swap lands where the button *was* — the corner stamp's berth, which
+	// swallows it, and the drawer never opens (the room flow's `drawer-other`,
+	// 390: a 30s wait for an event nobody got). A thumb takes longer than this.
 	await page.settle()
 	await page.click(".chat-area header .ghost.icon")
 	await wait_for(page, `!!document.querySelector(".sidebar")`, "the drawer to open")
 	await page.settle()
 }
 
-/** Close the drawer a phone opened. */
-async function shut_drawer(page) {
-	if (!(await page.eval(`!!document.querySelector(".sidebar-backdrop")`))) return
-	await page.click(".sidebar .conv-act.close")
-	await wait_for(page, `!document.querySelector(".sidebar-backdrop")`, "the drawer to close")
-	await page.settle()
-}
-
 /** Which half of the drawer the walk is looking at: `Switcher.svelte`'s two
- *  destinations, in the desk strip at the list column's head or in the
- *  takeover's bottom bar — one component, placed by size (`index.scss`). A
- *  destination already in force is no tap. */
+ *  destinations, in the desk strip at the list column's head or in the phone's
+ *  bottom bar — one component, placed by touch (`index.scss`). A destination
+ *  already in force is no tap. */
 async function tab(page, which) {
 	const on = await page.eval(`(() => {
 		const el = document.querySelector(".sidebar .swap .${which}")
@@ -1154,7 +1158,12 @@ async function fresh_chat(page, size) {
 	)
 	await page.click(".sidebar .conv-item.new-thread")
 	await wait_for(page, `!!document.querySelector(".answer-shapes")`, "the box's own, empty chat")
-	if (size.phone) await shut_drawer(page)
+	// **The tap entered the chat** on a phone (the owner's ruling: the list is
+	// home, a tap enters): the list is gone with it and the chat is the screen.
+	// A desk's tap leaves the column standing, which is why this asks `touch`
+	// and not the window's width.
+	if (size.touch)
+		await wait_for(page, `!document.querySelector(".sidebar")`, "the chat to take the screen")
 	await page.settle()
 }
 
@@ -1943,21 +1952,62 @@ async function drive_room(page, size, shoot, { base }) {
 
 // ── 3. the phone ────────────────────────────────────────────────────────
 
+/**
+ * **The phone's own walk, and the ruling's** (the owner, 2026-09-27): touch
+ * decides everything and width decides nothing. The app opens on the **list**
+ * — a screen of chats: the search and the rows, `People | Lyra` at its floor,
+ * the chat behind it standing down (nothing slides, so nothing wears a
+ * backdrop and nothing has an ✕). A tap on a row **enters the chat** (the
+ * chat takes the screen), the header's back mark — `←`, where a desk has `☰`
+ * — **returns to the list**, and the browser's own back lands on the same
+ * entry. Run it with the touch sizes (`--sizes 390x844,360x800`).
+ */
 async function drive_narrow(page, size, shoot, { base, files }) {
 	await page.goto(base + TAVLA)
 	await wait_for(page, alive, "the island")
-	await fresh_chat(page, size)
-	await shoot("chat", size)
 
-	// ☰ opens the drawer — a takeover over the chat, the gear stepping aside.
-	await drawer(page)
-	await shoot("drawer", size)
+	// **Home is the list.** The strip is at its floor, the list is the whole
+	// island (not a panel beside a chat), and the chat is in the DOM and
+	// standing down — `visibility`, so its scroll and its draft survive the trip.
+	await wait_for(page, `!!document.querySelector(".sidebar .conv-item")`, "the list's rows")
+	await wait_for(page, `!!document.querySelector(".sidebar .swap")`, "the switcher")
+	// The two halves of the ruling, asked separately so a red run names the one
+	// that broke: the list is the screen (the chat standing down behind it, not
+	// off the page — its scroll has to survive the trip), and the strip is the
+	// list's floor, at the bottom of a list that is the whole island.
+	await wait_for(
+		page,
+		`(() => {
+			const main = document.querySelector("main.tavla")
+			const area = document.querySelector(".chat-area")
+			return !!main && !!area && main.classList.contains("list-front") &&
+				getComputedStyle(area).visibility === "hidden"
+		})()`,
+		"the phone's list in front, the chat standing down"
+	)
+	await wait_for(
+		page,
+		`(() => {
+			const main = document.querySelector("main.tavla")
+			const swap = document.querySelector(".sidebar .swap")
+			const bar = document.querySelector(".sidebar")
+			if (!main || !swap || !bar) return false
+			const m = main.getBoundingClientRect()
+			const s = swap.getBoundingClientRect()
+			const b = bar.getBoundingClientRect()
+			return s.bottom <= m.bottom + 1 && s.top > m.top + m.height / 2 && b.width >= m.width - 1
+		})()`,
+		"the strip at the list's floor, the list the whole island"
+	)
+	await page.settle()
+	await shoot("list", size)
 
 	// Search: the answers replace the list while a query is in it — and **the
 	// field filters the list you are in**: the Lyra tab asks the box
 	// (`search_chats`), so the query is one of her threads' own words. A query
 	// with no answer is a struck magnifier, not a sentence
 	// (`docs/ui/plan.md` §The chat's own silence); the words are its title.
+	await tab(page, "lyra")
 	await search(page, "weather")
 	await wait_for(page, `!!document.querySelector(".sidebar .conv-item .conv-snippet")`, "the search's hits")
 	await page.settle()
@@ -1972,11 +2022,17 @@ async function drive_narrow(page, size, shoot, { base, files }) {
 		return true
 	})()`)
 	await page.settle()
-	await shoot("drawer-list", size)
-	await shut_drawer(page)
+	await shoot("list-cleared", size)
 
-	// The chat is whole again, at 390 with a thumb.
-	await shoot("closed", size)
+	// **A tap enters the chat.** The row is the box's own fresh-thread one at
+	// Lyra's foot (`lib/rooms.js::box_door`): it stands on any stack, and it is
+	// where every other walk starts too. The list goes with the tap — the chat
+	// *is* the screen now, it did not slide over the chats.
+	await page.click(".sidebar .conv-item.new-thread")
+	await wait_for(page, `!!document.querySelector(".answer-shapes")`, "the box's own, empty chat")
+	await wait_for(page, `!document.querySelector(".sidebar")`, "the list gone with the tap")
+	await page.settle()
+	await shoot("chat", size)
 
 	// The composer grows over several lines, and **Enter is a newline on a
 	// touch screen** (`lib/env.js`) — the checkpoint is both: Enter left the
@@ -2016,9 +2072,29 @@ async function drive_narrow(page, size, shoot, { base, files }) {
 	await page.settle()
 	await shoot("attached", size)
 
-	// The drawer over a chat with history: the rows, and the room's dot.
-	await drawer(page)
-	await shoot("drawer-after", size)
+	// **Back goes to list**: the chat header's own mark, where a desk's `☰`
+	// stands. It takes the browser's road (`store/room.js::show_list` pops the
+	// entry `enter_chat` pushed, and `App.svelte`'s `popstate` lands on it), so
+	// the mark and the system back are one behaviour — and the chat just made
+	// waits on the list this comes back to.
+	await page.click(".chat-area header .ghost.icon")
+	await wait_for(page, `!!document.querySelector("main.tavla.list-front")`, "the list again")
+	await wait_for(page, `!!document.querySelector(".sidebar .conv-item")`, "the list's rows")
+	await page.settle()
+	await shoot("back", size)
+
+	// **A row enters an existing chat the same way**: the thread this walk made
+	// is the newest row among hers (the list is newest first), and it opens on
+	// the words it holds.
+	await click_row_at(page, ".sidebar .conv-item.box", 0)
+	await wait_for(page, `!document.querySelector(".sidebar")`, "the chat again")
+	await wait_for(
+		page,
+		`!!document.querySelector(".log")?.innerText.includes("one line about the amp")`,
+		"the same chat, its own words in it"
+	)
+	await page.settle()
+	await shoot("re-entered", size)
 }
 
 // ── 4. the drawer's own question ────────────────────────────────────────
@@ -2139,8 +2215,11 @@ async function drive_drawer(page, size, shoot, { base }) {
 	// already there — the old row stays. `long` asks the stub for the long
 	// markdown answer, so the new row's name — the box titles it from the first
 	// line — cannot be mistaken for the seeded thread's.
-	const box_rows = await count(page, ".sidebar .conv-item.box")
+	// The list is asked for first: on a phone the row click above left it behind
+	// (entering a chat *is* leaving the list there), and this count is of rows
+	// standing on the list either way.
 	await drawer(page)
+	const box_rows = await count(page, ".sidebar .conv-item.box")
 	await page.click(".sidebar .conv-item.new-thread")
 	await wait_for(page, `!!document.querySelector(".answer-shapes")`, "a fresh thread with the box")
 	await type(page, "one more thing — make it a long one")
@@ -2227,13 +2306,14 @@ async function drive_trouble(page, size, shoot, { base, kill }) {
 	// they were using, over what it last held — the device's own cache is the
 	// floor under a box that cannot be reached (`docs/tavla_sync.md`) — and the
 	// words of the send that follows are the queue's, not an error's.
-	// The row lives in the drawer, and a phone size shut it after `fresh_chat`
-	// (a size that follows another keeps whatever drawer the earlier one left —
-	// this walk's second size used to pass on the first one's open drawer).
-	// Open it here, and stand on the Lyra tab, so the walk does not care which
-	// size came first: the box's threads wear `.box` (`lib/rooms.js`,
-	// `lyra_rows`), and the fresh-thread row — `.fresh.new-thread` — is where
-	// another begins, not one of hers.
+	// The row lives in the drawer, and a phone size left the list behind at
+	// `fresh_chat` (the tap on a row entered the chat — the list *is* the other
+	// screen there; a size that follows another keeps whatever drawer the
+	// earlier one left, and this walk's second size used to pass on the first
+	// one's open drawer). Open it here, and stand on the Lyra tab, so the walk
+	// does not care which size came first: the box's threads wear `.box`
+	// (`lib/rooms.js`, `lyra_rows`), and the fresh-thread row —
+	// `.fresh.new-thread` — is where another begins, not one of hers.
 	await drawer(page)
 	await tab(page, "lyra")
 	await click_row_at(page, ".sidebar .conv-item.box")

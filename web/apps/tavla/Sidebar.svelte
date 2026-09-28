@@ -13,9 +13,19 @@
 	 * (the picker's one remaining door), so the drawer has no `+ New group` and
 	 * no dim doors left (`threadless` and the second-class row shape went with
 	 * the ruling). The switcher that moves the list is `Switcher.svelte`,
-	 * placed by size; the list below is the same `{#each}` whichever tab stands.
+	 * placed by **touch**; the list below is the same `{#each}` whichever tab stands.
 	 *
-	 * The search's answers *replace* the list while there is a query in it: one
+	 * **On a phone this *is* the screen** (the owner's ruling, 2026-09-27: *touch
+ * goes to chat, back goes to list*): it opens in front — the app's home — at
+ * the whole width, the chat behind it standing down rather than peeking out
+ * from under a panel. A tap on a row enters the chat (`enter_chat`,
+ * `store/room.js`: the chat takes the screen and the browser's own back lands
+ * on the list again), and the chat header's back mark is that same road. There
+ * is no ✕ and no backdrop: home has nothing to close. On a **desk** — a fine
+ * pointer, at every width — the same aside is a column beside the chat, and a
+ * pick leaves it standing.
+ *
+ * The search's answers *replace* the list while there is a query in it: one
 	 * list, one place to look, nothing to close afterwards (the finding is the
 	 * box's, `store.js`'s `search_chats`; this side owns the query, the ticket
 	 * that makes only the newest answer count, and where the cursor stands —
@@ -39,10 +49,11 @@
 	import Takeover from "@comps/Takeover.svelte"
 	import {
 		assistant_name, conversations, conversations_arrived, current_id, delete_chat,
-		drawer_tab, drop_pickup, hold_room, load_people, me$, new_chat, people$,
+		drawer_tab, drop_pickup, enter_chat, hold_room, load_people, me$, new_chat, people$,
 		rename_chat, room, row_view, search_chats, sidebar_open, start_room, switch_chat,
 		transcript,
 	} from "./store.js"
+	import { phone } from "./lib/env.js"
 	import { gives_drawer, took_drawer } from "./lib/picker.js"
 	import {
 		face_of, LYRA, lyra_hits, lyra_rows, one_to_one_with, others, PEOPLE,
@@ -59,9 +70,6 @@
 	import UserImg from "@comps/UserImg.svelte"
 	import Wait from "./Wait.svelte"
 
-	/** Narrow, the drawer is a takeover over the chat (the App's one width
-	 *  notion, `App.svelte`). */
-	export let narrow = false
 	/** In front is "the window is visible and focused" (`lib/read.js`): a row's
 	 *  dot is only the box's unread where the app stands in front. */
 	export let front = false
@@ -128,14 +136,14 @@
 		clear_search()
 		on_leave()
 		switch_chat(id)
-		if (narrow) sidebar_open.set(false)
+		if ($phone) enter_chat()
 	}
 
 	function start_new() {
 		clear_search()
 		on_leave()
 		new_chat()
-		if (narrow) sidebar_open.set(false)
+		if ($phone) enter_chat()
 	}
 
 	// ── Search (docs/tavla.md §3) ───────────────────────────────────────
@@ -258,7 +266,7 @@
 	/** The panel is done: the drawer it had to open for itself goes back
 	 *  (`lib/picker.js::gives_drawer`). */
 	function shut_picker_drawer() {
-		if (gives_drawer(narrow, drew_drawer)) sidebar_open.set(false)
+		if (gives_drawer($phone, drew_drawer)) sidebar_open.set(false)
 		drew_drawer = false
 	}
 
@@ -296,7 +304,7 @@
 		clear_search()
 		on_leave()
 		new_chat()
-		if (narrow) sidebar_open.set(false)
+		if ($phone) enter_chat()
 		start_room([person], false)
 	}
 
@@ -342,35 +350,33 @@
 	})
 </script>
 
-{#if narrow}
-	<!-- **The machine's berth while the drawer owns the screen**: its mark
-	     comes back as a crescent on the floor — but not at the house's
-	     bottom-centre (`Takeover`'s default, the spot the status dot has held).
-	     That spot is *inside* the drawer's own floor bar at every phone width —
-	     the drawer is 18rem wide, the berth is centred on the screen — and it
-	     landed on the switch's `Lyra` end (36px of it at 360px wide, the word
-	     half behind the scallops). The drawer names the end its floor leaves
-	     bare instead, past its own right edge, which is what `Takeover` asks a
-	     surface to do. -->
-	<Takeover align="end" off={40} />
-	<button class="sidebar-backdrop" on:click={() => sidebar_open.set(false)} aria-label="Close the drawer"></button>
+{#if $phone}
+	<!-- **The machine's berth while the list owns the screen.** The list is the
+	     phone's whole screen (a takeover, `docs/ui/chrome.md`), and the corner it
+	     leaves free is the **top-right**: its floor is the switcher — two
+	     destinations and the lit rule that marks the one in force — so the gear
+	     cannot stand on it, and the search field's right end is the one place on
+	     the list with no word and no mark in it (the berthed gear takes no taps,
+	     `Machine.svelte`, so the field still takes them). It is the machine's own
+	     side too: tavla's registry entry asks for the right corner, and that is
+	     where the gear parks on this island — a berth one short trip away. -->
+	<Takeover edge="top" align="end" />
 {/if}
 <!-- Neither notch class nor berth's dodge here: the gear's corner is tavla's
      right one (`corner`, `@stores/registry`), so the drawer's own edge is free
      — and a takeover must wear no notch class anyway (docs/ui/chrome.md). -->
-<aside class="sidebar" class:serration-pad={!narrow} class:drawer={narrow}>
+<aside class="sidebar" class:serration-pad={!$phone}>
 	<!-- **The drawer's head** (`Switcher.svelte`): the two destinations,
-	     `People | Lyra` — the list column's own switch at its top, and at the
-	     thumb line under the list on a takeover (`index.scss` places it by
-	     size; the words are a destination switcher — the drawer's own head,
-	     not the chat's). One component, and one list below it. -->
+	     `People | Lyra` — the list column's own switch at its top, and the
+	     thumb line under the list on a touch screen (`index.scss` places it by
+	     the pointer; the words are a destination switcher — the drawer's own
+	     head, not the chat's). One component, and one list below it. -->
 	<Switcher {tab} assistant={$assistant_name} on_pick={pick_tab} />
 	<div class="sidebar-top">
-		<!-- Search first — and the ✕ on a phone. The input is the one
-		     thing a hand reaches for without looking, and it stays put
-		     while its answers replace the list below; the list itself is
-		     the people and the chats, with no compose mark in front of
-		     them. -->
+		<!-- Search first. The input is the one thing a hand reaches for
+		     without looking, and it stays put while its answers replace the
+		     list below; the list itself is the people and the chats, with no
+		     compose mark in front of them. -->
 		<input
 			class="conv-search"
 			type="search"
@@ -382,9 +388,6 @@
 			on:input={on_search_input}
 			on:keydown={on_search_key}
 		/>
-		{#if narrow}
-			<button class="conv-act close" on:click={() => sidebar_open.set(false)} title="Close">✕</button>
-		{/if}
 	</div>
 	<nav class="conv-list">
 		{#if picking}

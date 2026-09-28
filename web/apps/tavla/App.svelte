@@ -7,6 +7,8 @@
 		retry, delete_message, drop_owed, send_again,
 	} from "./store.js"
 	import { dropzone } from "./lib/drop.js"
+	import { phone } from "./lib/env.js"
+	import { screen_in } from "./lib/screens.js"
 	import { greeting } from "./lib/greeting.js"
 	import { took_drawer } from "./lib/picker.js"
 	import { clamp_menu } from "./lib/press.js"
@@ -37,21 +39,18 @@
 	 *  `lib/drop.js`'s; this is the veil's own copy of it. */
 	let dragging = 0
 
-	// Narrow, the sidebar is a drawer over the chat — a takeover, so the
-	// corner gear steps aside (docs/ui/chrome.md). Wide, it is a column
-	// beside it: furniture, which pays the notch like everything else.
-	const mq = window.matchMedia("(max-width: 40rem)")
-	let narrow = mq.matches
+	// **A coarse pointer is a phone** (`lib/env.js`, the island's one
+	// predicate): the list is home and a chat is entered — the list takes the
+	// screen, so the corner gear steps aside (`Sidebar.svelte`). **A fine
+	// pointer is a desk at every width**: the drawer is a column beside the
+	// chat, furniture, which pays the notch like everything else.
 	onMount(() => {
-		const on = (e) => (narrow = e.matches)
-		mq?.addEventListener("change", on)
 		// The drawer's rows are the household's roster (`lib/rooms.js`,
 		// `people_rows` — one row per person, always standing), and the roster is
 		// auth's, one request a session: ask it as the app stands, so opening the
 		// drawer shows everyone you can talk to, not only the people you already
 		// have.
 		load_people()
-		return () => mq?.removeEventListener("change", on)
 	})
 
 	/** **A draft belongs to the chat it was typed in.** The words in the composer
@@ -97,7 +96,7 @@
 		const took = took_drawer($sidebar_open)
 		sidebar_open.set(true)
 		if (!sidebar) await tick()
-		sidebar?.open_picker(null, took)
+		sidebar?.open_picker(took)
 	}
 
 	// ── Marking read (`docs/tavla.md` §5) ─────────────────────────────
@@ -327,6 +326,17 @@
 		else if (selecting !== null) leave_selecting()
 	}
 
+	/** **The phone's own back.** Its two screens are entries (`lib/screens.js`):
+	 *  the one `enter_chat` pushed says chat, and a back that lands on anything
+	 *  else — the entry the app booted on, the shell's own overlay — lands on
+	 *  the list, which is home. A desk's drawer is not the browser's history at
+	 *  all (the bar names the room, `store/views.js::keep_room`), so this
+	 *  answers a desk nothing. */
+	function on_window_pop(e) {
+		if (!$phone) return
+		sidebar_open.set(screen_in(e.state) === "list")
+	}
+
 	onDestroy(() => {
 		// The way out of wherever we stood: whatever the scene still owes the
 		// box (`docs/tavla.md` §5) goes now, before the island lets the page go.
@@ -361,17 +371,20 @@
      focus is — and the two moments the read scene has to hear about: the tab
      going away, and the window losing or regaining focus. Svelte wants these
      at the top level, so they stand before the app rather than inside it. -->
-<svelte:window on:click={on_window_click} on:keydown={on_window_keydown} on:focus={sync_front} on:blur={sync_front} />
+<svelte:window on:click={on_window_click} on:keydown={on_window_keydown} on:popstate={on_window_pop} on:focus={sync_front} on:blur={sync_front} />
 <svelte:document on:visibilitychange={sync_front} />
 
 <!-- `tavla` is the style scope: index.scss nests everything under it, so
-     the sheet can ride along into the shell without touching the chrome. -->
+     the sheet can ride along into the shell without touching the chrome.
+     `list-front` is the phone's list screen (`$phone && $sidebar_open`): the
+     chat behind it stands down, where it is (`index.scss`). -->
 <main
 	class="tavla"
+	class:list-front={$phone && $sidebar_open}
 	use:dropzone={{ on_files: attach, on_drag: (n) => (dragging = n) }}
 >
 	{#if $sidebar_open}
-		<Sidebar bind:this={sidebar} {narrow} {front} on_leave={left_a_chat} />
+		<Sidebar bind:this={sidebar} {front} on_leave={left_a_chat} />
 	{/if}
 
 	<div class="chat-area" class:fresh={!!hello}>

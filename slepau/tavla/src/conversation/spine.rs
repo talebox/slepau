@@ -575,12 +575,35 @@ fn owned_from(group: &[&Fact<Stamped>]) -> Owned {
 		}
 	}
 
+	// **The owner is the first *word*'s name** ([`Owned::user`]): the earliest
+	// message, by its own stamp — the same word `metrics.first_seen` names, and
+	// the name every replica places the file by. Never the earliest *fact*: the
+	// merge order sorts by `counter`, which is each author's own ordinal, so the
+	// first fact can be any member's [`Op::Seen`] — whose `user` is that member
+	// ([`Op::user`]) — and the pen would pass to whoever's counter runs lowest.
+	// That name then writes the registers ([`commit`]), under a counter below
+	// the ones the owner has already written, and loses the fold's
+	// last-writer-wins for good: the head stops moving and every message after
+	// it lands as a branch of the one it stopped at (the human's live bug,
+	// `c=bobuj_rujos`).
+	let user = group
+		.iter()
+		.filter_map(|fact| match &fact.op.op {
+			Op::MessageAdded { user, at, .. } => Some((*at, user)),
+			_ => None,
+		})
+		.min_by_key(|(at, _)| *at)
+		.map(|(_, user)| user.clone())
+		// A conversation with no word at all is nobody's (nothing births it
+		// without a message); the earliest fact is the last honest answer.
+		.unwrap_or_else(|| group[0].op.op.user().to_string());
+
 	// The registers, in the same order, so the last word is the one held.
 	// The room's names are gathered over the whole group, not just the last
 	// word: where a file for this conversation can be is a fact about its
 	// history, and a member who left is exactly the name the last word
 	// leaves out.
-	let mut folders: BTreeSet<String> = BTreeSet::from([group[0].op.op.user().to_string()]);
+	let mut folders: BTreeSet<String> = BTreeSet::from([user.clone()]);
 	let mut seen: BTreeMap<String, String> = BTreeMap::new();
 	let mut metrics = ClientMetrics {
 		first_seen: u64::MAX,
@@ -642,7 +665,6 @@ fn owned_from(group: &[&Fact<Stamped>]) -> Owned {
 		}
 	}
 
-	let user = group[0].op.op.user().to_string();
 	Owned {
 		room: metrics.room(&user),
 		tree: ConversationTree {
@@ -2230,6 +2252,75 @@ mod tests {
 			facts.iter().filter(|fact| fact.author == "bob").count(),
 			1,
 			"and bob says his own words, once"
+		);
+	}
+
+	/// **A member's watermark never takes the conversation's pen** — the
+	/// human's live bug (`c=bobuj_rujos`): two people sent, every door answered
+	/// 202, every message landed in the log, and the room's transcript never
+	/// gained one; each message hung as a branch off the head that already
+	/// stood (`seq` still stepping, `head` still the first word).
+	///
+	/// The registers are written under the conversation's owner so they are one
+	/// sequence (`a_members_save_moves_the_head_below_the_owners_counter`), and
+	/// the owner is the **first word's** `user` ([`Owned::user`]). But
+	/// [`Op::Seen`]'s `user` is the *member* the watermark belongs to
+	/// ([`Op::user`]), and the fold's `Order` sorts facts by `counter` — each
+	/// author's own ordinal — so a watermark the order puts first made the owner
+	/// read as that member. Every register after it was then written under the
+	/// member's counter, below the registers the owner had already written, and
+	/// lost the fold's last-writer-wins for good: the head never moved again and
+	/// the room read only what stood before the watermark.
+	#[test]
+	fn a_members_watermark_never_takes_the_conversations_pen() {
+		let dir = tmp("owner_watermark");
+		let spine: LockedAtomic<Arc<Spine>> = Arc::new(RwLock::new(Arc::new(boot_at(
+			&dir.join("tavla.spine.redb"),
+		))));
+		let writer = Writer {
+			spine: spine.clone(),
+			box_name: "box".into(),
+		};
+
+		// Anna has said a lot in **other** conversations: a counter is its
+		// author's own, so hers is already high when this room is born.
+		let mut elsewhere =
+			ConversationTree::new("elsewhere".into(), ClientMetrics::default());
+		for words in ["a", "b", "c", "d"] {
+			let idx = elsewhere.add_node(elsewhere.head_idx(), Message::user(words));
+			elsewhere.set_head(Some(idx));
+			commit("anna", "box", &mut elsewhere, &spine.rlock()).unwrap();
+		}
+		let mut anna = ConversationTree::new("conv".into(), ClientMetrics::default());
+		let idx = anna.add_node(None, Message::user("Hi"));
+		anna.set_head(Some(idx));
+		anna.metrics.members = Some(vec!["anna".into(), "bob".into()]);
+		anna.metrics.assistant = Some(false);
+		commit("anna", "box", &mut anna, &spine.rlock()).unwrap();
+		let word = anna.metrics.head.clone().expect("the first word");
+
+		// Bob reads the room: his watermark is his own counter, well below the
+		// owner's — a member who joined after she had said a lot.
+		assert!(mark_seen(Some(&writer), "bob", "conv", &word).unwrap());
+
+		// Bob's message, from the copy the room wrote him.
+		let held = spine.rlock().fold();
+		let mut bob = held.get("conv").unwrap().clone();
+		let idx = bob.add_node(bob.head_idx(), Message::user("hello"));
+		bob.set_head(Some(idx));
+		commit("bob", "box", &mut bob, &spine.rlock()).unwrap();
+
+		let folded = spine.rlock().fold();
+		let conv = folded.conversations.get("conv").unwrap();
+		let head = conv.tree.head_idx().expect("a head");
+		assert_eq!(
+			conv.tree.nodes[head].message.content.as_deref(),
+			Some("hello"),
+			"the member's message is where the room reads"
+		);
+		assert_eq!(
+			conv.user, "anna",
+			"the owner is the first word's name, never a watermark's"
 		);
 	}
 

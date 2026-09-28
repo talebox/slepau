@@ -1,7 +1,7 @@
 /**
  * The room's screen and the acts that move it: who is in the conversation,
- * what it is called, the people's faces, the read watermark, the picker's set
- * (`armed$`), the drawer — the phone's list — and the way between chats.
+ * what it is called, the people's faces, the read watermark, the set a screen
+ * last made (`armed$`), the drawer — the phone's list — and the way between chats.
  *
  * `store/views.js` is the wire these read; nothing here is a view of its own.
  * The tab's notice voice is wired here ([`notices`]) because a click on a
@@ -16,7 +16,7 @@ import { fetchE, fetchJson } from "@utils/network"
 import { user_promise } from "@stores/user"
 import { assistant_in, box_thread, chat_title, members_of, one_to_one_with, others, PEOPLE, pickup_for, row_unread } from "../lib/rooms.js"
 import { phone } from "../lib/env.js"
-import { chat_entry, screen_in } from "../lib/screens.js"
+import { chat_entry, screen_in, SETTINGS, settings_entry } from "../lib/screens.js"
 import { create_marks } from "../lib/read.js"
 import { room_in } from "../lib/link.js"
 import { API, busy, cache, conversations, current_id, notices, on_view, schedule_cache, sync, transcript } from "./views.js"
@@ -40,13 +40,13 @@ globalHistory.listen(({ location: at }) => {
 })
 
 // ── The room (`docs/tavla.md` §1/§3) ───────────────────────────────────
-/** Who you are: the picker's own row, and the name a room's list has to hold.
+/** Who you are: the roster's own row, and the name a room's list has to hold.
  *  Auth's claims — the same object every island's `UserImg` draws from. */
 export const me$ = writable("")
 user_promise.then((u) => me$.set(u?.claims?.user ?? "")).catch(() => {})
 
 /** What the box last agreed to for a room, until its own row says the same:
- *  a picker's reply is a transcript, and a transcript carries no room. For a
+ *  a set's reply is a transcript, and a transcript carries no room. For a
  *  chat the box has not got yet it is the *only* word there is — the first
  *  send is the one that carries the room (`docs/tavla.md` §9 step 4). */
 export const armed$ = writable(null)
@@ -68,7 +68,7 @@ conversations.subscribe(($rows) => {
 })
 
 /** The people in the conversation on screen, you among them — the box's own
- *  `members` off the sidebar's row wherever it has them, else what the picker
+ *  `members` off the sidebar's row wherever it has them, else what a screen
  *  just set, else nobody (`[]`: a fresh chat, which is the one-to-one). */
 export const room = derived(
 	[conversations, current_id, armed$, me$],
@@ -180,7 +180,7 @@ export const marks = create_marks({
 		fetchJson(`${API}/conversations/${id}/seen`, { body: { node }, quiet: true }),
 })
 
-// ── The picker's acts (`docs/tavla.md` §1/§9 step 4) ───────────────────
+// ── The room's own acts (`docs/tavla.md` §1/§9 step 4) ─────────────────
 /**
  * **The names a room list has to carry, and who we are.**
  *
@@ -215,7 +215,7 @@ const room_list = (me, names) => [
 /**
  * Set a conversation's people, on the box, for everyone: the room's list is
  * whole — a name left out is out of the room — and **you are always in it**
- * (a room you are not in is one you cannot open, and the picker is not how you
+ * (a room you are not in is one you cannot open, and this is not how you
  * leave your own; the box's door refuses a list without you). `assistant` is
  * the box's own place among them (§0): taken out, it does not answer here.
  *
@@ -248,7 +248,7 @@ export async function set_room(id, names, assistant) {
 }
 
 /**
- * **Start a room** (`docs/tavla.md` §9 step 4): the people a picker picked,
+ * **Start a room** (`docs/tavla.md` §9 step 4): the people a screen picked,
  * and whether the box is one of them. A chat the box already has is edited on
  * the spot ([`set_room`]); one it has not got yet is only held here — the very
  * next send carries the room in its body, and that send is what mints the
@@ -261,8 +261,9 @@ export async function set_room(id, names, assistant) {
  *
  * **Her place is an argument, never a default** (the owner's report: tapping a
  * person's name started the chat with the box already in it). A conversation
- * with a person begins with the two of you; asking for her is the picker's own
- * ticks, and that is the only caller that says yes (`Sidebar.svelte`).
+ * with a person begins with the two of you; asking for her is the settings
+ * screen's own tick (`ChatSettings.svelte`), and that is the only caller that
+ * says yes.
  *
  * Resolves the box's view (a transcript) or the held pickup — truthy either
  * way, so the caller closes its panel; null when it was refused.
@@ -315,7 +316,7 @@ export const sidebar_open = writable(true)
 
 /** **The phone's back mark, and its screens** (`lib/screens.js`): the list is
  *  home, so a chat is entered and left — never overlaid. The entry is written
- *  only on a phone and only when we are not already standing on one (a picker
+ *  only on a phone and only when we are not already standing on one (a screen
  *  opened over the list leaves the chat's entry current, and entering again
  *  must not stack a second: one visit, one back). */
 export function enter_chat() {
@@ -349,10 +350,48 @@ export function show_list() {
  *  destination you left it in is not a thing to forget. */
 export const drawer_tab = writable(PEOPLE)
 
+// ── The chat's own settings screen ────────────────────────────────────
+/** **The screen behind the header's `Settings` item** — a screen, not a panel
+ *  (`lib/screens.js`): on a phone it takes the pane whole and the chat stands
+ *  under it, one history entry deep, so the browser's own back and its back
+ *  mark land on the chat again; on a desk it *is* the pane, the drawer a
+ *  column beside it. The store owns the state and the entry; the surface is
+ *  `ChatSettings.svelte`, and the App draws it in the pane. */
+export const settings_open = writable(false)
+
+/** Open it: the screen belongs to the chat on screen, so the phone's list goes
+ *  behind the chat (a screen cannot stand over another screen), and a phone
+ *  pushes the one entry `close_settings` pops. */
+export function open_settings() {
+	if (get(phone)) sidebar_open.set(false)
+	if (!get(settings_open)) {
+		settings_open.set(true)
+		if (get(phone) && screen_in(history.state) !== SETTINGS) {
+			try {
+				history.pushState(settings_entry(history.state), "", location.href)
+			} catch {}
+		}
+	}
+}
+
+/** **The screen is done**, by its own mark, Escape, the browser's back or a
+ *  chat that moved under it (`switch_chat`/`new_chat`/`delete_chat`): the state
+ *  goes, and the entry we pushed is popped so the two agree by construction.
+ *  Idempotent — a second call in the same navigation pops nothing. */
+export function close_settings() {
+	if (!get(settings_open)) return
+	settings_open.set(false)
+	if (get(phone) && screen_in(history.state) === SETTINGS) {
+		try {
+			history.back()
+		} catch {}
+	}
+}
+
 // ── Navigation ────────────────────────────────────────────────────────
 /** **A pickup belongs to the chat it was made for**: a draft's does not travel
  *  with the screen (a room the box already has keeps its word — its own rows
- *  cannot carry the box's place, `lib/rooms.js`). The picker's ✕ is not a
+ *  cannot carry the box's place, `lib/rooms.js`). A screen's ✕ is not a
  *  confirm: the pickup its ticks held goes (`Sidebar.svelte`), and a room the
  *  box already has was never held at all (`arm_pick`). */
 export function drop_pickup() {
@@ -370,6 +409,7 @@ export function drop_pickup() {
  *  already going to, with the files `take()` just took.
  */
 export function new_chat() {
+	close_settings()
 	new_chat_effort.set(null)
 	drop_pickup()
 	clear_attachments()
@@ -377,32 +417,43 @@ export function new_chat() {
 }
 
 export function switch_chat(id) {
+	close_settings()
 	new_chat_effort.set(null)
 	drop_pickup()
 	clear_attachments()
 	current_id.set(id)
 }
 
-/** Name a conversation, on the box: the sidebar shows it on every device.
- *  Empty clears the name, and the first question is the title again. */
+/** Name a conversation, on the box: the settings screen shows it on every
+ *  device. Empty clears the name, and the first question is the title again.
+ *  Answers the view the box saved, or null when it refused (the caller says
+ *  the sentence — `store/errors.js` has already read it into the toast). */
 export function rename_chat(id, title) {
 	return patch_conversation(id, { title })
 }
 
+/** **Delete the room, for every member** (`docs/tavla.md` §2: the tombstone).
+ *  Answers true when it landed, false when the box refused — the refusal's
+ *  sentence is already in the toast (`fail`), and the settings screen keeps
+ *  its confirm standing on it. The screen was the act's room, so it goes with
+ *  the room (`close_settings`); the chat on screen then falls to the next
+ *  row, or to a fresh draft when there is none. */
 export async function delete_chat(id) {
 	try {
 		await fetchE(`${API}/conversations/${id}`, { method: "DELETE" })
 	} catch (e) {
 		fail(get(current_id), e)
-		return
+		return false
 	}
 	sync.forget(id)
 	clear(id)
 	delete cache.transcripts[id]
 	schedule_cache()
+	close_settings()
 	if (get(current_id) === id) {
 		const remaining = get(conversations).filter((c) => c.id !== id)
 		if (remaining.length > 0) switch_chat(remaining[0].id)
 		else new_chat()
 	}
+	return true
 }

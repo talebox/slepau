@@ -7,7 +7,7 @@
  *     cache, the four device rules (`lib/sync.js`), the conversation list, the
  *     transcript, search, the export and the tab's own voice;
  *   - `store/room.js` — who is in the conversation, its names and faces, the
- *     read watermark, the picker's set (`armed$`) and the way between chats;
+ *     read watermark, the room's held set (`armed$`) and the way between chats;
  *   - `store/effort.js` — the header's level and what a first POST asks;
  *   - `store/tray.js` — the composer's files;
  *   - `store/turns.js` — the send, the offline queue and the message acts;
@@ -34,23 +34,24 @@ export {
 
 export {
 	answering,
+	close_settings,
 	composer_wait,
 	current_title,
 	delete_chat,
 	drawer_tab,
-	drop_pickup,
 	enter_chat,
 	in_room,
 	load_people,
 	marks,
 	me$,
 	new_chat,
+	open_settings,
 	people$,
-	hold_room,
 	rename_chat,
 	room,
 	row_view,
 	set_room,
+	settings_open,
 	show_list,
 	sidebar_open,
 	start_room,

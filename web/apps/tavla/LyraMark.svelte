@@ -9,7 +9,7 @@
 	 * name; the box is not a name and needs none: her plate is the house's own
 	 * hue at the paint kit's lightness (`--h` / `--paint-l`, the profile a
 	 * face wears in either theme), so the same disc stands in the drawer, on
-	 * her door, in the header's faces, in the picker and beside her words.
+	 * her door, in the header's faces, among a screen's ticks and beside her words.
 	 *
 	 * `UserImg` draws a *person* — the disc their name hashes to, the same one
 	 * every other island shows them by — and this is not that: those rows draw

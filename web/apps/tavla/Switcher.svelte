@@ -30,6 +30,7 @@
 	 */
 	import { LYRA, PEOPLE } from "./lib/rooms.js"
 	import LyraMark from "./LyraMark.svelte"
+	import PeopleMark from "./PeopleMark.svelte"
 
 	/** The destination in force (`store.js`'s `drawer_tab`). */
 	export let tab = PEOPLE
@@ -50,26 +51,11 @@
 		aria-label="People"
 		on:click={() => on_pick(PEOPLE)}
 	>
-		<!-- The people mark: the household, drawn in the house's own stroke
-		     vocabulary (`ActIcon.svelte`'s 24-box, round caps) — one figure and
-		     the second behind it, which is what a roster is. -->
-		<svg
-			class="people-mark"
-			width="20"
-			height="20"
-			viewBox="0 0 24 24"
-			aria-hidden="true"
-			fill="none"
-			stroke="currentColor"
-			stroke-width="1.7"
-			stroke-linecap="round"
-			stroke-linejoin="round"
-		>
-			<circle cx="9.2" cy="8" r="3.3" />
-			<path d="M3.5 19.3c0-3.1 2.6-5.7 5.7-5.7s5.7 2.6 5.7 5.7" />
-			<path d="M15.8 5.1a3.3 3.3 0 0 1 0 5.8" />
-			<path d="M17.3 14.3c1.9.6 3.2 2.4 3.2 4.3" />
-		</svg>
+		<!-- The people mark: the household (`PeopleMark.svelte`, the house's own
+		     stroke vocabulary) — one figure and the second behind it, which is
+		     what a roster is. The same mark, with its `+`, is the drawer's group
+		     door. -->
+		<PeopleMark size={20} />
 		<span class="swap-word">People</span>
 	</button>
 	<button
@@ -144,13 +130,13 @@
 
 	/* **The desk strip is the two words** (the owner's sketch): the marks
 	   stand on the phone's bottom bar alone, where a thumb lands. */
-	.swap .people-mark,
+	.swap :global(.people-mark),
 	.swap :global(.lyra-mark) {
 		display: none;
 	}
 
 	@media (pointer: coarse) {
-		.swap .people-mark,
+		.swap :global(.people-mark),
 		.swap :global(.lyra-mark) {
 			display: block;
 		}

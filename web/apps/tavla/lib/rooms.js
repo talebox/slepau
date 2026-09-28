@@ -20,6 +20,14 @@ import { clean, find } from "./search.js"
  *  the fallback when the head path holds no words yet). */
 export const NEW_CHAT = "New chat"
 
+/** **The People tab's floor row** (the owner's words): a group is *started* by
+ *  picking people, which is not the same act as editing a room you are already
+ *  in — so the drawer's list has its own small door, in the same slot as her
+ *  new-thread row at the Lyra tab's foot. The picker behind it picks people
+ *  and her place; nothing is saved until the first send carries the room
+ *  (`store/room.js::start_room`). */
+export const NEW_GROUP = "New group chat"
+
 /** The drawer's two destinations, by **who you are talking to** (the owner's
  *  ruling, 2026-09-27). One list is drawn under them, and one switcher over
  *  it: *People* is the household's roster — one row per person, always
@@ -90,7 +98,7 @@ export function door(text, { name = "", people = [], assistant = true } = {}) {
 /**
  * Who is in the room the composer is about to speak into. `row` is the box's
  * own answer (the sidebar's `members`), `armed` is what the box just agreed to
- * — the picker's set, whose reply is a transcript and carries no room — and it
+ * — the set a screen just made, whose reply is a transcript and carries no room — and it
  * stands only until the box's word catches up with it.
  */
 export function members_of(row, armed) {
@@ -101,20 +109,20 @@ export function members_of(row, armed) {
 }
 
 /**
- * The pickup a room is holding: the picker's last set (`{id, members,
+ * The pickup a room is holding: the last set made for it (`{id, members,
  * assistant}`) stands only for the room it was made for — a draft's (`id` null,
  * which is the draft screen's own id) belongs to no room yet, and a room's
  * screen never wears another room's people.
  */
 export const pickup_for = (armed, id) => (armed?.id === id ? armed : null)
 
-/** Whether the box is in the room on screen. The picker's own word is the
+/** Whether the box is in the room on screen. The last set's own word is the
  *  first: what you just set is fresher than any row. Behind it is the row's
  *  own `assistant` (`Summary`, `docs/tavla.md` §3) — the box's word, so a room
  *  whose box was taken out on another device reads the same here. A chat the
  *  box's rows do not know at all is the fold's default — **in** (§1).
  *
- *  `armed` is the picker's last set (`{id, members, assistant}`), `id` the room
+ *  `armed` is the last set made for a room (`{id, members, assistant}`), `id` the room
  *  on screen, `row` its sidebar row when there is one. */
 export const assistant_in = (armed, id, row) => {
 	const pickup = pickup_for(armed, id)
@@ -138,8 +146,9 @@ export const others = (members = [], me = "") => members.filter((name) => name !
 // standing, the channel you have with them or a fresh draft — and Lyra is the
 // box's own threads, each reading its own name. What is gone with the old
 // drawer: the dim door (a person with no thread was a second-class row) and
-// `+ New group` with the picker's fresh mode (a group is a chat you are in
-// that you add people to from its own header).
+// `+ New group` with the picker's fresh mode (a group is started by picking
+// people — `NEW_GROUP`, the floor row below — and edited afterwards on the
+// room's own settings screen).
 
 /**
  * What a row is called in the tab it stands in: in People **who the chat is
@@ -187,6 +196,10 @@ const stands_alone = (conv, me) =>
  * somebody you have a channel with but the roster does not know still stands,
  * after its own — a roster that has not answered must not hide a chat you
  * have.
+ *
+ * The tab's floor is **the group door** ([`NEW_GROUP`]): a group is started by
+ * picking people, which is not the same act as editing a room you are in — so
+ * the door stands here, and the room's own settings screen edits it afterwards.
  */
 export function people_rows(rows = [], roster = [], me = "", assistant = "") {
 	const list = Array.isArray(rows) ? rows : []
@@ -211,6 +224,7 @@ export function people_rows(rows = [], roster = [], me = "", assistant = "") {
 		if (stands_alone(conv, me))
 			out.push({ key: conv.id, conv, title: tab_title(conv, PEOPLE, me, assistant) })
 	}
+	out.push({ key: "new-group", group: true, title: NEW_GROUP })
 	return out
 }
 
@@ -292,14 +306,22 @@ export function box_thread(members, assistant, me = "") {
 }
 
 /**
- * What the panel's head says (`Picker.svelte`): the one list, and it edits
- * **the room you are in** — a chat you add people to from its own header (the
- * owner's ruling: the picker has no fresh mode; a chat with a person begins at
- * their row, and a group is a chat you are in). The words are the head's, a
- * surface a person deliberately opened (`docs/ui/plan.md` §The chat's own
- * silence).
+ * What the room's settings screen says it is (`ChatSettings.svelte`) — a
+ * surface a person deliberately opened, and those may name their items
+ * (`docs/ui/plan.md` §The chat's own silence). The screen is **the chat's
+ * own**, reached from the header's `⋯` menu (`Settings`), and it holds what
+ * was scattered: who is in the room, her place among them, the name where a
+ * name is read ([`renamable`]) and the room's own deletion.
  */
-export const PICKER_HEAD = "Who's in this chat?"
+export const SETTINGS_HEAD = "Chat settings"
+
+/**
+ * Can the ticks behind [`NEW_GROUP`] start a group? **Two people besides you
+ * or more** (`docs/tavla.md` §0: a pair has one channel — a pick of one
+ * person in a fresh chat opens the channel you have with them, which is not
+ * what this door does).
+ */
+export const group_ready = (names = []) => new Set(names.filter(Boolean)).size >= 2
 
 /**
  * What the drawer calls a chat: **who it is with** (`docs/tavla.md` §0/§3),
@@ -359,10 +381,28 @@ export const faces_of = (members = [], roster = []) =>
 	members.map((user) => face_of(user, roster))
 
 /**
+ * **The people a screen can tick**: the household's roster, you out — and
+ * every name the room already holds, so a roster that has not answered (or
+ * does not know somebody) never hides the people you are with. The same
+ * union the drawer's People tab draws (`people_rows`), in the roster's own
+ * order, no name twice.
+ */
+export function roster_of(roster = [], members = [], me = "") {
+	const users = []
+	const add = (user) => {
+		if (!user || user === me || users.includes(user)) return
+		users.push(user)
+	}
+	for (const person of Array.isArray(roster) ? roster : []) add(person?.user)
+	for (const member of Array.isArray(members) ? members : []) add(member)
+	return users
+}
+
+/**
  * What a room is called where the box has no name for it: **the people in it**
  * (`docs/tavla.md` §0 — a conversation is titled by who is in it). The box
- * names a chat after its first words; a room the picker has just started has
- * none yet, and "New chat" there would hide the very thing the picker did.
+ * names a chat after its first words; a room just started has
+ * none yet, and "New chat" there would hide the very thing the start did.
  */
 export function room_title(title, people = []) {
 	if (title && title !== NEW_CHAT) return title
@@ -389,7 +429,7 @@ export function chat_title(title, others = []) {
 
 /**
  * Does the room carry a name of its own, or is what the header shows its
- * people ([`chat_title`], [`room_title`])? A room the picker just started has
+ * people ([`chat_title`], [`room_title`])? A room just started has
  * no words yet, and the chips would say the members twice — and a **pair's**
  * line *is* the person, so there is nothing for the chips to add either.
  * (`lib/notices.js::words` still passes the title alone: it holds a row's

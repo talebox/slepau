@@ -377,8 +377,18 @@ test("one owner of the window's keydown: each surface answers `escape()`", () =>
 		/if \(menu_open\) \{[\s\S]*?return true[\s\S]*?if \(effort_open\) \{/,
 		"the ⋯ before the effort menu — the order the old ladder kept"
 	)
-	assert.match(drawer, /export function escape\(\)/, "the drawer answers for the picker")
-	assert.match(drawer, /if \(!picking\) return false/, "…and only the picker comes first in the App's ladder")
+	assert.match(drawer, /export function escape\(\)/, "the drawer answers for its group picker")
+	assert.match(drawer, /if \(!group_picking\) return false/, "…and only that comes first in the App's ladder")
+	// **The chat's own settings screen**, which stands over the chat itself:
+	// its delete's confirm is put away first, and the screen only after it.
+	const settings = read("./ChatSettings.svelte")
+	assert.match(settings, /export function escape\(\)/, "the settings screen answers too")
+	assert.match(
+		settings,
+		/if \(!confirming\) return false[\s\S]*?confirming = false[\s\S]*?return true/,
+		"its confirm first, the screen after"
+	)
+	assert.match(src, /if \(settings\?\.escape\(\)\) return/, "and the App asks it before anything else")
 	const hooks = (text) => (text.match(/^\s*<svelte:window/gm) ?? []).length
 	assert.equal(
 		hooks(src) + hooks(head) + hooks(drawer) + hooks(log) + hooks(composer) + hooks(read("./Wait.svelte")),
@@ -505,6 +515,11 @@ test("every touched component still compiles, marks and all", () => {
 		["MsgMenu.svelte", menu],
 		["RefusalMark.svelte", read("./RefusalMark.svelte")],
 		["ActIcon.svelte", icon],
+		["ChatSettings.svelte", read("./ChatSettings.svelte")],
+		["Members.svelte", read("./Members.svelte")],
+		["NewGroup.svelte", read("./NewGroup.svelte")],
+		["PeopleMark.svelte", read("./PeopleMark.svelte")],
+		["RoomChips.svelte", read("./RoomChips.svelte")],
 	]) {
 		const { warnings } = compile(text, { generate: "dom", filename: name })
 		assert.deepEqual(warnings.map((w) => `${w.code}: ${w.message}`), [], name)

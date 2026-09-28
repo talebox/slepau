@@ -106,18 +106,22 @@
  *                  **`drop-middle`** — a saved middle message dropped through
  *                  the UI, asserting the tail kept its node keys, its DOM and
  *                  its place (the lane's one asserting checkpoint)
- *   tavla-room     a seeded room: the drawer's rows and their own controls,
- *                  `+ New group` at the list's foot and the panel's ticks it
- *                  opens, the picker over the room (the
- *                  box out and back in), a mention, somebody else's own line
- *                  on the left opened under their bubble
+ *   tavla-room     a seeded room: the drawer's rows (wearing no acts any more —
+ *                  a chat is renamed and deleted on its settings screen), the
+ *                  header with no `+`, the chat's own settings screen (`⋯` →
+ *                  `Settings`): no name field on a pair, the delete's confirm
+ *                  opened and kept, the box out and back in through the
+ *                  screen's ticks and `Save`, a mention, somebody else's own
+ *                  line on the left opened under their bubble
  *   tavla-narrow   390px: the ☰ drawer and its search, the composer's growth,
  *                  Enter-as-newline on a touch screen, a file left in the tray
  *   tavla-drawer   the drawer's own question — every row named by who the chat
  *                  is with (the box's thread, a one-to-one, a room), a
  *                  household member with no thread as a dim door whose tap
- *                  starts the draft, `+ New group` into the ticks and Start,
- *                  and the rows' second line
+ *                  starts the draft, `New group chat` at the People tab's foot
+ *                  into the picker's ticks and `Start`, the fresh group sent
+ *                  into a chat and then named and deleted on its own settings
+ *                  screen, and the rows' second line
  *   tavla-trouble  **it kills the stack's talebox mid-run** (`<stack>/logs/
  *                  talebox.pid`), so the last checkpoints are the island with
  *                  no box behind it — the same one-way move as kurji-refused,
@@ -1160,9 +1164,9 @@ try {
 						`selectable “${t.selection_text}” user-select ${t.selectable.prose}/${t.selectable.code} ` +
 						`composer ${t.composer ? `${Math.round(t.composer.w)}x${Math.round(t.composer.h)}` : "–"} ` +
 						`send-disabled ${t.send_disabled} ` +
-						// A row you are not in: its ✎/✕ are hidden, and hidden has to be
-						// unhittable (`none`) or a finger reaching for the row finds a
-						// delete it never saw.
+						// A row you are not in wears no acts at all any more: the ✎/✕
+						// moved to the chat's own settings screen, so the number here is
+						// `–` where the old rule asked for `none`.
 						`hidden-acts ${at(".sidebar .conv-item:not(.active) .conv-acts")?.pointerEvents ?? "–"} ` +
 						`menu [${t.menu.join(" | ")}]`
 					: "")

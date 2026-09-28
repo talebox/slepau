@@ -5,13 +5,14 @@
 	 * every other room shows them as) — and the box is not a person: she wears
 	 * the lyre she is named for (`LyraMark`), her name beside it. The header is
 	 * the room's home for it: the names say who is here, the faces say it at a
-	 * glance, and the one small button beside them opens the picker that
-	 * changes it.
+	 * glance.
 	 *
-	 * **A one-to-one carries no chips** — you and the box need no introduction,
-	 * and `docs/tavla.md` §1's special case is every other chat. What stays
-	 * there is the `+`: the assistant's own chat becomes a room the same way
-	 * any other does.
+	 * **The chips are a mark, not a door** (the owner's ruling, 2026-09-28): the
+	 * small `+` that used to stand beside them is gone from every chat — in the
+	 * box's own chat it never made sense, and in any chat the room's own
+	 * settings screen is where its people are changed (`Settings` in the
+	 * header's `⋯` menu, `ChatSettings.svelte`). A one-to-one still carries no
+	 * chips: you and another person need no introduction.
 	 */
 	import UserImg from "@comps/UserImg.svelte"
 
@@ -28,8 +29,6 @@
 	/** Is the box in the room (§0): out, its face is not drawn and the room
 	 *  does not promise it answers. */
 	export let assistant_in = true
-	export let disabled = false
-	export let on_add = undefined
 
 	/** Beyond this many, the row says how many more: a header is one line. */
 	const MOST = 4
@@ -53,19 +52,18 @@
 		</span>
 		{#if names}<span class="who">{names}</span>{/if}
 	{/if}
-	<button class="add" title="Who's in this chat" aria-label="Who's in this chat" {disabled} on:click={on_add}>+</button>
 </span>
 
 <style>
 	.chips {
 		display: flex;
 		flex: 0 1 auto;
-		/* **The faces and the `+` are not what yields** — the title is (it
-		   ellipsises: `App.svelte`'s own `h1` rule, `min-width: 0` + `text-overflow`).
-		   `min-width: 0` let this row shrink below its own contents instead, and the
-		   two non-shrinkable children ran out under the effort mark beside them: at
-		   390 the `+` was visible and unclickable, its centre owned by the mark's
-		   own `<i>`. `min-content` is exactly the row's cost — the faces, the `+`,
+		/* **The faces are not what yields** — the title is (it ellipsises:
+		   `App.svelte`'s own `h1` rule, `min-width: 0` + `text-overflow`).
+		   `min-width: 0` let this row shrink below its own contents instead, and
+		   the non-shrinkable children ran out under the effort mark beside them:
+		   at 390 the faces were visible and unreadable, their centre owned by the
+		   mark's own `<i>`. `min-content` is exactly the row's cost — the faces,
 		   the gaps — so everything the header cannot give up stays, and the name
 		   gives. */
 		min-width: min-content;
@@ -100,7 +98,8 @@
 	}
 
 	/* The names, quietly — the header's own line is the room's name, and this
-	   is who is in it (the mark truncates before it crowds the title). */
+	   is who is in it. It stands on a **desk**; a phone keeps the marks alone,
+	   the way the drawer's own switcher does. */
 	.who {
 		min-width: 0;
 		overflow: hidden;
@@ -110,22 +109,19 @@
 		opacity: 0.55;
 	}
 
-	.add {
-		flex: 0 0 auto;
-		margin: 0;
-		padding: 0 0.3rem;
-		font: inherit;
-		font-size: 0.9rem;
-		line-height: 1.1rem;
-		color: inherit;
-		background: transparent;
-		border: 1px solid var(--border, #526980);
-		border-radius: 0.3rem;
-		cursor: pointer;
-		opacity: 0.55;
-	}
+	/* **On a phone the chips are marks alone** (the same bargain as
+	   `Switcher.svelte`'s: a thumb gets shapes, a desk gets the words): the
+	   names line is what crowded the title out of a 390px header — the chips'
+	   `min-width: min-content` counts a nowrap line whole, so no shrink factor
+	   could reach it, and the title (the name a person reads) was left with
+	   36px at 390 and 7px at 360, beside a full `bob and milo` the faces
+	   already say at a glance. The marks still never yield.
 
-	.add:hover:not(:disabled) {
-		opacity: 1;
+	   A **narrow desk** keeps them: width decides nothing here, and there the
+	   title yields to the marks, as it always has. */
+	@media (pointer: coarse) {
+		.who {
+			display: none;
+		}
 	}
 </style>

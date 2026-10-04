@@ -49,6 +49,15 @@ brotli.workspace = true
 psl = "2.1.3"
 sonnerie.workspace = true
 chrono.workspace = true
+# The household's clock (`common::household`): the zone every cut the box makes
+# belongs to — `chrono::Local` is UTC on a box whose services inherit no `TZ`,
+# and a named zone is what the household's own day is cut on. Already in the
+# tree through `slepau/tavla`, which reads a model's IANA zone name with it.
+chrono-tz.workspace = true
+# The machine's own zone, by name — the crate `chrono`'s own `Local` calls, so
+# "the default is the machine's own" is read the same way in both places.
+# (A zone *name*, because an offset now is the wrong offset in another season.)
+iana-time-zone = "0.1"
 # The spine (`common::spine`): redb as every service's truth on disk —
 # extracted from media's, which proved the shape (docs/persistence.md).
 redb.workspace = true

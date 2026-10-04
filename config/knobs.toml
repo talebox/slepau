@@ -19,25 +19,66 @@
 #
 # so a row beats env (the phone wins over what the installer shipped), and
 # *back to default* drops the row so the env underneath is what is left. Code
-# reads a setting by its knob name — `knobs::url("models.big")` — never by an
+# reads a setting by its knob name — `knobs::secs("signin.lasts")` — never by an
 # env spelling; the env names live on only as installers' aliases in
 # `config/*/*.toml`.
 #
-# Groups are what a setting is *about*, not which slepau reads it: the model
-# address is one household fact that tavla and the librarian both ask for, and
-# a page that asked for it twice is a page that gets two different answers by
-# accident.
+# Groups are what a setting is *about*, not which slepau reads it: a model row
+# is one household fact that tavla and the librarian both ask for through the
+# binding that names it, and a page that asked for it twice is a page that gets
+# two different answers by accident.
 #
 # `kind` is a control, once, everywhere it appears:
 #
-#   url        a field, with the last-outcome line under it
-#   text       a field · text_long a textarea · secret write-only, `set`/`not set`
+#   text       a field · text_long a textarea
+#   zone       a select, over the zones this box was built with (`common::household::zones` —
+#              no list in the table: the box is what has to honour a name)
 #   secs       Duration.svelte · bytes Size.svelte · count the same shape
-#   retention  two counts — dailies, then monthlies
 #   bool       a toggle
 #   one_of     chips, over `options`
 #   set_of     a toggle per option, over `options`; empty means all of them
 #   claims     the claims control (docs/auth_super.md, §11)
+#
+# …and the two the Models band is made of:
+#
+#   catalogue  a list of `{ name, url, key?, caps }` rows — add, edit, remove
+#   binding    a dropdown over the catalogue's rows, held to the `cap` below
+#
+# Two kinds are the door's rather than the page's: `secret` is write-only and
+# **no row wears it any more** (a model's key rides inside its `catalogue` row,
+# and the door answers `key_set`), and `retention` is the pool's own grammar.
+# A kind the page has no control for draws that fact rather than a control that
+# lies.
+#
+# **A row's `caps` may name only the `[[cap]]` vocabulary below**, one row per
+# `input>output` pair, and a binding's `cap` is one of them too.
+
+# ── what a model can do, the whole vocabulary ───────────────────────────────
+#
+# `input>output`, and nothing else is a cap. The `sentence` is a fragment on
+# purpose: a chip reads `draw pictures`, and a refusal says `… can't draw
+# pictures` — so adding a capability is a row here, a reader that asks for it,
+# and nothing else.
+
+[[cap]]
+name = "text>text"
+sentence = "read and answer words"
+
+[[cap]]
+name = "image>text"
+sentence = "look at a picture"
+
+[[cap]]
+name = "text>image"
+sentence = "draw pictures"
+
+[[cap]]
+name = "text>embedding"
+sentence = "turn words into numbers"
+
+[[cap]]
+name = "audio>text"
+sentence = "hear a recording"
 
 # ── the groups, in the order the page draws them ────────────────────────────
 
@@ -52,7 +93,7 @@ title = "Everyone gets"
 [[group]]
 name = "models"
 title = "Models"
-sentence = "One household fact, asked by the assistant and the librarian both."
+sentence = "Every model this box may ask, and which one does what."
 
 [[group]]
 name = "assistant"
@@ -74,6 +115,11 @@ sentence = "The pool and the log."
 [[group]]
 name = "updates"
 title = "Updates"
+
+[[group]]
+name = "household"
+title = "This house"
+sentence = "When the family's days turn."
 
 # ── Sign-ins ────────────────────────────────────────────────────────────────
 
@@ -100,95 +146,83 @@ default = {}
 sentence = "What every member gets unless their own record says otherwise."
 
 # ── Models ──────────────────────────────────────────────────────────────────
+#
+# **One list of models, and six names that say which one does what.** A row is
+# an endpoint the box may ask: the `name` it asks by (the `model` field of an
+# OpenAI-shaped request, and what a binding stores), where it answers, an
+# optional bearer `key`, and the `caps` it has. A binding holds the name of a
+# row, or nothing — **nothing means the thinking model**, and the box says so
+# in a sentence when that model can't do the job rather than quietly asking
+# some other endpoint.
+#
+# **The old per-purpose knobs are gone, and so are the spellings that fed
+# them.** An upgraded box therefore has no models at all until the keeper
+# picks rows in Models — the installer's `TAVLA_UPSTREAM_URL` and its like
+# are no longer read by anything, and a name that is not in this file is not
+# a setting. `common::knobs::resolve` answers an unknown name with its
+# default, so nothing fails to boot; there is simply no model to ask.
 
 [[knob]]
-name = "models.big"
+name = "models.catalogue"
 group = "models"
-title = "Big model"
-kind = "url"
+title = "Models"
+kind = "catalogue"
+default = []
+sentence = "Every model this box may ask: what to call it, where it answers, an optional key, and what it can do."
+
+[[knob]]
+name = "models.thinking"
+group = "models"
+title = "Thinking"
+kind = "binding"
+cap = "text>text"
 default = ""
-sentence = "Where the model that does the thinking answers. Empty means there isn't one — the assistant says so and the librarian idles."
-env = ["TAVLA_UPSTREAM_URL", "LANLI_UPSTREAM_URL", "UPSTREAM_URL"]
+sentence = "The model that does the thinking — every chat turn. Nothing here, and chats say there isn't one yet."
 
 [[knob]]
-name = "models.big_name"
+name = "models.quick"
 group = "models"
-title = "…called"
-kind = "text"
-default = "household-big"
-sentence = "The name to ask it by."
-env = ["LANLI_JUDGE_MODEL", "JUDGE_MODEL", "LANLI_TIER4_MODEL", "TIER4_MODEL"]
-
-[[knob]]
-name = "models.small"
-group = "models"
-title = "Small model"
-kind = "url"
+title = "Quick jobs"
+kind = "binding"
+cap = "text>text"
 default = ""
-sentence = "Where the quick one answers — rewrites, titles, the librarian's first pass."
-env = ["TAVLA_UPSTREAM_SMALL_URL", "LANLI_UPSTREAM_SMALL_URL", "UPSTREAM_SMALL_URL"]
+sentence = "The odd job beside a turn: rewriting a picture's prompt, the librarian's first pass. Left empty, the thinking model does them if it can."
 
 [[knob]]
-name = "models.small_name"
+name = "models.judge"
 group = "models"
-title = "…called"
-kind = "text"
-default = "household-small"
-sentence = "The name to ask it by."
-env = ["LANLI_SMALL_MODEL", "SMALL_MODEL", "LANLI_TIER2_MODEL", "TIER2_MODEL"]
-
-[[knob]]
-name = "models.embed_name"
-group = "models"
-title = "Embedding model"
-kind = "text"
-default = "household-embed"
-sentence = "What the librarian turns words into numbers with, on the big model's address."
-env = ["LANLI_EMBED_MODEL", "EMBED_MODEL"]
-
-[[knob]]
-name = "models.transcriber"
-group = "models"
-title = "Transcriber"
-kind = "url"
+title = "Judging"
+kind = "binding"
+cap = "text>text"
 default = ""
-sentence = "Where speech becomes words. Empty means the librarian never listens."
-env = ["LANLI_HEAR_URL", "HEAR_URL"]
+sentence = "The model the librarian thinks hard with. Left empty, the thinking model judges if it can."
 
 [[knob]]
-name = "models.transcriber_name"
+name = "models.embed"
 group = "models"
-title = "…called"
-kind = "text"
+title = "Embedding"
+kind = "binding"
+cap = "text>embedding"
 default = ""
-sentence = "The name to ask the transcriber by."
-env = ["LANLI_HEAR_MODEL", "HEAR_MODEL"]
+sentence = "What turns words into numbers the librarian compares. Left empty, the thinking model does it if it can."
 
 [[knob]]
-name = "models.transcriber_key"
+name = "models.hear"
 group = "models"
-title = "…key"
-kind = "secret"
+title = "Hearing"
+kind = "binding"
+cap = "audio>text"
 default = ""
-sentence = "If the transcriber wants one. Write-only: the box will say whether it has one, never what it is."
-env = ["LANLI_HEAR_KEY", "HEAR_KEY"]
+sentence = "Where speech becomes words. Left empty, the librarian never listens."
 
 [[knob]]
-name = "models.images"
+name = "models.draw"
 group = "models"
-title = "Image model"
-kind = "url"
+title = "Drawing"
+kind = "binding"
+cap = "text>image"
 default = ""
-sentence = "Where pictures are made. Empty means the assistant refuses to draw."
-env = ["TAVLA_IMAGE_GEN_URL", "IMAGE_GEN_URL"]
-
-[[knob]]
-name = "models.vision"
-group = "models"
-title = "…sees pictures"
-kind = "bool"
-default = false
-sentence = "Whether the big model can look at what you attach. Off, an attached picture is a link it can talk about; on, the picture itself goes along. Turn it on when the big model is a vision model."
+sentence = "Where pictures are made. Left empty, the assistant refuses to draw."
 
 # ── Assistant ───────────────────────────────────────────────────────────────
 
@@ -368,3 +402,33 @@ options = [
 	{ name = "stable", sentence = "Releases, once they have settled." },
 	{ name = "canary", sentence = "Every release the moment it is cut — the box that finds the bugs first." },
 ]
+
+# ── This house ──────────────────────────────────────────────────────────────
+
+# **The clock every cut the box makes is cut on** (`common::household`): what
+# time it is when the assistant says so, which month a picture files under, the
+# hour a line of the box's own log belongs to. The services inherit no `TZ`, so
+# `chrono::Local` is UTC on a box whose household is not — and the box's day then
+# runs ahead of the family's evening, which is how a picture drawn at 20:21 on
+# the 3rd came to say the 4th.
+#
+# **Empty means the machine's own zone** (`TZ`, then `/etc/localtime`) — where a
+# house that never turns this knob lives. The page offers a select over the names
+# this box was built with (`common::household::zones` — the tz database, minus the
+# aliases), so a keeper picks a clock instead of spelling one; the CLI still takes
+# any name the box parses, an alias being the same clock. A name that isn't one is
+# a line in the log and the machine's own clock, never a box that stops keeping
+# time.
+#
+# **No `TZ` alias, on purpose.** `TZ` is not the installer's spelling of this
+# setting: it *is* the machine's own zone, which is what empty already means, and
+# the one variable every libc call in the process tree reads. A row here wins
+# over it and the row is what a phone can set.
+[[knob]]
+name = "household.zone"
+group = "household"
+title = "The house's clock"
+kind = "zone"
+default = ""
+sentence = "The zone this house lives in. Left empty, the box keeps the machine's own zone."
+env = ["TALEBOX_ZONE"]

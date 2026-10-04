@@ -33,7 +33,9 @@
 //! policy nor data — so they are sealed and they come back with a restore.
 //!
 //! **Code reads a setting by its knob name**, never by an env spelling:
-//! [`url`]`("models.big")`, [`secs`]`("storage.log_keep")`. The env names live
+//! [`secs`]`("signin.lasts")`, [`flag`]`("assistant.shell")` — and a model
+//! never by an address at all, but through [`crate::models::ask`], which is
+//! the one reader that knows what a binding falls back to. The env names live
 //! on only as installers' aliases.
 
 use std::{collections::BTreeMap, env, fs, sync::RwLock, time::SystemTime};
@@ -82,12 +84,22 @@ lazy_static! {
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
-	Url,
 	Text,
 	TextLong,
+	/// **A zone name, picked and never typed.** The list is not in the table —
+	/// it is the tz database this box was built with
+	/// (`crate::household::zones`), because the box is what has to *honour* a
+	/// name and a table listing its own spelling of the world's zones is a
+	/// second copy of a database that ships with the compiler. Empty means the
+	/// machine's own zone, which is the documented default of
+	/// `household.zone`.
+	Zone,
 	/// Write-only. The schema and the values door say `set` or `not set`, and
 	/// the value itself only ever leaves this box towards the thing it
-	/// authenticates against.
+	/// authenticates against. **No knob in the table wears it any more** — the
+	/// one secret was an old name, and the models list's keys ride inside a
+	/// `catalogue` row (`models::shown` answers `key_set`) — so the page draws
+	/// no control for it, and the door's own reader is what keeps the promise.
 	Secret,
 	Secs,
 	Bytes,
@@ -96,14 +108,15 @@ pub enum Kind {
 	OneOf,
 	/// Empty means *all of them* — a tool defaults to yes and is taken away.
 	SetOf,
-	/// How many copies to keep, dailies then monthlies — stored as the
-	/// `90d,12m` string [`pool::scrub::Retention`] already parses, drawn as
-	/// two counts. A kind of its own precisely so the grammar stays between
-	/// the control and the reader, and never in front of a person: nothing
-	/// on the settings page is a string somebody has to know the shape of
-	/// (docs/auth_super.md, §10).
-	Retention,
 	Claims,
+	/// A list of model rows — `{ name, url, key?, caps }` each. The rows are a
+	/// shape `common::models` reads, because a catalogue is only ever about
+	/// models and nothing else in the box has one.
+	Catalogue,
+	/// The name of one of a `catalogue` knob's rows: which model does this job.
+	/// Empty means *the thinking model* — the rule is `common::models::ask`'s,
+	/// not the control's.
+	Binding,
 }
 
 impl Kind {
@@ -112,7 +125,9 @@ impl Kind {
 }
 
 /// One option of a [`Kind::OneOf`] or [`Kind::SetOf`], with the sentence that
-/// says what picking it means.
+/// says what picking it means. A `[[cap]]` row wears the same two fields: the
+/// `name` is the `input>output` token, and the `sentence` is a fragment — a
+/// chip reads `draw pictures`, and a refusal says `… can't draw pictures`.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Option_ {
 	pub name: String,
@@ -123,7 +138,7 @@ pub struct Option_ {
 /// One knob, as `config/knobs.toml` writes it down.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Knob {
-	/// Dotted, and the one name code ever says: `models.big`.
+	/// Dotted, and the one name code ever says: `assistant.tools`.
 	pub name: String,
 	/// Which [`Group`] draws it.
 	pub group: String,
@@ -140,6 +155,11 @@ pub struct Knob {
 	pub env: Vec<String>,
 	#[serde(default)]
 	pub options: Vec<Option_>,
+	/// The `caps` token a [`Kind::Binding`]'s row must carry — `text>text`.
+	/// Written on the binding because that is where the requirement lives: the
+	/// reader holds the row to it, and the page greys every row that can't.
+	#[serde(default)]
+	pub cap: String,
 }
 
 /// A band on the settings page: what a handful of knobs are *about*.
@@ -158,12 +178,24 @@ pub struct Schema {
 	pub groups: Vec<Group>,
 	#[serde(default, rename = "knob")]
 	pub knobs: Vec<Knob>,
+	/// **The box's whole model vocabulary** — every `input>output` pair a row's
+	/// `caps` may name, and every `cap` a binding may require. Fixed and
+	/// written down here for the same reason the knobs are: a reader refuses a
+	/// token nobody declared with a sentence, and the page offers these as
+	/// chips, so nobody has to know a spelling that isn't in the table.
+	#[serde(default, rename = "cap")]
+	pub caps: Vec<Option_>,
 }
 
 impl Schema {
 	pub fn of(&self, name: &str) -> Option<&Knob> {
 		self.knobs.iter().find(|k| k.name == name)
 	}
+
+	/// Is this one of the caps the box knows? The door's check and the
+	/// readers' — one function, so a token can't be legal at one and nonsense
+	/// at the other.
+	pub fn knows_cap(&self, cap: &str) -> bool { self.caps.iter().any(|c| c.name == cap) }
 }
 
 lazy_static! {
@@ -370,7 +402,79 @@ fn coerce(kind: Kind, raw: &str) -> Value {
 				.map(|v| Value::String(v.to_owned()))
 				.collect(),
 		),
+		// A catalogue arrives as JSON (`talebox settings models.catalogue
+		// '[{"name":…}]'`) or not at all: no installer ever shipped one, so
+		// there is no comma-separated spelling to forgive.
+		Kind::Catalogue => serde_json::from_str(raw).unwrap_or(Value::Array(vec![])),
 		_ => Value::String(raw.to_owned()),
+	}
+}
+
+/// **What a kind's value has to be — the one rule, asked by every door that
+/// takes typing.**
+///
+/// Both writers hold it: the settings page (`auth::knobs::save`) and the CLI
+/// (`talebox::settings`). The file underneath is what every reader on the box
+/// trusts, and a `secs` row holding `"1d"` reads as zero — the binary's own
+/// answer — while the page prints `undefined`: the setting looks turned and
+/// means nothing, and nothing anywhere fails. A row a *head* or a family
+/// register carries is not asked this, on purpose: it came through a door that
+/// did, and a restore must not be blocked by a row this box would never write.
+///
+/// The sentence says what the knob takes, in the house's voice.
+pub fn holds(knob: &Knob, given: &Value) -> Result<(), String> {
+	let takes = match knob.kind {
+		Kind::Secs if given.is_u64() => None,
+		Kind::Secs => Some("a number of seconds"),
+		Kind::Bytes if given.is_u64() => None,
+		Kind::Bytes => Some("a number of bytes"),
+		Kind::Count if given.is_u64() => None,
+		Kind::Count => Some("a whole number"),
+		Kind::Bool if given.is_boolean() => None,
+		Kind::Bool => Some("on or off"),
+		Kind::Text | Kind::TextLong if given.is_string() => None,
+		Kind::Text | Kind::TextLong => Some("words"),
+		// Empty is *the machine's own* — the shipped default — and every other
+		// name is held to the database this box carries
+		// (`crate::household::knows`), which is the same parse the reader of the
+		// knob does. A name it doesn't know is a clock the box would silently
+		// not be on, so it is refused here rather than logged later.
+		Kind::Zone
+			if given
+				.as_str()
+				.is_some_and(|v| v.is_empty() || crate::household::knows(v)) =>
+		{
+			None
+		},
+		Kind::Zone => Some("a zone name this box knows"),
+		Kind::Secret if given.is_string() => None,
+		Kind::Secret => Some("a key, as text"),
+		Kind::Claims if given.is_object() => None,
+		Kind::Claims => Some("a map of claims"),
+		Kind::OneOf
+			if given
+				.as_str()
+				.is_some_and(|v| knob.options.iter().any(|o| o.name == v)) =>
+		{
+			None
+		},
+		Kind::OneOf => Some("one of its own choices"),
+		Kind::SetOf
+			if given
+				.as_array()
+				.is_some_and(|a| a.iter().all(Value::is_string)) =>
+		{
+			None
+		},
+		Kind::SetOf => Some("a list of names"),
+		// The two with a shape of their own: `models::saved` checks a catalogue
+		// row by row and names the row it refused, which is a better sentence
+		// than `a list`.
+		Kind::Catalogue | Kind::Binding => None,
+	};
+	match takes {
+		Some(what) => Err(format!("'{}' takes {what}.", knob.name)),
+		None => Ok(()),
 	}
 }
 
@@ -461,7 +565,9 @@ pub fn unset(rows: &mut BTreeMap<String, Value>, name: &str) { rows.remove(name)
 /// ping, which is why there is no probe door on any of these services.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Outcome {
-	/// The knob whose address was dialled — `models.big`.
+	/// The knob whose address was dialled — `models.thinking`. A model is
+	/// asked through a *binding*, so the outcome rides the binding's name and
+	/// the page draws it under the dropdown that dialled it.
 	pub knob: String,
 	/// Second it happened.
 	pub at: u64,

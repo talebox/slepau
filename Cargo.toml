@@ -158,6 +158,10 @@ webpki-roots = "1"
 socket2 = { version = "0.6", features = ["all"] }
 brotli = "9"
 chrono = "0.4"
+# A zone by IANA name (`common::household`), which is what a *household's* day
+# has to be cut on: `chrono::Local` hands back the offset **now**, and an offset
+# with no history files a December evening by July's rules.
+chrono-tz = "0.10"
 pasetors = "0.8"
 base64 = "0.23"
 blake3 = "1"

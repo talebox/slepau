@@ -59,11 +59,12 @@
 //!
 //! ## The store, and its switches
 //!
-//! `<home>/directory/<hex>.json`, `.part`-then-rename so a torn file is
-//! never a record, and the reach cards under `<hex>.at/<box>.json`, the same
-//! write for the same reason. A card is filed by the box key the record
-//! names; accepting a newer record drops the cards of boxes it dropped, so
-//! the store tracks membership and nothing else.
+//! `<home>/directory/<hex>.json`, `common::init::write_atomic`'s
+//! tmp-then-rename — fsynced, so a torn file is never a record, and a power
+//! cut can't forget one — and the reach cards under `<hex>.at/<box>.json`,
+//! the same write for the same reason. A card is filed by the box key the
+//! record names; accepting a newer record drops the cards of boxes it
+//! dropped, so the store tracks membership and nothing else.
 //! The folder is the home's own (`common::home::local("directory")`);
 //! `TALEBOX_DIRECTORY=0` turns
 //! the routes off (`TALEBOX_WEB=0`'s convention), and `TALEBOX_DIRECTORY_MAX`
@@ -148,7 +149,7 @@ use common::{
 	wire::{Backoff, WIRE_MAX_BYTES},
 };
 use log::{info, warn};
-use pool::{PoolResult, store::part_of};
+use pool::PoolResult;
 use serde::{Deserialize, Serialize};
 use tokio::{sync::watch, task::JoinHandle, time};
 use tower_governor::GovernorLayer;
@@ -249,7 +250,7 @@ impl IntoResponse for Denied {
 /// The store: one folder of public records, one fence, one cap, and the
 /// compact index a listing page is cut from.
 pub struct Directory {
-	/// Where `<hex>.json` and its `.part` twin rest.
+	/// Where `<hex>.json` and its `.tmp` twin rest.
 	folder: PathBuf,
 	/// `TALEBOX_DIRECTORY_MAX` families, always at least one.
 	max: usize,
@@ -741,9 +742,8 @@ impl Directory {
 		}
 	}
 
-	/// `.part`-then-rename, [`common::federation`]'s and the pool's pattern:
-	/// a torn record is the difference between a phone book and a confused
-	/// one, and this write is one small file.
+	/// The record in force, whole: [`Self::write_json`] below is the only
+	/// write here.
 	fn write(&self, key: &[u8; 32], signed: &SignedDoc) -> Result<(), Error> {
 		let path = self.path_of(key);
 		// Pretty, exactly as `Fed` writes `fed/doc.json`: the bytes a caller
@@ -761,21 +761,16 @@ impl Directory {
 		self.write_json(&path, &text)
 	}
 
-	/// One spelling for both small files: create the folder, write `.part`,
-	/// rename, clean up on any failure.
+	/// [`common::init::write_atomic`], the pool's pattern and the pool's
+	/// guarantees: a torn record is the difference between a phone book and a
+	/// confused one, and a record lost to a power cut is a family this box
+	/// stops answering for. The fsyncs are the half a plain rename skipped.
 	fn write_json(&self, path: &Path, text: &str) -> Result<(), Error> {
 		let folder = path.parent().unwrap_or(&self.folder);
 		fs::create_dir_all(folder)
 			.map_err(|err| Error::internal(format!("{folder:?}: {err}")))?;
-		let part = part_of(path);
-		if let Err(err) = fs::write(&part, text) {
-			let _ = fs::remove_file(&part);
-			return Err(Error::internal(format!("{part:?}: {err}")));
-		}
-		fs::rename(&part, path).map_err(|err| {
-			let _ = fs::remove_file(&part);
-			Error::internal(format!("{path:?}: {err}"))
-		})
+		common::init::write_atomic(path, text.as_bytes())
+			.map_err(|err| Error::internal(format!("{path:?}: {err}")))
 	}
 
 	fn path_of(&self, key: &[u8; 32]) -> PathBuf {

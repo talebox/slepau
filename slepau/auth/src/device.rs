@@ -146,8 +146,8 @@ pub fn refresh() {
 	reload(&mut cache, get_secs(), true);
 }
 
-/// Writes the table out, tmp-then-rename like [`crate::revoke::publish`],
-/// and makes this process see it immediately.
+/// Writes the table out through [`common::init::write_atomic`] — the box's
+/// one tmp-then-rename, fsynced — and makes this process see it immediately.
 ///
 /// Best-effort: a table we failed to write is logged, never propagated —
 /// the caller has already recorded the device in the DB, which is the
@@ -157,9 +157,8 @@ pub fn publish(table: BTreeMap<String, String>) {
 	if let Some(parent) = file.parent().filter(|p| !p.as_os_str().is_empty()) {
 		fs::create_dir_all(parent).ok();
 	}
-	let tmp = file.with_extension("json.tmp");
 	let data = serde_json::to_string(&table).unwrap();
-	if let Err(err) = fs::write(&tmp, &data).and_then(|()| fs::rename(&tmp, &file)) {
+	if let Err(err) = common::init::write_atomic(&file, data.as_bytes()) {
 		error!("Writing {}: {err}", file.display());
 		return;
 	}
@@ -182,9 +181,8 @@ pub fn enroll(device: &str, user: &str) {
 	if let Some(parent) = file.parent().filter(|p| !p.as_os_str().is_empty()) {
 		fs::create_dir_all(parent).ok();
 	}
-	let tmp = file.with_extension("json.tmp");
 	let data = serde_json::to_string(&table).unwrap();
-	if let Err(err) = fs::write(&tmp, &data).and_then(|()| fs::rename(&tmp, &file)) {
+	if let Err(err) = common::init::write_atomic(&file, data.as_bytes()) {
 		error!("Writing {}: {err}", file.display());
 		return;
 	}

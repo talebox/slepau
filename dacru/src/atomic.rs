@@ -70,7 +70,14 @@ fn land(
 		fs::remove_file(&tmp).ok();
 		return Err(err);
 	}
-	fs::rename(&tmp, path)?;
+	if let Err(err) = fs::rename(&tmp, path) {
+		// A rename that can't land — a folder in the way, a filesystem
+		// that said no — takes its temp file with it, exactly as a failed
+		// fill does: the doc above promises the file, not a scrap beside
+		// it.
+		fs::remove_file(&tmp).ok();
+		return Err(err);
+	}
 	// The rename's own durability. Already-landed by the time we get here,
 	// so a filesystem that won't sync a directory costs a debug line.
 	let dir = match path.parent() {
@@ -185,5 +192,23 @@ mod tests {
 		let t = tmp_dir("nodir");
 		let at = t.path().join("nope").join("file");
 		assert!(write(&at, b"x").is_err(), "we don't create dirs for you");
+	}
+
+	/// A rename that can't land leaves no `.tmp` behind either — the same
+	/// promise the failure above keeps, on the other half of the dance. A
+	/// folder where the file goes is the way to make `rename` refuse.
+	#[test]
+	fn a_rename_that_cannot_land_takes_its_temp_with_it() {
+		let t = tmp_dir("rename_fails");
+		let at = t.path().join("taken");
+		fs::create_dir_all(at.join("inside")).unwrap();
+		assert!(
+			write(&at, b"no").is_err(),
+			"a file doesn't go over a folder"
+		);
+		assert!(
+			!t.path().join("taken.tmp").exists(),
+			"and the temp it tried through is gone"
+		);
 	}
 }

@@ -50,7 +50,8 @@ directory-only deployment is `TALEBOX_FIRST_BOOT=0` plus a folder.
 - **It can withhold, never forge.** No signing key is held; its worst lie is
   an old record or none, both repaired by first contact. It never dials,
   fetches or forwards.
-- **Storage**: `<data_dir>/directory/<hex>.json`, `.part`-then-rename, cards
+- **Storage**: `<data_dir>/directory/<hex>.json`, `common::init::write_atomic`'s
+  tmp-then-rename (fsynced), cards
   under `directory/<hex>.at/<box>.json`; `TALEBOX_DIRECTORY_FOLDER` moves it,
   `TALEBOX_DIRECTORY=0` turns the routes off, `TALEBOX_DIRECTORY_MAX` caps
   families (default 10 000) with a `507` rather than a silent eviction. Every
@@ -115,7 +116,8 @@ the list as an overridable default.
   signature verifies, and `secs` is newer than what is held. Nothing evicts
   on eviction — the consult reads the record in force, so a key the record
   dropped stops matching. Cards live at `<pool>/fed/reach/<hex key>.json`,
-  one `SignedReach` per box, `.part`-then-rename, `MAX_CARDS` = 256.
+  one `SignedReach` per box, `common::init::write_atomic`'s tmp-then-rename,
+  `MAX_CARDS` = 256.
 - **The repair rule, exactly**: `dialer` tries every seed address from the
   record first; only when all fail does it try the card's `at`, then its
   `relay`, and `should_dial` counts card addresses the same way, so a pair

@@ -1,7 +1,6 @@
 use std::{
 	collections::HashMap,
 	fs,
-	io::Write,
 	num::ParseIntError,
 	path::{Path, PathBuf},
 	str::FromStr,
@@ -277,10 +276,12 @@ impl DB {
 		self.save_schedule();
 	}
 
-	/// The file's one writer: tmp-then-rename so a crash mid-write can't
-	/// truncate it, fsynced because it's small and precious — and **only
-	/// where the bytes differ**, so a re-delivery, a repair pass and a boot
-	/// all cost nothing when the file already says what the fold says.
+	/// The file's one writer: the crate's one atomic write
+	/// ([`common::init::write_atomic`]), so a crash mid-write can't truncate
+	/// it — fsynced file *and* directory, where this writer used to skip the
+	/// directory — and **only where the bytes differ**, so a re-delivery, a
+	/// repair pass and a boot all cost nothing when the file already says what
+	/// the fold says.
 	pub(super) fn save_schedule(&self) {
 		let Some(path) = &self.schedule_path else {
 			return;
@@ -292,14 +293,7 @@ impl DB {
 		if self.schedule_raw.is_empty() && existing.is_none() {
 			return;
 		}
-		let tmp = path.with_extension("txt.tmp");
-		let write = || -> std::io::Result<()> {
-			let mut file = fs::File::create(&tmp)?;
-			file.write_all(self.schedule_raw.as_bytes())?;
-			file.sync_all()?;
-			fs::rename(&tmp, path)
-		};
-		if let Err(err) = write() {
+		if let Err(err) = common::init::write_atomic(path, self.schedule_raw.as_bytes()) {
 			error!("Saving schedule to {path:?}: {err}");
 		}
 	}

@@ -13,9 +13,10 @@
 //!   service reads it the way it reads `keys/` — a fact on the disk,
 //!   mtime-checked, no HTTP between services for config — so both lanes (the
 //!   one binary, and the dev lane's separate processes) read the same file.
-//!   **Auth is the only writer**, and it seals what it writes as the `knobs`
-//!   dataset in the pool, because the eight things a keeper set up on a
-//!   Sunday should survive a restore.
+//!   **Auth is the only writer while the box serves** — `talebox settings`
+//!   is the stopped-box door (`docs/auth_super.md` §9) — and it seals what it
+//!   writes as the `knobs` dataset in the pool, because the eight things a
+//!   keeper set up on a Sunday should survive a restore.
 //! - **`knobs.state.json`** is its sibling: what happened last time each
 //!   address was dialled, written by whoever dialled it and never sealed. The
 //!   settings page reports *that* rather than a fresh ping, so there is no
@@ -514,25 +515,28 @@ pub fn allows(name: &str, member: &str) -> bool {
 	set.is_empty() || set.iter().any(|v| v == member)
 }
 
-// ── writing (auth only) ─────────────────────────────────────────────────────
+// ── writing (auth, and the shell's door to a stopped box) ───────────────────
 
 /// Writes the turned rows, whole, and forgets the cache.
 ///
-/// **Auth is the only caller.** One writer means the file needs no lock
-/// protocol beyond the atomic rename below, and it is what makes "the page
-/// saves one group at a time" safe: auth reads, merges that group, writes.
+/// **Auth is the only caller while the box serves.** One writer means the
+/// file needs no lock protocol beyond the atomic write below, and it is what
+/// makes "the page saves one group at a time" safe: auth reads, merges that
+/// group, writes. The other caller is `talebox settings`, the deliberate door
+/// for a box that is not serving (`docs/auth_super.md` §9): a stopped box has
+/// no page to save from, and no second writer to race.
 pub fn write(rows: &BTreeMap<String, Value>) -> std::io::Result<()> {
 	let path_buf = path();
 	if let Some(parent) = path_buf.parent() {
 		fs::create_dir_all(parent)?;
 	}
-	let path = path_buf.to_string_lossy();
 	// Rename, not truncate-and-write: a reader that catches the box
 	// mid-save would otherwise parse half a file and log a settings box as
-	// broken. `reload` survives that anyway; this makes it impossible.
-	let tmp = format!("{path}.part");
-	fs::write(&tmp, serde_json::to_vec_pretty(rows)?)?;
-	fs::rename(&tmp, path.as_ref())?;
+	// broken. `reload` survives that anyway; this makes it impossible. The
+	// same write fsyncs the bytes and the directory — these are the box's
+	// choices, and a power cut that lost the last turn would be a keeper's
+	// change silently undone.
+	crate::init::write_atomic(&path_buf, &serde_json::to_vec_pretty(rows)?)?;
 	forget();
 	Ok(())
 }

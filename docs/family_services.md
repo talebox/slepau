@@ -410,7 +410,8 @@ not serve them as its own state.
 
 **Materialize. Migrate.** The fold writes the blob's `addresses` and
 `node_ui_data` and restates `schedule.txt`; one transaction for the blob,
-the schedule's own fsynced tmp-then-rename for the file. Runtime fields
+the schedule's own fsynced write (`common::init::write_atomic`) for the file.
+Runtime fields
 stay untouched and are rebuilt by the radio loop. The old blob, the
 schedule file and the savefile ladder are deleted; first boot empty and
 nodes appear when they check in. `.tmp/` wiped.

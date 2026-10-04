@@ -69,9 +69,11 @@ requirement instead of two.
 | `<home>/<svc>.db.json` | `common::conf::Conf::db_path` | the **pre-spine savefile**, and the recovery ladder's remaining first rung (`common/src/init/mod.rs::read_db`); nothing but the founding ceremony's people file writes one, and the import path is on its way out with it |
 
 Every writer stages and renames, so a reader walks past half-names: the pool
-writes `<name>.<pid>-<n>.part` (`pool/src/store.rs::part_of`), the registries a
-`.tmp` sibling (`common/src/gossip.rs`), the directory a `.part`
-(`slepau/talebox/src/directory.rs`), kurji `.part` files under its two folders.
+writes `<name>.<pid>-<n>.part` (`pool/src/store.rs::part_of`), everything else
+a `.tmp` sibling through the box's one atomic write
+(`common/src/init/mod.rs::write_atomic`) — the registries, the record, the
+knobs, the directory's records and cards, the device and push projections,
+the schedule — and kurji `.part` files under its two folders.
 Founding leaves the home, the spines of the services carried, the keys, the
 pool with its `enrolled.json` and `fed/`, and the log folder; `knobs.json`,
 `directory/` and `heal.json` come only when something is turned, accepted or

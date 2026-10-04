@@ -688,8 +688,8 @@ deleted, one line each: id, what, where. A finding whose fix landed is marked
 - **T1** tavla's ✕ deletes a message for the whole room, no confirm, no authorship check — `web/apps/tavla/UserMessage.svelte`
 - **Z1** zarci's checkout has no handler · **Z2** the cart seeds one item and forgets on reload · **Z3** product photos come from someone else's server · **Z5** the standalone doors have no way home or sign-out — `web/apps/zarci/Cart.svelte`, `web/apps/samn/Index.svelte`. The store is not in the default build (owner, 2026-10-04) — these are the demo's surfaces, carried only by `build web --all`.
 - **T3** tavla's room never says the bot answers only when named · **T5** an upload failure is a tooltip — `web/apps/tavla/App.svelte`
-- **C2** chunk's card halves are invisible on touch · **C3** a field save never reaches the chrome's tick · **C4** a new note needs the box · **C5** a dropped socket is "Not saved" and never retried · **C6** the offline notes list is imported but unrouted — `web/apps/chunk/pages/Well.svelte`
-- Fixed since: T2, S1–S3, V1, E1–E2, P1–P2.
+- **C2** chunk's card halves are invisible on touch · **C3** a field save never reaches the chrome's tick · **C4** a new note needs the box · **C5** a dropped socket is "Not saved" and never retried
+- Fixed since: T2, C6 — the notes list is routed (`web/apps/chunk/pages/Views.svelte` imports `Notes.svelte`; the row had named `Well.svelte`, which never imported it) — and the S/V/E/P families, whose defining audits were deleted on 2026-09-26 (`docs/readme.md` §Folded and deleted).
 
 **chunk's editor** (audited 2026-09-23): **CH-1 fixed** (a create's seed no
 longer counts as typing) · **CH-2 fixed** (`fields` is exported, so the preview

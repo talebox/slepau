@@ -104,8 +104,9 @@ impl Refused {
 	}
 	/// Override the status code. `new` defaults to 409 Conflict, which is
 	/// right for most ceremony refusals; the one that isn't is "no doc yet"
-	/// on the public `GET /fed/doc` door, where a joining box polling before
-	/// its approval has landed should see 404, not 409.
+	/// on the public `GET /fed/doc` door (`/auth/fed/doc` on the box's front
+	/// door), where a joining box polling before its approval has landed
+	/// should see 404, not 409.
 	pub fn status(mut self, status: StatusCode) -> Self {
 		self.status = status;
 		self
@@ -189,7 +190,8 @@ pub struct Ceremony {
 }
 
 impl Ceremony {
-	/// This box's ceremony state, off the process pool and `K_ROOT_PUB`.
+	/// This box's ceremony state, off the process pool and the box's own
+	/// `<home>/root.pub`.
 	///
 	/// **One `Fed` per box.** In the `talebox` bin the node's own is on the
 	/// plane, and a ceremony signs through it: `Fed::sign` accepts what it
@@ -210,15 +212,15 @@ impl Ceremony {
 			.filter(|fed| fed.why_closed().is_none())
 			.cloned();
 		match shared {
-			Some(fed) => Self::sharing(fed, Path::new(pool::K_ROOT.as_str())),
+			Some(fed) => Self::sharing(fed, &common::home::file("root.k")),
 			None => Self::at(
 				pool.root(),
-				Path::new(pool::K_ROOT_PUB.as_str()),
-				Path::new(pool::K_ROOT.as_str()),
+				&common::home::file("root.pub"),
+				&common::home::file("root.k"),
 				pool.node_public(),
 			),
 		}
-		.with_keys(pool, Path::new(pool::K_NODE.as_str()))
+		.with_keys(pool, &common::home::file("node.k"))
 	}
 
 	/// A ceremony over a [`Fed`] somebody else holds too — the node's.
@@ -293,9 +295,10 @@ impl Ceremony {
 
 	/// **The other seam.** The pool whose family key a join hands over, and
 	/// the node key that signs the envelope — [`Ceremony::open`] passes the
-	/// process pool and `K_NODE`; a test leaks a pool of its own. Without
-	/// it an approval signs and sends the doc, and the key waits for the
-	/// wire task's beacon retry, which is where it lands in practice anyway.
+	/// process pool and `<home>/node.k`; a test leaks a pool of its own.
+	/// Without it an approval signs and sends the doc, and the key waits for
+	/// the wire task's beacon retry, which is where it lands in practice
+	/// anyway.
 	pub fn with_keys(mut self, pool: &'static Pool, node_key: &Path) -> Self {
 		self.pool = Some(pool);
 		self.node_key = node_key.to_path_buf();

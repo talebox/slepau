@@ -14,8 +14,9 @@
 //! link already carried — the family's root key, the box's addresses, the
 //! link itself — and says what to do with it. Nothing here is a secret: the
 //! root key and a box's `at` are already in the record every box hands out
-//! (`GET /fed/doc`) and in the directory (`GET /f/<key>`). The invite
-//! secret, the family key and a password are not here and never were.
+//! (`GET /auth/fed/doc` on the front door, auth's own path being `/fed/doc`)
+//! and in the directory (`GET /f/<key>`). The invite secret, the family key
+//! and a password are not here and never were.
 //!
 //! | request | answer |
 //! |---|---|
@@ -365,9 +366,9 @@ mod tests {
 	}
 
 	/// **Nothing on it is a secret.** The page carries the root key and the
-	/// addresses — both already public in the record (`GET /fed/doc`) and in
-	/// the directory — and no other key-shaped string: every 64-hex run in the
-	/// bytes is the root the link named.
+	/// addresses — both already public in the record (`GET /auth/fed/doc`)
+	/// and in the directory — and no other key-shaped string: every 64-hex
+	/// run in the bytes is the root the link named.
 	#[tokio::test]
 	async fn nothing_on_the_page_is_a_secret() {
 		let root = root();

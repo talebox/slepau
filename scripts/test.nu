@@ -71,9 +71,9 @@ def run_suite [
 # trap this closes: nushell raises a non-zero exit as an error, so the bare
 # `with-env { … }` call aborted the loop at the first red file, and
 # `run_suite` counted the wreck as one check however many files were left.
-# `.mush/scratch/app_lane.log` is that wreck — the app lane stopped inside
-# shell.test.js and no TAP from shell_weather.test.js or webview.test.js ever
-# printed, so a suite that never ran read exactly like one that passed.
+# The app lane was that wreck: the loop stopped inside shell.test.js and no
+# TAP from shell_weather.test.js or webview.test.js ever printed, so a suite
+# that never ran read exactly like one that passed.
 #
 # The count is *files*, not tests: `node --test` exits 1 for a red file
 # whatever the number of red tests in it, and the test count lives only in

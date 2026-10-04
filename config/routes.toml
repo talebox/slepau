@@ -244,7 +244,8 @@ directory = "/f/"
 # lands on it. Public and JavaScript-free — the device that scanned has no
 # account yet — and rendered by the node, because the root key and the box's
 # addresses are the record's runtime state. Nothing on it is a secret: both are
-# already in the record (`GET /fed/doc`).
+# already in the record — auth's public door, `/auth/fed/doc` on the box's front
+# door — and in the directory (`GET /f/<root>`).
 pair = "/pair"
 
 # Port offsets and nginx ports per lane.

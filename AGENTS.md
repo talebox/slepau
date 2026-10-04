@@ -31,7 +31,7 @@ Core principles:
 
 | Path | Purpose |
 |------|---------|
-| `slepau/` | Rust services (workspace members): `auth`, `chunk`, `kurji`, `vreji`, `tavla`, `lanli`, `progra`, `samn`, `zarci`, `lasna`, and `talebox` — the one binary that carries every slepau marked `node = true` in `routes.toml`, and owns the CLI (`doc`, `spine`, `status`, the exit hatch) |
+| `slepau/` | Rust services (workspace members): `auth`, `chunk`, `kurji`, `vreji`, `tavla`, `lanli`, `progra`, `samn`, `zarci`, `lasna`, and `talebox` — the one binary that carries every slepau marked `node = true` in `routes.toml`, and owns the CLI (`doc`, `checkout`, `status`, `spine`, `settings`, and `pool` flattened — which carries the exit hatch) |
 | `client/` | The client core: wire protocol (`proto`), journal, cache, one connection home. No axum, no server deps — the app, dacru and the stages consume it |
 | `pool/` | The sealed content-addressed pool: seal/heads/scrub/GC, escrow, exit hatch, release channels; `pool` CLI = `talebox`'s subcommands |
 | `smuni/` | Derivable meaning, portable (`docs/smuni.md`): the floor rules, the near-dup ladder, the vector sidecar, the judgment cache — and the static embedder whose weights ride the binary. A library with no door, no state and no network; lanli is its first consumer |

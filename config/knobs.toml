@@ -44,9 +44,12 @@
 #   catalogue  a list of `{ name, url, key?, caps }` rows — add, edit, remove
 #   binding    a dropdown over the catalogue's rows, held to the `cap` below
 #
-# Two kinds are the door's rather than the page's: `secret` is write-only and
+# One kind is the door's rather than the page's: `secret` is write-only and
 # **no row wears it any more** (a model's key rides inside its `catalogue` row,
-# and the door answers `key_set`), and `retention` is the pool's own grammar.
+# and the door answers `key_set`). `retention` was named here as a second, "the
+# pool's own grammar"; `common::knobs::Kind` has no such variant and no row ever
+# wore it, so the sentence went rather than leave a reader hunting for a kind
+# the code cannot parse.
 # A kind the page has no control for draws that fact rather than a control that
 # lies.
 #

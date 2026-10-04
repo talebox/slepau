@@ -347,12 +347,26 @@ impl DBAuth {
 				}
 			},
 			InviteKind::Node => {
-				return Err(DbError::Custom(
+				return Err(DbError::Refused(
 					"A box invite enrolls a box in the federation, not a person. Mint \
 					 it from the federation screen."
 						.into(),
 				));
 			},
+		}
+
+		let claims = parse_claims(v.claims)?;
+		// **The keeper's claims don't ride an invite from an admin's hand**
+		// (the rule `db::modify::mod_user` keeps at the other door that writes
+		// a claims map): a link carrying one is refused unless the keeper
+		// minted it, so the picture styles can't be handed out sideways.
+		if let Some(c) = crate::claims::keeper_only_change(&BTreeMap::new(), &claims) {
+			self.assert_super(admin).map_err(|_| {
+				DbError::Refused(format!(
+					"{} is the keeper's to give: only a super may put it on an invite.",
+					c.title
+				))
+			})?;
 		}
 
 		let now = get_secs();
@@ -363,7 +377,7 @@ impl DBAuth {
 			secret: hash,
 			kind: v.kind,
 			user: v.user,
-			claims: parse_claims(v.claims)?,
+			claims,
 			node: Default::default(),
 			issuer: admin.into(),
 			created: now,
@@ -533,13 +547,13 @@ impl DBAuth {
 		};
 		if let Some(claim) = &invite.claim {
 			if claim.by != user {
-				return Err(DbError::Custom(format!(
+				return Err(DbError::Refused(format!(
 					"That invite already named '{}'. Ask the admin for a fresh link.",
 					claim.by
 				)));
 			}
 			if claim.declined {
-				return Err(DbError::Custom(
+				return Err(DbError::Refused(
 					"That invite was used and closed. Ask the admin for a fresh link.".into(),
 				));
 			}

@@ -4,6 +4,8 @@
 	import Confirm from "@comps/Confirm.svelte";
 	import PassedSince from "@comps/PassedSince.svelte";
 	import { notifications } from "@stores/notifications";
+	import { user_promise } from "@stores/user";
+	import { is_super } from "@utils/standing";
 	import { second_to_pretty } from "@utils/utils";
 	import { actions, INVITE_AGES } from "./store";
 	import Duration from "./Duration.svelte";
@@ -32,8 +34,22 @@
 
 	/** The claims table, riding the answer this page already asks for. */
 	$: shape = slice?.claims_shape ?? [];
+	/**
+	 * The household's defaults and the box's ceiling, off the same answer: an
+	 * invite carries claims that start where the household left them, and a
+	 * tool the box has off is not one of them.
+	 */
+	$: everyone = slice?.claims_everyone ?? {};
+	$: ceiling = slice?.claims_ceiling ?? {};
 	/** Just the grants, for the one dialog whose whole body is grants. */
 	$: grants = shape.filter((c) => c.name === "caps");
+	/**
+	 * **Is the viewer the keeper?** A claim the table marks `who = "super"` is
+	 * the keeper's alone — the door refuses an admin either way, on a person's
+	 * record or on a link — so an invite draws it locked (`Claims.svelte`).
+	 */
+	let keeper = false;
+	user_promise.then((u) => (keeper = is_super(u.claims))).catch(() => {});
 
 	function refresh() {
 		return actions
@@ -135,7 +151,7 @@
 					Everything starts where the household left it. Turn one and
 					they carry it from the first sign-in.
 				</p>
-				<Claims {shape} bind:claims />
+				<Claims {shape} bind:claims defaults={everyone} {ceiling} {keeper} />
 			</div>
 		{/if}
 
@@ -232,7 +248,13 @@
 		<!-- The same grants toggles, and only those: a service account's whole
 			 point is one door and nothing else. -->
 		<div style="max-width:24em">
-			<Claims shape={grants} bind:claims={service_claims} />
+			<Claims
+				shape={grants}
+				bind:claims={service_claims}
+				defaults={everyone}
+				{ceiling}
+				{keeper}
+			/>
 		</div>
 	</Confirm>
 {/if}

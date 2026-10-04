@@ -1,11 +1,14 @@
 <script>
 	import { user_promise } from "@stores/user";
 	import { is_admin, is_super, standing } from "@utils/standing";
-	import { login } from "@utils/utils";
+	import { forget_device, login } from "@utils/utils";
 	import { BASE } from "./base";
 
 	function auth_click() {
 		if (logged_in) {
+			// This door fetches `/auth/logout` itself, so it forgets the device's
+			// per-person keys itself too (`utils.js::logout` is the other door).
+			forget_device();
 			fetch("/auth/logout").then(
 				() => location.reload(),
 				() => {}

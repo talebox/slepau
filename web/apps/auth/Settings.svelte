@@ -22,29 +22,16 @@
 		actions,
 		refusal,
 		GUARDED,
-		ceiling_from,
 		presets_for,
 	} from "./store";
 	import Knob from "./Knob.svelte";
 	import { summary } from "./claims.js";
+	import { rows_in_flight, wire_rows } from "./models.js";
 	import { second_to_pretty, bytes_to_pretty } from "@utils/utils";
 	import { notifications } from "/common/stores/notifications";
 
 	/** `{ groups, knobs, claims_shape }`, as the door answered. */
 	let schema;
-	/**
-	 * The doc's boxes, for the one claims control that picks one
-	 * (docs/auth_super.md, §11). One extra ask for the whole page — auth
-	 * answers 2/s per IP, and this one lands once at boot.
-	 */
-	let nodes = [];
-	actions
-		.get_fed()
-		.then((v) => v.json())
-		.then((v) => {
-			if (v?.federated && v.nodes?.length) nodes = v.nodes;
-		})
-		.catch(() => {});
 	/** What every knob would be after Save, seeded from what's in force. */
 	let values = {};
 	/** …and what it was, so Save sends only what changed. */
@@ -60,33 +47,86 @@
 		values = {};
 		was = {};
 		for (const k of answer.knobs ?? []) {
-			// A secret answers `set` / `not set`, never a value — so untouched
-			// is nothing at all, and only one somebody typed goes in the PUT.
-			values[k.name] = k.kind === "secret" ? undefined : k.value;
-			was[k.name] = values[k.name];
+			if (k.kind === "catalogue") {
+				// A list of objects, and `was` is what "unchanged" means: a deep
+				// clone each way, or an edited row would still be the very object
+				// `was` holds and `same()` would never see the edit.
+				values[k.name] = structuredClone(k.value ?? []);
+				was[k.name] = structuredClone(k.value ?? []);
+			} else if (k.kind === "secret") {
+				// A secret answers `set` / `not set`, never a value — so untouched
+				// is nothing at all, and only one somebody typed goes in the PUT.
+				values[k.name] = undefined;
+				was[k.name] = undefined;
+			} else {
+				// What the door answered is what the box holds: a binding's value
+				// is the row it asks, or nothing, and nothing is a real answer.
+				values[k.name] = k.value;
+				was[k.name] = k.value;
+			}
 		}
 		schema = answer;
 		nonce++;
 	}
 
+	/**
+	 * The door's whole answer, as the page holds it.
+	 *
+	 * **It rejects, and says nothing itself.** A caller that swallows the
+	 * failure and then says *Saved.* is a screen telling a keeper their change
+	 * landed when the box never said so — so the saying is the caller's, in one
+	 * `.catch`, and `Saved.` waits on a re-read that worked.
+	 */
 	function refresh() {
-		return actions
-			.get_settings()
-			.then((v) => v.json())
-			.then(seed)
-			.catch((e) => notifications.addError(refusal(e)));
+		return actions.get_settings().then((v) => v.json()).then(seed);
 	}
+
+	refresh().catch((e) => notifications.addError(refusal(e)));
 
 	$: groups = schema?.groups ?? [];
 	$: in_group = groups.map((g) =>
 		(schema?.knobs ?? []).filter((k) => k.group === g.name)
 	);
+	/**
+	 * The catalogue's rows **as the page has them** — the in-flight list where
+	 * somebody has edited it, else the door's. Found by kind, never by name:
+	 * a `binding` anywhere offers exactly what the list holds, so a model
+	 * added above is pickable before Save.
+	 */
+	$: catalogue_knob = (schema?.knobs ?? []).find((k) => k.kind === "catalogue");
+	$: catalogue = rows_in_flight(catalogue_knob, values[catalogue_knob?.name]);
+	/**
+	 * Every knob in the table is a setting this page draws: the old model rows
+	 * left it, and with them the inference that answered for a job nobody had
+	 * picked (`config/knobs.toml`, `common::models`). So a value the door sends
+	 * is a value the keeper may turn, and one changed control is one change.
+	 */
 	$: turned = in_group.map((ks) =>
 		ks.filter((k) => !same(values[k.name], was[k.name]))
 	);
+	/**
+	 * One dim line per band, drawn from what its knobs say right now.
+	 */
 	$: lines = groups.map((g, i) => digest(g, in_group[i], values));
+	/**
+	 * Where a band stops being a list and starts being the jobs that pick from
+	 * it — one dim line, drawn where that happens. Found by kind: a second
+	 * catalogue with a second set of bindings would read the same way.
+	 */
+	$: first_job = in_group.map((ks) => {
+		const drawn = ks.filter((k) => !guarded(k));
+		const list = drawn.findIndex((k) => k.kind === "catalogue");
+		const job = drawn.findIndex((k) => k.kind === "binding");
+		return list >= 0 && job > list ? job : -1;
+	});
 	/** What the box allows, so a person's claim can't promise more (§11). */
-	$: ceiling = ceiling_from(schema?.knobs, values);
+	/**
+	 * What the box itself allows, per claim — read off the door's own answer
+	 * (`auth::claims::WithClaims.claims_ceiling`, from `assistant.tools`), so a
+	 * household cannot grant a tool the box has turned off. The screen computes
+	 * nothing here: the box said it.
+	 */
+	$: ceiling = schema?.claims_ceiling ?? {};
 
 	/**
 	 * A group's summary line: what it says right now, never how many things
@@ -100,14 +140,11 @@
 			.map((k) => `${plain(g, k.title)}${said(k, values[k.name])}`)
 			.join(" · ");
 	}
-	/**
-	 * `…called` is a continuation of the row above it, and a summary has no
-	 * above; a knob that already carries its group's name says it once.
-	 */
+	/** A knob that already carries its group's name says it once. */
 	const plain = (g, t) =>
 		t.toLowerCase() === g.title.toLowerCase()
 			? ""
-			: t.replace(/^…/, "").replace(/^./, (c) => c.toLowerCase()) + " ";
+			: t.replace(/^./, (c) => c.toLowerCase()) + " ";
 
 	/**
 	 * **What a ladder calls a value beats what a formatter makes of it.**
@@ -138,8 +175,21 @@
 			case "claims":
 				// A sentence, never a count (docs/auth_super.md, §11).
 				return summary(schema?.claims_shape, v, { bytes: bytes_to_pretty });
+			case "catalogue":
+				// How many models there are, or none — never the rows themselves.
+				return v?.length
+					? `${v.length} ${v.length === 1 ? "model" : "models"}`
+					: "none";
+			case "binding":
+				// The row in force, whatever it is underneath — else nothing.
+				return v || "none";
 			case "text_long":
 				return v ? short(v) : "nothing";
+			case "zone":
+				// Not a word for nothing: the empty row is the machine's own zone,
+				// which is a fact about the box and not an absence (the row's own
+				// sentence says the same).
+				return v || "the machine's own";
 			default:
 				return v || "none";
 		}
@@ -156,7 +206,12 @@
 		const changed = turned[i];
 		if (!changed.length) return notifications.add("Nothing changed.");
 		const body = {};
-		for (const k of changed) body[k.name] = values[k.name];
+		for (const k of changed)
+			// A catalogue is a list of rows, not one value: `key_set` is the
+			// door's answer to the page and an untouched row's key stays the
+			// box's own (`models.js::wire_rows`).
+			body[k.name] =
+				k.kind === "catalogue" ? wire_rows(values[k.name]) : values[k.name];
 		saving = g.name;
 		actions
 			.set_settings(g.name, body)
@@ -166,15 +221,14 @@
 			.finally(() => (saving = ""));
 	}
 
-	function to_default(g, knob) {
-		actions
-			.set_settings(g.name, { [knob.name]: null })
-			.then(refresh)
-			.then(() => notifications.add("Back to default."))
-			.catch((e) => notifications.addError(refusal(e)));
-	}
-
-	refresh();
+	/**
+	 * **Nothing on this page takes a value away.** There is no `×` and no
+	 * *back to default*: a control shows what is in force, and a keeper who
+	 * wants something else says it — an empty list is every row taken off the
+	 * list, an empty secret is `Clear it`. The door still takes a `null` for
+	 * any knob (it is what the claims band sends when the last claim goes), and
+	 * that is where *the row goes* lives now.
+	 */
 </script>
 
 <!-- Starts past the gear's corner — the notch discipline, docs/ui/chrome.md. -->
@@ -183,40 +237,44 @@
 	{#if schema}
 		{#each groups as g, i (g.name)}
 			<details class="slice">
-				<summary>
-					<b>{g.title}</b>
-					<span class="said">{lines[i]}</span>
-					{#if turned[i].length}
-						<span class="unsaved">unsaved</span>
-					{/if}
+				<summary title={g.sentence || undefined}>
+					<!-- The row lives inside the marker: `summary` is the disclosure
+					     triangle's own `display: list-item` (water.css), and a flex
+					     row on the element itself takes the ▾ away with it. -->
+					<span class="stripe">
+						<b>{g.title}</b>
+						<span class="said">{lines[i]}</span>
+						{#if turned[i].length}
+							<span class="unsaved">unsaved</span>
+						{/if}
+					</span>
 				</summary>
 
-				{#if g.sentence}<p class="hint">{g.sentence}</p>{/if}
-
-				{#each in_group[i].filter((k) => !guarded(k)) as knob (knob.name + "#" + nonce)}
+				{#each in_group[i].filter((k) => !guarded(k)) as knob, j (knob.name + "#" + nonce)}
+					{#if j === first_job[i]}
+						<h3 class="sub">Which one does what</h3>
+					{/if}
 					<Knob
 						{knob}
 						value={values[knob.name]}
-						edited={!same(values[knob.name], was[knob.name])}
 						claims_shape={schema.claims_shape}
-						{nodes}
+						caps={schema.caps}
+						{catalogue}
 						{ceiling}
 						on:change={(e) => (values[knob.name] = e.detail)}
-						on:default={() => to_default(g, knob)}
 					/>
 				{/each}
 
-				{#each in_group[i].filter(guarded) as knob (knob.name + "#" + nonce)}
+				{#each in_group[i].filter((k) => guarded(k)) as knob (knob.name + "#" + nonce)}
 					<hr />
 					<Knob
 						{knob}
 						value={values[knob.name]}
-						edited={!same(values[knob.name], was[knob.name])}
 						claims_shape={schema.claims_shape}
-						{nodes}
+						caps={schema.caps}
+						{catalogue}
 						{ceiling}
 						on:change={(e) => (values[knob.name] = e.detail)}
-						on:default={() => to_default(g, knob)}
 					/>
 				{/each}
 
@@ -238,6 +296,15 @@
 		flex-flow: column;
 		gap: 1em;
 	}
+	/* A band's one line about itself: its title, what it says right now, and
+	   whether anybody has turned it. A row — so a long digest gives way to an
+	   ellipsis instead of pushing `unsaved` onto a line of its own. */
+	.stripe {
+		display: flex;
+		flex-flow: row;
+		gap: 0.5em;
+		align-items: baseline;
+	}
 	/* One line for status, not a paragraph: it says the value and stops. */
 	.said {
 		opacity: 0.7;
@@ -252,10 +319,13 @@
 		font-size: 0.8em;
 		color: var(--tone-warn, orange);
 	}
-	.hint {
+	/* A band with two halves says where the second one starts, once and
+	   quietly — the jobs are not another setting, they are what picks. */
+	.sub {
 		font-size: 0.85em;
-		opacity: 0.75;
-		max-width: 44em;
+		font-weight: normal;
+		opacity: 0.55;
+		margin: 0.9em 0 0;
 	}
 	hr {
 		width: 100%;

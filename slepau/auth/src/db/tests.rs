@@ -1,8 +1,8 @@
-use std::sync::{Arc, RwLock};
+use std::{collections::BTreeMap, sync::{Arc, RwLock}};
 
 use common::{federation::Tier, utils::LockRecover};
 use rand::distr::{Alphanumeric, SampleString};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::{
 	invite::{InviteKind, InviteSet, NodeGrant},
@@ -586,8 +586,10 @@ fn a_claim_that_wouldnt_read_back_is_refused_at_the_write() {
 	}
 	assert!(db.settings().claims.is_empty(), "and none of them stuck");
 
-	// The refusal is a sentence naming the claim, not a code.
-	let Err(DbError::Custom(why)) =
+	// The refusal is a sentence naming the claim, and the house answers it as
+	// one: a `Refused` is the 403 whose body is the sentence (docs/auth_super.md,
+	// §11), never a 500 dressed as a fault.
+	let Err(DbError::Refused(why)) =
 		db.set_settings("john12", 60, [("media_limit".into(), json!("10gb"))].into())
 	else {
 		panic!("a refusal the admin can read")
@@ -609,6 +611,116 @@ fn a_claim_that_wouldnt_read_back_is_refused_at_the_write() {
 	assert_eq!(
 		db.settings().claims.get("media_limit"),
 		Some(&json!(10_000_000_000u64))
+	);
+}
+
+/// **A claim the table marks `who = "super"` is the keeper's alone**
+/// (`config/claims.toml`'s `style` row): an admin may not change it on
+/// anybody, and may not hand it out on an invite — while a map that sends it
+/// back exactly as it stands is not a change, which is what lets an admin
+/// save the rest of a page that already carries it
+/// (`crate::claims::keeper_only_change`).
+#[test]
+fn a_keeper_only_claim_takes_the_keeper_to_change() {
+	let _knobs = test_env::knobs_guard();
+	let mut db = household();
+	// An admin, so "the keeper's alone" has somebody to be refused for — and a
+	// member for that admin to edit (an admin touching their *own* record is
+	// refused by standing, which is a different rule than this one).
+	db.mod_user("john12", "grandma", UserSet {
+		role: Some(Role::Admin),
+		..Default::default()
+	})
+	.unwrap();
+	db.new_user("kid", "kid's pass", Role::Member).unwrap();
+
+	// The keeper gives it.
+	db.mod_user("john12", "kid", UserSet {
+		claims: Some([("style".into(), json!(["woman"]))].into()),
+		..Default::default()
+	})
+	.unwrap();
+	/// What the member's record holds for one claim, read back off the map.
+	fn claim_of(db: &DBAuth, name: &str) -> Option<Value> {
+		db.users.get("kid").unwrap().rlock().claims.get(name).cloned()
+	}
+	assert_eq!(claim_of(&db, "style"), Some(json!(["woman"])));
+
+	// An admin sending the same value back is not changing it: the page save
+	// that carries the keeper's grant has to be allowed through.
+	db.mod_user("grandma", "kid", UserSet {
+		claims: Some([
+			("style".into(), json!(["woman"])),
+			("media_limit".into(), json!(1024)),
+		]
+		.into()),
+		..Default::default()
+	})
+	.unwrap();
+	assert_eq!(claim_of(&db, "media_limit"), Some(json!(1024)));
+
+	// A different value, or none at all, is a change: refused, in a sentence
+	// that names the claim.
+	for sent in [json!([]), json!(["pixelart"]), json!(null)] {
+		let claims: BTreeMap<String, Value> = if sent.is_null() {
+			[("media_limit".to_owned(), json!(1024))].into()
+		} else {
+			[("style".to_owned(), sent)].into()
+		};
+		let Err(DbError::Refused(why)) = db.mod_user("grandma", "kid", UserSet {
+			claims: Some(claims),
+			..Default::default()
+		}) else {
+			panic!("an admin may not change the keeper's claim");
+		};
+		assert!(why.contains("Picture styles"), "{why}");
+	}
+	assert_eq!(
+		claim_of(&db, "style"),
+		Some(json!(["woman"])),
+		"nothing moved"
+	);
+
+	// An invite is the other door claims are handed through: an admin's link
+	// may not carry it, the keeper's may.
+	let carried = || InviteSet {
+		user: "nina".into(),
+		claims: [("style".into(), json!(["woman"]))].into(),
+		..Default::default()
+	};
+	let err = db.new_invite("grandma", carried());
+	assert!(
+		matches!(err, Err(DbError::Refused(_))),
+		"an admin's invite may not carry the keeper's claim"
+	);
+	db.new_invite("john12", carried()).unwrap();
+
+	// And the keeper's own hand takes it off.
+	db.mod_user("john12", "kid", UserSet {
+		claims: Some([("media_limit".into(), json!(1024))].into()),
+		..Default::default()
+	})
+	.unwrap();
+	assert_eq!(claim_of(&db, "style"), None);
+}
+
+/// **The keeper granting it to themselves is the ordinary path** — and the one
+/// that hung: a standing check reads the *actor's* record, so asking it while
+/// the target's write lock is held is a self-deadlock the moment actor and
+/// target are the same person. The request never answers; the browser shows the
+/// hang as a 499 and the page dies with it.
+#[test]
+fn a_super_granting_themselves_a_keeper_only_claim_answers() {
+	let _knobs = test_env::knobs_guard();
+	let mut db = household();
+	db.mod_user("john12", "john12", UserSet {
+		claims: Some([("style".into(), json!(["woman"]))].into()),
+		..Default::default()
+	})
+	.unwrap();
+	assert_eq!(
+		db.users.get("john12").unwrap().rlock().claims.get("style"),
+		Some(&json!(["woman"]))
 	);
 }
 

@@ -68,8 +68,20 @@ test("watch_end still watches with an observer, and still asks for more", () => 
 	assert.match(watch, /more\(\)/)
 
 	const more = fn_of(src, "more")
-	assert.match(more, /if \(done \|\| fetching_more\) return/, "the re-entry guard stays")
+	// **No page before the list exists.** The watched foot is mounted before
+	// the first answer lands and an empty list puts it on screen, so the
+	// observer asks for more in the same breath as the first load — reading
+	// the last row of an `items` that is still `undefined` was the
+	// `TypeError` that killed the page before it ever drew.
+	assert.match(
+		more,
+		/if \(items === undefined \|\| done \|\| fetching_more\) return/,
+		"the guard: no page before the list, none past the end, none twice"
+	)
 	assert.match(more, /refresh\(true\)/)
+	// …and a fetch that fails re-arms the watch rather than leaving the
+	// spinner as a dead end.
+	assert.match(more, /\.finally\(/, "a failed page clears the flag")
 })
 
 test("the foot keeps the padding that puts the trigger at the end", () => {

@@ -16,6 +16,7 @@ import {
 	decode,
 	effective,
 	for_everyone,
+	locked,
 	origin,
 	strangers,
 	summary,
@@ -236,4 +237,32 @@ test("`empty` is the contract, and every set_of in the table declares it", () =>
 		false,
 		"prose is not a flag"
 	);
+});
+
+test("a claim the table marks `super` is locked for anybody else's hand", () => {
+	// The door refuses an admin either way (`auth::claims::keeper_only_change`,
+	// on a person's record and on an invite), so the page must not offer a
+	// switch that cannot move — `keeper` is whether the *viewer* is a super.
+	const STYLE = {
+		name: "style",
+		title: "Picture styles",
+		kind: "set_of",
+		who: "super",
+		everyone: false,
+		empty: "none",
+		resting: "none",
+		options: [{ name: "woman", sentence: "…" }],
+	};
+	assert.equal(locked(STYLE, false), true);
+	assert.equal(locked(STYLE, true), false, "the keeper's own hand is not locked");
+	assert.equal(locked(TOOLS, false), false, "an admin claim is an admin's");
+	assert.equal(locked(undefined, false), false, "absent is not locked");
+
+	// …and the table says so, in its own words.
+	const toml = readFileSync(
+		new URL("../../../config/claims.toml", import.meta.url),
+		"utf8"
+	);
+	assert.match(toml, /name = "style"[\s\S]*?who = "super"/);
+	assert.match(toml, /name = "style"[\s\S]*?everyone = false/);
 });

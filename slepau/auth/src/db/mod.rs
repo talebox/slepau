@@ -481,7 +481,7 @@ impl DBAuth {
 				},
 			);
 		}
-		let rows = crate::knobs::save(&set).map_err(DbError::Custom)?;
+		let rows = crate::knobs::save(&set)?;
 		self.read_settings();
 		crate::knobs::seal(common::init::pool(), node, &rows);
 		self.commit(

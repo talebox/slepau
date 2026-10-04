@@ -68,6 +68,11 @@ pub enum Empty {
 pub enum Who {
 	/// An admin sets it on a member, a super on anybody.
 	Admin,
+	/// **The keeper's alone.** A super sets it on anybody — an admin may not
+	/// change it on anybody, their own record included, and may not hand it
+	/// out on an invite either ([`keeper_only_change`], read by both doors
+	/// that write a claims map).
+	Super,
 	/// Theirs, on their own Account — read-only everywhere else.
 	Member,
 	/// The box's own. Never shown, and **refused by name** at the edit door.
@@ -195,6 +200,33 @@ pub fn strangers(claims: &BTreeMap<String, Value>) -> Vec<String> {
 		.filter(|name| TABLE.of(name).is_none())
 		.cloned()
 		.collect()
+}
+
+/// **Is this a claim only the keeper may change?** The table's
+/// `who = "super"` — a row an admin may not hand out, on anybody, and not on
+/// an invite either.
+pub fn keeper_only(claim: &Claim) -> bool { claim.who == Who::Super }
+
+/// **Which of the keeper's claims changed hands** — the first `super` row
+/// whose value differs between what a record (or an invite) already holds and
+/// what a door was sent.
+///
+/// **Change and not presence**, because a claims map is written whole
+/// (`db::modify::mod_user` replaces it, invites are minted with the whole of
+/// theirs): an admin saving a member's page has to send the keeper's grant
+/// back exactly as it stands, and sending it back is not touching it. A
+/// removal is a change like any other, and so is adding the row to an invite
+/// that never carried it (`before` is empty there).
+///
+/// `None` means nothing the keeper owns was touched, and the door may go on.
+pub fn keeper_only_change(
+	before: &BTreeMap<String, Value>,
+	after: &BTreeMap<String, Value>,
+) -> Option<&'static Claim> {
+	table()
+		.claims
+		.iter()
+		.find(|c| keeper_only(c) && before.get(&c.name) != after.get(&c.name))
 }
 
 /// **What a screen needs beside its own answer to draw a claim.**

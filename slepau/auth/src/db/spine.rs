@@ -539,7 +539,8 @@ impl Stamped {
 				scope: Scope::Box { .. },
 				..
 			} => false,
-			Op::KnobSet { name, .. } | Op::KnobUnset { name, .. } => !secret(name),
+			Op::KnobSet { name, value, .. } => !secret(name, Some(value)),
+			Op::KnobUnset { name, .. } => !secret(name, None),
 			_ => true,
 		}
 	}
@@ -953,7 +954,7 @@ fn fold_knob_rows(
 			Op::KnobUnset { scope, name } => (scope, name, None),
 			_ => continue,
 		};
-		if secret(name) {
+		if secret(name, value.as_ref()) {
 			continue;
 		}
 		let order = order(fact);
@@ -985,12 +986,17 @@ fn fold_knob_rows(
 	(rows, orders)
 }
 
-/// Whether a knob is a secret — the one value that may never fold into a
-/// register, whatever scope claims it.
-fn secret(name: &str) -> bool {
+/// Whether a knob's value may never fold into a register — the write a peer
+/// would read in plaintext, and the thing no hand-built op may smuggle in.
+///
+/// A `secret` kind is one, whatever it says; **and so is a catalogue holding a
+/// row's bearer token** (`common::models::holds_a_key`), which is the same
+/// promise wearing a list.
+fn secret(name: &str, value: Option<&Value>) -> bool {
 	common::knobs::schema()
 		.of(name)
 		.is_some_and(|knob| knob.kind.is_secret())
+		|| value.is_some_and(common::models::holds_a_key)
 }
 
 /// **The facts this box offers a peer** — its whole log minus the rows that
@@ -1054,11 +1060,11 @@ impl DBAuth {
 	/// The scope decides where the fact may go: a `Family` register rides the
 	/// union, a `Box` row ([`Stamped::crosses`]) never does. **A secret is
 	/// refused here**: it is a file row and never a fact, because facts are
-	/// plaintext at rest on every member box. The settings door still saves
-	/// the file directly while scope reaches the page; this is the write both
-	/// paths will share.
+	/// plaintext at rest on every member box — and a catalogue holding a row's
+	/// key is refused with it. The settings door still saves the file directly
+	/// while scope reaches the page; this is the write both paths will share.
 	pub fn turn_knob(&self, keeper: &str, scope: Scope, name: &str, value: Option<Value>) {
-		if secret(name) {
+		if secret(name, value.as_ref()) {
 			return;
 		}
 		let row = KnobRow {
@@ -2270,6 +2276,27 @@ mod tests {
 
 	fn boxed(node: &str) -> Scope { Scope::Box { node: node.into() } }
 
+	/// A catalogue value as a fact would carry it: rows, one of them holding a
+	/// bearer token. The second thing that may never become a register
+	/// (`common::models::holds_a_key`).
+	fn keyed(key: &str) -> Value {
+		json!([{
+			"name": "attic",
+			"url": "http://attic:9000",
+			"key": key,
+			"caps": ["text>text"],
+		}])
+	}
+
+	/// [`knob`] for a value that is not one string.
+	fn knob_value(scope: Scope, name: &str, value: Value) -> Op {
+		Op::KnobSet {
+			scope,
+			name: name.into(),
+			value,
+		}
+	}
+
 	/// **The knob half of the fold is a function of the set too**: the same
 	/// facts in any order — with a duplicate — fold to the same registers.
 	/// LWW is `(counter, author, op_id)`, so a newer unset beats an older set,
@@ -2322,15 +2349,16 @@ mod tests {
 		);
 	}
 
-	/// **A secret never folds, whatever scope claims it** — so a hand-built
-	/// op cannot put a key in a file, and the row a checkpoint carries can
-	/// never be one.
+	/// **A key never folds, whatever scope claims it** — a `secret` kind, and a
+	/// catalogue carrying a row's bearer token, which is the same promise wearing
+	/// a list (`common::models::holds_a_key`). A hand-built op cannot put one in
+	/// a file, and the row a checkpoint carries can never be one.
 	#[test]
 	fn a_secret_never_folds_into_a_register() {
 		let facts = vec![fact(
 			"john",
 			1,
-			knob(Scope::Family, "models.transcriber_key", Some("sk-real")),
+			knob_value(Scope::Family, "models.catalogue", keyed("sk-real")),
 		)];
 		assert!(fold_knobs(&facts).is_empty());
 		assert!(
@@ -2387,7 +2415,7 @@ mod tests {
 		let secret = fact(
 			"john",
 			4,
-			knob(Scope::Family, "models.transcriber_key", Some("sk")),
+			knob_value(Scope::Family, "models.catalogue", keyed("sk")),
 		);
 		let roster = record("sara", "sara's pass", Role::Member, 1, "anna");
 
@@ -2651,7 +2679,7 @@ mod tests {
 		facts.push(fact(
 			"sara",
 			3,
-			knob(Scope::Family, "models.transcriber_key", Some("sk")),
+			knob_value(Scope::Family, "models.catalogue", keyed("sk")),
 		));
 		facts.push(fact(
 			"kim",

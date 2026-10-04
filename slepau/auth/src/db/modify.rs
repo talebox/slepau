@@ -49,12 +49,37 @@ impl DBAuth {
 		}
 
 		let mut revoke = new_role < old_role || (old_active && !new_active);
+		// **Parsed, and answered, before the record is locked.** A standing
+		// check reads the *actor's* record — their own, when somebody edits
+		// their own page — so asking it with the target's write lock held is a
+		// self-deadlock: the request never answers, and a browser reports the
+		// hang as a 499. (`assert_may_manage` above is safe for the same
+		// reason: no lock is held there yet.)
+		let claims = match v.claims {
+			Some(sent) => Some(parse_claims(sent)?),
+			None => None,
+		};
+		if let Some(claims) = &claims
+			&& let Some(c) = crate::claims::keeper_only_change(&target.rlock().claims, claims)
+		{
+			// **A `super` claim is the keeper's** (docs/auth_super.md, §11): a
+			// change to one — a new value, or a removal, both of which the map
+			// can carry — takes a super, whatever standing the person being
+			// edited has. A map that sends the grant back exactly as it stands
+			// is not a change, which is what keeps an admin able to save the
+			// rest of the page without dropping it.
+			self.assert_super(actor).map_err(|_| {
+				DbError::Refused(format!(
+					"{} is the keeper's to give: only a super may change it.",
+					c.title
+				))
+			})?;
+		}
 		{
 			let mut t = target.wlock();
 			t.role = new_role;
 			t.active = new_active;
-			if let Some(claims) = v.claims {
-				let claims = parse_claims(claims)?;
+			if let Some(claims) = claims {
 				// A grant that went away is a demotion too — a service whose
 				// caps shrank must not keep spending the old ones until TTL.
 				revoke |= old_caps.difference(&claimed_caps(&claims)).next().is_some();
@@ -162,12 +187,12 @@ pub(crate) fn check_claims(claims: &BTreeMap<String, Value>) -> Result<(), DbErr
 		// clock; a screen used to say they "get overwritten", which is a
 		// sentence somebody reads *after* saving a claim that does nothing.
 		if crate::claims::reserved(name) {
-			return Err(DbError::Custom(format!(
+			return Err(DbError::Refused(format!(
 				"'{name}' is the box's to say, not a claim \u{2014} it's decided when \
 				 somebody signs in."
 			)));
 		}
-		crate::claim_shape(name, v).map_err(DbError::Custom)?;
+		crate::claim_shape(name, v).map_err(DbError::Refused)?;
 	}
 	Ok(())
 }

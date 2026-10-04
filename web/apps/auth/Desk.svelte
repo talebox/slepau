@@ -15,13 +15,11 @@
 	 *                with the soonest to lapse at the top.
 	 *   The house  — the passive roster, and the named doors into it.
 	 *
-	 * When both queues are empty the desk still draws those first two bands —
-	 * *empty*: each keeps its own mark and its own name, and answers for itself
-	 * in one quiet line (`Waiting · nobody's knocking`). It used to draw them as
-	 * dashed outlines with a mark floating in them and no words at all, which is
-	 * a shape a person cannot read — the doctrine's own test — and it failed
-	 * it: the screen looked like a page that hadn't loaded rather than a desk
-	 * with nobody at it (docs/ui/plan.md, "Show, don't tell").
+	 * When both queues are empty the desk says one sentence and stops:
+	 * *Nobody's waiting on you.* It used to draw the first two bands under it as
+	 * well — a mark, a name and a line saying what was not there, twice — which
+	 * was a lot of talk to say nothing was happening (docs/ui/plan.md, "Show,
+	 * don't tell").
 	 *
 	 * **No approve button here.** A signature comes with a map, an attestation
 	 * and an aftermath, and that furniture stays on its own page — the desk's
@@ -268,37 +266,9 @@
 
 	{#if quiet}
 		<div class="slice verdict">
+			<!-- Nothing else: the verdict is the whole answer, and a band drawn empty
+			     to say so was three reads to say nothing. -->
 			<b>Nobody's waiting on you.</b>
-			<!-- The two bands, drawn empty: each keeps the mark it wears when it
-			     has rows *and* the name those rows hang under, and says in one
-			     quiet line what is not there. The dashes went with the
-			     wordlessness — an outline with a glyph in it read as a thing that
-			     failed to load, not as a queue with nobody in it. -->
-			<div class="idle-bands">
-				<div class="idle-band waiting">
-					<svg class="knock" viewBox="9 1.5 14 13" aria-hidden="true">
-						<path class="paper" d="M9 1.5h14L16 8L23 14.5H9L16 8Z" />
-						<path class="knob" d="M12.5 14.5h7L16 11.5Z" />
-					</svg>
-					<span class="band-name">Waiting</span>
-					<span class="band-said">nobody's knocking</span>
-				</div>
-				<div class="idle-band">
-					<svg class="ticket" viewBox="0 0 32 16" aria-hidden="true">
-						<path class="trail" d="M1 5h5M2.5 8h6M1 11h4" />
-						<path
-							class="paper"
-							d="M13 3.5A1.5 1.5 0 0 1 14.5 2h16A1.5 1.5 0 0 1 32 3.5v9A1.5 1.5 0 0 1 30.5 14h-16A1.5 1.5 0 0 1 13 12.5Z"
-						/>
-						<path
-							class="flap"
-							d="M13 4l9.5 6.4L32 4v-.5A1.5 1.5 0 0 0 30.5 2h-16A1.5 1.5 0 0 0 13 3.5Z"
-						/>
-					</svg>
-					<span class="band-name">Invites</span>
-					<span class="band-said">no live links</span>
-				</div>
-			</div>
 		</div>
 	{/if}
 
@@ -354,49 +324,6 @@
 
 	.grow {
 		flex-grow: 1;
-	}
-	/* The quiet desk's picture of its two bands: shallow rows, each headed by
-	   the mark and the name its band wears when it has something to show, and
-	   answering for itself in a line. They used to be dashed outlines with a
-	   mark floating in them and no words — the dashes said "empty", but with
-	   nothing to read beside them the whole card read as a page that hadn't
-	   loaded. Declared here, before `.waiting`, so the waiting band's own
-	   warning edge — the rule below — keeps the left border. */
-	.idle-bands {
-		display: flex;
-		flex-flow: column;
-		gap: 0.45em;
-		margin-top: 1.1em;
-	}
-	.idle-band {
-		display: flex;
-		align-items: center;
-		gap: 0.6em;
-		padding: 0.45em 1em;
-		border: 1px solid var(--border);
-		border-radius: 8px;
-	}
-	.band-name {
-		font-weight: 600;
-		opacity: 0.9;
-	}
-	.band-said {
-		font-size: 0.85em;
-		opacity: 0.7;
-	}
-	/* A band with no words owes its mark a little more room than a heading
-	   needs. */
-	.idle-band .knock {
-		width: 1.15em;
-		height: 1.05em;
-	}
-	.idle-band .ticket {
-		width: 2.4em;
-		height: 1.2em;
-	}
-	/* The marks are at rest, not absent: half-there, like the desk. */
-	.idle-band svg {
-		opacity: 0.5;
 	}
 	/* The knock is the one thing that must not be missable. */
 	.waiting {

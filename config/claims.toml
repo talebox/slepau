@@ -14,6 +14,8 @@
 # `who` says whose hand turns it:
 #
 #   admin   an admin sets it on a member, a super on anybody
+#   super   the keeper's alone: only a super may change it, on anybody — and
+#           only a super may put it on an invite
 #   member  theirs, on their own Account — read-only everywhere else
 #   box     the box's own; never shown, and refused **by name** at the edit
 #           door, so somebody typing `role` gets a sentence instead of a
@@ -73,6 +75,28 @@ options = [
 	{ name = "tell_librarian", sentence = "Tells the librarian something worth keeping." },
 	{ name = "about", sentence = "Explains what Talebox is." },
 	{ name = "views", sentence = "Builds a view of the library." },
+]
+
+[[claim]]
+name = "style"
+title = "Picture styles"
+kind = "set_of"
+who = "super"
+# A person's, never a household default: an invite that arrived able to ask for
+# explicit pictures is a door left open, not a default — **and the keeper's
+# hand alone** (`who = "super"`), so no admin can hand it out either. It is a
+# 1:1's grant as well: a style is honoured in a chat of that person's own with
+# the assistant (`tools::Asker::may_style` reads the room too), never in a room
+# where the picture would land in everybody's log.
+everyone = false
+empty = "none"
+resting = "none"
+sentence = "Which picture styles gen_image may draw in — in a chat of your own with her, never in a room. Nothing unless given."
+# The same list tavla gates the schema by (`gen_image`'s `ADULT_STYLE_*`), held
+# equal by the audit test — an option nobody can pick is a toggle that does
+# nothing, and a style with no option is a picture nobody can be granted.
+options = [
+	{ name = "woman", sentence = "The woman style: the sensual rewrite, POV and a look at the camera, and the NSFW LoRAs." },
 ]
 
 [[claim]]

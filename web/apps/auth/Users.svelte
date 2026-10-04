@@ -39,6 +39,13 @@
 	 * already asks twice.
 	 */
 	let shape = [];
+	/**
+	 * The household's defaults and the box's ceiling, off the same answer — so
+	 * a row can say `everyone gets this` where a value is the household's, and
+	 * a tool the box has off draws off rather than being offered.
+	 */
+	let everyone = {};
+	let ceiling = {};
 
 	/**
 	 * What this member gets, as a sentence — never a count (§11). Reactive so
@@ -62,6 +69,11 @@
 				}
 				total = v.total;
 				shape = v.claims_shape ?? shape;
+				// The household's defaults and the box's ceiling ride the same
+				// answer, so this record can say where a value came from and
+				// which tools the box itself has turned off.
+				everyone = v.claims_everyone ?? {};
+				ceiling = v.claims_ceiling ?? {};
 				done = !(items.length < total);
 				// A page that came back empty is the end of the list, whatever
 				// `total` says — otherwise the watcher below asks again the moment
@@ -184,10 +196,24 @@
 	}
 
 	let fetching_more;
+	/**
+	 * The next page — and **only once there is a page**.
+	 *
+	 * The watched foot below is mounted before the first answer lands (`done`
+	 * starts false) and an empty list puts it on screen, so the observer asks
+	 * for more in the same breath as the first load: `items` is still
+	 * `undefined` there, and reading its last row was the
+	 * `TypeError: can't access property "length", items is undefined` that took
+	 * the whole page down — `refresh`'s chain died with it, so the list never
+	 * drew. A first load that *failed* leaves the page in the same place.
+	 *
+	 * A fetch that fails clears `fetching_more` too, so the foot re-arms: the
+	 * spinner stays a door rather than a dead end.
+	 */
 	function more() {
-		if (done || fetching_more) return;
+		if (items === undefined || done || fetching_more) return;
 		fetching_more = true;
-		refresh(true).then(() => (fetching_more = false));
+		refresh(true).finally(() => (fetching_more = false));
 	}
 	/**
 	 * The end of the list, watched — reaching it fetches the next page.
@@ -412,6 +438,9 @@
 							{shape}
 							bind:claims={user.claims}
 							whose={user.user}
+							defaults={everyone}
+							{ceiling}
+							keeper={am_super}
 						/>
 					</details>
 

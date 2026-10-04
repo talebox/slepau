@@ -139,8 +139,9 @@ export const INVITE_AGES = [
  * **And nothing past a week.** Every mint is clamped by auth's
  * `TOKEN_MAX_AGE_CAP` (7d, `slepau/auth/src/lib.rs`), so the `30d` that used
  * to sit at the end was a tap the box would not honour — a promise nothing
- * keeps, which is the thing `CEILINGS` below exists to avoid. The box beside
- * the presets still takes any number; it just no longer offers one.
+ * keeps, which is what a preset ladder is for: every rung is one the box can
+ * hold. The box beside the presets still takes any number; it just no longer
+ * offers one.
  */
 export const LOGIN_AGES = [
 	[0, "default (1d)"],
@@ -198,6 +199,15 @@ export const SPANS = [
  */
 export const KNOB_PRESETS = {
 	"signin.lasts": LOGIN_AGES,
+	// **A chat's budget is in tokens, not in sweeps.** The count ladder above is
+	// what a librarian's per-sweep budget wants; a tap of `64` here would wall
+	// every chat at 64 tokens, so this knob asks for its own.
+	"assistant.context": [
+		[0, "no wall"],
+		[8_000, "8k"],
+		[32_000, "32k"],
+		[150_000, "150k"],
+	],
 	"librarian.sweep_every": [
 		[60, "1m"],
 		[60 * 5, "5m"],
@@ -220,36 +230,6 @@ const LADDERS = { secs: SPANS, bytes: SIZES, count: COUNTS };
 /** The taps this knob offers — its own, else its kind's. */
 export const presets_for = (knob) =>
 	KNOB_PRESETS[knob.name] || LADDERS[knob.kind] || [];
-
-/**
- * **A claim the box's own knob is a ceiling over** (docs/auth_super.md, §11).
- *
- * `assistant.tools` is what the box allows; the `tools` claim narrows it for
- * one person, and tavla asks both — box ∩ person. So a tool the box has
- * turned off draws disabled on a person's page, saying `off for the whole
- * box`, rather than offering a promise nothing keeps.
- *
- * Here for the same reason the presets are: `Claims.svelte` knows no claim by
- * name and `Settings.svelte` knows no knob by name, and this pairing is a
- * fact about the two tables rather than about either screen.
- */
-export const CEILINGS = { tools: "assistant.tools" };
-
-/**
- * The box's list per ceiling'd claim, out of the settings answer — what is in
- * flight where somebody has turned it, else what is in force. **Empty means
- * all of them**, on the knob's side as on the claim's.
- */
-export function ceiling_from(knobs, values) {
-	const out = {};
-	for (const [claim, name] of Object.entries(CEILINGS)) {
-		const knob = (knobs ?? []).find((k) => k.name === name);
-		if (!knob) continue;
-		const v = values?.[name] ?? knob.value;
-		out[claim] = v?.length ? [...v] : (knob.options ?? []).map((o) => o.name);
-	}
-	return out;
-}
 
 /**
  * The knobs that stand apart and are asked about before they go on.

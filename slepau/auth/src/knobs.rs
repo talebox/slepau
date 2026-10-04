@@ -27,7 +27,12 @@
 
 use std::collections::BTreeMap;
 
-use common::knobs::{self, Kind, Origin, Outcome};
+use common::{
+	household,
+	knobs::{self, Kind, Origin, Outcome},
+	models,
+	utils::DbError,
+};
 use log::{error, info};
 use pool::Pool;
 use serde::{Deserialize, Serialize};
@@ -64,7 +69,13 @@ pub struct KnobView {
 	pub default: Value,
 	#[serde(skip_serializing_if = "Vec::is_empty")]
 	pub options: Vec<knobs::Option_>,
-	/// In force. **A secret answers `true`/`false`, never the value**: the
+	/// The `caps` token a `binding`'s row must carry — `text>text`. On the
+	/// binding because that is where the requirement lives: the page greys
+	/// every row that can't do the job, and the reader refuses one by name.
+	#[serde(skip_serializing_if = "String::is_empty")]
+	pub cap: String,
+	/// In force. **A secret answers `true`/`false`, never the value**, and a
+	/// `catalogue` answers its rows with each key turned into `key_set`: the
 	/// page says `set` or `not set`, and the key itself only ever leaves this
 	/// box towards the thing it authenticates against.
 	pub value: Value,
@@ -81,6 +92,10 @@ pub struct KnobView {
 pub struct SettingsView {
 	pub groups: Vec<knobs::Group>,
 	pub knobs: Vec<KnobView>,
+	/// **The box's whole model vocabulary** — every `input>output` a row's
+	/// `caps` may name, with the fragment the chips show. Rides this answer
+	/// because this is the one page that draws a model row.
+	pub caps: Vec<knobs::Option_>,
 }
 
 /// One group's worth of turned values — what `PUT /auth/settings` takes.
@@ -97,11 +112,17 @@ pub struct GroupSet {
 }
 
 /// The schema, what is in force, and where each value came from.
+///
+/// **Every knob in the table crosses this wire**, because every name in it is
+/// a setting: the old model rows left the table with the bridge that read them
+/// (`config/knobs.toml`, `common::models`), so what the page is handed and
+/// what a keeper may turn are one list.
 pub fn view() -> SettingsView {
 	let schema = knobs::schema();
 	let outcomes = knobs::outcomes();
 	SettingsView {
 		groups: schema.groups.clone(),
+		caps: schema.caps.clone(),
 		knobs: schema
 			.knobs
 			.iter()
@@ -114,13 +135,9 @@ pub fn view() -> SettingsView {
 					kind: knob.kind,
 					sentence: knob.sentence.clone(),
 					default: knob.default.clone(),
-					options: knob.options.clone(),
-					// The one value that never comes back out.
-					value: if knob.kind.is_secret() {
-						Value::Bool(value.as_str().is_some_and(|v| !v.is_empty()))
-					} else {
-						value
-					},
+					options: choices_of(knob),
+					cap: knob.cap.clone(),
+					value: page_says(knob, value),
 					origin,
 					outcome: outcomes.get(&knob.name).cloned(),
 				}
@@ -129,31 +146,114 @@ pub fn view() -> SettingsView {
 	}
 }
 
+/// **What a knob offers to pick**, which for one kind is not the table's.
+///
+/// A `zone` row carries no `options` in `config/knobs.toml` and never can: the
+/// list is the tz database this box was built with (`common::household::zones`),
+/// and a table spelling the world's zones out by hand would be a copy that
+/// drifts from the one the box actually parses. Empty sentences, deliberately —
+/// a zone name is its own description, and its region rides the name's own
+/// first segment (the page's `<optgroup>`).
+fn choices_of(knob: &knobs::Knob) -> Vec<knobs::Option_> {
+	match knob.kind {
+		Kind::Zone => household::zones()
+			.into_iter()
+			.map(|name| knobs::Option_ {
+				name: name.to_owned(),
+				sentence: String::new(),
+			})
+			.collect(),
+		_ => knob.options.clone(),
+	}
+}
+
+/// **What the page draws for one knob**, which is not always what the file
+/// holds — the three kinds that answer in the shape of the thing:
+///
+/// - a `secret` is `set` / `not set`, never a value;
+/// - a `catalogue` is the rows **in force** — what the keeper wrote
+///   (`common::models::catalogue`) — each with its key turned into `key_set`;
+/// - a `binding` is the **name of the row in force**, the effective one, which
+///   is the thinking row's while the binding itself is empty: a dropdown
+///   showing an empty box on a box that is asking a model would be a screen
+///   lying about what the box does.
+fn page_says(knob: &knobs::Knob, value: Value) -> Value {
+	match knob.kind {
+		Kind::Secret => Value::Bool(value.as_str().is_some_and(|v| !v.is_empty())),
+		Kind::Catalogue => models::catalogue().iter().map(models::shown).collect(),
+		Kind::Binding => Value::String(models::chosen(&knob.name)),
+		_ => value,
+	}
+}
+
 /// Saves one group and hands back what the file now holds.
 ///
 /// Refuses a knob outside the named group, and a name the table doesn't have:
 /// a save that quietly wrote a row nothing reads would be a setting that
-/// looks turned and does nothing.
-pub fn save(set: &GroupSet) -> Result<BTreeMap<String, Value>, String> {
+/// looks turned and does nothing. Two kinds are checked in their own shape
+/// first, because this is the keyboard — a `catalogue` through
+/// [`models::saved`] (an unknown cap and two rows with one name are sentences
+/// the page shows), a `binding` as the name it claims to hold.
+///
+/// **Everything refused here is the keyboard, and answers as one.**
+/// [`DbError::Refused`] is the house's *no, and here is what to do instead* —
+/// a 403 whose whole body is the sentence, which is what the page shows a
+/// keeper. `Custom` is the other half and means *we* broke: the only failure
+/// in here that is ours is the file write at the end.
+pub fn save(set: &GroupSet) -> Result<BTreeMap<String, Value>, DbError> {
 	let schema = knobs::schema();
 	if !schema.groups.iter().any(|g| g.name == set.group) {
-		return Err(format!("'{}' isn't a group of settings.", set.group));
+		return Err(DbError::Refused(format!(
+			"'{}' isn't a group of settings.",
+			set.group
+		)));
 	}
 	for name in set.values.keys() {
 		let Some(knob) = schema.of(name) else {
-			return Err(format!("'{name}' isn't a setting this box has."));
+			return Err(DbError::Refused(format!(
+				"'{name}' isn't a setting this box has."
+			)));
 		};
 		if knob.group != set.group {
-			return Err(format!(
+			return Err(DbError::Refused(format!(
 				"'{name}' is a {} setting, and this is saving {}.",
 				knob.group, set.group
-			));
+			)));
 		}
 	}
 
 	let mut rows = knobs::turned();
-	for (name, v) in &set.values {
+	for (name, given) in &set.values {
 		let knob = schema.of(name).expect("checked above");
+		// **A `null` is *back to default* for every kind, and is never put
+		// through a kind's own shape-check.** It is what a `×` sends, and it
+		// means the row goes: handed to `models::saved` instead, it was
+		// refused by the check that guards typed rows — *back to default* on
+		// the models list answered `A list of models is what goes here`.
+		let v = if given.is_null() {
+			given.clone()
+		} else {
+			// **The kind's own shape first** — a `secs` knob holds a number of
+			// seconds and not the string `1d` (`common::knobs::holds`).
+			knobs::holds(knob, given).map_err(DbError::Refused)?;
+			// What actually goes in the file. A catalogue is cleaned and merged
+			// with the keys the rows in force already hold — a row the page
+			// never had a key for keeps the one it has, which is what carries a
+			// key the page never held across the day the keeper saves the list
+			// (`models::saved`) — and a binding holds a model's name and
+			// nothing else.
+			match knob.kind {
+				Kind::Catalogue => {
+					models::saved(given, &models::catalogue()).map_err(DbError::Refused)?
+				},
+				Kind::Binding if !given.is_string() => {
+					return Err(DbError::Refused(format!(
+						"'{name}' holds the name of a model, not a number."
+					)));
+				},
+				_ => given.clone(),
+			}
+		};
 		// A secret left out is left alone — the page never had it to send
 		// back — and an empty string is how you take one away. Both mean
 		// the row goes.
@@ -162,10 +262,11 @@ pub fn save(set: &GroupSet) -> Result<BTreeMap<String, Value>, String> {
 		if take_away {
 			knobs::unset(&mut rows, name);
 		} else {
-			rows.insert(name.clone(), v.clone());
+			rows.insert(name.clone(), v);
 		}
 	}
-	knobs::write(&rows).map_err(|e| format!("Couldn't save the settings: {e}"))?;
+	knobs::write(&rows)
+		.map_err(|e| DbError::Custom(format!("Couldn't save the settings: {e}")))?;
 	Ok(rows)
 }
 
@@ -284,15 +385,17 @@ pub fn publish(db: &DBAuth, node: &str) {
 /// One register onto the file's rows: a set writes, a tombstone removes, and
 /// the answer says whether the file changed at all.
 ///
-/// **A secret is never applied**, whatever a row claims: facts are plaintext
-/// on every member box, so no fact — and no row a hand-built op left in the
-/// table — may put a key where a peer could have read it. The door refuses
-/// to mint one, [`crate::db::spine::fold_knobs`] refuses to register one, and
-/// this is the last lock in front of the file.
+/// **A key is never applied**, whatever a row claims: facts are plaintext on
+/// every member box, so no fact — and no row a hand-built op left in the
+/// table — may put a key where a peer could have read it. A `secret` is one,
+/// and a `catalogue` holding a row's bearer token is the same promise wearing
+/// a list. The door refuses to mint one, [`crate::db::spine::fold_knobs`]
+/// refuses to register one, and this is the last lock in front of the file.
 fn apply(rows: &mut BTreeMap<String, Value>, row: &crate::db::spine::KnobRow) -> bool {
 	if common::knobs::schema()
 		.of(&row.name)
 		.is_some_and(|knob| knob.kind.is_secret())
+		|| row.value.as_ref().is_some_and(models::holds_a_key)
 	{
 		return false;
 	}

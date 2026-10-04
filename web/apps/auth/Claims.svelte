@@ -34,6 +34,7 @@
 		effective,
 		for_everyone,
 		is_set,
+		locked,
 		offerable,
 		option_names,
 		origin,
@@ -59,6 +60,14 @@
 	export let household = false;
 	/** Look, don't touch: the member's own room, and an invite already minted. */
 	export let readonly = false;
+	/**
+	 * **Is the viewer the keeper?** The table says whose hand turns each claim
+	 * (`who = "super"`), and only a super may change one — the door refuses
+	 * anybody else, so the row draws locked and says `keeper only` rather than
+	 * offering a switch that cannot move (`claims.js::locked`,
+	 * `@utils/standing::is_super`). `false` is the safe half.
+	 */
+	export let keeper = false;
 	/**
 	 * The box's own list, per claim — `{ tools: [...] }`. A tool the box has
 	 * turned off is off here too (tavla asks box ∩ person), so it draws
@@ -141,7 +150,7 @@
 	{@const value = effective(claim.name, claims, defaults)}
 	<div class="claim">
 		<div class="head">
-			<span class="title">{claim.title}</span>
+			<span class="title" title={claim.sentence || undefined}>{claim.title}</span>
 			{#if claim.who === "member"}
 				<span class="state grey">{readonly ? "yours" : "their own"}</span>
 			{:else if readonly}
@@ -151,7 +160,7 @@
 				<span class="state set"
 					>{whose ? `set for ${whose}` : "set"}</span
 				>
-				{#if !readonly}
+				{#if !readonly && !locked(claim, keeper)}
 					<button
 						class="undo"
 						title={is_set(defaults, claim.name)
@@ -162,12 +171,14 @@
 				{/if}
 			{:else if from === "everyone"}
 				<span class="state grey">everyone gets this</span>
+			{:else if locked(claim, keeper)}
+				<!-- The keeper's, and this hand is not his: the door would refuse
+				     the tap, so it is not offered. -->
+				<span class="state grey">keeper only</span>
 			{:else}
 				<span class="state grey">{claim.resting}</span>
 			{/if}
 		</div>
-
-		<p class="hint">{claim.sentence}</p>
 
 		{#if claim.who === "member"}
 			<!-- Theirs, on their own Account. An admin reads it and nothing more. -->
@@ -193,12 +204,12 @@
 				<label class="choice" class:capped={!allowed.includes(o.name)}>
 					<input
 						type="checkbox"
-						disabled={readonly || !allowed.includes(o.name)}
+						disabled={readonly || locked(claim, keeper) || !allowed.includes(o.name)}
 						checked={allowed.includes(o.name) && on.includes(o.name)}
 						on:change={(e) => tap(claim, o.name, e)}
 					/>
-					<span>
-						<b>{words(o.name)}</b>{#if o.sentence}&nbsp;— {o.sentence}{/if}
+					<span title={o.sentence || undefined}>
+						<b>{words(o.name)}</b>
 						{#if !allowed.includes(o.name)}
 							<span class="state grey">off for the whole box</span>
 						{/if}

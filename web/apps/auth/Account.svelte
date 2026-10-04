@@ -93,6 +93,14 @@
 	);
 	/** True when the box says it has never heard of the name on this cookie. */
 	let stale;
+	/**
+	 * The household's defaults and the box's own ceiling, off the same answer
+	 * the table rides (`auth::claims::WithClaims`) — so this receipt can say
+	 * `everyone gets this` where a value is the household's, and a tool the box
+	 * has off draws off rather than offering a promise nothing keeps.
+	 */
+	let everyone = {};
+	let ceiling = {};
 	let signing_out;
 
 	function sessions() {
@@ -102,6 +110,8 @@
 			.then((v) => {
 				mine = v;
 				shape = v.claims_shape ?? shape;
+				everyone = v.claims_everyone ?? {};
+				ceiling = v.claims_ceiling ?? {};
 			})
 			// Quiet: a member who can't read this can still change their photo,
 			// and a red banner about a strip that isn't there teaches nothing.
@@ -261,7 +271,13 @@
 						you: true,
 					})}
 				</p>
-				<Claims shape={mine_claims} {claims} readonly />
+				<Claims
+					shape={mine_claims}
+					{claims}
+					readonly
+					defaults={everyone}
+					{ceiling}
+				/>
 			</section>
 		{/if}
 

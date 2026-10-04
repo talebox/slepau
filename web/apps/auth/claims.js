@@ -89,6 +89,16 @@ export function chosen(claim, value, ceiling) {
 }
 
 /**
+ * **Is this row the keeper's to turn, and not the viewer's?** The table's
+ * `who = "super"`: only a super may change such a claim — the door refuses
+ * anybody else (`auth::claims::keeper_only_change`) — so a screen draws it
+ * locked and says `keeper only` rather than offering a switch that cannot
+ * move. `keeper` is whether the *viewer* is a super (`@utils/standing`);
+ * absent is the safe half.
+ */
+export const locked = (claim, keeper) => claim?.who === "super" && !keeper;
+
+/**
  * What may be turned on at all — the claim's options, narrowed by the box's
  * own list where there is one. tavla asks box ∩ person; a screen that offered
  * a tool the box has off would be offering a mistake.

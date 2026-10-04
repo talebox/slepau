@@ -145,6 +145,26 @@ pub struct UserClaims {
 	#[serde(skip_serializing_if = "BTreeSet::is_empty")]
 	pub tools: BTreeSet<String>,
 
+	/// **The picture styles this person may ask for** — the `style` claim
+	/// (`config/claims.toml`'s row of the same name, today the one option
+	/// `woman`), read by tavla's `gen_image` gate (`tools::Asker::may_style`):
+	/// the schema offers the model the style only where this holds it, and the
+	/// runner asks the same question again before the NSFW LoRAs are reached.
+	///
+	/// **The grant is the person's; the room is tavla's second half of it**
+	/// (`docs/auth_super.md` §11): the token says what they may ask for, and
+	/// `Asker::may_style` honours it in a chat of their own with her and
+	/// nowhere else, because the picture lands in everybody's log.
+	///
+	/// **The `caps` default, not the `tools` one**: empty is *none*. A style
+	/// is given to somebody (an admin sets it on a member, a super on
+	/// anybody), where a tool is taken away from everybody by the household
+	/// list — and a claim this struct doesn't name is a claim nobody
+	/// downstream ever sees (the `birthday` note above), so it has to be
+	/// named here to ride the token at all.
+	#[serde(skip_serializing_if = "BTreeSet::is_empty")]
+	pub style: BTreeSet<String>,
+
 	/// Media limit, in bytes
 	#[serde(skip_serializing_if = "is_zero")]
 	pub media_limit: u64,

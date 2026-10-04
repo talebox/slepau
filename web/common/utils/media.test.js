@@ -12,6 +12,7 @@ import {
 	dims_of,
 	duration_pretty,
 	fit_width,
+	fullscreen_of,
 	kind_of,
 	landed,
 	poster_need,
@@ -24,6 +25,8 @@ import {
 	sprite_tiles,
 	srcset_for,
 	tile_at,
+	timeline_of,
+	time_readout,
 } from "./media.js"
 
 const media = (meta, versions = {}) => ({ id: "babab-babab", meta, versions })
@@ -130,6 +133,78 @@ test("sprite geometry agrees with the sheet the server builds", () => {
 	assert.deepEqual(tile_at(999, 1000), { index: 99, col: 9, row: 9 })
 	assert.deepEqual(tile_at(5000, 1000), { index: 99, col: 9, row: 9 })
 	assert.deepEqual(tile_at(-5, 1000), { index: 0, col: 0, row: 0 })
+})
+
+test("the atlas is a timeline: the video's colours, and where it cuts", () => {
+	// What `ImageData` hands back over the sheet drawn at one pixel per tile:
+	// RGBA bytes, row-major — which is time's own order (`tile_at`)
+	const sheet = (rows, cols = SPRITE_COLS) => ({
+		width: cols,
+		height: rows.length,
+		data: new Uint8ClampedArray(rows.flat(2)),
+	})
+	const RED = [200, 30, 30, 255]
+	const BLUE = [20, 40, 200, 255]
+
+	// Four tiles over a 2-wide grid: two of one shot, then a hard cut. One stop
+	// per tile, in the middle of its own slice (the browser blends between
+	// them, so the strip reads as the video's colours and not as bands), and the
+	// two ends reaching the rail's own edges.
+	const hard = timeline_of(sheet([[RED, RED], [BLUE, BLUE]]), 2, 4)
+	assert.equal(
+		hard.ribbon,
+		"linear-gradient(90deg, rgb(200, 30, 30) 0%, rgb(200, 30, 30) 12.50%, " +
+			"rgb(200, 30, 30) 37.50%, rgb(20, 40, 200) 62.50%, " +
+			"rgb(20, 40, 200) 87.50%, rgb(20, 40, 200) 100%)"
+	)
+	assert.deepEqual(hard.cuts, [0.5])
+
+	// The drift inside one shot is not a scene: a lamp dimming, a face moving,
+	// a pan down a corridor
+	const drift = timeline_of(sheet([[RED, [188, 36, 36]], [BLUE, [26, 46, 190]]]), 2, 4)
+	assert.deepEqual(drift.cuts, [0.5], "only the cut, never the drift")
+
+	// A short clip's sheet has holes at the end. A transparent tile is no colour
+	// at all (`sprite_tiles` is the count; this is the belt for a sheet that
+	// pads in alpha), the ribbon spans only the frames there are, and a cut is
+	// still a cut
+	const HOLE = [0, 0, 0, 0]
+	const short = timeline_of(sheet([[RED, BLUE], [HOLE, HOLE]]), 2, 4)
+	assert.deepEqual(short.cuts, [0.5])
+	assert.ok(short.ribbon.startsWith("linear-gradient(90deg, rgb(200, 30, 30) 0%"), short.ribbon)
+	assert.ok(short.ribbon.includes("rgb(20, 40, 200) 75.00%"), short.ribbon)
+	assert.ok(!short.ribbon.includes("rgb(0, 0, 0)"), short.ribbon)
+
+	// Nothing to read: no sheet, one tile, or a sheet with no pixels — the strip
+	// falls back to its plain rail, and the words say why (`scrub_note`)
+	assert.deepEqual(timeline_of(undefined), { ribbon: "", cuts: [] })
+	assert.deepEqual(timeline_of(sheet([[RED]]), 1, 1), { ribbon: "", cuts: [] })
+	assert.deepEqual(timeline_of(sheet([])), { ribbon: "", cuts: [] })
+})
+
+test("the player's clock and the two full-screen roads", () => {
+	// The clock: what has played, and the whole — and a length nobody knows yet
+	// is the clock alone, never a `0:00` that reads as "nothing"
+	assert.equal(time_readout(7, 44), "0:07 / 0:44")
+	assert.equal(time_readout(0, 3965), "0:00 / 1:06:05")
+	assert.equal(time_readout(7, 0), "0:07")
+	assert.equal(time_readout(7, undefined), "0:07")
+	assert.equal(time_readout(undefined, undefined), "0:00")
+
+	// Full screen: a desk's own road first — asked of *our* wrapper, so the
+	// chrome we drew goes with the picture — then Safari-on-an-iPhone's, on the
+	// video itself, where Apple's player takes over. Neither is a `null` the
+	// player has to say out loud rather than a button that does nothing.
+	assert.equal(fullscreen_of({ requestFullscreen: () => {} }), "requestFullscreen")
+	assert.equal(fullscreen_of({ webkitEnterFullscreen: () => {} }), "webkitEnterFullscreen")
+	// The desk road wins when both stand there: it is the one that keeps our chrome
+	assert.equal(
+		fullscreen_of({ requestFullscreen: () => {}, webkitEnterFullscreen: () => {} }),
+		"requestFullscreen"
+	)
+	assert.equal(fullscreen_of({}), null)
+	assert.equal(fullscreen_of(null), null)
+	assert.equal(fullscreen_of(undefined), null)
 })
 
 test("a dense cell's poster asks the rung its own box lands on", () => {

@@ -1,20 +1,12 @@
 <script context="module">
-	// FNV-1a, 32-bit — tiny and stable; enough to spread names over
-	// four marks and a wheel of hues. Exported (with the two pickers below)
-	// so the playground's marks room can show the whole space; the rendering
-	// here stays the one source of truth for the shapes.
-	export function fnv1a(s) {
-		let h = 0x811c9dc5;
-		for (let i = 0; i < s.length; i++) {
-			h ^= s.charCodeAt(i);
-			h = Math.imul(h, 0x01000193);
-		}
-		return h >>> 0;
-	}
-	// One hash, two answers: the low bits pick the mark…
-	export const mark_of = (name) => fnv1a(name) & 3;
-	// …the next ones pick its hue.
-	export const hue_of = (name) => (fnv1a(name) >>> 2) % 360;
+	// **One name, one identity** (`@utils/identity`): the hash, the mark and the
+	// hue live in one module, so the disc here, a bubble's tint and the pane
+	// behind them can never disagree about what colour a name is. Re-exported
+	// from here because that is where they have always been read from — the
+	// playground's marks room (`apps/play/Marks.svelte`), `fed_map.js`'s
+	// households' twin, and the transcript's pane.
+	import { fnv1a, mark_of, hue_of } from "@utils/identity"
+	export { fnv1a, mark_of, hue_of }
 </script>
 
 <script>

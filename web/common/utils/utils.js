@@ -192,7 +192,28 @@ export function str_remove(source, from, to) {
 	return source.substring(0, from) + source.substring(to)
 }
 
+/**
+ * **A person's cached data is not the device's.** `tavla:cache` holds the
+ * rooms and transcripts one signed-in person fetched and read; the next
+ * person to use this browser must not open onto them (report 2026-09-28: a
+ * sign-in on a shared browser showed the last person's chats — the owner's
+ * ruling: *a user's data/fetch caches aren't automatically carried over to
+ * the next signed in user*). Called on the way out, before the navigation,
+ * while this page can still write storage.
+ *
+ * The next candidates, deliberately not touched in this pass:
+ * `chunk/store.js`'s `user_data` and `settings` (a person's, once their
+ * shape is known), and `samn/store.js`'s `period` — a device preference,
+ * not a person's, and it stays.
+ */
+export function forget_device() {
+	try {
+		localStorage.removeItem("tavla:cache")
+	} catch {}
+}
+
 export function logout() {
+	forget_device()
 	fetch(`/auth/logout`).then(() => location.href = "/")
 }
 

@@ -227,6 +227,37 @@ export function duration_pretty(seconds) {
 }
 
 /**
+ * **The player's own clock**: what has played, and how long the whole thing is
+ * — `0:07 / 0:44` (`Player.svelte`). A length nobody knows yet is the clock
+ * alone (`0:07`), never a `0:00` that reads as "nothing": the same lie
+ * `duration_pretty` refuses. Pure, so `media.test.js` holds it.
+ */
+export function time_readout(at, duration) {
+	const now = duration_pretty(at) ?? "0:00"
+	const all = duration_pretty(duration)
+	return all ? `${now} / ${all}` : now
+}
+
+/**
+ * **How this browser goes full screen with a video** — the one place the
+ * platform's two roads are told apart, pure so `media.test.js` holds it.
+ *
+ * `requestFullscreen()` is the road a desk wants, and it is asked of **our own
+ * wrapper** (`Player.svelte`): the chrome we drew goes with the picture.
+ * Safari on an iPhone has never had it for an element, and there the video is
+ * the one thing that may take the screen — `webkitEnterFullscreen()`, and only
+ * on the video itself, where Apple's player takes over and ours stands down.
+ * Neither road exists on a door without either: that is a `null` the player
+ * has to say out loud rather than a button that does nothing.
+ */
+export function fullscreen_of(el) {
+	if (!el) return null
+	if (typeof el.requestFullscreen === "function") return "requestFullscreen"
+	if (typeof el.webkitEnterFullscreen === "function") return "webkitEnterFullscreen"
+	return null
+}
+
+/**
  * The width an artifact built to `max={side}_2` actually has.
  *
  * `max=500_2` is an *area* bound of 500², so a wide image comes out narrower
@@ -312,6 +343,64 @@ export function tile_at(t, duration) {
  */
 export const sprite_url = (id) =>
 	id ? `/kurji/kurji/${id}?type=image/webp&sprite=${SPRITE_TILE}` : undefined
+
+/**
+ * How far apart two tiles' colours must be, as the mean of the three channels
+ * on 0–255, to read as **a change of picture** rather than the drift inside one
+ * shot (a pan, a face moving, a lamp dimming). A hard cut is a cliff: 60+.
+ */
+export const CUT_DIFF = 48
+
+/**
+ * The atlas read as a timeline (`Scrub.svelte`): the sheet's own colours, and
+ * where the picture changes.
+ *
+ * `image` is what `ImageData` hands back — RGBA bytes, row-major — over a grid
+ * of **one pixel per tile** (drawing the sheet at 10×10 is the browser's own
+ * downscale, and that *is* the averaging). `cols` is the grid's width, and
+ * `tiles` how many of its cells the clip really fills: a short clip's sheet has
+ * holes at the end, and a hole is no colour at all — transparent tiles are
+ * dropped, and so is a hole the sheet paints black.
+ *
+ * So `ribbon` is a CSS `linear-gradient` a strip can wear: the video's own
+ * colours, left to right, in the sheet's row-major order — which is time's
+ * (`tile_at`). `cuts` are the fractions where consecutive tiles differ enough
+ * to be a new scene. Both empty when there is nothing to read; pure, so
+ * `media.test.js` holds it.
+ */
+export function timeline_of(image, cols = SPRITE_COLS, tiles = cols * cols) {
+	const data = image?.data
+	const cells = Math.max(0, (image?.width ?? 0) * (image?.height ?? 0))
+	const count = Math.max(0, Math.min(tiles, cells))
+	if (!data || count < 2) return { ribbon: "", cuts: [] }
+
+	const slices = []
+	for (let i = 0; i < count; i++) {
+		const p = i * 4
+		if (data[p + 3] === 0) continue
+		slices.push([data[p], data[p + 1], data[p + 2]])
+	}
+	if (slices.length < 2) return { ribbon: "", cuts: [] }
+
+	const rgb = (c) => `rgb(${c[0]}, ${c[1]}, ${c[2]})`
+	// Each slice owns its middle: the browser blends between the stops, so the
+	// ribbon reads as the video's colours rather than as ten bands, and the two
+	// ends reach the rail's own edges so the ribbon covers the strip.
+	const stops = slices.map((c, i) => `${rgb(c)} ${(((i + 0.5) / slices.length) * 100).toFixed(2)}%`)
+	const ribbon = `linear-gradient(90deg, ${rgb(slices[0])} 0%, ${stops.join(", ")}, ${rgb(
+		slices[slices.length - 1]
+	)} 100%)`
+
+	const cuts = []
+	for (let i = 1; i < slices.length; i++) {
+		const a = slices[i - 1]
+		const b = slices[i]
+		const d =
+			(Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2])) / 3
+		if (d >= CUT_DIFF) cuts.push(i / slices.length)
+	}
+	return { ribbon, cuts }
+}
 
 /**
  * Why the scrub strip has no previews to show — `""` while it has them.

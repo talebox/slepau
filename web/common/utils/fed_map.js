@@ -23,6 +23,14 @@
  * Units are map units; the caller scales through the viewBox.
  */
 
+// The hash itself lives in one place (`identity.js::fnv1a`/`hue_of`): a
+// household on this map, a person's disc and a message's bubble read the same
+// function. Re-exported from here because that is where this map's own
+// readers — `fed_map.test.js`, `apps/auth/Federation.svelte` — import it from.
+import { hue_of } from "./identity.js";
+
+export { hue_of };
+
 /** base box radius — a weight-1 box */
 export const BOX = 8;
 /** breathing room inside the viewBox */
@@ -57,21 +65,6 @@ export function box_r(node) {
 /** The tier a mark draws, from whatever the doc happened to say. */
 export const tier_of = (node) =>
 	node?.tier === "root" || node?.tier === "member" ? node.tier : "blind";
-
-/**
- * A household's hue — **identity, never state**. The tones don't rotate;
- * this only tints the plot, the same wheel the user marks spin (FNV-1a,
- * `UserImg`), so "home" is the same colour on the map and in the ledger.
- */
-export function hue_of(name) {
-	const s = String(name ?? "");
-	let h = 0x811c9dc5;
-	for (let i = 0; i < s.length; i++) {
-		h ^= s.charCodeAt(i);
-		h = Math.imul(h, 0x01000193);
-	}
-	return (h >>> 0) % 360;
-}
 
 /**
  * The root box's mark: a little pen, tip resting on the rim at one o'clock,
@@ -219,6 +212,8 @@ export function solve(doc, holds) {
 
 	const households = plots.map((p) => ({
 		name: p.name,
+		// A household's hue is **identity, never state** — the tones don't
+		// rotate; this only tints the plot, the same wheel the discs spin.
 		hue: hue_of(p.name),
 		rect: [fx(p.x), fx(top), fx(p.w), fx(sill - top)],
 		// In the headspace, centered on the plot: over its boxes, under

@@ -1,5 +1,6 @@
 /**
- * `parse_bytes` — what a keeper may type into `Size.svelte`'s box.
+ * `parse_bytes` — what a keeper may type into `Size.svelte`'s box — and
+ * `forget_device`, the per-person keys a sign-out takes with it.
  *
  * `utils.js` reaches for the browser at the top of the file (`./network`, and
  * the regexes it re-exports); the parsers at the bottom of it don't. So the
@@ -16,7 +17,7 @@ const src = readFileSync(new URL("./utils.js", import.meta.url), "utf8")
 	.replace(/^export \* from .*$/gm, "")
 	.replace(/^export \{[^}]*\} from .*$/gm, "")
 
-const { parse_bytes, parse_seconds, bytes_to_pretty } = await import(
+const { parse_bytes, parse_seconds, bytes_to_pretty, forget_device } = await import(
 	"data:text/javascript;base64," + Buffer.from(src).toString("base64")
 )
 
@@ -67,4 +68,30 @@ test("seconds are unmoved by any of this", () => {
 	assert.equal(parse_seconds("30d"), 60 * 60 * 24 * 30)
 	assert.equal(parse_seconds("3600"), 3600)
 	assert.equal(parse_seconds("nope", 5), 5)
+})
+
+// ── the per-person keys a sign-out forgets ────────────────────────────
+test("signing out forgets what one person's session cached, and nothing else", () => {
+	const store = new Map()
+	globalThis.localStorage = {
+		getItem: (k) => (store.has(k) ? store.get(k) : null),
+		setItem: (k, v) => void store.set(k, String(v)),
+		removeItem: (k) => void store.delete(k),
+		clear: () => store.clear(),
+	}
+	localStorage.setItem("tavla:cache", '{"user":"rubend","conversations":[{"id":"babab"}]}')
+	// A device preference, not a person's: `samn`'s period stays.
+	localStorage.setItem("period", "3600")
+	forget_device()
+	assert.equal(localStorage.getItem("tavla:cache"), null)
+	assert.equal(localStorage.getItem("period"), "3600")
+})
+
+test("a browser with no storage is a device with no cache, not a throw", () => {
+	globalThis.localStorage = {
+		removeItem: () => {
+			throw new Error("no storage here")
+		},
+	}
+	assert.doesNotThrow(() => forget_device())
 })

@@ -76,6 +76,7 @@ fn method_for(row: &Dialed) -> Method {
 /// renders locations for the same constants — one table, two consumers.
 fn mounted_by_the_node(path: &str) -> bool {
 	path == routing::FED_STREAM
+		|| path == routing::PAIR
 		|| path == routing::CLAIM
 		|| path.starts_with(routing::BLOB)
 		|| path.starts_with(routing::HOLDS)

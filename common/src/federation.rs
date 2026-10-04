@@ -98,6 +98,16 @@ pub const DOC_FORMAT: u32 = 1;
 /// bytes can never verify as a head, a release, or anything else.
 pub const DOC_DOMAIN: &[u8] = b"talebox-doc-v1";
 
+/// What a key is, in one sentence — the record's own words for every
+/// refusal that has to say why a string is not a family key. The root public
+/// key is the family's name; a spoken name is display-only, because two
+/// quints cannot verify a signature. One owner, so the directory's lookup
+/// key and the pair page's `r` refuse in the same sentence rather than two
+/// that drift.
+pub const KEY_SENTENCE: &str = "A family is looked up by its full root public key — 64 lowercase \
+	hex digits. The spoken name is display-only: two quints cannot verify a \
+	signature, so a directory keyed by one could lie.";
+
 /// `<pool>/fed/`
 pub const FED_DIR: &str = "fed";
 /// The signed doc, `.part`-then-rename like everything else here.

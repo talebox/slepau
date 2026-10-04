@@ -830,11 +830,9 @@ fn path_key(text: &str) -> Result<[u8; 32], Error> {
 			.bytes()
 			.all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
 	if !hex_ok {
-		return Err(Error::invalid(
-			"A family is looked up by its full root public key — 64 lowercase \
-			 hex digits. The spoken name is display-only: two quints cannot \
-			 verify a signature, so a directory keyed by one could lie.",
-		));
+		// The record's own sentence about what a key is — one owner
+		// (`common::federation::KEY_SENTENCE`), shared with the pair page.
+		return Err(Error::invalid(common::federation::KEY_SENTENCE));
 	}
 	let mut key = [0u8; 32];
 	hex::decode_to_slice(text, &mut key)

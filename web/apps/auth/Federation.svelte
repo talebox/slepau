@@ -15,6 +15,9 @@
 	import { plural } from "@utils/utils";
 	import FedMap from "@comps/FedMap.svelte";
 	import { demo } from "@utils/demo";
+	import { share_origin } from "@utils/origin";
+	import { pair_blob, pair_link } from "@utils/pair";
+	import { qr_svg } from "@utils/qr";
 	import { actions, refusal } from "./store";
 	import NodeInvites from "./NodeInvites.svelte";
 	import Flip from "./Flip.svelte";
@@ -72,6 +75,49 @@
 	}
 	$: all_nodes = Array.isArray(doc?.nodes) ? doc.nodes : [];
 	$: households = doc?.federated ? by_household(all_nodes) : [];
+
+	/**
+	 * **The keeper's one thing to hand a device**: the family's root public key
+	 * and this box's own addresses, as a link a phone's stock camera can open
+	 * (the box answers `/pair` — `slepau/talebox/src/pair.rs`) and as a blob
+	 * the app's scanner reads. It lives here, on the super's family page, and
+	 * not on a member's Home: pairing is the keeper's job, and a QR every
+	 * member meets every time they open the app is clutter, not a door.
+	 *
+	 * `pair.js` is the one producer of both strings — the same bytes the strip
+	 * used to draw — and its cell (`web/common/utils/pair_qr.test.js`) pins
+	 * that each square carries exactly that payload.
+	 */
+	$: my_addrs = (all_nodes.find((n) => n.is_me)?.addrs ?? []).filter(Boolean);
+	$: pair = doc?.root
+		? {
+				link: pair_link(doc.root, my_addrs, share_origin()),
+				blob: pair_blob(doc.root, my_addrs),
+			}
+		: undefined;
+	$: link_qr = pair ? qr_svg(pair.link) : "";
+	$: blob_qr = pair ? qr_svg(pair.blob) : "";
+
+	/** Which copy button just answered, and whether it answered yes. */
+	let copied = "";
+	let copied_ok = true;
+	let copy_timer;
+	function copy(text, what) {
+		(navigator.clipboard?.writeText(text) ?? Promise.reject()).then(
+			() => {
+				copied = what;
+				copied_ok = true;
+			},
+			() => {
+				copied = what;
+				copied_ok = false;
+			},
+		);
+		clearTimeout(copy_timer);
+		copy_timer = setTimeout(() => (copied = ""), 1400);
+	}
+	const copy_says = (what) =>
+		copied === what ? (copied_ok ? "Copied ✓" : "✗") : "Copy";
 
 	refresh();
 </script>
@@ -193,6 +239,82 @@
 
 		<!-- The ceremonies. Each one rewrites the record and signs
 		     the next epoch. -->
+		<!-- The keeper's pair block. Before the ceremonies: handing a device
+		     its key is the first thing a keeper does, and the one that reaches
+		     a phone with no app and no account. -->
+		<details class="slice">
+			<summary>
+				<b>Pair a device</b>
+				<span class="hint">root key · link · blob</span>
+			</summary>
+			{#if pair}
+				<div class="pair">
+					<p class="hint">
+						Hand a new device the family's root key <b>and</b> a box
+						to dial. Scan the first square with a camera — the box
+						answers that link — or paste the string into the app's
+						first screen.
+					</p>
+					<div class="codes">
+						<figure class="code">
+							{@html link_qr}
+							<figcaption>Scan with a camera — the box answers this link.</figcaption>
+						</figure>
+						<figure class="code">
+							{@html blob_qr}
+							<figcaption>Paste this into the app instead.</figcaption>
+						</figure>
+					</div>
+					<p class="hint">
+						A scan gives the family's root key and this box's address —
+						reach, not a secret. Whatever scans it still needs an
+						account: an invite for someone new, a password for someone
+						already here.
+					</p>
+					<div class="prow">
+						<span class="lbl">Root key</span>
+						<code class="val">{doc.root}</code>
+						<button
+							class="copy"
+							title={copied === "key" && !copied_ok
+								? "Couldn't copy — select it by hand"
+								: "Copy"}
+							on:click={() => copy(doc.root, "key")}
+							>{copy_says("key")}</button
+						>
+					</div>
+					<div class="prow">
+						<span class="lbl">Address</span>
+						<code class="val">{my_addrs.join(", ") || "none listed"}</code>
+					</div>
+					<div class="prow">
+						<span class="lbl">Link</span>
+						<code class="val">{pair.link}</code>
+						<button
+							class="copy"
+							title={copied === "link" && !copied_ok
+								? "Couldn't copy — select it by hand"
+								: "Copy"}
+							on:click={() => copy(pair.link, "link")}
+							>{copy_says("link")}</button
+						>
+					</div>
+					<div class="prow">
+						<span class="lbl">Blob</span>
+						<code class="val">{pair.blob}</code>
+						<button
+							class="copy"
+							title={copied === "blob" && !copied_ok
+								? "Couldn't copy — select it by hand"
+								: "Copy"}
+							on:click={() => copy(pair.blob, "blob")}
+							>{copy_says("blob")}</button
+						>
+					</div>
+				</div>
+			{/if}
+		</details>
+
 		<details class="slice" open={!!waiting}>
 			<summary>
 				<b>Invite a node</b>
@@ -286,6 +408,63 @@
 	.fingerprint {
 		word-break: break-all;
 		font-size: 0.8em;
+	}
+	/* The keeper's pair block: two squares, then the four things a device
+	   needs. Undressed like the other slices — water.css boxes the details. */
+	.pair {
+		display: flex;
+		flex-flow: column;
+		gap: 0.4em;
+	}
+	.codes {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 1em;
+		justify-content: center;
+		padding: 0.6em 0;
+	}
+	.code {
+		margin: 0;
+		text-align: center;
+	}
+	/* White behind both, so a dark theme can't invert what a camera sees. */
+	.code :global(svg) {
+		display: block;
+		width: 11em;
+		height: auto;
+		background: #fff;
+		padding: 0.5em;
+		border-radius: 8px;
+	}
+	.code figcaption {
+		max-width: 12em;
+		margin-top: 0.3em;
+		font-size: 0.75em;
+		opacity: 0.75;
+	}
+	/* label · value · copy — one row each, so a long link wraps in its column */
+	.prow {
+		display: grid;
+		grid-template-columns: 5em 1fr auto;
+		gap: 0.5em;
+		align-items: center;
+	}
+	.prow .lbl {
+		color: var(--text-muted);
+		font-size: 0.85em;
+	}
+	.prow .val {
+		font-size: 0.8em;
+		background: none;
+		padding: 0;
+		word-break: break-all;
+		user-select: all;
+	}
+	.prow .copy {
+		font: inherit;
+		font-size: 0.8em;
+		margin: 0;
+		padding: 0.2em 0.6em;
 	}
 	.warn {
 		border-left: 4px solid var(--tone-warn);

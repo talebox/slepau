@@ -118,6 +118,18 @@ because the record carries the key that verifies it. No in-tree caller dials it
 yet — the client core's Directory source (F1) and the lane (W8) will."""
 
 [[path]]
+dialed = "/pair"
+mounted = "/pair"
+answers = "node"
+caller = "web/common/utils/pair.js"
+front_key = "pair"
+why = """the door a pair code points at. A phone's stock camera — the way most
+people will actually scan — opens the link `pair.js` builds (
+`https://<box>/pair?r=<root>&a=<address>`) with no account and no app, so the
+page it lands on has to answer without JavaScript. The node renders it from the
+record, which is runtime state, so the lane proxies and decides nothing."""
+
+[[path]]
 dialed = "/login"
 mounted = "/login"
 answers = "auth"

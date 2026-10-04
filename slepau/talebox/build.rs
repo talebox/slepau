@@ -362,6 +362,15 @@ fn routing(out_dir: &Path, table: &toml::Table) {
 		 /// key that verifies it; the node's, so the lane proxies and decides\n\
 		 /// nothing.\n",
 	));
+	src.push_str(&node_route(
+		"pair",
+		"PAIR",
+		"/// ([front].pair) `/pair?r={root}&a={address}`: the page a phone's stock\n\
+		 /// camera opens when it scans the keeper's pair code. Public and\n\
+		 /// JavaScript-free \u{2014} the device that scanned has no account \u{2014} and\n\
+		 /// rendered by the node because the key and the addresses are the\n\
+		 /// record's runtime state. Nothing on it is a secret.\n",
+	));
 
 	fs::write(out_dir.join("routing.rs"), src).unwrap();
 }

@@ -32,6 +32,7 @@
 //! | `/fed/stream` | the federation wire ([`crate::fed`]) — the *node's* websocket, not a slepau's |
 //! | `/pool/blob/{address}` | the ciphertext if this box holds it, else `307` to a **member** holder |
 //! | `/x/{id}` | the universal link: each local kind's public face is asked in turn — chunk's `/page/{id}`, then kurji's `/kurji/{id}` — and the first that answers is the page |
+//! | `/pair?r=…&a=…` | the page a pair code points at ([`crate::pair`]): the family's root key, the box's addresses, the string to copy — public and script-free, or `400` in the record's own words about what a key is |
 //!
 //! ## The runtime doc layer
 //!
@@ -213,6 +214,7 @@ pub fn routes(
 	Router::new()
 		.route("/version", get(version))
 		.merge(crate::release::routes())
+		.merge(crate::pair::routes(node.clone(), blob.clone()))
 		.merge(crate::fed::routes(node.clone()))
 		.merge(crate::blob::routes(blob.clone()))
 		.merge(crate::union::routes(blob.clone()))

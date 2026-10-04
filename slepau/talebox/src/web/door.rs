@@ -200,6 +200,14 @@ pub(super) fn table(path: &str, method: &Method) -> Route {
 		// Deeper than the door's root: nothing routes there
 		return Route::NotFound;
 	}
+	// The node's own routes are mounted above this fallback (`routes()`), so a
+	// path one of them owns is nobody's here. `/pair` is the only one with no
+	// slash in it, so it is the only one this fallback would otherwise claim
+	// — as the file `talebox/pair`, which is a 404 with no sentence for the
+	// phone camera the pair code sends here.
+	if path == routing::PAIR {
+		return Route::NotFound;
+	}
 	clean(rest)
 		.map(|v| Route::File(format!("{}/{v}", routing::FRONT_ROOT)))
 		.unwrap_or(Route::NotFound)

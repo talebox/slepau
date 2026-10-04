@@ -68,8 +68,7 @@
 	import Identity from "@comps/Identity.svelte";
 	import UserImg from "@comps/UserImg.svelte";
 	import Safety from "./Safety.svelte";
-	import { reach_line } from "./reach.js";
-	import { pair_blob, pair_link } from "./pair.js";
+	import { reach_line } from "@utils/reach";
 
 	/** true on the guest door: the train snaps to the top and fades below */
 	export let door = false;
@@ -195,37 +194,6 @@
 	// take), and a box behind a proxy answers on a name nobody dials.
 	$: me_node = doc?.nodes?.find((n) => n.is_me) ?? doc?.nodes?.[0];
 	$: my_addrs = (me_node?.addrs ?? []).filter(Boolean);
-	/** The family's root public key — the fingerprint a device must hold. */
-	$: root = doc?.root ?? "";
-	/**
-	 * **The one thing a keeper hands a family member**: a link and a pasteable
-	 * blob, both carrying the root key and this box's addresses. Nothing until
-	 * the record answers — a pair block with no key in it pairs nothing.
-	 */
-	$: pair = root
-		? { link: pair_link(root, my_addrs), blob: pair_blob(root, my_addrs) }
-		: undefined;
-
-	/** Which copy button just answered, and whether it answered yes. */
-	let copied = "";
-	let copied_ok = true;
-	let copy_timer;
-	function copy(text, what) {
-		(navigator.clipboard?.writeText(text) ?? Promise.reject()).then(
-			() => {
-				copied = what;
-				copied_ok = true;
-			},
-			() => {
-				copied = what;
-				copied_ok = false;
-			},
-		);
-		clearTimeout(copy_timer);
-		copy_timer = setTimeout(() => (copied = ""), 1400);
-	}
-	const copy_says = (what) =>
-		copied === what ? (copied_ok ? "Copied ✓" : "✗") : "Copy";
 </script>
 
 {#if door}
@@ -253,63 +221,14 @@
 			<div class="strip"><Identity /></div>
 
 			<!-- Which road reaches this box. One honest line, read from the
-			     record's `at`: at home only, from the internet, or none. -->
+			     record's `at`: at home only, from the internet, or none. The
+			     keeper's pair code — the root key, the link, the blob and their
+			     squares — lives on the family page (auth's `/fed`, the super's),
+			     not here: a QR is not something a member wants on their Home. -->
 			{#if doc}
 				<div class="strip reach">
 					<span>{reach_line(my_addrs)}</span>
 				</div>
-			{/if}
-
-			<!-- Pair a device. The keeper's one thing: the family's root key
-			     and this box's own address, as a link and as a blob. A device
-			     needs both — and on a box that lives at home only, that
-			     address is its LAN one. -->
-			{#if pair}
-				<details class="strip pair">
-					<summary>Pair a device 🔑</summary>
-					<p class="hint">
-						A device needs the family's root key <b>and</b> an address.
-						On a box reachable only at home, that address is its LAN
-						one — pair on the same network, or paste both.
-					</p>
-					<div class="prow">
-						<span class="lbl">Root key</span>
-						<code class="val">{root}</code>
-						<button
-							class="copy"
-							title={copied === "key" && !copied_ok
-								? "Couldn't copy — select it by hand"
-								: "Copy"}
-							on:click={() => copy(root, "key")}>{copy_says("key")}</button
-						>
-					</div>
-					<div class="prow">
-						<span class="lbl">Address</span>
-						<code class="val">{my_addrs.join(", ") || "none listed"}</code>
-					</div>
-					<div class="prow">
-						<span class="lbl">Link</span>
-						<code class="val">{pair.link}</code>
-						<button
-							class="copy"
-							title={copied === "link" && !copied_ok
-								? "Couldn't copy — select it by hand"
-								: "Copy"}
-							on:click={() => copy(pair.link, "link")}>{copy_says("link")}</button
-						>
-					</div>
-					<div class="prow">
-						<span class="lbl">Blob</span>
-						<code class="val">{pair.blob}</code>
-						<button
-							class="copy"
-							title={copied === "blob" && !copied_ok
-								? "Couldn't copy — select it by hand"
-								: "Copy"}
-							on:click={() => copy(pair.blob, "blob")}>{copy_says("blob")}</button
-						>
-					</div>
-				</details>
 			{/if}
 
 			{#if safety_down}
@@ -624,49 +543,5 @@
 	.strip.reach {
 		font-size: 0.9em;
 		color: var(--text-muted);
-	}
-	/* Pair a device: a summary that opens into the four things a keeper copies.
-	   Undressed like run.html's <details> — water.css boxes both. */
-	.strip.pair {
-		padding: 0;
-	}
-	.strip.pair summary {
-		cursor: pointer;
-		padding: 0.7em 1em;
-		background: none;
-	}
-	.strip.pair[open] summary {
-		border-bottom: 1px solid var(--border);
-	}
-	.strip.pair .hint {
-		margin: 0.7em 1em 0;
-		font-size: 0.85em;
-		color: var(--text-muted);
-		line-height: 1.5;
-	}
-	/* label · value · copy — one row each, so a long link wraps in its column */
-	.prow {
-		display: grid;
-		grid-template-columns: 5em 1fr auto;
-		gap: 0.5em;
-		align-items: center;
-		padding: 0.4em 1em;
-	}
-	.prow .lbl {
-		color: var(--text-muted);
-		font-size: 0.85em;
-	}
-	.prow .val {
-		font-size: 0.8em;
-		background: none;
-		padding: 0;
-		word-break: break-all;
-		user-select: all;
-	}
-	.prow .copy {
-		font: inherit;
-		font-size: 0.8em;
-		margin: 0;
-		padding: 0.2em 0.6em;
 	}
 </style>

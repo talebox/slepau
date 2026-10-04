@@ -704,6 +704,9 @@ fn the_front_doors_routing_table_comes_from_the_table() {
 		// …and entry union, on the same door for the same reason: who holds a
 		// dataset's pen is the doc's runtime answer.
 		("union", "UNION"),
+		// The pair page: the URL a scanned code carries, public and rendered
+		// from the record. A lane that never proxied it would 404 a camera.
+		("pair", "PAIR"),
 	] {
 		let value = front
 			.get(key)

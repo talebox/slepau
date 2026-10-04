@@ -239,6 +239,14 @@ union = "/pool/union/"
 # the lane proxies and decides nothing.
 directory = "/f/"
 
+# The pair page (`slepau/talebox/src/pair.rs`): `/pair?r=<64-hex root>&a=<address>`
+# is the URL the keeper's family page draws a code of, so a phone's stock camera
+# lands on it. Public and JavaScript-free — the device that scanned has no
+# account yet — and rendered by the node, because the root key and the box's
+# addresses are the record's runtime state. Nothing on it is a secret: both are
+# already in the record (`GET /fed/doc`).
+pair = "/pair"
+
 # Port offsets and nginx ports per lane.
 #
 # A test suite leases a *shift* on top of these offsets (scripts/lease.nu):

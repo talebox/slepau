@@ -1,5 +1,5 @@
 <script>
-	import qrcode from "qrcode-generator";
+	import { qr_svg } from "@utils/qr";
 	import { notifications } from "@stores/notifications";
 	import { second_to_pretty } from "@utils/utils";
 	import { box_origin } from "@utils/origin";
@@ -37,12 +37,6 @@
 		Math.max(invite.expires - Date.now() / 1000, 0),
 	);
 
-	function qr_svg(v) {
-		const q = qrcode(0, "M");
-		q.addData(v);
-		q.make();
-		return q.createSvgTag({ scalable: true, margin: 1 });
-	}
 	function copy() {
 		navigator.clipboard.writeText(url).then(
 			() => notifications.add("Link copied."),

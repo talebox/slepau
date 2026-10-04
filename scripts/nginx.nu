@@ -334,6 +334,18 @@ location ($directory) {
 	include sites/slepau.part;
 }")
 	}
+	let pair = ($front | get -o pair)
+	if $pair != null {
+		$blocks = ($blocks | append $"# The pair page \(slepau/talebox/src/pair.rs\): `/pair?r=\{root\}&a=\{address\}` is
+# what a phone's stock camera opens when it scans the keeper's pair code. No
+# account yet, so the page is public and needs no JavaScript; the root key and
+# the box's addresses it shows are already public in the record, so the node
+# renders it and the lane proxies and decides nothing.
+location ($pair) {
+	proxy_pass ($node_up);
+	include sites/slepau.part;
+}")
+	}
 
 	# The node plane, same rule for the same reason: which box holds a blob,
 	# and which box holds a dataset's pen, are runtime questions the placement

@@ -840,6 +840,26 @@ mod tests {
 		);
 	}
 
+	/// **The pocket orders a carried watermark by its counter.** A pocket holds
+	/// one watermark slot and advances it only when the register reads newer;
+	/// the reader and the pen must agree the field is `counter`, never a clock.
+	#[test]
+	fn the_pocket_reads_the_watermark_by_its_counter() {
+		let pen = key(1);
+		let table = BTreeMap::from([("nina".to_string(), 1_700_000_000u64)]);
+		let signed = SignedWatermark::sign(&pen, table, 42);
+		let wire = serde_json::to_value(&signed).unwrap();
+		assert_eq!(client::pocket::watermark_counter(&wire), Some(42));
+		// The pre-counter spelling reads as nothing, not as a stamp.
+		let old = serde_json::to_string(&signed)
+			.unwrap()
+			.replace("\"counter\"", "\"secs\"");
+		assert_eq!(
+			client::pocket::watermark_counter(&serde_json::from_str(&old).unwrap()),
+			None
+		);
+	}
+
 	// ── the file, and its counter ──────────────────────────────────
 
 	fn scratch(test: &str) -> crate::test_env::TmpDir {

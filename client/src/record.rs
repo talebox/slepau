@@ -161,19 +161,25 @@ impl SignedRecord {
 		blake3::hash(&Self::signing_payload(&self.doc)).into()
 	}
 
-	/// The epoch of *these bytes*, without a parse — the fence compares
-	/// epochs on every candidate, and a TOML parse per comparison is a lot
-	/// of work to read one integer. A body whose epoch can't be found is
-	/// refused, never treated as epoch 0 and quietly accepted.
-	pub fn epoch(&self) -> Result<u64, RecordError> {
-		self
-			.doc
-			.lines()
-			.filter_map(|line| line.split_once('='))
-			.find(|(key, _)| key.trim() == "epoch")
-			.and_then(|(_, value)| value.trim().parse().ok())
-			.ok_or(RecordError::NoEpoch)
-	}
+	/// The epoch of *these bytes*, without a parse — see [`body_epoch`].
+	pub fn epoch(&self) -> Result<u64, RecordError> { body_epoch(&self.doc) }
+}
+
+/// The epoch of a signed TOML body's bytes, without a parse — the fence
+/// compares epochs on every candidate, and a TOML parse per comparison is a
+/// lot of work to read one integer. A body whose epoch can't be found is
+/// refused, never treated as epoch 0 and quietly accepted.
+///
+/// Free rather than a [`SignedRecord`] method because [`crate::pocket`]
+/// reads a carried doc out of JSON it must not trust and has no envelope to
+/// build — it walks these same lines, never a second way.
+pub(crate) fn body_epoch(text: &str) -> Result<u64, RecordError> {
+	text
+		.lines()
+		.filter_map(|line| line.split_once('='))
+		.find(|(key, _)| key.trim() == "epoch")
+		.and_then(|(_, value)| value.trim().parse().ok())
+		.ok_or(RecordError::NoEpoch)
 }
 
 impl Record {

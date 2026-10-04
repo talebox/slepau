@@ -611,7 +611,7 @@ test("the clause asks at the widest floor: text at 0.01, near at a cut of 0", as
 
 // ── the asks ride the island's one bucket (`lanli.js`) ────────────────────
 //
-// The dev box's own log (`.tmp/nginx/dev/logs/access.log`) is the shape
+// The dev box's own log (`.tmp/dev/nginx/logs/access.log`) is the shape
 // these pin, 22/Sep: nine typed `/lanli/members` asks in four seconds
 // (08:40:49–08:40:52), the ninth refused at 08:40:52 — and the walk's own
 // `/lanli/about` refused at 08:41:00. The typed asks spent the bucket the

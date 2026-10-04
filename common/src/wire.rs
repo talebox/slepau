@@ -405,14 +405,15 @@ pub struct Peer {
 /// Kept apart from [`pool::head::NodeKey`] deliberately: that type signs
 /// heads and only heads, and widening it so the wire could borrow it would
 /// put a handshake and a durability record one typo apart. Same bytes on
-/// disk (`K_NODE`), different domain string, no shared method.
+/// disk (`<home>/node.k`), different domain string, no shared method.
 pub struct WireKey(SigningKey);
 
 impl WireKey {
 	pub fn from_bytes(secret: [u8; 32]) -> Self { Self(SigningKey::from_bytes(&secret)) }
 
-	/// Reads `K_NODE`. Absent is an error here rather than a mint: the wire
-	/// is not the thing that should be inventing this node's identity.
+	/// Reads `<home>/node.k` (`common::home::file`). Absent is an error
+	/// here rather than a mint: the wire is not the thing that should be
+	/// inventing this node's identity.
 	pub fn load(path: &Path) -> PoolResult<Self> {
 		let bytes = read_key32(path)?.ok_or_else(|| {
 			PoolError::NotFound(format!(

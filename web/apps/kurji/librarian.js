@@ -330,7 +330,7 @@ const count = (n) => Number(n ?? 0).toLocaleString()
  * what people told it (`slepau/lanli/src/search.rs`) — so the count is
  * the right number to watch, but only ever as a difference. The shelf's
  * total is what the line used to announce as news; 1,077 contents sat on
- * the dev box's shelf (`.tmp/lanli.db.json`, 2026-09-21) while a browse's
+ * the dev box's shelf (`.tmp/dev/lanli.db.json`, 2026-09-21) while a browse's
  * thumbnails churned, and the toast re-said them either way.
  */
 export const filed_delta = (stats, from) => {

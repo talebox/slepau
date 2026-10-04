@@ -121,7 +121,7 @@ async fn an_older_card_never_replaces_the_one_in_the_cache() {
 	let signed = doc_of(&a, &b, 1, Some("http://north.weather.test".into()));
 	let (na, nb) = (a.open(&signed), b.open(&signed));
 
-	// The pen the box itself signs with — same secret as `K_NODE`.
+	// The pen the box itself signs with — same secret as `<home>/node.k`.
 	let pen = CardKey::load(&a.node_key()).expect("this box's card pen");
 	let card = |secs: u64, addr: &str| {
 		pen

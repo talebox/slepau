@@ -13,9 +13,9 @@ common.workspace = true
 # The union verb's names (`Held`, `Took`) and the entry a mailbox cargo
 # carries: the facts face this crate registers speaks `client`'s vocabulary.
 client.workspace = true
-# The node key's path (`pool::K_NODE`, which `db::spine::boot` signs facts
-# with) — the same dependency chunk's and progra's spines have, for the
-# same one line.
+# `pool::release::RootKey`, which the test fixture (`test_env`) mints the
+# record's root key with — not the spine's `pool::head::Marks` chunk's and
+# progra's spines need.
 pool.workspace = true
 # The spine (docs/family_services.md, lanli): redb as the truth on disk,
 # the registers as rows, the old savefile deleted at boot.

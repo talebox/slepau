@@ -1,8 +1,8 @@
 //! The seal loop, driven the way a service drives it.
 //!
-//! Its own test binary on purpose: `POOL_FOLDER` is a process-wide
-//! `lazy_static` and a [`Conf`] resolves once, so the environment has to
-//! be set before anything reads it. One scenario, in order, in one test:
+//! Its own test binary on purpose: `Conf::of` resolves a service once and
+//! keeps the handle, so `TALEBOX_DATA` has to be set before anything reads a
+//! path. One scenario, in order, in one test:
 //!
 //! 1. a burst of writes produces exactly **one** seal (the debounce),
 //! 1. the head that seal signs carries what the pen applied (D3), and

@@ -109,15 +109,16 @@ logged as the asker's own act. **Not built**; pinned so Decision 4 could go.
 
 > Would the keeper change it *after* install, from a phone, and does the
 > box keep working — degrading, not dying — at any value? Then it's a
-> setting. Is it *where things are* (paths, sockets, keys, folders)? Then
-> it's plumbing and stays env. A tuning constant nobody outside a test
-> lane touches is code.
+> setting. Is it *where things are* (sockets, keys, folders)? Then it's
+> plumbing — env for a socket or a door, and the box's **home** for every
+> path and key (`docs/data_dir.md`). A tuning constant nobody outside a
+> test lane touches is code.
 
 | bin | examples (the env name) | goes |
 |---|---|---|
 | **settings** — household policy | tavla's `TOOL_WHITELIST`, `SEARCH_ENGINES` and its system prompt; lanli's `LOOK_BUDGET`/`JUDGE_BUDGET`/`HEAR_BUDGET`, `SWEEP_SECS`; vreji's `LOG_RETENTION_DAYS`; kurji's `allow_public_post` (a spine row with a CLI and **no HTTP door**) and `CACHE_MAX_BYTES`; the pool's `POOL_SCRUB_EVERY_SECS`; the release channel `TALEBOX_UPDATE`; auth's `max_age` and default claims (already) | the settings page, renamed (§10) |
 | **the model endpoints** — `UPSTREAM_URL`, `UPSTREAM_SMALL_URL`, `JUDGE_MODEL`, `SMALL_MODEL`, `EMBED_MODEL`, `HEAR_URL`/`HEAR_MODEL`/`HEAR_KEY`, `IMAGE_GEN_URL`, the `TIER2_*`/`TIER4_*` old spellings | not a knob apiece any more: a **row** in `models.catalogue`, which the six bindings pick from (§10). The spellings themselves were deleted with the inference that read them — a box fed by them has no models until the keeper picks rows |
-| **plumbing** — where things are | `*_SOCKET`, the box's own services' `*_URL`, `DB_PATH`, `*_FOLDER`, `K_*`, `POOL_FOLDER`, `POCKET_DIR`, `PAGE_TEMPLATE`, `MEDIA_XACCEL`, `MEDIA_HW_ENCODE`, `POOL_HOUSEHOLD` | env, as now |
+| **plumbing** — where things are | `*_SOCKET`, the box's own services' `*_URL`, `PAGE_TEMPLATE`, `MEDIA_XACCEL`, `MEDIA_HW_ENCODE`, `POOL_HOUSEHOLD` | env, as now — a **path** is not a name any more, it is the box's home plus one (`docs/data_dir.md`) |
 | **`TALEBOX_ADDR`** — where this box says it can be reached | read at boot, never a knob: it names the box's own front door and its reach card, but the line every peer dials is the record's `at` — signed, and changed from the settings page's address card (the one card there that is *not* a knob, §10) | env (boot), the record (peers) |
 | **tuning** — constants with an escape hatch | `UPSTREAM_CONNECT_SECS`/`UPSTREAM_IDLE_SECS`, `MAX_ITERATIONS`, `PROBE_HOST`, `LISTING_CAP`, `BLOB_MAX`, `GROUP_GAP_SECS`/`SINGLE_GAP_SECS`, `SETTLE_SECS`, `MEDIA_HISTORY_WINDOW_SECS`, `PUSH_DEBOUNCE_SECS`, `TALEBOX_UPDATE_SECS`, `TALEBOX_HEAL*` (nobody should turn self-repair off from a phone), `POOL_SEAL_*`, `RATE_LIMIT_FACTOR`, `ARGON2_LIGHT`, `MATRIX_*` | code default, env override, **no UI** |
 
@@ -129,9 +130,10 @@ sides read. Per knob: `name` (dotted and human, §10), `group`, `kind`,
 order) and `options`; **the default is written here and nowhere else**, and
 a name not in the table is not a setting.
 
-**`knobs.json` holds the turned values, one file per box** (`KNOBS_PATH`,
-default beside the pool: `.tmp/knobs.json` in dev, `node/knobs.json` in
-prod), read mtime-checked from disk, no HTTP between services — and
+**`knobs.json` holds the turned values, one file per box**
+(`common::knobs::path`, the home's own `<home>/knobs.json`: `.tmp/dev` in
+the dev lane, `node/` beside the binary in a release), read mtime-checked
+from disk, no HTTP between services — and
 `common::knobs` resolves a row → env, each spelling in `env` order → the
 `knobs.toml` default: the phone wins over the installer, and the env names
 are installers' aliases; **code reads a setting by knob name**

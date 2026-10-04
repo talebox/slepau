@@ -36,8 +36,8 @@
 //! durability record. Widening it with a `sign_blob` would put two planes'
 //! signatures one typo apart on one type, which is the arrangement that
 //! comment exists to prevent — so [`BlobKey`] is its own newtype over the
-//! same `K_NODE` bytes, loaded the same way. Same secret on disk, three
-//! types, three domain strings, no shared method.
+//! same `<home>/node.k` bytes, loaded the same way. Same secret on disk,
+//! three types, three domain strings, no shared method.
 //!
 //! ## What the timestamp buys, and what it doesn't
 //!
@@ -109,18 +109,19 @@ pub fn blob_payload(method: &str, path: &str, secs: u64, nonce: &[u8; 16]) -> Ve
 	out
 }
 
-/// This node's blob-plane identity — the same Ed25519 secret in `K_NODE`
-/// that signs its heads and proves it on the wire, under a third domain
-/// string. See the module docs for why it isn't a method on
+/// This node's blob-plane identity — the same Ed25519 secret in
+/// `<home>/node.k` that signs its heads and proves it on the wire, under a
+/// third domain string. See the module docs for why it isn't a method on
 /// [`crate::wire::WireKey`].
 pub struct BlobKey(SigningKey);
 
 impl BlobKey {
 	pub fn from_bytes(secret: [u8; 32]) -> Self { Self(SigningKey::from_bytes(&secret)) }
 
-	/// Reads `K_NODE`. Absent is an error rather than a mint, exactly as it
-	/// is for the wire: the blob plane is not the thing that should be
-	/// inventing this node's identity.
+	/// Reads `<home>/node.k` (`common::home::file`), the file it is given.
+	/// Absent is an error rather than a mint, exactly as it is for the
+	/// wire: the blob plane is not the thing that should be inventing this
+	/// node's identity.
 	pub fn load(path: &Path) -> PoolResult<Self> {
 		let bytes = read_key32(path)?.ok_or_else(|| {
 			PoolError::NotFound(format!(

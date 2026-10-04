@@ -697,7 +697,7 @@ The edges: who pushes the bytes, which format the client gets, and what a cold b
   - **Two internal locations**, `original/` and `cache/`
     (`sites/media.internal`, rendered by `scripts/nginx.nu` from
     `config/routes.toml` with the aliases already pointed at the right folders
-    — in dev at `config/kurji/dev.toml`'s `MEDIA_FOLDER`/`CACHE_FOLDER`,
+    — in dev at the lane's own home, `<home>/kurji` and `<home>/cache/kurji`,
     elsewhere at `nginx render <flavor> --media-dir <path> --media-cache-dir
     <path>`): originals and artifacts are two
     folders, and putting them on two volumes is the supported storage tiering, so one alias could never cover both.
@@ -834,8 +834,8 @@ Big-platform streaming architecture optimizes the same two bottlenecks we have �
 - **Live ingest (Owncast: RTMP→HLS).** A different product with a different
   pipeline; nothing in the planner transfers. Don't half-build it.
 - **Object storage / erasure coding / MinIO.** Filesystem + two folders is the
-  right scale, and the tiering seam already exists (`MEDIA_FOLDER` originals
-  on HDD, `CACHE_FOLDER` artifacts on SSD — see Gotchas for the hard-link
+  right scale, and the tiering seam already exists (`<home>/kurji` originals
+  on HDD, `<home>/cache/kurji` artifacts on SSD — see Gotchas for the hard-link
   caveat).
 - **Decode-source selection.** When downscaling rasters, decode dominates, and
   transcoding *from* an existing mid-size artifact (dims ≥ target, pixels ≤
@@ -890,7 +890,7 @@ Big-platform streaming architecture optimizes the same two bottlenecks we have �
   `From<&Version> for VersionString` (`db/version.rs`), not by serde_json's
   Map flavour: `preserve_order` unifies in from a sibling crate (tavla) and
   would otherwise fork equivalent keys. New fields sort automatically.
-- **Hard links need one volume** for `MEDIA_FOLDER`/`CACHE_FOLDER`;
+- **Hard links need one volume** for `<home>/kurji`/`<home>/cache/kurji`;
   `link_or_copy` falls back to copy. Splitting the folders across volumes *is*
   the supported storage tiering (HDD originals, SSD cache) — but then "links"
   are copies, so `link_or_copy` reports which one happened and `finish()`
@@ -957,7 +957,7 @@ Big-platform streaming architecture optimizes the same two bottlenecks we have �
   intermediate's path *minus* `.png` as its prefix — give it the full filename
   and you get `x.part.png.png`.
 - **`dcraw_emu` writes next to the *input*** unless `-Z <file>` says
-  otherwise, which would put a stray tiff in `MEDIA_FOLDER`: junk no record
+  otherwise, which would put a stray tiff in `<home>/kurji`: junk no record
   owns and nothing ever adopts.
 - **Extraction intermediates are `<out>.part.<ext>`** — deleted on both paths,
   and named so a crash mid-extraction leaves something `cache_sweep` reaps and

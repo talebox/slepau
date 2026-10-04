@@ -461,7 +461,7 @@ fn every_message_round_trips() {
 
 /// Two boxes with pools of their own: `north` holds the household's key,
 /// `south` one it minted. The wire keys are the pools' node keys, as on a
-/// real box — `K_NODE` is both.
+/// real box — the same `<home>/node.k` is both.
 fn two_pools(test: &str) -> (crate::test_env::TmpDir, Pool, WireKey, Pool, WireKey) {
 	let dir = crate::test_env::TmpDir::new("wire_key", test);
 	let open = |name: &str| {

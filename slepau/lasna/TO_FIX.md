@@ -35,13 +35,13 @@ silently unauthenticated tunnel was the bug.
 
 **Fixed (encryption part), chapter 3:** the device leg wraps in rustls
 (`tls.rs`), keyed by doc-delivered node keys. Both ends present their
-Ed25519 `K_NODE` as an RFC 7250 raw public key and admit the other only if
-that key is enrolled in the root-signed placement doc — the doc is the CA,
-there is no WebPKI on this plane, and a doc at epoch+1 that drops a node is
-re-read without a restart. `LASNA_SECRET` **demotes**: it still says which
-id an enrolled peer may claim, it is no longer the only thing between the
-tunnel and the internet, and WireGuard is no longer the documented
-confidentiality stopgap.
+Ed25519 node key (`<home>/node.k`) as an RFC 7250 raw public key and admit
+the other only if that key is enrolled in the root-signed placement doc —
+the doc is the CA, there is no WebPKI on this plane, and a doc at epoch+1
+that drops a node is re-read without a restart. `LASNA_SECRET` **demotes**:
+it still says which id an enrolled peer may claim, it is no longer the only
+thing between the tunnel and the internet, and WireGuard is no longer the
+documented confidentiality stopgap.
 
 The switch is `LASNA_TLS` (`off` / `auto` / `require`, default `auto`),
 logged at boot by both halves. `auto` decides from local configuration only

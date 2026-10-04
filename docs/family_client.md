@@ -146,7 +146,7 @@ force — every service's `authenticate` runs through it. The client adds the
 - **What retired**: the *session* branch of the shared key —
   `auth::session::resolve`'s `iss = talebox` path and `Signer::open`'s
   fallback — and the client's test fixtures (`conn_driver.rs::token`,
-  `conn_blind.rs::expired_token`), box-signed now. `K_PUBLIC`/`K_SECRET` stay
+  `conn_blind.rs::expired_token`), box-signed now. `public.k`/`secret.k` stay
   for the **service tokens** (`auth::service::mint`).
 
 ## The journal drains wherever

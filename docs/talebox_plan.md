@@ -148,8 +148,8 @@ doc → route.
   and axum layers. Failover and checkout are doc flips, not deployments.
 - **auth proves the rule**: one global dataset owned by the root household's box,
   because identity is federation-wide. Verification is local everywhere, so auth down
-  degrades only mints, never sessions; tokens mint with `K_SECRET` at the root, verify
-  with `K_PUBLIC` anywhere — and views union across datasets, served by whichever node
+  degrades only mints, never sessions; tokens mint with `secret.k` at the root, verify
+  with `public.k` anywhere — and views union across datasets, served by whichever node
   a user hits.
 
 **Epoch fencing.** A node reading a doc where it no longer owns a dataset stops
@@ -270,7 +270,7 @@ by a human at invite time:
 - **Blind holder** — doc + root pubkey: holds, verifies and serves ciphertext, reads
   nothing (the cousin's house).
 - **Member node** — + the family key: materializes datasets, serves reads, stands by.
-- **Root** — + `K_SECRET`: mints identities, signs docs; one household.
+- **Root** — + `secret.k`: mints identities, signs docs; one household.
 
 **Membership is one trust boundary, said out loud**: one family key seals the pool, so a
 member node can materialize *everything* — privacy between member households is app-layer,

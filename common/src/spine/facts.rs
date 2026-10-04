@@ -162,9 +162,9 @@ impl Proof {
 	}
 }
 
-/// This box's fact-plane identity — the same Ed25519 secret in `K_NODE`
-/// that signs its heads, proves it on the wire and authorizes a blob pull,
-/// under a fourth domain string.
+/// This box's fact-plane identity — the same Ed25519 secret in
+/// `<home>/node.k` that signs its heads, proves it on the wire and
+/// authorizes a blob pull, under a fourth domain string.
 ///
 /// `docs/replication.md`, "Idempotence" named [`pool::head::NodeKey`] for this, but
 /// that type signs heads and only heads (its secret is private to `pool`,
@@ -178,8 +178,9 @@ pub struct FactKey(SigningKey);
 impl FactKey {
 	pub fn from_bytes(secret: [u8; 32]) -> Self { Self(SigningKey::from_bytes(&secret)) }
 
-	/// Reads `K_NODE`. Absent is an error rather than a mint: the fact lane
-	/// is not the thing that should be inventing this box's identity.
+	/// Reads `<home>/node.k` (`common::home::file`), the file it is given.
+	/// Absent is an error rather than a mint: the fact lane is not the thing
+	/// that should be inventing this box's identity.
 	pub fn load(path: &Path) -> PoolResult<Self> {
 		let bytes = read_key32(path)?.ok_or_else(|| {
 			PoolError::NotFound(format!(

@@ -142,7 +142,7 @@ async fn read_sentence(text: &str) -> Result<when::Reading, ReadErr> {
 		(None, Some(small)) => (small, env.small_model.as_str()),
 		(None, None) => return Err(ReadErr::NoModel),
 	};
-	let today = when::today_line(get_secs());
+	let today = when::today_line(common::household::zone(), get_secs());
 	let reply =
 		crate::pass::ask_chat(&READER, chat, &when::request_body(model, &today, text))
 			.await

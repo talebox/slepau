@@ -24,7 +24,8 @@
 //! - **the door is the transcriber's own** — whisper.cpp's `POST
 //!   /inference` and OpenAI's `/v1/audio/transcriptions` take the same
 //!   multipart (`file`, `response_format=json`, a `model` when one is
-//!   named) and answer the same `{text}`; `HEAR_URL` is the whole URL.
+//!   named) and answer the same `{text}`; the row's URL is the whole address
+//!   (`common::models::ask`, `models.hear`).
 //!
 //! Everything here is pure (hashing, parsing, finality); the HTTP half
 //! lives in [`crate::pass`], where the budget is spent.

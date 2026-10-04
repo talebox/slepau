@@ -6,6 +6,7 @@
 //! own, the same rule every date here lives by (a fabricated date is
 //! worse than none, and a fabricated place is a file lost).
 
+use common::household::{self, Tz};
 use serde_json::{Value, json};
 
 pub const SYSTEM_PROMPT: &str = "\
@@ -160,39 +161,17 @@ pub fn parse_reply(text: &str) -> Result<Reading, String> {
 	Ok(Reading { date, place, note })
 }
 
-/// Today with its weekday — "Saturday, 2026-09-05" — the from that "last
-/// weekend" counts back from.
-pub fn today_line(secs: u64) -> String {
-	const DAYS: [&str; 7] = [
-		"Thursday",
-		"Friday",
-		"Saturday",
-		"Sunday",
-		"Monday",
-		"Tuesday",
-		"Wednesday",
-	];
-	format!(
-		"{}, {}",
-		DAYS[((secs / 86_400) % 7) as usize],
-		today_ymd(secs)
-	)
-}
-
-/// Today as `YYYY-MM-DD` (UTC), from seconds since epoch — days-from-civil
-/// inverted (Hinnant), no dependency.
-pub fn today_ymd(secs: u64) -> String {
-	let z = (secs / 86_400) as i64 + 719_468;
-	let era = z.div_euclid(146_097);
-	let doe = z.rem_euclid(146_097);
-	let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-	let y = yoe + era * 400;
-	let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-	let mp = (5 * doy + 2) / 153;
-	let d = doy - (153 * mp + 2) / 5 + 1;
-	let m = if mp < 10 { mp + 3 } else { mp - 9 };
-	let y = if m <= 2 { y + 1 } else { y };
-	format!("{y:04}-{m:02}-{d:02}")
+/// Today with its weekday — "Saturday, 2026-09-05" — **on the household's
+/// clock** (`common::household`): the date-line the reader counts "last
+/// weekend" back from, and it is the day the family is living in while the
+/// box's own UTC day is already tomorrow (the owner's report, 2026-10-04 — the
+/// assistant's sense of *now* ran five hours ahead of the person asking).
+///
+/// The zone is handed in rather than read here, so the cell says the same thing
+/// on a laptop in New York and a build box in UTC — the way
+/// `slepau/tavla/src/proxy.rs::current_time_context` takes its instant.
+pub fn today_line(zone: Tz, secs: u64) -> String {
+	household::at(zone, secs).format("%A, %Y-%m-%d").to_string()
 }
 
 #[cfg(test)]
@@ -268,12 +247,16 @@ mod tests {
 	}
 
 	#[test]
-	fn today_reads_off_the_clock() {
-		assert_eq!(today_ymd(0), "1970-01-01");
-		assert_eq!(today_ymd(951_782_400), "2000-02-29");
-		assert_eq!(today_ymd(1_788_573_397), "2026-09-05");
-		assert_eq!(today_line(1_788_573_397), "Saturday, 2026-09-05");
-		assert_eq!(today_line(0), "Thursday, 1970-01-01");
+	fn today_reads_off_the_households_clock() {
+		let utc: Tz = "UTC".parse().unwrap();
+		let ny: Tz = "America/New_York".parse().unwrap();
+		assert_eq!(today_line(utc, 0), "Thursday, 1970-01-01");
+		assert_eq!(today_line(utc, 1_788_573_397), "Saturday, 2026-09-05");
+		// The instant this whole change is about — the box's own line,
+		// `2026-10-04T01:20Z` — is still Saturday the 3rd at the family's table,
+		// and Sunday the 4th only on the machine's UTC clock.
+		assert_eq!(today_line(ny, 1_791_076_800), "Saturday, 2026-10-03");
+		assert_eq!(today_line(utc, 1_791_076_800), "Sunday, 2026-10-04");
 	}
 
 	#[test]

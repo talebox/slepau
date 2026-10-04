@@ -1,6 +1,7 @@
 //! The semantic pass — evidence and judgment, run after every sweep,
-//! still zero cloud unless the household pointed the URLs somewhere else
-//! (the landlord clause, a config choice, watched through the meter).
+//! still zero cloud unless the household pointed a model row somewhere
+//! else (the landlord clause, a keeper's own choice on the settings page,
+//! watched through the meter).
 //!
 //! The honesty rules, enforced here:
 //!
@@ -20,8 +21,10 @@
 //!   (`/librarian/thumb/{hash}?max=…`) and its excerpt
 //!   (`/librarian/hear/{hash}?secs=…`), all the same gate; an over-cap
 //!   answer is a *named, cached* skip, never a retry loop;
-//! - **no model, no problem** — with no upstream configured, the looks
-//!   and the judgments idle; the stem rung of the clusters still runs,
+//! - **no model, no problem** — each job asks its own binding
+//!   (`common::models::ask`), and a binding with nothing behind it means
+//!   that job idles: the looks and reads, the listens and the judgments
+//!   each say so on their own. The stem rung of the clusters still runs,
 //!   free, and the deterministic floor (`by-date/`, `by-kind/`) stands;
 //! - **describes, never writes** — `describe_group`'s reply becomes a
 //!   facet index (`render_labels`), never a move: the librarian holds no
@@ -30,7 +33,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use common::{
-	knobs,
+	knobs, models,
 	utils::{LockedAtomic, MutexRecover, get_secs},
 };
 use lazy_static::lazy_static;
@@ -209,9 +212,9 @@ pub fn room_taken(db: &LockedAtomic<DB>) {
 	db.patience.big_until = 0;
 }
 
-/// Is the big model listening right now? Any HTTP answer counts — even a
-/// 404 from a box that doesn't serve `/v1/models` — only silence (a
-/// timeout, a refused connection) says no.
+/// Is the model a job asks listening right now? Any HTTP answer counts — even a
+/// 404 from a box that doesn't serve `/v1/models` — only silence (a timeout, a
+/// refused connection) says no.
 pub async fn awake(client: &reqwest::Client, upstream: &str) -> bool {
 	let said = client
 		.get(format!("{}/v1/models", upstream.trim_end_matches('/')))
@@ -220,18 +223,14 @@ pub async fn awake(client: &reqwest::Client, upstream: &str) -> bool {
 		.await;
 	// The probe is a dial like any other: what it heard is what the
 	// settings page reports, so nobody needs a door that dials on request.
+	// It rides the **binding** the judge job asks ([`models::JUDGE`]), which
+	// is the dropdown the page draws it under.
 	match &said {
-		Ok(_) => knobs::record(BIG, true, ""),
-		Err(err) => knobs::record(BIG, false, &why(err)),
+		Ok(_) => knobs::record(models::JUDGE, true, ""),
+		Err(err) => knobs::record(models::JUDGE, false, &why(err)),
 	}
 	said.is_ok()
 }
-
-/// The three addresses lanli dials, by knob name — one spelling, not one
-/// per call site.
-pub const BIG: &str = "models.big";
-pub const SMALL: &str = "models.small";
-pub const TRANSCRIBER: &str = "models.transcriber";
 
 /// A transport failure in one line, for the settings page: reqwest says
 /// the whole chain of causes, and the page has room for a sentence.
@@ -523,32 +522,39 @@ pub struct PassEnv {
 	/// the receipt pass's doors. Plumbing, not a setting: it is *where the
 	/// box's own service is*, and it stays on the environment.
 	pub media: Option<String>,
-	/// The small model's chat upstream (`models.small`), OpenAI-shaped,
-	/// multimodal: the looks and the reads.
+	/// The quick job's chat upstream — the row `models.quick` asks
+	/// (`common::models::ask`), OpenAI-shaped, multimodal: the looks and the
+	/// reads. Nothing bound means nobody, and the looks idle.
 	pub chat: Option<String>,
-	/// The household's big model box (`models.big`): the judgments, the
-	/// answer reader, and `/v1/embeddings` when it has them. The landlord
-	/// clause lives here — a cloud URL is the household's own choice;
-	/// lanli treats it as a URL and meters it visibly.
+	/// The judge row's box (`models.judge`): the judgments, the answer
+	/// reader. The landlord clause lives here — a cloud URL is the
+	/// household's own choice; lanli treats it as a URL and meters it
+	/// visibly.
 	pub upstream: Option<String>,
-	/// `models.small_name` — what to ask the small one by.
+	/// The quick row's name — what to ask it by.
 	pub small_model: String,
-	/// `models.embed_name` — what turns words into numbers.
+	/// The embedding row's name — the identity of the vectors this box
+	/// writes, which is why it is the *name* and never the address: the
+	/// sidecars and the offsets belong to the model, wherever it answers.
 	pub embed_model: String,
-	/// `models.big_name` — what to ask the big one by.
+	/// The embedding row's own address, where `/v1/embeddings` answers. A
+	/// field of its own because the embedding job is its own row: it used to
+	/// dial the big model's address with this name, which was one endpoint's
+	/// spelling of another's job.
+	pub embed_url: Option<String>,
+	/// The judge row's name — what to ask it by.
 	pub big_model: String,
 	/// `librarian.judgments_per_sweep` — group judgments per sweep.
 	pub judge_budget: u64,
 	/// `librarian.looks_per_sweep` — looks and reads per sweep.
 	pub look_budget: u64,
-	/// The transcriber's door (`models.transcriber`), the whole URL —
+	/// The hearing row's door (`models.hear`), the whole URL —
 	/// whisper.cpp's `/inference` or an OpenAI-shaped
 	/// `/v1/audio/transcriptions`: the listens. Unset means no ears.
 	pub hear: Option<String>,
-	/// `models.transcriber_name` — named in the form when the door wants
-	/// one.
+	/// The hearing row's name — named in the form when the door wants one.
 	pub hear_model: Option<String>,
-	/// `models.transcriber_key` — a bearer token, when the door wants one.
+	/// The hearing row's bearer token, when the door wants one.
 	pub hear_key: Option<String>,
 	/// `librarian.listens_per_sweep` — listens per sweep.
 	pub hear_budget: u64,
@@ -561,27 +567,62 @@ pub struct PassEnv {
 
 impl PassEnv {
 	/// The settings this pass runs on, **read fresh every sweep**
-	/// (`common::knobs`, mtime-cached at a second): a keeper who points the
-	/// big model somewhere else from a phone is heard on the next sweep,
-	/// with nothing to restart. The paths around it — media's address, the
-	/// savefile, the lease's cap — are plumbing and tuning, and stay where
-	/// they were.
+	/// (`common::knobs`, mtime-cached at a second): a keeper who points a model
+	/// somewhere else from a phone is heard on the next sweep, with nothing to
+	/// restart. The paths around it — media's address, the savefile, the lease's
+	/// cap — are plumbing and tuning, and stay where they were.
+	///
+	/// **Every job asks its own binding** (`common::models::ask`), and what it
+	/// gets is what the keeper picked: a row, or nobody. `Asked::None` is the
+	/// ordinary *no model, no problem* — that job idles. `Asked::Refused` is a
+	/// binding the keeper mis-set, and it is **recorded under the binding's own
+	/// name** so the settings page says why beside the dropdown that caused it,
+	/// rather than idling in silence.
 	pub fn from_env() -> Self {
-		// Empty is "nobody has said" for these two, the same as an address:
-		// the transcriber's form simply leaves the field out.
+		let asked = |knob: &'static str| match models::ask(knob) {
+			models::Asked::Model(row) => Some(row),
+			models::Asked::None => None,
+			models::Asked::Refused(why) => {
+				knobs::record(knob, false, &why);
+				None
+			},
+		};
+		Self::over(
+			asked(models::JUDGE),
+			asked(models::QUICK),
+			asked(models::HEAR),
+			asked(models::EMBED),
+		)
+	}
+
+	/// [`PassEnv::from_env`]'s field map, given the four rows the box asks —
+	/// the ask taken out, so the mapping is a thing a test can hand rows to
+	/// rather than one that has to race the process's own `knobs.json`.
+	fn over(
+		judge: Option<models::Row>,
+		quick: Option<models::Row>,
+		hear: Option<models::Row>,
+		embed: Option<models::Row>,
+	) -> Self {
+		// Empty is "nobody has said" for the hearing row's two, the same as an
+		// address: the door's form simply leaves the field out.
 		let said = |v: String| Some(v).filter(|v| !v.is_empty());
 		Self {
 			media: crate::kurji_url(),
-			chat: knobs::url("models.small"),
-			upstream: knobs::url("models.big"),
-			small_model: knobs::text("models.small_name"),
-			embed_model: knobs::text("models.embed_name"),
-			big_model: knobs::text("models.big_name"),
+			chat: quick.as_ref().map(|row| row.url.clone()),
+			upstream: judge.as_ref().map(|row| row.url.clone()),
+			small_model: quick.map(|row| row.name).unwrap_or_default(),
+			embed_model: embed
+				.as_ref()
+				.map(|row| row.name.clone())
+				.unwrap_or_default(),
+			embed_url: embed.map(|row| row.url.clone()),
+			big_model: judge.map(|row| row.name).unwrap_or_default(),
 			judge_budget: knobs::count("librarian.judgments_per_sweep"),
 			look_budget: knobs::count("librarian.looks_per_sweep"),
-			hear: knobs::url("models.transcriber"),
-			hear_model: said(knobs::text("models.transcriber_name")),
-			hear_key: said(knobs::text("models.transcriber_key")),
+			hear: hear.as_ref().map(|row| row.url.clone()),
+			hear_model: hear.as_ref().and_then(|row| said(row.name.clone())),
+			hear_key: hear.as_ref().and_then(|row| said(row.key.clone())),
 			hear_budget: knobs::count("librarian.listens_per_sweep"),
 			blob_max: crate::var("BLOB_MAX")
 				.and_then(|v| v.parse().ok())
@@ -690,8 +731,20 @@ pub async fn pass_once(
 	if let Some(media) = &env.media {
 		lease_pass(env, media, token, client, db, nudges, &mut stats).await;
 	}
+	// The embeddings, on **their own row's address**: the job a keeper binds
+	// under Embedding, which used to ride the big model's wakefulness and
+	// dial its address. Same reason the lease sits outside the judge's block —
+	// one endpoint being busy or away says nothing about another. The patience
+	// flag is read into a plain bool first: a read guard in the condition
+	// would live through the await below and meet its own write lock.
+	let embeddings_off = read_db(db).patience.no_embeddings;
+	if let Some(embed) = &env.embed_url
+		&& !embeddings_off
+	{
+		tier3_pass(env, embed, client, db, nudges, &mut stats).await;
+	}
 	if let Some(upstream) = &env.upstream {
-		// The big model answers one request at a time, and a person's own
+		// The judge model answers one request at a time, and a person's own
 		// question outranks the librarian's. Busy or away this pass means
 		// the judgments wait for the next sweep — never the looks.
 		let now = get_secs();
@@ -707,9 +760,6 @@ pub async fn pass_once(
 				patience.big_until - now
 			);
 		} else if awake(client, upstream).await {
-			if !patience.no_embeddings {
-				tier3_pass(env, upstream, client, db, nudges, &mut stats).await;
-			}
 			moved |= judge_pass(env, upstream, client, db, nudges, settle, &mut stats).await;
 		} else {
 			let room = give_room(db, now);
@@ -991,7 +1041,9 @@ async fn judge_pass(
 
 	let mut landed = false;
 	let mut upstream_down = false;
-	let mut dial = Dial::on(BIG);
+	// The judgments ride the binding the page draws them under
+	// ([`models::JUDGE`]) — the same name `awake`'s probe reports under.
+	let mut dial = Dial::on(models::JUDGE);
 	// Nudged paths this pass couldn't afford — handed back to the queue
 	// at the tail rather than dropped, which is what "stays nudged for
 	// the next" always claimed and never did (R13).
@@ -1708,7 +1760,7 @@ async fn chat_asked(
 impl SpendKind for LookSpend {
 	type Snapshot = LookFact;
 	type Reply = Value;
-	const KNOB: &'static str = SMALL;
+	const KNOB: &'static str = models::QUICK;
 	const WHO: &'static str = "the household model";
 
 	fn model(env: &PassEnv) -> String { env.small_model.clone() }
@@ -1957,7 +2009,7 @@ struct HearSpend;
 impl SpendKind for HearSpend {
 	type Snapshot = ();
 	type Reply = String;
-	const KNOB: &'static str = TRANSCRIBER;
+	const KNOB: &'static str = models::HEAR;
 	const WHO: &'static str = "the transcriber";
 
 	fn model(env: &PassEnv) -> String {
@@ -2324,10 +2376,10 @@ fn embed_pass(env: &PassEnv, db: &LockedAtomic<DB>, stats: &mut PassStats) {
 	}
 }
 
-/// **Tier 3, rung 2 — the household door** (`UPSTREAM_URL/v1/embeddings`),
-/// an optional upgrade over rung 1: a different model, a different
-/// sidecar file, and where it is configured it embeds *in addition*, so
-/// the rungs that want quality read it first.
+/// **Tier 3, rung 2 — the household door** (the embedding row's own address,
+/// `/v1/embeddings`), an optional upgrade over rung 1: a different model, a
+/// different sidecar file, and where it is configured it embeds *in addition*,
+/// so the rungs that want quality read it first.
 ///
 /// It embeds the leased head [`lease_pass`] already cached — it no longer
 /// leases anything itself, so a household that turns this off keeps its
@@ -2923,73 +2975,72 @@ mod tests {
 	/// librarian idling and nobody able to say why.
 	#[test]
 	fn every_setting_the_pass_asks_for_is_in_the_table() {
+		let schema = common::knobs::schema();
+		// The four jobs, each a binding — a job asks a binding and nothing else
+		// (`common::models::ask`).
+		for name in [models::JUDGE, models::QUICK, models::HEAR, models::EMBED] {
+			let knob = schema
+				.of(name)
+				.unwrap_or_else(|| panic!("{name} isn't a setting"));
+			assert_eq!(knob.kind, common::knobs::Kind::Binding, "{name}");
+		}
 		for name in [
-			"models.big",
-			"models.big_name",
-			"models.small",
-			"models.small_name",
-			"models.embed_name",
-			"models.transcriber",
-			"models.transcriber_name",
-			"models.transcriber_key",
 			"librarian.judgments_per_sweep",
 			"librarian.looks_per_sweep",
 			"librarian.listens_per_sweep",
 		] {
-			assert!(
-				common::knobs::schema().of(name).is_some(),
-				"{name} isn't a setting"
-			);
+			assert!(schema.of(name).is_some(), "{name} isn't a setting");
 		}
 	}
 
-	/// A box nobody has told about a model: three empty addresses, so the
-	/// looks, the listens and the judgments all idle — and the names and
-	/// the budgets are already there for the day one arrives. Pinned off
-	/// the table rather than off the environment, since these are the very
-	/// defaults the code no longer carries.
+	/// **Every field comes from its own binding.** The judge's row is the
+	/// judgment's address and name, the quick row is the look's, the hearing
+	/// row is the listen's — name and key with it — and the embedding job dials
+	/// **its own row's address**, which used to be the judge's box wearing the
+	/// embedding model's name.
 	#[test]
-	fn nothing_said_is_three_empty_addresses_and_the_tables_budgets() {
-		let none = std::collections::BTreeMap::new();
-		let said = |name: &str| common::knobs::resolve_from(name, &none, |_| None).0;
-		for address in ["models.big", "models.small", "models.transcriber"] {
-			assert_eq!(said(address), json!(""), "{address}");
-		}
-		assert_eq!(said("models.big_name"), json!("household-big"));
-		assert_eq!(said("models.small_name"), json!("household-small"));
-		assert_eq!(said("models.embed_name"), json!("household-embed"));
-		assert_eq!(said("librarian.judgments_per_sweep"), json!(8));
-		assert_eq!(said("librarian.looks_per_sweep"), json!(64));
-		assert_eq!(said("librarian.listens_per_sweep"), json!(32));
-	}
-
-	/// The installer's old spellings still reach the same settings — a
-	/// shipped box boots off them, and `TIER2_MODEL`/`TIER4_MODEL` are the
-	/// two the code used to fall back to by hand.
-	#[test]
-	fn the_installers_old_spellings_still_reach_the_same_settings() {
-		let none = std::collections::BTreeMap::new();
-		let from = |name: &'static str, spelling: &'static str, raw: &'static str| {
-			common::knobs::resolve_from(name, &none, move |asked| {
-				(asked == spelling).then(|| raw.to_string())
-			})
+	fn every_job_fills_its_fields_from_its_own_row() {
+		let row = |name: &str, url: &str, key: &str| models::Row {
+			name: name.into(),
+			url: url.into(),
+			key: key.into(),
+			caps: vec![],
 		};
-		for (name, spelling, raw) in [
-			("models.big", "LANLI_UPSTREAM_URL", "http://tarak:8080"),
-			("models.small_name", "TIER2_MODEL", "qwen-small"),
-			("models.big_name", "TIER4_MODEL", "qwen-big"),
-			(
-				"models.transcriber",
-				"HEAR_URL",
-				"http://tarak:8081/inference",
-			),
-		] {
-			let (value, origin) = from(name, spelling, raw);
-			assert_eq!(value, json!(raw), "{name} off {spelling}");
-			assert_eq!(origin, common::knobs::Origin::Env {
-				name: spelling.into(),
-			});
-		}
+		let env = PassEnv::over(
+			Some(row("judge-1", "http://judge:9000", "")),
+			Some(row("quick-1", "http://quick:9000", "")),
+			Some(row("whisper-1", "http://hear:8077/inference", "sk-hear")),
+			Some(row("embed-1", "http://embed:9000", "")),
+		);
+		assert_eq!(env.upstream.as_deref(), Some("http://judge:9000"));
+		assert_eq!(env.big_model, "judge-1");
+		assert_eq!(env.chat.as_deref(), Some("http://quick:9000"));
+		assert_eq!(env.small_model, "quick-1");
+		assert_eq!(env.hear.as_deref(), Some("http://hear:8077/inference"));
+		assert_eq!(env.hear_model.as_deref(), Some("whisper-1"));
+		assert_eq!(env.hear_key.as_deref(), Some("sk-hear"));
+		assert_eq!(env.embed_model, "embed-1", "the vectors' identity");
+		assert_eq!(
+			env.embed_url.as_deref(),
+			Some("http://embed:9000"),
+			"the embedding row's own address, never the judge's"
+		);
+
+		// A job that asks nobody: no address, no name, and nothing to dial —
+		// `Asked::None` is the ordinary *no model, no problem*.
+		let none = PassEnv::over(None, None, None, None);
+		assert!(none.upstream.is_none() && none.chat.is_none());
+		assert!(none.hear.is_none() && none.embed_url.is_none());
+		assert!(none.big_model.is_empty() && none.small_model.is_empty());
+		assert!(none.embed_model.is_empty());
+		assert!(none.hear_model.is_none() && none.hear_key.is_none());
+
+		// The budgets are the table's, not a model's: the same numbers whatever
+		// is bound.
+		assert_eq!(
+			(none.judge_budget, none.look_budget, none.hear_budget),
+			(8, 64, 32)
+		);
 	}
 
 	/// A lease is an answer about one cap and one content, and nothing
@@ -3223,6 +3274,9 @@ mod tests {
 			upstream: Some(base.to_string()),
 			small_model: "fake-small".into(),
 			embed_model: "fake-embed".into(),
+			// The embedding job's own door: tier 3 dials this and never the
+			// judge row's address (`PassEnv::embed_url`).
+			embed_url: Some(base.to_string()),
 			big_model: "fake-big".into(),
 			// The table's own numbers, written out: a test that read the
 			// knobs would be a test of whatever this box happens to be set

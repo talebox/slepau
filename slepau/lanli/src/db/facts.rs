@@ -7,8 +7,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use common::household::{self, Tz};
 use serde::{Deserialize, Serialize};
-use smuni::rules::{DateSource, year_month};
+use smuni::rules::{DateSource, civil_ymd};
 
 use super::{B3, DB};
 
@@ -105,6 +106,14 @@ pub struct Facts {
 	pub phash: Option<u64>,
 }
 
+/// Is `date` a day as this library writes one? Noon UTC, in seconds — the hour
+/// a *day* is written at, because a day has no clock and noon survives every
+/// timezone. The encoding is the web's
+/// (`web/apps/kurji/librarian.js::ts_of_day`) and the box's own
+/// (`slepau/tavla/src/tools/tell_librarian.rs`), and it is **not changed
+/// here**: what changes is which clock reads a date that is *not* one.
+pub const NOON: u64 = 12 * 3600;
+
 fn is_zero(v: &u64) -> bool { *v == 0 }
 fn is_false(v: &bool) -> bool { !v }
 
@@ -118,6 +127,36 @@ impl Facts {
 		self.people = look.people;
 		self.when_guess = look.when.unwrap_or_default();
 		self.look_kind = look.kind.unwrap_or_default();
+	}
+
+	/// **Is this row's date a *moment*** — a real instant, and not a day or a
+	/// wall clock written down?
+	///
+	/// `DateSource::Told` is the one rung both kinds arrive on: a day somebody
+	/// picked, or a box that *told* the librarian, is written at **noon UTC**
+	/// ([`NOON`], `web/apps/kurji/librarian.js::ts_of_day`), while the `X-Taken`
+	/// header a maker sends is the instant it drew the picture
+	/// (`slepau/kurji/src/db/taken.rs::from_headers`) — which is why a made
+	/// picture's own day has to be cut like any other instant.
+	///
+	/// Every other rung is a wall clock and *stays as written*: EXIF carries no
+	/// zone and is read as UTC (`slepau/kurji/src/db/probe.rs::exif_taken`), a
+	/// name's eight digits are a day at midnight, and a day that is read back in
+	/// another zone is a day moved. This is `web/apps/kurji/librarian.js::is_day`
+	/// asked the other way round, on the same encoding.
+	pub fn is_moment(&self) -> bool {
+		self.source == DateSource::Told && self.date % 86_400 != NOON
+	}
+
+	/// **The civil day this row belongs to, on the clock that day was written
+	/// on**: a moment is the household's (`common::household`), and every wall
+	/// clock in here reads as written.
+	pub fn day_of(&self, zone: Tz) -> (i64, u32, u32) {
+		if !self.is_moment() {
+			return civil_ymd(self.date);
+		}
+		let (year, month, day) = household::civil(zone, self.date);
+		(year as i64, month, day)
 	}
 }
 
@@ -187,12 +226,107 @@ impl DB {
 	/// The facet keys one row files under. Only a person's word, EXIF, or
 	/// a name dates a thing (docs/lanli.md, refusals) — an mtime files
 	/// nothing under by-date.
-	pub(super) fn keys_of(facts: &Facts) -> Vec<String> {
+	///
+	/// **The month is cut on the household's clock** (`common::household`),
+	/// because the box cuts it and the family reads it: a picture made at 20:21
+	/// on the 31st was filed under the *next* month — the box's day was already
+	/// the 1st on UTC — so the July a family browsed had a hole in it and August
+	/// had a stranger. A wall clock files as written, for [`Facts::day_of`]'s
+	/// reason. `zone` is handed in rather than read here so the cut is a cell's.
+	pub(super) fn keys_of(facts: &Facts, zone: Tz) -> Vec<String> {
 		let mut keys = vec![format!("kind/{}", facts.kind)];
 		if facts.source != DateSource::Mtime {
-			let (year, month) = year_month(facts.date);
+			let (year, month, _) = facts.day_of(zone);
 			keys.push(format!("date/{year}/{month:02}"));
 		}
 		keys
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn fact(date: u64, source: DateSource) -> Facts {
+		Facts {
+			kind: "image".into(),
+			date,
+			source,
+			..Default::default()
+		}
+	}
+
+	fn zone(name: &str) -> Tz { name.parse().expect("an IANA name") }
+
+	/// **A moment is a real instant, and a wall clock is not.** The rung a
+	/// person's word writes (`told`) carries both kinds, and the noon-UTC
+	/// encoding is the whole difference — the same test
+	/// `web/apps/kurji/librarian.js::is_day` makes on the client.
+	#[test]
+	fn only_a_told_instant_is_a_moment() {
+		assert!(!fact(1_562_198_400, DateSource::Exif).is_moment());
+		assert!(!fact(1_562_198_400, DateSource::Name).is_moment());
+		assert!(!fact(1_562_198_400, DateSource::Mtime).is_moment());
+		assert!(
+			fact(1_562_198_400, DateSource::Told).is_moment(),
+			"midnight is an instant: only noon means *a day*"
+		);
+		assert!(
+			!fact(1_562_198_400 + NOON, DateSource::Told).is_moment(),
+			"noon is"
+		);
+		assert!(fact(1_562_198_400 + 21 * 3600, DateSource::Told).is_moment());
+	}
+
+	/// **The month a picture the box drew at 20:21 local files under is the
+	/// family's**, not the next one: `2026-08-01T01:00Z` is still the evening of
+	/// the 31st in New York, and the facet key follows the family — a July with
+	/// a hole in it and an August with a stranger in it is exactly what the box's
+	/// own UTC cut produced. The zone is handed in, so the cell says the same
+	/// thing on any machine.
+	#[test]
+	fn a_moment_files_under_the_households_month() {
+		let made = fact(1_785_546_000, DateSource::Told);
+		assert_eq!(DB::keys_of(&made, zone("America/New_York")), [
+			"kind/image",
+			"date/2026/07"
+		]);
+		assert_eq!(DB::keys_of(&made, zone("UTC")), [
+			"kind/image",
+			"date/2026/08"
+		]);
+	}
+
+	/// **A wall clock and a picked day stay as written**, which is what the
+	/// doctrine's second rule says and why this is not one flat
+	/// `household::civil` over `facts.date`: a camera's `DateTimeOriginal` carries
+	/// no zone and is stored read as UTC
+	/// (`slepau/kurji/src/db/probe.rs::exif_taken`), so cutting it on a −4 clock
+	/// would move a photograph taken at 00:30 on the 1st into June; and a day
+	/// somebody picked is written at noon UTC so that the day survives every
+	/// zone — even the ones past the date line.
+	#[test]
+	fn a_wall_clock_and_a_picked_day_stay_as_written() {
+		let camera = fact(1_561_941_000, DateSource::Exif);
+		assert_eq!(DB::keys_of(&camera, zone("America/New_York")), [
+			"kind/image",
+			"date/2019/07"
+		]);
+		let picked = fact(1_564_574_400, DateSource::Told); // noon UTC, 31 July
+		assert_eq!(
+			DB::keys_of(&picked, zone("Pacific/Kiritimati")),
+			["kind/image", "date/2019/07"],
+			"a day is a day, +14 or not"
+		);
+	}
+
+	/// An mtime dates nothing, as it always did — the refusal is the by-date
+	/// facet's own (`docs/lanli.md`).
+	#[test]
+	fn an_mtime_still_files_nowhere_by_date() {
+		assert_eq!(
+			DB::keys_of(&fact(1_785_546_000, DateSource::Mtime), zone("UTC")),
+			["kind/image"]
+		);
 	}
 }

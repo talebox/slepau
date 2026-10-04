@@ -325,6 +325,10 @@ impl DB {
 		// asks the same two questions of the same handful of reps for
 		// every one of a burst's twelve, and `keys_of` is two `format!`s
 		// a piece.
+		// **The household's clock, read once.** Every `date/…` key below is cut on
+		// it (`Facts::day_of`): the family's months are the box's own months, and
+		// the knob behind this is read once per rebuild rather than per row.
+		let zone = common::household::zone();
 		let reps: BTreeSet<&B3> = folded.values().copied().collect();
 		let rep_stands: BTreeMap<&B3, (Vec<String>, &BTreeSet<String>)> = reps
 			.into_iter()
@@ -332,11 +336,11 @@ impl DB {
 				self
 					.facts
 					.get(rep)
-					.map(|r| (rep, (Self::keys_of(r), &r.owners)))
+					.map(|r| (rep, (Self::keys_of(r, zone), &r.owners)))
 			})
 			.collect();
 		for (b3, facts) in &self.facts {
-			for key in Self::keys_of(facts) {
+			for key in Self::keys_of(facts, zone) {
 				if key.starts_with("date/")
 					&& folded.get(b3).is_some_and(|rep| {
 						rep_stands.get(*rep).is_some_and(|(keys, owners)| {

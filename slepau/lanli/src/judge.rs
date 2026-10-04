@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use smuni::{
 	judgment::{self, Judgment},
-	rules::{DateSource, civil_ymd},
+	rules::DateSource,
 };
 
 use crate::{
@@ -267,12 +267,18 @@ pub fn canonical_input(db: &DB, g: &Group, parent: Option<&Judgment>) -> String 
 		out.push_str(&format!("dirs: {}\n", dirs.join(", ")));
 	}
 	out.push_str("members: row\tname\ttype\tsize\ttaken\tlabels\tpeople\tkind\tcaption\n");
+	// The day a row's date names, **on the clock that date was written on**
+	// (`slepau/lanli/src/db/facts.rs::Facts::day_of`): the household's for a
+	// moment — a picture the box drew belongs to the day the family was living
+	// in, not the box's UTC tomorrow — and as written for a wall clock. Read once
+	// here, not per row: the knob is a file on disk.
+	let zone = common::household::zone();
 	for (row, (_, b3)) in listing_rows(db, g).into_iter().enumerate() {
 		let Some(f) = db.get(b3) else { continue };
 		let taken = match f.source {
 			DateSource::Mtime => "-".to_string(),
 			src => {
-				let (y, m, d) = civil_ymd(f.date);
+				let (y, m, d) = f.day_of(zone);
 				format!("{y:04}-{m:02}-{d:02} {}", source_word(src))
 			},
 		};

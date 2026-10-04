@@ -103,8 +103,9 @@ The pool lane seals **checkpoint + ops-since**, not a whole snapshot: deltas
 are bytes-proportional-to-change, so chunk-class services seal per commit —
 household RPO ≈ 0 — while pool bytes go *down*.
 
-- **Checkpoint when** `ops_since_checkpoint > 10_000` OR
-  `24 h elapsed && at least 1 op` — plus one free checkpoint on clean
+- **Checkpoint when** `ops_since_checkpoint > max(10_000, core_rows / 4)` —
+  a fixed floor on a small spine, a quarter of the corpus once that is more
+  — OR `24 h elapsed && at least 1 op` — plus one free checkpoint on clean
   shutdown, so every clean restart is a fresh base.
 - **Trim behind the checkpoint, a proven live floor, and an installed
   base.** The seal drops each author's entries below the checkpoint, the

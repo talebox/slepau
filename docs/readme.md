@@ -116,3 +116,35 @@ dead end.
 | `builder_bench_2026-09-09.md` | `docs/lanli.md` §The bench (open) (ids 4.4–4.9); §1–§2 were already in `docs/room.md` |
 | `code_review_2026-09-12.md` | `docs/timeline.md` §2 (the reviews bullet — F5, F6, Q10's oversized files) |
 | `code_review_2026-09-12b.md` | `docs/timeline.md` §2 (the reviews bullet — all its findings fixed; F5/F6 and Q10's residual named) |
+
+**2026-09-16 — the tales review pass:**
+
+| gone | folded into |
+|---|---|
+| `tales/luka.md`, `tales/remembering.md`, `tales/the_family.md` | their successor tales, as `docs/tales/README.md` said they would; two keeper lines were rescued into *The log gossips* and *The spine*. The corpus stays 22 tales in the same order — `docs/tales/` and its `README.md` own the rules now |
+
+**2026-09-11 — the set sheds what it outgrew:**
+
+| gone | folded into |
+|---|---|
+| `dacru_restructure.md` | `docs/dacru.md` §Open questions (the restructure's named residuals, and its chunk-side asks) |
+| `issues_2026-08-28.md` | the per-crate `TO_FIX` files (`app/TO_FIX.md`, `pool/TO_FIX.md`); its release decisions are `docs/talebox_release.md` |
+| `lanli_now.md` | `docs/lanli.md` §Open questions (the still-open notes and the screenshot rule; the seam list owns what is built) |
+| `review_phase7_2026-09-08.md` | `builder_bench_2026-09-09.md` §4 (the still-open builder/views items, stated inline) and `docs/room.md`; its blockers were fixed and pinned (the mount deadlock `e8ae3967`, person/event `64e8c6ad`, the settle gate `13cf5963`) |
+
+**2026-09-04 / 09-03 / 09-02 — the tales lock-ins:**
+
+| gone | folded into |
+|---|---|
+| `tales/lunch.md`, `tales/one_of_it.md`, `tales/the_rehearsal.md`, `tales/two_doors.md`, `tales/a_fixture.md`, `tales/the_tales.md` | `docs/tales/` — each was a superseded or consolidated tale, not a plan; the corpus and its `README.md` hold the canon |
+
+**2026-08-26 — the point-in-time triage retires:**
+
+| gone | folded into |
+|---|---|
+| `app_audit.md`, `app_platform.md` | `app/TO_FIX.md` (the open remainder of the 2026-08-24 audits; the fixed findings' record is git history) |
+| `pool_audit.md` | `pool/TO_FIX.md` (the audit's deliberate deferrals; the fixed findings' record is git history) |
+| `talebox_mvp.md` | `app/TO_FIX.md` (its open items; the itch it planned is built) |
+| `talebox_consolidation.md` | `docs/talebox_implementation.md` (what the code converges to) and the per-crate `TO_FIX` files |
+| `talebox_diagrams.md` | `docs/talebox_implementation.md` (the dev-facing overview graph) |
+| `routing_plan.md` | the tree: `config/routes.toml` (the table) and `scripts/nginx.nu` (the renderer) |

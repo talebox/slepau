@@ -15,7 +15,6 @@ use std::{
 use auth::validate::KP;
 use axum::{
 	Router,
-	error_handling::HandleErrorLayer,
 	extract::FromRef,
 	routing::{get, post},
 };
@@ -50,11 +49,7 @@ pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
 
 /// The socket options samn's `/stream` runs with.
 pub fn socket_opts(user: &auth::UserClaims) -> SocketOpts {
-	SocketOpts {
-		conf: Some(conf()),
-		valid: Some(auth::revoke::still_valid(user)),
-		..Default::default()
-	}
+	SocketOpts::authenticated(Some(conf()), auth::revoke::still_valid(user))
 }
 
 /// Shared handler state: the mesh's DB, the queue a command rides out to
@@ -85,7 +80,7 @@ impl FromRef<AppState> for mpsc::Sender<RadioSyncType> {
 /// written for the tests would agree with this one right up until it
 /// didn't.
 pub fn router(state: AppState) -> Router {
-	Router::new()
+	let app = Router::new()
 		// The test lane's doors: `GET /{key}` (a node's whole log) and `POST
 		// /command/wait` (queue and wait) are driven only by this file's own
 		// router test — the app uses `/command` and `/stream`
@@ -100,14 +95,8 @@ pub fn router(state: AppState) -> Router {
 			StatusCode::REQUEST_TIMEOUT,
 			Duration::from_secs(30),
 		))
-		.layer(
-			tower::ServiceBuilder::new()
-				.layer(HandleErrorLayer::new(|_| async {
-					StatusCode::SERVICE_UNAVAILABLE
-				}))
-				.concurrency_limit(100),
-		)
-		.with_state(state)
+		.with_state(state);
+	common::serve::shed(app, None)
 }
 
 pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {

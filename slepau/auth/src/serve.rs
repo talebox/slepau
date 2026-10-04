@@ -11,7 +11,6 @@ use std::{
 
 use axum::{
 	Router,
-	error_handling::HandleErrorLayer,
 	extract::FromRef,
 	routing::{delete, get, patch, post},
 };
@@ -111,7 +110,7 @@ pub fn router(state: AppState) -> Router {
 	let governor_conf = governor(2, 5);
 	let governor_conf_relaxed = governor(5, 30);
 
-	Router::new()
+	let app = Router::new()
 		// **The box's own doors.** Everything here is a machine, a key or a
 		// box-wide default — the half of the ladder a shell on this hardware
 		// would open anyway (docs/auth_super.md, "The rule").
@@ -225,18 +224,12 @@ pub fn router(state: AppState) -> Router {
 			StatusCode::REQUEST_TIMEOUT,
 			Duration::from_secs(30),
 		))
-		.layer(
-			tower::ServiceBuilder::new()
-				.layer(HandleErrorLayer::new(|_| async {
-					StatusCode::SERVICE_UNAVAILABLE
-				}))
-				.concurrency_limit(100),
-		)
-		.with_state(state)
+		.with_state(state);
 	// If we're local, then allow cors
 	// if URL.domain().and_then(|v| Some(v == "localhost")) == Some(true) {
 	// }
 	// app = app.layer(CorsLayer::permissive());
+	common::serve::shed(app, None)
 }
 
 pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {

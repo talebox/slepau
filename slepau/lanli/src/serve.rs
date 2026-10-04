@@ -167,7 +167,7 @@ pub fn router(state: AppState) -> Router {
 
 	// Both spellings, like kurji: nginx and the front door strip
 	// `/lanli/`, a direct dev port doesn't.
-	Router::new()
+	let app = Router::new()
 		.route(
 			"/stream",
 			get(socket::websocket_handler)
@@ -214,14 +214,8 @@ pub fn router(state: AppState) -> Router {
 				.layer(GovernorLayer::new(strict)),
 		)
 		.layer(axum::middleware::from_fn(auth::validate::authenticate))
-		.layer(
-			tower::ServiceBuilder::new()
-				.layer(axum::error_handling::HandleErrorLayer::new(|_| async {
-					StatusCode::SERVICE_UNAVAILABLE
-				}))
-				.concurrency_limit(100),
-		)
-		.with_state(state)
+		.with_state(state);
+	common::serve::shed(app, None)
 }
 
 /// The logged-in doors — proposals, told, about, search — once per spelling:
@@ -281,11 +275,7 @@ fn model_routes(prefix: &str) -> Router<AppState> {
 /// The socket options lanli's `/stream` runs with — plain text, and this
 /// service's own durability.
 pub fn socket_opts(user: &auth::UserClaims) -> SocketOpts {
-	SocketOpts {
-		conf: Some(conf()),
-		valid: Some(auth::revoke::still_valid(user)),
-		..Default::default()
-	}
+	SocketOpts::authenticated(Some(conf()), auth::revoke::still_valid(user))
 }
 
 #[cfg(test)]

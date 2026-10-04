@@ -13,7 +13,6 @@ use std::{
 
 use axum::{
 	Router,
-	error_handling::HandleErrorLayer,
 	extract::{DefaultBodyLimit, FromRef},
 	middleware::from_fn,
 	routing::{get, post},
@@ -102,7 +101,7 @@ pub fn router(state: AppState) -> Router {
 	// /repos/bundle`.
 	// Both spellings, like kurji: nginx and the front door strip
 	// `/progra/`, a direct dev port doesn't.
-	Router::new()
+	let app = Router::new()
 		.route(
 			"/repos",
 			get(ends::repos_list)
@@ -144,14 +143,8 @@ pub fn router(state: AppState) -> Router {
 		// Every route: progra has no public face — whose repos load is
 		// decided by who is asking.
 		.layer(from_fn(auth::validate::authenticate))
-		.layer(
-			tower::ServiceBuilder::new()
-				.layer(HandleErrorLayer::new(|_| async {
-					StatusCode::SERVICE_UNAVAILABLE
-				}))
-				.concurrency_limit(100),
-		)
-		.with_state(state)
+		.with_state(state);
+	common::serve::shed(app, None)
 }
 
 pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {

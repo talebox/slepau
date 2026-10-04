@@ -199,6 +199,28 @@ pub struct SocketOpts {
 	pub valid: Option<Box<dyn Fn() -> bool + Send + Sync>>,
 }
 
+impl SocketOpts {
+	/// **The options every authenticated slepau socket mounts**: the
+	/// service's own `conf` for the sealed-sequence broadcasts (or `None`
+	/// for one with no pool, like tavla), and the credential re-checked on
+	/// every ping tick.
+	///
+	/// The check itself is the caller's — `auth::revoke::still_valid` —
+	/// because `common` sits *below* `auth` (audit §12); what is shared
+	/// here is the shape, so a new service cannot mount a socket that
+	/// broadcasts a neighbor's sequence or never checks a revocation.
+	pub fn authenticated(
+		conf: Option<&'static Conf>,
+		still_valid: Box<dyn Fn() -> bool + Send + Sync>,
+	) -> Self {
+		Self {
+			conf,
+			valid: Some(still_valid),
+			..Default::default()
+		}
+	}
+}
+
 /// **Has the pen of this connection's dataset moved since it opened?**
 ///
 /// A doc that moves a pen puts [`ResourceMessage::close_all`] on the

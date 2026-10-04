@@ -40,9 +40,12 @@ enums (`RecordError`, `SourceError`, `BootError`, `TargetError`).
 
 ## Boot, key first
 
-The client is given a **root public key** — typed hex, a QR, an invite
-`{root, secret, at?}`, or a per-family build's embedded key — never an
-address. Boot is a ladder:
+The client is given a **root public key** — typed hex, a QR, a box's pair
+link `https://<box>/pair?r=<hex>&a=<address>` (each `a` repeatable and
+written exactly as the record lists it), the invite blob
+`{root, secret, at}` (one address or a list of them), or a per-family
+build's embedded key. Never a *typed* address: the link or the blob carries
+the addresses, and a bare key names none. Boot is a ladder:
 
 1. **Ask a source.** `RecordSource::record(root) -> Result<SignedRecord,
    SourceError>` is the one seam: `Directory { bases }`
@@ -58,7 +61,8 @@ address. Boot is a ladder:
    equal digest is a no-op.
 4. **Fall back to the cache.** No source answered, or every answer refused:
    the cached record boots. No cache either: one sentence — "I have your key
-   but nowhere to ask for it yet" — never a URL prompt.
+   but nowhere to ask for it yet. Ask your admin for the invite link, or the
+   box's address." — never a URL prompt.
 5. **Dial, then repair.** The first session asks that box for `/f/<root>` and
    adopts the answer under the rules above — one call in `conn`'s connect
    prologue, never fatal.
@@ -165,11 +169,24 @@ its own journal. The chrome shows the active family's spoken name beside
 The Tauri shell boots key-first:
 
 - **First run** accepts the root key (hex), an invite JSON or an invite link,
-  each yielding `(root, secret?, at?)`; QR scanning is the same string
-  through the platform scanner — a device-pass item, named as a gap.
+  each yielding `(root, secret?, at?)`; on Android the same string can be
+  scanned — a Scan button on that screen fills the same field a paste does,
+  and the core's parser reads it once (`commands::scan`). The camera paint
+  itself is still a device-pass.
+- **The `talebox://` door**: a shared pair link
+  `talebox://pair?r=<hex>&a=<address>` opens the app and takes the same
+  parse as a paste — one format, a second door, no second reader
+  (`Spec::parse`, `src-tauri/src/deeplink.rs`). Android registers
+  `VIEW`/`BROWSABLE` on the `singleTask` activity; the Arch package's
+  `.desktop` declares `MimeType=x-scheme-handler/talebox;` with `Exec=… %u`.
+  A custom scheme cannot be verified like an `https` app link, so with more
+  than one app claiming `talebox` Android may show a chooser — and an
+  `https` app link is impossible here anyway, because an intent filter needs
+  a concrete host and the host is each box's own address.
 - **The shell's commands** are `family_get`/`family_set`/`families`/
   `family_switch` (`node_get`/`node_set` retired); `shell_state` reports the
-  family's name and whether we hold a token. `http::forward` and `protocol.rs`
+  family's name, whether we hold a token, and whether this device has a code
+  scanner (`scan` is the phone's own). `http::forward` and `protocol.rs`
   carry to the current target; the islands are served by any box at the same
   paths.
 - **Offline promises bind unchanged** (`docs/offline.md`): mirror, pending

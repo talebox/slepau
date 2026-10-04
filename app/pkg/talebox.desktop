@@ -1,12 +1,18 @@
 [Desktop Entry]
 Categories=Office;
 Comment=Your notes, at home, offline-first
-Exec=talebox-app
+Exec=talebox-app %u
 StartupWMClass=talebox-app
 Icon=talebox-app
 Name=Talebox
 Terminal=false
 Type=Application
+# The `talebox://` handler. `%u` is what makes xdg-open hand the URL to
+# `talebox-app` at all, and MimeType is what makes the desktop find this
+# entry when a link is opened: a packaged app declares its own scheme
+# handler, so the first click works before the app has ever run its
+# self-registration (src-tauri/src/deeplink.rs).
+MimeType=x-scheme-handler/talebox;
 Actions=Quit;
 
 # The way out that doesn't need a status area.

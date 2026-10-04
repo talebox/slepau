@@ -124,6 +124,15 @@ launcher — run navigate → assert layout facts → screenshot, at 360×800,
 
 ## Loose ends
 
+- **The `talebox://` door's actual delivery is a device pass.** The shell's
+  behaviour is cell-tested (`app/src/deeplink.test.js`) and the Rust compiles
+  for Android (`cargo tauri android build` links the plugin and the app), but
+  nothing here can *tap a link*: install the APK on a phone, open
+  `talebox://pair?r=<64-hex>&a=<address>` from a browser (or `adb shell am
+  start -a android.intent.action.VIEW -d 'talebox://…'`), and confirm the app
+  comes forward and names the family. On Arch, install the package and click a
+  `talebox://` link. A custom scheme cannot be verified like an `https` app
+  link, so a second app claiming `talebox` may raise a chooser.
 - `Event::Reminted` is handled in the app core and emitted as
   `talebox://reminted`, but **no web code listens** — a re-minted create
   strands the editor on the dead id. Pre-existing gap; worth a scenario once

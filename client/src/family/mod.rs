@@ -558,7 +558,11 @@ impl std::fmt::Display for BootError {
 			Self::Refused(err) => write!(f, "{err}"),
 			Self::Store(err) => write!(f, "{err}"),
 			Self::Nowhere { .. } => {
-				write!(f, "I have your key but nowhere to ask for it yet.")
+				write!(
+					f,
+					"I have your key but nowhere to ask for it yet. Ask your admin for \
+					 the invite link, or the box's address."
+				)
 			},
 		}
 	}

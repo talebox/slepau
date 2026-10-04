@@ -28,6 +28,26 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+
+            <!-- The `talebox://pair?r=…&a=…` door: a shared pair link opens the
+                 app the way a paste configures it. A custom scheme cannot be
+                 verified like an https app link, so with more than one app
+                 claiming `talebox` Android may show a chooser; an https app
+                 link is impossible here anyway (an intent filter needs a
+                 concrete host and the host is each box's own address). The
+                 block between the AUTO-GENERATED markers is what Tauri's
+                 deep-link plugin re-writes from tauri.conf.json — kept here so
+                 a bare clone already handles the scheme. -->
+            <!-- DEEP LINK PLUGIN. AUTO-GENERATED. DO NOT REMOVE. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <!-- ChromeOS ARC++ uses a different action for deep links -->
+                <action android:name="org.chromium.arc.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="talebox" />
+            </intent-filter>
+            <!-- DEEP LINK PLUGIN. AUTO-GENERATED. DO NOT REMOVE. -->
         </activity>
 
         <!-- The doorbell (docs/notifications.md, "The phone"). Not
@@ -46,7 +66,10 @@
 
         <!-- The runtime asks CAMERA/RECORD_AUDIO for <input type=file capture>,
              but with no <uses-permission> declared the ask silently auto-denies.
-             Deliberate until a capture feature lands. -->
+             Deliberate until a capture feature lands. The first screen's Scan
+             button is not that feature: it opens Google Play services' own
+             code scanner (Scanner.kt), which needs no CAMERA permission and
+             is declared here on purpose rather than by accident. -->
         <provider
           android:name="androidx.core.content.FileProvider"
           android:authorities="${applicationId}.fileprovider"

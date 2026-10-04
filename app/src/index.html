@@ -6,7 +6,7 @@
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
 	<title>Talebox</title>
 	<!--
-		The shell's own screen: node address -> login -> done. Members never
+		The shell's own screen: family key -> login -> done. Members never
 		type it again.
 
 		Plain HTML/JS/CSS on purpose, not Svelte: this is what the app shows
@@ -22,41 +22,62 @@
 	<main>
 		<h1>Talebox</h1>
 
-		<!-- First run: where is home? -->
+		<!-- First run: which family? A key or a link, never a typed address —
+		     the link (or the blob) is what carries the address. -->
 		<section id="step-node" hidden>
-			<p class="lead">Where does your Talebox live?</p>
+			<p class="lead">Which Talebox is yours?</p>
 			<form id="form-node" autocomplete="off">
-				<label for="node">Home address</label>
-				<input id="node" name="node" type="url" spellcheck="false" placeholder="https://talebox.example"
-					inputmode="url">
+				<label for="node">Family key or invite</label>
+				<input id="node" name="node" type="text" spellcheck="false"
+					placeholder="The invite link, the invite blob, or the 64-hex key"
+					inputmode="text">
 				<p class="hint">
-					Your own domain, your talebox.dev DDNS name, or a WireGuard
-					address — or paste the invite link an admin sent you.
+					An invite link or the family key an admin sent you. A box at
+					home also needs its address — the invite link carries it.
 					You only type this once.
 				</p>
 				<button type="submit">Continue</button>
+				<!-- The platform's own scanner, where the device has one: hidden
+				     until `shell_state` says so (`commands::scan_available`), so
+				     a desktop never shows a button that can't do anything. It
+				     fills the same field — a scan is a paste with the camera. -->
+				<div id="scan-row" hidden>
+					<button type="button" data-action="scan">Scan the invite code</button>
+					<p class="hint">
+						A scan reads the same code the invite link carries — the
+						family key and the box's address. It carries no secret, and
+						you can type or paste it instead.
+					</p>
+				</div>
 			</form>
 		</section>
 
 		<!-- Not signed in: the shell redirects to the Svelte /login app,
 		     which has Register/Reset/admin-checkbox. This placeholder only
-		     shows briefly (or not at all) before the redirect. If the node
-		     address was wrong, the link below lets you go back. -->
+		     shows briefly (or not at all) before the redirect. If the family
+		     was wrong, the link below lets you go back. -->
 		<section id="step-login" hidden>
 			<p class="lead">Taking you to the sign-in page…</p>
-			<p class="hint">If the address was wrong, use the link below.</p>
-			<button class="link" data-action="change-node">Use a different address</button>
+			<p class="hint">If that family was wrong, use the link below.</p>
+			<button class="link" data-action="change-node">Use a different family</button>
 		</section>
 
 		<!-- Every run after that -->
 		<section id="step-ready" hidden>
-			<p class="lead">Home is <span class="node-name"></span></p>
+			<p class="lead">Family: <span class="node-name"></span></p>
 			<button data-action="open-notes">Open Talebox</button>
 			<div class="row">
 				<button class="link" data-action="sign-out">Sign out</button>
-				<button class="link" data-action="change-node">Change address</button>
+				<button class="link" data-action="change-node">Change family</button>
 			</div>
 		</section>
+
+		<!-- The talebox:// door (shell.js's deep-link block): what a shared
+		     link named, and the ask before it changes anything. Hidden until
+		     a link arrives. -->
+		<p id="link-note" class="hint" hidden></p>
+		<button type="button" id="link-switch" hidden>Switch family</button>
+		<button type="button" class="link" id="link-keep" hidden>Keep my family</button>
 
 		<p id="error" class="error" hidden></p>
 		<p id="status" class="status"></p>

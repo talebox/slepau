@@ -370,7 +370,8 @@ Two decisions worth knowing:
 | `request(resource, value?)` | the node, or the cache when it can't be reached |
 | `pending` / `cached(resource)` | the queue / the value the UI should show |
 | `http_fetch(request)` | the transport shim (status, headers, text body) — captures `Set-Cookie: auth=` from login responses, clears on logout |
-| `shell_state` | family + pending + version + this device's short id, for the shell's own screen |
+| `shell_state` | family + pending + version + this device's short id + whether a scanner exists, for the shell's own screen |
+| `scan` | the platform's code scanner, one string back — the same thing the field takes (`null` when the member backs out). Android's is Google Play services' (`Scanner.kt`); everywhere else it refuses in a sentence, and `shell_state.scan` is false so the shell draws no button |
 | `log(level, message)` | nothing; prints the webview's console (see below) |
 
 Login is **not** a dedicated command: the Svelte `/login` app's
@@ -701,10 +702,15 @@ from the browser.
   front door's table in `config/routes.toml` but not on the app's: neither
   `is_node_path` claims it. Nothing in the bundles links to it from inside the
   shell, and adding it would change what the `fetch` patch carries too.
-- **QR scanning.** First run takes the family key or the invite blob by paste
-  (or `TALEBOX_ROOT`/`TALEBOX_RECORD`). A camera scan is the same string
-  through the platform scanner — a device-pass item, named as a gap, not
-  faked on the desktop.
+- **QR scanning** is built, the phone's way and only the phone's: the first
+  screen's Scan button (Android) opens Google Play services' own code scanner
+  (`play-services-code-scanner`, `Scanner.kt` + `commands::scan`) and puts the
+  string it reads in the same field a paste fills — no CAMERA permission, no
+  camera code of ours, and a phone without Play services is refused in a
+  sentence rather than shown a dead button. Everywhere else `shell_state.scan`
+  is false and the shell draws no button at all: a desktop webcam is not this
+  road, and the paste / `TALEBOX_ROOT`/`TALEBOX_RECORD` doors are unchanged.
+  The camera paint itself is still a device-pass.
 - **Share links** work again (F6): `web/common/utils/origin.js` asks the
   bridge's `family()` and caches the family's `at` (`last_good` first), so
   in-app share links and invite snippets name the box, not the webview

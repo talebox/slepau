@@ -24,7 +24,12 @@ tauri-build = { version = "2", features = [] }
 # second `talebox-app` raises the first instead of opening a second core
 # over the same journal, and `--quit` is how a person stops a hidden app
 # from their launcher (`pkg/talebox.desktop`'s Quit action).
-tauri-plugin-single-instance = "2"
+#
+# `deep-link` is what makes the `talebox://` door work on Linux and Windows:
+# there the OS opens a link by launching a *second* process with the URL as
+# its only argument, so this feature parses the argv the second launch
+# forwards and fires the deep-link event on the instance already running.
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 # The tray we speak ourselves on Linux: StatusNotifierItem *and* the
 # com.canonical.dbusmenu half, so a menu exists for hosts that draw one and
 # `Activate` reaches us on hosts that don't (swaybar). Rides the zbus
@@ -65,6 +70,11 @@ rustls = { version = "0.23", default-features = false, features = [
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
+# The `talebox://pair?r=…&a=…` door: the OS's own scheme handler, per
+# platform, so a shared link opens the app the way a paste configures it.
+# `~2.4`, not `2`: 2.5+ wants tauri ^2.12 and this tree is pinned to 2.11,
+# and a caret would drag the whole Tauri stack up with it.
+tauri-plugin-deep-link = "~2.4"
 # The desktop's bubbles, through whatever notification service the machine
 # already runs. A plain Rust crate and *not* a Tauri plugin on purpose:
 # plugins are reached over the IPC, and the webview is not getting a way to

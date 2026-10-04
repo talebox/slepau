@@ -19,6 +19,7 @@ use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 mod blob_cache;
 pub mod commands;
 pub mod core;
+pub mod deeplink;
 pub mod http;
 pub mod notify;
 pub mod protocol;
@@ -84,7 +85,28 @@ The webview renders; the core owns the network.\n\n"
 		}
 	}));
 
+	// The phone's own code scanner: a Kotlin plugin class (`Scanner.kt`)
+	// reached through Google Play services' ML Kit scanner — no camera
+	// permission and no camera code of ours (`commands::scan`). Android only:
+	// everywhere else `shell_state.scan` is false and the shell draws no
+	// button at all.
+	#[cfg(target_os = "android")]
+	let builder = builder.plugin(
+		tauri::plugin::Builder::<tauri::Wry, ()>::new("scanner")
+			.setup(|app, api| {
+				let scanner = api.register_android_plugin("dev.talebox.app", "Scanner")?;
+				app.manage(scanner);
+				Ok(())
+			})
+			.build(),
+	);
+
 	let app = builder
+		// The `talebox://` door. Registered after single-instance on
+		// purpose: that plugin's `deep-link` feature forwards a second
+		// launch's argv into this instance, and only a plugin registered
+		// later can be found by it at callback time.
+		.plugin(tauri_plugin_deep_link::init())
 		// Ours, not Tauri's: `/kurji/…` and friends are the node's, everything
 		// else is the embedded bundle. An `<img>` is not a `fetch` and never
 		// reaches the bridge, so the door has to be here.
@@ -110,6 +132,8 @@ The webview renders; the core owns the network.\n\n"
 			commands::http_fetch,
 			commands::download,
 			commands::shell_state,
+			commands::scan,
+			deeplink::deep_link_current,
 		])
 		.setup(|app| {
 			// The journal, the cache and the one token all live here
@@ -240,6 +264,11 @@ The webview renders; the core owns the network.\n\n"
 			if let Some(token) = client::secret::TokenStore::get(&shell.token()) {
 				tauri::async_runtime::spawn(http::enroll(shell.clone(), token));
 			}
+			// The `talebox://` door, armed once the core can answer a link's
+			// family: a cold-start URL (read from the argv or the launch
+			// intent before any screen existed) is queued and handed over
+			// when the shell asks.
+			deeplink::install(&handle);
 			tauri::async_runtime::spawn(core::flush_loop(handle.clone()));
 			// A machine left open for a week should still notice a release;
 			// the strip on the home island is the truth either way.

@@ -11,12 +11,20 @@
  * `/login` app, which logs the core in through the bridge's `fetch` (the
  * bridge captures `Set-Cookie: auth=` responses, see `http::forward`).
  *
- * Never an address. `family_set` takes the 64-hex root key or
- * `{root, secret?, at?}` and boots the family's record from it; an invite's
- * `at` is the first box dialed. The families already held are listed in the
- * chrome's identity card (`web/common/comps/Identity.svelte`), which is also
- * the switch; this screen is the *add* door behind `#change-node`, and it
- * only ever holds the one family being set.
+ * Never a typed address. `family_set` takes the 64-hex root key, the invite
+ * blob `{root, secret?, at}` (one address or a list), or the box's pair link
+ * `https://<box>/pair?r=<hex>&a=<address>` — and boots the family's record
+ * from it; a link or blob's addresses are the boxes dialed first. The families
+ * already held are listed in the chrome's identity card
+ * (`web/common/comps/Identity.svelte`), which is also the switch; this screen
+ * is the *add* door behind `#change-node`, and it only ever holds the one
+ * family being set.
+ *
+ * The first screen can also *scan*: where the device has a platform code
+ * scanner (Android's, behind `commands::scan`), a
+ * Scan button fills the same field. A scan is a paste with a camera, so it
+ * is never trusted here either: Continue still hands the string to
+ * `family_set`, and the core's `Spec::parse` is the only thing that reads it.
  *
  * Two behaviours worth knowing:
  *   - a family set *and* signed in, opened at `/` -> straight to the shell.
@@ -59,12 +67,9 @@
 			? bridge.invoke(cmd, args)
 			: Promise.reject("This page only works inside the Talebox app")
 
-	/**
-	 * `index.html` is the app's own screen, written before the cutover — it
-	 * still asks for an address. Key first means the words move with the
-	 * behavior, here, so the two can't drift (`app/src/index.html` is the
-	 * shell's static half and has no build step to update).
-	 */
+	// `index.html` is the shell's static half and has no build step to
+	// update, so the words are here and the two can't drift: a key or a
+	// link, never a typed address.
 	const relabel = () => {
 		const lead = steps.family?.querySelector(".lead")
 		if (lead) lead.textContent = "Which Talebox is yours?"
@@ -72,14 +77,17 @@
 		if (label) label.textContent = "Family key or invite"
 		const input = el("node")
 		if (input) {
-			input.placeholder = "64 hex characters, or the invite JSON"
+			input.placeholder =
+				"The invite link, the invite blob, or the 64-hex key"
 			input.type = "text"
 			input.inputMode = "text"
 		}
 		const hint = steps.family?.querySelector(".hint")
 		if (hint)
 			hint.textContent =
-				"The key or invite an admin sent you — never an address. You only type this once."
+				"An invite link or the family key an admin sent you. A box " +
+				"at home also needs its address — the invite link carries it. " +
+				"You only type this once."
 		const ready_lead = steps.ready?.querySelector(".lead")
 		if (ready_lead?.firstChild && ready_lead.firstChild.nodeType === 3)
 			ready_lead.firstChild.textContent = "Family: "
@@ -140,6 +148,11 @@
 
 		for (const [name, section] of Object.entries(steps))
 			section.hidden = name !== step
+		// The Scan button is the platform's own scanner, so it is drawn only
+		// where the core says one exists (`shell_state.scan`; Android). A
+		// desktop gets no button rather than one that can't do anything.
+		const scan_row = el("scan-row")
+		if (scan_row) scan_row.hidden = !state?.scan
 		for (const span of document.querySelectorAll(".node-name"))
 			span.textContent = name ?? ""
 		render_status(state?.pending)
@@ -229,6 +242,33 @@
 		if (!action) return
 		show_error()
 		if (action === "open-notes") open_notes()
+		if (action === "scan") {
+			// One string back from the platform's own scanner (the box's pair
+			// code: the family key and its address). It is the same thing the
+			// field takes, so it goes in the field — the human sees what the
+			// camera saw before Continue. Nothing is dialled here and no family
+			// is set; `family_set` still does all of that, on Continue.
+			const node = el("node")
+			const button = el("scan")
+			if (button) button.disabled = true
+			invoke("scan").then(
+				(scanned) => {
+					if (button) button.disabled = false
+					if (!scanned) {
+						status_box.textContent =
+							"No code scanned — you can still paste or type it."
+						return
+					}
+					node.value = scanned
+					status_box.textContent = "Scanned — check it, then press Continue."
+					node.focus?.()
+				},
+				(reason) => {
+					if (button) button.disabled = false
+					show_error(reason)
+				}
+			)
+		}
 		if (action === "sign-out")
 			invoke("logout").then((family) => {
 				state = { ...state, family }
@@ -245,6 +285,88 @@
 			render()
 		}
 	})
+
+	/**
+	 * The `talebox://pair?r=…&a=…` door. A shared link opens the app, and
+	 * what it carries is the *same* pair link a paste carries — the core
+	 * parses it (`Spec::parse`) and hands back a verdict: the family's
+	 * spoken name, or its own refusal sentence. This screen only decides
+	 * what to do with it, and never learns the link's shape.
+	 *
+	 * Not configured: the link is a Continue — applied at once, and the
+	 * name it got is shown. Already in a family: never a silent switch;
+	 * the name is shown and a person confirms, and the switch is the same
+	 * `family_set` road the form takes.
+	 */
+	let handled_link = 0
+	const link_note = el("link-note")
+	const link_switch = el("link-switch")
+	const link_keep = el("link-keep")
+	const show_link = (text) => {
+		if (!link_note) return
+		link_note.textContent = text ?? ""
+		link_note.hidden = !text
+	}
+	// `ask` is the confirm's action, or null to hide the buttons
+	const offer_link = (ask) => {
+		if (link_switch) {
+			link_switch.hidden = !ask
+			link_switch.onclick = ask ?? null
+		}
+		if (link_keep) {
+			link_keep.hidden = !ask
+			link_keep.onclick = ask
+				? () => {
+						offer_link(null)
+						show_link("")
+					}
+				: null
+		}
+	}
+	const apply_link = (url) =>
+		invoke("family_set", { spec: url }).then(refresh, show_error)
+	const handle_link = (verdict) => {
+		// Emitted and cold-start-taken are one link, and the stamp says so
+		if (!verdict || verdict.seq <= handled_link) return
+		handled_link = verdict.seq
+		if (verdict.reason) {
+			offer_link(null)
+			show_link("")
+			show_error(verdict.reason)
+			return
+		}
+		const name = verdict.name ?? verdict.root
+		const mine = state?.family?.root
+		// A fresh install: the link configures, exactly as a Continue would
+		if (!mine) {
+			show_link(`Family: ${name}`)
+			offer_link(null)
+			apply_link(verdict.url)
+			return
+		}
+		if (mine === verdict.root) {
+			show_link(`This link is already your family: ${name}`)
+			offer_link(null)
+			return
+		}
+		// Another family: name it and ask — a silent switch would lose the
+		// journal's place without a word
+		show_link(`This link names another family: ${name}. Switch?`)
+		offer_link(() => {
+			offer_link(null)
+			show_link("")
+			apply_link(verdict.url)
+		})
+	}
+	if (bridge?.listen) {
+		bridge.listen("talebox://pair", handle_link)
+		// A cold start's link arrived before this page existed; the core
+		// kept it, and this is the read that takes it
+		invoke("deep_link_current").then(
+			(verdict) => handle_link(verdict),
+			() => {}
+		)
+	}
 
 	if (bridge) {
 		bridge.on_pending((pending) => {

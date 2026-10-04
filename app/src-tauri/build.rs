@@ -165,9 +165,10 @@ fn copy_shell() {
 			continue;
 		}
 		// The bridge rides inside the binary (`include_str!` in lib.rs) and
-		// its test is a test; neither belongs in the served bundle.
+		// its test is a test; neither belongs in the served bundle. The
+		// shell's own test is the same.
 		let name = entry.file_name();
-		if name == "bridge.js" || name == "bridge.test.js" {
+		if name == "bridge.js" || name == "bridge.test.js" || name == "shell.test.js" {
 			continue;
 		}
 		let to = dist.join(name);

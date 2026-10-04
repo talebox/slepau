@@ -3,9 +3,11 @@
 //! connection is built over (`docs/family_client.md`, "Boot, key first").
 //!
 //! A family is a root public key and one signed record. The key arrives
-//! typed (64 hex), as the invite blob `{root, secret?, at?}`
-//! (`docs/family_directory.md`, W5), or baked into a per-family build —
-//! never as an address. The record names the boxes; any box answers.
+//! typed (64 hex), as the invite blob `{root, secret?, at}` — one address or
+//! a list of them — as the box's pair link
+//! `https://<box>/pair?r=<hex>&a=<address>` (`docs/family_directory.md`,
+//! W5), or baked into a per-family build. A bare key names no address: the
+//! record it boots names the boxes, and any box answers.
 //!
 //! This module owns the shell's *family* state: which cell is active, what
 //! the chrome reads ([`FamilyInfo`]), the config every connection is built
@@ -63,7 +65,7 @@ pub struct FamilyEntry {
 	pub active: bool,
 }
 
-/// The invite blob's one spelling, `{root, secret?, at?}` — a mirror of the
+/// The invite blob's one spelling, `{root, secret?, at}` — a mirror of the
 /// CLI's `Invite` (`slepau/talebox/src/fed/join.rs`, the source of truth for
 /// this shape). The app is its own cargo workspace, so the rule is mirrored
 /// rather than shared: `deny_unknown_fields` is what refuses the old
@@ -79,19 +81,42 @@ struct Invite {
 	/// blob's three names (G5's `secret?`).
 	#[allow(dead_code)]
 	secret: Option<String>,
-	/// At most one road to knock on first.
+	/// The roads to knock on first. The box's pair blob lists them
+	/// (`{"root": …, "at": ["http://192.168.1.5:4000", …]}`); the CLI's
+	/// node invite carries one as a string (`Invite::at`), and both spell the
+	/// same thing.
 	#[serde(default)]
-	at: Option<String>,
+	at: Option<At>,
 }
 
-/// What a human typed on the first-run screen: the family key in hex, or
-/// the invite blob `{root, secret?, at?}`.
+/// `at`, as either shape it is written in: the pair blob's list, or the node
+/// invite's one address.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum At {
+	One(String),
+	Many(Vec<String>),
+}
+
+impl At {
+	fn into_vec(self) -> Vec<String> {
+		match self {
+			Self::One(one) => vec![one],
+			Self::Many(many) => many,
+		}
+	}
+}
+
+/// What a human typed on the first-run screen: the family key in hex, the
+/// invite blob `{root, secret?, at}`, or the box's pair link
+/// `https://<box>/pair?r=<hex>&a=<address>`.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Spec {
 	pub(crate) root: [u8; 32],
-	/// The invite's one road, when it carries one: where the record is
-	/// fetched from and the box the first dial knocks on.
-	pub(crate) at: Option<String>,
+	/// The addresses the paste named, in the order it named them: where the
+	/// record is fetched from and the boxes the first dial knocks on. A bare
+	/// key names none — it asks the directory and nothing else.
+	pub(crate) at: Vec<String>,
 }
 
 impl Spec {
@@ -100,29 +125,157 @@ impl Spec {
 	pub(crate) fn parse(text: &str) -> Result<Self, String> {
 		let text = text.trim();
 		if text.is_empty() {
-			return Err("A family key (64 hex digits) or the invite an admin sent you.".into());
+			return Err(
+				"A family key (64 hex digits), the invite blob, or the pair link an \
+				 admin sent you."
+					.into(),
+			);
 		}
 		if text.starts_with('{') {
-			let invite: Invite = serde_json::from_str(text)
-				.map_err(|err| format!("That invite didn't read: {err}"))?;
-			let root = invite.root.as_deref().ok_or_else(|| {
-				"That invite carries no root key — copy the blob from the admin's screen."
-					.to_owned()
-			})?;
-			let root = parse_root(root).ok_or_else(|| {
-				"That invite's root isn't a 64-hex-digit family key.".to_owned()
-			})?;
-			let at = invite
-				.at
-				.as_deref()
-				.map(str::trim)
-				.filter(|v| !v.is_empty())
-				.map(str::to_owned);
-			return Ok(Self { root, at });
+			return Self::from_blob(text);
+		}
+		if text.contains("://") {
+			return Self::from_link(text);
 		}
 		let root = parse_root(text)
 			.ok_or_else(|| format!("'{text}' isn't a 64-hex-digit family key or an invite."))?;
-		Ok(Self { root, at: None })
+		Ok(Self {
+			root,
+			at: Vec::new(),
+		})
+	}
+
+	/// The invite blob, `{root, secret?, at}` — the CLI's node invite and the
+	/// box's pair blob, one shape.
+	fn from_blob(text: &str) -> Result<Self, String> {
+		let invite: Invite = serde_json::from_str(text)
+			.map_err(|err| format!("That invite didn't read: {err}"))?;
+		let root = invite.root.as_deref().ok_or_else(|| {
+			"That invite carries no root key — copy the blob from the admin's screen."
+				.to_owned()
+		})?;
+		let root = parse_root(root)
+			.ok_or_else(|| "That invite's root isn't a 64-hex-digit family key.".to_owned())?;
+		let at = invite
+			.at
+			.map(At::into_vec)
+			.unwrap_or_default()
+			.into_iter()
+			.map(|address| address.trim().to_owned())
+			.filter(|address| !address.is_empty())
+			.collect::<Vec<_>>();
+		for address in &at {
+			dialable(address)?;
+		}
+		Ok(Self { root, at })
+	}
+
+	/// The box's pair link: `https://<box>/pair?r=<64 hex>&a=<address>`, the
+	/// address repeatable and each one exactly as the record lists it. The key
+	/// is what makes a link this app can use; a URL without one is refused by
+	/// name — the member invite the admin mints is exactly that, a browser
+	/// login and not a device's road.
+	fn from_link(link: &str) -> Result<Self, String> {
+		let query = link.split_once('?').map(|(_, query)| query).unwrap_or("");
+		let mut key = None;
+		let mut at: Vec<String> = Vec::new();
+		for pair in query.split('&') {
+			if pair.is_empty() {
+				continue;
+			}
+			let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+			match name {
+				"r" if key.is_none() => key = Some(percent_decode(value)),
+				"a" => at.push(percent_decode(value)),
+				_ => {},
+			}
+		}
+		let root = parse_root(key.as_deref().unwrap_or_default()).ok_or_else(|| {
+			format!(
+				"That link ({link}) carries no 64-hex-digit family key — ask your admin \
+				 for the pair link, or the key itself."
+			)
+		})?;
+		for address in &at {
+			dialable(address)?;
+		}
+		Ok(Self { root, at })
+	}
+}
+
+/// An address the paste named has to be one a dial could use; a sentence
+/// names it rather than dropping it.
+fn dialable(address: &str) -> Result<(), String> {
+	Target::parse(address).map(|_| ()).map_err(|_| {
+		format!(
+			"'{address}' isn't an address I can dial — it needs to read like http://host:port."
+		)
+	})
+}
+
+/// `%xx` → the byte it names, everything else verbatim: the box's page may
+/// percent-encode an address in the link, and a `+` in one is a plus.
+fn percent_decode(text: &str) -> String {
+	let bytes = text.as_bytes();
+	let mut out = Vec::with_capacity(bytes.len());
+	let mut i = 0;
+	while i < bytes.len() {
+		let escape = match (bytes[i], bytes.get(i + 1), bytes.get(i + 2)) {
+			(b'%', Some(hi), Some(lo)) => std::str::from_utf8(&[*hi, *lo])
+				.ok()
+				.and_then(|hex| u8::from_str_radix(hex, 16).ok()),
+			_ => None,
+		};
+		match escape {
+			Some(byte) => {
+				out.push(byte);
+				i += 3;
+			},
+			None => {
+				out.push(bytes[i]);
+				i += 1;
+			},
+		}
+	}
+	String::from_utf8_lossy(&out).into_owned()
+}
+
+/// What a shared `talebox://pair?r=…&a=…` link names, once through the one
+/// parser above: the family's root in hex and its spoken name, or the
+/// parser's own refusal sentence verbatim. `seq` is a monotonic stamp the
+/// caller fills, so a webview that hears the same link twice (an event and
+/// the startup read) acts on it once.
+#[derive(Clone, Debug, Serialize)]
+pub struct LinkVerdict {
+	pub seq: u64,
+	/// The URL exactly as it arrived, so the webview hands it back to
+	/// `family_set` unchanged — one string, one parser, no second reader.
+	pub url: String,
+	pub root: Option<String>,
+	pub name: Option<String>,
+	pub reason: Option<String>,
+}
+
+/// Parses a shared link on the deep-link door. A `talebox://` URL is a new
+/// *door*, never a new format: this is `Spec::parse`, the same road a paste
+/// takes, so a link and a paste can never disagree about what one is.
+/// `seq` is left at zero — [`crate::deeplink`] owns the numbering.
+pub(crate) fn link_verdict(url: &str) -> LinkVerdict {
+	match Spec::parse(url) {
+		Ok(spec) => LinkVerdict {
+			seq: 0,
+			url: url.to_owned(),
+			root: Some(hex(&spec.root)),
+			name: Some(family_name(&spec.root)),
+			reason: None,
+		},
+		Err(reason) => LinkVerdict {
+			seq: 0,
+			url: url.to_owned(),
+			root: None,
+			name: None,
+			reason: Some(reason),
+		},
 	}
 }
 
@@ -230,15 +383,15 @@ pub(crate) fn open_family(
 	FamilyCell::boot(store.clone(), &root, &sources)
 }
 
-/// The boot ladder's sources, in the order it tries them: the invite's `at`
+/// The boot ladder's sources, in the order it tries them: the paste's `at`
 /// first (it short-circuits rungs 1–2), then a record file a lane handed
 /// over, then the directory list — `TALEBOX_DIRECTORY` replaces the
 /// compiled default and an off value means ask nobody
 /// (`docs/family_client.md`, "Boot, key first").
-fn sources(at: Option<&str>) -> Vec<Box<dyn RecordSource>> {
+fn sources(at: &[String]) -> Vec<Box<dyn RecordSource>> {
 	let mut sources: Vec<Box<dyn RecordSource>> = Vec::new();
-	if let Some(at) = at {
-		sources.push(Box::new(AtBase::with_fetch(at, Arc::new(TlsFetch))));
+	for address in at {
+		sources.push(Box::new(AtBase::with_fetch(address, Arc::new(TlsFetch))));
 	}
 	if let Ok(path) = std::env::var("TALEBOX_RECORD")
 		&& !path.trim().is_empty()
@@ -361,11 +514,10 @@ impl Shell {
 		let spec = Spec::parse(spec)?;
 		let root = spec.root;
 		let _held = self.start_lock.lock().await;
-		let cell =
-			boot_off_thread(self.store.clone(), root, sources(spec.at.as_deref())).await?;
-		// The invite's `at` is the first road even when the record names
-		// others — how a phone with no WAN joins a door on the tent LAN.
-		if let Some(at) = spec.at.as_deref()
+		let cell = boot_off_thread(self.store.clone(), root, sources(&spec.at)).await?;
+		// The paste's first address is the first road even when the record
+		// names others — how a phone with no WAN joins a door on the tent LAN.
+		if let Some(at) = spec.at.first()
 			&& let Ok(target) = Target::parse(at)
 		{
 			cell.answered(&target);
@@ -415,24 +567,91 @@ mod tests {
 	fn a_typed_key_is_the_whole_family() {
 		let spec = Spec::parse(KEY).unwrap();
 		assert_eq!(hex(&spec.root), KEY);
-		assert_eq!(spec.at, None);
+		assert!(spec.at.is_empty(), "a bare key names no road");
 		// Whitespace is a paste artifact, never a wrong key
 		assert_eq!(Spec::parse(&format!("  {KEY}\n")).unwrap(), spec);
 	}
 
 	#[test]
-	fn an_invite_carries_the_key_the_secret_and_at_most_one_road() {
+	fn an_invite_carries_the_key_the_secret_and_the_addresses() {
+		// The pair blob's shape: `at` is a list, each address exactly as the
+		// record lists it
 		let blob = format!(
-			r#"{{"root":"{KEY}","secret":"VQVO8uVy","at":"http://north.example:4000"}}"#
+			r#"{{"root":"{KEY}","secret":"VQVO8uVy","at":["http://192.168.1.5:4000","https://home.example"]}}"#
 		);
 		let spec = Spec::parse(&blob).unwrap();
 		assert_eq!(hex(&spec.root), KEY);
-		assert_eq!(spec.at.as_deref(), Some("http://north.example:4000"));
+		assert_eq!(spec.at, vec![
+			"http://192.168.1.5:4000".to_string(),
+			"https://home.example".to_string()
+		]);
+
+		// The CLI's node invite carries one as a string; it is the same thing
+		// (`slepau/talebox/src/fed/join.rs`)
+		let node =
+			format!(r#"{{"root":"{KEY}","secret":"x","at":"http://north.example:4000"}}"#);
+		assert_eq!(Spec::parse(&node).unwrap().at, vec![
+			"http://north.example:4000".to_string()
+		]);
 
 		// The address-less invite parses too; it is refused where a door is
 		// actually needed, never at the paste
 		let spec = Spec::parse(&format!(r#"{{"root":"{KEY}","secret":"x"}}"#)).unwrap();
-		assert_eq!(spec.at, None);
+		assert!(spec.at.is_empty());
+	}
+
+	#[test]
+	fn a_pair_link_carries_the_key_and_every_address() {
+		let link = format!(
+			"https://home.example/pair?r={KEY}&a=http://192.168.1.5:4000&a=https://home.example"
+		);
+		let spec = Spec::parse(&link).unwrap();
+		assert_eq!(hex(&spec.root), KEY);
+		assert_eq!(spec.at, vec![
+			"http://192.168.1.5:4000".to_string(),
+			"https://home.example".to_string()
+		]);
+
+		// A page may percent-encode an address; it is the address it spells
+		let encoded =
+			format!("http://192.168.1.5:4000/pair?r={KEY}&a=http%3A%2F%2F192.168.1.5%3A4000");
+		assert_eq!(Spec::parse(&encoded).unwrap().at, vec![
+			"http://192.168.1.5:4000".to_string()
+		]);
+	}
+
+	#[test]
+	fn the_string_a_scan_hands_back_is_read_the_way_a_paste_is() {
+		// A scan is a paste with a camera: the platform scanner hands the
+		// shell a string and the shell puts it in the same field, so what a
+		// code carries is read here, by this parser, and by no second reader
+		// (`app/src/shell.test.js` submits exactly this string).
+		let scanned = format!("https://home.example/pair?r={KEY}&a=http://192.168.1.5:4000");
+		let spec = Spec::parse(&scanned).unwrap();
+		assert_eq!(hex(&spec.root), KEY);
+		assert_eq!(spec.at, vec!["http://192.168.1.5:4000".to_string()]);
+		// A member's invite QR is the login app's, not this device's: it is
+		// refused by name, by the same cell a pasted one meets
+		// (`a_url_that_carries_no_key_is_refused_by_name`).
+		let member =
+			Spec::parse("https://home.example/login/invite?i=babab_dabab&s=VQVO8uVy")
+				.unwrap_err();
+		assert!(member.contains("64-hex-digit"), "{member}");
+	}
+
+	#[test]
+	fn a_link_names_the_road_it_carries() {
+		// What reaches the ladder, not just what the paste parsed
+		let spec = Spec::parse(&format!(
+			"http://192.168.1.5:4000/pair?r={KEY}&a=http://192.168.1.5:4000"
+		))
+		.unwrap();
+		let ladder = sources(&spec.at);
+		let labels: Vec<String> = ladder.iter().map(|source| source.label()).collect();
+		assert!(
+			labels.contains(&"box http://192.168.1.5:4000".to_string()),
+			"the link's address is a source: {labels:?}"
+		);
 	}
 
 	#[test]
@@ -465,6 +684,43 @@ mod tests {
 	}
 
 	#[test]
+	fn a_url_that_carries_no_key_is_refused_by_name() {
+		// The member invite the admin mints is a browser login — no root key,
+		// no address — and the app refuses it by name rather than pretending
+		// it is a road
+		let member =
+			Spec::parse("https://home.example/login/invite?i=babab_dabab&s=VQVO8uVy")
+				.unwrap_err();
+		assert!(member.contains("64-hex-digit"), "{member}");
+		assert!(
+			member.contains("link"),
+			"the refusal names the link: {member}"
+		);
+		// So is a bare URL, and a pair link whose `r` isn't a key
+		let bare = Spec::parse("https://talebox.example").unwrap_err();
+		assert!(bare.contains("64-hex-digit"), "{bare}");
+		let bad = Spec::parse("https://home.example/pair?r=nope").unwrap_err();
+		assert!(bad.contains("64-hex-digit"), "{bad}");
+	}
+
+	#[test]
+	fn a_link_address_that_isnt_dialable_is_refused_by_name() {
+		// An address-looking `a` is refused where it is named, never dropped
+		let bare_host = format!("https://home.example/pair?r={KEY}&a=192.168.1.5:4000");
+		let err = Spec::parse(&bare_host).unwrap_err();
+		assert!(
+			err.contains("192.168.1.5:4000") && err.contains("address I can dial"),
+			"the address is refused by name: {err}"
+		);
+		let wrong_scheme = format!("https://home.example/pair?r={KEY}&a=ftp://host");
+		let err = Spec::parse(&wrong_scheme).unwrap_err();
+		assert!(
+			err.contains("ftp://host") && err.contains("address I can dial"),
+			"{err}"
+		);
+	}
+
+	#[test]
 	fn the_list_is_the_index_in_display_order_with_the_running_family_marked() {
 		let dir =
 			std::env::temp_dir().join(format!("talebox_family_list_{}", std::process::id()));
@@ -490,6 +746,51 @@ mod tests {
 		let empty = Store::open(dir.join("empty")).unwrap();
 		assert!(family_entries(&empty, None).is_empty());
 		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	#[test]
+	fn a_scheme_link_is_the_same_pair_link_as_a_paste() {
+		// The `talebox://` door is a scheme, never a format:
+		// `talebox://pair?r=…&a=…` parses into exactly what the box's
+		// `https://…/pair` link does — one parser, one shape.
+		let link =
+			format!("talebox://pair?r={KEY}&a=http://192.168.1.5:4000&a=https://home.example");
+		let spec = Spec::parse(&link).unwrap();
+		assert_eq!(hex(&spec.root), KEY);
+		assert_eq!(spec.at, vec![
+			"http://192.168.1.5:4000".to_string(),
+			"https://home.example".to_string()
+		]);
+
+		// A page may percent-encode an address under the scheme too
+		let encoded = format!("talebox://pair?r={KEY}&a=http%3A%2F%2F192.168.1.5%3A4000");
+		assert_eq!(Spec::parse(&encoded).unwrap().at, vec![
+			"http://192.168.1.5:4000".to_string()
+		]);
+
+		// The verdict the deep-link door hands the shell names the family
+		// (the spoken two-quint name) and carries no refusal
+		let name = family_name(&parse_root(KEY).unwrap());
+		let verdict = link_verdict(&link);
+		assert_eq!(verdict.root.as_deref(), Some(KEY));
+		assert_eq!(verdict.name.as_deref(), Some(name.as_str()));
+		assert!(verdict.reason.is_none(), "{:?}", verdict.reason);
+		assert_eq!(verdict.url, link, "the URL is handed back verbatim");
+	}
+
+	#[test]
+	fn a_scheme_link_without_a_key_is_refused_by_name() {
+		// `talebox://pair` with no `r` gets the parser's own refusal, sentence
+		// unchanged — the door adds no wording and no second branch
+		let err = Spec::parse("talebox://pair").unwrap_err();
+		assert!(err.contains("64-hex-digit"), "{err}");
+		assert!(err.contains("link"), "the refusal names the link: {err}");
+		assert!(Spec::parse("talebox://pair?a=http://192.168.1.5:4000").is_err());
+
+		// …and the verdict carries that sentence verbatim for the screen
+		let verdict = link_verdict("talebox://pair");
+		assert_eq!(verdict.reason.as_deref(), Some(err.as_str()));
+		assert!(verdict.root.is_none() && verdict.name.is_none());
 	}
 
 	#[test]

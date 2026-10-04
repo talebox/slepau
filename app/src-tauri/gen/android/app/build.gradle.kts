@@ -88,6 +88,12 @@ dependencies {
     // Its kotlin-stdlib is what pins the Kotlin plugin in the root
     // build.gradle.kts; the two move together.
     implementation("org.unifiedpush.android:connector:3.3.5")
+    // The QR scan door's far side (`commands::scan`): Google Play services'
+    // own code scanner (ML Kit), so this app declares no CAMERA permission
+    // and holds no camera code — the scanning is Play services', on the far
+    // side of an Intent (`Scanner.kt`). A phone without Play services gets a
+    // sentence, not a dead button.
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     implementation("androidx.webkit:webkit:1.14.0")
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("androidx.activity:activity-ktx:1.10.1")

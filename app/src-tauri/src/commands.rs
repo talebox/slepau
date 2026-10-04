@@ -23,10 +23,11 @@ use crate::{
 #[tauri::command]
 pub fn family_get(shell: State<'_, Arc<Shell>>) -> FamilyInfo { shell.family_info() }
 
-/// First run, or a move to another family: a root key (64 hex) or the
-/// invite blob `{root, secret?, at?}` — never an address. Walks the boot
-/// ladder, switches the shell over and restarts the core; a failure leaves
-/// the old family running as if we were never asked.
+/// First run, or a move to another family: a root key (64 hex), the invite
+/// blob `{root, secret?, at}`, or the box's pair link
+/// `https://<box>/pair?r=<hex>&a=<address>`. Walks the boot ladder, switches
+/// the shell over and restarts the core; a failure leaves the old family
+/// running as if we were never asked.
 #[tauri::command]
 pub async fn family_set<R: Runtime>(
 	app: AppHandle<R>,
@@ -306,6 +307,10 @@ pub struct ShellState {
 	/// queues is signed under. A label to read out loud when two phones
 	/// disagree about who wrote something — never a credential.
 	pub device: String,
+	/// Does this device have a code scanner the shell may open
+	/// (`scan_available`)? Where it doesn't, the shell draws no Scan button
+	/// rather than one that can't do anything.
+	pub scan: bool,
 }
 
 #[tauri::command]
@@ -316,8 +321,66 @@ pub fn shell_state(shell: State<'_, Arc<Shell>>) -> ShellState {
 		version: env!("CARGO_PKG_VERSION"),
 		target: env!("APP_TARGET"),
 		device: shell.device().id(),
+		scan: scan_available(),
 	}
 }
+
+/// Does this device have a code scanner the app may open?
+///
+/// Android does: Google Play services' own code scanner, reached through the
+/// app's `Scanner` Kotlin plugin. Everywhere else there is none — a desktop
+/// webcam is not this road — so the shell offers no button at all rather than
+/// one that silently does nothing (`shell_state.scan`).
+fn scan_available() -> bool { cfg!(target_os = "android") }
+
+/// The platform's own code scanner, one string back — the same thing the
+/// first-run field takes, so the human sees what the camera saw before
+/// Continue.
+///
+/// Android asks Google Play services' code scanner (ML Kit's
+/// `play-services-code-scanner`, through `Scanner.kt`): no camera permission,
+/// no camera code of ours, and the scanning never enters this process. A
+/// phone without Play services is refused in a sentence, not with a dead
+/// button. Everywhere else there is no button (`scan_available`) and this
+/// door answers with a sentence too. `Ok(None)` is the member backing out.
+///
+/// Nothing here dials the network or touches the family: it hands the string
+/// to the shell, which fills the field, and `family_set` still walks the
+/// ladder when Continue is pressed.
+#[tauri::command]
+pub async fn scan<R: Runtime>(app: AppHandle<R>) -> Result<Option<String>, String> {
+	platform_scan(&app).await
+}
+
+#[cfg(target_os = "android")]
+async fn platform_scan<R: Runtime>(app: &AppHandle<R>) -> Result<Option<String>, String> {
+	use tauri::Manager;
+
+	#[derive(serde::Deserialize)]
+	struct Scanned {
+		#[serde(default)]
+		value: Option<String>,
+	}
+	let scanner = app.state::<tauri::plugin::PluginHandle<R>>();
+	let scanned: Scanned = scanner
+		.run_mobile_plugin_async("scan", ())
+		.await
+		.map_err(|err| err.to_string())?;
+	Ok(scanned.value)
+}
+
+#[cfg(not(target_os = "android"))]
+async fn platform_scan<R: Runtime>(
+	_app: &AppHandle<R>,
+) -> Result<Option<String>, String> {
+	Err(NO_SCANNER.to_owned())
+}
+
+/// What the shell would show if it ever asked a device with no scanner: a
+/// sentence that names the road that does work, never a silent nothing.
+#[cfg(not(target_os = "android"))]
+const NO_SCANNER: &str = "This device has no code scanner — paste the invite link, the blob, or the family key \
+	 instead.";
 
 /// Journals a write and mirrors it into the cache, so reopening the app
 /// offline shows what the member typed and not what the box last said.
@@ -417,6 +480,17 @@ mod tests {
 	use client::{conn, journal::Journal};
 
 	use super::*;
+
+	/// The scan door is the phone's alone: this build has none, so the shell
+	/// is told so (`ShellState::scan`) and draws no button to fail — and if
+	/// the door is reached anyway, it points at the road that works.
+	#[cfg(not(target_os = "android"))]
+	#[test]
+	fn a_device_with_no_scanner_is_offered_no_button() {
+		assert!(!scan_available());
+		assert!(NO_SCANNER.contains("paste the invite link"), "{NO_SCANNER}");
+		assert!(NO_SCANNER.contains("the family key"), "{NO_SCANNER}");
+	}
 
 	/// A `Shell` with a core on it and no box to reach: the `conn` task
 	/// journals what it is handed whether or not anybody answers, which is

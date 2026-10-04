@@ -44,7 +44,8 @@ mod family;
 mod paths;
 mod tavla_mirror;
 
-pub use family::{FamilyEntry, FamilyInfo};
+pub(crate) use family::link_verdict;
+pub use family::{FamilyEntry, FamilyInfo, LinkVerdict};
 use tavla_mirror::TavlaMirror;
 
 /// chunk's socket path on the node, and its brotli-binary replies. This
@@ -909,7 +910,9 @@ impl Shell {
 		let Some(cfg) = self.config() else {
 			// A key with no record, or a record that names nowhere to dial:
 			// said where the widget can see it, never a URL prompt.
-			let reason = "I have your key but nowhere to ask for it yet.".to_owned();
+			let reason = "I have your key but nowhere to ask for it yet. Ask your admin for \
+			              the invite link, or the box's address."
+				.to_owned();
 			self.set_status(Status::Offline(reason.clone()));
 			emit(
 				app,

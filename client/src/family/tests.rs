@@ -244,7 +244,8 @@ fn a_key_with_no_road_anywhere_gets_the_honest_sentence() {
 	let err = boot(&root, &store, &[]).unwrap_err();
 	assert_eq!(
 		err.to_string(),
-		"I have your key but nowhere to ask for it yet."
+		"I have your key but nowhere to ask for it yet. Ask your admin for the invite \
+		 link, or the box's address."
 	);
 }
 
@@ -885,6 +886,7 @@ fn every_refusal_speaks_a_sentence() {
 	let nowhere = BootError::Nowhere { behind: Vec::new() };
 	assert_eq!(
 		nowhere.to_string(),
-		"I have your key but nowhere to ask for it yet."
+		"I have your key but nowhere to ask for it yet. Ask your admin for the invite \
+		 link, or the box's address."
 	);
 }

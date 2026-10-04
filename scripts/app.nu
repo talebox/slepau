@@ -126,12 +126,12 @@ export def app_dist [] {
 
 	# `build.rs`'s `copy_shell` copies the shell's first-run screen (app/src/*,
 	# flat) into app/dist — not ours to write, but ours to keep: without these
-	# in the expected set the prune below would eat them. `bridge.js` and
-	# `bridge.test.js` are deliberately absent — build.rs no longer copies
-	# them, and the prune clears any old copies.
+	# in the expected set the prune below would eat them. `bridge.js`,
+	# `bridge.test.js` and `shell.test.js` are deliberately absent — build.rs no
+	# longer copies them, and the prune clears any old copies.
 	for f in (ls app/src | where type == file) {
 		let base = ($f.name | path basename)
-		if $base in ["bridge.js" "bridge.test.js"] { continue }
+		if $base in ["bridge.js" "bridge.test.js" "shell.test.js"] { continue }
 		$made = ($made | append $"app/dist/($base)")
 	}
 
@@ -525,7 +525,10 @@ export def apk_path []: nothing -> string {
 # Type-check + fmt + unit tests of the shell, without a webview in sight.
 export def "app check" [] {
 	load_env_dev
-	node --test app/src/bridge.test.js
+	# Every shell test in one pass: adding `deeplink.test.js` (the talebox://
+	# door) must not mean remembering to wire it here. Node's own --test
+	# expands the glob.
+	node --test app/src/*.test.js
 	# build.rs puts the shell's own screen in app/dist, so this needs no bundles.
 	cd app/src-tauri
 	cargo check

@@ -132,18 +132,27 @@ the list as an overridable default.
 ### Invites — `{root, secret, at?}`
 
 - **One blob, three fields, one spelling.** `root` is the 64-hex root key,
-  `secret` the one-time credential, `at?` at most one address to knock on
-  first. No `id` (the minting box finds the link by its secret), no `tier`
-  (the grant is held behind the secret), no `addr` (the record's word is
-  `at`). The admin screen still *shows* tier, household and expiry, and
-  stops writing them into the paste line.
+  `secret` the one-time credential, `at?` the address to knock on first —
+  one address or a list of them, because a box handing a device its own
+  roads writes a list and the node invite writes the single string
+  (`app/src-tauri/src/core/family.rs::Spec::parse` takes both). No `id` (the
+  minting box finds the link by its secret), no `tier` (the grant is held
+  behind the secret), no `addr` (the record's word is `at`). The admin
+  screen still *shows* tier, household and expiry, and stops writing them
+  into the paste line.
+- **The link is the other spelling of the same thing**: the box's pair link
+  `https://<box>/pair?r=<64-hex>&a=<address>`, with one repeatable `a` per
+  address (percent-encoded as a query value is fine). It carries no secret
+  — it is the road to the box for a device that already has, or is about to
+  be given, the family key.
 - **It works with no address.** With no `at`, the joiner asks the directory:
   `GET <base>/f/<root>` over the compiled default list plus
   `TALEBOX_DIRECTORY`, verifies as a client would, then posts to the
   record's dialable member boxes in order until one answers — `Pending {
   root, secret, at }` appending whichever door answered, so a reboot
   resumes. With no directory and no address, boot says the honest sentence
-  (`family_client.md`'s "I have your key but nowhere to ask for it yet").
+  (`family_client.md`'s "I have your key but nowhere to ask for it yet. Ask
+  your admin for the invite link, or the box's address.").
 - **The ceremony changes shape, not steps**: `first_boot`'s join keeps its
   three printed beats (`Booked. An admin needs to approve you.` / the
   decline line / the timeout line), and a missing `at` is no longer a
@@ -195,7 +204,7 @@ the list as an overridable default.
 | `client::reach::{ReachCard, SignedReach}`, verify + bounds, in `client/src/reach.rs` and `pub mod reach` in `client/src/lib.rs` | `client::family::reach`'s cache and rules; the client never signs a card |
 | the beacon field and the seed-then-card dial order | the same rule applied to targets (`a_dead_seed_yields_to_the_boxes_own_reach_card`) |
 | `client::record::family_name`'s bytes ratified: `blake3("talebox-family-name-v1" ‖ root)[..4]`, two quints | the client implements it; the directory index and `doc show` print it |
-| the invite blob `{root, secret, at?}` + the three-field fixture and JS contract test | the app's first-run parser and `test app` scenarios; `GET /f/<key>/at` available if repair wants cards — optional |
+| the invite blob `{root, secret, at?}` (one address or a list) and the pair link `…/pair?r=<hex>&a=<address>` + the three-field fixture and JS contract test | the app's first-run parser and `test app` scenarios; `GET /f/<key>/at` available if repair wants cards — optional |
 | `TALEBOX_DIRECTORY_PUBLISH` server-side | `TALEBOX_DIRECTORY` and the compiled default list — one spelling each, never shared code |
 
 ## Acceptance — what proves it

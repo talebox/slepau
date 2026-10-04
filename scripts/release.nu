@@ -6,7 +6,7 @@
 # in the escrow ceremony (docs/talebox_recovery.md).
 # The release protocol itself is docs/talebox_release.md.
 #
-#   init_apk_keystore             # once, ever. See scripts/app.nu
+#   app keystore                  # once, ever. See scripts/app.nu
 #   release publish               # node, dacru, APK and desktop package
 #   release show                  # what the channel points at
 #   release deploy anty.dev                # a sealed archive to the node

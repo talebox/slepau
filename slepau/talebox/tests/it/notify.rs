@@ -6,7 +6,7 @@
 //! The unit tests own the pieces — the audience resolver, the debounce, the
 //! proof that the POST carries no body (`common::push`), and the enrolment
 //! door (`auth::ends`). What only a booted box can show is that the pieces
-//! are actually wired to each other: that auth's `keys/push.json` is the
+//! are actually wired to each other: that auth's `<home>/push.json` is the
 //! file chunk resolves an audience against, and that the two events which
 //! must not wait for somebody to refresh a screen really do reach out.
 //!

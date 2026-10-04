@@ -162,12 +162,12 @@ const PUT_TRIES: usize = 32;
 /// | Key | Signs | Held by |
 /// |---|---|---|
 /// | `K_RELEASE` | release channel heads (`talebox-release-v1`) | the publisher |
-/// | `K_ROOT` | the family's record (`talebox-doc-v1`) | the family's root node |
+/// | `root.k` | the family's record (`talebox-doc-v1`) | the family's root node |
 ///
 /// The domain strings keep them apart even if a box somehow held both: a
 /// release signature can never verify as a doc. A family node needs only
-/// the public halves ([`root_public`], `K_ROOT_PUB`), which is the same
-/// custody shape as `K_PUBLIC`.
+/// the public halves ([`root_public`], `root.pub`), which is the same
+/// custody shape as `public.k`.
 pub struct RootKey(SigningKey);
 
 impl RootKey {

@@ -264,9 +264,9 @@ The writing rules:
 - vreji logs its own reads (`vreji_query`), coalesced at the writer: one record per
   actor per minute, the `fed_fence` precedent.
 - Logging never kills business logic: writes funnel to one batching task, with no
-  runtime or a dead task they fall back to a blocking inline write, and with no
-  `DB_PATH_LOG` they drop with an error. A hung disk stalls the writer, never the
-  runtime; a commit that panics loses its batch and says so.
+  runtime or a dead task they fall back to a blocking inline write, and with
+  nowhere to write it they drop with an error. A hung disk stalls the writer,
+  never the runtime; a commit that panics loses its batch and says so.
 - Retention is `docs/persistence.md`'s: vreji keeps everything unless the
   `storage.log_keep` setting names a window; samn keeps a year raw, then folds
   older rows into five-minute means.

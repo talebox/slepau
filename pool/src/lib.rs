@@ -47,7 +47,7 @@
 //!
 //! ## First seal on Pi-class hardware
 //!
-//! Sealing a multi-GB `MEDIA_FOLDER` must never look like a hang. Two things
+//! Sealing a multi-GB media folder must never look like a hang. Two things
 //! make that the caller's choice rather than the pool's problem:
 //!
 //! - **Resumable by construction.** [`Store::put`] skips content the pool
@@ -162,8 +162,8 @@ lazy_static! {
 /// The family's standard keyring — what `escrow seal` carries when nobody
 /// names secrets, and what first boot escrows. One list, one place, because
 /// a kit that rebuilds the estate but not the ability to ship the family a
-/// new binary is half a kit; auth's pair (`K_SECRET`, `K_PUBLIC`) comes
-/// from the environment both ends already share.
+/// new binary is half a kit; auth's pair (`secret.k`, `public.k`) is a
+/// home file on both ends.
 ///
 /// `(name, path)` pairs; the name is the filename the kit stores it under.
 /// Paths that don't exist are still listed — the caller decides whether
@@ -553,7 +553,7 @@ pub struct Budget {
 	/// Stop after writing this many *new* blobs.
 	pub max_new_blobs: Option<usize>,
 	/// Sleep this long after each newly written blob. Crude, but it is what
-	/// keeps a Pi answering HTTP while it seals its first `MEDIA_FOLDER`.
+	/// keeps a Pi answering HTTP while it seals its first media folder.
 	pub pace: Option<Duration>,
 }
 
@@ -1135,7 +1135,7 @@ impl Pool {
 	/// the boundaries [`chunker::cut`] finds and the seal loop below is
 	/// shared — so the two paths dedup against each other and a caller may
 	/// switch between them freely. What changes is only the bill: a multi-GB
-	/// `MEDIA_FOLDER` (packed by [`tree::pack_dir_reader`]) seals in
+	/// media folder (packed by [`tree::pack_dir_reader`]) seals in
 	/// [`chunker::CHUNK_MAX`]-sized bites rather than ~2× its size in RAM.
 	pub fn snapshot_reader(
 		&self,

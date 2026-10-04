@@ -691,8 +691,8 @@ Gates: `pass::tests::a_look_waits_for_a_young_mtime_to_settle`,
    content, not a route, and those 404 now; the `(media/<id>)` embed is fine
    (rewritten at render time, `chunk/src/format.rs`). **The data at rest moved
    later, under the clean-install rule (2026-09-11):** D4 named the pool
-   dataset outright (`POOL_DATASET`), so `KURJI_DB_PATH` reads
-   `node/kurji.db.json` and the pool dataset is `kurji`.
+   dataset outright, so the dataset is `kurji` and the savefile is the
+   home's own `kurji.db.json` (`docs/data_dir.md`).
    `slepau/talebox/tests/it/config_audit.rs` pins the dataset, and the
    retired `media` spelling is not read.
 6. **Profiles.** Rhythm evidence (`lanli/src/rhythm.rs`) + the device profile

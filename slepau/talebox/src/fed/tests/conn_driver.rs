@@ -133,14 +133,14 @@ pub(crate) fn box_name(seed: [u8; 32]) -> String {
 /// [`Fed::sign`] write), while the doors read it through the plane.
 ///
 /// That route is load-bearing in this binary: [`auth::session::doc_in_force`]
-/// falls back to a disk reader that reads `POOL_FOLDER` and `K_ROOT_PUB`
-/// through process-wide `lazy_static`s, and any fed test that receives a doc
-/// calls `common::init::pool()` on the way and latches `POOL_FOLDER` to the
-/// dev/default path before a fixture can point it at its own. The plane's
-/// doc is read first, so it is immune to that race — the same call `lanli`'s
-/// `test_env` makes, for the same reason. (`docs/family_client.md`, "What
-/// retires from `conn`": [`token`] and `conn_blind::expired_token` become
-/// box-signed fixtures; F4 notes the doors need a record in force.)
+/// prefers the plane's doc and only then the disk reader
+/// ([`auth::session::Record::open`], which reads the home's `root.pub` and
+/// `pool/fed/doc.json`). The plane's doc is installed first, so a session
+/// resolves against the record under test and never against a stale disk one
+/// — the same call `lanli`'s `test_env` makes, for the same reason.
+/// (`docs/family_client.md`, "What retires from `conn`": [`token`] and
+/// `conn_blind::expired_token` become box-signed fixtures; F4 notes the
+/// doors need a record in force.)
 pub(crate) fn session_fed() -> Arc<Fed> {
 	static FED: OnceLock<Arc<Fed>> = OnceLock::new();
 	FED

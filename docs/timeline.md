@@ -219,7 +219,7 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   tier**'s hotlinking and conversion-cost decision — public traffic reaches
   the planner, and the default is originals plus already-cached conversions
   — and the **first seal's throughput on Pi-class hardware** for a multi-GB
-  `MEDIA_FOLDER`, which wants measuring on the Pi. A reader owns them now.
+  media folder, which wants measuring on the Pi. A reader owns them now.
 - **Unproven by lane:** floor B (never built), the `--bundled` app lanes,
   three-box K−1 recovery, cross-box revocation, and the Android/iOS halves
   — exactly the named absences in `docs/promises.toml`.

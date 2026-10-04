@@ -50,10 +50,10 @@ directory-only deployment is `TALEBOX_FIRST_BOOT=0` plus a folder.
 - **It can withhold, never forge.** No signing key is held; its worst lie is
   an old record or none, both repaired by first contact. It never dials,
   fetches or forwards.
-- **Storage**: `<data_dir>/directory/<hex>.json`, `common::init::write_atomic`'s
+- **Storage**: `<home>/directory/<hex>.json`, `common::init::write_atomic`'s
   tmp-then-rename (fsynced), cards
-  under `directory/<hex>.at/<box>.json`; `TALEBOX_DIRECTORY_FOLDER` moves it,
-  `TALEBOX_DIRECTORY=0` turns the routes off, `TALEBOX_DIRECTORY_MAX` caps
+  under `<home>/directory/<hex>.at/<box>.json`; `TALEBOX_DIRECTORY=0` turns
+  the routes off, `TALEBOX_DIRECTORY_MAX` caps
   families (default 10 000) with a `507` rather than a silent eviction. Every
   `/f/` route sits behind the per-IP governor: one cell every 2 s, a burst of
   5, `common::client_ip::ClientIpKey`, `RATE_LIMIT_FACTOR` for lanes.
@@ -110,7 +110,8 @@ the list as an overridable default.
   The payload is `b"talebox-reach-v1" ‖ len(json) ‖ json`, the same
   domain-and-length shape `SignedDoc` uses, so these bytes can never verify
   as a doc, a head or a wire proof. The signer is a box's node key
-  (`K_NODE`); `check()` bounds the card — **≤2 addresses of ≤200 bytes,
+  (`node.k`, `common::home::file`); `check()` bounds the card — **≤2
+  addresses of ≤200 bytes,
   relay ≤200, serialized ≤1 KiB** — at sign and accept time
   (`auth/src/db/node.rs`'s `ADDRS_MAX`/`ADDR_LEN_MAX`).
 - **The wire**: one additive `Beacon` field, `reach: Option<SignedReach>`,

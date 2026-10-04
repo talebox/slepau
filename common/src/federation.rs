@@ -57,7 +57,7 @@
 //! |---|---|---|
 //! | [`Tier::Blind`] | record + root pubkey | hold and verify ciphertext, serve nothing plaintext |
 //! | [`Tier::Member`] | + the family key | materialize, serve reads, stand by |
-//! | [`Tier::Root`] | + `K_ROOT` | mint, sign the record |
+//! | [`Tier::Root`] | + `root.k` | mint, sign the record |
 //!
 //! The record says the tier; the keys arrive over the enrolled channel. That
 //! split is what makes a semi-trusted relative's box useful without handing
@@ -193,7 +193,7 @@ pub struct BoxEntry {
 	/// at epoch 1 ([`Doc::bootstrap_at`]) and a joiner posts its own with the
 	/// join, so a product join leaves a road between the two (FED-11).
 	pub at: Vec<String>,
-	/// Holds `K_ROOT` and may sign a new record.
+	/// Holds `root.k` and may sign a new record.
 	pub root: bool,
 	/// Holds ciphertext only: never folds, serves, writes or signs.
 	pub blind: bool,

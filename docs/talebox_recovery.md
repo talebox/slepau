@@ -45,17 +45,19 @@ already owns.
 
 ## The keyring
 
-Everything under `keys/`, and what each one is for. `keys/` is
-gitignored and always has been; nothing here belongs in the repo.
+The kit is a list of **filenames**, and a live box holds each one flat in
+its home (`common::home::file`, `docs/data_dir.md`). `keys/` is where a kit
+is unpacked (`escrow open --out keys/`) and it is gitignored; nothing here
+belongs in the repo.
 
-| File | Env | What it is |
+| File | Home file | What it is |
 |---|---|---|
-| `secret.k` | `K_SECRET` | The Ed25519 **signing** key for **service tokens** (`auth::service`). It no longer mints logins: sessions are signed by the box's own `node.k` under `talebox-session-v1`, `iss` = the box's name in the record. Losing it means service accounts can be issued nothing new. |
-| `public.k` | `K_PUBLIC` | Its public half; verifies service tokens. |
-| `family.k` | `K_FAMILY` | The symmetric **sealing** key: every blob in the pool is encrypted under it. Without it the pool is verifiable and unreadable — including, if you are not careful, the escrow object itself. |
-| `node.k` | `K_NODE` | The node's Ed25519 key: signs the pool's heads, proves the box on the wire, mints its sessions, and the box's name in the record derives from it. A pool refuses heads signed by a key it does not hold. Restore this first. |
-| `root.k` | `K_ROOT` | The family root's Ed25519 secret — signs the record, epoch by epoch. Only the root-tier box holds it, and it never travels over a link, which is why it is in the kit (`slepau/talebox/tests/it/doc.rs` pins that). |
-| `root.pub` | `K_ROOT_PUB` | Its public half: every joining box pins it from the invite and refuses a record it didn't sign. |
+| `secret.k` | `<home>/secret.k` | The Ed25519 **signing** key for **service tokens** (`auth::service`). It no longer mints logins: sessions are signed by the box's own `node.k` under `talebox-session-v1`, `iss` = the box's name in the record. Losing it means service accounts can be issued nothing new. |
+| `public.k` | `<home>/public.k` | Its public half; verifies service tokens. |
+| `family.k` | `<home>/family.k` | The symmetric **sealing** key: every blob in the pool is encrypted under it. Without it the pool is verifiable and unreadable — including, if you are not careful, the escrow object itself. |
+| `node.k` | `<home>/node.k` | The node's Ed25519 key: signs the pool's heads, proves the box on the wire, mints its sessions, and the box's name in the record derives from it. A pool refuses heads signed by a key it does not hold. Restore this first. |
+| `root.k` | `<home>/root.k` | The family root's Ed25519 secret — signs the record, epoch by epoch. Only the root-tier box holds it, and it never travels over a link, which is why it is in the kit (`slepau/talebox/tests/it/doc.rs` pins that). |
+| `root.pub` | `<home>/root.pub` | Its public half: every joining box pins it from the invite and refuses a record it didn't sign. |
 
 Four more belong to the release lane, and the default ceremony picks
 them up without being asked — a kit that rebuilds the estate but not the

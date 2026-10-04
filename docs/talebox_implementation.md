@@ -130,7 +130,7 @@ Classify every class by "is it safe to hop through an untrusted pocket?":
 | append-only series (vreji, `fed/*`) | union-merge by construction | wire only | yes — D5 |
 | blob payloads | content-addressed, or plaintext under read rights | node HTTP only | budget-gated — D6 |
 | bearer secrets (tokens, invites) | none — until sealed to a device key | can't exist off a live TLS hop | yes — D7 |
-| the pen, `K_SECRET` | — | never | **never** |
+| the pen, `root.k` | — | never | **never** |
 
 **Anything self-verifying may travel any edge; only authority stays home.**
 Every edge terminates at a doc-listed node: a pocket syncs by touching a node,

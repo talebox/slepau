@@ -24,7 +24,7 @@
 //!
 //! ## The audience resolver
 //!
-//! `keys/push.json` is auth's publication, beside `devices.json` and
+//! `<home>/push.json` is auth's publication, beside `devices.json` and
 //! `revoked.json` — the pattern every slepau already reads with an mtime
 //! cache: stat on every ask, parse only when the mtime moved, so a write
 //! is seen by the next read even inside one second. auth is the only

@@ -1052,7 +1052,7 @@ fn dates_parse_the_way_a_human_writes_them() {
 	assert_eq!(human_bytes(5 * 1024 * 1024), "5.0 MiB");
 }
 
-/// **A walk follows no links.** A `MEDIA_FOLDER` is user content, and a
+/// **A walk follows no links.** A media folder is user content, and a
 /// link in it used to be followed: `loop -> ..` recursed until the walk
 /// died, and a link out of the folder sealed foreign files into the
 /// family's pool and every export (POOL-6). Links are skipped, cycle or

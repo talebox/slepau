@@ -1,7 +1,7 @@
 //! A folder of files, packed into one blob.
 //!
 //! The pool snapshots byte strings, which is all a serialized DB graph is.
-//! A `MEDIA_FOLDER` is not one byte string, and the exit hatch promises
+//! A media folder is not one byte string, and the exit hatch promises
 //! *"photos in folders"* — so a dataset may instead be a tree: a header
 //! naming the files and their lengths, then their bytes end to end.
 //!
@@ -116,7 +116,7 @@ pub fn pack_dir(dir: &Path) -> PoolResult<Vec<u8>> {
 /// [`pack_dir`] as a stream: the walk records paths and lengths (metadata
 /// only, sorted exactly as [`pack`] sorts), the header goes out first, then
 /// each file is opened and drained one at a time — the folder never sits in
-/// memory. What a `MEDIA_FOLDER` snapshot feeds
+/// memory. What a media folder snapshot feeds
 /// [`crate::Pool::snapshot_reader`].
 pub fn pack_dir_reader(dir: &Path) -> PoolResult<TreeReader> {
 	let mut files = vec![];
@@ -145,7 +145,7 @@ pub fn pack_dir_reader(dir: &Path) -> PoolResult<TreeReader> {
 }
 
 /// Plain files and folders, and nothing else. A link is skipped, never
-/// followed: a `MEDIA_FOLDER` is user content, and following one meant
+/// followed: a media folder is user content, and following one meant
 /// `loop -> ..` walked until the walk died and a link out of the folder
 /// sealed foreign files into the family's pool and every export (POOL-6). A
 /// tree has no entry for a link, so skipping is also all a restore could

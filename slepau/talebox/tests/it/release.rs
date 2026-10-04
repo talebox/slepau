@@ -89,8 +89,8 @@ fn open_pool(dir: &Path) -> pool::Pool {
 		.unwrap()
 }
 
-/// The one-binary env, as `config/talebox/dev.toml` writes it: one pool,
-/// one log, and every per-service name carrying its prefix.
+/// The one-binary env, as `config/talebox/dev.toml` writes it: one home
+/// (`TALEBOX_DATA`), and every per-service name carrying its prefix.
 ///
 /// `TALEBOX_BINARY` points the supervisor at this folder's `talebox`, so
 /// `.next`, `.prev` and `.boots.json` land here instead of beside the

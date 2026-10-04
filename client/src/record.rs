@@ -94,7 +94,7 @@ pub struct BoxView {
 	/// Where to dial it. Tried in order; a household behind NAT lists its
 	/// lasna address, exactly like a client.
 	pub at: Vec<String>,
-	/// Holds `K_ROOT`.
+	/// Holds the family root key `root.k`.
 	pub root: bool,
 	/// Ciphertext only: never dialed for a browser's plaintext.
 	pub blind: bool,

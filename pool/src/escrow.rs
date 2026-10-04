@@ -259,7 +259,7 @@ impl fmt::Debug for SecretBytes {
 
 /// The named-secret map.
 ///
-/// A map and not a two-field struct on purpose: `K_SECRET` and the family
+/// A map and not a two-field struct on purpose: `secret.k` and the family
 /// key are what chapter 2 escrows, but the release and APK signing keys
 /// join `keys/` in workstream E and the kit has to rebuild the release lane
 /// too. Names are *filenames* — `secret.k`, `family.k`, `release.jks` — so

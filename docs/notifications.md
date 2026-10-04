@@ -64,7 +64,7 @@ grants that device nothing. It grows one optional field: `{"key": "<hex>",
 
 No `push` field — or an explicit `null` on re-enrollment — means no wake for that
 device, exactly as today; the endpoint rides the device entry, capped by
-`DEVICES_MAX`. auth publishes `keys/push.json` beside `devices.json` and
+`DEVICES_MAX`. auth publishes `<home>/push.json` beside `devices.json` and
 `revoked.json`, a row per registration — `{user, role, endpoint, kind}` — under
 the mtime cache every slepau reads them with (`slepau/auth/src/device.rs`).
 

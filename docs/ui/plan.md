@@ -504,7 +504,7 @@ never imply one.
 |---|---|---|---|
 | Blind | the doc + the root public key | hold and verify ciphertext; read none of it | yes |
 | Member | + the family key | open what it holds, serve reads | yes |
-| Root | + `K_ROOT` | mint ids and sign the doc | **no** |
+| Root | + `root.k` | mint ids and sign the doc | **no** |
 
 **Root** is the box holding the pen for the family's constitution: every
 ceremony signs epoch+1 with it, its public half is the trust anchor every

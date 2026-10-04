@@ -467,8 +467,8 @@ mod tests {
 	#[test]
 	#[should_panic(expected = "isn't a slepau")]
 	fn config_without_a_service_name_is_a_hard_error() {
-		// A typo must not quietly resolve to the unprefixed defaults and
-		// have two services share one DB_PATH
+		// A typo must not quietly resolve to the unprefixed names and answer
+		// as another service
 		Conf::of("chnuk");
 	}
 

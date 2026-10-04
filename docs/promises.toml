@@ -288,7 +288,7 @@ covers = [
 	"scripts/test.nu:test fed",
 ]
 pending = [
-	"'amber 3+ days, or any red' notifying root admins: the watcher exists now (`slepau/vreji/src/pulse.rs`) and its clock is a parameter, so both legs \u2014 the edge into red, and an amber that has held three days \u2014 are asserted on a clock a test moves without sleeping. What no test yet drives is the join to the phone: the cells stand a counter where `push::wake(@admins)` goes, so 'the watcher really calls the pusher' rests on reading one line. Closing it needs an `it` cell that drives a real box's verdict to red, which would use the per-box `PUSH_PATH` the notify suite already sets.",
+	"'amber 3+ days, or any red' notifying root admins: the watcher exists now (`slepau/vreji/src/pulse.rs`) and its clock is a parameter, so both legs \u2014 the edge into red, and an amber that has held three days \u2014 are asserted on a clock a test moves without sleeping. What no test yet drives is the join to the phone: the cells stand a counter where `push::wake(@admins)` goes, so 'the watcher really calls the pusher' rests on reading one line. Closing it needs an `it` cell that drives a real box's verdict to red, which would use the per-box `push.json` each box's home already holds.",
 ]
 
 [[promise]]
@@ -334,7 +334,7 @@ covers = [
 	"app/src-tauri/src/notify.rs:only_a_platform_with_a_voice_speaks_off_its_own_pings",
 ]
 pending = [
-	"the 'restore drill due' row landed 2026-09-12: the bin writes `node_drill` after a drill, `pulse` reads its newest row, and the interval is a year. Its clock is tested in-process; what no lane drives is a real box coming up due with a `PUSH_PATH` and taking the wake — a box that comes up due waits out the boot settling period, so the notify suite would wait ~15 minutes for it.",
+	"the 'restore drill due' row landed 2026-09-12: the bin writes `node_drill` after a drill, `pulse` reads its newest row, and the interval is a year. Its clock is tested in-process; what no lane drives is a real box coming up due with a registered phone (`<home>/push.json`) and taking the wake — a box that comes up due waits out the boot settling period, so the notify suite would wait ~15 minutes for it.",
 	"the Android half is code and not yet proof: there is no NDK on the build box, so the Kotlin (`gen/android/.../{Doorbell,Wake,Notices}.kt`), the UnifiedPush connector and the JNI door in `wake::android` compile nowhere in CI. What *is* asserted is everything above that door \u2014 the address store, the enrolment body's `push` and its `null` withdrawal, the budget a doorbell runs, and the JSON the door hands back. What is not: that a registration against a real distributor answers, that a wake with the app killed outlives the connector's ten-second lock, and that a tap on a cold start reaches the note rather than the app. Needs Phase 9's device pass; the checklist is on `app/TO_FIX.md`.",
 	"iOS: UnifiedPush has no floor on that platform, so the phone half there is APNs or nothing. Named in the design and not built; nothing on the node changes when it is, because a registration already carries its `kind` uninterpreted.",
 ]

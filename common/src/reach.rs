@@ -3,8 +3,8 @@
 //! its tree. This module re-exports those and adds the one thing only a box
 //! does: sign.
 //!
-//! [`CardKey`] is the same Ed25519 secret in `K_NODE` that proves the wire
-//! ([`crate::wire::WireKey`]) and authorizes the blob plane
+//! [`CardKey`] is the same Ed25519 secret in `<home>/node.k` that proves the
+//! wire ([`crate::wire::WireKey`]) and authorizes the blob plane
 //! ([`crate::blob::BlobKey`]), under its own domain string. Same bytes on
 //! disk, one type per domain, no shared method: a reach card signature must
 //! never be spendable as a handshake or a `Node` authorization, and
@@ -25,18 +25,19 @@ pub use client::reach::{
 use ed25519_dalek::{Signer, SigningKey};
 use pool::{PoolError, PoolResult, seal::read_key32};
 
-/// This node's reach-card identity — the same Ed25519 secret in `K_NODE`
-/// that signs its heads and proves it on the wire, under its own domain
-/// string. See the module docs for why it isn't a method on
+/// This node's reach-card identity — the same Ed25519 secret in
+/// `<home>/node.k` that signs its heads and proves it on the wire, under its
+/// own domain string. See the module docs for why it isn't a method on
 /// [`crate::wire::WireKey`].
 pub struct CardKey(SigningKey);
 
 impl CardKey {
 	pub fn from_bytes(secret: [u8; 32]) -> Self { Self(SigningKey::from_bytes(&secret)) }
 
-	/// Reads `K_NODE`. Absent is an error rather than a mint, exactly as it
-	/// is for the wire: a card is not the thing that should be inventing
-	/// this box's identity.
+	/// Reads `<home>/node.k` (`common::home::file`), the file it is given.
+	/// Absent is an error rather than a mint, exactly as it is for the
+	/// wire: a card is not the thing that should be inventing this box's
+	/// identity.
 	pub fn load(path: &Path) -> PoolResult<Self> {
 		let bytes = read_key32(path)?.ok_or_else(|| {
 			PoolError::NotFound(format!(

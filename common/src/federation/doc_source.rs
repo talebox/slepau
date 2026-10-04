@@ -18,7 +18,7 @@ use pool::PoolResult;
 
 use super::{DOC_FILE, Doc, FED_DIR, Fed};
 
-/// `<pool>/fed/doc.json`, verified against `K_ROOT_PUB`, re-read when it
+/// `<pool>/fed/doc.json`, verified against `root.pub`, re-read when it
 /// changes on disk.
 ///
 /// This reads the doc the way any standalone reader does: a root-signed

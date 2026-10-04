@@ -101,9 +101,10 @@ let reply = dispatch(msg, &ctx, &db, &claims, ip)?;               // assert repl
 let broadcast = rx.try_recv().unwrap();                           // assert fan-out
 ```
 
-- Redirect logging or tests pollute the dev vreji DB:
-  `std::env::set_var("DB_PATH_LOG", <workspace>/.tmp/test_vreji_db)` before
-  the first `log_*` call (see `chunk/src/socket.rs` tests).
+- Redirect logging or tests pollute the dev box's log:
+  `common::test_env::log_db()`, before the first `log_*` call, points
+  `TALEBOX_DATA` at a per-process scratch home and empties it (see
+  `chunk/src/socket.rs` tests).
 - `UserClaims { user: "john".into(), ..Default::default() }` and
   `ClientIp(IpAddr::V4(Ipv4Addr::LOCALHOST))` (`common::client_ip`) build the
   endpoint context.
@@ -228,7 +229,7 @@ M1's first deliverable and every later federation milestone's acceptance. Two `t
 | tier | root — holds the pen | member |
 | `addrs` in the doc | `http://127.0.0.1:8140` | none |
 
-`K_FAMILY`, `K_ROOT`/`K_ROOT_PUB` and the PASETO keyring are **one family's**, shared; `K_NODE` and `POOL_HOUSEHOLD` are **per box** — the same node key and `Doc::check` refuses the doc, the same household and `copies:2 × households` can never be satisfied. **The join is out-of-band, deliberately:** `fed up` runs the real ceremony first (north mints the family and root keys and signs epoch 1; south inits with the *same* root key; one edited body names both, north keeping `addrs`; north signs epoch 2; north's `fed/doc.json` is copied into south's `fed/` — a file copy because `deliver` has no wire yet, and could not have: the handshake checks a peer against *the doc*). Everything after the join is on the wire, which is the part under test.
+`family.k`, `root.k`/`root.pub` and the PASETO keyring are **one family's**, shared — flat files in the box's home (`common::home::file`); `node.k` and `POOL_HOUSEHOLD` are **per box** — the same node key and `Doc::check` refuses the doc, the same household and `copies:2 × households` can never be satisfied. **The join is out-of-band, deliberately:** `fed up` runs the real ceremony first (north mints the family and root keys and signs epoch 1; south inits with the *same* root key; one edited body names both, north keeping `addrs`; north signs epoch 2; north's `fed/doc.json` is copied into south's `fed/` — a file copy because `deliver` has no wire yet, and could not have: the handshake checks a peer against *the doc*). Everything after the join is on the wire, which is the part under test.
 
 - **M1 is ~70 s and that is its floor; the full lane is ~7 min.** Beacons ride
   20 s (`fed::BEACON_SECS`) and a doc converges by *delivery* over two

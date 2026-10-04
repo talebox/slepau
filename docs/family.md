@@ -181,7 +181,7 @@ invite carries the root fingerprint, one live address, a one-use
 enrollment secret and the tier; the joining box mints its keypair
 locally, and a human holding root approves — the click *is* the epoch+1
 signature. A **blind holder** has the record and the root public key, a
-**member** adds the family key, **root** adds `K_SECRET`, and the family
+**member** adds the family key, **root** adds `secret.k`, and the family
 key is sealed to the joiner's node key by beacons whose fingerprints must
 agree (`docs/talebox_recovery.md`, §The keyring).
 

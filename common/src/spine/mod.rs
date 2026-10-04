@@ -590,7 +590,7 @@ impl<S: Schema> Spine<S> {
 	/// A spine nobody calls this on stays keyless: it signs nothing and
 	/// takes unsigned facts, which is the shape the tests use. It is not a
 	/// production mode — a service's boot installs
-	/// `FactKey::load(K_NODE)` here.
+	/// `FactKey::load(crate::home::file("node.k"))` here.
 	pub fn sign_facts_with(&self, key: FactKey) { *self.facts_key.mlock() = Some(key); }
 
 	/// One write transaction — rows, then ops, then the seq bookkeeping,

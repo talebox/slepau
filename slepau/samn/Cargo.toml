@@ -76,7 +76,7 @@ redb.workspace = true
 # A fact's name is its canonical bytes hashed (`Fold::op_id`), the address
 # family every other content key in the tree speaks.
 blake3.workspace = true
-# The node key's path (`pool::K_NODE`, which `db::spine::boot` signs facts
-# with) — the same dependency chunk's and zarci's spines have, for the same
-# one line.
+# Unused: samn's spine signs its facts with the home's node key
+# (`common::spine::boot::open_signed`), which lives in `common` — nothing in
+# this crate names `pool` any more.
 pool.workspace = true

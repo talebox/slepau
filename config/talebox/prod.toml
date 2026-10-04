@@ -41,11 +41,9 @@ LANLI_SOCKET="0.0.0.0:4009"
 LANLI_DB_PATH="node/lanli.db.json"
 LANLI_CACHE_PATH="node/lanli.cache.json"
 LANLI_DB_BACKUP_FOLDER="node/lanli_back"
-# The librarian's models, tavla's shape (config/lanli/dev.toml has the notes).
-LANLI_UPSTREAM_SMALL_URL="http://rubendpc:8078"
-LANLI_UPSTREAM_URL="http://tarak:8079"
-# The transcriber (whisper.cpp's server): the listens. Unset means no ears.
-LANLI_HEAR_URL="http://rubendpc:8077/inference"
+# The librarian's models are the keeper's Models list, not this file: the look
+# asks `models.quick`, the judgments `models.judge`, the listens `models.hear`,
+# the vectors `models.embed` (config/lanli/dev.toml has the notes).
 
 PROGRA_SOCKET="0.0.0.0:4010"
 PROGRA_DB_PATH="node/progra.db.json"
@@ -57,12 +55,11 @@ TAVLA_SOCKET="0.0.0.0:4008"
 # the dataset name is the one per-service name it must be told outright.
 TAVLA_POOL_DATASET="tavla"
 TAVLA_DATA_FOLDER="node/tavla"
-# Inference stays a configured URL, never a placement concern.
-TAVLA_UPSTREAM_URL="http://tarak:8079"
-TAVLA_UPSTREAM_SMALL_URL="http://rubendpc:8078"
-TAVLA_IMAGE_GEN_URL="http://rubendpc:8188"
-# Generated images land in kurji as the asking user's records; tavla finds
-# kurji through the bare KURJI_SOCKET above, like chunk's claims poster.
+# **The model endpoints are the keeper's Models list** (`common::models::ask`,
+# `config/knobs.toml`) — the `TAVLA_UPSTREAM_URL`-shaped spellings this file
+# used to carry are read by nothing. Generated images land in kurji as the
+# asking user's records; tavla finds kurji through the bare KURJI_SOCKET
+# above, like chunk's claims poster.
 
 # One pool, one activity log, one gossip spool, one box. Relative to the
 # folder the box runs from, the way every other path here is.

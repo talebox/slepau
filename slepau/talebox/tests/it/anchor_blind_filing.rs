@@ -22,7 +22,7 @@
 //! | `a_budget_of_zero_means_zero_calls` | docs/lanli.md "The shape": the cap is the household's word — zero must not read as unset, and zero leaves the box untouched, the awake probe included |
 //! | `a_nudged_group_is_judged_first` | docs/lanli.md "The wire": the nudge "promotes a group to the front of every queue"; "Judgment": a nudge re-judges |
 //! | `facet_edges_overlap_and_emptiness_answer_honestly` | docs/lanli.md "Facets": views any app could render — an empty key answers empty, one content renders in every facet its facts earn |
-//! | `a_small_model_alone_never_judges` | config/lanli + docs/lanli.md "The models": "No UPSTREAM_URL, no judgments, ever — a small model alone never judges" |
+//! | `a_small_model_alone_never_judges` | docs/lanli.md "The models": a small model alone never judges — with no `models.judge` binding there are no judgments, whatever the budget says |
 //! | `a_nudge_re_reads_the_group_as_it_stands_and_the_cache_prices_it` | docs/lanli.md "Judgment": "A nudge steps around the rule and re-reads the group as it stands; the cache is by input, so an unchanged group answers free" |
 //! | `a_new_file_in_a_judged_directory_spends_nothing` | docs/lanli.md "Judgment": a standing judgment covers new members until membership grows by a fifth or ten files; seam 2's gate |
 //! | `a_stampless_drop_a_minute_apart_is_two_groups` | docs/lanli.md "Groups": records that predate the stamp chain within `GROUP_GAP_SECS`; past the gap, a new group |
@@ -152,7 +152,9 @@ fn librarian(box_: &Node, extra: &[(&str, String)]) -> Librarian {
 
 	// The parent test process runs under the dev env (KURJI_SOCKET and
 	// friends point at the dev lane) — scrub every name this child reads
-	// before setting the ones this cell means.
+	// before setting the ones this cell means. The models are not here to
+	// scrub: a cell points them at its stub by writing the box's Models
+	// list (`judging`, `node::models`).
 	for k in [
 		"SOCKET",
 		"URL",
@@ -162,22 +164,13 @@ fn librarian(box_: &Node, extra: &[(&str, String)]) -> Librarian {
 		"KURJI_SOCKET",
 		"KURJI_URL",
 		"SWEEP_SECS",
-		"UPSTREAM_SMALL_URL",
-		"UPSTREAM_URL",
-		"SMALL_MODEL",
 		"LOOK_BUDGET",
-		"JUDGE_MODEL",
 		"JUDGE_BUDGET",
 		"FILE",
 		"GROUP_GAP_SECS",
 		"SINGLE_GAP_SECS",
 		"LISTING_CAP",
 		"NEAR_DUP_BITS",
-		"TIER2_MODEL",
-		"TIER2_BUDGET",
-		"TIER4_MODEL",
-		"TIER4_BUDGET",
-		"EMBED_MODEL",
 		"BLOB_MAX",
 		"POOL_FOLDER",
 		"K_FAMILY",
@@ -237,13 +230,14 @@ fn librarian(box_: &Node, extra: &[(&str, String)]) -> Librarian {
 }
 
 /// The big box (docs/lanli.md, "The models — two, by job"): judgments at
-/// `UPSTREAM_URL`, `JUDGE_BUDGET` of them per sweep.
-fn judging(stub: &Stub, budget: u32) -> Vec<(&'static str, String)> {
-	vec![
-		("UPSTREAM_URL", format!("http://127.0.0.1:{}", stub.port)),
-		("JUDGE_MODEL", "blind-big".into()),
-		("JUDGE_BUDGET", budget.to_string()),
-	]
+/// the stub, `JUDGE_BUDGET` of them per sweep. The stub's address reaches
+/// the librarian the way a keeper's own choice does — the row `models.judge`
+/// names in the box's `knobs.json` ([`node::models`]) — and the row is
+/// called `blind-big`, the name every cell here has asked the model by.
+fn judging(box_: &Node, stub: &Stub, budget: u32) -> Vec<(&'static str, String)> {
+	let url = format!("http://127.0.0.1:{}", stub.port);
+	node::models(&box_.dir, &[("models.judge", "blind-big", &url)]);
+	vec![("JUDGE_BUDGET", budget.to_string())]
 }
 
 fn llog(l: &Librarian) -> String {
@@ -1180,7 +1174,7 @@ fn judgments_stop_exactly_at_the_budget() {
 	ingest(&box_, &cookie, "oldbox", &ambiguous_corpus(4, 3));
 
 	let stub = stub_upstream(file_judgment());
-	let mut env = judging(&stub, 2);
+	let mut env = judging(&box_, &stub, 2);
 	env.push(("SWEEP_SECS", "1".into()));
 	let l = librarian(&box_, &env);
 	wait_uniques(&l, &cookie, 12);
@@ -1238,7 +1232,7 @@ fn judgments_stop_exactly_at_the_budget() {
 	for (path, body) in stub.calls() {
 		assert!(
 			path.contains("chat/completions") && body.contains("describe_group"),
-			"with only UPSTREAM_URL configured, every model call is a describe_group call; \
+			"with only the judge row bound, every model call is a describe_group call; \
 			 saw {path}:\n{}",
 			&body[..body.len().min(400)]
 		);
@@ -1256,7 +1250,7 @@ fn a_second_identical_sweep_spends_zero_tokens() {
 	ingest(&box_, &cookie, "oldbox", &ambiguous_corpus(3, 3));
 
 	let stub = stub_upstream(file_judgment());
-	let mut env = judging(&stub, 64);
+	let mut env = judging(&box_, &stub, 64);
 	env.push(("SWEEP_SECS", "3".into()));
 	let l = librarian(&box_, &env);
 	wait_uniques(&l, &cookie, 9);
@@ -1302,7 +1296,7 @@ fn the_model_sees_listings_never_contents_and_never_every_file() {
 	ingest(&box_, &cookie, "oldbox", &corpus);
 
 	let stub = stub_upstream(file_judgment());
-	let mut env = judging(&stub, 64);
+	let mut env = judging(&box_, &stub, 64);
 	// Below the default: the cap is a knob, the household's word
 	env.push(("LISTING_CAP", "20".into()));
 	let l = librarian(&box_, &env);
@@ -1331,7 +1325,7 @@ fn the_model_sees_listings_never_contents_and_never_every_file() {
 		);
 		assert!(
 			path.contains("chat/completions") && body.contains("describe_group"),
-			"with only UPSTREAM_URL configured, every model call is a describe_group call; saw {path}"
+			"with only the judge row bound, every model call is a describe_group call; saw {path}"
 		);
 	}
 
@@ -1438,7 +1432,7 @@ fn a_malformed_reply_is_a_refusal_never_a_label() {
 	ingest(&box_, &cookie, "oldbox", &ambiguous_corpus(2, 3));
 
 	let stub = stub_upstream("I really cannot say, sorry.");
-	let mut env = judging(&stub, 64);
+	let mut env = judging(&box_, &stub, 64);
 	env.push(("SWEEP_SECS", "3".into()));
 	let l = librarian(&box_, &env);
 	wait_uniques(&l, &cookie, 6);
@@ -1546,7 +1540,7 @@ fn a_budget_of_zero_means_zero_calls() {
 	ingest(&box_, &cookie, "oldbox", &ambiguous_corpus(2, 3));
 
 	let stub = stub_upstream(file_judgment());
-	let mut env = judging(&stub, 0);
+	let mut env = judging(&box_, &stub, 0);
 	env.push(("SWEEP_SECS", "3".into()));
 	let l = librarian(&box_, &env);
 	wait_uniques(&l, &cookie, 6);
@@ -1625,7 +1619,7 @@ fn a_nudged_group_is_judged_first() {
 
 	let stub = stub_upstream(file_judgment());
 	// SWEEP_SECS long: the boot passes run, then only nudges move it.
-	let l = librarian(&box_, &judging(&stub, 1));
+	let l = librarian(&box_, &judging(&box_, &stub, 1));
 	wait_uniques(&l, &cookie, 75);
 	wait_pass(&l, &cookie);
 	let before = settled(&stub);
@@ -1718,13 +1712,15 @@ fn facet_edges_overlap_and_emptiness_answer_honestly() {
 	}
 }
 
-/// config/lanli's own words: "No UPSTREAM_URL, no judgments, ever — a
-/// small model alone never judges" (docs/lanli.md, "The models": looks and
-/// reads are the small box's only job; judgments are the big box's). A
-/// judge model, a budget and a small box — the half-configured
-/// household — must produce zero judgments, and nothing judgment-shaped
-/// may ride the small box's url. (Replaces the tiered "tier 4 without its
-/// URL never calls": the design changed, the promise moved here.)
+/// docs/lanli.md, "The models": looks and reads are the small box's only
+/// job; judgments are the big box's, and "a small model alone never
+/// judges". A quick row that answers, a judgment budget — and **no judge
+/// row bound at all** — the half-configured household — must produce zero
+/// judgments, and nothing judgment-shaped may ride the stub the quick row
+/// names. (Replaces the tiered "tier 4 without its URL never calls": the
+/// design changed, the promise moved here, and the env var it was pinned
+/// through is gone with it — an empty `models.judge` is what "no big
+/// model" means now, `common::models::ask`.)
 #[test]
 fn a_small_model_alone_never_judges() {
 	let box_ = Spawn::new("blind_filing", "small_only").start();
@@ -1738,14 +1734,11 @@ fn a_small_model_alone_never_judges() {
 	ingest(&box_, &cookie, "oldbox", &corpus);
 
 	let stub = stub_upstream(file_judgment());
+	// The quick row is real, and answers the reads; the judge job is bound
+	// to nothing, so whatever the budget says there is no one to judge with.
+	let url = format!("http://127.0.0.1:{}", stub.port);
+	node::models(&box_.dir, &[("models.quick", "blind-small", &url)]);
 	let l = librarian(&box_, &[
-		(
-			"UPSTREAM_SMALL_URL",
-			format!("http://127.0.0.1:{}", stub.port),
-		),
-		("SMALL_MODEL", "blind-small".into()),
-		// Judgment armed … except for its URL.
-		("JUDGE_MODEL", "household-big".into()),
 		("JUDGE_BUDGET", "8".into()),
 		("SWEEP_SECS", "3".into()),
 	]);
@@ -1757,13 +1750,13 @@ fn a_small_model_alone_never_judges() {
 	assert_eq!(
 		pass.get("judge_calls").and_then(Value::as_u64),
 		Some(0),
-		"no UPSTREAM_URL means zero judgments, ever — whatever the budget says \
-		 (config/lanli, docs/lanli.md); pass: {pass}"
+		"no judge row bound means zero judgments, ever — whatever the budget says \
+		 (common::models::ask, docs/lanli.md); pass: {pass}"
 	);
 	for (path, body) in stub.snapshot() {
 		assert!(
 			!body.contains("describe_group"),
-			"a judgment must never ride the small box's url; a request at {path} carried the \
+			"a judgment must never ride the quick row's url; a request at {path} carried the \
 			 describe_group tool:\n{}",
 			&body[..body.len().min(600)]
 		);
@@ -1788,7 +1781,7 @@ fn a_nudge_re_reads_the_group_as_it_stands_and_the_cache_prices_it() {
 	ingest(&box_, &cookie, "oldbox", &ambiguous_corpus(1, 30));
 
 	let stub = stub_upstream(file_judgment());
-	let mut env = judging(&stub, 64);
+	let mut env = judging(&box_, &stub, 64);
 	env.push(("SWEEP_SECS", "1".into()));
 	let l = librarian(&box_, &env);
 	wait_uniques(&l, &cookie, 30);
@@ -1864,7 +1857,7 @@ fn a_new_file_in_a_judged_directory_spends_nothing() {
 	ingest(&box_, &cookie, "oldbox", &ambiguous_corpus(1, 30));
 
 	let stub = stub_upstream(file_judgment());
-	let mut env = judging(&stub, 64);
+	let mut env = judging(&box_, &stub, 64);
 	env.push(("SWEEP_SECS", "1".into()));
 	let l = librarian(&box_, &env);
 	wait_uniques(&l, &cookie, 30);
@@ -1936,7 +1929,7 @@ fn a_stampless_drop_a_minute_apart_is_two_groups() {
 	drop_one(&box_, &cookie, "pic-c.jpg", &c.bytes, None);
 
 	let stub = stub_upstream(file_judgment());
-	let mut env = judging(&stub, 8);
+	let mut env = judging(&box_, &stub, 8);
 	env.push(("SWEEP_SECS", "3".into()));
 	env.push(("GROUP_GAP_SECS", "2".into()));
 	// `drop_one` posts real bytes through kurji's own drop door, so its

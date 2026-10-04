@@ -9,15 +9,13 @@ DATA_FOLDER=".tmp/tavla"
 SOCKET="0.0.0.0:4008"
 URL="http://localhost:4008"
 
-# Inference stays a configured URL, never a placement concern
-# (docs/talebox_plan.md). Pointed at household boxes.
-UPSTREAM_URL="http://tarak:8079"
-UPSTREAM_SMALL_URL="http://rubendpc:8078"
-
-# ComfyUI, for gen_image. The images themselves land in kurji, as the
-# asking user's records — SOCKET from config/kurji/dev.toml is how
-# tavla finds it on this lane.
-IMAGE_GEN_URL="http://rubendpc:8188"
+# **The model endpoints are not configuration any more.** Which row answers
+# which job is the keeper's own Models list (`common::models::ask`,
+# `config/knobs.toml`) — a choice made on the settings page, not by an
+# installer, and the old `UPSTREAM_URL`/`IMAGE_GEN_URL` spellings are read by
+# nothing. Drawing is a row in that list, bound under Drawing; the images
+# themselves land in kurji, as the asking user's records — SOCKET from
+# config/kurji/dev.toml is how tavla finds it on this lane.
 KURJI_SOCKET="0.0.0.0:4003"
 
 # Where lanli listens — find_photos and tell_librarian speak to it with

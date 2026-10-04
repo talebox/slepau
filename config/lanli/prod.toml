@@ -9,28 +9,14 @@ SOCKET="0.0.0.0:4009"
 # a client socket on its /stream.
 KURJI_SOCKET="0.0.0.0:4003"
 
-# Tiers 2–4's household model — unset means no calls, ever; the
-# deterministic tiers and stem clusters still work. See config/lanli/dev.toml
-# for the full notes on each knob.
-UPSTREAM_SMALL_URL="http://rubendpc:8078"
-#SMALL_MODEL="household-small"
-#JUDGE_MODEL="household-big"
+# The sweep's cadence and the three budgets are still aliases of the
+# librarian's own knobs (`librarian.sweep_every`, …), and dev.toml carries the
+# note on each. **Which model answers which job is not here**: it is the
+# keeper's Models list (`common::models::ask`, `config/knobs.toml`), set on the
+# settings page, and the old `UPSTREAM_URL`/`UPSTREAM_SMALL_URL`/`HEAR_URL`/
+# `JUDGE_MODEL` spellings are read by nothing.
 #JUDGE_BUDGET="8"
-#FILE="1"
 #LOOK_BUDGET="64"
-
-# The listen (optional): a transcriber's door — whisper.cpp's server
-# (`POST /inference`) or any OpenAI-shaped `/v1/audio/transcriptions`, the
-# whole URL. Every audio file's first minute, and a video's soundtrack,
-# sent once as a 16 kHz mono WAV; the words come back as `heard`, cached by
-# content hash forever. Unset means no listening. HEAR_MODEL rides in the
-# form as `model` (OpenAI's door wants one, whisper.cpp ignores it);
-# HEAR_KEY is a bearer token. Run whisper.cpp with `-l auto` for a
-# household that speaks more than one language.
-HEAR_URL="http://rubendpc:8077/inference"
-#HEAR_MODEL=""
-#HEAR_KEY=""
-# Listens per sweep — the budget `status` shows.
 #HEAR_BUDGET="32"
-UPSTREAM_URL="http://tarak:8079"
+# This one is plumbing still: the byte lease's own cap (`config/names.toml`).
 #BLOB_MAX="262144"

@@ -24,8 +24,9 @@
 //! The second gate here is **tiers 2–4 live** (docs/lanli.md, L5): the
 //! same real pipeline with the household model faked — an in-process
 //! OpenAI-shaped stub (canned strict-JSON labels, fixture embeddings) the
-//! env points `LANLI_UPSTREAM_SMALL_URL`/`LANLI_UPSTREAM_URL` at. The
-//! byte lease is kurji's real door; only the model is canned.
+//! librarian reaches through the box's own Models list ([`node::models`]:
+//! a catalogue row per model, a binding per job). The byte lease is kurji's
+//! real door; only the model is canned.
 //!
 //! The third is **the look, told facts and search** (docs/lanli.md, the
 //! section of that name): one real picture through the real pipeline,
@@ -97,8 +98,12 @@ impl Drop for Lanli {
 
 /// `port` comes from the caller: a suite that wants the box's front door
 /// to route `/lanli/*` here hands the same number to `Spawn::env
-/// ("LANLI_SOCKET", …)`. `extra` is per-suite env — the tiers gate points
-/// the upstreams at its stub through it.
+/// ("LANLI_SOCKET", …)`. `extra` is per-suite env — budgets, cadences and
+/// the like. **Which model answers which job is not env**
+/// (`common::models::ask`): it is the `knobs.json` beside this process's
+/// pool, so `dir` is the librarian's home (`<dir>/pool` is its pool) and a
+/// suite points the models at its stub with [`node::models`] before
+/// calling here.
 pub(crate) fn lanli_at(
 	box_: &Node,
 	dir: &Path,
@@ -577,7 +582,7 @@ fn stub_upstream(rt: &tokio::runtime::Runtime) -> (Arc<Stub>, String) {
 // ── the judgments, live ─────────────────────────────────────────
 
 /// The one judgment's live half: the real pipeline — dacru → media →
-/// lanli — with the household models stubbed at the env seam. What must
+/// lanli — with the household models stubbed at the Models list. What must
 /// hold (docs/lanli.md, "Judgment", seam 2's `describe_group`):
 ///
 /// - every group is judged once — three piles, a residue dir, a source
@@ -602,10 +607,18 @@ fn groups_are_judged_live_within_the_budget() {
 	let box_ = Spawn::new("lanli", "judge").start();
 	let cookie = node::super_cookie(&box_);
 	let scratch = TmpDir::new("lanli", "judge_home");
+	let home = scratch.join("librarian");
 	let blob_max: usize = 256 * 1024; // lanli's default lease cap, restated
-	let mut librarian = lanli_at(&box_, &scratch.join("librarian"), node::free_port(), &[
-		("LANLI_UPSTREAM_SMALL_URL", upstream.clone()),
-		("LANLI_UPSTREAM_URL", upstream.clone()),
+	// Three rows at the one stub, named as `config/knobs.toml` used to
+	// default them: the judgment's big one, the read's small one, and the
+	// embedding one the vectors are keyed by — the stub tells the big one's
+	// judgments from the small one's reads by name.
+	node::models(&home, &[
+		("models.judge", "household-big", &upstream),
+		("models.quick", "household-small", &upstream),
+		("models.embed", "household-embed", &upstream),
+	]);
+	let mut librarian = lanli_at(&box_, &home, node::free_port(), &[
 		// Six groups against a budget of two: the wall has to show, and
 		// the next sweeps have to finish the job
 		("LANLI_JUDGE_BUDGET", "2".into()),
@@ -788,8 +801,11 @@ fn the_look_remembers_and_answers_in_your_words() {
 	let box_ = Spawn::new("lanli", "look").start();
 	let cookie = node::super_cookie(&box_);
 	let scratch = TmpDir::new("lanli", "look_home");
-	let mut librarian = lanli_at(&box_, &scratch.join("librarian"), node::free_port(), &[
-		("LANLI_UPSTREAM_SMALL_URL", upstream.clone()),
+	let home = scratch.join("librarian");
+	// The look is the quick row's job, and this cell judges nothing: the
+	// quick row is the only one bound.
+	node::models(&home, &[("models.quick", "household-small", &upstream)]);
+	let mut librarian = lanli_at(&box_, &home, node::free_port(), &[
 		// A fresh fixture file's mtime is "now" — zero the watch-discipline
 		// window (`docs/kurji.md`, seam 7) so this stays a test about the
 		// look landing, not about settling; that gate has its own coverage
@@ -1009,10 +1025,10 @@ fn correcting_reads_a_date_and_taking_it_back_forgets_it_everywhere() {
 	let box_ = Spawn::new("lanli", "correct").start();
 	let cookie = node::super_cookie(&box_);
 	let scratch = TmpDir::new("lanli", "correct_home");
-	let librarian = lanli_at(&box_, &scratch.join("librarian"), node::free_port(), &[(
-		"LANLI_UPSTREAM_URL",
-		upstream.clone(),
-	)]);
+	let home = scratch.join("librarian");
+	// The reader behind `/when` and `/correct` is the judge row's job.
+	node::models(&home, &[("models.judge", "household-big", &upstream)]);
+	let librarian = lanli_at(&box_, &home, node::free_port(), &[]);
 
 	let root = scratch.join("home");
 	fs::create_dir_all(&root).unwrap();
@@ -1174,10 +1190,10 @@ fn a_told_label_reaches_a_kurji_views_membership_through_resolve() {
 		.start();
 	let cookie = node::super_cookie(&box_);
 	let scratch = TmpDir::new("lanli", "join_home");
-	let librarian = lanli_at(&box_, &scratch.join("librarian"), lanli_port, &[(
-		"LANLI_UPSTREAM_URL",
-		upstream.clone(),
-	)]);
+	let home = scratch.join("librarian");
+	// The reader behind `/correct` is the judge row's job.
+	node::models(&home, &[("models.judge", "household-big", &upstream)]);
+	let librarian = lanli_at(&box_, &home, lanli_port, &[]);
 
 	let root = scratch.join("home");
 	fs::create_dir_all(&root).unwrap();

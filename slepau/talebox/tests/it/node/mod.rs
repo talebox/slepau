@@ -242,6 +242,61 @@ pub fn env_for(dir: &Path, ports: &Ports) -> Vec<(String, String)> {
 	.collect()
 }
 
+/// **The box's Models list**, written where every process beside it reads it.
+///
+/// `common::knobs` reads a box's settings from its `knobs.json` —
+/// `common::knobs::beside_the_pool` is `POOL_FOLDER`'s parent plus that name,
+/// and no suite here sets `KNOBS_PATH` — so writing the file into `dir` (the
+/// pool's parent: the box's own home) before the child boots is the whole of
+/// telling a box which model does what. Nothing reads an env var for this any
+/// more (`config/knobs.toml`'s Models group): a name the table doesn't have is
+/// not a setting.
+///
+/// `dial` is one entry per job a suite points at a stub: the binding
+/// (`common::models::JUDGE` and its siblings), the name to ask by, and the
+/// address that answers. One catalogue row per name — a stub serving judgments
+/// and embeddings is one row wearing both caps — and each row's cap is the
+/// binding's own `cap` in `config/knobs.toml`, which is exactly what
+/// `common::models::ask` holds it to. A job left out is left unbound: it asks
+/// the thinking row and finds nobody, which is the honest *no model* a suite
+/// that used to leave a `…_URL` unset now says with silence.
+pub fn models(dir: &Path, dial: &[(&str, &str, &str)]) {
+	let mut rows: BTreeMap<&str, (&str, Vec<&str>)> = BTreeMap::new();
+	let mut bindings: BTreeMap<&str, &str> = BTreeMap::new();
+	for (binding, name, url) in dial {
+		let cap = common::knobs::schema()
+			.of(binding)
+			.unwrap_or_else(|| panic!("node::models: '{binding}' is not a model binding"))
+			.cap
+			.as_str();
+		let row = rows.entry(name).or_insert((url, Vec::new()));
+		if !row.1.contains(&cap) {
+			row.1.push(cap);
+		}
+		bindings.insert(binding, name);
+	}
+	let mut said = serde_json::Map::new();
+	said.insert(
+		common::models::CATALOGUE.to_owned(),
+		rows
+			.into_iter()
+			.map(
+				|(name, (url, caps))| serde_json::json!({ "name": name, "url": url, "caps": caps }),
+			)
+			.collect::<Vec<_>>()
+			.into(),
+	);
+	for (binding, name) in bindings {
+		said.insert(binding.to_owned(), serde_json::json!(name));
+	}
+	std::fs::create_dir_all(dir).expect("a folder for the box's Models list");
+	std::fs::write(
+		dir.join("knobs.json"),
+		serde_json::to_vec_pretty(&said).expect("the Models list to serialize"),
+	)
+	.expect("the box's knobs.json to be writable");
+}
+
 /// The CLI runners' env (docs/dedup_2026-08-30.md 1.5), built for
 /// `env_clear()`: `PATH` is the one thing carried over, and every key and
 /// the pool point inside `dir`. The four runners this replaced each
@@ -518,6 +573,10 @@ impl Spawn {
 	pub fn path(&self, name: &str) -> String {
 		self.dir.join(name).to_string_lossy().into_owned()
 	}
+
+	/// The box's own folder — what a helper writing a file the box reads at
+	/// boot ([`models`]) needs, since `Spawn::start` consumes the builder.
+	pub fn dir(&self) -> &Path { &self.dir }
 
 	pub fn start(self) -> Node {
 		// A box on the first-boot path has to look *fresh* to the gate, and

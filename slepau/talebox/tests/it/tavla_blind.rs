@@ -28,10 +28,11 @@
 //! here touches `members`/`unread`/`last`, search, export or `/messages`.
 //!
 //! Where a turn is needed the suite starts its own minimal OpenAI-shaped
-//! upstream ([`Stub`]) and points both of tavla's model URLs at it — the
-//! harness deliberately sets no upstream, so a box otherwise has no model
-//! behind it. The stub speaks `reasoning_content` for thinking, the one
-//! spelling `docs/tavla_sync.md` names.
+//! upstream ([`Stub`]) and points the box's thinking and quick bindings at it
+//! in a `knobs.json` of its own ([`box_with`]) — the harness writes no Models
+//! list, so a box otherwise has no model behind it. The stub speaks
+//! `reasoning_content` for thinking, the one spelling `docs/tavla_sync.md`
+//! names.
 
 #![allow(dead_code)]
 
@@ -71,15 +72,18 @@ fn minted() -> String { common::utils::gen_proquint32() }
 /// The transcript resource's name (`docs/tavla_sync.md`, Views).
 fn transcript(id: &str) -> String { format!("conversations/{id}") }
 
-/// A box behind this suite's upstream: the harness sets no model URL, so a
-/// turn-shaped cell has to hand the box one (`TAVLA_UPSTREAM_URL`, and the
-/// small one so a title pass cannot wait on a model that isn't there).
+/// A box behind this suite's upstream: the harness writes no Models list, so a
+/// turn-shaped cell has to give the box one (`node::models`) — the thinking row
+/// for the turn itself, and the quick one for the odd job beside it, a title
+/// pass that can otherwise wait on a model that isn't there.
 fn box_with(stub: &Stub, test: &str) -> Node {
 	let url = format!("http://127.0.0.1:{}", stub.port);
-	let box_ = Spawn::new("tavla_blind", test)
-		.env("TAVLA_UPSTREAM_URL", &url)
-		.env("TAVLA_UPSTREAM_SMALL_URL", &url)
-		.start();
+	let box_ = Spawn::new("tavla_blind", test);
+	node::models(box_.dir(), &[
+		("models.thinking", "stub", &url),
+		("models.quick", "stub", &url),
+	]);
+	let box_ = box_.start();
 	box_.waits_up();
 	box_
 }
@@ -410,9 +414,9 @@ impl Script {
 }
 
 /// A minimal OpenAI-shaped upstream on loopback. It answers any path; the
-/// box finds it through `TAVLA_UPSTREAM_URL`. `whole` is the body a
-/// non-streaming caller gets, the frames are the SSE a `stream: true`
-/// caller gets.
+/// box finds it through the address its thinking and quick rows carry
+/// (`node::models`). `whole` is the body a non-streaming caller gets, the
+/// frames are the SSE a `stream: true` caller gets.
 struct Stub {
 	port: u16,
 	/// How many requests have arrived — the proof a turn actually dialed.

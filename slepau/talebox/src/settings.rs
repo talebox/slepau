@@ -7,9 +7,9 @@
 //!
 //! ```text
 //! talebox settings                          # every setting, and where its value comes from
-//! talebox settings models.big               # one
-//! talebox settings models.big http://tarak  # turn it
-//! talebox settings models.big --unset       # back to default
+//! talebox settings models.thinking          # one
+//! talebox settings models.thinking attic    # turn it
+//! talebox settings models.thinking --unset  # back to default
 //! ```
 //!
 //! It writes the file and **does not seal** — sealing is auth's, on the pen
@@ -27,7 +27,7 @@ use serde_json::Value;
 
 #[derive(Args)]
 pub struct SettingsArgs {
-	/// The knob, dotted — `models.big`. Left out, every setting is listed.
+	/// The knob, dotted — `models.thinking`. Left out, every setting is listed.
 	pub name: Option<String>,
 	/// What to turn it to. Left out, its value is printed.
 	pub value: Option<String>,
@@ -85,6 +85,10 @@ pub fn run(args: SettingsArgs) -> Result<(), String> {
 	// JSON when it parses, so a list or a number arrives as one; a bare word
 	// is the string it looks like — the same forgiveness `spine … config` has.
 	let value = serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text));
+	// **The kind's own shape, before anything is written** — `1d` into a
+	// seconds knob used to land in the file and read as zero, with no failure
+	// anywhere (`common::knobs::holds`).
+	knobs::holds(knob, &value)?;
 	let mut rows = knobs::turned();
 	rows.insert(name.clone(), value);
 	knobs::write(&rows).map_err(|e| e.to_string())?;
@@ -101,6 +105,11 @@ fn shown(kind: Kind, value: &Value) -> String {
 			Some(v) if !v.is_empty() => "set".into(),
 			_ => "not set".into(),
 		};
+	}
+	// A catalogue's keys are secrets wearing a list: each row answers
+	// `key_set`, and the token stays on the box (`common::models::shown_all`).
+	if kind == Kind::Catalogue {
+		return common::models::shown_all(value).to_string();
 	}
 	match value {
 		Value::String(s) if s.is_empty() => "\u{2014}".into(),

@@ -277,8 +277,7 @@ fn every_shipped_config_binds_the_routing_tables_port() {
 				continue;
 			};
 			// Stems that aren't a slepau say nothing about the table:
-			// TALEBOX_WEB_SOCKET is checked below, TAVLA_UPSTREAM_URL and
-			// friends point off-box by design.
+			// TALEBOX_WEB_SOCKET is checked below.
 			let Some(port) = port_of(&target) else {
 				continue;
 			};
@@ -346,21 +345,28 @@ fn confs_nothing_configured_floor_is_the_front_doors_port() {
 	}
 }
 
-/// TOML has no includes, so tavla's upstream URLs are copied by hand into
-/// the one-binary config; this pins the pairs per lane so the copies can't
-/// drift (docs/dedup_2026-08-30.md 3.5).
+/// TOML has no includes, so the two values tavla and the one-binary config must
+/// agree on are copied by hand into both; this pins the pairs per lane so the
+/// copies can't drift (docs/dedup_2026-08-30.md 3.5).
+///
+/// **The model endpoints used to be here** — `UPSTREAM_URL`,
+/// `UPSTREAM_SMALL_URL`, `IMAGE_GEN_URL` — and are not any more: which row
+/// answers which job is the keeper's Models list (`common::models::ask`,
+/// `config/knobs.toml`), so there is nothing left to copy.
 #[test]
-fn the_one_binary_carries_tavlas_own_upstreams() {
+fn the_one_binary_carries_tavlas_own_box() {
 	for lane in ["dev", "prod"] {
 		let tavla = read_env(&format!("config/tavla/{lane}.toml"));
 		let node = read_env(&format!("config/talebox/{lane}.toml"));
-		for key in ["UPSTREAM_URL", "UPSTREAM_SMALL_URL", "IMAGE_GEN_URL"] {
+		for (theirs, ours) in [
+			("POOL_DATASET", "TAVLA_POOL_DATASET"),
+			("KURJI_SOCKET", "KURJI_SOCKET"),
+		] {
 			assert_eq!(
-				node.get(&format!("TAVLA_{key}")),
-				tavla.get(key),
-				"config/talebox/{lane}.toml's TAVLA_{key} and \
-				config/tavla/{lane}.toml's {key} are one value copied twice; \
-				they have to say the same thing."
+				node.get(ours),
+				tavla.get(theirs),
+				"config/talebox/{lane}.toml's {ours} and config/tavla/{lane}.toml's \
+				{theirs} are one value copied twice; they have to say the same thing."
 			);
 		}
 	}
@@ -389,8 +395,7 @@ fn the_harness_env_table_tracks_the_shipped_config() {
 
 	// Shipped → harness. Two deliberate gaps: `URL` keys (the suites dial
 	// sockets directly, and a test box must never inherit the dev lane's
-	// inference upstreams — TAVLA_UPSTREAM_URL & co. point at household
-	// machines), and the optional slepau the test build doesn't carry.
+	// addresses), and the optional slepau the test build doesn't carry.
 	let optional = ["SAMN_", "ZARCI_", "LANLI_", "PROGRA_"];
 	for key in dev.keys() {
 		if key.contains("URL") || optional.iter().any(|p| key.starts_with(p)) {
@@ -907,6 +912,32 @@ fn every_cap_the_code_names_is_an_option_on_the_claims_control() {
 	assert_eq!(
 		offered, named,
 		"config/claims.toml's caps and auth's CAP_* consts have drifted"
+	);
+}
+
+/// **The picture styles are one list too.** `config/claims.toml`'s `style`
+/// options are the styles tavla gates `gen_image` by (its
+/// `pub const ADULT_STYLE_*` names, read by the schema gate and by the
+/// coercion in the runner). An option nobody can pick is a toggle that does
+/// nothing; a style with no option is a picture nobody can be granted.
+#[test]
+fn the_adult_styles_are_the_same_list_in_both_places() {
+	let named: BTreeSet<String> = read("slepau/tavla/src/tools/gen_image.rs")
+		.lines()
+		.filter_map(|line| line.trim().strip_prefix("pub const ADULT_STYLE_"))
+		.filter_map(|rest| rest.split_once("= \""))
+		.filter_map(|(_, v)| v.split('"').next())
+		.map(str::to_owned)
+		.collect();
+	assert!(
+		!named.is_empty(),
+		"the adult styles should have been readable"
+	);
+
+	let offered = options_of("config/claims.toml", "style");
+	assert_eq!(
+		offered, named,
+		"config/claims.toml's style options and tavla's adult styles have drifted"
 	);
 }
 

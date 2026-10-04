@@ -98,7 +98,7 @@ export const TIERS = [
 		tier: "blind",
 		name: "Blind holder",
 		means: "Holds a full copy of everything, can read none of it.",
-		gets: "Gets nothing that opens anything.",
+		gets: "Gets nothing that opens anything — no device dials it, and promoting it takes a fresh invite.",
 		by_link: true,
 	},
 	{
@@ -116,6 +116,22 @@ export const TIERS = [
 		by_link: false,
 	},
 ];
+
+/**
+ * The grant a mint form starts with.
+ *
+ * **Member, not blind.** Blind is the safe-sounding default and the useless
+ * one: the box it makes holds a full copy and opens none of it, no client's
+ * dial plan counts it, and promoting it later means another invite. Custody
+ * is key possession, chosen at invite time (docs/family.md) — so the default
+ * is the box that can actually stand in, and blind is a deliberate tap.
+ */
+export const new_grant = () => ({
+	tier: "member",
+	household: "",
+	weight: 1,
+	mobile: false,
+});
 
 /** The lifetimes worth a tap on an invite. The server caps at 7 days. */
 export const INVITE_AGES = [

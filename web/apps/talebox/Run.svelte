@@ -3,15 +3,26 @@
 	 * **Get Talebox** — the release page, one screen, no scrolling.
 	 *
 	 * Reads `/release/latest` (the same signed document the app updates from)
-	 * and lays every artifact out as one receipt: what it's for, the file,
-	 * what it costs — and the how-to right under each band, because what you
-	 * do with a download differs per band, not per page. The digests fold
-	 * away under "Check what you got": they matter, but not before the
-	 * download does.
+	 * and shows **the band for the machine reading the page** — the Android
+	 * app on a phone, the Arch Linux package on a Linux desktop — plus the
+	 * server and the filesystem door, which are not apps and are offered to
+	 * everyone. A device the release carries nothing for gets one honest
+	 * sentence saying so and what the family does ship, never a download it
+	 * cannot install. A browser has only its user-agent to make that guess
+	 * with (`device.js`), so the Linux one is labelled as the guess it is.
+	 *
+	 * "One screen" is the contract: a visitor takes one band, and the digests
+	 * still fold away under "Check what you got".
 	 */
 	import { demo } from "@utils/demo";
 	import { pacman_snippet } from "@utils/updates";
 	import { share_origin } from "@utils/origin";
+	import {
+		app_for,
+		device_kind,
+		guess_says,
+		ships_clause,
+	} from "./device.js";
 
 	let rel;
 	let looking = true;
@@ -28,6 +39,11 @@
 			? "/release/apk"
 			: `/release/artifact/${a.kind}/${a.target}`;
 
+	// A browser knows one thing about the machine reading the page: its
+	// user-agent. That is a guess, and `guess_says` says where it can be wrong
+	// (a Linux browser cannot name its distribution).
+	const kind = device_kind(navigator.userAgent);
+
 	// Fiction, for looking at the page (@utils/demo): `?demo` shows a
 	// published release on a dev box that never built one. Dev builds only.
 	const d = demo("release");
@@ -40,25 +56,34 @@
 		.finally(() => (looking = false));
 
 	$: when = rel && new Date(rel.built_secs * 1000).toLocaleDateString();
-	$: apk = rel?.artifacts.filter((a) => a.kind === "apk") ?? [];
-	$: desktop = rel?.artifacts.filter((a) => a.kind === "desktop") ?? [];
-	$: dacru = rel?.artifacts.filter((a) => a.kind === "dacru") ?? [];
-	$: nodes = rel?.artifacts.filter((a) => a.kind === "node") ?? [];
+	$: artifacts = rel?.artifacts ?? [];
+	// The app this device takes, if the head carries one.
+	$: app = app_for(artifacts, kind);
+	// What the family's head actually ships, in words — the sentence an
+	// unmatched device is owed in place of a download.
+	$: what_ships = ships_clause(artifacts);
+	// The Linux package, when the visitor is not the machine it fits.
+	$: linux_pkg = artifacts.some(
+		(a) => a.kind === "desktop" && a.target.includes("linux"),
+	);
+	$: nodes = artifacts.filter((a) => a.kind === "node");
+	$: dacru = artifacts.filter((a) => a.kind === "dacru");
 	// The pacman repo rides as `arch` artifacts — repo-add's db and files, not
 	// a thing anyone downloads by hand (pacman fetches them from
-	// /release/arch/). It's the *how* for the desktop row: when it's there,
+	// /release/arch/). It's the *how* for the desktop band: when it's there,
 	// an Arch machine should take the package from pacman, not the link.
-	$: repo = rel?.artifacts.some((a) => a.kind === "arch") ?? false;
+	$: repo = artifacts.some((a) => a.kind === "arch");
 </script>
 
 <h1>Get Talebox.</h1>
 
 {#if looking}
 	<p class="quiet">Looking for the latest release…</p>
-{:else if !rel || !rel.artifacts.length}
-	<p>Nothing published here yet.</p>
+{:else if !rel || !artifacts.length}
+	<p>Nothing published on this box yet.</p>
 	<p class="quiet">
-		Whoever runs this box hasn't shipped a release — ask them to.
+		A box serves a release once one is deployed to it — ask whoever runs
+		this box to publish one, and the apps land here.
 	</p>
 {:else}
 	<!-- One small header: the fact line, then the notes as their own block —
@@ -72,55 +97,60 @@
 		{/if}
 	</header>
 
-	<!-- Two groups, not one list: the app you install, and the server you
-	     run. Same receipt shape either way; each band carries its own how,
-	     right under it — the one thing that actually differs per download. -->
-	{#if apk.length || desktop.length || dacru.length}
+	<!-- The app for *this* device, or the one sentence that says there is
+	     none. One band, not a catalogue: a phone is never offered the desktop
+	     package, and a machine with no build is never offered someone else's. -->
+	{#if app}
 		<div class="rows">
-			{#if apk.length}
-				{#each apk as a, i (a.target)}
-					<span class="what">{i === 0 ? "On your phone 📱" : ""}</span>
-					<a class="get" href={href(a)} download={a.name}>{short(a.target)}</a>
-					<span class="quiet size">{mib(a.bytes)}</span>
-				{/each}
+			{#if app.kind === "apk"}
+				<span class="what">On your phone 📱</span>
+				<a class="get" href={href(app)} download={app.name}>{short(app.target)}</a>
+				<span class="quiet size">{mib(app.bytes)}</span>
 				<div class="hint">
+					{#if guess_says(kind)}<p class="guess">{guess_says(kind)}</p>{/if}
 					Your phone will warn you about installing outside a store.<br />
 					That's what owning it looks like — <b>say yes</b>.
 				</div>
-			{/if}
-			{#if desktop.length}
-				{#each desktop as a, i (a.target)}
-					<span class="what">{i === 0 ? "On your computer 💻" : ""}</span>
-					<a class="get" href={href(a)} download={a.name}>{short(a.target)}</a>
-					<span class="quiet size">{mib(a.bytes)}</span>
-				{/each}
-				{#if repo}
-					<div class="hint">
-						On Arch, let pacman keep it current — your box is a repo.<br/>
-						These lines in <code>/etc/pacman.conf</code>:
-						<pre><code>{pacman_snippet(share_origin())}</code></pre>
-						then <code>pacman -Sy talebox-app</code>.
-					</div>
-				{/if}
-			{/if}
-			{#if dacru.length}
-				{#each dacru as a, i (a.target)}
-					<span class="what">{i === 0 ? "Your notes as files 📁" : ""}</span>
-					<a class="get" href={href(a)} download={a.name}>{short(a.target)}</a>
-					<span class="quiet size">{mib(a.bytes)}</span>
-				{/each}
+			{:else}
+				<span class="what">On your computer 💻</span>
+				<a class="get" href={href(app)} download={app.name}>{short(app.target)}</a>
+				<span class="quiet size">{mib(app.bytes)}</span>
 				<div class="hint">
-					The filesystem door: your notes as plain files, in any editor.
-					<pre><code>chmod +x dacru
-./dacru login &lt;you&gt;
-./dacru mount &lt;dir&gt;</code></pre>
-					Linux only, for now.
-					{#if repo}On Arch, it's in the package above.{/if}
+					{#if guess_says(kind)}<p class="guess">{guess_says(kind)}</p>{/if}
+					{#if kind === "linux"}
+						{#if repo}
+							On Arch, let pacman keep it current — your box is a repo.<br />
+							These lines in <code>/etc/pacman.conf</code>:
+							<pre><code>{pacman_snippet(share_origin())}</code></pre>
+							then <code>pacman -Sy talebox-app</code>, or install the
+							file with <code>pacman -U</code>.
+						{:else}
+							Install it with <code>pacman -U</code>.
+						{/if}
+					{:else}
+						This is the build for your machine.
+					{/if}
 				</div>
 			{/if}
 		</div>
+	{:else}
+		<p class="nothing">
+			{#if kind === "ios"}
+				No iOS app — this family ships {what_ships}.
+			{:else}
+				Nothing for your machine yet — this family ships {what_ships}.
+			{/if}
+		</p>
+		{#if linux_pkg && kind !== "linux"}
+			<p class="quiet narrow">
+				The <code>.pkg.tar.zst</code> in this release is an Arch Linux
+				package — it only installs on Arch.
+			</p>
+		{/if}
 	{/if}
 
+	<!-- The server and the filesystem door: not apps for a device, so they are
+	     offered to everyone, each with its own how. -->
 	{#if nodes.length}
 		<div class="rows">
 			{#each nodes as a, i (a.target)}
@@ -135,6 +165,24 @@
 		</div>
 	{/if}
 
+	{#if dacru.length}
+		<div class="rows">
+			{#each dacru as a, i (a.target)}
+				<span class="what">{i === 0 ? "Your notes as files 📁" : ""}</span>
+				<a class="get" href={href(a)} download={a.name}>{short(a.target)}</a>
+				<span class="quiet size">{mib(a.bytes)}</span>
+			{/each}
+			<div class="hint">
+				The filesystem door: your notes as plain files, in any editor.
+				<pre><code>chmod +x dacru
+./dacru login &lt;you&gt;
+./dacru mount &lt;dir&gt;</code></pre>
+				Linux only, for now.
+				{#if repo && kind === "linux"}On Arch, it's in the package above.{/if}
+			</div>
+		</div>
+	{/if}
+
 	<details class="verify">
 		<summary>Check what you got 🔍</summary>
 		<p class="quiet">
@@ -143,7 +191,7 @@
 			<code>b3sum</code> of your file:
 		</p>
 		<div class="digests">
-			{#each rel.artifacts as a (a.kind + ":" + a.target + ":" + a.name)}
+			{#each artifacts as a (a.kind + ":" + a.target + ":" + a.name)}
 				<div class="entry">
 					<span class="quiet">{a.kind}/{a.target}</span>
 					<code class="digest">{a.digest}</code>
@@ -210,12 +258,28 @@
 		/* a band's how ends it — air before the next label */
 		margin-bottom: 0.8em;
 	}
+	/* A guess said out loud, before the how-to it changes. */
+	.hint .guess {
+		margin: 0 0 0.4em;
+		font-style: italic;
+	}
 	/* the pacman lines: one inset card */
 	.hint pre {
 		width: fit-content;
 		max-width: 100%;
 		margin: 0.5em 0 0.4em;
 		font-size: 0.9em;
+	}
+	/* No band matches this machine: one sentence, not a shrug. */
+	.nothing {
+		max-width: 34em;
+		margin: 1.4em auto 0;
+		text-align: center;
+	}
+	.narrow {
+		max-width: 30em;
+		margin: 0.6em auto 0;
+		text-align: center;
 	}
 	/* water.css boxes details and summary; here both are quiet lines */
 	details.verify {

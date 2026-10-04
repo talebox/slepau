@@ -11,7 +11,7 @@
 	import PassedSince from "@comps/PassedSince.svelte";
 	import { notifications } from "@stores/notifications";
 	import { second_to_pretty } from "@utils/utils";
-	import { actions, refusal, TIERS, INVITE_AGES, WEIGHT_SAYS } from "./store";
+	import { actions, refusal, TIERS, INVITE_AGES, WEIGHT_SAYS, new_grant } from "./store";
 	import Duration from "./Duration.svelte";
 	import NodeInviteLink from "./NodeInviteLink.svelte";
 
@@ -30,7 +30,7 @@
 	/** What the last approval actually did, including what it did not do. */
 	let approved;
 
-	let grant = { tier: "blind", household: "", weight: 1, mobile: false };
+	let grant = new_grant();
 	let max_age = 86400;
 
 	$: tier_of = (t) => TIERS.find((v) => v.tier === t);
@@ -141,8 +141,6 @@
 			<input type="radio" bind:group={grant.tier} value={t.tier} />
 			<span>
 				<b>{t.name}</b> — {t.means}
-				<br />
-				<span class="hint">{t.gets}</span>
 			</span>
 		</label>
 	{/each}
@@ -163,6 +161,11 @@
 	<p class="hint">
 		A house, a flat, the shed. Two copies in one house are one fire —
 		a box in its own house is worth more.
+	</p>
+	<p class="hint">
+		This is only a <b>suggestion</b>: the joining box names its own
+		house at join, and the record signs the box's word. The approval
+		screen shows the household that will actually be signed.
 	</p>
 </div>
 
@@ -199,7 +202,13 @@
 </div>
 
 <div class="field">
-	<button class="good" on:click={mint}>Mint node invite</button>
+	<!-- The button carries the consequence of the tier it will mint, not one
+	     line down: custody is key possession, chosen at invite time, and the
+	     default is the box that can stand in. -->
+	<button class="good mint" on:click={mint}>
+		<span>Mint node invite</span>
+		<span class="consequence">{tier_of(grant.tier)?.gets}</span>
+	</button>
 </div>
 
 {#if invites?.items?.length}
@@ -256,6 +265,18 @@
 				</li>
 			</ul>
 			<p>{tier_of(approving.grant.tier)?.means}</p>
+			{#if approving.household}
+				<p class="hint">
+					That household is the box's own — it named its house at
+					join, and that word, not the invite's suggestion, is what
+					gets signed.
+				</p>
+			{:else}
+				<p class="hint">
+					The box posted no household, so the invite's suggestion is
+					what gets signed.
+				</p>
+			{/if}
 			{#if approving.grant.tier === "blind"}
 				<p class="hint">It hands over no keys.</p>
 			{:else}
@@ -377,5 +398,19 @@
 	}
 	.tier.root {
 		background: color-mix(in oklab, var(--tone-warn) 40%, transparent);
+	}
+	/* The mint button says what the tier it will mint does, so the consequence
+	   is under the pointer and not one line down. */
+	button.mint {
+		display: flex;
+		flex-direction: column;
+		gap: 0.2em;
+		align-items: center;
+		text-align: center;
+	}
+	button.mint .consequence {
+		font-size: 0.8em;
+		font-weight: normal;
+		opacity: 0.9;
 	}
 </style>

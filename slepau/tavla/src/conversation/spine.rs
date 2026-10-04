@@ -66,10 +66,9 @@ use std::{
 };
 
 use common::{
-	federation::Doc,
 	init::write_atomic,
 	proquint::Proquint,
-	spine::{Fact, FactKey, Fold, Schema},
+	spine::{Fact, Fold, Schema, boot::open_signed as open_spine},
 	utils::{LockRecover, LockedAtomic, MutexRecover},
 };
 use log::info;
@@ -387,15 +386,6 @@ impl Schema for TavlaSchema {
 }
 
 impl Fold for TavlaSchema {
-	/// The fact's stable name under its author: its canonical bytes hashed,
-	/// auth's and zarci's spelling. `(author, op_id)` is the whole identity,
-	/// so a re-delivery appends nothing.
-	fn op_id(op: &Stamped) -> String {
-		blake3::hash(&serde_json::to_vec(op).expect("a tavla op is JSON"))
-			.to_hex()
-			.to_string()
-	}
-
 	fn fold(facts: &[Fact<Stamped>]) -> Folded { fold_conversations(facts) }
 }
 
@@ -860,7 +850,7 @@ pub struct Writer {
 	/// The lock the save and the relay both take.
 	pub spine: LockedAtomic<Arc<Spine>>,
 	/// What [`commit`] authors the assistant's nodes under
-	/// ([`Doc::node_name`] of the key that signs its facts).
+	/// ([`common::federation::Doc::node_name`] of the key that signs its facts).
 	pub box_name: String,
 	/// **The fold a fetch reads, kept between fetches** ([`Writer::folded`]):
 	/// the whole log's last fold and the log version it was taken at. Shared
@@ -1477,32 +1467,13 @@ fn next_counter(
 	}
 }
 
-/// Installs this box's fact key, when it has one, so every op committed
-/// from here on carries a proof (`docs/replication.md`, "Idempotence"). A node
-/// key in reach that is unreadable is neither shape — a keyless test spine or a
-/// signing box — and is fatal, as chunk's, zarci's and vreji's boots have
-/// it. Answers the box's name when a key was installed.
-fn sign_facts_at(spine: &Spine, path: &Path) -> Option<String> {
-	match FactKey::load(path) {
-		Ok(key) => {
-			let name = Doc::node_name(&key.public());
-			spine.sign_facts_with(key);
-			Some(name)
-		},
-		Err(pool::PoolError::NotFound(_)) => None,
-		Err(e) => panic!("Couldn't load the node key at {path:?}: {e}"),
-	}
-}
-
 /// Opens tavla's spine at `path`, signs it with the box's node key when it
 /// has one, and writes the initialized marker on a fresh file. No recovery
 /// ladder — there is no savefile to import, because the plan's first boot is
 /// empty and the markdown files are this fold's view, not its input. Answers
 /// the box's name when a key was installed.
 fn open_signed(path: &Path) -> (Spine, Option<String>) {
-	let spine = Spine::open(path)
-		.unwrap_or_else(|e| panic!("Couldn't open tavla's spine at {path:?}: {e}"));
-	let name = sign_facts_at(&spine, &common::home::file("node.k"));
+	let (spine, name) = open_spine(path);
 	if !spine.initialized() {
 		spine
 			.import(&Folded::default())
@@ -1921,7 +1892,7 @@ mod tests {
 		let key = dir.join("node.k");
 		std::fs::write(&key, [7_u8; 32]).unwrap();
 		let spine = Spine::open(&dir.join("tavla.spine.redb")).unwrap();
-		sign_facts_at(&spine, &key);
+		common::spine::boot::sign_facts_at(&spine, &key);
 
 		let anna = added("anna", 1, "conv", "anna", None, Message::user("hello"), 100);
 		spine.try_commit((), vec![anna.op], "anna", true).unwrap();

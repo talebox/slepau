@@ -51,8 +51,8 @@
 //! fold by peer and keep the newest, so a merged log answers the same
 //! questions a single box's does. Foreign schemas under the same key are
 //! skipped rather than misread — [`common::vreji::RecordValues::parse`]
-//! declines these five-`u64` rows for the same reason [`node_values`]
-//! declines an ip-log row.
+//! declines these five-`u64` rows for the same reason
+//! [`common::vreji::node_values`] declines an ip-log row.
 //!
 //! ## vreji does not emit these
 //!
@@ -70,7 +70,7 @@ use std::{
 use common::{
 	proquint::Proquint,
 	utils::{SECS_IN_DAY, SECS_IN_HOUR},
-	vreji::log_node,
+	vreji::{log_node, newest_node_secs, node_value_secs},
 	wire::Beacon,
 };
 use pool::{
@@ -78,7 +78,7 @@ use pool::{
 	scrub::HealResult,
 };
 use serde::Serialize;
-use sonnerie::{DatabaseReader, Record, Wildcard};
+use sonnerie::{DatabaseReader, Wildcard};
 
 use crate::safety::{POOL_SEAL, pretty_secs};
 
@@ -197,16 +197,6 @@ pub fn log_key(peer: &str, epoch: u64, took: u64) {
 	log_node(FED_KEY, [node_id(peer), epoch, took, 0, 0]);
 }
 
-/// Writes refused here because this box no longer owns the dataset.
-///
-/// `owner` is who holds the pen now, which is the only part of a fence a
-/// person can act on ("your app is talking to the wrong box"). The dataset's
-/// service half (`chunk`, `media`) is in the log line and not in a column:
-/// the prefix *is* the owner, and a `u64` cannot hold a name.
-pub fn log_fence(owner: &str, doc_epoch: u64, refused: u64) {
-	log_node(FED_FENCE, [node_id(owner), doc_epoch, refused, 0, 0]);
-}
-
 /// One heal pass.
 ///
 /// [`HealResult::budget_exhausted`] is deliberately not a column. A pass
@@ -303,25 +293,6 @@ pub fn log_k_health(
 
 // ── the readers ────────────────────────────────────────────────────────
 
-/// One [`log_node`] record as (seconds, five columns), or `None` for a row
-/// written under some other schema.
-///
-/// The check is the whole reason a merged multi-box log is safe: an ip-log
-/// row under the same key is skipped rather than read as a sequence number,
-/// exactly as [`common::vreji::RecordValues::parse`] skips these.
-pub fn node_values(r: &Record) -> Option<(u64, [u64; 5])> {
-	if r.format() != "UUUUU" {
-		return None;
-	}
-	Some((r.timestamp_nanos() / 1_000_000_000, [
-		r.get::<u64>(0),
-		r.get::<u64>(1),
-		r.get::<u64>(2),
-		r.get::<u64>(3),
-		r.get::<u64>(4),
-	]))
-}
-
 /// How much history the screen holds at once: the seal ruler's window
 /// (VREJI-1). The same 90 days media keeps its op-log for.
 ///
@@ -342,16 +313,7 @@ fn node_stream<'a>(
 	db: &'a DatabaseReader,
 	key: &'a str,
 ) -> impl Iterator<Item = (u64, [u64; 5])> + 'a {
-	db.get(key).into_iter().filter_map(|r| node_values(&r))
-}
-
-/// The newest node record under `key`: (seconds, five columns). O(1)
-/// memory over any history; the later-written of two at one second wins.
-pub fn newest_node(db: &DatabaseReader, key: &str) -> Option<(u64, [u64; 5])> {
-	node_stream(db, key).fold(None, |best, r| match best {
-		Some(b) if b.0 > r.0 => Some(b),
-		_ => Some(r),
-	})
+	db.get(key).into_iter().filter_map(|r| node_value_secs(&r))
 }
 
 /// A **per-dataset** node-record family — the keys `<record>:<dataset>` a
@@ -395,15 +357,15 @@ impl Family {
 		db.get_filter(&self.filter)
 			.into_iter()
 			.filter_map(move |r| {
-				let (at, values) = node_values(&r)?;
+				let (at, values) = node_value_secs(&r)?;
 				let dataset = r.key().strip_prefix(prefix)?;
 				(!dataset.is_empty()).then(|| (dataset.to_owned(), at, values))
 			})
 	}
 
 	/// The newest row of the family, whatever dataset it came from — the
-	/// later-written of two at one second wins, as [`newest_node`] folds a
-	/// tie.
+	/// later-written of two at one second wins, as
+	/// [`common::vreji::newest_node_in`] folds a tie.
 	pub fn newest(&self, db: &DatabaseReader) -> Option<(String, u64, [u64; 5])> {
 		self.rows(db).fold(None, |best, row| match best {
 			Some((_, at, _)) if at > row.1 => best,
@@ -794,7 +756,7 @@ pub fn status(db: &DatabaseReader, now: u64) -> Status {
 		.max()
 		.unwrap_or(0);
 
-	let fence = newest_node(db, FED_FENCE).map(|(at, v)| Fence {
+	let fence = newest_node_secs(db, FED_FENCE).map(|(at, v)| Fence {
 		at,
 		owner: node_name(v[0]),
 		epoch: v[1],
@@ -837,7 +799,7 @@ fn behind(seals: &[(u64, u64)], ours: u64, theirs: u64, now: u64) -> u64 {
 
 /// The K-health column. See [`KHealth`] for why absence is silence.
 pub fn k_health(db: &DatabaseReader) -> Option<KHealth> {
-	let heal = newest_node(db, FED_HEAL).map(|(at, v)| Heal {
+	let heal = newest_node_secs(db, FED_HEAL).map(|(at, v)| Heal {
 		at,
 		checked: v[0],
 		short: v[1],
@@ -845,7 +807,7 @@ pub fn k_health(db: &DatabaseReader) -> Option<KHealth> {
 		deferred: v[3],
 		bytes_copied: v[4],
 	});
-	let stand = newest_node(db, FED_K_HEALTH);
+	let stand = newest_node_secs(db, FED_K_HEALTH);
 	match (stand, heal) {
 		(Some((at, v)), heal) => Some(KHealth {
 			at,

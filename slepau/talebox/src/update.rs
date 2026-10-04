@@ -421,9 +421,9 @@ fn newest_claim(dir: &std::path::Path) -> std::io::Result<Option<Claim>> {
 	let db = common::sonnerie::open_at(dir)?;
 	// `from` is read off the row by whoever digs into a mismatch; the
 	// comparison only ever wants what was named and when it was said.
-	let update = vreji::fed::newest_node(&db, "release_update")
+	let update = common::vreji::newest_node_secs(&db, "release_update")
 		.map(|(at, row)| claim_of(KIND_UPDATE, at, row));
-	let rollback = vreji::fed::newest_node(&db, "release_rollback")
+	let rollback = common::vreji::newest_node_secs(&db, "release_rollback")
 		.map(|(at, row)| claim_of(KIND_ROLLBACK, at, row));
 	Ok(later(update, rollback))
 }

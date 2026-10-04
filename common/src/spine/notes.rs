@@ -77,8 +77,11 @@ pub struct Notes;
 
 /// The version of a note's words: what a later write's `base` names.
 ///
-/// Content-addressed like chunk's `value_hash`, so "the words this was
-/// written on" is a fact about the words and not about who held them.
+/// Content-addressed — blake3 of the words — so "the words this was written
+/// on" is a fact about the words and not about who held them. The same idea
+/// as chunk's `value_hash`, which is `fnv1a` of the raw value
+/// (`slepau/chunk/src/db/view.rs`): a version only has to be a function of
+/// the words, not the same function.
 pub fn version(words: &str) -> String {
 	blake3::hash(words.as_bytes()).to_hex().to_string()
 }

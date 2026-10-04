@@ -38,8 +38,9 @@ use std::{
 use common::{
 	conf::Conf,
 	spine::{
-		Fact, Schema, boot::sign_facts, config_get_txn, config_put_raw_txn, config_put_txn,
-		json,
+		Fact, Schema,
+		boot::{open_signed, sign_facts},
+		config_get_txn, config_put_raw_txn, config_put_txn, json,
 	},
 	utils::err_string as err,
 };
@@ -1051,15 +1052,7 @@ pub fn export_json(path: &Path) -> Result<serde_json::Value, String> {
 /// (savefile → pool head → legacy backups) imported once when it isn't.
 pub fn boot(conf: &'static Conf) -> DB {
 	let path = path(conf);
-	let spine = Spine::open(&path).unwrap_or_else(|e| {
-		// A kurji that can't open its truth must not serve and quietly
-		// rebuild an empty world over it
-		panic!("Couldn't open the spine at {path:?}: {e}");
-	});
-	// The fact key goes in before anything can commit: a box that signs its
-	// heads signs its facts with the same key, and the log already on disk
-	// has its next ops signed too.
-	sign_facts(&spine);
+	let (spine, _) = open_signed::<KurjiSchema>(&path);
 	if spine.initialized() {
 		return load(spine);
 	}
@@ -3554,9 +3547,9 @@ mod test {
 			let marks = sealer.marks();
 			assert_eq!(marks.get("anna"), 2, "two uploads, one author");
 			pool
-				.snapshot_with(
+				.snapshot_reader_with(
 					"kurji",
-					&sealer.envelope(get_secs()).unwrap(),
+					&sealer.envelope(get_secs()).unwrap()[..],
 					&Budget::default(),
 					Applied::default().with_marks(marks),
 				)
@@ -3577,9 +3570,9 @@ mod test {
 		let mut sealer = Sealer::new(spine.clone());
 		let marks = sealer.marks();
 		pool
-			.snapshot_with(
+			.snapshot_reader_with(
 				"kurji",
-				&sealer.envelope(get_secs()).unwrap(),
+				&sealer.envelope(get_secs()).unwrap()[..],
 				&Budget::default(),
 				Applied::default().with_marks(marks.clone()),
 			)

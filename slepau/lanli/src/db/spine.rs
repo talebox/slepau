@@ -36,7 +36,11 @@ use std::{
 
 use common::{
 	conf::Conf,
-	spine::{Fact, Schema, boot::sign_facts, json},
+	spine::{
+		Fact, Schema,
+		boot::{open_signed, sign_facts},
+		json,
+	},
 	utils::err_string as err,
 };
 use log::{error, info, warn};
@@ -649,14 +653,7 @@ impl DB {
 /// irrecoverable loss is named where it happens.
 pub fn boot(conf: &'static Conf) -> DB {
 	let path = path(conf);
-	let spine = Spine::open(&path).unwrap_or_else(|e| {
-		// A lanli that can't open its truth must not serve and quietly
-		// rebuild an empty world over it
-		panic!("Couldn't open the spine at {path:?}: {e}");
-	});
-	// The fact key goes in before anything can commit: a box that signs its
-	// heads signs its facts with the same key.
-	sign_facts(&spine);
+	let (spine, _) = open_signed::<LanliSchema>(&path);
 	if spine.initialized() {
 		load(spine)
 	} else {

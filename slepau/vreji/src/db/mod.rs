@@ -44,45 +44,22 @@
 //!
 //! [`Relay::absorb_facts`]: crate::relay::Relay::absorb_facts
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use chrono::{Duration, NaiveDateTime};
-use common::spine::{Fact, FactKey, Fold};
+use common::spine::{Fact, Fold};
 use sonnerie::{CreateTx, record};
 
 use self::spine::{Series, Spine, Stamped, VrejiSchema};
 
 pub mod spine;
 
-/// Where vreji's spine lives: [`common::home::spine`], i.e.
-/// `<home>/vreji.spine.redb` — flat in the box's home beside the log
-/// (`<home>/vreji`), so one folder holds the pair a human backs up or wipes.
-pub fn path() -> PathBuf { common::home::spine("vreji") }
-
-/// Installs this box's fact key, when it has one, so every fact committed
-/// from here on carries a proof (`docs/replication.md`, "Idempotence"). A node
-/// key in reach that is unreadable is neither shape — a keyless test spine or a
-/// signing box — and is fatal, exactly as chunk's and auth's boot have it.
-fn sign_facts(spine: &Spine) { sign_facts_at(spine, &common::home::file("node.k")); }
-
-/// [`sign_facts`] over one path, so the key-loading half is testable
-/// without the home's own `node.k`.
-fn sign_facts_at(spine: &Spine, path: &Path) {
-	match FactKey::load(path) {
-		Ok(key) => spine.sign_facts_with(key),
-		Err(pool::PoolError::NotFound(_)) => {},
-		Err(e) => panic!("Couldn't load the node key at {path:?}: {e}"),
-	}
-}
-
 /// Boots vreji's spine at `path`: opens it, signs with the box's node key
 /// when there is one, and writes the initialized marker on a fresh file.
 /// Mirrors chunk's and auth's `boot`, with no recovery ladder — there is no
 /// savefile to import, because the only state this spine has is its facts.
 pub fn boot_at(path: &Path) -> Spine {
-	let spine = Spine::open(path)
-		.unwrap_or_else(|e| panic!("Couldn't open vreji's spine at {path:?}: {e}"));
-	sign_facts(&spine);
+	let (spine, _) = common::spine::boot::open_signed(path);
 	if !spine.initialized() {
 		spine
 			.import(&Series::default())
@@ -90,9 +67,6 @@ pub fn boot_at(path: &Path) -> Spine {
 	}
 	spine
 }
-
-/// [`boot_at`] at the box's own path ([`path`]).
-pub fn boot() -> Spine { boot_at(&path()) }
 
 /// **The fresh facts, into sonnerie, in one transaction** — one
 /// `CreateTx` per batch, under each record's key and time.
@@ -208,7 +182,7 @@ mod tests {
 		let key = dir.join("node.k");
 		std::fs::write(&key, [7_u8; 32]).unwrap();
 		let spine = Spine::open(&dir.join("vreji.spine.redb")).unwrap();
-		sign_facts_at(&spine, &key);
+		common::spine::boot::sign_facts_at(&spine, &key);
 
 		spine
 			.try_commit(

@@ -70,15 +70,13 @@ use common::{
 	socket::ResourceMessage,
 	sonnerie::{log_dir, open_at},
 	utils::{SECS_IN_DAY, get_secs},
+	vreji::newest_node_secs,
 };
 use log::{debug, info};
 use sonnerie::DatabaseReader;
 use tokio::sync::watch;
 
-use crate::{
-	fed,
-	safety::{self, State},
-};
+use crate::safety::{self, State};
 
 /// The resource a screen re-requests its verdict on.
 ///
@@ -277,7 +275,7 @@ fn verdict(now: u64) -> Option<(State, bool)> {
 /// the state this row exists to end. The handle is [`verdict`]'s — the tick
 /// opens the log once and both questions read through it.
 fn drill_due(db: &DatabaseReader, now: u64) -> bool {
-	let Some((at, v)) = fed::newest_node(db, NODE_DRILL) else {
+	let Some((at, v)) = newest_node_secs(db, NODE_DRILL) else {
 		return true;
 	};
 	// The row's first column is when the drill finished; a record that

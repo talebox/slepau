@@ -22,7 +22,7 @@ use common::{
 	client_ip::ClientIp,
 	sonnerie::db,
 	utils::{LockRecover, LockedAtomic, get_secs},
-	vreji::{RecordValues, log_actor},
+	vreji::{RecordValues, log_actor, node_value_secs},
 };
 use lazy_static::lazy_static;
 use log::error;
@@ -568,7 +568,7 @@ fn series_compute(q: &SeriesParams) -> Value {
 	let records = scan(&window.key)
 		.into_iter()
 		.filter_map(|r| {
-			let (time, values) = fed::node_values(&r)?;
+			let (time, values) = node_value_secs(&r)?;
 			if !(window.from..=to).contains(&time) {
 				return None;
 			}

@@ -27,19 +27,7 @@ use super::{
 	spine::{Op, PrograSchema, Stamped},
 };
 
-/// **The op's stable name under its author** — the canonical bytes hashed,
-/// auth's and zarci's spelling. `(author, op_id)` is the fact's whole
-/// identity, and the counter rides inside the hash, so two structurally
-/// identical pushes at different counters stay two facts.
-pub fn op_id(op: &Stamped) -> String {
-	blake3::hash(&serde_json::to_vec(op).expect("a progra op is JSON"))
-		.to_hex()
-		.to_string()
-}
-
 impl Fold for PrograSchema {
-	fn op_id(op: &Self::Op) -> String { crate::db::fold::op_id(op) }
-
 	fn fold(facts: &[Fact<Self::Op>]) -> DB { fold_repos(facts) }
 }
 
@@ -71,7 +59,7 @@ pub fn fold_repos(facts: &[Fact<Stamped>]) -> DB {
 	let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
 	let mut keyed: Vec<(Order, &Fact<Stamped>)> = Vec::new();
 	for fact in facts {
-		let id = op_id(&fact.op);
+		let id = PrograSchema::op_id(&fact.op);
 		if seen.insert((fact.author.clone(), id.clone())) {
 			keyed.push((
 				Order {
@@ -142,7 +130,7 @@ fn land(db: &mut DB, author: &str, op: &Stamped) {
 			} else {
 				repo.lost.push(LostPush {
 					author: author.to_string(),
-					op_id: op_id(op),
+					op_id: PrograSchema::op_id(op),
 					bundle: bundle.clone(),
 					media: media.clone(),
 					base: base.clone(),
@@ -252,7 +240,7 @@ mod tests {
 		assert_eq!(lost.base.as_deref(), Some("b3-old"));
 		assert_eq!(
 			lost.op_id,
-			op_id(&Stamped::new(3, Op::RepoPushed {
+			PrograSchema::op_id(&Stamped::new(3, Op::RepoPushed {
 				id: id(),
 				refs: BTreeMap::new(),
 				bundle: "b3-b".into(),

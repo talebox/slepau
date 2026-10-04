@@ -46,7 +46,11 @@ use std::{
 
 use common::{
 	conf::Conf,
-	spine::{Fact, FactKey, Schema, json},
+	spine::{
+		Fact, Schema,
+		boot::{open_signed, sign_facts},
+		json,
+	},
 };
 use log::info;
 use pool::head::Marks;
@@ -604,36 +608,11 @@ pub fn reload(spine: &Arc<Spine>) -> Result<DB, String> {
 	Ok(db)
 }
 
-/// Installs this box's fact key, when it has one, so every op committed from
-/// here on carries a proof (`docs/replication.md`, "Idempotence").
-///
-/// **No node key in reach is the test shape**, and a keyless spine takes
-/// unsigned facts on purpose; production always has the key, minted at pool
-/// open. A key file that is there and unreadable is neither shape, and
-/// carrying on would silently return to signing nothing — so that one is
-/// fatal, like a spine that won't open.
-fn sign_facts(spine: &Spine) {
-	let path = common::home::file("node.k");
-	match FactKey::load(&path) {
-		Ok(key) => spine.sign_facts_with(key),
-		Err(pool::PoolError::NotFound(_)) => {},
-		Err(e) => panic!("Couldn't load the node key at {path:?}: {e}"),
-	}
-}
-
 /// chunk's boot: the spine when it's the truth, the recovery ladder
 /// imported once when it isn't.
 pub fn boot(conf: &'static Conf) -> DB {
 	let path = path(conf);
-	let spine = Spine::open(&path).unwrap_or_else(|e| {
-		// A chunk that can't open its truth must not serve and quietly
-		// rebuild an empty world over it
-		panic!("Couldn't open the spine at {path:?}: {e}");
-	});
-	// The fact key goes in before anything can commit: a box that signs its
-	// heads signs its facts with the same key, and the data imported below
-	// — or the log already on disk — has its next ops signed too.
-	sign_facts(&spine);
+	let (spine, _) = open_signed::<ChunkSchema>(&path);
 	if spine.initialized() {
 		load(spine)
 	} else {
@@ -1154,9 +1133,9 @@ mod tests {
 			let marks = sealer.marks();
 			assert_eq!(marks.get("anna"), 2, "two facts, one author");
 			pool
-				.snapshot_with(
+				.snapshot_reader_with(
 					"chunk",
-					&sealer.envelope(get_secs()).unwrap(),
+					&sealer.envelope(get_secs()).unwrap()[..],
 					&Budget::default(),
 					Applied::default().with_marks(marks),
 				)
@@ -1180,9 +1159,9 @@ mod tests {
 		let mut sealer = Sealer::new(spine.clone());
 		let marks = sealer.marks();
 		pool
-			.snapshot_with(
+			.snapshot_reader_with(
 				"chunk",
-				&sealer.envelope(get_secs()).unwrap(),
+				&sealer.envelope(get_secs()).unwrap()[..],
 				&Budget::default(),
 				Applied::default().with_marks(marks.clone()),
 			)

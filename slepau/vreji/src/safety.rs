@@ -53,7 +53,7 @@ use common::{
 	home,
 	sonnerie::{log_dir, open_at},
 	utils::{DbError, LockRecover, LockedAtomic, SECS_IN_DAY, SECS_IN_HOUR, get_secs},
-	vreji::{RecordValues, log_node},
+	vreji::{RecordValues, log_node, newest_node_secs},
 };
 use lazy_static::lazy_static;
 use serde::Serialize;
@@ -233,15 +233,6 @@ pub struct Safety {
 	pub builds: Option<BuildSkew>,
 }
 
-/// The newest `log_node` record under `key`: (seconds, five columns).
-///
-/// Node records are five `u64` columns (`UUUUU`); anything else under
-/// the same key is somebody else's schema and is skipped rather than
-/// read as a number it isn't.
-fn newest_node(db: &DatabaseReader, key: &str) -> Option<(u64, [u64; 5])> {
-	fed::newest_node(db, key)
-}
-
 /// Bytes held under `path`, walked. A pool folder is heads plus blobs in
 /// a handful of directories; this is not a filesystem crawl.
 fn folder_bytes(path: &Path) -> u64 {
@@ -312,7 +303,7 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 			bytes: v[3],
 			took_secs: v[4],
 		});
-	let scrub = newest_node(db, POOL_SCRUB).map(|(at, v)| Scrub {
+	let scrub = newest_node_secs(db, POOL_SCRUB).map(|(at, v)| Scrub {
 		at,
 		age_secs: age(at),
 		checked: v[0],
@@ -320,7 +311,7 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 		corrupt: v[2],
 		took_secs: v[3],
 	});
-	let gc = newest_node(db, POOL_GC).map(|(at, v)| Gc {
+	let gc = newest_node_secs(db, POOL_GC).map(|(at, v)| Gc {
 		at,
 		age_secs: age(at),
 		heads_kept: v[0],

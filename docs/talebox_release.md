@@ -409,14 +409,15 @@ The fix is a **seed**: a portable, root-signed bundle of the release's
 artifacts, appended to the node binary at build time and served from the
 running file itself when the box has no channel of its own.
 
-**Wiring status (swept 2026-09-26 at c79826f0): the container is in the
-tree, the rest is owed.** `pool::release::seed` builds, parses and finds
-the container (`build`, `parse`, `from_tail`, `append_to`, pinned by
-`pool/src/tests_release.rs`), and `pool release seed` writes one. Not
-built: `build node` takes no `--seed` (`scripts/build.nu`), `release
-publish` assembles no seed (`scripts/release.nu`), and
-`slepau/talebox/src/release.rs` answers the pool channel's routes with no
-seed path and no `/release/self`.
+**Wiring status (2026-10-04): built.** `pool::release::seed` builds,
+parses and finds the container (`build`, `parse`, `from_tail`,
+`append_to`, pinned by `pool/src/tests_release.rs`); `pool release seed
+--append-to <binary>` writes one onto a build; `build node --seed
+[<specs>]` (`scripts/build.nu`) and `release publish` (on by default —
+`--no-seed` produces the bare binary) append it, so the node the publish
+seals is the seeded one; and `slepau/talebox/src/release.rs` serves the
+release lane from a published head when there is one and from the
+carried seed when there is not.
 
 The container (`pool::release::seed`, little-endian): magic `TBS1`; the
 release root's public half; a signature over the payload; a `u64`
@@ -424,12 +425,58 @@ payload length; the payload JSON — `{"release": <SignedRelease>,
 "files": [{kind, target, name, offset, len}]}`; the files concatenated,
 with offsets relative to the container's first byte (the magic); and a
 trailer (`u64 seed_len`, then magic `TBS1SEED`) that makes the seed
-findable in any executable that has one. **The carried document has no
-`node` rows** — a node binary cannot contain its own final digest, and
-the running build answers for itself — and is root-signed. Serving it
-reads `std::env::current_exe`, checks the root signature and each
-artifact's `blake3` before a byte leaves, and answers the release routes
-from the carried bytes; `/release/self` streams the running executable as
-*this box's build*, which is what makes the seed recursive. A publish
-that carries no seed (`--no-seed`) produces exactly the artifact this
-document described before this section existed.
+findable in any executable that has one.
+
+**A seed is not a channel head, and says so.** Its document carries
+`provenance: "seed"` in the root-signed payload (`Provenance`,
+`pool/src/release.rs`), and `SignedRelease::check` refuses a seed
+document as a head. The reason is not pedantry: the seed's bytes ride in
+every distributed binary, so its genuine root-signed document is public,
+and without the label anyone could lift it out and carrier-sign a head
+at the very sequence the next publish means to take — first-writer-wins
+would wedge the channel with a node-less release. A published release
+carries `provenance: "published"` (the default, whose signing payload is
+byte-for-byte the one every release already in the world was signed
+over, so no old signature moves). `/release/latest` serves the label, so
+a client always knows which of the two it holds: a phone may insist on
+`"published"` for the family's own word; a box that has only ever run
+the build it was founded from shows `"seed"`.
+
+**A seed carries no `node` rows** — a node binary cannot contain its own
+final digest — and none are invented: `/release/latest` from a seed is
+exactly the carried document, so a seeded box's Run page draws the bands
+the seed actually carries (phone, computer, the filesystem door). The
+running build answers for itself where a row would have pointed:
+`/release/self`, and `/release/artifact/node/<this machine's triple>`
+when the release carries no such row, stream the running executable as
+*this box's build*, with its real size and `blake3` (the ETag a client
+checks). That is what makes the seed
+recursive: a seeded box hands out a node binary for the next box without
+ever having published one. A row is **not** synthesized into
+`/release/latest` because the only honest `address` for one is the
+address of the *sealed* binary, and sealing a 150 MB file on the first
+page request costs seconds; `node` rows appear once a real head is
+published.
+
+Serving a seed reads `std::env::current_exe`, checks the root signature
+at `parse` and every carried artifact's `blake3` at `verify_files`
+before a byte leaves, and answers `/release/latest`, `/release/apk`,
+`/release/artifact/{kind}/{target}` and `/release/arch/{file}` from the
+carried bytes.
+
+**A published head always wins.** The routes read the channel first and
+fall back to the seed only when the channel has no believable head, so a
+real publish takes over with no restart and no state. And the seed never
+reaches the self-update loop — `update.rs` reads `Channel::check`, which
+never sees one — so a seed can never look *newer* than a published
+release, and a rollback head naming the version this box already runs
+still reads `UpToDate` rather than offering the family a reinstall of
+the build in front of them.
+
+A box with neither a head nor a seed answers the release routes with a
+404 that says so **and points at the Run page**
+(`/web/talebox/run.html`), instead of the bare `'stable' has never been
+published to` prose that used to leave a phone with nothing to act on.
+
+A publish that carries no seed (`--no-seed`) produces exactly the
+artifact this document described before this section existed.

@@ -275,7 +275,19 @@ fn the_node_serves_the_release_lane_and_says_no_to_what_it_never_built() {
 		"and it says why: {}",
 		res.text()
 	);
-	assert_eq!(node.get("/release/apk").status, 404);
+	// …and it points at the page a person can act from, instead of bare prose
+	assert!(
+		res.text().contains("run.html"),
+		"an empty box says where to look: {}",
+		res.text()
+	);
+	let res = node.get("/release/apk");
+	assert_eq!(res.status, 404);
+	assert!(
+		res.text().contains("run.html"),
+		"the APK 404 is a pointer too: {}",
+		res.text()
+	);
 
 	// ── now point the channel at something ─────────────────────────────
 	let apk = dir.join("talebox.apk");
@@ -1021,4 +1033,186 @@ fn a_rollback_cut_short_after(step: &str) {
 #[test]
 fn a_rollback_cut_short_after_intent_converges_at_the_next_boot() {
 	a_rollback_cut_short_after("intent");
+}
+
+// ── the seed: a node carries its release ───────────────────────────────
+
+/// The owner's ask, as a cell: a node binary that carries its release serves
+/// the apps from the first second — a fresh data dir, no channel, no
+/// `release.pub`, no publish and no deploy.
+#[test]
+fn a_seeded_build_serves_its_apps_with_nothing_published() {
+	let dir = tmp("seeded");
+	scaffold(&dir);
+
+	// A seed, built the way `release publish` builds one.
+	let pool = open_pool(&dir);
+	let root =
+		RootKey::load_or_mint(&dir.join("release.k"), &dir.join("release.pub")).unwrap();
+	let apk = dir.join("talebox.apk");
+	fs::write(&apk, b"PK\x03\x04 a seeded apk, byte for byte").unwrap();
+	let pkg_name = "talebox-app-9.9.9-1-x86_64.pkg.tar.zst";
+	let pkg = dir.join(pkg_name);
+	fs::write(&pkg, b"(zst) a seeded desktop package").unwrap();
+	let db = dir.join("talebox.db");
+	fs::write(&db, b"(tar.gz) a seeded repo-add db").unwrap();
+	let seed = pool::release::seed::build(
+		&pool,
+		&root,
+		STABLE,
+		VERSION,
+		&[
+			artifact(Kind::Apk, "android", &apk, "talebox.apk"),
+			artifact(Kind::Desktop, &host_target(), &pkg, pkg_name),
+			artifact(Kind::Arch, "x86_64", &db, "talebox.db"),
+		],
+		"the release this build shipped with",
+	)
+	.unwrap();
+
+	// This box has no `release.pub`: nothing to verify a channel with, which
+	// is a freshly founded box's real state.
+	fs::remove_file(dir.join("release.pub")).unwrap();
+
+	// The binary under test with the seed on its tail. The routes read
+	// `current_exe`, so the copy *is* the box.
+	let seeded = dir.join("seeded-talebox");
+	fs::copy(env!("CARGO_BIN_EXE_talebox"), &seeded).unwrap();
+	pool::release::seed::append_to(&seeded, &seed).unwrap();
+
+	let ports = Ports::ephemeral();
+	let web = ports.web;
+	let node = Node::up(node_command_at(&seeded, &dir, &ports), web);
+
+	// ── the document: the build's own release, plainly labelled ────────
+	let res = node.get("/release/latest");
+	assert_eq!(res.status, 200, "{}", res.text());
+	let latest: serde_json::Value = serde_json::from_slice(&res.body).unwrap();
+	assert_eq!(latest["version"], VERSION);
+	assert_eq!(latest["channel"], STABLE);
+	assert_eq!(
+		latest["provenance"], "seed",
+		"a client can tell a seed from a published head: {latest}"
+	);
+	let kinds: Vec<(String, String)> = latest["artifacts"]
+		.as_array()
+		.unwrap()
+		.iter()
+		.map(|a| {
+			(
+				a["kind"].as_str().unwrap().to_owned(),
+				a["target"].as_str().unwrap().to_owned(),
+			)
+		})
+		.collect();
+	assert!(
+		kinds.contains(&("apk".into(), "android".into())),
+		"{latest}"
+	);
+	assert!(
+		kinds.contains(&("desktop".into(), host_target())),
+		"{latest}"
+	);
+	// The one artifact a seed's document must not carry — a binary cannot
+	// contain its own final digest. The running build answers instead, at
+	// /release/self and at this node route.
+	assert!(
+		!kinds.iter().any(|(kind, _)| kind == "node"),
+		"a seed's document carries no node rows: {latest}"
+	);
+
+	// ── the phone's app ────────────────────────────────────────────────
+	let want = fs::read(&apk).unwrap();
+	let res = node.get("/release/apk");
+	assert_eq!(res.status, 200, "{}", res.text());
+	assert_eq!(res.body, want, "byte for byte what the build carries");
+	assert_eq!(
+		res.header("content-disposition"),
+		Some(format!("attachment; filename=\"talebox-{VERSION}.apk\"").as_str())
+	);
+
+	// ── the computer's app ─────────────────────────────────────────────
+	let res = node.get(&format!("/release/artifact/desktop/{}", host_target()));
+	assert_eq!(res.status, 200, "{}", res.text());
+	assert_eq!(res.body, fs::read(&pkg).unwrap());
+
+	// ── the pacman repo, by the exact names pacman asks for ────────────
+	let res = node.get("/release/arch/talebox.db");
+	assert_eq!(res.status, 200, "{}", res.text());
+	assert_eq!(res.body, fs::read(&db).unwrap());
+	assert_eq!(node.get("/release/arch/talebox.db.sig").status, 404);
+
+	// ── and the running build hands itself out, which makes it recursive ─
+	let size = fs::metadata(&seeded).unwrap().len();
+	for path in [
+		"/release/self".to_owned(),
+		format!("/release/artifact/node/{}", host_target()),
+	] {
+		let hd = node.head(&path);
+		assert_eq!(hd.status, 200, "{path}: {}", hd.text());
+		assert_eq!(
+			hd.header("content-length"),
+			Some(size.to_string().as_str()),
+			"{path} is the running file"
+		);
+	}
+
+	drop(node);
+}
+
+/// A real published head takes over from the seed with no restart: the
+/// channel is read per request, and the seed only answers when there is no
+/// believable head.
+#[test]
+fn a_published_head_takes_over_from_the_seed() {
+	let dir = tmp("seeded_takeover");
+	scaffold(&dir);
+
+	// No channel head, just the root key and the seed.
+	let pool = open_pool(&dir);
+	let root =
+		RootKey::load_or_mint(&dir.join("release.k"), &dir.join("release.pub")).unwrap();
+	let apk = dir.join("talebox.apk");
+	fs::write(&apk, b"PK\x03\x04 the seeded apk").unwrap();
+	let seed = pool::release::seed::build(
+		&pool,
+		&root,
+		STABLE,
+		VERSION,
+		&[artifact(Kind::Apk, "android", &apk, "talebox.apk")],
+		"the release this build shipped with",
+	)
+	.unwrap();
+	let seeded = dir.join("seeded-talebox");
+	fs::copy(env!("CARGO_BIN_EXE_talebox"), &seeded).unwrap();
+	pool::release::seed::append_to(&seeded, &seed).unwrap();
+
+	let ports = Ports::ephemeral();
+	let web = ports.web;
+	let node = Node::up(node_command_at(&seeded, &dir, &ports), web);
+
+	let latest: serde_json::Value =
+		serde_json::from_slice(&node.get("/release/latest").body).unwrap();
+	assert_eq!(latest["provenance"], "seed");
+	assert_eq!(latest["version"], VERSION);
+
+	// The publisher lands a real head: it wins, and the seed goes quiet.
+	let fresh = dir.join("fresh.apk");
+	fs::write(&fresh, b"PK\x03\x04 a real published apk").unwrap();
+	publish(&dir, STABLE, "9.9.9", vec![artifact(
+		Kind::Apk,
+		"android",
+		&fresh,
+		"talebox.apk",
+	)]);
+
+	let latest: serde_json::Value =
+		serde_json::from_slice(&node.get("/release/latest").body).unwrap();
+	assert_eq!(latest["provenance"], "published", "{latest}");
+	assert_eq!(latest["version"], "9.9.9", "{latest}");
+	let res = node.get("/release/apk");
+	assert_eq!(res.status, 200);
+	assert_eq!(res.body, fs::read(&fresh).unwrap());
+
+	drop(node);
 }

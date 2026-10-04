@@ -4,13 +4,11 @@
 //! channel and no key, so its own page had nothing to read. A seed is the
 //! fix: the release with its `node` rows removed, root-signed, its
 //! non-node files appended — all of it riding the binary itself once a
-//! build appends it. The container and [`append_to`] are in the tree;
-//! the wiring is **owed, not built** — `build node` takes no `--seed`
-//! (`scripts/build.nu`), so nothing carries a seed today
-//! (`docs/talebox_release.md`, "The seed — a node carries its release").
-//! When one does, `slepau/talebox` parses it back out of the running
-//! executable and serves the family's release from its own bytes when
-//! there is no channel to ask.
+//! build appends it. [`build`] assembles the container, [`append_to`] puts
+//! it on a binary, and `build node --seed` / `release publish` call both;
+//! `slepau/talebox` parses it back out of the running executable and
+//! serves the family's release from its own bytes until a published head
+//! arrives.
 //!
 //! ```text
 //! [seed]
@@ -23,6 +21,11 @@
 //!   files   bytes    concatenated; offsets from the seed's first byte
 //! [trailer]           u64 seed_len, then "TBS1SEED" — the last 16 bytes
 //! ```
+//!
+//! The document carries [`super::Provenance::Seed`], so `Channel::read`
+//! refuses it as a channel head even though the root signature is genuine:
+//! a seed's bytes are public (they ride in the dist binary), and a
+//! believable head at the publish's own sequence would wedge the channel.
 //!
 //! Everything is little-endian. The trailer is what makes a seed findable
 //! in any executable that has one ([`from_tail`]); a bare binary has none.
@@ -40,8 +43,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-	Artifact, Channel, Kind, NewArtifact, PublishOptions, RELEASE_FORMAT, Release, RootKey,
-	SignedRelease, verify_bytes,
+	Artifact, Channel, Kind, NewArtifact, Provenance, PublishOptions, RELEASE_FORMAT,
+	Release, RootKey, SignedRelease, verify_bytes,
 };
 use crate::{Pool, PoolError, PoolResult, now_secs};
 
@@ -147,6 +150,10 @@ pub fn build(
 		rollback: false,
 		gate: None,
 		notes: notes.to_owned(),
+		// The one field that says this document is a build-carried seed and
+		// not a channel head: signed, so it cannot be relabelled, and
+		// [`super::SignedRelease::verify`] refuses it as a head.
+		provenance: Provenance::Seed,
 	});
 
 	// Offsets ride the payload and the payload's length fixes them: write,
@@ -289,8 +296,11 @@ pub fn parse(container: &[u8]) -> PoolResult<Seed> {
 	signed.verify(&root)?;
 	let release = &signed.release;
 
-	// A node row is the one thing a seed exists to not carry, and two
-	// artifacts on one kind/target would make [`Seed::file`] a coin toss.
+	// A node row is the one thing a seed exists to not carry. Two artifacts
+	// on one (kind, target, name) would make [`Seed::find`] a coin toss —
+	// but the same (kind, target) with different names is legitimate, and
+	// the pacman repo is the case: `talebox.db` and `talebox.files` are
+	// both `arch/x86_64`.
 	for (i, artifact) in release.artifacts.iter().enumerate() {
 		if artifact.kind == Kind::Node {
 			return Err(bad(
@@ -299,38 +309,47 @@ pub fn parse(container: &[u8]) -> PoolResult<Seed> {
 					.into(),
 			));
 		}
-		if release.artifacts[..i]
-			.iter()
-			.any(|prev| prev.kind == artifact.kind && prev.target == artifact.target)
-		{
+		if release.artifacts[..i].iter().any(|prev| {
+			prev.kind == artifact.kind
+				&& prev.target == artifact.target
+				&& prev.name == artifact.name
+		}) {
 			return Err(bad(format!(
-				"two artifacts both claim {}/{}",
-				artifact.kind, artifact.target
+				"two artifacts both claim {}/{} named {}",
+				artifact.kind, artifact.target, artifact.name
 			)));
 		}
 	}
 
 	let mut files = Vec::with_capacity(rows.len());
 	for row in rows {
-		let artifact = release.pick(&row.kind, &row.target).ok_or_else(|| {
-			bad(format!(
-				"the file table carries {} ({}/{}), which the release doesn't",
-				row.name, row.kind, row.target
-			))
-		})?;
+		// By name as well as kind and target: the repo's two files share the
+		// latter, so `Release::pick` would hand the second row the first
+		// file's bytes.
+		let artifact = release
+			.artifacts
+			.iter()
+			.find(|a| a.kind == row.kind && a.target == row.target && a.name == row.name)
+			.ok_or_else(|| {
+				bad(format!(
+					"the file table carries {} ({}/{}), which the release doesn't",
+					row.name, row.kind, row.target
+				))
+			})?;
 		if row.len != artifact.bytes {
 			return Err(bad(format!(
 				"{} says {} bytes, but the release says {}",
 				row.name, row.len, artifact.bytes
 			)));
 		}
-		if files
-			.iter()
-			.any(|f: &SeedFile| f.artifact.kind == row.kind && f.artifact.target == row.target)
-		{
+		if files.iter().any(|f: &SeedFile| {
+			f.artifact.kind == row.kind
+				&& f.artifact.target == row.target
+				&& f.artifact.name == row.name
+		}) {
 			return Err(bad(format!(
-				"two rows both claim {}/{}",
-				row.kind, row.target
+				"two rows both claim {}/{} named {}",
+				row.kind, row.target, row.name
 			)));
 		}
 		let end = row.offset.checked_add(row.len);
@@ -376,12 +395,25 @@ impl Seed {
 
 	pub fn files(&self) -> &[SeedFile] { &self.files }
 
-	/// The carried file for one kind and target, if it is here.
+	/// The carried file for one kind and target, if it is here. The *first*
+	/// one — so a caller with the release's own [`Artifact`] in hand should
+	/// use [`Seed::find`], which two `arch/x86_64` repo files need.
 	pub fn file(&self, kind: &Kind, target: &str) -> Option<&SeedFile> {
 		self
 			.files
 			.iter()
 			.find(|f| &f.artifact.kind == kind && f.artifact.target == target)
+	}
+
+	/// The carried file for one artifact of the release this seed carries,
+	/// matched by name as well: the household's repo has two `arch/x86_64`
+	/// files, and only the name tells `talebox.db` from `talebox.files`.
+	pub fn find(&self, artifact: &Artifact) -> Option<&SeedFile> {
+		self.files.iter().find(|f| {
+			f.artifact.kind == artifact.kind
+				&& f.artifact.target == artifact.target
+				&& f.artifact.name == artifact.name
+		})
 	}
 
 	/// The household's pacman repo file for `/release/arch/{file}`, which
@@ -468,16 +500,48 @@ pub fn from_tail(path: &Path) -> PoolResult<Option<Seed>> {
 }
 
 /// Appends a built seed — trailer and all — to a binary. The build
-/// step's half (owed: `build node` takes no `--seed` yet): plain file
-/// IO, so an ELF that had one appended is still an ELF with bytes at the
-/// end.
+/// step's half: plain file IO, so an ELF that had one appended is still an
+/// ELF with bytes at the end.
+///
+/// One seed per binary: a file that already carries one is truncated back
+/// to its bare self first. A rebuild that lands on a fresh copy and
+/// appends again would otherwise leave two seeds stacked and a binary that
+/// grows every publish.
 pub fn append_to(binary: &Path, seed: &[u8]) -> PoolResult<()> {
 	let mut file = fs::OpenOptions::new()
-		.append(true)
+		.read(true)
+		.write(true)
 		.open(binary)
 		.map_err(|e| PoolError::Io(format!("{binary:?}: {e}")))?;
+	let len = file
+		.metadata()
+		.map_err(|e| PoolError::Io(format!("{binary:?}: {e}")))?
+		.len();
+	if len >= TRAILER_LEN as u64 {
+		let mut tail = [0u8; TRAILER_LEN];
+		file
+			.seek(SeekFrom::End(-(TRAILER_LEN as i64)))
+			.and_then(|_| file.read_exact(&mut tail))
+			.map_err(|e| PoolError::Io(format!("{binary:?}: {e}")))?;
+		if &tail[8..] == TRAILER_MAGIC.as_slice() {
+			let old = u64::from_le_bytes(tail[..8].try_into().expect("TRAILER_LEN"));
+			let bare = len
+				.checked_sub(TRAILER_LEN as u64)
+				.and_then(|before| before.checked_sub(old))
+				.ok_or_else(|| {
+					PoolError::Format(format!(
+						"{binary:?} ends with a seed trailer claiming {old} bytes, more \
+						 than the file holds \u{2014} truncated"
+					))
+				})?;
+			file
+				.set_len(bare)
+				.map_err(|e| PoolError::Io(format!("{binary:?}: {e}")))?;
+		}
+	}
 	file
-		.write_all(seed)
+		.seek(SeekFrom::End(0))
+		.and_then(|_| file.write_all(seed))
 		.and_then(|_| file.flush())
 		.and_then(|_| file.sync_all())
 		.map_err(|e| PoolError::Io(format!("{binary:?}: {e}")))?;

@@ -265,10 +265,11 @@ pub enum ReleaseCmd {
 	/// This is the command a maintainer runs; it needs the release secret.
 	Publish(ReleasePublishArgs),
 	/// Seal the release's non-node artifacts and sign a node-less document
-	/// into a seed. Seals blobs, writes no head — `release publish` lands
-	/// that. **Appending is owed, not built:** `build node` takes no
-	/// `--seed` yet, so this writes a seed nothing carries
-	/// (`docs/talebox_release.md`, "The seed").
+	/// into a seed — the release the node binary it is appended to will
+	/// carry. Seals blobs, writes no head: `release publish` lands that.
+	/// `--append-to` puts it on the running file itself, which is how
+	/// `build node --seed` and `release publish` make a build carry its
+	/// apps (`docs/talebox_release.md`, "The seed").
 	Seed(ReleaseSeedArgs),
 	/// What a channel points at, and what it pointed at before.
 	Show(ReleaseShowArgs),
@@ -343,10 +344,15 @@ pub struct ReleaseSeedArgs {
 	/// What changed, for the human reading `release show` in a year.
 	#[arg(long, default_value = "", value_name = "TEXT")]
 	pub notes: String,
-	/// Where to write the seed. The step that appends it to a node is
-	/// owed — `build node` takes no `--seed` yet.
+	/// Where to write the seed, if it should also land as a file. Optional:
+	/// `--append-to` alone is the release lane's use.
 	#[arg(long, value_name = "FILE")]
-	pub out: PathBuf,
+	pub out: Option<PathBuf>,
+	/// Append the seed — trailer and all — to this executable, so the build
+	/// carries its own release. `build node --seed` and `release publish`
+	/// pass their freshly built node binary here.
+	#[arg(long, value_name = "BINARY")]
+	pub append_to: Option<PathBuf>,
 }
 
 #[derive(Args, Clone, Debug)]
@@ -667,6 +673,11 @@ fn release(cmd: ReleaseCmd) -> PoolResult<()> {
 			// Before a key is minted or a pool opened: a node here is a
 			// mistake, not something to seal.
 			seed::check_no_node(&artifacts)?;
+			if args.out.is_none() && args.append_to.is_none() {
+				return Err(PoolError::Format(
+					"`release seed` needs --out, --append-to, or both".into(),
+				));
+			}
 			let pool = args.pool.open()?;
 			let key = args.root.load_or_mint()?;
 			let container = seed::build(
@@ -677,16 +688,27 @@ fn release(cmd: ReleaseCmd) -> PoolResult<()> {
 				&artifacts,
 				&args.notes,
 			)?;
-			fs::write(&args.out, &container)
-				.map_err(|e| PoolError::Io(format!("{:?}: {e}", args.out)))?;
+			if let Some(out) = &args.out {
+				fs::write(out, &container).map_err(|e| PoolError::Io(format!("{out:?}: {e}")))?;
+			}
+			if let Some(binary) = &args.append_to {
+				seed::append_to(binary, &container)?;
+			}
+			let places: Vec<String> = [
+				args.out.as_ref().map(|p| format!("{p:?}")),
+				args.append_to.as_ref().map(|p| format!("{p:?} (appended)")),
+			]
+			.into_iter()
+			.flatten()
+			.collect();
 			println!(
-				"Seeded '{}' {} \u{2014} {} artifact(s), {} \u{2014} {:?}; no head was \
+				"Seeded '{}' {} \u{2014} {} artifact(s), {} \u{2014} {}; no head was \
 				 written (publish lands one).",
 				args.channel,
 				args.version,
 				artifacts.len(),
 				human_bytes(container.len() as u64),
-				args.out
+				places.join(", ")
 			);
 		},
 		ReleaseCmd::Show(args) => {

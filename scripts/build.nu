@@ -186,12 +186,28 @@ def heal_web_dist [] {
 }
 
 # The node: one file, web dist baked in, [`NODE_FEATURES`] carried
-# (`--features` defaults to it).
+# (`--features` defaults to it), and — with `--seed` — the release's own
+# apps inside the file, so a box founded from it serves them from the
+# first second with nothing published (`docs/talebox_release.md`, "The
+# seed").
 #
 #   build node                                          # this host
 #   build node --target armv7-unknown-linux-gnueabihf
 #   build node --features ''                            # bare, feature-off check
-export def "build node" [--target: string = "", --features: string = $NODE_FEATURES] {
+#   build node --seed [apk:android:out/talebox.apk desktop:x86_64-unknown-linux-gnu:out/talebox-app.pkg.tar.zst]
+#
+# `--seed` is a list of `<kind>:<target>:<path>` specs (the spelling
+# `release publish --artifact` uses), one per carried artifact; it refuses
+# a `node` spec, because a binary cannot contain its own final digest. It
+# needs the release root secret, and it writes no channel head — `release
+# publish` lands that.
+export def "build node" [
+	--target: string = ""
+	--features: string = $NODE_FEATURES
+	--seed: list<string> = []
+	--channel: string = "stable"
+	--notes: string = ""
+] {
 	load_env_prod
 
 	# `build web` is skip-if-newer, so this is a no-op when the dist is
@@ -210,7 +226,19 @@ export def "build node" [--target: string = "", --features: string = $NODE_FEATU
 
 	mkdir $dir
 	cargo build -Zunstable-options --artifact-dir $dir ...$args
-	print $"The node binary is ($dir)/talebox — one file."
+	let binary = $"($dir)/talebox"
+
+	if ($seed | is-not-empty) {
+		# `pool release …` is release.nu's shim, spelled here because
+		# release.nu is the file that uses this one — one cargo line is
+		# cheaper than the cycle.
+		mut seed_args = [release seed --channel $channel --version $env.APP_VERSION --append-to $binary]
+		if $notes != "" { $seed_args = ($seed_args | append [--notes $notes]) }
+		for spec in $seed { $seed_args = ($seed_args | append [--artifact $spec]) }
+		cargo run --quiet --release --bin pool -- ...$seed_args
+		print $"($binary) carries its release: ($seed | length) artifact\(s)."
+	}
+	print $"The node binary is ($binary) — one file."
 }
 
 # The filesystem door: one binary too, and no web dist to bake in.

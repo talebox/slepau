@@ -127,7 +127,15 @@ def arch_package [version: string]: nothing -> record {
 #   release publish --notes "invites, safety screen"
 #   release publish --no-apk      # no Android SDK/NDK or keystore on this box
 #   release publish --no-desktop  # no `cargo tauri` stack or makepkg/repo-add
+#   release publish --no-seed     # a bare node binary, carrying nothing
 #   release publish --dry-run     # print the publish, build nothing
+#
+# **The node carries its release.** After the APK and the package are built,
+# the non-node artifacts are sealed into a seed and appended to each node
+# binary, so a box founded from that binary serves its apps from the first
+# second — no publish, no deploy, no `release.pub` (docs/talebox_release.md,
+# "The seed"). The head then names the seeded binary. `--no-seed` produces
+# exactly the artifact this lane shipped before the seed existed.
 #
 # The defaults are safe because the failure comes before the build and names
 # the missing thing: the APK needs the Android SDK/NDK and the family's
@@ -147,12 +155,14 @@ export def "release publish" [
 	--notes: string = ""
 	--no-apk                    # skip the signed Android package (built by default)
 	--no-desktop                # skip the desktop pacman package (built by default)
+	--no-seed                   # do not append the release's apps to the node binary
 	--rollback                  # publish a version older than the channel's, on purpose
 	--dry-run                   # print the publish and build nothing
 ] {
 	load_env_prod
 	let apk = (not $no_apk)
 	let desktop = (not $no_desktop)
+	let seeded = (not $no_seed)
 	if not ($channel in $CHANNELS) {
 		print $"'($channel)' isn't one of ($CHANNELS | str join ', ') — publishing to it anyway."
 	}
@@ -181,6 +191,9 @@ export def "release publish" [
 		print $"pool release publish --channel ($channel) --version ($version) \\"
 		for s in $specs { print $"  --artifact ($s) \\" }
 		print $"  --notes \"($notes)\""
+		if $seeded {
+			print "  (then: the non-node artifacts are appended to each node binary as its seed.)"
+		}
 		return
 	}
 
@@ -240,6 +253,33 @@ export def "release publish" [
 			$"arch:(pacman_arch):($repo.db)"
 			$"arch:(pacman_arch):($repo.files)"
 		])
+	}
+
+	# The node carries its release. The seed is the release with its node rows
+	# removed — root-signed, every non-node artifact appended — so a box
+	# founded from this binary serves the apps from the first second, with
+	# nothing published and nothing deployed (docs/talebox_release.md, "The
+	# seed"). It is appended here, after the APK and the package exist and
+	# before the publish seals the binary, so the head names the seeded build.
+	if $seeded {
+		let carried = ($artifacts | where {|a| not ($a | str starts-with "node:") })
+		if ($carried | is-empty) {
+			print "[release] Nothing but nodes to publish — no seed to append."
+		} else {
+			for t in $targets {
+				let binary = (node_binary $t)
+				mut seed_args = [
+					seed
+					--channel $channel
+					--version $version
+					--append-to $binary
+				]
+				if $notes != "" { $seed_args = ($seed_args | append [--notes $notes]) }
+				for spec in $carried { $seed_args = ($seed_args | append [--artifact $spec]) }
+				print $"\n[release] ($binary) carries ($carried | length) artifact\(s) in its seed."
+				pool_release $seed_args
+			}
+		}
 	}
 
 	mut args = [publish --channel $channel --version $version --notes $notes]

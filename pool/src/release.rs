@@ -467,6 +467,27 @@ impl Gate {
 	}
 }
 
+/// Where a release document comes from. Root-signed, because it is the one
+/// thing that keeps a seed's document from passing as a channel head: the
+/// seed is a real root-signed release minus its node rows, and it rides in
+/// every distributed binary, so its bytes are public. Without this, anyone
+/// could lift a seed's document out of a build and carrier-sign a head at
+/// the very sequence the next publish means to take — first-writer-wins
+/// would wedge the channel with a node-less release. [`SignedRelease::check`]
+/// refuses a [`Provenance::Seed`] document for that reason.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Provenance {
+	/// A channel head a publisher signed and landed. The default, and the
+	/// only value a channel head may carry.
+	#[default]
+	Published,
+	/// The release a node binary carries in its seed, served from the build
+	/// itself until a published head takes over
+	/// (`slepau/talebox/src/release.rs`).
+	Seed,
+}
+
 /// What a channel points at.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Release {
@@ -489,6 +510,11 @@ pub struct Release {
 	#[serde(default)]
 	pub gate: Option<Gate>,
 	pub notes: String,
+	/// See [`Provenance`]. Serialized, so a client reading `/release/latest`
+	/// from a seeded box can say which of the two it is looking at; signed,
+	/// so it cannot be relabelled in flight.
+	#[serde(default)]
+	pub provenance: Provenance,
 }
 
 impl Release {
@@ -545,6 +571,14 @@ impl Release {
 			},
 		}
 		push_str(&mut out, &self.notes);
+		// Provenance rides last, and only when it is not `Published`: a
+		// published document's payload is byte-for-byte the one every
+		// release already in the world was signed over, so no old signature
+		// is disturbed. A seed's payload grows one byte, which is what makes
+		// the label as unforgeable as the rest of the document.
+		if self.provenance == Provenance::Seed {
+			out.push(1);
+		}
 		out
 	}
 }
@@ -619,6 +653,19 @@ impl SignedRelease {
 		head: &SignedHead,
 	) -> PoolResult<()> {
 		self.verify(root)?;
+		// A seed's document is genuine — root-signed, same channel, same
+		// sequence — and rides in every distributed binary. It is refused
+		// here, at the one door a channel head comes through, so it can
+		// never be carrier-signed into the sequence the next publish means
+		// to take (`Provenance`).
+		if self.release.provenance == Provenance::Seed {
+			return Err(PoolError::Refused(
+				"This is the release a build carries in its seed, not a channel head \
+				 \u{2014} a seed never lands in a channel (docs/talebox_release.md, 'The \
+				 seed')"
+					.into(),
+			));
+		}
 		if self.release.seq != head.head.seq {
 			return Err(PoolError::Refused(format!(
 				"Release {} of '{}' says seq {}, but rode in on head seq {} \u{2014} the \
@@ -1077,6 +1124,7 @@ impl<'a> Channel<'a> {
 			rollback: opts.rollback,
 			gate: opts.gate.clone(),
 			notes: opts.notes.clone(),
+			provenance: Provenance::Published,
 		})
 	}
 
@@ -1146,6 +1194,7 @@ impl<'a> Channel<'a> {
 					"rollback: {} replaced {} at seq {}",
 					current.version, target.version, current.seq
 				),
+				provenance: Provenance::Published,
 			},
 		)
 	}

@@ -15,9 +15,9 @@ use crate::{
 	now_secs,
 	release::{
 		BOOT_GRACE_SECS, BOOT_TRIES, BootPolicy, Boots, CANARY, Carried, Channel, Kind,
-		NewArtifact, PublishOptions, RELEASE_FORMAT, Release, RootKey, STABLE, SignedRelease,
-		Updater, Verdict, Want, host_target, is_channel_dataset, root_public, seed,
-		version_cmp,
+		NewArtifact, Provenance, PublishOptions, RELEASE_FORMAT, Release, RootKey, STABLE,
+		SignedRelease, Updater, Verdict, Want, host_target, is_channel_dataset, root_public,
+		seed, version_cmp,
 	},
 	seal::{Address, write_key},
 	tests::{TmpDir, age_out},
@@ -2451,6 +2451,11 @@ fn a_seed_round_trips_and_the_document_is_the_publishs_minus_nodes() {
 	assert_eq!(seed.release().seq, (1 << 40) + 1);
 	assert_eq!(seed.release().pool_format, HEAD_FORMAT);
 	assert_eq!(seed.release().notes, "a seeded build");
+	assert_eq!(
+		seed.release().provenance,
+		crate::release::Provenance::Seed,
+		"a seed's document says it is a seed, and says so in the signed payload"
+	);
 	assert!(
 		seed
 			.release()
@@ -2509,6 +2514,49 @@ fn a_seed_round_trips_and_the_document_is_the_publishs_minus_nodes() {
 		assert_eq!(same.bytes, carried.artifact.bytes);
 		assert_eq!(same.name, carried.artifact.name);
 	}
+}
+
+/// The household's pacman repo is two `arch/x86_64` files — `talebox.db`
+/// and `talebox.files` — and a seed carries both. Only the *name* tells them
+/// apart, which is exactly what `Release::pick` cannot do.
+#[test]
+fn a_seed_carries_both_files_of_the_repo() {
+	let (pool, dir) = pool("seed_repo");
+	let key = root(&dir);
+	let bytes = seed::build(
+		&pool,
+		&key,
+		STABLE,
+		"0.9.0",
+		&[
+			NewArtifact {
+				kind: Kind::Arch,
+				target: "x86_64".into(),
+				path: built(&dir, "talebox.db", &program(119, 3_000)),
+				name: Some("talebox.db".into()),
+			},
+			NewArtifact {
+				kind: Kind::Arch,
+				target: "x86_64".into(),
+				path: built(&dir, "talebox.files", &program(121, 4_000)),
+				name: Some("talebox.files".into()),
+			},
+		],
+		"the repo",
+	)
+	.unwrap();
+	let seed = seed::parse(&bytes).unwrap();
+	seed.verify_files().unwrap();
+	assert_eq!(seed.arch("talebox.db").map(|f| f.len), Some(3_000));
+	assert_eq!(seed.arch("talebox.files").map(|f| f.len), Some(4_000));
+	let db = seed.arch("talebox.db").unwrap().artifact.clone();
+	let files = seed.arch("talebox.files").unwrap().artifact.clone();
+	assert_eq!(seed.find(&db).unwrap().len, 3_000);
+	assert_eq!(seed.find(&files).unwrap().len, 4_000);
+	assert_eq!(
+		seed.bytes_of(seed.find(&files).unwrap()),
+		program(121, 4_000)
+	);
 }
 
 #[test]
@@ -2586,7 +2634,8 @@ fn a_seed_refuses_a_node_artifact() {
 		version: "0.9.0".into(),
 		artifacts: vec![format!("node:{}:{}", host_target(), node.display())],
 		notes: String::new(),
-		out: dir.join("seed.bin"),
+		out: Some(dir.join("seed.bin")),
+		append_to: None,
 	})));
 	assert_eq!(cli.unwrap_err().to_string(), err.to_string());
 	assert!(!dir.join("seed.bin").exists());
@@ -2622,4 +2671,83 @@ fn a_trailer_is_how_a_seed_is_found_and_a_cut_one_is_refused() {
 	let truncated = dir.join("truncated");
 	fs::write(&truncated, &liar).unwrap();
 	assert!(seed::from_tail(&truncated).is_err());
+}
+
+/// The trailer is a claim, not a lie: a seed is found from the tail, and a
+/// build that already carries one is truncated back to bare before the next
+/// is appended — never two stacked.
+#[test]
+fn a_seed_is_replaced_not_stacked_when_a_build_is_appended_twice() {
+	let (pool, dir) = pool("seed_replace");
+	let key = root(&dir);
+	let first = seeded_dacru(&pool, &key, &dir);
+	let bare = built(&dir, "node", &program(115, 50_000));
+	seed::append_to(&bare, &first).unwrap();
+	let once = fs::read(&bare).unwrap();
+
+	// A second append of a different seed: the file grows by the second
+	// seed only, and the bytes in front are still the linker's output.
+	let second = seed::build(
+		&pool,
+		&key,
+		STABLE,
+		"0.9.1",
+		&[NewArtifact {
+			kind: Kind::Dacru,
+			target: host_target(),
+			path: built(&dir, "dacru2", &program(117, 41_000)),
+			name: None,
+		}],
+		"a second seeded build",
+	)
+	.unwrap();
+	seed::append_to(&bare, &second).unwrap();
+	let twice = fs::read(&bare).unwrap();
+	assert_eq!(twice[..50_000], once[..50_000]);
+	assert_eq!(twice.len(), 50_000 + second.len());
+	let found = seed::from_tail(&bare).unwrap().expect("a seed");
+	assert_eq!(found.release().version, "0.9.1");
+}
+
+/// The one hole a root-signed, node-less release would otherwise open: its
+/// bytes are public (they ride in the dist binary), so anyone could lift the
+/// document out and carrier-sign a head at the sequence the next publish
+/// means to take. `Provenance::Seed` is signed into the payload and refused
+/// as a head, so a seed cannot land in a channel.
+#[test]
+fn a_seed_document_cannot_land_as_a_channel_head() {
+	let (pool, dir) = pool("seed_not_a_head");
+	let key = root(&dir);
+	let bytes = seeded_dacru(&pool, &key, &dir);
+	let seed = seed::parse(&bytes).unwrap();
+	assert_eq!(seed.release().provenance, Provenance::Seed);
+
+	// The document is genuine — root signature and all — and a stranger's
+	// hand puts it where the publish would land its head.
+	assert_eq!(seed.signed().verify(&key.public()), Ok(()));
+	let json = seed.signed().to_json().unwrap();
+	pool
+		.snapshot(
+			&Channel::open(&pool, key.public(), STABLE)
+				.unwrap()
+				.dataset(),
+			&json,
+			&Budget::unlimited(),
+		)
+		.unwrap();
+
+	let channel = Channel::open(&pool, key.public(), STABLE).unwrap();
+	let err = channel.latest().unwrap_err();
+	assert!(
+		matches!(err, PoolError::Refused(_)) && err.to_string().contains("seed"),
+		"a seed is refused as a head: {err}"
+	);
+	// And the same document with its provenance relabelled does not verify:
+	// the label is in the bytes the root signed.
+	let mut relabelled = seed.signed().clone();
+	relabelled.release.provenance = Provenance::Published;
+	assert!(matches!(
+		relabelled.verify(&key.public()),
+		Err(PoolError::Signature(_))
+	));
 }

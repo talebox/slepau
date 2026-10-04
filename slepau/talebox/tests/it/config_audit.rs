@@ -30,9 +30,29 @@ use crate::{
 	node,
 };
 
-/// The slepau the one binary carries by default (`serve::carried`), in
-/// the order it builds them.
-const CARRIED: [&str; 5] = ["auth", "chunk", "kurji", "tavla", "vreji"];
+/// **The services `serve::carried` builds with no optional feature on** —
+/// the always-carried core, `serve::carried` filtered to the services
+/// `config/routes.toml` does not mark `optional`. The shipped config files
+/// are about these; an optional service's socket belongs to the lane that
+/// turns its feature on.
+///
+/// This used to be a hand-written `const CARRIED: [&str; 5]` — a second copy
+/// of the one table (`audit/dedup_pool_spine.md` §11).
+fn always_carried() -> Vec<&'static str> {
+	let table = routes();
+	let slepau = table["slepau"].as_table().unwrap();
+	talebox::serve::carried()
+		.into_iter()
+		.map(|carried| carried.name)
+		.filter(|name| {
+			!slepau
+				.get(*name)
+				.and_then(|svc| svc.get("optional"))
+				.and_then(toml::Value::as_bool)
+				.unwrap_or(false)
+		})
+		.collect()
+}
 
 /// `KEY="value"` lines, which is all these config files are — the same
 /// shape `open … | load-env` reads in `scripts/start.nu`.
@@ -91,7 +111,7 @@ fn the_shipped_one_binary_config_gives_every_service_its_own_files() {
 	let env = node_env("dev");
 
 	let mut seen: HashMap<(&str, String), &str> = HashMap::new();
-	for service in CARRIED {
+	for service in always_carried() {
 		let conf = carried(service, &env);
 		for (name, value) in per_service(&conf) {
 			if let Some(other) = seen.insert((name, value.clone()), service) {
@@ -127,7 +147,7 @@ fn the_shipped_one_binary_config_gives_every_service_its_own_files() {
 	// then it was a `{SVC}_POOL_DATASET` line a config could disagree with.
 	// `Conf::pool_dataset` is a `&'static str` whose only value is the
 	// service's name, so there is no name left to get wrong.
-	for service in CARRIED {
+	for service in always_carried() {
 		assert_eq!(
 			carried(service, &env).pool_dataset,
 			service,
@@ -160,7 +180,7 @@ fn the_pool_is_one_folder_for_the_box() {
 		node.contains_key("POOL_FOLDER"),
 		"and the node overrides it"
 	);
-	for service in CARRIED {
+	for service in always_carried() {
 		assert!(
 			!node.contains_key(&format!("{}_POOL_FOLDER", service.to_uppercase())),
 			"one pool per box, not per service"
@@ -218,6 +238,117 @@ fn routes() -> toml::Table {
 		.expect("config/routes.toml should be readable")
 		.parse()
 		.expect("config/routes.toml should be valid TOML")
+}
+
+/// **The three tables that say which services the node carries agree.**
+///
+/// A service is carried by the shipped node if `serve::carried` builds it:
+/// the five the binary always builds, plus the optional ones whose cargo
+/// feature the release turns on. That set is stated a second time as
+/// `config/routes.toml`'s `node = true` markers — what `scripts/stack.nu`
+/// reads for every lane's env — and a third as the feature list
+/// `scripts/build.nu`'s `NODE_FEATURES` names. The last drift is recorded in
+/// `scripts/stack.nu`: a lane that omitted a carried service set no socket,
+/// the binary fell back to the compiled-in `:4000`, and two boxes fought
+/// over the front door. This cell makes the next drift a red test instead of
+/// a release.
+///
+/// A test that *reads* the files is fine — `routes.toml` already crosses
+/// nu↔Rust and `build.rs` generates from it; a test that *copies* the table
+/// is not.
+#[test]
+fn the_node_markers_the_build_features_and_carried_agree() {
+	let table = routes();
+	let slepau = table["slepau"].as_table().unwrap();
+
+	// The routing table's markers: `node = true` is "the one binary carries
+	// this slepau".
+	let marked: BTreeSet<&str> = slepau
+		.iter()
+		.filter(|(_, svc)| {
+			svc
+				.get("node")
+				.and_then(toml::Value::as_bool)
+				.unwrap_or(false)
+		})
+		.map(|(name, _)| name.as_str())
+		.collect();
+
+	// The release's feature list, read from the one place it is written.
+	let features: BTreeSet<String> = read("scripts/build.nu")
+		.lines()
+		.find_map(|line| {
+			line
+				.trim()
+				.strip_prefix("export const NODE_FEATURES")
+				.and_then(|rest| rest.split_once('='))
+				.and_then(|(_, rest)| rest.split_once('"'))
+				.and_then(|(_, rest)| rest.split_once('"'))
+				.map(|(list, _)| list)
+		})
+		.unwrap_or_else(|| {
+			panic!("scripts/build.nu should export NODE_FEATURES = \"feature,…\"")
+		})
+		.split(',')
+		.map(str::trim)
+		.filter(|feature| !feature.is_empty())
+		.map(str::to_owned)
+		.collect();
+
+	// What the shipped node carries: the always-core `carried` builds, plus
+	// every optional slepau whose feature `NODE_FEATURES` names. The optional
+	// services `carried` builds *here* come off NODE_FEATURES, not off this
+	// test build — a bare `cargo nextest -p talebox` compiles lanli and progra
+	// out, and the release compiles them in.
+	let core: BTreeSet<&str> = always_carried().into_iter().collect();
+	let shipped: BTreeSet<&str> = core
+		.iter()
+		.copied()
+		.chain(
+			features
+				.iter()
+				.filter(|feature| slepau.contains_key(feature.as_str()))
+				.map(String::as_str),
+		)
+		.collect();
+
+	assert_eq!(
+		marked, shipped,
+		"config/routes.toml's `node = true` markers and scripts/build.nu's \
+		 NODE_FEATURES disagree with serve::carried() about what the node \
+		 carries: marked {marked:?}, carried-and-shipped {shipped:?}. A service \
+		 the build carries and the table doesn't route (or the other way round) \
+		 boots on a fallback socket or 404s its own page."
+	);
+
+	// **The dataset a service seals under is the routing table's own name**
+	// (`audit/dedup_pool_spine.md` §11): the pool directory is a fact two
+	// tables share — `common::conf::SEALS` (the ceremony picker's list) and
+	// `Conf::pool_dataset`. `SERVICE_DEFAULTS.stem` used to spell it a third
+	// time; the redesign made it the service's own name, and this pins the
+	// two that are left.
+	for name in &marked {
+		assert!(
+			common::conf::SERVICES.contains(name),
+			"config/routes.toml marks `{name}` node = true, but it is no slepau \
+			 (common::conf::SERVICES) — its dataset name would be a directory \
+			 nothing else knows."
+		);
+	}
+	for dataset in common::conf::SEALS {
+		assert!(
+			common::conf::SERVICES.contains(&dataset),
+			"common::conf::SEALS names `{dataset}`, which is no slepau"
+		);
+		assert_eq!(
+			Conf::of(dataset).pool_dataset,
+			dataset,
+			"`{dataset}` seals into a pool dataset named `{}` — the name the \
+			 routing table, the build and the ceremony picker all call it is \
+			 `{dataset}`.",
+			Conf::of(dataset).pool_dataset
+		);
+	}
 }
 
 /// **nginx proxies to the table's ports.** A service configured to bind a
@@ -463,7 +594,7 @@ fn the_harness_env_table_tracks_the_shipped_config() {
 	// Harness → shipped, for the per-service names: a key the harness sets
 	// that the shipped config dropped or renamed is the same drift, mirrored.
 	for key in &table {
-		if CARRIED
+		if always_carried()
 			.iter()
 			.any(|s| key.starts_with(&format!("{}_", s.to_uppercase())))
 		{

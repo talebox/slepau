@@ -13,7 +13,6 @@ use std::{
 use auth::validate::KP;
 use axum::{
 	Extension, Router,
-	error_handling::HandleErrorLayer,
 	extract::FromRef,
 	middleware::from_fn,
 	routing::{get, post, put},
@@ -86,8 +85,12 @@ impl FromRef<AppState> for ResourceSender {
 /// right up until it didn't.
 pub fn router(state: AppState) -> Router {
 	let governor_conf = governor(2, 5);
+	// The fence `fence_writes` reads, handed from the very field the socket
+	// half reads (`AppState::fence`), so the two doors cannot answer out of
+	// two `Fence`s.
+	let fence = Extension(state.fence.clone());
 
-	Router::new()
+	let app = Router::new()
 		.route("/search/{term}", get(ends::search_get))
 		.route("/search", post(ends::search_post))
 		// The home island's conflicts strip: the caller's own live count, from
@@ -151,25 +154,8 @@ pub fn router(state: AppState) -> Router {
 			StatusCode::REQUEST_TIMEOUT,
 			Duration::from_secs(30),
 		))
-		.layer(
-			tower::ServiceBuilder::new()
-				.layer(HandleErrorLayer::new(|_| async {
-					StatusCode::SERVICE_UNAVAILABLE
-				}))
-				.concurrency_limit(100)
-				// **The one extension left, and it is not chunk's to move.**
-				// `fence_writes` above is `common`'s, and its signature reads
-				// `Option<Extension<Fence>>` on purpose: a service not yet
-				// wired into a federation has no fence and must keep working.
-				// So a router that stopped handing it one would not fail — it
-				// would quietly stop fencing, and a node that no longer holds
-				// the pen would start taking writes. Handed from the very
-				// field the socket half reads (`AppState::fence`), so the two
-				// doors cannot answer out of two `Fence`s; when `common`
-				// grows a state-aware twin this line goes with it.
-				.layer(Extension(state.fence.clone())),
-		)
-		.with_state(state)
+		.with_state(state);
+	common::serve::shed(app, Some(fence))
 }
 
 /// `<home>/stage/` — the box's own folder ([`common::home::local`]), where

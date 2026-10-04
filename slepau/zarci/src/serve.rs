@@ -10,7 +10,7 @@ use std::{
 };
 
 use auth::validate::KP;
-use axum::{Router, error_handling::HandleErrorLayer, routing::get};
+use axum::{Router, routing::get};
 use common::{
 	conf::Conf,
 	init::backup::spine_backup_service,
@@ -47,11 +47,7 @@ pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
 
 /// The socket options zarci's `/stream` runs with.
 pub fn socket_opts(user: &auth::UserClaims) -> SocketOpts {
-	SocketOpts {
-		conf: Some(conf()),
-		valid: Some(auth::revoke::still_valid(user)),
-		..Default::default()
-	}
+	SocketOpts::authenticated(Some(conf()), auth::revoke::still_valid(user))
 }
 
 /// Shared handler state: the store, the fanout the stream's pings ride,
@@ -80,7 +76,7 @@ pub fn router(state: AppState) -> Router {
 	// else.
 	let governor_conf = governor(2, 5);
 
-	Router::new()
+	let app = Router::new()
 		.route("/stream", get(socket::websocket_handler))
 		.layer(axum::middleware::from_fn(auth::validate::authenticate))
 		// Request limiter
@@ -90,14 +86,8 @@ pub fn router(state: AppState) -> Router {
 			StatusCode::REQUEST_TIMEOUT,
 			Duration::from_secs(30),
 		))
-		.layer(
-			tower::ServiceBuilder::new()
-				.layer(HandleErrorLayer::new(|_| async {
-					StatusCode::SERVICE_UNAVAILABLE
-				}))
-				.concurrency_limit(100),
-		)
-		.with_state(state)
+		.with_state(state);
+	common::serve::shed(app, None)
 }
 
 pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {

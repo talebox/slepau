@@ -180,6 +180,32 @@ fn every_service_the_binary_can_carry_has_its_own_place() {
 		);
 	}
 
+	// …and the converse: every socket the routing table generates a default
+	// for — `build.rs` writes `DEFAULT_PORTS`/`OPTIONAL_PORTS` from its
+	// `node`/`optional` markers — is a slepau this table can carry. Without
+	// this, a slepau added to `config/routes.toml` alone gets a socket no
+	// build's `SERVICE_DEFAULTS` names, which is the same B1 hole from the
+	// other side.
+	for (socket, _) in default_ports::DEFAULT_PORTS
+		.iter()
+		.chain(default_ports::OPTIONAL_PORTS)
+	{
+		let Some(service) = socket.strip_suffix("_SOCKET") else {
+			continue;
+		};
+		// The front door's own listener is not a slepau.
+		if service == "TALEBOX_WEB" {
+			continue;
+		}
+		let service = service.to_lowercase();
+		assert!(
+			SERVICE_DEFAULTS.contains(&service.as_str()),
+			"config/routes.toml gives `{service}` a socket default, but \
+			 SERVICE_DEFAULTS has no row for it: a build that carries it would \
+			 boot without a config table entry."
+		);
+	}
+
 	let dir = tmp("collisions");
 	clear_service_env();
 	unsafe { std::env::set_var("TALEBOX_DATA", &dir) };

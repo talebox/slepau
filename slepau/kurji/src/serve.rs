@@ -11,7 +11,6 @@ use std::{
 
 use axum::{
 	Extension, Router,
-	error_handling::HandleErrorLayer,
 	extract::{DefaultBodyLimit, FromRef},
 	middleware::from_fn,
 	routing::{get, post},
@@ -154,24 +153,16 @@ pub fn router(state: AppState, fence: Fence) -> Router {
 		.merge(user_routes("/kurji"))
 		.layer(from_fn(fence_writes));
 
-	Router::new()
+	let app = Router::new()
 		.merge(fenced)
 		// …and outside it, the reads that only look like writes.
 		.merge(reads_as_posts(""))
 		.merge(reads_as_posts("/kurji"))
 		.layer(axum::middleware::from_fn(auth::validate::authenticate))
-		.layer(
-			tower::ServiceBuilder::new()
-				.layer(HandleErrorLayer::new(|_| async {
-					StatusCode::SERVICE_UNAVAILABLE
-				}))
-				.concurrency_limit(100)
-				// Read by `common::fenced::fence_writes`, which is shared
-				// middleware and so can only reach a request extension — the
-				// one boot-time singleton that stays one.
-				.layer(Extension(fence)),
-		)
-		.with_state(state)
+		.with_state(state);
+	// The fence `fence_writes` reads — shared middleware can only reach a
+	// request extension, so it rides in the shed as one.
+	common::serve::shed(app, Some(Extension(fence)))
 }
 
 /// **The records' addresses and the tree's rewind pointers, as the pool's
@@ -764,11 +755,7 @@ fn user_routes(prefix: &str) -> Router<AppState> {
 /// The socket options kurji's `/stream` runs with — plain text, and this
 /// service's own durability.
 pub fn socket_opts(user: &auth::UserClaims) -> SocketOpts {
-	SocketOpts {
-		conf: Some(conf()),
-		valid: Some(auth::revoke::still_valid(user)),
-		..Default::default()
-	}
+	SocketOpts::authenticated(Some(conf()), auth::revoke::still_valid(user))
 }
 
 #[cfg(test)]

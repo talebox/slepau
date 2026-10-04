@@ -1644,7 +1644,7 @@ pub fn open(shutdown: watch::Receiver<()>) -> PoolResult<Option<Arc<Node>>> {
 		WireHandle::new(),
 		shutdown,
 	)?;
-	node.set_custody(Custody::new(pool, &common::home::file("root.k")));
+	node.set_custody(Custody::new(pool, common::home::file("root.k")));
 	Ok(Some(node))
 }
 

@@ -234,7 +234,7 @@ impl PenWatch {
 		let owner = move || {
 			plane
 				.doc()
-				.and_then(|doc| doc.owner_of(&dataset).map(str::to_owned))
+				.and_then(|doc| doc.owner_of(dataset).map(str::to_owned))
 		};
 		let at_open = owner();
 		Self(Box::new(move || {

@@ -2728,7 +2728,7 @@ fn a_seed_document_cannot_land_as_a_channel_head() {
 	let json = seed.signed().to_json().unwrap();
 	pool
 		.snapshot(
-			&Channel::open(&pool, key.public(), STABLE)
+			Channel::open(&pool, key.public(), STABLE)
 				.unwrap()
 				.dataset(),
 			&json,

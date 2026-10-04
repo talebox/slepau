@@ -171,7 +171,7 @@ pub async fn spine_backup_service<S: crate::spine::Fold>(
 {
 	let dataset = conf.pool_dataset;
 	let pool = super::pool();
-	publish_high_water(conf, pool, &dataset);
+	publish_high_water(conf, pool, dataset);
 
 	// **The tick's mark is a spine config row** (docs/ram.md, D5) —
 	// [`K_LAST_BACKUP`], beside the store that already keeps this service's
@@ -206,7 +206,7 @@ pub async fn spine_backup_service<S: crate::spine::Fold>(
 			seal_at = Some(Instant::now());
 		}
 		if seal_at.is_some_and(|at| at <= Instant::now()) {
-			seal_at = match seal_spine(conf, pool, &dataset, &mut sealer).await {
+			seal_at = match seal_spine(conf, pool, dataset, &mut sealer).await {
 				// The budget ran out: pick up where we left off, soon
 				Some(Paused) => Some(Instant::now() + Duration::from_secs(SEAL_RESUME_SECS)),
 				_ => None,
@@ -248,7 +248,7 @@ pub async fn spine_backup_service<S: crate::spine::Fold>(
 	// live floor any seal would use, so the trim behind it is gated the
 	// same way.
 	if let Some(pool) = pool {
-		sealer.set_floor(live_floor(pool, &dataset));
+		sealer.set_floor(live_floor(pool, dataset));
 	}
 	match sealer.checkpoint_if_dirty(get_secs()) {
 		Ok(Some(cp)) => info!("Checkpointed '{dataset}' at seq {} on the way out.", cp.seq),
@@ -256,7 +256,7 @@ pub async fn spine_backup_service<S: crate::spine::Fold>(
 		Err(e) => error!("Couldn't checkpoint '{dataset}' on the way out: {e}"),
 	}
 	// …and the last thing a node does is make the last thing it did durable.
-	seal_spine(conf, pool, &dataset, &mut sealer).await;
+	seal_spine(conf, pool, dataset, &mut sealer).await;
 }
 
 /// Where the 2-hourly tick keeps its mark, in the spine's config table.

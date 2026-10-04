@@ -5,7 +5,7 @@
 //! no CORS here: nginx (or the node's own front door) serves the web dist
 //! and terminates the doors — a slepau answers its API and nothing else.
 
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use axum::{
 	Router,

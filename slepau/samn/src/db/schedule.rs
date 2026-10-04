@@ -1,14 +1,8 @@
 use std::{
-	collections::HashMap,
-	fs,
-	io::Write,
-	num::ParseIntError,
-	path::{Path, PathBuf},
-	str::FromStr,
+	collections::HashMap, fs, io::Write, num::ParseIntError, path::PathBuf, str::FromStr,
 };
 
 use common::{
-	conf::Conf,
 	proquint::Proquint,
 	utils::{REGEX_ALIAS, REGEX_EVENT},
 };

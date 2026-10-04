@@ -1016,12 +1016,7 @@ fn ensure_super(pool: &Pool) -> PoolResult<()> {
 	} else {
 		// No file, but the pool holds a sealed copy: recovery brings the
 		// family back, super included — nothing to invent here.
-		if pool
-			.latest_head(&conf.pool_dataset)
-			.ok()
-			.flatten()
-			.is_some()
-		{
+		if pool.latest_head(conf.pool_dataset).ok().flatten().is_some() {
 			return Ok(());
 		}
 		Default::default()

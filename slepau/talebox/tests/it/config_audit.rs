@@ -358,7 +358,8 @@ fn the_one_binary_carries_tavlas_own_box() {
 		// copied by hand into both files. There is nothing to copy any more:
 		// the dataset is the service's own name (`Conf::pool_dataset`), so a
 		// config that says otherwise says nothing.
-		for (theirs, ours) in [("KURJI_SOCKET", "KURJI_SOCKET")] {
+		{
+			let (theirs, ours) = ("KURJI_SOCKET", "KURJI_SOCKET");
 			assert_eq!(
 				node.get(ours),
 				tavla.get(theirs),

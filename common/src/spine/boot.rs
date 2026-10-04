@@ -58,7 +58,7 @@ pub fn ladder_with_marks<S: Schema>(
 where
 	S::Data: Default,
 {
-	ladder_at_with_marks::<S>(&conf.db_path, init::pool(), &conf.pool_dataset)
+	ladder_at_with_marks::<S>(&conf.db_path, init::pool(), conf.pool_dataset)
 }
 
 /// [`ladder`] with its paths spelled out, so the order is testable

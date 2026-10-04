@@ -416,7 +416,7 @@ fn verify<S: Schema>(path: &Path) -> Result<(), String> {
 		.open()
 		.map_err(|e| format!("Couldn't open the pool: {e}"))?;
 	let head = pool
-		.latest_head(&dataset)
+		.latest_head(dataset)
 		.map_err(|e| format!("Couldn't read '{dataset}''s heads: {e}"))?
 		.ok_or(format!("The pool holds no head for '{dataset}' yet."))?;
 	let sealed = head.head.seq;

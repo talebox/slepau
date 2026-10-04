@@ -78,7 +78,7 @@ pub fn pool() -> Option<&'static Pool> {
 /// URL-seeded boot is ever wanted again it is
 /// `Conf::var(service, "DB_INIT")` and a real endpoint, decided then.
 pub async fn init<T: DeserializeOwned + Default>(conf: &Conf) -> T {
-	init_at(&conf.db_path, pool(), &conf.pool_dataset)
+	init_at(&conf.db_path, pool(), conf.pool_dataset)
 }
 
 /// [`init`]'s recovery ladder with its paths spelled out, so the order is

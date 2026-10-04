@@ -180,8 +180,9 @@ pub fn sign_facts<S: Schema>(spine: &Spine<S>) {
 }
 
 /// Opens the spine at `path` and installs the box's fact key before anything
-/// can commit — the head of every spine service's boot, before its own
-/// `initialized()` branch, spelled here so the services do not each spell it.
+/// can commit — the head of every signing spine service's boot, before its
+/// own `initialized()` branch, spelled here so the services do not each spell
+/// it. (auth opens keyless and keeps its own head; see [`sign_facts_at`].)
 ///
 /// A spine that can't open must not serve and quietly rebuild an empty world
 /// over its file, so that one refuses out loud. Answers the spine and the

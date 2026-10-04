@@ -4,6 +4,5 @@
 # counted days, so it is deliberately not read — a box that ships it keeps
 # everything. docs/persistence.md "Retention".
 
-
 SOCKET="0.0.0.0:4004"
 URL="http://localhost:4004"

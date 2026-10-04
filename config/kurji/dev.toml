@@ -2,17 +2,9 @@
 # `common::conf` resolves `{SERVICE}_{NAME}` first and `{NAME}` second — so
 # the one binary's `KURJI_*` lines in config/talebox/dev.toml override them.
 #
-# The *values* match the service now: the dataset and the DB, cache and
-# backup names moved with it under the clean-install rule — no box in the
-# field holds heads under the old `media` name to orphan (docs/persistence.md,
-# the naming note).
-#
-# POOL_DATASET is still said outright rather than derived from DB_PATH's
-# filename, which is what keeps the two free to move independently (D4).
-CACHE_FOLDER=".tmp/media_cache"
-MEDIA_FOLDER=".tmp/media"
-POOL_DATASET="kurji"
-DB_PATH=".tmp/kurji.db.json"
+# Nothing here says where kurji writes: its originals are `<home>/kurji/`, its
+# renders `<home>/cache/kurji/`, and its spine sits flat in the home with every
+# other service's (`common::home`, docs/data_dir.md).
 
 SOCKET="0.0.0.0:4003"
 URL="http://localhost:4003"
@@ -28,8 +20,9 @@ LANLI_SOCKET="0.0.0.0:4009"
 
 # Hand resolved files to nginx's sendfile() instead of streaming them from here.
 # Requires nginx's rendered `sites/media.internal` with its aliases pointed at
-# MEDIA_FOLDER/CACHE_FOLDER — `dev up`/`dev nginx` read the two folders from
-# this file, and other flavors take `nginx render <flavor> --media-dir …
-# --media-cache-dir …`. Without it every download is a 404, which is why it's
-# opt-in on both sides. See docs/kurji_planner.md.
+# kurji's originals and renders — `<home>/kurji` and `<home>/cache/kurji`, which
+# `scripts/nginx.nu` derives from the lane's home, while other flavors take
+# `nginx render <flavor> --media-dir … --media-cache-dir …`. Without it every
+# download is a 404, which is why it's opt-in on both sides. See
+# docs/kurji_planner.md.
 #MEDIA_XACCEL="/_media/"

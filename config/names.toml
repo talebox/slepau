@@ -19,13 +19,16 @@
 # `scope` is the whole point of the table — it says who may disagree:
 #
 #   service  read through `Conf::var`, so `{SERVICE}_{NAME}` wins and two
-#            slepau in one process can hold different values. Anything that
-#            is a file or a port has to be one of these: two services sharing
-#            one is data loss or a failed bind.
+#            slepau in one process can hold different values. A port, a URL
+#            and a service's own knob have to be one of these: two services
+#            sharing a socket is a failed bind.
 #   box      a fact about the box. One value is the right value even when
 #            five slepau share a process, and a prefix would be a second
-#            answer to a question that has one — `keys/`, the pool, the
-#            settings file, the device registry everyone verifies against.
+#            answer to a question that has one — the household, whether the
+#            directory answers, the radio the box drives. **No path is here
+#            any more**: a box's filesystem is its home (`TALEBOX_DATA`), and
+#            every file under it is that home plus a name
+#            (`pool/src/home.rs`, docs/data_dir.md).
 #   node     the one binary's own: `talebox`, not a slepau it carries.
 #   client   a client program's own — the mount, the pocket, the app. One per
 #            person, never sharing a process with a slepau, so a bare
@@ -47,16 +50,6 @@
 # down there rather than left as an absence here.
 
 # ── per-service: `{SERVICE}_{NAME}` first, `{NAME}` second ───────────────────
-
-[[name]]
-name = "DB_PATH"
-scope = "service"
-about = "this service's savefile, or its spine file"
-
-[[name]]
-name = "POOL_DATASET"
-scope = "service"
-about = "the dataset it seals under, inside the one pool"
 
 [[name]]
 name = "SOCKET"
@@ -89,11 +82,6 @@ scope = "service"
 about = "chunk's server-rendered page shell"
 
 [[name]]
-name = "DATA_FOLDER"
-scope = "service"
-about = "tavla's conversations, charts and per-user settings"
-
-[[name]]
 name = "MAX_ITERATIONS"
 scope = "service"
 about = "tavla's tool round-trips per turn"
@@ -112,16 +100,6 @@ about = "how long an upstream may take to answer a SYN"
 name = "UPSTREAM_IDLE_SECS"
 scope = "service"
 about = "how long an upstream may say nothing before the turn gives up"
-
-[[name]]
-name = "MEDIA_FOLDER"
-scope = "service"
-about = "kurji's originals"
-
-[[name]]
-name = "CACHE_FOLDER"
-scope = "service"
-about = "kurji's renders"
 
 [[name]]
 name = "MEDIA_XACCEL"
@@ -257,89 +235,14 @@ scope = "box"
 about = "whether the box's directory answers; the client reads the same name for where it looks"
 
 [[name]]
-name = "POOL_FOLDER"
-scope = "box"
-about = "the one pool — distinct dataset names are what keep the services apart"
-
-[[name]]
 name = "POOL_HOUSEHOLD"
 scope = "box"
 about = "this household's name, which rides every head"
 
 [[name]]
-name = "DB_PATH_LOG"
-scope = "box"
-about = "the sonnerie log every service writes its events to"
-
-[[name]]
-name = "DEVICES_PATH"
-scope = "box"
-about = "the device registry — auth writes it, chunk attributes writes against it"
-
-[[name]]
-name = "REVOKED_PATH"
-scope = "box"
-about = "the revocation list every service verifies a token against"
-
-[[name]]
-name = "REVOKED_CARRY_PATH"
-scope = "box"
-about = "revocations a phone carried in, before they are merged"
-
-[[name]]
-name = "POCKET_DIR"
-scope = "box"
-about = "where a pocket leaves what it carried in"
-
-[[name]]
-name = "PUSH_PATH"
-scope = "box"
-about = "the push registry auth publishes and every service reads"
-
-[[name]]
 name = "PUSH_DEBOUNCE_SECS"
 scope = "box"
 about = "one wake per endpoint per this many seconds"
-
-[[name]]
-name = "KNOBS_PATH"
-scope = "box"
-about = "the box's turned settings — one file, read by every service"
-
-[[name]]
-name = "KNOBS_STATE_PATH"
-scope = "box"
-about = "what happened last time each address was dialled"
-
-[[name]]
-name = "K_PUBLIC"
-scope = "box"
-about = "the PASETO public key"
-
-[[name]]
-name = "K_SECRET"
-scope = "box"
-about = "the Ed25519 signing key that mints every login token; K_PUBLIC verifies them"
-
-[[name]]
-name = "K_FAMILY"
-scope = "box"
-about = "the family key the pool seals with"
-
-[[name]]
-name = "K_NODE"
-scope = "box"
-about = "this node's signing key, which vouches for every head it writes"
-
-[[name]]
-name = "K_ROOT"
-scope = "box"
-about = "the household root key, which signs the record"
-
-[[name]]
-name = "K_ROOT_PUB"
-scope = "box"
-about = "the key a record is checked against"
 
 [[name]]
 name = "K_RELEASE"
@@ -477,11 +380,6 @@ about = "rest after each heal copy, for a loaded Pi; off by default"
 name = "TALEBOX_BEACON_SECS"
 scope = "node"
 about = "how often a beacon goes out; 20 s by default, and the lane's own cadence scales its ratios"
-
-[[name]]
-name = "TALEBOX_DIRECTORY_FOLDER"
-scope = "node"
-about = "where the directory shelf's files land; under TALEBOX_DATA by default"
 
 [[name]]
 name = "TALEBOX_DIRECTORY_MAX"

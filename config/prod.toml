@@ -2,15 +2,11 @@
 
 # The pool (see common/src/init/backup.rs, docs/replication.md).
 #
-# One pool for the box. POOL_FOLDER is deliberately unset here: a
-# per-service deployment still gets it beside its DB, as
-# `<DB_PATH's folder>/<dataset>_pool`, and the one binary names it
-# outright (config/talebox/*.toml) because it has no single DB_PATH to
-# sit beside. Dataset names come from each service's DB_PATH
-# (<SVC>_POOL_DATASET overrides), so one folder holds all of them
-# without a collision.
-K_FAMILY="keys/family.k"
-K_NODE="keys/node.k"
+# One pool for the box, and nothing here names it: a release build's home is
+# the `node` folder beside the binary (`pool/src/home.rs::home`), and the pool
+# is `<home>/pool` like every other path a box writes. The dataset names are
+# the services' own (`common::conf::Conf::pool_dataset`), so one folder holds
+# all of them without a collision.
 POOL_HOUSEHOLD="home"
 
 # First seal on Pi-class hardware: new sealed bytes per pass before it

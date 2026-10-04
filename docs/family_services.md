@@ -44,7 +44,8 @@ says so and stops.
    the log can speak for; a row no fact accounts for survives (chunk's
    rule).
 5. The dataset row is bare and explicit (`facts`/`blobs`/`write`/`history`
-   as its section says); `POOL_DATASET` names it.
+   as its section says); the service's own name is the dataset
+   (`common::conf::Conf::pool_dataset`).
 6. New fields default so this build's spines still read; pre-`family.md`
    spellings are deleted, not read.
 7. No trim in front of a live mark: the gate is `oplog_trim_marks` over

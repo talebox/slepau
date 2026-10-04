@@ -3,27 +3,15 @@
 # {SERVICE}_{NAME} then {NAME} (common::conf).
 #
 # Ports unchanged from the per-service deployment, because nginx is
-# unchanged. Paths are this deployment's own, under node/, and resolve by
-# the rule above.
+# unchanged. No path is named: a release build's home is the `node` folder
+# beside the binary (`pool/src/home.rs::home`), and every spine, folder, key,
+# registry and the pool are that home plus a name (docs/data_dir.md).
 
 AUTH_SOCKET="0.0.0.0:4001"
-AUTH_POOL_DATASET="auth"
-AUTH_DB_PATH="node/auth.db.json"
 
 CHUNK_SOCKET="0.0.0.0:4002"
-CHUNK_POOL_DATASET="chunk"
-CHUNK_DB_PATH="node/chunk.db.json"
 
-# kurji, once `media`. The dataset and the DB, cache and backup names
-# moved with the service: the clean-install rule means no box in the field
-# holds heads under the old name to orphan (docs/persistence.md, the
-# naming note). The two serving folders keep their names — they are not
-# the dataset.
 KURJI_SOCKET="0.0.0.0:4003"
-KURJI_POOL_DATASET="kurji"
-KURJI_DB_PATH="node/kurji.db.json"
-KURJI_MEDIA_FOLDER="node/media"
-KURJI_CACHE_FOLDER="node/media_cache"
 
 VREJI_SOCKET="0.0.0.0:4004"
 
@@ -32,34 +20,18 @@ VREJI_SOCKET="0.0.0.0:4004"
 # even on a box that doesn't carry them — unset, Conf's default is :4000,
 # which is the door itself. Both find kurji through the bare KURJI_SOCKET.
 LANLI_SOCKET="0.0.0.0:4009"
-LANLI_DB_PATH="node/lanli.db.json"
 # The librarian's models are the keeper's Models list, not this file: the look
 # asks `models.quick`, the judgments `models.judge`, the listens `models.hear`,
 # the vectors `models.embed` (config/lanli/dev.toml has the notes).
 
 PROGRA_SOCKET="0.0.0.0:4010"
-PROGRA_DB_PATH="node/progra.db.json"
 
 TAVLA_SOCKET="0.0.0.0:4008"
-# tavla's spine is `TAVLA_DATA_FOLDER/tavla.spine.redb`, not a DB_PATH, so
-# the dataset name is the one per-service name it must be told outright.
-TAVLA_POOL_DATASET="tavla"
-TAVLA_DATA_FOLDER="node/tavla"
 # **The model endpoints are the keeper's Models list** (`common::models::ask`,
 # `config/knobs.toml`) — the `TAVLA_UPSTREAM_URL`-shaped spellings this file
 # used to carry are read by nothing. Generated images land in kurji as the
 # asking user's records; tavla finds kurji through the bare KURJI_SOCKET
 # above, like chunk's claims poster.
-
-# One pool, one activity log, one gossip spool, one box. Relative to the
-# folder the box runs from, the way every other path here is.
-POOL_FOLDER="node/pool"
-DB_PATH_LOG="node/vreji_db"
-# The log keeps every record unless the `storage.log_keep` setting names a
-# window (N seconds, floored at a day; 0 is keep, the default). The old
-# LOG_RETENTION_DAYS counted days and is deliberately not read.
-# docs/persistence.md "Retention".
-POCKET_DIR="node/pocket"
 
 TALEBOX_WEB_SOCKET="0.0.0.0:4000"
 # The front door's URL as other boxes reach it (`https://north.example`, or a

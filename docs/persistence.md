@@ -20,7 +20,7 @@
 >
 > **The savefile lane is deleted** (2026-10-04). The whole-DB
 > `db.json`/`cache.json` save-and-seal loop — `backup_service`, `save_db`,
-> `Cache` and the `CACHE_PATH` it was kept in — is gone
+> `Cache` and the folder it was kept in — is gone
 > (`common/src/init/backup.rs`, `common/src/init/mod.rs`), and with it the
 > last whole-DB serialization on a timer: what seals is
 > `spine_backup_service`, checkpoint + ops-since, for every service, and
@@ -32,17 +32,16 @@
 > `common::utils::pool_dataset` took a box's dataset name from the DB
 > file's *filename*, so renaming the file would have booted a fresh empty
 > spine and orphaned every sealed head the box already held — a blank
-> gallery. D4 then named the dataset outright (`POOL_DATASET`, checked
-> against the derivation by `common::conf`), which made the file name
+> gallery. D4 then named the dataset outright, which made the file name
 > movable, and the clean-install rule made the move safe: no box in the
 > field carries heads under `media`, and `.tmp/` is wiped between runs.
-> So `KURJI_DB_PATH` reads `node/kurji.db.json`, the pool dataset is
-> `kurji`, and
+> The dataset is `kurji` because that is the service's own name
+> (`common::conf::Conf::pool_dataset` — the home-relative sweep of
+> 2026-10-04 retired the last spelling that could disagree with it), and
 > `slepau/talebox/tests/it/config_audit.rs` pins it.
 >
-> Two things deliberately keep their names: the serving folders
-> (`node/media`, `node/media_cache`, `MEDIA_FOLDER`/`CACHE_FOLDER`) and
-> the vreji rows (`media_*`). They name a body of work, not a dataset.
+> One thing deliberately keeps its name: the vreji rows (`media_*`). They
+> name a body of work, not a dataset.
 > The retired dataset spelling is not read: a head or a peer that says
 > `media` is a channel this box doesn't have (the compat sweep of
 > 2026-09-26; `docs/timeline.md`'s compatibility rule).

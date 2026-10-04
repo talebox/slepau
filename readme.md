@@ -29,7 +29,8 @@ So for things to work, <b>Nginx</b> has to be running, there have to be some <b>
   auth, chunk, kurji, vreji, tavla and lanli in the background, then nginx. The door is
   <http://talebox.localhost:8000> (and `http://chunk.localhost:8000` &co per
   app). **No sudo and no `/etc/hosts` line**: nginx binds :8000 unprivileged
-  and `*.localhost` is loopback by RFC 6761. Pids and logs land in `.tmp/run/`.
+  and `*.localhost` is loopback by RFC 6761. Pids and logs land in
+  `.tmp/dev/run/`.
     - `dev up auth chunk` for just those, `dev up --node` for the one
       binary instead of per-service processes, `--port N` for another port.
     - `dev logs [name]` tails the logs, `dev status` says what's up, and
@@ -69,11 +70,14 @@ This is a *packaging* change, not an architecture one. The services are
 the same crates, the ports are the ones nginx already proxies to, and
 nginx doesn't change; the dev loop keeps the per-service binaries above.
 What differs is the environment: one process cannot give five services
-one `DB_PATH`, so every per-service name resolves as `{SERVICE}_{NAME}`
-first and `{NAME}` second (`CHUNK_DB_PATH`, then `DB_PATH`). The bare
-names in `config/<svc>/dev.toml` therefore mean exactly what they always
-meant; `config/talebox/dev.toml` is the prefixed list. `talebox` refuses
-to boot if two carried services would write the same file.
+one socket, so every name that can still disagree resolves as
+`{SERVICE}_{NAME}` first and `{NAME}` second. The bare names in
+`config/<svc>/dev.toml` therefore mean exactly what they always
+meant; `config/talebox/dev.toml` is the prefixed list. Where the box
+*writes* is not among those names: one process has one home
+(`TALEBOX_DATA`, `pool/src/home.rs::home`), and every spine, folder, key and
+the pool is that home plus a name (`docs/data_dir.md`). `talebox` refuses
+to boot if two carried services would bind one socket.
 
 - `build node` — the release artifact: **one file**, web dist baked in
   (`--features embed-web`, so a dev build needs no `web/dist`). Add
@@ -121,9 +125,9 @@ what's tested versus best-effort. Open items: `app/TO_FIX.md`.
 - Optional byte offload — set `MEDIA_XACCEL="/_media/"` for `kurji` and nginx
   serves resolved files itself (`sendfile()` + native ranges) instead of
   streaming them through a Rust task. The other half is the rendered
-  `sites/media.internal`, whose aliases have to point at
-  `MEDIA_FOLDER`/`CACHE_FOLDER` — `dev up`/`dev nginx` read those from
-  `config/kurji/dev.toml` for you; for the other flavors pass
+  `sites/media.internal`, whose aliases have to point at kurji's own two
+  folders — `<home>/kurji` and `<home>/cache/kurji`, which `dev up`/`dev nginx`
+  render from the lane's home for you; for the other flavors pass
   `nginx render <flavor> --media-dir <path> --media-cache-dir <path>`.
   Without both halves every download is a 404, hence opt-in.
 - `dev setup` once on a fresh clone (keys and dirs), then `dev up`.

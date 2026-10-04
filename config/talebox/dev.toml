@@ -1,46 +1,32 @@
 # The one binary — `dev node`, and the release artifact.
 #
-# One process, one env: five services cannot share one DB_PATH, so every
+# One process, one env: the carried services cannot share a socket, so every
 # name that differs per service carries the service's own prefix.
 # `common::conf` resolves {SERVICE}_{NAME} first and {NAME} second, so the
 # per-service configs beside this one (config/<svc>/dev.toml, which set
 # the bare names) keep meaning exactly what they always meant.
 #
+# Nothing here says where the box writes. The lane's home is config/dev.toml's
+# `TALEBOX_DATA` (`pool/src/home.rs::home`): every spine, folder, key, registry
+# and the one pool are that home plus a name (docs/data_dir.md).
+#
 # The ports are the ones nginx already proxies to — that is the whole
-# point of "nginx unchanged". The data lives under .tmp/node so a
-# one-binary run and the per-service dev loop can't fight over a DB.
+# point of "nginx unchanged".
 
 AUTH_SOCKET="0.0.0.0:4001"
 AUTH_URL="http://localhost:4001"
-AUTH_POOL_DATASET="auth"
-AUTH_DB_PATH=".tmp/node/auth.db.json"
 
 CHUNK_SOCKET="0.0.0.0:4002"
 CHUNK_URL="http://localhost:4002"
-CHUNK_POOL_DATASET="chunk"
-CHUNK_DB_PATH=".tmp/node/chunk.db.json"
 
-# kurji, once `media`. The dataset and the DB, cache and backup names
-# moved with the service: the clean-install rule means no box in the field
-# holds heads under the old name to orphan (docs/persistence.md, the
-# naming note). The two serving folders keep their names — they are not
-# the dataset.
 KURJI_SOCKET="0.0.0.0:4003"
 KURJI_URL="http://localhost:4003"
-KURJI_POOL_DATASET="kurji"
-KURJI_DB_PATH=".tmp/node/kurji.db.json"
-KURJI_MEDIA_FOLDER=".tmp/node/media"
-KURJI_CACHE_FOLDER=".tmp/node/media_cache"
 
 VREJI_SOCKET="0.0.0.0:4004"
 VREJI_URL="http://localhost:4004"
 
 TAVLA_SOCKET="0.0.0.0:4008"
 TAVLA_URL="http://localhost:4008"
-# tavla's spine is `TAVLA_DATA_FOLDER/tavla.spine.redb`, not a DB_PATH, so
-# the dataset name is the one per-service name it must be told outright.
-TAVLA_POOL_DATASET="tavla"
-TAVLA_DATA_FOLDER=".tmp/node/tavla"
 # **No model endpoints here, on purpose.** Which row answers which job is the
 # keeper's Models list (`common::models::ask`, `config/knobs.toml`), set on the
 # settings page — the `TAVLA_UPSTREAM_URL` and `TAVLA_IMAGE_GEN_URL` spellings
@@ -52,11 +38,9 @@ TAVLA_DATA_FOLDER=".tmp/node/tavla"
 # Optional, and off unless the binary was built --features samn/zarci.
 SAMN_SOCKET="0.0.0.0:4005"
 SAMN_URL="http://localhost:4005"
-SAMN_DB_PATH=".tmp/node/samn.db.json"
 
 ZARCI_SOCKET="0.0.0.0:4007"
 ZARCI_URL="http://localhost:4007"
-ZARCI_DB_PATH=".tmp/node/zarci.db.json"
 
 # Optional too, but front-routed (config/routes.toml [front].slepau): the
 # built-in door proxies /lanli/* and /progra/* to these sockets, so they
@@ -65,7 +49,6 @@ ZARCI_DB_PATH=".tmp/node/zarci.db.json"
 # KURJI_SOCKET above, like tavla.
 LANLI_SOCKET="0.0.0.0:4009"
 LANLI_URL="http://localhost:4009"
-LANLI_DB_PATH=".tmp/node/lanli.db.json"
 # The librarian's models are the same keeper's list: the look asks
 # `models.quick`, the judgments `models.judge`, the listens `models.hear`, the
 # vectors `models.embed` — a binding with nothing behind it means that job
@@ -74,23 +57,6 @@ LANLI_DB_PATH=".tmp/node/lanli.db.json"
 
 PROGRA_SOCKET="0.0.0.0:4010"
 PROGRA_URL="http://localhost:4010"
-PROGRA_DB_PATH=".tmp/node/progra.db.json"
-
-# One pool for the box, five datasets inside it (named after each
-# service's DB_PATH). This is M3's collapse.
-POOL_FOLDER=".tmp/node/pool"
-
-# One gossip spool too. Unset, it defaults to a bare relative `pocket`
-# (common/src/gossip.rs) — which in this lane is the repo root.
-POCKET_DIR=".tmp/node/pocket"
-
-# One activity log for the box, which is what vreji's safety screen wants
-# to be reading. How far back it goes is the `storage.log_keep` setting,
-# turned in Settings and counted in **seconds**: 0 keeps every record, which
-# is the default and this lane's. The old `LOG_RETENTION_DAYS` counted days,
-# so it is deliberately not an alias — reading it would turn "keep ninety
-# days" into "keep ninety seconds" (docs/persistence.md, "Retention").
-DB_PATH_LOG=".tmp/node/vreji_db"
 
 # The embedded dist, on the one port in the 400x block no slepau uses.
 # A debug build has nothing baked in, so it reads web/dist off disk;

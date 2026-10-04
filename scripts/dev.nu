@@ -45,15 +45,6 @@ def kill_stray_watch [] {
 # with its main answer missing.
 const DEFAULT_SERVICES = [auth chunk kurji vreji tavla lanli]
 
-# The one binary's dev-lane data dirs — `dev up --node` and `dev node` share
-# them (docs/dedup_2026-08-30.md 3.4).
-def node_dirs [] {
-	# The two `media` folders are KURJI_MEDIA_FOLDER/KURJI_CACHE_FOLDER's
-	# *values* (config/talebox/dev.toml), which the rename deliberately left
-	# alone — the service renamed, its data at rest did not.
-	mkdir .tmp/node .tmp/node/vreji_db .tmp/node/media .tmp/node/media_cache
-}
-
 # The runtime env for one service in the dev lane: the shared config, the
 # service's own `config/<name>/dev.toml` on top, then the box's other knob
 # aliases (the one binary's file read last, so it wins a tie) for whatever this
@@ -74,6 +65,12 @@ export def dev_env [name: string]: nothing -> record {
 	| each {|f| open $f | transpose k v } | flatten
 	| where {|r| (($aliases | flatten) | any {|a| $a == $r.k }) and $r.k not-in $spoken }
 	| reduce -f $e {|r, acc| $acc | upsert $r.k $r.v }
+	# `load_env_dev` anchors the *process* env, and this record is re-read from
+	# the files — so root the lane's one path row here too. Every path a box
+	# writes is that home plus a name (`pool/src/home.rs::home`), and a service
+	# the lane starts from anywhere but the repo root would otherwise write
+	# beside itself.
+	| upsert TALEBOX_DATA (($e | get TALEBOX_DATA) | path expand)
 }
 
 # Optional converters `kurji` picks up from PATH at boot. Printed on start
@@ -120,10 +117,10 @@ export def talebox_path []: nothing -> string {
 # (`slepau/auth/src/session.rs`, `ends::mint`). `dev up` and `dev service`
 # call this before anything serves.
 #
-# Both of the lane's pools get one — the per-service `POOL_FOLDER` and the
-# one binary's `.tmp/node/pool` (config/talebox/dev.toml): one box, two data
-# dirs, one family. `doc init` mints the root pair if there isn't one and
-# signs epoch 1, naming this box at the dev front door.
+# The ceremony names no path. `doc init` mints the family key, the node key
+# and the root pair wherever `TALEBOX_DATA` says, and opens the pool at
+# `<home>/pool` (`slepau/talebox/src/doc.rs::DocArgs`, `pool/src/home.rs`) —
+# one lane, one home, one pool, where there used to be one per service shape.
 #
 # Idempotent by refusal, not overwrite: a record that exists is left exactly
 # as it is. Re-signing on every boot would bump the epoch and fence every
@@ -132,29 +129,15 @@ export def talebox_path []: nothing -> string {
 export def "dev doc" [] {
 	load_env_dev
 
-	# The box's keys, whichever pool — one root signs, one family key seals,
-	# one node key names this box. Named outright: `DocArgs::resolve` would
-	# otherwise fall through the env and `node/` to a data-dir default, and a
-	# ceremony that signed with the wrong key would be worse than a refusal.
-	let keys = {
-		family: ($env | get -o K_FAMILY | default ($env.PWD | path join "keys/family.k"))
-		node: ($env | get -o K_NODE | default ($env.PWD | path join "keys/node.k"))
-		root: ($env | get -o K_ROOT | default ($env.PWD | path join "keys/root.k"))
-		root_pub: ($env | get -o K_ROOT_PUB | default ($env.PWD | path join "keys/root.pub"))
-	}
+	let home = ($env.TALEBOX_DATA | path expand)
+	let doc = $"($home)/pool/fed/doc.json"
 
-	# The per-service pool, then the one binary's — read from its own config
-	# rather than re-spelled here.
-	let node_pool = (open config/talebox/dev.toml | get POOL_FOLDER)
-	let pools = ([$env.POOL_FOLDER ($env.PWD | path join $node_pool)] | uniq)
-	let missing = ($pools | where {|p| not ($"($p)/fed/doc.json" | path exists) })
-
-	if ($missing | is-empty) {
+	if ($doc | path exists) {
 		# A record with no public half to check it against serves nobody:
 		# auth's reader won't open without it (`session::disk_doc`), so every
 		# mint fails while `doc show` has nothing to blame. Say it here.
-		if not ($keys.root_pub | path exists) {
-			error make {msg: $"Placement records exist, but the root public half they verify against is missing at ($keys.root_pub). A box with no root key can't check a session — restore it, or remove the records deliberately."}
+		if not ($"($home)/root.pub" | path exists) {
+			error make {msg: $"Placement records exist at ($doc), but the root public half they verify against is missing at ($home)/root.pub. A box with no root key can't check a session — restore it, or remove the records deliberately."}
 		}
 		return
 	}
@@ -164,21 +147,10 @@ export def "dev doc" [] {
 	# which names no host (`first_boot::my_addrs`), and a record needs a road.
 	let addr = $"http://talebox.localhost:((route_ports 'dev').nginx)"
 
-	for pool in $missing {
-		print $"[dev] founding this box — no record at ($pool)"
-		let flags = [
-			doc init
-			--household $env.POOL_HOUSEHOLD
-			--pool $pool
-			--k-family $keys.family
-			--k-node $keys.node
-			--k-root $keys.root
-			--k-root-pub $keys.root_pub
-		]
-		let r = (with-env {TALEBOX_ADDR: $addr} { ^$exe ...$flags | complete })
-		if $r.exit_code != 0 {
-			error make {msg: $"`talebox doc init` failed \(($r.exit_code)\):\n($r.stdout)($r.stderr)"}
-		}
+	print $"[dev] founding this box — no record at ($doc)"
+	let r = (with-env {TALEBOX_ADDR: $addr} { ^$exe doc init --household $env.POOL_HOUSEHOLD | complete })
+	if $r.exit_code != 0 {
+		error make {msg: $"`talebox doc init` failed \(($r.exit_code)\):\n($r.stdout)($r.stderr)"}
 	}
 }
 
@@ -267,9 +239,6 @@ export def "dev up" [
 			(dev_env "talebox" | merge (open config/talebox/dev.toml) | merge {TALEBOX_FIRST_BOOT: "0"})
 		} else {
 			(dev_env $name)
-		}
-		if $name == "talebox" {
-			node_dirs
 		}
 		spawn_service $name $run $svc_env --profile $cargo.profile
 	}
@@ -378,9 +347,11 @@ def pidfiles [all: bool]: nothing -> list<string> {
 	let globs = if $all {
 		(lanes | values | get run | each {|d| $"($d)/*.pid" })
 		| append (lane_leases | where live | get home | each {|h| $"($h)/**/*.pid" })
+		| append ".tmp/dev/nginx/logs/*.pid"
+		# A prefix somebody rendered by hand, outside the lane registry.
 		| append ".tmp/nginx/*/logs/*.pid"
 	} else {
-		[$"((lanes).dev.run)/*.pid" ".tmp/nginx/dev/logs/*.pid"]
+		[$"((lanes).dev.run)/*.pid" ".tmp/dev/nginx/logs/*.pid"]
 	}
 	$globs | each {|g| glob $g } | flatten
 }
@@ -468,7 +439,11 @@ export def "dev status" [--all]: nothing -> table {
 		}
 	} | flatten)
 
-	let nginx_pids = if $all { (glob ".tmp/nginx/*/logs/nginx.pid") } else { [".tmp/nginx/dev/logs/nginx.pid"] }
+	let nginx_pids = if $all {
+		[".tmp/dev/nginx/logs/nginx.pid"] | append (glob ".tmp/nginx/*/logs/nginx.pid")
+	} else {
+		[".tmp/dev/nginx/logs/nginx.pid"]
+	}
 	let route_lanes = ((load_routes).lanes | columns)
 	let nginxes = ($nginx_pids | each {|f|
 		let lane = ($f | path dirname | path dirname | path basename)
@@ -493,12 +468,16 @@ export def check [] {
 	cargo check
 }
 
-# Sets up a new clone: the keys and dirs a dev box needs.
+# Sets up a new clone: the box's own keys (flat in its home now), and the
+# folder the publisher's hand-placed release material goes in.
 export def "dev setup" [] {
 	load_env_dev
 
+	# Not the box's keys: those are `<home>/secret.k` and `<home>/public.k`,
+	# which `gen_key` writes below (`common::home::file`). This folder is where
+	# a human drops `release.k`/`apk-release.jks` for a release build — the
+	# `K_RELEASE` family's code defaults (`pool/src/lib.rs`).
 	mkdir keys
-	mkdir .tmp/vreji_db
 	cargo run --bin gen_key
 	print $"Ready. `dev up` brings the whole box up at http://talebox.localhost:((route_ports 'dev').nginx)."
 }
@@ -544,8 +523,9 @@ export def "dev service" [name: string, --release] {
 }
 
 # The one binary in the foreground: every carried slepau in one process, on
-# the ports nginx already proxies to, plus the web dist on :4000. Its data
-# lives under .tmp/node, so the two lanes can't fight over a file.
+# the ports nginx already proxies to, plus the web dist on :4000. Its data is
+# the lane's home (config/dev.toml's `TALEBOX_DATA`), the same one the
+# per-service shapes use.
 #
 #   dev node                          # NODE_FEATURES ride by default (front-routed)
 #   dev node --features samn,zarci    # add the radio and the store (the
@@ -555,22 +535,20 @@ export def "dev service" [name: string, --release] {
 #   dev node --features ''            # the bare build, for a feature-off check
 export def "dev node" [--release, --features: string = $NODE_FEATURES] {
 	load_env_dev
-	# Founding first: `dev doc` loads the shared env itself, before the node's
-	# own config lands on top of it (and overwrites `POOL_FOLDER`).
+	# Founding first: `dev doc` loads the shared env itself, which is where the
+	# lane's home is.
 	dev doc
 	open "config/talebox/dev.toml" | load-env
 
-	# Same skipped gate as `dev up --node` — the two share `.tmp/node`, so
-	# whether the ceremony ran would depend on which one you used first. The
-	# dev lane's account path is `dev claim`.
+	# Same skipped gate as `dev up --node` — the lane's home is already
+	# founded either way, so whether the ceremony ran must not depend on which
+	# one you used first. The dev lane's account path is `dev claim`.
 	$env.TALEBOX_FIRST_BOOT = "0"
 
 	# The binary serves `web/dist` on :4000 (nginx serves `dist_watch` on
 	# :8000); ensure the prod build is fresh. The store page is not in the
 	# default dist, so asking for its feature asks for the full target set.
 	if ($features | str contains "zarci") { build web --all } else { build web }
-
-	node_dirs
 
 	mut args = [--bin talebox]
 	if $release { $args = ($args | append "--release") }

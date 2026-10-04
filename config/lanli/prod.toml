@@ -1,6 +1,4 @@
 # lanli in production, standalone. The one binary uses config/talebox/prod.toml.
-DB_PATH="lanli.db.json"
-
 SOCKET="0.0.0.0:4009"
 
 # Where kurji listens — lanli reads facts through kurji's views and holds

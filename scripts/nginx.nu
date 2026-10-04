@@ -4,7 +4,7 @@
 # disposable nginx prefix directory. No nginx config is hand-edited or
 # rewritten in place; the table is the routing truth and this renders it.
 #
-#   nginx render dev                     # -> .tmp/nginx/dev, unprivileged :8000
+#   nginx render dev                     # -> .tmp/dev/nginx, unprivileged :8000
 #   nginx render server --out out/nginx  # TLS + subdomains + the lasna relay
 #   nginx render fed_north               # one of the two-node lane's doors
 #   nginx check [flavor]                 # `nginx -t`, one flavor or all six
@@ -431,7 +431,7 @@ def render_nginx_conf [ctx: record]: nothing -> string {
 # Renders a whole nginx prefix directory for one flavor, and returns its path.
 export def "nginx render" [
 	flavor: string # dev, server, device or stack
-	--out: string # where to write it (default: .tmp/nginx/<flavor>)
+	--out: string # where to write it (default: the flavor's own prefix; the dev lane's is .tmp/dev/nginx)
 	--listen: int # override the flavor's listen port
 	--offset: int # override the lane's port offset
 	--web: string # the web dist root nginx serves files from
@@ -447,7 +447,7 @@ export def "nginx render" [
 			listen: $routes.lanes.dev.nginx, lane: "dev", ipv6: true, ssl: false,
 			subdomains: true, relay: false, access_log: false, unprivileged: true,
 			web: $"($root)/web/dist_watch", front_name: "~^talebox",
-			out: ".tmp/nginx/dev",
+			out: ".tmp/dev/nginx",
 		}
 		"server" => {
 			listen: 443, lane: "docker", ipv6: false, ssl: true,
@@ -492,12 +492,21 @@ export def "nginx render" [
 	let web_root = ($web | default $base.web)
 
 	# Absolute: nginx resolves an alias against its prefix, not the service's cwd.
-	let kurji_conf = if $flavor == "dev" { (open config/kurji/dev.toml) } else { {} }
+	#
+	# The dev lane's aliases point at kurji's two folders inside the box's home
+	# (`common::home::local("kurji")` and `home::cache("kurji")`). The home is
+	# the lane's `TALEBOX_DATA`; unset — which is how `nginx check` renders
+	# every flavor — it is the debug build's own default, `<workspace>/.tmp/node`
+	# (`pool/src/home.rs::home`), so the render answers what the box would.
+	let dev_data = ($env | get -o TALEBOX_DATA)
+	let dev_home = (
+		if ($dev_data | is-empty) { $"($root)/.tmp/node" } else { $dev_data | path expand }
+	)
 	let m_dir = ($media_dir | default (
-		if $flavor == "dev" { $"($root)/($kurji_conf.MEDIA_FOLDER)" } else { "/srv/media" }
+		if $flavor == "dev" { $"($dev_home)/kurji" } else { "/srv/media" }
 	))
 	let m_cache = ($media_cache_dir | default (
-		if $flavor == "dev" { $"($root)/($kurji_conf.CACHE_FOLDER)" } else { "/srv/media_cache" }
+		if $flavor == "dev" { $"($dev_home)/cache/kurji" } else { "/srv/media_cache" }
 	))
 
 	# A box without the module degrades instead of refusing to start: Parcel

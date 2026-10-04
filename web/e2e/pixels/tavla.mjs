@@ -431,7 +431,7 @@ async function call(base, path, { method = "GET", token = null, body } = {}) {
  *   in the household alice has **no thread with**. The roster is auth's, so a
  *   person with no chat cannot be staged, only lived — through auth's own
  *   invitation door. Only `tavla-drawer` pays for him.
- * - `days` (with `data_dir`, the box's own `TAVLA_DATA_FOLDER`) — stage the
+ * - `days` (with `data_dir`, the box's own transcript folder) — stage the
  *   three-day thread the day labels and the sticky need (`days_seed` below):
  *   older days as the box's own materialized transcript, adopted into the log
  *   by today's real send. Only `tavla-days` pays for it, and only a stack this
@@ -680,7 +680,8 @@ function day_at(days_ago, hour, minute) {
  * Stage the multi-day thread in the box's own data folder, adopt it with a
  * real send, and answer what landed (the walk asserts against it).
  *
- * `data_dir` is the box's `TAVLA_DATA_FOLDER` — only a run that raised its
+ * `data_dir` is the box's own transcript folder (`<home>/tavla`) — only a run
+ * that raised its
  * own stack knows it (`shoot.mjs` hands `stack.dir`'s tavla folder over); a
  * `--base` run has no box of its own to stage files in, and says so.
  */

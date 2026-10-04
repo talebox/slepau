@@ -182,8 +182,9 @@ test("login sets a Domain-scoped auth cookie", () => {
 	const cookie = alice.cookies.get("auth")
 	assert.ok(cookie, "no auth cookie stored")
 	assert.equal(cookie.domain, "chunk.localhost")
-	// v4.public: signed with K_SECRET, verified with K_PUBLIC. A box needs
-	// only the public key to verify — the shape blind holders need.
+	// v4.public: signed with the box's `secret.k`, verified with its
+	// `public.k` — both flat in the box's home (`common::home::file`). A box
+	// needs only the public key to verify — the shape blind holders need.
 	assert.match(alice.header(`${BASE}/chunk/stream`), /^auth=v4\.public\./)
 })
 

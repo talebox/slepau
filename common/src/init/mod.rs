@@ -13,7 +13,7 @@ use pool::{
 };
 use serde::de::DeserializeOwned;
 
-use crate::{conf::Conf, home};
+use crate::home;
 
 pub mod backup;
 
@@ -26,7 +26,7 @@ pub mod backup;
 ///
 /// One per *process*, which under the `talebox` bin means one for every
 /// service it carries — the collapse M3 asks for. Datasets keep them
-/// apart ([`Conf::pool_dataset`]); blobs are content-addressed, so two
+/// apart ([`crate::conf::Conf::pool_dataset`]); blobs are content-addressed, so two
 /// services sealing at once share work instead of colliding.
 pub fn pool() -> Option<&'static Pool> {
 	static POOL: OnceLock<Option<Pool>> = OnceLock::new();
